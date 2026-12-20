@@ -115,6 +115,9 @@ pub struct CartridgeDetails {
     pub recent_only: bool,
     pub missing: bool,
     pub disc: Option<DiscBadge>,
+    /// Console form-factor badge shown alongside the system chip (e.g.
+    /// `"NES-001"`, `"Famicom"`, `"Dendy"` on `"NES / Famicom"`, ADR-0029 §1.3).
+    pub console_badge: Option<String>,
     pub header_name: Option<String>,
     pub archive: Option<String>,
     pub file: Option<String>,

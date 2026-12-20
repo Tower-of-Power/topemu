@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The line × position scatter shared by the event viewers: the Mega Drive journal
-//! viewer ([`crate::events`]) and the Neo Geo family "Events" panel. A viewer decides
+//! viewer ([`crate::events`]), the Neo Geo family "Events" panel and the SNES
+//! "Events" panel. A viewer decides
 //! what a mark is and what its horizontal axis counts (master ticks since the line
 //! anchor, or dots); this module draws the plot, picks the mark under the pointer and
 //! reports a click. Marks are plain data, so the plot knows nothing of a chip.
@@ -72,8 +73,13 @@ impl LineMap<'_> {
 
     /// Draw the plot and its caption.
     pub(crate) fn show(&self, ui: &mut Ui) -> Shown {
+        self.show_with_height(ui, HEIGHT)
+    }
+
+    /// Draw a taller plot for rasters with more scanlines.
+    pub(crate) fn show_with_height(&self, ui: &mut Ui, height: f32) -> Shown {
         let (rect, response) = ui.allocate_exact_size(
-            egui::vec2(ui.available_width(), HEIGHT),
+            egui::vec2(ui.available_width(), height),
             egui::Sense::click(),
         );
         let name = self.name;

@@ -175,6 +175,14 @@ pub struct BusObserver<'debugger, 'strobe> {
 }
 
 impl DebugObserver for BusObserver<'_, '_> {
+    fn wants_raster_events(&self) -> bool {
+        self.debugger.wants_raster_events()
+    }
+
+    fn raster_event(&mut self, event: top_core::snes::RasterEvent) {
+        self.debugger.raster_event(event);
+    }
+
     fn edge(&mut self, edge: Time) {
         self.debugger.edge(edge);
     }

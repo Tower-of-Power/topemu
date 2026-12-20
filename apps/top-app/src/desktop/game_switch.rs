@@ -115,7 +115,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         };
         self.cartridge_page = None;
         self.known.insert(staged.key.clone(), staged.source.clone());
-        if staged.xband().is_some() {
+        if staged.is_libretro() || staged.xband().is_some() {
             return self.switch(staged, None, None);
         }
         if staged.is_xband() {
@@ -316,8 +316,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     pub(super) fn assemble_running(
         &mut self,
         mut staged: launch::Staged,
-        (core, audio, input_gate): (crate::GameRuntime, Option<SdlAudio>, super::compare::Gate),
-        (cd, mdplus, xband): (
+        (mut core, audio, input_gate): (crate::GameRuntime, Option<SdlAudio>, super::compare::Gate),
+        (mut cd, mdplus, xband): (
             Option<super::disc::Mounted>,
             Option<super::mdplus::Mounted>,
             Option<launch::xband::Mounted>,
@@ -332,12 +332,48 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.launch_id += 1;
         let live_m92 = staged.live_m92();
         let pcb_path = staged.pcb_path().map(Path::to_owned);
+        let hosted = staged
+            .libretro()
+            .zip(core.hosted_snapshot.take())
+            .map(|(lr, snapshot)| {
+                super::libretro::HostedCoreState::new(
+                    lr.core_id.clone(),
+                    lr.core_path.clone(),
+                    lr.system_name.clone(),
+                    lr.rom_path.is_none(),
+                    snapshot,
+                )
+            });
+        if cd.is_none()
+            && let Some(hosted_state) = &hosted
+            && hosted_state.snapshot.has_disk_control
+        {
+            cd = Some(super::disc::Mounted {
+                reading: top_ui::shell::DiscReading {
+                    kind: top_ui::shell::DiscKind::NeoGeoCd,
+                    video_fault: false,
+                    tray: None,
+                    titles: hosted_state.disc_titles(),
+                    short: hosted_state.snapshot.info.name.clone(),
+                    detail: hosted_state.snapshot.info.name.clone(),
+                },
+                slot_dir: String::new(),
+                warnings: false,
+                targets: Vec::new(),
+                x32cd: false,
+            });
+        }
         let title = staged.mld().map_or_else(
             || {
-                staged
-                    .patch_title
-                    .clone()
-                    .unwrap_or_else(|| staged.source.title())
+                staged.patch_title.clone().unwrap_or_else(|| {
+                    if let Some(lr) = staged.libretro()
+                        && lr.rom_path.is_none()
+                    {
+                        lr.core_name.clone()
+                    } else {
+                        staged.source.title()
+                    }
+                })
             },
             |media| media.title.clone(),
         );
@@ -352,6 +388,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 || staged.mld().is_some_and(|media| media.titles.is_empty()),
             ngcd: staged.ngcd_titles().is_some(),
             guest_rom: super::guest::rom(&staged),
+            hosted,
             mdplus,
             xband,
             linked: staged.is_linked(),
@@ -453,7 +490,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let mut audio_config = self.audio_config;
         audio_config.output = self.config.settings.master_volume;
         audio_config.output.muted |= !audible;
-        let layout = super::controls::input_layout_or_default(Some(staged.family));
+        let layout = if staged.is_libretro() {
+            input::Layout::Libretro
+        } else {
+            super::controls::input_layout_or_default(Some(staged.family))
+        };
         let gate = super::compare::open_gate();
         gate.set_open(takes_controllers);
         let mut input = Input::for_layout(
@@ -468,18 +509,20 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             &self.config.settings,
             &staged.key,
         ));
-        input.set_discrete_board(matches!(
-            staged.family,
-            top_content::Family::Sc3000 | top_content::Family::Sg1000
-        ));
-        if staged.family == top_content::Family::Sc3000 {
-            input = input.with_sc_keyboard(Vec::new());
-        }
-        if staged.is_linked() {
-            input = input.with_linked_game_gears();
-        }
-        if staged.is_pbc() {
-            input = input.with_power_base_converter();
+        if !staged.is_libretro() {
+            input.set_discrete_board(matches!(
+                staged.family,
+                top_content::Family::Sc3000 | top_content::Family::Sg1000
+            ));
+            if staged.family == top_content::Family::Sc3000 {
+                input = input.with_sc_keyboard(Vec::new());
+            }
+            if staged.is_linked() {
+                input = input.with_linked_game_gears();
+            }
+            if staged.is_pbc() {
+                input = input.with_power_base_converter();
+            }
         }
         let mut options = RuntimeOptions {
             input: Some(input),
@@ -621,6 +664,31 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             self.lynx_geometry_prompt = Some((*refusal.source, *choice, *refusal.problem));
             return;
         }
+        if let Some(choice) = refusal.libretro_choice.take() {
+            self.log_launch(format_args!(
+                "Launch waiting for a libretro core choice: {} (.{}, {} cores)",
+                refusal.source.path.display(),
+                choice.extension,
+                choice.candidates.len()
+            ));
+            self.open_libretro_picker(
+                *refusal.source,
+                choice.extension,
+                &choice.candidates,
+                choice.preloaded,
+            );
+            return;
+        }
+        if let Some(choice) = refusal.nes_board.take() {
+            self.log_launch(format_args!(
+                "Launch waiting for a NES board choice: {} kind={}: {}",
+                refusal.source.path.display(),
+                refusal.problem.log_kind(),
+                refusal.problem.summary
+            ));
+            self.nes_board_prompt = Some((*refusal.source, *choice, *refusal.problem));
+            return;
+        }
         let bios = refusal.problem.firmware;
         let bios_system = refusal
             .problem
@@ -675,6 +743,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.session.reset();
         self.disc_prompt = None;
         self.lynx_geometry_prompt = None;
+        self.nes_board_prompt = None;
         self.import = None;
         self.mdplus_failure = None;
         self.mdplus_prompt = None;
@@ -687,8 +756,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.events = top_ui::events::Viewer::default();
         self.debugger = Debugger::default();
         self.presenter.picture = None;
+        self.presenter.video_rotation = top_gfx::Rotation::R0;
         self.presenter.mars_view = top_host_api::S32xView::default();
         self.presenter.gg_view = top_ui::shell::GgView::SideBySide;
+        self.libretro.close_picker();
         self.link_prompt = None;
         self.link_picker = None;
         self.xband_prompt = None;

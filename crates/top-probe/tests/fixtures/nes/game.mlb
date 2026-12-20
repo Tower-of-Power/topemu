@@ -1,0 +1,8 @@
+G:2002:PPUSTATUS:VBlank: sprite hit
+P:0000:Reset:Power-on entry
+R:0200-02FF:ShadowOam:Staging area
+NesWorkRam:0010:Scratch
+NesSaveRam:0010:Score:High score
+NesMemory:4015::APU status
+NesPrgRom:4000:SecondBank
+NesChrRom:0000:Tiles

@@ -578,6 +578,14 @@ struct StageObserver<'a, 'w> {
 }
 
 impl DebugObserver for StageObserver<'_, '_> {
+    fn wants_raster_events(&self) -> bool {
+        self.inner.wants_raster_events()
+    }
+
+    fn raster_event(&mut self, event: super::RasterEvent) {
+        self.inner.raster_event(event);
+    }
+
     fn edge(&mut self, at: Time) {
         self.inner.edge(at);
     }

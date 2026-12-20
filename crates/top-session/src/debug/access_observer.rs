@@ -276,6 +276,16 @@ impl Observer for SharedObserver<'_> {
 }
 
 impl top_core::snes::DebugObserver for SharedObserver<'_> {
+    fn wants_raster_events(&self) -> bool {
+        matches!(&self.0, Target::Snes(obs) if obs.wants_raster_events())
+    }
+
+    fn raster_event(&mut self, event: top_core::snes::RasterEvent) {
+        if let Target::Snes(obs) = &mut self.0 {
+            obs.raster_event(event);
+        }
+    }
+
     fn edge(&mut self, at: Time) {
         if let Target::Snes(obs) = &mut self.0 {
             obs.edge(at);

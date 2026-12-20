@@ -36,6 +36,12 @@ pub const SNES_VIDEO_SOURCE: SourceId = SourceId::SnesPpu;
 /// Observes committed edges and physical bus strobes. Logical CPU accesses are
 /// reported separately and never include DMA strobes.
 pub trait DebugObserver {
+    /// Whether the observer consumes passive raster events.
+    fn wants_raster_events(&self) -> bool {
+        false
+    }
+    /// A committed raster event, available only when requested.
+    fn raster_event(&mut self, _event: super::RasterEvent) {}
     fn edge(&mut self, _at: Time) {}
     fn bus(&mut self, _beat: BusBeat) {}
     /// A physical guest-fault fact from an explicitly instrumented run.
@@ -193,6 +199,14 @@ struct VideoObserver<'a> {
 }
 
 impl DebugObserver for VideoObserver<'_> {
+    fn wants_raster_events(&self) -> bool {
+        self.inner.wants_raster_events()
+    }
+
+    fn raster_event(&mut self, event: super::RasterEvent) {
+        self.inner.raster_event(event);
+    }
+
     fn edge(&mut self, at: Time) {
         self.inner.edge(at);
     }
@@ -749,6 +763,7 @@ impl Machine {
         let audio = AudioClock::new(self.board);
         let trace = obs.wants_trace();
         let echo_writes = obs.wants_echo_writes();
+        let mut raster_events = obs.wants_raster_events().then(alloc::vec::Vec::new);
         let mut nec_suppress = request
             .resume
             .and_then(|resume| resume.reasons.nec_pc.map(|pc| (resume.cut, pc)));
@@ -853,6 +868,9 @@ impl Machine {
                 } else {
                     top_spc700::Registers::default()
                 };
+                let event_pc = raster_events
+                    .as_ref()
+                    .map(|_| self.apu.smp.cpu().instruction_address());
                 let apu_ipl = trace && self.apu.smp.ipl_enabled();
                 let aram_writable = trace && self.apu.smp.aram_writable();
                 let wants_echo = echo_writes || faults.is_some();
@@ -879,6 +897,11 @@ impl Machine {
                 }
                 if let Some(cycle) = cycle {
                     obs.apu_cycle(apu_at, cycle);
+                    if let Some(pc) = event_pc
+                        && let Some(event) = self.spc_port_event(apu_at, cycle, pc)
+                    {
+                        obs.raster_event(event);
+                    }
                     if let Some(role) = apu_role
                         && obs.apu_access(apu_at, cycle, role, apu_ipl, aram_writable, apu_pre_regs)
                     {
@@ -924,6 +947,7 @@ impl Machine {
                     edge,
                     &mut BoardBus {
                         faults: faults.as_deref_mut(),
+                        events: raster_events.as_mut(),
                         strobe: &mut |beat| {
                             obs.bus(beat);
                             if trace
@@ -947,6 +971,11 @@ impl Machine {
                     &mut pixels,
                     hooks,
                 );
+                if let Some(events) = &mut raster_events {
+                    for event in events.drain(..) {
+                        obs.raster_event(event);
+                    }
+                }
                 self.clear_msu1_preflight();
                 forward_faults(&mut faults, obs);
                 for &(raster, master, period, code) in &pixels.items[..pixels.len] {

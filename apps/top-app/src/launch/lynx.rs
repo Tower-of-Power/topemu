@@ -217,6 +217,8 @@ pub(super) fn stage(
         choose_system: false,
         disc_choice: None,
         lynx_geometry: None,
+        libretro_choice: None,
+        nes_board: None,
         problem: Box::new(problem),
     };
 
@@ -240,6 +242,8 @@ pub(super) fn stage(
                     file_len: bytes.len(),
                     candidates,
                 })),
+                libretro_choice: None,
+                nes_board: None,
                 problem: Box::new(ambiguous_geometry_problem(bytes.len())),
             });
         }

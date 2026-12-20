@@ -52,6 +52,7 @@ use super::memory_search::Search;
 use super::mutation::EntryKind;
 use super::snes_capture::{SnesProfiler, SnesTrace, trace_entry};
 use super::snes_cdl::{SnesCdl, SnesWidthHint};
+use super::snes_events::SnesEventsLog;
 use super::snes_faults::{Collector as FaultCollector, Faults};
 use super::snes_mutation::{SnesMutations, region_for, space_for};
 use super::snes_ppu;
@@ -128,6 +129,7 @@ pub struct SnesDebugSession {
     pub(super) mutations: SnesMutations,
     pub(super) tools: SnesTools,
     pub(super) faults: Option<Box<Faults>>,
+    pub(super) events: Option<Box<SnesEventsLog>>,
     cpu_pending_fetch: Option<CpuFetch>,
     cpu_pending_hw_irq: Option<(u32, u16)>,
     smp_pending_fetch: Option<SpcFetch>,
@@ -152,6 +154,7 @@ impl SnesDebugSession {
             mutations: SnesMutations::default(),
             tools: SnesTools::default(),
             faults: None,
+            events: None,
             cpu_pending_fetch: None,
             cpu_pending_hw_irq: None,
             smp_pending_fetch: None,
@@ -201,6 +204,7 @@ impl SnesDebugSession {
             || self.tools.trace.is_some()
             || self.tools.profiler.is_some()
             || self.faults.is_some()
+            || self.events.is_some()
     }
 
     /// Whether opt-in observed call-stack tracking is currently enabled.
@@ -559,6 +563,7 @@ impl SnesDebugSession {
             smp_pending_fetch: &mut self.smp_pending_fetch,
             has_smp_data_watch,
             faults,
+            events: self.events.as_deref_mut(),
         };
         if !observer.wants_trace() {
             *observer.cpu_pending_fetch = None;
@@ -1276,9 +1281,20 @@ struct SnesObserver<'a> {
     writers: Option<&'a mut PhysicalWriters>,
     wram_port: u32,
     faults: Option<&'a mut FaultCollector>,
+    events: Option<&'a mut SnesEventsLog>,
 }
 
 impl DebugObserver for SnesObserver<'_> {
+    fn wants_raster_events(&self) -> bool {
+        self.events.is_some()
+    }
+
+    fn raster_event(&mut self, event: top_core::snes::RasterEvent) {
+        if let Some(events) = self.events.as_deref_mut() {
+            events.record(event);
+        }
+    }
+
     fn wants_trace(&self) -> bool {
         self.call_stack_enabled
             || self.cdl.is_some()
@@ -2313,6 +2329,31 @@ const XBAND_NEC_SPACES: &[(AddressSpace, &str)] = &[
 ];
 
 impl Probe for SnesDebugSession {
+    fn snes_events_tracking(&self) -> Option<bool> {
+        Some(self.events.is_some())
+    }
+
+    fn set_snes_events(&mut self, enabled: bool) -> Result<(), DebugError> {
+        if enabled {
+            self.events.get_or_insert_with(Box::default);
+        } else {
+            self.events = None;
+        }
+        Ok(())
+    }
+
+    fn snes_events_view(&self) -> Result<top_host_api::SnesEventsView, DebugError> {
+        self.events
+            .as_ref()
+            .map(|events| events.view(self.system.cut(), self.system.snes_at_field_boundary()))
+            .ok_or(DebugError::Unavailable)
+    }
+
+    fn clear_snes_events(&mut self) -> Result<(), DebugError> {
+        self.events.as_mut().ok_or(DebugError::Unavailable)?.clear();
+        Ok(())
+    }
+
     fn call_history(&self, master: SourceId) -> Option<CallHistory> {
         if !self.call_stack_enabled {
             return None;

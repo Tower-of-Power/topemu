@@ -264,11 +264,7 @@ impl NromBoard {
                 let offset = usize::from(addr - 0x6000) % ram.len();
                 ram.get(offset).unwrap_or(0)
             }),
-            0x8000..=0xffff => {
-                let offset = usize::from(addr - 0x8000) % self.prg_rom.len();
-                Some(self.prg_rom[offset])
-            }
-            _ => None,
+            _ => self.prg_rom_byte(self.prg_rom_offset(addr)?),
         }
     }
 
@@ -348,6 +344,19 @@ impl NesBoardTrait for NromBoard {
         } else {
             ciram[ciram_index(addr14, self.mirroring) & 0x07ff] = value;
         }
+    }
+
+    fn prg_rom_len(&self) -> usize {
+        self.prg_len()
+    }
+
+    fn prg_rom_byte(&self, offset: usize) -> Option<u8> {
+        self.prg_rom.get(offset).copied()
+    }
+
+    fn prg_rom_offset(&self, addr: u16) -> Option<usize> {
+        let offset = addr.checked_sub(0x8000)?;
+        Some(usize::from(offset) % self.prg_rom_len())
     }
 
     fn peek_cpu(&self, addr: u16, _open_bus: u8) -> CpuReadResult {

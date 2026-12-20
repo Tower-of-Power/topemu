@@ -3,6 +3,7 @@
 
 mod cheats;
 mod debug;
+mod desktop;
 mod fm2;
 mod host;
 mod movie;
@@ -12,6 +13,8 @@ mod state;
 #[cfg(test)]
 mod fm2_tests;
 #[cfg(test)]
+mod ppu_view_tests;
+#[cfg(test)]
 mod tests;
 
 pub use crate::debug::{
@@ -20,15 +23,35 @@ pub use crate::debug::{
         NesTraceEntry,
     },
     nes_cpu::{NesCpuView, NesListingRow},
+    nes_events::{
+        MAX_NES_EVENT_FRAMES, MAX_NES_FRAME_EVENTS, NesEventFrame, NesEventGrid, NesEventKind,
+        NesEventsView, NesFrameEvent,
+    },
+    nes_ppu::{
+        NES_NAMETABLE_CANVAS_HEIGHT, NES_NAMETABLE_CANVAS_WIDTH, NES_VIEWPORT_HEIGHT,
+        NES_VIEWPORT_WIDTH, NesChrPaletteSelect, NesChrView, NesNametablePlane, NesNametableView,
+        NesOamSprite, NesOamView, NesPaletteEntry, NesPaletteMetadata, NesPaletteView, NesPpuView,
+        NesScanlineSpriteSummary, NesScrollCoords, NesScrollOverlay, NesViewportRect,
+        decode_tile_2bpp,
+    },
 };
 pub use cheats::NesCheatError;
 pub use debug::NesEditRecord;
+pub use desktop::{
+    NES_ASPECT_KEY, NES_CONSOLE_KEY, NES_EXPANSION_AUDIO_MOD_KEY, NES_JOYPAD, NES_NTSC_FILTER_KEY,
+    NES_OVERCLOCK_KEY, NES_OVERSCAN_CROP_KEY, NES_PALETTE_DATA_KEY, NES_PALETTE_FILE_KEY,
+    NES_PALETTE_KEY, NES_POWER_ON_RAM_KEY, NES_REGION_KEY, NES_RUN_AHEAD_KEY, NES_SPRITE_LIMIT_KEY,
+    NesBootError, NesBootOptions, NesConsoleChoice, NesCropPreset, NesPaletteMode,
+    NesPowerOnRamChoice, NesRegionChoice, encode_pal_hex, nes_option_schema,
+};
 pub use fm2::{Fm2Error, Fm2Frame, Fm2Header, Fm2Movie, Fm2Unsupported, import_fm2, parse_fm2};
 pub use host::NesOutput;
 pub use movie::{NES_FRAME_CONVENTION, NesMovie, NesMovieEntry};
 pub use saves::NesSaveWrite;
 pub use state::NesPeerIdentity;
-pub use top_core::nes::{NesDebugEvent, NesMemory, NesMemoryChange};
+pub use top_core::nes::{
+    NesChrBankMap, NesChrBankSelect, NesDebugEvent, NesMemory, NesMemoryChange, NesPpuSnapshot,
+};
 
 use alloc::{boxed::Box, vec::Vec};
 use core::num::{NonZeroU8, NonZeroU64};
@@ -57,6 +80,8 @@ pub struct NesSession {
     gate: IntegrityGate,
     observed_field: bool,
     debugger: Option<Box<debug::Debugger>>,
+    symbols: Option<Box<crate::debug::nes_symbols::Symbols>>,
+    desktop: Box<desktop::NesDesktop>,
 }
 
 impl NesSession {
@@ -77,25 +102,7 @@ impl NesSession {
     /// Take ownership of a powered NES, including its resolved media identity.
     #[must_use]
     pub fn from_system(system: System<Nes>) -> Self {
-        let mut saves = saves::Saves::new(system.nes_initial_battery_ram());
-        saves.reset_field(system.nes_battery_ram());
-        Self {
-            states: Box::new(state::States::new(&system)),
-            saves,
-            opening: system.cut(),
-            system,
-            prefix: NesOutput::default(),
-            retained: NesOutput::default(),
-            rewind: None,
-            prediction: None,
-            run_ahead: None,
-            movie: None,
-            cheats: top_cheats::Patches::new(),
-            rom_sha1: None,
-            gate: IntegrityGate::default(),
-            observed_field: false,
-            debugger: None,
-        }
+        Self::from_system_with_options(system, NesBootOptions::default())
     }
 
     #[must_use]
@@ -117,15 +124,7 @@ impl NesSession {
             return Err(DebugError::IntegrityOption("NES cheats are enabled."));
         }
         self.gate.check_entry(self.cut().edge)?;
-        if self.run_ahead.is_some()
-            || self.rewind.is_some()
-            || self.movie.is_some()
-            || self.debugger.is_some()
-        {
-            return Err(DebugError::IntegrityOption(
-                "NES timeline modifications are enabled.",
-            ));
-        }
+        self.check_integrity_eligibility()?;
         self.gate.enter(claim);
         Ok(())
     }

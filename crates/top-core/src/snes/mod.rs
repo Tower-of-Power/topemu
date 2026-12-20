@@ -20,6 +20,7 @@ mod audio;
 mod chips;
 mod debug;
 mod dma;
+mod events;
 mod fault_probe;
 mod io;
 mod ipl;
@@ -39,6 +40,7 @@ pub use chips::misc::{
 };
 pub use chips::sa1::Sa1Cycle;
 pub use dma::DmaChannel;
+pub use events::{EventAccess, EventBeam, EventOrigin, LatchSource, RasterEvent, RasterEventKind};
 pub use fault_probe::{FaultCell, FaultEvent, FaultProbe};
 
 #[cfg(test)]

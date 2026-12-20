@@ -997,7 +997,7 @@ impl TdoBus {
                 (status, Some(outcome))
             }
             0x0330_0000..=0x0330_07FF => (
-                self.write_madam(aligned & 0x07FC, size, data, privileged),
+                self.write_madam(aligned & 0x07FC, size, data, privileged, effect_tick),
                 None,
             ),
             0x0340_0000..=0x0340_3FFF => (
@@ -1092,7 +1092,14 @@ impl TdoBus {
         }
     }
 
-    fn write_madam(&mut self, offset: u32, size: Size, data: u32, privileged: bool) -> CycleStatus {
+    fn write_madam(
+        &mut self,
+        offset: u32,
+        size: Size,
+        data: u32,
+        privileged: bool,
+        effect_tick: u64,
+    ) -> CycleStatus {
         if !privileged {
             self.madam.record_abort(abort::USER_MMIO);
             return CycleStatus::BusError;
@@ -1101,7 +1108,12 @@ impl TdoBus {
             self.madam.record_abort(abort::BITE);
             return CycleStatus::BusError;
         }
-        self.madam.write_word(offset, data);
+        if offset == 0x07FC {
+            self.madam
+                .trigger_matrix_at(data, effect_tick, self.bus_period);
+        } else {
+            self.madam.write_word(offset, data);
+        }
         if !self.madam.state().pbus_requested() {
             self.pbus.close_frame();
         }

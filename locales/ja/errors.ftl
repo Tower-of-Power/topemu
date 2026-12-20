@@ -177,7 +177,11 @@ error-lynx-firmware-unreadable = { -product-name } は { $slot } を読み込め
 
 ## Hosted libretro cores (E3.8-2).
 
+# Context: Error dialog when a hosted libretro core binary could not be loaded; $detail is the technical error text. Room: a paragraph.
 error-libretro-load-core = { -product-name } は libretro コアを読み込めませんでした。{ $detail }
+# Context: Error dialog when a hosted libretro core rejected a ROM file; $detail is the technical error text. Room: a paragraph.
 error-libretro-load-game = libretro コアはこのファイルを読み込めませんでした。{ $detail }
+# Context: Error dialog when no installed libretro core supports a file's extension; $extension is without leading dot. Room: a paragraph.
 error-libretro-no-core = .{ $extension } ファイルに対応する libretro コアがありません。設定 → Libretro コアから追加してください。
+# Context: Error dialog when a hosted libretro core fails ABI or capability checks; $detail is the technical error text. Room: a paragraph.
 error-libretro-core-incompatible = この libretro コアは { -product-name } と互換性がありません。{ $detail }

@@ -215,6 +215,7 @@ const fn input_layout(family: top_content::Family) -> Layout {
             Layout::NeoGeoPocket
         }
         top_content::Family::Snes => Layout::Snes,
+        top_content::Family::Nes => Layout::Nes,
     }
 }
 
@@ -338,6 +339,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             || self.dialog.is_some()
             || self.disc_prompt.is_some()
             || self.lynx_geometry_prompt.is_some()
+            || self.libretro.picker.is_open()
+            || self.nes_board_prompt.is_some()
             || self.link_prompt.is_some()
             || self.link_picker.is_some()
             || self.xband_prompt.is_some()
@@ -354,6 +357,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             || self.dialog.is_some()
             || self.disc_prompt.is_some()
             || self.lynx_geometry_prompt.is_some()
+            || self.libretro.picker.is_open()
+            || self.nes_board_prompt.is_some()
             || self.link_prompt.is_some()
             || self.link_picker.is_some()
             || self.xband_prompt.is_some()
@@ -605,8 +610,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     /// room's quick menu edits: the game's own when it keeps bindings of
     /// its own in that layout, else every game's.
     fn running_bindings(&self) -> Option<(Layout, Option<String>)> {
-        let key = &self.game.as_ref()?.key;
-        let layout = if crate::launch::ngcd::game_key(key) {
+        let game = self.game.as_ref()?;
+        let key = &game.key;
+        let layout = if game.hosted.is_some() {
+            Layout::Libretro
+        } else if crate::launch::ngcd::game_key(key) {
             Layout::NeoGeoCd
         } else if let Some(system) = self.game_system(key) {
             self.options.resolve(system).1.layout
@@ -765,6 +773,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if crate::launch::ngcd::game_key(key) {
             return None;
         }
+        if self
+            .game
+            .as_ref()
+            .is_some_and(|game| game.key == key && game.hosted.is_some())
+        {
+            return None;
+        }
         self.game
             .as_ref()
             .filter(|game| game.key == key)
@@ -778,6 +793,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     }
 
     pub(super) fn game_system(&self, key: &str) -> Option<System> {
+        if self
+            .game
+            .as_ref()
+            .is_some_and(|game| game.key == key && game.hosted.is_some())
+        {
+            return None;
+        }
         if key.starts_with("neogeo-") {
             return Some(System::NeoGeo);
         }
@@ -812,6 +834,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     }
 
     pub(super) fn selected_layout(&self) -> Layout {
+        if let Some(key) = self.settings_window.game()
+            && self
+                .game
+                .as_ref()
+                .is_some_and(|game| game.key == key && game.hosted.is_some())
+        {
+            return Layout::Libretro;
+        }
         if let Some(system) = self.selected_settings_system() {
             return self.options.resolve(system).1.layout;
         }
@@ -1381,7 +1411,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
 
     fn reset_game_input(&mut self, game: &str, layout: Layout) {
         let mut inherited = Vec::new();
-        if let Some(running) = self.game.as_ref().filter(|r| r.key == game && !r.is_pbc()) {
+        if let Some(running) = self
+            .game
+            .as_ref()
+            .filter(|r| r.key == game && !r.is_pbc() && r.hosted.is_none())
+        {
             let keys = match running.family {
                 top_content::Family::MegaDrive | top_content::Family::S32x => {
                     &top_session::PAD_KEYS[..]

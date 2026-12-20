@@ -530,6 +530,20 @@ impl NesBoardTrait for Vrc24Board {
         }
     }
 
+    fn prg_rom_len(&self) -> usize {
+        self.prg_len()
+    }
+
+    fn prg_rom_byte(&self, offset: usize) -> Option<u8> {
+        self.prg_rom.get(offset).copied()
+    }
+
+    fn prg_rom_offset(&self, addr: u16) -> Option<usize> {
+        (addr >= 0x8000)
+            .then(|| self.prg_offset(addr))
+            .filter(|&offset| offset < self.prg_rom_len())
+    }
+
     fn peek_cpu(&self, addr: u16, _open_bus: u8) -> CpuReadResult {
         let byte = match addr {
             0x6000..=0x7fff if self.has_microwire(addr) => {

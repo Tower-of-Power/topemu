@@ -526,7 +526,7 @@ fn probe_info_and_hardware_render_refusal_name_the_requested_api() {
 }
 
 fn placeholder_core(dir: &Path, id: &str) -> PathBuf {
-    let path = dir.join(format!("{id}.{}", CoreCatalog::platform_core_extension()));
+    let path = dir.join(format!("{id}{}", CoreCatalog::platform_core_extension()));
     fs::write(&path, []).unwrap();
     path
 }

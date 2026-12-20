@@ -223,3 +223,43 @@ sha1 = "0ea7c97f82debaef88f27c446a45de784efb145f"
 sha256 = "cb804a832aa25aac23ceaee24b1c21c26948de2ae0c3407809c83aa8fb921017"
 source = "MEGA No-Intro SNES XBAND (Japan).zip::XBAND (Japan).sfc; MAME snes/xband.zip"
 notes = "Catapult XBAND SNES modem cartridge program (Japan)."
+
+[[firmware]]
+id = "snes-sgb1-v10"
+role = "Super Game Boy SNES BIOS (Japan v1.0)"
+kind = "bios"
+bytes = 262144
+sha1 = "6ed55c4368333b57f6a2f8bbd70ccd87ed48058e"
+sha256 = "bba9c269273bedb9b38bd5eb23bfaa6e509b8decc7cb80bb5513905af04f4ceb"
+source = "MAME mame0289 hash/snes.xml:27124; SuperFamicom.org Super Game Boy ROM Information (Japan, 2E35EDBB)"
+notes = "Headerless SNES-side SYS-SGB-NT mask ROM."
+
+[[firmware]]
+id = "snes-sgb1-v11"
+role = "Super Game Boy SNES BIOS (Japan, USA v1.1)"
+kind = "bios"
+bytes = 262144
+sha1 = "6380a5913ace3041a305fbaf822b5a8847fea7ed"
+sha256 = "c6c4daab5c899b69900c460787de6089edabe94b760f96d9f583d30cc0a5bb30"
+source = "MAME mame0289 hash/snes.xml:67888; SuperFamicom.org Super Game Boy ROM Information (Revision A, 27A03C98)"
+notes = "Headerless SNES-side Rev 1 mask ROM."
+
+[[firmware]]
+id = "snes-sgb1-v12"
+role = "Super Game Boy SNES BIOS (World v1.2)"
+kind = "bios"
+bytes = 262144
+sha1 = "973e10840db683cf3faf61bd443090786b3a9f04"
+sha256 = "a75160f7b89b1f0e20fd2f6441bb86285c7378db5035ef6885485eaff6059376"
+source = "MAME mame0289 hash/snes.xml:27180; SuperFamicom.org Super Game Boy ROM Information (Revision B, 8A4A174F)"
+notes = "Headerless SNES-side SYS-SGB-2 mask ROM."
+
+[[firmware]]
+id = "snes-sgb2-v10"
+role = "Super Game Boy 2 SNES BIOS (Japan SYS-SGB2-10)"
+kind = "bios"
+bytes = 524288
+sha1 = "e5b2922ca137051059e4269b236d07a22c07bc84"
+sha256 = "c172498a23d1176672931bab33b629c7d28f914a43dca9e540b8af1b37ccf2c6"
+source = "MAME mame0289 hash/snes.xml:27209; SuperFamicom.org Super Game Boy 2 ROM Information (Japan, CB176E45)"
+notes = "Headerless SNES-side SYS-SGB2-10 mask ROM."

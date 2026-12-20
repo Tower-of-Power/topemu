@@ -27,3 +27,5 @@
 4d414441 6 cb700d4bd8610c5f
 # 3DO MADAM CEL3 engine — PIXC pixel processor and resumable framebuffer RMW (ADR-0026, #640)
 4d414441 7 517072570f860677
+# 3DO MADAM CEL4 engine — perspective, edge rules, super-clipping, and matrix engine (ADR-0026, #654)
+4d414441 8 d048329174886ff7
