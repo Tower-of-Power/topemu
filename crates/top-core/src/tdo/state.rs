@@ -306,10 +306,11 @@ impl Stateful for TdoMachine {
     }
 
     fn blocks<F: FnMut(&MemBlock)>(&self, mut f: F) {
-        // Strictly ascending (path, key): ([0,0,0,0], 16..=18), ([5,1,0,0], 1).
+        // Strictly ascending (path, key): ([0,0,0,0], 16..=18), ([2,0,0,0], 1), ([5,1,0,0], 1).
         f(&self.bus.dram);
         f(&self.bus.vram);
         f(&self.bus.nvram);
+        f(&self.bus.sam);
         f(&self.bus.drive_buf);
     }
 
@@ -317,6 +318,7 @@ impl Stateful for TdoMachine {
         f(&mut self.bus.dram);
         f(&mut self.bus.vram);
         f(&mut self.bus.nvram);
+        f(&mut self.bus.sam);
         f(&mut self.bus.drive_buf);
     }
 }

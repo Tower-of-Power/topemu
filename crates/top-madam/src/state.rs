@@ -22,6 +22,24 @@ pub(crate) const DMA_PBUS_LEN_INDEX: usize = (0x0574 - 0x0400) / 4;
 /// Index of the VDL header address (`0x0580`) within `dma_stack`.
 pub(crate) const DMA_VDL_HEAD_INDEX: usize = (0x0580 - 0x0400) / 4;
 
+/// Index of the active VDL video control word (`0x0584`) within `dma_stack`.
+pub(crate) const DMA_VDL_CTRL_INDEX: usize = (0x0584 - 0x0400) / 4;
+
+/// Index of the previous framebuffer line pointer (`0x0590`) within `dma_stack`.
+pub(crate) const DMA_VDL_PREV_INDEX: usize = (0x0590 - 0x0400) / 4;
+
+/// Index of the current framebuffer line pointer (`0x0594`) within `dma_stack`.
+pub(crate) const DMA_VDL_CURR_INDEX: usize = (0x0594 - 0x0400) / 4;
+
+/// Mask of 24-bit halfword-aligned framebuffer addresses carried by VDL headers.
+pub(crate) const VDL_ADDR_MASK: u32 = 0x00FF_FFFE;
+
+/// Mask of 24-bit word-aligned VDL entry link addresses.
+pub(crate) const VDL_NEXT_ADDR_MASK: u32 = 0x00FF_FFFC;
+
+/// Mask of 9-bit VDL scanline persistence count (`0..=511`).
+pub(crate) const VDL_PERSISTENCE_MASK: u16 = 0x01FF;
+
 /// Mask of the 13-bit MADAM horizontal counter (`HCNT`, `[12:0]`).
 pub(crate) const HCNT_MASK: u16 = 0x1FFF;
 
@@ -68,8 +86,8 @@ impl MadamRevision {
     }
 }
 
-/// Scalar block for the `MADA` chunk. Decode into a copy, then validate
-/// before replacing the running state.
+/// Scalar block for the `MADA` chunk (`v3`, adding PBUS DMA, SPORT, and VDL DMA state).
+/// Decode into a copy, then validate before replacing the running state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub struct MadamState {
     #[id(1)]
@@ -116,6 +134,28 @@ pub struct MadamState {
     pub(crate) matrix_status: u32,
     #[id(22)]
     pub(crate) pbus_effect: Option<u64>,
+    #[id(23)]
+    pub(crate) sport_flash_color: u32,
+    #[id(24)]
+    pub(crate) sport_sam_page: u16,
+    #[id(25)]
+    pub(crate) sport_sam_valid: bool,
+    #[id(26)]
+    pub(crate) vdl_dma_ctrl: u32,
+    #[id(27)]
+    pub(crate) vdl_curr_addr: u32,
+    #[id(28)]
+    pub(crate) vdl_prev_addr: u32,
+    #[id(29)]
+    pub(crate) vdl_next_addr: u32,
+    #[id(30)]
+    pub(crate) vdl_lines_rem: u16,
+    #[id(31)]
+    pub(crate) vdl_hold: bool,
+    #[id(32)]
+    pub(crate) vdl_active: bool,
+    #[id(33)]
+    pub(crate) vdl_row_pixels: u16,
 }
 
 impl MadamState {
@@ -147,6 +187,17 @@ impl MadamState {
             matrix_ctrl: 0x01,
             matrix_status: 0,
             pbus_effect: None,
+            sport_flash_color: 0,
+            sport_sam_page: 0,
+            sport_sam_valid: false,
+            vdl_dma_ctrl: 0,
+            vdl_curr_addr: 0,
+            vdl_prev_addr: 0,
+            vdl_next_addr: 0,
+            vdl_lines_rem: 0,
+            vdl_hold: false,
+            vdl_active: false,
+            vdl_row_pixels: 0,
         }
     }
 
@@ -163,6 +214,14 @@ impl MadamState {
             || (self.matrix_ctrl & !MATRIX_CTRL_MASK) != 0
             || (self.matrix_status & !MATRIX_STATUS_MASK) != 0
             || !self.valid_pbus()
+            || self.sport_sam_page >= crate::sport::VRAM_PAGE_COUNT
+            || (self.vdl_curr_addr & !VDL_ADDR_MASK) != 0
+            || (self.vdl_prev_addr & !VDL_ADDR_MASK) != 0
+            || (self.vdl_next_addr & !VDL_NEXT_ADDR_MASK) != 0
+            || self.vdl_lines_rem > VDL_PERSISTENCE_MASK
+            || (self.vdl_hold && self.vdl_lines_rem != 0)
+            || (!self.vdl_active && (self.vdl_hold || self.vdl_lines_rem != 0))
+            || self.vdl_row_pixels > 1024
         {
             return Err(StateError::InvalidScalar);
         }

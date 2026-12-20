@@ -218,6 +218,11 @@ impl Madam {
         }
     }
 
+    /// Latches DMA / SPORT privilege fault bits in `0x0024` until cleared by software.
+    pub fn record_priv_fault(&mut self, bit: u32) {
+        self.state.priv_fault |= bit & crate::state::PRIV_MASK;
+    }
+
     /// Resynchronizes MADAM's horizontal counter to `1` on CLIO's `PCSC` pulse
     /// (ADR-0026 cross-spec reconciliations, CLIO lines 366–369).
     pub fn on_pcsc(&mut self) {

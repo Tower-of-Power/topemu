@@ -4,11 +4,13 @@
 extern crate alloc;
 
 use alloc::vec::Vec;
-use top_state::{Pod, Put, StateError};
+use top_state::{MemBlock, MemClass, MemId, Pod, Put, StateError};
 
 use crate::{
-    CHUNK, COLD_MSYSBITS, COLD_PBUS_LEN, Madam, MadamBusRegion, MadamRevision, MadamState, VERSION,
-    WINDOW_SIZE, abort, mctl,
+    CHUNK, COLD_MSYSBITS, COLD_PBUS_LEN, MAX_VDL_ENTRY_WORDS, Madam, MadamBusRegion, MadamRevision,
+    MadamState, PRIV_SPORT_RANGE, SAM_KEY, SAM_MEM_LEN, SAM_PAGE_BYTES, SAM_VDL_CURR_OFFSET,
+    SAM_VDL_PREV_OFFSET, SportFunction, SportOutcome, SportRequest, VERSION, WINDOW_SIZE, abort,
+    mctl, read_sam_row_pixel,
 };
 
 struct ByteSink(Vec<u8>);
@@ -22,7 +24,7 @@ impl Put for ByteSink {
 #[test]
 fn cold_defaults_match_retail_board_spec() {
     assert_eq!(CHUNK, *b"MADA");
-    assert_eq!(VERSION, 2);
+    assert_eq!(VERSION, 3);
     assert_eq!(WINDOW_SIZE, 0x800);
 
     let green = Madam::power_on(MadamRevision::Green);
@@ -228,6 +230,264 @@ fn state_pod_round_trip_and_validation() {
     assert_eq!(
         Madam::from_state(invalid).err(),
         Some(StateError::InvalidScalar)
+    );
+
+    let bad_v2: [fn(&mut MadamState); 7] = [
+        |s| s.sport_sam_page = 512,
+        |s| s.vdl_curr_addr = 0x0020_0001,
+        |s| s.vdl_prev_addr = 0x0100_0000,
+        |s| s.vdl_next_addr = 0x0020_0002,
+        |s| {
+            s.vdl_active = true;
+            s.vdl_lines_rem = 512;
+        },
+        |s| {
+            s.vdl_active = true;
+            s.vdl_hold = true;
+            s.vdl_lines_rem = 1;
+        },
+        |s| s.vdl_row_pixels = 1025,
+    ];
+    for mutate in bad_v2 {
+        let mut bad = orig;
+        mutate(&mut bad);
+        assert_eq!(
+            Madam::from_state(bad).err(),
+            Some(StateError::InvalidScalar)
+        );
+    }
+}
+
+fn new_vram() -> MemBlock {
+    MemBlock::new(
+        MemId {
+            path: [0; 4],
+            key: 17,
+        },
+        MemClass::Volatile,
+        1024 * 1024,
+    )
+}
+
+fn new_sam() -> MemBlock {
+    MemBlock::new(
+        MemId {
+            path: [2, 0, 0, 0],
+            key: SAM_KEY,
+        },
+        MemClass::Volatile,
+        SAM_MEM_LEN,
+    )
+}
+
+#[test]
+fn sport_copy_clone_flash_fill_cbr_and_faults() {
+    let mut madam = Madam::power_on(MadamRevision::Green);
+    let mut vram = new_vram();
+    let mut sam = new_sam();
+
+    let req = SportRequest::decode(0x0320_0000 | (2 << 13) | (1 << 11) | (7 << 2));
+    assert_eq!(req.function, SportFunction::FlashFill);
+    assert_eq!(req.set, 1);
+    assert_eq!(req.page, 7);
+
+    // Populate page 1 (0x0800..0x1000) and page 2 (0x1000..0x1800).
+    for word in 0..512usize {
+        let off = SAM_PAGE_BYTES + word * 4;
+        assert!(vram.write(off, &0x1122_3344_u32.to_be_bytes()));
+        let off2 = 2 * SAM_PAGE_BYTES + word * 4;
+        assert!(vram.write(off2, &0xAA55_FF00_u32.to_be_bytes()));
+    }
+
+    // Read page 1 into SAM, then overwrite page 1 in VRAM to prove SAM isolation.
+    assert_eq!(
+        madam.sport_read(0x0320_0000 | (1 << 2), false, &vram, &mut sam),
+        SportOutcome::LoadedSam {
+            vram_offset: SAM_PAGE_BYTES
+        }
+    );
+    assert!(madam.peek_sport_sam_valid());
+    assert_eq!(madam.peek_sport_sam_page(), 1);
+    assert!(vram.write(SAM_PAGE_BYTES, &0xDEAD_BEEF_u32.to_be_bytes()));
+
+    // Masked copy from SAM to page 2 (mask updates only upper halfword).
+    assert_eq!(
+        madam.sport_write(0x0320_0000 | (2 << 2), 0xFFFF_0000, false, &mut vram, &sam),
+        SportOutcome::WroteVram {
+            vram_offset: 2 * SAM_PAGE_BYTES
+        }
+    );
+    assert_eq!(
+        &vram.bytes()[2 * SAM_PAGE_BYTES..2 * SAM_PAGE_BYTES + 4],
+        &0x1122_FF00_u32.to_be_bytes()
+    );
+
+    // Reuse SAM to clone into page 3 with full mask.
+    assert_eq!(
+        madam.sport_write(0x0320_0000 | (3 << 2), 0xFFFF_FFFF, false, &mut vram, &sam),
+        SportOutcome::WroteVram {
+            vram_offset: 3 * SAM_PAGE_BYTES
+        }
+    );
+    assert_eq!(
+        &vram.bytes()[3 * SAM_PAGE_BYTES..3 * SAM_PAGE_BYTES + 4],
+        &0x1122_3344_u32.to_be_bytes()
+    );
+
+    // Set flash color (function 1) and flash-fill page 4 (function 2) with low-half mask.
+    assert_eq!(
+        madam.sport_write(0x0320_0000 | (1 << 13), 0x7C00_03E0, false, &mut vram, &sam),
+        SportOutcome::Done
+    );
+    assert_eq!(madam.peek_sport_flash_color(), 0x7C00_03E0);
+    assert!(vram.write(4 * SAM_PAGE_BYTES, &0x1234_5678_u32.to_be_bytes()));
+    assert_eq!(
+        madam.sport_write(
+            0x0320_0000 | (2 << 13) | (4 << 2),
+            0x0000_FFFF,
+            false,
+            &mut vram,
+            &sam
+        ),
+        SportOutcome::WroteVram {
+            vram_offset: 4 * SAM_PAGE_BYTES
+        }
+    );
+    assert_eq!(
+        &vram.bytes()[4 * SAM_PAGE_BYTES..4 * SAM_PAGE_BYTES + 4],
+        &0x1234_03E0_u32.to_be_bytes()
+    );
+
+    // CBR reset (function 3) clears flash color and SAM valid flag.
+    assert_eq!(
+        madam.sport_write(0x0320_0000 | (3 << 13), 0, false, &mut vram, &sam),
+        SportOutcome::Done
+    );
+    assert_eq!(madam.peek_sport_flash_color(), 0);
+    assert!(!madam.peek_sport_sam_valid());
+}
+
+#[test]
+fn sport_aborts_on_serial_clocks_and_out_of_range_set() {
+    let mut madam = Madam::power_on(MadamRevision::Green);
+    let mut vram = new_vram();
+    let mut sam = new_sam();
+
+    // SPORT while serial clocks run aborts with ABORT::SPORT_SERIAL.
+    assert_eq!(
+        madam.sport_write(0x0320_0000 | (4 << 2), 0xFFFF_FFFF, true, &mut vram, &sam),
+        SportOutcome::AbortedSerialClocks
+    );
+    assert_eq!(madam.abort(), abort::SPORT_SERIAL);
+    madam.write_word(0x0020, 0);
+
+    // Out-of-range VRAM set latches PRIV_SPORT_RANGE and ABORT::ADDR_RANGE.
+    assert_eq!(
+        madam.sport_read(0x0320_0000 | (1 << 11), false, &vram, &mut sam),
+        SportOutcome::AbortedRange
+    );
+    assert_eq!(madam.peek_word(0x0024) & PRIV_SPORT_RANGE, PRIV_SPORT_RANGE);
+    assert_eq!(madam.abort(), abort::ADDR_RANGE);
+}
+
+#[test]
+fn vdl_dma_fetches_chains_steps_lrform_and_high_vertical() {
+    let mut madam = Madam::power_on(MadamRevision::Green);
+    let dram = alloc::vec![0u8; 2 * 1024 * 1024];
+    let mut vram = new_vram();
+    let mut sam = new_sam();
+
+    // Write 4 LRFORM rows at VRAM 0x0020_0000 (modulo 320 -> stride 0x500):
+    // word 0 = (row0=0x1001, row1=0x2002), word 320 = (row2=0x3003, row3=0x4004).
+    assert!(vram.write(0x0000, &0x1001_2002_u32.to_be_bytes()));
+    assert!(vram.write(0x0500, &0x3003_4004_u32.to_be_bytes()));
+
+    // VDL #1 at 0x0021_0000: persistence=2, 1 cmd, BITMAP, LOAD_CURRENT, LOAD_PREVIOUS,
+    // relative link (+4 bytes after entry+16 => 0x0021_0014).
+    let vdl1_base = 0x0001_0000usize;
+    let vdl1_words: [u32; 5] = [
+        (1 << 21) | (1 << 18) | (1 << 16) | (1 << 15) | (1 << 9) | 2,
+        0x0020_0000,
+        0x0020_0000,
+        4,
+        0xE100_0000,
+    ];
+    for (i, w) in vdl1_words.iter().enumerate() {
+        assert!(vram.write(vdl1_base + i * 4, &w.to_be_bytes()));
+    }
+
+    // VDL #2 at 0x0021_0014: persistence=0 (hold), HIGH_VERTICAL, BITMAP, LOAD_CURRENT=row0.
+    let vdl2_base = 0x0001_0014usize;
+    let vdl2_words: [u32; 4] = [
+        (1 << 21) | (1 << 19) | (1 << 16),
+        0x0020_0000,
+        0x0020_0000,
+        0,
+    ];
+    for (i, w) in vdl2_words.iter().enumerate() {
+        assert!(vram.write(vdl2_base + i * 4, &w.to_be_bytes()));
+    }
+
+    madam.write_word(0x0580, 0x0021_0000);
+    madam.write_word(0x0008, mctl::CLUT_DMA | mctl::VIDEO_DMA);
+
+    let mut buf = [0u32; MAX_VDL_ENTRY_WORDS];
+    // Line 0 (forced): loads VDL #1, captures curr=row0, prev=row0, steps curr->row1, prev->row0.
+    let rec1 = madam
+        .fetch_vdl_entry(true, &dram, vram.bytes(), &mut buf)
+        .unwrap();
+    assert_eq!(rec1.addr, 0x0021_0000);
+    assert_eq!(rec1.word_count, 5);
+    let cap0 = madam.capture_vdl_rows(4, &vram, &mut sam);
+    assert_eq!((cap0.curr_addr, cap0.prev_addr), (0x0020_0000, 0x0020_0000));
+    assert_eq!(
+        read_sam_row_pixel(sam.bytes(), SAM_VDL_CURR_OFFSET, 0),
+        0x1001
+    );
+    madam.consume_vdl_line();
+    assert_eq!(madam.peek_vdl_state().lines_rem, 1);
+
+    // Line 1 (persistence=1 remaining): no VDL fetch, captures curr=row1, prev=row0.
+    assert!(
+        madam
+            .fetch_vdl_entry(false, &dram, vram.bytes(), &mut buf)
+            .is_none()
+    );
+    let cap1 = madam.capture_vdl_rows(4, &vram, &mut sam);
+    assert_eq!((cap1.curr_addr, cap1.prev_addr), (0x0020_0002, 0x0020_0000));
+    assert_eq!(
+        read_sam_row_pixel(sam.bytes(), SAM_VDL_CURR_OFFSET, 0),
+        0x2002
+    );
+    assert_eq!(
+        read_sam_row_pixel(sam.bytes(), SAM_VDL_PREV_OFFSET, 0),
+        0x1001
+    );
+    madam.consume_vdl_line();
+    assert_eq!(madam.peek_vdl_state().lines_rem, 0);
+
+    // Line 2: persistence exhausted -> fetches VDL #2 via relative link at 0x0021_0014.
+    let rec2 = madam
+        .fetch_vdl_entry(false, &dram, vram.bytes(), &mut buf)
+        .unwrap();
+    assert_eq!(rec2.addr, 0x0021_0014);
+    assert_eq!(rec2.word_count, 4);
+    assert!(madam.peek_vdl_state().hold);
+    let cap2 = madam.capture_vdl_rows(4, &vram, &mut sam);
+    assert_eq!(cap2.curr_addr, 0x0020_0000);
+    // HIGH_VERTICAL steps by +4*320 = +0x500 preserving bit 1 = 0 -> row 2 (0x3003).
+    madam.consume_vdl_line();
+    let cap3 = madam.capture_vdl_rows(4, &vram, &mut sam);
+    assert_eq!(cap3.curr_addr, 0x0020_0500);
+    assert_eq!(
+        read_sam_row_pixel(sam.bytes(), SAM_VDL_CURR_OFFSET, 0),
+        0x3003
+    );
+    // Persistence 0 holds indefinitely.
+    assert!(
+        madam
+            .fetch_vdl_entry(false, &dram, vram.bytes(), &mut buf)
+            .is_none()
     );
 }
 
