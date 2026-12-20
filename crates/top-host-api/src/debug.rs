@@ -12,6 +12,7 @@ mod a2600;
 mod a2600_events;
 mod a2600_render;
 mod audio;
+mod gb_mapper;
 mod lspc;
 mod memory_search;
 mod neo_bus;
@@ -25,6 +26,7 @@ pub use a2600::*;
 pub use a2600_events::*;
 pub use a2600_render::*;
 pub use audio::*;
+pub use gb_mapper::*;
 pub use lspc::*;
 pub use memory_search::*;
 pub use neo_bus::*;
@@ -2455,6 +2457,19 @@ pub trait Probe {
     /// Returns `Unsupported` when unsupported, `Refused` in integrity mode,
     /// or `Unavailable` when CDL is disabled.
     fn clear_cdl(&mut self) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Whether this probe has a Game Boy cartridge mapper panel (`#832`).
+    fn gb_mapper_supported(&self) -> bool {
+        false
+    }
+
+    /// Read-only snapshot of the Game Boy cartridge mapper panel via `CartInspect` (`#832`).
+    ///
+    /// # Errors
+    /// Returns `Unsupported` on other probes or `Refused` when detached or under an integrity claim.
+    fn gb_mapper_view(&self) -> Result<GbMapperDebug, DebugError> {
         Err(DebugError::Unsupported)
     }
 

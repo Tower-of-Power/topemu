@@ -363,6 +363,9 @@ fn entry_bytes(entry: &TranscriptEntry) -> u64 {
 pub(crate) struct GbDebugger {
     gates: GbDebugGates,
     pub(crate) observer: GbSharedObserver,
+    user_collectors: GbCollectorFlags,
+    consumed_events: usize,
+    pub(crate) tools: super::gb_tools::GbTools,
     rules: BTreeMap<RuleId, StoredRule>,
     hits: VecDeque<RuleHit>,
     step: Option<ActiveStep>,
@@ -386,6 +389,9 @@ impl GbDebugger {
         Self {
             gates: GbDebugGates::default(),
             observer: GbSharedObserver::new(),
+            user_collectors: GbCollectorFlags::NONE,
+            consumed_events: 0,
+            tools: super::gb_tools::GbTools::default(),
             rules: BTreeMap::new(),
             hits: VecDeque::new(),
             step: None,
@@ -450,11 +456,17 @@ impl GbDebugger {
 
     #[must_use]
     pub(crate) const fn collectors(&self) -> GbCollectorFlags {
-        self.observer.collectors()
+        self.user_collectors
     }
 
     pub(crate) const fn set_collectors(&mut self, flags: GbCollectorFlags) {
-        self.observer.set_collectors(flags);
+        self.user_collectors = flags;
+        self.sync_collectors();
+    }
+
+    pub(crate) const fn sync_collectors(&mut self) {
+        self.observer
+            .set_collectors(self.user_collectors.union(self.tools.required_collectors()));
     }
 
     #[must_use]
@@ -464,6 +476,35 @@ impl GbDebugger {
 
     pub(crate) fn clear_observed_events(&mut self) {
         self.observer.clear_events();
+        self.consumed_events = 0;
+    }
+
+    /// Cap a pass horizon when DBG-5 tools are active without user collectors so
+    /// the bounded observer log never overflows mid-frame.
+    #[must_use]
+    pub(crate) fn tool_chunk_horizon(&self, from: Time, horizon: Time) -> Time {
+        if self.tools.needs_events() && self.user_collectors.is_empty() {
+            let cap = from.edge.saturating_add(super::gb_tools::TOOL_CHUNK_TICKS);
+            Time::gb(horizon.edge.min(cap))
+        } else {
+            horizon
+        }
+    }
+
+    /// Deliver retained observer events from `[from, system.cut())` to active DBG-5 tools.
+    pub(crate) fn consume_pass_events(&mut self, system: &System<Gb>, from: Time) {
+        if !self.tools.needs_events() {
+            return;
+        }
+        let all = self.observer.events();
+        let start = self.consumed_events.min(all.len());
+        self.tools.consume_events(system, from, &all[start..]);
+        if self.user_collectors.is_empty() {
+            self.observer.clear_events();
+            self.consumed_events = 0;
+        } else {
+            self.consumed_events = self.observer.events().len();
+        }
     }
 
     #[must_use]
@@ -473,6 +514,9 @@ impl GbDebugger {
 
     pub(crate) fn detach(&mut self) {
         self.gates = GbDebugGates::default();
+        self.user_collectors = GbCollectorFlags::NONE;
+        self.consumed_events = 0;
+        self.tools.detach();
         self.cancel_step();
         self.rules.clear();
         self.hits.clear();
@@ -492,6 +536,9 @@ impl GbDebugger {
         self.freezes.clear();
         self.observer.invalidate_history();
         self.observer.clear_events();
+        self.consumed_events = 0;
+        self.tools.timeline_changed();
+        self.sync_collectors();
         self.hits.clear();
         self.mutations.mark_historical();
         let mut reenable = Vec::new();
@@ -990,6 +1037,8 @@ impl GbDebugger {
         if !bumped {
             return Ok(false);
         }
+        self.tools
+            .record_debug_write(space, address, &after, system.cut());
         let change = MutationChange::Memory {
             space,
             address,
@@ -1072,6 +1121,20 @@ impl GbDebugger {
             return Err(DebugError::Unavailable);
         }
         apply_transcript_changes(system, &entry.changes, undo)?;
+        let cut = system.cut();
+        for change in &entry.changes {
+            if let MutationChange::Memory {
+                space,
+                address,
+                before,
+                after,
+            } = change
+            {
+                let written = if undo { before } else { after };
+                self.tools
+                    .record_debug_write(*space, *address, written, cut);
+            }
+        }
         if undo {
             self.mutations.cursor -= 1;
         } else {
@@ -1171,6 +1234,7 @@ impl GbDebugger {
     /// any byte changed.
     pub(crate) fn reassert_freezes(&mut self, system: &mut System<Gb>) -> bool {
         let mut changed = false;
+        let cut = system.cut();
         for entry in &self.freezes {
             let Ok(region) = writable_region(entry.space) else {
                 continue;
@@ -1179,10 +1243,18 @@ impl GbDebugger {
                 continue;
             };
             for (i, &byte) in entry.bytes.iter().enumerate() {
-                if let Ok(prev) = system.gb_debug_write_physical(region, start + i, byte, false)
+                if let Ok(prev) = system.gb_debug_write_physical(region, start + i, byte, !changed)
                     && prev != byte
                 {
                     changed = true;
+                    if let Ok(offset) = u64::try_from(i) {
+                        self.tools.record_debug_write(
+                            entry.space,
+                            entry.address.saturating_add(offset),
+                            &[byte],
+                            cut,
+                        );
+                    }
                 }
             }
         }

@@ -3,6 +3,7 @@
 mod a2600;
 mod beam;
 mod faults;
+mod gb_mapper;
 mod inspection;
 mod neo_bus;
 mod neo_events;
@@ -17,8 +18,9 @@ use egui::Ui;
 use top_host_api::{
     A2600Debug, A2600EventsView, A2600FaultsView, A2600RenderFrame, A2600RenderOptions,
     AddressSpace, BusIrqView, CdlFlags, CdlSummary, DebugCpu, DebugError, DmaFifoView, FreezeEntry,
-    LspcView, MdAudioDebug, NeoBusView, NeoEventsView, NeoSystemDebug, Probe, TraceLogView,
-    TranscriptView, VdpRasterView, WorkspaceCommand as Action, Ym2610Debug, Ym2610VgmCapture,
+    GbMapperDebug, LspcView, MdAudioDebug, NeoBusView, NeoEventsView, NeoSystemDebug, Probe,
+    TraceLogView, TranscriptView, VdpRasterView, WorkspaceCommand as Action, Ym2610Debug,
+    Ym2610VgmCapture,
 };
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,6 +62,8 @@ pub(super) enum Panel {
     Hardware,
     /// The Neo Geo Pocket BIOS system-call log.
     Bios,
+    /// The Game Boy / Game Boy Color cartridge mapper panel (`#832`).
+    GbMapper,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -127,6 +131,8 @@ pub(super) enum Data {
     },
     /// An Atari 2600 probe on the debug render panel: its options and the frame.
     A2600Render(A2600RenderOptions, Option<Box<A2600RenderFrame>>),
+    /// Game Boy / Game Boy Color cartridge mapper snapshot (`#832`).
+    GbMapper(Option<Box<GbMapperDebug>>),
 }
 
 /// The panels a session offers. The Mega Drive family has all of them. Another machine
@@ -202,6 +208,9 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
     }
     if probe.a2600_render().is_some() {
         panels.push(Panel::Render);
+    }
+    if probe.gb_mapper_supported() {
+        panels.push(Panel::GbMapper);
     }
     panels
 }
@@ -354,6 +363,7 @@ impl Request {
                 Data::Ym2610 { view, vgm }
             }
             Panel::NeoSystem => Data::NeoSystem(probe.neogeo_system_view().ok().map(Box::new)),
+            Panel::GbMapper => Data::GbMapper(probe.gb_mapper_view().ok().map(Box::new)),
             Panel::Events => {
                 let tracking = probe.a2600_events_tracking()?;
                 // The history is copied only while its panel is open.
@@ -534,6 +544,7 @@ impl Tools {
                 (Panel::Profile, "Profiler"),
                 (Panel::Hardware, "Hardware"),
                 (Panel::Bios, "BIOS calls"),
+                (Panel::GbMapper, "Mapper"),
                 (Panel::Gdb, "GDB"),
             ] {
                 if self.panels.contains(&panel) {
@@ -695,6 +706,14 @@ impl Tools {
                     return None;
                 };
                 return self.neo_system.show(ui, view);
+            }
+            (Panel::GbMapper, Data::GbMapper(view)) => {
+                if let Some(view) = view {
+                    gb_mapper::show(ui, view);
+                } else {
+                    ui.label("Mapper view is unavailable at this cut.");
+                }
+                None
             }
             (Panel::Faults, Data::A2600Faults { on, view }) => {
                 faults::show(ui, *on, view.as_deref())

@@ -12,20 +12,26 @@ use top_core::{
     },
 };
 use top_host_api::{
-    AddressSpace, BeamPosition, DebugCpu, DebugError, ExecutionPhase, FrameOutputs, FreezeEntry,
-    LastWriter, ListingLine, Location, MutationOrigin, Probe, Register, RegisterPoke, Rule,
-    RuleHit, RuleId, RuleStatus, RunControl, RunOutcome, SourceId, StepUnit, StopReason, Time,
-    TranscriptView, VideoOut,
+    AddressSpace, BeamPosition, CdlConfig, CdlFlags, CdlSpaceSummary, CdlSummary, DebugCpu,
+    DebugError, ExecutionPhase, FrameOutputs, FreezeEntry, GB_SM83_MASK, GbMapperDebug, LastWriter,
+    ListingLine, Location, MemorySearchPage, MemorySearchRefinement, MemorySearchRequest,
+    MemorySearchRevision, MemorySearchSummary, MutationOrigin, Probe, ProfileCost, ProfilerView,
+    Register, RegisterPoke, Rule, RuleHit, RuleId, RuleStatus, RunControl, RunOutcome, SourceId,
+    StepUnit, StopReason, Time, TraceConfig, TraceCpuMask, TraceLogView, TranscriptView, VideoOut,
 };
 use top_probe::gb::{self as probe_gb, GbDisassembled};
 
 use super::{GbSession, apply_cheats, panel_x, state};
 use crate::{
     IntegrityClaim, PauseHandle,
-    debug::gb::{
-        BUS, CPUS, GbBankedRule, HRAM, IE, OAM, SM83, SOURCES, SPACES, SRAM, VRAM, WRAM,
-        evaluate_gb_expression, gb_beam_position, gb_listing, gb_location, gb_registers,
-        peek_physical_byte, physical_len,
+    debug::{
+        gb::{
+            BUS, CPUS, GbBankedRule, HRAM, IE, OAM, SM83, SOURCES, SPACES, SRAM, VRAM, WRAM,
+            evaluate_gb_expression, gb_beam_position, gb_listing, gb_location, gb_registers,
+            peek_physical_byte, physical_len,
+        },
+        gb_cdl::has_flat_sram,
+        gb_tools::{GbTools, gb_bank_count, gb_mapper_view, gb_peek_banked_slice},
     },
     system::stopped,
 };
@@ -315,6 +321,66 @@ impl GbSession {
         evaluate_gb_expression(&self.system, source)
     }
 
+    /// Side-effect-free banked memory read directly from `(region, bank)` at `addr` (`#832`).
+    ///
+    /// # Errors
+    /// Refuses detached/claimed sessions or out-of-range `(region, bank, addr)`.
+    pub fn peek_banked(
+        &self,
+        region: GbMemoryRegion,
+        bank: u16,
+        addr: u16,
+        out: &mut [u8],
+    ) -> Result<(), DebugError> {
+        self.admit_probe()?;
+        gb_peek_banked_slice(&self.system, region, bank, addr, out)
+    }
+
+    /// Number of banks in a banked physical space (`ROM`, `VRAM`, `SRAM`, `WRAM`) (`#832`).
+    #[must_use]
+    pub fn bank_count(&self, space: AddressSpace) -> Option<u16> {
+        gb_bank_count(&self.system, space)
+    }
+
+    /// Read recorded CDL flags for a specific bank of `ROM`, `VRAM`, `SRAM`, or `WRAM` (`#832`).
+    ///
+    /// # Errors
+    /// Refuses detached/claimed sessions, disabled CDL, or invalid bank/range.
+    pub fn cdl_read_bank(
+        &self,
+        space: AddressSpace,
+        bank: u16,
+        offset_in_bank: usize,
+        len: usize,
+    ) -> Result<Vec<CdlFlags>, DebugError> {
+        self.admit_probe()?;
+        self.debug
+            .tools
+            .cdl_read_bank(space, bank, offset_in_bank, len)
+    }
+
+    /// Summarize CDL flags for a single bank of `ROM`, `VRAM`, `SRAM`, or `WRAM` (`#832`).
+    ///
+    /// # Errors
+    /// Refuses detached/claimed sessions, disabled CDL, or invalid bank/space.
+    pub fn cdl_bank_summary(
+        &self,
+        space: AddressSpace,
+        bank: u16,
+    ) -> Result<CdlSpaceSummary, DebugError> {
+        self.admit_probe()?;
+        self.debug.tools.cdl_bank_summary(space, bank)
+    }
+
+    /// Aggregated SM83 profiler totals grouped by bank identity (`#832`).
+    ///
+    /// # Errors
+    /// Refuses detached/claimed sessions or disabled profiler.
+    pub fn profiler_bank_totals(&self) -> Result<Vec<(Option<u16>, ProfileCost)>, DebugError> {
+        self.admit_probe()?;
+        self.debug.tools.profiler_bank_totals()
+    }
+
     /// Run one logical frame with ADR-0013 stop-and-replay support, retaining
     /// canonical A/V prefixes across mid-frame stops.
     ///
@@ -504,19 +570,32 @@ impl GbSession {
     }
 
     fn run_debug_pass(&mut self, horizon: Time) -> top_core::gb::GbDebugRun {
+        let from = self.cut();
+        let pass_horizon = self.debug.tool_chunk_horizon(from, horizon);
         let mut workspace = GbFrameWorkspace {
             recovery: &mut self.states.recovery,
             equality: &mut self.states.equality,
         };
         let system = &mut self.system;
         let observer = &mut self.debug.observer;
-        self.capture.with_sink(|sink| {
+        let run = self.capture.with_sink(|sink| {
             let mut staged = StagedAv::new(sink.video);
-            let run =
-                system.gb_run_frame_debug(observer, horizon, &mut workspace, Some(&mut staged));
+            let run = system.gb_run_frame_debug(
+                observer,
+                pass_horizon,
+                &mut workspace,
+                Some(&mut staged),
+            );
             staged.flush_pcm(sink.audio);
             run
-        })
+        });
+        if matches!(
+            run.outcome,
+            GbDebugOutcome::Reached(_) | GbDebugOutcome::Stopped { .. }
+        ) {
+            self.debug.consume_pass_events(&self.system, from);
+        }
+        run
     }
 
     fn seal_debug_frame(
@@ -629,7 +708,13 @@ impl Probe for GbSession {
     fn editable_spaces(&self) -> Vec<AddressSpace> {
         [WRAM, VRAM, OAM, HRAM, IE, SRAM]
             .into_iter()
-            .filter(|&space| self.memory_len(space).is_some())
+            .filter(|&space| {
+                if space == SRAM {
+                    has_flat_sram(&self.system) && self.memory_len(space).is_some()
+                } else {
+                    self.memory_len(space).is_some()
+                }
+            })
             .collect()
     }
 
@@ -764,8 +849,33 @@ impl Probe for GbSession {
             .ok_or(DebugError::InvalidTarget)
     }
 
-    fn last_writer(&self, _: AddressSpace, _: u64) -> Result<LastWriter, DebugError> {
-        Err(DebugError::Unsupported)
+    fn last_writer_tracking(&self) -> Option<bool> {
+        self.admit_probe()
+            .ok()
+            .map(|()| self.debug.tools.last_writer_tracking())
+    }
+
+    fn set_last_writer_tracking(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.admit_probe()?;
+        self.debug
+            .tools
+            .set_last_writer_tracking(&self.system, enabled);
+        self.debug.sync_collectors();
+        Ok(())
+    }
+
+    fn last_writer_storage(
+        &self,
+        space: AddressSpace,
+        address: u64,
+    ) -> Option<(AddressSpace, u64)> {
+        self.admit_probe().ok()?;
+        GbTools::last_writer_storage(&self.system, space, address)
+    }
+
+    fn last_writer(&self, storage: AddressSpace, offset: u64) -> Result<LastWriter, DebugError> {
+        self.admit_probe()?;
+        self.debug.tools.last_writer(&self.system, storage, offset)
     }
 
     fn write(
@@ -901,5 +1011,157 @@ impl Probe for GbSession {
         self.admit_freeze()?;
         self.debug.clear_freezes();
         Ok(())
+    }
+
+    // -----------------------------------------------------------------------
+    // DBG-5: memory search, trace, per-bank CDL, profiler, and mapper panel
+    // -----------------------------------------------------------------------
+
+    fn memory_search_start(
+        &mut self,
+        request: MemorySearchRequest,
+    ) -> Result<MemorySearchSummary, DebugError> {
+        self.admit_probe()?;
+        self.debug.tools.search_start(&self.system, request)
+    }
+
+    fn memory_search_refine(
+        &mut self,
+        refinement: MemorySearchRefinement,
+    ) -> Result<MemorySearchSummary, DebugError> {
+        self.admit_probe()?;
+        self.debug.tools.search_refine(&self.system, refinement)
+    }
+
+    fn memory_search_page(
+        &self,
+        offset: usize,
+        limit: usize,
+    ) -> Result<MemorySearchPage, DebugError> {
+        self.admit_probe()?;
+        self.debug.tools.search_page(offset, limit)
+    }
+
+    fn memory_search_clear(&mut self) -> Result<(), DebugError> {
+        self.admit_probe()?;
+        self.debug.tools.search_clear();
+        Ok(())
+    }
+
+    fn freeze_memory_search_result(
+        &mut self,
+        revision: &MemorySearchRevision,
+        address: u64,
+    ) -> Result<u64, DebugError> {
+        self.admit_freeze()?;
+        let (space, width) =
+            self.debug
+                .tools
+                .verify_search_freeze(&self.system, revision, address)?;
+        self.debug.add_freeze(&self.system, space, address, width)
+    }
+
+    fn trace_cpus(&self) -> TraceCpuMask {
+        if self.admit_probe().is_ok() {
+            GB_SM83_MASK
+        } else {
+            TraceCpuMask::NONE
+        }
+    }
+
+    fn trace_cpu_choices(&self) -> Vec<(TraceCpuMask, &'static str)> {
+        if self.admit_probe().is_ok() {
+            alloc::vec![(GB_SM83_MASK, "SM83")]
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn trace_config(&self) -> Option<TraceConfig> {
+        self.admit_probe()
+            .ok()
+            .and_then(|()| self.debug.tools.trace_config())
+    }
+
+    fn set_trace_logging(&mut self, config: Option<TraceConfig>) -> Result<(), DebugError> {
+        self.admit_probe()?;
+        self.debug.tools.set_trace_logging(config)?;
+        self.debug.sync_collectors();
+        Ok(())
+    }
+
+    fn trace_log(&self) -> Result<TraceLogView, DebugError> {
+        self.admit_probe()?;
+        Ok(self.debug.tools.trace_log())
+    }
+
+    fn clear_trace_log(&mut self) -> Result<(), DebugError> {
+        self.admit_probe()?;
+        self.debug.tools.clear_trace_log()
+    }
+
+    fn cdl_config(&self) -> Option<CdlConfig> {
+        self.admit_probe()
+            .ok()
+            .and_then(|()| self.debug.tools.cdl_config())
+    }
+
+    fn set_cdl_logging(&mut self, config: Option<CdlConfig>) -> Result<(), DebugError> {
+        self.admit_probe()?;
+        self.debug.tools.set_cdl_logging(&self.system, config)?;
+        self.debug.sync_collectors();
+        Ok(())
+    }
+
+    fn cdl_read(
+        &self,
+        space: AddressSpace,
+        offset: u64,
+        len: usize,
+    ) -> Result<Vec<CdlFlags>, DebugError> {
+        self.admit_probe()?;
+        self.debug.tools.cdl_read(space, offset, len)
+    }
+
+    fn cdl_summary(&self) -> Result<CdlSummary, DebugError> {
+        self.admit_probe()?;
+        Ok(self.debug.tools.cdl_summary())
+    }
+
+    fn clear_cdl(&mut self) -> Result<(), DebugError> {
+        self.admit_probe()?;
+        self.debug.tools.clear_cdl()
+    }
+
+    fn profiler_enabled(&self) -> Option<bool> {
+        self.admit_probe()
+            .ok()
+            .map(|()| self.debug.tools.profiler_enabled())
+    }
+
+    fn set_profiler(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.admit_probe()?;
+        self.debug.tools.set_profiler(&self.system, enabled);
+        self.debug.sync_collectors();
+        Ok(())
+    }
+
+    fn profiler_view(&self) -> Result<ProfilerView, DebugError> {
+        self.admit_probe()?;
+        self.debug.tools.profiler_view()
+    }
+
+    fn clear_profiler(&mut self) -> Result<(), DebugError> {
+        self.admit_probe()?;
+        self.debug.tools.clear_profiler(&self.system)
+    }
+
+    fn gb_mapper_supported(&self) -> bool {
+        self.admit_probe().is_ok()
+    }
+
+    fn gb_mapper_view(&self) -> Result<GbMapperDebug, DebugError> {
+        self.admit_probe()?;
+        Ok(gb_mapper_view(&self.system))
     }
 }
