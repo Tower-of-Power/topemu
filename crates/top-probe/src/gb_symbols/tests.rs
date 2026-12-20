@@ -74,7 +74,7 @@ L:A$main$6:14003
 L:C$../outside.c$1$1$0:34000
 ";
 
-fn addr(bank: u16, addr: u16) -> GbSymbolAddress {
+const fn addr(bank: u16, addr: u16) -> GbSymbolAddress {
     GbSymbolAddress::new(bank, addr)
 }
 
@@ -114,7 +114,13 @@ fn sectioned_wla_and_sdcc_linker_maps_keep_names_in_import_order() {
     assert_eq!(symbols.lookup("_draw"), Some(addr(10, 0x4003)));
     assert_eq!(symbols.lookup("_frame"), Some(addr(1, 0xa000)));
     assert_eq!(symbols.lookup("_input"), Some(addr(0, 0xc000)));
-    assert_eq!(symbols.entries().next().unwrap().origin, "demo.sym");
+    let mut aliases = symbols
+        .entries()
+        .filter(|entry| entry.address == addr(1, 0x4000))
+        .map(|entry| (entry.name, entry.origin));
+    assert_eq!(aliases.next(), Some(("DrawTitle", "demo.sym")));
+    assert_eq!(aliases.next(), Some(("_render", "demo.noi")));
+    assert_eq!(aliases.next(), None);
 }
 
 #[test]

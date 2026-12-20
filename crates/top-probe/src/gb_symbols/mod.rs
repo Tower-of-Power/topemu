@@ -14,6 +14,8 @@
 //! 3. WLA-DX `.sym` imports the `[labels]` and `[symbols]` address tables.
 //!    Definitions, breakpoints, and assembly line metadata are omitted. \[4]
 //! 4. SDCC `.cdb` C line records use the same linked addresses as NoICE.
+//!    The importer reads only `L:C$` records below `$8000`, skipping assembly
+//!    `L:A$` records.
 //!    Lines extend to the next record in the same bank and bus window, up to
 //!    32 bytes. A trailing row covers one byte. Later records at the same
 //!    address win within a file. \[2]\[5]
