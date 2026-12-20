@@ -38,6 +38,7 @@ sha1 = { version = "0.10", default-features = false }
 sha2 = { version = "0.10", default-features = false }
 top-bus = { path = "../top-bus" }
 top-audio = { path = "../top-audio" }
+top-gb-apu = { path = "../top-gb-apu" }
 top-m68000 = { path = "../top-m68000" }
 top-state = { path = "../top-state" }
 top-time = { path = "../top-time" }
