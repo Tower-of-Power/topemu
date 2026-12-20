@@ -230,6 +230,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             integer_scaling: self.integer_scaling,
             fullscreen,
             notice,
+            audience: self.audience,
         };
         self.vdp_viewers.set_capture_ready(
             self.presenter
@@ -315,6 +316,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             }
             if !fullscreen
                 && !status_model.integrity
+                && self.audience.is_developer()
                 && let Some(game) = &self.game
                 && let Some(command) = self.debugger.show_console(ui, &game.view)
             {
@@ -322,6 +324,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             }
             if !fullscreen
                 && !status_model.integrity
+                && self.audience.is_developer()
                 && let Some(game) = &self.game
                 && self.debugger.show_memory_windows(ui, &game.view)
             {
@@ -435,6 +438,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         controller.as_deref(),
                     )),
                     achievements: Some(&ra_settings),
+                    audience: self.audience,
                 },
             );
             if let Some(import) = &self.import
@@ -783,6 +787,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
     }
 
+    #[allow(clippy::too_many_lines)] // Keep each manager action with its dispatch and feedback.
     fn handle_neogeo_manager(&mut self, action: top_ui::neogeo_manager::ManagerAction) {
         use top_runtime::{Command, NeoGeoCabinetAction};
         use top_session::neogeo_persist::{CardId, Store};

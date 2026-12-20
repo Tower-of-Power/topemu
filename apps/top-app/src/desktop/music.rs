@@ -84,10 +84,12 @@ impl Schedule {
             })
         } else if song.target == System::NeoGeo {
             let compiled = compiler::neogeo::compile(song, subsong, options)?;
+            let end = compiled.end_time();
+            let loop_tick = compiled.loop_time();
             let vb = (!compiled.vb.is_empty()).then(|| Arc::from(compiled.vb));
             Ok(Self {
-                end: compiled.end_time(),
-                loop_tick: compiled.loop_time(),
+                end,
+                loop_tick,
                 events: EditorEvents::NeoGeo(
                     Arc::new(compiled.events),
                     compiled.board,

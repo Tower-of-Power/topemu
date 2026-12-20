@@ -1114,13 +1114,13 @@ impl NeoGeoMachine {
                 InputSource::Pad4 => self.controls.peripherals.set_extra_pad(1, event.data),
                 InputSource::ExtraStarts => self.controls.peripherals.set_extra_starts(event.data),
                 InputSource::MahjongRow0 => {
-                    self.controls.peripherals.set_mahjong_row(0, event.data)
+                    self.controls.peripherals.set_mahjong_row(0, event.data);
                 }
                 InputSource::MahjongRow1 => {
-                    self.controls.peripherals.set_mahjong_row(1, event.data)
+                    self.controls.peripherals.set_mahjong_row(1, event.data);
                 }
                 InputSource::MahjongRow2 => {
-                    self.controls.peripherals.set_mahjong_row(2, event.data)
+                    self.controls.peripherals.set_mahjong_row(2, event.data);
                 }
                 InputSource::TrackballX => self
                     .controls
@@ -1489,12 +1489,12 @@ impl System<NeoGeo> {
         }
         let mut slots: [Option<Cartridge>; memory::MAX_SLOTS] = core::array::from_fn(|_| None);
         for (dst, src) in slots.iter_mut().zip(cartridges.iter()) {
-            *dst = src.clone();
+            dst.clone_from(src);
         }
         let mut rams: [CartRamBoot; memory::MAX_SLOTS] =
             core::array::from_fn(|_| CartRamBoot::default());
         for (dst, src) in rams.iter_mut().zip(cart_rams.iter()) {
-            *dst = src.clone();
+            dst.clone_from(src);
         }
         Self::neogeo_boot_inner(
             Some(variant),
@@ -1575,6 +1575,7 @@ impl System<NeoGeo> {
     }
 
     #[allow(clippy::too_many_arguments)] // Combines variant, multi-slot, controller and cart-RAM boot inputs.
+    #[allow(clippy::too_many_lines)] // Validate one boot configuration before constructing the machine.
     fn neogeo_boot_inner(
         variant: Option<BoardVariant>,
         board: Board,

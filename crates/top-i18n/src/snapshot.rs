@@ -216,6 +216,7 @@ thread_local! {
 /// Run `f` with `locale` bound to this thread, restoring the previous
 /// binding afterwards (also when `f` panics). The desktop wraps each UI
 /// pass in it, so every [`t!`](crate::t) in the pass sees one language.
+#[must_use]
 pub fn with_locale<R>(locale: &LocaleSnapshot, f: impl FnOnce() -> R) -> R {
     struct Restore(Option<LocaleSnapshot>);
     impl Drop for Restore {
@@ -312,7 +313,7 @@ mod tests {
     fn binding_is_restored_after_a_panic() {
         let pseudo = LocaleSnapshot::for_tag("en-XA");
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            with_locale(&pseudo, || panic!("in a pass"));
+            let _ = with_locale(&pseudo, || -> u8 { panic!("in a pass") });
         }));
         assert!(result.is_err());
         assert!(!active().is_pseudo());

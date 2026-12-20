@@ -178,18 +178,18 @@ fn ips_bps_and_ups_patches_apply_per_normalized_region_and_change_identity() {
         },
     ];
 
-    let patched = apply_region_patches(&image, &patches).unwrap();
-    assert_ne!(patched.identity(), base_id);
-    assert_eq!(patched.p(), expected_p.as_slice());
-    assert_eq!(patched.s(), expected_s.as_slice());
-    assert_eq!(patched.m1(), expected_m1.as_slice());
+    let output = apply_region_patches(&image, &patches).unwrap();
+    assert_ne!(output.identity(), base_id);
+    assert_eq!(output.p(), expected_p.as_slice());
+    assert_eq!(output.s(), expected_s.as_slice());
+    assert_eq!(output.m1(), expected_m1.as_slice());
     // Untouched regions remain byte-identical.
-    assert_eq!(patched.va(), image.region(Region::VA).unwrap());
-    assert_eq!(patched.vb(), image.region(Region::VB));
-    assert_eq!(patched.c(), image.region(Region::C).unwrap());
+    assert_eq!(output.va(), image.region(Region::VA).unwrap());
+    assert_eq!(output.vb(), image.region(Region::VB));
+    assert_eq!(output.c(), image.region(Region::C).unwrap());
     // Applying an empty patch list preserves the original identity.
-    let unpatched = apply_cartridge_patches(&patched, &[]).unwrap();
-    assert_eq!(unpatched.identity(), patched.identity());
+    let unpatched = apply_cartridge_patches(&output, &[]).unwrap();
+    assert_eq!(unpatched.identity(), output.identity());
 }
 
 #[test]

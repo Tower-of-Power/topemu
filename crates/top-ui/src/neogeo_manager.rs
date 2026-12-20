@@ -90,6 +90,7 @@ fn multislot_board_info(key: &str) -> (&'static str, &'static str, u8) {
 
 /// Immutable snapshot rendered by [`ManagerWindow`].
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[allow(clippy::struct_excessive_bools)] // Independent cabinet and card status flags.
 pub struct ManagerModel {
     pub board_name: String,
     pub is_mvs: bool,
@@ -159,7 +160,7 @@ impl ManagerWindow {
         let mut action = None;
         let mut keep_open = self.open;
         Window::new("Memory card & cabinet")
-            .id(Id::new("neogeo_manager_window"))
+            .id(Id::unique("neogeo_manager_window"))
             .open(&mut keep_open)
             .collapsible(false)
             .resizable(true)
@@ -178,6 +179,7 @@ impl ManagerWindow {
     }
 }
 
+#[allow(clippy::too_many_lines)] // Keep the manager sections and their actions together.
 fn draw_contents(
     ui: &mut Ui,
     model: &ManagerModel,
@@ -207,11 +209,7 @@ fn draw_contents(
 
     ui.add_space(space::MD);
     ui.label(text::label("Memory card (2 KiB JEIDA)"));
-    if !model.has_card_slot {
-        ui.label(text::help(
-            "This board variant has no physical memory-card slot. Card reads return open bus.",
-        ));
-    } else {
+    if model.has_card_slot {
         ui.horizontal_wrapped(|ui| {
             let status = if model.card_inserted {
                 "Inserted"
@@ -275,15 +273,15 @@ fn draw_contents(
                     }
                 });
         }
+    } else {
+        ui.label(text::help(
+            "This board variant has no physical memory-card slot. Card reads return open bus.",
+        ));
     }
 
     ui.add_space(space::MD);
     ui.label(text::label("Cabinet & backup RAM"));
-    if !model.is_mvs {
-        ui.label(text::help(
-            "AES home consoles have no cabinet backup RAM, DIP switches, or RTC battery.",
-        ));
-    } else {
+    if model.is_mvs {
         let cab_id = model.cabinet_id.as_deref().unwrap_or("—");
         ui.label(format!(
             "Cabinet ID: {cab_id}   ·   64 KiB backup RAM (gen {})",
@@ -314,6 +312,10 @@ fn draw_contents(
                 }
             });
         }
+    } else {
+        ui.label(text::help(
+            "AES home consoles have no cabinet backup RAM, DIP switches, or RTC battery.",
+        ));
     }
 
     if model.slot_count > 1 {
@@ -321,7 +323,7 @@ fn draw_contents(
         ui.label(text::label("Multi-slot cabinet"));
         ui.horizontal_wrapped(|ui| {
             Chip::new(
-                format!("Slot {} / {}", model.active_slot + 1, model.slot_count),
+                &format!("Slot {} / {}", model.active_slot + 1, model.slot_count),
                 Tone::Accent,
             )
             .small()
@@ -333,7 +335,7 @@ fn draw_contents(
             for idx in 0..model.slot_count {
                 let lit = model.marquee_lamp == Some(idx);
                 Chip::new(
-                    format!("M{}", idx + 1),
+                    &format!("M{}", idx + 1),
                     if lit { Tone::Success } else { Tone::Neutral },
                 )
                 .small()

@@ -43,7 +43,9 @@ pub(crate) const EN_US: &[(&str, &str)] = &[
 /// Problems in one catalogue: parse errors, junk, ids defined twice, and
 /// messages without a `# Context:` comment (ADR-0023 §4).
 fn problems(locale: &InstalledLocale, out: &mut Vec<String>) {
-    let mut seen = BTreeSet::new();
+    // Terms (`-x`) and messages (`x`) live in separate namespaces.
+    let mut seen_messages = BTreeSet::new();
+    let mut seen_terms = BTreeSet::new();
     for (file, source) in locale.files {
         let resource = match parser::parse(*source) {
             Ok(resource) => resource,
@@ -58,7 +60,7 @@ fn problems(locale: &InstalledLocale, out: &mut Vec<String>) {
             match entry {
                 Entry::Message(message) => {
                     let id = message.id.name;
-                    if !seen.insert(id) {
+                    if !seen_messages.insert(id) {
                         out.push(format!("{}/{file}: `{id}` is defined twice", locale.tag));
                     }
                     let context = message.comment.as_ref().is_some_and(|comment| {
@@ -76,7 +78,7 @@ fn problems(locale: &InstalledLocale, out: &mut Vec<String>) {
                 }
                 Entry::Term(term) => {
                     let id = term.id.name;
-                    if !seen.insert(id) {
+                    if !seen_terms.insert(id) {
                         out.push(format!("{}/{file}: `-{id}` is defined twice", locale.tag));
                     }
                 }

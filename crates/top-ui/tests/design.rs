@@ -132,6 +132,7 @@ impl Gallery {
         self
     }
 
+    #[allow(clippy::large_types_passed_by_value)] // The gallery mirrors the shell’s by-value model.
     fn frame(
         &mut self,
         model: ShellModel<'_>,
@@ -244,6 +245,7 @@ impl Gallery {
     }
 
     /// The same model twice: panels and modals settle on their second pass.
+    #[allow(clippy::large_types_passed_by_value)] // The gallery mirrors the shell’s by-value model.
     fn settled(&mut self, model: ShellModel<'_>) -> State {
         self.frame(model, [], |_, _| {});
         self.see().frame(model, [], |_, _| {})
@@ -362,6 +364,8 @@ fn running<'a>(slots: &'a [Option<SavedSlot<'a>>; SLOT_COUNT]) -> ShellModel<'a>
             board: Some(&BOARD),
             ..ShellStatus::default()
         },
+        // The full command set: the Player view hides the developer menus.
+        audience: top_ui::shell::Audience::Developer,
         ..ShellModel::default()
     }
 }
@@ -419,6 +423,7 @@ fn settings_window_opens_from_the_toolbar() {
         game_system: None,
         video_renderer: Some("SDL; OpenGL while a shader is on"),
         guest_diagnostics: None,
+        audience: top_ui::shell::Audience::Player,
         show_enhanced_psg: false,
         shared_console_note: None,
         shared_controls_note: None,
@@ -1091,8 +1096,10 @@ fn japanese_titles_have_glyphs_without_a_system_font() {
     output.textures_delta.clear();
 }
 
+/// UX-A1: the Developer view's guest diagnostic is a toast over the game,
+/// not a modal. It leads with Copy prompt; Close is beside it.
 #[test]
-fn guest_cards_lead_with_their_primary_button() {
+fn guest_toast_leads_with_copy_prompt() {
     use top_host_api::guest::{PLAYER_BODY, PLAYER_TITLE, PROMPT_OFFER};
     let mut gallery = gallery();
     let model = running(&EMPTY);
@@ -1108,58 +1115,29 @@ fn guest_cards_lead_with_their_primary_button() {
     gallery.frame(model, [], |_, _| {});
     gallery.shell.show_guest_diagnostic(GameId(1), card.clone());
     gallery.frame(model, [], |_, _| {});
-    let player = gallery.see().frame(model, [], |_, _| {});
-    assert!(player.node(Role::Dialog, PLAYER_TITLE).1.is_modal());
-    player.node(Role::Label, PLAYER_BODY);
-    // Close leads: the filled button at the row's right end, with the
-    // keyboard. The other button is one step to its left and next for Tab.
-    let focus = |state: &State, name: &str| {
-        assert_eq!(state.tree.focus, state.node(Role::Button, name).0, "{name}");
-    };
-    let left_of = |state: &State, a: &str, b: &str| {
-        let edge = |name| state.node(Role::Button, name).1.bounds().unwrap();
-        edge(a).x1 <= edge(b).x0
-    };
-    focus(&player, "Close");
-    assert!(left_of(&player, "I'm a developer", "Close"));
-    player.dump("guest-player");
-    // A pad's D-pad arrives as the arrow keys while a card is open.
-    let step = |gallery: &mut Gallery, key| {
-        gallery.frame(model, press(key), |_, _| {});
-        gallery.frame(model, [], |_, _| {})
-    };
-    focus(&step(&mut gallery, Key::ArrowLeft), "I'm a developer");
-    focus(&step(&mut gallery, Key::ArrowRight), "Close");
-    focus(&step(&mut gallery, Key::Tab), "I'm a developer");
-    focus(&step(&mut gallery, Key::Tab), "Close");
+    let developer = gallery.see().frame(model, [], |_, _| {});
+    assert!(developer.find(Role::Dialog, PLAYER_TITLE).is_none());
+    assert!(developer.find(Role::Dialog, &card.title).is_none());
+    assert!(developer.find(Role::Label, PLAYER_BODY).is_none());
+    developer.node(Role::Label, &card.title);
+    developer.node(Role::Label, &card.body);
+    developer.node(Role::Label, PROMPT_OFFER);
+    let edge = |state: &State, name| state.node(Role::Button, name).1.bounds().unwrap();
+    assert!(edge(&developer, "Copy prompt").x1 <= edge(&developer, "Close").x0);
+    developer.dump("guest-toast");
 
     gallery.frame(
         model,
-        [player.click(Role::Button, "I'm a developer")],
+        [developer.click(Role::Button, "Copy prompt")],
         |_, _| {},
     );
-    gallery.frame(model, [], |_, _| {});
-    let developer = gallery.see().frame(model, [], |_, _| {});
-    developer.node(Role::Dialog, &card.title);
-    developer.node(Role::Label, &card.body);
-    developer.node(Role::Label, PROMPT_OFFER);
-    // The same order on this card: the primary button, then to its left.
-    focus(&developer, "Copy prompt");
-    assert!(left_of(&developer, "Close", "Copy prompt"));
-    developer.dump("guest-developer");
-    focus(&step(&mut gallery, Key::ArrowLeft), "Close");
-    focus(&step(&mut gallery, Key::ArrowRight), "Copy prompt");
-    focus(&step(&mut gallery, Key::Tab), "Close");
-    focus(&step(&mut gallery, Key::Tab), "Copy prompt");
-
-    // Enter copies; the card stays and says so.
-    gallery.frame(model, press(Key::Enter), |_, _| {});
     let copied = gallery.see().frame(model, [], |_, _| {});
     copied.node(Role::Label, "Copied");
     copied.dump("guest-copied");
 }
 
 #[test]
+#[allow(clippy::too_many_lines)] // One settings fixture exercises availability and integrity.
 fn svp_clock_row_is_per_game_svp_only_and_integrity_locked() {
     use top_host_api::{OptionCategory, OptionDef, OptionSet};
     use top_ui::settings::{ApplySetting, CartridgeCoprocessor, CartridgePage};
@@ -1204,6 +1182,7 @@ fn svp_clock_row_is_per_game_svp_only_and_integrity_locked() {
             game_system: Some(top_ui::game_list::System::MegaDrive),
             video_renderer: None,
             guest_diagnostics: None,
+            audience: top_ui::shell::Audience::Player,
             show_enhanced_psg: false,
             shared_console_note: None,
             shared_controls_note: None,
@@ -1892,6 +1871,7 @@ const CORNERS: [[u8; 3]; 4] = [
     [237, 191, 55],
 ];
 
+#[allow(clippy::large_types_passed_by_value)] // The gallery mirrors the shell’s by-value model.
 fn render_hosted_viewer(gallery: &mut Gallery, model: ShellModel<'_>) {
     use top_ui::game_list::MediaSlot;
     let loading = gallery.frame(model, [], |_, _| {});
@@ -1965,7 +1945,7 @@ fn assert_viewer_corners(viewer: &State) {
 fn hosted_picture(slot: top_ui::game_list::MediaSlot) -> egui::ColorImage {
     use top_ui::game_list::MediaSlot;
     let (size, colour) = match slot {
-        MediaSlot::Front => ([66, 94], egui::Color32::from_rgb(41, 161, 130)),
+        MediaSlot::Front | MediaSlot::BoxBack => ([66, 94], egui::Color32::from_rgb(41, 161, 130)),
         MediaSlot::Title => ([160, 112], egui::Color32::from_rgb(181, 85, 104)),
         MediaSlot::Screenshot(_) => ([160, 112], egui::Color32::from_rgb(70, 125, 196)),
     };
@@ -2519,6 +2499,7 @@ const POCKET_BOARD: BoardReading<'_> = BoardReading {
 };
 
 /// Open the System menu of a running game and return its settled frame.
+#[allow(clippy::large_types_passed_by_value)] // The gallery mirrors the shell’s by-value model.
 fn system_menu(
     gallery: &mut Gallery,
     model: ShellModel<'_>,
@@ -2846,6 +2827,7 @@ fn atari_2600_cartridge_page_offers_schemes_and_says_which_one_runs() {
         game_system: Some(top_ui::game_list::System::Atari2600),
         video_renderer: None,
         guest_diagnostics: None,
+        audience: top_ui::shell::Audience::Player,
         show_enhanced_psg: false,
         shared_console_note: None,
         shared_controls_note: None,
@@ -2899,6 +2881,7 @@ fn atari_2600_settings_page_lists_the_console_rows() {
         game_system: Some(top_ui::game_list::System::Atari2600),
         video_renderer: None,
         guest_diagnostics: None,
+        audience: top_ui::shell::Audience::Player,
         show_enhanced_psg: false,
         shared_console_note: None,
         shared_controls_note: None,
@@ -2996,6 +2979,7 @@ fn atari_2600_controllers_page_offers_the_pointing_devices_and_the_keyboard() {
         game_system: Some(top_ui::game_list::System::Atari2600),
         video_renderer: None,
         guest_diagnostics: None,
+        audience: top_ui::shell::Audience::Player,
         show_enhanced_psg: false,
         shared_console_note: None,
         shared_controls_note: None,
@@ -3142,6 +3126,7 @@ fn the_pocket_bios_settings_controls_and_refusal_screens() {
         game_system: Some(top_ui::game_list::System::NeoGeoPocket),
         video_renderer: None,
         guest_diagnostics: None,
+        audience: top_ui::shell::Audience::Player,
         show_enhanced_psg: false,
         shared_console_note: None,
         shared_controls_note: None,
@@ -3408,6 +3393,7 @@ fn the_pocket_lcd_settings_are_on_the_console_page() {
         game_system: Some(top_ui::game_list::System::NeoGeoPocket),
         video_renderer: None,
         guest_diagnostics: None,
+        audience: top_ui::shell::Audience::Player,
         show_enhanced_psg: false,
         shared_console_note: None,
         shared_controls_note: None,
@@ -3468,6 +3454,7 @@ fn the_pocket_lcd_settings_are_on_the_console_page() {
     }
 }
 
+#[allow(clippy::too_many_lines)] // Keep the YM2610 fixture fields together.
 fn ym2610_sample(cartridge: bool) -> top_host_api::Ym2610Debug {
     use top_host_api::{
         MdFmChannel, MdFmEnvelopeStage, MdFmOperator, MdFmPitch, MdFmTimer, Time,
@@ -4067,6 +4054,7 @@ fn the_pocket_hle_bios_setting_states_its_limits_and_locks_under_integrity() {
         game_system: Some(top_ui::game_list::System::NeoGeoPocket),
         video_renderer: None,
         guest_diagnostics: None,
+        audience: top_ui::shell::Audience::Player,
         show_enhanced_psg: false,
         shared_console_note: None,
         shared_controls_note: None,

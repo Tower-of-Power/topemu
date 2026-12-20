@@ -404,6 +404,14 @@ fn assert_atomic_rejections(
 #[test]
 #[allow(clippy::too_many_lines)]
 fn integrity_claim_gates_refuse_speed_protection_universe_diagnostic_and_missing_evidence() {
+    struct Sink<'a>(&'a mut Vec<u8>);
+    impl StateSink for Sink<'_> {
+        fn write(&mut self, data: &[u8]) -> Result<(), StateError> {
+            self.0.extend_from_slice(data);
+            Ok(())
+        }
+    }
+
     use top_core::ngcd::{
         CdSpeed, HARDCORE_PROTECTION_NOTICE, NgcdOptions, ProtectionMode, ProtectionRules,
     };
@@ -546,13 +554,6 @@ fn integrity_claim_gates_refuse_speed_protection_universe_diagnostic_and_missing
             Err(EventError::Refused)
         );
         let mut bytes = Vec::new();
-        struct Sink<'a>(&'a mut Vec<u8>);
-        impl StateSink for Sink<'_> {
-            fn write(&mut self, data: &[u8]) -> Result<(), StateError> {
-                self.0.extend_from_slice(data);
-                Ok(())
-            }
-        }
         eligible
             .save_state(StateContext::File, &mut Sink(&mut bytes))
             .unwrap();

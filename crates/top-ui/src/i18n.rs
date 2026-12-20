@@ -58,7 +58,10 @@ pub fn language_picker(ui: &mut Ui, id_salt: &str) -> Option<LanguageSetting> {
         choices.push(current);
     }
     let mut chosen = current;
-    ComboBox::new(("language picker", id_salt), t!("settings-language-label"))
+    // Laid out like the View selector beside it (UX-A1): a quiet label,
+    // then the combo box it names.
+    let label = ui.label(crate::design::text::help(t!("settings-language-label")));
+    let response = ComboBox::from_id_salt(("language picker", id_salt))
         .selected_text(choice_name(current, auto))
         .show_ui(ui, |ui| {
             for choice in choices {
@@ -66,7 +69,9 @@ pub fn language_picker(ui: &mut Ui, id_salt: &str) -> Option<LanguageSetting> {
             }
         })
         .response
+        .labelled_by(label.id)
         .on_hover_text(t!("settings-language-label.tooltip"));
+    crate::design::focus_ring(ui, &response);
     (chosen != current).then_some(chosen)
 }
 
@@ -76,6 +81,10 @@ thread_local! {
 
 /// [`Painter::text`] for product text: paints exactly as it does, and
 /// records the string while [`record_painted`] is active on this thread.
+#[allow(
+    clippy::must_use_candidate,
+    reason = "painting return rect is often ignored by callers"
+)]
 pub fn paint_text(
     painter: &Painter,
     pos: Pos2,
@@ -95,6 +104,7 @@ pub fn paint_text(
 
 /// Run `f` and return what it painted through [`paint_text`], in order.
 /// Nested recordings each see their own strings.
+#[must_use]
 pub fn record_painted<R>(f: impl FnOnce() -> R) -> (R, Vec<String>) {
     struct Restore(Option<Vec<String>>);
     impl Drop for Restore {

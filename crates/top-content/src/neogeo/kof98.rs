@@ -254,7 +254,7 @@ mod tests {
     #[test]
     fn descramble_p_preserves_prefix_gathers_first_mib_and_relocates_upper_four_mib() {
         let mut raw = vec![0u8; P_BYTES];
-        for (index, chunk) in raw.chunks_exact_mut(2).enumerate() {
+        for (index, chunk) in raw.as_chunks_mut::<2>().0.iter_mut().enumerate() {
             chunk.copy_from_slice(&tag(index));
         }
         // Distinct markers for each of the four plain MiBs ($200000..$5FFFFF).

@@ -140,13 +140,7 @@ fn read_saves(
     family: Option<Family>,
     pbc: bool,
 ) -> SidebarFacts {
-    let files = match family {
-        Some(
-            family @ (Family::MasterSystem | Family::GameGear | Family::Sg1000 | Family::Sc3000),
-        ) => Some(z80_files(folders, config, key, family, pbc)),
-        _ => folders.library_save_files(config, key),
-    };
-    let Some(files) = files else {
+    let Some(files) = save_files(folders, config, key, family, pbc) else {
         return SidebarFacts::default();
     };
     let save_ram = fs::metadata(&files.save)
@@ -166,6 +160,23 @@ fn read_saves(
         save_ram,
         slots,
         ..SidebarFacts::default()
+    }
+}
+
+/// The save files of a library game, as the sidebar and the recent-saves
+/// query find them. May list a directory; call it off the UI thread.
+pub(super) fn save_files(
+    folders: &Folders,
+    config: &Config,
+    key: &str,
+    family: Option<Family>,
+    pbc: bool,
+) -> Option<GameFiles> {
+    match family {
+        Some(
+            family @ (Family::MasterSystem | Family::GameGear | Family::Sg1000 | Family::Sc3000),
+        ) => Some(z80_files(folders, config, key, family, pbc)),
+        _ => folders.library_save_files(config, key),
     }
 }
 

@@ -1128,7 +1128,7 @@ pub fn inspect_bytes(bytes: &[u8]) -> Option<Entry> {
     let len = bytes.len();
     if !Role::ALL
         .iter()
-        .any(|role| role.stored_lengths().iter().any(|l| *l as u64 == len))
+        .any(|role| role.stored_lengths().contains(&len))
     {
         return None;
     }

@@ -137,7 +137,7 @@ fn find_set_archive(sets_dir: &std::path::Path, set_name: &str) -> Option<PathBu
 
 fn run_qual_rows(args: impl Iterator<Item = OsString>) -> Result<(), String> {
     let opts = QualRowsOptions::parse(args)?;
-    let catalogue = recipe::builtin().map_err(|e| e.to_string())?;
+    let catalogue = recipe::builtin().map_err(ToString::to_string)?;
     let inv = inventory::builtin().ok();
     let pool = if opts.devices_only {
         None
@@ -317,6 +317,7 @@ impl Options {
     }
 }
 
+#[allow(clippy::too_many_lines)] // Keep qualification setup and report generation together.
 pub(super) fn run_qualify(args: impl Iterator<Item = OsString>) -> Result<(), String> {
     let collected: Vec<OsString> = args.collect();
     if collected.iter().any(|a| a == "--qual-rows") {
@@ -332,7 +333,7 @@ pub(super) fn run_qualify(args: impl Iterator<Item = OsString>) -> Result<(), St
         ));
     }
 
-    let catalogue = recipe::builtin().map_err(|e| e.to_string())?;
+    let catalogue = recipe::builtin().map_err(ToString::to_string)?;
     let inv = inventory::builtin().ok();
     let loaded_cart = opts
         .cart

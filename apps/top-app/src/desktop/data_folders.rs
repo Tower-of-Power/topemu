@@ -150,6 +150,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     }
                     self.saved_view = library_view::load(&self.config.settings);
                     self.shell.library.view = self.saved_view;
+                    self.audience = library_view::audience(&self.config.settings);
                     self.database_online.store(
                         self.config
                             .settings

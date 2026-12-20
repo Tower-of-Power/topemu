@@ -216,6 +216,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
         browse
     }
+    #[allow(clippy::too_many_lines)] // Keep settings edit routing and dismissal rules together.
     pub(super) fn settings_edit(&mut self, edit: SettingsEdit, drawn: &[PathBuf]) -> bool {
         match edit {
             SettingsEdit::BrowseLocation(location) => self.pick_location = Some(location),
@@ -337,6 +338,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     self.cartridge_page = None;
                 }
             }
+            SettingsEdit::Audience(audience) => self.set_audience(audience),
             SettingsEdit::CartridgeBoard { game, choice } => {
                 if choice == AUTO_BOARD {
                     self.config.settings.game_boards.remove(&game);
@@ -652,6 +654,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         options.insert(other.to_owned(), value.to_owned());
     }
 
+    #[allow(clippy::too_many_lines)] // Keep each settings change with its persistence and runtime effects.
     pub(super) fn apply(&mut self, change: SettingsChange) -> io::Result<()> {
         self.diagnostic(format_args!(
             "Setting changed for {}: {} = {:?} ({:?})",
@@ -743,8 +746,6 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if desktop_only {
             if turns_off && self.shell.guest_diagnostic().is_some() {
                 self.shell.clear_guest_diagnostic();
-                self.guest.waiting.clear();
-                self.guest_closed();
             }
             return Ok(());
         }
@@ -875,22 +876,28 @@ pub(super) fn open_settings(
         return;
     }
     if output.commands.contains(&ShellCommand::OpenControls) {
-        let system = game.map(running_system).unwrap_or_else(|| {
-            if matches!(library_system, System::All | System::Unidentified) {
-                System::MegaDrive
-            } else {
-                library_system
-            }
-        });
+        let system = game.map_or_else(
+            || {
+                if matches!(library_system, System::All | System::Unidentified) {
+                    System::MegaDrive
+                } else {
+                    library_system
+                }
+            },
+            running_system,
+        );
         settings.open_controls_for(opener, system);
     } else if output.commands.contains(&ShellCommand::OpenBios) {
-        let system = game.map(running_system).unwrap_or_else(|| {
-            if matches!(library_system, System::All | System::Unidentified) {
-                System::MegaDrive
-            } else {
-                library_system
-            }
-        });
+        let system = game.map_or_else(
+            || {
+                if matches!(library_system, System::All | System::Unidentified) {
+                    System::MegaDrive
+                } else {
+                    library_system
+                }
+            },
+            running_system,
+        );
         settings.open_bios_for(opener, system);
     } else if output.commands.contains(&ShellCommand::OpenGameSettings) {
         if let Some(game) = game.filter(|game| !game.no_disc) {

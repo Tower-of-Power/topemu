@@ -15,7 +15,10 @@ pub use database::{
     CartridgeHashes, Compatibility, DatabaseGame, DatabaseHack, GameCheat, GameMedia, GameTrack,
     MediaFile,
 };
-pub use media::{MediaGame, MediaKey, MediaPlan, MediaRequest, MediaSlot};
+pub use media::{
+    BackdropChoice, ImageVariant, MediaEffect, MediaGame, MediaKey, MediaPlan, MediaRequest,
+    MediaSlot,
+};
 pub use sidebar::{AudioTrack, SidebarData, SidebarFacts, SidebarSlot, Soundtrack, Transport};
 pub use systems::{System, SystemInfo};
 pub use view::{Column, ColumnStyle, LibraryView, Sort, TileSize, ViewMode};
@@ -160,6 +163,8 @@ pub enum GameListCommand {
     Language(top_i18n::LanguageSetting),
     /// The library controls' Refresh button: rescan every folder.
     Refresh,
+    /// The first-run screen's "How will you use `TopEmu`?" answer.
+    SetAudience(crate::shell::Audience),
 }
 
 /// Folder and scan state supplied by the host.
@@ -279,6 +284,7 @@ impl Entry {
             slot: MediaSlot::Front,
             source: source.clone(),
             height,
+            effect: MediaEffect::Plain,
         })
     }
 
@@ -290,14 +296,16 @@ impl Entry {
             .database(database)
             .map_or(&[][..], |game| game.media.as_slice());
         let front = media.iter().find_map(|media| media.front.as_ref());
+        let back = media.iter().find_map(|media| media.back.as_ref());
         let title = media.iter().find_map(|media| media.title.as_ref());
         let shots = media
             .iter()
             .flat_map(|media| media.screenshots.iter())
-            .zip(1..=5);
+            .zip(1..=MediaSlot::SCREENSHOTS);
         front
             .into_iter()
             .map(|file| (MediaSlot::Front, file))
+            .chain(back.into_iter().map(|file| (MediaSlot::BoxBack, file)))
             .chain(title.into_iter().map(|file| (MediaSlot::Title, file)))
             .chain(shots.map(|(file, number)| (MediaSlot::Screenshot(number), file)))
     }
@@ -320,6 +328,7 @@ impl Entry {
             slot,
             source: file.clone(),
             height: 0,
+            effect: MediaEffect::Plain,
         })
     }
 }
@@ -361,6 +370,12 @@ pub struct GameList {
     scan_progress: Option<String>,
     /// The entry the host is loading, drawn with a spinner over it.
     launching: Option<GameId>,
+    /// The shell's view, copied on every pass. The first-run screen
+    /// preselects it.
+    pub(crate) audience: crate::shell::Audience,
+    /// Guest diagnostics each game reported in this session, listed in its
+    /// Details as notes for developers.
+    developer_notes: HashMap<GameId, Vec<crate::shell::GuestCard>>,
 }
 
 impl GameList {
@@ -507,6 +522,28 @@ impl GameList {
     ) {
         self.details.invalidate_saves();
         self.details_facts = Some((key, facts));
+    }
+
+    /// Keep a guest diagnostic `game` reported for its Details. The same
+    /// card is listed once.
+    pub fn add_developer_note(&mut self, game: GameId, card: crate::shell::GuestCard) {
+        let notes = self.developer_notes.entry(game).or_default();
+        if !notes.contains(&card) {
+            notes.push(card);
+        }
+    }
+
+    /// Forget the notes for developers of `game`.
+    pub fn clear_developer_notes(&mut self, game: GameId) {
+        self.developer_notes.remove(&game);
+    }
+
+    /// The notes for developers `game`'s Details lists.
+    #[must_use]
+    pub fn developer_notes(&self, game: GameId) -> &[crate::shell::GuestCard] {
+        self.developer_notes
+            .get(&game)
+            .map_or(&[][..], Vec::as_slice)
     }
 
     pub fn clear_sidebar_facts(&mut self) {
@@ -845,6 +882,7 @@ impl GameList {
                             slot,
                             source: file.clone(),
                             height: sidebar_height(ui, slot),
+                            effect: MediaEffect::Plain,
                         },
                         true,
                     );
@@ -873,6 +911,7 @@ impl GameList {
         self.pictures.set_plan(plan);
     }
 
+    #[allow(clippy::too_many_lines)] // Keep the selected entry details in display order.
     fn draw_details(
         &mut self,
         ui: &mut Ui,
@@ -909,12 +948,14 @@ impl GameList {
                     slot,
                     source: file.clone(),
                     height,
+                    effect: MediaEffect::Plain,
                 };
                 if slot == MediaSlot::Front {
                     cover = self.pictures.get(ui.ctx(), &key);
                 } else if sidebar_open {
                     pictures.push(sidebar::SidebarPicture {
                         label: match slot {
+                            MediaSlot::BoxBack => "Box back".into(),
                             MediaSlot::Title => "Title screen".into(),
                             MediaSlot::Screenshot(number) => format!("Screenshot {number}"),
                             MediaSlot::Front => unreachable!(),
@@ -953,6 +994,10 @@ impl GameList {
             viewer_unavailable,
             hosted_cover: entry.cover(&self.database, 0).is_some(),
             versions: &versions,
+            developer_notes: self
+                .developer_notes
+                .get(&selected)
+                .map_or(&[][..], Vec::as_slice),
         };
         let output = self.details.draw(
             ui,
@@ -1248,7 +1293,7 @@ impl GameList {
             && self.filter.text.trim().is_empty()
             && !self.filter.recently_played
         {
-            return draw_first_run(ui, &mut self.focus, &mut self.empty_widget);
+            return draw_first_run(ui, &mut self.focus, &mut self.empty_widget, self.audience);
         }
         let response = ui.interact(
             ui.available_rect_before_wrap(),
@@ -1754,6 +1799,7 @@ impl GameList {
     }
 
     /// Rebuild the visible rows after the catalog, the filter, the view or the sort changed.
+    #[allow(clippy::too_many_lines)] // Keep row filtering, sorting and selection in one rebuild.
     fn refresh(&mut self) {
         let recently_played = self.filter.recently_played;
         let in_view = |entry: &Entry| {
@@ -2061,6 +2107,7 @@ fn draw_first_run(
     ui: &mut Ui,
     focus: &mut ListFocus<GameId>,
     widget: &mut Option<egui::Id>,
+    audience: crate::shell::Audience,
 ) -> Option<GameListCommand> {
     ui.ctx().accesskit_node_builder(ui.unique_id(), |n| {
         n.set_role(Role::List);
@@ -2084,15 +2131,49 @@ fn draw_first_run(
             if button.clicked() {
                 command = Some(GameListCommand::AddFolder);
             }
-            // The player may not read English: the language comes first
-            // thing, before any folder (ADR-0023).
+            // Interface preferences follow the folder, one group each: the
+            // view (UX-A1) and the language (UX-B0). The player may not read
+            // English, so the Language picker is there before any folder.
             ui.add_space(space::LG);
-            if let Some(language) = crate::i18n::language_picker(ui, "first run") {
-                command = Some(GameListCommand::Language(language));
-            }
+            ui.horizontal_wrapped(|ui| {
+                ui.vertical(|ui| {
+                    if let Some(choice) = first_run_audience(ui, audience) {
+                        command = Some(GameListCommand::SetAudience(choice));
+                    }
+                });
+                ui.add_space(space::XL);
+                ui.vertical(|ui| {
+                    if let Some(language) = crate::i18n::language_picker(ui, "first run") {
+                        command = Some(GameListCommand::Language(language));
+                    }
+                });
+            });
         });
     });
     command
+}
+
+/// "How will you use `TopEmu`?": Play games (the Player view, preselected)
+/// or Make or debug games (the Developer view). Settings and Help change
+/// it later.
+fn first_run_audience(
+    ui: &mut Ui,
+    audience: crate::shell::Audience,
+) -> Option<crate::shell::Audience> {
+    ui.label(text::label("How will you use TopEmu?"));
+    let mut chosen = None;
+    for choice in crate::shell::Audience::ALL {
+        let radio = ui.radio(audience == choice, choice.first_run_label());
+        design::focus_ring(ui, &radio);
+        if radio.clicked() && audience != choice {
+            chosen = Some(choice);
+        }
+    }
+    ui.label(text::help(
+        "Make or debug games adds the debugger, frame stepping and the developer tools. \
+         You can change this in Settings or the Help menu.",
+    ));
+    chosen
 }
 
 pub(crate) fn format_size(bytes: u64) -> String {

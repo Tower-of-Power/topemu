@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The `en-XA` pseudo-locale harness (ADR-0023 §9).
 //!
-//! * Per-surface gates fail when a migrated surface shows text that did not
-//!   come from a catalogue. B0 migrates the Language picker, the Settings
-//!   footer and the first-run screen; later cuts add their surfaces here.
+//! * Per-surface gates fail when a migrated control shows text that did not
+//!   come from a catalogue. The gates name the nodes B0 migrated (the
+//!   Language picker, Done, and the first-run heading, help, button and list
+//!   name), not whole surfaces: the View selector and the first-run
+//!   audience question (UX-A1) share them and migrate in UX-B1.
 //! * `whole_app_report` never fails: it prints the `AccessKit` names and
 //!   painted strings that are still English literals, for UX-B1/B2 to promote
 //!   into gates as they migrate.
@@ -73,6 +75,7 @@ fn model<'a>(
         save_diagnostic_logs: None,
         enhanced_psg_running: None,
         achievements: None,
+        audience: top_ui::shell::Audience::default(),
     }
 }
 

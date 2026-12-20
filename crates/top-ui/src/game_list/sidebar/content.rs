@@ -442,7 +442,34 @@ impl Panel<'_> {
         {
             ui.ctx().copy_text(hash_text(hashes));
         }
+        self.developer_notes(ui, model);
         select_version
+    }
+
+    /// Guest diagnostics, quietly: the Player view's only trace of them,
+    /// and the Developer view's list after its toast closes (UX-A1). Each
+    /// keeps its Copy prompt.
+    fn developer_notes(&mut self, ui: &mut Ui, model: &Model<'_>) {
+        if model.developer_notes.is_empty() {
+            return;
+        }
+        ui.add_space(space::MD);
+        ui.label(text::label("Notes for developers"));
+        for (index, card) in model.developer_notes.iter().enumerate() {
+            ui.add_space(space::XS);
+            ui.label(text::help(card.title.as_str()));
+            if self
+                .button(
+                    ui,
+                    ("copy guest prompt", index),
+                    Button::secondary("Copy prompt").small(),
+                    false,
+                )
+                .clicked()
+            {
+                ui.ctx().copy_text(card.prompt.clone());
+            }
+        }
     }
 
     fn hacks(&mut self, ui: &mut Ui, model: &Model<'_>) -> Option<GameListCommand> {

@@ -86,6 +86,7 @@ pub(crate) struct DesktopOptions {
 }
 
 impl Default for DesktopOptions {
+    #[allow(clippy::too_many_lines)] // Keep the system-specific video option catalog together.
     fn default() -> Self {
         let md = MdSettings::default();
         let mut schema = md.schema().to_vec();
@@ -156,7 +157,7 @@ impl Default for DesktopOptions {
         let sms = eight_bit(top_session::SmsBoard::Sms2ExportNtsc);
         let gg = eight_bit(top_session::SmsBoard::GameGear3155378Ntsc);
         let sg1000 = eight_bit(top_session::SmsBoard::Sg1000Ntsc);
-        let sc3000 = eight_bit(top_session::SmsBoard::Sc3000Ntsc);
+        let sc_computer = eight_bit(top_session::SmsBoard::Sc3000Ntsc);
         let a2600 = a2600_options(&shader);
         let ngp = ngp_options(&shader);
         let neogeo = neogeo_options(&shader);
@@ -192,7 +193,7 @@ impl Default for DesktopOptions {
             sms,
             gg,
             sg1000,
-            sc3000,
+            sc3000: sc_computer,
             ngcd,
             a2600,
             ngp,

@@ -46,13 +46,13 @@
 //!    `$300000` bits 0..6, bit 7 always 1: select bit 0 selects A..G, bit 1
 //!    selects H..N, bit 2 selects PON, CHI, KAN, RON, REACH (bits 0..4; bits
 //!    5..6 read 1). Every selected row is combined by bitwise AND; selecting
-//!    zero bits reads `0xFF`. The panel result is ANDed with edge P1. The
+//!    zero bits reads `0xFF`. The panel result is combined by AND with edge P1. The
 //!    arcade panel has no select key. Contract: MAME (`single-source`). \[1]\[2]
 //! 2. **Irritating Maze trackball (S-NG-MVS quirk 17, U-2462).** `$300000`
 //!    returns the 8-bit wrapping X counter when select bit 0 is 0 and Y when
 //!    select bit 0 is 1 (`consensus` MAME/Geolith on select). Both axes are
 //!    reversed (MAME contract, U-2462). `$340000` returns active-low buttons
-//!    P1 A/B and P2 A/B on bits 4..7 with bits 0..3 high, ORing active-high
+//!    P1 A/B and P2 A/B on bits 4..7 with bits 0..3 high, combining by OR the active-high
 //!    trackball button bits with edge pad A/B bits so both bindings work.
 //!    Status B reports P1
 //!    start on bit 0 only (bits 1..3 high). On the 8-pin header, a rising edge

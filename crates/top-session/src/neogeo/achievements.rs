@@ -52,7 +52,7 @@
 //! 6. **Identity separation.** This map exposes runtime guest memory only.
 //!    Achievement content identification (arcade archive stem vs `.neo`
 //!    payload hash) is kept strictly separate in `top-content::neogeo` and
-//!    never enters TopEmu's verified set identity, savestate identity, or
+//!    never enters `TopEmu`'s verified set identity, savestate identity, or
 //!    replay identity.
 //!
 //! # Known unknowns

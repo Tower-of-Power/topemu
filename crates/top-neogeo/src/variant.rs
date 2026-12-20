@@ -998,17 +998,17 @@ mod tests {
 
     #[test]
     fn mv1b_and_mv1c_metadata_reflect_u2410() {
-        let mv1b = BoardVariant::Mv1B.spec();
-        assert_eq!(mv1b.chipset, Chipset::NeoGrc2);
-        assert!(mv1b.soldered_bios());
-        assert!(mv1b.no_sm1_note());
-        assert!(!mv1b.mask_rom_bios());
+        let grc2 = BoardVariant::Mv1B.spec();
+        assert_eq!(grc2.chipset, Chipset::NeoGrc2);
+        assert!(grc2.soldered_bios());
+        assert!(grc2.no_sm1_note());
+        assert!(!grc2.mask_rom_bios());
 
-        let mv1c = BoardVariant::Mv1C.spec();
-        assert_eq!(mv1c.chipset, Chipset::NeoGrz);
-        assert!(mv1c.soldered_bios());
-        assert!(mv1c.mask_rom_bios());
-        assert!(mv1c.vertical_slot());
+        let grz = BoardVariant::Mv1C.spec();
+        assert_eq!(grz.chipset, Chipset::NeoGrz);
+        assert!(grz.soldered_bios());
+        assert!(grz.mask_rom_bios());
+        assert!(grz.vertical_slot());
     }
 
     #[test]

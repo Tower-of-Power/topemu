@@ -23,6 +23,7 @@ pub use library::{Folder, FolderEdit, LibraryFolders, LibraryPictures, PictureCa
 
 use crate::design::{self, Tone, size, space, text};
 use crate::game_list::System;
+use crate::shell::Audience;
 use egui::{
     Align, Button, Checkbox, CollapsingHeader, ComboBox, FocusDirection, Id, IdSalt, Key, Layout,
     Modifiers, Response, RichText, Role, ScrollArea, Sense, Ui, vec2,
@@ -83,6 +84,9 @@ pub struct SettingsModel<'a> {
     pub enhanced_psg_running: Option<bool>,
     /// The "`RetroAchievements`" page of the global settings, if configured.
     pub achievements: Option<&'a AchievementsSettingsPage>,
+    /// The interface's view, chosen in the footer. Developer opens the
+    /// advanced folds, such as "Accuracy workarounds", by default.
+    pub audience: Audience,
 }
 
 /// Global host output controls shown on the Audio page.
@@ -246,6 +250,8 @@ pub enum SettingsEdit {
     /// The interface language from the footer's picker (ADR-0023). The
     /// shell saves it and gives the bridge a new locale snapshot.
     Language(top_i18n::LanguageSetting),
+    /// The footer's view selector: Player or Developer (UX-A1).
+    Audience(Audience),
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -675,8 +681,10 @@ impl OpenSettings {
         design::divider(ui, space::SM);
         let done = ui
             .horizontal(|ui| {
-                // Footer slots for Language (B0) and Audience (A1).
-                // Interface preferences live here, keeping the owner's page list intact.
+                // Interface preferences live here, keeping the owner's page
+                // list intact: the view (A1) and the Language (B0).
+                audience_selector(ui, model.audience, edits);
+                ui.add_space(space::MD);
                 if let Some(language) = crate::i18n::language_picker(ui, "settings footer") {
                     edits.push(SettingsEdit::Language(language));
                 }
@@ -1335,10 +1343,11 @@ impl OpenSettings {
             if wrote_section {
                 design::divider(ui, space::SM);
             }
-            // Folded by default; A1 will default it open in Developer view.
+            // Folded in the Player view, open in the Developer view. The
+            // view is part of the id, so switching it applies the default.
             CollapsingHeader::new("Accuracy workarounds")
-                .id_salt(("accuracy workarounds", system))
-                .default_open(false)
+                .id_salt(("accuracy workarounds", system, model.audience))
+                .default_open(model.audience.is_developer())
                 .show(ui, |ui| {
                     for (index, option) in hacks.iter().enumerate() {
                         if index > 0 {
@@ -2488,6 +2497,30 @@ fn master_volume_page(ui: &mut Ui, volume: &MasterVolumePage, edits: &mut Vec<Se
     ui.label(text::help(
         "100% uses the default level for each system. Loud peaks are softened to reduce distortion.",
     ));
+}
+
+/// The footer's "View: Player ▾" selector. Developer adds the debugger,
+/// frame stepping, the viewers and the developer tools to the shell.
+fn audience_selector(ui: &mut Ui, current: Audience, edits: &mut Vec<SettingsEdit>) {
+    let mut audience = current;
+    let label = ui.label(text::help("View"));
+    let picker = ComboBox::from_id_salt("settings audience")
+        .selected_text(audience.label())
+        .show_ui(ui, |ui| {
+            for choice in Audience::ALL {
+                ui.selectable_value(&mut audience, choice, choice.label());
+            }
+        });
+    let response = picker.response.labelled_by(label.id);
+    ui.ctx().accesskit_node_builder(response.id, |node| {
+        node.set_description(
+            "Developer adds the debugger, frame stepping and the developer tools.",
+        );
+    });
+    focus_ring(ui, &response);
+    if audience != current {
+        edits.push(SettingsEdit::Audience(audience));
+    }
 }
 
 fn diagnostic_logs_row(ui: &mut Ui, mut enabled: bool, edits: &mut Vec<SettingsEdit>) {

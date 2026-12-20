@@ -14,7 +14,7 @@ use egui::{
     UiBuilder, WidgetInfo, accesskit::Toggled, pos2, vec2,
 };
 
-use super::{GameVideo, Shell, ShellCommand, ShellOutput, draw_game, physical_rect};
+use super::{Audience, GameVideo, Shell, ShellCommand, ShellOutput, draw_game, physical_rect};
 use crate::design::{self, DARK, ToolButton, size, space};
 
 /// One of the two pictures of the compare view.
@@ -237,13 +237,15 @@ impl Shell {
     }
 
     /// Lay out both pictures in `area`, with the middle column when
-    /// `controls` is set. Sets the output's picture rectangles.
+    /// `controls` is set. Sets the output's picture rectangles. The column
+    /// offers rewind and frame stepping only to the Developer `audience`.
     pub(super) fn compare_view(
         &mut self,
         ui: &mut Ui,
         area: Rect,
         integer: bool,
         controls: bool,
+        audience: Audience,
         output: &mut ShellOutput,
     ) {
         let Some(model) = self.compare.clone() else {
@@ -272,11 +274,13 @@ impl Shell {
                     .id_salt("compare controls"),
             );
             column.painter().rect_filled(middle, 0., DARK.panel);
-            self.compare_column(&mut column, &model, output);
+            self.compare_column(&mut column, &model, audience, output);
         }
     }
 
-    fn compare_tools(&self, model: &CompareModel) -> Vec<Tool> {
+    /// The middle column's commands. Rewinding one field and stepping a
+    /// frame are Developer commands (plan §3): the Player view lists neither.
+    fn compare_tools(&self, model: &CompareModel, audience: Audience) -> Vec<Tool> {
         use CompareCommand as C;
         let slot = self.slot.get();
         let mut tools = Vec::new();
@@ -311,21 +315,23 @@ impl Shell {
                 .enabled(side.slot_ready)
                 .hint((side.video.is_some()).then_some(super::SAVE_NEEDS_PICTURE)),
             );
-            let mut rewind = Tool::new(
-                format!("Screen {n}: Rewind (hold)"),
-                Icon::Rewind,
-                C::RewindField(screen),
-            )
-            .enabled(side.can_rewind || side.rewinding)
-            .selected(side.rewinding)
-            .hint(Some("This session has no rewind history yet."));
-            rewind.hold = Some(screen);
-            tools.push(rewind);
-            tools.push(Tool::new(
-                format!("Screen {n}: Step ahead one frame"),
-                Icon::Step,
-                C::StepAhead(screen),
-            ));
+            if audience.is_developer() {
+                let mut rewind = Tool::new(
+                    format!("Screen {n}: Rewind (hold)"),
+                    Icon::Rewind,
+                    C::RewindField(screen),
+                )
+                .enabled(side.can_rewind || side.rewinding)
+                .selected(side.rewinding)
+                .hint(Some("This session has no rewind history yet."));
+                rewind.hold = Some(screen);
+                tools.push(rewind);
+                tools.push(Tool::new(
+                    format!("Screen {n}: Step ahead one frame"),
+                    Icon::Step,
+                    C::StepAhead(screen),
+                ));
+            }
             let (pause, glyph) = if side.paused {
                 ("Resume", '\u{f4f5}')
             } else {
@@ -365,8 +371,14 @@ impl Shell {
         tools
     }
 
-    fn compare_column(&self, ui: &mut Ui, model: &CompareModel, output: &mut ShellOutput) {
-        let tools = self.compare_tools(model);
+    fn compare_column(
+        &self,
+        ui: &mut Ui,
+        model: &CompareModel,
+        audience: Audience,
+        output: &mut ShellOutput,
+    ) {
+        let tools = self.compare_tools(model, audience);
         egui::ScrollArea::vertical()
             .id_salt("compare controls scroll")
             .show(ui, |ui| {
@@ -551,7 +563,7 @@ mod tests {
     fn the_column_lists_each_screen_then_sync_between_them() {
         use CompareCommand as C;
         let shell = Shell::default();
-        let tools = shell.compare_tools(&model());
+        let tools = shell.compare_tools(&model(), Audience::Developer);
         let commands: Vec<_> = tools.iter().map(|tool| tool.command).collect();
         assert_eq!(
             commands,
@@ -576,9 +588,34 @@ mod tests {
     }
 
     #[test]
+    fn the_player_column_has_no_rewind_or_frame_step() {
+        use CompareCommand as C;
+        let shell = Shell::default();
+        let tools = shell.compare_tools(&model(), Audience::Player);
+        let commands: Vec<_> = tools.iter().map(|tool| tool.command).collect();
+        assert_eq!(
+            commands,
+            [
+                C::Activate(Screen::One),
+                C::LoadState(Screen::One),
+                C::SaveState(Screen::One),
+                C::TogglePause(Screen::One),
+                C::SyncControllers(true),
+                C::Activate(Screen::Two),
+                C::LoadState(Screen::Two),
+                C::SaveState(Screen::Two),
+                C::TogglePause(Screen::Two),
+                C::ChangeGame,
+                C::Leave,
+            ]
+        );
+        assert!(tools.iter().all(|tool| tool.hold.is_none()));
+    }
+
+    #[test]
     fn each_screen_reports_its_own_state() {
         let shell = Shell::default();
-        let tools = shell.compare_tools(&model());
+        let tools = shell.compare_tools(&model(), Audience::Developer);
         let find = |command| {
             tools
                 .iter()
@@ -633,7 +670,7 @@ mod tests {
         };
         let mut pass = ctx.run_ui(input, |ui| {
             let area = ui.available_rect_before_wrap();
-            shell.compare_view(ui, area, false, true, &mut output);
+            shell.compare_view(ui, area, false, true, Audience::Player, &mut output);
         });
         pass.textures_delta.clear();
         let left = output.video_rect.expect("screen 1 picture");

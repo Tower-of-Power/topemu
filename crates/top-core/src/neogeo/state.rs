@@ -37,7 +37,7 @@
 use super::{
     HOST_CAPACITY, HostChange, NeoGeo, NeoGeoConfig, NeoGeoMachine, System, TIE_REVISION,
     bus::cycle_timing,
-    memory::{CABINET_PATH, CARD_PATH, Controls, MAX_SLOTS, SLOT_PATHS, SlotState},
+    memory::{CABINET_PATH, CARD_PATH, Controls, SLOT_PATHS, SlotState},
 };
 use crate::{Scratch, StateError};
 use alloc::vec::Vec;

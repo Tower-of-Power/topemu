@@ -432,7 +432,7 @@ impl Scanner {
             .files
             .values()
             .flat_map(|file| &file.games)
-            .filter(|game| game.family == Some(Family::NeoGeo))
+            .filter(|game| game.family == Some(top_content::Family::NeoGeo))
             .map(|game| (game.title(), game.source.path.clone()))
             .collect();
         items.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));

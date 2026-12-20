@@ -17,7 +17,9 @@ use std::{
 use top_runtime::{config::Config, input::InputProvider};
 use top_ui::{
     Color32, ColorImage,
-    game_list::{GameList, MediaKey, MediaPlan, MediaRequest, MediaSlot},
+    game_list::{
+        GameList, ImageVariant, MediaEffect, MediaKey, MediaPlan, MediaRequest, MediaSlot,
+    },
     settings::{DataFolder, PictureCacheLimit},
 };
 
@@ -29,6 +31,11 @@ const PICTURE_LIMIT: u64 = 8 << 20;
 const COVER_LIMIT: u64 = 1 << 20;
 const BACKOFF: Duration = Duration::from_secs(3600);
 const MAINTENANCE: Duration = Duration::from_secs(60);
+/// A backdrop keeps this share of its brightness, out of 255, so text
+/// stays readable over it.
+const BACKDROP_DIM: u32 = 140;
+/// Box-blur passes per axis; three approximate a Gaussian.
+const BACKDROP_PASSES: usize = 3;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Input {
@@ -504,7 +511,11 @@ impl Loader {
         now: Instant,
         access: &Access<'_, impl Fn() -> bool>,
     ) -> io::Result<Option<Arc<ColorImage>>> {
-        if key.height != 0
+        // Backdrops are cheap to remake from the original and are not
+        // cached on disk; plain thumbnails are.
+        let plain = key.effect == MediaEffect::Plain;
+        if plain
+            && key.height != 0
             && let Some(data) = disk.thumbnail(key)?
         {
             return decode(&data)
@@ -513,6 +524,7 @@ impl Loader {
         }
         let native = MediaKey {
             height: 0,
+            effect: MediaEffect::Plain,
             ..key.clone()
         };
         if self.recent.as_ref().is_none_or(|entry| entry.key != native) {
@@ -521,11 +533,13 @@ impl Loader {
         let Some(original) = &self.recent else {
             return Ok(None);
         };
-        if key.height == 0 {
+        if plain && key.height == 0 {
             return Ok(Some(Arc::clone(&original.image)));
         }
-        let picture = thumbnail(&original.image, usize::from(key.height));
-        if let Ok(bytes) = encode(&picture)
+        // This runs on the media worker, never on the UI thread.
+        let picture = render(&original.image, key);
+        if plain
+            && let Ok(bytes) = encode(&picture)
             && (access.current)()
         {
             disk.store_thumbnail(key, &bytes, &original.sha256);
@@ -592,6 +606,17 @@ fn decode(data: &[u8]) -> io::Result<Arc<ColorImage>> {
     }
 }
 
+/// Resizes a decoded original as the key's variant asks.
+fn render(image: &ColorImage, key: &MediaKey) -> ColorImage {
+    let height = usize::from(key.height).max(1);
+    match key.variant() {
+        ImageVariant::Art => thumbnail(image, height),
+        ImageVariant::PixelArt => nearest(image, height),
+        ImageVariant::BackdropBlur => backdrop(image, height),
+    }
+}
+
+/// Box art: box-filter the premultiplied channels over each source area.
 fn thumbnail(image: &ColorImage, requested: usize) -> ColorImage {
     let [width, height] = image.size;
     let rows = height.min(requested);
@@ -619,6 +644,96 @@ fn thumbnail(image: &ColorImage, requested: usize) -> ColorImage {
         }
     }
     ColorImage::new([columns, rows], pixels)
+}
+
+/// Pixel art: take the source pixel at the centre of each source area, so
+/// the result only holds colours of the original and pixel edges stay sharp.
+/// An integer reduction of upscaled pixel art gives the original pixels back.
+fn nearest(image: &ColorImage, requested: usize) -> ColorImage {
+    let [width, height] = image.size;
+    if width == 0 || height == 0 {
+        return image.clone();
+    }
+    let rows = height.min(requested).max(1);
+    let columns = (width * rows / height).max(1);
+    let mut pixels = Vec::with_capacity(rows * columns);
+    for y in 0..rows {
+        let row = ((2 * y + 1) * height / (2 * rows)).min(height - 1);
+        for x in 0..columns {
+            let column = ((2 * x + 1) * width / (2 * columns)).min(width - 1);
+            pixels.push(image.pixels[row * width + column]);
+        }
+    }
+    ColorImage::new([columns, rows], pixels)
+}
+
+/// A screen backdrop: shrink as box art, blur with repeated separable box
+/// passes (about a Gaussian), then dim. Integer arithmetic only, so the
+/// same original always gives the same bytes.
+fn backdrop(image: &ColorImage, requested: usize) -> ColorImage {
+    let small = thumbnail(image, requested);
+    let [width, height] = small.size;
+    if width == 0 || height == 0 {
+        return small;
+    }
+    let radius = (height / 24).max(1);
+    let mut channels: Vec<[u32; 4]> = small
+        .pixels
+        .iter()
+        .map(|pixel| pixel.to_array().map(u32::from))
+        .collect();
+    for _ in 0..BACKDROP_PASSES {
+        channels = blur_pass(&channels, [width, height], radius, true);
+        channels = blur_pass(&channels, [width, height], radius, false);
+    }
+    let dim = |value: u32| u8::try_from((value * BACKDROP_DIM + 127) / 255).unwrap_or(255);
+    let pixels = channels
+        .into_iter()
+        .map(|[r, g, b, a]| {
+            // Premultiplied colour stays at or below its alpha when dimmed.
+            let alpha = u8::try_from(a).unwrap_or(255);
+            Color32::from_rgba_premultiplied(dim(r), dim(g), dim(b), alpha)
+        })
+        .collect();
+    ColorImage::new([width, height], pixels)
+}
+
+/// One box-blur pass along rows (`horizontal`) or columns, repeating the
+/// edge pixels beyond the border.
+fn blur_pass(
+    source: &[[u32; 4]],
+    [width, height]: [usize; 2],
+    radius: usize,
+    horizontal: bool,
+) -> Vec<[u32; 4]> {
+    let (lines, length) = if horizontal {
+        (height, width)
+    } else {
+        (width, height)
+    };
+    let index = |line: usize, at: usize| {
+        if horizontal {
+            line * width + at
+        } else {
+            at * width + line
+        }
+    };
+    let window = 2 * radius + 1;
+    let divisor = u32::try_from(window).unwrap_or(u32::MAX);
+    let mut output = vec![[0; 4]; source.len()];
+    for line in 0..lines {
+        for at in 0..length {
+            let mut sum = [0_u32; 4];
+            for offset in 0..window {
+                let along = (at + offset).saturating_sub(radius).min(length - 1);
+                for (total, value) in sum.iter_mut().zip(source[index(line, along)]) {
+                    *total += value;
+                }
+            }
+            output[index(line, at)] = sum.map(|total| (total + divisor / 2) / divisor);
+        }
+    }
+    output
 }
 
 fn encode(image: &ColorImage) -> io::Result<Vec<u8>> {

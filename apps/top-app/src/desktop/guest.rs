@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Guest diagnostics: two modals for a known homebrew mistake that real
-//! hardware rejects, with a ready-made prompt (frontend.md, "Guest
-//! diagnostics"). The core reports each kind once per session.
-use std::collections::VecDeque;
-
+//! Guest diagnostics: a known homebrew mistake that real hardware rejects,
+//! with a ready-made prompt (frontend.md, "Guest diagnostics"). The core
+//! reports each kind once per session.
+//!
+//! Nothing here pauses the game or opens a modal (UX-A1, plan r3 §2.5 D1):
+//! the shell shows the card as a toast in the Developer view and as a quiet
+//! note in the game's Details in every view.
 use top_host_api::{
     EnhancementClass, OptionDef, OptionValue,
     guest::{self, GuestCpu, GuestDiagnostic, PromptContext},
 };
-use top_runtime::{Command, config::Config};
-use top_ui::{game_list::GameId, shell::GuestCard};
+use top_runtime::config::Config;
+use top_ui::shell::GuestCard;
 
 /// Desktop-only setting; the session has no such option.
 pub(crate) const GUEST_DIAGNOSTICS_KEY: &str = "guest_diagnostics";
@@ -21,41 +23,13 @@ pub(super) struct GuestRom {
     symbols: top_session::Symbols,
 }
 
-/// Who holds the game's pause while the modals are open.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum Hold {
-    #[default]
-    None,
-    /// `NoticePause` sent with this tag; its reply says whether it paused.
-    Asked(u64),
-    /// The notice paused a running game and resumes it after the last card.
-    Owned,
-}
-
-/// The cards behind the open one and the pause, for one game.
-#[derive(Default)]
-pub(super) struct Queue {
-    game: Option<GameId>,
-    pub waiting: VecDeque<GuestCard>,
-    hold: Hold,
-    /// Whether the game was paused, as far as the desktop knew, when the
-    /// notice asked for its pause: the state a release returns to.
-    paused_before: bool,
-    /// The last card closed before the pause was acknowledged.
-    release_on_reply: bool,
-}
-
 impl<I: top_runtime::input::InputProvider + Clone + 'static> super::Desktop<I> {
+    /// Hand the running game's diagnostic to the shell, unless the player
+    /// turned diagnostics off. The game keeps running.
     pub(super) fn guest_diagnostic(&mut self, diagnostic: &GuestDiagnostic) {
         super::say(&format!("guest diagnostic: {}", diagnostic.kind.id()));
         // Events are drained per runtime, so this is the reporting game.
-        let Some(game) = &mut self.game else { return };
-        if self.guest.game != Some(game.id) {
-            self.guest = Queue {
-                game: Some(game.id),
-                ..Queue::default()
-            };
-        }
+        let Some(game) = &self.game else { return };
         if !enabled(&self.config.settings, &game.key) {
             return;
         }
@@ -64,74 +38,7 @@ impl<I: top_runtime::input::InputProvider + Clone + 'static> super::Desktop<I> {
             game.guest_rom.as_ref().map(|rom| rom.sha1.as_str()),
             game.guest_rom.as_ref().map(|rom| &rom.symbols),
         );
-        if self
-            .shell
-            .guest_diagnostic()
-            .is_some_and(|(owner, _)| owner == game.id)
-        {
-            self.guest.waiting.push_back(card);
-            return;
-        }
         self.shell.show_guest_diagnostic(game.id, card);
-        // A pause still waiting for its reply now belongs to this card:
-        // the reply must not resume the game behind it.
-        self.guest.release_on_reply = false;
-        if self.guest.hold == Hold::None {
-            self.guest.paused_before = game.paused();
-            match game.send_pause(Command::NoticePause, true) {
-                Ok(tag) => self.guest.hold = Hold::Asked(tag),
-                Err(error) => self.report(error),
-            }
-        }
-    }
-
-    /// The runtime answered `NoticePause`: keep the pause only if it made it.
-    pub(super) fn guest_paused(&mut self, tag: u64, paused: bool) {
-        if self.guest.hold != Hold::Asked(tag) {
-            return;
-        }
-        self.guest.hold = if paused { Hold::Owned } else { Hold::None };
-        if std::mem::take(&mut self.guest.release_on_reply) {
-            self.guest_release();
-        }
-    }
-
-    /// The shell closed a modal: show the next card, or release the pause.
-    pub(super) fn guest_closed(&mut self) {
-        let Some(game) = self.game.as_ref().filter(|g| self.guest.game == Some(g.id)) else {
-            return;
-        };
-        if let Some(card) = self.guest.waiting.pop_front() {
-            self.shell.show_guest_diagnostic(game.id, card);
-            return;
-        }
-        if let Hold::Asked(tag) = self.guest.hold {
-            self.guest.release_on_reply = true;
-            // The reply now releases the pause it made, so the game goes back
-            // to where it was before the notice.
-            if let Some(game) = &mut self.game
-                && game.pause_intent == Some((tag, true))
-            {
-                game.pause_intent = Some((tag, self.guest.paused_before));
-            }
-        } else {
-            self.guest_release();
-        }
-    }
-
-    fn guest_release(&mut self) {
-        if std::mem::take(&mut self.guest.hold) == Hold::Owned
-            && let Some(game) = &mut self.game
-            && let Err(error) = game.send_pause(Command::Resume, false)
-        {
-            self.report(error);
-        }
-    }
-
-    /// The player paused or resumed by hand: that pause is theirs now.
-    pub(super) fn guest_pause_taken(&mut self) {
-        self.guest.hold = Hold::None;
-        self.guest.release_on_reply = false;
     }
 }
 

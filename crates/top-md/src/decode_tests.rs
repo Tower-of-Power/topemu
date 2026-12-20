@@ -224,7 +224,7 @@ fn vdp_sparse_mask_and_subdecode() {
         let read_byte = make_req(MASTERS.main, CycleKind::Read, addr, Size::Byte, 0);
         let write_byte = make_req(MASTERS.main, CycleKind::Write, addr, Size::Byte, 0);
         let write_word = make_req(MASTERS.main, CycleKind::Write, addr, Size::Word, 0);
-        let (expected_r, expected_wb, expected_ww) = match offset {
+        let (expected_read, expected_byte, expected_word) = match offset {
             0..=3 => (Target::VdpData, Target::VdpData, Target::VdpData),
             4..=7 => (Target::VdpStatus, Target::VdpStatus, Target::VdpStatus),
             8..=15 => (Target::VdpCounter, Target::Open, Target::Open),
@@ -239,9 +239,9 @@ fn vdp_sparse_mask_and_subdecode() {
             ),
             _ => (Target::Float, Target::VdpDebug, Target::VdpDebug),
         };
-        assert_eq!(vdp_port(&read_byte, addr), expected_r, "read {addr:#x}");
-        assert_eq!(vdp_port(&write_byte, addr), expected_wb, "wb {addr:#x}");
-        assert_eq!(vdp_port(&write_word, addr), expected_ww, "ww {addr:#x}");
+        assert_eq!(vdp_port(&read_byte, addr), expected_read, "read {addr:#x}");
+        assert_eq!(vdp_port(&write_byte, addr), expected_byte, "wb {addr:#x}");
+        assert_eq!(vdp_port(&write_word, addr), expected_word, "ww {addr:#x}");
     }
 }
 

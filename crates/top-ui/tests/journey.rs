@@ -83,9 +83,8 @@ struct State {
 }
 
 impl State {
-    fn node(&self, role: Role, name: &str) -> (NodeId, &Node) {
-        let (id, node) = self
-            .tree
+    fn find(&self, role: Role, name: &str) -> Option<(NodeId, &Node)> {
+        self.tree
             .nodes
             .iter()
             .find(|(_, n)| {
@@ -96,17 +95,20 @@ impl State {
                                 && (label.value() == Some(name) || label.label() == Some(name))
                         }))
             })
-            .unwrap_or_else(|| {
-                panic!(
-                    "missing {role:?} {name:?}: {:?}",
-                    self.tree
-                        .nodes
-                        .iter()
-                        .map(|(_, n)| (n.role(), n.label(), n.value()))
-                        .collect::<Vec<_>>()
-                )
-            });
-        (*id, node)
+            .map(|(id, node)| (*id, node))
+    }
+
+    fn node(&self, role: Role, name: &str) -> (NodeId, &Node) {
+        self.find(role, name).unwrap_or_else(|| {
+            panic!(
+                "missing {role:?} {name:?}: {:?}",
+                self.tree
+                    .nodes
+                    .iter()
+                    .map(|(_, n)| (n.role(), n.label(), n.value()))
+                    .collect::<Vec<_>>()
+            )
+        })
     }
     /// The list item around the button of this name, inside a list.
     fn item(&self, name: &str) -> &Node {
@@ -1443,6 +1445,7 @@ mod settings {
                         game_system: Some(top_ui::game_list::System::MegaDrive),
                         video_renderer: None,
                         guest_diagnostics: None,
+                        audience: top_ui::shell::Audience::Player,
                         show_enhanced_psg: false,
                         shared_console_note: None,
                         shared_controls_note: None,
@@ -1619,6 +1622,7 @@ mod settings {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)] // One settings session walks the schema and checks command dispatch.
     fn settings_renders_the_schema_and_dispatches_by_class() {
         let mut s = SettingsScript::new();
         let base = s.frame([]);
@@ -1630,7 +1634,7 @@ mod settings {
             if tab == top_ui::settings::SettingsTab::General
                 && let Some((id, _)) = page.find(Role::Button, "Accuracy workarounds")
             {
-                page = s.frame([UiEvent::Accessibility(ActionRequest {
+                s.frame([UiEvent::Accessibility(ActionRequest {
                     action: Action::Click,
                     target_node: id,
                     target_tree: TreeId::ROOT,
@@ -2063,6 +2067,7 @@ mod settings {
             coprocessor: None,
             sms_family: false,
             a2600_scheme: false,
+            neogeo_board: false,
             supports_enhanced_psg: false,
             system: None,
             launch_options: Vec::new(),

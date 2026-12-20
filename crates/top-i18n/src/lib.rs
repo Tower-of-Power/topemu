@@ -88,7 +88,7 @@ pub use snapshot::{LocaleSnapshot, active, tr, tr_args, with_locale};
 /// (strings and numbers). The result is an owned `String`, ready for egui.
 #[macro_export]
 macro_rules! t {
-    ($locale:expr => $id:expr) => {
+    ($locale:expr => $id:expr $(,)?) => {
         $locale.format($id, ::core::option::Option::None)
     };
     ($locale:expr => $id:expr, $($key:ident = $value:expr),+ $(,)?) => {{
@@ -96,7 +96,7 @@ macro_rules! t {
         $(args.set(::core::stringify!($key), $value);)+
         $locale.format($id, ::core::option::Option::Some(&args))
     }};
-    ($id:expr) => {
+    ($id:expr $(,)?) => {
         $crate::tr($id)
     };
     ($id:expr, $($key:ident = $value:expr),+ $(,)?) => {{

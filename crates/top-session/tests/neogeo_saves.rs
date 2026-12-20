@@ -8,7 +8,7 @@
 //! - stale concurrent writers (conflict detaches every key of the losing session)
 //! - retry after every publication step (member writes, manifest before/after rename)
 //! - run-ahead speculative rollback (discarded speculation never publishes)
-//! - BIOS-change migration policy (Keep, FreshGeneration, NewCabinet)
+//! - BIOS-change migration policy (Keep, `FreshGeneration`, `NewCabinet`)
 //! - RTC battery continuity, reset behaviour, Fixed/Host/Sealed replay
 use core::num::NonZeroU64;
 use top_core::{
@@ -949,29 +949,29 @@ fn aba_witness_for_cartridge_ram_store_preserves_b_and_independent_keys() {
 
     // Reopening A and B with identical P bytes derives the same keys and sees
     // both persisted cartridge RAM images byte-identical.
-    let (re_a, re_key_a) = open_cart_ram_session(
+    let (reopened_a, re_key_a) = open_cart_ram_session(
         &mut store,
         "synthetic-jockeygp",
         cart_ram_cartridge(CartRamProfile::Ram8K, 1),
         Some(CAB_1),
     );
     assert_eq!(re_key_a, key_a);
-    assert_eq!(re_a.system.neogeo_cart_ram().unwrap()[0], 0xaa);
+    assert_eq!(reopened_a.system.neogeo_cart_ram().unwrap()[0], 0xaa);
     assert_eq!(
-        &re_a.system.neogeo_cart_ram().unwrap()[0x1ffe..0x2000],
+        &reopened_a.system.neogeo_cart_ram().unwrap()[0x1ffe..0x2000],
         &[0x11, 0x11]
     );
 
-    let (re_b, re_key_b) = open_cart_ram_session(
+    let (reopened_b, re_key_b) = open_cart_ram_session(
         &mut store,
         "synthetic-vliner",
         cart_ram_cartridge(CartRamProfile::Ram8KVlinerIo, 2),
         Some(CAB_1),
     );
     assert_eq!(re_key_b, key_b);
-    assert_eq!(re_b.system.neogeo_cart_ram().unwrap()[0], 0xbb);
+    assert_eq!(reopened_b.system.neogeo_cart_ram().unwrap()[0], 0xbb);
     assert_eq!(
-        &re_b.system.neogeo_cart_ram().unwrap()[0x1ffe..0x2000],
+        &reopened_b.system.neogeo_cart_ram().unwrap()[0x1ffe..0x2000],
         &[0x22, 0x22]
     );
 }

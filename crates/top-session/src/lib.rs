@@ -551,7 +551,7 @@ impl IntegrityGate {
         self.cold_boot_invalidated = true;
     }
 
-    fn record_load_report(&mut self, report: &top_state::file::LoadReport) {
+    fn record_load_report(&mut self, report: top_state::file::LoadReport) {
         self.cold_boot_invalidated = true;
         if report.compatibility == top_state::file::Compatibility::Migrated || report.tainted {
             self.outside_writes = self.outside_writes.wrapping_add(1);

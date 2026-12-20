@@ -43,7 +43,12 @@ fn step(name: &str, data: &[u8], op: &str) -> String {
 /// Build a synthetic `P` region with distinct markers per 512 KiB block.
 fn synthetic_p_blocks(len: usize) -> Vec<u8> {
     let mut buf = vec![0_u8; len];
-    for (block_idx, block) in buf.chunks_exact_mut(K2K2_BLOCK_BYTES).enumerate() {
+    for (block_idx, block) in buf
+        .as_chunks_mut::<K2K2_BLOCK_BYTES>()
+        .0
+        .iter_mut()
+        .enumerate()
+    {
         let id = u8::try_from(block_idx & 0xff).unwrap_or(0);
         block.fill(id ^ 0x5a);
         block[0] = id;
@@ -56,14 +61,14 @@ fn synthetic_p_blocks(len: usize) -> Vec<u8> {
 
 fn word_swap_copy(bytes: &[u8]) -> Vec<u8> {
     let mut out = bytes.to_vec();
-    for pair in out.chunks_exact_mut(2) {
+    for pair in out.as_chunks_mut::<2>().0 {
         pair.swap(0, 1);
     }
     out
 }
 
 fn synthetic_c_region() -> (Vec<u8>, Vec<u8>, Vec<u8>) {
-    let len = 0x1_0000 * 4;
+    let len = 0x1_0000usize * 4;
     let half = len / 2;
     let c1: Vec<u8> = (0..half)
         .map(|i| u8::try_from((i.wrapping_mul(29) ^ (i >> 7)) & 0xff).unwrap_or(0))
@@ -80,7 +85,7 @@ fn synthetic_c_region() -> (Vec<u8>, Vec<u8>, Vec<u8>) {
 }
 
 fn synthetic_m1_crypt_member() -> Vec<u8> {
-    (0..0x2_0000)
+    (0..0x2_0000usize)
         .map(|i| u8::try_from((i.wrapping_mul(19) ^ (i >> 8) ^ 0x33) & 0xff).unwrap_or(0))
         .collect()
 }
@@ -342,7 +347,7 @@ fn neo_import_accepts_already_normalized_k2k2_regions_without_retransforming() {
         step("c1.c1", &c_norm, "Copy:0:64"),
     ];
     let catalogue = Catalogue::parse(&lines.join("\n")).unwrap();
-    let importer = Importer::new(&catalogue);
+    let loader = Importer::new(&catalogue);
 
     let neo = NeoFile {
         ngh: 265,
@@ -359,7 +364,7 @@ fn neo_import_accepts_already_normalized_k2k2_regions_without_retransforming() {
         c: c_norm,
     };
     let encoded = neo.encode().unwrap();
-    let imported = importer.import_neo(&encoded).unwrap();
+    let imported = loader.import_neo(&encoded).unwrap();
     assert_eq!(imported.via, Some(Via::NormalizedHash));
     assert_eq!(imported.cartridge.p(), p_norm.as_slice());
 }
