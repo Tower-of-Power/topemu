@@ -248,7 +248,7 @@ impl LynxLinkMachine {
                 .min(run.stop_at);
             // Observed execution stays in tick order. Play can advance the
             // boards independently until the first potentially observable tick.
-            let end = if X::OBSERVED || deadline == at {
+            let end = if X::OBSERVED || deadline <= at {
                 at + 1
             } else {
                 deadline

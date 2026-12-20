@@ -162,7 +162,7 @@ fn lynx_link_wired_and_contention_and_local_echo() {
             mikey.write(0x8d, 0xaa, false);
         }
     });
-    until(&mut offset, 32);
+    until(&mut offset, 16);
     offset.machine.sys.seats[B.index()]
         .bus
         .mikey
