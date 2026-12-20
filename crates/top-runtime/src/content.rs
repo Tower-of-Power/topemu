@@ -17,7 +17,7 @@ use top_session::{GgPairBootError, GgSeat};
 
 pub const CARTRIDGE_SYSTEM: &str = "cartridge_system";
 pub const CARTRIDGE_SYSTEM_PREFIX: &str = "cartridge_system_prefix";
-pub const CARTRIDGE_SYSTEMS: [(&str, &str); 22] = [
+pub const CARTRIDGE_SYSTEMS: [(&str, &str); 23] = [
     ("auto", "Auto"),
     ("md", "Mega Drive"),
     (PBC_KEY, PBC_LABEL),
@@ -27,6 +27,7 @@ pub const CARTRIDGE_SYSTEMS: [(&str, &str); 22] = [
     ("lynx", Family::Lynx.label()),
     ("gb", Family::GameBoy.label()),
     ("gbc", Family::GameBoyColor.label()),
+    ("snes", Family::Snes.label()),
     ("neogeo", Family::NeoGeo.label()),
     ("ngp", Family::NeoGeoPocket.label()),
     ("ngpc", Family::NeoGeoPocketColor.label()),
@@ -63,6 +64,7 @@ pub const fn family_key(family: Family) -> &'static str {
         Family::GameBoy => "gb",
         Family::GameBoyColor => "gbc",
         Family::Lynx => "lynx",
+        Family::Snes => "snes",
     }
 }
 
@@ -99,6 +101,7 @@ pub fn family_choice(choice: Option<&str>) -> FamilyChoice {
         Some("gb") => FamilyChoice::Explicit(Family::GameBoy),
         Some("gbc") => FamilyChoice::Explicit(Family::GameBoyColor),
         Some("lynx") => FamilyChoice::Explicit(Family::Lynx),
+        Some("snes") => FamilyChoice::Explicit(Family::Snes),
         Some("sc") => FamilyChoice::Explicit(Family::Sc3000),
         Some(key) => top_session::SmsBoard::SMS_PROFILES
             .into_iter()
@@ -389,8 +392,8 @@ fn identify(path: &Path) -> io::Result<(FileHash, Option<Territories>)> {
 fn is_media(path: &Path) -> bool {
     const EXTENSIONS: &[&str] = &[
         "md", "gen", "bin", "smd", "sms", "gg", "sg", "sg1000", "sc", "sc3000", "32x", "a26",
-        "ngp", "ngc", "npc", "gb", "gbc", "cgb", "sgb", "neo", "iso", "cue", "chd", "zip", "7z",
-        "wav", "flac", "ogg", "mp3", "m3u",
+        "lnx", "lyx", "o", "ngp", "ngc", "npc", "gb", "gbc", "cgb", "sgb", "sfc", "smc", "swc",
+        "fig", "neo", "iso", "cue", "chd", "zip", "7z", "wav", "flac", "ogg", "mp3", "m3u",
     ];
     path.extension()
         .and_then(|ext| ext.to_str())

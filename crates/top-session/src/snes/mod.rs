@@ -72,13 +72,15 @@ pub use netplay::{
 };
 pub use saves::SnesSaveKey;
 
+/// Console region metadata and default video standard when board is Auto (read at boot).
+pub const SNES_REGION_KEY: &str = "snes.region";
 /// Named retail SNES board configuration (read at boot).
 pub const SNES_BOARD_KEY: &str = "snes.board";
 /// Run-ahead prediction depth in fields (`0`, `1`, `2`; refused under claims).
 pub const SNES_RUN_AHEAD_KEY: &str = "snes.run_ahead";
 /// Controller Port-2 attachment (`pad` or `multitap`).
 pub const SNES_PORT2_KEY: &str = "snes.port2";
-/// Resolved S-SMP IPL firmware class (read-only status in integrity report).
+/// S-SMP IPL boot ROM selection (`open-ipl` default or `stock-ipl`; read at boot).
 pub const SNES_IPL_KEY: &str = "snes.ipl";
 
 /// Libretro-compatible Port device IDs for SNES.
@@ -284,6 +286,7 @@ pub struct SnesSession {
     caps: SessionCaps,
     port1_devices: [PortDevice; 1],
     port2_devices: [PortDevice; 2],
+    profiling: Option<top_core::profile::Callbacks>,
     #[cfg(test)]
     test_claim_ipl_override: Option<IplIdentity>,
 }
@@ -385,9 +388,14 @@ impl SnesSession {
                     label: "Super Multitap (Players 2–5)".into(),
                 },
             ],
+            profiling: None,
             #[cfg(test)]
             test_claim_ipl_override: None,
         }
+    }
+
+    pub fn set_profiling(&mut self, hooks: Option<top_core::profile::Callbacks>) {
+        self.profiling = hooks;
     }
 
     #[must_use]
@@ -999,9 +1007,31 @@ impl SnesSession {
             Some(field) => field.target,
             None => self.stage.begin_field(&self.system).target,
         };
-        let outcome = self
-            .stage
-            .run_field(&mut self.system, DebugRequest::default(), &mut ());
+        let outcome = if let Some(hooks) = self.profiling {
+            use top_core::profile::{Hooks as _, SampleState, Stage};
+            let _core = hooks.scope(Stage::Scheduler);
+            if let Some(callbacks) = hooks.sampling {
+                let state = SampleState::new(callbacks);
+                let outcome = self.stage.run_field_with_hooks(
+                    &mut self.system,
+                    DebugRequest::default(),
+                    &mut (),
+                    state.hooks(),
+                );
+                state.finish();
+                outcome
+            } else {
+                self.stage.run_field_with_hooks(
+                    &mut self.system,
+                    DebugRequest::default(),
+                    &mut (),
+                    hooks,
+                )
+            }
+        } else {
+            self.stage
+                .run_field(&mut self.system, DebugRequest::default(), &mut ())
+        };
         match outcome {
             StopOutcome::Reached(_) => {}
             StopOutcome::Stopped(stop) => {
@@ -1431,6 +1461,11 @@ impl OptionSet for SnesSession {
 
     fn value(&self, key: &str) -> Option<&str> {
         match key {
+            SNES_REGION_KEY => Some(if self.system.snes_board().pal() {
+                "pal"
+            } else {
+                "ntsc-u"
+            }),
             SNES_BOARD_KEY => Some(self.system.snes_board().name()),
             SNES_RUN_AHEAD_KEY => Some(match self.run_ahead.map(NonZeroU8::get) {
                 None => "0",
@@ -1528,52 +1563,141 @@ impl MemoryMap for SnesSession {
 
 /// Option schema exposed by [`SnesSession`].
 #[must_use]
+#[allow(clippy::too_many_lines)] // Complete SNES option schema table.
 pub fn snes_option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
     let categories = vec![
         OptionCategory {
-            key: "system".into(),
-            label: "System".into(),
-            description: "Named SNES / Super Famicom board row and peripherals.".into(),
+            key: "general".into(),
+            label: "General".into(),
+            description: "Console region, named motherboard revision, IPL boot ROM, and run-ahead."
+                .into(),
         },
         OptionCategory {
-            key: "latency".into(),
-            label: "Latency".into(),
-            description: "Speculative run-ahead prediction.".into(),
+            key: "controls".into(),
+            label: "Controls".into(),
+            description: "SNES controller ports and Port-2 Super Multitap.".into(),
+        },
+        OptionCategory {
+            key: "video".into(),
+            label: "Video".into(),
+            description: "Picture presentation.".into(),
         },
     ];
+    let mut board_values = vec![OptionValue {
+        key: "auto".into(),
+        label: "Auto (from region)".into(),
+    }];
+    board_values.extend(
+        [
+            (
+                Board::Ntsc3Chip213,
+                "ntsc-3chip-213 (NTSC 3-chip 2/1/3, 32 kHz)",
+            ),
+            (
+                Board::Ntsc3Chip21332040,
+                "ntsc-3chip-213-32040 (NTSC 3-chip 2/1/3, 32.04 kHz)",
+            ),
+            (
+                Board::NtscShvc111,
+                "ntsc-shvc-111 (NTSC SHVC 1/1/1, 32 kHz)",
+            ),
+            (
+                Board::NtscShvc211,
+                "ntsc-shvc-211 (NTSC SHVC 2/1/1, 32 kHz)",
+            ),
+            (
+                Board::Ntsc3Chip212,
+                "ntsc-3chip-212 (NTSC 3-chip 2/1/2, 32 kHz)",
+            ),
+            (
+                Board::Ntsc1Chip213,
+                "ntsc-1chip-213 (NTSC 1CHIP 2/1/3, 32 kHz)",
+            ),
+            (Board::NtscJr213, "ntsc-jr-213 (NTSC Jr. 2/1/3, 32 kHz)"),
+            (
+                Board::Pal3Chip213,
+                "pal-3chip-213 (PAL 3-chip 2/1/3, 32 kHz)",
+            ),
+            (
+                Board::Pal3Chip21332040,
+                "pal-3chip-213-32040 (PAL 3-chip 2/1/3, 32.04 kHz)",
+            ),
+            (
+                Board::Pal1Chip213,
+                "pal-1chip-213 (PAL 1CHIP 2/1/3, 32 kHz)",
+            ),
+        ]
+        .into_iter()
+        .map(|(board, label)| OptionValue {
+            key: board.name().into(),
+            label: label.into(),
+        }),
+    );
     let defs = vec![
         OptionDef {
+            key: SNES_REGION_KEY.into(),
+            label: "Region".into(),
+            description: "Console region and default TV standard when Board revision is Auto."
+                .into(),
+            category: Some("general".into()),
+            values: vec![
+                OptionValue {
+                    key: "auto".into(),
+                    label: "Auto (from cartridge)".into(),
+                },
+                OptionValue {
+                    key: "ntsc-u".into(),
+                    label: "NTSC-U (North America)".into(),
+                },
+                OptionValue {
+                    key: "ntsc-j".into(),
+                    label: "NTSC-J (Japan)".into(),
+                },
+                OptionValue {
+                    key: "pal".into(),
+                    label: "PAL (Europe / Australia)".into(),
+                },
+            ],
+            default: "auto".into(),
+            takes_effect_on_load: true,
+            enhancement: Some(EnhancementClass::Configuration),
+        },
+        OptionDef {
             key: SNES_BOARD_KEY.into(),
-            label: "Board Revision".into(),
-            description: "Named retail motherboard and clock configuration.".into(),
-            category: Some("system".into()),
-            values: [
-                Board::Ntsc3Chip213,
-                Board::Ntsc3Chip21332040,
-                Board::NtscShvc111,
-                Board::NtscShvc211,
-                Board::Ntsc3Chip212,
-                Board::Ntsc1Chip213,
-                Board::NtscJr213,
-                Board::Pal3Chip213,
-                Board::Pal3Chip21332040,
-                Board::Pal1Chip213,
-            ]
-            .into_iter()
-            .map(|board| OptionValue {
-                key: board.name().into(),
-                label: board.name().into(),
-            })
-            .collect(),
-            default: Board::default().name().into(),
+            label: "Board revision".into(),
+            description: "Named retail motherboard and APU ceramic-resonator profile.".into(),
+            category: Some("general".into()),
+            values: board_values,
+            default: "auto".into(),
+            takes_effect_on_load: true,
+            enhancement: Some(EnhancementClass::Configuration),
+        },
+        OptionDef {
+            key: SNES_IPL_KEY.into(),
+            label: "S-SMP IPL boot ROM".into(),
+            description: "Built-in Open IPL is the default for ordinary play. Stock IPL uses the verified 64-byte Sony S-SMP IPL dump in Settings → BIOS and is required for Hardcore, Ranked, and Verify."
+                .into(),
+            category: Some("general".into()),
+            values: vec![
+                OptionValue {
+                    key: "open-ipl".into(),
+                    label: "Open IPL (built-in default)".into(),
+                },
+                OptionValue {
+                    key: "stock-ipl".into(),
+                    label: "Stock IPL (verified 64-byte dump)".into(),
+                },
+            ],
+            default: "open-ipl".into(),
             takes_effect_on_load: true,
             enhancement: Some(EnhancementClass::Configuration),
         },
         OptionDef {
             key: SNES_PORT2_KEY.into(),
             label: "Controller Port 2".into(),
-            description: "Standard pad or 4-player Super Multitap.".into(),
-            category: Some("system".into()),
+            description: "Standard SNES controller or 4-player Super Multitap (Players 2–5)."
+                .into(),
+            category: Some("controls".into()),
             values: vec![
                 OptionValue {
                     key: "pad".into(),
@@ -1581,7 +1705,7 @@ pub fn snes_option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
                 },
                 OptionValue {
                     key: "multitap".into(),
-                    label: "Super Multitap".into(),
+                    label: "Super Multitap (Players 2–5)".into(),
                 },
             ],
             default: "pad".into(),
@@ -1590,9 +1714,10 @@ pub fn snes_option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
         },
         OptionDef {
             key: SNES_RUN_AHEAD_KEY.into(),
-            label: "Run-Ahead".into(),
-            description: "Predict fields ahead to reduce input latency (off under claims).".into(),
-            category: Some("latency".into()),
+            label: "Run-ahead".into(),
+            description: "Predict fields ahead to reduce input latency (suspended under integrity claims)."
+                .into(),
+            category: Some("general".into()),
             values: vec![
                 OptionValue {
                     key: "0".into(),

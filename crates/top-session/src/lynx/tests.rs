@@ -289,12 +289,36 @@ fn lynx_claim_refuses_user_load_and_rewind() {
 
 #[test]
 fn lynx_claim_refuses_informed_overlays_and_debugger_attach() {
-    let mut session = claimed();
-    assert_eq!(
-        session.set_informed_overlays(true),
-        Err(DebugError::Refused)
-    );
-    assert_eq!(session.attach_debugger(0xfe00), Err(DebugError::Refused));
+    for claim in [
+        IntegrityClaim::Hardcore,
+        IntegrityClaim::Ranked,
+        IntegrityClaim::Verify,
+    ] {
+        let mut session = session(TIMER_PROGRAM);
+        session.gate.enter(claim);
+        assert_eq!(
+            session.set_informed_overlays(true),
+            Err(DebugError::Refused)
+        );
+        assert_eq!(session.attach_debugger(0xfe00), Err(DebugError::Refused));
+        assert_eq!(
+            session.set_lynx_collectors(crate::LynxCollectorFlags::ALL),
+            Err(DebugError::Refused)
+        );
+        assert!(session.probe().is_none());
+        assert_eq!(session.active_integrity_claim(), Some(claim));
+
+        // Opening the debugger explicitly leaves claims mode (ADR-0027 §11.3)
+        // and invalidates cold boot so claims cannot be re-entered without reset.
+        session.open_debugger_leaving_claim().unwrap();
+        assert_eq!(session.active_integrity_claim(), None);
+        assert!(session.debugger_attached());
+        assert!(session.probe().is_some());
+        assert_eq!(
+            session.enter_integrity_claim(claim),
+            Err(DebugError::IntegrityRequiresColdBoot)
+        );
+    }
 }
 
 #[test]
@@ -646,4 +670,267 @@ fn lynx_verify_consumes_a_sealed_log_from_its_own_cold_cut() {
         recording.state_hash().unwrap()
     );
     assert_eq!(verify.digests(), recording.digests());
+}
+
+#[test]
+fn lynx_play_zero_cost_vs_observer_off() {
+    use top_core::{Exec, Observer, Play, Silent};
+
+    // Static compile-time guarantees that Play compiles out all observation hooks.
+    const _: () = {
+        assert!(!<Play as Exec>::OBSERVED);
+        assert!(!<<Play as Exec>::Obs as Observer>::ENABLED);
+        assert!(core::mem::size_of::<Play>() == 0);
+        assert!(core::mem::size_of::<Silent>() == 0);
+    };
+
+    let mut plain = session(TIMER_PROGRAM);
+    let mut attached_idle = session(TIMER_PROGRAM);
+    attached_idle.open_debugger_leaving_claim().unwrap();
+    assert!(attached_idle.debugger_attached());
+    assert!(!attached_idle.debugger_armed());
+
+    let mut pcm_plain = Output::default();
+    let mut pcm_idle = Output::default();
+    for _ in 0..3 {
+        field(&mut plain, &mut pcm_plain);
+        field(&mut attached_idle, &mut pcm_idle);
+        assert_eq!(plain.cut(), attached_idle.cut());
+        assert_eq!(plain.digests(), attached_idle.digests());
+        assert_eq!(
+            plain.state_hash().unwrap(),
+            attached_idle.state_hash().unwrap()
+        );
+    }
+    assert_eq!(pcm_plain.count, pcm_idle.count);
+    assert!(
+        attached_idle
+            .lynx_observed_events()
+            .is_some_and(alloc::collections::VecDeque::is_empty)
+    );
+}
+
+fn observer_fixture_code() -> Vec<u8> {
+    const SCB: u16 = 0x1000;
+    const SOURCE: u16 = 0x1200;
+    let mut code = Vec::new();
+    for (address, value) in [
+        (0xfda0, 0x05),
+        (0xfdb0, 0x39),
+        (0xfd20, 0x20),
+        (0xfd21, 0x01),
+        (0xfd24, 0x10),
+        (0xfd25, 0x18),
+        (0xfd9c, 0x10),
+        (0xfd8c, 0x04),
+        (0xfd8d, 0xa5),
+        (0xfc08, 0x00),
+        (0xfc09, 0x40),
+        (0xfc10, 0x00),
+        (0xfc11, 0x10),
+        (0xfc90, 0x01),
+        (0xfd90, 0x00),
+        (0xfc91, 0x01),
+        (0xfd91, 0x00),
+    ] {
+        store(&mut code, address, value);
+    }
+    code.extend_from_slice(&[0x80, 0xfe]);
+    code.resize(usize::from(SOURCE + 32 - 0x0200), 0);
+    let scb = [0xc4, 0x98, 0x20, 0, 0, 0, 0x12, 0, 0, 0, 0, 0, 1, 0, 1];
+    let scb_off = usize::from(SCB - 0x0200);
+    code[scb_off..scb_off + scb.len()].copy_from_slice(&scb);
+    let src_off = usize::from(SOURCE - 0x0200);
+    code[src_off] = 5;
+    code[src_off + 1..src_off + 5].fill(0x11);
+    code
+}
+
+#[test]
+fn lynx_observer_on_preserves_canonical_digests() {
+    use crate::{LynxCollectorFlags, LynxObservedEvent};
+    use top_host_api::{TraceConfig, lynx as api};
+
+    let code = observer_fixture_code();
+
+    let mut baseline = session(&code);
+    let mut observed = session(&code);
+    observed
+        .set_lynx_collectors(LynxCollectorFlags::ALL)
+        .unwrap();
+    observed
+        .probe()
+        .unwrap()
+        .set_trace_logging(Some(TraceConfig {
+            capacity: 512,
+            cpus: api::CPU_MASK,
+            capture_registers: true,
+        }))
+        .unwrap();
+
+    let (mut pcm_base, mut pcm_obs) = (Output::default(), Output::default());
+    for _ in 0..2 {
+        field(&mut baseline, &mut pcm_base);
+        field(&mut observed, &mut pcm_obs);
+        assert_eq!(observed.cut(), baseline.cut());
+        assert_eq!(observed.digests(), baseline.digests());
+        assert_eq!(
+            observed.state_hash().unwrap(),
+            baseline.state_hash().unwrap()
+        );
+    }
+    assert_eq!(pcm_base.count, pcm_obs.count);
+
+    let events = observed.lynx_observed_events().unwrap();
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, LynxObservedEvent::CpuInsn { .. }))
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, LynxObservedEvent::BusCycle { .. }))
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, LynxObservedEvent::LcdDma { .. }))
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, LynxObservedEvent::FieldEdge { .. }))
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, LynxObservedEvent::SuzyAccess { .. }))
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, LynxObservedEvent::SuzyDone { .. }))
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, LynxObservedEvent::MikeyAudioStems { .. }))
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, LynxObservedEvent::MmioWrite { .. }))
+    );
+    let trace = observed.probe().unwrap().trace_log().unwrap();
+    assert!(!trace.entries.is_empty());
+    assert!(trace.entries.iter().all(|e| e.registers.is_some()));
+}
+
+#[test]
+fn lynx_scheduler_instantiation_budget_guard() {
+    use crate::{LynxCollectorFlags, LynxSharedObserver};
+    use core::any::TypeId;
+    use top_core::{Exec, Inspect, Observer, Play, Silent};
+
+    // Play uses Silent with OBSERVED == false and adds zero generic observer instantiations.
+    assert_eq!(TypeId::of::<<Play as Exec>::Obs>(), TypeId::of::<Silent>());
+    assert!(!<Play as Exec>::OBSERVED);
+    assert!(!Silent::ENABLED);
+
+    // Every Lynx debugger run routes through the single concrete non-generic LynxSharedObserver.
+    assert_eq!(
+        TypeId::of::<Inspect<LynxSharedObserver>>(),
+        TypeId::of::<Inspect<debug::Mux>>()
+    );
+
+    // Switching across collector combinations reuses the exact same Inspect<Mux> instance.
+    let mut s = session(TIMER_PROGRAM);
+    let combos = [
+        LynxCollectorFlags::CPU_TRACE,
+        LynxCollectorFlags::BUS_TRACE,
+        LynxCollectorFlags::RASTER_LCD_DMA,
+        LynxCollectorFlags::SUZY_SPRITE,
+        LynxCollectorFlags::MIKEY_AUDIO_UART,
+        LynxCollectorFlags::CPU_TRACE.union(LynxCollectorFlags::SUZY_SPRITE),
+        LynxCollectorFlags::ALL,
+        LynxCollectorFlags::NONE,
+    ];
+    for flags in combos {
+        s.set_lynx_collectors(flags).unwrap();
+        assert_eq!(s.lynx_collectors(), flags);
+        assert_eq!(s.debugger_armed(), !flags.is_empty());
+        field(&mut s, &mut Output::default());
+    }
+}
+
+#[test]
+fn lynx_probe_peek_side_effect_free_and_commands() {
+    use top_host_api::{Rule, RuleSelector, StepUnit, lynx as api};
+
+    let mut s = session(TIMER_PROGRAM);
+    let before = s.state_hash().unwrap();
+    {
+        let probe = s.probe().unwrap();
+        assert_eq!(probe.cpus().len(), 1);
+        assert_eq!(probe.cpus()[0].name, "65SC02");
+        assert_eq!(probe.sources().len(), 3);
+        assert_eq!(probe.address_spaces().len(), 8);
+        assert_eq!(probe.memory_len(api::BUS), Some(65_536));
+        assert_eq!(probe.memory_len(api::DRAM), Some(65_536));
+        assert_eq!(probe.memory_len(api::MIKEY_REGS), Some(256));
+        assert_eq!(probe.memory_len(api::SUZY_REGS), Some(256));
+        assert_eq!(probe.editable_spaces(), vec![api::DRAM]);
+
+        let mut buf = [0u8; 4];
+        probe.peek(api::BUS, 0x0200, &mut buf).unwrap();
+        assert_eq!(&buf, &TIMER_PROGRAM[..4]);
+        probe.peek(api::DRAM, 0x0200, &mut buf).unwrap();
+        assert_eq!(&buf, &TIMER_PROGRAM[..4]);
+        let mut reg = [0u8; 1];
+        probe.peek(api::MIKEY_REGS, 0x8d, &mut reg).unwrap();
+        probe.peek(api::SUZY_REGS, 0x92, &mut reg).unwrap();
+        probe.peek(api::SUZY_REGS, 0xb2, &mut reg).unwrap();
+        assert!(probe.registers(api::CPU).unwrap().len() >= 6);
+        assert!(!probe.registers(api::SUZY).unwrap().is_empty());
+        assert!(!probe.registers(api::MIKEY).unwrap().is_empty());
+        assert!(probe.beam().is_some());
+        let loc = probe.location(api::CPU).unwrap();
+        assert_eq!(loc.pc, 0x0200);
+        let rows = probe.listing(api::CPU, 0x0200, 3).unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].text, "LDA $80");
+        assert_eq!(
+            probe
+                .disassemble(api::CPU, 0x0200, &[0x80, 0xfe])
+                .as_deref(),
+            Some("BRA $0200")
+        );
+    }
+    assert_eq!(s.state_hash().unwrap(), before);
+
+    // Verify Probe breakpoint + instruction step + field step.
+    let bp = s
+        .probe()
+        .unwrap()
+        .set_rule(Rule {
+            source: api::CPU,
+            selector: RuleSelector::Instruction { pc: 0x0202 },
+        })
+        .unwrap();
+    let RunOutcome::Stopped(stop) = run(&mut s, &mut Output::default(), CONTROL) else {
+        panic!("breakpoint at $0202 did not fire");
+    };
+    assert_eq!(stop.stops[0].rule_id, bp);
+    s.probe().unwrap().clear_rule(bp).unwrap();
+
+    let step_id = s
+        .probe()
+        .unwrap()
+        .step(StepUnit::Instruction { master: api::CPU })
+        .unwrap();
+    let RunOutcome::Stopped(step_stop) = run(&mut s, &mut Output::default(), CONTROL) else {
+        panic!("instruction step did not stop");
+    };
+    assert_eq!(step_stop.stops[0].rule_id, step_id);
 }

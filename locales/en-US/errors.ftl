@@ -172,3 +172,14 @@ error-gb-firmware-wrong-role = This file is the { $found }, not the { $role }. C
 error-gb-firmware-open-not-official = The file selected for { $role } is the open boot ROM, but Official boot ROM mode is enabled. Choose an official dump in Settings → BIOS, or switch Boot ROM to Auto.
 # Context: Launch-failure reason: chosen Game Boy boot ROM file could not be read; $role names it, $detail is the OS error. Room: a paragraph.
 error-gb-firmware-unreadable = { -product-name } could not read { $role }. Check the file in Settings → BIOS. { $detail }
+
+## Atari Lynx boot ROM firmware. $slot is the BIOS slot's name as the BIOS page shows it.
+
+# Context: Launch-failure reason: stock Atari Lynx cartridge opened without a verified 512-byte boot ROM; $slot names it. Room: a paragraph.
+error-lynx-firmware-missing = { $slot } was not found. Choose the verified 512-byte image in Settings → BIOS.
+# Context: Launch-failure reason: chosen Atari Lynx boot ROM has the wrong byte count; $slot names it, $expected and $found are plain numbers. Room: a paragraph.
+error-lynx-firmware-wrong-length = The file selected for { $slot } is { $found } bytes, but { $expected } bytes are required. Choose the matching image in Settings → BIOS.
+# Context: Launch-failure reason: chosen Atari Lynx boot ROM SHA-1 is not in the catalogue; $slot names it. Room: a paragraph.
+error-lynx-firmware-unknown = The file selected for { $slot } does not match a known SHA-1 digest. Choose a verified image in Settings → BIOS.
+# Context: Launch-failure reason: chosen Atari Lynx boot ROM file could not be read; $slot names it, $detail is the OS error. Room: a paragraph.
+error-lynx-firmware-unreadable = { -product-name } could not read { $slot }. Check the file in Settings → BIOS. { $detail }

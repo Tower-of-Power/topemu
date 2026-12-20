@@ -766,3 +766,134 @@
 //! source or ROM/media bytes were opened. Under TopEmu's two-stage clean-room
 //! policy (`docs/process/CLEAN-ROOM.md`), Stage 1 author `gemini-4-neon` is
 //! excluded from implementing `#926` (`X3-SNES-GSU: Super FX implementation`).
+
+use super::super::cart::{Select, mirror};
+use core::borrow::Borrow;
+use top_cart::snes::GsuRevision;
+use top_gsu::{Bus, ReadBus};
+use top_state::{MemBlock, MemClass, MemId};
+
+const CACHE_SIZE: usize = 512;
+
+pub(crate) struct Attachment {
+    pub(crate) revision: GsuRevision,
+    pub(crate) cache: MemBlock,
+}
+
+impl Attachment {
+    pub(crate) fn new(revision: GsuRevision) -> Self {
+        Self {
+            revision,
+            cache: MemBlock::new(
+                MemId {
+                    path: [0; 4],
+                    key: 14,
+                },
+                MemClass::Volatile,
+                CACHE_SIZE,
+            ),
+        }
+    }
+
+    pub(crate) fn reset(&mut self) {
+        let wrote = self.cache.write(0, &[0; CACHE_SIZE]);
+        debug_assert!(wrote);
+    }
+
+    pub(crate) fn register(&self, address: u32) -> Option<u16> {
+        let [lo, hi, bank, _] = address.to_le_bytes();
+        let reg = u16::from_le_bytes([lo, hi]);
+        let end = if self.revision == GsuRevision::MarioChip1 {
+            0x347f
+        } else {
+            0x34ff
+        };
+        (bank & 0x40 == 0 && (0x3000..=end).contains(&reg)).then_some(reg & 0x33ff)
+    }
+}
+
+/// Cartridge-side physical selects for the retail wiring rows (§8).
+pub(in crate::snes) fn host_select(
+    revision: GsuRevision,
+    address: u32,
+    rom_len: usize,
+    ram_len: usize,
+) -> Option<Select> {
+    let [lo, hi, bank, _] = address.to_le_bytes();
+    let bank = bank & 0x7f;
+    let offset = usize::from(u16::from_le_bytes([lo, hi]));
+    let mario = revision == GsuRevision::MarioChip1;
+    let ram_offset =
+        if mario && (0x60..=0x7f).contains(&bank) || !mario && matches!(bank, 0x70 | 0x71) {
+            Some(usize::from(bank & 1) * 0x10000 + offset)
+        } else if !mario && bank < 0x40 && (0x6000..0x8000).contains(&offset) {
+            Some(offset & 0x1fff)
+        } else {
+            None
+        };
+    if let Some(raw) = ram_offset {
+        return (ram_len != 0).then(|| Select::Sram(raw & (ram_len - 1)));
+    }
+    let raw = match bank {
+        0x00..=0x3f if offset >= 0x8000 && (!mario || bank < 0x20) => {
+            usize::from(bank) * 0x8000 + (offset & 0x7fff)
+        }
+        0x40..=0x5f if !mario => usize::from(bank & 31) * 0x10000 + offset,
+        _ => return None,
+    };
+    (rom_len != 0).then(|| Select::Rom(mirror(raw, rom_len)))
+}
+
+pub(crate) const ROM_CONFLICT: [u8; 16] = [0, 1, 0, 1, 4, 1, 0, 1, 0, 1, 8, 1, 0, 1, 12, 1];
+
+pub(crate) struct GsuBus<'a, Ram, Cache> {
+    pub(crate) rom: &'a [u8],
+    pub(crate) ram: Ram,
+    pub(crate) cache: Cache,
+}
+
+pub(crate) fn program_byte(rom: &[u8], ram: &MemBlock, address: u32) -> u8 {
+    let [lo, hi, bank, _] = address.to_le_bytes();
+    let offset = usize::from(u16::from_le_bytes([lo, hi]));
+    let raw = match bank {
+        0x00..=0x3f => usize::from(bank) * 0x8000 + (offset & 0x7fff),
+        0x40..=0x5f => usize::from(bank & 31) * 0x10000 + offset,
+        0x70..=0x71 => return ram_byte(ram, usize::from(bank & 1) * 0x10000 + offset),
+        _ => return 0,
+    };
+    rom[mirror(raw, rom.len())]
+}
+
+fn ram_byte(ram: &MemBlock, offset: usize) -> u8 {
+    ram.bytes()[offset & (ram.len() - 1)]
+}
+
+impl<R: Borrow<MemBlock>, C: Borrow<MemBlock>> ReadBus for GsuBus<'_, R, C> {
+    fn program_byte(&self, address: u32) -> u8 {
+        program_byte(self.rom, self.ram.borrow(), address)
+    }
+
+    fn ram_byte(&self, offset: u32) -> u8 {
+        ram_byte(
+            self.ram.borrow(),
+            usize::try_from(offset).unwrap_or_default(),
+        )
+    }
+
+    fn cache_byte(&self, offset: u16) -> u8 {
+        self.cache.borrow().bytes()[usize::from(offset)]
+    }
+}
+
+impl Bus for GsuBus<'_, &mut MemBlock, &mut MemBlock> {
+    fn write_ram(&mut self, offset: u32, value: u8) {
+        let offset = usize::try_from(offset).unwrap_or_default() & (self.ram.len() - 1);
+        let wrote = self.ram.set(offset, value);
+        debug_assert!(wrote);
+    }
+
+    fn write_cache(&mut self, offset: u16, value: u8) {
+        let wrote = self.cache.set(usize::from(offset), value);
+        debug_assert!(wrote);
+    }
+}

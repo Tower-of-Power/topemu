@@ -32,6 +32,7 @@ pub const HEAD: usize = crate::gb::HEAD;
 pub const ROM_EXTENSIONS: &[&str] = &[
     "md", "bin", "gen", "smd", "32x", "68k", "sgd", "rom", "mgd", "sms", "gg", "sg", "sg1000",
     "sc", "sc3000", "a26", "ngp", "ngc", "npc", "gb", "gbc", "cgb", "sgb", "lnx", "lyx", "o",
+    "sfc", "smc", "swc", "fig",
 ];
 
 /// Whether an extension warrants inspecting an archive member.
@@ -262,6 +263,8 @@ pub enum Family {
     /// Game Boy Color (and dual-mode) software.
     GameBoyColor,
     Lynx,
+    /// Super Nintendo Entertainment System / Super Famicom.
+    Snes,
 }
 
 impl From<sms::System> for Family {
@@ -303,6 +306,7 @@ impl Family {
             Self::GameBoy => "Game Boy",
             Self::GameBoyColor => "Game Boy Color",
             Self::Lynx => "Atari Lynx",
+            Self::Snes => "Super Nintendo",
         }
     }
 
@@ -504,6 +508,7 @@ impl FamilyCandidates {
                                 | Family::GameBoy
                                 | Family::GameBoyColor
                                 | Family::Lynx
+                                | Family::Snes
                         )
                     })
                     .map(Family::label)
@@ -601,6 +606,9 @@ impl FamilyCandidates {
             return Ok(resolution);
         }
         if let Some(resolution) = self.resolve_game_boy(choice)? {
+            return Ok(resolution);
+        }
+        if let Some(resolution) = self.resolve_snes(choice)? {
             return Ok(resolution);
         }
         let adapter_header = self.md_error == Some(MdEvidenceError::Foreign(Foreign::S32x));
@@ -733,6 +741,72 @@ impl FamilyCandidates {
                     .into_iter()
                     .flatten()
                     .any(|hint| hint != family),
+        }))
+    }
+
+    /// Super Nintendo / Super Famicom cartridges routed by `.sfc`, `.smc`,
+    /// `.swc`, `.fig` extension, explicit choice, or launcher declaration.
+    /// Detailed copier-header, interleave, and board validation belong to
+    /// `top_content::snes` (ADR-0028 §8).
+    fn resolve_snes(self, choice: FamilyChoice) -> Result<Option<FamilyResolution>, FamilyError> {
+        let hard_foreign = matches!(
+            self.md_error,
+            Some(MdEvidenceError::Foreign(reason)) if reason != Foreign::S32x
+        );
+        if hard_foreign {
+            return Ok(None);
+        }
+        let adapter_header = self.md_error == Some(MdEvidenceError::Foreign(Foreign::S32x));
+        let other = adapter_header
+            .then_some(Family::S32x)
+            .or_else(|| {
+                self.sega_header
+                    .and_then(sms::Header::system)
+                    .map(Family::from)
+            })
+            .or_else(|| (self.md_header || self.known_md_board).then_some(Family::MegaDrive))
+            .or_else(|| (self.atari == AtariEvidence::Catalogue).then_some(Family::Atari2600));
+        let provenance = match choice {
+            FamilyChoice::Explicit(Family::Snes) => FamilyProvenance::Explicit,
+            FamilyChoice::Auto => {
+                if self.extension == Some(Family::Snes) {
+                    if let Some(competing) = other {
+                        return Err(FamilyError::Ambiguous {
+                            first: Family::Snes,
+                            second: competing,
+                        });
+                    }
+                    if let Some(declared) = self.declaration
+                        && declared != Family::Snes
+                    {
+                        return Err(FamilyError::Ambiguous {
+                            first: declared,
+                            second: Family::Snes,
+                        });
+                    }
+                    FamilyProvenance::Extension
+                } else if self.declaration == Some(Family::Snes) {
+                    if let Some(competing) = other {
+                        return Err(FamilyError::Ambiguous {
+                            first: Family::Snes,
+                            second: competing,
+                        });
+                    }
+                    FamilyProvenance::Declaration
+                } else {
+                    return Ok(None);
+                }
+            }
+            FamilyChoice::Explicit(_) => return Ok(None),
+        };
+        Ok(Some(FamilyResolution {
+            family: Family::Snes,
+            provenance,
+            conflicting_hints: other.is_some()
+                || [self.extension, self.declaration]
+                    .into_iter()
+                    .flatten()
+                    .any(|hint| hint != Family::Snes),
         }))
     }
 
@@ -923,6 +997,11 @@ pub fn identify_family(
                 Some(Family::GameBoy)
             } else if ext.eq_ignore_ascii_case("gbc") || ext.eq_ignore_ascii_case("cgb") {
                 Some(Family::GameBoyColor)
+            } else if ["sfc", "smc", "swc", "fig"]
+                .iter()
+                .any(|known| ext.eq_ignore_ascii_case(known))
+            {
+                Some(Family::Snes)
             } else if ["md", "gen", "smd"]
                 .iter()
                 .any(|known| ext.eq_ignore_ascii_case(known))
@@ -1158,21 +1237,23 @@ fn is_firmware(name: FileName<'_>, head: &[u8], normalized: &[u8], len: u64) -> 
     {
         return true;
     }
-    if matches!(len, 256 | 1024 | 2048 | 2304) && head.len() as u64 == len {
+    if matches!(len, 64 | 256 | 1024 | 2048 | 2304) && head.len() as u64 == len {
         // The small firmware images fit entirely within the scan prefix.
         // Match the retail digests from the BIOS settings catalog.
         let digest = alloc::format!("{:x}", Sha1::digest(head));
         return matches!(
             (len, digest.as_str()),
-            (
-                256,
-                "dbebd76a448447cb6e524ac3cb0fd19fc065d944"
-                    | "8bd501e31921e9601788316dbd3ce9833a97bcbc"
-                    | "4ed31ec6b0b175bb109c0eb5fd3d193da823339f"
-                    | "4e68f9da03c310e84c523654b9026e51f26ce7f0"
-                    | "aa2f50a77dfb4823da96ba99309085a3c6278515"
-                    | "93407ea10d2f30ab96a314d8eca44fe160aea734"
-            ) | (1024, "4103668c1bbd66c5e24558e73d4f3f92061a109a")
+            (64, "97e352553e94242ae823547cd853eecda55c20f0")
+                | (
+                    256,
+                    "dbebd76a448447cb6e524ac3cb0fd19fc065d944"
+                        | "8bd501e31921e9601788316dbd3ce9833a97bcbc"
+                        | "4ed31ec6b0b175bb109c0eb5fd3d193da823339f"
+                        | "4e68f9da03c310e84c523654b9026e51f26ce7f0"
+                        | "aa2f50a77dfb4823da96ba99309085a3c6278515"
+                        | "93407ea10d2f30ab96a314d8eca44fe160aea734"
+                )
+                | (1024, "4103668c1bbd66c5e24558e73d4f3f92061a109a")
                 | (
                     2048,
                     "3f50b76b0529db7f79c396b5e808cc0786ffc311"

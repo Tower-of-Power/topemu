@@ -32,9 +32,12 @@ include!("sms_gg_tests.rs");
 mod mld;
 #[path = "ngcd_tests.rs"]
 mod ngcd;
+#[path = "snes_tests.rs"]
+mod snes;
 include!("guest_tests.rs");
 include!("session_flow_tests.rs");
 include!("living_room_tests.rs");
+include!("lynx_tests.rs");
 
 #[test]
 fn palette_notice_is_once_per_session_and_preserves_pending_confirmations() {

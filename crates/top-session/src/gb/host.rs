@@ -15,7 +15,7 @@ use super::{
 };
 
 const CAPS: SessionCaps = SessionCaps {
-    probe: false,
+    probe: true,
     layers: false,
     timestamped_input: true,
     managed_states: false,
@@ -114,8 +114,9 @@ impl CoreSession for GbSession {
             });
         }
         if ctl.audio && ctl.phase != ExecutionPhase::Speculative {
-            self.capture.pcm.deliver(out.audio);
+            self.deliver_audio(out.audio);
         }
+        self.debug.apu.frame_done();
         self.capture.reset(self.system.gb_video_start());
         if ctl.video {
             self.present_frame(ctl.phase);
@@ -186,8 +187,12 @@ impl CoreSession for GbSession {
         }
     }
 
+    fn take_guest_diagnostics(&mut self) -> Vec<top_host_api::guest::GuestDiagnostic> {
+        self.debug.take_faults()
+    }
+
     fn probe(&mut self) -> Option<&mut dyn Probe> {
-        None
+        self.apu_debug_allowed().then_some(self)
     }
 
     fn layers(&mut self) -> Option<&mut dyn LayerTap> {

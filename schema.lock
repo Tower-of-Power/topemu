@@ -231,3 +231,12 @@
 4d414441 4 c16e66ae4072f32f
 44535050 1 369fb4a1f2fa564b
 54415544 1 17e8ffe57231fdf9
+
+# NES state family (ADR-0029, #678). The Ricoh CPU shares 6502 v1 above.
+4e455342 4 3713c9889adeed15
+4e455350 1 ea1c21b4d8bb721a
+4e455341 1 6cd828286f63a046
+4e45534d 1 f93697400a65a6f5
+
+# 3DO MADAM CEL1 engine — unpacked uncoded CELs with timing (ADR-0026, #614)
+4d414441 5 70e29da952b15a42

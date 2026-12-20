@@ -76,7 +76,64 @@ pub struct Suzy {
     pause: bool,
 }
 
+/// Side-effect-free debug snapshot of Suzy's registers, math unit, sprite engine, and pen table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)] // Independent Suzy math, sprite, and input latches.
+pub struct SuzyDebugView {
+    pub words: [u8; 48],
+    pub control: [u8; 4],
+    pub sprsys: u8,
+    pub sprsys_latch: u8,
+    pub sprgo: u8,
+    pub bus_enabled: bool,
+    pub sprite_busy: bool,
+    pub scb: u16,
+    pub pens: [u8; 16],
+    pub lcd_debt: u64,
+    pub sprite_phase: u8,
+    pub sprite_debt: u32,
+    pub sprite_everon: bool,
+    pub sprite_max_id: u8,
+    pub math_remaining: u16,
+    pub math_a_negative: bool,
+    pub math_c_negative: bool,
+    pub math_warning: bool,
+    pub math_carry: bool,
+    pub unsafe_access: bool,
+    pub joystick: u8,
+    pub pause: bool,
+}
+
 impl Suzy {
+    /// Side-effect-free snapshot of Suzy state; never latches `UNSAFE`.
+    #[must_use]
+    pub fn debug_view(&self) -> SuzyDebugView {
+        SuzyDebugView {
+            words: self.words,
+            control: self.control,
+            sprsys: self.status(),
+            sprsys_latch: self.system,
+            sprgo: self.sprite.go,
+            bus_enabled: self.sprite.bus_enabled,
+            sprite_busy: self.sprite.busy,
+            scb: self.sprite.scb,
+            pens: self.sprite.pens,
+            lcd_debt: self.sprite.lcd_debt,
+            sprite_phase: self.sprite.engine.phase_tag(),
+            sprite_debt: self.sprite.engine.debt(),
+            sprite_everon: self.sprite.engine.everon(),
+            sprite_max_id: self.sprite.engine.max_id(),
+            math_remaining: self.math.remaining,
+            math_a_negative: self.math.a_negative,
+            math_c_negative: self.math.c_negative,
+            math_warning: self.math.warning,
+            math_carry: self.math.carry,
+            unsafe_access: self.math.unsafe_access,
+            joystick: self.joystick,
+            pause: self.pause,
+        }
+    }
+
     #[must_use]
     pub const fn power_on() -> Self {
         Self {

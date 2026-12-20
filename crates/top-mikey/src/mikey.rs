@@ -4,7 +4,7 @@ use top_state::Pod;
 use crate::{
     audio::Audio,
     lcd::{BusClaim, Lcd, LcdPixel},
-    uart::{IRQ_BIT, Uart},
+    uart::{IRQ_BIT, Uart, UartDebugView},
 };
 
 const TAPS: [u16; 7] = [1, 17, 56, 120, 120, 376, 897];
@@ -143,7 +143,79 @@ pub struct Mikey {
     uart: Uart,
 }
 
+/// Side-effect-free snapshot of one Mikey hardware timer (`0..=7`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MikeyTimerView {
+    pub backup: u8,
+    pub control: u8,
+    pub count: u8,
+    pub status: u8,
+    pub linked: u32,
+}
+
+/// Side-effect-free snapshot of Mikey's timers, prescaler, IRQs, GPIO, LCD, and UART.
+#[derive(Clone, Copy)]
+#[allow(clippy::struct_excessive_bools)] // Independent Mikey status latches.
+pub struct MikeyDebugView {
+    pub timers: [MikeyTimerView; 8],
+    pub prescaler_phase: u16,
+    pub irq_pending: u8,
+    pub irq_mask: u8,
+    pub irq_asserted: bool,
+    pub iodir: u8,
+    pub iodat: u8,
+    pub sysctl: u8,
+    pub sleeping: bool,
+    pub suzy_done_pending: bool,
+    pub refresh: u8,
+    pub lynx_ii: bool,
+    pub lcd: Lcd,
+    pub uart: UartDebugView,
+}
+
 impl Mikey {
+    /// Current 10-bit shared prescaler phase (`0..1024`), without side effects.
+    #[must_use]
+    pub const fn prescaler_phase(&self) -> u16 {
+        self.state.phase
+    }
+
+    /// Side-effect-free debug snapshot of ComLynx UART state.
+    #[must_use]
+    pub fn uart_debug_view(&self) -> UartDebugView {
+        self.uart.debug_view()
+    }
+
+    /// Side-effect-free debug snapshot of Mikey's complete internal state.
+    #[must_use]
+    pub fn debug_view(&self) -> MikeyDebugView {
+        MikeyDebugView {
+            timers: core::array::from_fn(|slot| {
+                let timer = self.state.timers[slot];
+                MikeyTimerView {
+                    backup: timer.backup,
+                    control: timer.control,
+                    count: timer.count,
+                    status: timer.status,
+                    linked: timer.linked,
+                }
+            }),
+            prescaler_phase: self.state.phase,
+            irq_pending: self.state.irq_pending,
+            irq_mask: self.state.irq_mask,
+            irq_asserted: self.irq(),
+            iodir: self.state.iodir,
+            iodat: self.state.iodat,
+            sysctl: self.state.sysctl,
+            sleeping: self.state.sleeping,
+            suzy_done_pending: self.state.done,
+            refresh: self.state.refresh,
+            lynx_ii: self.state.lynx_ii,
+            lcd: self.lcd,
+            uart: self.uart.debug_view(),
+        }
+    }
+
     #[must_use]
     pub fn power_on(lynx_ii: bool, seed: u8) -> Self {
         Self {

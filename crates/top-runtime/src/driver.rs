@@ -2481,6 +2481,71 @@ mod tests {
     }
 
     #[test]
+    fn lynx_runtime_debug_commands_and_probe_entry() {
+        use top_host_api::{Rule, RuleSelector, StepUnit, TraceConfig, WorkspaceCommand, lynx};
+
+        let clock = VirtualClock::default();
+        // Loop at $0200: LDA #$42; STA $0080; BRA $0200
+        let program = [0xa9, 0x42, 0x85, 0x80, 0x80, 0xfa];
+        let (mut driver, mut frames, _events) = lynx_driver(&clock, &program);
+        driver.command(Command::Pause).unwrap();
+        assert!(driver.status.paused);
+
+        // Verify Probe entry hook exposes the 65SC02 CPU and side-effect-free spaces.
+        {
+            let probe = driver
+                .session
+                .core()
+                .probe()
+                .expect("Lynx session exposes Probe when not in integrity claim");
+            assert_eq!(probe.cpus().len(), 1);
+            assert_eq!(probe.cpus()[0].name, "65SC02");
+            assert_eq!(probe.trace_cpus(), lynx::CPU_MASK);
+            let mut byte = [0u8; 1];
+            probe.peek(lynx::BUS, 0x0200, &mut byte).unwrap();
+            assert_eq!(byte[0], 0xa9);
+        }
+
+        // Arm instruction trace and a PC breakpoint through top-runtime Command dispatch.
+        driver
+            .command(Command::Workspace(WorkspaceCommand::Trace(Some(
+                TraceConfig::for_cpus(lynx::CPU_MASK),
+            ))))
+            .unwrap();
+        let Reply::Rule(rule_id) = driver
+            .command(Command::SetRule(Rule {
+                source: lynx::CPU,
+                selector: RuleSelector::Instruction { pc: 0x0202 },
+            }))
+            .unwrap()
+        else {
+            panic!("expected Reply::Rule");
+        };
+        driver.debug_status();
+        assert!(driver.status.debugger_armed);
+
+        // Step one instruction via runtime Command::Step.
+        let Reply::Rule(step_id) = driver
+            .command(Command::Step(StepUnit::Instruction { master: lynx::CPU }))
+            .unwrap()
+        else {
+            panic!("expected Reply::Rule for step");
+        };
+        assert_ne!(step_id, rule_id);
+        driver.run(true);
+        let _ = frames.take();
+        assert!(driver.status.paused);
+
+        // Clean up rule and trace so Play zero-cost mode is restored.
+        driver.command(Command::ClearRule(rule_id)).unwrap();
+        driver
+            .command(Command::Workspace(WorkspaceCommand::Trace(None)))
+            .unwrap();
+        driver.debug_status();
+        assert!(!driver.status.debugger_armed);
+    }
+
+    #[test]
     fn session_digests_are_independent_of_vsync_feedback() {
         let run = |sync: bool| {
             let clock = VirtualClock::default();

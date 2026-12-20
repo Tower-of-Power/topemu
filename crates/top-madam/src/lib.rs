@@ -748,6 +748,7 @@
 #![deny(clippy::float_arithmetic)]
 
 mod audio_dma;
+pub mod cel;
 mod pbus_dma;
 mod regs;
 pub mod sport;
@@ -760,6 +761,13 @@ mod tests;
 pub use audio_dma::{
     AUDIO_BURST_WORDS, AUDIO_DMA_IDLE, AUDIO_INTER_BURST_B_TICKS, AudioDmaBeat, AudioDmaDirection,
     EI_CHANNEL_COUNT, EO_CHANNEL_COUNT, EO_CRC_BASE, is_audio_crc,
+};
+pub use cel::{
+    CEL_BURST_MAX, CEL_CCB_FETCH_B_TICKS, CEL_CCB_SETUP_B_TICKS, CEL_CLIPPED_B_TICKS,
+    CEL_PIXEL_WRITE_B_TICKS, CEL_TRANSPARENT_B_TICKS, CelCommitOutcome, CelEndRecord,
+    CelFetchRecord, CelFetchWord, CelPhase, CelPixelCommit, CelSnapshot, MAX_CEL_DELAY_B_TICKS,
+    MAX_CEL_FETCH_WORDS, PRIV_CEL_ARITH, PRIV_CEL_RANGE, ccb_flags, cel_ctl0, cel_status,
+    decode_regctl0_width,
 };
 pub use pbus_dma::PbusBeat;
 pub use regs::{MadamBusRegion, abort, mctl};
@@ -778,7 +786,7 @@ use top_state::StateError;
 /// Savestate chunk tag.
 pub const CHUNK: [u8; 4] = *b"MADA";
 /// Savestate chunk version.
-pub const VERSION: u16 = 4;
+pub const VERSION: u16 = 5;
 /// MADAM register window size in bytes (`0x0330_0000..=0x0330_07FF`).
 pub const WINDOW_SIZE: u32 = 0x800;
 

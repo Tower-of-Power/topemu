@@ -24,7 +24,10 @@ use top_host_api::{
     StateToken, VideoOut,
 };
 
-use crate::{FrameDigests, IntegrityClaim, IntegrityGate, persistence::LynxSaves, system::stopped};
+use crate::{
+    FrameDigests, IntegrityClaim, IntegrityGate, PauseHandle, persistence::LynxSaves,
+    system::stopped,
+};
 
 mod debug;
 mod movie;
@@ -97,6 +100,7 @@ pub struct LynxSession {
     incomplete: bool,
     picture: present::Picture,
     presentation: LynxPresentation,
+    default_rotation: Rotation,
     info: CoreInfo,
     gate: IntegrityGate,
     verified_cart: bool,
@@ -109,6 +113,8 @@ pub struct LynxSession {
     movie: Option<LynxMovie>,
     verification: Option<movie::Verification>,
     debugger: Option<Inspect<debug::Mux>>,
+    next_rule_id: top_host_api::RuleId,
+    pause: PauseHandle,
     informed: bool,
     prediction: Option<(NonZeroU8, Box<Slot<Machine>>)>,
     pub(crate) speculative: bool,
@@ -181,6 +187,7 @@ impl LynxSession {
                 rotation: resolved.rotation(),
                 ..LynxPresentation::default()
             },
+            default_rotation: resolved.rotation(),
             info: CoreInfo {
                 name: "TopEmu Atari Lynx".into(),
                 version: env!("CARGO_PKG_VERSION").into(),
@@ -199,6 +206,8 @@ impl LynxSession {
             movie: None,
             verification: None,
             debugger: None,
+            next_rule_id: 2,
+            pause: PauseHandle::default(),
             informed: false,
             prediction: None,
             speculative: false,
@@ -212,6 +221,14 @@ impl LynxSession {
     #[must_use]
     pub fn cut(&self) -> top_host_api::Time {
         self.system.cut()
+    }
+
+    /// Borrow physical DRAM at a confirmed cut. Private run-ahead restores the
+    /// retained machine before returning to the caller.
+    #[must_use]
+    pub(crate) fn confirmed_lynx_ram(&self) -> Option<&[u8]> {
+        (!self.speculative && self.capture.is_none() && !self.incomplete)
+            .then(|| self.system.lynx_ram())
     }
 
     #[must_use]
@@ -422,7 +439,9 @@ impl LynxSession {
         if let Some(prefix) = capture.prefix {
             writer.resume(prefix);
         }
-        let stop = if let Some(debugger) = &mut self.debugger {
+        let stop = if let Some(debugger) = &mut self.debugger
+            && debugger.obs.is_active()
+        {
             debug::run(
                 &mut self.system,
                 debugger,
@@ -478,6 +497,7 @@ impl LynxSession {
         self.picture.invalidate();
         if let Some(debugger) = &mut self.debugger {
             debugger.invalidate_history();
+            debugger.obs.on_timeline_change();
         }
         self.gate.invalidate_cold_boot();
         self.restore_rate();
@@ -547,7 +567,7 @@ fn apply_ram(system: &mut System<Lynx>, patches: &top_cheats::Patches) {
 }
 
 const CAPS: SessionCaps = SessionCaps {
-    probe: false,
+    probe: true,
     layers: false,
     timestamped_input: true,
     managed_states: false,
@@ -626,11 +646,20 @@ impl CoreSession for LynxSession {
                 let mut options = self.presentation;
                 match key.as_str() {
                     "lynx.rotation" => {
-                        options.rotation = parse_rotation(&value).ok_or(EventError::Unsupported)?
+                        options.rotation = if value == "auto" {
+                            self.default_rotation
+                        } else {
+                            parse_rotation(&value).ok_or(EventError::Unsupported)?
+                        };
                     }
                     "lynx.lcd.ghosting" => options.ghosting = parse_toggle(&value)?,
                     "lynx.lcd.follow_flip" => options.follow_flip = parse_toggle(&value)?,
                     "lynx.lcd.backlight" => options.backlight = parse_toggle(&value)?,
+                    "lynx.lcd.dac_profile" => {
+                        if value != "linear" {
+                            return Err(EventError::Unsupported);
+                        }
+                    }
                     _ => return Err(EventError::Unsupported),
                 }
                 self.set_presentation(options);
@@ -648,6 +677,10 @@ impl CoreSession for LynxSession {
         out.video = VideoOut::None;
         self.digests = None;
         self.cadence = None;
+        if ctl.phase == ExecutionPhase::Retained && self.pause.take_debug_pause() {
+            let cut = self.cut();
+            return RunOutcome::Stopped(stopped(cut, cut));
+        }
         if ctl.phase == ExecutionPhase::Speculative {
             if self.allow_mutation().is_err() || self.debugger.is_some() {
                 let cut = self.cut();
@@ -695,6 +728,11 @@ impl CoreSession for LynxSession {
                 .picture
                 .frame()
                 .map_or(VideoOut::None, VideoOut::Software);
+        }
+        if ctl.phase == ExecutionPhase::Retained
+            && let Some(stop) = self.finish_field_stops(info.index, info.end)
+        {
+            return RunOutcome::Stopped(stop);
         }
         RunOutcome::FrameDone
     }
@@ -763,7 +801,8 @@ impl CoreSession for LynxSession {
     }
 
     fn probe(&mut self) -> Option<&mut dyn Probe> {
-        None
+        self.gate.check().ok()?;
+        Some(self)
     }
     fn layers(&mut self) -> Option<&mut dyn LayerTap> {
         None

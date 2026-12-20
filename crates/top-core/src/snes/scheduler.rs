@@ -3,13 +3,14 @@
 
 use super::{
     BusBeat, FaultEvent, FaultProbe, Machine, Scalars, Snes, SnesSample, audio::AudioClock,
-    fault_probe::BoardBus,
+    chips::nec_dsp::instruction_budget, fault_probe::BoardBus,
 };
 use crate::{
     System,
     exec::{
         Composition, Exec, Execution, Resource, ResourceTable, RunFault, TableKind, static_table,
     },
+    profile::Hooks,
 };
 use core::cmp::Ordering;
 use top_bus::av::{
@@ -62,6 +63,10 @@ pub trait DebugObserver {
 
     /// Pure pre-effect execute-range check for the SPC700 (16-bit PC).
     fn apu_execute(&self, _pc: u16) -> bool {
+        false
+    }
+    /// Pure pre-effect execute check at a Super FX instruction boundary.
+    fn gsu_execute(&self, _pc: u32) -> bool {
         false
     }
     /// Fired on an S-CPU `ValidProgramFetch` strobe with live pins and pre-instruction registers.
@@ -126,6 +131,14 @@ pub trait DebugObserver {
     }
     /// Fired when the APU resets on a warm master reset edge.
     fn apu_reset(&mut self, _at: Time) {}
+    /// Pure pre-effect execute-range check for the NEC DSP (11/14-bit word PC).
+    fn nec_execute(&self, _pc: u16) -> bool {
+        false
+    }
+    /// Fired when a NEC DSP instruction retires. Returning `true` stops at this cut.
+    fn nec_retired(&mut self, _at: Time, _pc: u16, _regs: top_upd77c25::Registers) -> bool {
+        false
+    }
 }
 impl DebugObserver for () {}
 
@@ -204,6 +217,9 @@ impl DebugObserver for VideoObserver<'_> {
     fn apu_execute(&self, pc: u16) -> bool {
         self.inner.apu_execute(pc)
     }
+    fn gsu_execute(&self, pc: u32) -> bool {
+        self.inner.gsu_execute(pc)
+    }
     fn cpu_fetch(
         &mut self,
         at: Time,
@@ -261,6 +277,12 @@ impl DebugObserver for VideoObserver<'_> {
     fn apu_reset(&mut self, at: Time) {
         self.inner.apu_reset(at);
     }
+    fn nec_execute(&self, pc: u16) -> bool {
+        self.inner.nec_execute(pc)
+    }
+    fn nec_retired(&mut self, at: Time, pc: u16, regs: top_upd77c25::Registers) -> bool {
+        self.inner.nec_retired(at, pc, regs)
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -272,6 +294,8 @@ pub struct DebugRequest<'a> {
     pub step: bool,
     pub apu_pcs: &'a [u16],
     pub apu_step: bool,
+    pub nec_pcs: &'a [u16],
+    pub nec_step: bool,
     pub resume: Option<Resume>,
 }
 
@@ -280,7 +304,10 @@ pub struct StopReasons {
     pub pc: Option<u32>,
     pub apu_pc: Option<u16>,
     pub sa1_pc: Option<u32>,
+    pub gsu_pc: Option<u32>,
     pub apu_instruction_retired: Option<Time>,
+    pub nec_pc: Option<u16>,
+    pub nec_instruction_retired: Option<Time>,
     pub master: Option<Time>,
     pub apu: Option<Time>,
     pub instruction_retired: Option<Time>,
@@ -348,6 +375,7 @@ impl Composition for Snes {
             &mut ExecObserver(exec),
             None,
             None,
+            (),
         );
     }
 
@@ -363,6 +391,7 @@ impl Composition for Snes {
             &mut ExecObserver(exec),
             None,
             None,
+            (),
         );
         Ok(())
     }
@@ -414,13 +443,21 @@ impl Machine {
             reasons.pc = self
                 .pending_pc(edge.edge)
                 .filter(|pc| request.pcs.contains(pc) || obs.cpu_execute(*pc));
-            if edge.edge & 1 != 0 && self.state.reset != Some(edge.edge) {
-                reasons.sa1_pc = self
+            if self.state.reset != Some(edge.edge) {
+                if edge.edge & 1 != 0 {
+                    reasons.sa1_pc = self
+                        .state
+                        .sa1
+                        .as_ref()
+                        .and_then(super::chips::sa1::Sa1Scalars::pending_pc)
+                        .filter(|pc| obs.sa1_execute(*pc));
+                }
+                reasons.gsu_pc = self
                     .state
-                    .sa1
+                    .gsu
                     .as_ref()
-                    .and_then(super::chips::sa1::Sa1Scalars::pending_pc)
-                    .filter(|pc| obs.sa1_execute(*pc));
+                    .and_then(top_gsu::GsuScalars::pending_pc)
+                    .filter(|pc| obs.gsu_execute(*pc));
             }
         }
         if apu {
@@ -446,20 +483,73 @@ impl Machine {
             && next.h == 0
     }
 
-    // The loop groups both exact clock domains at each shared instant.
+    fn advance_nec_to(
+        &mut self,
+        at: Time,
+        request: DebugRequest<'_>,
+        obs: &mut dyn DebugObserver,
+        suppress: &mut Option<(Time, u16)>,
+    ) -> Option<(StopReasons, bool)> {
+        let (Some(nec), Some(scalars)) = (&mut self.nec_dsp, &mut self.state.nec_dsp) else {
+            return None;
+        };
+        let budget = instruction_budget(self.board, scalars.chip, scalars.epoch_master, at)?;
+        let trace = obs.wants_trace();
+        let debugging = request.nec_step || !request.nec_pcs.is_empty() || trace;
+        while scalars.retired < budget {
+            if !debugging && nec.is_rqm_self_loop(&scalars.core, &self.cart.sram) {
+                scalars.retired = budget;
+                break;
+            }
+            let pc = scalars.core.pc;
+            if request.nec_pcs.contains(&pc) || obs.nec_execute(pc) {
+                if *suppress == Some((at, pc)) {
+                    *suppress = None;
+                } else {
+                    return Some((
+                        StopReasons {
+                            nec_pc: Some(pc),
+                            ..StopReasons::default()
+                        },
+                        true,
+                    ));
+                }
+            }
+            nec.step_one(&mut scalars.core, &mut self.cart.sram);
+            scalars.retired += 1;
+            *suppress = None;
+            let obs_stop = trace && obs.nec_retired(at, pc, scalars.core.registers());
+            if request.nec_step || obs_stop {
+                return Some((
+                    StopReasons {
+                        nec_instruction_retired: Some(at),
+                        ..StopReasons::default()
+                    },
+                    false,
+                ));
+            }
+        }
+        None
+    }
+
+    // The loop groups both exact clock domains and ordered board phases at each shared instant.
     #[allow(clippy::too_many_lines)]
-    fn run(
+    fn run<H: Hooks>(
         &mut self,
         target: Time,
         request: DebugRequest<'_>,
         obs: &mut dyn DebugObserver,
         mut faults: Option<&mut FaultProbe>,
         stop_at_field_end: Option<Time>,
+        hooks: H,
     ) -> (Time, StopReasons, bool) {
         let grid = self.board.clocks();
         let audio = AudioClock::new(self.board);
         let trace = obs.wants_trace();
         let echo_writes = obs.wants_echo_writes();
+        let mut nec_suppress = request
+            .resume
+            .and_then(|resume| resume.reasons.nec_pc.map(|pc| (resume.cut, pc)));
         loop {
             let (at, master, apu) = self.deadline(grid);
             let order = grid.compare(at, target);
@@ -469,6 +559,15 @@ impl Machine {
             audio.publish(&mut self.state.mixer, at, false, &mut |sample| {
                 obs.pcm(sample)
             });
+            let resetting_now = master
+                && order == Some(Ordering::Less)
+                && self.state.reset == Some(self.state.master);
+            if !resetting_now
+                && let Some((nec_reasons, nec_pending)) =
+                    self.advance_nec_to(at, request, obs, &mut nec_suppress)
+            {
+                return (at, nec_reasons, nec_pending);
+            }
             let mut reasons = self.pending_reasons(master, apu, request, &*obs);
             if let Some(resume) = request.resume.filter(|resume| resume.cut == at) {
                 if reasons.master == resume.reasons.master {
@@ -485,6 +584,9 @@ impl Machine {
                 }
                 if reasons.sa1_pc == resume.reasons.sa1_pc {
                     reasons.sa1_pc = None;
+                }
+                if reasons.gsu_pc == resume.reasons.gsu_pc {
+                    reasons.gsu_pc = None;
                 }
             }
             if reasons != StopReasons::default() {
@@ -541,7 +643,8 @@ impl Machine {
                         }
                     };
                     let tap = wants_echo.then_some(&mut echo as &mut dyn FnMut(u16, u8));
-                    self.apu.tick(&mut self.state.apu_phase, apu_at.edge, tap)
+                    self.apu
+                        .tick(&mut self.state.apu_phase, apu_at.edge, tap, hooks)
                 };
                 forward_faults(&mut faults, obs);
                 if let Some(sample) = sample {
@@ -616,6 +719,7 @@ impl Machine {
                         },
                     },
                     &mut pixels,
+                    hooks,
                 );
                 forward_faults(&mut faults, obs);
                 for &(raster, master, period, code) in &pixels.items[..pixels.len] {
@@ -693,6 +797,12 @@ impl Machine {
         audio.publish(&mut self.state.mixer, target, false, &mut |sample| {
             obs.pcm(sample)
         });
+        if target != SnesTimebase::TERMINAL
+            && let Some((nec_reasons, nec_pending)) =
+                self.advance_nec_to(target, request, obs, &mut nec_suppress)
+        {
+            return (target, nec_reasons, nec_pending);
+        }
         (target, StopReasons::default(), false)
     }
 }
@@ -715,7 +825,19 @@ impl System<Snes> {
         request: DebugRequest<'_>,
         observer: &mut dyn DebugObserver,
     ) -> StopOutcome {
-        self.run_snes_inner(target, request, observer, None, false)
+        self.run_snes_inner(target, request, observer, None, false, ())
+    }
+
+    /// Run to an exact exclusive cut with host-supplied profiling hooks.
+    #[must_use]
+    pub fn run_snes_with_hooks<H: Hooks>(
+        &mut self,
+        target: Time,
+        request: DebugRequest<'_>,
+        observer: &mut dyn DebugObserver,
+        hooks: H,
+    ) -> StopOutcome {
+        self.run_snes_inner(target, request, observer, None, false, hooks)
     }
 
     /// Run to the same exclusive cut with optional physical guest-fault instrumentation.
@@ -727,7 +849,7 @@ impl System<Snes> {
         observer: &mut dyn DebugObserver,
         probe: Option<&mut FaultProbe>,
     ) -> StopOutcome {
-        self.run_snes_inner(target, request, observer, probe, false)
+        self.run_snes_inner(target, request, observer, probe, false, ())
     }
 
     /// Like [Self::run_snes], with an additional exclusive cut at field completion.
@@ -739,7 +861,7 @@ impl System<Snes> {
         request: DebugRequest<'_>,
         observer: &mut dyn DebugObserver,
     ) -> StopOutcome {
-        self.run_snes_inner(target, request, observer, None, true)
+        self.run_snes_inner(target, request, observer, None, true, ())
     }
 
     /// Like [Self::run_snes_to_field_end], with optional physical guest-fault instrumentation.
@@ -751,7 +873,7 @@ impl System<Snes> {
         observer: &mut dyn DebugObserver,
         probe: Option<&mut FaultProbe>,
     ) -> StopOutcome {
-        self.run_snes_inner(target, request, observer, probe, true)
+        self.run_snes_inner(target, request, observer, probe, true, ())
     }
 
     /// Compare live SNES cuts across the two supported clock domains.
@@ -760,22 +882,30 @@ impl System<Snes> {
         self.machine.sys.board.clocks().compare(left, right)
     }
 
-    fn run_snes_inner(
+    fn run_snes_inner<H: Hooks>(
         &mut self,
         target: Time,
         request: DebugRequest<'_>,
         observer: &mut dyn DebugObserver,
         probe: Option<&mut FaultProbe>,
         stop_at_field_end: bool,
+        hooks: H,
     ) -> StopOutcome {
         let from = self.cut();
         let grid = self.machine.sys.board.clocks();
         let Some(target) = grid.normalize(target) else {
             return StopOutcome::InvalidTarget;
         };
+        let max_nec_pc = self
+            .machine
+            .sys
+            .nec_dsp
+            .as_ref()
+            .map_or(0x3FFF, |nec| nec.variant().prog_mask());
         if !grid.compare(from, target).is_some_and(Ordering::is_le)
             || request.edges.iter().any(|edge| !grid.is_live(*edge))
             || request.pcs.iter().any(|&pc| pc > 0xff_ffff)
+            || request.nec_pcs.iter().any(|&pc| pc > max_nec_pc)
         {
             return StopOutcome::InvalidTarget;
         }
@@ -796,6 +926,7 @@ impl System<Snes> {
             observer,
             probe,
             stop_at_field_end.then_some(from),
+            hooks,
         );
         if cut != from || reasons != StopReasons::default() {
             self.debug_admissions = self.debug_admissions.wrapping_add(1);

@@ -353,3 +353,37 @@ option-gb-lcd-blend-three-quarters = 75%
 
 option-shader-for-gb = LCD-Darstellung
     .help = Eine Vorgabe über dem Spielbild, nie über Menüs. Benötigt OpenGL; sonst wird das Bild direkt gezeichnet. DMG-Palette, Farbkorrektur und Überblendung sind eigene Optionen auf dieser Seite.
+
+## Atari Lynx settings.
+
+option-lynx-model = Hardwaremodell
+    .help = Automatisch nutzt Lynx II, sofern ein Modul nicht Lynx I angibt.
+option-lynx-model-auto = Automatisch (Lynx II)
+option-lynx-model-lynx1 = Atari Lynx I
+option-lynx-model-lynx2 = Atari Lynx II
+
+option-lynx-bll-direct-load = BLL-Direktladung (HACK-0029)
+    .help = Lädt BS93-.o-Programme direkt ins DRAM ohne originales Boot-ROM. Im Integritätsmodus abgelehnt.
+
+option-lynx-rotation = Bildschirmdrehung
+    .help = Automatisch folgt dem Modul-Header oder Katalog.
+option-lynx-rotation-auto = Automatisch
+option-lynx-rotation-none = Querformat
+option-lynx-rotation-cw90 = Im Uhrzeigersinn (90°)
+option-lynx-rotation-ccw90 = Gegen den Uhrzeigersinn (90°)
+
+option-lynx-lcd-ghosting = LCD-Nachleuchten
+    .help = Ganzzahlige Festkomma-Bildnachleuchtung passend zur passiven LCD-Matrix.
+
+option-lynx-lcd-dac-profile = Palette / DAC-Profil
+    .help = Farbumwandlungsprofil für die 12-Bit-Mikey-Palette.
+option-lynx-lcd-dac-profile-linear = Linear 4-zu-8-Bit (Rev. 1)
+
+option-lynx-lcd-follow-flip = Spiegelung folgen
+    .help = Dreht Bild und Steuerkreuz automatisch, wenn ein Spiel den Linkshänder-Modus umschaltet.
+
+option-lynx-lcd-backlight = Lynx-II-Hintergrundbeleuchtung
+    .help = Schaltet die Hintergrundbeleuchtung des Lynx II um. Ohne Wirkung auf Lynx I.
+
+option-shader-for-lynx = LCD-Darstellung
+    .help = Ein Preset über dem Spielbild, nie über den Menüs. Erfordert OpenGL; ohne wird das Bild schlicht gezeichnet. Drehung, Nachleuchten und Spiegelung folgen sind eigene Optionen auf dieser Seite.

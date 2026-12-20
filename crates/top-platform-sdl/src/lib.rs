@@ -230,10 +230,25 @@ pub fn choose_rom(
         window,
         &[sdl3::dialog::DialogFileFilter {
             name: "Games and disc playlists",
-            pattern: "bin;md;gen;smd;sms;gg;gb;gbc;cgb;sgb;cue;iso;chd;m3u;mmi;zip;7z",
+            pattern: "bin;md;gen;smd;sms;gg;gb;gbc;cgb;sgb;lnx;lyx;o;cue;iso;chd;m3u;mmi;zip;7z",
         }],
         finished,
     )
+}
+
+/// Resize the desktop window to `[width, height]` logical points unless it is
+/// currently maximized or minimized.
+///
+/// # Errors
+/// Returns an error if SDL rejects the requested dimensions.
+pub fn set_window_size(window: &Window, [width, height]: [u32; 2]) -> io::Result<()> {
+    if window.is_maximized() || window.is_minimized() {
+        return Ok(());
+    }
+    window
+        .clone()
+        .set_size(width, height)
+        .map_err(io::Error::other)
 }
 
 /// Choose a soundtrack CUE for a cartridge.

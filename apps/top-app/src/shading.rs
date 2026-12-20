@@ -52,6 +52,7 @@ pub(crate) const fn shader_key(system: System) -> &'static str {
         System::Atari2600 => "shader.atari.2600",
         System::GameBoy => "shader.nintendo.gb",
         System::GameBoyColor => "shader.nintendo.gbc",
+        System::Snes => "shader.nintendo.snes",
         System::Lynx => "shader.atari.lynx",
         System::S32x => "shader.sega.32x",
         System::X32Cd => "shader.sega.32xcd",
@@ -254,6 +255,7 @@ pub(crate) const fn system_for_family(family: top_content::Family) -> System {
         Family::NeoGeoPocketColor => System::NeoGeoPocketColor,
         Family::GameBoy => System::GameBoy,
         Family::GameBoyColor => System::GameBoyColor,
+        Family::Snes => System::Snes,
         Family::Lynx => System::Lynx,
     }
 }
@@ -272,8 +274,10 @@ pub(crate) struct DesktopOptions {
     sc3000: VideoOptions,
     a2600: VideoOptions,
     gb: VideoOptions,
+    lynx: VideoOptions,
     ngp: VideoOptions,
     neogeo: VideoOptions,
+    snes: VideoOptions,
     guest_diagnostics: OptionDef,
 }
 
@@ -353,8 +357,10 @@ impl Default for DesktopOptions {
         let sc_computer = eight_bit(top_session::SmsBoard::Sc3000Ntsc);
         let a2600 = a2600_options(&shader);
         let gb = gb_options(&shader);
+        let lynx = lynx_options(&shader);
         let ngp = ngp_options(&shader);
         let neogeo = neogeo_options(&shader);
+        let snes = snes_options(&shader, video_category.clone());
         let mut mars = MdSettings::default();
         mars.add_s32x_hacks();
         let mut mars_schema = mars.schema().to_vec();
@@ -393,8 +399,10 @@ impl Default for DesktopOptions {
             ngcd,
             a2600,
             gb,
+            lynx,
             ngp,
             neogeo,
+            snes,
             guest_diagnostics,
         }
     }
@@ -436,6 +444,24 @@ fn gb_options(shader: &OptionDef) -> VideoOptions {
     }
 }
 
+/// Atari Lynx settings: hardware model, BLL direct-load toggle (`HACK-0029`),
+/// display rotation, integer LCD ghosting, DAC profile, Follow the flip,
+/// Lynx II backlight, and LCD presentation shader preset.
+fn lynx_options(shader: &OptionDef) -> VideoOptions {
+    let (categories, mut rows) = top_runtime::launch::lynx::lynx_option_schema();
+    let mut shader = shader.clone();
+    shader.category = Some("video".into());
+    "LCD presentation".clone_into(&mut shader.label);
+    "A preset drawn over the screen, never over the menus. It needs OpenGL; without it the picture is drawn plain. Rotation, ghosting and Follow the flip are separate options on this page."
+        .clone_into(&mut shader.description);
+    rows.push(shader);
+    VideoOptions {
+        rows,
+        categories,
+        shader_context: Some(LYNX_SHADER_CONTEXT),
+    }
+}
+
 /// The Pocket's rows of the settings window: the console, its clock and
 /// profile, run-ahead, and the picture's presentation. The console and the
 /// clock are read at boot; the rest apply at once.
@@ -464,6 +490,21 @@ fn ngp_options(shader: &OptionDef) -> VideoOptions {
 /// run-ahead, presentation-only 304-px crop (ADR-0005), and shader preset.
 fn neogeo_options(shader: &OptionDef) -> VideoOptions {
     let (categories, mut rows) = top_session::neogeo_option_schema();
+    rows.push(shader.clone());
+    VideoOptions {
+        rows,
+        categories,
+        shader_context: None,
+    }
+}
+
+/// Super Nintendo / Super Famicom settings: region, console board row,
+/// S-SMP IPL firmware, Port-2 device, run-ahead, and shader preset.
+fn snes_options(shader: &OptionDef, video_category: OptionCategory) -> VideoOptions {
+    let (mut categories, mut rows) = top_session::snes_option_schema();
+    if !categories.iter().any(|category| category.key == "video") {
+        categories.push(video_category);
+    }
     rows.push(shader.clone());
     VideoOptions {
         rows,
@@ -575,6 +616,7 @@ impl DesktopOptions {
                 false,
             ),
             System::NeoGeo => (&self.neogeo, Layout::NeoGeo, None, None, false),
+            System::Snes => (&self.snes, Layout::Snes, None, None, false),
             System::NeoGeoCd => (&self.ngcd, Layout::NeoGeoCd, None, None, false),
             System::NeoGeoPocket | System::NeoGeoPocketColor => (
                 &self.ngp,
@@ -590,9 +632,8 @@ impl DesktopOptions {
                 Some(GB_SHARED),
                 false,
             ),
-            System::Lynx | System::All | System::Unidentified => {
-                (&self.md, Layout::MegaDrive, None, None, false)
-            }
+            System::Lynx => (&self.lynx, Layout::Lynx, None, None, false),
+            System::All | System::Unidentified => (&self.md, Layout::MegaDrive, None, None, false),
         };
         (
             options,
@@ -620,6 +661,7 @@ struct VideoOptions {
 pub(crate) const NGP_SHADER_CONTEXT: &str = "ngp";
 /// The label context of the Game Boy's `shader` row, "LCD presentation".
 pub(crate) const GB_SHADER_CONTEXT: &str = "gb";
+const LYNX_SHADER_CONTEXT: &str = "lynx";
 
 impl OptionSet for VideoOptions {
     fn label_context(&self, key: &str, value: Option<&str>) -> Option<&str> {
@@ -1270,6 +1312,29 @@ mod tests {
         assert!(find_tv(System::GameGear).is_none());
         assert!(find_tv(System::Sg1000).is_none());
         assert!(find_tv(System::Sc3000).is_none());
+    }
+
+    #[test]
+    fn lynx_desktop_options_expose_model_presentation_and_bll_controls() {
+        let options = DesktopOptions::default();
+        let (set, meta) = options.resolve(System::Lynx);
+        assert_eq!(meta.id, System::Lynx);
+        assert_eq!(meta.layout, Layout::Lynx);
+        assert_eq!(meta.shader_key, "shader.atari.lynx");
+        let keys: Vec<&str> = set.schema().iter().map(|opt| opt.key.as_str()).collect();
+        assert_eq!(
+            keys,
+            [
+                top_runtime::launch::lynx::LYNX_MODEL_KEY,
+                top_runtime::launch::lynx::LYNX_BLL_DIRECT_LOAD_KEY,
+                top_runtime::launch::lynx::LYNX_ROTATION_KEY,
+                top_runtime::launch::lynx::LYNX_GHOSTING_KEY,
+                top_runtime::launch::lynx::LYNX_DAC_PROFILE_KEY,
+                top_runtime::launch::lynx::LYNX_FOLLOW_FLIP_KEY,
+                top_runtime::launch::lynx::LYNX_BACKLIGHT_KEY,
+                SHADER_KEY,
+            ]
+        );
     }
 
     const FIELD: Duration = Duration::from_micros(16_683);

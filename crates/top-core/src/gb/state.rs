@@ -161,6 +161,20 @@ impl GbMixer {
         }
     }
 
+    /// Inspect the unfiltered stereo contributions at the next PCM boundary.
+    pub(super) fn inspect_sample(&self, digital: [u8; 4]) -> top_bus::av::GbApuSample {
+        let elapsed = i64::try_from(self.at - self.boundary).unwrap_or(1).max(1);
+        top_bus::av::GbApuSample {
+            index: self.index,
+            digital,
+            input: core::array::from_fn(|channel| {
+                self.areas[channel]
+                    .map(|area| round_div(area * Self::GAIN * Self::FRACTION, elapsed))
+            }),
+            connected: self.connected,
+        }
+    }
+
     pub(super) fn sample(&mut self) -> [i16; 2] {
         let elapsed = i64::try_from(self.at - self.boundary).unwrap_or(1);
         let areas = core::mem::take(&mut self.areas);

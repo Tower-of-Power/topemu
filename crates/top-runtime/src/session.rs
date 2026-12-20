@@ -457,6 +457,10 @@ impl RuntimeSession for top_session::SnesSession {
         top_session::SnesSession::set_cheats(self, patches)
     }
 
+    fn set_profiling(&mut self, hooks: Option<crate::performance::Callbacks>) {
+        top_session::SnesSession::set_profiling(self, hooks);
+    }
+
     fn diagnostic_epoch(&self) -> Option<u32> {
         Some(self.replay_identity().behaviour_epoch)
     }
@@ -1498,12 +1502,24 @@ impl RuntimeSession for top_session::LynxSession {
         self
     }
 
+    fn achievement_memory(&self) -> Option<&dyn top_host_api::AchievementMemory> {
+        Some(self)
+    }
+
     fn cut(&self) -> Time {
         top_session::LynxSession::cut(self)
     }
 
     fn ticks_per_second(&self) -> NonZeroU64 {
         top_session::LynxSession::ticks_per_second()
+    }
+
+    fn slot_ready(&self) -> bool {
+        top_session::LynxSession::slot_ready(self)
+    }
+
+    fn pause_handle(&mut self) -> Option<PauseHandle> {
+        Some(top_session::LynxSession::pause_handle(self))
     }
 
     fn fixed_vsync_field(&self) -> Option<FixedVsyncField> {

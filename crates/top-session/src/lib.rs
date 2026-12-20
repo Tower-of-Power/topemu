@@ -35,6 +35,7 @@ pub use debug::snes_stack::{SnesCallFrame, SnesCallKind};
 mod palette;
 pub use debug::cdl::{PhysicalCdl, PhysicalCdlSpace};
 pub use debug::lspc::cartridge_lspc_view;
+pub use debug::lynx::{LynxCollectorFlags, LynxObservedEvent, LynxSharedObserver};
 pub use debug::memory_search::Search as PhysicalMemorySearch;
 pub use debug::neo::{
     NEO_M68K, NEO_M68K_SPACE, NEO_Z80, NEO_Z80_SPACE, NeoMapAccess, NeoMapRegion,
@@ -48,6 +49,7 @@ pub use debug::ngp::{
     SOUND_Z80_PORTS as NGP_SOUND_Z80_PORTS, SOUND_Z80_SPACE as NGP_SOUND_Z80_SPACE, TLCS900H,
     TLCS900H_SPACE, VIDEO as NGP_VIDEO, WORK_RAM as NGP_WORK_RAM,
 };
+pub use debug::tdo_audio::tdo_audio_view;
 pub use debug::writers::PhysicalWriters;
 pub use debug::ym2610::{cartridge_ym2610_vgm_capture, cartridge_ym2610_view};
 pub use debug::{DebugSession, M68K, M68K_SPACE, PaletteEdit, PauseHandle, VDP, Z80, Z80_SPACE};
@@ -73,6 +75,8 @@ mod md;
 mod mdcd;
 pub mod mld;
 pub use mld::MldSession;
+pub mod nes;
+pub use nes::NesSession;
 mod neogeo;
 pub mod neogeo_persist;
 mod neogeo_saves;
@@ -159,12 +163,12 @@ mod snes;
 mod state;
 pub use sms::{SmsSession, SmsStaging};
 pub use snes::{
-    SNES_BOARD_KEY, SNES_IPL_KEY, SNES_JOYPAD, SNES_MULTITAP, SNES_PORT2_KEY, SNES_RUN_AHEAD_KEY,
-    SnesBoot, SnesBootError, SnesCheatError, SnesFirmwareClass, SnesInputEvent, SnesMovie,
-    SnesMovieEntry, SnesMovieError, SnesNetplayError, SnesNetplayInput, SnesNetplayMismatch,
-    SnesNetplayOutcome, SnesNetplayPolicy, SnesNetplaySession, SnesPeerIdentity, SnesPort2Input,
-    SnesReplayIdentity, SnesResyncReason, SnesSaveKey, SnesSession, snes_option_schema,
-    snes_pad_from_host_buttons,
+    SNES_BOARD_KEY, SNES_IPL_KEY, SNES_JOYPAD, SNES_MULTITAP, SNES_PORT2_KEY, SNES_REGION_KEY,
+    SNES_RUN_AHEAD_KEY, SnesBoot, SnesBootError, SnesCheatError, SnesFirmwareClass, SnesInputEvent,
+    SnesMovie, SnesMovieEntry, SnesMovieError, SnesNetplayError, SnesNetplayInput,
+    SnesNetplayMismatch, SnesNetplayOutcome, SnesNetplayPolicy, SnesNetplaySession,
+    SnesPeerIdentity, SnesPort2Input, SnesReplayIdentity, SnesResyncReason, SnesSaveKey,
+    SnesSession, snes_option_schema, snes_pad_from_host_buttons,
 };
 pub use top_core::cartridge::sms::{
     BatterySave as SmsBatterySave, BoardChoice as SmsBoardChoice,
