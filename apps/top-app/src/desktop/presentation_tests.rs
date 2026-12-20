@@ -272,3 +272,92 @@ fn game_only_defers_desktop_dialogs_without_capturing_input() {
     assert!(app.dialog.is_some());
     app.close().unwrap();
 }
+
+#[test]
+fn video_page_names_the_renderer_and_why_vsync_is_not_locking() {
+    use super::presentation::{renderer_label, vsync_note};
+    let sdl = renderer_label(false, None, Some("metal"));
+    assert!(sdl.starts_with("SDL (metal)"), "{sdl}");
+    assert!(sdl.contains("OpenGL while a shader preset is on"), "{sdl}");
+    let gl = renderer_label(true, None, None);
+    assert!(gl.starts_with("OpenGL"), "{gl}");
+    let fallback = renderer_label(false, Some("crt-royale"), Some("opengl"));
+    assert!(fallback.starts_with("SDL (opengl)"), "{fallback}");
+    assert!(fallback.contains("crt-royale is off"), "{fallback}");
+    assert!(renderer_label(false, None, None).starts_with("SDL (SDL)"));
+
+    assert!(vsync_note(false, true, true).is_none());
+    assert!(vsync_note(true, false, false).is_none());
+    assert!(vsync_note(true, true, false).unwrap().contains("timer"));
+    assert!(
+        vsync_note(true, false, true)
+            .unwrap()
+            .contains("did not accept VSync")
+    );
+}
+
+#[test]
+fn the_vsync_toggle_persists_and_reaches_the_video_page() {
+    let scratch = Scratch::new("desktop-vsync-toggle");
+    let root = scratch.0.join("config");
+    let mut app = desktop(&root);
+    let page = app.video_page();
+    assert!(page.vsync);
+    assert!(page.renderer.starts_with("SDL"), "{}", page.renderer);
+    app.vsync_refused = true;
+    assert!(app.video_page().vsync_note.is_some());
+
+    app.settings_edit(SettingsEdit::Vsync(false), &[]);
+    assert!(!app.config.settings.vsync);
+    assert!(!app.vsync_refused);
+    let page = app.video_page();
+    assert!(!page.vsync);
+    assert!(page.vsync_note.is_none());
+    let reopened = ConfigFile::open(root.join("config.toml")).unwrap();
+    assert!(!reopened.settings.vsync);
+    drop(reopened);
+
+    app.settings_edit(SettingsEdit::Vsync(true), &[]);
+    let reopened = ConfigFile::open(root.join("config.toml")).unwrap();
+    assert!(reopened.settings.vsync);
+}
+
+#[test]
+fn audio_output_edits_persist_and_reopen_the_output_at_once() {
+    let scratch = Scratch::new("desktop-audio-output-edits");
+    let root = scratch.0.join("config");
+    let mut app = desktop(&root);
+    let page = app.audio_output_page();
+    assert!(page.driver.is_empty());
+    assert!(page.device.is_empty());
+    assert_eq!(page.latency_ms, 0);
+    assert_eq!(page.latency_choices, super::audio::LATENCY_CHOICES);
+    assert!(page.buffer_frames.is_none());
+
+    app.settings_edit(SettingsEdit::AudioDevice("USB Headset".into()), &[]);
+    // No game plays, so nothing reopens now; the next stream opens it.
+    assert!(
+        app.notice
+            .as_ref()
+            .is_none_or(|notice| !notice.0.contains("could not be reopened"))
+    );
+    app.settings_edit(SettingsEdit::AudioLatency(40), &[]);
+    app.settings_edit(SettingsEdit::AudioDriver("pulseaudio".into()), &[]);
+    let reopened = ConfigFile::open(root.join("config.toml")).unwrap();
+    assert_eq!(reopened.settings.audio_device, "USB Headset");
+    assert_eq!(reopened.settings.audio_latency_ms, 40);
+    assert_eq!(reopened.settings.audio_driver, "pulseaudio");
+    let page = app.audio_output_page();
+    assert_eq!(page.device, "USB Headset");
+    assert_eq!(page.latency_ms, 40);
+    assert_eq!(page.driver, "pulseaudio");
+
+    // Back to automatic: the keys leave the file.
+    app.settings_edit(SettingsEdit::AudioDevice(String::new()), &[]);
+    app.settings_edit(SettingsEdit::AudioLatency(0), &[]);
+    app.settings_edit(SettingsEdit::AudioDriver(String::new()), &[]);
+    let text = fs::read_to_string(root.join("config.toml")).unwrap();
+    for key in ["audio_device", "audio_latency_ms", "audio_driver"] {
+        assert!(!text.contains(key), "{key}: {text}");
+    }
+}

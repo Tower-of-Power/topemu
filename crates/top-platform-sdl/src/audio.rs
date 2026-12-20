@@ -6,7 +6,10 @@ use std::{
     num::NonZeroU32,
     ptr::{self, NonNull},
     rc::Rc,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 use sdl3::AudioSubsystem;
@@ -18,6 +21,10 @@ use sdl3_sys::everything::{
     SDL_ResumeAudioDevice, SDL_SetAudioStreamGetCallback, SDL_UnbindAudioStream,
     SDL_UnlockAudioStream,
 };
+use sdl3_sys::{
+    hints::{SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, SDL_HINT_AUDIO_DRIVER, SDL_ResetHint},
+    init::{SDL_INIT_AUDIO, SDL_InitSubSystem, SDL_QuitSubSystem, SDL_WasInit},
+};
 use top_runtime::{
     AudioDevice, AudioOutput, MasterVolume,
     editor_audio::{EditorAudio, EditorGeneration, SAMPLE_RATE},
@@ -25,14 +32,40 @@ use top_runtime::{
 
 type Shared = Arc<Mutex<Option<Playback>>>;
 
-/// A desktop-owned default output. Per-session streams share this logical
-/// device; dropping either session cannot close another session's stream.
+/// SDL streams alive in this process. SDL destroys every stream when its
+/// audio subsystem quits, so a driver change waits for none to be left.
+static LIVE_STREAMS: AtomicUsize = AtomicUsize::new(0);
+/// Logical playback devices opened here and not yet closed.
+static OPEN_OUTPUTS: AtomicUsize = AtomicUsize::new(0);
+
+/// Hint names, as SDL spells them.
+const AUDIO_DRIVER_HINT: &str = "SDL_AUDIO_DRIVER";
+const SAMPLE_FRAMES_HINT: &str = "SDL_AUDIO_DEVICE_SAMPLE_FRAMES";
+
+/// SDL's own drivers that make no sound a player can hear.
+const SILENT_DRIVERS: [&str; 2] = ["dummy", "disk"];
+
+/// How the next playback device opens: which device and how large a buffer.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct OutputChoice {
+    /// A device name from [`playback_devices`], or empty for the system
+    /// default, which SDL moves to follow the operating system's choice.
+    pub device: String,
+    /// The device buffer in sample frames, or 0 for SDL's own size.
+    pub sample_frames: u32,
+}
+
+/// A desktop-owned output. Per-session streams share this logical device;
+/// dropping either session cannot close another session's stream.
 #[derive(Clone)]
 pub struct SdlAudioOutput(Rc<Output>);
 
 struct Output {
     device: SDL_AudioDeviceID,
-    subsystem: AudioSubsystem,
+    /// The physical device asked for, or the default-playback id.
+    requested: SDL_AudioDeviceID,
+    /// Keeps SDL audio initialized while the device is open.
+    _subsystem: AudioSubsystem,
 }
 
 impl Drop for Output {
@@ -40,6 +73,104 @@ impl Drop for Output {
         // SAFETY: this is the last main-thread owner of the opened device.
         unsafe {
             SDL_CloseAudioDevice(self.device);
+        }
+        OPEN_OUTPUTS.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// The names of the playback devices SDL can open now, in SDL's order.
+/// Devices without a name are left out.
+#[must_use]
+pub fn playback_devices(audio: &AudioSubsystem) -> Vec<String> {
+    audio
+        .audio_playback_device_ids()
+        .map(|ids| ids.iter().filter_map(|id| id.name().ok()).collect())
+        .unwrap_or_default()
+}
+
+/// The driver SDL audio runs on, or empty while it is not running, as
+/// between the two halves of a failed driver change.
+#[must_use]
+pub fn active_audio_driver() -> &'static str {
+    // SAFETY: SDL returns null or a static NUL-terminated name.
+    let name = unsafe { sdl3_sys::audio::SDL_GetCurrentAudioDriver() };
+    if name.is_null() {
+        return "";
+    }
+    // SAFETY: checked non-null above; the name lives as long as the program.
+    unsafe { std::ffi::CStr::from_ptr(name) }
+        .to_str()
+        .unwrap_or("")
+}
+
+/// The audio drivers this SDL build has that make sound, in SDL's order.
+#[must_use]
+pub fn audio_drivers() -> Vec<String> {
+    sdl3::audio::drivers()
+        .filter(|name| !SILENT_DRIVERS.contains(name))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Ask SDL for `driver` when the audio subsystem next starts, or for its
+/// automatic choice when empty. An `SDL_AUDIO_DRIVER` environment variable
+/// still wins, as SDL gives it priority over a normal hint.
+pub fn prefer_audio_driver(driver: &str) {
+    if driver.is_empty() {
+        // SAFETY: the name is a static NUL-terminated SDL hint name.
+        unsafe {
+            SDL_ResetHint(SDL_HINT_AUDIO_DRIVER);
+        }
+    } else {
+        sdl3::hint::set(AUDIO_DRIVER_HINT, driver);
+    }
+}
+
+/// Restart SDL's audio subsystem on `driver` (empty: automatic) without
+/// touching video or input. Every stream and output must be gone first;
+/// park game streams with [`SdlAudio::suspend`]. If the driver does not
+/// start, SDL's automatic choice is started instead and the error returned.
+/// # Errors
+/// Returns [`io::ErrorKind::ResourceBusy`], with audio unchanged, while a
+/// stream or output is still open or another owner keeps the subsystem
+/// initialized; or the driver's start error after falling back to the
+/// automatic driver.
+pub fn switch_audio_driver(driver: &str) -> io::Result<()> {
+    let streams = LIVE_STREAMS.load(Ordering::Relaxed);
+    let outputs = OPEN_OUTPUTS.load(Ordering::Relaxed);
+    if streams != 0 || outputs != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::ResourceBusy,
+            format!("{streams} audio streams and {outputs} outputs are still open"),
+        ));
+    }
+    // SAFETY: called on the main thread with no stream or device of ours
+    // open, so SDL's teardown frees nothing this crate still points to.
+    // The subsystem handle stays valid: it only carries SDL's init count,
+    // which the matching init below restores.
+    unsafe {
+        SDL_QuitSubSystem(SDL_INIT_AUDIO);
+        if SDL_WasInit(SDL_INIT_AUDIO).0 != 0 {
+            // Another owner holds a reference: restore ours and stop.
+            let _ = SDL_InitSubSystem(SDL_INIT_AUDIO);
+            return Err(io::Error::new(
+                io::ErrorKind::ResourceBusy,
+                "another part of the program keeps SDL audio running",
+            ));
+        }
+        prefer_audio_driver(driver);
+        if SDL_InitSubSystem(SDL_INIT_AUDIO) {
+            return Ok(());
+        }
+        let error = super::sdl_error();
+        prefer_audio_driver("");
+        if SDL_InitSubSystem(SDL_INIT_AUDIO) {
+            Err(error)
+        } else {
+            Err(io::Error::other(format!(
+                "{error}; the automatic audio driver did not start either: {}",
+                sdl3::get_error()
+            )))
         }
     }
 }
@@ -49,25 +180,87 @@ impl SdlAudioOutput {
     /// # Errors
     /// Returns SDL errors opening or resuming the device.
     pub fn open(audio: AudioSubsystem) -> io::Result<Self> {
-        super::AUDIO_ATTEMPTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Self::open_with(audio, &OutputChoice::default())
+    }
+
+    /// Open the chosen device with the chosen buffer length.
+    /// # Errors
+    /// Returns [`io::ErrorKind::NotFound`] if no playback device has the
+    /// chosen name, or SDL errors opening or resuming the device.
+    pub fn open_with(audio: AudioSubsystem, choice: &OutputChoice) -> io::Result<Self> {
+        super::AUDIO_ATTEMPTS.fetch_add(1, Ordering::Relaxed);
+        let requested = if choice.device.is_empty() {
+            SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK
+        } else {
+            audio
+                .audio_playback_device_ids()
+                .map_err(io::Error::other)?
+                .into_iter()
+                .find(|id| id.name().is_ok_and(|name| name == choice.device))
+                .map(|id| id.id())
+                .ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::NotFound,
+                        format!("no playback device is named {:?}", choice.device),
+                    )
+                })?
+        };
+        // SDL reads the buffer size when a physical device opens.
+        if choice.sample_frames == 0 {
+            // SAFETY: the name is a static NUL-terminated SDL hint name.
+            unsafe {
+                SDL_ResetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES);
+            }
+        } else {
+            sdl3::hint::set(SAMPLE_FRAMES_HINT, &choice.sample_frames.to_string());
+        }
         let pcm = SDL_AudioSpec {
             format: SDL_AUDIO_S16,
             channels: 2,
             freq: 48_000,
         };
         // SAFETY: SDL audio is initialized; the spec is live for this call.
-        let device =
-            unsafe { SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &raw const pcm) };
+        let device = unsafe { SDL_OpenAudioDevice(requested, &raw const pcm) };
         if device == 0 {
             return Err(super::sdl_error());
         }
+        OPEN_OUTPUTS.fetch_add(1, Ordering::Relaxed);
         let output = Self(Rc::new(Output {
             device,
-            subsystem: audio,
+            requested,
+            _subsystem: audio,
         }));
         // SAFETY: the owned device is valid. Failure drops and closes it.
         super::sdl_ok(unsafe { SDL_ResumeAudioDevice(device) })?;
         Ok(output)
+    }
+
+    /// Whether an SDL device-removed event's id names this output: its
+    /// logical device, or the physical device it was opened on. The
+    /// default output is never removed; SDL moves it instead.
+    #[must_use]
+    pub fn is_device(&self, which: u32) -> bool {
+        which != 0
+            && (self.0.device == which
+                || (self.0.requested != SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK
+                    && self.0.requested == which))
+    }
+
+    /// SDL's id for this logical device, as device events carry it.
+    #[must_use]
+    pub fn device_id(&self) -> u32 {
+        self.0.device.0
+    }
+
+    /// The device's buffer in sample frames, as SDL opened it.
+    #[must_use]
+    pub fn buffer_frames(&self) -> Option<u32> {
+        let mut physical = SDL_AudioSpec::default();
+        let mut frames = 0;
+        // SAFETY: this owner keeps the device alive; both pointers are live.
+        let ok =
+            unsafe { SDL_GetAudioDeviceFormat(self.0.device, &raw mut physical, &raw mut frames) };
+        ok.then(|| u32::try_from(frames).ok()).flatten()
     }
 
     /// Bind an independent callback stream without reopening the output device.
@@ -118,23 +311,23 @@ impl SdlAudioOutput {
                 .ok()
                 .and_then(NonZeroU32::new)
                 .ok_or_else(|| io::Error::other("SDL returned an invalid playback rate"))?;
+            let source = source_rate.unwrap_or(rate);
             let pcm = SDL_AudioSpec {
                 format: SDL_AUDIO_S16,
                 channels: 2,
-                freq: i32::try_from(source_rate.unwrap_or(rate).get()).map_err(io::Error::other)?,
+                freq: i32::try_from(source.get()).map_err(io::Error::other)?,
             };
             let stream = SDL_CreateAudioStream(&raw const pcm, &raw const physical);
-            let playback = Playback {
-                stream: NonNull::new(stream).ok_or_else(super::sdl_error)?,
-                output: ptr::null_mut(),
-            };
+            let playback = Playback::new(NonNull::new(stream).ok_or_else(super::sdl_error)?);
             super::sdl_ok(SDL_BindAudioStream(self.0.device, stream))?;
             let playback = Arc::new(Mutex::new(Some(playback)));
             Ok((
                 SdlAudio {
                     playback,
                     buffer_samples: u32::try_from(frames).ok(),
-                    output: self.clone(),
+                    output: Some(self.clone()),
+                    source_rate: source,
+                    parked: None,
                 },
                 rate,
             ))
@@ -146,7 +339,12 @@ impl SdlAudioOutput {
 pub struct SdlAudio {
     playback: Shared,
     buffer_samples: Option<u32>,
-    output: SdlAudioOutput,
+    /// The logical device the stream is on; `None` while suspended.
+    output: Option<SdlAudioOutput>,
+    /// The PCM rate fed into the stream, kept across a move to another device.
+    source_rate: NonZeroU32,
+    /// The runtime's consumer while suspended, with no SDL stream.
+    parked: Option<Box<AudioOutput>>,
 }
 
 /// Pulls signed stereo PCM at the playback device's sample rate.
@@ -207,7 +405,13 @@ impl SdlEditorAudio {
         volume: MasterVolume,
     ) -> io::Result<()> {
         if self.preview.is_none() {
-            self.preview = Some(self.transport.stream.output.editor_track(volume)?);
+            let output = self
+                .transport
+                .stream
+                .output
+                .clone()
+                .ok_or_else(|| io::Error::other("the editor's audio output is closed"))?;
+            self.preview = Some(output.editor_track(volume)?);
         }
         if let Some(track) = &mut self.preview {
             track
@@ -274,15 +478,38 @@ struct Playback {
     output: *mut AudioOutput,
 }
 
+impl Playback {
+    /// Own a stream SDL just created. Counted until dropped.
+    fn new(stream: NonNull<SDL_AudioStream>) -> Self {
+        LIVE_STREAMS.fetch_add(1, Ordering::Relaxed);
+        Self {
+            stream,
+            output: ptr::null_mut(),
+        }
+    }
+
+    /// Detach the callback and hand back its consumer, if one is installed.
+    fn take_output(&mut self) -> Option<Box<AudioOutput>> {
+        // SAFETY: detaching waits for a running callback to return, after
+        // which no SDL thread uses the pointer, which came from Box::into_raw.
+        unsafe {
+            SDL_SetAudioStreamGetCallback(self.stream.as_ptr(), None, ptr::null_mut());
+            let output = std::mem::replace(&mut self.output, ptr::null_mut());
+            (!output.is_null()).then(|| Box::from_raw(output))
+        }
+    }
+}
+
 // SAFETY: SDL's stream APIs used after opening are thread-safe. SDL serializes
 // access to the callback, which alone uses the boxed output while installed.
 unsafe impl Send for Playback {}
 
 impl SdlAudio {
-    /// SDL's active driver for this default playback stream.
+    /// SDL's active driver for this playback stream.
     #[must_use]
-    pub fn driver(&self) -> &str {
-        self.output.0.subsystem.current_audio_driver()
+    #[allow(clippy::unused_self)] // One driver serves every stream; kept per stream for callers.
+    pub fn driver(&self) -> &'static str {
+        active_audio_driver()
     }
 
     #[must_use]
@@ -290,10 +517,66 @@ impl SdlAudio {
         self.buffer_samples
     }
 
-    /// Retain the logical device that owns this stream, including while paused.
+    /// Retain the logical device that owns this stream, including while
+    /// paused. `None` while suspended.
     #[must_use]
-    pub fn retained_output(&self) -> SdlAudioOutput {
+    pub fn retained_output(&self) -> Option<SdlAudioOutput> {
         self.output.clone()
+    }
+
+    /// Whether the stream is parked with no SDL stream or device.
+    #[must_use]
+    pub const fn is_suspended(&self) -> bool {
+        self.output.is_none()
+    }
+
+    /// Park the runtime's consumer and destroy the SDL stream, releasing
+    /// the device, so the device or SDL's driver can be replaced while the
+    /// game keeps running. Samples the game produces meanwhile are dropped
+    /// by its ring, as when paused. Idempotent.
+    pub fn suspend(&mut self) {
+        let playback = self
+            .playback
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(mut playback) = playback
+            && let Some(output) = playback.take_output()
+        {
+            self.parked = Some(output);
+        }
+        self.output = None;
+    }
+
+    /// Give a suspended stream a new SDL stream on `output`, at the source
+    /// rate the runtime already produces, with the parked consumer. SDL
+    /// converts if the new device runs at another rate. A live stream is
+    /// moved: it is suspended first.
+    /// # Errors
+    /// Returns SDL stream creation or binding errors; the stream stays
+    /// suspended and can be restored again.
+    pub fn restore_on(&mut self, output: &SdlAudioOutput) -> io::Result<()> {
+        if !self.is_suspended() {
+            self.suspend();
+        }
+        let (fresh, _) = output.create_stream(Some(self.source_rate))?;
+        let mut playback = fresh
+            .playback
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+            .ok_or_else(|| io::Error::other("audio stream is closed"))?;
+        if let Some(mut consumer) = self.parked.take() {
+            consumer.discard_pending();
+            playback.start(*consumer);
+        }
+        *self
+            .playback
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(playback);
+        self.buffer_samples = fresh.buffer_samples;
+        self.output = Some(output.clone());
+        Ok(())
     }
 
     /// Open the default playback device on the SDL main thread.
@@ -370,7 +653,7 @@ impl SdlAudio {
                 }
             }
         }
-        self.output = output.clone();
+        self.output = Some(output.clone());
         Ok(())
     }
 
@@ -486,6 +769,7 @@ impl Drop for Playback {
             SDL_DestroyAudioStream(self.stream.as_ptr());
             self.drop_output();
         }
+        LIVE_STREAMS.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
@@ -651,6 +935,57 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(1));
         }
+    }
+
+    #[test]
+    fn a_suspended_stream_moves_to_a_reopened_output_with_its_consumer() {
+        let headless = crate::init_headless().unwrap();
+        let sdl = crate::init().unwrap();
+        let audio = sdl.audio().unwrap();
+        let first = SdlAudioOutput::open(audio.clone()).unwrap();
+        assert!(first.is_device(first.0.device.0));
+        assert!(!first.is_device(0));
+        let mut editor = first.editor_stream(MasterVolume::default()).unwrap();
+        editor.set_loop(true).unwrap();
+
+        editor.transport.stream.suspend();
+        assert!(editor.transport.stream.is_suspended());
+        assert!(editor.transport.stream.parked.is_some());
+        assert!(editor.transport.stream.retained_output().is_none());
+        editor.transport.stream.suspend(); // Idempotent.
+        drop(first);
+
+        let choice = OutputChoice {
+            device: String::new(),
+            sample_frames: 512,
+        };
+        let second = SdlAudioOutput::open_with(audio.clone(), &choice).unwrap();
+        editor.transport.stream.restore_on(&second).unwrap();
+        assert!(!editor.transport.stream.is_suspended());
+        assert!(editor.transport.stream.parked.is_none());
+        editor
+            .transport
+            .stream
+            .with_playback(|playback| {
+                assert!(!playback.output.is_null());
+                Ok(())
+            })
+            .unwrap();
+        // SAFETY: this test owns the live device; reads below are the only consumer.
+        assert!(unsafe { SDL_PauseAudioDevice(second.0.device) });
+        editor.play(tone(), 0).unwrap();
+        wait_for(&editor, |frames| frames.iter().any(|&v| v != 0));
+
+        let missing = OutputChoice {
+            device: "No such playback device".into(),
+            sample_frames: 0,
+        };
+        assert!(matches!(
+            SdlAudioOutput::open_with(audio, &missing),
+            Err(error) if error.kind() == io::ErrorKind::NotFound
+        ));
+        assert!(!audio_drivers().iter().any(|name| name == "dummy"));
+        assert_eq!(headless.open_windows(), 0);
     }
 
     #[test]

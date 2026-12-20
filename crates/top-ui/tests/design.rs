@@ -19,7 +19,10 @@ use top_ui::{
     design::{self, Button, Chip, DARK, Toggle, Tone, ToolButton, space, text},
     game_list::{CartridgeDetails, Game, GameId, LastPlayed, LibraryStatus},
     notice::{Answer, Message, ask},
-    settings::{DataFolder, MasterVolumePage, PlaybackPage, SettingsModel, SettingsWindow},
+    settings::{
+        AudioOutputPage, DataFolder, MasterVolumePage, PlaybackPage, SettingsModel, SettingsWindow,
+        VideoPage,
+    },
     shell::{
         AudioBand, AudioState, BoardReading, BoardSource, ConsoleReading, ConsoleSwitch, GameVideo,
         GuestCard, Launching, RunningGame, SLOT_COUNT, SavedSlot, Shell, ShellCommand, ShellModel,
@@ -416,12 +419,29 @@ fn settings_window_opens_from_the_toolbar() {
         muted: false,
         readout: "100% (0 dB)".into(),
     };
+    // One driver: read-only text. Two devices and the latencies: menus.
+    let output = AudioOutputPage {
+        drivers: vec!["pulseaudio".into()],
+        driver: String::new(),
+        active_driver: "pulseaudio".into(),
+        devices: vec!["Speakers".into(), "Headphones".into()],
+        device: String::new(),
+        latency_choices: vec![0, 10, 20, 40],
+        latency_ms: 0,
+        buffer_frames: Some(1024),
+    };
+    let video = VideoPage {
+        renderer: "SDL (opengl); OpenGL while a shader preset is on".into(),
+        vsync: true,
+        vsync_note: None,
+    };
     let model = SettingsModel {
         options: &options,
         running_options: None,
         systems: &top_ui::game_list::System::CATALOG,
         game_system: None,
-        video_renderer: Some("SDL; OpenGL while a shader is on"),
+        video: Some(&video),
+        audio_output: Some(&output),
         guest_diagnostics: None,
         audience: top_ui::shell::Audience::Player,
         show_enhanced_psg: false,
@@ -477,7 +497,20 @@ fn settings_window_opens_from_the_toolbar() {
     draw(&mut gallery, vec![]);
     let audio = draw(gallery.see(), vec![]);
     audio.node(Role::CheckBox, "Mute");
+    // A single available driver is information, not a one-item menu.
+    assert!(audio.find(Role::ComboBox, "Driver").is_none());
+    audio.node(Role::Label, "pulseaudio");
+    audio.node(Role::ComboBox, "Output device");
+    audio.node(Role::ComboBox, "Latency");
     audio.dump("settings-audio");
+
+    // The renderer is read-only; VSync is a toggle.
+    draw(&mut gallery, vec![audio.click(Role::Button, "Video")]);
+    draw(&mut gallery, vec![]);
+    let shown = draw(gallery.see(), vec![]);
+    assert!(shown.find(Role::ComboBox, "Renderer").is_none());
+    shown.node(Role::Label, &video.renderer);
+    shown.node(Role::CheckBox, "VSync");
 }
 
 #[test]
@@ -1180,7 +1213,8 @@ fn svp_clock_row_is_per_game_svp_only_and_integrity_locked() {
             running_options: None,
             systems: &[top_ui::game_list::System::MegaDrive],
             game_system: Some(top_ui::game_list::System::MegaDrive),
-            video_renderer: None,
+            video: None,
+            audio_output: None,
             guest_diagnostics: None,
             audience: top_ui::shell::Audience::Player,
             show_enhanced_psg: false,
@@ -2847,7 +2881,8 @@ fn atari_2600_cartridge_page_offers_schemes_and_says_which_one_runs() {
         running_options: None,
         systems: &[top_ui::game_list::System::Atari2600],
         game_system: Some(top_ui::game_list::System::Atari2600),
-        video_renderer: None,
+        video: None,
+        audio_output: None,
         guest_diagnostics: None,
         audience: top_ui::shell::Audience::Player,
         show_enhanced_psg: false,
@@ -2901,7 +2936,8 @@ fn atari_2600_settings_page_lists_the_console_rows() {
         running_options: None,
         systems: &[top_ui::game_list::System::Atari2600],
         game_system: Some(top_ui::game_list::System::Atari2600),
-        video_renderer: None,
+        video: None,
+        audio_output: None,
         guest_diagnostics: None,
         audience: top_ui::shell::Audience::Player,
         show_enhanced_psg: false,
@@ -2999,7 +3035,8 @@ fn atari_2600_controllers_page_offers_the_pointing_devices_and_the_keyboard() {
         running_options: None,
         systems: &[top_ui::game_list::System::Atari2600],
         game_system: Some(top_ui::game_list::System::Atari2600),
-        video_renderer: None,
+        video: None,
+        audio_output: None,
         guest_diagnostics: None,
         audience: top_ui::shell::Audience::Player,
         show_enhanced_psg: false,
@@ -3146,7 +3183,8 @@ fn the_pocket_bios_settings_controls_and_refusal_screens() {
         running_options: None,
         systems: &[top_ui::game_list::System::NeoGeoPocket],
         game_system: Some(top_ui::game_list::System::NeoGeoPocket),
-        video_renderer: None,
+        video: None,
+        audio_output: None,
         guest_diagnostics: None,
         audience: top_ui::shell::Audience::Player,
         show_enhanced_psg: false,
@@ -3413,7 +3451,8 @@ fn the_pocket_lcd_settings_are_on_the_console_page() {
         running_options: None,
         systems: &[top_ui::game_list::System::NeoGeoPocket],
         game_system: Some(top_ui::game_list::System::NeoGeoPocket),
-        video_renderer: None,
+        video: None,
+        audio_output: None,
         guest_diagnostics: None,
         audience: top_ui::shell::Audience::Player,
         show_enhanced_psg: false,
@@ -4074,7 +4113,8 @@ fn the_pocket_hle_bios_setting_states_its_limits_and_locks_under_integrity() {
         running_options: None,
         systems: &[top_ui::game_list::System::NeoGeoPocket],
         game_system: Some(top_ui::game_list::System::NeoGeoPocket),
-        video_renderer: None,
+        video: None,
+        audio_output: None,
         guest_diagnostics: None,
         audience: top_ui::shell::Audience::Player,
         show_enhanced_psg: false,
