@@ -16,10 +16,11 @@ use top_clio::{Clio, VdlpDot};
 use top_dspp::{Dspp, FIFO_DEPTH};
 use top_madam::{
     AUDIO_BURST_WORDS, AUDIO_INTER_BURST_B_TICKS, AudioDmaDirection, CEL_BURST_MAX,
-    CelCommitOutcome, CelEndRecord, CelFetchRecord, CelFetchWord, CelPhase, CelPixelCommit,
-    CelSnapshot, EO_CRC_BASE, MAX_CEL_FETCH_WORDS, MAX_VDL_ENTRY_WORDS, Madam, SAM_LINE_BYTES,
-    SAM_PAGE_BYTES, SAM_PAGE_WORDS, SAM_SPORT_OFFSET, SAM_VDL_CURR_OFFSET, SAM_VDL_PREV_OFFSET,
-    SportOutcome, VdlDmaSnapshot, VdlFetchRecord, VdlRowCapture, read_sam_row_pixel,
+    CelCommitOutcome, CelEndRecord, CelFbRead, CelFetchRecord, CelFetchWord, CelPhase,
+    CelPixelCommit, CelSnapshot, EO_CRC_BASE, MAX_CEL_FETCH_WORDS, MAX_VDL_ENTRY_WORDS, Madam,
+    SAM_LINE_BYTES, SAM_PAGE_BYTES, SAM_PAGE_WORDS, SAM_SPORT_OFFSET, SAM_VDL_CURR_OFFSET,
+    SAM_VDL_PREV_OFFSET, SportOutcome, VdlDmaSnapshot, VdlFetchRecord, VdlRowCapture,
+    read_sam_row_pixel,
 };
 use top_state::{MachineIdentity, Slot, Synced};
 use top_time::{DomainId, TdoTimebase, Time};
@@ -38,8 +39,8 @@ use crate::{
     exec::{Composition, Exec, Execution, Resource, ResourceTable, TableKind},
 };
 
-pub(super) const POLICY: &[u8] = b"tdo/epoch-8/tie-8";
-pub(super) const BEHAVIOUR_EPOCH: u32 = 8;
+pub(super) const POLICY: &[u8] = b"tdo/epoch-9/tie-9";
+pub(super) const BEHAVIOUR_EPOCH: u32 = 9;
 /// CLIO `INT0` bit 9: MADAM CEL engine completion / pause (`SPR`).
 const CLIO_INT0_SPR: u32 = 1 << 9;
 crate::exec::register_masters!(Slot {
@@ -507,7 +508,7 @@ impl TdoMachine {
             let data = self.bus.apply_audio_dma_beat(beat);
             if B::OBSERVED && pbus_ram(beat.address).is_some() {
                 let (class, written, sampled, kind) = match beat.direction {
-                    AudioDmaDirection::RamToDspp => (Class::Observe, 0, data, CycleKind::Read),
+                    AudioDmaDirection::RamToDspp => (Class::Sample, 0, data, CycleKind::Read),
                     AudioDmaDirection::DsppToRam => (Class::Change, data, 0, CycleKind::Write),
                 };
                 run.apply(
@@ -580,6 +581,12 @@ impl TdoMachine {
                 run.count(|c| c.masters[usize::from(MADAM_CEL_MASTER_ID)].cycles += 1);
                 if B::OBSERVED {
                     emit_cel_fetch_obs(run, rec, &fetch_words[..rec.word_count], at);
+                }
+            }
+            CelCommitOutcome::ReadFbPixel(rd) => {
+                run.count(|c| c.masters[usize::from(MADAM_CEL_MASTER_ID)].cycles += 1);
+                if B::OBSERVED {
+                    emit_cel_fb_read_obs(run, rd, at);
                 }
             }
             CelCommitOutcome::WrotePixel(px) => {
@@ -1471,6 +1478,59 @@ fn emit_cel_fetch_obs<X: Exec>(
     }
 }
 
+fn emit_cel_fb_read_obs<X: Exec>(run: &mut Execution<'_, X>, rd: CelFbRead, at: u64) {
+    if X::OBSERVED {
+        let target = if rd.addr < 0x0020_0000 {
+            TdoTarget::Dram
+        } else {
+            TdoTarget::Vram
+        };
+        run.event(
+            MADAM_CEL_MASTER_ID,
+            &Event::Cycle {
+                seq: rd.seq,
+                target: target as u16,
+                kind: CycleKind::Read,
+                addr: rd.addr,
+                data: u32::from(rd.pixel),
+                status: CycleStatus::Ok,
+                request: rd.grant,
+                grant: rd.grant,
+                effect: at,
+                end: at,
+            },
+        );
+        run.apply(
+            Resource::Board as u16,
+            &Apply {
+                source: SourceId::Master(MADAM_CEL_MASTER_ID),
+                class: Class::Sample,
+                at: Time::tdo(at),
+                order: 4,
+                addr: rd.addr,
+                written: 0,
+                sampled: u32::from(rd.pixel),
+                status: CycleStatus::Ok,
+            },
+        );
+        run.probe(&ProbeEvent::Before {
+            master: MADAM_CEL_MASTER_ID,
+            addr: rd.addr,
+            kind: CycleKind::Read,
+            at,
+        });
+        run.probe(&ProbeEvent::After {
+            master: MADAM_CEL_MASTER_ID,
+            addr: rd.addr,
+            size: Size::Word,
+            pc: None,
+            data: u32::from(rd.pixel),
+            kind: CycleKind::Read,
+            at,
+        });
+    }
+}
+
 fn emit_cel_pixel_obs<X: Exec>(run: &mut Execution<'_, X>, px: CelPixelCommit, at: u64) {
     if X::OBSERVED {
         let target = if px.addr < 0x0020_0000 {
@@ -1983,7 +2043,7 @@ mod arbitration_tests {
     #[test]
     fn registration_preserves_identity_and_service_order() {
         let legacy = ResourceTable::exact::<7, { Resource::Global as usize + 1 }>(|seed| {
-            top_state::xxh64(seed, b"tdo/epoch-7/tie-7")
+            top_state::xxh64(seed, POLICY)
         });
         assert_eq!(TABLE.fingerprint(), legacy.fingerprint());
         assert_eq!(
