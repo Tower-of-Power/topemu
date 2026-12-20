@@ -160,3 +160,282 @@
 //! 4. ares contributors, [ares at `f14ca4059b`](https://github.com/ares-emulator/ares/tree/f14ca4059b788e1f8e57ccafa98d70b0bdfcb558),
 //!    `ares/gb/cartridge/board/mbc7.cpp:1-216`, `mia/medium/game-boy.cpp:283-294`.
 //! 5. MAME 0.289 software list (`gbcolor.xml`, CC0-1.0), `commandm`, `kirbytlt`, `korokoro` (`DMG-A40-01` / `DMG-A47-01`).
+
+use top_state::{MemBlock, Pod};
+
+const CENTER: i32 = 0x81d0;
+const CLEARED: u16 = 0x8000;
+const GATE_1: u8 = 1;
+const GATE_2: u8 = 2;
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Pod)]
+#[repr(u8)]
+enum Phase {
+    #[default]
+    Start = 0,
+    Command = 1,
+    Write = 2,
+    WriteAll = 3,
+    Read = 4,
+    Busy = 5,
+    Done = 6,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+pub(super) struct Registers {
+    #[id(1)]
+    pub rom_bank: u8,
+    #[id(2)]
+    gates: u8,
+    #[id(3)]
+    pub tilt: [i16; 2],
+    #[id(4)]
+    latched: [u16; 2],
+    #[id(5)]
+    latch_ready: bool,
+    #[id(6)]
+    serial: Serial,
+}
+
+impl Default for Registers {
+    fn default() -> Self {
+        Self {
+            rom_bank: 1,
+            gates: 0,
+            tilt: [0; 2],
+            latched: [CLEARED; 2],
+            latch_ready: false,
+            serial: Serial::default(),
+        }
+    }
+}
+
+impl Registers {
+    pub(super) const fn enabled(&self) -> bool {
+        self.gates == (GATE_1 | GATE_2)
+    }
+
+    pub(super) fn write_rom(&mut self, addr: u16, value: u8) {
+        match addr {
+            0..=0x1fff => self.gates = (self.gates & !GATE_1) | u8::from(value == 0x0a),
+            0x2000..=0x3fff => self.rom_bank = value & 0x7f,
+            0x4000..=0x5fff => {
+                self.gates = (self.gates & !GATE_2) | (u8::from(value == 0x40) << 1);
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn read(&self, addr: u16) -> u8 {
+        if addr >= 0xb000 || !self.enabled() {
+            return 0xff;
+        }
+        let reg = usize::from((addr >> 4) & 0x0f);
+        match reg {
+            2..=5 => self.latched[(reg - 2) / 2].to_le_bytes()[reg % 2],
+            6 => 0,
+            8 => self.serial.lines | u8::from(self.serial.output),
+            _ => 0xff,
+        }
+    }
+
+    pub(super) fn write(&mut self, mem: &mut MemBlock, addr: u16, value: u8) -> bool {
+        if addr >= 0xb000 || !self.enabled() {
+            return false;
+        }
+        match ((addr >> 4) & 0x0f, value) {
+            (0, 0x55) => {
+                self.latch_ready = true;
+                self.latched = [CLEARED; 2];
+            }
+            (1, 0xaa) if self.latch_ready => {
+                self.latched = self.tilt.map(sensor);
+                self.latch_ready = false;
+            }
+            (8, _) => return self.serial.write(mem, value),
+            _ => {}
+        }
+        false
+    }
+
+    pub(super) fn valid(&self, bytes: usize) -> bool {
+        self.rom_bank <= 0x7f
+            && self.gates <= (GATE_1 | GATE_2)
+            && (!self.latch_ready || self.latched == [CLEARED; 2])
+            && self.serial.valid(bytes)
+    }
+}
+
+fn sensor(sample: i16) -> u16 {
+    let scaled = i32::from(sample) * 112;
+    // Round to the nearest count, with ties away from zero.
+    let rounded = (scaled + scaled.signum() * 4096) / 8192;
+    u16::try_from((CENTER + rounded).clamp(0, i32::from(u16::MAX))).unwrap_or_default()
+}
+
+const CS: u8 = 0x80;
+const CLK: u8 = 0x40;
+const DI: u8 = 0x02;
+const PINS: u8 = CS | CLK | DI;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+struct Serial {
+    #[id(1)]
+    lines: u8,
+    #[id(2)]
+    output: bool,
+    #[id(3)]
+    writable: bool,
+    #[id(4)]
+    phase: Phase,
+    #[id(5)]
+    shift: u16,
+    #[id(6)]
+    bits: u8,
+    #[id(7)]
+    address: u8,
+}
+
+impl Default for Serial {
+    fn default() -> Self {
+        Self {
+            lines: 0,
+            output: true,
+            writable: false,
+            phase: Phase::Start,
+            shift: 0,
+            bits: 0,
+            address: 0,
+        }
+    }
+}
+
+impl Serial {
+    fn write(&mut self, mem: &mut MemBlock, value: u8) -> bool {
+        let lines = value & PINS;
+        let old = core::mem::replace(&mut self.lines, lines);
+        if lines & CS == 0 {
+            self.begin(Phase::Start);
+            self.output = true;
+        } else if lines & CLK != 0 && old & CLK == 0 {
+            return self.clock(mem, lines & DI != 0);
+        }
+        false
+    }
+
+    fn begin(&mut self, phase: Phase) {
+        self.phase = phase;
+        self.shift = 0;
+        self.bits = 0;
+        self.address = 0;
+    }
+
+    fn clock(&mut self, mem: &mut MemBlock, bit: bool) -> bool {
+        match self.phase {
+            Phase::Start if bit => self.begin(Phase::Command),
+            Phase::Command | Phase::Write | Phase::WriteAll => {
+                self.shift = (self.shift << 1) | u16::from(bit);
+                self.bits += 1;
+                if self.phase == Phase::Command && self.bits == 10 {
+                    return self.command(mem);
+                }
+                if self.bits == 16 {
+                    let all = self.phase == Phase::WriteAll;
+                    return self.program(mem, self.address, self.shift, all);
+                }
+            }
+            Phase::Read => {
+                self.output = self.shift & 0x8000 != 0;
+                self.shift <<= 1;
+                self.bits -= 1;
+                if self.bits == 0 {
+                    self.phase = Phase::Done;
+                }
+            }
+            Phase::Busy => {
+                self.phase = Phase::Done;
+                self.output = true;
+            }
+            Phase::Start | Phase::Done => {}
+        }
+        false
+    }
+
+    fn command(&mut self, mem: &mut MemBlock) -> bool {
+        let [low, opcode] = self.shift.to_le_bytes();
+        let mask = if mem.len() == 512 { 0xff } else { 0x7f };
+        let address = low & mask;
+        self.begin(Phase::Done);
+        match opcode {
+            1 => {
+                self.phase = Phase::Write;
+                self.address = address;
+            }
+            2 => {
+                self.phase = Phase::Read;
+                self.bits = 16;
+                self.shift = word_at(mem, usize::from(address) * 2);
+            }
+            3 => return self.program(mem, address, u16::MAX, false),
+            _ => match low >> 6 {
+                0 => self.writable = false,
+                1 => self.phase = Phase::WriteAll,
+                2 => return self.program(mem, 0, u16::MAX, true),
+                _ => self.writable = true,
+            },
+        }
+        false
+    }
+
+    fn program(&mut self, mem: &mut MemBlock, address: u8, word: u16, all: bool) -> bool {
+        let enabled = self.writable;
+        self.begin(if enabled { Phase::Busy } else { Phase::Done });
+        if !enabled {
+            return false;
+        }
+        // Programming settles on the next selected clock. Reads observe DO
+        // without advancing the deterministic serial protocol.
+        self.output = false;
+        let bytes = word.to_le_bytes();
+        let mut changed = false;
+        let range = if all {
+            0..mem.len()
+        } else {
+            let start = usize::from(address) * 2;
+            start..start + 2
+        };
+        for offset in range.step_by(2) {
+            if word_at(mem, offset) != word {
+                changed |= mem.write(offset, &bytes);
+            }
+        }
+        changed
+    }
+
+    fn valid(&self, bytes: usize) -> bool {
+        if self.lines & !PINS != 0 {
+            return false;
+        }
+        let idle = self.phase == Phase::Start && self.output;
+        if self.lines & CS == 0 && !idle {
+            return false;
+        }
+        match self.phase {
+            Phase::Start | Phase::Busy | Phase::Done => {
+                self.bits == 0 && self.shift == 0 && self.address == 0
+            }
+            Phase::Command => self.bits < 10 && self.shift < (1 << self.bits) && self.address == 0,
+            Phase::Write | Phase::WriteAll => {
+                self.bits < 16
+                    && self.shift < (1 << self.bits)
+                    && usize::from(self.address) < bytes / 2
+                    && (self.phase != Phase::WriteAll || self.address == 0)
+            }
+            Phase::Read => (1..=16).contains(&self.bits) && self.address == 0,
+        }
+    }
+}
+
+fn word_at(mem: &MemBlock, offset: usize) -> u16 {
+    u16::from_le_bytes([mem.bytes()[offset], mem.bytes()[offset + 1]])
+}

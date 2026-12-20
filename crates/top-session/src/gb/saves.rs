@@ -55,13 +55,7 @@ impl Saves {
         self.detached = true;
     }
 
-    fn confirm(&mut self, snapshot: &DurableSnapshot, epoch: u64) -> bool {
-        if self.detached {
-            return false;
-        }
-        let Ok(image) = snapshot.encode(epoch) else {
-            return false;
-        };
+    fn queue(&mut self, image: Vec<u8>) {
         let write = GbSaveWrite {
             id: self.next_id,
             image,
@@ -69,7 +63,6 @@ impl Saves {
         self.next_id = self.next_id.wrapping_add(1);
         self.queued = Some(write);
         self.needs_anchor_write = false;
-        true
     }
 
     fn acknowledge(&mut self, id: u64, ack: WriteAck) -> bool {
@@ -96,11 +89,35 @@ impl GbSession {
     ///
     /// # Errors
     /// Refuses a running, locked or previously seeded session, batteryless
-    /// media, and malformed flash containers.
+    /// media, and malformed flash or EEPROM data.
     pub fn import_save(
         &mut self,
         bytes: &[u8],
         host_epoch: Option<u64>,
+    ) -> Result<DurableImport, CartError> {
+        self.import_save_ordered(bytes, host_epoch, GbEepromOrder::Little)
+    }
+
+    /// Seed MBC7 EEPROM from a native container or raw words in the selected order.
+    ///
+    /// # Errors
+    /// Refuses other mappers, an unavailable initial cut or invalid EEPROM data.
+    pub fn import_eeprom_save(
+        &mut self,
+        bytes: &[u8],
+        raw_order: GbEepromOrder,
+    ) -> Result<DurableImport, CartError> {
+        if self.system.gb_cart().config().mapper.eeprom_bytes() == 0 {
+            return Err(CartError::InvalidDurableSave);
+        }
+        self.import_save_ordered(bytes, None, raw_order)
+    }
+
+    fn import_save_ordered(
+        &mut self,
+        bytes: &[u8],
+        host_epoch: Option<u64>,
+        raw_order: GbEepromOrder,
     ) -> Result<DurableImport, CartError> {
         if self.cut().edge != 0
             || self.gate.forced
@@ -113,6 +130,13 @@ impl GbSession {
             return Err(CartError::InvalidImportCut);
         }
         let config = self.system.gb_cart().config();
+        let eeprom;
+        let bytes = if config.mapper.eeprom_bytes() == 0 {
+            bytes
+        } else {
+            eeprom = gb_eeprom_decode(bytes, raw_order)?;
+            eeprom.as_slice()
+        };
         let footer = &bytes[bytes.len().min(config.ram_bytes)..];
         let (start, reopen, warning) = normalize(config.mapper, footer, host_epoch);
         let mut report = self.system.gb_import_durable(bytes, None)?;
@@ -158,11 +182,31 @@ impl GbSession {
     /// authority. The caller chooses the epoch for the exported RTC footer.
     ///
     /// # Errors
-    /// Rejects inconsistent flash geometry.
+    /// Rejects inconsistent flash or EEPROM geometry.
     pub fn export_save(&self, epoch: u64) -> Result<Option<Vec<u8>>, CartError> {
         self.snapshot()
-            .map(|snapshot| snapshot.encode(epoch))
+            .map(|snapshot| self.encode_save(&snapshot, epoch))
             .transpose()
+    }
+
+    /// Export raw MBC7 EEPROM words in the requested byte order.
+    ///
+    /// # Errors
+    /// Refuses other mappers or invalid EEPROM geometry.
+    pub fn export_eeprom_raw(&self, order: GbEepromOrder) -> Result<Vec<u8>, CartError> {
+        if self.system.gb_cart().config().mapper.eeprom_bytes() == 0 {
+            return Err(CartError::InvalidDurableSave);
+        }
+        let snapshot = self.snapshot().ok_or(CartError::InvalidDurableSave)?;
+        gb_eeprom_interchange(&snapshot.sram, order)
+    }
+
+    fn encode_save(&self, snapshot: &DurableSnapshot, epoch: u64) -> Result<Vec<u8>, CartError> {
+        if self.system.gb_cart().config().mapper.eeprom_bytes() != 0 {
+            gb_eeprom_encode(&snapshot.sram, GbEepromOrder::Little)
+        } else {
+            snapshot.encode(epoch)
+        }
     }
 
     /// Take an immutable queued write. Call only when the host can retain or
@@ -200,11 +244,12 @@ impl GbSession {
             return;
         }
         if let Some(snapshot) = self.snapshot()
-            && self.saves.confirm(
+            && let Ok(image) = self.encode_save(
                 &snapshot,
                 self.writer_epoch.unwrap_or_else(|| self.rtc.anchor()),
             )
         {
+            self.saves.queue(image);
             // The immutable session queue now owns the exact image and retries
             // it until publication, even if the core's token changes later.
             if let Some(generation) = dirty {

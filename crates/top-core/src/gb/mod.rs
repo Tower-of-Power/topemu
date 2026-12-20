@@ -481,6 +481,28 @@ impl System<Gb> {
         &self.machine.sys.cart
     }
 
+    /// Deliver a recorded tilt sample at the current guest cut.
+    ///
+    /// # Errors
+    /// Refuses a past, foreign, future or provisional cut, or a cartridge
+    /// without an accelerometer.
+    pub fn gb_set_tilt(&mut self, at: Time, x: i16, y: i16) -> Result<(), SubmitError> {
+        if !GbTimebase.is_live(at) {
+            return Err(SubmitError::Invalid);
+        }
+        let cut = self.cut();
+        if at.edge < cut.edge {
+            return Err(SubmitError::Past);
+        }
+        if at != cut || self.machine.sys.cart.config().mapper.eeprom_bytes() == 0 {
+            return Err(SubmitError::Invalid);
+        }
+        self.machine.canonical().map_err(|_| SubmitError::Invalid)?;
+        self.machine.sys.cart.set_tilt(x, y);
+        self.debug_admissions = self.debug_admissions.wrapping_add(1);
+        Ok(())
+    }
+
     /// Retained rumble level for the outward effect sink.
     #[must_use]
     pub fn gb_rumble_level(&self, port: u32) -> Option<top_bus::av::Level> {
@@ -2665,7 +2687,10 @@ impl Machine {
 
     fn write_cheated_sram(&mut self, addr: u16, bank: u8, value: u8) {
         let config = self.cart.config();
-        if config.mapper == MapperKind::Tama5 || config.ram_bytes == 0 {
+        if config.mapper == MapperKind::Tama5
+            || config.mapper.eeprom_bytes() != 0
+            || config.ram_bytes == 0
+        {
             return;
         }
         let (offset, value) = if config.mapper == MapperKind::Mbc2 {
