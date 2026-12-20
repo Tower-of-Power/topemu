@@ -64,6 +64,8 @@ U-2065 through U-2071 were filed from the [Game Boy link, pair, IR and printer s
 
 U-2200..U-2269 are reserved for M-LYNX (Atari Lynx, epic #370, 2026-12-20): CPU U-2200..2209, Mikey U-2210..2229, Suzy U-2230..2249, cartridge U-2250..2259, I/O U-2260..2269.
 
+U-2200 through U-2209 were filed from the [Lynx CPU specification](../../crates/top-6502/src/lib.rs) (issue #379).
+
 U-2260 through U-2269 were filed from the [Atari Lynx board I/O specification](../../crates/top-core/src/lynx/mod.rs) (issue #386) on 2026-12-20.
 
 U-2400..U-2479 are reserved for M-NG, the Neo Geo AES / MVS cartridge (epic M-NG, 2026-12-17): system U-2400..2414, cartridge U-2415..2429, protection U-2430..2449, MVS U-2450..2464, audio and video U-2465..2479.
@@ -711,6 +713,16 @@ U-2450 through U-2464 were filed from the Neo Geo MVS specification ([`mvs.rs`](
 | [U-2069](U-2069-gb-printer-status-timeouts-and-edge-commands.md) | gb | Game Boy Printer (`MGB-007`) | What are the exact `MGB-007` status bits `7..4`, packet/inter-byte timeouts (100 ms vs SameBoy's 256 s), empty-`DATA` prerequisite, partial `DATA`, `sheets`, `palette == $00` and CGB fast-clock behaviour? | medium — Printer error reporting, retry loops and non-standard drivers |
 | [U-2070](U-2070-gb-printer-timing-margins-and-exposure.md) | gb | Game Boy Printer (`MGB-007`) | What are the physical `MGB-007` print duration formula, margin-unit pixel scale and thermal exposure reflectance curve across `$00..$7F`? | low — Printer busy polling timeouts and presentation-layer thermal rendering |
 | [U-2071](U-2071-gb-pair-crystal-drift-and-propagation.md) | gb | Pair timing (`System<GbPair>`) | Does any linked title or symmetric 2-player IR handshake rely on crystal drift (±20–50 ppm) to break exact-step symmetry, and is the 1-tick causal propagation delay observable? | low — Deterministic replay and tight 2-player-init IR handshakes |
+| [U-2200](U-2200-cpu-bit-op-fitting.md) | lynx | CPU profile | Which Mikey revisions implement RMB/SMB/BBR/BBS, and do any Lynx II units share the Lynx I decode? | high |
+| [U-2201](U-2201-cpu-cb-db.md) | lynx | CPU decode | Do any retail Lynx revisions wait or stop on $CB or $DB, and can these bytes acknowledge an IRQ on those revisions? | medium |
+| [U-2202](U-2202-cpu-nop-strobes.md) | lynx | CPU NOP bus cycles | What address and read strobe does each extra cycle of a multibyte reserved NOP present, and which of these cycles can receive the page-mode discount? | medium |
+| [U-2203](U-2203-cpu-decimal-rmw-strobes.md) | lynx | CPU extra cycles | Where does each decimal adjustment or RMW modify cycle drive the bus, and does it assert a read strobe when its address selects a side-effecting register? | medium |
+| [U-2204](U-2204-cpu-index-and-branch-cycles.md) | lynx | CPU addressing | Which indexed instructions on real Mikey take a crossing penalty, and where are the extra read strobes in indirect JMP and the Lynx II bit branches? | medium |
+| [U-2205](U-2205-cpu-irq-brk-phase.md) | lynx | CPU IRQ and BRK | At which CPU and master-clock phases can a line change select IRQ, including during a hold, an I-flag update, BRK, or a run of one-cycle reserved NOPs? | high |
+| [U-2206](U-2206-cpu-reset-bus.md) | lynx | CPU reset | What bus cycles precede the reset-vector reads in Mikey, and what CPU state is stable across power-on and reset with the retail boot ROM? | low |
+| [U-2207](U-2207-cpu-page-stream-phase.md) | lynx | CPU fetch stream | How do absolute JMP, skipped NOP bytes, device pages and open DTACK waits affect the next fetch? Where are CPU read, write and IRQ sample edges within the 4- and 5-tick cycles? | medium |
+| [U-2208](U-2208-cpu-dma-refresh-grant.md) | lynx | Mikey bus arbitration | Which live CPU or Suzy phase can a display DMA or refresh request interrupt, and what are the exact grant delay, refresh cost and row-reopen phase? | high |
+| [U-2209](U-2209-cpu-sleep-wake-race.md) | lynx | Mikey/Suzy ownership | What is the exact handoff tick after CPUSLEEP, and which CPU access occurs first if a Mikey IRQ and Suzy completion overlap? | medium |
 | [U-2260](U-2260-pad-opposite-contacts.md) | lynx | Pad contacts | Can a stock pad close opposite contacts and when does the register see a transition? | medium — synthetic opposites and sub-frame input polling |
 | [U-2261](U-2261-pause-and-switches.md) | lynx | Pause and switch readback | What do held Pause at cold start and the inactive strobe bits read? | low — early input and full-byte polling |
 | [U-2262](U-2262-handedness-and-live-flip.md) | lynx | Handedness and display flip | When do physical direction readback and active DMA reflect writes to their flip controls? | medium — guest controls and mid-raster output |
