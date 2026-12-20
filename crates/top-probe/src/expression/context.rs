@@ -133,17 +133,19 @@ impl Field {
     }
 }
 
-fn master(cpu: Cpu) -> MasterSlot {
+fn master(cpu: Cpu) -> Option<MasterSlot> {
     match cpu {
-        Cpu::M68k => MasterSlot::M68000,
-        Cpu::Z80 => MasterSlot::Z80,
+        Cpu::M68k => Some(MasterSlot::M68000),
+        Cpu::Z80 => Some(MasterSlot::Z80),
+        Cpu::M65sc02 => None,
     }
 }
 
-fn source(cpu: Cpu) -> u16 {
+fn source(cpu: Cpu) -> Option<u16> {
     match cpu {
-        Cpu::M68k => observe::SOURCE_M68000,
-        Cpu::Z80 => observe::SOURCE_Z80,
+        Cpu::M68k => Some(observe::SOURCE_M68000),
+        Cpu::Z80 => Some(observe::SOURCE_Z80),
+        Cpu::M65sc02 => None,
     }
 }
 
@@ -177,7 +179,7 @@ impl Context<'_> {
         match self {
             Self::SnesStop { .. } | Self::Nes(_) => Err(Unavailable::WrongCpu),
             Self::Stop { system, .. } => system
-                .debug_storage_byte(master(space), addr)
+                .debug_storage_byte(master(space).ok_or(Unavailable::WrongCpu)?, addr)
                 .map_err(Unavailable::Storage),
             Self::Event { operands, .. } => {
                 let storage = operands.storage.ok_or(Unavailable::NotCaptured)?;
@@ -196,6 +198,7 @@ impl Context<'_> {
                             CapturedAddress::Z80Banked { address, bank }
                         }
                     }
+                    Cpu::M65sc02 => return Err(Unavailable::WrongCpu),
                 };
                 storage.byte(address)
             }
@@ -220,7 +223,7 @@ impl Context<'_> {
                     }
                     return Err(Unavailable::NotCaptured);
                 }
-                if reg.cpu().map(source) != Some(fact.source) {
+                if reg.cpu().and_then(source) != Some(fact.source) {
                     return Err(Unavailable::WrongCpu);
                 }
                 reg.read(operands.registers.ok_or(Unavailable::NotCaptured)?)
@@ -241,6 +244,7 @@ impl Context<'_> {
                             .map(|_| system.main_debug_pc()),
                     },
                     Cpu::Z80 => CpuRegisters::Z80(system.sound_registers()),
+                    Cpu::M65sc02 => return Err(Unavailable::WrongCpu),
                 };
                 reg.read(&regs)
             }
@@ -291,8 +295,8 @@ impl Context<'_> {
             }
             Self::Stop { system, cpu } => {
                 return Some(match key {
-                    Field::Cpu => source(*cpu).into(),
-                    Field::Pc => system.debug_location(master(*cpu))?.into(),
+                    Field::Cpu => source(*cpu)?.into(),
+                    Field::Pc => system.debug_location(master(*cpu)?)?.into(),
                     Field::Tick => signed(system.cut().edge),
                     Field::H => system.debug_vdp().raster[0].into(),
                     Field::Line => system.debug_vdp().raster[1].into(),
@@ -326,7 +330,7 @@ impl Context<'_> {
             Field::Target => fact.receiver?.into(),
             Field::Sequence => signed(field?),
             Field::Tick => signed(fact.at.edge),
-            Field::Cpu => source(cpu?).into(),
+            Field::Cpu => source(cpu?)?.into(),
             Field::Pc => (ctx.start?.pc & cpu?.mask()).into(),
             Field::Bank => beat?.bank?.into(),
             Field::InstructionBank => {

@@ -13,6 +13,9 @@ use elf::{ElfBytes, abi, endian::AnyEndian};
 use gimli::{Dwarf, EndianSlice, RunTimeEndian, Section};
 
 mod asm68k;
+mod cc65;
+mod lyxass;
+mod newcc65;
 mod sdcc;
 mod source;
 mod vasm;
@@ -33,6 +36,7 @@ pub struct Symbols {
     labels: BTreeMap<(Cpu, u32), String>,
     names: BTreeMap<(Cpu, String), BTreeMap<u32, String>>,
     z80_source: Arc<SourceLines>,
+    m65sc02_source: Arc<SourceLines>,
     source: Arc<SourceLines>,
 }
 
@@ -59,6 +63,15 @@ impl Symbols {
 
     /// Maximum byte length accepted by the SDCC `.noi` and `.cdb` importers.
     pub const MAX_SDCC_SIDECAR_BYTES: usize = sdcc::MAX_BYTES;
+
+    /// Maximum byte length accepted by the `cc65`/`ca65` `ld65 --dbgfile` importer.
+    pub const MAX_CC65_DBG_BYTES: usize = cc65::MAX_BYTES;
+
+    /// Maximum byte length accepted by the `lyxass`/BLL symbol importer.
+    pub const MAX_LYXASS_BYTES: usize = lyxass::MAX_BYTES;
+
+    /// Maximum byte length accepted by the `newcc65` linker `.map` importer.
+    pub const MAX_NEWCC65_MAP_BYTES: usize = newcc65::MAX_BYTES;
 
     /// An empty table for the Neo Geo family. The Z80 map there is not the Mega
     /// Drive's, so a Z80 name carries no "outside resident RAM" note and the
@@ -237,19 +250,128 @@ impl Symbols {
         Some((name, pc - address))
     }
 
-    /// Resolve a unique name, optionally qualified with `m68k:` or `z80:`.
+    /// Returns `true` when `text` looks like a `cc65`/`ca65` `ld65 --dbgfile` (version 2).
+    #[must_use]
+    pub fn is_cc65_dbg(text: &str) -> bool {
+        cc65::detect(text)
+    }
+
+    /// Import Atari Lynx 65SC02 symbols and C/assembly source lines from an
+    /// `ld65 --dbgfile` version-2 sidecar.
+    /// # Errors
+    /// Unsupported versions, malformed records, or debugger size limits.
+    pub fn add_cc65_dbg(&mut self, file: &str, text: &str) -> Result<Vec<String>, String> {
+        let parsed = cc65::parse(text).map_err(|error| format!("{file}: {error}"))?;
+        Arc::make_mut(&mut self.m65sc02_source)
+            .append(parsed.lines)
+            .map_err(|error| format!("{file}: {error}"))?;
+        let mut warnings = BTreeSet::new();
+        for warning in parsed.warnings {
+            warnings.insert(format!("{file}: {warning}"));
+        }
+        for (address, name, origin) in parsed.entries {
+            self.import_entry(
+                file,
+                Cpu::M65sc02,
+                address,
+                &name,
+                origin.as_deref().unwrap_or(file),
+                &mut warnings,
+            );
+        }
+        Ok(warnings.into_iter().collect())
+    }
+
+    /// Returns `true` when `text` looks like a `lyxass`/BLL symbol or equate file.
+    #[must_use]
+    pub fn is_lyxass_symbols(text: &str) -> bool {
+        lyxass::detect(text)
+    }
+
+    /// Import Atari Lynx 65SC02 labels and equates from a `lyxass`/BLL symbol file.
+    /// # Errors
+    /// Malformed records or debugger size limits.
+    pub fn add_lyxass_symbols(&mut self, file: &str, text: &str) -> Result<Vec<String>, String> {
+        let (entries, outside) = lyxass::parse(text).map_err(|error| format!("{file}: {error}"))?;
+        let mut warnings = BTreeSet::new();
+        if outside != 0 {
+            warnings.insert(format!(
+                "{file}: {outside} values above $FFFF are outside the 65SC02 address space and were skipped"
+            ));
+        }
+        for entry in entries {
+            self.import_entry(
+                file,
+                Cpu::M65sc02,
+                entry.address,
+                entry.name,
+                entry.origin.unwrap_or(file),
+                &mut warnings,
+            );
+        }
+        Ok(warnings.into_iter().collect())
+    }
+
+    /// Returns `true` when `text` looks like a `newcc65` (`link65`) or `ld65 -m` linker `.map` file.
+    #[must_use]
+    pub fn is_newcc65_map(text: &str) -> bool {
+        newcc65::detect(text)
+    }
+
+    /// Import Atari Lynx 65SC02 symbols from a `newcc65` (`link65`) or `ld65 -m` `.map` file.
+    /// # Errors
+    /// Unrecognized formats, malformed records, or debugger size limits.
+    pub fn add_newcc65_map(&mut self, file: &str, text: &str) -> Result<Vec<String>, String> {
+        let (entries, outside) =
+            newcc65::parse(text).map_err(|error| format!("{file}: {error}"))?;
+        let mut warnings = BTreeSet::new();
+        if outside != 0 {
+            warnings.insert(format!(
+                "{file}: {outside} values above $FFFF are outside the 65SC02 address space and were skipped"
+            ));
+        }
+        for entry in entries {
+            self.import_entry(
+                file,
+                Cpu::M65sc02,
+                entry.address,
+                entry.name,
+                entry.origin.unwrap_or(file),
+                &mut warnings,
+            );
+        }
+        Ok(warnings.into_iter().collect())
+    }
+
+    /// Resolve a unique name on a specific CPU.
+    #[must_use]
+    pub fn lookup_cpu(&self, cpu: Cpu, name: &str) -> Option<u32> {
+        let set = self.names.get(&(cpu, name.into()))?;
+        if set.len() != 1 {
+            return None;
+        }
+        let (&address, _) = set.first_key_value()?;
+        (address <= cpu.mask()).then_some(address)
+    }
+
+    /// Resolve a unique name, optionally qualified with `m68k:`, `z80:`, `65sc02:`, or `lynx:`.
     #[must_use]
     pub fn lookup(&self, name: &str) -> Option<(Cpu, u32)> {
         let (filter, name) = if let Some((cpu, name)) = name
             .split_once(':')
-            .filter(|(p, _)| matches!(*p, "z80" | "m68k"))
+            .filter(|(p, _)| matches!(*p, "z80" | "m68k" | "65sc02" | "lynx"))
         {
-            (Some(if cpu == "z80" { Cpu::Z80 } else { Cpu::M68k }), name)
+            let cpu = match cpu {
+                "z80" => Cpu::Z80,
+                "65sc02" | "lynx" => Cpu::M65sc02,
+                _ => Cpu::M68k,
+            };
+            (Some(cpu), name)
         } else {
             (None, name)
         };
         let mut result = None;
-        for cpu in [Cpu::M68k, Cpu::Z80] {
+        for cpu in [Cpu::M68k, Cpu::Z80, Cpu::M65sc02] {
             if filter.is_some_and(|f| f != cpu) {
                 continue;
             }
@@ -283,6 +405,7 @@ impl Symbols {
             let cpu = match tag {
                 "m68k" => Cpu::M68k,
                 "z80" => Cpu::Z80,
+                "65sc02" => Cpu::M65sc02,
                 _ => return Err(error("unknown CPU")),
             };
             let value = fields.next().ok_or_else(|| error("missing address"))?;
@@ -318,6 +441,7 @@ impl Symbols {
         match cpu {
             Cpu::M68k => self.source_lines(),
             Cpu::Z80 => &self.z80_source,
+            Cpu::M65sc02 => &self.m65sc02_source,
         }
     }
 
@@ -330,7 +454,8 @@ impl Symbols {
         mut read: impl FnMut(&str, Option<&str>, usize) -> Result<String, String>,
     ) {
         Arc::make_mut(&mut self.source).load_text(&mut read);
-        Arc::make_mut(&mut self.z80_source).load_text(read);
+        Arc::make_mut(&mut self.z80_source).load_text(&mut read);
+        Arc::make_mut(&mut self.m65sc02_source).load_text(read);
     }
 
     /// Import 68000 labels and source coordinates from a vasm `-Fbin -Lfmt=old` listing.

@@ -15,7 +15,12 @@ OUT_DIR=/tmp/topemu-lynx-mailbox testroms/lynx/build.sh
 | File | Format | Entry |
 | --- | --- | --- |
 | `mailbox.lnx` | 64-byte LNX header and one 256 KiB bank with the cc65 pre-encrypted cartridge bootstrap | `$0200`, after cartridge boot |
+| `mailbox.lnx.dbg` | `ld65 --dbgfile` v2 symbols and source line spans for `mailbox.lnx` | — |
 | `mailbox.o` | BLL executable with a 10-byte `BS93` load header | `$0400`, after loading to RAM |
+| `mailbox.o.dbg` | `ld65 --dbgfile` v2 symbols and source line spans for `mailbox.o` | — |
+
+Debug info is emitted into the separate `.dbg` sidecars (`ca65 -g` and `ld65 --dbgfile`)
+without changing a single byte of `mailbox.lnx` or `mailbox.o`.
 
 Both variants clear the completion byte, write a mailbox version and a binary
 addition result, then publish the completion byte and loop. Once complete,
