@@ -1,0 +1,414 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Deterministic input recording and replay for [`super::SnesSession`].
+//!
+//! Movies bind the complete [`SnesReplayIdentity`] (board row, clocks, mapper,
+//! IPL kind and SHA-256, power-on policy/seed, normalized media digest, initial
+//! SRAM digest, controller/multitap wiring, and cheat/enhancement flags) along
+//! with a starting `File` checkpoint and timestamped input entries using explicit
+//! stable wire tags (ADR-0003 §10, ADR-0028 §8).
+
+use alloc::vec::Vec;
+use core::cmp::Ordering;
+use top_core::snes::{Board, IplIdentity, cart::Mapper};
+use top_host_api::{
+    CoreSession, DomainId, EventError, StateContext, StateError, StateSource, Time,
+};
+
+use super::{SnesFirmwareClass, SnesReplayIdentity, SnesSession};
+
+const MAGIC: &[u8; 8] = b"TOPSNESM";
+const VERSION: u16 = 1;
+
+const TAG_PAD: u8 = 0x01;
+const TAG_PORT2_MULTITAP: u8 = 0x02;
+const TAG_MULTITAP_PAD: u8 = 0x03;
+const TAG_RESET: u8 = 0x04;
+
+/// One deterministic guest-visible SNES input event with explicit stable wire tags.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SnesInputEvent {
+    /// Standard pad on port `0` or `1` (`None` = disconnected).
+    Pad { port: u8, buttons: Option<u16> },
+    /// Attach or detach the Port-2 Super Multitap.
+    Port2Multitap { enabled: bool },
+    /// Pad plugged into Port-2 Super Multitap sub-port `0..4` (`None` = disconnected).
+    MultitapPad { subport: u8, buttons: Option<u16> },
+    /// Console warm reset button.
+    Reset,
+}
+
+/// One timestamped movie entry recorded at acceptance.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SnesMovieEntry {
+    /// Canonical cut at which the session accepted this input.
+    pub cut: Time,
+    /// Target edge at which the input takes effect.
+    pub at: Time,
+    pub event: SnesInputEvent,
+}
+
+/// Error decoding a serialized [`SnesMovie`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SnesMovieError {
+    BadMagic,
+    UnsupportedVersion(u16),
+    Truncated,
+    InvalidTag(u8),
+    InvalidDomain(u8),
+    InvalidBoard(u8),
+    InvalidMapper(u8),
+    TrailingBytes,
+}
+
+/// Complete SNES input recording: replay identity, starting File checkpoint,
+/// and ordered input entries.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SnesMovie {
+    pub identity: SnesReplayIdentity,
+    pub checkpoint: Vec<u8>,
+    pub entries: Vec<SnesMovieEntry>,
+}
+
+impl SnesMovie {
+    /// Restore the movie's starting cut after verifying complete replay identity.
+    ///
+    /// # Errors
+    /// Refuses an identity mismatch before mutating the session, or propagates
+    /// `File` load errors.
+    pub fn restore_start(&self, session: &mut SnesSession) -> Result<(), StateError> {
+        if self.identity != *session.replay_identity() {
+            return Err(StateError::Incompatible);
+        }
+        session.load_state(StateContext::File, StateSource::Bytes(&self.checkpoint))
+    }
+
+    /// Feed all inputs recorded for the session's current cut, advancing
+    /// `cursor`. Call once before each field during replay or `Verify`.
+    ///
+    /// # Errors
+    /// Refuses an identity mismatch, an entry already passed by the current
+    /// cut, or an event rejected by the session.
+    pub fn replay_due(
+        &self,
+        session: &mut SnesSession,
+        cursor: &mut usize,
+    ) -> Result<(), EventError> {
+        if self.identity != *session.replay_identity() {
+            return Err(EventError::Refused);
+        }
+        let cut = session.cut();
+        let grid = session.board().clocks();
+        while let Some(entry) = self.entries.get(*cursor) {
+            let Some(ord) = grid.compare(entry.cut, cut) else {
+                return Err(EventError::Unsupported);
+            };
+            match ord {
+                Ordering::Less => return Err(EventError::Past),
+                Ordering::Greater => break,
+                Ordering::Equal => {
+                    session.apply_recorded_input(entry.at, entry.event)?;
+                    *cursor += 1;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Serialize this movie to a deterministic big-endian binary blob.
+    #[must_use]
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(256 + self.checkpoint.len() + self.entries.len() * 24);
+        out.extend_from_slice(MAGIC);
+        out.extend_from_slice(&VERSION.to_be_bytes());
+        encode_identity(&self.identity, &mut out);
+        let cp_len = u32::try_from(self.checkpoint.len()).unwrap_or(u32::MAX);
+        out.extend_from_slice(&cp_len.to_be_bytes());
+        out.extend_from_slice(&self.checkpoint);
+        let entry_len = u32::try_from(self.entries.len()).unwrap_or(u32::MAX);
+        out.extend_from_slice(&entry_len.to_be_bytes());
+        for entry in &self.entries {
+            encode_time(entry.cut, &mut out);
+            encode_time(entry.at, &mut out);
+            encode_event(entry.event, &mut out);
+        }
+        out
+    }
+
+    /// Deserialize a movie from bytes produced by [`Self::encode`].
+    ///
+    /// # Errors
+    /// Rejects malformed headers, unsupported versions, invalid enum tags,
+    /// truncated payloads, or trailing garbage.
+    pub fn decode(bytes: &[u8]) -> Result<Self, SnesMovieError> {
+        let mut r = Reader { bytes, pos: 0 };
+        if r.take(8)? != MAGIC {
+            return Err(SnesMovieError::BadMagic);
+        }
+        let version = r.u16()?;
+        if version != VERSION {
+            return Err(SnesMovieError::UnsupportedVersion(version));
+        }
+        let identity = decode_identity(&mut r)?;
+        let cp_len = usize::try_from(r.u32()?).map_err(|_| SnesMovieError::Truncated)?;
+        let checkpoint = r.take(cp_len)?.to_vec();
+        let count = usize::try_from(r.u32()?).map_err(|_| SnesMovieError::Truncated)?;
+        let mut entries = Vec::with_capacity(count.min(4096));
+        for _ in 0..count {
+            let cut = decode_time(&mut r)?;
+            let at = decode_time(&mut r)?;
+            let event = decode_event(&mut r)?;
+            entries.push(SnesMovieEntry { cut, at, event });
+        }
+        if r.pos != r.bytes.len() {
+            return Err(SnesMovieError::TrailingBytes);
+        }
+        Ok(Self {
+            identity,
+            checkpoint,
+            entries,
+        })
+    }
+}
+
+fn encode_identity(id: &SnesReplayIdentity, out: &mut Vec<u8>) {
+    out.extend_from_slice(&id.machine_fingerprint);
+    out.extend_from_slice(&id.behaviour_epoch.to_be_bytes());
+    out.extend_from_slice(&id.schema_digest.to_be_bytes());
+    out.push(encode_board(id.board));
+    out.push(id.mapper.identity());
+    let (ipl_kind, ipl_sha256) = match id.ipl {
+        IplIdentity::OpenIpl(hash) => (0u8, hash),
+        IplIdentity::StockIpl(hash) => (1u8, hash),
+    };
+    out.push(ipl_kind);
+    out.extend_from_slice(&ipl_sha256);
+    out.extend_from_slice(&id.power_seed.to_be_bytes());
+    out.push(id.power_profile);
+    out.extend_from_slice(&id.normalized_media_sha256);
+    out.extend_from_slice(&id.initial_sram_sha256);
+    out.push(u8::from(id.multitap_port2));
+    out.push(u8::from(id.cheats_active));
+    out.push(u8::from(id.machine_altering_active));
+}
+
+fn decode_identity(r: &mut Reader<'_>) -> Result<SnesReplayIdentity, SnesMovieError> {
+    let mut machine_fingerprint = [0u8; 16];
+    machine_fingerprint.copy_from_slice(r.take(16)?);
+    let behaviour_epoch = r.u32()?;
+    let schema_digest = r.u64()?;
+    let board = decode_board(r.u8()?)?;
+    let mapper = decode_mapper(r.u8()?)?;
+    let ipl_kind = r.u8()?;
+    let mut ipl_sha256 = [0u8; 32];
+    ipl_sha256.copy_from_slice(r.take(32)?);
+    let (ipl, firmware) = match ipl_kind {
+        0 => (IplIdentity::OpenIpl(ipl_sha256), SnesFirmwareClass::OpenIpl),
+        1 => (
+            IplIdentity::StockIpl(ipl_sha256),
+            SnesFirmwareClass::StockIpl,
+        ),
+        other => return Err(SnesMovieError::InvalidTag(other)),
+    };
+    let power_seed = r.u64()?;
+    let power_profile = r.u8()?;
+    let mut normalized_media_sha256 = [0u8; 32];
+    normalized_media_sha256.copy_from_slice(r.take(32)?);
+    let mut initial_sram_sha256 = [0u8; 32];
+    initial_sram_sha256.copy_from_slice(r.take(32)?);
+    let multitap_port2 = decode_bool(r.u8()?)?;
+    let cheats_active = decode_bool(r.u8()?)?;
+    let machine_altering_active = decode_bool(r.u8()?)?;
+    Ok(SnesReplayIdentity {
+        machine_fingerprint,
+        behaviour_epoch,
+        schema_digest,
+        board,
+        mapper,
+        ipl,
+        firmware,
+        power_seed,
+        power_profile,
+        normalized_media_sha256,
+        initial_sram_sha256,
+        multitap_port2,
+        cheats_active,
+        machine_altering_active,
+    })
+}
+
+const fn encode_board(board: Board) -> u8 {
+    match board {
+        Board::Ntsc3Chip213 => 0,
+        Board::NtscShvc111 => 1,
+        Board::NtscShvc211 => 2,
+        Board::Ntsc3Chip212 => 3,
+        Board::Ntsc1Chip213 => 4,
+        Board::NtscJr213 => 5,
+        Board::Ntsc3Chip21332040 => 6,
+        Board::Pal3Chip213 => 7,
+        Board::Pal1Chip213 => 8,
+        Board::Pal3Chip21332040 => 9,
+    }
+}
+
+const fn decode_board(tag: u8) -> Result<Board, SnesMovieError> {
+    match tag {
+        0 => Ok(Board::Ntsc3Chip213),
+        1 => Ok(Board::NtscShvc111),
+        2 => Ok(Board::NtscShvc211),
+        3 => Ok(Board::Ntsc3Chip212),
+        4 => Ok(Board::Ntsc1Chip213),
+        5 => Ok(Board::NtscJr213),
+        6 => Ok(Board::Ntsc3Chip21332040),
+        7 => Ok(Board::Pal3Chip213),
+        8 => Ok(Board::Pal1Chip213),
+        9 => Ok(Board::Pal3Chip21332040),
+        other => Err(SnesMovieError::InvalidBoard(other)),
+    }
+}
+
+const fn decode_mapper(tag: u8) -> Result<Mapper, SnesMovieError> {
+    match tag {
+        0 => Ok(Mapper::LoRom {
+            lower_rom: false,
+            full_sram: false,
+        }),
+        1 => Ok(Mapper::LoRom {
+            lower_rom: true,
+            full_sram: false,
+        }),
+        2 => Ok(Mapper::LoRom {
+            lower_rom: false,
+            full_sram: true,
+        }),
+        3 => Ok(Mapper::LoRom {
+            lower_rom: true,
+            full_sram: true,
+        }),
+        4 => Ok(Mapper::HiRom),
+        5 => Ok(Mapper::ExHiRom),
+        other => Err(SnesMovieError::InvalidMapper(other)),
+    }
+}
+
+const fn decode_bool(tag: u8) -> Result<bool, SnesMovieError> {
+    match tag {
+        0 => Ok(false),
+        1 => Ok(true),
+        other => Err(SnesMovieError::InvalidTag(other)),
+    }
+}
+
+fn encode_time(time: Time, out: &mut Vec<u8>) {
+    let domain = match time.domain {
+        DomainId::SnesMaster => 10u8,
+        DomainId::SnesApu => 11u8,
+        _ => 0xFFu8,
+    };
+    out.push(domain);
+    out.extend_from_slice(&time.edge.to_be_bytes());
+}
+
+fn decode_time(r: &mut Reader<'_>) -> Result<Time, SnesMovieError> {
+    let domain = match r.u8()? {
+        10 => DomainId::SnesMaster,
+        11 => DomainId::SnesApu,
+        other => return Err(SnesMovieError::InvalidDomain(other)),
+    };
+    let edge = r.u64()?;
+    Ok(Time { domain, edge })
+}
+
+fn encode_opt_u16(value: Option<u16>, out: &mut Vec<u8>) {
+    match value {
+        None => out.push(0),
+        Some(bits) => {
+            out.push(1);
+            out.extend_from_slice(&bits.to_be_bytes());
+        }
+    }
+}
+
+fn decode_opt_u16(r: &mut Reader<'_>) -> Result<Option<u16>, SnesMovieError> {
+    match r.u8()? {
+        0 => Ok(None),
+        1 => Ok(Some(r.u16()?)),
+        other => Err(SnesMovieError::InvalidTag(other)),
+    }
+}
+
+fn encode_event(event: SnesInputEvent, out: &mut Vec<u8>) {
+    match event {
+        SnesInputEvent::Pad { port, buttons } => {
+            out.push(TAG_PAD);
+            out.push(port);
+            encode_opt_u16(buttons, out);
+        }
+        SnesInputEvent::Port2Multitap { enabled } => {
+            out.push(TAG_PORT2_MULTITAP);
+            out.push(u8::from(enabled));
+        }
+        SnesInputEvent::MultitapPad { subport, buttons } => {
+            out.push(TAG_MULTITAP_PAD);
+            out.push(subport);
+            encode_opt_u16(buttons, out);
+        }
+        SnesInputEvent::Reset => out.push(TAG_RESET),
+    }
+}
+
+fn decode_event(r: &mut Reader<'_>) -> Result<SnesInputEvent, SnesMovieError> {
+    match r.u8()? {
+        TAG_PAD => Ok(SnesInputEvent::Pad {
+            port: r.u8()?,
+            buttons: decode_opt_u16(r)?,
+        }),
+        TAG_PORT2_MULTITAP => Ok(SnesInputEvent::Port2Multitap {
+            enabled: decode_bool(r.u8()?)?,
+        }),
+        TAG_MULTITAP_PAD => Ok(SnesInputEvent::MultitapPad {
+            subport: r.u8()?,
+            buttons: decode_opt_u16(r)?,
+        }),
+        TAG_RESET => Ok(SnesInputEvent::Reset),
+        other => Err(SnesMovieError::InvalidTag(other)),
+    }
+}
+
+struct Reader<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> Reader<'a> {
+    fn take(&mut self, len: usize) -> Result<&'a [u8], SnesMovieError> {
+        let end = self.pos.checked_add(len).ok_or(SnesMovieError::Truncated)?;
+        let slice = self
+            .bytes
+            .get(self.pos..end)
+            .ok_or(SnesMovieError::Truncated)?;
+        self.pos = end;
+        Ok(slice)
+    }
+
+    fn u8(&mut self) -> Result<u8, SnesMovieError> {
+        Ok(self.take(1)?[0])
+    }
+
+    fn u16(&mut self) -> Result<u16, SnesMovieError> {
+        let bytes = self.take(2)?;
+        Ok(u16::from_be_bytes([bytes[0], bytes[1]]))
+    }
+
+    fn u32(&mut self) -> Result<u32, SnesMovieError> {
+        let bytes = self.take(4)?;
+        Ok(u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+    }
+
+    fn u64(&mut self) -> Result<u64, SnesMovieError> {
+        let bytes = self.take(8)?;
+        Ok(u64::from_be_bytes([
+            bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+        ]))
+    }
+}

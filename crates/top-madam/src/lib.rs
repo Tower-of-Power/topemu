@@ -747,12 +747,14 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
 
+mod pbus_dma;
 mod regs;
 pub mod state;
 
 #[cfg(test)]
 mod tests;
 
+pub use pbus_dma::PbusBeat;
 pub use regs::{MadamBusRegion, abort, mctl};
 pub use state::{COLD_MSYSBITS, COLD_PBUS_LEN, MadamRevision, MadamState};
 
@@ -761,7 +763,7 @@ use top_state::StateError;
 /// Savestate chunk tag.
 pub const CHUNK: [u8; 4] = *b"MADA";
 /// Savestate chunk version.
-pub const VERSION: u16 = 1;
+pub const VERSION: u16 = 2;
 /// MADAM register window size in bytes (`0x0330_0000..=0x0330_07FF`).
 pub const WINDOW_SIZE: u32 = 0x800;
 

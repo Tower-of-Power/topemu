@@ -25,8 +25,8 @@ use crate::{
     },
 };
 
-const POLICY: &[u8] = b"NES/RP2A03-RP2A07/tie-v1/frame-cut-1/apu-mixer-1";
-const BEHAVIOUR_EPOCH: u32 = 2;
+const POLICY: &[u8] = b"NES/RP2A03-RP2A07/tie-v1/frame-cut-1/expmix-1";
+const BEHAVIOUR_EPOCH: u32 = 3;
 
 static TABLE: ResourceTable = ResourceTable::exact::<1, { Resource::COUNT }>(|seed| seed);
 
@@ -51,7 +51,7 @@ impl Composition for Nes {
     }
 
     fn run<X: Exec>(machine: &mut NesMachine, exec: &mut Execution<'_, X>, from: u64) {
-        machine.advance(exec, from, false, None);
+        machine.advance(exec, from, false, None, &mut ());
     }
 }
 
@@ -168,6 +168,24 @@ impl System<Nes> {
         self.machine.sys.config()
     }
 
+    /// Current held pre-routing expansion-audio stem (signed Q15).
+    #[must_use]
+    pub const fn nes_expansion_sample(&self) -> i16 {
+        self.machine.sys.expansion_sample()
+    }
+
+    /// Update the held expansion-audio stem routed through the console's
+    /// expansion-audio profile and versioned mixer (ADR-0029 §5.2).
+    pub fn nes_set_expansion_sample(&mut self, sample: i16) {
+        self.machine.sys.set_expansion_sample(sample);
+    }
+
+    /// 128-bit compatibility identity fingerprint bound into `MachineIdentity`.
+    #[must_use]
+    pub const fn nes_identity_fingerprint(&self) -> [u8; 16] {
+        self.machine.identity_fingerprint()
+    }
+
     /// Active Ricoh 6502 registers.
     #[must_use]
     pub fn registers(&self) -> Registers {
@@ -204,6 +222,12 @@ impl System<Nes> {
     #[must_use]
     pub fn raster_position(&self) -> NesRasterPosition {
         self.machine.sys.raster_position()
+    }
+
+    /// Canonical `NESV` v1 video metadata for the active/just-completed field.
+    #[must_use]
+    pub const fn nes_video_metadata(&self) -> top_ppu::NesVideoMetadata {
+        self.machine.sys.video_metadata()
     }
 
     /// Side-effect-free peek of the 16-bit CPU address space (`$0000–$FFFF`).
@@ -280,6 +304,69 @@ impl System<Nes> {
         self.machine.set_cut(snapshot.cut);
         self.debug_epoch = self.debug_epoch.wrapping_add(1);
         Ok(())
+    }
+
+    /// Advance to an exact target while emitting canonical `SourceId::NesPpu` dots to `output`.
+    pub fn nes_run_until_video(
+        &mut self,
+        exec: &mut Play,
+        target: Time,
+        output: &mut impl av::FrameSink,
+    ) -> RunOutcome<Infallible> {
+        let from = self.cut();
+        if Nes::reference_bounds(&self.machine.sys, from, target).is_none() {
+            return RunOutcome::InvalidTarget;
+        }
+        if let Err(error) = self.machine.canonical() {
+            return RunOutcome::StateError(error);
+        }
+        if target == from {
+            return RunOutcome::Reached(from);
+        }
+        self.machine.begin_provisional();
+        let mut run = Execution::new_reference(exec, target, &TABLE);
+        self.machine
+            .sys
+            .advance(&mut run, from.edge, false, None, output);
+        self.machine.set_cut(target);
+        RunOutcome::Reached(target)
+    }
+
+    /// Advance up to the next exclusive `VBlank` frame cut or `horizon`, emitting
+    /// canonical `SourceId::NesPpu` dots to `output`.
+    pub fn nes_run_frame_video(
+        &mut self,
+        exec: &mut Play,
+        horizon: Time,
+        workspace: &mut NesFrameWorkspace<'_>,
+        output: &mut impl av::FrameSink,
+    ) -> NesFrameRun<Infallible> {
+        let from = self.cut();
+        let outcome = if Nes::reference_bounds(&self.machine.sys, from, horizon).is_none() {
+            RunOutcome::InvalidTarget
+        } else if let Err(error) = self
+            .machine
+            .canonical()
+            .and_then(|()| workspace.recovery.check(&self.machine))
+        {
+            RunOutcome::StateError(error)
+        } else if horizon == from {
+            RunOutcome::Reached(from)
+        } else {
+            self.machine.begin_provisional();
+            let mut run = Execution::new_reference(exec, horizon, &TABLE);
+            self.machine
+                .sys
+                .advance(&mut run, from.edge, true, None, output);
+            let cut = Time::nes(run.stop_at);
+            self.machine.set_cut(cut);
+            RunOutcome::Reached(cut)
+        };
+        let frame_cut = matches!(
+            outcome,
+            RunOutcome::Reached(cut) if cut.edge > from.edge && self.at_vblank_frame_cut(cut)
+        );
+        NesFrameRun { outcome, frame_cut }
     }
 
     /// Advance with ADR-0013 debugger stop discovery, replay, and tie collection
@@ -382,9 +469,13 @@ impl System<Nes> {
         run.from = from.edge;
         run.with_matches();
         self.machine.begin_provisional();
-        self.machine
-            .sys
-            .advance(&mut run, from.edge, stop_on_frame_cut, stop_on_line);
+        self.machine.sys.advance(
+            &mut run,
+            from.edge,
+            stop_on_frame_cut,
+            stop_on_line,
+            &mut (),
+        );
         let cut = Time::nes(run.stop_at);
         let mut ties = Vec::new();
         take_ties(&mut run.requests, cut.edge, &mut ties);
@@ -399,9 +490,13 @@ impl System<Nes> {
             retain.pass = Pass::Retain;
             retain.from = from.edge;
             retain.with_matches();
-            self.machine
-                .sys
-                .advance(&mut retain, from.edge, stop_on_frame_cut, stop_on_line);
+            self.machine.sys.advance(
+                &mut retain,
+                from.edge,
+                stop_on_frame_cut,
+                stop_on_line,
+                &mut (),
+            );
             ties.retain(|hit| hit.at.edge < cut.edge);
         }
 
@@ -451,7 +546,7 @@ impl System<Nes> {
         self.machine.begin_provisional();
         self.machine
             .sys
-            .advance(&mut instant, cut.edge, false, None);
+            .advance(&mut instant, cut.edge, false, None, &mut ());
         take_ties(&mut instant.requests, cut.edge, ties);
         mark.restore(exec);
         top_state::load(&mut self.machine, equality)
@@ -507,19 +602,22 @@ impl System<Nes> {
     }
 }
 
-fn compute_fingerprint(config: NesConfig, cart: &NromCart) -> [u8; 16] {
+pub(crate) fn compute_fingerprint(config: NesConfig, cart: &NromCart) -> [u8; 16] {
+    compute_fingerprint_from_identity(config.identity_bytes(), cart)
+}
+
+pub(crate) fn compute_fingerprint_from_identity(
+    config_identity: [u8; 15],
+    cart: &NromCart,
+) -> [u8; 16] {
     let digest = Sha256::new()
         .chain_update(POLICY)
+        .chain_update(config_identity)
         .chain_update([
-            config.profile as u8,
-            u8::from(config.initial_put_phase),
-            config.initial_ppu_alignment,
-            config.nrom_prg_ram as u8,
             cart.mirroring() as u8,
             u8::from(cart.battery()),
             u8::from(cart.has_chr_ram()),
         ])
-        .chain_update(config.ram_pattern.identity_bytes())
         .chain_update(
             u64::try_from(cart.prg_len())
                 .unwrap_or_default()

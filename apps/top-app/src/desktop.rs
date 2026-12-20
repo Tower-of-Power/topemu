@@ -15,6 +15,7 @@ mod events;
 mod fonts;
 mod game_runtime;
 mod game_switch;
+mod gb_camera;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) mod gl;
 mod guest;

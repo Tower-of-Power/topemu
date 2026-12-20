@@ -976,6 +976,9 @@ mod tests;
 
 pub use dmc::{DmcDmaAction, DmcDmaKind};
 pub use frame::FrameState;
-pub use mixer::{ApuStems, NES_APU_SOURCE, PULSE_LUT, mix};
+pub use mixer::{
+    ApuStems, ExpansionAudioRouting, NES_APU_SOURCE, NesMixerRevision, PULSE_LUT, mix,
+    mix_versioned,
+};
 pub use resampler::{NesOutputFilter, Resampler};
 pub use state::{ApuState, NesApu, NesApuRevision};

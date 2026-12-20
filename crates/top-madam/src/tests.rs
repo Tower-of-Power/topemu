@@ -22,7 +22,7 @@ impl Put for ByteSink {
 #[test]
 fn cold_defaults_match_retail_board_spec() {
     assert_eq!(CHUNK, *b"MADA");
-    assert_eq!(VERSION, 1);
+    assert_eq!(VERSION, 2);
     assert_eq!(WINDOW_SIZE, 0x800);
 
     let green = Madam::power_on(MadamRevision::Green);
@@ -229,4 +229,49 @@ fn state_pod_round_trip_and_validation() {
         Madam::from_state(invalid).err(),
         Some(StateError::InvalidScalar)
     );
+}
+
+#[test]
+fn pbus_channel_eight_masks_alignment_and_only_advances_at_commits() {
+    let mut madam = Madam::power_on(MadamRevision::Green);
+    madam.write_word(0x570, 0x101);
+    madam.write_word(0x574, 7);
+    madam.write_word(0x578, 0x202);
+    madam.write_word(0x57C, 0x303);
+    assert_eq!(madam.peek_word(0x570), 0x100);
+    assert_eq!(madam.peek_word(0x574), 4);
+    assert_eq!(madam.peek_word(0x578), 0x200);
+    assert_eq!(madam.peek_word(0x57C), 0x303);
+    assert!(!madam.grant_pbus(6));
+
+    madam.write_word(8, mctl::PBUS_DMA | mctl::VIDEO_DMA);
+    assert!(madam.grant_pbus(6));
+    let granted = *madam.state();
+    assert_eq!(madam.commit_pbus(5), None);
+    assert_eq!(*madam.state(), granted);
+    let first = madam.commit_pbus(6).unwrap();
+    assert_eq!(
+        (first.destination, first.source, first.complete),
+        (0x100, 0x200, false)
+    );
+    assert_eq!(madam.commit_pbus(6), None);
+    assert_eq!(madam.peek_word(0x574), 0);
+    assert!(madam.grant_pbus(10));
+    let final_beat = madam.commit_pbus(10).unwrap();
+    assert_eq!(
+        (
+            final_beat.destination,
+            final_beat.source,
+            final_beat.complete
+        ),
+        (0x104, 0x204, true)
+    );
+    assert_eq!(madam.peek_word(0x574), COLD_PBUS_LEN);
+    assert_eq!(madam.mctl(), mctl::VIDEO_DMA);
+    assert_eq!(madam.peek_word(0x57C), 0x303);
+
+    let mut malformed = *madam.state();
+    malformed.pbus_effect = Some(10);
+    assert_eq!(madam.load_state(malformed), Err(StateError::InvalidScalar));
+    assert_eq!(madam.state().pbus_effect(), None);
 }

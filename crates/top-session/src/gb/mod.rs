@@ -321,6 +321,25 @@ impl GbSession {
         self.gate.active_claim()
     }
 
+    /// Deliver a normalized `128 × 112` `L8` frame at the current cut through
+    /// the session event gate and movie recorder.
+    ///
+    /// # Errors
+    /// Refuses non-camera cartridges without active movie recording or locked
+    /// integrity sessions.
+    pub fn push_camera_frame(
+        &mut self,
+        pixels: Box<[u8; top_host_api::GB_CAMERA_PIXELS]>,
+    ) -> Result<(), EventError> {
+        top_host_api::CoreSession::push_event(
+            self,
+            top_host_api::HostEvent {
+                at: None,
+                kind: HostEventKind::GbCameraFrame { seat: 0, pixels },
+            },
+        )
+    }
+
     fn dispatch(&mut self, at: Time, kind: &HostEventKind) -> Result<(), EventError> {
         let submitted = match *kind {
             HostEventKind::Pad { port: 0, buttons } => self
@@ -333,15 +352,22 @@ impl GbSession {
                 self.gate.check()?;
                 self.system.gb_set_tilt(at, x, y)
             }
-            HostEventKind::GbCameraFrame { seat: 0, .. } => {
+            HostEventKind::GbCameraFrame {
+                seat: 0,
+                ref pixels,
+            } => {
                 self.gate.check()?;
-                // This is the normalized movie/host ingress. The standalone
-                // cartridge composition currently has no mounted camera.
-                return if at == self.cut() {
-                    Ok(())
-                } else {
-                    Err(EventError::Unsupported)
-                };
+                if at.domain != self.cut().domain {
+                    return Err(EventError::Unsupported);
+                }
+                if at.edge < self.cut().edge {
+                    return Err(EventError::Past);
+                }
+                if at != self.cut() {
+                    return Err(EventError::Unsupported);
+                }
+                self.system.gb_set_camera_frame(pixels);
+                return Ok(());
             }
             _ => return Err(EventError::Unsupported),
         };

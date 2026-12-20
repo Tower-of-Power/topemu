@@ -7,7 +7,7 @@
 use alloc::{boxed::Box, vec::Vec};
 use core::fmt;
 use top_6502::{Cpu, Rp2a03, Rp2a07, Snapshot as CpuSnapshot};
-use top_apu::{ApuState, Resampler};
+use top_apu::{ApuState, ExpansionAudioRouting, NesMixerRevision, Resampler};
 use top_state::{Get, MemBlock, Pod, Put, StateError, Stateful, Xxh64};
 use top_time::{DomainId, NesTimebase, Time};
 
@@ -21,7 +21,7 @@ use super::{
 };
 
 const CORE1_MAGIC: [u8; 4] = *b"NC1S";
-const CORE1_VERSION: u16 = 2;
+const CORE1_VERSION: u16 = 3;
 
 /// Complete scalar snapshot of a Core1 [`NesMachine`].
 ///
@@ -42,6 +42,8 @@ pub struct NesScalars {
     pub dma: DmaState,
     #[id(7)]
     pub mixer: Resampler,
+    #[id(8)]
+    pub expansion_sample: i16,
 }
 
 impl NesMachine {
@@ -55,6 +57,7 @@ impl NesMachine {
             board: self.board,
             dma: self.dma.state,
             mixer: self.mixer,
+            expansion_sample: self.audio.held_sample(),
         }
     }
 }
@@ -63,7 +66,7 @@ impl Stateful for NesMachine {
     type Scalars = NesScalars;
     type Config = NesConfig;
     const CHUNK: [u8; 4] = *b"NESB";
-    const VERSION: u16 = 2;
+    const VERSION: u16 = 3;
 
     fn config(&self) -> &NesConfig {
         &self.config
@@ -82,6 +85,7 @@ impl Stateful for NesMachine {
             .restore(&src.apu)
             .expect("validated NES APU snapshot");
         self.mixer = src.mixer;
+        self.audio.set_sample(src.expansion_sample);
         self.joy = src.joy;
         self.board = src.board;
         self.dma.state = src.dma;
@@ -177,6 +181,8 @@ impl core::error::Error for Core1SnapshotError {}
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Core1Snapshot {
     pub profile: NesConsoleProfile,
+    pub expansion_routing: ExpansionAudioRouting,
+    pub mixer_revision: NesMixerRevision,
     pub cut: Time,
     pub payload_sha256: [u8; 32],
     pub scalars: NesScalars,
@@ -204,6 +210,8 @@ impl Core1Snapshot {
         let cart = machine.cart.nrom().expect("Core1 NROM snapshot");
         Self {
             profile: machine.config.profile,
+            expansion_routing: machine.config.expansion_routing,
+            mixer_revision: machine.config.mixer_revision,
             cut,
             payload_sha256: cart.payload_sha256(),
             scalars: machine.scalars(),
@@ -227,6 +235,8 @@ impl Core1Snapshot {
         out.put(&CORE1_MAGIC);
         CORE1_VERSION.put(&mut out);
         (self.profile as u8).put(&mut out);
+        self.expansion_routing.wire_id().put(&mut out);
+        self.mixer_revision.wire_id().put(&mut out);
         (self.cut.domain as u8).put(&mut out);
         self.cut.edge.put(&mut out);
         out.put(&self.payload_sha256);
@@ -272,6 +282,12 @@ impl Core1Snapshot {
         let [profile_tag] = reader.get().map_err(|_| Core1SnapshotError::Truncated)?;
         let profile =
             NesConsoleProfile::from_u8(profile_tag).ok_or(Core1SnapshotError::InvalidEnvelope)?;
+        let [routing_tag] = reader.get().map_err(|_| Core1SnapshotError::Truncated)?;
+        let expansion_routing = ExpansionAudioRouting::from_u8(routing_tag)
+            .ok_or(Core1SnapshotError::InvalidEnvelope)?;
+        let [mixer_rev_tag] = reader.get().map_err(|_| Core1SnapshotError::Truncated)?;
+        let mixer_revision =
+            NesMixerRevision::from_u8(mixer_rev_tag).ok_or(Core1SnapshotError::InvalidEnvelope)?;
         let [domain_tag] = reader.get().map_err(|_| Core1SnapshotError::Truncated)?;
         if domain_tag != DomainId::Nes as u8 {
             return Err(Core1SnapshotError::InvalidState(StateError::InvalidScalar));
@@ -299,6 +315,8 @@ impl Core1Snapshot {
 
         Ok(Self {
             profile,
+            expansion_routing,
+            mixer_revision,
             cut,
             payload_sha256,
             scalars,
@@ -328,6 +346,8 @@ impl Core1Snapshot {
             .nrom()
             .ok_or(Core1SnapshotError::IdentityMismatch)?;
         if self.profile != machine.config.profile
+            || self.expansion_routing != machine.config.expansion_routing
+            || self.mixer_revision != machine.config.mixer_revision
             || self.payload_sha256 != cart.payload_sha256()
             || self.wram.len() != machine.wram.len()
             || self.ciram.len() != machine.ppu.ciram.len()
@@ -374,6 +394,7 @@ fn seed_scalars(profile: NesConsoleProfile) -> NesScalars {
         board: NesBoardScalars::cold(config),
         dma: DmaState::cold(),
         mixer: Resampler::cold(),
+        expansion_sample: 0,
     }
 }
 
