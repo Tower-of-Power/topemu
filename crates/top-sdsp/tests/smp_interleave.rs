@@ -193,10 +193,11 @@ fn ensemble() -> (Smp, Port) {
         (0x5d, 0x20),
         (0x6c, 0x1f),
         (0x6d, 0x80),
-        (0x7d, 1),
+        (0x7d, 0), // Exercise the feedback loop within this short run.
     ] {
         port.0.write_register(address, value);
     }
+    smp.aram_mut()[0x8000..0x8004].copy_from_slice(&[0x00, 0x10, 0x00, 0xf0]);
     (smp, port)
 }
 
