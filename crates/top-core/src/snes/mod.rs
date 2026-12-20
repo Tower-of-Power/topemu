@@ -17,6 +17,7 @@ pub mod sys;
 
 mod apu;
 mod audio;
+mod chips;
 mod debug;
 mod dma;
 mod fault_probe;
@@ -30,6 +31,7 @@ mod state;
 mod video;
 
 pub mod witness;
+pub use chips::sa1::Sa1Cycle;
 pub use dma::DmaChannel;
 pub use fault_probe::{FaultCell, FaultEvent, FaultProbe};
 
