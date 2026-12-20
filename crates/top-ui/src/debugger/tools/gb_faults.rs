@@ -20,6 +20,11 @@ pub(super) fn show(ui: &mut Ui, on: bool, view: Option<&GbFaultsView>) -> Option
         if on && ui.button("Report again").clicked() {
             action = Some(Action::ClearGbFaults);
         }
+        if on {
+            ui.weak("Each rule reports once. Stopping forgets the findings.");
+        } else {
+            ui.weak("Run or step after starting the detectors to find hardware faults.");
+        }
     });
     let Some(view) = view else {
         return action;

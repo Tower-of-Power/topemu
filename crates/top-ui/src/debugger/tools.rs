@@ -54,7 +54,7 @@ pub(super) enum Panel {
     Ym2610,
     /// The Neo Geo cartridge system panel (DIPs, backup RAM, RTC, card, banks/protection, debug DIPs).
     NeoSystem,
-    /// The Atari 2600 guest-fault detectors.
+    /// Guest-fault detectors for Atari 2600 and Game Boy.
     Faults,
     /// The Atari 2600 debug render.
     Render,

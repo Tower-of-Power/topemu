@@ -390,9 +390,9 @@ fn gb_notice(d: &GuestDiagnostic, label: &dyn Fn(u32) -> String) -> GuestNotice 
         Kind::GbOpenBusRst38 => (
             "CPU executed $FF (RST $38) from open bus",
             format!(
-                "The SM83 fetched $FF from unmapped space at {at}, executing RST $38. This \
-                 usually means control jumped into unmapped RAM or beyond the mapped ROM bank. \
-                 Fix: check the jump, call or bank switch that reached {at}."
+                "The SM83 sampled $FF from the undriven cartridge bus at {at}, executing RST \
+                 $38. This can happen when execution reaches absent or disabled cartridge RAM. \
+                 Fix: trace the jump or call that reached {at} and keep execution in mapped memory."
             ),
         ),
         Kind::GbIllegalOpcode => (

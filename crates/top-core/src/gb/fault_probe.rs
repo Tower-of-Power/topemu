@@ -119,7 +119,7 @@ impl FaultProbe {
         }
     }
 
-    pub(super) const fn mark(&self) -> Mark {
+    pub(super) fn mark(&self) -> Mark {
         Mark {
             found_len: self.found.len(),
             journal_len: self.journal.len(),
@@ -128,6 +128,7 @@ impl FaultProbe {
     }
 
     pub(super) fn rewind(&mut self, to: Mark) {
+        debug_assert!(to.journal_len <= self.journal.len());
         self.state = to;
         self.found.truncate(to.found_len);
         for index in self.journal.drain(to.journal_len..) {
@@ -155,11 +156,12 @@ impl FaultProbe {
         self.delivered = 0;
     }
 
-    pub(super) const fn found(&self) -> &[GuestDiagnostic] {
+    pub(super) fn found(&self) -> &[GuestDiagnostic] {
         self.found.as_slice()
     }
 
     pub(super) fn take(&mut self) -> Vec<GuestDiagnostic> {
+        // The session drains findings after the pass, outside any mark/rewind pair.
         let pending = self.found[self.delivered..].to_vec();
         self.delivered = self.found.len();
         pending
@@ -177,7 +179,7 @@ impl FaultProbe {
         at: u64,
         cause: Option<GuestCause>,
     ) {
-        let bit = 1u64 << kind as u8;
+        let bit = 1u64 << (kind as u8);
         if self.state.reported & bit == 0 {
             self.state.reported |= bit;
             self.found.push(GuestDiagnostic {
@@ -192,11 +194,8 @@ impl FaultProbe {
         }
     }
 
-    const fn pc(&self, fallback: u16) -> u16 {
-        match self.state.pc {
-            Some(pc) => pc,
-            None => fallback,
-        }
+    fn pc(&self, fallback: u16) -> u16 {
+        self.state.pc.unwrap_or(fallback)
     }
 
     fn cause(&self, addr: u16, value: u8, at: u64) -> GuestCause {
