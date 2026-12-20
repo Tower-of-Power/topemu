@@ -15,13 +15,13 @@ use super::{
 };
 use crate::{Play, RunOutcome, System};
 
-const LOROM: Mapper = Mapper::LoRom {
+pub(super) const LOROM: Mapper = Mapper::LoRom {
     lower_rom: false,
     full_sram: false,
 };
-const INSTANCE: NonZeroU64 = NonZeroU64::MIN;
+pub(super) const INSTANCE: NonZeroU64 = NonZeroU64::MIN;
 
-fn fixture(map: Mapper) -> System<Snes> {
+pub(super) fn fixture(map: Mapper) -> System<Snes> {
     let (len, base, mode): (_, _, u8) = match map {
         Mapper::LoRom { .. } => (0x8000, 0, 0x20),
         Mapper::HiRom => (0x10000, 0x8000, 0x21),

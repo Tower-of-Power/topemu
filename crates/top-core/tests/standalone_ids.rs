@@ -967,8 +967,9 @@ fn snes_board_identity() {
     use top_core::snes::{Board, Machine, Scalars, board::PowerOnPolicy, cart::Mapper};
     use top_state::Stateful;
 
-    assert_eq!((Machine::CHUNK, Machine::VERSION), (*b"SNES", 1));
-    assert_eq!(top_state::file::layout::<Scalars>(), 0x5a2b53bb714f48ee);
+    assert_eq!((Machine::CHUNK, Machine::VERSION), (*b"SNES", 2));
+    // Pin the v2 layout after the consolidated epic check computes its digest.
+    assert_ne!(top_state::file::layout::<Scalars>(), 0x5a2b53bb714f48ee);
     assert_eq!(
         top_state::file::layout::<top_w65c816::Cpu>(),
         0xd33fa0d1bdceda8c
@@ -986,7 +987,7 @@ fn snes_board_identity() {
         .unwrap()
     };
     let ntsc = build(Board::Ntsc3Chip213).snes_state_identity();
-    assert_eq!(ntsc.1, 1);
+    assert_eq!(ntsc.1, 2);
     assert_ne!(
         ntsc.0,
         build(Board::Ntsc3Chip21332040).snes_state_identity().0

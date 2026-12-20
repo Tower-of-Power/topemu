@@ -26,6 +26,20 @@ pub fn decode(system: &System<Snes>, pc: u32) -> Option<Decoded> {
     })
 }
 
+/// Decode the mapped SPC700 bytes, including wrapped operands and IPL.
+#[must_use]
+pub fn decode_spc(system: &System<Snes>, pc: u32) -> Option<Decoded> {
+    let pc = u16::try_from(pc).ok()?;
+    let bytes = [0, 1, 2].map(|offset| system.snes_spc_peek(pc.wrapping_add(offset)));
+    let (len, text) = system.snes_spc_disassemble_bytes(pc, &bytes)?;
+    Some(Decoded {
+        pc: u32::from(pc),
+        next: u32::from(pc.wrapping_add(u16::from(len))),
+        bytes: bytes.get(..usize::from(len))?.to_vec(),
+        text,
+    })
+}
+
 /// Match only a logical CPU event. Physical bus strobes use a different input.
 #[must_use]
 pub fn matches_access(
