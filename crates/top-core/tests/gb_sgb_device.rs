@@ -98,7 +98,7 @@ impl DigestSink {
 impl FrameSink for DigestSink {
     fn span(&mut self, span: Span, codes: &[PixelCode]) {
         for (i, &code) in codes.iter().enumerate() {
-            let at = span.start + u64::try_from(i).unwrap() * u64::from(span.period);
+            let at = span.start + u64::try_from(i).unwrap() * span.period;
             // The one standalone LCD-off marker at cold boot has no ICD2 pixel edge.
             if at != 0 {
                 self.pixel(span.raster, at, code);

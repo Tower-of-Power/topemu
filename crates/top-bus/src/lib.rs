@@ -35,6 +35,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+pub mod arbitration;
 pub mod arm;
 pub mod av;
 pub mod diagnostic;
@@ -42,6 +43,7 @@ pub mod guest;
 mod line;
 pub mod observe;
 mod record;
+pub mod sync;
 
 pub use line::{EdgeRule, Filter, Received, Receiver, Receiving};
 pub use record::{Cost, RecordPhase, Transaction};

@@ -9,7 +9,9 @@
 
 use alloc::vec::Vec;
 use core::cmp::Ordering;
-use top_core::snes::{Board, IplIdentity, cart::Mapper};
+use top_core::snes::{
+    Board, IplIdentity, RtcBootPolicy, RtcChipKind, RtcPersistRecord, cart::Mapper,
+};
 use top_host_api::{
     CoreSession, DomainId, EventError, StateContext, StateError, StateSource, Time,
 };
@@ -57,6 +59,7 @@ pub enum SnesMovieError {
     InvalidDomain(u8),
     InvalidBoard(u8),
     InvalidMapper(u8),
+    InvalidRtc,
     TrailingBytes,
 }
 
@@ -189,6 +192,9 @@ fn encode_identity(id: &SnesReplayIdentity, out: &mut Vec<u8>) {
     out.push(u8::from(id.multitap_port2));
     out.push(u8::from(id.cheats_active));
     out.push(u8::from(id.machine_altering_active));
+    if let Some(policy) = id.rtc_boot {
+        encode_rtc(policy, out);
+    }
 }
 
 fn decode_identity(r: &mut Reader<'_>) -> Result<SnesReplayIdentity, SnesMovieError> {
@@ -218,6 +224,11 @@ fn decode_identity(r: &mut Reader<'_>) -> Result<SnesReplayIdentity, SnesMovieEr
     let multitap_port2 = decode_bool(r.u8()?)?;
     let cheats_active = decode_bool(r.u8()?)?;
     let machine_altering_active = decode_bool(r.u8()?)?;
+    let rtc_boot = match mapper {
+        Mapper::Spc7110 { rtc: true } => Some(decode_rtc(r, RtcChipKind::EpsonRtc4513)?),
+        Mapper::SharpRtc => Some(decode_rtc(r, RtcChipKind::SharpSrtc)?),
+        _ => None,
+    };
     Ok(SnesReplayIdentity {
         machine_fingerprint,
         behaviour_epoch,
@@ -230,10 +241,54 @@ fn decode_identity(r: &mut Reader<'_>) -> Result<SnesReplayIdentity, SnesMovieEr
         power_profile,
         normalized_media_sha256,
         initial_sram_sha256,
+        rtc_boot,
         multitap_port2,
         cheats_active,
         machine_altering_active,
     })
+}
+
+fn encode_rtc(policy: RtcBootPolicy, out: &mut Vec<u8>) {
+    match policy {
+        RtcBootPolicy::FactoryCold => out.push(0),
+        RtcBootPolicy::FixedEpoch => out.push(1),
+        RtcBootPolicy::ExplicitSeed {
+            record,
+            offline_elapsed_secs,
+        } => {
+            out.push(2);
+            out.push(record.version);
+            out.extend_from_slice(&record.nibbles);
+            out.extend_from_slice(&record.subsecond_ticks.to_be_bytes());
+            out.extend_from_slice(&offline_elapsed_secs.to_be_bytes());
+        }
+    }
+}
+
+fn decode_rtc(r: &mut Reader<'_>, chip: RtcChipKind) -> Result<RtcBootPolicy, SnesMovieError> {
+    match r.u8()? {
+        0 => Ok(RtcBootPolicy::FactoryCold),
+        1 => Ok(RtcBootPolicy::FixedEpoch),
+        2 => {
+            let version = r.u8()?;
+            let mut nibbles = [0; 16];
+            nibbles.copy_from_slice(r.take(16)?);
+            let record = RtcPersistRecord {
+                version,
+                chip,
+                nibbles,
+                subsecond_ticks: r.u16()?,
+            };
+            if !record.valid_for(chip) {
+                return Err(SnesMovieError::InvalidRtc);
+            }
+            Ok(RtcBootPolicy::ExplicitSeed {
+                record,
+                offline_elapsed_secs: r.u64()?,
+            })
+        }
+        other => Err(SnesMovieError::InvalidTag(other)),
+    }
 }
 
 const fn encode_board(board: Board) -> u8 {
@@ -289,7 +344,16 @@ const fn decode_mapper(tag: u8) -> Result<Mapper, SnesMovieError> {
         5 => Ok(Mapper::ExHiRom),
         0x20 => Ok(Mapper::Sa1 { battery: false }),
         0x21 => Ok(Mapper::Sa1 { battery: true }),
-        other => Err(SnesMovieError::InvalidMapper(other)),
+        0x50 => Ok(Mapper::Sdd1),
+        0x51 => Ok(Mapper::Spc7110 { rtc: false }),
+        0x52 => Ok(Mapper::Spc7110 { rtc: true }),
+        0x53 => Ok(Mapper::Obc1 { mirrors: false }),
+        0x54 => Ok(Mapper::Obc1 { mirrors: true }),
+        0x55 => Ok(Mapper::SharpRtc),
+        other => match Mapper::from_super_fx_identity(other) {
+            Some(mapper) => Ok(mapper),
+            None => Err(SnesMovieError::InvalidMapper(other)),
+        },
     }
 }
 
@@ -412,5 +476,48 @@ impl<'a> Reader<'a> {
         Ok(u64::from_be_bytes([
             bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
         ]))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rtc_movie_wire_reconstructs_boot_seed() {
+        for chip in [RtcChipKind::EpsonRtc4513, RtcChipKind::SharpSrtc] {
+            for policy in [
+                RtcBootPolicy::FactoryCold,
+                RtcBootPolicy::FixedEpoch,
+                RtcBootPolicy::ExplicitSeed {
+                    record: RtcPersistRecord {
+                        version: 1,
+                        chip,
+                        nibbles: [0; 16],
+                        subsecond_ticks: 32_767,
+                    },
+                    offline_elapsed_secs: 86_400,
+                },
+            ] {
+                let mut wire = Vec::new();
+                encode_rtc(policy, &mut wire);
+                let mut reader = Reader {
+                    bytes: &wire,
+                    pos: 0,
+                };
+                assert_eq!(decode_rtc(&mut reader, chip), Ok(policy));
+                assert_eq!(reader.pos, wire.len());
+            }
+        }
+        for mapper in [
+            Mapper::Sdd1,
+            Mapper::Spc7110 { rtc: false },
+            Mapper::Spc7110 { rtc: true },
+            Mapper::Obc1 { mirrors: false },
+            Mapper::Obc1 { mirrors: true },
+            Mapper::SharpRtc,
+        ] {
+            assert_eq!(decode_mapper(mapper.identity()), Ok(mapper));
+        }
     }
 }

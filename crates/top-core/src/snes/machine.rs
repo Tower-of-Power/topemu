@@ -6,8 +6,12 @@ use super::{
     apu::{Apu, ApuPhase, Mixer},
     audio::AudioClock,
     board::{BusSpeed, CpuStepping},
-    cart::{Cartridge, Mapper, Select},
-    chips::sa1::{Sa1Cycle, Sa1Scalars},
+    cart::{Cartridge, Mapper, NecBusTarget, Select},
+    chips::{
+        misc::{MiscScalars, RtcBootPolicy},
+        nec_dsp::{NecDsp, NecDspScalars, instruction_budget_master},
+        sa1::{Sa1Cycle, Sa1Scalars},
+    },
     dma::{Dma, DmaChannel, Phase},
     fault_probe::BoardBus,
     io::Io,
@@ -17,6 +21,7 @@ use super::{
     witness::{BusSource, RasterWrite, Witness},
 };
 use crate::profile::{Hooks, Stage};
+use top_gsu::GsuScalars;
 use top_sdsp::Dsp;
 use top_spc700::SmpState;
 use top_sppu::{PixelSink, PpuCore, PpuRam};
@@ -85,6 +90,9 @@ pub struct Scalars {
     pub(super) dsp: Dsp,
     pub(super) ppu: PpuCore,
     pub(super) sa1: Option<Sa1Scalars>,
+    pub(super) nec_dsp: Option<NecDspScalars>,
+    pub(super) gsu: Option<GsuScalars>,
+    pub(super) misc: Option<MiscScalars>,
 }
 
 pod_struct!(Scalars {
@@ -96,6 +104,9 @@ pod_struct!(Scalars {
     19 => apu_phase: ApuPhase, 20 => mixer: Mixer, 21 => smp: SmpState, 22 => dsp: Dsp,
     23 => witness: Witness, 24 => ppu: PpuCore,
     25 => sa1: Option<Sa1Scalars>,
+    26 => nec_dsp: Option<NecDspScalars>,
+    27 => gsu: Option<GsuScalars>,
+    29 => misc: Option<MiscScalars>,
 });
 
 impl Default for Scalars {
@@ -126,6 +137,9 @@ impl Default for Scalars {
             dsp: Dsp::default(),
             ppu: PpuCore::cold(),
             sa1: None,
+            nec_dsp: None,
+            gsu: None,
+            misc: None,
         }
     }
 }
@@ -154,8 +168,10 @@ pub struct Machine {
     pub(super) ppu_ram: PpuRam,
     pub(super) cart: Cartridge,
     pub(super) sa1_iram: Option<MemBlock>,
+    pub(super) nec_dsp: Option<NecDsp>,
     pub(super) media_digest: [u8; 32],
     pub(super) power: top_state::file::PowerOn,
+    pub(super) rtc_boot: Option<RtcBootPolicy>,
 }
 
 impl Machine {
@@ -181,6 +197,14 @@ impl Machine {
                 .copied()
                 .unwrap_or(self.state.mdr);
         }
+        if let Some(value) = self
+            .state
+            .misc
+            .as_ref()
+            .and_then(|chip| chip.peek(&self.cart, address))
+        {
+            return value;
+        }
         let reg = offset(address);
         if system_bank(address) {
             match reg {
@@ -194,6 +218,7 @@ impl Machine {
                     );
                 }
                 0x2140..=0x217f => return self.apu.smp.cpu_port_read(reg),
+                0x3000..=0x34ff => return self.peek_gsu(address).unwrap_or(self.state.mdr),
                 0x2180 => {
                     return self
                         .wram
@@ -210,7 +235,49 @@ impl Machine {
                 _ => {}
             }
         }
-        self.cart.read(address).unwrap_or(self.state.mdr)
+        if let Some(target) = self.cart.nec_target(address) {
+            return match target {
+                NecBusTarget::Dr => self
+                    .state
+                    .nec_dsp
+                    .map_or(self.state.mdr, |nec| nec.core.peek_dr()),
+                NecBusTarget::Sr => self
+                    .state
+                    .nec_dsp
+                    .map_or(self.state.mdr, |nec| nec.core.peek_sr()),
+                NecBusTarget::SetaRam(offset) => self
+                    .cart
+                    .sram
+                    .bytes()
+                    .get(offset)
+                    .copied()
+                    .unwrap_or(self.state.mdr),
+            };
+        }
+        self.cart
+            .read(address, self.state.gsu.as_ref())
+            .unwrap_or(self.state.mdr)
+    }
+
+    fn peek_gsu(&self, address: u32) -> Option<u8> {
+        let gsu = self.state.gsu.as_ref()?;
+        let chip = self.cart.gsu.as_ref()?;
+        let register = chip.register(address)?;
+        Some(gsu.peek_host(&self.cart.gsu_bus()?, register, chip.revision.version()))
+    }
+
+    fn write_gsu(&mut self, address: u32, data: u8) -> Option<()> {
+        let gsu = self.state.gsu.as_mut()?;
+        let chip = self.cart.gsu.as_ref()?;
+        let register = chip.register(address)?;
+        let fast_multiplier = chip.revision.fast_multiplier();
+        gsu.write_host(
+            &mut self.cart.gsu_bus_mut()?,
+            register,
+            data,
+            fast_multiplier,
+        );
+        Some(())
     }
 
     fn cpu_io(&self, reg: u16) -> u8 {
@@ -252,6 +319,15 @@ impl Machine {
                 return value;
             }
         }
+        if let Some(value) = self
+            .state
+            .misc
+            .as_mut()
+            .and_then(|chip| chip.read(self.board, &self.cart, address))
+        {
+            self.state.mdr = value;
+            return value;
+        }
         if system_bank(address) {
             let reg = offset(address);
             if (0x2100..=0x213f).contains(&reg) {
@@ -267,6 +343,28 @@ impl Machine {
                 return value;
             }
         }
+        if let Some(target) = self.cart.nec_target(address) {
+            let value = match target {
+                NecBusTarget::Dr => self
+                    .state
+                    .nec_dsp
+                    .as_mut()
+                    .map_or(self.state.mdr, |nec| nec.core.read_dr()),
+                NecBusTarget::Sr => self
+                    .state
+                    .nec_dsp
+                    .map_or(self.state.mdr, |nec| nec.core.read_sr()),
+                NecBusTarget::SetaRam(offset) => self
+                    .cart
+                    .sram
+                    .bytes()
+                    .get(offset)
+                    .copied()
+                    .unwrap_or(self.state.mdr),
+            };
+            self.state.mdr = value;
+            return value;
+        }
         let value = self.peek(address);
         if system_bank(address) {
             let reg = offset(address);
@@ -280,6 +378,11 @@ impl Machine {
                     if !(s.raster.v == s.raster.display_end && (2..=5).contains(&s.raster.h)) =>
                 {
                     s.io.nmi = false;
+                }
+                0x3031 | 0x3431 => {
+                    if let Some(gsu) = &mut s.gsu {
+                        gsu.ack_irq();
+                    }
                 }
                 0x4211 => s.io.ack_irq(),
                 _ => {}
@@ -312,10 +415,21 @@ impl Machine {
                 return None;
             }
         }
+        if self
+            .state
+            .misc
+            .as_mut()
+            .is_some_and(|chip| chip.write(self.board, &mut self.cart, address, data))
+        {
+            return None;
+        }
         if let Some(offset) = wram_offset(address) {
             let _ = self.wram.write(offset, &[data]);
         } else if system_bank(address) && (0x2000..=0x5fff).contains(&offset(address)) {
             let register = offset(address);
+            if (0x3000..=0x34ff).contains(&register) && self.write_gsu(address, data).is_some() {
+                return None;
+            }
             self.write_io(register, data, now, math_finished);
             if (0x2100..=0x2133).contains(&register) {
                 return self
@@ -323,8 +437,30 @@ impl Machine {
                     .witness
                     .record(self.state.raster, now, register, data, source);
             }
-        } else if let Some(Select::Sram(offset)) = self.cart.select(address) {
-            let _ = self.cart.sram.write(offset, &[data]);
+        } else if let Some(target) = self.cart.nec_target(address) {
+            match target {
+                NecBusTarget::Dr => {
+                    if let Some(nec) = &mut self.state.nec_dsp {
+                        nec.core.write_dr(data);
+                    }
+                }
+                NecBusTarget::Sr => {
+                    if let Some(nec) = &mut self.state.nec_dsp {
+                        nec.core.write_sr(data);
+                    }
+                }
+                NecBusTarget::SetaRam(offset) => {
+                    let _ = self.cart.sram.write(offset, &[data]);
+                }
+            }
+        } else if let Some(Select::Sram(offset)) = self.cart.select(address).filter(|_| {
+            !self
+                .state
+                .gsu
+                .as_ref()
+                .is_some_and(GsuScalars::ram_conflict)
+        }) {
+            self.cart.write_sram(offset, data);
         }
         None
     }
@@ -428,11 +564,20 @@ impl Machine {
         video: &mut dyn PixelSink,
         hooks: H,
     ) {
+        if let Some(chip) = &mut self.state.misc {
+            chip.tick(self.board);
+        }
         if self.state.reset == Some(now) {
             self.reset(now);
             return;
         }
+        self.catch_up_nec_master(now);
+        // Preserve the pre-edge IRQ sample. GSU writes then precede tied A-bus
+        // strobes, with host MMIO changing ownership for the next master edge.
         let mut lines = self.lines();
+        if let (Some(gsu), Some(mut chip_bus)) = (&mut self.state.gsu, self.cart.gsu_bus_mut()) {
+            gsu.tick(&mut chip_bus);
+        }
         self.tick_devices(now, video, hooks);
         if self.state.refresh_remaining != 0 {
             self.state.refresh_remaining -= 1;
@@ -590,7 +735,9 @@ impl Machine {
         let s = &self.state;
         InterruptLines {
             nmi: s.io.nmi_pending && !s.irq_lock,
-            irq: s.io.irq_pin || s.sa1.as_ref().is_some_and(Sa1Scalars::host_irq),
+            irq: s.io.irq_pin
+                || s.sa1.as_ref().is_some_and(Sa1Scalars::host_irq)
+                || s.gsu.as_ref().is_some_and(GsuScalars::irq),
             irq_lock: s.irq_lock,
             ..InterruptLines::default()
         }
@@ -604,6 +751,15 @@ impl Machine {
 
     fn reset(&mut self, now: u64) {
         let s = &mut self.state;
+        if let Some(chip) = &mut s.misc {
+            chip.reset();
+        }
+        if let Some(gsu) = &mut s.gsu {
+            *gsu = GsuScalars::default();
+        }
+        if let Some(chip) = &mut self.cart.gsu {
+            chip.reset();
+        }
         s.cpu.reset();
         s.cycle = None;
         s.instruction_active = false;
@@ -621,6 +777,28 @@ impl Machine {
         s.reset = None;
         if let Some(sa1) = &mut s.sa1 {
             *sa1 = Sa1Scalars::default();
+        }
+        if let Some(nec) = &mut s.nec_dsp {
+            nec.reset(now);
+        }
+    }
+
+    pub(super) fn catch_up_nec_master(&mut self, now: u64) {
+        let (Some(nec), Some(scalars)) = (&mut self.nec_dsp, &mut self.state.nec_dsp) else {
+            return;
+        };
+        let Some(budget) =
+            instruction_budget_master(self.board, scalars.chip, scalars.epoch_master, now)
+        else {
+            return;
+        };
+        while scalars.retired < budget {
+            if nec.is_rqm_self_loop(&scalars.core, &self.cart.sram) {
+                scalars.retired = budget;
+                break;
+            }
+            nec.step_one(&mut scalars.core, &mut self.cart.sram);
+            scalars.retired += 1;
         }
     }
 }

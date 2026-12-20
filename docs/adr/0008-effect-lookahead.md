@@ -1738,11 +1738,11 @@ both.
 **K2, test code:**
 
 - *Generated locks.* CI regenerates the tables and compares
-  `actions.lock`, `continuations.lock` and `schema.lock`, and checks
+  `actions.lock`, `continuations.lock` and `schemas/*.lock`, and checks
   action revisions against the trusted base. The engine edit changes
   each CPU's behaviour digest in `actions.lock`, and `actions.txt`
   records the new `behaviour_rev` with its same-continuation reason.
-  `continuations.lock` and `schema.lock` must come out unchanged. The
+  `continuations.lock` and `schemas/*.lock` must come out unchanged. The
   reason is written only after test 6 reproduces K1's pinned hashes:
   that reproduction is the evidence for "same continuation".
 - *Every bus that keeps a result between calls is audited for early

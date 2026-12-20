@@ -384,7 +384,19 @@
 //!   DSP revisions requires role evidence. Removing its data role fails
 //!   before construction. Bare `.bs` and `.st` require the named host.
 
+mod nec;
 mod resolve;
+#[cfg(any(feature = "board-exceptions", feature = "identify"))]
+pub use nec::verify_nec_firmware;
+pub use nec::{
+    CANONICAL_NEC_PAIRS, NecBoardSpec, NecBusMap, NecBusTarget, NecChip, NecContainerEncoding,
+    NecDataEncoding, NecFirmwareError, NecFirmwareInput, NecFirmwarePair, NecProgramEncoding,
+    NecRoleExpectation, NecRoleKind, PAIR_DSP1, PAIR_DSP1B, PAIR_DSP2, PAIR_DSP3, PAIR_DSP4,
+    PAIR_ST010, PAIR_ST011, UPD7725_DATA_BYTES, UPD7725_PADDED_PROG_BYTES, UPD7725_PROG_BYTES,
+    UPD7725_RAM_BYTES, UPD96050_DATA_BYTES, UPD96050_PADDED_PROG_BYTES, UPD96050_PROG_BYTES,
+    UPD96050_RAM_BYTES, VerifiedNecFirmware, container_split_bytes, normalize_data,
+    normalize_program, resolve_nec_revision, verify_nec_firmware_with_hasher,
+};
 pub use resolve::{
     BANK_64K, BLOCK_32K, BoardProfile, BoardTier, COPIER_HEADER_LEN, CopierHeaderKind,
     ExplicitLayout, HashBoardEntry, HeaderLocation, Interleave, InternalHeader,
@@ -393,6 +405,43 @@ pub use resolve::{
     normalize_layout, resolve_board, resolve_header_fallback, score_headers, slot_media_role,
 };
 
+/// Super FX package selected by the resolved cartridge profile (Super FX §8).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GsuRevision {
+    MarioChip1,
+    Gsu1,
+    Gsu1A,
+    Gsu2,
+    Gsu2Sp1,
+}
+
+impl GsuRevision {
+    /// The observed version byte, with the Stage 1 provisional values where
+    /// individual packages have no measurement (U-3020).
+    #[must_use]
+    pub const fn version(self) -> u8 {
+        match self {
+            Self::MarioChip1 => 1,
+            Self::Gsu1 | Self::Gsu1A | Self::Gsu2 | Self::Gsu2Sp1 => 4,
+        }
+    }
+
+    /// Whether the board admits the CFGR fast multiplier bit.
+    #[must_use]
+    pub const fn fast_multiplier(self) -> bool {
+        !matches!(self, Self::MarioChip1)
+    }
+
+    const fn tag(self) -> u8 {
+        match self {
+            Self::MarioChip1 => 0,
+            Self::Gsu1 => 1,
+            Self::Gsu1A => 2,
+            Self::Gsu2 => 3,
+            Self::Gsu2Sp1 => 4,
+        }
+    }
+}
 /// Cartridge wiring resolved before construction of the SNES board.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Mapper {
@@ -407,25 +456,88 @@ pub enum Mapper {
     Sa1 {
         battery: bool,
     },
+    /// S-DD1 MMC and DMA decompressor, with optional 8 KiB battery SRAM.
+    Sdd1,
+    /// SPC7110 and its optional Epson RTC-4513.
+    Spc7110 {
+        rtc: bool,
+    },
+    /// OBC1 sprite staging ASIC. The SHVC-2E3M-01 board decodes additional mirrors.
+    Obc1 {
+        mirrors: bool,
+    },
+    /// ExHiROM with the Sharp S-RTC serial clock.
+    SharpRtc,
+    /// Explicit or verified Super FX board with shared Game Pak RAM.
+    SuperFx {
+        revision: GsuRevision,
+        battery: bool,
+    },
 }
 
 impl Mapper {
-    /// Extents accepted by the cartridge maps. This accepts normalized bytes only.
+    /// Extents accepted by the board wiring. This accepts normalized bytes only.
     #[must_use]
     pub const fn accepts(self, rom: usize, sram: usize) -> bool {
+        if let Self::SuperFx { revision, battery } = self {
+            return rom > 0
+                && match revision {
+                    GsuRevision::MarioChip1 => !battery && rom <= 0x10_0000 && sram == 0x8000,
+                    GsuRevision::Gsu1 | GsuRevision::Gsu1A => {
+                        rom <= 0x10_0000 && matches!(sram, 0x8000 | 0x1_0000)
+                    }
+                    GsuRevision::Gsu2 | GsuRevision::Gsu2Sp1 => {
+                        rom <= 0x20_0000 && matches!(sram, 0x8000 | 0x1_0000 | 0x2_0000)
+                    }
+                };
+        }
         let rom_ok = match self {
+            Self::Sdd1 => return rom > 0 && rom <= 0x80_0000 && matches!(sram, 0 | 0x2000),
+            Self::Spc7110 { .. } => {
+                return matches!(rom, 0x20_0000 | 0x30_0000 | 0x50_0000) && sram == 0x2000;
+            }
+            Self::Obc1 { .. } => return rom > 0 && rom <= 0x40_0000 && sram == 0x2000,
+            Self::SharpRtc => rom > 0x40_0000 && rom <= 0x80_0000,
             Self::LoRom { .. } | Self::HiRom => rom > 0 && rom <= 0x40_0000,
             Self::Sa1 { .. } => rom > 0 && rom <= 0x80_0000,
             Self::ExHiRom => rom > 0x40_0000 && rom <= 0x80_0000,
+            Self::SuperFx { .. } => false,
         };
         let maximum_sram = match self {
             Self::LoRom {
                 full_sram: true, ..
             } => 0x10_0000,
-            Self::LoRom { .. } | Self::ExHiRom => 0x8_0000,
+            Self::LoRom { .. } | Self::ExHiRom | Self::SharpRtc => 0x8_0000,
             Self::HiRom | Self::Sa1 { .. } => 0x4_0000,
+            Self::SuperFx { .. } | Self::Sdd1 | Self::Spc7110 { .. } | Self::Obc1 { .. } => 0,
         };
         rom_ok && (sram == 0 || sram.is_power_of_two() && sram <= maximum_sram)
+    }
+
+    /// Decode Super FX wiring identifiers used by movie and state identities.
+    #[must_use]
+    pub const fn from_super_fx_identity(tag: u8) -> Option<Self> {
+        let revision = match tag {
+            0x40 => GsuRevision::MarioChip1,
+            0x42 | 0x43 => GsuRevision::Gsu1,
+            0x44 | 0x45 => GsuRevision::Gsu1A,
+            0x46 | 0x47 => GsuRevision::Gsu2,
+            0x48 | 0x49 => GsuRevision::Gsu2Sp1,
+            _ => return None,
+        };
+        Some(Self::SuperFx {
+            revision,
+            battery: tag & 1 != 0,
+        })
+    }
+
+    /// Whether normalization uses the HiROM header and interleave family.
+    #[must_use]
+    pub const fn hirom_family(self) -> bool {
+        matches!(
+            self,
+            Self::HiRom | Self::ExHiRom | Self::Spc7110 { .. } | Self::SharpRtc
+        )
     }
 
     /// Stable wiring descriptor for machine identity.
@@ -445,6 +557,15 @@ impl Mapper {
             Self::ExHiRom => 5,
             Self::Sa1 { battery: false } => 0x20,
             Self::Sa1 { battery: true } => 0x21,
+            Self::Sdd1 => 0x50,
+            Self::Spc7110 { rtc: false } => 0x51,
+            Self::Spc7110 { rtc: true } => 0x52,
+            Self::Obc1 { mirrors: false } => 0x53,
+            Self::Obc1 { mirrors: true } => 0x54,
+            Self::SharpRtc => 0x55,
+            Self::SuperFx { revision, battery } => {
+                0x40 + 2 * revision.tag() + if battery { 1 } else { 0 }
+            }
         }
     }
 }

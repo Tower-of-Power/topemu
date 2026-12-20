@@ -15,13 +15,21 @@ pub(crate) mod cdl;
 mod dma_fifo;
 pub(crate) mod gb;
 pub(crate) mod gb_apu;
+pub(crate) mod gb_cdl;
 pub(crate) mod gb_console;
+pub(crate) mod gb_events;
+pub(crate) mod gb_faults;
 pub(crate) mod gb_ppu;
+pub(crate) mod gb_profiler;
 pub(crate) mod gb_symbols;
+pub(crate) mod gb_tools;
 mod kdebug;
 pub(crate) mod lspc;
 pub(crate) mod lynx;
+pub(crate) mod lynx_buffers;
 pub(crate) mod lynx_cpu;
+pub(crate) mod lynx_mikey;
+mod lynx_scb;
 pub(crate) mod memory_search;
 mod mutation;
 pub(crate) mod neo;
@@ -45,6 +53,7 @@ pub(crate) mod snes_stack;
 pub(crate) mod snes_symbols;
 mod snes_tools;
 mod source;
+pub(crate) mod tdo_audio;
 mod trace;
 mod vdp_raster;
 pub(crate) mod ym2610;
@@ -73,7 +82,7 @@ use top_probe::{
 
 /// Native debugger driver. Commands use the same machine and output owner as Play.
 pub type DebugSession = crate::NativeSession<Md>;
-const STEP_FIELDS: u8 = 60;
+pub(crate) const STEP_FIELDS: u8 = 60;
 pub const VDP: SourceId = SourceId(0);
 pub const M68K: SourceId = SourceId(1);
 pub const Z80: SourceId = SourceId(2);

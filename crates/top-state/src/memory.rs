@@ -11,6 +11,30 @@ pub struct MemId {
     pub key: u8,
 }
 
+impl MemId {
+    /// Checks the strict path-then-key order required by both state visitors.
+    #[must_use]
+    pub const fn ordered(ids: &[Self]) -> bool {
+        let mut i = 0;
+        while i < ids.len() {
+            let id = ids[i];
+            if id.key == 0 {
+                return false;
+            }
+            if i > 0 {
+                let prior = ids[i - 1];
+                let a = u32::from_be_bytes(prior.path);
+                let b = u32::from_be_bytes(id.path);
+                if a > b || (a == b && prior.key >= id.key) {
+                    return false;
+                }
+            }
+            i += 1;
+        }
+        true
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum MemClass {

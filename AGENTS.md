@@ -23,9 +23,9 @@ Follow [CONTRIBUTING.md](CONTRIBUTING.md). In addition:
   `top-core`.
 - No ROM, BIOS, disc image, extracted asset or memory dump in commits, issues
   or pull requests. Refer to media by hash.
-- Savestate identity is append-only: bump the chunk version or epoch, update
-  `schema.lock`, and refresh `crates/top-core/tests/standalone_ids.rs` when an
-  identity changes.
+- Savestate identity is append-only. Bump the chunk version or epoch, append
+  layouts to `schemas/<family>.lock` (shared chips use `schemas/shared.lock`),
+  and refresh `crates/top-core/tests/standalone_ids.rs` when an identity changes.
 - Before a pull request: `cargo fmt --all -- --check`,
   `cargo clippy --workspace --all-targets -- -D warnings`, and the focused tests
   for what you touched.

@@ -6,9 +6,9 @@ use sha2::{Digest as _, Sha256};
 use top_arm::armv3::{Arm60, Arm60State};
 use top_clio::{self, ClioState};
 use top_dspp::{self, DsppState};
-use top_madam::{self, AUDIO_INTER_BURST_B_TICKS, MadamState};
+use top_madam::{self, AUDIO_INTER_BURST_B_TICKS, MAX_CEL_DELAY_B_TICKS, MadamState};
 use top_state::{
-    Form, MemBlock, Pod, Put, Scratch, StateError, Stateful,
+    Form, Pod, Put, Scratch, StateError, Stateful,
     file::{
         self, Directory, Error, FileMachine, Identity, IdentityField, LoadReport, MediaPolicy,
         Medium, PowerOn, Schema, Visitor,
@@ -18,7 +18,7 @@ use top_time::{TdoStandard, TdoTimebase, Time};
 
 use super::{
     audio::{AUDIO_CHUNK, AUDIO_VERSION, TdoAudioState},
-    bus::TdoBoardState,
+    bus::{self, TdoBoardState},
     config::{ROM_LEN, TdoConfig, TdoFirmware},
     machine::{BEHAVIOUR_EPOCH, POLICY, Tdo, TdoMachine},
     pbus_chain::{PBUS_CHUNK, PBUS_VERSION, TdoPbusState},
@@ -308,8 +308,12 @@ impl Stateful for TdoMachine {
             return Err(StateError::InvalidScalar);
         }
         let (_, bus_period) = config.config.multiplier.arm_bus_periods(timebase);
-        let dma_duration = 2 * u64::from(bus_period);
+        let dma_duration = s
+            .madam
+            .active_dma_b_ticks()
+            .saturating_mul(u64::from(bus_period));
         let gap_duration = AUDIO_INTER_BURST_B_TICKS.saturating_mul(u64::from(bus_period));
+        let cel_delay_bound = MAX_CEL_DELAY_B_TICKS.saturating_mul(u64::from(bus_period));
         if s.madam.active_dma_effect().is_some_and(|effect| {
             effect < cut.edge
                 || effect - cut.edge > dma_duration
@@ -317,6 +321,7 @@ impl Stateful for TdoMachine {
                     .checked_sub(dma_duration)
                     .is_none_or(|grant| grant < s.board.in_flight_end)
         }) || s.madam.audio_gap_until() > cut.edge.saturating_add(gap_duration)
+            || s.madam.cel_ready_at() > cut.edge.saturating_add(cel_delay_bound)
             || s.board.in_flight_end
                 > cut
                     .edge
@@ -329,22 +334,13 @@ impl Stateful for TdoMachine {
         s.audio.validate_cut(cut.edge, timebase)
     }
 
-    fn blocks<F: FnMut(&MemBlock)>(&self, mut f: F) {
-        // Strictly ascending (path, key): ([0,0,0,0], 16..=18), ([2,0,0,0], 1), ([5,1,0,0], 1).
-        f(&self.bus.dram);
-        f(&self.bus.vram);
-        f(&self.bus.nvram);
-        f(&self.bus.sam);
-        f(&self.bus.drive_buf);
-    }
-
-    fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
-        f(&mut self.bus.dram);
-        f(&mut self.bus.vram);
-        f(&mut self.bus.nvram);
-        f(&mut self.bus.sam);
-        f(&mut self.bus.drive_buf);
-    }
+    top_state::ordered_blocks!(
+        bus.dram => bus::DRAM_ID,
+        bus.vram => bus::VRAM_ID,
+        bus.nvram => bus::NVRAM_ID,
+        bus.sam => bus::SAM_ID,
+        bus.drive_buf => bus::DRIVE_BUF_ID,
+    );
 }
 
 impl FileMachine for TdoMachine {

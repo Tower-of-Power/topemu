@@ -640,6 +640,98 @@ pub trait CartInspect {
     fn ram_enabled(&self) -> bool;
     fn rtc_snapshot(&self) -> Option<RtcSnapshot>;
     fn cartridge_features(&self) -> CartFeatures;
+
+    /// Read-only RTC inspection across MBC3/MBC30, HuC3, and TAMA5 clocks.
+    fn rtc_inspect(&self) -> Option<CartRtcInspect> {
+        self.rtc_snapshot().map(CartRtcInspect::Mbc3)
+    }
+
+    /// Read-only serial EEPROM inspection when the cartridge fits one (MBC7).
+    fn eeprom_inspect(&self) -> Option<CartEepromInspect> {
+        None
+    }
+
+    /// Read-only sensor/optical peripheral inspection (MBC7 tilt, Pocket Camera, HuC IR).
+    fn sensor_inspect(&self) -> Option<CartSensorInspect> {
+        None
+    }
+
+    /// Read-only MBC6 split-bank and sector-0 write-protect state, when mounted.
+    fn mbc6_split_banks(&self) -> Option<([u8; 2], [u8; 2], bool)> {
+        None
+    }
+
+    /// Read-only rumble motor activity when the cartridge reports rumble capability.
+    fn rumble_active(&self) -> Option<bool> {
+        None
+    }
+}
+
+/// Read-only cartridge RTC state across supported Game Boy clock chips.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CartRtcInspect {
+    /// MBC3 / MBC30 live and latched registers (`[S, M, H, DL, DH]`) plus sub-second phase.
+    Mbc3(RtcSnapshot),
+    /// HuC3 live (`$10..$16`) and latched (`$00..$06`) minute/day counters and mode latch.
+    Huc3 {
+        live_minutes: u16,
+        live_days: u16,
+        latched_minutes: u16,
+        latched_days: u16,
+        mode: u8,
+    },
+    /// Bandai TAMA5 `TC8521AM` BCD calendar clock readout.
+    Tama5 {
+        second: u8,
+        minute: u8,
+        hour: u8,
+        day: u8,
+        month: u8,
+        year: u8,
+        weekday: u8,
+        timer_enabled: bool,
+        hour_24: bool,
+    },
+}
+
+/// Read-only serial Microwire EEPROM inspection (MBC7 `93LC56` / `93LC66`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CartEepromInspect {
+    pub capacity_bytes: usize,
+    pub enabled: bool,
+    /// Raw `$Ax8x` pin byte when the dual gate is enabled (`CS`, `CLK`, `DI`, `DO`).
+    pub pins_raw: Option<u8>,
+}
+
+/// Read-only cartridge sensor and optical transceiver inspection.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CartSensorInspect {
+    /// MBC7 `ADXL202E` 2-axis accelerometer state.
+    Accelerometer {
+        tilt_x: i16,
+        tilt_y: i16,
+        latched_x: Option<u16>,
+        latched_y: Option<u16>,
+    },
+    /// Pocket Camera `MAC-GBD` + `M64282FP` sensor register state.
+    Camera {
+        regs_mapped: bool,
+        capturing: bool,
+        capture_m_cycles: u32,
+        has_host_frame: bool,
+        capture_reg: u8,
+        gain_edge: u8,
+        exposure: u16,
+        edge_inv: u8,
+        zero_cal: u8,
+    },
+    /// HuC1 / HuC3 infrared transceiver state.
+    Infrared {
+        mode: u8,
+        ir_out: bool,
+        ir_in: bool,
+        speaker_capable: bool,
+    },
 }
 
 #[allow(
@@ -1296,19 +1388,23 @@ impl GbCart {
     }
 
     fn rom_bank(&self, upper: bool) -> u16 {
-        let banks = self.config.rom_banks;
+        self.selected_rom_bank(upper) & (self.config.rom_banks - 1)
+    }
+
+    fn selected_rom_bank(&self, upper: bool) -> u16 {
         let mapper = self.config.mapper;
         let mbc1m = mapper == MapperKind::Mbc1m;
-        let raw = match mapper {
+        match mapper {
             MapperKind::RomOnly | MapperKind::RomRam => u16::from(upper),
             MapperKind::Mbc1 | MapperKind::Mbc1m => {
+                // Decode with all seven mapper bank bits before board mirroring.
                 if upper {
-                    self.scalars.mbc1.rom1_bank(mbc1m, banks)
+                    self.scalars.mbc1.rom1_bank(mbc1m, 128)
                 } else {
-                    self.scalars.mbc1.rom0_bank(mbc1m, banks)
+                    self.scalars.mbc1.rom0_bank(mbc1m, 128)
                 }
             }
-            MapperKind::Mmm01 => self.scalars.mmm01.rom_bank(upper, banks),
+            MapperKind::Mmm01 => self.scalars.mmm01.rom_bank(upper, self.config.rom_banks),
             mapper if mapper.is_unlicensed_tier2() => {
                 self.scalars
                     .unlicensed
@@ -1326,8 +1422,92 @@ impl GbCart {
             MapperKind::Mbc5 | MapperKind::Mbc5Rumble => self.scalars.mbc5.rom_bank,
             MapperKind::Camera => u16::from(self.scalars.camera.rom_bank),
             _ => 0,
+        }
+    }
+
+    pub(super) fn selected_rom_offset(&self, addr: u16) -> Option<usize> {
+        let mapper = self.config.mapper;
+        if mapper == MapperKind::Mbc6 && addr >= 0x4000 {
+            let (window, offset) = self.scalars.mbc6.window(addr);
+            let flash = self
+                .ram
+                .as_ref()
+                .and_then(|ram| self.scalars.mbc6.flash_read(ram, window, offset));
+            return flash.is_none().then_some(offset);
+        }
+        let bank = usize::from(self.selected_rom_bank(addr >= 0x4000));
+        if mapper.is_unlicensed_tier2() {
+            return Some(self.scalars.unlicensed.rom_offset(mapper, addr, bank, 1024));
+        }
+        let offset = bank * 0x4000 + usize::from(addr & 0x3fff);
+        Some(
+            if mapper == MapperKind::Mmm01 && self.config.menu_at_start {
+                (offset + 0x8000) & (usize::from(self.config.rom_banks) * 0x4000 - 1)
+            } else if mapper == MapperKind::Mmm01 && !self.scalars.mmm01.locked() {
+                self.rom.len().saturating_sub(0x8000) + usize::from(addr)
+            } else {
+                offset
+            },
+        )
+    }
+
+    pub(super) fn selected_sram_bank(&self, addr: u16) -> Option<(u8, usize)> {
+        let mapper = self.config.mapper;
+        // The HuC command and IR windows are peripheral ports, outside SRAM.
+        if (mapper == MapperKind::Huc1 && self.scalars.huc.mode == 0xe)
+            || (mapper == MapperKind::Huc3 && matches!(self.scalars.huc.mode, 0xb..=0xe))
+        {
+            return None;
+        }
+        if mapper == MapperKind::Mbc6 && self.config.ram_bytes != 0 {
+            Some((
+                self.scalars.mbc6.ram_banks[usize::from(addr >= 0xb000)],
+                0x1000,
+            ))
+        } else {
+            Some((self.selected_ram_bank()?, 0x2000))
+        }
+    }
+
+    fn selected_ram_bank(&self) -> Option<u8> {
+        if self.config.ram_bytes == 0 {
+            return None;
+        }
+        let bank = match self.config.mapper {
+            MapperKind::Mbc1 if self.scalars.mbc1.mode => self.scalars.mbc1.bank2,
+            MapperKind::RomRam
+            | MapperKind::Mbc2
+            | MapperKind::Mbc1
+            | MapperKind::Mbc1m
+            | MapperKind::SachenMmc2 => 0,
+            MapperKind::Mbc3 | MapperKind::Mbc3Rtc | MapperKind::Mbc30 | MapperKind::Mbc30Rtc => {
+                self.scalars.mbc3.ram_bank(self.config.mapper.is_mbc30())?
+            }
+            MapperKind::Huc1 | MapperKind::Huc3 => self.scalars.huc.ram_bank,
+            MapperKind::Mmm01 => self.scalars.mmm01.ram_bank(),
+            MapperKind::Mbc6 => self.scalars.mbc6.ram_banks[0],
+            MapperKind::Camera => {
+                (!self.scalars.camera.regs_mapped).then_some(self.scalars.camera.ram_bank)?
+            }
+            mapper if uses_mbc5_registers(mapper) => self.scalars.mbc5.ram_bank,
+            _ => return None,
         };
-        raw & (banks - 1)
+        Some(bank)
+    }
+
+    pub(super) fn sram_gate_blocks(&self, addr: u16, read: bool) -> bool {
+        self.selected_sram_bank(addr).is_some() && self.ram_offset(addr, read).is_none()
+    }
+
+    pub(super) fn sram_needs_disabling(&self) -> bool {
+        self.config.battery
+            && self.config.ram_bytes != 0
+            && !matches!(
+                self.config.mapper,
+                MapperKind::RomRam | MapperKind::SachenMmc2
+            )
+            && self.ram_enabled()
+            && self.selected_sram_bank(0xa000).is_some()
     }
 
     /// Write to the mapper's ROM-window control registers.
@@ -1575,34 +1755,11 @@ impl CartInspect for GbCart {
     }
 
     fn active_ram_bank(&self) -> Option<u8> {
-        let bytes = self.config.ram_bytes;
-        if bytes == 0 {
-            return None;
+        let bank = self.selected_ram_bank()?;
+        if self.config.mapper == MapperKind::Mbc6 {
+            return Some(bank);
         }
-        let bank = match self.config.mapper {
-            MapperKind::RomRam | MapperKind::Mbc2 => 0,
-            MapperKind::Mbc1 => {
-                if self.scalars.mbc1.mode {
-                    self.scalars.mbc1.bank2
-                } else {
-                    0
-                }
-            }
-            MapperKind::Mbc1m => 0,
-            MapperKind::Mbc3 | MapperKind::Mbc3Rtc | MapperKind::Mbc30 | MapperKind::Mbc30Rtc => {
-                self.scalars.mbc3.ram_bank(self.config.mapper.is_mbc30())?
-            }
-            MapperKind::Huc1 | MapperKind::Huc3 => self.scalars.huc.ram_bank,
-            MapperKind::Mmm01 => self.scalars.mmm01.ram_bank(),
-            MapperKind::Mbc6 => return Some(self.scalars.mbc6.ram_banks[0]),
-            MapperKind::Camera => {
-                (!self.scalars.camera.regs_mapped).then_some(self.scalars.camera.ram_bank)?
-            }
-            MapperKind::SachenMmc2 => 0,
-            mapper if uses_mbc5_registers(mapper) => self.scalars.mbc5.ram_bank,
-            _ => return None,
-        };
-        Some(bank & ((bytes / 0x2000).max(1) - 1).to_le_bytes()[0])
+        Some(bank & ((self.config.ram_bytes / 0x2000).max(1) - 1).to_le_bytes()[0])
     }
 
     fn ram_enabled(&self) -> bool {
@@ -1652,6 +1809,126 @@ impl CartInspect for GbCart {
             infrared: matches!(self.config.mapper, MapperKind::Huc1 | MapperKind::Huc3),
             speaker: self.config.mapper == MapperKind::Huc3,
         }
+    }
+
+    fn rtc_inspect(&self) -> Option<CartRtcInspect> {
+        if self.config.mapper.has_mbc3_clock() {
+            return Some(CartRtcInspect::Mbc3(self.scalars.rtc));
+        }
+        match self.config.mapper {
+            MapperKind::Huc3 => {
+                let mcu = &self.scalars.huc.mcu;
+                let nib3 = |base: usize| {
+                    u16::from(mcu[base] & 0x0f)
+                        | (u16::from(mcu[base + 1] & 0x0f) << 4)
+                        | (u16::from(mcu[base + 2] & 0x0f) << 8)
+                };
+                let nib4 = |base: usize| nib3(base) | (u16::from(mcu[base + 3] & 0x0f) << 12);
+                Some(CartRtcInspect::Huc3 {
+                    live_minutes: nib3(0x10),
+                    live_days: nib4(0x13),
+                    latched_minutes: nib3(0x00),
+                    latched_days: nib4(0x03),
+                    mode: self.scalars.huc.mode,
+                })
+            }
+            MapperKind::Tama5 => {
+                let p = &self.scalars.tama5.clock.pages;
+                let bcd = |idx: usize| p[idx].saturating_add(p[idx + 1].saturating_mul(10));
+                let hour_24 = (p[0x1a] & 1) != 0;
+                let hour = if hour_24 {
+                    bcd(4).min(23)
+                } else {
+                    (p[4].saturating_add((p[5] & 1).saturating_mul(10)) % 12)
+                        .saturating_add((p[5] >> 1).saturating_mul(12))
+                };
+                Some(CartRtcInspect::Tama5 {
+                    second: bcd(0),
+                    minute: bcd(2),
+                    hour,
+                    day: bcd(7),
+                    month: bcd(9),
+                    year: bcd(11),
+                    weekday: p[6],
+                    timer_enabled: (p[13] & 8) != 0,
+                    hour_24,
+                })
+            }
+            _ => None,
+        }
+    }
+
+    fn eeprom_inspect(&self) -> Option<CartEepromInspect> {
+        let capacity_bytes = self.config.mapper.eeprom_bytes();
+        if capacity_bytes == 0 {
+            return None;
+        }
+        let enabled = self.scalars.mbc7.enabled();
+        Some(CartEepromInspect {
+            capacity_bytes,
+            enabled,
+            pins_raw: enabled.then(|| self.scalars.mbc7.read(0xa080)),
+        })
+    }
+
+    fn sensor_inspect(&self) -> Option<CartSensorInspect> {
+        if self.config.mapper.eeprom_bytes() != 0 {
+            let mbc7 = &self.scalars.mbc7;
+            let enabled = mbc7.enabled();
+            let latched_x =
+                enabled.then(|| u16::from_le_bytes([mbc7.read(0xa020), mbc7.read(0xa030)]));
+            let latched_y =
+                enabled.then(|| u16::from_le_bytes([mbc7.read(0xa040), mbc7.read(0xa050)]));
+            return Some(CartSensorInspect::Accelerometer {
+                tilt_x: mbc7.tilt[0],
+                tilt_y: mbc7.tilt[1],
+                latched_x,
+                latched_y,
+            });
+        }
+        match self.config.mapper {
+            MapperKind::Camera => {
+                let cam = &self.scalars.camera;
+                Some(CartSensorInspect::Camera {
+                    regs_mapped: cam.regs_mapped,
+                    capturing: cam.capturing(),
+                    capture_m_cycles: cam.capture_m_cycles(),
+                    has_host_frame: cam.has_host_frame,
+                    capture_reg: cam.cam_reg(0).unwrap_or(0),
+                    gain_edge: cam.cam_reg(1).unwrap_or(0),
+                    exposure: u16::from_be_bytes([
+                        cam.cam_reg(2).unwrap_or(0),
+                        cam.cam_reg(3).unwrap_or(0),
+                    ]),
+                    edge_inv: cam.cam_reg(4).unwrap_or(0),
+                    zero_cal: cam.cam_reg(5).unwrap_or(0),
+                })
+            }
+            MapperKind::Huc1 | MapperKind::Huc3 => Some(CartSensorInspect::Infrared {
+                mode: self.scalars.huc.mode,
+                ir_out: self.scalars.huc.ir_out,
+                ir_in: self.scalars.huc.ir_in,
+                speaker_capable: self.config.mapper == MapperKind::Huc3,
+            }),
+            _ => None,
+        }
+    }
+
+    fn mbc6_split_banks(&self) -> Option<([u8; 2], [u8; 2], bool)> {
+        (self.config.mapper == MapperKind::Mbc6).then_some((
+            self.scalars.mbc6.rom_banks,
+            self.scalars.mbc6.ram_banks,
+            self.scalars.mbc6.protected,
+        ))
+    }
+
+    fn rumble_active(&self) -> Option<bool> {
+        has_rumble(self.config.mapper).then(|| {
+            matches!(
+                self.rumble_level(0),
+                Some(Level::Rumble { strength, .. }) if strength != 0
+            )
+        })
     }
 }
 

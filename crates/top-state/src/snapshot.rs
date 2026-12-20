@@ -74,7 +74,7 @@ impl<S: Stateful> Synced<S> {
     /// # Errors
     /// Rejects blocks that are not in ascending `(path, key)` order, a zero
     /// key, a `MediaBacked` block without its base, and layouts larger than
-    /// the wire limit.
+    /// the wire limit. Both traversals must yield exactly the same IDs.
     pub fn new(
         mut sys: S,
         instance: NonZeroU64,
@@ -86,13 +86,13 @@ impl<S: Stateful> Synced<S> {
         let mut len = HEADER
             .checked_add(sys.positional_scalar_len())
             .ok_or(StateError::Layout);
-        let mut previous = None;
+        let mut ids = Vec::new();
         sys.blocks(|block| {
             let id = block.id();
-            if id.key == 0 || previous.is_some_and(|prior| prior >= id) {
+            if id.key == 0 || ids.last().is_some_and(|&prior| prior >= id) {
                 len = Err(StateError::Layout);
             }
-            previous = Some(id);
+            ids.push(id);
             schema.put(&id.path);
             schema.put(&[id.key, block.class() as u8]);
             (block.len() as u64).put(&mut schema);
@@ -110,10 +110,16 @@ impl<S: Stateful> Synced<S> {
         identity.host_event_capacity.put(&mut schema);
         identity.tables.put(&mut schema);
 
+        let mut expected = ids.into_iter();
+        let mut matched = true;
         sys.blocks_mut(|block| {
+            matched &= expected.next() == Some(block.id());
             block.stamp.fill(1);
             block.sync = 1;
         });
+        if !matched || expected.next().is_some() {
+            return Err(StateError::Layout);
+        }
         Ok(Self {
             sys,
             lineage: Lineage {
@@ -1399,7 +1405,7 @@ mod tests {
 
     #[test]
     fn block_layout_is_checked_when_a_machine_is_built() {
-        struct Two(MemBlock, MemBlock);
+        struct Two(MemBlock, MemBlock, &'static [bool]);
         impl Stateful for Two {
             type Scalars = Scalars;
             type Config = ();
@@ -1418,14 +1424,15 @@ mod tests {
                 f(&self.1);
             }
             fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
-                f(&mut self.0);
-                f(&mut self.1);
+                for &second in self.2 {
+                    f(if second { &mut self.1 } else { &mut self.0 });
+                }
             }
         }
         let block = |key, class| MemBlock::new(MemId { path: [0; 4], key }, class, 8);
-        let build = |a, b| {
+        let visit = |a, b, order| {
             Synced::new(
-                Two(a, b),
+                Two(a, b, order),
                 NonZeroU64::MIN,
                 &MachineIdentity {
                     fingerprint: [0; 16],
@@ -1438,6 +1445,18 @@ mod tests {
             .map(|machine| machine.schema)
         };
         let volatile = MemClass::Volatile;
+        let build = |a, b| visit(a, b, &[false, true]);
+        for order in [
+            &[true, false][..],
+            &[false],
+            &[false, true, true],
+            &[false, false],
+        ] {
+            assert_eq!(
+                visit(block(1, volatile), block(2, volatile), order),
+                Err(StateError::Layout)
+            );
+        }
         let ordered = build(block(1, volatile), block(2, volatile)).unwrap();
         assert_eq!(
             build(block(2, volatile), block(1, volatile)).err(),

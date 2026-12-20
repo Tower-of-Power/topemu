@@ -1,0 +1,24 @@
+# Append only. See docs/specs/STATE-FILE-FORMAT.md §5 for the row format.
+4d36384b 3 df5c05ab9d7055fe
+5a383020 2 bd52c3d1dcba3e82
+53483220 1 6ad2328a358e3768
+53483220 2 fc7c11688fffec91
+53483220 3 d13fd7b919857f59
+53483220 4 c2a92e0ffe8565e2
+50534720 2 65abc99ca622ca43
+53483220 5 c2a92e0ffe8565e2
+4d36384b 4 686ee6c06b079e5d
+5a383020 3 ed4a79333fac8ae6
+5a383020 4 5157b522a061be0a
+4c535043 1 2fdc57c5d657ae7a
+4f504e42 1 6ce77c88dab280fc
+# TLCS-900/H standalone CPU and continuation (ADR-0019)
+54394820 1 bc3f48d5b64a2e69
+54394820 2 10d006b470d0f5bb
+# NMOS 6502 standalone CPU and continuation
+36353032 1 0d0894198535c90f
+# TLCS-900/H MCU boundary revision (ADR-0019)
+54394820 3 10d006b470d0f5bb
+# Neo Geo cartridge YM2610: chunk OPNB v2 adds the ADPCM-B voice; Neo Geo CD keeps v1 (ADR-0021 OPNB2)
+4f504e42 2 7053376a256d84cb
+41524d36 1 7b882cf78d4fc8ee

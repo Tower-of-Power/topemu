@@ -367,6 +367,13 @@ impl top_core::snes::DebugObserver for SharedObserver<'_> {
         }
     }
 
+    fn gsu_execute(&self, pc: u32) -> bool {
+        match &self.0 {
+            Target::Md(_) => false,
+            Target::Snes(obs) => obs.gsu_execute(pc),
+        }
+    }
+
     fn cpu_fetch(
         &mut self,
         at: Time,
@@ -451,6 +458,20 @@ impl top_core::snes::DebugObserver for SharedObserver<'_> {
     fn apu_reset(&mut self, at: Time) {
         if let Target::Snes(obs) = &mut self.0 {
             obs.apu_reset(at);
+        }
+    }
+
+    fn nec_execute(&self, pc: u16) -> bool {
+        match &self.0 {
+            Target::Md(_) => false,
+            Target::Snes(obs) => obs.nec_execute(pc),
+        }
+    }
+
+    fn nec_retired(&mut self, at: Time, pc: u16, regs: top_core::snes::NecRegisters) -> bool {
+        match &mut self.0 {
+            Target::Md(_) => false,
+            Target::Snes(obs) => obs.nec_retired(at, pc, regs),
         }
     }
 }

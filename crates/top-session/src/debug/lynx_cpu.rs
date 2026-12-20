@@ -37,6 +37,7 @@ use super::{
 };
 
 /// `StopDetail::Event::kind` reported when a "run until Suzy is done" step lands.
+/// Lives in the `StopDetail::Event` kind namespace, disjoint from `LYNX_APPLY_SUZY_DONE`.
 pub const LYNX_EVENT_SUZY_DONE: u16 = 0x4c03;
 /// `StopDetail::Event::claim` reported when a "run until Suzy is done" step lands.
 pub const LYNX_CLAIM_SUZY_DONE: &str = "lynx.suzy.done";
@@ -644,7 +645,8 @@ pub(crate) fn space_matches(
         api::DRAM => {
             master == 1
                 || system.lynx_decode_address(bus_addr) == LynxMappedTarget::Dram
-                || (kind == AccessKind::Write && matches!(bus_addr, 0xfe00..=0xfff7))
+                || (kind == AccessKind::Write
+                    && matches!(bus_addr, 0xfe00..=0xfff7 | 0xfffa..=0xffff))
         }
         api::MIKEY_REGS => {
             master == 0
@@ -874,7 +876,16 @@ pub(crate) fn project_stops(
             }
             continue;
         }
-        // Legacy `attach_debugger` watchpoint (rule_id == 1) passes straight through.
+        // Legacy `attach_debugger` watchpoint (rule_id == 1) and SCB step events pass through.
+        if matches!(
+            request.reason,
+            StopDetail::Event {
+                kind: top_host_api::LYNX_SCB_STEP_EVENT,
+                ..
+            }
+        ) {
+            obs.clear_step();
+        }
         projected.push(DebugStop {
             source,
             at: request.at,
@@ -1088,6 +1099,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)] // End-to-end conditional breakpoint matrix covering Mikey, Suzy, frame variables, every, once, and Mark.
     fn conditional_breakpoints_with_mikey_suzy_regs_and_frame_variables() {
         // Loop incrementing A ($0200: INC A, STA $80, STA $FDA0, BRA $0200).
         let code = [
@@ -1428,7 +1440,7 @@ mod tests {
         // Install IRQ handler at $0300: acknowledge INTRST and RTI.
         // Main code at $0200:
         // - Write IRQ vector ($FFFE/$FFFF) = $0300 (MAPCTL already has vectors=RAM under BLL)
-        // - Enable Timer 0 IRQ (short period, fires first!) AND Timer 3 IRQ (slightly longer)
+        // - Enable Timer 1 IRQ (short period, fires first!) AND Timer 3 IRQ (slightly longer)
         // - CLI and spin loop
         const ISR_PC: u16 = 0x0300;
         let mut code = Vec::new();
@@ -1460,7 +1472,7 @@ mod tests {
             Err(DebugError::InvalidTarget)
         );
 
-        // Ask specifically for Timer 3 IRQ: Timer 0 fires first and must be skipped!
+        // Ask specifically for Timer 3 IRQ: Timer 1 fires first and must be skipped!
         let irq3 = session.step_until_timer_irq(3).unwrap();
         let stop = run_until_stop(&mut session, &mut audio);
         assert_eq!(stop.stops[0].rule_id, irq3);

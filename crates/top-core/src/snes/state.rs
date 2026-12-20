@@ -20,11 +20,16 @@ use super::{
     audio::AudioClock,
     board::PowerOnPolicy,
     cart::{Cartridge, Mapper},
-    chips::sa1::{IRAM_LEN, Sa1Scalars},
+    chips::{
+        misc::{MiscScalars, RtcBootPolicy, RtcDirtyState, RtcPersistRecord, rtc_kind},
+        nec_dsp::{NecDsp, NecDspScalars, admit_canonical, admit_firmware},
+        sa1::{IRAM_LEN, Sa1Scalars},
+    },
     dma::Phase,
     ipl,
 };
 use crate::System;
+use top_cart::snes::{NecBoardSpec, NecFirmwareError, NecFirmwareInput, NecFirmwarePair};
 
 const EPOCH: u32 = 2;
 const CONTRACT: [u8; 3] = [1, 1, 2]; // Tie policy, raster timing, board phases.
@@ -33,7 +38,10 @@ pub(super) const WRAM_LEN: usize = 0x2_0000;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BootError {
     CartridgeExtent,
+    /// RTC seed does not match the installed clock or canonical record format.
+    RtcSeed,
     Ipl(IplError),
+    NecFirmware(NecFirmwareError),
     State(StateError),
 }
 
@@ -59,7 +67,18 @@ impl Stateful for Machine {
 
     fn validate(s: &Scalars, config: &Self::Config) -> Result<(), StateError> {
         let (board, mapper) = *config;
-        if s.wram_addr >= 0x2_0000
+        let gsu_revision = match mapper {
+            Mapper::SuperFx { revision, .. } => Some(revision),
+            _ => None,
+        };
+        let gsu_valid = match (&s.gsu, gsu_revision) {
+            (Some(gsu), Some(revision)) => gsu.valid_for(revision.fast_multiplier()),
+            (None, None) => true,
+            _ => false,
+        };
+        if !gsu_valid
+            || !MiscScalars::valid(s.misc.as_ref(), mapper, board)
+            || s.wram_addr >= 0x2_0000
             || s.refresh_remaining >= 40
             || s.line_start > s.master
             || !s.raster.valid(board)
@@ -76,6 +95,8 @@ impl Stateful for Machine {
             || s.sa1.is_some() != matches!(mapper, Mapper::Sa1 { .. })
             || s.sa1.as_ref().is_some_and(|sa1| !sa1.valid())
             || !s.cpu.valid_continuation(s.cycle.map(|cycle| cycle.pins))
+            || s.nec_dsp
+                .is_some_and(|nec| !nec.valid(board, s.master, None))
         {
             return Err(StateError::InvalidScalar);
         }
@@ -88,6 +109,8 @@ impl Stateful for Machine {
         if !AudioClock::new(board).valid(s.mixer, cut)
             || board.clocks().frontiers(cut) != Some((s.master, s.apu))
             || s.master.saturating_sub(1).saturating_sub(s.line_start) != u64::from(s.raster.h)
+            || s.nec_dsp
+                .is_some_and(|nec| !nec.valid(board, s.master, Some(cut)))
         {
             return Err(StateError::InvalidScalar);
         }
@@ -106,6 +129,12 @@ impl Stateful for Machine {
         if let Some(iram) = &self.sa1_iram {
             f(iram);
         }
+        if let Some(gsu) = &self.cart.gsu {
+            f(&gsu.cache);
+        }
+        if let Some(nec) = self.nec_dsp.as_ref().filter(|nec| !nec.dram.is_empty()) {
+            f(&nec.dram);
+        }
     }
 
     fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
@@ -119,6 +148,12 @@ impl Stateful for Machine {
         f(self.ppu_ram.oam_block_mut());
         if let Some(iram) = &mut self.sa1_iram {
             f(iram);
+        }
+        if let Some(gsu) = &mut self.cart.gsu {
+            f(&mut gsu.cache);
+        }
+        if let Some(nec) = self.nec_dsp.as_mut().filter(|nec| !nec.dram.is_empty()) {
+            f(&mut nec.dram);
         }
     }
 }
@@ -165,8 +200,7 @@ impl System<Snes> {
     /// # Errors
     /// Refuses missing or invalid stock firmware, an ineligible open IPL,
     /// invalid cartridge extents or state layout.
-    // Power-on fills, cartridge extents and the resulting machine identity are assembled together.
-    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    #[allow(clippy::too_many_arguments)]
     pub fn snes_boot_with_ipl(
         board: Board,
         mapper: Mapper,
@@ -177,7 +211,40 @@ impl System<Snes> {
         request: IplRequest<'_>,
         mode: BootMode,
     ) -> Result<Self, BootError> {
+        Self::snes_boot_with_rtc(
+            board,
+            mapper,
+            rom,
+            sram_len,
+            power,
+            instance,
+            request,
+            mode,
+            RtcBootPolicy::FactoryCold,
+        )
+    }
+
+    /// Boot with an explicit cartridge RTC policy. The resolved calendar and
+    /// any deferred offline tick are initialized once, during construction.
+    ///
+    /// # Errors
+    /// Rejects invalid cartridge extents, IPL, RTC seed or state layout.
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    pub fn snes_boot_with_rtc(
+        board: Board,
+        mapper: Mapper,
+        rom: Box<[u8]>,
+        sram_len: usize,
+        power: PowerOnPolicy,
+        instance: NonZeroU64,
+        request: IplRequest<'_>,
+        mode: BootMode,
+        rtc: RtcBootPolicy,
+    ) -> Result<Self, BootError> {
         let (ipl, image) = ipl::resolve(request, mode).map_err(BootError::Ipl)?;
+        if !rtc.valid_for(rtc_kind(mapper)) {
+            return Err(BootError::RtcSeed);
+        }
         if !mapper.accepts(rom.len(), sram_len) {
             return Err(BootError::CartridgeExtent);
         }
@@ -193,6 +260,8 @@ impl System<Snes> {
         );
         let mut state = Scalars {
             sa1: matches!(mapper, Mapper::Sa1 { .. }).then(Sa1Scalars::default),
+            gsu: cart.gsu.as_ref().map(|_| super::GsuScalars::default()),
+            misc: MiscScalars::new(mapper, rtc),
             ..Scalars::default()
         };
         let mut sa1_iram = state.sa1.is_some().then(|| {
@@ -250,6 +319,180 @@ impl System<Snes> {
             ppu_ram,
             cart,
             sa1_iram,
+            nec_dsp: None,
+            rtc_boot: rtc_kind(mapper).map(|_| rtc),
+            media_digest,
+            power,
+        };
+        let digest = machine.fingerprint();
+        let mut synced = Synced::new(
+            machine,
+            instance,
+            &MachineIdentity {
+                fingerprint: digest,
+                behaviour_epoch: EPOCH,
+                tables: u64::from_le_bytes([CONTRACT[0], CONTRACT[1], CONTRACT[2], 0, 0, 0, 0, 0]),
+                continuations: &[file::layout::<Cpu>()],
+                host_event_capacity: 1,
+            },
+        )
+        .map_err(BootError::State)?;
+        synced.set_cut(Time::snes_master(0));
+        Ok(Self::new(synced))
+    }
+
+    /// The exact clock policy to reuse for deterministic replay, including any
+    /// one-shot offline delta. Absent on boards without a clock.
+    #[must_use]
+    pub const fn snes_rtc_boot_policy(&self) -> Option<RtcBootPolicy> {
+        self.machine.sys.rtc_boot
+    }
+
+    /// Snapshot the separate RTC battery payload and its flush generation.
+    #[must_use]
+    pub fn snes_rtc_persistence(&self) -> Option<(RtcPersistRecord, RtcDirtyState)> {
+        self.machine.sys.state.misc.as_ref()?.persistence()
+    }
+
+    /// Confirm only the generation captured by a completed durable write.
+    pub fn snes_confirm_rtc_flushed(&mut self, generation: u64) {
+        if let Some(chip) = &mut self.machine.sys.state.misc {
+            chip.confirm(generation);
+        }
+    }
+
+    /// Boot a SNES board with an LLE-verified NEC DSP (`DSP-1/1A/1B/2/3/4` or
+    /// `ST010/ST011`) using the canonical firmware inventory pair for `spec.chip`.
+    ///
+    /// # Errors
+    /// Refuses missing, mismatched, or invalid NEC firmware, incompatible board
+    /// geometry, invalid IPL, or state layout errors before constructing the machine.
+    #[allow(clippy::too_many_arguments)] // Mirrors `snes_boot_with_ipl` plus NEC board and firmware inputs.
+    pub fn snes_boot_with_nec(
+        board: Board,
+        spec: NecBoardSpec,
+        rom: Box<[u8]>,
+        firmware: NecFirmwareInput<'_>,
+        power: PowerOnPolicy,
+        instance: NonZeroU64,
+        request: IplRequest<'_>,
+        mode: BootMode,
+    ) -> Result<Self, BootError> {
+        let verified = admit_canonical(spec.chip, firmware).map_err(BootError::NecFirmware)?;
+        Self::snes_boot_with_verified_nec(
+            board, spec, rom, verified, power, instance, request, mode,
+        )
+    }
+
+    /// Boot a SNES board with a NEC DSP verified against an explicit firmware pair
+    /// specification (used for synthetic test role digests without retail firmware).
+    ///
+    /// # Errors
+    /// Refuses missing, mismatched, or invalid NEC firmware, incompatible board
+    /// geometry, invalid IPL, or state layout errors before constructing the machine.
+    #[allow(clippy::too_many_arguments)] // Mirrors `snes_boot_with_nec` with explicit expected pair.
+    pub fn snes_boot_with_nec_pair(
+        board: Board,
+        spec: NecBoardSpec,
+        rom: Box<[u8]>,
+        expected: &NecFirmwarePair,
+        firmware: NecFirmwareInput<'_>,
+        power: PowerOnPolicy,
+        instance: NonZeroU64,
+        request: IplRequest<'_>,
+        mode: BootMode,
+    ) -> Result<Self, BootError> {
+        let verified = admit_firmware(expected, firmware).map_err(BootError::NecFirmware)?;
+        Self::snes_boot_with_verified_nec(
+            board, spec, rom, verified, power, instance, request, mode,
+        )
+    }
+
+    // Power-on fills, verified NEC firmware, cartridge extents and identity are assembled together.
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    fn snes_boot_with_verified_nec(
+        board: Board,
+        spec: NecBoardSpec,
+        rom: Box<[u8]>,
+        verified: top_cart::snes::VerifiedNecFirmware,
+        power: PowerOnPolicy,
+        instance: NonZeroU64,
+        request: IplRequest<'_>,
+        mode: BootMode,
+    ) -> Result<Self, BootError> {
+        let (ipl, image) = ipl::resolve(request, mode).map_err(BootError::Ipl)?;
+        if !spec.bus_map.compatible_with(spec.chip, spec.mapper) {
+            return Err(BootError::NecFirmware(NecFirmwareError::GeometryMismatch {
+                chip: spec.chip,
+                bus_map: spec.bus_map,
+            }));
+        }
+        let main_rom: Box<[u8]> = if let Some(main_len) = verified.stripped_main_rom_len {
+            let Some(stripped) = rom.get(..main_len) else {
+                return Err(BootError::CartridgeExtent);
+            };
+            stripped.to_vec().into_boxed_slice()
+        } else {
+            rom
+        };
+        if !spec.valid_geometry(main_rom.len()) {
+            return Err(BootError::CartridgeExtent);
+        }
+        let media_digest = Sha256::digest(&main_rom).into();
+        let cart =
+            Cartridge::new_with_nec(spec.mapper, main_rom, spec.sram_bytes, Some(spec.bus_map));
+        let nec_dsp = NecDsp::from_verified(spec, verified);
+        let mut wram = MemBlock::new(
+            MemId {
+                path: [0; 4],
+                key: 1,
+            },
+            MemClass::Volatile,
+            WRAM_LEN,
+        );
+        let mut state = Scalars {
+            nec_dsp: Some(NecDspScalars::cold(spec.chip, spec.bus_map)),
+            ..Scalars::default()
+        };
+        let power = match power {
+            PowerOnPolicy::Zeroed => PowerOn {
+                seed: 0,
+                profile: file::FillProfile::Zeros,
+            },
+            PowerOnPolicy::Seeded(seed) => {
+                seed_power(seed, &mut wram, &mut state);
+                PowerOn {
+                    seed,
+                    profile: file::FillProfile::Seeded,
+                }
+            }
+        };
+        let ppu_ram = top_sppu::PpuRam::new(
+            MemId {
+                path: [0; 4],
+                key: 4,
+            },
+            MemId {
+                path: [0; 4],
+                key: 5,
+            },
+            MemId {
+                path: [0; 4],
+                key: 6,
+            },
+        );
+        let machine = Machine {
+            board,
+            state_config: (board, spec.mapper),
+            apu: Apu::new(image),
+            ipl,
+            state,
+            wram,
+            ppu_ram,
+            cart,
+            sa1_iram: None,
+            nec_dsp: Some(nec_dsp),
+            rtc_boot: None,
             media_digest,
             power,
         };
@@ -508,7 +751,7 @@ impl Machine {
 
     fn fingerprint(&self) -> [u8; 16] {
         let (kind, ipl_hash) = self.ipl.wire();
-        let digest = Sha256::new()
+        let mut hasher = Sha256::new()
             .chain_update(b"TopEmu SNES board")
             .chain_update(CONTRACT)
             .chain_update(self.wiring())
@@ -521,8 +764,33 @@ impl Machine {
             .chain_update([self.power.profile as u8])
             .chain_update(self.media_digest)
             .chain_update([kind])
-            .chain_update(ipl_hash)
-            .finalize();
+            .chain_update(ipl_hash);
+        if let Some(nec) = &self.nec_dsp {
+            let id = nec.identity();
+            hasher = hasher
+                .chain_update(b"NEC-DSP")
+                .chain_update([id.chip.identity(), id.bus_map.identity()])
+                .chain_update(id.pcb.unwrap_or("").as_bytes())
+                .chain_update(id.program_sha256)
+                .chain_update(id.data_sha256);
+        }
+        if let Some(policy) = self.rtc_boot {
+            hasher.update(b"RTC");
+            match policy {
+                RtcBootPolicy::FactoryCold => hasher.update([0]),
+                RtcBootPolicy::FixedEpoch => hasher.update([1]),
+                RtcBootPolicy::ExplicitSeed {
+                    record,
+                    offline_elapsed_secs,
+                } => {
+                    hasher.update([2, record.version, record.chip as u8]);
+                    hasher.update(record.nibbles);
+                    hasher.update(record.subsecond_ticks.to_le_bytes());
+                    hasher.update(offline_elapsed_secs.to_le_bytes());
+                }
+            }
+        }
+        let digest = hasher.finalize();
         let mut identity = [0; 16];
         identity.copy_from_slice(&digest[..16]);
         identity
@@ -532,47 +800,100 @@ impl Machine {
 struct FileConfig {
     wiring: [u8; 2],
     power: PowerOn,
-    media: [Medium; 2],
+    media: [Medium; 4],
+    media_len: usize,
     ipl_kind: [u8; 1],
+    nec_wire: Option<[u8; 2]>,
 }
 
 impl FileConfig {
     fn new(machine: &Machine) -> Self {
         let (kind, hash) = machine.ipl.wire();
+        let empty = Medium {
+            hash: [0; 32],
+            len: 0,
+        };
+        let mut media = [
+            Medium {
+                hash: machine.media_digest,
+                len: u64::try_from(machine.cart.rom.len()).unwrap_or_default(),
+            },
+            Medium { hash, len: 64 },
+            empty,
+            empty,
+        ];
+        let mut media_len = 2;
+        let mut nec_wire = None;
+        if let Some(nec) = &machine.nec_dsp {
+            let id = nec.identity();
+            nec_wire = Some([id.chip.identity(), id.bus_map.identity()]);
+            media[2] = Medium {
+                hash: id.program_sha256,
+                len: u64::try_from(nec.prog_bytes().len()).unwrap_or_default(),
+            };
+            media[3] = Medium {
+                hash: id.data_sha256,
+                len: u64::try_from(nec.data_bytes().len()).unwrap_or_default(),
+            };
+            media_len = 4;
+        }
         Self {
             wiring: machine.wiring(),
             power: machine.power,
             ipl_kind: [kind],
-            media: [
-                Medium {
-                    hash: machine.media_digest,
-                    len: u64::try_from(machine.cart.rom.len()).unwrap_or_default(),
-                },
-                Medium { hash, len: 64 },
-            ],
+            media,
+            media_len,
+            nec_wire,
         }
     }
 
     fn with_identity<T>(&self, f: impl FnOnce(&Identity<'_>) -> T) -> T {
-        f(&Identity {
-            major: 1,
-            release: EPOCH,
-            power: self.power,
-            fields: &[
-                IdentityField {
-                    name: "SNES timing contract",
-                    bytes: &CONTRACT,
-                },
-                IdentityField {
-                    name: "SNES board and mapper",
-                    bytes: &self.wiring,
-                },
-                IdentityField {
-                    name: "SNES IPL kind",
-                    bytes: &self.ipl_kind,
-                },
-            ],
-            manifest: &self.media,
-        })
+        if let Some(nec_bytes) = self.nec_wire.as_ref() {
+            f(&Identity {
+                major: 1,
+                release: EPOCH,
+                power: self.power,
+                fields: &[
+                    IdentityField {
+                        name: "SNES timing contract",
+                        bytes: &CONTRACT,
+                    },
+                    IdentityField {
+                        name: "SNES board and mapper",
+                        bytes: &self.wiring,
+                    },
+                    IdentityField {
+                        name: "SNES IPL kind",
+                        bytes: &self.ipl_kind,
+                    },
+                    IdentityField {
+                        name: "SNES NEC DSP wiring",
+                        bytes: nec_bytes,
+                    },
+                ],
+                manifest: &self.media[..self.media_len],
+            })
+        } else {
+            f(&Identity {
+                major: 1,
+                release: EPOCH,
+                power: self.power,
+                fields: &[
+                    IdentityField {
+                        name: "SNES timing contract",
+                        bytes: &CONTRACT,
+                    },
+                    IdentityField {
+                        name: "SNES board and mapper",
+                        bytes: &self.wiring,
+                    },
+                    IdentityField {
+                        name: "SNES IPL kind",
+                        bytes: &self.ipl_kind,
+                    },
+                ],
+                manifest: &self.media[..self.media_len],
+            })
+        }
     }
 }

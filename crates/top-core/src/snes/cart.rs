@@ -317,8 +317,13 @@
 //!   audio stream after the host resumes. Repeat with empty data and
 //!   a supported chip combination.
 
+use super::chips::{
+    misc,
+    superfx::{self, Attachment, GsuBus},
+};
 use alloc::boxed::Box;
-pub use top_cart::snes::Mapper;
+pub use top_cart::snes::{GsuRevision, Mapper, NecBusMap, NecBusTarget};
+use top_gsu::GsuScalars;
 use top_state::{MemBlock, MemClass, MemId};
 
 /// Resolved physical cartridge region selected by an A-bus address.
@@ -332,12 +337,23 @@ pub(super) struct Cartridge {
     pub(super) rom: Box<[u8]>,
     pub(super) sram: MemBlock,
     pub(super) mapper: Mapper,
+    pub(super) nec_bus: Option<NecBusMap>,
+    pub(super) gsu: Option<Attachment>,
     /// Session-side Game Genie ROM read patches (never serialized).
     pub(super) cheats: top_cheats::Patches,
 }
 
 impl Cartridge {
     pub(super) fn new(mapper: Mapper, rom: Box<[u8]>, sram: usize) -> Self {
+        Self::new_with_nec(mapper, rom, sram, None)
+    }
+
+    pub(super) fn new_with_nec(
+        mapper: Mapper,
+        rom: Box<[u8]>,
+        sram: usize,
+        nec_bus: Option<NecBusMap>,
+    ) -> Self {
         Self {
             rom,
             sram: MemBlock::new(
@@ -345,7 +361,10 @@ impl Cartridge {
                     path: [0; 4],
                     key: 2,
                 },
-                if matches!(mapper, Mapper::Sa1 { battery: false }) {
+                if matches!(
+                    mapper,
+                    Mapper::SuperFx { battery: false, .. } | Mapper::Sa1 { battery: false }
+                ) {
                     MemClass::Volatile
                 } else {
                     MemClass::Durable
@@ -353,8 +372,18 @@ impl Cartridge {
                 sram,
             ),
             mapper,
+            nec_bus,
+            gsu: match mapper {
+                Mapper::SuperFx { revision, .. } => Some(Attachment::new(revision)),
+                _ => None,
+            },
             cheats: top_cheats::Patches::new(),
         }
+    }
+
+    #[must_use]
+    pub(super) fn nec_target(&self, address: u32) -> Option<NecBusTarget> {
+        self.nec_bus.and_then(|bus| bus.decode(address))
     }
 
     pub(super) fn iram_is_battery(&self) -> bool {
@@ -375,51 +404,124 @@ impl Cartridge {
     }
 
     pub(super) fn select(&self, address: u32) -> Option<Select> {
-        let [lo, hi, bank, _] = address.to_le_bytes();
-        let offset = usize::from(u16::from_le_bytes([lo, hi]));
-        let upper = offset >= 0x8000;
-        let bank = usize::from(bank);
-        let full = bank & 0x40 != 0;
-        if matches!(bank, 0x7e | 0x7f) {
+        if self.nec_target(address).is_some() {
             return None;
         }
-        let sram = match self.mapper {
-            Mapper::LoRom { full_sram, .. } if bank & 0x7f >= 0x70 && (!upper || full_sram) => {
-                let stride = if full_sram { 0x10000 } else { 0x8000 };
-                Some((bank & 0x0f) * stride + offset)
-            }
-            Mapper::HiRom if bank & 0x60 == 0x20 && (0x6000..0x8000).contains(&offset) => {
-                Some((bank & 0x1f) * 0x2000 + (offset & 0x1fff))
-            }
-            Mapper::ExHiRom
-                if (0x80..0xc0).contains(&bank) && (0x6000..0x8000).contains(&offset) =>
-            {
-                Some((bank & 0x3f) * 0x2000 + (offset & 0x1fff))
-            }
-            _ => None,
+        let ram_len = if matches!(self.nec_bus, Some(NecBusMap::Seta)) {
+            0
+        } else {
+            self.sram.len()
         };
-        if let Some(raw) = sram.filter(|_| !self.sram.is_empty()) {
-            return Some(Select::Sram(raw & (self.sram.len() - 1)));
-        }
-        let raw = match self.mapper {
-            Mapper::LoRom { lower_rom, .. } if upper || full && lower_rom => {
-                (bank & 0x7f) * 0x8000 + (offset & 0x7fff)
-            }
-            Mapper::HiRom if full || upper => (bank & 0x3f) * 0x10000 + offset,
-            Mapper::ExHiRom if full || upper => {
-                (bank & 0x3f) * 0x10000 + offset + if bank < 0x80 { 0x40_0000 } else { 0 }
-            }
-            _ => return None,
-        };
-        Some(Select::Rom(mirror(raw, self.rom.len())))
+        select(self.mapper, self.rom.len(), ram_len, address)
     }
 
-    pub(super) fn read(&self, address: u32) -> Option<u8> {
-        match self.select(address)? {
-            Select::Rom(offset) => self.read_rom(address, offset),
-            Select::Sram(offset) => self.sram.bytes().get(offset).copied(),
+    pub(super) fn gsu_bus(&self) -> Option<GsuBus<'_, &MemBlock, &MemBlock>> {
+        Some(GsuBus {
+            rom: &self.rom,
+            ram: &self.sram,
+            cache: &self.gsu.as_ref()?.cache,
+        })
+    }
+
+    pub(super) fn gsu_bus_mut(&mut self) -> Option<GsuBus<'_, &mut MemBlock, &mut MemBlock>> {
+        Some(GsuBus {
+            rom: &self.rom,
+            ram: &mut self.sram,
+            cache: &mut self.gsu.as_mut()?.cache,
+        })
+    }
+
+    pub(super) fn write_sram(&mut self, offset: usize, data: u8) {
+        if matches!(self.mapper, Mapper::Obc1 { .. }) {
+            misc::obc1_write(&mut self.sram, offset, data);
+        } else {
+            let wrote = self.sram.set(offset, data);
+            debug_assert!(wrote);
         }
     }
+
+    pub(super) fn read(&self, address: u32, gsu: Option<&GsuScalars>) -> Option<u8> {
+        match self.select(address)? {
+            Select::Rom(offset) => {
+                if gsu.is_some_and(GsuScalars::rom_conflict) {
+                    let [lo, ..] = address.to_le_bytes();
+                    return Some(superfx::ROM_CONFLICT[usize::from(lo & 15)]);
+                }
+                self.read_rom(address, offset)
+            }
+            Select::Sram(offset) if matches!(self.mapper, Mapper::Obc1 { .. }) => {
+                misc::obc1_read(&self.sram, offset)
+            }
+            Select::Sram(offset) => {
+                if gsu.is_some_and(GsuScalars::ram_conflict) {
+                    Some(0)
+                } else {
+                    self.sram.bytes().get(offset).copied()
+                }
+            }
+        }
+    }
+}
+
+pub(super) fn select(
+    mapper: Mapper,
+    rom_len: usize,
+    ram_len: usize,
+    address: u32,
+) -> Option<Select> {
+    let [lo, hi, bank, _] = address.to_le_bytes();
+    let offset = usize::from(u16::from_le_bytes([lo, hi]));
+    let upper = offset >= 0x8000;
+    let bank = usize::from(bank);
+    let full = bank & 0x40 != 0;
+    if matches!(bank, 0x7e | 0x7f) {
+        return None;
+    }
+    if let Mapper::SuperFx { revision, .. } = mapper {
+        return superfx::host_select(revision, address, rom_len, ram_len);
+    }
+    if let Some(raw) = misc::static_sram(mapper, address) {
+        return (ram_len != 0).then(|| Select::Sram(raw % ram_len));
+    }
+    let sram = match mapper {
+        Mapper::LoRom { full_sram, .. } if bank & 0x7f >= 0x70 && (!upper || full_sram) => {
+            let stride = if full_sram { 0x10000 } else { 0x8000 };
+            Some((bank & 0x0f) * stride + offset)
+        }
+        Mapper::HiRom if bank & 0x60 == 0x20 && (0x6000..0x8000).contains(&offset) => {
+            Some((bank & 0x1f) * 0x2000 + (offset & 0x1fff))
+        }
+        Mapper::ExHiRom | Mapper::SharpRtc
+            if (0x80..0xc0).contains(&bank) && (0x6000..0x8000).contains(&offset) =>
+        {
+            Some((bank & 0x3f) * 0x2000 + (offset & 0x1fff))
+        }
+        _ => None,
+    };
+    if let Some(raw) = sram.filter(|_| ram_len != 0) {
+        return Some(Select::Sram(raw & (ram_len - 1)));
+    }
+    let raw = match mapper {
+        Mapper::LoRom { .. } | Mapper::Obc1 { .. }
+            if upper
+                || full
+                    && matches!(
+                        mapper,
+                        Mapper::LoRom {
+                            lower_rom: true,
+                            ..
+                        }
+                    ) =>
+        {
+            (bank & 0x7f) * 0x8000 + (offset & 0x7fff)
+        }
+        Mapper::HiRom if full || upper => (bank & 0x3f) * 0x10000 + offset,
+        Mapper::ExHiRom | Mapper::SharpRtc if full || upper => {
+            (bank & 0x3f) * 0x10000 + offset + if bank < 0x80 { 0x40_0000 } else { 0 }
+        }
+        _ => return None,
+    };
+    (rom_len != 0).then(|| Select::Rom(mirror(raw, rom_len)))
 }
 
 /// Fold binary-decoded tails before selecting the physical byte (cart §2).

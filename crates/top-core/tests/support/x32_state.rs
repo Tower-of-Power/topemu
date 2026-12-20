@@ -17,18 +17,7 @@ fn file_schema_is_locked() {
             schema: &Schema<T>,
             _: &mut T,
         ) -> Result<(), file::Error> {
-            let row = format!(
-                "{:08x} {} {:016x}",
-                u32::from_be_bytes(schema.tag),
-                schema.version,
-                file::layout::<T>()
-            );
-            assert!(
-                include_str!("../../../../schema.lock")
-                    .lines()
-                    .any(|line| line == row),
-                "missing {row}"
-            );
+            top_state::file::assert_locked_layout(schema.tag, schema.version, file::layout::<T>());
             Ok(())
         }
     }
@@ -256,12 +245,12 @@ impl crate::Rewind for Events {
     }
 }
 #[derive(Default, Debug, PartialEq, Eq)]
-struct Dots(Vec<(u64, u16, u32, u32)>);
+struct Dots(Vec<(u64, u16, u64, u32)>);
 impl top_bus::av::FrameSink for Dots {
     fn span(&mut self, span: top_bus::av::Span, codes: &[top_bus::av::PixelCode]) {
         self.0.extend(codes.iter().enumerate().map(|(i, c)| {
             (
-                span.start + i as u64 * u64::from(span.period),
+                span.start + i as u64 * span.period,
                 span.raster,
                 span.period,
                 c.0,

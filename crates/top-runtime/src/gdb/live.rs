@@ -137,6 +137,10 @@ impl LiveGdb {
 
     /// Poll the listener and active client without blocking.
     pub(crate) fn poll(&mut self, session: &mut dyn GdbTarget, running: bool) -> LivePoll {
+        if !session.permits_gdb() {
+            self.shutdown(session);
+            return LivePoll::idle();
+        }
         if self.client.is_none() {
             let Ok((stream, _)) = self.listener.accept() else {
                 return LivePoll::idle();
@@ -240,7 +244,10 @@ impl LiveGdb {
                 }
                 Ok(PollPacket::Event(PacketEvent::Packet(payload))) => {
                     dirty = true;
-                    match client.handler.dispatch(session, &payload) {
+                    match client
+                        .handler
+                        .dispatch_at_prompt(session, &payload, running)
+                    {
                         PacketAction::Reply(reply) => {
                             if client.conn.queue_packet(reply.as_bytes(), false).is_err() {
                                 client.handler.clear_all(session);

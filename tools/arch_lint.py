@@ -62,7 +62,7 @@ State and selector rules (ADR-0007 sections 9 and 12.2):
     test-only items are outside the selector checks.
 
 Lock files (ADR-0003 sections 6.1-6.3, 17): once a chip crate or
-tools/tablegen exists, schema.lock, actions.lock and continuations.lock
+tools/tablegen exists, schemas/*.lock, actions.lock and continuations.lock
 must be present at the repository root. Whether a rebuild leaves them
 unchanged needs the generator and is not checked here.
 
@@ -355,7 +355,7 @@ DYN_ALLOWLIST: dict[str, str] = {
 
 # Checked-in generator lock files at the repository root (ADR-0003
 # sections 6.1, 6.2, 6.3). Required once code exists that generates them.
-LOCK_FILES = ("schema.lock", "actions.lock", "continuations.lock")
+LOCK_FILES = ("actions.lock", "continuations.lock")
 
 # Directories whose manifests count as "the benchmark's" for the
 # bench-nostamp rule (ADR-0003 sections 11, 17).
@@ -1071,6 +1071,13 @@ def check_locks(root: Path, errors: list[str]) -> None:
     has_tablegen = any(name in ("tablegen", "top-tablegen") for name in dirs)
     if not (has_chip or has_tablegen):
         return
+    if (root / "schema.lock").exists():
+        errors.append("schema.lock: move legacy rows to schemas/")
+    if not any(
+        path.is_file() and not path.is_symlink() and not path.name.startswith(".")
+        for path in (root / "schemas").glob("*.lock")
+    ):
+        errors.append("schemas/*.lock: missing File schema partitions (ADR-0003 §6.1)")
     for name in LOCK_FILES:
         if not (root / name).is_file():
             errors.append(

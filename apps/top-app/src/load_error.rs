@@ -32,6 +32,7 @@ pub(crate) enum ProblemKind {
     X32CdBoot,
     X32CdFirmware(X32CdFirmwareProblem),
     GbFirmware(top_runtime::launch::gb::GbFirmwareError),
+    LynxFirmware(top_runtime::launch::lynx::LynxFirmwareError),
     X32CdPairing(PairingProblem),
     /// The library entry has no file any more.
     NotInLibrary,
@@ -205,6 +206,7 @@ impl ProblemKind {
                 ),
             },
             Self::GbFirmware(error) => gb_firmware_text(locale, error),
+            Self::LynxFirmware(error) => lynx_firmware_text(locale, error),
             Self::MissingFile => t!(locale => "error-file-missing"),
             Self::NotInLibrary => t!(locale => "error-not-in-library"),
             Self::QueueFailed => t!(locale => "error-queue-failed"),
@@ -292,6 +294,33 @@ fn gb_firmware_text(
         GbFirmwareErrorKind::Unreadable { message, .. } => t!(
             locale => "error-gb-firmware-unreadable",
             role = role.as_str(),
+            detail = message.as_str()
+        ),
+    }
+}
+
+fn lynx_firmware_text(
+    locale: &LocaleSnapshot,
+    error: &top_runtime::launch::lynx::LynxFirmwareError,
+) -> String {
+    use top_runtime::launch::lynx::LynxFirmwareError;
+    let slot = slot_name(locale, top_runtime::firmware::Slot::LynxBoot);
+    match error {
+        LynxFirmwareError::Missing => {
+            t!(locale => "error-lynx-firmware-missing", slot = slot.as_str())
+        }
+        LynxFirmwareError::WrongLength { found, .. } => t!(
+            locale => "error-lynx-firmware-wrong-length",
+            slot = slot.as_str(),
+            expected = top_content::lynx::BOOT_ROM_LEN.to_string(),
+            found = found.to_string()
+        ),
+        LynxFirmwareError::UnknownDigest { .. } => {
+            t!(locale => "error-lynx-firmware-unknown", slot = slot.as_str())
+        }
+        LynxFirmwareError::Unreadable { message, .. } => t!(
+            locale => "error-lynx-firmware-unreadable",
+            slot = slot.as_str(),
             detail = message.as_str()
         ),
     }
@@ -494,6 +523,15 @@ impl Problem {
             firmware: true,
             firmware_system: Some(system),
             ..Self::typed(ProblemKind::GbFirmware(error), "", detail)
+        }
+    }
+
+    pub(crate) fn lynx_firmware(error: top_runtime::launch::lynx::LynxFirmwareError) -> Self {
+        let detail = error.to_string();
+        Self {
+            firmware: true,
+            firmware_system: Some(top_ui::game_list::System::Lynx),
+            ..Self::typed(ProblemKind::LynxFirmware(error), "", detail)
         }
     }
 

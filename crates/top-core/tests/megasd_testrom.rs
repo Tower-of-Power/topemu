@@ -59,7 +59,7 @@ impl FrameSink for Capture {
             return;
         }
         for (i, code) in codes.iter().enumerate() {
-            let offset = span.start + i as u64 * u64::from(span.period) - self.origin;
+            let offset = span.start + i as u64 * span.period - self.origin;
             if self.active.contains(&offset) {
                 self.pending.push(code.0);
             }
@@ -281,21 +281,19 @@ fn authored_megasd_rom_ntsc_and_pal() {
 }
 #[test]
 fn cartridge_schema_version_is_locked() {
-    fn row<S: Stateful>() -> String {
-        format!(
-            "{:08x} {} {:016x}",
-            u32::from_be_bytes(S::CHUNK),
-            S::VERSION,
-            top_state::file::layout::<S::Scalars>()
-        )
-    }
-    let rows = [row::<top_cart::Cartridge>()];
+    type Cart = top_cart::Cartridge;
+    let rows = [(
+        Cart::CHUNK,
+        Cart::VERSION,
+        top_state::file::layout::<<Cart as Stateful>::Scalars>(),
+    )];
     let missing: Vec<_> = rows
-        .iter()
-        .filter(|row| {
-            !include_str!("../../../schema.lock")
-                .lines()
-                .any(|line| line == *row)
+        .into_iter()
+        .filter(|&(tag, version, digest)| {
+            top_state::file::locked_layout(tag, version) != Some(digest)
+        })
+        .map(|(tag, version, digest)| {
+            format!("{:08x} {version} {digest:016x}", u32::from_be_bytes(tag))
         })
         .collect();
     assert!(missing.is_empty(), "missing schema rows: {missing:?}");

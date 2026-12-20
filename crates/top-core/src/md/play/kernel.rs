@@ -516,8 +516,8 @@ impl Facts {
 /// A membership test needs no rounded timestamp. Keep the receiver's phase
 /// (U-0059), including clocks whose first edge is later than this request.
 fn on_grid(clock: top_time::ClockDef, at: u64) -> bool {
-    let phase = u64::from(clock.phase);
-    let result = at >= phase && (at - phase) % u64::from(clock.period.get()) == 0;
+    let phase = clock.phase;
+    let result = at >= phase && (at - phase) % clock.period.get() == 0;
     #[cfg(any(test, feature = "calendar-verify"))]
     assert_eq!(result, super::super::align_clock(clock, at) == at);
     result
@@ -528,11 +528,11 @@ fn grid_membership_keeps_nonzero_receiver_phases() {
     for period in [1, 21, 45] {
         for phase in 0..period {
             let clock = top_time::ClockDef {
-                period: core::num::NonZeroU32::new(period).unwrap(),
+                period: core::num::NonZeroU64::new(period).unwrap(),
                 phase,
                 ..crate::md::RESETS[0].clock
             };
-            for at in (0..=u64::from(period) * 3).chain((u64::MAX - 150)..u64::MAX) {
+            for at in (0..=period * 3).chain((u64::MAX - 150)..u64::MAX) {
                 assert_eq!(
                     on_grid(clock, at),
                     super::super::align_clock(clock, at) == at

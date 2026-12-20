@@ -201,9 +201,8 @@ pub(super) fn input_layout_or_default(family: Option<top_content::Family>) -> La
 
 const fn input_layout(family: top_content::Family) -> Layout {
     match family {
-        top_content::Family::S32x | top_content::Family::MegaDrive | top_content::Family::Lynx => {
-            Layout::MegaDrive
-        }
+        top_content::Family::S32x | top_content::Family::MegaDrive => Layout::MegaDrive,
+        top_content::Family::Lynx => Layout::Lynx,
         top_content::Family::GameBoy | top_content::Family::GameBoyColor => Layout::GameBoy,
         top_content::Family::MasterSystem
         | top_content::Family::Sg1000
@@ -334,6 +333,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             || self.import.is_some()
             || self.dialog.is_some()
             || self.disc_prompt.is_some()
+            || self.lynx_geometry_prompt.is_some()
             || self.link_prompt.is_some()
             || self.link_picker.is_some()
             || self.xband_prompt.is_some()
@@ -349,6 +349,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             || self.import.is_some()
             || self.dialog.is_some()
             || self.disc_prompt.is_some()
+            || self.lynx_geometry_prompt.is_some()
             || self.link_prompt.is_some()
             || self.link_picker.is_some()
             || self.xband_prompt.is_some()

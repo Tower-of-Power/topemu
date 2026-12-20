@@ -107,13 +107,12 @@ impl crate::av::AudioSink for Output {
 }
 impl crate::av::FrameSink for Output {
     fn span(&mut self, span: crate::av::Span, codes: &[crate::av::PixelCode]) {
-        self.video.extend(codes.iter().enumerate().map(|(i, v)| {
-            (
-                span.raster,
-                span.start + i as u64 * u64::from(span.period),
-                v.0,
-            )
-        }));
+        self.video.extend(
+            codes
+                .iter()
+                .enumerate()
+                .map(|(i, v)| (span.raster, span.start + i as u64 * span.period, v.0)),
+        );
     }
 }
 #[test]
