@@ -8,7 +8,7 @@ use top_bus::{
 };
 use top_clio::{
     Clio, ClioReadOutcome, ClioWriteOutcome, DSPPGW_RESET, DSPPGW_RUN, DsppHostMirror,
-    DsppResetKind,
+    DsppResetKind, XbusCpuWriteOp,
 };
 use top_dspp::Dspp;
 use top_madam::{
@@ -553,6 +553,7 @@ impl TdoBus {
         let done = self.advance_xbus_dma_descriptors(
             cur_addr,
             cur_len,
+            state.dma_write,
             state.dma_use_xfrcnt,
             xfrcnt,
             count,
@@ -585,12 +586,12 @@ impl TdoBus {
         }
         let cur_addr = self.madam.peek_word(MADAM_XBUS_CUR_ADDR);
         let cur_len = self.madam.peek_word(MADAM_XBUS_CUR_LEN);
-        if cur_len != MADAM_DMA_EXHAUSTED {
+        if (cur_len & 0x8000_0000) == 0 {
             return Some((cur_addr, cur_len));
         }
         let next_addr = self.madam.peek_word(MADAM_XBUS_NEXT_ADDR);
         let next_len = self.madam.peek_word(MADAM_XBUS_NEXT_LEN);
-        if next_addr != 0 && next_len != MADAM_DMA_EXHAUSTED {
+        if next_addr != 0 && (next_len & 0x8000_0000) == 0 {
             self.madam.write_word(MADAM_XBUS_CUR_ADDR, next_addr);
             self.madam.write_word(MADAM_XBUS_CUR_LEN, next_len);
             self.madam.write_word(MADAM_XBUS_NEXT_ADDR, 0);
@@ -606,6 +607,7 @@ impl TdoBus {
         &mut self,
         cur_addr: u32,
         cur_len: u32,
+        dma_write: bool,
         use_xfrcnt: bool,
         xfrcnt: u32,
         count: usize,
@@ -623,12 +625,15 @@ impl TdoBus {
         let next_addr = self.madam.peek_word(MADAM_XBUS_NEXT_ADDR);
         let next_len = self.madam.peek_word(MADAM_XBUS_NEXT_LEN);
 
-        if !xfr_done && eol && next_addr != 0 && next_len != MADAM_DMA_EXHAUSTED {
+        if !xfr_done && eol && next_addr != 0 && (next_len & 0x8000_0000) == 0 {
             self.madam.write_word(MADAM_XBUS_CUR_ADDR, next_addr);
             self.madam.write_word(MADAM_XBUS_CUR_LEN, next_len);
             self.madam.write_word(MADAM_XBUS_NEXT_ADDR, 0);
             self.madam
                 .write_word(MADAM_XBUS_NEXT_LEN, MADAM_DMA_EXHAUSTED);
+            if !dma_write || (self.clio.dma_mode() & CLIO_INT0_DEXINT) != 0 {
+                self.clio.raise_int0(CLIO_INT0_DEXINT);
+            }
             false
         } else {
             self.madam.write_word(MADAM_XBUS_CUR_ADDR, new_addr);
@@ -1128,21 +1133,7 @@ impl TdoBus {
                 self.board.soft_reset_at = cycle_end;
             }
             ClioWriteOutcome::Xbus { op, dev_sel } => {
-                if !self.clio.dipir_allows_write(op, dev_sel) {
-                    self.madam.record_abort(abort::CLIOT);
-                    return CycleStatus::BusError;
-                }
-                let timing = self.drive_timing(effect_tick);
-                if self
-                    .xbus
-                    .cpu_write(&mut self.drive, op, dev_sel, timing)
-                    .is_err()
-                {
-                    self.madam.record_abort(abort::CLIOT);
-                    return CycleStatus::BusError;
-                }
-                self.fence_xbus_dma();
-                self.clio.set_exint(self.xbus.exint_asserted(&self.drive));
+                return self.write_clio_xbus(op, dev_sel, effect_tick);
             }
             ClioWriteOutcome::FifoInit(mask) => {
                 for ch in 0..13 {
@@ -1200,6 +1191,41 @@ impl TdoBus {
             }
             ClioWriteOutcome::Unmapped => {}
         }
+        self.update_video_setup_latch();
+        CycleStatus::Ok
+    }
+
+    fn write_clio_xbus(
+        &mut self,
+        op: XbusCpuWriteOp,
+        dev_sel: u8,
+        effect_tick: u64,
+    ) -> CycleStatus {
+        if !self.clio.dipir_allows_write(op, dev_sel) {
+            self.madam.record_abort(abort::CLIOT);
+            return CycleStatus::BusError;
+        }
+        if matches!(op, XbusCpuWriteOp::Poll(_) | XbusCpuWriteOp::CmdStat(_))
+            && (dev_sel & 0x0F) == 0
+            && self.drive.peek_media_access()
+        {
+            let _ = self.clio.record_dipir(dev_sel);
+            if !self.clio.dipir_allows_write(op, dev_sel) {
+                self.madam.record_abort(abort::CLIOT);
+                return CycleStatus::BusError;
+            }
+        }
+        let timing = self.drive_timing(effect_tick);
+        if self
+            .xbus
+            .cpu_write(&mut self.drive, op, dev_sel, timing)
+            .is_err()
+        {
+            self.madam.record_abort(abort::CLIOT);
+            return CycleStatus::BusError;
+        }
+        self.fence_xbus_dma();
+        self.clio.set_exint(self.xbus.exint_asserted(&self.drive));
         self.update_video_setup_latch();
         CycleStatus::Ok
     }
