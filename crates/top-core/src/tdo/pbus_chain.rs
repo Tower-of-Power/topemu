@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Control Port link (PBUS spec §§1–8).
 //!
-//! 1. Load applies pending host topology, snapshots the input packets, and
+//! 1. `Load` applies pending host topology, snapshots the input packets, and
 //!    transfers output bits using the previous topology. Empty slots have
 //!    no wire length. Packets shift MSB first, followed by pull-up bits.
 //! 2. A MADAM beat unloads the old word and starts shifting the next one.
@@ -13,7 +13,7 @@
 //!
 //! Timing uses the approximate FZ-1 load and fast clock intervals on the fixed
 //! 25 MHz grid. Exact clock behavior remains U-1070. Changes to host topology
-//! take effect together at Load (U-1071 tracks physical hot-plug behavior).
+//! take effect together at `Load` (U-1071 tracks physical hot-plug behavior).
 //! The analog headphone path is U-1076.
 //!
 //! References: `pbus.rs:116–223,301–539`, ADR-0026 D4–D6.
@@ -209,7 +209,7 @@ impl TdoPbusState {
         }
     }
 
-    /// Unload the previous wire word and start Load or the next fast shift.
+    /// Unload the previous wire word and start `Load` or the next fast shift.
     pub(super) fn exchange_word(&mut self, at: u64, clock: u64, send: u32, complete: bool) -> u32 {
         let first = !self.frame_open;
         let receive = if first { u32::MAX } else { self.shift_word };

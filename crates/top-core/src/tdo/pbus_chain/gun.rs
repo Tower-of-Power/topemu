@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
 //! `GameGun` optical acquisition (PBUS spec §6).
 //!
-//! 1. Load transfers the preceding capture to the packet and arms the next
+//! 1. `Load` transfers the preceding capture to the packet and arms the next
 //!    sample. The sensor fires once when CLIO enters the calibrated aim dot.
 //! 2. Use the SDK's profile-specific timer value and the implied 20 MHz
 //!    rate to locate that dot relative to the nominal field origin. The
 //!    PBUS packet records the calibrated counter with 31 pulses for an
 //!    on-screen sample and zero for a miss. The beam only gates capture.
-//! 3. CLIO settles before a coincident PBUS Load. The gun has no console
+//! 3. CLIO settles before a coincident PBUS `Load`. The gun has no console
 //!    interrupt or console H/V counter latch.
 //!
 //! The on-screen sample assumes illumination. Exact counter reset phase,

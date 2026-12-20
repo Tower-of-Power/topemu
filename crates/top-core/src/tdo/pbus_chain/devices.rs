@@ -3,7 +3,7 @@
 //! 16/2 (pad, retail arcade stick), 32/2 (mouse), 40/8 (gun), 72/24
 //! (flightstick), and 24/8 (arcade pod).
 //!
-//! 1. Mouse deltas accumulate in signed host units. Load clips each axis to
+//! 1. Mouse deltas accumulate in signed host units. `Load` clips each axis to
 //!    its signed 10-bit range and consumes the entire accumulator.
 //! 2. A flightstick has three 10-bit channels. Z is the throttle.
 //! 3. Arcade cabinet controls extend the pad packet. Retail fighting sticks
@@ -37,7 +37,7 @@ pub enum TdoController {
     /// Standard 3DO pad.
     Pad { buttons: u16 },
     /// Four buttons in order Left, Middle, Right, Shift from bit zero up.
-    /// Each submission adds its relative deltas to the current Load interval.
+    /// Each submission adds its relative deltas to the current `Load` interval.
     Mouse { buttons: u8, dx: i32, dy: i32 },
     /// Trigger, Service, Coin, Start, Option/Holster from bit zero up.
     /// Aim is [X, Y] in SDK pixels and field lines from the picture origin

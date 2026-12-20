@@ -825,9 +825,9 @@ impl System<Tdo> {
 
     /// Submits held controls or swaps the device in a zero-indexed PBUS slot.
     ///
-    /// The next Load applies the latest device type, buttons and absolute
-    /// axes. Mouse deltas accumulate between Loads. A gun's aim is armed
-    /// at Load and the next capture is reported on the following Load.
+    /// The next `Load` applies the latest device type, buttons and absolute
+    /// axes. Mouse deltas accumulate between `Load` edges. A gun's aim is armed
+    /// at `Load` and the next capture is reported on the following `Load`.
     /// Pass `None` to disconnect the device. Returns false for an invalid
     /// slot. A swap leaves the current serial packet intact.
     pub fn tdo_set_controller(&mut self, slot: u8, host: Option<TdoController>) -> bool {
