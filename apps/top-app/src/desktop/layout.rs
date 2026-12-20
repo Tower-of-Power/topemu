@@ -367,6 +367,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 self.shell.library.view.system,
             );
             let (active_options, active_meta) = self.options.resolve(active_system);
+            // The Shader row shows the page system's resolved global entry
+            // (#1223); the stored map is only copied while the window is open
+            // and that entry differs from the legacy one.
+            let global = if self.settings_window.is_open() {
+                crate::shading::settings_global_view(&config.options, active_system)
+            } else {
+                std::borrow::Cow::Borrowed(&config.options)
+            };
             let running_options = self
                 .game
                 .as_ref()
@@ -422,7 +430,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     shared_console_note: active_meta.shared_console,
                     shared_controls_note: active_meta.shared_controls,
                     system_note,
-                    global: &config.options,
+                    global: &*global,
                     per_game: &config.game_options,
                     running_game: self.game.as_ref().map(|game| game.key.as_str()),
                     integrity_mode: status.is_some_and(|status| status.integrity),
@@ -441,6 +449,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     audience: self.audience,
                 },
             );
+            crate::shading::scope_shader_changes(&mut changes, active_meta.shader_key);
             if let Some(import) = &self.import
                 && notice::importing(ui, &import.label())
             {

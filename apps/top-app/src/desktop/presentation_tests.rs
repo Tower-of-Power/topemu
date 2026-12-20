@@ -115,6 +115,76 @@ fn opening_a_game_restores_its_saved_shader_and_accepts_changes() {
     app.close().unwrap();
 }
 
+/// A system's global entry (#1223) refreshes a running game of that system
+/// live; another system's entry, 32X CD's and Neo Geo CD's among them,
+/// leaves it alone; the game's own `shader` wins over both and "Use
+/// global" (removal) falls back through the system entry to the legacy one.
+#[test]
+fn a_system_shader_edit_refreshes_only_a_running_game_of_that_system() {
+    use crate::shading::shader_key;
+    use top_ui::game_list::System;
+    let scratch = Scratch::new("desktop-system-shader");
+    let cart = counter(b'P');
+    let rom = write(&scratch.0, "test.bin", &cart);
+    let key = game_key(&cart);
+    let global = |entry: &str, value: Option<&str>| SettingsChange {
+        game: None,
+        key: entry.into(),
+        value: value.map(str::to_owned),
+        apply: ApplySetting::Stored,
+    };
+    let per_game = |value: Option<&str>| SettingsChange {
+        game: Some(key.clone()),
+        key: SHADER_KEY.into(),
+        value: value.map(str::to_owned),
+        apply: ApplySetting::Stored,
+    };
+    let md = shader_key(System::MegaDrive);
+    let mut app = desktop(&scratch.0.join("config"));
+    app.config
+        .settings
+        .options
+        .insert(SHADER_KEY.into(), "scanlines".into());
+    app.open(&rom).unwrap();
+    assert_eq!(
+        super::settings_ui::running_system(app.game.as_ref().unwrap()),
+        System::MegaDrive
+    );
+    assert_eq!(app.shader, Some("scanlines"));
+
+    for other in [System::NeoGeoCd, System::X32Cd, System::S32x, System::MegaCd] {
+        app.apply(global(shader_key(other), Some("scale4x"))).unwrap();
+        assert_eq!(app.shader, Some("scanlines"), "{other:?}");
+    }
+    app.apply(global(md, Some("scale2x"))).unwrap();
+    assert_eq!(app.shader, Some("scale2x"));
+    // An explicit off at the system layer stays off.
+    app.apply(global(md, Some("off"))).unwrap();
+    assert_eq!(app.shader, None);
+
+    app.apply(per_game(Some("scale4x"))).unwrap();
+    assert_eq!(app.shader, Some("scale4x"));
+    assert_eq!(
+        app.config.settings.game_options[&key].get(SHADER_KEY).map(String::as_str),
+        Some("scale4x")
+    );
+    app.apply(global(md, Some("scale2x"))).unwrap();
+    assert_eq!(app.shader, Some("scale4x"), "the game's override wins");
+    app.apply(per_game(Some("off"))).unwrap();
+    assert_eq!(app.shader, None, "an explicit game off stays off");
+
+    app.apply(per_game(None)).unwrap();
+    assert_eq!(app.shader, Some("scale2x"));
+    app.apply(global(md, None)).unwrap();
+    assert_eq!(app.shader, Some("scanlines"));
+    assert_eq!(
+        app.config.settings.options.get(SHADER_KEY).map(String::as_str),
+        Some("scanlines"),
+        "no migration pass rewrites the legacy entry"
+    );
+    app.close().unwrap();
+}
+
 #[test]
 fn dither_settings_are_per_system_and_game_and_never_reach_the_core() {
     use crate::shading::{DITHER_32X, DITHER_MD, DITHER_SMS};
