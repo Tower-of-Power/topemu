@@ -77,6 +77,8 @@ U-2065 through U-2071 were filed from the [Game Boy link, pair, IR and printer s
 
 U-2072 through U-2075 were filed from the [Super Game Boy (ICD2) spec](../../crates/top-core/src/gb/sgb.rs) (issue #780) on 2026-12-20.
 
+U-2018 through U-2023 were filed from the [Barcode Boy](../../crates/top-core/src/gb/barcode.rs) and [Pocket Sonar](../../crates/top-core/src/gb/cart/sonar.rs) specs (issue #821). They use free PPU-range numbers because the cartridge and peripheral ranges are fully filed.
+
 U-2200..U-2269 are reserved for M-LYNX (Atari Lynx, epic #370, 2026-12-20): CPU U-2200..2209, Mikey U-2210..2229, Suzy U-2230..2249, cartridge U-2250..2259, I/O U-2260..2269.
 
 U-2200 through U-2209 were filed from the [Lynx CPU specification](../../crates/top-6502/src/lib.rs) (issue #379).

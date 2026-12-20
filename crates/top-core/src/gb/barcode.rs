@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! Barcode Boy — Sofel scanner, Namcot release T4907892052024 (set 1).
 //!
 //! ## Used in
@@ -67,10 +68,10 @@
 //!    phase starts one reader-clocked send. The guest arms external mode
 //!    and rearms it for each byte. The reader ignores guest data during the
 //!    send in the compatibility profile. The second ETX ends the send and
-//!    requires discovery again. After sending, unrelated internal-clock
-//!    polls read `$FF` until a discovery request starts. The usual first
-//!    request is `$10`, which is exchange 1 of the new handshake. GBE+ also
-//!    accepts `$07` as a restart cue, which the compatibility profile keeps
+//!    enters post-send idle. In that state, a console-clocked `$10` or
+//!    `$07` counts as exchange 1 of a new discovery. Every other
+//!    console-clocked byte receives `$FF` and leaves the reader idle.
+//!    Power-on discovery starts at position 1 and accepts any first byte
 //!    (single-source, \[2]\[4]).
 //!
 //! 3. **Record framing.** The payload is the original thirteen ASCII digits

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! Bandai Pocket Sonar — DMG-P-AHWJ, cartridge PCB 020310E4-00-1.
 //!
 //! ## Used in
@@ -90,16 +91,16 @@
 //!    and U-2022).
 //!
 //! 4. **Software controls and echo interpretation.** Range and zoom affect
-//!    the game's bus-read cadence. Baxter reports these approximate reads
-//!    per vertical 96-pixel strip, sometimes separated by several LCD
-//!    refreshes. They describe the driver's schedule and give synthetic
-//!    tests representative read counts. No sample frequency or minimum
+//!    the game's bus-read cadence. Baxter reports approximate mean read
+//!    counts per vertical 96-pixel strip. Reads for a single strip can span
+//!    several LCD refreshes. The counts give synthetic tests a representative
+//!    polling workload. No sample frequency or minimum
 //!    hardware turnaround follows from them (single-source, \[1]\[3]).
 //!
 //!    ```text
-//!    Range setting (m)      2    5   10    15   20   30
-//!    Reads, zoom off     188  196  198  199.4 199  200
-//!    Reads, zoom on      176  192  196  198   198  199
+//!    Range setting (m)         2    5   10     15   20   30
+//!    Mean reads, zoom off    188  196  198  199.4  199  200
+//!    Mean reads, zoom on     176  192  196    198  198  199
 //!    ```
 //!
 //!    Controlled samples show the guest treating a `$00` sample as a
