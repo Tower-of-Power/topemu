@@ -7,7 +7,7 @@
 
 use top_state::{Pod, StateError};
 
-use super::{discrete::DiscreteState, mmc1::Mmc1State, mmc3::Mmc3State};
+use super::{discrete::DiscreteState, fme7::Fme7State, mmc1::Mmc1State, mmc3::Mmc3State};
 
 /// Nametable wiring. The first three discriminants are used by Core1 identities.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -144,13 +144,13 @@ pub const fn ciram_index(addr14: u16, mirroring: Mirroring) -> usize {
 
 /// File chunk holding board-specific latch state.
 pub const NESC_CHUNK: [u8; 4] = *b"NESC";
-/// Cartridge layout including mapper 1 serial state.
-pub const NESC_VERSION: u16 = 3;
+/// Cartridge layout including mapper 69 control and IRQ latches.
+pub const NESC_VERSION: u16 = 4;
 
 /// Cartridge continuation, tagged independently of the console's bus state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub struct NesCartState {
-    /// 0 = NROM, 1 = discrete, 2 = mapper 4 or 206, 3 = mapper 1.
+    /// 0 = NROM, 1 = discrete, 2 = mapper 4 or 206, 3 = mapper 1, 4 = mapper 69.
     #[id(1)]
     pub kind: u8,
     #[id(2)]
@@ -159,6 +159,8 @@ pub struct NesCartState {
     pub mmc3: Mmc3State,
     #[id(4)]
     pub mmc1: Mmc1State,
+    #[id(5)]
+    pub fme7: Fme7State,
 }
 
 impl NesCartState {
@@ -170,6 +172,7 @@ impl NesCartState {
             discrete: DiscreteState::cold(Mirroring::Horizontal),
             mmc3: Mmc3State::cold(Mirroring::Horizontal),
             mmc1: Mmc1State::cold(),
+            fme7: Fme7State::cold(Mirroring::Vertical),
         }
     }
 
@@ -184,13 +187,26 @@ impl NesCartState {
             1 => {
                 self.mmc3 == cold.mmc3
                     && self.mmc1 == cold.mmc1
+                    && self.fme7 == cold.fme7
                     && Mirroring::from_u8(self.discrete.mirroring).is_some()
             }
             2 => {
-                self.discrete == cold.discrete && self.mmc1 == cold.mmc1 && self.mmc3.valid_shape()
+                self.discrete == cold.discrete
+                    && self.mmc1 == cold.mmc1
+                    && self.fme7 == cold.fme7
+                    && self.mmc3.valid_shape()
             }
-            3 if self.discrete == cold.discrete && self.mmc3 == cold.mmc3 => {
+            3 if self.discrete == cold.discrete
+                && self.mmc3 == cold.mmc3
+                && self.fme7 == cold.fme7 =>
+            {
                 return self.mmc1.validate();
+            }
+            4 => {
+                self.discrete == cold.discrete
+                    && self.mmc3 == cold.mmc3
+                    && self.mmc1 == cold.mmc1
+                    && self.fme7.is_valid()
             }
             _ => false,
         };
