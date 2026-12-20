@@ -131,6 +131,7 @@
 
 use alloc::boxed::Box;
 use sha1::{Digest, Sha1};
+use sha2::Sha256;
 use top_sm83::Registers;
 use top_state::Pod;
 
@@ -195,10 +196,22 @@ impl BootRole {
 pub enum BootClass {
     /// User-supplied official boot ROM verified by SHA-1.
     Official = 0,
-    /// Project-authored open or test-only boot ROM executed from `$0000`.
+    /// Project-authored test-only boot stub executed from `$0000`.
     TestStub = 1,
     /// Fast deterministic handover at PC `$0100` without executing a boot ROM.
     DeterministicHandover = 2,
+    /// Project-authored reproducible RGBDS open boot ROM (`firmware/gb-boot`),
+    /// ineligible for ADR-0005 claims until separately qualified by the gate.
+    Open = 3,
+}
+
+impl BootClass {
+    /// Whether this firmware provenance class is eligible for ADR-0005
+    /// Hardcore, Ranked and Verify claims without separate gate qualification.
+    #[must_use]
+    pub const fn claim_eligible(self) -> bool {
+        matches!(self, Self::Official)
+    }
 }
 
 /// One official boot ROM identity entry (`firmware/gb-boot/README.md`).
@@ -277,6 +290,49 @@ pub const OFFICIAL_CATALOG: [OfficialBootEntry; 8] = [
     },
 ];
 
+/// One project-authored open boot ROM identity entry (`firmware/gb-boot`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct OpenBootEntry {
+    pub role: BootRole,
+    pub len: usize,
+    pub sha1: [u8; 20],
+    pub sha256: [u8; 32],
+    /// Open boot ROMs stay ineligible for ADR-0005 claims until qualified.
+    pub claim_eligible: bool,
+}
+
+/// Project-authored open boot ROM catalogue (`firmware/gb-boot`, digests only).
+pub const OPEN_CATALOG: [OpenBootEntry; 2] = [
+    OpenBootEntry {
+        role: BootRole::Dmg,
+        len: MONO_BOOT_LEN,
+        sha1: [
+            0xa2, 0xe1, 0xbe, 0x3a, 0xde, 0xa2, 0x45, 0xc9, 0x16, 0x4d, 0xdc, 0x60, 0xfa, 0xf2,
+            0x6f, 0xa3, 0xf8, 0xf8, 0xa9, 0x7b,
+        ],
+        sha256: [
+            0x71, 0x4a, 0x84, 0xad, 0x03, 0xbc, 0xd4, 0x7a, 0xad, 0x0a, 0x2c, 0x39, 0x2e, 0x76,
+            0x97, 0xdf, 0x09, 0xad, 0x9e, 0x7c, 0x8f, 0x75, 0x26, 0x94, 0x69, 0x77, 0x44, 0xb1,
+            0xcc, 0x6f, 0x59, 0xd3,
+        ],
+        claim_eligible: false,
+    },
+    OpenBootEntry {
+        role: BootRole::Mgb,
+        len: MONO_BOOT_LEN,
+        sha1: [
+            0xdf, 0x98, 0x10, 0x97, 0xb8, 0xdc, 0xbb, 0x3d, 0xed, 0x4a, 0xae, 0xde, 0xef, 0xd9,
+            0x9d, 0xdb, 0xbb, 0x1e, 0x50, 0x10,
+        ],
+        sha256: [
+            0xef, 0x45, 0x88, 0x89, 0x36, 0x5b, 0x1f, 0xd5, 0x40, 0xde, 0xbe, 0xf0, 0xc1, 0xd7,
+            0xe4, 0x9c, 0x87, 0xdf, 0x9a, 0x46, 0x63, 0xc5, 0xcc, 0x96, 0xe2, 0x68, 0xe4, 0x6c,
+            0x10, 0xf2, 0x42, 0x6d,
+        ],
+        claim_eligible: false,
+    },
+];
+
 /// Boot ROM validation errors.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BootError {
@@ -314,11 +370,45 @@ pub fn resolve_official(role: BootRole, bytes: &[u8]) -> Result<OfficialBootEntr
     Ok(entry)
 }
 
+/// Resolve a project-authored open boot ROM strictly by byte length, SHA-1,
+/// and SHA-256 digest.
+///
+/// # Errors
+/// Rejects wrong lengths, unrecognized digests (including official images),
+/// and valid open images belonging to a different role.
+pub fn resolve_open(role: BootRole, bytes: &[u8]) -> Result<OpenBootEntry, BootError> {
+    let expected = role.expected_len();
+    if bytes.len() != expected {
+        return Err(BootError::WrongLength {
+            expected,
+            found: bytes.len(),
+        });
+    }
+    let sha1: [u8; 20] = Sha1::digest(bytes).into();
+    let sha256: [u8; 32] = Sha256::digest(bytes).into();
+    let Some(entry) = OPEN_CATALOG
+        .into_iter()
+        .find(|entry| entry.len == bytes.len() && entry.sha1 == sha1 && entry.sha256 == sha256)
+    else {
+        return Err(BootError::UnknownDigest(sha1));
+    };
+    if entry.role != role {
+        return Err(BootError::WrongRole {
+            expected: role,
+            found: entry.role,
+        });
+    }
+    Ok(entry)
+}
+
 /// Boot configuration supplied at `System<Gb>` power-on.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum BootSource {
     /// Run a verified user-supplied official boot ROM from PC `$0000`.
     Official(Box<[u8]>),
+    /// Run a verified project-authored open boot ROM from PC `$0000`
+    /// (`firmware/gb-boot`; ineligible for ADR-0005 claims until qualified).
+    Open(Box<[u8]>),
     /// Run a project-authored test-only boot stub from PC `$0000`.
     TestStub(Box<[u8]>),
     /// Start directly at the R-SYS/R-BOOT deterministic handover cut (PC `$0100`).
@@ -347,6 +437,15 @@ impl BootRom {
                 Ok(Self {
                     role,
                     class: BootClass::Official,
+                    sha1: entry.sha1,
+                    rom: Some(bytes),
+                })
+            }
+            BootSource::Open(bytes) => {
+                let entry = resolve_open(role, &bytes)?;
+                Ok(Self {
+                    role,
+                    class: BootClass::Open,
                     sha1: entry.sha1,
                     rom: Some(bytes),
                 })
@@ -380,6 +479,13 @@ impl BootRom {
     #[must_use]
     pub const fn has_rom(&self) -> bool {
         self.rom.is_some()
+    }
+
+    /// Whether this bound firmware provenance is eligible for ADR-0005 claims
+    /// without separate gate qualification.
+    #[must_use]
+    pub const fn claim_eligible(&self) -> bool {
+        self.class.claim_eligible()
     }
 
     /// Whether `addr` falls inside the boot ROM overlay window for `profile`.

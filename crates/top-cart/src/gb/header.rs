@@ -5,9 +5,12 @@ use super::{
     Provenance, ResolveError, RtcKind, UnsupportedMapper,
 };
 
-const LOGO: core::ops::Range<usize> = 4..0x34;
 const HEADER: core::ops::Range<usize> = 0x100..0x150;
 
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "parsed header capability flags"
+)]
 #[derive(Clone, Copy)]
 pub(super) struct Header {
     pub cgb_flag: u8,

@@ -502,6 +502,10 @@ pub enum RtcKind {
     Tama5,
 }
 
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "cartridge peripheral capability flags"
+)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Peripherals {
     pub rumble: bool,
@@ -569,6 +573,7 @@ impl BoardProfile {
     }
 }
 
+#[allow(clippy::struct_excessive_bools, reason = "resolver diagnostic flags")]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Diagnostics {
     pub bad_header_checksum: bool,

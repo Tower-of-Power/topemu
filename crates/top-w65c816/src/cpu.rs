@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
+mod state;
+
 use crate::{
     CycleCompletion, CycleKind, CycleProposal, Dormant, InterruptLines, Registers,
     alu::{I, M, Width, X},
@@ -7,8 +9,9 @@ use crate::{
 
 pub(crate) const ADDRESS_MASK: u32 = 0xff_ffff;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) enum Interrupt {
+    #[default]
     Abort,
     Nmi,
     Irq,
@@ -103,7 +106,7 @@ impl Transfer {
 
 /// Complete, cloneable CPU state, including the in-flight transfer and
 /// instruction continuation. Taking or restoring a clone does not access the bus.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Cpu {
     pub(crate) regs: Registers,
     checkpoint: Registers,
@@ -116,8 +119,8 @@ pub struct Cpu {
     pub(crate) stage: Stage,
     pub(crate) interrupt: Option<Interrupt>,
     queue: [Transfer; 8],
-    head: usize,
-    len: usize,
+    head: u8,
+    len: u8,
     proposal: Option<CycleProposal>,
     last_address: u32,
     lines: InterruptLines,
@@ -185,6 +188,31 @@ impl Cpu {
         }
     }
 
+    /// Cancel an outstanding transfer and schedule a hardware reset sequence.
+    pub fn reset(&mut self) {
+        self.proposal = None;
+        self.reset_pending = true;
+        self.lines = InterruptLines::default();
+    }
+
+    /// Construct a powered-on core using the board's deterministic register fill.
+    #[must_use]
+    pub fn power_on(regs: Registers) -> Self {
+        let mut cpu = Self::from_registers(regs);
+        cpu.reset();
+        cpu
+    }
+
+    /// Program address of the current instruction's first byte.
+    #[must_use]
+    pub const fn instruction_address(&self) -> u32 {
+        if self.at_instruction_boundary() {
+            self.program_address()
+        } else {
+            Self::bank(self.checkpoint.k, self.checkpoint.pc)
+        }
+    }
+
     /// Current architectural register values.
     #[must_use]
     pub const fn registers(&self) -> Registers {
@@ -222,7 +250,7 @@ impl Cpu {
         if self.at_instruction_boundary() && !self.start_boundary() {
             return None;
         }
-        let mut transfer = self.queue[self.head];
+        let mut transfer = self.queue[usize::from(self.head)];
         if self.stage == Stage::Implied && self.sample_interrupt().is_some() {
             transfer = Self::dummy_program(self.program_address());
         }
@@ -256,7 +284,7 @@ impl Cpu {
             return true;
         }
 
-        let transfer = self.queue[self.head];
+        let transfer = self.queue[usize::from(self.head)];
         self.head += 1;
         match transfer.effect {
             Effect::None => {}
@@ -402,7 +430,7 @@ impl Cpu {
     }
 
     pub(crate) fn enqueue(&mut self, cycle: Transfer) {
-        self.queue[self.len] = cycle;
+        self.queue[usize::from(self.len)] = cycle;
         self.len += 1;
     }
 

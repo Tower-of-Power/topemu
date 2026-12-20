@@ -225,3 +225,10 @@ impl Observer for SharedObserver<'_> {
         self.0.registers(regs);
     }
 }
+
+impl top_core::snes::DebugObserver for SharedObserver<'_> {
+    fn cpu_access(&mut self, beat: top_core::snes::BusBeat) -> bool {
+        top_core::snes::logical_access(beat)
+            .is_some_and(|event| matches!(self.0.probe(&event, false), Flow::Stop(_)))
+    }
+}

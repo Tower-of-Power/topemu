@@ -556,6 +556,10 @@ pub trait CartInspect {
     fn cartridge_features(&self) -> CartFeatures;
 }
 
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "cartridge hardware feature flags"
+)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CartFeatures {
     pub battery: bool,

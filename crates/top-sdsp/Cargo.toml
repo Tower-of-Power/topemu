@@ -9,3 +9,9 @@ description = "Sony S-DSP 8-voice BRR audio DSP core (SNES / Super Famicom) for 
 
 [lints]
 workspace = true
+
+[dependencies]
+top-state = { path = "../top-state" }
+
+[dev-dependencies]
+top-spc700 = { path = "../top-spc700" }

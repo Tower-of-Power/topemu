@@ -2414,3 +2414,13 @@ pub trait Probe {
         Err(DebugError::Unsupported)
     }
 }
+
+/// S-CPU source and address spaces of the native SNES probe.
+pub mod snes {
+    use super::{AddressSpace, SourceId};
+    pub const CPU: SourceId = SourceId(0);
+    pub const LOGICAL: AddressSpace = AddressSpace(0);
+    pub const WRAM: AddressSpace = AddressSpace(1);
+    pub const SRAM: AddressSpace = AddressSpace(2);
+    pub const ROM: AddressSpace = AddressSpace(3);
+}

@@ -28,6 +28,7 @@ pub use top_probe::{
 };
 mod board_choice;
 mod debug;
+pub use debug::snes::SnesDebugSession;
 mod palette;
 pub use debug::cdl::{PhysicalCdl, PhysicalCdlSpace};
 pub use debug::lspc::cartridge_lspc_view;

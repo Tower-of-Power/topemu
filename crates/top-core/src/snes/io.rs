@@ -1,0 +1,237 @@
+// SPDX-License-Identifier: MPL-2.0
+//! 5A22 interrupt timing and controller shift registers (board §§5–6).
+
+use super::ppu::Raster;
+use top_state::pod_struct;
+
+#[derive(Clone, Copy)]
+#[allow(clippy::struct_excessive_bools)] // Independent hardware latches.
+pub(super) struct Io {
+    pub(super) enable: u8,
+    pub(super) wrio: u8,
+    pub(super) h_target: u16,
+    pub(super) v_target: u16,
+    h_counter: u16,
+    v_counter: u16,
+    pub(super) nmi: bool,
+    pub(super) nmi_pending: bool,
+    pub(super) irq: bool,
+    pub(super) irq_pin: bool,
+    irq_match: bool,
+    irq_at: Option<u64>,
+    manual: bool,
+    auto_strobe: bool,
+    pub(super) busy: bool,
+    joy_at: Option<u64>,
+    joy_step: u8,
+    sampled: [u8; 2],
+    pub(super) pad: [Option<u16>; 2],
+    shift: [u16; 2],
+    pub(super) joy: [u16; 4],
+}
+
+pod_struct!(Io {
+    1 => enable: u8, 2 => wrio: u8, 3 => h_target: u16, 4 => v_target: u16,
+    5 => h_counter: u16, 6 => v_counter: u16, 7 => nmi: bool, 8 => nmi_pending: bool,
+    9 => irq: bool, 10 => irq_pin: bool, 11 => irq_match: bool, 12 => irq_at: Option<u64>,
+    13 => manual: bool, 14 => auto_strobe: bool, 15 => busy: bool,
+    16 => joy_at: Option<u64>, 17 => joy_step: u8, 18 => sampled: [u8; 2],
+    19 => pad: [Option<u16>; 2], 20 => shift: [u16; 2], 21 => joy: [u16; 4],
+});
+
+impl Default for Io {
+    fn default() -> Self {
+        Self {
+            enable: 0,
+            wrio: 0xff,
+            h_target: 511,
+            v_target: 511,
+            h_counter: 0,
+            v_counter: 0,
+            nmi: false,
+            nmi_pending: false,
+            irq: false,
+            irq_pin: false,
+            irq_match: false,
+            irq_at: None,
+            manual: false,
+            auto_strobe: false,
+            busy: false,
+            joy_at: None,
+            joy_step: 0,
+            sampled: [0; 2],
+            pad: [Some(0); 2],
+            shift: [0; 2],
+            joy: [0; 4],
+        }
+    }
+}
+
+impl Io {
+    pub(super) fn valid(self, master: u64) -> bool {
+        self.h_target <= 511
+            && self.v_target <= 511
+            && self.h_counter <= 340
+            && self.v_counter <= 312
+            && self.joy_step <= 34
+            && self.sampled.iter().all(|bit| *bit <= 1)
+            && [self.irq_at, self.joy_at]
+                .into_iter()
+                .flatten()
+                .all(|at| at >= master && at >= 4)
+    }
+
+    pub(super) fn reset(&mut self) {
+        *self = Self {
+            wrio: self.wrio,
+            h_target: self.h_target,
+            v_target: self.v_target,
+            joy: self.joy,
+            pad: self.pad,
+            shift: self.shift,
+            ..Self::default()
+        };
+    }
+
+    pub(super) fn tick(&mut self, raster: Raster, now: u64) {
+        if let Some(at) = self.irq_at {
+            if at - 4 == now {
+                self.irq = true;
+            }
+            if at == now {
+                self.irq_at = None;
+                self.irq_pin = true;
+            }
+        }
+        if raster.h == 0 && raster.v == raster.display_end {
+            self.joy_at = Some((now + 130).next_multiple_of(256) - 128);
+            self.joy_step = 0;
+        }
+        if self.joy_at == Some(now) {
+            self.poll_step(now);
+        }
+        if raster.h % 4 != 2 {
+            return;
+        }
+        match raster.h {
+            2 => {
+                self.h_counter += 1;
+                if raster.v == 0 {
+                    self.v_counter = 0;
+                    self.nmi = false;
+                } else if raster.v == raster.display_end {
+                    self.nmi = true;
+                }
+            }
+            6 => {
+                self.h_counter = 0;
+                self.v_counter = raster.v;
+                if raster.v == raster.display_end && self.enable & 0x80 != 0 {
+                    self.nmi_pending = true;
+                }
+            }
+            10 => {}
+            _ => self.h_counter += 1,
+        }
+        self.compare(raster.h, now);
+    }
+
+    pub(super) fn compare(&mut self, h: u16, now: u64) {
+        let enabled = self.enable & 0x30;
+        let level = enabled != 0
+            && (enabled & 0x10 == 0 || self.h_counter == self.h_target)
+            && (enabled & 0x20 == 0 || self.v_counter == self.v_target);
+        if level && !self.irq_match {
+            let delay = if enabled & 0x10 != 0 && h == 6 { 12 } else { 8 };
+            self.irq_at = Some(now + delay);
+        }
+        self.irq_match = level;
+    }
+
+    pub(super) fn ack_irq(&mut self) {
+        if self.irq_at.is_none() {
+            self.irq = false;
+            self.irq_pin = false;
+        }
+    }
+
+    pub(super) fn write_enable(&mut self, value: u8, raster: Raster, now: u64) {
+        if value & !self.enable & 0x80 != 0 && self.nmi {
+            // The core receives the retained edge at its next legal sample.
+            self.nmi_pending = true;
+        }
+        self.enable = value & 0xb1;
+        if value & 0x30 == 0 {
+            self.irq = false;
+            self.irq_pin = false;
+            self.irq_at = None;
+        }
+        if self.joy_at.is_some() {
+            match self.joy_step {
+                1 | 2 => self.set_strobe(self.manual, value & 1 != 0),
+                3..=34 if value & 1 == 0 => self.finish_poll(),
+                _ => {}
+            }
+        }
+        self.compare(raster.h, now);
+    }
+
+    fn set_strobe(&mut self, manual: bool, auto: bool) {
+        if (self.manual || self.auto_strobe) != (manual || auto) {
+            self.shift = self.pad.map(|pad| pad.unwrap_or(0));
+        }
+        self.manual = manual;
+        self.auto_strobe = auto;
+    }
+
+    pub(super) fn manual_strobe(&mut self, active: bool) {
+        self.set_strobe(active, self.auto_strobe);
+    }
+
+    pub(super) fn bit(&self, port: usize) -> u8 {
+        if self.manual || self.auto_strobe {
+            self.pad[port].map_or(0, |pad| pad.to_be_bytes()[0] >> 7)
+        } else {
+            self.shift[port].to_be_bytes()[0] >> 7
+        }
+    }
+
+    pub(super) fn clock(&mut self, port: usize) -> u8 {
+        let bit = self.bit(port);
+        if !(self.manual || self.auto_strobe) {
+            self.shift[port] = (self.shift[port] << 1) | u16::from(self.pad[port].is_some());
+        }
+        bit
+    }
+
+    fn finish_poll(&mut self) {
+        self.joy_at = None;
+        self.busy = false;
+        self.set_strobe(self.manual, false);
+    }
+
+    fn poll_step(&mut self, now: u64) {
+        self.joy_at = Some(now + 128);
+        match self.joy_step {
+            0 => self.set_strobe(self.manual, self.enable & 1 != 0),
+            1 if self.enable & 1 != 0 => {
+                self.busy = true;
+                self.joy = [0; 4];
+            }
+            1 => self.finish_poll(),
+            2 => self.set_strobe(self.manual, false),
+            odd if odd & 1 != 0 => self.sampled = [self.clock(0), self.clock(1)],
+            even => {
+                for (i, word) in self.joy.iter_mut().enumerate() {
+                    *word = (*word << 1) | u16::from(self.sampled.get(i).copied().unwrap_or(0));
+                }
+                if even == 34 {
+                    self.finish_poll();
+                }
+            }
+        }
+        if self.joy_at.is_some() {
+            self.joy_step += 1;
+        }
+    }
+}

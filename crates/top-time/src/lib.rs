@@ -71,6 +71,10 @@ pub enum DomainId {
     Tdo = 8,
     /// Atari Lynx family crystal grid (ADR-0027): 16 MHz ticks.
     Lynx = 9,
+    /// SNES 5A22 and PPU master oscillator (ADR-0028).
+    SnesMaster = 10,
+    /// SNES audio resonator (ADR-0028).
+    SnesApu = 11,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -79,7 +83,26 @@ pub struct Time {
     pub edge: u64,
 }
 
+mod snes;
+pub use snes::SnesTimebase;
+
 impl Time {
+    #[must_use]
+    pub const fn snes_master(edge: u64) -> Self {
+        Self {
+            domain: DomainId::SnesMaster,
+            edge,
+        }
+    }
+
+    #[must_use]
+    pub const fn snes_apu(edge: u64) -> Self {
+        Self {
+            domain: DomainId::SnesApu,
+            edge,
+        }
+    }
+
     #[must_use]
     pub const fn tdo(edge: u64) -> Self {
         Self {
@@ -1915,6 +1938,8 @@ mod ngcd_tests {
             DomainId::Gb,
             DomainId::Tdo,
             DomainId::Lynx,
+            DomainId::SnesMaster,
+            DomainId::SnesApu,
         ];
         for (grid, own) in [
             (NeoGeoTimebase::MVS, DomainId::NgMvs),
