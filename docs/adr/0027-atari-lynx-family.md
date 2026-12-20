@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
-# ADR-0026 — Atari Lynx family
+# ADR-0027 — Atari Lynx family
 
 - Status: Proposed for acceptance with `#388`, before `I-LYNX-PLUMB` (`#389`) and `I-LYNX-CORE1` (`#393`).
 - Date: 2026-12-20
@@ -51,16 +51,16 @@ Ordinary launches default to `LynxII` (matching the pinned reference default and
 
 ### 1.2 `DomainId::Lynx` and PLUMB allocations (`#389`)
 
-Add append-only `DomainId::Lynx` to [`crates/top-time/src/lib.rs`][top-time], where **1 tick = 1 master crystal cycle (`1 / 16,000,000 s` = `62.5 ns`)**. On the current `origin/main` base (`NgMvs = 5`, `NgAes = 6`), the next free wire tag is `7`. Because [ADR-0025] also provisionally targets `7` for `DomainId::Gb`, `I-LYNX-PLUMB` (`#389`) **claims the actual next free discriminant at merge time** (`7` if `#389` merges first, `8` if `DomainId::Gb` merges first) and freezes it permanently across all codecs.
+Add append-only `DomainId::Lynx` to [`crates/top-time/src/lib.rs`][top-time], where **1 tick = 1 master crystal cycle (`1 / 16,000,000 s` = `62.5 ns`)**. On the current `origin/main` base (`NgMvs = 5`, `NgAes = 6`, `Gb = 7`), the next free wire tag is `8`. `I-LYNX-PLUMB` (`#389`) **claims the actual next free discriminant at merge time** (`8` unless another family claims it first) and freezes it permanently across all codecs.
 
 | Shared boundary | `I-LYNX-PLUMB` (`#389`) contract |
 | --- | --- |
 | `top-time` | Append `DomainId::Lynx`, `Time::lynx(edge: u64)`, and `LynxTimebase`. |
-| `top-bus::observe` | Append `DomainId::Lynx` to [`domain_from_u8`][observe] and `domain_tag`; reject unknown tags before mutation. |
-| `top-state::snapshot` & `codec` | Accept `DomainId::Lynx` in [`get_cut`][snapshot] (1-byte tag + big-endian `u64` edge) and `Pod for DomainId`; keep tags `0..=6` unchanged; validate composition compatibility before commit. |
-| `top-bus::av::SourceId` | Append `SourceId::LynxLcd` (next free tag after `Tia = 6`; `7` or next free at merge). |
+| `top-bus::observe` | Append `DomainId::Lynx` to [`domain_from_u8`][observe] (`domain_tag` already casts `domain as u8`); reject unknown tags before mutation. |
+| `top-state::snapshot` & `codec` | Accept `DomainId::Lynx` in [`get_cut`][snapshot] (1-byte tag + big-endian `u64` edge) and `Pod for DomainId`; keep tags `0..=7` unchanged; validate composition compatibility before commit. |
+| `top-bus::av::SourceId` | Append `SourceId::LynxLcd` (next free tag after `GbPpu = 7` and `GbApu = 8`; `9` on current `origin/main`, or next free at merge). |
 | `top-bus::SourceId` | Keep existing `Master`, `Device(TargetId)`, `Stage`, `Host`; assign stable Lynx `TargetId`s for Mikey, Suzy, and Cartridge. |
-| `top-bus::GuestCpu` | Append `GuestCpu::M65SC02` (`"65SC02"`). |
+| `top_bus::guest::GuestCpu` | Append `GuestCpu::M65SC02` (`"65SC02"`). |
 | `top-cart::Family` | Append `Family::Lynx` (label `"Atari Lynx"`, `frame_cut() = 1`); register extensions `lnx`, `lyx`, and `o` (`.o` accepted **only** with valid `[$80, $08]` + `"BS93"` header). `top-content` re-exports them. |
 | `top-host-api` | Expose Option 1, Option 2, and Pause inputs; `top-libretro` declines Lynx without advertising its extensions until `#449`/`#275`. |
 | `top-content::firmware::Slot` | Add `Slot::LynxBoot` (key `"lynx-boot"`, exact length 512 bytes; §9). |
@@ -143,7 +143,7 @@ Add two monomorphized CMOS profiles to [`crates/top-6502/src/lib.rs`][65SC02 CPU
 
 ### 2.2 Board bus protocol on the frozen interface (`#391`, `#393`)
 
-`System<Lynx>` drives `top-6502` exclusively through [`crates/top-6502/src/bus.rs`][6502-bus] (`Proposal`, `hold`, `grant`, `reissue`, `sample`, `effect`, `finish`):
+`System<Lynx>` drives `top-6502` exclusively through [`crates/top-6502/src/bus.rs`][6502-bus] (`Proposal`, `hold`, `grant`, `reissue`, `sample`, `effect`, `complete`):
 
 1. **Cycle kind before access:** Every pending cycle exposes `Proposal { id, logical_address, pin_address, direction, kind, logical_sync, pin_sync: None, hold_eligible: true }` before arbitration. Both reads and writes are hold-eligible on Lynx.
 2. **Board hold (`Cpu::hold`):** Whenever LCD DMA, standalone DRAM refresh, or `CPUSLEEP` / Suzy bus ownership occupies the bus at a CPU cycle boundary, the board withholds grant via `Cpu::hold(id, lines)`. Zero CPU cycles are charged, `Proposal.id` and phase are preserved, and board time advances until the bus is free.
@@ -155,7 +155,7 @@ Add two monomorphized CMOS profiles to [`crates/top-6502/src/lib.rs`][65SC02 CPU
    - **Suzy reads (`$FC00–$FCFF` except `RCART0`/`RCART1`, when `MAPCTL.0 == 0`):** `5 + 3 = 8` ticks (`U-2249`/`U-2251`; closes DRAM row).
    - **Suzy `RCART0`/`RCART1` (`$FCB2–$FCB3`) reads:** `5 + 3 + 7 = 15` ticks (`U-2251`; closes DRAM row).
    - **Suzy writes (including `RCART0`/`RCART1`):** `5` ticks (`U-2249`/`U-2251`; closes DRAM row).
-4. **Effect, sample, and completion placement:** For grant at `g` with cost `c`, install `Timing::timed(e, s, end)` with `e = g + c - 1`, `s = e`, and `end = g + c`. Mikey advances through `e` (consuming any timer arbitration wait `w = (slot - phase) & $0F`) before `Cpu::effect` executes the read or write once, and `Cpu::sample` captures `/IRQ` at `s = e` (selecting IRQ at opcode fetch using pre-opcode `I`, per [65SC02 CPU spec] §1.4). `Cpu::finish` retires the cycle at `end = g + c`. `Cpu::reissue` remains available if a future revision extends `DTACK` dynamically mid-cycle.
+4. **Effect, sample, and completion placement:** For grant at `g` with cost `c`, install `Timing::timed(e, s, end)` with `e = g + c - 1`, `s = e`, and `end = g + c`. Mikey advances through `e` (consuming any timer arbitration wait `w = (slot - phase) & $0F`) before `Cpu::effect` executes the read or write once, and `Cpu::sample` captures `/IRQ` at `s = e` (selecting IRQ at opcode fetch using pre-opcode `I`, per [65SC02 CPU spec] §1.4). `Cpu::complete` retires the cycle at `end = g + c`. `Cpu::reissue` remains available if a future revision extends `DTACK` dynamically mid-cycle.
 5. **Resumable completion:** Every intermediate boundary (`held proposal`, `grant..effect`, `effect..end`, and `end`) is serialized in `65SC` + `LXBD`. Saving, stopping, and restoring at any tick resumes without repeating effects, re-sampling lines, or double-charging cost.
 
 ### 2.3 Resolution of frozen-interface limits ([65SC02 CPU spec] §1.5)
@@ -231,7 +231,7 @@ Reconciling [Mikey spec] §8, [Suzy spec] §§6–7, [65SC02 CPU spec] §1.5, an
 | **4. ComLynx UART bit clock** | When Timer 4 ÷8 (or `MTEST0.4` 16-tick turbo clock) fires at `t`: **sample RX first** from the resolved wire (standalone: local TX level; `LynxLink`: Phase-0 common snapshot), updating RX shifter, 2-deep queue, 800 µs echo overrun window, `PARERR`/`FRAMERR`/`RXBRK`, and `RXRDY`; **then advance TX** (startup/shift/hold chain/`TXBRK`, updating `TXRDY`/`TXEMPTY` and staging new wire drive intent for `t + 1` in `LynxLink`). Re-evaluate level-sensitive UART IRQ bit 4 (`(TXINTEN && TXRDY) \|\| (RXINTEN && RXRDY)`). |
 | **5. LCD DMA burst & DRAM refresh** | Bus mastership priority: **LCD DMA > DRAM refresh > CPU > Suzy**. If an LCD DMA burst (line-0 prefetch or regular burst `offset + 12 + 192*k`) starts at `t`, read 8 bytes from DRAM at `t` into the opposite 16-pen FIFO half, invalidate CPU DRAM row state, and claim 28 bus ticks (or queue 28 stolen ticks onto Suzy if Suzy holds the bus; active visible DMA with `DISPCTL.0 = 1` coalesces DRAM refresh). Otherwise, during VBlank or `DISPCTL.0 = 0`, if the 256-tick DRAM refresh counter expires at `t`, invalidate CPU DRAM row state and claim a 4-tick refresh stall. |
 | **6. IRQ evaluation & `CPUSLEEP` wake** | Evaluate `effective_irq = (irq_pending & irq_mask) != 0`. If `cpu_sleeping && effective_irq`, immediately clear `cpu_sleeping` **without** setting `suzy_done_pending`; Suzy does **not** advance past `t`. |
-| **7. CPU or Suzy transfer & cart/EEPROM edge** | **CPU awake:** (a) If a granted CPU cycle has `effect == t`, Mikey/Suzy/cartridge are already synchronized through Phases 1–6; execute the access once — `$FD00–$FD3F` timer/audio (including `CTLB.1` software borrow-in), `$FD80` `INTRST` (`irq_pending &= !val` immediately followed by UART bit-4 level re-latch), `$FD81` `INTSET`, `$FD87` `SYSCTL1` (`0 -> 1` on bit 0 shifts `IODAT.1` into `74HC164` and holds `74HC4040` at 0), `$FD8A–$FD8B` `IODIR`/`IODAT` (`AUDIN`/EEPROM `DI` or `DO`/100-poll busy counter), `$FD8C–$FD8D` `SERCTL`/`SERDAT`, `$FD90` `SDONEACK`, `$FD91` `CPUSLEEP` (evaluates all 4 sleep gates after commit), `$FDA0–$FDBF` palette (visible on pixels at `> t`), `$FC00–$FCFF` Suzy (`SPRGO`, `SUZYBUSEN`, math trigger, `RCART0`/`RCART1` data + `74HC4040` increment when `SYSCTL1.0 == 0` -> rising `A1` clocks Microwire `93Cxx` EEPROM when `A7 == 1`), `$FFF9` `MAPCTL`. Sample `/IRQ` if `sample == t`. (b) If `end == t`, call `Cpu::finish` and arbitrate the next proposal (holding if DMA/refresh/sleep blocks, else granting with §2.2 cost). Advance active Suzy math countdown unless CPU just woke in Phase 6. <br>**CPU sleeping & Suzy eligible:** Apply pending LCD DMA stolen ticks/grants, advance Suzy math countdown and sprite FSM for tick `t` (collision RAM before video RAM; depository before EVERON). If Suzy completes at `t`, set `suzy_done_pending = true`, clear `sprite_busy`/`SPRGO.0`/`cpu_sleeping` (CPU arbitrates at `t + 1`). |
+| **7. CPU or Suzy transfer & cart/EEPROM edge** | **CPU awake:** (a) If a granted CPU cycle has `effect == t`, Mikey/Suzy/cartridge are already synchronized through Phases 1–6; execute the access once — `$FD00–$FD3F` timer/audio (including `CTLB.1` software borrow-in), `$FD80` `INTRST` (`irq_pending &= !val` immediately followed by UART bit-4 level re-latch), `$FD81` `INTSET`, `$FD87` `SYSCTL1` (`0 -> 1` on bit 0 shifts `IODAT.1` into `74HC164` and holds `74HC4040` at 0), `$FD8A–$FD8B` `IODIR`/`IODAT` (`AUDIN`/EEPROM `DI` or `DO`/100-poll busy counter), `$FD8C–$FD8D` `SERCTL`/`SERDAT`, `$FD90` `SDONEACK`, `$FD91` `CPUSLEEP` (evaluates all 4 sleep gates after commit), `$FDA0–$FDBF` palette (visible on pixels at `> t`), `$FC00–$FCFF` Suzy (`SPRGO`, `SUZYBUSEN`, math trigger, `RCART0`/`RCART1` data + `74HC4040` increment when `SYSCTL1.0 == 0` -> rising `A1` clocks Microwire `93Cxx` EEPROM when `A7 == 1`), `$FFF9` `MAPCTL`. Sample `/IRQ` if `sample == t`. (b) If `end == t`, call `Cpu::complete` and arbitrate the next proposal (holding if DMA/refresh/sleep blocks, else granting with §2.2 cost). Advance active Suzy math countdown unless CPU just woke in Phase 6. <br>**CPU sleeping & Suzy eligible:** Apply pending LCD DMA stolen ticks/grants, advance Suzy math countdown and sprite FSM for tick `t` (collision RAM before video RAM; depository before EVERON). If Suzy completes at `t`, set `suzy_done_pending = true`, clear `sprite_busy`/`SPRGO.0`/`cpu_sleeping` (CPU arbitrates at `t + 1`). |
 
 ### Mandatory `t−1 / t / t+1` tie tests
 
@@ -429,7 +429,7 @@ One pure resolver in [`top_cart::lynx`][Media & catalogue spec] (driven through 
 5. **Unlisted raw `.lyx` structural probe & ambiguity rule (never guess silently):**
    - Check for a valid stock RSA encrypted boot frame (`1 <= (256 - b0) <= 5`, marker `$15`, running accumulator `0`) or Epyx headerless frame (`410`/`512` leading `$00`).
    - `64 KiB` -> unambiguous single-bank `256 B` pages.
-   - `128 KiB` / `256 KiB` / `512 KiB` (inherently ambiguous between single-bank `2048 B` pages and `AUDIN`-banked `2×256 KiB`) / `1 MiB` (`AUDIN` `2×512 KiB` vs dual-bank) -> return typed `AmbiguousRawGeometry` listing every plausible geometry. Desktop (`#407`) opens the explicit-geometry dialog (cancelling preserves any running session); headless/strict mode requires an explicit override.
+   - `128 KiB` (`512 B` single-bank pages) / `256 KiB` (`1024 B` single-bank pages) / `512 KiB` (single-bank `2048 B` pages vs `AUDIN`-banked `2×256 KiB`) / `1 MiB` (`AUDIN` `2×512 KiB` vs dual-bank) -> return typed `AmbiguousRawGeometry` listing every plausible geometry. This ADR intentionally adopts strict `AmbiguousRawGeometry` for unlisted `128 KiB` and `256 KiB` raw dumps as well (stricter than the media spec's provisional-with-warning wording) so the resolver never guesses silently. Desktop (`#407`) opens the explicit-geometry dialog (cancelling preserves any running session); headless/strict mode requires an explicit override.
    - Any other unlisted raw size without a valid header or boot frame -> `Err(Foreign::NotCartridge)` or `Err(AmbiguousMedia)`.
    - Extensions (`.lnx`, `.lyx`, `.o`) are advisory only and never override magic bytes, catalogue facts, or explicit overrides.
 
@@ -457,7 +457,7 @@ One pure resolver in [`top_cart::lynx`][Media & catalogue spec] (driven through 
 ### 11.2 Input model (`#389`, `#393`, `#405`, `#407`)
 
 - **Core pad levels:** Active-high `$FCB0` `JOYSTICK` (`LEFTHAND = 0` baseline: `Up=$80`, `Down=$40`, `Left=$20`, `Right=$10`, `Opt1=$08`, `Opt2=$04`, `B=$02`, `A=$01`) and `$FCB1` `SWITCHES.0` (`Pause`). Opposite D-pad contacts are preserved (`Up+Down=$C0`, `Left+Right=$30`). Option 2 + Pause is guest input, never a host reset.
-- **`LEFTHAND` (`SPRSYS.3`) stays in `top-core`:** Applied to the sampled physical pad level (swapping `Up↔Down` and `Left↔Right`, leaving Option/A/B unchanged).
+- **`LEFTHAND` (`SPRSYS.3`) stays in `top-core`:** Applied when the host pad edge is received (swapping `Up↔Down` and `Left↔Right`, leaving Option/A/B unchanged); toggling `SPRSYS.3` does **not** retroactively rewrite already-latched `JOYSTICK` bits, matching the Suzy spec.
 - **Rotation is a session presentation setting; directional remap is input policy:**
   - Display orientation (`None`, `Cw90`, `Ccw90`) is initialized from catalogue/header and user-overridable in `LynxSession` (never mutating core video output).
   - Input policy applies the inverse directional rotation before stamping physical pad levels into `top-core`:
@@ -544,7 +544,7 @@ Every decision in Sections 1–12 maps to an explicit owning M-LYNX issue and te
 
 ### 12.4 Cross-family review notes
 
-- **`top-time` / `top-bus` / `top-state`:** Append-only `DomainId::Lynx` and `av::SourceId::LynxLcd` tags must be coordinated at `#389` merge time with parallel epics (`ADR-0025` `DomainId::Gb` under `#774`, M-3DO) so no two families claim the same discriminant. Existing tags `0..=6`, `PinDomain`, `WIRE`, and non-Lynx codecs stay untouched.
+- **`top-time` / `top-bus` / `top-state`:** Append-only `DomainId::Lynx` and `av::SourceId::LynxLcd` tags must be coordinated at `#389` merge time with parallel epics (M-3DO; `ADR-0025` `DomainId::Gb = 7` and `GbPpu = 7` / `GbApu = 8` are already merged on `origin/main`) so no two families claim the same discriminant. Existing tags `0..=7`, `PinDomain`, `WIRE`, and non-Lynx codecs stay untouched.
 - **`top-6502`:** Frozen `bus.rs` protocol is preserved without breaking M-A26 (`M6507`), M-NES (`Rp2a03`/`Rp2a07`), or reserved Sally (`#447`). `M65sc02` and `M65sc02BitOps` are additive monomorphized profiles; existing NMOS vector results must remain 100% unchanged.
 - **`top-cart` / `top-content`:** `.o` is admitted ONLY with strict `[$80, $08]` + `"BS93"` header verification so generic object files never false-positive as Lynx media; `catalogue.tsv` and `lynx-boot` SHA-1 checks never alter MD/CD/32X/SMS/GG/NGCD/NGP/A2600/NeoGeo/GB probing.
 - **`top-core` / `top-session` / `top-runtime`:** Dynamic `AvInfo::fps` refresh in `top-runtime::driver` operates strictly through `CoreSession::av_info()` and is a no-op for families whose `av_info().fps` is constant. `LynxSharedObserver` is isolated from MD's `SharedObserver` and preserves MD's baseline scheduler instantiation count.
