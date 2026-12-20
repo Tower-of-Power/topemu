@@ -1348,7 +1348,48 @@ pub struct VdpRasterView {
     pub gaps: u64,
 }
 
+/// Instruction-history navigation for a single master.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReverseAction {
+    /// Restore the preceding instruction boundary.
+    Step,
+    /// Find the preceding stop under the current rules.
+    Continue,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ReverseStop {
+    /// The restored cut, with no pending step. A plain step has no rule hits.
+    Stopped(StopReason),
+    /// No earlier match or boundary. The machine is at the oldest retained cut.
+    HistoryStart,
+}
+
 pub trait Probe {
+    /// Stable for a debugger connection, even when history is exhausted.
+    /// Field rewind alone cannot provide instruction history (#605).
+    fn supports_reverse(&self, _master: SourceId, _action: ReverseAction) -> bool {
+        false
+    }
+
+    /// Synchronously navigate retained history at a stopped cut. Implementors
+    /// must bound the work, restore matching debugger receipts and output
+    /// prefix, preserve current rule IDs and discard stale history on divergence.
+    /// Continue without a match restores the oldest cut. Stepping back there
+    /// leaves it unchanged. Both return [`ReverseStop::HistoryStart`].
+    ///
+    /// # Errors
+    /// Leave state unchanged on error. Return [`DebugError::Unsupported`] for an
+    /// unadvertised action, [`DebugError::Refused`] if running or integrity forbids
+    /// navigation, and [`DebugError::Unavailable`] for a provisional cut.
+    fn reverse(
+        &mut self,
+        _master: SourceId,
+        _action: ReverseAction,
+    ) -> Result<ReverseStop, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
     /// Available on CPUs supporting `Over`, `Out` and `RunTo`. The accompanying
     /// bank is meaningful only on the Z80.
     fn call_history(&self, _master: SourceId) -> Option<CallHistory> {

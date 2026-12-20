@@ -6,13 +6,9 @@
 //! the session's A0-mut admission pipeline), set instruction breakpoints
 //! and read/write/access watchpoints, and continue or single-step the
 //! attached CPU. When [`GdbConfig::allow_writes`] is `false` (read-only mode),
-//! every write packet and explicit resume address is refused with `E30`
-//! so a debug run leaves the machine identical to Play.
-//!
-//! Reverse step (`bs`) and reverse continue (`bc`) are deferred. The probe
-//! contract offers forward steps and no instruction-history execution API.
-//! Both transports leave reverse capabilities unadvertised and return the
-//! standard empty reply to those packets.
+//! every write packet and explicit resume address is refused with `E30`.
+//! Reverse execution moves along the recorded timeline without debugger
+//! writes. Both transports negotiate each action independently.
 
 use std::{
     collections::BTreeMap,
@@ -22,8 +18,8 @@ use std::{
 
 use top_host_api::{
     AccessKind, AudioSink, CoreSession, DebugError, Effect, EffectSink, ExecutionPhase,
-    FrameOutputs, PcmBatch, RegisterPoke, RuleId, RunControl, RunOutcome, StepUnit, StopDetail,
-    StopReason, VideoOut,
+    FrameOutputs, PcmBatch, RegisterPoke, ReverseAction, ReverseStop, RuleId, RunControl,
+    RunOutcome, StepUnit, StopDetail, StopReason, VideoOut,
 };
 use top_session::DebugSession;
 
@@ -301,6 +297,15 @@ impl Handler {
     /// [`GdbServer`] and non-blocking live desktop attach share identical
     /// protocol behaviour and cleanup.
     pub(super) fn dispatch(&mut self, session: &mut dyn GdbTarget, payload: &[u8]) -> PacketAction {
+        self.dispatch_at_prompt(session, payload, false)
+    }
+
+    pub(super) fn dispatch_at_prompt(
+        &mut self,
+        session: &mut dyn GdbTarget,
+        payload: &[u8],
+        running: bool,
+    ) -> PacketAction {
         // Binary memory writes (`X`) carry arbitrary unescaped bytes
         // after `:`, so handle them before UTF-8 decoding.
         if let Some(rest) = payload.strip_prefix(b"X") {
@@ -332,7 +337,8 @@ impl Handler {
         }
         match text.as_str() {
             "?" => return PacketAction::Reply("T05thread:1;".to_owned()),
-            "bs" | "bc" => return PacketAction::Reply(String::new()),
+            "bs" => return self.reverse(session, ReverseAction::Step, running),
+            "bc" => return self.reverse(session, ReverseAction::Continue, running),
             "g" => {
                 let arch = session.arch();
                 return PacketAction::Reply(match session.registers(arch.master()) {
@@ -404,6 +410,35 @@ impl Handler {
         }
     }
 
+    fn reverse(
+        &self,
+        session: &mut dyn GdbTarget,
+        action: ReverseAction,
+        running: bool,
+    ) -> PacketAction {
+        let master = session.arch().master();
+        if !session.supports_reverse(master, action) {
+            return PacketAction::Reply(String::new());
+        }
+        if running || self.step_rule.is_some() {
+            return PacketAction::Reply("E30".to_owned());
+        }
+        PacketAction::Reply(match session.reverse(master, action) {
+            Ok(ReverseStop::Stopped(reason)) => {
+                self.stop_reply(&reason, action == ReverseAction::Continue)
+            }
+            Ok(ReverseStop::HistoryStart) => "T05thread:1;replaylog:begin;".to_owned(),
+            Err(DebugError::Unsupported) => String::new(),
+            Err(DebugError::InvalidTarget) => "E22".to_owned(),
+            Err(
+                DebugError::Refused
+                | DebugError::RefusedBecause(_)
+                | DebugError::IntegrityRequiresColdBoot,
+            ) => "E30".to_owned(),
+            Err(_) => "E01".to_owned(),
+        })
+    }
+
     fn query(session: &dyn GdbTarget, text: &str) -> Option<String> {
         if text.starts_with("qSupported") {
             let memory_map = if session.memory_map().is_empty() {
@@ -411,10 +446,18 @@ impl Handler {
             } else {
                 "qXfer:memory-map:read+;"
             };
-            return Some(format!(
+            let mut features = format!(
                 "PacketSize=4000;QStartNoAckMode+;qXfer:features:read+;{memory_map}\
                  vContSupported+;swbreak+;hwbreak+"
-            ));
+            );
+            let master = session.arch().master();
+            if session.supports_reverse(master, ReverseAction::Step) {
+                features.push_str(";ReverseStep+");
+            }
+            if session.supports_reverse(master, ReverseAction::Continue) {
+                features.push_str(";ReverseContinue+");
+            }
+            return Some(features);
         }
         if text.starts_with("qXfer:features:read:") {
             return Some(target::features_read(session.arch(), text));

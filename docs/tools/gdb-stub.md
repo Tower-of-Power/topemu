@@ -10,6 +10,29 @@ A0-mut admission contract in `docs/debug-mutation.md`). Pass
 `--read-only` (or `--gdb-read-only` on desktop) to refuse all mutating
 packets and explicit resume addresses with `E30`.
 
+## Reverse execution
+
+Both transports query the selected master separately for `ReverseStep+`
+and `ReverseContinue+`. The shipped targets have field rewind or no
+history. They advertise neither capability and reply empty to `bs` and
+`bc`. Only the synthetic ARM test target currently exercises navigation.
+A production implementation (#605) needs instruction checkpoints and
+matching debugger metadata. It must coordinate with the live driver to
+exclude concurrent playback and user rewind.
+
+At a stopped prompt, `bs` restores the previous instruction boundary and
+`bc` searches backward under the current stop rules. Both are allowed
+in read-only mode. Step reports a trap and continue reports the matching
+stop. If no match exists, continue moves to the oldest retained cut.
+Stepping back at that cut leaves it unchanged. Both cases return
+`T05thread:1;replaylog:begin;` per the
+[GDB stop reply specification](https://sourceware.org/gdb/current/onlinedocs/gdb.html/Stop-Reply-Packets.html).
+
+Refusal returns `E30`, an invalid master returns `E22`, and other failures
+return `E01`. Capabilities must stay stable even when history runs out.
+A late `Unsupported` violates that contract. The stub replies empty and
+GDB may disable that packet for the rest of the connection.
+
 ## Running
 
 ### Standalone (`top-run --gdb`)

@@ -7,10 +7,10 @@ use std::{collections::BTreeMap, ops::RangeInclusive, thread};
 use top_host_api::{
     AccessKind, AccessPhase, AccessSpace, AddressSpace, AvInfo, CoreInfo, CoreSession, DebugError,
     DebugStop, EventError, FrameOutputs, HostEvent, IntegrityReport, LastWriter, LayerTap, Level,
-    MediaControl, MemoryMap, OptionSet, PortSet, Probe, Register, RegisterPoke, ResetKind, Rule,
-    RuleAction, RuleId, RuleSelector, RunControl, RunOutcome, SessionCaps, SourceId, StateContext,
-    StateError, StateSink, StateSource, StateToken, StepUnit, StopDetail, StopReason, Time,
-    VideoOut,
+    MediaControl, MemoryMap, OptionSet, PortSet, Probe, Register, RegisterPoke, ResetKind,
+    ReverseAction, ReverseStop, Rule, RuleAction, RuleId, RuleSelector, RunControl, RunOutcome,
+    SessionCaps, SourceId, StateContext, StateError, StateSink, StateSource, StateToken, StepUnit,
+    StopDetail, StopReason, Time, VideoOut,
 };
 
 use super::{Client, wait_until};
@@ -147,6 +147,8 @@ struct ArmTarget {
     step: Option<RuleId>,
     integrity_claim: bool,
     memory_write_attempts: usize,
+    history: Option<Vec<(Time, u32)>>,
+    reverse_continue: bool,
 }
 
 impl ArmTarget {
@@ -165,6 +167,8 @@ impl ArmTarget {
             step: None,
             integrity_claim: false,
             memory_write_attempts: 0,
+            history: None,
+            reverse_continue: false,
         }
     }
 
@@ -181,18 +185,25 @@ impl ArmTarget {
                 .0
         };
         self.cut.edge += 1;
+        self.stop(Some(rule_id))
+    }
+
+    fn stop(&self, hit: Option<RuleId>) -> StopReason {
         StopReason {
             cut: self.cut,
-            stops: vec![DebugStop {
-                source: ARM,
-                at: self.cut,
-                occurrence: 1,
-                rule_id,
-                pending: false,
-                detail: StopDetail::Instruction { pc: self.regs[1] },
-                location: None,
-                activity: None,
-            }],
+            stops: hit
+                .into_iter()
+                .map(|rule_id| DebugStop {
+                    source: ARM,
+                    at: self.cut,
+                    occurrence: 1,
+                    rule_id,
+                    pending: false,
+                    detail: StopDetail::Instruction { pc: self.regs[1] },
+                    location: None,
+                    activity: None,
+                })
+                .collect(),
             device_errors: Vec::new(),
             step_pending: false,
             field_target: self.cut,
@@ -215,6 +226,41 @@ impl GdbTarget for ArmTarget {
 }
 
 impl Probe for ArmTarget {
+    fn supports_reverse(&self, master: SourceId, action: ReverseAction) -> bool {
+        master == ARM
+            && self.history.is_some()
+            && (action == ReverseAction::Step || self.reverse_continue)
+    }
+
+    fn reverse(
+        &mut self,
+        master: SourceId,
+        action: ReverseAction,
+    ) -> Result<ReverseStop, DebugError> {
+        if !self.supports_reverse(master, action) {
+            return Err(DebugError::Unsupported);
+        }
+        if self.integrity_claim {
+            return Err(DebugError::Refused);
+        }
+        // Only PC and cut vary along this synthetic instruction trace.
+        while let Some((cut, pc)) = self.history.as_mut().unwrap().pop() {
+            self.cut = cut;
+            self.regs[1] = pc;
+            if action == ReverseAction::Step {
+                return Ok(ReverseStop::Stopped(self.stop(None)));
+            }
+            if let Some((&id, _)) = self
+                .rules
+                .iter()
+                .find(|(_, rule)| rule.selector == RuleSelector::Instruction { pc })
+            {
+                return Ok(ReverseStop::Stopped(self.stop(Some(id))));
+            }
+        }
+        Ok(ReverseStop::HistoryStart)
+    }
+
     fn set_rule(&mut self, rule: Rule) -> Result<RuleId, DebugError> {
         assert_eq!(rule.source, ARM);
         self.next_id += 1;
@@ -660,4 +706,76 @@ fn live_arm_target_polls_and_reports_reverse_execution_as_unsupported() {
     );
     client.join().unwrap();
     assert!(target.rules.is_empty());
+}
+
+#[test]
+fn blocking_reverse_uses_current_rules_and_stops_at_history_start() {
+    let server = GdbServer::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let addr = server.local_addr().unwrap();
+    let worker = thread::spawn(move || {
+        let mut target = ArmTarget::new(ByteOrder::Big);
+        target.history = Some(vec![
+            (Time::md(17), LOW),
+            (Time::md(18), HIGH),
+            (Time::md(19), HIGH + 4),
+            (Time::md(20), HIGH + 8),
+        ]);
+        target.reverse_continue = true;
+        server
+            .serve_with_config(
+                &mut target,
+                GdbConfig {
+                    allow_writes: false,
+                },
+            )
+            .unwrap();
+        target
+    });
+    let mut client = Client::connect(addr);
+    let supported = client.roundtrip("qSupported");
+    assert!(supported.contains("ReverseStep+") && supported.contains("ReverseContinue+"));
+    assert_eq!(client.roundtrip("Z0,80000004,4"), "OK");
+    assert_eq!(client.roundtrip("Z0,8000000c,4"), "OK");
+    assert_eq!(client.roundtrip("bs"), "T05thread:1;");
+    assert_eq!(client.roundtrip("pf"), "8000000c");
+    assert_eq!(client.roundtrip("bc"), "T05thread:1;swbreak:;");
+    assert_eq!(client.roundtrip("pf"), "80000004");
+    assert_eq!(client.roundtrip("bc"), "T05thread:1;replaylog:begin;");
+    assert_eq!(client.roundtrip("pf"), "02000000");
+    assert_eq!(client.roundtrip("bs"), "T05thread:1;replaylog:begin;");
+    assert_eq!(client.roundtrip("D"), "OK");
+    let target = worker.join().unwrap();
+    assert_eq!(target.cut, Time::md(17));
+    assert!(target.rules.is_empty() && target.step.is_none());
+}
+
+#[test]
+fn live_reverse_step_only_respects_integrity() {
+    let mut target = ArmTarget::new(ByteOrder::Big);
+    target.history = Some(vec![(Time::md(20), HIGH)]);
+    target.integrity_claim = true;
+    let mut handler = Handler::new(GdbConfig::default());
+    assert_eq!(ask(&mut handler, &mut target, "bs"), "E30");
+    assert_eq!(target.cut, Time::md(21));
+    target.integrity_claim = false;
+    assert!(
+        matches!(handler.dispatch_at_prompt(&mut target, b"bs", true), PacketAction::Reply(reply) if reply == "E30")
+    );
+    let mut live = LiveGdb::bind("127.0.0.1:0".parse().unwrap(), GdbConfig::default()).unwrap();
+    let addr = live.local_addr().unwrap();
+    let client = thread::spawn(move || {
+        let mut client = Client::connect(addr);
+        let supported = client.roundtrip("qSupported");
+        assert!(supported.contains("ReverseStep+") && !supported.contains("ReverseContinue"));
+        assert_eq!(client.roundtrip("bc"), "");
+        assert_eq!(client.roundtrip("bs"), "T05thread:1;");
+        assert_eq!(client.roundtrip("pf"), "80000004");
+        assert_eq!(client.roundtrip("D"), "OK");
+    });
+    wait_until(
+        || live.poll(&mut target, false).event == LiveEvent::Detached,
+        "reverse detach",
+    );
+    client.join().unwrap();
+    assert_eq!(target.cut, Time::md(20));
 }
