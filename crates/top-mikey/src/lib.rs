@@ -205,7 +205,7 @@
 //! $FD99–$FD9B  (unused)    —         —      $FF     Unmapped hole (writes ignored)
 //! $FD9C        MTEST0      W         $00    $FF     4:UART_TURBO (1 = 1 MHz UART clock, U-2219); other bits unused
 //! $FD9D        MTEST1      W         $00    $FF     Mikey test register 1 (unused, reads $FF)
-//! $FD9E        MTEST2      W         $00    $FF     Mikey test register 2 (unused, reads $FF; Felix uses bit 0)
+//! $FD9E        MTEST2      W         $00    $FF     Mikey test register 2 (unused, reads $FF; see §9 divergence table)
 //! $FD9F        (unused)    —         —      $FF     Unmapped hole (writes ignored)
 //! $FDA0–$FDAF  GREEN0–F    R/W       $0F    & $0F   7..4:0 (masked on read)  3..0: Pen 0..15 Green (0..15)
 //! $FDB0–$FDBF  BLUERED0–F  R/W       $FF    full    7..4: Pen 0..15 Blue (0..15)  3..0: Pen 0..15 Red (0..15)
@@ -234,9 +234,10 @@
 //! corresponding hardware or 512-byte boot ROM overlay is visible; when `1`,
 //! the underlying 64 KiB DRAM is visible (`consensus` \[1]\[3]\[4]\[5]). Even
 //! while boot ROM is mapped (`bit 2 = 0`), writes to `$FE00–$FFF7` pass
-//! through to underlying DRAM in Gearlynx (`m_write_page[2] = ram + $FE00`,
-//! `memory_inline.h:195–204`) and Holani (`lynx.rs:141`), whereas Felix ignores
-//! writes to ROM (`Core.cpp:768–773`).
+//! through to underlying DRAM in Gearlynx (`memory_inline.h:195–204`) and
+//! Holani (`lynx.rs:141`), whereas Felix ignores writes to ROM
+//! (`Core.cpp:768–773`). Provisional contract: writes pass through to
+//! underlying DRAM (Gearlynx \[1]).
 //!
 //! # Behaviour and quirks
 //!
@@ -259,7 +260,7 @@
 //!    interval spans `N` to `N + 1` periods; `single-source (Gearlynx)` \[1]
 //!    `mikey.h:277`, `mikey.cpp:718`, `mikey_inline.h:1045–1120`, [U-2210]).
 //!    In the provisional contract (Gearlynx \[1]):
-//!    - A 10-bit `timer_source_phase` (`0..=1023`) increments once per master
+//!    - A 10-bit shared prescaler phase (`0..=1023`) increments once per master
 //!      tick, initialized on cold reset to a seeded value in `1..=7`.
 //!    - The seven prescaler domains fire when `phase mod period == tap`:
 //!
@@ -283,7 +284,7 @@
 //!    12 timer/audio blocks (`slots 0..=7` for Timers 0–7, `slots 8..=11` for
 //!    Audio 0–3) in a 16-tick cycle (`single-source (Gearlynx)` \[1]
 //!    `mikey_inline.h:692–710,801–836`, [U-2210]). Any CPU read or write to
-//!    `$FD00–$FD3F` stalls until `timer_source_phase & $0F` reaches that unit's
+//!    `$FD00–$FD3F` stalls until the low 4 bits of the shared prescaler phase reach that unit's
 //!    slot index `slot`, adding `(slot - phase) & $0F` bus wait ticks on top of
 //!    the normal 5-tick CPU cycle, and synchronizes Mikey up to that exact tick
 //!    before performing the access. (Non-timer Mikey registers at `$FD40–$FDFF`
@@ -344,7 +345,7 @@
 //!    1152–1193,1334–1445`, [U-2212]):
 //!    - `BORROW_IN` (`CTLB.1`) is set when a unit receives a clock/link tick;
 //!      `BORROW_OUT` (`CTLB.0`) is set on terminal borrow. Both expire (clear
-//!      via `&= $FC`) when `timer_source_phase & $0F` next passes the unit's
+//!      via `&= $FC`) when the low 4 bits of the shared prescaler phase next pass the unit's
 //!      slot `0..=11`.
 //!    - `LAST_CLOCK` (`CTLB.2`) updates only on non-linked (`CLK_SRC < 7`)
 //!      units: cleared on decrement (`CNT > 0`), set on terminal borrow.
@@ -364,13 +365,13 @@
 //!    clears queued `internal_pending_ticks` only when `CLK_SRC` changes or
 //!    `COUNT_EN` rises `0 -> 1`, preserving prescaler phase.
 //! 9. **Fixed hardware roles of Timers 0, 2 and 4.**
-//!    - **Timer 0 (`HCOUNTER`)**: terminal borrow marks Horizontal Blank /
+//!    - **Timer 0 (horizontal-line timer)**: terminal borrow marks Horizontal Blank /
 //!      start of a new display line and clocks linked Timer 2 (`consensus`
 //!      \[1]\[3]\[4]\[5]).
-//!    - **Timer 2 (`VCOUNTER`)**: counts lines per frame (linked to Timer 0),
+//!    - **Timer 2 (vertical-frame timer)**: counts lines per frame (linked to Timer 0),
 //!      governs VBlank, `REST`, and `DISPADR` latching, and clocks linked
 //!      Timer 4 (`consensus` \[1]\[3]\[4]\[5]).
-//!    - **Timer 4 (`SERIALRATE`)**: terminal borrow clocks the ComLynx UART
+//!    - **Timer 4 (UART baud timer)**: terminal borrow clocks the ComLynx UART
 //!      ÷8 baud prescaler (unless `MTEST0.4` turbo mode is enabled). **`TIM4CTLA`
 //!      bit 7 (`INT_EN`) is NOT wired to the interrupt controller** — IRQ bit 4
 //!      is driven exclusively by the UART (`SERCTL[7:6]`) (`official` \[6],
@@ -428,7 +429,7 @@
 //!    visible lines) (`hw-measured` \[1]\[2] `lynx-video-timing.md:236–254`,
 //!    `mikey.cpp:838–864`).
 //! 2. **Line-by-line VBlank and `DISPADR` / `REST` state transitions.** At
-//!    each Timer 0 terminal borrow (after `FinishLine()` drains remaining pixels
+//!    each Timer 0 terminal borrow (after draining remaining pixels
 //!    of the ending line), Mikey inspects `TIM2CNT` (`counter`) and `TIM2BKUP`
 //!    (`backup`), with `first_visible = (backup >= 104) ? 102 : (backup - 2)`
 //!    (`single-source (Gearlynx)` \[1] `mikey.cpp:829–901`, partially
@@ -436,16 +437,16 @@
 //!
 //!    ```text
 //!    Timer 2 counter       Phase / line         Mikey actions at Timer 0 borrow
-//!    counter == 0          VBlank line 0        Enter VBlank; REST = 1; publish frame_ready;
+//!    counter == 0          VBlank line 0        Enter VBlank; REST = 1; publish frame-ready;
 //!                                               clear lines [visible..102) if backup < 104;
 //!                                               on Lynx I blank whole frame if REST stayed forced low;
-//!                                               latch rest_released = !IsRestForcedLow().
+//!                                               record whether REST was released (not forced low).
 //!    counter == backup     VBlank line 1        REST = 0 (vertical sync / rest pulse active).
-//!    counter == backup-1   VBlank line 2        Latch dispadr_latch = DISPADR & $FFFC (4-byte aligned).
+//!    counter == backup-1   VBlank line 2        Latch display address = DISPADR & $FFFC (4-byte aligned).
 //!    first_vis >= cnt >= 1 Visible line 0..101  visible_line = first_visible - counter:
-//!                                                 line 0: perform one-off FirstDMA(); exit VBlank.
+//!                                                 line 0: perform one-off initial line-zero DMA fetch; exit VBlank.
 //!                                                 line 1: REST = 1.
-//!                                                 all visible lines: ResetVisibleLine(visible_line).
+//!                                                 all visible lines: reset visible-line scan state.
 //!    ```
 //!
 //!    Because `DISPADR` is latched on the third VBlank line (one line before
@@ -465,7 +466,7 @@
 //!      Mikey's 32-pen buffer while LCD shift-out reads the other half.
 //!    - **Line-0 special fetch:** Because visible line 0 has no preceding
 //!      visible line, Mikey executes an immediate one-off 8-byte DMA fetch
-//!      (`FirstDMA`) at the Timer 0 borrow starting visible line 0, loading
+//!      (initial line-zero fetch) at the Timer 0 borrow starting visible line 0, loading
 //!      line 0's `G0` (`pixels 0..15`) before the leading gap (`hw-measured`
 //!      \[1]\[2] `lynx-video-timing.md:78–83`, `lcd_screen_inline.h:91–104`).
 //!    - **Regular bursts and preceding-line prefetch:** During each visible
@@ -498,10 +499,10 @@
 //!      with pen `0` (blanking the display to palette entry 0) (`official` \[6],
 //!      `single-source (Gearlynx)` \[1] `lcd_screen_inline.h:150–178`,
 //!      [U-2214]).
-//!    - **Bit 1 (`FLIP`)**: `0` scans framebuffer upward from `dispadr_latch`,
+//!    - **Bit 1 (`FLIP`)**: `0` scans framebuffer upward from the latched display address,
 //!      high nibble (`byte >> 4`) first then low nibble (`byte & $0F`),
-//!      advancing address by `+8` per burst. `1` starts `FirstDMA` at
-//!      `dispadr_latch | $0003` (software sets `DISPADR` to the last 4-byte
+//!      advancing address by `+8` per burst. `1` starts the initial line-zero DMA fetch at
+//!      `latched_dispadr | $0003` (software sets `DISPADR` to the last 4-byte
 //!      aligned word of the framebuffer), reads bytes downward (`addr - i`),
 //!      emits low nibble (`byte & $0F`) first then high nibble (`byte >> 4`),
 //!      and steps address by `-8` per burst (`official` \[6], `consensus`
@@ -656,10 +657,10 @@
 //! 4. **TX holding/shift pipeline, `TXRDY`, `TXEMPTY` and `TXBRK`.**
 //!    - Writing `SERDAT` to an idle transmitter (`!tx_active && !tx_brk`)
 //!      starts a frame with `1` bit-time startup latency before the start bit
-//!      reaches the wire (`GLYNX_UART_TX_START_BITS = 1`), clears `TXRDY` and
-//!      `TXEMPTY`, and raises `TXRDY` after `2` bit times (`tx_ready_bits = 2`).
+//!      reaches the wire (1 start-bit latency), clears `TXRDY` and
+//!      `TXEMPTY`, and raises `TXRDY` after `2` bit times.
 //!    - Writing `SERDAT` while busy or during `TXBRK` loads (or overwrites!)
-//!      the single-byte TX holding register (`tx_hold_data`) and clears `TXRDY`
+//!      the single-byte TX holding register and clears `TXRDY`
 //!      and `TXEMPTY` (`single-source (Gearlynx)` \[1] `mikey_inline.h:468–494`,
 //!      `uart2/tests.s:890–940`).
 //!    - When a frame finishes and `tx_hold_valid` is set, the holding byte
@@ -670,7 +671,7 @@
 //!    - Asserting `TXBRK = 1` (`SERCTL.1`) drives the wire low (`0`), clears
 //!      `TXRDY` and `TXEMPTY`, and stalls normal frame advancement. Releasing
 //!      `TXBRK` (`1 -> 0`) with a held byte starts transmission after `3` bit
-//!      times (`tx_ready_bits = 3`); releasing with no held byte restores
+//!      times; releasing with no held byte restores
 //!      `TXRDY = TXEMPTY = 1` (`single-source (Gearlynx)` \[1]
 //!      `mikey_inline.h:444–458`).
 //! 5. **RX buffering, overrun (`~800 µs` hold window), framing and break.**
@@ -686,7 +687,7 @@
 //!      `RXRDY` when empty (`single-source (Gearlynx)` \[1]
 //!      `mikey_inline.h:168–190,1673–1689`).
 //!    - **Self-echo hold/overrun window:** Gearlynx models an empirical
-//!      `800 µs` (`12,800`-tick) threshold (`GLYNX_UART_RX_HOLD_CYCLES`): a
+//!      `800 µs` (`12,800`-tick) receive echo hold window: a
 //!      second unread self-echo arriving sooner than `800 µs` after the first
 //!      overwrites the slot and sets `OVERRUN` (`SERCTL.3` read), matching
 //!      62,500-baud burst echo tests (`uart3.lnx`), whereas a peer frame or a
@@ -761,7 +762,7 @@
 //!    (b) `SUZYBUSEN` is enabled, (c) `suzy_done_pending == false`, and
 //!    (d) `(irq_pending & irq_mask) == 0` (`single-source (Gearlynx)` \[1]
 //!    `mikey_inline.h:496–512`, `sdoneack/tests.s:325–570`, [U-2220]).
-//!    While halted, either Suzy completion (`SetSuzyDone`, setting
+//!    While halted, either Suzy completion (setting
 //!    `suzy_done_pending = true`) or an enabled Mikey IRQ (`effective_irqs !=
 //!    0`, regardless of CPU `I` flag) wakes the CPU. An IRQ wake does **not**
 //!    set `suzy_done_pending`, allowing the ISR to re-sleep without writing
@@ -773,7 +774,7 @@
 //!    MIKEYHREV ($FD88)           $01                         $02                            single-source (Gearlynx) [U-2221]
 //!    MAPCTL ($FFF9) readback     MAPCTL verbatim             (MAPCTL | $70) ^ $80           hw-measured [1][2] [U-2221]
 //!    Audio $FD40–$FD50           Unmapped (R=$FD, W ignored) ATTEN_A..D, MPAN, MSTEREO      official [6] / single-source [1] [U-2217]
-//!    Audio output                Mono sum of 4 channels      Stereo L/R with per-ch atten   official [6] / consensus [1][5]
+//!    Audio output                Mono sum of 4 channels      Stereo L/R with per-ch atten   official [6]
 //!    REST forced low all frame   Blanks output frame         Normal display                 single-source (Gearlynx) [U-2220]
 //!    CPU Rockwell bit ops        Absent (1-byte/multi NOPs)  RMB0..7, SMB0..7, BBR/BBS      hw-measured (see top-6502)
 //!    ```
@@ -824,28 +825,29 @@
 //!                                                     Suzy does not advance past T.
 //! 5. CPU running vs Suzy bus-stall vs Mikey clock     CPU instruction/bus cycles commit, Suzy applies pending
 //!                                                     LCD DMA stolen cycles, Suzy clocks, then Mikey advances.
-//! 6. LCD pixel draw vs LCD DMA burst at same tick T   DrawPixel() runs before DoDMA() (LCD consumes already-
-//!                                                     buffered pen before DMA refills the opposite half).
-//! 7. Palette write vs LCD DrawPixel() at same tick T  CPU SynchronizeCPURead() advances pixel transfers strictly
-//!                                                     prior to T; the palette write applies to pixels at >= T.
+//! 6. LCD pixel draw vs LCD DMA burst at same tick T   Pixel emission runs before LCD DMA burst fetch (LCD
+//!                                                     consumes already-buffered pen before DMA refills the
+//!                                                     opposite half).
+//! 7. Palette write vs LCD pixel draw at same tick T   CPU read synchronization advances pixel transfers
+//!                                                     strictly prior to T; palette write applies at >= T.
 //! 8. Multiple prescaler domains firing on same T      Evaluated in ascending selector order (s = 0..=6); within
 //!    (e.g. phase 17: 1us & 2us; phase 120: 8us & 16us)each domain, units clock in ascending slot order 0..=11
 //!                                                     (Timers 0..7, then Audio 0..3).
 //! 9. Shared prescaler clock vs linked slot service    Prescaler domain clocks (at slot 1 or 8) run before
-//!    on same tick T                                   ExpireTimerStatusSlot(slot) and linked ServiceTimer /
-//!                                                     ServiceAudio for that slot.
+//!    on same tick T                                   timer status-slot expiry and linked timer / audio
+//!                                                     tick service for that slot.
 //! 10. Timer 0 borrow vs Timer 2 linked decrement      Timer 0 queues a pending tick to Timer 2 and runs
-//!                                                     HorizontalBlank() (seeing pre-decrement TIM2CNT), while
-//!                                                     Timer 2 consumes its linked tick on its own slot (slot 2).
+//!                                                     horizontal-blank handling (seeing pre-decrement TIM2CNT),
+//!                                                     while Timer 2 consumes its linked tick on its own slot (2).
 //! 11. INTRST clear ($FD80) vs UART level IRQ on T     INTRST clears irq_pending &= !val first, then UART
 //!                                                     re-evaluates (TXINTEN && TXRDY) || (RXINTEN && RXRDY)
 //!                                                     and immediately re-latches bit 4 if still active.
-//! 12. SERDAT write / SERCTL write vs UART bit clock   CPU access synchronizes Mikey up to T first; wire
-//!                                                     sampling (UartReceiveWire) precedes TX shifting inside
-//!                                                     each UART bit clock.
+//! 12. SERDAT write / SERCTL write vs UART bit clock   CPU access synchronizes Mikey up to T first; open-collector
+//!                                                     wire sampling precedes TX shifting inside each UART bit
+//!                                                     clock.
 //! 13. Audio borrow vs Audio sample extraction         Mikey timer/audio advancement completes before Audio
 //!                                                     samples channel outputs for the tick interval.
-//! 14. Suzy completion (SetSuzyDone) vs CPUSLEEP on T  SetSuzyDone() sets suzy_done_pending = true and wakes CPU;
+//! 14. Suzy completion vs CPUSLEEP on tick T           Suzy completion sets suzy_done_pending = true and wakes CPU;
 //!                                                     a subsequent CPUSLEEP without SDONEACK cannot re-halt.
 //! ```
 //!
@@ -853,7 +855,8 @@
 //!
 //! ```text
 //! Topic                     Gearlynx [1] (contract)      Felix [3]                    Holani [4]                 MAME [5] (legacy)
-//! Timer prescaler           Shared 1024-tick phase       Per-timer mBaseTick          Per-timer countdown/2      Independent emu_timer
+//! Timer prescaler           Shared 1024-tick phase       Per-timer base tick          Per-timer countdown/2      Independent timer
+//! MTEST2 ($FD9E)            Unused, reads $FF            Uses bit 0 (divergence)      Unused                     Unused
 //! Timer reg arbitration     (slot - phase) & $0F         (timer * 16 / 12)            Fixed 12 R / 5 W           0 ticks
 //! Aud3 -> Timer 1 link      Audio 3 -> Timer 1           Bug: Audio 3 -> Timer 0      Audio 3 -> Timer 1         Callback to Timer 1
 //! CTLB.1 software clock     Full BorrowIn + link/IRQ     Stores bit only (no clock)   Dec if cnt > 0 only        Not implemented
