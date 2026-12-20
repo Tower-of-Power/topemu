@@ -14,10 +14,13 @@ use top_core::{
 use top_host_api::{
     AddressSpace, BeamPosition, DebugCpu, DebugError, ExecutionPhase, FrameOutputs, FreezeEntry,
     LastWriter, ListingLine, Location, MutationOrigin, Probe, Register, RegisterPoke, Rule,
-    RuleHit, RuleId, RuleStatus, RunControl, RunOutcome, SourceId, StepUnit, StopReason, Time,
-    TranscriptView, VideoOut,
+    RuleHit, RuleId, RuleStatus, RunControl, RunOutcome, SourceId, SourceView, StepUnit,
+    StopReason, Time, TranscriptView, VideoOut,
 };
-use top_probe::gb::{self as probe_gb, GbDisassembled};
+use top_probe::{
+    gb::{self as probe_gb, GbDisassembled},
+    gb_symbols::{GbSymbols, ImportError, ImportReport, SourceResolver},
+};
 
 use super::{GbSession, apply_cheats, panel_x, state};
 use crate::{
@@ -27,6 +30,7 @@ use crate::{
         evaluate_gb_expression, gb_beam_position, gb_listing, gb_location, gb_registers,
         peek_physical_byte, physical_len,
     },
+    debug::gb_symbols,
     system::stopped,
 };
 
@@ -118,6 +122,41 @@ impl GbRetain for StagedAv<'_, '_> {
 }
 
 impl GbSession {
+    /// Cartridge symbols and source metadata available to the debugger.
+    #[must_use]
+    pub const fn symbols(&self) -> &GbSymbols {
+        &self.debug.symbols
+    }
+
+    /// Replace the cartridge's debugger metadata.
+    pub fn set_symbols(&mut self, symbols: GbSymbols) {
+        self.debug.cancel_source_step();
+        self.debug.symbols = symbols;
+    }
+
+    /// Import a cartridge sidecar into the debugger's symbol tables.
+    ///
+    /// # Errors
+    /// Invalid or unsupported sidecars, and data exceeding debugger limits,
+    /// return an import error.
+    pub fn add_symbol_sidecar(
+        &mut self,
+        origin: &str,
+        text: &str,
+    ) -> Result<ImportReport, ImportError> {
+        let report = self.debug.symbols.add_sidecar(origin, text)?;
+        if report.source_rows != 0 {
+            self.debug.cancel_source_step();
+        }
+        Ok(report)
+    }
+
+    /// Resolve referenced source files and return unavailable paths.
+    #[must_use]
+    pub fn load_symbol_sources(&mut self, resolver: &mut dyn SourceResolver) -> Vec<String> {
+        self.debug.symbols.load_sources(resolver)
+    }
+
     /// Attach the debugger to this session.
     ///
     /// Requires an explicit claim exit first: while an integrity claim or
@@ -719,7 +758,11 @@ impl Probe for GbSession {
         if master != SM83 {
             return Err(DebugError::InvalidTarget);
         }
-        Ok(gb_location(&self.system, self.system.gb_registers().pc))
+        Ok(gb_location(
+            &self.system,
+            self.symbols(),
+            self.system.gb_registers().pc,
+        ))
     }
 
     fn listing(
@@ -733,7 +776,40 @@ impl Probe for GbSession {
             return Err(DebugError::InvalidTarget);
         }
         let start = u16::try_from(pc).map_err(|_| DebugError::InvalidTarget)?;
-        Ok(gb_listing(&self.system, start, rows))
+        Ok(gb_listing(&self.system, self.symbols(), start, rows))
+    }
+
+    fn symbol_at(&self, master: SourceId, pc: u32, bank: Option<u16>) -> Option<(String, u32)> {
+        self.admit_probe().ok()?;
+        if master != SM83 {
+            return None;
+        }
+        gb_symbols::bus_symbol(&self.system, self.symbols(), u16::try_from(pc).ok()?, bank)
+    }
+
+    fn source_view(
+        &self,
+        master: SourceId,
+        pc: Option<u32>,
+        interleaved: bool,
+    ) -> Option<SourceView> {
+        self.admit_probe().ok()?;
+        if master != SM83 {
+            return None;
+        }
+        let pc = pc.map_or(Some(self.system.gb_registers().pc), |pc| {
+            u16::try_from(pc).ok()
+        })?;
+        gb_symbols::source_view(&self.system, self.symbols(), pc, interleaved)
+    }
+
+    fn break_at_label(&mut self, name: &str) -> Result<RuleId, DebugError> {
+        self.admit_probe()?;
+        let label = self
+            .symbols()
+            .lookup(name)
+            .ok_or(DebugError::InvalidTarget)?;
+        self.set_banked_rule(gb_symbols::label_rule(&self.system, label))
     }
 
     fn disassemble(&self, master: SourceId, pc: u32, bytes: &[u8]) -> Option<String> {
@@ -761,6 +837,11 @@ impl Probe for GbSession {
         }
         probe_gb::parse_banked_address(text)
             .map(|(_, addr)| u64::from(addr))
+            .or_else(|| {
+                self.symbols()
+                    .lookup(text)
+                    .map(|label| u64::from(label.addr))
+            })
             .ok_or(DebugError::InvalidTarget)
     }
 

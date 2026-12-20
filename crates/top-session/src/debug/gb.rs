@@ -36,9 +36,10 @@ use top_probe::{
         gb::{GbExpression, GbExpressionContext},
     },
     gb::{self as probe_gb, GbDisassembled},
+    gb_symbols::{GbSymbolAddress, GbSymbols},
 };
 
-use super::{DEBUG_PAUSE, FIELD_PAUSE, PauseHandle, STEP_FIELDS, field_stop};
+use super::{DEBUG_PAUSE, FIELD_PAUSE, PauseHandle, STEP_FIELDS, field_stop, gb_symbols};
 
 /// PPU source ID for Game Boy frame, line, and beam events.
 pub const PPU: SourceId = SourceId(0);
@@ -244,6 +245,7 @@ struct StoredRule {
 enum StepDescriptor {
     Host(StepUnit),
     NextInterrupt,
+    Source { origin: Option<GbSymbolAddress> },
     RunToBanked { bank: Option<u16>, pc: u16 },
 }
 
@@ -252,6 +254,7 @@ impl StepDescriptor {
         match self {
             Self::Host(unit) => unit,
             Self::NextInterrupt => StepUnit::Instruction { master: SM83 },
+            Self::Source { .. } => StepUnit::Source { master: SM83 },
             Self::RunToBanked { pc, .. } => StepUnit::RunTo {
                 master: SM83,
                 pc: u32::from(pc),
@@ -263,6 +266,7 @@ impl StepDescriptor {
         match self {
             Self::Host(unit) => unit.navigation_cpu().is_some(),
             Self::NextInterrupt | Self::RunToBanked { .. } => true,
+            Self::Source { origin } => origin.is_some(),
         }
     }
 }
@@ -372,6 +376,7 @@ pub(crate) struct GbDebugger {
     freezes: Vec<FreezeEntry>,
     next_freeze_id: u64,
     mutations: MutationLog,
+    pub(crate) symbols: GbSymbols,
 }
 
 impl Default for GbDebugger {
@@ -395,6 +400,7 @@ impl GbDebugger {
             freezes: Vec::new(),
             next_freeze_id: 1,
             mutations: MutationLog::default(),
+            symbols: GbSymbols::default(),
         }
     }
 
@@ -510,6 +516,15 @@ impl GbDebugger {
     pub(crate) fn mutated(&mut self) {
         self.cancel_step();
         self.observer.invalidate_history();
+    }
+
+    pub(crate) fn cancel_source_step(&mut self) {
+        if self
+            .step
+            .is_some_and(|step| matches!(step.descriptor, StepDescriptor::Source { .. }))
+        {
+            self.cancel_step();
+        }
     }
 
     pub(crate) fn cancel_step(&mut self) {
@@ -745,9 +760,17 @@ impl GbDebugger {
                 }
                 GbStepGoal::Beam { line, dot: clock }
             }
-            StepUnit::Beam(BeamTarget::Wsync) | StepUnit::Source { .. } => {
-                return Err(DebugError::Unsupported);
+            StepUnit::Source { master } => {
+                check_sm83(master)?;
+                let origin =
+                    gb_symbols::source_origin(&self.symbols, system.gb_banked_address(regs.pc));
+                return self.install_step(
+                    system.cut().edge,
+                    StepDescriptor::Source { origin },
+                    GbStepGoal::Instruction,
+                );
             }
+            StepUnit::Beam(BeamTarget::Wsync) => return Err(DebugError::Unsupported),
         };
         self.install_step(system.cut().edge, StepDescriptor::Host(unit), goal)
     }
@@ -817,8 +840,28 @@ impl GbDebugger {
             if let Some(active) = self.step
                 && active.id == hit.rule_id
             {
+                if let StepDescriptor::Source {
+                    origin: Some(origin),
+                } = active.descriptor
+                    && let GbStopReason::Step { banked, .. } = hit.reason
+                    && gb_symbols::keep_stepping(&self.symbols, origin, banked)
+                {
+                    // Preserve the step ID and field budget. The edge excludes
+                    // the instruction about to execute from the next match.
+                    self.observer.set_step(Some(GbArmedStep {
+                        rule_id: active.id,
+                        goal: GbStepGoal::Instruction,
+                        start_edge: hit.at.edge,
+                    }));
+                    continue;
+                }
                 self.cancel_step();
-                out.push(project_step_hit(system, hit, active.descriptor));
+                out.push(project_step_hit(
+                    system,
+                    &self.symbols,
+                    hit,
+                    active.descriptor,
+                ));
                 continue;
             }
             if let Some(stop) = self.evaluate_rule_hit(system, hit) {
@@ -901,7 +944,7 @@ impl GbDebugger {
         if action == RuleAction::Mark {
             return None;
         }
-        Some(project_rule_stop(system, hit))
+        Some(project_rule_stop(system, &self.symbols, hit))
     }
 
     /// Account for a completed logical frame, enforcing `STEP_FIELDS` navigation
@@ -1357,7 +1400,12 @@ const fn unavailable_reason(reason: Unavailable) -> &'static str {
     }
 }
 
-fn project_step_hit(system: &System<Gb>, hit: GbStopHit, descriptor: StepDescriptor) -> DebugStop {
+fn project_step_hit(
+    system: &System<Gb>,
+    symbols: &GbSymbols,
+    hit: GbStopHit,
+    descriptor: StepDescriptor,
+) -> DebugStop {
     let pc = system.gb_registers().pc;
     match hit.reason {
         GbStopReason::Interrupt { irq_bit, vector } => DebugStop {
@@ -1370,7 +1418,7 @@ fn project_step_hit(system: &System<Gb>, hit: GbStopHit, descriptor: StepDescrip
                 pc: u32::from(vector),
                 accepted_at: Some(hit.at),
             },
-            location: Some(gb_location(system, vector)),
+            location: Some(gb_location(system, symbols, vector)),
             activity: Some(CpuActivity {
                 access: None,
                 address_registers: Vec::new(),
@@ -1389,13 +1437,13 @@ fn project_step_hit(system: &System<Gb>, hit: GbStopHit, descriptor: StepDescrip
             rule_id: hit.rule_id,
             pending: hit.pending,
             detail: StopDetail::Step(descriptor.to_step_unit()),
-            location: Some(gb_location(system, pc)),
+            location: Some(gb_location(system, symbols, pc)),
             activity: None,
         },
     }
 }
 
-fn project_rule_stop(system: &System<Gb>, hit: GbStopHit) -> DebugStop {
+fn project_rule_stop(system: &System<Gb>, symbols: &GbSymbols, hit: GbStopHit) -> DebugStop {
     let pc = system.gb_registers().pc;
     match hit.reason {
         GbStopReason::Exec { banked } => DebugStop {
@@ -1407,7 +1455,7 @@ fn project_rule_stop(system: &System<Gb>, hit: GbStopHit) -> DebugStop {
             detail: StopDetail::Instruction {
                 pc: u32::from(banked.addr),
             },
-            location: Some(gb_location(system, banked.addr)),
+            location: Some(gb_location(system, symbols, banked.addr)),
             activity: None,
         },
         GbStopReason::Access {
@@ -1433,7 +1481,7 @@ fn project_rule_stop(system: &System<Gb>, hit: GbStopHit) -> DebugStop {
                 value: Some(u64::from(data)),
                 status: None,
             },
-            location: Some(gb_location(system, pc)),
+            location: Some(gb_location(system, symbols, pc)),
             activity: None,
         },
         GbStopReason::Interrupt { irq_bit, vector } => DebugStop {
@@ -1446,7 +1494,7 @@ fn project_rule_stop(system: &System<Gb>, hit: GbStopHit) -> DebugStop {
                 pc: u32::from(vector),
                 accepted_at: Some(hit.at),
             },
-            location: Some(gb_location(system, vector)),
+            location: Some(gb_location(system, symbols, vector)),
             activity: Some(CpuActivity {
                 access: None,
                 address_registers: Vec::new(),
@@ -1463,7 +1511,7 @@ fn project_rule_stop(system: &System<Gb>, hit: GbStopHit) -> DebugStop {
             detail: StopDetail::Instruction {
                 pc: u32::from(banked.addr),
             },
-            location: Some(gb_location(system, banked.addr)),
+            location: Some(gb_location(system, symbols, banked.addr)),
             activity: None,
         },
         GbStopReason::FieldEnd { .. } => field_stop(hit.rule_id, hit.at),
@@ -1472,9 +1520,10 @@ fn project_rule_stop(system: &System<Gb>, hit: GbStopHit) -> DebugStop {
 
 /// Build a [`Location`] for `pc` with its bank-aware `BB:AAAA` label.
 #[must_use]
-pub(crate) fn gb_location(system: &System<Gb>, pc: u16) -> Location {
+pub(crate) fn gb_location(system: &System<Gb>, symbols: &GbSymbols, pc: u16) -> Location {
     let banked = system.gb_banked_address(pc);
-    let label = Some((format!("{banked}"), 0));
+    let label =
+        Some(gb_symbols::label(symbols, banked).unwrap_or_else(|| (format!("{banked}"), 0)));
     if let Some(row) = probe_gb::decode_at(system, pc) {
         Location {
             pc: u32::from(pc),
@@ -1593,20 +1642,32 @@ pub(crate) fn gb_registers(system: &System<Gb>) -> Vec<Register> {
 
 /// Convert bank-aware SM83 disassembly rows into [`ListingLine`] entries.
 #[must_use]
-pub(crate) fn gb_listing(system: &System<Gb>, pc: u16, rows: usize) -> Vec<ListingLine> {
+pub(crate) fn gb_listing(
+    system: &System<Gb>,
+    symbols: &GbSymbols,
+    pc: u16,
+    rows: usize,
+) -> Vec<ListingLine> {
     probe_gb::disassemble_range(system, pc, rows)
         .into_iter()
-        .map(disassembled_to_listing_line)
+        .map(|row| disassembled_to_listing_line(system, symbols, row))
         .collect()
 }
 
-fn disassembled_to_listing_line(row: GbDisassembled) -> ListingLine {
+fn disassembled_to_listing_line(
+    system: &System<Gb>,
+    symbols: &GbSymbols,
+    row: GbDisassembled,
+) -> ListingLine {
     ListingLine {
         pc: u32::from(row.pc),
         bytes: row.bytes,
-        label: Some((row.formatted_address, 0)),
+        label: gb_symbols::label(symbols, row.address).or(Some((row.formatted_address, 0))),
         text: row.text,
-        target: row.target.map(|t| (format!("${t:04X}"), 0)),
+        target: row.target.map(|target| {
+            gb_symbols::label(symbols, system.gb_banked_address(target))
+                .unwrap_or_else(|| (format!("${target:04X}"), 0))
+        }),
     }
 }
 
