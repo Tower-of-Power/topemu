@@ -35,6 +35,8 @@ top-spc700 = { path = "../top-spc700" }
 top-sdsp = { path = "../top-sdsp" }
 top-sppu = { path = "../top-sppu" }
 top-arm = { path = "../top-arm" }
+top-clio = { path = "../top-clio" }
+top-madam = { path = "../top-madam" }
 top-riot = { path = "../top-riot" }
 top-tia = { path = "../top-tia" }
 top-m92 = { path = "../top-m92" }

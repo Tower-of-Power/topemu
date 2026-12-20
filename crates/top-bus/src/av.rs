@@ -172,6 +172,8 @@ pub enum SourceId {
     SnesApu = 11,
     NesPpu = 12,
     NesApu = 13,
+    /// 3DO CLIO digital encoder-input video scanout.
+    TdoClio = 14,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum VideoStandard {
@@ -529,9 +531,10 @@ mod tests {
                 SourceId::SnesApu,
                 SourceId::NesPpu,
                 SourceId::NesApu,
+                SourceId::TdoClio,
             ]
             .map(|source| source as u8),
-            [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+            [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
         );
     }
 }

@@ -746,3 +746,75 @@
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
+
+mod regs;
+pub mod state;
+
+#[cfg(test)]
+mod tests;
+
+pub use regs::{MadamBusRegion, abort, mctl};
+pub use state::{COLD_MSYSBITS, COLD_PBUS_LEN, MadamRevision, MadamState};
+
+use top_state::StateError;
+
+/// Savestate chunk tag.
+pub const CHUNK: [u8; 4] = *b"MADA";
+/// Savestate chunk version.
+pub const VERSION: u16 = 1;
+/// MADAM register window size in bytes (`0x0330_0000..=0x0330_07FF`).
+pub const WINDOW_SIZE: u32 = 0x800;
+
+/// MADAM chip-local state and register interface.
+///
+/// The board owns physical DRAM/VRAM storage, bus decode, and fault delivery
+/// to the ARM60 core.
+pub struct Madam {
+    state: MadamState,
+}
+
+impl Madam {
+    /// Initializes a cold retail MADAM instance for `revision`.
+    #[must_use]
+    pub const fn power_on(revision: MadamRevision) -> Self {
+        Self {
+            state: MadamState::power_on(revision),
+        }
+    }
+
+    /// Returns the complete scalar state.
+    #[must_use]
+    pub const fn state(&self) -> &MadamState {
+        &self.state
+    }
+
+    /// Constructs a MADAM instance from a saved scalar block.
+    ///
+    /// # Errors
+    /// Returns [`StateError::InvalidScalar`] if a saved register or counter is
+    /// out of range.
+    pub fn from_state(state: MadamState) -> Result<Self, StateError> {
+        state.validate()?;
+        Ok(Self { state })
+    }
+
+    /// Replaces the chip state after validation.
+    ///
+    /// # Errors
+    /// Returns [`StateError::InvalidScalar`] if a saved register or counter is
+    /// out of range.
+    pub fn load_state(&mut self, state: MadamState) -> Result<(), StateError> {
+        state.validate()?;
+        self.state = state;
+        Ok(())
+    }
+
+    /// Validates the live chip state against its documented register bounds.
+    ///
+    /// # Errors
+    /// Returns [`StateError::InvalidScalar`] if a register or counter is out
+    /// of range.
+    pub fn validate(&self) -> Result<(), StateError> {
+        self.state.validate()
+    }
+}
