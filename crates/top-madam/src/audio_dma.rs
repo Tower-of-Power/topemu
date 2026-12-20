@@ -99,13 +99,16 @@ impl MadamState {
         self.audio_gap_until
     }
 
-    /// Effect edge of whichever DMA master (PBUS ch 8 or CLIO audio) currently
-    /// holds the physical RAM port.
+    /// Effect edge of whichever DMA master (PBUS ch 8, CLIO audio, or CEL)
+    /// currently holds the physical RAM port.
     #[must_use]
     pub const fn active_dma_effect(&self) -> Option<u64> {
-        match self.pbus_effect {
-            Some(effect) => Some(effect),
-            None => self.audio_effect,
+        if let Some(effect) = self.pbus_effect {
+            Some(effect)
+        } else if let Some(effect) = self.audio_effect {
+            Some(effect)
+        } else {
+            self.cel_effect
         }
     }
 
@@ -192,8 +195,7 @@ impl Madam {
         if is_audio_crc(crc)
             && (1..=AUDIO_BURST_WORDS).contains(&burst_words)
             && effect != u64::MAX
-            && self.state.pbus_effect.is_none()
-            && self.state.audio_effect.is_none()
+            && self.state.active_dma_effect().is_none()
             && self.state.audio_channel == AUDIO_DMA_IDLE
             && !self.state.audio_cur_len_negative(crc)
         {
@@ -213,8 +215,7 @@ impl Madam {
         if is_audio_crc(self.state.audio_channel)
             && self.state.audio_beats_left > 0
             && effect != u64::MAX
-            && self.state.pbus_effect.is_none()
-            && self.state.audio_effect.is_none()
+            && self.state.active_dma_effect().is_none()
             && !self.state.audio_cur_len_negative(self.state.audio_channel)
         {
             self.state.audio_effect = Some(effect);

@@ -14,10 +14,11 @@ use top_bus::{
 use top_clio::{Clio, VdlpDot};
 use top_dspp::{Dspp, FIFO_DEPTH};
 use top_madam::{
-    AUDIO_BURST_WORDS, AUDIO_INTER_BURST_B_TICKS, AudioDmaDirection, EO_CRC_BASE,
-    MAX_VDL_ENTRY_WORDS, Madam, SAM_LINE_BYTES, SAM_PAGE_BYTES, SAM_PAGE_WORDS, SAM_SPORT_OFFSET,
-    SAM_VDL_CURR_OFFSET, SAM_VDL_PREV_OFFSET, SportOutcome, VdlDmaSnapshot, VdlFetchRecord,
-    VdlRowCapture, read_sam_row_pixel,
+    AUDIO_BURST_WORDS, AUDIO_INTER_BURST_B_TICKS, AudioDmaDirection, CEL_BURST_MAX,
+    CelCommitOutcome, CelEndRecord, CelFetchRecord, CelFetchWord, CelPhase, CelPixelCommit,
+    CelSnapshot, EO_CRC_BASE, MAX_CEL_FETCH_WORDS, MAX_VDL_ENTRY_WORDS, Madam, SAM_LINE_BYTES,
+    SAM_PAGE_BYTES, SAM_PAGE_WORDS, SAM_SPORT_OFFSET, SAM_VDL_CURR_OFFSET, SAM_VDL_PREV_OFFSET,
+    SportOutcome, VdlDmaSnapshot, VdlFetchRecord, VdlRowCapture, read_sam_row_pixel,
 };
 use top_state::{MachineIdentity, Slot, Synced};
 use top_time::{DomainId, TdoTimebase, Time};
@@ -36,8 +37,10 @@ use crate::{
     exec::{Composition, Exec, Execution, Resource, ResourceTable, TableKind},
 };
 
-pub(super) const POLICY: &[u8] = b"tdo/epoch-6/tie-6";
-pub(super) const BEHAVIOUR_EPOCH: u32 = 6;
+pub(super) const POLICY: &[u8] = b"tdo/epoch-7/tie-7";
+pub(super) const BEHAVIOUR_EPOCH: u32 = 7;
+/// CLIO `INT0` bit 9: MADAM CEL engine completion / pause (`SPR`).
+const CLIO_INT0_SPR: u32 = 1 << 9;
 /// Observation master ID for the ARM60 CPU.
 pub const ARM_MASTER_ID: MasterId = 0;
 /// Physical bus master for MADAM's player-port DMA channel.
@@ -50,9 +53,11 @@ pub const MADAM_SPORT_MASTER_ID: MasterId = 3;
 pub const MADAM_VDL_MASTER_ID: MasterId = 4;
 /// Physical bus master for MADAM's CLIO audio DMA channels (EI 0..=12, EO 0..=3).
 pub const AUDIO_DMA_MASTER_ID: MasterId = 5;
+/// Physical bus master for MADAM's CEL engine (CCB fetches and pixel VRAM writes).
+pub const MADAM_CEL_MASTER_ID: MasterId = 6;
 
 pub(super) static TABLE: ResourceTable =
-    ResourceTable::exact::<6, { Resource::Global as usize + 1 }>(|seed| {
+    ResourceTable::exact::<7, { Resource::Global as usize + 1 }>(|seed| {
         top_state::xxh64(seed, POLICY)
     });
 static AUDIT_TABLE: ResourceTable = ResourceTable {
@@ -152,6 +157,9 @@ impl TdoMachine {
         if let Some(edge) = self.next_audio_dma_tick(cursor) {
             next = next.min(edge);
         }
+        if let Some(edge) = self.next_cel_tick(cursor) {
+            next = next.min(edge);
+        }
 
         let dipir_ok = self.bus.clio.dipir_allows_dma(self.bus.clio.xbus_dev_sel());
         if let Some(dma_at) = self.bus.xbus.next_dma_beat(&self.bus.drive, dipir_ok) {
@@ -219,7 +227,8 @@ impl TdoMachine {
             .then_some(
                 cursor
                     .max(self.bus.board.in_flight_end)
-                    .max(madam.audio_effect().unwrap_or(0)),
+                    .max(madam.audio_effect().unwrap_or(0))
+                    .max(madam.cel_effect().unwrap_or(0)),
             )
     }
 
@@ -233,12 +242,42 @@ impl TdoMachine {
         }
         let slot_free = cursor
             .max(self.bus.board.in_flight_end)
-            .max(madam.pbus_effect().unwrap_or(0));
+            .max(madam.pbus_effect().unwrap_or(0))
+            .max(madam.cel_effect().unwrap_or(0));
         if madam.audio_beats_left() > 0 {
             return Some(slot_free);
         }
         let eligible = self.bus.dspp.fifo_dma_requests() & self.bus.clio.audio_dma_enables();
         (eligible != 0).then_some(slot_free.max(madam.audio_gap_until()))
+    }
+
+    fn next_cel_tick(&self, cursor: u64) -> Option<u64> {
+        let madam = self.bus.madam.state();
+        if madam.cel_phase() == CelPhase::Idle {
+            return None;
+        }
+        if let Some(effect) = madam.cel_effect() {
+            return Some(effect);
+        }
+        match madam.cel_phase() {
+            CelPhase::SetupWait | CelPhase::EndCcb => Some(cursor.max(madam.cel_ready_at())),
+            CelPhase::FetchCcb if self.bus.madam.peek_cel_state().ccb_addr == 0 => {
+                Some(cursor.max(madam.cel_ready_at()))
+            }
+            CelPhase::FetchCcb | CelPhase::ScanPixel => {
+                if self.bus.board.arm_swap_locked {
+                    return None;
+                }
+                Some(
+                    cursor
+                        .max(self.bus.board.in_flight_end)
+                        .max(madam.cel_ready_at())
+                        .max(madam.pbus_effect().unwrap_or(0))
+                        .max(madam.audio_effect().unwrap_or(0)),
+                )
+            }
+            CelPhase::Idle => None,
+        }
     }
 
     fn step_dspp_tick(&mut self, audws_falling: bool) {
@@ -460,7 +499,10 @@ impl TdoMachine {
                     at,
                 });
             }
+        } else {
+            self.commit_cel_beat(run, at);
         }
+        self.service_cel_internal(run, at);
         if self.bus.board.in_flight_active
             || at < self.bus.board.in_flight_end
             || self.bus.board.arm_swap_locked
@@ -475,6 +517,71 @@ impl TdoMachine {
             return;
         }
         self.arbitrate_audio_dma(at);
+        if self.bus.madam.state().active_dma_effect().is_some() {
+            return;
+        }
+        self.arbitrate_cel(run, at);
+    }
+
+    fn commit_cel_beat<B: Exec>(&mut self, run: &mut Execution<'_, B>, at: u64) {
+        if self.bus.madam.state().cel_effect() != Some(at) {
+            return;
+        }
+        let mut fetch_words = [CelFetchWord { addr: 0, data: 0 }; MAX_CEL_FETCH_WORDS];
+        let log = B::OBSERVED.then_some(&mut fetch_words);
+        let outcome = self.bus.madam.commit_cel(
+            at,
+            self.bus.bus_period,
+            &mut self.bus.dram,
+            &mut self.bus.vram,
+            log,
+        );
+        match outcome {
+            CelCommitOutcome::None => {}
+            CelCommitOutcome::FetchedCcb(rec) => {
+                run.count(|c| c.masters[usize::from(MADAM_CEL_MASTER_ID)].cycles += 1);
+                if B::OBSERVED {
+                    emit_cel_fetch_obs(run, rec, &fetch_words[..rec.word_count], at);
+                }
+            }
+            CelCommitOutcome::WrotePixel(px) => {
+                run.count(|c| c.masters[usize::from(MADAM_CEL_MASTER_ID)].cycles += 1);
+                if B::OBSERVED {
+                    emit_cel_pixel_obs(run, px, at);
+                }
+            }
+        }
+    }
+
+    fn service_cel_internal<B: Exec>(&mut self, run: &mut Execution<'_, B>, at: u64) {
+        if let Some(end) = self.bus.madam.advance_cel_internal(at) {
+            if end.raise_spr_irq {
+                self.bus.clio.raise_int0(CLIO_INT0_SPR);
+            }
+            if B::OBSERVED {
+                emit_cel_end_obs(run, end, at);
+            }
+        }
+    }
+
+    fn arbitrate_cel<B: Exec>(&mut self, run: &mut Execution<'_, B>, at: u64) {
+        if !self.bus.madam.cel_active() {
+            return;
+        }
+        let burst = self.bus.madam.state().cel_burst_count();
+        let cpu_waiting = self.bus.board.arm_retry_at == Some(at);
+        let fiq_yield = self.bus.clio.fiq_asserted() && burst > 0;
+        let yield_to_cpu = (cpu_waiting && burst >= CEL_BURST_MAX) || fiq_yield;
+        let _ = self.bus.madam.grant_cel(
+            at,
+            self.bus.bus_period,
+            &self.bus.dram,
+            &self.bus.vram,
+            yield_to_cpu,
+        );
+        if self.bus.madam.state().cel_phase() == CelPhase::EndCcb {
+            self.service_cel_internal(run, at);
+        }
     }
 
     /// Advances CLIO B-clock timers up to `at` (inclusive when `inclusive` is
@@ -1214,6 +1321,137 @@ fn emit_vdl_row_obs<X: Exec>(
     }
 }
 
+fn emit_cel_fetch_obs<X: Exec>(
+    run: &mut Execution<'_, X>,
+    rec: CelFetchRecord,
+    words: &[CelFetchWord],
+    at: u64,
+) {
+    if X::OBSERVED {
+        let target = if rec.ccb_addr < 0x0020_0000 {
+            TdoTarget::Dram
+        } else {
+            TdoTarget::Vram
+        };
+        run.apply(
+            Resource::Board as u16,
+            &Apply {
+                source: SourceId::Master(MADAM_CEL_MASTER_ID),
+                class: Class::Start,
+                at: Time::tdo(at),
+                order: 4,
+                addr: rec.ccb_addr,
+                written: rec.flags,
+                sampled: rec.next_ccb,
+                status: CycleStatus::Ok,
+            },
+        );
+        run.event(
+            MADAM_CEL_MASTER_ID,
+            &Event::Cycle {
+                seq: rec.seq,
+                target: target as u16,
+                kind: CycleKind::Read,
+                addr: rec.ccb_addr,
+                data: rec.flags,
+                status: CycleStatus::Ok,
+                request: rec.grant,
+                grant: rec.grant,
+                effect: at,
+                end: at,
+            },
+        );
+        for &word in words {
+            run.probe(&ProbeEvent::Before {
+                master: MADAM_CEL_MASTER_ID,
+                addr: word.addr,
+                kind: CycleKind::Read,
+                at,
+            });
+            run.probe(&ProbeEvent::After {
+                master: MADAM_CEL_MASTER_ID,
+                addr: word.addr,
+                size: Size::Long,
+                pc: None,
+                data: word.data,
+                kind: CycleKind::Read,
+                at,
+            });
+        }
+    }
+}
+
+fn emit_cel_pixel_obs<X: Exec>(run: &mut Execution<'_, X>, px: CelPixelCommit, at: u64) {
+    if X::OBSERVED {
+        let target = if px.addr < 0x0020_0000 {
+            TdoTarget::Dram
+        } else {
+            TdoTarget::Vram
+        };
+        run.event(
+            MADAM_CEL_MASTER_ID,
+            &Event::Cycle {
+                seq: px.seq,
+                target: target as u16,
+                kind: CycleKind::Write,
+                addr: px.addr,
+                data: u32::from(px.pixel),
+                status: CycleStatus::Ok,
+                request: px.grant,
+                grant: px.grant,
+                effect: at,
+                end: at,
+            },
+        );
+        run.apply(
+            Resource::Board as u16,
+            &Apply {
+                source: SourceId::Master(MADAM_CEL_MASTER_ID),
+                class: Class::Change,
+                at: Time::tdo(at),
+                order: 4,
+                addr: px.addr,
+                written: u32::from(px.pixel),
+                sampled: 0,
+                status: CycleStatus::Ok,
+            },
+        );
+        run.probe(&ProbeEvent::Before {
+            master: MADAM_CEL_MASTER_ID,
+            addr: px.addr,
+            kind: CycleKind::Write,
+            at,
+        });
+        run.probe(&ProbeEvent::After {
+            master: MADAM_CEL_MASTER_ID,
+            addr: px.addr,
+            size: Size::Word,
+            pc: None,
+            data: u32::from(px.pixel),
+            kind: CycleKind::Write,
+            at,
+        });
+    }
+}
+
+fn emit_cel_end_obs<X: Exec>(run: &mut Execution<'_, X>, end: CelEndRecord, at: u64) {
+    if X::OBSERVED {
+        run.apply(
+            Resource::Board as u16,
+            &Apply {
+                source: SourceId::Master(MADAM_CEL_MASTER_ID),
+                class: Class::Sample,
+                at: Time::tdo(at),
+                order: 4,
+                addr: end.ccb_addr,
+                written: end.status,
+                sampled: end.next_ccb,
+                status: CycleStatus::Ok,
+            },
+        );
+    }
+}
+
 fn emit_sport_cycle_obs<X: Exec>(
     run: &mut Execution<'_, X>,
     sport: SportOutcome,
@@ -1620,5 +1858,29 @@ impl System<Tdo> {
     #[must_use]
     pub const fn tdo_peek_sport_flash_color(&self) -> u32 {
         self.machine.sys.bus.madam.peek_sport_flash_color()
+    }
+
+    /// Passive read-only view of MADAM's live CEL engine state.
+    #[must_use]
+    pub const fn tdo_peek_cel_state(&self) -> CelSnapshot {
+        self.machine.sys.bus.madam.peek_cel_state()
+    }
+
+    /// Reports whether MADAM's CEL engine is currently running (`Status.SPRON`).
+    #[must_use]
+    pub const fn tdo_cel_busy(&self) -> bool {
+        self.machine.sys.bus.madam.cel_busy()
+    }
+
+    /// Reports whether MADAM's CEL engine is paused at a CCB boundary (`Status.SPRPAU`).
+    #[must_use]
+    pub const fn tdo_cel_paused(&self) -> bool {
+        self.machine.sys.bus.madam.cel_paused()
+    }
+
+    /// Passive read-only view of MADAM's 32-entry 16-bit PLUT / PIP palette.
+    #[must_use]
+    pub const fn tdo_peek_plut(&self) -> &[u16; 32] {
+        self.machine.sys.bus.madam.plut()
     }
 }

@@ -1,0 +1,1536 @@
+// SPDX-License-Identifier: MPL-2.0
+//! MADAM CEL engine (`I-MADAM-CEL1`, Milestone A): full CCB list walking,
+//! unpacked uncoded 8 bpp and 16 bpp CEL projection, clipping, winding,
+//! `SPRSTRT`/`SPRSTOP`/`SPRCNTU`/`SPRPAUS` control, and resumable per-CCB /
+//! per-pixel timing (`crates/top-madam/src/lib.rs` notes 4–10, ADR-0026).
+//!
+//! # Scope and deferred boundaries
+//!
+//! - **Implemented here (`#614` CEL1):** full CCB header and optional-word
+//!   walking (`NEXTPTR`, `NPABS`/`SPABS`/`PPABS`, `LDSIZE`/`LDPRS`/`LDPPMP`/
+//!   `LDPLUT`, `CCBPRE`, `YOXY`, `SKIP`, `LAST`, `BGND`, `NOBLK`, `PLUTPOS`,
+//!   `ACW`/`ACCW`/`TWD`, `ACSC`/`ALSC`, `MARIA`, `USEAV`, `PRE0`/`PRE1`),
+//!   `REGCTL0..=3` stride/clipping/bases, `CCOBCTL0` output bit 15 / bit 0 /
+//!   `SWAPHV` / `ASCALL`, unpacked uncoded 8 bpp (`REP8`) and 16 bpp (`TLLSB`,
+//!   `LRFORM`, `SKIPX`) pixel rendering with direct write-through, and
+//!   resumable per-CCB / per-pixel timing with CLIO `INT0` bit 9 (`SPR`)
+//!   completion/pause signaling.
+//! - **Deferred to CEL2 (`#627`):** coded (`PRE0.LINEAR == 0`) 1/2/4/6/8/16 bpp
+//!   PLUT decoding, `PLUTA` index prefixing, and packed (`CCB_PACKED == 1`)
+//!   packet streams. Coded or packed CCBs still walk the CCB list, update
+//!   inherited state, charge setup time, and advance to `NEXTPTR` cleanly.
+//! - **Deferred to CEL3 (`#640`):** `PIXC` (`PPMPC`) source selection,
+//!   blending, shadow, `USEAV`, `PXOR`, `POVER`, framebuffer read-modify-write
+//!   via `REGCTL2`, and `CFBDSUB`.
+//! - **Deferred to CEL4 (`#654`):** MADAM matrix arithmetic (`0x0600..=0x07FC`)
+//!   and subpixel shared-edge perspective refinement (`U-1032`).
+
+use top_state::{MemBlock, Pod};
+
+use crate::Madam;
+use crate::state::{
+    DMA_CEL_CUR_INDEX, DMA_CEL_FETCH_A_ADDR_INDEX, DMA_CEL_FETCH_A_CNT_INDEX,
+    DMA_CEL_FETCH_B_CNT_INDEX, DMA_CEL_NEXT_INDEX, DMA_CEL_PLUT_INDEX, DMA_CEL_SRC_INDEX,
+    MadamState,
+};
+
+/// `PRIV` (`0x0024`) bit 5: CEL address range fault.
+pub const PRIV_CEL_RANGE: u32 = 1 << 5;
+/// `PRIV` (`0x0024`) bit 6: CEL address arithmetic fault.
+pub const PRIV_CEL_ARITH: u32 = 1 << 6;
+
+/// Mask for word-aligned 24-bit physical CCB / source / PLUT addresses.
+pub(crate) const CEL_ADDR_MASK: u32 = 0x00FF_FFFC;
+/// Mask for halfword-aligned 24-bit physical framebuffer pixel addresses.
+pub(crate) const CEL_HALFWORD_MASK: u32 = 0x00FF_FFFE;
+/// Upper exclusive bound of fitted retail DRAM + VRAM (`3 MiB`).
+const RAM_END: u32 = 0x0030_0000;
+/// Boundary between 2 MiB DRAM and 1 MiB VRAM.
+const VRAM_BASE: u32 = 0x0020_0000;
+
+/// Bus hold in 25 MHz B-ticks for one CCB header fetch beat.
+pub const CEL_CCB_FETCH_B_TICKS: u64 = 2;
+/// Vendor nominal CCB setup budget in 25 MHz B-ticks (spec note 10, `U-1033`).
+pub const CEL_CCB_SETUP_B_TICKS: u64 = 44;
+/// Vendor ideal paired pixel write hold in 25 MHz B-ticks (spec note 10).
+pub const CEL_PIXEL_WRITE_B_TICKS: u64 = 1;
+/// Pipeline cost in 25 MHz B-ticks for a decoded transparent pixel (spec note 10).
+pub const CEL_TRANSPARENT_B_TICKS: u64 = 2;
+/// Pipeline cost in 25 MHz B-ticks for a clipped or zero-area source sample.
+pub const CEL_CLIPPED_B_TICKS: u64 = 1;
+/// Maximum consecutive pixel write beats before yielding to a waiting CPU.
+pub const CEL_BURST_MAX: u8 = 4;
+/// Upper bound in 25 MHz B-ticks on `cel_ready_at - cut` (`44` setup + `16 * 2` PLUT + margin).
+pub const MAX_CEL_DELAY_B_TICKS: u64 = 80;
+/// Maximum 32-bit words read during one CCB setup (6 mandatory + 4 size + 2 prs
+/// + 1 PIXC + 2 preamble + 16 PLUT).
+pub const MAX_CEL_FETCH_WORDS: usize = 31;
+
+/// Maximum valid source row or column cursor (`2 * 1024 = 2048` for `LRFORM`).
+pub(crate) const MAX_CEL_EXTENT: u16 = 2048;
+
+/// MADAM `Status` (`0x0028`) CEL status bit masks.
+pub mod cel_status {
+    /// Bit 4: CEL engine running (`SPRON`).
+    pub const SPRON: u32 = 1 << 4;
+    /// Bit 5: CEL engine paused at a CCB boundary (`SPRPAU`).
+    pub const SPRPAU: u32 = 1 << 5;
+    /// Bit 6: CEL list reached end (`SPREND`).
+    pub const SPREND: u32 = 1 << 6;
+    /// Bit 7: Pause request latched (`SPRPAUS`).
+    pub const SPRPAUS: u32 = 1 << 7;
+}
+
+/// CCB word 0 (`FLAGS`) bit masks (`crates/top-madam/src/lib.rs` CCB table).
+pub mod ccb_flags {
+    /// Bit 31: Skip projection and XY update.
+    pub const SKIP: u32 = 1 << 31;
+    /// Bit 30: Last CCB in the linked list.
+    pub const LAST: u32 = 1 << 30;
+    /// Bit 29: `NEXTPTR` is absolute (1) vs field-relative (0).
+    pub const NPABS: u32 = 1 << 29;
+    /// Bit 28: `SOURCEPTR` is absolute (1) vs field-relative (0).
+    pub const SPABS: u32 = 1 << 28;
+    /// Bit 27: `PLUTPTR` is absolute (1) vs field-relative (0).
+    pub const PPABS: u32 = 1 << 27;
+    /// Bit 26: Load `HDX`, `HDY`, `VDX`, `VDY`.
+    pub const LDSIZE: u32 = 1 << 26;
+    /// Bit 25: Load `HDDX`, `HDDY`.
+    pub const LDPRS: u32 = 1 << 25;
+    /// Bit 24: Load `PPMPC` (`PIXC`).
+    pub const LDPPMP: u32 = 1 << 24;
+    /// Bit 23: Load `PLUT` from `PLUTPTR`.
+    pub const LDPLUT: u32 = 1 << 23;
+    /// Bit 22: Preamble words reside inside the CCB.
+    pub const CCBPRE: u32 = 1 << 22;
+    /// Bit 21: Update `XPOS`/`YPOS` from CCB words 4–5.
+    pub const YOXY: u32 = 1 << 21;
+    /// Bit 20: Entire CEL super-clipping (requires `CCOBCTL0.ASCALL`).
+    pub const ACSC: u32 = 1 << 20;
+    /// Bit 19: Source line super-clipping (requires `CCOBCTL0.ASCALL`).
+    pub const ALSC: u32 = 1 << 19;
+    /// Bit 18: Allow clockwise winding.
+    pub const ACW: u32 = 1 << 18;
+    /// Bit 17: Allow counter-clockwise winding.
+    pub const ACCW: u32 = 1 << 17;
+    /// Bit 16: Terminate CEL on wrong winding.
+    pub const TWD: u32 = 1 << 16;
+    /// Bit 15: Lock/couple corner engines.
+    pub const LCE: u32 = 1 << 15;
+    /// Bit 14: Allow second corner engine.
+    pub const ACE: u32 = 1 << 14;
+    /// Bit 12: `MARIA` single-point fill.
+    pub const MARIA: u32 = 1 << 12;
+    /// Bit 11: `PXOR` PIXC math mode (CEL3 `#640`).
+    pub const PXOR: u32 = 1 << 11;
+    /// Bit 10: `USEAV` PIXC secondary math control (CEL3 `#640`).
+    pub const USEAV: u32 = 1 << 10;
+    /// Bit 9: Packed data stream (CEL2 `#627`).
+    pub const PACKED: u32 = 1 << 9;
+    /// Bits 8:7: `POVER` PIXC half override (CEL3 `#640`).
+    pub const POVER_MASK: u32 = 0b11 << 7;
+    /// Bit 6: Take output V/H subposition bits from decoded pixel/PLUT.
+    pub const PLUTPOS: u32 = 1 << 6;
+    /// Bit 5: Admit decoded RGB zero (black) instead of treating it as transparent.
+    pub const BGND: u32 = 1 << 5;
+    /// Bit 4: Preserve output black (`0x0000`) instead of promoting to `0x0400`.
+    pub const NOBLK: u32 = 1 << 4;
+    /// Bits 3:0: High PLUT address prefix for small coded depths (CEL2 `#627`).
+    pub const PLUTA_MASK: u32 = 0x0F;
+}
+
+/// `CCOBCTL0` (`0x0110`) global CEL control masks.
+pub mod cel_ctl0 {
+    /// Shift of `[31:30]` output bit 15 selector (`0`=0, `1`=1, `2`=reserved, `3`=V position).
+    pub const BIT15_SHIFT: u32 = 30;
+    /// Shift of `[29:28]` output bit 0 selector (`0`=0, `1`=1, `2`=math blue LSB, `3`=H position).
+    pub const BIT0_SHIFT: u32 = 28;
+    /// Bit 27: Swap output H/V subposition bits unless unpacked with `PRE1.NOSWAP`.
+    pub const SWAPHV: u32 = 1 << 27;
+    /// Bit 26: Global super-clipping gate (`ASCALL`).
+    pub const ASCALL: u32 = 1 << 26;
+    /// Bit 24: Use framebuffer position bits when framebuffer feeds PIXC (CEL3 `#640`).
+    pub const CFBDSUB: u32 = 1 << 24;
+}
+
+const PRE0_LINEAR: u32 = 1 << 4;
+const PRE0_REP8: u32 = 1 << 3;
+const PRE0_BPP_MASK: u32 = 0x7;
+const PRE1_NOSWAP: u32 = 1 << 14;
+const PRE1_LRFORM: u32 = 1 << 11;
+
+const BPP_8: u32 = 5;
+const BPP_16: u32 = 6;
+
+/// Resumable state-machine phase of MADAM's CEL engine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
+#[repr(u8)]
+pub enum CelPhase {
+    /// Engine idle or paused at a CCB boundary (`SPRON == 0`).
+    Idle = 0,
+    /// Waiting to grant or commit a CCB header/optional/preamble/PLUT fetch.
+    FetchCcb = 1,
+    /// Spending remaining CCB setup pipeline ticks before rasterization.
+    SetupWait = 2,
+    /// Iterating source samples and committing projected pixels one at a time.
+    ScanPixel = 3,
+    /// Completing the current CCB, checking `LAST`/`SPRPAUS`, and chaining.
+    EndCcb = 4,
+}
+
+/// One physical 32-bit word fetched during CCB setup (for `OBSERVED` probes).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CelFetchWord {
+    /// Physical word-aligned RAM address read.
+    pub addr: u32,
+    /// Big-endian 32-bit word read from RAM.
+    pub data: u32,
+}
+
+/// Metadata for one completed CCB fetch beat.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CelFetchRecord {
+    /// Observation sequence number on `MADAM_CEL_MASTER_ID`.
+    pub seq: u32,
+    /// Physical address of the fetched CCB.
+    pub ccb_addr: u32,
+    /// Resolved physical address of the next CCB.
+    pub next_ccb: u32,
+    /// Latched `FLAGS` word of the fetched CCB.
+    pub flags: u32,
+    /// Grant tick of the CCB fetch beat.
+    pub grant: u64,
+    /// Number of 32-bit words recorded in the caller's fetch log.
+    pub word_count: usize,
+}
+
+/// Metadata for one committed 16-bit CEL pixel write.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CelPixelCommit {
+    /// Observation sequence number on `MADAM_CEL_MASTER_ID`.
+    pub seq: u32,
+    /// Physical halfword-aligned DRAM or VRAM address written.
+    pub addr: u32,
+    /// 16-bit big-endian RGB555+P pixel written.
+    pub pixel: u16,
+    /// Grant tick of the pixel write beat.
+    pub grant: u64,
+}
+
+/// Metadata emitted when one CCB completes, pauses, or ends the list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CelEndRecord {
+    /// Physical address of the finished CCB (`0` when `SPRSTRT` launched an empty head).
+    pub ccb_addr: u32,
+    /// Resolved next CCB pointer (`0` when list ended).
+    pub next_ccb: u32,
+    /// Settled MADAM `Status` (`0x0028`) register after ending this CCB.
+    pub status: u32,
+    /// Whether CLIO `INT0` bit 9 (`SPR`) must be raised at this edge.
+    pub raise_spr_irq: bool,
+}
+
+/// Outcome of committing one granted CEL RAM beat at `at`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CelCommitOutcome {
+    /// No CEL RAM beat was due at `at`.
+    None,
+    /// A CCB fetch beat committed at `at`.
+    FetchedCcb(CelFetchRecord),
+    /// One 16-bit pixel write committed to RAM at `at`.
+    WrotePixel(CelPixelCommit),
+}
+
+/// Passive, side-effect-free inspection view of MADAM's live CEL engine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CelSnapshot {
+    pub phase: CelPhase,
+    pub status: u32,
+    pub ccb_addr: u32,
+    pub next_ccb: u32,
+    pub source_ptr: u32,
+    pub flags: u32,
+    pub pre0: u32,
+    pub pre1: u32,
+    pub cel_ctl0: u32,
+    pub ppmpc: u32,
+    pub regctl: [u32; 4],
+    pub src_x: u16,
+    pub src_y: u16,
+    pub quad_x: u16,
+    pub quad_y: u16,
+    pub active_effect: Option<u64>,
+    pub ready_at: u64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WindingResult {
+    Drawable,
+    SkipSample,
+    TerminateCel,
+}
+
+/// Decodes one 8-bit `REGCTL0` width byte into a pixel stride (`lib.rs` lines 91–95).
+///
+/// Bits `0..=3` contribute `32, 512, 256, 1024`; bits `4..=7` contribute
+/// `64, 128, 256, 1024`. For example, `0x14` yields `256 + 64 = 320`.
+#[must_use]
+pub const fn decode_regctl0_width(code: u8) -> u32 {
+    const WEIGHTS: [u32; 8] = [32, 512, 256, 1024, 64, 128, 256, 1024];
+    let mut width = 0u32;
+    let mut bit = 0usize;
+    while bit < 8 {
+        if ((code >> bit) & 1) != 0 {
+            width += WEIGHTS[bit];
+        }
+        bit += 1;
+    }
+    width
+}
+
+impl MadamState {
+    /// Current CEL engine state-machine phase.
+    #[must_use]
+    pub const fn cel_phase(&self) -> CelPhase {
+        self.cel_phase
+    }
+
+    /// Effect edge of the currently granted CEL RAM beat, if any.
+    #[must_use]
+    pub const fn cel_effect(&self) -> Option<u64> {
+        self.cel_effect
+    }
+
+    /// Earliest reference tick when the next CEL pipeline step may proceed.
+    #[must_use]
+    pub const fn cel_ready_at(&self) -> u64 {
+        self.cel_ready_at
+    }
+
+    /// Number of consecutive pixel writes committed since the last yield check.
+    #[must_use]
+    pub const fn cel_burst_count(&self) -> u8 {
+        self.cel_burst_count
+    }
+
+    /// Duration in 25 MHz B-ticks of whichever MADAM DMA master currently holds
+    /// the physical RAM port (`PBUS`, `Audio DMA`, or `CEL`), or `0` if free.
+    #[must_use]
+    pub const fn active_dma_b_ticks(&self) -> u64 {
+        if self.pbus_effect.is_some() || self.audio_effect.is_some() {
+            2
+        } else if self.cel_effect.is_some() {
+            match self.cel_phase {
+                CelPhase::FetchCcb => CEL_CCB_FETCH_B_TICKS,
+                CelPhase::ScanPixel => CEL_PIXEL_WRITE_B_TICKS,
+                CelPhase::Idle | CelPhase::SetupWait | CelPhase::EndCcb => 0,
+            }
+        } else {
+            0
+        }
+    }
+
+    #[must_use]
+    pub(crate) const fn valid_cel(&self) -> bool {
+        if (self.cel_ccb_addr & !CEL_ADDR_MASK) != 0
+            || (self.cel_next_ccb & !CEL_ADDR_MASK) != 0
+            || (self.cel_source_ptr & !CEL_ADDR_MASK) != 0
+            || self.cel_ready_at == u64::MAX
+            || self.cel_src_y > MAX_CEL_EXTENT
+            || self.cel_src_x > MAX_CEL_EXTENT
+            || self.cel_quad_y > self.cel_quad_y_end
+            || self.cel_quad_y_end > MAX_CEL_EXTENT
+            || self.cel_quad_x > self.cel_quad_x_end
+            || self.cel_quad_x_end > MAX_CEL_EXTENT
+            || self.cel_burst_count > CEL_BURST_MAX
+        {
+            return false;
+        }
+        if matches!(self.cel_phase, CelPhase::Idle)
+            && (self.cel_effect.is_some()
+                || self.cel_ready_at != 0
+                || self.cel_burst_count != 0
+                || self.cel_quad_y != 0
+                || self.cel_quad_y_end != 0
+                || self.cel_quad_x != 0
+                || self.cel_quad_x_end != 0)
+        {
+            return false;
+        }
+        match self.cel_effect {
+            Some(effect) => {
+                if effect == u64::MAX || self.pbus_effect.is_some() || self.audio_effect.is_some() {
+                    return false;
+                }
+                match self.cel_phase {
+                    CelPhase::FetchCcb => {
+                        self.cel_ccb_addr != 0
+                            && self.cel_pending_addr == 0
+                            && self.cel_pending_pixel == 0
+                    }
+                    CelPhase::ScanPixel => {
+                        (self.cel_pending_addr & !CEL_HALFWORD_MASK) == 0
+                            && self.cel_pending_addr < RAM_END
+                    }
+                    CelPhase::Idle | CelPhase::SetupWait | CelPhase::EndCcb => false,
+                }
+            }
+            None => self.cel_pending_addr == 0 && self.cel_pending_pixel == 0,
+        }
+    }
+}
+
+impl Madam {
+    /// Passive, side-effect-free view of MADAM's live CEL engine.
+    #[must_use]
+    pub const fn peek_cel_state(&self) -> CelSnapshot {
+        let s = &self.state;
+        CelSnapshot {
+            phase: s.cel_phase,
+            status: s.status,
+            ccb_addr: s.cel_ccb_addr,
+            next_ccb: s.cel_next_ccb,
+            source_ptr: s.cel_source_ptr,
+            flags: s.cel_flags,
+            pre0: s.cel_pre0,
+            pre1: s.cel_pre1,
+            cel_ctl0: s.cel_ctl0,
+            ppmpc: s.ppmpc,
+            regctl: s.regctl,
+            src_x: s.cel_src_x,
+            src_y: s.cel_src_y,
+            quad_x: s.cel_quad_x,
+            quad_y: s.cel_quad_y,
+            active_effect: s.cel_effect,
+            ready_at: s.cel_ready_at,
+        }
+    }
+
+    /// Reports whether the CEL engine is currently running (`Status.SPRON`).
+    #[must_use]
+    pub const fn cel_busy(&self) -> bool {
+        (self.state.status & cel_status::SPRON) != 0
+    }
+
+    /// Reports whether the CEL engine is paused at a CCB boundary (`Status.SPRPAU`).
+    #[must_use]
+    pub const fn cel_paused(&self) -> bool {
+        (self.state.status & cel_status::SPRPAU) != 0
+    }
+
+    /// Reports whether the CEL state machine is in a non-idle phase.
+    #[must_use]
+    pub const fn cel_active(&self) -> bool {
+        !matches!(self.state.cel_phase, CelPhase::Idle)
+    }
+
+    /// Passive read-only view of MADAM's 32-entry 16-bit PLUT / PIP palette.
+    #[must_use]
+    pub const fn plut(&self) -> &[u16; 32] {
+        &self.state.plut
+    }
+
+    /// Handles a CPU write to `SPRSTRT` (`0x0100`).
+    ///
+    /// Per spec note 10, `SPRSTRT` is ignored while `SPRON` is already set.
+    pub(crate) fn write_sprstrt(&mut self) {
+        if (self.state.status & cel_status::SPRON) != 0 {
+            return;
+        }
+        self.state.status &= !(cel_status::SPRPAU | cel_status::SPREND | cel_status::SPRPAUS);
+        self.state.status |= cel_status::SPRON;
+        let head = self.state.dma_stack[DMA_CEL_NEXT_INDEX] & CEL_ADDR_MASK;
+        self.clear_cel_transient();
+        self.state.cel_ccb_addr = head;
+        self.state.cel_next_ccb = head;
+        self.state.dma_stack[DMA_CEL_CUR_INDEX] = head;
+        self.state.cel_phase = CelPhase::FetchCcb;
+    }
+
+    /// Handles a CPU write to `SPRSTOP` (`0x0104`), discarding in-flight work and pointers.
+    pub(crate) fn write_sprstop(&mut self) {
+        self.state.status &= !(cel_status::SPRON | cel_status::SPRPAU | cel_status::SPRPAUS);
+        self.clear_cel_transient();
+        self.state.cel_phase = CelPhase::Idle;
+        self.state.cel_ccb_addr = 0;
+        self.state.cel_next_ccb = 0;
+        self.state.cel_source_ptr = 0;
+        for idx in DMA_CEL_CUR_INDEX..=DMA_CEL_FETCH_B_CNT_INDEX {
+            self.state.dma_stack[idx] = 0;
+        }
+    }
+
+    /// Handles a CPU write to `SPRCNTU` (`0x0108`), clearing pause and resuming from `NEXTCCB`.
+    pub(crate) fn write_sprcntu(&mut self) {
+        if (self.state.status & cel_status::SPRPAU) != 0 {
+            self.state.status &= !(cel_status::SPRPAU | cel_status::SPRPAUS | cel_status::SPREND);
+            self.state.status |= cel_status::SPRON;
+            let next = self.state.dma_stack[DMA_CEL_NEXT_INDEX] & CEL_ADDR_MASK;
+            self.clear_cel_transient();
+            self.state.cel_ccb_addr = next;
+            self.state.cel_next_ccb = next;
+            self.state.dma_stack[DMA_CEL_CUR_INDEX] = next;
+            self.state.cel_phase = CelPhase::FetchCcb;
+        } else if (self.state.status & cel_status::SPRON) != 0 {
+            self.state.status &= !cel_status::SPRPAUS;
+        }
+    }
+
+    /// Handles a CPU write to `SPRPAUS` (`0x010C`), latching pause for the next CCB boundary.
+    pub(crate) fn write_sprpaus(&mut self) {
+        if (self.state.status & cel_status::SPRON) != 0 {
+            self.state.status |= cel_status::SPRPAUS;
+        }
+    }
+
+    /// Halts in-flight CEL work on software reset while preserving registers and DMA stack.
+    pub(crate) fn reset_cel_for_soft_reset(&mut self) {
+        self.state.status &= !(cel_status::SPRON | cel_status::SPRPAU | cel_status::SPRPAUS);
+        self.clear_cel_transient();
+        self.state.cel_phase = CelPhase::Idle;
+    }
+
+    fn clear_cel_transient(&mut self) {
+        self.state.cel_effect = None;
+        self.state.cel_ready_at = 0;
+        self.state.cel_src_x = 0;
+        self.state.cel_src_y = 0;
+        self.state.cel_quad_x = 0;
+        self.state.cel_quad_x_end = 0;
+        self.state.cel_quad_y = 0;
+        self.state.cel_quad_y_end = 0;
+        self.state.cel_cur_pixel = 0;
+        self.state.cel_pending_addr = 0;
+        self.state.cel_pending_pixel = 0;
+        self.state.cel_burst_count = 0;
+    }
+
+    /// Commits a held CEL RAM beat whose effect edge equals `at`.
+    ///
+    /// When `fetch_log` is `Some`, every 32-bit word read during a CCB fetch is
+    /// recorded for `OBSERVED` probes; `Play` mode passes `None` for zero overhead.
+    ///
+    /// # Panics
+    /// Never panics; validated pending pixel addresses always lie inside `dram` or `vram`.
+    #[must_use]
+    pub fn commit_cel(
+        &mut self,
+        at: u64,
+        bus_period: u64,
+        dram: &mut MemBlock,
+        vram: &mut MemBlock,
+        fetch_log: Option<&mut [CelFetchWord; MAX_CEL_FETCH_WORDS]>,
+    ) -> CelCommitOutcome {
+        if self.state.cel_effect != Some(at) {
+            return CelCommitOutcome::None;
+        }
+        self.state.cel_effect = None;
+        match self.state.cel_phase {
+            CelPhase::FetchCcb => {
+                let rec =
+                    self.commit_ccb_fetch(at, bus_period, dram.bytes(), vram.bytes(), fetch_log);
+                CelCommitOutcome::FetchedCcb(rec)
+            }
+            CelPhase::ScanPixel => {
+                let px = self.commit_pixel_write(at, bus_period, dram, vram);
+                CelCommitOutcome::WrotePixel(px)
+            }
+            CelPhase::Idle | CelPhase::SetupWait | CelPhase::EndCcb => CelCommitOutcome::None,
+        }
+    }
+
+    /// Advances non-RAM-port CEL transitions due at or before `at`
+    /// (`SetupWait`, empty-head `FetchCcb`, and `EndCcb`).
+    #[must_use]
+    pub fn advance_cel_internal(&mut self, at: u64) -> Option<CelEndRecord> {
+        if self.state.cel_effect.is_some() || at < self.state.cel_ready_at {
+            return None;
+        }
+        match self.state.cel_phase {
+            CelPhase::FetchCcb if self.state.cel_ccb_addr == 0 => {
+                self.state.cel_flags |= ccb_flags::LAST;
+                self.state.cel_next_ccb = 0;
+                Some(self.finish_ccb(at))
+            }
+            CelPhase::SetupWait => self.enter_scan_or_end(at),
+            CelPhase::EndCcb => Some(self.finish_ccb(at)),
+            CelPhase::Idle | CelPhase::FetchCcb | CelPhase::ScanPixel => None,
+        }
+    }
+
+    /// Arbitrates and grants the next CEL RAM beat when the physical RAM port is
+    /// free at `at`, or advances one non-writing pipeline step (transparent/clipped
+    /// sample, `ALSC` row skip, or `TWD`/row exhaustion).
+    ///
+    /// Returns `true` if a RAM beat (`cel_effect`) was granted at `at`.
+    #[must_use]
+    pub fn grant_cel(
+        &mut self,
+        at: u64,
+        bus_period: u64,
+        dram: &MemBlock,
+        vram: &MemBlock,
+        yield_to_cpu: bool,
+    ) -> bool {
+        if self.state.active_dma_effect().is_some() || at < self.state.cel_ready_at {
+            return false;
+        }
+        if matches!(
+            self.state.cel_phase,
+            CelPhase::Idle | CelPhase::SetupWait | CelPhase::EndCcb
+        ) {
+            return false;
+        }
+        if yield_to_cpu {
+            self.state.cel_ready_at = at.saturating_add(bus_period).min(u64::MAX - 1);
+            self.state.cel_burst_count = 0;
+            return false;
+        }
+        match self.state.cel_phase {
+            CelPhase::FetchCcb => {
+                if self.state.cel_ccb_addr == 0 {
+                    return false;
+                }
+                let effect = at.saturating_add(CEL_CCB_FETCH_B_TICKS.saturating_mul(bus_period));
+                if effect == u64::MAX {
+                    return false;
+                }
+                self.state.cel_effect = Some(effect);
+                true
+            }
+            CelPhase::ScanPixel => self.step_scan_pixel(at, bus_period, dram.bytes(), vram.bytes()),
+            CelPhase::Idle | CelPhase::SetupWait | CelPhase::EndCcb => false,
+        }
+    }
+
+    fn commit_ccb_fetch(
+        &mut self,
+        at: u64,
+        bus_period: u64,
+        dram: &[u8],
+        vram: &[u8],
+        fetch_log: Option<&mut [CelFetchWord; MAX_CEL_FETCH_WORDS]>,
+    ) -> CelFetchRecord {
+        let ccb_addr = self.state.cel_ccb_addr;
+        let grant = at.saturating_sub(CEL_CCB_FETCH_B_TICKS.saturating_mul(bus_period));
+        let mut reader = CcbReader::new(dram, vram, fetch_log);
+
+        let Some(flags) = reader.read(ccb_addr) else {
+            self.record_priv_fault(PRIV_CEL_RANGE);
+            self.state.cel_flags = ccb_flags::SKIP | ccb_flags::LAST;
+            self.state.cel_next_ccb = 0;
+            self.state.cel_phase = CelPhase::EndCcb;
+            self.state.cel_ready_at = at;
+            let seq = self.next_cel_seq();
+            return CelFetchRecord {
+                seq,
+                ccb_addr,
+                next_ccb: 0,
+                flags: self.state.cel_flags,
+                grant,
+                word_count: reader.count,
+            };
+        };
+
+        let raw_next = reader.read_or_zero(ccb_addr.wrapping_add(4));
+        let raw_src = reader.read_or_zero(ccb_addr.wrapping_add(8));
+        let raw_plut = reader.read_or_zero(ccb_addr.wrapping_add(12));
+        let raw_x = reader.read_or_zero(ccb_addr.wrapping_add(16));
+        let raw_y = reader.read_or_zero(ccb_addr.wrapping_add(20));
+
+        let next_ccb = resolve_ccb_ptr(
+            ccb_addr.wrapping_add(8),
+            raw_next,
+            flags & ccb_flags::NPABS != 0,
+        );
+        let source_ptr = resolve_ccb_ptr(
+            ccb_addr.wrapping_add(12),
+            raw_src,
+            flags & ccb_flags::SPABS != 0,
+        );
+        let plut_ptr = resolve_ccb_ptr(
+            ccb_addr.wrapping_add(16),
+            raw_plut,
+            flags & ccb_flags::PPABS != 0,
+        );
+
+        self.state.cel_flags = flags;
+        self.state.cel_next_ccb = next_ccb;
+        self.state.dma_stack[DMA_CEL_CUR_INDEX] = ccb_addr;
+        self.state.dma_stack[DMA_CEL_NEXT_INDEX] = next_ccb;
+        self.state.dma_stack[DMA_CEL_PLUT_INDEX] = plut_ptr;
+        self.state.dma_stack[DMA_CEL_SRC_INDEX] = source_ptr;
+
+        if (flags & ccb_flags::SKIP) == 0 && (flags & ccb_flags::YOXY) != 0 {
+            pack_q16_pair(
+                raw_x,
+                raw_y,
+                &mut self.state.cel_geom[0],
+                &mut self.state.cel_geom[1],
+            );
+        }
+
+        let plut_words = self.load_ccb_optional_and_plut(
+            ccb_addr.wrapping_add(24),
+            flags,
+            source_ptr,
+            plut_ptr,
+            &mut reader,
+        );
+
+        let rem_setup = (CEL_CCB_SETUP_B_TICKS - CEL_CCB_FETCH_B_TICKS) + plut_words * 2;
+        self.state.cel_ready_at = at
+            .saturating_add(rem_setup.saturating_mul(bus_period))
+            .min(u64::MAX - 1);
+        self.state.cel_phase = CelPhase::SetupWait;
+        let seq = self.next_cel_seq();
+
+        CelFetchRecord {
+            seq,
+            ccb_addr,
+            next_ccb,
+            flags,
+            grant,
+            word_count: reader.count,
+        }
+    }
+
+    fn load_ccb_optional_and_plut(
+        &mut self,
+        mut cursor: u32,
+        flags: u32,
+        source_ptr: u32,
+        plut_ptr: u32,
+        reader: &mut CcbReader<'_>,
+    ) -> u64 {
+        let skipped = (flags & ccb_flags::SKIP) != 0;
+        if (flags & ccb_flags::LDSIZE) != 0 {
+            self.state.cel_geom[4] = reader.read_or_zero(cursor);
+            self.state.cel_geom[5] = reader.read_or_zero(cursor.wrapping_add(4));
+            let vd_x = reader.read_or_zero(cursor.wrapping_add(8));
+            let vd_y = reader.read_or_zero(cursor.wrapping_add(12));
+            pack_q16_pair(
+                vd_x,
+                vd_y,
+                &mut self.state.cel_geom[2],
+                &mut self.state.cel_geom[3],
+            );
+            cursor = cursor.wrapping_add(16);
+        }
+        if (flags & ccb_flags::LDPRS) != 0 {
+            self.state.cel_geom[6] = reader.read_or_zero(cursor);
+            self.state.cel_geom[7] = reader.read_or_zero(cursor.wrapping_add(4));
+            cursor = cursor.wrapping_add(8);
+        }
+        if (flags & ccb_flags::LDPPMP) != 0 {
+            self.state.ppmpc = reader.read_or_zero(cursor);
+            cursor = cursor.wrapping_add(4);
+        }
+
+        let packed = (flags & ccb_flags::PACKED) != 0;
+        let mut data_ptr = source_ptr;
+        if (flags & ccb_flags::CCBPRE) != 0 {
+            self.state.cel_pre0 = reader.read_or_zero(cursor);
+            if !packed {
+                self.state.cel_pre1 = reader.read_or_zero(cursor.wrapping_add(4));
+            }
+        } else if !skipped && source_ptr != 0 {
+            if let Some(pre0) = reader.read(source_ptr) {
+                self.state.cel_pre0 = pre0;
+                data_ptr = source_ptr.wrapping_add(4) & CEL_ADDR_MASK;
+                if !packed {
+                    if let Some(pre1) = reader.read(data_ptr) {
+                        self.state.cel_pre1 = pre1;
+                    }
+                    data_ptr = data_ptr.wrapping_add(4) & CEL_ADDR_MASK;
+                }
+            } else {
+                self.record_priv_fault(PRIV_CEL_RANGE);
+            }
+        }
+        self.state.cel_source_ptr = data_ptr;
+        self.state.dma_stack[DMA_CEL_FETCH_A_ADDR_INDEX] = data_ptr;
+        self.state.dma_stack[DMA_CEL_FETCH_A_CNT_INDEX] = 0;
+
+        self.load_ccb_plut(flags, plut_ptr, reader)
+    }
+
+    fn load_ccb_plut(&mut self, flags: u32, plut_ptr: u32, reader: &mut CcbReader<'_>) -> u64 {
+        if (flags & ccb_flags::LDPLUT) == 0 || plut_ptr == 0 {
+            return 0;
+        }
+        let words = plut_word_count(self.state.cel_pre0 & PRE0_BPP_MASK);
+        for idx in 0..words {
+            let addr = plut_ptr.wrapping_add(u32::try_from(idx * 4).unwrap_or(0));
+            if let Some(word) = reader.read(addr) {
+                let [b3, b2, b1, b0] = word.to_be_bytes();
+                self.state.plut[idx * 2] = u16::from_be_bytes([b3, b2]);
+                self.state.plut[idx * 2 + 1] = u16::from_be_bytes([b1, b0]);
+            } else {
+                self.record_priv_fault(PRIV_CEL_RANGE);
+                break;
+            }
+        }
+        u64::try_from(words).unwrap_or(0)
+    }
+
+    fn enter_scan_or_end(&mut self, at: u64) -> Option<CelEndRecord> {
+        let flags = self.state.cel_flags;
+        let pre0 = self.state.cel_pre0;
+        let pre1 = self.state.cel_pre1;
+
+        let skipped = (flags & ccb_flags::SKIP) != 0;
+        let packed = (flags & ccb_flags::PACKED) != 0;
+        let uncoded = (pre0 & PRE0_LINEAR) != 0;
+        let bpp = pre0 & PRE0_BPP_MASK;
+        let supported_format = !packed && uncoded && (bpp == BPP_8 || bpp == BPP_16);
+        let winding_enabled = (flags & (ccb_flags::ACW | ccb_flags::ACCW)) != 0;
+
+        if skipped || !supported_format || !winding_enabled || self.state.cel_source_ptr == 0 {
+            return Some(self.finish_ccb(at));
+        }
+
+        let retained_width = retained_row_width(pre0, pre1);
+        let total_rows = total_source_rows(pre0, pre1);
+        if retained_width == 0 || total_rows == 0 {
+            return Some(self.finish_ccb(at));
+        }
+
+        let (pos_x, pos_y) = unpack_q16_pair(self.state.cel_geom[0], self.state.cel_geom[1]);
+        let (vd_x, vd_y) = unpack_q16_pair(self.state.cel_geom[2], self.state.cel_geom[3]);
+        let hd_x = bits_to_i32(self.state.cel_geom[4]);
+        let hd_y = bits_to_i32(self.state.cel_geom[5]);
+        let dd_x = bits_to_i32(self.state.cel_geom[6]);
+        let dd_y = bits_to_i32(self.state.cel_geom[7]);
+
+        let ox = i64::from(pos_x) << 4;
+        let oy = i64::from(pos_y) << 4;
+        let dx = i64::from(hd_x);
+        let dy = i64::from(hd_y);
+
+        // Entire-CEL super-clipping (ACSC, gated by CCOBCTL0.ASCALL; bypassed on LRFORM per spec).
+        let ascall = (self.state.cel_ctl0 & cel_ctl0::ASCALL) != 0;
+        let lrform = (pre1 & PRE1_LRFORM) != 0;
+        if ascall && !lrform && (flags & ccb_flags::ACSC) != 0 {
+            let (clip_x, clip_y) = self.clip_bounds();
+            let vdx_20 = i64::from(vd_x) << 4;
+            let vdy_20 = i64::from(vd_y) << 4;
+            let super_x = (ox < 0 && dx <= 0 && vdx_20 <= 0 && i64::from(dd_x) <= 0)
+                || ((ox >> 20) > i64::from(clip_x)
+                    && dx >= 0
+                    && vdx_20 >= 0
+                    && i64::from(dd_x) >= 0);
+            let super_y = (oy < 0 && dy <= 0 && vdy_20 <= 0 && i64::from(dd_y) <= 0)
+                || ((oy >> 20) > i64::from(clip_y)
+                    && dy >= 0
+                    && vdy_20 >= 0
+                    && i64::from(dd_y) >= 0);
+            if super_x || super_y {
+                return Some(self.finish_ccb(at));
+            }
+        }
+
+        self.state.cel_row_ox = ox;
+        self.state.cel_row_oy = oy;
+        self.state.cel_row_dx = dx;
+        self.state.cel_row_dy = dy;
+        self.state.cel_src_y = 0;
+        self.state.cel_src_x = 0;
+        self.state.cel_quad_x = 0;
+        self.state.cel_quad_x_end = 0;
+        self.state.cel_quad_y = 0;
+        self.state.cel_quad_y_end = 0;
+        self.state.cel_cur_pixel = 0;
+        self.state.cel_burst_count = 0;
+        self.state.cel_phase = CelPhase::ScanPixel;
+        None
+    }
+
+    fn step_scan_pixel(&mut self, at: u64, bus_period: u64, dram: &[u8], vram: &[u8]) -> bool {
+        let total_rows = total_source_rows(self.state.cel_pre0, self.state.cel_pre1);
+        if self.state.cel_src_y >= total_rows {
+            self.state.cel_phase = CelPhase::EndCcb;
+            self.state.cel_ready_at = at;
+            return false;
+        }
+
+        if self.advance_active_quad_to_next_pixel() {
+            return self.stage_current_quad_pixel(at, bus_period);
+        }
+        if self.state.cel_src_y >= total_rows {
+            self.state.cel_phase = CelPhase::EndCcb;
+            self.state.cel_ready_at = at;
+            return false;
+        }
+
+        let Some(raw) = self.read_source_sample(dram, vram) else {
+            self.record_priv_fault(PRIV_CEL_RANGE);
+            self.advance_source_sample();
+            self.charge_pipeline(at, bus_period, CEL_CLIPPED_B_TICKS);
+            return false;
+        };
+
+        let Some(decoded_rgb) = self.decode_uncoded_rgb(raw) else {
+            // Decoded RGB zero with BGND clear: transparent pixel (spec note 10).
+            self.advance_source_sample();
+            self.charge_pipeline(at, bus_period, CEL_TRANSPARENT_B_TICKS);
+            return false;
+        };
+
+        let corners = self.sample_corners();
+        let (clip_x, clip_y) = self.clip_bounds();
+        if self.is_line_super_clipped(corners, clip_x, clip_y) {
+            self.advance_source_row();
+            self.charge_pipeline(at, bus_period, CEL_CLIPPED_B_TICKS);
+            return false;
+        }
+
+        match self.check_winding(corners) {
+            WindingResult::TerminateCel => {
+                self.state.cel_phase = CelPhase::EndCcb;
+                self.state.cel_ready_at = at;
+                return false;
+            }
+            WindingResult::SkipSample => {
+                self.advance_source_sample();
+                self.charge_pipeline(at, bus_period, CEL_CLIPPED_B_TICKS);
+                return false;
+            }
+            WindingResult::Drawable => {}
+        }
+
+        self.state.cel_cur_pixel = self.format_output_pixel(decoded_rgb, raw, corners[0]);
+        self.begin_sample_quad(corners, clip_x, clip_y, at, bus_period)
+    }
+
+    fn is_line_super_clipped(&self, corners: [(i64, i64); 4], clip_x: u16, clip_y: u16) -> bool {
+        let ascall = (self.state.cel_ctl0 & cel_ctl0::ASCALL) != 0;
+        let lrform = (self.state.cel_pre1 & PRE1_LRFORM) != 0;
+        if !ascall || lrform || (self.state.cel_flags & ccb_flags::ALSC) == 0 {
+            return false;
+        }
+        let next_dx = self.state.cel_row_dx + i64::from(bits_to_i32(self.state.cel_geom[6]));
+        let next_dy = self.state.cel_row_dy + i64::from(bits_to_i32(self.state.cel_geom[7]));
+        let out_left =
+            corners[0].0 < 0 && corners[3].0 < 0 && self.state.cel_row_dx <= 0 && next_dx <= 0;
+        let out_right = (corners[0].0 >> 20) > i64::from(clip_x)
+            && (corners[3].0 >> 20) > i64::from(clip_x)
+            && self.state.cel_row_dx >= 0
+            && next_dx >= 0;
+        let out_top =
+            corners[0].1 < 0 && corners[3].1 < 0 && self.state.cel_row_dy <= 0 && next_dy <= 0;
+        let out_bottom = (corners[0].1 >> 20) > i64::from(clip_y)
+            && (corners[3].1 >> 20) > i64::from(clip_y)
+            && self.state.cel_row_dy >= 0
+            && next_dy >= 0;
+        out_left || out_right || out_top || out_bottom
+    }
+
+    fn check_winding(&self, corners: [(i64, i64); 4]) -> WindingResult {
+        let flags = self.state.cel_flags;
+        if (flags & ccb_flags::MARIA) != 0 {
+            return WindingResult::Drawable;
+        }
+        let ux = i128::from(corners[1].0 - corners[0].0);
+        let uy = i128::from(corners[1].1 - corners[0].1);
+        let vx = i128::from(corners[3].0 - corners[0].0);
+        let vy = i128::from(corners[3].1 - corners[0].1);
+        let cross = ux * vy - uy * vx;
+        if cross == 0 {
+            return WindingResult::SkipSample;
+        }
+        let wrong = if cross > 0 {
+            (flags & ccb_flags::ACW) == 0
+        } else {
+            (flags & ccb_flags::ACCW) == 0
+        };
+        if wrong {
+            if (flags & ccb_flags::TWD) != 0 {
+                WindingResult::TerminateCel
+            } else {
+                WindingResult::SkipSample
+            }
+        } else {
+            WindingResult::Drawable
+        }
+    }
+
+    fn begin_sample_quad(
+        &mut self,
+        corners: [(i64, i64); 4],
+        clip_x: u16,
+        clip_y: u16,
+        at: u64,
+        bus_period: u64,
+    ) -> bool {
+        if (self.state.cel_flags & ccb_flags::MARIA) != 0 {
+            let px = corners[0].0 >> 20;
+            let py = corners[0].1 >> 20;
+            if px >= 0 && px <= i64::from(clip_x) && py >= 0 && py <= i64::from(clip_y) {
+                let x = u16::try_from(px).unwrap_or(0);
+                let y = u16::try_from(py).unwrap_or(0);
+                self.state.cel_quad_y = y;
+                self.state.cel_quad_y_end = y + 1;
+                self.state.cel_quad_x = x;
+                self.state.cel_quad_x_end = x + 1;
+                return self.stage_current_quad_pixel(at, bus_period);
+            }
+            self.advance_source_sample();
+            self.charge_pipeline(at, bus_period, CEL_CLIPPED_B_TICKS);
+            return false;
+        }
+
+        let verts = int_vertices(corners);
+        let y_min = verts[0].1.min(verts[1].1).min(verts[2].1).min(verts[3].1);
+        let y_max = verts[0].1.max(verts[1].1).max(verts[2].1).max(verts[3].1);
+        let y_start = y_min.max(0);
+        let y_end = y_max.min(i64::from(clip_y) + 1);
+        if y_start >= y_end {
+            self.advance_source_sample();
+            self.charge_pipeline(at, bus_period, CEL_CLIPPED_B_TICKS);
+            return false;
+        }
+
+        self.state.cel_quad_y = u16::try_from(y_start).unwrap_or(0);
+        self.state.cel_quad_y_end = u16::try_from(y_end).unwrap_or(0);
+        self.state.cel_quad_x = 0;
+        self.state.cel_quad_x_end = 0;
+
+        if self.find_scanline_span(verts, clip_x) {
+            self.stage_current_quad_pixel(at, bus_period)
+        } else {
+            self.advance_source_sample();
+            self.charge_pipeline(at, bus_period, CEL_CLIPPED_B_TICKS);
+            false
+        }
+    }
+
+    fn advance_active_quad_to_next_pixel(&mut self) -> bool {
+        if self.state.cel_quad_x < self.state.cel_quad_x_end {
+            return true;
+        }
+        if self.state.cel_quad_y_end == 0 {
+            return false;
+        }
+        self.state.cel_quad_y = self.state.cel_quad_y.saturating_add(1);
+        if self.state.cel_quad_y >= self.state.cel_quad_y_end {
+            self.state.cel_quad_y = 0;
+            self.state.cel_quad_y_end = 0;
+            self.state.cel_quad_x = 0;
+            self.state.cel_quad_x_end = 0;
+            return false;
+        }
+        let verts = int_vertices(self.sample_corners());
+        let (clip_x, _) = self.clip_bounds();
+        if self.find_scanline_span(verts, clip_x) {
+            true
+        } else {
+            self.state.cel_quad_y = 0;
+            self.state.cel_quad_y_end = 0;
+            self.state.cel_quad_x = 0;
+            self.state.cel_quad_x_end = 0;
+            self.advance_source_sample();
+            false
+        }
+    }
+
+    fn find_scanline_span(&mut self, verts: [(i64, i64); 4], clip_x: u16) -> bool {
+        while self.state.cel_quad_y < self.state.cel_quad_y_end {
+            let y = i64::from(self.state.cel_quad_y);
+            if let Some((x_lo, x_hi)) = scanline_x_range(verts, y, clip_x) {
+                self.state.cel_quad_x = x_lo;
+                self.state.cel_quad_x_end = x_hi;
+                return true;
+            }
+            self.state.cel_quad_y += 1;
+        }
+        self.state.cel_quad_y = 0;
+        self.state.cel_quad_y_end = 0;
+        self.state.cel_quad_x = 0;
+        self.state.cel_quad_x_end = 0;
+        false
+    }
+
+    fn stage_current_quad_pixel(&mut self, at: u64, bus_period: u64) -> bool {
+        let fb_base = self.state.regctl[3] & CEL_ADDR_MASK;
+        let width_byte = ((self.state.regctl[0] >> 8) & 0xFF).to_le_bytes()[0];
+        let write_width = decode_regctl0_width(width_byte);
+        let x = u32::from(self.state.cel_quad_x);
+        let y = u32::from(self.state.cel_quad_y);
+        let word_offset = (x.saturating_add(write_width.saturating_mul(y >> 1))).saturating_mul(4);
+        let half_offset = (y & 1) << 1;
+        let phys = fb_base
+            .saturating_add(word_offset)
+            .saturating_add(half_offset);
+
+        if phys >= RAM_END {
+            self.record_priv_fault(PRIV_CEL_RANGE);
+            self.step_after_pixel_commit(at);
+            self.charge_pipeline(at, bus_period, CEL_CLIPPED_B_TICKS);
+            return false;
+        }
+
+        let effect = at.saturating_add(CEL_PIXEL_WRITE_B_TICKS.saturating_mul(bus_period));
+        if effect == u64::MAX {
+            return false;
+        }
+        self.state.cel_pending_addr = phys & CEL_HALFWORD_MASK;
+        self.state.cel_pending_pixel = self.state.cel_cur_pixel;
+        self.state.cel_effect = Some(effect);
+        true
+    }
+
+    fn commit_pixel_write(
+        &mut self,
+        at: u64,
+        bus_period: u64,
+        dram: &mut MemBlock,
+        vram: &mut MemBlock,
+    ) -> CelPixelCommit {
+        let addr = self.state.cel_pending_addr;
+        let pixel = self.state.cel_pending_pixel;
+        self.state.cel_pending_addr = 0;
+        self.state.cel_pending_pixel = 0;
+
+        let bytes = pixel.to_be_bytes();
+        if addr < VRAM_BASE {
+            assert!(dram.write(addr as usize, &bytes));
+        } else {
+            assert!(vram.write((addr - VRAM_BASE) as usize, &bytes));
+        }
+
+        self.state.cel_burst_count = self
+            .state
+            .cel_burst_count
+            .saturating_add(1)
+            .min(CEL_BURST_MAX);
+        self.step_after_pixel_commit(at);
+
+        let grant = at.saturating_sub(CEL_PIXEL_WRITE_B_TICKS.saturating_mul(bus_period));
+        let seq = self.next_cel_seq();
+        CelPixelCommit {
+            seq,
+            addr,
+            pixel,
+            grant,
+        }
+    }
+
+    fn step_after_pixel_commit(&mut self, at: u64) {
+        self.state.cel_quad_x = self.state.cel_quad_x.saturating_add(1);
+        if self.state.cel_quad_x >= self.state.cel_quad_x_end
+            && self.state.cel_quad_y.saturating_add(1) >= self.state.cel_quad_y_end
+        {
+            self.state.cel_quad_y = 0;
+            self.state.cel_quad_y_end = 0;
+            self.state.cel_quad_x = 0;
+            self.state.cel_quad_x_end = 0;
+            self.advance_source_sample();
+            let total_rows = total_source_rows(self.state.cel_pre0, self.state.cel_pre1);
+            if self.state.cel_src_y >= total_rows {
+                self.state.cel_phase = CelPhase::EndCcb;
+                self.state.cel_ready_at = at;
+            }
+        }
+    }
+
+    fn finish_ccb(&mut self, at: u64) -> CelEndRecord {
+        let ccb_addr = self.state.cel_ccb_addr;
+        let next_ccb = self.state.cel_next_ccb;
+        let last = (self.state.cel_flags & ccb_flags::LAST) != 0 || next_ccb == 0;
+        let pause_req = (self.state.status & cel_status::SPRPAUS) != 0;
+
+        self.clear_cel_transient();
+        let raise_spr_irq = if last {
+            self.state.status &= !(cel_status::SPRON | cel_status::SPRPAU | cel_status::SPRPAUS);
+            self.state.status |= cel_status::SPREND;
+            self.state.cel_phase = CelPhase::Idle;
+            true
+        } else if pause_req {
+            self.state.status &= !(cel_status::SPRON | cel_status::SPRPAUS);
+            self.state.status |= cel_status::SPRPAU;
+            self.state.cel_phase = CelPhase::Idle;
+            self.state.cel_ccb_addr = next_ccb;
+            self.state.dma_stack[DMA_CEL_NEXT_INDEX] = next_ccb;
+            true
+        } else {
+            self.state.cel_ccb_addr = next_ccb;
+            self.state.dma_stack[DMA_CEL_CUR_INDEX] = next_ccb;
+            self.state.cel_phase = CelPhase::FetchCcb;
+            self.state.cel_ready_at = at;
+            false
+        };
+
+        CelEndRecord {
+            ccb_addr,
+            next_ccb: if last { 0 } else { next_ccb },
+            status: self.state.status,
+            raise_spr_irq,
+        }
+    }
+
+    fn advance_source_sample(&mut self) {
+        let width = retained_row_width(self.state.cel_pre0, self.state.cel_pre1);
+        self.state.cel_src_x = self.state.cel_src_x.saturating_add(1);
+        if self.state.cel_src_x >= width {
+            self.advance_source_row();
+        }
+    }
+
+    fn advance_source_row(&mut self) {
+        self.state.cel_src_x = 0;
+        self.state.cel_src_y = self.state.cel_src_y.saturating_add(1);
+        let (vd_x, vd_y) = unpack_q16_pair(self.state.cel_geom[2], self.state.cel_geom[3]);
+        let dd_x = bits_to_i32(self.state.cel_geom[6]);
+        let dd_y = bits_to_i32(self.state.cel_geom[7]);
+        self.state.cel_row_ox = self.state.cel_row_ox.wrapping_add(i64::from(vd_x) << 4);
+        self.state.cel_row_oy = self.state.cel_row_oy.wrapping_add(i64::from(vd_y) << 4);
+        self.state.cel_row_dx = self.state.cel_row_dx.wrapping_add(i64::from(dd_x));
+        self.state.cel_row_dy = self.state.cel_row_dy.wrapping_add(i64::from(dd_y));
+    }
+
+    fn charge_pipeline(&mut self, at: u64, bus_period: u64, ticks: u64) {
+        self.state.cel_ready_at = at
+            .saturating_add(ticks.saturating_mul(bus_period))
+            .min(u64::MAX - 1);
+    }
+
+    fn next_cel_seq(&mut self) -> u32 {
+        let seq = self.state.cel_seq;
+        self.state.cel_seq = seq.wrapping_add(1);
+        seq
+    }
+
+    fn clip_bounds(&self) -> (u16, u16) {
+        let reg1 = self.state.regctl[1];
+        let clip_x = (reg1 & 0x07FF).to_le_bytes();
+        let clip_y = ((reg1 >> 16) & 0x07FF).to_le_bytes();
+        (
+            u16::from_le_bytes([clip_x[0], clip_x[1]]),
+            u16::from_le_bytes([clip_y[0], clip_y[1]]),
+        )
+    }
+
+    fn sample_corners(&self) -> [(i64, i64); 4] {
+        let col = i64::from(self.state.cel_src_x);
+        let (vd_x, vd_y) = unpack_q16_pair(self.state.cel_geom[2], self.state.cel_geom[3]);
+        let dd_x = i64::from(bits_to_i32(self.state.cel_geom[6]));
+        let dd_y = i64::from(bits_to_i32(self.state.cel_geom[7]));
+
+        let ox = self.state.cel_row_ox;
+        let oy = self.state.cel_row_oy;
+        let dx = self.state.cel_row_dx;
+        let dy = self.state.cel_row_dy;
+
+        let next_ox = ox.wrapping_add(i64::from(vd_x) << 4);
+        let next_oy = oy.wrapping_add(i64::from(vd_y) << 4);
+        let next_dx = dx.wrapping_add(dd_x);
+        let next_dy = dy.wrapping_add(dd_y);
+
+        let p00 = (ox + col * dx, oy + col * dy);
+        let p10 = (ox + (col + 1) * dx, oy + (col + 1) * dy);
+        let p11 = (next_ox + (col + 1) * next_dx, next_oy + (col + 1) * next_dy);
+        let p01 = (next_ox + col * next_dx, next_oy + col * next_dy);
+        [p00, p10, p11, p01]
+    }
+
+    fn read_source_sample(&self, dram: &[u8], vram: &[u8]) -> Option<u16> {
+        let pre0 = self.state.cel_pre0;
+        let pre1 = self.state.cel_pre1;
+        let bpp = pre0 & PRE0_BPP_MASK;
+        let skipx = (pre0 >> 24) & 0x0F;
+        let woffset = (pre1 >> 16) & 0x03FF;
+        let row_stride = (woffset + 2) * 4;
+        let lrform = (pre1 & PRE1_LRFORM) != 0;
+        let sample_col = skipx + u32::from(self.state.cel_src_x);
+        let row = u32::from(self.state.cel_src_y);
+        let base = self.state.cel_source_ptr;
+
+        if bpp == BPP_16 {
+            let addr = if lrform {
+                let pair = row >> 1;
+                let odd = (row & 1) << 1;
+                base.wrapping_add(pair.wrapping_mul(row_stride))
+                    .wrapping_add(sample_col.wrapping_mul(4))
+                    .wrapping_add(odd)
+            } else {
+                base.wrapping_add(row.wrapping_mul(row_stride))
+                    .wrapping_add(sample_col.wrapping_mul(2))
+            };
+            read_ram_halfword(addr, dram, vram)
+        } else {
+            let addr = if lrform {
+                let pair = row >> 1;
+                let odd = (row & 1) << 1;
+                base.wrapping_add(pair.wrapping_mul(row_stride))
+                    .wrapping_add((sample_col >> 1).wrapping_mul(4))
+                    .wrapping_add(odd)
+                    .wrapping_add(sample_col & 1)
+            } else {
+                base.wrapping_add(row.wrapping_mul(row_stride))
+                    .wrapping_add(sample_col)
+            };
+            read_ram_byte(addr, dram, vram).map(u16::from)
+        }
+    }
+
+    /// Decodes an unpacked uncoded 8 bpp or 16 bpp sample to 15-bit `(r, g, b)`.
+    /// Returns `None` if decoded RGB is zero and `CCB_BGND` is clear.
+    fn decode_uncoded_rgb(&self, raw: u16) -> Option<(u16, u16, u16)> {
+        let pre0 = self.state.cel_pre0;
+        let pre1 = self.state.cel_pre1;
+        let bpp = pre0 & PRE0_BPP_MASK;
+
+        let (r, g, b) = if bpp == BPP_16 {
+            let r5 = (raw >> 10) & 0x1F;
+            let g5 = (raw >> 5) & 0x1F;
+            let tllsb = (pre1 >> 12) & 0x3;
+            let blue_lsb = match tllsb {
+                0 => 0,
+                1 => raw & 1,
+                2 => (raw >> 4) & 1,
+                _ => (raw >> 5) & 1,
+            };
+            let b5 = (raw & 0x1E) | blue_lsb;
+            (r5, g5, b5)
+        } else {
+            let r3 = (raw >> 5) & 0x07;
+            let g3 = (raw >> 2) & 0x07;
+            let b2 = raw & 0x03;
+            if (pre0 & PRE0_REP8) != 0 {
+                (
+                    (r3 << 2) | (r3 >> 1),
+                    (g3 << 2) | (g3 >> 1),
+                    (b2 << 3) | (b2 << 1) | (b2 >> 1),
+                )
+            } else {
+                (r3 << 2, g3 << 2, b2 << 3)
+            }
+        };
+
+        if (r | g | b) == 0 && (self.state.cel_flags & ccb_flags::BGND) == 0 {
+            return None;
+        }
+        Some((r, g, b))
+    }
+
+    /// Applies black promotion (`NOBLK`), `CCOBCTL0` bit 15 / bit 0 selection,
+    /// and `SWAPHV` / `PRE1.NOSWAP` subposition routing (spec note 8).
+    fn format_output_pixel(&self, rgb: (u16, u16, u16), raw: u16, origin: (i64, i64)) -> u16 {
+        let (mut r, g, b) = rgb;
+        let flags = self.state.cel_flags;
+        if (r | g | b) == 0 && (flags & ccb_flags::NOBLK) == 0 {
+            r = 1; // Promote output black 0x0000 -> 0x0400 (red bit 0).
+        }
+
+        let (mut pos_v, mut pos_h) = if (flags & ccb_flags::PLUTPOS) != 0 {
+            ((raw >> 15) & 1, raw & 1)
+        } else {
+            let v = u16::from(((origin.1 >> 19) & 1) != 0);
+            let h = u16::from(((origin.0 >> 19) & 1) != 0);
+            (v, h)
+        };
+
+        let swaphv = (self.state.cel_ctl0 & cel_ctl0::SWAPHV) != 0;
+        let noswap = (flags & ccb_flags::PACKED) == 0 && (self.state.cel_pre1 & PRE1_NOSWAP) != 0;
+        if swaphv && !noswap {
+            core::mem::swap(&mut pos_v, &mut pos_h);
+        }
+
+        let bit15_sel = (self.state.cel_ctl0 >> cel_ctl0::BIT15_SHIFT) & 0x3;
+        let bit15 = match bit15_sel {
+            1 => 1u16,
+            3 => pos_v,
+            _ => 0u16,
+        };
+
+        let bit0_sel = (self.state.cel_ctl0 >> cel_ctl0::BIT0_SHIFT) & 0x3;
+        let bit0 = match bit0_sel {
+            1 => 1u16,
+            2 => b & 1,
+            3 => pos_h,
+            _ => 0u16,
+        };
+
+        (bit15 << 15) | (r << 10) | (g << 5) | (b & 0x1E) | bit0
+    }
+}
+
+struct CcbReader<'a> {
+    dram: &'a [u8],
+    vram: &'a [u8],
+    log: Option<&'a mut [CelFetchWord; MAX_CEL_FETCH_WORDS]>,
+    count: usize,
+}
+
+impl<'a> CcbReader<'a> {
+    fn new(
+        dram: &'a [u8],
+        vram: &'a [u8],
+        log: Option<&'a mut [CelFetchWord; MAX_CEL_FETCH_WORDS]>,
+    ) -> Self {
+        Self {
+            dram,
+            vram,
+            log,
+            count: 0,
+        }
+    }
+
+    fn read(&mut self, addr: u32) -> Option<u32> {
+        let word = read_ram_word(addr, self.dram, self.vram)?;
+        if let Some(buf) = self.log.as_deref_mut() {
+            if self.count < MAX_CEL_FETCH_WORDS {
+                buf[self.count] = CelFetchWord { addr, data: word };
+                self.count += 1;
+            }
+        }
+        Some(word)
+    }
+
+    fn read_or_zero(&mut self, addr: u32) -> u32 {
+        self.read(addr).unwrap_or(0)
+    }
+}
+
+const fn resolve_ccb_ptr(after_field: u32, raw: u32, absolute: bool) -> u32 {
+    let resolved = if absolute {
+        raw
+    } else {
+        after_field.wrapping_add(raw)
+    };
+    resolved & CEL_ADDR_MASK
+}
+
+const fn plut_word_count(bpp: u32) -> usize {
+    match bpp {
+        1 | 2 => 4,
+        3 => 8,
+        _ => 16,
+    }
+}
+
+fn retained_row_width(pre0: u32, pre1: u32) -> u16 {
+    let skipx = ((pre0 >> 24) & 0x0F).to_le_bytes()[0];
+    let raw_w = (pre1 & 0x07FF).to_le_bytes();
+    let total = u16::from_le_bytes([raw_w[0], raw_w[1]]) + 1;
+    total.saturating_sub(u16::from(skipx))
+}
+
+fn total_source_rows(pre0: u32, pre1: u32) -> u16 {
+    let raw_v = ((pre0 >> 6) & 0x03FF).to_le_bytes();
+    let vcnt_plus_one = u16::from_le_bytes([raw_v[0], raw_v[1]]) + 1;
+    if (pre1 & PRE1_LRFORM) != 0 {
+        vcnt_plus_one.saturating_mul(2)
+    } else {
+        vcnt_plus_one
+    }
+}
+
+fn pack_q16_pair(x_bits: u32, y_bits: u32, int_word: &mut u32, frac_word: &mut u32) {
+    *int_word = (x_bits & 0xFFFF_0000) | (y_bits >> 16);
+    *frac_word = ((x_bits & 0x0000_FFFF) << 16) | (y_bits & 0x0000_FFFF);
+}
+
+fn unpack_q16_pair(int_word: u32, frac_word: u32) -> (i32, i32) {
+    let x_bits = (int_word & 0xFFFF_0000) | (frac_word >> 16);
+    let y_bits = ((int_word & 0x0000_FFFF) << 16) | (frac_word & 0x0000_FFFF);
+    (bits_to_i32(x_bits), bits_to_i32(y_bits))
+}
+
+fn bits_to_i32(bits: u32) -> i32 {
+    i32::from_be_bytes(bits.to_be_bytes())
+}
+
+fn int_vertices(corners: [(i64, i64); 4]) -> [(i64, i64); 4] {
+    [
+        (corners[0].0 >> 20, corners[0].1 >> 20),
+        (corners[1].0 >> 20, corners[1].1 >> 20),
+        (corners[2].0 >> 20, corners[2].1 >> 20),
+        (corners[3].0 >> 20, corners[3].1 >> 20),
+    ]
+}
+
+/// Computes the half-open clipped horizontal pixel run `[x_lo, x_hi)` on
+/// scanline `y` for the quad `verts`, using top-to-bottom oriented edges so
+/// shared edges between adjacent source quads never double-draw or crack.
+fn scanline_x_range(verts: [(i64, i64); 4], y: i64, clip_x: u16) -> Option<(u16, u16)> {
+    let mut x_min = i64::MAX;
+    let mut x_max = i64::MIN;
+    let mut hits = 0u8;
+
+    for edge in 0..4usize {
+        let a = verts[edge];
+        let b = verts[(edge + 1) & 3];
+        let (top, bot) = if a.1 < b.1 {
+            (a, b)
+        } else if b.1 < a.1 {
+            (b, a)
+        } else {
+            continue;
+        };
+        if y < top.1 || y >= bot.1 {
+            continue;
+        }
+        let dy = bot.1 - top.1;
+        let dx = bot.0 - top.0;
+        let x = top.0 + ((y - top.1) * dx).div_euclid(dy);
+        x_min = x_min.min(x);
+        x_max = x_max.max(x);
+        hits += 1;
+    }
+
+    if hits < 2 || x_min >= x_max {
+        return None;
+    }
+    let lo = x_min.max(0);
+    let hi = x_max.min(i64::from(clip_x) + 1);
+    if lo >= hi {
+        return None;
+    }
+    Some((
+        u16::try_from(lo).unwrap_or(0),
+        u16::try_from(hi).unwrap_or(0),
+    ))
+}
+
+fn read_ram_word(addr: u32, dram: &[u8], vram: &[u8]) -> Option<u32> {
+    let aligned = addr & CEL_ADDR_MASK;
+    let (slice, offset) = ram_slice(aligned, dram, vram)?;
+    let end = offset.checked_add(4)?;
+    if end > slice.len() {
+        return None;
+    }
+    Some(u32::from_be_bytes([
+        slice[offset],
+        slice[offset + 1],
+        slice[offset + 2],
+        slice[offset + 3],
+    ]))
+}
+
+fn read_ram_halfword(addr: u32, dram: &[u8], vram: &[u8]) -> Option<u16> {
+    let aligned = addr & CEL_HALFWORD_MASK;
+    let (slice, offset) = ram_slice(aligned, dram, vram)?;
+    let end = offset.checked_add(2)?;
+    if end > slice.len() {
+        return None;
+    }
+    Some(u16::from_be_bytes([slice[offset], slice[offset + 1]]))
+}
+
+fn read_ram_byte(addr: u32, dram: &[u8], vram: &[u8]) -> Option<u8> {
+    let masked = addr & 0x00FF_FFFF;
+    let (slice, offset) = ram_slice(masked, dram, vram)?;
+    slice.get(offset).copied()
+}
+
+fn ram_slice<'a>(addr: u32, dram: &'a [u8], vram: &'a [u8]) -> Option<(&'a [u8], usize)> {
+    if addr < VRAM_BASE {
+        Some((dram, addr as usize))
+    } else if addr < RAM_END {
+        Some((vram, (addr - VRAM_BASE) as usize))
+    } else {
+        None
+    }
+}
