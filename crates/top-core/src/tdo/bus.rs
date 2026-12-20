@@ -7,12 +7,14 @@ use top_bus::{
     arm::{ArmEndian, extract_read},
 };
 use top_clio::{Clio, ClioReadOutcome, ClioWriteOutcome};
-use top_madam::{Madam, MadamBusRegion, abort, mctl};
+use top_madam::{Madam, MadamBusRegion, PbusBeat, abort, mctl};
 use top_state::{MemBlock, MemClass, MemId, Pod, StateError};
 use top_time::TdoTimebase;
 
 use super::{
     config::{TdoConfig, TdoFirmware},
+    nvram::format_empty,
+    pbus_chain::TdoPbusState,
     xbus::{EmptyDrive, XbusFabric, XbusFault},
 };
 
@@ -98,6 +100,12 @@ pub struct TdoBoardState {
     pub reset_pending_arm: bool,
     #[id(26)]
     pub arm_reset_held: bool,
+    // The read phase of SWP holds the RAM port through the write grant.
+    #[id(27)]
+    pub(crate) arm_swap_locked: bool,
+    // Revisit a posted ARM request when the held DMA slot releases.
+    #[id(28)]
+    pub(crate) arm_retry_at: Option<u64>,
 }
 
 impl TdoBoardState {
@@ -131,6 +139,8 @@ impl TdoBoardState {
             in_flight_end: 0,
             reset_pending_arm: false,
             arm_reset_held: false,
+            arm_swap_locked: false,
+            arm_retry_at: None,
         }
     }
 
@@ -220,6 +230,7 @@ pub(crate) struct TdoBus {
     pub(crate) clio: Clio,
     pub(crate) xbus: XbusFabric,
     pub(crate) drive: EmptyDrive,
+    pub(crate) pbus: TdoPbusState,
     pub(crate) firmware: TdoFirmware,
     pub(crate) config: TdoConfig,
     pub(crate) timebase: TdoTimebase,
@@ -234,6 +245,15 @@ impl TdoBus {
         let timebase = TdoTimebase::new(config.profile.standard());
         let (arm_p, bus_p) = config.multiplier.arm_bus_periods(timebase);
         let asic = config.profile.asic();
+        let mut nvram = MemBlock::new(
+            MemId {
+                path: [0; 4],
+                key: NVRAM_KEY,
+            },
+            MemClass::Durable,
+            NVRAM_LEN,
+        );
+        format_empty(&mut nvram);
         Self {
             board: TdoBoardState::power_on(),
             dram: MemBlock::new(
@@ -252,18 +272,12 @@ impl TdoBus {
                 MemClass::Volatile,
                 VRAM_LEN,
             ),
-            nvram: MemBlock::new(
-                MemId {
-                    path: [0; 4],
-                    key: NVRAM_KEY,
-                },
-                MemClass::Durable,
-                NVRAM_LEN,
-            ),
+            nvram,
             madam: Madam::power_on(asic.madam_revision()),
             clio: Clio::power_on(asic.clio_revision(), config.profile.clio_standard()),
             xbus: XbusFabric::power_on(),
             drive: EmptyDrive::power_on(),
+            pbus: TdoPbusState::power_on(),
             firmware,
             config,
             timebase,
@@ -349,6 +363,30 @@ impl TdoBus {
         self.firmware
             .rom2()
             .map_or(0, |bank| read_be_word(bank, aligned))
+    }
+
+    /// DMA uses the physical RAM port and cannot see the ARM reset overlay.
+    pub(super) fn exchange_pbus(&mut self, at: u64, beat: PbusBeat) -> u32 {
+        let send = match pbus_ram(beat.source) {
+            Some((TdoTarget::Dram, offset)) => read_be_word(self.dram.bytes(), offset),
+            Some((TdoTarget::Vram, offset)) => read_be_word(self.vram.bytes(), offset),
+            _ => u32::MAX,
+        };
+        let clock = u64::from(self.timebase.dspp());
+        let receive = self.pbus.exchange_word(at, clock, send, beat.complete);
+        match pbus_ram(beat.destination) {
+            Some((TdoTarget::Dram, offset)) => {
+                write_mem(&mut self.dram, offset, Size::Long, receive)
+            }
+            Some((TdoTarget::Vram, offset)) => {
+                write_mem(&mut self.vram, offset, Size::Long, receive)
+            }
+            _ => {}
+        }
+        if beat.complete {
+            self.clio.raise_int1(CLIO_INT1_PBUS);
+        }
+        receive
     }
 
     /// Side-effect-free aligned big-endian word peek across the full 3DO map.
@@ -544,7 +582,7 @@ impl TdoBus {
             }
             0x0314_0000..=0x0317_FFFF => {
                 // 32 KiB NVRAM wired on D[7:0] (word lane or byte offset +3; ADR-0026).
-                if size == Size::Long || (addr & 3) == 3 {
+                if size != Size::Byte || (addr & 3) == 3 {
                     let idx = ((aligned >> 2) & 0x7FFF) as usize;
                     let byte = data.to_le_bytes()[0];
                     assert!(self.nvram.set(idx, byte));
@@ -578,10 +616,8 @@ impl TdoBus {
             return CycleStatus::BusError;
         }
         self.madam.write_word(offset, data);
-        if offset == 0x0008 && (data & mctl::PBUS_DMA) != 0 {
-            // CORE1 PBUS stub completion (full PBUS lands in #695).
-            self.madam.finish_pbus_stub();
-            self.clio.raise_int1(CLIO_INT1_PBUS);
+        if !self.madam.state().pbus_requested() {
+            self.pbus.close_frame();
         }
         self.update_video_setup_latch();
         CycleStatus::Ok
@@ -649,6 +685,15 @@ impl TdoBus {
         if vdl_head || video_dma || (vint_set && clut_or_video) {
             self.board.video_setup_reached = true;
         }
+    }
+}
+
+// Unfitted addresses do not select RAM. Channel 8 fault details are U-1037.
+pub(super) const fn pbus_ram(addr: u32) -> Option<(TdoTarget, usize)> {
+    match addr {
+        0x0000_0000..=0x001F_FFFF => Some((TdoTarget::Dram, addr as usize)),
+        0x0020_0000..=0x002F_FFFF => Some((TdoTarget::Vram, (addr - 0x0020_0000) as usize)),
+        _ => None,
     }
 }
 
