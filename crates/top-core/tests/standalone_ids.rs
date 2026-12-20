@@ -635,6 +635,30 @@ fn neogeo_chunk_layouts() {
         layout::<top_core::neogeo::Upd4990a>(),
         0xf185_1834_50f8_b4fd
     );
+    neogeo_cart_device_chunk_layouts();
+    // I-NG-OPNB2: the cartridge chip is OPNB v2 (it adds the ADPCM-B voice) and
+    // the Neo Geo CD chunk is still v1 with its old layout digest.
+    assert_eq!(
+        (
+            top_opnb::CartOpnb::CHUNK,
+            top_opnb::CartOpnb::VERSION,
+            layout::<top_opnb::CartOpnb>()
+        ),
+        (*b"OPNB", 2, 0x7053_376a_256d_84cb)
+    );
+    assert_eq!(
+        (
+            top_opnb::Opnb::CHUNK,
+            top_opnb::Opnb::VERSION,
+            layout::<top_opnb::Opnb>()
+        ),
+        (*b"OPNB", 1, 0x6ce7_7c88_dab2_80fc)
+    );
+}
+
+fn neogeo_cart_device_chunk_layouts() {
+    use top_state::file::layout;
+
     // I-NG-LINK1: the cartridge multi-play link window (NGCR v2).
     assert_eq!(
         layout::<top_core::neogeo::CartLink>(),
@@ -672,24 +696,6 @@ fn neogeo_chunk_layouts() {
     assert_eq!(
         layout::<top_core::neogeo::Peripherals>(),
         0x0b3c_f286_1f14_6dfd
-    );
-    // I-NG-OPNB2: the cartridge chip is OPNB v2 (it adds the ADPCM-B voice) and
-    // the Neo Geo CD chunk is still v1 with its old layout digest.
-    assert_eq!(
-        (
-            top_opnb::CartOpnb::CHUNK,
-            top_opnb::CartOpnb::VERSION,
-            layout::<top_opnb::CartOpnb>()
-        ),
-        (*b"OPNB", 2, 0x7053_376a_256d_84cb)
-    );
-    assert_eq!(
-        (
-            top_opnb::Opnb::CHUNK,
-            top_opnb::Opnb::VERSION,
-            layout::<top_opnb::Opnb>()
-        ),
-        (*b"OPNB", 1, 0x6ce7_7c88_dab2_80fc)
     );
 }
 

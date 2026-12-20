@@ -1278,7 +1278,7 @@ fn run_mvs_service_menu(
         .collect();
     let backup_changed_on_edit = !diff_offsets.is_empty();
 
-    // Reboot with the edited backup RAM and confirm modified bytes survive.
+    // Reboot with the edited backup RAM and confirm edited bytes persist.
     let mut survived_diff_bytes = 0usize;
     if backup_changed_on_edit {
         let reboot_fw = core_firmware(board, resolved)?;

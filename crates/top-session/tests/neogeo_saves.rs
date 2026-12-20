@@ -522,7 +522,7 @@ fn bios_change_policies_keep_fresh_generation_and_new_cabinet() {
     let mut new_cab = open_session(
         &mut store,
         Board::Mvs,
-        2,
+        3,
         Some(CAB_1),
         None,
         NeoGeoRtcChoice::Fixed(BASE_CAL),

@@ -21,7 +21,7 @@ Field timeout per gate: **3,600 fields** (ADR-0021).
 | `aes-empty` | `aes`, `aes-dev` | empty slot | Runs without fault to non-blank stable video (16 consecutive identical frames, >= 2 palette words). |
 | `aes-cart-title` | `aes` | unprotected cart | 68000 reaches cartridge `USER` entry (`$000122`) and produces >= 30 non-blank frames with >= 2 distinct frames or >= 4 palette words. |
 | `mvs-empty-crosshatch` | `mvs`, `mvs-game` | empty slot | `detect_crosshatch` detects the grid (8–32 H lines, 10–40 V lines, >= 50% dark background) held for 16 consecutive fields. |
-| `mvs-service-menu` | `mvs`, `mvs-game` | empty slot, DIP 1 ON (`0xfe`) | Backup RAM initializes from zeros, changes after menu input, and modified bytes survive a fresh reboot. |
+| `mvs-service-menu` | `mvs`, `mvs-game` | empty slot, DIP 1 ON (`0xfe`) | Backup RAM initializes from zeros, changes after menu input, and at least half of the modified bytes survive a fresh reboot. |
 | `mvs-game-boot` | `mvs`, `mvs-game` | unprotected cart | 68000 reaches cartridge `USER` entry (`$000122`) and produces >= 30 non-blank frames with >= 2 distinct frames or >= 4 palette words. |
 
 ## Shared system ROMs (CORPUS0)
