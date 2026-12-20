@@ -12,8 +12,9 @@ use crate::{
     AudioBufferTarget,
     input::{
         Binding, Layout, RowOverride, ScKeyBinding, default_a26_bindings, default_bindings,
-        default_gb_bindings, default_gg_bindings, default_lynx_bindings, default_neogeo_bindings,
-        default_ngcd_bindings, default_ngp_bindings, default_sms_bindings, default_snes_bindings,
+        default_gb_bindings, default_gg_bindings, default_libretro_bindings, default_lynx_bindings,
+        default_neogeo_bindings, default_ngcd_bindings, default_ngp_bindings, default_sms_bindings,
+        default_snes_bindings,
     },
     io_worker::{SaveWorker, worker_gone},
 };
@@ -120,6 +121,32 @@ impl std::fmt::Debug for RetroAchievementsConfig {
     }
 }
 
+/// Core discovery, routing and option overrides for hosted libretro cores.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+pub struct LibretroConfig {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cores_dirs: Vec<PathBuf>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extension_cores: BTreeMap<String, PathBuf>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub game_cores: BTreeMap<String, PathBuf>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub core_options: BTreeMap<String, BTreeMap<String, String>>,
+    #[serde(flatten)]
+    pub extra: toml::Table,
+}
+
+impl LibretroConfig {
+    #[must_use]
+    pub fn is_default(&self) -> bool {
+        self.cores_dirs.is_empty()
+            && self.extension_cores.is_empty()
+            && self.game_cores.is_empty()
+            && self.core_options.is_empty()
+            && self.extra.is_empty()
+    }
+}
+
 #[allow(clippy::struct_excessive_bools)] // Independent user preferences.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct Config {
@@ -180,6 +207,8 @@ pub struct Config {
     pub lynx_bindings: Vec<Binding>,
     #[serde(default = "default_snes_bindings")]
     pub snes_bindings: Vec<Binding>,
+    #[serde(default = "default_libretro_bindings")]
+    pub libretro_bindings: Vec<Binding>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sc_key_bindings: Vec<ScKeyBinding>,
     #[serde(default)]
@@ -216,6 +245,8 @@ pub struct Config {
     pub game_lynx_bindings: BTreeMap<String, Vec<RowOverride>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub game_snes_bindings: BTreeMap<String, Vec<RowOverride>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub game_libretro_bindings: BTreeMap<String, Vec<RowOverride>>,
     /// Hotkeys that differ from the shell's defaults, or that must be
     /// stored for a reload to give the session's table: action id to a
     /// shortcut such as "Space" or "Ctrl+F5", or "" for none (Q96).
@@ -227,6 +258,8 @@ pub struct Config {
     /// `RetroAchievements` settings (token-only; never stores a password).
     #[serde(default)]
     pub retroachievements: RetroAchievementsConfig,
+    #[serde(default, skip_serializing_if = "LibretroConfig::is_default")]
+    pub libretro: LibretroConfig,
     #[serde(flatten)]
     pub extra: toml::Table,
 }
@@ -254,6 +287,7 @@ impl Default for Config {
             gb_bindings: default_gb_bindings(),
             lynx_bindings: default_lynx_bindings(),
             snes_bindings: default_snes_bindings(),
+            libretro_bindings: default_libretro_bindings(),
             gg_bindings: default_gg_bindings(),
             sc_key_bindings: Vec::new(),
             content_paths: Vec::new(),
@@ -270,10 +304,12 @@ impl Default for Config {
             game_gb_bindings: BTreeMap::new(),
             game_lynx_bindings: BTreeMap::new(),
             game_snes_bindings: BTreeMap::new(),
+            game_libretro_bindings: BTreeMap::new(),
             game_gg_bindings: BTreeMap::new(),
             hotkeys: BTreeMap::new(),
             library_view: toml::Table::new(),
             retroachievements: RetroAchievementsConfig::default(),
+            libretro: LibretroConfig::default(),
             extra: toml::Table::new(),
         }
     }
@@ -293,6 +329,7 @@ impl Config {
             Layout::GameBoy => &self.gb_bindings,
             Layout::Lynx => &self.lynx_bindings,
             Layout::Snes => &self.snes_bindings,
+            Layout::Libretro => &self.libretro_bindings,
         }
     }
 
@@ -308,6 +345,7 @@ impl Config {
             Layout::GameBoy => &mut self.gb_bindings,
             Layout::Lynx => &mut self.lynx_bindings,
             Layout::Snes => &mut self.snes_bindings,
+            Layout::Libretro => &mut self.libretro_bindings,
         }
     }
 
@@ -324,6 +362,7 @@ impl Config {
             Layout::GameBoy => &self.game_gb_bindings,
             Layout::Lynx => &self.game_lynx_bindings,
             Layout::Snes => &self.game_snes_bindings,
+            Layout::Libretro => &self.game_libretro_bindings,
         }
     }
 
@@ -339,6 +378,7 @@ impl Config {
             Layout::GameBoy => &mut self.game_gb_bindings,
             Layout::Lynx => &mut self.game_lynx_bindings,
             Layout::Snes => &mut self.game_snes_bindings,
+            Layout::Libretro => &mut self.game_libretro_bindings,
         }
     }
 
@@ -730,6 +770,7 @@ impl ConfigFile {
             Layout::GameBoy,
             Layout::Lynx,
             Layout::Snes,
+            Layout::Libretro,
         ] {
             let (key, _) = layout.config_keys();
             if !self.document.contains_key(key)
@@ -924,5 +965,90 @@ impl Drop for ConfigFile {
         if let Some(worker) = self.worker.take() {
             let _ = worker.close();
         }
+    }
+}
+
+#[cfg(test)]
+mod libretro_tests {
+    use super::*;
+
+    #[test]
+    fn libretro_config_round_trips_and_omits_default_section() {
+        let default = toml::Table::try_from(Config::default()).unwrap();
+        assert!(!default.contains_key("libretro"));
+        let settings: Config = toml::from_str(
+            r#"
+[libretro]
+cores_dirs = ["cores", "extra/cores"]
+future = { active = true }
+[libretro.extension_cores]
+zip = "archive-core"
+[libretro.game_cores]
+game = "other-core"
+[libretro.core_options.archive-core]
+region = "auto"
+"#,
+        )
+        .unwrap();
+        let config = &settings.libretro;
+        assert_eq!(
+            config.cores_dirs,
+            [PathBuf::from("cores"), PathBuf::from("extra/cores")]
+        );
+        assert_eq!(config.extension_cores["zip"], PathBuf::from("archive-core"));
+        assert_eq!(config.game_cores["game"], PathBuf::from("other-core"));
+        assert_eq!(config.core_options["archive-core"]["region"], "auto");
+        assert!(!config.is_default());
+        let serialized = toml::to_string(&settings).unwrap();
+        assert_eq!(toml::from_str::<Config>(&serialized).unwrap(), settings);
+    }
+
+    #[test]
+    fn libretro_config_preserves_comments_unknown_keys_and_binding_rows() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("settings.toml");
+        std::fs::write(
+            &path,
+            r#"
+libretro_bindings = [{ port = "One", button = "FutureGlobal" }]
+[game_libretro_bindings]
+game = [{ port = "Two", button = "FutureOverride" }]
+[libretro] # Hosted cores
+cores_dirs = ["cores"] # Search directory
+future = 9 # Future setting
+"#,
+        )
+        .unwrap();
+        let mut file = ConfigFile::open(path.clone()).unwrap();
+        assert_eq!(file.warnings().len(), 2);
+        let layout = Layout::Libretro;
+        assert!(file.settings.bindings(layout).is_empty());
+        assert!(file.settings.game_bindings(layout)["game"].is_empty());
+        file.settings
+            .libretro
+            .extension_cores
+            .insert("zip".into(), "new-core".into());
+        file.save().unwrap();
+        drop(file);
+        let saved = std::fs::read_to_string(&path).unwrap();
+        for preserved in [
+            "# Hosted cores",
+            "# Search directory",
+            "future = 9 # Future setting",
+            "FutureGlobal",
+            "FutureOverride",
+        ] {
+            assert!(saved.contains(preserved), "lost {preserved} from {saved}");
+        }
+        let reopened = ConfigFile::open(path).unwrap();
+        assert_eq!(reopened.warnings().len(), 2);
+        assert_eq!(
+            reopened.settings.libretro.extension_cores["zip"],
+            PathBuf::from("new-core")
+        );
+        assert_eq!(
+            reopened.settings.libretro.extra["future"].as_integer(),
+            Some(9)
+        );
     }
 }
