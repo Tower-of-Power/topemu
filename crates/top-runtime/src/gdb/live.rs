@@ -6,7 +6,8 @@
 //! admitted writes, stop-reply formatting, and `clear_all` cleanup with
 //! [`super::GdbServer`] via [`super::server::Handler`], while keeping TCP
 //! accept, reads, and writes completely non-blocking so the emulation
-//! driver never stalls.
+//! driver never stalls. The runtime supplies a [`GdbTarget`] and the shared
+//! handler uses its architecture descriptor for every packet.
 
 use std::{
     io,
@@ -347,7 +348,7 @@ impl LiveGdb {
         }
     }
 
-    /// Drop every GDB-owned rule record after `DebugSession` detached all rules.
+    /// Drop every GDB-owned rule record after the session detached all rules.
     pub(crate) fn on_rules_detached(&mut self) {
         if let Some(client) = &mut self.client {
             client.handler.forget_all_rules();

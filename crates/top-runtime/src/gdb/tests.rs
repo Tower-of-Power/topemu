@@ -13,6 +13,7 @@ use top_core::{Board, Md, MdOptions, Play, System};
 use top_host_api::{MutationOrigin, Probe};
 use top_session::{DebugSession, M68K_SPACE};
 
+mod arm;
 mod neo;
 
 use super::{

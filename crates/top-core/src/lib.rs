@@ -21,6 +21,7 @@ mod diagnostics;
 mod exec;
 pub mod gb;
 pub mod iso9660;
+pub mod lynx;
 mod mcd;
 mod md;
 mod mld;
