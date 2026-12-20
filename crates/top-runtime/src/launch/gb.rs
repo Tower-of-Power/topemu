@@ -1186,6 +1186,10 @@ impl CoreSession for GbDesktop {
         self.session.integrity()
     }
 
+    fn take_guest_diagnostics(&mut self) -> Vec<top_host_api::guest::GuestDiagnostic> {
+        self.session.take_guest_diagnostics()
+    }
+
     fn probe(&mut self) -> Option<&mut dyn Probe> {
         self.session.probe()
     }

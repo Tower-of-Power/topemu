@@ -1218,6 +1218,20 @@ pub const fn owner(strobe: &ArbitrationStrobe, bus: Bus) -> BusOwner {
     }
 }
 
+// These gates are shared by the CPU decoder and the fault observer.
+pub(super) const fn ppu_blocks_vram(strobe: &ArbitrationStrobe, kind: Kind) -> bool {
+    if matches!(kind, Kind::Write) {
+        !strobe.ppu_vram_write_open
+    } else {
+        !strobe.ppu_vram_read_open
+    }
+}
+
+pub(super) const fn dma_blocks_oam(strobe: &ArbitrationStrobe, kind: Kind) -> bool {
+    strobe.oam_dma_transferring
+        || (matches!(kind, Kind::Write) && strobe.oam_dma_warmup_oam_write_blocked)
+}
+
 /// Pure CPU access arbitration decision at `strobe` (ADR-0025 §3.1, R-PPU §10).
 #[must_use]
 pub const fn cpu_access(strobe: &ArbitrationStrobe, kind: Kind, addr: u16) -> CpuAccessDecision {
@@ -1230,26 +1244,24 @@ pub const fn cpu_access(strobe: &ArbitrationStrobe, kind: Kind, addr: u16) -> Cp
         Bus::Internal => CpuAccessDecision::Grant,
         Bus::Oam => {
             if is_write {
-                if strobe.oam_dma_transferring
-                    || strobe.oam_dma_warmup_oam_write_blocked
-                    || !strobe.ppu_oam_write_open
-                {
+                if dma_blocks_oam(strobe, kind) || !strobe.ppu_oam_write_open {
                     CpuAccessDecision::Drop
                 } else {
                     CpuAccessDecision::Grant
                 }
-            } else if strobe.oam_dma_transferring || !strobe.ppu_oam_read_open {
+            } else if dma_blocks_oam(strobe, kind) || !strobe.ppu_oam_read_open {
                 CpuAccessDecision::ReadFf
             } else {
                 CpuAccessDecision::Grant
             }
         }
         Bus::Vram => {
-            if is_write && !strobe.ppu_vram_write_open {
-                return CpuAccessDecision::Drop;
-            }
-            if !is_write && !strobe.ppu_vram_read_open {
-                return CpuAccessDecision::ReadFf;
+            if ppu_blocks_vram(strobe, kind) {
+                return if is_write {
+                    CpuAccessDecision::Drop
+                } else {
+                    CpuAccessDecision::ReadFf
+                };
             }
             if same_source_bus(strobe, addr) {
                 resolve_oam_dma_conflict(strobe, is_write, addr)

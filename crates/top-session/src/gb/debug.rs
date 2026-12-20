@@ -560,7 +560,9 @@ impl GbSession {
                 &mut staged,
                 apu.capture(phase != ExecutionPhase::Speculative),
             );
+            observer.suspend_faults(phase == ExecutionPhase::Speculative);
             let run = system.gb_run_frame_debug(observer, horizon, &mut workspace, Some(&mut tap));
+            observer.suspend_faults(false);
             staged.flush_pcm(sink.audio);
             run
         });
@@ -654,6 +656,27 @@ impl GbSession {
 }
 
 impl Probe for GbSession {
+    fn gb_faults_tracking(&self) -> Option<bool> {
+        self.admit_probe().ok()?;
+        Some(self.debug.faults_enabled())
+    }
+
+    fn set_gb_faults(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.admit_probe()?;
+        self.debug.set_faults(&self.system, enabled);
+        Ok(())
+    }
+
+    fn gb_faults_view(&self) -> Result<top_host_api::GbFaultsView, DebugError> {
+        self.admit_probe()?;
+        self.debug.faults_view()
+    }
+
+    fn clear_gb_faults(&mut self) -> Result<(), DebugError> {
+        self.admit_probe()?;
+        self.debug.clear_faults()
+    }
+
     fn gb_apu_supported(&self) -> bool {
         true
     }

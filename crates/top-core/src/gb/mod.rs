@@ -9,6 +9,7 @@ pub mod board;
 pub mod boot;
 pub mod cart;
 pub mod debug;
+mod fault_probe;
 pub mod gbs;
 pub mod joypad;
 pub mod pair;
@@ -1683,6 +1684,19 @@ impl Machine {
             self.advance_audio(at, true, output);
 
             // Step 0b: Apply queued host inputs stamped at `at` in acceptance order.
+            if DEBUG
+                && let Some(faults) = observer
+                    .as_deref_mut()
+                    .and_then(GbSharedObserver::fault_probe)
+                && self
+                    .board
+                    .events
+                    .iter()
+                    .take_while(|event| event.at == Some(at))
+                    .any(|event| event.kind == GbHostInputKind::Reset)
+            {
+                faults.reset();
+            }
             self.apply_inputs(exec, at);
 
             // Step 0c: Wake a stopped CPU if host input pulled a selected joypad line low.
@@ -1936,11 +1950,19 @@ impl Machine {
                 return;
             }
             let was_halted = matches!(self.cpu.dormant(), Some(Dormant::Halted));
-            let seq = self.cpu.proposal().expect("granted proposal").seq;
+            let proposal = self.cpu.proposal().expect("granted proposal");
+            let stop = DEBUG && proposal.role == top_sm83::Role::Dummy && self.cpu.ir() == 0x10;
             let completion = self
                 .cpu
-                .complete(seq, at, self.cpu_inputs())
+                .complete(proposal.seq, at, self.cpu_inputs())
                 .expect("complete granted SM83 M-cycle");
+            if DEBUG
+                && let Some(faults) = observer
+                    .as_deref_mut()
+                    .and_then(GbSharedObserver::fault_probe)
+            {
+                faults.retired(self, proposal, completion, stop, at);
+            }
             self.apply_cpu_completion(completion, at);
             if DEBUG
                 && let Completion::Acknowledge(irq_bit) = completion
@@ -2031,7 +2053,7 @@ impl Machine {
         proposal: Proposal,
         at: u64,
         completed_at: Option<u64>,
-        observer: Option<&mut GbSharedObserver>,
+        mut observer: Option<&mut GbSharedObserver>,
     ) {
         let at_insn_start = DEBUG && self.cpu.instruction_boundary();
         let t_ticks = self.board.cpu_t_ticks();
@@ -2053,7 +2075,14 @@ impl Machine {
         self.step_dma_slot_copy(at);
         if proposal.kind == Kind::Internal {
             let strobe = self.arbitration_strobe();
-            self.apply_proposal_oam_corruption(&strobe, proposal);
+            let faults = if DEBUG {
+                observer
+                    .as_deref_mut()
+                    .and_then(GbSharedObserver::fault_probe)
+            } else {
+                None
+            };
+            self.apply_proposal_oam_corruption::<DEBUG>(&strobe, proposal, at, faults);
         }
 
         if DEBUG
@@ -2316,7 +2345,7 @@ impl Machine {
         exec: &mut Execution<'_, X>,
         at: u64,
         output: &mut O,
-        observer: Option<&mut GbSharedObserver>,
+        mut observer: Option<&mut GbSharedObserver>,
     ) {
         let Some((timing, effect_taken)) = self.cpu.granted() else {
             return;
@@ -2331,7 +2360,14 @@ impl Machine {
                 .is_some_and(GbSharedObserver::wants_opcode)
             && self.is_granted_base_fetch();
         let if_before_write = self.board.if_reg;
-        let data = self.execute_bus_access(proposal, at, output);
+        let faults = if DEBUG {
+            observer
+                .as_deref_mut()
+                .and_then(GbSharedObserver::fault_probe)
+        } else {
+            None
+        };
+        let data = self.execute_bus_access::<DEBUG>(proposal, at, output, faults);
 
         self.cpu
             .effect(
@@ -2383,7 +2419,14 @@ impl Machine {
         }
     }
 
-    fn apply_proposal_oam_corruption(&mut self, strobe: &ArbitrationStrobe, proposal: Proposal) {
+    #[inline]
+    fn apply_proposal_oam_corruption<const DEBUG: bool>(
+        &mut self,
+        strobe: &ArbitrationStrobe,
+        proposal: Proposal,
+        at: u64,
+        mut faults: Option<&mut fault_probe::FaultProbe>,
+    ) {
         if !self.profile().is_dmg_family() {
             return;
         }
@@ -2394,6 +2437,9 @@ impl Machine {
                 OamCorruptionEvent::Write(row) => (OamCorruptionKind::Write, row),
                 OamCorruptionEvent::Read(row) => (OamCorruptionKind::Read, row),
             };
+            if DEBUG && let Some(faults) = faults.as_deref_mut() {
+                faults.corruption(event.addr, event.idu, at);
+            }
             let mut buf = [0u8; OAM_LEN];
             buf.copy_from_slice(self.oam.bytes());
             self.ppu
@@ -2405,19 +2451,26 @@ impl Machine {
         }
     }
 
-    fn execute_bus_access(
+    #[inline]
+    fn execute_bus_access<const DEBUG: bool>(
         &mut self,
         proposal: Proposal,
         at: u64,
         output: &mut impl GbOutput,
+        mut faults: Option<&mut fault_probe::FaultProbe>,
     ) -> u8 {
         let strobe = self.arbitration_strobe();
         let decision = cpu_access(&strobe, proposal.kind, proposal.addr);
-        self.apply_proposal_oam_corruption(&strobe, proposal);
+        if DEBUG && let Some(faults) = faults.as_deref_mut() {
+            faults.arbitrate(&strobe, proposal, decision, at);
+        }
+        self.apply_proposal_oam_corruption::<DEBUG>(&strobe, proposal, at, faults.as_deref_mut());
         match proposal.kind {
             Kind::Fetch | Kind::Read => match decision {
-                CpuAccessDecision::Grant => self.read_raw(proposal.addr, at),
-                CpuAccessDecision::ReadAt(eff) => self.read_raw(eff, at),
+                CpuAccessDecision::Grant => {
+                    self.read_cpu::<DEBUG>(proposal, proposal.addr, at, faults)
+                }
+                CpuAccessDecision::ReadAt(eff) => self.read_cpu::<DEBUG>(proposal, eff, at, faults),
                 CpuAccessDecision::ReadFf
                 | CpuAccessDecision::Hold
                 | CpuAccessDecision::Drop
@@ -2427,8 +2480,12 @@ impl Machine {
             Kind::Write => {
                 let value = proposal.data;
                 match decision {
-                    CpuAccessDecision::Grant => self.write_raw(proposal.addr, value, at, output),
-                    CpuAccessDecision::WriteAt(eff) => self.write_raw(eff, value, at, output),
+                    CpuAccessDecision::Grant => {
+                        self.write_cpu::<DEBUG>(proposal, proposal.addr, at, output, faults)
+                    }
+                    CpuAccessDecision::WriteAt(eff) => {
+                        self.write_cpu::<DEBUG>(proposal, eff, at, output, faults)
+                    }
                     CpuAccessDecision::DmaConflict {
                         oam_effect,
                         also_write_at,
@@ -2446,7 +2503,7 @@ impl Machine {
                             debug_assert!(written, "OAM conflict byte in bounds");
                         }
                         if let Some(eff) = also_write_at {
-                            self.write_raw(eff, value, at, output);
+                            self.write_cpu::<DEBUG>(proposal, eff, at, output, faults);
                         }
                     }
                     CpuAccessDecision::Drop
@@ -2483,13 +2540,62 @@ impl Machine {
         byte
     }
 
-    fn read_raw(&mut self, addr: u16, at: u64) -> u8 {
-        let byte = self.read_bus_byte(addr, at);
+    #[inline]
+    fn read_cpu<const DEBUG: bool>(
+        &mut self,
+        proposal: Proposal,
+        addr: u16,
+        at: u64,
+        mut faults: Option<&mut fault_probe::FaultProbe>,
+    ) -> u8 {
+        if DEBUG && let Some(faults) = faults.as_deref_mut() {
+            faults.transfer(self, proposal, addr, at);
+        }
+        let mut undriven = false;
+        let byte = self.read_bus_byte::<DEBUG>(addr, at, &mut undriven);
+        if DEBUG
+            && let Some(faults) = faults
+            && undriven
+            && byte == 0xff
+            && self.is_granted_base_fetch()
+        {
+            faults.open_bus_fetch(proposal.addr, at);
+        }
         self.cart.observe_bus(addr, true);
         byte
     }
 
-    fn read_bus_byte(&mut self, addr: u16, at: u64) -> u8 {
+    #[inline]
+    fn write_cpu<const DEBUG: bool>(
+        &mut self,
+        proposal: Proposal,
+        addr: u16,
+        at: u64,
+        output: &mut impl GbOutput,
+        mut faults: Option<&mut fault_probe::FaultProbe>,
+    ) {
+        if DEBUG && let Some(faults) = faults.as_deref_mut() {
+            faults.transfer(self, proposal, addr, at);
+        }
+        let observe_mapper = DEBUG
+            && faults.is_some()
+            && addr <= 0x7fff
+            && !(self.board.boot_overlay && BootRom::covers_addr(self.profile(), addr));
+        let was_enabled = observe_mapper && self.cart.sram_needs_disabling();
+        self.write_raw(addr, proposal.data, at, output);
+        if observe_mapper && let Some(faults) = faults {
+            faults.sram_control(
+                self.cart.sram_needs_disabling(),
+                was_enabled,
+                addr,
+                proposal.data,
+                at,
+            );
+        }
+    }
+
+    #[inline]
+    fn read_bus_byte<const DEBUG: bool>(&mut self, addr: u16, at: u64, undriven: &mut bool) -> u8 {
         match addr {
             0x0000..=0x7fff => {
                 if self.board.boot_overlay {
@@ -2512,6 +2618,9 @@ impl Machine {
                     self.board.drive_data_bus(byte, at);
                     byte
                 } else {
+                    if DEBUG {
+                        *undriven = true;
+                    }
                     open
                 }
             }

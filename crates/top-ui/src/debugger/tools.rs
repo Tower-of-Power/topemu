@@ -4,6 +4,7 @@ mod a2600;
 mod beam;
 mod faults;
 mod gb_apu;
+mod gb_faults;
 mod gb_ppu;
 mod inspection;
 mod neo_bus;
@@ -19,8 +20,8 @@ use egui::Ui;
 use top_host_api::{
     A2600Debug, A2600EventsView, A2600FaultsView, A2600RenderFrame, A2600RenderOptions,
     AddressSpace, BusIrqView, CdlFlags, CdlSummary, DebugCpu, DebugError, DmaFifoView, FreezeEntry,
-    GbApuView, LspcView, MdAudioDebug, NeoBusView, NeoEventsView, NeoSystemDebug, Probe,
-    TraceLogView, TranscriptView, VdpRasterView, WorkspaceCommand as Action, Ym2610Debug,
+    GbApuView, GbFaultsView, LspcView, MdAudioDebug, NeoBusView, NeoEventsView, NeoSystemDebug,
+    Probe, TraceLogView, TranscriptView, VdpRasterView, WorkspaceCommand as Action, Ym2610Debug,
     Ym2610VgmCapture,
 };
 
@@ -56,7 +57,7 @@ pub(super) enum Panel {
     GbApu,
     /// The Neo Geo cartridge system panel (DIPs, backup RAM, RTC, card, banks/protection, debug DIPs).
     NeoSystem,
-    /// The Atari 2600 guest-fault detectors.
+    /// Guest-fault detectors for Atari 2600 and Game Boy.
     Faults,
     /// The Atari 2600 debug render.
     Render,
@@ -132,6 +133,10 @@ pub(super) enum Data {
     A2600Faults {
         on: bool,
         view: Option<Box<A2600FaultsView>>,
+    },
+    GbFaults {
+        on: bool,
+        view: Option<Box<GbFaultsView>>,
     },
     /// An Atari 2600 probe on the debug render panel: its options and the frame.
     A2600Render(A2600RenderOptions, Option<Box<A2600RenderFrame>>),
@@ -211,7 +216,7 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
     if probe.neogeo_system_supported() {
         panels.push(Panel::NeoSystem);
     }
-    if probe.a2600_faults_tracking().is_some() {
+    if probe.a2600_faults_tracking().is_some() || probe.gb_faults_tracking().is_some() {
         panels.push(Panel::Faults);
     }
     if probe.a2600_render().is_some() {
@@ -379,11 +384,16 @@ impl Request {
                 Data::A2600Events { tracking, view }
             }
             Panel::Faults => {
-                let on = probe.a2600_faults_tracking()?;
-                let view = on
-                    .then(|| probe.a2600_faults_view().ok().map(Box::new))
-                    .flatten();
-                Data::A2600Faults { on, view }
+                if let Some(on) = probe.gb_faults_tracking() {
+                    let view = probe.gb_faults_view().ok().map(Box::new);
+                    Data::GbFaults { on, view }
+                } else {
+                    let on = probe.a2600_faults_tracking()?;
+                    let view = on
+                        .then(|| probe.a2600_faults_view().ok().map(Box::new))
+                        .flatten();
+                    Data::A2600Faults { on, view }
+                }
             }
             Panel::Objects | Panel::Collisions | Panel::Sound | Panel::Riot => return None,
         })
@@ -726,6 +736,9 @@ impl Tools {
                     return None;
                 };
                 return self.neo_system.show(ui, view);
+            }
+            (Panel::Faults, Data::GbFaults { on, view }) => {
+                gb_faults::show(ui, *on, view.as_deref())
             }
             (Panel::Faults, Data::A2600Faults { on, view }) => {
                 faults::show(ui, *on, view.as_deref())
