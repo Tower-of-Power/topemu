@@ -389,6 +389,7 @@ mod cx4;
 mod msu1;
 mod nec;
 mod resolve;
+mod sufami_turbo;
 #[cfg(any(feature = "board-exceptions", feature = "identify"))]
 pub use bsx::verify_bsx_base_rom;
 pub use bsx::{
@@ -434,6 +435,17 @@ pub use resolve::{
     LayoutCandidateDiagnostic, MAX_EXHIROM, MAX_PLAIN_ROM, ManifestBoard, NormalizedLayout,
     SlotMediaRole, SnesResolveError, SramKind, deinterleave, inspect_copier_prefix,
     normalize_layout, resolve_board, resolve_header_fallback, score_headers, slot_media_role,
+};
+#[cfg(any(feature = "board-exceptions", feature = "identify"))]
+pub use sufami_turbo::verify_sufami_bios;
+pub use sufami_turbo::{
+    SUFAMI_BIOS_BYTES, SUFAMI_BIOS_JP, SUFAMI_BIOS_JP_ROLE_ID, SUFAMI_HEADER_SRAM_UNITS_OFFSET,
+    SUFAMI_MINI_HEADER_LEN, SUFAMI_ROM_PAGE_BYTES, SUFAMI_SLOT_MAX_ROM_BYTES,
+    SUFAMI_SLOT_MAX_SRAM_BYTES, SUFAMI_SLOT_SRAM_UNIT_BYTES, SufamiBiosError, SufamiBiosInput,
+    SufamiBiosSpec, SufamiSlotError, SufamiSlotHeader, SufamiSlotId, SufamiSlotInput,
+    SufamiSlotSave, SufamiSramPolicy, ValidatedSufamiSlot, VerifiedSufamiBios,
+    is_valid_sufami_rom_len, is_valid_sufami_sram_len, parse_sufami_slot_header,
+    validate_sufami_slot, verify_sufami_bios_with_hasher,
 };
 
 /// Super FX package selected by the resolved cartridge profile (Super FX §8).
@@ -513,6 +525,11 @@ pub enum Mapper {
         receiver: bool,
         direct: bool,
     },
+    /// Bandai Sufami Turbo (`PT-923`) adapter with ordered Slot A / Slot B sockets.
+    SufamiTurbo {
+        slot_a: bool,
+        slot_b: bool,
+    },
 }
 
 impl Mapper {
@@ -521,6 +538,9 @@ impl Mapper {
     pub const fn accepts(self, rom: usize, sram: usize) -> bool {
         if let Self::Bsx { .. } = self {
             return rom > 0 && rom <= 0x10_0000 && rom % 0x8000 == 0 && sram == 0x8000;
+        }
+        if let Self::SufamiTurbo { .. } = self {
+            return rom > 0 && rom <= SUFAMI_BIOS_BYTES && rom % 0x8000 == 0 && sram == 0;
         }
         if let Self::SuperFx { revision, battery } = self {
             return rom > 0
@@ -547,7 +567,10 @@ impl Mapper {
             Self::LoRom { .. } | Self::HiRom => rom > 0 && rom <= 0x40_0000,
             Self::Sa1 { .. } => rom > 0 && rom <= 0x80_0000,
             Self::ExHiRom => rom > 0x40_0000 && rom <= 0x80_0000,
-            Self::SuperFx { .. } | Self::Cx4 { .. } | Self::Bsx { .. } => false,
+            Self::SuperFx { .. }
+            | Self::Cx4 { .. }
+            | Self::Bsx { .. }
+            | Self::SufamiTurbo { .. } => false,
         };
         let maximum_sram = match self {
             Self::LoRom {
@@ -558,6 +581,7 @@ impl Mapper {
             Self::SuperFx { .. }
             | Self::Cx4 { .. }
             | Self::Bsx { .. }
+            | Self::SufamiTurbo { .. }
             | Self::Sdd1
             | Self::Spc7110 { .. }
             | Self::Obc1 { .. } => 0,
@@ -582,6 +606,18 @@ impl Mapper {
             0x60..=0x63 => Some(Self::Bsx {
                 receiver: (tag & 1) != 0,
                 direct: (tag & 2) != 0,
+            }),
+            _ => None,
+        }
+    }
+
+    /// Decode Sufami Turbo wiring identifiers (`0x70..=0x73`) used by movie and state identities.
+    #[must_use]
+    pub const fn from_sufami_turbo_identity(tag: u8) -> Option<Self> {
+        match tag {
+            0x70..=0x73 => Some(Self::SufamiTurbo {
+                slot_a: (tag & 1) != 0,
+                slot_b: (tag & 2) != 0,
             }),
             _ => None,
         }
@@ -643,6 +679,9 @@ impl Mapper {
             }
             Self::Bsx { receiver, direct } => {
                 0x60 + if receiver { 1 } else { 0 } + if direct { 2 } else { 0 }
+            }
+            Self::SufamiTurbo { slot_a, slot_b } => {
+                0x70 + if slot_a { 1 } else { 0 } + if slot_b { 2 } else { 0 }
             }
         }
     }
