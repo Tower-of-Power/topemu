@@ -51,13 +51,26 @@ scheduler. [ADR-0002], [ADR-0004].
 
 ### Firmware, region and reset
 
-Resolve the complete console configuration before boot. An explicit supported
-board/market row takes precedence and requires its matching stock firmware.
-In `Auto`, a supplied stock ROM1 may identify a unique qualified catalogue
-row, subject to all required roles. With no board or ROM1 specified choose
-FZ-1 USA and look up its stock ROM1. Report an unresolved or contradictory
-request before allocating a live machine. Country/ASIC selection comes from
-the resolved row. Disc-family detection supplies only the family.
+Resolve the complete console configuration before boot. Admission defaults
+to `TdoSelectionPolicy::StockOnly`: auto-selection and default launches admit
+only matching stock ROM1/ROM2 images. An explicit supported board/market row
+takes precedence and requires matching firmware admitted under the active
+selection policy. In `Auto`, a supplied stock ROM1 may identify a unique
+qualified catalogue row, subject to all required roles. With no board or ROM1
+specified choose FZ-1 USA and look up its stock ROM1. Report an unresolved or
+contradictory request before allocating a live machine. Country/ASIC selection
+comes from the resolved row. Disc-family detection supplies only the family.
+
+`TdoSelectionPolicy::AllowPatchedNoRsa` is the explicit user opt-in that
+admits the catalogued `-norsa` System images (`TdoFirmwareClass::PatchedNoRsa`)
+for their paired console rows. Those images are never auto-selected, never
+accepted for Kanji ROM2, never presented as stock, and bind their own firmware
+class in machine, state and movie identity. `TdoSelectionPolicy::AllowOpenFirmware`
+remains refused until [#905] ships qualified `OpenFirmware` entries. No
+`HACKS.md` entry is required because `-norsa` is catalogue provenance rather
+than an emulator-side bypass: the emulator still executes the guest
+authentication path faithfully, and D11's claim table refuses Hardcore, Ranked
+and Verify for any `PatchedNoRsa` run.
 
 | Console row | Video / chipset | ROM1 / ROM2 catalogue and qualification |
 | --- | --- | --- |
@@ -98,13 +111,12 @@ Empty media exposes the real device's empty status as the BIOS runs.
 ### Time grids and shared wire reservations
 
 Reserve `DomainId::Tdo = 8` and `top_bus::av::SourceId::TdoClio = 9` on this
-base. [ADR-0025] reserves `DomainId::Gb = 7` and A/V `GbPpu = 7`,
-`GbApu = 8` in open [PR #1324]. Recheck the allocations when this ADR lands
-and at [I-3DO-TIME0 #454] merge, before emitting any wire ID. The separate
-scheduler `top_bus::SourceId` keeps its existing namespace. Reserve
-`top_bus::guest::GuestCpu::Arm60` in `GuestCpu`, whose current variants are
-`M68000`, `Z80`, `VdpDma` and `M6507`. Leave room for ADR-0025's pending
-`GuestCpu::Sm83` addition. `Gb` is the proposed time-domain name.
+base. [ADR-0025] landed `DomainId::Gb = 7`, A/V `GbPpu = 7`, `GbApu = 8` and
+`GuestCpu::Sm83` on `main` via [PR #1324] (`#774`). Recheck the allocations
+when this ADR lands and at [I-3DO-TIME0 #454] merge, before emitting any wire
+ID. The separate scheduler `top_bus::SourceId` keeps its existing namespace.
+Reserve `top_bus::guest::GuestCpu::Arm60` in `GuestCpu`, whose current
+variants are `M68000`, `Z80`, `VdpDma`, `M6507` and `Sm83`.
 [top-time], [bus], [A/V], [guest].
 
 Use one `TdoTimebase` per powered machine, parameterized by its resolved
@@ -171,7 +183,8 @@ largest ARM period 2,497,824 at 1/2 in PAL. Exclude `11/10`: the
 13.75 MHz ARM would multiply the PAL grid by 11, giving a
 `10,990,425,600`-tick line. Binary32-derived frequencies such as
 `15,000,001 Hz` require a grid multiplier of 15,000,001 and overflow both
-audio periods. The literal MAME NTSC 49,090,000 Hz root would require
+audio periods; in PAL, `15,611,400,000,000 × 15,000,001` (`~2.34 × 10^20`)
+overflows `u64` itself. The literal MAME NTSC 49,090,000 Hz root would require
 `1,298,921,400,000,000` ticks/s even at stock, giving `29,454,000,000`
 ticks per 44.1 kHz pair and `27,060,862,500` per 48 kHz pair.
 
@@ -199,9 +212,9 @@ where appropriate. Every narrow timing value thus fits strictly below
 | `top-state::snapshot::get_cut` | Decode 8 using the one-byte tag plus BE `u64` edge. Preserve legacy tags including Drive=2 in cuts and reject unknown tags. Validate the composition and cut before committing. [snapshot] |
 | `top-state::codec::Pod for DomainId` | Round-trip 8 through the existing byte encoding. Keep `PinDomain::describe`, its wire shape and `Time` field IDs. Scalar Drive=2 stays invalid. Check the family of decoded pins and receipts during load. [codec] |
 | `top-host-api` | Its `DomainId` re-export inherits the tag. Audit exhaustive time, diagnostic and A/V source mappings and reject unknown or wrong-family external input before queues, output or state change. [host API] |
-| Mega CD / Sega PAC | Replace the named `Ngcd`-and-other-standalone exclusion in `mcd/mod.rs` with allowed-domain validation for the local pin/cycle fields. Admit only field-appropriate live Sega domains (Md/Cd and Drive where explicitly supported). Keep the existing Sega bound conversions and the distinction between snapshot and pin tags. Audit related exhaustive matches. [Mega CD] |
+| Mega CD / Sega PAC | Replace the named standalone exclusion (`Ngcd|Ngp|NgMvs|NgAes|Gb`) in `mcd/mod.rs` with allowed-domain validation for the local pin/cycle fields. Admit only field-appropriate live Sega domains (Md/Cd and Drive where explicitly supported). Keep the existing Sega bound conversions and the distinction between snapshot and pin tags. Audit related exhaustive matches. [Mega CD] |
 
-Retain 0–6 and any intervening merged tag reservations. #454 covers
+Retain 0–7 and any intervening merged tag reservations. #454 covers
 round-trips for every defined tag at each applicable boundary, unknown tag
 rejection (including 255), wrong-family tags that decode successfully,
 identical foreign operands, both mixed argument orders and unchanged
@@ -336,7 +349,9 @@ model both VINT comparisons may fire on both parities. The next cut is pure
 and follows the modeled raster, with the exact silicon phase tracked in
 U-1006/U-1046. Canonical `VID2` hashes each native encoder-input dot after
 VDL, CLUT/bypass, overlay and H/V interpolation as a big-endian
-`0x00RRGGBB` code, together with the existing framing metadata.
+`0x00RRGGBB` code (CLIO's digital encoder-input bus is the chip's native DAC
+input code rather than an analog RGB approximation, per ADR-0005 §3.1),
+together with the existing framing metadata.
 CLIO owns these codes. The renderer uses a versioned host RGB presentation
 table. Host filters apply after the canonical stream and stay outside machine
 identity. Preserve completed spans and their cursors in session output.
@@ -593,6 +608,7 @@ the foundation ADRs continue to govern their shared boundaries.
 [I-3DO-DISC #674]: https://github.com/Tower-of-Power/topemu/issues/674
 [#480]: https://github.com/Tower-of-Power/topemu/issues/480
 [#573]: https://github.com/Tower-of-Power/topemu/issues/573
+[#905]: https://github.com/Tower-of-Power/topemu/issues/905
 [PR #1324]: https://github.com/Tower-of-Power/topemu/pull/1324
 [#430 media evidence]: https://github.com/Tower-of-Power/topemu/issues/430#issuecomment-7887866343
 [Joypad Tester]: https://github.com/joypad-ai/joypad-tester/releases/tag/3do-v1.0.1
@@ -610,7 +626,7 @@ the foundation ADRs continue to govern their shared boundaries.
 [CLIO]: ../../crates/top-clio/src/lib.rs
 [DSPP]: ../../crates/top-dspp/src/lib.rs
 [CLIO lines 366–369]: ../../crates/top-clio/src/lib.rs#L366-L369
-[CLIO register map]: ../../crates/top-clio/src/lib.rs#L93-L96
+[CLIO register map]: ../../crates/top-clio/src/lib.rs#L94-L97
 [DSPP Appendix I notes]: ../../crates/top-dspp/src/lib.rs#L248-L258
 [drive]: ../../crates/top-core/src/tdo/drive.rs
 [OperaFS]: ../../crates/top-content/src/disc/operafs.rs
