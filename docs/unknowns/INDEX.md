@@ -27,6 +27,8 @@ S-3DO-SYS uses U-1000..U-1014, S-ARM60 U-1015..U-1024, S-MADAM
 U-1025..U-1044, S-CLIO-DSPP U-1045..U-1059, S-3DO-CD U-1060..U-1069, and
 S-3DO-IO U-1070..U-1079. The knowledge desk platform tag is `3do`.
 
+U-1025 through U-1044 were filed from the [MADAM spec](../../crates/top-madam/src/lib.rs) (issue #439).
+
 U-1100..U-1199 are reserved for M-NES.
 
 U-1300..U-1359 are reserved for M-NGP (Neo Geo Pocket / Pocket Color, epic 350, 2026-12-17): TLCS-900/H CPU U-1300..1311, TMP95C061 peripherals U-1312..1323, system U-1324..1335, K1GE/K2GE U-1336..1345, sound U-1346..1351, cartridge flash U-1352..1355, link cable U-1356..1359. U-1356 was filed for stock BIOS boot audio. U-1357..U-1359 have no files and stay reserved. The Dreamcast cable (#311, 2026-12-18) and the wireless-unit questions (#312) extend U-1320 and do not take new numbers. Some numbers inside the reservation, including U-1308..U-1311 and U-1323, also have no files.
@@ -475,6 +477,26 @@ U-2450 through U-2464 were filed from the Neo Geo MVS specification ([`mvs.rs`](
 | [U-1012](U-1012-timer-slots.md) | tdo | Timer visit, cascade and slack-write semantics | How do live writes race with timer slots, and what do the fourth control bit, timer-0 carry and slack limits do on shipping chips? | high — timer calibration, chained counters and instruction-level interrupt traces depend on the exact tick of a visit |
 | [U-1013](U-1013-board-revisions.md) | tdo | Anvil and discrete board identification | What ASIC revisions and region straps accompany each retail firmware identity, especially late FZ-10 and GDO-101P? | high — required for reliable Auto profile selection and correct revision-specific register and encoder behavior |
 | [U-1014](U-1014-firmware-module-inventory.md) | tdo | Resident Portfolio modules by firmware digest | Which ROM modules start on each retail BIOS, and when does an authenticated application disc supply a replacement? | high — separates a successful ROM menu boot from verified disc boot and allows firmware-specific diagnostics |
+| [U-1025](U-1025-madam-decode.md) | tdo | Register and memory protection | How do revision, reset, privilege and access width change MADAM register or fence behavior? | high |
+| [U-1026](U-1026-madam-ram-waits.md) | tdo | CPU RAM timing | Which RAM transactions close the open row, and what is each resulting CPU cycle length? | high |
+| [U-1027](U-1027-madam-refresh.md) | tdo | Memory refresh | Where does each board schedule its refresh grants and which physical rows do they select? | high |
+| [U-1028](U-1028-madam-ccb-list.md) | tdo | CEL list traversal | Which header and optional words take effect with SKIP, a zero next pointer or address wrap? | medium |
+| [U-1029](U-1029-madam-cel-row-formats.md) | tdo | CEL source rows | How do the row length, EOL, SKIPX and LRFORM interact across all source depths? | medium |
+| [U-1030](U-1030-madam-plut.md) | tdo | CEL palette | Which PLUT entries are overwritten by each format, and how do reserved depth and REP8 bits read? | medium |
+| [U-1031](U-1031-madam-pixc.md) | tdo | CEL pixel arithmetic | Which bit slices, signed intermediates and corner substitutions apply in exceptional PIXC modes? | high |
+| [U-1032](U-1032-madam-cel-coverage.md) | tdo | CEL raster | How does hardware round edges and order writes when projected source samples share pixels? | high |
+| [U-1033](U-1033-madam-cel-latency.md) | tdo | CEL bus timing | How many ticks elapse between each CEL fetch, pixel commit, pause request and final drain? | high |
+| [U-1034](U-1034-madam-vram-visibility.md) | tdo | VRAM visibility | Which value reaches RAM readers and the serial latch on a coincident write and transfer? | high |
+| [U-1035](U-1035-madam-matrix-precision.md) | tdo | Matrix math | Which bank and precision are observable during swap, N/Z, narrowing and overflow? | medium |
+| [U-1036](U-1036-madam-matrix-timing.md) | tdo | Matrix scheduling | Which operands and latencies apply to alternate MAC, CCB conversion and divide commands? | medium |
+| [U-1037](U-1037-madam-dma-channels.md) | tdo | DMA channels | Which DMA bits are stored and when do reload, exhaustion and FIFO completion become visible? | high |
+| [U-1038](U-1038-madam-dma-arbitration.md) | tdo | DMA arbitration | Which simultaneous requester wins a grant, and when does PBUS completion precede its last wire bit? | high |
+| [U-1039](U-1039-madam-sport.md) | tdo | SPORT | When does CPU SPORT fault, and what is retained in the SAM across bank and command changes? | medium |
+| [U-1040](U-1040-madam-vdl-sequencing.md) | tdo | VDL DMA | Which VDL entry and palette bank are active at each force, link and count boundary? | high |
+| [U-1041](U-1041-madam-interpolation.md) | tdo | CLIO interpolation | Which coefficients, intermediate widths and rounding rules produce each emitted RGB dot? | high |
+| [U-1042](U-1042-madam-video-overlays.md) | tdo | CLIO overlays | What drives the bypass PRNG, and how do overlay, key and absent inputs affect the emitted color? | medium |
+| [U-1043](U-1043-madam-video-raster.md) | tdo | CLIO raster timing | Where are the active aperture, counter and half-line boundaries on production boards? | high |
+| [U-1044](U-1044-madam-video-tap.md) | tdo | Native video tap | Which digital color and key signals cross the stock encoder boundary on integrated and extension boards? | medium |
 | [U-1300](U-1300-ngp-cpu-prefetch.md) | ngp | TLCS-900/H queue refill | Which states overlap instruction fetch, data beats and redirects? | high — changes execution speed and self-modifying code |
 | [U-1301](U-1301-ngp-cpu-irq-sample.md) | ngp | TLCS-900/H interrupt sampling | Which edge selects a pending interrupt, especially at RETI and vector acknowledge? | high — changes nesting and interrupt latency |
 | [U-1302](U-1302-ngp-cpu-block-restart.md) | ngp | TLCS-900/H repeat restart | Which accesses and saved PC occur around an interrupted or zero-count repeat? | medium — affects memory-mapped data and long copies |

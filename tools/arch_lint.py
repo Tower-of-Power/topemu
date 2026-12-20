@@ -136,6 +136,8 @@ CHIP_CRATES = {
     "top-sm83", "top-gb-ppu", "top-gb-apu",
     # Atari Lynx chips (M-LYNX): foundation deps only.
     "top-mikey", "top-suzy",
+    # 3DO chips (M-3DO): foundation deps only.
+    "top-madam",
 }
 
 # Crates at or below top-core: no_std, no unsafe, no std-only dependencies.
