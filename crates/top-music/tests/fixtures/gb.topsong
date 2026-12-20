@@ -1,0 +1,45 @@
+version = 8
+engine = 1
+render_profile = "gb-dmg-v1"
+target = "gb"
+
+[ext.metadata]
+title = "GB TEST"
+
+[instruments.00]
+kind = "gb"
+duty = 2
+volume = 14
+env_pace = 2
+env_up = false
+sweep = 0
+
+[instruments.01]
+kind = "gb"
+duty = 1
+volume = 12
+env_pace = 0
+env_up = false
+
+[instruments.02]
+kind = "gb"
+duty = 0
+volume = 14
+wave = [0x01, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF, 0xFE, 0xDC, 0xBA, 0x98, 0x76, 0x54, 0x32, 0x10]
+
+[instruments.03]
+kind = "gb"
+volume = 11
+env_pace = 1
+env_up = false
+noise_short = false
+
+[[subsongs]]
+speed = 2
+orders = [["00", "00", "00", "00"]]
+patterns = [
+    { "00" = ["A-4 00 .. 2102", "... .. .. ...", "E-5 00 .. 2103", "OFF .. .. ..."] },
+    { "00" = ["E-4 01 0C 2101", "... .. .. ...", "B-4 01 .. ...", "OFF .. .. ..."] },
+    { "00" = ["A-2 02 .. ...", "... .. .. ...", "E-3 02 08 ...", "OFF .. .. ..."] },
+    { "00" = ["C-5 03 0B ...", "... .. .. ...", "G-5 03 .. 2001", "OFF .. .. ..."] },
+]

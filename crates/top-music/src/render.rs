@@ -1,12 +1,17 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Canonical offline playback through the shared Mega Drive audio front end.
 
+mod gb;
 mod resample;
 pub mod wav;
 
+pub use gb::GbChannel;
 pub use resample::resample_44100;
 
-use crate::{Expansion, RenderProfile, Song, System, compiler};
+use crate::{
+    Expansion, RenderProfile, Song, System,
+    compiler::{self, gb::GbWrite},
+};
 use std::fmt;
 use std::num::NonZeroU32;
 pub use top_sound_rig::a2600::TiaChannel;
@@ -86,6 +91,7 @@ enum Events {
     NeoGeo(EventLog<NeoGeoWrite>, NeoGeoBoard, Vec<u8>, Option<Vec<u8>>),
     Tia(EventLog<TiaWrite>),
     Ngp(EventLog<NgpWrite>),
+    Gb(EventLog<GbWrite>, top_gb_apu::Variant),
 }
 
 /// Source of one stem on the selected board.
@@ -97,6 +103,7 @@ pub enum Channel {
     Ngcd(NgcdChannel),
     NeoGeo(NeoGeoChannel),
     Tia(TiaChannel),
+    Gb(GbChannel),
 }
 
 impl Renderer {
@@ -138,6 +145,13 @@ impl Renderer {
             let compiled = compiler::ngp::compile(song, subsong, opts).map_err(Error::Compile)?;
             let (end, start) = (compiled.end_time(), compiled.loop_time());
             (Events::Ngp(compiled.events), end, start)
+        } else if song.target == System::Gb {
+            let compiled = compiler::gb::compile(song, subsong, opts).map_err(Error::Compile)?;
+            let variant = profile
+                .gb_variant()
+                .ok_or(Error::Compile(compiler::Error::Target))?;
+            let (end, start) = (compiled.end_time(), compiled.loop_time());
+            (Events::Gb(compiled.events, variant), end, start)
         } else {
             let compiled = compiler::sms::compile(song, subsong, opts).map_err(Error::Compile)?;
             let (end, start) = (compiled.end_time(), compiled.loop_time());
@@ -149,16 +163,34 @@ impl Renderer {
             .checked_mul(u64::from(passes))
             .and_then(|length| loop_start.checked_add(length))
             .ok_or(Error::Length)?;
-        let rate = u128::from(RATE);
-        // The frame at floor(index * hz / rate) is pending at an exact cut.
-        let frames = (u128::from(music_end) * rate).div_ceil(hz) + u128::from(options.tail_samples);
-        let tail_ticks = if options.tail_samples == 0 {
-            0
+        let (frames, tail_ticks) = if song.target == System::Gb {
+            let base_frames = gb::closed_sample_count(music_end);
+            let total_frames = base_frames
+                .checked_add(options.tail_samples)
+                .ok_or(Error::Length)?;
+            let tail_ticks = if options.tail_samples == 0 {
+                0
+            } else {
+                let tail_end = gb::boundary_tick(total_frames)
+                    .and_then(|tick| tick.checked_add(1))
+                    .ok_or(Error::Length)?;
+                tail_end - music_end
+            };
+            (total_frames, tail_ticks)
         } else {
-            let tail_end = u64::try_from(frames * hz / rate).map_err(|_| Error::Length)?;
-            tail_end - music_end
+            let rate = u128::from(RATE);
+            // The frame at floor(index * hz / rate) is pending at an exact cut.
+            let frames =
+                (u128::from(music_end) * rate).div_ceil(hz) + u128::from(options.tail_samples);
+            let tail_ticks = if options.tail_samples == 0 {
+                0
+            } else {
+                let tail_end = u64::try_from(frames * hz / rate).map_err(|_| Error::Length)?;
+                tail_end - music_end
+            };
+            let frames = u64::try_from(frames).map_err(|_| Error::Length)?;
+            (frames, tail_ticks)
         };
-        let frames = u64::try_from(frames).map_err(|_| Error::Length)?;
         Ok(Self {
             events,
             profile,
@@ -193,6 +225,9 @@ impl Renderer {
     /// # Panics
     /// Panics if the prepared profile has no matching audio board.
     pub fn render_source(&self, channel: Option<Channel>) -> Result<Vec<Frame>, Error> {
+        if let Events::Gb(events, variant) = &self.events {
+            return self.render_gb(events, *variant, channel);
+        }
         let mut rig = match &self.events {
             Events::Md(events) => {
                 let mut rig =
@@ -247,6 +282,7 @@ impl Renderer {
                 }
                 BoardRig::Ngp(Box::new(NgpRig::new(events)))
             }
+            Events::Gb(_, _) => unreachable!("Game Boy renders directly through top-gb-apu"),
         };
         let mut frames = Vec::new();
         frames
@@ -254,6 +290,44 @@ impl Renderer {
             .map_err(Error::Allocation)?;
         // Board rigs disagree on the emit index (frame ordinal vs absolute
         // tick for NGCD), so the fade position is the push ordinal.
+        let mut emit = |_index, frame| {
+            let index = frames.len() as u64;
+            frames.push(if index >= self.frames - self.fade_samples {
+                fade(frame, self.frames - 1 - index, self.fade_samples)
+            } else {
+                frame
+            });
+        };
+        rig.replay_window(0..self.end, &mut emit);
+        for _ in 1..self.passes {
+            rig.replay_window(self.loop_start..self.end, &mut emit);
+        }
+        if self.tail_ticks != 0 {
+            rig.render_tail(self.tail_ticks, &mut emit);
+        }
+        if frames.len() as u64 != self.frame_count() {
+            return Err(Error::Length);
+        }
+        Ok(frames)
+    }
+
+    fn render_gb(
+        &self,
+        events: &EventLog<GbWrite>,
+        variant: top_gb_apu::Variant,
+        channel: Option<Channel>,
+    ) -> Result<Vec<Frame>, Error> {
+        let solo = match channel {
+            Some(Channel::Gb(source)) => Some(source),
+            Some(_) => return Err(Error::Stem),
+            None => None,
+        };
+        let mut rig = gb::GbRig::new(events, variant);
+        rig.solo(solo);
+        let mut frames = Vec::new();
+        frames
+            .try_reserve_exact(usize::try_from(self.frames).map_err(|_| Error::Length)?)
+            .map_err(Error::Allocation)?;
         let mut emit = |_index, frame| {
             let index = frames.len() as u64;
             frames.push(if index >= self.frames - self.fade_samples {

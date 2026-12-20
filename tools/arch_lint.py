@@ -213,7 +213,7 @@ ALLOWED_WORKSPACE_DEPS: dict[str, set[str]] = {
     # the OPN2/PSG chips whose pins the mixer likewise accumulates.
     "top-audio": FOUNDATION | {"top-opn2", "top-psg", "top-ym2413"},
     "top-sound-rig": {"top-audio", "top-ngp", "top-opn2", "top-opnb", "top-psg", "top-state", "top-tia", "top-time"},
-    "top-music": {"top-ngp", "top-sound-rig"},
+    "top-music": {"top-gb-apu", "top-ngp", "top-sound-rig"},
     "top-music-cli": {"top-music"},
     "top-neogeo": FOUNDATION | {"top-cart", "top-lspc", "top-opnb"},
     "top-ngcd": FOUNDATION,

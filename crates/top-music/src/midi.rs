@@ -98,9 +98,9 @@
 //!   (song model, pitch and volume ranges).
 
 use crate::{
-    ENGINE, Effect, Expansion, FmInstrument, Id, Instrument, Layout, Note, Operator, PsgInstrument,
-    RenderProfile, RhythmInstrument, Row, SCHEMA, Song, System, TiaInstrument, Ym2413Instrument,
-    format,
+    ENGINE, Effect, Expansion, FmInstrument, GB_DEFAULT_WAVE, GbInstrument, Id, Instrument, Layout,
+    Note, Operator, PsgInstrument, RenderProfile, RhythmInstrument, Row, SCHEMA, Song, System,
+    TiaInstrument, Ym2413Instrument, format,
 };
 use std::collections::BTreeMap;
 use std::fmt;
@@ -270,6 +270,7 @@ fn is_percussion_channel(target: System, channel: usize) -> bool {
         System::SmsFmRhythm => channel == 3 || channel >= 10,
         System::Ngcd | System::NeoGeo => channel >= 7,
         System::A2600 | System::Ngp => false,
+        System::Gb => channel == 3,
     }
 }
 
@@ -347,6 +348,7 @@ fn instrument_default_volume(instrument: &Instrument, vol_max: u8) -> u8 {
         Instrument::Ym2413(opll) => opll.volume.min(vol_max),
         Instrument::Rhythm(rhythm) => rhythm.volume.min(vol_max),
         Instrument::Tia(tia) => tia.volume.min(vol_max),
+        Instrument::Gb(gb) => gb.volume.min(vol_max),
     }
 }
 
@@ -1083,6 +1085,7 @@ fn default_instrument(target: System, channel: usize) -> (u8, Instrument) {
                 macros: BTreeMap::new(),
             }),
         ),
+        System::Gb => default_gb(channel),
         System::Md => {
             if channel < 6 {
                 (0, Instrument::Fm(default_fm()))
@@ -1161,6 +1164,28 @@ fn default_instrument(target: System, channel: usize) -> (u8, Instrument) {
             }
         }
     }
+}
+
+fn default_gb(channel: usize) -> (u8, Instrument) {
+    let (tag, duty, env_pace, wave) = match channel {
+        2 => (6, 0, 0, Some(GB_DEFAULT_WAVE)),
+        3 => (7, 0, 2, None),
+        _ => (5, 2, 0, None),
+    };
+    (
+        tag,
+        Instrument::Gb(GbInstrument {
+            duty,
+            volume: 15,
+            env_pace,
+            env_up: false,
+            length: None,
+            sweep: 0,
+            noise_short: false,
+            wave,
+            macros: BTreeMap::new(),
+        }),
+    )
 }
 
 fn default_fm() -> FmInstrument {

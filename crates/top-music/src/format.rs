@@ -328,6 +328,13 @@ fn migrate(version: i64, value: &mut toml::Value) -> Result<i64, Error> {
             "Neo Geo cartridge requires schema 7",
         )?;
     }
+    if version < 8 {
+        require(
+            value.get("target").and_then(toml::Value::as_str) != Some("gb"),
+            "target",
+            "Game Boy requires schema 8",
+        )?;
+    }
     value["version"] = toml::Value::Integer(version + 1);
     Ok(version + 1)
 }
@@ -511,6 +518,14 @@ fn validate_instrument(
                 "TIA waveform and volume must be 0–15",
             )?;
             (false, &tia.macros, 15)
+        }
+        Instrument::Gb(gb) => {
+            require(
+                gb.duty <= 3 && gb.volume <= 15 && gb.env_pace <= 7 && gb.sweep <= 0x7F,
+                path,
+                "Game Boy duty (0–3), volume (0–15), env_pace (0–7) or sweep (0–127) out of range",
+            )?;
+            (false, &gb.macros, 15)
         }
         Instrument::Fm(fm) => {
             require(
@@ -767,6 +782,24 @@ fn valid_effect(effect: Effect, sub: &Subsong, target: System, channel: usize) -
             0xF => value != 0,
             0x20 => channel == 3 && value >> 4 <= 3 && value & 15 <= 1,
             0x21 => channel < 4 && value <= 3,
+            _ => false,
+        };
+    }
+    if target == System::Gb {
+        return match command {
+            9 => sub.grooves.contains_key(&Id(value)),
+            0xB => usize::from(value) < sub.orders.len(),
+            0..=4 | 0xA | 0xD | 0xEC | 0xED => true,
+            0xF => value != 0,
+            0x20 => {
+                if channel < 2 {
+                    value <= 3
+                } else {
+                    channel == 3 && value >> 4 <= 7 && value & 15 <= 1
+                }
+            }
+            0x21 => channel < 4 && value <= 3,
+            0x22 => value >> 4 <= 7 && value & 15 <= 7,
             _ => false,
         };
     }

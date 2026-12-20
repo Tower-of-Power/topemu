@@ -12,7 +12,10 @@ use top_sound_rig::neogeo::NeoGeoWrite;
 use top_sound_rig::ngcd::NgcdWrite;
 pub use top_sound_rig::ngcd::OpnbBank;
 
-use crate::{Expansion, RenderProfile, Song, compiler};
+use crate::{
+    Expansion, RenderProfile, Song,
+    compiler::{self, gb::GbWrite},
+};
 
 const HEADER_SIZE: usize = 0x40;
 const VERSION: u32 = 0x171;
@@ -28,6 +31,7 @@ pub enum Operation {
     GgStereo(u8),
     Ym2612 { part: Opn2Part, reg: u8, value: u8 },
     Ym2610 { bank: OpnbBank, reg: u8, value: u8 },
+    GbDmg { reg: u8, value: u8 },
     Psg(u8),
 }
 
@@ -558,6 +562,65 @@ pub fn project_neogeo(
     })
 }
 
+/// Project a Game Boy APU log onto VGM 1.71 DMG (`0xB3`) operations.
+///
+/// # Errors
+/// Returns diagnostics for invalid profiles, out-of-range registers, invalid
+/// loops or sample overflow.
+pub fn project_gb(
+    log: &EventLog<GbWrite>,
+    profile: RenderProfile,
+    end_tick: u64,
+    loop_tick: Option<u64>,
+) -> Result<Projection, Error> {
+    if !profile.is_gb() {
+        return Err(Error::Compile(compiler::Error::Target));
+    }
+    let hz = profile.tick_hz();
+    let total_samples = sample(end_tick, hz)?;
+    let loop_sample = if let Some(tick) = loop_tick {
+        let start = sample(tick, hz)?;
+        if tick >= end_tick || start == total_samples {
+            return Err(Error::Loop);
+        }
+        Some(start)
+    } else {
+        None
+    };
+    let mut operations = Vec::new();
+    let mut loop_index = 0usize;
+    for event in log.as_slice() {
+        if event.tick >= end_tick {
+            return Err(unsupported(event, "strobe at or after the song end"));
+        }
+        if !(0x10..=0x3F).contains(&event.write.reg) {
+            return Err(unsupported(
+                event,
+                "Game Boy register outside $FF10..=$FF3F",
+            ));
+        }
+        let in_loop = loop_tick.is_some_and(|start| event.tick >= start);
+        operations.push(TimedOperation {
+            sample: sample(event.tick, hz)?,
+            operation: Operation::GbDmg {
+                reg: event.write.reg,
+                value: event.write.value,
+            },
+        });
+        if !in_loop {
+            loop_index = operations.len();
+        }
+    }
+    Ok(Projection {
+        operations,
+        total_samples,
+        loop_point: loop_sample.map(|sample| LoopPoint {
+            operation_index: loop_index,
+            sample,
+        }),
+    })
+}
+
 /// Compile a zero-based subsong and return VGM bytes or their gzip representation.
 ///
 /// # Errors
@@ -606,6 +669,15 @@ pub fn export(song: &Song, subsong: usize, format: Format) -> Result<Vec<u8>, Er
             compiled.loop_time(),
         )?;
         (projection, Some(compiled.va), Some(compiled.vb))
+    } else if song.target == crate::System::Gb {
+        let compiled = compiler::gb::compile(song, subsong, opts).map_err(Error::Compile)?;
+        let projection = project_gb(
+            &compiled.events,
+            profile,
+            compiled.end_time(),
+            compiled.loop_time(),
+        )?;
+        (projection, None, None)
     } else {
         let compiled = compiler::sms::compile(song, subsong, opts).map_err(Error::Compile)?;
         (
@@ -772,7 +844,10 @@ fn encode(
     adpcm_b_rom: Option<&[u8]>,
 ) -> Result<Vec<u8>, Error> {
     let is_ym2610 = matches!(song.target, crate::System::Ngcd | crate::System::NeoGeo);
-    let size = if is_ym2610 {
+    let is_gb = song.target == crate::System::Gb;
+    let size = if is_gb {
+        0x84
+    } else if is_ym2610 {
         0x50
     } else {
         match song.expansion {
@@ -823,6 +898,7 @@ fn encode(
             Operation::Ym2610 { bank, reg, value } => {
                 bytes.extend([if bank == OpnbBank::A { 0x58 } else { 0x59 }, reg, value]);
             }
+            Operation::GbDmg { reg, value } => bytes.extend([0xb3, reg - 0x10, value]),
             Operation::Psg(value) => bytes.extend([0x50, value]),
             Operation::GgStereo(value) => bytes.extend([0x4f, value]),
             Operation::Ym2413 { reg, value } => bytes.extend([0x51, reg, value]),
@@ -837,7 +913,10 @@ fn encode(
     put(&mut bytes, 0x08, VERSION);
     let profile = song.render_profile;
     put(&mut bytes, 0x18, projection.total_samples);
-    if song.target == crate::System::Ngcd {
+    if is_gb {
+        // VGM 1.71 Game Boy DMG clock at $80 (4,194,304 Hz).
+        put(&mut bytes, 0x80, 4_194_304);
+    } else if song.target == crate::System::Ngcd {
         // Non-B YM2610 clock at $4C (bit 31 clear); the PSG and YM2612
         // clock fields stay zero.
         put(&mut bytes, 0x4c, 8_056_000);
@@ -990,6 +1069,7 @@ fn gd3(bytes: &mut Vec<u8>, song: &Song) -> Result<(), Error> {
         crate::System::NeoGeo => ("SNK Neo Geo", "ネオジオ"),
         crate::System::A2600 => ("Atari 2600", ""),
         crate::System::Ngp => ("SNK Neo Geo Pocket", ""),
+        crate::System::Gb => ("Nintendo Game Boy", ""),
     };
     let fields = [
         field("title")?,

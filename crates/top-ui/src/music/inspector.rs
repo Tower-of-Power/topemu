@@ -269,6 +269,7 @@ impl Music {
                 );
             }
             Instrument::Tia(tia) => tia_controls(ui, tia, &mut releases),
+            Instrument::Gb(gb) => gb_controls(ui, gb, &mut releases),
             Instrument::Ym2413(patch) => opll_controls(ui, patch),
             Instrument::Rhythm(patch) => {
                 ui.horizontal(|ui| {
@@ -459,6 +460,40 @@ fn tia_controls(ui: &mut Ui, tia: &mut top_music::TiaInstrument, releases: &mut 
         releases,
         MacroTarget::Noise,
         "Waveform",
+        0..=15,
+    );
+}
+
+fn gb_controls(ui: &mut Ui, gb: &mut top_music::GbInstrument, releases: &mut Value) {
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Duty");
+        number(ui, &mut gb.duty, 0..=3, "GB duty");
+        ui.label("Volume");
+        number(ui, &mut gb.volume, 0..=15, "GB volume");
+        ui.label("Env pace");
+        number(ui, &mut gb.env_pace, 0..=7, "GB envelope pace");
+        ui.label("Sweep");
+        number(ui, &mut gb.sweep, 0..=127, "GB CH1 sweep");
+    });
+    ui.horizontal_wrapped(|ui| {
+        ui.add(Toggle::new(&mut gb.env_up, "Env up"));
+        ui.add(Toggle::new(&mut gb.noise_short, "7-bit noise"));
+    });
+    lane(
+        ui,
+        &mut gb.macros,
+        releases,
+        MacroTarget::Volume,
+        "Volume",
+        0..=15,
+    );
+    pitch_lanes(ui, &mut gb.macros, releases);
+    lane(
+        ui,
+        &mut gb.macros,
+        releases,
+        MacroTarget::Noise,
+        "Duty / Noise",
         0..=15,
     );
 }
