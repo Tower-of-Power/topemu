@@ -29,19 +29,23 @@ use alloc::{
 use top_core::{
     Apply, CycleKind, Event, Flow, Observer, ProbeEvent, Rewind, RuleMatch, Time,
     lynx::{
-        LYNX_APPLY_AUDIO_STEMS, LYNX_APPLY_FIELD_EDGE, LYNX_APPLY_IRQ_WAKE, LYNX_APPLY_LCD_DMA,
-        LYNX_APPLY_MIKEY_TIMER, LYNX_APPLY_PALETTE_WRITE, LYNX_APPLY_SUZY_DONE,
-        LYNX_APPLY_UART_TICK, lynx_scb_trace,
+        LYNX_APPLY_AUDIO_STEMS, LYNX_APPLY_CART_ACCESS, LYNX_APPLY_CPU_CYCLE,
+        LYNX_APPLY_FIELD_EDGE, LYNX_APPLY_IRQ_WAKE, LYNX_APPLY_LCD_DMA, LYNX_APPLY_MIKEY_TIMER,
+        LYNX_APPLY_PALETTE_WRITE, LYNX_APPLY_SUZY_DONE, LYNX_APPLY_UART_TICK, lynx_scb_trace,
     },
 };
 use top_host_api::{
-    AccessKind, AccessPhase, AddressSpace, AppliedWrite, DebugCpu, LYNX_SCB_STEP_EVENT, LastWriter,
-    LynxBufferFlipLog, LynxScbLaunch, MAX_TRACE_BYTES, Rule, RuleId, RuleSelector, RuleTrigger,
-    SourceId, StepUnit, StopDetail, TraceConfig, TraceEntry, TraceLogView, TraceRegisters,
-    WriterOrigin, lynx as api,
+    AccessKind, AccessPhase, AddressSpace, AppliedWrite, CdlConfig, CdlFlags, CdlSummary, DebugCpu,
+    DebugError, LYNX_SCB_STEP_EVENT, LastWriter, LynxBufferFlipLog, LynxScbLaunch, ProfilerView,
+    Rule, RuleId, RuleSelector, RuleTrigger, SourceId, StepUnit, StopDetail, TraceConfig,
+    TraceLogView, WriterOrigin, lynx as api,
 };
 
+use super::cdl::PhysicalCdlSpace;
 use super::lynx_buffers::{LynxBufferAddresses, LynxBufferFlipTracker};
+use super::lynx_memory::{
+    LynxCdl, LynxProfiler, LynxProfilerMark, LynxTrace, LynxTraceMark, LynxWriters,
+};
 use super::lynx_mikey::{HistoryMark, MikeyCollector};
 use super::lynx_scb::ScbInspector;
 
@@ -97,6 +101,8 @@ impl LynxCollectorFlags {
     pub const SCB_INSPECTOR: Self = Self(1 << 5);
     /// Timer clocks and palette changes for the Mikey panels (#421).
     pub const MIKEY_PANELS: Self = Self(1 << 8);
+    /// Memory tools: CDL, last writer, split-safe trace, and per-function profiler (`#429`).
+    pub const MEMORY_TOOLS: Self = Self(1 << 11);
     /// Every Lynx collector enabled simultaneously.
     pub const ALL: Self = Self(
         Self::CPU_TRACE.0
@@ -105,7 +111,8 @@ impl LynxCollectorFlags {
             | Self::SUZY_SPRITE.0
             | Self::MIKEY_AUDIO_UART.0
             | Self::SCB_INSPECTOR.0
-            | Self::MIKEY_PANELS.0,
+            | Self::MIKEY_PANELS.0
+            | Self::MEMORY_TOOLS.0,
     );
 
     #[must_use]
@@ -236,9 +243,10 @@ pub struct LynxObserverMark {
     pending_events_len: usize,
     pending_scb_len: usize,
     mikey: [HistoryMark; 2],
-    pending_trace_len: usize,
-    trace_next_seq: u64,
-    trace_expected_len: u8,
+    trace: LynxTraceMark,
+    pending_cdl_len: usize,
+    profiler: LynxProfilerMark,
+    pending_writers_len: usize,
     last_regs: Option<[u16; 6]>,
     last_pc: Option<u16>,
     saw_return: bool,
@@ -267,14 +275,10 @@ pub struct LynxSharedObserver {
     pending_events: Vec<LynxObservedEvent>,
     dropped_events: u64,
     pub(crate) mikey: MikeyCollector,
-    trace_config: Option<TraceConfig>,
-    trace: VecDeque<TraceEntry>,
-    pending_trace: Vec<TraceEntry>,
-    trace_total: u64,
-    trace_dropped: u64,
-    trace_next_seq: u64,
-    trace_epoch: u64,
-    trace_expected_len: u8,
+    trace: LynxTrace,
+    cdl: LynxCdl,
+    profiler: LynxProfiler,
+    writers: LynxWriters,
     buffer_tracker: Option<LynxBufferFlipTracker>,
     buffer_epoch: u64,
 }
@@ -306,28 +310,41 @@ impl LynxSharedObserver {
             pending_events: Vec::new(),
             dropped_events: 0,
             mikey: MikeyCollector::default(),
-            trace_config: None,
-            trace: VecDeque::new(),
-            pending_trace: Vec::new(),
-            trace_total: 0,
-            trace_dropped: 0,
-            trace_next_seq: 0,
-            trace_epoch: 0,
-            trace_expected_len: 0,
+            trace: LynxTrace::default(),
+            cdl: LynxCdl::default(),
+            profiler: LynxProfiler::default(),
+            writers: LynxWriters::default(),
             buffer_tracker: None,
             buffer_epoch: 0,
         }
     }
 
-    /// True when any collector, rule, step, trace logger, or watchpoint is active.
-    /// When `false`, `LynxSession` takes the unmodified `Play` path.
+    /// True when any collector, rule, step, trace logger, CDL, profiler, last-writer
+    /// tracker, or watchpoint is active. When `false`, `LynxSession` takes the
+    /// unmodified `Play` path.
     #[must_use]
     pub fn is_active(&self) -> bool {
         !self.collectors.is_empty()
             || self.watch_before.is_some()
             || !self.rules.is_empty()
             || self.step.is_some()
-            || self.trace_config.is_some()
+            || self.scb_step.is_some()
+            || self.trace.is_active()
+            || self.cdl.is_active()
+            || self.profiler.is_active()
+            || self.writers.is_active()
+    }
+
+    const fn sync_memory_tools_flag(&mut self) {
+        if self.trace.is_active()
+            || self.cdl.is_active()
+            || self.profiler.is_active()
+            || self.writers.is_active()
+        {
+            self.collectors.insert(LynxCollectorFlags::MEMORY_TOOLS);
+        } else {
+            self.collectors.remove(LynxCollectorFlags::MEMORY_TOOLS);
+        }
     }
 
     #[must_use]
@@ -435,36 +452,108 @@ impl LynxSharedObserver {
     }
 
     pub(crate) const fn trace_config(&self) -> Option<TraceConfig> {
-        self.trace_config
+        self.trace.config()
     }
 
     pub(crate) fn set_trace_config(&mut self, config: Option<TraceConfig>) {
-        self.trace_config = config;
-        self.trace.clear();
-        self.pending_trace.clear();
-        self.trace_total = 0;
-        self.trace_dropped = 0;
-        self.trace_expected_len = 0;
-        self.trace_epoch = self.trace_epoch.wrapping_add(1);
+        self.trace.set_config(config);
+        self.sync_memory_tools_flag();
     }
 
     pub(crate) fn clear_trace_log(&mut self) {
         self.trace.clear();
-        self.pending_trace.clear();
-        self.trace_total = 0;
-        self.trace_dropped = 0;
-        self.trace_expected_len = 0;
-        self.trace_epoch = self.trace_epoch.wrapping_add(1);
     }
 
     #[must_use]
     pub(crate) fn trace_view(&self) -> TraceLogView {
-        TraceLogView {
-            config: self.trace_config,
-            entries: self.trace.iter().copied().collect(),
-            total_recorded: self.trace_total,
-            dropped: self.trace_dropped,
-            epoch: self.trace_epoch,
+        self.trace.view()
+    }
+
+    pub(crate) fn cdl_config(&self) -> Option<CdlConfig> {
+        self.cdl.config()
+    }
+
+    pub(crate) fn set_cdl_config(
+        &mut self,
+        config: Option<CdlConfig>,
+        spaces: &[PhysicalCdlSpace],
+    ) {
+        self.cdl.set_config(config, spaces);
+        self.sync_memory_tools_flag();
+    }
+
+    pub(crate) fn cdl_read(
+        &self,
+        space: AddressSpace,
+        offset: u64,
+        len: usize,
+    ) -> Result<Vec<CdlFlags>, DebugError> {
+        self.cdl.read(space, offset, len)
+    }
+
+    #[must_use]
+    pub(crate) fn cdl_summary(&self) -> CdlSummary {
+        self.cdl.summary()
+    }
+
+    pub(crate) fn clear_cdl(&mut self) -> Result<(), DebugError> {
+        self.cdl.clear()
+    }
+
+    pub(crate) const fn profiler_enabled(&self) -> bool {
+        self.profiler.is_active()
+    }
+
+    pub(crate) fn set_profiler_enabled(&mut self, enabled: bool) {
+        self.profiler.set_enabled(enabled);
+        self.sync_memory_tools_flag();
+    }
+
+    pub(crate) fn profiler_view(&self) -> Result<ProfilerView, DebugError> {
+        self.profiler.view()
+    }
+
+    pub(crate) fn clear_profiler(&mut self) -> Result<(), DebugError> {
+        self.profiler.clear()
+    }
+
+    pub(crate) const fn last_writer_tracking(&self) -> bool {
+        self.writers.is_active()
+    }
+
+    pub(crate) fn set_last_writer_tracking(
+        &mut self,
+        enabled: bool,
+        cut: Time,
+        spaces: &[(AddressSpace, usize)],
+    ) {
+        self.writers.set_enabled(enabled, cut, spaces);
+        self.sync_memory_tools_flag();
+    }
+
+    pub(crate) fn tracked_last_writer(
+        &self,
+        space: AddressSpace,
+        offset: u64,
+    ) -> Result<LastWriter, DebugError> {
+        self.writers.last_writer(space, offset)
+    }
+
+    pub(crate) fn record_external_write(
+        &mut self,
+        space: AddressSpace,
+        address: u64,
+        bytes: &[u8],
+        at: Time,
+    ) {
+        self.writers.record_external(space, address, bytes, at);
+        if space == api::DRAM
+            && let Ok(mut addr) = u16::try_from(address)
+        {
+            for &byte in bytes {
+                self.scb_external_write(addr, byte, at);
+                addr = addr.wrapping_add(1);
+            }
         }
     }
 
@@ -511,7 +600,8 @@ impl LynxSharedObserver {
         true
     }
 
-    /// Commit staged events and trace entries from a retained stoppable pass.
+    /// Commit staged events, trace entries, CDL flags, profiler events, and
+    /// last-writer updates from a retained stoppable pass.
     pub(crate) fn commit_pending(&mut self, cut: Time) {
         self.mikey.commit();
         if let Some(inspector) = &mut self.scb {
@@ -524,18 +614,10 @@ impl LynxSharedObserver {
             }
             self.events.push_back(event);
         }
-        if let Some(config) = self.trace_config {
-            for entry in self.pending_trace.drain(..) {
-                self.trace_total = self.trace_total.saturating_add(1);
-                if self.trace.len() >= config.capacity {
-                    let _ = self.trace.pop_front();
-                    self.trace_dropped = self.trace_dropped.saturating_add(1);
-                }
-                self.trace.push_back(entry);
-            }
-        } else {
-            self.pending_trace.clear();
-        }
+        self.trace.commit();
+        self.cdl.commit();
+        self.profiler.commit(cut);
+        self.writers.commit(cut);
     }
 
     /// Discard staged events after a failed pass.
@@ -545,22 +627,24 @@ impl LynxSharedObserver {
             inspector.rewind(0);
         }
         self.pending_events.clear();
-        self.pending_trace.clear();
+        self.trace.discard();
+        self.cdl.discard();
+        self.profiler.discard();
+        self.writers.discard();
     }
 
     /// Reset transient pass state after a load, rewind, or power reset.
-    pub(crate) fn on_timeline_change(&mut self) {
+    pub(crate) fn on_timeline_change(&mut self, cut: Time) {
         self.mikey.clear();
         self.scb = None;
         self.clear_step();
         self.last_regs = None;
         self.last_pc = None;
         self.pending_events.clear();
-        self.pending_trace.clear();
-        self.trace_expected_len = 0;
-        if self.trace_config.is_some() {
-            self.clear_trace_log();
-        }
+        self.trace.on_timeline_change();
+        self.cdl.on_timeline_change();
+        self.profiler.on_timeline_change();
+        self.writers.on_timeline_change(cut);
         if let Some(tracker) = &mut self.buffer_tracker {
             self.buffer_epoch = self.buffer_epoch.wrapping_add(1);
             tracker.on_timeline_change(self.buffer_epoch);
@@ -637,9 +721,10 @@ impl Rewind for LynxSharedObserver {
                 .as_ref()
                 .map_or(0, |inspector| inspector.pending_len()),
             mikey: self.mikey.mark(),
-            pending_trace_len: self.pending_trace.len(),
-            trace_next_seq: self.trace_next_seq,
-            trace_expected_len: self.trace_expected_len,
+            trace: self.trace.mark(),
+            pending_cdl_len: self.cdl.mark(),
+            profiler: self.profiler.mark(),
+            pending_writers_len: self.writers.mark(),
             last_regs: self.last_regs,
             last_pc: self.last_pc,
             saw_return: self.saw_return,
@@ -653,9 +738,10 @@ impl Rewind for LynxSharedObserver {
             inspector.rewind(mark.pending_scb_len);
         }
         self.mikey.rewind(mark.mikey);
-        self.pending_trace.truncate(mark.pending_trace_len);
-        self.trace_next_seq = mark.trace_next_seq;
-        self.trace_expected_len = mark.trace_expected_len;
+        self.trace.rewind(&mark.trace);
+        self.cdl.rewind(mark.pending_cdl_len);
+        self.profiler.rewind(&mark.profiler);
+        self.writers.rewind(mark.pending_writers_len);
         self.last_regs = mark.last_regs;
         self.last_pc = mark.last_pc;
         self.saw_return = mark.saw_return;
@@ -835,6 +921,16 @@ impl Observer for LynxSharedObserver {
                     });
                 }
             }
+            LYNX_APPLY_CPU_CYCLE => {
+                self.trace.on_cpu_cycle(event, self.lynx_ii);
+                self.cdl.on_cpu_cycle(event);
+                self.profiler.on_cpu_cycle(event);
+                self.writers.on_cpu_cycle(event, self.last_pc);
+            }
+            LYNX_APPLY_CART_ACCESS => {
+                self.cdl.on_cart_access(event);
+                self.writers.on_cart_access(event, self.last_pc);
+            }
             _ => {}
         }
     }
@@ -874,28 +970,8 @@ impl Observer for LynxSharedObserver {
                     });
                 }
 
-                if let Some(config) = self.trace_config {
-                    let seq = self.trace_next_seq;
-                    self.trace_next_seq = self.trace_next_seq.wrapping_add(1);
-                    self.trace_expected_len = 0;
-                    self.pending_trace.push(TraceEntry {
-                        seq,
-                        cut: Time::lynx(at),
-                        source: api::CPU,
-                        pc,
-                        bank: None,
-                        bytes: [0; MAX_TRACE_BYTES],
-                        len: 0,
-                        registers: config.capture_registers.then_some(TraceRegisters::Mos6502 {
-                            a,
-                            x,
-                            y,
-                            s,
-                            p,
-                        }),
-                        snes: None,
-                    });
-                }
+                self.trace.on_insn(pc, at, [a, x, y, s, p]);
+                self.profiler.on_insn(pc, at);
 
                 for (&rule_id, rule) in &self.rules {
                     if rule.source != api::CPU {
@@ -978,39 +1054,17 @@ impl Observer for LynxSharedObserver {
                 let byte = u8::try_from(data & 0xff).expect("masked Lynx byte");
 
                 if master == 0 {
-                    if kind == CycleKind::Fetch {
-                        if matches!(
+                    if kind == CycleKind::Fetch
+                        && matches!(
                             self.step,
                             Some(ArmedStep {
                                 goal: StepGoal::Out { .. },
                                 ..
                             })
-                        ) && matches!(byte, 0x40 | 0x60)
-                        {
-                            self.saw_return = true;
-                        }
-                        if let Some(entry) = self.pending_trace.last_mut()
-                            && entry.len == 0
-                            && entry.pc == u32::from(addr16)
-                        {
-                            entry.bytes[0] = byte;
-                            entry.len = 1;
-                            self.trace_expected_len = instruction_len_65sc02(byte, self.lynx_ii);
-                        }
-                    } else if kind == CycleKind::Read
-                        && let Some(entry) = self.pending_trace.last_mut()
+                        )
+                        && matches!(byte, 0x40 | 0x60)
                     {
-                        let len = usize::from(entry.len);
-                        let expected = usize::from(self.trace_expected_len);
-                        if len > 0
-                            && len < expected
-                            && len < MAX_TRACE_BYTES
-                            && entry.pc.wrapping_add(u32::from(entry.len)) & 0xffff
-                                == u32::from(addr16)
-                        {
-                            entry.bytes[len] = byte;
-                            entry.len += 1;
-                        }
+                        self.saw_return = true;
                     }
 
                     if kind == CycleKind::Write {
@@ -1034,6 +1088,9 @@ impl Observer for LynxSharedObserver {
                         }
                     }
                 } else if master == 1 {
+                    if kind.is_write() {
+                        self.writers.on_suzy_write(addr16, byte, at);
+                    }
                     if let Some(inspector) = &mut self.scb {
                         if kind.is_write() {
                             inspector.write(

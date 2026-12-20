@@ -24,6 +24,7 @@ mod kdebug;
 pub(crate) mod lspc;
 pub(crate) mod lynx;
 pub(crate) mod lynx_buffers;
+pub(crate) mod lynx_memory;
 pub(crate) mod lynx_mikey;
 mod lynx_scb;
 pub(crate) mod memory_search;
