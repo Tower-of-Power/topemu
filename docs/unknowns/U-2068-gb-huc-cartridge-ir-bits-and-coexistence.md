@@ -24,3 +24,10 @@ Probe real HuC1 and HuC3 cartridges on DMG and CGB hardware with an IR test ROM 
 ## Current implementation choice
 
 Independent per-endpoint transceivers for console `CgbRp` and cartridge `HuC1`/`HuC3` per `crates/top-core/src/gb/pair.rs` §8, using `$C0`/`$C1` for HuC1 and `$00`/`$01` for HuC3 until hardware captures settle the upper bits and fade curve.
+
+## CART2 implementation findings
+
+The cartridge exposes a deterministic peer light input and LED output.
+HuC1 includes local LED feedback in its sensor value. HuC3 returns its peer
+sensor in bit 0 and drives upper bits low. Receiver timing and CGB port
+coexistence still require measurements.

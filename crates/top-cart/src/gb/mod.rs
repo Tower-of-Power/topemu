@@ -358,7 +358,11 @@ use sha2::Sha256;
 use top_state::Pod;
 
 pub use facts::{Classification, Fact, classify, inventory, lookup};
-pub use save::{Mbc3RtcImport, RtcWarning, decode_mbc3_rtc, encode_mbc3_rtc};
+pub use save::{
+    MBC6_FLASH_BYTES, MBC6_HIDDEN_BYTES, MBC6_SAVE_BYTES, MBC6_SRAM_BYTES, Mbc3RtcImport,
+    Mbc6Import, RtcWarning, Tier2RtcImport, decode_huc3_rtc, decode_mbc3_rtc, decode_mbc6_save,
+    decode_tama5_rtc, encode_huc3_rtc, encode_mbc3_rtc, encode_mbc6_save, encode_tama5_rtc,
+};
 
 /// Stable wire identifiers shared by the resolver and the cartridge device.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
@@ -418,6 +422,49 @@ impl MapperKind {
     #[must_use]
     pub const fn tier1(self) -> bool {
         (self as u8) <= Self::Mbc5Rumble as u8
+    }
+
+    #[must_use]
+    pub const fn supported(self) -> bool {
+        self.tier1() || self.tier2()
+    }
+
+    #[must_use]
+    pub const fn tier2(self) -> bool {
+        matches!(
+            self,
+            Self::Mbc6 | Self::Huc1 | Self::Huc3 | Self::Tama5 | Self::Mmm01
+        ) || self.is_unlicensed_tier2()
+    }
+
+    #[must_use]
+    pub const fn is_unlicensed_tier2(self) -> bool {
+        matches!(
+            self,
+            Self::WisdomTree
+                | Self::SachenMmc1
+                | Self::SachenMmc2
+                | Self::LiCheng
+                | Self::Bbd
+                | Self::Hitek
+                | Self::NtOld1
+                | Self::NtOld2
+                | Self::NtNew
+                | Self::Sintax
+                | Self::M161
+        )
+    }
+
+    const fn incomplete_mapper_spec(self) -> bool {
+        matches!(
+            self,
+            Self::Bbd | Self::Hitek | Self::NtOld1 | Self::NtOld2 | Self::Sintax
+        )
+    }
+
+    #[must_use]
+    pub const fn has_rtc_clock(self) -> bool {
+        self.has_mbc3_clock() || matches!(self, Self::Huc3 | Self::Tama5)
     }
 
     #[must_use]
@@ -562,7 +609,19 @@ pub struct BoardProfile {
 }
 
 impl BoardProfile {
-    /// Require mapper support before mounting a board.
+    /// Require an executable mapper before mounting a board.
+    ///
+    /// # Errors
+    /// Returns the recognized mapper when its implementation is deferred.
+    pub const fn require_supported(self) -> Result<Self, UnsupportedMapper> {
+        if self.mapper.supported() {
+            Ok(self)
+        } else {
+            Err(UnsupportedMapper::Known(self.mapper))
+        }
+    }
+
+    /// Require a Tier 1 mapper.
     ///
     /// # Errors
     /// Returns the recognized mapper when its implementation is deferred.
@@ -585,6 +644,8 @@ pub struct Diagnostics {
     pub contradictory_ram: bool,
     pub legacy_2k_ram: bool,
     pub malformed_gbx: bool,
+    /// The clean-room spec omits protection table entries for the resolved mapper.
+    pub incomplete_mapper_spec: bool,
     pub nonstandard_cgb: bool,
 }
 
@@ -699,6 +760,7 @@ pub fn resolve(image: Image<'_>, options: Options<'_>) -> Result<Resolution, Res
         fact,
         gbx.as_ref(),
     )?;
+    diagnostics.incomplete_mapper_spec = wiring.mapper.incomplete_mapper_spec();
     let rom_banks = aperture_banks(len)?;
     let cgb = header.cgb();
     let sgb = fact.map_or(header.sgb, |fact| fact.sgb);
@@ -726,7 +788,9 @@ pub fn resolve(image: Image<'_>, options: Options<'_>) -> Result<Resolution, Res
         preferred_model: fact
             .map_or_else(|| header.preferred_model(sgb), |fact| fact.preferred_model),
         provenance,
-        menu_at_start: wiring.mapper == MapperKind::Mmm01 && tail.is_none(),
+        menu_at_start: wiring.mapper == MapperKind::Mmm01
+            && tail.is_none()
+            && matches!(head.get(0x147), Some(0x0b..=0x0d)),
         gbx_mapper_data: gbx.as_ref().map(|footer| footer.mapper_data),
     };
     Ok(Resolution {
@@ -770,7 +834,7 @@ fn choose_wiring(
     gbx: Option<&header::Gbx>,
 ) -> Result<(BoardOverride, Provenance), ResolveError> {
     if let Some(config) = board_override {
-        if !config.mapper.tier1() {
+        if !config.mapper.supported() {
             return Err(ResolveError::UnsupportedMapper(UnsupportedMapper::Known(
                 config.mapper,
             )));

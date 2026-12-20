@@ -144,3 +144,252 @@
 //! 3. ares contributors, [ares at `f14ca4059b`](https://github.com/ares-emulator/ares/tree/f14ca4059b788e1f8e57ccafa98d70b0bdfcb558),
 //!    `ares/gb/cartridge/board/tama.cpp:1-348`.
 //! 4. MAME 0.289 software list (`gameboy.xml`, CC0-1.0), `tamaosu` (`BANDAI 020309E4-01-1` IC inventory).
+
+use top_state::{MemBlock, Pod};
+use top_time::GbTimebase;
+
+const SECOND: u64 = GbTimebase::TICKS_PER_SECOND;
+const TIMER_MASKS: [u8; 13] = [15, 7, 15, 7, 15, 3, 7, 15, 3, 15, 1, 15, 15];
+const ALARM_MASKS: [u8; 13] = [0, 0, 15, 7, 15, 3, 7, 15, 3, 0, 1, 3, 0];
+const MONTHS: [u64; 12] = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Pod)]
+pub(super) struct Registers {
+    #[id(1)]
+    index: u8,
+    #[id(2)]
+    pub rom_bank: u8,
+    #[id(3)]
+    payload: u8,
+    #[id(4)]
+    command: u8,
+    #[id(5)]
+    response: u8,
+    #[id(6)]
+    ready: bool,
+    #[id(7)]
+    pub clock: Clock,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+pub(super) struct Clock {
+    #[id(1)]
+    pub pages: [u8; 64],
+    #[id(2)]
+    phase: u64,
+}
+
+impl Default for Clock {
+    fn default() -> Self {
+        let mut pages = [0; 64];
+        pages[7] = 1;
+        pages[9] = 1;
+        pages[0x1a] = 1;
+        Self { pages, phase: 0 }
+    }
+}
+
+impl Registers {
+    pub fn valid(&self) -> bool {
+        self.index < 16
+            && self.rom_bank < 32
+            && self.command < 16
+            && self.clock.phase < SECOND
+            && self
+                .clock
+                .pages
+                .iter()
+                .enumerate()
+                .all(|(index, &value)| value & !page_mask(index) == 0)
+    }
+
+    pub const fn read(self, addr: u16) -> u8 {
+        if addr & 1 != 0 {
+            return 0xff;
+        }
+        match self.index {
+            0xa => {
+                if self.ready {
+                    0xf1
+                } else {
+                    0xf0
+                }
+            }
+            0xc => 0xf0 | (self.response & 15),
+            0xd => 0xf0 | (self.response >> 4),
+            _ => 0xff,
+        }
+    }
+
+    pub fn write(&mut self, ram: &mut MemBlock, addr: u16, value: u8) -> bool {
+        let value = value & 15;
+        if addr & 1 != 0 {
+            self.index = value;
+            self.ready |= value == 0xa;
+            return false;
+        }
+        match self.index {
+            0 => self.rom_bank = (self.rom_bank & 16) | value,
+            1 => self.rom_bank = (self.rom_bank & 15) | ((value & 1) << 4),
+            4 => self.payload = (self.payload & 0xf0) | value,
+            5 => self.payload = (self.payload & 15) | (value << 4),
+            6 => self.command = value,
+            7 => return self.execute(usize::from(((self.command & 1) << 4) | value), ram),
+            _ => {}
+        }
+        false
+    }
+
+    fn execute(&mut self, addr: usize, ram: &mut MemBlock) -> bool {
+        match self.command >> 1 {
+            0 if ram.get(addr) != Some(self.payload) => return ram.set(addr, self.payload),
+            1 => self.response = ram.get(addr).unwrap_or(0xff),
+            2 => return self.clock.control(addr, self.payload, &mut self.response),
+            4 if addr < 8 => {
+                let reg = usize::from(self.payload & 15);
+                let index = (addr / 2) * 16 + reg;
+                if addr & 1 != 0 && reg <= 13 {
+                    self.response = self.clock.pages[if reg == 13 { 13 } else { index }];
+                } else if addr & 1 == 0 && reg <= 12 {
+                    return self.clock.write(index, self.payload >> 4);
+                }
+            }
+            _ => {} // U-2061: other MCU commands are undumped.
+        }
+        false
+    }
+}
+
+fn page_mask(index: usize) -> u8 {
+    match (index / 16, index % 16) {
+        (0, reg @ 0..=12) => TIMER_MASKS[reg],
+        (1, reg @ 0..=12) => ALARM_MASKS[reg],
+        _ => 15,
+    }
+}
+
+impl Clock {
+    fn write(&mut self, index: usize, value: u8) -> bool {
+        let value = value & page_mask(index);
+        let changed = self.pages[index] != value;
+        self.pages[index] = value;
+        changed
+    }
+
+    fn control(&mut self, addr: usize, payload: u8, reply: &mut u8) -> bool {
+        let prior = self.pages;
+        match addr {
+            0 => self.pages[13] &= !8,
+            1 => {
+                self.phase = 0;
+                self.pages[..2].fill(0);
+                self.pages[13] |= 8;
+            }
+            4 => self.write_bcd(2, payload),
+            5 => self.write_bcd(4, payload),
+            6 => *reply = self.read_bcd(2),
+            7 => *reply = self.read_bcd(4),
+            0x10 => self.pages[13] &= !4,
+            0x11 => self.pages[13] |= 4,
+            _ => {}
+        }
+        self.pages != prior
+    }
+
+    fn read_bcd(&self, index: usize) -> u8 {
+        self.pages[index] | (self.pages[index + 1] << 4)
+    }
+
+    fn write_bcd(&mut self, index: usize, value: u8) {
+        self.write(index, value & 15);
+        self.write(index + 1, value >> 4);
+    }
+
+    fn decimal(&self, index: usize) -> u64 {
+        u64::from(self.pages[index]) + u64::from(self.pages[index + 1]) * 10
+    }
+
+    fn write_decimal(&mut self, index: usize, value: u64) {
+        self.pages[index] = (value % 10).to_le_bytes()[0];
+        self.pages[index + 1] = (value / 10).to_le_bytes()[0];
+    }
+
+    fn hour(&self) -> u64 {
+        if self.pages[0x1a] & 1 != 0 {
+            self.decimal(4).min(23)
+        } else {
+            (u64::from(self.pages[4]) + 10 * u64::from(self.pages[5] & 1)) % 12
+                + 12 * u64::from(self.pages[5] >> 1)
+        }
+    }
+
+    fn set_hour(&mut self, hour: u64) {
+        if self.pages[0x1a] & 1 != 0 {
+            self.write_decimal(4, hour);
+        } else {
+            self.write_decimal(4, (hour + 11) % 12 + 1);
+            self.pages[5] |= ((hour / 12) << 1).to_le_bytes()[0];
+        }
+    }
+
+    pub fn tick(&mut self, ticks: u64) -> bool {
+        if self.pages[13] & 8 == 0 {
+            return false;
+        }
+        let phase = self.phase + ticks % SECOND;
+        self.phase = phase % SECOND;
+        self.advance(ticks / SECOND + phase / SECOND)
+    }
+
+    pub fn advance(&mut self, seconds: u64) -> bool {
+        if self.pages[13] & 8 == 0 || seconds == 0 {
+            return false;
+        }
+        let old = self.pages;
+        let time = self.decimal(0).min(59) + self.decimal(2).min(59) * 60 + self.hour() * 3600;
+        let time = time + seconds % 86400;
+        self.write_decimal(0, time % 60);
+        self.write_decimal(2, (time / 60) % 60);
+        self.set_hour((time / 3600) % 24);
+        let days = seconds / 86400 + time / 86400;
+        if days != 0 {
+            self.advance_days(days);
+        }
+        self.pages != old
+    }
+
+    fn advance_days(&mut self, days: u64) {
+        self.pages[6] = ((u64::from(self.pages[6]) + days) % 7).to_le_bytes()[0];
+        let mut month = usize::try_from(self.decimal(9).clamp(1, 12) - 1).unwrap_or(0);
+        let mut year = self.decimal(11) % 100;
+        let mut leap = self.pages[0x1b];
+        let mut day = self.decimal(7).clamp(1, month_len(month, leap)) - 1;
+        // A four-year cycle returns to the same month, day and leap counter.
+        year = (year + (days / 1461 % 25) * 4) % 100;
+        day += days % 1461;
+        while day >= month_len(month, leap) {
+            day -= month_len(month, leap);
+            month += 1;
+            if month == 12 {
+                month = 0;
+                year = (year + 1) % 100;
+                leap = (leap + 1) & 3;
+            }
+        }
+        self.write_decimal(7, day + 1);
+        self.write_decimal(9, u64::try_from(month).unwrap_or(0) + 1);
+        self.write_decimal(11, year);
+        self.pages[0x1b] = leap;
+    }
+
+    pub fn import(&mut self, mut pages: [u8; 64]) {
+        for (index, value) in pages.iter_mut().enumerate() {
+            *value &= page_mask(index);
+        }
+        *self = Self { pages, phase: 0 };
+    }
+}
+
+fn month_len(month: usize, leap: u8) -> u64 {
+    MONTHS[month] + u64::from(month == 1 && leap == 0)
+}

@@ -24,3 +24,10 @@ Test routines executed via a cartridge flasher / bus harness on a physical `DMG-
 ## Current implementation choice
 
 Follow Pan Docs / SameBoy for the lock write (latch `RAM_BANK_MASK` simultaneously when `MAP_LOCK` transitions `0 -> 1`), map fixed `(last-1, last)` banks while unmapped, and allow SRAM access when `RAM_ENABLE == $xA` per the full 7-bit Pan Docs formulas.
+
+## CART2 implementation findings
+
+The core applies the unmapped menu bank pair consistently, keeps SRAM gated
+until lock, and latches the RAM mask on the write that asserts the lock
+bit. These choices cover the documented menu initialization sequence and
+await an unmapped-mode hardware trace.

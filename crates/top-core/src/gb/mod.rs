@@ -54,8 +54,9 @@ pub use boot::{
     MONO_BOOT_LEN, OFFICIAL_CATALOG, OfficialBootEntry, handover_state, resolve_official,
 };
 pub use cart::{
-    CartError, CartFeatures, CartInspect, DurableSnapshot, GbCart, GbCartConfig, GbCartScalars,
-    GbMapperKind, MapperKind, RtcSnapshot, SramImport, UnsupportedMapper,
+    CartError, CartFeatures, CartInspect, DurableExtra, DurableImport, DurableSnapshot, GbCart,
+    GbCartConfig, GbCartScalars, GbMapperKind, MapperKind, RtcSnapshot, SramImport,
+    UnsupportedMapper,
 };
 pub use joypad::{GbJoypadState, gb_buttons};
 pub use ppu_shell::{
@@ -387,7 +388,7 @@ impl System<Gb> {
         let (cpu, board, ppu, timer, joypad, serial, dma) =
             init_subsystems(profile, seed, &boot, cart.config());
 
-        let apu = init_apu(config.profile, &board, &timer);
+        let apu = init_apu(profile, &board, &timer);
         let parameters = GbParameters {
             profile,
             seed,
@@ -514,6 +515,40 @@ impl System<Gb> {
         self.machine.sys.cart.rumble_field_level(port)
     }
 
+    /// Drive the cartridge IR input from a connected optical peer.
+    pub fn gb_set_cart_ir_input(&mut self, light: bool) {
+        self.machine.sys.cart.set_ir_input(light);
+    }
+
+    /// Read the cartridge's IR LED drive level.
+    #[must_use]
+    pub const fn gb_cart_ir_output(&self) -> Option<bool> {
+        self.machine.sys.cart.ir_output()
+    }
+
+    /// Consume the pending cartridge speaker tone selection.
+    pub fn gb_take_cart_tone(&mut self) -> Option<u8> {
+        self.machine.sys.cart.take_tone()
+    }
+
+    /// Seed mapper-specific persistent storage at the initial machine cut.
+    ///
+    /// # Errors
+    /// Rejects a noninitial or provisional cut or an invalid durable format.
+    pub fn gb_import_durable(
+        &mut self,
+        data: &[u8],
+        host_epoch: Option<u64>,
+    ) -> Result<DurableImport, CartError> {
+        if self.cut() != Time::gb(0) || self.machine.canonical().is_err() {
+            return Err(CartError::InvalidImportCut);
+        }
+        self.machine.begin_provisional();
+        let result = self.machine.sys.cart.import_durable(data, host_epoch);
+        self.machine.set_cut(Time::gb(0));
+        result
+    }
+
     /// Import initial SRAM with mapper-specific normalization.
     ///
     /// # Errors
@@ -547,7 +582,7 @@ impl System<Gb> {
         if self.cut() != Time::gb(0) || self.machine.canonical().is_err() {
             return Err(CartError::InvalidRtcCut);
         }
-        if !self.machine.sys.cart.config().mapper.has_mbc3_clock() {
+        if !self.machine.sys.cart.config().mapper.has_rtc_clock() {
             return Err(CartError::NoRtc);
         }
         self.machine.begin_provisional();
@@ -1793,8 +1828,8 @@ impl Machine {
         }
     }
 
-    fn read_dma_source(&self, addr: u16, at: u64) -> u8 {
-        match addr {
+    fn read_dma_source(&mut self, addr: u16, at: u64) -> u8 {
+        let byte = match addr {
             0x0000..=0x7fff => {
                 if self.board.boot_overlay {
                     if let Some(byte) = self.boot.read(self.profile(), addr) {
@@ -1810,10 +1845,18 @@ impl Machine {
             0xa000..=0xbfff => self.cart.read_ram(addr, self.board.sample_open_bus(at)),
             0xc000..=0xdfff => self.wram.get(usize::from(addr & 0x1fff)).unwrap_or(0xff),
             _ => 0xff,
-        }
+        };
+        self.cart.observe_bus(addr, true);
+        byte
     }
 
     fn read_raw(&mut self, addr: u16, at: u64) -> u8 {
+        let byte = self.read_bus_byte(addr, at);
+        self.cart.observe_bus(addr, true);
+        byte
+    }
+
+    fn read_bus_byte(&mut self, addr: u16, at: u64) -> u8 {
         match addr {
             0x0000..=0x7fff => {
                 if self.board.boot_overlay {
@@ -1857,6 +1900,7 @@ impl Machine {
     }
 
     fn write_raw(&mut self, addr: u16, value: u8, at: u64, output: &mut impl FrameSink) {
+        self.cart.observe_bus(addr, false);
         match addr {
             0x0000..=0x7fff => {
                 // Active boot overlay suppresses external cartridge writes (R-SYS quirk 4).

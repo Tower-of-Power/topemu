@@ -153,6 +153,10 @@ impl Registers {
         }
     }
 
+    pub(super) const fn set_rumble(&mut self, enabled: bool) {
+        self.rumble_on = enabled;
+    }
+
     pub fn tick(&mut self, ticks: u64) {
         self.total_ticks = self.total_ticks.saturating_add(ticks);
         if self.rumble_on {

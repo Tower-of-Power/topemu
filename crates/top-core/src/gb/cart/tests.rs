@@ -27,6 +27,7 @@ fn cart(mapper: MapperKind, rom_banks: u16, ram_bytes: usize, battery: bool) -> 
         battery,
         cgb_flag: 0,
         header_checksum: 0,
+        menu_at_start: false,
     };
     GbCart::with_config(config, rom.into_boxed_slice(), None, RAM).unwrap()
 }
@@ -309,4 +310,457 @@ fn board_rtc_second_remains_pending_at_an_exclusive_cut() {
         RunOutcome::Reached(Time::gb(5))
     );
     assert_eq!(sys.gb_cart().rtc_snapshot().unwrap().live[0], 1);
+}
+
+#[test]
+fn huc1_writes_sram_in_ram_mode_and_selects_bank_zero() {
+    let mut device = cart(MapperKind::Huc1, 64, 32768, true);
+    assert_eq!(device.active_rom_banks(), [0, 1]);
+    device.write_rom(0x2000, 0x40);
+    assert_eq!(device.read_rom(0x4000), 0);
+    device.write_rom(0x4000, 7);
+    device.write_ram(0xa000, 0x42);
+    assert_eq!(device.ram_bytes()[0x6000], 0x42);
+    device.write_rom(0, 0xfe);
+    assert_eq!(device.read_ram(0xbfff, 0), 0xc0);
+    device.set_ir_input(true);
+    assert_eq!(device.read_ram(0xa000, 0), 0xc1);
+    device.set_ir_input(false);
+    device.write_ram(0xa000, 1);
+    assert_eq!(device.ir_output(), Some(true));
+    assert_eq!(device.read_ram(0xa000, 0), 0xc1);
+    device.write_rom(0, 0);
+    assert_eq!(device.read_ram(0xa000, 0), 0x42);
+}
+
+fn huc_command(device: &mut GbCart, command: u8) -> u8 {
+    device.write_rom(0, 0xb);
+    device.write_ram(0xa000, command);
+    device.write_rom(0, 0xd);
+    assert_eq!(device.read_ram(0xa000, 0) & 1, 1);
+    device.write_ram(0xa000, 0xfe);
+    device.write_rom(0, 0xc);
+    device.read_ram(0xa000, 0)
+}
+
+fn huc_seek(device: &mut GbCart, index: u8) {
+    huc_command(device, 0x40 | (index & 15));
+    huc_command(device, 0x50 | (index >> 4));
+}
+
+#[test]
+fn huc3_commits_mailbox_ticks_clock_and_emits_tone() {
+    let mut device = cart(MapperKind::Huc3, 128, 32768, true);
+    device.write_rom(0x2000, 0x85);
+    assert_eq!(device.read_rom(0x4000), 5);
+    device.write_rom(0x4000, 3);
+    device.write_ram(0xa000, 0);
+    assert_eq!(device.read_ram(0xa000, 0), 0xff);
+    device.write_rom(0, 0xa);
+    device.write_ram(0xa000, 0x44);
+    device.write_rom(0, 0);
+    assert_eq!(device.read_ram(0xa000, 0), 0x44);
+    device.write_rom(0, 0xe);
+    device.write_ram(0xa000, 1);
+    assert_eq!(device.ir_output(), Some(true));
+    device.set_ir_input(true);
+    assert_eq!(device.read_ram(0xa000, 0), 1);
+
+    device.write_rom(0, 0xb);
+    device.write_ram(0xa000, 0x62);
+    device.write_rom(0, 0xc);
+    assert_eq!(device.read_ram(0xa000, 0), 0x80);
+    assert_eq!(huc_command(&mut device, 0x62), 0xe1);
+    huc_seek(&mut device, 0x26);
+    huc_command(&mut device, 0x33);
+    huc_command(&mut device, 0x31);
+    huc_command(&mut device, 0x6e);
+    assert_eq!(device.take_tone(), None);
+    huc_command(&mut device, 0x6e);
+    assert_eq!(device.take_tone(), Some(3));
+
+    device.tick_rtc(59 * SECOND);
+    assert_eq!(device.scalars.huc.mcu[0x10], 0);
+    device.advance_rtc_offline(61);
+    huc_command(&mut device, 0x60);
+    huc_seek(&mut device, 0);
+    assert_eq!(huc_command(&mut device, 0x10), 0x92);
+
+    let epoch = 1_800_000_000;
+    let encoded = device.durable_snapshot().unwrap().encode(epoch).unwrap();
+    let mut loaded = cart(MapperKind::Huc3, 128, 32768, true);
+    let report = loaded.import_durable(&encoded, Some(epoch - 5)).unwrap();
+    assert_eq!(report.warning, Some(RtcWarning::ClockRegression));
+    assert_eq!(report.anchor, Some(epoch - 5));
+    assert_eq!(loaded.scalars.huc.mcu, device.scalars.huc.mcu);
+    assert_eq!(loaded.ram_bytes(), device.ram_bytes());
+    assert!(!loaded.battery_dirty());
+}
+
+fn tama_reg(device: &mut GbCart, index: u8, value: u8) {
+    device.write_ram(0xbfff, index);
+    device.write_ram(0xbffe, value);
+}
+
+fn tama_command(device: &mut GbCart, mode: u8, addr: u8, payload: u8) {
+    tama_reg(device, 4, payload & 15);
+    tama_reg(device, 5, payload >> 4);
+    tama_reg(device, 6, (mode << 1) | (addr >> 4));
+    tama_reg(device, 7, addr & 15);
+}
+
+fn tama_result(device: &mut GbCart) -> u8 {
+    device.write_ram(0xa001, 0xc);
+    let low = device.read_ram(0xa000, 0) & 15;
+    device.write_ram(0xa001, 0xd);
+    let high = device.read_ram(0xa000, 0) & 15;
+    low | (high << 4)
+}
+
+#[test]
+fn tama5_banks_saves_and_rolls_over_leap_day() {
+    let mut device = cart(MapperKind::Tama5, 32, 32, true);
+    assert_eq!(device.active_rom_banks(), [0, 0]);
+    tama_reg(&mut device, 1, 1);
+    tama_reg(&mut device, 0, 9);
+    assert_eq!(device.read_rom(0x4000), 25);
+    device.write_rom(0x2000, 4);
+    assert_eq!(device.read_ram(0xa001, 0), 0xff);
+    device.write_ram(0xa001, 0xa);
+    assert_eq!(device.read_ram(0xa000, 0), 0xf1);
+    tama_command(&mut device, 0, 31, 0xc7);
+    tama_command(&mut device, 1, 31, 0);
+    assert_eq!(tama_result(&mut device), 0xc7);
+
+    tama_command(&mut device, 4, 4, 0xb2);
+    tama_command(&mut device, 4, 5, 2);
+    assert_eq!(tama_result(&mut device), 0x0b);
+    tama_command(&mut device, 4, 1, 2);
+    assert_eq!(tama_result(&mut device), 0);
+    tama_command(&mut device, 4, 0, 0x87);
+    tama_command(&mut device, 4, 0, 0x28);
+    tama_command(&mut device, 4, 0, 0x29);
+    tama_command(&mut device, 2, 4, 0x59);
+    tama_command(&mut device, 2, 5, 0x23);
+    tama_command(&mut device, 2, 1, 0);
+    device.tick_rtc(60 * SECOND);
+    tama_command(&mut device, 4, 1, 7);
+    assert_eq!(tama_result(&mut device), 9);
+    tama_command(&mut device, 2, 7, 0);
+    assert_eq!(tama_result(&mut device), 0);
+    let epoch = 1_800_000_000;
+    let encoded = device.durable_snapshot().unwrap().encode(epoch).unwrap();
+    assert_eq!(encoded.len(), 72);
+    let mut loaded = cart(MapperKind::Tama5, 32, 32, true);
+    loaded
+        .import_durable(&encoded, Some(epoch + 86400))
+        .unwrap();
+    assert_eq!(loaded.ram_bytes()[31], 0xc7);
+    assert_eq!(loaded.scalars.tama5.clock.pages[7..10], [1, 0, 3]);
+    tama_command(&mut loaded, 2, 0, 0);
+    let halted = loaded.scalars.tama5.clock;
+    loaded.advance_rtc_offline(u64::MAX);
+    assert_eq!(loaded.scalars.tama5.clock, halted);
+}
+
+fn flash_unlock(device: &mut GbCart, command: u8) {
+    device.write_rom(0x5555, 0xaa);
+    device.write_rom(0x6aaa, 0x55);
+    device.write_rom(0x5555, command);
+}
+
+fn flash_program_setup(device: &mut GbCart) {
+    device.write_rom(0x0c00, 1);
+    device.write_rom(0x2800, 8);
+    device.write_rom(0x3800, 8);
+    device.write_rom(0x3000, 1);
+    flash_unlock(device, 0xa0);
+}
+
+#[test]
+fn mbc6_split_banks_and_flash_page_survive_a_savestate() {
+    let mut device = cart(MapperKind::Mbc6, 64, 32768, true);
+    device.write_rom(0x3000, 6);
+    assert_eq!(device.read_rom(0x6000), 3);
+    device.write_rom(0, 0x0a);
+    device.write_rom(0x0400, 2);
+    device.write_rom(0x0800, 4);
+    device.write_ram(0xa001, 0x12);
+    device.write_ram(0xb001, 0x54);
+    assert_eq!(device.ram_bytes()[0x2001], 0x12);
+    assert_eq!(device.ram_bytes()[0x4001], 0x54);
+    device.write_rom(0x2800, 8);
+    assert_eq!(device.read_rom(0x4000), 0xff);
+    flash_program_setup(&mut device);
+    device.write_rom(0x3000, 17);
+    device.write_rom(0x6000, 0x37);
+
+    let identity = MachineIdentity {
+        fingerprint: [0; 16],
+        behaviour_epoch: 2,
+        tables: 0,
+        continuations: &[],
+        host_event_capacity: 0,
+    };
+    let saved = device.scalars();
+    let mut synced = Synced::new(device, NonZeroU64::MIN, &identity).unwrap();
+    synced.set_cut(Time::gb(0));
+    let mut slot = top_state::Slot::new(&synced, saved);
+    top_state::save(&mut synced, &mut slot).unwrap();
+    synced.sys.write_rom(0x6000, 0);
+    synced.sys.write_rom(0x6000, 0xf0);
+    assert_eq!(synced.sys.read_rom(0x6000), 0x37);
+    top_state::load(&mut synced, &mut slot).unwrap();
+    assert_eq!(synced.sys.scalars(), saved);
+    assert_eq!(synced.sys.read_rom(0x6000), 0xff);
+    synced.sys.write_rom(0x6000, 0);
+    assert_eq!(synced.sys.read_rom(0x6000) & 0x80, 0x80);
+    synced.sys.write_rom(0x6000, 0xf0);
+    let encoded = synced.sys.durable_snapshot().unwrap().encode(0).unwrap();
+    let mut copy = cart(MapperKind::Mbc6, 64, 32768, true);
+    copy.import_durable(&encoded, None).unwrap();
+    assert_eq!(copy.ram_bytes()[0x4001], 0x54);
+    assert_eq!(copy.flash_and_hidden()[17 * 0x2000], 0x37);
+    let mut invalid = saved;
+    invalid.mbc6.rom_banks[0] = 128;
+    assert_eq!(synced.sys.restore(&invalid), Err(StateError::InvalidScalar));
+    assert_eq!(
+        copy.import_durable(&encoded[..encoded.len() - 1], None),
+        Err(CartError::InvalidDurableSave)
+    );
+}
+
+#[test]
+fn mbc6_id_protection_and_chip_erase() {
+    let mut device = cart(MapperKind::Mbc6, 2, 32768, true);
+    flash_program_setup(&mut device);
+    device.write_rom(0x4000, 0);
+    device.write_rom(0x4000, 0);
+    assert_eq!(device.read_rom(0x4000) & 0x10, 0x10);
+    device.write_rom(0x4000, 0xf0);
+    flash_unlock(&mut device, 0x90);
+    assert_eq!(device.read_rom(0x4000), 0xc2);
+    assert_eq!(device.read_rom(0x4001), 0x81);
+    device.write_rom(0x4000, 0xf0);
+    device.write_rom(0x1000, 1);
+    flash_unlock(&mut device, 0x60);
+    flash_unlock(&mut device, 0x20);
+    assert!(device.scalars.mbc6.protected);
+    device.reset();
+    assert!(device.scalars.mbc6.protected);
+    device.write_rom(0x1000, 1);
+    flash_program_setup(&mut device);
+    device.write_rom(0x4000, 0xf0);
+    flash_unlock(&mut device, 0x60);
+    flash_unlock(&mut device, 0x40);
+    assert!(!device.scalars.mbc6.protected);
+    device.write_rom(0x4000, 0xf0);
+    flash_unlock(&mut device, 0xa0);
+    device.write_rom(0x4000, 0x51);
+    device.write_rom(0x4000, 0);
+    device.write_rom(0x4000, 0xf0);
+    assert_eq!(device.read_rom(0x4000), 0x51);
+    flash_unlock(&mut device, 0x80);
+    flash_unlock(&mut device, 0x10);
+    device.write_rom(0x4000, 0xf0);
+    assert_eq!(device.read_rom(0x4000), 0xff);
+}
+
+#[test]
+fn mmm01_menu_layout_and_one_way_lock_masks() {
+    let mut device = cart(MapperKind::Mmm01, 8, 32768, true);
+    assert_eq!(device.active_rom_banks(), [6, 7]);
+    assert_eq!(device.read_rom(0), 6);
+    let mut legacy = GbCart::with_config(
+        GbCartConfig {
+            menu_at_start: true,
+            ..device.config()
+        },
+        Box::from(device.rom()),
+        None,
+        RAM,
+    )
+    .unwrap();
+    assert_eq!(legacy.read_rom(0), 0);
+    assert_eq!(legacy.read_rom(0x4000), 1);
+    legacy.write_rom(0, 0x40);
+    assert_eq!(legacy.read_rom(0), 2);
+
+    device.write_rom(0x2000, 4);
+    device.write_rom(0x6000, 0x38);
+    device.write_rom(0x4000, 2);
+    device.write_rom(0, 0x6a);
+    assert_eq!(device.active_rom_banks(), [4, 5]);
+    device.write_rom(0x2000, 0);
+    device.write_rom(0x4000, 0);
+    assert_eq!(device.active_rom_banks(), [4, 5]);
+    assert_eq!(device.active_ram_bank(), Some(2));
+    device.write_rom(0, 0);
+    assert_eq!(device.active_rom_banks(), [4, 5]);
+    device.reset();
+    assert_eq!(device.active_rom_banks(), [6, 7]);
+}
+
+#[test]
+fn address_latch_and_one_shot_multicarts_map_both_windows() {
+    let mut wisdom = cart(MapperKind::WisdomTree, 8, 0, false);
+    wisdom.write_rom(0x7f02, 0x55);
+    assert_eq!(wisdom.active_rom_banks(), [4, 5]);
+    let mut m161 = cart(MapperKind::M161, 8, 0, false);
+    m161.write_rom(0x6000, 0xfb);
+    m161.write_rom(0, 0);
+    assert_eq!(m161.active_rom_banks(), [6, 7]);
+    m161.reset();
+    assert_eq!(m161.active_rom_banks(), [0, 1]);
+}
+
+#[test]
+fn sachen_scrambles_header_with_one_or_two_unlock_stages() {
+    for mapper in [MapperKind::SachenMmc1, MapperKind::SachenMmc2] {
+        let mut rom = vec![0; 0x100000];
+        rom[0x190] = 0x55;
+        rom[0x110] = 0x33;
+        let ram_bytes = if mapper == MapperKind::SachenMmc2 {
+            8192
+        } else {
+            0
+        };
+        let mut device = GbCart::with_config(
+            GbCartConfig {
+                mapper,
+                ram_bytes,
+                ..cart(mapper, 64, 0, false).config()
+            },
+            rom.into_boxed_slice(),
+            None,
+            RAM,
+        )
+        .unwrap();
+        assert_eq!(device.read_rom(0x102), 0x55);
+        if mapper == MapperKind::SachenMmc2 {
+            device.observe_bus(0xc000, false);
+            device.write_ram(0xa000, 0x37);
+            assert_eq!(device.read_ram(0xa000, 0), 0x37);
+        }
+        for _ in 0..48 {
+            device.observe_bus(0x102, true);
+        }
+        assert_eq!(device.read_rom(0x102), 0x55);
+        device.observe_bus(0x102, true);
+        assert_eq!(device.read_rom(0x102), 0x33);
+        device.write_rom(0, 0x20);
+        assert_eq!(device.active_rom_banks(), [0, 1]);
+        device.write_rom(0x2000, 0x30);
+        device.write_rom(0, 0x20);
+        device.write_rom(0x4000, 0x30);
+        device.write_rom(0x2000, 2);
+        assert_eq!(device.active_rom_banks(), [32, 34]);
+    }
+}
+
+#[test]
+fn li_cheng_and_bbd_family_register_decoding() {
+    let mut li_cheng = cart(MapperKind::LiCheng, 8, 8192, false);
+    li_cheng.write_rom(0x2100, 2);
+    li_cheng.write_rom(0x2101, 7);
+    assert_eq!(li_cheng.read_rom(0x4000), 2);
+    for mapper in [MapperKind::Bbd, MapperKind::Hitek] {
+        let mut device = cart(mapper, 8, 8192, false);
+        device.write_rom(0x2001, 0);
+        device.write_rom(0x2080, 0);
+        device.write_rom(0x2100, 3);
+        assert_eq!(device.read_rom(0x4000), 3);
+        device.write_rom(0x0300, 0x0a);
+        assert_eq!(device.ram_enabled(), mapper == MapperKind::Bbd);
+        device.restore(&device.scalars()).unwrap();
+    }
+}
+
+#[test]
+fn nt_old_multicart_base_bank_width_and_rumble() {
+    for (mapper, expected) in [(MapperKind::NtOld1, 3), (MapperKind::NtOld2, 35)] {
+        let mut device = cart(mapper, 128, 8192, false);
+        device.write_rom(0x5001, 0x88);
+        device.write_rom(0x2000, 0x23);
+        assert_eq!(device.active_rom_banks(), [16, 16 + expected]);
+        device.write_rom(0, 0x1a);
+        assert!(device.ram_enabled());
+        device.write_rom(0x4000, 2);
+        let rumble = device.rumble_level(0);
+        let on = Level::Rumble {
+            port: 0,
+            motor: RumbleMotor::Strong,
+            strength: u16::MAX,
+        };
+        assert_eq!(rumble, (mapper == MapperKind::NtOld2).then_some(on));
+    }
+}
+
+#[test]
+fn nt_new_split_banks_and_sintax_xor_are_window_local() {
+    let mut nt = cart(MapperKind::NtNew, 8, 8192, false);
+    nt.write_rom(0x1400, 0);
+    nt.write_rom(0x2000, 0);
+    nt.write_rom(0x2400, 6);
+    assert_eq!(nt.read_rom(0x4000), 1);
+    assert_eq!(nt.read_rom(0x6000), 3);
+    let mut sintax = cart(MapperKind::Sintax, 8, 8192, true);
+    sintax.write_rom(0x7040, 0xe7);
+    sintax.write_rom(0x2000, 6);
+    assert_eq!(sintax.read_rom(0), 0);
+    assert_eq!(sintax.read_rom(0x4000), 6 ^ 0xe7);
+    sintax.write_rom(0x5010, 0xf);
+    assert_eq!(sintax.read_rom(0x4000), 6 ^ 0xe7);
+
+    for device in [&mut nt, &mut sintax] {
+        let saved = device.scalars();
+        device.reset();
+        device.restore(&saved).unwrap();
+        assert_eq!(device.scalars(), saved);
+        let mut invalid = saved;
+        invalid.huc.mcu[0] = 16;
+        assert_eq!(device.restore(&invalid), Err(StateError::InvalidScalar));
+    }
+}
+
+#[test]
+fn mbc6_hidden_flash_is_independent_of_chip_erase() {
+    let mut device = cart(MapperKind::Mbc6, 2, 32768, true);
+    device.write_rom(0x1000, 1);
+    flash_program_setup(&mut device);
+    device.write_rom(0x4000, 0xf0);
+    flash_unlock(&mut device, 0x60);
+    flash_unlock(&mut device, 0xe0);
+    device.write_rom(0x6010, 0x5b);
+    device.write_rom(0x6010, 0);
+    device.write_rom(0x4000, 0xf0);
+    flash_unlock(&mut device, 0x80);
+    flash_unlock(&mut device, 0x10);
+    device.write_rom(0x4000, 0xf0);
+    flash_unlock(&mut device, 0x77);
+    flash_unlock(&mut device, 0x77);
+    assert_eq!(device.read_rom(0x6010), 0x5b);
+    device.write_rom(0x4000, 0xf0);
+    flash_unlock(&mut device, 0x60);
+    flash_unlock(&mut device, 0x04);
+    device.write_rom(0x4000, 0xf0);
+    flash_unlock(&mut device, 0x77);
+    flash_unlock(&mut device, 0x77);
+    assert_eq!(device.read_rom(0x6010), 0xff);
+}
+
+#[test]
+fn mmm01_multiplex_routes_rom_and_ram_to_different_latches() {
+    let mut device = cart(MapperKind::Mmm01, 128, 32768, false);
+    device.write_rom(0x2000, 0x40);
+    device.write_rom(0x4000, 3);
+    device.write_rom(0x6000, 0x40);
+    device.write_rom(0, 0x5a);
+    assert_eq!(device.active_rom_banks(), [32, 97]);
+    assert_eq!(device.active_ram_bank(), Some(2));
+    device.write_rom(0x6000, 1);
+    assert_eq!(device.active_rom_banks(), [96, 97]);
+    device.write_rom(0x4000, 0);
+    assert_eq!(device.active_rom_banks(), [32, 33]);
+    assert_eq!(device.active_ram_bank(), Some(2));
 }
