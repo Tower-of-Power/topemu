@@ -62,6 +62,45 @@ pub struct FrameRef<'a> {
     pub field: Option<&'a FieldInfo>,
 }
 
+/// Pixel-independent metadata for a borrowed or owned frame.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FrameLayout {
+    pub width: u32,
+    pub height: u32,
+    pub pitch: u32,
+    pub format: PixelFormat,
+    pub aspect: Ratio,
+    pub field: Option<FieldInfo>,
+}
+
+impl From<FrameRef<'_>> for FrameLayout {
+    fn from(frame: FrameRef<'_>) -> Self {
+        Self {
+            width: frame.width,
+            height: frame.height,
+            pitch: frame.pitch,
+            format: frame.format,
+            aspect: frame.aspect,
+            field: frame.field.copied(),
+        }
+    }
+}
+
+impl FrameLayout {
+    #[must_use]
+    pub const fn view<'a>(&'a self, pixels: &'a [u8]) -> FrameRef<'a> {
+        FrameRef {
+            pixels,
+            width: self.width,
+            height: self.height,
+            pitch: self.pitch,
+            format: self.format,
+            aspect: self.aspect,
+            field: self.field.as_ref(),
+        }
+    }
+}
+
 /// Packed pixel words in native byte order. The values are libretro's
 /// `retro_pixel_format`.
 #[repr(u32)]

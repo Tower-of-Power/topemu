@@ -958,22 +958,27 @@ mod native_capture_tests {
                 pixels.extend(word);
                 pixels.extend([0xff; 4]); // Padding must not become pixels.
             }
-            presenter.picture = Some(
-                FrameRef {
-                    pixels: &pixels,
-                    width: 1,
-                    height: 2,
-                    pitch: u32::try_from(pitch).unwrap(),
-                    format,
-                    aspect: Ratio {
-                        numerator: 4,
-                        denominator: NonZeroU64::new(3).unwrap(),
-                    },
-                    field: None,
-                }
-                .into(),
-            );
+            let frame = FrameRef {
+                pixels: &pixels,
+                width: 1,
+                height: 2,
+                pitch: u32::try_from(pitch).unwrap(),
+                format,
+                aspect: Ratio {
+                    numerator: 4,
+                    denominator: NonZeroU64::new(3).unwrap(),
+                },
+                field: None,
+            };
+            presenter.picture = Some(frame.into());
             let bytes = presenter.capture_png().unwrap();
+            let layout = frame.into();
+            let end = 4 + pixels.len();
+            let mut raster = vec![0x88; 4];
+            raster.extend(pixels);
+            raster.extend([0x99; 4]);
+            presenter.picture = Some(OwnedFrame::from_raster(raster, 4..end, layout));
+            assert_eq!(presenter.capture_png().unwrap(), bytes);
             let mut reader = png::Decoder::new(Cursor::new(bytes)).read_info().unwrap();
             let mut decoded = vec![0; reader.output_buffer_size().unwrap()];
             let info = reader.next_frame(&mut decoded).unwrap();

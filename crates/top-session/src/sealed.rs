@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 use alloc::{sync::Arc, vec::Vec};
 use core::ops::Range;
-use top_host_api::{Field, FieldInfo, FrameRef, Line, PixelCode, SourceId, Span};
+use top_host_api::{Field, FieldInfo, FrameLayout, FrameRef, Line, PixelCode, SourceId, Span};
 
 use crate::{DacProfile, Surface, video::opening_cut_line};
 
@@ -16,6 +16,36 @@ pub struct SealedField {
     period: usize,
     width: usize,
     display: MdDisplay,
+}
+
+/// Resolves sealed fields into allocations that can travel with the picture.
+pub struct SealedFieldResolver(Surface);
+
+impl Default for SealedFieldResolver {
+    fn default() -> Self {
+        Self(Surface::md())
+    }
+}
+
+impl SealedFieldResolver {
+    /// Move out the resolved raster. The range selects its pitched view.
+    #[must_use]
+    pub fn resolve(&mut self, field: &SealedField) -> (Vec<u8>, Range<usize>, FrameLayout) {
+        let (pixels, view, mut layout) = self.0.resolve_sealed(
+            &field.raster(),
+            field.display.profile,
+            field.period,
+            field.display.rows,
+            field.display.active.clone(),
+        );
+        layout.field = Some(field.info);
+        (pixels, view, layout)
+    }
+
+    /// Keep a single spare allocation from a released picture.
+    pub fn recycle(&mut self, pixels: Vec<u8>) {
+        self.0.recycle_pixels(pixels);
+    }
 }
 
 #[derive(Clone)]
@@ -38,10 +68,17 @@ impl SealedField {
             + self.codes.capacity() * core::mem::size_of::<PixelCode>()
     }
 
-    /// Resolve directly into presenter-owned storage. The mailbox may have
-    /// skipped any number of pictures before this one.
+    /// Resolve into a surface and borrow the finished picture.
     pub fn resolve<'a>(&'a self, surface: &'a mut Surface) -> FrameRef<'a> {
-        let field = Field {
+        let (last, first) = self.display.rows;
+        surface.set_md_raster_order(last, first);
+        surface.resolve_grid(&self.raster(), self.display.profile, self.period);
+        surface.set_active_area(self.display.active.clone());
+        surface.frame(&self.info)
+    }
+
+    fn raster(&self) -> Field<'_> {
+        Field {
             info: FieldInfo {
                 // Refill has already placed the opening dots within their row.
                 start_cut: None,
@@ -51,12 +88,7 @@ impl SealedField {
             spans: &self.spans,
             codes: &self.codes,
             select: &[],
-        };
-        let (last, first) = self.display.rows;
-        surface.set_md_raster_order(last, first);
-        surface.resolve_grid(&field, self.display.profile, self.period);
-        surface.set_active_area(self.display.active.clone());
-        surface.frame(&self.info)
+        }
     }
 
     /// Pointer mapping retained with this picture, including its crop and grid.
@@ -458,6 +490,7 @@ mod tests {
         };
         let mut layout = Surface::md();
         layout.release_pixels();
+        let mut resolver = SealedFieldResolver::default();
         let mut history = DeferredVideo::default();
         let mut direct = Surface::md();
         direct.set_md_raster_order(1, 512);
@@ -498,11 +531,13 @@ mod tests {
             };
             direct.resolve(&field, display.profile);
             history.seal(&field, display.clone(), &mut layout);
+            let packet = history.latest.as_ref().unwrap();
             let mut fresh = Surface::md();
-            assert_eq!(
-                history.latest.as_ref().unwrap().resolve(&mut fresh),
-                direct.frame(&field.info)
-            );
+            let expected = direct.frame(&field.info);
+            assert_eq!(packet.resolve(&mut fresh), expected);
+            let (storage, view, layout) = resolver.resolve(packet);
+            assert_eq!(layout.view(&storage[view]), expected);
+            resolver.recycle(storage);
         }
     }
 }

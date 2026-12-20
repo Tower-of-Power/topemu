@@ -1,17 +1,16 @@
 // SPDX-License-Identifier: MPL-2.0
 use crossbeam_queue::ArrayQueue;
-use std::sync::atomic::{AtomicU64, Ordering};
-use top_host_api::{FieldInfo, FrameRef, PixelFormat, Ratio};
+use std::{
+    ops::Range,
+    sync::atomic::{AtomicU64, Ordering},
+};
+use top_host_api::{FrameLayout, FrameRef};
 
 #[derive(Debug)]
 pub struct OwnedFrame {
     pixels: Vec<u8>,
-    width: u32,
-    height: u32,
-    pitch: u32,
-    format: PixelFormat,
-    aspect: Ratio,
-    field: Option<FieldInfo>,
+    raster_view: Option<Range<usize>>,
+    layout: FrameLayout,
     integer_lines: u32,
     pub palette: Option<std::sync::Arc<top_host_api::PalettePixels>>,
     pub gun_geometry: Option<top_host_api::GunGeometry>,
@@ -20,12 +19,8 @@ impl From<FrameRef<'_>> for OwnedFrame {
     fn from(f: FrameRef<'_>) -> Self {
         Self {
             pixels: f.pixels.to_vec(),
-            width: f.width,
-            height: f.height,
-            pitch: f.pitch,
-            format: f.format,
-            aspect: f.aspect,
-            field: f.field.copied(),
+            raster_view: None,
+            layout: f.into(),
             integer_lines: f.height,
             gun_geometry: None,
             palette: None,
@@ -33,16 +28,41 @@ impl From<FrameRef<'_>> for OwnedFrame {
     }
 }
 impl OwnedFrame {
+    /// Adopt a resolved raster allocation and expose its pitched crop.
+    ///
+    /// # Panics
+    /// The view must be a valid byte range in the allocation.
+    #[must_use]
+    pub fn from_raster(pixels: Vec<u8>, view: Range<usize>, layout: FrameLayout) -> Self {
+        assert!(pixels.get(view.clone()).is_some());
+        Self {
+            pixels,
+            raster_view: Some(view),
+            layout,
+            integer_lines: layout.height,
+            palette: None,
+            gun_geometry: None,
+        }
+    }
+
+    /// The storage belongs to the resolver's raster pool when this is true.
+    #[must_use]
+    pub const fn is_raster_backed(&self) -> bool {
+        self.raster_view.is_some()
+    }
+
+    /// Return the entire backing allocation, including bytes outside the view.
+    #[must_use]
+    pub fn into_pixel_storage(self) -> Vec<u8> {
+        self.pixels
+    }
+
     /// Copy a new frame into the existing allocation and replace its metadata.
     pub fn refill(&mut self, frame: FrameRef<'_>) {
         self.pixels.clear();
         self.pixels.extend_from_slice(frame.pixels);
-        self.width = frame.width;
-        self.height = frame.height;
-        self.pitch = frame.pitch;
-        self.format = frame.format;
-        self.aspect = frame.aspect;
-        self.field = frame.field.copied();
+        self.raster_view = None;
+        self.layout = frame.into();
         self.integer_lines = frame.height;
         self.gun_geometry = None;
         self.palette = None;
@@ -61,15 +81,11 @@ impl OwnedFrame {
 
     #[must_use]
     pub fn as_frame(&self) -> FrameRef<'_> {
-        FrameRef {
-            pixels: &self.pixels,
-            width: self.width,
-            height: self.height,
-            pitch: self.pitch,
-            format: self.format,
-            aspect: self.aspect,
-            field: self.field.as_ref(),
-        }
+        let pixels = self
+            .raster_view
+            .as_ref()
+            .map_or(self.pixels.as_slice(), |view| &self.pixels[view.clone()]);
+        self.layout.view(pixels)
     }
 }
 #[derive(Debug)]
@@ -158,6 +174,30 @@ impl<T: MailboxPacket> Mailbox<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn raster_crop_transfers_storage_and_preserves_a_pitched_view() {
+        let pixels: Vec<u8> = (0..32).collect();
+        let cropped = pixels[4..28].as_ptr();
+        let layout = FrameLayout {
+            width: 2,
+            height: 2,
+            pitch: 12,
+            format: top_host_api::PixelFormat::Xrgb8888,
+            aspect: top_host_api::Ratio {
+                numerator: 4,
+                denominator: std::num::NonZeroU64::new(3).unwrap(),
+            },
+            field: None,
+        };
+        let mut frame = OwnedFrame::from_raster(pixels, 4..28, layout);
+        assert_eq!(frame.as_frame().pixels.as_ptr(), cropped);
+        assert!(frame.as_frame().pixels.iter().copied().eq(4..28));
+        assert_eq!(frame.as_frame().pitch, 12);
+        frame.refill(layout.view(&[9; 24]));
+        assert!(!frame.is_raster_backed());
+        assert_eq!(frame.as_frame(), layout.view(&[9; 24]));
+    }
+
     #[test]
     fn idle_consumer_never_holds_up_publishing() {
         let mailbox = Mailbox::default();
