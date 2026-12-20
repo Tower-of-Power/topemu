@@ -1136,3 +1136,145 @@ fn hdma_init_phase_and_terminated_indirect_pointer() {
         );
     }
 }
+
+fn peripheral_report(sys: &mut System<Snes>, port: u32, bits: u8) -> u32 {
+    let board = &mut sys.machine.sys;
+    board.write(0x4016, 1, 0, false);
+    board.write(0x4016, 0, 0, false);
+    (0..bits).fold(0, |report, _| {
+        (report << 1) | u32::from(board.read(port) & 1)
+    })
+}
+
+#[test]
+fn mouse_sign_magnitude_retains_direction_and_cycles_measured_curves() {
+    use super::{SnesMouseInput, SnesPeripheral};
+
+    let mut sys = fixture(LOROM);
+    assert!(sys.snes_set_peripheral(0, SnesPeripheral::Mouse));
+    assert!(sys.snes_mouse(
+        0,
+        SnesMouseInput {
+            dx: -4,
+            dy: -7,
+            buttons: 3
+        }
+    ));
+    assert_eq!(peripheral_report(&mut sys, 0x4016, 32), 0x00c1_8784);
+    assert_eq!(sys.machine.sys.read(0x4016) & 1, 1);
+    // A second latch consumes no additional motion, but both axes stay negative.
+    assert_eq!(peripheral_report(&mut sys, 0x4016, 32), 0x00c1_8080);
+
+    for (dx, dy, expected) in [
+        (4, -7, 0x0011_9508),
+        (-4, 7, 0x0021_1c8c),
+        (i32::MIN, 300, 0x0001_7fff),
+    ] {
+        assert!(sys.snes_mouse(0, SnesMouseInput { dx, dy, buttons: 0 }));
+        let board = &mut sys.machine.sys;
+        board.write(0x4016, 1, 0, false);
+        assert_eq!(board.peek(0x4016) & 1, 0);
+        assert_eq!(board.read(0x4016) & 1, 0);
+        board.write(0x4016, 0, 0, false);
+        let report = (0..32).fold(0, |report, _| {
+            (report << 1) | u32::from(board.read(0x4016) & 1)
+        });
+        assert_eq!(report, expected);
+    }
+}
+
+fn run_to_gun_dot(sys: &mut System<Snes>, edge: u64) {
+    let time = Time::snes_master(edge);
+    assert_eq!(
+        sys.run_snes(time, DebugRequest::default(), &mut ()),
+        StopOutcome::Reached(time)
+    );
+}
+
+fn assert_gun_counters(sys: &mut System<Snes>, h: u8, v: u8) {
+    let board = &mut sys.machine.sys;
+    assert_ne!(board.read(0x213f) & 0x40, 0);
+    assert_eq!(board.read(0x213c), h);
+    assert_eq!(board.read(0x213c) & 1, 0);
+    assert_eq!(board.read(0x213d), v);
+    assert_eq!(board.read(0x213d) & 1, 0);
+    assert_eq!(board.read(0x213f) & 0x40, 0);
+}
+
+#[test]
+fn scope_latches_only_at_calibrated_dot_and_reports_button_edges() {
+    use super::{SnesGunInput, SnesPeripheral};
+    let mut sys = fixture(LOROM);
+    assert!(sys.snes_set_peripheral(1, SnesPeripheral::SuperScope));
+    assert!(sys.snes_gun(
+        false,
+        SnesGunInput {
+            aim: Some([34, 15]),
+            buttons: 0b1011
+        }
+    ));
+    let target = 12 * 1364 + 44 * 4;
+    run_to_gun_dot(&mut sys, target);
+    assert_eq!(sys.machine.sys.read(0x213f) & 0x40, 0);
+    run_to_gun_dot(&mut sys, target + 1);
+    assert_gun_counters(&mut sys, 44, 12);
+    assert_eq!(peripheral_report(&mut sys, 0x4017, 16), 0xd0ff);
+    assert_eq!(peripheral_report(&mut sys, 0x4017, 16), 0x40ff);
+    assert!(sys.snes_gun(
+        false,
+        SnesGunInput {
+            aim: None,
+            buttons: 0b0111
+        }
+    ));
+    assert_eq!(peripheral_report(&mut sys, 0x4017, 16), 0xe2ff);
+    assert_eq!(peripheral_report(&mut sys, 0x4017, 16), 0xe2ff);
+    assert_eq!(sys.machine.sys.read(0x4017) & 3, 1);
+}
+
+#[test]
+fn justifiers_alternate_gun_at_out0_falling_edge_and_obey_wrio() {
+    use super::{SnesGunInput, SnesPeripheral};
+    const FIELD: u64 = 357_368;
+    let blue = SnesGunInput {
+        aim: Some([32, 10]),
+        buttons: 1,
+    };
+    let pink = SnesGunInput {
+        aim: Some([64, 20]),
+        buttons: 2,
+    };
+    for kind in [SnesPeripheral::Justifier, SnesPeripheral::DualJustifier] {
+        let dual = kind == SnesPeripheral::DualJustifier;
+        let mut sys = fixture(LOROM);
+        assert!(sys.snes_set_peripheral(1, kind));
+        assert!(sys.snes_gun(false, blue));
+        assert_eq!(sys.snes_gun(true, pink), dual);
+
+        run_to_gun_dot(&mut sys, 10 * 1364 + 56 * 4 + 1);
+        assert_gun_counters(&mut sys, 56, 10);
+        let flags = if dual { 0x98 } else { 0x88 };
+        assert_eq!(peripheral_report(&mut sys, 0x4017, 32), 0x000e_5500 | flags);
+        assert_eq!(sys.machine.sys.read(0x4017) & 3, 1);
+
+        run_to_gun_dot(&mut sys, FIELD + 20 * 1364 + 88 * 4);
+        assert_eq!(sys.machine.sys.read(0x213f) & 0x40, 0);
+        run_to_gun_dot(&mut sys, FIELD + 20 * 1364 + 88 * 4 + 1);
+        if dual {
+            assert_gun_counters(&mut sys, 88, 20);
+        } else {
+            assert_eq!(sys.machine.sys.read(0x213f) & 0x40, 0);
+        }
+        assert_eq!(
+            peripheral_report(&mut sys, 0x4017, 32),
+            0x000e_5500 | (flags & !8)
+        );
+
+        // WRIO falling edge latches immediately, then disarms the sensor.
+        sys.machine.sys.write(0x4201, 0, 0, false);
+        assert_ne!(sys.machine.sys.read(0x213f) & 0x40, 0);
+        run_to_gun_dot(&mut sys, 2 * FIELD - 4 + 10 * 1364 + 56 * 4 + 1);
+        sys.machine.sys.write(0x4201, 0x80, 0, false);
+        assert_gun_counters(&mut sys, 88, 20);
+    }
+}

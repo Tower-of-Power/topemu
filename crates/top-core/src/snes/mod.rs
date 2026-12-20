@@ -25,6 +25,7 @@ mod io;
 mod ipl;
 mod machine;
 mod math;
+mod peripheral;
 mod ppu;
 mod scheduler;
 mod state;
@@ -83,6 +84,7 @@ pub use debug::{
 };
 pub use ipl::{BootMode, IplError, IplIdentity, IplRequest};
 pub use machine::{BusBeat, Machine, Scalars};
+pub use peripheral::{SnesGunInput, SnesMouseInput, SnesPeripheral};
 pub use scheduler::{
     DebugObserver, DebugRequest, DebugStop, Resume, SNES_VIDEO_SOURCE, StopOutcome, StopReasons,
 };

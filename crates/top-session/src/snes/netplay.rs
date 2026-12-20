@@ -14,10 +14,18 @@ use top_state::StateHash;
 
 use crate::state::Buffer;
 
-use super::{SnesFirmwareClass, SnesSession};
+use super::{
+    SnesFirmwareClass, SnesGunInput, SnesMouseInput, SnesMovieError, SnesPeripheral, SnesSession,
+    movie::{Reader, encode_gun, encode_mouse},
+};
 
 const WIRE_MODE_TWO_PAD: u8 = 0x00;
 const WIRE_MODE_MULTITAP: u8 = 0x01;
+const WIRE_MODE_MOUSE: u8 = 0x02;
+const WIRE_MODE_SCOPE: u8 = 0x03;
+const WIRE_MODE_JUSTIFIER: u8 = 0x04;
+const WIRE_MODE_DUAL_JUSTIFIER: u8 = 0x05;
+const WIRE_PORT1_MOUSE: u8 = 0x80;
 
 /// Peer identity exchanged during the SNES netplay handshake.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -35,6 +43,7 @@ pub struct SnesPeerIdentity {
     pub normalized_media_sha256: [u8; 32],
     pub initial_sram_sha256: [u8; 32],
     pub multitap_port2: bool,
+    pub peripherals: [SnesPeripheral; 2],
     pub ranked: bool,
     pub machine_altering_active: bool,
 }
@@ -51,6 +60,7 @@ pub enum SnesNetplayMismatch {
     Media,
     InitialSram,
     Multitap,
+    Peripherals,
     MachineFingerprint,
     RankedMode,
     OpenIplRefusedForRanked,
@@ -109,6 +119,9 @@ impl SnesPeerIdentity {
         if self.multitap_port2 != peer.multitap_port2 {
             return Err(SnesNetplayMismatch::Multitap);
         }
+        if self.peripherals != peer.peripherals {
+            return Err(SnesNetplayMismatch::Peripherals);
+        }
         if self.machine_fingerprint != peer.machine_fingerprint {
             return Err(SnesNetplayMismatch::MachineFingerprint);
         }
@@ -123,12 +136,23 @@ pub enum SnesPort2Input {
     Standard(Option<u16>),
     /// Super Multitap in Port 2 hosting Players 2–5 (`None` = empty sub-port).
     Multitap([Option<u16>; 4]),
+    Mouse(SnesMouseInput),
+    SuperScope(SnesGunInput),
+    Justifier(SnesGunInput),
+    DualJustifier([SnesGunInput; 2]),
+}
+
+/// Port-1 controller payload for one netplay field.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SnesPort1Input {
+    Standard(Option<u16>),
+    Mouse(SnesMouseInput),
 }
 
 /// Complete SNES controller and reset state for one netplay field.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SnesNetplayInput {
-    pub port1: Option<u16>,
+    pub port1: SnesPort1Input,
     pub port2: SnesPort2Input,
     pub warm_reset: bool,
 }
@@ -136,7 +160,7 @@ pub struct SnesNetplayInput {
 impl Default for SnesNetplayInput {
     fn default() -> Self {
         Self {
-            port1: Some(0),
+            port1: SnesPort1Input::Standard(Some(0)),
             port2: SnesPort2Input::Standard(Some(0)),
             warm_reset: false,
         }
@@ -149,6 +173,7 @@ pub enum SnesNetplayError {
     Truncated,
     InvalidMode(u8),
     InvalidFlags(u8),
+    InvalidPeripheralData,
     TrailingBytes,
     State(StateError),
     RunStopped,
@@ -165,7 +190,7 @@ impl SnesNetplayInput {
     #[must_use]
     pub const fn idle(multitap: bool) -> Self {
         Self {
-            port1: Some(0),
+            port1: SnesPort1Input::Standard(Some(0)),
             port2: if multitap {
                 SnesPort2Input::Multitap([Some(0); 4])
             } else {
@@ -178,21 +203,38 @@ impl SnesNetplayInput {
     /// Encode this field's input deterministically with explicit mode tag.
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(17);
-        let reset_flag = u8::from(self.warm_reset);
+        let mut out = Vec::with_capacity(23);
+        let mode = match self.port2 {
+            SnesPort2Input::Standard(_) => WIRE_MODE_TWO_PAD,
+            SnesPort2Input::Multitap(_) => WIRE_MODE_MULTITAP,
+            SnesPort2Input::Mouse(_) => WIRE_MODE_MOUSE,
+            SnesPort2Input::SuperScope(_) => WIRE_MODE_SCOPE,
+            SnesPort2Input::Justifier(_) => WIRE_MODE_JUSTIFIER,
+            SnesPort2Input::DualJustifier(_) => WIRE_MODE_DUAL_JUSTIFIER,
+        };
+        let port1_mouse = matches!(self.port1, SnesPort1Input::Mouse(_));
+        out.extend([
+            mode | if port1_mouse { WIRE_PORT1_MOUSE } else { 0 },
+            u8::from(self.warm_reset),
+        ]);
+        match self.port1 {
+            SnesPort1Input::Standard(pad) => encode_opt_pad(pad, &mut out),
+            SnesPort1Input::Mouse(input) => encode_mouse(input, &mut out),
+        }
         match self.port2 {
-            SnesPort2Input::Standard(pad2) => {
-                out.push(WIRE_MODE_TWO_PAD);
-                out.push(reset_flag);
-                encode_opt_pad(self.port1, &mut out);
-                encode_opt_pad(pad2, &mut out);
-            }
+            SnesPort2Input::Standard(pad) => encode_opt_pad(pad, &mut out),
             SnesPort2Input::Multitap(subports) => {
-                out.push(WIRE_MODE_MULTITAP);
-                out.push(reset_flag);
-                encode_opt_pad(self.port1, &mut out);
                 for pad in subports {
                     encode_opt_pad(pad, &mut out);
+                }
+            }
+            SnesPort2Input::Mouse(input) => encode_mouse(input, &mut out),
+            SnesPort2Input::SuperScope(input) | SnesPort2Input::Justifier(input) => {
+                encode_gun(input, &mut out)
+            }
+            SnesPort2Input::DualJustifier(guns) => {
+                for input in guns {
+                    encode_gun(input, &mut out);
                 }
             }
         }
@@ -211,8 +253,15 @@ impl SnesNetplayInput {
             return Err(SnesNetplayError::InvalidFlags(flags));
         }
         let warm_reset = flags == 1;
-        let port1 = decode_opt_pad(bytes, &mut pos)?;
-        let port2 = match mode {
+        let port1 = if mode & WIRE_PORT1_MOUSE == 0 {
+            SnesPort1Input::Standard(decode_opt_pad(bytes, &mut pos)?)
+        } else {
+            let mut reader = Reader { bytes, pos };
+            let input = reader.mouse().map_err(peripheral_error)?;
+            pos = reader.pos;
+            SnesPort1Input::Mouse(input)
+        };
+        let port2 = match mode & !WIRE_PORT1_MOUSE {
             WIRE_MODE_TWO_PAD => SnesPort2Input::Standard(decode_opt_pad(bytes, &mut pos)?),
             WIRE_MODE_MULTITAP => {
                 let mut subports = [None; 4];
@@ -220,6 +269,15 @@ impl SnesNetplayInput {
                     *slot = decode_opt_pad(bytes, &mut pos)?;
                 }
                 SnesPort2Input::Multitap(subports)
+            }
+            tag @ (WIRE_MODE_MOUSE
+            | WIRE_MODE_SCOPE
+            | WIRE_MODE_JUSTIFIER
+            | WIRE_MODE_DUAL_JUSTIFIER) => {
+                let mut reader = Reader { bytes, pos };
+                let input = decode_port2_peripheral(tag, &mut reader).map_err(peripheral_error)?;
+                pos = reader.pos;
+                input
             }
             other => return Err(SnesNetplayError::InvalidMode(other)),
         };
@@ -231,6 +289,27 @@ impl SnesNetplayInput {
             port2,
             warm_reset,
         })
+    }
+}
+
+fn decode_port2_peripheral(
+    tag: u8,
+    reader: &mut Reader<'_>,
+) -> Result<SnesPort2Input, SnesMovieError> {
+    Ok(match tag {
+        WIRE_MODE_MOUSE => SnesPort2Input::Mouse(reader.mouse()?),
+        WIRE_MODE_SCOPE => SnesPort2Input::SuperScope(reader.gun()?),
+        WIRE_MODE_JUSTIFIER => SnesPort2Input::Justifier(reader.gun()?),
+        WIRE_MODE_DUAL_JUSTIFIER => SnesPort2Input::DualJustifier([reader.gun()?, reader.gun()?]),
+        other => return Err(SnesMovieError::InvalidTag(other)),
+    })
+}
+
+fn peripheral_error(error: SnesMovieError) -> SnesNetplayError {
+    if error == SnesMovieError::Truncated {
+        SnesNetplayError::Truncated
+    } else {
+        SnesNetplayError::InvalidPeripheralData
     }
 }
 
@@ -464,7 +543,7 @@ impl SnesNetplaySession {
                 .inputs
                 .get(&replay_idx)
                 .copied()
-                .unwrap_or_else(|| SnesNetplayInput::idle(self.session.multitap_enabled()));
+                .unwrap_or_else(|| self.session.idle_netplay_input());
             let phase = if replay_idx == field {
                 ExecutionPhase::Replay
             } else {

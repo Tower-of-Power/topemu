@@ -69,9 +69,10 @@ mod tests;
 pub use movie::{SnesInputEvent, SnesMovie, SnesMovieEntry, SnesMovieError};
 pub use netplay::{
     SnesNetplayError, SnesNetplayInput, SnesNetplayMismatch, SnesNetplayOutcome, SnesNetplayPolicy,
-    SnesNetplaySession, SnesPeerIdentity, SnesPort2Input, SnesResyncReason,
+    SnesNetplaySession, SnesPeerIdentity, SnesPort1Input, SnesPort2Input, SnesResyncReason,
 };
 pub use saves::SnesSaveKey;
+pub use top_core::snes::{SnesGunInput, SnesMouseInput, SnesPeripheral};
 
 /// Console region metadata and default video standard when board is Auto (read at boot).
 pub const SNES_REGION_KEY: &str = "snes.region";
@@ -79,14 +80,99 @@ pub const SNES_REGION_KEY: &str = "snes.region";
 pub const SNES_BOARD_KEY: &str = "snes.board";
 /// Run-ahead prediction depth in fields (`0`, `1`, `2`; refused under claims).
 pub const SNES_RUN_AHEAD_KEY: &str = "snes.run_ahead";
-/// Controller Port-2 attachment (`pad` or `multitap`).
+/// Controller Port-1 attachment.
+pub const SNES_PORT1_KEY: &str = "snes.port1";
+/// Controller Port-2 attachment.
 pub const SNES_PORT2_KEY: &str = "snes.port2";
+/// Controller attachment options in physical port order.
+pub const SNES_PORT_KEYS: [&str; 2] = [SNES_PORT1_KEY, SNES_PORT2_KEY];
 /// S-SMP IPL boot ROM selection (`open-ipl` default or `stock-ipl`; read at boot).
 pub const SNES_IPL_KEY: &str = "snes.ipl";
 
 /// Libretro-compatible Port device IDs for SNES.
 pub const SNES_JOYPAD: u32 = 1;
 pub const SNES_MULTITAP: u32 = 0x101;
+pub const SNES_MOUSE: u32 = 2;
+pub const SNES_SUPER_SCOPE: u32 = 0x104;
+pub const SNES_JUSTIFIER: u32 = 0x204;
+pub const SNES_DUAL_JUSTIFIER: u32 = 0x304;
+
+const PERIPHERALS: [(SnesPeripheral, u32, &str, &str); 6] = [
+    (SnesPeripheral::Pad, SNES_JOYPAD, "pad", "SNES Controller"),
+    (SnesPeripheral::Mouse, SNES_MOUSE, "mouse", "SNES Mouse"),
+    (
+        SnesPeripheral::Multitap,
+        SNES_MULTITAP,
+        "multitap",
+        "Super Multitap (Players 2–5)",
+    ),
+    (
+        SnesPeripheral::SuperScope,
+        SNES_SUPER_SCOPE,
+        "super-scope",
+        "Super Scope",
+    ),
+    (
+        SnesPeripheral::Justifier,
+        SNES_JUSTIFIER,
+        "justifier",
+        "Justifier",
+    ),
+    (
+        SnesPeripheral::DualJustifier,
+        SNES_DUAL_JUSTIFIER,
+        "dual-justifier",
+        "Dual Justifier",
+    ),
+];
+
+/// Parse an attachment option for physical port 1 or 2 (zero-based).
+#[must_use]
+pub fn snes_peripheral_from_option(port: usize, value: &str) -> Option<SnesPeripheral> {
+    let count = match port {
+        0 => 2,
+        1 => PERIPHERALS.len(),
+        _ => return None,
+    };
+    PERIPHERALS
+        .iter()
+        .take(count)
+        .find(|row| row.2 == value)
+        .map(|row| row.0)
+}
+
+fn peripheral_key(kind: SnesPeripheral) -> &'static str {
+    PERIPHERALS
+        .iter()
+        .find(|row| row.0 == kind)
+        .map_or("pad", |row| row.2)
+}
+
+fn port_devices() -> impl Iterator<Item = PortDevice> {
+    PERIPHERALS.into_iter().map(|(_, id, _, label)| PortDevice {
+        id,
+        label: label.into(),
+    })
+}
+
+fn port_option(port2: bool) -> OptionDef {
+    OptionDef {
+        key: (if port2 { SNES_PORT2_KEY } else { SNES_PORT1_KEY }).into(),
+        label: (if port2 { "Controller Port 2" } else { "Controller Port 1" }).into(),
+        description: (if port2 {
+            "Mouse: Ctrl+Shift+M captures or releases the pointer. Super Scope: left fires, right is Cursor, middle toggles Turbo, Enter pauses. Justifier: left fires and Enter starts. With Dual Justifier, right fires Pink and C starts Pink."
+        } else {
+            "Mouse: Ctrl+Shift+M captures or releases the pointer."
+        }).into(),
+        category: Some("controls".into()),
+        values: PERIPHERALS.into_iter().take(if port2 { 6 } else { 2 })
+            .map(|(_, _, key, label)| OptionValue { key: key.into(), label: label.into() })
+            .collect(),
+        default: "pad".into(),
+        takes_effect_on_load: false,
+        enhancement: Some(EnhancementClass::Configuration),
+    }
+}
 
 const MAX_WIDTH: u32 = 512;
 const MAX_HEIGHT: u32 = 478;
@@ -150,6 +236,7 @@ pub struct SnesReplayIdentity {
     pub initial_sram_sha256: [u8; 32],
     pub rtc_boot: Option<RtcBootPolicy>,
     pub multitap_port2: bool,
+    pub peripherals: [SnesPeripheral; 2],
     pub cheats_active: bool,
     pub machine_altering_active: bool,
 }
@@ -178,8 +265,8 @@ pub struct SnesBoot<'a> {
     pub instance: NonZeroU64,
     pub ipl: IplRequest<'a>,
     pub mode: BootMode,
-    /// Attach the Port-2 Super Multitap (Players 2–5) at cold boot.
-    pub multitap_port2: bool,
+    /// Physical controller attachments in port order at cold boot.
+    pub peripherals: [SnesPeripheral; 2],
     /// Any machine-altering options active at boot (refused under claims).
     pub machine_altering_options: Vec<String>,
 }
@@ -189,6 +276,7 @@ pub struct SnesBoot<'a> {
 pub enum SnesBootError {
     Machine(BootError),
     InitialSram(top_core::StateError),
+    InvalidPeripheral,
 }
 
 struct Picture {
@@ -288,8 +376,7 @@ pub struct SnesSession {
     option_defs: Vec<OptionDef>,
     info: CoreInfo,
     caps: SessionCaps,
-    port1_devices: [PortDevice; 1],
-    port2_devices: [PortDevice; 2],
+    port_devices: Vec<PortDevice>,
     profiling: Option<top_core::profile::Callbacks>,
     #[cfg(test)]
     test_claim_ipl_override: Option<IplIdentity>,
@@ -356,8 +443,10 @@ impl SnesSession {
                 .snes_import_initial_sram(sram)
                 .map_err(SnesBootError::InitialSram)?;
         }
-        if boot.multitap_port2 {
-            system.snes_set_multitap(true);
+        for (port, kind) in boot.peripherals.into_iter().enumerate() {
+            if !system.snes_set_peripheral(port, kind) {
+                return Err(SnesBootError::InvalidPeripheral);
+            }
         }
         let mut session = Self::from_system(system, boot.battery_backed);
         session.machine_altering_options = boot.machine_altering_options;
@@ -458,20 +547,7 @@ impl SnesSession {
                 preserves_state_on_load_failure: true,
                 ..SessionCaps::default()
             },
-            port1_devices: [PortDevice {
-                id: SNES_JOYPAD,
-                label: "SNES Controller".into(),
-            }],
-            port2_devices: [
-                PortDevice {
-                    id: SNES_JOYPAD,
-                    label: "SNES Controller".into(),
-                },
-                PortDevice {
-                    id: SNES_MULTITAP,
-                    label: "Super Multitap (Players 2–5)".into(),
-                },
-            ],
+            port_devices: port_devices().collect(),
             profiling: None,
             #[cfg(test)]
             test_claim_ipl_override: None,
@@ -554,6 +630,18 @@ impl SnesSession {
         self.picture.pres
     }
 
+    /// Map the rendered picture to the light guns' low-resolution beam grid.
+    #[must_use]
+    pub fn gun_geometry(&self) -> Option<top_host_api::GunGeometry> {
+        let frame = self.retained_picture()?;
+        let visible_lines = self.picture.pres?.visible_lines;
+        Some(top_host_api::GunGeometry {
+            source: [frame.width, frame.height],
+            active: [0, 0, frame.width, frame.height],
+            beam: [256, visible_lines],
+        })
+    }
+
     #[must_use]
     pub fn retained_picture(&self) -> Option<FrameRef<'_>> {
         self.picture.frame()
@@ -621,6 +709,7 @@ impl SnesSession {
             normalized_media_sha256: self.system.snes_media_digest(),
             initial_sram_sha256: self.initial_sram_sha256,
             multitap_port2: self.system.snes_multitap_enabled(),
+            peripherals: self.identity.peripherals,
             ranked,
             machine_altering_active: self.machine_altering_active(),
         }
@@ -952,6 +1041,22 @@ impl SnesSession {
                     return Err(EventError::Unsupported);
                 }
             }
+            SnesInputEvent::Peripheral { port, kind } => {
+                if !self.system.snes_set_peripheral(usize::from(port), kind) {
+                    return Err(EventError::Unsupported);
+                }
+                self.refresh_identity();
+            }
+            SnesInputEvent::Mouse { port, input } => {
+                if !self.system.snes_mouse(usize::from(port), input) {
+                    return Err(EventError::Unsupported);
+                }
+            }
+            SnesInputEvent::Gun { secondary, input } => {
+                if !self.system.snes_gun(secondary, input) {
+                    return Err(EventError::Unsupported);
+                }
+            }
             SnesInputEvent::Reset => {
                 let reset_edge = if at.domain == top_host_api::DomainId::SnesMaster {
                     at
@@ -971,24 +1076,74 @@ impl SnesSession {
         Ok(())
     }
 
+    pub(super) fn idle_netplay_input(&self) -> SnesNetplayInput {
+        let [kind1, kind2] = self.identity.peripherals;
+        let port1 = if kind1 == SnesPeripheral::Mouse {
+            SnesPort1Input::Mouse(SnesMouseInput::default())
+        } else {
+            SnesPort1Input::Standard(Some(0))
+        };
+        let port2 = match kind2 {
+            SnesPeripheral::Pad => SnesPort2Input::Standard(Some(0)),
+            SnesPeripheral::Multitap => SnesPort2Input::Multitap([Some(0); 4]),
+            SnesPeripheral::Mouse => SnesPort2Input::Mouse(SnesMouseInput::default()),
+            SnesPeripheral::SuperScope => SnesPort2Input::SuperScope(SnesGunInput::default()),
+            SnesPeripheral::Justifier => SnesPort2Input::Justifier(SnesGunInput::default()),
+            SnesPeripheral::DualJustifier => {
+                SnesPort2Input::DualJustifier([SnesGunInput::default(); 2])
+            }
+        };
+        SnesNetplayInput {
+            port1,
+            port2,
+            warm_reset: false,
+        }
+    }
+
     pub(super) fn apply_netplay_input(&mut self, input: SnesNetplayInput) {
-        let _ = self.system.snes_pad(0, input.port1);
+        let kind1 = match input.port1 {
+            SnesPort1Input::Standard(_) => SnesPeripheral::Pad,
+            SnesPort1Input::Mouse(_) => SnesPeripheral::Mouse,
+        };
+        let kind2 = match input.port2 {
+            SnesPort2Input::Standard(_) => SnesPeripheral::Pad,
+            SnesPort2Input::Multitap(_) => SnesPeripheral::Multitap,
+            SnesPort2Input::Mouse(_) => SnesPeripheral::Mouse,
+            SnesPort2Input::SuperScope(_) => SnesPeripheral::SuperScope,
+            SnesPort2Input::Justifier(_) => SnesPeripheral::Justifier,
+            SnesPort2Input::DualJustifier(_) => SnesPeripheral::DualJustifier,
+        };
+        if self.identity.peripherals != [kind1, kind2] {
+            let _ = self.system.snes_set_peripheral(0, kind1);
+            let _ = self.system.snes_set_peripheral(1, kind2);
+            self.refresh_identity();
+        }
+        match input.port1 {
+            SnesPort1Input::Standard(pad) => {
+                let _ = self.system.snes_pad(0, pad);
+            }
+            SnesPort1Input::Mouse(mouse) => {
+                let _ = self.system.snes_mouse(0, mouse);
+            }
+        }
         match input.port2 {
-            SnesPort2Input::Standard(pad2) => {
-                if self.system.snes_multitap_enabled() {
-                    self.system.snes_set_multitap(false);
-                    self.refresh_identity();
-                }
-                let _ = self.system.snes_pad(1, pad2);
+            SnesPort2Input::Standard(pad) => {
+                let _ = self.system.snes_pad(1, pad);
             }
             SnesPort2Input::Multitap(subports) => {
-                if !self.system.snes_multitap_enabled() {
-                    self.system.snes_set_multitap(true);
-                    self.refresh_identity();
-                }
                 for (idx, pad) in subports.into_iter().enumerate() {
                     let _ = self.system.snes_multitap_pad(idx, pad);
                 }
+            }
+            SnesPort2Input::Mouse(mouse) => {
+                let _ = self.system.snes_mouse(1, mouse);
+            }
+            SnesPort2Input::SuperScope(gun) | SnesPort2Input::Justifier(gun) => {
+                let _ = self.system.snes_gun(false, gun);
+            }
+            SnesPort2Input::DualJustifier([blue, pink]) => {
+                let _ = self.system.snes_gun(false, blue);
+                let _ = self.system.snes_gun(true, pink);
             }
         }
         if input.warm_reset {
@@ -1313,6 +1468,7 @@ fn build_identity(
         initial_sram_sha256,
         rtc_boot: system.snes_rtc_boot_policy(),
         multitap_port2: system.snes_multitap_enabled(),
+        peripherals: [0, 1].map(|port| system.snes_peripheral(port).unwrap_or_default()),
         cheats_active,
         machine_altering_active,
     }
@@ -1421,13 +1577,36 @@ impl CoreSession for SnesSession {
                 self.set_run_ahead(depth);
                 Ok(())
             }
-            HostEventKind::Option { key, value } if key == SNES_PORT2_KEY => {
-                let enabled = match value.as_str() {
-                    "pad" => false,
-                    "multitap" => true,
-                    _ => return Err(EventError::Unsupported),
+            HostEventKind::Option { key, value } if SNES_PORT_KEYS.contains(&key.as_str()) => {
+                let port = u8::from(key == SNES_PORT2_KEY);
+                let kind = snes_peripheral_from_option(usize::from(port), &value)
+                    .ok_or(EventError::Unsupported)?;
+                self.submit_input(at, SnesInputEvent::Peripheral { port, kind })
+            }
+            HostEventKind::Mouse {
+                port,
+                dx,
+                dy,
+                buttons,
+            } if port <= 1 => {
+                let port = u8::try_from(port).map_err(|_| EventError::Unsupported)?;
+                let input = SnesMouseInput {
+                    dx,
+                    dy: dy.saturating_neg(),
+                    buttons: buttons & 3,
                 };
-                self.submit_input(at, SnesInputEvent::Port2Multitap { enabled })
+                self.submit_input(at, SnesInputEvent::Mouse { port, input })
+            }
+            HostEventKind::Gun {
+                port: 1,
+                secondary,
+                input,
+            } => {
+                let input = SnesGunInput {
+                    aim: (!input.offscreen).then_some([input.x, input.y]),
+                    buttons: input.buttons,
+                };
+                self.submit_input(at, SnesInputEvent::Gun { secondary, input })
             }
             _ => Err(EventError::Unsupported),
         }
@@ -1504,12 +1683,12 @@ impl CoreSession for SnesSession {
             ),
             (SNES_IPL_KEY.into(), firmware.as_str().into()),
             (
+                SNES_PORT1_KEY.into(),
+                peripheral_key(self.identity.peripherals[0]).into(),
+            ),
+            (
                 SNES_PORT2_KEY.into(),
-                if self.system.snes_multitap_enabled() {
-                    "multitap".into()
-                } else {
-                    "pad".into()
-                },
+                peripheral_key(self.identity.peripherals[1]).into(),
             ),
             (
                 "snes.normalized_media_sha256".into(),
@@ -1561,11 +1740,8 @@ impl OptionSet for SnesSession {
                 Some(1) => "1",
                 Some(_) => "2",
             }),
-            SNES_PORT2_KEY => Some(if self.system.snes_multitap_enabled() {
-                "multitap"
-            } else {
-                "pad"
-            }),
+            SNES_PORT1_KEY => Some(peripheral_key(self.identity.peripherals[0])),
+            SNES_PORT2_KEY => Some(peripheral_key(self.identity.peripherals[1])),
             SNES_IPL_KEY => Some(SnesFirmwareClass::from_ipl(self.effective_ipl()).as_str()),
             _ => None,
         }
@@ -1575,42 +1751,35 @@ impl OptionSet for SnesSession {
 impl PortSet for SnesSession {
     fn devices(&self, port: u32) -> &[PortDevice] {
         match port {
-            0 => &self.port1_devices,
-            1 => &self.port2_devices,
+            0 => self.port_devices.get(..2).unwrap_or_default(),
+            1 => &self.port_devices,
             _ => &[],
         }
     }
 
     fn device(&self, port: u32) -> Option<u32> {
-        match port {
-            0 => Some(SNES_JOYPAD),
-            1 => Some(if self.system.snes_multitap_enabled() {
-                SNES_MULTITAP
-            } else {
-                SNES_JOYPAD
-            }),
-            _ => None,
-        }
+        let kind = self.system.snes_peripheral(usize::try_from(port).ok()?)?;
+        PERIPHERALS
+            .iter()
+            .find(|row| row.0 == kind)
+            .map(|row| row.1)
     }
 
     fn set_device(&mut self, port: u32, device: u32) -> Result<(), ControlError> {
-        if self.claim == Some(IntegrityClaim::Verify) {
-            return Err(ControlError::Refused);
-        }
-        match (port, device) {
-            (0, SNES_JOYPAD) => Ok(()),
-            (1, SNES_JOYPAD) => {
-                self.system.snes_set_multitap(false);
-                self.refresh_identity();
-                Ok(())
-            }
-            (1, SNES_MULTITAP) => {
-                self.system.snes_set_multitap(true);
-                self.refresh_identity();
-                Ok(())
-            }
-            _ => Err(ControlError::Unsupported),
-        }
+        let port = u8::try_from(port).map_err(|_| ControlError::Unsupported)?;
+        let kind = PERIPHERALS
+            .iter()
+            .find(|row| row.1 == device)
+            .map(|row| row.0)
+            .ok_or(ControlError::Unsupported)?;
+        self.submit_input(self.cut(), SnesInputEvent::Peripheral { port, kind })
+            .map_err(|err| {
+                if err == EventError::Refused {
+                    ControlError::Refused
+                } else {
+                    ControlError::Unsupported
+                }
+            })
     }
 }
 
@@ -1781,26 +1950,8 @@ pub fn snes_option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
             takes_effect_on_load: true,
             enhancement: Some(EnhancementClass::Configuration),
         },
-        OptionDef {
-            key: SNES_PORT2_KEY.into(),
-            label: "Controller Port 2".into(),
-            description: "Standard SNES controller or 4-player Super Multitap (Players 2–5)."
-                .into(),
-            category: Some("controls".into()),
-            values: vec![
-                OptionValue {
-                    key: "pad".into(),
-                    label: "SNES Controller".into(),
-                },
-                OptionValue {
-                    key: "multitap".into(),
-                    label: "Super Multitap (Players 2–5)".into(),
-                },
-            ],
-            default: "pad".into(),
-            takes_effect_on_load: false,
-            enhancement: Some(EnhancementClass::Configuration),
-        },
+        port_option(false),
+        port_option(true),
         OptionDef {
             key: SNES_RUN_AHEAD_KEY.into(),
             label: "Run-ahead".into(),

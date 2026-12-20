@@ -4,7 +4,7 @@
 use alloc::{string::String, vec::Vec};
 
 use super::{
-    DmaChannel, Snes,
+    DmaChannel, Snes, SnesGunInput, SnesMouseInput, SnesPeripheral,
     cart::{self, Mapper, NecBusMap, NecBusTarget, Select, mirror},
     chips::{
         bsx_st::{
@@ -856,10 +856,76 @@ impl System<Snes> {
         self.machine.sys.state.io.pad.get(port).copied()
     }
 
+    /// Select a controller attachment on port 0 or 1.
+    #[must_use]
+    pub fn snes_set_peripheral(&mut self, port: usize, kind: SnesPeripheral) -> bool {
+        let io = &mut self.machine.sys.state.io;
+        let [first, second] = &mut io.peripherals;
+        match (port, kind) {
+            (0, SnesPeripheral::Pad | SnesPeripheral::Mouse) => first.set_kind(kind),
+            (1, SnesPeripheral::Multitap) => {
+                io.multitap = true;
+                second.set_kind(SnesPeripheral::Pad);
+            }
+            (1, _) => {
+                io.multitap = false;
+                second.set_kind(kind);
+            }
+            _ => return false,
+        }
+        self.debug_epoch = self.debug_epoch.wrapping_add(1);
+        true
+    }
+
+    /// The current physical controller attachment.
+    #[must_use]
+    pub fn snes_peripheral(&self, port: usize) -> Option<SnesPeripheral> {
+        let io = &self.machine.sys.state.io;
+        if port == 1 && io.multitap {
+            Some(SnesPeripheral::Multitap)
+        } else {
+            io.peripherals.get(port).map(|p| p.kind)
+        }
+    }
+
+    /// Add raw motion and set button levels for the selected Mouse.
+    #[must_use]
+    pub fn snes_mouse(&mut self, port: usize, input: SnesMouseInput) -> bool {
+        let Some(peripheral) = self.machine.sys.state.io.peripherals.get_mut(port) else {
+            return false;
+        };
+        if peripheral.kind != SnesPeripheral::Mouse {
+            return false;
+        }
+        peripheral.mouse_input(input);
+        self.debug_epoch = self.debug_epoch.wrapping_add(1);
+        true
+    }
+
+    /// Update the Scope or Blue/Pink Justifier attached to Port 2.
+    #[must_use]
+    pub fn snes_gun(&mut self, secondary: bool, input: SnesGunInput) -> bool {
+        let [_, port] = &mut self.machine.sys.state.io.peripherals;
+        match (port.kind, secondary) {
+            (SnesPeripheral::SuperScope | SnesPeripheral::Justifier, false)
+            | (SnesPeripheral::DualJustifier, _) => {
+                let [blue, pink] = &mut port.guns;
+                *if secondary { pink } else { blue } = input;
+                self.debug_epoch = self.debug_epoch.wrapping_add(1);
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Attach or detach the Port-2 Super Multitap (4 sub-ports, Players 2–5).
     pub fn snes_set_multitap(&mut self, enabled: bool) {
-        self.machine.sys.state.io.multitap = enabled;
-        self.debug_epoch = self.debug_epoch.wrapping_add(1);
+        let kind = if enabled {
+            SnesPeripheral::Multitap
+        } else {
+            SnesPeripheral::Pad
+        };
+        let _ = self.snes_set_peripheral(1, kind);
     }
 
     /// Whether the Port-2 Super Multitap is currently attached.
