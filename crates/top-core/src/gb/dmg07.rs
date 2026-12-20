@@ -187,12 +187,12 @@
 //!    adjustment.
 //! 4. **Powered-off GBA/GBA SP electrical interference (hardware note).**
 //!    Hardware tests on `gbdk-gb-4-player` \[2] (`README.md:54–59`,
-//!    `dmg-07 4 player hardware notes.md:4–6`) document that leaving a
-//!    powered-off GBA or GBA SP with a cartridge inserted plugged into ports
-//!    2–4 pulls/bleeds the serial lines and causes false `$FF` restart-to-Ping
-//!    triggers during Transmission phase. TopEmu models unconnected ports as
-//!    cleanly detached (`Empty`) by default and tracks the exact electrical
-//!    loading mechanism in `U-2079`.
+//!    `dmg-07 4 player hardware notes.md:4–6`, `single-source (gbdk-gb-4-player)`)
+//!    document that leaving a powered-off GBA or GBA SP with a cartridge
+//!    inserted plugged into ports 2–4 pulls/bleeds the serial lines and causes
+//!    false `$FF` restart-to-Ping triggers during Transmission phase. TopEmu
+//!    models unconnected ports as cleanly detached (`Empty`) by default and
+//!    tracks the exact electrical loading mechanism in `U-2079`.
 //!
 //! ## 2. Ping / Status phase (`$FE`, `STAT1..3`, `$88`, `RATE`, `SIZE`)
 //!
@@ -385,11 +385,12 @@
 //!    Ping phase or resets to default; baseline resets to power-on Ping
 //!    timing matching \[3]\[4]).
 //! 4. **Unaligned `$FF` and non-`$FF` repeat hazards.** Hardware observations
-//!    \[2] (`dmg-07 4 player hardware notes.md:33–53`) note that sending
-//!    `$FF` unaligned mid-packet can yield garbled bytes and altered cadence,
-//!    and hint that some other 3-byte repeating sequences may also upset the
-//!    MCU (`U-2077`). Baseline recognizes `$FF` restarts deterministically on
-//!    3+ consecutive `$FF` bytes without garbling.
+//!    \[2] (`dmg-07 4 player hardware notes.md:33–53`, `single-source
+//!    (gbdk-gb-4-player)`) note that sending `$FF` unaligned mid-packet can
+//!    yield garbled bytes and altered cadence, and hint that some other 3-byte
+//!    repeating sequences may also upset the MCU (`U-2077`). Baseline
+//!    recognizes `$FF` restarts deterministically on 3+ consecutive `$FF`
+//!    bytes without garbling.
 //! 5. **Hot disconnect and recovery.**
 //!    - **Seat A (P1) detached**: immediately removes hub power (`powered =
 //!      false`). While unpowered, the hub emits no `SCK` edges on any port;
@@ -459,16 +460,22 @@
 //!    - Verification against published Saleae captures \[2]\[4]:
 //!
 //!      ```text
-//!      Title / Capture          SIZE  RATE  Measured byte / pkg gap   Spec formula (ms)       Delta
-//!      -----------------------  ----  ----  ------------------------  ----------------------  ------
+//!      Title / Capture          SIZE  RATE  Measured byte / pkg gap   Spec formula (ms)       Delta (total period)
+//!      -----------------------  ----  ----  ------------------------  ----------------------  --------------------
 //!      F-1 Race                 4     $28   1.091 ms / 6.692 ms       1.091 ms / 6.586 ms     -0.4%
-//!      F1 Pole Position         4     $00   0.881 ms / 1.864 ms       0.881 ms / 1.869 ms     +0.03%
+//!      F1 Pole Position         4     $00   0.881 ms / 1.864 ms       0.881 ms / 1.740 ms     -0.7%
 //!      F-1 Hero GB '91          4     $FF   2.457 ms / 2.840 ms       2.458 ms / 2.841 ms     +0.04%
-//!      Top Rank Tennis          3     $85   1.722 ms / 2.105 ms       1.722 ms / 2.105 ms     +0.00%
-//!      Yoshi's Cookie           1     $F3   2.458 ms / 12.130 ms      2.458 ms / 12.115 ms    -0.07%
-//!      Wave Race / Faceball     1     $FF   2.458 ms / 24.101 ms      2.458 ms / 24.113 ms    +0.04%
-//!      Super R.C. Pro-Am        1     $F4   2.458 ms / 13.127 ms      2.458 ms / 13.115 ms    -0.06%
+//!      Top Rank Tennis          3     $85   1.722 ms / 2.105 ms       1.722 ms / 2.105 ms     -0.00%
+//!      Yoshi's Cookie           1     $F3   2.458 ms / 12.130 ms      2.458 ms / 12.114 ms    -0.08%
+//!      Wave Race / Faceball     1     $FF   2.458 ms / 24.101 ms      2.458 ms / 24.114 ms    +0.04%
+//!      Super R.C. Pro-Am        1     $F4   2.458 ms / 13.127 ms      2.458 ms / 13.114 ms    -0.06%
 //!      ```
+//!
+//!      For *F1 Pole Position* (`SIZE = 4, RATE = $00`), the formula gives
+//!      `burst = 256,019` ticks and `gap = max(285,213 - 256,019, 21,207) =
+//!      29,194` ticks (`1.740 ms`), `0.124 ms` (`-0.7%` of total period) under
+//!      the captured `1.864 ms` gap; the `RATE = $00` trailing residual is
+//!      tracked in `U-2076`.
 //!
 //! 4. **Crystal and ceramic-resonator drift considerations.** Real hardware
 //!    couples five independent oscillators: four console `4.194304 MHz` quartz
@@ -490,11 +497,12 @@
 //!    - **Contrast with `GbPair`**: in a 2-seat link cable session, one byte
 //!      takes `256..16,384` ticks (`0.015..0.977 ms`), completing well inside
 //!      a single `280,896`-tick slice. By contrast, a `DMG-07` packet period
-//!      (`284,730..700,586` ticks = `16.97..41.76 ms`) is **always longer**
-//!      than one `280,896`-tick slice and runs asynchronously to all four
-//!      independent LCDs. Consequently, delivery cuts routinely land
-//!      **mid-packet** or **mid-byte**, and some slices contain zero complete
-//!      packets while others span an entire 4-byte burst.
+//!      (`284,730` ticks = `16.97 ms` minimum in Ping phase `[80,048 + 204,682]`,
+//!      and `285,213..700,586` ticks = `17.00..41.76 ms` in Transmission phase)
+//!      is **always longer** than one `280,896`-tick slice and runs
+//!      asynchronously to all four independent LCDs. Consequently, delivery
+//!      cuts routinely land **mid-packet** or **mid-byte**, and some slices
+//!      contain zero complete packets while others span an entire 4-byte burst.
 //!    - Waiting for either "all 4 seats hit VBlank" or "next DMG-07 packet
 //!      end" would produce variable `17..42 ms` delivery intervals, stutter
 //!      48 kHz audio, and deadlock if any seat keeps `LCDC.7 = 0`. The fixed
