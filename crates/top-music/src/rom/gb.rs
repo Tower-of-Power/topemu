@@ -94,6 +94,9 @@ pub(super) fn export(
 }
 
 /// Standard Game Boy header complement checksum over `$0134..=$014C`.
+///
+/// # Panics
+/// Panics if `rom` is shorter than `0x014D` bytes.
 #[must_use]
 pub fn header_checksum(rom: &[u8]) -> u8 {
     rom[0x0134..=0x014C]
@@ -102,6 +105,9 @@ pub fn header_checksum(rom: &[u8]) -> u8 {
 }
 
 /// Standard Game Boy 16-bit big-endian global checksum over every byte except `$014E..$0150`.
+///
+/// # Panics
+/// Panics if `rom` is shorter than `0x0150` bytes.
 #[must_use]
 pub fn global_checksum(rom: &[u8]) -> u16 {
     rom[..0x014E]
@@ -122,6 +128,9 @@ pub fn read_fields(rom: &[u8]) -> Result<Vec<Vec<GbWrite>>, &'static str> {
 ///
 /// # Errors
 /// Returns a message when the header, checksums, player or stream are malformed.
+///
+/// # Panics
+/// Panics if the bank or ROMX address counters exceed their integer ranges.
 pub fn read_stream(rom: &[u8]) -> Result<(Vec<Vec<GbWrite>>, Option<usize>), &'static str> {
     validate_rom_shell(rom)?;
     let total_banks = rom.len() / BANK;

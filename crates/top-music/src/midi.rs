@@ -1075,7 +1075,8 @@ pub fn import_smf(bytes: &[u8], options: ImportOptions) -> Result<ImportResult, 
 }
 
 fn default_instrument(target: System, channel: usize) -> (u8, Instrument) {
-    // Kind tags: 0 = FM, 1 = PSG, 2 = YM2413, 3 = rhythm, 4 = TIA.
+    // Kind tags: 0 = FM, 1 = PSG, 2 = YM2413, 3 = rhythm, 4 = TIA,
+    // 5 = GB pulse, 6 = GB wave, 7 = GB noise.
     match target {
         System::A2600 => (
             4,

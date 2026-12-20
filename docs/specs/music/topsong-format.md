@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
-# Spec — .topsong and .topinst v6
+# Spec — .topsong and .topinst v8
 
 - Authority [ADR-0018 D6](../../adr/0018-music-editor.md#d6--three-versions)
 
@@ -9,10 +9,10 @@ Both formats use UTF-8 TOML. Four root keys are required.
 
 | Key | Value |
 |---|---|
-| `version` | Integer 6, the file schema |
+| `version` | Integer 8, the file schema |
 | `engine` | Integer 1, the playback semantics in [engine.md](engine.md) |
-| `render_profile` | `"md-va3-ntsc-v1"` or `"md-va3-pal-v1"`, selecting YM2612, Sega VDP PSG, VA3, the named clock, power-on chip state and the reference 48 kHz projection, `"ngcd-v1"` for Neo Geo CD, `"a2600-ntsc-v1"` or `"a2600-pal-v1"` for the Atari 2600, or `"ngp-v1"` for the Neo Geo Pocket |
-| `target` | `"md"`, `"sms"`, `"gg"`, `"sg1000"`, `"sms-fm"`, `"sms-fm-rhythm"`, `"ngcd"`, `"a2600"` or `"ngp"` |
+| `render_profile` | `"md-va3-ntsc-v1"` or `"md-va3-pal-v1"`, selecting YM2612, Sega VDP PSG, VA3, the named clock, power-on chip state and the reference 48 kHz projection, `"ngcd-v1"` for Neo Geo CD, `"neogeo-mvs-v1"` or `"neogeo-aes-v1"` for Neo Geo cartridge, `"a2600-ntsc-v1"` or `"a2600-pal-v1"` for the Atari 2600, `"ngp-v1"` for the Neo Geo Pocket, or `"gb-dmg-v1"` / `"gb-cgb-v1"` for the Game Boy / Game Boy Color |
+| `target` | `"md"`, `"sms"`, `"gg"`, `"sg1000"`, `"sms-fm"`, `"sms-fm-rhythm"`, `"ngcd"`, `"neogeo"`, `"a2600"`, `"ngp"` or `"gb"` |
 
 The 8-bit profiles share the native board audio feed and 48 kHz grid. Use
 `sms-ntsc-v1` or `sms-pal-v1` with `sms`, `gg-ntsc-v1` with `gg`,
@@ -34,6 +34,14 @@ The Neo Geo Pocket (`target = "ngp"`, `render_profile = "ngp-v1"`) models
 the stereo T6W28 PSG and the board's two 8-bit direct DACs on the
 12,288,000 Hz scheduler grid. It requires schema 6. Tone 1–3 and Noise use
 `psg` instruments; DAC L and DAC R use `dac` instruments.
+The Game Boy (`target = "gb"`, `render_profile = "gb-dmg-v1"` or
+`"gb-cgb-v1"`) models the 4-channel APU on the 16,777,216 Hz scheduler
+grid. It requires schema 8 and the `gb` instrument kind: `duty` (0–3),
+`volume` (0–15), `env_pace` (0–7), `env_up` (bool), optional `length`
+(0–255; masked to 6 bits on Pulse 1/2 and Noise), `sweep` (0–127, CH1
+`NR10`), `noise_short` (bool, CH4 7-bit LFSR), optional `wave` (16-byte
+CH3 Wave RAM array, defaulting to a 32-nibble triangle), and optional
+`macros` (`volume` 0–15, `arp`, `pitch`, `noise` 0–15).
 
 An ID is a string containing two uppercase hex digits (`00`–`FF`).
 IDs are scoped to their table. Table-like values below may use inline TOML
@@ -71,6 +79,7 @@ Both arrays use the target's channel order.
 | Neo Geo CD | FM1–FM4, SSG1–SSG3, ADPCM-A1–ADPCM-A6 |
 | Atari 2600 | AUD0, AUD1 |
 | Neo Geo Pocket | Tone 1, Tone 2, Tone 3, Noise, DAC L, DAC R |
+| Game Boy | Pulse 1, Pulse 2, Wave, Noise |
 
 Each order reference must resolve in its channel table. Reusing an ID on
 that channel links the pattern. An order lasts as long as its longest
@@ -95,6 +104,7 @@ the voice plays at the fixed ADPCM-A hardware rate.
 | `"adpcm-a"` | Same fields as DAC, for ADPCM-A1–A6 (Neo Geo CD). |
 | `"ym2413"` | `preset` 1–15 or 0 for a custom patch, `volume` (0–15). Preset 0 requires `custom`, the eight register bytes in address order. |
 | `"rhythm"` | `volume` (0–15). The channel selects one of the chip's five rhythm voices. |
+| `"gb"` | `volume` (0–15), optional `duty` (0–3), `env_pace` (0–7), `env_up` (bool), `length` (0–255), `sweep` (0–127), `noise_short` (bool), `wave` (`[u8; 16]`), and `macros`. |
 
 `operators` contains exactly four tables in musical O1–O4 order.
 Fields are integers except for boolean `am`.
@@ -196,7 +206,12 @@ target under schema 3 is rejected. Schema 5 adds the Atari 2600 target
 target under an older schema is rejected, and older projects migrate
 unchanged. Schema 6 adds the Neo Geo Pocket target (`"ngp"`) and the
 `ngp-v1` profile; an `ngp` target under an older schema is rejected, and
-older projects migrate unchanged. Newer schemas, engine versions and unknown profiles are rejected.
+older projects migrate unchanged. Schema 7 adds the Neo Geo cartridge
+target (`"neogeo"`, `neogeo-mvs-v1` / `neogeo-aes-v1`, `adpcm-b`); a
+`neogeo` target under an older schema is rejected. Schema 8 adds the Game
+Boy target (`"gb"`, `gb-dmg-v1` / `gb-cgb-v1`, `gb` instrument kind); a
+`gb` target under an older schema is rejected, and older projects migrate
+unchanged. Newer schemas, engine versions and unknown profiles are rejected.
 Saves use the current schema and keep the engine and profile unchanged.
 An engine upgrade is explicit.
 

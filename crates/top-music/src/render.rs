@@ -1,26 +1,25 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Canonical offline playback through the shared Mega Drive audio front end.
+//! Canonical offline 48 kHz playback through the shared board audio rigs
+//! (Mega Drive, SMS/GG/SG-1000, Neo Geo CD/AES/MVS, Atari 2600 TIA, Neo Geo
+//! Pocket, and Game Boy `top-gb-apu` via `top_sound_rig::gb::GbRig`).
 
-mod gb;
 mod resample;
 pub mod wav;
 
-pub use gb::GbChannel;
 pub use resample::resample_44100;
 
-use crate::{
-    Expansion, RenderProfile, Song, System,
-    compiler::{self, gb::GbWrite},
-};
+use crate::{Expansion, RenderProfile, Song, System, compiler};
 use std::fmt;
 use std::num::NonZeroU32;
 pub use top_sound_rig::a2600::TiaChannel;
+pub use top_sound_rig::gb::GbChannel;
 pub use top_sound_rig::neogeo::NeoGeoChannel;
 pub use top_sound_rig::ngcd::NgcdChannel;
 pub use top_sound_rig::sms::{OutputSource, SmsChannel};
 use top_sound_rig::{
     BoardRig, EventLog, SoundRig,
     a2600::{BOOT_LINES, TiaRig, TiaWrite},
+    gb::{self, GbRig, GbVariant, GbWrite},
     neogeo::{Board as NeoGeoBoard, NeoGeoRig, NeoGeoWrite},
     ngcd::{NgcdRig, NgcdWrite},
     ngp::{NgpRig, NgpWrite},
@@ -91,7 +90,7 @@ enum Events {
     NeoGeo(EventLog<NeoGeoWrite>, NeoGeoBoard, Vec<u8>, Option<Vec<u8>>),
     Tia(EventLog<TiaWrite>),
     Ngp(EventLog<NgpWrite>),
-    Gb(EventLog<GbWrite>, top_gb_apu::Variant),
+    Gb(EventLog<GbWrite>, GbVariant),
 }
 
 /// Source of one stem on the selected board.
@@ -225,9 +224,6 @@ impl Renderer {
     /// # Panics
     /// Panics if the prepared profile has no matching audio board.
     pub fn render_source(&self, channel: Option<Channel>) -> Result<Vec<Frame>, Error> {
-        if let Events::Gb(events, variant) = &self.events {
-            return self.render_gb(events, *variant, channel);
-        }
         let mut rig = match &self.events {
             Events::Md(events) => {
                 let mut rig =
@@ -282,7 +278,15 @@ impl Renderer {
                 }
                 BoardRig::Ngp(Box::new(NgpRig::new(events)))
             }
-            Events::Gb(_, _) => unreachable!("Game Boy renders directly through top-gb-apu"),
+            Events::Gb(events, variant) => {
+                let mut rig = GbRig::new(events, *variant);
+                rig.solo(match channel {
+                    Some(Channel::Gb(source)) => Some(source),
+                    Some(_) => return Err(Error::Stem),
+                    None => None,
+                });
+                BoardRig::Gb(Box::new(rig))
+            }
         };
         let mut frames = Vec::new();
         frames
@@ -290,44 +294,6 @@ impl Renderer {
             .map_err(Error::Allocation)?;
         // Board rigs disagree on the emit index (frame ordinal vs absolute
         // tick for NGCD), so the fade position is the push ordinal.
-        let mut emit = |_index, frame| {
-            let index = frames.len() as u64;
-            frames.push(if index >= self.frames - self.fade_samples {
-                fade(frame, self.frames - 1 - index, self.fade_samples)
-            } else {
-                frame
-            });
-        };
-        rig.replay_window(0..self.end, &mut emit);
-        for _ in 1..self.passes {
-            rig.replay_window(self.loop_start..self.end, &mut emit);
-        }
-        if self.tail_ticks != 0 {
-            rig.render_tail(self.tail_ticks, &mut emit);
-        }
-        if frames.len() as u64 != self.frame_count() {
-            return Err(Error::Length);
-        }
-        Ok(frames)
-    }
-
-    fn render_gb(
-        &self,
-        events: &EventLog<GbWrite>,
-        variant: top_gb_apu::Variant,
-        channel: Option<Channel>,
-    ) -> Result<Vec<Frame>, Error> {
-        let solo = match channel {
-            Some(Channel::Gb(source)) => Some(source),
-            Some(_) => return Err(Error::Stem),
-            None => None,
-        };
-        let mut rig = gb::GbRig::new(events, variant);
-        rig.solo(solo);
-        let mut frames = Vec::new();
-        frames
-            .try_reserve_exact(usize::try_from(self.frames).map_err(|_| Error::Length)?)
-            .map_err(Error::Allocation)?;
         let mut emit = |_index, frame| {
             let index = frames.len() as u64;
             frames.push(if index >= self.frames - self.fade_samples {

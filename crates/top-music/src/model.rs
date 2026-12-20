@@ -239,11 +239,11 @@ pub enum RenderProfile {
 pub const A2600_NTSC_LINES: u64 = 262;
 pub const A2600_PAL_LINES: u64 = 312;
 /// Game Boy family scheduler ticks per second (`2^24 Hz`, ADR-0025 §2).
-pub const GB_TICKS_PER_SECOND: u64 = 16_777_216;
+pub const GB_TICKS_PER_SECOND: u64 = top_sound_rig::gb::TICKS_PER_SECOND;
 /// Scheduler ticks per 2,097,152 Hz Game Boy APU step.
-pub const GB_APU_TICK: u64 = 8;
+pub const GB_APU_TICK: u64 = top_sound_rig::gb::APU_TICK;
 /// Scheduler ticks in one nominal Game Boy VBlank field (`154 * 456 * 4`).
-pub const GB_FIELD_TICKS: u64 = 280_896;
+pub const GB_FIELD_TICKS: u64 = top_sound_rig::gb::FIELD_TICKS;
 
 impl RenderProfile {
     #[must_use]

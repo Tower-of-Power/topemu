@@ -30,6 +30,7 @@
 //! DAC (`NR30 = $00`), writes only changed Wave RAM bytes, then re-enables
 //! `NR30 = $80` and triggers `NR34`.
 
+pub use top_sound_rig::gb::GbWrite;
 use top_sound_rig::{EventLog, TimedWrite};
 
 use super::{
@@ -47,15 +48,6 @@ pub const MAX_WRITES: usize = 64;
 pub const FIRST_TICK: u64 = 512;
 /// Scheduler ticks between consecutive register writes in one field.
 pub const SLOT_TICKS: u64 = 256;
-
-/// One Game Boy APU register write (`$FF10–$FF3F`), identified by its low byte.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct GbWrite {
-    /// Low byte of the `$FFxx` register address (`0x10..=0x3F`).
-    pub reg: u8,
-    /// Value written to the register.
-    pub value: u8,
-}
 
 /// A compiled Game Boy subsong.
 #[derive(Debug)]

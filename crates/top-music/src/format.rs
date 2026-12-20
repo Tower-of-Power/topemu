@@ -795,6 +795,9 @@ fn valid_effect(effect: Effect, sub: &Subsong, target: System, channel: usize) -
                 if channel < 2 {
                     value <= 3
                 } else {
+                    // CH4: high nibble 0..=7 sets optional divisor override (0 = auto);
+                    // low nibble is strictly 0 (15-bit) or 1 (7-bit) so undocumented
+                    // bits 1..=3 are rejected even though the compiler reads bit 0.
                     channel == 3 && value >> 4 <= 7 && value & 15 <= 1
                 }
             }
