@@ -28,10 +28,17 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         top_ui::shell::ShellOutput,
         Vec<SettingsChange>,
     ) {
+        self.tv_window.seen(fullscreen);
+        self.nav_sounds.tick(&self.audio);
         if self.living_room_front(&events) {
             let (frame, output) = self.layout_living_room(input, events);
             return (frame, output, Vec::new());
         }
+        self.settings_window
+            .set_living_room(Some(top_ui::settings::LivingRoomSettings {
+                start: self.config.settings.start_in_living_room,
+                sounds: self.config.settings.living_room_sounds,
+            }));
         let (mut output, mut changes) = Default::default();
         self.shell.set_sc_capture(self.sc_capture());
         self.shell.set_md_keyboard(self.md_keyboard());

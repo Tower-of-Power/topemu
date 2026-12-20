@@ -3,9 +3,25 @@
 //!
 //! The same desktop, library, commands and services, drawn by
 //! `top_ui::living_room` instead of the desktop shell while no game is in
-//! front. Holding Guide in the desktop library enters it
-//! (`PadAction::QuickMenuHold`); its Start menu returns to the desktop
-//! until the living room's own Home menu exists.
+//! front.
+//!
+//! Entry and exit (UX-D5, ADR-0024 §10):
+//!
+//! 1. Entry: View → Living room and the command palette
+//!    (`ShellCommand::EnterLivingRoom`), Guide held for one second in the
+//!    desktop library (`PadAction::QuickMenuHold`), the `--living-room`
+//!    flag and the "Start in living room" setting ([`starts_in_living_room`]).
+//! 2. Exit: the Home menu's Switch to desktop (`ShellCommand::SwitchToDesktop`)
+//!    and Quit TopEmu (`ShellCommand::Quit`), and a game page's Controllers,
+//!    which needs the desktop's Controls page.
+//! 3. Entering remembers whether the window was fullscreen and goes
+//!    fullscreen; leaving restores what it remembered ([`TvWindow`]). The
+//!    host applies the change on its next pass with the window.
+//! 4. Switching keeps the selection both ways (the desktop list's game is
+//!    focused on Home; the living room's game is selected in the list) and
+//!    never starts, stops or pauses the running session.
+//! 5. The living room's navigation cues play only with "Navigation sounds"
+//!    on (`nav_sounds`).
 //!
 //! Host duties: the pad folder browser's file system ([`FsFolders`], never
 //! the operating system's picker), the hooks a `ShellCommand` cannot carry,
@@ -14,6 +30,7 @@
 //! prompts stay on the desktop.
 use std::path::{Path, PathBuf};
 
+use top_platform_sdl::Window;
 use top_runtime::{config::Config, input};
 use top_ui::{
     PadAction, UiEvent, UiFrame, UiInput,
@@ -26,6 +43,54 @@ use top_ui::{
 };
 
 use super::{CartridgeChoice, Desktop, visual};
+
+/// Whether the desktop starts in the living room: the `--living-room`
+/// flag or the "Start in living room" setting.
+pub(super) fn starts_in_living_room(flag: bool, config: &Config) -> bool {
+    flag || config.start_in_living_room
+}
+
+/// The window's fullscreen state across the living room (ADR-0024 §10).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct TvWindow {
+    /// Whether the window was fullscreen on the last pass.
+    fullscreen: bool,
+    /// The desktop's fullscreen state when the living room was entered.
+    pre_living_room_fullscreen: Option<bool>,
+    /// The state the next pass with the window brings it to.
+    request: Option<bool>,
+}
+
+impl TvWindow {
+    /// Records the window's fullscreen state on this pass.
+    pub(super) fn seen(&mut self, fullscreen: bool) {
+        self.fullscreen = fullscreen;
+    }
+
+    /// The living room comes in front: remember the desktop's state, once,
+    /// and ask for fullscreen.
+    pub(super) fn enter(&mut self) {
+        if self.pre_living_room_fullscreen.is_none() {
+            self.pre_living_room_fullscreen = Some(self.fullscreen);
+        }
+        self.request = Some(true);
+    }
+
+    /// The desktop comes back: ask for the state remembered on entry.
+    pub(super) fn leave(&mut self) {
+        if let Some(fullscreen) = self.pre_living_room_fullscreen.take() {
+            self.request = Some(fullscreen);
+        }
+    }
+
+    /// Whether the window, `fullscreen` now, must toggle to reach the
+    /// requested state. Takes the request.
+    pub(super) fn take_toggle(&mut self, fullscreen: bool) -> bool {
+        self.request
+            .take()
+            .is_some_and(|wanted| wanted != fullscreen)
+    }
+}
 
 /// The file system as the pad folder browser sees it.
 pub(super) struct FsFolders {
@@ -106,15 +171,50 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.presentation == Presentation::LivingRoom && library_in_front
     }
 
-    /// Switches to the living room's Home; offers the first-run screens
-    /// when the library has no folder yet.
+    /// Switches to the living room's Home, on the desktop's selected game;
+    /// offers the first-run screens when the library has no folder yet.
+    /// Remembers the window's fullscreen state and asks for fullscreen.
     pub(super) fn enter_living_room(&mut self) {
+        if self.presentation == Presentation::LivingRoom {
+            return;
+        }
+        let selected = self.shell.library.selection();
         self.presentation = Presentation::LivingRoom;
+        self.tv_window.enter();
         let living_room = &mut self.shell.living_room;
         living_room.go_home();
+        if let Some(game) = selected {
+            living_room.focus_game(game);
+        }
         living_room.set_folder_source(Box::new(FsFolders::new(&self.config.settings)));
         if self.config.settings.content_paths.is_empty() {
             living_room.open_recovery(Recovery::FirstRun(FirstRunStep::Language));
+        }
+    }
+
+    /// Switches back to the desktop with the living room's game selected
+    /// in the list, and asks for the window state remembered on entry.
+    /// The running session, if any, is left as it is.
+    pub(super) fn leave_living_room(&mut self) {
+        if self.presentation != Presentation::LivingRoom {
+            return;
+        }
+        if let Some(game) = self.shell.living_room.selected_game() {
+            self.shell.library.select(game);
+        }
+        self.presentation = Presentation::Desktop;
+        self.tv_window.leave();
+    }
+
+    /// Brings the window to the fullscreen state the living room asked
+    /// for, if it is not there yet.
+    pub(super) fn apply_window_request(&mut self, window: &Window) {
+        if self
+            .tv_window
+            .take_toggle(top_platform_sdl::is_fullscreen(window))
+            && let Err(error) = top_platform_sdl::toggle_fullscreen(window)
+        {
+            self.report(error);
         }
     }
 
@@ -145,6 +245,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let frame = self.bridge.run(input, events, |ui| {
             result = shell.show_living_room(ui, &model);
         });
+        self.play_nav_sounds(&result.sounds);
         let mut commands = result.commands;
         for command in &commands {
             if let ShellCommand::Launch(game) | ShellCommand::ResumeFromState { game, .. } = command
@@ -165,15 +266,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     /// Acts on a hook. Returns commands for the usual command path.
     fn living_room_hook(&mut self, hook: LivingRoomHook) -> Option<ShellCommand> {
         match hook {
-            // The living room's search and Home menu come with UX-D3; until
-            // then Start returns to the desktop, which has both.
-            LivingRoomHook::Search | LivingRoomHook::FirstRunDone => None,
-            LivingRoomHook::Menu => {
-                self.presentation = Presentation::Desktop;
-                None
-            }
+            // The living room draws its own Home menu (UX-D5); its search
+            // comes with UX-D3.
+            LivingRoomHook::Search | LivingRoomHook::FirstRunDone | LivingRoomHook::Menu => None,
             LivingRoomHook::ControllerSetup(_) => {
-                self.presentation = Presentation::Desktop;
+                self.leave_living_room();
                 Some(ShellCommand::OpenControls)
             }
             LivingRoomHook::ToggleCheat {

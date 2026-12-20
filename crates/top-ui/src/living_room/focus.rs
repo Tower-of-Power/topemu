@@ -39,6 +39,9 @@ pub enum Screen {
     Recovery,
     /// The pad folder browser.
     Folders,
+    /// The Home menu that Start opens (UX-D5): Return to game, Switch to
+    /// desktop and Quit TopEmu.
+    Menu,
 }
 
 /// A shelf, by a stable data key.
@@ -277,6 +280,12 @@ impl TvFocus {
             root: FocusEntry::new(screen),
             above: Vec::new(),
         }
+    }
+
+    /// The root screen's entry: Home's, under any screen opened over it.
+    #[must_use]
+    pub fn root(&self) -> &FocusEntry {
+        &self.root
     }
 
     /// The front screen's entry.
