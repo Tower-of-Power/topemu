@@ -108,14 +108,29 @@ impl CadenceWindow {
     }
 }
 
+const fn gcd_u128(mut a: u128, mut b: u128) -> u128 {
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    a
+}
+
 /// Whether a full window that took `sum` ticks of the `hz` clock allows a
 /// fixed refresh: the measured cadence and the declared rate must both fit
 /// the same integer multiple of the display refresh.
-pub(crate) fn cadence_locks(refresh: Ratio, declared: Ratio, hz: NonZeroU64, sum: u64) -> bool {
-    let Some(measured) = u64::try_from(CADENCE_FIELDS)
+pub(crate) fn cadence_locks(refresh: Ratio, declared: Ratio, hz: Ratio, sum: u64) -> bool {
+    let Some(fields) = u128::try_from(CADENCE_FIELDS).ok() else {
+        return false;
+    };
+    let num = u128::from(hz.numerator) * fields;
+    let den = u128::from(sum) * u128::from(hz.denominator.get());
+    if num == 0 || den == 0 {
+        return false;
+    }
+    let divisor = gcd_u128(num, den);
+    let Some(measured) = u64::try_from(num / divisor)
         .ok()
-        .and_then(|fields| hz.get().checked_mul(fields))
-        .zip(NonZeroU64::new(sum))
+        .zip(u64::try_from(den / divisor).ok().and_then(NonZeroU64::new))
         .map(|(numerator, denominator)| Ratio {
             numerator,
             denominator,
@@ -199,12 +214,12 @@ const WINDOW: Duration = Duration::from_secs(1);
 pub(crate) struct Pacer {
     host: Duration,
     edge: u64,
-    hz: NonZeroU64,
+    hz: Ratio,
     multiplier: u32,
 }
 
 impl Pacer {
-    pub(crate) const fn new(host: Duration, edge: u64, hz: NonZeroU64) -> Self {
+    pub(crate) const fn new(host: Duration, edge: u64, hz: Ratio) -> Self {
         Self {
             host,
             edge,
@@ -240,16 +255,27 @@ impl Pacer {
     }
 }
 
-fn elapsed(edges: u64, hz: NonZeroU64) -> Duration {
+fn elapsed(edges: u64, hz: Ratio) -> Duration {
     elapsed_scaled(edges, hz, 1)
 }
 
-fn elapsed_scaled(edges: u64, hz: NonZeroU64, multiplier: u32) -> Duration {
-    let ns = u128::from(edges) * 1_000_000_000 / (u128::from(hz.get()) * u128::from(multiplier));
-    Duration::new(
-        u64::try_from(ns / 1_000_000_000).unwrap(),
-        u32::try_from(ns % 1_000_000_000).unwrap(),
-    )
+fn elapsed_scaled(edges: u64, hz: Ratio, multiplier: u32) -> Duration {
+    let den = u128::from(hz.numerator) * u128::from(multiplier);
+    if den == 0 {
+        return Duration::MAX;
+    }
+    let Some(num) = u128::from(edges)
+        .checked_mul(1_000_000_000)
+        .and_then(|v| v.checked_mul(u128::from(hz.denominator.get())))
+    else {
+        return Duration::MAX;
+    };
+    let ns = num / den;
+    let Ok(secs) = u64::try_from(ns / 1_000_000_000) else {
+        return Duration::MAX;
+    };
+    let nanos = u32::try_from(ns % 1_000_000_000).unwrap_or(0);
+    Duration::new(secs, nanos)
 }
 
 #[derive(Default)]
@@ -263,7 +289,7 @@ impl SpeedMeter {
 
     /// Advance over the trailing host second. Interpolate the emulated cut
     /// at the window boundary to avoid rounding the window to whole fields.
-    pub(crate) fn sample(&mut self, now: Duration, edge: u64, hz: NonZeroU64) -> f64 {
+    pub(crate) fn sample(&mut self, now: Duration, edge: u64, hz: Ratio) -> f64 {
         let start = now.saturating_sub(WINDOW);
         while self.0.get(1).is_some_and(|&(host, _)| host <= start) {
             self.0.pop_front();
@@ -423,7 +449,7 @@ mod tests {
     fn cadence_locks_only_when_measured_and_declared_rates_fit_one_multiple() {
         const NTSC: u64 = 161_079_525;
         const PAL: u64 = 159_610_272;
-        let hz = |hz| NonZeroU64::new(hz).unwrap();
+        let hz = |hz| ratio(hz, 1);
         let declared = |hz, lines: u64| ratio(hz, 10_260 * lines);
         let window = |lines: u64| 16 * 10_260 * lines;
         // 262 lines at 59.923 Hz fits a 60 Hz display, 263 lines does not.
@@ -490,6 +516,36 @@ mod tests {
         }
         assert_eq!(delay(&pacer), Some(Duration::from_millis(2)));
     }
+
+    #[test]
+    fn rational_ntsc_nes_pacing_and_vsync_lock_are_exact() {
+        let nes_hz = ratio(472_500_000, 11);
+        let pacer = Pacer::new(Duration::ZERO, 0, nes_hz);
+        // Exact full-frame period: 714,736 * 1e9 * 11 / 472,500,000 ns.
+        let one_frame_ns = u64::try_from(714_736u128 * 1_000_000_000 * 11 / 472_500_000).unwrap();
+        assert_eq!(pacer.due(714_736), Duration::from_nanos(one_frame_ns));
+        // Long-horizon pacing over 10,000 full frames keeps zero rounding drift.
+        let ten_k_ns =
+            u64::try_from(10_000u128 * 714_736 * 1_000_000_000 * 11 / 472_500_000).unwrap();
+        assert_eq!(pacer.due(10_000 * 714_736), Duration::from_nanos(ten_k_ns));
+        // Fast-forward 2x halves the elapsed duration.
+        let fast = Pacer::new(Duration::ZERO, 0, nes_hz).with_multiplier(2);
+        let half_ns = u64::try_from(714_736u128 * 1_000_000_000 * 11 / (472_500_000 * 2)).unwrap();
+        assert_eq!(fast.due(714_736), Duration::from_nanos(half_ns));
+
+        // NTSC mean rendering rate (39,375,000 / 655,171 ≈ 60.0988 Hz) is within
+        // 0.2 % of 60 Hz and 120 Hz and locks across 8 full + 8 short frames.
+        let declared = ratio(39_375_000, 655_171);
+        let window_sum = 8 * 714_736 + 8 * 714_728;
+        assert!(cadence_locks(ratio(60, 1), declared, nes_hz, window_sum));
+        assert!(cadence_locks(ratio(120, 1), declared, nes_hz, window_sum));
+        assert!(!cadence_locks(ratio(50, 1), declared, nes_hz, window_sum));
+        // SpeedMeter reports ~1.0x over 1 exact NTSC second (472,500,000 ticks = 11 s).
+        let mut meter = SpeedMeter::default();
+        meter.reset(Duration::ZERO, 0);
+        let speed = meter.sample(Duration::from_secs(11), 472_500_000, nes_hz);
+        assert!((speed - 1.0).abs() < 1e-9, "got speed {speed}");
+    }
 }
 
 #[cfg(test)]
@@ -503,7 +559,7 @@ fn desktop_paces_pal_sms_from_the_resolved_master_clock() {
     let pacer = Pacer::new(
         Duration::ZERO,
         0,
-        RuntimeSession::ticks_per_second(&session),
+        RuntimeSession::ticks_per_second_ratio(&session),
     );
     let fps = session.core().av_info().fps;
     for fields in [1, 2, 100] {
