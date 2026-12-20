@@ -7,24 +7,35 @@ pub mod design;
 pub mod events;
 pub mod game_list;
 pub mod hacks;
+pub mod i18n;
 pub mod k2ge;
+pub mod layout_scale;
 mod line_map;
 mod list_focus;
+pub mod living_room;
 pub mod lspc;
+pub mod motion;
 pub mod music;
 pub mod neogeo_manager;
 pub mod notice;
+pub mod pad;
+pub mod save_thumbnails;
 pub mod settings;
 pub mod theme;
 pub mod vdp;
 pub mod xband;
-pub use bridge::{ScrollUnit, TextInput, UiBridge, UiEvent, UiFrame, UiInput};
+pub use bridge::{MediaKey, ScrollUnit, TextInput, UiBridge, UiEvent, UiFrame, UiInput};
 /// The egui types the device contract names. A shell takes them from here.
 pub use egui::{
     ClippedPrimitive, CursorIcon, Key, Modifiers, OpenUrl, PointerButton, Response, TexturesDelta,
     Ui, accesskit,
 };
 pub use list_focus::ListFocus;
+pub use living_room::Presentation;
+pub use pad::{
+    PadAction, PadActionEvent, PadControl, PadDeviceId, PadGlyph, PadGlyphSet, pad_actions,
+    pad_glyphs,
+};
 
 /// Held modifiers as a host reports them, with egui's platform-neutral
 /// `command` derived the way this platform derives it: Command (`mac_cmd`)

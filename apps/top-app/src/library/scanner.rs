@@ -446,6 +446,16 @@ impl Scanner {
             .find(|game| self.ids.get(&game.source) == Some(&id))
     }
 
+    /// Remove one file's rows now, as a rescan would once it finds the file
+    /// gone (UX-A5: Remove from library). Returns whether it was listed.
+    pub(crate) fn forget_file(&mut self, path: &Path) -> bool {
+        let removed = Arc::make_mut(&mut self.files).remove(path).is_some();
+        if removed {
+            self.persist();
+        }
+        removed
+    }
+
     /// Remove rows immediately. An overlapping folder still owns its rows.
     pub(crate) fn forget(&mut self, folder: &Path, remaining: &[PathBuf]) {
         self.queued.retain(|job| job.root != folder);

@@ -2,6 +2,8 @@
 use egui::{Align, ComboBox, Layout, RichText, Ui, accesskit::Live};
 use std::path::PathBuf;
 
+use top_i18n::t;
+
 use super::{SettingsEdit, focus_ring};
 
 #[derive(Debug, Default)]
@@ -44,22 +46,30 @@ pub enum BiosEdit {
 
 pub(super) fn draw_folder(ui: &mut Ui, model: &BiosPage, edits: &mut Vec<SettingsEdit>) {
     let mut edit = |edit| edits.push(SettingsEdit::Bios(edit));
-    ui.label(crate::design::text::label("BIOS"));
+    ui.label(crate::design::text::label(t!("settings-bios-heading")));
     ui.label(&model.folder);
     ui.horizontal_wrapped(|ui| {
-        button(ui, "Browse…", "Choose BIOS folder", true, || {
-            edit(BiosEdit::BrowseFolder);
-        });
         button(
             ui,
-            "Reset to default",
-            "Reset BIOS folder to default",
+            &t!("settings-bios-browse"),
+            &t!("settings-bios-browse-name"),
+            true,
+            || edit(BiosEdit::BrowseFolder),
+        );
+        button(
+            ui,
+            &t!("settings-folder-reset"),
+            &t!("settings-bios-reset-name"),
             model.folder_overridden,
             || edit(BiosEdit::ClearFolder),
         );
-        button(ui, "Rescan", "Rescan BIOS files", true, || {
-            edit(BiosEdit::Rescan);
-        });
+        button(
+            ui,
+            &t!("settings-bios-rescan"),
+            &t!("settings-bios-rescan-name"),
+            true,
+            || edit(BiosEdit::Rescan),
+        );
     });
     if let Some(note) = &model.note {
         let response = ui.label(note);
@@ -75,17 +85,19 @@ pub(super) fn draw_rows(
     edits: &mut Vec<SettingsEdit>,
 ) {
     let mut edit = |edit| edits.push(SettingsEdit::Bios(edit));
-    let heading = ui.label(crate::design::text::label("BIOS"));
+    let heading = ui.label(crate::design::text::label(t!("settings-bios-heading")));
     if focus_first {
         heading.scroll_to_me(Some(Align::TOP));
     }
-    ui.weak("Changes apply at the next start.");
+    ui.weak(t!("settings-bios-applies"));
     if let Some(note) = &model.note {
         let response = ui.label(note);
         ui.ctx()
             .accesskit_node_builder(response.id, |node| node.set_live(Live::Polite));
     }
     for (index, row) in model.rows.iter().enumerate() {
+        // The slot's name by its stable key (UX-B3), else the row's English.
+        let label = super::option_text::keyed("settings-bios-slot", row.key, row.label);
         ui.push_id(row.key, |ui| {
             ui.horizontal_top(|ui| {
                 let text_width = (ui.available_width() - 180.).max(0.);
@@ -93,7 +105,7 @@ pub(super) fn draw_rows(
                     egui::vec2(text_width, 0.),
                     Layout::top_down(Align::Min),
                     |ui| {
-                        ui.strong(row.label);
+                        ui.strong(label.as_str());
                         let status = RichText::new(&row.status);
                         let status = if row.warning {
                             status.color(ui.visuals().warn_fg_color)
@@ -109,15 +121,15 @@ pub(super) fn draw_rows(
                 ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
                     button(
                         ui,
-                        "Use folder",
-                        &format!("Use BIOS folder for {}", row.label),
+                        &t!("settings-bios-use-folder"),
+                        &t!("settings-bios-use-folder-for", slot = label.as_str()),
                         row.overridden,
                         || edit(BiosEdit::UseFolder(row.key)),
                     );
                     let choose = button_response(
                         ui,
-                        "Choose file…",
-                        &format!("Choose file for {}", row.label),
+                        &t!("settings-bios-choose-file"),
+                        &t!("settings-bios-choose-file-for", slot = label.as_str()),
                         true,
                         || edit(BiosEdit::BrowseFile(row.key)),
                     );
@@ -131,7 +143,7 @@ pub(super) fn draw_rows(
             }
             if !row.candidates.is_empty() {
                 let response = ComboBox::from_id_salt("size candidates")
-                    .selected_text("Choose candidate…")
+                    .selected_text(t!("settings-bios-candidate"))
                     .show_ui(ui, |ui| {
                         for (path, label) in &row.candidates {
                             if ui.selectable_label(false, label).clicked() {
@@ -141,7 +153,7 @@ pub(super) fn draw_rows(
                     })
                     .response;
                 ui.ctx().accesskit_node_builder(response.id, |node| {
-                    node.set_label(format!("Choose BIOS candidate for {}", row.label));
+                    node.set_label(t!("settings-bios-candidate-for", slot = label.as_str()));
                 });
                 focus_ring(ui, &response);
             }
@@ -156,15 +168,18 @@ fn boot_button(ui: &mut Ui, row: &BiosRow, boot: AlternativeBoot, edit: &mut imp
     match boot {
         AlternativeBoot::BuiltinTmss => button(
             ui,
-            "Use built-in",
-            "Use built-in open boot ROM",
+            &t!("settings-bios-builtin"),
+            &t!("settings-bios-builtin-name"),
             true,
             || edit(BiosEdit::UseBuiltinTmss),
         ),
         AlternativeBoot::Direct => button(
             ui,
-            "Use direct boot",
-            &format!("Use direct boot for {}", row.label),
+            &t!("settings-bios-direct"),
+            &t!(
+                "settings-bios-direct-for",
+                slot = super::option_text::keyed("settings-bios-slot", row.key, row.label)
+            ),
             true,
             || edit(BiosEdit::DirectBoot(row.key)),
         ),

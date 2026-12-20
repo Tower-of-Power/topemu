@@ -1464,8 +1464,9 @@ impl Stage {
         let tree = frame.accessibility.unwrap();
         let chrome = [
             (Role::Button, "Open settings"),
-            (Role::Label, "Ready"),
-            (Role::Button, "Start File"),
+            // The Player view's idle chip: an empty library (UX-A3).
+            (Role::Label, "No games"),
+            (Role::Button, "Open game"),
         ]
         .into_iter()
         .filter_map(|(role, name)| {
@@ -1536,17 +1537,17 @@ fn toolbar(ctx: &egui::Context, first: Pos2, band: Rect) {
     // whether it can be used with no game running and one selected, and
     // whether a hairline comes before it.
     const TOOLS: [(&str, Option<char>, bool, bool); 12] = [
-        ("Start File", Some('\u{f3d8}'), true, false),
+        ("Open game", Some('\u{f3d8}'), true, false),
         ("Resume", Some('\u{f4f5}'), false, true),
         ("Reset", Some('\u{f117}'), false, false),
         ("Stop", Some('\u{f592}'), false, false),
         ("Rewind", None, false, true),
         ("Fast-forward", None, false, false),
         ("Screenshot", Some('\u{f220}'), false, true),
-        ("Load State", Some('\u{f1bc}'), false, false),
-        ("Save State", Some('\u{f1c6}'), false, false),
+        ("Load state", Some('\u{f1bc}'), false, false),
+        ("Save state", Some('\u{f1c6}'), false, false),
         ("Fullscreen", Some('\u{f3df}'), true, true),
-        ("Game Settings", Some('\u{f2d4}'), true, true),
+        ("Game settings", Some('\u{f2d4}'), true, true),
         ("Settings", Some('\u{f3e5}'), true, false),
     ];
     egui::Area::new(egui::Id::unique("toolbar mockup"))

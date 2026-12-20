@@ -1,0 +1,708 @@
+# SPDX-License-Identifier: MPL-2.0
+### Japanese (ja) translation of locales/en-US/settings.ftl.
+### Review status: Preview (machine-assisted, not yet reviewed by a fluent
+### speaker). Ids, attributes, $variables and selector keys match en-US; the
+### comments are the source catalogue's and stay in English (ADR-0023).
+
+## Footer row, under every page.
+
+# Context: Settings footer and first-run screen, label beside the language picker. Room: ~12 characters.
+settings-language-label = 言語
+    .tooltip = メニューとメッセージの言語です。「自動」はシステムの言語に従います。
+# Context: Language picker entry that follows the system; $language is the name of the language it resolved to, in that language (for example "English"). Room: ~24 characters.
+settings-language-auto = 自動（{ $language }）
+# Context: Language picker, badge after a language whose translation is a preview (machine-assisted or incomplete). Room: ~10 characters.
+settings-language-preview = プレビュー
+# Context: Language picker tooltip line, added while a preview translation is chosen: what a preview translation is. Room: ~90 characters.
+settings-language-preview-note = プレビュー版の翻訳は機械支援による下書きで、まだネイティブ話者の確認を受けていません。
+# Context: Settings footer, primary button that closes the window. Changes are already applied. Room: ~10 characters.
+settings-done = 完了
+
+## Window title and scope chip. Migrated in UX-B1.
+
+# Context: Settings window heading and accessible dialog name. Room: ~16 characters.
+settings-title = 設定
+# Context: Chip beside the Settings heading when the window edits emulator-wide settings. Room: ~10 characters.
+settings-scope-global = 全体
+
+## Controls tab: player cards (UX-A10). One card per console port.
+
+# Context: Controls tab, heading of a player's card; $number is the console port, from 1. Room: ~12 characters.
+controls-player-title = プレイヤー{ $number }
+# Context: Controls tab, player card: a physical controller by the host's number, from 1. Room: ~16 characters.
+controls-pad-controller = コントローラー{ $number }
+# Context: Controls tab, player card: $controller is "Controller 2", $name the name the device reports. Room: ~48 characters.
+controls-pad-named = { $controller } · { $name }
+# Context: Controls tab, player card's controller line; $controller names the controller, $status is Connected or Disconnected. Room: ~64 characters.
+controls-pad-line = { $controller } · { $status }
+# Context: Controls tab, player card: the assigned controller is plugged in. Room: ~14 characters.
+controls-pad-connected = 接続中
+# Context: Controls tab, player card: the assigned controller is unplugged; also a warning chip. Room: ~14 characters.
+controls-pad-disconnected = 未接続
+# Context: Controls tab, player card when no binding row names a controller. Room: ~28 characters.
+controls-pad-none = コントローラーが割り当てられていません
+# Context: Controls tab, player card chip: the pad wears A B X Y letters with A at the bottom. Brand-neutral wording. Room: ~20 characters.
+controls-pad-family-xbox = Xbox式の表記
+# Context: Controls tab, player card chip: the pad wears cross, circle, square and triangle. Room: ~20 characters.
+controls-pad-family-playstation = 記号の表記
+# Context: Controls tab, player card chip: the pad wears letters with A on the right and B at the bottom. Room: ~20 characters.
+controls-pad-family-switch = Switch式の表記
+# Context: Controls tab, player card chip: unknown labels, so buttons are named by position. Room: ~20 characters.
+controls-pad-family-generic = 位置による名前
+# Context: Controls tab, player card button: the next controller button pressed plays for this player. Room: ~18 characters.
+controls-assign = ボタンを押して割り当て
+# Context: Controls tab, accessible name of the Assign by press button; $player is "Player 1". Not shown.
+controls-assign-for = ボタンを押してコントローラーを{ $player }に割り当てます
+# Context: Controls tab, live note while waiting for a controller press; $player is "Player 1". Room: one line.
+controls-assign-listening = { $player }に使うコントローラーのボタンをどれか押してください。Escapeで取り消します。
+# Context: Controls tab, note after Assign by press; $controller is "Controller 2", $player is "Player 1". Room: one line.
+controls-assign-done = { $controller }は{ $player }として操作します。
+# Context: Controls tab, note after Escape during Assign by press; $player is "Player 1". Room: one line.
+controls-assign-cancelled = 取り消しました。{ $player }のコントローラーはそのままです。
+# Context: Controls tab, note when the port has no controller rows to move; $player is "Player 1". Room: one line.
+controls-assign-no-rows = { $player }にはまだコントローラーのボタンがありません。先に「すべてのボタンを設定」を使ってください。
+# Context: Controls tab, player card button; $other is "Player 2". Room: ~22 characters.
+controls-swap = { $other }と入れ替え
+# Context: Controls tab, accessible name of the Swap button; $player and $other are "Player 1" and "Player 2". Not shown.
+controls-swap-for = { $player }と{ $other }のコントローラーを入れ替えます
+# Context: Controls tab, note after a swap; $first and $second are "Player 1" and "Player 2". Room: one line.
+controls-swap-done = { $first }と{ $second }のコントローラーを入れ替えました。
+# Context: Controls tab, note when one of the two players has no controller rows, so a swap changes nothing. Room: one line.
+controls-swap-nothing = 入れ替えられません。両方のプレイヤーにコントローラーが必要です。
+# Context: Controls tab, player card button that starts a step-by-step capture of every button. Room: ~22 characters.
+controls-guided-start = すべてのボタンを設定
+# Context: Controls tab, accessible name of Set up all buttons; $player is "Player 1". Not shown.
+controls-guided-start-for = { $player }のすべてのボタンを設定
+# Context: Controls tab, guided setup prompt; $step and $total count the steps, $action is the pad button ("Start"). Room: one line.
+controls-guided-step = ステップ { $step }/{ $total }：{ $action }に使うキーかコントローラーのボタンを押してください。
+# Context: Controls tab, guided setup button: return to the previous button. Room: ~10 characters.
+controls-guided-back = 戻る
+# Context: Controls tab, guided setup button: leave this button as it is. Room: ~10 characters.
+controls-guided-skip = スキップ
+# Context: Controls tab, guided setup button: stop the setup, keeping what was set. Room: ~10 characters.
+controls-guided-cancel = キャンセル
+# Context: Controls tab, note when the guided setup ends; $set and $skipped count buttons. Room: one line.
+controls-guided-done = 設定が完了しました：設定 { $set }、スキップ { $skipped }。
+# Context: Controls tab, note when the guided setup is cancelled. Room: one line.
+controls-guided-cancelled = 設定を取り消しました。それまでに設定したボタンは残ります。
+# Context: Controls tab, toggle button that lights the row of each key or button pressed. Room: ~16 characters.
+controls-test-mode = テストモード
+# Context: Controls tab, the same toggle while test mode is on. Room: ~16 characters.
+controls-test-mode-stop = テストを終了
+# Context: Controls tab, live note while test mode is on. Room: one line.
+controls-test-mode-hint = キーかコントローラーのボタンを押すと、その行が光ります。Escapeで終了します。
+# Context: Controls tab, live note when test mode ends. Room: one line.
+controls-test-mode-off = テストモードはオフです。
+# Context: Controls tab, player card chip while test mode sees a control of this player pressed. Room: ~10 characters.
+controls-test-pressed = 押下中
+# Context: Controls tab, appended to a binding row's accessible description in test mode. Not shown.
+controls-row-pressed = 押されています。
+# Context: Controls tab, label before the player card's peripheral picker. Room: ~12 characters.
+controls-peripheral = 周辺機器
+# Context: Controls tab, peripheral picker entry for the device chosen for the console port above. Room: ~24 characters.
+controls-peripheral-port-device = ポート本来の機器
+# Context: Controls tab, accessible name of the peripheral picker; $player is "Player 1". Not shown.
+controls-peripheral-for = { $player }の周辺機器
+# Context: Controls tab, heading of the How to use card; $device is the peripheral's name. Room: ~40 characters.
+controls-howto-title = { $device }の使い方
+# Context: Controls tab, How to use card: two ways to press an action; $first is a key, $second a controller button. Room: ~40 characters.
+controls-howto-or = { $first }または{ $second }
+# Context: Controls tab, How to use card: nothing presses this action. Room: ~12 characters.
+controls-howto-unbound = 未割り当て
+# Context: Controls tab, conflict card button: the other row takes the captured row's previous control. Room: ~10 characters.
+controls-conflict-swap = 入れ替える
+# Context: Controls tab, conflict card button: the control presses both rows. Room: ~12 characters.
+controls-conflict-keep-both = 両方に残す
+# Context: Controls tab, conflict card: $control was moved from $other to $row (row names such as "B on port 1"). Room: two lines.
+controls-conflict-moved = { $control }は{ $row }を押すようになり、{ $other }は押さなくなりました。2つの行の操作を入れ替えますか、それとも{ $control }を両方に残しますか？
+# Context: Controls tab, note after choosing Swap; $row and $other are row names such as "B on port 1". Room: one line.
+controls-conflict-swapped = { $row }と{ $other }の操作を入れ替えました。
+# Context: Controls tab, note after choosing Keep both; $control is a key or button, $row and $other row names. Room: one line.
+controls-conflict-kept = { $control }は{ $row }と{ $other }の両方を押します。
+
+## Global Audio page: output rows (UX-A9). A row with one possible choice is shown as plain text.
+
+# Context: Audio settings page, small heading above the driver, device and latency rows. Room: ~16 characters.
+settings-audio-output-heading = 出力
+# Context: Audio settings page, caption of the audio driver choice (for example PulseAudio or WASAPI). Room: ~16 characters.
+settings-audio-driver = ドライバー
+# Context: Audio settings page, driver choice that lets SDL pick; $driver is the driver SDL runs now, such as "pipewire". Room: ~28 characters.
+settings-audio-driver-automatic = 自動（{ $driver }）
+# Context: Audio settings page, caption of the output device choice (speakers, headphones). Room: ~16 characters.
+settings-audio-device = 出力デバイス
+# Context: Audio settings page, device choice that follows the operating system's default output. Room: ~24 characters.
+settings-audio-device-default = システムの既定
+# Context: Audio settings page, the chosen device when it is not connected; $device is the device's name as the system reports it. Room: ~40 characters.
+settings-audio-device-missing = { $device }（未接続）
+# Context: Audio settings page, caption of the output buffer length choice. Room: ~16 characters.
+settings-audio-latency = レイテンシ
+# Context: Audio settings page, latency choice that keeps the driver's own buffer size. Room: ~16 characters.
+settings-audio-latency-automatic = 自動
+# Context: Audio settings page, one latency choice; $ms is a number of milliseconds. Room: ~10 characters.
+settings-audio-latency-ms = { $ms } ms
+# Context: Audio settings page, help line under the rows; $frames is the open device's buffer in sample frames. Room: one short line.
+settings-audio-buffer = デバイスのバッファは{ $frames }サンプルフレームです。
+# Context: Audio settings page, help line under the output rows. Room: one line.
+settings-audio-output-help = 変更はすぐに反映されます。実行中のゲームは鳴り続けます。レイテンシを下げると反応が速くなりますが、音が途切れることがあります。
+
+## Global Video page (UX-A9).
+
+# Context: Video settings page, caption above the read-only renderer description. Room: ~16 characters.
+settings-video-renderer-label = レンダラー
+# Context: Video settings page, renderer description while a shader preset draws the picture. Room: ~40 characters.
+settings-video-renderer-gl = OpenGL（シェーダープリセットが有効）
+# Context: Video settings page, renderer description without a shader preset; $renderer is SDL's renderer name, such as "metal" or "opengl". Room: ~56 characters.
+settings-video-renderer-sdl = SDL（{ $renderer }）。シェーダープリセットが有効な間は OpenGL
+# Context: Video settings page, renderer description after a shader preset was turned off because OpenGL failed; $renderer is SDL's renderer name; $preset is the preset's name. Room: ~64 characters.
+settings-video-renderer-fallback = SDL（{ $renderer }）。OpenGL が使えないため { $preset } はオフです
+# Context: Video settings page, help line under the renderer. Room: one line.
+settings-video-renderer-help = TopEmu がレンダラーを選びます。シェーダープリセットが有効な間は OpenGL、それ以外は SDL です。
+# Context: Video settings page, toggle that locks the picture to the display's refresh. Room: ~16 characters.
+settings-video-vsync = VSync
+# Context: Video settings page, help line under the VSync toggle. Room: one line.
+settings-video-vsync-help = 画面のリフレッシュに映像を合わせてティアリングを防ぎます。すぐに反映されます。
+# Context: Video settings page, note under VSync while a shader preset or compare mode paces the picture with a timer instead. Room: one line.
+settings-video-vsync-timer = シェーダープリセットか比較が有効な間は、タイマーが映像のタイミングを取ります。
+# Context: Video settings page, note under VSync when the display driver refused it. Room: one line.
+settings-video-vsync-unsupported = このディスプレイドライバーは VSync を受け付けなかったため、タイマーが映像のタイミングを取ります。
+
+## Library page: the living room's preferences (UX-D5, ADR-0024 §10).
+
+# Context: Heading of the Library page section about the living room, the full-screen interface for a TV and a controller. Room: ~24 characters.
+settings-living-room-title = リビング
+# Context: Library page toggle: open the living room instead of the desktop when TopEmu starts. Room: ~32 characters.
+settings-living-room-start = リビングで起動
+# Context: Help under "Start in living room". Room: ~160 characters.
+settings-living-room-start-help = TopEmu はリビングの全画面で開きます。ホームメニュー（Startボタン）でデスクトップに切り替わります。
+# Context: Library page toggle: play short generated sounds when moving, selecting and going back in the living room. Room: ~32 characters.
+settings-living-room-sounds = 操作音
+# Context: Help under "Navigation sounds". Room: ~160 characters.
+settings-living-room-sounds-help = 移動、選択、戻る、端に着いたときに短い音を、メイン音量で鳴らします。
+
+## Per-system tabs (General, Video, Audio). Added in UX-A5.
+
+# Context: Settings, per-system tab: fold header over purist and developer options (console board, firmware, DAC profile, per-channel mutes). Closed in the Player view. Room: ~28 characters.
+settings-show-advanced = 詳細オプションを表示
+
+## Option rows (UX-B3). Labels and choices live in options.ftl.
+
+# Context: Settings, quiet line under an option without help of its own: when a change takes effect. $timing is next-start, video-output or immediately. Room: one line.
+settings-option-timing = { $timing ->
+        [next-start] 次回の起動で反映されます。
+        [video-output] 映像出力を更新します。
+       *[immediately] すぐに反映されます。
+    }
+# Context: Settings, quiet line under an option: $description says what it does (already translated, ends with a full stop), then when a change takes effect. $timing is next-start, video-output or immediately. Room: two lines.
+settings-option-help = { $timing ->
+        [next-start] { $description }次回の起動で反映されます。
+        [video-output] { $description }映像出力を更新します。
+       *[immediately] { $description }すぐに反映されます。
+    }
+# Context: Settings, a game's option line when the game overrides it: $help is the line above, $value the global choice it replaces. Room: two lines.
+settings-option-help-global = { $help }全体：{ $value }。
+# Context: Settings, note under an option whose saved value this build does not offer; $saved is the saved key as stored, $used the choice used instead. Room: one line.
+settings-saved-value-unavailable-used = 保存された値「{ $saved }」は使えないため、{ $used }を使います。
+# Context: Settings, note under an option whose saved value this build does not offer and nothing replaces; $saved is the saved key as stored. Room: one line.
+settings-saved-value-unavailable = 保存された値「{ $saved }」は使えません。
+# Context: Settings, an option's menu or switch when none of its choices is current. Room: ~16 characters.
+settings-value-unavailable = 使用不可
+# Context: Settings, controller menu: heading over devices that need an adapter or are for homebrew. Room: ~24 characters.
+settings-value-adapters = 自作ソフト / アダプター
+
+## A game's Cartridge section and the Audio tab's Enhancements (UX-B3).
+
+# Context: Game settings, Cartridge section: label of the board menu. $kind is neogeo (an arcade board variant), a2600 (a bank-switching scheme) or cartridge. Room: ~20 characters.
+settings-cartridge-board-heading = { $kind ->
+        [neogeo] 基板
+        [a2600] カートリッジ方式
+       *[cartridge] カートリッジ基板
+    }
+# Context: Game settings, Cartridge section: label of the menu that chooses which console a cartridge is for. Room: ~20 characters.
+settings-cartridge-system = カートリッジのシステム
+# Context: Audio tab, heading over enhancement options such as Enhanced PSG. Room: ~20 characters.
+settings-enhancements-heading = 拡張
+# Context: Audio tab, a game's Enhanced PSG check box: the global choice overrides it; $state is on or off. Room: ~28 characters.
+settings-enhanced-psg-global-override = { $state ->
+        [on] 全体設定：オン
+       *[off] 全体設定：オフ
+    }
+# Context: Audio tab, what the running game uses for Enhanced PSG; $state is on or off. Room: ~28 characters.
+settings-enhanced-psg-running = { $state ->
+        [on] 実行中のゲーム：オン
+       *[off] 実行中のゲーム：オフ
+    }
+# Context: Audio tab, global Enhanced PSG menu: each game keeps its own choice. Room: ~24 characters.
+settings-enhanced-psg-choice-game = ゲームの設定を使う
+# Context: Audio tab, global Enhanced PSG menu: on for every game, whatever each one saved. Room: ~24 characters.
+settings-enhanced-psg-choice-on = すべてのゲームでオン
+# Context: Audio tab, global Enhanced PSG menu: off for every game, whatever each one saved. Room: ~24 characters.
+settings-enhanced-psg-choice-off = すべてのゲームでオフ
+# Context: Audio tab, help under Enhanced PSG. "Enhanced PSG" is a feature name. Room: two lines.
+settings-enhanced-psg-help = 2つの音程チャンネルにシンセの音色と短いエコーを付けます。この音は実機どおりではありません。次にゲームを起動したときに反映されます。
+
+## BIOS rows (UX-B3). Rows not listed here keep their English names.
+
+# Context: BIOS settings, quiet line under the heading. Room: one line.
+settings-bios-applies = 変更は次回の起動で反映されます。
+# Context: BIOS settings row and launch-failure text: the Mega Drive TMSS boot ROM file. Room: ~32 characters.
+settings-bios-slot-tmss = Mega Drive TMSS ブートROM
+# Context: BIOS settings row and launch-failure text: the 32X 68000 BIOS file. Room: ~32 characters.
+settings-bios-slot-32x-68000 = 32X 68000 BIOS
+# Context: BIOS settings row and launch-failure text: the 32X master SH-2 BIOS file. Room: ~32 characters.
+settings-bios-slot-32x-master = 32X マスター SH-2
+# Context: BIOS settings row and launch-failure text: the 32X slave SH-2 BIOS file. Room: ~32 characters.
+settings-bios-slot-32x-slave = 32X スレーブ SH-2
+# Context: BIOS settings row and launch-failure text: the Mega CD BIOS for USA consoles. Room: ~32 characters.
+settings-bios-slot-mega-cd-usa = Mega CD BIOS · 北米
+# Context: BIOS settings row and launch-failure text: the Mega CD BIOS for European consoles. Room: ~32 characters.
+settings-bios-slot-mega-cd-europe = Mega CD BIOS · 欧州
+# Context: BIOS settings row and launch-failure text: the Mega CD BIOS for Japanese consoles. Room: ~32 characters.
+settings-bios-slot-mega-cd-japan = Mega CD BIOS · 日本
+# Context: BIOS settings row and launch-failure text: Virtua Racing's SVP internal ROM file. Room: ~32 characters.
+settings-bios-slot-svp = SVP 内蔵ROM
+
+## Window, page list and footer. Migrated in UX-B2.
+
+# Context: Settings window, game scope: button at the heading's right that opens the system's emulator-wide settings. $system is a system name (not translated). Room: ~32 characters.
+settings-edit-system-defaults = { $system }の既定値を編集…
+# Context: Settings window, shown when there is nothing to configure. Room: one line.
+settings-none = 使える設定はありません。
+# Context: Settings window, help under "No settings available." The core is the emulation engine. Room: one line.
+settings-none-help = コアがオプションを提供すると設定が表示されます。
+# Context: Settings page list (left rail, ~196 pt wide, may truncate) and page heading: the library page. Room: ~18 characters.
+settings-page-library = ライブラリ
+# Context: Settings page list and page heading: where TopEmu keeps its files. Room: ~18 characters.
+settings-page-folders = フォルダー
+# Context: Settings page list and page heading: keyboard shortcuts. Room: ~18 characters.
+settings-page-hotkeys = ショートカット
+# Context: Settings page list and page heading: sound for every system. Room: ~18 characters.
+settings-page-audio = オーディオ
+# Context: Settings page list and page heading: picture for every system. Room: ~18 characters.
+settings-page-video = ビデオ
+# Context: Settings page list: the RetroAchievements service's page. A service name: keep it unless the service uses another name in this language. Room: ~18 characters.
+settings-page-achievements = RetroAchievements
+# Context: Settings, per-system page: accessible name of the General, Controls, Video and Audio tab row. $system is a system name (not translated). Read by screen readers only.
+settings-system-tabs = { $system }の設定
+# Context: Settings, a page or tab with no option to show. Room: one line.
+settings-page-empty = このページに設定はありません。
+# Context: Settings, game scope: the game has no setting of its own yet. Room: one line.
+settings-game-uses-global = このゲームは全体の設定を使います。
+# Context: Settings, General tab: heading over the console options (board, region, firmware). Room: ~20 characters.
+settings-console-heading = 本体
+# Context: Settings, note above options that integrity mode locks (a mode for verified play, such as speedruns). Room: two lines.
+settings-integrity-note = 整合性モードがオンのため、マシンのエミュレーション方法を変える設定はロックされています。
+# Context: Settings, under a locked option. Room: one line.
+settings-locked = 整合性モードによりロックされています。
+# Context: Settings, accessible description of a locked option. Read by screen readers only.
+settings-locked-why = 整合性モードによりロックされています。このモードではマシンのエミュレーション方法を変更できません。
+# Context: Settings, under an option whose menu has no choice. Room: one line.
+settings-no-choices = 選べる項目がありません。
+# Context: Settings, under an option whose menu has a single choice. Room: one line.
+settings-one-choice = 選べる項目は1つだけです。
+# Context: Settings, game scope: check box beside an option that follows the global setting. Room: ~12 characters.
+settings-use-global = 全体の値を使う
+# Context: Settings, accessible name of "Use global"; $option is the option's (translated) name. Read by screen readers only.
+settings-use-global-for = { $option }に全体の値を使う
+# Context: Settings footer, label before the View picker (Player or Developer). Room: ~10 characters.
+settings-view-label = 表示
+# Context: Settings footer, View picker: the Player view, for playing games. Room: ~14 characters.
+settings-view-player = プレイヤー
+# Context: Settings footer, View picker: the Developer view, with debugging tools. Room: ~14 characters.
+settings-view-developer = 開発者
+# Context: Settings footer, accessible description of the View picker. Read by screen readers only.
+settings-view-help = 「開発者」はデバッガー、コマ送り、開発者ツールを追加します。
+
+## Folders page.
+
+# Context: Folders page, the top folder that holds TopEmu's files. Room: ~24 characters.
+settings-folder-root = ユーザーフォルダー
+# Context: Folders page, the folder of configuration files. Room: ~24 characters.
+settings-folder-config = 構成
+# Context: Folders page, the folder of battery saves. Room: ~24 characters.
+settings-folder-saves = セーブデータ
+# Context: Folders page, the folder of save states. Room: ~24 characters.
+settings-folder-states = ステート
+# Context: Folders page, the folder of screenshots. Room: ~24 characters.
+settings-folder-screenshots = スクリーンショット
+# Context: Folders page, the folder of diagnostic logs. Room: ~24 characters.
+settings-folder-logs = ログ
+# Context: Folders page, the folder of performance captures. Room: ~24 characters.
+settings-folder-performance = パフォーマンス
+# Context: Folders page, the folder of BIOS files. BIOS is a hardware term. Room: ~24 characters.
+settings-folder-bios = BIOS
+# Context: Folders page, the folder the file picker opens for games. Room: ~24 characters.
+settings-folder-roms = 既定のROMフォルダー
+# Context: Folders page, button under a folder's path: pick another folder. Room: ~18 characters.
+settings-folder-choose = フォルダーを選択…
+# Context: Folders page, accessible name of "Choose folder…". $folder is the folder's name above. Read by screen readers only.
+settings-folder-choose-for = { $folder }を選択
+# Context: Folders page, button under a folder's path: go back to the default folder. Room: ~18 characters.
+settings-folder-reset = 既定に戻す
+# Context: Folders page, accessible name of "Reset to default". $folder is the folder's name above. Read by screen readers only.
+settings-folder-reset-for = { $folder }を既定に戻す
+# Context: Folders page, heading of the diagnostics section. Room: ~20 characters.
+settings-diagnostics = 診断
+# Context: Folders page, Diagnostics: check box that keeps a log file of each game run. Room: ~28 characters.
+settings-diagnostic-logs = 診断ログを保存
+# Context: Folders page, help under "Save diagnostic logs". ~ stands for the home folder. Room: two lines.
+settings-diagnostic-logs-help = ゲームを起動するたびに「ログ」フォルダーへログを1つ保存します。ホームフォルダー内のパスは ~ で表示されます。問題を報告するときはログを添付してください。
+
+## Hotkeys page.
+
+# Context: Hotkeys page, heading of the rewind and fast-forward controls. Room: ~28 characters.
+settings-playback-heading = 巻き戻しと早送り
+# Context: Hotkeys page, switch that keeps a rewind history. Room: ~20 characters.
+settings-rewind-enable = 巻き戻しを有効にする
+# Context: Hotkeys page, slider of the rewind history length in seconds. Room: ~16 characters.
+settings-rewind-length = 巻き戻しの長さ
+# Context: Hotkeys page, under the rewind slider. $seconds is the history length, $estimate and $budget are memory sizes in MiB. Room: one line.
+settings-rewind-estimate = { $seconds }秒分の推定RAMは約{ $estimate } MiBです。上限は{ $budget } MiBです。
+# Context: Hotkeys page, under the rewind slider while integrity mode is on. Room: one line.
+settings-rewind-locked = 巻き戻しは整合性モードによりロックされています。
+# Context: Hotkeys page, warning when the memory budget limits rewind. A field is half a video frame. Room: two lines.
+settings-rewind-budget-warning = RAMの上限により巻き戻しの履歴が短くなることがあります。巻き戻しは引き続き1フィールドずつ進みます。
+# Context: Hotkeys page, menu of the fast-forward speed cap. Room: ~20 characters.
+settings-fast-forward-speed = 早送りの速度
+# Context: Hotkeys page, fast-forward speed choice with no cap. Room: ~12 characters.
+settings-fast-forward-unlimited = 無制限
+# Context: Hotkeys page, help above the shortcut rows. Room: two lines.
+settings-hotkeys-help = ショートカットは実行中のゲームに働き、すべてのゲームで共通です。行を選んでから新しいショートカットを押してください。
+# Context: Hotkeys page, the action name used in the notes below when a row has none. Room: ~16 characters.
+settings-hotkey-fallback = このショートカット
+# Context: Hotkeys page, note after Escape during a shortcut capture. $action is the hotkey's name. Room: one line.
+settings-hotkey-cancelled = 取り消しました。{ $action }は変わりません。
+# Context: Hotkeys page, note when Tab is pressed during a shortcut capture. $action is the hotkey's name. Room: one line.
+settings-hotkey-tab-refused = Tabは操作項目間の移動に使うため、ショートカットにはできません。{ $action }は変わりません。
+
+## Audio page: master volume.
+
+# Context: Audio page, heading of the volume for every system. Room: ~20 characters.
+settings-master-volume = マスター音量
+# Context: Audio page, accessible name of the master volume slider. Room: ~12 characters.
+settings-master-volume-slider = 音量
+# Context: Audio page, switch that silences every game. Room: ~10 characters.
+settings-master-mute = ミュート
+# Context: Audio page, help under the master volume. Room: two lines.
+settings-master-volume-help = 100%で各システムの既定レベルになります。大きなピークは歪みを抑えるために和らげられます。
+
+## Controls tab: help, reset and the How to use card's notes.
+
+# Context: Controls tab, game scope: help above the rows. Room: two lines.
+settings-controls-help-game = このゲームは、行に別の指定がない限り全体の操作設定を使います。行を選んでから、そのキーかコントローラーのボタンを押してください。
+# Context: Controls tab: help above the rows. Room: two lines.
+settings-controls-help = 行を選んでから、そのキーかコントローラーのボタンを押してください。変更はすぐに反映されます。
+# Context: Controls tab, game scope: button that drops the game's own controls. Room: ~28 characters.
+settings-controls-reset-game = このゲームを全体の設定に戻す
+# Context: How to use card for the Sega Mouse. Ctrl+Shift+M is a shortcut. Room: two lines.
+settings-howto-sega-mouse = Ctrl+Shift+M でマウスを捕捉または解放します。左右のボタンで遊びます。
+# Context: How to use card for the Mega Mouse. Ctrl+Shift+M is a shortcut; Start is a pad button. Room: two lines.
+settings-howto-mega-mouse = Ctrl+Shift+M でマウスを捕捉または解放します。左・右・中ボタンを使います。そのキーをパッドが使っていなければ Enter で Start を押します。
+# Context: How to use card for keyboards. "Input → Capture keyboard" is a menu path; Ctrl+Alt+Esc a shortcut. Room: two lines.
+settings-howto-keyboard = キーボード：入力 → キーボードを捕捉 で物理キーをゲームに送ります。Ctrl+Alt+Esc で解放します。入力中はアプリのショートカットが止まります。
+# Context: How to use card for light guns. Room: one line.
+settings-howto-gun-aim = マウスで狙います。
+# Context: How to use card for the Menacer light gun. A, B, C and Start are gun buttons. Room: two lines.
+settings-howto-menacer = 左クリック＝トリガー/A、右クリック＝A、中クリック＝B、Enter＝Start、C＝C。
+# Context: How to use card for the Justifier light gun. Start is a gun button. Room: one line.
+settings-howto-justifier = 左クリック＝トリガー、Enter または右クリック＝Start。
+# Context: How to use card, the reload shortcut when no key is bound to it. Room: ~10 characters.
+settings-howto-unbound = 未割り当て
+# Context: How to use card for the Justifier. $key is the reload shortcut or "Unbound"; "Justifier reload" is a Hotkeys row. Room: two lines.
+settings-howto-justifier-reload = リロード：{ $key }（トリガー＋画面外）。「Justifierのリロード」はショートカットで割り当て直せます。
+# Context: How to use card for light guns. Start and C are gun buttons; Menacer is a product name. Room: one line.
+settings-howto-gun-fixed = マウスボタンは固定です。キーボードの Start と Menacer の C はショートカットが優先されます。
+# Context: How to use card for two Justifiers. Room: two lines.
+settings-howto-justifiers = マウスはガン1を操作します。2つ目の入力に対応するまで、ガン2は画面外のままです。
+# Context: How to use card for the Light Phaser. Room: one line.
+settings-howto-phaser = マウスかタッチで狙います。クリックかタップで引き金を引きます。
+# Context: How to use card for the Sports Pad. Room: one line.
+settings-howto-sports-pad = ゲーム画面の上でマウスを動かします。左右のボタンで遊びます。
+# Context: How to use card for the paddle controller. Room: one line.
+settings-howto-paddle = 画面上を横切るように動かしてパドルを回します。クリックかタップで発射します。
+
+## A game's Cartridge section.
+
+# Context: Game settings, heading of the Cartridge section. Room: ~20 characters.
+settings-cartridge-heading = カートリッジ
+# Context: Cartridge section, Neo Geo games: help above the board menu. MVS MV-1 and AES are hardware names. Room: two lines.
+settings-cartridge-help-neogeo = 「自動」は MVS MV-1 のワールド BIOS（AES専用セットでは AES）を使います。使えない基板の種類には、まだ起動できない理由が表示されます。
+# Context: Cartridge section, Atari 2600 games: help above the bank-switching scheme menu. Room: two lines.
+settings-cartridge-help-a2600 = 「自動」はカートリッジカタログ、次にファイル名、イメージそのものから方式を読み取ります。ゲームが始まらないときや映像が崩れるときは方式を選んでください。
+# Context: Cartridge section, Master System family games: help above the board menu. Room: one line.
+settings-cartridge-help-sms = ゲームが使うカートリッジ基板がわかっている場合は選んでください。
+# Context: Cartridge section: help above the board menu. Room: two lines.
+settings-cartridge-help = 「自動」はカートリッジのヘッダーから基板を読み取ります。ヘッダーに記載がなく、ゲームが拒否されたりセーブが残らなかったりするときは基板を選んでください。
+# Context: Cartridge section, MD+ music packs. $device is a flash cartridge's product name (not translated). Room: ~40 characters.
+settings-mdplus-title = MD+ 音楽（{ $device }）
+# Context: Cartridge section, MD+ music: button that picks a music pack. Room: ~18 characters.
+settings-mdplus-choose = パックを選択…
+# Context: Cartridge section, MD+ music: button that turns MD+ music off. Room: ~22 characters.
+settings-mdplus-off = MD+ 音楽をオフにする
+# Context: Cartridge section, MD+ music: ask again at the next start. Room: ~18 characters.
+settings-mdplus-ask = 次回に確認
+# Context: Cartridge section, MD+ music: label before the MegaSD firmware versions. MegaSD is a product name. Room: ~20 characters.
+settings-mdplus-firmware = MegaSD ファームウェア
+# Context: Cartridge section, accessible name of one firmware version button. $version is such as 1.04. Read by screen readers only.
+settings-mdplus-firmware-version = MegaSD ファームウェア { $version }
+# Context: Cartridge section, XBAND: the modem cartridge's name. $modem is data. Room: one line.
+settings-xband-modem = モデム：{ $modem }
+# Context: Cartridge section, XBAND: the game in the modem's pass-through slot. $game is a game title. Room: one line.
+settings-xband-inserted = 挿入したゲーム：{ $game }
+# Context: Cartridge section, XBAND: button that picks another game for the modem. Room: ~18 characters.
+settings-xband-change-game = ゲームを変更…
+# Context: Cartridge section, 32X CD games: button that goes back to the plain cartridge slot. Room: ~32 characters.
+settings-cartridge-standard-slot = 標準のカートリッジスロットを使う
+# Context: Cartridge section, 32X CD games: button that uses a Mega EverDrive PRO. A product name. Room: ~32 characters.
+settings-cartridge-everdrive-pro = Mega EverDrive PRO を使う
+# Context: Cartridge section, the paged RAM cartridge's name. 16MB-PCB-CD32X is a board name. Room: ~32 characters.
+settings-pcb-title = 16MB-PCB-CD32X（エミュレーター専用）
+# Context: Cartridge section, help under the paged RAM cartridge. Room: one line.
+settings-pcb-help = 自作ソフトのブート環境向けの、起動できない16 MiB RAMカートリッジです。
+# Context: Cartridge section, paged RAM cartridge menu: none inserted. Room: ~16 characters.
+settings-pcb-none = カートリッジなし
+# Context: Cartridge section, paged RAM cartridge menu: one of nine battery files. $number is 1 to 9. Room: ~12 characters.
+settings-pcb-battery = バッテリー{ $number }
+# Context: Cartridge section, check box that keeps the battery file read-only. Room: ~16 characters.
+settings-pcb-write-protect = 書き込み禁止
+# Context: Cartridge section, the chosen battery file exists. Room: ~20 characters.
+settings-pcb-ready = バッテリー準備完了
+# Context: Cartridge section, the chosen battery file does not exist yet. Room: ~24 characters.
+settings-pcb-empty = 空 — 消去状態で開始
+# Context: Cartridge section, menu that erases the battery file. Room: ~20 characters.
+settings-pcb-clear = バッテリーファイルを消去…
+# Context: Cartridge section, warning inside "Clear battery file…". $number is 1 to 9. Room: one line.
+settings-pcb-clear-shared = バッテリー{ $number }は、これを使うすべてのゲームで共有されます。
+# Context: Cartridge section, confirm button inside "Clear battery file…". $number is 1 to 9. Room: ~28 characters.
+settings-pcb-clear-confirm = バッテリー{ $number }のデータをすべて消去
+# Context: Cartridge section, button that creates the battery file. Room: ~20 characters.
+settings-pcb-create = バッテリーファイルを作成
+# Context: Cartridge section, note at its bottom. Room: one line.
+settings-pcb-applies = カートリッジと書き込み禁止は次回の起動で反映されます。
+# Context: Cartridge section, accessible name of the board menu itself (its visible label is the heading beside it). Read by screen readers only.
+settings-cartridge-board = カートリッジ基板
+
+## RetroAchievements page. RetroAchievements, Hardcore, Softcore and Rich Presence are the service's names.
+
+# Context: RetroAchievements page, intro under the heading. Room: one line.
+settings-ra-intro = 対応ゲームで実績、リーダーボード、Rich Presence を記録します。
+# Context: RetroAchievements page, main switch. Room: ~28 characters.
+settings-ra-enable = RetroAchievements を有効にする
+# Context: RetroAchievements page, heading of the sign-in card. Room: ~16 characters.
+settings-ra-sign-in-heading = ログイン
+# Context: RetroAchievements sign-in card, label of the user name field. Room: ~16 characters.
+settings-ra-username = ユーザー名
+# Context: RetroAchievements sign-in card, placeholder in the empty user name field. Room: ~28 characters.
+settings-ra-username-hint = RetroAchievements のユーザー名
+# Context: RetroAchievements sign-in card, label of the password field. Room: ~16 characters.
+settings-ra-password = パスワード
+# Context: RetroAchievements sign-in card, placeholder in the empty password field. Room: ~28 characters.
+settings-ra-password-hint = パスワード（保存されません）
+# Context: RetroAchievements sign-in card, primary button. Room: ~14 characters.
+settings-ra-sign-in = ログイン
+# Context: RetroAchievements sign-in card, the button while signing in. Room: ~14 characters.
+settings-ra-connecting = 接続中…
+# Context: RetroAchievements sign-in card, help under the button. Room: one line.
+settings-ra-password-help = パスワードはログイン直後に消去され、保存されることはありません。
+# Context: RetroAchievements page, chip beside the user name once signed in. Room: ~12 characters.
+settings-ra-signed-in = ログイン中
+# Context: RetroAchievements page, the Hardcore score. $points is a number with thousands separators. Room: ~24 characters.
+settings-ra-hardcore-points = Hardcore：{ $points } pt
+# Context: RetroAchievements page, the Softcore score. $points is a number with thousands separators. Room: ~24 characters.
+settings-ra-softcore-points = Softcore：{ $points } pt
+# Context: RetroAchievements page, button that signs out. Room: ~14 characters.
+settings-ra-sign-out = ログアウト
+# Context: RetroAchievements page, heading of the mode switches. Room: ~16 characters.
+settings-ra-mode = モード
+# Context: RetroAchievements page, switch. Room: ~24 characters.
+settings-ra-hardcore = Hardcore モード
+# Context: RetroAchievements page, help under "Hardcore mode". Room: one line.
+settings-ra-hardcore-help = ステートロード、巻き戻し、チート、デバッガー機能を無効にします。
+# Context: RetroAchievements page, warning while a game runs and Hardcore is off. Room: two lines.
+settings-ra-hardcore-running = ゲームの実行中に Hardcore モードを有効にするには、コールドリブート/リセットが必要です。
+# Context: RetroAchievements page, note while a game runs and Hardcore is on. Room: two lines.
+settings-ra-hardcore-reenable = ゲームの途中でオフにした Hardcore モードを再び有効にするには、コールドリブート/リセットが必要です。
+# Context: RetroAchievements page, switch. Room: ~28 characters.
+settings-ra-unofficial = 非公式の実績
+# Context: RetroAchievements page, help under "Unofficial achievements". Room: one line.
+settings-ra-unofficial-help = テストや開発用の非公式セットも含めます。
+# Context: RetroAchievements page, switch. Room: ~24 characters.
+settings-ra-encore = Encore モード
+# Context: RetroAchievements page, help under "Encore mode". Room: one line.
+settings-ra-encore-help = 解除済みの実績をローカルで再び達成できるようにします。
+# Context: RetroAchievements page, switch. Room: ~24 characters.
+settings-ra-spectator = 観戦モード
+# Context: RetroAchievements page, help under "Spectator mode". Room: one line.
+settings-ra-spectator-help = 解除やスコアを送信せずに実績を判定します。
+# Context: RetroAchievements page, heading of the on-screen overlay switches. HUD is the heads-up display. Room: ~20 characters.
+settings-ra-hud = HUD オーバーレイ
+# Context: RetroAchievements page, help under "HUD overlays". Room: one line.
+settings-ra-hud-help = キャプチャのためにインターフェースを隠している間、オーバーレイも自動で隠れます。
+# Context: RetroAchievements page, overlay switch. Room: ~28 characters.
+settings-ra-notifications = 解除の通知
+# Context: RetroAchievements page, overlay switch. Room: ~28 characters.
+settings-ra-challenge-indicators = チャレンジ表示
+# Context: RetroAchievements page, overlay switch. Room: ~28 characters.
+settings-ra-progress-indicators = 進行状況の表示
+# Context: RetroAchievements page, overlay switch. Room: ~28 characters.
+settings-ra-leaderboard-trackers = リーダーボードの追跡
+# Context: RetroAchievements page, overlay switch: shows what the player is doing on their profile. The service's name. Room: ~28 characters.
+settings-ra-rich-presence = Rich Presence
+
+## BIOS folder and rows (UX-B2).
+
+# Context: Folders page and per-system General tab: heading of the BIOS section. BIOS is a hardware term. Room: ~16 characters.
+settings-bios-heading = BIOS
+# Context: BIOS section, button that picks the BIOS folder. Room: ~14 characters.
+settings-bios-browse = 参照…
+# Context: BIOS section, accessible name of "Browse…". Read by screen readers only.
+settings-bios-browse-name = BIOS フォルダーを選択
+# Context: BIOS section, accessible name of "Reset to default". Read by screen readers only.
+settings-bios-reset-name = BIOS フォルダーを既定に戻す
+# Context: BIOS section, button that looks for BIOS files again. Room: ~12 characters.
+settings-bios-rescan = 再検索
+# Context: BIOS section, accessible name of "Rescan". Read by screen readers only.
+settings-bios-rescan-name = BIOS ファイルを再検索
+# Context: BIOS row button: take the file from the BIOS folder again. Room: ~14 characters; two buttons share 180 pt.
+settings-bios-use-folder = フォルダーを使う
+# Context: BIOS row, accessible name of "Use folder". $slot is the row's name, such as Mega Drive TMSS boot ROM. Read by screen readers only.
+settings-bios-use-folder-for = { $slot }に BIOS フォルダーを使う
+# Context: BIOS row button: pick the file by hand. Room: ~14 characters; two buttons share 180 pt.
+settings-bios-choose-file = ファイルを選択…
+# Context: BIOS row, accessible name of "Choose file…". $slot is the row's name. Read by screen readers only.
+settings-bios-choose-file-for = { $slot }のファイルを選択
+# Context: BIOS row, menu of files that match the slot's size. Room: ~24 characters.
+settings-bios-candidate = 候補を選択…
+# Context: BIOS row, accessible name of the candidate menu. $slot is the row's name. Read by screen readers only.
+settings-bios-candidate-for = { $slot }の BIOS 候補を選択
+# Context: TMSS BIOS row button: boot with the emulator's own open boot ROM. Room: ~16 characters.
+settings-bios-builtin = 内蔵を使う
+# Context: Accessible name of "Use built-in". Read by screen readers only.
+settings-bios-builtin-name = 内蔵のオープンなブートROMを使う
+# Context: BIOS row button: start the game without a BIOS. Room: ~18 characters.
+settings-bios-direct = 直接起動を使う
+# Context: Accessible name of "Use direct boot". $slot is the row's name. Read by screen readers only.
+settings-bios-direct-for = { $slot }に直接起動を使う
+
+## Library page: folders, game database and pictures (UX-B2).
+
+# Context: Library page, help under the heading. Room: one line.
+settings-library-help = ライブラリには、これらのフォルダーとそのサブフォルダーにあるカートリッジが表示されます。
+# Context: Library page, when no library folder is set. Room: one line.
+settings-library-no-folders = フォルダーはまだありません。
+# Context: Library page, button beside a folder that removes it from the library (files stay). Room: ~10 characters; the button is 80 pt wide.
+settings-library-remove = 削除
+# Context: Library page, accessible name of "Remove". $path is the folder's path. Read by screen readers only.
+settings-library-remove-for = { $path }を削除
+# Context: Library page, button that opens the folder picker. Room: ~16 characters.
+settings-library-add-folder = フォルダーを追加…
+# Context: Library page, button that scans the folders again. Room: ~12 characters.
+settings-library-rescan = 再検索
+# Context: Library page, the Rescan button while a scan runs. Room: ~12 characters.
+settings-library-scanning = 検索中…
+# Context: Library page, accessible name of the Rescan button while a scan runs. Read by screen readers only.
+settings-library-rescan-scanning = 再検索、検索中
+# Context: Library page, check box: look games up in the online games repository. Room: ~28 characters.
+settings-library-online-database = オンラインのゲームデータベース
+# Context: Library page, label of the field where a folder path can be typed. Room: ~28 characters.
+settings-library-typed = またはフォルダーのパスを入力
+# Context: Library page, placeholder of the path field: an example path. Room: ~20 characters.
+settings-library-typed-hint = /path/to/games
+# Context: Library page, button that adds the typed path. Room: ~8 characters.
+settings-library-typed-add = 追加
+# Context: Library page, accessible name of "Add". Read by screen readers only.
+settings-library-typed-add-name = 入力したフォルダーを追加
+# Context: Library page, check box: download box art and screenshots for the library. Room: ~36 characters.
+settings-library-download-pictures = カバーとスクリーンショットをダウンロード
+# Context: Library page, label of the picture cache size menu. Room: ~24 characters.
+settings-library-cache-limit = 画像キャッシュの上限
+# Context: Library page, button that empties the picture cache. Room: ~10 characters.
+settings-library-cache-clear = 消去
+# Context: Library page, accessible name of "Clear". Read by screen readers only.
+settings-library-cache-clear-name = 画像キャッシュを消去
+# Context: Library page, picture cache use. $size is such as 12.50 MiB. Room: one line.
+settings-library-cache-used = { $size }を使用中
+# Context: Library page, picture cache use when the cache is full. $size is such as 512.00 MiB. Room: one line.
+settings-library-cache-full = キャッシュがいっぱい · { $size }を使用中
+
+## Controls tab: binding rows, captures and the Hotkeys rows (UX-B2).
+
+# Context: Controls tab, column title painted over the binding rows: the pad button. Room: ~10 characters; the column is 60 to 100 pt wide.
+controls-column-button = ボタン
+# Context: Controls tab, column title over the keys. Room: ~14 characters.
+controls-column-keyboard = キーボード
+# Context: Controls tab, column title over the controller buttons. Room: ~14 characters.
+controls-column-controller = コントローラー
+# Context: Controls tab, game scope: column title over where a row comes from (Global or the game). Room: ~10 characters; the column is 110 pt wide.
+controls-column-from = 設定元
+# Context: Controls tab, a binding row's accessible name. $action is the pad button (host data), $port the port's name in lower case, such as "port 1". Read by screen readers only.
+controls-row-name = { $port }の{ $action }
+# Context: Controls tab and Hotkeys page: no key or button is bound. Room: ~10 characters.
+controls-binding-none = なし
+# Context: Controls tab, a binding row's accessible description. $keyboard and $controller are bindings or "None". Read by screen readers only.
+controls-row-description = キーボード：{ $keyboard }。コントローラー：{ $controller }。
+# Context: Controls tab, added to the description of a button only the 6-button pad has. Read by screen readers only.
+controls-row-six-button = 6ボタンパッドのみ。
+# Context: Controls tab, game scope: added to the description of a row the game overrides. $global is the global binding. Read by screen readers only.
+controls-row-game-own = このゲーム独自の設定。全体：{ $global }。
+# Context: Controls tab, game scope: added to the description of a row that follows the global settings. Read by screen readers only.
+controls-row-from-global = 全体の設定から。
+# Context: Controls tab, painted across a row while it waits for its control. Room: ~40 characters, truncated.
+controls-row-waiting = キーかコントローラーのボタンを押してください…
+# Context: Controls tab, game scope: source column of a row that follows the global settings. Room: ~10 characters.
+controls-source-global = 全体
+# Context: Controls tab, game scope: accessible description of "Use global". $value is the global binding. Read by screen readers only.
+controls-global-value = 全体：{ $value }。
+# Context: Controls tab, note while a row waits for its control. Room: one line.
+controls-capture-prompt = キーかコントローラーのボタンを押してください。Escapeで取り消し、Deleteで消去します。
+# Context: Controls tab, note while the SC-3000 keyboard's Reset row waits. SC Reset is a key's name. Room: one line.
+controls-capture-prompt-sc3000 = キーかコントローラーのボタンを押してください。Deleteで SC Reset を割り当て、Backspaceで消去、Escapeで取り消します。
+# Context: Controls tab, after the capture prompt: which row waits. $action is the pad button, $port the port's name in lower case. Room: one line.
+controls-capture-binding = { $port }の{ $action }を割り当て中。
+# Context: Controls tab, button that restores a port's default bindings. Room: ~20 characters.
+controls-reset = 既定に戻す
+# Context: Controls tab, accessible name of "Reset to defaults". $port is the port's name. Read by screen readers only.
+controls-reset-for = { $port }を既定に戻す
+# Context: Controls tab, note after "Reset to defaults". $port is the port's name. Room: one line.
+controls-reset-done = { $port }は既定の割り当てを使います。
+# Context: Hotkeys page, the rewind button's row: name and accessible name. Room: ~24 characters.
+controls-rewind-controller = 巻き戻し（コントローラー）
+# Context: Hotkeys page, the rewind button's row while it waits. Room: ~28 characters.
+controls-rewind-waiting = コントローラーのボタンを押してください…
+# Context: Hotkeys page, accessible description of the rewind button's row. $binding is the button or "None". Read by screen readers only.
+controls-binding-is = 割り当ては{ $binding }です。
+# Context: Hotkeys page, note while the rewind button's row waits. Room: one line.
+controls-rewind-prompt = コントローラーのボタンを押してください。Escapeで取り消し、Deleteで消去します。
+# Context: Hotkeys page, a shortcut row while it waits. Room: ~24 characters.
+controls-hotkey-waiting = 新しいショートカットを押してください…
+# Context: Hotkeys page, a shortcut row's accessible description. $key is the shortcut. Read by screen readers only.
+controls-hotkey-description = ショートカット：{ $key }。
+# Context: Hotkeys page, a shortcut row's accessible description when it has no shortcut. Read by screen readers only.
+controls-hotkey-description-none = ショートカット：なし。
+# Context: Hotkeys page, note while a shortcut row waits. $action is the hotkey's name. Room: one line.
+controls-hotkey-prompt = { $action }の新しいショートカットを押してください。Escapeで取り消し、Deleteで消去します。
+
+## Audio buffer target (M-NGCD / #1018).
+
+# Context: Audio settings page, caption of the ring buffer target selector. Room: ~20 characters.
+settings-audio-buffer-target = バッファ目標
+# Context: Audio settings page, default ring buffer target choice; $ms is a number of milliseconds. Room: ~22 characters.
+settings-audio-buffer-target-default = { $ms } ms（既定）
+# Context: Audio settings page, status line showing the active target; $ms is a number of milliseconds. Room: ~28 characters.
+settings-audio-buffer-target-active = 有効な目標：{ $ms } ms
+# Context: Audio settings page, warning when the audio device buffer forces a larger target. Room: one line.
+settings-audio-buffer-target-fallback-device = オーディオ機器はより大きなバッファが必要です。
+# Context: Audio settings page, warning after repeated underruns raise the active target. Room: one line.
+settings-audio-buffer-target-fallback-underruns = 音切れが続いたため目標を引き上げました。
+# Context: Audio settings page, help text under the buffer target selector. Room: two lines.
+settings-audio-buffer-target-help = 低い目標値は遅延を減らします。OSや機器のバッファは別に加算されます。フレーム不足や音切れが続くと自動で引き上げます。
+
+## Neo Geo CD Universe BIOS card preparation (#272).
+
+# Context: Neo Geo CD settings page, button label for the opt-in card setup action. Room: ~44 characters.
+settings-ngcd-prepare-card = CDZ 用 Universe BIOS カードを準備
+# Context: Neo Geo CD settings page, help text while card preparation is running. Room: one line.
+settings-ngcd-prepare-card-busy = メモリーカードを準備中…
+# Context: Neo Geo CD settings page, help text when disabled because a Neo Geo CD game is running. Room: one line.
+settings-ngcd-prepare-card-blocked = 準備する前に実行中の Neo Geo CD ゲームを閉じてください。
+# Context: Neo Geo CD settings page, help text under the opt-in card setup button. Room: two lines.
+settings-ngcd-prepare-card-help = 裏で Universe BIOS を起動し、CDZ を選んで空カードを保存します。既存データは上書きしません。

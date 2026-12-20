@@ -6,6 +6,9 @@ use egui::{
     vec2,
 };
 
+use top_i18n::t;
+
+use super::ConsoleBoot;
 use crate::design::{self, DARK, radius, size, space, text};
 
 pub(super) const OPEN_WIDTH: f32 = 272.;
@@ -103,7 +106,7 @@ impl System {
             Self::MegaCd => info(
                 "sega.mcd",
                 "Sega - Mega CD & Sega CD",
-                "Mega-CD",
+                "Mega CD",
                 mcd,
                 "MCD",
             ),
@@ -191,6 +194,8 @@ impl System {
 pub(super) struct Counts {
     pub present: [usize; System::ROWS.len()],
     pub matching: [usize; System::ROWS.len()],
+    /// Games with a last-played date, the Recently played entry's count.
+    pub recent: usize,
 }
 
 impl Counts {
@@ -232,7 +237,12 @@ pub(super) struct Sidebar {
 pub(super) enum Action {
     Toggle,
     Select(System),
+    /// The Recently played entry under All Games (UX-A5): it narrows the
+    /// list to played games, whichever system is shown.
+    Recent,
     Collection,
+    /// The context menu's "Start console without a game" items.
+    StartConsole(ConsoleBoot),
 }
 
 impl Sidebar {
@@ -248,12 +258,16 @@ impl Sidebar {
         ui.memory(|m| m.has_focus(id.with("fold")) || m.has_focus(Self::row_id(id, system)))
     }
 
+    pub fn recent_id(id: Id) -> Id {
+        id.with("recently played")
+    }
+
     pub fn draw(
         &mut self,
         ui: &mut Ui,
         id: Id,
         counts: &Counts,
-        system: System,
+        (system, recent): (System, bool),
         rail: bool,
     ) -> Option<Action> {
         let (selected, mut action) = self.navigate(ui, id, counts, system);
@@ -269,21 +283,22 @@ impl Sidebar {
             area.right() - space::LG - size::CONTROL / 2.
         };
         if !rail {
-            ui.painter().text(
+            crate::i18n::paint_text(
+                ui.painter(),
                 pos2(area.left() + space::XL, y),
                 Align2::LEFT_CENTER,
-                "Systems",
+                t!("library-systems"),
                 text::semibold(text::SM),
                 DARK.muted,
             );
         }
         let rect = Rect::from_center_size(pos2(x, y), vec2(size::CONTROL, size::CONTROL));
         let fold_label = if rail {
-            "Open systems sidebar"
+            t!("library-systems-open")
         } else {
-            "Collapse systems sidebar"
+            t!("library-systems-collapse")
         };
-        let fold_response = control(ui, rect, fold, self.fold_focus, fold_label, None);
+        let fold_response = control(ui, rect, fold, self.fold_focus, &fold_label, None);
         draw_fold(ui, &fold_response, rail);
         if fold_response.clicked() {
             action = Some(Action::Toggle);
@@ -299,7 +314,7 @@ impl Sidebar {
         scroll.show(ui, |ui| {
             ui.ctx().accesskit_node_builder(ui.unique_id(), |n| {
                 n.set_role(Role::List);
-                n.set_label("Systems");
+                n.set_label(t!("library-systems"));
                 n.set_size_of_set(counts.rows().count());
             });
             ui.spacing_mut().item_spacing.y = space::XXS;
@@ -308,11 +323,7 @@ impl Sidebar {
                     ui.allocate_exact_size(vec2(ui.available_width(), 32.), Sense::hover());
                 let rect = rect.shrink2(vec2(if rail { 6. } else { space::SM }, 0.));
                 let count = counts.matching[row as usize];
-                let label = format!(
-                    "{}, {count} {}",
-                    row.info().label,
-                    if count == 1 { "game" } else { "games" }
-                );
+                let label = t!("library-system-row", system = row_name(row), count = count);
                 let response = control(
                     ui,
                     rect,
@@ -322,6 +333,11 @@ impl Sidebar {
                     Some(row == selected),
                 );
                 draw_row(ui, &response, row, count, row == selected, rail);
+                design::context_menu(&response, |ui| {
+                    if let Some(boot) = start_console_items(ui) {
+                        action = Some(Action::StartConsole(boot));
+                    }
+                });
                 if response.gained_focus() {
                     self.fold_focus = false;
                     response.scroll_to_me(None);
@@ -329,6 +345,14 @@ impl Sidebar {
                 if response.clicked() || (response.has_focus() && row != selected) {
                     self.fold_focus = false;
                     action = Some(Action::Select(row));
+                }
+                if row == System::All {
+                    // Like a store's library: Recently played sits right
+                    // under All Games, before the systems.
+                    if recent_row(ui, Self::recent_id(id), counts.recent, recent, rail) {
+                        self.fold_focus = false;
+                        action = Some(Action::Recent);
+                    }
                 }
                 if row == System::All && counts.rows().nth(1).is_some() {
                     let y = ui.cursor().top() + space::XS;
@@ -434,6 +458,83 @@ impl Sidebar {
     }
 }
 
+/// Start console without a game: the Game menu's list (UX-A2), which
+/// sends the same commands.
+fn start_console_items(ui: &mut Ui) -> Option<ConsoleBoot> {
+    design::menu_indent(ui, |ui| ui.weak(t!("shell-menu-start-console")));
+    let mut chosen = None;
+    for boot in ConsoleBoot::ALL {
+        let response = ui.button(t!(boot.message_id()));
+        ui.ctx()
+            .accesskit_node_builder(response.id, |node| node.set_role(Role::MenuItem));
+        if response.clicked() {
+            chosen = Some(boot);
+            ui.close();
+        }
+    }
+    chosen
+}
+
+/// The Recently played entry: a toggle in the Tab order, spoken as
+/// "Recently played" with its on or off state. Returns whether it was
+/// clicked.
+fn recent_row(ui: &mut Ui, id: Id, count: usize, active: bool, rail: bool) -> bool {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.), Sense::hover());
+    let rect = rect.shrink2(vec2(if rail { 6. } else { space::SM }, 0.));
+    let label = t!("library-recently-played");
+    let response = control(ui, rect, id, true, &label, None);
+    ui.ctx().accesskit_node_builder(response.id, |node| {
+        node.set_toggled(if active {
+            egui::accesskit::Toggled::True
+        } else {
+            egui::accesskit::Toggled::False
+        });
+    });
+    let painter = ui.painter();
+    let fill = if active {
+        DARK.accent_subtle
+    } else if response.hovered() {
+        DARK.hover
+    } else {
+        Color32::TRANSPARENT
+    };
+    painter.rect_filled(rect, radius::MD, fill);
+    let ink = if active { DARK.accent_text } else { DARK.text };
+    let at = if rail {
+        rect.center()
+    } else {
+        rect.left_center() + vec2(space::LG + 4., 0.)
+    };
+    // A clock face: a ring and two hands.
+    let stroke = Stroke::new(1.5, ink);
+    painter.circle_stroke(at, 5.5, stroke);
+    painter.line_segment([at, at + vec2(0., -3.5)], stroke);
+    painter.line_segment([at, at + vec2(2.5, 0.)], stroke);
+    if !rail {
+        let number = painter.text(
+            rect.right_center() - vec2(space::LG, 0.),
+            Align2::RIGHT_CENTER,
+            count.to_string(),
+            text::regular(text::SM),
+            DARK.muted,
+        );
+        let left = at.x + 4. + space::LG;
+        let mut job = LayoutJob::default();
+        job.append(
+            &label,
+            0.,
+            TextFormat::simple(text::regular(text::BASE), ink),
+        );
+        job.wrap = TextWrapping::truncate_at_width((number.left() - space::MD - left).max(0.));
+        let galley = painter.layout_job(job);
+        painter.galley(pos2(left, at.y - galley.size().y / 2.), galley, ink);
+    }
+    if response.has_focus() {
+        design::focus_ring_at(ui, rect, radius::MD);
+    }
+    response.clicked()
+}
+
 fn control(
     ui: &Ui,
     rect: Rect,
@@ -501,6 +602,16 @@ fn rail_mark_colors(system: System, dimmed: bool) -> (Color32, Color32, Color32)
     let fill = DARK.surface.lerp_to_gamma(edge, 0.5);
     let ink = if dimmed { DARK.muted } else { DARK.strong };
     (edge, fill, ink)
+}
+
+/// The name a Systems row shows: the canonical system name, never
+/// translated, or the translated All Games entry (ADR-0023).
+fn row_name(system: System) -> String {
+    if system == System::All {
+        t!("library-systems-all")
+    } else {
+        system.info().label.to_owned()
+    }
 }
 
 fn draw_row(
@@ -576,7 +687,8 @@ fn draw_row(
         } else {
             text::regular(text::BASE)
         };
-        let console = if let Some((vendor, console)) = meta.label.split_once(" - ") {
+        let name = row_name(system);
+        let console = if let Some((vendor, console)) = name.split_once(" - ") {
             job.append(
                 &format!("{vendor} - "),
                 0.,
@@ -584,7 +696,7 @@ fn draw_row(
             );
             console
         } else {
-            meta.label
+            name.as_str()
         };
         job.append(console, 0., TextFormat::simple(font, ink));
         job.wrap = TextWrapping::truncate_at_width((number.left() - space::MD - left).max(0.));
@@ -597,18 +709,39 @@ fn draw_row(
 }
 
 pub(super) fn pad_hints(ui: &Ui, bar: Rect, systems: bool) {
-    let hints: &[(&str, &str)] = if systems {
-        &[
-            ("Up Down", "System"),
-            ("LB RB", "Areas"),
-            ("A", "To the games"),
-        ]
+    let areas = t!("library-hint-areas");
+    if systems {
+        let up_down = t!("library-hint-key-up-down");
+        let system = t!("library-hint-system");
+        let to_games = t!("library-hint-to-games");
+        draw_hints(
+            ui,
+            bar,
+            &[
+                (up_down.as_str(), system.as_str()),
+                ("LB RB", areas.as_str()),
+                ("A", to_games.as_str()),
+            ],
+        );
     } else {
-        &[("Left", "Systems"), ("LB RB", "Areas"), ("A", "Play")]
-    };
-    draw_hints(ui, bar, hints);
+        let left = t!("library-hint-key-left");
+        let systems_hint = t!("library-hint-systems");
+        let play = t!("library-hint-play");
+        draw_hints(
+            ui,
+            bar,
+            &[
+                (left.as_str(), systems_hint.as_str()),
+                ("LB RB", areas.as_str()),
+                ("A", play.as_str()),
+            ],
+        );
+    }
 }
 
+/// The controller hint bar: key caps and what they do, right-aligned.
+/// Both are painted through [`crate::i18n::paint_text`], so the
+/// pseudo-locale report sees them (UX-B2).
 pub(super) fn draw_hints(ui: &Ui, bar: Rect, hints: &[(&str, &str)]) {
     let painter = ui.painter().with_clip_rect(bar.intersect(ui.clip_rect()));
     painter.rect_filled(bar, 0, DARK.panel);
@@ -630,10 +763,20 @@ pub(super) fn draw_hints(ui: &Ui, bar: Rect, hints: &[(&str, &str)]) {
             Stroke::new(1., DARK.border_strong),
             StrokeKind::Inside,
         );
-        painter.galley(cap.center() - key.size() / 2., key, DARK.strong);
-        painter.galley(
-            pos2(x - words.size().x, bar.center().y - words.size().y / 2.),
-            words,
+        crate::i18n::paint_text(
+            &painter,
+            cap.center(),
+            Align2::CENTER_CENTER,
+            button,
+            text::semibold(text::XS),
+            DARK.strong,
+        );
+        crate::i18n::paint_text(
+            &painter,
+            pos2(x, bar.center().y),
+            Align2::RIGHT_CENTER,
+            action,
+            text::regular(text::SM),
             DARK.text,
         );
         x = left - space::XL;

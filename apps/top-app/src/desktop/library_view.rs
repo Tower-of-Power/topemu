@@ -3,8 +3,12 @@ use std::{io, path::PathBuf, sync::mpsc, thread};
 
 use toml::Value;
 use top_runtime::{Command, config::Config, input};
-use top_ui::game_list::{
-    Column, Game, GameId, LibraryStatus, LibraryView, Sort, System, TileSize, ViewMode,
+use top_ui::{
+    game_list::{
+        BackdropChoice, Column, Game, GameId, LibraryStatus, LibraryView, MediaGame, Sort, System,
+        TileSize, ViewMode,
+    },
+    shell::Audience,
 };
 
 use super::Desktop;
@@ -45,9 +49,12 @@ fn system_label(disc: Option<ListedDisc>, game: &Listed, paired: bool) -> Option
     Some(label.into())
 }
 
+/// The stored view, over the defaults of the stored audience (UX-A5): a
+/// property the player never changed follows the audience, one they saved
+/// stays as they left it.
 pub(super) fn load(config: &Config) -> LibraryView {
     let table = &config.library_view;
-    let mut view = LibraryView::default();
+    let mut view = LibraryView::for_audience(audience(config));
     if let Some(mode) = table.get("mode").and_then(Value::as_str) {
         view.mode = ViewMode::from_key(mode);
     }
@@ -131,6 +138,21 @@ pub(super) fn load(config: &Config) -> LibraryView {
         }
     }
     view
+}
+
+/// The config key of the interface's view (UX-A1), beside the other
+/// presentation preferences.
+pub(super) const AUDIENCE_KEY: &str = "audience";
+
+/// The stored view, or Player when none is stored or the value is one this
+/// build does not know.
+pub(super) fn audience(config: &Config) -> Audience {
+    config
+        .library_view
+        .get(AUDIENCE_KEY)
+        .and_then(Value::as_str)
+        .and_then(Audience::from_key)
+        .unwrap_or_default()
 }
 
 /// Change only the edited properties, so a newer shell's columns and values survive.
@@ -281,6 +303,15 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
     }
 
+    /// Marks or unmarks a library game as a favourite (UX-D2).
+    pub(super) fn toggle_favourite(&mut self, id: GameId) {
+        let Some(source) = self.library.source_of(id).cloned() else {
+            return;
+        };
+        self.library_meta.toggle_favourite(&source);
+        self.publish_library();
+    }
+
     pub(super) fn publish_library(&mut self) {
         let mut report_names = std::collections::HashMap::new();
         let logging = self.config.settings.save_diagnostic_logs;
@@ -288,6 +319,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let pairings = Mode1::entries(&self.config.settings).collect::<Vec<_>>();
         let mut recent: std::collections::BTreeMap<_, _> =
             super::xband::recent(&self.config.settings).collect();
+        let now = super::library_meta::now();
         let mut games: Vec<_> = self
             .library
             .listed()
@@ -306,6 +338,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     &pairings,
                 );
                 let paired = badge.is_some();
+                let meta = self.library_meta.observe(&game.source, now);
                 let mut details = game.details.clone();
                 details.file = Some(game.source.path.display().to_string());
                 details.disc = badge
@@ -326,7 +359,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     },
                     size_bytes: Some(game.size),
                     region: game.region.clone(),
-                    last_played: recent.remove(&game.source),
+                    date_added: meta.added,
+                    favourite: meta.favourite,
+                    last_played: recent
+                        .remove(&game.source)
+                        .or_else(|| meta.played.and_then(super::library_meta::last_played)),
                 }
             })
             .collect();
@@ -360,9 +397,19 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 catalogue_system: top_ui::game_list::System::MegaDrive,
                 size_bytes: None,
                 region: None,
+                date_added: None,
+                favourite: false,
                 last_played: Some(played),
             });
             self.recent_xband.insert(id, source);
+        }
+        if !self.library.scanning() {
+            self.library_meta.settle();
+        }
+        if let Err(error) = self.library_meta.flush() {
+            self.report(format_args!(
+                "Could not save the library's favourites and dates. {error}"
+            ));
         }
         self.shell.library.set_report_logs(report_names);
         self.shell.library.set_games(games);
@@ -427,7 +474,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let source = game.source.clone();
         let disc = game.disc;
         if disc == Some(ListedDisc::Ambiguous) {
-            self.report("Play this disc to choose its system, then open Game Settings.");
+            self.report("Play this disc to choose its system, then open Game settings.");
             return;
         }
         if let Some(key) = self
@@ -535,6 +582,87 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.known.insert(key, source);
     }
 
+    /// Switch the interface between the Player and Developer views and
+    /// store the choice. Leaving Developer closes the developer windows, so
+    /// nothing the Player view cannot reach stays open.
+    pub(super) fn set_audience(&mut self, audience: Audience) {
+        if audience == self.audience {
+            return;
+        }
+        // Keep the player's explicit view choices before the defaults move.
+        self.save_library_view();
+        self.audience = audience;
+        if !audience.is_developer() {
+            self.show_debugger = false;
+            self.events.open = false;
+            self.debugger.close_memory_windows();
+            self.debugger.close_console();
+            // A performance recording has no control in the Player view:
+            // finish it the way its own button does, so it is still saved.
+            self.stop_recording();
+            if self.vdp_viewers.any_open() {
+                self.vdp_viewers.close_all();
+            }
+            if let Some(game) = &mut self.game {
+                game.refresh = true;
+            }
+        }
+        self.config
+            .settings
+            .library_view
+            .insert(AUDIENCE_KEY.into(), audience.key().into());
+        // The properties the player never set follow the new audience's
+        // defaults (UX-A5); the saved ones stay.
+        let view = load(&self.config.settings);
+        self.shell.library.view = view;
+        self.saved_view = view;
+        self.save_config();
+    }
+
+    /// Store the backdrop the player chose in the picture viewer (UX-C3).
+    /// The library already shows it; this keeps it for the next session.
+    pub(super) fn set_library_backdrop(&mut self, id: GameId, choice: BackdropChoice) {
+        let Some(game) = self.shell.library.media_game(id) else {
+            return;
+        };
+        if store_library_backdrop(&mut self.config.settings, game, choice) {
+            self.save_config();
+        }
+    }
+
+    /// Whether the library or Recently played lists this file, so a
+    /// launch-failure dialog can offer to remove it (UX-A5).
+    pub(super) fn lists_source(&self, source: &top_content::Source) -> bool {
+        self.recent_xband.values().any(|recent| recent == source)
+            || self
+                .library
+                .listed()
+                .iter()
+                .any(|(_, game)| game.source == *source)
+    }
+
+    /// Drop a missing file's entry: a recent XBAND file leaves Recently
+    /// played, a scanned file leaves the library now rather than at the
+    /// next rescan (UX-A5).
+    pub(super) fn remove_missing_file(&mut self, source: &top_content::Source) {
+        if let Some(id) = self
+            .recent_xband
+            .iter()
+            .find(|(_, recent)| *recent == source)
+            .map(|(id, _)| *id)
+        {
+            self.remove_xband_recent(id);
+            return;
+        }
+        if self.library.forget_file(&source.path) {
+            // A scanned XBAND modem may also be remembered as recently
+            // played; clear that too, or it comes back as a recent-only
+            // "(file missing)" row.
+            self.forget_xband_recent(source);
+            self.publish_library();
+        }
+    }
+
     pub(super) fn save_library_view(&mut self) {
         let view = self.shell.library.view;
         if view != self.saved_view {
@@ -580,13 +708,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 problem.summary,
                 problem.detail
             ));
-            self.dialog = Some(super::Dialog {
-                title: "The game did not start".into(),
-                lines: vec![problem.summary],
-                detail: Some(problem.detail),
-                cartridge_action: None,
-                mega_cd_retry: None,
-            });
+            self.dialog = Some(super::Dialog::launch_failure(super::LaunchFailure {
+                game: None,
+                problem,
+                mega_cd_note: false,
+            }));
             return;
         };
         if self.recent_xband.contains_key(&id) && !source.path.is_file() {
@@ -599,6 +725,16 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
         self.request_library(id, &source);
     }
+}
+
+/// Writes a game's backdrop into `[library_view.backdrops]`. Returns
+/// whether the stored value changed, so an unchanged choice is not saved.
+fn store_library_backdrop(config: &mut Config, game: MediaGame, choice: BackdropChoice) -> bool {
+    if super::visual::backdrop(config, game) == choice {
+        return false;
+    }
+    super::visual::store_backdrop(config, game, choice);
+    true
 }
 
 #[cfg(test)]
@@ -678,6 +814,63 @@ mod tests {
         assert_eq!(load(&reopened.settings), edited);
     }
 
+    /// UX-C3: "Set as backdrop" writes `[library_view.backdrops]`, the
+    /// saved file reads back the same choice, and the library is seeded
+    /// from it on the next start.
+    #[test]
+    fn set_as_backdrop_persists_in_the_library_view_table() {
+        use top_ui::game_list::MediaSlot;
+        let root = Scratch::new("library-backdrop");
+        let path = root.0.join("config.toml");
+        std::fs::write(&path, "[library_view]\nmode = 'grid'\n").unwrap();
+        let game = MediaGame {
+            system: "md",
+            sha1: [0x5a; 20],
+        };
+        let shot = BackdropChoice::Slot(MediaSlot::Screenshot(3));
+        let mut file = ConfigFile::open(path.clone()).unwrap();
+        assert!(store_library_backdrop(&mut file.settings, game, shot));
+        assert!(!store_library_backdrop(&mut file.settings, game, shot));
+        file.save().unwrap();
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert!(written.contains("backdrops"), "{written}");
+        assert!(written.contains(&"5a".repeat(20)), "{written}");
+        assert!(written.contains("shot-3"), "{written}");
+        let mut reopened = ConfigFile::open(path.clone()).unwrap();
+        // Other library_view keys are kept.
+        assert_eq!(load(&reopened.settings).mode, ViewMode::Grid);
+        assert_eq!(
+            super::super::visual::backdrop(&reopened.settings, game),
+            shot
+        );
+        let mut list = top_ui::game_list::GameList::default();
+        list.set_backdrops(super::super::visual::backdrops(&reopened.settings));
+        list.set_games([Game {
+            id: GameId(7),
+            title: "Backdrop".into(),
+            system: Some("Mega Drive".into()),
+            catalogue_system: System::MegaDrive,
+            details: top_ui::game_list::CartridgeDetails::default(),
+            sha1: Some([0x5a; 20]),
+            region: None,
+            size_bytes: None,
+            date_added: None,
+            favourite: false,
+            last_played: None,
+        }]);
+        assert_eq!(list.media_game(GameId(7)), Some(game));
+        assert_eq!(list.backdrop(GameId(7)), shot);
+        // Back to the default removes the entry and the empty table.
+        assert!(store_library_backdrop(
+            &mut reopened.settings,
+            game,
+            BackdropChoice::Default
+        ));
+        reopened.save().unwrap();
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert!(!written.contains("backdrops"), "{written}");
+    }
+
     #[test]
     fn library_mode_falls_back_to_table_for_unavailable_modes() {
         let mut config = Config::default();
@@ -685,6 +878,46 @@ mod tests {
             config.library_view.insert("mode".into(), key.into());
             assert_eq!(load(&config).mode, ViewMode::Table);
         }
+    }
+
+    /// UX-A5: a fresh library opens on covers for players and on the
+    /// table for developers; a saved choice wins over either default.
+    #[test]
+    fn library_defaults_follow_the_audience_until_the_player_chooses() {
+        let mut config = Config::default();
+        let player = load(&config);
+        assert_eq!(player.mode, ViewMode::Grid);
+        assert!(!player.columns[Column::Size as usize].visible);
+        assert!(!player.columns[Column::HeaderName as usize].visible);
+
+        config
+            .library_view
+            .insert(AUDIENCE_KEY.into(), Audience::Developer.key().into());
+        let developer = load(&config);
+        assert_eq!(developer.mode, ViewMode::Table);
+        assert!(developer.columns[Column::Size as usize].visible);
+        assert!(developer.columns[Column::HeaderName as usize].visible);
+
+        // A Player who chose the List and showed Size keeps both.
+        config
+            .library_view
+            .insert(AUDIENCE_KEY.into(), Audience::Player.key().into());
+        let mut chosen = LibraryView {
+            mode: ViewMode::List,
+            ..player
+        };
+        chosen.toggle(Column::Size);
+        store(&mut config, player, chosen);
+        assert_eq!(load(&config), chosen);
+        // The same choices survive a switch to the Developer view, while
+        // Header name, never set, follows the new default.
+        config
+            .library_view
+            .insert(AUDIENCE_KEY.into(), Audience::Developer.key().into());
+        let switched = load(&config);
+        assert_eq!(switched.mode, ViewMode::List);
+        assert!(switched.columns[Column::Size as usize].visible);
+        assert!(switched.columns[Column::HeaderName as usize].visible);
     }
 
     #[test]
@@ -713,7 +946,8 @@ mod tests {
         std::fs::write(&path, source).unwrap();
         let mut file = ConfigFile::open(path.clone()).unwrap();
         let old = load(&file.settings);
-        assert_eq!(old.mode, ViewMode::Table);
+        // No audience stored: the Player view's Grid (UX-A5).
+        assert_eq!(old.mode, ViewMode::Grid);
         assert_eq!(old.all_sort.column, Column::Title);
         let mut view = old;
         view.mode = ViewMode::List;

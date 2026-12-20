@@ -2,6 +2,7 @@
 //! How well a game runs, as the games repository states it
 //! (`compat/<system>.json`, `state`), and the badge that shows it.
 use egui::{Align2, Color32, Painter, Pos2, Rect};
+use top_i18n::t;
 
 use crate::design::{DARK, Meter, space, text};
 
@@ -48,7 +49,8 @@ impl Compat {
         }
     }
 
-    /// The state's name on screen.
+    /// The state's name in the source language (`en-US`), for mock-ups
+    /// and logs. The interface shows [`Self::name`].
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
@@ -62,7 +64,39 @@ impl Compat {
         }
     }
 
-    /// What the state means, in a player's words.
+    /// The state's name on screen, in the interface language (UX-B2).
+    #[must_use]
+    pub fn name(self) -> String {
+        let id = match self {
+            Self::Perfect => "library-compat-perfect",
+            Self::Playable => "library-compat-playable",
+            Self::Ingame => "library-compat-ingame",
+            Self::Intro => "library-compat-intro",
+            Self::Loads => "library-compat-loads",
+            Self::Nothing => "library-compat-nothing",
+            Self::Untested => "library-compat-untested",
+        };
+        t!(id)
+    }
+
+    /// What the state means, in a player's words, in the interface
+    /// language (UX-B2).
+    #[must_use]
+    pub fn meaning(self) -> String {
+        let id = match self {
+            Self::Perfect => "library-compat-perfect-says",
+            Self::Playable => "library-compat-playable-says",
+            Self::Ingame => "library-compat-ingame-says",
+            Self::Intro => "library-compat-intro-says",
+            Self::Loads => "library-compat-loads-says",
+            Self::Nothing => "library-compat-nothing-says",
+            Self::Untested => "library-compat-untested-says",
+        };
+        t!(id)
+    }
+
+    /// What the state means, in the source language (`en-US`), for
+    /// mock-ups. The interface shows [`Self::meaning`].
     #[must_use]
     pub const fn says(self) -> &'static str {
         match self {
@@ -116,13 +150,15 @@ impl Compat {
         if !named {
             return meter;
         }
-        let label = painter.text(
+        let label = crate::i18n::paint_text(
+            painter,
             meter.right_center() + egui::vec2(space::SM, 0.),
             Align2::LEFT_CENTER,
-            self.label(),
+            self.name(),
             text::regular(text::SM),
             self.color(),
         );
+
         meter.union(label)
     }
 }

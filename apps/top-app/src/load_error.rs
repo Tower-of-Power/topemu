@@ -11,16 +11,74 @@ use std::{
 #[cfg(test)]
 use top_content::identify;
 use top_content::{FamilyError, Foreign};
+use top_i18n::{LocaleSnapshot, t};
 use top_runtime::content::family_label;
 use top_session::{CartError, ImageError, MdLoadError, ProfileReason};
 
+/// What went wrong, with the facts its message names (UX-B3). The dialog
+/// formats a typed kind in the interface language on every pass, so a
+/// language switch reaches an open dialog. A kind that carries no message of
+/// its own shows [`Problem::summary`], text another component wrote.
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) enum ProblemKind {
-    General,
+    /// Text written elsewhere (an outside error's own words, a launcher's
+    /// sentence), shown as [`Problem::summary`] in every language.
+    Other,
+    /// The file is not where the library or the request says (UX-A5): the
+    /// dialog offers to locate it or to remove its entry. Recognised by
+    /// `io::ErrorKind::NotFound`, never by the message's words.
+    MissingFile,
     UnsupportedFamily,
     X32CdBoot,
     X32CdFirmware(X32CdFirmwareProblem),
     X32CdPairing(PairingProblem),
+    /// The library entry has no file any more.
+    NotInLibrary,
+    /// The preparation thread could not be started.
+    QueueFailed,
+    /// The preparation thread stopped without an answer.
+    WorkerStopped,
+    /// A step the launch needs failed.
+    LaunchSetup(SetupStep),
+    SettingsChanged,
+    DataFoldersChanged,
+    EmptyFile,
+    NotCartridge,
+    FirmwareFile,
+    /// An archive, by its format's name.
+    Archive(&'static str),
+    MegaCdDisc,
+    /// A disc description, by its format's name.
+    DiscFile(&'static str),
+    Needs32x,
+    /// Another console's image, by that console's name.
+    OtherSystem(&'static str),
+    /// The battery save at `save` does not fit the cartridge.
+    BatterySize {
+        save: PathBuf,
+    },
+    /// The cartridge could be for either system, by their names.
+    AmbiguousFamily {
+        first: &'static str,
+        second: &'static str,
+    },
+    Unidentified,
+    PermissionDenied,
+    Folder,
+    Unreadable,
+    CouldNotStart,
+    /// The SVP internal ROM file at this path cannot be used.
+    SvpIromFile(PathBuf),
+    /// The running game's save could not be written in `folder`.
+    SaveKept {
+        folder: PathBuf,
+    },
+    /// The loader refused the cartridge; `save` is the save-RAM file it was
+    /// given, for a save that does not fit.
+    Refused {
+        error: MdLoadError,
+        save: PathBuf,
+    },
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -45,13 +103,220 @@ pub(crate) enum X32CdFirmwareProblem {
     },
 }
 
+/// A step of a launch that can fail before the game starts.
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) enum SetupStep {
+    /// Save Mega CD as a disc's system.
+    MegaCdSystem,
+    /// Save a Mega CD pairing.
+    MegaCdPairing,
+    /// Attach the disc described by this file.
+    AttachDisc(PathBuf),
+    /// Read the game's MegaSD firmware setting.
+    MegaSdFirmware,
+    /// Save the MD+ pack choice.
+    MdPlusPack,
+}
+
+impl SetupStep {
+    /// The selector key of `error-launch-setup`.
+    const fn key(&self) -> &'static str {
+        match self {
+            Self::MegaCdSystem => "mega-cd-system",
+            Self::MegaCdPairing => "mega-cd-pairing",
+            Self::AttachDisc(_) => "attach-disc",
+            Self::MegaSdFirmware => "megasd-firmware",
+            Self::MdPlusPack => "mdplus-pack",
+        }
+    }
+}
+
+thread_local! {
+    /// The source catalogue, for the `en-US` summary of a typed kind.
+    static SOURCE: LocaleSnapshot = LocaleSnapshot::source();
+}
+
+/// `id` from `locale`, or `english` when no catalogue has it.
+fn keyed(locale: &LocaleSnapshot, id: &str, english: &str) -> String {
+    if locale.has_message(id) {
+        locale.t(id)
+    } else {
+        english.to_owned()
+    }
+}
+
+/// A BIOS slot's name, as the BIOS page names it.
+fn slot_name(locale: &LocaleSnapshot, slot: top_runtime::firmware::Slot) -> String {
+    let id = format!(
+        "settings-bios-slot-{}",
+        top_ui::settings::option_text::id_part(slot.key())
+    );
+    keyed(locale, &id, crate::bios::slot_label(slot).0)
+}
+
+/// The selector key of a Mega CD region.
+const fn region_key(region: top_session::CdRegion) -> &'static str {
+    match region {
+        top_session::CdRegion::Japan => "japan",
+        top_session::CdRegion::Usa => "usa",
+        top_session::CdRegion::Europe => "europe",
+    }
+}
+
+/// The selector key of the board feature a header leaves open.
+const fn feature_key(reason: ProfileReason) -> &'static str {
+    match reason {
+        ProfileReason::SerialEeprom => "serial-eeprom",
+        ProfileReason::ExtendedMapper => "extended-mapper",
+        ProfileReason::LargeImage => "large-image",
+        ProfileReason::KnownUnresolved => "known-unresolved",
+        ProfileReason::WideSsfCapacityExceeded => "wide-ssf",
+    }
+}
+
+fn path_text(path: &Path) -> String {
+    path.display().to_string()
+}
+
+impl ProblemKind {
+    /// The message in `locale`, or `None` for a kind whose words come from
+    /// elsewhere ([`Problem::summary`]).
+    #[allow(clippy::too_many_lines)] // One arm per message.
+    fn format(&self, locale: &LocaleSnapshot) -> Option<String> {
+        Some(match self {
+            Self::Other | Self::UnsupportedFamily | Self::X32CdBoot | Self::X32CdPairing(_) => {
+                return None;
+            }
+            Self::X32CdFirmware(problem) => match problem {
+                X32CdFirmwareProblem::Missing(slot) => t!(locale => "error-x32cd-firmware-missing",
+                    slot = slot_name(locale, *slot)),
+                X32CdFirmwareProblem::InvalidDump(slot) => {
+                    t!(locale => "error-x32cd-firmware-invalid",
+                    slot = slot_name(locale, *slot))
+                }
+                X32CdFirmwareProblem::UnsupportedBoard => {
+                    t!(locale => "error-x32cd-unsupported-board")
+                }
+                X32CdFirmwareProblem::RegionMismatch { expected, actual } => t!(locale =>
+                    "error-x32cd-region-mismatch",
+                    expected = region_key(*expected),
+                    actual = region_key(*actual)
+                ),
+            },
+            Self::MissingFile => t!(locale => "error-file-missing"),
+            Self::NotInLibrary => t!(locale => "error-not-in-library"),
+            Self::QueueFailed => t!(locale => "error-queue-failed"),
+            Self::WorkerStopped => t!(locale => "error-worker-stopped"),
+            Self::LaunchSetup(step) => {
+                let path = match step {
+                    SetupStep::AttachDisc(path) => path_text(path),
+                    _ => String::new(),
+                };
+                t!(locale => "error-launch-setup", step = step.key(), path = path)
+            }
+            Self::SettingsChanged => t!(locale => "error-settings-changed"),
+            Self::DataFoldersChanged => t!(locale => "error-data-folders-changed"),
+            Self::EmptyFile => t!(locale => "error-empty-file"),
+            Self::NotCartridge => t!(locale => "error-not-cartridge"),
+            Self::FirmwareFile => t!(locale => "error-firmware-file"),
+            Self::Archive(format) => t!(locale => "error-archive", format = *format),
+            Self::MegaCdDisc => t!(locale => "error-mega-cd-disc"),
+            Self::DiscFile(format) => t!(locale => "error-disc-file", format = *format),
+            Self::Needs32x => t!(locale => "error-needs-32x"),
+            Self::OtherSystem(system) => t!(locale => "error-other-system", system = *system),
+            Self::BatterySize { save } => {
+                t!(locale => "error-battery-size", path = path_text(save))
+            }
+            Self::AmbiguousFamily { first, second } => {
+                t!(locale => "error-ambiguous-family", first = *first, second = *second)
+            }
+            Self::Unidentified => t!(locale => "error-unidentified"),
+            Self::PermissionDenied => t!(locale => "error-permission-denied"),
+            Self::Folder => t!(locale => "error-folder"),
+            Self::Unreadable => t!(locale => "error-unreadable"),
+            Self::CouldNotStart => t!(locale => "error-could-not-start"),
+            Self::SvpIromFile(path) => {
+                t!(locale => "error-svp-irom-file", path = path_text(path))
+            }
+            Self::SaveKept { folder } => {
+                t!(locale => "error-save-kept", folder = path_text(folder))
+            }
+            Self::Refused { error, save } => return refusal_text(locale, *error, save),
+        })
+    }
+}
+
+/// The loader's refusal in `locale`; `None` for one the loader words itself.
+fn refusal_text(locale: &LocaleSnapshot, error: MdLoadError, save: &Path) -> Option<String> {
+    Some(match error {
+        MdLoadError::NeedsBoardProfile(ProfileReason::WideSsfCapacityExceeded) => {
+            t!(locale => "error-board-wide-ssf-capacity")
+        }
+        MdLoadError::NeedsBoardProfile(ProfileReason::LargeImage) => {
+            t!(locale => "error-board-large-image")
+        }
+        MdLoadError::NeedsBoardProfile(reason) if !choosable(reason) => {
+            t!(locale => "error-board-unsupported", feature = feature_key(reason))
+        }
+        MdLoadError::NeedsBoardProfile(reason) => {
+            t!(locale => "error-board-needs-profile", feature = feature_key(reason))
+        }
+        MdLoadError::SvpIrom | MdLoadError::SvpIromMissing => t!(locale => "error-svp-irom"),
+        MdLoadError::Image(ImageError::Container) => t!(locale => "error-image-container"),
+        MdLoadError::Image(ImageError::PartChain) => t!(locale => "error-image-part-chain"),
+        MdLoadError::Image(ImageError::Allocation) => t!(locale => "error-image-allocation"),
+        MdLoadError::Cartridge(CartError::SaveLength) => {
+            t!(locale => "error-save-length", path = path_text(save))
+        }
+        // As decimal digits, without grouping, like the detail.
+        MdLoadError::Cartridge(CartError::ImageTooLarge { bytes, capacity }) => t!(locale =>
+            "error-image-too-large",
+            bytes = bytes.to_string(),
+            capacity = capacity.to_string()
+        ),
+        MdLoadError::Cartridge(CartError::Board) => t!(locale => "error-board-mismatch"),
+        MdLoadError::Cartridge(CartError::NoNativeInterface) => {
+            t!(locale => "error-no-native-interface")
+        }
+        MdLoadError::XbandModemImage => t!(locale => "error-xband-modem-image"),
+        MdLoadError::XbandGameBoard => t!(locale => "error-xband-game-board"),
+        MdLoadError::MegaEverDrivePro(_) => return None,
+        MdLoadError::State(_) | MdLoadError::NeedsProfile => t!(locale => "error-machine-setup"),
+    })
+}
+
+/// What the launch-failure dialog offers for a missing file (UX-A5).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum MissingFileAction {
+    /// Choose where the file is now, and open it from there.
+    Locate,
+    /// Drop the entry from the library or from Recently played.
+    Remove,
+}
+
+impl MissingFileAction {
+    pub(crate) const ALL: [Self; 2] = [Self::Locate, Self::Remove];
+
+    /// The button label, in the interface language.
+    pub(crate) fn label(self) -> String {
+        match self {
+            Self::Locate => top_i18n::t!("dialog-locate-file"),
+            Self::Remove => top_i18n::t!("dialog-remove-from-library"),
+        }
+    }
+}
+
 /// What the error dialog shows.
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) struct Problem {
     pub kind: ProblemKind,
-    /// What happened and what to do next, for a player.
+    /// What happened and what to do next, for a player, in `en-US`: a typed
+    /// kind formatted against the source catalogue, or the words of the
+    /// component that failed. For logs, tests and errors passed on as text;
+    /// the dialog formats [`Problem::message`] on every pass instead.
     pub summary: String,
-    /// The error as the program names it, for a bug report.
+    /// The error as the program names it, for a bug report. Never
+    /// translated: Copy and the log carry it verbatim.
     pub detail: String,
     /// Choosing a cartridge board in the game's settings can resolve it:
     /// the dialog offers a button that opens that page.
@@ -59,64 +324,111 @@ pub(crate) struct Problem {
     pub(crate) firmware: bool,
     pub(crate) firmware_system: Option<top_ui::game_list::System>,
     pub mega_cd_retry: bool,
+    /// The Game Gear of a linked pair that could not start, by name.
+    pub(crate) seat: Option<&'static str>,
 }
 
 impl Problem {
+    /// A problem in another component's words, shown as they are.
     pub(crate) fn new(summary: impl Into<String>, detail: impl Into<String>) -> Self {
         Self {
-            kind: ProblemKind::General,
+            kind: ProblemKind::Other,
             summary: summary.into(),
             detail: detail.into(),
             choose_board: false,
             firmware: false,
             firmware_system: None,
             mega_cd_retry: false,
+            seat: None,
         }
+    }
+
+    /// A typed problem: the dialog words it in the interface language, and
+    /// [`Problem::summary`] holds its `en-US` text. A kind without a message
+    /// of its own keeps `fallback`.
+    pub(crate) fn typed(
+        kind: ProblemKind,
+        fallback: impl Into<String>,
+        detail: impl Into<String>,
+    ) -> Self {
+        let summary = SOURCE
+            .with(|source| kind.format(source))
+            .unwrap_or_else(|| fallback.into());
+        Self {
+            kind,
+            ..Self::new(summary, detail)
+        }
+    }
+
+    /// What happened and what to do next, in the interface language bound
+    /// for this pass. Called on every pass, so a language switch reaches an
+    /// open dialog; the detail stays as it is.
+    pub(crate) fn message(&self) -> String {
+        self.message_in(&top_i18n::active())
+    }
+
+    /// [`Problem::message`] in `locale`.
+    pub(crate) fn message_in(&self, locale: &LocaleSnapshot) -> String {
+        match (self.kind.format(locale), self.seat) {
+            (Some(message), Some(seat)) => {
+                t!(locale => "error-seat-could-not-start", seat = seat, message = message)
+            }
+            (Some(message), None) => message,
+            // Another component's words, already named by seat in `summary`.
+            (None, _) => self.summary.clone(),
+        }
+    }
+
+    /// Replace the words with another component's sentence: the problem
+    /// becomes [`ProblemKind::Other`], its detail and actions unchanged.
+    pub(crate) fn retext(&mut self, summary: impl Into<String>) {
+        self.kind = ProblemKind::Other;
+        self.summary = summary.into();
+    }
+
+    /// Name the Game Gear of a linked pair that could not start.
+    pub(crate) fn for_seat(&mut self, seat: &'static str) {
+        let summary = SOURCE.with(|source| {
+            t!(source => "error-seat-could-not-start", seat = seat, message = self.summary.as_str())
+        });
+        self.summary = summary;
+        self.seat = Some(seat);
     }
 
     pub(crate) fn x32cd_firmware(error: top_runtime::firmware::S32xCdFirmwareError) -> Self {
         use top_runtime::firmware::S32xCdFirmwareError as Error;
         use top_runtime::mdcd::cd_region_label;
 
-        let label = |slot| crate::bios::slot_label(slot).0;
-        let (kind, summary, detail, firmware) = match error {
+        let (kind, detail, firmware) = match error {
             Error::Missing(slot) => (
                 X32CdFirmwareProblem::Missing(slot),
-                format!("Choose {} in Settings → BIOS.", label(slot)),
                 format!("Missing firmware slot {}", slot.key()),
                 true,
             ),
             Error::InvalidDump { slot, source } => (
                 X32CdFirmwareProblem::InvalidDump(slot),
-                format!(
-                    "32X CD could not use the selected {}. Check the file in Settings → BIOS.",
-                    label(slot)
-                ),
                 source.to_string(),
                 true,
             ),
             Error::UnsupportedBoard => (
                 X32CdFirmwareProblem::UnsupportedBoard,
-                "The Japanese board requires NTSC for 32X CD. In Settings → Machine, choose NTSC or select the export board to keep PAL.".into(),
                 "The Japanese board with PAL has no Mega CD BIOS slot.".into(),
                 false,
             ),
             Error::RegionMismatch { expected, actual } => (
                 X32CdFirmwareProblem::RegionMismatch { expected, actual },
                 format!(
-                    "The Mega CD BIOS is for {}. Choose a BIOS for {} in Settings → BIOS.",
-                    cd_region_label(actual),
+                    "32X CD machine region {}, BIOS region {}",
                     cd_region_label(expected),
+                    cd_region_label(actual)
                 ),
-                format!("32X CD machine region {}, BIOS region {}", cd_region_label(expected), cd_region_label(actual)),
                 true,
             ),
         };
         Self {
-            kind: ProblemKind::X32CdFirmware(kind),
             firmware,
             firmware_system: firmware.then_some(top_ui::game_list::System::X32Cd),
-            ..Self::new(summary, detail)
+            ..Self::typed(ProblemKind::X32CdFirmware(kind), "", detail)
         }
     }
 
@@ -144,26 +456,27 @@ impl Problem {
 impl Problem {
     /// The library entry has no file any more, usually after a rescan.
     pub(crate) fn not_in_library() -> Self {
-        Self::new(
-            "This game is no longer in the library. Choose Refresh library, then open it again.",
+        Self::typed(
+            ProblemKind::NotInLibrary,
+            "",
             "The library entry has no file after a rescan.",
         )
     }
 
     /// The preparation thread could not be started.
     pub(crate) fn queue_failed(error: &io::Error) -> Self {
-        Self::new(
-            "TopEmu could not start loading this game. Open it again; if this keeps \
-             happening, restart TopEmu.",
+        Self::typed(
+            ProblemKind::QueueFailed,
+            "",
             format!("cartridge load thread: {error}"),
         )
     }
 
     /// The preparation thread ended without an answer: it panicked.
     pub(crate) fn worker_stopped(panic: Option<&str>) -> Self {
-        Self::new(
-            "This file could not be loaded: TopEmu hit an internal error while reading \
-             it. Please report it with the diagnostic log.",
+        Self::typed(
+            ProblemKind::WorkerStopped,
+            "",
             panic.map_or_else(
                 || "The cartridge loading worker stopped unexpectedly.".to_owned(),
                 |message| {
@@ -177,34 +490,26 @@ impl Problem {
     }
 
     /// A step the launch needs before the game can start failed: saving a
-    /// choice it depends on, or reading a setting. `step` completes
-    /// "`TopEmu could not …`".
-    pub(crate) fn launch_setup(step: &str, error: &io::Error) -> Self {
-        Self::new(
-            format!(
-                "TopEmu could not {step}, so the game was not started. Check that the game's \
-                 files can be read and that TopEmu's settings folder can be written to, then \
-                 try again."
-            ),
-            error.to_string(),
-        )
+    /// choice it depends on, or reading a setting.
+    pub(crate) fn launch_setup(step: SetupStep, error: &io::Error) -> Self {
+        Self::typed(ProblemKind::LaunchSetup(step), "", error.to_string())
     }
 
     /// Settings that preparation reads changed before the game could start,
     /// and the request cannot be repeated on its own.
     pub(crate) fn settings_changed() -> Self {
-        Self::new(
-            "Settings changed while this game was loading, so it was not started. \
-             Open it again to start it with the new settings.",
+        Self::typed(
+            ProblemKind::SettingsChanged,
+            "",
             "Preparation settings changed before installation.",
         )
     }
 
     /// A data folder moved while the game was loading.
     pub(crate) fn data_folders_changed() -> Self {
-        Self::new(
-            "A data folder changed while this game was loading, so it was not started. \
-             Open it again.",
+        Self::typed(
+            ProblemKind::DataFoldersChanged,
+            "",
             "Data folders changed before installation.",
         )
     }
@@ -214,8 +519,43 @@ impl Problem {
     pub(crate) fn log_kind(&self) -> String {
         match &self.kind {
             ProblemKind::UnsupportedFamily => "unsupported_family".into(),
-            ProblemKind::General => "general".into(),
+            ProblemKind::Other => "general".into(),
+            ProblemKind::MissingFile => "missing_file".into(),
+            ProblemKind::NotInLibrary => "not_in_library".into(),
+            ProblemKind::QueueFailed => "queue_failed".into(),
+            ProblemKind::WorkerStopped => "worker_stopped".into(),
+            ProblemKind::LaunchSetup(_) => "launch_setup".into(),
+            ProblemKind::SettingsChanged => "settings_changed".into(),
+            ProblemKind::DataFoldersChanged => "data_folders_changed".into(),
+            ProblemKind::EmptyFile => "empty_file".into(),
+            ProblemKind::NotCartridge => "not_cartridge".into(),
+            ProblemKind::FirmwareFile => "firmware_file".into(),
+            ProblemKind::Archive(_) => "archive".into(),
+            ProblemKind::MegaCdDisc => "mega_cd_disc".into(),
+            ProblemKind::DiscFile(_) => "disc_file".into(),
+            ProblemKind::Needs32x => "needs_32x".into(),
+            ProblemKind::OtherSystem(_) => "other_system".into(),
+            ProblemKind::BatterySize { .. } => "battery_size".into(),
+            ProblemKind::AmbiguousFamily { .. } => "ambiguous_family".into(),
+            ProblemKind::Unidentified => "unidentified".into(),
+            ProblemKind::PermissionDenied => "permission_denied".into(),
+            ProblemKind::Folder => "folder".into(),
+            ProblemKind::Unreadable => "unreadable".into(),
+            ProblemKind::CouldNotStart => "could_not_start".into(),
+            ProblemKind::SvpIromFile(_) => "svp_irom_file".into(),
+            ProblemKind::SaveKept { .. } => "save_kept".into(),
+            ProblemKind::Refused { error, .. } => format!("refused {error:?}"),
             kind => format!("{kind:?}"),
+        }
+    }
+
+    /// The recovery the dialog can offer: for a missing file, locating it
+    /// or removing its entry; nothing for any other problem.
+    pub(crate) fn missing_file_actions(&self) -> &'static [MissingFileAction] {
+        if self.kind == ProblemKind::MissingFile {
+            &MissingFileAction::ALL
+        } else {
+            &[]
         }
     }
 }
@@ -274,52 +614,44 @@ impl std::error::Error for SvpIromFile {}
 
 pub(crate) fn foreign_problem(foreign: Foreign) -> Problem {
     match foreign {
-        Foreign::Empty => Problem::new(
-            "The file is empty. It may not have finished copying: copy it again.",
-            "file is 0 bytes",
-        ),
-        Foreign::NotCartridge => Problem::new(
-            "This file is not a Mega Drive cartridge.",
+        Foreign::Empty => Problem::typed(ProblemKind::EmptyFile, "", "file is 0 bytes"),
+        Foreign::NotCartridge => Problem::typed(
+            ProblemKind::NotCartridge,
+            "",
             "Unrecognized cartridge content",
         ),
-        Foreign::Firmware => Problem::new("This file is console firmware.", "Firmware image"),
+        Foreign::Firmware => Problem::typed(ProblemKind::FirmwareFile, "", "Firmware image"),
         Foreign::InvalidImage(error) => refused(MdLoadError::Image(error), Path::new("")),
-        Foreign::Archive(kind) => Problem::new(
-            format!(
-                "This is a {kind} archive. TopEmu cannot open this format: \
-                     extract the cartridge from it, then open that file."
-            ),
+        Foreign::Archive(kind) => Problem::typed(
+            ProblemKind::Archive(kind),
+            "",
             format!("{kind} archive signature"),
         ),
-        Foreign::MegaCdDisc => Problem::new(
-            "This is a Mega CD disc. Standalone Mega CD boot is unsupported. Open the companion cartridge to use a soundtrack.",
-            "SEGADISCSYSTEM at sector 0",
-        ),
-        Foreign::DiscFile(kind) => Problem::new(
-            format!(
-                "This is a disc file ({kind}). Standalone Mega CD boot is unsupported. Open the companion cartridge to use a soundtrack."
-            ),
-            format!("{kind} file"),
-        ),
-        Foreign::S32x => Problem::new(
-            "This cartridge requires the 32X adapter. Select automatic cartridge system detection.",
+        Foreign::MegaCdDisc => {
+            Problem::typed(ProblemKind::MegaCdDisc, "", "SEGADISCSYSTEM at sector 0")
+        }
+        Foreign::DiscFile(kind) => {
+            Problem::typed(ProblemKind::DiscFile(kind), "", format!("{kind} file"))
+        }
+        Foreign::S32x => Problem::typed(
+            ProblemKind::Needs32x,
+            "",
             "system name \"SEGA 32X\" at $100",
         ),
-        Foreign::OtherSystem(system) => Problem::new(
-            format!(
-                "This is a {system} image. This build runs Mega Drive, 32X, Master System, Game Gear, SG-1000 and SC-3000 cartridges."
-            ),
+        Foreign::OtherSystem(system) => Problem::typed(
+            ProblemKind::OtherSystem(system),
+            "",
             format!("{system} header"),
         ),
     }
 }
 
 pub(crate) fn battery_size(path: &Path, actual: usize, expected: usize) -> Problem {
-    Problem::new(
-        format!(
-            "The battery save does not fit this cartridge. Move {} aside to start without it.",
-            path.display()
-        ),
+    Problem::typed(
+        ProblemKind::BatterySize {
+            save: path.to_owned(),
+        },
+        "",
         format!("Expected {expected} bytes of battery SRAM, found {actual}."),
     )
 }
@@ -333,19 +665,18 @@ pub(crate) fn unsupported_family(error: top_session::UnsupportedCartridgeFamily)
 
 pub(crate) fn family_problem(error: FamilyError) -> Problem {
     match error {
-        FamilyError::Ambiguous { first, second } => Problem::new(
-            format!(
-                "The cartridge could be for {} or {}. Choose its cartridge system, then open it again.",
-                family_label(first),
-                family_label(second),
-            ),
+        FamilyError::Ambiguous { first, second } => Problem::typed(
+            ProblemKind::AmbiguousFamily {
+                first: family_label(first),
+                second: family_label(second),
+            },
+            "",
             error.to_string(),
         ),
         FamilyError::AmbiguousAtari => Problem::new(error.to_string(), format!("{error:?}")),
-        FamilyError::Foreign(Foreign::NotCartridge) => Problem::new(
-            "TopEmu could not identify this cartridge. If you know which system it is for, choose its cartridge system and open it again.",
-            error.to_string(),
-        ),
+        FamilyError::Foreign(Foreign::NotCartridge) => {
+            Problem::typed(ProblemKind::Unidentified, "", error.to_string())
+        }
         FamilyError::Foreign(foreign) => foreign_problem(foreign),
     }
 }
@@ -364,19 +695,14 @@ pub(crate) fn unreadable(error: &io::Error) -> Problem {
     {
         return Problem::new(archive.to_string(), "Cartridge archive");
     }
-    let summary = match error.kind() {
-        io::ErrorKind::NotFound => {
-            "The file is no longer there. It may have been moved or renamed."
-        }
-        io::ErrorKind::PermissionDenied => {
-            "TopEmu is not allowed to read this file. Check its permissions."
-        }
-        io::ErrorKind::IsADirectory => {
-            "This is a folder. Add it to the library in Settings → Game list."
-        }
-        _ => "The file could not be read.",
+    // By the error kind, never by the message's words.
+    let kind = match error.kind() {
+        io::ErrorKind::NotFound => ProblemKind::MissingFile,
+        io::ErrorKind::PermissionDenied => ProblemKind::PermissionDenied,
+        io::ErrorKind::IsADirectory => ProblemKind::Folder,
+        _ => ProblemKind::Unreadable,
     };
-    Problem::new(summary, error.to_string())
+    Problem::typed(kind, "", error.to_string())
 }
 
 /// The runtime failed to start the game. `save` is the save-RAM file the
@@ -418,14 +744,18 @@ pub(crate) fn from_start(error: &io::Error, save: &Path) -> Problem {
         .get_ref()
         .and_then(|inner| inner.downcast_ref::<SvpIromFile>())
     {
-        return Problem::new(file.to_string(), "MdLoadError::SvpIromMissing");
+        return Problem::typed(
+            ProblemKind::SvpIromFile(file.0.clone()),
+            "",
+            "MdLoadError::SvpIromMissing",
+        );
     }
     match error
         .get_ref()
         .and_then(|inner| inner.downcast_ref::<Refused>())
     {
         Some(Refused(refusal)) => refused(*refusal, save),
-        None => Problem::new("TopEmu could not start this game.", error.to_string()),
+        None => Problem::typed(ProblemKind::CouldNotStart, "", error.to_string()),
     }
 }
 
@@ -434,87 +764,21 @@ pub(crate) fn from_start(error: &io::Error, save: &Path) -> Problem {
 pub(crate) fn save_kept(error: &io::Error, save: &Path) -> Problem {
     let save = top_runtime::save_error_path(error).unwrap_or(save);
     let folder = save.parent().unwrap_or(save);
-    Problem::new(
-        format!(
-            "The running game's progress could not be saved, so that game is still \
-             running and this file was not opened. Check that this folder can be \
-             written to, then open the file again: {}",
-            folder.display()
-        ),
+    Problem::typed(
+        ProblemKind::SaveKept {
+            folder: folder.to_owned(),
+        },
+        "",
         format!("{}: {error}", save.display()),
     )
 }
 
 pub(crate) fn refused(error: MdLoadError, save: &Path) -> Problem {
     let detail = format!("MdLoadError::{error:?}");
-    let summary = match error {
-        MdLoadError::NeedsBoardProfile(ProfileReason::WideSsfCapacityExceeded) => {
-            WIDE_SSF_CAPACITY.into()
-        }
-        MdLoadError::NeedsBoardProfile(reason) if !choosable(reason) => format!(
-            "This cartridge uses {}. This build has no matching cartridge board, \
-             so it cannot start this game.{}",
-            board_feature(reason),
-            if reason == ProfileReason::LargeImage {
-                " Images this large are usually made for a flash cartridge's own \
-                 mapper. Please report the file so that mapper can be added."
-            } else {
-                ""
-            }
-        ),
-        MdLoadError::NeedsBoardProfile(reason) => format!(
-            "This cartridge uses {}, which its header does not fully describe, and \
-             the loader needs a board profile. Choose a cartridge board in this \
-             game's settings.",
-            board_feature(reason)
-        ),
-        MdLoadError::SvpIrom | MdLoadError::SvpIromMissing => {
-            "This cartridge needs its 2,048-byte SVP internal ROM with the current settings. \
-             Choose the file in Settings → BIOS."
-                .into()
-        }
-        MdLoadError::Image(ImageError::Container) => {
-            "The file looks like a copier image (SMD or MDX), but its contents are damaged. \
-             Try another copy of the game."
-                .into()
-        }
-        MdLoadError::Image(ImageError::PartChain) => {
-            "This is one part of a split copier image. This build opens a game only \
-             from a single file, so it cannot start split images: use a single-file \
-             copy of the game."
-                .into()
-        }
-        MdLoadError::Image(ImageError::Allocation) => {
-            "There was not enough memory to load this file.".into()
-        }
-        MdLoadError::Cartridge(CartError::SaveLength) => format!(
-            "The saved game for this cartridge does not fit its save memory, so the game \
-             was not started. To start without it, move this file elsewhere: {}",
-            save.display()
-        ),
-        MdLoadError::Cartridge(CartError::ImageTooLarge { bytes, capacity }) => format!(
-            "This cartridge has {bytes} bytes, but the selected board can address only \
-             {capacity} bytes. Choose a larger board in this game's settings."
-        ),
-        MdLoadError::Cartridge(CartError::Board) => {
-            "The cartridge board does not fit this cartridge: \"SRAM at the header's \
-             range\" needs a header that declares SRAM. Choose another board in this \
-             game's settings."
-                .into()
-        }
-        MdLoadError::Cartridge(CartError::NoNativeInterface) => {
-            "This console profile has no native Mega Drive cartridge interface.".into()
-        }
-        MdLoadError::XbandModemImage => "The modem image must be XBAND (USA).".into(),
-        MdLoadError::XbandGameBoard => {
-            "The game fitted to XBAND must use a supported linear Mega Drive board.".into()
-        }
+    // The loader words a flash cartridge's refusal itself.
+    let fallback = match error {
         MdLoadError::MegaEverDrivePro(error) => error.to_string(),
-        MdLoadError::State(_) | MdLoadError::NeedsProfile => {
-            "The console could not be set up with the current settings. Check Settings → \
-             Machine and Input, or return them to their defaults."
-                .into()
-        }
+        _ => String::new(),
     };
     Problem {
         firmware: false,
@@ -523,7 +787,14 @@ pub(crate) fn refused(error: MdLoadError, save: &Path) -> Problem {
             MdLoadError::Cartridge(CartError::Board | CartError::ImageTooLarge { .. }) => true,
             _ => false,
         },
-        ..Problem::new(summary, detail)
+        ..Problem::typed(
+            ProblemKind::Refused {
+                error,
+                save: save.to_owned(),
+            },
+            fallback,
+            detail,
+        )
     }
 }
 
@@ -954,6 +1225,34 @@ pub(crate) mod tests {
         assert!(!problem.choose_board);
     }
 
+    /// UX-A5: a file that is gone is its own kind, found by the error kind
+    /// whatever the message says, and offers Locate file… and Remove from
+    /// library.
+    #[test]
+    fn missing_files_are_typed_and_offer_recovery() {
+        for error in [
+            io::Error::from(io::ErrorKind::NotFound),
+            io::Error::new(io::ErrorKind::NotFound, "anything at all"),
+        ] {
+            let problem = unreadable(&error);
+            assert_eq!(problem.kind, ProblemKind::MissingFile);
+            assert_eq!(problem.log_kind(), "missing_file");
+            assert_eq!(
+                problem.missing_file_actions(),
+                [MissingFileAction::Locate, MissingFileAction::Remove]
+            );
+        }
+        assert_eq!(MissingFileAction::Locate.label(), "Locate file…");
+        assert_eq!(MissingFileAction::Remove.label(), "Remove from library");
+        // Words alone do not make a missing file.
+        let worded = unreadable(&io::Error::other("No such file or directory"));
+        assert_eq!(worded.kind, ProblemKind::Unreadable);
+        assert!(worded.missing_file_actions().is_empty());
+        let denied = unreadable(&io::Error::from(io::ErrorKind::PermissionDenied));
+        assert_eq!(denied.kind, ProblemKind::PermissionDenied);
+        assert!(denied.missing_file_actions().is_empty());
+    }
+
     #[test]
     fn unreadable_files_say_what_to_do() {
         let gone = unreadable(&io::Error::from(io::ErrorKind::NotFound));
@@ -971,6 +1270,73 @@ pub(crate) mod tests {
             let problem = foreign_problem(foreign);
             assert!(problem.summary.ends_with('.'), "{problem:?}");
             assert!(!problem.detail.is_empty());
+        }
+    }
+
+    /// UX-B3: a typed problem is worded in the interface language on every
+    /// pass, so switching language reaches an open dialog, while the
+    /// summary (logs) and the detail (Copy) stay `en-US` as made.
+    #[test]
+    fn typed_problems_follow_a_live_language_switch() {
+        let source = LocaleSnapshot::source();
+        let pseudo = LocaleSnapshot::for_tag("en-XA");
+        let gone = unreadable(&io::Error::new(io::ErrorKind::NotFound, "game.md: gone"));
+        assert_eq!(gone.message_in(&source), gone.summary);
+        let shown = gone.message_in(&pseudo);
+        assert!(top_ui::i18n::is_pseudo_text(&shown), "{shown}");
+        assert_ne!(shown, gone.summary);
+        assert!(gone.summary.starts_with("The file is no longer there."));
+        assert_eq!(gone.detail, "game.md: gone");
+        // The interface language bound for a pass is the one `message` uses.
+        let (english, switched) = (
+            top_i18n::with_locale(&source, || gone.message()),
+            top_i18n::with_locale(&pseudo, || gone.message()),
+        );
+        assert_eq!(english, gone.summary);
+        assert_eq!(switched, shown);
+        // A seat-named problem keeps one seat prefix in either language.
+        let mut seat = Problem::worker_stopped(None);
+        seat.for_seat("Left Game Gear");
+        assert_eq!(seat.message_in(&source), seat.summary);
+        assert_eq!(seat.summary.matches("Left Game Gear").count(), 1);
+        assert!(top_ui::i18n::is_pseudo_text(&seat.message_in(&pseudo)));
+        // Another component's words are shown as they are.
+        let mut other = gone;
+        other.retext("A tape is open elsewhere.");
+        assert_eq!(other.kind, ProblemKind::Other);
+        assert_eq!(other.message_in(&pseudo), "A tape is open elsewhere.");
+    }
+
+    /// UX-B3: every typed kind has a whole message in the source catalogue,
+    /// so no dialog falls back to an id.
+    #[test]
+    fn typed_kinds_have_source_messages() {
+        let source = LocaleSnapshot::source();
+        for kind in [
+            ProblemKind::MissingFile,
+            ProblemKind::PermissionDenied,
+            ProblemKind::Folder,
+            ProblemKind::Unreadable,
+            ProblemKind::NotInLibrary,
+            ProblemKind::QueueFailed,
+            ProblemKind::WorkerStopped,
+            ProblemKind::SettingsChanged,
+            ProblemKind::DataFoldersChanged,
+            ProblemKind::CouldNotStart,
+            ProblemKind::EmptyFile,
+            ProblemKind::NotCartridge,
+            ProblemKind::FirmwareFile,
+            ProblemKind::MegaCdDisc,
+            ProblemKind::Needs32x,
+            ProblemKind::Unidentified,
+            ProblemKind::LaunchSetup(SetupStep::MegaCdSystem),
+            ProblemKind::LaunchSetup(SetupStep::AttachDisc(PathBuf::from("game.cue"))),
+        ] {
+            let text = kind.format(&source).unwrap_or_default();
+            assert!(
+                !text.is_empty() && !text.starts_with("error-"),
+                "{kind:?}: {text}"
+            );
         }
     }
 }

@@ -8,11 +8,18 @@ use egui::{
     Sense, TextureHandle, Ui, Vec2, WidgetInfo, pos2, vec2,
 };
 
+use top_i18n::t;
+
 use super::{CartridgeHashes, Compat, DatabaseGame, Game, GameListCommand, LibraryView, media};
 use crate::design::{self, DARK, radius, space};
 
 pub const NARROW_AT: f32 = 760.;
 pub const RAIL_WIDTH: f32 = 48.;
+/// The height of the game hero's backdrop band (UX-C3).
+pub const HERO_HEIGHT: f32 = 150.;
+/// The height of a picture in the filmstrip: a 4:3 screenshot is about
+/// 160 pt wide (UX-C3).
+pub const THUMB_HEIGHT: f32 = 120.;
 
 #[derive(Default)]
 #[allow(clippy::struct_excessive_bools)] // Sheet visibility and focus requests are independent.
@@ -20,43 +27,64 @@ pub(super) struct Sidebar {
     enter: bool,
     pub sheet: bool,
     pub tab: Tab,
-    pub soundtrack: Option<(super::GameId, Soundtrack)>,
-    pub transport: Option<Transport>,
+    pub soundtrack: Option<(super::GameId, super::Soundtrack)>,
+    pub transport: Option<super::SoundtrackCommand>,
     viewer: Option<usize>,
     viewer_origin: usize,
     enter_viewer: bool,
     picture_focus: Option<usize>,
+    /// The picture viewer scales pixel art smoothly to fit instead of by a
+    /// whole number. Off by default: pixels stay sharp (UX-C3).
+    smooth: bool,
     controls: Vec<Id>,
     had_focus: bool,
     textures: std::collections::HashMap<usize, TextureHandle>,
 }
 
+/// The game details sections, player-first (UX-A5): what the game is,
+/// then its music, then the player's own files, then the extras. The
+/// declaration order is the on-screen order; `step` relies on it.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum Tab {
     #[default]
     Details,
-    Music,
-    Hacks,
-    Cheats,
+    Soundtrack,
     Saves,
+    Cheats,
+    Hacks,
 }
 
 impl Tab {
     const ALL: [Self; 5] = [
         Self::Details,
-        Self::Music,
-        Self::Hacks,
-        Self::Cheats,
+        Self::Soundtrack,
         Self::Saves,
+        Self::Cheats,
+        Self::Hacks,
     ];
-    const fn label(self) -> &'static str {
+    /// A stable key for the tab's widget id: the id must not follow the
+    /// translated label (ADR-0023), and these are the ids English builds
+    /// always used.
+    const fn key(self) -> &'static str {
         match self {
             Self::Details => "Details",
-            Self::Music => "Music",
-            Self::Hacks => "Hacks",
-            Self::Cheats => "Cheats",
+            Self::Soundtrack => "Soundtrack",
             Self::Saves => "Saves",
+            Self::Cheats => "Cheats",
+            Self::Hacks => "ROM hacks",
         }
+    }
+
+    fn label(self) -> String {
+        let id = match self {
+            Self::Details => "library-tab-details",
+            Self::Soundtrack => "library-tab-soundtrack",
+            Self::Saves => "library-tab-saves",
+            Self::Cheats => "library-tab-cheats",
+            // Fan-made ROM hacks, not the emulator's Accuracy workarounds.
+            Self::Hacks => "library-rom-hacks-title",
+        };
+        t!(id)
     }
 
     fn step(self, forward: bool) -> Self {
@@ -76,7 +104,7 @@ impl Tab {
         match self {
             Self::Details => Some(SidebarData::Board),
             Self::Saves => Some(SidebarData::Saves),
-            Self::Music | Self::Hacks | Self::Cheats => None,
+            Self::Soundtrack | Self::Hacks | Self::Cheats => None,
         }
     }
 }
@@ -95,6 +123,7 @@ pub struct SidebarSlot {
 }
 
 pub(super) struct SidebarPicture {
+    pub slot: media::MediaSlot,
     pub label: String,
     pub image: Option<media::Asset>,
 }
@@ -118,7 +147,52 @@ pub(super) struct Model<'a> {
     pub viewer_picture: Option<(usize, media::Asset)>,
     pub viewer_unavailable: Option<usize>,
     pub hosted_cover: bool,
+    /// The blurred, dimmed backdrop behind the game hero (UX-C3).
+    pub backdrop: Option<media::Asset>,
+    /// The picture the backdrop shows: the chosen one, else the title
+    /// screen, else the front cover.
+    pub backdrop_slot: Option<media::MediaSlot>,
+    /// Whether the game can have hosted pictures, so "Set as backdrop"
+    /// can be stored for it.
+    pub can_set_backdrop: bool,
     pub versions: &'a [VersionChoice],
+    /// Guest diagnostics this game reported in this session (UX-A1).
+    pub developer_notes: &'a [crate::shell::GuestCard],
+    /// The interface's view: the Technical section starts folded in the
+    /// Player view and open in the Developer view (UX-A5).
+    pub audience: crate::shell::Audience,
+    /// The player's motion preference: the Soundtrack tab's equaliser
+    /// stands still with reduced motion (UX-C4).
+    pub motion: crate::motion::Motion,
+}
+
+impl Model<'_> {
+    /// The hosted picture at a viewer index: the front cover at 0, when the
+    /// game has one, then the others in strip order.
+    pub fn picture_slot(&self, index: usize) -> Option<media::MediaSlot> {
+        if index == 0 {
+            self.hosted_cover.then_some(media::MediaSlot::Front)
+        } else {
+            self.pictures.get(index - 1).map(|picture| picture.slot)
+        }
+    }
+
+    /// The caption of the picture at a viewer index.
+    pub fn caption(&self, index: usize) -> String {
+        if index == 0 {
+            media::MediaSlot::Front.caption()
+        } else {
+            self.pictures
+                .get(index - 1)
+                .map_or_else(String::new, |picture| picture.label.clone())
+        }
+    }
+
+    /// Whether the picture at a viewer index is the game's backdrop now.
+    pub fn is_current_backdrop(&self, index: usize) -> bool {
+        self.picture_slot(index)
+            .is_some_and(|slot| Some(slot) == self.backdrop_slot)
+    }
 }
 
 #[derive(Default)]
@@ -149,6 +223,11 @@ impl Sidebar {
 
     pub fn viewer_index(&self) -> Option<usize> {
         self.viewer
+    }
+
+    /// Whether the picture viewer shows pixel art at a whole-number scale.
+    pub fn integer_scale(&self) -> bool {
+        !self.smooth
     }
 
     pub fn modal(&self) -> bool {
@@ -270,7 +349,8 @@ impl Sidebar {
                 self.enter_from_collection(ui, id, false, view);
             }
         }
-        self.draw_viewer(ui, id.with("viewer"), model);
+        let viewer = self.draw_viewer(ui, id.with("viewer"), model);
+        output.command = output.command.or(viewer);
         if output.fold {
             view.details_open = false;
             output.collection = true;
@@ -307,12 +387,12 @@ impl Sidebar {
             Sense::CLICK
         };
         let button = ui.interact(square, open, sense);
-        button.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Open game details"));
+        button.widget_info(|| WidgetInfo::labeled(Role::Button, true, t!("library-details-open")));
         ui.ctx().accesskit_node_builder(open, |node| {
             let title = &model.game.title;
             let description = model.state.map_or_else(
                 || title.clone(),
-                |state| format!("{title}. {}.", state.label()),
+                |state| format!("{title}. {}.", state.name()),
             );
             node.set_description(description);
         });
@@ -367,7 +447,7 @@ impl Sidebar {
             .frame(Frame::new().shadow(design::shadow::MODAL))
             .show(ui.ctx(), |ui| {
                 ui.ctx().accesskit_node_builder(id, |node| {
-                    node.set_label("Game details");
+                    node.set_label(t!("library-details"));
                     node.set_modal();
                 });
                 let mut panel_size = size;
@@ -379,7 +459,7 @@ impl Sidebar {
                 let output = self.panel(ui, id, panel_size, true, model);
                 if hints {
                     let rect = Rect::from_min_max(origin + vec2(0., panel_size.y), origin + size);
-                    Self::hints(ui, rect, "Close");
+                    Self::hints(ui, rect, &t!("library-hint-close"));
                     ui.set_min_size(size);
                 }
                 output
@@ -475,11 +555,11 @@ impl Sidebar {
             ui,
             rect,
             &[
-                ("A", "Choose"),
-                ("B", "Back"),
+                ("A", t!("library-hint-choose").as_str()),
+                ("B", t!("library-hint-back").as_str()),
                 ("X", toggle),
-                ("↑ ↓", "Controls"),
-                ("← →", "Tabs"),
+                ("↑ ↓", t!("library-hint-controls").as_str()),
+                ("← →", t!("library-hint-tabs").as_str()),
             ],
         );
     }
@@ -496,6 +576,15 @@ pub(super) fn take(ui: &Ui, modifiers: Modifiers, key: Key) -> bool {
         });
         input.events.len() != start
     })
+}
+
+/// Whether a pad sent `action` in this pass. Read on the first pass only, so
+/// a pass egui repeats for layout does not act twice on one press.
+pub(super) fn pad_pressed(ui: &Ui, action: crate::pad::PadAction) -> bool {
+    ui.ctx().current_pass_index() == 0
+        && crate::pad::pad_actions(ui.ctx())
+            .iter()
+            .any(|event| event.pressed && event.action == action)
 }
 
 fn stop_move(ui: &Ui) {
@@ -516,62 +605,4 @@ fn chevron(ui: &Ui, button: &Response, right: bool) {
         egui::Stroke::new(1.5, DARK.text),
     );
     design::focus_ring(ui, button);
-}
-
-/// One playable track. CD times use 75 sectors per second.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct AudioTrack {
-    pub number: u8,
-    pub sectors: u32,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[allow(clippy::struct_excessive_bools)] // Independent view and filter flags.
-pub struct Soundtrack {
-    pub tracks: std::sync::Arc<[AudioTrack]>,
-    /// Optional per-track display names aligned with `tracks` (e.g. from the `games` repository).
-    pub track_names: std::sync::Arc<[Option<String>]>,
-    /// Optional per-track sound command codes aligned with `tracks` (e.g. `$01..=$FF`).
-    pub track_codes: std::sync::Arc<[Option<u8>]>,
-    /// Source label shown beside the selected track (defaults to `"CD audio"`).
-    pub source_label: Option<String>,
-    pub selected: usize,
-    pub position: u32,
-    pub playing: bool,
-    pub repeat: bool,
-    pub volume: u8,
-    pub message: Option<String>,
-    /// True while probing a cartridge or preparing a track in the background.
-    pub loading: bool,
-    /// Whether the seek bar can jump to another position.
-    pub seekable: bool,
-}
-
-impl Default for Soundtrack {
-    fn default() -> Self {
-        Self {
-            tracks: std::sync::Arc::default(),
-            track_names: std::sync::Arc::default(),
-            track_codes: std::sync::Arc::default(),
-            source_label: None,
-            selected: 0,
-            position: 0,
-            playing: false,
-            repeat: false,
-            volume: 100,
-            message: None,
-            loading: false,
-            seekable: true,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Transport {
-    Play(usize),
-    Toggle,
-    Stop,
-    Seek(u32),
-    Repeat,
-    Volume(u8),
 }

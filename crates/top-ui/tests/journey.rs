@@ -452,6 +452,8 @@ impl Default for FakeRuntime {
                 },
                 region: Some("Japan".into()),
                 size_bytes: Some(4096 - id),
+                date_added: None,
+                favourite: false,
                 last_played: match id {
                     9 | 42 => Some(LastPlayed {
                         unix_seconds: i64::try_from(id).unwrap(),
@@ -616,7 +618,7 @@ fn game_list_type_ahead_only_listens_while_the_list_waits() {
     ]);
     assert_eq!(menu.text_input, None);
     let shown = s.frame([]);
-    shown.node(Role::Button, "Find hacks for this game");
+    shown.node(Role::Button, "Find ROM hacks…");
     assert_eq!(shown.text_input, None);
 }
 
@@ -671,9 +673,10 @@ fn game_list_journey_composes_filters_and_launches() {
     assert_eq!(filtered.list_size(), 40);
     assert_eq!(filtered.item("Café 000").position_in_set(), Some(0));
 
-    // The toggle, view switch and five headers lead to the collection (Refresh is disabled).
+    // Filters, the view switch and five headers lead to the collection
+    // (Refresh is disabled; Recently played is in the systems sidebar, UX-A5).
     let mut row = filtered;
-    for _ in 0..9 {
+    for _ in 0..8 {
         row = s.frame(key(Key::Tab, Modifiers::NONE));
     }
     assert_eq!(row.tree.focus, row.node(Role::Button, "Café 000").0);
@@ -722,7 +725,7 @@ fn game_list_journey_composes_filters_and_launches() {
     let refined = s.frame([UiEvent::Paste(" 11".into())]);
     assert_eq!(refined.list_size(), 3);
     let mut row = refined;
-    for _ in 0..9 {
+    for _ in 0..8 {
         row = s.frame(key(Key::Tab, Modifiers::NONE));
     }
     assert_eq!(row.tree.focus, row.node(Role::Button, "Café 114").0);
@@ -817,6 +820,8 @@ fn xband_recent_only_missing_rows_can_be_removed() {
         },
         system: Some("Mega Drive".into()),
         catalogue_system: System::MegaDrive,
+        date_added: None,
+        favourite: false,
         last_played: Some(LastPlayed {
             unix_seconds: 1,
             label: "Yesterday".into(),
@@ -866,6 +871,8 @@ fn recent_xband_shelf(os: egui::os::OperatingSystem) -> (Shelf, State) {
         },
         system: Some("Mega Drive".into()),
         catalogue_system: System::MegaDrive,
+        date_added: None,
+        favourite: false,
         last_played: Some(LastPlayed {
             unix_seconds: 1,
             label: "Yesterday".into(),
@@ -1002,6 +1009,8 @@ impl Shelf {
                 },
                 region: (id % 2 == 0).then(|| "Japan".into()),
                 size_bytes: Some(1 << 20),
+                date_added: None,
+                favourite: false,
                 last_played: None,
             }));
         shelf
@@ -1042,6 +1051,8 @@ fn large_library_virtualizes_rows_at_both_ends() {
         catalogue_system: System::MegaDrive,
         region: None,
         size_bytes: None,
+        date_added: None,
+        favourite: false,
         last_played: None,
         sha1: None,
         details: top_ui::game_list::CartridgeDetails::default(),
@@ -1281,10 +1292,10 @@ fn game_list_tab_reaches_a_remembered_row_scrolled_away() {
     assert_eq!(first.1.position_in_set(), Some(0));
     assert_eq!(away.item("Café 000").position_in_set(), Some(0));
 
-    // Tab from the filter reaches it past Recently played, the view switch and the sort headers, and scrolls it
-    // back into view.
+    // Tab from the filter reaches it past Filters, the view switch and the sort headers, and scrolls it
+    // back into view (Recently played is in the systems sidebar, UX-A5).
     let mut row = away;
-    for _ in 0..9 {
+    for _ in 0..8 {
         row = s.frame(key(Key::Tab, Modifiers::NONE));
     }
     assert_eq!(row.tree.focus, row.node(Role::Button, "Café 000").0);
@@ -1303,10 +1314,12 @@ mod settings {
     };
     use top_session::MdSettings;
     use top_ui::settings::{
-        ApplySetting, BindingEdit, BindingRow, BindingTarget, CartridgePage, ControlsPage, Folder,
-        FolderEdit, HotkeyRow, LibraryFolders, PortBindings, SettingsChange, SettingsEdit,
-        SettingsModel, SettingsWindow,
+        ApplySetting, AssignedPad, BindingEdit, BindingRow, BindingTarget, CartridgePage, Conflict,
+        ConflictChoice, ControlsPage, Folder, FolderEdit, HotkeyRow, LibraryFolders,
+        PeripheralChoice, PlayerCard, PortBindings, SettingsChange, SettingsEdit, SettingsModel,
+        SettingsWindow,
     };
+    use top_ui::{PadDeviceId, PadGlyphSet};
 
     #[derive(Default)]
     struct Schema {
@@ -1352,6 +1365,8 @@ mod settings {
         hotkeys: Option<Vec<HotkeyRow>>,
         master_volume: Option<top_ui::settings::MasterVolumePage>,
         edits: Vec<SettingsEdit>,
+        /// The interface's view; Player unless a test says otherwise.
+        audience: top_ui::shell::Audience,
     }
 
     impl SettingsScript {
@@ -1445,8 +1460,10 @@ mod settings {
                         running_options: None,
                         systems: &[top_ui::game_list::System::MegaDrive],
                         game_system: Some(top_ui::game_list::System::MegaDrive),
-                        video_renderer: None,
+                        video: None,
+                        audio_output: None,
                         guest_diagnostics: None,
+                        audience: self.audience,
                         show_enhanced_psg: false,
                         shared_console_note: None,
                         shared_controls_note: None,
@@ -1632,6 +1649,16 @@ mod settings {
         let options = s.schema.options.clone();
         for tab in top_ui::settings::SettingsTab::ALL {
             page = s.click(&page, Role::Tab, tab.label());
+            // The Player view folds purist and developer options (UX-A5).
+            if let Some((id, _)) = page.find(Role::Button, "Show advanced options") {
+                s.frame([UiEvent::Accessibility(ActionRequest {
+                    action: Action::Click,
+                    target_node: id,
+                    target_tree: TreeId::ROOT,
+                    data: None,
+                })]);
+                page = s.frame([]);
+            }
             if tab == top_ui::settings::SettingsTab::General
                 && let Some((id, _)) = page.find(Role::Button, "Accuracy workarounds")
             {
@@ -1734,6 +1761,47 @@ mod settings {
         );
     }
 
+    /// UX-A5: purist and developer options sit under "Show advanced
+    /// options" in their tab, folded in the Player view and open in the
+    /// Developer view; both views reach every option.
+    #[test]
+    fn settings_advanced_options_fold_by_audience() {
+        use top_ui::shell::Audience;
+        for audience in Audience::ALL {
+            let mut s = SettingsScript::new();
+            s.audience = audience;
+            let base = s.frame([]);
+            let page = s.click(&base, Role::Button, "Global settings");
+            let general = s.click(&page, Role::Button, "Mega Drive");
+            let video = s.click(&general, Role::Tab, "Video");
+            let audio = s.click(&video, Role::Tab, "Audio");
+            for (state, everyday, advanced) in [
+                (&general, "Video standard", "Console board"),
+                (&video, "Video area", "DAC profile"),
+                (&audio, "Mix profile", "FM channel 1"),
+            ] {
+                assert!(state.shows(everyday), "{audience:?}: {everyday}");
+                assert!(
+                    state.find(Role::Button, "Show advanced options").is_some(),
+                    "{audience:?}: no fold beside {everyday}"
+                );
+                assert_eq!(
+                    state.shows(advanced),
+                    audience.is_developer(),
+                    "{audience:?}: {advanced}"
+                );
+            }
+            // The fold opens on demand, so the Player view still reaches
+            // every option.
+            if !audience.is_developer() {
+                let general = s.click(&audio, Role::Tab, "General");
+                let opened = s.click(&general, Role::Button, "Show advanced options");
+                assert!(opened.shows("Console board"));
+                assert!(opened.shows("TMSS firmware"));
+            }
+        }
+    }
+
     #[test]
     fn settings_custom_mix_starts_at_the_selected_board_levels() {
         let mut s = SettingsScript::new();
@@ -1816,6 +1884,8 @@ mod settings {
         );
         assert!(s.changes.is_empty());
         let video = s.click(&locked, Role::Tab, "Video");
+        // DAC profile sits in the Player view's advanced fold (UX-A5).
+        let video = s.click(&video, Role::Button, "Show advanced options");
         assert!(video.shows("Saved value “future” is not available, so Active area is used."));
         assert_eq!(
             video.node(Role::ComboBox, "DAC profile").1.value(),
@@ -1864,6 +1934,7 @@ mod settings {
         let base = s.frame([]);
         let game = s.click(&base, Role::Button, "Game settings");
         let video = s.click(&game, Role::Tab, "Video");
+        let video = s.click(&video, Role::Button, "Show advanced options");
         s.select(&video, "Interlace presentation", "Weave");
         assert_eq!(
             s.changes,
@@ -2202,33 +2273,265 @@ mod settings {
             ],
         };
         ControlsPage {
-            catalog: top_ui::settings::DeviceCatalog::default(),
-            options: vec![],
-            layouts: None,
             ports: vec![port("Port 1", "md_pad_1", 1), port("Port 2", "md_pad_2", 2)],
+            ..ControlsPage::default()
         }
     }
 
-    #[test]
-    fn settings_input_catalog_selects_adapter_and_captures_its_key() {
-        let mut s = SettingsScript::new();
+    /// [`controls`] with a card per port: Controller 1 on port 1, and port
+    /// 2's Controller 2 unplugged.
+    fn player_controls() -> ControlsPage {
         let mut page = controls(false);
-        let adapter = "Saturn keyboard (via adapter)";
-        page.catalog.choices.push(("Homebrew / adapters", adapter));
-        s.controls = Some(page);
+        page.players = vec![
+            PlayerCard {
+                port: 0,
+                slot: Some(0),
+                pad: Some(AssignedPad {
+                    id: PadDeviceId(3),
+                    slot: 0,
+                    name: "Arcade Stick".into(),
+                    connected: true,
+                    glyphs: PadGlyphSet::PlayStation,
+                }),
+                active: false,
+            },
+            PlayerCard {
+                port: 1,
+                slot: Some(1),
+                pad: Some(AssignedPad {
+                    id: PadDeviceId(4),
+                    slot: 1,
+                    name: String::new(),
+                    connected: false,
+                    glyphs: PadGlyphSet::Xbox,
+                }),
+                active: false,
+            },
+        ];
+        page
+    }
+
+    fn open_controls(s: &mut SettingsScript) -> State {
         let base = s.frame([]);
         let opened = s.click(&base, Role::Button, "Global settings");
         let md = s.click(&opened, Role::Button, "Mega Drive");
-        let input = s.click(&md, Role::Tab, "Controls");
-        let choices = s.click(&input, Role::ComboBox, "Configure device");
+        s.click(&md, Role::Tab, "Controls")
+    }
+
+    /// Each card names its controller and whether it is plugged in; the
+    /// pad's label family is a chip, and hot-plug only changes the card.
+    #[test]
+    fn player_cards_show_each_controller_and_follow_hot_plug() {
+        let mut s = SettingsScript::new();
+        s.controls = Some(player_controls());
+        let page = open_controls(&mut s);
+        assert!(page.shows("Player 1"));
+        assert!(page.shows("Controller 1 · Arcade Stick · Connected"));
+        assert!(page.shows("Shape labels"));
+        assert!(page.shows("Controller 2 · Disconnected"));
+        // Port 2's controller comes back: the card follows, nothing else.
+        let players = &mut s.controls.as_mut().unwrap().players;
+        players[1].pad.as_mut().unwrap().connected = true;
+        let page = s.frame([]);
+        assert!(page.shows("Controller 2 · Connected"));
+        assert!(s.edits.is_empty());
+    }
+
+    /// "Assign by press" waits for a controller press; the shell answers
+    /// with `finish_capture`, as for a row.
+    #[test]
+    fn assign_by_press_waits_for_the_next_pad_press() {
+        let mut s = SettingsScript::new();
+        s.controls = Some(player_controls());
+        let page = open_controls(&mut s);
+        let page = s.click(
+            &page,
+            Role::Button,
+            "Assign a controller to Player 2 by pressing a button on it",
+        );
+        assert_eq!(s.window.assigning_pad(), Some(1));
+        assert_eq!(s.window.capturing(), None);
+        assert!(page.shows("Press any button on the controller for Player 2. Escape cancels."));
+        s.window
+            .finish_capture("Controller 1 now plays as Player 2.");
+        let page = s.frame([]);
+        assert_eq!(s.window.assigning_pad(), None);
+        assert!(page.shows("Controller 1 now plays as Player 2."));
+    }
+
+    #[test]
+    fn swap_players_is_an_edit() {
+        let mut s = SettingsScript::new();
+        s.controls = Some(player_controls());
+        let page = open_controls(&mut s);
+        assert!(page.shows("Swap with Player 2"));
+        s.click(
+            &page,
+            Role::Button,
+            "Swap the controllers of Player 1 and Player 2",
+        );
+        assert_eq!(
+            s.edits,
+            [SettingsEdit::Binding(BindingEdit::SwapPlayers(0, 1))]
+        );
+    }
+
+    /// "Set up all buttons" asks for each row the device uses in turn;
+    /// Skip and Back move without a capture, and the end says how many.
+    #[test]
+    fn guided_setup_walks_the_rows_and_cancels_cleanly() {
+        let mut s = SettingsScript::new();
+        s.controls = Some(player_controls());
+        let page = open_controls(&mut s);
+        let page = s.click(&page, Role::Button, "Set up all buttons for Player 2");
+        let row = |row| Some(BindingTarget { port: 1, row });
+        assert_eq!(s.window.capturing(), row(0));
+        assert!(page.shows("Step 1 of 2: press the key or controller button for Up."));
+        s.window.finish_capture("Up now presses Up on port 2.");
+        let page = s.frame([]);
+        // Mode is inactive on port 2, so Start is the last step.
+        assert_eq!(s.window.capturing(), row(1));
+        assert!(page.shows("Step 2 of 2: press the key or controller button for Start."));
+        let page = s.click(&page, Role::Button, "Back");
+        assert_eq!(s.window.capturing(), row(0));
+        s.click(&page, Role::Button, "Skip");
+        assert_eq!(s.window.capturing(), row(1));
+        s.window
+            .finish_capture("Space now presses Start on port 2.");
+        let page = s.frame([]);
+        assert_eq!(s.window.capturing(), None);
+        assert!(s.window.guided_setup().is_none());
+        assert!(page.shows("Space now presses Start on port 2. Setup finished: 2 set, 0 skipped."));
+
+        // Escape (the shell's cancel) ends a second run, keeping its rows.
+        let page = s.click(&page, Role::Button, "Set up all buttons for Player 1");
+        assert_eq!(
+            s.window.capturing(),
+            Some(BindingTarget { port: 0, row: 0 })
+        );
+        s.click(&page, Role::Button, "Skip");
+        s.window.cancel_capture("Cancelled.");
+        let page = s.frame([]);
+        assert_eq!(s.window.capturing(), None);
+        assert!(page.shows("Setup cancelled. Buttons set so far are kept."));
+        assert!(s.edits.is_empty());
+    }
+
+    /// Test mode: the shell marks the pressed row; the card says a control
+    /// of its player is pressed, and the row's description says so too.
+    #[test]
+    fn test_mode_lights_the_pressed_row() {
+        let mut s = SettingsScript::new();
+        s.controls = Some(player_controls());
+        let page = open_controls(&mut s);
+        let page = s.click(&page, Role::Button, "Test mode");
+        assert!(s.window.testing_controls());
+        assert!(page.shows("Press any key or controller button: its row lights up. Escape stops."));
+        let controls = s.controls.as_mut().unwrap();
+        controls.ports[0].rows[1].pressed = true;
+        controls.players[0].active = true;
+        let page = s.frame([]);
+        assert!(page.shows("Pressed"));
+        let (_, start) = page.node(Role::Button, "Start on port 1");
+        assert!(
+            start
+                .description()
+                .is_some_and(|d| d.ends_with("Pressed now.")),
+            "{:?}",
+            start.description()
+        );
+        s.window.stop_test_mode();
+        let page = s.frame([]);
+        assert!(!s.window.testing_controls());
+        assert!(page.shows("Test mode is off."));
+    }
+
+    /// A capture moved a control: the page offers Swap and Keep both.
+    #[test]
+    fn a_conflict_offers_swap_and_keep_both() {
+        let mut s = SettingsScript::new();
+        let mut page = player_controls();
+        page.conflict = Some(Conflict {
+            message: "S now presses A on port 1 and no longer presses B on port 1.".into(),
+            can_swap: true,
+        });
+        s.controls = Some(page);
+        let page = open_controls(&mut s);
+        assert!(page.shows("S now presses A on port 1 and no longer presses B on port 1."));
+        s.click(&page, Role::Button, "Swap");
+        assert_eq!(
+            s.edits,
+            [SettingsEdit::Binding(BindingEdit::ResolveConflict(
+                ConflictChoice::Swap
+            ))]
+        );
+        s.edits.clear();
+        s.controls
+            .as_mut()
+            .unwrap()
+            .conflict
+            .as_mut()
+            .unwrap()
+            .can_swap = false;
+        let page = s.frame([]);
+        assert!(page.find(Role::Button, "Swap").is_none());
+        s.click(&page, Role::Button, "Keep both");
+        assert_eq!(
+            s.edits,
+            [SettingsEdit::Binding(BindingEdit::ResolveConflict(
+                ConflictChoice::KeepBoth
+            ))]
+        );
+    }
+
+    /// The peripheral picker sits in each player's card and lists what
+    /// plugs into that port; the chosen one's rows and its "How to use"
+    /// card replace the port's own rows there.
+    #[test]
+    fn settings_input_catalog_selects_adapter_and_captures_its_key() {
+        let mut s = SettingsScript::new();
+        let mut page = player_controls();
+        let adapter = "Saturn keyboard (via adapter)";
+        page.catalog.choices.push(PeripheralChoice {
+            section: "Homebrew / adapters",
+            name: adapter,
+            ports: &[0, 1],
+        });
+        page.catalog.choices.push(PeripheralChoice {
+            section: "Mega Drive / 32X / Mega CD",
+            name: "Menacer",
+            ports: &[1],
+        });
+        s.controls = Some(page);
+        let input = open_controls(&mut s);
+        let choices = s.click(&input, Role::ComboBox, "Peripheral for Player 1");
         assert!(choices.shows("Homebrew / adapters"));
+        assert!(
+            !choices.shows("Menacer"),
+            "the Menacer plugs into port 2 only"
+        );
         s.click(&choices, Role::Button, adapter);
         assert!(
             s.edits
-                .contains(&SettingsEdit::Binding(BindingEdit::SelectProfile(Some(0))))
+                .contains(&SettingsEdit::Binding(BindingEdit::SelectPeripheral {
+                    port: 0,
+                    choice: Some(0)
+                }))
         );
-        s.controls.as_mut().unwrap().catalog.ports = vec![0, 1];
-        s.controls.as_mut().unwrap().catalog.selected = Some(PortBindings {
+        s.edits.clear();
+        let input = s.frame([]);
+        let choices = s.click(&input, Role::ComboBox, "Peripheral for Player 2");
+        s.click(&choices, Role::Button, adapter);
+        assert!(
+            s.edits
+                .contains(&SettingsEdit::Binding(BindingEdit::SelectPeripheral {
+                    port: 1,
+                    choice: Some(0)
+                }))
+        );
+        let controls = s.controls.as_mut().unwrap();
+        controls.catalog.port = 1;
+        controls.catalog.selected = Some(PortBindings {
             title: adapter.into(),
             device: None,
             rows: vec![BindingRow {
@@ -2238,11 +2541,12 @@ mod settings {
             }],
         });
         let keys = s.frame([]);
-        let keys = s.click(&keys, Role::Button, "Port 2");
+        assert!(keys.shows("How to use Saturn keyboard (via adapter)"));
         assert!(
-            s.edits
-                .contains(&SettingsEdit::Binding(BindingEdit::SelectProfilePort(1)))
+            keys.find(Role::Button, "Up on port 2").is_none(),
+            "the adapter's rows replace port 2's"
         );
+        assert!(keys.find(Role::Button, "Up on port 1").is_some());
         s.click(&keys, Role::Button, "A on saturn keyboard (via adapter)");
         assert_eq!(
             s.window.capturing(),
@@ -2469,10 +2773,8 @@ mod settings {
         };
         let mut s = SettingsScript::new();
         s.controls = Some(ControlsPage {
-            catalog: top_ui::settings::DeviceCatalog::default(),
-            options: vec![],
-            layouts: None,
             ports: vec![port("Port 1", "md_pad_1"), port("Port 2", "md_pad_2")],
+            ..ControlsPage::default()
         });
         let base = s.frame([]);
         let opened = s.click(&base, Role::Button, "Global settings");
@@ -2960,6 +3262,55 @@ fn library_shortcuts_keep_the_empty_collection_focused() {
     }
 }
 
+/// UX-A5: the System column steps aside while one system is shown and
+/// comes back for Recently played; the stored preference is kept.
+#[test]
+fn library_hides_the_system_column_for_a_single_system() {
+    let mut shelf = Shelf::japanese();
+    let all = shelf.frame(vec![]).0;
+    assert!(all.find(Role::Button, "System").is_some());
+    shelf.list.view.system = System::MegaDrive;
+    shelf.frame(vec![]);
+    let one = shelf.frame(vec![]).0;
+    assert!(one.find(Role::Button, "System").is_none());
+    assert!(one.find(Role::Button, "Title").is_some());
+    assert!(
+        shelf.list.view.columns[top_ui::game_list::Column::System as usize].visible,
+        "the preference itself is unchanged"
+    );
+    let recent = shelf.click(Role::Button, "Recently played");
+    assert!(recent.find(Role::Button, "System").is_some());
+}
+
+/// UX-A5: Recently played is a systems-sidebar entry right under All
+/// Games, and Refresh is a compact icon button with a spoken name.
+#[test]
+fn recently_played_sits_under_all_games_and_refresh_is_an_icon() {
+    let mut shelf = Shelf::japanese();
+    shelf.list.set_status(LibraryStatus {
+        folders: 1,
+        scanning: false,
+    });
+    shelf.frame(vec![]);
+    let state = shelf.frame(vec![]).0;
+    let all = state
+        .node(Role::Button, "All Games, 4 games")
+        .1
+        .bounds()
+        .unwrap();
+    let (_, recent) = state.node(Role::Button, "Recently played");
+    assert_eq!(recent.toggled(), Some(egui::accesskit::Toggled::False));
+    let recent = recent.bounds().unwrap();
+    let filter = state.node(Role::TextInput, "Filter").1.bounds().unwrap();
+    assert!(recent.y0 >= all.y1 - 0.5, "{recent:?} under {all:?}");
+    assert!(recent.x1 <= filter.x0, "in the systems sidebar");
+    let refresh = state.node(Role::Button, "Refresh library").1;
+    assert!(!refresh.is_disabled());
+    let bounds = refresh.bounds().unwrap();
+    assert!(bounds.x1 - bounds.x0 < 40., "an icon button: {bounds:?}");
+    assert!(!state.shows("Refresh"));
+}
+
 #[test]
 fn library_shortcuts_keep_shared_toolbar_controls_focused() {
     let mut shelf = Shelf::japanese();
@@ -2994,6 +3345,8 @@ fn library_grid_moves_in_two_dimensions_at_ragged_edges() {
         catalogue_system: System::MegaDrive,
         region: None,
         size_bytes: None,
+        date_added: None,
+        favourite: false,
         last_played: None,
         sha1: None,
         details: top_ui::game_list::CartridgeDetails::default(),
@@ -3115,6 +3468,8 @@ fn library_grid_tooltips_name_the_game_and_tested_compatibility() {
             system: Some("Mega Drive".into()),
             region: None,
             size_bytes: None,
+            date_added: None,
+            favourite: false,
             last_played: None,
             sha1: Some([id; 20]),
             details: top_ui::game_list::CartridgeDetails::default(),
@@ -3295,16 +3650,23 @@ fn game_sidebar_is_the_next_zone_in_every_view() {
         frame(vec![]);
         frame(key(Key::ArrowDown, Modifiers::NONE).into());
         let pictures = frame(vec![]).0;
-        assert_eq!(pictures.tree.focus, pictures.node(Role::Button, "Cover").0);
+        assert_eq!(
+            pictures.tree.focus,
+            pictures.node(Role::Button, "Front cover").0
+        );
         frame(key(Key::ArrowDown, Modifiers::NONE).into());
         frame(vec![]);
         frame(key(Key::ArrowRight, Modifiers::NONE).into());
         let panel = frame(vec![]).0;
-        assert_eq!(panel.tree.focus, panel.node(Role::Tab, "Music").0);
-        frame(key(Key::ArrowRight, Modifiers::NONE).into());
+        assert_eq!(panel.tree.focus, panel.node(Role::Tab, "Soundtrack").0);
+        // Player-first order (UX-A5): Soundtrack, Saves, Cheats, ROM hacks.
+        for name in ["Saves", "Cheats", "ROM hacks"] {
+            frame(key(Key::ArrowRight, Modifiers::NONE).into());
+            let panel = frame(vec![]).0;
+            assert_eq!(panel.tree.focus, panel.node(Role::Tab, name).0, "{name}");
+        }
         let panel = frame(vec![]).0;
-        assert_eq!(panel.tree.focus, panel.node(Role::Tab, "Hacks").0);
-        assert!(panel.shows("No hacks listed."));
+        assert!(panel.shows("No ROM hacks listed."));
         frame(key(Key::Tab, Modifiers::SHIFT).into());
         frame(vec![]);
         assert_eq!(
@@ -3344,7 +3706,11 @@ fn game_sidebar_sheet_and_picture_viewer_keep_pad_tab_inside() {
     frame(pad(Key::Tab, Modifiers::NONE));
     let sheet = frame(vec![]);
     assert_eq!(sheet.tree.focus, sheet.node(Role::Button, "Play").0);
-    frame(vec![sheet.action(Role::Button, "Cover", Action::Click)]);
+    frame(vec![sheet.action(
+        Role::Button,
+        "Front cover",
+        Action::Click,
+    )]);
     let viewer = frame(vec![]);
     let close = viewer.node(Role::Button, "Close picture").0;
     assert_eq!(viewer.tree.focus, close);
@@ -3354,7 +3720,7 @@ fn game_sidebar_sheet_and_picture_viewer_keep_pad_tab_inside() {
     }
     frame(pad(Key::Escape, Modifiers::NONE));
     let sheet = frame(vec![]);
-    assert_eq!(sheet.tree.focus, sheet.node(Role::Button, "Cover").0);
+    assert_eq!(sheet.tree.focus, sheet.node(Role::Button, "Front cover").0);
     frame(pad(Key::Escape, Modifiers::NONE));
     let collection = frame(vec![]);
     assert_eq!(
@@ -3458,6 +3824,8 @@ fn library_picture_plan_marks_only_selected_and_visible_games_for_network() {
         catalogue_system: System::MegaDrive,
         region: None,
         size_bytes: None,
+        date_added: None,
+        favourite: false,
         last_played: None,
         sha1: Some([id; 20]),
         details: top_ui::game_list::CartridgeDetails::default(),
@@ -3509,6 +3877,8 @@ fn library_grid_cover_cache_key_is_stable_across_grid_widths() {
             catalogue_system: System::MegaDrive,
             region: None,
             size_bytes: None,
+            date_added: None,
+            favourite: false,
             last_played: None,
             sha1: Some([1; 20]),
             details: top_ui::game_list::CartridgeDetails::default(),

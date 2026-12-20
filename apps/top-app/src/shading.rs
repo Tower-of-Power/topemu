@@ -11,21 +11,186 @@
 //! [`Watchdog`] judges the preset's GPU time, so that a GPU that cannot run
 //! it falls back to the SDL presenter with a message saying why, and a busy
 //! host does not.
-use std::collections::BTreeMap;
+//!
+//! The preset is chosen per system (#1223, plan r3 §2.7). [`resolve_shader`]
+//! is the one reader, shared by the settings window and the presenter:
+//!
+//! 1. the game's override, saved as `shader` among the game's options (a
+//!    game has exactly one system);
+//! 2. the system's global choice, `shader.<system id>`, where the id is the
+//!    stable library id of [`System::info`] (so 32X CD and Neo Geo CD have
+//!    their own entries apart from 32X and Mega Drive);
+//! 3. the global `shader` saved before #1223, read as it stands with no
+//!    migration pass;
+//! 4. the default preset, Off.
+//!
+//! The first layer that holds a value decides, whatever the value is: a saved
+//! `off` stays off, and a saved name this build does not know (as from a
+//! newer build) is drawn plain, as it always was, instead of falling through.
+use std::{borrow::Cow, collections::BTreeMap};
 #[cfg(any(test, target_os = "linux", target_os = "macos"))]
 use std::{collections::VecDeque, time::Duration};
 
 use top_host_api::{EnhancementClass, OptionCategory, OptionDef, OptionSet, OptionValue};
 use top_runtime::{config::Config, input::Layout};
 use top_session::MdSettings;
-use top_ui::game_list::System;
+use top_ui::{game_list::System, settings::SettingsChange};
 
 pub(crate) const DITHER_MD: &str = "md_dither_blending";
 pub(crate) const DITHER_SMS: &str = "sms_dither_blending";
 pub(crate) const DITHER_32X: &str = "32x_dither_blending";
 pub(crate) const DITHER_GG: &str = "gg_dither_blending";
 
+/// The game's override, and the global entry saved before #1223.
 pub(crate) const SHADER_KEY: &str = "shader";
+
+/// The global shader entry of `system`: `shader.` and the system's stable
+/// library id ([`System::info`]).
+pub(crate) const fn shader_key(system: System) -> &'static str {
+    match system {
+        System::All => "shader.all",
+        System::Atari2600 => "shader.atari.2600",
+        System::S32x => "shader.sega.32x",
+        System::X32Cd => "shader.sega.32xcd",
+        System::GameGear => "shader.sega.gg",
+        System::MasterSystem => "shader.sega.sms",
+        System::MegaCd => "shader.sega.mcd",
+        System::MegaDrive => "shader.sega.md",
+        System::MegaLd => "shader.sega.mld",
+        System::Sc3000 => "shader.sega.sc3000",
+        System::Sg1000 => "shader.sega.sg1000",
+        System::NeoGeo => "shader.snk.neogeo",
+        System::NeoGeoCd => "shader.snk.ngcd",
+        System::NeoGeoPocket => "shader.snk.ngp",
+        System::NeoGeoPocketColor => "shader.snk.ngpc",
+        System::Unidentified => "shader.unidentified",
+    }
+}
+
+/// Whether `key` is a shader entry: the game's or legacy `shader`, or a
+/// system's `shader.<system id>`. The desktop draws these; the session never
+/// sees them.
+pub(crate) fn is_shader_key(key: &str) -> bool {
+    key == SHADER_KEY
+        || key
+            .strip_prefix("shader.")
+            .is_some_and(|id| System::from_key(id).is_some())
+}
+
+/// The layer that decided the shader in effect.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ShaderLayer {
+    /// The game's override, `shader` among its options.
+    Game,
+    /// The system's global choice, `shader.<system id>`.
+    System,
+    /// The global `shader` saved before #1223.
+    Legacy,
+    /// Nothing saved: the default preset, Off.
+    Default,
+}
+
+/// The shader setting in effect, as [`resolve_shader`] read it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct ShaderSetting<'a> {
+    /// The saved value of the deciding layer, as stored; `None` at
+    /// [`ShaderLayer::Default`].
+    pub saved: Option<&'a str>,
+    pub layer: ShaderLayer,
+}
+
+impl ShaderSetting<'_> {
+    /// The built-in preset to draw: `None` for Off, for the default, and for
+    /// a saved name this build does not know.
+    pub(crate) fn preset(self) -> Option<&'static str> {
+        let value = self.saved?;
+        PRESETS[1..]
+            .iter()
+            .find(|(key, _)| *key == value)
+            .map(|(key, _)| *key)
+    }
+}
+
+/// The shader in effect for `game` on `system` (see the module notes for
+/// the order). With no system, as with no game running, the system layer is
+/// skipped and the legacy global entry decides.
+pub(crate) fn resolve_shader<'a>(
+    config: &'a Config,
+    game: Option<&str>,
+    system: Option<System>,
+) -> ShaderSetting<'a> {
+    let game = game
+        .and_then(|key| config.game_options.get(key))
+        .and_then(|options| options.get(SHADER_KEY))
+        .map(String::as_str);
+    match game {
+        Some(saved) => ShaderSetting {
+            saved: Some(saved),
+            layer: ShaderLayer::Game,
+        },
+        None => global_shader(&config.options, system),
+    }
+}
+
+/// The global layers of [`resolve_shader`] alone: what a game of `system`
+/// inherits when it has no override of its own.
+pub(crate) fn global_shader(
+    options: &BTreeMap<String, String>,
+    system: Option<System>,
+) -> ShaderSetting<'_> {
+    if let Some(saved) = system
+        .and_then(|system| options.get(shader_key(system)))
+        .map(String::as_str)
+    {
+        ShaderSetting {
+            saved: Some(saved),
+            layer: ShaderLayer::System,
+        }
+    } else if let Some(saved) = options.get(SHADER_KEY).map(String::as_str) {
+        ShaderSetting {
+            saved: Some(saved),
+            layer: ShaderLayer::Legacy,
+        }
+    } else {
+        ShaderSetting {
+            saved: None,
+            layer: ShaderLayer::Default,
+        }
+    }
+}
+
+/// The global layer as the settings window shows it on `system`'s pages.
+/// The window's Shader row is keyed `shader` in both layers; here its global
+/// value is the system's resolved one, so the row, its "Global:" note and a
+/// game's inherited value all read [`global_shader`]. Borrowed unless the
+/// system's entry differs from the legacy one.
+pub(crate) fn settings_global_view(
+    options: &BTreeMap<String, String>,
+    system: System,
+) -> Cow<'_, BTreeMap<String, String>> {
+    match global_shader(options, Some(system)) {
+        ShaderSetting {
+            saved: Some(value),
+            layer: ShaderLayer::System,
+        } if options.get(SHADER_KEY).map(String::as_str) != Some(value) => {
+            let mut view = options.clone();
+            view.insert(SHADER_KEY.into(), value.to_owned());
+            Cow::Owned(view)
+        }
+        _ => Cow::Borrowed(options),
+    }
+}
+
+/// Save a global edit of the Shader row under the page's system entry,
+/// `shader_key` ([`SettingsSystem::shader_key`]). A game's edit, and its
+/// "Use global" removal, stay on the game's `shader`.
+pub(crate) fn scope_shader_changes(changes: &mut [SettingsChange], shader_key: &str) {
+    for change in changes {
+        if change.game.is_none() && change.key == SHADER_KEY {
+            shader_key.clone_into(&mut change.key);
+        }
+    }
+}
 
 /// The built-in presets of F18, by `top_shader::BuiltIn::name`.
 const PRESETS: [(&str, &str); 4] = [
@@ -34,6 +199,26 @@ const PRESETS: [(&str, &str); 4] = [
     ("scale2x", "Scale2x"),
     ("scale4x", "Scale4x"),
 ];
+
+/// The built-in preset after `current` (or before it, going back), wrapping
+/// around. A missing or unknown name counts as Off.
+pub(crate) fn step_preset(current: Option<&str>, forward: bool) -> &'static str {
+    let at = current
+        .and_then(|value| PRESETS.iter().position(|(key, _)| *key == value))
+        .unwrap_or(0);
+    let step = if forward { 1 } else { PRESETS.len() - 1 };
+    PRESETS[(at + step) % PRESETS.len()].0
+}
+
+/// A built-in preset's name, or `None` for Off and for a name this build
+/// does not know.
+pub(crate) fn preset_label(preset: Option<&str>) -> Option<&'static str> {
+    let value = preset?;
+    PRESETS[1..]
+        .iter()
+        .find(|(key, _)| *key == value)
+        .map(|(_, label)| *label)
+}
 
 /// Resolved settings metadata for one library system id.
 /// Used by the global settings list, library games, and the running game.
@@ -152,6 +337,7 @@ impl Default for DesktopOptions {
             VideoOptions {
                 rows,
                 categories: md.categories().to_vec(),
+                shader_context: None,
             }
         };
         let sms = eight_bit(top_session::SmsBoard::Sms2ExportNtsc);
@@ -170,13 +356,15 @@ impl Default for DesktopOptions {
         let guest_diagnostics = crate::desktop::guest_option();
         mars_schema.push(guest_diagnostics.clone());
         schema.push(guest_diagnostics.clone());
-        // Neo Geo CD keeps the legacy shader editable on its Video tab until #1223.
+        // Neo Geo CD's own shader row (#1223), on its Video tab; saved
+        // globally as `shader.snk.ngcd`, apart from the cartridge systems.
         let mut ngcd_rows = crate::launch::ngcd::options().to_vec();
         ngcd_rows.push(shader.clone());
         let ngcd = VideoOptions {
             rows: ngcd_rows,
             // `set_ngcd_status` updates `categories[0]`, so General stays first.
             categories: vec![crate::launch::ngcd::category(), video_category],
+            shader_context: None,
         };
         Self {
             x32cd: x32cd_options(&shader),
@@ -214,7 +402,11 @@ fn a2600_options(shader: &OptionDef) -> VideoOptions {
         .rposition(|row| row.category.as_deref() == Some("video"))
         .map_or(rows.len(), |last| last + 1);
     rows.insert(at, shader);
-    VideoOptions { rows, categories }
+    VideoOptions {
+        rows,
+        categories,
+        shader_context: None,
+    }
 }
 
 /// The Pocket's rows of the settings window: the console, its clock and
@@ -233,7 +425,12 @@ fn ngp_options(shader: &OptionDef) -> VideoOptions {
     "A preset drawn over the screen, never over the menus. It needs OpenGL; without it the picture is drawn plain. LCD ghosting and the pixel grid are separate options on this page."
         .clone_into(&mut shader.description);
     rows.push(shader);
-    VideoOptions { rows, categories }
+    // The row keeps the `shader` key but reads "LCD presentation" here.
+    VideoOptions {
+        rows,
+        categories,
+        shader_context: Some(NGP_SHADER_CONTEXT),
+    }
 }
 
 /// Neo Geo AES/MVS cartridge settings: region, BIOS, clock, DIPs by class,
@@ -241,7 +438,11 @@ fn ngp_options(shader: &OptionDef) -> VideoOptions {
 fn neogeo_options(shader: &OptionDef) -> VideoOptions {
     let (categories, mut rows) = top_session::neogeo_option_schema();
     rows.push(shader.clone());
-    VideoOptions { rows, categories }
+    VideoOptions {
+        rows,
+        categories,
+        shader_context: None,
+    }
 }
 
 fn x32cd_options(shader: &OptionDef) -> MdDesktopOptions {
@@ -361,7 +562,7 @@ impl DesktopOptions {
             SettingsSystem {
                 id: system,
                 layout,
-                shader_key: SHADER_KEY,
+                shader_key: shader_key(system),
                 shared_console,
                 shared_controls,
                 supports_enhanced_psg,
@@ -373,9 +574,20 @@ impl DesktopOptions {
 struct VideoOptions {
     rows: Vec<OptionDef>,
     categories: Vec<OptionCategory>,
+    /// The label context of this page's `shader` row, when its English
+    /// label is not the shared "Shader" (UX-B3).
+    shader_context: Option<&'static str>,
 }
 
+/// The label context of the Pocket's `shader` row, "LCD presentation".
+pub(crate) const NGP_SHADER_CONTEXT: &str = "ngp";
+
 impl OptionSet for VideoOptions {
+    fn label_context(&self, key: &str, value: Option<&str>) -> Option<&str> {
+        self.shader_context
+            .filter(|_| key == SHADER_KEY && value.is_none())
+    }
+
     fn categories(&self) -> &[OptionCategory] {
         &self.categories
     }
@@ -405,6 +617,9 @@ impl OptionSet for MdDesktopOptions {
     fn dependent_edits(&self, key: &str, from: &str, to: &str) -> Vec<(&str, String)> {
         self.md.dependent_edits(key, from, to)
     }
+    fn label_context(&self, key: &str, value: Option<&str>) -> Option<&str> {
+        self.md.label_context(key, value)
+    }
     fn categories(&self) -> &[OptionCategory] {
         &self.categories
     }
@@ -429,18 +644,14 @@ impl OptionSet for MdDesktopOptions {
     }
 }
 
-/// The preset in effect: the game's override, else the global choice. An
-/// unknown saved name, as from a newer build, is off.
-pub(crate) fn chosen(config: &Config, game: Option<&str>) -> Option<&'static str> {
-    let pick = |options: &BTreeMap<String, String>| options.get(SHADER_KEY).cloned();
-    let value = game
-        .and_then(|key| config.game_options.get(key))
-        .and_then(pick)
-        .or_else(|| pick(&config.options))?;
-    PRESETS[1..]
-        .iter()
-        .find(|(key, _)| *key == value)
-        .map(|(key, _)| *key)
+/// The preset to draw for `game` on `system`, through [`resolve_shader`].
+/// An unknown saved name, as from a newer build, is off.
+pub(crate) fn chosen(
+    config: &Config,
+    game: Option<&str>,
+    system: Option<System>,
+) -> Option<&'static str> {
+    resolve_shader(config, game, system).preset()
 }
 
 /// Presentation preferences are kept outside the session's option set.
@@ -497,12 +708,16 @@ impl Watchdog {
 mod tests {
     use super::{
         DITHER_32X, DITHER_GG, DITHER_MD, DITHER_SMS, DesktopOptions, PRESETS, SHADER_KEY,
-        Watchdog, chosen,
+        ShaderLayer, ShaderSetting, Watchdog, chosen, global_shader, is_shader_key, resolve_shader,
+        scope_shader_changes, settings_global_view, shader_key,
     };
-    use std::time::Duration;
+    use std::{borrow::Cow, time::Duration};
     use top_host_api::{EnhancementClass, OptionSet};
     use top_runtime::config::Config;
-    use top_ui::game_list::System;
+    use top_ui::{
+        game_list::System,
+        settings::{ApplySetting, SettingsChange},
+    };
 
     #[test]
     fn explicit_resolver_covers_all_catalog_systems_and_disc_and_sg_paths() {
@@ -510,12 +725,14 @@ mod tests {
         for system in System::CATALOG {
             let (options, meta) = desktop.resolve(system);
             assert_eq!(meta.id, system);
-            assert_eq!(meta.shader_key, SHADER_KEY);
-            // Every system keeps the legacy shader editable until #1223.
-            assert!(
-                options.schema().iter().any(|row| row.key == SHADER_KEY),
-                "{system:?} keeps shader row"
-            );
+            assert_eq!(meta.shader_key, shader_key(system));
+            // Every system's page has a Shader row on its Video tab (#1223).
+            let row = options
+                .schema()
+                .iter()
+                .find(|row| row.key == SHADER_KEY)
+                .unwrap_or_else(|| panic!("{system:?} has a shader row"));
+            assert_eq!(row.category.as_deref(), Some("video"), "{system:?}");
             // No "(System)" suffixes remain on dither rows.
             for row in options.schema() {
                 if matches!(
@@ -552,7 +769,7 @@ mod tests {
             );
         }
         // Neo Geo CD keeps scoped firmware description on categories[0] ("general")
-        // and legacy shader on "video".
+        // and its own shader row on "video" (#1223).
         let ngcd = desktop.for_system(System::NeoGeoCd);
         assert_eq!(ngcd.categories()[0].key, "general");
         let ngcd_shader = ngcd
@@ -561,6 +778,17 @@ mod tests {
             .find(|row| row.key == SHADER_KEY)
             .unwrap();
         assert_eq!(ngcd_shader.category.as_deref(), Some("video"));
+        assert_eq!(
+            ngcd_shader.enhancement,
+            Some(EnhancementClass::FinalPresentation)
+        );
+        assert!(!ngcd_shader.takes_effect_on_load);
+        assert!(
+            ngcd.categories()
+                .iter()
+                .any(|category| category.key == "video"),
+            "Neo Geo CD has a Video tab for its shader"
+        );
     }
 
     #[test]
@@ -678,21 +906,248 @@ mod tests {
             "the Atari 2600 rows stay out of the Mega Drive Video tab"
         );
 
+        let md = Some(System::MegaDrive);
         let mut config = Config::default();
-        assert_eq!(chosen(&config, None), None);
+        assert_eq!(chosen(&config, None, None), None);
+        assert_eq!(chosen(&config, None, md), None);
         config.options.insert(SHADER_KEY.into(), "scanlines".into());
-        assert_eq!(chosen(&config, Some("game")), Some("scanlines"));
+        assert_eq!(chosen(&config, Some("game"), md), Some("scanlines"));
         config
             .game_options
             .entry("game".into())
             .or_default()
             .insert(SHADER_KEY.into(), "off".into());
-        assert_eq!(chosen(&config, Some("game")), None);
-        assert_eq!(chosen(&config, Some("other")), Some("scanlines"));
+        assert_eq!(chosen(&config, Some("game"), md), None);
+        assert_eq!(chosen(&config, Some("other"), md), Some("scanlines"));
         config
             .options
             .insert(SHADER_KEY.into(), "newer-preset".into());
-        assert_eq!(chosen(&config, Some("other")), None);
+        assert_eq!(chosen(&config, Some("other"), md), None);
+    }
+
+    fn game_shader(config: &mut Config, game: &str, value: &str) {
+        config
+            .game_options
+            .entry(game.into())
+            .or_default()
+            .insert(SHADER_KEY.into(), value.into());
+    }
+
+    #[test]
+    fn system_shader_keys_are_the_stable_library_ids() {
+        for system in System::ROWS {
+            let key = shader_key(system);
+            assert_eq!(key, format!("shader.{}", system.info().key), "{system:?}");
+            assert!(is_shader_key(key), "{key}");
+        }
+        assert_eq!(shader_key(System::X32Cd), "shader.sega.32xcd");
+        assert_eq!(shader_key(System::NeoGeoCd), "shader.snk.ngcd");
+        assert!(is_shader_key(SHADER_KEY));
+        for other in ["shader.", "shader.nope", "shaders", "md_shader", DITHER_MD] {
+            assert!(!is_shader_key(other), "{other}");
+        }
+    }
+
+    /// Each layer in turn: the game's override, `shader.<system>`, the
+    /// legacy global `shader`, then the default; removing a layer falls
+    /// back to the next one.
+    #[test]
+    fn the_shader_resolves_game_then_system_then_legacy_then_default() {
+        let md = Some(System::MegaDrive);
+        let mut config = Config::default();
+        assert_eq!(
+            resolve_shader(&config, Some("game"), md),
+            ShaderSetting {
+                saved: None,
+                layer: ShaderLayer::Default
+            }
+        );
+        assert_eq!(chosen(&config, Some("game"), md), None);
+
+        config.options.insert(SHADER_KEY.into(), "scanlines".into());
+        let legacy = resolve_shader(&config, Some("game"), md);
+        assert_eq!(legacy.layer, ShaderLayer::Legacy);
+        assert_eq!(legacy.preset(), Some("scanlines"));
+
+        config
+            .options
+            .insert(shader_key(System::MegaDrive).into(), "scale2x".into());
+        let system = resolve_shader(&config, Some("game"), md);
+        assert_eq!(system.layer, ShaderLayer::System);
+        assert_eq!(system.preset(), Some("scale2x"));
+        // No system known (no game running): the legacy entry decides.
+        assert_eq!(chosen(&config, None, None), Some("scanlines"));
+
+        game_shader(&mut config, "game", "scale4x");
+        let game = resolve_shader(&config, Some("game"), md);
+        assert_eq!(game.layer, ShaderLayer::Game);
+        assert_eq!(game.preset(), Some("scale4x"));
+        // Another game of the system inherits the system entry.
+        assert_eq!(chosen(&config, Some("other"), md), Some("scale2x"));
+
+        // Inherit by removal, one layer at a time.
+        config
+            .game_options
+            .get_mut("game")
+            .unwrap()
+            .remove(SHADER_KEY);
+        assert_eq!(chosen(&config, Some("game"), md), Some("scale2x"));
+        config.options.remove(shader_key(System::MegaDrive));
+        assert_eq!(chosen(&config, Some("game"), md), Some("scanlines"));
+        config.options.remove(SHADER_KEY);
+        assert_eq!(chosen(&config, Some("game"), md), None);
+    }
+
+    /// A saved `off` decides at its layer and never falls through.
+    #[test]
+    fn an_explicit_off_stays_off_at_the_game_and_the_system_layer() {
+        let md = Some(System::MegaDrive);
+        let mut config = Config::default();
+        config.options.insert(SHADER_KEY.into(), "scanlines".into());
+        config
+            .options
+            .insert(shader_key(System::MegaDrive).into(), "off".into());
+        let system = resolve_shader(&config, Some("game"), md);
+        assert_eq!(system.layer, ShaderLayer::System);
+        assert_eq!(system.saved, Some("off"));
+        assert_eq!(system.preset(), None);
+        // Other systems still inherit the legacy entry.
+        assert_eq!(
+            chosen(&config, Some("game"), Some(System::S32x)),
+            Some("scanlines")
+        );
+
+        config
+            .options
+            .insert(shader_key(System::MegaDrive).into(), "scale2x".into());
+        game_shader(&mut config, "game", "off");
+        let game = resolve_shader(&config, Some("game"), md);
+        assert_eq!(game.layer, ShaderLayer::Game);
+        assert_eq!(game.saved, Some("off"));
+        assert_eq!(game.preset(), None);
+    }
+
+    /// A saved name this build does not know is drawn plain at its layer,
+    /// as before #1223, and is kept as saved for the settings window's note.
+    #[test]
+    fn an_unknown_saved_preset_is_off_without_falling_through() {
+        let md = Some(System::MegaDrive);
+        let mut config = Config::default();
+        config.options.insert(SHADER_KEY.into(), "scanlines".into());
+        config
+            .options
+            .insert(shader_key(System::MegaDrive).into(), "newer-preset".into());
+        let system = resolve_shader(&config, None, md);
+        assert_eq!(system.layer, ShaderLayer::System);
+        assert_eq!(system.saved, Some("newer-preset"));
+        assert_eq!(system.preset(), None);
+
+        config.options.remove(shader_key(System::MegaDrive));
+        game_shader(&mut config, "game", "newer-preset");
+        let game = resolve_shader(&config, Some("game"), md);
+        assert_eq!(game.layer, ShaderLayer::Game);
+        assert_eq!(game.preset(), None);
+    }
+
+    /// 32X CD and Neo Geo CD have their own entries: a 32X, Mega Drive or
+    /// legacy choice reaches them only through the legacy fallback.
+    #[test]
+    fn disc_systems_resolve_apart_from_their_cartridge_siblings() {
+        let mut config = Config::default();
+        config.options.insert(SHADER_KEY.into(), "scanlines".into());
+        config
+            .options
+            .insert(shader_key(System::MegaDrive).into(), "scale2x".into());
+        config
+            .options
+            .insert(shader_key(System::S32x).into(), "scale4x".into());
+        for system in [System::X32Cd, System::NeoGeoCd] {
+            let setting = global_shader(&config.options, Some(system));
+            assert_eq!(setting.layer, ShaderLayer::Legacy, "{system:?}");
+            assert_eq!(setting.preset(), Some("scanlines"), "{system:?}");
+        }
+        config
+            .options
+            .insert(shader_key(System::X32Cd).into(), "off".into());
+        config
+            .options
+            .insert(shader_key(System::NeoGeoCd).into(), "scale4x".into());
+        assert_eq!(chosen(&config, None, Some(System::X32Cd)), None);
+        assert_eq!(
+            chosen(&config, None, Some(System::NeoGeoCd)),
+            Some("scale4x")
+        );
+        assert_eq!(chosen(&config, None, Some(System::S32x)), Some("scale4x"));
+        assert_eq!(
+            chosen(&config, None, Some(System::MegaDrive)),
+            Some("scale2x")
+        );
+        assert_eq!(
+            chosen(&config, None, Some(System::MegaCd)),
+            Some("scanlines")
+        );
+        // Editing Mega Drive's entry leaves both disc systems as they were.
+        config
+            .options
+            .insert(shader_key(System::MegaDrive).into(), "off".into());
+        assert_eq!(chosen(&config, None, Some(System::X32Cd)), None);
+        assert_eq!(
+            chosen(&config, None, Some(System::NeoGeoCd)),
+            Some("scale4x")
+        );
+    }
+
+    /// The settings window reads the same resolver: its global `shader`
+    /// is the page system's resolved entry, and a global edit is saved
+    /// under that system's key while a game's stays `shader`.
+    #[test]
+    fn the_settings_window_shows_and_saves_the_page_systems_entry() {
+        let mut options = std::collections::BTreeMap::new();
+        assert!(matches!(
+            settings_global_view(&options, System::MegaDrive),
+            Cow::Borrowed(_)
+        ));
+        options.insert(SHADER_KEY.to_owned(), "scanlines".to_owned());
+        let view = settings_global_view(&options, System::NeoGeoCd);
+        assert!(matches!(view, Cow::Borrowed(_)));
+        assert_eq!(view.get(SHADER_KEY).map(String::as_str), Some("scanlines"));
+        options.insert(shader_key(System::NeoGeoCd).to_owned(), "off".to_owned());
+        let view = settings_global_view(&options, System::NeoGeoCd);
+        assert_eq!(view.get(SHADER_KEY).map(String::as_str), Some("off"));
+        assert_eq!(
+            settings_global_view(&options, System::MegaDrive)
+                .get(SHADER_KEY)
+                .map(String::as_str),
+            Some("scanlines")
+        );
+        // The stored map is never changed by the view.
+        assert_eq!(
+            options.get(SHADER_KEY).map(String::as_str),
+            Some("scanlines")
+        );
+
+        let edit = |game: Option<&str>, key: &str, value: Option<&str>| SettingsChange {
+            game: game.map(str::to_owned),
+            key: key.into(),
+            value: value.map(str::to_owned),
+            apply: ApplySetting::Stored,
+        };
+        let mut changes = [
+            edit(None, SHADER_KEY, Some("scale2x")),
+            edit(Some("game"), SHADER_KEY, Some("scale4x")),
+            edit(Some("game"), SHADER_KEY, None),
+            edit(None, DITHER_MD, Some("blend")),
+        ];
+        scope_shader_changes(&mut changes, shader_key(System::NeoGeoCd));
+        assert_eq!(
+            changes,
+            [
+                edit(None, "shader.snk.ngcd", Some("scale2x")),
+                edit(Some("game"), SHADER_KEY, Some("scale4x")),
+                edit(Some("game"), SHADER_KEY, None),
+                edit(None, DITHER_MD, Some("blend")),
+            ]
+        );
     }
 
     #[test]

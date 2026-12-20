@@ -6,6 +6,7 @@ mod cheats;
 mod compare;
 #[cfg(all(test, unix))]
 mod config_edits;
+mod continue_flow;
 mod controls;
 mod data_folders;
 mod diagnostics;
@@ -25,22 +26,28 @@ mod layout;
 mod library_data;
 mod library_details;
 mod library_media;
+mod library_meta;
 #[cfg(test)]
 mod library_scan_tests;
 mod library_view;
+mod living_room;
 mod loading;
 mod mdplus;
 mod music;
+mod nav_sounds;
 mod performance;
 mod playback;
 mod presentation;
+mod recent_saves;
 mod redraw;
 mod screenshots;
+mod session_flow;
 mod settings_ui;
 mod shutdown;
 mod slots;
 mod soundtrack;
 mod vdp;
+mod visual;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 mod window_icon;
 mod xband;
@@ -73,7 +80,7 @@ use top_ui::{
     debugger::{self, Debugger, View, ViewRequest},
     game_list::{GameId, LibraryView},
     settings::{CartridgePage, DataFolder, SettingsChange, SettingsWindow},
-    shell::{SLOT_COUNT, Shell, ShellCommand, SlotNumber},
+    shell::{Audience, SLOT_COUNT, Shell, ShellCommand, SlotNumber},
 };
 
 use crate::{
@@ -94,12 +101,64 @@ type FolderChoice = io::Result<Vec<PathBuf>>;
 
 /// A dialog that waits for the player: warnings, or why a game did not start.
 struct Dialog {
+    /// The title and lines in `en-US`, as made. A launch failure is worded
+    /// again on every pass from [`Dialog::failure`] instead ([`Dialog::text`]).
     title: String,
     lines: Vec<String>,
+    /// The technical detail, verbatim in every language: Copy and the log
+    /// carry it as the program reported it.
     detail: Option<String>,
+    /// Why a game did not start, kept typed (UX-B3).
+    failure: Option<LaunchFailure>,
     /// The refused game and the choice that can help it start.
     cartridge_action: Option<(String, String, CartridgeChoice)>,
     mega_cd_retry: Option<top_content::Source>,
+    /// A file that is gone (UX-A5): the dialog offers Locate file… and,
+    /// for an entry the library lists, Remove from library.
+    missing_file: Option<MissingFile>,
+}
+
+/// Why a game did not start, as the launch-failure dialog words it in the
+/// interface language on every pass, so a language switch reaches it.
+struct LaunchFailure {
+    /// The game's title, or `None` when the library entry names none.
+    game: Option<String>,
+    problem: crate::load_error::Problem,
+    /// The dialog offers to start the disc as Mega CD.
+    mega_cd_note: bool,
+}
+
+impl LaunchFailure {
+    /// The dialog's title and lines in the interface language bound for
+    /// this pass.
+    fn text(&self) -> (String, Vec<String>) {
+        let title = match &self.game {
+            Some(game) => top_i18n::t!("error-launch-title", game = game.as_str()),
+            None => top_i18n::t!("error-launch-title-unknown"),
+        };
+        let mut lines = vec![self.problem.message()];
+        if self.mega_cd_note {
+            lines.push(top_i18n::t!("error-mega-cd-retry-note"));
+        }
+        (title, lines)
+    }
+}
+
+/// The missing file of a launch-failure dialog.
+struct MissingFile {
+    source: top_content::Source,
+    /// Listed by the library or by Recently played, so it can be removed.
+    in_library: bool,
+}
+
+/// What the player chose in the launch-failure dialog, for the desktop to do
+/// after the pass.
+enum DialogOutcome {
+    MegaCdRetry(top_content::Source),
+    /// Pick where the missing file is now and open it from there.
+    LocateFile(top_content::Source),
+    /// Drop the missing file's entry from the library.
+    RemoveFromLibrary(top_content::Source),
 }
 
 #[derive(Clone, Copy)]
@@ -110,11 +169,12 @@ enum CartridgeChoice {
 }
 
 impl CartridgeChoice {
-    const fn label(self) -> &'static str {
+    /// The dialog button, in the interface language.
+    fn label(self) -> String {
         match self {
-            Self::Board => "Choose a cartridge board…",
-            Self::System => "Choose a cartridge system…",
-            Self::Bios(_) => "Open BIOS settings",
+            Self::Board => top_i18n::t!("error-action-choose-board"),
+            Self::System => top_i18n::t!("error-action-choose-system"),
+            Self::Bios(_) => top_i18n::t!("error-action-open-bios"),
         }
     }
 }
@@ -125,8 +185,41 @@ impl Dialog {
             title: title.into(),
             lines,
             detail: None,
+            failure: None,
             cartridge_action: None,
             mega_cd_retry: None,
+            missing_file: None,
+        }
+    }
+
+    /// A launch failure: the `en-US` title and lines for tests and logs,
+    /// and the typed failure the dialog words on every pass.
+    fn launch_failure(failure: LaunchFailure) -> Self {
+        let (title, lines) =
+            top_i18n::with_locale(&top_i18n::LocaleSnapshot::source(), || failure.text());
+        Self {
+            title,
+            lines,
+            detail: Some(failure.problem.detail.clone()),
+            failure: Some(failure),
+            cartridge_action: None,
+            mega_cd_retry: None,
+            missing_file: None,
+        }
+    }
+
+    /// The title and lines to draw this pass: a launch failure in the
+    /// interface language, any other dialog as it was made. Lines added
+    /// after a failure's own (configuration warnings) follow as they are.
+    fn text(&self) -> (String, Vec<String>) {
+        match &self.failure {
+            Some(failure) => {
+                let (title, mut lines) = failure.text();
+                let own = lines.len();
+                lines.extend(self.lines.iter().skip(own).cloned());
+                (title, lines)
+            }
+            None => (self.title.clone(), self.lines.clone()),
         }
     }
 }
@@ -159,13 +252,36 @@ pub(crate) fn run(launch: crate::DesktopArgs) -> io::Result<()> {
     let mut platform = SdlPlatform::new(&sdl, accessibility)?;
     let mut backend = SdlBackend::default();
     backend.attach_window(create_canvas(&window, None)?);
+    // The Audio page's driver (UX-A9). If it does not start, SDL's
+    // automatic choice does, and the player is told.
+    let chosen_driver = config.settings.audio_driver.clone();
+    top_platform_sdl::prefer_audio_driver(&chosen_driver);
+    let mut driver_fallback = false;
+    let audio_subsystem = sdl.audio().or_else(|error| {
+        if chosen_driver.is_empty() {
+            return Err(error);
+        }
+        warnings.push(top_i18n::t!(
+            "shell-audio-driver-failed",
+            driver = chosen_driver.clone(),
+            error = error.to_string()
+        ));
+        driver_fallback = true;
+        top_platform_sdl::prefer_audio_driver("");
+        sdl.audio()
+    });
     let mut app = Desktop::new(
         config,
         folders,
         backend,
-        sdl.audio().map_err(|error| error.to_string()),
+        audio_subsystem.map_err(|error| error.to_string()),
         platform.input_provider(),
     );
+    if driver_fallback {
+        let mut wanted = audio::Wanted::from_config(&app.config.settings);
+        wanted.driver.clear();
+        app.audio.configure(wanted);
+    }
     let waker: std::sync::Arc<dyn Fn() + Send + Sync> =
         std::sync::Arc::new(top_platform_sdl::repaint_waker(&sdl)?);
     app.library_data.repaint = Some(std::sync::Arc::clone(&waker));
@@ -173,7 +289,15 @@ pub(crate) fn run(launch: crate::DesktopArgs) -> io::Result<()> {
     app.frame_wake = Some(waker);
     app.gdb = launch.gdb;
     app.shell.hotkeys = hotkeys;
-    app.bridge.set_font_fallbacks(fonts::system_cjk());
+    app.refresh_font_fallbacks();
+    // `--living-room` or "Start in living room" (UX-D5): full screen from
+    // the first pass.
+    if living_room::starts_in_living_room(launch.living_room, &app.config.settings) {
+        // Leaving restores the window as it opened, not windowed.
+        app.tv_window.seen(is_fullscreen(&window));
+        app.enter_living_room();
+        app.apply_window_request(&window);
+    }
     if let Some(path) = launch.rom {
         app.request_open(&path);
     }
@@ -217,12 +341,13 @@ impl shutdown::Shutdown for Desktop {
         let compare = self.leave_compare();
         self.audio.shutdown();
         let close = Desktop::close(self);
+        let library_meta = self.library_meta.flush();
         self.library_data.finish_hashes();
         let recording = self
             .recording
             .take()
             .map_or(Ok(()), |r| r.finish().map(|_| ()));
-        shutdown::combine_results([config, recovery, compare, close, recording])
+        shutdown::combine_results([config, recovery, compare, close, recording, library_meta])
     }
     fn settle_builds(&mut self, limit: Duration) -> bool {
         self.finish_shader_builds(limit)
@@ -247,12 +372,20 @@ fn event_loop(
     let mut redraw = Instant::now();
     let mut previous_input = None;
     let mut previous_mouse_capture = false;
+    let mut previous_overlay = false;
     let mut redraw_state = redraw::RedrawCoalescer::new();
     redraw_state.request_immediate();
     let mut ui_events = Vec::new();
     loop {
         let captures_keys = app.ui_owns_input();
         platform.set_pad_navigation(app.pad_drives_ui() && app.sc_capture() != Some(true));
+        // The quick menu opening or closing returns every pad to neutral
+        // (ADR-0024 §5.1).
+        let overlay = app.session.quick_menu_open();
+        if overlay != previous_overlay {
+            previous_overlay = overlay;
+            platform.set_pad_overlay(overlay);
+        }
         platform.set_md_keyboard(app.md_keyboard());
         platform.set_sc_capture(app.sc_capture() == Some(true));
         platform.set_mouse_enabled(
@@ -316,7 +449,15 @@ fn event_loop(
             }
             redraw_state.request_immediate();
         }
-        if app.take_capture(&batch.pressed)
+        let mut immediate = false;
+        if app.settings_window.is_open() || app.living_room_controls() {
+            // Hot-plug reaches the player cards at once; nothing restarts.
+            immediate |= app.set_connected_pads(platform.connected_pads());
+        }
+        immediate |= app.take_capture(&batch.pressed);
+        immediate |= app.poll_audio(&batch.audio_removed);
+        immediate |= app.soundtrack_media_keys(&batch.ui);
+        if immediate
             || !batch.runtime.is_empty()
             || !batch.errors.is_empty()
             || !batch.render.is_empty()
@@ -482,6 +623,13 @@ struct Running {
     /// second Pause/Resume press reads this instead (issue 208).
     pause_intent: Option<(u64, bool)>,
     stop: Option<StopReason>,
+    /// A save asked for without a completed picture, written at the next
+    /// completed field: within a field while running, or once the game
+    /// resumes (UX-A3). Dropped with the game, and by a load.
+    queued_save: Option<SlotNumber>,
+    /// The last stop was inside a field (a breakpoint or an instruction
+    /// step), where the Developer view refuses a save until Advance frame.
+    debug_stop: bool,
     view: View,
     fired_hacks: u32,
     reader: Option<Receiver<View>>,
@@ -573,6 +721,8 @@ struct Desktop<I = SdlInput> {
     presenter: Presenter<SdlBackend>,
     bridge: UiBridge,
     shell: Shell,
+    /// What is in front of the running game and who owns its pause (UX-A4).
+    session: session_flow::SessionFlow,
     mouse_capture_request: Option<bool>,
     debugger: Debugger,
     show_debugger: bool,
@@ -584,6 +734,13 @@ struct Desktop<I = SdlInput> {
     controls_layout: input::Layout,
     input_profile: Option<input::Profile>,
     input_profile_port: usize,
+    /// Every controller seen while the settings were open, by controller
+    /// number, with whether it is plugged in now (UX-A10 player cards).
+    known_pads: std::collections::BTreeMap<u8, top_ui::settings::AssignedPad>,
+    /// Controls test mode: the controls of the last press.
+    controls_lit: Vec<input::Control>,
+    /// The last capture moved a control away from another row.
+    controls_conflict: Option<controls::PendingConflict>,
     /// The settings window's schema: the session's and the desktop's rows.
     options: DesktopOptions,
     /// The preset in effect (Q88).
@@ -591,6 +748,9 @@ struct Desktop<I = SdlInput> {
     /// A preset turned off, and why, until it is chosen again or the shell's
     /// Turn the shader back on (Q88).
     shader_off: Option<(&'static str, String)>,
+    /// VSync is on in the Video page, but the presenter refused it, so
+    /// the timer paces (UX-A9).
+    vsync_refused: bool,
     /// Whether the UI has made its first pass, which makes the font atlas.
     laid_out: bool,
     /// The `gl` presenter, which has the window while a preset is in effect.
@@ -608,9 +768,16 @@ struct Desktop<I = SdlInput> {
     folders: Folders,
     location_choice: (Sender<LocationChoice>, Receiver<LocationChoice>),
     pick_location: Option<DataFolder>,
+    /// A missing library file the player asked to locate: the picker opens
+    /// on the next pass that has the window (UX-A5).
+    locate_missing: Option<top_content::Source>,
+    /// The missing entry the open game picker replaces once a file is chosen.
+    relink_missing: Option<top_content::Source>,
     library: Scanner,
     library_settings: Option<library_view::PendingSettings>,
     library_data: library_data::LibraryData,
+    /// The Continue playing shelf's save-thumbnail query (UX-C2).
+    continue_playing: recent_saves::ContinuePlaying,
     frame_wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
     loading: Option<loading::Load>,
     load_trace: crate::load_trace::Trace,
@@ -648,7 +815,7 @@ struct Desktop<I = SdlInput> {
     link_picker: Option<(crate::launch::GgInsert, Receiver<FileChoice>)>,
     xband_prompt: Option<xband::Prompt>,
     xband_file_picker: Option<Receiver<FileChoice>>,
-    /// The recording being chosen for System → Open tape.
+    /// The recording being chosen for Game → Open tape.
     tape_picker: Option<Receiver<FileChoice>>,
     recent_xband: HashMap<GameId, top_content::Source>,
     notice: Option<(String, f64)>,
@@ -656,6 +823,25 @@ struct Desktop<I = SdlInput> {
     vdp_exports: (Sender<VdpExportChoice>, Receiver<VdpExportChoice>),
     bram_choices: (Sender<bram::Choice>, Receiver<bram::Choice>),
     integer_scaling: bool,
+    /// The interface's view (UX-A1). Stored with the presentation
+    /// preferences; never read by emulation.
+    audience: Audience,
+    /// The motion preference resolved against the OS (UX-C0), read once at
+    /// start: quiet play's bar appears and leaves at once when reduced.
+    motion: top_ui::motion::Motion,
+    /// Desktop or living room (UX-D2). The living room draws while no game
+    /// is in front.
+    presentation: top_ui::living_room::Presentation,
+    /// Dates added, favourites and start times (UX-D2).
+    library_meta: library_meta::LibraryMeta,
+    /// A Continue waiting for its game to run.
+    pending_continue: Option<continue_flow::PendingContinue>,
+    /// The game the living room last asked to start, for Try again.
+    living_room_launch: Option<GameId>,
+    /// The window's fullscreen state across the living room (UX-D5).
+    tv_window: living_room::TvWindow,
+    /// The living room's navigation sounds (UX-D5).
+    nav_sounds: nav_sounds::NavSounds,
     audio: audio::DesktopAudio,
     music: music::DesktopMusic,
     soundtrack: soundtrack::Player,
@@ -664,9 +850,6 @@ struct Desktop<I = SdlInput> {
     input: I,
     gun_presses: gun::PointerState,
     clock: MonotonicClock,
-    /// Guest diagnostics waiting behind the open one, and whether opening
-    /// the first paused the game (frontend.md, "Guest diagnostics").
-    guest: guest::Queue,
     /// Optional live GDB stub launch parameters (`--gdb [ADDR] [--gdb-read-only]`).
     gdb: Option<crate::GdbLaunch>,
 }
@@ -709,6 +892,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let mut shell = Shell::default();
         let saved_view = library_view::load(&config.settings);
         shell.library.view = saved_view;
+        shell
+            .library
+            .set_backdrops(visual::backdrops(&config.settings));
+        let audience = library_view::audience(&config.settings);
+        let motion = visual::resolve_motion(&config.settings);
         let rewind_controller = config
             .settings
             .options
@@ -726,6 +914,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             buffer_target: config.settings.audio_buffer_target,
             ..AudioConfig::default()
         };
+        let (library_meta, library_meta_error) = library_meta::LibraryMeta::load(
+            folders
+                .path(DataFolder::Root, &config.settings)
+                .join(library_meta::FILE),
+        );
         let mut app = Self {
             database_online: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
                 config
@@ -751,8 +944,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             frontend_sleep: Duration::ZERO,
             recording_conversion: Duration::ZERO,
             presenter: Presenter::new(backend),
-            bridge: UiBridge::default(),
+            bridge: {
+                let mut bridge = UiBridge::default();
+                bridge.set_locale(settings_ui::interface_locale(&config.settings.language));
+                bridge
+            },
             shell,
+            session: session_flow::SessionFlow::default(),
             mouse_capture_request: None,
             saved_view,
             debugger: Debugger::default(),
@@ -771,9 +969,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             controls_layout: input::Layout::default(),
             input_profile: None,
             input_profile_port: 0,
+            known_pads: std::collections::BTreeMap::new(),
+            controls_lit: Vec::new(),
+            controls_conflict: None,
             options: DesktopOptions::default(),
             shader: None,
             shader_off: None,
+            vsync_refused: false,
             laid_out: false,
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             gl: None,
@@ -785,10 +987,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             config_save_after: None,
             folders,
             pick_location: None,
+            locate_missing: None,
+            relink_missing: None,
             location_choice: mpsc::channel(),
             library: Scanner::default(),
             library_settings: None,
             library_data: library_data::LibraryData::default(),
+            continue_playing: recent_saves::ContinuePlaying::default(),
             frame_wake: None,
             loading: None,
             load_trace: crate::load_trace::Trace::default(),
@@ -824,17 +1029,31 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             vdp_exports: mpsc::channel(),
             bram_choices: mpsc::channel(),
             integer_scaling: false,
+            audience,
+            motion,
+            presentation: top_ui::living_room::Presentation::default(),
+            library_meta,
+            pending_continue: None,
+            living_room_launch: None,
+            tv_window: living_room::TvWindow::default(),
+            nav_sounds: nav_sounds::NavSounds::default(),
             audio: audio::DesktopAudio::new(audio),
             audio_config,
             rewind_controller,
             input,
             gun_presses: gun::PointerState::default(),
             clock: MonotonicClock::default(),
-            guest: guest::Queue::default(),
             gdb: None,
         };
+        app.audio
+            .configure(audio::Wanted::from_config(&app.config.settings));
         app.load_report_logs();
         app.restore_library();
+        if let Some(error) = library_meta_error {
+            app.report(format_args!(
+                "Could not read the library's favourites and dates. {error}"
+            ));
+        }
         app
     }
     /// Take what the file and folder pickers returned, and incremental library results.
@@ -949,6 +1168,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         changed |= self.poll_library_data();
         changed |= self.poll_library_details();
         changed |= self.poll_soundtrack();
+        changed |= self.poll_continue_playing();
+        changed |= self.poll_continue();
         changed |= self.poll_library_media();
         let update = self.library.poll_updates();
         if update.rows {
@@ -1004,12 +1225,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     fn about(&mut self) {
         let mut lines = vec![
             env!("TOP_APP_VERSION").to_owned(),
-            "TopEmu stands for Tower of Power Emulator, named after the “Tower of Power” nickname for a Mega Drive, Mega CD and 32X stacked together.".into(),
+            top_i18n::t!("dialog-about-name"),
         ];
         if let Some(cd) = self.game.as_ref().and_then(|game| game.cd.as_ref()) {
             lines.extend([cd.reading.detail.clone(), disc::UNAVAILABLE.into()]);
         }
-        self.dialog = Some(Dialog::plain("About TopEmu", lines));
+        self.dialog = Some(Dialog::plain(&top_i18n::t!("dialog-about-title"), lines));
     }
 
     fn notify(&mut self, message: String, seconds: f64) {
@@ -1035,6 +1256,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 self.report(error);
             }
         }
+        // Entering or leaving the living room asked for a window state.
+        self.apply_window_request(window);
         let shell = if self.ui_owns_input() {
             self.shell.release_playback_keys();
             playback::Holds::default()
@@ -1115,6 +1338,17 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 let _ = sender.send((location, choice));
             });
         }
+        if let Some(missing) = self.locate_missing.take() {
+            self.begin_game_picker();
+            self.relink_missing = Some(missing);
+            let sender = self.chooser.clone();
+            if let Err(error) = choose_rom(window, move |choice| {
+                let _ = sender.send(choice);
+            }) && let Err(error) = self.game_picker_choice(Err(error))
+            {
+                self.report(error);
+            }
+        }
         false
     }
 
@@ -1191,13 +1425,20 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 );
             }
             ShellCommand::OpenMusic => self.music.requested = true,
-            ShellCommand::ReturnToGame => self.shell.background_game = false,
+            ShellCommand::OpenQuickMenu
+            | ShellCommand::CloseQuickMenu
+            | ShellCommand::BackToLibrary
+            | ShellCommand::ReturnToGame => {
+                self.session_command(command)?;
+            }
             ShellCommand::DiscTarget(id, target) => self.set_disc_target(id, target)?,
             ShellCommand::Disc(id, choice) => self.choose_disc(id, choice, window)?,
             ShellCommand::FindHacks(id) => self.find_hacks(id)?,
             ShellCommand::FindLibraryHack(id, index) => self.find_library_hack(id, index)?,
             ShellCommand::RevealLibraryGame(id) => self.reveal_library_game(id)?,
             ShellCommand::Launch(id) => self.launch(id),
+            ShellCommand::ResumeFromState { game, slot } => self.resume_from_state(game, slot),
+            ShellCommand::ToggleFavourite(id) => self.toggle_favourite(id),
             ShellCommand::RemoveFromRecents(id) => self.remove_xband_recent(id),
             ShellCommand::LinkGameGears(id) => self.offer_link(id),
             ShellCommand::GgSameCartridge => self.link_same_cartridge()?,
@@ -1213,6 +1454,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 }
             }
             ShellCommand::AddLibraryFolder => self.browse_folders(window),
+            ShellCommand::SetLanguage(language) => self.set_language(language),
             ShellCommand::RefreshLibrary => self.refresh_library(),
             ShellCommand::ImportCdBram => self.choose_bram(false, window)?,
             ShellCommand::ExportCdBram => self.choose_bram(true, window)?,
@@ -1269,12 +1511,26 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 }
             }
             ShellCommand::OpenDebugger => self.toggle_debugger(),
+            // A layout preset from the command palette (UX-A6): the
+            // workspace opens first when it is closed.
+            ShellCommand::DebuggerPreset(preset) => {
+                if !self.show_debugger {
+                    self.toggle_debugger();
+                }
+                self.debugger.apply_preset(preset);
+                if let Some(game) = &mut self.game {
+                    game.refresh = true;
+                }
+            }
             ShellCommand::SetIntegerScaling(enabled) => self.integer_scaling = enabled,
             ShellCommand::RetryShader => self.shader_off = None,
             ShellCommand::About => self.about(),
             ShellCommand::TogglePerformanceRecording => self.toggle_recording(window)?,
             ShellCommand::RevealScreenshot => self.reveal_screenshot()?,
-            ShellCommand::DismissGuestNotice => self.guest_closed(),
+            ShellCommand::SetAudience(audience) => self.set_audience(audience),
+            ShellCommand::EnterLivingRoom => self.enter_living_room(),
+            ShellCommand::SwitchToDesktop => self.leave_living_room(),
+            ShellCommand::SetLibraryBackdrop(id, choice) => self.set_library_backdrop(id, choice),
             ShellCommand::OpenSettings
             | ShellCommand::OpenGameSettings
             | ShellCommand::OpenLibraryGameSettings(_)
@@ -1295,7 +1551,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             .is_some_and(|cd| cd.reading.kind == top_ui::shell::DiscKind::X32Cd { exact: false })
         {
             self.show_notice(
-                "The 32X CD debugger requires Exact. Choose Exact under Machine in Game Settings, then reopen the disc.".into(),
+                "The 32X CD debugger requires Exact. Choose Exact under Machine in Game settings, then reopen the disc.".into(),
                 8.0,
             );
             return;

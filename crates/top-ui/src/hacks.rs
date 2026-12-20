@@ -2,6 +2,7 @@
 //! Game database browser. The desktop supplies entries and screenshot pixels.
 use egui::{Color32, ColorImage, RichText, ScrollArea, TextureHandle, TextureOptions, Ui};
 use std::io::{self, Cursor};
+use top_i18n::t;
 
 pub struct Entry<'a> {
     pub name: &'a str,
@@ -150,7 +151,8 @@ impl Browser {
     ) -> Option<Action> {
         let mut open = true;
         let mut action = None;
-        egui::Window::new("Game hacks")
+        egui::Window::new(t!("library-rom-hacks-title"))
+            .id(egui::Id::new("game hacks window"))
             .open(&mut open)
             .fade_in(false)
             .collapsible(false)

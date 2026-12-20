@@ -206,7 +206,7 @@ impl Beam {
                 .unwrap_or_else(|| finished.unwrap_or(newest)),
             Pick::Open => open.unwrap_or_else(|| finished.unwrap_or(newest)),
         };
-        ComboBox::from_label("Field")
+        ComboBox::new("beam field", "Field")
             .selected_text(field_name(&view.fields[index]))
             .show_ui(ui, |ui| {
                 ui.selectable_value(&mut self.pick, Pick::Latest, "Latest finished field");

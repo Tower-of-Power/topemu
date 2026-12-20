@@ -28,7 +28,7 @@ use top_ui::game_list::GameId;
 use super::Desktop;
 use crate::{
     launch,
-    load_error::{Problem, panic_message},
+    load_error::{Problem, SetupStep, panic_message},
     load_trace::Trace,
 };
 
@@ -261,8 +261,13 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
     ) -> io::Result<()> {
         self.picker_span = None;
         let mut trace = self.picker_trace.take().unwrap_or_default();
+        // Locate file… (UX-A5): the chosen file replaces the missing entry.
+        let relink = self.relink_missing.take();
         match choice {
             Ok(Some(path)) => {
+                if let Some(missing) = relink {
+                    self.remove_missing_file(&missing);
+                }
                 self.request_open_source_traced(&Source::file(path), None, trace);
                 Ok(())
             }
@@ -406,7 +411,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         if let Err(error) =
             self.save_disc_target(&source, top_ui::game_list::DiscTargetChoice::MegaCd)
         {
-            let problem = Problem::launch_setup("save Mega CD as this disc's system", &error);
+            let problem = Problem::launch_setup(SetupStep::MegaCdSystem, &error);
             self.refuse(&source, None, problem);
             return;
         }
@@ -494,7 +499,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                     Ok(()) => self.load_trace.finish("pairing_updated"),
                     Err(error) => {
                         self.load_trace.finish("pairing_failed");
-                        let problem = Problem::launch_setup("save the Mega CD pairing", &error);
+                        let problem = Problem::launch_setup(SetupStep::MegaCdPairing, &error);
                         self.refuse(&load.source, None, problem);
                     }
                 }

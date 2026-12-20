@@ -1082,9 +1082,12 @@ fn the_workspace_follows_the_hotkey_table() {
             id: GameId(1),
             paused: true,
             slot_ready: true,
+            debug_stop: false,
             video: None,
             slots: &slots,
         }),
+        // Continue and Step answer their keys in the Developer view only.
+        audience: top_ui::shell::Audience::Developer,
         ..Default::default()
     };
     let mut tick = 0;
@@ -1138,6 +1141,74 @@ fn the_workspace_follows_the_hotkey_table() {
             .keyboard_shortcut()
             .is_some_and(|text| text.contains("F6"))
     );
+}
+
+/// A host that still asks for the workspace in the Player view (a KDebug
+/// halt, a stale flag) gets neither the workspace nor its Continue and Step
+/// keys: the shell gate holds whatever the host passes.
+#[test]
+fn the_player_view_never_draws_the_workspace_or_takes_its_keys() {
+    use top_ui::{
+        game_list::GameId,
+        shell::{Audience, RunningGame, SLOT_COUNT, SavedSlot, Shell, ShellModel},
+    };
+    let mut session = TestPatternSession::new();
+    let mut shell = Shell::default();
+    let mut workspace = Debugger::default();
+    let mut bridge = UiBridge::default();
+    let slots: [Option<SavedSlot<'_>>; SLOT_COUNT] = [const { None }; SLOT_COUNT];
+    let model = ShellModel {
+        game: Some(RunningGame {
+            id: GameId(1),
+            paused: true,
+            slot_ready: true,
+            debug_stop: false,
+            video: None,
+            slots: &slots,
+        }),
+        audience: Audience::Player,
+        ..Default::default()
+    };
+    let mut tick = 0;
+    let mut press = |key: Key| {
+        tick += 1;
+        let probe = session.probe().unwrap();
+        let mut result = None;
+        let mut out = bridge.run(
+            UiInput {
+                size: SIZE,
+                scale: 1.,
+                time: f64::from(tick) / 60.,
+                focused: true,
+            },
+            [true, false].map(|pressed| UiEvent::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }),
+            |ui| {
+                let output = shell.show_with_debugger(ui, model, Some((&mut workspace, &*probe)));
+                result = Some((output.debug_command, output.commands));
+            },
+        );
+        out.textures.clear();
+        let (command, commands) = result.expect("one pass");
+        (command, commands, out.accessibility.unwrap())
+    };
+    for key in [Key::F5, Key::F10] {
+        let (command, commands, tree) = press(key);
+        assert_eq!(command, None, "{key:?}");
+        assert!(commands.is_empty(), "{key:?}: {commands:?}");
+        let state = State {
+            tree,
+            hash: String::new(),
+            clipboard: None,
+        };
+        assert!(state.find(Role::Button, "Step").is_none(), "{key:?}");
+        assert!(state.find(Role::Button, "Continue").is_none(), "{key:?}");
+    }
 }
 
 /// Every label and value of one pass painted from `probe`.
@@ -1961,4 +2032,103 @@ fn a2600_debug_render_panel_turns_the_render_on_and_paints_its_frame() {
     assert!(!session.a2600_render().unwrap().enabled);
     assert!(!state.contains("Picture window"));
     assert!(!session.armed());
+}
+
+/// The layout presets (UX-A6) land on the same panel of the same session
+/// every time, and a panel chosen by hand leaves the preset.
+#[test]
+fn layout_presets_switch_the_workspace_panel() {
+    use top_ui::debugger::DebuggerPreset;
+    let mut session = native();
+    let mut script = UiScript {
+        capture_view: true,
+        ..UiScript::default()
+    };
+    let initial = script.frame(&mut session, []);
+    assert!(!initial.contains("YM2612"));
+    assert_eq!(script.workspace.preset(), None);
+    let mut arrange = |script: &mut UiScript, preset: DebuggerPreset| {
+        script.workspace.apply_preset(preset);
+        assert_eq!(script.workspace.preset(), Some(preset));
+        // The next view carries the preset's panel.
+        script.frame(&mut session, []);
+        script.frame(&mut session, [])
+    };
+    let audio = arrange(&mut script, DebuggerPreset::Audio);
+    assert!(audio.contains("YM2612"), "{:#?}", audio.texts());
+    let graphics = arrange(&mut script, DebuggerPreset::Graphics);
+    assert!(!graphics.contains("YM2612"));
+    // The raster panel's capture control.
+    assert!(graphics.find(Role::Button, "Start capture").is_some());
+    let debug = arrange(&mut script, DebuggerPreset::Debug);
+    assert!(!debug.contains("YM2612"));
+    assert!(
+        debug
+            .tree
+            .nodes
+            .iter()
+            .any(|(_, node)| { node.role() == Role::Heading && node.value() == Some("Listing") })
+    );
+    let again = arrange(&mut script, DebuggerPreset::Audio);
+    assert!(again.contains("YM2612"));
+    tool_click(&mut script, &mut session, &again, "Trace");
+    assert_eq!(script.workspace.preset(), None);
+}
+
+/// The shell draws the presets above the workspace in the Developer view,
+/// as one radio group, and a click arranges the workspace.
+#[test]
+fn the_shell_heads_the_workspace_with_the_layout_presets() {
+    use top_ui::{
+        debugger::DebuggerPreset,
+        game_list::GameId,
+        shell::{Audience, RunningGame, SLOT_COUNT, SavedSlot, Shell, ShellModel},
+    };
+    let mut session = TestPatternSession::new();
+    let mut shell = Shell::default();
+    let mut workspace = Debugger::default();
+    let mut bridge = UiBridge::default();
+    let slots: [Option<SavedSlot<'_>>; SLOT_COUNT] = [const { None }; SLOT_COUNT];
+    let model = ShellModel {
+        game: Some(RunningGame {
+            id: GameId(1),
+            paused: true,
+            slot_ready: true,
+            debug_stop: false,
+            video: None,
+            slots: &slots,
+        }),
+        audience: Audience::Developer,
+        ..Default::default()
+    };
+    let mut pass = |tick: u32, events: Vec<UiEvent>, workspace: &mut Debugger| {
+        let probe = session.probe().unwrap();
+        let mut out = bridge.run(
+            UiInput {
+                size: SIZE,
+                scale: 1.,
+                time: f64::from(tick) / 60.,
+                focused: true,
+            },
+            events,
+            |ui| {
+                let _ = shell.show_with_debugger(ui, model, Some((&mut *workspace, &*probe)));
+            },
+        );
+        out.textures.clear();
+        State {
+            tree: out.accessibility.unwrap(),
+            hash: String::new(),
+            clipboard: None,
+        }
+    };
+    let state = pass(1, Vec::new(), &mut workspace);
+    state.node(Role::RadioGroup, "Layout");
+    for preset in DebuggerPreset::ALL {
+        let (_, button) = state.node(Role::RadioButton, &preset.label());
+        assert!(button.supports_action(Action::Click), "{preset:?}");
+    }
+    let click = state.action(Role::RadioButton, "Graphics", Action::Click);
+    pass(2, vec![click], &mut workspace);
+    assert_eq!(workspace.preset(), Some(DebuggerPreset::Graphics));
 }

@@ -23,7 +23,7 @@ use top_ui::{
     accesskit::{Action, ActionRequest, Node, NodeId, Role, TreeId, TreeUpdate},
     game_list::GameId,
     shell::{
-        AudioBand, AudioState, BoardReading, BoardSource, GameVideo, GuestCard, Hotkey,
+        Audience, AudioBand, AudioState, BoardReading, BoardSource, GameVideo, GuestCard, Hotkey,
         KeyboardShortcut, Notice, ReservedShortcut, RunningGame, SAVE_NEEDS_PICTURE,
         SAVE_NEEDS_PICTURE_IN_PICKER, SLOT_COUNT, SavedSlot, Shell, ShellCommand, ShellModel,
         ShellOutput, SlotNumber, SlotThumbnail, SpeedBand, SpeedReading,
@@ -213,9 +213,9 @@ impl UiScript {
     #[allow(clippy::large_types_passed_by_value)] // Test driver mirrors the shell’s by-value model.
     fn open_picker(&mut self, model: ShellModel<'_>) -> State {
         let state = self.frame(model, []);
-        self.frame(model, [state.click("System")]);
+        self.frame(model, [state.click("Game")]);
         let menu = self.frame(model, []);
-        let click = self.frame(model, [menu.click("Save slots…")]);
+        let click = self.frame(model, [menu.click("State slots…")]);
         let settled = self.frame(model, []);
         State {
             uploaded_preview: click.uploaded_preview.or(settled.uploaded_preview),
@@ -244,6 +244,7 @@ fn running<'a>(slots: &'a [Option<SavedSlot<'a>>; SLOT_COUNT]) -> ShellModel<'a>
             id: GameId(14),
             paused: false,
             slot_ready: true,
+            debug_stop: false,
             video: Some(GameVideo {
                 aspect: Ratio {
                     numerator: 4,
@@ -253,6 +254,8 @@ fn running<'a>(slots: &'a [Option<SavedSlot<'a>>; SLOT_COUNT]) -> ShellModel<'a>
             }),
             slots,
         }),
+        // The full command set: the Player view's gate has its own tests.
+        audience: Audience::Developer,
         ..Default::default()
     }
 }
@@ -265,16 +268,14 @@ fn fullscreen_picture_and_overlay() {
     };
     let windowed = running(&EMPTY);
     let frame = script.frame(windowed, []);
-    frame.node(Role::Button, "System");
+    frame.node(Role::Button, "Game");
     frame.node(Role::Button, "Fullscreen");
     frame.text("Slot 1");
     assert!(frame.output.video_rect.unwrap().height < 540);
-    assert!(
-        script
-            .press(windowed, Key::Escape)
-            .output
-            .commands
-            .is_empty()
+    // Escape over the game opens the quick menu (UX-A4).
+    assert_eq!(
+        script.press(windowed, Key::Escape).output.commands,
+        [ShellCommand::OpenQuickMenu]
     );
 
     let mut fullscreen = ShellModel {
@@ -282,7 +283,7 @@ fn fullscreen_picture_and_overlay() {
         ..windowed
     };
     let frame = script.frame(fullscreen, []);
-    assert!(frame.find(Role::Button, "System").is_none());
+    assert!(frame.find(Role::Button, "Game").is_none());
     assert!(frame.find(Role::Button, "Fullscreen").is_none());
     frame.no_text("Slot 1");
     let fitted = Rect {
@@ -298,18 +299,18 @@ fn fullscreen_picture_and_overlay() {
     assert_ne!(&frame.pixels[120 * 4..121 * 4], &[0, 0, 0, 255]);
 
     let frame = script.frame(fullscreen, [UiEvent::PointerMoved([12., 1.])]);
-    frame.node(Role::Button, "System");
+    frame.node(Role::Button, "Game");
     frame.node(Role::Button, "Pause");
     frame.no_text("Slot 1");
     assert_eq!(frame.output.video_rect, Some(fitted));
     let toolbar_pixel = 75 * 960 * 4;
     assert_ne!(&frame.pixels[toolbar_pixel..][..4], &[0, 0, 0, 255]);
     let frame = script.frame(fullscreen, [UiEvent::PointerMoved([12., 48.])]);
-    frame.node(Role::Button, "System");
+    frame.node(Role::Button, "Game");
     let exit = script.frame(fullscreen, [frame.click("Fullscreen")]);
     assert_eq!(exit.output.commands, [ShellCommand::ToggleFullscreen]);
 
-    script.frame(fullscreen, [exit.click("System")]);
+    script.frame(fullscreen, [exit.click("Game")]);
     let menu = script.frame(fullscreen, [UiEvent::PointerMoved([12., 140.])]);
     let (pause_item, _) = menu.node(Role::MenuItem, "Pause");
     let pause = script.frame(
@@ -325,7 +326,7 @@ fn fullscreen_picture_and_overlay() {
     assert_eq!(pause.output.video_rect, Some(fitted));
 
     let frame = script.frame(fullscreen, [UiEvent::PointerMoved([12., 300.])]);
-    assert!(frame.find(Role::Button, "System").is_none());
+    assert!(frame.find(Role::Button, "Game").is_none());
     assert!(frame.find(Role::Button, "Fullscreen").is_none());
     assert_eq!(frame.output.video_rect, Some(fitted));
 
@@ -349,7 +350,11 @@ fn fullscreen_picture_and_overlay() {
     frame.no_text("Slot 1");
     script.tick += 61;
     script.frame(fullscreen, []).no_text("Saved state");
-    let exit = script.press(fullscreen, Key::Escape);
+    // Escape never leaves fullscreen while a game runs: it opens the quick
+    // menu, and F11 leaves (UX-A4).
+    let menu = script.press(fullscreen, Key::Escape);
+    assert_eq!(menu.output.commands, [ShellCommand::OpenQuickMenu]);
+    let exit = script.press(fullscreen, Key::F11);
     assert_eq!(exit.output.commands, [ShellCommand::ToggleFullscreen]);
     script.frame(windowed, []).text("Slot 1");
 }
@@ -435,12 +440,16 @@ fn fullscreen_cursor_follows_mouse_activity() {
 fn library_game_and_osd() {
     let mut script = UiScript::default();
     let idle = script.frame(ShellModel::default(), []);
-    idle.text("Ready");
+    // The Player view's idle bar counts the library (UX-A3).
+    idle.text("No games");
+    idle.no_text("Ready");
     idle.no_text("Slot 1");
     idle.text("Add a folder with your games");
-    for menu in ["System", "Settings", "View", "Debug", "Help"] {
+    for menu in ["Game", "Settings", "View", "Tools", "Help"] {
         idle.node(Role::Button, menu);
     }
+    // The default view is Player: no Debug menu.
+    assert!(idle.find(Role::Button, "Debug").is_none());
     assert!(idle.output.video_rect.is_none());
     assert!(
         script
@@ -537,8 +546,8 @@ fn enabled_hacks_only_show_after_firing() {
         top_session::fired_video_hack_titles(session.fired_video_hacks()).collect();
     model.status.fired_hacks = &unfired;
     let initial = script.frame(model, []);
-    initial.no_text("Hack");
-    initial.no_text("Hacks");
+    initial.no_text("Accuracy workaround");
+    initial.no_text("Accuracy workarounds");
 
     let mut out = FrameOutputs {
         video: VideoOut::None,
@@ -563,7 +572,11 @@ fn enabled_hacks_only_show_after_firing() {
     assert!(!fired.iter().any(|(id, _)| *id == "HACK-0006"));
     model.status.fired_hacks = &fired;
     let running = script.frame(model, []);
-    let label = if fired.len() == 1 { "Hack" } else { "Hacks" };
+    let label = if fired.len() == 1 {
+        "Accuracy workaround"
+    } else {
+        "Accuracy workarounds"
+    };
     assert!(
         running
             .node(Role::Label, label)
@@ -613,7 +626,7 @@ fn status_chips_update_independently() {
         "Save RAM: 1 failed write",
         "DBG",
         "Integrity mode",
-        "Hack",
+        "Accuracy workaround",
     ] {
         degraded.text(text);
     }
@@ -632,7 +645,7 @@ fn status_chips_update_independently() {
         "Save RAM: 3 failed writes",
         "DBG",
         "Integrity mode",
-        "Hack",
+        "Accuracy workaround",
     ] {
         recovered.no_text(text);
     }
@@ -654,8 +667,9 @@ fn all_default_hotkeys_emit_their_commands_and_can_be_rebound() {
     assert!(script.press(model, Key::Comma).output.commands.is_empty());
     model.status.rewind_fields = 1;
     model.game.as_mut().unwrap().paused = true;
+    assert!(script.press(model, Key::Tab).output.commands.is_empty());
     for (key, command) in [
-        (Key::Tab, ShellCommand::Reset),
+        (Key::F11, ShellCommand::ToggleFullscreen),
         (Key::P, ShellCommand::TogglePause),
         (Key::Period, ShellCommand::AdvanceFrame),
         (Key::Comma, ShellCommand::RewindField),
@@ -779,10 +793,7 @@ fn slot_picker_draws_f3b_thmb_and_returns_keyboard_focus() {
     script.press(running(&EMPTY), Key::Escape);
     script.frame(running(&EMPTY), []);
     let dismissed = script.frame(running(&EMPTY), []);
-    assert_eq!(
-        dismissed.tree.focus,
-        dismissed.node(Role::Button, "System").0
-    );
+    assert_eq!(dismissed.tree.focus, dismissed.node(Role::Button, "Game").0);
 
     let mut slots = EMPTY;
     slots[1] = Some(SavedSlot {
@@ -822,7 +833,7 @@ fn slot_picker_draws_f3b_thmb_and_returns_keyboard_focus() {
     assert_eq!(load.output.commands, [ShellCommand::LoadSlot(slot(2))]);
     script.frame(model, []);
     let restored = script.frame(model, []);
-    assert_eq!(restored.tree.focus, restored.node(Role::Button, "System").0);
+    assert_eq!(restored.tree.focus, restored.node(Role::Button, "Game").0);
     let reopened = script.open_picker(model);
     assert_eq!(
         reopened.tree.focus,
@@ -909,7 +920,7 @@ fn slot_picker_semantics() {
     let model = running(&slots);
     let mut script = UiScript::default();
     let picker = script.open_picker(model);
-    let (_, dialog) = picker.node(Role::Dialog, "Save slots");
+    let (_, dialog) = picker.node(Role::Dialog, "State slots");
     assert!(dialog.is_modal());
     let dialogs = picker.tree.nodes.iter();
     assert_eq!(dialogs.filter(|(_, n)| n.role() == Role::Dialog).count(), 1);
@@ -950,6 +961,8 @@ fn save_waits_for_a_completed_picture() {
     let game = inside.game.as_mut().unwrap();
     game.paused = true;
     game.slot_ready = false;
+    // A debugger stop inside a field (UX-A3: the only refusal left).
+    game.debug_stop = true;
     let mut script = UiScript::default();
     let picker = script.open_picker(inside);
     let (_, save) = picker.node(Role::Button, "Save");
@@ -975,12 +988,12 @@ fn save_waits_for_a_completed_picture() {
         [ShellCommand::SaveSlot(slot(1))]
     );
 
-    // The System menu's item is disabled with the reason.
+    // The Game menu's item is disabled with the reason.
     let mut script = UiScript::default();
     let shown = script.frame(inside, []);
-    script.frame(inside, [shown.click("System")]);
+    script.frame(inside, [shown.click("Game")]);
     let menu = script.frame(inside, []);
-    let (_, item) = menu.node(Role::MenuItem, "Save slot 1");
+    let (_, item) = menu.node(Role::MenuItem, "Save state");
     assert!(item.is_disabled());
     assert_eq!(item.description(), Some(SAVE_NEEDS_PICTURE));
     script.press(inside, Key::Escape);
@@ -991,10 +1004,11 @@ fn save_waits_for_a_completed_picture() {
         [ShellCommand::SaveSlot(slot(1))]
     );
     let shown = script.frame(model, []);
-    script.frame(model, [shown.click("System")]);
+    script.frame(model, [shown.click("Game")]);
     let menu = script.frame(model, []);
-    let (_, item) = menu.node(Role::MenuItem, "Save slot 1");
-    assert!(!item.is_disabled() && item.description().is_none());
+    let (_, item) = menu.node(Role::MenuItem, "Save state");
+    assert!(!item.is_disabled());
+    assert_eq!(item.description(), Some("Slot 1"));
 }
 
 /// The colour a chip's text is painted in: the candidate with the most
@@ -1106,13 +1120,16 @@ fn chips_say_how_serious_they_are() {
         ("Save RAM: 2 failed writes", "error"),
         ("Integrity mode", "primary"),
         ("DBG", "warning"),
-        ("Hacks", "quiet"),
+        ("Accuracy workarounds", "quiet"),
         ("Slot 1", "quiet"),
     ] {
         assert_eq!(tone(&degraded, text), expected, "{text}");
     }
     assert_eq!(
-        degraded.node(Role::Label, "Hacks").1.description(),
+        degraded
+            .node(Role::Label, "Accuracy workarounds")
+            .1
+            .description(),
         Some(
             "The emulator used approximations for behavior that still needs to be measured on real hardware. HACK-0004 Mid-line display transition, HACK-0006 Odd sprite cache write."
         )
@@ -1194,12 +1211,12 @@ fn hotkeys_leave_text_fields_and_menus_alone() {
 
     // An open menu takes the keys too.
     let state = script.frame(model, []);
-    script.frame(model, [state.click("System")]);
+    script.frame(model, [state.click("Game")]);
     assert!(script.press(model, Key::F12).output.commands.is_empty());
 }
 
 /// The review's case (reference 342): with a running game, a controller reached the
-/// game while the System menu was open or a text field had focus. The
+/// game while the Game menu was open or a text field had focus. The
 /// shell says it owns the input then, and the host routes the pad to it.
 #[test]
 fn the_shell_owns_input_while_a_menu_picker_or_field_holds_it() {
@@ -1207,9 +1224,9 @@ fn the_shell_owns_input_while_a_menu_picker_or_field_holds_it() {
     let model = running(&EMPTY);
     let state = script.frame(model, []);
     assert!(!script.shell.owns_input(&script.bridge));
-    script.frame(model, [state.click("System")]);
+    script.frame(model, [state.click("Game")]);
     script.frame(model, []);
-    assert!(script.shell.owns_input(&script.bridge), "System menu");
+    assert!(script.shell.owns_input(&script.bridge), "Game menu");
     script.press(model, Key::Escape);
     script.frame(model, []);
     assert!(!script.shell.owns_input(&script.bridge));
@@ -1247,26 +1264,31 @@ fn menus_name_their_items_and_keys() {
     });
     let mut model = running(&slots);
     let closed = script.frame(model, []);
-    let (_, system) = closed.node(Role::Button, "System");
+    let (_, system) = closed.node(Role::Button, "Game");
     assert_eq!(system.is_expanded(), Some(false));
     assert!(system.has_popup().is_some());
-    script.frame(model, [closed.click("System")]);
+    script.frame(model, [closed.click("Game")]);
     let open = script.frame(model, []);
+    assert_eq!(open.node(Role::Button, "Game").1.is_expanded(), Some(true));
+    // Reset has no default key (UX-A4): Tab stays focus traversal.
     assert_eq!(
-        open.node(Role::Button, "System").1.is_expanded(),
-        Some(true)
+        open.node(Role::MenuItem, "Reset").1.keyboard_shortcut(),
+        None
     );
     for (name, key) in [
-        ("Reset", "Tab"),
         ("Pause", "P"),
-        ("Load slot 1", "F1"),
-        ("Save slot 1", "F2"),
-        ("Next slot", "F4"),
+        ("Load state", "F1"),
+        ("Save state", "F2"),
+        ("Screenshot", "F12"),
     ] {
         let (_, item) = open.node(Role::MenuItem, name);
         assert_eq!(item.keyboard_shortcut(), Some(key), "{name}");
     }
-    open.node(Role::MenuItem, "Save slots…");
+    // Previous slot and Next slot are keys only (UX-A2, M5).
+    for name in ["Previous slot", "Next slot"] {
+        assert!(open.find(Role::MenuItem, name).is_none(), "{name}");
+    }
+    open.node(Role::MenuItem, "State slots…");
     open.node(Role::MenuItem, "Quit");
 
     model.game.as_mut().unwrap().paused = true;
@@ -1300,22 +1322,24 @@ fn osd_is_announced_politely() {
     });
     assert_eq!(announced.count(), 1);
 
-    // The menu names the slot that F1 and F2 act on.
+    // The menu says which slot F1 and F2 act on.
     let state = script.frame(model, []);
-    script.frame(model, [state.click("System")]);
+    script.frame(model, [state.click("Game")]);
     let menu = script.frame(model, []);
-    menu.node(Role::MenuItem, "Load slot 2");
-    menu.node(Role::MenuItem, "Save slot 2");
+    for name in ["Load state", "Save state"] {
+        assert_eq!(
+            menu.node(Role::MenuItem, name).1.description(),
+            Some("Slot 2"),
+            "{name}"
+        );
+    }
 }
 
-#[test]
-fn guest_diagnostic_modals_explain_then_copy_the_prompt() {
+fn guest_card() -> GuestCard {
     use top_host_api::guest::{
         self, GuestAccess, GuestCpu, GuestDetail, GuestDiagnostic, GuestDiagnosticKind,
-        PLAYER_BODY, PLAYER_TITLE, PROMPT_OFFER, PromptContext,
+        PromptContext,
     };
-    let mut script = UiScript::default();
-    let model = running(&EMPTY);
     let diagnostic = GuestDiagnostic {
         kind: GuestDiagnosticKind::MdDmaSourceWrap,
         cpu: GuestCpu::VdpDma,
@@ -1326,7 +1350,7 @@ fn guest_diagnostic_modals_explain_then_copy_the_prompt() {
         detail: GuestDetail::None,
     };
     let notice = guest::notice(&diagnostic);
-    let card = GuestCard {
+    GuestCard {
         title: notice.title.into(),
         body: notice.body,
         prompt: guest::prompt(
@@ -1336,61 +1360,100 @@ fn guest_diagnostic_modals_explain_then_copy_the_prompt() {
                 symbol: &|_, _| None,
             },
         ),
-    };
+    }
+}
+
+/// UX-A1 (plan §2.5 D1): a guest diagnostic never interrupts. The
+/// Developer view shows a toast that leads to the card and Copy prompt; the
+/// game keeps its input and nothing is modal.
+#[test]
+fn guest_diagnostic_toast_leads_to_the_prompt_without_a_modal() {
+    use top_host_api::guest::{PLAYER_BODY, PLAYER_TITLE, PROMPT_OFFER};
+    let mut script = UiScript::default();
+    let model = running(&EMPTY);
+    let card = guest_card();
     script.frame(model, []);
     script.shell.show_guest_diagnostic(GameId(14), card.clone());
 
-    // Every player first sees a plain message (after the area's sizing pass).
-    script.frame(model, []);
-    let player = script.frame(model, []);
-    let (_, dialog) = player.node(Role::Dialog, PLAYER_TITLE);
-    assert!(dialog.is_modal());
-    player.text(PLAYER_BODY);
-    player.no_text(&card.body);
-    assert!(player.find(Role::Button, "Copy prompt").is_none());
-
-    // "I'm a developer" replaces it with the explanation and the prompt.
-    script.frame(model, [player.click("I'm a developer")]);
     script.frame(model, []);
     let developer = script.frame(model, []);
-    developer.node(Role::Dialog, &card.title);
+    assert!(developer.find(Role::Dialog, PLAYER_TITLE).is_none());
+    assert!(developer.find(Role::Dialog, &card.title).is_none());
+    assert!(developer.find(Role::Button, "I'm a developer").is_none());
+    developer.no_text(PLAYER_BODY);
+    developer.text(&card.title);
     developer.text(&card.body);
     developer.text(PROMPT_OFFER);
-    developer.no_text(PLAYER_BODY);
     assert!(developer.output.commands.is_empty());
+    // The game keeps the keyboard and the pad.
+    assert!(!script.shell.owns_input(&script.bridge));
+    assert_eq!(
+        script.press(model, Key::P).output.commands,
+        [ShellCommand::TogglePause]
+    );
 
-    let copied = script.frame(model, [developer.click("Copy prompt")]);
+    let shown = script.frame(model, []);
+    let copied = script.frame(model, [shown.click("Copy prompt")]);
     assert_eq!(copied.clipboard.as_deref(), Some(card.prompt.as_str()));
     assert!(copied.output.commands.is_empty());
     let confirmed = script.frame(model, []);
     confirmed.text("Copied");
 
+    // Close hides the toast; the card stays for the game's Details.
     let closed = script.frame(model, [confirmed.click("Close")]);
-    assert_eq!(closed.output.commands, [ShellCommand::DismissGuestNotice]);
-    assert!(script.shell.guest_diagnostic().is_none());
-    script.frame(model, []).no_text(PLAYER_TITLE);
+    assert!(closed.output.commands.is_empty());
+    script.frame(model, []).no_text(&card.body);
+    assert_eq!(script.shell.guest_diagnostic(), Some((GameId(14), &card)));
+    assert_eq!(
+        script.shell.library.developer_notes(GameId(14)),
+        [card.clone()]
+    );
 
-    // Close on the first modal ends it too; a new game never inherits one.
-    script.shell.show_guest_diagnostic(GameId(14), card.clone());
-    script.frame(model, []);
-    let player = script.frame(model, []);
-    let closed = script.frame(model, [player.click("Close")]);
-    assert_eq!(closed.output.commands, [ShellCommand::DismissGuestNotice]);
+    // A new game never inherits the toast.
     script.shell.show_guest_diagnostic(GameId(14), card.clone());
     let mut other = running(&EMPTY);
     other.game.as_mut().unwrap().id = GameId(15);
-    script.frame(other, []).no_text(PLAYER_BODY);
+    script.frame(other, []);
+    script.frame(other, []).no_text(&card.body);
     assert!(script.shell.guest_diagnostic().is_none());
 
     // A game's first diagnostic can arrive before the shell has drawn that
-    // game: the card waits for it instead of being dropped.
-    script.shell.show_guest_diagnostic(GameId(16), card);
+    // game: the toast waits for it instead of being dropped.
+    script.shell.show_guest_diagnostic(GameId(16), card.clone());
     let mut next = running(&EMPTY);
     next.game.as_mut().unwrap().id = GameId(16);
     script.frame(next, []);
-    script.frame(next, []).text(PLAYER_BODY);
-    // The pad drives the UI while it is open, so a pad-only player can close it.
-    assert!(script.shell.owns_input(&script.bridge));
+    script.frame(next, []).text(&card.body);
+    assert!(!script.shell.owns_input(&script.bridge));
+
+    // Turning diagnostics off forgets the card and its note.
+    script.shell.clear_guest_diagnostic();
+    assert!(script.shell.guest_diagnostic().is_none());
+    assert!(script.shell.library.developer_notes(GameId(16)).is_empty());
+}
+
+/// UX-A1: the Player view draws nothing over the game for a guest
+/// diagnostic. Its only trace is a quiet note in the game's Details.
+#[test]
+fn guest_diagnostic_is_a_quiet_note_in_the_player_view() {
+    use top_host_api::guest::{PLAYER_BODY, PLAYER_TITLE, PROMPT_OFFER};
+    let mut script = UiScript::default();
+    let mut model = running(&EMPTY);
+    model.audience = Audience::Player;
+    let id = model.game.unwrap().id;
+    let card = guest_card();
+    script.frame(model, []);
+    script.shell.show_guest_diagnostic(id, card.clone());
+    script.frame(model, []);
+    let player = script.frame(model, []);
+    assert!(player.find(Role::Dialog, PLAYER_TITLE).is_none());
+    player.no_text(PLAYER_BODY);
+    player.no_text(&card.title);
+    player.no_text(&card.body);
+    player.no_text(PROMPT_OFFER);
+    assert!(player.find(Role::Button, "Copy prompt").is_none());
+    assert!(!script.shell.owns_input(&script.bridge));
+    assert_eq!(script.shell.library.developer_notes(id), [card]);
 }
 
 #[test]
@@ -1429,7 +1492,8 @@ fn rewind_control_requires_history_and_respects_integrity() {
     let mut script = UiScript::default();
     let mut model = running(&EMPTY);
     let closed = script.frame(model, []);
-    script.frame(model, [closed.click("System")]);
+    // Frame stepping lives in the Developer view's Debug menu.
+    script.frame(model, [closed.click("Debug")]);
     let menu = script.frame(model, []);
     assert!(
         menu.node(Role::MenuItem, "Rewind one field")
@@ -1602,9 +1666,10 @@ fn playback_toolbar_shows_active_and_disabled_states() {
         Some(Toggled::True)
     );
 
+    // The library has nothing to rewind: the buttons are left out (UX-A3).
     let shown = script.frame(ShellModel::default(), []);
-    assert!(shown.node(Role::Button, "Rewind").1.is_disabled());
-    assert!(shown.node(Role::Button, "Fast-forward").1.is_disabled());
+    assert!(shown.find(Role::Button, "Rewind").is_none());
+    assert!(shown.find(Role::Button, "Fast-forward").is_none());
 }
 
 /// The board chip names the loader's provenance and is gone with no game.
@@ -1680,8 +1745,12 @@ fn a_shader_turned_off_says_why_and_can_be_turned_back_on() {
     shown.no_text("Shader off");
     script.frame(model, [shown.click("View")]);
     let menu = script.frame(model, []);
-    let (_, item) = menu.node(Role::MenuItem, "Turn the shader back on");
-    assert!(item.is_disabled());
+    // Only offered while the shader is off (UX-A2, M8).
+    menu.node(Role::MenuItemCheckBox, "Toolbar");
+    assert!(
+        menu.find(Role::MenuItem, "Turn the shader back on")
+            .is_none()
+    );
     script.press(model, Key::Escape);
     script.frame(model, []);
 
@@ -1711,7 +1780,7 @@ fn toolbar_follows_the_session_and_selected_slot() {
     let assert_order = |state: &State, session: &str| {
         let mut previous = f64::NEG_INFINITY;
         for title in [
-            "Start File",
+            "Open game",
             session,
             "Reset",
             "Stop",
@@ -1726,20 +1795,34 @@ fn toolbar_follows_the_session_and_selected_slot() {
     let mut script = UiScript::default();
     let idle = script.frame(ShellModel::default(), []);
     idle.node(Role::Toolbar, "Emulator commands");
-    assert_order(&idle, "Resume");
-    assert!(idle.find(Role::Button, "Pause").is_none());
-    for title in ["Start File", "Fullscreen", "Open settings"] {
+    // The library keeps only what it can use; the session's transport and
+    // state are left out, not dimmed (UX-A3, F1).
+    let mut previous = f64::NEG_INFINITY;
+    for title in [
+        "Open game",
+        "Fullscreen",
+        "Open game settings",
+        "Open settings",
+    ] {
+        let bounds = idle.node(Role::Button, title).1.bounds().unwrap();
+        assert!(bounds.x0 > previous, "{title} is out of order");
+        previous = bounds.x0;
+    }
+    for title in ["Open game", "Fullscreen", "Open settings"] {
         assert!(!idle.node(Role::Button, title).1.is_disabled());
     }
     for title in [
+        "Pause",
         "Resume",
         "Reset",
         "Stop",
+        "Rewind",
+        "Fast-forward",
         "Screenshot",
-        "Load State",
-        "Save State",
+        "Load state",
+        "Save state",
     ] {
-        assert!(idle.node(Role::Button, title).1.is_disabled(), "{title}");
+        assert!(idle.find(Role::Button, title).is_none(), "{title}");
     }
     let mut model = running(&EMPTY);
     let play = script.frame(model, []);
@@ -1747,14 +1830,14 @@ fn toolbar_follows_the_session_and_selected_slot() {
     assert!(!play.node(Role::Button, "Pause").1.is_disabled());
     assert!(!play.node(Role::Button, "Stop").1.is_disabled());
     assert!(play.find(Role::Button, "Resume").is_none());
-    assert!(play.node(Role::Button, "Load State").1.is_disabled());
+    assert!(play.node(Role::Button, "Load state").1.is_disabled());
     for (name, command) in [
         ("Stop", ShellCommand::CloseGame),
         ("Reset", ShellCommand::Reset),
         ("Pause", ShellCommand::TogglePause),
         ("Screenshot", ShellCommand::Screenshot),
-        ("Save State", ShellCommand::SaveSlot(slot(1))),
-        ("Start File", ShellCommand::OpenGame),
+        ("Save state", ShellCommand::SaveSlot(slot(1))),
+        ("Open game", ShellCommand::OpenGame),
         ("Fullscreen", ShellCommand::ToggleFullscreen),
         ("Open game settings", ShellCommand::OpenGameSettings),
         ("Open settings", ShellCommand::OpenSettings),
@@ -1766,15 +1849,17 @@ fn toolbar_follows_the_session_and_selected_slot() {
     }
     model.game.as_mut().unwrap().paused = true;
     let user_paused = script.frame(model, []);
-    assert!(!user_paused.node(Role::Button, "Save State").1.is_disabled());
+    assert!(!user_paused.node(Role::Button, "Save state").1.is_disabled());
     // A debugger can still stop inside a field, without a completed picture.
-    model.game.as_mut().unwrap().slot_ready = false;
+    let game = model.game.as_mut().unwrap();
+    game.slot_ready = false;
+    game.debug_stop = true;
     let paused = script.frame(model, []);
     assert_order(&paused, "Resume");
     assert!(paused.find(Role::Button, "Pause").is_none());
     assert!(!paused.node(Role::Button, "Resume").1.is_disabled());
     assert!(!paused.node(Role::Button, "Stop").1.is_disabled());
-    let save = paused.node(Role::Button, "Save State").1;
+    let save = paused.node(Role::Button, "Save state").1;
     assert!(save.is_disabled());
     assert_eq!(save.description(), Some(SAVE_NEEDS_PICTURE));
     assert_eq!(
@@ -1794,7 +1879,7 @@ fn toolbar_follows_the_session_and_selected_slot() {
 fn system_stop_uses_the_same_close_action_while_running_or_paused() {
     let mut idle = UiScript::default();
     let shown = idle.frame(ShellModel::default(), []);
-    idle.frame(ShellModel::default(), [shown.click("System")]);
+    idle.frame(ShellModel::default(), [shown.click("Game")]);
     assert!(
         idle.frame(ShellModel::default(), [])
             .node(Role::MenuItem, "Stop")
@@ -1806,7 +1891,7 @@ fn system_stop_uses_the_same_close_action_while_running_or_paused() {
         let mut model = running(&EMPTY);
         model.game.as_mut().unwrap().paused = paused;
         let shown = script.frame(model, []);
-        script.frame(model, [shown.click("System")]);
+        script.frame(model, [shown.click("Game")]);
         let menu = script.frame(model, []);
         assert!(!menu.node(Role::MenuItem, "Stop").1.is_disabled());
         assert_eq!(
@@ -1894,9 +1979,11 @@ fn library_shortcuts_leave_game_hotkeys_available() {
             id: GameId(1),
             paused: true,
             slot_ready: false,
+            debug_stop: false,
             video: None,
             slots: &EMPTY,
         }),
+        audience: Audience::Developer,
         ..Default::default()
     };
     assert_eq!(
@@ -2037,6 +2124,8 @@ fn populate_library(list: &mut top_ui::game_list::GameList) {
                 year,
                 ..CartridgeDetails::default()
             },
+            date_added: None,
+            favourite: false,
             last_played: None,
             sha1: None,
         },
@@ -2151,16 +2240,9 @@ fn toolbar_and_library_controls_never_overlap_when_narrow() {
     use top_ui::game_list::LibraryStatus;
 
     // The window has no minimum size, so the narrowest widths are checked too.
+    // The library's toolbar (UX-A3): no session commands without a game.
     let controls = [
-        "Start File",
-        "Resume",
-        "Reset",
-        "Stop",
-        "Rewind",
-        "Fast-forward",
-        "Screenshot",
-        "Load State",
-        "Save State",
+        "Open game",
         "Fullscreen",
         "Open game settings",
         "Open settings",
@@ -2227,7 +2309,11 @@ fn toolbar_and_library_controls_never_overlap_when_narrow() {
 fn music_is_only_in_tools() {
     let mut script = UiScript::default();
     populate_library(&mut script.shell.library);
-    let model = ShellModel::default();
+    // The music editor is a developer tool.
+    let model = ShellModel {
+        audience: Audience::Developer,
+        ..Default::default()
+    };
     let library = script.frame(model, []);
     assert!(library.find(Role::Button, "Music").is_none());
     script.frame(model, [library.click("Tools")]);
@@ -2376,12 +2462,8 @@ fn gameplay_keys_do_not_navigate_or_activate_after_toolbar_click() {
     ] {
         let pressed = script.frame(model, [key_event(key, true)]);
         assert_eq!(pressed.tree.focus, idle.tree.focus, "{key:?}");
-        let expected = if key == Key::Tab {
-            vec![ShellCommand::Reset]
-        } else {
-            vec![]
-        };
-        assert_eq!(pressed.output.commands, expected, "{key:?}");
+        // Tab is no hotkey (UX-A4): it reaches neither Reset nor focus.
+        assert!(pressed.output.commands.is_empty(), "{key:?}");
         assert_eq!(pressed.output.fast_forward_held, key == Key::Space);
         assert_eq!(pressed.output.rewind_held, key == Key::Backspace);
         let released = script.frame(model, [key_event(key, false)]);
@@ -3155,7 +3237,7 @@ fn scaled_sram_game_keeps_controls_and_status_on_single_rows() {
         script.frame(model, []);
         let shown = script.frame(model, []);
         let bounds = |role, name| shown.node(role, name).1.bounds().unwrap();
-        let start = bounds(Role::Button, "Start File");
+        let start = bounds(Role::Button, "Open game");
         let settings = bounds(Role::Button, "Open settings");
         assert!((settings.y0 - start.y0).abs() < 1.);
         assert!(settings.x1 <= f64::from(surface[0]) / f64::from(scale));
@@ -3182,7 +3264,7 @@ fn enter_capture(script: &mut UiScript, model: ShellModel<'_>) {
     let shown = script.frame(model, []);
     script.frame(model, [shown.click("View")]);
     let menu = script.frame(model, []);
-    script.frame(model, [menu.click("Game only (OBS)")]);
+    script.frame(model, [menu.click("Hide interface (for capture)")]);
 }
 
 #[test]
@@ -3219,7 +3301,7 @@ fn game_only_capture_ignores_chrome_notices_and_pointer_motion() {
         assert_eq!(frame.output.game_rect, Some(whole));
         assert_eq!(frame.output.video_rect, Some(whole));
         assert_eq!(frame.cursor_icon, CursorIcon::None);
-        assert!(frame.find(Role::Button, "System").is_none());
+        assert!(frame.find(Role::Button, "Game").is_none());
         frame.no_text("Slot 1");
         frame.no_text("Loading Next game… 2 s");
         frame.no_text("Not part of the recording");
@@ -3265,9 +3347,43 @@ fn game_only_capture_keeps_aspect_and_restores_library() {
     assert!(!script.frame(model, []).output.game_only);
 }
 
+/// UX-A5: the details lead with player facts; codes, paths and hashes sit
+/// under "Technical", folded for players and open for developers.
+#[test]
+fn game_details_fold_technical_facts_by_audience() {
+    for audience in Audience::ALL {
+        let mut script = UiScript {
+            surface: Some(([1152, 820], 1.)),
+            ..UiScript::default()
+        };
+        populate_library(&mut script.shell.library);
+        let model = ShellModel {
+            audience,
+            ..Default::default()
+        };
+        script.frame(model, []);
+        let state = script.frame(model, []);
+        assert!(
+            state.find(Role::Button, "Technical").is_some(),
+            "{audience:?}"
+        );
+        assert!(
+            state.find(Role::Label, "Last played").is_some(),
+            "{audience:?}"
+        );
+        for technical in ["Code", "File", "CRC32", "SHA-1", "Board"] {
+            assert_eq!(
+                state.find(Role::Label, technical).is_some(),
+                audience.is_developer(),
+                "{audience:?}: {technical}"
+            );
+        }
+    }
+}
+
 #[test]
 fn game_music_tab_controls_the_selected_disc_only() {
-    use top_ui::game_list::{AudioTrack, Soundtrack, Transport};
+    use top_ui::game_list::{AudioTrack, Soundtrack, SoundtrackCommand, Transport};
     let mut script = UiScript {
         surface: Some(([1152, 820], 1.)),
         ..UiScript::default()
@@ -3275,7 +3391,8 @@ fn game_music_tab_controls_the_selected_disc_only() {
     populate_library(&mut script.shell.library);
     let model = ShellModel::default();
     let first = script.frame(model, []);
-    let tabs = ["Details", "Music", "Hacks", "Cheats", "Saves"]
+    // Player-first order (UX-A5).
+    let tabs = ["Details", "Soundtrack", "Saves", "Cheats", "ROM hacks"]
         .map(|name| first.node(Role::Tab, name).1.bounds().unwrap());
     assert!(tabs.windows(2).all(|pair| pair[0].x1 <= pair[1].x0));
     let tab = |frame: &State, name: &str| {
@@ -3286,7 +3403,7 @@ fn game_music_tab_controls_the_selected_disc_only() {
             data: None,
         })
     };
-    script.frame(model, [tab(&first, "Music")]);
+    script.frame(model, [tab(&first, "Soundtrack")]);
     let game = script.shell.library.soundtrack_request().0.unwrap();
     script.shell.library.set_soundtrack(Some((
         game,
@@ -3306,10 +3423,47 @@ fn game_music_tab_controls_the_selected_disc_only() {
         },
     )));
     let player = script.frame(model, []);
-    script.frame(model, [player.click("Next")]);
+    // Player v2 (UX-C4): the album header, the icon transport and the
+    // track rows; every command names the album it is for.
+    player.node(Role::Label, "2 tracks · 3:40");
+    player.node(Role::Label, "CD audio");
+    for name in [
+        "Shuffle",
+        "Previous track",
+        "Play track",
+        "Next track",
+        "Repeat track",
+    ] {
+        player.node(Role::Button, name);
+    }
+    player.node(Role::Button, "02. Track 02, 1:40");
+    player.node(Role::Button, "03. Track 03, 2:00");
+    script.frame(model, [player.click("Next track")]);
     assert_eq!(
         script.shell.library.soundtrack_request(),
-        (Some(game), Some(Transport::Play(1)))
+        (
+            Some(game),
+            Some(SoundtrackCommand {
+                game,
+                transport: Transport::Next
+            })
+        )
+    );
+    script.frame(model, [player.click("03. Track 03, 2:00")]);
+    assert_eq!(
+        script.shell.library.soundtrack_request().1,
+        Some(SoundtrackCommand {
+            game,
+            transport: Transport::Play(1)
+        })
+    );
+    script.frame(model, [player.click("Shuffle")]);
+    assert_eq!(
+        script.shell.library.soundtrack_request().1,
+        Some(SoundtrackCommand {
+            game,
+            transport: Transport::Shuffle
+        })
     );
     script.frame(model, [tab(&player, "Details")]);
     assert_eq!(script.shell.library.soundtrack_request(), (None, None));
@@ -3327,7 +3481,7 @@ fn game_music_tab_shows_neogeo_track_names_and_commands() {
     let first = script.frame(model, []);
     let music_tab = UiEvent::Accessibility(ActionRequest {
         action: Action::Click,
-        target_node: first.node(Role::Tab, "Music").0,
+        target_node: first.node(Role::Tab, "Soundtrack").0,
         target_tree: TreeId::ROOT,
         data: None,
     });
@@ -3358,9 +3512,249 @@ fn game_music_tab_shows_neogeo_track_names_and_commands() {
     )));
     let shown = script.frame(model, []);
     shown.node(Role::Label, "Preparing track…");
-    shown.node(Role::Label, "Title Theme   ·   $02 · YM2610");
-    shown.node(Role::Button, "01. Title Theme     1:00");
-    shown.node(Role::Button, "Track 02 ($05)     1:00");
+    shown.node(Role::Label, "YM2610");
+    shown.node(Role::Label, "Title Theme");
+    // The track being prepared is the current one.
+    shown.node(Role::Button, "01. Title Theme, now playing, 1:00 left");
+    shown.node(Role::Button, "02. Track 02 ($05), 1:00");
+}
+
+/// UX-C4 (#1048): Shuffle and Repeat are icon toggles whose state screen
+/// readers hear, and the album header names the game.
+#[test]
+fn soundtrack_player_toggles_report_their_state() {
+    use egui::accesskit::Toggled;
+    use top_ui::game_list::{AudioTrack, Soundtrack};
+    let mut script = UiScript {
+        surface: Some(([1152, 820], 1.)),
+        ..UiScript::default()
+    };
+    populate_library(&mut script.shell.library);
+    let model = ShellModel::default();
+    let first = script.frame(model, []);
+    let tab = UiEvent::Accessibility(ActionRequest {
+        action: Action::Click,
+        target_node: first.node(Role::Tab, "Soundtrack").0,
+        target_tree: TreeId::ROOT,
+        data: None,
+    });
+    script.frame(model, [tab]);
+    let game = script.shell.library.soundtrack_request().0.unwrap();
+    let album = |shuffle, repeat| Soundtrack {
+        tracks: [AudioTrack {
+            number: 1,
+            sectors: 4500,
+        }]
+        .into(),
+        shuffle,
+        repeat,
+        ..Soundtrack::default()
+    };
+    script
+        .shell
+        .library
+        .set_soundtrack(Some((game, album(true, false))));
+    let shown = script.frame(model, []);
+    shown.node(Role::Label, "1 track · 1:00");
+    assert_eq!(
+        shown.node(Role::Button, "Shuffle").1.toggled(),
+        Some(Toggled::True)
+    );
+    assert_eq!(
+        shown.node(Role::Button, "Repeat track").1.toggled(),
+        Some(Toggled::False)
+    );
+    // Play and the track buttons are plain buttons.
+    assert_eq!(shown.node(Role::Button, "Play track").1.toggled(), None);
+    shown.node(Role::Slider, "Track position");
+    script
+        .shell
+        .library
+        .set_soundtrack(Some((game, album(false, true))));
+    let flipped = script.frame(model, []);
+    assert_eq!(
+        flipped.node(Role::Button, "Shuffle").1.toggled(),
+        Some(Toggled::False)
+    );
+    assert_eq!(
+        flipped.node(Role::Button, "Repeat track").1.toggled(),
+        Some(Toggled::True)
+    );
+}
+
+/// UX-C4 (#1048): the Now playing bar shows the active album at the bottom
+/// of the library whatever the player browses, sends its commands for that
+/// album, and shows the album's game when its titles are clicked. It never
+/// collides with the session's "Now playing" strip (UX-A4).
+#[test]
+fn soundtrack_now_playing_bar_survives_browsing() {
+    use top_ui::game_list::{AudioTrack, Soundtrack, SoundtrackCommand, Transport};
+    let mut script = UiScript {
+        surface: Some(([1152, 820], 1.)),
+        ..UiScript::default()
+    };
+    populate_library(&mut script.shell.library);
+    let model = ShellModel::default();
+    let first = script.frame(model, []);
+    assert!(
+        first
+            .find(Role::Group, "Soundtrack: Copperline Rally")
+            .is_none()
+    );
+    let album = GameId(2);
+    let player = Soundtrack {
+        tracks: [
+            AudioTrack {
+                number: 1,
+                sectors: 7500,
+            },
+            AudioTrack {
+                number: 2,
+                sectors: 7500,
+            },
+        ]
+        .into(),
+        track_names: [Some("Opening".into()), None].into(),
+        playing: true,
+        position: 750,
+        ..Soundtrack::default()
+    };
+    assert!(
+        script
+            .shell
+            .library
+            .set_now_playing(Some((album, player.clone())))
+    );
+    assert!(
+        !script
+            .shell
+            .library
+            .set_now_playing(Some((album, player.clone())))
+    );
+    assert_eq!(script.shell.library.now_playing(), Some(album));
+    let shown = script.frame(model, []);
+    let bar = |state: &State| {
+        state.node(Role::Group, "Soundtrack: Copperline Rally");
+        state.node(
+            Role::Button,
+            "Opening, from Copperline Rally. Show the soundtrack",
+        );
+        state.node(Role::Button, "Pause soundtrack");
+        state.node(Role::Button, "Next soundtrack track");
+        state.node(Role::Button, "Stop and close the player");
+        assert!(
+            state
+                .find(Role::Group, "Now playing: Copperline Rally")
+                .is_none()
+        );
+    };
+    bar(&shown);
+    // Browsing to another game keeps the bar and its album.
+    let focus = UiEvent::Accessibility(ActionRequest {
+        action: Action::Focus,
+        target_node: shown.node(Role::Button, "Field Notes").0,
+        target_tree: TreeId::ROOT,
+        data: None,
+    });
+    script.frame(model, [focus]);
+    let browsing = script.frame(model, []);
+    bar(&browsing);
+    assert_eq!(script.shell.library.now_playing(), Some(album));
+    // Its commands name the active album, not the selected game.
+    script.frame(model, [browsing.click("Next soundtrack track")]);
+    assert_eq!(
+        script.shell.library.soundtrack_request().1,
+        Some(SoundtrackCommand {
+            game: album,
+            transport: Transport::Next
+        })
+    );
+    script.frame(model, [browsing.click("Pause soundtrack")]);
+    assert_eq!(
+        script.shell.library.soundtrack_request().1,
+        Some(SoundtrackCommand {
+            game: album,
+            transport: Transport::Toggle
+        })
+    );
+    script.frame(model, [browsing.click("Stop and close the player")]);
+    assert_eq!(
+        script.shell.library.soundtrack_request().1,
+        Some(SoundtrackCommand {
+            game: album,
+            transport: Transport::Close
+        })
+    );
+    // The album's titles show its game, on its Soundtrack tab.
+    script.frame(
+        model,
+        [browsing.click("Opening, from Copperline Rally. Show the soundtrack")],
+    );
+    script.frame(model, []);
+    assert_eq!(script.shell.library.soundtrack_request().0, Some(album));
+    // Paused, the bar stays with Play; the host hides it once stopped.
+    let paused = Soundtrack {
+        playing: false,
+        paused: true,
+        ..player
+    };
+    assert!(script.shell.library.set_now_playing(Some((album, paused))));
+    script
+        .frame(model, [])
+        .node(Role::Button, "Play soundtrack");
+    assert!(script.shell.library.set_now_playing(None));
+    let gone = script.frame(model, []);
+    assert!(
+        gone.find(Role::Group, "Soundtrack: Copperline Rally")
+            .is_none()
+    );
+}
+
+/// UX-C4 and UX-C0: the playing track's equaliser moves only with full
+/// motion; reduced motion and a paused album ask for no frames.
+#[test]
+fn soundtrack_equaliser_follows_the_motion_preference() {
+    use top_ui::game_list::{AudioTrack, Soundtrack};
+    let player = |playing: bool| Soundtrack {
+        tracks: [AudioTrack {
+            number: 1,
+            sectors: 7500,
+        }]
+        .into(),
+        playing,
+        paused: !playing,
+        position: 750,
+        ..Soundtrack::default()
+    };
+    let settle = |motion, playing: bool| {
+        let mut script = UiScript {
+            surface: Some(([1152, 820], 1.)),
+            ..UiScript::default()
+        };
+        populate_library(&mut script.shell.library);
+        script
+            .shell
+            .library
+            .set_now_playing(Some((GameId(2), player(playing))));
+        let model = ShellModel {
+            motion,
+            ..ShellModel::default()
+        };
+        for _ in 0..3 {
+            script.frame(model, []);
+        }
+        script.frame(model, []).repaint_after
+    };
+    let reduced = top_ui::motion::Motion::REDUCED;
+    let full = top_ui::motion::Motion::FULL;
+    assert!(
+        settle(full, true) <= Duration::from_millis(50),
+        "a playing equaliser moves"
+    );
+    let still = settle(reduced, true);
+    assert!(still >= Duration::from_secs(1), "reduced motion: {still:?}");
+    let paused = settle(full, false);
+    assert!(paused >= Duration::from_secs(1), "paused: {paused:?}");
 }
 
 #[test]
@@ -3407,4 +3801,1247 @@ fn game_menu_achievements_states_and_command() {
     assert!(!item.is_disabled());
     let clicked = script.frame(hardcore, [menu.click("Achievements")]);
     assert_eq!(clicked.output.commands, [ShellCommand::OpenAchievements]);
+}
+
+/// Open `title`'s menu on a fresh shell and return the pass that shows it.
+fn menu_of(model: ShellModel<'_>, title: &str, prepare: impl FnOnce(&mut Shell)) -> State {
+    let mut script = UiScript::default();
+    prepare(&mut script.shell);
+    let closed = script.frame(model, []);
+    script.frame(model, [closed.click(title)]);
+    script.frame(model, [])
+}
+
+/// A paused game with rewind history, where every developer command is
+/// enabled: what hides them in the Player view is the view alone.
+fn stepping<'a>(
+    slots: &'a [Option<SavedSlot<'a>>; SLOT_COUNT],
+    audience: Audience,
+) -> ShellModel<'a> {
+    let mut model = running(slots);
+    model.game.as_mut().unwrap().paused = true;
+    model.status.rewind_fields = 1;
+    model.audience = audience;
+    model
+}
+
+/// The Developer view's Debug menu. The Player view has no Debug menu and
+/// lists none of these anywhere (plan r3 §3).
+const DEVELOPER_ITEMS: [&str; 9] = [
+    "Record performance (120 s)",
+    "Open debugger",
+    "Event viewer",
+    "Memory",
+    "Enable integrity mode",
+    "Advance frame",
+    "Rewind one field",
+    "Continue",
+    "Step instruction",
+];
+
+/// UX-A1 (#1032): the Developer view is a strict superset. Every command
+/// the shell had before the view existed is still exposed, by name.
+#[test]
+fn the_developer_view_exposes_every_command() {
+    let model = stepping(&EMPTY, Audience::Developer);
+    let memory = |shell: &mut Shell| shell.set_memory_windows(Some(false));
+    let debug = menu_of(model, "Debug", memory);
+    for item in DEVELOPER_ITEMS {
+        debug.node(Role::MenuItem, item);
+    }
+    for viewer in top_ui::vdp::Viewer::ALL {
+        debug.node(Role::MenuItem, viewer.title());
+    }
+    assert!(!debug.node(Role::MenuItem, "Advance frame").1.is_disabled());
+    assert!(
+        !debug
+            .node(Role::MenuItem, "Rewind one field")
+            .1
+            .is_disabled()
+    );
+
+    let game = menu_of(model, "Game", |_| {});
+    for item in [
+        "Open game…",
+        "Stop",
+        "Reset",
+        "Resume",
+        "Rewind",
+        "Fast-forward",
+        "Achievements (Unavailable)",
+    ] {
+        game.node(Role::MenuItem, item);
+    }
+    let tools = menu_of(model, "Tools", |_| {});
+    for item in ["Music", "ROM hacks…", "Compare with another game…"] {
+        tools.node(Role::MenuItem, item);
+    }
+    let view = menu_of(model, "View", |_| {});
+    for item in ["Toolbar", "Cheats", "Performance"] {
+        view.node(Role::MenuItemCheckBox, item);
+    }
+
+    // Their keys answer.
+    let mut script = UiScript::default();
+    for (key, command) in [
+        (Key::Period, ShellCommand::AdvanceFrame),
+        (Key::Comma, ShellCommand::RewindField),
+        (Key::F5, ShellCommand::Continue),
+        (Key::F10, ShellCommand::StepInstruction),
+    ] {
+        assert_eq!(script.press(model, key).output.commands, [command]);
+    }
+}
+
+/// UX-A1 (#1032): the Player view hides the developer set from every menu,
+/// and their keys send nothing, while playing, saving and settings stay.
+#[test]
+fn the_player_view_hides_the_developer_commands_and_their_keys() {
+    let model = stepping(&EMPTY, Audience::Player);
+    let memory = |shell: &mut Shell| shell.set_memory_windows(Some(false));
+    let bar = menu_of(model, "Game", memory);
+    assert!(bar.find(Role::Button, "Debug").is_none());
+    for item in DEVELOPER_ITEMS {
+        assert!(bar.find(Role::MenuItem, item).is_none(), "{item}");
+    }
+    for item in [
+        "Open game…",
+        "Stop",
+        "Reset",
+        "Resume",
+        "Rewind",
+        "Fast-forward",
+        "Save state",
+        "Load state",
+        "State slots…",
+        "Achievements (Unavailable)",
+        "Screenshot",
+        "Quit",
+    ] {
+        bar.node(Role::MenuItem, item);
+    }
+
+    let tools = menu_of(model, "Tools", |_| {});
+    assert!(tools.find(Role::MenuItem, "Music").is_none());
+    assert!(
+        tools
+            .find(Role::MenuItem, "Compare with another game…")
+            .is_none()
+    );
+    tools.node(Role::MenuItem, "ROM hacks…");
+    // One Screenshot item, in Game (UX-A2, M8).
+    assert!(tools.find(Role::MenuItem, "Screenshot").is_none());
+
+    let view = menu_of(model, "View", |_| {});
+    assert!(view.find(Role::MenuItemCheckBox, "Performance").is_none());
+    view.node(Role::MenuItemCheckBox, "Cheats");
+    view.node(Role::MenuItemCheckBox, "Toolbar");
+    assert!(view.find(Role::MenuItem, "Screenshot").is_none());
+
+    // Frame stepping and the debugger's run keys send nothing; the
+    // player's keys still do.
+    let mut script = UiScript::default();
+    for key in [Key::Period, Key::Comma, Key::F5, Key::F10] {
+        assert!(
+            script.press(model, key).output.commands.is_empty(),
+            "{key:?}"
+        );
+    }
+    for (key, command) in [
+        (Key::P, ShellCommand::TogglePause),
+        (Key::F11, ShellCommand::ToggleFullscreen),
+        (Key::F2, ShellCommand::SaveSlot(slot(1))),
+        (Key::F12, ShellCommand::Screenshot),
+    ] {
+        assert_eq!(script.press(model, key).output.commands, [command]);
+    }
+    // Rebinding a developer key does not let it through either.
+    script
+        .shell
+        .hotkeys
+        .bind(
+            Hotkey::AdvanceFrame,
+            Some(KeyboardShortcut::new(Modifiers::NONE, Key::F9)),
+        )
+        .unwrap();
+    assert!(script.press(model, Key::F9).output.commands.is_empty());
+}
+
+/// The Help menu's "Developer tools" check item switches the view.
+#[test]
+fn help_developer_tools_switches_the_view() {
+    use top_ui::accesskit::Toggled;
+    for (audience, toggled, next) in [
+        (Audience::Player, Toggled::False, Audience::Developer),
+        (Audience::Developer, Toggled::True, Audience::Player),
+    ] {
+        let mut model = running(&EMPTY);
+        model.audience = audience;
+        let mut script = UiScript::default();
+        let closed = script.frame(model, []);
+        script.frame(model, [closed.click("Help")]);
+        let menu = script.frame(model, []);
+        let (_, item) = menu.node(Role::MenuItemCheckBox, "Developer tools");
+        assert_eq!(item.toggled(), Some(toggled), "{audience:?}");
+        let clicked = script.frame(model, [menu.click("Developer tools")]);
+        assert_eq!(clicked.output.commands, [ShellCommand::SetAudience(next)]);
+    }
+}
+
+/// The first-run screen asks "How will you use TopEmu?" beside Add folder,
+/// with Play games preselected.
+#[test]
+fn first_run_asks_how_topemu_will_be_used() {
+    let mut script = UiScript::default();
+    let idle = ShellModel::default();
+    let first = script.frame(idle, []);
+    first.node(Role::Button, "Add folder…");
+    first.text("How will you use TopEmu?");
+    first.node(Role::RadioButton, "Play games");
+    let (id, _) = first.node(Role::RadioButton, "Make or debug games");
+    let chosen = script.frame(
+        idle,
+        [UiEvent::Accessibility(ActionRequest {
+            action: Action::Click,
+            target_node: id,
+            target_tree: TreeId::ROOT,
+            data: None,
+        })],
+    );
+    assert_eq!(
+        chosen.output.commands,
+        [ShellCommand::SetAudience(Audience::Developer)]
+    );
+}
+
+/// A compare left open across a Developer to Player switch keeps its
+/// screens, pause, slots and Leave, but loses rewinding one field and frame
+/// stepping, as the Debug menu does.
+#[test]
+fn the_player_compare_column_has_no_rewind_or_frame_step() {
+    use top_ui::shell::{CompareCommand, CompareModel, CompareSide};
+    const STEPPING: [&str; 4] = [
+        "Screen 1: Rewind (hold)",
+        "Screen 1: Step ahead one frame",
+        "Screen 2: Rewind (hold)",
+        "Screen 2: Step ahead one frame",
+    ];
+    let side = |title: &str| CompareSide {
+        title: title.into(),
+        system: "Mega Drive".into(),
+        can_rewind: true,
+        slot_ready: true,
+        ..CompareSide::default()
+    };
+    let mut script = UiScript::default();
+    script.shell.set_compare(Some(CompareModel {
+        sides: [side("Port A"), side("Port B")],
+        ..CompareModel::default()
+    }));
+    let developer = running(&EMPTY);
+    let player = ShellModel {
+        audience: Audience::Player,
+        ..developer
+    };
+
+    let state = script.frame(developer, []);
+    for name in STEPPING {
+        state.node(Role::Button, name);
+    }
+
+    let state = script.frame(player, []);
+    for name in STEPPING {
+        assert!(state.find(Role::Button, name).is_none(), "{name}");
+    }
+    for name in [
+        "Screen 1: takes the controllers and audio",
+        "Screen 2: give it the controllers and audio",
+        "Screen 1: Pause",
+        "Screen 2: Pause",
+    ] {
+        state.node(Role::Button, name);
+    }
+    let left = script.frame(player, [state.click("Leave compare: close screen 2")]);
+    assert_eq!(
+        left.output.commands,
+        [ShellCommand::Compare(CompareCommand::Leave)]
+    );
+}
+
+/// UX-A2 (#1033, plan r3 §2.2 M7): a command on both the toolbar and a
+/// menu has one name. A menu item that opens a window adds an ellipsis.
+#[test]
+fn toolbar_and_menus_name_shared_commands_alike() {
+    for paused in [false, true] {
+        let mut model = running(&EMPTY);
+        model.game.as_mut().unwrap().paused = paused;
+        let toolbar = UiScript::default().frame(model, []);
+        let game = menu_of(model, "Game", |_| {});
+        let view = menu_of(model, "View", |_| {});
+        let session = if paused { "Resume" } else { "Pause" };
+        for (label, menu) in [
+            ("Open game", &game),
+            (session, &game),
+            ("Reset", &game),
+            ("Stop", &game),
+            ("Rewind", &game),
+            ("Fast-forward", &game),
+            ("Screenshot", &game),
+            ("Load state", &game),
+            ("Save state", &game),
+            ("Fullscreen", &view),
+        ] {
+            toolbar.node(Role::Button, label);
+            assert!(
+                menu.find(Role::MenuItem, label)
+                    .or_else(|| menu.find(Role::MenuItem, &format!("{label}…")))
+                    .is_some(),
+                "the menu does not name {label:?} as the toolbar does"
+            );
+        }
+        // One Screenshot item: in Game, not in View or Tools (M8).
+        assert!(view.find(Role::MenuItem, "Screenshot").is_none());
+        let tools = menu_of(model, "Tools", |_| {});
+        assert!(tools.find(Role::MenuItem, "Screenshot").is_none());
+    }
+}
+
+/// UX-A2 (#1033, M1 and M3): one Game menu, whose BIOS-only boots sit
+/// under Start console without a game and send the commands the old
+/// "(no disc)" items sent.
+#[test]
+fn game_menu_starts_a_console_without_a_game() {
+    let model = ShellModel::default();
+    let mut script = UiScript::default();
+    let closed = script.frame(model, []);
+    assert_eq!(
+        closed
+            .tree
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.role() == Role::Button && node.label() == Some("Game"))
+            .count(),
+        1,
+        "exactly one Game menu"
+    );
+    assert!(closed.find(Role::Button, "System").is_none_or(|(_, node)| {
+        // The library table's System column, not a menu.
+        node.has_popup().is_none()
+    }));
+    for (label, command) in [
+        ("Mega LD (USA)", ShellCommand::OpenMegaLd { japan: false }),
+        ("Mega LD (Japan)", ShellCommand::OpenMegaLd { japan: true }),
+        ("Neo Geo CD", ShellCommand::OpenNeoGeoCd),
+    ] {
+        let mut script = UiScript::default();
+        let closed = script.frame(model, []);
+        script.frame(model, [closed.click("Game")]);
+        let menu = script.frame(model, []);
+        assert!(menu.find(Role::MenuItem, "Mega LD (no disc)").is_none());
+        let submenu = menu
+            .tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some("Start console without a game"))
+            .unwrap()
+            .0;
+        script.frame(
+            model,
+            [UiEvent::Accessibility(ActionRequest {
+                action: Action::Click,
+                target_node: submenu,
+                target_tree: TreeId::ROOT,
+                data: None,
+            })],
+        );
+        let open = script.frame(model, []);
+        let chosen = script.frame(model, [open.click(label)]);
+        assert_eq!(chosen.output.commands, [command], "{label}");
+    }
+}
+
+/// Whether any node is named or valued `text`, whatever its role: a chip
+/// with a command is a button, a plain chip a label.
+fn shows(state: &State, text: &str) -> bool {
+    state
+        .tree
+        .nodes
+        .iter()
+        .any(|(_, node)| node.label() == Some(text) || node.value() == Some(text))
+}
+
+/// UX-A3 (plan r3 §2.1 F1–F2): the Player view's toolbar is off while a
+/// game runs and back once it is paused; the Developer view keeps it.
+#[test]
+fn player_toolbar_is_off_while_playing() {
+    let mut script = UiScript::default();
+    let developer = running(&EMPTY);
+    let mut player = ShellModel {
+        audience: Audience::Player,
+        ..developer
+    };
+    let playing = script.frame(player, []);
+    assert!(playing.find(Role::Toolbar, "Emulator commands").is_none());
+    for title in ["Pause", "Reset", "Stop", "Screenshot", "Save state"] {
+        assert!(playing.find(Role::Button, title).is_none(), "{title}");
+    }
+
+    player.game.as_mut().unwrap().paused = true;
+    let paused = script.frame(player, []);
+    paused.node(Role::Toolbar, "Emulator commands");
+    assert!(!paused.node(Role::Button, "Resume").1.is_disabled());
+
+    let shown = script.frame(developer, []);
+    shown.node(Role::Toolbar, "Emulator commands");
+    assert!(!shown.node(Role::Button, "Pause").1.is_disabled());
+    shown.node(Role::Button, "Game");
+}
+
+/// UX-A3 (F2): while a game runs in the Player view the menu bar steps
+/// aside. It shows for a moment when play starts, comes back at the top
+/// edge, stays while a menu is open or Alt is held, and never moves the
+/// picture. With reduced motion it comes and goes at once, and a hidden
+/// bar asks for no repaints.
+#[test]
+fn player_menu_bar_hides_during_play_and_returns_at_the_top_edge() {
+    let mut script = UiScript {
+        surface: Some((SIZE, 1.)),
+        ..Default::default()
+    };
+    let mut model = running(&EMPTY);
+    model.audience = Audience::Player;
+    model.motion = top_ui::motion::Motion::REDUCED;
+
+    let start = script.frame(model, []);
+    start.node(Role::Button, "Game");
+    let picture = start.output.video_rect;
+    assert!(picture.is_some());
+    // Lingering, the bar asks for one repaint when it is due to leave.
+    let lingering = script.frame(model, []);
+    lingering.node(Role::Button, "Game");
+    assert!(lingering.repaint_after <= Duration::from_secs(2));
+
+    script.tick += 150;
+    let hidden = script.frame(model, []);
+    assert!(hidden.find(Role::Button, "Game").is_none());
+    assert_eq!(hidden.output.video_rect, picture, "the picture stays put");
+    let still = script.frame(model, []);
+    assert!(still.find(Role::Button, "Game").is_none());
+    assert!(
+        still.repaint_after >= Duration::from_secs(1),
+        "no continuous repaints: {:?}",
+        still.repaint_after
+    );
+
+    // The pointer at the top edge brings it back over the picture.
+    let edge = script.frame(model, [UiEvent::PointerMoved([12., 1.])]);
+    edge.node(Role::Button, "Game");
+    assert_eq!(edge.output.video_rect, picture, "the bar is laid over it");
+
+    // An open menu keeps it, wherever the pointer goes.
+    script.frame(model, [edge.click("Game")]);
+    script.tick += 150;
+    let menu = script.frame(model, [UiEvent::PointerMoved([12., 300.])]);
+    menu.node(Role::Button, "Game");
+    menu.node(Role::MenuItem, "Pause");
+    script.press(model, Key::Escape);
+    script.tick += 150;
+    let closed = script.frame(model, []);
+    assert!(closed.find(Role::Button, "Game").is_none());
+
+    // Alt, as a keyboard user's way in, shows it too.
+    let alt = script.frame(model, [UiEvent::ModifiersChanged(Modifiers::ALT)]);
+    alt.node(Role::Button, "Game");
+    script.frame(model, [UiEvent::ModifiersChanged(Modifiers::NONE)]);
+    script.tick += 150;
+    assert!(script.frame(model, []).find(Role::Button, "Game").is_none());
+
+    // Paused, and in the Developer view, every bar stays.
+    script.tick += 150;
+    let mut paused = model;
+    paused.game.as_mut().unwrap().paused = true;
+    let shown = script.frame(paused, []);
+    shown.node(Role::Button, "Game");
+    shown.node(Role::Toolbar, "Emulator commands");
+    let developer = ShellModel {
+        audience: Audience::Developer,
+        ..model
+    };
+    script.tick += 150;
+    let shown = script.frame(developer, []);
+    shown.node(Role::Button, "Game");
+    shown.node(Role::Toolbar, "Emulator commands");
+}
+
+/// UX-A3 (F3): the Player view's status bar lists only what is abnormal
+/// or active. The Developer view keeps every reading.
+#[test]
+fn player_status_bar_lists_only_exceptions() {
+    use top_ui::achievements::{AchievementsState, StatusPill};
+    let healthy_board = BoardReading {
+        short: "SRAM",
+        full: "SRAM, battery backed",
+        source: BoardSource::Header,
+        console: None,
+        tape: None,
+        pocket: false,
+        neogeo: None,
+    };
+    let doubtful_board = BoardReading {
+        source: BoardSource::Unverified,
+        ..healthy_board
+    };
+    let mut developer = running(&EMPTY);
+    developer.status.video_backend = Some("OpenGL");
+    developer.status.speed = Some(SpeedReading {
+        ratio: 0.996,
+        band: SpeedBand::Full,
+    });
+    developer.status.audio = Some(AudioState {
+        band: AudioBand::Dynamic,
+        muted: false,
+    });
+    developer.status.board = Some(&healthy_board);
+    developer.status.rewind_fields = 600;
+    developer.status.rewind_seconds = Some(10.);
+    let healthy = [
+        "Speed 100 %",
+        "Video OpenGL",
+        "Audio on",
+        "Slot 1",
+        "Board SRAM · Inferred from header",
+        "Rewind 10.0 s",
+    ];
+    let mut script = UiScript::default();
+    let all = script.frame(developer, []);
+    for text in healthy {
+        assert!(shows(&all, text), "the Developer view shows {text}");
+    }
+    let mut player = ShellModel {
+        audience: Audience::Player,
+        ..developer
+    };
+    let quiet = script.frame(player, []);
+    for text in healthy {
+        assert!(!shows(&quiet, text), "the Player view hides {text}");
+    }
+    assert!(!shows(&quiet, "Ready"));
+
+    // Each exception shows in the Player view.
+    player.status.speed = Some(SpeedReading {
+        ratio: 0.94,
+        band: SpeedBand::Slow,
+    });
+    player.status.audio = Some(AudioState {
+        band: AudioBand::Muted,
+        muted: true,
+    });
+    player.status.save_failures = 1;
+    player.status.shader_off = Some("The shader cannot keep up.");
+    player.status.fired_hacks = &[("HACK-0004", "Mid-line display transition")];
+    player.status.board = Some(&doubtful_board);
+    let pill = StatusPill {
+        state: AchievementsState::Softcore,
+        rich_presence: None,
+        detail: None,
+    };
+    player.status.achievements = Some(&pill);
+    let degraded = script.frame(player, []);
+    for text in [
+        "Speed 94 %",
+        "Audio muted",
+        "Save RAM: 1 failed write",
+        "Shader off",
+        "Accuracy workaround",
+        "Board SRAM · Unverified",
+        "RA: Softcore",
+    ] {
+        assert!(shows(&degraded, text), "the Player view shows {text}");
+    }
+    for text in ["Video OpenGL", "Slot 1", "Rewind 10.0 s"] {
+        assert!(!shows(&degraded, text), "{text}");
+    }
+
+    // Fast-forward, rewinding and a pause are active states.
+    player.status.save_failures = 0;
+    player.status.fast_forward = Some(Some(4));
+    assert!(shows(&script.frame(player, []), "FF ×4"));
+    player.status.fast_forward = None;
+    player.status.rewinding = true;
+    assert!(shows(&script.frame(player, []), "Rewinding 10.0 s"));
+    player.status.rewinding = false;
+    player.game.as_mut().unwrap().paused = true;
+    assert!(shows(&script.frame(player, []), "Paused"));
+
+    // Idle, the Player view counts the library instead of "Ready".
+    let idle = ShellModel {
+        audience: Audience::Player,
+        ..ShellModel::default()
+    };
+    let mut script = UiScript::default();
+    let empty = script.frame(idle, []);
+    assert!(shows(&empty, "No games"));
+    assert!(!shows(&empty, "Ready"));
+    populate_library(&mut script.shell.library);
+    let listed = script.frame(idle, []);
+    let (_, count) = listed
+        .tree
+        .nodes
+        .iter()
+        .find(|(_, node)| {
+            node.role() == Role::Label && node.description() == Some("No game is running.")
+        })
+        .expect("the idle chip");
+    let label = count.label().or(count.value()).unwrap();
+    assert!(label.ends_with(" games") && label != "No games", "{label}");
+    script
+        .shell
+        .library
+        .set_scan_progress(Some("Scanning 2 of 9 files".into()));
+    let scanning = script.frame(idle, []);
+    assert!(shows(&scanning, "Scanning 2 of 9 files"));
+    // The scan replaces the count (the library's own header keeps its).
+    assert!(!scanning.tree.nodes.iter().any(|(_, node)| {
+        node.role() == Role::Label && node.description() == Some("No game is running.")
+    }));
+    // The Developer view still says "Ready".
+    script.shell.library.set_scan_progress(None);
+    let developer_idle = ShellModel {
+        audience: Audience::Developer,
+        ..ShellModel::default()
+    };
+    assert!(shows(&script.frame(developer_idle, []), "Ready"));
+}
+
+/// UX-A3 (F4): Save without a completed picture is offered wherever the
+/// host can queue it for the next field. Only the Developer view's stop
+/// inside a field refuses it with the Advance frame reason.
+#[test]
+fn save_without_a_picture_is_offered_outside_a_developer_stop() {
+    let developer = running(&EMPTY);
+    let mut player = ShellModel {
+        audience: Audience::Player,
+        ..developer
+    };
+    let game = player.game.as_mut().unwrap();
+    game.paused = true;
+    game.slot_ready = false;
+    let mut script = UiScript::default();
+    let paused = script.frame(player, []);
+    let (_, save) = paused.node(Role::Button, "Save state");
+    assert!(!save.is_disabled());
+    assert_ne!(save.description(), Some(SAVE_NEEDS_PICTURE));
+    assert_eq!(
+        script
+            .frame(player, [paused.click("Save state")])
+            .output
+            .commands,
+        [ShellCommand::SaveSlot(slot(1))]
+    );
+    let picker = script.open_picker(player);
+    let (_, save) = picker.node(Role::Button, "Save");
+    assert!(!save.is_disabled());
+    picker.no_text(SAVE_NEEDS_PICTURE_IN_PICKER);
+
+    // Running in the Developer view, the next field comes on its own.
+    let mut running_dev = developer;
+    running_dev.game.as_mut().unwrap().slot_ready = false;
+    let mut script = UiScript::default();
+    let shown = script.frame(running_dev, []);
+    assert!(!shown.node(Role::Button, "Save state").1.is_disabled());
+
+    // Paused after a load in the Developer view: no debugger stop, so the
+    // save is offered and the host queues it.
+    let mut loaded = running_dev;
+    loaded.game.as_mut().unwrap().paused = true;
+    let shown = script.frame(loaded, []);
+    let (_, save) = shown.node(Role::Button, "Save state");
+    assert!(!save.is_disabled());
+    assert_ne!(save.description(), Some(SAVE_NEEDS_PICTURE));
+    assert_eq!(
+        script
+            .frame(loaded, [shown.click("Save state")])
+            .output
+            .commands,
+        [ShellCommand::SaveSlot(slot(1))]
+    );
+
+    // Stopped inside a field in the Developer view: refused, with why.
+    let mut stopped = loaded;
+    stopped.game.as_mut().unwrap().debug_stop = true;
+    let shown = script.frame(stopped, []);
+    let (_, save) = shown.node(Role::Button, "Save state");
+    assert!(save.is_disabled());
+    assert_eq!(save.description(), Some(SAVE_NEEDS_PICTURE));
+}
+
+/// A screen reader's click on the node with exactly this role and name.
+fn click_role(state: &State, role: Role, name: &str) -> UiEvent {
+    let (target_node, node) = state.node(role, name);
+    assert!(node.supports_action(Action::Click), "{name}");
+    UiEvent::Accessibility(ActionRequest {
+        action: Action::Click,
+        target_node,
+        target_tree: TreeId::ROOT,
+        data: None,
+    })
+}
+
+/// One press of a controller action, as the pad router sends it.
+fn pad_press(action: top_ui::PadAction) -> UiEvent {
+    UiEvent::PadAction(top_ui::PadActionEvent {
+        device: top_ui::PadDeviceId(0),
+        glyphs: top_ui::PadGlyphSet::Xbox,
+        action,
+        repeat: false,
+        pressed: true,
+    })
+}
+
+/// UX-A4: the quick menu lists its eight items in order, waits for the
+/// pause to be acknowledged, skips what cannot be used, and answers the
+/// keyboard and the controller alike. A pad press that also arrives as the
+/// keyboard adapter's key moves once.
+#[test]
+fn quick_menu_lists_its_items_and_follows_keys_and_pads() {
+    use top_ui::{
+        PadAction,
+        shell::{QuickMenuItem, QuickMenuModel},
+    };
+    let mut script = UiScript::default();
+    let mut model = running(&EMPTY);
+    model.game.as_mut().unwrap().paused = true;
+    model.quick_menu = Some(QuickMenuModel {
+        ready: false,
+        save_queued: false,
+    });
+    let pausing = script.frame(model, []);
+    pausing.text("Pausing the game…");
+    assert!(pausing.find(Role::MenuItem, "Resume").is_none());
+    // Escape resumes even before the pause is acknowledged.
+    assert_eq!(
+        script.press(model, Key::Escape).output.commands,
+        [ShellCommand::CloseQuickMenu]
+    );
+
+    model.quick_menu = Some(QuickMenuModel {
+        ready: true,
+        save_queued: false,
+    });
+    let shown = script.frame(model, []);
+    assert_eq!(
+        QuickMenuItem::ALL.map(QuickMenuItem::label),
+        [
+            "Resume",
+            "Save state",
+            "Load state",
+            "Rewind",
+            "Reset",
+            "Controls",
+            "Settings",
+            "Back to library"
+        ]
+    );
+    for item in QuickMenuItem::ALL {
+        shown.node(Role::MenuItem, &item.label());
+    }
+    assert_eq!(
+        shown.node(Role::MenuItem, "Resume").1.is_selected(),
+        Some(true)
+    );
+    // No saved slot and no rewind history.
+    assert!(shown.node(Role::MenuItem, "Load state").1.is_disabled());
+    assert!(shown.node(Role::MenuItem, "Rewind").1.is_disabled());
+    // The hints name each control by position for a screen reader.
+    shown.text("South button: Select");
+    shown.text("East button: Resume");
+
+    let moved = script.frame(
+        model,
+        [
+            key_event(Key::ArrowDown, true),
+            pad_press(PadAction::Down),
+            key_event(Key::ArrowDown, false),
+        ],
+    );
+    assert_eq!(
+        moved.node(Role::MenuItem, "Save state").1.is_selected(),
+        Some(true),
+        "one press, one step"
+    );
+    let skipped = script.frame(model, [pad_press(PadAction::Down)]);
+    assert_eq!(
+        skipped.node(Role::MenuItem, "Reset").1.is_selected(),
+        Some(true),
+        "Load state and Rewind are skipped"
+    );
+    assert_eq!(
+        script
+            .frame(model, [pad_press(PadAction::Confirm)])
+            .output
+            .commands,
+        [ShellCommand::Reset, ShellCommand::CloseQuickMenu]
+    );
+    script.press(model, Key::ArrowUp);
+    assert_eq!(
+        script.press(model, Key::Enter).output.commands,
+        [ShellCommand::SaveSlot(slot(1))],
+        "the menu stays for the save"
+    );
+    // Guide, East and Escape resume.
+    for action in [PadAction::QuickMenu, PadAction::Back] {
+        assert_eq!(
+            script.frame(model, [pad_press(action)]).output.commands,
+            [ShellCommand::CloseQuickMenu],
+            "{action:?}"
+        );
+    }
+    assert_eq!(
+        script.press(model, Key::Escape).output.commands,
+        [ShellCommand::CloseQuickMenu]
+    );
+    // Settings open over the menu and return the keyboard to it.
+    let shown = script.frame(model, []);
+    let settings = script.frame(model, [click_role(&shown, Role::MenuItem, "Settings")]);
+    assert_eq!(settings.output.commands, [ShellCommand::OpenSettings]);
+    assert!(settings.output.settings_opener.is_some());
+    let shown = script.frame(model, []);
+    assert_eq!(
+        script
+            .frame(
+                model,
+                [click_role(&shown, Role::MenuItem, "Back to library")]
+            )
+            .output
+            .commands,
+        [ShellCommand::BackToLibrary]
+    );
+    // A window the host draws later keeps the keys.
+    model.host_overlay = true;
+    assert!(script.press(model, Key::Escape).output.commands.is_empty());
+    model.host_overlay = false;
+    // A save waiting for the next field is named.
+    model.quick_menu = Some(QuickMenuModel {
+        ready: true,
+        save_queued: true,
+    });
+    script.frame(model, []).text("Saving when the game resumes");
+}
+
+/// UX-A4: Escape and Guide open the quick menu over a game in front, after
+/// an open menu, a host window and capture mode have had them.
+#[test]
+fn escape_and_guide_open_the_quick_menu_after_whatever_is_open() {
+    let mut script = UiScript::default();
+    let mut model = running(&EMPTY);
+    assert_eq!(
+        script.press(model, Key::Escape).output.commands,
+        [ShellCommand::OpenQuickMenu]
+    );
+    assert_eq!(
+        script
+            .frame(model, [pad_press(top_ui::PadAction::QuickMenu)])
+            .output
+            .commands,
+        [ShellCommand::OpenQuickMenu]
+    );
+    // An open menu takes Escape.
+    let shown = script.frame(model, []);
+    script.frame(model, [shown.click("Game")]);
+    script.frame(model, []);
+    assert!(script.press(model, Key::Escape).output.commands.is_empty());
+    script.frame(model, []);
+    // So does a host window.
+    model.host_overlay = true;
+    assert!(script.press(model, Key::Escape).output.commands.is_empty());
+    model.host_overlay = false;
+    // The library in front has no quick menu.
+    model.background = Some("Aurora Circuit");
+    assert!(script.press(model, Key::Escape).output.commands.is_empty());
+}
+
+/// UX-A4: Back to library keeps the game in the model and draws the
+/// library with a "Now playing" strip whose Resume and Stop act on it.
+#[test]
+fn back_to_library_shows_the_now_playing_strip() {
+    let mut script = UiScript::default();
+    let mut model = running(&EMPTY);
+    let shown = script.frame(model, []);
+    script.frame(model, [shown.click("Game")]);
+    let menu = script.frame(model, []);
+    assert_eq!(
+        script
+            .frame(
+                model,
+                [click_role(&menu, Role::MenuItem, "Back to library")]
+            )
+            .output
+            .commands,
+        [ShellCommand::BackToLibrary]
+    );
+
+    model.game.as_mut().unwrap().paused = true;
+    model.background = Some("Aurora Circuit");
+    script.frame(model, []);
+    let library = script.frame(model, []);
+    library.node(Role::Group, "Now playing: Aurora Circuit");
+    library.text("Aurora Circuit");
+    assert_eq!(library.output.video_rect, None, "the picture is hidden");
+    assert_eq!(library.output.game_rect, None);
+    // The session's keys stay with the game it belongs to.
+    assert!(script.press(model, Key::P).output.commands.is_empty());
+    let library = script.frame(model, []);
+    assert_eq!(
+        script
+            .frame(model, [click_role(&library, Role::Button, "Resume")])
+            .output
+            .commands,
+        [ShellCommand::ReturnToGame]
+    );
+    let library = script.frame(model, []);
+    assert_eq!(
+        script
+            .frame(model, [click_role(&library, Role::Button, "Stop")])
+            .output
+            .commands,
+        [ShellCommand::CloseGame]
+    );
+    let library = script.frame(model, []);
+    script.frame(model, [library.click("Game")]);
+    let menu = script.frame(model, []);
+    assert!(menu.find(Role::MenuItem, "Back to library").is_none());
+    assert_eq!(
+        script
+            .frame(model, [click_role(&menu, Role::MenuItem, "Return to game")])
+            .output
+            .commands,
+        [ShellCommand::ReturnToGame]
+    );
+}
+
+/// UX-A4: Reset has no default key, so Tab is free; Fullscreen is F11, and
+/// Alt+Enter (and Ctrl+Cmd+F on macOS) besides, unless an action holds it.
+#[test]
+fn reset_is_unbound_and_fullscreen_is_f11_or_alt_enter() {
+    use top_ui::shell::{Hotkeys, fullscreen_aliases};
+    let defaults = Hotkeys::default();
+    assert_eq!(defaults.binding(Hotkey::Reset), None);
+    assert_eq!(
+        defaults.binding(Hotkey::Fullscreen),
+        Some(KeyboardShortcut::new(Modifiers::NONE, Key::F11))
+    );
+    let tab = KeyboardShortcut::new(Modifiers::NONE, Key::Tab);
+    assert_eq!(defaults.action(tab), None);
+    let alt_enter = KeyboardShortcut::new(Modifiers::ALT, Key::Enter);
+    assert!(fullscreen_aliases().contains(&alt_enter));
+    assert_eq!(
+        fullscreen_aliases().len(),
+        if cfg!(target_os = "macos") { 2 } else { 1 }
+    );
+
+    let mut script = UiScript::default();
+    let model = running(&EMPTY);
+    assert!(script.press(model, Key::Tab).output.commands.is_empty());
+    assert_eq!(
+        script.press(model, Key::F11).output.commands,
+        [ShellCommand::ToggleFullscreen]
+    );
+    let alt = |pressed| UiEvent::Key {
+        key: Key::Enter,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers: Modifiers::ALT,
+    };
+    assert_eq!(
+        script.frame(model, [alt(true), alt(false)]).output.commands,
+        [ShellCommand::ToggleFullscreen]
+    );
+    // A binding wins over the alias.
+    script
+        .shell
+        .hotkeys
+        .bind(Hotkey::Screenshot, Some(alt_enter))
+        .unwrap();
+    assert_eq!(
+        script.frame(model, [alt(true), alt(false)]).output.commands,
+        [ShellCommand::Screenshot]
+    );
+}
+
+#[test]
+fn fullscreen_keys_still_work_with_the_game_behind_the_library() {
+    let mut script = UiScript::default();
+    let mut model = running(&EMPTY);
+    model.game.as_mut().unwrap().paused = true;
+    model.background = Some("Aurora Circuit");
+    model.fullscreen = true;
+    script.frame(model, []);
+    script.frame(model, []);
+    assert_eq!(
+        script.press(model, Key::F11).output.commands,
+        [ShellCommand::ToggleFullscreen],
+        "Back to library from fullscreen must not trap the player"
+    );
+    let alt = |pressed| UiEvent::Key {
+        key: Key::Enter,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers: Modifiers::ALT,
+    };
+    assert_eq!(
+        script.frame(model, [alt(true), alt(false)]).output.commands,
+        [ShellCommand::ToggleFullscreen]
+    );
+    // The session's own keys stay with the game.
+    assert!(script.press(model, Key::P).output.commands.is_empty());
+}
+
+/// Ctrl+K, or ⌘K on macOS, as the platform reports it.
+fn palette_key() -> UiEvent {
+    UiEvent::Key {
+        key: Key::K,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::COMMAND,
+    }
+}
+
+fn palette_actions(shell: &Shell, model: &ShellModel<'_>) -> Vec<top_ui::shell::PaletteAction> {
+    shell
+        .palette_entries(model, false)
+        .into_iter()
+        .map(|entry| entry.action)
+        .collect()
+}
+
+/// The palette's catalogue follows the one Audience gate (UX-A6): the
+/// Player view lists exactly its commands, the Developer view every one
+/// of them and the developer commands besides.
+#[test]
+fn the_palette_lists_exactly_the_commands_of_the_view() {
+    use top_ui::{
+        debugger::DebuggerPreset,
+        shell::{PaletteAction as A, PaletteSection},
+        vdp::Viewer,
+    };
+    let shell = Shell::default();
+    let player = ShellModel {
+        audience: Audience::Player,
+        ..running(&EMPTY)
+    };
+    let developer = running(&EMPTY);
+    let slot = SlotNumber::default();
+    let c = A::Command;
+    let player_list = vec![
+        c(ShellCommand::OpenGame),
+        c(ShellCommand::OpenTape),
+        c(ShellCommand::TogglePause),
+        c(ShellCommand::Reset),
+        c(ShellCommand::RewindField),
+        c(ShellCommand::ToggleFastForward),
+        c(ShellCommand::SaveSlot(slot)),
+        c(ShellCommand::LoadSlot(slot)),
+        c(ShellCommand::OpenAchievements),
+        c(ShellCommand::Screenshot),
+        c(ShellCommand::BackToLibrary),
+        c(ShellCommand::CloseGame),
+        c(ShellCommand::Quit),
+        c(ShellCommand::OpenSettings),
+        c(ShellCommand::OpenControls),
+        c(ShellCommand::OpenBios),
+        c(ShellCommand::OpenGameSettings),
+        c(ShellCommand::RefreshLibrary),
+        A::ToggleToolbar,
+        A::ToggleCheats,
+        c(ShellCommand::ToggleFullscreen),
+        c(ShellCommand::EnterLivingRoom),
+        A::HideInterface,
+        c(ShellCommand::SetIntegerScaling(true)),
+        c(ShellCommand::FindHacks(None)),
+        c(ShellCommand::About),
+        c(ShellCommand::SetAudience(Audience::Developer)),
+    ];
+    assert_eq!(palette_actions(&shell, &player), player_list);
+    let developer_only = [
+        c(ShellCommand::OpenMusic),
+        c(ShellCommand::CompareWithGame),
+        A::TogglePerformance,
+        c(ShellCommand::TogglePerformanceRecording),
+        c(ShellCommand::OpenDebugger),
+        c(ShellCommand::DebuggerPreset(DebuggerPreset::Debug)),
+        c(ShellCommand::DebuggerPreset(DebuggerPreset::Graphics)),
+        c(ShellCommand::DebuggerPreset(DebuggerPreset::Audio)),
+        c(ShellCommand::OpenEvents),
+        c(ShellCommand::OpenVdpViewer(Viewer::Palette)),
+        c(ShellCommand::OpenVdpViewer(Viewer::Tiles)),
+        c(ShellCommand::OpenVdpViewer(Viewer::Planes)),
+        c(ShellCommand::OpenVdpViewer(Viewer::Sprites)),
+        c(ShellCommand::OpenVdpViewer(Viewer::Registers)),
+        c(ShellCommand::SetIntegrityMode(true)),
+        c(ShellCommand::AdvanceFrame),
+        c(ShellCommand::Continue),
+        c(ShellCommand::StepInstruction),
+    ];
+    let developer_entries = shell.palette_entries(&developer, false);
+    let developer_list: Vec<_> = developer_entries.iter().map(|entry| entry.action).collect();
+    for action in &developer_only {
+        assert!(!player_list.contains(action), "{action:?}");
+        assert!(developer_list.contains(action), "{action:?}");
+    }
+    // A strict superset: every Player command but the view switch, which
+    // turns the other way.
+    for action in &player_list {
+        let action = match action {
+            A::Command(ShellCommand::SetAudience(_)) => {
+                c(ShellCommand::SetAudience(Audience::Player))
+            }
+            other => *other,
+        };
+        assert!(developer_list.contains(&action), "{action:?}");
+    }
+    // Nothing else: the Player list, the developer commands, and Debug's
+    // Rewind one field beside Game's Rewind.
+    assert_eq!(
+        developer_list.len(),
+        player_list.len() + developer_only.len() + 1
+    );
+    let rewind = developer_entries
+        .iter()
+        .filter(|entry| entry.action == c(ShellCommand::RewindField))
+        .map(|entry| (entry.section, entry.audience))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        rewind,
+        [
+            (PaletteSection::Game, Audience::Player),
+            (PaletteSection::Debug, Audience::Developer),
+        ]
+    );
+    assert!(
+        shell
+            .palette_entries(&player, false)
+            .iter()
+            .all(|entry| entry.audience == Audience::Player
+                && entry.section != PaletteSection::Debug)
+    );
+}
+
+/// Ctrl+K opens the palette over the game; typing filters it, the arrows
+/// move over the matches and Enter runs the selected one and closes it.
+#[test]
+fn the_palette_filters_moves_and_runs_from_the_keyboard() {
+    let mut script = UiScript::default();
+    let model = ShellModel {
+        audience: Audience::Player,
+        ..running(&EMPTY)
+    };
+    script.frame(model, []);
+    let opened = script.frame(model, [palette_key()]);
+    assert!(script.shell.palette_open());
+    assert!(
+        opened.output.commands.is_empty(),
+        "{:?}",
+        opened.output.commands
+    );
+    let (_, dialog) = opened.node(Role::Dialog, "Command palette");
+    assert!(dialog.is_modal());
+    opened.node(Role::TextInput, "Search commands");
+    opened.node(Role::Button, "Save state");
+    // The Player view lists no developer command.
+    assert!(opened.find(Role::Button, "Open debugger").is_none());
+    assert!(opened.find(Role::Button, "Music").is_none());
+
+    // "screen": Screenshot (Game), then Fullscreen (View).
+    let filtered = script.frame(model, [UiEvent::Text("screen".into())]);
+    assert!(script.shell.palette_open());
+    let screenshot = filtered.node(Role::Button, "Screenshot").1;
+    assert!(screenshot.is_selected().unwrap_or(false));
+    filtered.node(Role::Button, "Fullscreen");
+    assert!(filtered.find(Role::Button, "Save state").is_none());
+    let moved = script.press(model, Key::ArrowDown);
+    assert!(moved.output.commands.is_empty());
+    assert!(
+        moved
+            .node(Role::Button, "Fullscreen")
+            .1
+            .is_selected()
+            .unwrap_or(false)
+    );
+    let ran = script.press(model, Key::Enter);
+    assert_eq!(ran.output.commands, [ShellCommand::ToggleFullscreen]);
+    assert!(!script.shell.palette_open());
+
+    // A search that matches nothing says so, and Enter runs nothing.
+    script.frame(model, []);
+    script.frame(model, [palette_key()]);
+    let none = script.frame(model, [UiEvent::Text("debug".into())]);
+    none.text("No commands match");
+    let enter = script.press(model, Key::Enter);
+    assert!(enter.output.commands.is_empty());
+    assert!(script.shell.palette_open());
+}
+
+/// Escape closes the palette before anything else: it does not open the
+/// quick menu (UX-A4) while the palette is open, and does once it is gone.
+#[test]
+fn escape_closes_the_palette_before_the_quick_menu() {
+    let mut script = UiScript::default();
+    let model = ShellModel {
+        audience: Audience::Player,
+        ..running(&EMPTY)
+    };
+    script.frame(model, []);
+    script.frame(model, [palette_key()]);
+    assert!(script.shell.palette_open());
+    let closed = script.press(model, Key::Escape);
+    assert!(
+        closed.output.commands.is_empty(),
+        "{:?}",
+        closed.output.commands
+    );
+    assert!(!script.shell.palette_open());
+    script.frame(model, []);
+    let quick = script.press(model, Key::Escape);
+    assert_eq!(quick.output.commands, [ShellCommand::OpenQuickMenu]);
+}
+
+/// The palette never opens over the quick menu or a host window, and in
+/// the Developer view Enter runs a debugger layout preset.
+#[test]
+fn the_palette_respects_modal_precedence_and_runs_presets() {
+    use top_ui::{debugger::DebuggerPreset, shell::QuickMenuModel};
+    let mut script = UiScript::default();
+    let developer = running(&EMPTY);
+    for model in [
+        ShellModel {
+            quick_menu: Some(QuickMenuModel {
+                ready: true,
+                save_queued: false,
+            }),
+            ..developer
+        },
+        ShellModel {
+            host_overlay: true,
+            ..developer
+        },
+    ] {
+        script.frame(model, []);
+        script.frame(model, [palette_key()]);
+        assert!(!script.shell.palette_open());
+    }
+    script.frame(developer, []);
+    script.frame(developer, []);
+    script.frame(developer, [palette_key()]);
+    assert!(script.shell.palette_open());
+    let audio = script.frame(developer, [UiEvent::Text("layout audio".into())]);
+    audio.node(Role::Button, "Debugger layout: Audio");
+    let ran = script.press(developer, Key::Enter);
+    assert_eq!(
+        ran.output.commands,
+        [ShellCommand::DebuggerPreset(DebuggerPreset::Audio)]
+    );
+    assert!(!script.shell.palette_open());
 }

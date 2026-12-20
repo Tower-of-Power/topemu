@@ -1,12 +1,18 @@
 // SPDX-License-Identifier: MPL-2.0
-//! The Controls page: what each pad button answers to, globally or for one
-//! game (Q95), and the Hotkeys page (Q96).
+//! The Controls page: one card per player, what each pad button answers
+//! to, globally or for one game (Q95), and the Hotkeys page (Q96).
 //!
 //! A row is chosen with a click, Enter or Space, and then the next key or
 //! controller button the shell sees becomes its binding; Escape cancels and
 //! Delete clears the row. The page never reads a binding from a text field:
 //! the shell captures the physical control from its device layer and calls
 //! [`SettingsWindow::finish_capture`](super::SettingsWindow::finish_capture).
+//!
+//! Each port is a player card (UX-A10, issue #1225): the controller behind
+//! it, "Assign by press", "Swap", "Set up all buttons", the peripheral it
+//! configures with a "How to use" card, and the binding rows. Test mode
+//! lights the row of the last control pressed. The cards' model lives in
+//! [`controls_model`](super::controls_model), shared with the living room.
 use egui::{
     Align, Align2, Button, Color32, CornerRadius, Event, FontId, Layout, RichText, Role, Sense,
     Stroke, StrokeKind, TextWrapMode, Ui, WidgetInfo, WidgetText, accesskit, accesskit::Live, pos2,
@@ -14,7 +20,12 @@ use egui::{
 };
 use std::fmt::Write as _;
 
+use super::controls_model::{
+    Conflict, ConflictChoice, GuidedSetup, GuidedStep, HowToUse, PeripheralChoice, PlayerCard,
+    glyph_family, player_title,
+};
 use super::{SettingsEdit, focus_ring, keep_in_view};
+use crate::design::{self, Tone, text};
 
 /// One port's rows, as the shell names them.
 #[derive(Clone, Debug)]
@@ -44,6 +55,12 @@ pub struct BindingRow {
     /// In a game's settings: the global row this one overrides, as the
     /// shell words it ("S, Controller 1 West"). `None` is inherited.
     pub overrides: Option<String>,
+    /// Test mode: the last control pressed presses this row.
+    pub pressed: bool,
+    /// The printed label of the row's controller button on the player's
+    /// pad ("A", "×"), drawn as a badge. Visual only: the accessible text
+    /// keeps [`Self::controller`]'s positional name.
+    pub badge: Option<String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -51,15 +68,23 @@ pub struct ControlsPage {
     pub catalog: DeviceCatalog,
     pub ports: Vec<PortBindings>,
     pub options: Vec<top_host_api::OptionDef>,
-    /// Global controls can choose which system's bindings are shown.
-    pub layouts: Option<(&'static [&'static str], usize)>,
+    /// One card per player port, by index into [`Self::ports`]. A port
+    /// without a card (the Master System's console buttons) is drawn as a
+    /// plain section.
+    pub players: Vec<PlayerCard>,
+    /// The last capture moved a control away from another row.
+    pub conflict: Option<Conflict>,
 }
 
+/// The peripherals a player card can configure besides its port's own
+/// device, and the one being configured.
 #[derive(Clone, Debug, Default)]
 pub struct DeviceCatalog {
-    pub ports: Vec<usize>,
+    /// The port whose card shows [`Self::selected`].
     pub port: usize,
-    pub choices: Vec<(&'static str, &'static str)>,
+    pub choices: Vec<PeripheralChoice>,
+    /// The chosen peripheral's rows; captures for them target
+    /// [`PROFILE_BINDINGS`].
     pub selected: Option<PortBindings>,
 }
 
@@ -76,29 +101,48 @@ pub struct BindingTarget {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum BindingEdit {
-    SelectLayout(usize),
-    SelectProfilePort(usize),
-    SelectProfile(Option<usize>),
+    /// The player card of `port` configures the peripheral at this index in
+    /// [`DeviceCatalog::choices`], or its port's own device (`None`).
+    SelectPeripheral { port: usize, choice: Option<usize> },
     /// Return the port at this index to its default bindings (global).
     Reset(usize),
     /// Drop one row's override for the game the window is open for.
     UseGlobal(BindingTarget),
     /// Drop every binding override of that game.
     ResetGame,
+    /// The players on these two ports exchange controllers.
+    SwapPlayers(usize, usize),
+    /// Settle [`ControlsPage::conflict`].
+    ResolveConflict(ConflictChoice),
 }
 
-const PROMPT: &str = "Press a key or a controller button. Escape cancels, Delete clears.";
+/// The note while a row waits for its key or controller button.
+fn prompt() -> String {
+    top_i18n::t!("controls-capture-prompt")
+}
 
-/// What a capture is for: a pad row, or a hotkey by its index.
+/// What a capture is for: a pad row, a hotkey by its index, the rewind
+/// button, or a player's controller by the next pad press.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Capture {
     Row(BindingTarget),
     Hotkey(usize),
     RewindController,
+    /// "Assign by press": the next controller button pressed plays for the
+    /// port at this index.
+    AssignPad(usize),
+}
+
+/// A button of the guided setup's panel.
+#[derive(Clone, Copy)]
+enum Guide {
+    Back,
+    Skip,
+    Cancel,
 }
 
 #[derive(Default)]
-pub(super) struct State {
+pub(crate) struct State {
     capture: Option<Capture>,
     /// The last capture's outcome, or the prompt for the current one.
     note: Option<String>,
@@ -107,10 +151,15 @@ pub(super) struct State {
     swallow: bool,
     /// The row whose capture ended takes the focus back.
     refocus: Option<Capture>,
+    /// "Set up all buttons" in progress. Its current row is `capture`.
+    guided: Option<GuidedSetup>,
+    /// Test mode: every press lights the rows it presses and none moves
+    /// the focus. The shell ends it on Escape.
+    testing: bool,
 }
 
 impl State {
-    pub(super) const fn capturing(&self) -> Option<BindingTarget> {
+    pub(crate) const fn capturing(&self) -> Option<BindingTarget> {
         match self.capture {
             Some(Capture::Row(target)) => Some(target),
             _ => None,
@@ -128,23 +177,40 @@ impl State {
         matches!(self.capture, Some(Capture::RewindController))
     }
 
+    /// The port waiting for "Assign by press".
+    pub(crate) const fn assigning_pad(&self) -> Option<usize> {
+        match self.capture {
+            Some(Capture::AssignPad(port)) => Some(port),
+            _ => None,
+        }
+    }
+
+    pub(crate) const fn testing(&self) -> bool {
+        self.testing
+    }
+
+    pub(crate) const fn guided(&self) -> Option<&GuidedSetup> {
+        self.guided.as_ref()
+    }
+
     pub(super) fn rewind_controller(&mut self, ui: &mut Ui, binding: Option<&str>) {
         let waiting = self.capturing_rewind_controller();
         let label = if waiting {
-            "Press a controller button…"
+            top_i18n::t!("controls-rewind-waiting")
         } else {
-            binding.unwrap_or("None")
+            binding.map_or_else(|| top_i18n::t!("controls-binding-none"), str::to_owned)
         };
+        let name = top_i18n::t!("controls-rewind-controller");
         let response = ui.add(
             Button::new(())
-                .left_text(RichText::new("Rewind (controller)").strong())
-                .right_text(label)
+                .left_text(RichText::new(name.as_str()).strong())
+                .right_text(label.as_str())
                 .selected(waiting)
                 .min_size(vec2(ui.available_width(), 28.)),
         );
         ui.ctx().accesskit_node_builder(response.id, |node| {
-            node.set_label("Rewind (controller)");
-            node.set_description(format!("Binding is {label}."));
+            node.set_label(name);
+            node.set_description(top_i18n::t!("controls-binding-is", binding = label));
         });
         if self.refocus == Some(Capture::RewindController) {
             self.refocus = None;
@@ -153,30 +219,137 @@ impl State {
         focus_ring(ui, &response);
         if response.clicked() {
             self.capture = Some(Capture::RewindController);
-            self.note = Some("Press a controller button. Escape cancels, Delete clears.".into());
+            self.note = Some(top_i18n::t!("controls-rewind-prompt"));
         }
     }
 
     /// Another page was chosen: nothing is waiting for a control any more.
-    pub(super) fn leave(&mut self) {
-        if self.capture.take().is_some() {
+    pub(crate) fn leave(&mut self) {
+        self.guided = None;
+        // A capture's prompt or test mode's hint no longer applies.
+        let testing = std::mem::take(&mut self.testing);
+        if self.capture.take().is_some() || testing {
             self.note = None;
         }
     }
 
-    pub(super) fn finish(&mut self, outcome: String) {
+    /// The shell answered the capture. In a guided setup the next row
+    /// waits for its control at once.
+    pub(crate) fn finish(&mut self, outcome: String) {
+        let Some(capture) = self.capture.take() else {
+            return;
+        };
+        self.swallow = true;
+        if let Capture::Row(target) = capture
+            && let Some(guided) = &mut self.guided
+            && guided.target() == Some(target)
+        {
+            let next = guided.captured();
+            self.guide(next, outcome);
+            return;
+        }
+        self.refocus = Some(capture);
+        self.note = Some(outcome);
+    }
+
+    /// Escape: end the capture, and a guided setup with it. Rows already
+    /// set keep their controls.
+    pub(crate) fn cancel(&mut self, outcome: String) {
+        let guided = self.guided.take().is_some();
         if let Some(capture) = self.capture.take() {
             self.refocus = Some(capture);
             self.swallow = true;
-            self.note = Some(outcome);
         }
+        self.note = Some(if guided {
+            top_i18n::t!("controls-guided-cancelled")
+        } else {
+            outcome
+        });
+    }
+
+    /// Leave test mode; the key that ended it does not reach the page.
+    pub(crate) fn stop_testing(&mut self) {
+        if std::mem::take(&mut self.testing) {
+            self.swallow = true;
+            self.note = Some(top_i18n::t!("controls-test-mode-off"));
+        }
+    }
+
+    fn guide(&mut self, step: GuidedStep, outcome: String) {
+        match step {
+            GuidedStep::Capture(target) => {
+                self.capture = Some(Capture::Row(target));
+                self.note = (!outcome.is_empty()).then_some(outcome);
+            }
+            GuidedStep::Done { set, skipped } => {
+                self.guided = None;
+                self.capture = None;
+                let done = top_i18n::t!("controls-guided-done", set = set, skipped = skipped);
+                self.note = Some(if outcome.is_empty() {
+                    done
+                } else {
+                    format!("{outcome} {done}")
+                });
+            }
+        }
+    }
+
+    /// Say `note` in the page's live region, without a capture.
+    pub(crate) fn say(&mut self, note: String) {
+        self.note = Some(note);
+    }
+
+    pub(crate) fn start_testing(&mut self) {
+        self.leave();
+        self.testing = true;
+        self.note = Some(top_i18n::t!("controls-test-mode-hint"));
+    }
+
+    pub(crate) fn start_guided(&mut self, port: usize, rows: &[BindingRow]) {
+        self.testing = false;
+        self.capture = None;
+        self.guided = GuidedSetup::new(port, rows);
+        if let Some(target) = self.guided.as_ref().and_then(GuidedSetup::target) {
+            self.capture = Some(Capture::Row(target));
+            self.note = None;
+        }
+    }
+
+    /// Wait for the control of one row, as clicking it does; `prompt` is
+    /// the note shown while waiting.
+    pub(crate) fn start_row(&mut self, target: BindingTarget, prompt: String) {
+        self.guided = None;
+        self.testing = false;
+        self.capture = Some(Capture::Row(target));
+        self.note = Some(prompt);
+    }
+
+    /// The last outcome, or the prompt of the capture waiting now.
+    pub(crate) fn note(&self) -> Option<&str> {
+        self.note.as_deref()
+    }
+
+    /// Whether a capture or test mode ended since the last call: the press
+    /// that ended it must not also act on the page.
+    pub(crate) fn take_swallow(&mut self) -> bool {
+        std::mem::take(&mut self.swallow)
+    }
+
+    pub(crate) fn start_assign(&mut self, port: usize) {
+        self.leave();
+        self.capture = Some(Capture::AssignPad(port));
+        self.note = Some(top_i18n::t!(
+            "controls-assign-listening",
+            player = player_title(port)
+        ));
     }
 
     /// While a row waits for its control, no key may move the focus,
     /// activate a button or close the window: each one is the answer.
-    /// Returns the keys taken, for a hotkey capture to read.
+    /// Test mode takes every key too. Returns the keys taken, for a hotkey
+    /// capture to read.
     pub(super) fn swallow_keys(&mut self, ui: &Ui) -> Vec<Event> {
-        if self.capture.is_none() && !std::mem::take(&mut self.swallow) {
+        if self.capture.is_none() && !self.testing && !std::mem::take(&mut self.swallow) {
             return Vec::new();
         }
         let mut taken = Vec::new();
@@ -202,66 +375,213 @@ impl State {
         }
     }
 
-    pub(super) fn catalog(
+    /// The page's test mode switch: presses light their rows.
+    pub(super) fn test_mode(&mut self, ui: &mut Ui) {
+        ui.horizontal_wrapped(|ui| {
+            let label = if self.testing {
+                top_i18n::t!("controls-test-mode-stop")
+            } else {
+                top_i18n::t!("controls-test-mode")
+            };
+            let button = ui.add(Button::new(label).selected(self.testing));
+            focus_ring(ui, &button);
+            if button.clicked() {
+                if self.testing {
+                    self.stop_testing();
+                } else {
+                    self.start_testing();
+                }
+            }
+        });
+    }
+
+    /// The top of a player's card: the player, the controller behind the
+    /// port, and what can be done with it. `setup_port` is the capture
+    /// target's port for the rows shown ([`PROFILE_BINDINGS`] for a chosen
+    /// peripheral).
+    pub(super) fn player_header(
         &mut self,
         ui: &mut Ui,
-        catalog: &DeviceCatalog,
-        game: bool,
+        card: &PlayerCard,
+        swap_with: Option<usize>,
+        (setup_port, rows): (usize, &[BindingRow]),
         edits: &mut Vec<SettingsEdit>,
     ) {
-        if catalog.choices.is_empty() {
+        let player = card.title();
+        ui.horizontal_wrapped(|ui| {
+            ui.label(text::label(player.as_str()));
+            let line = card.controller();
+            ui.label(text::help(line));
+            let family = glyph_family(card.glyphs());
+            let _ = design::Chip::new(&family, Tone::Neutral).small().show(ui);
+            if card.slot.is_some() && !card.connected() {
+                let _ =
+                    design::Chip::new(&top_i18n::t!("controls-pad-disconnected"), Tone::Warning)
+                        .small()
+                        .show(ui);
+            }
+            if card.active {
+                let _ = design::Chip::new(&top_i18n::t!("controls-test-pressed"), Tone::Accent)
+                    .small()
+                    .show(ui);
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            let waiting = self.capture == Some(Capture::AssignPad(card.port));
+            let assign = ui.add(Button::new(top_i18n::t!("controls-assign")).selected(waiting));
+            let name = top_i18n::t!("controls-assign-for", player = player.as_str());
+            ui.ctx()
+                .accesskit_node_builder(assign.id, |node| node.set_label(name.as_str()));
+            focus_ring(ui, &assign);
+            if assign.clicked() {
+                self.start_assign(card.port);
+            }
+            if let Some(other) = swap_with {
+                let swap = ui.button(top_i18n::t!("controls-swap", other = player_title(other)));
+                let name = top_i18n::t!(
+                    "controls-swap-for",
+                    player = player.as_str(),
+                    other = player_title(other)
+                );
+                ui.ctx()
+                    .accesskit_node_builder(swap.id, |node| node.set_label(name.as_str()));
+                focus_ring(ui, &swap);
+                if swap.clicked() {
+                    self.leave();
+                    edits.push(SettingsEdit::Binding(BindingEdit::SwapPlayers(
+                        card.port, other,
+                    )));
+                }
+            }
+            let active = rows.iter().any(|row| !row.inactive);
+            let guide = ui.add_enabled(active, Button::new(top_i18n::t!("controls-guided-start")));
+            let name = top_i18n::t!("controls-guided-start-for", player = player.as_str());
+            ui.ctx()
+                .accesskit_node_builder(guide.id, |node| node.set_label(name.as_str()));
+            focus_ring(ui, &guide);
+            if guide.clicked() {
+                self.start_guided(setup_port, rows);
+            }
+        });
+    }
+
+    /// The guided setup's prompt and its Back, Skip and Cancel buttons,
+    /// under the card of the port it is setting up.
+    pub(super) fn guided_panel(&mut self, ui: &mut Ui, port: usize, rows: &[BindingRow]) {
+        let Some(guided) = &self.guided else {
+            return;
+        };
+        if guided.port() != port {
             return;
         }
-        let title = catalog
+        let (step, total) = guided.progress();
+        let action = guided
+            .target()
+            .and_then(|target| rows.get(target.row))
+            .map_or("", |row| row.action.as_str());
+        let prompt = top_i18n::t!(
+            "controls-guided-step",
+            step = step,
+            total = total,
+            action = action
+        );
+        let mut choice = None;
+        let _ = design::card().show(ui, |ui| {
+            let label = ui.label(text::label(prompt.as_str()));
+            ui.ctx()
+                .accesskit_node_builder(label.id, |node| node.set_live(Live::Polite));
+            ui.horizontal(|ui| {
+                for (id, which) in [
+                    ("controls-guided-back", Guide::Back),
+                    ("controls-guided-skip", Guide::Skip),
+                    ("controls-guided-cancel", Guide::Cancel),
+                ] {
+                    let button = ui.button(top_i18n::t!(id));
+                    focus_ring(ui, &button);
+                    if button.clicked() {
+                        choice = Some(which);
+                    }
+                }
+            });
+        });
+        let Some(guided) = &mut self.guided else {
+            return;
+        };
+        let next = match choice {
+            Some(Guide::Back) => guided.back(),
+            Some(Guide::Skip) => guided.skip(),
+            Some(Guide::Cancel) => {
+                self.cancel(String::new());
+                return;
+            }
+            None => return,
+        };
+        self.guide(next, String::new());
+    }
+
+    /// The peripheral the card configures: the port's own device, or one
+    /// from the catalogue that plugs into this port.
+    pub(super) fn peripheral_picker(
+        &mut self,
+        ui: &mut Ui,
+        port: usize,
+        catalog: &DeviceCatalog,
+        edits: &mut Vec<SettingsEdit>,
+    ) {
+        let choices: Vec<(usize, &PeripheralChoice)> = catalog
+            .choices
+            .iter()
+            .enumerate()
+            .filter(|(_, choice)| choice.ports.contains(&port))
+            .collect();
+        if choices.is_empty() {
+            return;
+        }
+        let selected = catalog
             .selected
             .as_ref()
-            .map_or("Choose a device", |port| port.title.as_str());
+            .filter(|_| catalog.port == port)
+            .map(|bindings| bindings.title.as_str());
+        let own = top_i18n::t!("controls-peripheral-port-device");
         ui.horizontal(|ui| {
-            let label = ui.label("Configure device");
-            let response = egui::ComboBox::from_id_salt("input device profile")
-                .selected_text(title)
+            ui.label(top_i18n::t!("controls-peripheral"));
+            let response = egui::ComboBox::from_id_salt(("player peripheral", port))
+                .selected_text(selected.unwrap_or(own.as_str()))
                 .show_ui(ui, |ui| {
-                    let mut group = "";
-                    for (index, &(section, name)) in catalog.choices.iter().enumerate() {
-                        if section != group {
-                            ui.label(RichText::new(section).strong());
-                            group = section;
-                        }
-                        if ui.selectable_label(name == title, name).clicked() {
-                            self.leave();
-                            edits.push(SettingsEdit::Binding(BindingEdit::SelectProfile(Some(
-                                index,
-                            ))));
-                        }
+                    if ui
+                        .selectable_label(selected.is_none(), own.as_str())
+                        .clicked()
+                    {
+                        self.leave();
+                        edits.push(SettingsEdit::Binding(BindingEdit::SelectPeripheral {
+                            port,
+                            choice: None,
+                        }));
                     }
-                })
-                .response
-                .labelled_by(label.id);
-            focus_ring(ui, &response);
-        });
-        if let Some(port) = &catalog.selected {
-            if catalog.ports.len() > 1 {
-                ui.horizontal(|ui| {
-                    for &index in &catalog.ports {
+                    let mut group = "";
+                    for &(index, choice) in &choices {
+                        if choice.section != group {
+                            ui.label(RichText::new(choice.section).strong());
+                            group = choice.section;
+                        }
                         if ui
-                            .selectable_label(index == catalog.port, format!("Port {}", index + 1))
+                            .selectable_label(selected == Some(choice.name), choice.name)
                             .clicked()
                         {
                             self.leave();
-                            edits
-                                .push(SettingsEdit::Binding(BindingEdit::SelectProfilePort(index)));
+                            edits.push(SettingsEdit::Binding(BindingEdit::SelectPeripheral {
+                                port,
+                                choice: Some(index),
+                            }));
                         }
                     }
-                });
-            } else if let Some(index) = catalog.ports.first() {
-                ui.label(format!("Port {}", index + 1));
-            }
-            self.port(ui, PROFILE_BINDINGS, port, game, edits);
-            if ui.button("Back to port assignments").clicked() {
-                self.leave();
-                edits.push(SettingsEdit::Binding(BindingEdit::SelectProfile(None)));
-            }
-        }
+                })
+                .response;
+            let name = top_i18n::t!("controls-peripheral-for", player = player_title(port));
+            ui.ctx()
+                .accesskit_node_builder(response.id, |node| node.set_label(name.as_str()));
+            focus_ring(ui, &response);
+        });
     }
 
     /// One port's table, under its device row. `game` is true in a game's
@@ -278,15 +598,20 @@ impl State {
             if !game {
                 ui.horizontal(|ui| {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let reset = ui.button("Reset to defaults");
+                        let reset = ui.button(top_i18n::t!("controls-reset"));
                         ui.ctx().accesskit_node_builder(reset.id, |node| {
-                            node.set_label(format!("Reset {} to defaults", bindings.title));
+                            node.set_label(top_i18n::t!(
+                                "controls-reset-for",
+                                port = bindings.title.as_str()
+                            ));
                         });
                         focus_ring(ui, &reset);
                         if reset.clicked() {
-                            self.capture = None;
-                            self.note =
-                                Some(format!("{} uses its default bindings.", bindings.title));
+                            self.leave();
+                            self.note = Some(top_i18n::t!(
+                                "controls-reset-done",
+                                port = bindings.title.as_str()
+                            ));
                             edits.push(SettingsEdit::Binding(BindingEdit::Reset(port)));
                         }
                     });
@@ -298,15 +623,24 @@ impl State {
                 let target = BindingTarget { port, row };
                 let response = self.row(ui, &bindings.title, binding, target, &widths, edits);
                 if response.clicked() {
+                    self.guided = None;
+                    self.testing = false;
                     self.capture = Some(Capture::Row(target));
-                    let prompt = if port == PROFILE_BINDINGS && bindings.title == "SC-3000 keyboard" && binding.action == "Reset" {
-                        "Press a key or controller button. Delete binds SC Reset, Backspace clears, Escape cancels."
-                    } else { PROMPT };
-                    self.note = Some(format!(
-                        "{prompt} Binding {} on {}.",
-                        binding.action,
-                        bindings.title.to_lowercase()
-                    ));
+                    // The host names these rows; the comparison is on its words.
+                    let prompt = if port == PROFILE_BINDINGS
+                        && bindings.title == "SC-3000 keyboard"
+                        && binding.action == "Reset"
+                    {
+                        top_i18n::t!("controls-capture-prompt-sc3000")
+                    } else {
+                        prompt()
+                    };
+                    let target = top_i18n::t!(
+                        "controls-capture-binding",
+                        action = binding.action.as_str(),
+                        port = bindings.title.to_lowercase()
+                    );
+                    self.note = Some(format!("{prompt} {target}"));
                     ui.ctx().request_repaint();
                 }
                 if let Some(warning) = &binding.warning {
@@ -341,14 +675,22 @@ impl State {
                         ui.add_space(6.);
                         match &binding.overrides {
                             None => {
-                                ui.label(RichText::new("Global").weak());
+                                ui.label(
+                                    RichText::new(top_i18n::t!("controls-source-global")).weak(),
+                                );
                             }
                             Some(global) => {
-                                let button = ui.button("Use global");
-                                let row = format!("{} on {}", binding.action, port.to_lowercase());
+                                let button = ui.button(top_i18n::t!("settings-use-global"));
+                                let row = row_name(binding, port);
                                 ui.ctx().accesskit_node_builder(button.id, |node| {
-                                    node.set_label(format!("Use global for {row}"));
-                                    node.set_description(format!("Global: {global}."));
+                                    node.set_label(top_i18n::t!(
+                                        "settings-use-global-for",
+                                        option = row
+                                    ));
+                                    node.set_description(top_i18n::t!(
+                                        "controls-global-value",
+                                        value = global.as_str()
+                                    ));
                                 });
                                 focus_ring(ui, &button);
                                 if button.clicked() {
@@ -385,28 +727,40 @@ impl State {
         // view before the visibility check below skips painting it.
         keep_in_view(ui, &response);
         let waiting = self.capture == Some(Capture::Row(target));
-        let keyboard = binding.keyboard.as_deref().unwrap_or("None");
-        let controller = binding.controller.as_deref().unwrap_or("None");
-        let label = format!("{} on {}", binding.action, port.to_lowercase());
+        let none = top_i18n::t!("controls-binding-none");
+        let keyboard = binding.keyboard.as_deref().unwrap_or(&none);
+        let controller = binding.controller.as_deref().unwrap_or(&none);
+        let label = row_name(binding, port);
         response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), &label));
         ui.ctx().accesskit_node_builder(id, |node| {
             node.set_description(if waiting {
-                PROMPT.to_owned()
+                prompt()
             } else {
-                let mut text = format!("Keyboard: {keyboard}. Controller: {controller}.");
+                let mut text = top_i18n::t!(
+                    "controls-row-description",
+                    keyboard = keyboard,
+                    controller = controller
+                );
                 if binding.inactive {
-                    text.push_str(" The 6-button pad only.");
+                    let _ = write!(text, " {}", top_i18n::t!("controls-row-six-button"));
                 }
                 match &binding.overrides {
                     Some(global) => {
-                        let _ = write!(text, " This game's own. Global: {global}.");
+                        let own = top_i18n::t!("controls-row-game-own", global = global.as_str());
+                        let _ = write!(text, " {own}");
                     }
-                    None if widths[3] > 0. => text.push_str(" From the global settings."),
+                    None if widths[3] > 0. => {
+                        let _ = write!(text, " {}", top_i18n::t!("controls-row-from-global"));
+                    }
                     None => {}
                 }
                 if let Some(warning) = &binding.warning {
                     text.push(' ');
                     text.push_str(warning);
+                }
+                if binding.pressed {
+                    text.push(' ');
+                    text.push_str(&top_i18n::t!("controls-row-pressed"));
                 }
                 text
             });
@@ -422,7 +776,7 @@ impl State {
         let visuals = ui.visuals();
         let painter = ui.painter();
         let focused = response.has_focus();
-        let fill = if waiting || focused {
+        let fill = if waiting || focused || binding.pressed {
             visuals.selection.bg_fill
         } else if response.hovered() {
             visuals.widgets.hovered.weak_bg_fill
@@ -432,7 +786,7 @@ impl State {
             Color32::TRANSPARENT
         };
         painter.rect_filled(rect, CornerRadius::ZERO, fill);
-        if focused || waiting {
+        if focused || waiting || binding.pressed {
             painter.rect_stroke(
                 rect,
                 CornerRadius::ZERO,
@@ -440,7 +794,7 @@ impl State {
                 StrokeKind::Inside,
             );
         }
-        let (strong, text, absent) = if focused || waiting {
+        let (strong, text, absent) = if focused || waiting || binding.pressed {
             let on = visuals.selection.stroke.color;
             (on, on, on.gamma_multiply(0.7))
         } else if binding.inactive {
@@ -454,14 +808,21 @@ impl State {
             )
         };
         let tint = |set: bool| if set { text } else { absent };
+        // The pad's printed label first, as a badge; the positional name
+        // stays for the accessible description above.
+        let shown;
+        let controller = match &binding.badge {
+            Some(badge) if binding.controller.is_some() => {
+                shown = format!("{badge} · {controller}");
+                shown.as_str()
+            }
+            _ => controller,
+        };
+        let pressing = top_i18n::t!("controls-row-waiting");
         let cells: [(&str, Color32, f32); 3] = if waiting {
             [
                 (&binding.action, strong, widths[0]),
-                (
-                    "Press a key or a controller button…",
-                    strong,
-                    widths[1] + widths[2],
-                ),
+                (pressing.as_str(), strong, widths[1] + widths[2]),
                 ("", text, 0.),
             ]
         } else {
@@ -500,9 +861,12 @@ impl State {
         for (index, hotkey) in rows.iter().enumerate() {
             let waiting = self.capture == Some(Capture::Hotkey(index));
             let text = if waiting {
-                "Press the new shortcut…".to_owned()
+                top_i18n::t!("controls-hotkey-waiting")
             } else {
-                hotkey.key.clone().unwrap_or_else(|| "None".into())
+                hotkey
+                    .key
+                    .clone()
+                    .unwrap_or_else(|| top_i18n::t!("controls-binding-none"))
             };
             let response = ui.add(
                 egui::Button::new(())
@@ -513,7 +877,10 @@ impl State {
             );
             ui.ctx().accesskit_node_builder(response.id, |node| {
                 node.set_label(hotkey.action.as_str());
-                let mut said = format!("Shortcut: {}.", hotkey.key.as_deref().unwrap_or("none"));
+                let mut said = match &hotkey.key {
+                    Some(key) => top_i18n::t!("controls-hotkey-description", key = key.as_str()),
+                    None => top_i18n::t!("controls-hotkey-description-none"),
+                };
                 if let Some(warning) = &hotkey.warning {
                     said.push(' ');
                     said.push_str(warning);
@@ -527,9 +894,9 @@ impl State {
             focus_ring(ui, &response);
             if response.clicked() {
                 self.capture = Some(Capture::Hotkey(index));
-                self.note = Some(format!(
-                    "Press the new shortcut for {}. Escape cancels, Delete clears.",
-                    hotkey.action
+                self.note = Some(top_i18n::t!(
+                    "controls-hotkey-prompt",
+                    action = hotkey.action.as_str()
                 ));
             }
             if let Some(warning) = &hotkey.warning {
@@ -537,6 +904,15 @@ impl State {
             }
         }
     }
+}
+
+/// A binding row's name, "B on port 1": the host's action and port names.
+fn row_name(binding: &BindingRow, port: &str) -> String {
+    top_i18n::t!(
+        "controls-row-name",
+        action = binding.action.as_str(),
+        port = port.to_lowercase()
+    )
 }
 
 /// One hotkey action as the Hotkeys page lists it.
@@ -562,16 +938,21 @@ fn header(ui: &mut Ui, widths: &[f32; 4], game: bool) {
     // Painted at the rows' column edges, so each title sits over its column.
     let (_, rect) = ui.allocate_space(vec2(widths.iter().sum(), 20.));
     let titles = [
-        "Button",
-        "Keyboard",
-        "Controller",
-        if game { "From" } else { "" },
+        top_i18n::t!("controls-column-button"),
+        top_i18n::t!("controls-column-keyboard"),
+        top_i18n::t!("controls-column-controller"),
+        if game {
+            top_i18n::t!("controls-column-from")
+        } else {
+            String::new()
+        },
     ];
     let color = ui.visuals().weak_text_color();
     let mut x = rect.left();
     for (title, width) in titles.into_iter().zip(widths) {
         if *width > 0. && !title.is_empty() {
-            ui.painter().text(
+            crate::i18n::paint_text(
+                ui.painter(),
                 pos2(x + 6., rect.center().y),
                 Align2::LEFT_CENTER,
                 title,
@@ -581,4 +962,59 @@ fn header(ui: &mut Ui, widths: &[f32; 4], game: bool) {
         }
         x += width;
     }
+}
+
+/// The "How to use" card of a player's peripheral: its fixed facts, then
+/// what to press for each action, with the controls configured now.
+pub(super) fn how_to_use(ui: &mut Ui, card: &HowToUse) {
+    if card.notes.is_empty() && card.steps.is_empty() {
+        return;
+    }
+    let _ = design::card().show(ui, |ui| {
+        ui.label(text::label(card.title.as_str()));
+        for note in &card.notes {
+            ui.label(text::help(note.as_str()));
+        }
+        for step in &card.steps {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(step.action.as_str()).strong());
+                ui.label(step.press.as_str());
+            });
+        }
+    });
+}
+
+/// A capture moved a control from another row: say so, and offer to swap
+/// the two rows' controls or to keep the control on both.
+pub(super) fn conflict(ui: &mut Ui, conflict: &Conflict, edits: &mut Vec<SettingsEdit>) {
+    let _ = design::card().show(ui, |ui| {
+        let label =
+            ui.label(RichText::new(conflict.message.as_str()).color(ui.visuals().warn_fg_color));
+        ui.ctx()
+            .accesskit_node_builder(label.id, |node| node.set_live(Live::Polite));
+        ui.horizontal(|ui| {
+            let choices = [
+                (
+                    conflict.can_swap,
+                    "controls-conflict-swap",
+                    ConflictChoice::Swap,
+                ),
+                (
+                    true,
+                    "controls-conflict-keep-both",
+                    ConflictChoice::KeepBoth,
+                ),
+            ];
+            for (shown, id, choice) in choices {
+                if !shown {
+                    continue;
+                }
+                let button = ui.button(top_i18n::t!(id));
+                focus_ring(ui, &button);
+                if button.clicked() {
+                    edits.push(SettingsEdit::Binding(BindingEdit::ResolveConflict(choice)));
+                }
+            }
+        });
+    });
 }

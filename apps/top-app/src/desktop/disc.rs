@@ -284,7 +284,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
     pub(super) fn attach_disc(&mut self, source: &Source, cue: &Path) {
         if let Err(error) = self.attach_choice(source, cue) {
             let problem = crate::load_error::Problem::launch_setup(
-                &format!("attach {}", cue.display()),
+                crate::load_error::SetupStep::AttachDisc(cue.to_owned()),
                 &error,
             );
             self.refuse(source, None, problem);

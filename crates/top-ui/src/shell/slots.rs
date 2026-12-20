@@ -3,7 +3,9 @@ use egui::{
     Button, ColorImage, Frame, Id, RichText, ScrollArea, TextureHandle, TextureOptions, Ui, vec2,
 };
 
-use super::{SAVE_NEEDS_PICTURE_IN_PICKER, ShellCommand, ShellModel, focus_ring};
+use top_i18n::t;
+
+use super::{ShellCommand, ShellModel, focus_ring};
 use crate::{
     ListFocus,
     design::{self, radius, space, text},
@@ -72,6 +74,18 @@ impl<'a> SlotThumbnail<'a> {
         let len = width.checked_mul(height)?.checked_mul(3)?;
         (len > 0 && rgb.len() == len).then_some(Self { size, rgb })
     }
+
+    /// Width and height, in pixels.
+    #[must_use]
+    pub fn size(&self) -> [usize; 2] {
+        self.size
+    }
+
+    /// The pixels, three bytes each, row by row.
+    #[must_use]
+    pub fn rgb(&self) -> &'a [u8] {
+        self.rgb
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -114,6 +128,16 @@ impl SlotPicker {
         self.open
     }
 
+    /// Put the picker away without a choice, as Escape does: Guide over the
+    /// game closes it (UX-A4).
+    pub(super) fn close(&mut self) {
+        if self.open {
+            self.open = false;
+            self.confirm = None;
+            self.reset_texture();
+        }
+    }
+
     pub(super) fn restore_focus(&mut self, ui: &Ui, opener: Id) {
         if !self.open && self.return_to == Some(opener) {
             // The modal's layer is still active on the pass after dismissal.
@@ -148,16 +172,16 @@ impl SlotPicker {
         let dialog = design::modal(id).show(ui.ctx(), |ui| {
             // Name egui's own dialog node, the modal area's root.
             ui.ctx().accesskit_node_builder(id, |n| {
-                n.set_label("Save slots");
+                n.set_label(t!("shell-slots-title"));
                 n.set_modal();
             });
-            ui.label(text::heading("Save slots"));
+            ui.label(text::heading(t!("shell-slots-title")));
             if slots.iter().all(Option::is_none) {
-                ui.label(RichText::new("No saved states yet.").strong());
+                ui.label(RichText::new(t!("shell-slots-empty")).strong());
                 // Without a picture to save, the reason under the
                 // buttons is the instruction to follow, not this one.
-                if model.game.is_none_or(|game| game.slot_ready) {
-                    ui.label(RichText::new("Choose a slot and save the current state.").weak());
+                if !model.save_needs_advance() {
+                    ui.label(RichText::new(t!("shell-slots-empty-help")).weak());
                 }
             }
             ui.add_space(space::SM);
@@ -173,12 +197,11 @@ impl SlotPicker {
                         24.,
                         true,
                         |ui, &number, _, tab_stop| {
-                            let state = if slots[number.index()].is_some() {
-                                "Saved"
+                            let label = if slots[number.index()].is_some() {
+                                t!("shell-slots-row-saved", slot = number.get())
                             } else {
-                                "Empty"
+                                t!("shell-slots-row-empty", slot = number.get())
                             };
-                            let label = format!("Slot {} · {state}", number.get());
                             let sense = if tab_stop {
                                 egui::Sense::click()
                             } else {
@@ -246,23 +269,25 @@ impl SlotPicker {
             if ui
                 .add_enabled(
                     !model.status.integrity && saved,
-                    design::Button::secondary("Load"),
+                    design::Button::secondary(&t!("shell-slots-load")),
                 )
                 .clicked()
             {
                 commands.push(ShellCommand::LoadSlot(selected));
                 ui.close();
             }
-            let ready = model.game.is_none_or(|game| game.slot_ready);
+            let ready = !model.save_needs_advance();
             let can_save = ready && model.game.is_some_and(|game| game.video.is_some());
-            let mut save = ui.add_enabled(can_save, design::Button::secondary("Save"));
+            let mut save =
+                ui.add_enabled(can_save, design::Button::secondary(&t!("shell-slots-save")));
             if !ready {
                 // The reason is also the control's description, so a screen
                 // reader says why Save is dimmed (the session saves only
                 // with a completed picture: `save_slot`).
-                save = save.on_disabled_hover_text(SAVE_NEEDS_PICTURE_IN_PICKER);
+                let reason = t!("shell-save-needs-picture-in-picker");
+                save = save.on_disabled_hover_text(reason.as_str());
                 ui.ctx().accesskit_node_builder(save.id, |node| {
-                    node.set_description(SAVE_NEEDS_PICTURE_IN_PICKER);
+                    node.set_description(reason);
                 });
             }
             self.save_button = Some(save.id);
@@ -275,12 +300,15 @@ impl SlotPicker {
                     ui.close();
                 }
             }
-            if ui.add(design::Button::ghost("Close")).clicked() {
+            if ui
+                .add(design::Button::ghost(&t!("shell-slots-close")))
+                .clicked()
+            {
                 ui.close();
             }
         });
-        if !model.game.is_none_or(|game| game.slot_ready) {
-            ui.add(egui::Label::new(SAVE_NEEDS_PICTURE_IN_PICKER).wrap());
+        if model.save_needs_advance() {
+            ui.add(egui::Label::new(t!("shell-save-needs-picture-in-picker")).wrap());
         }
     }
 
@@ -292,12 +320,12 @@ impl SlotPicker {
         slot: SlotNumber,
         commands: &mut Vec<ShellCommand>,
     ) {
-        ui.label(format!(
-            "Slot {} already holds a save. Replace it?",
-            slot.get()
-        ));
+        ui.label(t!("shell-slots-replace-question", slot = slot.get()));
         ui.horizontal(|ui| {
-            if ui.add(design::Button::danger("Replace")).clicked() {
+            if ui
+                .add(design::Button::danger(&t!("shell-slots-replace")))
+                .clicked()
+            {
                 commands.push(ShellCommand::SaveSlot(slot));
                 self.confirm = None;
                 ui.close();
@@ -306,7 +334,10 @@ impl SlotPicker {
             if std::mem::take(&mut self.focus_confirm) {
                 ui.memory_mut(|memory| memory.request_focus(cancel_id));
             }
-            if ui.add(design::Button::secondary("Cancel")).clicked() {
+            if ui
+                .add(design::Button::secondary(&t!("dialog-cancel")))
+                .clicked()
+            {
                 self.confirm = None;
                 if let Some(save) = self.save_button {
                     ui.memory_mut(|memory| memory.request_focus(save));
@@ -346,14 +377,14 @@ impl SlotPicker {
                     ui.add(
                         egui::Image::from_texture(&texture.handle)
                             .fit_to_exact_size(vec2(192., 144.))
-                            .alt_text("Saved game thumbnail"),
+                            .alt_text(t!("shell-slots-thumbnail")),
                     );
                 } else {
                     ui.allocate_ui_with_layout(
                         vec2(192., 144.),
                         egui::Layout::centered_and_justified(egui::Direction::TopDown),
                         |ui| {
-                            ui.label(RichText::new("No preview").weak());
+                            ui.label(RichText::new(t!("shell-slots-no-preview")).weak());
                         },
                     );
                 }
@@ -363,9 +394,9 @@ impl SlotPicker {
                 ui.add(egui::Label::new(RichText::new(slot.label).strong()).truncate());
             }
             if let Some(saved) = slot.saved {
-                ui.label(format!("Saved {saved}"));
+                ui.label(t!("shell-slots-saved-at", saved = saved));
             }
-            ui.label(RichText::new(format!("Field {}", slot.field)).weak());
+            ui.label(RichText::new(t!("shell-slots-field", field = slot.field.to_string())).weak());
         }
     }
 }

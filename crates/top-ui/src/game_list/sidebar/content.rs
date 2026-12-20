@@ -1,16 +1,26 @@
 // SPDX-License-Identifier: MPL-2.0
 use std::fmt::Write as _;
 
-use egui::{Frame, Id, Rect, Response, Sense, Ui, WidgetInfo, pos2, vec2};
+mod player;
 
-use super::{Model, Output, Sidebar, Tab, chevron};
+use egui::{Frame, Id, Rect, Response, ScrollArea, Sense, Ui, Vec2, WidgetInfo, pos2, vec2};
+use top_i18n::t;
+
+use super::{HERO_HEIGHT, Model, Output, Sidebar, THUMB_HEIGHT, Tab, chevron};
 use crate::{
-    design::{self, Button, Chip, DARK, Tone, space, text},
+    design::{self, Button, Chip, DARK, Elevation, Skeleton, Tone, space, text},
     game_list::{
         CartridgeHashes, Compatibility, Game, GameListCommand, System, cover, disc_actions,
-        format_size, media,
+        format_size,
+        media::{self, ImageVariant},
     },
+    pad::PadAction,
 };
+
+/// The cover in the game hero.
+const COVER: Vec2 = Vec2::new(76., 106.);
+/// How far the hero's cover reaches up into the backdrop band.
+const COVER_OVERLAP: f32 = 56.;
 
 pub(super) struct Panel<'a> {
     pub state: &'a mut Sidebar,
@@ -56,8 +66,7 @@ impl Panel<'_> {
     }
 
     pub fn draw(&mut self, ui: &mut Ui, model: &Model<'_>) -> Output {
-        let fold = self.header(ui, model);
-        let mut command = self.play_actions(ui, model);
+        let (fold, mut command) = self.hero(ui, model);
         let more = self.controls.pop_if(|id| *id == self.id.with("more"));
         self.compatibility(ui, model);
         self.pictures(ui, model);
@@ -66,7 +75,7 @@ impl Panel<'_> {
         let mut select_version = None;
         match tab {
             Tab::Details => select_version = self.details(ui, model),
-            Tab::Music => self.soundtrack(ui, model.game),
+            Tab::Soundtrack => self.soundtrack(ui, model),
             Tab::Hacks => command = command.or_else(|| self.hacks(ui, model)),
             Tab::Cheats => cheats(ui, model),
             Tab::Saves => self.saves(ui, model),
@@ -81,25 +90,66 @@ impl Panel<'_> {
         }
     }
 
-    fn header(&self, ui: &mut Ui, model: &Model<'_>) -> Response {
+    /// The game hero (UX-C3): the backdrop band across the top, the cover
+    /// overlapping its bottom edge, and beside the cover the title, the
+    /// system, year, region and publisher, and Play. Returns the fold (or
+    /// Back) button and the command Play or the "…" menu chose.
+    fn hero(&mut self, ui: &mut Ui, model: &Model<'_>) -> (Response, Option<GameListCommand>) {
         let game = model.game;
         let width = ui.available_width();
+        let (band, _) = ui.allocate_exact_size(vec2(width, HERO_HEIGHT), Sense::hover());
+        paint_backdrop(ui.painter(), band, model);
+        let fold = self.fold_button(ui, band);
         let short = game.catalogue_system.info().short;
-        let (band, _) = ui.allocate_exact_size(vec2(width, 152.), Sense::hover());
-        let color = game.catalogue_system.info().color;
-        ui.painter().rect_filled(
-            band,
-            design::radius::MD,
-            DARK.surface.lerp_to_gamma(color, 0.21),
-        );
-        let art = Rect::from_center_size(band.center(), vec2(85., 120.));
-        ui.painter().add(design::shadow::POPUP.as_shape(art, 3));
-        media::paint_cover(ui.painter(), art, game, model.cover);
+        let mut command = None;
+        ui.add_space(space::SM);
+        ui.horizontal_top(|ui| {
+            ui.add_space(space::MD);
+            let art = Rect::from_min_size(
+                pos2(ui.cursor().left(), band.bottom() - COVER_OVERLAP),
+                COVER,
+            );
+            let below = (art.bottom() - ui.cursor().top()).max(0.);
+            ui.allocate_exact_size(vec2(COVER.x, below), Sense::hover());
+            let painter = ui.painter();
+            painter.add(
+                Elevation::Floating
+                    .shadow()
+                    .as_shape(art, design::radius::SM),
+            );
+            media::paint_cover(painter, art, game, model.cover);
+            ui.vertical(|ui| {
+                ui.set_max_width(ui.available_width());
+                ui.label(text::HEADING.paragraph(&game.title));
+                ui.horizontal_wrapped(|ui| {
+                    Chip::new(short, Tone::Neutral).small().show(ui);
+                    if let Some(year) = game.details.year {
+                        ui.label(text::help(year.to_string()));
+                    }
+                    if let Some(region) = &game.region {
+                        for region in region.split(", ") {
+                            Chip::new(region, Tone::Neutral).small().show(ui);
+                        }
+                    }
+                    if let Some(publisher) = &game.details.publisher {
+                        ui.label(text::help(publisher));
+                    }
+                });
+                ui.add_space(space::XS);
+                command = self.play_actions(ui, model);
+            });
+        });
+        (fold, command)
+    }
+
+    /// The fold button at the band's top right, or Back at its top left in
+    /// the narrow sheet.
+    fn fold_button(&self, ui: &Ui, band: Rect) -> Response {
         let id = self.id.with("fold");
         let text = if self.sheet {
-            "Back"
+            t!("library-details-back")
         } else {
-            "Fold game details"
+            t!("library-details-fold")
         };
         let (sense, accessible) = self.sense(ui, id, false);
         let rect = if self.sheet {
@@ -108,17 +158,18 @@ impl Panel<'_> {
             Rect::from_min_size(band.right_top() + vec2(-38., 8.), vec2(30., 30.))
         };
         let response = ui.interact(rect, id, sense);
-        response.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, text));
+        response.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, &text));
         if response.clicked() || accessible {
             response.request_focus();
         }
         if self.sheet {
             ui.painter()
                 .rect_filled(rect, design::radius::MD, DARK.raised);
-            ui.painter().text(
+            crate::i18n::paint_text(
+                ui.painter(),
                 rect.center(),
                 egui::Align2::CENTER_CENTER,
-                text,
+                text.as_str(),
                 design::text::semibold(design::text::SM),
                 DARK.text,
             );
@@ -126,22 +177,6 @@ impl Panel<'_> {
         } else {
             chevron(ui, &response, true);
         }
-        ui.add_space(space::SM);
-        ui.label(text::heading(&game.title));
-        ui.horizontal_wrapped(|ui| {
-            Chip::new(short, Tone::Neutral).small().show(ui);
-            if let Some(region) = &game.region {
-                for region in region.split(", ") {
-                    Chip::new(region, Tone::Neutral).small().show(ui);
-                }
-            }
-            if let Some(year) = game.details.year {
-                ui.label(text::help(year.to_string()));
-            }
-            if let Some(publisher) = &game.details.publisher {
-                ui.label(text::help(publisher));
-            }
-        });
         response.on_hover_text(text)
     }
 
@@ -152,14 +187,17 @@ impl Panel<'_> {
             let play = ui
                 .add_enabled_ui(!game.details.missing, |ui| {
                     let width = (ui.available_width() - 42. - ui.spacing().item_spacing.x).max(0.);
-                    self.button(ui, "play", Button::primary("Play").min_width(width), true)
+                    let play = t!("library-play");
+                    self.button(ui, "play", Button::primary(&play).min_width(width), true)
                 })
                 .inner;
             if play.clicked() {
                 command = Some(GameListCommand::Launch(game.id));
             }
             let more = self.button(ui, "more", Button::secondary("…").min_width(42.), false);
-            more.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, "More game actions"));
+            more.widget_info(|| {
+                WidgetInfo::labeled(egui::Role::Button, true, t!("library-more-actions"))
+            });
             if self.state.enter && !ui.is_sizing_pass() {
                 self.state.enter = false;
                 if play.enabled() {
@@ -184,12 +222,12 @@ impl Panel<'_> {
             .corner_radius(design::radius::MD)
             .inner_margin(space::MD)
             .show(ui, |ui| {
-                ui.label(text::label("Compatibility"));
+                ui.label(text::label(t!("library-field-compatibility")));
                 if let Some(state) = model.state {
                     let (rect, _) =
                         ui.allocate_exact_size(vec2(ui.available_width(), 22.), Sense::hover());
                     state.paint(ui.painter(), rect.left_center(), true);
-                    ui.label(state.says());
+                    ui.label(state.meaning());
                 }
                 if let Some(record) = record {
                     if let Some(note) = &record.note {
@@ -210,38 +248,38 @@ impl Panel<'_> {
                     .and_then(|record| record.issue_url.as_deref())
                     .filter(|url| games_issue(url));
                 ui.horizontal_wrapped(|ui| {
+                    let view_report = t!("library-compat-view-report");
                     if let Some(url) = issue
                         && self
                             .button(
                                 ui,
                                 "view report",
-                                Button::secondary("View report").small(),
+                                Button::secondary(&view_report).small(),
                                 false,
                             )
                             .clicked()
                     {
                         ui.ctx().open_url(egui::OpenUrl::new_tab(url));
                     }
+                    let report_label = t!("library-compat-report");
                     let report = ui
                         .add_enabled_ui(issue.is_some() || model.hashes.is_some(), |ui| {
                             self.button(
                                 ui,
                                 "report problem",
-                                Button::secondary("Report a problem").small(),
+                                Button::secondary(&report_label).small(),
                                 false,
                             )
                         })
                         .inner;
                     let report = match (issue, model.report_log) {
-                        (None, Some(_)) => report.on_hover_text(
-                            "Open the new-game form and copy the suggested title. Attach the diagnostic log from the Logs folder.",
-                        ),
-                        (None, None) => report.on_hover_text(
-                            "Open the new-game form and copy the suggested issue title",
-                        ),
-                        (Some(_), Some(_)) => report.on_hover_text(
-                            "Open the issue and copy the diagnostic log note for your comment. Attach the file from the Logs folder.",
-                        ),
+                        (None, Some(_)) => {
+                            report.on_hover_text(t!("library-compat-report-new-with-log"))
+                        }
+                        (None, None) => report.on_hover_text(t!("library-compat-report-new")),
+                        (Some(_), Some(_)) => {
+                            report.on_hover_text(t!("library-compat-report-existing-with-log"))
+                        }
                         (Some(_), None) => report,
                     };
                     if report.clicked() {
@@ -265,58 +303,98 @@ impl Panel<'_> {
             });
     }
 
+    /// The filmstrip (UX-C3): every picture at [`THUMB_HEIGHT`] in its own
+    /// aspect ratio, in a row that scrolls sideways. Clicking one, or Enter
+    /// or a pad's Confirm on it, opens the viewer there.
     fn pictures(&mut self, ui: &mut Ui, model: &Model<'_>) {
         ui.add_space(space::SM);
-        ui.label(text::label("Pictures"));
-        ui.horizontal_wrapped(|ui| {
-            for index in 0..=model.pictures.len() {
-                let label = if index == 0 {
-                    "Cover"
-                } else {
-                    &model.pictures[index - 1].label
-                };
-                let id = self.id.with(("picture", index));
-                let (sense, accessible) = self.sense(ui, id, false);
-                let (_, rect) = ui.allocate_space(vec2(54., 38.));
-                let fill = DARK.raised;
-                ui.painter().rect_filled(rect, design::radius::SM, fill);
-                if index == 0 {
-                    if model.cover.is_none_or(|cover| cover.opacity < 1.) {
-                        cover::placeholder(
-                            ui.painter(),
-                            Rect::from_center_size(rect.center(), vec2(25., 34.)),
-                            model.game.catalogue_system.info().short,
-                            "",
-                        );
+        ui.label(text::label(t!("library-pictures")));
+        let confirm = super::pad_pressed(ui, PadAction::Confirm);
+        ScrollArea::horizontal()
+            .id_salt(self.id.with("filmstrip"))
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    for index in 0..=model.pictures.len() {
+                        self.thumbnail(ui, model, index, confirm);
                     }
-                    if let Some(cover) = model.cover {
-                        cover.paint(ui.painter(), rect.shrink(2.));
-                    }
-                } else if let Some(loaded) = model.pictures[index - 1].image {
-                    loaded.paint(ui.painter(), rect.shrink(2.));
-                }
-                let available = index == 0 || model.pictures[index - 1].image.is_some();
-                let response = if available {
-                    ui.interact(rect, id, sense)
-                } else {
-                    ui.add_enabled_ui(false, |ui| ui.interact(rect, id, Sense::hover()))
-                        .inner
-                }
-                .on_hover_text(label);
-                response.widget_info(|| WidgetInfo::labeled(egui::Role::Button, available, label));
-                self.register(ui, &response, accessible && available);
-                design::focus_ring(ui, &response);
-                if self.state.picture_focus == Some(index) && !ui.is_sizing_pass() {
-                    self.state.picture_focus = None;
-                    response.request_focus();
-                }
-                if response.clicked() {
-                    self.state.viewer = Some(index);
-                    self.state.viewer_origin = index;
-                    self.state.enter_viewer = true;
-                }
+                });
+            });
+    }
+
+    fn thumbnail(&mut self, ui: &mut Ui, model: &Model<'_>, index: usize, confirm: bool) {
+        let label = model.caption(index);
+        let (image, art) = if index == 0 {
+            (model.cover, true)
+        } else {
+            let picture = &model.pictures[index - 1];
+            (picture.image, picture.slot.variant() == ImageVariant::Art)
+        };
+        // Until the picture arrives: a box's shape for art, the 4:3 of a
+        // television picture for title screens and screenshots.
+        let aspect = image
+            .and_then(media::Asset::aspect)
+            .unwrap_or(if art { COVER.x / COVER.y } else { 4. / 3. })
+            .clamp(0.4, 2.5);
+        let id = self.id.with(("picture", index));
+        let (sense, accessible) = self.sense(ui, id, false);
+        let (_, rect) = ui.allocate_space(vec2(THUMB_HEIGHT * aspect, THUMB_HEIGHT));
+        let painter = ui.painter();
+        if index == 0 {
+            painter.rect_filled(rect, design::radius::SM, DARK.raised);
+            if model.cover.is_none_or(|cover| cover.opacity < 1.) {
+                cover::placeholder(
+                    painter,
+                    rect.shrink(space::SM),
+                    model.game.catalogue_system.info().short,
+                    "",
+                );
             }
-        });
+            if let Some(cover) = model.cover {
+                cover.paint(painter, rect);
+            }
+        } else if let Some(loaded) = image {
+            painter.rect_filled(rect, design::radius::SM, DARK.sunken);
+            loaded.paint(painter, rect);
+        } else {
+            Skeleton::new(rect.size(), crate::motion::Motion::REDUCED)
+                .radius(design::radius::SM)
+                .paint(painter, rect);
+        }
+        let current = model.is_current_backdrop(index);
+        if current {
+            // The backdrop's picture: an accent rule along its foot.
+            painter.hline(
+                rect.x_range().shrink(space::SM),
+                rect.bottom() - 2.,
+                egui::Stroke::new(2., DARK.accent_text),
+            );
+        }
+        let available = index == 0 || image.is_some();
+        let response = if available {
+            ui.interact(rect, id, sense)
+        } else {
+            ui.add_enabled_ui(false, |ui| ui.interact(rect, id, Sense::hover()))
+                .inner
+        }
+        .on_hover_text(label.as_str());
+        response.widget_info(|| WidgetInfo::labeled(egui::Role::Button, available, &label));
+        if current {
+            ui.ctx().accesskit_node_builder(id, |node| {
+                node.set_description(t!("library-viewer-current-backdrop"));
+            });
+        }
+        self.register(ui, &response, accessible && available);
+        design::focus_ring(ui, &response);
+        if self.state.picture_focus == Some(index) && !ui.is_sizing_pass() {
+            self.state.picture_focus = None;
+            response.request_focus();
+        }
+        if response.clicked() || (available && confirm && response.has_focus()) {
+            self.state.viewer = Some(index);
+            self.state.viewer_origin = index;
+            self.state.enter_viewer = true;
+        }
     }
 
     fn tabs(&mut self, ui: &mut Ui) -> Tab {
@@ -324,22 +402,29 @@ impl Panel<'_> {
         let slot = self.id.with("tabs");
         let selected = self.state.tab;
         ui.horizontal_wrapped(|ui| {
+            // Five labels at 12 px semibold measure about 237 px; with the
+            // compact padding (5 x 12 px) and 4 px gaps the row needs about
+            // 313 px, so it stays on one line in the default 360 px sidebar
+            // (336 px inner) with room for a scrollbar. Dragged to its
+            // narrowest, the row may wrap (UX-A5).
+            ui.spacing_mut().item_spacing.x = space::XS;
             ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
                 node.set_role(egui::Role::TabList);
-                node.set_label("Game details sections");
+                node.set_label(t!("library-details-sections"));
             });
             for tab in Tab::ALL {
                 let active = tab == selected;
-                let id = if active { slot } else { slot.with(tab.label()) };
+                let id = if active { slot } else { slot.with(tab.key()) };
                 let (sense, accessible) = self.sense(ui, id, false);
+                let label = tab.label();
                 let response = ui.add(
-                    Button::secondary(tab.label())
+                    Button::secondary(&label)
                         .small()
                         .compact()
                         .min_width(0.)
                         .interaction(id, if active { sense } else { Sense::CLICK }),
                 );
-                response.widget_info(|| WidgetInfo::labeled(egui::Role::Tab, true, tab.label()));
+                response.widget_info(|| WidgetInfo::labeled(egui::Role::Tab, true, &label));
                 ui.ctx()
                     .accesskit_node_builder(id, |node| node.set_selected(active));
                 if active {
@@ -371,10 +456,12 @@ impl Panel<'_> {
                 _ => Tone::Neutral,
             };
             ui.horizontal_wrapped(|ui| {
-                ui.label(text::help("Support"));
+                ui.label(text::help(t!("library-neogeo-support")));
                 Chip::new(&meta.support, tone).small().show(ui);
                 if meta.aes_only {
-                    Chip::new("AES only", Tone::Neutral).small().show(ui);
+                    Chip::new(&t!("library-neogeo-aes-only"), Tone::Neutral)
+                        .small()
+                        .show(ui);
                 }
             });
             if model.versions.len() > 1 {
@@ -384,14 +471,17 @@ impl Panel<'_> {
                     .find(|v| v.id == game.id)
                     .map_or(meta.set.as_str(), |v| v.label.as_str());
                 ui.horizontal(|ui| {
-                    ui.label(text::help("Version"));
+                    ui.label(text::help(t!("library-neogeo-version")));
                     egui::ComboBox::from_id_salt(self.id.with("neogeo_version"))
                         .selected_text(current_label)
                         .show_ui(ui, |ui| {
                             for version in model.versions {
-                                let prefix = if version.is_parent { "Parent" } else { "Clone" };
-                                let label =
-                                    format!("{} ({prefix} · {})", version.label, version.support);
+                                let label = t!(
+                                    "library-neogeo-version-choice",
+                                    version = version.label.as_str(),
+                                    kind = if version.is_parent { "parent" } else { "clone" },
+                                    support = version.support.as_str()
+                                );
                                 if ui.selectable_label(version.id == game.id, label).clicked()
                                     && version.id != game.id
                                 {
@@ -404,50 +494,111 @@ impl Panel<'_> {
             ui.add_space(space::XS);
         }
         let size = game.size_bytes.map(format_size);
-        let crc = model.hashes.map(|hashes| format!("{:08X}", hashes.crc32));
-        let sha = game.sha1.map(|hash| hex(&hash));
         let played = game
             .last_played
             .as_ref()
             .map(|played| played.label.as_str());
+        // Player-facing facts first; the title, system, region, year,
+        // publisher and compatibility sit above the tabs (UX-A5).
+        let size_name = t!("library-column-size");
+        let played_name = t!("library-column-last-played");
+        details_grid(
+            ui,
+            self.id.with("details grid"),
+            &[
+                (size_name.as_str(), size.as_deref()),
+                (played_name.as_str(), played),
+            ],
+        );
+        self.technical(ui, model);
+        self.developer_notes(ui, model);
+        select_version
+    }
+
+    /// Codes, paths, hashes and the board, folded under "Technical": closed
+    /// in the Player view, open in the Developer view. The view is part of
+    /// the id, so switching it applies that default (UX-A5).
+    fn technical(&mut self, ui: &mut Ui, model: &Model<'_>) {
+        let game = model.game;
+        let crc = model.hashes.map(|hashes| format!("{:08X}", hashes.crc32));
+        let sha = game.sha1.map(|hash| hex(&hash));
         let board = model.facts.and_then(|facts| facts.board.as_deref());
-        egui::Grid::new(self.id.with("details grid"))
-            .num_columns(2)
+        let names = [
+            t!("library-field-code"),
+            t!("library-field-header-name"),
+            t!("library-field-file"),
+            t!("library-field-board"),
+            t!("library-copy-hashes"),
+        ];
+        ui.add_space(space::SM);
+        let at = self.controls.len();
+        let fold = egui::CollapsingHeader::new(t!("library-details-technical"))
+            .id_salt((self.id, "technical", model.audience))
+            .default_open(model.audience.is_developer())
             .show(ui, |ui| {
-                for (name, value) in [
-                    ("Code", game.details.code.as_deref()),
-                    ("Size", size.as_deref()),
-                    ("Header name", game.details.header_name.as_deref()),
-                    ("File", game.details.file.as_deref()),
-                    ("CRC32", crc.as_deref()),
-                    ("SHA-1", sha.as_deref()),
-                    ("Board", board),
-                    ("Last played", played),
-                ] {
-                    ui.label(text::help(name));
-                    ui.add(egui::Label::new(value.unwrap_or("—")).truncate())
-                        .on_hover_text(value.unwrap_or("—"));
-                    ui.end_row();
+                details_grid(
+                    ui,
+                    self.id.with("technical grid"),
+                    &[
+                        (names[0].as_str(), game.details.code.as_deref()),
+                        (names[1].as_str(), game.details.header_name.as_deref()),
+                        (names[2].as_str(), game.details.file.as_deref()),
+                        ("CRC32", crc.as_deref()),
+                        ("SHA-1", sha.as_deref()),
+                        (names[3].as_str(), board),
+                    ],
+                );
+                if let Some(hashes) = model.hashes
+                    && self
+                        .button(
+                            ui,
+                            "copy hashes",
+                            Button::secondary(&names[4]).small(),
+                            false,
+                        )
+                        .clicked()
+                {
+                    ui.ctx().copy_text(hash_text(hashes));
                 }
             });
-        if let Some(hashes) = model.hashes
-            && self
+        // Up and Down reach the fold before what it holds.
+        let header = fold.header_response;
+        self.register(ui, &header, false);
+        if let Some(id) = self.controls.pop_if(|id| *id == header.id) {
+            self.controls.insert(at, id);
+        }
+    }
+
+    /// Guest diagnostics, quietly: the Player view's only trace of them,
+    /// and the Developer view's list after its toast closes (UX-A1). Each
+    /// keeps its Copy prompt.
+    fn developer_notes(&mut self, ui: &mut Ui, model: &Model<'_>) {
+        if model.developer_notes.is_empty() {
+            return;
+        }
+        ui.add_space(space::MD);
+        ui.label(text::label(t!("library-developer-notes")));
+        let copy = t!("library-developer-notes-copy");
+        for (index, card) in model.developer_notes.iter().enumerate() {
+            ui.add_space(space::XS);
+            ui.label(text::help(card.title.as_str()));
+            if self
                 .button(
                     ui,
-                    "copy hashes",
-                    Button::secondary("Copy hashes").small(),
+                    ("copy guest prompt", index),
+                    Button::secondary(&copy).small(),
                     false,
                 )
                 .clicked()
-        {
-            ui.ctx().copy_text(hash_text(hashes));
+            {
+                ui.ctx().copy_text(card.prompt.clone());
+            }
         }
-        select_version
     }
 
     fn hacks(&mut self, ui: &mut Ui, model: &Model<'_>) -> Option<GameListCommand> {
         let Some(database) = model.database.filter(|db| !db.hacks.is_empty()) else {
-            ui.label(text::help("No hacks listed."));
+            ui.label(text::help(t!("library-hacks-none")));
             return None;
         };
         let mut order: Vec<_> = database.hacks.iter().enumerate().collect();
@@ -464,9 +615,9 @@ impl Panel<'_> {
                 action = Some(GameListCommand::FindHack(model.game.id, index));
             }
             ui.label(text::help(if Some(hack.base_sha1) == model.game.sha1 {
-                "Made for your ROM"
+                t!("library-hack-matches")
             } else {
-                "Needs another dump"
+                t!("library-hack-other-dump")
             }));
         }
         action
@@ -474,12 +625,12 @@ impl Panel<'_> {
 
     fn saves(&mut self, ui: &mut Ui, model: &Model<'_>) {
         let Some(facts) = model.facts else {
-            ui.label(text::help("Checking save files…"));
+            ui.label(text::help(t!("library-saves-checking")));
             return;
         };
-        ui.label(format!(
-            "Save RAM   {}",
-            facts.save_ram.as_deref().unwrap_or("—")
+        ui.label(t!(
+            "library-saves-ram",
+            value = facts.save_ram.as_deref().unwrap_or("—")
         ));
         ui.horizontal_wrapped(|ui| {
             for (index, slot) in facts.slots.iter().enumerate() {
@@ -491,7 +642,7 @@ impl Panel<'_> {
                         let texture = self.state.texture(ui.ctx(), 100 + index, &slot.image);
                         paint_picture(ui, texture, rect);
                     }
-                    let label = ui.label(text::help(format!("Slot {}", index + 1)));
+                    let label = ui.label(text::help(t!("library-saves-slot", number = index + 1)));
                     if let Some(saved) = slot.as_ref().and_then(|slot| slot.saved.as_deref()) {
                         label.on_hover_text(saved);
                         ui.label(text::help(saved));
@@ -500,6 +651,18 @@ impl Panel<'_> {
             }
         });
     }
+}
+
+/// Name and value pairs, two columns; a missing value shows a dash.
+fn details_grid(ui: &mut Ui, id: Id, rows: &[(&str, Option<&str>)]) {
+    egui::Grid::new(id).num_columns(2).show(ui, |ui| {
+        for &(name, value) in rows {
+            ui.label(text::help(name));
+            ui.add(egui::Label::new(value.unwrap_or("—")).truncate())
+                .on_hover_text(value.unwrap_or("—"));
+            ui.end_row();
+        }
+    });
 }
 
 pub(in crate::game_list) fn disc_target_actions(
@@ -511,13 +674,13 @@ pub(in crate::game_list) fn disc_target_actions(
         return None;
     }
     let mut target = None;
-    ui.menu_button("Disc system", |ui| {
+    ui.menu_button(t!("library-disc-system"), |ui| {
         for (label, choice) in [
-            ("Detect automatically", DiscTargetChoice::Auto),
-            ("Use Mega CD", DiscTargetChoice::MegaCd),
-            ("Use 32X CD", DiscTargetChoice::X32Cd),
+            ("library-disc-auto", DiscTargetChoice::Auto),
+            ("library-disc-use-mega-cd", DiscTargetChoice::MegaCd),
+            ("library-disc-use-32x-cd", DiscTargetChoice::X32Cd),
         ] {
-            if ui.button(label).clicked() {
+            if ui.button(t!(label)).clicked() {
                 target = Some(choice);
                 ui.close();
             }
@@ -544,18 +707,26 @@ fn more_menu(ui: &Ui, trigger: &Response, model: &Model<'_>) -> Option<GameListC
                 }
                 let mut action = None;
                 if ui
-                    .add_enabled(!game.details.missing, egui::Button::new("Game settings"))
+                    .add_enabled(
+                        !game.details.missing,
+                        egui::Button::new(t!("library-game-settings")),
+                    )
                     .clicked()
                 {
                     action = Some(GameListCommand::GameSettings(game.id));
                 }
                 if ui
-                    .add_enabled(!game.details.missing, egui::Button::new("Find hacks"))
+                    .add_enabled(
+                        !game.details.missing,
+                        egui::Button::new(t!("library-find-rom-hacks")),
+                    )
                     .clicked()
                 {
                     action = Some(GameListCommand::FindHacks(game.id));
                 }
-                if game.supports_game_gear_link() && ui.button("Link two Game Gears").clicked() {
+                if game.supports_game_gear_link()
+                    && ui.button(t!("library-link-game-gears")).clicked()
+                {
                     action = Some(GameListCommand::LinkGameGears(game.id));
                 }
                 if let Some(target) = disc_target_actions(ui, game) {
@@ -568,7 +739,7 @@ fn more_menu(ui: &Ui, trigger: &Response, model: &Model<'_>) -> Option<GameListC
                 }
                 let show = ui.add_enabled(
                     game.details.file.is_some(),
-                    egui::Button::new("Show in folder"),
+                    egui::Button::new(t!("library-show-in-folder")),
                 );
                 if focus_first && game.details.missing && show.enabled() {
                     show.request_focus();
@@ -577,7 +748,7 @@ fn more_menu(ui: &Ui, trigger: &Response, model: &Model<'_>) -> Option<GameListC
                     action = Some(GameListCommand::Reveal(game.id));
                 }
                 if let Some(hashes) = model.hashes
-                    && ui.button("Copy hashes").clicked()
+                    && ui.button(t!("library-copy-hashes")).clicked()
                 {
                     ui.ctx().copy_text(hash_text(hashes));
                     trigger.request_focus();
@@ -606,11 +777,67 @@ fn cheats(ui: &mut Ui, model: &Model<'_>) {
             ui.label(&cheat.name);
         }
     } else {
-        ui.label(text::help("No cheats listed."));
+        ui.label(text::help(t!("library-cheats-none")));
     }
-    ui.label(text::help(
-        "Enable cheats while playing from View, then Cheats.",
-    ));
+    ui.label(text::help(t!("library-cheats-help")));
+}
+
+/// The hero's backdrop band: a soft gradient in the system's colour, the
+/// game's blurred and dimmed backdrop over it once it arrives, and a fade
+/// into the panel along the bottom, under the cover and the title. The
+/// gradient's lean comes from the title, so each game keeps its own.
+fn paint_backdrop(painter: &egui::Painter, band: Rect, model: &Model<'_>) {
+    let color = model.game.catalogue_system.info().color;
+    let strong = DARK.surface.lerp_to_gamma(color, 0.42);
+    let soft = DARK.surface.lerp_to_gamma(color, 0.12);
+    let lean = f32::from(
+        model
+            .game
+            .title
+            .bytes()
+            .fold(0_u8, |sum, byte| sum.wrapping_add(byte))
+            % 5,
+    ) / 10.;
+    let painter = painter.with_clip_rect(painter.clip_rect().intersect(band));
+    gradient(
+        &painter,
+        band,
+        [
+            strong,
+            strong.lerp_to_gamma(soft, lean + 0.3),
+            soft,
+            soft.lerp_to_gamma(strong, lean),
+        ],
+    );
+    if let Some(image) = model.backdrop {
+        image.paint_fill(&painter, band);
+    }
+    let fade = Rect::from_min_max(
+        egui::pos2(band.left(), band.bottom() - band.height() * 0.45),
+        band.max,
+    );
+    let clear = egui::Color32::TRANSPARENT;
+    gradient(&painter, fade, [clear, clear, DARK.surface, DARK.surface]);
+}
+
+/// Fills `rect` blending the colours at its corners: top left, top right,
+/// bottom right, bottom left.
+fn gradient(painter: &egui::Painter, rect: Rect, corners: [egui::Color32; 4]) {
+    let mut mesh = egui::Mesh::default();
+    for (point, color) in [
+        rect.left_top(),
+        rect.right_top(),
+        rect.right_bottom(),
+        rect.left_bottom(),
+    ]
+    .into_iter()
+    .zip(corners)
+    {
+        mesh.colored_vertex(point, color);
+    }
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    painter.add(egui::Shape::mesh(mesh));
 }
 
 pub(super) fn paint_picture(ui: &Ui, texture: &egui::TextureHandle, slot: Rect) {
@@ -628,48 +855,47 @@ pub(super) fn paint_picture(ui: &Ui, texture: &egui::TextureHandle, slot: Rect) 
 fn tested_by(record: &Compatibility) -> Option<String> {
     let short = |build: &str| build.chars().take(7).collect::<String>();
     let token = if record.tested_by.iter().any(|tester| tester == "human") {
-        let build = record
-            .human_build
-            .as_deref()
-            .map_or_else(String::new, |build| format!(" on build {}", short(build)));
-        let date = record
-            .updated_at
-            .as_deref()
-            .map_or_else(String::new, |date| format!(", {}", checked_date(date)));
-        format!("Checked by a person{build}{date}.")
+        let build = record.human_build.as_deref().map(short);
+        let date = record.updated_at.as_deref().map(checked_date);
+        match (build, date) {
+            (Some(build), Some(date)) => {
+                t!(
+                    "library-compat-checked-build-date",
+                    build = build,
+                    date = date
+                )
+            }
+            (Some(build), None) => t!("library-compat-checked-build", build = build),
+            (None, Some(date)) => t!("library-compat-checked-date", date = date),
+            (None, None) => t!("library-compat-checked"),
+        }
     } else if record.tested_by.iter().any(|tester| tester == "ai") || record.auto_build.is_some() {
-        let build = record
-            .auto_build
-            .as_deref()
-            .map_or_else(String::new, |build| format!(", on build {}", short(build)));
-        format!("Automatic check only{build}. Nobody has played it through yet.")
+        match record.auto_build.as_deref().map(short) {
+            Some(build) => t!("library-compat-automatic-build", build = build),
+            None => t!("library-compat-automatic"),
+        }
     } else {
-        return record
-            .auto_stale
-            .then(|| "Automatic result from an older build.".into());
+        return record.auto_stale.then(|| t!("library-compat-stale"));
     };
     Some(if record.auto_stale {
-        format!("{token} Automatic result from an older build.")
+        format!("{token} {}", t!("library-compat-stale"))
     } else {
         token
     })
 }
 
 fn checked_date(date: &str) -> String {
-    const MONTHS: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
     let date = date.split('T').next().unwrap_or(date);
     let mut parts = date.split('-');
     if let (Some(year), Some(month), Some(day)) = (
         parts.next(),
         parts
             .next()
-            .and_then(|month| month.parse::<usize>().ok())
-            .and_then(|month| MONTHS.get(month.checked_sub(1)?)),
+            .and_then(|month| month.parse::<u8>().ok())
+            .filter(|month| (1..=12).contains(month)),
         parts.next().and_then(|day| day.parse::<u8>().ok()),
     ) {
-        format!("{day} {month} {year}")
+        t!("library-compat-date", day = day, month = month, year = year)
     } else {
         date.to_owned()
     }
@@ -773,162 +999,6 @@ fn report_form(game: &Game, hashes: CartridgeHashes, log: Option<&str>) -> Strin
     )
 }
 
-fn track_time(sectors: u32) -> String {
-    let seconds = sectors / 75;
-    format!("{}:{:02}", seconds / 60, seconds % 60)
-}
-
-impl Panel<'_> {
-    fn soundtrack(&mut self, ui: &mut Ui, game: &Game) {
-        use super::Transport;
-        if game.details.missing {
-            ui.label("The game file is missing.");
-            return;
-        }
-        let Some((_, player)) = self
-            .state
-            .soundtrack
-            .clone()
-            .filter(|(id, _)| *id == game.id)
-        else {
-            ui.label("Looking for audio tracks…");
-            return;
-        };
-        if let Some(message) = &player.message {
-            ui.label(message);
-        }
-        let Some(track) = player.tracks.get(player.selected) else {
-            return;
-        };
-        let source = player.source_label.as_deref().unwrap_or("CD audio");
-        let selected_name = player
-            .track_names
-            .get(player.selected)
-            .and_then(Option::as_deref);
-        let selected_code = player.track_codes.get(player.selected).copied().flatten();
-        let heading = match (selected_name, selected_code) {
-            (Some(name), Some(code)) => format!("{name}   ·   ${code:02X} · {source}"),
-            (Some(name), None) => format!("{name}   ·   {source}"),
-            (None, Some(code)) => {
-                format!("Track {:02} (${code:02X})   ·   {source}", track.number)
-            }
-            (None, None) => format!("Track {:02}   ·   {source}", track.number),
-        };
-        ui.strong(heading);
-        ui.horizontal(|ui| {
-            ui.monospace(track_time(player.position));
-            let scrub = self.id.with(("seek", game.id, player.selected));
-            let mut pos = ui
-                .data(|d| d.get_temp::<u32>(scrub))
-                .unwrap_or(player.position);
-            ui.spacing_mut().slider_width = (ui.available_width() - 58.).max(60.);
-            let can_seek = player.seekable && !player.loading && track.sectors > 0;
-            let seek = ui.add_enabled(
-                can_seek,
-                egui::Slider::new(&mut pos, 0..=track.sectors.saturating_sub(1)).show_value(false),
-            );
-            self.register(ui, &seek, false);
-            ui.ctx()
-                .accesskit_node_builder(seek.id, |node| node.set_label("Track position"));
-            if seek.dragged() {
-                ui.data_mut(|d| d.insert_temp(scrub, pos));
-            } else if seek.changed() || seek.drag_stopped() {
-                ui.data_mut(|d| d.remove::<u32>(scrub));
-                self.state.transport = Some(Transport::Seek(pos));
-            }
-            ui.monospace(track_time(track.sectors));
-        });
-        self.transport_buttons(ui, &player);
-        ui.horizontal(|ui| {
-            let label = ui.label("Volume");
-            let mut volume = player.volume;
-            ui.spacing_mut().slider_width = (ui.available_width() - 65.).clamp(60., 170.);
-            let response = ui
-                .add(egui::Slider::new(&mut volume, 0..=100).suffix("%"))
-                .labelled_by(label.id);
-            self.register(ui, &response, false);
-            if response.changed() {
-                self.state.transport = Some(Transport::Volume(volume));
-            }
-        });
-        ui.separator();
-        for (index, item) in player.tracks.iter().enumerate() {
-            let name = player.track_names.get(index).and_then(Option::as_deref);
-            let code = player.track_codes.get(index).copied().flatten();
-            let duration = track_time(item.sectors);
-            let label = match (name, code) {
-                (Some(name), _) => format!("{:02}. {name}     {duration}", item.number),
-                (None, Some(code)) => {
-                    format!("Track {:02} (${code:02X})     {duration}", item.number)
-                }
-                (None, None) => format!("Track {:02}     {duration}", item.number),
-            };
-            let button = if index == player.selected {
-                Button::secondary(&label)
-            } else {
-                Button::ghost(&label)
-            };
-            if self
-                .button(
-                    ui,
-                    ("track", index),
-                    button.small().min_width(ui.available_width()),
-                    false,
-                )
-                .clicked()
-            {
-                self.state.transport = Some(Transport::Play(index));
-            }
-        }
-    }
-
-    fn transport_buttons(&mut self, ui: &mut Ui, player: &super::Soundtrack) {
-        use super::Transport;
-        ui.horizontal_wrapped(|ui| {
-            let count = player.tracks.len();
-            for (key, label, action) in [
-                (
-                    "prev",
-                    "Prev",
-                    Transport::Play((player.selected + count - 1) % count),
-                ),
-                (
-                    "toggle",
-                    if player.playing {
-                        "Pause"
-                    } else {
-                        "Play track"
-                    },
-                    Transport::Toggle,
-                ),
-                ("stop", "Stop", Transport::Stop),
-                (
-                    "next",
-                    "Next",
-                    Transport::Play((player.selected + 1) % count),
-                ),
-                (
-                    "repeat",
-                    if player.repeat { "Repeat on" } else { "Repeat" },
-                    Transport::Repeat,
-                ),
-            ] {
-                if self
-                    .button(
-                        ui,
-                        key,
-                        Button::secondary(label).small().compact().min_width(0.),
-                        false,
-                    )
-                    .clicked()
-                {
-                    self.state.transport = Some(action);
-                }
-            }
-        });
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -962,6 +1032,8 @@ mod tests {
             system: None,
             region: Some("USA".into()),
             size_bytes: Some(4096),
+            date_added: None,
+            favourite: false,
             last_played: None,
             sha1: None,
             details: CartridgeDetails::default(),

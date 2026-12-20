@@ -6,7 +6,7 @@ use top_runtime::{
     config::Config,
     input::{self, Control, InputProvider, Layout, Profile, ProfileBindings},
 };
-use top_ui::settings::{BindingRow, BindingTarget, DeviceCatalog, PortBindings};
+use top_ui::settings::{BindingRow, BindingTarget, DeviceCatalog, PeripheralChoice, PortBindings};
 
 /// Older SC configs stored USB usages in a separate table. Move each contact to
 /// the same rows the editor and polling code use, preserving disabled contacts.
@@ -264,12 +264,15 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             .filter(|p| profiles.contains(p))
             .map(|profile| self.profile_section(profile, self.profile_port(profile), game));
         DeviceCatalog {
-            ports: self
-                .input_profile
-                .filter(|_| selected.is_some())
-                .map_or_else(Vec::new, |p| ports(p).to_vec()),
             port: self.input_profile.map_or(0, |p| self.profile_port(p)),
-            choices: profiles.into_iter().map(|p| (group(p), p.name())).collect(),
+            choices: profiles
+                .into_iter()
+                .map(|p| PeripheralChoice {
+                    section: group(p),
+                    name: p.name(),
+                    ports: ports(p),
+                })
+                .collect(),
             selected,
         }
     }
@@ -397,13 +400,12 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             return;
         }
         if control == Control::Key(0x29) {
-            self.settings_window.finish_capture("Cancelled.");
+            self.finish_controls_capture("Cancelled.");
             return;
         }
         if let Some(layout) = pads::layout(profile) {
             if control == Control::Key(0x2b) {
-                self.settings_window
-                    .finish_capture("Tab moves between controls.");
+                self.finish_controls_capture("Tab moves between controls.");
                 return;
             }
             let game = self.settings_window.game();
@@ -422,19 +424,17 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             }
             pads::store(&mut self.config.settings, profile, game, &before, &after);
             self.bindings_changed();
-            self.settings_window.finish_capture("Binding updated.");
+            self.finish_controls_capture("Binding updated.");
             return;
         }
         if profile.is_md_keyboard() && !control.is_key() {
-            self.settings_window
-                .finish_capture("Press a physical keyboard key.");
+            self.finish_controls_capture("Press a physical keyboard key.");
             return;
         }
         if profile == Profile::ScKeyboard
             && matches!(control, Control::Key(k) if k != 0x4c && top_runtime::input::sc_reserved_usage(k))
         {
-            self.settings_window
-                .finish_capture("This key is reserved by the host.");
+            self.finish_controls_capture("This key is reserved by the host.");
             return;
         }
         let clear = if profile == Profile::ScKeyboard && action == 0x70 {
@@ -457,7 +457,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             serde_json::to_string(&control).expect("serializable control"),
         );
         self.bindings_changed();
-        self.settings_window.finish_capture("Binding updated.");
+        self.finish_controls_capture("Binding updated.");
     }
 
     pub(super) fn reset_profile(&mut self, row: Option<usize>) {

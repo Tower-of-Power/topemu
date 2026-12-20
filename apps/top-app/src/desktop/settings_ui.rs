@@ -18,7 +18,7 @@ use top_ui::{
 };
 
 use super::{Desktop, Running, playback};
-use crate::{launch, load_error, settings, shading::SHADER_KEY};
+use crate::{launch, load_error, settings, shading};
 
 fn cartridge_board(
     page: &mut CartridgePage,
@@ -130,7 +130,52 @@ fn a2600_scheme(
     }
 }
 
+/// The interface language a config value asks for, resolved against the
+/// system locale when it is Auto (ADR-0023).
+pub(super) fn interface_locale(language: &str) -> top_i18n::LocaleSnapshot {
+    top_i18n::LocaleSnapshot::resolve(top_i18n::LanguageSetting::from_config(language))
+}
+
 impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
+    /// Save the interface language and draw the next pass in it. No
+    /// restart: the bridge binds the new snapshot for every later pass.
+    pub(super) fn set_language(&mut self, language: top_i18n::LanguageSetting) {
+        self.diagnostic(format_args!(
+            "Interface language set to {}",
+            match language {
+                top_i18n::LanguageSetting::Auto => "Auto",
+                top_i18n::LanguageSetting::Locale(locale) => locale.tag(),
+            }
+        ));
+        language
+            .config_value()
+            .clone_into(&mut self.config.settings.language);
+        self.save_config();
+        self.bridge
+            .set_locale(interface_locale(&self.config.settings.language));
+        self.refresh_font_fallbacks();
+    }
+
+    /// Install the CJK fallback faces for the interface locale: the system
+    /// faces with the locale's script first, and a verified font pack from
+    /// `<data root>/fonts/packs/` when the host lacks that script. Offline:
+    /// nothing is downloaded, and a missing or rejected pack leaves the
+    /// bundled Japanese face and the system faces in place.
+    pub(super) fn refresh_font_fallbacks(&self) {
+        let tag = self.bridge.locale().locale().tag();
+        let dir = self
+            .folders
+            .path(top_ui::settings::DataFolder::Root, &self.config.settings)
+            .join("fonts")
+            .join("packs");
+        let packs = super::fonts::PackCache::new(dir, &super::fonts::Offline);
+        let (faces, problem) = super::fonts::cjk_fallbacks(tag, &packs);
+        self.bridge.set_font_fallbacks(faces);
+        if let Some(problem) = problem {
+            self.diagnostic(format_args!("CJK font pack: {problem}"));
+        }
+    }
+
     pub(super) fn set_master_volume(&mut self, volume: top_runtime::MasterVolume) {
         self.config.settings.master_volume = volume;
         if let Some(game) = &self.game {
@@ -264,6 +309,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     self.config.settings.master_volume.muted,
                 ));
             }
+            SettingsEdit::AudioDriver(driver) => self.set_audio_driver(driver),
+            SettingsEdit::AudioDevice(device) => self.set_audio_device(device),
+            SettingsEdit::AudioLatency(milliseconds) => self.set_audio_latency(milliseconds),
+            SettingsEdit::Vsync(enabled) => self.set_vsync(enabled),
             SettingsEdit::SaveDiagnosticLogs(enabled) => self.set_diagnostic_logs(enabled),
             SettingsEdit::AudioMuted(muted) => {
                 self.set_master_volume(top_runtime::MasterVolume::new(
@@ -277,6 +326,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 }
             }
             SettingsEdit::ChangeXbandGame => self.change_xband_game(),
+            SettingsEdit::Language(language) => self.set_language(language),
             SettingsEdit::RewindEnabled(enabled) => {
                 self.playback_edit(playback::REWIND_ENABLED, enabled.to_string());
             }
@@ -336,6 +386,15 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     }
                     self.cartridge_page = None;
                 }
+            }
+            SettingsEdit::Audience(audience) => self.set_audience(audience),
+            SettingsEdit::StartInLivingRoom(enabled) => {
+                self.config.settings.start_in_living_room = enabled;
+                self.save_config();
+            }
+            SettingsEdit::LivingRoomSounds(enabled) => {
+                self.config.settings.living_room_sounds = enabled;
+                self.save_config();
             }
             SettingsEdit::CartridgeBoard { game, choice } => {
                 if choice == AUTO_BOARD {
@@ -734,14 +793,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         } else {
             &mut self.config.settings.options
         };
-        let shader = matches!(
-            change.key.as_str(),
-            SHADER_KEY
-                | crate::shading::DITHER_MD
-                | crate::shading::DITHER_SMS
-                | crate::shading::DITHER_32X
-                | crate::shading::DITHER_GG
-        );
+        // `shader`, a system's `shader.<system id>` (#1223) and the dither
+        // rows are the desktop's own presentation choices.
+        let shader = shading::is_shader_key(&change.key)
+            || matches!(
+                change.key.as_str(),
+                shading::DITHER_MD | shading::DITHER_SMS | shading::DITHER_32X | shading::DITHER_GG
+            );
         let ngcd_run_ahead = change.key == top_session::NGCD_RUN_AHEAD_KEY;
         let neogeo_crop = change.key == top_session::NEOGEO_CROP_304_KEY;
         let neogeo_dip_bit = match change.key.as_str() {
@@ -776,7 +834,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             self.publish_library();
         }
         if shader {
-            // The desktop draws it; the session has no such option.
+            // The desktop draws it; the session has no such option. The
+            // running game re-reads its own system's entry, so an edit for
+            // another system leaves its picture as it is.
             self.refresh_shader();
             return Ok(());
         }
@@ -802,8 +862,6 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if desktop_only {
             if turns_off && self.shell.guest_diagnostic().is_some() {
                 self.shell.clear_guest_diagnostic();
-                self.guest.waiting.clear();
-                self.guest_closed();
             }
             return Ok(());
         }
@@ -917,7 +975,7 @@ pub(super) fn running_system(game: &Running) -> System {
     } else if game.is_pbc() {
         System::MegaDrive
     } else {
-        crate::shading::system_for_family(game.family)
+        shading::system_for_family(game.family)
     }
 }
 
@@ -934,6 +992,8 @@ pub(super) fn open_settings(
         return;
     }
     if output.commands.contains(&ShellCommand::OpenControls) {
+        // All Games and Unidentified have no Controls tab of their own: open
+        // Mega Drive's, as the BIOS shortcut below does (UX-A7 #1222 nit 3).
         let system = game.map_or_else(
             || {
                 if matches!(library_system, System::All | System::Unidentified) {

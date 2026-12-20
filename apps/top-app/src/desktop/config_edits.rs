@@ -478,6 +478,42 @@ fn a_game_setting_touches_only_its_line() {
     assert_eq!(saved(&path), region.replacen("future_flag = true\n", "", 1));
 }
 
+/// A system's global shader entry (#1223) is one quoted, dotted key in
+/// `[options]`: it reads back as written, and removing it leaves the file
+/// as it was.
+#[test]
+fn a_system_shader_entry_touches_only_its_line() {
+    let (_scratch, mut app, path) = open("system-shader");
+    let key = crate::shading::shader_key(top_ui::game_list::System::NeoGeoCd);
+    let change = |value: Option<&str>| SettingsChange {
+        game: None,
+        key: key.into(),
+        value: value.map(str::to_owned),
+        apply: ApplySetting::Stored,
+    };
+    app.apply(change(Some("scanlines"))).unwrap();
+    app.config.save().unwrap();
+    let written = saved(&path);
+    assert!(
+        written.contains(r#""shader.snk.ngcd" = "scanlines""#),
+        "{written}"
+    );
+    let reloaded = ConfigFile::open(path.clone()).unwrap();
+    assert_eq!(
+        reloaded.settings.options.get(key).map(String::as_str),
+        Some("scanlines")
+    );
+    assert!(
+        !reloaded
+            .settings
+            .options
+            .contains_key(crate::shading::SHADER_KEY)
+    );
+    app.apply(change(None)).unwrap();
+    app.config.save().unwrap();
+    assert_eq!(saved(&path), FIXTURE);
+}
+
 /// A game's cartridge board: its line changes or goes, and the others,
 /// one of them a value this build cannot read, stay.
 #[test]

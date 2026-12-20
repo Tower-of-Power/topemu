@@ -1,11 +1,51 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Desktop shell layout and intents. The host owns the session, slot files,
 //! device settings and the game image drawn beneath these meshes.
+//!
+//! The menus, the hotkeys and the panels follow one gate,
+//! [`ShellModel::audience`]: the `Player` view hides the debugger, the
+//! frame-stepping keys, the viewers and the developer tools, and those keys
+//! send nothing; the `Developer` view shows every command (UX-A1, #1032).
+//!
+//! Quiet play (UX-A3, #1034, plan r3 §2.1 F1–F4): the toolbar offers only
+//! what the moment can use, the library's few commands or the session's
+//! transport and state. While a game runs in the `Player` view the toolbar
+//! is off and the menu bar steps aside: it shows over the picture when play
+//! starts, while the pointer is at the window's top edge or over it, while
+//! a menu is open and while Alt is held. The status bar then lists only
+//! what is abnormal or active. The `Developer` view keeps every bar and
+//! every chip.
+//!
+//! Quick menu and background session (UX-A4, #1035, plan r3 §2.6 K1–K3,
+//! ADR-0024 §6). The host owns the session flow: it opens the quick menu
+//! ([`ShellModel::quick_menu`]), owns the pause it takes, and keeps a game
+//! sent "Back to library" in the model ([`ShellModel::background`]) while
+//! the library is drawn in front with a "Now playing" strip. Escape and
+//! Guide follow one order while a game is in front:
+//!
+//! 1. A host window or dialog ([`ShellModel::host_overlay`]), a menu or
+//!    popup, the slot picker or a focused text field takes them first.
+//! 2. Then "Hide interface (for capture)" is left.
+//! 3. Then the quick menu opens ([`ShellCommand::OpenQuickMenu`]); with it
+//!    open, they resume ([`ShellCommand::CloseQuickMenu`]).
+//!
+//! Escape never leaves fullscreen while a game runs: the Fullscreen hotkey
+//! (F11, and Alt+Enter or Ctrl+Cmd+F on macOS) does.
+//!
+//! Command palette (UX-A6, #1037). Ctrl+K (⌘K on macOS) opens a searchable
+//! list of every command the view offers ([`Shell::palette_entries`]),
+//! filtered by the same Audience gate. While it is open it takes Escape
+//! before step 3 above: Escape closes the palette, never opening the quick
+//! menu. It does not open over a host window, the quick menu, a menu, the
+//! slot picker, a text field or capture mode.
 
+mod audience;
 pub mod cheats;
 mod compare;
 mod console;
+mod palette;
 pub mod performance;
+mod quick_menu;
 mod slots;
 mod status;
 mod tape;
@@ -19,15 +59,22 @@ use top_gfx::{Rect, Rotation, Scaling, viewport};
 use top_host_api::Ratio;
 
 use crate::design;
-use crate::game_list::{GameId, GameList, GameListCommand};
+use crate::game_list::{ConsoleBoot, GameId, GameList, GameListCommand};
+use crate::motion::Motion;
+pub use audience::Audience;
 pub use compare::{CompareCommand, CompareModel, CompareSide, Screen};
 pub use console::{ConsoleReading, ConsoleSwitch};
+pub use palette::{
+    CommandPalette, PALETTE_SHORTCUT, PaletteAction, PaletteEntry, PaletteOutcome, PaletteSection,
+};
+pub use quick_menu::{QuickMenu, QuickMenuChoice, QuickMenuItem, QuickMenuModel};
 use slots::SlotPicker;
 pub use slots::{SLOT_COUNT, SavedSlot, SlotNumber, SlotThumbnail};
 pub use status::{
     AudioBand, AudioState, BoardReading, BoardSource, DiscKind, DiscReading, NeoGeoBoardReading,
     ShellStatus, SpeedBand, SpeedReading,
 };
+use top_i18n::t;
 
 #[derive(Clone, Copy, Debug)]
 pub struct GameVideo {
@@ -45,16 +92,27 @@ pub struct RunningGame<'a> {
     /// The machine is at the end of a complete field, where a slot can be
     /// saved. A stop inside a field is not (`top_runtime::Status::slot_ready`).
     pub slot_ready: bool,
+    /// The host stopped inside a field for the debugger (a breakpoint or
+    /// an instruction step), or cannot queue a save for this screen: a save
+    /// without a picture waits for Advance frame (UX-A3).
+    pub debug_stop: bool,
     pub video: Option<GameVideo>,
     pub slots: &'a [Option<SavedSlot<'a>>; SLOT_COUNT],
 }
 
 /// Why Save is unavailable: no completed picture at this cut. That is a
 /// stop inside a field, and also the cut right after a load, where the
-/// machine is at a field boundary but the picture is gone (Q89). The menu
-/// item and a host's notice for the save key say this.
+/// machine is at a field boundary but the picture is gone (Q89). A save
+/// asked for then is queued and written at the next completed field
+/// (UX-A3); only the Developer view's stop inside the debugger, where the
+/// next field waits for Advance frame, refuses it with this reason. The
+/// menu item and a host's notice for the save key say it.
+///
+/// This is the `en-US` text of `shell-save-needs-picture`; the shell draws
+/// the message in the interface language (UX-B1).
 pub const SAVE_NEEDS_PICTURE: &str = "Save needs a completed picture. Choose Advance frame first.";
-/// The same reason, inside the slot picker.
+/// The same reason, inside the slot picker: the `en-US` text of
+/// `shell-save-needs-picture-in-picker`.
 pub const SAVE_NEEDS_PICTURE_IN_PICKER: &str =
     "Save needs a completed picture. Close this dialog and choose Advance frame.";
 
@@ -76,6 +134,103 @@ pub struct ShellModel<'a> {
     pub fullscreen: bool,
     /// A transient message from the host, such as a save result.
     pub notice: Option<Notice<'a>>,
+    /// Who the interface is for. The one gate for every developer command;
+    /// emulation never reads it.
+    pub audience: Audience,
+    /// The player's resolved motion preference. Quiet play's bars appear
+    /// and leave at once with reduced motion.
+    pub motion: Motion,
+    /// The host's quick menu is open over the game (UX-A4). The host owns
+    /// it and the pause it holds; the shell draws it and reports choices.
+    pub quick_menu: Option<QuickMenuModel>,
+    /// The game went "Back to library": it stays in [`Self::game`] (paused,
+    /// alive, shared with every command and the status line) while the
+    /// library is drawn in front with a "Now playing" strip naming this
+    /// title. Its picture is not drawn.
+    pub background: Option<&'a str>,
+    /// A window or dialog the host draws later in the pass (settings, a
+    /// prompt) is open. Escape and the controller are its first, so the
+    /// shell neither opens nor drives the quick menu (UX-A4).
+    pub host_overlay: bool,
+}
+
+impl ShellModel<'_> {
+    /// Quiet play (UX-A3): the Player view while a game runs, not paused.
+    /// The toolbar is off and the menu bar shows only when asked for.
+    #[must_use]
+    pub fn quiet_play(&self) -> bool {
+        !self.audience.is_developer()
+            && self.background.is_none()
+            && self.game.is_some_and(|game| !game.paused)
+    }
+
+    /// The game is stopped inside a field in the Developer view: a save has
+    /// no completed picture and the next one waits for Advance frame, so
+    /// Save is refused with [`SAVE_NEEDS_PICTURE`]. Anywhere else a save
+    /// without a picture is queued for the next completed field (UX-A3).
+    #[must_use]
+    pub fn save_needs_advance(&self) -> bool {
+        self.audience.is_developer()
+            && self
+                .game
+                .is_some_and(|game| game.paused && !game.slot_ready && game.debug_stop)
+    }
+}
+
+/// When the developer commands can act: one answer for the Debug menu and
+/// the command palette (UX-A6), so the two never disagree.
+impl ShellModel<'_> {
+    /// Debug → Open debugger.
+    fn debugger_available(&self) -> bool {
+        self.game.is_some()
+            && !self.status.integrity
+            && self
+                .status
+                .cd
+                .is_none_or(|disc| matches!(disc.kind, DiscKind::X32Cd { .. } | DiscKind::NeoGeoCd))
+            && self.status.linked_gg.is_none()
+    }
+
+    /// Debug → Enable or Disable integrity mode.
+    fn integrity_available(&self) -> bool {
+        self.game.is_some() && self.status.cd.is_none() && self.status.linked_gg.is_none()
+    }
+
+    /// A Power Base Converter runs the game: no event viewer, no palette.
+    fn converter(&self) -> bool {
+        self.status
+            .board
+            .is_some_and(|board| board.source == BoardSource::Converter)
+    }
+
+    /// Debug → Event viewer, or Close event viewer.
+    fn events_available(&self) -> bool {
+        self.game.is_some()
+            && !self.converter()
+            && (self.status.events_open || !self.status.integrity)
+            && self
+                .status
+                .cd
+                .is_none_or(|disc| disc.kind != DiscKind::MegaLd)
+            && self.status.linked_gg.is_none()
+    }
+
+    /// Debug → one VDP viewer.
+    fn vdp_available(&self, viewer: crate::vdp::Viewer) -> bool {
+        self.game.is_some()
+            && !self.status.integrity
+            && self.status.cd.is_none()
+            && self.status.linked_gg.is_none()
+            && !(self.converter() && viewer == crate::vdp::Viewer::Palette)
+    }
+}
+
+impl<'a> ShellModel<'a> {
+    /// The running game when it is in front: not sent back to the library.
+    #[must_use]
+    pub fn game_in_front(&self) -> Option<RunningGame<'a>> {
+        self.game.filter(|_| self.background.is_none())
+    }
 }
 
 /// A game being loaded: from the click until it runs or is refused. The
@@ -115,24 +270,32 @@ pub fn launching_label(launching: &Launching) -> String {
         // Truncation: the counter shows completed seconds.
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let seconds = launching.elapsed as u64;
-        format!("Loading {}… {seconds} s", launching.title)
+        t!(
+            "shell-chip-loading-seconds",
+            title = launching.title.as_str(),
+            seconds = seconds
+        )
     } else {
-        format!("Loading {}…", launching.title)
+        t!("shell-chip-loading", title = launching.title.as_str())
     }
 }
 
-/// The open guest diagnostic and which of its two modals is showing.
+/// The guest diagnostics the running game has reported (frontend.md,
+/// "Guest diagnostics"). Nothing pauses the game or takes the input: the
+/// Developer view shows the newest card as a toast, and every view lists
+/// the cards in the game's Details as notes for developers.
 #[derive(Debug)]
-struct GuestOpen {
-    /// The game that reported it. A card never outlives its game.
+struct GuestNotes {
+    /// The game that reported them. The toast never outlives its game.
     game: GameId,
-    card: GuestCard,
-    developer: bool,
+    cards: Vec<GuestCard>,
+    /// The Developer view's toast shows the newest card until it is closed.
+    toast: bool,
     copied_until: f64,
 }
 
 /// A known homebrew mistake that real hardware rejects (frontend.md,
-/// "Guest diagnostics"). The developer view's title, explanation and prompt.
+/// "Guest diagnostics"). The developer card's title, explanation and prompt.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GuestCard {
     pub title: String,
@@ -158,7 +321,17 @@ pub struct GgPresentation {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ShellCommand {
     OpenMusic,
+    /// Bring the game running in the background back in front (UX-A4):
+    /// the "Now playing" strip's Resume and the Game menu's Return to game.
     ReturnToGame,
+    /// Escape or Guide over a game in front with nothing else to close:
+    /// open the quick menu, which pauses the game (UX-A4).
+    OpenQuickMenu,
+    /// Leave the quick menu: Resume, Escape, East or Guide. The host
+    /// restores the pause the player had before it opened.
+    CloseQuickMenu,
+    /// Keep the session alive and paused and show the library in front.
+    BackToLibrary,
     CdTray(bool),
     CdDisc(u32),
     ImportCdBram,
@@ -194,6 +367,8 @@ pub enum ShellCommand {
     DiscTarget(GameId, crate::game_list::DiscTargetChoice),
     /// Show the folder picker and add the folders to the library.
     AddLibraryFolder,
+    /// Save the interface language and switch to it (ADR-0023).
+    SetLanguage(top_i18n::LanguageSetting),
     RefreshLibrary,
     OpenGame,
     CloseGame,
@@ -240,12 +415,40 @@ pub enum ShellCommand {
     TogglePerformanceRecording,
     /// Try the chosen shader preset again after it was turned off.
     RetryShader,
-    /// The player closed the guest diagnostic; the shell has closed it.
-    DismissGuestNotice,
+    /// Switch the interface between the Player and Developer views. The
+    /// host stores the choice and passes it back in [`ShellModel::audience`].
+    SetAudience(Audience),
     /// Choose a game to run beside the current one (issue #291).
     CompareWithGame,
     /// A command of the compare view's middle column.
     Compare(CompareCommand),
+    /// Store the backdrop the player chose for a library game in the
+    /// picture viewer (UX-C3), in `[library_view.backdrops]`.
+    SetLibraryBackdrop(GameId, crate::game_list::BackdropChoice),
+    /// Start a library game, then continue from one of its save states
+    /// once it runs (UX-D2, ADR-0024 §2.1): the newest readable slot when
+    /// `slot` is `None`. The host checks that the state is the one the
+    /// player chose and belongs to the session it started before loading
+    /// it; otherwise the game keeps its fresh start and the player is told.
+    ResumeFromState {
+        game: GameId,
+        slot: Option<SlotNumber>,
+    },
+    /// Mark or unmark a library game as a favourite (UX-D2). The host
+    /// stores it and publishes the library again.
+    ToggleFavourite(GameId),
+    /// Arrange the debugger workspace for a layout preset, opening it first
+    /// (UX-A6). Developer view only: the command palette's Debug section.
+    DebuggerPreset(crate::debugger::DebuggerPreset),
+    /// Show the living room (UX-D5, ADR-0024 §10): View → Living room and
+    /// the command palette. The host remembers whether the window was
+    /// fullscreen, goes fullscreen and keeps the selection and any running
+    /// session.
+    EnterLivingRoom,
+    /// Leave the living room for the desktop: its Home menu's Switch to
+    /// desktop (UX-D5). The host restores the window's earlier fullscreen
+    /// state and keeps the selection and any running session.
+    SwitchToDesktop,
 }
 
 fn is_function_key(key: egui::Key) -> bool {
@@ -266,6 +469,10 @@ fn library_command(command: GameListCommand) -> ShellCommand {
         GameListCommand::DiscTarget(id, target) => ShellCommand::DiscTarget(id, target),
         GameListCommand::AddFolder => ShellCommand::AddLibraryFolder,
         GameListCommand::Refresh => ShellCommand::RefreshLibrary,
+        GameListCommand::Language(language) => ShellCommand::SetLanguage(language),
+        GameListCommand::SetAudience(audience) => ShellCommand::SetAudience(audience),
+        GameListCommand::StartConsole(boot) => console_command(boot),
+        GameListCommand::SetBackdrop(id, choice) => ShellCommand::SetLibraryBackdrop(id, choice),
     }
 }
 
@@ -326,11 +533,39 @@ pub enum Hotkey {
     NeoGeoTest,
     /// Neo Geo MVS Service button (no default key).
     NeoGeoService,
+    /// Enter or leave fullscreen (UX-A4): F11, and the platform's own
+    /// shortcuts besides ([`fullscreen_aliases`]). Escape never does it
+    /// while a game runs: Escape opens the quick menu.
+    Fullscreen,
+}
+
+/// Shortcuts that toggle fullscreen besides the [`Hotkey::Fullscreen`]
+/// binding: Alt+Enter everywhere, and Ctrl+Cmd+F on macOS, as the system's
+/// own apps do. A binding of another action to one of them wins; the
+/// aliases are fixed and listed nowhere else (UX-A4, plan r3 §2.6 K3).
+#[must_use]
+pub fn fullscreen_aliases() -> Vec<KeyboardShortcut> {
+    let mut aliases = vec![KeyboardShortcut::new(
+        egui::Modifiers::ALT,
+        egui::Key::Enter,
+    )];
+    if cfg!(target_os = "macos") {
+        aliases.push(KeyboardShortcut::new(
+            egui::Modifiers {
+                ctrl: true,
+                mac_cmd: true,
+                command: true,
+                ..egui::Modifiers::NONE
+            },
+            egui::Key::F,
+        ));
+    }
+    aliases
 }
 
 impl Hotkey {
     /// Every action, in the order menus and the Hotkeys page list them.
-    pub const ALL: [Self; 28] = [
+    pub const ALL: [Self; 29] = [
         Self::Reset,
         Self::TogglePause,
         Self::AdvanceFrame,
@@ -359,6 +594,7 @@ impl Hotkey {
         Self::NeoGeoCoin2,
         Self::NeoGeoTest,
         Self::NeoGeoService,
+        Self::Fullscreen,
     ];
 
     /// A stable name for the config file.
@@ -378,6 +614,7 @@ impl Hotkey {
             Self::NeoGeoCoin2 => "neogeo_coin2",
             Self::NeoGeoTest => "neogeo_test",
             Self::NeoGeoService => "neogeo_service",
+            Self::Fullscreen => "fullscreen",
             Self::VolumeDown => "volume_down",
             Self::Reset => "reset",
             Self::TogglePause => "toggle_pause",
@@ -396,7 +633,46 @@ impl Hotkey {
         }
     }
 
-    /// The action's name, as a binding table lists it.
+    /// The action's name in the interface language (UX-B1): the menus, the
+    /// command palette and the Hotkeys page. [`Self::title`] stays the
+    /// stable English name for logs and the host's notices.
+    #[must_use]
+    pub fn name(self) -> String {
+        t!(match self {
+            Self::JustifierReload => "shell-hotkey-justifier-reload",
+            Self::VolumeUp => "shell-hotkey-volume-up",
+            Self::CycleMarsView => "shell-hotkey-cycle-32x-view",
+            Self::GameReset => "shell-hotkey-console-game-reset",
+            Self::ConsoleSelect => "shell-hotkey-console-select",
+            Self::ConsoleColour => "shell-hotkey-console-tv-type",
+            Self::LeftDifficulty => "shell-hotkey-console-left-difficulty",
+            Self::RightDifficulty => "shell-hotkey-console-right-difficulty",
+            Self::PocketPower => "shell-hotkey-pocket-power",
+            Self::NeoGeoCoin1 => "shell-hotkey-neogeo-coin1",
+            Self::NeoGeoCoin2 => "shell-hotkey-neogeo-coin2",
+            Self::NeoGeoTest => "shell-hotkey-neogeo-test",
+            Self::NeoGeoService => "shell-hotkey-neogeo-service",
+            Self::Fullscreen => "shell-hotkey-fullscreen",
+            Self::VolumeDown => "shell-hotkey-volume-down",
+            Self::Reset => "shell-hotkey-reset",
+            Self::TogglePause => "shell-hotkey-toggle-pause",
+            Self::AdvanceFrame => "shell-hotkey-advance-frame",
+            Self::RewindField => "shell-hotkey-rewind-field",
+            Self::RewindHold => "shell-hotkey-rewind-hold",
+            Self::FastForwardHold => "shell-hotkey-fast-forward-hold",
+            Self::FastForwardToggle => "shell-hotkey-fast-forward-toggle",
+            Self::LoadSlot => "shell-hotkey-load-slot",
+            Self::SaveSlot => "shell-hotkey-save-slot",
+            Self::PreviousSlot => "shell-hotkey-previous-slot",
+            Self::NextSlot => "shell-hotkey-next-slot",
+            Self::Continue => "shell-hotkey-continue",
+            Self::StepInstruction => "shell-hotkey-step-instruction",
+            Self::Screenshot => "shell-hotkey-screenshot",
+        })
+    }
+
+    /// The action's stable English name, as logs and the host's notices
+    /// give it. The interface shows [`Self::name`].
     #[must_use]
     pub const fn title(self) -> &'static str {
         match self {
@@ -413,6 +689,7 @@ impl Hotkey {
             Self::NeoGeoCoin2 => "Neo Geo Coin 2",
             Self::NeoGeoTest => "Neo Geo Test switch",
             Self::NeoGeoService => "Neo Geo Service button",
+            Self::Fullscreen => "Fullscreen",
             Self::VolumeDown => "Volume down",
             Self::Reset => "Reset",
             Self::TogglePause => "Pause / Resume",
@@ -431,15 +708,43 @@ impl Hotkey {
         }
     }
 
+    /// Frame stepping and the debugger's run keys: only the Developer view
+    /// lists them, and only there do their keys send a command.
+    #[must_use]
+    pub const fn developer_only(self) -> bool {
+        matches!(
+            self,
+            Self::AdvanceFrame | Self::RewindField | Self::Continue | Self::StepInstruction
+        )
+    }
+
+    /// The view that offers the action: [`Self::developer_only`] as an
+    /// [`Audience`], for the command palette's catalogue (UX-A6).
+    #[must_use]
+    pub const fn audience(self) -> Audience {
+        if self.developer_only() {
+            Audience::Developer
+        } else {
+            Audience::Player
+        }
+    }
+
     /// The menu item's text, which names the state it acts on.
-    fn menu_label(self, model: &ShellModel<'_>, slot: SlotNumber) -> String {
+    fn menu_label(self, model: &ShellModel<'_>) -> String {
         match self {
-            Self::TogglePause if model.game.is_some_and(|game| game.paused) => "Resume".into(),
-            Self::TogglePause => "Pause".into(),
-            Self::Reset if model.status.console().is_some() => "Power".into(),
-            Self::LoadSlot => format!("Load slot {}", slot.get()),
-            Self::SaveSlot => format!("Save slot {}", slot.get()),
-            _ => self.title().into(),
+            // The toolbar's names too (UX-A2): one message each.
+            Self::TogglePause if model.game.is_some_and(|game| game.paused) => {
+                t!("shell-menu-resume")
+            }
+            Self::TogglePause => t!("shell-menu-pause"),
+            Self::Reset if model.status.console().is_some() => t!("shell-menu-power"),
+            // The toolbar's names (UX-A2): the slot is the item's
+            // description.
+            Self::LoadSlot => t!("shell-menu-load-state"),
+            Self::SaveSlot => t!("shell-menu-save-state"),
+            Self::FastForwardToggle => t!("shell-menu-fast-forward"),
+            Self::Screenshot => t!("shell-menu-screenshot"),
+            _ => self.name(),
         }
     }
 
@@ -470,7 +775,9 @@ impl Hotkey {
             Self::Continue => game.paused,
             Self::RewindField => !model.status.integrity && model.status.rewind_fields > 0,
             Self::LoadSlot => !model.status.integrity && game.slots[slot.index()].is_some(),
-            Self::SaveSlot => game.video.is_some() && game.slot_ready,
+            // Without a completed picture the host queues the save for the
+            // next one (UX-A3), except at a Developer stop inside a field.
+            Self::SaveSlot => game.video.is_some() && !model.save_needs_advance(),
             Self::Screenshot => game.video.is_some(),
             _ => true,
         }
@@ -500,7 +807,7 @@ impl Default for Hotkeys {
                     return Some(KeyboardShortcut::new(egui::Modifiers::SHIFT, Key::F8));
                 }
                 Hotkey::VolumeDown => Key::Minus,
-                Hotkey::Reset => Key::Tab,
+                Hotkey::Fullscreen => Key::F11,
                 Hotkey::TogglePause => Key::P,
                 Hotkey::AdvanceFrame => Key::Period,
                 Hotkey::RewindField => Key::Comma,
@@ -513,7 +820,10 @@ impl Default for Hotkeys {
                 Hotkey::Screenshot => Key::F12,
                 Hotkey::RewindHold => Key::Backspace,
                 Hotkey::FastForwardHold => Key::Space,
-                Hotkey::FastForwardToggle
+                // Reset has no key (UX-A4): a stray press must not restart
+                // a game, and plain Tab stays focus traversal.
+                Hotkey::Reset
+                | Hotkey::FastForwardToggle
                 | Hotkey::PocketPower
                 | Hotkey::NeoGeoCoin1
                 | Hotkey::NeoGeoCoin2
@@ -599,8 +909,10 @@ impl Hotkeys {
 #[derive(Default)]
 #[allow(clippy::struct_excessive_bools)] // Independent shell actions and host capture modes.
 pub struct Shell {
-    pub background_game: bool,
     pub library: GameList,
+    /// The living room's own state: its focus, screens and textures
+    /// (ADR-0024 §2.2). It reads `library`, never a copy of it.
+    pub living_room: crate::living_room::LivingRoom,
     pub hotkeys: Hotkeys,
     game: Option<GameId>,
     slot: SlotNumber,
@@ -617,9 +929,36 @@ pub struct Shell {
     mouse_capture: Option<bool>,
     mouse_hint_started: Option<f64>,
     open_sc_input_menu: bool,
-    guest: Option<GuestOpen>,
+    guest: Option<GuestNotes>,
     launching: Option<Launching>,
     compare: Option<CompareModel>,
+    quiet: QuietChrome,
+    /// The bars are drawn over the picture this pass (quiet play), not as
+    /// panels that take room from it.
+    bars_overlay: bool,
+    /// The quick menu's selection while the host has it open (UX-A4).
+    quick_menu: QuickMenu,
+    /// The command palette (UX-A6): Ctrl+K or ⌘K.
+    palette: CommandPalette,
+}
+
+/// How long quiet play's menu bar stays after play starts or resumes, or
+/// after the last thing that asked for it (UX-A3).
+const QUIET_LINGER: f64 = 2.;
+/// The band along the window's top edge that brings the menu bar back.
+const QUIET_REVEAL_BAND: f32 = 8.;
+
+/// Quiet play's menu bar (UX-A3, plan r3 §2.1 F2). It is laid over the
+/// picture, so showing or hiding it never moves the game.
+#[derive(Debug, Default)]
+struct QuietChrome {
+    /// Quiet play was on last pass. Entering it shows the bar for a moment.
+    active: bool,
+    /// The bar shows until this time, in the clock of `UiInput::time`.
+    until: f64,
+    /// The bar's bottom edge last pass, while it was drawn: the pointer
+    /// over the bar keeps it, as the band at the top edge does.
+    bottom: Option<f32>,
 }
 
 impl Shell {
@@ -667,6 +1006,149 @@ impl Shell {
     pub fn reset_device(&mut self) {
         self.picker.reset_texture();
         self.library.reset_picture_device();
+        self.living_room.reset_device();
+    }
+
+    /// Draw the living room within the root UI of a `UiBridge::run` pass,
+    /// in place of [`show`](Self::show) (ADR-0024 §2): the same library,
+    /// commands and services, a different presentation root.
+    pub fn show_living_room(
+        &mut self,
+        ui: &mut Ui,
+        model: &crate::living_room::LivingRoomModel<'_>,
+    ) -> crate::living_room::LivingRoomOutput {
+        self.living_room.show(ui, &mut self.library, model)
+    }
+
+    /// Draw a game played in the living room within the root UI of a
+    /// `UiBridge::run` pass (UX-D3, ADR-0024 §6): the picture fills the
+    /// window with no menu bar, toolbar or status bar, and the quick menu
+    /// the host's session flow holds open (UX-A4) is the living room's, at
+    /// 10-foot size. Escape and Guide open it, and the hotkeys play, as in
+    /// [`show_with_panels`](Self::show_with_panels). The living room's
+    /// commands join the returned [`ShellOutput`]'s; its hooks are beside
+    /// it. The host draws its own windows over this later in the pass.
+    #[allow(clippy::too_many_lines)] // One pass: the keys, the picture, then the menu.
+    pub fn show_living_room_game(
+        &mut self,
+        ui: &mut Ui,
+        model: ShellModel<'_>,
+        living: &crate::living_room::LivingRoomModel<'_>,
+    ) -> (ShellOutput, crate::living_room::LivingRoomOutput) {
+        use crate::living_room::{LivingRoomOutput, QuickAction, QuickGame};
+
+        self.library.begin_soundtrack_frame();
+        self.library.audience = model.audience;
+        self.library.set_motion(model.motion);
+        self.follow_game(model.game.map(|game| game.id));
+        // The desktop's menu, palette and capture mode belong to the other
+        // presentation.
+        self.quick_menu.close();
+        self.palette.close();
+        self.game_only = false;
+        let mut output = ShellOutput::default();
+        let Some(game) = model.game_in_front() else {
+            self.living_room.close_quick_menu();
+            self.release_playback_keys();
+            return (output, LivingRoomOutput::default());
+        };
+        self.session_keys(ui, &model, &mut output.commands);
+        let shortcuts_available = !self.picker.is_open()
+            && !egui::Popup::is_any_open(ui.ctx())
+            && !ui.ctx().text_edit_focused()
+            && ui.memory(|memory| memory.is_above_modal_layer(ui.layer_id()));
+        if model.quick_menu.is_none() && shortcuts_available {
+            for action in self.pressed_hotkeys(ui, false, model.audience, false) {
+                match action {
+                    Hotkey::RewindHold => self.rewind_key = model.status.rewind_supported(),
+                    Hotkey::FastForwardHold => self.fast_forward_key = true,
+                    _ => self.dispatch(ui, &model, action, &mut output.commands),
+                }
+            }
+            self.rewind_key &= self.hotkey_down(ui, Hotkey::RewindHold);
+            self.fast_forward_key &= self.hotkey_down(ui, Hotkey::FastForwardHold);
+            self.give_keyboard_to_game(ui, true);
+        } else {
+            self.release_playback_keys();
+        }
+        output.rewind_held = self.rewind_key;
+        output.fast_forward_held = self.fast_forward_key;
+        let area = ui.available_rect_before_wrap();
+        output.game_rect = Some(physical_rect(ui, area));
+        output.video_rect = draw_game(
+            ui,
+            area,
+            game.video,
+            model.integer_scaling,
+            model.status.mars_view,
+        );
+        let Some(menu) = model.quick_menu else {
+            self.living_room.close_quick_menu();
+            self.osd(ui, area, model.notice, &mut output.commands);
+            return (output, LivingRoomOutput::default());
+        };
+        let rewind = Hotkey::RewindField.enabled(&model, self.slot) || model.status.rewinding;
+        let enabled = QuickAction::ALL.map(|action| match action {
+            QuickAction::SaveState => Hotkey::SaveSlot.enabled(&model, self.slot),
+            QuickAction::LoadState => Hotkey::LoadSlot.enabled(&model, self.slot),
+            QuickAction::Rewind => rewind,
+            QuickAction::Reset => Hotkey::Reset.enabled(&model, self.slot),
+            QuickAction::Resume
+            | QuickAction::States
+            | QuickAction::Controllers
+            | QuickAction::Display
+            | QuickAction::Settings
+            | QuickAction::BackHome
+            | QuickAction::QuitGame => true,
+        });
+        let quick = QuickGame {
+            id: game.id,
+            menu,
+            slot: self.slot,
+            slots: game.slots,
+            enabled,
+            load_states: !model.status.integrity,
+        };
+        let mut living_output = self.living_room.show_quick_menu(
+            ui,
+            &self.library,
+            living,
+            &quick,
+            !model.host_overlay,
+        );
+        for command in &living_output.commands {
+            match command {
+                ShellCommand::SaveSlot(slot) | ShellCommand::LoadSlot(slot) => self.slot = *slot,
+                ShellCommand::OpenSettings => {
+                    // The settings window returns its focus here when it
+                    // closes; the menu is drawn again under it.
+                    output.settings_opener = Some(ui.interact(
+                        area,
+                        egui::Id::unique("living room quick menu settings"),
+                        egui::Sense::hover(),
+                    ));
+                }
+                _ => {}
+            }
+        }
+        output.commands.append(&mut living_output.commands);
+        (output, living_output)
+    }
+
+    /// Follow the game in the model: a new game starts on the first slot,
+    /// with a fresh slot picker and capture mode off.
+    fn follow_game(&mut self, game: Option<GameId>) {
+        if self.game != game {
+            self.game = game;
+            self.game_only = false;
+            self.slot = SlotNumber::default();
+            self.picker = SlotPicker::default();
+            self.slot_notice_until = 0.;
+            // A host can install a game and receive its first diagnostic
+            // before this pass sees the new id: keep a card for that game.
+            self.guest = self.guest.take().filter(|open| Some(open.game) == game);
+            self.release_playback_keys();
+        }
     }
 
     /// Draw within the root UI of a `UiBridge::run` pass.
@@ -694,20 +1176,47 @@ impl Shell {
         cheats: Option<&mut dyn FnMut(&mut Ui)>,
     ) -> ShellOutput {
         self.library.begin_soundtrack_frame();
-        let game = model.game.map(|game| game.id);
-        if self.game != game {
-            self.game = game;
-            self.game_only = false;
-            self.slot = SlotNumber::default();
-            self.picker = SlotPicker::default();
-            self.slot_notice_until = 0.;
-            // A host can install a game and receive its first diagnostic
-            // before this pass sees the new id: keep a card for that game.
-            self.guest = self.guest.take().filter(|open| Some(open.game) == game);
-            self.release_playback_keys();
-        }
+        self.library.audience = model.audience;
+        self.library.set_motion(model.motion);
+        // The debugger workspace belongs to the Developer view: in Player it
+        // neither draws nor takes Continue and Step, whatever the host asks.
+        let workspace = workspace.filter(|_| model.audience.is_developer());
+        self.follow_game(model.game.map(|game| game.id));
 
+        if model.quick_menu.is_none() {
+            self.quick_menu.close();
+        }
+        // The command palette (UX-A6) gives way to a host window, the quick
+        // menu and capture mode. Open, it takes its keys before the quick
+        // menu's Escape and the hotkeys read theirs.
+        if model.host_overlay || model.quick_menu.is_some() || self.game_only {
+            self.palette.close();
+        }
+        if self.palette.is_open() {
+            self.palette.take_keys(ui);
+        } else if self.palette_pressed(ui, &model) {
+            self.palette.open();
+            ui.ctx().request_repaint();
+        }
+        let palette_debugger = workspace.is_some();
+        // The game in front of the library: a game sent "Back to library"
+        // stays in the model, but the library is drawn (UX-A4).
+        let in_front = model.game_in_front();
+        if in_front.is_none() || model.quick_menu.is_some() {
+            // The quick menu and the library are never captured.
+            self.game_only = false;
+        }
         let mut output = ShellOutput::default();
+        self.session_keys(ui, &model, &mut output.commands);
+        // A game in the background is laid out as the library, which has
+        // no fullscreen view of its own.
+        let fullscreen = model.fullscreen && model.background.is_none();
+        // Quiet play is the windowed view's: capture shows no bars at all and
+        // fullscreen has its own reveal at the top edge.
+        let quiet = !fullscreen && !self.game_only && model.quiet_play();
+        if !quiet {
+            self.quiet = QuietChrome::default();
+        }
         // Keys go to a focused text field first, as the debugger's F5 and F10
         // do (Q58): typing in "Break at" must not control playback.
         let shortcuts_available = !self.picker.is_open()
@@ -717,8 +1226,9 @@ impl Shell {
         if shortcuts_available && self.refresh_pressed(ui, &model) {
             output.commands.push(ShellCommand::RefreshLibrary);
         }
-        if model.game.is_some() && shortcuts_available {
-            for action in self.pressed_hotkeys(ui, workspace.is_some() && !model.fullscreen) {
+        let debugger_open = workspace.is_some() && !model.fullscreen;
+        if in_front.is_some() && model.quick_menu.is_none() && shortcuts_available {
+            for action in self.pressed_hotkeys(ui, debugger_open, model.audience, false) {
                 match action {
                     Hotkey::RewindHold => self.rewind_key = model.status.rewind_supported(),
                     Hotkey::FastForwardHold => self.fast_forward_key = true,
@@ -730,21 +1240,32 @@ impl Shell {
             self.give_keyboard_to_game(ui, model.fullscreen);
         } else {
             self.release_playback_keys();
+            // Fullscreen is the window's, not the session's: it still
+            // toggles with no game in front (UX-A4), so Back to library
+            // from fullscreen never traps the player there.
+            if model.quick_menu.is_none() && shortcuts_available {
+                let toggles = self.pressed_hotkeys(ui, debugger_open, model.audience, true);
+                if !toggles.is_empty() {
+                    output.commands.push(ShellCommand::ToggleFullscreen);
+                }
+            }
         }
         output.rewind_held = self.rewind_key;
         output.fast_forward_held = self.fast_forward_key;
         if self.game_only && self.capture_view(ui, &model, &mut output) {
             return output;
         }
-        if model.fullscreen {
+        if fullscreen {
             self.fullscreen(ui, &model, workspace.is_some(), &mut output);
+            self.show_quick_menu(ui, &model, &mut output);
+            self.show_palette(ui, &model, palette_debugger, &mut output);
             return output;
         }
         if self.fullscreen_cursor_until.take().is_some() {
             self.fullscreen_overlay_bottom = None;
             egui::Popup::close_all(ui.ctx());
         }
-        if model.game.is_none() {
+        if in_front.is_none() {
             self.library.select_initial_game();
         }
         if self.launching.is_some() {
@@ -752,28 +1273,50 @@ impl Shell {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(250));
         }
-        self.menu(ui, &model, workspace.is_some(), &mut output);
-        if self.library.view.toolbar {
-            self.toolbar(ui, &model, &mut output);
+        let debugger_open = workspace.is_some();
+        let window = ui.available_rect_before_wrap();
+        // Quiet play lays the menu bar over the picture once it is drawn,
+        // and only when asked for; the toolbar stays off (UX-A3, F2).
+        let reveal = quiet.then(|| self.quiet_reveal(ui, window, model.motion));
+        if !quiet {
+            self.menu(ui, &model, debugger_open, &mut output);
+            if self.library.view.toolbar {
+                // Behind the library the toolbar keeps the library's few
+                // commands; the session's are in the "Now playing" strip.
+                let toolbar = ShellModel {
+                    game: in_front,
+                    ..model
+                };
+                self.toolbar(ui, &toolbar, &mut output);
+            }
         }
         let chips = status::chips(
             &model,
             self.slot,
             self.library.scan_progress(),
             self.launching.as_ref(),
+            self.library.game_count(),
         );
-        let frame = design::bar(ui);
-        let (lines, height) = status::lines(ui, chips, ui.available_width(), frame.inner_margin);
-        Panel::bottom("shell status")
-            .frame(frame)
-            .exact_size(height)
-            .show(ui, |ui| output.commands.extend(status::show(ui, lines)));
-        if model.game.is_some() {
+        // The Player view's bar lists only exceptions: with none, the
+        // picture takes its room too (F3).
+        if !chips.is_empty() {
+            let frame = design::bar(ui);
+            let (lines, height) =
+                status::lines(ui, chips, ui.available_width(), frame.inner_margin);
+            Panel::bottom("shell status")
+                .frame(frame)
+                .exact_size(height)
+                .show(ui, |ui| output.commands.extend(status::show(ui, lines)));
+        }
+        if in_front.is_some() {
             self.console_bar(ui, &model, &mut output.commands);
             Self::tape_bar(ui, &model, &mut output.commands);
         }
 
-        let Some(game) = model.game else {
+        let Some(game) = in_front else {
+            if let Some(title) = model.background {
+                now_playing(ui, title, &mut output.commands);
+            }
             egui::CentralPanel::default()
                 .frame(Frame::new())
                 .show(ui, |ui| {
@@ -783,10 +1326,12 @@ impl Shell {
                         .extend(self.library.show(ui).map(library_command));
                     self.osd(ui, area, model.notice, &mut output.commands);
                 });
+            self.show_palette(ui, &model, palette_debugger, &mut output);
             return output;
         };
 
         if self.library.view.performance
+            && model.audience.is_developer()
             && let Some(draw) = performance
         {
             performance::dock(ui, draw);
@@ -803,16 +1348,36 @@ impl Shell {
                 .resizable(true)
                 .default_size(ui.available_width() * 0.6)
                 .show(ui, |ui| {
+                    // The layout presets head the workspace (UX-A6).
+                    debugger.show_presets(ui);
+                    ui.separator();
                     output.debug_command = debugger.show(ui, view);
                 });
         }
+        // Notices start below quiet play's bar while it shows.
+        let bar_bottom = reveal
+            .filter(|opacity| *opacity > 0.)
+            .and(self.quiet.bottom);
+        let mut picture_area = None;
         egui::CentralPanel::default()
             .frame(Frame::new())
             .show(ui, |ui| {
                 let available = ui.available_rect_before_wrap();
+                picture_area = Some(available);
+                let mut notice_area = available;
+                if let Some(bottom) = bar_bottom.filter(|bottom| *bottom > notice_area.min.y) {
+                    notice_area.min.y = bottom.min(notice_area.max.y);
+                }
                 output.game_rect = Some(physical_rect(ui, available));
                 if self.compare.is_some() {
-                    self.compare_view(ui, available, model.integer_scaling, true, &mut output);
+                    self.compare_view(
+                        ui,
+                        available,
+                        model.integer_scaling,
+                        true,
+                        model.audience,
+                        &mut output,
+                    );
                 } else {
                     output.video_rect = draw_game(
                         ui,
@@ -822,12 +1387,275 @@ impl Shell {
                         model.status.mars_view,
                     );
                 }
-                self.osd(ui, available, model.notice, &mut output.commands);
-                self.guest_modal(ui, &mut output.commands);
+                self.osd(ui, notice_area, model.notice, &mut output.commands);
+                self.guest_toast(ui, notice_area, model.audience);
             });
+        if let Some(opacity) = reveal
+            && let Some(bottom) =
+                self.quiet_bars(ui, &model, window, opacity, debugger_open, &mut output)
+            && let Some(mut area) = picture_area
+        {
+            // The bar covers the top of the picture: pointer input there is
+            // the bar's, not the game's (a light gun's, for one).
+            if bottom > area.min.y {
+                area.min.y = bottom.min(area.max.y);
+            }
+            output.game_rect = Some(physical_rect(ui, area));
+        }
         self.picker
             .show(ui, game.slots, &mut self.slot, &model, &mut output.commands);
+        self.show_quick_menu(ui, &model, &mut output);
+        self.show_palette(ui, &model, palette_debugger, &mut output);
         output
+    }
+
+    /// The command palette over everything, and the command it ran
+    /// (UX-A6). The shell's own view switches apply here; the rest go to
+    /// the host.
+    fn show_palette(
+        &mut self,
+        ui: &Ui,
+        model: &ShellModel<'_>,
+        debugger_open: bool,
+        output: &mut ShellOutput,
+    ) {
+        if !self.palette.is_open() {
+            return;
+        }
+        let entries = self.palette_entries(model, debugger_open);
+        let Some(outcome) = self.palette.show(ui, &entries) else {
+            return;
+        };
+        self.palette.close();
+        ui.ctx().request_repaint();
+        let PaletteOutcome::Run(action) = outcome else {
+            return;
+        };
+        match action {
+            PaletteAction::Command(command) => output.commands.push(command),
+            PaletteAction::ToggleToolbar => {
+                self.library.view.toolbar = !self.library.view.toolbar;
+            }
+            PaletteAction::ToggleCheats => self.library.view.cheats = !self.library.view.cheats,
+            PaletteAction::TogglePerformance => {
+                self.library.view.performance = !self.library.view.performance;
+            }
+            PaletteAction::HideInterface => {
+                if model.game.is_some() {
+                    self.game_only = true;
+                }
+            }
+        }
+    }
+
+    /// The command palette is open (UX-A6).
+    #[must_use]
+    pub const fn palette_open(&self) -> bool {
+        self.palette.is_open()
+    }
+
+    /// Escape and Guide over a game in front, in the UX-A4 order (module
+    /// notes): whatever is open takes them first, then capture mode is
+    /// left, then the quick menu opens. With the menu open its own input
+    /// handles them ([`QuickMenu::show`]).
+    fn session_keys(&mut self, ui: &Ui, model: &ShellModel<'_>, out: &mut Vec<ShellCommand>) {
+        if model.game_in_front().is_none() || model.quick_menu.is_some() || model.host_overlay {
+            return;
+        }
+        let guide = crate::pad::pad_actions(ui.ctx()).iter().any(|event| {
+            event.pressed && !event.repeat && event.action == crate::pad::PadAction::QuickMenu
+        });
+        // The emulated computer's keyboard types Escape into the guest;
+        // Guide stays the way out there.
+        let guest_keyboard = self.md_keyboard && self.sc_capture == Some(true);
+        let escape = !guest_keyboard
+            && ui.input(|input| {
+                input.focused
+                    && input.events.iter().any(|event| {
+                        matches!(
+                            event,
+                            egui::Event::Key {
+                                key: egui::Key::Escape,
+                                pressed: true,
+                                repeat: false,
+                                modifiers,
+                                ..
+                            } if modifiers.is_none()
+                        )
+                    })
+            });
+        if !guide && !escape {
+            return;
+        }
+        // 1. A menu, a popup, the slot picker or a text field: Escape is
+        // theirs; Guide closes them.
+        let covered = egui::Popup::is_any_open(ui.ctx())
+            || self.picker.is_open()
+            || ui.ctx().text_edit_focused()
+            || !ui.memory(|memory| memory.is_above_modal_layer(ui.layer_id()));
+        if covered {
+            if guide {
+                egui::Popup::close_all(ui.ctx());
+                self.picker.close();
+                ui.ctx().request_repaint();
+            }
+            return;
+        }
+        // 2. Capture mode: `capture_view` takes Escape; Guide leaves it here.
+        if self.game_only {
+            if guide {
+                self.game_only = false;
+                self.fullscreen_overlay_bottom = None;
+                self.fullscreen_cursor_until = None;
+                ui.ctx().request_repaint();
+            }
+            return;
+        }
+        // 3. The quick menu.
+        if escape {
+            ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        }
+        out.push(ShellCommand::OpenQuickMenu);
+    }
+
+    /// The host's quick menu over the game in front, and what was chosen.
+    fn show_quick_menu(&mut self, ui: &Ui, model: &ShellModel<'_>, output: &mut ShellOutput) {
+        let Some(menu) = model.quick_menu else {
+            return;
+        };
+        if model.game_in_front().is_none() {
+            return;
+        }
+        let rewind = Hotkey::RewindField.enabled(model, self.slot) || model.status.rewinding;
+        let enabled = QuickMenuItem::ALL.map(|item| match item {
+            QuickMenuItem::Resume
+            | QuickMenuItem::Controls
+            | QuickMenuItem::Settings
+            | QuickMenuItem::BackToLibrary => true,
+            QuickMenuItem::SaveState => Hotkey::SaveSlot.enabled(model, self.slot),
+            QuickMenuItem::LoadState => Hotkey::LoadSlot.enabled(model, self.slot),
+            QuickMenuItem::Rewind => rewind,
+            QuickMenuItem::Reset => Hotkey::Reset.enabled(model, self.slot),
+        });
+        let Some(choice) = self.quick_menu.show(ui, menu, enabled, !model.host_overlay) else {
+            return;
+        };
+        let out = &mut output.commands;
+        let slot = self.slot;
+        match choice.item {
+            QuickMenuItem::Resume => out.push(ShellCommand::CloseQuickMenu),
+            // The menu stays: the save is written now, or once the game
+            // resumes, and the menu says which (UX-A3).
+            QuickMenuItem::SaveState => out.push(ShellCommand::SaveSlot(slot)),
+            // A loaded state or a reset is played at once.
+            QuickMenuItem::LoadState => {
+                out.extend([ShellCommand::LoadSlot(slot), ShellCommand::CloseQuickMenu]);
+            }
+            QuickMenuItem::Reset => {
+                out.extend([ShellCommand::Reset, ShellCommand::CloseQuickMenu]);
+            }
+            QuickMenuItem::Rewind => out.push(ShellCommand::RewindField),
+            // Settings open over the menu, which is there again after them.
+            QuickMenuItem::Controls => out.push(ShellCommand::OpenControls),
+            QuickMenuItem::Settings => out.push(ShellCommand::OpenSettings),
+            QuickMenuItem::BackToLibrary => out.push(ShellCommand::BackToLibrary),
+        }
+        if matches!(
+            choice.item,
+            QuickMenuItem::Controls | QuickMenuItem::Settings
+        ) {
+            output.settings_opener = choice.response;
+        }
+    }
+
+    /// Quiet play's menu bar this pass, as an opacity where 0 is hidden
+    /// (UX-A3, plan r3 §2.1 F2). It shows for [`QUIET_LINGER`] when play
+    /// starts or resumes, and while the pointer is in the band at the
+    /// window's top edge or over the bar, a press began there, a menu or the
+    /// slot picker is open, or Alt is held. A bar due to leave asks for one
+    /// repaint at that moment, never a stream of them, and reduced motion
+    /// shows and hides it at once.
+    fn quiet_reveal(&mut self, ui: &Ui, window: egui::Rect, motion: Motion) -> f32 {
+        let (now, focused, pointer, pressed, alt) = ui.input(|input| {
+            (
+                input.time,
+                input.focused,
+                input.pointer.hover_pos(),
+                input
+                    .pointer
+                    .primary_down()
+                    .then(|| input.pointer.press_origin())
+                    .flatten(),
+                input.modifiers.alt,
+            )
+        });
+        if !self.quiet.active {
+            self.quiet = QuietChrome {
+                active: true,
+                until: now + QUIET_LINGER,
+                bottom: None,
+            };
+        }
+        let band = window.top() + QUIET_REVEAL_BAND;
+        let bottom = self.quiet.bottom.map_or(band, |bottom| bottom.max(band));
+        let in_bar = |pos: egui::Pos2| window.contains(pos) && pos.y <= bottom;
+        let asked = focused
+            && (pointer.is_some_and(in_bar)
+                || pressed.is_some_and(in_bar)
+                || alt
+                || self.picker.is_open()
+                || self.open_sc_input_menu
+                || egui::Popup::is_any_open(ui.ctx()));
+        if asked {
+            self.quiet.until = self.quiet.until.max(now + QUIET_LINGER);
+        }
+        let shown = now < self.quiet.until;
+        if shown
+            && !asked
+            && let Ok(delay) = std::time::Duration::try_from_secs_f64(self.quiet.until - now)
+        {
+            ui.ctx().request_repaint_after(delay);
+        }
+        let opacity = design::motion::animate(
+            ui.ctx(),
+            egui::Id::unique("quiet play bar"),
+            shown,
+            motion,
+            design::motion::FADE_MS,
+        );
+        if opacity <= 0. {
+            self.quiet.bottom = None;
+        }
+        opacity
+    }
+
+    /// Quiet play's menu bar, laid over the top of the picture so that it
+    /// never moves the game. Returns the bar's bottom edge, or `None` when
+    /// it is hidden.
+    fn quiet_bars(
+        &mut self,
+        ui: &mut Ui,
+        model: &ShellModel<'_>,
+        window: egui::Rect,
+        opacity: f32,
+        debugger_open: bool,
+        output: &mut ShellOutput,
+    ) -> Option<f32> {
+        if opacity <= 0. {
+            return None;
+        }
+        let mut overlay = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt("quiet play bars")
+                .max_rect(window),
+        );
+        overlay.multiply_opacity(opacity);
+        self.bars_overlay = true;
+        self.menu(&mut overlay, model, debugger_open, output);
+        self.bars_overlay = false;
+        let bottom = overlay.available_rect_before_wrap().top();
+        self.quiet.bottom = Some(bottom);
+        Some(bottom)
     }
 
     /// OBS captures the presented surface, including anything painted on it.
@@ -852,7 +1680,14 @@ impl Shell {
         output.game_only = true;
         output.game_rect = Some(physical_rect(ui, area));
         if self.compare.is_some() {
-            self.compare_view(ui, area, model.integer_scaling, false, output);
+            self.compare_view(
+                ui,
+                area,
+                model.integer_scaling,
+                false,
+                model.audience,
+                output,
+            );
             output.game_rect = Some(physical_rect(ui, area));
         } else if let Some(video) = model.game.and_then(|game| game.video) {
             output.video_rect = draw_game(ui, area, Some(video), model.integer_scaling, None);
@@ -897,7 +1732,14 @@ impl Shell {
         }
 
         if self.compare.is_some() && model.game.is_some() {
-            self.compare_view(ui, area, model.integer_scaling, true, output);
+            self.compare_view(
+                ui,
+                area,
+                model.integer_scaling,
+                true,
+                model.audience,
+                output,
+            );
         } else if let Some(video) = model.game.and_then(|game| game.video) {
             output.video_rect = draw_game(
                 ui,
@@ -907,7 +1749,10 @@ impl Shell {
                 model.status.mars_view,
             );
         }
+        // With a game, Escape opens the quick menu instead (UX-A4): only
+        // the Fullscreen hotkey leaves.
         let exit = focused
+            && model.game.is_none()
             && !self.picker.is_open()
             && !ui.ctx().text_edit_focused()
             && ui.memory(|memory| memory.is_above_modal_layer(ui.layer_id()))
@@ -964,7 +1809,7 @@ impl Shell {
         let notice = loading_notice(ui, model.notice, loading.as_deref());
         self.osd(ui, notice_area, notice, &mut output.commands);
         if model.game.is_some() {
-            self.guest_modal(ui, &mut output.commands);
+            self.guest_toast(ui, notice_area, model.audience);
         }
         if let Some(game) = model.game {
             self.picker
@@ -984,10 +1829,8 @@ impl Shell {
     /// (Q97). `bridge` is the one this shell is drawn through.
     #[must_use]
     pub fn owns_input(&self, bridge: &crate::UiBridge) -> bool {
-        // The guest modals have only buttons, so a pad-only player needs the
-        // pad on the UI to reach Close.
-        !self.game_only
-            && (self.picker.is_open() || self.guest_open() || bridge.captures_keyboard())
+        // A guest diagnostic never takes the input: its toast is not modal.
+        !self.game_only && (self.picker.is_open() || bridge.captures_keyboard())
     }
 
     /// The Continue and Step shortcuts of the hotkey table, as the debugger
@@ -1018,9 +1861,9 @@ impl Shell {
             })
         });
         [
-            // With a game open, F5 belongs to the Continue hotkey.
+            // With a game in front, F5 belongs to the Continue hotkey.
             model
-                .game
+                .game_in_front()
                 .is_none()
                 .then_some(KeyboardShortcut::new(Modifiers::NONE, Key::F5)),
             (!r_is_bound).then_some(KeyboardShortcut::new(Modifiers::COMMAND, Key::R)),
@@ -1091,10 +1934,22 @@ impl Shell {
         });
     }
 
-    fn pressed_hotkeys(&self, ui: &Ui, debugger_open: bool) -> Vec<Hotkey> {
+    /// The hotkeys pressed this pass, consumed. `window_only` keeps just
+    /// [`Hotkey::Fullscreen`] (the one action without a game in front) and
+    /// leaves every other key alone.
+    fn pressed_hotkeys(
+        &self,
+        ui: &Ui,
+        debugger_open: bool,
+        audience: Audience,
+        window_only: bool,
+    ) -> Vec<Hotkey> {
         ui.input_mut(|input| {
             let mut actions = Vec::new();
-            if !input.focused || (self.md_keyboard && self.sc_capture == Some(true)) {
+            // The emulated keyboard owns every key, but only while its game
+            // is in front.
+            let guest_keyboard = !window_only && self.md_keyboard && self.sc_capture == Some(true);
+            if !input.focused || guest_keyboard {
                 return actions;
             }
             input.events.retain(|event| {
@@ -1108,19 +1963,44 @@ impl Shell {
                 else {
                     return true;
                 };
-                let Some(action) = Hotkey::ALL.into_iter().find(|action| {
+                let pressed = KeyboardShortcut::new(*modifiers, *key);
+                let matches = |binding: KeyboardShortcut| {
+                    let shortcut = volume_alias(pressed);
+                    shortcut.logical_key == binding.logical_key
+                        && shortcut.modifiers.matches_exact(binding.modifiers)
+                };
+                // The debugger workspace steps over and out on F11.
+                let debugger_key = |binding: KeyboardShortcut| {
+                    debugger_open && binding.logical_key == egui::Key::F11
+                };
+                let bound = Hotkey::ALL.into_iter().find(|action| {
                     if debugger_open && matches!(action, Hotkey::Continue | Hotkey::StepInstruction)
                     {
                         return false;
                     }
+                    // The Player view has no developer keys: theirs reach the
+                    // game like any other key.
+                    if action.developer_only() && !audience.is_developer() {
+                        return false;
+                    }
                     self.hotkeys.binding(*action).is_some_and(|binding| {
-                        let shortcut = volume_alias(KeyboardShortcut::new(*modifiers, *key));
-                        shortcut.logical_key == binding.logical_key
-                            && shortcut.modifiers.matches_exact(binding.modifiers)
+                        matches(binding)
+                            && !(*action == Hotkey::Fullscreen && debugger_key(binding))
                     })
-                }) else {
+                });
+                // Fullscreen's fixed aliases, unless an action holds them.
+                let alias = || {
+                    fullscreen_aliases()
+                        .into_iter()
+                        .any(|alias| matches(alias) && !debugger_key(alias))
+                        .then_some(Hotkey::Fullscreen)
+                };
+                let Some(action) = bound.or_else(alias) else {
                     return true;
                 };
+                if window_only && action != Hotkey::Fullscreen {
+                    return true;
+                }
                 if !repeat || matches!(action, Hotkey::VolumeUp | Hotkey::VolumeDown) {
                     actions.push(action);
                 }
@@ -1172,6 +2052,9 @@ impl Shell {
         if !action.enabled(model, self.slot) && !explained {
             return;
         }
+        if action.developer_only() && !model.audience.is_developer() {
+            return;
+        }
         let command = match action {
             Hotkey::VolumeUp => ShellCommand::VolumeUp,
             Hotkey::CycleMarsView => ShellCommand::MarsView(model.status.mars_view.unwrap().next()),
@@ -1187,6 +2070,7 @@ impl Shell {
             Hotkey::NeoGeoTest => ShellCommand::NeoGeoTest,
             Hotkey::NeoGeoService => ShellCommand::NeoGeoService,
             Hotkey::Reset => ShellCommand::Reset,
+            Hotkey::Fullscreen => ShellCommand::ToggleFullscreen,
             Hotkey::TogglePause => ShellCommand::TogglePause,
             Hotkey::AdvanceFrame => ShellCommand::AdvanceFrame,
             Hotkey::RewindField => ShellCommand::RewindField,
@@ -1215,58 +2099,39 @@ impl Shell {
         output: &mut ShellOutput,
     ) {
         let out = &mut output.commands;
-        top_bar(ui, model.fullscreen, "shell menus", |ui| {
+        let overlay = model.fullscreen || self.bars_overlay;
+        top_bar(ui, overlay, "shell menus", |ui| {
             let config = egui::containers::menu::MenuConfig::new().style(design::menu_style);
             let bar = egui::MenuBar::new()
                 .style(design::menu_style)
                 .config(config);
             bar.ui(ui, |ui| {
-                let system = bar_menu(ui, "System", |ui| {
-                    menu_item(ui, "Open game…", true, ShellCommand::OpenGame, out);
-                    menu_item(ui, "Open tape…", true, ShellCommand::OpenTape, out);
-                    ui.menu_button("Mega LD (no disc)", |ui| {
-                        menu_item(ui, "USA", true, ShellCommand::OpenMegaLd { japan: false }, out);
-                        menu_item(ui, "Japan", true, ShellCommand::OpenMegaLd { japan: true }, out);
+                // One Game menu (UX-A2, plan r3 §2.2 M1): opening, the
+                // session, states, Achievements and Quit.
+                let game_menu = bar_menu(ui, &t!("shell-menu-game"), |ui| {
+                    menu_item(
+                        ui,
+                        &t!("shell-menu-open-game"),
+                        true,
+                        ShellCommand::OpenGame,
+                        out,
+                    );
+                    menu_item(
+                        ui,
+                        &t!("shell-palette-open-tape"),
+                        true,
+                        ShellCommand::OpenTape,
+                        out,
+                    );
+                    ui.menu_button(t!("shell-menu-start-console"), |ui| {
+                        start_console_items(ui, out);
                     });
-                    menu_item(ui, "Neo Geo CD (no disc)", true, ShellCommand::OpenNeoGeoCd, out);
                     if let Some(disc) = model.status.cd
                         && let Some((open, count, selected)) = disc.tray
                     {
-                        menu_item(ui, "Open tray", !open, ShellCommand::CdTray(true), out);
-                        menu_item(ui, "Close tray", open, ShellCommand::CdTray(false), out);
-                        if disc.kind == DiscKind::MegaLd {
-                            if count > 1 {
-                                ui.add_enabled_ui(open, |ui| {
-                                    ui.menu_button("Flip side", |ui| {
-                                        for (index, label) in disc.titles.iter().enumerate() {
-                                            let index = u32::try_from(index).expect("bounded side count");
-                                            let label = format!("{label}{}", if index == selected { " ✓" } else { "" });
-                                            menu_item(ui, &label, index != selected, ShellCommand::CdDisc(index), out);
-                                        }
-                                    }).response.on_disabled_hover_text("Open the tray to change sides.");
-                                });
-                            } else if let Some(side) = disc.titles.first() {
-                                menu_item(ui, side, open && selected != 0, ShellCommand::CdDisc(0), out);
-                            }
-                            if count > 0 {
-                                menu_item(ui, "No disc", open && selected != count, ShellCommand::CdDisc(count), out);
-                            } else {
-                                let response = ui.add_enabled(false, Button::new("Disc…"));
-                                menu_role(ui, &response, Role::MenuItem);
-                                response.on_disabled_hover_text("Open an MMI file to play a LaserDisc.");
-                            }
-                        } else if count == 0 {
-                            let response = ui.add_enabled(false, Button::new("Disc…"));
-                            menu_role(ui, &response, Role::MenuItem);
-                            response.on_disabled_hover_text("Open a disc image or M3U playlist to start a new Mega CD session with that disc set.");
-                        } else {
-                            for index in 0..count {
-                                let title = model.status.cd.and_then(|cd| cd.titles.get(index as usize)).cloned().unwrap_or_else(|| format!("Disc {}", index + 1));
-                                let label = format!("{title}{}", if index == selected { " ✓" } else { "" });
-                                menu_item(ui, &label, open, ShellCommand::CdDisc(index), out);
-                            }
-                            menu_item(ui, "No disc", open, ShellCommand::CdDisc(count), out);
-                        }
+                        ui.menu_button(t!("shell-menu-disc"), |ui| {
+                            disc_items(ui, disc, (open, count, selected), out);
+                        });
                     }
                     self.gg_system_menu(ui, model, out);
                     let selected = model
@@ -1279,9 +2144,9 @@ impl Shell {
                             game.catalogue_system == crate::game_list::System::S32x
                                 || game.has_mega_cd_pairing()
                         }) {
-                            "Mega CD pairing"
+                            t!("shell-menu-mega-cd-pairing")
                         } else {
-                            "Companion disc"
+                            t!("shell-menu-companion-disc")
                         };
                         ui.menu_button(label, |ui| {
                             if let Some(choice) = crate::game_list::disc_actions(ui, selected) {
@@ -1289,15 +2154,20 @@ impl Shell {
                             }
                         });
                     }
+                    ui.separator();
+                    self.hotkey_item(ui, model, Hotkey::TogglePause, out);
+                    self.hotkey_item(ui, model, Hotkey::Reset, out);
+                    // Rewinding is held on the toolbar or its key; the item
+                    // steps back as the toolbar button does from the keyboard.
+                    // Advance frame and Rewind one field are in Debug.
                     menu_item(
                         ui,
-                        "Stop",
-                        model.game.is_some(),
-                        ShellCommand::CloseGame,
+                        &t!("shell-menu-rewind"),
+                        Hotkey::RewindField.enabled(model, self.slot) || model.status.rewinding,
+                        ShellCommand::RewindField,
                         out,
                     );
-                    ui.separator();
-                    self.hotkey_item(ui, model, Hotkey::Reset, out);
+                    self.hotkey_item(ui, model, Hotkey::FastForwardToggle, out);
                     if model.status.pocket() {
                         self.hotkey_item(ui, model, Hotkey::PocketPower, out);
                     }
@@ -1310,109 +2180,118 @@ impl Shell {
                     if model.status.neogeo() {
                         menu_item(
                             ui,
-                            "Memory card & cabinet…",
+                            &t!("shell-palette-neo-geo-manager"),
                             true,
                             ShellCommand::OpenNeoGeoManager,
                             out,
                         );
                     }
-                    self.hotkey_item(ui, model, Hotkey::TogglePause, out);
-                    self.hotkey_item(ui, model, Hotkey::AdvanceFrame, out);
-                    self.hotkey_item(ui, model, Hotkey::RewindField, out);
-                    self.hotkey_item(ui, model, Hotkey::FastForwardToggle, out);
                     ui.separator();
-                    if model.status.cd.is_some_and(|disc| disc.kind != DiscKind::NeoGeoCd) {
+                    // Previous slot and Next slot stay keys only (M5).
+                    self.hotkey_item(ui, model, Hotkey::SaveSlot, out);
+                    self.hotkey_item(ui, model, Hotkey::LoadSlot, out);
+                    let picker_button = ui.add_enabled(
+                        model.game.is_some(),
+                        Button::new(t!("shell-menu-state-slots")),
+                    );
+                    menu_role(ui, &picker_button, Role::MenuItem);
+                    item_focus(ui, &picker_button);
+                    let picker = picker_button.clicked();
+                    if model
+                        .status
+                        .cd
+                        .is_some_and(|disc| disc.kind != DiscKind::NeoGeoCd)
+                    {
                         menu_item(
                             ui,
-                            "Import backup RAM…",
+                            &t!("shell-menu-import-backup-ram"),
                             true,
                             ShellCommand::ImportCdBram,
                             out,
                         );
                         menu_item(
                             ui,
-                            "Export backup RAM…",
+                            &t!("shell-menu-export-backup-ram"),
                             true,
                             ShellCommand::ExportCdBram,
                             out,
                         );
                     }
-                    let picker_button =
-                        ui.add_enabled(model.game.is_some(), Button::new("Save slots…"));
-                    menu_role(ui, &picker_button, Role::MenuItem);
-                    item_focus(ui, &picker_button);
-                    let picker = picker_button.clicked();
-                    for action in [
-                        Hotkey::LoadSlot,
-                        Hotkey::SaveSlot,
-                        Hotkey::PreviousSlot,
-                        Hotkey::NextSlot,
-                    ] {
-                        self.hotkey_item(ui, model, action, out);
-                    }
                     ui.separator();
-                    menu_item(ui, "Quit", true, ShellCommand::Quit, out);
+                    achievements_item(ui, model, out);
+                    // The one Screenshot item (M8); the toolbar has the button.
+                    self.hotkey_item(ui, model, Hotkey::Screenshot, out);
+                    ui.separator();
+                    // The slot UX-A2 kept for the background session (UX-A4).
+                    if model.background.is_some() {
+                        menu_item(
+                            ui,
+                            &t!("shell-menu-return-to-game"),
+                            true,
+                            ShellCommand::ReturnToGame,
+                            out,
+                        );
+                    } else {
+                        menu_item(
+                            ui,
+                            &t!("shell-menu-back-to-library"),
+                            model.game.is_some(),
+                            ShellCommand::BackToLibrary,
+                            out,
+                        );
+                    }
+                    menu_item(
+                        ui,
+                        &t!("shell-palette-stop"),
+                        model.game.is_some(),
+                        ShellCommand::CloseGame,
+                        out,
+                    );
+                    menu_item(ui, &t!("shell-menu-quit"), true, ShellCommand::Quit, out);
                     if picker {
                         ui.close();
                     }
                     picker
                 });
-                if system.inner == Some(true) {
-                    self.picker.open(system.response.id, self.slot);
+                if game_menu.inner == Some(true) {
+                    self.picker.open(game_menu.response.id, self.slot);
                 }
-                self.picker.restore_focus(ui, system.response.id);
-                menu_title(ui, &system);
-                let game_menu = bar_menu(ui, "Game", |ui| {
-                    let (label, enabled, reason) = match model.status.achievements {
-                        None => (
-                            "Achievements (Unavailable)",
-                            false,
-                            Some("RetroAchievements is not available in this session."),
-                        ),
-                        Some(pill)
-                            if pill.state == crate::achievements::AchievementsState::SignedOut =>
-                        {
-                            (
-                                "Achievements (Signed out)",
-                                true,
-                                Some("Sign in under Settings → RetroAchievements."),
-                            )
-                        }
-                        Some(_) => ("Achievements", true, None),
-                    };
-                    let mut response = ui.add_enabled(enabled, Button::new(label));
-                    if let Some(reason) = reason {
-                        response = if enabled {
-                            response.on_hover_text(reason)
-                        } else {
-                            response.on_disabled_hover_text(reason)
-                        };
-                    }
-                    menu_role(ui, &response, Role::MenuItem);
-                    if let Some(reason) = reason {
-                        ui.ctx().accesskit_node_builder(response.id, |node| {
-                            node.set_description(reason);
-                        });
-                    }
-                    item_focus(ui, &response);
-                    if response.clicked() {
-                        out.push(ShellCommand::OpenAchievements);
-                        ui.close();
-                    }
-                });
+                self.picker.restore_focus(ui, game_menu.response.id);
                 menu_title(ui, &game_menu);
                 self.console_menu(ui, model, out);
 
-                let menu = bar_menu(ui, "Settings", |ui| {
-                    menu_item(ui, "Open settings…", true, ShellCommand::OpenSettings, out);
-                    menu_item(ui, "Controls…", true, ShellCommand::OpenControls, out);
-                    menu_item(ui, "BIOS…", true, ShellCommand::OpenBios, out);
+                let menu = bar_menu(ui, &t!("shell-menu-settings"), |ui| {
+                    menu_item(
+                        ui,
+                        &t!("shell-menu-open-settings"),
+                        true,
+                        ShellCommand::OpenSettings,
+                        out,
+                    );
+                    menu_item(
+                        ui,
+                        &t!("shell-menu-controls"),
+                        true,
+                        ShellCommand::OpenControls,
+                        out,
+                    );
+                    menu_item(
+                        ui,
+                        &t!("shell-palette-bios"),
+                        true,
+                        ShellCommand::OpenBios,
+                        out,
+                    );
                     // A running game decides: the library selection is not looked up.
-let selected = model.game.is_none().then(|| self.library.selected_game()).flatten();
+                    let selected = model
+                        .game
+                        .is_none()
+                        .then(|| self.library.selected_game())
+                        .flatten();
                     if !model.status.no_disc {
                         menu_item(
                             ui,
-                            "Game settings…",
+                            &t!("shell-palette-game-settings"),
                             model.game.is_some() || selected.is_some(),
                             selected.map_or(
                                 ShellCommand::OpenGameSettings,
@@ -1437,34 +2316,43 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
                 menu_title(ui, &menu);
                 self.sc_input_menu(ui, out);
                 self.view_menu(ui, model, out);
-                let tools = bar_menu(ui, "Tools", |ui| {
-                    menu_item(ui, "Music", !model.status.integrity, ShellCommand::OpenMusic, out);
-                    if self.background_game {
-                        menu_item(ui, "Return to Running Game", true, ShellCommand::ReturnToGame, out);
+                let developer = model.audience.is_developer();
+                let tools = bar_menu(ui, &t!("shell-menu-tools"), |ui| {
+                    if developer {
+                        menu_item(
+                            ui,
+                            &t!("shell-palette-music"),
+                            !model.status.integrity,
+                            ShellCommand::OpenMusic,
+                            out,
+                        );
                     }
+                    // Fan-made ROM hacks; the emulator's own approximations
+                    // are Accuracy workarounds (M6).
                     if !model.status.no_disc {
                         menu_item(
                             ui,
-                            "Find hacks for this game",
+                            &t!("shell-menu-rom-hacks"),
                             model.game.is_some(),
                             ShellCommand::FindHacks(None),
                             out,
                         );
                     }
-                    self.hotkey_item(ui, model, Hotkey::Screenshot, out);
-                    ui.separator();
                     if self.compare.is_some() {
+                        // A compare open when the view changed can still be left.
+                        ui.separator();
                         menu_item(
                             ui,
-                            "Leave compare",
+                            &t!("shell-palette-leave-compare"),
                             true,
                             ShellCommand::Compare(CompareCommand::Leave),
                             out,
                         );
-                    } else {
+                    } else if developer {
+                        ui.separator();
                         menu_item(
                             ui,
-                            "Compare with another game…",
+                            &t!("shell-palette-compare"),
                             model.game.is_some(),
                             ShellCommand::CompareWithGame,
                             out,
@@ -1472,9 +2360,27 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
                     }
                 });
                 menu_title(ui, &tools);
-                self.debug_menu(ui, model, debugger_open, out);
-                let menu = bar_menu(ui, "Help", |ui| {
-                    menu_item(ui, "About TopEmu", true, ShellCommand::About, out);
+                if developer {
+                    self.debug_menu(ui, model, debugger_open, out);
+                }
+                let menu = bar_menu(ui, &t!("shell-menu-help"), |ui| {
+                    menu_item(ui, &t!("shell-menu-about"), true, ShellCommand::About, out);
+                    ui.separator();
+                    // The one place besides Settings and the first run that
+                    // switches the view.
+                    let mut checked = developer;
+                    let toggle = design::menu_indent(ui, |ui| {
+                        ui.checkbox(&mut checked, t!("shell-menu-developer-tools"))
+                    });
+                    menu_role(ui, &toggle, Role::MenuItemCheckBox);
+                    ui.ctx().accesskit_node_builder(toggle.id, |node| {
+                        node.set_description(t!("shell-menu-developer-tools-description"));
+                    });
+                    item_focus(ui, &toggle);
+                    if toggle.clicked() {
+                        out.push(ShellCommand::SetAudience(model.audience.toggled()));
+                        ui.close();
+                    }
                 });
                 menu_title(ui, &menu);
             });
@@ -1483,54 +2389,51 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
 
     fn sc_input_menu(&mut self, ui: &mut Ui, out: &mut Vec<ShellCommand>) {
         if let Some(captured) = self.mouse_capture {
-            let menu = bar_menu(
-                ui,
-                if captured {
-                    "Mouse captured"
+            let title = if captured {
+                t!("shell-menu-mouse-captured")
+            } else {
+                t!("shell-menu-mouse-input")
+            };
+            let menu = bar_menu(ui, &title, |ui| {
+                ui.label(crate::design::text::help(if captured {
+                    t!("shell-mouse-release-help")
                 } else {
-                    "Mouse Input"
-                },
-                |ui| {
-                    ui.label(crate::design::text::help(if captured {
-                        "Ctrl+Shift+M releases the mouse."
+                    t!("shell-mouse-capture-help")
+                }));
+                ui.label(crate::design::text::help(t!("shell-mouse-buttons-help")));
+                menu_item(
+                    ui,
+                    &if captured {
+                        t!("shell-menu-release-mouse")
                     } else {
-                        "Ctrl+Shift+M captures the mouse in this window."
-                    }));
-                    ui.label(crate::design::text::help("Left and right click are the mouse buttons. Mega Mouse also uses middle click. Enter presses Start when no pad uses that key."));
-                    menu_item(
-                        ui,
-                        if captured {
-                            "Release mouse"
-                        } else {
-                            "Capture mouse"
-                        },
-                        true,
-                        ShellCommand::MouseCapture(!captured),
-                        out,
-                    );
-                },
-            );
+                        t!("shell-menu-capture-mouse")
+                    },
+                    true,
+                    ShellCommand::MouseCapture(!captured),
+                    out,
+                );
+            });
             menu_title(ui, &menu);
         }
         if let Some(capture) = self.sc_capture {
             let title = if self.md_keyboard {
                 if capture {
-                    "Keyboard captured"
+                    t!("shell-menu-keyboard-captured")
                 } else {
-                    "Keyboard Input"
+                    t!("shell-menu-keyboard-input")
                 }
             } else {
-                "SC-3000 Input"
+                t!("shell-menu-sc3000-input")
             };
-            let menu = bar_menu(ui, title, |ui| {
+            let menu = bar_menu(ui, &title, |ui| {
                 menu_item(
                     ui,
-                    if capture && self.md_keyboard {
-                        "Release keyboard (Ctrl+Alt+Esc)"
+                    &if capture && self.md_keyboard {
+                        t!("shell-menu-release-keyboard-md")
                     } else if capture {
-                        "Release keyboard (Esc)"
+                        t!("shell-menu-release-keyboard")
                     } else {
-                        "Capture keyboard"
+                        t!("shell-menu-capture-keyboard")
                     },
                     true,
                     ShellCommand::ScKeyboardCapture(!capture),
@@ -1553,17 +2456,18 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
         if model.status.can_link_gg || selected.is_some() {
             menu_item(
                 ui,
-                "Link two Game Gears",
+                &t!("shell-menu-link-game-gears"),
                 true,
                 ShellCommand::LinkGameGears(selected),
                 out,
             );
         }
         if let Some(linked) = model.status.linked_gg {
-            ui.menu_button("Audio focus", |ui| {
-                for (seat_b, label) in
-                    [(false, "Game Gear A (left)"), (true, "Game Gear B (right)")]
-                {
+            ui.menu_button(t!("shell-menu-audio-focus"), |ui| {
+                for (seat_b, label) in [
+                    (false, t!("shell-menu-game-gear-a-left")),
+                    (true, t!("shell-menu-game-gear-b-right")),
+                ] {
                     let chosen = linked.audio_b == seat_b;
                     if design::menu_indent(ui, |ui| ui.radio(chosen, label)).clicked() {
                         out.push(ShellCommand::GgAudioFocus { seat_b });
@@ -1575,14 +2479,15 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
     }
 
     fn capture_menu_item(&mut self, ui: &mut Ui, running: bool) {
+        let label = t!("shell-menu-hide-interface");
         let capture = ui.add_enabled(
             running,
-            Button::new("Game only (OBS)").shortcut_text("Esc to exit"),
+            Button::new(label.as_str()).shortcut_text(t!("shell-menu-hide-interface-shortcut")),
         );
         menu_role(ui, &capture, Role::MenuItem);
         ui.ctx().accesskit_node_builder(capture.id, |node| {
-            node.set_label("Game only (OBS)");
-            node.set_description("Hide the interface for capture. Press Escape to restore it.");
+            node.set_label(label);
+            node.set_description(t!("shell-menu-hide-interface-description"));
         });
         item_focus(ui, &capture);
         if capture.clicked() {
@@ -1594,17 +2499,18 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
     }
 
     fn view_menu(&mut self, ui: &mut Ui, model: &ShellModel<'_>, out: &mut Vec<ShellCommand>) {
-        let menu = bar_menu(ui, "View", |ui| {
+        let menu = bar_menu(ui, &t!("shell-menu-view"), |ui| {
             let shortcut = self
                 .refresh_shortcuts(model)
                 .map(|key| ui.ctx().format_shortcut(&key))
                 .collect::<Vec<_>>()
                 .join(" / ");
-            let button = Button::new("Refresh library").shortcut_text(&shortcut);
+            let refresh = t!("shell-palette-refresh-library");
+            let button = Button::new(refresh.as_str()).shortcut_text(&shortcut);
             let response = ui.add_enabled(!self.library.scanning(), button);
             menu_role(ui, &response, Role::MenuItem);
             ui.ctx().accesskit_node_builder(response.id, |node| {
-                node.set_label("Refresh library");
+                node.set_label(refresh);
                 if !shortcut.is_empty() {
                     node.set_keyboard_shortcut(shortcut);
                 }
@@ -1616,7 +2522,7 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
             }
             ui.separator();
             let toggle = design::menu_indent(ui, |ui| {
-                ui.checkbox(&mut self.library.view.toolbar, "Toolbar")
+                ui.checkbox(&mut self.library.view.toolbar, t!("shell-menu-toolbar"))
             });
             menu_role(ui, &toggle, Role::MenuItemCheckBox);
             item_focus(ui, &toggle);
@@ -1624,30 +2530,48 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
                 ui.close();
             }
             let toggle = design::menu_indent(ui, |ui| {
-                ui.checkbox(&mut self.library.view.cheats, "Cheats")
+                ui.checkbox(&mut self.library.view.cheats, t!("shell-menu-cheats"))
             });
             menu_role(ui, &toggle, Role::MenuItemCheckBox);
             item_focus(ui, &toggle);
             if toggle.clicked() {
                 ui.close();
             }
-            let toggle = design::menu_indent(ui, |ui| {
-                ui.checkbox(&mut self.library.view.performance, "Performance")
-            });
-            menu_role(ui, &toggle, Role::MenuItemCheckBox);
-            item_focus(ui, &toggle);
-            if toggle.clicked() {
-                ui.close();
+            if model.audience.is_developer() {
+                let toggle = design::menu_indent(ui, |ui| {
+                    ui.checkbox(
+                        &mut self.library.view.performance,
+                        t!("shell-menu-performance"),
+                    )
+                });
+                menu_role(ui, &toggle, Role::MenuItemCheckBox);
+                item_focus(ui, &toggle);
+                if toggle.clicked() {
+                    ui.close();
+                }
             }
-            menu_item(ui, "Fullscreen", true, ShellCommand::ToggleFullscreen, out);
+            menu_item(
+                ui,
+                &t!("shell-palette-fullscreen"),
+                true,
+                ShellCommand::ToggleFullscreen,
+                out,
+            );
+            menu_item(
+                ui,
+                &t!("shell-menu-living-room"),
+                true,
+                ShellCommand::EnterLivingRoom,
+                out,
+            );
             self.capture_menu_item(ui, model.game.is_some());
             mars_view_menu(ui, model, out);
             if let Some(linked) = model.status.linked_gg {
-                ui.menu_button("Game Gear screens", |ui| {
+                ui.menu_button(t!("shell-menu-game-gear-screens"), |ui| {
                     for (view, label) in [
-                        (GgView::SideBySide, "Side by side"),
-                        (GgView::AOnly, "Game Gear A only"),
-                        (GgView::BOnly, "Game Gear B only"),
+                        (GgView::SideBySide, t!("shell-menu-side-by-side")),
+                        (GgView::AOnly, t!("shell-menu-game-gear-a-only")),
+                        (GgView::BOnly, t!("shell-menu-game-gear-b-only")),
                     ] {
                         let chosen = linked.view == view;
                         if design::menu_indent(ui, |ui| ui.radio(chosen, label)).clicked() {
@@ -1657,7 +2581,10 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
                     }
                 });
             }
-            let scaling = ui.add(Button::selectable(model.integer_scaling, "Integer scaling"));
+            let scaling = ui.add(Button::selectable(
+                model.integer_scaling,
+                t!("shell-palette-integer-scaling"),
+            ));
             menu_role(ui, &scaling, Role::MenuItemCheckBox);
             ui.ctx().accesskit_node_builder(scaling.id, |node| {
                 node.set_toggled(if model.integer_scaling {
@@ -1671,14 +2598,16 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
                 out.push(ShellCommand::SetIntegerScaling(!model.integer_scaling));
                 ui.close();
             }
-            self.hotkey_item(ui, model, Hotkey::Screenshot, out);
-            menu_item(
-                ui,
-                "Turn the shader back on",
-                model.status.shader_off.is_some(),
-                ShellCommand::RetryShader,
-                out,
-            );
+            // Only offered while the shader is off (M8).
+            if model.status.shader_off.is_some() {
+                menu_item(
+                    ui,
+                    &t!("shell-palette-retry-shader"),
+                    true,
+                    ShellCommand::RetryShader,
+                    out,
+                );
+            }
         });
         menu_title(ui, &menu);
     }
@@ -1690,13 +2619,13 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
         debugger_open: bool,
         out: &mut Vec<ShellCommand>,
     ) {
-        let menu = bar_menu(ui, "Debug", |ui| {
+        let menu = bar_menu(ui, &t!("shell-menu-debug"), |ui| {
             menu_item(
                 ui,
-                if model.status.recording_seconds.is_some() {
-                    "Stop performance recording"
+                &if model.status.recording_seconds.is_some() {
+                    t!("shell-palette-stop-recording")
                 } else {
-                    "Record performance (120 s)"
+                    t!("shell-palette-record-performance")
                 },
                 model.game.is_some(),
                 ShellCommand::TogglePerformanceRecording,
@@ -1704,26 +2633,18 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
             );
             if let Some(seconds) = model.status.recording_seconds {
                 design::menu_indent(ui, |ui| {
-                    ui.colored_label(
-                        design::DARK.danger_text,
-                        format!("● {seconds:.0} s / 120 s"),
-                    )
+                    ui.colored_label(design::DARK.danger_text, recording_progress(seconds))
                 });
             }
 
             menu_item(
                 ui,
-                if debugger_open {
-                    "Close debugger"
+                &if debugger_open {
+                    t!("shell-palette-close-debugger")
                 } else {
-                    "Open debugger"
+                    t!("shell-palette-open-debugger")
                 },
-                model.game.is_some()
-                    && !model.status.integrity
-                    && model.status.cd.is_none_or(|disc| {
-                        matches!(disc.kind, DiscKind::X32Cd { .. } | DiscKind::NeoGeoCd)
-                    })
-                    && model.status.linked_gg.is_none(),
+                model.debugger_available(),
                 ShellCommand::OpenDebugger,
                 out,
             );
@@ -1732,19 +2653,20 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
                 design::menu_indent(ui, |ui| ui.weak(notice));
             }
             let text = if model.status.integrity {
-                "Disable integrity mode"
+                t!("shell-palette-integrity-off")
             } else {
-                "Enable integrity mode"
+                t!("shell-palette-integrity-on")
             };
             menu_item(
                 ui,
-                text,
-                model.game.is_some()
-                    && model.status.cd.is_none()
-                    && model.status.linked_gg.is_none(),
+                &text,
+                model.integrity_available(),
                 ShellCommand::SetIntegrityMode(!model.status.integrity),
                 out,
             );
+            ui.separator();
+            self.hotkey_item(ui, model, Hotkey::AdvanceFrame, out);
+            self.hotkey_item(ui, model, Hotkey::RewindField, out);
             self.hotkey_item(ui, model, Hotkey::Continue, out);
             self.hotkey_item(ui, model, Hotkey::StepInstruction, out);
         });
@@ -1752,14 +2674,10 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
     }
 
     fn debug_viewers(&self, ui: &mut Ui, model: &ShellModel<'_>, out: &mut Vec<ShellCommand>) {
-        let converter = model
-            .status
-            .board
-            .is_some_and(|board| board.source == BoardSource::Converter);
         if self.memory_windows.is_some() {
             menu_item(
                 ui,
-                "Memory",
+                &t!("shell-palette-memory"),
                 !model.status.integrity,
                 ShellCommand::OpenMemoryWindow,
                 out,
@@ -1767,35 +2685,20 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
         }
         menu_item(
             ui,
-            if model.status.events_open {
-                "Close event viewer"
+            &if model.status.events_open {
+                t!("shell-palette-close-event-viewer")
             } else {
-                "Event viewer"
+                t!("shell-palette-event-viewer")
             },
-            model.game.is_some()
-                && !converter
-                && (model.status.events_open || !model.status.integrity)
-                && model
-                    .status
-                    .cd
-                    .is_none_or(|disc| disc.kind != DiscKind::MegaLd)
-                && model.status.linked_gg.is_none(),
+            model.events_available(),
             ShellCommand::OpenEvents,
             out,
         );
         for viewer in crate::vdp::Viewer::ALL {
             menu_item(
                 ui,
-                if model.status.sms_vdp {
-                    viewer.sms_title()
-                } else {
-                    viewer.title()
-                },
-                model.game.is_some()
-                    && !model.status.integrity
-                    && model.status.cd.is_none()
-                    && model.status.linked_gg.is_none()
-                    && !(converter && viewer == crate::vdp::Viewer::Palette),
+                &viewer_title(viewer, model.status.sms_vdp),
+                model.vdp_available(viewer),
                 ShellCommand::OpenVdpViewer(viewer),
                 out,
             );
@@ -1813,7 +2716,7 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
             .hotkeys
             .binding(action)
             .map(|key| ui.ctx().format_shortcut(&key));
-        let label = action.menu_label(model, self.slot);
+        let label = action.menu_label(model);
         let button = Button::new(label.as_str());
         let button = if let Some(text) = &shortcut {
             button.shortcut_text(text.as_str())
@@ -1825,10 +2728,16 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
         let reason = (!enabled
             && action == Hotkey::SaveSlot
             && model.game.is_some_and(|game| game.video.is_some()))
-        .then_some(SAVE_NEEDS_PICTURE);
-        if let Some(reason) = reason {
-            response = response.on_disabled_hover_text(reason);
+        .then(|| t!("shell-save-needs-picture"));
+        if let Some(reason) = &reason {
+            response = response.on_disabled_hover_text(reason.as_str());
         }
+        // Save state and Load state act on the selected slot, which the
+        // previous and next slot keys change.
+        let reason = reason.or_else(|| {
+            matches!(action, Hotkey::LoadSlot | Hotkey::SaveSlot)
+                .then(|| t!("shell-menu-state-slot", slot = self.slot.get()))
+        });
         menu_role(ui, &response, Role::MenuItem);
         // `shortcut_text` appends the key to the accessible label; a screen
         // reader gets the key as the item's shortcut instead.
@@ -1848,7 +2757,7 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
         }
     }
 
-    fn capture_hint(ui: &mut Ui, label: &str, hint: &str, tone: design::Tone) {
+    fn capture_hint(ui: &mut Ui, label: &str, hint: String, tone: design::Tone) {
         design::toast(design::Tone::Neutral).show(ui, |ui| {
             // This overlay stacks upward from the picture's bottom edge.
             ui.label(design::text::help(hint));
@@ -1880,15 +2789,15 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
                     if let Some(captured) = mouse {
                         Self::capture_hint(
                             ui,
-                            if captured {
-                                "Mouse captured"
+                            &if captured {
+                                t!("shell-capture-mouse-captured")
                             } else {
-                                "Mouse available"
+                                t!("shell-capture-mouse-available")
                             },
                             if captured {
-                                "Ctrl+Shift+M releases the mouse"
+                                t!("shell-capture-mouse-release-hint")
                             } else {
-                                "Ctrl+Shift+M captures the mouse"
+                                t!("shell-capture-mouse-capture-hint")
                             },
                             if captured {
                                 design::Tone::Accent
@@ -1900,8 +2809,8 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
                     if keyboard {
                         Self::capture_hint(
                             ui,
-                            "Keyboard captured",
-                            "Ctrl+Alt+Esc releases the keyboard",
+                            &t!("shell-capture-keyboard-captured"),
+                            t!("shell-capture-keyboard-release-hint"),
                             design::Tone::Accent,
                         );
                     }
@@ -1920,7 +2829,7 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
         self.input_hints(ui, area);
         let now = ui.input(|input| input.time);
         let slot_message =
-            (self.slot_notice_until > now).then(|| format!("Slot {}", self.slot.get()));
+            (self.slot_notice_until > now).then(|| t!("shell-chip-slot", slot = self.slot.get()));
         let notice = notice.filter(|notice| notice.until.is_finite() && notice.until > now);
         let message = notice.or_else(|| {
             slot_message.as_deref().map(|message| Notice {
@@ -1950,7 +2859,10 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
                         );
                         if reveal_screenshot
                             && ui
-                                .add(design::Button::secondary("Show in folder").small())
+                                .add(
+                                    design::Button::secondary(&t!("shell-notice-show-in-folder"))
+                                        .small(),
+                                )
                                 .clicked()
                         {
                             commands.push(ShellCommand::RevealScreenshot);
@@ -1966,116 +2878,113 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
 }
 
 impl Shell {
-    /// Show `game`'s guest diagnostic until it is closed or another game
-    /// starts. The host pauses the game while it is open.
+    /// Add `game`'s guest diagnostic. Nothing pauses the game or takes the
+    /// input (UX-A1, plan §2.5 D1): the Developer view shows it as a toast
+    /// with Copy prompt, and every view lists it in the game's Details
+    /// under "Notes for developers".
     pub fn show_guest_diagnostic(&mut self, game: GameId, card: GuestCard) {
-        self.guest = Some(GuestOpen {
-            game,
-            card,
-            developer: false,
-            copied_until: 0.,
-        });
+        self.library.add_developer_note(game, card.clone());
+        if let Some(notes) = self.guest.as_mut().filter(|notes| notes.game == game) {
+            notes.cards.push(card);
+            notes.toast = true;
+        } else {
+            self.guest = Some(GuestNotes {
+                game,
+                cards: vec![card],
+                toast: true,
+                copied_until: 0.,
+            });
+        }
     }
 
+    /// Forget the running game's diagnostics, toast and notes alike, as
+    /// when the player turns them off.
     pub fn clear_guest_diagnostic(&mut self) {
-        self.guest = None;
+        if let Some(notes) = self.guest.take() {
+            self.library.clear_developer_notes(notes.game);
+        }
     }
 
-    /// The open guest diagnostic and the game it belongs to.
+    /// The newest guest diagnostic and the game it belongs to.
     #[must_use]
     pub fn guest_diagnostic(&self) -> Option<(GameId, &GuestCard)> {
-        self.guest.as_ref().map(|open| (open.game, &open.card))
-    }
-
-    /// Whether a guest diagnostic is on screen now, for the drawn game.
-    fn guest_open(&self) -> bool {
         self.guest
             .as_ref()
-            .is_some_and(|open| Some(open.game) == self.game)
+            .and_then(|notes| notes.cards.last().map(|card| (notes.game, card)))
     }
 
-    /// Two modals (frontend.md, "Guest diagnostics"): a plain message for
-    /// every player, then on request the developer's explanation and prompt.
-    fn guest_modal(&mut self, ui: &Ui, commands: &mut Vec<ShellCommand>) {
-        use top_host_api::guest::{PLAYER_BODY, PLAYER_TITLE, PROMPT_OFFER};
-        if !self.guest_open() {
+    /// Every guest diagnostic the game has reported, oldest first.
+    #[must_use]
+    pub fn guest_diagnostics(&self) -> Option<(GameId, &[GuestCard])> {
+        self.guest
+            .as_ref()
+            .map(|notes| (notes.game, notes.cards.as_slice()))
+    }
+
+    /// The Developer view's toast for the newest guest diagnostic: its
+    /// explanation, the prompt offer, Copy prompt and Close. Not modal; the
+    /// game keeps running and keeps its input. The Player view draws
+    /// nothing over the game: its note waits in the game's Details.
+    fn guest_toast(&mut self, ui: &mut Ui, area: egui::Rect, audience: Audience) {
+        if !audience.is_developer() {
             return;
         }
-        let Some(GuestOpen {
-            card,
-            developer,
-            copied_until,
-            ..
-        }) = &self.guest
+        let drawn = self.game;
+        let Some(notes) = self
+            .guest
+            .as_mut()
+            .filter(|notes| notes.toast && Some(notes.game) == drawn)
         else {
             return;
         };
-        let (developer, mut copied_until) = (*developer, *copied_until);
+        let Some(card) = notes.cards.last() else {
+            return;
+        };
         let now = ui.input(|input| input.time);
-        let id = egui::Id::unique(("guest diagnostic", developer));
-        let title = if developer {
-            card.title.as_str()
-        } else {
-            PLAYER_TITLE
-        };
-        let lines: &[&str] = if developer {
-            &[card.body.as_str(), PROMPT_OFFER]
-        } else {
-            &[PLAYER_BODY]
-        };
-        let modal = design::Dialog::new(id, title)
-            .tone(design::Tone::Warning)
-            .show(
-                ui.ctx(),
-                |ui| {
-                    for line in lines {
-                        let label = ui.label(*line);
-                        ui.ctx()
-                            .accesskit_node_builder(label.id, |node| node.set_live(Live::Polite));
-                    }
-                },
-                |ui| {
-                    // Both cards lead from the right end with their primary
-                    // button, which takes the keyboard; the other button is
-                    // one step to its left, and next for Tab.
-                    design::Dialog::focus_first(ui);
-                    if !developer {
-                        // Closing is what a player does.
-                        let close = ui.add(design::Button::primary("Close")).clicked();
-                        let next = ui
-                            .add(design::Button::secondary("I'm a developer"))
-                            .clicked();
-                        return (next, close);
-                    }
-                    // The prompt is what this card is for.
-                    let copy = ui.add(design::Button::primary("Copy prompt")).clicked();
-                    let close = ui.add(design::Button::secondary("Close")).clicked();
-                    if copied_until > now {
-                        design::Chip::new("Copied", design::Tone::Success).show(ui);
-                        if let Ok(delay) =
-                            std::time::Duration::try_from_secs_f64(copied_until - now)
+        let mut copied_until = notes.copied_until;
+        let mut close = false;
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(area.shrink(12.))
+                .layout(Layout::top_down(egui::Align::Min)),
+            |ui| {
+                design::toast(design::Tone::Warning).show(ui, |ui| {
+                    ui.set_max_width((area.width() - 48.).clamp(0., 420.));
+                    let title = ui.label(design::text::label(card.title.as_str()));
+                    ui.ctx()
+                        .accesskit_node_builder(title.id, |node| node.set_live(Live::Polite));
+                    ui.label(card.body.as_str());
+                    // The chrome is translated; the prompt it copies stays in
+                    // English on purpose (plan r3 §4.1).
+                    ui.label(design::text::help(t!("shell-guest-prompt-offer")));
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add(design::Button::primary(&t!("shell-guest-copy-prompt")).small())
+                            .clicked()
                         {
-                            ui.ctx().request_repaint_after(delay);
+                            ui.ctx().copy_text(card.prompt.clone());
+                            copied_until = now + 2.;
                         }
-                    }
-                    if copy {
-                        ui.ctx().copy_text(card.prompt.clone());
-                        copied_until = now + 2.;
-                    }
-                    (false, close)
-                },
-            );
-        let (open_developer, close) = modal.actions;
-        if let Some(open) = &mut self.guest {
-            open.copied_until = copied_until;
-            open.developer |= open_developer;
-        }
-        if open_developer {
-            ui.memory_mut(|memory| memory.surrender_focus(memory.focused().unwrap_or(id)));
-        }
-        if close || modal.should_close {
-            self.guest = None;
-            commands.push(ShellCommand::DismissGuestNotice);
+                        close = ui
+                            .add(design::Button::secondary(&t!("shell-guest-close")).small())
+                            .clicked();
+                        if copied_until > now {
+                            design::Chip::new(&t!("shell-guest-copied"), design::Tone::Success)
+                                .show(ui);
+                            if let Ok(delay) =
+                                std::time::Duration::try_from_secs_f64(copied_until - now)
+                            {
+                                ui.ctx().request_repaint_after(delay);
+                            }
+                        }
+                    });
+                });
+            },
+        );
+        notes.copied_until = copied_until;
+        if close {
+            // The note stays in the game's Details.
+            notes.toast = false;
         }
     }
 }
@@ -2084,20 +2993,22 @@ impl Shell {
 /// check box while two panes are shown.
 fn mars_view_menu(ui: &mut Ui, model: &ShellModel<'_>, out: &mut Vec<ShellCommand>) {
     ui.add_enabled_ui(model.status.mars_view.is_some(), |ui| {
-        ui.menu_button("32X video view", |ui| {
+        ui.menu_button(t!("shell-menu-mars-view"), |ui| {
             for view in top_host_api::S32xView::ALL {
                 let chosen = model.status.mars_view.is_some_and(|active| {
                     active == view || active.panes() == 3 && view.panes() == 2
                 });
-                if design::menu_indent(ui, |ui| ui.radio(chosen, view.label())).clicked() {
+                if design::menu_indent(ui, |ui| ui.radio(chosen, mars_view_name(view))).clicked() {
                     out.push(ShellCommand::MarsView(view));
                     ui.close();
                 }
             }
             if let Some(active) = model.status.mars_view.filter(|view| view.panes() >= 2) {
                 let mut on = active.panes() == 3;
-                if design::menu_indent(ui, |ui| ui.checkbox(&mut on, "Side by side + composite"))
-                    .changed()
+                if design::menu_indent(ui, |ui| {
+                    ui.checkbox(&mut on, t!("shell-mars-view-composite-pane"))
+                })
+                .changed()
                 {
                     out.push(ShellCommand::MarsView(if on {
                         top_host_api::S32xView::SideBySideComposite
@@ -2110,8 +3021,42 @@ fn mars_view_menu(ui: &mut Ui, model: &ShellModel<'_>, out: &mut Vec<ShellComman
     });
 }
 
-fn top_bar(ui: &mut Ui, fullscreen: bool, id: &'static str, contents: impl FnOnce(&mut Ui)) {
-    if fullscreen {
+/// A bar along the window's top: a panel, or with `overlay` a frame laid
+/// over the picture (fullscreen and quiet play).
+/// The "Now playing" strip at the top of the library while a game runs in
+/// the background (UX-A4): its title, Resume and Stop.
+fn now_playing(ui: &mut Ui, title: &str, out: &mut Vec<ShellCommand>) {
+    Panel::top("shell now playing")
+        .frame(design::bar(ui))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
+                    node.set_role(Role::Group);
+                    node.set_label(t!("shell-now-playing-region", title = title));
+                });
+                ui.label(design::text::help(t!("shell-now-playing")));
+                let name = ui.label(RichText::new(title).strong());
+                ui.ctx()
+                    .accesskit_node_builder(name.id, |node| node.set_live(Live::Polite));
+                ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                    // Right to left: Stop sits at the edge, Resume leads.
+                    let stop = t!("shell-now-playing-stop");
+                    let stop = ui.add(design::Button::secondary(&stop));
+                    if stop.clicked() {
+                        out.push(ShellCommand::CloseGame);
+                    }
+                    let resume = t!("shell-now-playing-resume");
+                    let resume = ui.add(design::Button::primary(&resume));
+                    if resume.clicked() {
+                        out.push(ShellCommand::ReturnToGame);
+                    }
+                });
+            });
+        });
+}
+
+fn top_bar(ui: &mut Ui, overlay: bool, id: &'static str, contents: impl FnOnce(&mut Ui)) {
+    if overlay {
         // A Panel clips to its previous height. The overlay needs to draw
         // its full menu and wrapped toolbar on the pass that reveals them.
         ui.push_id(id, |ui| {
@@ -2157,6 +3102,191 @@ fn menu_item(
         out.push(command);
         ui.close();
     }
+}
+
+/// The BIOS-only boots, in Game → Start console without a game. The
+/// systems sidebar's context menu offers the same list (UX-A2, plan r3
+/// §2.2 M3), and each sends the command the old "(no disc)" items sent.
+fn start_console_items(ui: &mut Ui, out: &mut Vec<ShellCommand>) {
+    for boot in ConsoleBoot::ALL {
+        menu_item(ui, &t!(boot.message_id()), true, console_command(boot), out);
+    }
+}
+
+const fn console_command(boot: ConsoleBoot) -> ShellCommand {
+    match boot {
+        ConsoleBoot::MegaLdUsa => ShellCommand::OpenMegaLd { japan: false },
+        ConsoleBoot::MegaLdJapan => ShellCommand::OpenMegaLd { japan: true },
+        ConsoleBoot::NeoGeoCd => ShellCommand::OpenNeoGeoCd,
+    }
+}
+
+/// Game → Disc: the tray and the discs or LaserDisc sides it can hold.
+fn disc_items(
+    ui: &mut Ui,
+    disc: &DiscReading,
+    (open, count, selected): (bool, u32, u32),
+    out: &mut Vec<ShellCommand>,
+) {
+    menu_item(
+        ui,
+        &t!("shell-menu-open-tray"),
+        !open,
+        ShellCommand::CdTray(true),
+        out,
+    );
+    menu_item(
+        ui,
+        &t!("shell-menu-close-tray"),
+        open,
+        ShellCommand::CdTray(false),
+        out,
+    );
+    if disc.kind == DiscKind::MegaLd {
+        if count > 1 {
+            ui.add_enabled_ui(open, |ui| {
+                ui.menu_button(t!("shell-menu-flip-side"), |ui| {
+                    for (index, label) in disc.titles.iter().enumerate() {
+                        let index = u32::try_from(index).expect("bounded side count");
+                        let label = if index == selected {
+                            t!("shell-menu-disc-selected", title = label.as_str())
+                        } else {
+                            label.clone()
+                        };
+                        menu_item(
+                            ui,
+                            &label,
+                            index != selected,
+                            ShellCommand::CdDisc(index),
+                            out,
+                        );
+                    }
+                })
+                .response
+                .on_disabled_hover_text(t!("shell-menu-flip-side-closed"));
+            });
+        } else if let Some(side) = disc.titles.first() {
+            menu_item(
+                ui,
+                side,
+                open && selected != 0,
+                ShellCommand::CdDisc(0),
+                out,
+            );
+        }
+        if count > 0 {
+            menu_item(
+                ui,
+                &t!("shell-menu-no-disc"),
+                open && selected != count,
+                ShellCommand::CdDisc(count),
+                out,
+            );
+        } else {
+            let response = ui.add_enabled(false, Button::new(t!("shell-menu-disc-placeholder")));
+            menu_role(ui, &response, Role::MenuItem);
+            response.on_disabled_hover_text(t!("shell-menu-disc-mega-ld-hint"));
+        }
+    } else if count == 0 {
+        let response = ui.add_enabled(false, Button::new(t!("shell-menu-disc-placeholder")));
+        menu_role(ui, &response, Role::MenuItem);
+        response.on_disabled_hover_text(t!("shell-menu-disc-mega-cd-hint"));
+    } else {
+        for index in 0..count {
+            let title = disc
+                .titles
+                .get(index as usize)
+                .cloned()
+                .unwrap_or_else(|| t!("shell-menu-disc-number", number = index + 1));
+            let label = if index == selected {
+                t!("shell-menu-disc-selected", title = title.as_str())
+            } else {
+                title
+            };
+            menu_item(ui, &label, open, ShellCommand::CdDisc(index), out);
+        }
+        menu_item(
+            ui,
+            &t!("shell-menu-no-disc"),
+            open,
+            ShellCommand::CdDisc(count),
+            out,
+        );
+    }
+}
+
+/// Game → Achievements (E10.1), with the reason when it cannot open.
+fn achievements_item(ui: &mut Ui, model: &ShellModel<'_>, out: &mut Vec<ShellCommand>) {
+    let (label, enabled, reason) = match model.status.achievements {
+        None => (
+            t!("shell-menu-achievements-unavailable"),
+            false,
+            Some(t!("shell-menu-achievements-unavailable-reason")),
+        ),
+        Some(pill) if pill.state == crate::achievements::AchievementsState::SignedOut => (
+            t!("shell-menu-achievements-signed-out"),
+            true,
+            Some(t!("shell-menu-achievements-signed-out-reason")),
+        ),
+        Some(_) => (t!("shell-palette-achievements"), true, None),
+    };
+    let mut response = ui.add_enabled(enabled, Button::new(label));
+    if let Some(reason) = &reason {
+        response = if enabled {
+            response.on_hover_text(reason.as_str())
+        } else {
+            response.on_disabled_hover_text(reason.as_str())
+        };
+    }
+    menu_role(ui, &response, Role::MenuItem);
+    if let Some(reason) = reason {
+        ui.ctx().accesskit_node_builder(response.id, |node| {
+            node.set_description(reason);
+        });
+    }
+    item_focus(ui, &response);
+    if response.clicked() {
+        out.push(ShellCommand::OpenAchievements);
+        ui.close();
+    }
+}
+
+/// The line under Record performance while a recording runs: whole seconds
+/// of the 120 the recording takes. The Debug menu and the performance panel
+/// say it alike.
+pub(crate) fn recording_progress(seconds: f64) -> String {
+    t!(
+        "shell-recording-progress",
+        seconds = format!("{seconds:.0}")
+    )
+}
+
+/// A VDP viewer's name in the Debug menu and the command palette. The
+/// Master System's VDP names its tables differently.
+pub(crate) fn viewer_title(viewer: crate::vdp::Viewer, sms: bool) -> String {
+    use crate::vdp::Viewer;
+    t!(match (viewer, sms) {
+        (Viewer::Palette, _) => "shell-viewer-palette",
+        (Viewer::Tiles, false) => "shell-viewer-tiles",
+        (Viewer::Tiles, true) => "shell-viewer-sms-tiles",
+        (Viewer::Planes, false) => "shell-viewer-planes",
+        (Viewer::Planes, true) => "shell-viewer-sms-planes",
+        (Viewer::Sprites, _) => "shell-viewer-sprites",
+        (Viewer::Registers, false) => "shell-viewer-registers",
+        (Viewer::Registers, true) => "shell-viewer-sms-registers",
+    })
+}
+
+/// A 32X video view's name in View → 32X video view. Both side-by-side
+/// views are one radio item; the composite pane is its check box.
+fn mars_view_name(view: top_host_api::S32xView) -> String {
+    use top_host_api::S32xView;
+    t!(match view {
+        S32xView::Composite => "shell-mars-view-composite",
+        S32xView::MegaDrive => "shell-mars-view-mega-drive",
+        S32xView::Mars => "shell-mars-view-mars",
+        S32xView::SideBySide | S32xView::SideBySideComposite => "shell-mars-view-side-by-side",
+    })
 }
 
 fn menu_role(ui: &Ui, response: &Response, role: Role) {
@@ -2205,20 +3335,25 @@ fn draw_game(
     let Some(video) = video.filter(|video| video.aspect.numerator > 0) else {
         ui.painter().rect_filled(area, 0., Color32::BLACK);
         ui.centered_and_justified(|ui| {
-            ui.label(RichText::new("Waiting for the first frame…").strong())
+            ui.label(RichText::new(t!("shell-waiting-first-frame")).strong())
         });
         return None;
     };
     // The displayed field may precede the menu selection while paused or
     // rewinding. The adapter picture reports a 4:3 aspect for each pane.
-    let labels: &[&str] = match (
+    // Mega Drive and 32X are system names, never translated (plan r3 §4.1).
+    let labels: Vec<String> = match (
         view.is_some(),
         video.aspect.numerator,
         video.aspect.denominator.get(),
     ) {
-        (true, 8, 3) => &["Mega Drive", "32X"],
-        (true, 12, 3) => &["Mega Drive", "32X", "Composite"],
-        _ => &[],
+        (true, 8, 3) => vec!["Mega Drive".to_owned(), "32X".to_owned()],
+        (true, 12, 3) => vec![
+            "Mega Drive".to_owned(),
+            "32X".to_owned(),
+            t!("shell-mars-pane-composite"),
+        ],
+        _ => Vec::new(),
     };
     let font = egui::TextStyle::Body.resolve(ui.style());
     let mut picture_area = area;
@@ -2248,10 +3383,13 @@ fn draw_game(
     }
     for (i, label) in labels.iter().enumerate() {
         let center = dst.x as f32 + dst.width as f32 * (i as f32 + 0.5) / labels.len() as f32;
-        ui.painter().text(
+        // Painted text has no AccessKit node: `paint_text` lets the
+        // pseudo-locale report see it (ADR-0023).
+        crate::i18n::paint_text(
+            ui.painter(),
             egui::pos2(center / scale, dst.y as f32 / scale - 2.),
             egui::Align2::CENTER_BOTTOM,
-            label,
+            label.as_str(),
             font.clone(),
             Color32::WHITE,
         );

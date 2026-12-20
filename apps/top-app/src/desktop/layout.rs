@@ -4,22 +4,44 @@ use top_platform_sdl::key_label;
 use top_runtime::{AudioConfig, AudioTargetFallback, Clock as _, input};
 use top_ui::{
     game_list::System,
+    living_room::{DisplayModel, LivingRoomModel, LivingRoomOutput},
     notice::{self, Answer, Message},
     settings::{
-        AudioLatencyPage, DataFolder, NgcdCardPrepPage, SettingsChange, SettingsModel,
-        SettingsWindow,
+        AudioBufferFallback, AudioLatencyPage, DataFolder, NgcdCardPrepPage, SettingsChange,
+        SettingsModel, SettingsWindow,
     },
-    shell::{BoardReading, Notice, RunningGame, SLOT_COUNT, ShellCommand, ShellModel},
+    shell::{Audience, BoardReading, Notice, RunningGame, SLOT_COUNT, ShellCommand, ShellModel},
 };
 
 use super::{
-    CartridgeChoice, Desktop, Dialog, Running, playback,
+    CartridgeChoice, Desktop, Dialog, DialogOutcome, Running, playback,
     settings_ui::{open_settings, running_system},
     slots,
 };
 use crate::{library, presenter::shell_status};
 
 impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
+    /// The Library page of the settings: the folders, the online database
+    /// and the pictures cache. The living room's Settings shows it too.
+    pub(super) fn library_folders_page(&self) -> top_ui::settings::LibraryFolders {
+        let mut folders = library::folders_page(
+            &self.config.settings.content_paths,
+            &self.library.folders,
+            self.library.scanning(),
+            self.folder_note.clone(),
+        );
+        folders.offline = !self
+            .database_online
+            .load(std::sync::atomic::Ordering::Acquire);
+        folders.pictures = top_ui::settings::LibraryPictures {
+            download: super::library_media::download_enabled(&self.config.settings),
+            limit: super::library_media::budget(&self.config.settings),
+            bytes: self.library_data.media.bytes,
+            full: self.library_data.media.full,
+        };
+        folders
+    }
+
     #[allow(clippy::too_many_lines)] // Assemble panels, viewers and game input in one UI pass.
     pub(super) fn layout(
         &mut self,
@@ -31,6 +53,16 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         top_ui::shell::ShellOutput,
         Vec<SettingsChange>,
     ) {
+        self.tv_window.seen(fullscreen);
+        self.nav_sounds.tick(&self.audio);
+        if self.living_room_front(&events) {
+            return self.layout_living_room(input, events);
+        }
+        self.settings_window
+            .set_living_room(Some(top_ui::settings::LivingRoomSettings {
+                start: self.config.settings.start_in_living_room,
+                sounds: self.config.settings.living_room_sounds,
+            }));
         let (mut output, mut changes) = Default::default();
         self.shell.set_sc_capture(self.sc_capture());
         self.shell.set_md_keyboard(self.md_keyboard());
@@ -59,21 +91,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let hotkeys = self.hotkey_rows();
         let locations =
             DataFolder::ALL.map(|which| (which, self.folders.path(which, &self.config.settings)));
-        let mut folders = library::folders_page(
-            &self.config.settings.content_paths,
-            &self.library.folders,
-            self.library.scanning(),
-            self.folder_note.clone(),
-        );
-        folders.offline = !self
-            .database_online
-            .load(std::sync::atomic::Ordering::Acquire);
-        folders.pictures = top_ui::settings::LibraryPictures {
-            download: super::library_media::download_enabled(&self.config.settings),
-            limit: super::library_media::budget(&self.config.settings),
-            bytes: self.library_data.media.bytes,
-            full: self.library_data.media.full,
-        };
+        let folders = self.library_folders_page();
         let status = self.game.as_ref().map(|game| game.core.runtime.status());
         if let Some(cd) = self.game.as_mut().and_then(|game| game.cd.as_mut()) {
             cd.reading.tray = status
@@ -213,18 +231,42 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             });
         self.shell.set_launching(launching);
         self.shell.set_compare(self.compare_model());
+        // The game stays in the model behind the library (UX-A4): only its
+        // picture is left out, by the shell.
+        let quick_menu = self.quick_menu_model();
+        let host_overlay = self.host_overlay_open();
+        // A game started in the living room plays full screen with the
+        // living room's quick menu, in the Player view (UX-D3).
+        let living_game = self.living_room_game();
+        let living_players = if living_game {
+            self.living_room_players()
+        } else {
+            Vec::new()
+        };
+        let (living_integer, living_shader) = self.living_room_display();
+        let living_model = LivingRoomModel {
+            players: &living_players,
+            display: DisplayModel {
+                integer_scaling: living_integer,
+                shader: Some(&living_shader),
+            },
+            ..self.living_room_model()
+        };
+        let mut living_output = LivingRoomOutput::default();
         let model = ShellModel {
             debug_modified: status.is_some_and(|s| s.debug_modified),
             game: self
                 .game
                 .as_ref()
-                .filter(|_| !self.shell.background_game)
                 .zip(status)
                 .map(|(game, status)| match screen_two {
                     Some(two) => RunningGame {
                         id: game.id,
                         paused: two.paused,
                         slot_ready: two.slot_ready,
+                        // Screen 2 has no queue: a save there always
+                        // waits for a completed picture.
+                        debug_stop: true,
                         slots: &slots,
                         video: self.presenter.compare_video(),
                     },
@@ -232,6 +274,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         id: game.id,
                         paused: status.paused,
                         slot_ready: status.slot_ready,
+                        debug_stop: game.debug_stop,
                         slots: &slots,
                         video: self.presenter.game_video(),
                     },
@@ -240,6 +283,21 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             integer_scaling: self.integer_scaling,
             fullscreen,
             notice,
+            audience: if living_game {
+                Audience::Player
+            } else {
+                self.audience
+            },
+            motion: self.motion,
+            quick_menu,
+            // Field by field, not a method on `self`: the pass below
+            // borrows the other fields mutably.
+            background: self
+                .game
+                .as_ref()
+                .filter(|_| self.session.in_library())
+                .map(|game| game.title.as_str()),
+            host_overlay,
         };
         self.vdp_viewers.set_capture_ready(
             self.presenter
@@ -268,11 +326,17 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             .is_open()
             .then(|| self.neogeo_manager_model(status.as_ref()));
         let mut disc_answer = None;
-        let mut mega_cd_retry = None;
+        let mut dialog_outcome = None;
         let mut mdplus_answer = None;
         let mut mdplus_failure_answer = None;
         let mut ra_reset_answer = None;
-        let gl_active = self.gl_active();
+        // The global Video and Audio pages (UX-A9). Devices are listed only
+        // while the settings window is open.
+        let video_page = self.video_page();
+        let audio_output_page = self
+            .settings_window
+            .is_open()
+            .then(|| self.audio_output_page());
         let mut frame = self.bridge.run(input, events, |ui| {
             if status_model.recording_seconds.is_some() {
                 ui.request_repaint_after(Duration::from_secs(1));
@@ -287,13 +351,18 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             let mut draw_cheats = |ui: &mut top_ui::Ui| {
                 cheat_actions = cheat_panel.show(ui);
             };
-            output = self.shell.show_with_panels(
-                ui,
-                model,
-                workspace,
-                Some(&mut panel),
-                Some(&mut draw_cheats),
-            );
+            if living_game {
+                (output, living_output) =
+                    self.shell.show_living_room_game(ui, model, &living_model);
+            } else {
+                output = self.shell.show_with_panels(
+                    ui,
+                    model,
+                    workspace,
+                    Some(&mut panel),
+                    Some(&mut draw_cheats),
+                );
+            }
             if output.game_only {
                 gun.sample(
                     ui,
@@ -325,6 +394,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             }
             if !fullscreen
                 && !status_model.integrity
+                && self.audience.is_developer()
                 && let Some(game) = &self.game
                 && let Some(command) = self.debugger.show_console(ui, &game.view)
             {
@@ -332,6 +402,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             }
             if !fullscreen
                 && !status_model.integrity
+                && self.audience.is_developer()
                 && let Some(game) = &self.game
                 && self.debugger.show_memory_windows(ui, &game.view)
             {
@@ -374,6 +445,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 self.shell.library.view.system,
             );
             let (active_options, active_meta) = self.options.resolve(active_system);
+            // The Shader row shows the page system's resolved global entry
+            // (#1223); the stored map is only copied while the window is open
+            // and that entry differs from the legacy one.
+            let global = if self.settings_window.is_open() {
+                crate::shading::settings_global_view(&config.options, active_system)
+            } else {
+                std::borrow::Cow::Borrowed(&config.options)
+            };
             let running_options = self
                 .game
                 .as_ref()
@@ -382,11 +461,6 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 .settings_window
                 .selected_system()
                 .map(|system| crate::bios::scoped_page(&self.bios.page, system));
-            let video_renderer = if gl_active {
-                "OpenGL (shader preset active)"
-            } else {
-                "SDL; OpenGL while a shader is on"
-            };
             let show_enhanced_psg = if self.settings_window.game().is_some() {
                 self.cartridge_page
                     .as_ref()
@@ -428,13 +502,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     audio_latency: Some(AudioLatencyPage {
                         requested_ms: config.audio_buffer_target.ms(),
                         effective_ms: audio.map(|audio| audio.effective_target_ms),
-                        fallback_note: audio.and_then(|audio| audio.fallback).map(|reason| {
+                        fallback: audio.and_then(|audio| audio.fallback).map(|reason| {
                             match reason {
                                 AudioTargetFallback::DeviceBufferTooLarge => {
-                                    "The audio device needs a larger buffer."
+                                    AudioBufferFallback::DeviceBufferTooLarge
                                 }
                                 AudioTargetFallback::RecurrentUnderruns => {
-                                    "The target increased after repeated underruns."
+                                    AudioBufferFallback::RecurrentUnderruns
                                 }
                             }
                         }),
@@ -443,13 +517,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     running_options,
                     systems: &System::CATALOG,
                     game_system,
-                    video_renderer: Some(video_renderer),
+                    video: Some(&video_page),
+                    audio_output: audio_output_page.as_ref(),
                     guest_diagnostics: Some(self.options.guest_diagnostics()),
                     show_enhanced_psg,
                     shared_console_note: active_meta.shared_console,
                     shared_controls_note: active_meta.shared_controls,
                     system_note,
-                    global: &config.options,
+                    global: &*global,
                     per_game: &config.game_options,
                     running_game: self.game.as_ref().map(|game| game.key.as_str()),
                     integrity_mode: status.is_some_and(|status| status.integrity),
@@ -465,24 +540,28 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         controller.as_deref(),
                     )),
                     achievements: Some(&ra_settings),
+                    audience: self.audience,
                 },
             );
+            crate::shading::scope_shader_changes(&mut changes, active_meta.shader_key);
             if let Some(import) = &self.import
                 && notice::importing(ui, &import.label())
             {
                 self.import = None;
             }
             if let Some((source, _, problem)) = &self.disc_prompt {
-                let lines = [problem.summary.clone()];
+                let lines = [problem.message()];
+                let title = top_i18n::t!("dialog-choose-system-title", title = source.title());
+                let cancel = top_i18n::t!("dialog-cancel");
                 disc_answer = match notice::ask(
                     ui,
                     &Message {
-                        title: &format!("Choose a system for {}", source.title()),
+                        title: &title,
                         lines: &lines,
                         detail: (!problem.detail.is_empty()).then_some(problem.detail.as_str()),
                         action: Some("Neo Geo CD"),
                         secondary: Some("Mega CD"),
-                        dismiss: Some("Cancel"),
+                        dismiss: Some(&cancel),
                     },
                 ) {
                     Answer::Open => None,
@@ -491,11 +570,15 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     Answer::Secondary(_) => Some(Some(top_content::DiscFamily::Sega)),
                 };
             }
-            if let Some(source) = show_dialog(ui, &mut self.dialog, &mut self.settings_window) {
-                mega_cd_retry = Some(source);
+            if let Some(outcome) = show_dialog(ui, &mut self.dialog, &mut self.settings_window) {
+                dialog_outcome = Some(outcome);
             }
             if self.mdplus_import.as_ref().is_some_and(|import| {
-                notice::preparing(ui, "Preparing MD+ music", &import.cue.display().to_string())
+                notice::preparing(
+                    ui,
+                    &top_i18n::t!("dialog-preparing-mdplus"),
+                    &import.cue.display().to_string(),
+                )
             }) {
                 self.mdplus_import = None;
             }
@@ -578,6 +661,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 self.shell.justifier_reload_down(ui),
             );
         });
+        self.play_nav_sounds(&living_output.sounds);
+        for hook in std::mem::take(&mut living_output.hooks) {
+            output.commands.extend(self.living_room_hook(hook));
+        }
         if output.game_only {
             // Discard any fading popup meshes, but deliver the atlas updates
             // so the normal UI can resume on the next Escape.
@@ -600,8 +687,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         {
             self.report(error);
         }
-        if let Some(source) = mega_cd_retry {
-            self.request_mega_cd_retry(source);
+        match dialog_outcome {
+            Some(DialogOutcome::MegaCdRetry(source)) => self.request_mega_cd_retry(source),
+            Some(DialogOutcome::LocateFile(source)) => self.locate_missing = Some(source),
+            Some(DialogOutcome::RemoveFromLibrary(source)) => self.remove_missing_file(&source),
+            None => {}
         }
         if let Some(action) = neogeo_action {
             self.handle_neogeo_manager(action);
@@ -991,35 +1081,60 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     }
 }
 
-/// The waiting dialog can open settings or retry a refused disc.
+/// The waiting dialog can open settings, retry a refused disc, or recover a
+/// missing file (UX-A5: Locate file…, Remove from library).
 fn show_dialog(
     ui: &top_ui::Ui,
     dialog: &mut Option<Dialog>,
     settings: &mut SettingsWindow,
-) -> Option<top_content::Source> {
+) -> Option<DialogOutcome> {
     let shown = dialog.as_ref()?;
+    // Worded on every pass in the interface language (UX-B3); the detail
+    // stays as the program reported it.
+    let (title, lines) = shown.text();
+    let missing = shown.missing_file.as_ref();
+    let locate = missing.map(|_| crate::load_error::MissingFileAction::Locate.label());
+    let remove = missing
+        .filter(|missing| missing.in_library)
+        .map(|_| crate::load_error::MissingFileAction::Remove.label());
+    let mega_cd = shown
+        .mega_cd_retry
+        .as_ref()
+        .map(|_| top_i18n::t!("error-action-start-mega-cd"));
+    let secondary = mega_cd
+        .clone()
+        .filter(|_| shown.cartridge_action.is_some())
+        .or(remove);
+    let action = shown
+        .cartridge_action
+        .as_ref()
+        .map(|(_, _, choice)| choice.label())
+        .or(mega_cd)
+        .or(locate);
     let answer = notice::ask(
         ui,
         &Message {
-            title: &shown.title,
-            lines: &shown.lines,
+            title: &title,
+            lines: &lines,
             detail: shown.detail.as_deref(),
-            secondary: shown
-                .mega_cd_retry
-                .as_ref()
-                .and(shown.cartridge_action.as_ref())
-                .map(|_| "Start as Mega CD"),
+            secondary: secondary.as_deref(),
             dismiss: None,
-            action: shown
-                .cartridge_action
-                .as_ref()
-                .map(|(_, _, choice)| choice.label())
-                .or(shown.mega_cd_retry.as_ref().map(|_| "Start as Mega CD")),
+            action: action.as_deref(),
         },
     );
     match answer {
         Answer::Open => {}
-        Answer::Secondary(_) => return dialog.take()?.mega_cd_retry,
+        Answer::Secondary(_) => {
+            let dialog = dialog.take()?;
+            return dialog
+                .mega_cd_retry
+                .map(DialogOutcome::MegaCdRetry)
+                .or_else(|| {
+                    dialog
+                        .missing_file
+                        .map(|missing| DialogOutcome::RemoveFromLibrary(missing.source))
+                });
+        }
         Answer::Done => *dialog = None,
         Answer::Action(opener) => {
             let dialog = dialog.take()?;
@@ -1030,7 +1145,14 @@ fn show_dialog(
                     CartridgeChoice::Bios(system) => settings.open_bios_for(&opener, system),
                 }
             } else {
-                return dialog.mega_cd_retry;
+                return dialog
+                    .mega_cd_retry
+                    .map(DialogOutcome::MegaCdRetry)
+                    .or_else(|| {
+                        dialog
+                            .missing_file
+                            .map(|missing| DialogOutcome::LocateFile(missing.source))
+                    });
             }
         }
     }

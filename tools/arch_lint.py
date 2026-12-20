@@ -274,7 +274,7 @@ ALLOWED_WORKSPACE_DEPS: dict[str, set[str]] = {
     # Desktop Music mode wiring (ADR-0018 D1) sits in the app shell.
     "top-app": {"top-content", "top-host-api", "top-session", "top-runtime", "top-ui",
                 "top-gfx", "top-gfx-sdl", "top-gfx-gl", "top-platform-sdl", "top-cheats", "top-music",
-                "top-achievements"},
+                "top-achievements", "top-i18n"},
     # Presentation-only enhancements: never a mutable system (no top-core).
     "top-enhance": FOUNDATION | {"top-probe"},
     # Runtime and above. The runtime driver imports media through
@@ -286,7 +286,10 @@ ALLOWED_WORKSPACE_DEPS: dict[str, set[str]] = {
     },
     # Debugger panels (ADR-0013/0014) read probe listings/symbols; the
     # Music mode module edits the top-music model (ADR-0018 D1).
-    "top-ui": {"top-host-api", "top-gfx", "top-cheats", "top-probe", "top-music"},
+    "top-ui": {"top-host-api", "top-gfx", "top-cheats", "top-probe", "top-music", "top-i18n"},
+    # Interface translation (ADR-0023): host-only, no workspace dependencies;
+    # only top-ui and top-app may name it.
+    "top-i18n": set(),
     "top-ffi": FOUNDATION | {
         "top-core", "top-media", "top-probe", "top-session", "top-enhance",
         "top-runtime",
@@ -327,6 +330,8 @@ FORBIDDEN_TRANSITIVE: list[tuple[str, str, str]] = [
     ("top-enhance", "top-core", "top-enhance cannot name a mutable system"),
     ("top-libretro", "top-runtime", "front-ends use the session layer"),
     ("top-cli", "top-runtime", "front-ends use the session layer"),
+    ("top-core", "top-i18n", "interface translation is host-only (ADR-0023)"),
+    ("top-runtime", "top-i18n", "interface translation is host-only (ADR-0023)"),
     ("top-mcp", "top-runtime", "front-ends use the session layer"),
     ("top-sh2-reference", FOLD_CRATE,
      "the stage reference is independent of the fold (ADR-0004 section 6.3)"),

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use egui::{Color32, Layout, RichText, Sense, Stroke, Ui, pos2, vec2};
+use top_i18n::t;
 
 pub(super) fn dock(ui: &mut Ui, draw: &mut dyn FnMut(&mut Ui)) {
     egui::Panel::right("performance panel")
@@ -44,45 +45,69 @@ impl PanelData {
         let mut toggle = false;
         egui::ScrollArea::vertical().show(ui, |ui| {
             ui.add_space(6.);
-            ui.heading("Performance");
+            ui.heading(t!("shell-performance-title"));
             toggle = self.record_controls(ui);
             ui.horizontal(|ui| {
-                ui.strong(format!("{:.0}% speed", self.speed * 100.));
+                ui.strong(t!(
+                    "shell-performance-speed",
+                    percent = format!("{:.0}", self.speed * 100.)
+                ));
                 ui.separator();
-                ui.label(format!("{:.2} ms budget", self.budget_ms));
+                ui.label(t!(
+                    "shell-performance-budget",
+                    ms = format!("{:.2}", self.budget_ms)
+                ));
             });
             ui.add_space(5.);
             self.graph(ui);
-            ui.label(format!(
-                "Audio   {} / {} samples · {} underruns",
-                self.audio.0, self.audio.1, self.audio.2
+            ui.label(t!(
+                "shell-performance-audio",
+                queued = self.audio.0.to_string(),
+                capacity = self.audio.1.to_string(),
+                underruns = self.audio.2.to_string()
             ));
             if let Some(n) = self.host_instructions {
-                ui.weak(format!("Linux PMU · {}k instr / plain field", n / 1000));
+                ui.weak(t!(
+                    "shell-performance-host-instructions",
+                    thousands = (n / 1000).to_string()
+                ));
             } else {
-                ui.weak("Host wall time");
+                ui.weak(t!("shell-performance-wall-time"));
             }
             ui.separator();
             if let Some(mld) = &self.mld {
+                // A system's name, never translated (plan r3 §4.1).
                 ui.strong("Mega LD");
-                ui.label(presenter_reading("Core / field", mld.core_ms));
-                ui.label(presenter_reading("Compositor p95", mld.compositor_p95_ms));
-                ui.label(format!("Decode misses   {}", mld.decode_misses));
-                ui.label(format!("Prefetch hits   {}", mld.prefetch_hits));
+                ui.label(presenter_reading(
+                    &t!("shell-performance-mld-core"),
+                    mld.core_ms,
+                ));
+                ui.label(presenter_reading(
+                    &t!("shell-performance-mld-compositor"),
+                    mld.compositor_p95_ms,
+                ));
+                ui.label(t!(
+                    "shell-performance-mld-decode-misses",
+                    count = mld.decode_misses.to_string()
+                ));
+                ui.label(t!(
+                    "shell-performance-mld-prefetch-hits",
+                    count = mld.prefetch_hits.to_string()
+                ));
                 ui.separator();
                 self.presenter(ui);
                 return;
             }
-            ui.strong("Frame budget by component");
+            ui.strong(t!("shell-performance-components"));
             if self.fields == 0 {
-                ui.weak("Waiting for a field…");
+                ui.weak(t!("shell-performance-waiting"));
                 return;
             }
-            ui.weak(format!(
-                "Mean of {} sampled fields · core thread",
-                self.fields
+            ui.weak(t!(
+                "shell-performance-mean",
+                fields = self.fields.to_string()
             ));
-            ui.weak("Percent of measured field + core wait");
+            ui.weak(t!("shell-performance-percent-note"));
             let top = self
                 .rows
                 .iter()
@@ -99,7 +124,11 @@ impl PanelData {
                         name
                     });
                     ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.monospace(format!("{:.2} ms  {:>3.0}%", row.ms, pct * 100.));
+                        ui.monospace(t!(
+                            "shell-performance-row",
+                            ms = format!("{:.2}", row.ms),
+                            percent = format!("{:>3.0}", pct * 100.)
+                        ));
                     });
                 });
                 let (track, _) =
@@ -121,7 +150,8 @@ impl PanelData {
             ui.separator();
             self.presenter(ui);
             ui.separator();
-            egui::CollapsingHeader::new("Work per sampled field")
+            egui::CollapsingHeader::new(t!("shell-performance-work"))
+                .id_salt("work per sampled field")
                 .default_open(true)
                 .show(ui, |ui| {
                     for row in self
@@ -141,7 +171,7 @@ impl PanelData {
         toggle
     }
     fn presenter(&self, ui: &mut Ui) {
-        ui.strong("Presenter thread (overlaps core wait)");
+        ui.strong(t!("shell-performance-presenter"));
         for (name, ms) in &self.presenter_rows {
             ui.label(presenter_reading(name, *ms));
         }
@@ -155,22 +185,25 @@ impl PanelData {
                 .add_enabled(
                     self.can_record,
                     egui::Button::new(if recording {
-                        "Stop recording"
+                        t!("shell-performance-stop-recording")
                     } else {
-                        "Record"
+                        t!("shell-performance-record")
                     })
                     .selected(recording),
                 )
                 .clicked();
             if let Some(seconds) = self.recording_seconds {
-                ui.colored_label(Color32::RED, format!("● {seconds:.0} s / 120 s"));
+                ui.colored_label(Color32::RED, super::recording_progress(seconds));
             }
         });
         toggle
     }
     fn graph(&self, ui: &mut Ui) {
         let latest = self.frame_ms.last().copied().unwrap_or_default();
-        ui.weak(format!("Frame interval   {latest:.1} ms"));
+        ui.weak(t!(
+            "shell-performance-frame-interval",
+            ms = format!("{latest:.1}")
+        ));
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 37.), Sense::hover());
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 3., ui.visuals().extreme_bg_color);
@@ -199,8 +232,14 @@ impl PanelData {
 
 fn presenter_reading(name: &str, ms: Option<f32>) -> String {
     ms.map_or_else(
-        || format!("{name}   n/a"),
-        |ms| format!("{name}   {ms:.2} ms"),
+        || t!("shell-performance-reading-na", name = name),
+        |ms| {
+            t!(
+                "shell-performance-reading",
+                name = name,
+                ms = format!("{ms:.2}")
+            )
+        },
     )
 }
 

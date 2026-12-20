@@ -236,7 +236,9 @@ impl<I: top_runtime::input::InputProvider + Clone + 'static> Desktop<I> {
         if self.music.active {
             return;
         }
-        self.soundtrack.reset();
+        // The editor takes the audio: the soundtrack pauses and refuses to
+        // start while the editor is open (UX-C4).
+        self.soundtrack.yield_audio();
         let error = self.enter_editor_audio().err();
         self.music.active = true;
         self.music.scene.check_unsaved_recovery();
@@ -619,6 +621,8 @@ impl EditorWindow {
                 _ => None,
             })
             .fold(0_i8, i8::saturating_add);
+        // The editor window speaks the main window's language.
+        self.bridge.set_locale(app.bridge.locale().clone());
         let mut frame = self
             .bridge
             .run(input, events.ui, |ui| app.music.show(ui, octave));

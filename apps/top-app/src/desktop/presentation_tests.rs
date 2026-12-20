@@ -115,6 +115,76 @@ fn opening_a_game_restores_its_saved_shader_and_accepts_changes() {
     app.close().unwrap();
 }
 
+/// A system's global entry (#1223) refreshes a running game of that system
+/// live; another system's entry, 32X CD's and Neo Geo CD's among them,
+/// leaves it alone; the game's own `shader` wins over both and "Use
+/// global" (removal) falls back through the system entry to the legacy one.
+#[test]
+fn a_system_shader_edit_refreshes_only_a_running_game_of_that_system() {
+    use crate::shading::shader_key;
+    use top_ui::game_list::System;
+    let scratch = Scratch::new("desktop-system-shader");
+    let cart = counter(b'P');
+    let rom = write(&scratch.0, "test.bin", &cart);
+    let key = game_key(&cart);
+    let global = |entry: &str, value: Option<&str>| SettingsChange {
+        game: None,
+        key: entry.into(),
+        value: value.map(str::to_owned),
+        apply: ApplySetting::Stored,
+    };
+    let per_game = |value: Option<&str>| SettingsChange {
+        game: Some(key.clone()),
+        key: SHADER_KEY.into(),
+        value: value.map(str::to_owned),
+        apply: ApplySetting::Stored,
+    };
+    let md = shader_key(System::MegaDrive);
+    let mut app = desktop(&scratch.0.join("config"));
+    app.config
+        .settings
+        .options
+        .insert(SHADER_KEY.into(), "scanlines".into());
+    app.open(&rom).unwrap();
+    assert_eq!(
+        super::settings_ui::running_system(app.game.as_ref().unwrap()),
+        System::MegaDrive
+    );
+    assert_eq!(app.shader, Some("scanlines"));
+
+    for other in [System::NeoGeoCd, System::X32Cd, System::S32x, System::MegaCd] {
+        app.apply(global(shader_key(other), Some("scale4x"))).unwrap();
+        assert_eq!(app.shader, Some("scanlines"), "{other:?}");
+    }
+    app.apply(global(md, Some("scale2x"))).unwrap();
+    assert_eq!(app.shader, Some("scale2x"));
+    // An explicit off at the system layer stays off.
+    app.apply(global(md, Some("off"))).unwrap();
+    assert_eq!(app.shader, None);
+
+    app.apply(per_game(Some("scale4x"))).unwrap();
+    assert_eq!(app.shader, Some("scale4x"));
+    assert_eq!(
+        app.config.settings.game_options[&key].get(SHADER_KEY).map(String::as_str),
+        Some("scale4x")
+    );
+    app.apply(global(md, Some("scale2x"))).unwrap();
+    assert_eq!(app.shader, Some("scale4x"), "the game's override wins");
+    app.apply(per_game(Some("off"))).unwrap();
+    assert_eq!(app.shader, None, "an explicit game off stays off");
+
+    app.apply(per_game(None)).unwrap();
+    assert_eq!(app.shader, Some("scale2x"));
+    app.apply(global(md, None)).unwrap();
+    assert_eq!(app.shader, Some("scanlines"));
+    assert_eq!(
+        app.config.settings.options.get(SHADER_KEY).map(String::as_str),
+        Some("scanlines"),
+        "no migration pass rewrites the legacy entry"
+    );
+    app.close().unwrap();
+}
+
 #[test]
 fn dither_settings_are_per_system_and_game_and_never_reach_the_core() {
     use crate::shading::{DITHER_32X, DITHER_MD, DITHER_SMS};
@@ -171,7 +241,7 @@ fn game_only_defers_desktop_dialogs_without_capturing_input() {
     let mut app = desktop(&scratch.0.join("config"));
     app.open(&path).unwrap();
     command(&mut game(&mut app).core, Command::Pause);
-    for label in ["View", "Game only (OBS)"] {
+    for label in ["View", "Hide interface (for capture)"] {
         let (frame, _) = pass(&mut app, vec![]);
         let target_node = frame.accessibility.unwrap().nodes.into_iter()
             .find(|(_, node)| node.label() == Some(label)).unwrap().0;
@@ -201,4 +271,93 @@ fn game_only_defers_desktop_dialogs_without_capturing_input() {
     assert!(!restored.meshes.is_empty());
     assert!(app.dialog.is_some());
     app.close().unwrap();
+}
+
+#[test]
+fn video_page_names_the_renderer_and_why_vsync_is_not_locking() {
+    use super::presentation::{renderer_label, vsync_note};
+    let sdl = renderer_label(false, None, Some("metal"));
+    assert!(sdl.starts_with("SDL (metal)"), "{sdl}");
+    assert!(sdl.contains("OpenGL while a shader preset is on"), "{sdl}");
+    let gl = renderer_label(true, None, None);
+    assert!(gl.starts_with("OpenGL"), "{gl}");
+    let fallback = renderer_label(false, Some("crt-royale"), Some("opengl"));
+    assert!(fallback.starts_with("SDL (opengl)"), "{fallback}");
+    assert!(fallback.contains("crt-royale is off"), "{fallback}");
+    assert!(renderer_label(false, None, None).starts_with("SDL (SDL)"));
+
+    assert!(vsync_note(false, true, true).is_none());
+    assert!(vsync_note(true, false, false).is_none());
+    assert!(vsync_note(true, true, false).unwrap().contains("timer"));
+    assert!(
+        vsync_note(true, false, true)
+            .unwrap()
+            .contains("did not accept VSync")
+    );
+}
+
+#[test]
+fn the_vsync_toggle_persists_and_reaches_the_video_page() {
+    let scratch = Scratch::new("desktop-vsync-toggle");
+    let root = scratch.0.join("config");
+    let mut app = desktop(&root);
+    let page = app.video_page();
+    assert!(page.vsync);
+    assert!(page.renderer.starts_with("SDL"), "{}", page.renderer);
+    app.vsync_refused = true;
+    assert!(app.video_page().vsync_note.is_some());
+
+    app.settings_edit(SettingsEdit::Vsync(false), &[]);
+    assert!(!app.config.settings.vsync);
+    assert!(!app.vsync_refused);
+    let page = app.video_page();
+    assert!(!page.vsync);
+    assert!(page.vsync_note.is_none());
+    let reopened = ConfigFile::open(root.join("config.toml")).unwrap();
+    assert!(!reopened.settings.vsync);
+    drop(reopened);
+
+    app.settings_edit(SettingsEdit::Vsync(true), &[]);
+    let reopened = ConfigFile::open(root.join("config.toml")).unwrap();
+    assert!(reopened.settings.vsync);
+}
+
+#[test]
+fn audio_output_edits_persist_and_reopen_the_output_at_once() {
+    let scratch = Scratch::new("desktop-audio-output-edits");
+    let root = scratch.0.join("config");
+    let mut app = desktop(&root);
+    let page = app.audio_output_page();
+    assert!(page.driver.is_empty());
+    assert!(page.device.is_empty());
+    assert_eq!(page.latency_ms, 0);
+    assert_eq!(page.latency_choices, super::audio::LATENCY_CHOICES);
+    assert!(page.buffer_frames.is_none());
+
+    app.settings_edit(SettingsEdit::AudioDevice("USB Headset".into()), &[]);
+    // No game plays, so nothing reopens now; the next stream opens it.
+    assert!(
+        app.notice
+            .as_ref()
+            .is_none_or(|notice| !notice.0.contains("could not be reopened"))
+    );
+    app.settings_edit(SettingsEdit::AudioLatency(40), &[]);
+    app.settings_edit(SettingsEdit::AudioDriver("pulseaudio".into()), &[]);
+    let reopened = ConfigFile::open(root.join("config.toml")).unwrap();
+    assert_eq!(reopened.settings.audio_device, "USB Headset");
+    assert_eq!(reopened.settings.audio_latency_ms, 40);
+    assert_eq!(reopened.settings.audio_driver, "pulseaudio");
+    let page = app.audio_output_page();
+    assert_eq!(page.device, "USB Headset");
+    assert_eq!(page.latency_ms, 40);
+    assert_eq!(page.driver, "pulseaudio");
+
+    // Back to automatic: the keys leave the file.
+    app.settings_edit(SettingsEdit::AudioDevice(String::new()), &[]);
+    app.settings_edit(SettingsEdit::AudioLatency(0), &[]);
+    app.settings_edit(SettingsEdit::AudioDriver(String::new()), &[]);
+    let text = fs::read_to_string(root.join("config.toml")).unwrap();
+    for key in ["audio_device", "audio_latency_ms", "audio_driver"] {
+        assert!(!text.contains(key), "{key}: {text}");
+    }
 }

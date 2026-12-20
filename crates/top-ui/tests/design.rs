@@ -19,7 +19,10 @@ use top_ui::{
     design::{self, Button, Chip, DARK, Toggle, Tone, ToolButton, space, text},
     game_list::{CartridgeDetails, Game, GameId, LastPlayed, LibraryStatus},
     notice::{Answer, Message, ask},
-    settings::{DataFolder, MasterVolumePage, PlaybackPage, SettingsModel, SettingsWindow},
+    settings::{
+        AudioOutputPage, DataFolder, MasterVolumePage, PlaybackPage, SettingsModel, SettingsWindow,
+        VideoPage,
+    },
     shell::{
         AudioBand, AudioState, BoardReading, BoardSource, ConsoleReading, ConsoleSwitch, GameVideo,
         GuestCard, Launching, RunningGame, SLOT_COUNT, SavedSlot, Shell, ShellCommand, ShellModel,
@@ -306,6 +309,8 @@ fn library() -> Vec<Game> {
         },
         region: Some(region.into()),
         size_bytes: Some(size),
+        date_added: None,
+        favourite: false,
         last_played: played.map(|label| LastPlayed {
             unix_seconds: 1_800_000_000 - i64::try_from(id).unwrap(),
             label: label.into(),
@@ -340,6 +345,7 @@ fn running<'a>(slots: &'a [Option<SavedSlot<'a>>; SLOT_COUNT]) -> ShellModel<'a>
             id: GameId(1),
             paused: false,
             slot_ready: true,
+            debug_stop: false,
             video: Some(GameVideo {
                 aspect: Ratio {
                     numerator: 4,
@@ -364,6 +370,8 @@ fn running<'a>(slots: &'a [Option<SavedSlot<'a>>; SLOT_COUNT]) -> ShellModel<'a>
             board: Some(&BOARD),
             ..ShellStatus::default()
         },
+        // The full command set: the Player view hides the developer menus.
+        audience: top_ui::shell::Audience::Developer,
         ..ShellModel::default()
     }
 }
@@ -373,8 +381,9 @@ fn idle_window_lists_the_library() {
     let mut gallery = gallery();
     let state = gallery.settled(ShellModel::default());
     state.node(Role::Toolbar, "Emulator commands");
-    state.node(Role::Button, "Start File");
-    state.node(Role::Label, "Ready");
+    state.node(Role::Button, "Open game");
+    // The Player view's idle bar counts the library (UX-A3).
+    state.node(Role::Label, "11 games");
     // A row is a table row of the tokens, and the header matches it.
     for name in ["Alpine Rally '94", "Title"] {
         let bounds = state.node(Role::Button, name).1.bounds().unwrap();
@@ -395,7 +404,7 @@ fn running_game_shows_toolbar_and_status() {
         state.node(Role::Label, chip);
     }
     // A command that is unavailable says so to a screen reader as well.
-    assert!(state.node(Role::Button, "Load State").1.is_disabled());
+    assert!(state.node(Role::Button, "Load state").1.is_disabled());
     state.dump("running");
 }
 
@@ -414,13 +423,31 @@ fn settings_window_opens_from_the_toolbar() {
         muted: false,
         readout: "100% (0 dB)".into(),
     };
+    // One driver: read-only text. Two devices and the latencies: menus.
+    let output = AudioOutputPage {
+        drivers: vec!["pulseaudio".into()],
+        driver: String::new(),
+        active_driver: "pulseaudio".into(),
+        devices: vec!["Speakers".into(), "Headphones".into()],
+        device: String::new(),
+        latency_choices: vec![0, 10, 20, 40],
+        latency_ms: 0,
+        buffer_frames: Some(1024),
+    };
+    let video = VideoPage {
+        renderer: "SDL (opengl); OpenGL while a shader preset is on".into(),
+        vsync: true,
+        vsync_note: None,
+    };
     let model = SettingsModel {
         options: &options,
         running_options: None,
         systems: &top_ui::game_list::System::CATALOG,
         game_system: None,
-        video_renderer: Some("SDL; OpenGL while a shader is on"),
+        video: Some(&video),
+        audio_output: Some(&output),
         guest_diagnostics: None,
+        audience: top_ui::shell::Audience::Player,
         show_enhanced_psg: false,
         shared_console_note: None,
         shared_controls_note: None,
@@ -476,7 +503,20 @@ fn settings_window_opens_from_the_toolbar() {
     draw(&mut gallery, vec![]);
     let audio = draw(gallery.see(), vec![]);
     audio.node(Role::CheckBox, "Mute");
+    // A single available driver is information, not a one-item menu.
+    assert!(audio.find(Role::ComboBox, "Driver").is_none());
+    audio.node(Role::Label, "pulseaudio");
+    audio.node(Role::ComboBox, "Output device");
+    audio.node(Role::ComboBox, "Latency");
     audio.dump("settings-audio");
+
+    // The renderer is read-only; VSync is a toggle.
+    draw(&mut gallery, vec![audio.click(Role::Button, "Video")]);
+    draw(&mut gallery, vec![]);
+    let shown = draw(gallery.see(), vec![]);
+    assert!(shown.find(Role::ComboBox, "Renderer").is_none());
+    shown.node(Role::Label, &video.renderer);
+    shown.node(Role::CheckBox, "VSync");
 }
 
 #[test]
@@ -536,7 +576,7 @@ fn a_launch_shows_loading_on_its_entry_and_in_the_status_bar() {
     gallery.shell.set_launching(launching(0.2));
     let state = gallery.settled(model);
     state.node(Role::Label, "Loading Comet Courier…");
-    assert!(state.find(Role::Label, "Ready").is_none());
+    assert!(state.find(Role::Label, "11 games").is_none());
     assert!(description(&state, "Comet Courier").starts_with("Loading Comet Courier…"));
     assert!(!description(&state, "Alpine Rally '94").contains("Loading"));
     // Past a second, whole seconds.
@@ -554,7 +594,7 @@ fn a_launch_shows_loading_on_its_entry_and_in_the_status_bar() {
     gallery.shell.library.view.mode = ViewMode::Table;
     gallery.shell.set_launching(None);
     let idle = gallery.settled(model);
-    idle.node(Role::Label, "Ready");
+    idle.node(Role::Label, "11 games");
     assert!(!description(&idle, "Comet Courier").contains("Loading"));
 }
 
@@ -589,7 +629,7 @@ fn failure_notice_shows_summary_and_technical_detail() {
         Some("Technical detail: No such file or directory (os error 2)")
     );
     shown.node(Role::Button, "Done");
-    shown.node(Role::Label, "Ready");
+    shown.node(Role::Label, "11 games");
     shown.dump("launch-failed");
 }
 
@@ -871,7 +911,7 @@ fn first_run_asks_for_a_folder() {
 fn menus_open_from_the_bar() {
     let model = running(&EMPTY);
     for (title, item, scene) in [
-        ("System", "Save slots…", "menu-system"),
+        ("Game", "State slots…", "menu-system"),
         ("View", "Fullscreen", "menu-view"),
     ] {
         let mut gallery = gallery();
@@ -926,7 +966,7 @@ fn the_system_menu_fits_at_the_default_window_size() {
     };
     let model = running(&EMPTY);
     let bar = gallery.frame(model, [], |_, _| {});
-    gallery.frame(model, [bar.click(Role::Button, "System")], |_, _| {});
+    gallery.frame(model, [bar.click(Role::Button, "Game")], |_, _| {});
     for _ in 0..10 {
         gallery.frame(model, [], |_, _| {});
     }
@@ -942,7 +982,7 @@ fn the_system_menu_fits_at_the_default_window_size() {
 
 #[test]
 fn a_menu_scrolls_in_a_window_shorter_than_it() {
-    // 800 × 240 points: the System menu's items need more.
+    // 800 × 240 points: the Game menu's items need more.
     let mut gallery = Gallery {
         window: Some([1200, 360]),
         ..gallery()
@@ -950,7 +990,7 @@ fn a_menu_scrolls_in_a_window_shorter_than_it() {
     let height = 240.;
     let model = running(&EMPTY);
     let bar = gallery.frame(model, [], |_, _| {});
-    gallery.frame(model, [bar.click(Role::Button, "System")], |_, _| {});
+    gallery.frame(model, [bar.click(Role::Button, "Game")], |_, _| {});
     for _ in 0..10 {
         gallery.frame(model, [], |_, _| {});
     }
@@ -1095,8 +1135,10 @@ fn japanese_titles_have_glyphs_without_a_system_font() {
     output.textures_delta.clear();
 }
 
+/// UX-A1: the Developer view's guest diagnostic is a toast over the game,
+/// not a modal. It leads with Copy prompt; Close is beside it.
 #[test]
-fn guest_cards_lead_with_their_primary_button() {
+fn guest_toast_leads_with_copy_prompt() {
     use top_host_api::guest::{PLAYER_BODY, PLAYER_TITLE, PROMPT_OFFER};
     let mut gallery = gallery();
     let model = running(&EMPTY);
@@ -1112,52 +1154,22 @@ fn guest_cards_lead_with_their_primary_button() {
     gallery.frame(model, [], |_, _| {});
     gallery.shell.show_guest_diagnostic(GameId(1), card.clone());
     gallery.frame(model, [], |_, _| {});
-    let player = gallery.see().frame(model, [], |_, _| {});
-    assert!(player.node(Role::Dialog, PLAYER_TITLE).1.is_modal());
-    player.node(Role::Label, PLAYER_BODY);
-    // Close leads: the filled button at the row's right end, with the
-    // keyboard. The other button is one step to its left and next for Tab.
-    let focus = |state: &State, name: &str| {
-        assert_eq!(state.tree.focus, state.node(Role::Button, name).0, "{name}");
-    };
-    let left_of = |state: &State, a: &str, b: &str| {
-        let edge = |name| state.node(Role::Button, name).1.bounds().unwrap();
-        edge(a).x1 <= edge(b).x0
-    };
-    focus(&player, "Close");
-    assert!(left_of(&player, "I'm a developer", "Close"));
-    player.dump("guest-player");
-    // A pad's D-pad arrives as the arrow keys while a card is open.
-    let step = |gallery: &mut Gallery, key| {
-        gallery.frame(model, press(key), |_, _| {});
-        gallery.frame(model, [], |_, _| {})
-    };
-    focus(&step(&mut gallery, Key::ArrowLeft), "I'm a developer");
-    focus(&step(&mut gallery, Key::ArrowRight), "Close");
-    focus(&step(&mut gallery, Key::Tab), "I'm a developer");
-    focus(&step(&mut gallery, Key::Tab), "Close");
+    let developer = gallery.see().frame(model, [], |_, _| {});
+    assert!(developer.find(Role::Dialog, PLAYER_TITLE).is_none());
+    assert!(developer.find(Role::Dialog, &card.title).is_none());
+    assert!(developer.find(Role::Label, PLAYER_BODY).is_none());
+    developer.node(Role::Label, &card.title);
+    developer.node(Role::Label, &card.body);
+    developer.node(Role::Label, PROMPT_OFFER);
+    let edge = |state: &State, name| state.node(Role::Button, name).1.bounds().unwrap();
+    assert!(edge(&developer, "Copy prompt").x1 <= edge(&developer, "Close").x0);
+    developer.dump("guest-toast");
 
     gallery.frame(
         model,
-        [player.click(Role::Button, "I'm a developer")],
+        [developer.click(Role::Button, "Copy prompt")],
         |_, _| {},
     );
-    gallery.frame(model, [], |_, _| {});
-    let developer = gallery.see().frame(model, [], |_, _| {});
-    developer.node(Role::Dialog, &card.title);
-    developer.node(Role::Label, &card.body);
-    developer.node(Role::Label, PROMPT_OFFER);
-    // The same order on this card: the primary button, then to its left.
-    focus(&developer, "Copy prompt");
-    assert!(left_of(&developer, "Close", "Copy prompt"));
-    developer.dump("guest-developer");
-    focus(&step(&mut gallery, Key::ArrowLeft), "Close");
-    focus(&step(&mut gallery, Key::ArrowRight), "Copy prompt");
-    focus(&step(&mut gallery, Key::Tab), "Close");
-    focus(&step(&mut gallery, Key::Tab), "Copy prompt");
-
-    // Enter copies; the card stays and says so.
-    gallery.frame(model, press(Key::Enter), |_, _| {});
     let copied = gallery.see().frame(model, [], |_, _| {});
     copied.node(Role::Label, "Copied");
     copied.dump("guest-copied");
@@ -1207,8 +1219,10 @@ fn svp_clock_row_is_per_game_svp_only_and_integrity_locked() {
             running_options: None,
             systems: &[top_ui::game_list::System::MegaDrive],
             game_system: Some(top_ui::game_list::System::MegaDrive),
-            video_renderer: None,
+            video: None,
+            audio_output: None,
             guest_diagnostics: None,
+            audience: top_ui::shell::Audience::Player,
             show_enhanced_psg: false,
             shared_console_note: None,
             shared_controls_note: None,
@@ -1561,6 +1575,10 @@ fn library_grid_renders_aligned_tile_metadata_in_the_real_shell() {
     let long = "Comet Courier: Deliveries Beyond the Ring and Through the Nebula";
     let untested = "Deep Harbor";
     for game in &mut games {
+        // Without play history the Continue playing shelf stays away and
+        // the first row of cards is whole in the window (the shelf has its
+        // own gallery, `cards_gallery.rs`).
+        game.last_played = None;
         match game.title.as_str() {
             "Alpine Rally '94" => game.sha1 = Some([1; 20]),
             "Comet Courier" => {
@@ -1583,13 +1601,22 @@ fn library_grid_renders_aligned_tile_metadata_in_the_real_shell() {
     let model = ShellModel::default();
     let grid = gallery.settled(model);
 
+    // The compatibility pip sits in the cover's top-right corner and the
+    // system chip at the card's foot, at the same place on every card.
     let meter = Compat::Perfect.color().to_array();
     let chip = design::DARK.tone(design::Tone::Neutral).1.to_array();
-    let band = |title, color, trailing| grid_tile_band(&grid, title, color, trailing);
-    for (color, trailing) in [(meter, true), (chip, false)] {
-        let short_band = band(short, color, trailing);
+    let band = |title, color, pip| grid_tile_band(&grid, title, color, pip);
+    for (color, pip) in [(meter, true), (chip, false)] {
+        let short_band = band(short, color, pip);
+        let long_band = band(long, color, pip);
         assert!(!short_band.is_empty());
-        assert_eq!(short_band, band(long, color, trailing));
+        if pip {
+            // A focused or hovered cover may be part way through its lift:
+            // the pip rises with it, at the same size.
+            assert!(short_band.len().abs_diff(long_band.len()) <= 1);
+        } else {
+            assert_eq!(short_band, long_band);
+        }
     }
     let blank = band(untested, meter, true);
     assert!(blank.is_empty());
@@ -1629,19 +1656,20 @@ fn library_grid_renders_aligned_tile_metadata_in_the_real_shell() {
     narrow.dump("grid-narrow");
 }
 
-/// Find the pixel rows of a token in the chip or meter lane at the tile's foot.
+/// Find the pixel rows of a token in a card's compatibility pip lane (the
+/// cover's top-right corner) or its chip lane (the card's foot).
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-fn grid_tile_band(state: &State, game: &str, color: [u8; 4], trailing: bool) -> Vec<usize> {
+fn grid_tile_band(state: &State, game: &str, color: [u8; 4], pip: bool) -> Vec<usize> {
     let row = state.node(Role::Button, game).1.bounds().unwrap();
     let scale = f64::from(SCALE);
     let point = |n: f64| (n * scale).round() as usize;
-    let (left, right) = if trailing {
-        (row.x1 - 45., row.x1 - 4.)
+    let (left, right, top, bottom) = if pip {
+        (row.x1 - 45., row.x1 - 4., row.y0, row.y0 + 40.)
     } else {
-        (row.x0 + 8., row.x0 + 76.)
+        (row.x0 + 8., row.x0 + 76., row.y1 - 30., row.y1 - 4.)
     };
     let width = state.size[0] as usize;
-    (point(row.y1 - 30.)..point(row.y1 - 4.))
+    (point(top)..point(bottom))
         .filter(|&y| {
             let i = (y * width + point(left)) * 4;
             let j = (y * width + point(right)) * 4;
@@ -1663,6 +1691,11 @@ fn library_database_badges_draw_in_all_three_views() {
         .configure_surface(&SurfaceConfig { size })
         .unwrap();
     let mut games = library();
+    // No Continue playing shelf: the first row of cards stays whole in the
+    // window for the pixel band below.
+    for game in &mut games {
+        game.last_played = None;
+    }
     let tested = games[0].title.clone();
     let untested = games[2].title.clone();
     games[0].sha1 = Some([1; 20]);
@@ -1973,7 +2006,7 @@ fn assert_viewer_corners(viewer: &State) {
 fn hosted_picture(slot: top_ui::game_list::MediaSlot) -> egui::ColorImage {
     use top_ui::game_list::MediaSlot;
     let (size, colour) = match slot {
-        MediaSlot::Front => ([66, 94], egui::Color32::from_rgb(41, 161, 130)),
+        MediaSlot::Front | MediaSlot::BoxBack => ([66, 94], egui::Color32::from_rgb(41, 161, 130)),
         MediaSlot::Title => ([160, 112], egui::Color32::from_rgb(181, 85, 104)),
         MediaSlot::Screenshot(_) => ([160, 112], egui::Color32::from_rgb(70, 125, 196)),
     };
@@ -2009,6 +2042,8 @@ fn mega_ld_library_and_open_tray_gallery() {
         catalogue_system: System::MegaLd,
         region: Some("USA".into()),
         size_bytes: Some(12 * 1024 * 1024),
+        date_added: None,
+        favourite: false,
         last_played: None,
     });
     gallery.shell.library.set_games(games);
@@ -2040,19 +2075,41 @@ fn mega_ld_library_and_open_tray_gallery() {
     model.status.board = Some(&board);
     let bar = gallery.settled(model);
     bar.node(Role::Label, "Tray open");
-    gallery.frame(model, [bar.click(Role::Button, "System")], |_, _| {});
+    gallery.frame(model, [bar.click(Role::Button, "Game")], |_, _| {});
+    for _ in 0..10 {
+        gallery.frame(model, [], |_, _| {});
+    }
+    let game = gallery.frame(model, [], |_, _| {});
+    assert!(
+        game.tree
+            .nodes
+            .iter()
+            .any(|(_, node)| node.label() == Some("Start console without a game"))
+    );
+    // The tray and the sides are in Game → Disc (UX-A2).
+    let disc_menu = game
+        .tree
+        .nodes
+        .iter()
+        .find(|(_, node)| node.label() == Some("Disc"))
+        .unwrap()
+        .0;
+    gallery.frame(
+        model,
+        [UiEvent::Accessibility(ActionRequest {
+            action: Action::Click,
+            target_node: disc_menu,
+            target_tree: TreeId::ROOT,
+            data: None,
+        })],
+        |_, _| {},
+    );
     for _ in 0..10 {
         gallery.frame(model, [], |_, _| {});
     }
     let menu = gallery.see().frame(model, [], |_, _| {});
     menu.node(Role::MenuItem, "Close tray");
     menu.node(Role::MenuItem, "No disc");
-    assert!(
-        menu.tree
-            .nodes
-            .iter()
-            .any(|(_, node)| node.label() == Some("Mega LD (no disc)"))
-    );
     let flip = menu
         .tree
         .nodes
@@ -2526,7 +2583,7 @@ const POCKET_BOARD: BoardReading<'_> = BoardReading {
     neogeo: None,
 };
 
-/// Open the System menu of a running game and return its settled frame.
+/// Open the Game menu of a running game and return its settled frame.
 #[allow(clippy::large_types_passed_by_value)] // The gallery mirrors the shell’s by-value model.
 fn system_menu(
     gallery: &mut Gallery,
@@ -2535,7 +2592,7 @@ fn system_menu(
     scene: &str,
 ) -> Vec<(NodeId, bool)> {
     let bar = gallery.settled(model);
-    gallery.frame(model, [bar.click(Role::Button, "System")], |_, _| {});
+    gallery.frame(model, [bar.click(Role::Button, "Game")], |_, _| {});
     for _ in 0..10 {
         gallery.frame(model, [], |_, _| {});
     }
@@ -2636,6 +2693,8 @@ fn the_pocket_rows_are_distinct_library_systems() {
             catalogue_system: system,
             region: None,
             size_bytes: Some(512 * 1024),
+            date_added: None,
+            favourite: false,
             last_played: None,
         });
     }
@@ -2853,8 +2912,10 @@ fn atari_2600_cartridge_page_offers_schemes_and_says_which_one_runs() {
         running_options: None,
         systems: &[top_ui::game_list::System::Atari2600],
         game_system: Some(top_ui::game_list::System::Atari2600),
-        video_renderer: None,
+        video: None,
+        audio_output: None,
         guest_diagnostics: None,
+        audience: top_ui::shell::Audience::Player,
         show_enhanced_psg: false,
         shared_console_note: None,
         shared_controls_note: None,
@@ -2908,8 +2969,10 @@ fn atari_2600_settings_page_lists_the_console_rows() {
         running_options: None,
         systems: &[top_ui::game_list::System::Atari2600],
         game_system: Some(top_ui::game_list::System::Atari2600),
-        video_renderer: None,
+        video: None,
+        audio_output: None,
         guest_diagnostics: None,
+        audience: top_ui::shell::Audience::Player,
         show_enhanced_psg: false,
         shared_console_note: None,
         shared_controls_note: None,
@@ -3007,8 +3070,10 @@ fn atari_2600_controllers_page_offers_the_pointing_devices_and_the_keyboard() {
         running_options: None,
         systems: &[top_ui::game_list::System::Atari2600],
         game_system: Some(top_ui::game_list::System::Atari2600),
-        video_renderer: None,
+        video: None,
+        audio_output: None,
         guest_diagnostics: None,
+        audience: top_ui::shell::Audience::Player,
         show_enhanced_psg: false,
         shared_console_note: None,
         shared_controls_note: None,
@@ -3129,7 +3194,8 @@ fn the_pocket_bios_settings_controls_and_refusal_screens() {
     let controls = ControlsPage {
         catalog: DeviceCatalog::default(),
         options: vec![],
-        layouts: None,
+        players: vec![],
+        conflict: None,
         ports: vec![PortBindings {
             title: "Pocket pad".into(),
             device: None,
@@ -3155,8 +3221,10 @@ fn the_pocket_bios_settings_controls_and_refusal_screens() {
         running_options: None,
         systems: &[top_ui::game_list::System::NeoGeoPocket],
         game_system: Some(top_ui::game_list::System::NeoGeoPocket),
-        video_renderer: None,
+        video: None,
+        audio_output: None,
         guest_diagnostics: None,
+        audience: top_ui::shell::Audience::Player,
         show_enhanced_psg: false,
         shared_console_note: None,
         shared_controls_note: None,
@@ -3423,8 +3491,10 @@ fn the_pocket_lcd_settings_are_on_the_console_page() {
         running_options: None,
         systems: &[top_ui::game_list::System::NeoGeoPocket],
         game_system: Some(top_ui::game_list::System::NeoGeoPocket),
-        video_renderer: None,
+        video: None,
+        audio_output: None,
         guest_diagnostics: None,
+        audience: top_ui::shell::Audience::Player,
         show_enhanced_psg: false,
         shared_console_note: None,
         shared_controls_note: None,
@@ -4085,8 +4155,10 @@ fn the_pocket_hle_bios_setting_states_its_limits_and_locks_under_integrity() {
         running_options: None,
         systems: &[top_ui::game_list::System::NeoGeoPocket],
         game_system: Some(top_ui::game_list::System::NeoGeoPocket),
-        video_renderer: None,
+        video: None,
+        audio_output: None,
         guest_diagnostics: None,
+        audience: top_ui::shell::Audience::Player,
         show_enhanced_psg: false,
         shared_console_note: None,
         shared_controls_note: None,
@@ -4616,6 +4688,8 @@ fn neogeo_library_and_version_picker_gallery() {
             catalogue_system: System::NeoGeo,
             region: None,
             size_bytes: Some(4 * 1024 * 1024),
+            date_added: None,
+            favourite: false,
             last_played: None,
         },
         Game {
@@ -4636,14 +4710,19 @@ fn neogeo_library_and_version_picker_gallery() {
             catalogue_system: System::NeoGeo,
             region: None,
             size_bytes: Some(4 * 1024 * 1024),
+            date_added: None,
+            favourite: false,
             last_played: None,
         },
     ]);
     let mut gallery = gallery();
+    gallery.page([], |ui| {
+        list.show(ui);
+    });
     let state = gallery.see().page([], |ui| {
         list.show(ui);
     });
-    state.node(Role::Label, "SNK - Neo Geo");
+    state.node(Role::Button, "SNK - Neo Geo, 2 games");
     state.node(Role::Label, "Runnable");
     state.dump("neogeo-library");
 }
@@ -4718,6 +4797,9 @@ fn neogeo_manager_gallery() {
         library_games: Vec::new(),
     };
     let mut gallery = gallery();
+    gallery.page([], |ui| {
+        manager.show(ui.ctx(), &model);
+    });
     let state = gallery.see().page([], |ui| {
         manager.show(ui.ctx(), &model);
     });
@@ -4753,6 +4835,8 @@ fn neogeo_music_tab_gallery() {
             catalogue_system: System::NeoGeo,
             region: None,
             size_bytes: Some(4 * 1024 * 1024),
+            date_added: None,
+            favourite: false,
             last_played: None,
         }]);
         list.set_soundtrack(Some((GameId(400), soundtrack)));
@@ -4772,7 +4856,7 @@ fn neogeo_music_tab_gallery() {
     });
     let probing = probing_gallery
         .see()
-        .page([initial.click(Role::Tab, "Music")], |ui| {
+        .page([initial.click(Role::Tab, "Soundtrack")], |ui| {
             probing_list.show(ui);
         });
     probing.node(Role::Label, "Probing sound commands…");
@@ -4805,18 +4889,24 @@ fn neogeo_music_tab_gallery() {
         message: None,
         loading: false,
         seekable: true,
+        shuffle: true,
+        paused: false,
     });
     let mut gallery = gallery();
     let first = gallery.see().page([], |ui| {
         list.show(ui);
     });
-    let state = gallery.see().page([first.click(Role::Tab, "Music")], |ui| {
-        list.show(ui);
-    });
-    state.node(Role::Label, "Title Theme   ·   $02 · YM2610");
-    state.node(Role::Button, "01. Title Theme     1:30");
-    state.node(Role::Button, "Track 02 ($05)     1:00");
-    state.node(Role::Button, "03. Stage 1     2:00");
+    let state = gallery
+        .see()
+        .page([first.click(Role::Tab, "Soundtrack")], |ui| {
+            list.show(ui);
+        });
+    state.node(Role::Label, "YM2610");
+    state.node(Role::Label, "3 tracks · 4:30");
+    state.node(Role::Button, "01. Title Theme, now playing, 1:12 left");
+    state.node(Role::Button, "02. Track 02 ($05), 1:00");
+    state.node(Role::Button, "03. Stage 1, 2:00");
+    state.node(Role::Button, "Pause track");
     state.dump("neogeo-music-tab");
 }
 
@@ -4846,7 +4936,8 @@ fn ngcd_universe_card_prep_button_emits_edit_and_respects_busy_and_running_state
         running_options: None,
         systems: &[top_ui::game_list::System::NeoGeoCd],
         game_system: Some(top_ui::game_list::System::NeoGeoCd),
-        video_renderer: None,
+        video: None,
+        audio_output: None,
         guest_diagnostics: None,
         show_enhanced_psg: false,
         shared_console_note: None,
@@ -4869,6 +4960,7 @@ fn ngcd_universe_card_prep_button_emits_edit_and_respects_busy_and_running_state
         enhanced_psg_running: None,
         ngcd_card_prep,
         achievements: None,
+        audience: top_ui::shell::Audience::default(),
     };
 
     let mut gallery = gallery();
@@ -4925,7 +5017,7 @@ fn ngcd_universe_card_prep_button_emits_edit_and_respects_busy_and_running_state
 
 #[test]
 fn audio_latency_page_renders_fallback_and_emits_target_edit() {
-    use top_ui::settings::{AudioLatencyPage, SettingsEdit};
+    use top_ui::settings::{AudioBufferFallback, AudioLatencyPage, SettingsEdit};
 
     fn draw(
         gallery: &mut Gallery,
@@ -4949,7 +5041,8 @@ fn audio_latency_page_renders_fallback_and_emits_target_edit() {
         running_options: None,
         systems: &[top_ui::game_list::System::MegaDrive],
         game_system: None,
-        video_renderer: None,
+        video: None,
+        audio_output: None,
         guest_diagnostics: None,
         show_enhanced_psg: false,
         shared_console_note: None,
@@ -4970,12 +5063,13 @@ fn audio_latency_page_renders_fallback_and_emits_target_edit() {
         audio_latency: Some(AudioLatencyPage {
             requested_ms: 30,
             effective_ms: Some(60),
-            fallback_note: Some("The audio device needs a larger buffer."),
+            fallback: Some(AudioBufferFallback::DeviceBufferTooLarge),
         }),
         save_diagnostic_logs: None,
         enhanced_psg_running: None,
         ngcd_card_prep: None,
         achievements: None,
+        audience: top_ui::shell::Audience::default(),
     };
 
     let mut gallery = gallery();

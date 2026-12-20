@@ -1,19 +1,85 @@
 // SPDX-License-Identifier: MPL-2.0
 use std::fmt::Write as _;
+use top_i18n::t;
 use top_platform_sdl::{key_label, ui_key_for_usage};
 use top_runtime::{
     Command,
     input::{self, Control, Layout},
 };
 use top_ui::{
-    Modifiers,
+    Modifiers, PadControl, PadDeviceId, PadGlyphSet,
     game_list::System,
-    settings::{BindingEdit, BindingTarget, ControlsPage, HotkeyRow},
+    settings::{
+        AssignedPad, BindingEdit, BindingTarget, Conflict, ConflictChoice, ControlsPage, HotkeyRow,
+        PlayerCard,
+        controls_model::{assign_slot, control_badge, player_title, swap_slots},
+    },
     shell::{Hotkey, KeyboardShortcut},
 };
 
-use super::Desktop;
+use super::{Desktop, input_profiles_pads as pads};
 use crate::library;
+
+/// A capture moved a control away from other rows (UX-A10). The page
+/// offers to swap the rows' controls or to keep the control on both.
+pub(super) struct PendingConflict {
+    layout: Layout,
+    game: Option<String>,
+    control: Control,
+    /// The captured row.
+    row: (input::Port, input::Button),
+    /// The rows the control left.
+    others: Vec<(input::Port, input::Button)>,
+    /// The captured row's controls of the same kind before the capture.
+    previous: Vec<Control>,
+    message: String,
+}
+
+/// The controller each player port's pad rows name: the first one found
+/// on the port, by binding order.
+fn port_slots(bindings: &[input::Binding]) -> [Option<u8>; 2] {
+    let mut slots = [None; 2];
+    for binding in bindings {
+        if let Control::Gamepad(slot, _) = binding.control
+            && let Some(entry) = slots.get_mut(binding.port as usize)
+            && entry.is_none()
+        {
+            *entry = Some(slot);
+        }
+    }
+    slots
+}
+
+/// Move each port's pad rows from its controller in `before` to the one in
+/// `after`. Controls of other controllers and keys stay as they are.
+fn reslot(bindings: &mut [input::Binding], before: &[Option<u8>], after: &[Option<u8>]) {
+    for binding in bindings {
+        let port = binding.port as usize;
+        if let Control::Gamepad(slot, button) = binding.control
+            && before.get(port) == Some(&Some(slot))
+            && let Some(&Some(to)) = after.get(port)
+        {
+            binding.control = Control::Gamepad(to, button);
+        }
+    }
+}
+
+/// The physical control a `RetroPad` position is, for glyph badges.
+const fn pad_control(button: input::Button) -> PadControl {
+    match button {
+        input::Button::B => PadControl::South,
+        input::Button::A => PadControl::East,
+        input::Button::Y => PadControl::West,
+        input::Button::X => PadControl::North,
+        input::Button::Select => PadControl::Back,
+        input::Button::Start => PadControl::Start,
+        input::Button::Up | input::Button::Down | input::Button::Left | input::Button::Right => {
+            PadControl::DPad
+        }
+        input::Button::L => PadControl::LeftShoulder,
+        input::Button::R => PadControl::RightShoulder,
+    }
+}
 
 /// The Atari 2600 devices whose buttons mean something different.
 #[derive(Clone, Copy, PartialEq)]
@@ -253,7 +319,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if self.shell.game_only() && self.game.is_some() {
             return false;
         }
-        self.shell.background_game
+        (self.game.is_some() && self.session.front() != super::session_flow::Front::Game)
             || self.settings_window.is_open()
             || self.vdp_viewers.editing_palette()
             || self.import.is_some()
@@ -265,19 +331,412 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             || self.shell.owns_input(&self.bridge)
     }
 
+    /// A window or dialog drawn after the shell in the same pass is open:
+    /// Escape and the controller are its own before the quick menu's
+    /// (UX-A4, the first step of the Escape and Guide order).
+    pub(super) fn host_overlay_open(&self) -> bool {
+        self.settings_window.is_open()
+            || self.vdp_viewers.editing_palette()
+            || self.import.is_some()
+            || self.dialog.is_some()
+            || self.disc_prompt.is_some()
+            || self.link_prompt.is_some()
+            || self.link_picker.is_some()
+            || self.xband_prompt.is_some()
+            || self.mdplus_prompt.is_some()
+            || self.mdplus_failure.is_some()
+            || self.mdplus_import.is_some()
+            || self.neogeo_manager.is_open()
+            || self.achievements.reset_prompt.is_some()
+    }
+
+    /// The game whose bindings the controls page edits: the settings
+    /// window's, or none (the global layer) for the living room.
+    pub(super) fn controls_game(&self) -> Option<&str> {
+        if self.living_room_settings_system().is_some() {
+            None
+        } else {
+            self.settings_window.game()
+        }
+    }
+
+    /// The binding row waiting for a press, on the living room's
+    /// Controllers screen while it is in front, else in the settings
+    /// window.
+    fn controls_capturing(&self) -> Option<BindingTarget> {
+        if self.living_room_controls() {
+            self.shell.living_room.capturing()
+        } else {
+            self.settings_window.capturing()
+        }
+    }
+
+    fn controls_assigning_pad(&self) -> Option<usize> {
+        if self.living_room_controls() {
+            self.shell.living_room.assigning_pad()
+        } else {
+            self.settings_window.assigning_pad()
+        }
+    }
+
+    fn controls_testing(&self) -> bool {
+        if self.living_room_controls() {
+            self.shell.living_room.testing_controls()
+        } else {
+            self.settings_window.testing_controls()
+        }
+    }
+
+    fn controls_guided(&self) -> bool {
+        if self.living_room_controls() {
+            self.shell.living_room.guided_setup().is_some()
+        } else {
+            self.settings_window.guided_setup().is_some()
+        }
+    }
+
+    /// Ends the capture with `outcome`, where it waits.
+    pub(super) fn finish_controls_capture(&mut self, outcome: impl Into<String>) {
+        if self.living_room_controls() {
+            self.shell.living_room.finish_capture(outcome);
+        } else {
+            self.settings_window.finish_capture(outcome);
+        }
+    }
+
+    fn cancel_controls_capture(&mut self, outcome: impl Into<String>) {
+        if self.living_room_controls() {
+            self.shell.living_room.cancel_capture(outcome);
+        } else {
+            self.settings_window.cancel_capture(outcome);
+        }
+    }
+
+    fn stop_controls_test(&mut self) {
+        if self.living_room_controls() {
+            self.shell.living_room.stop_test_mode();
+        } else {
+            self.settings_window.stop_test_mode();
+        }
+    }
+
+    /// Says `note` where the controls are shown.
+    fn say_controls_note(&mut self, note: impl Into<String>) {
+        if self.living_room_controls() {
+            self.shell.living_room.controls_note(note);
+        } else {
+            self.settings_window.controls_note(note);
+        }
+    }
+
     /// A binding row waits for the next key or controller button: give it
     /// the first one pressed. Returns whether one was.
     pub(super) fn take_capture(&mut self, pressed: &[Control]) -> bool {
         if self.settings_window.capturing_rewind_controller() {
             return self.capture_rewind_controller(pressed);
         }
-        match (self.settings_window.capturing(), pressed.first()) {
+        if let Some(port) = self.controls_assigning_pad() {
+            return self.assign_by_press(port, pressed);
+        }
+        // Escape ends a guided setup, not only its current row.
+        if pressed.contains(&Control::Key(0x29)) && self.controls_guided() {
+            self.cancel_controls_capture(t!("controls-guided-cancelled"));
+            return true;
+        }
+        match (self.controls_capturing(), pressed.first()) {
             (Some(target), Some(&control)) => {
                 self.capture(target, control);
                 true
             }
-            _ => false,
+            _ => self.test_press(pressed),
         }
+    }
+
+    /// "Assign by press": the first controller button pressed gives its
+    /// controller to the waiting port; Escape cancels; keys are ignored.
+    fn assign_by_press(&mut self, port: usize, pressed: &[Control]) -> bool {
+        if pressed.contains(&Control::Key(0x29)) {
+            self.finish_controls_capture(t!(
+                "controls-assign-cancelled",
+                player = player_title(port)
+            ));
+            return true;
+        }
+        let Some(slot) = pressed.iter().find_map(|control| match control {
+            Control::Gamepad(slot, _) => Some(*slot),
+            Control::Key(_) => None,
+        }) else {
+            return false;
+        };
+        let outcome = self.assign_pad(port, slot);
+        self.finish_controls_capture(outcome);
+        true
+    }
+
+    /// Test mode: the last press lights its rows; Escape ends it.
+    fn test_press(&mut self, pressed: &[Control]) -> bool {
+        if !self.controls_testing() {
+            if self.controls_lit.is_empty() {
+                return false;
+            }
+            self.controls_lit.clear();
+            return true;
+        }
+        if pressed.contains(&Control::Key(0x29)) {
+            self.stop_controls_test();
+            self.controls_lit.clear();
+            return true;
+        }
+        if pressed.is_empty() {
+            return false;
+        }
+        pressed.clone_into(&mut self.controls_lit);
+        true
+    }
+
+    /// Hot-plug: the pads connected now. A pad seen before and missing now
+    /// stays on its card as disconnected. Returns whether a card changed.
+    pub(super) fn set_connected_pads(&mut self, pads: Vec<AssignedPad>) -> bool {
+        let mut changed = false;
+        for known in self.known_pads.values_mut() {
+            if known.connected
+                && !pads
+                    .iter()
+                    .any(|pad| pad.slot == known.slot && pad.id == known.id)
+            {
+                known.connected = false;
+                changed = true;
+            }
+        }
+        for pad in pads {
+            if self.known_pads.get(&pad.slot) != Some(&pad) {
+                self.known_pads.insert(pad.slot, pad);
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    fn pad_title(&self, slot: u8) -> String {
+        self.known_pads.get(&slot).map_or_else(
+            || t!("controls-pad-controller", number = usize::from(slot) + 1),
+            AssignedPad::title,
+        )
+    }
+
+    /// Give controller `slot` to the player on `port`; the player who had
+    /// it takes `port`'s old one. Returns the outcome to say.
+    pub(super) fn assign_pad(&mut self, port: usize, slot: u8) -> String {
+        let layout = self.selected_layout();
+        let game = self.controls_game().map(str::to_owned);
+        self.assign_pad_in(layout, game.as_deref(), port, slot)
+    }
+
+    /// [`assign_pad`](Self::assign_pad) in `layout`'s bindings for `game`
+    /// (`None`: every game).
+    fn assign_pad_in(
+        &mut self,
+        layout: Layout,
+        game: Option<&str>,
+        port: usize,
+        slot: u8,
+    ) -> String {
+        let player = player_title(port);
+        let before = port_slots(&self.binding_layer(layout, game));
+        if before.get(port).copied().flatten().is_none() {
+            return t!("controls-assign-no-rows", player = player);
+        }
+        self.reassign_pads(layout, game, |slots| assign_slot(slots, port, slot));
+        t!(
+            "controls-assign-done",
+            controller = self.pad_title(slot),
+            player = player
+        )
+    }
+
+    /// The players on ports `a` and `b` exchange controllers.
+    pub(super) fn swap_players(&mut self, a: usize, b: usize) {
+        let layout = self.selected_layout();
+        let game = self.controls_game().map(str::to_owned);
+        let note = self.swap_players_in(layout, game.as_deref(), a, b);
+        self.say_controls_note(note);
+    }
+
+    /// [`swap_players`](Self::swap_players) in `layout`'s bindings for
+    /// `game` (`None`: every game). Returns the outcome to say.
+    fn swap_players_in(
+        &mut self,
+        layout: Layout,
+        game: Option<&str>,
+        a: usize,
+        b: usize,
+    ) -> String {
+        let before = port_slots(&self.binding_layer(layout, game));
+        let both = [a, b]
+            .iter()
+            .all(|&port| before.get(port).copied().flatten().is_some());
+        if both {
+            self.reassign_pads(layout, game, |slots| swap_slots(slots, a, b));
+            t!(
+                "controls-swap-done",
+                first = player_title(a),
+                second = player_title(b)
+            )
+        } else {
+            t!("controls-swap-nothing")
+        }
+    }
+
+    /// The running game's input layout, and the binding layer the living
+    /// room's quick menu edits: the game's own when it keeps bindings of
+    /// its own in that layout, else every game's.
+    fn running_bindings(&self) -> Option<(Layout, Option<String>)> {
+        let key = &self.game.as_ref()?.key;
+        let layout = if crate::launch::ngcd::game_key(key) {
+            Layout::NeoGeoCd
+        } else if let Some(system) = self.game_system(key) {
+            self.options.resolve(system).1.layout
+        } else {
+            input_layout_or_default(self.game_family(key))
+        };
+        let own = self
+            .config
+            .settings
+            .game_bindings(layout)
+            .contains_key(key)
+            .then(|| key.clone());
+        Some((layout, own))
+    }
+
+    /// The running game's players for the living room's quick menu
+    /// (UX-D3): each of the first two ports with pad or key rows, and the
+    /// controller its pad rows name.
+    pub(super) fn living_room_players(&self) -> Vec<PlayerCard> {
+        let Some((layout, game)) = self.running_bindings() else {
+            return Vec::new();
+        };
+        (0..2)
+            .filter_map(|port| {
+                let bindings = self.port_rows(layout, game.as_deref(), port);
+                if !bindings.iter().any(|binding| binding.port as usize == port) {
+                    return None;
+                }
+                let slot = port_slots(&bindings)[port];
+                Some(PlayerCard {
+                    port,
+                    slot,
+                    pad: slot.and_then(|slot| self.known_pads.get(&slot).cloned()),
+                    active: false,
+                })
+            })
+            .collect()
+    }
+
+    /// The living room's "Use this controller": the connected controller
+    /// `device` goes to the running game's player on `port`, at once.
+    pub(super) fn living_room_assign(&mut self, port: usize, device: PadDeviceId) {
+        let Some((layout, game)) = self.running_bindings() else {
+            return;
+        };
+        let Some(slot) = self
+            .known_pads
+            .values()
+            .find(|pad| pad.connected && pad.id == device)
+            .map(|pad| pad.slot)
+        else {
+            return;
+        };
+        let note = self.assign_pad_in(layout, game.as_deref(), port, slot);
+        self.diagnostic(format_args!("Living room: {note}"));
+    }
+
+    /// The living room's "Swap with …" for the running game.
+    pub(super) fn living_room_swap(&mut self, a: usize, b: usize) {
+        let Some((layout, game)) = self.running_bindings() else {
+            return;
+        };
+        let note = self.swap_players_in(layout, game.as_deref(), a, b);
+        self.diagnostic(format_args!("Living room: {note}"));
+    }
+
+    /// Move the players' pad rows to the controllers `plan` gives them, in
+    /// the layout's bindings and in its 6-button and discrete-board maps,
+    /// which keep rows of their own.
+    fn reassign_pads(
+        &mut self,
+        layout: Layout,
+        game: Option<&str>,
+        plan: impl Fn(&[Option<u8>]) -> Vec<Option<u8>>,
+    ) {
+        let mut bindings = self.binding_layer(layout, game);
+        let before = port_slots(&bindings);
+        let after = plan(before.as_slice());
+        reslot(&mut bindings, &before, &after);
+        let mut pads_changed = false;
+        for (profile, pad_layout) in pads::LAYOUTS {
+            if pad_layout != layout {
+                continue;
+            }
+            let rows = pads::rows(&self.config.settings, profile, layout, game);
+            let mut moved = rows.clone();
+            reslot(&mut moved, &before, &after);
+            if moved != rows {
+                pads::store(&mut self.config.settings, profile, game, &rows, &moved);
+                pads_changed = true;
+            }
+        }
+        self.store_layout_bindings(layout, game, bindings);
+        if pads_changed {
+            self.bindings_changed();
+        }
+    }
+
+    /// Settle the pending conflict: swap the rows' controls, or keep the
+    /// control on both rows.
+    fn resolve_conflict(&mut self, choice: ConflictChoice) {
+        let Some(conflict) = self.controls_conflict.take() else {
+            return;
+        };
+        let mut bindings = self.binding_layer(conflict.layout, conflict.game.as_deref());
+        let row = library::row_name(conflict.layout, conflict.row.0, conflict.row.1);
+        let Some(&(port, button)) = conflict.others.first() else {
+            return;
+        };
+        let other = library::row_name(conflict.layout, port, button);
+        let note = match choice {
+            ConflictChoice::Swap => {
+                // Lossless: the first row the control left takes the
+                // captured row's old controls beside any it still has, and
+                // every further row (a control kept on both) gets it back.
+                for &control in &conflict.previous {
+                    let present = bindings.iter().any(|binding| {
+                        binding.control == control
+                            && binding.port == port
+                            && binding.button == button
+                    });
+                    if !present {
+                        bindings.push(input::Binding::new(control, port, button));
+                    }
+                }
+                for &(port, button) in &conflict.others[1..] {
+                    bindings.push(input::Binding::new(conflict.control, port, button));
+                }
+                t!("controls-conflict-swapped", row = row, other = other)
+            }
+            ConflictChoice::KeepBoth => {
+                for &(port, button) in &conflict.others {
+                    bindings.push(input::Binding::new(conflict.control, port, button));
+                }
+                t!(
+                    "controls-conflict-kept",
+                    control = library::control_label(conflict.control, &key_label),
+                    row = row,
+                    other = other
+                )
+            }
+        };
+        self.store_layout_bindings(conflict.layout, conflict.game.as_deref(), bindings);
+        self.say_controls_note(note);
     }
     /// The hotkey this key also triggers, by the shell's table.
     fn hotkey(&self, usage: u16) -> Option<&'static str> {
@@ -329,6 +788,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     }
 
     pub(super) fn selected_settings_system(&self) -> Option<System> {
+        if let Some(system) = self.living_room_settings_system() {
+            return Some(system);
+        }
         self.settings_window
             .game()
             .and_then(|key| self.game_system(key))
@@ -400,7 +862,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     }
 
     pub(super) fn controls_page(&self) -> ControlsPage {
-        let game = self.settings_window.game();
+        let game = self.controls_game();
         let selected_system = self.selected_settings_system();
         let layout = self.selected_layout();
         let bindings = game.map(|game| self.binding_layer(layout, Some(game)));
@@ -412,7 +874,15 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let running_board = self.input_board(game);
         let mut page = ControlsPage {
             catalog: self.device_catalog(),
-            layouts: None,
+            players: Vec::new(),
+            conflict: self
+                .controls_conflict
+                .as_ref()
+                .filter(|pending| pending.layout == layout && pending.game.as_deref() == game)
+                .map(|pending| Conflict {
+                    message: pending.message.clone(),
+                    can_swap: !pending.previous.is_empty(),
+                }),
             options: if layout == Layout::Atari2600 {
                 top_session::a2600_option_schema(true)
                     .1
@@ -491,7 +961,64 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 section.rows.clear();
             }
         }
+        self.player_cards(&mut page, layout, game);
         page
+    }
+
+    /// The pad rows a player port answers to: its 6-button or discrete-board
+    /// map when the port has one, else the layout's.
+    fn port_rows(&self, layout: Layout, game: Option<&str>, port: usize) -> Vec<input::Binding> {
+        self.port_pad_profile(layout, game, port)
+            .filter(|profile| pads::layout(*profile).is_some())
+            .map_or_else(
+                || self.binding_layer(layout, game),
+                |profile| pads::rows(&self.config.settings, profile, layout, game),
+            )
+    }
+
+    /// One card per player port (UX-A10): the controller its pad rows
+    /// name, its badges by that pad's label family, and in test mode the
+    /// rows of the last press.
+    fn player_cards(&self, page: &mut ControlsPage, layout: Layout, game: Option<&str>) {
+        let pbc_md_pad = self.pbc_md_pad(game);
+        for (index, section) in page.ports.iter_mut().enumerate().take(2) {
+            if section.rows.is_empty() && section.device.is_none() {
+                continue;
+            }
+            let bindings = self.port_rows(layout, game, index);
+            let slot = port_slots(&bindings)[index];
+            let mut active = false;
+            for (row, binding) in section.rows.iter_mut().enumerate() {
+                let Some((port, button)) =
+                    target_binding(layout, BindingTarget { port: index, row }, pbc_md_pad)
+                else {
+                    continue;
+                };
+                let row_controls = bindings
+                    .iter()
+                    .filter(|b| b.port == port && b.button == button)
+                    .map(|b| b.control);
+                for control in row_controls {
+                    binding.pressed |= self.controls_lit.contains(&control);
+                    if let Control::Gamepad(slot, position) = control
+                        && binding.badge.is_none()
+                    {
+                        let glyphs = self
+                            .known_pads
+                            .get(&slot)
+                            .map_or(PadGlyphSet::Generic, |pad| pad.glyphs);
+                        binding.badge = control_badge(glyphs, pad_control(position));
+                    }
+                }
+                active |= binding.pressed;
+            }
+            page.players.push(PlayerCard {
+                port: index,
+                slot,
+                pad: slot.and_then(|slot| self.known_pads.get(&slot).cloned()),
+                active,
+            });
+        }
     }
 
     /// The jack's rows say what each button does for the device in the jack:
@@ -622,13 +1149,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     /// row (Delete), or cancel (Escape). Tab is refused, as for hotkeys
     /// (Q74). In a game's settings the change becomes that game's override.
     pub(super) fn capture(&mut self, target: BindingTarget, control: Control) {
+        self.controls_conflict = None;
         if target.port == top_ui::settings::PROFILE_BINDINGS {
             self.capture_profile(target.row, control);
             return;
         }
         let layout = self.selected_layout();
         if let Some(profile) = self
-            .port_pad_profile(layout, self.settings_window.game(), target.port)
+            .port_pad_profile(layout, self.controls_game(), target.port)
             .filter(|p| target.row < p.actions().len())
         {
             self.capture_device(profile, target.port, target.row, control);
@@ -637,7 +1165,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 layout,
                 target,
                 control,
-                self.pbc_md_pad(self.settings_window.game()),
+                self.pbc_md_pad(self.controls_game()),
             );
         }
     }
@@ -651,11 +1179,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     ) {
         let Some((port, title, rows)) = library::control_section(layout, target.port, pbc_md_pad)
         else {
-            self.settings_window.finish_capture("Nothing changed.");
+            self.finish_controls_capture("Nothing changed.");
             return;
         };
         let Some(&(button, action)) = rows.get(target.row) else {
-            self.settings_window.finish_capture("Nothing changed.");
+            self.finish_controls_capture("Nothing changed.");
             return;
         };
         let row = if layout == Layout::MegaDrive && pbc_md_pad.is_some() {
@@ -667,7 +1195,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         } else {
             library::row_name(layout, port, button)
         };
-        let game = self.settings_window.game().map(str::to_owned);
+        let game = self.controls_game().map(str::to_owned);
         let mut bindings = self.binding_layer(layout, game.as_deref());
         let outcome = match control {
             Control::Key(0x29) => format!("Cancelled. {} is unchanged.", capitalised(&row)),
@@ -683,12 +1211,28 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 let name = library::control_label(control, &key_label);
                 let assigned = input::assign(&mut bindings, control, port, button);
                 let mut outcome = format!("{name} now presses {row}.");
-                for (port, button) in assigned.displaced {
+                for &(port, button) in &assigned.displaced {
                     let _ = write!(
                         outcome,
                         " It no longer presses {}.",
                         library::row_name(layout, port, button)
                     );
+                }
+                if let Some(&(other_port, other_button)) = assigned.displaced.first() {
+                    self.controls_conflict = Some(PendingConflict {
+                        layout,
+                        game: game.clone(),
+                        control,
+                        row: (port, button),
+                        message: t!(
+                            "controls-conflict-moved",
+                            control = name.as_str(),
+                            row = row.as_str(),
+                            other = library::row_name(layout, other_port, other_button)
+                        ),
+                        others: assigned.displaced,
+                        previous: assigned.replaced,
+                    });
                 }
                 if let Control::Key(usage) = control
                     && let Some(action) = self.hotkey(usage)
@@ -701,7 +1245,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if !matches!(control, Control::Key(0x29 | 0x2b)) {
             self.store_layout_bindings(layout, game.as_deref(), bindings);
         }
-        self.settings_window.finish_capture(outcome);
+        self.finish_controls_capture(outcome);
     }
 
     /// Store a layer: the global bindings, or a game's as overrides of them.
@@ -757,25 +1301,24 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     }
 
     pub(super) fn binding_edit(&mut self, edit: BindingEdit) {
-        let game = self.settings_window.game().map(str::to_owned);
+        let game = self.controls_game().map(str::to_owned);
         let layout = self.selected_layout();
+        if !matches!(edit, BindingEdit::ResolveConflict(_)) {
+            self.controls_conflict = None;
+        }
         match (edit, game) {
-            (BindingEdit::SelectProfilePort(port @ 0..=1), _) => self.input_profile_port = port,
-            (BindingEdit::SelectProfile(choice), _) => {
-                self.input_profile_port = 0;
+            (BindingEdit::SelectPeripheral { port, choice }, _) => {
+                self.input_profile_port = port;
                 self.input_profile =
                     choice.and_then(|index| self.compatible_profiles().get(index).copied());
             }
+            (BindingEdit::SwapPlayers(a, b), _) => self.swap_players(a, b),
+            (BindingEdit::ResolveConflict(choice), _) => self.resolve_conflict(choice),
             (BindingEdit::Reset(top_ui::settings::PROFILE_BINDINGS), _) => self.reset_profile(None),
             (BindingEdit::UseGlobal(target), _)
                 if target.port == top_ui::settings::PROFILE_BINDINGS =>
             {
                 self.reset_profile(Some(target.row));
-            }
-            (BindingEdit::SelectLayout(index), None) => {
-                if let Some(&layout) = Layout::ALL.get(index) {
-                    self.controls_layout = layout;
-                }
             }
             (BindingEdit::Reset(index), None) => {
                 if let Some(profile) = self.port_pad_profile(layout, None, index) {
@@ -949,7 +1492,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 outcome
             }
         };
-        self.settings_window.finish_capture(outcome);
+        self.finish_controls_capture(outcome);
     }
 }
 

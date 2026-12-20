@@ -26,6 +26,7 @@ use top_host_api::{
     AddressSpace, DebugCpu, DebugError, DebugStop, Diagnostic, ListingLine, Location, Probe, Rule,
     RuleId, RuleSelector, RunOutcome, SourceId, StepUnit, StopDetail, StopReason, Time,
 };
+use top_i18n::t;
 
 const LISTING_ROWS: usize = 12;
 const MEMORY_ROWS: u64 = 8;
@@ -88,6 +89,68 @@ impl Default for Keys {
             out: Some(KeyboardShortcut::new(Modifiers::SHIFT, Key::F11)),
             run_to: Some(KeyboardShortcut::new(Modifiers::CTRL, Key::F10)),
         }
+    }
+}
+
+/// A layout preset of the workspace (UX-A6, #1037): which of the session's
+/// panels the workspace shows. The shell draws the presets above the
+/// workspace and lists them in the Developer view's command palette.
+///
+/// A preset is resolved against the panels the session offers, in a fixed
+/// order, so the same session always lands on the same panel:
+///
+/// 1. `Debug`: the CPU workspace (registers, memory, listing, breakpoints
+///    and the stop log), following the program counter.
+/// 2. `Graphics`: the first offered of Raster (Mega Drive), LSPC (Neo
+///    Geo), Hardware on its Graphics page (Neo Geo Pocket), Debug render
+///    and TIA objects (Atari 2600) and DMA / FIFO; else the CPU workspace.
+/// 3. `Audio`: the first offered of Audio (Mega Drive), YM2610 (Neo Geo),
+///    Hardware on its Sound page (Neo Geo Pocket) and TIA sound (Atari
+///    2600); else the CPU workspace.
+///
+/// Choosing a panel by hand afterwards leaves the preset.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+pub enum DebuggerPreset {
+    #[default]
+    Debug,
+    Graphics,
+    Audio,
+}
+
+impl DebuggerPreset {
+    /// Every preset, in the order the header and the palette list them.
+    pub const ALL: [Self; 3] = [Self::Debug, Self::Graphics, Self::Audio];
+
+    /// The catalogue message that names the preset (`locales/en-US/shell.ftl`).
+    #[must_use]
+    pub const fn message_id(self) -> &'static str {
+        match self {
+            Self::Debug => "shell-debugger-preset-debug",
+            Self::Graphics => "shell-debugger-preset-graphics",
+            Self::Audio => "shell-debugger-preset-audio",
+        }
+    }
+
+    /// The catalogue message that says what the preset shows.
+    #[must_use]
+    pub const fn description_id(self) -> &'static str {
+        match self {
+            Self::Debug => "shell-debugger-preset-debug-description",
+            Self::Graphics => "shell-debugger-preset-graphics-description",
+            Self::Audio => "shell-debugger-preset-audio-description",
+        }
+    }
+
+    /// The preset's name in the interface language.
+    #[must_use]
+    pub fn label(self) -> String {
+        t!(self.message_id())
+    }
+
+    /// What the preset shows, in the interface language.
+    #[must_use]
+    pub fn description(self) -> String {
+        t!(self.description_id())
     }
 }
 
@@ -373,67 +436,69 @@ impl RuleEditor {
             (KIND_Z80_BUS_GRANT, "Z80 bus grant"),
         ];
         let mut command = None;
-        ui.collapsing("Conditional rule", |ui| {
-            let label = EVENTS.iter().find(|(k, _)| *k == self.kind).unwrap().1;
-            egui::ComboBox::from_label("Trigger")
-                .selected_text(label)
-                .show_ui(ui, |ui| {
-                    for (id, name) in EVENTS {
-                        ui.selectable_value(&mut self.kind, id, name);
+        egui::CollapsingHeader::new("Conditional rule")
+            .id_salt("conditional rule")
+            .show(ui, |ui| {
+                let label = EVENTS.iter().find(|(k, _)| *k == self.kind).unwrap().1;
+                egui::ComboBox::new("rule trigger", "Trigger")
+                    .selected_text(label)
+                    .show_ui(ui, |ui| {
+                        for (id, name) in EVENTS {
+                            ui.selectable_value(&mut self.kind, id, name);
+                        }
+                    });
+                let trigger = if self.kind == 0 {
+                    ui.horizontal(|ui| {
+                        let label = ui.label(format!("{} address", cpu.name));
+                        ui.text_edit_singleline(&mut self.pc).labelled_by(label.id);
+                    });
+                    parse_address(&self.pc)
+                        .and_then(|v| u32::try_from(v).ok())
+                        .map(RuleTrigger::Pc)
+                } else {
+                    Some(RuleTrigger::Event {
+                        kind: self.kind,
+                        claim: None,
+                    })
+                };
+                ui.horizontal(|ui| {
+                    let label = ui.label("Condition");
+                    ui.add(TextEdit::singleline(&mut self.condition).hint_text("Optional"))
+                        .labelled_by(label.id);
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.selectable_value(&mut self.action, RuleAction::Stop, "Stop");
+                    ui.selectable_value(&mut self.action, RuleAction::Mark, "Mark");
+                    let label = ui.label("Every Nth match");
+                    self.every = self.every.max(1);
+                    ui.add(egui::DragValue::new(&mut self.every).range(1..=u32::MAX))
+                        .labelled_by(label.id);
+                    ui.checkbox(&mut self.once, "Once");
+                    if ui
+                        .add_enabled(trigger.is_some(), Button::new("Add rule"))
+                        .clicked()
+                        && let Some(trigger) = trigger
+                    {
+                        let condition = self.condition.trim();
+                        command = Some(Command::SetRule(Rule {
+                            source: if self.kind == 0 {
+                                cpu.source
+                            } else {
+                                ANY_EVENT_SOURCE
+                            },
+                            selector: RuleSelector::Conditional {
+                                trigger,
+                                options: RuleOptions {
+                                    condition: (!condition.is_empty()).then(|| condition.into()),
+                                    action: self.action,
+                                    every: std::num::NonZeroU32::new(self.every),
+                                    once: self.once,
+                                },
+                            },
+                        }));
                     }
                 });
-            let trigger = if self.kind == 0 {
-                ui.horizontal(|ui| {
-                    let label = ui.label(format!("{} address", cpu.name));
-                    ui.text_edit_singleline(&mut self.pc).labelled_by(label.id);
-                });
-                parse_address(&self.pc)
-                    .and_then(|v| u32::try_from(v).ok())
-                    .map(RuleTrigger::Pc)
-            } else {
-                Some(RuleTrigger::Event {
-                    kind: self.kind,
-                    claim: None,
-                })
-            };
-            ui.horizontal(|ui| {
-                let label = ui.label("Condition");
-                ui.add(TextEdit::singleline(&mut self.condition).hint_text("Optional"))
-                    .labelled_by(label.id);
             });
-            ui.horizontal_wrapped(|ui| {
-                ui.selectable_value(&mut self.action, RuleAction::Stop, "Stop");
-                ui.selectable_value(&mut self.action, RuleAction::Mark, "Mark");
-                let label = ui.label("Every Nth match");
-                self.every = self.every.max(1);
-                ui.add(egui::DragValue::new(&mut self.every).range(1..=u32::MAX))
-                    .labelled_by(label.id);
-                ui.checkbox(&mut self.once, "Once");
-                if ui
-                    .add_enabled(trigger.is_some(), Button::new("Add rule"))
-                    .clicked()
-                    && let Some(trigger) = trigger
-                {
-                    let condition = self.condition.trim();
-                    command = Some(Command::SetRule(Rule {
-                        source: if self.kind == 0 {
-                            cpu.source
-                        } else {
-                            ANY_EVENT_SOURCE
-                        },
-                        selector: RuleSelector::Conditional {
-                            trigger,
-                            options: RuleOptions {
-                                condition: (!condition.is_empty()).then(|| condition.into()),
-                                action: self.action,
-                                every: std::num::NonZeroU32::new(self.every),
-                                once: self.once,
-                            },
-                        },
-                    }));
-                }
-            });
-        });
         command
     }
 }
@@ -555,6 +620,56 @@ impl Debugger {
     pub fn clear_symbols(&mut self) {
         self.symbols = symbols::Browser::default();
         self.symbol_diagnostics.clear();
+    }
+
+    /// Arrange the workspace for a preset (UX-A6). Without the session's
+    /// panel list yet, the preset waits for the next captured view.
+    pub fn apply_preset(&mut self, preset: DebuggerPreset) {
+        if preset == DebuggerPreset::Debug {
+            self.follow_pc();
+        }
+        self.tools.apply_preset(preset);
+    }
+
+    /// The preset the workspace is arranged for, until a panel is chosen by
+    /// hand.
+    #[must_use]
+    pub const fn preset(&self) -> Option<DebuggerPreset> {
+        self.tools.preset()
+    }
+
+    /// The presets row the shell draws above the workspace: Debug, Graphics
+    /// and Audio, as one radio group. Returns the preset chosen this pass,
+    /// already applied.
+    pub fn show_presets(&mut self, ui: &mut Ui) -> Option<DebuggerPreset> {
+        let active = self.preset();
+        let mut chosen = None;
+        ui.horizontal_wrapped(|ui| {
+            let layout = t!("shell-debugger-layout");
+            ui.label(crate::design::text::help(layout.clone()));
+            ui.scope(|ui| {
+                ui.ctx().accesskit_node_builder(ui.unique_id(), |n| {
+                    n.set_role(Role::RadioGroup);
+                    n.set_label(layout);
+                });
+                for preset in DebuggerPreset::ALL {
+                    let button = ui
+                        .selectable_label(active == Some(preset), preset.label())
+                        .on_hover_text(preset.description());
+                    ui.ctx().accesskit_node_builder(button.id, |n| {
+                        n.set_role(Role::RadioButton);
+                        n.set_description(preset.description());
+                    });
+                    if button.clicked() {
+                        chosen = Some(preset);
+                    }
+                }
+            });
+        });
+        if let Some(preset) = chosen {
+            self.apply_preset(preset);
+        }
+        chosen
     }
 
     pub fn open_memory_window(&mut self) {
@@ -1511,22 +1626,24 @@ impl Debugger {
 fn show_rule_hits(ui: &mut Ui, probe: &dyn Probe) {
     let hits = probe.rule_hits();
     if !hits.is_empty() {
-        ui.collapsing("Rule hits", |ui| {
-            for hit in hits.iter().rev() {
-                let result = match hit.category {
-                    top_host_api::RuleHitCategory::Unavailable { offset, reason } => {
-                        format!("Unavailable at byte {offset} ({reason})")
-                    }
-                    top_host_api::RuleHitCategory::Mark => "Mark".into(),
-                    top_host_api::RuleHitCategory::Stop => "Stop".into(),
-                };
-                let name = source_name(probe, SourceId(u32::from(hit.source)));
-                ui.label(format!(
-                    "Tick {}  {name}  #{}  {result}",
-                    hit.at.edge, hit.rule_id
-                ));
-            }
-        });
+        egui::CollapsingHeader::new("Rule hits")
+            .id_salt("rule hits")
+            .show(ui, |ui| {
+                for hit in hits.iter().rev() {
+                    let result = match hit.category {
+                        top_host_api::RuleHitCategory::Unavailable { offset, reason } => {
+                            format!("Unavailable at byte {offset} ({reason})")
+                        }
+                        top_host_api::RuleHitCategory::Mark => "Mark".into(),
+                        top_host_api::RuleHitCategory::Stop => "Stop".into(),
+                    };
+                    let name = source_name(probe, SourceId(u32::from(hit.source)));
+                    ui.label(format!(
+                        "Tick {}  {name}  #{}  {result}",
+                        hit.at.edge, hit.rule_id
+                    ));
+                }
+            });
     }
 }
 

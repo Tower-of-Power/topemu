@@ -7,17 +7,28 @@ mod filters;
 mod grid;
 mod media;
 mod presentation;
+mod shelf;
 mod sidebar;
+mod soundtrack;
 mod systems;
+mod tv;
 mod view;
 pub use compat::Compat;
 pub use database::{
     CartridgeHashes, Compatibility, DatabaseGame, DatabaseHack, GameCheat, GameMedia, GameTrack,
     MediaFile,
 };
-pub use media::{MediaGame, MediaKey, MediaPlan, MediaRequest, MediaSlot};
-pub use sidebar::{AudioTrack, SidebarData, SidebarFacts, SidebarSlot, Soundtrack, Transport};
+pub use media::{
+    BackdropChoice, ImageVariant, MediaEffect, MediaGame, MediaKey, MediaPlan, MediaRequest,
+    MediaSlot,
+};
+pub use sidebar::{SidebarData, SidebarFacts, SidebarSlot};
+pub use soundtrack::{
+    AudioTrack, NOW_PLAYING_HEIGHT, SECTORS_PER_SECOND, Soundtrack, SoundtrackCommand, Transport,
+    album_time, track_time,
+};
 pub use systems::{System, SystemInfo};
+pub(crate) use tv::{TvPictures, system_gradient};
 pub use view::{Column, ColumnStyle, LibraryView, Sort, TileSize, ViewMode};
 
 use egui::{
@@ -33,7 +44,10 @@ use std::{
 use crate::{
     ListFocus,
     design::{self, Chip, DARK, Tone, radius, size, space, text},
+    motion::Motion,
+    save_thumbnails::{LatestSave, RecentSave},
 };
+use top_i18n::t;
 
 /// A shell-assigned identity, stable across catalog refreshes. The shell resolves
 /// it to a launch target. Two files with the same hash can have distinct IDs.
@@ -118,6 +132,14 @@ pub struct Game {
     pub catalogue_system: System,
     pub region: Option<String>,
     pub size_bytes: Option<u64>,
+    /// When the game first entered the library, in seconds since the Unix
+    /// epoch, as the host recorded it (UX-D2). The living room's Recently
+    /// added shelf orders by it. `None` when the host keeps no record, as
+    /// for a recent-only XBAND entry.
+    pub date_added: Option<i64>,
+    /// The player marked the game as a favourite (UX-D2). The host keeps
+    /// it across restarts; the living room's Favourites shelf lists it.
+    pub favourite: bool,
     pub last_played: Option<LastPlayed>,
 }
 
@@ -155,8 +177,42 @@ pub enum GameListCommand {
     DiscTarget(GameId, DiscTargetChoice),
     /// The first-run prompt's button: show the folder picker.
     AddFolder,
+    /// The first-run prompt's Language picker (ADR-0023).
+    Language(top_i18n::LanguageSetting),
     /// The library controls' Refresh button: rescan every folder.
     Refresh,
+    /// The first-run screen's "How will you use `TopEmu`?" answer.
+    SetAudience(crate::shell::Audience),
+    /// The systems sidebar's context menu: start a console without a game,
+    /// as Game → Start console without a game does (UX-A2).
+    StartConsole(ConsoleBoot),
+    /// The picture viewer's "Set as backdrop": store the game's backdrop
+    /// (UX-C3). The list shows it at once; the host saves it in
+    /// `[library_view.backdrops]`.
+    SetBackdrop(GameId, BackdropChoice),
+}
+
+/// A console that starts without a game, on its BIOS alone.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ConsoleBoot {
+    MegaLdUsa,
+    MegaLdJapan,
+    NeoGeoCd,
+}
+
+impl ConsoleBoot {
+    /// Every one, in the order the menus list them.
+    pub const ALL: [Self; 3] = [Self::MegaLdUsa, Self::MegaLdJapan, Self::NeoGeoCd];
+
+    /// The catalogue message that names the item (`shell.ftl`).
+    #[must_use]
+    pub const fn message_id(self) -> &'static str {
+        match self {
+            Self::MegaLdUsa => "shell-menu-console-mega-ld-usa",
+            Self::MegaLdJapan => "shell-menu-console-mega-ld-japan",
+            Self::NeoGeoCd => "shell-menu-console-neo-geo-cd",
+        }
+    }
 }
 
 /// Folder and scan state supplied by the host.
@@ -276,6 +332,7 @@ impl Entry {
             slot: MediaSlot::Front,
             source: source.clone(),
             height,
+            effect: MediaEffect::Plain,
         })
     }
 
@@ -287,17 +344,41 @@ impl Entry {
             .database(database)
             .map_or(&[][..], |game| game.media.as_slice());
         let front = media.iter().find_map(|media| media.front.as_ref());
+        let back = media.iter().find_map(|media| media.back.as_ref());
         let title = media.iter().find_map(|media| media.title.as_ref());
         let shots = media
             .iter()
             .flat_map(|media| media.screenshots.iter())
-            .zip(1..=5);
+            .zip(1..=MediaSlot::SCREENSHOTS);
         front
             .into_iter()
             .map(|file| (MediaSlot::Front, file))
+            .chain(back.into_iter().map(|file| (MediaSlot::BoxBack, file)))
             .chain(title.into_iter().map(|file| (MediaSlot::Title, file)))
             .chain(shots.map(|(file, number)| (MediaSlot::Screenshot(number), file)))
     }
+    /// The blurred backdrop key for the game hero: the picture `choice`
+    /// resolves to among this game's pictures, `height` pixels tall.
+    fn backdrop(
+        &self,
+        database: &Database,
+        game: MediaGame,
+        choice: BackdropChoice,
+        height: u16,
+    ) -> Option<MediaKey> {
+        let slots: Vec<MediaSlot> = self.pictures(database).map(|(slot, _)| slot).collect();
+        let slot = choice.resolve(&slots)?;
+        let (_, file) = self.pictures(database).find(|(shown, _)| *shown == slot)?;
+        let key = MediaKey {
+            game,
+            slot,
+            source: file.clone(),
+            height,
+            effect: MediaEffect::Plain,
+        };
+        Some(key.backdrop(height))
+    }
+
     fn viewer_picture(
         &self,
         database: &Database,
@@ -317,6 +398,7 @@ impl Entry {
             slot,
             source: file.clone(),
             height: 0,
+            effect: MediaEffect::Plain,
         })
     }
 }
@@ -333,6 +415,11 @@ pub struct GameList {
     details: sidebar::Sidebar,
     details_game: Option<GameId>,
     soundtrack_request: Option<GameId>,
+    /// The active album the host plays, for the "Now playing" mini bar
+    /// (UX-C4): it stays while the player browses other games.
+    now_playing: Option<(GameId, Soundtrack)>,
+    /// A command from the mini bar, waiting for the host.
+    soundtrack_command: Option<SoundtrackCommand>,
     details_request: Option<(GameId, SidebarData)>,
     report_logs: HashMap<GameId, String>,
     details_facts: Option<((GameId, SidebarData), std::sync::Arc<SidebarFacts>)>,
@@ -358,6 +445,35 @@ pub struct GameList {
     scan_progress: Option<String>,
     /// The entry the host is loading, drawn with a spinner over it.
     launching: Option<GameId>,
+    /// The shell's view, copied on every pass. The first-run screen
+    /// preselects it.
+    pub(crate) audience: crate::shell::Audience,
+    /// Guest diagnostics each game reported in this session, listed in its
+    /// Details as notes for developers.
+    developer_notes: HashMap<GameId, Vec<crate::shell::GuestCard>>,
+    /// The player's resolved motion preference (UX-C0): grid cards lift
+    /// and loading covers sweep only with full motion.
+    motion: Motion,
+    /// A row shown has a tall (2:3) box, so the grid's cover slot takes
+    /// that shape (UX-C2).
+    rows_tall: bool,
+    /// The Continue playing shelf's games, most recently played first,
+    /// with when each was played (UX-C2).
+    continue_playing: Vec<(GameId, i64)>,
+    /// The host's answer for those games: the latest readable save state
+    /// of each that has one (UX-C0 query).
+    recent_saves: HashMap<GameId, LatestSave>,
+    /// The save thumbnails' textures, made when first drawn.
+    shelf_textures: HashMap<GameId, egui::TextureHandle>,
+    /// The shelf's games drawn on this pass, for the picture plan.
+    shelf_shown: Vec<GameId>,
+    /// The backdrop each game's player chose; a game on the default has
+    /// no entry (UX-C3).
+    backdrops: HashMap<MediaGame, BackdropChoice>,
+    /// Counts changes to what the living room's shelves are built from:
+    /// the catalogue, the Continue playing query and its save states. The
+    /// living room rebuilds Home only when it moves (UX-D5).
+    tv_revision: u64,
 }
 
 impl GameList {
@@ -365,8 +481,16 @@ impl GameList {
         self.soundtrack_request = None;
     }
 
-    pub fn soundtrack_request(&mut self) -> (Option<GameId>, Option<Transport>) {
-        (self.soundtrack_request, self.details.transport.take())
+    /// The game whose Soundtrack tab is shown, if any, and a player
+    /// command from this pass, if any. The command names the album it is
+    /// for: the selected game's (the tab) or the active one (the mini bar).
+    pub fn soundtrack_request(&mut self) -> (Option<GameId>, Option<SoundtrackCommand>) {
+        let command = self
+            .details
+            .transport
+            .take()
+            .or_else(|| self.soundtrack_command.take());
+        (self.soundtrack_request, command)
     }
 
     pub fn set_soundtrack(&mut self, value: Option<(GameId, Soundtrack)>) -> bool {
@@ -389,6 +513,44 @@ impl GameList {
         self.launching
     }
 
+    /// The player's resolved motion preference. The shell copies it from
+    /// its model on every pass.
+    pub fn set_motion(&mut self, motion: Motion) {
+        self.motion = motion;
+    }
+
+    /// The games the Continue playing shelf shows, most recently played
+    /// first, each with when it was played, at most five. The host asks
+    /// for their latest save states whenever this changes and answers with
+    /// [`set_recent_saves`](Self::set_recent_saves). Empty when nothing
+    /// has been played.
+    #[must_use]
+    pub fn continue_playing(&self) -> &[(GameId, i64)] {
+        &self.continue_playing
+    }
+
+    /// The host's answer to the recent-saves query: the shelf shows each
+    /// game's latest state, and the game's cover where it has none.
+    /// Returns whether anything changed.
+    pub fn set_recent_saves(&mut self, saves: impl IntoIterator<Item = RecentSave>) -> bool {
+        let saves: HashMap<GameId, LatestSave> = saves
+            .into_iter()
+            .filter_map(|save| Some((save.game, save.latest?)))
+            .collect();
+        if saves == self.recent_saves {
+            return false;
+        }
+        let kept = &self.recent_saves;
+        self.shelf_textures.retain(|game, _| {
+            saves
+                .get(game)
+                .is_some_and(|save| kept.get(game) == Some(save))
+        });
+        self.recent_saves = saves;
+        self.tv_revision = self.tv_revision.wrapping_add(1);
+        true
+    }
+
     pub fn set_report_logs(&mut self, names: HashMap<GameId, String>) {
         self.report_logs = names;
     }
@@ -402,6 +564,7 @@ impl GameList {
             .map(|game| (game.id, game.into()))
             .collect();
         self.changed = true;
+        self.tv_revision = self.tv_revision.wrapping_add(1);
     }
 
     pub(crate) fn select_initial_game(&mut self) {
@@ -506,9 +669,58 @@ impl GameList {
         self.details_facts = Some((key, facts));
     }
 
+    /// Keep a guest diagnostic `game` reported for its Details. The same
+    /// card is listed once.
+    pub fn add_developer_note(&mut self, game: GameId, card: crate::shell::GuestCard) {
+        let notes = self.developer_notes.entry(game).or_default();
+        if !notes.contains(&card) {
+            notes.push(card);
+        }
+    }
+
+    /// Forget the notes for developers of `game`.
+    pub fn clear_developer_notes(&mut self, game: GameId) {
+        self.developer_notes.remove(&game);
+    }
+
+    /// The notes for developers `game`'s Details lists.
+    #[must_use]
+    pub fn developer_notes(&self, game: GameId) -> &[crate::shell::GuestCard] {
+        self.developer_notes
+            .get(&game)
+            .map_or(&[][..], Vec::as_slice)
+    }
+
     pub fn clear_sidebar_facts(&mut self) {
         self.details.invalidate_saves();
         self.details_facts = None;
+    }
+
+    /// The backdrops the host stored, replacing any set before. Default
+    /// choices are dropped.
+    pub fn set_backdrops(
+        &mut self,
+        backdrops: impl IntoIterator<Item = (MediaGame, BackdropChoice)>,
+    ) {
+        self.backdrops = backdrops
+            .into_iter()
+            .filter(|(_, choice)| *choice != BackdropChoice::Default)
+            .collect();
+    }
+
+    /// The backdrop the player chose for a game.
+    #[must_use]
+    pub fn backdrop(&self, id: GameId) -> BackdropChoice {
+        self.media_game(id)
+            .and_then(|game| self.backdrops.get(&game).copied())
+            .unwrap_or_default()
+    }
+
+    /// The key the game's pictures, and its stored backdrop, go by. `None`
+    /// for a game the media index does not cover.
+    #[must_use]
+    pub fn media_game(&self, id: GameId) -> Option<MediaGame> {
+        MediaGame::from_game(&self.entries.get(&id)?.game)
     }
 
     #[must_use]
@@ -535,6 +747,27 @@ impl GameList {
     pub(crate) fn reset_picture_device(&mut self) {
         self.pictures.reset_device();
         self.details.reset_picture_device();
+        // The shelf's textures go with the device; the retained thumbnails
+        // make them again on the next pass.
+        self.shelf_textures.clear();
+    }
+
+    /// The columns drawn now. The System column steps aside while a single
+    /// system is shown, and comes back for All Games, Unidentified and
+    /// Recently played (UX-A5). The stored preference is kept as it is.
+    fn table_view(&self) -> LibraryView {
+        let mut view = self.view;
+        let single = !self.filter.recently_played
+            && !matches!(self.filter.system, System::All | System::Unidentified);
+        let others = view
+            .columns
+            .iter()
+            .enumerate()
+            .any(|(index, style)| style.visible && index != Column::System as usize);
+        if single && others {
+            view.columns[Column::System as usize].visible = false;
+        }
+        view
     }
 
     fn sort(&self) -> Sort {
@@ -619,6 +852,12 @@ impl GameList {
         self.scan_progress.as_deref()
     }
 
+    /// The games in the library, as the systems list's All row counts
+    /// them. The Player view's idle status bar shows it (UX-A3).
+    pub(crate) fn game_count(&self) -> usize {
+        self.counts.present[System::All as usize]
+    }
+
     pub(crate) fn scanning(&self) -> bool {
         self.status.scanning
     }
@@ -626,6 +865,7 @@ impl GameList {
     /// Draw the list within the available area and return a launch intent.
     pub fn show(&mut self, ui: &mut Ui) -> Option<GameListCommand> {
         self.visible_games.clear();
+        self.shelf_shown.clear();
         self.cover_height = 0;
         self.lookahead = 0..0;
         self.pictures.prepare(ui.ctx());
@@ -653,6 +893,7 @@ impl GameList {
                 .empty_widget
                 .is_some_and(|id| ui.memory(|m| m.has_focus(id)));
         self.draw_pad_hints(ui, &mut area, sidebar_id, drawer_id, collection_has_focus);
+        self.draw_now_playing(ui, &mut area);
         let narrow_details = ui.ctx().content_rect().width() < sidebar::NARROW_AT;
         let details_id = ui.make_persistent_id("library game details");
         let has_details = !self.rows.is_empty();
@@ -688,6 +929,10 @@ impl GameList {
             self.toggle_systems(ui, narrow);
         }
         let action = self.draw_systems(ui, sidebar_rect, sidebar_id, rail);
+        let mut console = match action {
+            Some(systems::Action::StartConsole(boot)) => Some(GameListCommand::StartConsole(boot)),
+            _ => None,
+        };
         if !self.sidebar.drawer_is_open() {
             self.systems_action(ui, action, narrow);
         }
@@ -701,13 +946,14 @@ impl GameList {
             None
         };
         if self.sidebar.drawer_is_open() {
-            self.draw_systems_drawer(ui, area, drawer_id);
+            let drawer = self.draw_systems_drawer(ui, area, drawer_id);
+            console = console.or(drawer);
         }
         self.plan_pictures(
             ui,
             (!narrow_details && self.view.details_open) || self.details.modal(),
         );
-        command.or(details)
+        command.or(details).or(console)
     }
 
     fn draw_systems(
@@ -722,17 +968,11 @@ impl GameList {
                 .id_salt("systems shelf")
                 .max_rect(sidebar_rect),
             |ui| {
+                let shown = (self.filter.system, self.filter.recently_played);
                 if self.sidebar.drawer_is_open() {
-                    systems::Sidebar::default().draw(
-                        ui,
-                        sidebar_id,
-                        &self.counts,
-                        self.filter.system,
-                        rail,
-                    )
+                    systems::Sidebar::default().draw(ui, sidebar_id, &self.counts, shown, rail)
                 } else {
-                    self.sidebar
-                        .draw(ui, sidebar_id, &self.counts, self.filter.system, rail)
+                    self.sidebar.draw(ui, sidebar_id, &self.counts, shown, rail)
                 }
             },
         )
@@ -841,16 +1081,55 @@ impl GameList {
                             game,
                             slot,
                             source: file.clone(),
-                            height: sidebar_height(ui, slot),
+                            height: sidebar_height(ui),
+                            effect: MediaEffect::Plain,
                         },
                         true,
                     );
+                }
+                let choice = self.backdrops.get(&game).copied().unwrap_or_default();
+                if let Some(backdrop) = entry.backdrop(
+                    &self.database,
+                    game,
+                    choice,
+                    media::pixel_height(ui, sidebar::HERO_HEIGHT),
+                ) {
+                    plan.add(backdrop, true);
                 }
             } else if let Some(cover) = entry.cover(&self.database, media::pixel_height(ui, 46.)) {
                 plan.add(cover, true);
             }
         }
         plan.sidebar_pictures = plan.requests.len();
+        // The mini bar's cover, for the album playing while the player
+        // browses other games (UX-C4).
+        if let Some(entry) = self
+            .now_playing
+            .as_ref()
+            .and_then(|(id, _)| self.entries.get(id))
+        {
+            if let Some(game) = MediaGame::from_game(&entry.game) {
+                plan.pin(game);
+            }
+            if let Some(cover) = entry.cover(&self.database, media::pixel_height(ui, 40.)) {
+                plan.add(cover, true);
+            }
+        }
+        // The shelf's games without a save state show their cover.
+        for id in &self.shelf_shown {
+            if let Some(entry) = self.entries.get(id)
+                && !self.recent_saves.contains_key(id)
+            {
+                if let Some(game) = MediaGame::from_game(&entry.game) {
+                    plan.pin(game);
+                }
+                if self.cover_height != 0
+                    && let Some(cover) = entry.cover(&self.database, self.cover_height)
+                {
+                    plan.add(cover, true);
+                }
+            }
+        }
         for (ids, online) in [
             (&self.visible_games[..], true),
             (&self.rows[self.lookahead.clone()], false),
@@ -895,10 +1174,13 @@ impl GameList {
         let mut pictures = Vec::new();
         let mut viewer_picture = None;
         let mut viewer_unavailable = None;
-        if let Some(game) = MediaGame::from_game(&entry.game) {
+        let mut slots = Vec::new();
+        let mut backdrop = None;
+        let media_game = MediaGame::from_game(&entry.game);
+        if let Some(game) = media_game {
             for (slot, file) in entry.pictures(&self.database) {
                 let height = if sidebar_open {
-                    sidebar_height(ui, slot)
+                    sidebar_height(ui)
                 } else {
                     media::pixel_height(ui, 46.)
                 };
@@ -907,19 +1189,29 @@ impl GameList {
                     slot,
                     source: file.clone(),
                     height,
+                    effect: MediaEffect::Plain,
                 };
+                slots.push(slot);
                 if slot == MediaSlot::Front {
                     cover = self.pictures.get(ui.ctx(), &key);
                 } else if sidebar_open {
                     pictures.push(sidebar::SidebarPicture {
-                        label: match slot {
-                            MediaSlot::Title => "Title screen".into(),
-                            MediaSlot::Screenshot(number) => format!("Screenshot {number}"),
-                            MediaSlot::Front => unreachable!(),
-                        },
+                        slot,
+                        label: slot.caption(),
                         image: self.pictures.get(ui.ctx(), &key),
                     });
                 }
+            }
+            let choice = self.backdrops.get(&game).copied().unwrap_or_default();
+            if sidebar_open
+                && let Some(key) = entry.backdrop(
+                    &self.database,
+                    game,
+                    choice,
+                    media::pixel_height(ui, sidebar::HERO_HEIGHT),
+                )
+            {
+                backdrop = self.pictures.get(ui.ctx(), &key);
             }
             if let Some(index) = self.details.viewer_index()
                 && let Some(key) = entry.viewer_picture(&self.database, game, index)
@@ -950,7 +1242,22 @@ impl GameList {
             viewer_picture,
             viewer_unavailable,
             hosted_cover: entry.cover(&self.database, 0).is_some(),
+            backdrop,
+            backdrop_slot: media_game.and_then(|game| {
+                self.backdrops
+                    .get(&game)
+                    .copied()
+                    .unwrap_or_default()
+                    .resolve(&slots)
+            }),
+            can_set_backdrop: media_game.is_some(),
             versions: &versions,
+            developer_notes: self
+                .developer_notes
+                .get(&selected)
+                .map_or(&[][..], Vec::as_slice),
+            audience: self.audience,
+            motion: self.motion,
         };
         let output = self.details.draw(
             ui,
@@ -959,6 +1266,19 @@ impl GameList {
             &mut self.view,
             &model,
         );
+        if let Some(GameListCommand::SetBackdrop(id, choice)) = output.command
+            && let Some(game) = self
+                .entries
+                .get(&id)
+                .and_then(|entry| MediaGame::from_game(&entry.game))
+        {
+            if choice == BackdropChoice::Default {
+                self.backdrops.remove(&game);
+            } else {
+                self.backdrops.insert(game, choice);
+            }
+            ui.ctx().request_repaint();
+        }
         if let Some(next_id) = output.select_version
             && let Some(group) = self
                 .entries
@@ -975,7 +1295,7 @@ impl GameList {
         if ((!narrow && self.view.details_open) || self.details.sheet)
             && !entry.game.details.missing
         {
-            if self.details.tab == sidebar::Tab::Music {
+            if self.details.tab == sidebar::Tab::Soundtrack {
                 self.soundtrack_request = Some(selected);
             }
             self.details_request = self.details.tab.data().map(|data| (selected, data));
@@ -1064,10 +1384,10 @@ impl GameList {
                 sidebar::Sidebar::hints(
                     ui,
                     hints,
-                    if self.view.details_open {
-                        "Fold"
+                    &if self.view.details_open {
+                        t!("library-hint-fold")
                     } else {
-                        "Open"
+                        t!("library-hint-open")
                     },
                 );
             } else if collection_has_focus && !has_systems && self.selected_game().is_some() {
@@ -1075,10 +1395,13 @@ impl GameList {
                     ui,
                     hints,
                     &[
-                        ("A", "Play"),
-                        ("X", "Details"),
-                        ("LB RB", "Areas"),
-                        ("Left", "Systems"),
+                        ("A", t!("library-hint-play").as_str()),
+                        ("X", t!("library-hint-details").as_str()),
+                        ("LB RB", t!("library-hint-areas").as_str()),
+                        (
+                            t!("library-hint-key-left").as_str(),
+                            t!("library-hint-systems").as_str(),
+                        ),
                     ],
                 );
             } else {
@@ -1088,7 +1411,12 @@ impl GameList {
         }
     }
 
-    fn draw_systems_drawer(&mut self, ui: &Ui, area: egui::Rect, drawer_id: egui::Id) {
+    fn draw_systems_drawer(
+        &mut self,
+        ui: &Ui,
+        area: egui::Rect,
+        drawer_id: egui::Id,
+    ) -> Option<GameListCommand> {
         let w = systems::OPEN_WIDTH.min(area.width());
         let drawer = design::modal(drawer_id)
             .backdrop_color(Color32::TRANSPARENT)
@@ -1113,11 +1441,16 @@ impl GameList {
                 ui.set_min_size(vec2(w, area.height()));
                 ui.set_max_size(vec2(w, area.height()));
                 ui.ctx().accesskit_node_builder(drawer_id, |node| {
-                    node.set_label("Systems");
+                    node.set_label(t!("library-systems"));
                     node.set_modal();
                 });
-                self.sidebar
-                    .draw(ui, drawer_id, &self.counts, self.filter.system, false)
+                self.sidebar.draw(
+                    ui,
+                    drawer_id,
+                    &self.counts,
+                    (self.filter.system, self.filter.recently_played),
+                    false,
+                )
             });
         let fold = ui.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::B));
         if drawer.should_close()
@@ -1133,6 +1466,12 @@ impl GameList {
         } else if let Some(systems::Action::Select(system)) = drawer.inner {
             self.choose_system(system);
             ui.ctx().request_repaint();
+        } else if let Some(systems::Action::Recent) = drawer.inner {
+            self.toggle_recent(ui);
+        }
+        match drawer.inner {
+            Some(systems::Action::StartConsole(boot)) => Some(GameListCommand::StartConsole(boot)),
+            _ => None,
         }
     }
 
@@ -1143,11 +1482,13 @@ impl GameList {
                 self.choose_system(system);
                 ui.ctx().request_repaint();
             }
+            Some(systems::Action::Recent) => self.toggle_recent(ui),
             Some(systems::Action::Collection) => {
                 self.focus.enter();
                 ui.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
             }
-            None => {}
+            // The command leaves the library in `show`.
+            Some(systems::Action::StartConsole(_)) | None => {}
         }
     }
 
@@ -1157,6 +1498,14 @@ impl GameList {
         } else {
             self.view.systems_open = !self.view.systems_open;
         }
+        ui.ctx().request_repaint();
+    }
+
+    /// The systems sidebar's Recently played entry: narrow the list to
+    /// played games, or show every game again.
+    fn toggle_recent(&mut self, ui: &Ui) {
+        self.filter.recently_played = !self.filter.recently_played;
+        self.changed = true;
         ui.ctx().request_repaint();
     }
 
@@ -1246,14 +1595,14 @@ impl GameList {
             && self.filter.text.trim().is_empty()
             && !self.filter.recently_played
         {
-            return draw_first_run(ui, &mut self.focus, &mut self.empty_widget);
+            return draw_first_run(ui, &mut self.focus, &mut self.empty_widget, self.audience);
         }
         let response = ui.interact(
             ui.available_rect_before_wrap(),
             empty,
             Sense::focusable_noninteractive(),
         );
-        response.widget_info(|| WidgetInfo::labeled(Role::List, true, "Game collection"));
+        response.widget_info(|| WidgetInfo::labeled(Role::List, true, t!("library-collection")));
         ui.ctx()
             .accesskit_node_builder(empty, |node| node.set_size_of_set(0));
         if self.focus.take_focus_request() {
@@ -1263,6 +1612,7 @@ impl GameList {
         self.draw_empty(ui)
     }
 
+    #[allow(clippy::too_many_lines)] // Keep the table layout, rows and keyboard focus in one pass.
     fn draw_rows(
         &mut self,
         ui: &mut Ui,
@@ -1275,8 +1625,15 @@ impl GameList {
             return self.empty_collection(ui);
         }
         let mode = self.view.mode;
-        let grid =
-            (mode == ViewMode::Grid).then(|| grid::layout(ui.available_width(), self.view.tile));
+        let cards = grid::Cards {
+            tall: self.rows_tall,
+            chip: self.filter.system == System::All,
+        };
+        let grid = (mode == ViewMode::Grid)
+            .then(|| grid::layout(ui.available_width(), self.view.tile, cards));
+        if grid.is_some() && self.shows_continue_playing() {
+            command = self.draw_continue_playing(ui);
+        }
         if let Some(grid) = grid
             && self
                 .grid_columns
@@ -1294,16 +1651,28 @@ impl GameList {
             ViewMode::Grid => grid::cover_height(self.view.tile),
         };
         let cover_height = media::pixel_height(ui, height);
+        let view = self.table_view();
+        let row = RowStyle {
+            view: &view,
+            cards,
+            motion: self.motion,
+        };
         let mut last_visible = None;
         let mut paint = |ui: &mut Ui, id: &GameId, index, tab_stop| {
             let entry = &self.entries[id];
             let game = &entry.game;
             let result = entry.compatibility(&self.database);
-            let response = draw_row(ui, game, &self.view, result, index, tab_stop, |ui| {
-                (cover_height != 0)
+            let response = draw_row(ui, game, row, result, index, tab_stop, |ui| {
+                let Some(key) = (cover_height != 0)
                     .then(|| entry.cover(&self.database, cover_height))
                     .flatten()
-                    .and_then(|key| self.pictures.get(ui.ctx(), &key))
+                else {
+                    return media::CoverArt::default();
+                };
+                media::CoverArt {
+                    image: self.pictures.get(ui.ctx(), &key),
+                    loading: !self.pictures.unavailable(&key),
+                }
             });
             if ui.is_rect_visible(response.rect) {
                 last_visible = Some(index);
@@ -1328,11 +1697,13 @@ impl GameList {
                     command = Some(GameListCommand::RemoveFromRecents(*id));
                     ui.close();
                 }
-                if !game.details.missing && ui.button("Find hacks for this game").clicked() {
+                if !game.details.missing && ui.button(t!("library-find-rom-hacks")).clicked() {
                     command = Some(GameListCommand::FindHacks(*id));
                     ui.close();
                 }
-                if game.supports_game_gear_link() && ui.button("Link two Game Gears").clicked() {
+                if game.supports_game_gear_link()
+                    && ui.button(t!("library-link-game-gears")).clicked()
+                {
                     command = Some(GameListCommand::LinkGameGears(*id));
                     ui.close();
                 }
@@ -1368,6 +1739,62 @@ impl GameList {
             self.lookahead = start..(start + 2 * columns).min(self.rows.len());
         }
         command
+    }
+
+    /// The Continue playing shelf shows: the Grid, on All Games, with no
+    /// search text or filter, and something played (UX-C2).
+    fn shows_continue_playing(&self) -> bool {
+        self.view.mode == ViewMode::Grid
+            && self.filter.system == System::All
+            && !self.filter.recently_played
+            && self.filter.text.trim().is_empty()
+            && !self.filter.facets.active()
+            && !self.continue_playing.is_empty()
+    }
+
+    /// Draws the Continue playing shelf above the grid. Activating a card
+    /// launches its game.
+    fn draw_continue_playing(&mut self, ui: &mut Ui) -> Option<GameListCommand> {
+        let layout = shelf::layout(ui.available_width(), self.continue_playing.len())?;
+        let ctx = ui.ctx().clone();
+        let cover_height = media::pixel_height(ui, grid::cover_height(self.view.tile));
+        let mut cards = Vec::with_capacity(layout.count);
+        for &(id, _) in self.continue_playing.iter().take(layout.count) {
+            let Some(entry) = self.entries.get(&id) else {
+                continue;
+            };
+            let save = self.recent_saves.get(&id);
+            let thumbnail = save.map(|save| {
+                let texture = self.shelf_textures.entry(id).or_insert_with(|| {
+                    ctx.load_texture(
+                        format!("continue playing {}", id.0),
+                        std::sync::Arc::clone(&save.thumbnail),
+                        egui::TextureOptions::LINEAR,
+                    )
+                });
+                (texture.id(), texture.size_vec2())
+            });
+            let cover = if save.is_none() {
+                entry
+                    .cover(&self.database, cover_height)
+                    .and_then(|key| self.pictures.get(&ctx, &key))
+            } else {
+                None
+            };
+            self.shelf_shown.push(id);
+            cards.push(shelf::Card {
+                game: &entry.game,
+                thumbnail,
+                saved: save.and_then(|save| save.saved.as_deref()),
+                cover,
+                launching: self.launching == Some(id),
+            });
+        }
+        let activated = shelf::draw(ui, &cards, layout, self.motion);
+        ui.add_space(space::LG);
+        let id = activated?;
+        self.launching = Some(id);
+        Some(GameListCommand::Launch(id))
     }
 
     fn exit_grid(
@@ -1478,7 +1905,7 @@ impl GameList {
                 .allocate_ui_with_layout(
                     vec2(0., size::CONTROL),
                     Layout::left_to_right(Align::Center),
-                    |ui| ui.label("Filter"),
+                    |ui| ui.label(t!("library-filter")),
                 )
                 .inner;
             // Leave the original events for TextEdit, including IME preedit.
@@ -1494,7 +1921,7 @@ impl GameList {
             // egui picks the hint before it applies this pass's input, so a
             // focused field would show the hint instead of the first typed text.
             if show_hint {
-                field = field.hint_text("Title, system or region");
+                field = field.hint_text(t!("library-filter-hint"));
             }
             let response = ui.add(field).labelled_by(label.id);
             // Registered only while the list waits (see `draw`): a sidebar
@@ -1515,10 +1942,6 @@ impl GameList {
                 ui.ctx().request_repaint();
             }
 
-            if recently_played(ui, &mut self.filter.recently_played, plan.compact) {
-                self.changed = true;
-                ui.ctx().request_repaint();
-            }
             self.sort_trigger = None;
             if self.view.mode != ViewMode::Table {
                 let (trigger, column) = presentation::sort_menu(ui, self.sort(), plan.compact);
@@ -1572,18 +1995,16 @@ impl GameList {
     fn game_count_label(&self) -> String {
         let shown = self.rows.len();
         let total = self.counts.present[System::All as usize];
-        let noun = if total == 1 { "game" } else { "games" };
         if shown == total {
-            format!("{total} {noun}")
+            t!("library-game-count", total = total)
         } else {
-            format!("{shown} of {total} {noun}")
+            t!("library-game-count-shown", shown = shown, total = total)
         }
     }
 
     fn max_game_count_label(&self) -> String {
         let total = self.counts.present[System::All as usize];
-        let noun = if total == 1 { "game" } else { "games" };
-        format!("{total} of {total} {noun}")
+        t!("library-game-count-shown", shown = total, total = total)
     }
 
     /// Keep the library controls on one line down to ~1000 pt windows by
@@ -1592,7 +2013,7 @@ impl GameList {
     /// must wrap anyway.
     ///
     /// Every dynamic control is measured at its worst-case label (full
-    /// `"{total} of {total} games"`, wider of `"Refresh"` / `"Scanning…"`,
+    /// `"{total} of {total} games"`, the icon-sized Refresh button,
     /// widest sort column, and `"Filters · 99"`) so the plan depends only on
     /// window width and library size and never shifts while typing, sorting,
     /// toggling filters, or scanning.
@@ -1608,7 +2029,7 @@ impl GameList {
         let filter_label = ui
             .painter()
             .layout_no_wrap(
-                "Filter".into(),
+                t!("library-filter"),
                 text::regular(text::BASE),
                 Color32::PLACEHOLDER,
             )
@@ -1617,23 +2038,20 @@ impl GameList {
         let show_sort = self.view.mode != ViewMode::Table;
         let fixed_width = |compact: bool| {
             let gap = if compact { space::SM } else { space::MD };
-            // Inter-item gaps between: Filter | field | Recently played |
-            // [Sort |] Filters | view switch | trailing. The gap inside
-            // trailing (between count and Refresh) is counted in
-            // `trailing_width_with`.
-            let gaps = if show_sort { 6. } else { 5. } * gap;
+            // Inter-item gaps between: Filter | field | [Sort |] Filters |
+            // view switch | trailing. The gap inside trailing (between the
+            // count and Refresh) is counted in `trailing_width_with`.
+            // Recently played lives in the systems sidebar (UX-A5).
+            let gaps = if show_sort { 5. } else { 4. } * gap;
             let sort = if show_sort {
                 presentation::sort_menu_max_width(ui, compact)
             } else {
                 0.
             };
             let filters = filters::Filters::max_menu_width(ui, compact);
-            let recent = recently_played_width(ui, compact);
-            let button_pad = if compact { space::MD } else { space::LG };
-            let trailing = trailing_width_with(ui, &count, gap, button_pad);
+            let trailing = trailing_width_with(ui, &count, gap);
             filter_label
                 + FILTER_FRAME_PAD
-                + recent
                 + sort
                 + filters
                 + presentation::SWITCH_WIDTH
@@ -1678,30 +2096,38 @@ impl GameList {
         .inner
     }
 
+    /// A compact icon button: its name is spoken and shown as its tooltip,
+    /// so the count and the controls keep to one line (UX-A5).
     fn refresh_button(&self, ui: &mut Ui) -> Option<GameListCommand> {
         let scanning = self.status.scanning;
         let reason = if scanning {
-            Some("Scanning library folders.")
+            Some(t!("library-refresh-scanning"))
         } else if self.status.folders == 0 {
-            Some("Add a library folder first.")
+            Some(t!("library-refresh-no-folders"))
         } else {
             None
         };
         let response = ui.add_enabled(
             reason.is_none(),
-            Button::new(if scanning { "Scanning…" } else { "Refresh" }),
+            Button::new(()).min_size(vec2(size::CONTROL, size::CONTROL)),
         );
         let enabled = ui.is_enabled() && reason.is_none();
-        response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, "Refresh library"));
-        if let Some(reason) = reason {
+        let name = t!("library-refresh-library");
+        response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, name.as_str()));
+        if let Some(reason) = &reason {
             ui.ctx().accesskit_node_builder(response.id, |node| {
-                node.set_description(reason);
+                node.set_description(reason.as_str());
             });
         }
+        paint_refresh_icon(
+            ui.painter(),
+            response.rect.center(),
+            if enabled { DARK.text } else { DARK.muted },
+        );
         design::focus_ring(ui, &response);
         let response = match reason {
             Some(reason) => response.on_disabled_hover_text(reason),
-            None => response.on_hover_text("Rescan the library folders"),
+            None => response.on_hover_text(t!("library-refresh-library.tooltip")),
         };
         response.clicked().then_some(GameListCommand::Refresh)
     }
@@ -1709,36 +2135,27 @@ impl GameList {
     fn draw_empty(&self, ui: &mut Ui) -> Option<GameListCommand> {
         let (message, hint) = if !self.filter.text.trim().is_empty() {
             (
-                format!(
-                    "No games match \u{201c}{}\u{201d}.",
-                    self.filter.text.trim()
-                ),
+                t!("library-empty-search", query = self.filter.text.trim()),
                 if self.filter.recently_played {
-                    "Only games played before are searched here."
+                    t!("library-empty-search-recent-help")
                 } else {
-                    "Titles, systems and regions are searched."
+                    t!("library-empty-search-help")
                 },
             )
         } else if self.filter.system != System::All || self.filter.facets.active() {
             (
-                "No games match the filters.".to_owned(),
-                "Change a filter or choose another system.",
+                t!("library-empty-filters"),
+                t!("library-empty-filters-help"),
             )
         } else if self.filter.recently_played {
-            (
-                "Nothing played yet.".to_owned(),
-                "Games you launch appear here, most recent first.",
-            )
+            (t!("library-empty-recent"), t!("library-empty-recent-help"))
         } else if self.status.scanning {
             (
-                "Scanning your folders…".to_owned(),
-                "Games appear here as they are identified.",
+                t!("library-empty-scanning"),
+                t!("library-empty-scanning-help"),
             )
         } else {
-            (
-                "No games in the library.".to_owned(),
-                "Use Refresh to look for games in your folders.",
-            )
+            (t!("library-empty"), t!("library-empty-help"))
         };
         ui.add_space(space::LG);
         ui.horizontal(|ui| {
@@ -1774,8 +2191,16 @@ impl GameList {
         };
         let filters_changed = std::mem::take(&mut self.changed);
         if filters_changed {
+            self.tv_revision = self.tv_revision.wrapping_add(1);
+            self.continue_playing =
+                shelf::candidates(self.entries.values().map(|entry| &entry.game));
             let query = self.filter.text.to_lowercase();
             self.counts = systems::Counts::default();
+            self.counts.recent = self
+                .entries
+                .values()
+                .filter(|entry| entry.last_played().is_some())
+                .count();
             self.regions.clear();
             for entry in self
                 .entries
@@ -1864,6 +2289,9 @@ impl GameList {
         self.rows.sort_unstable_by(|a, b| {
             sort.compare(&self.entries[a], &self.entries[b], &self.database)
         });
+        self.rows_tall = self.rows.iter().any(|id| {
+            cover::BoxAspect::of(self.entries[id].game.catalogue_system) == cover::BoxAspect::Tall
+        });
         if system_changed {
             self.focus.keep_or_first(&self.rows);
         }
@@ -1875,7 +2303,7 @@ impl GameList {
             ui.spacing_mut().item_spacing.x = 0.;
             // The same inset as the cells, so a header lines up with its column.
             ui.spacing_mut().button_padding.x = CELL_INSET;
-            let view = self.view;
+            let view = self.table_view();
             for (column, cell) in view.visible() {
                 let sort = self.sort();
                 let active = sort.column == column;
@@ -1884,7 +2312,7 @@ impl GameList {
                     let marker = if sort.descending { "↓" } else { "↑" };
                     format!("{label} {marker}")
                 } else {
-                    label.to_owned()
+                    label
                 };
                 // A header is quieter than the rows; the sorted one is not.
                 let text = RichText::new(text)
@@ -1963,95 +2391,43 @@ struct ToolbarLayout {
     compact: bool,
 }
 
-const RECENTLY_PLAYED_LABEL: &str = "Recently played";
-
-fn recently_played_width(ui: &Ui, compact: bool) -> f32 {
-    let galley = ui.painter().layout_no_wrap(
-        RECENTLY_PLAYED_LABEL.to_owned(),
-        text::regular(text::BASE),
-        Color32::PLACEHOLDER,
-    );
-    let pad = if compact { space::MD } else { space::LG };
-    galley.size().x + 2. * pad
-}
-
-fn recently_played(ui: &mut Ui, active: &mut bool, compact: bool) -> bool {
-    let galley = ui.painter().layout_no_wrap(
-        RECENTLY_PLAYED_LABEL.to_owned(),
-        text::regular(text::BASE),
-        Color32::PLACEHOLDER,
-    );
-    let pad = if compact { space::MD } else { space::LG };
-    let (rect, response) = ui.allocate_exact_size(
-        vec2(galley.size().x + 2. * pad, size::CONTROL),
-        Sense::click(),
-    );
-    if response.clicked() {
-        *active = !*active;
-    }
-    response
-        .widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), RECENTLY_PLAYED_LABEL));
-    ui.ctx().accesskit_node_builder(response.id, |node| {
-        node.set_toggled(if *active {
-            accesskit::Toggled::True
-        } else {
-            accesskit::Toggled::False
-        });
-    });
-    let (fill, ink, border) = if *active {
-        (DARK.accent_subtle, DARK.accent_text, DARK.accent_text)
-    } else {
-        let fill = if response.hovered() {
-            DARK.hover
-        } else {
-            DARK.panel
-        };
-        (fill, DARK.text, DARK.border_strong)
-    };
-    ui.painter().rect(
-        rect,
-        radius::FULL,
-        fill,
-        egui::Stroke::new(1., border),
-        egui::StrokeKind::Inside,
-    );
-    ui.painter()
-        .galley(rect.center() - galley.size() / 2., galley, ink);
-    if response.has_focus() {
-        design::focus_ring_at(ui, rect, radius::FULL);
-    }
-    response.clicked()
-}
-
-/// The width the game count and the Refresh button need side by side, with
-/// the button at its wider label so the row does not move during a scan.
+/// The width the game count and the Refresh icon button need side by side.
 fn trailing_width(ui: &Ui, count: &RichText) -> f32 {
-    trailing_width_with(
-        ui,
-        count,
-        ui.spacing().item_spacing.x,
-        ui.spacing().button_padding.x,
-    )
+    trailing_width_with(ui, count, ui.spacing().item_spacing.x)
 }
 
-fn trailing_width_with(ui: &Ui, count: &RichText, gap: f32, button_pad: f32) -> f32 {
-    let width = |text: WidgetText| {
-        text.into_galley(
+fn trailing_width_with(ui: &Ui, count: &RichText, gap: f32) -> f32 {
+    let label = WidgetText::from(count.clone())
+        .into_galley(
             ui,
             Some(TextWrapMode::Extend),
             f32::INFINITY,
             egui::TextStyle::Button,
         )
         .size()
-        .x
-    };
-    let label = width(count.clone().into());
-    let button = ["Refresh", "Scanning…"]
-        .into_iter()
-        .map(|title| width(title.into()))
-        .fold(0., f32::max)
-        + 2. * button_pad;
-    label + gap + button.max(ui.spacing().interact_size.x)
+        .x;
+    label + gap + size::CONTROL
+}
+
+/// A circular arrow: the Refresh button's icon, drawn at `center`.
+fn paint_refresh_icon(painter: &egui::Painter, center: egui::Pos2, color: Color32) {
+    use std::f32::consts::TAU;
+    const STEPS: u8 = 16;
+    let ring = 6.;
+    let start = 0.15 * TAU;
+    let sweep = 0.75 * TAU;
+    let at = |angle: f32| center + ring * vec2(angle.cos(), angle.sin());
+    let arc: Vec<_> = (0..=STEPS)
+        .map(|step| at(start + sweep * f32::from(step) / f32::from(STEPS)))
+        .collect();
+    let stroke = egui::Stroke::new(1.5, color);
+    painter.add(egui::Shape::line(arc, stroke));
+    let end = start + sweep;
+    let tip = at(end);
+    let along = vec2(-end.sin(), end.cos());
+    let out = vec2(end.cos(), end.sin());
+    painter.line_segment([tip, tip - 3.5 * along + 3. * out], stroke);
+    painter.line_segment([tip, tip - 3.5 * along - 3. * out], stroke);
 }
 
 /// The library before any folder: one sentence and its button, at the
@@ -2060,10 +2436,11 @@ fn draw_first_run(
     ui: &mut Ui,
     focus: &mut ListFocus<GameId>,
     widget: &mut Option<egui::Id>,
+    audience: crate::shell::Audience,
 ) -> Option<GameListCommand> {
     ui.ctx().accesskit_node_builder(ui.unique_id(), |n| {
         n.set_role(Role::List);
-        n.set_label("Game collection");
+        n.set_label(t!("library-collection"));
         n.set_size_of_set(0);
     });
     ui.add_space(space::XL);
@@ -2071,13 +2448,11 @@ fn draw_first_run(
     ui.horizontal(|ui| {
         ui.add_space(space::SM);
         ui.vertical(|ui| {
-            ui.label(text::heading("Add a folder with your games"));
-            ui.label(text::help(
-                "The library lists the games in it and in its subfolders. \
-                 You can add more folders, or remove them, in Settings.",
-            ));
+            ui.label(text::heading(t!("library-first-run-heading")));
+            ui.label(text::help(t!("library-first-run-help")));
             ui.add_space(space::MD);
-            let button = ui.add(design::Button::primary("Add folder…"));
+            let label = t!("library-first-run-add-folder");
+            let button = ui.add(design::Button::primary(&label));
             *widget = Some(button.id);
             if focus.take_focus_request() {
                 button.request_focus();
@@ -2085,9 +2460,50 @@ fn draw_first_run(
             if button.clicked() {
                 command = Some(GameListCommand::AddFolder);
             }
+            // Interface preferences follow the folder, one group each: the
+            // view (UX-A1) and the language (UX-B0). The player may not read
+            // English, so the Language picker is there before any folder.
+            ui.add_space(space::LG);
+            ui.horizontal_wrapped(|ui| {
+                ui.vertical(|ui| {
+                    if let Some(choice) = first_run_audience(ui, audience) {
+                        command = Some(GameListCommand::SetAudience(choice));
+                    }
+                });
+                ui.add_space(space::XL);
+                ui.vertical(|ui| {
+                    if let Some(language) = crate::i18n::language_picker(ui, "first run") {
+                        command = Some(GameListCommand::Language(language));
+                    }
+                });
+            });
         });
     });
     command
+}
+
+/// "How will you use `TopEmu`?": Play games (the Player view, preselected)
+/// or Make or debug games (the Developer view). Settings and Help change
+/// it later.
+fn first_run_audience(
+    ui: &mut Ui,
+    audience: crate::shell::Audience,
+) -> Option<crate::shell::Audience> {
+    ui.label(text::label(t!("library-first-run-audience")));
+    let mut chosen = None;
+    for choice in crate::shell::Audience::ALL {
+        let label = match choice {
+            crate::shell::Audience::Player => t!("library-first-run-audience-player"),
+            crate::shell::Audience::Developer => t!("library-first-run-audience-developer"),
+        };
+        let radio = ui.radio(audience == choice, label);
+        design::focus_ring(ui, &radio);
+        if radio.clicked() && audience != choice {
+            chosen = Some(choice);
+        }
+    }
+    ui.label(text::help(t!("library-first-run-audience-help")));
+    chosen
 }
 
 pub(crate) fn format_size(bytes: u64) -> String {
@@ -2112,8 +2528,9 @@ fn remove_recent_shortcut(ui: &Ui, response: &Response) -> bool {
     let label = remove_recent_shortcut_label(ui);
     ui.ctx().accesskit_node_builder(response.id, |node| {
         node.set_description(format!(
-            "{} Press {label} to remove from Recently played.",
-            node.description().unwrap_or_default()
+            "{} {}",
+            node.description().unwrap_or_default(),
+            t!("library-remove-recent-shortcut", key = label)
         ));
     });
     let mac = ui.ctx().os() == egui::os::OperatingSystem::Mac;
@@ -2126,14 +2543,16 @@ fn remove_recent_shortcut(ui: &Ui, response: &Response) -> bool {
 
 fn remove_recent_button(ui: &mut Ui) -> bool {
     ui.add(
-        egui::Button::new("Remove from Recently played")
+        egui::Button::new(t!("library-remove-recent"))
             .shortcut_text(remove_recent_shortcut_label(ui)),
     )
     .clicked()
 }
 
-fn sidebar_height(ui: &Ui, slot: MediaSlot) -> u16 {
-    media::pixel_height(ui, if slot == MediaSlot::Front { 120. } else { 38. })
+/// The pixel height the sidebar requests a picture at: the hero's cover
+/// and the filmstrip share the front cover's request (UX-C3).
+fn sidebar_height(ui: &Ui) -> u16 {
+    media::pixel_height(ui, sidebar::THUMB_HEIGHT)
 }
 
 /// A spinner and "Loading…" over the entry being loaded, and the same
@@ -2150,7 +2569,8 @@ fn draw_launching(ui: &Ui, response: &Response, title: &str) {
         design::DARK.surface.gamma_multiply(0.88),
     );
     let font = egui::TextStyle::Body.resolve(ui.style());
-    let label = painter.layout_no_wrap("Loading…".into(), font, design::DARK.strong);
+    let loading = t!("library-loading");
+    let label = painter.layout_no_wrap(loading.clone(), font.clone(), design::DARK.strong);
     let size = (rect.height() - 2. * design::space::XS).clamp(8., 20.);
     let width = size + design::space::SM + label.size().x;
     let left = (rect.center().x - width / 2.).max(rect.left() + design::space::SM);
@@ -2162,32 +2582,42 @@ fn draw_launching(ui: &Ui, response: &Response, title: &str) {
         .size(size)
         .color(design::DARK.accent_text)
         .paint_at(ui, spinner);
-    painter.galley(
-        egui::pos2(
-            spinner.right() + design::space::SM,
-            rect.center().y - label.size().y / 2.,
-        ),
-        label,
+    crate::i18n::paint_text(
+        &painter,
+        egui::pos2(spinner.right() + design::space::SM, rect.center().y),
+        Align2::LEFT_CENTER,
+        loading,
+        font,
         design::DARK.strong,
     );
     ui.ctx().accesskit_node_builder(response.id, |node| {
-        let said = node.description().map_or_else(
-            || format!("Loading {title}…"),
-            |row| format!("Loading {title}… {row}"),
-        );
+        let loading = t!("library-loading-title", title = title);
+        let said = node
+            .description()
+            .map_or_else(|| loading.clone(), |row| format!("{loading} {row}"));
         node.set_description(said);
     });
 }
 
+/// How every row of one pass is drawn: the columns, and the grid's cards.
+#[derive(Clone, Copy)]
+struct RowStyle<'a> {
+    view: &'a LibraryView,
+    cards: grid::Cards,
+    motion: Motion,
+}
+
+#[allow(clippy::too_many_lines)] // Keep the cells of one row in column order.
 fn draw_row(
     ui: &mut Ui,
     game: &Game,
-    view: &LibraryView,
+    style: RowStyle<'_>,
     compatibility: Option<Compat>,
     index: usize,
     tab_stop: bool,
-    cover: impl FnOnce(&Ui) -> Option<media::Asset>,
+    cover: impl FnOnce(&Ui) -> media::CoverArt,
 ) -> Response {
+    let view = style.view;
     let height = match view.mode {
         ViewMode::Table => ROW_HEIGHT,
         ViewMode::List => presentation::LIST_ROW_HEIGHT,
@@ -2216,12 +2646,13 @@ fn draw_row(
 
     let size = game.size_bytes.map(format_size);
     let selected = response.has_focus() || tab_stop;
+    let compatibility_name = compatibility.map(Compat::name);
     describe_row(
         ui,
         &response,
         game,
         size.as_deref(),
-        compatibility.map(Compat::label),
+        compatibility_name.as_deref(),
         selected,
     );
 
@@ -2229,11 +2660,17 @@ fn draw_row(
         return response;
     }
 
-    let image = cover(ui);
+    let art = cover(ui);
     match view.mode {
         ViewMode::List => {
-            let truncated =
-                presentation::paint_list_row(ui, &response, game, compatibility, selected, image);
+            let truncated = presentation::paint_list_row(
+                ui,
+                &response,
+                game,
+                compatibility,
+                selected,
+                art.image,
+            );
             return if truncated {
                 response.on_hover_text(&game.title)
             } else {
@@ -2242,11 +2679,17 @@ fn draw_row(
         }
         ViewMode::Grid => {
             let state = compatibility.filter(|&state| state != Compat::Untested);
-            grid::paint_tile(ui, &response, game, state, selected, image);
+            let tile = grid::TileState {
+                compatibility: state,
+                selected,
+                cards: style.cards,
+                motion: style.motion,
+            };
+            grid::paint_tile(ui, &response, game, tile, art);
             return response.on_hover_ui(|ui| {
                 ui.label(&game.title);
                 if let Some(state) = state {
-                    ui.label(state.label());
+                    ui.label(state.name());
                 }
             });
         }
@@ -2293,10 +2736,10 @@ fn table_title_tooltip(response: Response, game: &Game, view: &LibraryView) -> R
                     lines.push(disc.detail.clone());
                 }
                 if let Some(name) = name {
-                    lines.push(format!("Header name: {name}"));
+                    lines.push(t!("library-tooltip-header-name", name = name));
                 }
                 if let Some(archive) = archive {
-                    lines.push(format!("Archive: {archive}"));
+                    lines.push(t!("library-tooltip-archive", archive = archive));
                 }
                 return response.on_hover_text(lines.join("\n"));
             }
@@ -2319,12 +2762,13 @@ pub(crate) fn disc_actions(ui: &mut Ui, game: Option<&Game>) -> Option<DiscChoic
     let paired = game.is_some_and(Game::has_mega_cd_pairing);
     let companion = !s32x && !paired;
     for (visible, label, choice) in [
-        (s32x, "Set up Mega CD pairing…", DiscChoice::Pair32x),
-        (paired, REMOVE_MEGA_CD_PAIRING, DiscChoice::Unpair32x),
-        (companion, "Detect automatically", DiscChoice::Auto),
-        (companion, "Start with CUE…", DiscChoice::File),
-        (companion, "Off", DiscChoice::Off),
+        (s32x, "library-disc-pair-mega-cd", DiscChoice::Pair32x),
+        (paired, "library-disc-unpair-mega-cd", DiscChoice::Unpair32x),
+        (companion, "library-disc-auto", DiscChoice::Auto),
+        (companion, "library-disc-cue", DiscChoice::File),
+        (companion, "library-disc-off", DiscChoice::Off),
     ] {
+        let label = t!(label);
         if visible && ui.button(label).clicked() {
             ui.close();
             return Some(choice);
@@ -2349,39 +2793,49 @@ fn describe_row(
     selected: bool,
 ) {
     let last_played = game.last_played.as_ref().map(|date| date.label.as_str());
-    let system = game.system.as_deref().unwrap_or("Unknown");
-    let region = game.region.as_deref().unwrap_or("Unknown");
-    let played = last_played.unwrap_or("Never");
-    let bytes = size.unwrap_or("Unknown");
+    let unknown = t!("library-value-unknown");
+    let system = game.system.as_deref().unwrap_or(&unknown);
+    let region = game.region.as_deref().unwrap_or(&unknown);
+    let never = t!("library-value-never");
+    let played = last_played.unwrap_or(&never);
+    let bytes = size.unwrap_or(&unknown);
     response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), &game.title));
     ui.ctx().accesskit_node_builder(response.id, |node| {
         node.set_selected(selected);
         node.add_action(accesskit::Action::Focus);
-        let mut description =
-            format!("System: {system}. Region: {region}. Size: {bytes}. Last played: {played}.");
+        let mut description = t!(
+            "library-row-description",
+            system = system,
+            region = region,
+            size = bytes,
+            played = played
+        );
         if game.details.xband {
-            description.push_str(" XBAND peripheral cartridge.");
+            description.push(' ');
+            description.push_str(&t!("library-row-xband"));
         }
         for (label, value) in [
-            ("Header name", distinct_header_name(game)),
-            ("Archive", game.details.archive.as_deref()),
+            ("library-field-header-name", distinct_header_name(game)),
+            ("library-field-archive", game.details.archive.as_deref()),
             (
-                "Companion disc",
+                "library-field-companion-disc",
                 game.details.disc.as_ref().map(|d| d.detail.as_str()),
             ),
-            ("Code", game.details.code.as_deref()),
-            ("Publisher", game.details.publisher.as_deref()),
+            ("library-field-code", game.details.code.as_deref()),
+            ("library-field-publisher", game.details.publisher.as_deref()),
             (
-                "Year",
+                "library-field-year",
                 game.details.year.map(|year| year.to_string()).as_deref(),
             ),
-            ("Compatibility", compatibility),
+            ("library-field-compatibility", compatibility),
         ] {
             if let Some(value) = value {
                 use std::fmt::Write as _;
-                let _ = write!(description, " {label}: {value}.");
+                let field = t!("library-row-field", label = t!(label), value = value);
+                let _ = write!(description, " {field}");
             }
         }
+
         node.set_description(description);
     });
 }
@@ -2519,5 +2973,136 @@ mod tests {
         list.focus.request(id);
         list.set_games([]);
         assert_eq!(list.selected_game(), None);
+    }
+
+    fn played(id: u64, system: System, seconds: Option<i64>) -> Game {
+        Game {
+            id: GameId(id),
+            title: format!("Game {id}"),
+            details: CartridgeDetails::default(),
+            sha1: None,
+            system: Some(system.info().short.into()),
+            catalogue_system: system,
+            region: None,
+            size_bytes: None,
+            date_added: None,
+            favourite: false,
+            last_played: seconds.map(|unix_seconds| LastPlayed {
+                unix_seconds,
+                label: String::new(),
+            }),
+        }
+    }
+
+    fn grid_list(games: impl IntoIterator<Item = Game>) -> GameList {
+        let mut list = GameList::default();
+        list.view.mode = ViewMode::Grid;
+        list.set_games(games);
+        list.refresh();
+        list
+    }
+
+    /// The shelf lists at most five played games, most recent first, and
+    /// shows only in the Grid on All Games with no search or filter.
+    #[test]
+    fn continue_playing_shows_only_on_unfiltered_all_games() {
+        let games = (0..8_u64).map(|id| {
+            let system = if id % 2 == 0 {
+                System::MegaDrive
+            } else {
+                System::GameGear
+            };
+            played(
+                id,
+                system,
+                (id < 7).then(|| 1_000 + i64::try_from(id).unwrap()),
+            )
+        });
+        let mut list = grid_list(games);
+        assert_eq!(
+            list.continue_playing()
+                .iter()
+                .map(|(id, _)| id.0)
+                .collect::<Vec<_>>(),
+            [6, 5, 4, 3, 2]
+        );
+        assert!(list.shows_continue_playing());
+
+        list.view.mode = ViewMode::Table;
+        assert!(!list.shows_continue_playing(), "Table");
+        list.view.mode = ViewMode::List;
+        assert!(!list.shows_continue_playing(), "List");
+        list.view.mode = ViewMode::Grid;
+
+        list.filter.text = "game".into();
+        assert!(!list.shows_continue_playing(), "search text");
+        list.filter.text = "  ".into();
+        assert!(list.shows_continue_playing(), "blank search");
+        list.filter.text.clear();
+
+        list.choose_system(System::MegaDrive);
+        assert_eq!(list.filter.system, System::MegaDrive);
+        assert!(!list.shows_continue_playing(), "one system");
+        list.choose_system(System::All);
+        assert!(list.shows_continue_playing());
+
+        list.filter.recently_played = true;
+        assert!(!list.shows_continue_playing(), "Recently played");
+    }
+
+    #[test]
+    fn continue_playing_is_hidden_when_nothing_was_played() {
+        let list = grid_list((0..4).map(|id| played(id, System::MegaDrive, None)));
+        assert!(list.continue_playing().is_empty());
+        assert!(!list.shows_continue_playing());
+    }
+
+    /// A tall box anywhere in the rows gives the grid a tall slot; a
+    /// single 3:4 system keeps the shorter one.
+    #[test]
+    fn the_cover_slot_follows_the_boxes_shown() {
+        let mut list = grid_list([
+            played(1, System::GameGear, None),
+            played(2, System::MegaDrive, None),
+        ]);
+        assert!(list.rows_tall);
+        list.choose_system(System::GameGear);
+        assert!(!list.rows_tall);
+    }
+
+    /// The host's answer keeps the games that have a state, and an answer
+    /// equal to the last changes nothing.
+    #[test]
+    fn recent_saves_keep_the_games_with_a_state() {
+        let mut list = grid_list([played(1, System::MegaDrive, Some(5))]);
+        let save = LatestSave {
+            slot: crate::shell::SlotNumber::default(),
+            unix_seconds: Some(5),
+            saved: Some("Dec 20".into()),
+            thumbnail: std::sync::Arc::new(egui::ColorImage::filled(
+                [4, 3],
+                egui::Color32::from_rgb(10, 20, 30),
+            )),
+        };
+        let answer = || {
+            [
+                RecentSave {
+                    game: GameId(1),
+                    latest: Some(save.clone()),
+                    unreadable: 0,
+                },
+                RecentSave {
+                    game: GameId(2),
+                    latest: None,
+                    unreadable: 1,
+                },
+            ]
+        };
+        assert!(list.set_recent_saves(answer()));
+        assert!(!list.set_recent_saves(answer()));
+        assert_eq!(list.recent_saves.len(), 1);
+        assert_eq!(list.recent_saves[&GameId(1)], save);
+        assert!(list.set_recent_saves([]));
+        assert!(list.recent_saves.is_empty());
     }
 }

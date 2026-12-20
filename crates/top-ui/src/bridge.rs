@@ -20,6 +20,19 @@ pub enum ScrollUnit {
     Page,
 }
 
+/// An OS media key (UX-C4). The host routes it to the library's soundtrack
+/// player; it never reaches egui or the emulated controllers' bindings as
+/// a UI key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MediaKey {
+    Play,
+    Pause,
+    PlayPause,
+    Stop,
+    Next,
+    Previous,
+}
+
 /// Ordered input from the shell.
 #[derive(Clone, Debug)]
 pub enum UiEvent {
@@ -34,12 +47,18 @@ pub enum UiEvent {
     },
     /// Physical keypad divide or multiply, for the tracker octave.
     MusicOctave(i8),
+    /// An OS media key press, for the host's soundtrack player. Host-only:
+    /// the bridge drops it.
+    MediaKey(MediaKey),
     /// A controller button already translated to a UI key by the platform.
     PadKey {
         key: Key,
         pressed: bool,
         modifiers: Modifiers,
     },
+    /// A semantic action from an identified pad (ADR-0024 §5). It does not
+    /// become an egui key: screens read it with [`crate::pad_actions`].
+    PadAction(crate::pad::PadActionEvent),
     /// The held modifiers changed. The state lasts until the next change.
     ModifiersChanged(Modifiers),
     PointerMoved([f32; 2]),
@@ -104,7 +123,9 @@ impl UiEvent {
                 repeat: false,
                 modifiers,
             },
-            Self::MusicOctave(_) => unreachable!("host-only keypad events are filtered"),
+            Self::MusicOctave(_) | Self::MediaKey(_) | Self::PadAction(_) => {
+                unreachable!("host-only and semantic pad events are filtered")
+            }
             Self::ModifiersChanged(m) => Event::ModifiersChanged(m),
             Self::PointerMoved(pos) => Event::PointerMoved(point(pos)),
             Self::MouseMoved([x, y]) => Event::MouseMoved(egui::vec2(x, y)),
@@ -250,6 +271,8 @@ pub struct UiBridge {
     focused: bool,
     /// The field that had text input on the last frame.
     editing: Option<egui::Id>,
+    /// The interface language bound for every pass (ADR-0023).
+    locale: top_i18n::LocaleSnapshot,
 }
 
 impl Default for UiBridge {
@@ -265,11 +288,28 @@ impl Default for UiBridge {
             ran: false,
             focused: true,
             editing: None,
+            locale: top_i18n::LocaleSnapshot::source(),
         }
     }
 }
 
 impl UiBridge {
+    /// Draw every following pass in `locale`. Switching takes effect on the
+    /// next pass with no restart; widget state survives because no widget
+    /// id depends on its text (ADR-0023 §8).
+    pub fn set_locale(&mut self, locale: top_i18n::LocaleSnapshot) {
+        if !self.locale.same(&locale) {
+            self.locale = locale;
+            self.ctx.request_repaint();
+        }
+    }
+
+    /// The interface language of the next pass.
+    #[must_use]
+    pub fn locale(&self) -> &top_i18n::LocaleSnapshot {
+        &self.locale
+    }
+
     /// Append desktop-provided fonts after Plex in both text families.
     pub fn set_font_fallbacks(&self, faces: impl IntoIterator<Item = (Vec<u8>, u32)>) {
         let mut defs = super::fonts();
@@ -398,9 +438,15 @@ impl UiBridge {
             .ctx
             .data(|data| data.get_temp::<bool>(source))
             .unwrap_or_default();
+        let mut actions = Vec::new();
         raw.events.extend(events.into_iter().filter_map(|event| {
             match &event {
-                UiEvent::MusicOctave(_) => return None,
+                UiEvent::MusicOctave(_) | UiEvent::MediaKey(_) => return None,
+                UiEvent::PadAction(action) => {
+                    pad |= action.pressed;
+                    actions.push(*action);
+                    return None;
+                }
                 UiEvent::PadKey { pressed: true, .. } => pad = true,
                 UiEvent::Key { pressed: true, .. } | UiEvent::PointerMoved(_) => pad = false,
                 _ => {}
@@ -409,9 +455,12 @@ impl UiBridge {
         }));
         self.ctx.data_mut(|data| {
             data.insert_temp(source, pad);
+            crate::pad::remember(data, actions);
             data.remove::<TypeAhead>(TypeAhead::key());
         });
-        let output = self.ctx.run_ui(raw, draw);
+        // Every `t!` in the pass sees the same language.
+        let ctx = &self.ctx;
+        let output = top_i18n::with_locale(&self.locale, || ctx.run_ui(raw, draw));
         let platform = output.platform_output;
         let ppp = output.pixels_per_point;
         let pixels = |r: egui::Rect| {

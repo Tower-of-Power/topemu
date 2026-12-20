@@ -44,18 +44,22 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             None
         };
         let mega_cd_retry = problem.mega_cd_retry.then(|| source.clone());
-        let mut lines = vec![problem.summary];
-        if mega_cd_retry.is_some() {
-            lines.push(
-                "Starting as Mega CD also saves it as the system for this disc or playlist.".into(),
-            );
-        }
+        let missing_file =
+            (!problem.missing_file_actions().is_empty()).then(|| super::MissingFile {
+                source: source.clone(),
+                in_library: self.lists_source(source),
+            });
+        let mega_cd_note = mega_cd_retry.is_some();
+        // The dialog words the typed problem on every pass (UX-B3).
         self.dialog = Some(Dialog {
-            title: format!("\u{201c}{name}\u{201d} did not start"),
-            lines,
-            detail: Some(problem.detail),
             cartridge_action: action,
             mega_cd_retry,
+            missing_file,
+            ..Dialog::launch_failure(super::LaunchFailure {
+                game: Some(name),
+                problem,
+                mega_cd_note,
+            })
         });
     }
 
@@ -271,7 +275,6 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         // progress; an error here is its thread failing, and the new game
         // starts regardless.
         let close_span = staged.trace.step("close_previous_runtime_and_stream");
-        self.shell.background_game = false;
         let closed = self.close();
         drop(close_span);
         if let Some(message) = staged.files.notice.clone() {
@@ -375,6 +378,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             pending: HashMap::new(),
             pause_intent: None,
             stop: None,
+            queued_save: None,
+            debug_stop: false,
             view: View::default(),
             fired_hacks: 0,
             reader: None,
@@ -507,15 +512,20 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if self.shell.library.view.performance {
             self.performance = Some(performance::History::default());
         }
+        let played = running.source.clone();
         self.game = Some(running);
+        // The library's Continue playing and the living room order by the
+        // last start (UX-D2).
+        self.library_meta
+            .played(&played, super::library_meta::now());
         if self.compare.is_some() {
             self.apply_compare_focus();
         }
         if self.config.settings.save_diagnostic_logs {
             self.enable_diagnostic_log();
             self.load_report_logs();
-            self.publish_library();
         }
+        self.publish_library();
         if let Some(gdb) = self.gdb
             && let Some(game) = &self.game
         {
@@ -651,6 +661,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             game.load_trace.finish("closed");
         }
         self.loading = None;
+        // The quick menu, the background session and the pause they hold
+        // end with the game (UX-A4).
+        self.session.reset();
         self.disc_prompt = None;
         self.import = None;
         self.mdplus_failure = None;

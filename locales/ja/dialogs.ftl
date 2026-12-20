@@ -1,0 +1,56 @@
+# SPDX-License-Identifier: MPL-2.0
+### Japanese (ja) translation of locales/en-US/dialogs.ftl.
+### Review status: Preview (machine-assisted, not yet reviewed by a fluent
+### speaker). Ids, attributes, $variables and selector keys match en-US; the
+### comments are the source catalogue's and stay in English (ADR-0023).
+
+# Context: Title of the About dialog. Room: one line.
+dialog-about-title = { -product-name } について
+# Context: Default button that dismisses a message dialog. Room: ~10 characters.
+dialog-ok = OK
+# Context: Button that dismisses a dialog without acting. Room: ~10 characters.
+dialog-cancel = キャンセル
+
+## Launch-failure dialog for a file that is gone. Added in UX-A5.
+
+# Context: Launch-failure dialog, primary button when the game's file is missing: opens a file picker to find where it is now. Room: ~20 characters.
+dialog-locate-file = ファイルを探す…
+# Context: Launch-failure dialog, secondary button when the game's file is missing: drops the entry from the library or Recently played. Room: ~24 characters.
+dialog-remove-from-library = ライブラリから削除
+# Context: Default button that closes a notice or error dialog. Room: ~10 characters.
+dialog-done = 完了
+# Context: Error dialogs, quiet line under the reason; $detail is the error as the program reports it, never translated. Room: a paragraph.
+dialog-technical-detail = 技術的な詳細: { $detail }
+
+## Shell dialogs. Migrated in UX-B1.
+
+# Context: About dialog line under the version: what the product name means. "Tower of Power" is the nickname, kept in English inside the quotes. Room: a paragraph.
+dialog-about-name = { -product-name } は Tower of Power Emulator の略です。Mega Drive、Mega CD、32X を積み重ねた姿の愛称「Tower of Power」に由来します。
+# Context: Title of the dialog shown while a companion disc is prepared before a game starts. Room: one line.
+dialog-preparing-companion-disc = 組み合わせるディスクを準備中
+# Context: Title of the dialog shown while an MD+ music pack is prepared. MD+ is a product name. Room: one line.
+dialog-preparing-mdplus = MD+ 音楽を準備中
+# Context: Button of the preparing dialogs: stops the launch and keeps the current game. Room: ~16 characters.
+dialog-cancel-launch = 起動を中止
+# Context: Title of the dialog that links two Game Gears. Room: one line.
+dialog-link-game-gears-title = Game Gear を 2 台接続
+# Context: Line of the link dialog; $title is the first Game Gear's game. Room: one line.
+dialog-link-game-gears-first = Game Gear A · { $title }
+# Context: Line of the link dialog under the first game. Room: one line.
+dialog-link-game-gears-choose = Game Gear B のカートリッジを選んでください。
+# Context: Link dialog button: the second Game Gear plays the same cartridge. Room: ~24 characters.
+dialog-link-game-gears-same = 同じカートリッジを使う
+# Context: Link dialog button: opens a file picker for the second cartridge. Room: ~24 characters.
+dialog-link-game-gears-other = カートリッジを選ぶ…
+# Context: Title of the MD+ consent dialog; $game is the game's title. MD+ is a product name. Room: one line.
+dialog-mdplus-title = { $game } を MD+ 音楽で遊びますか？
+# Context: Body of the MD+ consent dialog; $cue is the music pack's file name. MegaSD is a product name; Game settings → Cartridge names the settings page. Room: a paragraph.
+dialog-mdplus-body = ゲームと同じ場所に { $cue } があります。その曲はエミュレートされた MegaSD カートリッジで再生されます。あとから「ゲームの設定 → カートリッジ」で変更できます。
+# Context: MD+ consent dialog, primary button. Room: ~24 characters.
+dialog-mdplus-yes = MD+ 音楽で遊ぶ
+# Context: MD+ consent dialog, secondary button: plays the game without the pack. Room: ~16 characters.
+dialog-mdplus-no = 使わずに遊ぶ
+# Context: MD+ consent dialog button: opens a picker for another pack. Room: ~24 characters.
+dialog-mdplus-choose = 別のパックを選ぶ…
+# Context: Title of the dialog asking which console a disc belongs to; $title is the disc's title. Room: one line.
+dialog-choose-system-title = { $title } のシステムを選択

@@ -5,7 +5,10 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 use top_session::{Directory, SlotInfo, inspect_slot};
-use top_ui::shell::{SavedSlot, SlotNumber, SlotThumbnail};
+use top_ui::{
+    save_thumbnails::LatestSave,
+    shell::{SavedSlot, SlotNumber, SlotThumbnail},
+};
 
 use super::Running;
 
@@ -45,6 +48,31 @@ impl Slot {
             field: self.field,
             thumbnail: SlotThumbnail::from_rgb([width, height], &self.image),
         }
+    }
+
+    /// The view model a recent-saves shelf shows. `None` if the stored
+    /// thumbnail does not have the size the format declares.
+    #[cfg_attr(
+        not(test),
+        allow(
+            dead_code,
+            reason = "UX-C2 and UX-D2 shelves consume the recent-saves query"
+        )
+    )]
+    pub fn latest(self, slot: SlotNumber, unix_seconds: Option<i64>) -> Option<LatestSave> {
+        let (width, height) = SlotInfo::THUMBNAIL_SIZE;
+        if width == 0 || height == 0 || self.image.len() != width * height * 3 {
+            return None;
+        }
+        Some(LatestSave {
+            slot,
+            unix_seconds,
+            saved: self.saved,
+            thumbnail: std::sync::Arc::new(top_ui::ColorImage::from_rgb(
+                [width, height],
+                &self.image,
+            )),
+        })
     }
 
     pub fn sidebar(self) -> top_ui::game_list::SidebarSlot {

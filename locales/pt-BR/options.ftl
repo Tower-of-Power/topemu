@@ -1,0 +1,299 @@
+# SPDX-License-Identifier: MPL-2.0
+### Brazilian Portuguese (pt-BR) translation of locales/en-US/options.ftl.
+### Review status: Preview (machine-assisted, not yet reviewed by a fluent
+### speaker). Ids, attributes, $variables and selector keys match en-US; the
+### comments are the source catalogue's and stay in English (ADR-0023).
+
+## Fast-forward (Playback page).
+
+# Context: Settings page, label of the fast-forward speed picker. Room: ~24 characters.
+option-fast-forward-speed = Velocidade do avanço rápido
+# Context: Fast-forward speed picker, the choice with no speed cap. Room: ~12 characters.
+option-fast-forward-speed-unlimited = Ilimitada
+
+## Categories: the per-system tabs and the workarounds fold.
+
+# Context: Per-system settings tab with the console, board and run-ahead options. Room: ~20 characters.
+option-category-general = Geral
+# Context: Per-system settings tab with the controllers and their buttons. Room: ~20 characters.
+option-category-controls = Controles
+# Context: Per-system settings tab with the picture options. Room: ~20 characters.
+option-category-video = Vídeo
+# Context: Per-system settings tab with the sound options. Room: ~20 characters.
+option-category-audio = Áudio
+# Context: Fold on the General tab over the registered emulation workarounds (developer options). Room: ~20 characters.
+option-category-hacks = Ajustes de precisão
+
+## Any off/on choice without a message of its own.
+
+# Context: Switch caption of any off/on option while it is off. Room: ~10 characters.
+option-toggle-off = Desligado
+# Context: Switch caption of any off/on option while it is on. Room: ~10 characters.
+option-toggle-on = Ligado
+
+## Mega Drive family: console (shared by Mega Drive, Mega CD, 32X, 32X CD and Mega LD).
+
+# Context: Mega Drive General tab, the TV standard the console runs at (60 or 50 fields a second). Room: ~24 characters.
+option-md-region = Padrão de vídeo
+# Context: Video standard choice; a TV standard name, usually left untranslated. Room: ~32 characters.
+option-md-region-ntsc = NTSC
+# Context: Video standard choice; a TV standard name, usually left untranslated. Room: ~32 characters.
+option-md-region-pal = PAL
+
+# Context: Mega Drive General tab (advanced), which console board revision is emulated. Room: ~24 characters.
+option-md-board = Placa do console
+# Context: Console board choice; Export means a console sold outside Japan. Room: ~32 characters.
+option-md-board-early = Mega Drive antigo (Exportação)
+# Context: Console board choice; Export means a console sold outside Japan. Room: ~32 characters.
+option-md-board-early-japan = Mega Drive antigo (Japão)
+
+# Context: Console board choice: the board described by the loaded content, from a console sold outside Japan. Room: ~32 characters.
+option-md-board-supplied-for-export = Placa fornecida (Exportação)
+# Context: Console board choice: the board described by the loaded content, from a Japanese console. Room: ~32 characters.
+option-md-board-supplied-for-japan = Placa fornecida (Japão)
+
+# Context: Mega Drive General tab (advanced), whether the console boots through its TMSS firmware. Room: ~24 characters.
+option-md-tmss = Firmware TMSS
+    .help = Usa o firmware TMSS selecionado ou a ROM de boot aberta embutida.
+
+# Context: Mega Drive accuracy workaround switch: draws the picture with the exact, slower renderer. Room: ~24 characters.
+option-md-strict-video = Vídeo estrito
+
+# Context: 32X CD General tab (advanced), the execution profile: Play (fast) or Exact (debugger). Room: ~24 characters.
+option-32xcd-profile = Perfil de execução
+    .help = Exact ativa o depurador. A mudança de perfil vale quando o disco for aberto de novo.
+# Context: Execution profile choice. Room: ~32 characters.
+option-32xcd-profile-play = Play
+# Context: Execution profile choice. Room: ~32 characters.
+option-32xcd-profile-exact = Exact
+
+# Context: General tab, run-ahead (a predicted picture that hides input lag). Room: ~24 characters.
+option-run-ahead = Run-ahead
+    .help = Mostra uma imagem prevista à frente do áudio. Fica suspenso enquanto o depurador está armado ou o modo de integridade está ligado.
+# Context: Run-ahead choice: no frames run ahead. Room: ~32 characters.
+option-run-ahead-0 = Desligado
+
+# Context: Game settings, Virtua Racing's SVP chip clock (an enhancement). Room: ~24 characters.
+option-hack-0021 = Multiplicador do clock do SVP
+    .help = Roda o chip SVP mais rápido que o hardware real. Pode aumentar a taxa de quadros de cenas 3D quando o SVP é o gargalo. Não é preciso; pode quebrar código sensível a tempo. 1× corresponde ao hardware.
+# Context: SVP clock choice, a multiple of the real clock. Room: ~32 characters.
+option-hack-0021-1 = 1× (hardware)
+# Context: SVP clock choice, a multiple of the real clock. Room: ~32 characters.
+option-hack-0021-1-5 = 1,5×
+# Context: SVP clock choice, a multiple of the real clock. Room: ~32 characters.
+option-hack-0021-2 = 2×
+# Context: SVP clock choice, a multiple of the real clock. Room: ~32 characters.
+option-hack-0021-3 = 3×
+# Context: SVP clock choice, a multiple of the real clock. Room: ~32 characters.
+option-hack-0021-4 = 4×
+
+# Context: 32X game settings, check box that removes cartridge wait states for homebrew. Room: ~40 characters.
+option-hack-0027 = Acesso rápido à ROM do cartucho (homebrew)
+    .help = Remove os wait states de leitura do cartucho do 32X. Alguns homebrews feitos em emuladores precisam disso para rodar na taxa de quadros total. Não é fiel ao hardware real; deixe desligado em jogos comerciais. As mudanças valem no próximo início, porque o tempo do cartucho faz parte do estado salvo da máquina e da identidade de replay.
+
+## Mega Drive family: controllers.
+
+# Context: Mega Drive Controls tab, what is plugged into the first controller port. Room: ~24 characters.
+option-md-pad-1 = Controle 1
+    .help = Escolha o que está conectado a esta porta.
+# Context: Device in controller port 1; product names stay as sold. Room: ~32 characters.
+option-md-pad-1-none = Desconectado
+# Context: Device in controller port 1; product names stay as sold. Room: ~32 characters.
+option-md-pad-1-3 = Controle de 3 botões
+# Context: Device in controller port 1; product names stay as sold. Room: ~32 characters.
+option-md-pad-1-6 = Controle de 6 botões
+# Context: Device in controller port 1; product names stay as sold. Room: ~32 characters.
+option-md-pad-1-sega-mouse = Sega Mouse (2 botões)
+# Context: Device in controller port 1; product names stay as sold. Room: ~32 characters.
+option-md-pad-1-mega-mouse = Mega Mouse (4 botões)
+# Context: Device in controller port 1; product names stay as sold. Room: ~32 characters.
+option-md-pad-1-saturn-keyboard = Teclado do Saturn (via adaptador)
+# Context: Device in controller port 1; product names stay as sold. Room: ~32 characters.
+option-md-pad-1-team-player = Team Player (4 controles)
+# Context: Device in controller port 1; product names stay as sold. Room: ~32 characters.
+option-md-pad-1-ten-key = Mega Anser Ten Key Pad
+# Context: Device in controller port 1; product names stay as sold. Room: ~32 characters.
+option-md-pad-1-ps2-low = Teclado PS/2 (adaptador D0/D1)
+# Context: Device in controller port 1; product names stay as sold. Room: ~32 characters.
+option-md-pad-1-ps2-high = Teclado PS/2 (adaptador D2/D3)
+
+# Context: Mega Drive Controls tab, what is plugged into the second controller port. Room: ~24 characters.
+option-md-pad-2 = Controle 2
+    .help = Escolha o que está conectado a esta porta.
+# Context: Device in controller port 2; product names stay as sold. Room: ~32 characters.
+option-md-pad-2-none = Desconectado
+# Context: Device in controller port 2; product names stay as sold. Room: ~32 characters.
+option-md-pad-2-3 = Controle (3 botões)
+# Context: Device in controller port 2; product names stay as sold. Room: ~32 characters.
+option-md-pad-2-6 = Controle (6 botões)
+# Context: Device in controller port 2; product names stay as sold. Room: ~32 characters.
+option-md-pad-2-sega-mouse = Sega Mouse (2 botões)
+# Context: Device in controller port 2; product names stay as sold. Room: ~32 characters.
+option-md-pad-2-mega-mouse = Mega Mouse (4 botões)
+# Context: Device in controller port 2; product names stay as sold. Room: ~32 characters.
+option-md-pad-2-saturn-keyboard = Teclado do Saturn (via adaptador)
+# Context: Device in controller port 2; product names stay as sold. Room: ~32 characters.
+option-md-pad-2-team-player = Team Player (4 controles)
+# Context: Device in controller port 2; product names stay as sold. Room: ~32 characters.
+option-md-pad-2-ten-key = Mega Anser Ten Key Pad
+# Context: Device in controller port 2; product names stay as sold. Room: ~32 characters.
+option-md-pad-2-ps2-low = Teclado PS/2 (adaptador D0/D1)
+# Context: Device in controller port 2; product names stay as sold. Room: ~32 characters.
+option-md-pad-2-ps2-high = Teclado PS/2 (adaptador D2/D3)
+# Context: Device in controller port 2; product names stay as sold. Room: ~32 characters.
+option-md-pad-2-menacer = Menacer
+# Context: Device in controller port 2; product names stay as sold. Room: ~32 characters.
+option-md-pad-2-justifier = Justifier (1 pistola)
+# Context: Device in controller port 2; product names stay as sold. Room: ~32 characters.
+option-md-pad-2-justifiers = Justifier (2 pistolas)
+# Context: Device in controller port 2; product names stay as sold. Room: ~32 characters.
+option-md-pad-2-ea-tap = EA 4 Way Play (usa as duas portas)
+# Context: Device in controller port 2; product names stay as sold. Room: ~32 characters.
+option-md-pad-2-xband-keyboard = Teclado XBAND
+
+# Context: Mega Drive Controls tab, switch that draws a crosshair for a light gun. Room: ~24 characters.
+option-md-gun-crosshair = Mira da pistola de luz
+    .help = Mostra uma mira sobre a imagem do jogo. A mira com o mouse continua ativa quando ela está oculta.
+
+# Context: Mega Drive Controls tab, switch that marks light-gun shots. Room: ~24 characters.
+option-md-gun-shot-marker = Mostrar marca de tiro
+    .help = Marca brevemente os tiros, as recargas fora da tela e o Start do Justifier sobre a imagem do jogo.
+
+## Mega Drive family: video.
+
+# Context: Mega Drive Video tab (advanced), the colour table of the video output. Room: ~24 characters.
+option-dac-profile = Perfil do DAC
+    .help = Seleciona a tabela de cores usada na saída de vídeo.
+# Context: DAC profile choice. Room: ~32 characters.
+option-dac-profile-measured-1 = Medido (cores do Mega Drive original)
+# Context: DAC profile choice. Room: ~32 characters.
+option-dac-profile-placeholder-1 = Provisório (saída preta)
+
+# Context: Mega Drive Video tab (advanced), how interlaced pictures are shown. Room: ~24 characters.
+option-md-interlace = Apresentação entrelaçada
+# Context: Interlace presentation choice; Bob and Weave are technical names. Room: ~32 characters.
+option-md-interlace-bob = Bob
+# Context: Interlace presentation choice; Bob and Weave are technical names. Room: ~32 characters.
+option-md-interlace-weave = Weave
+# Context: Interlace presentation choice; Bob and Weave are technical names. Room: ~32 characters.
+option-md-interlace-single = Campo único
+
+# Context: Mega Drive Video tab, how much of the picture around the active area is shown. Room: ~24 characters.
+option-md-aperture = Área de vídeo
+# Context: Video area choice. Room: ~32 characters.
+option-md-aperture-active = Área ativa
+# Context: Video area choice. Room: ~32 characters.
+option-md-aperture-aperture = Abertura completa
+
+## Mega Drive family: audio.
+
+# Context: Mega Drive Audio tab, the measured console model whose FM/PSG balance is used. Model names stay in English. Room: ~24 characters.
+option-md-mix-profile = Perfil de mixagem
+# Context: Mix profile choice that unlocks the two volume rows. Room: ~32 characters.
+option-md-mix-profile-custom = Personalizado
+
+# Context: Mega Drive Audio tab, FM volume row shown for the Custom mix. Room: ~32 characters.
+option-md-fm-volume = Volume FM (inclui DAC)
+
+# Context: Mega Drive Audio tab, PSG volume row shown for the Custom mix. Room: ~24 characters.
+option-md-psg-volume = Volume do PSG
+
+# Context: Mega Drive Audio tab (advanced), switch that mutes or plays FM channel 1. Room: ~24 characters.
+option-md-fm-1 = Canal FM 1
+
+# Context: Mega Drive Audio tab (advanced), switch that mutes or plays FM channel 2. Room: ~24 characters.
+option-md-fm-2 = Canal FM 2
+
+# Context: Mega Drive Audio tab (advanced), switch that mutes or plays FM channel 3. Room: ~24 characters.
+option-md-fm-3 = Canal FM 3
+
+# Context: Mega Drive Audio tab (advanced), switch that mutes or plays FM channel 4. Room: ~24 characters.
+option-md-fm-4 = Canal FM 4
+
+# Context: Mega Drive Audio tab (advanced), switch that mutes or plays FM channel 5. Room: ~24 characters.
+option-md-fm-5 = Canal FM 5
+
+# Context: Mega Drive Audio tab (advanced), switch that mutes or plays FM channel 6. Room: ~24 characters.
+option-md-fm-6 = Canal FM 6
+
+# Context: Mega Drive Audio tab (advanced), switch that mutes or plays the DAC channel. Room: ~24 characters.
+option-md-dac = DAC
+
+# Context: Mega Drive Audio tab (advanced), switch that mutes or plays PSG tone channel 0. Room: ~24 characters.
+option-md-psg-tone-0 = Tom 0 do PSG
+
+# Context: Mega Drive Audio tab (advanced), switch that mutes or plays PSG tone channel 1. Room: ~24 characters.
+option-md-psg-tone-1 = Tom 1 do PSG
+
+# Context: Mega Drive Audio tab (advanced), switch that mutes or plays PSG tone channel 2. Room: ~24 characters.
+option-md-psg-tone-2 = Tom 2 do PSG
+
+# Context: Mega Drive Audio tab (advanced), switch that mutes or plays the PSG noise channel. Room: ~24 characters.
+option-md-psg-noise = Ruído do PSG
+
+## Desktop rows: shader presets, dither blending, diagnostics.
+
+# Context: Video tab of every system, the shader preset drawn over the game picture. Room: ~24 characters.
+option-shader = Shader
+    .help = Um preset desenhado sobre a imagem do jogo, nunca sobre os menus. Exige OpenGL; sem ele a imagem é desenhada sem efeito.
+# Context: Shader preset; Scale2x and Scale4x are algorithm names. Room: ~32 characters.
+option-shader-off = Desligado
+# Context: Shader preset; Scale2x and Scale4x are algorithm names. Room: ~32 characters.
+option-shader-scanlines = Scanlines
+# Context: Shader preset; Scale2x and Scale4x are algorithm names. Room: ~32 characters.
+option-shader-scale2x = Scale2x
+# Context: Shader preset; Scale2x and Scale4x are algorithm names. Room: ~32 characters.
+option-shader-scale4x = Scale4x
+
+# Context: Neo Geo Pocket Video tab, the same shader row named for the handheld's LCD. Room: ~24 characters.
+option-shader-for-ngp = Apresentação do LCD
+    .help = Um preset desenhado sobre a tela, nunca sobre os menus. Exige OpenGL; sem ele a imagem é desenhada sem efeito. O rastro do LCD e a grade de pixels são opções separadas nesta página.
+
+# Context: Mega Drive Video tab, blending of dithered transparency. Room: ~24 characters.
+option-md-dither-blending = Mistura de dithering
+    .help = Mistura os padrões de pontos que os jogos usavam para transparência e degradês. Misturar suaviza a imagem inteira. Inteligente só mistura padrões detectados. Não é aplicado à vista de três painéis sem shader. Quadros de CPU muito grandes também ficam sem filtro.
+# Context: Dither blending choice. Room: ~32 characters.
+option-md-dither-blending-off = Desligado
+# Context: Dither blending choice. Room: ~32 characters.
+option-md-dither-blending-blend = Misturar
+# Context: Dither blending choice. Room: ~32 characters.
+option-md-dither-blending-smart = Inteligente
+
+# Context: Master System Video tab, blending of dithered transparency. Room: ~24 characters.
+option-sms-dither-blending = Mistura de dithering
+    .help = Mistura os padrões de pontos que os jogos usavam para transparência e degradês. Misturar suaviza a imagem inteira. Inteligente só mistura padrões detectados. Não é aplicado à vista de três painéis sem shader. Quadros de CPU muito grandes também ficam sem filtro.
+# Context: Dither blending choice. Room: ~32 characters.
+option-sms-dither-blending-off = Desligado
+# Context: Dither blending choice. Room: ~32 characters.
+option-sms-dither-blending-blend = Misturar
+# Context: Dither blending choice. Room: ~32 characters.
+option-sms-dither-blending-smart = Inteligente
+
+# Context: 32X Video tab, blending of dithered transparency. Room: ~24 characters.
+option-32x-dither-blending = Mistura de dithering
+    .help = Mistura os padrões de pontos que os jogos usavam para transparência e degradês. Misturar suaviza a imagem inteira. Inteligente só mistura padrões detectados. Não é aplicado à vista de três painéis sem shader. Quadros de CPU muito grandes também ficam sem filtro.
+# Context: Dither blending choice. Room: ~32 characters.
+option-32x-dither-blending-off = Desligado
+# Context: Dither blending choice. Room: ~32 characters.
+option-32x-dither-blending-blend = Misturar
+# Context: Dither blending choice. Room: ~32 characters.
+option-32x-dither-blending-smart = Inteligente
+
+# Context: Game Gear Video tab, blending of dithered transparency. Room: ~24 characters.
+option-gg-dither-blending = Mistura de dithering
+    .help = Mistura os padrões de pontos que os jogos usavam para transparência e degradês. Misturar suaviza a imagem inteira. Inteligente só mistura padrões detectados. Não é aplicado à vista de três painéis sem shader. Quadros de CPU muito grandes também ficam sem filtro.
+# Context: Dither blending choice. Room: ~32 characters.
+option-gg-dither-blending-off = Desligado
+# Context: Dither blending choice. Room: ~32 characters.
+option-gg-dither-blending-blend = Misturar
+# Context: Dither blending choice. Room: ~32 characters.
+option-gg-dither-blending-smart = Inteligente
+
+# Context: Settings, switch that shows compatibility diagnostics for homebrew games. Room: ~24 characters.
+option-guest-diagnostics = Diagnóstico de homebrew
+    .help = Mostra possíveis problemas de compatibilidade de hardware em um jogo, com um prompt que você pode copiar para um assistente de IA.
+
+## Master System family: Enhanced PSG (also the Audio tab's Enhancements row).
+
+# Context: Audio tab, the Enhanced PSG sound enhancement; "Enhanced PSG" is a feature name. Room: ~28 characters.
+option-sms-enhanced-psg = Enhanced PSG (melhoria)

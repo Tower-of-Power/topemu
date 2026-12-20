@@ -22,14 +22,15 @@ use sdl3_sys::everything::{
 };
 use top_runtime::{Event as RuntimeEvent, Runtime, input::Control};
 use top_ui::{
-    CursorIcon, Key, Modifiers, PointerButton, ScrollUnit, UiBridge, UiEvent, UiFrame,
-    accesskit::Rect,
+    CursorIcon, Key, MediaKey, Modifiers, PadDeviceId, PointerButton, ScrollUnit, UiBridge,
+    UiEvent, UiFrame, accesskit::Rect,
 };
 
 use crate::{
     AccessibilityAdapter, SdlInput,
     controls::{CaptureKey, Controls},
     ime::Ime,
+    pad_router::{CursorVisibility, PadRouter, RouterOutput, axis_value, glyphs_for},
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -51,6 +52,9 @@ pub struct PumpEvents {
     /// page captures from here: SDL's key codes are USB HID usages.
     pub pressed: Vec<Control>,
     pub sc_capture_exited: bool,
+    /// SDL ids of playback devices removed in this pump: a physical device,
+    /// or a logical device opened on one that went away.
+    pub audio_removed: Vec<u32>,
     pub mouse_captured: bool,
     pub quit: bool,
     pub errors: Vec<io::Error>,
@@ -83,6 +87,13 @@ pub struct SdlPlatform<A> {
     shortcuts: HashSet<Scancode>,
     /// The pad drives the UI's focus instead of the game (Q97).
     pad_navigation: bool,
+    /// Guide, the chord, ownership, repeat and neutral (ADR-0024 §5).
+    pad_router: PadRouter,
+    /// Pad actions produced outside or during a pump, for its UI batch.
+    pad_actions: Vec<UiEvent>,
+    /// The frame clock the pad router reads.
+    pad_clock: std::time::Instant,
+    cursor: CursorVisibility,
     mouse_enabled: bool,
     mouse_captured: bool,
     mouse_buttons: u8,
@@ -128,6 +139,10 @@ impl<A: AccessibilityAdapter> SdlPlatform<A> {
             modifiers: Modifiers::default(),
             shortcuts: HashSet::new(),
             pad_navigation: false,
+            pad_router: PadRouter::default(),
+            pad_actions: Vec::new(),
+            pad_clock: std::time::Instant::now(),
+            cursor: CursorVisibility::default(),
             mouse_enabled: false,
             mouse_captured: false,
             mouse_buttons: 0,
@@ -145,6 +160,84 @@ impl<A: AccessibilityAdapter> SdlPlatform<A> {
             self.controls.release_pads();
         }
         self.pad_navigation = on;
+        let mut out = RouterOutput::default();
+        self.pad_router.set_ui_active(on, &mut out);
+        self.apply_pad_output(out);
+    }
+
+    /// The living room is in front: pad and keyboard input hide the mouse
+    /// cursor until the mouse moves (ADR-0024 §5.4).
+    pub fn set_living_room(&mut self, on: bool) {
+        self.cursor.set_living_room(on);
+    }
+
+    /// A quick menu or another overlay opened or closed. Every pad returns
+    /// to neutral (ADR-0024 §5.1).
+    pub fn set_pad_overlay(&mut self, on: bool) {
+        let mut out = RouterOutput::default();
+        self.pad_router.set_overlay_active(on, &mut out);
+        self.apply_pad_output(out);
+    }
+
+    /// A controller binding page started or stopped remapping. Every pad
+    /// returns to neutral (ADR-0024 §5.1).
+    pub fn set_pad_remapping(&mut self, on: bool) {
+        let mut out = RouterOutput::default();
+        self.pad_router.set_remapping(on, &mut out);
+        self.apply_pad_output(out);
+    }
+
+    /// Return every pad to neutral, as when a screen pushes or pops.
+    pub fn reset_pad_neutral(&mut self) {
+        let mut out = RouterOutput::default();
+        self.pad_router.reset_neutral(&mut out);
+        self.apply_pad_output(out);
+    }
+
+    /// Every connected controller, for the Controls tab's player cards
+    /// (UX-A10): its controller number, id, name and label family. A pad
+    /// missing from the list was unplugged.
+    #[must_use]
+    pub fn connected_pads(&self) -> Vec<top_ui::settings::AssignedPad> {
+        self.controls
+            .pads()
+            .into_iter()
+            .map(|(slot, id, name)| top_ui::settings::AssignedPad {
+                id: PadDeviceId(id.raw()),
+                slot,
+                name,
+                connected: true,
+                glyphs: glyphs_for(self.gamepads.type_for_id(id)),
+            })
+            .collect()
+    }
+
+    /// The pad that owns UI focus; hint glyphs follow it.
+    #[must_use]
+    pub fn pad_owner(&self) -> Option<PadDeviceId> {
+        self.pad_router.owner()
+    }
+
+    fn pad_now(&self) -> u64 {
+        u64::try_from(self.pad_clock.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+
+    /// Send the router's guest transitions to the guest's pads now, and
+    /// queue its UI actions for the pump's batch.
+    fn apply_pad_output(&mut self, out: RouterOutput) {
+        for button in out.guest {
+            self.controls.pad_button(
+                sdl3::joystick::JoystickId::new(button.device.0),
+                button.button,
+                button.pressed,
+            );
+        }
+        if out.ui.iter().any(|event| event.pressed) {
+            let ui_in_front = self.pad_navigation || self.cursor.living_room();
+            self.cursor.input(ui_in_front);
+        }
+        self.pad_actions
+            .extend(out.ui.into_iter().map(UiEvent::PadAction));
     }
 
     /// Request SC capture whenever the UI does not own the keyboard.
@@ -225,6 +318,8 @@ impl<A: AccessibilityAdapter> SdlPlatform<A> {
     ) -> (PumpEvents, PumpEvents) {
         let mut secondary = PumpEvents::default();
         let mut batch = PumpEvents::default();
+        // Pad actions from calls between pumps come first.
+        batch.ui.append(&mut self.pad_actions);
         self.controls.set_ui_captures_keyboard(ui_captures_keyboard);
         let mut raw = SDL_Event::default();
         // SAFETY: called with the main-thread event token held. Poll fills the
@@ -258,10 +353,17 @@ impl<A: AccessibilityAdapter> SdlPlatform<A> {
                 }
             }
         }
+        let now = self.pad_now();
+        let mut out = RouterOutput::default();
+        self.pad_router.tick(now, &mut out);
+        self.apply_pad_output(out);
+        batch.ui.append(&mut self.pad_actions);
         self.controls.publish();
         batch.mouse_captured = self.mouse_captured;
         self.pump_accessibility(window, bridge, &mut batch);
         if let Some((w, ui, platform)) = tool {
+            // No pad actions here: SDL gamepad events carry no window, so
+            // they always reach the main platform's router.
             platform.pump_accessibility(w, ui, &mut secondary);
         }
         if let Some(runtime) = runtime {
@@ -294,7 +396,7 @@ impl<A: AccessibilityAdapter> SdlPlatform<A> {
     /// # Errors
     /// Returns SDL clipboard or text-input errors.
     pub fn apply_frame(&mut self, window: &Window, frame: &mut UiFrame) -> io::Result<()> {
-        let visible = frame.cursor_icon != CursorIcon::None;
+        let visible = self.cursor.visible(frame.cursor_icon != CursorIcon::None);
         if window.has_mouse_focus() && self.mouse.is_cursor_showing() != visible {
             self.mouse.show_cursor(visible);
         }
@@ -315,8 +417,9 @@ impl<A: AccessibilityAdapter> SdlPlatform<A> {
     #[allow(clippy::too_many_lines)] // One dispatch table for the relevant SDL events.
     fn translate(&mut self, event: Event, window: &Window, captures: bool, batch: &mut PumpEvents) {
         use Event::{
-            GamepadAdded, GamepadButtonDown, GamepadButtonUp, GamepadRemoved, KeyDown, KeyUp,
-            MouseButtonDown, MouseButtonUp, MouseMotion, MouseWheel, TextEditing, TextInput,
+            GamepadAdded, GamepadAxisMotion, GamepadButtonDown, GamepadButtonUp, GamepadRemapped,
+            GamepadRemoved, KeyDown, KeyUp, MouseButtonDown, MouseButtonUp, MouseMotion,
+            MouseWheel, TextEditing, TextInput,
         };
         let mut pixels = window.pixel_density();
         if !pixels.is_finite() || pixels <= 0. {
@@ -336,11 +439,17 @@ impl<A: AccessibilityAdapter> SdlPlatform<A> {
                 win_event: WindowEvent::MouseLeave,
                 ..
             } => batch.ui.push(UiEvent::PointerGone),
+            Event::AudioDeviceRemoved {
+                which,
+                iscapture: false,
+                ..
+            } => batch.audio_removed.push(which),
             Event::Window {
                 win_event: WindowEvent::FocusLost,
                 ..
             } => {
                 batch.sc_capture_exited = self.controls.focus_lost();
+                self.reset_pad_neutral();
                 self.capture_mouse(window, false);
                 self.shortcuts.clear();
                 self.set_modifiers(Modifiers::default(), &mut batch.ui);
@@ -408,6 +517,7 @@ impl<A: AccessibilityAdapter> SdlPlatform<A> {
                         }));
                     return;
                 }
+                self.cursor.mouse_moved();
                 batch
                     .ui
                     .push(UiEvent::PointerMoved([x * pixels, y * pixels]));
@@ -466,26 +576,61 @@ impl<A: AccessibilityAdapter> SdlPlatform<A> {
                 modifiers: self.modifiers,
             }),
             Event::DropFile { filename, .. } => batch.dropped_files.push(filename.into()),
-            GamepadAdded { which, .. } => {
-                if let Err(error) = self.controls.add_pad(which, &self.gamepads) {
-                    batch.errors.push(io::Error::other(error));
-                }
+            GamepadAdded { which, .. } => match self.controls.add_pad(which, &self.gamepads) {
+                Ok(()) => self.pad_router.device_added(
+                    PadDeviceId(which.raw()),
+                    glyphs_for(self.gamepads.type_for_id(which)),
+                    !self.controls.has_guide(which),
+                ),
+                Err(error) => batch.errors.push(io::Error::other(error)),
+            },
+            GamepadRemoved { which, .. } => {
+                let mut out = RouterOutput::default();
+                self.pad_router
+                    .device_removed(PadDeviceId(which.raw()), &mut out);
+                self.apply_pad_output(out);
+                self.controls.remove_pad(which);
             }
-            GamepadRemoved { which, .. } => self.controls.remove_pad(which),
+            GamepadRemapped { which, .. } => {
+                self.reset_pad_neutral();
+                // A new mapping may add or drop Guide, and with it the chord.
+                self.pad_router.device_remapped(
+                    PadDeviceId(which.raw()),
+                    glyphs_for(self.gamepads.type_for_id(which)),
+                    !self.controls.has_guide(which),
+                );
+            }
+            GamepadAxisMotion {
+                which, axis, value, ..
+            } => {
+                let now = self.pad_now();
+                let mut out = RouterOutput::default();
+                self.pad_router.axis(
+                    now,
+                    PadDeviceId(which.raw()),
+                    axis,
+                    axis_value(value),
+                    &mut out,
+                );
+                self.apply_pad_output(out);
+            }
             GamepadButtonDown { which, button, .. } | GamepadButtonUp { which, button, .. } => {
-                let control = if self.pad_navigation {
-                    if let Some((key, modifiers)) = pad_navigation(button) {
-                        batch.ui.push(UiEvent::PadKey {
-                            key,
-                            pressed,
-                            modifiers,
-                        });
-                    }
-                    self.controls.pad_control(which, button)
-                } else {
-                    self.controls.pad_button(which, button, pressed)
-                };
-                if let Some(control) = control.filter(|_| pressed) {
+                if self.pad_navigation
+                    && let Some((key, modifiers)) = pad_navigation(button)
+                {
+                    batch.ui.push(UiEvent::PadKey {
+                        key,
+                        pressed,
+                        modifiers,
+                    });
+                }
+                // Guide, the chord and UI ownership come before the guest.
+                let now = self.pad_now();
+                let mut out = RouterOutput::default();
+                self.pad_router
+                    .button(now, PadDeviceId(which.raw()), button, pressed, &mut out);
+                self.apply_pad_output(out);
+                if pressed && let Some(control) = self.controls.pad_control(which, button) {
                     batch.pressed.push(control);
                 }
             }
@@ -548,6 +693,10 @@ impl<A: AccessibilityAdapter> SdlPlatform<A> {
         if self.mouse_key(window, transition) {
             return;
         }
+        if transition.pressed && self.cursor.living_room() {
+            // The living room hides the cursor on keyboard input too.
+            self.cursor.input(true);
+        }
         let KeyTransition {
             keycode,
             scancode,
@@ -608,6 +757,15 @@ impl<A: AccessibilityAdapter> SdlPlatform<A> {
                     batch.pressed.push(control);
                 }
             }
+            // OS media keys go to the host's soundtrack player (UX-C4),
+            // never while the emulated keyboard holds the keys.
+            if pressed
+                && !repeat
+                && !self.controls.sc_capture()
+                && let Some(media) = keycode.and_then(media_key)
+            {
+                batch.ui.push(UiEvent::MediaKey(media));
+            }
             if pressed && !repeat && !self.modifiers.any() {
                 match scancode {
                     Some(Scancode::KpDivide) => batch.ui.push(UiEvent::MusicOctave(-1)),
@@ -656,6 +814,21 @@ fn modifiers(keys: Mod) -> Modifiers {
         },
         mac,
     )
+}
+
+/// The soundtrack command of an OS media key. `sdl3` 0.23.0 names them
+/// `MediaPlay`, `MediaPause`, `MediaPlayPause`, `MediaStop`,
+/// `MediaNextTrack` and `MediaPreviousTrack` (`SDLK_MEDIA_*`).
+const fn media_key(key: Keycode) -> Option<MediaKey> {
+    Some(match key {
+        Keycode::MediaPlay => MediaKey::Play,
+        Keycode::MediaPause => MediaKey::Pause,
+        Keycode::MediaPlayPause => MediaKey::PlayPause,
+        Keycode::MediaStop => MediaKey::Stop,
+        Keycode::MediaNextTrack => MediaKey::Next,
+        Keycode::MediaPreviousTrack => MediaKey::Previous,
+        _ => return None,
+    })
 }
 
 fn ui_key(key: Keycode) -> Option<Key> {
@@ -901,6 +1074,24 @@ mod tests {
         assert_eq!(pad_navigation(Pad::RightShoulder), Some((Key::Tab, none)));
         assert_eq!(pad_navigation(Pad::Start), None);
     }
+    #[test]
+    fn media_keys_reach_the_soundtrack_player() {
+        assert_eq!(media_key(Keycode::MediaPlay), Some(MediaKey::Play));
+        assert_eq!(media_key(Keycode::MediaPause), Some(MediaKey::Pause));
+        assert_eq!(
+            media_key(Keycode::MediaPlayPause),
+            Some(MediaKey::PlayPause)
+        );
+        assert_eq!(media_key(Keycode::MediaStop), Some(MediaKey::Stop));
+        assert_eq!(media_key(Keycode::MediaNextTrack), Some(MediaKey::Next));
+        assert_eq!(
+            media_key(Keycode::MediaPreviousTrack),
+            Some(MediaKey::Previous)
+        );
+        assert_eq!(media_key(Keycode::MediaEject), None);
+        assert_eq!(media_key(Keycode::Space), None);
+    }
+
     #[test]
     fn volume_key_aliases_reach_the_shell() {
         assert_eq!(ui_key(Keycode::Equals), Some(Key::Equals));

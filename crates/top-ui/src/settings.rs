@@ -7,7 +7,9 @@
 mod achievements;
 mod bios;
 mod controls;
+pub mod controls_model;
 mod library;
+pub mod option_text;
 
 use std::collections::BTreeMap;
 
@@ -15,25 +17,42 @@ pub use achievements::{
     AchievementsAuthStatus, AchievementsSettingsEdit, AchievementsSettingsPage,
 };
 pub use bios::{AlternativeBoot, BiosEdit, BiosPage, BiosRow};
+pub(crate) use controls::State as ControlsState;
 pub use controls::{
     BindingEdit, BindingRow, BindingTarget, ControlsPage, DeviceCatalog, HotkeyRow,
     PROFILE_BINDINGS, PortBindings,
 };
+pub use controls_model::{
+    AssignedPad, Conflict, ConflictChoice, GuidedSetup, GuidedStep, HowToStep, HowToUse,
+    PeripheralChoice, PlayerCard,
+};
 pub use library::{Folder, FolderEdit, LibraryFolders, LibraryPictures, PictureCacheLimit};
+pub use option_text::ApplyTiming;
 
 use crate::design::{self, Tone, size, space, text};
 use crate::game_list::System;
+use crate::shell::Audience;
 use egui::{
     Align, Button, Checkbox, CollapsingHeader, ComboBox, FocusDirection, Id, IdSalt, Key, Layout,
     Modifiers, Response, RichText, Role, ScrollArea, Sense, Ui, vec2,
 };
 use top_host_api::{EnhancementClass, HostEvent, HostEventKind, OptionDef, OptionSet, OptionValue};
+use top_i18n::t;
 
-const INTEGRITY_NOTE: &str =
-    "Integrity mode is on, so settings that change how the machine is emulated are locked.";
-const LOCKED: &str = "Locked by integrity mode.";
-const LOCKED_WHY: &str =
-    "Locked by integrity mode, which allows no change to how the machine is emulated.";
+/// The note above a page whose settings integrity mode locks.
+fn integrity_note() -> String {
+    t!("settings-integrity-note")
+}
+
+/// Why a row is locked, shown under it.
+fn locked_note() -> String {
+    t!("settings-locked")
+}
+
+/// Why a row is locked, in its accessible description.
+fn locked_why() -> String {
+    t!("settings-locked-why")
+}
 
 /// Use a stable content key for game settings, including any patch identity.
 /// The title is supplied separately and can change without losing overrides.
@@ -48,8 +67,8 @@ pub struct SettingsModel<'a> {
     pub systems: &'a [System],
     /// The game's system when the window is open for a single game.
     pub game_system: Option<System>,
-    /// Read-only video renderer description shown on the global Video page.
-    pub video_renderer: Option<&'a str>,
+    /// The global Video page: the renderer in use, read-only, and VSync.
+    pub video: Option<&'a VideoPage>,
     /// Desktop-only guest diagnostics option, shown under Folders → Diagnostics.
     pub guest_diagnostics: Option<&'a OptionDef>,
     /// Whether the active system's Audio tab shows the Enhanced PSG section.
@@ -80,12 +99,17 @@ pub struct SettingsModel<'a> {
     pub playback: Option<PlaybackPage<'a>>,
     pub master_volume: Option<MasterVolumePage>,
     pub audio_latency: Option<AudioLatencyPage>,
+    /// The global Audio page's output rows: driver, device and latency.
+    pub audio_output: Option<&'a AudioOutputPage>,
     pub save_diagnostic_logs: Option<bool>,
     pub enhanced_psg_running: Option<bool>,
     /// Opt-in Universe BIOS on CDZ blank-card preparation state, when applicable.
     pub ngcd_card_prep: Option<NgcdCardPrepPage>,
     /// The "`RetroAchievements`" page of the global settings, if configured.
     pub achievements: Option<&'a AchievementsSettingsPage>,
+    /// The interface's view, chosen in the footer. Developer opens the
+    /// advanced folds, such as "Accuracy workarounds", by default.
+    pub audience: Audience,
 }
 
 /// State of the opt-in Universe BIOS on CDZ card preparation action.
@@ -103,12 +127,52 @@ pub struct MasterVolumePage {
     pub readout: String,
 }
 
+/// Why the runtime raised the active ring buffer target above the preference.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AudioBufferFallback {
+    DeviceBufferTooLarge,
+    RecurrentUnderruns,
+}
+
 /// Host audio buffer target controls shown on the Audio page.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AudioLatencyPage {
     pub requested_ms: u32,
     pub effective_ms: Option<u32>,
-    pub fallback_note: Option<&'static str>,
+    pub fallback: Option<AudioBufferFallback>,
+}
+
+/// The global Audio page's output rows (UX-A9). A row with one possible
+/// choice is shown as read-only text, never as a one-item menu.
+#[derive(Clone, Debug, Default)]
+pub struct AudioOutputPage {
+    /// SDL drivers that make sound, in SDL's order.
+    pub drivers: Vec<String>,
+    /// The chosen driver, or empty for SDL's automatic choice.
+    pub driver: String,
+    /// The driver SDL runs now.
+    pub active_driver: String,
+    /// Playback devices by the names SDL reports.
+    pub devices: Vec<String>,
+    /// The chosen device, or empty for the system default.
+    pub device: String,
+    /// Latency choices in milliseconds; 0 is automatic.
+    pub latency_choices: Vec<u16>,
+    /// The chosen latency in milliseconds; 0 is automatic.
+    pub latency_ms: u16,
+    /// The open device's buffer in sample frames, when one is open.
+    pub buffer_frames: Option<u32>,
+}
+
+/// The global Video page (UX-A9). The renderer is read-only: the desktop
+/// picks it from whether a shader preset is on.
+#[derive(Clone, Debug, Default)]
+pub struct VideoPage {
+    /// What draws the picture now, as a sentence fragment.
+    pub renderer: String,
+    pub vsync: bool,
+    /// Why VSync is not in effect although it is on, if it is not.
+    pub vsync_note: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -200,6 +264,24 @@ impl DataFolder {
         Self::Roms,
     ];
 
+    /// The folder's name on screen, in the interface language. Its path
+    /// on disk keeps [`Self::name`].
+    #[must_use]
+    pub fn label(self) -> String {
+        let id = match self {
+            Self::Root => "settings-folder-root",
+            Self::Config => "settings-folder-config",
+            Self::Saves => "settings-folder-saves",
+            Self::States => "settings-folder-states",
+            Self::Screenshots => "settings-folder-screenshots",
+            Self::Logs => "settings-folder-logs",
+            Self::Performance => "settings-folder-performance",
+            Self::Bios => "settings-folder-bios",
+            Self::Roms => "settings-folder-roms",
+        };
+        t!(id)
+    }
+
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
@@ -235,6 +317,14 @@ pub enum SettingsEdit {
     MasterVolume(u16),
     AudioMuted(bool),
     AudioBufferTarget(u32),
+    /// The SDL audio driver by name, or empty for automatic.
+    AudioDriver(String),
+    /// The output device by name, or empty for the system default.
+    AudioDevice(String),
+    /// Output latency in milliseconds, or 0 for automatic.
+    AudioLatency(u16),
+    /// Lock the picture to the display's refresh.
+    Vsync(bool),
     SaveDiagnosticLogs(bool),
     RewindEnabled(bool),
     RewindSeconds(u32),
@@ -263,6 +353,25 @@ pub enum SettingsEdit {
         action: String,
     },
     PrepareNgcdUniverseCard,
+    /// The interface language from the footer's picker (ADR-0023). The
+    /// shell saves it and gives the bridge a new locale snapshot.
+    Language(top_i18n::LanguageSetting),
+    /// The footer's view selector: Player or Developer (UX-A1).
+    Audience(Audience),
+    /// The Library page's "Start in living room" (UX-D5).
+    StartInLivingRoom(bool),
+    /// The Library page's "Navigation sounds" for the living room (UX-D5).
+    LivingRoomSounds(bool),
+}
+
+/// The living room's preferences, shown at the end of the Library page
+/// when the shell gives them ([`SettingsWindow::set_living_room`], UX-D5).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct LivingRoomSettings {
+    /// Open the living room instead of the desktop at start.
+    pub start: bool,
+    /// Play the generated navigation sounds.
+    pub sounds: bool,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -305,6 +414,7 @@ pub enum SettingsTab {
 impl SettingsTab {
     pub const ALL: [Self; 4] = [Self::General, Self::Controls, Self::Video, Self::Audio];
 
+    /// The tab's English label, also its stable test name.
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
@@ -313,6 +423,23 @@ impl SettingsTab {
             Self::Video => "Video",
             Self::Audio => "Audio",
         }
+    }
+
+    /// The option category the tab shows, as the schemas key it.
+    #[must_use]
+    pub const fn category(self) -> &'static str {
+        match self {
+            Self::General => "general",
+            Self::Controls => "controls",
+            Self::Video => "video",
+            Self::Audio => "audio",
+        }
+    }
+
+    /// The tab's label in the interface language (UX-B3).
+    #[must_use]
+    pub fn display_label(self) -> String {
+        option_text::category_label(self.category(), self.label())
     }
 }
 
@@ -345,6 +472,8 @@ struct OpenSettings {
     library: library::State,
     controls: controls::State,
     achievements: achievements::State,
+    /// The living room's preferences, copied from the window each pass.
+    living_room: Option<LivingRoomSettings>,
 }
 
 /// A modal in the shell's egui surface. Draw it after the screen that opened it.
@@ -356,9 +485,17 @@ pub struct SettingsWindow {
     last_global_page: Option<Page>,
     last_system_tabs: BTreeMap<System, SettingsTab>,
     last_tab: SettingsTab,
+    living_room: Option<LivingRoomSettings>,
 }
 
 impl SettingsWindow {
+    /// Shows the living room's preferences on the Library page, or hides
+    /// them with `None` (the default). The shell sets them before each
+    /// pass from its config (UX-D5).
+    pub fn set_living_room(&mut self, settings: Option<LivingRoomSettings>) {
+        self.living_room = settings;
+    }
+
     #[must_use]
     pub const fn is_open(&self) -> bool {
         self.open.is_some()
@@ -405,7 +542,9 @@ impl SettingsWindow {
         self.open(opener, Some((key, title)));
     }
 
-    /// Open the global settings on Mega Drive's Controls tab.
+    /// Open the global settings on Mega Drive's Controls tab. The shell
+    /// opens a system's tab with [`Self::open_controls_for`]; from All Games
+    /// or Unidentified it falls back to Mega Drive, as the BIOS shortcut does.
     pub fn open_controls(&mut self, opener: &Response) {
         self.open_controls_for(opener, System::MegaDrive);
     }
@@ -451,6 +590,75 @@ impl SettingsWindow {
     #[must_use]
     pub fn capturing(&self) -> Option<BindingTarget> {
         self.open.as_ref()?.controls.capturing()
+    }
+
+    /// The port whose card waits for "Assign by press": the shell gives
+    /// it the controller of the next pad button pressed, then answers with
+    /// [`Self::finish_capture`].
+    #[must_use]
+    pub fn assigning_pad(&self) -> Option<usize> {
+        self.open.as_ref()?.controls.assigning_pad()
+    }
+
+    /// Test mode is on: the shell lights the rows of each press and ends
+    /// it on Escape with [`Self::stop_test_mode`].
+    #[must_use]
+    pub fn testing_controls(&self) -> bool {
+        self.open
+            .as_ref()
+            .is_some_and(|open| open.controls.testing())
+    }
+
+    /// The guided "Set up all buttons" in progress, if any. Its current
+    /// row is [`Self::capturing`].
+    #[must_use]
+    pub fn guided_setup(&self) -> Option<&GuidedSetup> {
+        self.open.as_ref()?.controls.guided()
+    }
+
+    /// Escape during a capture: end it, and a guided setup with it.
+    pub fn cancel_capture(&mut self, outcome: impl Into<String>) {
+        if let Some(open) = &mut self.open {
+            open.controls.cancel(outcome.into());
+        }
+    }
+
+    /// Leave test mode. The key that ended it does not reach the page.
+    pub fn stop_test_mode(&mut self) {
+        if let Some(open) = &mut self.open {
+            open.controls.stop_testing();
+        }
+    }
+
+    /// Start "Assign by press" for the port at `port`, as its card's
+    /// button does.
+    pub fn listen_for_pad(&mut self, port: usize) {
+        if let Some(open) = &mut self.open {
+            open.controls.start_assign(port);
+        }
+    }
+
+    /// Turn test mode on, as the Controls tab's button does.
+    pub fn start_test_mode(&mut self) {
+        if let Some(open) = &mut self.open {
+            open.controls.start_testing();
+        }
+    }
+
+    /// Start "Set up all buttons" over `rows` of the port at `port`, as its
+    /// card's button does.
+    pub fn start_guided_setup(&mut self, port: usize, rows: &[BindingRow]) {
+        if let Some(open) = &mut self.open {
+            open.controls.start_guided(port, rows);
+        }
+    }
+
+    /// Say `note` in the Controls tab's live region: the outcome of an edit
+    /// that had no capture, such as a swap.
+    pub fn controls_note(&mut self, note: impl Into<String>) {
+        if let Some(open) = &mut self.open {
+            open.controls.say(note.into());
+        }
     }
 
     #[must_use]
@@ -512,6 +720,7 @@ impl SettingsWindow {
             library: library::State::default(),
             controls: controls::State::default(),
             achievements: achievements::State::default(),
+            living_room: None,
         });
     }
 
@@ -535,6 +744,7 @@ impl SettingsWindow {
             }
             return Vec::new();
         };
+        open.living_room = self.living_room;
         let id = ui.make_persistent_id("settings window");
         let edits = &mut self.edits;
         let last_global_page = &mut self.last_global_page;
@@ -591,12 +801,12 @@ impl OpenSettings {
 
         ui.ctx().accesskit_node_builder(ui.unique_id(), |n| {
             n.set_role(egui::Role::Dialog);
-            n.set_label("Settings");
+            n.set_label(t!("settings-title"));
         });
         // The title, and beside it whose settings these are.
         let mut switch_to_defaults = None;
         ui.horizontal(|ui| {
-            ui.label(text::heading("Settings"));
+            ui.label(text::heading(t!("settings-title")));
             match &self.game {
                 Some((_, title)) => {
                     let chip = model.game_system.map_or_else(
@@ -605,14 +815,17 @@ impl OpenSettings {
                     );
                     design::Chip::new(&chip, Tone::Accent).show(ui)
                 }
-                None => design::Chip::new("Global", Tone::Neutral).show(ui),
+                None => design::Chip::new(&t!("settings-scope-global"), Tone::Neutral).show(ui),
             };
             if self.game.is_some()
                 && !self.cartridge_only
                 && let Some(system) = model.game_system
             {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let button = ui.button(format!("Edit {} defaults…", system.info().short));
+                    let button = ui.button(t!(
+                        "settings-edit-system-defaults",
+                        system = system.info().short
+                    ));
                     focus_ring(ui, &button);
                     if button.clicked() {
                         switch_to_defaults = Some(system);
@@ -656,8 +869,8 @@ impl OpenSettings {
                 && self.extra_pages(model).is_empty()
                 && model.systems.is_empty()
             {
-                ui.label(RichText::new("No settings available.").strong());
-                ui.label(RichText::new("Settings appear when the core provides options.").weak());
+                ui.label(RichText::new(t!("settings-none")).strong());
+                ui.label(RichText::new(t!("settings-none-help")).weak());
                 return;
             }
             ui.horizontal_top(|ui| {
@@ -692,15 +905,21 @@ impl OpenSettings {
         design::divider(ui, space::SM);
         let done = ui
             .horizontal(|ui| {
-                // Reserved footer slots for Language (B0) and Audience (A1).
-                // Interface preferences live here, keeping the owner's page list intact.
+                // Interface preferences live here, keeping the owner's page
+                // list intact: the view (A1) and the Language (B0).
+                audience_selector(ui, model.audience, edits);
+                ui.add_space(space::MD);
+                if let Some(language) = crate::i18n::language_picker(ui, "settings footer") {
+                    edits.push(SettingsEdit::Language(language));
+                }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if self.first_pass && !ui.is_sizing_pass() {
                         let id = ui.next_auto_id();
                         ui.memory_mut(|m| m.request_focus(id));
                         self.first_pass = false;
                     }
-                    let done = ui.add(design::Button::primary("Done"));
+                    let label = top_i18n::t!("settings-done");
+                    let done = ui.add(design::Button::primary(&label));
                     focus_ring(ui, &done);
                     done.clicked()
                 })
@@ -711,32 +930,36 @@ impl OpenSettings {
     }
 
     /// Emulator-wide pages first, in the owner's fixed order.
-    fn extra_pages(&self, model: &SettingsModel<'_>) -> Vec<(Page, &'static str)> {
+    fn extra_pages(&self, model: &SettingsModel<'_>) -> Vec<(Page, String)> {
         let mut pages = Vec::new();
         if self.game.is_some() {
             return pages;
         }
         if model.library.is_some() {
-            pages.push((Page::Library, "Library"));
+            pages.push((Page::Library, t!("settings-page-library")));
         }
         if model.folders.is_some()
             || model.bios.is_some()
             || model.save_diagnostic_logs.is_some()
             || model.guest_diagnostics.is_some()
         {
-            pages.push((Page::Folders, "Folders"));
+            pages.push((Page::Folders, t!("settings-page-folders")));
         }
         if model.hotkeys.is_some() || model.playback.is_some() {
-            pages.push((Page::Hotkeys, "Hotkeys"));
+            pages.push((Page::Hotkeys, t!("settings-page-hotkeys")));
         }
-        if model.master_volume.is_some() || model.audio_latency.is_some() {
-            pages.push((Page::Audio, "Audio"));
+        if model.master_volume.is_some()
+            || model.audio_output.is_some()
+            || model.audio_latency.is_some()
+        {
+            pages.push((Page::Audio, t!("settings-page-audio")));
         }
-        if model.video_renderer.is_some() {
-            pages.push((Page::Video, "Video"));
+        if model.video.is_some() {
+            pages.push((Page::Video, t!("settings-page-video")));
         }
         if model.achievements.is_some() {
-            pages.push((Page::Achievements, "RetroAchievements"));
+            // A service's name: the catalogue may keep it as it is.
+            pages.push((Page::Achievements, t!("settings-page-achievements")));
         }
         pages
     }
@@ -762,23 +985,23 @@ impl OpenSettings {
         }) else {
             return;
         };
+        let fallback = t!("settings-hotkey-fallback");
         let action = model
             .hotkeys
             .and_then(|rows| rows.get(index))
-            .map_or("The hotkey", |row| row.action.as_str());
+            .map_or(fallback.as_str(), |row| row.action.as_str());
         match key {
             Key::Escape => self
                 .controls
-                .finish(format!("Cancelled. {action} is unchanged.")),
+                .finish(t!("settings-hotkey-cancelled", action = action)),
             Key::Tab
                 if !matches!(
                     crate::shell::Hotkey::ALL.get(index),
                     Some(crate::shell::Hotkey::Reset | crate::shell::Hotkey::FastForwardHold)
                 ) || !modifiers.is_none() =>
             {
-                self.controls.finish(format!(
-                    "Tab moves between controls, so it cannot be a hotkey. {action} is unchanged."
-                ));
+                self.controls
+                    .finish(t!("settings-hotkey-tab-refused", action = action));
             }
             Key::Delete => edits.push(SettingsEdit::Hotkey {
                 index,
@@ -791,10 +1014,11 @@ impl OpenSettings {
         }
     }
 
-    fn available_pages(&self, model: &SettingsModel<'_>) -> Vec<(Page, &'static str)> {
+    fn available_pages(&self, model: &SettingsModel<'_>) -> Vec<(Page, String)> {
         let mut pages = self.extra_pages(model);
         for &system in model.systems {
-            pages.push((Page::System(system), system.info().short));
+            // System names are not translated (ADR-0023).
+            pages.push((Page::System(system), system.info().short.to_owned()));
         }
         pages
     }
@@ -952,29 +1176,31 @@ impl OpenSettings {
             self.achievements.clear_password();
         }
         match (self.page, model.library) {
-            (Page::Library, Some(folders)) => self.library.draw(ui, folders, edits),
+            (Page::Library, Some(folders)) => {
+                self.library.draw(ui, folders, edits);
+                if let Some(living_room) = self.living_room {
+                    living_room_section(ui, living_room, edits);
+                }
+            }
             (Page::Folders, _) => self.draw_folders(ui, model, edits, changes),
             (Page::Hotkeys, _) => self.draw_hotkeys(ui, model, edits),
             (Page::Audio, _) => {
-                ui.label(text::title("Audio"));
+                ui.label(text::title(t!("settings-page-audio")));
                 if let Some(volume) = &model.master_volume {
                     master_volume_page(ui, volume, edits);
+                }
+                if let Some(output) = model.audio_output {
+                    audio_output_page(ui, output, edits);
                 }
                 if let Some(latency) = &model.audio_latency {
                     audio_latency_page(ui, latency, edits);
                 }
             }
             (Page::Video, _) => {
-                ui.label(text::title("Video"));
-                ui.label(text::label("Renderer"));
-                ui.label(
-                    model
-                        .video_renderer
-                        .unwrap_or("SDL; OpenGL while a shader is on"),
-                );
-                ui.label(text::help(
-                    "The desktop picks the renderer automatically based on whether a shader preset is active. Renderer and VSync controls will appear here when multiple choices are available.",
-                ));
+                ui.label(text::title(t!("settings-page-video")));
+                if let Some(video) = model.video {
+                    video_page(ui, video, edits);
+                }
             }
             (Page::Achievements, _) => {
                 if let Some(page) = model.achievements {
@@ -1007,7 +1233,7 @@ impl OpenSettings {
         edits: &mut Vec<SettingsEdit>,
         changes: &mut Vec<SettingsChange>,
     ) {
-        ui.label(text::title("Folders"));
+        ui.label(text::title(t!("settings-page-folders")));
         let mut drew_bios = false;
         for (location, path) in model.folders.unwrap_or_default() {
             if *location == DataFolder::Bios
@@ -1020,25 +1246,20 @@ impl OpenSettings {
                 drew_bios = true;
                 continue;
             }
-            let label = match location {
-                DataFolder::Root => "User folder",
-                DataFolder::Config => "Configuration",
-                DataFolder::Roms => "Default ROM folder",
-                _ => location.name(),
-            };
+            let label = location.label();
             ui.push_id(location.name(), |ui| {
-                ui.label(text::label(label));
+                ui.label(text::label(&label));
                 ui.label(path.display().to_string());
                 ui.horizontal(|ui| {
                     for (caption, name, edit) in [
                         (
-                            "Choose folder…",
-                            format!("Choose {label}"),
+                            t!("settings-folder-choose"),
+                            t!("settings-folder-choose-for", folder = label.as_str()),
                             SettingsEdit::BrowseLocation(*location),
                         ),
                         (
-                            "Reset to default",
-                            format!("Reset {label} to default"),
+                            t!("settings-folder-reset"),
+                            t!("settings-folder-reset-for", folder = label.as_str()),
                             SettingsEdit::ResetLocation(*location),
                         ),
                     ] {
@@ -1059,7 +1280,7 @@ impl OpenSettings {
             design::divider(ui, space::SM);
         }
         if model.save_diagnostic_logs.is_some() || model.guest_diagnostics.is_some() {
-            ui.label(text::label("Diagnostics"));
+            ui.label(text::label(t!("settings-diagnostics")));
             if let Some(enabled) = model.save_diagnostic_logs {
                 diagnostic_logs_row(ui, enabled, edits);
             }
@@ -1078,9 +1299,9 @@ impl OpenSettings {
         model: &SettingsModel<'_>,
         edits: &mut Vec<SettingsEdit>,
     ) {
-        ui.label(text::title("Hotkeys"));
+        ui.label(text::title(t!("settings-page-hotkeys")));
         if let Some(playback) = model.playback {
-            ui.label(text::label("Rewind and fast-forward"));
+            ui.label(text::label(t!("settings-playback-heading")));
             playback_controls(ui, playback, model.integrity_mode, edits);
             ui.add_space(space::XS);
             self.controls
@@ -1088,13 +1309,7 @@ impl OpenSettings {
             design::divider(ui, space::SM);
         }
         if model.hotkeys.is_some() {
-            ui.label(
-                RichText::new(
-                    "Hotkeys act on the running game and are the same for every game. \
-                     Choose a row, then press the new shortcut.",
-                )
-                .weak(),
-            );
+            ui.label(RichText::new(t!("settings-hotkeys-help")).weak());
             self.controls.note(ui);
             ui.separator();
             self.controls.hotkeys(ui, model.hotkeys.unwrap_or_default());
@@ -1199,7 +1414,7 @@ impl OpenSettings {
     ) {
         let tabs = self.available_tabs(model);
         if tabs.is_empty() {
-            ui.label(RichText::new("No settings on this page.").strong());
+            ui.label(RichText::new(t!("settings-page-empty")).strong());
             return;
         }
         if !tabs.contains(&self.tab) {
@@ -1208,12 +1423,12 @@ impl OpenSettings {
         ui.horizontal_wrapped(|ui| {
             ui.ctx().accesskit_node_builder(ui.unique_id(), |n| {
                 n.set_role(Role::TabList);
-                n.set_label(format!("{} settings", system.info().short));
+                n.set_label(t!("settings-system-tabs", system = system.info().short));
             });
             for tab in &tabs {
                 let selected = self.tab == *tab;
                 let response = ui.add(
-                    Button::new(tab.label())
+                    Button::new(tab.display_label())
                         .min_size(vec2(72., size::CONTROL))
                         .frame_when_inactive(selected)
                         .selected(selected),
@@ -1248,12 +1463,14 @@ impl OpenSettings {
                 }
                 self.controls_page(ui, model, edits, changes);
             }
-            SettingsTab::Video => self.draw_schema_tab(ui, model, SettingsTab::Video, changes),
+            SettingsTab::Video => {
+                self.draw_schema_tab(ui, system, model, SettingsTab::Video, changes);
+            }
             SettingsTab::Audio => {
                 if model.show_enhanced_psg {
                     self.enhanced_psg_options(ui, model, changes);
                 }
-                self.draw_schema_tab(ui, model, SettingsTab::Audio, changes);
+                self.draw_schema_tab(ui, system, model, SettingsTab::Audio, changes);
             }
         }
     }
@@ -1301,6 +1518,11 @@ impl OpenSettings {
         let (run_ahead, console): (Vec<_>, Vec<_>) = general
             .into_iter()
             .partition(|option| is_run_ahead_key(&option.key));
+        // Purist and developer options leave the main list for the
+        // "Show advanced options" fold (UX-A5).
+        let (advanced, console): (Vec<_>, Vec<_>) = console
+            .into_iter()
+            .partition(|option| is_advanced_option(&option.key));
 
         let overrides = self
             .game
@@ -1310,10 +1532,11 @@ impl OpenSettings {
             && console
                 .iter()
                 .chain(&run_ahead)
+                .chain(&advanced)
                 .chain(&hacks)
                 .any(|o| !o.allowed_in_integrity_mode())
         {
-            ui.label(INTEGRITY_NOTE);
+            ui.label(integrity_note());
         }
 
         if category_desc.is_some()
@@ -1322,11 +1545,12 @@ impl OpenSettings {
             || (system == System::NeoGeoCd && model.ngcd_card_prep.is_some())
             || !console.is_empty()
             || !run_ahead.is_empty()
+            || !advanced.is_empty()
         {
             if wrote_section {
                 design::divider(ui, space::SM);
             }
-            ui.label(text::label("Console"));
+            ui.label(text::label(t!("settings-console-heading")));
             if let Some(desc) = category_desc {
                 ui.label(RichText::new(desc).weak());
             }
@@ -1343,13 +1567,17 @@ impl OpenSettings {
             }
             if self.game.is_some()
                 && overrides.is_none_or(BTreeMap::is_empty)
-                && (!console.is_empty() || !run_ahead.is_empty())
+                && (!console.is_empty() || !run_ahead.is_empty() || !advanced.is_empty())
             {
-                ui.label(RichText::new("This game uses global settings.").weak());
+                ui.label(RichText::new(t!("settings-game-uses-global")).weak());
             }
             for option in console.into_iter().chain(run_ahead) {
                 design::divider(ui, space::SM);
                 self.option_row(ui, model, option, changes);
+            }
+            if !advanced.is_empty() {
+                design::divider(ui, space::SM);
+                self.advanced_fold(ui, system, SettingsTab::General, model, &advanced, changes);
             }
             wrote_section = true;
         }
@@ -1358,10 +1586,11 @@ impl OpenSettings {
             if wrote_section {
                 design::divider(ui, space::SM);
             }
-            // Folded by default; A1 will default it open in Developer view.
-            CollapsingHeader::new("Accuracy workarounds")
-                .id_salt(("accuracy workarounds", system))
-                .default_open(false)
+            // Folded in the Player view, open in the Developer view. The
+            // view is part of the id, so switching it applies the default.
+            CollapsingHeader::new(option_text::category_label("hacks", "Accuracy workarounds"))
+                .id_salt(("accuracy workarounds", system, model.audience))
+                .default_open(model.audience.is_developer())
                 .show(ui, |ui| {
                     for (index, option) in hacks.iter().enumerate() {
                         if index > 0 {
@@ -1373,9 +1602,36 @@ impl OpenSettings {
         }
     }
 
+    /// The "Show advanced options" fold of one system tab (UX-A5): closed
+    /// in the Player view, open in the Developer view. The view is part of
+    /// the id, so switching it applies that default; every option inside
+    /// stays reachable in both views.
+    fn advanced_fold(
+        &self,
+        ui: &mut Ui,
+        system: System,
+        tab: SettingsTab,
+        model: &SettingsModel<'_>,
+        options: &[&OptionDef],
+        changes: &mut Vec<SettingsChange>,
+    ) {
+        CollapsingHeader::new(top_i18n::t!("settings-show-advanced"))
+            .id_salt(("advanced options", system, tab, model.audience))
+            .default_open(model.audience.is_developer())
+            .show(ui, |ui| {
+                for (index, option) in options.iter().enumerate() {
+                    if index > 0 {
+                        design::divider(ui, space::SM);
+                    }
+                    self.option_row(ui, model, option, changes);
+                }
+            });
+    }
+
     fn draw_schema_tab(
         &self,
         ui: &mut Ui,
+        system: System,
         model: &SettingsModel<'_>,
         tab: SettingsTab,
         changes: &mut Vec<SettingsChange>,
@@ -1387,21 +1643,30 @@ impl OpenSettings {
         let rows = self.visible_options(model, tab);
         if rows.is_empty() {
             if tab != SettingsTab::Audio || !model.show_enhanced_psg {
-                ui.label(RichText::new("No settings on this page.").strong());
+                ui.label(RichText::new(t!("settings-page-empty")).strong());
             }
             return;
         }
         if self.game.is_some() && overrides.is_none_or(BTreeMap::is_empty) {
-            ui.label(RichText::new("This game uses global settings.").weak());
+            ui.label(RichText::new(t!("settings-game-uses-global")).weak());
         }
         if model.integrity_mode && rows.iter().any(|o| !o.allowed_in_integrity_mode()) {
-            ui.label(INTEGRITY_NOTE);
+            ui.label(integrity_note());
         }
-        for (index, option) in rows.iter().enumerate() {
+        let (advanced, basic): (Vec<_>, Vec<_>) = rows
+            .into_iter()
+            .partition(|option| is_advanced_option(&option.key));
+        for (index, option) in basic.iter().enumerate() {
             if index > 0 || (tab == SettingsTab::Audio && model.show_enhanced_psg) {
                 design::divider(ui, space::SM);
             }
             self.option_row(ui, model, option, changes);
+        }
+        if !advanced.is_empty() {
+            if !basic.is_empty() || (tab == SettingsTab::Audio && model.show_enhanced_psg) {
+                design::divider(ui, space::SM);
+            }
+            self.advanced_fold(ui, system, tab, model, &advanced, changes);
         }
     }
 
@@ -1419,19 +1684,12 @@ impl OpenSettings {
         let game = self.game.is_some();
         ui.label(
             RichText::new(if game {
-                "This game uses the global controls except where a row says otherwise. \
-                 Choose a row, then press the key or controller button for it."
+                t!("settings-controls-help-game")
             } else {
-                "Choose a row, then press the key or controller button for it. \
-                 Changes apply at once."
+                t!("settings-controls-help")
             })
             .weak(),
         );
-        self.controls.catalog(ui, &page.catalog, game, edits);
-        if page.catalog.selected.is_some() {
-            self.controls.note(ui);
-            return;
-        }
         if game {
             // The game's own rows, or its own device on a port.
             let devices = self
@@ -1449,7 +1707,7 @@ impl OpenSettings {
                         .as_ref()
                         .is_some_and(|device| devices.is_some_and(|d| d.contains_key(device)))
             });
-            let reset = ui.add_enabled(own, Button::new("Reset this game to global"));
+            let reset = ui.add_enabled(own, Button::new(t!("settings-controls-reset-game")));
             focus_ring(ui, &reset);
             if reset.clicked() {
                 self.controls.leave();
@@ -1457,6 +1715,10 @@ impl OpenSettings {
             }
         }
         self.controls.note(ui);
+        self.controls.test_mode(ui);
+        if let Some(conflict) = &page.conflict {
+            controls::conflict(ui, conflict, edits);
+        }
         for option in &page.options {
             if !page
                 .ports
@@ -1466,6 +1728,7 @@ impl OpenSettings {
                 self.option_row(ui, model, option, changes);
             }
         }
+        let players = &page.players;
         for (index, port) in page.ports.iter().enumerate() {
             ui.add_space(8.);
             ui.label(
@@ -1473,6 +1736,9 @@ impl OpenSettings {
                     .font(text::semibold(text::MD))
                     .color(design::DARK.strong),
             );
+            // The console port's own device, then the player's card: its
+            // controller and the peripheral it configures. A chosen
+            // peripheral's rows replace the port's own.
             let device = port.device.as_ref().and_then(|key| {
                 page.options
                     .iter()
@@ -1481,6 +1747,33 @@ impl OpenSettings {
             });
             if let Some(option) = device {
                 self.option_row(ui, model, option, changes);
+            }
+            let card = players.iter().position(|card| card.port == index);
+            let peripheral = page
+                .catalog
+                .selected
+                .as_ref()
+                .filter(|_| card.is_some() && page.catalog.port == index);
+            if let Some(at) = card {
+                let swap_with = (players.len() > 1).then(|| players[(at + 1) % players.len()].port);
+                let shown = peripheral.map_or((index, port.rows.as_slice()), |selected| {
+                    (PROFILE_BINDINGS, selected.rows.as_slice())
+                });
+                self.controls
+                    .player_header(ui, &players[at], swap_with, shown, edits);
+                self.controls
+                    .peripheral_picker(ui, index, &page.catalog, edits);
+            }
+            if let Some(selected) = peripheral {
+                controls::how_to_use(
+                    ui,
+                    &HowToUse::from_rows(&selected.title, &selected.rows, Vec::new()),
+                );
+                self.controls
+                    .guided_panel(ui, PROFILE_BINDINGS, &selected.rows);
+                self.controls
+                    .port(ui, PROFILE_BINDINGS, selected, game, edits);
+                continue;
             }
             let custom = self
                 .game
@@ -1495,64 +1788,58 @@ impl OpenSettings {
                 )
                 .or_else(|| global_choice(model, option))
             });
-            match selected.map(|value| value.key.as_str()) {
-                Some("sega-mouse") => {
-                    ui.label(text::help("Ctrl+Shift+M captures or releases the mouse. Use the left and right buttons to play."));
-                }
-                Some("mega-mouse") => {
-                    ui.label(text::help("Ctrl+Shift+M captures or releases the mouse. Use the left, right and middle buttons; Enter presses Start when no pad uses that key."));
-                }
+            let key = selected.map(|value| value.key.as_str());
+            // The "How to use" card's fixed facts for the port's device.
+            let mut notes: Vec<String> = Vec::new();
+            match key {
+                Some("sega-mouse") => notes.push(t!("settings-howto-sega-mouse")),
+                Some("mega-mouse") => notes.push(t!("settings-howto-mega-mouse")),
                 Some("saturn-keyboard" | "ps2-low" | "ps2-high" | "xband-keyboard") => {
-                    ui.label(text::help("Keyboard Input → Capture keyboard sends physical keys to the game. Ctrl+Alt+Esc releases it. App shortcuts pause while typing."));
+                    notes.push(t!("settings-howto-keyboard"));
                 }
                 _ => {}
             }
-            let gun = index == 1
-                && selected.is_some_and(|value| {
-                    matches!(value.key.as_str(), "menacer" | "justifier" | "justifiers")
-                });
+            let gun = index == 1 && matches!(key, Some("menacer" | "justifier" | "justifiers"));
             if gun {
                 for key in ["md_gun_crosshair", "md_gun_shot_marker"] {
                     if let Some(option) = model.options.schema().iter().find(|o| o.key == key) {
                         self.option_row(ui, model, option, changes);
                     }
                 }
-                ui.label("Aim with the mouse.");
-                if selected.is_some_and(|value| value.key == "menacer") {
-                    ui.label("Left click = trigger/A; right click = A; middle click = B; Enter = Start; C = C.");
+                notes.push(t!("settings-howto-gun-aim"));
+                if key == Some("menacer") {
+                    notes.push(t!("settings-howto-menacer"));
                 } else {
-                    ui.label("Left click = trigger; Enter or right click = Start.");
+                    notes.push(t!("settings-howto-justifier"));
+                    let unbound = t!("settings-howto-unbound");
                     let reload = model
                         .hotkeys
                         .and_then(|rows| rows.get(crate::shell::Hotkey::JustifierReload as usize))
                         .and_then(|row| row.key.as_deref())
-                        .unwrap_or("Unbound");
-                    ui.label(format!("Reload: {reload} (trigger + offscreen). Rebind Justifier reload in Hotkeys."));
+                        .unwrap_or(&unbound);
+                    notes.push(t!("settings-howto-justifier-reload", key = reload));
                 }
-                ui.label("Mouse buttons are fixed. Keyboard Start and Menacer C yield to hotkeys.");
-                if selected.is_some_and(|value| value.key == "justifiers") {
-                    ui.label("The mouse drives gun 1. Gun 2 stays offscreen until a second input is supported.");
+                notes.push(t!("settings-howto-gun-fixed"));
+                if key == Some("justifiers") {
+                    notes.push(t!("settings-howto-justifiers"));
                 }
-                continue;
+            } else {
+                match key {
+                    Some("phaser") => notes.push(t!("settings-howto-phaser")),
+                    Some("sports-pad") => notes.push(t!("settings-howto-sports-pad")),
+                    Some("paddle") => notes.push(t!("settings-howto-paddle")),
+                    _ => {}
+                }
             }
-            match selected.map(|value| value.key.as_str()) {
-                Some("phaser") => {
-                    ui.label("Aim with the mouse or touch. Click or tap to pull the trigger.");
-                    continue;
-                }
-                Some("sports-pad") => {
-                    ui.label(
-                        "Move the mouse over the game. Use the left and right buttons to play.",
-                    );
-                }
-                Some("paddle") => {
-                    ui.label("Move across the picture to turn the paddle. Click or tap to fire.")
-                        .on_hover_text("Sega Paddle Control (HPD-200)");
-                    continue;
-                }
-                _ => {}
+            let rows_shown =
+                !gun && !matches!(key, Some("phaser" | "paddle")) && !port.rows.is_empty();
+            if !notes.is_empty() {
+                let name = selected.map_or(port.title.as_str(), |value| value.label.as_str());
+                let rows: &[BindingRow] = if rows_shown { &port.rows } else { &[] };
+                controls::how_to_use(ui, &HowToUse::from_rows(name, rows, notes));
             }
-            if !port.rows.is_empty() {
+            if rows_shown {
+                self.controls.guided_panel(ui, index, &port.rows);
                 self.controls.port(ui, index, port, game, edits);
             }
         }
@@ -1612,16 +1899,14 @@ impl OpenSettings {
         if option.key == top_host_api::X32_FAST_CARTRIDGE_ROM_KEY {
             let mut checked = custom == Some("on");
             let locked = model.integrity_mode && !option.allowed_in_integrity_mode();
-            let response = ui.add_enabled(!locked, Checkbox::new(&mut checked, &option.label));
+            let label = option_text::option_label(Some(model.options), option);
+            let help = option_text::option_help(Some(model.options), option).unwrap_or_default();
+            let response = ui.add_enabled(!locked, Checkbox::new(&mut checked, label));
             ui.ctx().accesskit_node_builder(response.id, |node| {
-                node.set_description(if locked {
-                    LOCKED_WHY
-                } else {
-                    &option.description
-                });
+                node.set_description(if locked { locked_why() } else { help.clone() });
             });
             focus_ring(ui, &response);
-            ui.label(text::help(&option.description));
+            ui.label(text::help(help));
             if response.changed() {
                 changes.push(self.change(
                     model,
@@ -1655,6 +1940,7 @@ impl OpenSettings {
         }
     }
 
+    #[allow(clippy::too_many_lines)] // Keep the label, value, source and inherit toggle of one row together.
     fn row(
         &self,
         ui: &mut Ui,
@@ -1666,19 +1952,21 @@ impl OpenSettings {
     ) -> Option<RowEdit> {
         let locked = model.integrity_mode && !option.allowed_in_integrity_mode();
         let reason = if locked {
-            Some(LOCKED)
+            Some(locked_note())
         } else if option.values.is_empty() {
-            Some("No choices are available.")
+            Some(t!("settings-no-choices"))
         } else if option.values.len() == 1 {
-            Some("Only one choice is available.")
+            Some(t!("settings-one-choice"))
         } else {
             None
         };
         let help = help_line(model, option, custom.is_some());
+        let label = option_text::option_label(Some(model.options), option);
+        let why = locked_why();
         let description = if locked {
-            LOCKED_WHY
+            why.as_str()
         } else {
-            reason.unwrap_or(&help)
+            reason.as_deref().unwrap_or(&help)
         };
         let mut edit = None;
         let value_width = (ui.available_width() - 8.).clamp(0., 200.);
@@ -1703,7 +1991,7 @@ impl OpenSettings {
                             // centre line.
                             ui.add_space(space::SM);
                         }
-                        ui.label(text::label(&option.label))
+                        ui.label(text::label(&label))
                     },
                 )
                 .inner;
@@ -1711,6 +1999,7 @@ impl OpenSettings {
                 .add_enabled_ui(reason.is_none(), |ui| {
                     value_picker(
                         ui,
+                        Some(model.options),
                         option,
                         current,
                         value_width,
@@ -1725,11 +2014,12 @@ impl OpenSettings {
             focus_ring(ui, &response);
             edit = selected.map(RowEdit::Set);
             if self.game.is_some() {
-                let inherit_reason =
-                    reason.filter(|_| locked || (custom.is_none() && current.is_none()));
+                let inherit_reason = reason
+                    .as_ref()
+                    .filter(|_| locked || (custom.is_none() && current.is_none()));
                 if let Some(inherit) = use_global(
                     ui,
-                    &option.label,
+                    &label,
                     custom.is_none(),
                     inherit_reason.map(|_| description),
                 ) {
@@ -1755,11 +2045,12 @@ impl OpenSettings {
             .filter(|v| choice(option, Some(v)).is_none())
         {
             ui.label(match current {
-                Some(used) => format!(
-                    "Saved value “{saved}” is not available, so {} is used.",
-                    used.label
+                Some(used) => top_i18n::t!(
+                    "settings-saved-value-unavailable-used",
+                    saved = saved,
+                    used = option_text::value_label(Some(model.options), option, used)
                 ),
-                None => format!("Saved value “{saved}” is not available."),
+                None => top_i18n::t!("settings-saved-value-unavailable", saved = saved),
             });
         }
         edit
@@ -1830,22 +2121,20 @@ impl OpenSettings {
 fn ngcd_card_prep_section(ui: &mut Ui, prep: NgcdCardPrepPage, edits: &mut Vec<SettingsEdit>) {
     ui.add_space(space::XS);
     let enabled = !prep.busy && !prep.blocked_by_running_game;
-    let button = ui.add_enabled(
-        enabled,
-        Button::new("Prepare card for Universe BIOS on CDZ"),
-    );
+    let label = t!("settings-ngcd-prepare-card");
+    let button = ui.add_enabled(enabled, Button::new(&label));
     focus_ring(ui, &button);
     if button.clicked() {
         edits.push(SettingsEdit::PrepareNgcdUniverseCard);
     }
     let help = if prep.busy {
-        "Preparing the blank Neo Geo CD memory card through the Universe BIOS player…"
+        t!("settings-ngcd-prepare-card-busy")
     } else if prep.blocked_by_running_game {
-        "Close the running Neo Geo CD game first to prepare the blank shared memory card."
+        t!("settings-ngcd-prepare-card-blocked")
     } else {
-        "Runs the empty CDZ player to select SYSTEM = CDZ and save it onto the blank memory card."
+        t!("settings-ngcd-prepare-card-help")
     };
-    ui.label(text::help(help));
+    ui.label(text::help(&help));
 }
 
 /// A game's Cartridge page: the board in use, and the menu that chooses it.
@@ -1857,19 +2146,19 @@ fn mdplus_section(
     edits: &mut Vec<SettingsEdit>,
 ) {
     let label = if firmware.is_empty() {
-        "MD+ music (Mega EverDrive PRO)"
+        t!("settings-mdplus-title", device = "Mega EverDrive PRO")
     } else {
-        "MD+ music (MegaSD)"
+        t!("settings-mdplus-title", device = "MegaSD")
     };
     ui.label(RichText::new(label).strong());
     ui.label(pack);
     ui.horizontal(|ui| {
         for (label, action) in [
-            ("Choose pack…", "choose"),
-            ("Turn off MD+ music", "off"),
-            ("Ask next time", "ask"),
+            ("settings-mdplus-choose", "choose"),
+            ("settings-mdplus-off", "off"),
+            ("settings-mdplus-ask", "ask"),
         ] {
-            if (action != "ask" || !firmware.is_empty()) && ui.button(label).clicked() {
+            if (action != "ask" || !firmware.is_empty()) && ui.button(t!(label)).clicked() {
                 edits.push(SettingsEdit::MdPlus {
                     game: game.into(),
                     action: action.into(),
@@ -1880,7 +2169,7 @@ fn mdplus_section(
     if !firmware.is_empty() {
         ui.add_enabled_ui(pack != "MD+ music is off.", |ui| {
             ui.horizontal(|ui| {
-                ui.label("MegaSD firmware");
+                ui.label(t!("settings-mdplus-firmware"));
                 for version in ["1.03", "1.04"] {
                     let response = ui.selectable_label(firmware == version, version);
                     response.widget_info(|| {
@@ -1888,7 +2177,7 @@ fn mdplus_section(
                             egui::Role::Button,
                             ui.is_enabled(),
                             firmware == version,
-                            format!("MegaSD firmware {version}"),
+                            t!("settings-mdplus-firmware-version", version = version),
                         )
                     });
                     if response.clicked() {
@@ -1901,7 +2190,7 @@ fn mdplus_section(
             });
         });
     }
-    ui.label(RichText::new("Applies at next start.").weak());
+    ui.label(RichText::new(ApplyTiming::NextStart.sentence()).weak());
     ui.separator();
 }
 
@@ -1913,7 +2202,7 @@ fn cartridge_page(
     edits: &mut Vec<SettingsEdit>,
     changes: &mut Vec<SettingsChange>,
 ) {
-    ui.label(text::title("Cartridge"));
+    ui.label(text::title(t!("settings-cartridge-heading")));
     if let Some((pack, firmware)) = &page.mdplus {
         mdplus_section(ui, pack, firmware, game, edits);
     }
@@ -1923,11 +2212,11 @@ fn cartridge_page(
             let current =
                 choice(option, value.as_deref()).or_else(|| choice(option, Some(&option.default)));
             ui.horizontal(|ui| {
-                let label = ui.label(&option.label);
+                let label = ui.label(option_text::option_label(None, option));
                 let width = (ui.available_width() - 8.).clamp(0., 320.);
                 let (response, picked) = ui
                     .push_id(&option.key, |ui| {
-                        value_picker(ui, option, current, width, false)
+                        value_picker(ui, None, option, current, width, false)
                     })
                     .inner;
                 focus_ring(ui, &response.labelled_by(label.id));
@@ -1942,23 +2231,20 @@ fn cartridge_page(
             });
         }
         if page.choices.is_empty() {
-            ui.label(RichText::new("Applies at next start.").weak());
+            ui.label(RichText::new(ApplyTiming::NextStart.sentence()).weak());
             return;
         }
         ui.separator();
     }
     ui.label(
         RichText::new(if page.neogeo_board {
-            "Auto uses the MVS MV-1 world BIOS (or AES for AES-only sets). \
-             Unavailable board variants explain why they cannot boot yet."
+            t!("settings-cartridge-help-neogeo")
         } else if page.a2600_scheme {
-            "Auto reads the scheme from the cartridge catalogue, then the file name and the \
-             image itself. Choose a scheme when the game does not start or its picture breaks."
+            t!("settings-cartridge-help-a2600")
         } else if page.sms_family {
-            "Choose a cartridge board if you know which one the game uses."
+            t!("settings-cartridge-help-sms")
         } else {
-            "Auto reads the board from the cartridge's header. Choose a board when the \
-             header does not describe it: the game is refused, or its saves are not kept."
+            t!("settings-cartridge-help")
         })
         .weak(),
     );
@@ -1975,7 +2261,7 @@ fn cartridge_page(
     ui.add_space(6.);
     let option = OptionDef {
         key: "cartridge_board".into(),
-        label: "Cartridge board".into(),
+        label: t!("settings-cartridge-board"),
         description: String::new(),
         category: None,
         values: page
@@ -1997,19 +2283,22 @@ fn cartridge_page(
     let current = choice(&option, Some(&page.selected)).or_else(|| option.values.first());
     ui.horizontal(|ui| {
         let label = ui.label(
-            RichText::new(if page.neogeo_board {
-                "Board"
-            } else if page.a2600_scheme {
-                "Cartridge scheme"
-            } else {
-                "Cartridge board"
-            })
+            RichText::new(top_i18n::t!(
+                "settings-cartridge-board-heading",
+                kind = if page.neogeo_board {
+                    "neogeo"
+                } else if page.a2600_scheme {
+                    "a2600"
+                } else {
+                    "cartridge"
+                }
+            ))
             .strong(),
         );
         let width = (ui.available_width() - 8.).clamp(0., 320.);
         let (response, picked) = ui
             .push_id("cartridge board", |ui| {
-                value_picker(ui, &option, current, width, false)
+                value_picker(ui, None, &option, current, width, false)
             })
             .inner;
         let response = response.labelled_by(label.id);
@@ -2024,15 +2313,16 @@ fn cartridge_page(
             });
         }
     });
-    ui.label(RichText::new("Applies at next start.").weak());
+    ui.label(RichText::new(ApplyTiming::NextStart.sentence()).weak());
 }
 
 fn xband_pair(ui: &mut Ui, modem: &str, inserted: &str, edits: &mut Vec<SettingsEdit>) {
-    ui.label(text::title("Cartridge"));
-    ui.label(text::label(format!("Modem: {modem}")));
-    ui.label(text::label(format!("Inserted game: {inserted}")));
+    ui.label(text::title(t!("settings-cartridge-heading")));
+    ui.label(text::label(t!("settings-xband-modem", modem = modem)));
+    ui.label(text::label(t!("settings-xband-inserted", game = inserted)));
     ui.add_space(space::SM);
-    let change = ui.add(design::Button::secondary("Change game…"));
+    let change_label = t!("settings-xband-change-game");
+    let change = ui.add(design::Button::secondary(&change_label));
     focus_ring(ui, &change);
     if change.clicked() {
         edits.push(SettingsEdit::ChangeXbandGame);
@@ -2045,13 +2335,16 @@ fn disc_cartridge_section(
     game: &str,
     edits: &mut Vec<SettingsEdit>,
 ) {
-    ui.label(text::title("Cartridge"));
+    ui.label(text::title(t!("settings-cartridge-heading")));
     ui.label(RichText::new(&page.in_use).strong());
     if let Some(pro) = page.x32cd_pro {
         let (label, choice) = if pro {
-            ("Use standard cartridge slot", "auto")
+            (t!("settings-cartridge-standard-slot"), "auto")
         } else {
-            ("Use Mega EverDrive PRO", "mega-everdrive-pro-32x")
+            (
+                t!("settings-cartridge-everdrive-pro"),
+                "mega-everdrive-pro-32x",
+            )
         };
         if ui.button(label).clicked() {
             edits.push(SettingsEdit::CartridgeBoard {
@@ -2068,30 +2361,33 @@ fn disc_cartridge_section(
 fn pcb_section(ui: &mut Ui, pcb: &PcbPage, game: &str, edits: &mut Vec<SettingsEdit>) {
     let mut slot = pcb.slot;
     let mut protect = pcb.protected;
-    let label = ui.label("16MB-PCB-CD32X (emulator-only)");
-    ui.label(RichText::new("Non-bootable 16 MiB RAM cartridge for homebrew boot stacks.").weak());
+    let label = ui.label(t!("settings-pcb-title"));
+    ui.label(RichText::new(t!("settings-pcb-help")).weak());
     let picker = egui::ComboBox::from_id_salt(("paged RAM cart", game))
-        .selected_text(slot.map_or_else(|| "No cartridge".into(), |n| format!("Battery {n}")))
+        .selected_text(slot.map_or_else(
+            || t!("settings-pcb-none"),
+            |n| t!("settings-pcb-battery", number = n),
+        ))
         .show_ui(ui, |ui| {
-            ui.selectable_value(&mut slot, None, "No cartridge");
+            ui.selectable_value(&mut slot, None, t!("settings-pcb-none"));
             for n in 1..=9 {
-                ui.selectable_value(&mut slot, Some(n), format!("Battery {n}"));
+                ui.selectable_value(&mut slot, Some(n), t!("settings-pcb-battery", number = n));
             }
         });
     focus_ring(ui, &picker.response.labelled_by(label.id));
     if let Some(n) = pcb.slot {
-        ui.checkbox(&mut protect, "Write protect");
+        ui.checkbox(&mut protect, t!("settings-pcb-write-protect"));
         ui.label(if pcb.occupied {
-            "Battery ready"
+            t!("settings-pcb-ready")
         } else {
-            "Empty — starts erased"
+            t!("settings-pcb-empty")
         });
         ui.add_enabled_ui(!pcb.mounted, |ui| {
             if pcb.occupied {
-                ui.menu_button("Clear battery file…", |ui| {
-                    ui.label(format!("Battery {n} is shared by every game using it."));
+                ui.menu_button(t!("settings-pcb-clear"), |ui| {
+                    ui.label(t!("settings-pcb-clear-shared", number = n));
                     if ui
-                        .button(format!("Erase all data in Battery {n}"))
+                        .button(t!("settings-pcb-clear-confirm", number = n))
                         .clicked()
                     {
                         edits.push(SettingsEdit::PcbSlotFile {
@@ -2101,7 +2397,7 @@ fn pcb_section(ui: &mut Ui, pcb: &PcbPage, game: &str, edits: &mut Vec<SettingsE
                         ui.close();
                     }
                 });
-            } else if ui.button("Create battery file").clicked() {
+            } else if ui.button(t!("settings-pcb-create")).clicked() {
                 edits.push(SettingsEdit::PcbSlotFile {
                     slot: n,
                     clear: false,
@@ -2116,7 +2412,7 @@ fn pcb_section(ui: &mut Ui, pcb: &PcbPage, game: &str, edits: &mut Vec<SettingsE
             protect,
         });
     }
-    ui.label(RichText::new("Cartridge and write protection apply at next start.").weak());
+    ui.label(RichText::new(t!("settings-pcb-applies")).weak());
 }
 
 fn cartridge_system(
@@ -2136,7 +2432,7 @@ fn cartridge_system(
     });
     let option = OptionDef {
         key: "cartridge_system".into(),
-        label: "Cartridge system".into(),
+        label: t!("settings-cartridge-system"),
         description: String::new(),
         category: None,
         values: system
@@ -2153,11 +2449,11 @@ fn cartridge_system(
     };
     let current = choice(&option, Some(&system.selected)).or_else(|| option.values.first());
     ui.horizontal(|ui| {
-        let label = ui.label(RichText::new("Cartridge system").strong());
+        let label = ui.label(RichText::new(top_i18n::t!("settings-cartridge-system")).strong());
         let width = (ui.available_width() - 8.).clamp(0., 320.);
         let (response, picked) = ui
             .push_id("cartridge system", |ui| {
-                value_picker(ui, &option, current, width, false)
+                value_picker(ui, None, &option, current, width, false)
             })
             .inner;
         focus_ring(ui, &response.labelled_by(label.id));
@@ -2171,12 +2467,15 @@ fn cartridge_system(
 }
 
 fn use_global(ui: &mut Ui, label: &str, mut inherit: bool, reason: Option<&str>) -> Option<bool> {
-    let mut control = ui.add_enabled(reason.is_none(), Checkbox::new(&mut inherit, "Use global"));
+    let mut control = ui.add_enabled(
+        reason.is_none(),
+        Checkbox::new(&mut inherit, t!("settings-use-global")),
+    );
     if let Some(reason) = reason {
         control = control.on_disabled_hover_text(reason);
     }
     ui.ctx().accesskit_node_builder(control.id, |node| {
-        node.set_label(format!("Use global for {label}"));
+        node.set_label(t!("settings-use-global-for", option = label));
         if let Some(reason) = reason {
             node.set_description(reason);
         }
@@ -2185,19 +2484,29 @@ fn use_global(ui: &mut Ui, label: &str, mut inherit: bool, reason: Option<&str>)
     control.changed().then_some(inherit)
 }
 
+/// The menu (or switch) of one option's choices. `options` is the schema
+/// the option comes from, for its label contexts; `None` for a row the
+/// desktop builds itself.
 fn value_picker(
     ui: &mut Ui,
+    options: Option<&dyn OptionSet>,
     option: &OptionDef,
     current: Option<&OptionValue>,
     width: f32,
     inherited: bool,
 ) -> (Response, Option<String>) {
     let enabled = ui.is_enabled();
+    let shown = |value: Option<&OptionValue>| {
+        value.map_or_else(
+            || top_i18n::t!("settings-value-unavailable"),
+            |value| option_text::value_label(options, option, value),
+        )
+    };
     if let Some((off, on)) = toggle(option) {
         // An off/on choice is a switch, and a check box to a screen
         // reader: one Space, no menu.
         let mut checked = current == Some(on);
-        let text = current.map_or("Unavailable", |v| v.label.as_str());
+        let text = shown(current);
         let response = ui
             .allocate_ui_with_layout(
                 vec2(width, 0.),
@@ -2208,8 +2517,9 @@ fn value_picker(
                 },
             )
             .inner;
+        let name = option_text::option_label(options, option);
         ui.ctx().accesskit_node_builder(response.id, |node| {
-            node.set_label(option.label.as_str());
+            node.set_label(name);
         });
         let picked = response
             .changed()
@@ -2225,7 +2535,7 @@ fn value_picker(
     let response = ComboBox::from_id_salt("value")
         .width(width)
         .truncate()
-        .selected_text(current.map_or("Unavailable", |v| v.label.as_str()))
+        .selected_text(shown(current))
         .show_ui(ui, |ui| {
             // The popup has its own layer. Close it if this setting became
             // unavailable while the menu was open.
@@ -2247,11 +2557,11 @@ fn value_picker(
                 .chain(option.values.iter().filter(adapter))
             {
                 if !in_adapters && adapter(&value) {
-                    ui.label(RichText::new("Homebrew / adapters").strong());
+                    ui.label(RichText::new(top_i18n::t!("settings-value-adapters")).strong());
                     in_adapters = true;
                 }
                 let selected = current == Some(value);
-                let item = ui.selectable_label(selected, &value.label);
+                let item = ui.selectable_label(selected, shown(Some(value)));
                 focus_ring(ui, &item);
                 if item.clicked() {
                     chosen = true;
@@ -2278,34 +2588,11 @@ fn port_option(key: &str) -> bool {
 }
 
 /// One quiet line under a control: what it does, when it applies, and,
-/// for a game override, the value it replaces.
+/// for a game override, the value it replaces. When it applies comes from
+/// the option's typed fields ([`ApplyTiming`]), never from its help text.
 fn help_line(model: &SettingsModel<'_>, option: &OptionDef, overridden: bool) -> String {
-    let mut help = String::new();
-    if !option.description.is_empty() && option.description != option.label {
-        help.push_str(option.description.trim_end());
-        if !help.ends_with('.') {
-            help.push('.');
-        }
-        help.push(' ');
-    }
-    if !option
-        .description
-        .contains("Changes apply at the next start.")
-    {
-        help.push_str(if option.takes_effect_on_load {
-            "Applies at next start."
-        } else if option.enhancement == Some(EnhancementClass::FinalPresentation) {
-            "Updates video output."
-        } else {
-            "Applies immediately."
-        });
-    }
-    if overridden && let Some(global) = global_choice(model, option) {
-        help.push_str(" Global: ");
-        help.push_str(&global.label);
-        help.push('.');
-    }
-    help
+    let global = overridden.then(|| global_choice(model, option)).flatten();
+    option_text::help_line(Some(model.options), option, global)
 }
 
 /// The values of an off/on option, off first, in libretro's three spellings.
@@ -2331,6 +2618,53 @@ fn option_tab(option: &OptionDef) -> SettingsTab {
     }
 }
 
+/// Options for purists and developers, grouped under "Show advanced
+/// options" in their system tab (UX-A5): console revisions and firmware,
+/// fixed board facts, execution profiles, the DAC colour table, interlace
+/// presentation and per-channel audio mutes. Matched by the stable option
+/// key, never by its label.
+fn is_advanced_option(key: &str) -> bool {
+    matches!(
+        key,
+        // General: console hardware and firmware.
+        "md_board"
+            | "md_tmss"
+            | "32xcd_profile"
+            | "pbc_host"
+            | "pbc_slot"
+            | "pbc_pad"
+            | "sms_profile"
+            | "sms_boot"
+            | "sms_ports"
+            | "sms_audio_route"
+            | "neogeo_bios"
+            | "neogeo_rtc"
+            | "ngcd_copy_protection"
+            | "ngp.model"
+            | "ngp.rtc"
+            | "ngp.hle_bios"
+            | "a2600_power_on"
+            | "a2600_fast_load"
+            | "a2600_elf_fast"
+            // Video: the colour table and frame presentation.
+            | "dac_profile"
+            | "md_interlace"
+            | "32x_video_view"
+            // Audio: per-channel mutes.
+            | "md_fm_1"
+            | "md_fm_2"
+            | "md_fm_3"
+            | "md_fm_4"
+            | "md_fm_5"
+            | "md_fm_6"
+            | "md_dac"
+            | "md_psg_tone_0"
+            | "md_psg_tone_1"
+            | "md_psg_tone_2"
+            | "md_psg_noise"
+    ) || key.starts_with("neogeo_dip_")
+}
+
 fn is_run_ahead_key(key: &str) -> bool {
     matches!(
         key,
@@ -2345,7 +2679,8 @@ fn playback_controls(
     edits: &mut Vec<SettingsEdit>,
 ) {
     let mut enabled = page.rewind_enabled;
-    let toggle = ui.add(design::Toggle::new(&mut enabled, "Enable rewind"));
+    let caption = t!("settings-rewind-enable");
+    let toggle = ui.add(design::Toggle::new(&mut enabled, &caption));
     focus_ring(ui, &toggle);
     if toggle.changed() {
         edits.push(SettingsEdit::RewindEnabled(enabled));
@@ -2357,7 +2692,7 @@ fn playback_controls(
                 ui,
                 egui::Slider::new(&mut seconds, 1..=page.maximum_seconds)
                     .suffix(" s")
-                    .text("Rewind length"),
+                    .text(t!("settings-rewind-length")),
             )
         })
         .inner;
@@ -2366,28 +2701,35 @@ fn playback_controls(
         edits.push(SettingsEdit::RewindSeconds(seconds));
     }
     if enabled {
-        ui.label(format!(
-            "Estimated RAM for {seconds} s is about {} MiB. Budget is {} MiB.",
-            page.estimated_mib, page.budget_mib
+        ui.label(t!(
+            "settings-rewind-estimate",
+            seconds = seconds,
+            estimate = page.estimated_mib,
+            budget = page.budget_mib
         ));
         if integrity {
-            ui.label("Rewind is locked by integrity mode.");
+            ui.label(t!("settings-rewind-locked"));
         }
         if page.memory_limited || page.estimated_mib > page.budget_mib {
-            ui.colored_label(ui.visuals().warn_fg_color,
-                "The RAM budget can shorten rewind history. Rewind still steps one field at a time.");
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                t!("settings-rewind-budget-warning"),
+            );
         }
     }
     ui.add_space(12.);
     let mut speed = page.fast_forward_speed;
     ui.horizontal(|ui| {
-        let choice = ComboBox::from_label("Fast-forward speed")
-            .selected_text(speed.map_or_else(|| "Unlimited".into(), |cap| format!("{cap}×")))
+        let choice = ComboBox::new("fast-forward speed", t!("settings-fast-forward-speed"))
+            .selected_text(speed.map_or_else(
+                || t!("settings-fast-forward-unlimited"),
+                |cap| format!("{cap}×"),
+            ))
             .show_ui(ui, |ui| {
                 for cap in [2, 3, 4, 8] {
                     ui.selectable_value(&mut speed, Some(cap), format!("{cap}×"));
                 }
-                ui.selectable_value(&mut speed, None, "Unlimited");
+                ui.selectable_value(&mut speed, None, t!("settings-fast-forward-unlimited"));
             });
         focus_ring(ui, &choice.response);
     });
@@ -2441,7 +2783,10 @@ impl OpenSettings {
             ENHANCED_PSG_HELP, ENHANCED_PSG_KEY, ENHANCED_PSG_LABEL, EnhancedPsgOverride,
         };
 
-        ui.label(text::label("Enhancements"));
+        ui.label(text::label(top_i18n::t!("settings-enhancements-heading")));
+        // Not a schema option: looked up by its key like one (UX-B3).
+        let id = option_text::label_id(ENHANCED_PSG_KEY, None);
+        let label = option_text::lookup(&id).unwrap_or_else(|| ENHANCED_PSG_LABEL.to_owned());
         let global =
             EnhancedPsgOverride::from_key(model.global.get(ENHANCED_PSG_KEY).map(String::as_str));
         let next = if let Some((game, _)) = &self.game {
@@ -2450,30 +2795,35 @@ impl OpenSettings {
                 .get(game)
                 .and_then(|options| options.get(ENHANCED_PSG_KEY));
             let mut enabled = saved.is_some_and(|value| value == "on");
-            let check = ui.checkbox(&mut enabled, ENHANCED_PSG_LABEL);
+            let check = ui.checkbox(&mut enabled, label);
             focus_ring(ui, &check);
             if global != EnhancedPsgOverride::Game {
-                ui.label(if global.resolve(enabled) {
-                    "Global override: On"
-                } else {
-                    "Global override: Off"
-                });
+                ui.label(top_i18n::t!(
+                    "settings-enhanced-psg-global-override",
+                    state = if global.resolve(enabled) { "on" } else { "off" }
+                ));
             }
             check
                 .changed()
                 .then_some(if enabled { "on" } else { "off" })
         } else {
-            ui.label(ENHANCED_PSG_LABEL);
+            ui.label(label);
             let mut selected = global;
-            let (_, _, caption) = EnhancedPsgOverride::OPTIONS
+            // The global override's choices, by their stable keys. Their
+            // own ids: the schema's `sms_enhanced_psg` off/on are plain
+            // Off and On.
+            let caption = |key: &str, english: &str| {
+                option_text::keyed("settings-enhanced-psg-choice", key, english)
+            };
+            let &(_, key, english) = EnhancedPsgOverride::OPTIONS
                 .iter()
                 .find(|(choice, _, _)| *choice == global)
                 .unwrap();
             egui::ComboBox::from_id_salt(ENHANCED_PSG_KEY)
-                .selected_text(*caption)
+                .selected_text(caption(key, english))
                 .show_ui(ui, |ui| {
-                    for (choice, _, label) in EnhancedPsgOverride::OPTIONS {
-                        ui.selectable_value(&mut selected, choice, label);
+                    for (choice, key, english) in EnhancedPsgOverride::OPTIONS {
+                        ui.selectable_value(&mut selected, choice, caption(key, english));
                     }
                 });
             EnhancedPsgOverride::OPTIONS
@@ -2482,16 +2832,18 @@ impl OpenSettings {
                     (selected != global && choice == selected).then_some(key)
                 })
         };
-        ui.label(text::help(ENHANCED_PSG_HELP));
+        // One whole message, its timing included (S-SMS Enhanced PSG).
+        let help = option_text::lookup("settings-enhanced-psg-help")
+            .unwrap_or_else(|| ENHANCED_PSG_HELP.to_owned());
+        ui.label(text::help(help));
         if (self.game.is_none()
             || self.game.as_ref().map(|(key, _)| key.as_str()) == model.running_game)
             && let Some(enabled) = model.enhanced_psg_running
         {
-            ui.label(if enabled {
-                "Running game: On"
-            } else {
-                "Running game: Off"
-            });
+            ui.label(top_i18n::t!(
+                "settings-enhanced-psg-running",
+                state = if enabled { "on" } else { "off" }
+            ));
         }
         if let Some(value) = next {
             changes.push(SettingsChange {
@@ -2510,12 +2862,12 @@ fn master_volume_page(ui: &mut Ui, volume: &MasterVolumePage, edits: &mut Vec<Se
         muted,
         readout,
     } = volume;
-    ui.label(text::label("Master volume"));
+    ui.label(text::label(t!("settings-master-volume")));
     let mut percent = *percent;
     let slider = design::slider(
         ui,
         egui::Slider::new(&mut percent, 0..=200)
-            .text("Volume")
+            .text(t!("settings-master-volume-slider"))
             .show_value(false),
     );
     focus_ring(ui, &slider);
@@ -2524,14 +2876,210 @@ fn master_volume_page(ui: &mut Ui, volume: &MasterVolumePage, edits: &mut Vec<Se
     }
     ui.label(readout);
     let mut muted = *muted;
-    let toggle = ui.add(design::Toggle::new(&mut muted, "Mute"));
+    let caption = t!("settings-master-mute");
+    let toggle = ui.add(design::Toggle::new(&mut muted, &caption));
     focus_ring(ui, &toggle);
     if toggle.changed() {
         edits.push(SettingsEdit::AudioMuted(muted));
     }
-    ui.label(text::help(
-        "100% uses the default level for each system. Loud peaks are softened to reduce distortion.",
-    ));
+    ui.label(text::help(t!("settings-master-volume-help")));
+}
+
+/// A labelled output choice from `choices`, as (key, shown name). With one
+/// choice or none it is read-only text showing `fallback`'s name, never a
+/// one-item menu. The key chosen, if it changed.
+fn output_choice(
+    ui: &mut Ui,
+    salt: &str,
+    label: &str,
+    current: &str,
+    choices: &[(String, String)],
+    fallback: &str,
+) -> Option<String> {
+    let caption = ui.label(text::label(label));
+    if choices.len() <= 1 {
+        // Read-only: the value is its own text, read after its caption.
+        let shown = choices.first().map_or(fallback, |(_, name)| name.as_str());
+        ui.label(shown);
+        return None;
+    }
+    let shown = choices
+        .iter()
+        .find(|(key, _)| key == current)
+        .map_or(fallback, |(_, name)| name.as_str());
+    let mut picked = current.to_owned();
+    let response = ComboBox::from_id_salt(salt)
+        .selected_text(shown)
+        .show_ui(ui, |ui| {
+            for (key, name) in choices {
+                ui.selectable_value(&mut picked, key.clone(), name.as_str());
+            }
+        })
+        .response
+        .labelled_by(caption.id);
+    focus_ring(ui, &response);
+    (picked != current).then_some(picked)
+}
+
+/// Driver, output device and latency (UX-A9). Each change reopens the
+/// output at once; a running game keeps playing.
+fn audio_output_page(ui: &mut Ui, page: &AudioOutputPage, edits: &mut Vec<SettingsEdit>) {
+    ui.add_space(space::MD);
+    ui.label(text::label(top_i18n::t!("settings-audio-output-heading")));
+    let automatic = top_i18n::t!(
+        "settings-audio-driver-automatic",
+        driver = page.active_driver.clone()
+    );
+    let drivers: Vec<(String, String)> = if page.drivers.len() <= 1 {
+        Vec::new()
+    } else {
+        std::iter::once((String::new(), automatic))
+            .chain(page.drivers.iter().map(|name| (name.clone(), name.clone())))
+            .collect()
+    };
+    if let Some(driver) = output_choice(
+        ui,
+        "settings audio driver",
+        &top_i18n::t!("settings-audio-driver"),
+        &page.driver,
+        &drivers,
+        &page.active_driver,
+    ) {
+        edits.push(SettingsEdit::AudioDriver(driver));
+    }
+
+    let default = top_i18n::t!("settings-audio-device-default");
+    let missing = !page.device.is_empty() && !page.devices.contains(&page.device);
+    let devices: Vec<(String, String)> = if page.devices.len() <= 1 && !missing {
+        page.devices
+            .iter()
+            .map(|name| (name.clone(), name.clone()))
+            .collect()
+    } else {
+        std::iter::once((String::new(), default.clone()))
+            .chain(page.devices.iter().map(|name| (name.clone(), name.clone())))
+            .chain(missing.then(|| {
+                (
+                    page.device.clone(),
+                    top_i18n::t!(
+                        "settings-audio-device-missing",
+                        device = page.device.clone()
+                    ),
+                )
+            }))
+            .collect()
+    };
+    if let Some(device) = output_choice(
+        ui,
+        "settings audio device",
+        &top_i18n::t!("settings-audio-device"),
+        &page.device,
+        &devices,
+        &default,
+    ) {
+        edits.push(SettingsEdit::AudioDevice(device));
+    }
+
+    let latencies: Vec<(String, String)> = page
+        .latency_choices
+        .iter()
+        .map(|&ms| {
+            let name = if ms == 0 {
+                top_i18n::t!("settings-audio-latency-automatic")
+            } else {
+                top_i18n::t!("settings-audio-latency-ms", ms = ms)
+            };
+            (ms.to_string(), name)
+        })
+        .collect();
+    let latency = output_choice(
+        ui,
+        "settings audio latency",
+        &top_i18n::t!("settings-audio-latency"),
+        &page.latency_ms.to_string(),
+        &latencies,
+        &top_i18n::t!("settings-audio-latency-automatic"),
+    );
+    if let Some(ms) = latency.and_then(|ms| ms.parse().ok()) {
+        edits.push(SettingsEdit::AudioLatency(ms));
+    }
+    if let Some(frames) = page.buffer_frames {
+        ui.label(text::help(top_i18n::t!(
+            "settings-audio-buffer",
+            frames = frames
+        )));
+    }
+    ui.label(text::help(top_i18n::t!("settings-audio-output-help")));
+}
+
+/// The renderer in use, read-only, and the VSync toggle (UX-A9).
+fn video_page(ui: &mut Ui, page: &VideoPage, edits: &mut Vec<SettingsEdit>) {
+    // Read-only: the desktop picks the renderer; never a one-item menu.
+    ui.label(text::label(top_i18n::t!("settings-video-renderer-label")));
+    ui.label(page.renderer.as_str());
+    ui.label(text::help(top_i18n::t!("settings-video-renderer-help")));
+    ui.add_space(space::MD);
+    let mut vsync = page.vsync;
+    let caption = top_i18n::t!("settings-video-vsync");
+    let toggle = ui.add(design::Toggle::new(&mut vsync, &caption));
+    focus_ring(ui, &toggle);
+    if toggle.changed() {
+        edits.push(SettingsEdit::Vsync(vsync));
+    }
+    ui.label(text::help(top_i18n::t!("settings-video-vsync-help")));
+    if let Some(note) = &page.vsync_note {
+        ui.label(text::help(note.as_str()));
+    }
+}
+
+/// The living room's preferences at the end of the Library page (UX-D5):
+/// two toggles, each with its help line.
+fn living_room_section(ui: &mut Ui, settings: LivingRoomSettings, edits: &mut Vec<SettingsEdit>) {
+    design::divider(ui, space::SM);
+    ui.label(text::label(top_i18n::t!("settings-living-room-title")));
+    let mut start = settings.start;
+    let caption = top_i18n::t!("settings-living-room-start");
+    let toggle = ui.add(design::Toggle::new(&mut start, &caption));
+    focus_ring(ui, &toggle);
+    if toggle.changed() {
+        edits.push(SettingsEdit::StartInLivingRoom(start));
+    }
+    ui.label(text::help(top_i18n::t!("settings-living-room-start-help")));
+    ui.add_space(space::XS);
+    let mut sounds = settings.sounds;
+    let caption = top_i18n::t!("settings-living-room-sounds");
+    let toggle = ui.add(design::Toggle::new(&mut sounds, &caption));
+    focus_ring(ui, &toggle);
+    if toggle.changed() {
+        edits.push(SettingsEdit::LivingRoomSounds(sounds));
+    }
+    ui.label(text::help(top_i18n::t!("settings-living-room-sounds-help")));
+}
+
+/// The footer's "View: Player ▾" selector. Developer adds the debugger,
+/// frame stepping, the viewers and the developer tools to the shell.
+fn audience_selector(ui: &mut Ui, current: Audience, edits: &mut Vec<SettingsEdit>) {
+    let mut audience = current;
+    let label = ui.label(text::help(t!("settings-view-label")));
+    let name = |audience: Audience| match audience {
+        Audience::Player => t!("settings-view-player"),
+        Audience::Developer => t!("settings-view-developer"),
+    };
+    let picker = ComboBox::from_id_salt("settings audience")
+        .selected_text(name(audience))
+        .show_ui(ui, |ui| {
+            for choice in Audience::ALL {
+                ui.selectable_value(&mut audience, choice, name(choice));
+            }
+        });
+    let response = picker.response.labelled_by(label.id);
+    ui.ctx().accesskit_node_builder(response.id, |node| {
+        node.set_description(t!("settings-view-help"));
+    });
+    focus_ring(ui, &response);
+    if audience != current {
+        edits.push(SettingsEdit::Audience(audience));
+    }
 }
 
 fn audio_latency_page(ui: &mut Ui, latency: &AudioLatencyPage, edits: &mut Vec<SettingsEdit>) {
@@ -2539,9 +3087,9 @@ fn audio_latency_page(ui: &mut Ui, latency: &AudioLatencyPage, edits: &mut Vec<S
     const TARGETS: [u32; 3] = [60, 40, 30];
     let label_for = |ms: u32| {
         if ms == DEFAULT_MS {
-            format!("{ms} ms (default)")
+            t!("settings-audio-buffer-target-default", ms = ms)
         } else {
-            format!("{ms} ms")
+            t!("settings-audio-latency-ms", ms = ms)
         }
     };
     let mut target = latency.requested_ms;
@@ -2551,7 +3099,7 @@ fn audio_latency_page(ui: &mut Ui, latency: &AudioLatencyPage, edits: &mut Vec<S
         DEFAULT_MS
     });
     ui.add_space(12.);
-    ui.label(text::label("Buffer target"));
+    ui.label(text::label(t!("settings-audio-buffer-target")));
     let choice = ComboBox::from_id_salt("audio buffer target")
         .selected_text(selected)
         .show_ui(ui, |ui| {
@@ -2564,21 +3112,140 @@ fn audio_latency_page(ui: &mut Ui, latency: &AudioLatencyPage, edits: &mut Vec<S
         edits.push(SettingsEdit::AudioBufferTarget(target));
     }
     if let Some(effective) = latency.effective_ms {
-        ui.label(format!("Active target: {effective} ms"));
-        if let Some(note) = latency.fallback_note {
+        ui.label(t!("settings-audio-buffer-target-active", ms = effective));
+        if let Some(reason) = latency.fallback {
+            let note = match reason {
+                AudioBufferFallback::DeviceBufferTooLarge => {
+                    t!("settings-audio-buffer-target-fallback-device")
+                }
+                AudioBufferFallback::RecurrentUnderruns => {
+                    t!("settings-audio-buffer-target-fallback-underruns")
+                }
+            };
             ui.colored_label(ui.visuals().warn_fg_color, note);
         }
     }
-    ui.label(text::help(
-        "Lower ring buffer targets reduce queued audio latency. Your operating system and audio device add their own buffering. The active target rises automatically if the device needs more frames or playback repeatedly runs short.",
-    ));
+    ui.label(text::help(t!("settings-audio-buffer-target-help")));
 }
 
 fn diagnostic_logs_row(ui: &mut Ui, mut enabled: bool, edits: &mut Vec<SettingsEdit>) {
-    let response = ui.checkbox(&mut enabled, "Save diagnostic logs");
+    let response = ui.checkbox(&mut enabled, t!("settings-diagnostic-logs"));
     focus_ring(ui, &response);
-    ui.label(text::help("Saves one log per game run in the Logs folder. Paths in your home folder are shown as ~. Attach a log when reporting a problem."));
+    ui.label(text::help(t!("settings-diagnostic-logs-help")));
+
     if response.changed() {
         edits.push(SettingsEdit::SaveDiagnosticLogs(enabled));
+    }
+}
+
+/// The global settings tree without its window, as the living room's
+/// Settings screen lists it (UX-D4, ADR-0024 §2): the window's tab order,
+/// option filters, current values and live-apply rules, over the global
+/// layer and the Player audience. Advanced options and accuracy
+/// workarounds stay in the desktop window, where their folds live.
+pub(crate) struct GlobalTree<'m, 'a> {
+    model: &'m SettingsModel<'a>,
+    open: OpenSettings,
+}
+
+impl<'m, 'a> GlobalTree<'m, 'a> {
+    pub(crate) fn new(model: &'m SettingsModel<'a>) -> Self {
+        Self {
+            model,
+            open: OpenSettings {
+                game: None,
+                return_focus: None,
+                page: Page::Library,
+                tab: SettingsTab::General,
+                nav: None,
+                first_pass: false,
+                pinned: false,
+                focus_bios: false,
+                cartridge_only: false,
+                library: library::State::default(),
+                controls: controls::State::default(),
+                achievements: achievements::State::default(),
+                living_room: None,
+            },
+        }
+    }
+
+    /// A system's tabs that have rows a player can change, in the window's
+    /// order. Controls is there whenever the console has ports.
+    pub(crate) fn tabs(&self) -> Vec<SettingsTab> {
+        SettingsTab::ALL
+            .into_iter()
+            .filter(|tab| {
+                (*tab == SettingsTab::Controls
+                    && self
+                        .model
+                        .controls
+                        .is_some_and(|page| !page.ports.is_empty()))
+                    || !self.options(*tab).is_empty()
+            })
+            .collect()
+    }
+
+    /// The tab's options a player changes from the sofa: the window's
+    /// visible rows without the advanced fold and the accuracy workarounds.
+    /// The Controls tab adds the ports' device rows.
+    pub(crate) fn options(&self, tab: SettingsTab) -> Vec<&'m OptionDef> {
+        let mut options: Vec<&'m OptionDef> = self
+            .open
+            .visible_options(self.model, tab)
+            .into_iter()
+            .filter(|option| {
+                !is_advanced_option(&option.key) && option.category.as_deref() != Some("hacks")
+            })
+            .collect();
+        if tab == SettingsTab::Controls
+            && let Some(page) = self.model.controls
+        {
+            for option in &page.options {
+                if !options.iter().any(|shown| shown.key == option.key) {
+                    options.push(option);
+                }
+            }
+        }
+        options
+    }
+
+    /// The value the global layer uses now.
+    pub(crate) fn current<'o>(&self, option: &'o OptionDef) -> Option<&'o OptionValue> {
+        global_choice(self.model, option)
+    }
+
+    /// Whether the option cannot change now: integrity mode locks it, or
+    /// it offers a single choice.
+    pub(crate) fn locked(&self, option: &OptionDef) -> bool {
+        (self.model.integrity_mode && !option.allowed_in_integrity_mode())
+            || option.values.len() < 2
+    }
+
+    /// Sets the global value of `option` to `value`, as the window's row
+    /// does: the change, with its live-apply decision, then the dependent
+    /// rows the schema seeds.
+    pub(crate) fn set(&self, option: &OptionDef, value: &str) -> Vec<SettingsChange> {
+        let seeds = self
+            .current(option)
+            .map(|from| {
+                self.model
+                    .options
+                    .dependent_edits(&option.key, &from.key, value)
+            })
+            .unwrap_or_default();
+        let mut changes = vec![self.open.change(self.model, option, Some(value.to_owned()))];
+        for (key, seed) in seeds {
+            if let Some(def) = self
+                .model
+                .options
+                .schema()
+                .iter()
+                .find(|def| def.key == key)
+            {
+                changes.push(self.open.change(self.model, def, Some(seed)));
+            }
+        }
+        changes
     }
 }

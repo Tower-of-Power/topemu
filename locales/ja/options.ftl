@@ -1,0 +1,299 @@
+# SPDX-License-Identifier: MPL-2.0
+### Japanese (ja) translation of locales/en-US/options.ftl.
+### Review status: Preview (machine-assisted, not yet reviewed by a fluent
+### speaker). Ids, attributes, $variables and selector keys match en-US; the
+### comments are the source catalogue's and stay in English (ADR-0023).
+
+## Fast-forward (Playback page).
+
+# Context: Settings page, label of the fast-forward speed picker. Room: ~24 characters.
+option-fast-forward-speed = 早送りの速度
+# Context: Fast-forward speed picker, the choice with no speed cap. Room: ~12 characters.
+option-fast-forward-speed-unlimited = 無制限
+
+## Categories: the per-system tabs and the workarounds fold.
+
+# Context: Per-system settings tab with the console, board and run-ahead options. Room: ~20 characters.
+option-category-general = 一般
+# Context: Per-system settings tab with the controllers and their buttons. Room: ~20 characters.
+option-category-controls = 操作
+# Context: Per-system settings tab with the picture options. Room: ~20 characters.
+option-category-video = 映像
+# Context: Per-system settings tab with the sound options. Room: ~20 characters.
+option-category-audio = 音声
+# Context: Fold on the General tab over the registered emulation workarounds (developer options). Room: ~20 characters.
+option-category-hacks = 近似処理
+
+## Any off/on choice without a message of its own.
+
+# Context: Switch caption of any off/on option while it is off. Room: ~10 characters.
+option-toggle-off = オフ
+# Context: Switch caption of any off/on option while it is on. Room: ~10 characters.
+option-toggle-on = オン
+
+## Mega Drive family: console (shared by Mega Drive, Mega CD, 32X, 32X CD and Mega LD).
+
+# Context: Mega Drive General tab, the TV standard the console runs at (60 or 50 fields a second). Room: ~24 characters.
+option-md-region = 映像方式
+# Context: Video standard choice; a TV standard name, usually left untranslated. Room: ~32 characters.
+option-md-region-ntsc = NTSC
+# Context: Video standard choice; a TV standard name, usually left untranslated. Room: ~32 characters.
+option-md-region-pal = PAL
+
+# Context: Mega Drive General tab (advanced), which console board revision is emulated. Room: ~24 characters.
+option-md-board = 本体の基板
+# Context: Console board choice; Export means a console sold outside Japan. Room: ~32 characters.
+option-md-board-early = 初期型 Mega Drive（輸出用）
+# Context: Console board choice; Export means a console sold outside Japan. Room: ~32 characters.
+option-md-board-early-japan = 初期型 Mega Drive（日本）
+
+# Context: Console board choice: the board described by the loaded content, from a console sold outside Japan. Room: ~32 characters.
+option-md-board-supplied-for-export = 付属の基板（輸出用）
+# Context: Console board choice: the board described by the loaded content, from a Japanese console. Room: ~32 characters.
+option-md-board-supplied-for-japan = 付属の基板（日本）
+
+# Context: Mega Drive General tab (advanced), whether the console boots through its TMSS firmware. Room: ~24 characters.
+option-md-tmss = TMSS ファームウェア
+    .help = 選択した TMSS ファームウェアか、内蔵のオープンなブート ROM を使います。
+
+# Context: Mega Drive accuracy workaround switch: draws the picture with the exact, slower renderer. Room: ~24 characters.
+option-md-strict-video = 厳密な映像
+
+# Context: 32X CD General tab (advanced), the execution profile: Play (fast) or Exact (debugger). Room: ~24 characters.
+option-32xcd-profile = 実行プロファイル
+    .help = 「正確」でデバッガーが使えます。プロファイルの変更はディスクを開き直したときに反映されます。
+# Context: Execution profile choice. Room: ~32 characters.
+option-32xcd-profile-play = プレイ
+# Context: Execution profile choice. Room: ~32 characters.
+option-32xcd-profile-exact = 正確
+
+# Context: General tab, run-ahead (a predicted picture that hides input lag). Room: ~24 characters.
+option-run-ahead = ランアヘッド
+    .help = 音声より先に予測した画面を表示します。デバッガーの待機中や整合性モード中は停止します。
+# Context: Run-ahead choice: no frames run ahead. Room: ~32 characters.
+option-run-ahead-0 = オフ
+
+# Context: Game settings, Virtua Racing's SVP chip clock (an enhancement). Room: ~24 characters.
+option-hack-0021 = SVP クロック倍率
+    .help = SVP チップを実機より速く動かします。SVP がボトルネックのときに 3D シーンのフレームレートを上げられます。正確ではなく、タイミングに依存するコードが壊れることがあります。1× が実機と同じです。
+# Context: SVP clock choice, a multiple of the real clock. Room: ~32 characters.
+option-hack-0021-1 = 1×（実機）
+# Context: SVP clock choice, a multiple of the real clock. Room: ~32 characters.
+option-hack-0021-1-5 = 1.5×
+# Context: SVP clock choice, a multiple of the real clock. Room: ~32 characters.
+option-hack-0021-2 = 2×
+# Context: SVP clock choice, a multiple of the real clock. Room: ~32 characters.
+option-hack-0021-3 = 3×
+# Context: SVP clock choice, a multiple of the real clock. Room: ~32 characters.
+option-hack-0021-4 = 4×
+
+# Context: 32X game settings, check box that removes cartridge wait states for homebrew. Room: ~40 characters.
+option-hack-0027 = カートリッジ ROM の高速アクセス（自作ソフト）
+    .help = 32X カートリッジの読み出しウェイトをなくします。エミュレーター上で作られた一部の自作ソフトは、フルフレームレートで動くためにこれを必要とします。実機とは異なるため、市販ゲームではオフにしてください。カートリッジのタイミングは本体のステートセーブとリプレイの識別情報の一部なので、変更は次回の起動時に反映されます。
+
+## Mega Drive family: controllers.
+
+# Context: Mega Drive Controls tab, what is plugged into the first controller port. Room: ~24 characters.
+option-md-pad-1 = コントローラー 1
+    .help = このポートに何を接続するかを選びます。
+# Context: Device in controller port 1; product names stay as sold. Room: ~32 characters.
+option-md-pad-1-none = 未接続
+# Context: Device in controller port 1; product names stay as sold. Room: ~32 characters.
+option-md-pad-1-3 = 3 ボタンパッド
+# Context: Device in controller port 1; product names stay as sold. Room: ~32 characters.
+option-md-pad-1-6 = 6 ボタンパッド
+# Context: Device in controller port 1; product names stay as sold. Room: ~32 characters.
+option-md-pad-1-sega-mouse = Sega Mouse（2 ボタン）
+# Context: Device in controller port 1; product names stay as sold. Room: ~32 characters.
+option-md-pad-1-mega-mouse = Mega Mouse（4 ボタン）
+# Context: Device in controller port 1; product names stay as sold. Room: ~32 characters.
+option-md-pad-1-saturn-keyboard = サターンキーボード（アダプター経由）
+# Context: Device in controller port 1; product names stay as sold. Room: ~32 characters.
+option-md-pad-1-team-player = Team Player（パッド 4 台）
+# Context: Device in controller port 1; product names stay as sold. Room: ~32 characters.
+option-md-pad-1-ten-key = Mega Anser Ten Key Pad
+# Context: Device in controller port 1; product names stay as sold. Room: ~32 characters.
+option-md-pad-1-ps2-low = PS/2 キーボード（D0/D1 アダプター）
+# Context: Device in controller port 1; product names stay as sold. Room: ~32 characters.
+option-md-pad-1-ps2-high = PS/2 キーボード（D2/D3 アダプター）
+
+# Context: Mega Drive Controls tab, what is plugged into the second controller port. Room: ~24 characters.
+option-md-pad-2 = コントローラー 2
+    .help = このポートに何を接続するかを選びます。
+# Context: Device in controller port 2; product names stay as sold. Room: ~32 characters.
+option-md-pad-2-none = 未接続
+# Context: Device in controller port 2; product names stay as sold. Room: ~32 characters.
+option-md-pad-2-3 = ゲームパッド（3 ボタン）
+# Context: Device in controller port 2; product names stay as sold. Room: ~32 characters.
+option-md-pad-2-6 = ゲームパッド（6 ボタン）
+# Context: Device in controller port 2; product names stay as sold. Room: ~32 characters.
+option-md-pad-2-sega-mouse = Sega Mouse（2 ボタン）
+# Context: Device in controller port 2; product names stay as sold. Room: ~32 characters.
+option-md-pad-2-mega-mouse = Mega Mouse（4 ボタン）
+# Context: Device in controller port 2; product names stay as sold. Room: ~32 characters.
+option-md-pad-2-saturn-keyboard = サターンキーボード（アダプター経由）
+# Context: Device in controller port 2; product names stay as sold. Room: ~32 characters.
+option-md-pad-2-team-player = Team Player（パッド 4 台）
+# Context: Device in controller port 2; product names stay as sold. Room: ~32 characters.
+option-md-pad-2-ten-key = Mega Anser Ten Key Pad
+# Context: Device in controller port 2; product names stay as sold. Room: ~32 characters.
+option-md-pad-2-ps2-low = PS/2 キーボード（D0/D1 アダプター）
+# Context: Device in controller port 2; product names stay as sold. Room: ~32 characters.
+option-md-pad-2-ps2-high = PS/2 キーボード（D2/D3 アダプター）
+# Context: Device in controller port 2; product names stay as sold. Room: ~32 characters.
+option-md-pad-2-menacer = Menacer
+# Context: Device in controller port 2; product names stay as sold. Room: ~32 characters.
+option-md-pad-2-justifier = Justifier（ガン 1 丁）
+# Context: Device in controller port 2; product names stay as sold. Room: ~32 characters.
+option-md-pad-2-justifiers = Justifier（ガン 2 丁）
+# Context: Device in controller port 2; product names stay as sold. Room: ~32 characters.
+option-md-pad-2-ea-tap = EA 4 Way Play（両ポート使用）
+# Context: Device in controller port 2; product names stay as sold. Room: ~32 characters.
+option-md-pad-2-xband-keyboard = XBAND キーボード
+
+# Context: Mega Drive Controls tab, switch that draws a crosshair for a light gun. Room: ~24 characters.
+option-md-gun-crosshair = 光線銃の照準
+    .help = ゲーム画面に照準を表示します。非表示でもマウスでの照準は有効です。
+
+# Context: Mega Drive Controls tab, switch that marks light-gun shots. Room: ~24 characters.
+option-md-gun-shot-marker = 着弾マーカーを表示
+    .help = 射撃、画面外リロード、Justifier の Start をゲーム画面に短く表示します。
+
+## Mega Drive family: video.
+
+# Context: Mega Drive Video tab (advanced), the colour table of the video output. Room: ~24 characters.
+option-dac-profile = DAC プロファイル
+    .help = 映像出力に使う色テーブルを選びます。
+# Context: DAC profile choice. Room: ~32 characters.
+option-dac-profile-measured-1 = 実測（標準の Mega Drive の色）
+# Context: DAC profile choice. Room: ~32 characters.
+option-dac-profile-placeholder-1 = 仮（黒出力）
+
+# Context: Mega Drive Video tab (advanced), how interlaced pictures are shown. Room: ~24 characters.
+option-md-interlace = インターレース表示
+# Context: Interlace presentation choice; Bob and Weave are technical names. Room: ~32 characters.
+option-md-interlace-bob = Bob
+# Context: Interlace presentation choice; Bob and Weave are technical names. Room: ~32 characters.
+option-md-interlace-weave = Weave
+# Context: Interlace presentation choice; Bob and Weave are technical names. Room: ~32 characters.
+option-md-interlace-single = 単一フィールド
+
+# Context: Mega Drive Video tab, how much of the picture around the active area is shown. Room: ~24 characters.
+option-md-aperture = 映像領域
+# Context: Video area choice. Room: ~32 characters.
+option-md-aperture-active = 有効領域
+# Context: Video area choice. Room: ~32 characters.
+option-md-aperture-aperture = 全領域
+
+## Mega Drive family: audio.
+
+# Context: Mega Drive Audio tab, the measured console model whose FM/PSG balance is used. Model names stay in English. Room: ~24 characters.
+option-md-mix-profile = ミックスプロファイル
+# Context: Mix profile choice that unlocks the two volume rows. Room: ~32 characters.
+option-md-mix-profile-custom = カスタム
+
+# Context: Mega Drive Audio tab, FM volume row shown for the Custom mix. Room: ~32 characters.
+option-md-fm-volume = FM 音量（DAC を含む）
+
+# Context: Mega Drive Audio tab, PSG volume row shown for the Custom mix. Room: ~24 characters.
+option-md-psg-volume = PSG 音量
+
+# Context: Mega Drive Audio tab (advanced), switch that mutes or plays FM channel 1. Room: ~24 characters.
+option-md-fm-1 = FM チャンネル 1
+
+# Context: Mega Drive Audio tab (advanced), switch that mutes or plays FM channel 2. Room: ~24 characters.
+option-md-fm-2 = FM チャンネル 2
+
+# Context: Mega Drive Audio tab (advanced), switch that mutes or plays FM channel 3. Room: ~24 characters.
+option-md-fm-3 = FM チャンネル 3
+
+# Context: Mega Drive Audio tab (advanced), switch that mutes or plays FM channel 4. Room: ~24 characters.
+option-md-fm-4 = FM チャンネル 4
+
+# Context: Mega Drive Audio tab (advanced), switch that mutes or plays FM channel 5. Room: ~24 characters.
+option-md-fm-5 = FM チャンネル 5
+
+# Context: Mega Drive Audio tab (advanced), switch that mutes or plays FM channel 6. Room: ~24 characters.
+option-md-fm-6 = FM チャンネル 6
+
+# Context: Mega Drive Audio tab (advanced), switch that mutes or plays the DAC channel. Room: ~24 characters.
+option-md-dac = DAC
+
+# Context: Mega Drive Audio tab (advanced), switch that mutes or plays PSG tone channel 0. Room: ~24 characters.
+option-md-psg-tone-0 = PSG トーン 0
+
+# Context: Mega Drive Audio tab (advanced), switch that mutes or plays PSG tone channel 1. Room: ~24 characters.
+option-md-psg-tone-1 = PSG トーン 1
+
+# Context: Mega Drive Audio tab (advanced), switch that mutes or plays PSG tone channel 2. Room: ~24 characters.
+option-md-psg-tone-2 = PSG トーン 2
+
+# Context: Mega Drive Audio tab (advanced), switch that mutes or plays the PSG noise channel. Room: ~24 characters.
+option-md-psg-noise = PSG ノイズ
+
+## Desktop rows: shader presets, dither blending, diagnostics.
+
+# Context: Video tab of every system, the shader preset drawn over the game picture. Room: ~24 characters.
+option-shader = シェーダー
+    .help = ゲーム画面の上に描くプリセットです。メニューには描きません。OpenGL が必要で、ない場合はそのまま描画します。
+# Context: Shader preset; Scale2x and Scale4x are algorithm names. Room: ~32 characters.
+option-shader-off = オフ
+# Context: Shader preset; Scale2x and Scale4x are algorithm names. Room: ~32 characters.
+option-shader-scanlines = スキャンライン
+# Context: Shader preset; Scale2x and Scale4x are algorithm names. Room: ~32 characters.
+option-shader-scale2x = Scale2x
+# Context: Shader preset; Scale2x and Scale4x are algorithm names. Room: ~32 characters.
+option-shader-scale4x = Scale4x
+
+# Context: Neo Geo Pocket Video tab, the same shader row named for the handheld's LCD. Room: ~24 characters.
+option-shader-for-ngp = 液晶の表示
+    .help = 画面の上に描くプリセットです。メニューには描きません。OpenGL が必要で、ない場合はそのまま描画します。液晶の残像とピクセルグリッドは、このページの別のオプションです。
+
+# Context: Mega Drive Video tab, blending of dithered transparency. Room: ~24 characters.
+option-md-dither-blending = ディザのブレンド
+    .help = ゲームが半透明やグラデーションに使ったドットパターンを混ぜ合わせます。「ブレンド」は画面全体をやわらかくします。「スマート」は検出したパターンだけを混ぜます。シェーダーなしの 3 画面表示には適用されません。非常に大きな CPU フレームもフィルターされません。
+# Context: Dither blending choice. Room: ~32 characters.
+option-md-dither-blending-off = オフ
+# Context: Dither blending choice. Room: ~32 characters.
+option-md-dither-blending-blend = ブレンド
+# Context: Dither blending choice. Room: ~32 characters.
+option-md-dither-blending-smart = スマート
+
+# Context: Master System Video tab, blending of dithered transparency. Room: ~24 characters.
+option-sms-dither-blending = ディザのブレンド
+    .help = ゲームが半透明やグラデーションに使ったドットパターンを混ぜ合わせます。「ブレンド」は画面全体をやわらかくします。「スマート」は検出したパターンだけを混ぜます。シェーダーなしの 3 画面表示には適用されません。非常に大きな CPU フレームもフィルターされません。
+# Context: Dither blending choice. Room: ~32 characters.
+option-sms-dither-blending-off = オフ
+# Context: Dither blending choice. Room: ~32 characters.
+option-sms-dither-blending-blend = ブレンド
+# Context: Dither blending choice. Room: ~32 characters.
+option-sms-dither-blending-smart = スマート
+
+# Context: 32X Video tab, blending of dithered transparency. Room: ~24 characters.
+option-32x-dither-blending = ディザのブレンド
+    .help = ゲームが半透明やグラデーションに使ったドットパターンを混ぜ合わせます。「ブレンド」は画面全体をやわらかくします。「スマート」は検出したパターンだけを混ぜます。シェーダーなしの 3 画面表示には適用されません。非常に大きな CPU フレームもフィルターされません。
+# Context: Dither blending choice. Room: ~32 characters.
+option-32x-dither-blending-off = オフ
+# Context: Dither blending choice. Room: ~32 characters.
+option-32x-dither-blending-blend = ブレンド
+# Context: Dither blending choice. Room: ~32 characters.
+option-32x-dither-blending-smart = スマート
+
+# Context: Game Gear Video tab, blending of dithered transparency. Room: ~24 characters.
+option-gg-dither-blending = ディザのブレンド
+    .help = ゲームが半透明やグラデーションに使ったドットパターンを混ぜ合わせます。「ブレンド」は画面全体をやわらかくします。「スマート」は検出したパターンだけを混ぜます。シェーダーなしの 3 画面表示には適用されません。非常に大きな CPU フレームもフィルターされません。
+# Context: Dither blending choice. Room: ~32 characters.
+option-gg-dither-blending-off = オフ
+# Context: Dither blending choice. Room: ~32 characters.
+option-gg-dither-blending-blend = ブレンド
+# Context: Dither blending choice. Room: ~32 characters.
+option-gg-dither-blending-smart = スマート
+
+# Context: Settings, switch that shows compatibility diagnostics for homebrew games. Room: ~24 characters.
+option-guest-diagnostics = 自作ソフトの診断
+    .help = ゲームのハードウェア互換性の問題になりそうな点を、AI アシスタント用にコピーできるプロンプトとともに表示します。
+
+## Master System family: Enhanced PSG (also the Audio tab's Enhancements row).
+
+# Context: Audio tab, the Enhanced PSG sound enhancement; "Enhanced PSG" is a feature name. Room: ~28 characters.
+option-sms-enhanced-psg = Enhanced PSG（拡張）

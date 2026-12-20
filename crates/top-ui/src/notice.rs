@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 use egui::{Id, Response, Ui, accesskit::Live};
 
+use top_i18n::t;
+
 use crate::design::{Button, Dialog, Tone, space, text};
 
 /// Keep startup warnings readable until dismissed, however long the list is.
@@ -54,7 +56,8 @@ pub fn ask(ui: &Ui, message: &Message<'_>) -> Answer {
     let id = Id::unique("application notice");
     let detail = message
         .detail
-        .map(|detail| format!("Technical detail: {detail}"));
+        // The detail itself stays as the program reported it (UX-B3).
+        .map(|detail| top_i18n::t!("dialog-technical-detail", detail = detail));
     let mut dialog = Dialog::new(id, message.title).tone(Tone::Warning);
     if let Some(detail) = &detail {
         dialog = dialog.description(detail);
@@ -93,7 +96,8 @@ pub fn ask(ui: &Ui, message: &Message<'_>) -> Answer {
             {
                 return Answer::Secondary(secondary);
             }
-            let label = message.dismiss.unwrap_or("Done");
+            let done = top_i18n::t!("dialog-done");
+            let label = message.dismiss.unwrap_or(done.as_str());
             let dismiss = if message.action.is_some() {
                 Button::secondary(label)
             } else {
@@ -115,7 +119,7 @@ pub fn ask(ui: &Ui, message: &Message<'_>) -> Answer {
 /// Show a cancellable, indeterminate host import. Cancel leaves the current game in place.
 #[must_use]
 pub fn importing(ui: &Ui, name: &str) -> bool {
-    preparing(ui, "Preparing companion disc", name)
+    preparing(ui, &t!("dialog-preparing-companion-disc"), name)
 }
 
 /// The same cancellable import dialog with a content-specific heading.
@@ -131,7 +135,8 @@ pub fn preparing(ui: &Ui, title: &str, name: &str) -> bool {
         },
         |ui| {
             Dialog::focus_first(ui);
-            ui.add(Button::secondary("Cancel launch")).clicked()
+            ui.add(Button::secondary(&t!("dialog-cancel-launch")))
+                .clicked()
         },
     );
     shown.actions || shown.should_close
@@ -141,20 +146,27 @@ pub fn preparing(ui: &Ui, title: &str, name: &str) -> bool {
 #[must_use]
 pub fn link_game_gears(ui: &Ui, first: &str) -> Option<crate::shell::ShellCommand> {
     use crate::shell::ShellCommand;
-    let shown = Dialog::new(Id::unique("link two game gears"), "Link two Game Gears").show(
+    let title = t!("dialog-link-game-gears-title");
+    let shown = Dialog::new(Id::unique("link two game gears"), &title).show(
         ui.ctx(),
         |ui| {
-            ui.label(format!("Game Gear A · {first}"));
-            ui.label("Choose a cartridge for Game Gear B.");
+            ui.label(t!("dialog-link-game-gears-first", title = first));
+            ui.label(t!("dialog-link-game-gears-choose"));
         },
         |ui| {
             Dialog::focus_first(ui);
-            if ui.add(Button::primary("Use same cartridge")).clicked() {
+            if ui
+                .add(Button::primary(&t!("dialog-link-game-gears-same")))
+                .clicked()
+            {
                 Some(ShellCommand::GgSameCartridge)
-            } else if ui.add(Button::secondary("Choose cartridge…")).clicked() {
+            } else if ui
+                .add(Button::secondary(&t!("dialog-link-game-gears-other")))
+                .clicked()
+            {
                 Some(ShellCommand::GgChooseCartridge)
             } else {
-                ui.add(Button::ghost("Cancel"))
+                ui.add(Button::ghost(&t!("dialog-cancel")))
                     .clicked()
                     .then_some(ShellCommand::GgCancelLink)
             }
@@ -176,10 +188,8 @@ pub enum MdPlusAnswer {
 /// Explicit consent before turning a folder candidate into a cartridge device.
 #[must_use]
 pub fn mdplus_pairing(ui: &Ui, game: &str, cue: &str) -> Option<MdPlusAnswer> {
-    let heading = format!("Play {game} with MD+ music?");
-    let body = format!(
-        "{cue} is next to the game. Its tracks play through an emulated MegaSD cartridge. You can change this later in Game settings → Cartridge."
-    );
+    let heading = t!("dialog-mdplus-title", game = game);
+    let body = t!("dialog-mdplus-body", cue = cue);
     let shown = Dialog::new(Id::unique("MD+ music pairing"), &heading)
         .description(&body)
         .show(
@@ -189,11 +199,11 @@ pub fn mdplus_pairing(ui: &Ui, game: &str, cue: &str) -> Option<MdPlusAnswer> {
             },
             |ui| {
                 Dialog::focus_first(ui);
-                if ui.add(Button::primary("Play with MD+ music")).clicked() {
+                if ui.add(Button::primary(&t!("dialog-mdplus-yes"))).clicked() {
                     Some(MdPlusAnswer::Yes)
-                } else if ui.add(Button::secondary("Play without")).clicked() {
+                } else if ui.add(Button::secondary(&t!("dialog-mdplus-no"))).clicked() {
                     Some(MdPlusAnswer::No)
-                } else if ui.add(Button::ghost("Choose a different pack…")).clicked() {
+                } else if ui.add(Button::ghost(&t!("dialog-mdplus-choose"))).clicked() {
                     Some(MdPlusAnswer::Choose)
                 } else {
                     None

@@ -1643,7 +1643,7 @@ impl DesktopAchievements {
     }
 
     /// Renders HUD overlays and the Achievements drawer. Automatically
-    /// suppresses ALL overlays when `game_only` (`Game only (OBS)`) is active.
+    /// suppresses ALL overlays when `game_only` (`Hide interface (for capture)`) is active.
     #[allow(clippy::too_many_lines)]
     pub(super) fn draw_overlays(
         &mut self,

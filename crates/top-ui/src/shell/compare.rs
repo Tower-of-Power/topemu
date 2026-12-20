@@ -14,7 +14,9 @@ use egui::{
     UiBuilder, WidgetInfo, accesskit::Toggled, pos2, vec2,
 };
 
-use super::{GameVideo, Shell, ShellCommand, ShellOutput, draw_game, physical_rect};
+use top_i18n::t;
+
+use super::{Audience, GameVideo, Shell, ShellCommand, ShellOutput, draw_game, physical_rect};
 use crate::design::{self, DARK, ToolButton, size, space};
 
 /// One of the two pictures of the compare view.
@@ -119,7 +121,8 @@ impl Icon {
                 painter.galley(origin, galley, color);
             }
             Self::Number(number) => {
-                painter.text(
+                crate::i18n::paint_text(
+                    painter,
                     center,
                     Align2::CENTER_CENTER,
                     number,
@@ -185,7 +188,7 @@ struct Tool {
     command: CompareCommand,
     /// The Rewind buttons: hold to rewind, Enter for one field.
     hold: Option<Screen>,
-    hint: Option<&'static str>,
+    hint: Option<String>,
 }
 
 impl Tool {
@@ -212,7 +215,7 @@ impl Tool {
     }
 
     /// Why the button is disabled, when it is.
-    const fn hint(mut self, hint: Option<&'static str>) -> Self {
+    fn hint(mut self, hint: Option<String>) -> Self {
         self.hint = hint;
         self
     }
@@ -237,13 +240,15 @@ impl Shell {
     }
 
     /// Lay out both pictures in `area`, with the middle column when
-    /// `controls` is set. Sets the output's picture rectangles.
+    /// `controls` is set. Sets the output's picture rectangles. The column
+    /// offers rewind and frame stepping only to the Developer `audience`.
     pub(super) fn compare_view(
         &mut self,
         ui: &mut Ui,
         area: Rect,
         integer: bool,
         controls: bool,
+        audience: Audience,
         output: &mut ShellOutput,
     ) {
         let Some(model) = self.compare.clone() else {
@@ -272,79 +277,74 @@ impl Shell {
                     .id_salt("compare controls"),
             );
             column.painter().rect_filled(middle, 0., DARK.panel);
-            self.compare_column(&mut column, &model, output);
+            self.compare_column(&mut column, &model, audience, output);
         }
     }
 
-    fn compare_tools(&self, model: &CompareModel) -> Vec<Tool> {
+    /// The middle column's commands. Rewinding one field and stepping a
+    /// frame are Developer commands (plan §3): the Player view lists neither.
+    fn compare_tools(&self, model: &CompareModel, audience: Audience) -> Vec<Tool> {
         use CompareCommand as C;
         let slot = self.slot.get();
         let mut tools = Vec::new();
         for screen in Screen::BOTH {
             let side = &model.sides[screen.index()];
             let n = screen.number();
+            // The screen's number as the messages take it: 1 or 2.
+            let number = screen.index() + 1;
             let active = model.active == screen;
-            let detail = if active {
-                "takes the controllers and audio"
+            let name = if active {
+                t!("shell-compare-activate-active", screen = number)
             } else {
-                "give it the controllers and audio"
+                t!("shell-compare-activate", screen = number)
             };
-            tools.push(
-                Tool::new(
-                    format!("Screen {n}: {detail}"),
-                    Icon::Number(n),
-                    C::Activate(screen),
-                )
-                .selected(active),
-            );
+            tools.push(Tool::new(name, Icon::Number(n), C::Activate(screen)).selected(active));
             tools.push(Tool::new(
-                format!("Screen {n}: Load state from slot {slot}"),
+                t!("shell-compare-load", screen = number, slot = slot),
                 Icon::Glyph('\u{f1bc}'),
                 C::LoadState(screen),
             ));
             tools.push(
                 Tool::new(
-                    format!("Screen {n}: Save state to slot {slot}"),
+                    t!("shell-compare-save", screen = number, slot = slot),
                     Icon::Glyph('\u{f1c6}'),
                     C::SaveState(screen),
                 )
                 .enabled(side.slot_ready)
-                .hint((side.video.is_some()).then_some(super::SAVE_NEEDS_PICTURE)),
+                .hint(side.video.is_some().then(|| t!("shell-save-needs-picture"))),
             );
-            let mut rewind = Tool::new(
-                format!("Screen {n}: Rewind (hold)"),
-                Icon::Rewind,
-                C::RewindField(screen),
-            )
-            .enabled(side.can_rewind || side.rewinding)
-            .selected(side.rewinding)
-            .hint(Some("This session has no rewind history yet."));
-            rewind.hold = Some(screen);
-            tools.push(rewind);
-            tools.push(Tool::new(
-                format!("Screen {n}: Step ahead one frame"),
-                Icon::Step,
-                C::StepAhead(screen),
-            ));
+            if audience.is_developer() {
+                let mut rewind = Tool::new(
+                    t!("shell-compare-rewind", screen = number),
+                    Icon::Rewind,
+                    C::RewindField(screen),
+                )
+                .enabled(side.can_rewind || side.rewinding)
+                .selected(side.rewinding)
+                .hint(Some(t!("shell-compare-no-rewind")));
+                rewind.hold = Some(screen);
+                tools.push(rewind);
+                tools.push(Tool::new(
+                    t!("shell-compare-step", screen = number),
+                    Icon::Step,
+                    C::StepAhead(screen),
+                ));
+            }
             let (pause, glyph) = if side.paused {
-                ("Resume", '\u{f4f5}')
+                (t!("shell-compare-resume", screen = number), '\u{f4f5}')
             } else {
-                ("Pause", '\u{f4c4}')
+                (t!("shell-compare-pause", screen = number), '\u{f4c4}')
             };
-            tools.push(Tool::new(
-                format!("Screen {n}: {pause}"),
-                Icon::Glyph(glyph),
-                C::TogglePause(screen),
-            ));
+            tools.push(Tool::new(pause, Icon::Glyph(glyph), C::TogglePause(screen)));
             if screen == Screen::One {
-                let who = if model.sync_controllers {
-                    "both screens take the controllers"
+                let name = if model.sync_controllers {
+                    t!("shell-compare-sync-on")
                 } else {
-                    "only the selected screen takes the controllers"
+                    t!("shell-compare-sync-off")
                 };
                 tools.push(
                     Tool::new(
-                        format!("Sync controllers: {who}"),
+                        name,
                         Icon::Sync,
                         C::SyncControllers(!model.sync_controllers),
                     )
@@ -353,26 +353,28 @@ impl Shell {
             }
         }
         tools.push(Tool::new(
-            "Choose another game for screen 2…".into(),
+            t!("shell-compare-change-game"),
             Icon::Glyph('\u{f3d8}'),
             C::ChangeGame,
         ));
-        tools.push(Tool::new(
-            "Leave compare: close screen 2".into(),
-            Icon::Leave,
-            C::Leave,
-        ));
+        tools.push(Tool::new(t!("shell-compare-leave"), Icon::Leave, C::Leave));
         tools
     }
 
-    fn compare_column(&self, ui: &mut Ui, model: &CompareModel, output: &mut ShellOutput) {
-        let tools = self.compare_tools(model);
+    fn compare_column(
+        &self,
+        ui: &mut Ui,
+        model: &CompareModel,
+        audience: Audience,
+        output: &mut ShellOutput,
+    ) {
+        let tools = self.compare_tools(model, audience);
         egui::ScrollArea::vertical()
             .id_salt("compare controls scroll")
             .show(ui, |ui| {
                 ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
                     node.set_role(Role::Toolbar);
-                    node.set_label("Compare commands");
+                    node.set_label(t!("shell-compare-region"));
                 });
                 ui.spacing_mut().item_spacing = vec2(space::XXS, space::XXS);
                 ui.add_space(space::SM);
@@ -388,12 +390,12 @@ impl Shell {
                     }
                     let response =
                         ui.add_enabled(tool.enabled, |ui: &mut Ui| compare_button(ui, &tool));
-                    let response = match tool.hint {
+                    let response = match &tool.hint {
                         Some(hint) if !tool.enabled => {
                             ui.ctx().accesskit_node_builder(response.id, |node| {
-                                node.set_description(hint);
+                                node.set_description(hint.as_str());
                             });
-                            response.on_disabled_hover_text(hint)
+                            response.on_disabled_hover_text(hint.as_str())
                         }
                         _ => response
                             .on_hover_text(&tool.name)
@@ -502,7 +504,7 @@ fn compare_button(ui: &mut Ui, tool: &Tool) -> egui::Response {
                 Toggled::False
             });
             if tool.hold.is_some() {
-                node.set_description("Hold to rewind. Activate with Enter to go back one field.");
+                node.set_description(t!("shell-rewind-hold-description"));
             }
         });
     }
@@ -551,7 +553,7 @@ mod tests {
     fn the_column_lists_each_screen_then_sync_between_them() {
         use CompareCommand as C;
         let shell = Shell::default();
-        let tools = shell.compare_tools(&model());
+        let tools = shell.compare_tools(&model(), Audience::Developer);
         let commands: Vec<_> = tools.iter().map(|tool| tool.command).collect();
         assert_eq!(
             commands,
@@ -576,9 +578,34 @@ mod tests {
     }
 
     #[test]
+    fn the_player_column_has_no_rewind_or_frame_step() {
+        use CompareCommand as C;
+        let shell = Shell::default();
+        let tools = shell.compare_tools(&model(), Audience::Player);
+        let commands: Vec<_> = tools.iter().map(|tool| tool.command).collect();
+        assert_eq!(
+            commands,
+            [
+                C::Activate(Screen::One),
+                C::LoadState(Screen::One),
+                C::SaveState(Screen::One),
+                C::TogglePause(Screen::One),
+                C::SyncControllers(true),
+                C::Activate(Screen::Two),
+                C::LoadState(Screen::Two),
+                C::SaveState(Screen::Two),
+                C::TogglePause(Screen::Two),
+                C::ChangeGame,
+                C::Leave,
+            ]
+        );
+        assert!(tools.iter().all(|tool| tool.hold.is_none()));
+    }
+
+    #[test]
     fn each_screen_reports_its_own_state() {
         let shell = Shell::default();
-        let tools = shell.compare_tools(&model());
+        let tools = shell.compare_tools(&model(), Audience::Developer);
         let find = |command| {
             tools
                 .iter()
@@ -633,7 +660,7 @@ mod tests {
         };
         let mut pass = ctx.run_ui(input, |ui| {
             let area = ui.available_rect_before_wrap();
-            shell.compare_view(ui, area, false, true, &mut output);
+            shell.compare_view(ui, area, false, true, Audience::Player, &mut output);
         });
         pass.textures_delta.clear();
         let left = output.video_rect.expect("screen 1 picture");

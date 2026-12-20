@@ -1134,7 +1134,8 @@ impl<B: GfxBackend> Runner<'_, B> {
                         reply = Some(result.map_err(|e| io::Error::other(format!("{e:?}")))?);
                     }
                     Event::Stopped(reason) => stop = Some(reason),
-                    // A later screenshot shows the card, as the desktop does.
+                    // Kept as the desktop keeps it: a note for developers,
+                    // drawn as a toast in the Developer view only.
                     Event::GuestDiagnostic(diagnostic) => self.shell.show_guest_diagnostic(
                         GameId(0),
                         crate::desktop::guest_card(&diagnostic, None, None),
@@ -1212,6 +1213,7 @@ impl<B: GfxBackend> Runner<'_, B> {
                 id: GameId(0),
                 paused: status.paused,
                 slot_ready: status.slot_ready,
+                debug_stop: false,
                 video: self.presenter.game_video(),
                 slots: &[None; 10],
             }),

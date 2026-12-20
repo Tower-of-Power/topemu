@@ -157,41 +157,40 @@ impl Inspection {
             }
         });
         for entry in log.entries.iter().rev() {
-            ui.collapsing(
-                format!(
-                    "#{} · {:?} · tick {} · {} changes",
-                    entry.seq,
-                    entry.origin,
-                    entry.cut.edge,
-                    entry.changes.len()
-                ),
-                |ui| {
-                    for change in &entry.changes {
-                        match change {
-                            MutationChange::Memory {
-                                space,
-                                address,
-                                before,
-                                after,
-                            } => ui.monospace(format!(
-                                "{} ${address:06X}   {} → {}",
-                                name(probe, *space),
-                                preview(before),
-                                preview(after)
-                            )),
-                            MutationChange::Register {
-                                master,
-                                name,
-                                before,
-                                after,
-                            } => ui.monospace(format!(
-                                "{} {name}   ${before:X} → ${after:X}",
-                                cpu_name(*master)
-                            )),
-                        };
-                    }
-                },
-            );
+            egui::CollapsingHeader::new(format!(
+                "#{} · {:?} · tick {} · {} changes",
+                entry.seq,
+                entry.origin,
+                entry.cut.edge,
+                entry.changes.len()
+            ))
+            .id_salt(("mutation entry", entry.seq))
+            .show(ui, |ui| {
+                for change in &entry.changes {
+                    match change {
+                        MutationChange::Memory {
+                            space,
+                            address,
+                            before,
+                            after,
+                        } => ui.monospace(format!(
+                            "{} ${address:06X}   {} → {}",
+                            name(probe, *space),
+                            preview(before),
+                            preview(after)
+                        )),
+                        MutationChange::Register {
+                            master,
+                            name,
+                            before,
+                            after,
+                        } => ui.monospace(format!(
+                            "{} {name}   ${before:X} → ${after:X}",
+                            cpu_name(*master)
+                        )),
+                    };
+                }
+            });
         }
         action
     }
@@ -203,7 +202,7 @@ impl Inspection {
             *space = *editable.first()?;
         }
         ui.horizontal_wrapped(|ui| {
-            ComboBox::from_label("Storage")
+            ComboBox::new("inspection storage", "Storage")
                 .selected_text(name(probe, *space))
                 .show_ui(ui, |ui| {
                     for &id in &editable {
@@ -245,7 +244,7 @@ impl Inspection {
         }
         let (_, reg) = self.register.as_mut()?;
         ui.horizontal_wrapped(|ui| {
-            ComboBox::from_label("Register")
+            ComboBox::new("inspection register", "Register")
                 .selected_text(*reg)
                 .show_ui(ui, |ui| {
                     for item in &registers {

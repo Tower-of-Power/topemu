@@ -254,7 +254,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 Ok(firmware) => firmware,
                 Err(error) => {
                     let problem =
-                        Problem::launch_setup("use this game's MegaSD firmware setting", &error);
+                        Problem::launch_setup(crate::load_error::SetupStep::MegaSdFirmware, &error);
                     self.refuse(&staged.source, None, problem);
                     return;
                 }
@@ -292,7 +292,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             staged.source.path.display()
         ));
         self.mdplus_failure = Some(Failure {
-            title: format!("“{}” did not start", staged.source.title()),
+            title: top_i18n::t!("error-launch-title", game = staged.source.title()),
             staged,
             lines: vec![sentence],
             detail,
@@ -382,7 +382,8 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             }
             Ok(media) => {
                 if let Err(error) = self.save_mdplus_path(&staged.source, &staged.key, &cue) {
-                    let problem = Problem::launch_setup("save the MD+ pack choice", &error);
+                    let problem =
+                        Problem::launch_setup(crate::load_error::SetupStep::MdPlusPack, &error);
                     self.refuse(&staged.source, None, problem);
                     return true;
                 }

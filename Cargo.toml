@@ -29,6 +29,7 @@ members = [
     "crates/top-gfx-sdl",
     "crates/top-platform-sdl",
     "crates/top-ui",
+    "crates/top-i18n",
     "crates/top-libretro-abi",
     "crates/top-libretro",
     "crates/top-libretro-host",

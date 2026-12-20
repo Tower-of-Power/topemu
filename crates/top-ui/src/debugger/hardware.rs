@@ -101,7 +101,9 @@ fn choose<T: Copy + PartialEq>(
     choices: impl IntoIterator<Item = T>,
     name: impl Fn(T) -> &'static str,
 ) {
-    ComboBox::from_label(label)
+    // The label doubles as the id salt: callers pass a fixed English key.
+    // A translated label must keep its message id here (UX-B0, ADR-0023).
+    ComboBox::new(("hardware choice", label), label)
         .selected_text(name(*value))
         .show_ui(ui, |ui| {
             for choice in choices {

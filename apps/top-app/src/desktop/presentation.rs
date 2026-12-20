@@ -2,6 +2,7 @@
 use std::{io, time::Duration};
 use top_gfx::{GfxBackend, Loss, Rect, Vsync};
 use top_host_api::Ratio;
+use top_i18n::t;
 use top_platform_sdl::{Window, display_refresh, recover_renderer};
 use top_runtime::{PacingMode, input, vsync_interval};
 use top_ui::UiFrame;
@@ -19,8 +20,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
     }
 
-    /// Follow the preset in effect for the running game, or the global one.
-    /// The event loop moves the window between presenters (Q88).
+    /// Follow the preset in effect for the running game on its system, or
+    /// the legacy global one with no game (#1223: the one resolver the
+    /// settings window reads too). The event loop moves the window between
+    /// presenters (Q88).
     pub(super) fn refresh_shader(&mut self) {
         let game = self.game.as_ref().map(|game| game.key.as_str());
         let family = self.game.as_ref().filter(|game| !game.ngcd).map(|game| {
@@ -36,7 +39,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         } else {
             shading::dither_chosen(&self.config.settings, game, family)
         };
-        let choice = shading::chosen(&self.config.settings, game);
+        let system = self.game.as_ref().map(super::settings_ui::running_system);
+        let choice = shading::chosen(&self.config.settings, game, system);
         if choice != self.shader {
             self.shader = choice;
             self.shader_off = None;
@@ -345,18 +349,57 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             // the display.
             return self.set_refresh(None);
         }
-        let candidate = self.game.as_ref().filter(|_| drawable).and_then(|game| {
-            let content = game.core.runtime.status().content_rate?;
-            let display = display_refresh(window)?;
-            // SDL reports fixed refresh and has no VRR presentation capability.
-            let interval = vsync_interval(self.presenter.backend.caps(), display, content, false)?;
-            Some((display, interval))
-        });
+        // The Video page's VSync toggle (UX-A9): off, the timer paces, as
+        // with no game. It applies at the next pass, without a restart.
+        let wanted = self.config.settings.vsync;
+        let candidate = self
+            .game
+            .as_ref()
+            .filter(|_| drawable && wanted)
+            .and_then(|game| {
+                let content = game.core.runtime.status().content_rate?;
+                let display = display_refresh(window)?;
+                // SDL reports fixed refresh and has no VRR presentation capability.
+                let interval =
+                    vsync_interval(self.presenter.backend.caps(), display, content, false)?;
+                Some((display, interval))
+            });
         let supported = self
             .presenter
             .backend
             .prepare_vsync(candidate.map_or(0, |(_, interval)| interval.get()));
+        self.vsync_refused = candidate.is_some() && !supported;
         self.set_refresh(candidate.filter(|_| supported).map(|(display, _)| display))
+    }
+
+    /// Turn VSync on or off from the Video page: saved, and applied by
+    /// [`Self::select_pacing`] on the next pass while the game runs.
+    pub(super) fn set_vsync(&mut self, enabled: bool) {
+        if self.config.settings.vsync != enabled {
+            self.config.settings.vsync = enabled;
+            if !enabled {
+                self.vsync_refused = false;
+            }
+            self.save_config();
+        }
+    }
+
+    /// The Video page's read-only facts: the presenter in use and VSync.
+    pub(super) fn video_page(&self) -> top_ui::settings::VideoPage {
+        let shader_off = self.shader_off.as_ref().map(|(preset, _)| *preset);
+        top_ui::settings::VideoPage {
+            renderer: renderer_label(
+                self.gl_active(),
+                shader_off,
+                self.presenter.backend.renderer_name(),
+            ),
+            vsync: self.config.settings.vsync,
+            vsync_note: vsync_note(
+                self.config.settings.vsync,
+                self.gl_active() || self.compare.is_some(),
+                self.vsync_refused,
+            ),
+        }
     }
 
     pub(super) fn set_refresh(&mut self, display: Option<Ratio>) -> io::Result<()> {
@@ -367,6 +410,42 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             game.display_rate = display;
         }
         Ok(())
+    }
+}
+
+/// What draws the picture, for the Video page: the `gl` presenter while a
+/// shader preset is on, SDL's renderer otherwise, and SDL as a fallback
+/// when a preset was turned off because OpenGL failed. `sdl` is SDL's
+/// renderer name, when it has a surface.
+pub(super) fn renderer_label(
+    gl_active: bool,
+    shader_off: Option<&str>,
+    sdl: Option<&str>,
+) -> String {
+    let renderer = sdl.unwrap_or("SDL").to_owned();
+    if gl_active {
+        t!("settings-video-renderer-gl")
+    } else if let Some(preset) = shader_off {
+        t!(
+            "settings-video-renderer-fallback",
+            renderer = renderer,
+            preset = preset.to_owned()
+        )
+    } else {
+        t!("settings-video-renderer-sdl", renderer = renderer)
+    }
+}
+
+/// Why VSync is not locking the picture, if it is on but cannot.
+pub(super) fn vsync_note(enabled: bool, timer_paced: bool, refused: bool) -> Option<String> {
+    if !enabled {
+        None
+    } else if timer_paced {
+        Some(t!("settings-video-vsync-timer"))
+    } else if refused {
+        Some(t!("settings-video-vsync-unsupported"))
+    } else {
+        None
     }
 }
 

@@ -201,3 +201,205 @@ fn desktop_persists_wide_ssf_32x_sram_with_rv_clear() {
         assert_eq!(fs::read(save).unwrap(), expected);
     }
 }
+
+/// The recent-saves query (UX-C0) answers in the order asked, within its
+/// bound, with the newest slot that decodes; absent and corrupt slot files
+/// never fail the batch.
+#[test]
+fn recent_save_thumbnails_take_the_newest_readable_slot_in_request_order() {
+    use std::time::{Duration, UNIX_EPOCH};
+    use top_ui::save_thumbnails::MAX_RECENT_SAVES;
+
+    let scratch = Scratch::new("recent-saves");
+    let mut app = desktop(&scratch.0.join("config"));
+    let cart = write(&scratch.0, "Recent.md", &counter(b'R'));
+    app.open(&cart).unwrap();
+    let (snapshot, _) = settle(&mut app);
+    app.close().unwrap();
+    let states = scratch.0.join("states");
+    fs::create_dir_all(&states).unwrap();
+    let at = |name: &str, bytes: &[u8], seconds: u64| {
+        let path = states.join(name);
+        fs::write(&path, bytes).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(UNIX_EPOCH + Duration::from_secs(seconds))
+            .unwrap();
+        path
+    };
+    let older = at("a.slot1.state", &snapshot, 100);
+    let corrupt = at("a.slot2.state", b"not a state", 300);
+    let newer = at("a.slot3.state", &snapshot, 200);
+    let absent = states.join("a.slot4.state");
+    let only_corrupt = at("c.slot1.state", b"broken", 400);
+    let a = (GameId(1), vec![older, corrupt, newer, absent]);
+    let b = (GameId(2), vec![states.join("b.slot1.state")]);
+    let c = (GameId(3), vec![only_corrupt]);
+
+    let answer = super::recent_saves::latest_save_thumbnails(
+        &[c.clone(), a.clone(), b.clone(), a.clone()],
+        10,
+    );
+    let games: Vec<_> = answer.iter().map(|save| save.game).collect();
+    assert_eq!(games, [GameId(3), GameId(1), GameId(2)]);
+    let [c_save, a_save, b_save] = &answer[..] else {
+        panic!("three answers");
+    };
+    assert!(!c_save.valid());
+    assert_eq!(c_save.unreadable, 1);
+    assert!(!b_save.valid());
+    assert_eq!(b_save.unreadable, 0);
+    let latest = a_save.latest.as_ref().expect("slot 3 decodes");
+    assert_eq!(latest.slot, SlotNumber::new(3).unwrap());
+    assert_eq!(latest.unix_seconds, Some(200));
+    assert!(latest.saved.is_some());
+    let (width, height) = top_session::SlotInfo::THUMBNAIL_SIZE;
+    assert_eq!(latest.thumbnail.size, [width, height]);
+    // The newer slot 2 is corrupt and was skipped on the way to slot 3.
+    assert_eq!(a_save.unreadable, 1);
+
+    let cut = super::recent_saves::latest_save_thumbnails(&[c.clone(), a.clone(), b], 2);
+    assert_eq!(cut.len(), 2);
+    assert_eq!(cut[1].game, GameId(1));
+    let many: Vec<_> = (0..40).map(|id| (GameId(id), Vec::new())).collect();
+    let bounded = super::recent_saves::latest_save_thumbnails(&many, usize::MAX);
+    assert_eq!(bounded.len(), MAX_RECENT_SAVES);
+    assert!(bounded.iter().all(|save| !save.valid() && save.unreadable == 0));
+
+    // Through the desktop, unknown games answer on the worker without saves.
+    let results = app.request_recent_saves(&[GameId(77), GameId(78)], 4).unwrap();
+    let answer = results.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(answer.len(), 2);
+    assert!(answer.iter().all(|save| !save.valid()));
+}
+
+/// Load slot 1 of a paused counter game: the game is then paused with
+/// no completed picture, where a state cannot be written yet.
+fn paused_without_a_picture(app: &mut Desktop, scratch: &Scratch) -> PathBuf {
+    let rom = write(&scratch.0, "game.bin", &counter(b'Q'));
+    app.open(&rom).unwrap();
+    let (snapshot, _) = settle(app);
+    let first = SlotNumber::new(1).unwrap();
+    fs::write(game(app).slot_path(first), &snapshot).unwrap();
+    app.game_command(ShellCommand::LoadSlot(first)).unwrap();
+    pump(app);
+    let status = game(app).core.runtime.status();
+    assert!(status.paused, "the load keeps the game paused");
+    assert!(!status.slot_ready, "a load leaves no completed picture");
+    rom
+}
+
+/// UX-A3: a save asked for before the game has a completed picture waits
+/// for the next field instead of being refused, and is written once the
+/// game resumes.
+#[test]
+fn a_save_without_a_picture_is_written_after_resume() {
+    let scratch = Scratch::new("desktop-queued-save");
+    let mut app = desktop(&scratch.0.join("config"));
+    paused_without_a_picture(&mut app, &scratch);
+    let second = SlotNumber::new(2).unwrap();
+    let path = game(&mut app).slot_path(second);
+    app.game_command(ShellCommand::SaveSlot(second)).unwrap();
+    assert_eq!(game(&mut app).queued_save, Some(second));
+    assert_eq!(
+        app.notice.as_ref().unwrap().0,
+        "Slot 2 is saved when the game resumes."
+    );
+    assert_ne!(app.notice.as_ref().unwrap().0, top_ui::shell::SAVE_NEEDS_PICTURE);
+    // Still paused: nothing is written yet.
+    app.refresh_game();
+    barrier(&mut app);
+    assert!(!path.exists(), "nothing is written while paused");
+    assert_eq!(game(&mut app).queued_save, Some(second));
+
+    app.game_command(ShellCommand::Continue).unwrap();
+    wait_for("the queued save", || {
+        app.refresh_game();
+        let mut events = Vec::new();
+        game(&mut app).core.drain(&mut events);
+        for event in events {
+            app.event(event);
+        }
+        game(&mut app).slots[second.index()].is_some()
+    });
+    assert!(path.is_file(), "slot 2 was written after the resume");
+    assert!(game(&mut app).queued_save.is_none());
+    app.close().unwrap();
+}
+
+/// UX-A3: a queued save belongs to the session it was asked in. Closing
+/// the game drops it, and so does loading another slot first.
+#[test]
+fn a_queued_save_is_dropped_on_close_and_on_load() {
+    let scratch = Scratch::new("desktop-queued-close");
+    let mut app = desktop(&scratch.0.join("config"));
+    let rom = paused_without_a_picture(&mut app, &scratch);
+    let first = SlotNumber::new(1).unwrap();
+    let second = SlotNumber::new(2).unwrap();
+    let path = game(&mut app).slot_path(second);
+
+    app.game_command(ShellCommand::SaveSlot(second)).unwrap();
+    assert_eq!(game(&mut app).queued_save, Some(second));
+    app.game_command(ShellCommand::LoadSlot(first)).unwrap();
+    assert!(game(&mut app).queued_save.is_none(), "a load drops it");
+    pump(&mut app);
+
+    app.game_command(ShellCommand::SaveSlot(second)).unwrap();
+    assert_eq!(game(&mut app).queued_save, Some(second));
+    app.close().unwrap();
+    assert!(app.game.is_none());
+    app.open(&rom).unwrap();
+    assert!(game(&mut app).queued_save.is_none(), "closing drops it");
+    assert!(!path.exists(), "the dropped save was never written");
+    app.close().unwrap();
+}
+
+/// UX-A3: only the Developer view's stop inside a field refuses a save,
+/// with the Advance frame message. The Player view queues it instead.
+#[test]
+fn a_developer_stop_inside_a_field_still_asks_for_advance_frame() {
+    let scratch = Scratch::new("desktop-debug-stop-save");
+    let mut app = desktop(&scratch.0.join("config"));
+    let rom = write(&scratch.0, "game.bin", &counter(b'D'));
+    app.open(&rom).unwrap();
+    app.audience = Audience::Developer;
+    settle(&mut app);
+    command(
+        &mut game(&mut app).core,
+        Command::Step(top_host_api::StepUnit::Instruction {
+            master: top_session::M68K,
+        }),
+    );
+    barrier(&mut app);
+    let status = game(&mut app).core.runtime.status();
+    assert!(status.paused);
+    assert!(!status.slot_ready, "an instruction step stops inside a field");
+    // `command` drained the runtime's own stop; deliver an equal one.
+    app.event(Event::Stopped(top_host_api::StopReason {
+        cut: status.cut,
+        field_target: status.cut,
+        stops: Vec::new(),
+        step_pending: false,
+        field_finalized: false,
+        device_errors: Vec::new(),
+    }));
+    let slot = SlotNumber::new(1).unwrap();
+    app.game_command(ShellCommand::SaveSlot(slot)).unwrap();
+    assert_eq!(
+        app.notice.as_ref().unwrap().0,
+        top_ui::shell::SAVE_NEEDS_PICTURE
+    );
+    assert!(game(&mut app).queued_save.is_none());
+
+    // The Player view has no debugger stop to explain: the save waits.
+    app.audience = Audience::Player;
+    app.game_command(ShellCommand::SaveSlot(slot)).unwrap();
+    assert_eq!(game(&mut app).queued_save, Some(slot));
+    assert_eq!(
+        app.notice.as_ref().unwrap().0,
+        "Slot 1 is saved when the game resumes."
+    );
+    app.close().unwrap();
+}
