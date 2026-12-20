@@ -326,7 +326,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let current_log = self.game.as_ref().and_then(super::Running::report_log);
         let pairings = Mode1::entries(&self.config.settings).collect::<Vec<_>>();
         let mut recent: std::collections::BTreeMap<_, _> =
-            super::xband::recent(&self.config.settings).collect();
+            super::xband::recent(&self.config.settings)
+                .map(|(source, family, played)| (source, (family, played)))
+                .collect();
         let now = super::library_meta::now();
         let mut games: Vec<_> = self
             .library
@@ -372,12 +374,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     favourite: meta.favourite,
                     last_played: recent
                         .remove(&game.source)
+                        .map(|(_, played)| played)
                         .or_else(|| meta.played.and_then(super::library_meta::last_played)),
                 }
             })
             .collect();
         self.recent_xband.clear();
-        for (source, played) in recent {
+        for (source, (family, played)) in recent {
             let id = self.library.id_for(&source);
             if logging && let Some(name) = self.report_logs.filename(id, &source, current_log) {
                 report_names.insert(id, name);
@@ -402,8 +405,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     ..Default::default()
                 },
                 sha1: None,
-                system: Some("Mega Drive".into()),
-                catalogue_system: top_ui::game_list::System::MegaDrive,
+                system: Some(top_runtime::content::family_label(family).into()),
+                catalogue_system: catalogue_system(Some(family), false),
                 size_bytes: None,
                 region: None,
                 date_added: None,

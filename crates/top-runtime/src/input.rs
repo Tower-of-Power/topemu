@@ -1091,7 +1091,7 @@ impl Input {
                 .enumerate()
                 .try_for_each(|(port, buttons)| push(pad(port, buttons)));
         }
-        if self.layout == Layout::MegaDrive && !self.pbc {
+        if (self.layout == Layout::MegaDrive && !self.pbc) || self.layout == Layout::Snes {
             let mut keys = Vec::new();
             self.provider
                 .keyboard(self.keyboard_capacity, &mut |change| keys.push(change));

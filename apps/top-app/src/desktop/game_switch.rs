@@ -119,7 +119,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             return self.switch(staged, None, None);
         }
         if staged.is_xband() {
-            self.open_xband_picker(staged.source, &staged.key, None);
+            let snes_fingerprints = staged.snes_xband_fingerprints();
+            self.open_xband_picker(
+                staged.family,
+                staged.source,
+                &staged.key,
+                snes_fingerprints,
+                None,
+            );
             return Ok(());
         }
         self.start_mdplus_pairing(staged)
@@ -405,7 +412,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     ) {
         let xband = staged.xband().cloned();
         if let Some(pair) = &xband {
-            self.remember_xband(&staged.key, &staged.source, &pair.game);
+            self.remember_xband(&staged.key, staged.family, &staged.source, &pair.game);
         }
         let cd = attachment.zip(identity).map(|(cd, identity)| {
             let mounted = super::disc::Mounted::new(&cd, identity, &staged.key);

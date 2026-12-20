@@ -156,6 +156,7 @@ impl Profile {
             (Layout::NeoGeo, Some(top_session::NEOGEO_POPBOUNCE_DIAL)) => Some(Self::NeoGeoDial),
             (Layout::Snes, Some(top_session::SNES_JOYPAD)) => Some(Self::SnesPad),
             (Layout::Snes, Some(top_session::SNES_MULTITAP)) => Some(Self::SnesMultitap),
+            (Layout::Snes, Some(top_session::SNES_XBAND_KEYBOARD)) => Some(Self::XbandKeyboard),
             _ => None,
         }
     }

@@ -6,16 +6,19 @@
 //! `snes.board`, `snes.ipl`) are read at boot and take effect on the next
 //! launch; `snes.port2` and `snes.run_ahead` apply live without restarting.
 use std::{
-    io,
+    fs, io,
     num::{NonZeroU8, NonZeroU64},
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use top_content::{
     Family, FamilyResolution, Source,
     snes::{
         CopierHeaderKind, HeaderLocation, Mapper, SnesLoadOptions, SnesLoaderKind,
-        SnesResolvedContent, SramKind, normalize_layout, score_headers,
+        SnesResolvedContent, SnesXbandFingerprints, SramKind, XBAND_SRAM_BYTES,
+        XbandFirmwareProfile, XbandFirmwareSpec, identify_snes_xband, normalize_layout,
+        read_snes_xband_game, score_headers,
     },
 };
 use top_runtime::{
@@ -28,8 +31,9 @@ use top_runtime::{
     },
 };
 use top_session::{
-    SNES_BOARD_KEY, SNES_IPL_KEY, SNES_PORT_KEYS, SNES_REGION_KEY, SNES_RUN_AHEAD_KEY,
-    SnesPeripheral, SnesSession, snes_peripheral_from_option,
+    SNES_BOARD_KEY, SNES_IPL_KEY, SNES_PORT_KEYS, SNES_PORT2_KEY, SNES_REGION_KEY,
+    SNES_RUN_AHEAD_KEY, SNES_XBAND_OFFLINE_MODEM_KEY, SnesPeripheral, SnesSaveKey, SnesSession,
+    snes_peripheral_from_option,
 };
 use top_ui::{
     game_list::System,
@@ -70,16 +74,36 @@ struct ResolvedSettings {
     region_label: &'static str,
     stock_ipl: Option<[u8; 64]>,
     peripherals: [SnesPeripheral; 2],
+    xband_keyboard_port2: bool,
+    xband_offline_modem: bool,
     run_ahead: Option<NonZeroU8>,
+}
+
+/// Verified stock SNES XBAND modem image staged for game insertion.
+pub(crate) struct SnesXbandModem {
+    pub(crate) spec: &'static XbandFirmwareSpec,
+    pub(crate) rom: Box<[u8]>,
+    copier_header: CopierHeaderKind,
+}
+
+/// Fitted pass-through SNES game staged beneath an SNES XBAND modem.
+pub(crate) struct SnesXbandGame {
+    pub(crate) mounted: super::xband::Mounted,
+    pub(crate) resolved: SnesResolvedContent,
+    pub(crate) save: Option<PathBuf>,
 }
 
 /// A staged SNES cartridge ready to spawn on the core thread.
 pub(crate) struct SnesStart {
-    pub(crate) resolved: SnesResolvedContent,
+    pub(crate) resolved: Option<SnesResolvedContent>,
+    pub(crate) xband_modem: Option<SnesXbandModem>,
+    pub(crate) xband: Option<SnesXbandGame>,
     board: Board,
     region_label: &'static str,
     stock_ipl: Option<[u8; 64]>,
     peripherals: [SnesPeripheral; 2],
+    xband_keyboard_port2: bool,
+    xband_offline_modem: bool,
     rtc_path: Option<PathBuf>,
     run_ahead: Option<NonZeroU8>,
 }
@@ -124,14 +148,14 @@ fn infer_region(resolved: &SnesResolvedContent) -> SnesRegion {
 fn resolve_settings(
     config: &Config,
     key: &str,
-    resolved: &SnesResolvedContent,
+    default_region: SnesRegion,
     default_bios: Option<&Path>,
 ) -> Result<ResolvedSettings, Problem> {
     let region = match option(config, key, SNES_REGION_KEY) {
         Some("ntsc-j") => SnesRegion::NtscJ,
         Some("pal") => SnesRegion::Pal,
         Some("ntsc-u") => SnesRegion::NtscU,
-        _ => infer_region(resolved),
+        _ => default_region,
     };
     let board = option(config, key, SNES_BOARD_KEY)
         .filter(|value| *value != "auto")
@@ -181,6 +205,8 @@ fn resolve_settings(
             .and_then(|value| snes_peripheral_from_option(port, value))
             .unwrap_or_default()
     });
+    let xband_keyboard_port2 = option(config, key, SNES_PORT2_KEY) == Some("xband-keyboard");
+    let xband_offline_modem = option(config, key, SNES_XBAND_OFFLINE_MODEM_KEY) != Some("off");
     let run_ahead = match option(config, key, SNES_RUN_AHEAD_KEY) {
         Some("1") => NonZeroU8::new(1),
         Some("2") => NonZeroU8::new(2),
@@ -191,6 +217,8 @@ fn resolve_settings(
         region_label,
         stock_ipl,
         peripherals,
+        xband_keyboard_port2,
+        xband_offline_modem,
         run_ahead,
     })
 }
@@ -286,7 +314,56 @@ fn board_status(
     }
 }
 
+const fn xband_profile_label(profile: XbandFirmwareProfile) -> &'static str {
+    match profile {
+        XbandFirmwareProfile::UsaV101 => "XBAND (USA v1.0.1)",
+        XbandFirmwareProfile::Japan => "XBAND (Japan)",
+    }
+}
+
+fn xband_board_status(
+    spec: &XbandFirmwareSpec,
+    copier: CopierHeaderKind,
+    settings: &ResolvedSettings,
+    game: Option<&SnesResolvedContent>,
+) -> BoardStatus {
+    let label = xband_profile_label(spec.profile);
+    let ipl = if settings.stock_ipl.is_some() {
+        "Stock IPL"
+    } else {
+        "Open IPL"
+    };
+    let short = format!("{label} · {}", settings.board.name());
+    let mut full = format!(
+        "SNES {label}, {} MiB ROM, 64 KiB battery SRAM · {} ({}, {ipl}).",
+        spec.bytes / (1024 * 1024),
+        settings.board.name(),
+        settings.region_label,
+    );
+    if let Some(game) = game {
+        use std::fmt::Write as _;
+        let mapper = mapper_name(game.board.mapper);
+        let _ = write!(
+            full,
+            " Fitted game: {mapper}, {}.",
+            sram_label(game.board.sram)
+        );
+    }
+    if let Some(note) = copier_note(copier) {
+        full.push(' ');
+        full.push_str(note);
+        full.push('.');
+    }
+    BoardStatus {
+        short,
+        full,
+        source: BoardSource::Header,
+        sms_profile: None,
+    }
+}
+
 /// Stage a SNES cartridge for desktop launch through the shared D8 pipeline.
+#[allow(clippy::too_many_lines)] // Handles both standalone SNES cartridges and XBAND modems.
 pub(crate) fn stage(
     config: &Config,
     folders: &Folders,
@@ -296,13 +373,86 @@ pub(crate) fn stage(
     resolution: FamilyResolution,
 ) -> Result<Staged, Refusal> {
     let refuse = |problem| Refusal::new(&source, Some(key.clone()), problem);
+    let saves = folders.path(DataFolder::Saves, config);
+    let states = folders.path(DataFolder::States, config);
+    let ext = source.game_path().extension().and_then(|e| e.to_str());
+    if let Some((normalized, spec)) = identify_snes_xband(&bytes, ext) {
+        let default_region = match spec.profile {
+            XbandFirmwareProfile::UsaV101 => SnesRegion::NtscU,
+            XbandFirmwareProfile::Japan => SnesRegion::NtscJ,
+        };
+        let settings =
+            resolve_settings(config, &key, default_region, Some(&folders.default_bios()))
+                .map_err(&refuse)?;
+        let xband_save_key = SnesSaveKey {
+            normalized_prg_sha256: spec.sha256,
+            sram_bytes: XBAND_SRAM_BYTES,
+            mapper_family: 0x7c | spec.profile.identity(),
+        };
+        let save = saves.join(xband_save_key.filename());
+        let slots = std::array::from_fn(|i| states.join(format!("snes-{key}.slot{}.state", i + 1)));
+        let files = GameFiles {
+            save,
+            slots,
+            notice: None,
+        };
+        let on_disk = read_save(&files.save)
+            .map_err(|error| refuse(load_error::from_start(&error, &files.save)))?;
+        if let Some(save) = &on_disk
+            && save.len() != XBAND_SRAM_BYTES
+        {
+            return Err(refuse(load_error::battery_size(
+                &files.save,
+                save.len(),
+                XBAND_SRAM_BYTES,
+            )));
+        }
+        let board = xband_board_status(spec, normalized.copier, &settings, None);
+        let start = SnesStart {
+            resolved: None,
+            xband_modem: Some(SnesXbandModem {
+                spec,
+                rom: normalized.prg.into_boxed_slice(),
+                copier_header: normalized.copier,
+            }),
+            xband: None,
+            rtc_path: None,
+            board: settings.board,
+            region_label: settings.region_label,
+            stock_ipl: settings.stock_ipl,
+            peripherals: settings.peripherals,
+            xband_keyboard_port2: settings.xband_keyboard_port2,
+            xband_offline_modem: settings.xband_offline_modem,
+            run_ahead: settings.run_ahead,
+        };
+        return Ok(Staged {
+            trace: crate::load_trace::Trace::start(),
+            discovery: None,
+            mdplus_off: None,
+            mdplus: None,
+            patch_title: None,
+            source,
+            key,
+            files,
+            board,
+            svp_cartridge_boot: false,
+            family: Family::Snes,
+            disc_targets: Vec::new(),
+            launch: Launch::Snes(Box::new(start)),
+            save_enabled: true,
+            bytes,
+        });
+    }
     let opts = load_options(&source);
     let resolved = resolve_snes_for_loader(&bytes, &opts, SnesLoaderKind::Desktop)
         .map_err(|error| refuse(Problem::new(error.to_string(), format!("{error:?}"))))?;
-    let settings = resolve_settings(config, &key, &resolved, Some(&folders.default_bios()))
-        .map_err(&refuse)?;
-    let saves = folders.path(DataFolder::Saves, config);
-    let states = folders.path(DataFolder::States, config);
+    let settings = resolve_settings(
+        config,
+        &key,
+        infer_region(&resolved),
+        Some(&folders.default_bios()),
+    )
+    .map_err(&refuse)?;
     let save = resolved.save_key.map_or_else(
         || saves.join(format!("snes-{key}.srm")),
         |save_key| saves.join(save_key.filename()),
@@ -350,12 +500,16 @@ pub(crate) fn stage(
     let board = board_status(&resolved, &settings, resolution);
     let rtc_path = cartridge_rtc(resolved.board.mapper).map(|_| files.save.with_extension("rtc"));
     let start = SnesStart {
-        resolved,
+        resolved: Some(resolved),
+        xband_modem: None,
+        xband: None,
         rtc_path,
         board: settings.board,
         region_label: settings.region_label,
         stock_ipl: settings.stock_ipl,
         peripherals: settings.peripherals,
+        xband_keyboard_port2: settings.xband_keyboard_port2,
+        xband_offline_modem: settings.xband_offline_modem,
         run_ahead: settings.run_ahead,
     };
     Ok(Staged {
@@ -378,13 +532,153 @@ pub(crate) fn stage(
 }
 
 impl SnesStart {
+    pub(crate) const fn is_xband_modem(&self) -> bool {
+        self.xband_modem.is_some()
+    }
+
+    pub(crate) fn canonical_rom_bytes(&self) -> &[u8] {
+        if let Some(resolved) = &self.resolved {
+            &resolved.rom
+        } else if let Some(modem) = &self.xband_modem {
+            &modem.rom
+        } else {
+            &[]
+        }
+    }
+
+    #[allow(clippy::too_many_lines)] // Validates both SRAM stores and preflights the XBAND pair.
+    pub(crate) fn insert_xband(
+        &mut self,
+        config: &Config,
+        folders: &Folders,
+        modem_source: &Source,
+        modem_key: &str,
+        modem_save_path: &Path,
+        game_source: &Source,
+    ) -> Result<BoardStatus, Refusal> {
+        let refuse = |problem| Refusal::new(modem_source, Some(modem_key.to_owned()), problem);
+        let Some(modem) = &self.xband_modem else {
+            return Err(refuse(Problem::new(
+                "The modem image must be SNES XBAND (USA v1.0.1 or Japan).",
+                "Missing SNES XBAND modem firmware.",
+            )));
+        };
+        let (_, game_source, resolved_game) = read_snes_xband_game(game_source)
+            .map_err(|error| refuse(Problem::new(error.to_string(), error.to_string())))?;
+        let default_region = match modem.spec.profile {
+            XbandFirmwareProfile::UsaV101 => SnesRegion::NtscU,
+            XbandFirmwareProfile::Japan => SnesRegion::NtscJ,
+        };
+        let settings = resolve_settings(
+            config,
+            modem_key,
+            default_region,
+            Some(&folders.default_bios()),
+        )
+        .map_err(&refuse)?;
+        let modem_save = read_save(modem_save_path)
+            .map_err(|error| refuse(load_error::from_start(&error, modem_save_path)))?;
+        if let Some(save) = &modem_save
+            && save.len() != XBAND_SRAM_BYTES
+        {
+            return Err(refuse(load_error::battery_size(
+                modem_save_path,
+                save.len(),
+                XBAND_SRAM_BYTES,
+            )));
+        }
+        let saves_dir = folders.path(DataFolder::Saves, config);
+        let game_save_path = resolved_game
+            .save_key
+            .map(|save_key| saves_dir.join(save_key.filename()));
+        let game_save = game_save_path
+            .as_ref()
+            .map(|path| read_save(path))
+            .transpose()
+            .map_err(|error| {
+                refuse(load_error::from_start(
+                    &error,
+                    game_save_path.as_deref().unwrap_or(Path::new("")),
+                ))
+            })?
+            .flatten();
+        if let (Some(path), Some(save)) = (&game_save_path, &game_save)
+            && save.len() != resolved_game.board.battery_bytes()
+        {
+            return Err(refuse(load_error::battery_size(
+                path,
+                save.len(),
+                resolved_game.board.battery_bytes(),
+            )));
+        }
+        let launch = SnesXbandLaunch {
+            base: SnesLaunch {
+                board: settings.board,
+                power: PowerOnPolicy::Zeroed,
+                instance: NonZeroU64::MIN,
+                ipl: match settings.stock_ipl.as_ref() {
+                    Some(rom) => IplRequest::StockIpl(rom),
+                    None => IplRequest::OpenIpl,
+                },
+                mode: BootMode::Play,
+                peripherals: settings.peripherals,
+                initial_sram: game_save.as_deref(),
+                machine_altering_options: Vec::new(),
+            },
+            offline_modem: settings.xband_offline_modem,
+            initial_xband_sram: modem_save.as_deref(),
+            xband_keyboard_port2: settings.xband_keyboard_port2,
+        };
+        build_snes_xband_session(&modem.rom, &resolved_game, &launch).map_err(|error| {
+            refuse(Problem::new(
+                format!("Could not start SNES XBAND with this cartridge: {error:?}"),
+                format!("{error:?}"),
+            ))
+        })?;
+        let slot_dir = format!("xband-{}", crate::game_key(&resolved_game.rom));
+        let snes_fingerprints = Some(Arc::new(SnesXbandFingerprints::from_modem(
+            &modem.rom,
+            modem_save.as_deref(),
+        )));
+        let board = xband_board_status(
+            modem.spec,
+            modem.copier_header,
+            &settings,
+            Some(&resolved_game),
+        );
+        self.board = settings.board;
+        self.region_label = settings.region_label;
+        self.stock_ipl = settings.stock_ipl;
+        self.peripherals = settings.peripherals;
+        self.xband_keyboard_port2 = settings.xband_keyboard_port2;
+        self.xband_offline_modem = settings.xband_offline_modem;
+        self.run_ahead = settings.run_ahead;
+        self.xband = Some(SnesXbandGame {
+            mounted: super::xband::Mounted {
+                game: game_source,
+                slot_dir,
+                snes_fingerprints,
+            },
+            resolved: resolved_game,
+            save: game_save_path,
+        });
+        Ok(board)
+    }
+
     pub(crate) fn spawn(
         &self,
         clock: impl Clock + Send + 'static,
         options: RuntimeOptions,
         save_path: Option<PathBuf>,
     ) -> io::Result<GameRuntime> {
-        let resolved = self.resolved.clone();
+        if let (Some(modem), Some(game)) = (&self.xband_modem, &self.xband) {
+            return self.spawn_xband(clock, options, save_path, modem, game);
+        }
+        let Some(resolved) = self.resolved.clone() else {
+            return Err(io::Error::other(
+                "Select a Super Nintendo game to insert into XBAND.",
+            ));
+        };
         let board = self.board;
         let stock_ipl = self.stock_ipl;
         let peripherals = self.peripherals;
@@ -430,6 +724,78 @@ impl SnesStart {
         .map(GameRuntime::new)
     }
 
+    fn spawn_xband(
+        &self,
+        clock: impl Clock + Send + 'static,
+        options: RuntimeOptions,
+        save_path: Option<PathBuf>,
+        modem: &SnesXbandModem,
+        game: &SnesXbandGame,
+    ) -> io::Result<GameRuntime> {
+        let modem_save_path =
+            save_path.ok_or_else(|| io::Error::other("Missing SNES XBAND battery save path."))?;
+        if let Some(path) = &game.save
+            && let Some(parent) = path.parent()
+        {
+            fs::create_dir_all(parent)?;
+        }
+        let modem_rom = modem.rom.clone();
+        let resolved_game = game.resolved.clone();
+        let board = self.board;
+        let stock_ipl = self.stock_ipl;
+        let peripherals = self.peripherals;
+        let xband_keyboard_port2 = self.xband_keyboard_port2;
+        let offline_modem = self.xband_offline_modem;
+        let run_ahead = self.run_ahead;
+        Runtime::spawn_with_xband(
+            clock,
+            modem_save_path,
+            game.save.clone(),
+            options,
+            move |modem_save, game_save| {
+                if let Some(save) = modem_save
+                    && save.len() != XBAND_SRAM_BYTES
+                {
+                    return Err(io::Error::other(
+                        "The XBAND battery save does not fit the 64 KiB modem SRAM.",
+                    ));
+                }
+                if let Some(save) = game_save
+                    && save.len() != resolved_game.board.battery_bytes()
+                {
+                    return Err(io::Error::other(
+                        "The game battery save does not fit this cartridge.",
+                    ));
+                }
+                let launch = SnesXbandLaunch {
+                    base: SnesLaunch {
+                        board,
+                        power: PowerOnPolicy::Zeroed,
+                        instance: NonZeroU64::MIN,
+                        ipl: match stock_ipl.as_ref() {
+                            Some(rom) => IplRequest::StockIpl(rom),
+                            None => IplRequest::OpenIpl,
+                        },
+                        mode: BootMode::Play,
+                        peripherals,
+                        initial_sram: game_save,
+                        machine_altering_options: Vec::new(),
+                    },
+                    offline_modem,
+                    initial_xband_sram: modem_save,
+                    xband_keyboard_port2,
+                };
+                let mut session = build_snes_xband_session(&modem_rom, &resolved_game, &launch)
+                    .map_err(|err| {
+                        io::Error::other(format!("Could not boot SNES XBAND session: {err:?}"))
+                    })?;
+                session.set_run_ahead(run_ahead);
+                Ok(session)
+            },
+        )
+        .map(GameRuntime::new)
+    }
+
     pub(crate) fn diagnostic_media(&self) -> crate::diagnostic_log::Media {
         use crate::diagnostic_log::{Firmware, Media};
         use sha2::{Digest, Sha256};
@@ -448,6 +814,12 @@ impl SnesStart {
             info.firmware.push(Firmware::Known(
                 "Built-in open S-SMP IPL".into(),
                 "Open IPL default".into(),
+            ));
+        }
+        if let Some(modem) = &self.xband_modem {
+            info.firmware.push(Firmware::sha256(
+                xband_profile_label(modem.spec.profile),
+                &modem.spec.sha256,
             ));
         }
         info
@@ -471,7 +843,7 @@ pub(crate) fn headless_session(
     };
     let resolved = resolve_snes_for_loader(bytes, &opts, SnesLoaderKind::Headless)
         .map_err(|err| io::Error::other(err.to_string()))?;
-    let settings = resolve_settings(config, key, &resolved, None)
+    let settings = resolve_settings(config, key, infer_region(&resolved), None)
         .map_err(|problem| io::Error::other(problem.summary))?;
     let launch = SnesLaunch {
         board: settings.board,
@@ -521,7 +893,7 @@ pub(crate) fn headless_xband_session(
     };
     let resolved_game = resolve_snes_for_loader(game_bytes, &game_opts, SnesLoaderKind::Headless)
         .map_err(|err| io::Error::other(err.to_string()))?;
-    let settings = resolve_settings(config, game_key, &resolved_game, None)
+    let settings = resolve_settings(config, game_key, infer_region(&resolved_game), None)
         .map_err(|problem| io::Error::other(problem.summary))?;
     let launch = SnesXbandLaunch {
         base: SnesLaunch {
@@ -539,7 +911,7 @@ pub(crate) fn headless_xband_session(
         },
         offline_modem,
         initial_xband_sram: None,
-        xband_keyboard_port2: keyboard_port2,
+        xband_keyboard_port2: keyboard_port2 || settings.xband_keyboard_port2,
     };
     let mut session = build_snes_xband_session(&normalized_xband.prg, &resolved_game, &launch)
         .map_err(|err| io::Error::other(format!("Could not boot SNES XBAND session: {err:?}")))?;
@@ -548,7 +920,20 @@ pub(crate) fn headless_xband_session(
 }
 
 /// Populate the Cartridge settings page for a SNES image.
-pub(crate) fn cartridge_page(page: &mut CartridgePage, source: &Source, bytes: &[u8]) {
+pub(crate) fn cartridge_page(
+    page: &mut CartridgePage,
+    source: &Source,
+    bytes: &[u8],
+    remembered_xband: Option<String>,
+) {
+    let ext = source.game_path().extension().and_then(|e| e.to_str());
+    if let Some((_, spec)) = identify_snes_xband(bytes, ext) {
+        page.xband = Some((
+            format!("{} · {}", source.title(), xband_profile_label(spec.profile)),
+            remembered_xband.unwrap_or_else(|| "None selected".into()),
+        ));
+        return;
+    }
     let opts = load_options(source);
     match resolve_snes_for_loader(bytes, &opts, SnesLoaderKind::Desktop) {
         Ok(resolved) => {
@@ -576,6 +961,13 @@ pub(crate) fn cartridge_page(page: &mut CartridgePage, source: &Source, bytes: &
 
 /// Short board summary shown in the library details Technical section.
 pub(crate) fn describe_board_short(source: &Source, bytes: &[u8]) -> Option<String> {
+    let ext = source.game_path().extension().and_then(|e| e.to_str());
+    if let Some((_, spec)) = identify_snes_xband(bytes, ext) {
+        return Some(format!(
+            "SNES {} · 64 KiB battery SRAM",
+            xband_profile_label(spec.profile)
+        ));
+    }
     let opts = load_options(source);
     let resolved = resolve_snes_for_loader(bytes, &opts, SnesLoaderKind::Desktop).ok()?;
     let mapper = mapper_name(resolved.board.mapper);

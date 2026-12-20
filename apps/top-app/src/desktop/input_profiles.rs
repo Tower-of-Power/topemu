@@ -210,7 +210,10 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                             | Profile::NeoGeoKizuna4p
                             | Profile::NeoGeoDial
                     ),
-                    System::Snes => matches!(p, Profile::SnesPad | Profile::SnesMultitap),
+                    System::Snes => matches!(
+                        p,
+                        Profile::SnesPad | Profile::SnesMultitap | Profile::XbandKeyboard
+                    ),
                     System::NeoGeoCd
                     | System::Atari2600
                     | System::NeoGeoPocket
