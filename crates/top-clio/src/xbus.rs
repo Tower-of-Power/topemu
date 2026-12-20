@@ -5,7 +5,10 @@ use crate::Clio;
 
 pub(crate) const ARMCTL: u32 = 1 << 7;
 const ARMCTLRQ: u32 = 1 << 6;
-const EXP_RW: u32 = (1 << 11) | (1 << 9);
+const DMAWR: u32 = 1 << 9;
+const DMAACT: u32 = 1 << 10;
+const DMAON: u32 = 1 << 11;
+const EXP_RW: u32 = DMAON | DMAWR;
 const DPR: u16 = 1 << 15;
 const OLD_DPR: u16 = 1 << 14;
 
@@ -47,6 +50,62 @@ impl Clio {
         self.state.dev_sel = 0;
         self.state.xfrcnt = 0;
         self.state.type0_4 = 0;
+    }
+
+    /// Returns whether XBUS DMA is enabled in both `EXPCTL.DMAON` (bit 11) and
+    /// `DMAREQEN` bit 20 (`CLIO` §4 note 13).
+    #[must_use]
+    pub const fn xbus_dma_requested(&self) -> bool {
+        (self.state.exp_ctl & DMAON) != 0 && (self.state.dma_req_en & (1 << 20)) != 0
+    }
+
+    /// Returns whether XBUS DMA direction is RAM-to-XBUS (`EXPCTL.DMAWR` bit 9).
+    #[must_use]
+    pub const fn xbus_dma_write(&self) -> bool {
+        (self.state.exp_ctl & DMAWR) != 0
+    }
+
+    /// Returns the latched XBUS device selection byte (`0x0500`).
+    #[must_use]
+    pub const fn xbus_dev_sel(&self) -> u8 {
+        self.state.dev_sel
+    }
+
+    /// Returns the programmed XBUS timing register (`TYPE0_4`, `0x0408`).
+    #[must_use]
+    pub const fn xbus_type0_4(&self) -> u32 {
+        self.state.type0_4
+    }
+
+    /// Returns the remaining 24-bit XBUS DMA byte count (`XFRCNT`, `0x040C`).
+    #[must_use]
+    pub const fn xbus_xfrcnt(&self) -> u32 {
+        self.state.xfrcnt
+    }
+
+    /// Updates `XFRCNT` (`0x040C`) masked to its 24-bit hardware width.
+    pub fn set_xbus_xfrcnt(&mut self, count: u32) {
+        self.state.xfrcnt = count & crate::state::XFRCNT_MASK;
+    }
+
+    /// Updates CLIO's `DMAACT` (bit 10) and `ARMCTL`/`ARMCTLRQ` (bits 7..=6)
+    /// when board-level XBUS DMA takes or releases bus ownership.
+    pub fn set_xbus_dma_active(&mut self, active: bool) {
+        if active {
+            self.state.exp_ctl |= DMAACT;
+            self.state.exp_ctl &= !ARMCTL;
+        } else {
+            self.state.exp_ctl &= !(DMAACT | ARMCTLRQ);
+            self.state.exp_ctl |= ARMCTL;
+        }
+    }
+
+    /// Completes or cancels XBUS DMA by clearing `DMAON`, `DMAACT`, `ARMCTLRQ`,
+    /// and `DMAREQEN` bit 20 while restoring `ARMCTL`.
+    pub fn finish_xbus_dma(&mut self) {
+        self.state.exp_ctl &= !(DMAON | DMAACT | ARMCTLRQ);
+        self.state.exp_ctl |= ARMCTL;
+        self.state.dma_req_en &= !(1 << 20);
     }
 
     /// Captures a media-change device address. Returns true if a latch was

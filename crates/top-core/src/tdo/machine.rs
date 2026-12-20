@@ -19,20 +19,23 @@ use super::{
     config::{TdoBootError, TdoConfig, TdoFirmware},
     pbus_chain::TdoPbusState,
     state::{TdoParameters, TdoScalars},
+    xbus::{MeiDrive, TRAY_OP_CLOSE, TRAY_OP_CLOSE_EMPTY, TRAY_OP_OPEN, TdoDisc, XbusFabric},
 };
 use crate::{
     System,
     exec::{Composition, Exec, Execution, Resource, ResourceTable, TableKind},
 };
 
-pub(super) const POLICY: &[u8] = b"tdo/epoch-2/tie-2";
-pub(super) const BEHAVIOUR_EPOCH: u32 = 2;
+pub(super) const POLICY: &[u8] = b"tdo/epoch-3/tie-3";
+pub(super) const BEHAVIOUR_EPOCH: u32 = 3;
 pub(super) const ARM_MASTER_ID: MasterId = 0;
 /// Physical bus master for MADAM's player-port DMA channel.
 pub const PBUS_MASTER_ID: MasterId = 1;
+/// Bus master ID attributed to MADAM/CLIO XBUS DMA physical RAM accesses.
+pub const XBUS_DMA_MASTER_ID: MasterId = 2;
 
 pub(super) static TABLE: ResourceTable =
-    ResourceTable::exact::<2, { Resource::Global as usize + 1 }>(|seed| {
+    ResourceTable::exact::<3, { Resource::Global as usize + 1 }>(|seed| {
         top_state::xxh64(seed, POLICY)
     });
 static AUDIT_TABLE: ResourceTable = ResourceTable {
@@ -89,6 +92,10 @@ impl TdoMachine {
             next = next.min(board.soft_reset_at);
         }
 
+        if let Some(tray_at) = self.bus.drive.next_tray_event() {
+            next = next.min(tray_at);
+        }
+
         let timer_b = self.bus.clio.ticks_until_next_timer_step();
         let next_timer = board
             .b_tick_epoch
@@ -110,6 +117,11 @@ impl TdoMachine {
         }
         if let Some(edge) = self.next_pbus_dma_tick(cursor) {
             next = next.min(edge);
+        }
+
+        let dipir_ok = self.bus.clio.dipir_allows_dma(self.bus.clio.xbus_dev_sel());
+        if let Some(dma_at) = self.bus.xbus.next_dma_beat(&self.bus.drive, dipir_ok) {
+            next = next.min(dma_at);
         }
 
         if let Some(arm_edge) = self.next_arm_tick() {
@@ -280,9 +292,16 @@ impl TdoMachine {
             }
             let at = next.max(cursor);
 
-            // Step 1: deferred soft reset due at `at` applies before autonomous work.
+            // Step 1: deferred soft reset and scheduled host tray/media changes
+            // due at `at` apply before autonomous device work (ADR-0026 step 1).
             if self.bus.board.pending_soft_reset && self.bus.board.soft_reset_at <= at {
                 self.apply_reset_at(at, false);
+            }
+            if self.bus.drive.apply_due_tray(at) {
+                self.bus.fence_xbus_dma();
+                self.bus
+                    .clio
+                    .set_exint(self.bus.xbus.exint_asserted(&self.bus.drive));
             }
 
             // Step 2: advance CLIO timers, VINT comparators, PCSC -> MADAM HCNT = 1,
@@ -292,14 +311,18 @@ impl TdoMachine {
                 self.apply_reset_at(at, true);
             }
 
-            // Step 3: publish due drive status replies for surviving generation.
-            self.bus.drive.publish_due(at);
+            // Step 3: publish due drive status/sectors/audio for surviving generation.
+            let timebase = self.bus.timebase;
+            self.bus
+                .drive
+                .publish_due(at, &mut self.bus.drive_buf, timebase);
             self.bus
                 .clio
                 .set_exint(self.bus.xbus.exint_asserted(&self.bus.drive));
 
-            // Step 4: commit granted PBUS work and resolve free slots ahead of ARM.
+            // Step 4: commit granted PBUS work and XBUS DMA beats ahead of ARM.
             self.service_pbus(run, at);
+            self.step_xbus_dma(run, at);
 
             // Step 5: run ARM60 phases due at `at` (granted strobe, in-cycle sample,
             // internal step, reset transition, or fresh cycle grant) using pre-`at` `nFIQ` history.
@@ -327,6 +350,38 @@ impl TdoMachine {
             }
 
             cursor = at.saturating_add(1);
+        }
+    }
+
+    fn step_xbus_dma<X: Exec>(&mut self, run: &mut Execution<'_, X>, at: u64) {
+        if let Some(beat) = self.bus.step_xbus_dma(at) {
+            run.count(|c| c.masters[usize::from(XBUS_DMA_MASTER_ID)].cycles += 1);
+            if X::OBSERVED {
+                run.event(
+                    XBUS_DMA_MASTER_ID,
+                    &Event::Cycle {
+                        seq: beat.seq,
+                        target: beat.target as u16,
+                        kind: beat.kind,
+                        addr: beat.addr,
+                        data: beat.word,
+                        status: beat.status,
+                        request: beat.grant,
+                        grant: beat.grant,
+                        effect: at,
+                        end: beat.end,
+                    },
+                );
+                run.probe(&ProbeEvent::After {
+                    master: XBUS_DMA_MASTER_ID,
+                    addr: beat.addr,
+                    size: Size::Long,
+                    pc: None,
+                    data: beat.word,
+                    kind: beat.kind,
+                    at,
+                });
+            }
         }
     }
 }
@@ -568,7 +623,8 @@ impl Composition for Tdo {
 }
 
 impl System<Tdo> {
-    /// Powers on a 3DO system with validated `firmware` and `config`.
+    /// Powers on a 3DO system with validated `firmware`, `config`, and an empty
+    /// closed drive tray.
     ///
     /// # Errors
     /// Returns [`TdoBootError::State`] if the state container rejects the layout.
@@ -577,7 +633,30 @@ impl System<Tdo> {
         firmware: TdoFirmware,
         instance: NonZeroU64,
     ) -> Result<Self, TdoBootError> {
-        let parameters = TdoParameters::new(config, &firmware);
+        Self::tdo_power_on_inner(config, firmware, None, instance)
+    }
+
+    /// Powers on a 3DO system with validated `firmware`, `config`, and a loaded
+    /// optical disc in the closed MEI drive tray.
+    ///
+    /// # Errors
+    /// Returns [`TdoBootError::State`] if the state container rejects the layout.
+    pub fn tdo_power_on_with_disc(
+        config: TdoConfig,
+        firmware: TdoFirmware,
+        disc: TdoDisc,
+        instance: NonZeroU64,
+    ) -> Result<Self, TdoBootError> {
+        Self::tdo_power_on_inner(config, firmware, Some(disc), instance)
+    }
+
+    fn tdo_power_on_inner(
+        config: TdoConfig,
+        firmware: TdoFirmware,
+        disc: Option<TdoDisc>,
+        instance: NonZeroU64,
+    ) -> Result<Self, TdoBootError> {
+        let parameters = TdoParameters::new(config, &firmware, disc.as_ref());
         let identity = MachineIdentity {
             fingerprint: parameters.fingerprint(),
             behaviour_epoch: BEHAVIOUR_EPOCH,
@@ -587,12 +666,80 @@ impl System<Tdo> {
         };
         let machine = TdoMachine {
             arm: Arm60::new(TdoMachine::arm_config()),
-            bus: TdoBus::power_on(config, firmware),
+            bus: TdoBus::power_on(config, firmware, disc),
             parameters,
         };
         let mut synced = Synced::new(machine, instance, &identity).map_err(TdoBootError::State)?;
         synced.set_cut(Time::tdo(0));
         Ok(Self::new(synced))
+    }
+
+    /// Opens the MEI CD drive tray immediately, incrementing `media_generation`
+    /// and fencing any in-flight XBUS DMA.
+    pub fn tdo_open_tray(&mut self) {
+        self.machine.sys.bus.drive.open_tray_now();
+        self.machine.sys.bus.fence_xbus_dma();
+        let exint = self
+            .machine
+            .sys
+            .bus
+            .xbus
+            .exint_asserted(&self.machine.sys.bus.drive);
+        self.machine.sys.bus.clio.set_exint(exint);
+    }
+
+    /// Closes the MEI CD drive tray immediately, mounting any staged disc or
+    /// remaining empty if none is staged.
+    pub fn tdo_close_tray(&mut self) {
+        self.machine.sys.bus.drive.close_tray_now(false);
+        self.machine.sys.bus.fence_xbus_dma();
+        let exint = self
+            .machine
+            .sys
+            .bus
+            .xbus
+            .exint_asserted(&self.machine.sys.bus.drive);
+        self.machine.sys.bus.clio.set_exint(exint);
+    }
+
+    /// Closes the MEI CD drive tray empty, keeping disc presence and spindle clear.
+    pub fn tdo_close_tray_empty(&mut self) {
+        self.machine.sys.bus.drive.close_tray_now(true);
+        self.machine.sys.bus.fence_xbus_dma();
+        let exint = self
+            .machine
+            .sys
+            .bus
+            .xbus
+            .exint_asserted(&self.machine.sys.bus.drive);
+        self.machine.sys.bus.clio.set_exint(exint);
+    }
+
+    /// Schedules a host tray-open event to apply in ADR-0026 Step 1 at tick `at`.
+    pub fn tdo_schedule_tray_open(&mut self, at: u64) {
+        self.machine
+            .sys
+            .bus
+            .drive
+            .schedule_tray_op(TRAY_OP_OPEN, at);
+    }
+
+    /// Schedules a host tray-close event to apply in ADR-0026 Step 1 at tick `at`.
+    pub fn tdo_schedule_tray_close(&mut self, at: u64) {
+        self.machine
+            .sys
+            .bus
+            .drive
+            .schedule_tray_op(TRAY_OP_CLOSE, at);
+    }
+
+    /// Schedules a host empty tray-close event to apply in ADR-0026 Step 1 at tick `at`.
+    pub fn tdo_schedule_tray_close_empty(&mut self, at: u64) {
+        self.machine
+            .sys
+            .bus
+            .drive
+            .schedule_tray_op(TRAY_OP_CLOSE_EMPTY, at);
     }
 
     /// Returns the live ARM60 scalar state (registers, CPSR, SPSRs, pipeline).
@@ -695,5 +842,24 @@ impl System<Tdo> {
     #[must_use]
     pub fn tdo_nvram(&self) -> &[u8] {
         self.machine.sys.bus.nvram.bytes()
+    }
+
+    /// Passive read-only view of the XBUS expansion fabric.
+    #[must_use]
+    pub const fn tdo_xbus(&self) -> &XbusFabric {
+        &self.machine.sys.bus.xbus
+    }
+
+    /// Passive read-only view of the MEI CD-ROM drive (status/data FIFO lengths,
+    /// generation, motion state, and poll flags without side effects).
+    #[must_use]
+    pub const fn tdo_drive(&self) -> &MeiDrive {
+        &self.machine.sys.bus.drive
+    }
+
+    /// Passive read-only view of the MEI drive's 32 KiB staged sector buffer.
+    #[must_use]
+    pub fn tdo_drive_buffer(&self) -> &[u8] {
+        self.machine.sys.bus.drive_buf.bytes()
     }
 }
