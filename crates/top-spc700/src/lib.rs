@@ -790,10 +790,11 @@ extern crate alloc;
 mod alu;
 mod cpu;
 mod decode;
+pub mod disassemble;
 mod smp;
 
 pub use cpu::{Access, Bus, Cpu, Cycle, Halt, Registers};
-pub use smp::{DspPort, RamDisable, Smp, Timing};
+pub use smp::{Aram, DspPort, RamDisable, Smp, SmpState, Timing};
 
 #[cfg(test)]
 mod tests;

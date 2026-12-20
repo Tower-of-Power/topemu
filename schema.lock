@@ -199,3 +199,4 @@
 4e474352 5 cd538e6eaa94d05a
 4e474d56 2 dd556092922bdcfd
 534e4553 1 5a2b53bb714f48ee
+# SNES v2 adds the APU continuation, ARAM, HDMA, and raster witness. Pin its digest in the consolidated M-SNES check.

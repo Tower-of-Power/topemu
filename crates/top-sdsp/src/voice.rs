@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 
-use super::{Dsp, ENDX, SOFT_RESET, Transfer, clip16, rate_fires, read_aram, scale, wrap16};
+use super::{
+    Aram, Dsp, ENDX, SOFT_RESET, Transfer, TransferKind, clip16, rate_fires, scale, wrap16,
+};
+use top_state::{pod_enum, pod_struct};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum VoiceStage {
@@ -61,7 +64,7 @@ pub(super) struct Voice {
     brr_address: u16,
     brr_offset: u16,
     ring: [i16; 12],
-    write_pos: usize,
+    write_pos: u8,
     interp_pos: u16,
     key_delay: u8,
     envelope: Envelope,
@@ -83,7 +86,22 @@ impl Default for Voice {
     }
 }
 
+pod_struct!(Voice {
+    1 => brr_address: u16, 2 => brr_offset: u16, 3 => ring: [i16; 12],
+    4 => write_pos: u8, 5 => interp_pos: u16, 6 => key_delay: u8,
+    7 => envelope: Envelope, 8 => env_output: u8,
+});
+
 impl Voice {
+    pub(super) fn valid(&self) -> bool {
+        self.write_pos < 12
+            && matches!(self.brr_offset, 1 | 3 | 5 | 7)
+            && self.key_delay <= 5
+            && self.interp_pos <= 0x7fff
+            && (0..=0x7ff).contains(&self.envelope.level)
+            && (-32..=0xfff).contains(&self.envelope.previous_unclamped)
+    }
+
     fn key_on_startup(&mut self, next_brr_address: u16) {
         if self.key_delay == 5 {
             self.brr_address = next_brr_address;
@@ -97,15 +115,16 @@ impl Voice {
     }
 
     fn interpolate(&self) -> i16 {
-        interpolate(&self.ring, self.write_pos, self.interp_pos)
+        interpolate(&self.ring, usize::from(self.write_pos), self.interp_pos)
     }
 
     fn decode(&mut self, header: u8, data: [u8; 2]) {
         for byte in data {
             for nibble in [byte >> 4, byte & 15] {
-                let previous = i32::from(self.ring[(self.write_pos + 11) % 12] >> 1);
-                let older = i32::from(self.ring[(self.write_pos + 10) % 12] >> 1);
-                self.ring[self.write_pos] = decode_nibble(header, nibble, previous, older);
+                let previous = i32::from(self.ring[usize::from((self.write_pos + 11) % 12)] >> 1);
+                let older = i32::from(self.ring[usize::from((self.write_pos + 10) % 12)] >> 1);
+                self.ring[usize::from(self.write_pos)] =
+                    decode_nibble(header, nibble, previous, older);
                 self.write_pos = (self.write_pos + 1) % 12;
             }
         }
@@ -119,7 +138,7 @@ impl Dsp {
         self.pipe.source_number = self.registers[voice * 16 + 4];
     }
 
-    pub(super) fn begin_directory(&self, voice: usize, aram: &[u8]) -> Transfer {
+    pub(super) fn begin_directory(&self, voice: usize, aram: &(impl Aram + ?Sized)) -> Transfer {
         let address = self
             .pipe
             .sample_address
@@ -128,10 +147,12 @@ impl Dsp {
             } else {
                 0
             });
-        Transfer::Directory {
-            high_address: address.wrapping_add(1),
-            low: read_aram(aram, address),
-            voice,
+        Transfer {
+            kind: TransferKind::Directory,
+            address: address.wrapping_add(1),
+            data: [aram.read_byte(address), 0],
+            index: u8::try_from(voice).unwrap_or_default(),
+            ..Transfer::default()
         }
     }
 
@@ -139,12 +160,14 @@ impl Dsp {
         self.pipe.pitch |= i32::from(self.registers[voice * 16 + 3] & 0x3f) << 8;
     }
 
-    pub(super) fn begin_brr(&mut self, voice: usize, aram: &[u8]) -> Transfer {
+    pub(super) fn begin_brr(&mut self, voice: usize, aram: &(impl Aram + ?Sized)) -> Transfer {
         let state = &self.voice[voice];
-        self.pipe.brr_header = read_aram(aram, state.brr_address);
-        Transfer::BrrData {
+        self.pipe.brr_header = aram.read_byte(state.brr_address);
+        Transfer {
+            kind: TransferKind::BrrData,
             address: state.brr_address.wrapping_add(state.brr_offset),
-            voice,
+            index: u8::try_from(voice).unwrap_or_default(),
+            ..Transfer::default()
         }
     }
 
@@ -194,13 +217,13 @@ impl Dsp {
         }
     }
 
-    pub(super) fn decode_and_mix_left(&mut self, voice: usize, aram: &[u8]) {
+    pub(super) fn decode_and_mix_left(&mut self, voice: usize, aram: &(impl Aram + ?Sized)) {
         let state = &mut self.voice[voice];
         let pipe = &mut self.pipe;
         pipe.looped = 0;
         if state.interp_pos >= 0x4000 {
             let address = state.brr_address.wrapping_add(state.brr_offset + 1);
-            state.decode(pipe.brr_header, [pipe.brr_data, read_aram(aram, address)]);
+            state.decode(pipe.brr_header, [pipe.brr_data, aram.read_byte(address)]);
             state.brr_offset += 2;
             if state.brr_offset == 9 {
                 state.brr_offset = 1;
@@ -280,6 +303,11 @@ struct Envelope {
     level: i32,
     previous_unclamped: i32,
 }
+
+pod_enum!(EnvelopeMode: u8 { Release = 0, Attack = 1, Decay = 2, Sustain = 3 });
+pod_struct!(Envelope {
+    1 => mode: EnvelopeMode, 2 => level: i32, 3 => previous_unclamped: i32,
+});
 
 impl Envelope {
     fn advance(&mut self, counter: u16, adsr1: u8, adsr2: u8, gain: u8) {

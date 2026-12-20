@@ -1,0 +1,191 @@
+// SPDX-License-Identifier: MPL-2.0
+//! SNES S-SMP and S-DSP composition, used on the named SNES board rows.
+//!
+//! S-CPU $2140–$217F mirrors four duplex latches at S-SMP $F4–$F7.
+//! S-SMP $F1 clears the inbound pairs and controls the $FFC0–$FFFF overlay.
+//!
+//! 1. The ceramic resonator provides a DSP ARAM slot every 12 ticks, a
+//!    two-slot DSP step every 24 ticks, and one pair per 32 steps [1, 2].
+//! 2. Main writes through tick 12 of a port window are visible in that
+//!    window. Later writes mature at tick 24. A port read samples at the
+//!    midpoint of the last window of its bus cycle, after tied main writes.
+//!    Rollover precedes any tied S-SMP clear and main strobe [1, 3].
+//! 3. The global scheduler applies each edge in order with lookahead off.
+//!    Both CPU and DMA/HDMA B-bus strobes use the same machine I/O decode [1].
+//! 4. Warm reset clears the latches and restarts the local phases. ARAM and
+//!    the absolute clock and audio grid continue across reset [1–3].
+//!
+//! Physical port transition hazards and ARAM contention remain provisional
+//! (U-1551, U-1558). Slot ordering follows the deterministic ADR contract.
+//!
+//! [1] `docs/adr/0028-snes-family.md` §§1, 3, 6 (binding contract).
+//! [2] `crates/top-sdsp/src/lib.rs` §1 (DSP schedule).
+//! [3] `crates/top-spc700/src/lib.rs` §§2–5 (SMP timing and interconnect).
+
+use super::audio::AudioClock;
+use top_audio::SnesMixer;
+use top_sdsp::{Dsp, SampleStems};
+use top_spc700::{Access, Cycle, DspPort, RamDisable, Smp, SmpState};
+use top_state::{MemBlock, MemClass, MemId, pod_struct};
+
+const SLOT_TICKS: u64 = 12;
+const WINDOW_TICKS: u64 = 24;
+const PORTS: core::ops::RangeInclusive<u16> = 0xf4..=0xf7;
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct ApuPhase {
+    origin: u64,
+    cycle_start: u64,
+    sampled_port: Option<u8>,
+    stems: SampleStems,
+}
+
+pod_struct!(ApuPhase {
+    1 => origin: u64, 2 => cycle_start: u64, 3 => sampled_port: Option<u8>,
+    4 => stems: SampleStems,
+});
+
+pub(super) struct Apu {
+    pub(super) smp: Smp<MemBlock>,
+    pub(super) dsp: Dsp,
+}
+
+impl Apu {
+    pub(super) fn new(ipl: [u8; 64]) -> Self {
+        let aram = MemBlock::new(
+            MemId {
+                path: [0; 4],
+                key: 3,
+            },
+            MemClass::Volatile,
+            0x1_0000,
+        );
+        Self {
+            smp: Smp::with_aram(ipl, RamDisable::Ignored, aram),
+            dsp: Dsp::new(),
+        }
+    }
+
+    pub(super) fn reset(&mut self, phase: &mut ApuPhase, next_apu: u64) {
+        self.smp.reset();
+        self.dsp.reset();
+        *phase = ApuPhase {
+            origin: next_apu,
+            cycle_start: next_apu,
+            ..ApuPhase::default()
+        };
+    }
+
+    pub(super) fn peek(&self, address: u16) -> u8 {
+        self.smp
+            .peek(address, |register| self.dsp.peek_register(register))
+    }
+
+    pub(super) fn main_write(
+        &mut self,
+        phase: ApuPhase,
+        clock: AudioClock,
+        master: u64,
+        register: u16,
+        value: u8,
+    ) {
+        let position = u128::from(master) * u128::from(clock.master);
+        let origin = u128::from(phase.origin) * u128::from(clock.apu);
+        let offset = position.saturating_sub(origin) % u128::from(WINDOW_TICKS * clock.apu);
+        let late = offset > u128::from(SLOT_TICKS * clock.apu);
+        self.smp
+            .cpu_port_write(register, value, if late { 2 } else { 0 });
+    }
+
+    fn cycle_ticks(&self) -> u64 {
+        u64::from(self.smp.next_timing().input_clocks) * SLOT_TICKS
+    }
+
+    pub(super) fn pending_pc(&self, phase: ApuPhase, edge: u64) -> Option<u16> {
+        let cpu = self.smp.cpu();
+        (edge - phase.cycle_start == self.cycle_ticks()
+            && cpu.instruction_boundary()
+            && cpu.halted().is_none())
+        .then(|| cpu.registers().pc)
+    }
+
+    pub(super) fn tick(
+        &mut self,
+        phase: &mut ApuPhase,
+        edge: u64,
+    ) -> (Option<SampleStems>, Option<Cycle>, bool) {
+        let elapsed = edge - phase.origin;
+        if elapsed == 0 || elapsed % SLOT_TICKS != 0 {
+            return (None, None, false);
+        }
+        self.dsp.tick_aram_slot(self.smp.storage_mut());
+        let sample = self.dsp.take_sample();
+        if let Some(stems) = sample {
+            phase.stems = stems;
+        }
+        if elapsed % WINDOW_TICKS == 0 {
+            self.smp.commit_ports();
+        }
+        if edge - phase.cycle_start != self.cycle_ticks() {
+            return (sample, None, false);
+        }
+        self.smp.clock_timers(self.smp.next_timing());
+        let cycle = self
+            .smp
+            .finish_cycle(&mut DspRegisters(&mut self.dsp), phase.sampled_port.take());
+        phase.cycle_start = edge;
+        let retired = cycle.is_some() && self.smp.cpu().instruction_boundary();
+        (sample, cycle, retired)
+    }
+
+    pub(super) fn sample_port(&self, phase: &mut ApuPhase, edge: u64) {
+        if edge - phase.cycle_start + SLOT_TICKS == self.cycle_ticks()
+            && let Some(Access::Read(address)) = self.smp.cpu().request()
+            && PORTS.contains(&address)
+        {
+            phase.sampled_port = Some(self.peek(address));
+        }
+    }
+}
+
+struct DspRegisters<'a>(&'a mut Dsp);
+
+impl DspPort for DspRegisters<'_> {
+    fn read_register(&mut self, address: u8) -> u8 {
+        self.0.read_register(address)
+    }
+
+    fn write_register(&mut self, address: u8, value: u8) {
+        self.0.write_register(address, value);
+    }
+
+    fn tick(&mut self, aram: &mut [u8]) {
+        self.0.tick(aram);
+    }
+}
+
+impl ApuPhase {
+    pub(super) const fn stems(self) -> SampleStems {
+        self.stems
+    }
+
+    pub(super) fn valid(self, smp: SmpState, dsp: Dsp, frontier: u64) -> bool {
+        if !smp.valid()
+            || !dsp.valid()
+            || self.origin > self.cycle_start
+            || self.cycle_start > frontier
+        {
+            return false;
+        }
+        let slots = frontier.saturating_sub(self.origin.saturating_add(1)) / SLOT_TICKS;
+        let cycle_ticks = u64::from(smp.next_timing().input_clocks) * SLOT_TICKS;
+        let elapsed = frontier - self.cycle_start;
+        (self.cycle_start - self.origin) % WINDOW_TICKS == 0
+            && elapsed <= cycle_ticks
+            && (self.sampled_port.is_none() || elapsed > cycle_ticks - SLOT_TICKS)
+            && dsp.at_second_slot() == (slots % 2 == 1)
+            && u64::from(dsp.step()) == slots / 2 % 32
+    }
+}
+
+pub(super) type Mixer = SnesMixer;

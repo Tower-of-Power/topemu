@@ -31,6 +31,8 @@ top-mikey = { path = "../top-mikey" }
 top-suzy = { path = "../top-suzy" }
 top-6502 = { path = "../top-6502" }
 top-w65c816 = { path = "../top-w65c816" }
+top-spc700 = { path = "../top-spc700" }
+top-sdsp = { path = "../top-sdsp" }
 top-arm = { path = "../top-arm" }
 top-riot = { path = "../top-riot" }
 top-tia = { path = "../top-tia" }
@@ -41,6 +43,7 @@ sha1 = { version = "0.10", default-features = false }
 sha2 = { version = "0.10", default-features = false }
 top-bus = { path = "../top-bus" }
 top-audio = { path = "../top-audio" }
+top-gb-apu = { path = "../top-gb-apu" }
 top-m68000 = { path = "../top-m68000" }
 top-state = { path = "../top-state" }
 top-time = { path = "../top-time" }
@@ -54,6 +57,7 @@ top-psg = { path = "../top-psg" }
 top-ym2413 = { path = "../top-ym2413" }
 top-sh7604 = { path = "../top-sh7604" }
 top-sm83 = { path = "../top-sm83" }
+top-gb-ppu = { path = "../top-gb-ppu" }
 top-svp = { path = "../top-svp" }
 top-vdp = { path = "../top-vdp" }
 top-lspc = { path = "../top-lspc" }

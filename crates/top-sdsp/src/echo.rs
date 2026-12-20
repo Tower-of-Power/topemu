@@ -2,40 +2,56 @@
 
 use core::ops::Range;
 
-use super::{ECHO_WRITE_DISABLE, Transfer, clip16, read_aram, scale, wrap16, write_aram};
+use super::{Aram, ECHO_WRITE_DISABLE, Transfer, TransferKind, clip16, scale, wrap16};
+use top_state::pod_struct;
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Echo {
     page: u8,
     offset: u16,
     length: u16,
     pointer: u16,
     history: [[i16; 2]; 8],
-    position: usize,
+    position: u8,
     fir_sum: [i32; 2],
     pub(super) filtered: [i16; 2],
     send: [i16; 2],
     write_enabled: bool,
 }
 
+pod_struct!(Echo {
+    1 => page: u8, 2 => offset: u16, 3 => length: u16, 4 => pointer: u16,
+    5 => history: [[i16; 2]; 8], 6 => position: u8, 7 => fir_sum: [i32; 2],
+    8 => filtered: [i16; 2], 9 => send: [i16; 2], 10 => write_enabled: bool,
+});
+
 impl Echo {
+    pub(super) fn valid(&self) -> bool {
+        self.position < 8
+            && self.offset <= 30_720
+            && self.length <= 30_720
+            && self.fir_sum.iter().all(|sum| sum.unsigned_abs() <= 262_144)
+    }
+
     pub(super) fn begin_sample(&mut self) {
         self.pointer = (u16::from(self.page) << 8).wrapping_add(self.offset);
         self.position = (self.position + 1) & 7;
         self.fir_sum = [0; 2];
     }
 
-    pub(super) fn begin_read(&self, channel: usize, aram: &[u8]) -> Transfer {
+    pub(super) fn begin_read(&self, channel: usize, aram: &(impl Aram + ?Sized)) -> Transfer {
         let address = self.channel_address(channel);
-        Transfer::EchoRead {
-            high_address: address.wrapping_add(1),
-            low: read_aram(aram, address),
-            channel,
+        Transfer {
+            kind: TransferKind::EchoRead,
+            address: address.wrapping_add(1),
+            data: [aram.read_byte(address), 0],
+            index: u8::try_from(channel).unwrap_or_default(),
+            ..Transfer::default()
         }
     }
 
     pub(super) fn finish_read(&mut self, channel: usize, word: [u8; 2]) {
-        self.history[self.position][channel] = i16::from_le_bytes(word) >> 1;
+        self.history[usize::from(self.position)][channel] = i16::from_le_bytes(word) >> 1;
     }
 
     pub(super) fn accumulate_taps(&mut self, registers: &[u8; 128], taps: Range<usize>) {
@@ -57,7 +73,8 @@ impl Echo {
 
     fn tap(&self, tap: usize, registers: &[u8; 128]) -> [i32; 2] {
         let gain = i32::from(i8::from_ne_bytes([registers[tap * 16 + 15]]));
-        self.history[(self.position + tap + 1) & 7].map(|sample| (i32::from(sample) * gain) >> 6)
+        self.history[(usize::from(self.position) + tap + 1) & 7]
+            .map(|sample| (i32::from(sample) * gain) >> 6)
     }
 
     pub(super) fn add_send(&mut self, channel: usize, amp: i32) {
@@ -86,17 +103,18 @@ impl Echo {
         }
     }
 
-    pub(super) fn begin_write(&self, channel: usize, aram: &mut [u8]) -> Transfer {
+    pub(super) fn begin_write(&self, channel: usize, aram: &mut (impl Aram + ?Sized)) -> Transfer {
         let address = self.channel_address(channel);
         let word = self.send[channel].to_le_bytes();
         if self.write_enabled {
-            write_aram(aram, address, word[0]);
+            aram.write_byte(address, word[0]);
         }
-        Transfer::EchoWrite {
+        Transfer {
+            kind: TransferKind::EchoWrite,
             address,
-            word,
+            data: word,
             enabled: self.write_enabled,
-            channel,
+            index: u8::try_from(channel).unwrap_or_default(),
         }
     }
 

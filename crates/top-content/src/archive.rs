@@ -947,6 +947,42 @@ mod tests {
     }
 
     #[test]
+    fn lynx_resolver_shared_across_consumers_and_archives() {
+        use top_cart::lynx::{ResolveOptions, resolve};
+
+        let mut image = vec![0; 64];
+        image[..10].copy_from_slice(&[b'L', b'Y', b'N', b'X', 0, 1, 0, 0, 1, 0]);
+        image.extend_from_slice(&[0x42; 900]);
+
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let loose = dir.path().join("test.lnx");
+        fs::write(&loose, &image).unwrap();
+        let archive = dir.path().join("test.zip");
+        let mut zip = ZipWriter::new(File::create(&archive).unwrap());
+        zip.start_file("nested/test.lnx", SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(&image).unwrap();
+        zip.finish().unwrap();
+
+        let scan = ArchiveFormat::Zip
+            .scan_library(File::open(&archive).unwrap(), || false)
+            .unwrap();
+        assert_eq!(scan.members.len(), 1);
+        let id = &scan.members[0].id;
+        let member = Source::archive_member(archive, id.index(), id.name().to_owned());
+        let (member_bytes, _, family) = member.read_family(FamilyChoice::Auto, None).unwrap();
+        assert_eq!(family.family, crate::Family::Lynx);
+        let (loose_bytes, _, _) = Source::file(loose)
+            .read_family(FamilyChoice::Auto, None)
+            .unwrap();
+
+        let options = ResolveOptions::default();
+        let pathless = resolve(&image, options).unwrap();
+        assert_eq!(resolve(&loose_bytes, options).unwrap(), pathless);
+        assert_eq!(resolve(&member_bytes, options).unwrap(), pathless);
+    }
+
+    #[test]
     fn atari_mapper_suffix_is_an_archive_candidate() {
         assert!(rom_member("nested/title.F8s"));
         let bytes = [0x02; 8192];

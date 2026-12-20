@@ -3201,6 +3201,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-ay"
+version = "0.1.0"
+
+[[package]]
 name = "top-bench"
 version = "0.1.0"
 dependencies = [
@@ -3229,6 +3233,7 @@ name = "top-cart"
 version = "0.1.0"
 dependencies = [
  "sha1",
+ "sha2 0.10.9",
  "top-bus",
  "top-cheats",
  "top-state",
@@ -3278,6 +3283,8 @@ dependencies = [
  "top-bus",
  "top-cart",
  "top-cheats",
+ "top-gb-apu",
+ "top-gb-ppu",
  "top-io",
  "top-k2ge",
  "top-lspc",
@@ -3323,10 +3330,18 @@ version = "0.1.0"
 [[package]]
 name = "top-gb-apu"
 version = "0.1.0"
+dependencies = [
+ "top-state",
+]
 
 [[package]]
 name = "top-gb-ppu"
 version = "0.1.0"
+dependencies = [
+ "top-bus",
+ "top-state",
+ "top-time",
+]
 
 [[package]]
 name = "top-gfx"

@@ -9,3 +9,6 @@ description = "Game Boy family audio processing unit (DMG, CGB, AGB) for TopEmu"
 
 [lints]
 workspace = true
+
+[dependencies]
+top-state = { path = "../top-state" }

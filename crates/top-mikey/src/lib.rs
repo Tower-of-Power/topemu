@@ -1053,5 +1053,7 @@
 
 mod audio;
 mod mikey;
+mod uart;
 pub use audio::{AUDIO_CHUNK, AUDIO_VERSION, Audio};
-pub use mikey::{CHUNK, CartPins, Edges, Mikey, VERSION};
+pub use mikey::{CHUNK, CartPins, Edges, Mikey, MikeyState, VERSION};
+pub use uart::{UART_CHUNK, UART_VERSION, Uart};

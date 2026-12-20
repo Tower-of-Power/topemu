@@ -131,7 +131,7 @@ CHIP_CRATES = {
     # decoder differ (see its header).
     "top-cortexm",
     # NES / Famicom chips (M-NES): foundation deps only.
-    "top-ppu", "top-apu",
+    "top-ppu", "top-apu", "top-ay",
     # Game Boy / Game Boy Color chips (M-GB): foundation deps only.
     "top-sm83", "top-gb-ppu", "top-gb-apu",
     # Atari Lynx chips (M-LYNX): foundation deps only.

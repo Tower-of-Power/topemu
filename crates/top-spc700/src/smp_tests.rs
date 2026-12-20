@@ -76,14 +76,14 @@ fn timer_enable_only_resets_on_rising_edge() {
         assert_eq!(smp.read(address, &mut dsp), 15);
         assert_eq!(smp.read(address, &mut dsp), 0);
     }
-    for timer in &mut smp.timers {
+    for timer in &mut smp.state.timers {
         timer.phase = 4;
         timer.stage1 = true;
         timer.divider = 7;
         timer.output = 4;
     }
     smp.write(0xf1, 0x87, &mut dsp);
-    for timer in &mut smp.timers {
+    for timer in &mut smp.state.timers {
         assert_eq!(
             (timer.divider, timer.output, timer.phase, timer.stage1),
             (0, 0, 4, true)
@@ -93,7 +93,7 @@ fn timer_enable_only_resets_on_rising_edge() {
     }
     smp.write(0xf1, 0x87, &mut dsp);
     smp.write(0xf1, 0x80, &mut dsp);
-    for timer in smp.timers {
+    for timer in smp.state.timers {
         assert_eq!(
             (timer.divider, timer.output, timer.phase, timer.stage1),
             (7, 4, 4, true)
@@ -101,7 +101,8 @@ fn timer_enable_only_resets_on_rising_edge() {
     }
     smp.write(0xf1, 0x87, &mut dsp);
     assert!(
-        smp.timers
+        smp.state
+            .timers
             .iter()
             .all(|timer| timer.divider == 0 && timer.output == 0)
     );
@@ -118,15 +119,15 @@ fn timer_read_clear_before_at_and_after_edge() {
         let mut dsp = Dsp::default();
         smp.write(0xf1, 4, &mut dsp);
         smp.write(0xfc, 1, &mut dsp);
-        smp.timers[2].phase = phase;
-        smp.timers[2].stage1 = true;
+        smp.state.timers[2].phase = phase;
+        smp.state.timers[2].stage1 = true;
         assert_eq!(
             step_instruction(&mut smp, &mut dsp),
             Cycle::Read(0xff, expected)
         );
-        assert_eq!(smp.timers[2].output, 0);
+        assert_eq!(smp.state.timers[2].output, 0);
         assert!(smp.step_cycle(&mut dsp).is_some());
-        assert_eq!(smp.timers[2].output, u8::from(phase == 8));
+        assert_eq!(smp.state.timers[2].output, u8::from(phase == 8));
     }
 }
 
@@ -143,7 +144,7 @@ fn timer_dummy_read_occurs_only_for_ordinary_store() {
             step_instruction(&mut smp, &mut dsp);
         }
         assert_eq!(step_instruction(&mut smp, &mut dsp), Cycle::Write(0xff, 0));
-        assert_eq!(smp.timers[2].output, expected_output);
+        assert_eq!(smp.state.timers[2].output, expected_output);
     }
 }
 
@@ -155,34 +156,40 @@ fn test_timer_gate_and_live_target_wrap() {
         smp.write(0xf1, 4, &mut dsp);
         smp.write(0xfc, 1, &mut dsp);
         smp.write(0xf0, disable, &mut dsp);
-        assert_eq!(smp.timers[2].output, 0);
+        assert_eq!(smp.state.timers[2].output, 0);
         smp.write(0xf0, 0x0a, &mut dsp);
-        smp.timers[2].stage1 = true;
-        smp.cpu = Cpu::new(Registers {
+        smp.state.timers[2].stage1 = true;
+        smp.state.cpu = Cpu::new(Registers {
             psw: P,
             ..Registers::default()
         });
         smp.write(0xf0, disable, &mut dsp);
         assert_eq!(
-            (smp.test, smp.aram()[0xf0], smp.timers[2].output),
+            (smp.state.test, smp.aram()[0xf0], smp.state.timers[2].output),
             (0x0a, disable, 0)
         );
-        smp.cpu = Cpu::new(Registers::default());
+        smp.state.cpu = Cpu::new(Registers::default());
         smp.write(0xf0, disable, &mut dsp);
-        assert_eq!(smp.timers[2].output, 1);
+        assert_eq!(smp.state.timers[2].output, 1);
     }
 
     let mut smp = smp_with_program(&[0]);
     let mut dsp = Dsp::default();
     smp.write(0xf1, 4, &mut dsp);
-    smp.timers[2].divider = 5;
+    smp.state.timers[2].divider = 5;
     smp.write(0xfc, 2, &mut dsp);
     for _ in 1..(256 - 5 + 2) {
-        smp.timers[2].falling_edge();
+        smp.state.timers[2].falling_edge();
     }
-    assert_eq!((smp.timers[2].divider, smp.timers[2].output), (1, 0));
-    smp.timers[2].falling_edge();
-    assert_eq!((smp.timers[2].divider, smp.timers[2].output), (0, 1));
+    assert_eq!(
+        (smp.state.timers[2].divider, smp.state.timers[2].output),
+        (1, 0)
+    );
+    smp.state.timers[2].falling_edge();
+    assert_eq!(
+        (smp.state.timers[2].divider, smp.state.timers[2].output),
+        (0, 1)
+    );
 }
 
 #[test]
@@ -206,12 +213,12 @@ fn bidirectional_ports_clear_by_pair_and_delay_late_writes() {
     );
 
     smp.write(0xf1, 0x10, &mut dsp);
-    assert_eq!(smp.cpu_to_smp, [0, 0, 0x82, 0x83]);
+    assert_eq!(smp.state.cpu_to_smp, [0, 0, 0x82, 0x83]);
     smp.write(0xf1, 0x20, &mut dsp);
-    assert_eq!(smp.cpu_to_smp, [0; 4]);
-    assert_eq!(smp.smp_to_cpu, [0x20, 0x21, 0x22, 0x23]);
+    assert_eq!(smp.state.cpu_to_smp, [0; 4]);
+    assert_eq!(smp.state.smp_to_cpu, [0x20, 0x21, 0x22, 0x23]);
     smp.reset();
-    assert_eq!(smp.smp_to_cpu, [0; 4]);
+    assert_eq!(smp.state.smp_to_cpu, [0; 4]);
 }
 
 #[test]
@@ -304,12 +311,12 @@ fn dsp_keeps_clocking_through_sleep_stop_and_slow_cycles() {
         step_instruction(&mut smp, &mut dsp);
         assert_eq!(smp.cpu().halted(), Some(halt));
         assert_eq!(dsp.ticks, 7);
-        smp.timers[2].stage1 = true;
-        smp.timers[2].phase = 14;
+        smp.state.timers[2].stage1 = true;
+        smp.state.timers[2].phase = 14;
         let ticks = smp.next_timing().dsp_ticks();
         assert_eq!(smp.step_cycle(&mut dsp), None);
         assert_eq!(dsp.ticks, 7 + u32::from(ticks));
-        assert_eq!(smp.timers[2].output, timer_output);
+        assert_eq!(smp.state.timers[2].output, timer_output);
         smp.reset();
         assert_eq!(smp.cpu().halted(), None);
     }

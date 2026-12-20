@@ -231,6 +231,8 @@
 
 mod gun;
 mod keyboard;
+pub mod nes;
+pub mod nes_famibasic;
 mod nibble;
 mod pad;
 mod peripheral;
