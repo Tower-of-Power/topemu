@@ -84,6 +84,7 @@ pub struct TdoAudioDebug {
     pub dspp: TdoDsppDebug,
     pub ei: [TdoAudioEiDebug; 13],
     pub eo: [TdoAudioEoDebug; 4],
+    /// Active MADAM audio DMA burst, if one is currently in flight.
     pub active_dma: Option<TdoAudioDmaBurst>,
     /// DSPP frame restarts are synchronized to `AUDWS`.
     pub audlock: bool,

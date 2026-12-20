@@ -3,9 +3,9 @@
 //!
 //! References:
 //! - `crates/top-dspp/src/lib.rs:456` (FIFO status and CRC layout).
-//! - `crates/top-clio/src/dspp_host.rs:13` (run-gate latches).
+//! - `crates/top-clio/src/dspp_host.rs:19` (run-gate latches).
 //! - `crates/top-clio/src/dspp_host.rs:101` (DMA enable and mode).
-//! - `crates/top-core/src/tdo/audio.rs:50` (DAC resampler history).
+//! - `crates/top-core/src/tdo/audio.rs:71` (DAC resampler history).
 
 use top_core::{System, tdo::Tdo};
 use top_host_api::{
@@ -17,12 +17,16 @@ const STATUS_ERROR: u16 = 1 << 4;
 const STATUS_AUX: u16 = 1 << 5;
 const EO_CRC_BASE: usize = 16;
 const DSPPRLD: u16 = 0x3ef;
+// Matches top_clio::DSPPGW_ERROR; duplicated because top-session does not depend on top-clio.
 const DSPPGW_ERROR: u32 = 1 << 4;
 
 /// Capture the passive DSPP and audio viewer at the current cut. FIFO
 /// inspection uses peeks, and DAC inspection reuses the saved tap history.
 /// The result owns its data and can be projected with different controls
 /// independently of the machine.
+///
+/// # Panics
+/// Never panics; stereo DAC channel indices are fixed to `0..2`.
 #[must_use]
 pub fn tdo_audio_view(system: &System<Tdo>) -> TdoAudioDebug {
     let clio = system.tdo_clio();

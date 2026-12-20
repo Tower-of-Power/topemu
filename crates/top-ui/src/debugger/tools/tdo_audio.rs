@@ -16,6 +16,9 @@ pub struct TdoAudioPanel {
 
 impl TdoAudioPanel {
     /// Draw the panel and return the monitoring projection with current controls.
+    ///
+    /// # Panics
+    /// Never panics; channel indices are bounded by the fixed EI (13), EO (4), and stereo DAC (2) arrays.
     pub fn show(&mut self, ui: &mut Ui, view: &TdoAudioDebug) -> TdoAudioMonitor {
         let dsp = &view.dspp;
         ui.heading("DSPP and audio");
@@ -45,6 +48,7 @@ impl TdoAudioPanel {
             ));
         }
 
+        // Project meters before checkbox edits; re-project below so returned stereo reflects clicks immediately (grid converges next frame).
         let projected = view.monitor(&self.mix);
         Grid::new("3do audio channels")
             .striped(true)
@@ -75,7 +79,7 @@ impl TdoAudioPanel {
                     ui.label(format!("EO {index}"));
                     ui.monospace(fifo.fill.to_string());
                     fifo_flags(ui, fifo.overflow, "Overflow", fifo.flush, "Flush");
-                    dma_cell(ui, fifo.dma, "EOL");
+                    dma_cell(ui, fifo.dma, "—");
                     monitor_cells(ui, projected.eo[index], &mut self.mix.eo[index]);
                 }
                 for (side, label) in ["DAC L", "DAC R"].into_iter().enumerate() {
