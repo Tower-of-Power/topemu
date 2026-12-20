@@ -1,0 +1,135 @@
+// SPDX-License-Identifier: MPL-2.0
+//! CPU and PPU pins at the NES cartridge boundary.
+//!
+//! See [S-NES-BOARD](super) §3 and ADR-0029 §6.1 for the pin and strobe contract.
+
+#![deny(clippy::float_arithmetic)]
+
+/// Nametable wiring. The first three discriminants are used by Core1 identities.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum Mirroring {
+    /// CIRAM A10 follows PPU A11.
+    Horizontal = 0,
+    /// CIRAM A10 follows PPU A10.
+    Vertical = 1,
+    /// Four independent 1 KiB nametables.
+    FourScreen = 2,
+    /// CIRAM A10 is low.
+    OneScreenLow = 3,
+    /// CIRAM A10 is high.
+    OneScreenHigh = 4,
+}
+
+impl Mirroring {
+    /// Decode a wire discriminant into a mirroring mode.
+    #[must_use]
+    pub const fn from_u8(raw: u8) -> Option<Self> {
+        match raw {
+            0 => Some(Self::Horizontal),
+            1 => Some(Self::Vertical),
+            2 => Some(Self::FourScreen),
+            3 => Some(Self::OneScreenLow),
+            4 => Some(Self::OneScreenHigh),
+            _ => None,
+        }
+    }
+}
+
+/// Direction of an externally visible CPU access.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CpuBusOp {
+    Read,
+    Write,
+}
+
+/// Data pins driven by a board on a CPU read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CpuReadResult {
+    Driven(u8),
+    Partial { value: u8, mask: u8 },
+    OpenBus,
+}
+
+impl CpuReadResult {
+    /// Resolve the pins against the console's current CPU bus latch.
+    #[must_use]
+    pub const fn resolve(self, open_bus: u8) -> u8 {
+        match self {
+            Self::Driven(value) => value,
+            Self::Partial { value, mask } => (value & mask) | (open_bus & !mask),
+            Self::OpenBus => open_bus,
+        }
+    }
+}
+
+/// Value sent to a sibling expansion audio unit after a board access or tick.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AudioStrobe {
+    WriteReg { addr: u16, value: u8 },
+    Mmc5PcmRead { byte: u8 },
+    TickM2 { m2_cycle: u64 },
+}
+
+/// Board operations dispatched over concrete boards by the console.
+pub trait NesBoardTrait {
+    /// Observe external CPU pins before decode. Read data is the incoming bus latch.
+    fn observe_cpu(&mut self, _addr: u16, _op: CpuBusOp, _data: u8, _m2_cycle: u64) {}
+    fn read_cpu(&mut self, addr: u16, open_bus: u8, _m2_cycle: u64) -> CpuReadResult {
+        self.peek_cpu(addr, open_bus)
+    }
+    fn write_cpu(&mut self, _addr: u16, _value: u8, _m2_cycle: u64) -> Option<AudioStrobe> {
+        None
+    }
+
+    /// Observe an address drive independently of /RD and /WR, before mirroring.
+    fn observe_ppu_addr(&mut self, _addr14: u16, _m2_cycle: u64) {}
+    fn read_ppu(&mut self, addr14: u16, ciram: &[u8; 2048], _m2_cycle: u64) -> u8 {
+        self.peek_ppu(addr14, ciram)
+    }
+    fn write_ppu(&mut self, addr14: u16, value: u8, ciram: &mut [u8; 2048], m2_cycle: u64);
+
+    fn tick_m2(&mut self, _m2_cycle: u64) {}
+    fn irq_asserted(&self) -> bool {
+        false
+    }
+
+    /// Take a pending strobe after a CPU read or M2 tick.
+    fn audio_strobe(&mut self) -> Option<AudioStrobe> {
+        None
+    }
+
+    /// Inspect CPU data pins without changing board state.
+    fn peek_cpu(&self, _addr: u16, _open_bus: u8) -> CpuReadResult {
+        CpuReadResult::OpenBus
+    }
+    /// Inspect a PPU byte without changing board state.
+    fn peek_ppu(&self, addr14: u16, ciram: &[u8; 2048]) -> u8;
+
+    /// Whether current NVRAM differs from the last confirmed durable contents.
+    fn nvram_dirty(&self) -> bool {
+        false
+    }
+    /// Acknowledge persistence of the current NVRAM contents.
+    fn clear_nvram_dirty(&mut self) {}
+    fn mirroring(&self) -> Mirroring;
+    /// Reset M2-driven board logic while retaining memory.
+    fn reset_m2_only(&mut self) {}
+}
+
+/// Resolve a raw nametable address to an offset in the selected nametable RAM.
+///
+/// Four-screen wiring returns a flat 4 KiB offset. A Core1 four-screen board
+/// receives the selected 2 KiB window of its legacy 4 KiB snapshot block.
+#[must_use]
+pub const fn ciram_index(addr14: u16, mirroring: Mirroring) -> usize {
+    let offset = addr14 & 0x0fff;
+    let index = match mirroring {
+        Mirroring::Horizontal => ((offset & 0x0800) >> 1) | (offset & 0x03ff),
+        Mirroring::Vertical => offset & 0x07ff,
+        Mirroring::FourScreen => offset,
+        Mirroring::OneScreenLow => offset & 0x03ff,
+        Mirroring::OneScreenHigh => 0x0400 | (offset & 0x03ff),
+    };
+    index as usize
+}

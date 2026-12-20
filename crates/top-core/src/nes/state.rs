@@ -104,11 +104,13 @@ impl Stateful for NesMachine {
         f(&self.ppu.ciram);
         f(&self.ppu.oam);
         f(&self.ppu.palette);
-        if let Some(prg_ram) = self.cart.prg_ram_block() {
-            f(prg_ram);
-        }
-        if let Some(chr_ram) = self.cart.chr_ram_block() {
-            f(chr_ram);
+        if let Some(cart) = self.cart.nrom() {
+            if let Some(prg_ram) = cart.prg_ram_block() {
+                f(prg_ram);
+            }
+            if let Some(chr_ram) = cart.chr_ram_block() {
+                f(chr_ram);
+            }
         }
     }
 
@@ -117,11 +119,13 @@ impl Stateful for NesMachine {
         f(&mut self.ppu.ciram);
         f(&mut self.ppu.oam);
         f(&mut self.ppu.palette);
-        if let Some(prg_ram) = self.cart.prg_ram_block_mut() {
-            f(prg_ram);
-        }
-        if let Some(chr_ram) = self.cart.chr_ram_block_mut() {
-            f(chr_ram);
+        if let Some(cart) = self.cart.nrom_mut() {
+            if let Some(prg_ram) = cart.prg_ram_block_mut() {
+                f(prg_ram);
+            }
+            if let Some(chr_ram) = cart.chr_ram_block_mut() {
+                f(chr_ram);
+            }
         }
     }
 }
@@ -182,21 +186,20 @@ impl Core1Snapshot {
     /// Capture the full deterministic Core1 machine state at `cut`.
     #[must_use]
     pub(crate) fn capture(machine: &NesMachine, cut: Time) -> Self {
+        let cart = machine.cart.nrom().expect("Core1 NROM snapshot");
         Self {
             profile: machine.config.profile,
             cut,
-            payload_sha256: machine.cart.payload_sha256(),
+            payload_sha256: cart.payload_sha256(),
             scalars: machine.scalars(),
             wram: Box::<[u8]>::from(machine.wram.bytes()),
             ciram: Box::<[u8]>::from(machine.ppu.ciram.bytes()),
             oam: Box::<[u8]>::from(machine.ppu.oam.bytes()),
             palette: Box::<[u8]>::from(machine.ppu.palette.bytes()),
-            prg_ram: machine
-                .cart
+            prg_ram: cart
                 .prg_ram_block()
                 .map_or_else(|| Box::<[u8]>::from(&[][..]), |b| Box::from(b.bytes())),
-            chr_ram: machine
-                .cart
+            chr_ram: cart
                 .chr_ram_block()
                 .map_or_else(|| Box::<[u8]>::from(&[][..]), |b| Box::from(b.bytes())),
         }
@@ -305,14 +308,18 @@ impl Core1Snapshot {
     /// Rejects incompatible identity, RAM sizes, or invalid cut/scalars without
     /// modifying `machine`.
     pub(crate) fn restore_into(&self, machine: &mut NesMachine) -> Result<(), Core1SnapshotError> {
+        let cart = machine
+            .cart
+            .nrom()
+            .ok_or(Core1SnapshotError::IdentityMismatch)?;
         if self.profile != machine.config.profile
-            || self.payload_sha256 != machine.cart.payload_sha256()
+            || self.payload_sha256 != cart.payload_sha256()
             || self.wram.len() != machine.wram.len()
             || self.ciram.len() != machine.ppu.ciram.len()
             || self.oam.len() != machine.ppu.oam.len()
             || self.palette.len() != machine.ppu.palette.len()
-            || self.prg_ram.len() != machine.cart.prg_ram_len()
-            || self.chr_ram.len() != machine.cart.chr_ram_block().map_or(0, MemBlock::len)
+            || self.prg_ram.len() != cart.prg_ram_len()
+            || self.chr_ram.len() != cart.chr_ram_block().map_or(0, MemBlock::len)
         {
             return Err(Core1SnapshotError::IdentityMismatch);
         }
@@ -325,11 +332,15 @@ impl Core1Snapshot {
         let ok_oam = machine.ppu.oam.write(0, &self.oam);
         let ok_pal = machine.ppu.palette.write(0, &self.palette);
         debug_assert!(ok_wram && ok_ciram && ok_oam && ok_pal);
-        if let Some(prg_ram) = machine.cart.prg_ram_block_mut() {
+        let cart = machine
+            .cart
+            .nrom_mut()
+            .expect("validated Core1 NROM snapshot");
+        if let Some(prg_ram) = cart.prg_ram_block_mut() {
             let ok = prg_ram.write(0, &self.prg_ram);
             debug_assert!(ok);
         }
-        if let Some(chr_ram) = machine.cart.chr_ram_block_mut() {
+        if let Some(chr_ram) = cart.chr_ram_block_mut() {
             let ok = chr_ram.write(0, &self.chr_ram);
             debug_assert!(ok);
         }
