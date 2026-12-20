@@ -94,8 +94,10 @@ pub use neogeo_saves::{
 };
 pub use ngcd::{
     NGCD_FAST_CD_WARNING, NGCD_PROTECTION_OPTION_KEY, NGCD_RUN_AHEAD_KEY, NGCD_SPEED_OPTION_KEY,
-    NgcdFirmwareClass, NgcdReplayIdentity, NgcdSession, ResolvedNgcdSettings, ngcd_card_filename,
-    ngcd_default_hypotheses, ngcd_protection_option, ngcd_speed_option,
+    NgcdFirmwareClass, NgcdReplayIdentity, NgcdSession, ResolvedNgcdSettings,
+    UNIVERSE_CDZ_CARD_PREP_FIELDS, UNIVERSE_CDZ_CARD_PREP_INPUTS, UniverseCardPrepError,
+    is_blank_card, ngcd_card_filename, ngcd_default_hypotheses, ngcd_protection_option,
+    ngcd_speed_option, prepare_universe_cdz_card,
 };
 pub use ngcd_video::{NGCD_RGB_REVISION, NgcdPresentation};
 pub use ngp::{

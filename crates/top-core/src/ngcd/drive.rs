@@ -231,6 +231,8 @@
 //! OPNB module (`crates/top-opnb/src/lib.rs`)). The project applies that rule to audio-only
 //! recognition. The physical mute, the phase of inserted sync and whether to
 //! apply the same gate during mixed-mode reads remain open.
+//! The model skips decoder capture on mixed-mode audio tracks. See
+//! `decoder.rs` §2.3 for the LC8951 manual's implications for `NOSYNC`.
 //!
 //! Before sync insertion (single-source, firmware on Tower of Power
 //! `cf98fe66`): stock FRONT-SP1, TOP-SP1 and TOP-SPD (system §8), Japan,
@@ -1982,7 +1984,7 @@ impl super::NgcdMachine {
             if X::OBSERVED {
                 exec.event(
                     super::MAIN,
-                    &top_bus::Event::NgcdSector {
+                    &top_bus::Event::NgcdAudioSector {
                         at,
                         lba: frame - PROGRAM,
                     },

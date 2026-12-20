@@ -41,12 +41,14 @@ pub mod x32cd;
 
 pub use achievements::AchievementHook;
 pub use audio::{
-    AudioBand, AudioConfig, AudioDevice, AudioFamily, AudioMonitor, AudioOutput, AudioStatus,
-    MasterVolume, NullAudioDevice, StereoFrame,
+    AudioBand, AudioBufferTarget, AudioConfig, AudioDevice, AudioFamily, AudioMonitor, AudioOutput,
+    AudioStatus, AudioTargetFallback, MasterVolume, NullAudioDevice, StereoFrame,
 };
 pub use clock::{Clock, MonotonicClock};
 pub use events::EventReceiver;
-pub use io_worker::{atomic_replace, save_error_path};
+pub use io_worker::{
+    atomic_replace, ngcd_card_is_blank, save_error_path, save_prepared_ngcd_card_if_blank,
+};
 pub use mdcd::{MdCdLaunch, PreparedMdCd, build_mdcd_session, companion_cue};
 pub use ngp_desktop::{
     CartridgeFacts as NgpCartridgeFacts, CartridgeProblem as NgpCartridgeProblem, ConsoleOff,
@@ -114,6 +116,8 @@ pub enum Command {
     SetPlayback(PlaybackConfig),
     /// Change final device output gain, including audio already queued.
     SetMasterVolume(MasterVolume),
+    /// Change the requested host ring target without restarting playback.
+    SetAudioBufferTarget(AudioBufferTarget),
     RewindHold(bool),
     Input(HostEvent),
     /// Press or flip an Atari 2600 console switch from the next field cut.

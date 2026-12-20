@@ -746,6 +746,10 @@ impl Driver<'_> {
                 self.set_fast_forward(enabled.then_some(self.io.playback.fast_forward_speed));
             }
             Command::SetMasterVolume(volume) => self.audio.set_volume(volume),
+            Command::SetAudioBufferTarget(target) => {
+                self.audio.set_buffer_target(target);
+                self.report_audio();
+            }
             Command::SetPlayback(playback) => self.set_playback(playback),
             Command::RewindHold(enabled) => self.rewind_hold(enabled)?,
             Command::Input(event) => self.input(event)?,
@@ -1750,6 +1754,9 @@ impl Driver<'_> {
         if previous.band != audio.band
             || previous.primed != audio.primed
             || previous.underruns != audio.underruns
+            || previous.requested_target_ms != audio.requested_target_ms
+            || previous.effective_target_ms != audio.effective_target_ms
+            || previous.fallback != audio.fallback
         {
             self.emit(Event::Audio(audio));
         }
