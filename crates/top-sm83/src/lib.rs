@@ -811,3 +811,18 @@
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
+
+mod alu;
+mod bus;
+mod cpu;
+mod table;
+
+#[cfg(test)]
+mod tests;
+
+pub use bus::{
+    BusEvent, Completion, CycleError, Dormant, Effect, Idu, Inputs, Kind, Proposal, Role, Timing,
+};
+pub use cpu::{Model, Registers, Sm83, Snapshot};
+
+mod exec;

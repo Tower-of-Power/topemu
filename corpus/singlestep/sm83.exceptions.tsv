@@ -1,0 +1,4 @@
+# selector	reason
+v1/10.json	R-SM83 §§8, 13.3: corpus STOP uses one byte and three rows; hardware length, dormancy and speed switch depend on board inputs.
+v1/76.json	R-SM83 §§7, 13.3: corpus HALT uses three rows; hardware has a dummy read and an interrupt-dependent entry.
+idle-address	R-SM83 §§10, 13.3 (U-2003): internal rows repeat a driven address and byte in the corpus. Compare their kind and count; use the chip's directed bus-event tests for the address and IDU.
