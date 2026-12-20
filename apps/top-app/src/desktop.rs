@@ -373,6 +373,7 @@ fn event_loop(
         }
         dirty |= app.take_capture(&batch.pressed);
         dirty |= app.poll_audio(&batch.audio_removed);
+        dirty |= app.soundtrack_media_keys(&batch.ui);
         dirty |= !batch.ui.is_empty()
             || !batch.runtime.is_empty()
             || !batch.errors.is_empty()

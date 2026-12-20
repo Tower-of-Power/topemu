@@ -1,8 +1,57 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Library playback is independent of the emulated drive and editor transport.
+//! Library playback (UX-C4, #1048): the host's active album and the
+//! selected game's track list, independent of the emulated drive and of
+//! the music editor's transport.
+//!
+//! # Overview
+//!
+//! [`Player`] owns the *active album*: the game whose track plays, is
+//! paused, or played last, with its transport (Play, Pause, Next,
+//! Previous, Seek, Shuffle, Repeat, Stop). Browsing to another game or
+//! system keeps it playing, and the library's mini bar shows it. The
+//! selected game's Soundtrack tab reads that game's track list into a
+//! separate *browse* slot, so it can be inspected without touching what
+//! plays; starting one of its tracks makes it the active album. The state
+//! and the commands do not depend on how they are drawn, so the living
+//! room (UX-D2/D3) can drive the same player.
+//!
 //! Only the worker touches disc files. A new play or seek drops the old
 //! receiver and SDL queue together, so stale samples cannot enter a new track.
+//!
+//! # Audio arbitration
+//!
+//! 1. A game in front of the library, or one resumed from the library's
+//!    Game menu, owns the audio ([`Gate::Game`]): the soundtrack pauses
+//!    ([`Player::yield_audio`]) and refuses to start. Starting a game
+//!    yields it at once (`start_game_audio`).
+//! 2. A game sent "Back to library" and paused there (UX-A4) leaves the
+//!    audio free: the soundtrack may play. Resuming the game yields it.
+//! 3. The music editor owns the audio while open ([`Gate::MusicEditor`]):
+//!    opening it yields the soundtrack, which refuses to start and says
+//!    why in its tab.
+//! 4. Reopening the output (UX-A9) or losing its device pauses playback
+//!    with the album and position kept; Play resumes on the new output.
+//!
+//! # Quirks
+//!
+//! 1. Pause stops the stream and keeps the position; Play starts a new
+//!    stream there. Stop goes back to the start of the track.
+//! 2. Next and Previous on a paused or stopped album only select the other
+//!    track. Previous restarts a track played for more than 3 s.
+//! 3. Shuffle keeps one random order of the album, the current track
+//!    first; the clock seeds it (this is host code, not the core).
+//! 4. Track names come from the games repository by `(disc identity,
+//!    track number)` ([`names`]).
+//!
+//! # References
+//!
+//! * Issue #1048; plan r3 §5.3 and §7 Track C.
+//! * `crates/top-ui/src/game_list/soundtrack.rs`: the views and commands.
+//! * `apps/top-app/src/desktop/session_flow.rs`: "Back to library".
+mod names;
+
 use super::{Desktop, audio::DesktopAudio, mdplus};
+use names::{DiscIdentity, TrackKey, TrackNames};
 use std::{
     io,
     path::{Path, PathBuf},
@@ -14,6 +63,7 @@ use std::{
     thread,
 };
 use top_content::{CddaReader, Family, ImportOptions, StreamOptions};
+use top_i18n::t;
 use top_platform_sdl::{CddaStream, SdlEditorAudio};
 use top_runtime::{
     MasterVolume, NeoGeoBoard,
@@ -21,7 +71,8 @@ use top_runtime::{
     neogeo_soundtrack::{self, CaptureConfig, CapturedTrack, ProbeCache, ProbeConfig, ProbedTrack},
 };
 use top_ui::{
-    game_list::{AudioTrack, GameId, GameTrack, Soundtrack, Transport},
+    MediaKey, UiEvent,
+    game_list::{AudioTrack, GameId, GameTrack, Soundtrack, SoundtrackCommand, Transport},
     settings::DataFolder,
 };
 
@@ -47,12 +98,21 @@ fn effective_volume(master: MasterVolume, level: u8) -> MasterVolume {
 
 type NeoGeoTrackLists = (Arc<[AudioTrack]>, Arc<[Option<String>]>, Arc<[Option<u8>]>);
 
-fn build_neogeo_track_lists(probed: &[ProbedTrack], names: &[GameTrack]) -> NeoGeoTrackLists {
+/// The track list of a probed cartridge, named by `(disc, sound command)`.
+fn build_neogeo_track_lists(
+    disc: DiscIdentity,
+    probed: &[ProbedTrack],
+    names: &[GameTrack],
+) -> NeoGeoTrackLists {
+    let names = TrackNames::new(disc, names);
     let mut tracks = Vec::with_capacity(probed.len());
     let mut track_names = Vec::with_capacity(probed.len());
     let mut track_codes = Vec::with_capacity(probed.len());
     for (idx, item) in probed.iter().enumerate() {
-        let meta = names.iter().find(|entry| entry.command == item.code);
+        let meta = names.get(TrackKey {
+            disc,
+            number: item.code,
+        });
         let secs = meta
             .and_then(|entry| entry.duration_secs)
             .unwrap_or(DEFAULT_PREVIEW_SECS)
@@ -71,9 +131,14 @@ struct DiscAlbum {
     toc: Arc<CddaReader>,
     starts: Vec<u32>,
     tracks: Arc<[AudioTrack]>,
+    /// The repository's names last put on the tracks, and the disc they
+    /// were filed under.
+    names: Option<(DiscIdentity, Vec<GameTrack>)>,
 }
 
 struct NeoGeoAlbum {
+    /// What the cartridge's track names are filed under: its `M1` SHA-1.
+    disc: DiscIdentity,
     board: NeoGeoBoard,
     m1: Arc<[u8]>,
     va: Arc<[u8]>,
@@ -115,6 +180,7 @@ fn load(
                         sectors: t.length_sectors,
                     })
                     .collect(),
+                names: None,
             }));
         }
         Media::Disc(path) => top_content::stream_disc(path, options, streaming)
@@ -142,6 +208,7 @@ fn load(
         toc: Arc::new(CddaReader::new(toc)),
         starts,
         tracks: tracks.into(),
+        names: None,
     }))
 }
 
@@ -229,8 +296,64 @@ enum Playing {
     },
 }
 
+/// Who may use the audio output now: the arbitration rules in the module
+/// header.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Gate {
+    /// The library is in front and nothing else plays: the soundtrack may.
+    Open,
+    /// A game is in front, or was resumed behind the library.
+    Game,
+    /// The music editor is open.
+    MusicEditor,
+}
+
+impl Gate {
+    pub(super) const fn of(game_owns_audio: bool, music_editor: bool) -> Self {
+        if music_editor {
+            Self::MusicEditor
+        } else if game_owns_audio {
+            Self::Game
+        } else {
+            Self::Open
+        }
+    }
+
+    /// Why the soundtrack cannot start now, when it cannot.
+    fn message(self) -> Option<String> {
+        match self {
+            Self::Open => None,
+            Self::Game => Some(t!("library-soundtrack-blocked-game")),
+            Self::MusicEditor => Some(t!("library-soundtrack-blocked-music")),
+        }
+    }
+}
+
+/// Previous goes back to the start of a track played longer than this
+/// (3 s), and to the previous track otherwise.
+const RESTART_SECTORS: u32 = 3 * 75;
+
+/// The selected game's album while it is not the active one: its track
+/// list can be read and inspected without touching what plays.
+struct Browse {
+    id: GameId,
+    loading: Option<Loading>,
+    album: Option<Album>,
+    view: Soundtrack,
+}
+
+/// What the selected game asks of the player this pass.
+#[derive(Debug, PartialEq, Eq)]
+enum Select {
+    Keep,
+    Load(GameId),
+}
+
+/// The library's player (UX-C4): the active album, with its transport and
+/// its audio, and the selected game's album when that is another game.
 #[derive(Default)]
 pub(super) struct Player {
+    /// The active album's game.
     id: Option<GameId>,
     loading: Option<Loading>,
     preparing: Option<Preparing>,
@@ -238,6 +361,14 @@ pub(super) struct Player {
     album: Option<Album>,
     playback: Option<Playing>,
     view: Soundtrack,
+    /// The selected game's album, when it is not the active one.
+    browse: Option<Browse>,
+    /// The active album's shuffled order, the track it started from first.
+    order: Vec<usize>,
+    /// The shuffle generator's state, seeded on first use.
+    seed: u64,
+    /// A media key's command, run at the next poll.
+    pending: Option<Transport>,
 }
 
 impl Player {
@@ -246,10 +377,192 @@ impl Player {
         self.playback.is_some()
     }
 
-    pub(super) fn reset(&mut self) {
+    /// Drop the selected game's album; the library's data changed. The
+    /// active album keeps playing.
+    pub(super) fn forget_browse(&mut self) {
+        self.browse = None;
+    }
+
+    /// Pause library playback, keeping the album and the position, because
+    /// something else takes the audio: a game, the music editor, or the
+    /// output being reopened (UX-A9). Returns whether it was playing.
+    pub(super) fn yield_audio(&mut self) -> bool {
+        if self.playback.is_none() && self.preparing.is_none() {
+            return false;
+        }
+        self.stop();
+        self.view.paused = true;
+        true
+    }
+
+    /// Queue an OS media key's command for the next poll.
+    pub(super) fn media_key(&mut self, key: MediaKey) {
+        let playing = self.view.playing || self.preparing.is_some();
+        let transport = match key {
+            MediaKey::Play if playing => None,
+            MediaKey::Pause if !playing => None,
+            MediaKey::Play | MediaKey::Pause | MediaKey::PlayPause => Some(Transport::Toggle),
+            MediaKey::Stop => Some(Transport::Stop),
+            MediaKey::Next => Some(Transport::Next),
+            MediaKey::Previous => Some(Transport::Previous),
+        };
+        self.pending = transport.or(self.pending);
+    }
+
+    /// Keep or drop the browsed album for the game the library selects.
+    /// The active album is never touched.
+    fn select(&mut self, selected: Option<GameId>) -> Select {
+        match selected {
+            Some(game) if self.id != Some(game) => {
+                if self.browse.as_ref().is_some_and(|browse| browse.id == game) {
+                    Select::Keep
+                } else {
+                    self.browse = None;
+                    Select::Load(game)
+                }
+            }
+            _ => {
+                self.browse = None;
+                Select::Keep
+            }
+        }
+    }
+
+    /// Make the browsed album the active one, stopping the old one. The
+    /// volume is the player's, not the album's.
+    fn adopt(&mut self) {
+        let Some(browse) = self.browse.take() else {
+            return;
+        };
+        self.stop();
         let volume = self.view.volume;
-        *self = Self::default();
+        self.id = Some(browse.id);
+        self.loading = browse.loading;
+        self.album = browse.album;
+        self.cached_capture = None;
+        self.view = browse.view;
         self.view.volume = volume;
+        self.view.paused = false;
+        self.order.clear();
+        if self.view.shuffle {
+            self.shuffle_order();
+        }
+    }
+
+    /// The view the selected game's Soundtrack tab shows.
+    fn selected_view(&self, game: GameId) -> Option<&Soundtrack> {
+        if self.id == Some(game) {
+            Some(&self.view)
+        } else {
+            self.browse
+                .as_ref()
+                .filter(|browse| browse.id == game)
+                .map(|browse| &browse.view)
+        }
+    }
+
+    /// The active album, for the mini bar, while a track is under way.
+    fn now_playing(&self) -> Option<(GameId, Soundtrack)> {
+        let id = self.id?;
+        self.view.started().then(|| (id, self.view.clone()))
+    }
+
+    /// Runs a command for `command.game`'s album. Starting a track of the
+    /// browsed album makes it the active album; a closed gate refuses to
+    /// start one and says why.
+    fn command(
+        &mut self,
+        command: SoundtrackCommand,
+        gate: Gate,
+        audio: &mut DesktopAudio,
+        master: MasterVolume,
+        wake: Option<&Arc<dyn Fn() + Send + Sync>>,
+    ) -> io::Result<()> {
+        let transport = command.transport;
+        let active = self.id == Some(command.game);
+        if !active {
+            let Some(browse) = self
+                .browse
+                .as_mut()
+                .filter(|browse| browse.id == command.game)
+            else {
+                return Ok(());
+            };
+            if !matches!(transport, Transport::Play(_) | Transport::Toggle) {
+                if let Transport::Volume(volume) = transport {
+                    self.view.volume = volume;
+                }
+                browse_act(&mut browse.view, transport);
+                return Ok(());
+            }
+            if let Some(message) = gate.message() {
+                browse.view.message = Some(message);
+                return Ok(());
+            }
+            self.adopt();
+        }
+        let starts = match transport {
+            Transport::Play(_) => true,
+            Transport::Toggle => !self.view.playing && self.preparing.is_none(),
+            _ => false,
+        };
+        if starts && let Some(message) = gate.message() {
+            self.view.message = Some(message);
+            return Ok(());
+        }
+        self.act(transport, audio, master, wake)
+    }
+
+    fn random(&mut self) -> u64 {
+        if self.seed == 0 {
+            self.seed = clock_seed();
+        }
+        // xorshift64*: the order only has to look random to a listener.
+        let mut state = self.seed;
+        state ^= state >> 12;
+        state ^= state << 25;
+        state ^= state >> 27;
+        self.seed = state;
+        state.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+
+    /// Shuffle the active album, the selected track first.
+    fn shuffle_order(&mut self) {
+        let count = self.view.tracks.len();
+        if count == 0 {
+            self.order.clear();
+            return;
+        }
+        let current = self.view.selected.min(count - 1);
+        let mut rest: Vec<usize> = (0..count).filter(|&index| index != current).collect();
+        for high in (1..rest.len()).rev() {
+            let span = u64::try_from(high + 1).unwrap_or(u64::MAX);
+            let pick = usize::try_from(self.random() % span).unwrap_or(0);
+            rest.swap(high, pick);
+        }
+        self.order = std::iter::once(current).chain(rest).collect();
+    }
+
+    /// The track after (or before) the selected one, in album order or in
+    /// the shuffled order. `wrap` goes round at the ends.
+    fn step(&mut self, forward: bool, wrap: bool) -> Option<usize> {
+        let count = self.view.tracks.len();
+        if count == 0 {
+            return None;
+        }
+        let current = self.view.selected.min(count - 1);
+        if !self.view.shuffle {
+            return step_index(current, count, forward, wrap);
+        }
+        if self.order.len() != count {
+            self.shuffle_order();
+        }
+        let at = self
+            .order
+            .iter()
+            .position(|&index| index == current)
+            .unwrap_or(0);
+        step_index(at, count, forward, wrap).and_then(|to| self.order.get(to).copied())
     }
 
     #[allow(clippy::too_many_lines)] // Keep audio setup and startup for each soundtrack backend together.
@@ -260,6 +573,7 @@ impl Player {
         wake: Option<&Arc<dyn Fn() + Send + Sync>>,
     ) -> io::Result<()> {
         self.stop();
+        self.view.paused = false;
         let Some(album) = &self.album else {
             return Ok(());
         };
@@ -417,12 +731,6 @@ impl Player {
         Ok(())
     }
 
-    /// Stop library playback, keeping the album, before the output it
-    /// plays on is reopened (UX-A9).
-    pub(super) fn stop_playback(&mut self) {
-        self.stop();
-    }
-
     fn stop(&mut self) {
         self.preparing = None;
         self.playback = None;
@@ -449,12 +757,14 @@ impl Player {
             Transport::Play(_) => (),
             Transport::Toggle if self.view.playing || self.preparing.is_some() => {
                 self.stop();
+                self.view.paused = true;
                 self.view.message = None;
             }
             Transport::Toggle => self.start(audio, master, wake)?,
-            Transport::Stop => {
+            Transport::Stop | Transport::Close => {
                 self.stop();
                 self.view.position = 0;
+                self.view.paused = false;
                 self.view.message = None;
             }
             Transport::Seek(pos) => {
@@ -493,9 +803,48 @@ impl Player {
                     *repeat = self.view.repeat;
                 }
             }
+            Transport::Shuffle => {
+                self.view.shuffle = !self.view.shuffle;
+                if self.view.shuffle {
+                    self.shuffle_order();
+                } else {
+                    self.order.clear();
+                }
+            }
             Transport::Volume(value) => self.view.volume = value,
+            Transport::Next => self.skip(true, audio, master, wake)?,
+            Transport::Previous => self.skip(false, audio, master, wake)?,
         }
         Ok(())
+    }
+
+    /// Next or Previous. A playing track moves on and plays; a paused or
+    /// stopped one only selects the other track. Previous restarts a track
+    /// played for more than 3 s.
+    fn skip(
+        &mut self,
+        forward: bool,
+        audio: &mut DesktopAudio,
+        master: MasterVolume,
+        wake: Option<&Arc<dyn Fn() + Send + Sync>>,
+    ) -> io::Result<()> {
+        let resume = self.view.playing || self.preparing.is_some();
+        let index = if !forward && self.view.position > RESTART_SECTORS {
+            Some(self.view.selected)
+        } else {
+            self.step(forward, true)
+        };
+        let Some(index) = index else {
+            return Ok(());
+        };
+        self.stop();
+        self.view.selected = index;
+        self.view.position = 0;
+        if resume {
+            self.start(audio, master, wake)
+        } else {
+            Ok(())
+        }
     }
 
     #[allow(clippy::too_many_lines)] // Keep audio delivery and end-of-track handling together.
@@ -611,12 +960,169 @@ impl Player {
             if self.view.repeat {
                 return self.start(audio, master, wake);
             }
-            if self.view.selected + 1 < self.view.tracks.len() {
-                self.view.selected += 1;
+            if let Some(next) = self.step(true, false) {
+                self.view.selected = next;
                 return self.start(audio, master, wake);
             }
+            self.view.paused = false;
         }
         Ok(())
+    }
+}
+
+/// Whether a running game owns the audio: unless it waits paused behind
+/// the library ("Back to library", UX-A4).
+const fn game_owns_audio(in_library: bool, paused: bool) -> bool {
+    !(in_library && paused)
+}
+
+const fn step_index(at: usize, count: usize, forward: bool, wrap: bool) -> Option<usize> {
+    if forward {
+        if at + 1 < count {
+            Some(at + 1)
+        } else if wrap {
+            Some(0)
+        } else {
+            None
+        }
+    } else if at > 0 {
+        Some(at - 1)
+    } else if wrap {
+        Some(count - 1)
+    } else {
+        None
+    }
+}
+
+/// A seed for the shuffle generator. Library playback is host-side, so
+/// the clock may pick it.
+fn clock_seed() -> u64 {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    (now.as_secs().wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ u64::from(now.subsec_nanos())) | 1
+}
+
+/// A command for the browsed album that does not start it: it changes
+/// only what the tab shows until a track plays.
+fn browse_act(view: &mut Soundtrack, transport: Transport) {
+    let count = view.tracks.len();
+    match transport {
+        Transport::Next | Transport::Previous if count > 0 => {
+            let forward = transport == Transport::Next;
+            if let Some(index) = step_index(view.selected.min(count - 1), count, forward, true) {
+                view.selected = index;
+                view.position = 0;
+            }
+        }
+        Transport::Seek(position) => {
+            if let Some(track) = view.tracks.get(view.selected) {
+                view.position = position.min(track.sectors.saturating_sub(1));
+            }
+        }
+        Transport::Repeat => view.repeat = !view.repeat,
+        Transport::Shuffle => view.shuffle = !view.shuffle,
+        Transport::Volume(volume) => view.volume = volume,
+        Transport::Next
+        | Transport::Previous
+        | Transport::Play(_)
+        | Transport::Toggle
+        | Transport::Stop
+        | Transport::Close => (),
+    }
+}
+
+/// Takes a finished track list into `album` and its view. Returns whether
+/// anything changed.
+fn receive(
+    loading: &mut Option<Loading>,
+    album: &mut Option<Album>,
+    view: &mut Soundtrack,
+) -> bool {
+    let Some(worker) = loading else {
+        return false;
+    };
+    match worker.result.try_recv() {
+        Ok(Ok(new)) => {
+            match &new {
+                Album::Disc(disc) => {
+                    view.tracks = disc.tracks.clone();
+                    view.track_names = Arc::default();
+                    view.track_codes = Arc::default();
+                    view.source_label = None;
+                    view.seekable = true;
+                }
+                Album::NeoGeo(ng) => {
+                    view.tracks = ng.tracks.clone();
+                    view.track_names = ng.track_names.clone();
+                    view.track_codes = ng.track_codes.clone();
+                    view.source_label = Some("YM2610".into());
+                    view.seekable = false;
+                }
+            }
+            view.loading = false;
+            view.message = None;
+            *album = Some(new);
+        }
+        Ok(Err(message)) => {
+            view.loading = false;
+            view.message = Some(message);
+        }
+        Err(TryRecvError::Disconnected) => {
+            view.loading = false;
+            view.message = Some("Could not read the track list.".into());
+        }
+        Err(TryRecvError::Empty) => return false,
+    }
+    *loading = None;
+    true
+}
+
+/// Puts the games repository's names on an album's tracks, keyed by
+/// `(disc identity, track number)`, when they changed. Returns whether the
+/// view changed.
+fn name_tracks(
+    album: Option<&mut Album>,
+    view: &mut Soundtrack,
+    tracks: &[GameTrack],
+    disc: Option<DiscIdentity>,
+    playing: bool,
+) -> bool {
+    match album {
+        Some(Album::Disc(album)) => {
+            let Some(disc) = disc else {
+                return false;
+            };
+            if album
+                .names
+                .as_ref()
+                .is_some_and(|(filed, names)| *filed == disc && names.as_slice() == tracks)
+            {
+                return false;
+            }
+            album.names = Some((disc, tracks.to_vec()));
+            view.track_names = TrackNames::new(disc, tracks)
+                .aligned(disc, album.tracks.iter().map(|track| track.number));
+            true
+        }
+        Some(Album::NeoGeo(ng)) => {
+            if tracks.is_empty() || ng.names.as_slice() == tracks {
+                return false;
+            }
+            ng.names = tracks.to_vec();
+            let (list, track_names, track_codes) =
+                build_neogeo_track_lists(ng.disc, &ng.probed, &ng.names);
+            ng.tracks = list.clone();
+            ng.track_names = track_names.clone();
+            ng.track_codes = track_codes.clone();
+            view.track_names = track_names;
+            view.track_codes = track_codes;
+            if !playing {
+                view.tracks = list;
+            }
+            true
+        }
+        None => false,
     }
 }
 
@@ -667,6 +1173,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         Ok(Loading { cancel, result })
     }
 
+    #[allow(clippy::too_many_lines)] // Probe, name and stream setup stay in one worker.
     fn neogeo_soundtrack_load(
         &self,
         id: GameId,
@@ -738,19 +1245,23 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                             "No playable sound commands were found in this cartridge.".into()
                         );
                     }
+                    // The music index files names under the M1 program's
+                    // SHA-1; the game's own record names this cartridge.
+                    let m1_hash = neogeo_soundtrack::m1_sha1(&audio.m1);
+                    let disc = DiscIdentity::from_hex(&m1_hash).unwrap_or(DiscIdentity([0; 20]));
                     let names = if db_tracks.is_empty() {
                         let games_cache = crate::games_index::Cache::new(
                             games_dir,
                             Arc::new(AtomicBool::new(false)),
                         );
-                        let m1_hash = neogeo_soundtrack::m1_sha1(&audio.m1);
                         crate::games_index::cached_music_tracks(&games_cache, "neogeo", &m1_hash)
                     } else {
                         db_tracks
                     };
                     let (tracks, track_names, track_codes) =
-                        build_neogeo_track_lists(&probed, &names);
+                        build_neogeo_track_lists(disc, &probed, &names);
                     Ok(Album::NeoGeo(NeoGeoAlbum {
+                        disc,
                         board,
                         m1: audio.m1,
                         va: audio.va,
@@ -771,124 +1282,172 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         Ok(Loading { cancel, result })
     }
 
-    #[allow(clippy::too_many_lines)] // Keep soundtrack polling and its UI transitions together.
-    pub(super) fn poll_soundtrack(&mut self) -> bool {
-        let (id, command) = self.shell.library.soundtrack_request();
-        let blocked = self.game.is_some() || self.music.active;
-        let target = id.filter(|_| !blocked);
-        if id.is_none() && self.soundtrack.id.is_none() {
-            return self.shell.library.set_soundtrack(None);
-        }
-        if self.soundtrack.id != target {
-            self.soundtrack.reset();
-            self.soundtrack.id = target;
-            if let Some(game) = target {
-                match self.soundtrack_load(game) {
-                    Ok(worker) => {
-                        let is_neogeo = self.library.game_of(game).and_then(|g| g.family)
-                            == Some(Family::NeoGeo);
-                        self.soundtrack.loading = Some(worker);
-                        self.soundtrack.view.loading = true;
-                        self.soundtrack.view.message = Some(
-                            if is_neogeo {
-                                "Probing sound commands…"
-                            } else {
-                                "Reading audio tracks…"
-                            }
-                            .into(),
-                        );
-                    }
-                    Err(error) => self.soundtrack.view.message = Some(error.to_string()),
+    /// Who may use the audio output now (UX-C4 arbitration): a game in
+    /// front, or one resumed behind the library, owns it; a game paused
+    /// "Back to library" (UX-A4) leaves it free; the music editor owns it
+    /// while open.
+    fn soundtrack_gate(&self) -> Gate {
+        let in_library = self.session.in_library();
+        let game_owns_audio = self
+            .game
+            .as_ref()
+            .is_some_and(|game| game_owns_audio(in_library, game.paused()));
+        Gate::of(game_owns_audio, self.music.active)
+    }
+
+    /// Route this pump's OS media keys to the library's player while the
+    /// library owns the audio; a game in front or the music editor keeps
+    /// them. Returns whether any came.
+    pub(super) fn soundtrack_media_keys(&mut self, events: &[UiEvent]) -> bool {
+        let open = self.soundtrack_gate() == Gate::Open;
+        let mut any = false;
+        for event in events {
+            if let UiEvent::MediaKey(key) = event {
+                any = true;
+                if open {
+                    self.soundtrack.media_key(*key);
                 }
             }
-            self.shell
-                .library
-                .set_soundtrack(target.map(|game| (game, self.soundtrack.view.clone())));
-            return true;
         }
-        let Some(game) = id else { return false };
-        if blocked {
-            return self.shell.library.set_soundtrack(Some((
-                game,
-                Soundtrack {
-                    message: Some(
-                        "Stop the game and close the music editor to listen here.".into(),
-                    ),
-                    ..Soundtrack::default()
-                },
-            )));
+        any
+    }
+
+    /// The selected game's album, read in the background while another
+    /// album stays active.
+    fn soundtrack_browse(&self, game: GameId) -> Browse {
+        let mut view = Soundtrack {
+            volume: self.soundtrack.view.volume,
+            ..Soundtrack::default()
+        };
+        let loading = match self.soundtrack_load(game) {
+            Ok(worker) => {
+                let is_neogeo =
+                    self.library.game_of(game).and_then(|g| g.family) == Some(Family::NeoGeo);
+                view.loading = true;
+                view.message = Some(
+                    if is_neogeo {
+                        "Probing sound commands…"
+                    } else {
+                        "Reading audio tracks…"
+                    }
+                    .into(),
+                );
+                Some(worker)
+            }
+            Err(error) => {
+                view.message = Some(error.to_string());
+                None
+            }
+        };
+        Browse {
+            id: game,
+            loading,
+            album: None,
+            view,
         }
-        let wake = self.library_data.repaint.clone();
+    }
+
+    /// Take finished track lists and name their tracks from the games
+    /// repository. Returns whether a view changed.
+    fn soundtrack_receive(&mut self) -> bool {
         let player = &mut self.soundtrack;
-        if let Some(worker) = &player.loading {
-            match worker.result.try_recv() {
-                Ok(Ok(album)) => {
-                    match &album {
-                        Album::Disc(disc) => {
-                            player.view.tracks = disc.tracks.clone();
-                            player.view.track_names = Arc::default();
-                            player.view.track_codes = Arc::default();
-                            player.view.source_label = None;
-                            player.view.seekable = true;
-                        }
-                        Album::NeoGeo(ng) => {
-                            player.view.tracks = ng.tracks.clone();
-                            player.view.track_names = ng.track_names.clone();
-                            player.view.track_codes = ng.track_codes.clone();
-                            player.view.source_label = Some("YM2610".into());
-                            player.view.seekable = false;
-                        }
-                    }
-                    player.view.loading = false;
-                    player.view.message = None;
-                    player.album = Some(album);
-                }
-                Ok(Err(message)) => {
-                    player.view.loading = false;
-                    player.view.message = Some(message);
-                }
-                Err(TryRecvError::Disconnected) => {
-                    player.view.loading = false;
-                    player.view.message = Some("Could not read the track list.".into());
-                }
-                Err(TryRecvError::Empty) => return false,
-            }
-            player.loading = None;
+        let mut changed = receive(&mut player.loading, &mut player.album, &mut player.view);
+        if let Some(browse) = &mut player.browse {
+            changed |= receive(&mut browse.loading, &mut browse.album, &mut browse.view);
         }
-        if let Some(Album::NeoGeo(ng)) = &mut player.album
-            && let Some(db_tracks) = self
+        if let Some(id) = self.soundtrack.id {
+            let disc = self
+                .library_data
+                .local(id)
+                .map(|local| DiscIdentity::of(&local.hashes));
+            let tracks = self
                 .shell
                 .library
-                .database_game(game)
-                .map(|entry| entry.tracks.as_slice())
-            && !db_tracks.is_empty()
-            && ng.names.as_slice() != db_tracks
-        {
-            ng.names = db_tracks.to_vec();
-            let (tracks, track_names, track_codes) =
-                build_neogeo_track_lists(&ng.probed, &ng.names);
-            ng.tracks = tracks.clone();
-            ng.track_names = track_names.clone();
-            ng.track_codes = track_codes.clone();
-            player.view.track_names = track_names;
-            player.view.track_codes = track_codes;
-            if player.playback.is_none() {
-                player.view.tracks = tracks;
+                .database_game(id)
+                .map_or(&[][..], |game| game.tracks.as_slice());
+            let player = &mut self.soundtrack;
+            let playing = player.playback.is_some();
+            changed |= name_tracks(
+                player.album.as_mut(),
+                &mut player.view,
+                tracks,
+                disc,
+                playing,
+            );
+        }
+        if let Some(id) = self.soundtrack.browse.as_ref().map(|browse| browse.id) {
+            let disc = self
+                .library_data
+                .local(id)
+                .map(|local| DiscIdentity::of(&local.hashes));
+            let tracks = self
+                .shell
+                .library
+                .database_game(id)
+                .map_or(&[][..], |game| game.tracks.as_slice());
+            if let Some(browse) = &mut self.soundtrack.browse {
+                changed |=
+                    name_tracks(browse.album.as_mut(), &mut browse.view, tracks, disc, false);
             }
         }
-        let master = self.config.settings.master_volume;
-        let action = command.map_or(Ok(()), |cmd| {
-            player.act(cmd, &mut self.audio, master, wake.as_ref())
+        changed
+    }
+
+    /// One pass of the library's player (UX-C4): arbitration, the selected
+    /// game's album, this pass's commands, audio delivery, and the views
+    /// for the Soundtrack tab and the mini bar. Returns whether anything
+    /// the library shows changed.
+    pub(super) fn poll_soundtrack(&mut self) -> bool {
+        let (selected, command) = self.shell.library.soundtrack_request();
+        let gate = self.soundtrack_gate();
+        let mut changed = false;
+        if gate != Gate::Open {
+            changed |= self.soundtrack.yield_audio();
+        }
+        if let Select::Load(game) = self.soundtrack.select(selected) {
+            let browse = self.soundtrack_browse(game);
+            self.soundtrack.browse = Some(browse);
+            changed = true;
+        }
+        changed |= self.soundtrack_receive();
+        let pending = self.soundtrack.pending.take().and_then(|transport| {
+            let game = self
+                .soundtrack
+                .id
+                .or_else(|| self.soundtrack.browse.as_ref().map(|browse| browse.id))?;
+            Some(SoundtrackCommand { game, transport })
         });
-        if let Err(error) =
-            action.and_then(|()| player.pump(&mut self.audio, master, wake.as_ref()))
-        {
+        let master = self.config.settings.master_volume;
+        let wake = self.library_data.repaint.clone();
+        for command in command.into_iter().chain(pending) {
+            changed = true;
+            let player = &mut self.soundtrack;
+            if let Err(error) =
+                player.command(command, gate, &mut self.audio, master, wake.as_ref())
+            {
+                player.stop();
+                player.view.message = Some(format!("Playback failed. {error}"));
+            }
+        }
+        let player = &mut self.soundtrack;
+        if let Err(error) = player.pump(&mut self.audio, master, wake.as_ref()) {
             player.stop();
             player.view.message = Some(format!("Playback failed. {error}"));
+            changed = true;
         }
-        self.shell
+        let view = selected.and_then(|game| {
+            let mut view = self.soundtrack.selected_view(game)?.clone();
+            if view.message.is_none() && !view.playing {
+                view.message = gate.message();
+            }
+            Some((game, view))
+        });
+        changed |= self.shell.library.set_soundtrack(view);
+        changed |= self
+            .shell
             .library
-            .set_soundtrack(Some((game, player.view.clone())))
+            .set_now_playing(self.soundtrack.now_playing());
+        changed
     }
 }
 
@@ -919,6 +1478,359 @@ mod tests {
         (dir, album)
     }
 
+    fn tracks(count: u8) -> Soundtrack {
+        Soundtrack {
+            tracks: (1..=count)
+                .map(|number| AudioTrack {
+                    number,
+                    sectors: 75 * 60,
+                })
+                .collect(),
+            ..Soundtrack::default()
+        }
+    }
+
+    fn silent() -> DesktopAudio {
+        DesktopAudio::new(Err("no audio in this test".into()))
+    }
+
+    fn command(game: u64, transport: Transport) -> SoundtrackCommand {
+        SoundtrackCommand {
+            game: GameId(game),
+            transport,
+        }
+    }
+
+    #[test]
+    fn arbitration_frees_the_audio_only_for_a_paused_background_game() {
+        // Playing in front, the quick menu over it, resumed from the
+        // library's Game menu: the game owns the audio.
+        assert!(game_owns_audio(false, false));
+        assert!(game_owns_audio(false, true));
+        assert!(game_owns_audio(true, false));
+        // "Back to library", paused (UX-A4): the soundtrack may play.
+        assert!(!game_owns_audio(true, true));
+        assert_eq!(Gate::of(false, false), Gate::Open);
+        assert_eq!(Gate::of(true, false), Gate::Game);
+        assert_eq!(Gate::of(false, true), Gate::MusicEditor);
+        assert_eq!(Gate::of(true, true), Gate::MusicEditor);
+        assert!(Gate::Open.message().is_none());
+        assert!(Gate::Game.message().is_some());
+        assert!(Gate::MusicEditor.message().is_some());
+    }
+
+    #[test]
+    fn a_closed_gate_refuses_to_start_and_says_why() {
+        let mut audio = silent();
+        let master = MasterVolume::default();
+        let mut player = Player {
+            id: Some(GameId(1)),
+            view: tracks(3),
+            browse: Some(Browse {
+                id: GameId(2),
+                loading: None,
+                album: None,
+                view: tracks(2),
+            }),
+            ..Player::default()
+        };
+        for gate in [Gate::Game, Gate::MusicEditor] {
+            player.view.message = None;
+            player
+                .command(
+                    command(1, Transport::Play(1)),
+                    gate,
+                    &mut audio,
+                    master,
+                    None,
+                )
+                .unwrap();
+            assert_eq!(player.view.message, gate.message());
+            assert_eq!(player.view.selected, 0, "{gate:?}");
+            player
+                .command(
+                    command(1, Transport::Toggle),
+                    gate,
+                    &mut audio,
+                    master,
+                    None,
+                )
+                .unwrap();
+            assert!(!player.view.playing);
+            // A browsed album is not made active either.
+            player
+                .command(
+                    command(2, Transport::Play(0)),
+                    gate,
+                    &mut audio,
+                    master,
+                    None,
+                )
+                .unwrap();
+            assert_eq!(player.id, Some(GameId(1)));
+            assert_eq!(player.browse.as_ref().unwrap().view.message, gate.message());
+        }
+        // Settings that start nothing still apply.
+        player
+            .command(
+                command(1, Transport::Repeat),
+                Gate::Game,
+                &mut audio,
+                master,
+                None,
+            )
+            .unwrap();
+        assert!(player.view.repeat);
+        // Nothing plays, so there is nothing to yield.
+        assert!(!player.yield_audio());
+    }
+
+    #[test]
+    fn yielding_pauses_and_stop_or_close_ends_the_album() {
+        let _lock = crate::SDL_TEST_LOCK.lock().unwrap();
+        let _dummy = top_platform_sdl::init_headless().unwrap();
+        let sdl = top_platform_sdl::init().unwrap();
+        let mut audio = DesktopAudio::new(Ok(sdl.audio().unwrap()));
+        let master = MasterVolume::default();
+        let (_dir, album) = disc();
+        let mut player = Player {
+            id: Some(GameId(1)),
+            view: Soundtrack {
+                tracks: album.tracks.clone(),
+                ..Soundtrack::default()
+            },
+            album: Some(Album::Disc(album)),
+            ..Player::default()
+        };
+        let open = Gate::Open;
+        player
+            .command(
+                command(1, Transport::Play(0)),
+                open,
+                &mut audio,
+                master,
+                None,
+            )
+            .unwrap();
+        player
+            .command(
+                command(1, Transport::Seek(40)),
+                open,
+                &mut audio,
+                master,
+                None,
+            )
+            .unwrap();
+        assert!(player.playing());
+        // A game starts, or the music editor opens: the album pauses where
+        // it was and stays in the mini bar.
+        assert!(player.yield_audio());
+        assert!(!player.playing());
+        assert!(player.view.paused);
+        assert_eq!(player.view.position, 40);
+        assert_eq!(player.now_playing().map(|(game, _)| game), Some(GameId(1)));
+        // Play resumes there once the gate opens.
+        player
+            .command(
+                command(1, Transport::Toggle),
+                open,
+                &mut audio,
+                master,
+                None,
+            )
+            .unwrap();
+        assert!(player.playing());
+        assert!(!player.view.paused);
+        player
+            .command(command(1, Transport::Stop), open, &mut audio, master, None)
+            .unwrap();
+        assert!(!player.playing());
+        assert_eq!(player.view.position, 0);
+        assert!(player.now_playing().is_none());
+        player
+            .command(
+                command(1, Transport::Play(1)),
+                open,
+                &mut audio,
+                master,
+                None,
+            )
+            .unwrap();
+        player
+            .command(command(1, Transport::Close), open, &mut audio, master, None)
+            .unwrap();
+        assert!(!player.playing());
+        assert!(player.now_playing().is_none());
+    }
+
+    #[test]
+    fn the_active_album_survives_browsing_and_a_new_play_switches_it() {
+        let _lock = crate::SDL_TEST_LOCK.lock().unwrap();
+        let _dummy = top_platform_sdl::init_headless().unwrap();
+        let sdl = top_platform_sdl::init().unwrap();
+        let mut audio = DesktopAudio::new(Ok(sdl.audio().unwrap()));
+        let master = MasterVolume::default();
+        let (_first_dir, first) = disc();
+        let (_second_dir, second) = disc();
+        let mut player = Player {
+            id: Some(GameId(1)),
+            view: Soundtrack {
+                tracks: first.tracks.clone(),
+                ..Soundtrack::default()
+            },
+            album: Some(Album::Disc(first)),
+            ..Player::default()
+        };
+        let open = Gate::Open;
+        player
+            .command(
+                command(1, Transport::Play(0)),
+                open,
+                &mut audio,
+                master,
+                None,
+            )
+            .unwrap();
+        assert!(player.playing());
+        // Selecting another game, or another system with nothing selected,
+        // leaves the active album playing.
+        assert_eq!(player.select(Some(GameId(2))), Select::Load(GameId(2)));
+        player.browse = Some(Browse {
+            id: GameId(2),
+            loading: None,
+            view: Soundtrack {
+                tracks: second.tracks.clone(),
+                ..Soundtrack::default()
+            },
+            album: Some(Album::Disc(second)),
+        });
+        assert_eq!(player.select(Some(GameId(2))), Select::Keep);
+        assert!(player.playing());
+        assert_eq!(player.now_playing().map(|(game, _)| game), Some(GameId(1)));
+        // The browsed list is inspected on its own.
+        let browsed = player.selected_view(GameId(2)).unwrap();
+        assert!(!browsed.playing);
+        assert_eq!(browsed.tracks.len(), 2);
+        assert!(player.selected_view(GameId(1)).unwrap().playing);
+        // Browse commands that start nothing stay with the browsed album.
+        player
+            .command(command(2, Transport::Next), open, &mut audio, master, None)
+            .unwrap();
+        assert_eq!(player.selected_view(GameId(2)).unwrap().selected, 1);
+        assert_eq!(player.id, Some(GameId(1)));
+        assert!(player.playing());
+        assert_eq!(player.select(None), Select::Keep);
+        assert!(player.browse.is_none());
+        assert!(player.playing());
+        // Playing a track of another game makes it the active album.
+        assert_eq!(player.select(Some(GameId(2))), Select::Load(GameId(2)));
+        let (_third_dir, third) = disc();
+        player.browse = Some(Browse {
+            id: GameId(2),
+            loading: None,
+            view: Soundtrack {
+                tracks: third.tracks.clone(),
+                ..Soundtrack::default()
+            },
+            album: Some(Album::Disc(third)),
+        });
+        player
+            .command(
+                command(2, Transport::Play(1)),
+                open,
+                &mut audio,
+                master,
+                None,
+            )
+            .unwrap();
+        assert_eq!(player.id, Some(GameId(2)));
+        assert!(player.browse.is_none());
+        assert!(player.playing());
+        assert_eq!(player.view.selected, 1);
+        assert_eq!(player.select(Some(GameId(2))), Select::Keep);
+        assert_eq!(player.now_playing().map(|(game, _)| game), Some(GameId(2)));
+    }
+
+    #[test]
+    fn shuffle_repeat_seek_and_skip_transitions() {
+        let mut audio = silent();
+        let master = MasterVolume::default();
+        let mut player = Player {
+            id: Some(GameId(1)),
+            view: tracks(5),
+            seed: 0x1234_5678,
+            ..Player::default()
+        };
+        let act = |player: &mut Player, transport, audio: &mut DesktopAudio| {
+            player
+                .command(command(1, transport), Gate::Open, audio, master, None)
+                .unwrap();
+        };
+        // Album order: Next and Previous wrap; the end of the album does not.
+        act(&mut player, Transport::Next, &mut audio);
+        assert_eq!(player.view.selected, 1);
+        act(&mut player, Transport::Previous, &mut audio);
+        act(&mut player, Transport::Previous, &mut audio);
+        assert_eq!(player.view.selected, 4);
+        assert_eq!(player.step(true, false), None);
+        // Previous restarts a track past 3 s.
+        act(&mut player, Transport::Seek(10 * 75), &mut audio);
+        assert_eq!(player.view.position, 10 * 75);
+        act(&mut player, Transport::Previous, &mut audio);
+        assert_eq!((player.view.selected, player.view.position), (4, 0));
+        // Seek is clamped to the track.
+        act(&mut player, Transport::Seek(u32::MAX), &mut audio);
+        assert_eq!(player.view.position, 75 * 60 - 1);
+        // Shuffle: one order of every track, the current one first.
+        act(&mut player, Transport::Shuffle, &mut audio);
+        assert!(player.view.shuffle);
+        assert_eq!(player.order.len(), 5);
+        assert_eq!(player.order[0], 4);
+        let mut sorted = player.order.clone();
+        sorted.sort_unstable();
+        assert_eq!(sorted, [0, 1, 2, 3, 4]);
+        let order = player.order.clone();
+        for expected in &order[1..] {
+            act(&mut player, Transport::Next, &mut audio);
+            assert_eq!(player.view.selected, *expected);
+        }
+        assert_eq!(player.step(true, false), None);
+        act(&mut player, Transport::Next, &mut audio);
+        assert_eq!(player.view.selected, order[0]);
+        act(&mut player, Transport::Shuffle, &mut audio);
+        assert!(!player.view.shuffle);
+        assert!(player.order.is_empty());
+        // Repeat toggles.
+        act(&mut player, Transport::Repeat, &mut audio);
+        assert!(player.view.repeat);
+        act(&mut player, Transport::Repeat, &mut audio);
+        assert!(!player.view.repeat);
+        // Nothing played, so skipping never started a track.
+        assert!(!player.view.playing && !player.view.paused);
+    }
+
+    #[test]
+    fn media_keys_map_to_the_transport() {
+        let mut player = Player::default();
+        player.media_key(MediaKey::Pause);
+        assert_eq!(player.pending, None);
+        player.media_key(MediaKey::Play);
+        assert_eq!(player.pending.take(), Some(Transport::Toggle));
+        player.view.playing = true;
+        player.media_key(MediaKey::Play);
+        assert_eq!(player.pending, None);
+        for (key, transport) in [
+            (MediaKey::Pause, Transport::Toggle),
+            (MediaKey::PlayPause, Transport::Toggle),
+            (MediaKey::Stop, Transport::Stop),
+            (MediaKey::Next, Transport::Next),
+            (MediaKey::Previous, Transport::Previous),
+        ] {
+            player.media_key(key);
+            assert_eq!(player.pending.take(), Some(transport), "{key:?}");
+        }
+    }
+
     #[test]
     fn neogeo_track_lists_merge_games_repo_names_and_durations() {
         let probed = [
@@ -942,7 +1854,8 @@ mod tests {
             name: "Title Theme".into(),
             duration_secs: Some(90),
         }];
-        let (tracks, track_names, track_codes) = build_neogeo_track_lists(&probed, &names);
+        let (tracks, track_names, track_codes) =
+            build_neogeo_track_lists(DiscIdentity([1; 20]), &probed, &names);
         assert_eq!(tracks[0].number, 1);
         assert_eq!(tracks[0].sectors, 90 * 75);
         assert_eq!(tracks[1].number, 2);

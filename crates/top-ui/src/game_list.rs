@@ -9,6 +9,7 @@ mod media;
 mod presentation;
 mod shelf;
 mod sidebar;
+mod soundtrack;
 mod systems;
 mod view;
 pub use compat::Compat;
@@ -20,7 +21,11 @@ pub use media::{
     BackdropChoice, ImageVariant, MediaEffect, MediaGame, MediaKey, MediaPlan, MediaRequest,
     MediaSlot,
 };
-pub use sidebar::{AudioTrack, SidebarData, SidebarFacts, SidebarSlot, Soundtrack, Transport};
+pub use sidebar::{SidebarData, SidebarFacts, SidebarSlot};
+pub use soundtrack::{
+    AudioTrack, NOW_PLAYING_HEIGHT, SECTORS_PER_SECOND, Soundtrack, SoundtrackCommand, Transport,
+    album_time, track_time,
+};
 pub use systems::{System, SystemInfo};
 pub use view::{Column, ColumnStyle, LibraryView, Sort, TileSize, ViewMode};
 
@@ -400,6 +405,11 @@ pub struct GameList {
     details: sidebar::Sidebar,
     details_game: Option<GameId>,
     soundtrack_request: Option<GameId>,
+    /// The active album the host plays, for the "Now playing" mini bar
+    /// (UX-C4): it stays while the player browses other games.
+    now_playing: Option<(GameId, Soundtrack)>,
+    /// A command from the mini bar, waiting for the host.
+    soundtrack_command: Option<SoundtrackCommand>,
     details_request: Option<(GameId, SidebarData)>,
     report_logs: HashMap<GameId, String>,
     details_facts: Option<((GameId, SidebarData), std::sync::Arc<SidebarFacts>)>,
@@ -457,8 +467,16 @@ impl GameList {
         self.soundtrack_request = None;
     }
 
-    pub fn soundtrack_request(&mut self) -> (Option<GameId>, Option<Transport>) {
-        (self.soundtrack_request, self.details.transport.take())
+    /// The game whose Soundtrack tab is shown, if any, and a player
+    /// command from this pass, if any. The command names the album it is
+    /// for: the selected game's (the tab) or the active one (the mini bar).
+    pub fn soundtrack_request(&mut self) -> (Option<GameId>, Option<SoundtrackCommand>) {
+        let command = self
+            .details
+            .transport
+            .take()
+            .or_else(|| self.soundtrack_command.take());
+        (self.soundtrack_request, command)
     }
 
     pub fn set_soundtrack(&mut self, value: Option<(GameId, Soundtrack)>) -> bool {
@@ -859,6 +877,7 @@ impl GameList {
                 .empty_widget
                 .is_some_and(|id| ui.memory(|m| m.has_focus(id)));
         self.draw_pad_hints(ui, &mut area, sidebar_id, drawer_id, collection_has_focus);
+        self.draw_now_playing(ui, &mut area);
         let narrow_details = ui.ctx().content_rect().width() < sidebar::NARROW_AT;
         let details_id = ui.make_persistent_id("library game details");
         let has_details = !self.rows.is_empty();
@@ -1066,6 +1085,20 @@ impl GameList {
             }
         }
         plan.sidebar_pictures = plan.requests.len();
+        // The mini bar's cover, for the album playing while the player
+        // browses other games (UX-C4).
+        if let Some(entry) = self
+            .now_playing
+            .as_ref()
+            .and_then(|(id, _)| self.entries.get(id))
+        {
+            if let Some(game) = MediaGame::from_game(&entry.game) {
+                plan.pin(game);
+            }
+            if let Some(cover) = entry.cover(&self.database, media::pixel_height(ui, 40.)) {
+                plan.add(cover, true);
+            }
+        }
         // The shelf's games without a save state show their cover.
         for id in &self.shelf_shown {
             if let Some(entry) = self.entries.get(id)
@@ -1208,6 +1241,7 @@ impl GameList {
                 .get(&selected)
                 .map_or(&[][..], Vec::as_slice),
             audience: self.audience,
+            motion: self.motion,
         };
         let output = self.details.draw(
             ui,

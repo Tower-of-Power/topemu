@@ -3381,7 +3381,7 @@ fn game_details_fold_technical_facts_by_audience() {
 
 #[test]
 fn game_music_tab_controls_the_selected_disc_only() {
-    use top_ui::game_list::{AudioTrack, Soundtrack, Transport};
+    use top_ui::game_list::{AudioTrack, Soundtrack, SoundtrackCommand, Transport};
     let mut script = UiScript {
         surface: Some(([1152, 820], 1.)),
         ..UiScript::default()
@@ -3421,10 +3421,47 @@ fn game_music_tab_controls_the_selected_disc_only() {
         },
     )));
     let player = script.frame(model, []);
-    script.frame(model, [player.click("Next")]);
+    // Player v2 (UX-C4): the album header, the icon transport and the
+    // track rows; every command names the album it is for.
+    player.node(Role::Label, "2 tracks · 3:40");
+    player.node(Role::Label, "CD audio");
+    for name in [
+        "Shuffle",
+        "Previous track",
+        "Play track",
+        "Next track",
+        "Repeat track",
+    ] {
+        player.node(Role::Button, name);
+    }
+    player.node(Role::Button, "02. Track 02, 1:40");
+    player.node(Role::Button, "03. Track 03, 2:00");
+    script.frame(model, [player.click("Next track")]);
     assert_eq!(
         script.shell.library.soundtrack_request(),
-        (Some(game), Some(Transport::Play(1)))
+        (
+            Some(game),
+            Some(SoundtrackCommand {
+                game,
+                transport: Transport::Next
+            })
+        )
+    );
+    script.frame(model, [player.click("03. Track 03, 2:00")]);
+    assert_eq!(
+        script.shell.library.soundtrack_request().1,
+        Some(SoundtrackCommand {
+            game,
+            transport: Transport::Play(1)
+        })
+    );
+    script.frame(model, [player.click("Shuffle")]);
+    assert_eq!(
+        script.shell.library.soundtrack_request().1,
+        Some(SoundtrackCommand {
+            game,
+            transport: Transport::Shuffle
+        })
     );
     script.frame(model, [tab(&player, "Details")]);
     assert_eq!(script.shell.library.soundtrack_request(), (None, None));
@@ -3473,9 +3510,249 @@ fn game_music_tab_shows_neogeo_track_names_and_commands() {
     )));
     let shown = script.frame(model, []);
     shown.node(Role::Label, "Preparing track…");
-    shown.node(Role::Label, "Title Theme   ·   $02 · YM2610");
-    shown.node(Role::Button, "01. Title Theme     1:00");
-    shown.node(Role::Button, "Track 02 ($05)     1:00");
+    shown.node(Role::Label, "YM2610");
+    shown.node(Role::Label, "Title Theme");
+    // The track being prepared is the current one.
+    shown.node(Role::Button, "01. Title Theme, now playing, 1:00 left");
+    shown.node(Role::Button, "02. Track 02 ($05), 1:00");
+}
+
+/// UX-C4 (#1048): Shuffle and Repeat are icon toggles whose state screen
+/// readers hear, and the album header names the game.
+#[test]
+fn soundtrack_player_toggles_report_their_state() {
+    use egui::accesskit::Toggled;
+    use top_ui::game_list::{AudioTrack, Soundtrack};
+    let mut script = UiScript {
+        surface: Some(([1152, 820], 1.)),
+        ..UiScript::default()
+    };
+    populate_library(&mut script.shell.library);
+    let model = ShellModel::default();
+    let first = script.frame(model, []);
+    let tab = UiEvent::Accessibility(ActionRequest {
+        action: Action::Click,
+        target_node: first.node(Role::Tab, "Soundtrack").0,
+        target_tree: TreeId::ROOT,
+        data: None,
+    });
+    script.frame(model, [tab]);
+    let game = script.shell.library.soundtrack_request().0.unwrap();
+    let album = |shuffle, repeat| Soundtrack {
+        tracks: [AudioTrack {
+            number: 1,
+            sectors: 4500,
+        }]
+        .into(),
+        shuffle,
+        repeat,
+        ..Soundtrack::default()
+    };
+    script
+        .shell
+        .library
+        .set_soundtrack(Some((game, album(true, false))));
+    let shown = script.frame(model, []);
+    shown.node(Role::Label, "1 track · 1:00");
+    assert_eq!(
+        shown.node(Role::Button, "Shuffle").1.toggled(),
+        Some(Toggled::True)
+    );
+    assert_eq!(
+        shown.node(Role::Button, "Repeat track").1.toggled(),
+        Some(Toggled::False)
+    );
+    // Play and the track buttons are plain buttons.
+    assert_eq!(shown.node(Role::Button, "Play track").1.toggled(), None);
+    shown.node(Role::Slider, "Track position");
+    script
+        .shell
+        .library
+        .set_soundtrack(Some((game, album(false, true))));
+    let flipped = script.frame(model, []);
+    assert_eq!(
+        flipped.node(Role::Button, "Shuffle").1.toggled(),
+        Some(Toggled::False)
+    );
+    assert_eq!(
+        flipped.node(Role::Button, "Repeat track").1.toggled(),
+        Some(Toggled::True)
+    );
+}
+
+/// UX-C4 (#1048): the Now playing bar shows the active album at the bottom
+/// of the library whatever the player browses, sends its commands for that
+/// album, and shows the album's game when its titles are clicked. It never
+/// collides with the session's "Now playing" strip (UX-A4).
+#[test]
+fn soundtrack_now_playing_bar_survives_browsing() {
+    use top_ui::game_list::{AudioTrack, Soundtrack, SoundtrackCommand, Transport};
+    let mut script = UiScript {
+        surface: Some(([1152, 820], 1.)),
+        ..UiScript::default()
+    };
+    populate_library(&mut script.shell.library);
+    let model = ShellModel::default();
+    let first = script.frame(model, []);
+    assert!(
+        first
+            .find(Role::Group, "Soundtrack: Copperline Rally")
+            .is_none()
+    );
+    let album = GameId(2);
+    let player = Soundtrack {
+        tracks: [
+            AudioTrack {
+                number: 1,
+                sectors: 7500,
+            },
+            AudioTrack {
+                number: 2,
+                sectors: 7500,
+            },
+        ]
+        .into(),
+        track_names: [Some("Opening".into()), None].into(),
+        playing: true,
+        position: 750,
+        ..Soundtrack::default()
+    };
+    assert!(
+        script
+            .shell
+            .library
+            .set_now_playing(Some((album, player.clone())))
+    );
+    assert!(
+        !script
+            .shell
+            .library
+            .set_now_playing(Some((album, player.clone())))
+    );
+    assert_eq!(script.shell.library.now_playing(), Some(album));
+    let shown = script.frame(model, []);
+    let bar = |state: &State| {
+        state.node(Role::Group, "Soundtrack: Copperline Rally");
+        state.node(
+            Role::Button,
+            "Opening, from Copperline Rally. Show the soundtrack",
+        );
+        state.node(Role::Button, "Pause soundtrack");
+        state.node(Role::Button, "Next soundtrack track");
+        state.node(Role::Button, "Stop and close the player");
+        assert!(
+            state
+                .find(Role::Group, "Now playing: Copperline Rally")
+                .is_none()
+        );
+    };
+    bar(&shown);
+    // Browsing to another game keeps the bar and its album.
+    let focus = UiEvent::Accessibility(ActionRequest {
+        action: Action::Focus,
+        target_node: shown.node(Role::Button, "Field Notes").0,
+        target_tree: TreeId::ROOT,
+        data: None,
+    });
+    script.frame(model, [focus]);
+    let browsing = script.frame(model, []);
+    bar(&browsing);
+    assert_eq!(script.shell.library.now_playing(), Some(album));
+    // Its commands name the active album, not the selected game.
+    script.frame(model, [browsing.click("Next soundtrack track")]);
+    assert_eq!(
+        script.shell.library.soundtrack_request().1,
+        Some(SoundtrackCommand {
+            game: album,
+            transport: Transport::Next
+        })
+    );
+    script.frame(model, [browsing.click("Pause soundtrack")]);
+    assert_eq!(
+        script.shell.library.soundtrack_request().1,
+        Some(SoundtrackCommand {
+            game: album,
+            transport: Transport::Toggle
+        })
+    );
+    script.frame(model, [browsing.click("Stop and close the player")]);
+    assert_eq!(
+        script.shell.library.soundtrack_request().1,
+        Some(SoundtrackCommand {
+            game: album,
+            transport: Transport::Close
+        })
+    );
+    // The album's titles show its game, on its Soundtrack tab.
+    script.frame(
+        model,
+        [browsing.click("Opening, from Copperline Rally. Show the soundtrack")],
+    );
+    script.frame(model, []);
+    assert_eq!(script.shell.library.soundtrack_request().0, Some(album));
+    // Paused, the bar stays with Play; the host hides it once stopped.
+    let paused = Soundtrack {
+        playing: false,
+        paused: true,
+        ..player
+    };
+    assert!(script.shell.library.set_now_playing(Some((album, paused))));
+    script
+        .frame(model, [])
+        .node(Role::Button, "Play soundtrack");
+    assert!(script.shell.library.set_now_playing(None));
+    let gone = script.frame(model, []);
+    assert!(
+        gone.find(Role::Group, "Soundtrack: Copperline Rally")
+            .is_none()
+    );
+}
+
+/// UX-C4 and UX-C0: the playing track's equaliser moves only with full
+/// motion; reduced motion and a paused album ask for no frames.
+#[test]
+fn soundtrack_equaliser_follows_the_motion_preference() {
+    use top_ui::game_list::{AudioTrack, Soundtrack};
+    let player = |playing: bool| Soundtrack {
+        tracks: [AudioTrack {
+            number: 1,
+            sectors: 7500,
+        }]
+        .into(),
+        playing,
+        paused: !playing,
+        position: 750,
+        ..Soundtrack::default()
+    };
+    let settle = |motion, playing: bool| {
+        let mut script = UiScript {
+            surface: Some(([1152, 820], 1.)),
+            ..UiScript::default()
+        };
+        populate_library(&mut script.shell.library);
+        script
+            .shell
+            .library
+            .set_now_playing(Some((GameId(2), player(playing))));
+        let model = ShellModel {
+            motion,
+            ..ShellModel::default()
+        };
+        for _ in 0..3 {
+            script.frame(model, []);
+        }
+        script.frame(model, []).repaint_after
+    };
+    let reduced = top_ui::motion::Motion::REDUCED;
+    let full = top_ui::motion::Motion::FULL;
+    assert!(
+        settle(full, true) <= Duration::from_millis(50),
+        "a playing equaliser moves"
+    );
+    let still = settle(reduced, true);
+    assert!(still >= Duration::from_secs(1), "reduced motion: {still:?}");
+    let paused = settle(full, false);
+    assert!(paused >= Duration::from_secs(1), "paused: {paused:?}");
 }
 
 #[test]
