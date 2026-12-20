@@ -1,0 +1,47 @@
+version = 8
+engine = 1
+render_profile = "lynx2-v1"
+target = "lynx"
+
+[instruments.00]
+kind = "lynx"
+feedback = 1
+shift_init = 0
+integrate = false
+volume = 96
+pan = 244
+
+[instruments.01]
+kind = "lynx"
+feedback = 3
+shift_init = 0
+integrate = false
+volume = 80
+pan = 79
+
+[instruments.02]
+kind = "lynx"
+feedback = 8
+shift_init = 0
+integrate = true
+volume = 30
+
+[instruments.03]
+kind = "lynx"
+feedback = 385
+shift_init = 1
+integrate = false
+volume = 64
+
+[[subsongs]]
+speed = 2
+orders = [["00", "00", "00", "00"]]
+patterns = [
+    { "00" = ["A-4 00 .. ...", "... .. .. ...", "E-5 00 .. 08C4", "OFF .. .. B00"] },
+    { "00" = ["... .. .. ...", "C-4 01 .. 2101", "... .. .. ...", "OFF .. .. ..."] },
+    { "00" = ["C-3 02 .. ...", "... .. .. ...", "G-3 02 .. ...", "OFF .. .. ..."] },
+    { "00" = ["... .. .. ...", "... .. .. ...", "C-5 03 .. ...", "OFF .. .. ..."] },
+]
+
+[ext.metadata]
+title = "Lynx Fixture"

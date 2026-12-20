@@ -269,6 +269,7 @@ impl Music {
                 );
             }
             Instrument::Tia(tia) => tia_controls(ui, tia, &mut releases),
+            Instrument::Lynx(lynx) => lynx_controls(ui, lynx, &mut releases),
             Instrument::Ym2413(patch) => opll_controls(ui, patch),
             Instrument::Rhythm(patch) => {
                 ui.horizontal(|ui| {
@@ -460,6 +461,44 @@ fn tia_controls(ui: &mut Ui, tia: &mut top_music::TiaInstrument, releases: &mut 
         MacroTarget::Noise,
         "Waveform",
         0..=15,
+    );
+}
+
+fn lynx_controls(ui: &mut Ui, lynx: &mut top_music::LynxInstrument, releases: &mut Value) {
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Feedback");
+        number(ui, &mut lynx.feedback, 0..=511, "Lynx LFSR feedback");
+        ui.label("Seed");
+        number(ui, &mut lynx.shift_init, 0..=4095, "Lynx LFSR seed");
+        ui.add(Toggle::new(&mut lynx.integrate, "Integrate"));
+    });
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Volume");
+        number(ui, &mut lynx.volume, 0..=127, "Lynx volume");
+        let mut left = lynx.pan >> 4;
+        let mut right = lynx.pan & 0x0f;
+        ui.label("Pan L");
+        number(ui, &mut left, 0..=15, "Lynx left attenuation");
+        ui.label("Pan R");
+        number(ui, &mut right, 0..=15, "Lynx right attenuation");
+        lynx.pan = (left << 4) | right;
+    });
+    lane(
+        ui,
+        &mut lynx.macros,
+        releases,
+        MacroTarget::Volume,
+        "Volume",
+        0..=127,
+    );
+    pitch_lanes(ui, &mut lynx.macros, releases);
+    lane(
+        ui,
+        &mut lynx.macros,
+        releases,
+        MacroTarget::Noise,
+        "Feedback",
+        0..=511,
     );
 }
 

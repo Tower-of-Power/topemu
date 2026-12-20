@@ -92,8 +92,10 @@ impl LynxBoot {
         Ok(Self { bytes, stock: true })
     }
 
-    #[cfg(test)]
-    pub(super) const fn synthetic(bytes: [u8; 512]) -> Self {
+    /// Construct a synthetic 512-byte boot ROM (without stock firmware hashes)
+    /// for headless tests and clean-room music driver playback.
+    #[must_use]
+    pub const fn synthetic(bytes: [u8; 512]) -> Self {
         Self {
             bytes,
             stock: false,
