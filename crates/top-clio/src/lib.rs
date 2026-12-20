@@ -1,0 +1,600 @@
+// SPDX-License-Identifier: MPL-2.0
+//! 3DO CLIO system I/O, interrupt, timer, XBUS and audio/video interface ASIC —
+//! Blue (`0x0200_0000`), Red (`0x0201_0000`), Green (`0x0202_0000`, Panasonic
+//! IC140 / `MN7A02IUDB`), Preen (`0x0202_2000`) and Anvil (`0x0400_0000`).
+//!
+//! # Used in
+//!
+//! 3DO Interactive Multiplayer consoles: Panasonic FZ-1 (`Green` CLIO, IC140),
+//! Panasonic FZ-10 (`Green` and late combined `Anvil` MADAM+CLIO revisions),
+//! GoldStar GDO-101M (`Green` / `Anvil`), Sanyo IMP-21J Try (`Preen` /
+//! `Anvil`), and Creative 3DO Blaster (`Green`). Early development hardware
+//! used `Blue` and `Red` silicon; production retail software targets `Green`
+//! and `Anvil` (official \[1]\[2]\[3], consensus \[4]\[5]).
+//!
+//! Provenance and clean-room separation: this specification was authored from
+//! period 3DO hardware documentation \[1]\[2], the Panasonic FZ-1 Technical
+//! Guide \[3], and cross-checked against pinned Opera libretro \[4] and MAME
+//! \[5] sources. Every table and behavioural contract is written in TopEmu's
+//! own words without copying code, comments or emulator-private identifiers.
+//! Per `docs/process/CLEAN-ROOM.md`, **the research author of this
+//! specification will NOT implement `top-clio` or `top-dspp`**.
+//!
+//! # Overview
+//!
+//! CLIO is the secondary digital system ASIC of the 3DO architecture, paired
+//! with MADAM (memory controller, DMA address stacks, CEL engine, MMU, matrix
+//! engine; see S-MADAM `#439`) and AMY / external video encoder (Brooktree or
+//! VP536). CLIO integrates:
+//!
+//! - **Interrupt controller**: two 32-bit interrupt status/enable banks
+//!   (`INT0`, `INT1`) plus a `BADBITS` error register, driving the ARM60
+//!   `nFIQ` input (production `nIRQ` is unconnected) (official \[1]\[2]).
+//! - **System timers**: 16 16-bit down-counters with reload, cascade chaining,
+//!   a programmable `SLACK` real-time prescaler, and odd-timer interrupts
+//!   (official \[1]\[2]).
+//! - **Expansion bus (XBUS) host interface**: 8-bit bi-directional host
+//!   controller with programmable bus timing (`TYPE1..4`), DIPIR media-change
+//!   protection latches, DMA handshake, and Device 15 overflow/hot-plug
+//!   monitoring toward `top-core::tdo::drive` (cross-reference `#445`)
+//!   (official \[1]\[2]\[3]).
+//! - **DSPP host interface and audio FIFOs**: register and memory windows into
+//!   the embedded DSPP core (specified in `crates/top-dspp/src/lib.rs`), 13
+//!   RAM-to-DSPP input FIFOs, 4 DSPP-to-RAM output FIFOs, DMA request/enable
+//!   controls, and serial I2S audio output dividers (`AUDOUT`) (official
+//!   \[1]\[2]\[3]).
+//! - **Video display line processor (VDLP) pixel pipeline and sync counters**:
+//!   `HCNT`/`VCNT`/`HDELAY`, `VINT0`/`VINT1` scanline interrupts, `PCSC` sync
+//!   pulses to MADAM, triple 32-entry CLUT, background/bypass/dither logic,
+//!   and horizontal/vertical positional interpolation driving the 12-bit
+//!   multiplexed RGB bus to AMY/video encoder (official \[1]\[3]).
+//! - **System control**: reset cause and soft/DIPIR reset controller
+//!   (`CSTATBITS`), analog-RC watchdog (`WDOG`), 4-bit general-purpose I/O
+//!   (`ADBIO`/`ADBCTL`), and video/system PRNG (`SEED`/`RAND`) (official
+//!   \[1]\[2]).
+//!
+//! Clock domains (official \[1]\[3]):
+//!
+//! - **System clock (`X25M`)**: 50.000 MHz master oscillator divided by 2 in
+//!   MADAM to **25.000 MHz** (40 ns tick). Clocks CLIO control logic, timers,
+//!   XBUS timing, DMA handshake, and the embedded DSPP core. ARM60 runs at
+//!   `X25M / 2 = 12.500 MHz`.
+//! - **Video clock (`V25M` / `XV25M`)**: 24.5454 MHz crystal on NTSC boards
+//!   (pixel clock 12.2727 MHz = square-pixel RS-170A; PAL uses a 29.500 MHz
+//!   oscillator — half of the 59,000,000 Hz video root modelled in `#433` —
+//!   for a 14.750 MHz pixel clock; see `U-1005`). Connected directly to CLIO and
+//!   buffered to MADAM and the video encoder (official \[1]\[3]).
+//! - **Audio DAC clock (`XACLK`)**: external **16.9344 MHz** crystal
+//!   (`44,100 Hz * 384`, IC200/IC210 on FZ-1) driving CLIO's `AUDOUT` bit
+//!   clock (`AUDBCK`) and word-select (`AUDWS`) dividers (official \[1]\[3]).
+//!
+//! # Register / port map
+//!
+//! CLIO occupies `0x0340_0000..=0x0340_3FFF` (16 KiB) within the 64 KiB
+//! `0x0340_0000..=0x0340_FFFF` window; MADAM supplies `A15..A2` to CLIO and
+//! decodes `A15:A14 = 00` for CLIO, `01` for `Other-1`, `10` for `Other-2`,
+//! and `11` for `UNCLE` (`0x0340_C000..=0x0340_FFFF`, FMV/Woody cartridge).
+//! `0x0341_0000..=0x034F_FFFF` is reserved. All CLIO accesses are 32-bit
+//! waited cycles (minimum 5 `X25M` ticks non-sequential, 3 ticks sequential);
+//! CPU byte writes to CLIO hardware registers trigger a MADAM data abort
+//! (`BITE`), whereas byte reads are permitted (official \[1]\[2]).
+//!
+//! ## Core system, video counters, interrupts and GPIO (`0x0000..=0x0088`)
+//!
+//! ```text
+//! Offset       Name           Access  Fields / notes
+//! 0x0000       CLIOREV        R       ASIC ID: 0x0200_0000 Blue, 0x0201_0000 Red,
+//!                                     0x0201_0001 Red wirewrap, 0x0202_0000 Green,
+//!                                     0x0202_2000 Preen, 0x0400_0000 Anvil
+//! 0x0004       CSYSBITS       R/W     31:16 SoftRev, 11:9 BIST, rest spare
+//! 0x0008       VINT0          W       10:0 scanline target for VINT0 (R: see §3)
+//! 0x000C       VINT1          W       10:0 scanline target for VINT1 (R: see §3)
+//! 0x0010..1F   MULTICHIP      R/W     Green multi-chip; Anvil: 0x0010 DigVidEnc,
+//!                                     0x0014 SbusState (see U-1050)
+//! 0x0020       AUDIN          R/W     1 Enable, 0 Format (0=I2S, 1=FM); cleared on R
+//! 0x0024       AUDOUT         R/W     31 ENABLE, 30 LEFTHIGH, 29 POSHIGH,
+//!                                     19:16 BITCLKR ((b+1)*2), 15:8 WRDSTRT,
+//!                                     7:0 WRDREL ((r+1)*2); cleared on R
+//! 0x0028       CSTATBITS      R/W     11:9 BIST, 6 DIPIRES (W0C), 5 CLRDIP (W),
+//!                                     4 SOFTRES (W), 3 WDOG counter==8 (R),
+//!                                     2 WDOG pin (R), 1 RODBIT (W0C), 0 PONBIT (W0C)
+//! 0x002C       WDOG           W       Low nibble 0xB restarts watchdog; R ignored
+//! 0x0030       HCNT           R/W     10:0 horizontal counter (test write only)
+//! 0x0034       VCNT           R/W     11 F0 (0=even/left, 1=odd), 10:0 V count
+//! 0x0038       SEED           R/W     32-bit video/PRNG seed (see U-1048)
+//! 0x003C       RAND           R       Current pseudo-random value (see U-1048)
+//! 0x0040       SetInt0Bits    R/W     R: INT0 pending; W: set bits (b31 summary)
+//! 0x0044       ClrInt0Bits    R/W     R: INT0 pending; W: clear bits
+//! 0x0048       SetInt0EnBits  R/W     R: INT0 enable (b31 reads 1); W: set enables
+//! 0x004C       ClrInt0EnBits  R/W     R: INT0 enable (b31 reads 1); W: clear enables
+//! 0x0050       SetMode        R/W     W: set DMA IRQ mode bits (1=EOL, 0=EOD+empty)
+//! 0x0054       ClrMode        R/W     W: clear DMA IRQ mode bits
+//! 0x0058       BadBits        R/W     27 DMANFW dir, 26:22 DMANFW ch, 21 DMANFW,
+//!                                     20 PRIV, 19:16 EO ovf, 14:13 AudIn unf,
+//!                                     12:0 EI unf; Green: any write clears 20..27
+//! 0x0060       SetInt1Bits    R/W     R: INT1 pending; W: set bits
+//! 0x0064       ClrInt1Bits    R/W     R: INT1 pending; W: clear bits
+//! 0x0068       SetInt1EnBits  R/W     R: INT1 enable; W: set enables
+//! 0x006C       ClrInt1EnBits  R/W     R: INT1 enable; W: clear enables
+//! 0x0080       HDELAY         R/W     7:0 HSYNC input delay (delay = value + 1)
+//! 0x0084       ADBIO          R/W     7:4 DDR (0=in,1=out), 3:0 pads (R=live pad:
+//!                                     b0 NTSC/PAL, b1 audio enable, b2 ROM bank,
+//!                                     b3 force WDOG); 22k pulldowns, DDR=0 on R
+//! 0x0088       ADBCTL         R/W     1:0 encoder bus (00=12b Philips, 01=24b BT)
+//! ```
+//!
+//! ## System timers (`0x0100..=0x0220`)
+//!
+//! ```text
+//! Offset       Name           Access  Fields / notes
+//! 0x0100+8*n   TimerN         R/W     15:0 current 16-bit count (n = 0..15); 31:16=0
+//! 0x0104+8*n   TimerBackN     R/W     15:0 reload value (n = 0..15); 31:16=0
+//! 0x0200       SetTm0         R/W     R: ctrl timers 0..7; W: set bits (4 bits/tm)
+//! 0x0204       ClrTm0         R/W     R: ctrl timers 0..7; W: clear bits
+//! 0x0208       SetTm1         R/W     R: ctrl timers 8..15; W: set bits (4 bits/tm)
+//! 0x020C       ClrTm1         R/W     R: ctrl timers 8..15; W: clear bits
+//! 0x0220       SLACK          R/W     9:0 timer slack reload (see U-1045)
+//! ```
+//!
+//! ## Audio FIFO and DMA control (`0x0300..=0x03FF`)
+//!
+//! ```text
+//! Offset       Name           Access  Fields / notes
+//! 0x0300       FIFOINIT       W       19:16 DSPP->DMA[0:3], 14:13 AudIn (unimpl),
+//!                                     12:0 DMA->DSPP[0:12]; resets FIFO & clears
+//!                                     matching DMAREQEN bit
+//! 0x0304       DMAREQEN       R/W     W: set DMA req enables (Red: W-only; Green: R/W)
+//! 0x0308       DMAREQDIS      W/R     W: clear DMA req enables (R: returns enable)
+//!                                     Bits: 30 Ext->DMA, 29 Uncle->DMA, 20 XBUS,
+//!                                     19:16 DSPP->DMA[0:3], 15 DMA->DSPP N-mem,
+//!                                     14 DMA->Ext, 13 DMA->Uncle, 12:0 DMA->DSPP
+//! 0x0380..B0   EIFifoStat     R       Channels 0..12 (stride 4): 3:0 count,
+//!                                     4 underflow, 5 EOD (0x03B4/B8 unimpl)
+//! 0x03C0..CC   EOFifoStat     R       Channels 0..3 (stride 4): 3:0 count,
+//!                                     4 overflow, 5 flush
+//! ```
+//!
+//! ## Expansion bus (XBUS) host interface (`0x0400..=0x05FF`)
+//!
+//! ```text
+//! Offset       Name           Access  Fields / notes
+//! 0x0400       SetExpCtl      R/W     15 EXPRST, 14 DMARST (pulse), 11 DMAON,
+//! 0x0404       ClrExpCtl      R/W     10 DMAACT (R), 9 DMAWR (1=to XBUS, 0=from),
+//!                                     7 ARMCTL (R/clr), 6 ARMCTLRQ (R)
+//! 0x0408       TYPE0_4        R/W     31:24 TYPE1 (int WRSEL/WRDAT), 23:16 TYPE2
+//!                                     (int RD), 15:8 TYPE3 (ext WRSEL/WRDAT),
+//!                                     7:0 TYPE4 (ext RD); per byte: 7:5 setup-1,
+//!                                     4:2 strobe-1, 1:0 hold-1; TYPE0 fixed
+//! 0x040C       XFRCNT         R/W     23:0 XBUS DMA byte count (do not write live)
+//! 0x0410       DIPIR1         R       Green: 15 DPR1, 14 OLDDPR1, 7:0 dev#
+//!                                     (Red packs DIPIR1 in 31:16, DIPIR2 in 15:0)
+//! 0x0414       DIPIR2         R       Green: 15 DPR2, 14 OLDDPR2, 7:0 dev#
+//! 0x0500..3F   SEL            R/W     W: latch dev#[7:0], start WR_SEL, set ARMCTLRQ;
+//!                                     R: read latch (no bus cycle); 16-word mirror
+//! 0x0540..7F   POLL           R/W     RD_POL / WR_POL cycle (7:0 byte); 16-word mirror
+//! 0x0580..BF   CMDSTAT        R/W     RD_STAT / WR_COM cycle (7:0 byte); 16-word mirror
+//! 0x05C0..FF   DATA           R/W     RD_DATA / WR_DATA cycle (7:0 byte); 16-word mirror
+//! ```
+//!
+//! ## DSPP host interface (`0x17D0..=0x3FFF`)
+//!
+//! ```text
+//! Offset         Name         Access  Fields / notes
+//! 0x17D0         SEMAPHORE    R/W     R: 19 ARM_WR, 18 DSP_WR, 17 ARM_ACK,
+//!                                     16 DSP_ACK, 15:0 data; W: 15:0 data (sets b19,
+//!                                     clears b18..16)
+//! 0x17D4         SEMAACK      W       Any write sets ARM_ACK (bit 17)
+//! 0x17E0         DSPPDMA      R/W     DSPP write address for N-stack DMA (CRC 15)
+//! 0x17E4         DSPPRST0     W       1-tick DSPP reset (retains current DSPPRLD)
+//! 0x17E8         DSPPRST1     W       2-tick DSPP reset (loads default DSPPRLD=565)
+//! 0x17F0         NOISE        R       15:0 DSPP white-noise generator output
+//! 0x17F4         DSPPPC       R       15:0 current DSPP PC
+//! 0x17F8         DSPPNR       R       15:0 current DSPP instruction register (NR)
+//! 0x17FC         DSPPGW       R/W     Green/Red: 4 Error, 3 Reset, 2 Sleep(R),
+//!                                     1 GW-step, 0 GW (run); Blue omits bit 1
+//! 0x1800..1BFF   DSPPN32      W       N-memory (512x16b), 2 DSP words/32-bit write
+//!                                     (0x1C00..1FFF mirror/unused; see U-1056)
+//! 0x2000..27FF   DSPPN16      W       N-memory (512x16b), 1 DSP word in 15:0/write
+//!                                     (0x2800..2FFF mirror/unused; see U-1056)
+//! 0x3000..30FF   DSPPEI32     W       EI memory (128x16b), 2 DSP words/32-bit write
+//!                                     (0x3100..31FF unused; 0x3200..33FF reserved)
+//! 0x3400..35FF   DSPPEI16     W       EI memory (128x16b), 1 DSP word in 15:0/write
+//!                                     (0x3600..37FF unused)
+//! 0x3800..39FF   DSPPEO32     R       EO memory, 2 DSP words/32-bit read
+//!                                     (0x3800..381F quick-out; 0x39DC INT|DSPPRLD)
+//! 0x3C00..3FFF   DSPPEO16     R       EO memory, 1 DSP word in 15:0/read
+//!                                     (0x3C00..3C3F quick-out; 0x3FB8 INT;
+//!                                     0x3FBC DSPPRLD)
+//! ```
+//!
+//! # Behaviour and quirks
+//!
+//! ## 1. Interrupt controller (`INT0`, `INT1`, `BADBITS`) and ARM60 routing
+//!
+//! 1. **Line routing to ARM60 (`nFIQ` vs `nIRQ`).** All operational hardware
+//!    interrupts in CLIO aggregate onto the single ARM60 `nFIQ` input line.
+//!    `nIRQ` was reserved for development/debug hardware and is unconnected on
+//!    production boards (official \[1] §3.11 p. 69, consensus \[4]\[5]). When
+//!    `nFIQ` is asserted while MADAM's CEL engine is active, MADAM pauses the
+//!    CEL engine at the next CEL boundary so the CPU can take the exception;
+//!    in-flight coprocessor operations are allowed to finish gracefully before
+//!    interrupt entry (official \[1] §3.11 p. 69). CLIO suppresses transitions
+//!    on `nFIQ` while `MCLK` is high (`U-1047`).
+//! 2. **Complete `INT0` bit map (`0x0040..=0x004C`).** Every edge-sensitive
+//!    source sets an internal flip-flop; level-sensitive sources pass the live
+//!    state directly into the enable gate (official \[1] §3.11.1 p. 70–71,
+//!    \[2] p. 24–25):
+//!
+//! ```text
+//! Bit    Name       Source                        Mode?  Trigger
+//! 0      VINT0      Vertical scanline compare 0   no     edge
+//! 1      VINT1      Vertical scanline compare 1   no     edge
+//! 2      EXINT      Expansion bus (XBUS) INT-     no     level
+//! 3      TIMINT15   Timer 15 underflow            no     edge
+//! 4      TIMINT13   Timer 13 underflow            no     edge
+//! 5      TIMINT11   Timer 11 underflow            no     edge
+//! 6      TIMINT9    Timer 9 underflow             no     edge
+//! 7      TIMINT7    Timer 7 underflow             no     edge
+//! 8      TIMINT5    Timer 5 underflow             no     edge
+//! 9      TIMINT3    Timer 3 underflow             no     edge
+//! 10     TIMINT1    Timer 1 underflow             no     edge
+//! 11     DSPPINT    DSPP write to EO 0x3EE        no     edge
+//! 12..15 DDRINT0..3 DMA DSPP->RAM ch 0..3         no     edge
+//! 16..28 DRDINT0..12 DMA RAM->DSPP ch 0..12       yes    edge
+//! 29     DEXINT     DMA <-> XBUS completion       yes    edge
+//! 30     SWINT      Software interrupt            no     edge (W1S only)
+//! 31     SCNDPINT   INT1 enabled-pending summary  no     level (Red/Green)
+//! ```
+//!
+//! 3. **Complete `INT1` bit map (`0x0060..=0x006C`) and `BADBITS` (`0x0058`).**
+//!    All `INT0`, `INT1`, enable, mode, and `BADBITS` latches clear on hard
+//!    reset `(R)` (official \[2] p. 24–25):
+//!
+//! ```text
+//! INT1 bit  Name        Source                          Trigger
+//! 0         PLYINT      Player bus (control port) DMA   edge
+//! 1         DIPIR       Expansion bus media change      edge
+//! 2         PDINT       SlowBus / Woody (UNCINT-)       level
+//! 3         DRDNINT     DMA RAM->DSPP N-mem (CRC 15)    edge
+//! 4         DUNCW       DMA RAM->Uncle (CRC 13)         edge
+//! 5         DUNCR       DMA Uncle->RAM (CRC 29)         edge
+//! 6         DEXTW       DMA RAM->External (CRC 14)      edge
+//! 7         DEXTR       DMA External->RAM (CRC 30)      edge
+//! 8         BADBITS     PRIV or DMANFW active (Red+)    level
+//! 9         DSPPUNDER   Any EI/AudIn FIFO underflow     level (Red+)
+//! 10        DSPPOVER    Any EO FIFO overflow            level (Red+)
+//! ```
+//!
+//!    `BADBITS` (`0x0058`) reports: bits `12:0` underflow on `DMA->DSPP[0:12]`,
+//!    bits `14:13` underflow on `AudIn->DSPP[13:14]` (unimplemented), bits
+//!    `19:16` overflow on `DSPP->DMA[0:3]` (each cleared by `FIFOINIT` of that
+//!    channel); bit `20` `PRIV` (MADAM DMA/REGIS/SVF privilege violation via
+//!    `CLIOCODE` info 4), bit `21` `DMANFW` (DMA channel underflow / busy
+//!    request rejection via `CLIOCODE` info 6), bits `26:22` first offending
+//!    CLIO DMA channel number, bit `27` direction (`1 = CLIO->DMA`). Only the
+//!    first `DMANFW` channel is latched until cleared; subsequent `DMANFW`
+//!    events still shut down their channels without overwriting bits `27:22`.
+//!    On `Red`, bits `27:20` clear when the `BADBITS` interrupt is cleared; on
+//!    `Green`, any write to `0x0058` clears bits `27:20` (official \[1] §3.18.3
+//!    p. 96, \[2] p. 25).
+//! 4. **Set/clear pairs, `SCNDPINT`, and priority.** Writing `1` bits to
+//!    `0x0040`/`0x0060` sets pending bits (allowing software triggering); writing
+//!    `1` bits to `0x0044`/`0x0064` clears pending bits. Reading either address
+//!    of a pair returns the same pending or enable word (consensus \[4]\[5],
+//!    official \[2] p. 24). On `Red`/`Green` silicon, `INT0` bit 31
+//!    (`SCNDPINT`) has no storage or enable flip-flop: it reads as
+//!    `(INT1_pending & INT1_enable) != 0` in `INT0` pending, always reads as
+//!    `1` in `INT0` enable (`0x0048`/`0x004C`), and ignores writes; on `Blue`
+//!    silicon bit 31 was a latched bit requiring software clear after clearing
+//!    `INT1` (official \[1] §3.11.1 p. 71, \[2] p. 24–25, consensus \[4]\[5]).
+//!    The ARM60 `nFIQ` output is asserted whenever
+//!    `((INT0_pending & INT0_enable) & 0x7FFF_FFFF) != 0 || (INT1_pending & INT1_enable) != 0`.
+//!    CLIO enforces no hardware interrupt priority among bits; Portfolio's FIQ
+//!    dispatcher scans from higher bit indices downward (official \[1] §3.11.1
+//!    p. 71).
+//! 5. **DMA interrupt mode (`SetMode` `0x0050` / `ClrMode` `0x0054`).** Applies
+//!    to the 14 channels in `INT0` bits `16..=29` (`DRDINT0..12` and `DEXINT`).
+//!    When `mode = 1`, the interrupt fires immediately upon MADAM's `CLIOCODE`
+//!    end-of-length (`EOL`) notification (whether looping or terminating). When
+//!    `mode = 0`, the interrupt fires only after MADAM signals end-of-data
+//!    (`EOD`, i.e., `EOL` with `NextAddr == 0`) **and** the channel's FIFO has
+//!    been completely drained by its consumer. For XBUS DMA (`bit 29`) into
+//!    RAM (`DMAWR = 0`), hardware forces `mode = 1` semantics regardless of the
+//!    mode bit; `DDRINT0..3` (DSPP-to-RAM) always behave as `mode = 1`
+//!    (official \[1] §3.18.1 & §3.18.3 p. 94–96, \[2] p. 24). *Divergence:*
+//!    Opera libretro leaves `0x0050`/`0x0054` disabled (`#if 0` in
+//!    `opera_clio.c:558-568`) and fires `DRDINT` on buffer exhaustion; MAME
+//!    checks `BIT(m_mode, 16 + channel)` in `3do_clio.cpp:69-70` (firing only
+//!    when mode bit is set, omitting the `mode=0` EOD+empty path). Implement
+//!    the official dual-mode contract.
+//!
+//! ## 2. System timers and `SLACK` prescaler
+//!
+//! 6. **16-timer stack and scan period.** CLIO implements 16 16-bit
+//!    down-counters (`Timer0..Timer15`) paired with 16-bit reload registers
+//!    (`TimerBack0..TimerBack15`) at `0x0100..=0x017C`. Upper 16 bits read as
+//!    zero and must be written zero. Hardware visits the 16 timers sequentially
+//!    at **4 `X25M` ticks per slot** (3 ticks read-decrement-write + 1 spare
+//!    tick for CPU access = 64 `X25M` ticks = 2.56 µs per full scan at 25 MHz)
+//!    (official \[1] §3.12 p. 72, consensus \[4]\[5]).
+//! 7. **`SLACK` real-time prescaler (`0x0220`).** After scanning all 16 slots
+//!    (64 ticks of `X25M`), CLIO loads `SLACK` into an internal non-readable
+//!    down-counter and waits until it reaches zero before starting the next
+//!    64-tick scan, giving a full timer period of **`64 + SLACK` ticks of
+//!    `X25M`** (at 25 MHz, Portfolio programs `SLACK = 336` (`0x150`) to obtain
+//!    `400` ticks = **16.000 µs** per tick, and cascades timers 14 and 15 to
+//!    derive the 1 ms system tick) (official \[1] §3.12 p. 72–73, \[2] p. 28,
+//!    consensus \[4]\[5]). *Divergence:* `opera_hw_addresses_1993` p. 28 and
+//!    Opera (`opera_clio.c:790`) mask `SLACK` to 10 bits (`0x3FF`), whereas
+//!    MAME (`3do_clio.cpp:544`) masks to 11 bits (`0x7FF`); Opera steps one
+//!    timer slot every 4 `X25M` ticks and inserts `SLACK` after slot 15
+//!    (`opera_clock.c:29-31,329-348`), whereas MAME batches all 16 timers once
+//!    every `64 + SLACK` ticks (`3do_clio.cpp:912`). Prefer Opera's per-slot
+//!    schedule (matching the official 4-tick-per-slot hardware scan) and 10-bit
+//!    `SLACK` mask; track mask width and reset default in `U-1045`.
+//! 8. **Per-timer control nibbles and countdown semantics.** Control words
+//!    `0x0200`/`0x0204` (`SetTm0`/`ClrTm0`, timers 0..7) and `0x0208`/`0x020C`
+//!    (`SetTm1`/`ClrTm1`, timers 8..15) pack four bits per timer (timer `k` at
+//!    bit shift `(k & 7) * 4`), all cleared to zero on hard reset `(R)`:
+//!    - bit 0: `DECREMENT` — enable counting.
+//!    - bit 1: `RELOAD` — on underflow (`0 -> underflow`), reload `TimerN`
+//!      from `TimerBackN`; if clear, set `TimerN = 0xFFFF` (`-1`) and clear
+//!      hardware bit 0 (`DECREMENT`).
+//!    - bit 2: `CASCADE` — decrement only when the immediately preceding timer
+//!      (`N - 1`) underflowed on the same scan pass (chaining is arbitrarily
+//!      cascadable: `0 -> 1 -> ... -> 15`).
+//!    - bit 3: `FLABLODE` — hardware function undocumented (`U-1045`).
+//!
+//!    A loaded value `N` produces **`N + 1` ticks** before underflow (`3, 2, 1,
+//!    0, reload`; `0` counts 1 tick and underflows immediately). Only **odd-
+//!    numbered timers** (`1, 3, 5, 7, 9, 11, 13, 15`) assert an interrupt edge
+//!    on underflow (`INT0` bit `10 - (timer >> 1)`, mapping Timer 1 to bit 10
+//!    and Timer 15 to bit 3) (official \[1] §3.12 p. 72–73, \[2] p. 24, 27,
+//!    consensus \[4]\[5]). *Divergence:* Opera clears the carry flag at timer 0
+//!    and whenever a timer is disabled (`opera_clio.c:1032-1064`), whereas MAME
+//!    seeds `carry_val = 1` before timer 0 and leaves carry unchanged across
+//!    disabled timers (`3do_clio.cpp:876-907`). Adopt Opera's clear-on-0 and
+//!    clear-on-disabled carry semantics as the baseline (`U-1045`).
+//! 9. **Independence from video counters (`VCNT`/`HCNT`).** The 16 system
+//!    timers run strictly from `X25M` (50 MHz / 2) and are completely decoupled
+//!    from the video `V25M` crystal domain (`HCNT`/`VCNT`/`VINT0`/`VINT1`);
+//!    a GenLock vertical wait or video sync stretch does not pause or correct
+//!    system timers (official \[1] §2.5 p. 29).
+//!
+//! ## 3. Video sync counters (`HCNT`/`VCNT`/`VINT0`/`VINT1`) and MADAM ownership
+//!
+//! 10. **Video responsibility split (CLIO vs MADAM; coordinate with `#439`).**
+//!     - **MADAM owns**: DRAM/VRAM/SPORT bus arbitration, the VDL/CLUT/video
+//!       DMA address stacks (`0x0330_0580..=0x0330_059C`), the CEL rendering
+//!       engine, and its own 11-bit H-counter re-synced to `1` on every `PCSC`
+//!       serial burst from CLIO (official \[1] §2.5 p. 29, §5.0 p. 108).
+//!     - **CLIO owns**: the `V25M` oscillator input, `HDELAY` (`0x0080`,
+//!       delay = value + 1), `HCNT` (`0x0030`, 11-bit), `VCNT` (`0x0034`, bit
+//!       11 = `F0` field parity `0=even/left, 1=odd`, bits `10:0` = vertical
+//!       count), `VINT0`/`VINT1` comparators (`0x0008`/`0x000C`), `PCSC`
+//!       horizontal-start signalling to MADAM, the VDLP display pixel pipeline
+//!       (receiving 32-bit VRAM serial-port pixels and MADAM CLUT-DMA command
+//!       words, applying the triple 32-entry RGB CLUT, background register 32,
+//!       fixed bypass CLUT, PRNG dither, and horizontal/vertical positional
+//!       interpolation), and the 12-bit `V25M` `TMUXSEL`/`AMYCTL` digital
+//!       video output bus to AMY / Brooktree / VP536 (official \[1] §3.15
+//!       p. 77–89, \[3] §3-1-3 p. 3-2).
+//! 11. **`VINT0`/`VINT1` and counter wrap windows.** `VINT0` (`0x0008`) and
+//!     `VINT1` (`0x000C`) fire an interrupt edge when `VCNT[10:0]` matches the
+//!     programmed 11-bit scanline at `HCNT` positions `4..=6`; programming a
+//!     line already passed in the current field suppresses the interrupt until
+//!     the next field (official \[1] §3.11.1 p. 71). On sync receipt from AMY,
+//!     `HCNT` restarts at `0` (window `1400..=1800`, self-restart at `1800`)
+//!     and `VCNT` restarts at `4` (counts `0..=3` do not exist; window
+//!     `260..=2047`, self-restart at `2047`, toggling `F0`) (official \[1]
+//!     §2.5 p. 29). *Divergence:* Opera updates `VCNT` across `0..262` (NTSC)
+//!     or `0..311` (PAL) and triggers both `VINT0` and `VINT1` on every field
+//!     (`opera_3do.c:197-203`); MAME triggers only `VINT1` on every field
+//!     (`3do_clio.cpp:837-840`); 3DOessence claims `VINT0` is even-field only
+//!     and `VINT1` is odd-field only. Follow Opera's both-fields firing for
+//!     compatibility and track exact hardware phase and field gating in
+//!     `U-1046`.
+//!
+//! ## 4. XBUS host interface and DIPIR protection (cross-reference `#445`)
+//!
+//! 12. **Bus transactions and 16-word mirror apertures.** CLIO drives an 8-bit
+//!     shared data/address bus (`ADB[7:0]`), three transaction-select lines
+//!     (`SEL-`, `CMD-`, `WR-`), strobe (`STB-`), ready/media-access (`RDY-`),
+//!     open-collector interrupt (`INT-`), daisy-chain auto-config (`IDIN`/
+//!     `IDOUT`), and `RESET-`. The four XBUS register ranges (`0x0500..=0x05FF`)
+//!     each repeat across 16 consecutive word offsets so ARM `LDM`/`STM` bursts
+//!     can stream bytes efficiently; writes use bits `7:0` and reads zero-extend
+//!     bits `31:8` (official \[1] §3.22 p. 103, \[2] p. 31–32):
+//!
+//! ```text
+//! Offset range   R/W  SEL- CMD- WR-  Bus transaction  Effect
+//! 0x0500..053F   W    0    1    0    WR_SEL           Latch dev# (bit 7=ext timing,
+//!                                                     bits 3:0=ID), set ARMCTLRQ
+//! 0x0500..053F   R    -    -    -    (none)           Read latched dev# (no cycle)
+//! 0x0540..057F   W    0    0    0    WR_POL           Write device poll register
+//! 0x0540..057F   R    0    0    1    RD_POL           Read device poll register
+//! 0x0580..05BF   W    1    0    0    WR_COM           Push command byte to device
+//! 0x0580..05BF   R    1    0    1    RD_STAT          Pop status byte from device
+//! 0x05C0..05FF   W    1    1    0    WR_DATA          Push data byte to device
+//! 0x05C0..05FF   R    1    1    1    RD_DATA          Pop data byte from device
+//! ```
+//!
+//! 13. **Polling, `EXINT` and XBUS DMA handshake.** Each XBUS device exposes
+//!     an 8-bit poll register: bits `2:0` enable interrupts for status-valid
+//!     (`b0`), read-data-valid (`b1`), and write-data-valid (`b2`); bit `3`
+//!     triggers local device reset; bits `6:4` report latched status-valid
+//!     (`b4`), read-chunk-valid (`b5`), and write-chunk-valid (`b6`), updated
+//!     on the trailing edge of any write transaction strobe; bit `7` reports
+//!     Media Access (`MDAFF`, cleared by writing `1` to bit `7`). When any
+//!     enabled poll status bit is active, the device pulls `INT-` low, raising
+//!     level-sensitive `EXINT` (`INT0` bit 2) (official \[1] §3.22.4 p. 106–107).
+//!     For bulk transfers toward `top-core::tdo::drive` (`#445`), software
+//!     programs MADAM's XBUS DMA channel (`0x0330_0540` address, `0x0330_0544`
+//!     length-4, CRC 20), sets `XFRCNT` (`0x040C`) and `DMAWR`/`DMAON` in
+//!     `SetExpCtl` (`0x0400`), and enables bit `20` in `DMAREQEN` (`0x0304`).
+//!     While DMA owns the bus, `ARMCTL` (`b7`) clears and `DMAACT` (`b10`) is
+//!     high; on completion CLIO raises `DEXINT` (`INT0` bit 29) and restores
+//!     `ARMCTL` (official \[1] §3.18.1, \[2] p. 30–31, consensus \[4]\[5]).
+//!     *Divergence:* Opera ignores `DMAWR` (both branches of `clio_handle_dma`
+//!     at `opera_clio.c:454-490` copy XBUS->DRAM) and executes the entire DMA
+//!     synchronously; MAME delegates XBUS DMA stepping to MADAM via
+//!     `exp_dma_enable_cb` (`3do_clio.cpp:567`). TopEmu follows the bidirectional
+//!     `DMAWR` contract and MADAM-arbitrated burst model (`U-1049`).
+//! 14. **Device absence timeout and Device 15 (`0x8F`).** Selecting an
+//!     unpopulated unit (`0..=14`) and issuing `POLL`/`CMDSTAT`/`DATA` does not
+//!     receive `RDY-`, causing a `CREADY` timeout and MADAM `CLIOT` data abort
+//!     to ARM60 (official \[1] §2.4 p. 25, §5.0 p. 109; consensus \[4]\[5]).
+//!     Device 15 (`0x8F`, always external bit 7 set) represents the motherboard
+//!     expansion buffer controller: it monitors daisy-chain `IDIN`/`IDOUT`
+//!     overflow (>15 devices, poll bit 7) and post-configuration hot-plugged
+//!     devices (poll bit 4, reset via bit 3, IRQ enable via bit 0) (official
+//!     \[1] §3.22.5 p. 107). *Divergence:* Opera emulates a minimal built-in
+//!     `0x83` Read-ID responder on `xb_sel_l == 0x0F` (`opera_xbus.c:137-155`),
+//!     whereas MAME treats `0x8F` purely as the motherboard "new device" poll
+//!     port (`3do_clio.cpp:200-203,629`). Cross-reference `#445` for full drive
+//!     and Device 15 protocol details.
+//! 15. **DIPIR (Disk Inserted, Provide Interrupt Response) latches.** During
+//!     `WR_COM` or `WR_POL` (before `WR_POL` clears `MDAFF`), a device with
+//!     pending media change drives `RDY-`. CLIO records up to two distinct
+//!     offending 8-bit device addresses in `DIPIR1` (`0x0410`) and `DIPIR2`
+//!     (`0x0414`) (bit 15 = active, bit 14 = occurred before soft reset, bits
+//!     7:0 = device address; `Red` packed both into `0x0410`) and raises
+//!     `INT1` bit 1 (`DIPIR`) on the first capture. While active, CLIO enforces
+//!     hardware access gating:
+//!     - **1 active latch (`DIPIR1` or `DIPIR2`)**: `SEL` and `POLL` remain
+//!       permitted for all devices; `CMDSTAT`, `DATA`, and XBUS DMA to the
+//!       latched device are blocked.
+//!     - **Both latches active**: `SEL` is permitted for all devices; `POLL` is
+//!       permitted only for the two latched devices; all other transactions and
+//!       XBUS DMA are blocked.
+//!     - Blocked CPU transactions trigger a `CREADY`/`CLIOT` abort; blocked
+//!       XBUS DMA remains enabled and stalls without progressing.
+//!     - Clearing DIPIR requires clearing the device's `MDAFF` via `WR_POL` and
+//!       writing `SOFTRES | CLRDIP` (`0x30`) to `CSTATBITS` (`0x0028`), which
+//!       shifts bit 15 (`DPR`) to bit 14 (`OLDDPR`), sets `DIPIRES` (bit 6),
+//!       resets CLIO's XBUS controller (not external devices), and resets
+//!       ARM60/MADAM into ROM overlay (official \[1] §3.22.1 p. 103–104,
+//!       §6.1 p. 111, \[2] p. 23, 31; consensus \[4]\[5]).
+//!
+//! ## 5. DSPP host interface, audio clocking, reset, watchdog and GPIO
+//!
+//! 16. **DSPP host windows and control registers.** CLIO exposes the embedded
+//!     DSPP core at `0x17D0..=0x3FFF` (full DSPP internal semantics live in
+//!     `crates/top-dspp/src/lib.rs`). Key host-side rules:
+//!     - `SEMAPHORE` (`0x17D0`) and `SEMAACK` (`0x17D4`): reading `0x17D0`
+//!       returns status in bits `19:16` (`b19` = ARM wrote last, `b18` = DSPP
+//!       wrote last, `b17` = ARM ACKed, `b16` = DSPP ACKed) and the 16-bit
+//!       mailbox word in bits `15:0`. Writing `0x17D0` loads bits `15:0`, sets
+//!       bit 19, and clears bits `18:16`. Writing `0x17D4` sets bit 17
+//!       (official \[2] p. 33, \[6] p. 17; MAME `dspp.cpp:1993-2025`; Opera
+//!       omits `0x17D4`).
+//!     - `DSPPRST0` (`0x17E4`, 1-tick reset) resets DSPP sequential logic while
+//!       retaining the current `DSPPRLD` reload value; `DSPPRST1` (`0x17E8`,
+//!       2-tick reset) resets DSPP and reloads default `DSPPRLD = 565` (568-tick
+//!       cycle). Both clear `DSPPGW` bit 0 so the CPU must re-enable execution
+//!       (official \[2] p. 33, \[6] p. 19–21).
+//!     - `FIFOINIT` (`0x0300`) resets the selected audio FIFOs (bits `12:0` EI,
+//!       bits `19:16` EO), clears their `BADBITS` underflow/overflow flags, and
+//!       clears their matching `DMAREQEN` bits (official \[2] p. 25, 29).
+//!     - `AUDOUT` (`0x0024`) configures the serial I2S output clock dividers
+//!       from `XACLK` (`16.9344 MHz` on FZ-1): `AUDBCK = XACLK / ((BITCLKR + 1) * 2)`,
+//!       and each half-word (L or R) spans `(WRDREL + 1) * 2` bit clocks
+//!       (`AUDWS` full stereo period = `2 * (WRDREL + 1) * 2` bit clocks).
+//!       Retail FZ-1 boot writes `0xC002_0F0F` (`ENABLE=1`, `LEFTHIGH=1`,
+//!       `POSHIGH=0`, `BITCLKR=2` -> `/6` = `2.8224 MHz`, `WRDREL=15` -> `32`
+//!       bit clocks per side = `64` bit clocks per stereo frame = exact
+//!       **44,100.000 Hz**). The `AUDWS` right-to-left transition drives DSPP
+//!       frame restart when `AUDLOCK = 1` (official \[1] §3.13.1 p. 73–74,
+//!       \[2] p. 22, \[3] §3-1-8 p. 3-5).
+//!     - `AUDIN` (`0x0020`) and EI FIFOs 13–14 (`0x03B4`/`0x03B8`) for an
+//!       external I2S/FM deserializer are explicitly marked **NOT IMPLEMENTED**
+//!       in production Opera silicon (official \[2] p. 29–30).
+//! 17. **Reset types, `CSTATBITS` (`0x0028`) and Watchdog (`0x002C`).** CLIO
+//!     distinguishes four reset classes visible in `CSTATBITS` (`PONBIT` b0,
+//!     `RODBIT` b1, `DIPIRES` b6; plus MADAM `DIAGRESBIT`): `PON` (power-on),
+//!     `ROD` (watchdog rollover), `SOFTRES` (write bit 4), and `DIPIR` reset
+//!     (write bits `4 | 5`). `PONBIT`, `RODBIT`, and `DIPIRES` are **write-0-to-
+//!     clear** (software clears them by writing `0`, whereas writing `1` leaves
+//!     them unchanged; `PON` clears `RODBIT`/`DIPIRES`, `ROD` clears
+//!     `PONBIT`/`DIPIRES`). The watchdog circuit is inactive after `PON`, `ROD`,
+//!     or `SOFTRES` until the first write of low nibble `0xB` to `0x002C`,
+//!     which resets an internal vertical-clocked counter to `0`. While `< 8`,
+//!     CLIO discharges the external RC capacitor; at count `8` CLIO samples the
+//!     `WDOG` pin (if already high, no capacitor is fitted and the counter holds
+//!     at `8`, setting `CSTATBITS` bit 3); otherwise it advances to `9` and
+//!     issues a 4-tick `ROD` hard reset when the pin reaches high at count `10`
+//!     (0.25–3 s depending on external RC). Setting `ADBIO` bit 3 high as an
+//!     output charges the capacitor rapidly to force `ROD` within 25–200 ms
+//!     (official \[1] §6.1, §6.3 p. 110–115, \[2] p. 23, 26; `U-1050`).
+//! 18. **`ADBIO` (`0x0084`) and `ADBCTL` (`0x0088`).** Bits `7:4` of `ADBIO`
+//!     set direction (`0 = input`, `1 = output`; cleared to `0` on hard reset)
+//!     for pins `3:0` (each has a 22 kOhm external pulldown). Reads return live
+//!     pin states, not the output latch: bit `0` is the NTSC (`0`) / PAL (`1`)
+//!     board strap sampled at `PON`; bit `1` enables analog audio output
+//!     (`0` / input = muted, output `1` = unmuted); bit `2` selects the
+//!     alternate ROM bank (`OTHERROM`, e.g. Kanji ROM); bit `3` forces watchdog
+//!     charge. `ADBCTL` (`0x0088`) bits `1:0` select `00` (12-bit Philips video
+//!     interface) or `01` (24-bit Brooktree video interface) (official \[2]
+//!     p. 26, consensus \[4]\[5]).
+//! 19. **Reference comparison summary.**
+//!
+//! ```text
+//! Topic               Official spec [1][2][3]   Opera libretro [4]        MAME [5]
+//! INT0 bit 31         Red/Green level summary   Level summary (Green)     Level summary (Green)
+//! SetMode 0x0050      Dual EOL / EOD+empty      Disabled (#if 0)          Only EOL check on bit=1
+//! SLACK mask/sched    10-bit; 64+SLACK ticks    10-bit; 4 ticks/slot      11-bit; batched 64+SLACK
+//! Timer cascade       Chained N-1 -> N          Clears carry on disabled  Starts carry=1 at tm 0
+//! VINT0/VINT1         HCNT 4..6 on target line  Both fire every field     Only VINT1 fires
+//! XBUS DMA dir        Bidirectional via DMAWR   Always XBUS->RAM          Via MADAM callback
+//! DSPP SEMAACK        0x17D4 sets ARM_ACK       Not implemented           Implemented
+//! BADBITS 0x0058      28-bit unf/ovf/PRIV/NFW   Not modeled               Stored only
+//! ```
+//!
+//! # Known unknowns
+//!
+//! - U-1045 — CLIO timer `FLABLODE` flag, cascade carry across disabled timers, `SLACK` width and reset default.
+//! - U-1046 — CLIO `VINT0`/`VINT1` field gating, `HCNT` trigger phase, and `HCNT`/`VCNT` sync-window bounds.
+//! - U-1047 — CLIO `nFIQ` `MCLK`-high gating, set/clear write race precedence, and `CLIOCODE` interrupt latency.
+//! - U-1048 — CLIO `SEED`/`RAND` (`0x0038`/`0x003C`) and DSPP `NOISE` (`0x17F0`) LFSR polynomial and clock rate.
+//! - U-1049 — CLIO XBUS `TYPE0..4` timing, `CREADY` abort timeout ticks, and non-word-aligned `XFRCNT` behaviour.
+//! - U-1050 — CLIO watchdog RC timing, `SOFTRES` register retention, `ADBIO` pad readback, and Anvil `0x0010..0x0024` extensions.
+//! - U-1051 — CLIO internal DMA requester priority order and 14-tick inter-burst `DMAREQ`/`CLIOCODE` timing.
+//!
+//! # References
+//!
+//! 1. The 3DO Company, *Opera Hardware Specification* (1993-08-18 / rev 1993-11-16),
+//!    archived at [3dodev.com](https://3dodev.com/_media/documentation/hardware/opera/opera_-_specification_1993-08-18_.pdf):
+//!    §2.2–2.5 (clocks, aborts, video sync p. 16–29), §3.11 (interrupts p. 69–72),
+//!    §3.12 (timers p. 72–73), §3.13 (audio p. 73–77), §3.15 (VDLP p. 77–89),
+//!    §3.18 (DMA p. 92–96), §3.22 (XBUS/DIPIR p. 103–107), §5.0–5.1 (CLIO codes
+//!    p. 108–110), §6.0–6.3 (reset & watchdog p. 110–115).
+//! 2. The 3DO Company, *Opera Hardware Addresses* (1993-10-20 / rev 1993-11-16),
+//!    archived at [3dodev.com](https://3dodev.com/_media/documentation/hardware/opera/opera_-_hardware_addresses_1993-10-20_.pdf):
+//!    §2.3 MADAM DMA stack (p. 17), §2.4 CLIO register map (p. 21–34), §2.5–2.7
+//!    Other-1/Other-2/UNCLE (p. 35–36).
+//! 3. Matsushita / Panasonic & The 3DO Company, *Panasonic FZ-1 Technical Guide (US)*,
+//!    archived at [3dodev.com](https://3dodev.com/_media/documentation/manuals/panasonic_fz-1_-_technical_guide_us.pdf):
+//!    §3-1-2–3-1-8 (clocks, video, XBUS, audio circuit p. 3-1–3-5), §4-3 (CD-ROM
+//!    interface p. 4-6–4-7), §4-5 (FMV connector p. 4-11–4-12), §5-1-5–5-1-7
+//!    (pinout and clock verification p. 5-4–5-6).
+//! 4. Opera libretro contributors, [opera-libretro](https://github.com/libretro/opera-libretro/tree/ad9d717a44076282f059830ddf52f716bbd844d2)
+//!    at `ad9d717a44076282f059830ddf52f716bbd844d2`:
+//!    `libopera/opera_clio.c:55-76,348-805,807-1280`, `libopera/opera_xbus.c:36-415`,
+//!    `libopera/opera_clock.c:10-386`, `libopera/opera_3do.c:151-250`,
+//!    `libopera/opera_arm.c:99-201`.
+//! 5. MAME contributors, [MAME](https://github.com/mamedev/mame/tree/043dda967f580d5d926124c2f866b9e5ce46f663)
+//!    at `043dda967f580d5d926124c2f866b9e5ce46f663`:
+//!    `src/mame/misc/3do.cpp:465-620`, `src/mame/misc/3do_clio.h:1-199`,
+//!    `src/mame/misc/3do_clio.cpp:52-929`, `src/mame/misc/3do_madam.cpp:400-590`.
+//! 6. Donald Gray / The 3DO Company, *Digital Signal Processor Architecture*
+//!    (PCT/US93/00119, `WO 94/16383`), archived at
+//!    [3dodev.com](https://3dodev.com/_media/documentation/patents/wo09416383a1_-_digital_signal_processor_architecture.pdf):
+//!    pp. 15–24 (RAM/IO, semaphore, reset, FIFOs).
+//! 7. 3dodev.com community hardware documentation:
+//!    [CLIO](https://3dodev.com/documentation/hardware/opera/clio),
+//!    [XBUS](https://3dodev.com/documentation/hardware/opera/xbus),
+//!    [VDLP](https://3dodev.com/documentation/hardware/opera/vdlp),
+//!    [Memory Mappings](https://3dodev.com/documentation/hardware/opera/memory_mappings).
+#![no_std]
+#![forbid(unsafe_code)]
+#![deny(clippy::float_arithmetic)]
