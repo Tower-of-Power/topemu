@@ -26,6 +26,12 @@ const SYSTEM: &str = "top_ngcd_system";
 const BOARD: &str = "top_ngcd_board";
 const BIOS: &str = "top_ngcd_bios";
 const REGION: &str = "top_ngcd_region";
+const UNIVERSE_CDZ_HINT: &str = "Universe BIOS CD on CDZ defaults to TOPLOAD on a blank card. Once per card, in the CD player press Select, set SYSTEM to CDZ, and press C to save.";
+
+const fn needs_universe_cdz_hint(board: Board, revision: Option<Revision>) -> bool {
+    matches!(board, Board::Cdz)
+        && matches!(revision, Some(Revision::Universe32 | Revision::Universe33))
+}
 
 const BOARDS: [(&str, &str, Board); 4] = [
     ("front", "Front loader", Board::Front),
@@ -67,7 +73,7 @@ impl MenuProfile {
         }
         let firmware = requested
             .and_then(|request| load_firmware(environment, request).ok())
-            .map(|(profile, firmware, _)| (profile.board, firmware.identity().system_sha256));
+            .map(|(profile, firmware, _, _)| (profile.board, firmware.identity().system_sha256));
         let changed = self.board != board || self.firmware != firmware;
         *self = Self {
             board,
@@ -476,7 +482,7 @@ impl Core {
         profile: Option<(Board, Strap)>,
     ) -> bool {
         match self.resolve_ngcd(content, explicit, profile) {
-            Ok(session) => {
+            Ok((session, universe_cdz_hint)) => {
                 let key = ngcd_card_filename(session.profile());
                 if !self.install_session(Session::Ngcd(Box::new(session)), false) {
                     return false;
@@ -485,6 +491,9 @@ impl Core {
                     .publish(abi::RETRO_ENVIRONMENT_SET_DISK_CONTROL_INTERFACE, &DISK);
                 if profile.is_none() && content.is_some() {
                     self.diagnostic(abi::LogLevel::Info, &format!("For a card shared across games, use the Neo Geo CD console + disc subsystem or set the frontend save path to {key}."));
+                }
+                if universe_cdz_hint {
+                    self.diagnostic(abi::LogLevel::Info, UNIVERSE_CDZ_HINT);
                 }
                 true
             }
@@ -500,7 +509,7 @@ impl Core {
         content: Option<(&Content<'_>, &str)>,
         explicit: bool,
         profile: Option<(Board, Strap)>,
-    ) -> Result<NgcdSession, LoadError> {
+    ) -> Result<(NgcdSession, bool), LoadError> {
         let request = request(self.environment, profile).map_err(LoadError::Setup)?;
         let disc = content
             .map(|(content, format)| content.disc(format))
@@ -519,8 +528,9 @@ impl Core {
             .map(ResidentDisc::ngcd_media)
             .transpose()
             .map_err(LoadError::Import)?;
-        let (profile, firmware, strap_override) =
+        let (profile, firmware, strap_override, revision) =
             load_firmware(self.environment, request).map_err(LoadError::Setup)?;
+        let universe_cdz_hint = needs_universe_cdz_hint(profile.board, revision);
         let drive = self.ngcd_drive_options(profile.board, firmware.identity().system_sha256);
         let inserted = media.as_ref().map(|_| 0);
         NgcdSession::boot_with_options(
@@ -532,6 +542,7 @@ impl Core {
             drive,
             strap_override,
         )
+        .map(|session| (session, universe_cdz_hint))
         .map_err(|error| LoadError::Setup(format!("Neo Geo CD boot failed: {error}")))
     }
 
@@ -638,7 +649,7 @@ fn parse_profile(content: &Content<'_>) -> Result<(Board, Strap), String> {
 fn load_firmware(
     environment: Environment,
     request: Request,
-) -> Result<(Profile, Firmware, bool), String> {
+) -> Result<(Profile, Firmware, bool, Option<Revision>), String> {
     let directory =
         super::frontend_directory(environment, abi::RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY)
             .map_err(|error| format!("Cannot read the libretro system directory: {error}"))?;
@@ -646,10 +657,17 @@ fn load_firmware(
     if let Some(directory) = &directory
         && let Some(result) = synthetic_firmware(directory, request)
     {
-        return Ok((result.0, result.1, false));
+        return Ok((result.0, result.1, false, None));
     }
     let missing = match firmware::resolve(request, None, None) {
-        Ok(resolved) => return Ok((resolved.profile, resolved.firmware, resolved.strap_override)),
+        Ok(resolved) => {
+            return Ok((
+                resolved.profile,
+                resolved.firmware,
+                resolved.strap_override,
+                resolved.system.revision,
+            ));
+        }
         Err(error) => error,
     };
     let mut bios = None;
@@ -701,7 +719,12 @@ fn load_firmware(
         let role = match error.role { Role::System => "system BIOS", Role::Zoom => "L0 zoom ROM" };
         format!("Neo Geo CD {role} for {:?}/{:?}: {:?}. Supply a {}-byte image in the libretro system directory with matching SHA-1 ({hashes}).", error.profile.board, error.profile.region, error.cause, error.required_len)
     })?;
-    Ok((resolved.profile, resolved.firmware, resolved.strap_override))
+    Ok((
+        resolved.profile,
+        resolved.firmware,
+        resolved.strap_override,
+        resolved.system.revision,
+    ))
 }
 
 static DISK: abi::DiskControlCallback = abi::DiskControlCallback {
@@ -778,4 +801,21 @@ fn synthetic_firmware(
         },
         super::ngcd_fixture::firmware(),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Board, Revision, UNIVERSE_CDZ_HINT, needs_universe_cdz_hint};
+
+    #[test]
+    fn universe_cdz_hint_matches_only_universe_revisions_on_cdz() {
+        assert!(needs_universe_cdz_hint(Board::Cdz, Some(Revision::Universe32)));
+        assert!(needs_universe_cdz_hint(Board::Cdz, Some(Revision::Universe33)));
+        assert!(!needs_universe_cdz_hint(Board::Cdz, Some(Revision::CdzStock)));
+        assert!(!needs_universe_cdz_hint(Board::Cdz, None));
+        assert!(!needs_universe_cdz_hint(Board::Front, Some(Revision::Universe33)));
+        assert!(!needs_universe_cdz_hint(Board::EarlyTop, Some(Revision::Universe33)));
+        assert!(!needs_universe_cdz_hint(Board::LateTop, Some(Revision::Universe33)));
+        assert!(UNIVERSE_CDZ_HINT.contains("SYSTEM to CDZ"));
+    }
 }

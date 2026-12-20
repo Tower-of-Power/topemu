@@ -211,6 +211,7 @@ type Choice = (Picker, io::Result<Option<PathBuf>>);
 
 struct NgcdStatus {
     options: [Option<String>; 3],
+    save_dir: PathBuf,
     status: ngcd::ProfileStatus,
 }
 
@@ -243,17 +244,27 @@ impl Settings {
         self.page = snapshot(config, &self.default_folder);
     }
 
-    pub fn ngcd_status(&mut self, config: &Config, game: &str) -> &ngcd::ProfileStatus {
+    pub fn invalidate_ngcd_status(&mut self) {
+        self.ngcd_status = None;
+    }
+
+    pub fn ngcd_status(
+        &mut self,
+        config: &Config,
+        game: &str,
+        save_dir: &Path,
+    ) -> &ngcd::ProfileStatus {
         let options = ngcd::profile_options(config, game);
         if self
             .ngcd_status
             .as_ref()
-            .is_none_or(|status| status.options != options)
+            .is_none_or(|status| status.options != options || status.save_dir != save_dir)
         {
             let directory = path(config, FOLDER).unwrap_or(&self.default_folder);
             self.ngcd_status = Some(NgcdStatus {
                 options,
-                status: ngcd::profile_status(config, game, directory),
+                save_dir: save_dir.to_path_buf(),
+                status: ngcd::profile_status(config, game, directory, save_dir),
             });
         }
         &self

@@ -322,8 +322,64 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 self.invalidate_library_details();
                 self.save_config();
             }
+            SettingsEdit::PrepareNgcdUniverseCard => self.prepare_ngcd_universe_card(),
         }
         false
+    }
+
+    fn prepare_ngcd_universe_card(&mut self) {
+        if self.ngcd_card_prep.is_some() {
+            self.report("Neo Geo CD memory card preparation is already in progress.");
+            return;
+        }
+        if self.game.as_ref().is_some_and(|game| game.ngcd) {
+            self.report(
+                "Close the running Neo Geo CD game before preparing the shared memory card.",
+            );
+            return;
+        }
+        let key = self.settings_window.game().unwrap_or_default();
+        let default_bios = self.folders.default_bios();
+        let bios_dir =
+            crate::bios::path(&self.config.settings, crate::bios::FOLDER).unwrap_or(&default_bios);
+        let save_dir = self
+            .folders
+            .path(top_ui::settings::DataFolder::Saves, &self.config.settings);
+        let job = match launch::ngcd::stage_universe_card_prep(
+            &self.config.settings,
+            key,
+            bios_dir,
+            save_dir,
+        ) {
+            Ok(job) => job,
+            Err(problem) => {
+                self.bios.invalidate_ngcd_status();
+                self.report(problem.summary);
+                return;
+            }
+        };
+        let (send, receive) = std::sync::mpsc::channel();
+        let wake = self.frame_wake.clone();
+        match std::thread::Builder::new()
+            .name("top-ngcd-card-prep".into())
+            .spawn(move || {
+                let result = launch::ngcd::run_universe_card_prep(job);
+                let _ = send.send(result);
+                if let Some(wake) = wake {
+                    wake();
+                }
+            }) {
+            Ok(_) => {
+                self.ngcd_card_prep = Some(receive);
+                self.notify(
+                    "Preparing Neo Geo CD memory card for Universe BIOS on CDZ…".into(),
+                    6.,
+                );
+            }
+            Err(error) => {
+                self.report(format!("Could not start Neo Geo CD card preparation: {error}"));
+            }
+        }
     }
     fn set_pcb_selection(&mut self, game: &str, slot: Option<u8>, protect: bool) -> io::Result<()> {
         let Some(source) = self

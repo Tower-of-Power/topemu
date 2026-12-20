@@ -605,6 +605,7 @@ struct Desktop<I = SdlInput> {
     config: ConfigFile,
     config_save_after: Option<Duration>,
     bios: crate::bios::Settings,
+    ngcd_card_prep: Option<Receiver<Result<PathBuf, String>>>,
     saved_view: LibraryView,
     folders: Folders,
     location_choice: (Sender<LocationChoice>, Receiver<LocationChoice>),
@@ -777,6 +778,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             builds: gl::Builds::default(),
             bios: crate::bios::Settings::new(&config.settings, folders.default_bios()),
+            ngcd_card_prep: None,
             config,
             config_save_after: None,
             folders,
@@ -882,6 +884,38 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             Err(error) => {
                 self.report(error);
                 changed = true;
+            }
+        }
+        if let Some(receiver) = &self.ngcd_card_prep {
+            match receiver.try_recv() {
+                Ok(Ok(path)) => {
+                    self.ngcd_card_prep = None;
+                    self.bios.invalidate_ngcd_status();
+                    let name = path
+                        .file_name()
+                        .unwrap_or(path.as_os_str())
+                        .to_string_lossy();
+                    self.notify(
+                        format!(
+                            "Prepared Neo Geo CD memory card ({name}) for Universe BIOS on CDZ."
+                        ),
+                        6.,
+                    );
+                    changed = true;
+                }
+                Ok(Err(error)) => {
+                    self.ngcd_card_prep = None;
+                    self.bios.invalidate_ngcd_status();
+                    self.report(error);
+                    changed = true;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.ngcd_card_prep = None;
+                    self.bios.invalidate_ngcd_status();
+                    self.report("Neo Geo CD memory card preparation stopped unexpectedly.");
+                    changed = true;
+                }
+                Err(mpsc::TryRecvError::Empty) => (),
             }
         }
         if let Some((_, receiver)) = &self.link_picker {

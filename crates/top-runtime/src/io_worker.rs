@@ -12,6 +12,7 @@ use std::{
 };
 
 mod ngcd_card;
+pub use ngcd_card::{ngcd_card_is_blank, save_prepared_ngcd_card_if_blank};
 use ngcd_card::{CardConflict, ProfileCard};
 
 enum SaveSource {

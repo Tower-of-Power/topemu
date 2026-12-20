@@ -448,6 +448,7 @@ fn settings_window_opens_from_the_toolbar() {
         master_volume: Some(volume),
         save_diagnostic_logs: None,
         enhanced_psg_running: None,
+        ngcd_card_prep: None,
         achievements: None,
     };
     let mut draw = |gallery: &mut Gallery, events: Vec<UiEvent>| {
@@ -1225,6 +1226,7 @@ fn svp_clock_row_is_per_game_svp_only_and_integrity_locked() {
             master_volume: None,
             save_diagnostic_logs: None,
             enhanced_psg_running: None,
+            ngcd_card_prep: None,
             achievements: None,
         };
         let mut changes = Vec::new();
@@ -2869,6 +2871,7 @@ fn atari_2600_cartridge_page_offers_schemes_and_says_which_one_runs() {
         master_volume: None,
         save_diagnostic_logs: None,
         enhanced_psg_running: None,
+        ngcd_card_prep: None,
         achievements: None,
     };
     let mut draw = |gallery: &mut Gallery| {
@@ -2922,6 +2925,7 @@ fn atari_2600_settings_page_lists_the_console_rows() {
         master_volume: None,
         save_diagnostic_logs: None,
         enhanced_psg_running: None,
+        ngcd_card_prep: None,
         achievements: None,
     };
     let mut draw = |gallery: &mut Gallery, events: Vec<UiEvent>| {
@@ -3019,6 +3023,7 @@ fn atari_2600_controllers_page_offers_the_pointing_devices_and_the_keyboard() {
         master_volume: None,
         save_diagnostic_logs: None,
         enhanced_psg_running: None,
+        ngcd_card_prep: None,
         achievements: None,
     };
     let mut draw = |gallery: &mut Gallery, events: Vec<UiEvent>| {
@@ -3165,6 +3170,7 @@ fn the_pocket_bios_settings_controls_and_refusal_screens() {
         master_volume: None,
         save_diagnostic_logs: None,
         enhanced_psg_running: None,
+        ngcd_card_prep: None,
         achievements: None,
     };
     for (scene, open) in [
@@ -3431,6 +3437,7 @@ fn the_pocket_lcd_settings_are_on_the_console_page() {
         master_volume: None,
         save_diagnostic_logs: None,
         enhanced_psg_running: None,
+        ngcd_card_prep: None,
         achievements: None,
     };
     let mut gallery = gallery();
@@ -4091,6 +4098,7 @@ fn the_pocket_hle_bios_setting_states_its_limits_and_locks_under_integrity() {
         master_volume: None,
         save_diagnostic_logs: None,
         enhanced_psg_running: None,
+        ngcd_card_prep: None,
         achievements: None,
     };
     let mut gallery = gallery();
@@ -4802,4 +4810,99 @@ fn neogeo_music_tab_gallery() {
     state.node(Role::Button, "Track 02 ($05)     1:00");
     state.node(Role::Button, "03. Stage 1     2:00");
     state.dump("neogeo-music-tab");
+}
+
+#[test]
+fn ngcd_universe_card_prep_button_emits_edit_and_respects_busy_and_running_states() {
+    use top_ui::settings::{NgcdCardPrepPage, SettingsEdit};
+
+    fn draw(
+        gallery: &mut Gallery,
+        window: &mut SettingsWindow,
+        model: &SettingsModel<'_>,
+        events: Vec<UiEvent>,
+    ) -> State {
+        gallery.page(events, |ui| {
+            let opener = ui.button("Open");
+            if !window.is_open() {
+                window.open_game(&opener, "ngcd-player".into(), "Neo Geo CD".into());
+            }
+            window.show(ui, model);
+        })
+    }
+
+    let options = A2600Rows(Vec::new(), Vec::new());
+    let (global, per_game) = (BTreeMap::new(), BTreeMap::new());
+    let make_model = |ngcd_card_prep| SettingsModel {
+        options: &options,
+        running_options: None,
+        systems: &[top_ui::game_list::System::NeoGeoCd],
+        game_system: Some(top_ui::game_list::System::NeoGeoCd),
+        video_renderer: None,
+        guest_diagnostics: None,
+        show_enhanced_psg: false,
+        shared_console_note: None,
+        shared_controls_note: None,
+        system_note: None,
+        global: &global,
+        per_game: &per_game,
+        running_game: None,
+        integrity_mode: false,
+        cartridge: None,
+        folders: None,
+        library: None,
+        bios: None,
+        controls: None,
+        hotkeys: None,
+        playback: None,
+        master_volume: None,
+        save_diagnostic_logs: None,
+        enhanced_psg_running: None,
+        ngcd_card_prep,
+        achievements: None,
+    };
+
+    let mut gallery = gallery();
+    let mut window = SettingsWindow::default();
+    let ready = make_model(Some(NgcdCardPrepPage {
+        busy: false,
+        blocked_by_running_game: false,
+    }));
+    draw(&mut gallery, &mut window, &ready, vec![]);
+    let state = draw(&mut gallery, &mut window, &ready, vec![]);
+    let (_, button) = state
+        .find(Role::Button, "Prepare card for Universe BIOS on CDZ")
+        .expect("prep button shown when blank card is eligible");
+    assert!(!button.is_disabled());
+    draw(
+        &mut gallery,
+        &mut window,
+        &ready,
+        vec![state.click(Role::Button, "Prepare card for Universe BIOS on CDZ")],
+    );
+    assert_eq!(window.take_edits(), vec![SettingsEdit::PrepareNgcdUniverseCard]);
+
+    let busy = make_model(Some(NgcdCardPrepPage {
+        busy: true,
+        blocked_by_running_game: false,
+    }));
+    let state = draw(&mut gallery, &mut window, &busy, vec![]);
+    let (_, button) = state
+        .find(Role::Button, "Prepare card for Universe BIOS on CDZ")
+        .expect("prep button shown while busy");
+    assert!(button.is_disabled());
+
+    let blocked = make_model(Some(NgcdCardPrepPage {
+        busy: false,
+        blocked_by_running_game: true,
+    }));
+    let state = draw(&mut gallery, &mut window, &blocked, vec![]);
+    let (_, button) = state
+        .find(Role::Button, "Prepare card for Universe BIOS on CDZ")
+        .expect("prep button shown while blocked by running game");
+    assert!(button.is_disabled());
+
+    let hidden = make_model(None);
+    let state = draw(&mut gallery, &mut window, &hidden, vec![]);
+    assert!(state.find(Role::Button, "Prepare card for Universe BIOS on CDZ").is_none());
 }

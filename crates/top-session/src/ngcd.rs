@@ -86,7 +86,10 @@ const DIAGNOSTIC_CLAIM_REFUSAL: &str = "Diagnostic firmware, board overrides, an
 const EVIDENCE_UNAVAILABLE_CLAIM_REFUSAL: &str =
     "Required copy-protection evidence was unavailable on the mounted disc.";
 
-pub use top_core::ngcd::NgcdFirmwareClass;
+pub use top_core::ngcd::{
+    NgcdFirmwareClass, UNIVERSE_CDZ_CARD_PREP_FIELDS, UNIVERSE_CDZ_CARD_PREP_INPUTS,
+    UniverseCardPrepError, is_blank_card, prepare_universe_cdz_card,
+};
 
 /// Immutable cold-boot settings resolved for a live NGCD session (ADR-0016).
 #[derive(Clone, Debug, Eq, PartialEq)]

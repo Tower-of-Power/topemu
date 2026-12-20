@@ -81,8 +81,17 @@ pub struct SettingsModel<'a> {
     pub master_volume: Option<MasterVolumePage>,
     pub save_diagnostic_logs: Option<bool>,
     pub enhanced_psg_running: Option<bool>,
+    /// Opt-in Universe BIOS on CDZ blank-card preparation state, when applicable.
+    pub ngcd_card_prep: Option<NgcdCardPrepPage>,
     /// The "`RetroAchievements`" page of the global settings, if configured.
     pub achievements: Option<&'a AchievementsSettingsPage>,
+}
+
+/// State of the opt-in Universe BIOS on CDZ card preparation action.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct NgcdCardPrepPage {
+    pub busy: bool,
+    pub blocked_by_running_game: bool,
 }
 
 /// Global host output controls shown on the Audio page.
@@ -243,6 +252,7 @@ pub enum SettingsEdit {
         game: String,
         action: String,
     },
+    PrepareNgcdUniverseCard,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -1141,6 +1151,7 @@ impl OpenSettings {
         let has_general = (self.game.is_some() && model.cartridge.is_some())
             || (self.game.is_none() && model.bios.is_some_and(|bios| !bios.rows.is_empty()))
             || model.system_note.is_some()
+            || model.ngcd_card_prep.is_some()
             || !self.visible_options(model, SettingsTab::General).is_empty();
         if has_general {
             tabs.push(SettingsTab::General);
@@ -1295,6 +1306,7 @@ impl OpenSettings {
         if category_desc.is_some()
             || model.system_note.is_some()
             || model.shared_console_note.is_some()
+            || (system == System::NeoGeoCd && model.ngcd_card_prep.is_some())
             || !console.is_empty()
             || !run_ahead.is_empty()
         {
@@ -1307,6 +1319,11 @@ impl OpenSettings {
             }
             if let Some(note) = model.system_note {
                 ui.label(RichText::new(note).color(ui.visuals().warn_fg_color));
+            }
+            if system == System::NeoGeoCd
+                && let Some(prep) = model.ngcd_card_prep
+            {
+                ngcd_card_prep_section(ui, prep, edits);
             }
             if let Some(note) = model.shared_console_note {
                 ui.label(text::help(note));
@@ -1795,6 +1812,24 @@ impl OpenSettings {
             apply,
         }
     }
+}
+
+fn ngcd_card_prep_section(ui: &mut Ui, prep: NgcdCardPrepPage, edits: &mut Vec<SettingsEdit>) {
+    ui.add_space(space::XS);
+    let enabled = !prep.busy && !prep.blocked_by_running_game;
+    let button = ui.add_enabled(enabled, Button::new("Prepare card for Universe BIOS on CDZ"));
+    focus_ring(ui, &button);
+    if button.clicked() {
+        edits.push(SettingsEdit::PrepareNgcdUniverseCard);
+    }
+    let help = if prep.busy {
+        "Preparing the blank Neo Geo CD memory card through the Universe BIOS player…"
+    } else if prep.blocked_by_running_game {
+        "Close the running Neo Geo CD game first to prepare the blank shared memory card."
+    } else {
+        "Runs the empty CDZ player to select SYSTEM = CDZ and save it onto the blank memory card."
+    };
+    ui.label(text::help(help));
 }
 
 /// A game's Cartridge page: the board in use, and the menu that chooses it.
