@@ -19,8 +19,9 @@ use top_core::{
     snes::{
         BusBeat, CX4_MAX_LOGICAL_PC, CpuCycleKind, CpuCycleProposal, CpuDormant, CpuRegisters,
         CpuWidthFlags, DebugObserver, DebugRequest, DebugStop as CoreStop, DmaChannel, FaultEvent,
-        Memory, Resume, Snes, SnesAddressMap, SpcCycle, SpcCycleRole, SpcHalt, SpcRegisters,
-        StopOutcome, SufamiSlotId, logical_access, spc_disassemble,
+        Memory, Resume, Snes, SnesAddressMap, SnesPresentBuffer, SnesPresentationInfo, SpcCycle,
+        SpcCycleRole, SpcHalt, SpcRegisters, StopOutcome, SufamiSlotId, logical_access,
+        spc_disassemble,
     },
 };
 use top_host_api::{
@@ -28,9 +29,9 @@ use top_host_api::{
     CdlConfig, CdlFlags, CdlSummary, CpuActivity, DebugCpu, DebugError, DebugStop, FreezeEntry,
     LastWriter, ListingLine, Location, MemorySearchPage, MemorySearchRefinement,
     MemorySearchRequest, MemorySearchRevision, MemorySearchSummary, MutationOrigin, Probe,
-    ProfilerView, Register, RegisterPoke, Rule, RuleAction, RuleId, RuleSelector, SourceId,
-    SourceView, StepUnit, StopDetail, StopReason, TraceConfig, TraceCpuMask, TraceEntry,
-    TraceLogView, TraceRegisters, TranscriptView, WriterOrigin,
+    ProfilerView, Register, RegisterPoke, Rule, RuleAction, RuleId, RuleSelector, SnesPpuLayerMask,
+    SnesPpuView, SourceId, SourceView, StepUnit, StopDetail, StopReason, TraceConfig, TraceCpuMask,
+    TraceEntry, TraceLogView, TraceRegisters, TranscriptView, WriterOrigin,
     snes::{
         ARAM, BSX_FLASH, BSX_PSRAM, CGRAM, CPU, CPU_MASK, CX4, CX4_DATA_ROM, CX4_PRAM, CX4_RAM,
         DEBUGGER, DSP, GSU, GSU_CACHE, GSU_LOGICAL, GSU_RAM, HDMA_CHANNELS, LOGICAL, MDMA_CHANNELS,
@@ -53,6 +54,7 @@ use super::snes_capture::{SnesProfiler, SnesTrace, trace_entry};
 use super::snes_cdl::{SnesCdl, SnesWidthHint};
 use super::snes_faults::{Collector as FaultCollector, Faults};
 use super::snes_mutation::{SnesMutations, region_for, space_for};
+use super::snes_ppu;
 use super::snes_stack::{
     SnesCallFrame, SnesCallKind, SnesCallStack, stack_above_cpu, stack_above_spc,
 };
@@ -129,6 +131,7 @@ pub struct SnesDebugSession {
     cpu_pending_fetch: Option<CpuFetch>,
     cpu_pending_hw_irq: Option<(u32, u16)>,
     smp_pending_fetch: Option<SpcFetch>,
+    ppu_layer_mask: SnesPpuLayerMask,
 }
 
 impl SnesDebugSession {
@@ -152,7 +155,29 @@ impl SnesDebugSession {
             cpu_pending_fetch: None,
             cpu_pending_hw_irq: None,
             smp_pending_fetch: None,
+            ppu_layer_mask: SnesPpuLayerMask::ALL,
         }
+    }
+
+    /// Present a finalized VID2 field into `buffer` using the session's active
+    /// presentation-only layer visibility mask.
+    ///
+    /// When all layers are visible (`SnesPpuLayerMask::ALL`), takes the
+    /// zero-overhead unmodified [`SnesPresentBuffer::present_field`] fast path.
+    /// Never alters emulation state, savestates, or canonical `VID2` digests.
+    #[must_use]
+    pub fn present_with_layer_mask(
+        &self,
+        buffer: &mut SnesPresentBuffer,
+        field: &top_core::av::Field<'_>,
+        overscan: bool,
+    ) -> SnesPresentationInfo {
+        buffer.present_field_with_layer_mask(
+            field,
+            overscan,
+            snes_ppu::to_core_layer_mask(self.ppu_layer_mask),
+            &self.system,
+        )
     }
 
     #[must_use]
@@ -3284,5 +3309,26 @@ impl Probe for SnesDebugSession {
         self.cdl_epoch = cdl.epoch().wrapping_add(1);
         cdl.clear(self.cdl_epoch);
         Ok(())
+    }
+
+    fn snes_ppu_supported(&self) -> bool {
+        true
+    }
+
+    fn snes_ppu_view(&self) -> Result<SnesPpuView, DebugError> {
+        Ok(snes_ppu::snapshot(&self.system, self.ppu_layer_mask))
+    }
+
+    fn snes_ppu_layer_mask(&self) -> Option<SnesPpuLayerMask> {
+        Some(self.ppu_layer_mask)
+    }
+
+    fn set_snes_ppu_layer_mask(&mut self, mask: SnesPpuLayerMask) -> Result<(), DebugError> {
+        self.ppu_layer_mask = mask.normalized();
+        Ok(())
+    }
+
+    fn snes_ppu_edit_cgram(&mut self, index: u8, bgr555: u16) -> Result<(), DebugError> {
+        self.edit_cgram_color(index, bgr555)
     }
 }

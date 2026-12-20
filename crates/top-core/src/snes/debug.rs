@@ -29,7 +29,10 @@ use crate::System;
 use top_cart::snes::{BsxBroadcastStatus, Msu1Manifest, NecChip, SufamiSlotId};
 use top_hg51b::Registers as Cx4Registers;
 use top_spc700::{Halt as SpcHalt, Registers as SpcRegisters};
-use top_sppu::{BgLayerView, EvaluatedSpritesView, SpriteEntryView, TilemapEntry};
+use top_sppu::{
+    BgLayerView, EvaluatedSpritesView, LayerMask, Mode7View, PpuStateView, SNES_PRESENT_WIDTH,
+    SpriteEntryView, TilemapEntry, TilemapGeometry, WindowView,
+};
 use top_upd77c25::{Registers as NecRegisters, Variant as NecVariant};
 use top_w65c816::{CycleKind, Dormant, Registers, disassemble};
 
@@ -574,6 +577,76 @@ impl System<Snes> {
     #[must_use]
     pub const fn snes_evaluated_sprites(&self) -> EvaluatedSpritesView {
         self.machine.sys.state.ppu.evaluated_sprites()
+    }
+
+    /// Side-effect-free summary of core S-PPU registers and raster beam counters.
+    #[must_use]
+    pub const fn snes_ppu_state(&self) -> PpuStateView {
+        self.machine
+            .sys
+            .state
+            .ppu
+            .state_view(self.machine.sys.state.raster.inner())
+    }
+
+    /// Side-effect-free tilemap geometry for BG `bg` (`0..4`) in the active `BGMODE`.
+    #[must_use]
+    pub fn snes_tilemap_geometry(&self, bg: usize) -> Option<TilemapGeometry> {
+        self.machine
+            .sys
+            .state
+            .ppu
+            .tilemap_geometry(self.machine.sys.state.raster.inner(), bg)
+    }
+
+    /// Side-effect-free Mode 7 128×128 tilemap entry `(tile_x, tile_y)`.
+    #[must_use]
+    pub fn snes_mode7_tilemap_entry(&self, tile_x: u8, tile_y: u8) -> Option<u8> {
+        self.machine
+            .sys
+            .state
+            .ppu
+            .mode7_tilemap_entry(&self.machine.sys.ppu_ram, tile_x, tile_y)
+    }
+
+    /// Side-effect-free Mode 7 affine matrix, center, scroll, and `M7SEL` snapshot.
+    #[must_use]
+    pub fn snes_mode7_view(&self) -> Mode7View {
+        self.machine
+            .sys
+            .state
+            .ppu
+            .mode7_view(self.machine.sys.state.raster.inner())
+    }
+
+    /// Side-effect-free Window 1/2 bounds, mask logic, and color-math snapshot.
+    #[must_use]
+    pub fn snes_window_view(&self) -> WindowView {
+        self.machine.sys.state.ppu.window_view()
+    }
+
+    /// Side-effect-free evaluation of window target `target` (`0..6`) at column `x`.
+    #[must_use]
+    pub fn snes_window_active(&self, target: usize, x: u8) -> bool {
+        self.machine.sys.state.ppu.window_eval(target, x)
+    }
+
+    /// Presentation-only scanline render applying `mask` to main/sub layer visibility
+    /// without altering emulation state, savestates, or canonical `VID2` output.
+    pub fn snes_render_masked_line(
+        &self,
+        line_y: u16,
+        mask: LayerMask,
+        out_row: &mut [[u8; 3]; SNES_PRESENT_WIDTH],
+    ) {
+        top_sppu::render_presentation_line_rgb8(
+            &self.machine.sys.state.ppu,
+            self.machine.sys.state.raster.inner(),
+            &self.machine.sys.ppu_ram,
+            line_y,
+            mask,
+            out_row,
+        );
     }
 
     /// Schedule an autonomous external beam latch at scanline `v`, master clock `h_clock`.

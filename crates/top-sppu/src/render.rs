@@ -25,7 +25,7 @@ pub(crate) const OBJ_SIZES: [[(u8, u8); 2]; 8] = [
 ];
 
 #[derive(Clone, Copy)]
-enum WinnerKind {
+pub(crate) enum WinnerKind {
     Bg1,
     Bg2,
     Bg3,
@@ -35,13 +35,13 @@ enum WinnerKind {
 }
 
 #[derive(Clone, Copy)]
-struct ScreenHit {
-    bgr555: u16,
-    kind: WinnerKind,
+pub(crate) struct ScreenHit {
+    pub(crate) bgr555: u16,
+    pub(crate) kind: WinnerKind,
 }
 
 impl MosaicBgSample {
-    const TRANSPARENT: Self = Self {
+    pub(crate) const TRANSPARENT: Self = Self {
         opaque: false,
         priority_hi: false,
         direct_color: false,
@@ -596,7 +596,7 @@ impl PpuCore {
         (u16::from_le_bytes([nibble, 0]) << 12) & 0x7fff
     }
 
-    const fn fixed_color_bgr555(&self) -> u16 {
+    pub(crate) const fn fixed_color_bgr555(&self) -> u16 {
         let r = u16::from_le_bytes([self.coldata_r & 0x1f, 0]);
         let g = u16::from_le_bytes([self.coldata_g & 0x1f, 0]);
         let b = u16::from_le_bytes([self.coldata_b & 0x1f, 0]);
@@ -939,7 +939,7 @@ impl PpuCore {
         }
     }
 
-    fn sample_mode7_byte(&self, ram: &PpuRam, x: u8, line_y: u16) -> u8 {
+    pub(crate) fn sample_mode7_byte(&self, ram: &PpuRam, x: u8, line_y: u16) -> u8 {
         // Full-line H/V flips preserve identical output across any mid-line cut (spec §6).
         let x_eff = if self.m7sel & 0x01 != 0 {
             255_i32 - i32::from(x)
@@ -1041,7 +1041,7 @@ impl PpuCore {
         }
     }
 
-    fn resolve_priority(
+    pub(crate) fn resolve_priority(
         &self,
         ram: &PpuRam,
         mode: u8,
@@ -1146,7 +1146,7 @@ impl PpuCore {
         }
     }
 
-    fn window_active(&self, target: usize, x: u8) -> bool {
+    pub(crate) fn window_active(&self, target: usize, x: u8) -> bool {
         let byte = self.w_sel[target / 2];
         let nibble = if target & 1 == 0 {
             byte & 0x0f
@@ -1179,7 +1179,7 @@ impl PpuCore {
         }
     }
 
-    const fn layer_math_eligible(&self, kind: WinnerKind) -> bool {
+    pub(crate) const fn layer_math_eligible(&self, kind: WinnerKind) -> bool {
         match kind {
             WinnerKind::Bg1 => self.cgadsub & 0x01 != 0,
             WinnerKind::Bg2 => self.cgadsub & 0x02 != 0,
@@ -1191,7 +1191,7 @@ impl PpuCore {
         }
     }
 
-    fn apply_color_math(
+    pub(crate) fn apply_color_math(
         &self,
         primary_bgr: u16,
         paired_bgr: u16,

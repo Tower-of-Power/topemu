@@ -966,7 +966,7 @@ impl PpuCore {
         }
     }
 
-    fn m7_product(&self) -> i32 {
+    pub(crate) fn m7_product(&self) -> i32 {
         let b_hi = i8::from_le_bytes([self.m7b.to_le_bytes()[1]]);
         i32::from(self.m7a) * i32::from(b_hi)
     }

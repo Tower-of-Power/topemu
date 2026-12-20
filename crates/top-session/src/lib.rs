@@ -31,6 +31,15 @@ mod board_choice;
 mod debug;
 pub use debug::snes::SnesDebugSession;
 pub use debug::snes_cdl::SnesWidthHint;
+pub use debug::snes_ppu::{
+    encode_rgba_png as snes_ppu_encode_png, export_oam_sheet_png as snes_ppu_export_oam_sheet_png,
+    export_palette_png as snes_ppu_export_palette_png,
+    export_tilemap_png as snes_ppu_export_tilemap_png,
+    export_tiles_png as snes_ppu_export_tiles_png,
+    render_oam_sheet_rgba as snes_ppu_oam_sheet_rgba, render_palette_rgba as snes_ppu_palette_rgba,
+    render_sprite_rgba as snes_ppu_sprite_rgba, render_tilemap_rgba as snes_ppu_tilemap_rgba,
+    render_tiles_rgba as snes_ppu_tiles_rgba,
+};
 pub use debug::snes_stack::{SnesCallFrame, SnesCallKind};
 mod palette;
 pub use debug::cdl::{PhysicalCdl, PhysicalCdlSpace};
