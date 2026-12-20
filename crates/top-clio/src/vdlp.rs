@@ -143,7 +143,7 @@ pub struct VdlpState {
 }
 
 impl VdlpState {
-    const fn power_on() -> Self {
+    pub(crate) const fn power_on() -> Self {
         Self {
             current: Clut::power_on(),
             previous: Clut::power_on(),
@@ -181,6 +181,128 @@ impl VdlpState {
             return Err(StateError::InvalidScalar);
         }
         Ok(())
+    }
+
+    pub(crate) const fn line_dots(&self) -> u16 {
+        self.line.dots()
+    }
+
+    pub(crate) const fn line_blank(&self) -> bool {
+        self.line.blank
+    }
+
+    pub(crate) const fn bitmap_enabled(&self) -> bool {
+        self.bitmap
+    }
+
+    pub(crate) const fn dot_cursor(&self) -> u16 {
+        self.dot
+    }
+
+    pub(crate) const fn display_control(&self) -> u32 {
+        self.display
+    }
+
+    pub(crate) const fn encoder_control(&self) -> u16 {
+        self.encoder
+    }
+
+    pub(crate) fn seed_dither(&mut self, seed: u32) {
+        self.random = if seed == 0 { INITIAL_SEED } else { seed };
+    }
+
+    pub(crate) fn set_bitmap_gate(&mut self, enabled: bool) {
+        if !enabled {
+            self.bitmap = false;
+        }
+    }
+
+    pub(crate) fn finish_line(&mut self) {
+        self.dot = self.line.dots();
+    }
+
+    pub(crate) fn resync_dot(&mut self, dot: u16) {
+        self.dot = dot.min(self.line.dots());
+    }
+
+    pub(crate) fn preview_display(&self, entry: Option<&[u32]>) -> u32 {
+        let mut eff = self.display & !V_INHIBIT;
+        if let Some(words) = entry {
+            if let Ok((_, commands)) = VdlHeader::parse(words) {
+                for &word in commands {
+                    if let VdlCommand::Display(value) = VdlCommand::decode(word) {
+                        eff = resolve_selectors(eff, value);
+                    }
+                }
+            }
+        }
+        eff
+    }
+
+    pub(crate) const fn source_column(&self) -> Option<u16> {
+        if self.dot >= self.line.dots() {
+            return None;
+        }
+        Some(if self.line.double_horizontal {
+            self.dot / 2
+        } else {
+            self.dot
+        })
+    }
+
+    pub(crate) fn begin_line(
+        &mut self,
+        line: VdlpLine,
+        entry: Option<&[u32]>,
+    ) -> Result<Option<VdlHeader>, VdlpError> {
+        if self.source_column().is_some() {
+            return Err(VdlpError::LineInProgress);
+        }
+        if line.width == 0 || line.dots() > MAX_LINE_DOTS {
+            return Err(VdlpError::InvalidWidth);
+        }
+        let entry = entry.map(VdlHeader::parse).transpose()?;
+
+        self.previous = self.current;
+        self.display &= !V_INHIBIT;
+        self.previous_display = self.display;
+        self.line = line;
+        self.dot = 0;
+
+        if let Some((header, commands)) = entry {
+            self.bitmap = header.dma.enabled(VdlDmaControl::BITMAP);
+            for &word in commands {
+                self.command(VdlCommand::decode(word));
+            }
+        }
+        Ok(entry.map(|(header, _)| header))
+    }
+
+    fn command(&mut self, command: VdlCommand) {
+        match command {
+            VdlCommand::Clut { index, mask, rgb } => self.current.load(index, mask, rgb),
+            VdlCommand::Background(rgb) => self.current.background = rgb,
+            VdlCommand::Encoder(value) => self.encoder = value,
+            VdlCommand::Display(value) => {
+                self.display = resolve_selectors(self.display, value);
+            }
+            VdlCommand::NoOp | VdlCommand::Reserved => {}
+        }
+    }
+
+    pub(crate) fn render_dot(&mut self, input: VdlpDot) -> Option<PixelCode> {
+        let x = self.source_column()?;
+        let h = u8::from(self.line.double_horizontal && self.dot & 1 != 0);
+        self.dot += 1;
+        self.random = next_rand(self.random);
+        let rgb = if self.line.blank || self.display & NULL != 0 {
+            [0; 3]
+        } else if self.bitmap {
+            self.filter(input, x, h)
+        } else {
+            background(&self.current, self.display, input.overlay).rgb
+        };
+        Some(PixelCode(u32::from_be_bytes([0, rgb[0], rgb[1], rgb[2]])))
     }
 }
 
@@ -226,18 +348,18 @@ impl Vdlp {
     /// Display control latch with retain selectors resolved.
     #[must_use]
     pub const fn display_control(&self) -> u32 {
-        self.state.display
+        self.state.display_control()
     }
 
     /// Last loaded 10-bit encoder control value.
     #[must_use]
     pub const fn encoder_control(&self) -> u16 {
-        self.state.encoder
+        self.state.encoder_control()
     }
 
     /// Seeds the standalone video PRNG. Zero selects the nonzero cold seed.
     pub fn seed_dither(&mut self, seed: u32) {
-        self.state.random = if seed == 0 { INITIAL_SEED } else { seed };
+        self.state.seed_dither(seed);
     }
 
     /// Starts a line and applies an optional complete entry transferred by
@@ -252,71 +374,20 @@ impl Vdlp {
         line: VdlpLine,
         entry: Option<&[u32]>,
     ) -> Result<Option<VdlHeader>, VdlpError> {
-        if self.source_column().is_some() {
-            return Err(VdlpError::LineInProgress);
-        }
-        if line.width == 0 || line.dots() > MAX_LINE_DOTS {
-            return Err(VdlpError::InvalidWidth);
-        }
-        let entry = entry.map(VdlHeader::parse).transpose()?;
-
-        self.state.previous = self.state.current;
-        self.state.display &= !V_INHIBIT;
-        self.state.previous_display = self.state.display;
-        self.state.line = line;
-        self.state.dot = 0;
-
-        if let Some((header, commands)) = entry {
-            self.state.bitmap = header.dma.enabled(VdlDmaControl::BITMAP);
-            for &word in commands {
-                self.command(VdlCommand::decode(word));
-            }
-        }
-        Ok(entry.map(|(header, _)| header))
-    }
-
-    fn command(&mut self, command: VdlCommand) {
-        match command {
-            VdlCommand::Clut { index, mask, rgb } => self.state.current.load(index, mask, rgb),
-            VdlCommand::Background(rgb) => self.state.current.background = rgb,
-            VdlCommand::Encoder(value) => self.state.encoder = value,
-            VdlCommand::Display(value) => {
-                self.state.display = resolve_selectors(self.state.display, value);
-            }
-            VdlCommand::NoOp | VdlCommand::Reserved => {}
-        }
+        self.state.begin_line(line, entry)
     }
 
     /// Source column needed for the next dot, or `None` at a line boundary.
     #[must_use]
     pub const fn source_column(&self) -> Option<u16> {
-        if self.state.dot >= self.state.line.dots() {
-            return None;
-        }
-        Some(if self.state.line.double_horizontal {
-            self.state.dot / 2
-        } else {
-            self.state.dot
-        })
+        self.state.source_column()
     }
 
     /// Advances one dot with the supplied SAM and digital overlay samples.
     /// Returns `None` at a line boundary without advancing the PRNG.
     #[must_use]
     pub fn render_dot(&mut self, input: VdlpDot) -> Option<PixelCode> {
-        let x = self.source_column()?;
-        let state = &mut self.state;
-        let h = u8::from(state.line.double_horizontal && state.dot & 1 != 0);
-        state.dot += 1;
-        state.random = next_rand(state.random);
-        let rgb = if state.line.blank || state.display & NULL != 0 {
-            [0; 3]
-        } else if state.bitmap {
-            state.filter(input, x, h)
-        } else {
-            background(&state.current, state.display, input.overlay).rgb
-        };
-        Some(PixelCode(u32::from_be_bytes([0, rgb[0], rgb[1], rgb[2]])))
+        self.state.render_dot(input)
     }
 }
 

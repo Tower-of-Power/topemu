@@ -52,6 +52,14 @@ pub trait DebugObserver {
     fn cpu_execute(&self, _pc: u32) -> bool {
         false
     }
+    /// Pure pre-effect execute check for the SA-1 (24-bit PC).
+    fn sa1_execute(&self, _pc: u32) -> bool {
+        false
+    }
+
+    /// One completed SA-1 CPU cycle, in master-edge order.
+    fn sa1_cycle(&mut self, _at: Time, _cycle: super::Sa1Cycle) {}
+
     /// Pure pre-effect execute-range check for the SPC700 (16-bit PC).
     fn apu_execute(&self, _pc: u16) -> bool {
         false
@@ -185,6 +193,14 @@ impl DebugObserver for VideoObserver<'_> {
     fn cpu_execute(&self, pc: u32) -> bool {
         self.inner.cpu_execute(pc)
     }
+    fn sa1_execute(&self, pc: u32) -> bool {
+        self.inner.sa1_execute(pc)
+    }
+
+    fn sa1_cycle(&mut self, at: Time, cycle: super::Sa1Cycle) {
+        self.inner.sa1_cycle(at, cycle);
+    }
+
     fn apu_execute(&self, pc: u16) -> bool {
         self.inner.apu_execute(pc)
     }
@@ -263,6 +279,7 @@ pub struct DebugRequest<'a> {
 pub struct StopReasons {
     pub pc: Option<u32>,
     pub apu_pc: Option<u16>,
+    pub sa1_pc: Option<u32>,
     pub apu_instruction_retired: Option<Time>,
     pub master: Option<Time>,
     pub apu: Option<Time>,
@@ -397,6 +414,14 @@ impl Machine {
             reasons.pc = self
                 .pending_pc(edge.edge)
                 .filter(|pc| request.pcs.contains(pc) || obs.cpu_execute(*pc));
+            if edge.edge & 1 != 0 && self.state.reset != Some(edge.edge) {
+                reasons.sa1_pc = self
+                    .state
+                    .sa1
+                    .as_ref()
+                    .and_then(super::chips::sa1::Sa1Scalars::pending_pc)
+                    .filter(|pc| obs.sa1_execute(*pc));
+            }
         }
         if apu {
             let edge = Time::snes_apu(self.state.apu);
@@ -421,6 +446,7 @@ impl Machine {
             && next.h == 0
     }
 
+    // The loop groups both exact clock domains at each shared instant.
     #[allow(clippy::too_many_lines)]
     fn run(
         &mut self,
@@ -456,6 +482,9 @@ impl Machine {
                 }
                 if reasons.apu_pc == resume.reasons.apu_pc {
                     reasons.apu_pc = None;
+                }
+                if reasons.sa1_pc == resume.reasons.sa1_pc {
+                    reasons.sa1_pc = None;
                 }
             }
             if reasons != StopReasons::default() {
@@ -558,6 +587,9 @@ impl Machine {
                         && cycle.finishing()
                 });
                 obs.edge(master_at);
+                if let Some(cycle) = self.tick_sa1(edge) {
+                    obs.sa1_cycle(master_at, cycle);
+                }
                 let mut pixels = EdgePixels::default();
                 self.tick_master_video(
                     edge,

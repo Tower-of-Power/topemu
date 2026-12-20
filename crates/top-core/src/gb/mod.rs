@@ -71,6 +71,8 @@ pub use debug::{
     HOMEBREW_RULE_ID, MAX_OBSERVED_EVENTS, Sm83CycleKind, Sm83CycleRole, Sm83Dormant,
     Sm83Registers,
 };
+pub use top_gb_apu::ApuInspection;
+
 pub use joypad::{GbJoypadState, gb_buttons};
 pub use ppu_shell::{
     GB_PIXEL_BLANK, GbPpu, GbPpuShellState, OamCorruptionKind, PpuBus, PpuModel, cgb_rgb555_pixel,
@@ -479,6 +481,13 @@ impl System<Gb> {
         self.machine.sys.dma
     }
 
+    /// Read live APU state without accessing the CPU bus.
+    #[must_use]
+    pub fn gb_apu_inspect(&self) -> ApuInspection {
+        self.machine.sys.apu.inspect()
+    }
+
+    /// The pixel processing unit at the current cut.
     #[must_use]
     pub const fn gb_ppu(&self) -> GbPpu {
         self.machine.sys.ppu
@@ -1339,6 +1348,14 @@ impl<S: FrameSink> FrameSink for StandaloneOutput<'_, S> {
     fn pcm(&mut self, batch: PcmBatch<'_>) {
         self.0.pcm(batch);
     }
+
+    fn wants_gb_apu_samples(&self) -> bool {
+        self.0.wants_gb_apu_samples()
+    }
+
+    fn gb_apu_sample(&mut self, sample: top_bus::av::GbApuSample) {
+        self.0.gb_apu_sample(sample);
+    }
 }
 
 impl<S: FrameSink> GbOutput for StandaloneOutput<'_, S> {}
@@ -1727,6 +1744,9 @@ impl Machine {
             }
             self.hold_audio(edge, clock_held);
             if pcm_at == edge {
+                if output.wants_gb_apu_samples() {
+                    output.gb_apu_sample(self.mixer.inspect_sample(self.apu.digital_outputs()));
+                }
                 let first = self.mixer.index;
                 let frame = self.mixer.sample();
                 output.pcm(PcmBatch {

@@ -85,6 +85,7 @@ impl LynxRetain for () {
 }
 
 /// Preallocated canonical video arenas sized to ADR-0027 §1.4 bounds.
+#[derive(Clone)]
 pub struct LynxVideoArena {
     lines: Box<[SourceLine]>,
     spans: Box<[SourceSpan]>,

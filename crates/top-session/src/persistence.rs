@@ -832,3 +832,91 @@ impl<const PEER: bool> NativeSession<top_core::S32xProfile<false, true, PEER>> {
 #[cfg(test)]
 #[path = "../tests/support/cd_bram.rs"]
 mod cd_bram_tests;
+
+/// Independent raw save files of a Lynx cartridge.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LynxSaveStore {
+    Eeprom,
+    Nvram,
+}
+
+impl LynxSaveStore {
+    const fn index(self) -> usize {
+        match self {
+            Self::Eeprom => 0,
+            Self::Nvram => 1,
+        }
+    }
+}
+
+pub(crate) struct LynxSaves {
+    stores: [SaveRam; 2],
+    staged_generation: Option<u64>,
+}
+
+impl LynxSaves {
+    pub(crate) fn new(system: &top_core::System<top_core::lynx::Lynx>) -> Self {
+        Self {
+            stores: [
+                SaveRam::new(system.lynx_eeprom_bytes().unwrap_or_default()),
+                SaveRam::new(&system.lynx_nvram_bytes()),
+            ],
+            staged_generation: None,
+        }
+    }
+
+    pub(crate) fn stage(&mut self, system: &mut top_core::System<top_core::lynx::Lynx>) {
+        if system.lynx_dirty_generation() != self.staged_generation
+            && let Some(snapshot) = system.lynx_durable_snapshot()
+        {
+            if let Some(eeprom) = snapshot.eeprom {
+                self.stores[0].confirm(&eeprom);
+            }
+            if let Some(nvram) = snapshot.nvram {
+                self.stores[1].confirm(&nvram);
+            }
+            self.staged_generation = Some(snapshot.generation);
+        }
+        self.confirm_flushed(system);
+    }
+
+    pub(crate) fn matches(&self, system: &top_core::System<top_core::lynx::Lynx>) -> bool {
+        self.stores[0].confirmed == system.lynx_eeprom_bytes().unwrap_or_default()
+            && self.stores[1].confirmed.as_slice() == system.lynx_nvram_bytes().as_ref()
+    }
+
+    fn confirm_flushed(&mut self, system: &mut top_core::System<top_core::lynx::Lynx>) {
+        if let Some(generation) = self.staged_generation
+            && self
+                .stores
+                .iter()
+                .all(|store| store.pending.is_none() && store.persisted == store.confirmed)
+            && system.lynx_confirm_saved(generation)
+        {
+            self.staged_generation = None;
+        }
+    }
+}
+
+impl crate::LynxSession {
+    /// Last acknowledged on-disk bytes for this store.
+    #[must_use]
+    pub fn persisted_save(&self, store: LynxSaveStore) -> &[u8] {
+        &self.saves.stores[store.index()].persisted
+    }
+
+    /// An immutable write offer staged by a completed, retained field.
+    pub fn save_write(&mut self, store: LynxSaveStore) -> Option<&SaveWrite> {
+        self.saves.stores[store.index()].offer()
+    }
+
+    /// Acknowledge one file independently. Failed offers remain retryable even
+    /// after a rewind or external state load detaches the live cartridge.
+    pub fn acknowledge_save(&mut self, store: LynxSaveStore, id: u64, ack: WriteAck) -> bool {
+        let accepted = self.saves.stores[store.index()].acknowledge(id, ack);
+        if accepted && !self.detached && !self.speculative {
+            self.saves.confirm_flushed(&mut self.system);
+        }
+        accepted
+    }
+}

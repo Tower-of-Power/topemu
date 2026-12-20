@@ -1163,6 +1163,62 @@ impl System<Lynx> {
         self.machine.sys.bus.dram.bytes()
     }
 
+    /// Change physical DRAM without touching devices overlaid by MAPCTL.
+    ///
+    /// # Panics
+    /// Panics if the machine was constructed without its 64 KiB DRAM.
+    pub fn lynx_write_dram(&mut self, address: u16, value: u8) {
+        assert!(self.machine.sys.bus.dram.set(usize::from(address), value));
+        self.debug_epoch = self.debug_epoch.wrapping_add(1);
+    }
+
+    /// Install physical ROM byte replacements atomically. An empty set
+    /// restores the original cartridge bytes.
+    pub fn lynx_patch_rom(&mut self, writes: &[(u8, u8, u16, u8)]) -> bool {
+        let changed = self.machine.sys.bus.cart.patch_rom(writes);
+        if changed {
+            self.debug_epoch = self.debug_epoch.wrapping_add(1);
+        }
+        changed
+    }
+
+    /// Current physical cartridge NVRAM, in save-file bank order.
+    #[must_use]
+    pub fn lynx_nvram_bytes(&self) -> Box<[u8]> {
+        self.machine.sys.bus.cart.export_nvram_raw()
+    }
+
+    /// True if the boot image passed the stock firmware preflight.
+    #[must_use]
+    pub fn lynx_stock_boot(&self) -> bool {
+        self.machine
+            .sys
+            .bus
+            .boot
+            .as_ref()
+            .is_some_and(|boot| boot.stock)
+    }
+
+    /// Guest left-handed input inversion at this cut.
+    #[must_use]
+    pub fn lynx_left_hand(&self) -> bool {
+        self.machine.sys.bus.suzy.left_hand()
+    }
+
+    /// Apply a power cycle at the exclusive cut without advancing the clock.
+    pub fn lynx_reset(&mut self) {
+        let at = self.cut().edge;
+        let machine = &mut self.machine.sys;
+        let config = machine.parameters.config;
+        machine.cpu = match &machine.bus.bll {
+            Some(program) => MainCpu::bll(config.model, program.load_addr),
+            None => MainCpu::cold(config),
+        };
+        machine.bus.board.inputs = [None; HOST_SLOTS];
+        machine.bus.reset_devices(config, at);
+        self.debug_epoch = self.debug_epoch.wrapping_add(1);
+    }
+
     /// # Errors
     /// Rejects foreign or past ticks and a full input queue.
     pub fn submit_lynx(&mut self, at: Time, input: LynxInput) -> Result<(), SubmitError> {
