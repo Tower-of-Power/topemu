@@ -46,6 +46,7 @@ pub(crate) struct Endpoints {
 pub(crate) enum AuxiliarySave {
     CdBram,
     XbandGame,
+    LynxNvram,
 }
 
 pub(crate) enum SavePath {
@@ -179,13 +180,9 @@ fn setup<S: RuntimeSession + 'static>(
     }
     let pause = session.pause_handle();
     let cut = session.cut();
-    let content_rate = session.core().av_info().fps;
-    let field_period = Duration::from_nanos(
-        (u128::from(content_rate.denominator.get()) * 1_000_000_000)
-            .checked_div(u128::from(content_rate.numerator))
-            .and_then(|ns| u64::try_from(ns).ok())
-            .unwrap_or(u64::MAX),
-    );
+    let av_info = session.core().av_info();
+    let content_rate = av_info.fps;
+    let field_period = field_period(content_rate);
     let pacer = Pacer::new(clock.now(), cut.edge, session.ticks_per_second_ratio());
     let mut audio = Audio::new(device, audio_config, session.audio_family());
     audio.discontinuity(true);
@@ -221,6 +218,7 @@ fn setup<S: RuntimeSession + 'static>(
             cut,
             paused: true,
             content_rate: Some(content_rate),
+            av_info: Some(av_info),
             audio: audio.status(),
             ..Status::default()
         },
@@ -251,6 +249,15 @@ fn setup<S: RuntimeSession + 'static>(
     driver.debug_status();
     driver.publish_status();
     Ok((driver, pause))
+}
+
+fn field_period(rate: top_host_api::Ratio) -> Duration {
+    Duration::from_nanos(
+        (u128::from(rate.denominator.get()) * 1_000_000_000)
+            .checked_div(u128::from(rate.numerator))
+            .and_then(|ns| u64::try_from(ns).ok())
+            .unwrap_or(u64::MAX),
+    )
 }
 
 struct Driver<'a> {
@@ -501,6 +508,8 @@ impl Driver<'_> {
                 Ok(Message::SetVsync(refresh)) => {
                     if self.refresh != refresh {
                         self.refresh = refresh;
+                        self.cadence.clear();
+                        self.cadence_locked = false;
                         self.anchor(Discontinuity::PacingChanged);
                         self.publish_status();
                     }
@@ -1184,6 +1193,62 @@ impl Driver<'_> {
         self.levels = levels;
     }
 
+    /// Update the host only from the public session contract.
+    fn update_av_config(&mut self) -> bool {
+        let av = self.session.core().av_info();
+        let fixed = self.session.fixed_vsync_field();
+        if self.status.av_info == Some(av) && self.fixed == fixed {
+            return false;
+        }
+        self.status.av_info = Some(av);
+        self.status.content_rate = Some(av.fps);
+        self.field_period = field_period(av.fps);
+        self.fixed = fixed;
+        true
+    }
+
+    fn refresh_av(&mut self) -> bool {
+        let old_rate = self.status.content_rate;
+        if !self.update_av_config() {
+            return false;
+        }
+        self.cadence.clear();
+        self.cadence_locked = false;
+        if old_rate != self.status.content_rate {
+            self.configure_rewind();
+        }
+        self.update_cadence_pacing(self.clock.now());
+        true
+    }
+
+    /// Rephase presentation on a continuous emulation timeline. The PCM
+    /// queue and emulated-tick anchor survive while both modes use the timer.
+    fn update_cadence_pacing(&mut self, now: Duration) {
+        let desired = if self.refresh.is_some()
+            && (self.fixed.is_none() || self.cadence_locked)
+            && !self.status.rewinding
+            && self.status.fast_forward.is_none()
+        {
+            PacingMode::Vsync
+        } else if self.status.pacing == PacingMode::Unpaced {
+            PacingMode::Unpaced
+        } else {
+            PacingMode::Timer
+        };
+        if self.status.pacing != desired {
+            self.status.pacing = desired;
+            self.vsync = VsyncPacer::default();
+            self.pacer = Pacer::new(
+                now,
+                self.session.cut().edge,
+                self.session.ticks_per_second_ratio(),
+            );
+            self.anchored = now;
+            self.status.deadline = None;
+        }
+        self.emit(Event::Discontinuity(Discontinuity::PacingChanged));
+    }
+
     fn anchor(&mut self, reason: Discontinuity) {
         let now = self.clock.now();
         let cut = self.session.cut();
@@ -1193,7 +1258,8 @@ impl Driver<'_> {
             .with_multiplier(multiplier.unwrap_or(1));
         self.vsync = VsyncPacer::default();
         self.anchored = now;
-        if reason != Discontinuity::PacingChanged {
+        let old_rate = self.status.content_rate;
+        if self.update_av_config() || reason != Discontinuity::PacingChanged {
             // A new timeline starts on the timer until the window refills.
             self.cadence.clear();
             self.cadence_locked = false;
@@ -1227,6 +1293,9 @@ impl Driver<'_> {
         }
         self.report_audio();
         self.emit(Event::Discontinuity(reason));
+        if old_rate != self.status.content_rate {
+            self.configure_rewind();
+        }
     }
 
     fn latch_input(&mut self) {
@@ -1290,9 +1359,12 @@ impl Driver<'_> {
         }
         self.status.digests = self.session.frame_digests();
         let cadence = self.session.take_field_cadence();
+        let completed = matches!(outcome, RunOutcome::FrameDone)
+            || matches!(&outcome, RunOutcome::Stopped(reason) if reason.field_finalized);
+        let av_changed = completed && self.refresh_av();
         self.debug_status();
         let ticket = started
-            .filter(|_| matches!(outcome, RunOutcome::FrameDone))
+            .filter(|_| !av_changed && matches!(outcome, RunOutcome::FrameDone))
             .map(|start| {
                 self.ticket = self.ticket.wrapping_add(1);
                 self.vsync.posted(self.ticket, start);
@@ -1353,6 +1425,9 @@ impl Driver<'_> {
             self.audio.poll(self.clock.now());
             self.audio.submit(None, &self.pcm);
             self.report_audio();
+            if av_changed {
+                self.publish_status();
+            }
         } else {
             let now = self.clock.now();
             let pacing_changed = self.pace(now, cadence);
@@ -1627,6 +1702,7 @@ impl Driver<'_> {
         }
         self.timeline_changed();
         self.status.cut = self.session.cut();
+        self.refresh_av();
         self.status.dropped_frames = self.io.video.dropped();
         self.status.duplicated_frames = self.io.video.duplicated;
         self.rewind_status();
@@ -1685,9 +1761,7 @@ impl Driver<'_> {
             self.anchor(Discontinuity::PacingChanged);
             return true;
         }
-        if self.track_cadence(cadence) {
-            return true;
-        }
+        self.track_cadence(cadence, now);
         if self.status.pacing == PacingMode::Timer {
             let (due, slip) = self.pacer.after_run(now, edge);
             self.status.deadline = Some(due);
@@ -1705,11 +1779,10 @@ impl Driver<'_> {
     /// variable field length. The lock needs a full window of qualified
     /// fields whose measured rate and the declared rate fit the same
     /// multiple of the display refresh. A miss in length or alignment, or
-    /// a field without a header, returns to the timer. Returns whether the
-    /// pacing mode changed and invalidated queued audio.
-    fn track_cadence(&mut self, field: Option<crate::FieldCadence>) -> bool {
+    /// a field without a header, returns to the timer.
+    fn track_cadence(&mut self, field: Option<crate::FieldCadence>, now: Duration) {
         let Some(fixed) = self.fixed else {
-            return false;
+            return;
         };
         let Some((refresh, declared)) = self
             .refresh
@@ -1719,7 +1792,7 @@ impl Driver<'_> {
             // Nothing to lock to: no display refresh, or fast-forward.
             self.cadence.clear();
             self.cadence_locked = false;
-            return false;
+            return;
         };
         let sum = field.and_then(|field| self.cadence.observe(fixed, field));
         let locked = sum.is_some_and(|sum| {
@@ -1735,11 +1808,10 @@ impl Driver<'_> {
             self.cadence.clear();
         }
         if locked == self.cadence_locked {
-            return false;
+            return;
         }
         self.cadence_locked = locked;
-        self.anchor(Discontinuity::PacingChanged);
-        true
+        self.update_cadence_pacing(now);
     }
 
     fn report_audio(&mut self) {
@@ -1922,6 +1994,9 @@ impl SaveRam {
             Some(AuxiliarySave::XbandGame) => session
                 .xband_game_write()
                 .map(|(id, bytes)| (id, bytes, false)),
+            Some(AuxiliarySave::LynxNvram) => session
+                .lynx_nvram_write()
+                .map(|(id, bytes)| (id, bytes, false)),
             None => session
                 .save_ram_write_at(self.seat)
                 .map(|(id, bytes)| (id, bytes, false)),
@@ -1953,6 +2028,7 @@ impl SaveRam {
             match self.auxiliary {
                 Some(AuxiliarySave::CdBram) => session.acknowledge_cd_bram(id, ack),
                 Some(AuxiliarySave::XbandGame) => session.acknowledge_xband_game(id, ack),
+                Some(AuxiliarySave::LynxNvram) => session.acknowledge_lynx_nvram(id, ack),
                 None => session.acknowledge_save_ram_at(self.seat, id, ack),
             }
         }
@@ -2219,6 +2295,189 @@ mod tests {
         core.save_state(StateContext::SameInstance, &mut bytes)
             .unwrap();
         bytes.0
+    }
+
+    fn lynx_driver<'a>(
+        clock: &'a VirtualClock,
+        program: &[u8],
+    ) -> (
+        Driver<'a>,
+        crate::FrameReceiver,
+        crate::events::EventReceiver,
+    ) {
+        use std::num::NonZeroU64;
+        use top_core::{
+            cartridge::lynx::{ResolveOptions, resolve},
+            lynx::LynxConfig,
+        };
+        use top_session::{LynxInitialSaves, LynxSession};
+
+        let mut bytes = vec![0x80, 8, 2, 0];
+        bytes.extend_from_slice(&u16::try_from(program.len() + 10).unwrap().to_be_bytes());
+        bytes.extend_from_slice(b"BS93");
+        bytes.extend_from_slice(program);
+        let (_commands, inbox) = mpsc::channel();
+        let (outbox, events) = crate::events::channel();
+        let (video, frames) = crate::video::frames();
+        let (mut driver, _) = setup(
+            clock,
+            Ok(None),
+            |_| {
+                let cart = resolve(&bytes, ResolveOptions::default()).unwrap();
+                Ok(LynxSession::boot(
+                    &cart,
+                    LynxConfig::default(),
+                    None,
+                    LynxInitialSaves::default(),
+                    None,
+                    NonZeroU64::MIN,
+                )
+                .unwrap())
+            },
+            Endpoints {
+                input: None,
+                inbox,
+                outbox,
+                video,
+                status: Arc::default(),
+                playback: PlaybackConfig::default(),
+                meganet_server: None,
+                achievement_hook: None,
+            },
+            Box::<crate::NullAudioDevice>::default(),
+            AudioConfig::default(),
+        )
+        .unwrap();
+        driver.command(Command::Resume).unwrap();
+        (driver, frames, events)
+    }
+
+    fn rate(hz: u64, denominator: u64) -> top_host_api::Ratio {
+        top_host_api::Ratio {
+            numerator: hz,
+            denominator: denominator.try_into().unwrap(),
+        }
+    }
+
+    #[test]
+    fn lynx_av_info_fps_notification_no_core_poll() {
+        let clock = VirtualClock::default();
+        // Wait for A, select the 213,360-tick period, then idle.
+        let program = [
+            0xad, 0xb0, 0xfc, 0x29, 1, 0xf0, 0xf9, 0xa9, 126, 0x8d, 0, 0xfd, 0x80, 0xfe,
+        ];
+        let (mut driver, mut frames, events) = lynx_driver(&clock, &program);
+        driver.refresh = Some(rate(60, 1));
+        for _ in 0..20 {
+            clock.wait_until(driver.status.deadline.unwrap_or_else(|| clock.now()));
+            driver.run(false);
+            let _ = frames.take();
+            if driver.cadence_locked {
+                break;
+            }
+        }
+        assert!(driver.cadence_locked);
+        assert_eq!(driver.status.content_rate, Some(rate(200_000, 3339)));
+        driver
+            .session
+            .core()
+            .push_event(HostEvent {
+                at: None,
+                kind: HostEventKind::Option {
+                    key: "lynx.rotation".into(),
+                    value: "cw90".into(),
+                },
+            })
+            .unwrap();
+        driver
+            .session
+            .core()
+            .push_event(HostEvent {
+                at: None,
+                kind: HostEventKind::Pad {
+                    port: 0,
+                    buttons: 1 << 8,
+                },
+            })
+            .unwrap();
+        for _ in 0..6 {
+            clock.wait_until(driver.status.deadline.unwrap_or_else(|| clock.now()));
+            driver.run(false);
+            let _ = frames.take();
+        }
+        let av = driver.status.av_info.unwrap();
+        assert_eq!((av.width, av.height, av.aspect), (102, 160, rate(51, 80)));
+        assert_eq!(driver.status.content_rate, Some(rate(200_000, 2667)));
+        assert_eq!(driver.field_period, Duration::from_nanos(13_335_000));
+        assert_eq!(driver.status.pacing, PacingMode::Timer);
+        assert!(!driver.cadence_locked);
+        assert!(
+            events
+                .try_iter()
+                .any(|event| matches!(event, Event::Discontinuity(Discontinuity::PacingChanged)))
+        );
+    }
+
+    #[test]
+    fn lynx_pacing_75hz_on_60hz_drop_repeat_and_vrr() {
+        for (backup, period, native_rate, vrr) in [
+            (126, 213_360, rate(200_000, 2667), false),
+            (189, 319_200, rate(20_000, 399), false),
+            (126, 213_360, rate(200_000, 2667), true),
+        ] {
+            let clock = VirtualClock::default();
+            let (mut driver, mut frames, _) =
+                lynx_driver(&clock, &[0xa9, backup, 0x8d, 0, 0xfd, 0x80, 0xfe]);
+            driver.refresh = (!vrr).then_some(rate(60, 1));
+            // Warm up rate hysteresis, then use an independent host refresh.
+            for _ in 0..6 {
+                clock.wait_until(driver.status.deadline.unwrap_or_else(|| clock.now()));
+                driver.run(false);
+                let _ = frames.take();
+            }
+            assert_eq!(driver.status.content_rate, Some(native_rate));
+            let (mut presented, mut repeated, mut completed) = (0, 0, 0);
+            let start = clock.now();
+            let start_edge = driver.status.cut.edge;
+            let dropped_before = frames.dropped();
+            for host in 1..=24 {
+                let host_edge = start + Duration::from_nanos(host * 1_000_000_000 / 60);
+                while let Some(due) = driver.status.deadline.filter(|due| *due <= host_edge) {
+                    clock.wait_until(due);
+                    driver.run(false);
+                    completed += 1;
+                    assert_eq!(driver.status.pacing, PacingMode::Timer);
+                    let status = driver.audio.status();
+                    assert!(status.fill <= status.capacity);
+                    assert_eq!(status.underruns, 0);
+                    if vrr {
+                        assert!(frames.take().is_some());
+                        presented += 1;
+                    }
+                }
+                clock.wait_until(host_edge);
+                if !vrr {
+                    if frames.take().is_some() {
+                        presented += 1;
+                    } else {
+                        repeated += 1;
+                    }
+                }
+            }
+            assert_eq!(driver.status.cut.edge - start_edge, completed * period);
+            assert!((driver.status.cut.edge - start_edge).abs_diff(6_400_000) <= period);
+            if vrr {
+                assert_eq!(presented, completed);
+                assert_eq!(frames.dropped(), dropped_before);
+            } else if backup == 126 {
+                assert!(frames.dropped() > dropped_before);
+                assert!(presented < completed);
+            } else {
+                assert!(repeated > 0);
+                assert_eq!(presented, completed);
+                assert_eq!(frames.dropped(), dropped_before);
+            }
+        }
     }
 
     #[test]

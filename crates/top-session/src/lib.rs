@@ -58,6 +58,11 @@ pub use gb::GbSession;
 mod gg_pair;
 pub use gg_pair::{GG_AUDIO_FOCUS_KEY, GgPairSession, GgSeatDigests};
 pub use top_core::sms::{GgLinkOptions, GgPairBoard, GgPairSessionIdentity, GgSeat};
+pub mod lynx;
+pub use lynx::{
+    LynxCheckpoint, LynxInitialSaves, LynxLaunchError, LynxMovie, LynxPresentation, LynxSession,
+};
+pub use persistence::LynxSaveStore;
 mod mars;
 mod mars_debug;
 mod sh_listing;

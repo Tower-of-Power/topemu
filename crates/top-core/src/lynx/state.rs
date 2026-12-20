@@ -437,6 +437,12 @@ impl System<Lynx> {
         top_state::size_bound(&self.machine)
     }
 
+    /// Compatibility fingerprint including model, boot and physical media.
+    #[must_use]
+    pub fn lynx_replay_fingerprint(&self) -> [u8; 16] {
+        self.machine.sys.parameters.fingerprint()
+    }
+
     /// # Errors
     /// Refuses a provisional cut or short output buffer.
     pub fn lynx_encode(
