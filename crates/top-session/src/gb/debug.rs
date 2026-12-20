@@ -208,7 +208,8 @@ impl GbSession {
         Ok(self.debug.pause_handle())
     }
 
-    /// Active opt-in collector mask on [`top_core::gb::GbSharedObserver`].
+    /// User-configured opt-in collector mask on [`top_core::gb::GbSharedObserver`]
+    /// (excluding internal collectors enabled automatically by active DBG-5 tools).
     #[must_use]
     pub const fn collector_flags(&self) -> GbCollectorFlags {
         self.debug.collectors()

@@ -25,7 +25,7 @@ use top_host_api::{
 use top_probe::gb as probe_gb;
 
 use super::{
-    gb::{BUS, HRAM, IE, IO, OAM, ROM, SM83, SRAM, VRAM, WRAM, physical_len},
+    gb::{BUS, HRAM, IE, IO, OAM, SM83, SRAM, VRAM, WRAM, physical_len},
     gb_cdl::{GbCdl, bank_byte_len, has_flat_sram, resolve_cdl_offset},
     gb_profiler::{GbProfiler, profile_bank},
     memory_search::Search,

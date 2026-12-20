@@ -804,8 +804,9 @@ pub struct TraceEntry {
     pub source: SourceId,
     /// Architectural PC in the logical address space of the source.
     pub pc: u32,
-    /// The cartridge ROM bank the instruction was fetched from, on boards that report one
-    /// (the Atari 2600). Bank-qualified names need it, since one `PC` is several bytes.
+    /// The memory bank the instruction was fetched from, on boards that report one
+    /// (such as the Atari 2600 and Game Boy / Game Boy Color). Bank-qualified names
+    /// need it, since one `PC` can address multiple banks.
     pub bank: Option<u16>,
     /// Side-effect-free captured instruction bytes (`bytes[..usize::from(len)]`).
     pub bytes: [u8; MAX_TRACE_BYTES],
