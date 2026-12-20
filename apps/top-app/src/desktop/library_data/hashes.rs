@@ -127,6 +127,7 @@ struct Saves<'a> {
     config: &'a Config,
     named: HashMap<String, String>,
     battery: HashSet<(String, String)>,
+    gb_battery: HashSet<String>,
     states: HashSet<(String, String)>,
 }
 
@@ -145,13 +146,30 @@ fn hashed_saves(dir: &Path, extension: &str, separator: char) -> HashSet<(String
         .collect()
 }
 
+fn gb_battery_saves(dir: &Path) -> HashSet<String> {
+    fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let stem = name.to_str()?.strip_suffix(".sav")?;
+            let (key, _) = stem.split_once('-')?;
+            (key.len() == 64).then(|| key.to_owned())
+        })
+        .collect()
+}
+
 impl<'a> Saves<'a> {
     fn read(folders: &'a Folders, config: &'a Config) -> Self {
+        let saves_dir = folders.path(DataFolder::Saves, config);
         Self {
             folders,
             config,
             named: folders.library_save_names(config),
-            battery: hashed_saves(&folders.path(DataFolder::Saves, config), ".srm", '-'),
+            battery: hashed_saves(&saves_dir, ".srm", '-'),
+            gb_battery: gb_battery_saves(&saves_dir),
             states: hashed_saves(&folders.path(DataFolder::States, config), ".state", '.'),
         }
     }
@@ -168,6 +186,10 @@ impl<'a> Saves<'a> {
                     || self.states.contains(&identity)
                     || (family == Family::MasterSystem
                         && self.states.contains(&("pbc".to_owned(), key)))
+            }
+            Some(Family::GameBoy | Family::GameBoyColor) => {
+                self.gb_battery.contains(key)
+                    || self.states.contains(&("gb".to_owned(), key.to_owned()))
             }
             _ => self.folders.library_has_save(
                 self.config,

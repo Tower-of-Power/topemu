@@ -474,3 +474,8 @@ library-saves-slot = Ranura { $number }
 library-cheats-none = No hay trucos en la lista.
 # Context: Game details, Cheats tab, help: where to turn cheats on. View and Cheats are menu names. Room: one line.
 library-cheats-help = Activa los trucos durante la partida desde Ver y luego Trucos.
+
+## Game Boy capability badges.
+
+library-badge-sgb-enhanced = SGB Enhanced
+library-row-sgb-enhanced = Mejorado para Super Game Boy.

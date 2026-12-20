@@ -11,6 +11,11 @@ pub const COLD_MSYSBITS: u32 = 0x0000_0029;
 /// (`board.rs` note 8).
 pub const COLD_PBUS_LEN: u32 = 0xFFFF_FFFC;
 
+/// Index of the PBUS DMA receive address (`0x0570`).
+pub(crate) const DMA_PBUS_DST_INDEX: usize = (0x0570 - 0x0400) / 4;
+/// Index of the PBUS DMA send address (`0x0578`).
+pub(crate) const DMA_PBUS_SRC_INDEX: usize = (0x0578 - 0x0400) / 4;
+
 /// Index of the PBUS DMA length register (`0x0574`) within `dma_stack`.
 pub(crate) const DMA_PBUS_LEN_INDEX: usize = (0x0574 - 0x0400) / 4;
 
@@ -109,6 +114,8 @@ pub struct MadamState {
     pub(crate) matrix_ctrl: u32,
     #[id(21)]
     pub(crate) matrix_status: u32,
+    #[id(22)]
+    pub(crate) pbus_effect: Option<u64>,
 }
 
 impl MadamState {
@@ -139,6 +146,7 @@ impl MadamState {
             matrix_stack: [0; 40],
             matrix_ctrl: 0x01,
             matrix_status: 0,
+            pbus_effect: None,
         }
     }
 
@@ -154,6 +162,7 @@ impl MadamState {
             || (self.status & !STATUS_MASK) != 0
             || (self.matrix_ctrl & !MATRIX_CTRL_MASK) != 0
             || (self.matrix_status & !MATRIX_STATUS_MASK) != 0
+            || !self.valid_pbus()
         {
             return Err(StateError::InvalidScalar);
         }

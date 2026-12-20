@@ -680,3 +680,42 @@ controls-hotkey-description = Atajo: { $key }.
 controls-hotkey-description-none = Atajo: ninguno.
 # Context: Hotkeys page, note while a shortcut row waits. $action is the hotkey's name. Room: one line.
 controls-hotkey-prompt = Pulsa el nuevo atajo para { $action }. Escape cancela, Supr borra.
+
+## Game Boy / Game Boy Color boot ROM roles.
+
+settings-bios-open-gb = Usar ROM de arranque abierta
+settings-bios-open-gb-for = Usar ROM de arranque abierta para { $slot }
+settings-bios-slot-gb-dmg0 = ROM de arranque Game Boy (DMG-0)
+settings-bios-slot-gb-dmg = ROM de arranque Game Boy (DMG)
+settings-bios-slot-gb-mgb = ROM de arranque Game Boy Pocket (MGB)
+settings-bios-slot-gb-sgb = ROM de arranque Super Game Boy (SGB)
+settings-bios-slot-gb-sgb2 = ROM de arranque Super Game Boy 2 (SGB2)
+settings-bios-slot-gb-cgb0 = ROM de arranque Game Boy Color (CGB-0)
+settings-bios-slot-gb-cgb = ROM de arranque Game Boy Color (CGB)
+settings-bios-slot-gb-agb = ROM de arranque Game Boy Advance (AGB)
+
+## Audio buffer target (M-NGCD / #1018).
+
+# Context: Audio settings page, caption of the ring buffer target selector. Room: ~20 characters.
+settings-audio-buffer-target = Objetivo del búfer
+# Context: Audio settings page, default ring buffer target choice; $ms is a number of milliseconds. Room: ~22 characters.
+settings-audio-buffer-target-default = { $ms } ms (predet.)
+# Context: Audio settings page, status line showing the active target; $ms is a number of milliseconds. Room: ~28 characters.
+settings-audio-buffer-target-active = Objetivo activo: { $ms } ms
+# Context: Audio settings page, warning when the audio device buffer forces a larger target. Room: one line.
+settings-audio-buffer-target-fallback-device = El dispositivo de audio requiere un búfer mayor.
+# Context: Audio settings page, warning after repeated underruns raise the active target. Room: one line.
+settings-audio-buffer-target-fallback-underruns = El objetivo subió tras cortes repetidos.
+# Context: Audio settings page, help text under the buffer target selector. Room: two lines.
+settings-audio-buffer-target-help = Objetivos menores reducen la latencia en cola. El sistema y el dispositivo añaden su propio búfer. El objetivo sube automáticamente si hacen falta más fotogramas o hay cortes.
+
+## Neo Geo CD Universe BIOS card preparation (#272).
+
+# Context: Neo Geo CD settings page, button label for the opt-in card setup action. Room: ~44 characters.
+settings-ngcd-prepare-card = Preparar tarjeta para Universe BIOS en CDZ
+# Context: Neo Geo CD settings page, help text while card preparation is running. Room: one line.
+settings-ngcd-prepare-card-busy = Preparando tarjeta de memoria…
+# Context: Neo Geo CD settings page, help text when disabled because a Neo Geo CD game is running. Room: one line.
+settings-ngcd-prepare-card-blocked = Cierra el juego de Neo Geo CD antes de preparar esta tarjeta.
+# Context: Neo Geo CD settings page, help text under the opt-in card setup button. Room: two lines.
+settings-ngcd-prepare-card-help = Inicia Universe BIOS en segundo plano para elegir CDZ y guardar la tarjeta vacía. Nunca sobrescribe datos existentes.

@@ -791,3 +791,182 @@ fn neo_geo_index_entries_admit_matching_hash_and_refuse_mismatch_or_bad_code() {
         Err(AdmitError::Code(DecodeError::OutOfRange("RAM")))
     );
 }
+
+#[test]
+fn snes_game_genie_decodes_known_example_and_round_trips_all_24_address_bits() {
+    // Classic worked example: C222-D4DD -> $00:D0D8 = $AD.
+    assert_eq!(
+        decode(System::Snes, Kind::GameGenie, "C222-D4DD"),
+        Ok(Patch::RomByte {
+            address: 0x00_D0D8,
+            value: 0xAD,
+            compare: None,
+        })
+    );
+    assert_eq!(
+        top_cheats::snes_encode_game_genie(0x00_D0D8, 0xAD),
+        Some(*b"C222-D4DD")
+    );
+    // Lowercase and whitespace tolerance.
+    assert_eq!(
+        decode(System::Snes, Kind::GameGenie, " c222 d4dd "),
+        decode(System::Snes, Kind::GameGenie, "C222-D4DD")
+    );
+    // Exhaustive single-bit round-trip across all 24 address bits and byte values.
+    for bit in 0..24u32 {
+        let addr = 1u32 << bit;
+        let val = u8::try_from((bit * 11 + 3) & 0xFF).unwrap();
+        let encoded = top_cheats::snes_encode_game_genie(addr, val).unwrap();
+        let text = core::str::from_utf8(&encoded).unwrap();
+        assert_eq!(
+            decode(System::Snes, Kind::GameGenie, text),
+            Ok(Patch::RomByte {
+                address: addr,
+                value: val,
+                compare: None,
+            }),
+            "bit {bit} ({text})"
+        );
+    }
+    assert_eq!(top_cheats::snes_encode_game_genie(0x0100_0000, 0x00), None);
+    assert_eq!(
+        decode(System::Snes, Kind::GameGenie, "C222-D4D"),
+        Err(DecodeError::WrongLength)
+    );
+    assert_eq!(
+        decode(System::Snes, Kind::GameGenie, "C222-D4DZ"),
+        Err(DecodeError::BadCharacter('Z'))
+    );
+    // ROM validation accepts canonical and mirror cartridge banks, rejects WRAM & I/O.
+    for valid_rom in [0x00_8000, 0x80_8000, 0xC0_0000, 0x40_8000] {
+        assert_eq!(
+            validate(
+                System::Snes,
+                Patch::RomByte {
+                    address: valid_rom,
+                    value: 0xEA,
+                    compare: None,
+                }
+            ),
+            Ok(()),
+            "{valid_rom:#x}"
+        );
+    }
+    for non_rom in [
+        0x7E_0000, 0x7F_FFFF, 0x00_0100, 0x80_1FFF, 0x00_2100, 0x00_4200,
+    ] {
+        assert!(
+            validate(
+                System::Snes,
+                Patch::RomByte {
+                    address: non_rom,
+                    value: 0xEA,
+                    compare: None,
+                }
+            )
+            .is_err(),
+            "{non_rom:#x}"
+        );
+    }
+}
+
+#[test]
+fn snes_par_and_raw_ram_decode_validate_and_write_little_endian() {
+    assert_eq!(
+        decode(System::Snes, Kind::Par, "7E0DBE09"),
+        Ok(Patch::RamByte {
+            address: 0x7E_0DBE,
+            value: 0x09,
+        })
+    );
+    assert_eq!(
+        decode(System::Snes, Kind::Par, "7e0dbe-09"),
+        Ok(Patch::RamByte {
+            address: 0x7E_0DBE,
+            value: 0x09,
+        })
+    );
+    assert_eq!(
+        decode(System::Snes, Kind::Par, "7E0DBE0"),
+        Err(DecodeError::WrongLength)
+    );
+    assert_eq!(
+        decode(System::Snes, Kind::Par, "7E0DBE0G"),
+        Err(DecodeError::BadHexDigit('G'))
+    );
+    // Valid WRAM, low-bank WRAM mirrors, and candidate SRAM apertures.
+    for addr in [
+        0x7E_0000, 0x7F_FFFF, 0x00_0000, 0x00_1FFF, 0x80_0123, 0x70_0005, 0x20_6005,
+    ] {
+        assert_eq!(
+            validate(
+                System::Snes,
+                Patch::RamByte {
+                    address: addr,
+                    value: 0x55
+                }
+            ),
+            Ok(()),
+            "{addr:#x}"
+        );
+    }
+    // ROM and I/O ports are refused for PAR/RAM writes.
+    for bad in [0x00_2100, 0x00_4200, 0x00_8000, 0x80_8000, 0xC0_0000] {
+        assert!(
+            validate(
+                System::Snes,
+                Patch::RamByte {
+                    address: bad,
+                    value: 0x55
+                }
+            )
+            .is_err(),
+            "{bad:#x}"
+        );
+    }
+    // Raw little-endian word write and boundary straddle rejection.
+    let word = decode(System::Snes, Kind::Ram, "7E0100:1234").unwrap();
+    assert_eq!(
+        word,
+        Patch::RamWord {
+            address: 0x7E_0100,
+            value: 0x1234,
+        }
+    );
+    assert_eq!(validate(System::Snes, word), Ok(()));
+    assert!(
+        validate(
+            System::Snes,
+            Patch::RamWord {
+                address: 0x00_1FFF,
+                value: 0x1234,
+            }
+        )
+        .is_err()
+    );
+    assert!(
+        validate(
+            System::Snes,
+            Patch::RamWord {
+                address: 0x7F_FFFF,
+                value: 0x1234,
+            }
+        )
+        .is_err()
+    );
+    struct SnesWram([u8; 0x200]);
+    impl Memory for SnesWram {
+        fn write_byte(&mut self, address: u32, value: u8) {
+            if let Some(off) = address.checked_sub(0x7E_0000)
+                && let Ok(idx) = usize::try_from(off)
+                && let Some(cell) = self.0.get_mut(idx)
+            {
+                *cell = value;
+            }
+        }
+    }
+    let mut mem = SnesWram([0; 0x200]);
+    let patches = Patches::from_patches([word]);
+    apply_ram(System::Snes, &patches, &mut mem);
+    assert_eq!((mem.0[0x100], mem.0[0x101]), (0x34, 0x12));
+}

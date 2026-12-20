@@ -664,3 +664,26 @@
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
+
+pub mod bus;
+pub mod evidence;
+pub mod pipeline;
+pub mod regs;
+pub mod sprites;
+pub mod state;
+
+#[cfg(test)]
+mod tests;
+
+pub use bus::{ArrayPpuBus, DotEvent, PpuBus, PpuRevision};
+pub use evidence::{
+    DotClass, NESV_MAGIC, NESV_VERSION, NesVideoEvidence, NesVideoMetadata, carrier_phase_at_dot,
+    decode_dot_code, encode_dot_code, encode_pixel_code, nesv_digest, normalize_emphasis,
+    write_nesv,
+};
+pub use pipeline::Ppu;
+pub use regs::{current_dot_position, dots_until_next_frame_cut, palette_index};
+pub use state::{
+    FLAG_NMI_LOW, FLAG_OVERFLOW, FLAG_SPRITE0, FLAG_SUPPRESS_VBL, FLAG_VBLANK, FLAG_W,
+    FLAG_WARM_UP, PpuState,
+};

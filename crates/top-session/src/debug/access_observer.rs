@@ -288,6 +288,12 @@ impl top_core::snes::DebugObserver for SharedObserver<'_> {
         }
     }
 
+    fn fault(&mut self, event: top_core::snes::FaultEvent) {
+        if let Target::Snes(obs) = &mut self.0 {
+            obs.fault(event);
+        }
+    }
+
     fn apu_cycle(&mut self, at: Time, cycle: top_core::snes::SpcCycle) {
         if let Target::Snes(obs) = &mut self.0 {
             obs.apu_cycle(at, cycle);

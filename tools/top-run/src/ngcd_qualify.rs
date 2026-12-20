@@ -547,33 +547,9 @@ fn qualification_card(resolved: Resolved) -> Result<Option<[u8; CARD_LEN]>, Stri
     {
         return Ok(None);
     }
-    let mut player = System::ngcd_boot(resolved.profile, resolved.firmware, None, NonZeroU64::MIN)
-        .map_err(|e| format!("CDZ player boot: {e:?}"))?;
-    for (field, duration, pad, start_select) in [
-        (180, 10, 0x10, 1), // Skip the intro with A + Start.
-        (400, 20, 0, 2),    // Select opens Universe settings.
-        (500, 4, 0x02, 0),  // Down to SYSTEM.
-        (550, 4, 0x08, 0),  // Right to CDZ.
-        (600, 4, 0x40, 0),  // C saves and restarts the player.
-    ] {
-        for (at, buttons, switches) in [(field, pad, start_select), (field + duration, 0, 0)] {
-            player
-                .submit_ngcd_pad(Time::ngcd(at * Grid::FIELD), 0, buttons, switches)
-                .map_err(|e| format!("CDZ setup input at field {at}: {e:?}"))?;
-        }
-    }
-    let mut slot = player.slot();
-    let target = Time::ngcd(650 * Grid::FIELD);
-    let outcome = player.run_until(&mut Play, target, &mut slot);
-    if !matches!(outcome, RunOutcome::Reached(cut) if cut == target) {
-        return Err(format!("CDZ player setup: {outcome:?}"));
-    }
-    let card = player.ngcd_card();
-    // System §6.2, reference 747. Never patch a card if the menu sequence failed.
-    if card[2] & 2 == 0 {
-        return Err("Universe player did not save SYSTEM = CDZ".into());
-    }
-    Ok(Some(card.try_into().unwrap()))
+    let card = top_core::ngcd::prepare_universe_cdz_card(resolved.profile, resolved.firmware)
+        .map_err(|e| format!("CDZ player setup: {e}"))?;
+    Ok(Some(card))
 }
 
 #[allow(clippy::too_many_lines)]

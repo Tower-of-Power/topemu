@@ -30,12 +30,14 @@ pub struct BiosRow {
 pub enum AlternativeBoot {
     BuiltinTmss,
     Direct,
+    OpenGbBoot,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum BiosEdit {
     UseBuiltinTmss,
     DirectBoot(&'static str),
+    UseOpenGb(&'static str),
     BrowseFolder,
     ClearFolder,
     Rescan,
@@ -182,6 +184,16 @@ fn boot_button(ui: &mut Ui, row: &BiosRow, boot: AlternativeBoot, edit: &mut imp
             ),
             true,
             || edit(BiosEdit::DirectBoot(row.key)),
+        ),
+        AlternativeBoot::OpenGbBoot => button(
+            ui,
+            &t!("settings-bios-open-gb"),
+            &t!(
+                "settings-bios-open-gb-for",
+                slot = super::option_text::keyed("settings-bios-slot", row.key, row.label)
+            ),
+            true,
+            || edit(BiosEdit::UseOpenGb(row.key)),
         ),
     }
 }

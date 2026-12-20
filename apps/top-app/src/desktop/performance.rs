@@ -110,6 +110,7 @@ impl System {
             Stage::Scheduler if matches!(self, Self::Ngcd | Self::NeoGeo) => "Scheduler loop",
             Stage::Scheduler if matches!(self, Self::Atari2600) => "Console (6507, TIA, RIOT)",
             Stage::Scheduler if matches!(self, Self::Pocket) => "Console (scheduler, RTC, flash)",
+            Stage::Scheduler if matches!(self, Self::GameBoy) => "Console (SM83, PPU, APU)",
             _ => stage.label(),
         }
     }
@@ -355,9 +356,19 @@ impl<I: top_runtime::input::InputProvider + Clone + 'static> Desktop<I> {
         result
     }
 
-    pub(super) fn pacing_sleep(&mut self, synced: bool, wait: impl FnOnce(Duration)) {
+    pub(super) fn pacing_wait(
+        &mut self,
+        synced: bool,
+        max_wait: Option<Duration>,
+        wait: impl FnOnce(Duration),
+    ) {
+        let base = Duration::from_millis(if synced { 1 } else { 4 });
+        let timeout = max_wait.map_or(base, |cap| base.min(cap));
+        if timeout.is_zero() {
+            return;
+        }
         let start = self.recording.as_ref().map(|_| std::time::Instant::now());
-        wait(Duration::from_millis(if synced { 1 } else { 4 }));
+        wait(timeout);
         if let Some(start) = start {
             self.frontend_sleep += start.elapsed();
         }

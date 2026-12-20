@@ -2,6 +2,7 @@
 //! Console profiles, power-on RAM fill policies, and boot configuration for `System<Nes>`
 //! (ADR-0029 §1.2, `S-NES-SYS` §§2, 6, 7).
 
+use top_apu::{ExpansionAudioRouting, NesMixerRevision};
 use top_time::{NesTimebase, NesTimingProfile};
 
 use super::nrom::NromPrgRamPolicy;
@@ -100,6 +101,22 @@ impl NesConsoleProfile {
     pub const fn has_pad2_mic(self) -> bool {
         matches!(self, Self::FamicomRf)
     }
+
+    /// Default expansion-audio return routing for this console profile
+    /// (ADR-0029 §1.2, §5.2, `S-NES-EXP` §7).
+    ///
+    /// Stock Famicom models (`FamicomRf`, `AvFamicom`) route cartridge pins
+    /// 45/46 into the console mixer; stock NES and baseline clone profiles
+    /// default to no cartridge audio return unless explicitly overridden.
+    #[must_use]
+    pub const fn default_expansion_routing(self) -> ExpansionAudioRouting {
+        match self {
+            Self::FamicomRf | Self::AvFamicom => ExpansionAudioRouting::StockFamicomLoop,
+            Self::Nes001 | Self::Nes101 | Self::PalNes | Self::Dendy => {
+                ExpansionAudioRouting::StockNesNone
+            }
+        }
+    }
 }
 
 /// Deterministic cold-boot RAM fill pattern (`S-NES-SYS` §6, `U-1147`).
@@ -178,6 +195,10 @@ pub struct NesConfig {
     pub initial_ppu_alignment: u8,
     /// Optional `$6000–$7FFF` PRG-RAM policy for NROM carts.
     pub nrom_prg_ram: NromPrgRamPolicy,
+    /// Console expansion-audio return routing profile (ADR-0029 §1.2, §5.2).
+    pub expansion_routing: ExpansionAudioRouting,
+    /// Canonical integer mixer revision bound into machine identity (ADR-0029 §5.2, §7.1).
+    pub mixer_revision: NesMixerRevision,
 }
 
 impl NesConfig {
@@ -190,6 +211,8 @@ impl NesConfig {
             initial_put_phase: false,
             initial_ppu_alignment: 0,
             nrom_prg_ram: NromPrgRamPolicy::HeaderOnly,
+            expansion_routing: profile.default_expansion_routing(),
+            mixer_revision: NesMixerRevision::V1,
         }
     }
 
@@ -209,6 +232,62 @@ impl NesConfig {
     #[must_use]
     pub const fn dendy() -> Self {
         Self::new(NesConsoleProfile::Dendy)
+    }
+
+    /// Return a copy of this configuration with an explicit expansion-audio
+    /// routing profile (such as `Nes001ExpAudioMod` or `AdapterPassthrough`).
+    #[must_use]
+    pub const fn with_expansion_routing(self, expansion_routing: ExpansionAudioRouting) -> Self {
+        Self {
+            profile: self.profile,
+            ram_pattern: self.ram_pattern,
+            initial_put_phase: self.initial_put_phase,
+            initial_ppu_alignment: self.initial_ppu_alignment,
+            nrom_prg_ram: self.nrom_prg_ram,
+            expansion_routing,
+            mixer_revision: self.mixer_revision,
+        }
+    }
+
+    /// Return a copy of this configuration pinned to an explicit canonical mixer revision.
+    #[must_use]
+    pub const fn with_mixer_revision(self, mixer_revision: NesMixerRevision) -> Self {
+        Self {
+            profile: self.profile,
+            ram_pattern: self.ram_pattern,
+            initial_put_phase: self.initial_put_phase,
+            initial_ppu_alignment: self.initial_ppu_alignment,
+            nrom_prg_ram: self.nrom_prg_ram,
+            expansion_routing: self.expansion_routing,
+            mixer_revision,
+        }
+    }
+
+    /// Stable identity byte encoding for machine fingerprints (ADR-0029 §7.1).
+    #[must_use]
+    #[allow(
+        clippy::cast_lossless,
+        reason = "const fn bool-to-u8 widening for stable identity encoding"
+    )]
+    pub const fn identity_bytes(self) -> [u8; 15] {
+        let ram = self.ram_pattern.identity_bytes();
+        [
+            self.profile as u8,
+            self.initial_put_phase as u8,
+            self.initial_ppu_alignment,
+            self.nrom_prg_ram as u8,
+            self.expansion_routing.wire_id(),
+            self.mixer_revision.wire_id(),
+            ram[0],
+            ram[1],
+            ram[2],
+            ram[3],
+            ram[4],
+            ram[5],
+            ram[6],
+            ram[7],
+            ram[8],
+        ]
     }
 
     /// Validate configuration invariants before power-on.

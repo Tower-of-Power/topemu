@@ -15,6 +15,8 @@ mod events;
 mod fonts;
 mod game_runtime;
 mod game_switch;
+mod gb_camera;
+mod gb_pair;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) mod gl;
 mod guest;
@@ -39,6 +41,7 @@ mod performance;
 mod playback;
 mod presentation;
 mod recent_saves;
+mod redraw;
 mod screenshots;
 mod session_flow;
 mod settings_ui;
@@ -338,6 +341,7 @@ impl shutdown::Shutdown for Desktop {
         });
         self.close_music_scene();
         let compare = self.leave_compare();
+        let gb_pair = self.gb_pair.stop();
         self.audio.shutdown();
         let close = Desktop::close(self);
         let library_meta = self.library_meta.flush();
@@ -346,7 +350,15 @@ impl shutdown::Shutdown for Desktop {
             .recording
             .take()
             .map_or(Ok(()), |r| r.finish().map(|_| ()));
-        shutdown::combine_results([config, recovery, compare, close, recording, library_meta])
+        shutdown::combine_results([
+            config,
+            recovery,
+            compare,
+            gb_pair,
+            close,
+            recording,
+            library_meta,
+        ])
     }
     fn settle_builds(&mut self, limit: Duration) -> bool {
         self.finish_shader_builds(limit)
@@ -372,11 +384,14 @@ fn event_loop(
     let mut previous_input = None;
     let mut previous_mouse_capture = false;
     let mut previous_overlay = false;
-    let mut dirty = false;
+    let mut redraw_state = redraw::RedrawCoalescer::new();
+    redraw_state.request_immediate();
     let mut ui_events = Vec::new();
     loop {
         let captures_keys = app.ui_owns_input();
-        platform.set_pad_navigation(app.pad_drives_ui() && app.sc_capture() != Some(true));
+        platform.set_pad_navigation(
+            !app.gb_pair.running() && app.pad_drives_ui() && app.sc_capture() != Some(true),
+        );
         // The quick menu opening or closing returns every pad to neutral
         // (ADR-0024 §5.1).
         let overlay = app.session.quick_menu_open();
@@ -428,7 +443,9 @@ fn event_loop(
             0,
             "the core waited for an undrained event queue"
         );
-        dirty |= previous_mouse_capture != batch.mouse_captured;
+        if previous_mouse_capture != batch.mouse_captured {
+            redraw_state.request_immediate();
+        }
         previous_mouse_capture = batch.mouse_captured;
         app.shell
             .set_mouse_capture(app.md_mouse().then_some(batch.mouse_captured));
@@ -436,33 +453,38 @@ fn event_loop(
             if app.music_can_close() {
                 break;
             }
-            dirty = true;
+            redraw_state.request_immediate();
         }
         if batch.sc_capture_exited {
             app.set_sc_capture(false);
             if !captures_keys {
                 app.shell.show_sc_input_menu();
             }
-            dirty = true;
+            redraw_state.request_immediate();
         }
+        let mut immediate = false;
         if app.settings_window.is_open() || app.living_room_controls() {
             // Hot-plug reaches the player cards at once; nothing restarts.
-            dirty |= app.set_connected_pads(platform.connected_pads());
+            immediate |= app.set_connected_pads(platform.connected_pads());
         }
-        dirty |= app.take_capture(&batch.pressed);
-        dirty |= app.poll_audio(&batch.audio_removed);
-        dirty |= app.soundtrack_media_keys(&batch.ui);
-        dirty |= !batch.ui.is_empty()
+        immediate |= app.take_capture(&batch.pressed);
+        immediate |= app.poll_audio(&batch.audio_removed);
+        immediate |= app.soundtrack_media_keys(&batch.ui);
+        if immediate
             || !batch.runtime.is_empty()
             || !batch.errors.is_empty()
-            || !batch.render.is_empty();
-        ui_events.extend(batch.ui);
+            || !batch.render.is_empty()
+        {
+            redraw_state.request_immediate();
+        }
+        redraw_state.push_ui_events(&mut ui_events, batch.ui);
         for error in batch.errors {
             app.report(error);
         }
         for event in batch.runtime {
             app.event(event);
         }
+        app.sync_rumble(platform, window.has_input_focus());
         for event in batch.render {
             if app.gl_active() {
                 // SDL's renderer events; the window has no canvas now.
@@ -475,7 +497,11 @@ fn event_loop(
             recovered?;
         }
         let files = batch.dropped_files;
-        dirty |= app.poll_choices();
+        let mut choice_dirty = app.poll_choices();
+        choice_dirty |= app.gb_pair.pump(window);
+        if choice_dirty {
+            redraw_state.request_immediate();
+        }
         if let Some(tool) = &mut editor {
             if let Err(error) = tool.frame(app, music_events) {
                 app.report(error);
@@ -488,12 +514,13 @@ fn event_loop(
             }
             if !app.music.active {
                 editor = None;
-                dirty = true;
+                redraw_state.request_immediate();
             }
         }
-        if let Some(path) = files.first() {
+        if let Some(path) = files.first().filter(|_| !app.gb_pair.open) {
             app.request_open(path);
             // The new runtime did not exist during this iteration's pump.
+            redraw_state.request_immediate();
             redraw = Instant::now();
             ui_events.clear();
             continue;
@@ -510,10 +537,17 @@ fn event_loop(
         app.select_pacing(window, drawable)?;
         let (synced, awaiting_field) = app.vsync_state();
         let identity = (input.size, input.scale, input.focused, fullscreen);
-        dirty |= previous_input.replace(identity) != Some(identity) || changed;
-        if drawable && (ticket.is_some() || !awaiting_field && (dirty || Instant::now() >= redraw))
-        {
-            dirty = false;
+        if previous_input.replace(identity) != Some(identity) || changed {
+            redraw_state.request_immediate();
+        }
+        let now = app.clock.now();
+        let now_instant = Instant::now();
+        let deadline_due = now_instant >= redraw;
+        let should_paint =
+            redraw_state.should_paint(now, synced, awaiting_field, ticket.is_some(), deadline_due);
+        let painted = drawable && should_paint;
+        if painted {
+            redraw_state.mark_painted(now);
             let (output, settings, recovered) = app.measure_paint(|app| {
                 let layout_span = app.presenter.load_trace.repeated("ui_layout");
                 let (mut frame, output, settings) =
@@ -541,15 +575,27 @@ fn event_loop(
             }
             let media_changed = app.poll_library_media();
             if needs_redraw || media_changed {
+                redraw_state.request_immediate();
                 redraw = Instant::now();
             }
         }
         // The synchronized swap already waited. Wait on SDL events instead of
         // sleeping blindly so OS input and newly posted frames wake at once.
         if !synced || ticket.is_none() {
-            app.pacing_sleep(synced, |timeout| platform.wait_event(timeout));
+            let wait_instant = if painted { Instant::now() } else { now_instant };
+            let max_wait = if drawable && !awaiting_field {
+                redraw_state.wait_cap(
+                    app.clock.now(),
+                    synced,
+                    redraw.saturating_duration_since(wait_instant),
+                )
+            } else {
+                None
+            };
+            app.pacing_wait(synced, max_wait, |timeout| platform.wait_event(timeout));
         }
     }
+    platform.stop_all_rumble();
     Ok(())
 }
 
@@ -675,6 +721,7 @@ struct Desktop<I = SdlInput> {
     database_online: std::sync::Arc<std::sync::atomic::AtomicBool>,
     hack_browser: Option<hack_browser::Browser>,
     game: Option<Running>,
+    gb_pair: gb_pair::LinkDesk,
     /// The compare view's screen 2, beside `game` (issue #291).
     compare: Option<compare::Compare>,
     compare_picker: Option<Receiver<FileChoice>>,
@@ -735,6 +782,7 @@ struct Desktop<I = SdlInput> {
     config: ConfigFile,
     config_save_after: Option<Duration>,
     bios: crate::bios::Settings,
+    ngcd_card_prep: Option<Receiver<Result<PathBuf, String>>>,
     saved_view: LibraryView,
     folders: Folders,
     location_choice: (Sender<LocationChoice>, Receiver<LocationChoice>),
@@ -818,6 +866,9 @@ struct Desktop<I = SdlInput> {
     soundtrack: soundtrack::Player,
     audio_config: AudioConfig,
     rewind_controller: Option<Control>,
+    rumble: (u16, u16),
+    rumble_applied: Option<(u8, u16, u16)>,
+    rumble_refresh_at: Option<Instant>,
     input: I,
     gun_presses: gun::PointerState,
     clock: MonotonicClock,
@@ -881,6 +932,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             &config.settings.retroachievements,
             ra_cache_dir,
         );
+        let audio_config = AudioConfig {
+            buffer_target: config.settings.audio_buffer_target,
+            ..AudioConfig::default()
+        };
         let (library_meta, library_meta_error) = library_meta::LibraryMeta::load(
             folders
                 .path(DataFolder::Root, &config.settings)
@@ -897,6 +952,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             )),
             hack_browser: None,
             game: None,
+            gb_pair: gb_pair::LinkDesk::default(),
             compare: None,
             compare_picker: None,
             gates: compare::Gates::default(),
@@ -949,6 +1005,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             builds: gl::Builds::default(),
             bios: crate::bios::Settings::new(&config.settings, folders.default_bios()),
+            ngcd_card_prep: None,
             config,
             config_save_after: None,
             folders,
@@ -1004,8 +1061,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             tv_window: living_room::TvWindow::default(),
             nav_sounds: nav_sounds::NavSounds::default(),
             audio: audio::DesktopAudio::new(audio),
-            audio_config: AudioConfig::default(),
+            audio_config,
             rewind_controller,
+            rumble: (0, 0),
+            rumble_applied: None,
+            rumble_refresh_at: None,
             input,
             gun_presses: gun::PointerState::default(),
             clock: MonotonicClock::default(),
@@ -1022,6 +1082,41 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
         app
     }
+    /// Synchronize host gamepad rumble with the running session's latest
+    /// `Level::Rumble` report. Silences motors whenever paused, unfocused, or
+    /// when a UI overlay owns input.
+    fn sync_rumble(
+        &mut self,
+        platform: &mut SdlPlatform<impl top_platform_sdl::AccessibilityAdapter>,
+        focused: bool,
+    ) {
+        let active =
+            focused && !self.ui_owns_input() && self.game.as_ref().is_some_and(|g| !g.paused());
+        let (low, high) = if active { self.rumble } else { (0, 0) };
+        if low == 0 && high == 0 {
+            if self.rumble_applied.is_some() {
+                platform.stop_all_rumble();
+                self.rumble_applied = None;
+                self.rumble_refresh_at = None;
+            }
+            return;
+        }
+        let slot = self.port_zero_pad_slot();
+        let now = Instant::now();
+        let needs_refresh = self.rumble_applied != Some((slot, low, high))
+            || self.rumble_refresh_at.is_none_or(|due| now >= due);
+        if needs_refresh {
+            if let Some((old_slot, _, _)) = self.rumble_applied
+                && old_slot != slot
+            {
+                platform.set_rumble(old_slot, 0, 0, 0);
+            }
+            platform.set_rumble(slot, low, high, 500);
+            self.rumble_applied = Some((slot, low, high));
+            self.rumble_refresh_at = Some(now + Duration::from_millis(200));
+        }
+    }
+
     /// Take what the file and folder pickers returned, and incremental library results.
     /// Returns whether anything changed.
     #[allow(clippy::too_many_lines)] // Keep desktop dialog completions and their actions together.
@@ -1071,6 +1166,38 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             Err(error) => {
                 self.report(error);
                 changed = true;
+            }
+        }
+        if let Some(receiver) = &self.ngcd_card_prep {
+            match receiver.try_recv() {
+                Ok(Ok(path)) => {
+                    self.ngcd_card_prep = None;
+                    self.bios.invalidate_ngcd_status();
+                    let name = path
+                        .file_name()
+                        .unwrap_or(path.as_os_str())
+                        .to_string_lossy();
+                    self.notify(
+                        format!(
+                            "Prepared Neo Geo CD memory card ({name}) for Universe BIOS on CDZ."
+                        ),
+                        6.,
+                    );
+                    changed = true;
+                }
+                Ok(Err(error)) => {
+                    self.ngcd_card_prep = None;
+                    self.bios.invalidate_ngcd_status();
+                    self.report(error);
+                    changed = true;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.ngcd_card_prep = None;
+                    self.bios.invalidate_ngcd_status();
+                    self.report("Neo Geo CD memory card preparation stopped unexpectedly.");
+                    changed = true;
+                }
+                Err(mpsc::TryRecvError::Empty) => (),
             }
         }
         if let Some((_, receiver)) = &self.link_picker {

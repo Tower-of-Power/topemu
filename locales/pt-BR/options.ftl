@@ -297,3 +297,59 @@ option-guest-diagnostics = Diagnóstico de homebrew
 
 # Context: Audio tab, the Enhanced PSG sound enhancement; "Enhanced PSG" is a feature name. Room: ~28 characters.
 option-sms-enhanced-psg = Enhanced PSG (melhoria)
+
+## Game Boy / Game Boy Color settings.
+
+option-gb-model = Modelo de hardware
+    .help = Automático executa jogos de Game Boy Color e híbridos em CGB, e jogos monocromáticos em DMG.
+option-gb-model-auto = Automático
+option-gb-model-dmg = Game Boy (DMG-B)
+option-gb-model-mgb = Game Boy Pocket (MGB)
+option-gb-model-cgb = Game Boy Color (CGB-E)
+option-gb-model-agb = Game Boy Advance (AGB)
+option-gb-model-dmg0 = Game Boy (DMG-0, inicial)
+option-gb-model-cgb0 = Game Boy Color (CGB-0, inicial)
+
+option-gb-prefer-cgb = Preferir Game Boy Color
+    .help = Quando Modelo de hardware estiver em Automático, executa jogos monocromáticos no Game Boy Color com colorização DMG.
+
+option-gb-boot-mode = ROM de boot
+    .help = Automático usa a ROM de boot oficial verificada se instalada; caso contrário, joga com a ROM de boot aberta ou handover.
+option-gb-boot-mode-auto = Automático (oficial se instalada, senão aberta)
+option-gb-boot-mode-official = ROM de boot oficial obrigatória
+option-gb-boot-mode-open = ROM de boot aberta
+option-gb-boot-mode-fast = Boot rápido (pular abertura)
+
+option-gb-power-on-random = Aleatorização na inicialização
+    .help = Opção de desenvolvimento: usa uma nova semente aleatória na RAM não inicializada a cada boot frio em vez do padrão determinístico.
+
+option-gb-run-ahead = Run-ahead
+    .help = Reduz a latência de entrada avançando um ou dois quadros especulativamente. Desativado no modo Hardcore.
+option-gb-run-ahead-0 = Desligado
+option-gb-run-ahead-1 = Um quadro
+option-gb-run-ahead-2 = Dois quadros
+
+option-gb-palette = Paleta DMG
+    .help = Paleta de cores usada na saída monocromática do Game Boy.
+option-gb-palette-auto = Automática (por console)
+option-gb-palette-green = Verde DMG clássico
+option-gb-palette-pocket = Cinza Pocket
+option-gb-palette-amber = Âmbar quente
+option-gb-palette-classic = Oliva clássico
+option-gb-palette-custom = Paleta do usuário
+
+option-gb-lcd-correction = Correção de cor LCD
+    .help = Matriz inteira de cores correspondente às telas refletivas do Game Boy Color ou Game Boy Advance.
+option-gb-lcd-correction-off = Desligada
+option-gb-lcd-correction-cgb = Game Boy Color
+option-gb-lcd-correction-agb = Game Boy Advance
+
+option-gb-lcd-blend = Mistura de quadros
+    .help = Mistura inteira em ponto fixo entre quadros LCD para suavizar cintilação sem ponto flutuante no host.
+option-gb-lcd-blend-off = Desligada
+option-gb-lcd-blend-quarter = 25%
+option-gb-lcd-blend-half = 50%
+option-gb-lcd-blend-three-quarters = 75%
+
+option-shader-for-gb = Apresentação LCD
+    .help = Um shader desenhado sobre a tela, nunca sobre os menus. Precisa de OpenGL; sem ele, a imagem é desenhada simples. Paleta DMG, correção de cor e mistura de quadros ficam separadas nesta página.
