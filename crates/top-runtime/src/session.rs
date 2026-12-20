@@ -58,6 +58,10 @@ macro_rules! runtime_rewind {
         }
     };
 }
+runtime_rewind!(
+    top_session::TdoSession,
+    top_session::TdoSession::integrity_mode
+);
 runtime_rewind!(DebugSession, DebugSession::integrity_mode);
 runtime_rewind!(
     top_session::NativeSession<top_core::S32xProfile<false, true, PEER>>,
@@ -224,6 +228,11 @@ pub trait RuntimeSession {
         self.presenter_session()
             .filter(|session| !session.is_pbc())
             .map(|session| session as &mut dyn crate::gdb::GdbTarget)
+    }
+
+    /// Root accounting stage for this session's native execution.
+    fn performance_root(&self) -> crate::performance::Stage {
+        crate::performance::Stage::Presentation
     }
 
     fn set_profiling(&mut self, hooks: Option<crate::performance::Callbacks>) {

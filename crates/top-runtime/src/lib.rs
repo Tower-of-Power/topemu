@@ -36,6 +36,7 @@ pub mod pro;
 mod rewind_worker;
 mod session;
 pub mod snes;
+pub mod tdo;
 pub mod thread_priority;
 mod video;
 pub mod x32cd;
@@ -58,6 +59,7 @@ pub use ngp_desktop::{
 pub use observe::{PacketIdentity, SharedObservation};
 pub use pacing::vsync_interval;
 pub use session::{FieldCadence, FixedVsyncField, LinkedGgSession, RuntimeSession};
+pub use tdo::{TdoLaunch, TdoRuntimeSession};
 pub use top_session::{
     NEOGEO_BIOS_KEY, NEOGEO_BOARD_KEY, NEOGEO_CONTROLLER_KEY, NEOGEO_CROP_304_KEY,
     NEOGEO_DIP_CHUTES_KEY, NEOGEO_DIP_COMM_ID_KEY, NEOGEO_DIP_CONTROLLER_KEY,
