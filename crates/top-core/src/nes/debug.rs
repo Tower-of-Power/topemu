@@ -254,6 +254,47 @@ impl<'a> NesDebugView<'a> {
             _ => self.storage(space).get(offset).copied(),
         }
     }
+
+    /// Regional timing profile for the active console (`Ntsc`, `Pal`, or `Dendy`).
+    #[must_use]
+    pub const fn timing(self) -> top_time::NesTimingProfile {
+        self.0.config.profile.timing()
+    }
+
+    /// Coordinates `(line, dot)` of the most recently executed PPU dot on the
+    /// active profile's raster grid (`341×262` NTSC, `341×312` PAL/Dendy).
+    #[must_use]
+    pub const fn current_dot_position(self) -> (u16, u16) {
+        self.0
+            .ppu
+            .current_dot_position(self.0.config.profile.timing())
+    }
+
+    /// Immutable view of the shared OAM/DMC DMA arbiter scalars.
+    #[must_use]
+    pub const fn dma_state(self) -> &'a super::DmaState {
+        self.0.dma_state()
+    }
+
+    /// Capture a strictly peek-only snapshot of live PPU registers, memory,
+    /// mirroring, and CHR bank descriptors.
+    #[must_use]
+    pub fn ppu_snapshot(self) -> super::NesPpuSnapshot {
+        super::ppu_view::capture(self.0)
+    }
+
+    /// Inspect active cartridge CHR banking metadata without mutating latches.
+    #[must_use]
+    pub fn chr_bank_map(self) -> super::NesChrBankMap {
+        super::ppu_view::chr_bank_map(self.0)
+    }
+
+    /// Peek raw CHR pattern bytes for a mapped table/slot or physical bank
+    /// without clocking mapper latches or `A12` filters.
+    #[must_use]
+    pub fn peek_chr_bank(self, select: super::NesChrBankSelect) -> Option<Vec<u8>> {
+        super::ppu_view::peek_chr_bank(self.0, select)
+    }
 }
 
 fn storage(machine: &NesMachine, space: NesMemory) -> &[u8] {

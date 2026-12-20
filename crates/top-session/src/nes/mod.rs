@@ -13,6 +13,8 @@ mod state;
 #[cfg(test)]
 mod fm2_tests;
 #[cfg(test)]
+mod ppu_view_tests;
+#[cfg(test)]
 mod tests;
 
 pub use crate::debug::{
@@ -21,6 +23,17 @@ pub use crate::debug::{
         NesTraceEntry,
     },
     nes_cpu::{NesCpuView, NesListingRow},
+    nes_events::{
+        MAX_NES_EVENT_FRAMES, MAX_NES_FRAME_EVENTS, NesEventFrame, NesEventGrid, NesEventKind,
+        NesEventsView, NesFrameEvent,
+    },
+    nes_ppu::{
+        NES_NAMETABLE_CANVAS_HEIGHT, NES_NAMETABLE_CANVAS_WIDTH, NES_VIEWPORT_HEIGHT,
+        NES_VIEWPORT_WIDTH, NesChrPaletteSelect, NesChrView, NesNametablePlane, NesNametableView,
+        NesOamSprite, NesOamView, NesPaletteEntry, NesPaletteMetadata, NesPaletteView, NesPpuView,
+        NesScanlineSpriteSummary, NesScrollCoords, NesScrollOverlay, NesViewportRect,
+        decode_tile_2bpp,
+    },
 };
 pub use cheats::NesCheatError;
 pub use debug::NesEditRecord;
@@ -36,7 +49,9 @@ pub use host::NesOutput;
 pub use movie::{NES_FRAME_CONVENTION, NesMovie, NesMovieEntry};
 pub use saves::NesSaveWrite;
 pub use state::NesPeerIdentity;
-pub use top_core::nes::{NesDebugEvent, NesMemory, NesMemoryChange};
+pub use top_core::nes::{
+    NesChrBankMap, NesChrBankSelect, NesDebugEvent, NesMemory, NesMemoryChange, NesPpuSnapshot,
+};
 
 use alloc::{boxed::Box, vec::Vec};
 use core::num::{NonZeroU8, NonZeroU64};
