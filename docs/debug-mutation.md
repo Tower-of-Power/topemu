@@ -950,6 +950,42 @@ integrity claim can follow. The stopped field keeps the picture it had drawn: th
 changes the pixels from the cut on. A stop at an instruction rule is cut at the fetch, so
 the next run may report that stop site again, as §2.1 states for the Mega Drive.
 
+### 4.5 The 65SC02 (Atari Lynx)
+
+Status: design choices for M-LYNX DBG-7 (#429). For user-facing workflows see
+the [Atari Lynx debugger guide](debug-atari-lynx.md#saves-memory-tools-cdl-profiler-and-disassembly-export).
+The implementation lives in `crates/top-core/src/lynx/mutation.rs` (admitted
+primitives) and `crates/top-session/src/debug/lynx_memory.rs` (transcript,
+undo/redo, freezes, search, last writer). §§2, 5 and 6 apply unchanged, gated on
+`LynxSession`'s integrity claim (`Refused` while a claim is active; opening the
+debugger leaves it).
+
+**Writable views.**
+
+| Space | Storage | Size | Writable |
+|---|---|---|---|
+| `DRAM` (physical) | 64 KiB physical DRAM (`$0000..=$FFFF`), bypassing `MAPCTL` overlays | 64 KiB | Yes, raw bytes |
+| `CART_NVRAM` (physical) | Bank-1 NVRAM / `LNX2` persistent RAM in save-file bank order | board size | Yes, when fitted (`Unavailable` if absent) |
+| `EEPROM` (physical) | Serial Microwire `93C46`–`93C86` array | chip size | Yes, when fitted (`Unavailable` if absent) |
+| `BUS` (logical, 16-bit) | Resolved side-effect-free through live `MAPCTL` | 64 KiB | Yes, only when every byte in the range decodes to `Dram` |
+| `CART_ROM`, `BOOT_ROM`, `MIKEY_REGS`, `SUZY_REGS` | Cartridge ROM, boot ROM, Mikey and Suzy MMIO | | No (`Refused`) |
+
+Nothing in the edit path synthesises a bus cycle, shifts the `74HC164`/`74HC4040`
+cartridge counters, clocks Microwire EEPROM pins, pops `SERDAT`, latches Suzy
+`UNSAFE` or fabricates durable disk writes.
+
+**Registers.** `PC`, `A`, `X`, `Y`, `S` and `P` on `CPU` are pokable only when
+`System<Lynx>::lynx_debug_quiescent()` holds: canonical cut, CPU awake (not in
+`CPUSLEEP`), standing between instructions, and no opcode fetch effect already
+latched. Poking `PC` resets cached DRAM page-mode row state (`row = None`,
+`jmp = false`). `MAPCTL`, Suzy and Mikey register pokes are refused.
+
+**Freezes, search and last writer.** Physical views only (`DRAM`, `CART_NVRAM`,
+`EEPROM`; logical `BUS` freezes are `Refused`). Freezes reassert atomically at
+logical field boundaries, never inside a mid-frame stop. Last-writer tracking is
+opt-in over `DRAM`, `CART_NVRAM` and `EEPROM`, recording 65SC02 instructions,
+Suzy DMA writes (`WriterOrigin::Dma`) and admitted debug mutations.
+
 ## 5. Bounded transcript & undo/redo model
 
 Every changing transaction (§2) appends one transcript entry. The

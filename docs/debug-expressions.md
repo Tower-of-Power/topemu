@@ -249,3 +249,30 @@ Mega Drive. `peek16le` and `peek16be` read two bytes.
 The conditions are evaluated at the stop of the instruction rule, with the
 registers of the instruction about to run, and a false one resumes the run at
 once.
+
+## Atari Lynx conditions
+
+The [Atari Lynx debugger](debug-atari-lynx.md#expressions) uses the same
+expression grammar, wrapping 64-bit signed arithmetic, short-circuit `&&`/`||`,
+casts and resource limits (`crates/top-probe/src/expression/lynx.rs`) for
+conditional PC breakpoints (`RuleTrigger::Pc`), `LynxCpuRule` access
+watchpoints and live expression evaluation. Names are case-insensitive and
+accept optional prefixes `cpu.`, `m65sc02.`, `mikey.`, `suzy.`, `io.` and
+`lynx.`.
+
+| Name | Value |
+|---|---|
+| `A`, `X`, `Y`, `S`/`SP`, `P`, `PC` | 65SC02 registers at the cut. |
+| `N`/`FN`/`FLAG_N`, `V`/`FV`/`FLAG_V`, `B`/`FB`/`FLAG_B`, `D`/`FD`/`FLAG_D`, `I`/`FI`/`FLAG_I`, `Z`/`FZ`/`FLAG_Z`, `C`/`FC`/`FLAG_C` | Flags of `P`, each `0` or `1`. |
+| `line`/`scanline`, `frame`, `phase`, `tick` | Current Mikey LCD raster line, completed frames, 10-bit prescaler phase and 16 MHz master tick. |
+| `timer0`..`timer7` | Current countdown value (`TIMnCNT`) of Timers 0–7. |
+| `suzy_active`, `sleeping`, `suzy_done`, `irq`/`irq_asserted`, `math_busy` | Live Suzy/Mikey handshake and interrupt flags (`0` or `1`). |
+| `addr`/`address`, `val`/`value` | Access address (defaults to `PC`) and transferred byte (`Unavailable(NotCaptured)` when no access occurred). |
+| Mikey & Suzy register names | Side-effect-free live register values (not addresses), including `TIM0BKUP`..`TIM7CTLB`, `AUD0VOL`..`AUD3MISC`, `ATTEN_A`..`ATTEN_D`, `MPAN`, `MSTEREO`, `INTRST`, `INTSET`, `IRQMASK`, `SYSCTL1`, `IODIR`, `IODAT`, `SERCTL`, `SERDAT`, `SDONEACK`, `CPUSLEEP`, `DISPCTL`, `PBKUP`, `DISPADR`, `GREEN0`–`GREENF`, `BLUERED0`–`BLUEREDF`, `MAPCTL`, Suzy 16-bit pairs (`VIDBAS`, `COLLBAS`, `SCBNEXT`, etc.) and `*L`/`*H` bytes, `MATHA`–`MATHP`, `SPRCTL0`–`SPRINIT`, `SUZYBUSEN`, `SPRGO`, `SPRSYS`, `JOYSTICK`, `SWITCHES`, `RCART0`, `RCART1`. |
+
+Side-effect-free peeks (`peek8`, `peek16le`, `peek16be`, `peek32le`, `peek32be`)
+accept an optional space `lynx`/`bus` (default when omitted), `dram`/`ram`,
+`mikey` (8-bit offset) or `suzy` (8-bit offset), sharing the 32-byte budget.
+Loaded 65SC02 symbols resolve as bare unique names or `65sc02:name` /
+`lynx:name`. See the [Atari Lynx debugger guide](debug-atari-lynx.md#expressions)
+for examples.
