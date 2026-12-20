@@ -93,7 +93,6 @@ impl Elevation {
 
     /// A frame with the level's fill, outline, corners and shadow, and no
     /// margin: the caller adds the padding its content needs.
-    #[must_use]
     pub fn frame(self) -> Frame {
         Frame::new()
             .fill(self.fill(&DARK))

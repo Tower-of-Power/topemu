@@ -864,6 +864,7 @@ impl GameList {
 
     /// Draw the list within the available area and return a launch intent.
     pub fn show(&mut self, ui: &mut Ui) -> Option<GameListCommand> {
+        design::motion::apply_style(ui.ctx(), self.motion);
         self.visible_games.clear();
         self.shelf_shown.clear();
         self.cover_height = 0;
@@ -2312,7 +2313,7 @@ impl GameList {
                     let marker = if sort.descending { "↓" } else { "↑" };
                     format!("{label} {marker}")
                 } else {
-                    label
+                    label.clone()
                 };
                 // A header is quieter than the rows; the sorted one is not.
                 let text = RichText::new(text)
@@ -2447,9 +2448,16 @@ fn draw_first_run(
     let mut command = None;
     ui.horizontal(|ui| {
         ui.add_space(space::SM);
-        ui.vertical(|ui| {
+        // Inside `ViewMode::Table`'s horizontal scroll area, `available_width()`
+        // can exceed the visible viewport. Bound the first-run block to the
+        // clip rect so help text wraps and the preference groups stay visible.
+        let viewport = (ui.clip_rect().right() - ui.cursor().left() - space::SM * 2.)
+            .min(ui.available_width())
+            .max(0.);
+        ui.allocate_ui_with_layout(vec2(viewport, 0.), Layout::top_down(Align::Min), |ui| {
+            ui.set_max_width(viewport);
             ui.label(text::heading(t!("library-first-run-heading")));
-            ui.label(text::help(t!("library-first-run-help")));
+            ui.add(egui::Label::new(text::help(t!("library-first-run-help"))).wrap());
             ui.add_space(space::MD);
             let label = t!("library-first-run-add-folder");
             let button = ui.add(design::Button::primary(&label));
@@ -2464,19 +2472,28 @@ fn draw_first_run(
             // view (UX-A1) and the language (UX-B0). The player may not read
             // English, so the Language picker is there before any folder.
             ui.add_space(space::LG);
-            ui.horizontal_wrapped(|ui| {
-                ui.vertical(|ui| {
-                    if let Some(choice) = first_run_audience(ui, audience) {
-                        command = Some(GameListCommand::SetAudience(choice));
-                    }
-                });
-                ui.add_space(space::XL);
-                ui.vertical(|ui| {
-                    if let Some(language) = crate::i18n::language_picker(ui, "first run") {
-                        command = Some(GameListCommand::Language(language));
-                    }
-                });
-            });
+            let audience_width = (viewport - 200.).clamp(240., 400.).min(viewport);
+            ui.with_layout(
+                Layout::left_to_right(Align::TOP).with_main_wrap(true),
+                |ui| {
+                    ui.allocate_ui_with_layout(
+                        vec2(audience_width, 0.),
+                        Layout::top_down(Align::Min),
+                        |ui| {
+                            ui.set_max_width(audience_width);
+                            if let Some(choice) = first_run_audience(ui, audience) {
+                                command = Some(GameListCommand::SetAudience(choice));
+                            }
+                        },
+                    );
+                    ui.add_space(space::XL);
+                    ui.vertical(|ui| {
+                        if let Some(language) = crate::i18n::language_picker(ui, "first run") {
+                            command = Some(GameListCommand::Language(language));
+                        }
+                    });
+                },
+            );
         });
     });
     command
@@ -2502,7 +2519,7 @@ fn first_run_audience(
             chosen = Some(choice);
         }
     }
-    ui.label(text::help(t!("library-first-run-audience-help")));
+    ui.add(egui::Label::new(text::help(t!("library-first-run-audience-help"))).wrap());
     chosen
 }
 

@@ -178,6 +178,15 @@ pub mod motion {
         let seconds = duration(motion, ms) as f32;
         ctx.animate_bool_with_time_and_easing(id, on, seconds, egui::emath::easing::cubic_out)
     }
+
+    /// Align egui's built-in widget animations (such as `ScrollArea` bars)
+    /// with `motion` so reduced motion settles immediately without repaints.
+    pub fn apply_style(ctx: &egui::Context, motion: Motion) {
+        let want = if motion.reduced { 0. } else { 1. / 12. };
+        if (ctx.global_style().animation_time - want).abs() > f32::EPSILON {
+            ctx.all_styles_mut(|style| style.animation_time = want);
+        }
+    }
 }
 
 /// The type scale: IBM Plex Sans in two weights, and Plex Mono.
@@ -703,8 +712,10 @@ mod tests {
             assert!((0. ..=1.).contains(&phase), "{time}: {phase}");
         }
         assert_eq!(motion::shimmer_phase(Motion::FULL, f64::NAN), None);
-        assert!(motion::HOVER_LIFT_MS < motion::FADE_MS);
-        assert!(motion::FADE_MS < motion::SHIMMER_PERIOD_MS);
+        const {
+            assert!(motion::HOVER_LIFT_MS < motion::FADE_MS);
+            assert!(motion::FADE_MS < motion::SHIMMER_PERIOD_MS);
+        }
     }
 
     #[test]

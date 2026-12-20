@@ -267,10 +267,12 @@ mod tests {
             assert!(pair[0].size >= pair[1].size, "{pair:?}");
             assert!(pair[0].line_height >= pair[1].line_height, "{pair:?}");
         }
-        assert!(text::HEADING.size > text::TITLE.size);
-        assert!(text::TITLE.size > text::SECTION.size);
-        assert!(text::SECTION.size > text::LABEL.size);
-        assert!(text::BODY.size > text::HELP.size);
+        const {
+            assert!(text::HEADING.size > text::TITLE.size);
+            assert!(text::TITLE.size > text::SECTION.size);
+            assert!(text::SECTION.size > text::LABEL.size);
+            assert!(text::BODY.size > text::HELP.size);
+        }
     }
 
     /// The focus halo stays quieter than the ring, so the ring is what

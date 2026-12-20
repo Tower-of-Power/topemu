@@ -825,8 +825,10 @@ mod tests {
 
     #[test]
     fn a_preset_picks_again_when_another_system_offers_other_panels() {
-        let mut tools = Tools::default();
-        tools.panels = MEGA_DRIVE.to_vec();
+        let mut tools = Tools {
+            panels: MEGA_DRIVE.to_vec(),
+            ..Tools::default()
+        };
         tools.apply_preset(DebuggerPreset::Graphics);
         assert_eq!(tools.panel, Panel::Raster);
         // A Neo Geo Pocket session: Raster is gone.

@@ -125,6 +125,7 @@ pub struct Notice<'a> {
 }
 
 #[derive(Clone, Copy, Debug, Default)]
+#[allow(clippy::struct_excessive_bools)] // Independent host flags read by the shell gate.
 pub struct ShellModel<'a> {
     pub debug_modified: bool,
     pub game: Option<RunningGame<'a>>,
@@ -1040,6 +1041,7 @@ impl Shell {
         self.library.begin_soundtrack_frame();
         self.library.audience = model.audience;
         self.library.set_motion(model.motion);
+        design::motion::apply_style(ui.ctx(), model.motion);
         self.follow_game(model.game.map(|game| game.id));
         // The desktop's menu, palette and capture mode belong to the other
         // presentation.
@@ -1178,6 +1180,7 @@ impl Shell {
         self.library.begin_soundtrack_frame();
         self.library.audience = model.audience;
         self.library.set_motion(model.motion);
+        design::motion::apply_style(ui.ctx(), model.motion);
         // The debugger workspace belongs to the Developer view: in Player it
         // neither draws nor takes Continue and Step, whatever the host asks.
         let workspace = workspace.filter(|_| model.audience.is_developer());
@@ -1696,6 +1699,7 @@ impl Shell {
         true
     }
 
+    #[allow(clippy::too_many_lines)] // Fullscreen overlay chrome and edge reveal.
     fn fullscreen(
         &mut self,
         ui: &mut Ui,
@@ -2498,6 +2502,7 @@ impl Shell {
         }
     }
 
+    #[allow(clippy::too_many_lines)] // View menu items and capture/scaling toggles.
     fn view_menu(&mut self, ui: &mut Ui, model: &ShellModel<'_>, out: &mut Vec<ShellCommand>) {
         let menu = bar_menu(ui, &t!("shell-menu-view"), |ui| {
             let shortcut = self
@@ -3121,7 +3126,7 @@ const fn console_command(boot: ConsoleBoot) -> ShellCommand {
     }
 }
 
-/// Game → Disc: the tray and the discs or LaserDisc sides it can hold.
+/// Game → Disc: the tray and the discs or `LaserDisc` sides it can hold.
 fn disc_items(
     ui: &mut Ui,
     disc: &DiscReading,

@@ -69,6 +69,7 @@ struct Cassette {
 
 impl Cassette {
     /// Find the BIOS the console's region needs.
+    #[allow(clippy::result_large_err)] // Cold launch-error path.
     fn load(
         config: &Config,
         folders: &Folders,
@@ -454,7 +455,7 @@ pub(super) fn stage(
         key: Some(key.clone()),
         choose_system,
         disc_choice: None,
-        problem,
+        problem: Box::new(problem),
     };
     let resolved =
         resolve(config, &key, &bytes, extension(&source).as_deref()).map_err(|error| {
@@ -464,6 +465,7 @@ pub(super) fn stage(
             )
         })?;
     let settings = settings(config, &key, &resolved);
+    #[allow(clippy::result_large_err)] // Cold launch-error path.
     let cassette = (resolved.scheme == Scheme::Ar)
         .then(|| Cassette::load(config, folders, &settings, false))
         .transpose()
@@ -494,7 +496,7 @@ pub(crate) fn stage_tape(
         key,
         choose_system: false,
         disc_choice: None,
-        problem,
+        problem: Box::new(problem),
     };
     let bytes = read_tape(&source.path).map_err(|error| {
         refuse(
@@ -568,7 +570,7 @@ fn finish(
         key: Some(key.clone()),
         choose_system: false,
         disc_choice: None,
-        problem,
+        problem: Box::new(problem),
     };
     // Power on once now, so that a configuration the machine refuses is
     // reported before the running game is touched.

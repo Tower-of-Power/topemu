@@ -365,7 +365,7 @@ impl State {
         taken
     }
 
-    pub(super) fn note(&self, ui: &mut Ui) {
+    pub(super) fn show_note(&self, ui: &mut Ui) {
         // One live region for the prompt and the outcome, so a screen
         // reader hears both without leaving the row.
         if let Some(note) = &self.note {

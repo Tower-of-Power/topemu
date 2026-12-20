@@ -312,6 +312,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.publish_library();
     }
 
+    #[allow(clippy::too_many_lines)] // Collects catalogue, hashes, saves, and metadata.
     pub(super) fn publish_library(&mut self) {
         let mut report_names = std::collections::HashMap::new();
         let logging = self.config.settings.save_diagnostic_logs;
@@ -632,7 +633,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
 
     /// Whether the library or Recently played lists this file, so a
     /// launch-failure dialog can offer to remove it (UX-A5).
-    pub(super) fn lists_source(&self, source: &top_content::Source) -> bool {
+    pub(super) fn lists_source(&mut self, source: &top_content::Source) -> bool {
         self.recent_xband.values().any(|recent| recent == source)
             || self
                 .library

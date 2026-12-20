@@ -790,14 +790,7 @@ fn paint_backdrop(painter: &egui::Painter, band: Rect, model: &Model<'_>) {
     let color = model.game.catalogue_system.info().color;
     let strong = DARK.surface.lerp_to_gamma(color, 0.42);
     let soft = DARK.surface.lerp_to_gamma(color, 0.12);
-    let lean = f32::from(
-        model
-            .game
-            .title
-            .bytes()
-            .fold(0_u8, |sum, byte| sum.wrapping_add(byte))
-            % 5,
-    ) / 10.;
+    let lean = f32::from(model.game.title.bytes().fold(0_u8, u8::wrapping_add) % 5) / 10.;
     let painter = painter.with_clip_rect(painter.clip_rect().intersect(band));
     gradient(
         &painter,

@@ -669,7 +669,7 @@ impl LivingRoom {
     }
 
     /// Left (`step` −1) or Right (+1) on a row.
-    #[allow(clippy::too_many_lines)] // One arm per kind of row, side by side.
+    #[allow(clippy::too_many_lines, clippy::unused_self)] // One arm per kind of row, side by side.
     fn change(
         &mut self,
         row: Row<'_>,

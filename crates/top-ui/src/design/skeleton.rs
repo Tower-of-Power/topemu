@@ -160,7 +160,7 @@ impl Widget for Skeleton<'_> {
         if let Some(label) = self.label {
             response.widget_info(|| WidgetInfo::labeled(Role::ProgressIndicator, true, label));
             ui.ctx()
-                .accesskit_node_builder(response.id, |node| node.set_busy());
+                .accesskit_node_builder(response.id, egui::accesskit::Node::set_busy);
         }
         if ui.is_rect_visible(rect) {
             self.paint(ui.painter(), rect);

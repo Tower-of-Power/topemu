@@ -776,6 +776,7 @@ fn native_debugger_and_vdp_panes_refresh_without_touching_the_machine() {
         assert!(regs.0 & 0x60 != 0, "sprite status was set");
         assert!(regs.3, "command phase was pending");
         let mut time = 0.;
+        app.audience = Audience::Developer;
         app.show_debugger = true;
         app.debugger.set_running(false);
         game(&mut app).refresh = true;
