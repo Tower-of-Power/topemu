@@ -178,6 +178,67 @@ const BLARGG_NROM_CASES: &[BlarggCase] = &[
     },
 ];
 
+/// OAM DMA & OAM readback suites wired by `#591` (`corpus/testroms/nes.sha256`).
+const BLARGG_OAM_DMA_CASES: &[BlarggCase] = &[
+    BlarggCase {
+        path: "testroms/nes/nes-test-roms/oam_read/oam_read.nes",
+        sha256: "f298973dabeb61ca35007445f7a615f77e87703c958c870986af83b1aabde926",
+        timeout_frames: 600,
+    },
+    BlarggCase {
+        path: "testroms/nes/nes-test-roms/oam_stress/oam_stress.nes",
+        sha256: "95882d72a7acabe928fd277e3b3e0372f21ef3d41e36d7d8fb17fc017a356f70",
+        timeout_frames: 1_800,
+    },
+];
+
+/// Overlapping OAM + DMC DMA timing suites (`corpus/testroms/nes.sha256`).
+///
+/// Wired in `#591`; execution requires real APU `$4010–$4015` DMC playback (`#610`).
+const BLARGG_SPRDMA_AND_DMC_DMA_CASES: &[BlarggCase] = &[
+    BlarggCase {
+        path: "testroms/nes/nes-test-roms/sprdma_and_dmc_dma/sprdma_and_dmc_dma.nes",
+        sha256: "db3199bc1b0bdc07a316b3ab999d8fd8bb361456d2154e364c132cb06a26a10f",
+        timeout_frames: 1_200,
+    },
+    BlarggCase {
+        path: "testroms/nes/nes-test-roms/sprdma_and_dmc_dma/sprdma_and_dmc_dma_512.nes",
+        sha256: "3789f5134b0561b4344e3f4ce08b4d2a416f67435e083917a80d87fdb9d3583c",
+        timeout_frames: 1_200,
+    },
+];
+
+/// DMC DMA repeated-read & `$2007`/`$4016` collision suites (`corpus/testroms/nes.sha256`).
+///
+/// Wired in `#591`; execution requires real APU `$4010–$4015` DMC playback (`#610`).
+const BLARGG_DMC_DMA_DURING_READ4_CASES: &[BlarggCase] = &[
+    BlarggCase {
+        path: "testroms/nes/nes-test-roms/dmc_dma_during_read4/dma_2007_read.nes",
+        sha256: "a2e0fa3f6f155cbe0b8c9517b2f6a57f1fd68f13711c11d6d2fe5676c522d7b2",
+        timeout_frames: 1_200,
+    },
+    BlarggCase {
+        path: "testroms/nes/nes-test-roms/dmc_dma_during_read4/dma_2007_write.nes",
+        sha256: "54c75d491c685fb4cfff281bcf3e199a41e95f6c523e2b0607d67ba039f19f84",
+        timeout_frames: 1_200,
+    },
+    BlarggCase {
+        path: "testroms/nes/nes-test-roms/dmc_dma_during_read4/dma_4016_read.nes",
+        sha256: "c6af72e11c197b449129921a9992db2351d9121bb593b3d0ab71895b646b0ebe",
+        timeout_frames: 1_200,
+    },
+    BlarggCase {
+        path: "testroms/nes/nes-test-roms/dmc_dma_during_read4/double_2007_read.nes",
+        sha256: "779e6e7db863a7405a3dda8723b8517a23d271e78ce4802970fb0a7d3039ce6b",
+        timeout_frames: 1_200,
+    },
+    BlarggCase {
+        path: "testroms/nes/nes-test-roms/dmc_dma_during_read4/read_write_2007.nes",
+        sha256: "bc5281ca3f12a6d0ac9fe1a5e727ecc3cac5fc6a47f45ac130d644f0dbd522cf",
+        timeout_frames: 1_200,
+    },
+];
+
 fn corpus_root() -> PathBuf {
     PathBuf::from(std::env::var_os("TOP_CORPUS_DIR").expect("TOP_CORPUS_DIR must be set"))
 }
@@ -339,10 +400,8 @@ fn nestest_automation_log_matches_cycle_for_cycle() {
     );
 }
 
-#[test]
-#[ignore = "requires $TOP_CORPUS_DIR/testroms/nes/nes-test-roms"]
-fn blargg_core1_nrom_suites_pass_via_6000_protocol() {
-    for case in BLARGG_NROM_CASES {
+fn run_blargg_6000_suite(cases: &[BlarggCase]) {
+    for case in cases {
         let rom = load_verified(case.path, case.sha256);
         let mut config = NesConfig::new(NesConsoleProfile::Nes001);
         config.nrom_prg_ram = NromPrgRamPolicy::Always8KiB;
@@ -393,4 +452,28 @@ fn blargg_core1_nrom_suites_pass_via_6000_protocol() {
             case.path
         );
     }
+}
+
+#[test]
+#[ignore = "requires $TOP_CORPUS_DIR/testroms/nes/nes-test-roms"]
+fn blargg_core1_nrom_suites_pass_via_6000_protocol() {
+    run_blargg_6000_suite(BLARGG_NROM_CASES);
+}
+
+#[test]
+#[ignore = "requires $TOP_CORPUS_DIR/testroms/nes/nes-test-roms (oam_read, oam_stress)"]
+fn blargg_oam_dma_suites_pass_via_6000_protocol() {
+    run_blargg_6000_suite(BLARGG_OAM_DMA_CASES);
+}
+
+#[test]
+#[ignore = "requires $TOP_CORPUS_DIR/testroms/nes/nes-test-roms and real APU DMC playback (#610)"]
+fn blargg_sprdma_and_dmc_dma_suites_pass_via_6000_protocol() {
+    run_blargg_6000_suite(BLARGG_SPRDMA_AND_DMC_DMA_CASES);
+}
+
+#[test]
+#[ignore = "requires $TOP_CORPUS_DIR/testroms/nes/nes-test-roms and real APU DMC playback (#610)"]
+fn blargg_dmc_dma_during_read4_suites_pass_via_6000_protocol() {
+    run_blargg_6000_suite(BLARGG_DMC_DMA_DURING_READ4_CASES);
 }

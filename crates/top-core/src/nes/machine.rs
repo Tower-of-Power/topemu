@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! `NesMachine`: Ricoh 6502 (`RP2A03` / `RP2A07`), 2 KiB WRAM, PPU register
-//! shell, APU frame-counter/OAM-DMA stub, controller I/O, NROM cartridge, and
-//! the half-master tick scheduler (ADR-0029 §4, `S-NES-SYS` §§1–6).
+//! shell, APU frame-counter shell, shared OAM/DMC DMA arbiter, controller I/O,
+//! NROM cartridge, and the half-master tick scheduler (ADR-0029 §4, `S-NES-SYS`
+//! §§1–6).
 
 use core::fmt;
 
@@ -17,8 +18,11 @@ use top_time::Time;
 
 use super::{
     AudioStrobe, CpuBusOp, NesBoard, NesBoardTrait,
-    apu_stub::{
-        ApuFrameState, OAM_DMA_ALIGN, OAM_DMA_IDLE, OAM_DMA_PENDING, OAM_DMA_READ, OAM_DMA_WRITE,
+    apu_stub::ApuFrameState,
+    dma::{
+        DmaArbiter, DmaBusContext, DmaState, DmaStepOutcome, DmcRequestKind, DmcTransfer,
+        NES_MASTER_DMC_DMA, NES_MASTER_OAM_DMA, ScriptedDmcRequester, contiguous_controller_oe,
+        sample_joy_port_no_shift,
     },
     joy::JoyPortsState,
     nrom::{NromCart, NromLoadError},
@@ -103,6 +107,26 @@ impl RicohCpu {
         match self {
             Self::Rp2a03(cpu) => cpu.grant(id, at, timing),
             Self::Rp2a07(cpu) => cpu.grant(id, at, timing),
+        }
+    }
+
+    /// Reissue an occupied receipt with newly resolved timing edges.
+    ///
+    /// # Errors
+    /// Propagates [`BusError`] on mismatched request ID or invalid timing extension.
+    pub fn reissue(&mut self, id: u64, at: u64, timing: Timing) -> Result<(), BusError> {
+        match self {
+            Self::Rp2a03(cpu) => cpu.reissue(id, at, timing),
+            Self::Rp2a07(cpu) => cpu.reissue(id, at, timing),
+        }
+    }
+
+    /// Whether the current CPU proposal experienced a denied arbitration attempt.
+    #[must_use]
+    pub fn was_held(&self) -> bool {
+        match self {
+            Self::Rp2a03(cpu) => cpu.was_held(),
+            Self::Rp2a07(cpu) => cpu.was_held(),
         }
     }
 
@@ -330,6 +354,7 @@ pub struct NesMachine {
     pub(crate) wram: MemBlock,
     pub(crate) ppu: PpuRegs,
     pub(crate) apu: ApuFrameState,
+    pub(crate) dma: DmaArbiter,
     pub(crate) joy: JoyPortsState,
     pub(crate) cart: NesBoard,
     audio: ExpansionAudio,
@@ -372,6 +397,7 @@ impl NesMachine {
             wram,
             ppu,
             apu: ApuFrameState::cold(),
+            dma: DmaArbiter::cold(),
             joy: JoyPortsState::cold(),
             cart,
             audio: ExpansionAudio {
@@ -384,15 +410,21 @@ impl NesMachine {
 
     /// Apply a console warm reset (`S-NES-SYS` §6).
     ///
-    /// Preserves 2 KiB WRAM, resets CPU and APU (preserving `$4017` mode bit 7),
-    /// and resets the PPU only on profiles whose reset button is wired to the PPU
-    /// (`Nes001`, `PalNes`).
+    /// Preserves 2 KiB WRAM, resets CPU, APU (preserving `$4017` mode bit 7),
+    /// and DMA, and resets the PPU only on profiles whose reset button is wired
+    /// to the PPU (`Nes001`, `PalNes`).
     pub fn warm_reset(&mut self) {
         self.cpu.reset(true);
         self.cpu.reset(false);
         self.apu.reset_warm();
+        self.dma.reset_warm();
         self.joy.reset_warm();
         self.cart.reset_m2_only();
+        if self.board.held_cycle() {
+            self.board.set_flag(BOARD_FLAG_HELD_CYCLE, false);
+            self.board.set_flag(BOARD_FLAG_SAMPLE_TAKEN, false);
+            self.board.set_flag(BOARD_FLAG_EFFECT_TAKEN, false);
+        }
         if self.config.profile.reset_resets_ppu() {
             let was_rendering = self.ppu.state.rendering_enabled();
             self.ppu.reset();
@@ -401,6 +433,43 @@ impl NesMachine {
                     .observe_ppu_addr(self.ppu.state.v & 0x3fff, self.board.m2_cycle);
             }
         }
+    }
+
+    /// Side-effect-free view of the shared OAM/DMC DMA arbiter scalar state.
+    #[must_use]
+    pub const fn dma_state(&self) -> &DmaState {
+        &self.dma.state
+    }
+
+    /// Attach a deterministic scripted DMC requester for `#591` DMA fixtures.
+    pub fn attach_scripted_dmc(&mut self, requester: ScriptedDmcRequester) {
+        self.dma.attach_scripted_dmc(requester);
+    }
+
+    /// Replace or detach the scripted DMC requester.
+    pub fn set_scripted_dmc(&mut self, requester: Option<ScriptedDmcRequester>) {
+        self.dma.set_scripted_dmc(requester);
+    }
+
+    /// Detach any scripted DMC requester.
+    pub fn clear_scripted_dmc(&mut self) {
+        self.dma.clear_scripted_dmc();
+    }
+
+    /// Consume and return the most recently completed DMC sample fetch, if any.
+    #[must_use]
+    pub fn take_dmc_sample(&mut self) -> Option<DmcTransfer> {
+        self.dma.take_dmc_sample()
+    }
+
+    /// Submit a DMC DMA request directly to the shared arbiter (for APU integration).
+    pub fn request_dmc(&mut self, kind: DmcRequestKind, address: u16) {
+        self.dma.request_dmc(kind, address, self.board.is_put());
+    }
+
+    /// Deliver an immediate DMC abort signal directly to the shared arbiter.
+    pub fn abort_dmc(&mut self) {
+        self.dma.abort_dmc();
     }
 
     /// Active boot configuration.
@@ -520,7 +589,7 @@ impl NesMachine {
         loop {
             let ppu_at = self.board.next_ppu_dot_at;
             let cpu_at = self.board.next_cpu_cycle_at;
-            let (sample_at, effect_at) = self.pending_receipt_edges();
+            let (sample_at, effect_at) = self.pending_receipt_edges(cpu_ticks, phi2_edge);
 
             let at = ppu_at.min(cpu_at).min(sample_at).min(effect_at);
             // Phase 0: exclusive cut check before any mutation at `at`.
@@ -561,30 +630,47 @@ impl NesMachine {
                 }
             }
 
-            // Phase 4a: CPU φ2 line sample edge.
-            if let Some((req, _, _)) = self.cpu.in_flight().filter(|_| at == sample_at) {
-                let lines = self.sample_lines();
-                self.cpu
-                    .sample(req.id, at, lines)
-                    .expect("scheduled CPU sample");
-                self.board.set_flag(BOARD_FLAG_SAMPLE_TAKEN, true);
+            // Phase 4a: CPU φ2 line sample edge (active CPU cycle or DMA-held cycle).
+            if at == sample_at {
+                if let Some((req, _, _)) = self.cpu.in_flight() {
+                    let lines = self.sample_lines();
+                    self.cpu
+                        .sample(req.id, at, lines)
+                        .expect("scheduled CPU sample");
+                    self.board.set_flag(BOARD_FLAG_SAMPLE_TAKEN, true);
+                } else if self.board.held_cycle() {
+                    let proposal = self.cpu.proposal().expect("held CPU proposal");
+                    // Capture pin_address BEFORE hold() so SHX/SHY/SHA/TAS drives the
+                    // initial dummy address on the first hold and the refreshed store
+                    // destination on subsequent holds and release (S-NES-SYS §6).
+                    self.dma.capture_held_addr(proposal.pin_address);
+                    let lines = self.sample_lines();
+                    self.cpu
+                        .hold(proposal.id, lines)
+                        .expect("verified read-eligible hold");
+                    self.board.set_flag(BOARD_FLAG_SAMPLE_TAKEN, true);
+                }
             }
 
-            // Phase 4b: CPU bus effect edge.
-            if let Some((req, grant, _)) = self.cpu.in_flight().filter(|_| at == effect_at) {
-                self.step_cpu_effect(exec, req, grant, at);
+            // Phase 4b: CPU or DMA bus effect edge.
+            if at == effect_at {
+                if let Some((req, grant, _)) = self.cpu.in_flight() {
+                    self.step_cpu_effect(exec, req, grant, at);
+                } else if self.board.held_cycle() {
+                    self.step_dma_effect(exec, at, cpu_ticks);
+                }
             }
 
-            // Phase 3 & Phase 4c: CPU cycle completion, APU/OUT tick, and next arbitration.
+            // Phase 3 & Phase 4c: CPU cycle completion, APU/DMA/OUT tick, and next arbitration.
             if at == cpu_at {
                 self.step_cpu_boundary(exec, at, cpu_ticks, phi2_edge);
             }
         }
     }
 
-    fn pending_receipt_edges(&self) -> (u64, u64) {
-        match self.cpu.in_flight() {
-            Some((_, _, t)) => (
+    fn pending_receipt_edges(&self, cpu_ticks: u64, phi2_edge: u64) -> (u64, u64) {
+        if let Some((_, _, t)) = self.cpu.in_flight() {
+            (
                 if self.board.sample_taken() {
                     u64::MAX
                 } else {
@@ -595,8 +681,23 @@ impl NesMachine {
                 } else {
                     t.effect.unwrap_or(u64::MAX)
                 },
-            ),
-            None => (u64::MAX, u64::MAX),
+            )
+        } else if self.board.held_cycle() {
+            let cycle_start = self.board.next_cpu_cycle_at.saturating_sub(cpu_ticks);
+            (
+                if self.board.sample_taken() {
+                    u64::MAX
+                } else {
+                    cycle_start.saturating_add(phi2_edge)
+                },
+                if self.board.effect_taken() {
+                    u64::MAX
+                } else {
+                    self.board.next_cpu_cycle_at.saturating_sub(1)
+                },
+            )
+        } else {
+            (u64::MAX, u64::MAX)
         }
     }
 
@@ -691,74 +792,126 @@ impl NesMachine {
             }
         } else if self.board.held_cycle() {
             self.board.set_flag(BOARD_FLAG_HELD_CYCLE, false);
+            self.board.set_flag(BOARD_FLAG_SAMPLE_TAKEN, false);
+            self.board.set_flag(BOARD_FLAG_EFFECT_TAKEN, false);
             self.tick_phase3_cpu_cycle();
         }
+
+        // Deliver any scripted DMC events due on this M2 cycle before arbitration.
+        self.dma
+            .dispatch_scripted_events(self.board.m2_cycle, self.board.is_put());
 
         // Arbitrate the next CPU cycle `[at, at + cpu_ticks)`.
         let next_end = at.saturating_add(cpu_ticks);
         self.board.next_cpu_cycle_at = next_end;
 
         if let Some(proposal) = self.cpu.proposal() {
-            if self.try_step_oam_dma(proposal) {
-                self.board.set_flag(BOARD_FLAG_HELD_CYCLE, true);
+            if self
+                .dma
+                .will_claim_cycle(proposal, self.config.profile.is_pal_cpu())
+            {
+                self.claim_dma_cycle(exec, at, next_end);
                 return;
             }
-
-            let cycle_timing = Timing::timed(
-                at.saturating_add(cpu_ticks - 1),
-                at.saturating_add(phi2_edge),
+            self.grant_cpu_cycle(
+                exec,
+                proposal,
+                at,
+                cpu_ticks,
+                phi2_edge,
                 next_end,
+                completed_at,
             );
-            self.cpu
-                .grant(proposal.id, at, cycle_timing)
-                .expect("free Ricoh CPU bus");
+        }
+    }
 
-            if X::OBSERVED {
-                let addr = u32::from(proposal.logical_address);
-                if proposal.kind == AccessKind::DiscardedOpcode {
-                    let kind = if self.board.m2_cycle == 0 {
-                        InputKind::Reset
-                    } else {
-                        InputKind::Interrupt
-                    };
-                    exec.probe(&ProbeEvent::Accept {
-                        master: 0,
-                        kind,
-                        at,
-                    });
-                }
-                if proposal.kind == AccessKind::Opcode {
-                    exec.probe_committed(
-                        &ProbeEvent::Insn {
-                            master: 0,
-                            pc: addr,
-                            at,
-                        },
-                        completed_at,
-                    );
-                }
-                exec.probe(&ProbeEvent::Before {
+    fn claim_dma_cycle<X: Exec>(&mut self, exec: &mut Execution<'_, X>, at: u64, next_end: u64) {
+        self.board.set_flag(BOARD_FLAG_HELD_CYCLE, true);
+        self.board.set_flag(BOARD_FLAG_SAMPLE_TAKEN, false);
+        self.board.set_flag(BOARD_FLAG_EFFECT_TAKEN, false);
+        if X::OBSERVED {
+            let dma_master = self.dma.preview_bus_master(self.board.is_put());
+            exec.reserve(
+                Resource::Global as u16,
+                &Reservation {
+                    master: dma_master,
+                    seq: observe_id(self.board.m2_cycle),
+                    grant: Time::nes(at),
+                    end: Some(Time::nes(next_end)),
+                },
+            );
+        }
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "hot-path CPU cycle grant helper sharing precomputed cycle edges"
+    )]
+    fn grant_cpu_cycle<X: Exec>(
+        &mut self,
+        exec: &mut Execution<'_, X>,
+        proposal: Proposal,
+        at: u64,
+        cpu_ticks: u64,
+        phi2_edge: u64,
+        next_end: u64,
+        completed_at: Option<u64>,
+    ) {
+        let cycle_timing = Timing::timed(
+            at.saturating_add(cpu_ticks - 1),
+            at.saturating_add(phi2_edge),
+            next_end,
+        );
+        self.cpu
+            .grant(proposal.id, at, cycle_timing)
+            .expect("free Ricoh CPU bus");
+
+        if X::OBSERVED {
+            let addr = u32::from(proposal.logical_address);
+            if proposal.kind == AccessKind::DiscardedOpcode {
+                let kind = if self.board.m2_cycle == 0 {
+                    InputKind::Reset
+                } else {
+                    InputKind::Interrupt
+                };
+                exec.probe(&ProbeEvent::Accept {
                     master: 0,
-                    addr,
-                    kind: cycle_kind(proposal),
+                    kind,
                     at,
                 });
-                exec.reserve(
-                    Resource::Global as u16,
-                    &Reservation {
+            }
+            if proposal.kind == AccessKind::Opcode {
+                exec.probe_committed(
+                    &ProbeEvent::Insn {
                         master: 0,
-                        seq: observe_id(proposal.id),
-                        grant: Time::nes(at),
-                        end: Some(Time::nes(next_end)),
+                        pc: addr,
+                        at,
                     },
+                    completed_at,
                 );
             }
-            exec.count(|c| c.masters[0].cycles += 1);
+            exec.probe(&ProbeEvent::Before {
+                master: 0,
+                addr,
+                kind: cycle_kind(proposal),
+                at,
+            });
+            exec.reserve(
+                Resource::Global as u16,
+                &Reservation {
+                    master: 0,
+                    seq: observe_id(proposal.id),
+                    grant: Time::nes(at),
+                    end: Some(Time::nes(next_end)),
+                },
+            );
         }
+        exec.count(|c| c.masters[0].cycles += 1);
     }
 
     fn tick_phase3_cpu_cycle(&mut self) {
         self.apu.tick_cpu_cycle(self.config.profile.is_pal_cpu());
+        self.dma.tick_phase3();
         self.board.m2_cycle = self.board.m2_cycle.wrapping_add(1);
         self.cart.tick_m2(self.board.m2_cycle);
         self.audio.forward(self.cart.audio_strobe());
@@ -792,6 +945,7 @@ impl NesMachine {
                 wram: &mut self.wram,
                 ppu: &mut self.ppu,
                 apu: &mut self.apu,
+                dma: &mut self.dma,
                 joy: &mut self.joy,
                 cart: &mut self.cart,
                 audio: &mut self.audio,
@@ -809,64 +963,103 @@ impl NesMachine {
         self.audio.last
     }
 
-    /// Step the Core1 `$4014` OAM DMA stub if active and `proposal` is hold-eligible.
-    ///
-    /// Always verifies `proposal.would_read_now()` before calling `Cpu::hold()`
-    /// so writes never trigger `BusError::IneligibleHold`.
-    fn try_step_oam_dma(&mut self, proposal: Proposal) -> bool {
-        if !self.apu.oam_dma_active() {
-            return false;
-        }
-        let eligible = if self.apu.oam_dma_phase == OAM_DMA_PENDING {
-            proposal.would_read_now()
-                && (!self.config.profile.is_pal_cpu() || proposal.logical_sync)
-        } else {
-            proposal.would_read_now()
+    fn step_dma_effect<X: Exec>(&mut self, exec: &mut Execution<'_, X>, at: u64, cpu_ticks: u64) {
+        let profile = self.config.profile;
+        let mut ctx = DmaBusContext {
+            profile,
+            is_put: self.board.is_put(),
+            m2_cycle: self.board.m2_cycle,
+            wram: &self.wram,
+            ppu: &mut self.ppu,
+            apu: &mut self.apu,
+            joy: &mut self.joy,
+            cart: &mut self.cart,
+            open_bus: &mut self.board.open_bus,
+            last_audio_strobe: None,
         };
-        if !eligible {
-            return false;
-        }
+        let (outcome, bus_byte, cycle_oe) = self.dma.step_effect(&mut ctx);
+        self.audio.forward(ctx.last_audio_strobe);
+        self.dma.finish_cycle_oe(&mut self.joy, profile, cycle_oe);
+        self.board.set_flag(BOARD_FLAG_EFFECT_TAKEN, true);
 
-        let lines = self.sample_lines();
-        self.cpu
-            .hold(proposal.id, lines)
-            .expect("verified read-eligible hold");
-
-        let is_put = self.board.is_put();
-        match self.apu.oam_dma_phase {
-            OAM_DMA_PENDING => {
-                // Halt on GET adds 1 PUT alignment idle (514 cycles total);
-                // halt on PUT starts transferring immediately on next GET (513 cycles).
-                self.apu.oam_dma_phase = if is_put { OAM_DMA_READ } else { OAM_DMA_ALIGN };
-                self.apu.oam_dma_index = 0;
-            }
-            OAM_DMA_ALIGN => {
-                self.apu.oam_dma_phase = OAM_DMA_READ;
-            }
-            OAM_DMA_READ => {
-                let src =
-                    (u16::from(self.apu.oam_dma_page) << 8) | u16::from(self.apu.oam_dma_index);
-                let (_, mut bus) = self.cpu_bus();
-                let byte = bus.read(src, true);
-                self.apu.oam_dma_latch = byte;
-                self.apu.oam_dma_phase = OAM_DMA_WRITE;
-            }
-            OAM_DMA_WRITE => {
-                let byte = self.apu.oam_dma_latch;
-                let (_, mut bus) = self.cpu_bus();
-                bus.write(0x2004, byte);
-                if self.apu.oam_dma_index == u8::MAX {
-                    self.apu.oam_dma_phase = OAM_DMA_IDLE;
-                } else {
-                    self.apu.oam_dma_index = self.apu.oam_dma_index.wrapping_add(1);
-                    self.apu.oam_dma_phase = OAM_DMA_READ;
+        if X::OBSERVED {
+            let (master, addr, kind, class, written, sampled) = match outcome {
+                DmaStepOutcome::RepeatedRead {
+                    held_addr,
+                    dmc_active,
+                    ..
+                } => {
+                    let m = if dmc_active {
+                        NES_MASTER_DMC_DMA
+                    } else {
+                        NES_MASTER_OAM_DMA
+                    };
+                    (
+                        m,
+                        held_addr,
+                        CycleKind::Read,
+                        Class::Sample,
+                        0,
+                        u32::from(bus_byte),
+                    )
                 }
-            }
-            _ => {
-                self.apu.oam_dma_phase = OAM_DMA_IDLE;
-            }
+                DmaStepOutcome::OamRead { src_addr, byte } => (
+                    NES_MASTER_OAM_DMA,
+                    src_addr,
+                    CycleKind::Read,
+                    Class::Sample,
+                    0,
+                    u32::from(byte),
+                ),
+                DmaStepOutcome::OamWrite { byte, .. } => (
+                    NES_MASTER_OAM_DMA,
+                    0x2004,
+                    CycleKind::Write,
+                    Class::Change,
+                    u32::from(byte),
+                    0,
+                ),
+                DmaStepOutcome::DmcRead(transfer) => (
+                    NES_MASTER_DMC_DMA,
+                    transfer.address,
+                    CycleKind::Read,
+                    Class::Sample,
+                    0,
+                    u32::from(transfer.byte),
+                ),
+                DmaStepOutcome::CpuGranted => return,
+            };
+            let addr32 = u32::from(addr);
+            let grant = self.board.next_cpu_cycle_at.saturating_sub(cpu_ticks);
+            exec.apply(
+                cpu_storage(addr) as u16,
+                &Apply {
+                    source: SourceId::Master(master),
+                    class,
+                    at: Time::nes(at),
+                    order: 0,
+                    addr: addr32,
+                    written,
+                    sampled,
+                    status: CycleStatus::Ok,
+                },
+            );
+            exec.event(
+                master,
+                &Event::Cycle {
+                    seq: observe_id(self.board.m2_cycle),
+                    target: cpu_target(addr),
+                    kind,
+                    addr: addr32,
+                    data: if kind.is_write() { written } else { sampled },
+                    status: CycleStatus::Ok,
+                    request: grant,
+                    grant,
+                    effect: at,
+                    end: self.board.next_cpu_cycle_at,
+                },
+            );
         }
-        true
     }
 }
 
@@ -891,6 +1084,7 @@ pub(super) struct NesCpuBus<'a> {
     wram: &'a mut MemBlock,
     ppu: &'a mut PpuRegs,
     apu: &'a mut ApuFrameState,
+    dma: &'a mut DmaArbiter,
     joy: &'a mut JoyPortsState,
     cart: &'a mut NesBoard,
     audio: &'a mut ExpansionAudio,
@@ -904,19 +1098,29 @@ impl NesCpuBus<'_> {
     pub(super) fn read(&mut self, addr: u16, oam_dma: bool) -> u8 {
         if addr == 0x4015 && !oam_dma {
             // Internal APU read preserves the external data latch (S-NES-SYS §1).
-            return self.apu.read_status(*self.open_bus, self.is_put);
+            let status = self.apu.read_status(*self.open_bus, self.is_put);
+            self.dma.finish_cycle_oe(self.joy, self.profile, 0);
+            return status;
         }
 
         self.cart
             .observe_cpu(addr, CpuBusOp::Read, *self.open_bus, self.m2_cycle);
+        let mut cycle_oe = 0u8;
         let value = match addr {
             0x0000..=0x1fff => self.wram.get(usize::from(addr & 0x07ff)).unwrap_or(0),
             0x2000..=0x3fff => {
                 self.ppu
                     .read_reg_on_bus(addr, self.profile.timing(), self.cart, self.m2_cycle)
             }
-            0x4016 if !oam_dma => self.joy.read_port(0, self.profile, *self.open_bus),
-            0x4017 if !oam_dma => self.joy.read_port(1, self.profile, *self.open_bus),
+            0x4016 | 0x4017 if !oam_dma => {
+                let port = usize::from(addr == 0x4017);
+                if contiguous_controller_oe(self.profile) {
+                    cycle_oe = 1u8 << port;
+                    sample_joy_port_no_shift(self.joy, port, self.profile, *self.open_bus)
+                } else {
+                    self.joy.read_port(port, self.profile, *self.open_bus)
+                }
+            }
             0x4000..=0x401f => *self.open_bus,
             0x4020..=0xffff => {
                 let read = self.cart.read_cpu(addr, *self.open_bus, self.m2_cycle);
@@ -925,6 +1129,7 @@ impl NesCpuBus<'_> {
             }
         };
         *self.open_bus = value;
+        self.dma.finish_cycle_oe(self.joy, self.profile, cycle_oe);
         value
     }
 
@@ -944,14 +1149,23 @@ impl NesCpuBus<'_> {
                 self.cart,
                 self.m2_cycle,
             ),
-            0x4014 => self.apu.arm_oam_dma(value),
+            0x4014 => self.dma.arm_oam(value),
+            0x4015 => {
+                self.apu.write_reg(addr, value, self.is_put);
+                if (value & 0x10) == 0 {
+                    self.dma.schedule_dmc_disable(self.is_put);
+                } else {
+                    self.dma.cancel_dmc_disable();
+                }
+            }
             0x4016 => self.joy.write_4016(value),
-            0x4000..=0x4013 | 0x4015 | 0x4017 => self.apu.write_reg(addr, value, self.is_put),
+            0x4000..=0x4013 | 0x4017 => self.apu.write_reg(addr, value, self.is_put),
             0x4018..=0x401f => {}
             0x4020..=0xffff => self
                 .audio
                 .forward(self.cart.write_cpu(addr, value, self.m2_cycle)),
         }
+        self.dma.finish_cycle_oe(self.joy, self.profile, 0);
     }
 }
 

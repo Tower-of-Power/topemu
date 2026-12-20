@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Minimal Core1 APU frame counter, `$4015`/`$4017` register shell, and `$4014`
-//! OAM DMA stub (`S-NES-APU` §§5, 6; ADR-0029 §§3.2, 4.1).
+//! Minimal Core1 APU frame counter and `$4015`/`$4017` register shell
+//! (`S-NES-APU` §§5, 6; ADR-0029 §§3.2, 4.1).
 //!
-//! Full five-channel synthesis, DMC DMA arbitration, and 48 kHz integer mixing
-//! land in `#591` and `#610`. This Core1 stub provides exact 4-step / 5-step
-//! NTSC & PAL frame-counter timing, `+3` GET / `+4` PUT `$4017` write delay,
-//! 3-cycle Frame IRQ assertion window, `$4015` read-clear (including dummy
-//! reads) with internal open-bus bit 5 preservation, length-counter status bits,
-//! and basic `$4014` OAM DMA stalling.
+//! Full five-channel synthesis and 48 kHz integer mixing land in `#610`.
+//! Shared OAM/DMC DMA arbitration lives in [`super::dma`]. This Core1 shell
+//! provides exact 4-step / 5-step NTSC & PAL frame-counter timing, `+3` GET /
+//! `+4` PUT `$4017` write delay, 3-cycle Frame IRQ assertion window, `$4015`
+//! read-clear (including dummy reads) with internal open-bus bit 5
+//! preservation, and length-counter status bits.
 
 use top_state::{Pod, StateError};
 
@@ -33,14 +33,7 @@ const FLAG_FRAME_IRQ_LINE: u8 = 1 << 3;
 const FLAG_PENDING_MODE_5STEP: u8 = 1 << 4;
 const FLAG_HAS_PENDING_MODE: u8 = 1 << 5;
 
-/// OAM DMA stub state tags stored in [`ApuFrameState::oam_dma_phase`].
-pub(crate) const OAM_DMA_IDLE: u8 = 0;
-pub(crate) const OAM_DMA_PENDING: u8 = 1;
-pub(crate) const OAM_DMA_ALIGN: u8 = 2;
-pub(crate) const OAM_DMA_READ: u8 = 3;
-pub(crate) const OAM_DMA_WRITE: u8 = 4;
-
-/// Serializable scalar state of the Core1 APU frame-counter and OAM DMA stub.
+/// Serializable scalar state of the Core1 APU frame-counter shell.
 ///
 /// Deliberately does NOT implement `Default` (ADR-0007 C6).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
@@ -61,14 +54,6 @@ pub struct ApuFrameState {
     pub length_halt: u8,
     #[id(8)]
     pub length_counter: [u8; 4],
-    #[id(9)]
-    pub oam_dma_phase: u8,
-    #[id(10)]
-    pub oam_dma_page: u8,
-    #[id(11)]
-    pub oam_dma_index: u8,
-    #[id(12)]
-    pub oam_dma_latch: u8,
 }
 
 impl ApuFrameState {
@@ -84,16 +69,11 @@ impl ApuFrameState {
             channel_enable: 0,
             length_halt: 0,
             length_counter: [0; 4],
-            oam_dma_phase: OAM_DMA_IDLE,
-            oam_dma_page: 0,
-            oam_dma_index: 0,
-            oam_dma_latch: 0,
         }
     }
 
     /// Warm reset preserves `$4017` mode bit 7, clears inhibit and frame IRQ,
-    /// disables channels, cancels pending OAM DMA, and restarts the sequencer
-    /// (`S-NES-APU` §6.5).
+    /// disables channels, and restarts the sequencer (`S-NES-APU` §6.5).
     pub fn reset_warm(&mut self) {
         let mode_5step = self.mode_5step();
         self.cycle_counter = 0;
@@ -108,15 +88,12 @@ impl ApuFrameState {
         self.clear_irq_delay = 0;
         self.channel_enable = 0;
         self.length_counter = [0; 4];
-        self.oam_dma_phase = OAM_DMA_IDLE;
-        self.oam_dma_index = 0;
-        self.oam_dma_latch = 0;
     }
 
     /// Validate scalar invariants.
     ///
     /// # Errors
-    /// Returns [`StateError::InvalidScalar`] if counters or phases are out of range.
+    /// Returns [`StateError::InvalidScalar`] if counters or flags are out of range.
     pub fn validate(&self, pal_tables: bool) -> Result<(), StateError> {
         let max_cycles = if pal_tables {
             PAL_5STEP[5]
@@ -130,7 +107,6 @@ impl ApuFrameState {
             || self.clear_irq_delay > 2
             || (self.channel_enable & !0x1f) != 0
             || (self.length_halt & !0x0f) != 0
-            || self.oam_dma_phase > OAM_DMA_WRITE
         {
             return Err(StateError::InvalidScalar);
         }
@@ -156,21 +132,6 @@ impl ApuFrameState {
     #[must_use]
     pub const fn irq_asserted(&self) -> bool {
         (self.flags & FLAG_FRAME_IRQ_LINE) != 0
-    }
-
-    /// Whether an OAM DMA transfer is armed or active.
-    #[must_use]
-    pub const fn oam_dma_active(&self) -> bool {
-        self.oam_dma_phase != OAM_DMA_IDLE
-    }
-
-    /// Arm an OAM DMA transfer from `page` (`$4014` write).
-    pub fn arm_oam_dma(&mut self, page: u8) {
-        self.oam_dma_page = page;
-        if self.oam_dma_phase == OAM_DMA_IDLE {
-            self.oam_dma_phase = OAM_DMA_PENDING;
-            self.oam_dma_index = 0;
-        }
     }
 
     /// Advance the APU frame counter by one CPU cycle (`S-NES-APU` §6).
