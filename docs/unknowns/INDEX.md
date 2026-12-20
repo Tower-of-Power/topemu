@@ -22,6 +22,11 @@ U-0860 through U-0870 cover [Mega LD](../../crates/top-core/src/mld/bridge.rs) (
 
 U-0920 through U-0924 cover the [M14 music editor](../adr/0018-music-editor.md). U-0920..U-0959 are reserved for M14.
 
+U-1000..U-1079 are reserved for M-3DO (3DO Interactive Multiplayer, epic #422).
+S-3DO-SYS uses U-1000..U-1014, S-ARM60 U-1015..U-1024, S-MADAM
+U-1025..U-1044, S-CLIO-DSPP U-1045..U-1059, S-3DO-CD U-1060..U-1069, and
+S-3DO-IO U-1070..U-1079. The knowledge desk platform tag is `3do`.
+
 U-1100..U-1199 are reserved for M-NES.
 
 U-1300..U-1359 are reserved for M-NGP (Neo Geo Pocket / Pocket Color, epic 350, 2026-12-17): TLCS-900/H CPU U-1300..1311, TMP95C061 peripherals U-1312..1323, system U-1324..1335, K1GE/K2GE U-1336..1345, sound U-1346..1351, cartridge flash U-1352..1355, link cable U-1356..1359. U-1356 was filed for stock BIOS boot audio. U-1357..U-1359 have no files and stay reserved. The Dreamcast cable (#311, 2026-12-18) and the wireless-unit questions (#312) extend U-1320 and do not take new numbers. Some numbers inside the reservation, including U-1308..U-1311 and U-1323, also have no files.
@@ -45,6 +50,8 @@ U-1460 through U-1462, U-1469, U-1470 through U-1475, U-1480 through U-1483 and 
 U-2000..U-2079 are reserved for M-GB (Game Boy / Game Boy Color, epic #742, 2026-12-17): SM83 CPU U-2000..2009, PPU U-2010..2029, APU U-2030..2039, system U-2040..2049, cartridges U-2050..2064, peripherals and link U-2065..2071, Super Game Boy U-2072..2075, tools U-2076..2079.
 
 U-2000 through U-2009 were filed from the [SM83 CPU spec](../../crates/top-sm83/src/lib.rs) (issue #753) on 2026-12-17.
+
+U-2010 through U-2017 were filed from the [DMG/CGB PPU spec](../../crates/top-gb-ppu/src/lib.rs) (issue #755).
 
 U-2065 through U-2071 were filed from the [Game Boy link, pair, IR and printer spec](../../crates/top-core/src/gb/pair.rs) (issue #769) on 2026-12-20.
 
@@ -586,6 +593,14 @@ U-2450 through U-2464 were filed from the Neo Geo MVS specification ([`mvs.rs`](
 | [U-2007](U-2007-sm83-strobe-phase.md) | gb | CPU bus strobe phase | At which T-cycle of the M-cycle does a read sample and a write take effect for each register, model and speed, and which accesses see the old value, see the new value... | high — Mid-scanline register writes (STAT, LCDC, SCX, palettes, WX) and APU register timing produce tearing and... |
 | [U-2008](U-2008-sm83-bus-conflicts-and-holds.md) | gb | CPU and DMA bus | Which cycles of an instruction can the CGB general-purpose and H-blank DMA hold, how does OAM DMA change what the CPU reads and writes outside HRAM, and how do these... | medium — Games run code from HRAM during OAM DMA; HDMA timing affects tile streaming; a wrong hold shifts every... |
 | [U-2009](U-2009-sm83-reset-state.md) | gb | CPU reset | What is the CPU instruction register, `PC`, IME and EI-pending state in the first M-cycles after reset or power-on on each model, and does a reset during HALT or STOP... | low — Boot ROM hand-off (R-BOOT) and games that reset the console from software need a defined starting state |
+| [U-2010](U-2010-gb-ppu-window-and-transfer-edges.md) | gb | Window compare, FIFO restart and scanline overrun | Which pixel and fetch phase qualify WX=0, WX=166, and moving WX, and how does the raster recover if repeated triggers or writes keep mode 3 running to the line boundary? | high — Late HBlank changes CPU VRAM access and STAT or HDMA timing |
+| [U-2011](U-2011-gb-ppu-live-write-phases.md) | gb | PPU register strobe and bitplane hazards | Which strobe and data-latch phase is selected by writes to SCX, SCY, LCDC and palette registers on each model, including CGB double speed and immediate LCDC.1 aborts? | high — One T-cycle can change a mode-3 stall or a visible pixel |
+| [U-2012](U-2012-gb-ppu-startup-stat-and-ly.md) | gb | LCD startup, STAT and LY edge phases | Where do reported STAT mode, coincidence, IRQ wire and memory gates change relative to CPU samples during LCD startup, HBlank and line 153? | high — A one-dot error changes the branch taken by wait loops or whether an overlapping STAT source creates an interrupt |
+| [U-2013](U-2013-gb-ppu-oam-row-corruption.md) | gb | DMG and MGB OAM corruption row/strobe rules | Which row latch and data sources participate in each CPU read, write or combined IDU cycle, including start/end of scan and concurrent OAM DMA? | high — The CPU can change sprites without a successful OAM memory write |
+| [U-2014](U-2014-gb-ppu-oam-dma-arbitration.md) | gb | OAM DMA restart, bus drive and PPU sampling | What drives cartridge, WRAM, VRAM and OAM at each startup/restart subphase, and which read, aliased write or DMA byte appears during a conflict? | high — Code running from HRAM can poll or restart FF46 |
+| [U-2015](U-2015-gb-ppu-compat-palette-and-priority.md) | gb | Compatibility-mode CRAM, KEY0 and OPRI handover | Which VBK/CRAM/OPRI reads, writes and auto-increment survive KEY0 selection and FF50 handover on CGB and AGB, and when does the effective priority mode latch? | medium — A latch exposed through the CPU bus can behave differently from the one controlling pixel order |
+| [U-2016](U-2016-gb-ppu-model-revisions.md) | gb | PPU revision and specimen differences | Which remaining differences are tied to the CPU marking, boot configuration or physical specimen for DMG-0/A/B/C, MGB, CGB-0 through E, and later AGB hosts? | medium — A single profile can hide behaviour changes in mode-3 sampling, OAM DMA corruption or LCD restart on real handhelds |
+| [U-2017](U-2017-gb-ppu-vram-dma-edges.md) | gb | VRAM DMA cancellation and competing bus phases | Which cancellation count, destination rollover, invalid source latch, LCD-off grant, HALT wake and concurrent DMA/PPU byte phases are observable by revision and speed? | high — A wrong DMA grant shifts CPU execution |
 | [U-2065](U-2065-gb-sio-dual-master-and-mid-transfer.md) | gb | SIO link cable | What happens on DMG/MGB/CGB silicon when both linked consoles set `SC.0 = 1`, when `SC` is written mid-transfer (including zombie slave clocking), when a slave has `SC.7 = 0`, and what is the DMG external `SCK` ceiling at 524,288 Hz? | medium — Link-cable handshakes, role switches and mixed DMG/CGB links depend on collision and disabled-slave behaviour |
 | [U-2066](U-2066-gb-sio-div-glitch-and-disconnect-decay.md) | gb | SIO link cable | Does writing `DIV` (`$FF04`) trigger a serial master clock edge across all models, what does a mid-transfer `SB` write do, and what is the hot-disconnect `SIN` pull-up decay across models? | low — Cycle-exact serial timing tests and hot-unplug detection at 524,288 Hz |
 | [U-2067](U-2067-gb-cgb-rp-ir-fade-and-wake.md) | gb | CGB IR (`RP`) | What are the exact CGB-0..E `RP` (`$FF56`) warm-up delay, continuous-signal fade curve, `$00 -> $C0` ambient/bright wake glitch, self-reflection and CGB-E bit 4 readback? | medium — CGB IR games bit-bang tight pulse widths and homebrew probes read `RP` |
