@@ -62,6 +62,8 @@ U-2050 through U-2064 were filed from the [Game Boy cartridge](../../crates/top-
 
 U-2065 through U-2071 were filed from the [Game Boy link, pair, IR and printer spec](../../crates/top-core/src/gb/pair.rs) (issue #769) on 2026-12-20.
 
+U-2072 through U-2075 were filed from the [Super Game Boy (ICD2) spec](../../crates/top-core/src/gb/sgb.rs) (issue #780) on 2026-12-20.
+
 U-2200..U-2269 are reserved for M-LYNX (Atari Lynx, epic #370, 2026-12-20): CPU U-2200..2209, Mikey U-2210..2229, Suzy U-2230..2249, cartridge U-2250..2259, I/O U-2260..2269.
 
 U-2260 through U-2269 were filed from the [Atari Lynx board I/O specification](../../crates/top-core/src/lynx/mod.rs) (issue #386) on 2026-12-20.
@@ -719,6 +721,10 @@ U-2450 through U-2464 were filed from the Neo Geo MVS specification ([`mvs.rs`](
 | [U-2069](U-2069-gb-printer-status-timeouts-and-edge-commands.md) | gb | Game Boy Printer (`MGB-007`) | What are the exact `MGB-007` status bits `7..4`, packet/inter-byte timeouts (100 ms vs SameBoy's 256 s), empty-`DATA` prerequisite, partial `DATA`, `sheets`, `palette == $00` and CGB fast-clock behaviour? | medium — Printer error reporting, retry loops and non-standard drivers |
 | [U-2070](U-2070-gb-printer-timing-margins-and-exposure.md) | gb | Game Boy Printer (`MGB-007`) | What are the physical `MGB-007` print duration formula, margin-unit pixel scale and thermal exposure reflectance curve across `$00..$7F`? | low — Printer busy polling timeouts and presentation-layer thermal rendering |
 | [U-2071](U-2071-gb-pair-crystal-drift-and-propagation.md) | gb | Pair timing (`System<GbPair>`) | Does any linked title or symmetric 2-player IR handshake rely on crystal drift (±20–50 ppm) to break exact-step symmetry, and is the 1-tick causal propagation delay observable? | low — Deterministic replay and tight 2-player-init IR handshakes |
+| [U-2072](U-2072-gb-sgb-icd2-register-decode-and-revisions.md) | gb | Super Game Boy (ICD2) | How do `ICD2-N` and `ICD2-R` (`$600F` `$21` vs `$61`) differ in partial address decode, unused-port mirrors/open bus, `$6000` VBlank row clamping (`$11` vs `18–19`), and the `$6002.0` clear edge on `$7000`? | medium — SNES-side ICD2 register polling and `#953` integration |
+| [U-2073](U-2073-gb-sgb-icd2-clock-divider-and-reset-phase.md) | gb | Super Game Boy (ICD2) | Does switching `$6003[1:0]` (÷4/÷5/÷7/÷9) preserve ICD2 prescaler phase, why does ÷4 glitch on hardware, and what exact reset-pin vs clock-gate and latch-clear behaviour occurs on `$6003.7` edges? | medium — Embedded GB clock adapter phase and reset semantics |
+| [U-2074](U-2074-gb-sgb-icd2-row-buffer-and-lcd-edge-timing.md) | gb | Super Game Boy (ICD2) | At which GB LCD pin edges (`CPG`/`CP`/`CPL`/`FR`) do ICD2 row counters and the ring-buffer write bank step, how are `x >= 160` and mid-frame `LCDC.7 = 0` handled, and what occurs on same-bank `$7800` read/write hazards? | medium — `#951` pixel stream and `#953` row-buffer DMA timing |
+| [U-2075](U-2075-gb-sgb-packet-mlt-edge-cases-and-analog-audio.md) | gb | Super Game Boy (ICD2) | What are the exact hardware rules for malformed `JOYP` packet pulses/stop bit `1`, `$6003[5:4]` mode `2` (`MLT_REQ`), and calibrated SNES cartridge-pin (31/62) analog audio mix gain and filtering? | medium — Fast packet senders, multiplayer edge cases, and GB+SPC audio balance |
 | [U-2260](U-2260-pad-opposite-contacts.md) | lynx | Pad contacts | Can a stock pad close opposite contacts and when does the register see a transition? | medium — synthetic opposites and sub-frame input polling |
 | [U-2261](U-2261-pause-and-switches.md) | lynx | Pause and switch readback | What do held Pause at cold start and the inactive strobe bits read? | low — early input and full-byte polling |
 | [U-2262](U-2262-handedness-and-live-flip.md) | lynx | Handedness and display flip | When do physical direction readback and active DMA reflect writes to their flip controls? | medium — guest controls and mid-raster output |
