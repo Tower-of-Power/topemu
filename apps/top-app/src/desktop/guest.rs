@@ -99,7 +99,8 @@ fn label(symbols: Option<&top_session::Symbols>, cpu: GuestCpu, address: u32) ->
         | GuestCpu::W65C816
         | GuestCpu::Spc700
         | GuestCpu::Rp2a03
-        | GuestCpu::Rp2a07 => return None,
+        | GuestCpu::Rp2a07
+        | GuestCpu::Arm60 => return None,
         GuestCpu::Z80 => top_session::SymbolCpu::Z80,
     };
     let (name, offset) = symbols?.resolve(cpu, address)?;
