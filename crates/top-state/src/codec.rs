@@ -350,9 +350,10 @@ macro_rules! pod_enum {
     };
 }
 
-// Retain the legacy chip schema descriptor. NGCD and NGP each admit an additional
-// discriminator under their own composition identities and validate the
-// family of the saved pins and bus receipts before installing them.
+// Retain the legacy chip schema descriptor. NGCD, NGP, Neo Geo and GB each
+// admit an additional discriminator under their own composition identities and
+// validate the family of the saved pins and bus receipts before installing
+// them.
 #[derive(Clone, Copy)]
 #[repr(u8)]
 enum PinDomain {
@@ -377,6 +378,7 @@ impl Pod for DomainId {
             4 => Self::Ngp,
             5 => Self::NgMvs,
             6 => Self::NgAes,
+            7 => Self::Gb,
             _ => return Err(StateError::InvalidScalar),
         };
         Ok(())
@@ -464,5 +466,55 @@ impl FieldDef {
             return Err(StateError::Layout);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod domain_tests {
+    use super::*;
+    use alloc::vec::Vec;
+
+    struct VecWriter(Vec<u8>);
+
+    impl Put for VecWriter {
+        fn put(&mut self, bytes: &[u8]) {
+            self.0.extend_from_slice(bytes);
+        }
+    }
+
+    #[test]
+    fn scalar_domain_round_trips_known_tags_and_preserves_legacy_descriptor() {
+        for (tag, domain) in [
+            (0u8, DomainId::Md),
+            (1, DomainId::Cd),
+            (3, DomainId::Ngcd),
+            (4, DomainId::Ngp),
+            (5, DomainId::NgMvs),
+            (6, DomainId::NgAes),
+            (7, DomainId::Gb),
+        ] {
+            let mut out = VecWriter(Vec::new());
+            domain.put(&mut out);
+            assert_eq!(out.0, [tag]);
+            let mut decoded = DomainId::Md;
+            let mut slice = out.0.as_slice();
+            assert_eq!(decoded.get(&mut slice), Ok(()));
+            assert_eq!(decoded, domain);
+            assert!(slice.is_empty());
+        }
+        // Scalar Drive=2 stays invalid; tags above 7 stay invalid.
+        for tag in core::iter::once(2u8).chain(8..=255) {
+            let mut decoded = DomainId::Md;
+            let bytes = [tag];
+            let mut slice = bytes.as_slice();
+            assert_eq!(decoded.get(&mut slice), Err(StateError::InvalidScalar));
+        }
+        let mut domain_desc = VecWriter(Vec::new());
+        let mut pin_desc = VecWriter(Vec::new());
+        DomainId::describe(&mut domain_desc);
+        PinDomain::describe(&mut pin_desc);
+        assert_eq!(domain_desc.0, pin_desc.0);
+        assert_eq!(DomainId::WIRE, PinDomain::WIRE);
+        assert_eq!(DomainId::WIRE_LEN, PinDomain::WIRE_LEN);
     }
 }

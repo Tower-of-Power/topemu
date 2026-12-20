@@ -572,11 +572,24 @@ fn a_launch_shows_loading_on_its_entry_and_in_the_status_bar() {
         })
     };
     let model = ShellModel::default();
+    let idle = gallery.settled(model);
+    let count_labels = |s: &State| {
+        s.tree
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.role() == Role::Label && n.value() == Some("11 games"))
+            .count()
+    };
+    assert_eq!(count_labels(&idle), 2, "status bar and library count");
     // Under a second: no counter yet.
     gallery.shell.set_launching(launching(0.2));
     let state = gallery.settled(model);
     state.node(Role::Label, "Loading Comet Courier…");
-    assert!(state.find(Role::Label, "11 games").is_none());
+    assert_eq!(
+        count_labels(&state),
+        1,
+        "status bar count replaced by loading"
+    );
     assert!(description(&state, "Comet Courier").starts_with("Loading Comet Courier…"));
     assert!(!description(&state, "Alpine Rally '94").contains("Loading"));
     // Past a second, whole seconds.
@@ -1261,20 +1274,21 @@ fn svp_clock_row_is_per_game_svp_only_and_integrity_locked() {
         };
         draw(&mut gallery, vec![]);
         let state = draw(&mut gallery, vec![]);
-        let state = if let Some((id, _)) = state.find(Role::Button, "Accuracy workarounds") {
-            draw(
-                &mut gallery,
-                vec![UiEvent::Accessibility(ActionRequest {
-                    action: Action::Click,
-                    target_node: id,
-                    target_tree: TreeId::ROOT,
-                    data: None,
-                })],
-            );
-            draw(&mut gallery, vec![])
-        } else {
-            state
-        };
+        let state =
+            if let Some((id, _)) = state.find(Role::DisclosureTriangle, "Accuracy workarounds") {
+                draw(
+                    &mut gallery,
+                    vec![UiEvent::Accessibility(ActionRequest {
+                        action: Action::Click,
+                        target_node: id,
+                        target_tree: TreeId::ROOT,
+                        data: None,
+                    })],
+                );
+                draw(&mut gallery, vec![])
+            } else {
+                state
+            };
         let control = state.find(Role::ComboBox, "SVP clock multiplier");
         if !game || !svp {
             assert!(control.is_none());
@@ -2020,6 +2034,7 @@ fn hosted_picture(slot: top_ui::game_list::MediaSlot) -> egui::ColorImage {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)] // Multi-frame gallery fixture for Mega LD tray.
 fn mega_ld_library_and_open_tray_gallery() {
     use top_ui::{
         game_list::System,
@@ -2391,7 +2406,7 @@ fn music_hardware_preview_transport() {
     )) {
         assert_eq!(
             format!("{:x}", Sha256::digest(&enabled.pixels)),
-            "237eb208f0ae0704cb6b27a7788b754af95fdabc54740fee5391ac51fa896130"
+            "c385bc53ed9ff3380716b949deaf02df7c51747a82464db606208cf438ba5c40"
         );
     }
     assert!(music.hardware_preview());
@@ -2972,7 +2987,7 @@ fn atari_2600_settings_page_lists_the_console_rows() {
         video: None,
         audio_output: None,
         guest_diagnostics: None,
-        audience: top_ui::shell::Audience::Player,
+        audience: top_ui::shell::Audience::Developer,
         show_enhanced_psg: false,
         shared_console_note: None,
         shared_controls_note: None,
@@ -3073,7 +3088,7 @@ fn atari_2600_controllers_page_offers_the_pointing_devices_and_the_keyboard() {
         video: None,
         audio_output: None,
         guest_diagnostics: None,
-        audience: top_ui::shell::Audience::Player,
+        audience: top_ui::shell::Audience::Developer,
         show_enhanced_psg: false,
         shared_console_note: None,
         shared_controls_note: None,
@@ -4158,7 +4173,7 @@ fn the_pocket_hle_bios_setting_states_its_limits_and_locks_under_integrity() {
         video: None,
         audio_output: None,
         guest_diagnostics: None,
-        audience: top_ui::shell::Audience::Player,
+        audience: top_ui::shell::Audience::Developer,
         show_enhanced_psg: false,
         shared_console_note: None,
         shared_controls_note: None,

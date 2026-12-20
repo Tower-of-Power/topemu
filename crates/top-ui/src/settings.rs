@@ -67,7 +67,7 @@ pub struct SettingsModel<'a> {
     pub systems: &'a [System],
     /// The game's system when the window is open for a single game.
     pub game_system: Option<System>,
-    /// The global Video page: the renderer in use, read-only, and VSync.
+    /// The global Video page: the renderer in use, read-only, and `VSync`.
     pub video: Option<&'a VideoPage>,
     /// Desktop-only guest diagnostics option, shown under Folders → Diagnostics.
     pub guest_diagnostics: Option<&'a OptionDef>,
@@ -171,7 +171,7 @@ pub struct VideoPage {
     /// What draws the picture now, as a sentence fragment.
     pub renderer: String,
     pub vsync: bool,
-    /// Why VSync is not in effect although it is on, if it is not.
+    /// Why `VSync` is not in effect although it is on, if it is not.
     pub vsync_note: Option<String>,
 }
 
@@ -751,6 +751,11 @@ impl SettingsWindow {
         let last_system_tabs = &mut self.last_system_tabs;
         let last_tab = &mut self.last_tab;
         let dialog = design::modal(id).show(ui.ctx(), |ui| {
+            ui.ctx().accesskit_node_builder(id, |n| {
+                n.set_role(egui::Role::Dialog);
+                n.set_label(t!("settings-title"));
+                n.set_modal();
+            });
             open.draw(
                 ui,
                 model,
@@ -799,10 +804,6 @@ impl OpenSettings {
         ui.set_height(height);
         design::comfortable(ui);
 
-        ui.ctx().accesskit_node_builder(ui.unique_id(), |n| {
-            n.set_role(egui::Role::Dialog);
-            n.set_label(t!("settings-title"));
-        });
         // The title, and beside it whose settings these are.
         let mut switch_to_defaults = None;
         ui.horizontal(|ui| {
@@ -1310,7 +1311,7 @@ impl OpenSettings {
         }
         if model.hotkeys.is_some() {
             ui.label(RichText::new(t!("settings-hotkeys-help")).weak());
-            self.controls.note(ui);
+            self.controls.show_note(ui);
             ui.separator();
             self.controls.hotkeys(ui, model.hotkeys.unwrap_or_default());
         }
@@ -1433,11 +1434,18 @@ impl OpenSettings {
                         .frame_when_inactive(selected)
                         .selected(selected),
                 );
+                if selected && self.game.is_some() && self.first_pass && !ui.is_sizing_pass() {
+                    response.request_focus();
+                    self.first_pass = false;
+                }
                 ui.ctx().accesskit_node_builder(response.id, |n| {
                     n.set_role(Role::Tab);
                     n.set_selected(selected);
                 });
                 focus_ring(ui, &response);
+                if response.clicked() {
+                    response.request_focus();
+                }
                 if response.clicked() && self.tab != *tab {
                     self.controls.leave();
                     self.tab = *tab;
@@ -1475,6 +1483,7 @@ impl OpenSettings {
         }
     }
 
+    #[allow(clippy::too_many_lines)] // General tab sections in order (BIOS, console, run-ahead, workarounds).
     fn draw_general_tab(
         &mut self,
         ui: &mut Ui,
@@ -1680,7 +1689,22 @@ impl OpenSettings {
         edits: &mut Vec<SettingsEdit>,
         changes: &mut Vec<SettingsChange>,
     ) {
-        let Some(page) = model.controls else { return };
+        let Some(page) = model.controls else {
+            // Hosts without controller-binding state still configure port devices.
+            let rows: Vec<_> = model
+                .options
+                .schema()
+                .iter()
+                .filter(|option| option_tab(option) == SettingsTab::Controls)
+                .collect();
+            for (index, option) in rows.iter().enumerate() {
+                if index > 0 {
+                    design::divider(ui, space::SM);
+                }
+                self.option_row(ui, model, option, changes);
+            }
+            return;
+        };
         let game = self.game.is_some();
         ui.label(
             RichText::new(if game {
@@ -1714,7 +1738,7 @@ impl OpenSettings {
                 edits.push(SettingsEdit::Binding(BindingEdit::ResetGame));
             }
         }
-        self.controls.note(ui);
+        self.controls.show_note(ui);
         self.controls.test_mode(ui);
         if let Some(conflict) = &page.conflict {
             controls::conflict(ui, conflict, edits);
@@ -2044,13 +2068,14 @@ impl OpenSettings {
             .or(global)
             .filter(|v| choice(option, Some(v)).is_none())
         {
-            ui.label(match current {
-                Some(used) => top_i18n::t!(
+            ui.label(if let Some(used) = current {
+                top_i18n::t!(
                     "settings-saved-value-unavailable-used",
                     saved = saved,
                     used = option_text::value_label(Some(model.options), option, used)
-                ),
-                None => top_i18n::t!("settings-saved-value-unavailable", saved = saved),
+                )
+            } else {
+                top_i18n::t!("settings-saved-value-unavailable", saved = saved)
             });
         }
         edit
@@ -2513,7 +2538,7 @@ fn value_picker(
                 Layout::left_to_right(Align::Center),
                 |ui| {
                     ui.set_min_width(width);
-                    ui.add(design::Toggle::new(&mut checked, text))
+                    ui.add(design::Toggle::new(&mut checked, &text))
                 },
             )
             .inner;
@@ -3012,7 +3037,7 @@ fn audio_output_page(ui: &mut Ui, page: &AudioOutputPage, edits: &mut Vec<Settin
     ui.label(text::help(top_i18n::t!("settings-audio-output-help")));
 }
 
-/// The renderer in use, read-only, and the VSync toggle (UX-A9).
+/// The renderer in use, read-only, and the `VSync` toggle (UX-A9).
 fn video_page(ui: &mut Ui, page: &VideoPage, edits: &mut Vec<SettingsEdit>) {
     // Read-only: the desktop picks the renderer; never a one-item menu.
     ui.label(text::label(top_i18n::t!("settings-video-renderer-label")));

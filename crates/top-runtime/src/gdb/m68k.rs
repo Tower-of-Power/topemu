@@ -9,9 +9,20 @@
 //! the stub then encodes `pc` as `xxxxxxxx`, the standard RSP encoding for
 //! an unavailable register, instead of fabricating a value.
 
-use top_host_api::Register;
+use std::ops::RangeInclusive;
 
-use super::target::MemoryRegion;
+use top_host_api::{
+    AccessKind, AccessPhase, AccessSpace, AddressSpace, DebugError, Register, RegisterPoke, Rule,
+    RuleAction, RuleSelector, SourceId,
+};
+use top_session::{M68K, M68K_SPACE};
+
+use super::target::{self, ByteOrder, GdbArch, GdbRegister, register_value};
+
+pub use super::target::{memory_map_read, memory_map_xml};
+
+/// The default descriptor for Mega Drive and Neo Geo family sessions.
+pub struct M68k;
 
 /// The number of registers in the 68000 GDB register list.
 pub const REGISTER_COUNT: usize = 18;
@@ -23,16 +34,41 @@ pub const SR_INDEX: usize = 16;
 /// GDB register index for the program counter (`pc` / `PC`).
 pub const PC_INDEX: usize = 17;
 
-/// Probe register names in GDB register order.
-const PROBE_NAMES: [&str; REGISTER_COUNT] = [
-    "D0", "D1", "D2", "D3", "D4", "D5", "D6", "D7", "A0", "A1", "A2", "A3", "A4", "A5", "A6", "A7",
-    "SR", "PC",
+const ADDRESS_MAX: u32 = 0x00ff_ffff;
+
+const fn register(number: usize, name: &'static str) -> GdbRegister {
+    GdbRegister {
+        number,
+        name,
+        width: 4,
+    }
+}
+
+const REGISTERS: [GdbRegister; REGISTER_COUNT] = [
+    register(0, "D0"),
+    register(1, "D1"),
+    register(2, "D2"),
+    register(3, "D3"),
+    register(4, "D4"),
+    register(5, "D5"),
+    register(6, "D6"),
+    register(7, "D7"),
+    register(8, "A0"),
+    register(9, "A1"),
+    register(10, "A2"),
+    register(11, "A3"),
+    register(12, "A4"),
+    register(13, "A5"),
+    register(14, "A6"),
+    register(SP_INDEX, "A7"),
+    register(SR_INDEX, "SR"),
+    register(PC_INDEX, "PC"),
 ];
 
 /// Look up the [`top_host_api::Probe`] register name for a GDB register index.
 #[must_use]
 pub fn register_name(index: usize) -> Option<&'static str> {
-    PROBE_NAMES.get(index).copied()
+    REGISTERS.get(index).map(|reg| reg.name)
 }
 
 /// The `target.xml` document served over `qXfer:features:read`.
@@ -64,111 +100,128 @@ pub const TARGET_XML: &str = concat!(
     "</target>\n",
 );
 
-fn encode_one(registers: &[Register], index: usize) -> Option<String> {
-    let name = *PROBE_NAMES.get(index)?;
-    let value = registers
-        .iter()
-        .find(|register| register.name == name)?
-        .value;
-    Some(format!("{:08x}", value & 0xffff_ffff))
-}
+impl GdbArch for M68k {
+    fn master(&self) -> SourceId {
+        M68K
+    }
 
-/// Encode every register for the `g` packet. A register the session does
-/// not report (the program counter at cut 0) becomes `xxxxxxxx`.
-#[must_use]
-pub fn format_registers(registers: &[Register]) -> String {
-    let mut out = String::with_capacity(REGISTER_COUNT * 8);
-    for index in 0..REGISTER_COUNT {
-        match encode_one(registers, index) {
-            Some(encoded) => out.push_str(&encoded),
-            None => out.push_str("xxxxxxxx"),
+    fn memory_space(&self) -> AddressSpace {
+        M68K_SPACE
+    }
+
+    fn max_address(&self) -> u32 {
+        ADDRESS_MAX
+    }
+
+    fn target_xml(&self, annex: &str) -> Option<&'static str> {
+        (annex == "target.xml").then_some(TARGET_XML)
+    }
+
+    fn registers(&self) -> &'static [GdbRegister] {
+        &REGISTERS
+    }
+
+    fn byte_order(&self) -> ByteOrder {
+        ByteOrder::Big
+    }
+
+    fn pc_register(&self) -> usize {
+        PC_INDEX
+    }
+
+    fn decode_single_register(&self, register: GdbRegister, hex: &str) -> Option<u64> {
+        // The original stub also accepted short hexadecimal values in P.
+        if hex.len() < register.width * 2 && hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return u64::from_str_radix(hex, 16).ok();
+        }
+        self.byte_order().decode(hex, register.width)
+    }
+
+    fn validate_register_write(&self, register: GdbRegister, value: u64) -> Result<(), DebugError> {
+        match register.number {
+            SR_INDEX if value > 0xffff => Err(DebugError::InvalidTarget),
+            PC_INDEX if value > u64::from(ADDRESS_MAX) || value & 1 != 0 => {
+                Err(DebugError::InvalidTarget)
+            }
+            _ => Ok(()),
         }
     }
-    out
+
+    fn register_pokes(&self, values: &[Option<u64>], current: &[Register]) -> Vec<RegisterPoke> {
+        let sr_swapped = match (
+            values.get(SR_INDEX).copied().flatten(),
+            register_value(current, "SR"),
+        ) {
+            (Some(new_sr), Some(old_sr)) => (new_sr ^ old_sr) & 0x2000 != 0,
+            _ => false,
+        };
+        // A0-mut §4.1 order. When SR.S flips it swaps the active stack pointer,
+        // so write A7 after SR even if the requested A7 matched the old value.
+        (0..SP_INDEX)
+            .chain([SR_INDEX, SP_INDEX, PC_INDEX])
+            .filter_map(|index| {
+                let value = values.get(index).copied().flatten()?;
+                let name = REGISTERS.get(index)?.name;
+                let force = index == SP_INDEX && sr_swapped;
+                (force || register_value(current, name) != Some(value)).then_some(RegisterPoke {
+                    master: M68K,
+                    name,
+                    value,
+                })
+            })
+            .collect()
+    }
+
+    fn breakpoint(&self, address: u32, kind: u32) -> Result<Rule, DebugError> {
+        if kind != 2 || address & 1 != 0 {
+            return Err(DebugError::InvalidTarget);
+        }
+        Ok(Rule {
+            source: M68K,
+            selector: RuleSelector::Instruction { pc: address },
+        })
+    }
+
+    fn watchpoint(
+        &self,
+        kind: AccessKind,
+        addresses: RangeInclusive<u32>,
+    ) -> Result<Rule, DebugError> {
+        Ok(Rule {
+            source: M68K,
+            selector: RuleSelector::Access {
+                space: AccessSpace::Architectural(M68K_SPACE),
+                addresses: u64::from(*addresses.start())..=u64::from(*addresses.end()),
+                kind,
+                lanes: 3,
+                phase: AccessPhase::Post,
+                value: None,
+                status: None,
+                action: RuleAction::Stop,
+            },
+        })
+    }
 }
 
-/// Encode one register for the `p` packet, or `xxxxxxxx` when the session
-/// does not report it. Returns `None` for an out-of-range index.
+/// Encode every register for the `g` packet, using `xxxxxxxx` when unavailable.
+#[must_use]
+pub fn format_registers(registers: &[Register]) -> String {
+    target::format_registers(&M68k, registers)
+}
+
+/// Encode one register for the `p` packet, or `xxxxxxxx` when unavailable.
+/// Returns `None` for an out-of-range index.
 #[must_use]
 pub fn format_register(registers: &[Register], index: usize) -> Option<String> {
-    if index >= REGISTER_COUNT {
-        return None;
-    }
-    Some(encode_one(registers, index).unwrap_or_else(|| "xxxxxxxx".to_owned()))
+    Some(target::format_register(
+        *REGISTERS.get(index)?,
+        ByteOrder::Big,
+        registers,
+    ))
 }
 
-/// Answer a `qXfer:features:read:target.xml:offset,length` packet: an `m`
-/// chunk while more of the document remains, `l` for the last chunk.
-/// Anything that is not a `target.xml` feature read gets the empty reply;
-/// malformed numbers get `E22`.
+/// Serve an RSP feature read for the 68000 `target.xml` document.
 #[must_use]
 pub fn features_read(packet: &str) -> String {
-    let Some(rest) = packet.strip_prefix("qXfer:features:read:target.xml:") else {
-        return String::new();
-    };
-    read_chunk(rest, TARGET_XML)
-}
-
-/// The memory-map document for `regions`, in GDB's memory-map format: a
-/// writable window is `ram`, a window every write to which is refused is
-/// `rom`. GDB treats an address outside every region as inaccessible.
-#[must_use]
-pub fn memory_map_xml(regions: &[MemoryRegion]) -> String {
-    use std::fmt::Write as _;
-
-    let mut xml = String::from(concat!(
-        "<?xml version=\"1.0\"?>\n",
-        "<!DOCTYPE memory-map PUBLIC \"+//IDN gnu.org//DTD GDB Memory Map V1.0//EN\" ",
-        "\"http://sourceware.org/gdb/gdb-memory-map.dtd\">\n",
-        "<memory-map>\n",
-    ));
-    for region in regions {
-        let kind = if region.writable { "ram" } else { "rom" };
-        let _ = writeln!(
-            xml,
-            "<memory type=\"{kind}\" start=\"{:#x}\" length=\"{:#x}\"/>",
-            region.start, region.len
-        );
-    }
-    xml.push_str("</memory-map>\n");
-    xml
-}
-
-/// Answer a `qXfer:memory-map:read::offset,length` packet over `regions`
-/// with the same chunking as [`features_read`]. Anything that is not a
-/// memory-map read gets the empty reply; malformed numbers get `E22`.
-#[must_use]
-pub fn memory_map_read(packet: &str, regions: &[MemoryRegion]) -> String {
-    let Some(rest) = packet.strip_prefix("qXfer:memory-map:read::") else {
-        return String::new();
-    };
-    read_chunk(rest, &memory_map_xml(regions))
-}
-
-/// Serve `offset,length` out of `document` as an `m` or `l` chunk.
-fn read_chunk(range: &str, document: &str) -> String {
-    let Some((offset, length)) = range.split_once(',') else {
-        return "E22".to_owned();
-    };
-    let (Ok(offset), Ok(length)) = (
-        u64::from_str_radix(offset.trim(), 16),
-        u64::from_str_radix(length.trim(), 16),
-    ) else {
-        return "E22".to_owned();
-    };
-    let xml = document.as_bytes();
-    let total = u64::try_from(xml.len()).unwrap_or(u64::MAX);
-    if offset >= total || length == 0 {
-        return "l".to_owned();
-    }
-    let start = usize::try_from(offset).unwrap_or(xml.len());
-    let remaining = u64::try_from(xml.len() - start).unwrap_or(u64::MAX);
-    let take = usize::try_from(length.min(remaining)).unwrap_or(xml.len() - start);
-    let end = start + take;
-    let prefix = if u64::try_from(end).is_ok_and(|end| end < total) {
-        "m"
-    } else {
-        "l"
-    };
-    format!("{prefix}{}", String::from_utf8_lossy(&xml[start..end]))
+    target::features_read(&M68k, packet)
 }

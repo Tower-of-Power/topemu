@@ -152,7 +152,7 @@ impl Browser {
         let mut open = true;
         let mut action = None;
         egui::Window::new(t!("library-rom-hacks-title"))
-            .id(egui::Id::new("game hacks window"))
+            .id(egui::Id::unique("game hacks window"))
             .open(&mut open)
             .fade_in(false)
             .collapsible(false)

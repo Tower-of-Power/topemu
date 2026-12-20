@@ -6,7 +6,10 @@
 //! family enum) belongs to the family ADR and the plumbing cut, not here.
 
 pub mod board;
+pub mod boot;
 pub mod cart;
 pub mod joypad;
+pub mod pair;
 pub mod serial;
+pub mod sgb;
 pub mod timer;

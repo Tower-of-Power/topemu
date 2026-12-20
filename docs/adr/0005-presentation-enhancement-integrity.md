@@ -136,6 +136,8 @@ For software-timed Atari 2600 rasters, [ADR-0020](0020-atari-2600-family.md#amen
 amends rules 1–3 to use a bounded, detected field end (`frame_cut = 2`).
 The same exclusive interval and output ownership rules apply.
 
+For Game Boy, [ADR-0025](0025-game-boy-family.md#amendment-to-adr-0005-21) defines bounded LCD cuts (`frame_cut = 3`).
+
 ```rust
 // top-core
 impl<C: Composition> System<C> {

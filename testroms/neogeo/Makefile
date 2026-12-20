@@ -22,19 +22,20 @@ PACK = $(CARGO) run -q -p top-content --example neogeo_pack --
 REGIONS := P S M1 VA VB C
 
 .DELETE_ON_ERROR:
-.PHONY: all check check-b link toolchain
-all: $(OUT)/synthetic.tpi $(OUT)/synthetic-adpcmb.tpi
-# Manual-only until the M-NG cleanup pass builds synthetic-link.tpi and commits
-# expected-link.manifest for `check`.
+.PHONY: all check check-b check-link link toolchain
+all: $(OUT)/synthetic.tpi $(OUT)/synthetic-adpcmb.tpi $(OUT)/synthetic-link.tpi
 link: $(OUT)/synthetic-link.tpi
 
 # The image and its manifest are the identity of the fixture. `check` fails
 # when a rebuild differs from the committed manifest.
-check: all check-b
+check: all check-b check-link
 	diff -u expected.manifest "$(OUT)/synthetic.manifest"
 
 check-b: $(OUT)/synthetic-adpcmb.tpi
 	diff -u expected-adpcmb.manifest "$(OUT)/synthetic-adpcmb.manifest"
+
+check-link: $(OUT)/synthetic-link.tpi
+	diff -u expected-link.manifest "$(OUT)/synthetic-link.manifest"
 
 toolchain:
 	"$(BUILD_TOOLCHAIN)"

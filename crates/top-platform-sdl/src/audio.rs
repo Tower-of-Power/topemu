@@ -945,10 +945,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_suspended_stream_moves_to_a_reopened_output_with_its_consumer() {
-        let headless = crate::init_headless().unwrap();
-        let sdl = crate::init().unwrap();
+    fn suspended_stream_moves_to_a_reopened_output_with_its_consumer(sdl: &sdl3::Sdl) {
         let audio = sdl.audio().unwrap();
         let first = SdlAudioOutput::open(audio.clone()).unwrap();
         assert!(first.is_device(first.0.device.0));
@@ -993,7 +990,6 @@ mod tests {
             Err(error) if error.kind() == io::ErrorKind::NotFound
         ));
         assert!(!audio_drivers().iter().any(|name| name == "dummy"));
-        assert_eq!(headless.open_windows(), 0);
     }
 
     #[test]
@@ -1033,6 +1029,10 @@ mod tests {
         });
         editor.set_master_volume(MasterVolume::default());
         wait_for(&editor, |frames| frames.iter().any(|&v| v != 0));
+        drop(editor);
+        drop(device);
+        // Keep both SDL audio tests on one thread: sdl3 checks init thread identity.
+        suspended_stream_moves_to_a_reopened_output_with_its_consumer(&sdl);
         assert_eq!(headless.open_windows(), 0);
     }
 }

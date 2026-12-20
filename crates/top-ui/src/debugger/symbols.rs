@@ -165,7 +165,7 @@ impl Browser {
                         button.on_hover_text(label)
                     });
                 let entry = rows.get(self.selected?)?;
-                let available = entry.address <= if kind == Cpu::Z80 { 0xffff } else { 0xff_ffff };
+                let available = u64::from(entry.address) <= super::last_address(cpu);
                 ui.horizontal_wrapped(|ui| {
                     if !available {
                         ui.disable();
@@ -200,7 +200,7 @@ impl Browser {
             return None;
         }
         let digits = cpu.address_digits;
-        let limit = if digits <= 4 { 0xffff } else { 0xff_ffff };
+        let limit = super::last_address(cpu);
         CollapsingHeader::new("Symbols")
             .id_salt("symbol browser")
             .show(ui, |ui| {
@@ -266,7 +266,7 @@ impl Browser {
                         button.on_hover_text(label)
                     });
                 let entry = rows.get(self.selected?)?;
-                let available = entry.address <= limit;
+                let available = u64::from(entry.address) <= limit;
                 ui.horizontal_wrapped(|ui| {
                     if !available {
                         ui.disable();

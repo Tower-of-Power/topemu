@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
-//! GDB Remote Serial Protocol stub for the Mega Drive and Neo Geo family 68000.
+//! GDB Remote Serial Protocol stub for per-architecture [`GdbTarget`] sessions.
 //!
 //! The stub is implemented from the public GNU GDB Remote Serial
 //! Protocol specification. It serves one loopback client at a time over
-//! [`std::net::TcpListener`] and drives a [`GdbTarget`] session (the Mega
-//! Drive's [`top_session::DebugSession`] or the Neo Geo CD's, see [`target`])
+//! [`std::net::TcpListener`] and drives any [`GdbTarget`] session (such as
+//! [`top_session::DebugSession`], [`top_session::NgcdSession`],
+//! [`top_session::NeoGeoSession`], or future ARM targets via [`GdbArch`])
 //! through the probe contract. It supports register and memory
 //! inspection, instruction breakpoints, read/write/access watchpoints,
 //! and admitted register and memory writes (gated by [`GdbConfig`] and
@@ -20,7 +21,7 @@ pub mod target;
 
 pub use live::LiveGdb;
 pub use server::{DEFAULT_ADDR, GdbConfig, GdbServer};
-pub use target::{GdbTarget, MemoryRegion};
+pub use target::{ByteOrder, GdbArch, GdbRegister, GdbTarget, MemoryRegion};
 
 #[cfg(test)]
 mod tests;

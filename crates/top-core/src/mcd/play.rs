@@ -901,7 +901,8 @@ impl CdPlayView<'_> {
                     top_time::DomainId::Ngcd
                     | top_time::DomainId::Ngp
                     | top_time::DomainId::NgMvs
-                    | top_time::DomainId::NgAes => unreachable!(),
+                    | top_time::DomainId::NgAes
+                    | top_time::DomainId::Gb => unreachable!(),
                 };
                 (at.edge, epoch, levels)
             }),

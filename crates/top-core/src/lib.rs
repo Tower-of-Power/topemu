@@ -21,6 +21,7 @@ mod diagnostics;
 mod exec;
 pub mod gb;
 pub mod iso9660;
+pub mod lynx;
 mod mcd;
 mod md;
 mod mld;
@@ -33,6 +34,7 @@ pub mod ngcd;
 pub mod ngp;
 pub mod profile;
 pub mod sms;
+pub mod tdo;
 pub use cdrom::{
     EvidenceHasher, IndexEvidence, MainChannelEvidence, SectorEvidence, SectorEvidenceSource,
     SubcodeEvidence, q_position_index,

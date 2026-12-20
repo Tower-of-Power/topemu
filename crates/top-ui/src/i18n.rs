@@ -177,16 +177,25 @@ mod tests {
                 Color32::WHITE,
             );
         };
-        let (_, painted) = record_painted(|| {
-            let _ = bridge.run(input(), [], |ui| paint(ui, "Painted"));
+        let ((), painted) = record_painted(|| {
+            bridge
+                .run(input(), [], |ui| paint(ui, "Painted"))
+                .textures
+                .clear();
         });
         let ((), nested) = record_painted(|| {
             let ((), inner) = record_painted(|| {
-                let _ = bridge.run(input(), [], |ui| paint(ui, "Inner"));
+                bridge
+                    .run(input(), [], |ui| paint(ui, "Inner"))
+                    .textures
+                    .clear();
             });
             assert!(inner.iter().all(|text| text == "Inner"));
         });
-        let _ = bridge.run(input(), [], |ui| paint(ui, "Unrecorded"));
+        bridge
+            .run(input(), [], |ui| paint(ui, "Unrecorded"))
+            .textures
+            .clear();
         // egui may run a pass more than once; every run paints the string.
         assert!(!painted.is_empty());
         assert!(painted.iter().all(|text| text == "Painted"));

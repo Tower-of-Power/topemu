@@ -1001,6 +1001,13 @@ impl Probe for NgpDebugSession {
             .or_else(|| Self::memory_len_impl(space))
     }
 
+    fn editable_spaces(&self) -> Vec<AddressSpace> {
+        [WORK_RAM, SHARED_RAM]
+            .into_iter()
+            .filter(|&space| self.memory_len(space).is_some())
+            .collect()
+    }
+
     /// A physical region is read through its window in the boot mapping.
     fn peek(&self, space: AddressSpace, address: u64, out: &mut [u8]) -> Result<(), DebugError> {
         if let Some(len) = ngp_cdl::region_len(space, self.cart_len) {

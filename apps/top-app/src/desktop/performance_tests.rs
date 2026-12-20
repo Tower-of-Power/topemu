@@ -52,6 +52,7 @@ fn capture_performance_panel(
         focused: true,
     };
     let mut reference = Presenter::new(top_gfx::reference::Reference::default());
+    app.audience = Audience::Developer;
     for step in 0..3 {
         let ((), sample) = measure(false, Stage::Ui, |h| {
             reference.profiling = Some(h);

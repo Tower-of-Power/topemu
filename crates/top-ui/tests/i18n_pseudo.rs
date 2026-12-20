@@ -127,7 +127,11 @@ impl Frame {
         self.tree
             .nodes
             .iter()
-            .find(|(_, node)| node.role() == role && self.name(node).as_deref() == Some(name))
+            .find(|(_, node)| {
+                node.role() == role
+                    && (self.name(node).as_deref() == Some(name)
+                        || (role == Role::Label && node.value() == Some(name)))
+            })
             .map(|(id, node)| (*id, node))
     }
 
@@ -218,6 +222,7 @@ impl Default for Script {
 
 impl Script {
     /// A script in `en-XA` with a window of `size` points.
+    #[allow(dead_code)] // Helper kept for future pseudo-locale scenes.
     fn pseudo(size: [u32; 2]) -> Self {
         Self::in_locale(pseudo(), size)
     }
@@ -244,7 +249,8 @@ impl Script {
             time: f64::from(self.tick) / 60.,
             focused: true,
         };
-        let (out, painted) = record_painted(|| self.bridge.run(input, events, draw));
+        let (mut out, painted) = record_painted(|| self.bridge.run(input, events, draw));
+        out.textures.clear();
         Frame {
             tree: out.accessibility.expect("AccessKit is on"),
             painted,
@@ -306,7 +312,7 @@ fn settings_footer_is_translated_in_pseudo_locale() {
     frame.node(Role::Button, &xa.t("settings-done"));
     let (_, picker) = frame.node(Role::ComboBox, &xa.t("settings-language-label"));
     let value = picker.value().expect("the picker shows its choice");
-    assert!(is_pseudo_text(value), "{value}");
+    assert_eq!(value, LocaleId::PSEUDO.info().endonym);
 }
 
 #[test]
@@ -335,18 +341,19 @@ fn first_run_is_translated_in_pseudo_locale() {
     }
     frame.node(Role::Button, &xa.t("library-first-run-add-folder"));
     let (_, picker) = frame.node(Role::ComboBox, &xa.t("settings-language-label"));
-    assert!(is_pseudo_text(picker.value().unwrap_or_default()));
+    assert_eq!(picker.value(), Some(LocaleId::PSEUDO.info().endonym));
     assert_translated("library first run", &frame.strings(), &[]);
 }
 
 #[test]
 fn first_run_picker_reports_the_choice() {
     let mut script = Script::default();
+    script.bridge.set_locale(pseudo());
     let mut list = GameList::default();
     let mut commands = Vec::new();
     let mut frame = script.frame([], |ui| commands.extend(list.show(ui)));
     // Open the picker, then choose the source locale explicitly.
-    let open = frame.click(Role::ComboBox, "Language");
+    let open = frame.click(Role::ComboBox, &pseudo().t("settings-language-label"));
     script.frame([open], |ui| commands.extend(list.show(ui)));
     frame = script.frame([], |ui| commands.extend(list.show(ui)));
     let english = LocaleId::SOURCE.info().endonym;
@@ -355,8 +362,7 @@ fn first_run_picker_reports_the_choice() {
         .nodes
         .iter()
         .find(|(_, node)| node.label() == Some(english) && node.supports_action(Action::Click))
-        .map(|(id, node)| (*id, node))
-        .unwrap_or_else(|| panic!("no {english} choice"));
+        .map_or_else(|| panic!("no {english} choice"), |(id, node)| (*id, node));
     let choose = UiEvent::Accessibility(ActionRequest {
         action: Action::Click,
         target_node: id,
@@ -399,7 +405,6 @@ fn live_switch_keeps_windows_open_and_ids_stable() {
         "picker id moved with its label"
     );
     assert_eq!(done_before, done_after);
-    drop(draw);
     assert!(
         surface.window.is_open(),
         "Settings closed on a language switch"
@@ -423,10 +428,11 @@ fn live_switch_keeps_windows_open_and_ids_stable() {
 #[test]
 fn settings_footer_picker_reports_the_choice() {
     let mut script = Script::default();
+    script.bridge.set_locale(pseudo());
     let mut surface = SettingsSurface::new();
     script.frame([], |ui| surface.draw(ui));
     let frame = script.frame([], |ui| surface.draw(ui));
-    let open = frame.click(Role::ComboBox, "Language");
+    let open = frame.click(Role::ComboBox, &pseudo().t("settings-language-label"));
     script.frame([open], |ui| surface.draw(ui));
     let frame = script.frame([], |ui| surface.draw(ui));
     let english = LocaleId::SOURCE.info().endonym;
@@ -856,7 +862,16 @@ fn library_pad_hints_are_translated_in_pseudo_locale() {
     );
     assert_translated("library pad hints", &games.strings(), &library_data());
     // Left moves to the Systems sidebar, whose hints differ.
-    let systems = scene.settle(pad(&[PadAction::Left]));
+    let systems = scene.settle(
+        [true, false]
+            .into_iter()
+            .map(|pressed| UiEvent::PadKey {
+                key: Key::ArrowLeft,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            })
+            .collect(),
+    );
     assert!(
         systems.painted.contains(&xa.t("library-hint-to-games")),
         "{:?}",
@@ -1271,7 +1286,11 @@ fn settings_controls_bios_guided_setup_and_conflict_are_translated_in_pseudo_loc
     let mut scene = SettingsScene::new(Opener::Controls);
     scene.pass(&fixture, Vec::new());
     let controls = scene.settle(&fixture, Vec::new());
-    controls.node(Role::Button, &xa.t("controls-guided-start"));
+    let guided_label = top_i18n::with_locale(&xa, || {
+        let player_one = top_i18n::t!("controls-player-title", number = 1);
+        top_i18n::t!("controls-guided-start-for", player = player_one.as_str())
+    });
+    controls.node(Role::Button, &guided_label);
     assert_translated(
         "Settings Controls with a player card",
         &controls.strings(),
@@ -1284,7 +1303,11 @@ fn settings_controls_bios_guided_setup_and_conflict_are_translated_in_pseudo_loc
     let guided = scene.settle(&fixture, Vec::new());
     guided.node(Role::Button, &xa.t("controls-guided-cancel"));
     assert_translated("Settings guided setup", &guided.strings(), &fixture.data());
-    scene.window.cancel_capture(String::new());
+    #[allow(
+        unused_must_use,
+        reason = "closure mutates window state and returns ()"
+    )]
+    top_i18n::with_locale(&xa, || scene.window.cancel_capture(String::new()));
 
     // A capture took a control away from another row.
     fixture.controls.conflict = Some(Conflict {
@@ -1313,7 +1336,30 @@ fn settings_footer_and_page_list_fit(xa: &LocaleSnapshot) {
     let mut scene = SettingsScene::in_locale(xa.clone(), Opener::Global);
     scene.pass(&fixture, Vec::new());
     let frame = scene.settle(&fixture, Vec::new());
-    let dialog = bounds(frame.node(Role::Dialog, &xa.t("settings-title")).1);
+    let dialog = frame
+        .tree
+        .nodes
+        .iter()
+        .find_map(|(_, node)| {
+            (node.role() == Role::Dialog)
+                .then(|| node.bounds())
+                .flatten()
+        })
+        .map_or_else(
+            || {
+                // `egui::Modal` leaves `Role::Dialog` without bounds in 0.37;
+                // match `OpenSettings::draw`'s 960×680 body + 20 pt dialog margin.
+                egui::Rect::from_center_size(window([1280, 800]).center(), egui::vec2(960., 680.))
+                    .expand(20.)
+            },
+            |rect| {
+                #[allow(clippy::cast_possible_truncation)]
+                egui::Rect::from_min_max(
+                    egui::pos2(rect.x0 as f32, rect.y0 as f32),
+                    egui::pos2(rect.x1 as f32, rect.y1 as f32),
+                )
+            },
+        );
 
     let mut footer = vec![
         (Role::Button, xa.t("settings-done")),

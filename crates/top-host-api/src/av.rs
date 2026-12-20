@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Output borrowed at frame and batch boundaries (ADR-0005 §§3.3–5.2).
 
-use alloc::string::String;
+use alloc::{string::String, vec::Vec};
 use core::{num::NonZeroU64, ops::Range};
 
 use crate::Time;
@@ -128,6 +128,11 @@ impl SourceId {
     pub const MEDIA: Self = Self(0xffff_fffe);
 }
 
+/// Fixed pixel width of a Game Boy Printer (`MGB-007`) output page.
+pub const GB_PRINTER_WIDTH: u16 = 160;
+/// Maximum pixel height of one Game Boy Printer (`MGB-007`) `PRINT` job.
+pub const GB_PRINTER_MAX_HEIGHT: u16 = 200;
+
 /// Edge effects a core produces during a run, and nothing else. Levels
 /// are read with `CoreSession::levels`, and durable bytes are memory. An
 /// edge the session produces itself (an achievement, a movie append, an
@@ -138,6 +143,28 @@ impl SourceId {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum EffectKind {
     Message(Message),
+    /// One confirmed Game Boy Printer (`MGB-007`) `PRINT` job (ADR-0025 §7.1, §8).
+    GbPrintedPage(GbPrintedPage),
+}
+
+/// Canonical integer output of one Game Boy Printer (`MGB-007`) `PRINT` job
+/// (ADR-0025 §7.1, §8; `top_core::gb::pair` §10).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GbPrintedPage {
+    /// Seat index (`0` in standalone, `0` or `1` in a linked pair).
+    pub seat: u8,
+    /// Fixed `160` pixels (`GB_PRINTER_WIDTH`).
+    pub width: u16,
+    /// `0..=200` pixels (multiple of 8; `0` for feed-only / margin advance).
+    pub height: u16,
+    /// Canonical 2-bit shade indices (`0..=3`), `width * height` bytes in
+    /// row-major order after applying `palette`.
+    pub pixels: Vec<u8>,
+    pub sheets: u8,
+    pub top_margin: u8,
+    pub bottom_margin: u8,
+    pub palette: u8,
+    pub exposure: u8,
 }
 
 /// Owned payload of libretro's `retro_message_ext` (frontend plan Q14).

@@ -158,6 +158,7 @@ pub mod gb;
 #[cfg(feature = "identify")]
 pub mod identify;
 mod image;
+pub mod lynx;
 mod mapper;
 mod meganet;
 pub mod megasd;

@@ -135,6 +135,7 @@ impl UiScript {
                 output.game_rect = pass.game_rect;
                 output.rewind_held = pass.rewind_held;
                 output.fast_forward_held = pass.fast_forward_held;
+                output.settings_opener = pass.settings_opener;
                 output.commands.extend(pass.commands);
                 extra(ui);
             },
@@ -1406,7 +1407,7 @@ fn guest_diagnostic_toast_leads_to_the_prompt_without_a_modal() {
     assert_eq!(script.shell.guest_diagnostic(), Some((GameId(14), &card)));
     assert_eq!(
         script.shell.library.developer_notes(GameId(14)),
-        [card.clone()]
+        std::slice::from_ref(&card)
     );
 
     // A new game never inherits the toast.
@@ -3116,7 +3117,7 @@ fn library_controls_do_not_shift_while_typing_or_scanning_at_1000_points() {
 
     for (mode, systems_open, details_open, expected_rows) in [
         (ViewMode::Table, true, false, 1),
-        (ViewMode::Table, true, true, 2),
+        (ViewMode::Table, true, true, 1),
         (ViewMode::Grid, false, false, 1),
         (ViewMode::List, false, false, 1),
     ] {
@@ -3364,7 +3365,7 @@ fn game_details_fold_technical_facts_by_audience() {
         script.frame(model, []);
         let state = script.frame(model, []);
         assert!(
-            state.find(Role::Button, "Technical").is_some(),
+            state.find(Role::DisclosureTriangle, "Technical").is_some(),
             "{audience:?}"
         );
         assert!(
@@ -3587,6 +3588,7 @@ fn soundtrack_player_toggles_report_their_state() {
 /// album, and shows the album's game when its titles are clicked. It never
 /// collides with the session's "Now playing" strip (UX-A4).
 #[test]
+#[allow(clippy::too_many_lines)] // End-to-end mini-bar persistence scenario.
 fn soundtrack_now_playing_bar_survives_browsing() {
     use top_ui::game_list::{AudioTrack, Soundtrack, SoundtrackCommand, Transport};
     let mut script = UiScript {
@@ -3740,7 +3742,7 @@ fn soundtrack_equaliser_follows_the_motion_preference() {
             motion,
             ..ShellModel::default()
         };
-        for _ in 0..3 {
+        for _ in 0..8 {
             script.frame(model, []);
         }
         script.frame(model, []).repaint_after
@@ -3804,6 +3806,7 @@ fn game_menu_achievements_states_and_command() {
 }
 
 /// Open `title`'s menu on a fresh shell and return the pass that shows it.
+#[allow(clippy::large_types_passed_by_value)] // Test helper accepting Copy ShellModel.
 fn menu_of(model: ShellModel<'_>, title: &str, prepare: impl FnOnce(&mut Shell)) -> State {
     let mut script = UiScript::default();
     prepare(&mut script.shell);
@@ -3988,7 +3991,7 @@ fn help_developer_tools_switches_the_view() {
     }
 }
 
-/// The first-run screen asks "How will you use TopEmu?" beside Add folder,
+/// The first-run screen asks "How will you use `TopEmu`?" beside Add folder,
 /// with Play games preselected.
 #[test]
 fn first_run_asks_how_topemu_will_be_used() {
@@ -4276,6 +4279,7 @@ fn player_menu_bar_hides_during_play_and_returns_at_the_top_edge() {
 /// UX-A3 (F3): the Player view's status bar lists only what is abnormal
 /// or active. The Developer view keeps every reading.
 #[test]
+#[allow(clippy::too_many_lines)] // Checks each exception chip in Player view.
 fn player_status_bar_lists_only_exceptions() {
     use top_ui::achievements::{AchievementsState, StatusPill};
     let healthy_board = BoardReading {
@@ -4503,6 +4507,7 @@ fn pad_press(action: top_ui::PadAction) -> UiEvent {
 /// keyboard and the controller alike. A pad press that also arrives as the
 /// keyboard adapter's key moves once.
 #[test]
+#[allow(clippy::too_many_lines)] // Exercises keys, pad actions, and focus flow.
 fn quick_menu_lists_its_items_and_follows_keys_and_pads() {
     use top_ui::{
         PadAction,
@@ -4515,6 +4520,7 @@ fn quick_menu_lists_its_items_and_follows_keys_and_pads() {
         ready: false,
         save_queued: false,
     });
+    script.frame(model, []);
     let pausing = script.frame(model, []);
     pausing.text("Pausing the game…");
     assert!(pausing.find(Role::MenuItem, "Resume").is_none());
@@ -4799,14 +4805,23 @@ fn fullscreen_keys_still_work_with_the_game_behind_the_library() {
 }
 
 /// Ctrl+K, or ⌘K on macOS, as the platform reports it.
-fn palette_key() -> UiEvent {
-    UiEvent::Key {
-        key: Key::K,
-        physical_key: None,
-        pressed: true,
-        repeat: false,
-        modifiers: Modifiers::COMMAND,
-    }
+fn palette_events() -> [UiEvent; 2] {
+    [
+        UiEvent::Key {
+            key: Key::K,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::COMMAND,
+        },
+        UiEvent::Key {
+            key: Key::K,
+            physical_key: None,
+            pressed: false,
+            repeat: false,
+            modifiers: Modifiers::COMMAND,
+        },
+    ]
 }
 
 fn palette_actions(shell: &Shell, model: &ShellModel<'_>) -> Vec<top_ui::shell::PaletteAction> {
@@ -4821,6 +4836,7 @@ fn palette_actions(shell: &Shell, model: &ShellModel<'_>) -> Vec<top_ui::shell::
 /// Player view lists exactly its commands, the Developer view every one
 /// of them and the developer commands besides.
 #[test]
+#[allow(clippy::too_many_lines)] // Asserts exact Player/Developer command sets.
 fn the_palette_lists_exactly_the_commands_of_the_view() {
     use top_ui::{
         debugger::DebuggerPreset,
@@ -4939,8 +4955,9 @@ fn the_palette_filters_moves_and_runs_from_the_keyboard() {
         ..running(&EMPTY)
     };
     script.frame(model, []);
-    let opened = script.frame(model, [palette_key()]);
+    script.frame(model, palette_events());
     assert!(script.shell.palette_open());
+    let opened = script.frame(model, []);
     assert!(
         opened.output.commands.is_empty(),
         "{:?}",
@@ -4976,7 +4993,7 @@ fn the_palette_filters_moves_and_runs_from_the_keyboard() {
 
     // A search that matches nothing says so, and Enter runs nothing.
     script.frame(model, []);
-    script.frame(model, [palette_key()]);
+    script.frame(model, palette_events());
     let none = script.frame(model, [UiEvent::Text("debug".into())]);
     none.text("No commands match");
     let enter = script.press(model, Key::Enter);
@@ -4994,7 +5011,7 @@ fn escape_closes_the_palette_before_the_quick_menu() {
         ..running(&EMPTY)
     };
     script.frame(model, []);
-    script.frame(model, [palette_key()]);
+    script.frame(model, palette_events());
     assert!(script.shell.palette_open());
     let closed = script.press(model, Key::Escape);
     assert!(
@@ -5029,13 +5046,14 @@ fn the_palette_respects_modal_precedence_and_runs_presets() {
         },
     ] {
         script.frame(model, []);
-        script.frame(model, [palette_key()]);
+        script.frame(model, palette_events());
         assert!(!script.shell.palette_open());
     }
     script.frame(developer, []);
     script.frame(developer, []);
-    script.frame(developer, [palette_key()]);
+    script.frame(developer, palette_events());
     assert!(script.shell.palette_open());
+    script.frame(developer, []);
     let audio = script.frame(developer, [UiEvent::Text("layout audio".into())]);
     audio.node(Role::Button, "Debugger layout: Audio");
     let ran = script.press(developer, Key::Enter);

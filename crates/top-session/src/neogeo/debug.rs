@@ -396,6 +396,13 @@ impl Probe for NeoGeoSession {
         self.admit_debug().ok()?;
         neo::memory_len(&self.system, space)
     }
+    fn editable_spaces(&self) -> Vec<AddressSpace> {
+        <System<NeoGeo> as NeoBoard>::FREEZABLE
+            .iter()
+            .copied()
+            .filter(|&space| self.memory_len(space).is_some())
+            .collect()
+    }
     fn armed(&self) -> bool {
         self.debug.armed()
     }

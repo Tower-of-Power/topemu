@@ -261,7 +261,7 @@ impl Viewer {
         let mut open = true;
         let mut added = None;
         egui::Window::new("Event viewer")
-            .id(egui::Id::new("event viewer window"))
+            .id(egui::Id::unique("event viewer window"))
             .open(&mut open)
             .default_pos([54., 66.])
             .default_size([670., 640.])

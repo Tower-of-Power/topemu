@@ -50,7 +50,7 @@ pub(crate) struct Refusal {
     pub key: Option<String>,
     pub choose_system: bool,
     pub disc_choice: Option<Box<ngcd::Choice>>,
-    pub problem: Problem,
+    pub problem: Box<Problem>,
 }
 
 impl Refusal {
@@ -60,7 +60,7 @@ impl Refusal {
             key,
             choose_system: false,
             disc_choice: None,
-            problem,
+            problem: Box::new(problem),
         }
     }
 }
@@ -654,7 +654,9 @@ pub(crate) fn sms_settings(
         | Family::Atari2600
         | Family::NeoGeoPocket
         | Family::NeoGeoPocketColor
-        | Family::NeoGeo => {
+        | Family::NeoGeo
+        | Family::GameBoy
+        | Family::GameBoyColor => {
             return Err(top_session::UnsupportedCartridgeFamily(family.label()));
         }
     };
@@ -817,7 +819,7 @@ pub(crate) fn stage_game_traced(
         key: None,
         choose_system: false,
         disc_choice: None,
-        problem: mode1::cartridge_read_problem(paired, &error),
+        problem: Box::new(mode1::cartridge_read_problem(paired, &error)),
     })?;
     drop(read_span);
     let span = trace.step("sha256");
@@ -855,7 +857,7 @@ pub(crate) fn stage_disc(
         key: None,
         choose_system: false,
         disc_choice: None,
-        problem: Problem::new(error, "Disc import"),
+        problem: Box::new(Problem::new(error, "Disc import")),
     };
     let path = top_runtime::mdcd::disc_image_path(&source.path)
         .map_err(|error| refuse(error.to_string()))?;
@@ -905,7 +907,7 @@ pub(crate) fn stage_disc(
         key: None,
         choose_system: false,
         disc_choice: Some(Box::new(choice)),
-        problem: Problem::new(summary, detail),
+        problem: Box::new(Problem::new(summary, detail)),
     })
 }
 
@@ -1245,6 +1247,14 @@ fn stage_bytes_with_key(
     if resolution.family.is_pocket() {
         return ngp::stage(config, folders, source, key, bytes, resolution);
     }
+    if resolution.family.is_game_boy() {
+        return Err(refuse(
+            Some(&key),
+            load_error::unsupported_family(top_session::UnsupportedCartridgeFamily(
+                resolution.family.label(),
+            )),
+        ));
+    }
     if !matches!(resolution.family, Family::MegaDrive | Family::S32x) {
         return stage_sms(config, folders, source, key, bytes, resolution, true);
     }
@@ -1373,6 +1383,7 @@ fn stage_bytes_with_key(
     })
 }
 
+#[allow(clippy::result_large_err)] // Cold launch-error path.
 fn md_board_status(
     settings: &MdSettings,
     bytes: &[u8],
@@ -1443,7 +1454,7 @@ fn stage_pbc(
         key: Some(key.clone()),
         choose_system: false,
         disc_choice: None,
-        problem: Problem::new(error.to_string(), path.display().to_string()),
+        problem: Box::new(Problem::new(error.to_string(), path.display().to_string())),
     };
     let pbc = PbcStart::new(config, &key).map_err(|error| refuse(&error, &source.path))?;
     let session = pbc
@@ -1467,7 +1478,11 @@ fn stage_pbc(
         let disk = read_save(&files.save).map_err(|error| refuse(&error, &files.save))?;
         if let Some(disk) = disk.filter(|disk| disk.len() != battery.bytes.len()) {
             return Err(Refusal {
-                problem: load_error::battery_size(&files.save, disk.len(), battery.bytes.len()),
+                problem: Box::new(load_error::battery_size(
+                    &files.save,
+                    disk.len(),
+                    battery.bytes.len(),
+                )),
                 ..refuse(&io::Error::other("Battery save size mismatch"), &files.save)
             });
         }
@@ -1513,7 +1528,7 @@ fn stage_sms(
         key: Some(key.clone()),
         choose_system: false,
         disc_choice: None,
-        problem,
+        problem: Box::new(problem),
     };
     let rom = &source.path;
     let sms = sms_settings(resolution.family, config, &key, &bytes)
@@ -1622,7 +1637,7 @@ fn stage_gg_seat(
                     key: None,
                     choose_system: false,
                     disc_choice: None,
-                    problem: load_error::unreadable(&error),
+                    problem: Box::new(load_error::unreadable(&error)),
                 },
             )
         })?,
@@ -1636,7 +1651,7 @@ fn stage_gg_seat(
                 key: Some(key.clone()),
                 choose_system: false,
                 disc_choice: None,
-                problem,
+                problem: Box::new(problem),
             },
         )
     };
@@ -2429,7 +2444,7 @@ impl Staged {
             key: Some(self.key.clone()),
             choose_system: false,
             disc_choice: None,
-            problem,
+            problem: Box::new(problem),
         }
     }
 
@@ -2439,7 +2454,7 @@ impl Staged {
             key: Some(self.key.clone()),
             choose_system: false,
             disc_choice: None,
-            problem: load_error::from_start(error, &self.files.save),
+            problem: Box::new(load_error::from_start(error, &self.files.save)),
         }
     }
 }

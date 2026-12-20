@@ -439,6 +439,7 @@ fn get_cut(r: &mut impl Get) -> Result<Time, StateError> {
         [4] => DomainId::Ngp,
         [5] => DomainId::NgMvs,
         [6] => DomainId::NgAes,
+        [7] => DomainId::Gb,
         _ => return Err(StateError::InvalidScalar),
     };
     Ok(Time {
@@ -811,6 +812,7 @@ mod tests {
             DomainId::Ngp,
             DomainId::NgMvs,
             DomainId::NgAes,
+            DomainId::Gb,
         ]
         .into_iter()
         .enumerate()
@@ -821,7 +823,7 @@ mod tests {
             assert_eq!(usize::from(wire[0]), tag);
             assert_eq!(get_cut(&mut wire.as_slice()), Ok(cut));
         }
-        for tag in 7..=255 {
+        for tag in 8..=255 {
             let mut wire = [0; 9];
             wire[0] = tag;
             assert_eq!(

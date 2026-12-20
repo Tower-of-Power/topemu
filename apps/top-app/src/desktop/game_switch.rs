@@ -535,9 +535,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     self.diagnostic(format_args!("gdb: listening on {bound}"));
                 }
                 Err(top_runtime::CommandError::Debug(top_host_api::DebugError::Unsupported)) => {
-                    self.report(
-                        "GDB stub is only supported for Mega Drive and Neo Geo CD sessions.",
-                    );
+                    self.report("This session does not expose a GDB target.");
                 }
                 Err(top_runtime::CommandError::Io(error)) => {
                     self.report(format!("GDB stub failed on {}: {error}", gdb.addr));
@@ -610,7 +608,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 refusal.problem.log_kind(),
                 refusal.problem.summary
             ));
-            self.disc_prompt = Some((*refusal.source, *choice, refusal.problem));
+            self.disc_prompt = Some((*refusal.source, *choice, *refusal.problem));
             return;
         }
         let bios = refusal.problem.firmware;
@@ -628,7 +626,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             .as_ref()
             .filter(|_| refusal.choose_system)
             .map(|key| (key.clone(), refusal.source.title(), CartridgeChoice::System));
-        self.refuse(&refusal.source, refusal.key, refusal.problem);
+        self.refuse(&refusal.source, refusal.key, *refusal.problem);
         if bios && let Some(dialog) = &mut self.dialog {
             dialog.cartridge_action = Some((
                 String::new(),

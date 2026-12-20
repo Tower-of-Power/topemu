@@ -1,0 +1,748 @@
+// SPDX-License-Identifier: MPL-2.0
+//! 3DO MADAM / Green (MN7A020UDA) and Anvil (MN7B003ABK) memory, CEL, matrix and DMA ASIC
+//!
+//! # Used in
+//!
+//! Panasonic FZ-1 IC120 with discrete CLIO at IC140. The Green map is the
+//! baseline here, with earlier Red and later Preen differences identified
+//! where the manuals distinguish them. The European Panasonic FZ-10
+//! uses Anvil, integrating MADAM, CLIO and the digital color encoder.
+//! Apply the same logical boundary on integrated boards, with
+//! revision-specific decode and timing under U-1025. \[1]\[2]\[3]\[12]\[17]
+//!
+//! # Overview
+//!
+//! MADAM generates addresses, arbitrates main RAM, stretches ARM60 MCLK,
+//! transforms and draws CELs to RAM, performs integer matrix arithmetic,
+//! and drives the memory side of DMA and the serial VRAM transfers.
+//! On the FZ-1 a 50 MHz crystal supplies a 25 MHz system tick and nominal
+//! 12.5 MHz ARM60 MCLK. CLIO supplies video timing requests in a separate
+//! clock domain and turns the fetched video into the encoder's RGB888
+//! input. \[1]\[2]
+//!
+//! # Register / port map
+//!
+//! The official Green MADAM window starts at 0x0330_0000. All offsets are byte
+//! offsets, and bit ranges are inclusive. CPU register accesses are word
+//! transfers. R/W describes the documented interface. Holes, diagnostic
+//! effects and revision-specific exceptions are tracked in U-1025. \[2]\[3]
+//!
+//! ```text
+//! Offset       R/W   Purpose
+//! 000          R/W   Revision read (Green 0102_0000), diagnostic write
+//! 004          R/W   MSYSBits: VRAM size [2:0] (1/2 = 1/2 MiB), DRAM
+//!                    sets [6:5] and [4:3] (0/1/2 = absent/1/4 MiB,
+//!                    3 = 16 MiB for second set), BIST [11:9],
+//!                    PBUS test \[12], software revision [31:16]
+//! 008          R/W   MCTL: CLUT DMA gate \[13], video transfer gate \[14],
+//!                    PBUS DMA gate \[15], fence enable \[16], SlipStream
+//!                    gate \[17], fence layout \[19], video standard \[20]
+//!                    on Preen, horizontal counter write enable \[21]
+//! 00C          R/W   SLTIME: [4:0] ROM byte, [9:5] long SlowBus,
+//!                    [14:10] short SlowBus, \[15] setup/hold control,
+//!                    [22:16] CLIO ready timeout. Timed fields add 2.
+//! 010..01C      ?    Multi-chip space in vendor map
+//! 020          R/W   ABORT: first fault until clear write. \[0] ROM fault,
+//!                    \[1] ROM write, \[2] CLIO timeout, \[3] user MMIO,
+//!                    \[5] fence, \[6] virtual page, \[7] address range,
+//!                    \[8] SPORT during serial clocks, \[9] MMIO byte
+//!                    write, \[10] bad decode, \[11] live CEL shape/PIP
+//!                    access, \[12] word access at a byte address.
+//!                    The vendor map marks \[4] as obsolete.
+//! 024          R/W   DMA privilege fault latch, clear by write.
+//!                    \[3] DMA range, \[4] SPORT range, \[5] CEL range,
+//!                    \[6] CEL address arithmetic. [2:0] legacy SYSRAM.
+//! 028          R/W   Status: \[0] reset diagnostic, [3:2] BIST,
+//!                    \[4] CEL on, \[5] paused, \[6] end of CEL,
+//!                    \[7] pause request latched
+//! 02C           -    Proposed priority encoder omitted in vendor map
+//! 040          R/W   MADAM H count [12:0], diagnostic view
+//! 044           ?    Anvil-specific according to MAME
+//! 100          W     SPRSTRT starts from first CCB in DMA stack
+//! 104          W     SPRSTOP discards in-flight CEL work and pointers
+//! 108          W     SPRCNTU clears pause and resumes
+//! 10C          W     SPRPAUS requests pause at CEL boundary
+//! 110          R/W   CCOBCTL0, global CEL controls (below)
+//! 120          R/W   PPMPC, current pair of PIXC controls
+//! 130          R/W   REGCTL0: read width [7:0], write width [15:8]
+//! 134          R/W   REGCTL1: CLIPX [10:0], CLIPY [26:16] in address
+//!                    map. Behaviour manual describes 10-bit compares.
+//! 138/13C      R/W   REGCTL2/3: separate framebuffer read/write bases
+//! 140/144      R/W   Position integer/fraction halves, X high, Y low
+//! 148/14C      R/W   Vertical-delta integer/fraction halves, X high, Y low
+//! 150/154      R/W   Horizontal-delta integer/fraction slices, X and Y
+//! 158/15C      R/W   Horizontal second-delta slices
+//! 180..1FC    R/W*   PIP/PLUT, read one 16-bit pen per word address,
+//!                    write pairs at 180..1BC
+//! 218/21C      W     Fence words 0 and 1
+//! 230..23C     R     Fence words 0 and 1, two halfword reads each
+//! 238/23C      W     Fence words 2 and 3
+//! 270..27C     R     Fence words 2 and 3, two halfword reads each
+//! 300..3FC     R/W   64 address-translation slots, see U-1025
+//! 400..5FC     R/W   DMA stack (below)
+//! 600..69C     R/W   Multiplier stack (below)
+//! 7F0          R/W   Read matrix control or set bits by mask
+//! 7F4          R/W   Read control or clear bits by mask per vendor map
+//! 7F8          R     Matrix status
+//! 7FC          W     Matrix operation trigger
+//! ```
+//!
+//! REGCTL0 is a two-group sum for each width byte. Bits 0 through 3
+//! contribute 32, 512, 256, 1024 pixels respectively. Bits 4 through 7
+//! contribute 64, 128, unspecified, 1024. Select up to one term per
+//! group. 0x14 denotes 320 pixels. Opera assigns 256 to bit 6 and
+//! sums every selected term. MAME accepts bit 6 for 256 but rejects bits
+//! 1 and 7 and multiple terms in a group. CCOBCTL0 \[31:30] selects output bit 15
+//! (0, 1, reserved, position), \[29:28] selects output bit 0 (0, 1, math,
+//! position), \[27] swaps H/V, \[26] gates super-clipping, \[24] selects
+//! framebuffer position bits when the framebuffer feeds PIXC, \[23:22]
+//! selects framebuffer blue bit 0 and \[21:20] source blue bit 0.
+//! Each blue selector encodes zero, bit 0, bit 4 or bit 5, in that order.
+//! \[2]\[3]\[7]\[8]
+//!
+//! CCB (called CCoB in the hardware manuals) layout. Optional words are
+//! densely appended in the order shown. Field names follow the SDK. \[2]\[4]
+//!
+//! ```text
+//! Word(s)             Field                 Presence and representation
+//! 0                   FLAGS                 Always
+//! 1                   NEXTPTR               Always, next CCB
+//! 2                   SOURCEPTR             Always, source pixels/preamble
+//! 3                   PLUTPTR               Always, palette source
+//! 4,5                 XPOS, YPOS            Always, signed 16.16
+//! next four           HDX, HDY, VDX, VDY    LDSIZE, signed 12.20 / 16.16
+//! next two            HDDX, HDDY            LDPRS, signed 12.20
+//! next one            PIXC                  LDPIXC, two 16-bit controls
+//! next one            PRE0                  CCBPRE, all source formats
+//! next one            PRE1                  CCBPRE and unpacked format
+//!
+//! FLAGS     Meaning
+//! 31/30     SKIP projection / LAST list element
+//! 29/28/27  NPABS/SPABS/PPABS (1 absolute, 0 field-relative)
+//! 26/25/24  LDSIZE / LDPRS / LDPIXC (also called LDPPMP)
+//! 23/22/21  LDPLUT / CCBPRE / YOXY position write enable
+//! 20/19     ACSC entire CEL / ALSC source line super-clipping
+//! 18/17/16  ACW / ACCW / TWD (enable each winding / terminate wrong winding)
+//! 15/14     LCE couples corner engines / ACE enables second corner engine
+//! 13/12     Reserved / MARIA point fill
+//! 11/10/9   PXOR math mode / USEAV math control / PACKED data stream
+//! 8:7       POVER: 00 per pixel, 01 reserved, 10 force 0, 11 force 1
+//! 6/5/4     PLUTPOS use decoded H/V / BGND pass zero / NOBLK keep black
+//! 3:0       PLUTA high address bits for small palette indices
+//!
+//! PRE0      31:28 software bits (including LITERAL and BGND), 27:24 SKIPX,
+//!           23:16 reserved, 15:6 row count minus 1, 5 reserved,
+//!           4 LINEAR (uncoded), 3 REP8, 2:0 BPP.
+//! BPP       001 1bpp, 010 2bpp, 011 4bpp, 100 6bpp, 101 8bpp, 110 16bpp.
+//!           000 and 111 reserved. LINEAR is defined for 8 and 16.
+//! PRE1      31:24 word stride minus 2 for 1/2/4/6bpp, or 25:16 for 8/16.
+//!           Zero unused stride bits. 15 reserved, 14 NOSWAP, 13:12 TLLSB
+//!           (same encoding as IPNLSB), 11 LRFORM, 10:0 width minus 1.
+//!
+//! PIXC      low half for p=0, high half for p=1
+//! 15        1S source: 0 decoded CEL, 1 framebuffer
+//! 14:13     MS multiply source: 0 MF, 1 AMV, 2 decoded MF and DF,
+//!           3 decoded MF with PIXC DF
+//! 12:10     MF: code + 1 gives multiplier
+//! 9:8       DF: 00 /16, 01 /2, 10 /4, 11 /8
+//! 7:6       2S: 00 zero, 01 AV, 10 framebuffer, 11 decoded CEL
+//! 5:1       AV immediate, or [4:3] secondary divider code, \[2] wrap,
+//!           \[1] sign extend secondary, \[0] subtract when USEAV is set
+//! 0         2D: final divide 0 /1 or 1 /2
+//! ```
+//!
+//! Matrix stack on Green. The 16 shared coefficients are ordered by output
+//! row. Each of the two vector banks occupies four words in each subsequent
+//! group. The meanings of those words depend on the operation. \[2]\[3]
+//!
+//! ```text
+//! Offset(s)                  Meaning
+//! 600 + 0x10*r + 4*c         Signed Q16.16 coefficient (r,c in 0..3)
+//! 640/650 + 4*i              Bank input component i (X/Y/Z/W)
+//! 660/670 + 4*i              Bank output or CEL delta component i
+//! 680/690 + 4*i              Extended outputs or operation auxiliaries
+//! 680:684 / 690:694          High:low N for N/Z, or conversion operand
+//! 688/698                    N/Z or reciprocal auxiliary
+//! 68C/69C                    Fourth extended output or reciprocal auxiliary
+//! 7F0/7F4 control            [1:0] accumulator delay (01 on Green),
+//!                            \[2] early-busy selection, \[3] math ownership,
+//!                            \[4] bank, \[5] signed divide, \[6] BIGNUM enable
+//! 7F8 status                 \[0] selected busy, \[1] actual busy,
+//!                            \[2] overflow, \[3] divide by zero, [7:4] op
+//! 7FC write value            0 swap, 1 4x4 MAC, 2 3x3 MAC, 3 3x3 with N/Z,
+//!                            4 4x1 MAC, 5 four 1x1 products, 8 CCB conversion,
+//!                            9 pre-divided CCB conversion, C short divide,
+//!                            D long divide (absent on stock silicon),
+//!                            6/7/A/B/E/F reserved
+//! ```
+//!
+//! DMA group = four words at base + 0, +4, +8, +C. By default these are
+//! current address and length, then reload address and length. The
+//! vendor map describes a 22-bit store accessed in bus bits \[23:2].
+//! Special groups override the normal slot meanings. \[2]\[3]
+//!
+//! ```text
+//! Group offset(s)   Direction or special slot meanings in increasing order
+//! 400..4C0 by 10h   RAM -> DSPP input FIFOs 0..12
+//! 4D0 / 4E0         RAM -> UNCLE / external
+//! 4F0               RAM -> DSPP N stack / input-memory path
+//! 500..530 by 10h   DSPP output FIFOs 0..3 -> RAM
+//! 540               Expansion FIFO (XBUS) <-> RAM
+//! 550 / 560         UNCLE / external -> RAM
+//! 570               PBUS receive address, count, send address, refresh address
+//! 580               VDL header address, video control, mid-line, unspecified
+//! 590               Previous/current framebuffer, previous/current mid-line
+//! 5A0               Current CCB cursor, next CCB, PLUT and source address
+//! 5B0               CEL fetch A address/count, CEL fetch B address/count
+//! 5C0 / 5D0         SlipStream command grabber / frame grabber
+//! 5E0 / 5F0         Unused / unassigned
+//! ```
+//!
+//! SPORT/SVF uses 0x0320_0000 + (function << 13) + (set << 11)
+//! + (page << 2), with 9 page bits within each 1 MiB set. \[3]
+//!
+//! ```text
+//! Function    Access    Effect
+//! 0           R         Load selected 2 KiB page into VRAM serial register
+//! 0           W         Copy serial register to selected page with data mask
+//! 1           W         Set 32-bit flash color, use page 0
+//! 2           W         Fill selected page with latched color and data mask
+//! 3           W         CAS-before-RAS reset of VRAM feature state
+//! 4..7        ?         Outside the documented transfer functions
+//! ```
+//!
+//! VDL entry, loaded from VRAM in word order. The first four words are
+//! mandatory. Color and display commands follow them. \[2]\[5]\[6]
+//!
+//! ```text
+//! Header word    Meaning
+//! 0              CLUT/bitmap DMA control
+//! 1              Current framebuffer line address, bit 1 selects half
+//! 2              Previous framebuffer line address, bit 1 selects half
+//! 3              Next VDL pointer or displacement
+//!
+//! Control bits   Meaning
+//! 31:27          Reserved
+//! 26             Double VRAM serial clock mode (privileged)
+//! 25:23          Modulo in words per row pair: 320/384/512/640/1024,
+//!                codes 5..7 reserved
+//! 22/21/20       SlipStream capture / bitmap DMA / command vs frame capture
+//! 19/18/17       High vertical resolution / relative link / advance previous
+//!                pointer independently (0 makes it inherit old current)
+//! 16/15          Load current / previous pointer from header
+//! 14:9           Number of commands after header
+//! 8:0            Scanline persistence (zero is special, U-1040)
+//!
+//! Command tag    Remaining bits
+//! bit 31 = 0     [30:29] channel mask (all, B, G, R), [28:24] index,
+//!                [23:0] R[23:16], G[15:8], B[7:0]
+//! bits 31:30=10  Encoder control [9:0], other payload bits zero
+//! bits 31:29=110 Display control (below)
+//! high byte E0   Background R[23:16], G[15:8], B[7:0]
+//! high byte E1   No operation
+//!
+//! Display control bits
+//! 28/27/26       Force encoder null / PAL select / special 640 select
+//! 25/24/23/22    Bypass enable / SlipStream over CVBS / force transparent /
+//!                enable transparent background
+//! 21/20:19/18:17 Window H/V swap / window V and H overrides
+//! 16:15/14/13    Window blue LSB source / window V and H interpolation
+//! 12/11          Bypass low-bit PRNG / bypass MSB replication
+//! 10/9:8/7:6     Normal H/V swap / normal V and H overrides
+//! 5:4/3/2        Normal blue LSB source / normal V and H interpolation
+//! 1/0            Colors only / turn V interpolation off for one line
+//! ```
+//!
+//! # Behaviour and quirks
+//!
+//! 1. **Memory topology (official).** Retail 3 MiB Green decodes
+//!    0x0000_0000..0x001F_FFFF as two 1 MiB DRAM sets and
+//!    0x0020_0000..0x002F_FFFF as one VRAM set. The size fields describe
+//!    the contiguous set decode. The two 16-bit halves within a VRAM
+//!    set have separate address/control wiring. Both RAM types accept
+//!    CPU code and data and CEL reads/writes. The display serial port is
+//!    wired only to VRAM. A word at framebuffer base + 4*(x + width*
+//!    floor(y/2)) has even Y in the high half and odd Y in the low half.
+//!    Logical halfword byte addresses add 0 for even Y and 2 for odd Y.
+//!    CPU byte lanes 0..3 select bus bits 31..24, 23..16, 15..8, 7..0.
+//!    The ARM60 has native byte and word cycles. Software halfword
+//!    accesses decompose into supported CPU operations. CEL/DMA internal
+//!    lanes do support halfword data. Green fence bits protect CPU user
+//!    writes when clear, with 64 bits for each RAM type. On a stock
+//!    retail set this is 16 KiB per VRAM bit and 32 KiB per DRAM bit.
+//!    DMA address faults are a separate layer. \[1]\[2]\[3]\[12]
+//!
+//! 2. **CPU waits (official baseline).** In 40 ns system ticks without
+//!    contention, a nonsequential RAM fetch, load or store is 5, and
+//!    a sequential RAM fetch, load or store in an open page is 2.
+//!    The timing table groups byte and word RAM accesses together.
+//!    A short nonsequential access after the appropriate internal phase
+//!    takes 3 access ticks (with a preceding 2-tick internal cycle).
+//!    Nonsequential/sequential MADAM MMIO are at least 5/2, CLIO MMIO at
+//!    least 5/3. ROM word access is nominally 35. SPORT read/write are
+//!    7/6. CPU MMIO is forced to break at 64-word boundaries. RAS selects
+//!    the page and CAS selects the column during page hits. A bus grant
+//!    to another requester can invalidate the CPU page and stretch
+//!    MCLK with the CPU's data drivers disabled. ARM SEQ alone cannot
+//!    guarantee a page hit. Finished-board row decode, direction-change
+//!    exceptions and grant phase are U-1026. \[1]\[2]\[3]
+//!
+//! 3. **Refresh and SAM (official baseline).** The design issues four
+//!    refresh cycles per horizontal period, with forced row cycles.
+//!    The design budget is 5 ticks per refresh, 20 per group with
+//!    possible entry overhead. The proposed trigger is H count 640,
+//!    and the worked NTSC example refreshes 512 rows in about 8.135 ms.
+//!    Different DRAM densities require different numbers of row hits.
+//!    VRAM serial output shifts a latched page independently of the
+//!    CPU random port. A random-port write after transfer affects a
+//!    future serial fetch. A same-edge transfer/write requires a board
+//!    trace. The manual retains obsolete mid-line transfer design
+//!    material alongside the revised physical-set rules (U-1027/U-1034).
+//!    \[1]\[2]
+//!
+//! 4. **CCB sequencing (official).** Start takes the programmed next
+//!    CCB address from 0x5A4. Latch FLAGS and the links for every fetched
+//!    CCB. A relative pointer is measured from the byte after that
+//!    particular pointer word, in the hardware's aligned 24-bit address
+//!    domain. LAST ends after this CEL. SKIP suppresses projection and
+//!    the XY update, though the mandatory header is still read. A clear
+//!    YOXY also preserves XY. The optional shape words, then PIXC, then
+//!    preamble, then palette load follow the mandatory words. Missing
+//!    optional state is inherited. When CCBPRE is clear, advance the
+//!    source pointer past the preamble. The hardware references name
+//!    SPRSTRT/NEXTCCB and LAST/SKIP for list head and termination.
+//!    They identify no separate HEAD or MARKER flag. Opera also stops
+//!    on a zero next pointer and can load optional state on skipped
+//!    entries. Malformed lists and exact skip-side effects are U-1028.
+//!    \[2]\[3]\[4]\[7]\[13]
+//!
+//! 5. **Rows and packets (official unless noted).** For unpacked rows
+//!    consume PRE1 width + 1 samples, with the first SKIPX samples
+//!    discarded, and step the row base by 4*(WOFFSET + 2). The first
+//!    retained sample projects at the original left edge (Opera baseline).
+//!    Packed has one preamble word and each row starts with a big-endian
+//!    stride-minus-two field. It occupies one byte at <=6 bpp, or the
+//!    low 10 bits of two bytes at 8/16 bpp. The next row starts that
+//!    many words plus two after the current row start. Read packet
+//!    codes MSB first, with no alignment requirement between packets.
+//!    00 ends the row. For 01/10/11 the following six bits plus one
+//!    give the output count. 01 takes that many source samples, 10
+//!    emits a transparent run with no sample bits, 11 takes one
+//!    sample and repeats it. A row is also bounded by its DMA length.
+//!    Discarded/transparent samples advance the stream and transparent
+//!    run positions advance through the destination geometry. LRFORM
+//!    uses paired source rows (VCNT + 1 row pairs), high/low half on
+//!    16 bpp, with forced engine coupling. Opera additionally accepts
+//!    sub-16-bpp row pairs for packed-bit masks in unpacked mode,
+//!    reading two bytes per word from the selected halfword lane
+//!    before advancing to the same lane of the next word (U-1029).
+//!    \[2]\[4]\[7]\[13]
+//!
+//! 6. **Palette and linear decode (official).** Coded sources address
+//!    up to 32 entries of RGB555 plus P at bit 15. For <=4 bpp append
+//!    high bits from PLUTA to form the five-bit index. For >=6 bpp
+//!    use source bits \[4:0] alone. The PLUTA index prefix masks are
+//!    0xF, 0xE and 0x8 at 1, 2 and 4 bpp respectively, then shifted
+//!    left one bit before combining with the source index. P comes
+//!    from the PLUT for 1/2/4 and coded 8 bpp, from source bit 5
+//!    for 6 bpp, and source bit 15
+//!    for 16 bpp. Coded 8 uses source \[7:5] as a common AMV code.
+//!    Coded 16 gives R/G/B separate AMVs at \[13:11]/\[10:8]/\[7:5],
+//!    with bit 14 unused. Uncoded 16 passes RGB555 and P directly.
+//!    Uncoded 8 uses R\[7:5], G\[4:2], B\[1:0] as upper bits of 5-bit
+//!    channels. REP8 fills low bits from the high bits (R/G abcab,
+//!    B ababa) or zero fills (abc00 / ab000). The decoded zero test
+//!    follows palette lookup, separate from the transparent packet
+//!    signal. The hardware manual specifies 4/4/8/16 palette words read
+//!    for 1/2/4/6-or-more bpp. Opera loads 2/4/16/32 halfwords at
+//!    palette index zero, always replicates linear 8 components and
+//!    uses AMV code 1 for formats without AMV. Confirm the low-depth
+//!    load span and reserved encodings under U-1030. \[2]\[4]\[7]
+//!
+//! 7. **PIXC math (official normal modes).** POVER selects the control
+//!    half using the rules in the table. Each color channel uses 1S and
+//!    2S independently of the other channels' numeric values. Multiply
+//!    the primary input by PMV and truncate the division by PDV. If
+//!    either selector chooses the framebuffer, fetch that destination's
+//!    input pixel from the read surface before evaluating the write
+//!    to the write surface. AMV and MF codes express factors 1..8.
+//!    For MS=2/3 Opera takes the upper three decoded component bits as
+//!    MF and, for MS=2, the low two as DF. The SDK describes the opposite
+//!    split. Use Opera for this unmeasured combination (U-1031).
+//!    With USEAV clear, AV is an unsigned immediate when 2S=01.
+//!    With USEAV set, the secondary can be divided by 1, 2, 4 or
+//!    the decoded component's low-bit-derived factor, sign extended
+//!    from five bits and subtracted. Ordinary modes add the terms,
+//!    optionally halve, and clamp to 0..31, or retain low five bits
+//!    when wrap is enabled. The vendor gives a seven-bit primary scaled
+//!    result and a five-bit second input to the arithmetic stage.
+//!    PXOR replaces the ordinary sum. The exact
+//!    combined PXOR/USEAV path, rail overflow and selector 11 are
+//!    U-1031. Half of (source + framebuffer) produces a translucent
+//!    blend. Selecting and scaling just the framebuffer produces a
+//!    shadow without a separate blend mode. \[2]\[4]\[7]
+//!
+//! 8. **Corner metadata and black (official).** BGND admits decoded
+//!    RGB zero to PIXC. Run-coded transparency bypasses the math
+//!    regardless of BGND. With NOBLK clear, black at the output is
+//!    promoted via red bit 0 (RGB555 0x0400) so the video background
+//!    test will leave it visible. CCOBCTL0 and PRE1 govern blue-LSB
+//!    substitution and the two output subposition bits. The V/H pair
+//!    normally comes from the origin or decoded pixel positions.
+//!    SWAPHV exchanges the pair unless unpacked and NOSWAP is set.
+//!    When framebuffer data is selected, CFBDSUB can select its V/H
+//!    instead. Opera disables CFBDSUB and performs its black test
+//!    before final position substitution. Exact conflicting cases,
+//!    including which XY fraction bits remain observable, are U-1031.
+//!    \[2]\[4]\[7]
+//!
+//! 9. **Projection and ordering (official geometry, single-source edge
+//!    fallback).** Treat X/Y and the vertical step as signed Q16.16.
+//!    The horizontal step and change to that step per source row are
+//!    signed Q12.20. For source row j, the origin is O+j*V and the
+//!    horizontal step is D+j*DD. The four corners of source sample
+//!    (i,j) are its position and its right neighbour on row j and on
+//!    row j+1. Keep the 20 fraction bits through edge accumulation
+//!    pending the internal width probe. Opera discards four low slope
+//!    bits before stepping. CLIPX/CLIPY form an inclusive zero-based
+//!    clipping window (referred to in this spec as the clip window, with no separately
+//!    documented port). ACSC and ALSC require ASCALL. A corner outside
+//!    a bound and the relevant slopes all pointing farther away can
+//!    terminate a CEL at row start or skip the rest of a source row.
+//!    TWD applies to the first renderable region of the CEL. ACW/ACCW
+//!    gate region winding. The vendor warns of a hang with super-clipping
+//!    on LRFORM. MARIA projects one point instead of filling
+//!    the region. The documented scan converter fills horizontal runs
+//!    from the left edge through the pixel before the right edge, with
+//!    the clip maximum writable and equal endpoints producing no run.
+//!    Opera clips with ten-bit bounds, MAME loads sixteen for each axis.
+//!    Dual corner engines can feed the writer in pairs. A later write
+//!    to a covered address is a new write and a framebuffer-dependent
+//!    mode can observe the preceding write. Preserve Opera's source
+//!    traversal for unmeasured overlaps. Slope truncation, coincident
+//!    vertices, shared-edge ties, double draw and engine issue order
+//!    are U-1032. \[2]\[3]\[7]\[13]
+//!
+//! 10. **CEL time and visibility (official budgets, unknown exact
+//!     schedule).** The hardware reference gives 44 ticks as normal
+//!     CCB setup in its performance example, with 2 ticks of alignment
+//!     penalty in that example. The mandatory six words, variable
+//!     optional burst (up to seven words), one/two preamble words and
+//!     optional PLUT burst are distinct reads. A same-page RAM word
+//!     is 2 ticks and a new-page MADAM read/write is 5/7 respectively.
+//!     The documented ideal paired write throughput is one 16-bit
+//!     pixel per tick. Source starvation, short paired writes,
+//!     framebuffer read/modify/write, clipping and grants reduce it.
+//!     Explicit transparent packets can bypass work, while a decoded
+//!     transparent pixel can spend up to two pipeline ticks. A CEL
+//!     completes after its trailing pixels and FIFO writes drain.
+//!     SPRPAUS takes effect at a CEL boundary, SPRCNTU resumes retained
+//!     work and SPRSTOP kills pending processing. The design describes
+//!     SPRSTRT while already on as ignored, subject to the end-of-list
+//!     race. Opera allows a new start to replace its pending busy
+//!     period. It draws a list
+//!     at its next CPU instruction boundary, then reports busy using
+//!     44 ticks per CCB and a 9 Mpixel/s estimate based on work.
+//!     D1 gives precedence to the vendor model here. CPU and DMA may
+//!     observe a write at its RAM commit. CLIO samples via the scheduled
+//!     SAM transfer and pixel shift. A batch is equivalent only if it
+//!     preserves data and times at every intervening bus grant, register
+//!     observation, read of source/CCB/PLUT/target, serial transfer,
+//!     pause/stop, interrupt, and save cut. Preserve FIFO state and
+//!     outstanding operations across cuts. Exact setup, overlap and
+//!     commit edges are U-1033/U-1034. \[1]\[2]\[7]\[14]
+//!
+//! 11. **Matrix operations (official formats, Opera baseline where
+//!     documented below).** The multiplier uses signed 32x32 products
+//!     and a 64-bit accumulator. A normal row product is the sum of
+//!     its coefficient times each vector component. 3x3 reports
+//!     Q16.16. The documentation describes Q32.32 full results for
+//!     4x4, 4x1 and the four independent 1x1 products. The emulator
+//!     common path exports Q16.16 for 4x4 by discarding 16 fraction
+//!     bits. Operation 3 scales transformed X and Y by N/Z and
+//!     preserves transformed Z. Opera truncates the row products to
+//!     Q16.16 before dividing and uses its unscaled N operand when
+//!     Z is zero. MAME uses a full-width Z and zero factor at Z=0.
+//!     Affine translate is representable with a 4x4 homogeneous
+//!     multiply and input W=1, or a software add after 3x3. No
+//!     independent 3x3-plus-translation opcode is assigned by the
+//!     vendor map. Operations 8 and 9 convert corner differences
+//!     into CCB step values using dimensions or reciprocals. The
+//!     geometry is top-edge delta divided by width, left-edge delta
+//!     divided by height, and bottom-minus-top edge delta divided by
+//!     width times height for the horizontal second delta. Short
+//!     divide is Q16.16 / Q16.16 yielding Q16.16 without remainder.
+//!     The banked interface permits overlapping CPU access and math.
+//!     The documented completion mechanism is status polling, with
+//!     no dedicated matrix completion source in the interrupt list.
+//!     Opera/MAME compute synchronously and model a result handoff on
+//!     the next trigger or swap. Their math differs on bank detail
+//!     and precision above. The period description proposes positive
+//!     and negative BIGNUM limits of 0x7FFF_FFFF and 0x8000_0001.
+//!     Exact flags, effective overflow clamps,
+//!     discarded bits, operand/result slots for less common operations
+//!     and latencies are U-1035/U-1036. \[2]\[3]\[7]\[8]
+//!
+//! 12. **DMA handoff (official).** A standard requester advances its
+//!     current word address and decrements a count-minus-one length.
+//!     On the final beat, a nonzero reload address installs the reload
+//!     pair. A write to a current member clears its corresponding
+//!     reload member on the following tick in the design. Negative
+//!     length signifies exhaustion and a subsequent request faults.
+//!     SlipStream capture counts scanlines instead of words. CEL fetch,
+//!     video and PBUS have dedicated requesters and slot semantics.
+//!     CLIO supplies direction and requests for its channels and owns
+//!     interrupt pending/mask state. CLIO primary bits 12..15 report
+//!     DSPP-to-RAM completions, 16..28 RAM-to-DSPP and 29 XBUS DMA.
+//!     Secondary bit 0 is PBUS completion. DSPP input and expansion
+//!     can select interrupt at DMA end or FIFO empty. XBUS arms via
+//!     CLIO 0x0340_0304 bit 20 with MADAM 0x540/544 supplying the
+//!     address/count. Opera drains inline and MAME schedules a burst
+//!     over multiple callbacks. Extension/FMV channel completion bits
+//!     and per-channel register masks remain U-1037. \[2]\[3]\[8]\[9]\[12]
+//!
+//! 13. **Arbitration and PBUS (official ownership and design priority).**
+//!     MADAM handles player-port serial DMA and reports completion to
+//!     CLIO. The vendor notes that a completion may precede the
+//!     final serial word by four scanlines. The design prioritizes
+//!     an already granted CEL writer until yield, then mid-line video
+//!     where present, SlipStream/CLUT/start-video, refresh, control port,
+//!     CLIO requests, the CEL fetcher, a new CEL writer request and the
+//!     CPU. Interrupts can make the writer yield and allow the CPU
+//!     between CLIO and CEL activity. CLIO's internal order and ties
+//!     across clocks are U-1038. Opera emits a synthetic leading
+//!     all-ones word and updates pointers on the MCTL write. MAME
+//!     schedules PBUS words from RAM and stages controller input
+//!     separately. Neither is evidence for serial bit timing. \[1]\[2]\[7]\[8]
+//!
+//! 14. **SPORT windows (official).** CPU SPORT access takes the VRAM
+//!     transfer port. Read captures a source page in the SAM, and the
+//!     write applies its 32-bit mask to every destination word
+//!     (one bit enables replacement, zero preserves the old value).
+//!     A fill uses the same mask with the flash color. Clearing is a
+//!     fill with zero and an all-ones mask. Copy/clone can reuse the
+//!     captured page for several writes. The technical spec calls for
+//!     a read transfer after copies to re-enable safe serial clocking.
+//!     The SDK queues SPORT in VBlank. Even in VBlank, avoid forced
+//!     VDL and bitmap fetches and SlipStream captures. HBlank alone
+//!     grants no general CPU transfer window. CPU SPORT while serial
+//!     clocks run aborts. The timing table gives 7/6 ticks for copy read
+//!     and write, and the fill example uses 7 ticks per page with a
+//!     forced page break. Opera stores a source address and reads its
+//!     live contents during copy, makes immediate masked writes and
+//!     treats unknown write functions as copy. Exact gate edges, SAM
+//!     isolation and bank selection are U-1039. \[2]\[3]\[10]\[11]
+//!
+//! 15. **VDL sequencing (official plus reference fallback).** The
+//!     MADAM transfer side fetches a CLUT/bitmap control header and
+//!     delivers ordered commands in HBlank. The forced transfer uses
+//!     the head at 0x580. The vendor describes prefetch near the end
+//!     of line 5 (NTSC fields 1/3) or line 4 (fields 2/4), with changed
+//!     output first possible on line 6 in both cases. Opera
+//!     models one effective load boundary on line 5 or line 8 after
+//!     PAL selection latches. Relative links use bit 18 set and
+//!     a base of entry start + 16 in Opera, matching the first
+//!     optional word. The SDK bit polarity wording conflicts with
+//!     the vendor and patent. Load pointers only when requested. Begin
+//!     a low-resolution row-pair walk with increments of +2 then
+//!     +4*modulo-2, alternating the two packed halves. In high-vertical
+//!     mode add 4*modulo per field line and preserve the selected half.
+//!     The previous path either increments independently or inherits the just-used
+//!     current pointer. A control word can disable bitmap DMA while
+//!     VDL state and the line counter still advance. MAME ignores
+//!     relative links and previous pointers, limits commands to 34
+//!     and chains zero-persistence entries without consuming a line.
+//!     The vendor and Opera both hold at zero persistence until the
+//!     next forced transfer. SDK zero-through-field can involve OS
+//!     preprocessing. Keep entries within a physical VRAM set. Vendor
+//!     errata report an empty command section failure and advise two
+//!     E1 no-ops. They give a limit of 50 total words with a lower
+//!     SlipStream capture limit, whereas Portfolio says up to 34
+//!     command words. Opera groups E0 and E1 under background writes
+//!     and omits the high-vertical address step. U-1040 covers revision
+//!     differences and the exact fetch and latch bounds.
+//!     \[2]\[5]\[6]\[8]\[9]
+//!
+//! 16. **CLIO color and interpolation (official pipeline).** Three
+//!     independently addressed 32x8 LUTs and a separate RGB background
+//!     register resolve framebuffer components. Current and previous
+//!     lines use distinct banks. Copy the current palettes/background
+//!     to the previous bank after a line, then apply new commands to
+//!     current. Zero pen maps to background, testing blue bit 0 only
+//!     when it is a color bit. With bypass enabled, framebuffer bit 15
+//!     selects the window path, where each five-bit pen occupies the
+//!     upper five bits of an eight-bit channel. Low bits are zero,
+//!     replicated high bits, or video-clock PRNG bits. V/H are normally
+//!     bits 15/0, optionally swapped. Subposition selector values are
+//!     zero, one, framebuffer, retain. Blue LSB selector values are
+//!     zero, framebuffer bit 5, bit 0, retain per the hardware manual.
+//!     The community summary's patent column reverses the two live-bit
+//!     choices. CLIO applies distance weighting to the resulting
+//!     RGB888 values at the output grid, using horizontal neighbours
+//!     and independently supplied current/previous lines. It inhibits H
+//!     interpolation at the first and last pixel and admits a one-line
+//!     vertical override. With two axes enabled, the documented NTSC
+//!     320x240 source projects to 640x480 across two fields. Points
+//!     use V/H positions within each source pixel cell. The internal
+//!     weights, tie and rounding rules are U-1041. Opera's stock host
+//!     renderer resolves one framebuffer line at a time without this
+//!     interpolation, and its high-resolution planes are a rendering
+//!     option. MAME routes data through an encoder helper without
+//!     the full interpolation/latch behavior. \[1]\[2]\[5]\[6]\[8]\[9]
+//!
+//! 17. **Overlay and background (official modes).** Separate normal
+//!     and bypass-window control fields allow independent interpolation.
+//!     Background-detect and force-transparent control the video key.
+//!     SlipStream supplies digital RGB888 before the interpolator.
+//!     It supplies each current-field output slot to either input
+//!     line when that input is transparent. With external composite
+//!     selected, the encoder handles keying. The CLIO interpolation
+//!     path can replicate the adjacent opaque color towards the
+//!     transparent position. The signal, default seed and behavior
+//!     with missing external inputs are U-1042. Incoming overlay data
+//!     and video randomness must be deterministic external inputs or
+//!     emulated clocked state. \[2]\[5]\[6]
+//!
+//! 18. **Raster counts (official clocks, nominal standard geometry).**
+//!     NTSC FZ-1 uses 24.5454 MHz video clocks, 12.2727 MHz RGB dots,
+//!     1560 video clocks = 780 dots per full line, with 640 image dots
+//!     and 240 image lines per normal field (lines 22 through 261 in
+//!     the vendor's 1-based numbering). The interlaced signal
+//!     has 525 lines per two fields (262.5 lines per field, including
+//!     each half-line phase), nominally 60000/1001 fields/s.
+//!     PAL FZ-1 uses 29.5 MHz video clocks and 14.75 MHz RGB dots.
+//!     At 15,625 lines/s this yields 1888 video clocks = 944 RGB dots
+//!     per full line, 625 lines per two fields (312.5 per field) and
+//!     50 fields/s. PAL profiles in Opera crop 288 lines with 320/384
+//!     source samples (640/768 output dots at horizontal doubling).
+//!     The earlier vendor discussion of 1592/1593 system ticks is
+//!     about a superseded timing design, not the 780-dot RGB bus.
+//!     MAME approximates whole fields with 263/313 lines and clocks
+//!     its horizontal raster at twice the RGB dot rate. Opera uses
+//!     263/312 whole lines. Use the actual parity-resolved raster in
+//!     canonical output. Exact production PAL/NTSC apertures, counter
+//!     origin, progressive variants, and latch edges are U-1043.
+//!     \[1]\[2]\[8]\[9]\[15]
+//!
+//! 19. **Ownership verdict and native video code (official pins,
+//!     TopEmu representation).** Put VDLP command interpretation,
+//!     CLUTs, overlay selection, interpolation and pixel emission in
+//!     the CLIO side (`top-clio`, with VDLP as an internal device).
+//!     Keep CCBs, bitmap rendering, DMA stack, memory grants and
+//!     VRAM SAM control in `top-madam`. The discrete FZ-1 schematic
+//!     connects the serial VRAM bus to CLIO and CLIO's three 8-bit
+//!     outputs to the encoder. MAME's MADAM-side VDL sequencer and
+//!     AMY helper divide software responsibilities differently. For
+//!     stock local scanout emit one `PixelCode` per encoder input dot,
+//!     numeric `0x00RRGGBB` with R\[23:16], G\[15:8], B\[7:0], \[31:24]=0.
+//!     Sample after CLUT/bypass, digital overlay and H/V
+//!     interpolation, at the CLIO encoder interface. VID2 hashes the
+//!     word big-endian (00, R, G, B) in the emitted span with native
+//!     raster position, period and field parity. Include borders
+//!     inside the aperture. CVBS, analog gamma, host presentation,
+//!     artificial upscaling and deinterlacing come after this tap. On
+//!     Anvil the equivalent tap is internal to the integrated part.
+//!     Extension inputs or encoder key flags that alter the stock
+//!     interface require U-1042/U-1044 evidence and a versioned
+//!     extension to the representation. \[1]\[2]\[8]\[16]\[17]
+//!
+//! # Known unknowns
+//!
+//! - U-1025 — Revision-specific MADAM register, fence and MMU decode.
+//! - U-1026 — CPU RAM row and wait timing across access types.
+//! - U-1027 — Refresh phase and row/plane routing.
+//! - U-1028 — CEL list edge cases and skipped state.
+//! - U-1029 — Packed row boundaries and low-depth LRFORM.
+//! - U-1030 — PLUT loads and decoder edge cases.
+//! - U-1031 — PIXC arithmetic and V/H substitution edge cases.
+//! - U-1032 — CEL corner precision, clipping and write ties.
+//! - U-1033 — CEL fetch, render and pause latency.
+//! - U-1034 — RAM write and SAM/CPU/DMA visibility edges.
+//! - U-1035 — Matrix banking, rounding and exceptional arithmetic.
+//! - U-1036 — Matrix operation timing and uncommon commands.
+//! - U-1037 — DMA register masks, reload and completion semantics.
+//! - U-1038 — Grant ties and PBUS serial completion.
+//! - U-1039 — SPORT gate timing and SAM semantics.
+//! - U-1040 — VDL zero persistence, fetch phase and control latches.
+//! - U-1041 — Cornerweight interpolation coefficients and rounding.
+//! - U-1042 — Bypass PRNG and SlipStream/key behavior.
+//! - U-1043 — Raster apertures and parity boundaries.
+//! - U-1044 — Integrated and external video routing and native tap.
+//!
+//! # References
+//!
+//! 1. Panasonic, [FZ-1 Technical Guide](https://3dodev.com/_media/documentation/manuals/panasonic_fz-1_-_technical_guide_us.pdf),
+//!    pp. 1-1, 3-1–3-5 and Appendix A. [FZ-1 Service Manual](https://3dodev.com/_media/documentation/manuals/panasonic_fz-1_-_service_manual.pdf),
+//!    §§1-4–1-5, and [Main Logic Board supplement](https://3dodev.com/_media/documentation/manuals/panasonic_fz-1_-_service_manual_supplement_-_main_logic_board.pdf),
+//!    schematic and parts list. Official retail board evidence.
+//! 2. The 3DO Company, [Opera Hardware Specification](https://3dodev.com/_media/documentation/hardware/opera/opera_-_specification_1993-08-18_.pdf),
+//!    scan with 1993-11-16 footer. §§2.2–2.5 (pp. 15–29), 3.1–3.3
+//!    (pp. 30–38), 3.6–3.9 (pp. 44–69), 3.11 (pp. 69–73),
+//!    3.15–3.18 (pp. 78–95), 3.20–3.21 (pp. 102–103), appendix
+//!    performance and errata (pp. 117–120). Official design evidence,
+//!    including provisional and superseded material.
+//! 3. The 3DO Company, [Opera Hardware Addresses](https://3dodev.com/_media/documentation/hardware/opera/opera_-_hardware_addresses_1993-10-20_.pdf),
+//!    scan with 1993-11-16 footer, §§2.1–2.3 pp. 7–21 and CLIO interrupt
+//!    and DSPP register chapters. Official revision-specific map.
+//! 4. The 3DO Company, Portfolio 2.5 Graphics Programmer's Guide,
+//!    [CEL pipeline](https://ext.3dodev.com/3DO/Portfolio_2.5/OnLineDoc/DevDocs/ppgfldr/ggsfldr/gpgfldr/3gpga.html),
+//!    [CCB and PIXC](https://ext.3dodev.com/3DO/Portfolio_2.5/OnLineDoc/DevDocs/ppgfldr/ggsfldr/gpgfldr/5gpgc.html),
+//!    and [Pixel decoder](https://ext.3dodev.com/3DO/Portfolio_2.5/OnLineDoc/DevDocs/ppgfldr/ggsfldr/gpgfldr/3gpgc.html).
+//! 5. The 3DO Company, [US 5,502,462, Display list management](https://patents.google.com/patent/US5502462A/en),
+//!    Fig. 1B and tables 5–8. Patent describes design intent.
+//! 6. 3DO Development Repo, [VDLP](https://www.3dodev.com/documentation/hardware/opera/vdlp)
+//!    and [NTSC vs PAL](https://www.3dodev.com/documentation/hardware/opera/ntsc_vs_pal).
+//!    Crosswalk of patent, SDK and community observations.
+//! 7. [Opera libretro at ad9d717a44076282f059830ddf52f716bbd844d2](https://github.com/libretro/opera-libretro/tree/ad9d717a44076282f059830ddf52f716bbd844d2),
+//!    `libopera/opera_madam.c:61–247` (CEL fields),
+//!    `libopera/opera_madam.c:399–563` (registers, busy estimate),
+//!    `libopera/opera_madam.c:821–1140` (layout and matrix),
+//!    `libopera/opera_madam.c:1189–1486` (list and PBUS),
+//!    `libopera/opera_madam.c:1507–2006` (decoder and PIXC),
+//!    `libopera/opera_madam.c:2016–2869` (rows, LRFORM),
+//!    and `libopera/opera_madam.c:2892–3687` (projection paths).
+//! 8. [MAME at 043dda967f580d5d926124c2f866b9e5ce46f663](https://github.com/mamedev/mame/tree/043dda967f580d5d926124c2f866b9e5ce46f663/src/mame/misc),
+//!    `src/mame/misc/3do.cpp:149–166,428–475,538–540,577–607`,
+//!    `src/mame/misc/3do_madam.h:110–145`,
+//!    `src/mame/misc/3do_madam.cpp:142–456,468–595,605–733,744–785,2359–2477`,
+//!    and `src/mame/misc/3do_amy.cpp:39–167`.
+//! 9. Opera at the same pin, `libopera/opera_vdlp.c:27–201,254–400,646–795,826–895`,
+//!    `libopera/opera_region.c:6–68`, `libopera/opera_timing.h:4–8`,
+//!    and `libopera/opera_clio.c:376–459`.
+//! 10. The 3DO Company, Portfolio 2.5,
+//!     [SPORT transfer scheduling](https://3dodev.com/documentation/development/opera/pf25/ppgfldr/ggsfldr/gpgfldr/sport_transfers_to_the_frame_buffer)
+//!     and [copy, clone and fill](https://3dodev.com/documentation/development/opera/pf25/ppgfldr/ggsfldr/gpgfldr/refreshing_backgrounds_with_sport_transfers).
+//! 11. Opera at the same pin, `libopera/opera_sport.c:39–208`,
+//!     `libopera/opera_arm.c:2034–2105`.
+//! 12. 3DO Development Repo, [MADAM](https://3dodev.com/documentation/hardware/opera/madam),
+//!     [memory mappings](https://www.3dodev.com/documentation/hardware/opera/memory_mappings),
+//!     and [terminology](https://www.3dodev.com/documentation/terminology_and_specifications).
+//! 13. The 3DO Company, [US 5,572,235, Method and apparatus for processing
+//!     image data](https://patents.google.com/patent/US5572235A/en),
+//!     Figs. 3–4 and the CCB load and image area processing descriptions.
+//! 14. TopEmu [M-3DO decision D1](https://plans.paulo.dev/p/m-3do-3do-interactive-multiplayer-cf4ba76b)
+//!     and [reference settings](../../../docs/process/CLEAN-ROOM.md).
+//!     At the Opera pin `libretro_core_options.c` exposes no historical
+//!     per-title toggles. Keep Crash 'n Burn, DinoPark Tycoon, Microcosm,
+//!     Alone in the Dark and Samurai Shodown overrides off on revisions
+//!     that expose them. Stock CPU/CEL speed, stock matrix and CLUT paths
+//!     and a fixed seed apply to future comparison traces.
+//! 15. Panasonic, [FZ-1 Service Manual, NTSC/PAL clock tree](https://markfixesstuff.com/wp-content/uploads/2026/11/Panasonic-3DO-FZ-1-Service-Manual.pdf#page=7),
+//!     §1-5. PAL dot/line count is derived from the published pixel clock
+//!     and standard line cadence.
+//! 16. TopEmu [ADR-0005](../../../docs/adr/0005-presentation-enhancement-integrity.md),
+//!     §§3.1, 6, and `crates/top-bus/src/av.rs:7`.
+//! 17. Panasonic, [FZ-10 European Service Manual](https://3dodev.com/_media/documentation/manuals/panasonic_fz-10_-_service_manual_eu.pdf),
+//!     IMD9504003C2, system block description and Anvil pinout.
+//!
+//! **Provenance and separation.** Research consulted public copies of
+//! vendor manuals, SDK documentation, patents, and the pinned Opera and
+//! MAME source listed above. Source inspection only, with no emulator
+//! runs or console measurements. FreeDO/4DO and Phoenix were not used as
+//! independent evidence. The author of this spec will not implement
+//! MADAM or the VDLP behaviour covered here. Implementation proceeds
+//! from this spec and project tests under the clean-room policy.
+
+#![no_std]
+#![forbid(unsafe_code)]
+#![deny(clippy::float_arithmetic)]

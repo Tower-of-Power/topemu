@@ -24,12 +24,15 @@ struct Seen {
 
 fn pass(bridge: &mut UiBridge, time: f64, events: Vec<UiEvent>) -> Seen {
     let mut seen = Seen::default();
-    let _ = bridge.run(UiInput { time, ..INPUT }, events, |ui| {
-        seen.actions = top_ui::pad_actions(ui.ctx());
-        seen.glyphs = top_ui::pad_glyphs(ui.ctx());
-        seen.enter = ui.input(|i| i.key_pressed(Key::Enter));
-        seen.escape = ui.input(|i| i.key_pressed(Key::Escape));
-    });
+    bridge
+        .run(UiInput { time, ..INPUT }, events, |ui| {
+            seen.actions = top_ui::pad_actions(ui.ctx());
+            seen.glyphs = top_ui::pad_glyphs(ui.ctx());
+            seen.enter = ui.input(|i| i.key_pressed(Key::Enter));
+            seen.escape = ui.input(|i| i.key_pressed(Key::Escape));
+        })
+        .textures
+        .clear();
     seen
 }
 
