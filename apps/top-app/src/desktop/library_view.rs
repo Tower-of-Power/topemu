@@ -595,7 +595,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
 
     /// Whether the library or Recently played lists this file, so a
     /// launch-failure dialog can offer to remove it (UX-A5).
-    pub(super) fn lists_source(&mut self, source: &top_content::Source) -> bool {
+    pub(super) fn lists_source(&self, source: &top_content::Source) -> bool {
         self.recent_xband.values().any(|recent| recent == source)
             || self
                 .library
@@ -618,6 +618,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             return;
         }
         if self.library.forget_file(&source.path) {
+            // A scanned XBAND modem may also be remembered as recently
+            // played; clear that too, or it comes back as a recent-only
+            // "(file missing)" row.
+            self.forget_xband_recent(source);
             self.publish_library();
         }
     }

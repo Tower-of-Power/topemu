@@ -12,11 +12,6 @@ library-first-run-add-folder = Add folder…
 # Context: Accessible name of the game list, also when it is empty. Read by screen readers only.
 library-collection = Game collection
 
-## Library controls. Migrated in UX-B2.
-
-# Context: Library toolbar button that rescans every library folder. Room: ~12 characters.
-library-refresh = Refresh
-
 ## ROM hacks: fan-made versions of a game. Never the emulator's own
 ## approximations, which are Accuracy workarounds (UX-A2).
 

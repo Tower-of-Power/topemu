@@ -325,6 +325,12 @@ impl Panel<'_> {
         let slot = self.id.with("tabs");
         let selected = self.state.tab;
         ui.horizontal_wrapped(|ui| {
+            // Five labels at 12 px semibold measure about 237 px; with the
+            // compact padding (5 x 12 px) and 4 px gaps the row needs about
+            // 313 px, so it stays on one line in the default 360 px sidebar
+            // (336 px inner) with room for a scrollbar. Dragged to its
+            // narrowest, the row may wrap (UX-A5).
+            ui.spacing_mut().item_spacing.x = space::XS;
             ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
                 node.set_role(egui::Role::TabList);
                 node.set_label("Game details sections");

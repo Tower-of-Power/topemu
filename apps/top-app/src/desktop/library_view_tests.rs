@@ -667,7 +667,7 @@ fn library_soundtrack_opens_and_stops_without_a_running_game() {
         })
     };
     let frame = pass(&mut app, vec![]).0;
-    pass(&mut app, vec![click(&frame, Role::Tab, "Music")]);
+    pass(&mut app, vec![click(&frame, Role::Tab, "Soundtrack")]);
     wait_for("the soundtrack list", || {
         app.poll_choices();
         pass(&mut app, vec![]).0.accessibility.unwrap().nodes.iter()
