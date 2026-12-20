@@ -1500,7 +1500,7 @@ pub(crate) fn gb_beam_position(system: &System<Gb>) -> BeamPosition {
         frame: beam.frame,
         line: u16::from(beam.line),
         clock: beam.dot,
-        held: system.gb_dma().vram.holding_cpu(),
+        held: system.gb_dma().vram.next_tick_at != u64::MAX,
     }
 }
 
@@ -1770,7 +1770,8 @@ fn apply_transcript_changes(
     undo: bool,
 ) -> Result<(), DebugError> {
     // Phase 1: verify exact state match before applying any byte or register.
-    let mut reg_target = (system.gb_registers(), system.gb_ime());
+    let before_ime = system.gb_ime();
+    let mut reg_target = (system.gb_registers(), before_ime);
     let mut has_reg = false;
     for change in changes {
         match change {
@@ -1837,7 +1838,10 @@ fn apply_transcript_changes(
     }
     if has_reg {
         system
-            .gb_debug_poke_registers(reg_target.0, Some(reg_target.1))
+            .gb_debug_poke_registers(
+                reg_target.0,
+                (reg_target.1 != before_ime).then_some(reg_target.1),
+            )
             .map_err(map_mutation_error)?;
     }
     Ok(())

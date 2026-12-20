@@ -1357,7 +1357,8 @@ impl System<Gb> {
         observer.begin_pass(GbPass::Armed, from.edge, pass_horizon.edge);
         self.machine.begin_provisional();
         let cut_edge = {
-            let mut run = Execution::new_reference(&mut Play, pass_horizon, table);
+            let mut play = Play;
+            let mut run = Execution::new_reference(&mut play, pass_horizon, table);
             if let Some(writer) = output.as_deref_mut() {
                 self.machine.sys.advance_observed::<Play, _, true>(
                     &mut run,
@@ -1400,7 +1401,8 @@ impl System<Gb> {
             }
             observer.begin_pass(GbPass::Retain, from.edge, cut_edge);
             self.machine.begin_provisional();
-            let mut retain = Execution::new_reference(&mut Play, cut, table);
+            let mut play = Play;
+            let mut retain = Execution::new_reference(&mut play, cut, table);
             if let Some(writer) = output.as_deref_mut() {
                 self.machine.sys.advance_observed::<Play, _, true>(
                     &mut retain,
@@ -1528,7 +1530,8 @@ impl System<Gb> {
         let table = Gb::table(crate::TableKind::Fast);
         observer.begin_pass(GbPass::Ties, cut.edge, cut.edge + 1);
         self.machine.begin_provisional();
-        let mut instant = Execution::new_reference(&mut Play, Time::gb(cut.edge + 1), table);
+        let mut play = Play;
+        let mut instant = Execution::new_reference(&mut play, Time::gb(cut.edge + 1), table);
         self.machine.sys.advance_observed::<Play, _, true>(
             &mut instant,
             cut.edge,

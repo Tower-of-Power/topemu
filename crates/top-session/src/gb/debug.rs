@@ -5,7 +5,7 @@
 
 use alloc::{string::String, vec::Vec};
 use top_core::{
-    av::{FieldPrefix, FieldWriter, FrameSink, PcmBatch, PixelCode, Ratio, Span},
+    av::{FieldPrefix, FieldWriter, FrameSink, PcmBatch, PixelCode, Span},
     gb::{
         GbCollectorFlags, GbDebugOutcome, GbFrameWorkspace, GbMemoryRegion, GbObservedEvent,
         GbRetain,
@@ -37,7 +37,7 @@ struct StagedAv<'a, 'b> {
     video: &'a mut FieldWriter<'b>,
     pcm: Vec<[i16; 2]>,
     first_pcm: Option<u64>,
-    pcm_rate: Option<Ratio>,
+    pcm_rate: Option<u32>,
     discontinuous: bool,
 }
 
@@ -96,21 +96,23 @@ impl FrameSink for StagedAv<'_, '_> {
 }
 
 impl GbRetain for StagedAv<'_, '_> {
-    type Mark = (FieldPrefix, usize, Option<u64>, bool);
+    type Mark = (FieldPrefix, usize, Option<u64>, Option<u32>, bool);
 
     fn mark(&self) -> Self::Mark {
         (
             self.video.prefix(),
             self.pcm.len(),
             self.first_pcm,
+            self.pcm_rate,
             self.discontinuous,
         )
     }
 
-    fn resume(&mut self, (prefix, pcm_len, first, disc): Self::Mark) {
+    fn resume(&mut self, (prefix, pcm_len, first, rate, disc): Self::Mark) {
         self.video.resume(prefix);
         self.pcm.truncate(pcm_len);
         self.first_pcm = first;
+        self.pcm_rate = rate;
         self.discontinuous = disc;
     }
 }

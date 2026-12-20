@@ -541,6 +541,6 @@ mod tests {
         );
         assert_eq!(parse_banked_address("$0150"), Some((None, 0x0150)));
         assert_eq!(parse_banked_address("FF44"), Some((None, 0xff44)));
-        assert_eq!(parse_banked_address("bad"), None);
+        assert_eq!(parse_banked_address("xyz"), None);
     }
 }

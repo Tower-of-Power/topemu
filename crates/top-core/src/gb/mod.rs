@@ -1914,6 +1914,7 @@ impl Machine {
                 && let Completion::Acknowledge(irq_bit) = completion
                 && let Some(obs) = observer.as_deref_mut()
             {
+                // SM83 `dispatch_low` already updated `registers().pc` to `0x40 + 8 * irq_bit` during `complete()`.
                 obs.on_interrupt(at, irq_bit, self.cpu.registers().pc);
             }
             if !was_halted && matches!(self.cpu.dormant(), Some(Dormant::Halted)) {

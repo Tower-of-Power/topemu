@@ -260,7 +260,9 @@ impl GbExpression {
     /// Evaluate the compiled expression against a side-effect-free context.
     ///
     /// # Errors
-    /// Reports division by zero, byte-budget exhaustion, or missing access operands.
+    /// Reports division by zero, byte-budget exhaustion, or [`Unavailable::NotCaptured`]
+    /// when `AccessValue` is evaluated outside a memory-access event (`AccessAddr`
+    /// defaults to `PC`).
     pub fn evaluate(&self, ctx: &GbExpressionContext<'_>) -> Result<i64, Diagnostic<Unavailable>> {
         let mut budget = MAX_PEEK_BYTES;
         self.eval(self.nodes.len() - 1, ctx, &mut budget)
