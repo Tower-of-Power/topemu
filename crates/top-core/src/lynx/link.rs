@@ -366,7 +366,11 @@ impl Stateful for LynxLinkMachine {
 
     fn validate_cut(s: &Self::Scalars, config: &Self::Config, cut: Time) -> Result<(), StateError> {
         s.validate_link(config)?;
+        // Sample n - 1 closes at floor(n * 1000 / 3). A closure on the
+        // exclusive cut itself must still be pending on both seats.
+        let pcm_index = (u128::from(cut.edge) * 3).saturating_sub(1) / 1000;
         if !LynxTimebase.is_live(cut)
+            || u128::from(s.seats[0].pcm_index()) != pcm_index
             || s.link.pending_edge.is_some_and(|edge| edge != cut.edge)
             || s.link
                 .panels
