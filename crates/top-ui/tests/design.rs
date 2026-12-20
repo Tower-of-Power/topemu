@@ -4628,10 +4628,13 @@ fn neogeo_library_and_version_picker_gallery() {
         },
     ]);
     let mut gallery = gallery();
+    gallery.page([], |ui| {
+        list.show(ui);
+    });
     let state = gallery.see().page([], |ui| {
         list.show(ui);
     });
-    state.node(Role::Label, "SNK - Neo Geo");
+    state.node(Role::Button, "SNK - Neo Geo, 2 games");
     state.node(Role::Label, "Runnable");
     state.dump("neogeo-library");
 }
@@ -4706,6 +4709,9 @@ fn neogeo_manager_gallery() {
         library_games: Vec::new(),
     };
     let mut gallery = gallery();
+    gallery.page([], |ui| {
+        manager.show(ui.ctx(), &model);
+    });
     let state = gallery.see().page([], |ui| {
         manager.show(ui.ctx(), &model);
     });

@@ -337,13 +337,18 @@ impl SoundPlayer {
     /// Convenience helper: advance until `count` 48 kHz stereo pairs have been
     /// emitted, returning `(canonical_pcm, preview_pcm)`.
     pub fn render_samples(&mut self, count: usize) -> (Vec<[i16; 2]>, Vec<[i16; 2]>) {
+        if count == 0 {
+            return (Vec::new(), Vec::new());
+        }
         let mut canonical = Vec::with_capacity(count);
         let mut preview = Vec::with_capacity(count);
         let pair = self.output_pair_ticks();
-        let target_index = self
+        // Both mixers emit sample zero at tick zero. The exclusive cut is one
+        // tick past the last requested sample.
+        let last_index = self
             .mixer_index()
-            .saturating_add(u64::try_from(count).unwrap_or(u64::MAX));
-        let target_tick = target_index.saturating_mul(pair).saturating_add(1);
+            .saturating_add(u64::try_from(count - 1).unwrap_or(u64::MAX));
+        let target_tick = last_index.saturating_mul(pair).saturating_add(1);
         let ticks = target_tick.saturating_sub(self.cut);
         self.advance(
             ticks,

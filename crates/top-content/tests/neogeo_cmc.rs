@@ -269,7 +269,7 @@ fn neo_import_accepts_already_normalized_cmc_regions_without_retransforming() {
     let s_norm = vec![0x22_u8; 32];
     let m1_norm = vec![0x33_u8; 16];
     let va_norm = vec![0x44_u8; 8];
-    let c_norm = vec![0x55_u8; 64];
+    let c_norm = vec![0x55_u8; 128];
 
     let lines = [
         "R\tneogeo.cmcneo.r1\tcmcneo\t\t\trunnable\tstandard\t0\t257\t\tcmc50-m1,cmc50-c-00,cmc-s-32\t\t\tdraft"
@@ -282,8 +282,8 @@ fn neo_import_accepts_already_normalized_cmc_regions_without_retransforming() {
         step("m1.m1", &m1_norm, "Copy:0:16"),
         format!("G\tVA\t8\t{}", sha256_hex(&va_norm)),
         step("v1.v1", &va_norm, "Copy:0:8"),
-        format!("G\tC\t64\t{}", sha256_hex(&c_norm)),
-        step("c1.c1", &c_norm, "Copy:0:64"),
+        format!("G\tC\t128\t{}", sha256_hex(&c_norm)),
+        step("c1.c1", &c_norm, "Copy:0:128"),
     ];
     let catalogue = Catalogue::parse(&lines.join("\n")).unwrap();
     let loader = Importer::new(&catalogue);

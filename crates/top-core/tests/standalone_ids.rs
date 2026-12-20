@@ -635,19 +635,7 @@ fn neogeo_chunk_layouts() {
         layout::<top_core::neogeo::Upd4990a>(),
         0xf185_1834_50f8_b4fd
     );
-    // I-NG-LINK1: the cartridge multi-play link window (NGCR v2).
-    // TODO(M-NG cleanup pass): replace 0 with the computed layout::<CartLink>() digest.
-    assert_eq!(layout::<top_core::neogeo::CartLink>(), 0);
-    // TODO(M-NG cleanup pass): pin layout digests for I-NG-PROT1 / I-NG-PVC1 / I-NG-SMA1 / I-NG-CARTRAM / I-NG-SLOTS1 / I-NG-PAD2 types:
-    // layout::<top_core::neogeo::ProCt0>()
-    // layout::<top_core::neogeo::Kof98Overlay>()
-    // layout::<top_core::neogeo::MslugxSerial>()
-    // layout::<top_core::neogeo::PvcDevice>()
-    // layout::<top_core::neogeo::SmaDevice>()
-    // layout::<top_core::neogeo::ProtectionState>()
-    // layout::<top_core::neogeo::VlinerIo>()
-    // layout::<top_core::neogeo::slots::SlotDisplays>()
-    // layout::<top_core::neogeo::Peripherals>()
+    neogeo_cart_device_chunk_layouts();
     // I-NG-OPNB2: the cartridge chip is OPNB v2 (it adds the ADPCM-B voice) and
     // the Neo Geo CD chunk is still v1 with its old layout digest.
     assert_eq!(
@@ -668,13 +656,50 @@ fn neogeo_chunk_layouts() {
     );
 }
 
-// TODO(M-NG cleanup pass): fill in the layout digests for ProCt0, Kof98Overlay,
-// MslugxSerial, PvcDevice, SmaDevice, ProtectionState, VlinerIo, SlotDisplays
-// and Peripherals, append NGCT v6 (`4e474354 6 <digest>`), NGMV v2
-// (`4e474d56 2 <digest>`) and NGCR v5 (`4e474352 5 <digest>`) to `schema.lock`,
-// fill GATE #1161 goldens, and remove this `#[ignore]`.
+fn neogeo_cart_device_chunk_layouts() {
+    use top_state::file::layout;
+
+    // I-NG-LINK1: the cartridge multi-play link window (NGCR v2).
+    assert_eq!(
+        layout::<top_core::neogeo::CartLink>(),
+        0x5d48_b05d_66de_8786
+    );
+    assert_eq!(layout::<top_core::neogeo::ProCt0>(), 0xfa5e_5b48_ca3d_4118);
+    assert_eq!(
+        layout::<top_core::neogeo::Kof98Overlay>(),
+        0xae34_51e6_4aa6_6a6a
+    );
+    assert_eq!(
+        layout::<top_core::neogeo::MslugxSerial>(),
+        0x0b57_7b0f_fa09_4b67
+    );
+    assert_eq!(
+        layout::<top_core::neogeo::PvcDevice>(),
+        0x4d97_ccd7_961f_fec5
+    );
+    assert_eq!(
+        layout::<top_core::neogeo::SmaDevice>(),
+        0xe993_cbec_2b3b_f551
+    );
+    assert_eq!(
+        layout::<top_core::neogeo::ProtectionState>(),
+        0xc62c_567e_a6b3_c743
+    );
+    assert_eq!(
+        layout::<top_core::neogeo::VlinerIo>(),
+        0xb97f_178f_3737_0480
+    );
+    assert_eq!(
+        layout::<top_core::neogeo::slots::SlotDisplays>(),
+        0xbe2b_e580_6a61_6a9d
+    );
+    assert_eq!(
+        layout::<top_core::neogeo::Peripherals>(),
+        0x0b3c_f286_1f14_6dfd
+    );
+}
+
 #[test]
-#[ignore = "M-NG cleanup pass: refill goldens"]
 fn neogeo_cartridge_chunk_and_run_identity() {
     use top_core::neogeo::{Board, NeoGeo};
 
@@ -707,34 +732,34 @@ fn neogeo_cartridge_chunk_and_run_identity() {
         assert_eq!(runs[1], runs[2], "{board:?}");
         // The table fingerprint was derived by an independent XXH64 that first
         // reproduced the locked NGCD fingerprint 0xee55_c4ad_52ef_b11c.
-        // The observation digest and the File hash are produced by the run;
-        // the zeros are the gate's fill-in.
         assert_eq!(runs[0].0, 0xde79_b410_3302_06fe, "{board:?} table");
         run_identity.push((board, runs[0].1, runs[0].2));
     }
-    eprintln!("GATE #1161 run identity (board, observation, file) = {run_identity:?}");
     // Configuration fingerprints were derived from the fixture bytes with
-    // SHA-256, in the boot order. The schema digest is the positional layout
-    // and is filled at the gate. NGCT/NGCR continuity is the boot-file round trip.
+    // SHA-256, in the boot order. The schema digest is the positional layout.
+    // NGCT/NGCR continuity is checked by the boot-file round trip.
     let (mvs, aes) = (
         neogeo_fixture(Board::Mvs).neogeo_state_identity(),
         neogeo_fixture(Board::Aes).neogeo_state_identity(),
     );
     assert_ne!(mvs.0, aes.0);
-    assert_eq!((mvs.1, aes.1), (8, 8));
+    assert_eq!((mvs.1, aes.1), (9, 9));
     let boot_files = [Board::Mvs, Board::Aes].map(neogeo_boot_file);
-    eprintln!(
-        "GATE #1161 schema MVS={:#x} AES={:#x} boot-file={boot_files:?}",
-        mvs.2, aes.2
-    );
     let runs: Vec<_> = run_identity
         .iter()
         .map(|(_, obs, file)| (*obs, *file))
         .collect();
     assert_eq!(
         (runs[0], runs[1], mvs.2, aes.2, boot_files[0], boot_files[1]),
-        ((0, 0), (0, 0), 0, 0, 0, 0),
-        "GATE #1161: replace the zeros with the printed values, in order: MVS observation, MVS File, AES observation, AES File, MVS schema, AES schema, MVS boot file, AES boot file"
+        (
+            (0xea83_4658_d3a9_00e7, 0x792a_28fe_213a_90b1),
+            (0xb640_0895_e01f_735d, 0xa585_301c_9e12_df14),
+            0xbf0c_2322_6f22_d948,
+            0x5be5_1d3a_3296_98d1,
+            0xf5b7_ee54_2e4b_7fb4,
+            0x7038_0e5e_42fc_1093
+        ),
+        "GATE #1161 Neo Geo identity"
     );
 }
 
@@ -742,10 +767,7 @@ fn neogeo_cartridge_chunk_and_run_identity() {
 /// sealed RTC seed, an initial backup image) is one identity; its File of a
 /// fixture run restores to a machine that runs on to the same File, and the
 /// same run is equal across Fast, Exact and Audit.
-///
-/// TODO(M-NG cleanup pass): unignore once `NGCR` v4 is appended to `schema.lock`.
 #[test]
-#[ignore = "M-NG cleanup pass: refill goldens"]
 fn neogeo_cabinet_boot_inputs_are_continuous_across_a_file() {
     use top_core::neogeo::{Board, Cabinet, CabinetBoot, Calendar, Fit, RtcPolicy, Upd4990a};
 
@@ -852,10 +874,7 @@ fn neogeo_cabinet_boot_inputs_are_continuous_across_a_file() {
 /// switch and initial 2 KiB image) are not part of machine identity on either
 /// AES or MVS, so a File saved with a card restores into a machine booted
 /// without one and runs identically across Fast, Exact and Audit.
-///
-/// TODO(M-NG cleanup pass): unignore once `NGCR` v4 is appended to `schema.lock`.
 #[test]
-#[ignore = "M-NG cleanup pass: refill goldens"]
 fn neogeo_card_boot_inputs_are_continuous_across_a_file() {
     use top_core::neogeo::{Board, CabinetBoot, CardBoot, MemoryCard};
 
