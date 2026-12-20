@@ -297,3 +297,59 @@ option-guest-diagnostics = Homebrew-Diagnose
 
 # Context: Audio tab, the Enhanced PSG sound enhancement; "Enhanced PSG" is a feature name. Room: ~28 characters.
 option-sms-enhanced-psg = Enhanced PSG (Verbesserung)
+
+## Game Boy / Game Boy Color settings.
+
+option-gb-model = Hardwaremodell
+    .help = Automatisch startet Game-Boy-Color- und Dual-Spiele auf CGB sowie Schwarzweiß-Spiele auf DMG.
+option-gb-model-auto = Automatisch
+option-gb-model-dmg = Game Boy (DMG-B)
+option-gb-model-mgb = Game Boy Pocket (MGB)
+option-gb-model-cgb = Game Boy Color (CGB-E)
+option-gb-model-agb = Game Boy Advance (AGB)
+option-gb-model-dmg0 = Game Boy (DMG-0, früh)
+option-gb-model-cgb0 = Game Boy Color (CGB-0, früh)
+
+option-gb-prefer-cgb = Game Boy Color bevorzugen
+    .help = Startet bei automatischem Hardwaremodell auch Schwarzweiß-Spiele auf dem Game Boy Color mit DMG-Einfärbung.
+
+option-gb-boot-mode = Boot-ROM
+    .help = Automatisch nutzt ein geprüftes offizielles Boot-ROM, falls vorhanden, und sonst das offene Boot-ROM oder die Übergabe.
+option-gb-boot-mode-auto = Automatisch (offiziell falls vorhanden, sonst offen)
+option-gb-boot-mode-official = Offizielles Boot-ROM erforderlich
+option-gb-boot-mode-open = Offenes Boot-ROM
+option-gb-boot-mode-fast = Schnellstart (Intro überspringen)
+
+option-gb-power-on-random = Einschalt-Zufallsdaten
+    .help = Entwickleroption: nutzt bei jedem Kaltstart einen frischen Zufalls-Seed für uninitialisiertes RAM statt des deterministischen Standards.
+
+option-gb-run-ahead = Run-ahead
+    .help = Verringert Eingabeverzögerung durch spekulatives Vorrechnen von ein oder zwei Bildern. Im Hardcore-Modus deaktiviert.
+option-gb-run-ahead-0 = Aus
+option-gb-run-ahead-1 = Ein Bild
+option-gb-run-ahead-2 = Zwei Bilder
+
+option-gb-palette = DMG-Palette
+    .help = Farbpalette für die monochrome Game-Boy-Ausgabe.
+option-gb-palette-auto = Automatisch (nach Konsole)
+option-gb-palette-green = Klassisches DMG-Grün
+option-gb-palette-pocket = Pocket-Grau
+option-gb-palette-amber = Warmes Bernstein
+option-gb-palette-classic = Klassisches Oliv
+option-gb-palette-custom = Benutzerpalette
+
+option-gb-lcd-correction = LCD-Farbkorrektur
+    .help = Ganzzahlige Farbmatrix passend zu reflektiven Game-Boy-Color- oder Game-Boy-Advance-Displays.
+option-gb-lcd-correction-off = Aus
+option-gb-lcd-correction-cgb = Game Boy Color
+option-gb-lcd-correction-agb = Game Boy Advance
+
+option-gb-lcd-blend = Bildüberblendung
+    .help = Ganzzahlige Festkomma-Überblendung für LCD-Flackereffekte ohne Host-Fließkommazahlen.
+option-gb-lcd-blend-off = Aus
+option-gb-lcd-blend-quarter = 25%
+option-gb-lcd-blend-half = 50%
+option-gb-lcd-blend-three-quarters = 75%
+
+option-shader-for-gb = LCD-Darstellung
+    .help = Eine Vorgabe über dem Spielbild, nie über Menüs. Benötigt OpenGL; sonst wird das Bild direkt gezeichnet. DMG-Palette, Farbkorrektur und Überblendung sind eigene Optionen auf dieser Seite.

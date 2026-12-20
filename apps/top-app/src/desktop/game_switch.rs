@@ -641,6 +641,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
     }
     pub(super) fn close(&mut self) -> io::Result<()> {
+        self.rumble = (0, 0);
         self.input.release_sc_capture();
         if self.loading.is_some()
             || self.import.is_some()

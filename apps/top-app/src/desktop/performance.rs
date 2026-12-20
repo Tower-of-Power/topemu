@@ -110,6 +110,7 @@ impl System {
             Stage::Scheduler if matches!(self, Self::Ngcd | Self::NeoGeo) => "Scheduler loop",
             Stage::Scheduler if matches!(self, Self::Atari2600) => "Console (6507, TIA, RIOT)",
             Stage::Scheduler if matches!(self, Self::Pocket) => "Console (scheduler, RTC, flash)",
+            Stage::Scheduler if matches!(self, Self::GameBoy) => "Console (SM83, PPU, APU)",
             _ => stage.label(),
         }
     }
