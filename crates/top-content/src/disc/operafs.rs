@@ -83,7 +83,7 @@
 //!
 //! # Behaviour and quirks
 //!
-//! 1. **Label placement and geometry** (Portfolio source, `official`).
+//! 1. **Label placement and geometry** (`official (vendor source)`).
 //!    The mount path starts with block 0 relative to the volume base, then
 //!    tries backups starting at block 225 and spaced 32786 device blocks
 //!    apart. The guest CD device expresses the ordinary base as 150
@@ -102,7 +102,7 @@
 //!    Conflicting plausible labels are ambiguous evidence. See [U-1069]
 //!    for alternate layouts and recovery observations. \[2]\[5]
 //!
-//! 2. **Block units and names** (Portfolio source, `official`). The
+//! 2. **Block units and names** (`official (vendor source)`). The
 //!    mastered optical block is normally 2048 bytes. The folio derives
 //!    volume-block-to-device-block and entry-block-to-volume-block ratios
 //!    from the corresponding block sizes. An avatar's start is addressed in
@@ -122,7 +122,7 @@
 //!    the Portfolio layout code and type constants. The survey describes
 //!    a little-endian FourCC conversion for its own reader. \[1]\[2]\[3]\[7]
 //!
-//! 3. **Directory walk** (Portfolio source, `official`). Use the first
+//! 3. **Directory walk** (`official (vendor source)`). Use the first
 //!    entry offset for each block and step by the fixed part plus the
 //!    entry's active avatar slots. After the last record in a block, use
 //!    the next link to find its successor. The last-in-directory marker
@@ -184,7 +184,7 @@
 //!    regions. Paths are guest paths rooted in this volume, even when a
 //!    name also exists on the host. \[1]\[2]\[3]\[5]
 //!
-//!    `official` (Portfolio source). The scheduler contains the above
+//!    `official (vendor source)`. The scheduler contains the above
 //!    interleave calculation, but the archived file-driver source disables
 //!    the compilation branch. Report uncertain interleaved ownership until
 //!    the layout/build is known, and continue indexing the documented

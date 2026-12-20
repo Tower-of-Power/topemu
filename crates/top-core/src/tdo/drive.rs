@@ -186,7 +186,7 @@
 //!    that profile. Use the Opera forms for its compatibility baseline.
 //!    The differences remain open for hardware confirmation in [U-1062].
 //!    \[1]\[4]\[5]
-//!    `official` (Portfolio source). Sense code values are 00 success,
+//!    `official (vendor source)`. Sense code values are 00 success,
 //!    01 retry recovered, 02 ECC recovered, 03 not ready, 04 TOC unreadable,
 //!    05 unrecovered read, 06 seek failure, 07 tracking failure, 08 RAM,
 //!    09 diagnostic failure, 0A focus, 0B spindle, 0C data path, 0D address,
@@ -285,7 +285,7 @@
 //!    access and full access times, 350 ms and 750 ms, describe typical
 //!    physical mechanism performance.
 //!    The FZ-10 is also rated 2x with a 32 KB buffer. \[1]\[7]\[9]
-//!    `official` (Portfolio source). The MEI driver can request 1x or 2x.
+//!    `official (vendor source)`. The MEI driver can request 1x or 2x.
 //!    The archived source selects 2x by default through a build option.
 //!    Its watchdog can refresh on data progress. The LCCD driver defaults
 //!    to 2x and uses 2x for TOC reads. Its early initialization has its own polling
@@ -315,7 +315,7 @@
 //!    an explicit ADR-0005 enhancement, included in savestate/movie/netplay
 //!    identity and ineligible for native integrity claims. \[11]
 //!
-//! 8. **Drive families** (Portfolio source, `official`). Native MEI and
+//! 8. **Drive families** (`official (vendor source)`). Native MEI and
 //!    the CR-563-compatible identification take different driver branches.
 //!    The latter can report an ASCII model ID and uses slower XBUS transfer
 //!    timing and emulated media-access signaling in the guest driver.
@@ -383,7 +383,7 @@
 //!     They do not prove optical provenance, capture of untouched subcode,
 //!     physical media behavior or guest boot authentication. \[7]\[11]\[13]\[14]
 //!
-//! 11. **Stock boot authentication (D11).** Portfolio source (`official`).
+//! 11. **Stock boot authentication (D11).** `official (vendor source)`.
 //!     Firmware DIPIR discovers the disc device and reads boot metadata
 //!     through the drive. It reads a volume label and a boot record table
 //!     (ROM tags). Records describe component locations, lengths and version
