@@ -319,10 +319,10 @@ impl BoardBus<'_> {
     pub(super) fn read(&mut self, m: &mut Machine, mut beat: BusBeat) -> u8 {
         if let Some(probe) = self.faults.as_deref_mut() {
             let sample = probe.sample(m, beat);
-            beat.data = m.read_from(beat.address, beat.source);
+            beat.data = m.read_from(beat.address, beat.at.edge, beat.source);
             probe.finish(m, beat, sample);
         } else {
-            beat.data = m.read_from(beat.address, beat.source);
+            beat.data = m.read_from(beat.address, beat.at.edge, beat.source);
         }
         (self.strobe)(beat);
         beat.data
