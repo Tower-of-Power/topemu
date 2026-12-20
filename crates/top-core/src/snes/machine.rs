@@ -17,6 +17,7 @@ use super::{
     witness::{BusSource, RasterWrite, Witness},
 };
 use crate::profile::{Hooks, Stage};
+use top_gsu::GsuScalars;
 use top_sdsp::Dsp;
 use top_spc700::SmpState;
 use top_sppu::{PixelSink, PpuCore, PpuRam};
@@ -85,6 +86,7 @@ pub struct Scalars {
     pub(super) dsp: Dsp,
     pub(super) ppu: PpuCore,
     pub(super) sa1: Option<Sa1Scalars>,
+    pub(super) gsu: Option<GsuScalars>,
 }
 
 pod_struct!(Scalars {
@@ -96,6 +98,7 @@ pod_struct!(Scalars {
     19 => apu_phase: ApuPhase, 20 => mixer: Mixer, 21 => smp: SmpState, 22 => dsp: Dsp,
     23 => witness: Witness, 24 => ppu: PpuCore,
     25 => sa1: Option<Sa1Scalars>,
+    27 => gsu: Option<GsuScalars>,
 });
 
 impl Default for Scalars {
@@ -126,6 +129,7 @@ impl Default for Scalars {
             dsp: Dsp::default(),
             ppu: PpuCore::cold(),
             sa1: None,
+            gsu: None,
         }
     }
 }
@@ -194,6 +198,7 @@ impl Machine {
                     );
                 }
                 0x2140..=0x217f => return self.apu.smp.cpu_port_read(reg),
+                0x3000..=0x34ff => return self.peek_gsu(address).unwrap_or(self.state.mdr),
                 0x2180 => {
                     return self
                         .wram
@@ -210,7 +215,30 @@ impl Machine {
                 _ => {}
             }
         }
-        self.cart.read(address).unwrap_or(self.state.mdr)
+        self.cart
+            .read(address, self.state.gsu.as_ref())
+            .unwrap_or(self.state.mdr)
+    }
+
+    fn peek_gsu(&self, address: u32) -> Option<u8> {
+        let gsu = self.state.gsu.as_ref()?;
+        let chip = self.cart.gsu.as_ref()?;
+        let register = chip.register(address)?;
+        Some(gsu.peek_host(&self.cart.gsu_bus()?, register, chip.revision.version()))
+    }
+
+    fn write_gsu(&mut self, address: u32, data: u8) -> Option<()> {
+        let gsu = self.state.gsu.as_mut()?;
+        let chip = self.cart.gsu.as_ref()?;
+        let register = chip.register(address)?;
+        let fast_multiplier = chip.revision.fast_multiplier();
+        gsu.write_host(
+            &mut self.cart.gsu_bus_mut()?,
+            register,
+            data,
+            fast_multiplier,
+        );
+        Some(())
     }
 
     fn cpu_io(&self, reg: u16) -> u8 {
@@ -281,6 +309,11 @@ impl Machine {
                 {
                     s.io.nmi = false;
                 }
+                0x3031 | 0x3431 => {
+                    if let Some(gsu) = &mut s.gsu {
+                        gsu.ack_irq();
+                    }
+                }
                 0x4211 => s.io.ack_irq(),
                 _ => {}
             }
@@ -316,6 +349,9 @@ impl Machine {
             let _ = self.wram.write(offset, &[data]);
         } else if system_bank(address) && (0x2000..=0x5fff).contains(&offset(address)) {
             let register = offset(address);
+            if (0x3000..=0x34ff).contains(&register) && self.write_gsu(address, data).is_some() {
+                return None;
+            }
             self.write_io(register, data, now, math_finished);
             if (0x2100..=0x2133).contains(&register) {
                 return self
@@ -323,8 +359,15 @@ impl Machine {
                     .witness
                     .record(self.state.raster, now, register, data, source);
             }
-        } else if let Some(Select::Sram(offset)) = self.cart.select(address) {
-            let _ = self.cart.sram.write(offset, &[data]);
+        } else if let Some(Select::Sram(offset)) = self.cart.select(address).filter(|_| {
+            !self
+                .state
+                .gsu
+                .as_ref()
+                .is_some_and(GsuScalars::ram_conflict)
+        }) {
+            let wrote = self.cart.sram.set(offset, data);
+            debug_assert!(wrote);
         }
         None
     }
@@ -432,7 +475,12 @@ impl Machine {
             self.reset(now);
             return;
         }
+        // Preserve the pre-edge IRQ sample. GSU writes then precede tied A-bus
+        // strobes, with host MMIO changing ownership for the next master edge.
         let mut lines = self.lines();
+        if let (Some(gsu), Some(mut chip_bus)) = (&mut self.state.gsu, self.cart.gsu_bus_mut()) {
+            gsu.tick(&mut chip_bus);
+        }
         self.tick_devices(now, video, hooks);
         if self.state.refresh_remaining != 0 {
             self.state.refresh_remaining -= 1;
@@ -590,7 +638,9 @@ impl Machine {
         let s = &self.state;
         InterruptLines {
             nmi: s.io.nmi_pending && !s.irq_lock,
-            irq: s.io.irq_pin || s.sa1.as_ref().is_some_and(Sa1Scalars::host_irq),
+            irq: s.io.irq_pin
+                || s.sa1.as_ref().is_some_and(Sa1Scalars::host_irq)
+                || s.gsu.as_ref().is_some_and(GsuScalars::irq),
             irq_lock: s.irq_lock,
             ..InterruptLines::default()
         }
@@ -604,6 +654,12 @@ impl Machine {
 
     fn reset(&mut self, now: u64) {
         let s = &mut self.state;
+        if let Some(gsu) = &mut s.gsu {
+            *gsu = GsuScalars::default();
+        }
+        if let Some(chip) = &mut self.cart.gsu {
+            chip.reset();
+        }
         s.cpu.reset();
         s.cycle = None;
         s.instruction_active = false;

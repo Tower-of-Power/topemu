@@ -65,6 +65,10 @@ pub trait DebugObserver {
     fn apu_execute(&self, _pc: u16) -> bool {
         false
     }
+    /// Pure pre-effect execute check at a Super FX instruction boundary.
+    fn gsu_execute(&self, _pc: u32) -> bool {
+        false
+    }
     /// Fired on an S-CPU `ValidProgramFetch` strobe with live pins and pre-instruction registers.
     fn cpu_fetch(
         &mut self,
@@ -205,6 +209,9 @@ impl DebugObserver for VideoObserver<'_> {
     fn apu_execute(&self, pc: u16) -> bool {
         self.inner.apu_execute(pc)
     }
+    fn gsu_execute(&self, pc: u32) -> bool {
+        self.inner.gsu_execute(pc)
+    }
     fn cpu_fetch(
         &mut self,
         at: Time,
@@ -281,6 +288,7 @@ pub struct StopReasons {
     pub pc: Option<u32>,
     pub apu_pc: Option<u16>,
     pub sa1_pc: Option<u32>,
+    pub gsu_pc: Option<u32>,
     pub apu_instruction_retired: Option<Time>,
     pub master: Option<Time>,
     pub apu: Option<Time>,
@@ -417,13 +425,21 @@ impl Machine {
             reasons.pc = self
                 .pending_pc(edge.edge)
                 .filter(|pc| request.pcs.contains(pc) || obs.cpu_execute(*pc));
-            if edge.edge & 1 != 0 && self.state.reset != Some(edge.edge) {
-                reasons.sa1_pc = self
+            if self.state.reset != Some(edge.edge) {
+                if edge.edge & 1 != 0 {
+                    reasons.sa1_pc = self
+                        .state
+                        .sa1
+                        .as_ref()
+                        .and_then(super::chips::sa1::Sa1Scalars::pending_pc)
+                        .filter(|pc| obs.sa1_execute(*pc));
+                }
+                reasons.gsu_pc = self
                     .state
-                    .sa1
+                    .gsu
                     .as_ref()
-                    .and_then(super::chips::sa1::Sa1Scalars::pending_pc)
-                    .filter(|pc| obs.sa1_execute(*pc));
+                    .and_then(top_gsu::GsuScalars::pending_pc)
+                    .filter(|pc| obs.gsu_execute(*pc));
             }
         }
         if apu {
@@ -449,7 +465,7 @@ impl Machine {
             && next.h == 0
     }
 
-    // The loop groups both exact clock domains at each shared instant.
+    // The loop groups both exact clock domains and ordered board phases at each shared instant.
     #[allow(clippy::too_many_lines)]
     fn run<H: Hooks>(
         &mut self,
@@ -489,6 +505,9 @@ impl Machine {
                 }
                 if reasons.sa1_pc == resume.reasons.sa1_pc {
                     reasons.sa1_pc = None;
+                }
+                if reasons.gsu_pc == resume.reasons.gsu_pc {
+                    reasons.gsu_pc = None;
                 }
             }
             if reasons != StopReasons::default() {

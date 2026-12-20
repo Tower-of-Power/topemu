@@ -9,10 +9,13 @@ are deferred to the consolidated [M-SNES epic #651] check.
 |---|---|
 | `snes-light-lorom` | Slow LoROM, a continuous 65C816 WRAM loop, a two-color Mode 1 BG and an SPC700 ARAM loop with one looping BRR voice. |
 | `snes-hdma-heavy` | The same CPU and SMP loops, a Mode 7 BG with fixed-color math, and four direct HDMA channels. The channels write CGRAM address, CGRAM data, horizontal scroll and brightness every visible line. All eight looping BRR voices feed the echo path with feedback and ARAM writeback enabled. |
-| `snes-sa1`, `snes-superfx` | Reserved until [#922] and [#926], respectively. |
+| `snes-sa1` | Reserved until [#922]. |
+| `snes-superfx` | Authored GSU-2 cache-resident graphics loop with alternating full-sliver plotting and planar readback in volatile Game Pak RAM, alongside the light LoROM video and audio workload. |
 
 Use the [authored fixture source] to generate a headerless cartridge in
-scratch. Export and run use the same generator.
+scratch. Export and run use the same generator. The Super FX workload is
+wired under [#926]. Live instruction-count measurement is deferred to
+the consolidated [M-SNES epic #651] check.
 
 ```sh
 top-bench snes-hdma-heavy --snes-export "$scratch/snes-hdma-heavy.sfc"
@@ -28,7 +31,8 @@ sha256sum "$scratch/snes-hdma-heavy.sfc"
   bsnes v115, and snes9x at a recorded build revision as a black box. The
   [Mesen2 oracle guide] documents cold boot and capture capabilities.
 - Use identical exported cartridge bytes, cold power-on, zero-filled RAM,
-  stock IPL, no SRAM, one neutral pad on port 1 and port 2 disconnected.
+  stock IPL, no battery SRAM, one neutral pad on port 1 and port 2 disconnected.
+  The Super FX workload installs 32 KiB of volatile Game Pak RAM.
   TopEmu validates the owner-supplied IPL at `TOP_SNES_STOCK_IPL`. Its default
   open IPL can be used for local smoke runs.
 - Match the NTSC three-chip board with 2/1/3 CPU/PPU IDs and record the

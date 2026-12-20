@@ -536,6 +536,10 @@ impl DebugObserver for StageObserver<'_, '_> {
         self.inner.sa1_cycle(at, cycle);
     }
 
+    fn gsu_execute(&self, pc: u32) -> bool {
+        self.inner.gsu_execute(pc)
+    }
+
     fn apu_cycle(&mut self, at: Time, cycle: SpcCycle) {
         self.inner.apu_cycle(at, cycle);
     }

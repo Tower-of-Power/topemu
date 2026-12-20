@@ -55,6 +55,7 @@ pub use state::BootError;
 pub use sys::Board;
 pub use top_audio::SnesSample;
 pub use top_bus::av::{PixelCode, Span};
+pub use top_gsu::GsuScalars;
 pub use top_sdsp::SampleStems;
 pub use top_spc700::{
     Cycle as SpcCycle, CycleRole as SpcCycleRole, Halt as SpcHalt, Registers as SpcRegisters,

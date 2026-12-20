@@ -367,6 +367,13 @@ impl top_core::snes::DebugObserver for SharedObserver<'_> {
         }
     }
 
+    fn gsu_execute(&self, pc: u32) -> bool {
+        match &self.0 {
+            Target::Md(_) => false,
+            Target::Snes(obs) => obs.gsu_execute(pc),
+        }
+    }
+
     fn cpu_fetch(
         &mut self,
         at: Time,

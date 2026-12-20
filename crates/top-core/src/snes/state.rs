@@ -59,7 +59,17 @@ impl Stateful for Machine {
 
     fn validate(s: &Scalars, config: &Self::Config) -> Result<(), StateError> {
         let (board, mapper) = *config;
-        if s.wram_addr >= 0x2_0000
+        let gsu_revision = match mapper {
+            Mapper::SuperFx { revision, .. } => Some(revision),
+            _ => None,
+        };
+        let gsu_valid = match (&s.gsu, gsu_revision) {
+            (Some(gsu), Some(revision)) => gsu.valid_for(revision.fast_multiplier()),
+            (None, None) => true,
+            _ => false,
+        };
+        if !gsu_valid
+            || s.wram_addr >= 0x2_0000
             || s.refresh_remaining >= 40
             || s.line_start > s.master
             || !s.raster.valid(board)
@@ -106,6 +116,9 @@ impl Stateful for Machine {
         if let Some(iram) = &self.sa1_iram {
             f(iram);
         }
+        if let Some(gsu) = &self.cart.gsu {
+            f(&gsu.cache);
+        }
     }
 
     fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
@@ -119,6 +132,9 @@ impl Stateful for Machine {
         f(self.ppu_ram.oam_block_mut());
         if let Some(iram) = &mut self.sa1_iram {
             f(iram);
+        }
+        if let Some(gsu) = &mut self.cart.gsu {
+            f(&mut gsu.cache);
         }
     }
 }
@@ -193,6 +209,7 @@ impl System<Snes> {
         );
         let mut state = Scalars {
             sa1: matches!(mapper, Mapper::Sa1 { .. }).then(Sa1Scalars::default),
+            gsu: cart.gsu.as_ref().map(|_| super::GsuScalars::default()),
             ..Scalars::default()
         };
         let mut sa1_iram = state.sa1.is_some().then(|| {

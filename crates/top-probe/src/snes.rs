@@ -186,6 +186,10 @@ impl DebugObserver for BusObserver<'_, '_> {
         self.debugger.apu_execute(pc)
     }
 
+    fn gsu_execute(&self, pc: u32) -> bool {
+        self.debugger.gsu_execute(pc)
+    }
+
     fn cpu_fetch(
         &mut self,
         at: Time,
