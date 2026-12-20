@@ -309,14 +309,17 @@ impl TdoMachine {
         }
     }
 
-    fn step_dspp_tick(&mut self, audws_falling: bool) {
+    fn step_dspp_tick<D: super::debug::Tap>(&mut self, audws_falling: bool, debug: &mut D) {
+        if D::ENABLED {
+            debug.dspp_tick(self.bus.audio.dspp_next_tick);
+        }
         let pre_counts: [u8; 13] = core::array::from_fn(|ch| {
             self.bus
                 .dspp
                 .peek_ei_status(ch)
                 .map_or(0, |status| (status & 0x0F).to_le_bytes()[0])
         });
-        let events = self.bus.dspp.tick(audws_falling);
+        let events = self.bus.dspp.tick_observed(audws_falling, debug);
         if events.frame.is_some_and(|frame| frame.overrun) {
             self.bus.clio.latch_dspp_error();
         }
@@ -337,10 +340,10 @@ impl TdoMachine {
             .saturating_add(self.bus.dspp_period);
     }
 
-    fn catch_up_dspp_before(&mut self, limit: u64) {
+    fn catch_up_dspp_before<D: super::debug::Tap>(&mut self, limit: u64, debug: &mut D) {
         let mut stepped = false;
         while self.bus.audio.dspp_next_tick < limit {
-            self.step_dspp_tick(false);
+            self.step_dspp_tick(false, debug);
             stepped = true;
         }
         if stepped {
@@ -348,13 +351,13 @@ impl TdoMachine {
         }
     }
 
-    fn advance_dspp_and_audws(&mut self, at: u64) {
-        self.catch_up_dspp_before(at);
+    fn advance_dspp_and_audws<D: super::debug::Tap>(&mut self, at: u64, debug: &mut D) {
+        self.catch_up_dspp_before(at, debug);
         let audws_due = at == self.bus.audio.next_dac_tick;
         let x25m_due = at == self.bus.audio.dspp_next_tick;
         if x25m_due {
             let audws_edge = audws_due && self.bus.clio.audout_enabled();
-            self.step_dspp_tick(audws_edge);
+            self.step_dspp_tick(audws_edge, debug);
             if audws_due {
                 let sample = if self.bus.clio.audout_enabled() {
                     self.bus.dspp.peek_pcm()
@@ -366,14 +369,16 @@ impl TdoMachine {
             }
             self.bus.sync_dspp_to_clio();
         } else if audws_due {
-            if self.bus.clio.audout_enabled()
-                && self
-                    .bus
-                    .dspp
-                    .audws_falling_edge()
-                    .is_some_and(|frame| frame.overrun)
-            {
-                self.bus.clio.latch_dspp_error();
+            if self.bus.clio.audout_enabled() {
+                if let Some(frame) = self.bus.dspp.audws_falling_edge() {
+                    if D::ENABLED {
+                        debug.dspp_tick(at);
+                        debug.frame(frame.overrun);
+                    }
+                    if frame.overrun {
+                        self.bus.clio.latch_dspp_error();
+                    }
+                }
             }
             let sample = if self.bus.clio.audout_enabled() {
                 self.bus.dspp.peek_pcm()
@@ -766,11 +771,12 @@ impl TdoMachine {
 
     /// Advances one video dot at `at` (updating `HCNT`/`VCNT`/`PCSC`/`VINT`,
     /// running MADAM VDL/SAM capture at line start, and emitting one dot).
-    fn step_video_dot<X: Exec, V: VideoOut>(
+    fn step_video_dot<X: Exec, V: VideoOut, D: super::debug::Tap>(
         &mut self,
         run: &mut Execution<'_, X>,
         at: u64,
         video: &mut V,
+        debug: &mut D,
     ) {
         if self.bus.clio.dot_emitted() {
             let events = self.bus.clio.advance_dots(1);
@@ -778,7 +784,7 @@ impl TdoMachine {
             if events.pcsc {
                 self.bus.madam.on_pcsc();
                 if events.watchdog_reset {
-                    self.catch_up_dspp_before(at);
+                    self.catch_up_dspp_before(at, debug);
                     self.apply_reset_at(at, true);
                 } else {
                     if events.field_end {
@@ -881,34 +887,37 @@ impl TdoMachine {
         video: &mut impl FrameSink,
     ) {
         let mut sink = SinkOut(video);
-        self.run_loop(run, from, &mut sink);
+        self.run_loop(run, from, &mut sink, &mut ());
     }
 
     /// Runs the machine over the half-open interval `[from, run.stop_at)` in
     /// strict ADR-0026 tie order (steps 1–6).
-    fn run_loop<X: Exec, V: VideoOut>(
+    pub(super) fn run_loop<X: Exec, V: VideoOut, D: super::debug::Tap>(
         &mut self,
         run: &mut Execution<'_, X>,
         from: u64,
         video: &mut V,
-    ) {
+        debug: &mut D,
+    ) -> u64 {
         let mut cursor = from;
         while cursor < run.stop_at {
-            let next_other = self.next_non_dot_tick(cursor, run.stop_at);
+            let horizon = if D::ENABLED {
+                debug.ceiling(run.stop_at)
+            } else {
+                run.stop_at
+            };
+            let next_other = self.next_non_dot_tick(cursor, horizon);
             let next_dot = self.next_dot_tick();
-            if next_dot < next_other
-                && self.skip_blank_dot_run(run, next_other.min(run.stop_at), video)
-            {
+            if next_dot < next_other && self.skip_blank_dot_run(run, next_other, video) {
                 cursor = self.bus.board.dot_epoch.saturating_add(1).max(cursor);
                 continue;
             }
             let next = next_other.min(next_dot);
-            if next >= run.stop_at {
-                // No further discrete event inside [cursor, run.stop_at):
-                // sync partial B-clock timer and DSPP counts strictly before stop_at.
-                self.advance_clio_timers_to(run.stop_at, false);
-                self.catch_up_dspp_before(run.stop_at);
-                break;
+            if next >= horizon {
+                // Sync partial B-clock timer and DSPP counts strictly before the horizon.
+                self.advance_clio_timers_to(horizon, false);
+                self.catch_up_dspp_before(horizon, debug);
+                return horizon;
             }
             let at = next.max(cursor);
 
@@ -920,7 +929,7 @@ impl TdoMachine {
                 self.bus.pcm.record(frame);
             }
             if self.bus.board.pending_soft_reset && self.bus.board.soft_reset_at <= at {
-                self.catch_up_dspp_before(at);
+                self.catch_up_dspp_before(at, debug);
                 self.apply_reset_at(at, false);
             }
             if self.bus.drive.apply_due_tray(at) {
@@ -934,7 +943,7 @@ impl TdoMachine {
             // VDL/SAM capture (before tied SPORT/RAM stores), dot scanout, and watchdog expiry.
             self.advance_clio_timers_to(at, true);
             if self.next_dot_tick() <= at {
-                self.step_video_dot(run, at, video);
+                self.step_video_dot(run, at, video, debug);
             }
 
             // Sample the settled raster before a PBUS Load at this edge.
@@ -953,7 +962,7 @@ impl TdoMachine {
             self.bus
                 .clio
                 .set_exint(self.bus.xbus.exint_asserted(&self.bus.drive));
-            self.advance_dspp_and_audws(at);
+            self.advance_dspp_and_audws(at, debug);
 
             // Step 4: commit granted MADAM DMA (PBUS ch 8, CLIO audio, and CEL engine),
             // arbitrate free RAM slots, and step XBUS DMA beats ahead of ARM60.
@@ -962,21 +971,7 @@ impl TdoMachine {
 
             // Step 5: run ARM60 phases due at `at` (granted strobe, in-cycle sample,
             // internal step, reset transition, or fresh cycle grant) using pre-`at` `nFIQ` history.
-            let inputs = self.arm_inputs();
-            let arm_due = self.next_arm_tick().is_some_and(|edge| edge <= at);
-            if arm_due {
-                let mut port = TdoArmBus {
-                    bus: &mut self.bus,
-                    run,
-                    now: at,
-                    horizon: at.saturating_add(1),
-                };
-                let limit = Limit {
-                    until: at.saturating_add(1),
-                    steps: 64,
-                };
-                let _ = self.arm.run(&mut port, &inputs, limit);
-            }
+            self.run_arm_edge(run, at, debug);
 
             // Step 6: recompute `nFIQ` from settled state; visible on next legal edge.
             self.settle_fiq(at);
@@ -986,6 +981,40 @@ impl TdoMachine {
             }
 
             cursor = at.saturating_add(1);
+            if D::ENABLED && cursor >= debug.ceiling(run.stop_at) {
+                return cursor;
+            }
+        }
+        run.stop_at
+    }
+
+    pub(super) fn debug_edge_due(&self, edge: u64) -> bool {
+        self.next_dot_tick() <= edge || self.next_non_dot_tick(edge, edge.saturating_add(1)) <= edge
+    }
+
+    fn run_arm_edge<X: Exec, D: super::debug::Tap>(
+        &mut self,
+        run: &mut Execution<'_, X>,
+        at: u64,
+        debug: &mut D,
+    ) {
+        let inputs = self.arm_inputs();
+        if self.next_arm_tick().is_some_and(|edge| edge <= at) {
+            if D::ENABLED {
+                debug.arm_context(self.arm.state());
+            }
+            let mut port = TdoArmBus {
+                bus: &mut self.bus,
+                run,
+                now: at,
+                horizon: at.saturating_add(1),
+                debug,
+            };
+            let limit = Limit {
+                until: at.saturating_add(1),
+                steps: 64,
+            };
+            let _ = self.arm.run(&mut port, &inputs, limit);
         }
     }
 
@@ -1022,16 +1051,17 @@ impl TdoMachine {
     }
 }
 
-struct TdoArmBus<'a, 'b, X: Exec> {
+struct TdoArmBus<'a, 'b, X: Exec, D> {
     bus: &'a mut TdoBus,
     run: &'a mut Execution<'b, X>,
+    debug: &'a mut D,
     now: u64,
     horizon: u64,
 }
 
-impl<X: Exec> Bus for TdoArmBus<'_, '_, X> {
-    const OBSERVED: bool = X::OBSERVED;
-    const ACCESS_PROBES: bool = X::OBSERVED;
+impl<X: Exec, D: super::debug::Tap> Bus for TdoArmBus<'_, '_, X, D> {
+    const OBSERVED: bool = X::OBSERVED || D::ENABLED;
+    const ACCESS_PROBES: bool = Self::OBSERVED;
 
     fn cycle(&mut self, req: &CycleReq) -> Access {
         let board = &self.bus.board;
@@ -1119,7 +1149,23 @@ impl<X: Exec> Bus for TdoArmBus<'_, '_, X> {
             self.bus.board.arm_swap_locked = false;
         }
 
-        if Self::OBSERVED {
+        if D::ENABLED {
+            let value = if kind.is_write() {
+                b.in_flight_data
+            } else {
+                data
+            };
+            self.debug.arm_transfer(
+                kind,
+                size,
+                b.in_flight_addr,
+                value,
+                b.in_flight_effect,
+                status,
+            );
+        }
+
+        if X::OBSERVED {
             let observed_data = if kind.is_write() {
                 b.in_flight_data
             } else {
@@ -1145,7 +1191,7 @@ impl<X: Exec> Bus for TdoArmBus<'_, '_, X> {
             }
         }
 
-        if Self::ACCESS_PROBES {
+        if X::OBSERVED {
             if let Some(sport_outcome) = sport {
                 emit_sport_probe_obs(self.run, sport_outcome, b.in_flight_effect, self.bus);
             }
@@ -1194,7 +1240,10 @@ impl<X: Exec> Bus for TdoArmBus<'_, '_, X> {
     }
 
     fn boundary(&mut self, master: MasterId, at: u64, handler: Option<u32>, commit: u64) {
-        if Self::OBSERVED {
+        if D::ENABLED {
+            self.debug.arm_boundary(at, handler, commit);
+        }
+        if X::OBSERVED {
             let event = match handler {
                 Some(pc) => ProbeEvent::HandlerEntry { master, pc, at },
                 None => ProbeEvent::InsnEnd { master, at },
@@ -1204,13 +1253,16 @@ impl<X: Exec> Bus for TdoArmBus<'_, '_, X> {
     }
 
     fn probe(&mut self, event: &ProbeEvent) {
-        if Self::OBSERVED {
+        if D::ENABLED {
+            self.debug.arm_probe(*event);
+        }
+        if X::OBSERVED {
             self.run.probe(event);
         }
     }
 
     fn completed_probe(&mut self, event: ProbeEvent, _status: CycleStatus) {
-        if Self::ACCESS_PROBES {
+        if X::OBSERVED {
             self.run.probe(&event);
         }
     }
@@ -1253,7 +1305,7 @@ impl Composition for Tdo {
     }
 
     fn run<X: Exec>(machine: &mut TdoMachine, run: &mut Execution<'_, X>, from: u64) {
-        machine.run_loop(run, from, &mut NoVideo);
+        machine.run_loop(run, from, &mut NoVideo, &mut ());
     }
 }
 

@@ -225,6 +225,16 @@ pub trait GdbTarget: Probe {
         &M68k
     }
 
+    /// Whether this target can attach or process any GDB command.
+    fn permits_gdb(&self) -> bool {
+        true
+    }
+
+    /// Whether this target admits writes when the transport permits them.
+    fn permits_writes(&self) -> bool {
+        true
+    }
+
     /// The current cut: the time a GDB write must name to be admitted.
     fn cut(&self) -> Time;
 

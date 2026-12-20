@@ -9,6 +9,7 @@ mod audio_coeffs;
 pub mod board;
 pub mod bus;
 pub mod config;
+pub mod debug;
 pub mod drive;
 pub mod drive_impl;
 pub mod machine;
