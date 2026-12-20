@@ -61,7 +61,7 @@ pub struct SportRequest {
 impl SportRequest {
     /// Decodes a CPU address in the `0x0320_0000..=0x032F_FFFF` SPORT window.
     #[must_use]
-    pub const fn decode(addr: u32) -> Self {
+    pub fn decode(addr: u32) -> Self {
         let offset = addr & 0x000F_FFFF;
         let func = ((offset >> 13) & 0x7).to_le_bytes()[0];
         let function = match func {

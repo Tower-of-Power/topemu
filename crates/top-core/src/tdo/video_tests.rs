@@ -420,14 +420,18 @@ fn discover_sport_flash_effect() -> u64 {
         .obs
         .cycles
         .iter()
-        .find_map(|&(master, event)| match event {
-            Event::Cycle {
+        .find_map(|&(master, event)| {
+            if let Event::Cycle {
                 addr: 0x0320_4000,
                 kind: CycleKind::Write,
                 effect,
                 ..
-            } if master == ARM_MASTER_ID => Some(effect),
-            _ => None,
+            } = event
+            {
+                (master == ARM_MASTER_ID).then_some(effect)
+            } else {
+                None
+            }
         })
         .expect("ARM60 SPORT FlashFill cycle recorded")
 }

@@ -15,7 +15,7 @@ use crate::state::{
 
 /// Maximum words in a single VDL entry: 4 mandatory header words plus up to
 /// 63 command words (6-bit command count in header word 0 bits `[14:9]`).
-pub const MAX_VDL_ENTRY_WORDS: usize = 68;
+pub const MAX_VDL_ENTRY_WORDS: usize = 67;
 
 const DRAM_END: u32 = 0x0020_0000;
 const VRAM_BASE: u32 = 0x0020_0000;
@@ -211,6 +211,7 @@ impl Madam {
 
         self.state.vdl_row_pixels = pixels;
 
+        // Reserved modulo encodings 5..=7 fall back to 320 words provisionally (U-1040).
         let modulo = modulo_words(self.state.vdl_dma_ctrl).unwrap_or(320);
         let high_vertical = (self.state.vdl_dma_ctrl & VDL_HIGH_VERTICAL) != 0;
         let advance_previous = (self.state.vdl_dma_ctrl & VDL_ADVANCE_PREVIOUS) != 0;
@@ -302,6 +303,7 @@ fn read_ram_words<const N: usize>(addr: u32, dram: &[u8], vram: &[u8]) -> Option
     }
 }
 
+// Supports both DRAM and VRAM reads for VDL entries; framebuffer row captures stay VRAM-only.
 fn read_ram_slice(addr: u32, count: usize, dram: &[u8], vram: &[u8], out: &mut [u32]) -> bool {
     let Some(byte_len) = count.checked_mul(4) else {
         return false;

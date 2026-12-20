@@ -847,6 +847,7 @@ fn read_be_u32(bytes: &[u8], offset: usize) -> u32 {
     u32::from_be_bytes(chunk)
 }
 
+/// Emits the VDL entry fetch observation (`seq: 0` per scanline).
 fn emit_vdl_entry_obs<X: Exec>(
     run: &mut Execution<'_, X>,
     rec: VdlFetchRecord,
@@ -895,6 +896,7 @@ fn emit_vdl_entry_obs<X: Exec>(
     }
 }
 
+/// Emits the VDL row capture observation (`seq: 1` per scanline; probes cover the current row only).
 fn emit_vdl_row_obs<X: Exec>(
     run: &mut Execution<'_, X>,
     cap: VdlRowCapture,

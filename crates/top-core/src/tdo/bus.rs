@@ -7,9 +7,7 @@ use top_bus::{
     arm::{ArmEndian, extract_read},
 };
 use top_clio::{Clio, ClioReadOutcome, ClioWriteOutcome};
-use top_madam::{
-    Madam, MadamBusRegion, PbusBeat, SAM_KEY, SAM_MEM_LEN, SportOutcome, abort, mctl,
-};
+use top_madam::{Madam, MadamBusRegion, PbusBeat, SAM_KEY, SAM_MEM_LEN, SportOutcome, abort, mctl};
 use top_state::{MemBlock, MemClass, MemId, Pod, StateError};
 use top_time::TdoTimebase;
 
