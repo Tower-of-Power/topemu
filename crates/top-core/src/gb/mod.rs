@@ -5,11 +5,13 @@
 //! specifications into the submodules below. The family identity (domain id,
 //! family enum) belongs to the family ADR and the plumbing cut, not here.
 
+pub mod barcode;
 pub mod board;
 pub mod boot;
 pub mod cart;
 pub mod debug;
 pub mod debug_events;
+pub mod dmg07;
 mod fault_probe;
 pub mod gbs;
 pub mod joypad;

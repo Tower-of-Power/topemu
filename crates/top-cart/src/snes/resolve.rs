@@ -116,7 +116,11 @@ impl BoardProfile {
                 Mapper::Obc1 { .. } | Mapper::Spc7110 { .. } | Mapper::SharpRtc => {
                     self.sram.is_battery()
                 }
-                _ => true,
+                Mapper::LoRom { .. }
+                | Mapper::HiRom
+                | Mapper::ExHiRom
+                | Mapper::Sa1 { .. }
+                | Mapper::Bsx { .. } => true,
             }
     }
 

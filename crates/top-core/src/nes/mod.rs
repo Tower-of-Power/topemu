@@ -540,6 +540,8 @@ mod dma_tests;
 #[cfg(test)]
 mod expmix_tests;
 #[cfg(test)]
+mod mmc1_tests;
+#[cfg(test)]
 mod mmc3_tests;
 #[cfg(test)]
 mod ppu_tests;
@@ -556,6 +558,7 @@ pub use top_cart::nes::{
     board::{AudioStrobe, CpuBusOp, CpuReadResult, NesBoardTrait},
     discrete::{DiscreteBoard, DiscreteConfig, DiscreteLoadError, DiscreteState, DiscreteVariant},
     loader::{LoadError, ResolvedCartridge},
+    mmc1::{Mmc1Board, Mmc1Config, Mmc1State, Mmc1Variant},
     mmc3::{Mmc3Board, Mmc3Config, Mmc3Revision, Mmc3State},
 };
 pub use top_ppu::{

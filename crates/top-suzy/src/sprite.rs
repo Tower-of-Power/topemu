@@ -256,6 +256,10 @@ impl Engine {
         self.debt
     }
 
+    pub(super) const fn stolen(&self) -> u8 {
+        self.stolen
+    }
+
     pub(super) const fn everon(&self) -> bool {
         self.everon
     }

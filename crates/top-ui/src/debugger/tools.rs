@@ -9,6 +9,8 @@ mod gb_faults;
 mod gb_mapper;
 mod gb_ppu;
 mod inspection;
+mod lynx_audio;
+mod lynx_events;
 mod neo_bus;
 mod neo_events;
 pub(super) mod neo_system;
@@ -23,8 +25,8 @@ use egui::Ui;
 use top_host_api::{
     A2600Debug, A2600EventsView, A2600FaultsView, A2600RenderFrame, A2600RenderOptions,
     AddressSpace, BusIrqView, CdlFlags, CdlSummary, DebugCpu, DebugError, DmaFifoView, FreezeEntry,
-    GbApuView, GbEventsView, GbFaultsView, GbMapperDebug, LspcView, MdAudioDebug, NeoBusView,
-    NeoEventsView, NeoSystemDebug, Probe, TraceLogView, TranscriptView, VdpRasterView,
+    GbApuView, GbEventsView, GbFaultsView, GbMapperDebug, LspcView, LynxEventsView, MdAudioDebug,
+    NeoBusView, NeoEventsView, NeoSystemDebug, Probe, TraceLogView, TranscriptView, VdpRasterView,
     WorkspaceCommand as Action, Ym2610Debug, Ym2610VgmCapture,
 };
 
@@ -51,6 +53,8 @@ pub(super) enum Panel {
     Events,
     /// The Game Boy / Game Boy Color 456 × 154 event viewer and PPU mode timeline.
     GbEvents,
+    /// The Atari Lynx line × time event viewer and 16 MHz frame budget.
+    LynxEvents,
     /// The Neo Geo family bus and interrupt telemetry.
     NeoBus,
     /// The Neo Geo family line × dot event viewer.
@@ -60,6 +64,7 @@ pub(super) enum Panel {
     /// The Neo Geo family YM2610 audio panel, sound-command player and VGM capture.
     Ym2610,
     GbApu,
+    LynxAudio,
     /// The Neo Geo cartridge system panel (DIPs, backup RAM, RTC, card, banks/protection, debug DIPs).
     NeoSystem,
     /// Guest-fault detectors for Atari 2600 and Game Boy.
@@ -86,6 +91,7 @@ pub(super) struct Request {
     lspc_fix_bank: u8,
     ym2610_export_vgm: bool,
     gb_events_selected: Option<(u16, u16)>,
+    lynx_events_selected: Option<u16>,
 }
 
 pub(super) type TraceMeta = Vec<(Option<String>, Option<(String, u32)>)>;
@@ -133,6 +139,7 @@ pub(super) enum Data {
         vgm: Option<Box<Ym2610VgmCapture>>,
     },
     GbApu(Option<Box<GbApuView>>),
+    LynxAudio(Option<Box<top_host_api::LynxAudioView>>),
     NeoSystem(Option<Box<NeoSystemDebug>>),
     A2600Events {
         tracking: bool,
@@ -142,6 +149,11 @@ pub(super) enum Data {
         on: bool,
         view: Option<Box<GbEventsView>>,
         selected: Option<Box<gb_events::SelectedSource>>,
+    },
+    LynxEvents {
+        on: bool,
+        view: Option<Box<LynxEventsView>>,
+        selected: Option<Box<lynx_events::SelectedSource>>,
     },
     A2600Faults {
         on: bool,
@@ -216,6 +228,9 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
     if probe.gb_events_tracking().is_some() {
         panels.push(Panel::GbEvents);
     }
+    if probe.lynx_events_tracking().is_some() {
+        panels.push(Panel::LynxEvents);
+    }
     if probe.neo_bus_tracking().is_some() {
         panels.push(Panel::NeoBus);
     }
@@ -224,6 +239,9 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
     }
     if probe.lspc_supported() {
         panels.push(Panel::Lspc);
+    }
+    if probe.lynx_audio_supported() {
+        panels.push(Panel::LynxAudio);
     }
     if probe.gb_apu_supported() {
         panels.push(Panel::GbApu);
@@ -386,6 +404,7 @@ impl Request {
                     fix,
                 }
             }
+            Panel::LynxAudio => Data::LynxAudio(probe.lynx_audio_view().ok().map(Box::new)),
             Panel::GbApu => Data::GbApu(probe.gb_apu_view().ok().map(Box::new)),
             Panel::Ym2610 => {
                 let view = probe.ym2610_view().ok().map(Box::new);
@@ -416,6 +435,17 @@ impl Request {
                     .map(Box::new);
                 Data::GbEvents { on, view, selected }
             }
+            Panel::LynxEvents => {
+                let on = probe.lynx_events_tracking()?;
+                let view = on
+                    .then(|| probe.lynx_events_view().ok().map(Box::new))
+                    .flatten();
+                let selected = self
+                    .lynx_events_selected
+                    .and_then(|pc| lynx_events::capture_selected(probe, pc))
+                    .map(Box::new);
+                Data::LynxEvents { on, view, selected }
+            }
             Panel::Faults => {
                 if let Some(on) = probe.gb_faults_tracking() {
                     let view = probe.gb_faults_view().ok().map(Box::new);
@@ -442,6 +472,7 @@ pub(super) struct Tools {
     hardware: Hardware,
     beam: beam::Beam,
     gb_events: gb_events::GbEvents,
+    lynx_events: lynx_events::LynxEvents,
     neo_events: neo_events::NeoEvents,
     render: render::Render,
     hot_pcs: bool,
@@ -563,6 +594,9 @@ impl Tools {
             gb_events_selected: (self.panel == Panel::GbEvents)
                 .then(|| self.gb_events.selected_pc())
                 .flatten(),
+            lynx_events_selected: (self.panel == Panel::LynxEvents)
+                .then(|| self.lynx_events.selected_pc())
+                .flatten(),
         }
     }
 
@@ -593,9 +627,11 @@ impl Tools {
                 (Panel::Lspc, "LSPC"),
                 (Panel::Ym2610, "YM2610"),
                 (Panel::GbApu, "APU"),
+                (Panel::LynxAudio, "Mikey audio"),
                 (Panel::NeoSystem, "System"),
                 (Panel::Events, "Events"),
                 (Panel::GbEvents, "GB events"),
+                (Panel::LynxEvents, "Lynx events"),
                 (Panel::Faults, "Guest faults"),
                 (Panel::Render, "Debug render"),
                 (Panel::Audio, "Audio"),
@@ -625,7 +661,8 @@ impl Tools {
         let pc = self
             .beam
             .take_jump()
-            .or_else(|| self.gb_events.take_jump())?;
+            .or_else(|| self.gb_events.take_jump())
+            .or_else(|| self.lynx_events.take_jump())?;
         self.panel = Panel::Cpu;
         Some(pc)
     }
@@ -760,6 +797,15 @@ impl Tools {
                 }
                 cmd
             }
+            (Panel::LynxEvents, Data::LynxEvents { on, view, selected }) => {
+                let cmd = tracking(ui, *on, Action::LynxEvents, Action::ClearLynxEvents);
+                if let Some(view) = view {
+                    self.lynx_events.show(ui, view, selected.as_deref());
+                } else if *on {
+                    ui.label("Reading session…");
+                }
+                cmd
+            }
             (Panel::NeoBus, Data::NeoBus { on, view }) => neo_bus::panel(ui, *on, view.as_deref()),
             (Panel::NeoEvents, Data::NeoEvents { on, view }) => {
                 self.neo_events.show(ui, *on, view.as_deref())
@@ -773,6 +819,7 @@ impl Tools {
                     fix.as_deref(),
                 );
             }
+            (Panel::LynxAudio, Data::LynxAudio(view)) => lynx_audio::show(ui, view.as_deref()),
             (Panel::GbApu, Data::GbApu(view)) => gb_apu::show(ui, view.as_deref()),
             (Panel::Ym2610, Data::Ym2610 { view, vgm }) => {
                 let Some(view) = view else {

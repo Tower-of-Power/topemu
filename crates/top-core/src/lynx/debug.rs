@@ -33,6 +33,32 @@ pub const LYNX_APPLY_MIKEY_TIMER: u16 = 0x4c21;
 /// CPU palette change. Order is the pen index, address packs line:pixel,
 /// written is the new GBR value, and sampled is the old GBR value.
 pub const LYNX_APPLY_PALETTE_WRITE: u16 = 0x4c22;
+/// `Apply` resource ID: Lynx event viewer bus-ownership, line-start, and sleep transitions (`#424`).
+pub const LYNX_APPLY_EVENT_BUS: u16 = 0x4c24;
+/// `Apply` resource ID: Lynx event viewer per-timer and ComLynx UART IRQ latches (`#424`).
+pub const LYNX_APPLY_EVENT_IRQ: u16 = 0x4c25;
+
+/// Apply resource and record tags for passive Lynx event viewer & frame budget capture (`#424`).
+#[doc(hidden)]
+pub mod lynx_event_trace {
+    pub const RESOURCE_BUS: u16 = super::LYNX_APPLY_EVENT_BUS;
+    pub const RESOURCE_IRQ: u16 = super::LYNX_APPLY_EVENT_IRQ;
+    pub const LINE_START: u8 = 0;
+    pub const BUS_CLAIM: u8 = 1;
+    pub const SLEEP_ENTER: u8 = 2;
+    pub const SUZY_LCD_GRANT: u8 = 3;
+    pub const POWER_CHANGE: u8 = 4;
+
+    pub const TARGET_RAM: u16 = super::super::board::Target::Ram as u16;
+    pub const TARGET_ROM: u16 = super::super::board::Target::Rom as u16;
+    pub const TARGET_MAP: u16 = super::super::board::Target::Map as u16;
+    pub const TARGET_MIKEY: u16 = super::super::board::Target::Mikey as u16;
+    pub const TARGET_SUZY: u16 = super::super::board::Target::Suzy as u16;
+}
+/// Post-tick audio levels for the Lynx monitor, held starting at the event edge.
+/// Written packs four signed stem bytes. Sampled packs four left then four
+/// right weight nibbles, least significant nibble first.
+pub const LYNX_APPLY_AUDIO_MONITOR: u16 = 0x4c26;
 
 /// Apply resource and record tags for passive Suzy SCB inspection.
 #[doc(hidden)]
@@ -128,6 +154,12 @@ impl System<Lynx> {
             sleeping: machine.bus.mikey.sleeping(),
             irq_low: machine.bus.mikey.irq(),
         }
+    }
+
+    /// Grant tick of the currently in-flight 65SC02 bus cycle, if any, without side effects.
+    #[must_use]
+    pub fn lynx_in_flight_grant(&self) -> Option<u64> {
+        self.machine.sys.cpu.in_flight_grant()
     }
 
     /// Side-effect-free view of the full 64 KiB physical DRAM (`$0000..=$FFFF`),

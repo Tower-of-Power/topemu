@@ -174,3 +174,10 @@ error-lynx-firmware-missing = No se encontró { $slot }. Elige la imagen verific
 error-lynx-firmware-wrong-length = El archivo elegido para { $slot } mide { $found } bytes, pero se requieren { $expected } bytes. Elige la imagen correspondiente en Ajustes → BIOS.
 error-lynx-firmware-unknown = El archivo elegido para { $slot } no coincide con un resumen SHA-1 conocido. Elige una imagen verificada en Ajustes → BIOS.
 error-lynx-firmware-unreadable = { -product-name } no pudo leer { $slot }. Comprueba el archivo en Ajustes → BIOS. { $detail }
+
+## Hosted libretro cores (E3.8-2).
+
+error-libretro-load-core = { -product-name } no pudo cargar el núcleo libretro. { $detail }
+error-libretro-load-game = El núcleo libretro no pudo cargar este archivo. { $detail }
+error-libretro-no-core = Ningún núcleo libretro instalado admite archivos .{ $extension }. Añade un núcleo en Ajustes → Núcleos Libretro.
+error-libretro-core-incompatible = Este núcleo libretro no es compatible con { -product-name }. { $detail }

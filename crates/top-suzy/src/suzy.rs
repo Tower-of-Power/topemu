@@ -167,6 +167,18 @@ impl Suzy {
         self.sprite.bus_enabled && self.sprite.busy
     }
 
+    /// Remaining ticks in the active LCD DMA grant + handshake stall window.
+    #[must_use]
+    pub const fn sprite_stolen(&self) -> u8 {
+        self.sprite.engine.stolen()
+    }
+
+    /// Queued LCD DMA burst ticks not yet granted into `sprite_stolen`.
+    #[must_use]
+    pub const fn sprite_lcd_debt(&self) -> u64 {
+        self.sprite.lcd_debt
+    }
+
     #[must_use]
     pub const fn left_hand(&self) -> bool {
         self.system & LEFT != 0

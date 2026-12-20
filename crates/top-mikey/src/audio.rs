@@ -64,8 +64,8 @@ impl Channel {
 
     fn shift_and_output(&mut self) {
         let taps = self.taps_mask();
-        let data_in = ((self.lfsr & taps).count_ones() & 1) == 0;
-        self.lfsr = ((self.lfsr << 1) & 0x0ffe) | u16::from(data_in);
+        self.lfsr = shift_lfsr(self.lfsr, taps);
+        let data_in = self.lfsr & 1 != 0;
         let vol = i16::from(self.volume);
         let delta = if data_in { vol } else { -vol };
         let next = if self.control & INTEGRATE == 0 {
@@ -101,6 +101,11 @@ impl Channel {
     }
 }
 
+fn shift_lfsr(lfsr: u16, taps: u16) -> u16 {
+    let feedback = ((lfsr & taps).count_ones() & 1) == 0;
+    ((lfsr << 1) & 0x0ffe) | u16::from(feedback)
+}
+
 /// Mikey's four LFSR audio channels (`$FD20–$FD3F`) and Lynx II stereo mixer
 /// registers (`$FD40–$FD44`, `$FD50`), persisted as chunk `LXAU` v1.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
@@ -126,11 +131,34 @@ pub struct AudioChannelView {
     pub feedback: u8,
     pub output: i8,
     pub lfsr: u16,
+    pub tap_mask: u16,
     pub backup: u8,
     pub control: u8,
     pub count: u8,
     pub status: u8,
     pub linked: u32,
+}
+
+impl AudioChannelView {
+    /// LFSR clocks per repeating pattern, excluding any transient prefix.
+    #[must_use]
+    pub fn lfsr_period(self) -> u16 {
+        let shift = |value| shift_lfsr(value, self.tap_mask);
+        // Floyd's cycle detection also handles tap masks with a transient.
+        let mut slow = shift(self.lfsr);
+        let mut fast = shift(slow);
+        while slow != fast {
+            slow = shift(slow);
+            fast = shift(shift(fast));
+        }
+        let mut period = 1;
+        fast = shift(slow);
+        while slow != fast {
+            fast = shift(fast);
+            period += 1;
+        }
+        period
+    }
 }
 
 /// Side-effect-free snapshot of Mikey's four audio channels and Lynx II stereo mixer.
@@ -157,6 +185,7 @@ impl Audio {
                     feedback: ch.feedback,
                     output: ch.output,
                     lfsr: ch.lfsr,
+                    tap_mask: ch.taps_mask(),
                     backup: ch.backup,
                     control: ch.control,
                     count: ch.count,

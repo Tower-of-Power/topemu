@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Tier H0 headless libretro hosting for trusted, in-process software cores.
+//! Tier H0/H1 headless libretro hosting for trusted, in-process software cores.
 #![deny(unsafe_code)]
 
 mod catalog;
@@ -12,6 +12,9 @@ mod provider;
 pub use provider::*;
 mod recorder;
 pub use recorder::*;
+#[path = "ffi/quirks.rs"]
+mod quirks;
+pub use quirks::SerializationQuirks;
 
 #[cfg(any(unix, windows))]
 #[allow(unsafe_code)]

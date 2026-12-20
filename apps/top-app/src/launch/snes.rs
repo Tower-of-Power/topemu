@@ -98,6 +98,7 @@ fn infer_region(resolved: &SnesResolvedContent) -> SnesRegion {
         Mapper::LoRom { .. }
         | Mapper::Sa1 { .. }
         | Mapper::SuperFx { .. }
+        | Mapper::Bsx { .. }
         | Mapper::Sdd1
         | Mapper::Obc1 { .. } => HeaderLocation::LoRom,
         Mapper::HiRom | Mapper::Spc7110 { .. } => HeaderLocation::HiRom,
@@ -193,6 +194,7 @@ const fn mapper_name(mapper: Mapper) -> &'static str {
         Mapper::ExHiRom => "ExHiROM",
         Mapper::Sa1 { .. } => "SA-1",
         Mapper::SuperFx { .. } => "Super FX",
+        Mapper::Bsx { .. } => "BS-X Satellaview",
         Mapper::Sdd1 => "S-DD1",
         Mapper::Spc7110 { rtc: false } => "SPC7110",
         Mapper::Spc7110 { rtc: true } => "SPC7110 + RTC-4513",

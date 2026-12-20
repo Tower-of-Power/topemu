@@ -956,3 +956,13 @@ shell-audience-developer = Desenvolvedor
 shell-audience-play-games = Jogar
 # Context: First-run answer to "How will you use TopEmu?": the Developer view. Room: ~24 characters.
 shell-audience-make-games = Criar ou depurar jogos
+
+## Hosted libretro cores: menu, command palette and status bar (E3.8-2).
+
+shell-menu-open-with-libretro = Abrir com núcleo libretro…
+shell-menu-libretro-cores = Núcleos Libretro…
+shell-chip-hosted-core = Núcleo: { $name }
+shell-chip-hosted-core-version = Núcleo: { $name } { $version }
+shell-chip-hosted-core-description = Executando no núcleo libretro { $name }.
+shell-chip-hosted-core-version-description = Executando no núcleo libretro { $name } { $version }.
+shell-chip-hosted-core-serialization = { $base } { $note }

@@ -776,37 +776,7 @@ fn streams(case: &Case, log: &Log) {
         "the guest uses the pad"
     );
     assert_eq!(cadence.1, cadence.0 + 1);
-    // H0 declines these optional menu, subsystem and keyboard commands.
-    // The decline-everything host returns before recording diagnostics.
-    let optional_calls = [
-        (
-            abi::RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY,
-            abi::Phase::Register,
-        ),
-        (
-            abi::RETRO_ENVIRONMENT_SET_CORE_OPTIONS_UPDATE_DISPLAY_CALLBACK,
-            abi::Phase::Register,
-        ),
-        (
-            abi::RETRO_ENVIRONMENT_SET_SUBSYSTEM_INFO,
-            abi::Phase::Register,
-        ),
-        (
-            abi::RETRO_ENVIRONMENT_SET_KEYBOARD_CALLBACK,
-            abi::Phase::Init,
-        ),
-        (
-            abi::RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY,
-            abi::Phase::Load,
-        ),
-    ]
-    .map(|(command, phase)| top_libretro_host::Diagnostic::Environment { command, phase });
-    let expected = if case.decline {
-        &[][..]
-    } else {
-        &optional_calls[..]
-    };
-    assert_eq!(core.diagnostics().as_ref(), expected);
+    assert!(core.diagnostics().is_empty());
     assert_eq!(log.count(), seen);
     drop(core);
     assert_eq!(log.count(), seen + usize::from(drop_total != 0));
