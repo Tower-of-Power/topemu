@@ -34,6 +34,8 @@ pub struct PhysicalWriters {
 
 impl PhysicalWriters {
     /// Create empty coverage starting at `cut` for the given `(space, byte_len)` pairs.
+    ///
+    /// Pass physical storage lengths, never sparse addressable spans (such as `0x1_0000_0000`).
     #[must_use]
     pub fn new(cut: Time, spaces: &[(AddressSpace, usize)]) -> Self {
         let tables = spaces

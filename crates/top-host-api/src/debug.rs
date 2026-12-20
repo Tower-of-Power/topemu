@@ -2284,7 +2284,8 @@ pub trait Probe {
 
     /// Named single-CPU trace and CDL selections supported by this probe, in UI order.
     /// Defaults to matching the known mask bits against [`Self::trace_cpus`] and pairing
-    /// any custom high bits (`4..8`) with [`Self::cpus`] entries in order.
+    /// any custom high bits (`4..8`) with [`Self::cpus`] entries starting at index 0;
+    /// probes mixing known and custom bits should override this method.
     fn trace_cpu_choices(&self) -> Vec<(TraceCpuMask, &'static str)> {
         let supported = self.trace_cpus();
         let mut out = Vec::new();

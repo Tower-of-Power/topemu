@@ -694,6 +694,8 @@ pub struct PhysicalCdl {
 
 impl PhysicalCdl {
     /// Create a cleared logger over the given physical space descriptors.
+    ///
+    /// Pass physical storage lengths, never sparse addressable spans (such as `0x1_0000_0000`).
     #[must_use]
     pub fn new(config: CdlConfig, spaces: &[PhysicalCdlSpace], epoch: u64) -> Self {
         let tables = spaces
