@@ -861,6 +861,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             })
     }
 
+    #[allow(clippy::too_many_lines)] // Builds player cards, bindings, and peripheral picks.
     pub(super) fn controls_page(&self) -> ControlsPage {
         let game = self.controls_game();
         let selected_system = self.selected_settings_system();

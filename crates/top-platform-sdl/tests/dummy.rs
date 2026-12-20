@@ -311,6 +311,7 @@ mod desktop {
         assert_eq!(secondary.pressed.len(), 1);
     }
 
+    #[allow(clippy::too_many_lines)] // End-to-end scripted input scenario on one dummy pad.
     fn queued_input(
         window: &Window,
         events: &EventSubsystem,

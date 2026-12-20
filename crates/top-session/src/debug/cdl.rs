@@ -667,6 +667,142 @@ impl CdlLog {
     }
 }
 
+/// Descriptor for one physical storage space tracked by [`PhysicalCdl`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PhysicalCdlSpace {
+    pub space: AddressSpace,
+    pub len: usize,
+    pub writable: bool,
+}
+
+struct PhysicalCdlTable {
+    space: AddressSpace,
+    writable: bool,
+    flags: Vec<CdlFlags>,
+}
+
+/// Family-agnostic bounded Code/Data Logger backed by arbitrary physical spaces.
+///
+/// Spaces and lengths come from [`PhysicalCdlSpace`] descriptors instead of assuming
+/// Mega Drive `AddressSpace` constants.
+pub struct PhysicalCdl {
+    config: CdlConfig,
+    epoch: u64,
+    ram_code_writes: u64,
+    tables: Vec<PhysicalCdlTable>,
+}
+
+impl PhysicalCdl {
+    /// Create a cleared logger over the given physical space descriptors.
+    ///
+    /// Pass physical storage lengths, never sparse addressable spans (such as `0x1_0000_0000`).
+    #[must_use]
+    pub fn new(config: CdlConfig, spaces: &[PhysicalCdlSpace], epoch: u64) -> Self {
+        let tables = spaces
+            .iter()
+            .map(|descriptor| PhysicalCdlTable {
+                space: descriptor.space,
+                writable: descriptor.writable,
+                flags: vec![CdlFlags::NONE; descriptor.len],
+            })
+            .collect();
+        Self {
+            config,
+            epoch,
+            ram_code_writes: 0,
+            tables,
+        }
+    }
+
+    #[must_use]
+    pub const fn config(&self) -> CdlConfig {
+        self.config
+    }
+
+    #[must_use]
+    pub const fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
+    /// Reconfigure the logger, clearing all flags and bumping the epoch when changed.
+    pub fn reconfigure(&mut self, config: CdlConfig, new_epoch: u64) -> bool {
+        if self.config == config {
+            return false;
+        }
+        self.config = config;
+        self.clear(new_epoch);
+        true
+    }
+
+    /// Clear all recorded byte flags and start a new epoch.
+    pub fn clear(&mut self, new_epoch: u64) {
+        for table in &mut self.tables {
+            table.flags.fill(CdlFlags::NONE);
+        }
+        self.ram_code_writes = 0;
+        self.epoch = new_epoch;
+    }
+
+    /// Record classification flags on one physical byte. Writing to a writable byte
+    /// that already has `CODE` or `OPERAND` set also sets `MODIFIED_CODE`.
+    pub fn mark(&mut self, space: AddressSpace, offset: u64, flags: CdlFlags, is_write: bool) {
+        let Ok(index) = usize::try_from(offset) else {
+            return;
+        };
+        let Some(table) = self.tables.iter_mut().find(|table| table.space == space) else {
+            return;
+        };
+        let Some(slot) = table.flags.get_mut(index) else {
+            return;
+        };
+        if is_write && table.writable && slot.intersects(CdlFlags::CODE | CdlFlags::OPERAND) {
+            *slot |= CdlFlags::MODIFIED_CODE;
+            self.ram_code_writes = self.ram_code_writes.saturating_add(1);
+        }
+        *slot |= flags;
+    }
+
+    /// Read a slice of recorded flags from one physical space.
+    ///
+    /// # Errors
+    /// Returns [`DebugError::InvalidTarget`] when `space` is unknown or the range
+    /// exceeds the space length.
+    pub fn read(
+        &self,
+        space: AddressSpace,
+        offset: u64,
+        len: usize,
+    ) -> Result<Vec<CdlFlags>, DebugError> {
+        let table = self
+            .tables
+            .iter()
+            .find(|table| table.space == space)
+            .ok_or(DebugError::InvalidTarget)?;
+        let start = usize::try_from(offset).map_err(|_| DebugError::InvalidTarget)?;
+        let end = start.checked_add(len).ok_or(DebugError::InvalidTarget)?;
+        let slice = table
+            .flags
+            .get(start..end)
+            .ok_or(DebugError::InvalidTarget)?;
+        Ok(slice.to_vec())
+    }
+
+    /// Build an owned summary snapshot across every configured physical space.
+    #[must_use]
+    pub fn summary(&self) -> CdlSummary {
+        CdlSummary {
+            config: Some(self.config),
+            epoch: self.epoch,
+            ram_code_writes: self.ram_code_writes,
+            spaces: self
+                .tables
+                .iter()
+                .map(|table| summarize_space(table.space, &table.flags))
+                .collect(),
+        }
+    }
+}
+
 fn summarize_space(space: AddressSpace, table: &[CdlFlags]) -> CdlSpaceSummary {
     let mut code_bytes = 0u64;
     let mut operand_bytes = 0u64;
@@ -1060,5 +1196,68 @@ mod tests {
             Some((CdlSpace::Rom, 0x0001))
         );
         assert_eq!(cart.resolve_main_bus(0x20_1000, false, 0), None);
+    }
+
+    #[test]
+    fn physical_cdl_tracks_custom_spaces_and_modified_code() {
+        const DRAM: AddressSpace = AddressSpace(40);
+        const ROM: AddressSpace = AddressSpace(42);
+        let cfg = CdlConfig {
+            cpus: TraceCpuMask::from_bits(1 << 4),
+        };
+        let mut cdl = PhysicalCdl::new(
+            cfg,
+            &[
+                PhysicalCdlSpace {
+                    space: DRAM,
+                    len: 64,
+                    writable: true,
+                },
+                PhysicalCdlSpace {
+                    space: ROM,
+                    len: 32,
+                    writable: false,
+                },
+            ],
+            1,
+        );
+        assert_eq!(cdl.config(), cfg);
+        assert_eq!(cdl.epoch(), 1);
+
+        cdl.mark(DRAM, 0, CdlFlags::CODE, false);
+        cdl.mark(DRAM, 1, CdlFlags::OPERAND, false);
+        cdl.mark(DRAM, 0, CdlFlags::DATA_WRITE, true);
+        cdl.mark(ROM, 4, CdlFlags::CODE, false);
+        cdl.mark(ROM, 4, CdlFlags::DATA_WRITE, true);
+
+        let dram_flags = cdl.read(DRAM, 0, 4).unwrap();
+        assert_eq!(
+            dram_flags[0],
+            CdlFlags::CODE | CdlFlags::DATA_WRITE | CdlFlags::MODIFIED_CODE
+        );
+        assert_eq!(dram_flags[1], CdlFlags::OPERAND);
+        assert_eq!(dram_flags[2], CdlFlags::NONE);
+
+        // Read-only physical spaces never flag self-modifying code.
+        let rom_flags = cdl.read(ROM, 4, 1).unwrap();
+        assert!(!rom_flags[0].contains(CdlFlags::MODIFIED_CODE));
+
+        let summary = cdl.summary();
+        assert_eq!(summary.ram_code_writes, 1);
+        assert_eq!(summary.spaces.len(), 2);
+        assert_eq!(summary.spaces[0].space, DRAM);
+        assert_eq!(summary.spaces[0].code_bytes, 1);
+        assert_eq!(summary.spaces[0].operand_bytes, 1);
+        assert_eq!(summary.spaces[0].modified_code_bytes, 1);
+        assert_eq!(summary.spaces[1].space, ROM);
+        assert_eq!(summary.spaces[1].code_bytes, 1);
+
+        assert_eq!(
+            cdl.read(AddressSpace(99), 0, 1),
+            Err(DebugError::InvalidTarget)
+        );
+        cdl.clear(2);
+        assert_eq!(cdl.epoch(), 2);
+        assert_eq!(cdl.summary().ram_code_writes, 0);
     }
 }

@@ -1082,14 +1082,14 @@ fn receive(
 /// `(disc identity, track number)`, when they changed. Returns whether the
 /// view changed.
 fn name_tracks(
-    album: Option<&mut Album>,
+    album: &mut Album,
     view: &mut Soundtrack,
     tracks: &[GameTrack],
     disc: Option<DiscIdentity>,
     playing: bool,
 ) -> bool {
     match album {
-        Some(Album::Disc(album)) => {
+        Album::Disc(album) => {
             let Some(disc) = disc else {
                 return false;
             };
@@ -1105,7 +1105,7 @@ fn name_tracks(
                 .aligned(disc, album.tracks.iter().map(|track| track.number));
             true
         }
-        Some(Album::NeoGeo(ng)) => {
+        Album::NeoGeo(ng) => {
             if tracks.is_empty() || ng.names.as_slice() == tracks {
                 return false;
             }
@@ -1122,7 +1122,6 @@ fn name_tracks(
             }
             true
         }
-        None => false,
     }
 }
 
@@ -1367,13 +1366,9 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 .map_or(&[][..], |game| game.tracks.as_slice());
             let player = &mut self.soundtrack;
             let playing = player.playback.is_some();
-            changed |= name_tracks(
-                player.album.as_mut(),
-                &mut player.view,
-                tracks,
-                disc,
-                playing,
-            );
+            if let Some(album) = player.album.as_mut() {
+                changed |= name_tracks(album, &mut player.view, tracks, disc, playing);
+            }
         }
         if let Some(id) = self.soundtrack.browse.as_ref().map(|browse| browse.id) {
             let disc = self
@@ -1385,9 +1380,10 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 .library
                 .database_game(id)
                 .map_or(&[][..], |game| game.tracks.as_slice());
-            if let Some(browse) = &mut self.soundtrack.browse {
-                changed |=
-                    name_tracks(browse.album.as_mut(), &mut browse.view, tracks, disc, false);
+            if let Some(browse) = &mut self.soundtrack.browse
+                && let Some(album) = browse.album.as_mut()
+            {
+                changed |= name_tracks(album, &mut browse.view, tracks, disc, false);
             }
         }
         changed
@@ -1411,11 +1407,14 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         }
         changed |= self.soundtrack_receive();
         let pending = self.soundtrack.pending.take().and_then(|transport| {
-            let game = self
+            let target = self
                 .soundtrack
                 .id
                 .or_else(|| self.soundtrack.browse.as_ref().map(|browse| browse.id))?;
-            Some(SoundtrackCommand { game, transport })
+            Some(SoundtrackCommand {
+                game: target,
+                transport,
+            })
         });
         let master = self.config.settings.master_volume;
         let wake = self.library_data.repaint.clone();

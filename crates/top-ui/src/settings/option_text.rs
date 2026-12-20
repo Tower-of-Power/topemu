@@ -241,13 +241,14 @@ pub fn help_line(
     global: Option<&OptionValue>,
 ) -> String {
     let timing = ApplyTiming::of(option).key();
-    let help = match option_help(options, option) {
-        Some(description) => top_i18n::t!(
+    let help = if let Some(description) = option_help(options, option) {
+        top_i18n::t!(
             "settings-option-help",
             timing = timing,
             description = description
-        ),
-        None => top_i18n::t!("settings-option-timing", timing = timing),
+        )
+    } else {
+        top_i18n::t!("settings-option-timing", timing = timing)
     };
     match global {
         Some(global) => top_i18n::t!(

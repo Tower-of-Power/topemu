@@ -1,0 +1,7 @@
+# U-1039 — SPORT gate timing and SAM semantics
+
+- **Question** — When does CPU SPORT fault, and what is retained in the SAM across bank and command changes?
+- **Why it matters** — Writes outside the safe transfer window may fault or change the same frame's serial contents.
+- **What the references say** — Portfolio's SPORT chapters limit operations to VBlank. Opera Hardware Specification §3.1.1 details the serial-clock abort and read-to-unlock rule. Opera opera_sport.c:60–208 stores a source address and copies from live memory. The period material is official design or board evidence. Emulator-only details are single-source behavior pending a board trace. See the [MADAM spec](../../crates/top-madam/src/lib.rs) for section and line citations. [Opera hardware specification](https://3dodev.com/_media/documentation/hardware/opera/opera_-_specification_1993-08-18_.pdf), [pinned Opera](https://github.com/libretro/opera-libretro/tree/ad9d717a44076282f059830ddf52f716bbd844d2/libopera), [pinned MAME](https://github.com/mamedev/mame/tree/043dda967f580d5d926124c2f866b9e5ce46f663/src/mame/misc).
+- **How it could be settled** — Capture a source, alter it, and copy with one-bit and full masks. Repeat across sets and at HBlank/VBlank phase boundaries around CLUT and pixel transfers. Check fault/status and next serial data.
+- **Current implementation choice** — Use the documented SAM transfer and serial-clock gating. Keep revision-specific boundaries open. The crate currently contains the specification only.

@@ -85,6 +85,7 @@ fn parse_gdb_addr(text: &str) -> io::Result<SocketAddr> {
     Ok(addr)
 }
 
+#[allow(clippy::too_many_lines)] // Parses all desktop CLI flags in one pass.
 pub(crate) fn parse_desktop_args(args: &[OsString]) -> io::Result<DesktopArgs> {
     let has_headless = args
         .iter()

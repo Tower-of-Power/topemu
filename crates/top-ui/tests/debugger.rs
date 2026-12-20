@@ -1143,7 +1143,7 @@ fn the_workspace_follows_the_hotkey_table() {
     );
 }
 
-/// A host that still asks for the workspace in the Player view (a KDebug
+/// A host that still asks for the workspace in the Player view (a `KDebug`
 /// halt, a stale flag) gets neither the workspace nor its Continue and Step
 /// keys: the shell gate holds whatever the host passes.
 #[test]

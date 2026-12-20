@@ -180,9 +180,10 @@ impl Room {
         let input = self.input();
         let shell = &mut self.shell;
         let mut output = None;
-        let frame = self.bridge.run(input, pad_events(actions, device), |ui| {
+        let mut frame = self.bridge.run(input, pad_events(actions, device), |ui| {
             output = Some(shell.show_living_room_game(ui, model, &living));
         });
+        frame.textures.clear();
         let (shell_output, living_output) = output.expect("the game drew");
         (
             shell_output,
@@ -227,11 +228,12 @@ impl Room {
         let input = self.input();
         let shell = &mut self.shell;
         let mut output = None;
-        let frame = self
+        let mut frame = self
             .bridge
             .run(input, pad_events(actions, PadDeviceId(0)), |ui| {
                 output = Some(shell.show_living_room(ui, &model));
             });
+        frame.textures.clear();
         (
             output.expect("the living room drew"),
             frame.accessibility.expect("an accessibility tree"),
@@ -256,6 +258,7 @@ impl Room {
     }
 }
 
+#[allow(clippy::unnecessary_wraps)] // Matches `Room::target() -> Option<Target>`.
 fn at(shelf: ShelfKey, item: ItemKey) -> Option<Target> {
     Some(Target { shelf, item })
 }
@@ -635,8 +638,10 @@ fn check(room: &Room, tree: &TreeUpdate, scene: &str) {
         .nodes
         .iter()
         .find(|(id, _)| *id == tree.focus)
-        .map(|(_, node)| node)
-        .unwrap_or_else(|| panic!("{scene}: the tree's focus is not in the tree"));
+        .map_or_else(
+            || panic!("{scene}: the tree's focus is not in the tree"),
+            |(_, node)| node,
+        );
     assert_eq!(
         node.label(),
         Some(focused[0].label.as_str()),

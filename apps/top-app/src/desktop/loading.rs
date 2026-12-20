@@ -91,7 +91,9 @@ impl Load {
                             key: None,
                             choose_system: false,
                             disc_choice: None,
-                            problem: Problem::worker_stopped(panic_message(payload.as_ref())),
+                            problem: Box::new(Problem::worker_stopped(panic_message(
+                                payload.as_ref(),
+                            ))),
                         })
                     });
                 // A closed receiver is a superseded load, already logged.
@@ -116,7 +118,7 @@ impl Load {
                 key: None,
                 choose_system: false,
                 disc_choice: None,
-                problem: Problem::worker_stopped(None),
+                problem: Box::new(Problem::worker_stopped(None)),
             })),
         }
     }
@@ -182,7 +184,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 key: None,
                 choose_system: false,
                 disc_choice: None,
-                problem: problem(),
+                problem: Box::new(problem()),
             });
         }
     }
@@ -544,7 +546,7 @@ mod tests {
                     key: None,
                     choose_system: false,
                     disc_choice: None,
-                    problem: Problem::new("test", "test"),
+                    problem: Box::new(Problem::new("test", "test")),
                 })
             },
         )
@@ -926,7 +928,7 @@ mod desktop_tests {
         assert!(
             log.lines().any(|entry| entry.contains("Launch failed: ")
                 && entry.contains("Gone.md")
-                && entry.contains("kind=general")
+                && entry.contains("kind=missing_file")
                 && entry.contains("The file is no longer there.")),
             "{log}"
         );
@@ -959,7 +961,7 @@ mod desktop_tests {
         assert_eq!(dialog.title, "The game did not start");
         assert!(dialog.lines[0].contains("no longer in the library"));
         assert!(
-            launch_log(&app).contains("Launch failed: library entry 4242 kind=general"),
+            launch_log(&app).contains("Launch failed: library entry 4242 kind=not_in_library"),
             "{}",
             launch_log(&app)
         );

@@ -151,6 +151,7 @@ impl ViewRequest {
             iterations: probe.ngp_iterations(),
             steps_fields: probe.steps_fields(),
             trace_cpus: probe.trace_cpus(),
+            trace_cpu_choices: probe.trace_cpu_choices(),
         }
     }
 }
@@ -253,6 +254,8 @@ pub struct View {
     steps_fields: bool,
     /// CPUs the trace and coverage panels may record. The desktop paints this snapshot.
     trace_cpus: TraceCpuMask,
+    /// Named single-CPU choices for the trace and coverage panels.
+    trace_cpu_choices: Vec<(TraceCpuMask, &'static str)>,
 }
 
 impl View {
@@ -434,6 +437,9 @@ impl Probe for View {
     }
     fn trace_cpus(&self) -> TraceCpuMask {
         self.trace_cpus
+    }
+    fn trace_cpu_choices(&self) -> Vec<(TraceCpuMask, &'static str)> {
+        self.trace_cpu_choices.clone()
     }
 
     fn kdebug_console(&self) -> Option<top_host_api::ConsoleView> {

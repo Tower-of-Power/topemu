@@ -685,15 +685,15 @@ impl CommandPalette {
             ui.set_width(size::DIALOG);
             ui.label(text::heading(title));
             ui.add_space(space::SM);
-            if std::mem::take(&mut self.focus_search) {
-                ui.memory_mut(|memory| memory.request_focus(search_id));
-            }
             let search = ui.add(
                 TextEdit::singleline(&mut self.query)
                     .id(search_id)
                     .hint_text(t!("shell-palette-search-hint"))
                     .desired_width(f32::INFINITY),
             );
+            if !ui.is_sizing_pass() && std::mem::take(&mut self.focus_search) {
+                search.request_focus();
+            }
             ui.ctx().accesskit_node_builder(search.id, |node| {
                 node.set_label(t!("shell-palette-search"));
             });

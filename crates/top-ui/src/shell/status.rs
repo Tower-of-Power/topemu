@@ -513,17 +513,25 @@ fn hacks(out: &mut Vec<Chip>, fired: &[(&str, &str)]) {
         .map(|(id, title)| format!("{id} {title}"))
         .collect::<Vec<_>>()
         .join(", ");
-    chip(
-        out,
+    let (label, short) = if fired.len() == 1 {
+        (
+            t!("shell-chip-accuracy-workaround"),
+            t!("shell-chip-accuracy-workaround-short"),
+        )
+    } else {
+        (
+            t!("shell-chip-accuracy-workarounds"),
+            t!("shell-chip-accuracy-workarounds-short"),
+        )
+    };
+    out.push(Chip {
         // The emulator's approximations (HACK-00xx), never fan ROM hacks.
-        if fired.len() == 1 {
-            t!("shell-chip-accuracy-workaround")
-        } else {
-            t!("shell-chip-accuracy-workarounds")
-        },
-        t!("shell-chip-accuracy-workarounds-description", names = names),
-        Tone::Quiet,
-    );
+        short: (label != short).then_some(short),
+        label,
+        description: t!("shell-chip-accuracy-workarounds-description", names = names),
+        tone: Tone::Quiet,
+        command: None,
+    });
 }
 
 fn speed(out: &mut Vec<Chip>, model: &ShellModel<'_>, games: usize) {
@@ -874,6 +882,7 @@ mod hover_tests {
     #[test]
     fn hover_text_carries_the_description_and_the_hidden_full_label() {
         let mut chip = hacks_chip();
+        chip.short = None;
         let hover = chip.hover_text().unwrap();
         assert_eq!(hover, chip.description);
         assert!(hover.contains("H-001 First, H-002 Second"));
