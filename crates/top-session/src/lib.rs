@@ -59,6 +59,8 @@ pub mod gb_pair;
 pub use gb::GbSession;
 mod gg_pair;
 pub use gg_pair::{GG_AUDIO_FOCUS_KEY, GgPairSession, GgSeatDigests};
+mod hosted_rewind;
+pub use hosted_rewind::{HostedRewindPicture, HostedRewindRing};
 pub use top_core::sms::{GgLinkOptions, GgPairBoard, GgPairSessionIdentity, GgSeat};
 pub mod lynx;
 pub use lynx::{
