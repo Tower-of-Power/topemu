@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+#![deny(clippy::float_arithmetic)]
 //! NES / Famicom tier-2 cartridge boards (`S-NES-BOARD2`): Bandai FCG &
 //! `X24C01`/`X24C02` EEPROM family, corpus-pinned `Holy Mapperel` v0.02 tier-2
 //! boards, and high-share commercial licensed ASIC/discrete boards.
@@ -272,7 +273,7 @@
 //!      `prg_nvram_bytes == 0`), `$6000–$7FFF` returns `OpenBus`.
 //!    - **`X24C01` bit order (`hw-measured` \[4]\[14], divergence `U-1148`):**
 //!      Physical Xicor `X24C01` silicon is **MSB-first** (`A6..A0, R/W`,
-//!      `D7..D0`), matching `crates/top-cart/src/eeprom.rs:64,281-282,319-322`
+//!      `D7..D0`), matching `crates/top-cart/src/eeprom.rs:71,78,352,406`
 //!      and ares (`m24c.cpp:100-124`) \[2]\[13]\[14]. Mesen2 (`Eeprom24C01.h:11-26`)
 //!      shifts `X24C01` **LSB-first** because Bandai's Famicom software routines
 //!      clock single-byte accesses LSB-first (which on real MSB-first silicon
@@ -686,8 +687,8 @@
 //!       `$0000–$07FF` and `$0800–$0FFF` (hardware ignores bit 0: `val & $FE`,
 //!       matching ares `taito-x1-005.cpp:54,69-70`; note Mesen2 `TaitoX1005.h:51-61`
 //!       omits `& $FE`, tracked in `U-1181`); `$7EF2–$7EF5` select four 1 KiB
-//!       CHR-ROM banks at `$1000–$1FFF` (max `256 KiB` CHR on M80, `128 KiB` on
-//!       M207 where bit 7 drives mirroring).
+//!       CHR-ROM banks at `$1000–$1FFF` (max `256 KiB` CHR on both; on M207
+//!       bit 7 also drives mirroring).
 //!     - **Mirroring:**
 //!       - **Mapper `80` (`X1-005`):** `$7EF6`/`$7EF7` bit `0`: `0` = H, `1` = V.
 //!       - **Mapper `207` (`X1-005A`, *Fudou Myouou Den*):** `$7EF6`/`$7EF7` is
@@ -764,8 +765,8 @@
 //!       and CHR-RAM nametables; decode `addr & $F800`, no bus conflicts
 //!       (`Namco163.h:45-50,79-85,204-273`, `namco-340.cpp:27-81`) \[1]\[2]\[5]:
 //!       - `$8000–$B800` (stride `$0800`): eight 1 KiB CHR-ROM banks (max `256 KiB`).
-//!       - `$E000`, `$E800`, `$F000`: three 6-bit 8 KiB PRG-ROM banks (`$E000`
-//!         fixed `-1`, max `512 KiB`).
+//!       - `$E000`, `$E800`, `$F000`: three 6-bit 8 KiB PRG-ROM banks (CPU
+//!         `$E000–$FFFF` fixed `-1`, max `512 KiB`).
 //!     - **Submapper `1` (`NAMCOT-175`):** Hardwired H/V mirroring (`$E000` bits
 //!       `7..6` ignored); **`2 KiB`** PRG-RAM/NVRAM mirrored 4× across
 //!       `$6000–$7FFF` (`addr & $07FF`), gated by `$C000` bit `0`: `1` = R/W,
@@ -832,7 +833,7 @@
 //! 79      0           32 / 32 / 64            8 / 64 / true              none                     Fixed(H/V) / false
 //! 113     0           32 / 32 / 256           8 / 128 / true             none                     MapperControlled / false
 //! 80      0           32 / 8 / 512            1 / 256 / true             $7F00/$0100 128 B        MapperControlled / false
-//! 207     0           32 / 8 / 512            1 / 128 / true             $7F00/$0100 128 B        MapperControlled / false
+//! 207     0           32 / 8 / 512            1 / 256 / true             $7F00/$0100 128 B        MapperControlled / false
 //! 87      0           16 / 16 / 32            8 / 32 / true              none                     Fixed(H/V) / false
 //! 140     0           32 / 32 / 128           8 / 128 / true             none                     Fixed(H/V) / false
 //! 88      0           32 / 8 / 128            1 / 128 / true             none                     Fixed(H/V) / false
@@ -992,7 +993,7 @@
 //! 10. **TopEmu NES Tier-1 Board Contract & Staged Loader (`S-NES-BOARD`, `#513`)**, `crates/top-cart/src/nes/mod.rs:113-132,317-489,870-965` and `crates/top-cart/src/nes/loader.rs:650-867`.
 //! 11. **TopEmu NES Compatibility & Static Board Census (`#672`)**, `docs/compatibility/nes.md:11-70`.
 //! 12. **TopEmu ADR-0029 (NES / Famicom family)**, `docs/adr/0029-nes-family.md:295-360` (closed-enum board seam, staged loader, `NESC` savestate chunk, confirmed-only durable saves).
-//! 13. **TopEmu Serial I²C EEPROM Specification & Implementation**, `crates/top-cart/src/eeprom.rs:50-95,99-139,176-360` (`Part::X24c01`, `Part::X24c02`, `Serial` I²C state machine and timing model).
+//! 13. **TopEmu Serial I²C EEPROM Specification & Implementation**, `crates/top-cart/src/eeprom.rs:50-95,99-139,176-467` (`Part::X24c01`, `Part::X24c02`, `Serial` I²C state machine and timing model).
 //! 14. **Xicor 1990 Data Book**, <https://bitsavers.trailing-edge.com/components/xicor/1990_Xicor_Data_Book.pdf>, `X24C01` and `X24C02` data sheets (MSB-first serial protocol, 4-byte page writes, 5 ms typical write cycle).
 //!
 //! # Provenance
@@ -1008,5 +1009,3 @@
 //!   and tests without opening reference emulator source.
 //! - **Vendor source exposure:** Zero original vendor source code was read,
 //!   referenced, or quoted.
-
-#![deny(clippy::float_arithmetic)]

@@ -7,7 +7,7 @@
 
 ## Question
 
-Across the remaining tier-2 boards, what is the confirmed hardware truth for six specific reference divergences: (1) `Namco 340` (`210.2`) `$E000` bits `7..6` mirroring codes `2` and `3` (`1B`/`H` in ares/NESdev vs `H`/`1B` in Mesen2) and `Namco 175` (`210.1`) `$C000.0 = 0` (`ReadOnly` vs `OpenBus`), (2) `Sunsoft-4` (`68.1`) *Nantettatte!! Baseball* external-ROM RC timer exact duration (`~107,520` M2 cycles) and `$6000–$7FFF` reload gating when `ramEnable == 1`, (3) `Taito X1-005` (`80`/`207`) `$7EF0`/`$7EF1` bit-0 ignoring (`& $FE`), (4) `Sunsoft-1` (`184`) upper 4 KiB CHR forced bit `2` (`| 4` vs Mesen2's `| $80` typo), (5) `Sunsoft-2` (`93`) bus conflicts and bit-0 CHR-RAM disable, and (6) `Action 53` (`28`) cold power-on outer bank (`$FF` vs `0`) and `TxSROM` (`118`) live `$8000.7` `CIRAM A10` switch?
+Across the remaining tier-2 boards, what is the confirmed hardware truth for six groups of reference divergences (eight questions): (1) `Namco 340` (`210.2`) `$E000` bits `7..6` mirroring codes `2` and `3` (`1B`/`H` in ares/NESdev vs `H`/`1B` in Mesen2) and `Namco 175` (`210.1`) `$C000.0 = 0` (`ReadOnly` vs `OpenBus`), (2) `Sunsoft-4` (`68.1`) *Nantettatte!! Baseball* external-ROM RC timer exact duration (`~107,520` M2 cycles) and `$6000–$7FFF` reload gating when `ramEnable == 1`, (3) `Taito X1-005` (`80`/`207`) `$7EF0`/`$7EF1` bit-0 ignoring (`& $FE`), (4) `Sunsoft-1` (`184`) upper 4 KiB CHR forced bit `2` (`| 4` vs Mesen2's `| $80` typo), (5) `Sunsoft-2` (`93`) bus conflicts and bit-0 CHR-RAM disable, and (6) `Action 53` (`28`) cold power-on outer bank (`$FF` vs `0`) and `TxSROM` (`118`) live `$8000.7` `CIRAM A10` switch?
 
 ## Why it matters
 
