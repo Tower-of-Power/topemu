@@ -1,7 +1,7 @@
-
 use top_bus::arm::{
     ArmCycleKind, ArmEndian, ArmInternalStep, ArmInternalWork, ArmMeta, arm_cycle_req, extract_read,
 };
+use top_bus::sync::{Suspension, SyncError, Transfer};
 use top_bus::{Access, CycleKind, CycleReq, CycleStatus, Finish, Limit, MasterId, Timing};
 use top_time::Time;
 
@@ -474,15 +474,26 @@ pub fn run_arm60_internal_work<B: top_bus::Bus>(
     }
 }
 
-/// Fault-aware bridge from [`crate::Cycle`] / [`crate::Bus`] onto a
-/// [`top_bus::Bus`] using [`Arm60Pins`], `Time::tdo(...)` timestamps, and
-/// [`ArmInternalWork`] for internal (`I`) cycles.
-///
-/// Use [`Self::transfer`] (or the [`crate::Bus`] implementation) for
-/// synchronous buses that complete inline or retire immediately on
-/// [`top_bus::Bus::finish`]. For resumable multi-phase execution across
-/// `Posted` / `Pending` cuts, call [`arm60_issue_cycle`],
-/// [`arm60_finish_cycle`], and [`run_arm60_internal_work`] directly.
+/// Result of a failed or incomplete bridge transfer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Arm60TransferError {
+    Abort(Arm60Abort),
+    Suspended(Suspension),
+    /// Another request is still posted or granted.
+    RequestChanged,
+}
+
+struct Outstanding {
+    cycle: crate::Cycle,
+    value: u32,
+    privileged: bool,
+    transfer: Transfer,
+}
+
+/// Drive ARM60 cycles on the 3DO clock grid. Use [`Self::transfer`] directly.
+/// The boolean fault bit in [`crate::Bus`] cannot represent a suspension.
+/// Keep this bridge alive across retries. For independently scheduled phases
+/// use [`arm60_issue_cycle`] and [`arm60_finish_cycle`] instead.
 pub struct Arm60BusBridge<'a, B: top_bus::Bus> {
     bus: &'a mut B,
     master: MasterId,
@@ -491,6 +502,7 @@ pub struct Arm60BusBridge<'a, B: top_bus::Bus> {
     edge: u64,
     next_seq: u32,
     last_abort: Option<Arm60Abort>,
+    outstanding: Option<Outstanding>,
 }
 
 impl<'a, B: top_bus::Bus> Arm60BusBridge<'a, B> {
@@ -511,7 +523,14 @@ impl<'a, B: top_bus::Bus> Arm60BusBridge<'a, B> {
             edge,
             next_seq: 0,
             last_abort: None,
+            outstanding: None,
         }
+    }
+
+    /// Let the scheduler advance other masters or move the horizon before
+    /// retrying. It must preserve this master's outstanding transaction.
+    pub fn bus_mut(&mut self) -> &mut B {
+        self.bus
     }
 
     /// Static ARM60 configuration pins held by this bridge.
@@ -551,141 +570,125 @@ impl<'a, B: top_bus::Bus> Arm60BusBridge<'a, B> {
 
     /// Advance a multi-cycle [`ArmInternalWork`] burst from the bridge's
     /// current edge and update [`Self::edge`].
-    #[must_use]
+    ///
+    /// # Errors
+    /// Returns [`Arm60TransferError::RequestChanged`] while a transfer is outstanding.
     pub fn run_internal(
         &mut self,
         work: &mut ArmInternalWork,
         limit: Limit,
-    ) -> Arm60InternalProgress {
+    ) -> Result<Arm60InternalProgress, Arm60TransferError> {
+        if self.outstanding.is_some() {
+            return Err(Arm60TransferError::RequestChanged);
+        }
         let progress = run_arm60_internal_work(work, self.bus, self.edge, limit);
         self.edge = progress.now;
-        progress
+        Ok(progress)
     }
 
-    fn transfer_internal(&mut self, cycle: crate::Cycle) -> Result<u32, Arm60Abort> {
-        let mut work =
-            match arm60_internal_work(1, cycle.address, cycle.fetch, self.privileged, self.pins) {
-                Ok(work) => work,
-                Err(abort) => {
-                    self.last_abort = Some(abort);
-                    return Err(abort);
-                }
-            };
-        let progress = self.run_internal(
-            &mut work,
-            Limit {
-                until: self.bus.until(),
-                steps: 1,
-            },
-        );
-        if progress.done {
-            self.last_abort = None;
-            return Ok(0);
-        }
-        let abort = abort_for_cycle(cycle.fetch);
-        self.last_abort = Some(abort);
-        Err(abort)
-    }
-
-    /// Execute one [`crate::Cycle`] against the underlying [`top_bus::Bus`],
-    /// returning the right-justified read payload (or `0` for writes and `I`
-    /// cycles).
-    ///
-    /// This synchronous adapter requires a synchronously-retiring bus; buses
-    /// with deferred grants or scheduling cut stops should use
-    /// [`arm60_issue_cycle`], [`arm60_finish_cycle`], and
-    /// [`run_arm60_internal_work`] instead.
+    /// Execute one cycle. Retry a posted or pending transfer with the same
+    /// cycle, value and privilege. A horizon stop issued and charged nothing.
     ///
     /// # Errors
-    /// - Returns [`Arm60Abort::AddressException`] when `cycle.address` exceeds
-    ///   26 bits under `!PROG32` (fetch) or `!DATA32` (data).
-    /// - Returns [`Arm60Abort::PrefetchAbort`] or [`Arm60Abort::DataAbort`]
-    ///   when the bus reports [`CycleStatus::BusError`], when an unsupported
-    ///   16-bit [`crate::Size::Half`] cycle is presented, or when a
-    ///   synchronous transfer cannot retire because the bus stays `Posted` /
-    ///   `Pending` or at its `until()` bound.
-    pub fn transfer(&mut self, cycle: crate::Cycle, value: u32) -> Result<u32, Arm60Abort> {
-        if cycle.kind == crate::Kind::I {
-            return self.transfer_internal(cycle);
-        }
+    /// Returns an abort on address exception, unsupported halfword or retired
+    /// bus fault, a suspension on a scheduling stop, or a request mismatch
+    /// if the caller changes an outstanding cycle.
+    pub fn transfer(&mut self, cycle: crate::Cycle, value: u32) -> Result<u32, Arm60TransferError> {
+        let result = self.try_transfer(cycle, value);
+        self.last_abort = match result {
+            Err(Arm60TransferError::Abort(abort)) => Some(abort),
+            _ => None,
+        };
+        result
+    }
 
-        let addr = match if cycle.fetch {
-            self.pins.effective_fetch_addr(cycle.address)
+    fn try_transfer(&mut self, cycle: crate::Cycle, value: u32) -> Result<u32, Arm60TransferError> {
+        use Arm60TransferError::{Abort, RequestChanged, Suspended};
+        let privileged = self.privileged;
+        let result = if let Some(old) = self.outstanding.take() {
+            if (cycle, value, privileged) != (old.cycle, old.value, old.privileged) {
+                self.outstanding = Some(old);
+                return Err(RequestChanged);
+            }
+            old.transfer.resume(self.bus)
         } else {
-            self.pins.effective_data_addr(cycle.address)
-        } {
-            Ok(addr) => addr,
-            Err(abort) => {
-                self.last_abort = Some(abort);
-                return Err(abort);
+            if cycle.kind == crate::Kind::I {
+                // A stopped single cycle has no partial charge to retain.
+                let mut work =
+                    arm60_internal_work(1, cycle.address, cycle.fetch, privileged, self.pins)
+                        .map_err(Abort)?;
+                let progress = self.run_internal(
+                    &mut work,
+                    Limit {
+                        until: self.bus.until(),
+                        steps: 1,
+                    },
+                )?;
+                return if progress.done {
+                    Ok(0)
+                } else {
+                    Err(Suspended(Suspension::HorizonReached))
+                };
             }
+            let addr = if cycle.fetch {
+                self.pins.effective_fetch_addr(cycle.address)
+            } else {
+                self.pins.effective_data_addr(cycle.address)
+            }
+            .map_err(Abort)?;
+            let width = Arm60Width::from_arm_size(cycle.size)
+                .ok_or_else(|| Abort(abort_for_cycle(cycle.fetch)))?;
+            let req = arm60_cycle_req(
+                self.master,
+                self.next_seq,
+                arm60_cycle_kind(cycle),
+                addr,
+                width,
+                value,
+                self.request_time(),
+                arm60_meta(cycle.kind, privileged),
+            );
+            let result = Transfer::start(self.bus, req);
+            if !matches!(
+                result,
+                Err(SyncError::Suspended(Suspension::HorizonReached, _))
+            ) {
+                self.next_seq = self.next_seq.wrapping_add(1);
+            }
+            result
         };
-
-        let Some(width) = Arm60Width::from_arm_size(cycle.size) else {
-            let abort = abort_for_cycle(cycle.fetch);
-            self.last_abort = Some(abort);
-            return Err(abort);
-        };
-
-        let seq = self.next_seq;
-        self.next_seq = self.next_seq.wrapping_add(1);
-        let req = arm60_cycle_req(
-            self.master,
-            seq,
-            arm60_cycle_kind(cycle),
-            addr,
-            width,
-            value,
-            Time::tdo(self.edge),
-            arm60_meta(cycle.kind, self.privileged),
-        );
-
-        let completed = match self.bus.cycle(&req) {
-            Access::Done(done) => done,
-            Access::Granted(_) => match self.bus.finish(self.master, seq) {
-                Finish::Done(done) => done,
-                Finish::Pending => {
-                    let abort = abort_for_cycle(cycle.fetch);
-                    self.last_abort = Some(abort);
-                    return Err(abort);
+        match result {
+            Ok(done) => {
+                self.edge = done.end;
+                Ok(done.data)
+            }
+            Err(SyncError::BusFault(done)) => {
+                self.edge = done.end;
+                Err(Abort(abort_for_cycle(cycle.fetch)))
+            }
+            Err(SyncError::Suspended(reason, transfer)) => {
+                if reason != Suspension::HorizonReached {
+                    self.outstanding = Some(Outstanding {
+                        cycle,
+                        value,
+                        privileged,
+                        transfer,
+                    });
                 }
-            },
-            Access::Posted => {
-                let abort = abort_for_cycle(cycle.fetch);
-                self.last_abort = Some(abort);
-                return Err(abort);
+                Err(Suspended(reason))
             }
-        };
-
-        self.edge = completed.end;
-        if let Some(abort) = classify_fault(cycle.fetch, completed.status) {
-            self.last_abort = Some(abort);
-            return Err(abort);
-        }
-        self.last_abort = None;
-        Ok(completed.data)
-    }
-}
-
-impl<B: top_bus::Bus> crate::Bus for Arm60BusBridge<'_, B> {
-    fn cycle(&mut self, cycle: crate::Cycle, value: u32) -> u32 {
-        self.cycle_checked(cycle, value).0
-    }
-
-    fn cycle_checked(&mut self, cycle: crate::Cycle, value: u32) -> (u32, bool) {
-        match self.transfer(cycle, value) {
-            Ok(data) => (data, false),
-            Err(_) => (0, true),
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::Arm60TransferError::{Abort, RequestChanged, Suspended};
     use top_bus::arm::{
         ArmCycleKind, ArmEndian, ArmInternalWork, ArmMeta, bus_write_word, extract_read,
         merge_lanes,
     };
+    use top_bus::sync::Suspension;
     use top_bus::{
         Access, Bus as TopBus, Cycle as TopCycle, CycleKind, CycleReq, CycleStatus, Finish, Limit,
         MasterId, SampleAt, Size as TopSize, Timing,
@@ -1120,15 +1123,21 @@ mod tests {
             (0xCAFE_BABE, false)
         );
 
-        // Inline Data Abort (e.g. MADAM BWACC on unaligned word) propagates through concrete and &mut B.
+        // A retired data abort advances the edge for the next request.
         let mut bwacc_bus = MockTopBus::new(MockMode::Inline, CycleStatus::BusError, 0x1122_3344);
         let mut bridge = Arm60BusBridge::new(&mut bwacc_bus, 0, Arm60Pins::TDO_RETAIL, true, 10);
         assert_eq!(bridge.pins(), Arm60Pins::TDO_RETAIL);
         assert!(bridge.privileged());
-        assert_eq!(bridge.transfer(data_cycle, 0), Err(Arm60Abort::DataAbort));
+        assert_eq!(
+            bridge.transfer(data_cycle, 0),
+            Err(Abort(Arm60Abort::DataAbort))
+        );
         assert_eq!(bridge.last_abort(), Some(Arm60Abort::DataAbort));
         assert_eq!(bridge.edge(), 15);
-        assert_eq!(call_arm_bus(&mut bridge, data_cycle, 0), (0, true));
+        assert_eq!(
+            bridge.transfer(data_cycle, 0),
+            Err(Abort(Arm60Abort::DataAbort))
+        );
         let last = bwacc_bus.last_req.unwrap();
         assert_eq!(last.addr, 0x0000_1002);
         assert_eq!(last.size, TopSize::Long);
@@ -1163,7 +1172,7 @@ mod tests {
         assert!(!fetch_bridge.privileged());
         assert_eq!(
             fetch_bridge.transfer(fetch_cycle, 0),
-            Err(Arm60Abort::PrefetchAbort)
+            Err(Abort(Arm60Abort::PrefetchAbort))
         );
         assert_eq!(fetch_bridge.last_abort(), Some(Arm60Abort::PrefetchAbort));
         assert_eq!(fetch_bridge.request_time(), Time::tdo(25));
@@ -1184,10 +1193,7 @@ mod tests {
         };
         assert_eq!(arm60_cycle_kind(swp_read), CycleKind::RmwRead);
         assert_eq!(arm60_cycle_kind(swp_write), CycleKind::RmwWrite);
-        assert_eq!(
-            call_arm_bus(&mut ok_bridge, swp_read, 0),
-            (0x1122_3344, false)
-        );
+        assert_eq!(ok_bridge.transfer(swp_read, 0), Ok(0x1122_3344));
         assert_eq!(ok_bridge.last_abort(), None);
         assert_eq!(ok_bridge.transfer(swp_write, 0x5566_7788), Ok(0x1122_3344));
         assert_eq!(ok_bus.last_req.unwrap().kind, CycleKind::RmwWrite);
@@ -1201,9 +1207,66 @@ mod tests {
         };
         assert_eq!(
             half_bridge.transfer(half_cycle, 0),
-            Err(Arm60Abort::DataAbort)
+            Err(Abort(Arm60Abort::DataAbort))
         );
         assert!(half_bus.last_req.is_none());
+    }
+
+    #[test]
+    fn bridge_retries_without_issuing_or_charging_twice() {
+        let cycle = ArmCycle {
+            kind: Kind::N,
+            address: 0,
+            size: ArmSize::Word,
+            dir: Dir::Read,
+            fetch: false,
+            lock: false,
+        };
+        let mut bus = MockTopBus::new(MockMode::Inline, CycleStatus::BusError, 7);
+        let mut bridge = Arm60BusBridge::new(&mut bus, 0, Arm60Pins::TDO_RETAIL, true, 0);
+        assert_eq!(bridge.transfer(cycle, 0), Err(Abort(Arm60Abort::DataAbort)));
+        bridge.bus_mut().until = 5;
+        assert_eq!(
+            bridge.transfer(cycle, 0),
+            Err(Suspended(Suspension::HorizonReached))
+        );
+        assert_eq!(bridge.last_abort(), None);
+        assert_eq!(bridge.next_seq, 1);
+        assert_eq!(bridge.bus.last_req.unwrap().seq, 0);
+        let internal = ArmCycle {
+            kind: Kind::I,
+            ..cycle
+        };
+        assert_eq!(
+            bridge.transfer(internal, 0),
+            Err(Suspended(Suspension::HorizonReached))
+        );
+        assert_eq!(bridge.bus.charges, 0);
+        bridge.bus_mut().until = 100;
+        assert_eq!(bridge.transfer(internal, 0), Ok(0));
+        assert_eq!(bridge.bus.charges, 1);
+        bridge.bus.mode = MockMode::Posted;
+        assert_eq!(
+            bridge.transfer(cycle, 0),
+            Err(Suspended(Suspension::Posted))
+        );
+        let req = bridge.bus.last_req;
+        assert_eq!(req.unwrap().seq, 1);
+        assert_eq!(bridge.transfer(internal, 0), Err(RequestChanged));
+        bridge.bus.mode = MockMode::DeferredOnce;
+        bridge.bus.finish_pending_once = true;
+        assert_eq!(
+            bridge.transfer(cycle, 0),
+            Err(Suspended(Suspension::Pending))
+        );
+        assert_eq!(bridge.bus.last_req, req);
+        assert_eq!(bridge.edge(), 8);
+        bridge.bus.last_req = None;
+        bridge.bus_mut().until = 8;
+        assert_eq!(bridge.transfer(cycle, 0), Err(Abort(Arm60Abort::DataAbort)));
+        assert_eq!(bridge.edge(), 13);
+        assert_eq!(bridge.next_seq, 2);
+        assert!(bridge.bus.last_req.is_none());
     }
 
     #[test]
@@ -1405,7 +1468,7 @@ mod tests {
         };
         assert_eq!(
             bridge26.transfer(bad_fetch, 0),
-            Err(Arm60Abort::AddressException)
+            Err(Abort(Arm60Abort::AddressException))
         );
         assert_eq!(bridge26.last_abort(), Some(Arm60Abort::AddressException));
         assert!(bus26.last_req.is_none());
