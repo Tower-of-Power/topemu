@@ -17,6 +17,7 @@ mod gb_events;
 mod gb_mapper;
 mod gb_ppu;
 mod lspc;
+mod lynx_buffers;
 mod memory_search;
 mod neo_bus;
 mod neo_events;
@@ -35,6 +36,7 @@ pub use gb_events::*;
 pub use gb_mapper::*;
 pub use gb_ppu::*;
 pub use lspc::*;
+pub use lynx_buffers::*;
 pub use memory_search::*;
 pub use neo_bus::*;
 pub use neo_events::*;
@@ -2330,6 +2332,53 @@ pub trait Probe {
     /// # Errors
     /// Returns `Unsupported` on other probes or `Refused` when debugging is unavailable.
     fn gb_ppu_view(&self) -> Result<GbPpuView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Whether this probe provides the Atari Lynx `160 × 102` 4-bpp buffer viewers (`#419`).
+    fn lynx_buffers_supported(&self) -> bool {
+        false
+    }
+
+    /// Read a side-effect-free `160 × 102` 4-bpp Atari Lynx buffer snapshot at the current cut.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` on other probes or `Refused` in integrity mode.
+    fn lynx_buffer_view(&self, _mode: LynxBufferFollowMode) -> Result<LynxBufferView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Whether this probe supports Atari Lynx frame-by-frame double-buffer flip tracking
+    /// (`DISPADR`, `VIDBAS`, `COLLBAS`) and whether tracking is currently enabled.
+    fn lynx_buffer_flip_tracking(&self) -> Option<bool> {
+        None
+    }
+
+    /// Enable or disable opt-in Atari Lynx frame-by-frame double-buffer flip tracking.
+    /// Disabling clears retained flip history and restores zero-cost execution.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` on other probes or `Refused` in integrity mode.
+    fn set_lynx_buffer_flip_tracking(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Owned snapshot of the retained Atari Lynx buffer-flip history and per-register state.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` on other probes, `Refused` in integrity mode, or
+    /// `Unavailable` when flip tracking is disabled.
+    fn lynx_buffer_flips(&self) -> Result<LynxBufferFlipLog, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Clear retained Atari Lynx buffer-flip events and bump the discontinuity epoch
+    /// without disabling tracking.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` on other probes, `Refused` in integrity mode, or
+    /// `Unavailable` when flip tracking is disabled.
+    fn clear_lynx_buffer_flips(&mut self) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
     }
 

@@ -33,10 +33,12 @@ use top_core::{
     },
 };
 use top_host_api::{
-    AccessKind, AccessPhase, AddressSpace, DebugCpu, MAX_TRACE_BYTES, Rule, RuleId, RuleSelector,
-    RuleTrigger, SourceId, StepUnit, StopDetail, TraceConfig, TraceEntry, TraceLogView,
-    TraceRegisters, lynx as api,
+    AccessKind, AccessPhase, AddressSpace, DebugCpu, LynxBufferFlipLog, MAX_TRACE_BYTES, Rule,
+    RuleId, RuleSelector, RuleTrigger, SourceId, StepUnit, StopDetail, TraceConfig, TraceEntry,
+    TraceLogView, TraceRegisters, lynx as api,
 };
+
+use super::lynx_buffers::{LynxBufferAddresses, LynxBufferFlipTracker};
 
 /// Maximum number of retained non-trace events in [`LynxSharedObserver`].
 pub const MAX_OBSERVED_EVENTS: usize = 16_384;
@@ -257,6 +259,8 @@ pub struct LynxSharedObserver {
     trace_next_seq: u64,
     trace_epoch: u64,
     trace_expected_len: u8,
+    buffer_tracker: Option<LynxBufferFlipTracker>,
+    buffer_epoch: u64,
 }
 
 impl Default for LynxSharedObserver {
@@ -291,6 +295,8 @@ impl LynxSharedObserver {
             trace_next_seq: 0,
             trace_epoch: 0,
             trace_expected_len: 0,
+            buffer_tracker: None,
+            buffer_epoch: 0,
         }
     }
 
@@ -400,6 +406,49 @@ impl LynxSharedObserver {
         }
     }
 
+    #[must_use]
+    pub(crate) const fn buffer_tracking_enabled(&self) -> bool {
+        self.buffer_tracker.is_some()
+    }
+
+    #[must_use]
+    pub(crate) const fn buffer_tracker(&self) -> Option<&LynxBufferFlipTracker> {
+        self.buffer_tracker.as_ref()
+    }
+
+    pub(crate) fn set_buffer_tracking(
+        &mut self,
+        enabled: bool,
+        initial: Option<LynxBufferAddresses>,
+    ) {
+        if enabled {
+            self.buffer_epoch = self.buffer_epoch.wrapping_add(1);
+            self.buffer_tracker = Some(LynxBufferFlipTracker::new(self.buffer_epoch, initial));
+        } else if self.buffer_tracker.take().is_some() {
+            self.buffer_epoch = self.buffer_epoch.wrapping_add(1);
+        }
+    }
+
+    pub(crate) fn record_buffer_frame(&mut self, at: Time, addresses: LynxBufferAddresses) {
+        if let Some(tracker) = &mut self.buffer_tracker {
+            tracker.record_frame(at, addresses);
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn buffer_flip_log(&self) -> Option<LynxBufferFlipLog> {
+        self.buffer_tracker.as_ref().map(LynxBufferFlipTracker::log)
+    }
+
+    pub(crate) fn clear_buffer_flips(&mut self) -> bool {
+        let Some(tracker) = &mut self.buffer_tracker else {
+            return false;
+        };
+        self.buffer_epoch = self.buffer_epoch.wrapping_add(1);
+        tracker.clear(self.buffer_epoch);
+        true
+    }
+
     /// Commit staged events and trace entries from a retained stoppable pass.
     pub(crate) fn commit_pending(&mut self) {
         for event in self.pending_events.drain(..) {
@@ -439,6 +488,10 @@ impl LynxSharedObserver {
         self.trace_expected_len = 0;
         if self.trace_config.is_some() {
             self.clear_trace_log();
+        }
+        if let Some(tracker) = &mut self.buffer_tracker {
+            self.buffer_epoch = self.buffer_epoch.wrapping_add(1);
+            tracker.on_timeline_change(self.buffer_epoch);
         }
     }
 
