@@ -8,9 +8,14 @@
 //! listing draws secondary, amber and red text on hovered rows and on
 //! breakpoint rows, which take the selection fill, so those fills are
 //! tokens too and the test below covers them.
+//!
+//! egui's windows and popups take the [`Elevation::Floating`] fill and
+//! shadows, so they match the design's own menus and dialogs (UX-C1,
+//! #1045). Every step of the type hierarchy (`design::text`) is held to
+//! 4.5:1 on every surface and elevation below.
 use egui::{Color32, CornerRadius, Stroke, Visuals, style::WidgetVisuals};
 
-use crate::design::{DARK, radius, shadow, stroke};
+use crate::design::{DARK, Elevation, radius, shadow, stroke};
 
 #[must_use]
 pub fn visuals() -> Visuals {
@@ -26,7 +31,7 @@ pub fn visuals() -> Visuals {
     };
     let mut visuals = Visuals::dark();
     visuals.panel_fill = p.panel;
-    visuals.window_fill = p.surface;
+    visuals.window_fill = Elevation::Floating.fill(&p);
     visuals.extreme_bg_color = p.sunken;
     visuals.code_bg_color = p.raised;
     visuals.window_stroke = line(p.border);
@@ -232,6 +237,50 @@ mod tests {
             P.danger_pressed,
         ] {
             assert!(contrast(P.focus, fill) >= 3., "{fill:?}");
+        }
+    }
+
+    /// Every step of the type hierarchy, on every surface and elevation
+    /// it can be drawn on, at 4.5:1; and the steps go from loudest to
+    /// quietest without a step growing.
+    #[test]
+    fn type_hierarchy_meets_aa_and_is_ordered() {
+        use crate::design::{DARK as P, Elevation, text};
+        let mut surfaces = vec![
+            P.sunken, P.panel, P.stripe, P.surface, P.raised, P.hover, P.pressed,
+        ];
+        surfaces.extend(Elevation::ALL.map(|level| level.fill(&P)));
+        let mut steps = text::HIERARCHY.to_vec();
+        steps.push(text::MONO);
+        for step in steps {
+            for bg in &surfaces {
+                let ratio = contrast(step.color, *bg);
+                assert!(ratio >= 4.5, "{step:?} on {bg:?}: {ratio}");
+            }
+            assert!(step.line_height >= step.size * 1.2, "{step:?} line height");
+            assert!(
+                (step.line_height / 2.).fract().abs() < f32::EPSILON,
+                "{step:?} off the 2-point grid"
+            );
+        }
+        for pair in text::HIERARCHY.windows(2) {
+            assert!(pair[0].size >= pair[1].size, "{pair:?}");
+            assert!(pair[0].line_height >= pair[1].line_height, "{pair:?}");
+        }
+        assert!(text::HEADING.size > text::TITLE.size);
+        assert!(text::TITLE.size > text::SECTION.size);
+        assert!(text::SECTION.size > text::LABEL.size);
+        assert!(text::BODY.size > text::HELP.size);
+    }
+
+    /// The focus halo stays quieter than the ring, so the ring is what
+    /// reads as the edge.
+    #[test]
+    fn focus_halo_is_softer_than_the_ring() {
+        use crate::design::DARK as P;
+        assert!(P.focus_halo.a() < P.focus.a());
+        for fill in [P.panel, P.surface, P.raised] {
+            assert!(contrast(over(P.focus_halo, fill), fill) < contrast(P.focus, fill));
         }
     }
 

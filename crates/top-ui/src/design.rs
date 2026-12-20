@@ -6,11 +6,27 @@
 //! [`text`], a corner from [`radius`], a colour from [`DARK`]. egui's own
 //! widgets get the same palette through [`crate::theme::visuals`], so a
 //! plain `ui.button` beside a [`Button`] belongs to the same window.
+//!
+//! The token refresh of UX-C1 (#1045, interface plan r3 §5.1) adds four
+//! scales on top of those numbers:
+//!
+//! 1. [`Elevation`]: how far a surface floats, as a shadow, a fill and an
+//!    outline. A shadow separates what floats, so a raised card needs no
+//!    stronger outline than a separator.
+//! 2. The type hierarchy in [`text`]: heading, title, section, label, body,
+//!    help and mono, each a [`text::TypeStyle`] of size, face, line height
+//!    and ink.
+//! 3. Motion tokens in [`motion`], every one scaled by the player's
+//!    [`crate::motion::Motion`], so reduced motion makes them instant.
+//! 4. The focus treatment ([`focus_ring_at`]) and the loading placeholder
+//!    ([`Skeleton`]).
 mod button;
 mod chip;
 mod dialog;
 mod menu;
 mod meter;
+mod skeleton;
+mod surface;
 mod toggle;
 mod tool;
 
@@ -19,12 +35,14 @@ pub use chip::{Chip, LaidChip};
 pub use dialog::{Dialog, DialogResponse, modal};
 pub use menu::{context_menu, menu_body, menu_indent, menu_style};
 pub use meter::Meter;
+pub use skeleton::Skeleton;
+pub use surface::Elevation;
 pub use toggle::Toggle;
 pub use tool::ToolButton;
 
 use egui::{
-    Color32, CornerRadius, FontFamily, FontId, Frame, Margin, Response, RichText, Shadow, Stroke,
-    StrokeKind, Ui, vec2,
+    Color32, FontFamily, FontId, Frame, Margin, Response, RichText, Shadow, Stroke, StrokeKind, Ui,
+    vec2,
 };
 
 /// Gaps and paddings, in points, on a 4-point grid with two half steps.
@@ -78,18 +96,102 @@ pub mod stroke {
     pub const HAIRLINE: f32 = 1.;
     /// The focus ring. Thicker than any border, so it is never one.
     pub const FOCUS: f32 = 2.;
+    /// The soft halo just outside the focus ring. It lifts the focused
+    /// control off its neighbours; the ring inside it is what meets 3:1.
+    pub const FOCUS_HALO: f32 = 3.;
 }
 
-/// Durations, in seconds. A dialog has no entrance: the keyboard lands on
+/// Durations and easing. A dialog has no entrance: the keyboard lands on
 /// controls that are already drawn (Q75).
+///
+/// Every named duration goes through the player's [`Motion`]: with reduced
+/// motion [`duration`] is zero, [`eased`] is at its end state and
+/// [`shimmer_phase`] is `None`, so nothing moves and nothing asks for
+/// another frame. An idle screen never animates (rule 2 of
+/// [`crate::motion`]): a transition runs because something changed and
+/// stops at its end.
 pub mod motion {
-    /// A switch's thumb, a hover fill.
+    pub use crate::motion::Motion;
+
+    /// A switch's thumb, a hover fill, in seconds. Kept for the widgets
+    /// that predate the named tokens below.
     pub const FAST: f32 = 0.08;
+
+    /// A card or a cover rising to its hover elevation.
+    pub const HOVER_LIFT_MS: u16 = 120;
+    /// A picture or a panel fading in once it has arrived.
+    pub const FADE_MS: u16 = 160;
+    /// One sweep of a loading placeholder's shimmer, edge to edge.
+    pub const SHIMMER_PERIOD_MS: u16 = 1_600;
+
+    /// A token in seconds.
+    #[must_use]
+    pub fn seconds(ms: u16) -> f64 {
+        f64::from(ms) / 1000.
+    }
+
+    /// A token's duration in seconds under `motion`: zero when reduced.
+    #[must_use]
+    pub fn duration(motion: Motion, ms: u16) -> f64 {
+        motion.duration(seconds(ms))
+    }
+
+    /// The deceleration every transition uses: quick to start, gentle to
+    /// land (a cubic ease-out). Maps `0..=1` onto `0..=1`; a value outside
+    /// is clamped and a non-finite one lands on the end state.
+    #[must_use]
+    pub fn ease_out(t: f64) -> f64 {
+        if !t.is_finite() {
+            return 1.;
+        }
+        let rest = 1. - t.clamp(0., 1.);
+        1. - rest * rest * rest
+    }
+
+    /// The eased progress of a transition of `ms` that started `elapsed`
+    /// seconds ago. Reduced motion is the end state at once.
+    #[must_use]
+    pub fn eased(motion: Motion, elapsed: f64, ms: u16) -> f64 {
+        ease_out(motion.progress(elapsed, seconds(ms)))
+    }
+
+    /// Where a shimmer sweep is at `time` seconds, in `0..=1`, or `None`
+    /// when nothing should move: reduced motion, or a time that is not a
+    /// number. The caller passes a time only while something is loading.
+    #[must_use]
+    pub fn shimmer_phase(motion: Motion, time: f64) -> Option<f32> {
+        if motion.reduced || !time.is_finite() {
+            return None;
+        }
+        let period = seconds(SHIMMER_PERIOD_MS);
+        #[allow(clippy::cast_possible_truncation)] // A fraction in 0..=1.
+        let phase = (time.rem_euclid(period) / period) as f32;
+        Some(phase.clamp(0., 1.))
+    }
+
+    /// egui's animated bool, eased, over a token's duration under `motion`.
+    /// Reduced motion returns the end value at once. egui asks for the next
+    /// frame only while the value is between its ends.
+    #[must_use]
+    pub fn animate(ctx: &egui::Context, id: egui::Id, on: bool, motion: Motion, ms: u16) -> f32 {
+        #[allow(clippy::cast_possible_truncation)] // Well under a second.
+        let seconds = duration(motion, ms) as f32;
+        ctx.animate_bool_with_time_and_easing(id, on, seconds, egui::emath::easing::cubic_out)
+    }
 }
 
 /// The type scale: IBM Plex Sans in two weights, and Plex Mono.
+///
+/// The sizes below are the raw scale. A screen names a step of the
+/// hierarchy instead: [`HEADING`] > [`TITLE`] > [`SECTION`] > [`LABEL`]
+/// and [`BODY`] > [`HELP`], with [`MONO`] beside body for addresses and
+/// values. Each step fixes its size, face, line height and ink, so two
+/// screens that say "section" look the same. The helpers [`heading`],
+/// [`title`], [`section`], [`label`], [`body`], [`help`] and [`mono`] give
+/// the one-line form; [`TypeStyle::paragraph`] adds the step's line
+/// height for text that wraps.
 pub mod text {
-    use super::{DARK, FontFamily, FontId, RichText};
+    use super::{Color32, DARK, FontFamily, FontId, RichText};
 
     pub const XS: f32 = 11.;
     pub const SM: f32 = 12.;
@@ -103,6 +205,104 @@ pub mod text {
 
     pub(crate) const SEMIBOLD: &str = "IBM Plex Sans SemiBold";
 
+    /// Which of the three faces a step is set in.
+    #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+    pub enum Face {
+        Regular,
+        SemiBold,
+        Mono,
+    }
+
+    /// One step of the type hierarchy.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct TypeStyle {
+        /// In points.
+        pub size: f32,
+        pub face: Face,
+        /// The distance between two lines of wrapped text, in points, on
+        /// the 2-point grid.
+        pub line_height: f32,
+        pub color: Color32,
+    }
+
+    /// A window's or a dialog's title.
+    pub const HEADING: TypeStyle = TypeStyle {
+        size: XL,
+        face: Face::SemiBold,
+        line_height: 24.,
+        color: DARK.strong,
+    };
+    /// A page, or a section that fills a window.
+    pub const TITLE: TypeStyle = TypeStyle {
+        size: LG,
+        face: Face::SemiBold,
+        line_height: 22.,
+        color: DARK.strong,
+    };
+    /// A group of controls inside a page.
+    pub const SECTION: TypeStyle = TypeStyle {
+        size: MD,
+        face: Face::SemiBold,
+        line_height: 20.,
+        color: DARK.strong,
+    };
+    /// The name of a row, a field or a group.
+    pub const LABEL: TypeStyle = TypeStyle {
+        size: BASE,
+        face: Face::SemiBold,
+        line_height: 18.,
+        color: DARK.text,
+    };
+    /// Running text.
+    pub const BODY: TypeStyle = TypeStyle {
+        size: BASE,
+        face: Face::Regular,
+        line_height: 18.,
+        color: DARK.text,
+    };
+    /// A quiet line under a control.
+    pub const HELP: TypeStyle = TypeStyle {
+        size: SM,
+        face: Face::Regular,
+        line_height: 16.,
+        color: DARK.muted,
+    };
+    /// An address, a value, a hash.
+    pub const MONO: TypeStyle = TypeStyle {
+        size: SM,
+        face: Face::Mono,
+        line_height: 16.,
+        color: DARK.text,
+    };
+
+    /// The hierarchy from loudest to quietest. Mono sits beside it.
+    pub const HIERARCHY: [TypeStyle; 6] = [HEADING, TITLE, SECTION, LABEL, BODY, HELP];
+
+    impl TypeStyle {
+        #[must_use]
+        pub fn font(self) -> FontId {
+            match self.face {
+                Face::Regular => regular(self.size),
+                Face::SemiBold => semibold(self.size),
+                Face::Mono => FontId::monospace(self.size),
+            }
+        }
+
+        /// One line in this step: its font and its ink. The row keeps the
+        /// font's own height, so a step dropped into a row of controls
+        /// does not move it.
+        #[must_use]
+        pub fn rich(self, text: impl Into<String>) -> RichText {
+            RichText::new(text).font(self.font()).color(self.color)
+        }
+
+        /// Text that wraps, at this step's line height.
+        #[must_use]
+        pub fn paragraph(self, text: impl Into<String>) -> RichText {
+            self.rich(text).line_height(Some(self.line_height))
+        }
+    }
+
     #[must_use]
     pub fn regular(size: f32) -> FontId {
         FontId::proportional(size)
@@ -114,28 +314,46 @@ pub mod text {
         FontId::new(size, FontFamily::Name(SEMIBOLD.into()))
     }
 
-    /// The title of a window or a dialog.
+    /// The title of a window or a dialog: [`HEADING`].
     #[must_use]
     pub fn heading(text: impl Into<String>) -> RichText {
-        RichText::new(text).font(semibold(XL)).color(DARK.strong)
+        HEADING.rich(text)
     }
 
-    /// The title of a page or a section inside a window.
+    /// The title of a page or a section inside a window: [`TITLE`].
     #[must_use]
     pub fn title(text: impl Into<String>) -> RichText {
-        RichText::new(text).font(semibold(LG)).color(DARK.strong)
+        TITLE.rich(text)
     }
 
-    /// The name of a row, a field or a group.
+    /// A group of controls inside a page: [`SECTION`].
+    #[must_use]
+    pub fn section(text: impl Into<String>) -> RichText {
+        SECTION.rich(text)
+    }
+
+    /// The name of a row, a field or a group: [`LABEL`].
     #[must_use]
     pub fn label(text: impl Into<String>) -> RichText {
-        RichText::new(text).font(semibold(BASE)).color(DARK.text)
+        LABEL.rich(text)
     }
 
-    /// One quiet line under a control.
+    /// Running text: [`BODY`].
+    #[must_use]
+    pub fn body(text: impl Into<String>) -> RichText {
+        BODY.rich(text)
+    }
+
+    /// One quiet line under a control: [`HELP`].
     #[must_use]
     pub fn help(text: impl Into<String>) -> RichText {
-        RichText::new(text).font(regular(SM)).color(DARK.muted)
+        HELP.rich(text)
+    }
+
+    /// An address, a value, a hash: [`MONO`].
+    #[must_use]
+    pub fn mono(text: impl Into<String>) -> RichText {
+        MONO.rich(text)
     }
 }
 
@@ -213,6 +431,9 @@ pub struct Palette {
     /// The keyboard and controller focus ring. 3:1 against every fill a
     /// control can have, the accent included.
     pub focus: Color32,
+    /// The focus colour, translucent, for the halo around the ring.
+    /// Decoration only: the ring itself carries the 3:1.
+    pub focus_halo: Color32,
     /// Behind a dialog.
     pub backdrop: Color32,
 }
@@ -273,6 +494,8 @@ pub const DARK: Palette = Palette {
     ],
 
     focus: rgb(0xc6_e0ff),
+    // 0xc6e0ff at 30 %, premultiplied.
+    focus_halo: Color32::from_rgba_premultiplied(0x3b, 0x43, 0x4c, 0x4c),
     backdrop: Color32::from_black_alpha(150),
 };
 
@@ -290,9 +513,18 @@ impl Palette {
     }
 }
 
-/// Shadows under what floats.
+/// Shadows under what floats, one per [`Elevation`] above flat.
 pub mod shadow {
     use super::{Color32, Shadow};
+
+    /// Cards and grouped content resting on a panel: a short, soft drop
+    /// that separates them without a hard outline.
+    pub const RAISED: Shadow = Shadow {
+        offset: [0, 2],
+        blur: 8,
+        spread: 0,
+        color: Color32::from_black_alpha(80),
+    };
 
     /// Menus, toasts and tooltips.
     pub const POPUP: Shadow = Shadow {
@@ -352,9 +584,20 @@ pub(crate) fn focus_ring_at_if(ui: &Ui, response: &Response, rect: egui::Rect, r
     }
 }
 
-/// The focus ring around a shape that is not a widget's whole rectangle.
+/// The focus ring around a shape that is not a widget's whole rectangle:
+/// a crisp ring in [`Palette::focus`] inside the shape, where nothing can
+/// clip it, and a soft [`Palette::focus_halo`] just outside it that lifts
+/// the control off its neighbours. A clipped halo loses nothing: the ring
+/// alone meets WCAG 2.2 §1.4.11 on every fill.
 pub fn focus_ring_at(ui: &Ui, rect: egui::Rect, radius: u8) {
-    ui.painter().rect_stroke(
+    let painter = ui.painter();
+    painter.rect_stroke(
+        rect,
+        radius,
+        Stroke::new(stroke::FOCUS_HALO, DARK.focus_halo),
+        StrokeKind::Outside,
+    );
+    painter.rect_stroke(
         rect,
         radius,
         Stroke::new(stroke::FOCUS, DARK.focus),
@@ -399,13 +642,10 @@ pub const fn hairline() -> Stroke {
     }
 }
 
-/// A group of related content on a panel or in a dialog.
+/// A group of related content on a panel or in a dialog: an
+/// [`Elevation::Raised`] surface.
 pub fn card() -> Frame {
-    Frame::new()
-        .fill(DARK.surface)
-        .stroke(Stroke::new(stroke::HAIRLINE, DARK.border_subtle))
-        .corner_radius(CornerRadius::same(radius::LG))
-        .inner_margin(Margin::same(12))
+    Elevation::Raised.frame().inner_margin(Margin::same(12))
 }
 
 /// A transient message over the game or the library. It is drawn over a
@@ -415,25 +655,105 @@ pub fn toast(tone: Tone) -> Frame {
         Tone::Neutral => DARK.border,
         tone => DARK.tone(tone).0,
     };
-    Frame::new()
-        .fill(DARK.surface.gamma_multiply(0.96))
+    Elevation::Floating
+        .frame()
+        .fill(Elevation::Floating.fill(&DARK).gamma_multiply(0.96))
         .stroke(Stroke::new(stroke::HAIRLINE, border))
-        .corner_radius(CornerRadius::same(radius::LG))
         .inner_margin(Margin::symmetric(12, 8))
-        .shadow(shadow::POPUP)
 }
 
-/// The frame of a dialog or a window that owns the foreground.
+/// The frame of a dialog or a window that owns the foreground: an
+/// [`Elevation::Overlay`] surface.
 pub fn dialog_frame() -> Frame {
-    Frame::new()
-        .fill(DARK.surface)
-        .stroke(Stroke::new(stroke::HAIRLINE, DARK.border))
-        .corner_radius(CornerRadius::same(radius::XL))
-        .inner_margin(Margin::same(20))
-        .shadow(shadow::MODAL)
+    Elevation::Overlay.frame().inner_margin(Margin::same(20))
 }
 
 /// The frame of a bar along a window edge: the toolbar and the status bar.
 pub fn bar(ui: &Ui) -> Frame {
     Frame::side_top_panel(ui.style()).inner_margin(Margin::symmetric(8, 4))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{motion, text};
+    use crate::motion::Motion;
+
+    /// Every named duration is instant under reduced motion, and the
+    /// shimmer never runs; under full motion they keep their length.
+    #[test]
+    fn motion_tokens_collapse_with_reduced_motion() {
+        for ms in [
+            motion::HOVER_LIFT_MS,
+            motion::FADE_MS,
+            motion::SHIMMER_PERIOD_MS,
+        ] {
+            assert!(motion::duration(Motion::REDUCED, ms).abs() < f64::EPSILON);
+            assert!((motion::eased(Motion::REDUCED, 0., ms) - 1.).abs() < f64::EPSILON);
+            assert!((motion::duration(Motion::FULL, ms) - motion::seconds(ms)).abs() < 1e-12);
+            assert!(motion::eased(Motion::FULL, 0., ms).abs() < f64::EPSILON);
+            let half = motion::seconds(ms) / 2.;
+            let mid = motion::eased(Motion::FULL, half, ms);
+            // An ease-out is past the midpoint at half time.
+            assert!(mid > 0.5 && mid < 1., "{ms}: {mid}");
+            assert!((motion::eased(Motion::FULL, 2. * half, ms) - 1.).abs() < f64::EPSILON);
+        }
+        for time in [0., 0.4, 1.2, 17.9] {
+            assert_eq!(motion::shimmer_phase(Motion::REDUCED, time), None);
+            let phase = motion::shimmer_phase(Motion::FULL, time).unwrap();
+            assert!((0. ..=1.).contains(&phase), "{time}: {phase}");
+        }
+        assert_eq!(motion::shimmer_phase(Motion::FULL, f64::NAN), None);
+        assert!(motion::HOVER_LIFT_MS < motion::FADE_MS);
+        assert!(motion::FADE_MS < motion::SHIMMER_PERIOD_MS);
+    }
+
+    #[test]
+    fn ease_out_is_monotonic_and_bounded() {
+        let mut last = motion::ease_out(0.);
+        assert!(last.abs() < f64::EPSILON);
+        for step in 1..=100_u8 {
+            let value = motion::ease_out(f64::from(step) / 100.);
+            assert!((last..=1.).contains(&value), "{step}: {value}");
+            last = value;
+        }
+        assert!((last - 1.).abs() < f64::EPSILON);
+        assert!(motion::ease_out(-1.).abs() < f64::EPSILON);
+        assert!((motion::ease_out(2.) - 1.).abs() < f64::EPSILON);
+        assert!((motion::ease_out(f64::NAN) - 1.).abs() < f64::EPSILON);
+    }
+
+    /// The helpers are their steps, and the four that predate the
+    /// hierarchy draw exactly as they did, so no call site moves.
+    #[test]
+    fn type_helpers_follow_the_hierarchy() {
+        use super::{DARK, RichText};
+        let cases = [
+            (text::heading("x"), text::HEADING),
+            (text::title("x"), text::TITLE),
+            (text::section("x"), text::SECTION),
+            (text::label("x"), text::LABEL),
+            (text::body("x"), text::BODY),
+            (text::help("x"), text::HELP),
+            (text::mono("x"), text::MONO),
+        ];
+        for (rich, step) in cases {
+            assert_eq!(rich, step.rich("x"), "{step:?}");
+        }
+        let before = |size: f32, font: fn(f32) -> egui::FontId, color: egui::Color32| {
+            RichText::new("x").font(font(size)).color(color)
+        };
+        assert_eq!(
+            text::heading("x"),
+            before(text::XL, text::semibold, DARK.strong)
+        );
+        assert_eq!(
+            text::title("x"),
+            before(text::LG, text::semibold, DARK.strong)
+        );
+        assert_eq!(
+            text::label("x"),
+            before(text::BASE, text::semibold, DARK.text)
+        );
+        assert_eq!(text::help("x"), before(text::SM, text::regular, DARK.muted));
+    }
 }
