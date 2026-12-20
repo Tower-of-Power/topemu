@@ -205,7 +205,11 @@ fn compare(profile: RenderProfile, model: LynxModel, board: Board, looping: bool
     let compiled = compiler::lynx::compile(&song, 0, compiler::Options::default()).unwrap();
     let cartridge = rom::export(&song, 0, None).unwrap();
     let boot = rom::lynx::boot_rom();
-    let config = LynxConfig { model, seed: 0x455 };
+    let config = LynxConfig {
+        model,
+        seed: 0x455,
+        ..LynxConfig::default()
+    };
 
     let mut machine = System::<Lynx>::lynx_power_on(
         config,

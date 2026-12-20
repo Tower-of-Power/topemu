@@ -499,6 +499,10 @@ impl DebugObserver for StageObserver<'_, '_> {
         self.inner.bus(beat);
     }
 
+    fn fault(&mut self, event: super::FaultEvent) {
+        self.inner.fault(event);
+    }
+
     fn apu_cycle(&mut self, at: Time, cycle: SpcCycle) {
         self.inner.apu_cycle(at, cycle);
     }

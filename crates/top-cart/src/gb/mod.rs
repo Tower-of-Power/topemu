@@ -433,8 +433,25 @@ impl MapperKind {
     pub const fn tier2(self) -> bool {
         matches!(
             self,
-            Self::Mbc6 | Self::Camera | Self::Huc1 | Self::Huc3 | Self::Tama5 | Self::Mmm01
+            Self::Mbc6
+                | Self::Mbc7
+                | Self::Mbc7Wide
+                | Self::Camera
+                | Self::Huc1
+                | Self::Huc3
+                | Self::Tama5
+                | Self::Mmm01
         ) || self.is_unlicensed_tier2()
+    }
+
+    /// Capacity of the mapper's serial EEPROM, or zero when absent.
+    #[must_use]
+    pub const fn eeprom_bytes(self) -> usize {
+        match self {
+            Self::Mbc7 => 256,
+            Self::Mbc7Wide => 512,
+            _ => 0,
+        }
     }
 
     #[must_use]

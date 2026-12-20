@@ -238,3 +238,11 @@ status = "active"
 component = "top-neogeo"
 issue = 910
 default = true
+
+[[hacks]]
+id = "HACK-0029"
+title = "Atari Lynx BLL .o direct load"
+status = "active"
+component = "top-core"
+issue = 401
+default = true

@@ -329,9 +329,17 @@ impl GbSession {
     }
 
     fn dispatch(&mut self, at: Time, kind: &HostEventKind) -> Result<(), EventError> {
-        let input = match *kind {
-            HostEventKind::Pad { port: 0, buttons } => GbInput::Buttons(pad_bits(buttons)),
-            HostEventKind::Reset(top_host_api::ResetKind::Soft) => GbInput::Reset,
+        let submitted = match *kind {
+            HostEventKind::Pad { port: 0, buttons } => self
+                .system
+                .gb_submit_input(at, GbInput::Buttons(pad_bits(buttons))),
+            HostEventKind::Reset(top_host_api::ResetKind::Soft) => {
+                self.system.gb_submit_input(at, GbInput::Reset)
+            }
+            HostEventKind::GbTilt { seat: 0, x, y } => {
+                self.gate.check()?;
+                self.system.gb_set_tilt(at, x, y)
+            }
             HostEventKind::GbCameraFrame {
                 seat: 0,
                 ref pixels,
@@ -351,13 +359,11 @@ impl GbSession {
             }
             _ => return Err(EventError::Unsupported),
         };
-        self.system
-            .gb_submit_input(at, input)
-            .map_err(|error| match error {
-                top_core::SubmitError::Past => EventError::Past,
-                top_core::SubmitError::Full => EventError::Full,
-                top_core::SubmitError::Invalid => EventError::Unsupported,
-            })
+        submitted.map_err(|error| match error {
+            top_core::SubmitError::Past => EventError::Past,
+            top_core::SubmitError::Full => EventError::Full,
+            top_core::SubmitError::Invalid => EventError::Unsupported,
+        })
     }
 
     fn advance(

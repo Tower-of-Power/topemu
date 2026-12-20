@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 //! ADR-0028 exclusive cuts and ordered board edges.
 
-use super::{BusBeat, Machine, Scalars, Snes, SnesSample, audio::AudioClock};
+use super::{
+    BusBeat, FaultEvent, FaultProbe, Machine, Scalars, Snes, SnesSample, audio::AudioClock,
+    fault_probe::BoardBus,
+};
 use crate::{
     System,
     exec::{
@@ -27,7 +30,13 @@ pub const SNES_VIDEO_SOURCE: SourceId = SourceId::SnesPpu;
 pub trait DebugObserver {
     fn edge(&mut self, _at: Time) {}
     fn bus(&mut self, _beat: BusBeat) {}
+    /// A physical guest-fault fact from an explicitly instrumented run.
+    fn fault(&mut self, _event: FaultEvent) {}
     fn apu_cycle(&mut self, _at: Time, _cycle: SpcCycle) {}
+    fn wants_echo_writes(&self) -> bool {
+        false
+    }
+    fn echo_write(&mut self, _at: Time, _address: u16, _value: u8) {}
     fn apu_sample(&mut self, _at: Time, _stems: SampleStems) {}
     fn pcm(&mut self, _sample: SnesSample) {}
     fn video(&mut self, _span: Span, _codes: &[PixelCode]) {}
@@ -93,6 +102,7 @@ pub trait DebugObserver {
         _cycle: SpcCycle,
         _role: top_spc700::CycleRole,
         _ipl_enabled: bool,
+        _aram_writable: bool,
         _pre_regs: top_spc700::Registers,
     ) -> bool {
         false
@@ -142,8 +152,19 @@ impl DebugObserver for VideoObserver<'_> {
     fn bus(&mut self, beat: BusBeat) {
         self.inner.bus(beat);
     }
+    fn fault(&mut self, event: FaultEvent) {
+        self.inner.fault(event);
+    }
     fn apu_cycle(&mut self, at: Time, cycle: SpcCycle) {
         self.inner.apu_cycle(at, cycle);
+    }
+
+    fn wants_echo_writes(&self) -> bool {
+        self.inner.wants_echo_writes()
+    }
+
+    fn echo_write(&mut self, at: Time, address: u16, value: u8) {
+        self.inner.echo_write(at, address, value);
     }
     fn apu_sample(&mut self, at: Time, stems: SampleStems) {
         self.inner.apu_sample(at, stems);
@@ -207,10 +228,11 @@ impl DebugObserver for VideoObserver<'_> {
         cycle: SpcCycle,
         role: top_spc700::CycleRole,
         ipl_enabled: bool,
+        aram_writable: bool,
         pre_regs: top_spc700::Registers,
     ) -> bool {
         self.inner
-            .apu_access(at, cycle, role, ipl_enabled, pre_regs)
+            .apu_access(at, cycle, role, ipl_enabled, aram_writable, pre_regs)
     }
     fn apu_retired(
         &mut self,
@@ -307,6 +329,8 @@ impl Composition for Snes {
             Time::snes_master(exec.target),
             DebugRequest::default(),
             &mut ExecObserver(exec),
+            None,
+            None,
         );
     }
 
@@ -316,7 +340,13 @@ impl Composition for Snes {
         _: u64,
         target: Time,
     ) -> Result<(), (Time, RunFault)> {
-        machine.run(target, DebugRequest::default(), &mut ExecObserver(exec));
+        machine.run(
+            target,
+            DebugRequest::default(),
+            &mut ExecObserver(exec),
+            None,
+            None,
+        );
         Ok(())
     }
 }
@@ -381,16 +411,29 @@ impl Machine {
         reasons
     }
 
+    fn next_master_starts_field(&self) -> bool {
+        let state = &self.state;
+        let mut next = state.raster.inner();
+        next.advance(self.board.pal());
+        state.reset != Some(state.master)
+            && state.master != state.line_start
+            && next.v == 0
+            && next.h == 0
+    }
+
     #[allow(clippy::too_many_lines)]
     fn run(
         &mut self,
         target: Time,
         request: DebugRequest<'_>,
         obs: &mut dyn DebugObserver,
+        mut faults: Option<&mut FaultProbe>,
+        stop_at_field_end: Option<Time>,
     ) -> (Time, StopReasons, bool) {
         let grid = self.board.clocks();
         let audio = AudioClock::new(self.board);
         let trace = obs.wants_trace();
+        let echo_writes = obs.wants_echo_writes();
         loop {
             let (at, master, apu) = self.deadline(grid);
             let order = grid.compare(at, target);
@@ -417,6 +460,13 @@ impl Machine {
             }
             if reasons != StopReasons::default() {
                 return (at, reasons, true);
+            }
+            if let Some(from) = stop_at_field_end
+                && from != at
+                && master
+                && self.next_master_starts_field()
+            {
+                return (at, StopReasons::default(), false);
             }
             if order != Some(Ordering::Less) {
                 break;
@@ -447,8 +497,24 @@ impl Machine {
                     top_spc700::Registers::default()
                 };
                 let apu_ipl = trace && self.apu.smp.ipl_enabled();
-                let (sample, cycle, retired) =
-                    self.apu.tick(&mut self.state.apu_phase, apu_at.edge);
+                let aram_writable = trace && self.apu.smp.aram_writable();
+                let wants_echo = echo_writes || faults.is_some();
+                let (sample, cycle, retired) = {
+                    let mut echo = |address, value| {
+                        if echo_writes {
+                            obs.echo_write(apu_at, address, value);
+                        }
+                        if let Some(probe) = faults.as_deref_mut() {
+                            probe.events.push(FaultEvent::EchoWrite {
+                                at: apu_at,
+                                address,
+                            });
+                        }
+                    };
+                    let tap = wants_echo.then_some(&mut echo as &mut dyn FnMut(u16, u8));
+                    self.apu.tick(&mut self.state.apu_phase, apu_at.edge, tap)
+                };
+                forward_faults(&mut faults, obs);
                 if let Some(sample) = sample {
                     audio.change(&mut self.state.mixer, apu_at, sample.output);
                     obs.apu_sample(apu_at, sample);
@@ -456,7 +522,7 @@ impl Machine {
                 if let Some(cycle) = cycle {
                     obs.apu_cycle(apu_at, cycle);
                     if let Some(role) = apu_role
-                        && obs.apu_access(apu_at, cycle, role, apu_ipl, apu_pre_regs)
+                        && obs.apu_access(apu_at, cycle, role, apu_ipl, aram_writable, apu_pre_regs)
                     {
                         apu_access = Some((apu_at, cycle));
                     }
@@ -495,21 +561,31 @@ impl Machine {
                 let mut pixels = EdgePixels::default();
                 self.tick_master_video(
                     edge,
-                    &mut |beat| {
-                        obs.bus(beat);
-                        if trace
-                            && !beat.dma
-                            && beat.kind == Some(CycleKind::ValidProgramFetch)
-                            && let Some(cycle) = prev_cycle
-                        {
-                            obs.cpu_fetch(beat.at, beat.address, beat.data, cycle.pins, prev_regs);
-                        }
-                        if super::logical_access(beat).is_some() && obs.cpu_access(beat) {
-                            access = Some(beat);
-                        }
+                    &mut BoardBus {
+                        faults: faults.as_deref_mut(),
+                        strobe: &mut |beat| {
+                            obs.bus(beat);
+                            if trace
+                                && !beat.dma
+                                && beat.kind == Some(CycleKind::ValidProgramFetch)
+                                && let Some(cycle) = prev_cycle
+                            {
+                                obs.cpu_fetch(
+                                    beat.at,
+                                    beat.address,
+                                    beat.data,
+                                    cycle.pins,
+                                    prev_regs,
+                                );
+                            }
+                            if super::logical_access(beat).is_some() && obs.cpu_access(beat) {
+                                access = Some(beat);
+                            }
+                        },
                     },
                     &mut pixels,
                 );
+                forward_faults(&mut faults, obs);
                 for &(raster, master, period, code) in &pixels.items[..pixels.len] {
                     obs.video(
                         Span {
@@ -589,6 +665,14 @@ impl Machine {
     }
 }
 
+fn forward_faults(probe: &mut Option<&mut FaultProbe>, observer: &mut dyn DebugObserver) {
+    if let Some(probe) = probe {
+        for event in probe.events.drain(..) {
+            observer.fault(event);
+        }
+    }
+}
+
 impl System<Snes> {
     /// Run to an exact exclusive cut or to the earliest matching SNES stop.
     /// Pending stop discovery includes the host target and both domains at a tie.
@@ -598,6 +682,59 @@ impl System<Snes> {
         target: Time,
         request: DebugRequest<'_>,
         observer: &mut dyn DebugObserver,
+    ) -> StopOutcome {
+        self.run_snes_inner(target, request, observer, None, false)
+    }
+
+    /// Run to the same exclusive cut with optional physical guest-fault instrumentation.
+    #[must_use]
+    pub fn run_snes_with_fault_probe(
+        &mut self,
+        target: Time,
+        request: DebugRequest<'_>,
+        observer: &mut dyn DebugObserver,
+        probe: Option<&mut FaultProbe>,
+    ) -> StopOutcome {
+        self.run_snes_inner(target, request, observer, probe, false)
+    }
+
+    /// Like [Self::run_snes], with an additional exclusive cut at field completion.
+    /// A reached cut can precede the requested target when a field completes.
+    #[must_use]
+    pub fn run_snes_to_field_end(
+        &mut self,
+        target: Time,
+        request: DebugRequest<'_>,
+        observer: &mut dyn DebugObserver,
+    ) -> StopOutcome {
+        self.run_snes_inner(target, request, observer, None, true)
+    }
+
+    /// Like [Self::run_snes_to_field_end], with optional physical guest-fault instrumentation.
+    #[must_use]
+    pub fn run_snes_to_field_end_with_fault_probe(
+        &mut self,
+        target: Time,
+        request: DebugRequest<'_>,
+        observer: &mut dyn DebugObserver,
+        probe: Option<&mut FaultProbe>,
+    ) -> StopOutcome {
+        self.run_snes_inner(target, request, observer, probe, true)
+    }
+
+    /// Compare live SNES cuts across the two supported clock domains.
+    #[must_use]
+    pub fn snes_compare_cuts(&self, left: Time, right: Time) -> Option<Ordering> {
+        self.machine.sys.board.clocks().compare(left, right)
+    }
+
+    fn run_snes_inner(
+        &mut self,
+        target: Time,
+        request: DebugRequest<'_>,
+        observer: &mut dyn DebugObserver,
+        probe: Option<&mut FaultProbe>,
+        stop_at_field_end: bool,
     ) -> StopOutcome {
         let from = self.cut();
         let grid = self.machine.sys.board.clocks();
@@ -621,7 +758,13 @@ impl System<Snes> {
         }) {
             return StopOutcome::InvalidResume;
         }
-        let (cut, reasons, pending) = self.machine.sys.run(target, request, observer);
+        let (cut, reasons, pending) = self.machine.sys.run(
+            target,
+            request,
+            observer,
+            probe,
+            stop_at_field_end.then_some(from),
+        );
         if cut != from || reasons != StopReasons::default() {
             self.debug_admissions = self.debug_admissions.wrapping_add(1);
         }

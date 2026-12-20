@@ -10,16 +10,21 @@ use top_host_api::{
 const EPOCH: u64 = 1_700_000_000;
 
 fn boot(mapper: u8, ram_code: u8, lcd_off: bool) -> GbSession {
+    let program: &[u8] = if lcd_off {
+        // XOR A, LDH ($40),A, JR to itself.
+        &[0xaf, 0xe0, 0x40, 0x18, 0xfe]
+    } else {
+        &[0x18, 0xfe] // JR to itself
+    };
+    boot_program(mapper, ram_code, program)
+}
+
+fn boot_program(mapper: u8, ram_code: u8, program: &[u8]) -> GbSession {
     let mut rom = vec![0; 0x8000];
     rom[0x147] = mapper;
     rom[0x149] = ram_code;
     rom[0x100..0x103].copy_from_slice(&[0xc3, 0x50, 0x01]); // JP $0150
-    if lcd_off {
-        // XOR A, LDH ($40),A, JR to itself.
-        rom[0x150..0x155].copy_from_slice(&[0xaf, 0xe0, 0x40, 0x18, 0xfe]);
-    } else {
-        rom[0x150..0x152].copy_from_slice(&[0x18, 0xfe]); // JR to itself
-    }
+    rom[0x150..0x150 + program.len()].copy_from_slice(program);
     rom[0x14d] = rom[0x134..0x14d]
         .iter()
         .fold(0u8, |sum, &byte| sum.wrapping_sub(byte).wrapping_sub(1));
@@ -485,4 +490,116 @@ fn pocket_camera_capture_is_deterministic_across_split_and_movie_replay() {
         &other.system().gb_cart().ram_bytes()[0x0100..0x0f00],
         tiles_a.as_slice()
     );
+}
+
+fn guest_write(program: &mut Vec<u8>, addr: u16, value: u8) {
+    let [lo, hi] = addr.to_le_bytes();
+    program.extend([0x3e, value, 0xea, lo, hi]); // LD A,d8 / LD (a16),A
+}
+
+fn guest_microwire(program: &mut Vec<u8>, value: u16, count: u8) {
+    for shift in (0..count).rev() {
+        let pins = 0x80 | if (value >> shift) & 1 != 0 { 2 } else { 0 };
+        guest_write(program, 0xa080, pins);
+        guest_write(program, 0xa080, pins | 0x40);
+    }
+}
+
+#[test]
+fn mbc7_eeprom_writer_ignores_speculative_programming() {
+    // Wait for the first VBlank before programming, so one frame of
+    // run-ahead reaches the write while the first retained frame has not.
+    let mut program = vec![0xf0, 0x44, 0xfe, 144, 0x38, 0xfa]; // LDH A,(LY) / CP / JR C
+    guest_write(&mut program, 0, 0x0a);
+    guest_write(&mut program, 0x4000, 0x40);
+    guest_microwire(&mut program, 0x4c0, 11); // EWEN
+    guest_write(&mut program, 0xa080, 0);
+    guest_microwire(&mut program, 0x5ff, 11); // WRITE final word
+    guest_microwire(&mut program, 0x1234, 16);
+    program.extend([0x18, 0xfe]);
+    let new = || boot_program(0x22, 0, &program);
+    let mut session = new();
+    session.set_run_ahead(1).unwrap();
+    run(&mut session, ExecutionPhase::Retained);
+    assert!(session.take_save_write().is_none());
+    assert_eq!(&session.system().gb_cart().ram_bytes()[254..], &[0xff; 2]);
+    run(&mut session, ExecutionPhase::Retained);
+    let write = session.take_save_write().unwrap();
+    assert!(write.bytes().starts_with(b"GBEE\x01\x00"));
+    assert_eq!(&write.bytes()[260..], &[0x34, 0x12]);
+    assert!(session.acknowledge_save(write.id(), crate::WriteAck::Incomplete));
+    let retry = session.take_save_write().unwrap();
+    assert_eq!(retry.bytes(), write.bytes());
+    assert!(session.acknowledge_save(retry.id(), crate::WriteAck::Complete));
+
+    let mut reopened = new();
+    assert!(reopened.import_save(&[0xff; 512], None).is_err());
+    reopened.import_save(retry.bytes(), None).unwrap();
+    assert_eq!(reopened.export_save(EPOCH).unwrap().unwrap(), retry.bytes());
+    let big = reopened.export_eeprom_raw(GbEepromOrder::Big).unwrap();
+    assert_eq!(&big[254..], &[0x12, 0x34]);
+    let mut raw = new();
+    raw.import_eeprom_save(&big, GbEepromOrder::Big).unwrap();
+    assert_eq!(raw.export_save(EPOCH).unwrap().unwrap(), retry.bytes());
+
+    let mut speculative = new();
+    run(&mut speculative, ExecutionPhase::Retained);
+    run(&mut speculative, ExecutionPhase::Speculative);
+    assert_eq!(
+        &speculative.system().gb_cart().ram_bytes()[254..],
+        &[0x34, 0x12]
+    );
+    run(&mut speculative, ExecutionPhase::Retained);
+    assert!(speculative.take_save_write().is_none());
+}
+
+#[test]
+fn mbc7_tilt_movie_replays_the_guest_latch_and_state() {
+    let mut program = Vec::new();
+    guest_write(&mut program, 0, 0x0a);
+    guest_write(&mut program, 0x4000, 0x40);
+    guest_write(&mut program, 0xa000, 0x55);
+    guest_write(&mut program, 0xa010, 0xaa);
+    program.extend([0x18, 0xfe]);
+    let new = || boot_program(0x22, 0, &program);
+    let mut record = new();
+    record.begin_movie().unwrap();
+    assert_eq!(
+        record.push_event(HostEvent {
+            at: Some(Time::gb(1)),
+            kind: HostEventKind::GbTilt {
+                seat: 0,
+                x: 1,
+                y: 1
+            },
+        }),
+        Err(EventError::Unsupported)
+    );
+    let tilt = HostEventKind::GbTilt {
+        seat: 0,
+        x: -8192,
+        y: 8192,
+    };
+    record
+        .push_event(HostEvent {
+            at: None,
+            kind: tilt.clone(),
+        })
+        .unwrap();
+    run(&mut record, ExecutionPhase::Retained);
+    assert_eq!(record.system().gb_peek(0xa020), 0x60);
+    assert_eq!(record.system().gb_peek(0xa030), 0x81);
+    assert_eq!(record.system().gb_peek(0xa040), 0x40);
+    assert_eq!(record.system().gb_peek(0xa050), 0x82);
+    let movie = record.finish_movie().unwrap();
+    assert_eq!(movie.entries.len(), 1);
+    assert_eq!(movie.entries[0].kind, tilt);
+
+    let mut replay = new();
+    movie.restore_start(&mut replay).unwrap();
+    let mut cursor = 0;
+    movie.replay_due(&mut replay, &mut cursor).unwrap();
+    assert_eq!(cursor, 1);
+    run(&mut replay, ExecutionPhase::Replay);
+    assert_eq!(evidence(&mut replay), evidence(&mut record));
 }

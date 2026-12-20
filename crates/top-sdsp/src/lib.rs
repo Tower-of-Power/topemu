@@ -737,4 +737,4 @@
 
 mod dsp;
 
-pub use dsp::{Dsp, SampleStems};
+pub use dsp::{Aram, Dsp, SampleStems};

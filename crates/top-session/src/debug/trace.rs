@@ -444,6 +444,7 @@ impl TraceLog {
                 });
             }
             self.ring.record(TraceEntry {
+                snes: None,
                 seq,
                 cut: staged.cut,
                 source: if staged.master == 0 { M68K } else { Z80 },
@@ -831,7 +832,10 @@ pub(super) fn format_entry(entry: &TraceEntry, symbols: &Symbols) -> Option<Stri
             iff2,
             im,
         }),
-        TraceRegisters::Tlcs900h { .. } | TraceRegisters::Mos6502 { .. } => None,
+        TraceRegisters::Tlcs900h { .. }
+        | TraceRegisters::Mos6502 { .. }
+        | TraceRegisters::W65c816 { .. }
+        | TraceRegisters::Spc700 { .. } => None,
     });
     let record = TraceRecord {
         seq: entry.seq,

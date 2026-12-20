@@ -122,8 +122,20 @@ impl DebugObserver for BusObserver<'_, '_> {
         (self.strobe)(beat);
     }
 
+    fn fault(&mut self, event: top_core::snes::FaultEvent) {
+        self.debugger.fault(event);
+    }
+
     fn apu_cycle(&mut self, at: Time, cycle: SpcCycle) {
         self.debugger.apu_cycle(at, cycle);
+    }
+
+    fn wants_echo_writes(&self) -> bool {
+        self.debugger.wants_echo_writes()
+    }
+
+    fn echo_write(&mut self, at: Time, address: u16, value: u8) {
+        self.debugger.echo_write(at, address, value);
     }
 
     fn apu_sample(&mut self, at: Time, stems: SampleStems) {
@@ -199,10 +211,11 @@ impl DebugObserver for BusObserver<'_, '_> {
         cycle: SpcCycle,
         role: SpcCycleRole,
         ipl_enabled: bool,
+        aram_writable: bool,
         pre_regs: SpcRegisters,
     ) -> bool {
         self.debugger
-            .apu_access(at, cycle, role, ipl_enabled, pre_regs)
+            .apu_access(at, cycle, role, ipl_enabled, aram_writable, pre_regs)
     }
 
     fn apu_retired(&mut self, at: Time, regs: SpcRegisters, halted: Option<SpcHalt>) -> bool {

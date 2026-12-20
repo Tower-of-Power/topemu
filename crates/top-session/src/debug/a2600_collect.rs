@@ -229,6 +229,7 @@ impl Collector {
             let mut bytes = [0; MAX_TRACE_BYTES];
             bytes[..len].copy_from_slice(&open.bytes[..len]);
             feed.entries.push(TraceEntry {
+                snes: None,
                 seq: 0,
                 cut: Time::md(open.at),
                 source: M6507,

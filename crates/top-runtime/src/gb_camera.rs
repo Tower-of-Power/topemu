@@ -13,10 +13,7 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
-use top_host_api::{
-    CoreSession, EventError, GB_CAMERA_HEIGHT, GB_CAMERA_PIXELS, GB_CAMERA_WIDTH, HostEvent,
-    HostEventKind,
-};
+use top_host_api::{EventError, GB_CAMERA_HEIGHT, GB_CAMERA_PIXELS, GB_CAMERA_WIDTH};
 use top_session::GbSession;
 
 const MAX_SOURCE_DIM: u32 = 16_384;
@@ -323,10 +320,7 @@ pub fn deliver_frame(
     session: &mut GbSession,
     pixels: Box<[u8; GB_CAMERA_PIXELS]>,
 ) -> Result<(), EventError> {
-    session.push_event(HostEvent {
-        at: None,
-        kind: HostEventKind::GbCameraFrame { seat: 0, pixels },
-    })
+    session.push_camera_frame(pixels)
 }
 
 /// Convert `RGB8` to linear `L8` using integer ITU-R BT.601 weights (`77/256, 150/256, 29/256`).
@@ -653,6 +647,15 @@ fn decode_png(bytes: &[u8]) -> Result<RawHostImage, GbCameraError> {
             .ok_or(GbCameraError::InvalidImage("PNG CRC offset overflow"))?;
         if next_pos > bytes.len() {
             return Err(GbCameraError::InvalidImage("truncated PNG chunk"));
+        }
+        let expected_crc = u32::from_be_bytes([
+            bytes[data_end],
+            bytes[data_end + 1],
+            bytes[data_end + 2],
+            bytes[data_end + 3],
+        ]);
+        if crc32(&bytes[pos + 4..data_end]) != expected_crc {
+            return Err(GbCameraError::InvalidImage("PNG chunk CRC mismatch"));
         }
         let data = &bytes[data_start..data_end];
         match chunk_type {
@@ -1150,6 +1153,18 @@ fn inflate_huffman(
     }
 }
 
+fn crc32(bytes: &[u8]) -> u32 {
+    let mut crc = !0u32;
+    for &byte in bytes {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            let mask = 0u32.wrapping_sub(crc & 1);
+            crc = (crc >> 1) ^ (0xedb8_8320 & mask);
+        }
+    }
+    !crc
+}
+
 fn adler32(bytes: &[u8]) -> u32 {
     let mut a = 1u32;
     let mut b = 0u32;
@@ -1181,18 +1196,6 @@ mod tests {
             self.calls += 1;
             Ok(self.image.clone())
         }
-    }
-
-    fn crc32(bytes: &[u8]) -> u32 {
-        let mut crc = !0u32;
-        for &byte in bytes {
-            crc ^= u32::from(byte);
-            for _ in 0..8 {
-                let mask = 0u32.wrapping_sub(crc & 1);
-                crc = (crc >> 1) ^ (0xedb8_8320 & mask);
-            }
-        }
-        !crc
     }
 
     fn push_png_chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
@@ -1282,6 +1285,14 @@ mod tests {
         assert_eq!(png_frame[0], 255);
         assert_eq!(png_frame[GB_CAMERA_WIDTH - 1], 0);
         assert_eq!(png_frame[GB_CAMERA_PIXELS - 1], 255);
+
+        let mut corrupt_png = png;
+        let last = corrupt_png.len() - 1;
+        corrupt_png[last] ^= 0x01;
+        assert_eq!(
+            decode_image_bytes(&corrupt_png),
+            Err(GbCameraError::InvalidImage("PNG chunk CRC mismatch"))
+        );
     }
 
     #[test]

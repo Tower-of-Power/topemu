@@ -140,7 +140,12 @@ impl Madam {
         match offset {
             0x0000 => self.state.rev_reg = value,
             0x0004 => self.state.msysbits = value,
-            0x0008 => self.state.mctl = value,
+            0x0008 => {
+                self.state.mctl = value;
+                if value & mctl::PBUS_DMA == 0 {
+                    self.state.pbus_effect = None;
+                }
+            }
             0x000C => self.state.sltime = value,
             0x0020 => self.state.abort = 0,
             0x0024 => {
@@ -190,6 +195,7 @@ impl Madam {
             0x0238 => self.state.fence[2] = value,
             0x023C => self.state.fence[3] = value,
             0x0300..=0x03FC => self.state.mmu_slots[((offset - 0x0300) / 4) as usize] = value,
+            0x0570..=0x057C => self.write_pbus_word(offset, value),
             0x0400..=0x05FC => self.state.dma_stack[((offset - 0x0400) / 4) as usize] = value,
             0x0600..=0x069C => self.state.matrix_stack[((offset - 0x0600) / 4) as usize] = value,
             0x07F0 => self.state.matrix_ctrl |= value & MATRIX_CTRL_MASK,
@@ -336,17 +342,12 @@ impl Madam {
         self.state.dma_stack[DMA_PBUS_LEN_INDEX]
     }
 
-    /// Completes a CORE1 PBUS DMA stub request by clearing `PLAYXEN` (`MCTL`
-    /// bit 15) and writing the exhausted sentinel `0xFFFF_FFFC` to `0x0574`.
-    pub fn finish_pbus_stub(&mut self) {
-        self.state.mctl &= !mctl::PBUS_DMA;
-        self.state.dma_stack[DMA_PBUS_LEN_INDEX] = crate::state::COLD_PBUS_LEN;
-    }
-
-    /// Stops CEL work on software reset while preserving RAM configuration,
+    /// Stops CEL and player-port work on software reset while preserving RAM configuration,
     /// fences, DMA descriptors and other registers (`board.rs` note 8).
     pub fn soft_reset(&mut self) {
         self.state.status &= !(STATUS_CEL_ON | STATUS_CEL_PAUSED | STATUS_PAUSE_REQ);
+        self.state.mctl &= !mctl::PBUS_DMA;
+        self.state.pbus_effect = None;
     }
 }
 

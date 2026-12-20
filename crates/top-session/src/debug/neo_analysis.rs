@@ -480,6 +480,7 @@ impl NeoTrace {
             self.dropped = self.dropped.saturating_add(1);
         }
         self.entries.push_back(TraceEntry {
+            snes: None,
             seq: self.next,
             cut: at,
             source: cpu.source(),

@@ -386,8 +386,8 @@
 //!    - **Load DMA (`$4015` write with bit `4` = `1` while `bytes_remaining == 0`):**
 //!      Immediately reloads `current_addr = sample_addr` and
 //!      `bytes_remaining = sample_length`, and arms `transfer_start_delay`:
-//!      **2 CPU cycles** if the `$4015` write landed on a **GET** (even) cycle
-//!      or **3 CPU cycles** if it landed on a **PUT** (odd) cycle
+//!      **3 CPU cycles** after a **GET** write or **2** after a **PUT** write,
+//!      so the next-read halt attempt is at **+4 GET / +3 PUT** (S-NES-SYS §3)
 //!      (`single-source (Mesen2)` + AccuracyCoin \[1]
 //!      `DeltaModulationChannel.cpp:253-264`, \[4]). (ares computes the 2/3
 //!      delay from `periodCounter & 1` rather than APU GET/PUT phase \[2]
@@ -961,3 +961,21 @@
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
+
+mod dmc;
+mod frame;
+mod mixer;
+mod noise;
+mod pulse;
+mod resampler;
+mod state;
+mod triangle;
+
+#[cfg(test)]
+mod tests;
+
+pub use dmc::{DmcDmaAction, DmcDmaKind};
+pub use frame::FrameState;
+pub use mixer::{ApuStems, NES_APU_SOURCE, PULSE_LUT, mix};
+pub use resampler::{NesOutputFilter, Resampler};
+pub use state::{ApuState, NesApu, NesApuRevision};

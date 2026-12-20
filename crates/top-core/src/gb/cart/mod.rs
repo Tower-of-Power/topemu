@@ -473,6 +473,11 @@ impl GbCartConfig {
             MapperKind::RomRam => matches!(self.ram_bytes, 0 | 2048 | 8192),
             MapperKind::Mbc2 => self.ram_bytes == 512,
             MapperKind::Mbc6 => self.ram_bytes == resolver::MBC6_SRAM_BYTES && self.battery,
+            MapperKind::Mbc7 | MapperKind::Mbc7Wide => {
+                self.ram_bytes == self.mapper.eeprom_bytes()
+                    && self.battery
+                    && self.rom_banks <= 128
+            }
             MapperKind::Tama5 => self.ram_bytes == 32 && self.battery,
             MapperKind::WisdomTree | MapperKind::M161 | MapperKind::SachenMmc1 => {
                 self.ram_bytes == 0
@@ -520,7 +525,8 @@ pub struct GbCartScalars {
     mmm01: mmm01::Registers,
     #[id(13)]
     unlicensed: unlicensed::Registers,
-    // ID 14 is reserved for MBC7 (#807).
+    #[id(14)]
+    mbc7: mbc7::Registers,
     #[id(15)]
     camera: camera::CameraRegs,
 }
@@ -541,6 +547,7 @@ impl GbCartScalars {
             mbc6: mbc6::Registers::default(),
             mmm01: mmm01::Registers::default(),
             unlicensed: unlicensed::Registers::cold(mapper),
+            mbc7: mbc7::Registers::default(),
             camera: camera::CameraRegs::cold(),
         }
     }
@@ -595,6 +602,10 @@ impl GbCartScalars {
             self.mmm01.valid()
         } else {
             self.mmm01 == cold.mmm01
+        }) && (if expected.eeprom_bytes() != 0 {
+            self.mbc7.valid(expected.eeprom_bytes())
+        } else {
+            self.mbc7 == cold.mbc7
         }) && (if expected == MapperKind::Camera {
             self.camera.valid()
         } else {
@@ -858,6 +869,7 @@ impl GbCart {
         self.scalars.tama5.clock = previous.tama5.clock;
         self.scalars.mbc6 = previous.mbc6;
         self.scalars.mbc6.reset();
+        self.scalars.mbc7.tilt = previous.mbc7.tilt;
         self.scalars.camera = previous.camera;
         self.scalars.camera.reset();
         if !self.config.battery
@@ -984,7 +996,7 @@ impl GbCart {
     /// Seed durable cartridge data using an optional caller-provided epoch.
     ///
     /// # Errors
-    /// Rejects invalid MBC6 container metadata and incompatible geometry.
+    /// Rejects invalid MBC6 container metadata or an incorrect EEPROM capacity.
     pub fn import_durable(
         &mut self,
         data: &[u8],
@@ -992,6 +1004,13 @@ impl GbCart {
     ) -> Result<DurableImport, CartError> {
         if self.config.mapper == MapperKind::Mbc6 {
             return self.import_mbc6(data);
+        }
+        let eeprom_bytes = self.config.mapper.eeprom_bytes();
+        if eeprom_bytes != 0 && data.len() != eeprom_bytes {
+            return Err(CartError::SaveLengthMismatch {
+                expected: eeprom_bytes,
+                found: data.len(),
+            });
         }
         if !self.config.mapper.has_rtc_clock() {
             return Ok(DurableImport {
@@ -1299,6 +1318,7 @@ impl GbCart {
             MapperKind::Huc1 | MapperKind::Huc3 => u16::from(self.scalars.huc.rom_bank),
             MapperKind::Tama5 => u16::from(self.scalars.tama5.rom_bank),
             MapperKind::Mbc6 => u16::from(self.scalars.mbc6.rom_banks[0] / 2),
+            MapperKind::Mbc7 | MapperKind::Mbc7Wide => u16::from(self.scalars.mbc7.rom_bank),
             MapperKind::Mbc2 => self.scalars.mbc2.bank(),
             MapperKind::Mbc3 | MapperKind::Mbc3Rtc | MapperKind::Mbc30 | MapperKind::Mbc30Rtc => {
                 self.scalars.mbc3.bank()
@@ -1334,6 +1354,7 @@ impl GbCart {
             }
             MapperKind::Huc1 | MapperKind::Huc3 => self.scalars.huc.write_rom(mapper, addr, value),
             MapperKind::Mmm01 => self.scalars.mmm01.write(addr, value),
+            MapperKind::Mbc7 | MapperKind::Mbc7Wide => self.scalars.mbc7.write_rom(addr, value),
             MapperKind::Mbc6 => {
                 if let Some(mem) = &mut self.ram
                     && self.scalars.mbc6.write(mem, addr, value)
@@ -1354,6 +1375,13 @@ impl GbCart {
     /// Deliver a live bus access to the Sachen logo sequencer.
     pub(super) fn observe_bus(&mut self, addr: u16, read: bool) {
         self.scalars.unlicensed.observe(addr, read);
+    }
+
+    /// Set the recorded accelerometer sample in units of 1/8192 g per axis.
+    pub fn set_tilt(&mut self, x: i16, y: i16) {
+        if self.config.mapper.eeprom_bytes() != 0 {
+            self.scalars.mbc7.tilt = [x, y];
+        }
     }
 
     /// Supply the optical signal from a connected peer. The default is dark.
@@ -1415,6 +1443,7 @@ impl GbCart {
                 }
             }
             MapperKind::Tama5 => return Some(self.scalars.tama5.read(addr)),
+            MapperKind::Mbc7 | MapperKind::Mbc7Wide => return Some(self.scalars.mbc7.read(addr)),
             MapperKind::Camera => {
                 if let Some(value) = self.scalars.camera.read_mapped(addr) {
                     return Some(value);
@@ -1446,6 +1475,11 @@ impl GbCart {
             MapperKind::Huc1 | MapperKind::Huc3 if !self.ram_enabled() => {
                 Some(self.scalars.huc.write_port(value))
             }
+            MapperKind::Mbc7 | MapperKind::Mbc7Wide => Some(
+                self.ram
+                    .as_mut()
+                    .is_some_and(|ram| self.scalars.mbc7.write(ram, addr, value)),
+            ),
             MapperKind::Tama5 => Some(
                 self.ram
                     .as_mut()
@@ -1583,6 +1617,7 @@ impl CartInspect for GbCart {
             MapperKind::Huc3 => self.scalars.huc.mode == 0xa,
             MapperKind::Mmm01 => self.scalars.mmm01.ram_enabled(),
             MapperKind::Mbc6 => self.scalars.mbc6.ram_enabled,
+            MapperKind::Mbc7 | MapperKind::Mbc7Wide => self.scalars.mbc7.enabled(),
             MapperKind::Camera => {
                 self.scalars.camera.ram_write_enable && !self.scalars.camera.regs_mapped
             }
@@ -1600,13 +1635,14 @@ impl CartInspect for GbCart {
     }
 
     fn cartridge_features(&self) -> CartFeatures {
+        let eeprom_bytes = self.config.mapper.eeprom_bytes();
         CartFeatures {
             battery: self.config.battery,
-            sram_bytes: self.config.ram_bytes,
+            sram_bytes: self.config.ram_bytes - eeprom_bytes,
             rtc: self.config.mapper.has_rtc_clock(),
             rumble: has_rumble(self.config.mapper),
-            eeprom_bytes: 0,
-            tilt: false,
+            eeprom_bytes,
+            tilt: eeprom_bytes != 0,
             camera: self.config.mapper == MapperKind::Camera,
             flash_bytes: if self.config.mapper == MapperKind::Mbc6 {
                 resolver::MBC6_FLASH_BYTES

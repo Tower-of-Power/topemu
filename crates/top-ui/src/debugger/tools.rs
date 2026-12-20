@@ -243,7 +243,7 @@ impl Request {
                     .iter()
                     .map(|entry| {
                         (
-                            probe.disassemble(entry.source, entry.pc, entry.instruction_bytes()),
+                            probe.disassemble_trace(entry),
                             probe.symbol_at(entry.source, entry.pc, entry.bank),
                         )
                     })

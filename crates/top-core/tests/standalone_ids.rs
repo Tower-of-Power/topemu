@@ -1011,7 +1011,8 @@ fn assert_tdo_chunk_layouts() {
     use top_clio::ClioState;
     use top_core::tdo::{
         ARM_CHUNK, ARM_VERSION, BOARD_CHUNK, BOARD_VERSION, DRIVE_CHUNK, DRIVE_VERSION,
-        EmptyDriveState, Tdo, TdoBoardState, TdoMachine, XBUS_CHUNK, XBUS_VERSION, XbusFabricState,
+        EmptyDriveState, PBUS_CHUNK, PBUS_VERSION, Tdo, TdoBoardState, TdoMachine, TdoPbusState,
+        XBUS_CHUNK, XBUS_VERSION, XbusFabricState,
     };
     use top_madam::MadamState;
     use top_state::{Stateful, file};
@@ -1040,16 +1041,18 @@ fn assert_tdo_chunk_layouts() {
             DRIVE_VERSION,
             file::layout::<EmptyDriveState>(),
         ),
+        (PBUS_CHUNK, PBUS_VERSION, file::layout::<TdoPbusState>()),
     ];
     assert_eq!(
         chunks,
         [
-            (*b"TDOB", 1, 0xdfb6_bff8_0b51_50d0),
+            (*b"TDOB", 2, 0x193e_2f31_8fe2_d0c3),
             (*b"ARM6", 1, 0x7b88_2cf7_8d4f_c8ee),
-            (*b"MADA", 1, 0xfe24_d264_395c_cb91),
+            (*b"MADA", 2, 0xfc54_7f83_abcd_3679),
             (*b"CLIO", 1, 0x1679_fef7_2e1a_9df0),
             (*b"TXBS", 1, 0x6add_0629_081a_fee9),
             (*b"TDRV", 1, 0xc0c0_4f7e_43c7_7b19),
+            (*b"TPBS", 1, 0xa9ee_2d5c_090d_a101),
         ]
     );
 }
@@ -1074,7 +1077,7 @@ fn tdo_board_identity() {
 
     let base = boot(TdoConfig::stock(TdoProfile::Fz1Usa), rom_a.clone(), None);
     let base_id = base.tdo_state_identity();
-    assert_eq!(base_id.1, 1);
+    assert_eq!(base_id.1, 2);
 
     let pal = boot(
         TdoConfig::stock(TdoProfile::Fz10EuropeAnvil),

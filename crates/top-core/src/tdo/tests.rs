@@ -318,12 +318,12 @@ fn build_rom(words: &[(u32, u32)]) -> Box<[u8]> {
     rom.into_boxed_slice()
 }
 
-fn boot_synthetic(profile: TdoProfile, words: &[(u32, u32)]) -> System<Tdo> {
+pub(super) fn boot_synthetic(profile: TdoProfile, words: &[(u32, u32)]) -> System<Tdo> {
     let firmware = TdoFirmware::synthetic(build_rom(words), None).unwrap();
     System::<Tdo>::tdo_power_on(TdoConfig::stock(profile), firmware, INSTANCE).unwrap()
 }
 
-fn run_to(sys: &mut System<Tdo>, edge: u64) {
+pub(super) fn run_to(sys: &mut System<Tdo>, edge: u64) {
     let mut slot = sys.slot();
     let target = Time::tdo(edge);
     assert_eq!(
@@ -332,14 +332,14 @@ fn run_to(sys: &mut System<Tdo>, edge: u64) {
     );
 }
 
-fn positional_bytes(sys: &System<Tdo>) -> Vec<u8> {
+pub(super) fn positional_bytes(sys: &System<Tdo>) -> Vec<u8> {
     let mut out = vec![0u8; sys.tdo_positional_len()];
     let mut scratch = sys.state_scratch();
     sys.tdo_save_positional(&mut out, &mut scratch).unwrap();
     out
 }
 
-fn file_bytes(sys: &System<Tdo>) -> Vec<u8> {
+pub(super) fn file_bytes(sys: &System<Tdo>) -> Vec<u8> {
     let mut tools = sys.tdo_file_tools().unwrap();
     let mut out = vec![0u8; tools.bound];
     let len = sys.tdo_save_file(&mut out, &mut tools).unwrap();
@@ -665,4 +665,47 @@ fn hex_lower(bytes: &[u8]) -> alloc::string::String {
         let _ = write!(out, "{b:02x}");
     }
     out
+}
+
+#[test]
+fn nvram_power_cycle_uses_only_the_confirmed_profile_image() {
+    use super::{TdoFrameDisposition, TdoNvramProfiles};
+
+    let mut profiles = TdoNvramProfiles::default();
+    let mut system = boot_synthetic(TdoProfile::Fz1Usa, ROM_MEMORY_MAP);
+    assert_eq!(&system.tdo_nvram()[..7], b"\x01ZZZZZ\x02");
+    assert_eq!(system.tdo_peek_word(0x0314_0210), 0x85);
+    let end = 2 * u64::from(system.tdo_timebase().line());
+    let mut cold = system.slot();
+    system.save(&mut cold).unwrap();
+
+    run_to(&mut system, end);
+    assert!(!profiles.finish_frame(&system, TdoFrameDisposition::Speculative));
+    assert_eq!(profiles.image(TdoProfile::Fz1Usa), None);
+    system.load(&mut cold).unwrap();
+    run_to(&mut system, end);
+    assert!(profiles.finish_frame(&system, TdoFrameDisposition::Confirmed));
+    assert!(!profiles.finish_frame(&system, TdoFrameDisposition::Confirmed));
+
+    system.load(&mut cold).unwrap();
+    assert_eq!(system.tdo_nvram()[4], b'Z');
+    assert!(!profiles.finish_frame(&system, TdoFrameDisposition::Speculative));
+
+    let reboot = |profile| {
+        let firmware = TdoFirmware::synthetic(build_rom(&[(0, 0xEAFF_FFFE)]), None).unwrap();
+        profiles
+            .power_on(
+                TdoConfig::stock(profile),
+                firmware,
+                NonZeroU64::new(2).unwrap(),
+            )
+            .unwrap()
+    };
+    let reopened = reboot(TdoProfile::Fz1Usa);
+    assert_eq!(reopened.tdo_peek_word(0x0314_0010), 0x5A);
+    assert_eq!(reopened.tdo_peek_byte(0x0316_0017), 0xA5);
+    for lane in 0..3 {
+        assert_eq!(reopened.tdo_peek_byte(0x0314_0014 + lane), 0);
+    }
+    assert_eq!(reboot(TdoProfile::Fz1Europe).tdo_nvram()[5], b'Z');
 }

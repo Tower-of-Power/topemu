@@ -316,17 +316,13 @@ pub(super) const fn rtc(mapper: M) -> Option<RtcKind> {
 
 pub(super) const fn peripherals(mapper: M) -> Peripherals {
     Peripherals {
-        rumble: matches!(mapper, M::Mbc5Rumble | M::Mbc7 | M::Mbc7Wide | M::NtOld2),
+        rumble: matches!(mapper, M::Mbc5Rumble | M::NtOld2),
         infrared: matches!(mapper, M::Huc1 | M::Huc3),
         speaker: matches!(mapper, M::Huc3),
         camera: matches!(mapper, M::Camera),
         printer: matches!(mapper, M::Camera),
-        tilt: matches!(mapper, M::Mbc7 | M::Mbc7Wide),
-        eeprom_bytes: match mapper {
-            M::Mbc7 => 256,
-            M::Mbc7Wide => 512,
-            _ => 0,
-        },
+        tilt: mapper.eeprom_bytes() != 0,
+        eeprom_bytes: mapper.eeprom_bytes(),
         flash_bytes: if matches!(mapper, M::Mbc6) {
             0x10_0000
         } else {

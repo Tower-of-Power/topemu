@@ -441,7 +441,7 @@ fn low_half(value: u32) -> u16 {
     u16::from_le_bytes([lo, hi])
 }
 
-fn next_rand(mut value: u32) -> u32 {
+pub(crate) fn next_rand(mut value: u32) -> u32 {
     // Deterministic substitute for the unverified hardware generator (U-1048).
     value ^= value << 13;
     value ^= value >> 17;
