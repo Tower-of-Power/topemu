@@ -10,7 +10,7 @@ use top_mikey::{Lcd, LcdPixel, PIXEL_TICKS};
 use top_state::Slot;
 use top_time::Time;
 
-use super::{Lynx, LynxField, Machine, board::TABLE, frame::publish_pcm};
+use super::{Lynx, LynxField, Machine, board::TABLE};
 use crate::{
     Play, RunOutcome, System,
     exec::{Composition, Execution},
@@ -184,11 +184,11 @@ impl System<Lynx> {
         video: &mut impl FrameSink,
         audio: &mut impl AudioSink,
     ) -> RunOutcome<Infallible> {
-        let from = self.cut();
+        let first = self.machine.sys.bus.mixer.index();
+        self.machine.sys.bus.pcm.arm(first);
         let outcome = self.run_lynx_until_video(target, recovery, video);
-        if matches!(outcome, RunOutcome::Reached(_)) {
-            publish_pcm(from.edge, target.edge, audio);
-        }
+        let keep = matches!(outcome, RunOutcome::Reached(_));
+        self.machine.sys.bus.pcm.finish(keep, audio);
         outcome
     }
 

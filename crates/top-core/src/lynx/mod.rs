@@ -319,12 +319,14 @@
 
 pub mod cart;
 
+mod audio;
 mod board;
 mod debugger;
 mod frame;
 mod state;
 mod video;
 
+pub use audio::MIXER_REV;
 pub use board::{Lynx, LynxBoot, LynxConfig, LynxError, LynxInput, LynxModel, Machine};
 pub use frame::{FIELD_MAX, LynxField};
 pub use state::LynxFileTools;
@@ -333,6 +335,8 @@ pub use video::{
     LYNX_VIDEO_SPANS_CAP, LYNX_WIDTH, LynxRetain, LynxVideoArena, lynx_gbr_pixel,
 };
 
+#[cfg(test)]
+mod audio_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

@@ -161,7 +161,7 @@ fn echo_edl_zero_and_split_write_disable() {
     dsp.tick_slot(&mut ram);
     assert!(dsp.at_second_slot());
     assert_eq!(&ram[0x100..0x105], &[0, 0x77, 0x77, 0x77, 0x77]);
-    let mut restored = dsp.clone();
+    let mut restored = dsp;
     let mut restored_ram = ram;
     for _ in 0..3 {
         dsp.tick(&mut ram);

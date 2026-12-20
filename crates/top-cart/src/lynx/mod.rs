@@ -422,3 +422,19 @@ pub const BOOT_ROM_SHA1: [&str; 2] = [
 pub fn has_bll_signature(prefix: &[u8], len: u64) -> bool {
     len > 10 && prefix.starts_with(&[0x80, 0x08]) && prefix.get(6..10) == Some(b"BS93")
 }
+
+#[cfg(any(feature = "board-exceptions", feature = "identify"))]
+mod catalogue;
+#[cfg(any(feature = "board-exceptions", feature = "identify"))]
+mod resolver;
+
+#[cfg(any(feature = "board-exceptions", feature = "identify"))]
+pub use catalogue::{CatalogueEntry, lookup_sha1};
+#[cfg(any(feature = "board-exceptions", feature = "identify"))]
+pub use resolver::{
+    Bank, BankKind, BoardProfile, Eeprom, EepromChip, EepromOrg, Foreign, Format, Geometry,
+    HeaderError, Model, ResolveError, ResolveOptions, Resolved, Rotation, SdApi, Warning, resolve,
+};
+
+#[cfg(all(test, any(feature = "board-exceptions", feature = "identify")))]
+mod tests;

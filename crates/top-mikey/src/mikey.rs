@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 use top_state::Pod;
 
-use crate::lcd::{BusClaim, Lcd, LcdPixel};
+use crate::{
+    audio::Audio,
+    lcd::{BusClaim, Lcd, LcdPixel},
+    uart::{IRQ_BIT, Uart},
+};
 
 const TAPS: [u16; 7] = [1, 17, 56, 120, 120, 376, 897];
 const SELECTOR: u8 = 7;
@@ -118,7 +122,7 @@ impl MikeyState {
     pub fn valid(&self, lynx_ii: bool) -> bool {
         self.lynx_ii == lynx_ii
             && self.phase < 1024
-            && self.irq_mask & 16 == 0
+            && self.irq_mask & IRQ_BIT == 0
             && self.iodir <= 31
             && self.iodat <= 31
             && self.sysctl <= 3
@@ -130,11 +134,13 @@ impl MikeyState {
     }
 }
 
-/// Mikey's register file and timing continuation at an exclusive master tick.
+/// Mikey's register file and timing continuation at an exclusive master tick,
+/// with its LCD scanout (`LXLC`) and ComLynx UART (`LXUA`) attached.
 #[derive(Clone, Copy)]
 pub struct Mikey {
     state: MikeyState,
     lcd: Lcd,
+    uart: Uart,
 }
 
 impl Mikey {
@@ -155,6 +161,47 @@ impl Mikey {
                 lynx_ii,
             },
             lcd: Lcd::power_on(),
+            uart: Uart::COLD,
+        }
+    }
+
+    /// Independent `MIKY`, `LXLC`, and `LXUA` continuations.
+    #[must_use]
+    pub const fn scalars(&self) -> (MikeyState, Lcd, Uart) {
+        (self.state, self.lcd, self.uart)
+    }
+
+    /// Reassemble the chip from separately decoded continuations.
+    #[must_use]
+    pub const fn from_scalars(state: MikeyState, lcd: Lcd, uart: Uart) -> Self {
+        Self { state, lcd, uart }
+    }
+
+    /// External ComLynx drive intent for a Phase-0 wire snapshot (true releases it).
+    #[must_use]
+    pub const fn tx_pin_drive(&self) -> bool {
+        self.uart.pin_drive()
+    }
+
+    /// Phase 4. Sample the Phase-0 wire before staging the next transmit level.
+    pub fn tick_uart(&mut self, resolved_wire_high: bool, timer4_borrow: bool) {
+        self.uart.tick(
+            resolved_wire_high,
+            timer4_borrow,
+            self.state.phase & 15 == TAPS[0],
+        );
+        self.latch_uart_irq();
+    }
+
+    /// Apply a Timer 4 terminal borrow caused by a Phase-7 software timer write.
+    pub fn software_uart_borrow(&mut self, resolved_wire_high: bool) {
+        self.uart.timer4_borrow(resolved_wire_high);
+        self.latch_uart_irq();
+    }
+
+    const fn latch_uart_irq(&mut self) {
+        if self.uart.irq_level() {
+            self.state.irq_pending |= IRQ_BIT;
         }
     }
 
@@ -173,16 +220,6 @@ impl Mikey {
         &self.lcd
     }
 
-    #[must_use]
-    pub const fn from_parts(state: MikeyState, lcd: Lcd) -> Self {
-        Self { state, lcd }
-    }
-
-    pub const fn restore(&mut self, state: MikeyState, lcd: Lcd) {
-        self.state = state;
-        self.lcd = lcd;
-    }
-
     /// Arbitration wait using the phase already advanced for the grant tick.
     #[must_use]
     pub fn wait(&self, reg: u8) -> u64 {
@@ -196,7 +233,8 @@ impl Mikey {
 
     #[must_use]
     pub const fn irq(&self) -> bool {
-        self.state.irq_pending & self.state.irq_mask != 0
+        let mask = self.state.irq_mask | if self.uart.irq_enabled() { IRQ_BIT } else { 0 };
+        self.state.irq_pending & mask != 0
     }
 
     #[must_use]
@@ -303,6 +341,74 @@ impl Mikey {
         self.lcd.tick_pixel(line_ticks)
     }
 
+    /// Effective borrow period of Timer 7 in master ticks, walking the odd
+    /// timer chain `T1 -> T3 -> T5 -> T7` for audio ultrasonic cutoff checks.
+    #[must_use]
+    pub fn timer7_period(&self) -> Option<u32> {
+        let mut prev: Option<u32> = None;
+        for slot in [1, 3, 5, 7] {
+            let timer = self.state.timers[slot];
+            prev = if timer.control & COUNT == 0 {
+                None
+            } else {
+                let src = timer.control & SELECTOR;
+                let base = if src < SELECTOR {
+                    Some(16u32 << src)
+                } else {
+                    prev
+                };
+                base.map(|p| p.saturating_mul(u32::from(timer.backup) + 1))
+            };
+        }
+        prev
+    }
+
+    /// Phase 3 of the board's tick with the four audio channels attached.
+    pub fn tick_timers_with_audio(&mut self, audio: &mut Audio) -> Edges {
+        let mut edges = Edges::default();
+        self.state.phase = (self.state.phase + 1) & 1023;
+        for (selector, tap) in (0u8..).zip(TAPS) {
+            if self.state.phase & ((16 << selector) - 1) == tap {
+                for slot in 0..8 {
+                    if self.state.timers[slot].control & SELECTOR == selector {
+                        let mut step = Edges::default();
+                        self.clock(slot, false, &mut step);
+                        edges.field |= step.field;
+                        edges.timer4 |= step.timer4;
+                        edges.audio0 |= step.audio0;
+                        if step.audio0 {
+                            audio.link_channel(0);
+                        }
+                    }
+                }
+                if audio.clock_prescaler(selector) {
+                    self.audio3_borrow();
+                }
+            }
+        }
+        let slot = usize::from(self.state.phase & 15);
+        if let Some(timer) = self.state.timers.get_mut(slot) {
+            timer.status &= !(IN | OUT);
+            timer.clear_done();
+            if timer.linked != 0 {
+                timer.linked -= 1;
+                if timer.control & SELECTOR == SELECTOR {
+                    let mut step = Edges::default();
+                    self.clock(slot, false, &mut step);
+                    edges.field |= step.field;
+                    edges.timer4 |= step.timer4;
+                    edges.audio0 |= step.audio0;
+                    if step.audio0 {
+                        audio.link_channel(0);
+                    }
+                }
+            }
+        } else if slot < 12 && audio.service_slot(slot - 8) {
+            self.audio3_borrow();
+        }
+        edges
+    }
+
     /// Phase 3 of the board's tick.
     pub fn tick_timers(&mut self) -> Edges {
         let mut edges = Edges::default();
@@ -372,7 +478,7 @@ impl Mikey {
             }
             0x20..=0x3f => 0,
             0x40..=0x50 if !self.state.lynx_ii => 0xfd,
-            0x40..=0x44 | 0x50 | 0x84..=0x85 | 0x8d => 0,
+            0x40..=0x44 | 0x50 | 0x84..=0x85 => 0,
             0x80 | 0x81 => self.state.irq_pending,
             0x86 | 0x87 => 0x80,
             0x88 => {
@@ -387,11 +493,21 @@ impl Mikey {
                 let outputs = self.state.iodat & if self.lcd.rest() { 31 } else { 23 };
                 (inputs & !self.state.iodir) | (outputs & self.state.iodir)
             }
-            0x8c => 0xa0,
+            0x8c => self.uart.status(),
+            0x8d => self.uart.peek_data(),
             0x98 => 0xfd,
             0xa0..=0xaf => self.lcd.read_green(reg & 15),
             0xb0..=0xbf => self.lcd.read_bluered(reg & 15),
             _ => 0xff,
+        }
+    }
+
+    /// Bus read. SERDAT advances the receive queue, unlike a debugger peek.
+    pub fn read_bus(&mut self, reg: u8, noexp: bool, audin: bool) -> u8 {
+        if reg == 0x8d {
+            self.uart.read_data()
+        } else {
+            self.read(reg, noexp, audin)
         }
     }
 
@@ -404,6 +520,8 @@ impl Mikey {
             0x87 => self.state.sysctl = data & 3,
             0x8a => self.state.iodir = data & 31,
             0x8b => self.state.iodat = data & 31,
+            0x8c => self.uart.write_control(data),
+            0x8d => self.uart.write_data(data),
             0x90 => self.state.done = false,
             0x91 if data == 0 => {
                 self.state.sleeping = suzy_eligible && !self.state.done && !self.irq();
@@ -412,10 +530,12 @@ impl Mikey {
             0x93 => self.lcd.write_pbkup(data),
             0x94 => self.lcd.write_dispadr_lo(data),
             0x95 => self.lcd.write_dispadr_hi(data),
+            0x9c => self.uart.write_test(data),
             0xa0..=0xaf => self.lcd.write_green(reg & 15, data),
             0xb0..=0xbf => self.lcd.write_bluered(reg & 15, data),
             _ => {}
         }
+        self.latch_uart_irq();
         self.lcd.note_rest_released(!self.forced_rest());
         edges
     }
@@ -451,6 +571,8 @@ impl Mikey {
     pub fn valid(&self, lynx_ii: bool) -> bool {
         self.state.valid(lynx_ii)
             && self.lcd.valid(lynx_ii)
+            && self.uart.valid()
+            && (!self.uart.irq_level() || self.state.irq_pending & IRQ_BIT != 0)
             && self.state.refresh == self.lcd.elapsed().to_le_bytes()[0]
     }
 }

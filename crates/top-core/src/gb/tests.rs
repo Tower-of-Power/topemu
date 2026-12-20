@@ -1130,41 +1130,43 @@ fn pure_bus_ownership_predicates_cgb_and_oam_corruption() {
 #[test]
 fn device_if_edge_at_m_cycle_end_visible_in_same_commit() {
     // ADR-0025 §3.2 step 7: a device IF edge maturing at an exact M-cycle end
-    // (VBlank line 144, dot 0 at `262_864 = 16_429 * 16` after DMG handover) must be
-    // sampled by that same M-cycle's `Sm83::complete()` rather than delayed 1 M-cycle.
+    // (STAT LYC=144 compare at line 144, dot 4 = `262_880 = 16_430 * 16` after DMG handover)
+    // must be sampled by that same M-cycle's `Sm83::complete()` rather than delayed 1 M-cycle.
     let setup: &[u8] = &[
-        0x3e, 0x01, 0xe0, 0xff, // ld a, $01; ldh [$ffff], a (IE = VBlank)
-        0xaf, 0xe0, 0x0f, // xor a; ldh [$ff0f], a (clear boot IF.0)
+        0x3e, 0x90, 0xe0, 0x45, // ld a, 144; ldh [$ff45], a (LYC = 144)
+        0x3e, 0x40, 0xe0, 0x41, // ld a, $40; ldh [$ff41], a (STAT = LYC int enable)
+        0xaf, 0xe0, 0x0f, // xor a; ldh [$ff0f], a (clear boot IF.0 and DMG STAT-bug IF.1)
+        0x3e, 0x02, 0xe0, 0xff, // ld a, $02; ldh [$ffff], a (IE = STAT)
         0xfb, // ei
         0x00, // nop (IME becomes true; remaining ROM bytes are $00 NOP sled)
     ];
     let mut rom = make_rom(setup, 0x00, 0x00, 0x01);
-    // VBlank handler at $0040: `ld a, $42; jr -2`.
-    rom[0x0040..0x0044].copy_from_slice(&[0x3e, 0x42, 0x18, 0xfe]);
+    // STAT handler at $0048: `ld a, $42; jr -2`.
+    rom[0x0048..0x004c].copy_from_slice(&[0x3e, 0x42, 0x18, 0xfe]);
 
     let mut sys = System::gb_power_on(GbConfig::dmg_handover(), rom, None, INSTANCE).unwrap();
-    // DMG handover starts at (line 153, dot 404); line 144 dot 0 lands at
-    // (52 + 144 * 456) * 4 = 262_864 ticks = exact 16_429 * M_CYCLE.
-    let vblank_at: u64 = (52 + 144 * 456) * 4;
-    assert_eq!(vblank_at % M_CYCLE, 0);
+    // DMG handover starts at (line 153, dot 404); line 144 dot 4 lands at
+    // (52 + 144 * 456 + 4) * 4 = 262_880 ticks = exact 16_430 * M_CYCLE.
+    let stat_at: u64 = (52 + 144 * 456 + 4) * 4;
+    assert_eq!(stat_at % M_CYCLE, 0);
 
-    // Stop at the exclusive cut `vblank_at`: IF.0 is still 0, and the NOP fetched
-    // during `[vblank_at - 16, vblank_at)` is awaiting its step-7 commit at `vblank_at`.
-    run_to(&mut sys, vblank_at);
-    assert_eq!(sys.gb_board().if_reg & 0x01, 0);
+    // Stop at the exclusive cut `stat_at`: IF.1 is still 0, and the NOP fetched
+    // during `[stat_at - 16, stat_at)` is awaiting its step-7 commit at `stat_at`.
+    run_to(&mut sys, stat_at);
+    assert_eq!(sys.gb_board().if_reg & 0x02, 0);
     assert!(sys.gb_ime());
     let pc_before_commit = sys.gb_registers().pc;
     let expected_return_pc = pc_before_commit.wrapping_add(1);
 
     // Interrupt dispatch takes exactly 5 M-cycles (`DISPATCH[0..5]`). If step 7 sampled
-    // IF.0 at `vblank_at`, dispatch starts immediately at `vblank_at` and finishes at
-    // `vblank_at + 5 * M_CYCLE`, entering $0040 with `expected_return_pc` pushed on SP.
+    // IF.1 at `stat_at`, dispatch starts immediately at `stat_at` and finishes at
+    // `stat_at + 5 * M_CYCLE`, entering $0048 with `expected_return_pc` pushed on SP.
     // A 1-M-cycle delay would still be mid-dispatch and push `expected_return_pc + 1`.
-    run_to(&mut sys, vblank_at + 5 * M_CYCLE + 1);
+    run_to(&mut sys, stat_at + 5 * M_CYCLE + 1);
     let r = sys.gb_registers();
-    assert_eq!(r.pc, 0x0040);
+    assert_eq!(r.pc, 0x0048);
     assert!(!sys.gb_ime());
-    assert_eq!(sys.gb_board().if_reg & 0x01, 0);
+    assert_eq!(sys.gb_board().if_reg & 0x02, 0);
     let pushed_pc = u16::from_le_bytes([sys.gb_peek(r.sp), sys.gb_peek(r.sp.wrapping_add(1))]);
     assert_eq!(pushed_pc, expected_return_pc);
 }

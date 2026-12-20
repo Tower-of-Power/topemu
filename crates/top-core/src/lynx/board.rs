@@ -8,7 +8,8 @@ use top_6502::{
     AccessKind, Cpu, Direction, Lines, M65sc02, M65sc02BitOps, Profile, Proposal, Registers, Timing,
 };
 use top_bus::{CycleKind, CycleStatus, Event, Observer, ProbeEvent, Size, av::FrameSink};
-use top_mikey::Mikey;
+use top_cart::lynx::{ResolveError, ResolveOptions, Resolved, resolve};
+use top_mikey::{Audio, Mikey};
 use top_state::{
     MachineIdentity, MemBlock, MemClass, MemId, Pod, StateError, Synced, file::PowerOn,
 };
@@ -16,6 +17,7 @@ use top_suzy::Suzy;
 use top_time::{DomainId, LynxTimebase, Time};
 
 use super::{
+    audio::{LynxMixer, PcmCapture},
     cart::{Cart, Counter},
     state::{Parameters, Scalars},
     video,
@@ -99,11 +101,12 @@ impl LynxBoot {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LynxError {
     MissingBoot,
     BootSize(usize),
     BootHash,
+    Cartridge(ResolveError),
     CartridgeGeometry,
     State(StateError),
 }
@@ -116,7 +119,8 @@ impl fmt::Display for LynxError {
             }
             Self::BootSize(size) => write!(out, "Lynx firmware needs 512 bytes, received {size}"),
             Self::BootHash => out.write_str("Lynx firmware SHA-1 is unknown"),
-            Self::CartridgeGeometry => out.write_str("Invalid fixed-geometry Lynx cartridge"),
+            Self::Cartridge(error) => write!(out, "{error}"),
+            Self::CartridgeGeometry => out.write_str("Lynx cartridge RAM is unavailable"),
             Self::State(error) => write!(out, "Lynx state error: {error:?}"),
         }
     }
@@ -221,6 +225,9 @@ pub(super) struct Bus {
     pub(super) board: LynxBoard,
     pub(super) dram: MemBlock,
     pub(super) mikey: Mikey,
+    pub(super) audio: Audio,
+    pub(super) mixer: LynxMixer,
+    pub(super) pcm: PcmCapture,
     pub(super) suzy: Suzy,
     pub(super) boot: LynxBoot,
     pub(super) cart: Cart,
@@ -283,6 +290,14 @@ impl Bus {
             config.model.lynx_ii(),
             source.byte(*b"MIKY", config.model as u8, 1, 0),
         );
+        self.audio = Audio::power_on(config.model.lynx_ii());
+        if at == 0 {
+            self.mixer = LynxMixer::power_on(self.audio.active_weights());
+            self.pcm.sync_edge(&self.mixer);
+        } else {
+            self.mixer
+                .set_state(self.audio.stems(), self.audio.active_weights());
+        }
         self.suzy = Suzy::power_on();
         self.cart.counter = Counter::COLD;
         self.board = LynxBoard {
@@ -305,6 +320,7 @@ impl Bus {
             Target::Rom => self.boot.bytes[usize::from(address - 0xfe00)],
             Target::Map if self.model.lynx_ii() => (self.board.map | 0x70) ^ 0x80,
             Target::Map => self.board.map,
+            Target::Mikey if matches!(reg, 0x20..=0x50) => self.audio.read(reg),
             Target::Mikey => self.mikey.read(reg, true, true),
             Target::Suzy if matches!(reg, 0xb2 | 0xb3) => self.cart.peek(reg - 0xb2),
             Target::Suzy => self.suzy.peek(reg),
@@ -353,6 +369,10 @@ impl Bus {
             Direction::Read if target == Target::Suzy => {
                 self.suzy.read(reg, |port, op| self.cart.access(port, op))
             }
+            Direction::Read if target == Target::Mikey && matches!(reg, 0x20..=0x50) => {
+                self.audio.read(reg)
+            }
+            Direction::Read if target == Target::Mikey => self.mikey.read_bus(reg, true, true),
             Direction::Read => self.peek(address),
             Direction::Write(data) => {
                 self.write(target, address, data);
@@ -390,9 +410,25 @@ impl Bus {
                 if matches!(reg, 0..=3 | 8..=11) && data != self.mikey.read(reg, true, true) {
                     self.board.retime = self.board.retime.wrapping_add(1);
                 }
-                let edges = self.mikey.write(reg, data, self.suzy.eligible());
-                self.board.fields = self.board.fields.wrapping_add(u64::from(edges.field));
-                self.cart.pins(self.mikey.cart_pins());
+                if matches!(reg, 0x20..=0x50) {
+                    if self.audio.write(reg, data, self.mikey.timer7_period()) {
+                        self.mikey.audio3_borrow();
+                    }
+                } else {
+                    let edges = self.mikey.write(reg, data, self.suzy.eligible());
+                    if edges.timer4 {
+                        let wire_high = self.mikey.tx_pin_drive();
+                        self.mikey.software_uart_borrow(wire_high);
+                    }
+                    self.board.fields = self.board.fields.wrapping_add(u64::from(edges.field));
+                    if edges.audio0 {
+                        self.audio.link_channel(0);
+                    }
+                    if matches!(reg, 0x04..=0x07 | 0x0c..=0x0f | 0x14..=0x17 | 0x1c..=0x1f) {
+                        self.audio.refresh_ultrasonic(self.mikey.timer7_period());
+                    }
+                    self.cart.pins(self.mikey.cart_pins());
+                }
             }
             Target::Suzy => {
                 if self
@@ -432,21 +468,28 @@ impl Bus {
     ) {
         // Phase 0. The loop excludes the horizon, then applies stamped inputs.
         self.inputs(cpu, at, config);
-        if !self.mikey.powered() {
+        let powered = self.mikey.powered();
+        // Phase 1. Close any 48 kHz sample due at `at` using pre-tick stems.
+        self.pcm.close_due(&mut self.mixer, at, powered);
+        if !powered {
             self.service(cpu, run, at);
+            self.mixer
+                .integrate_tick(at, self.audio.stems(), self.audio.active_weights(), false);
             return;
         }
-        // Phase 1 is reserved for #400 audio integration and 48 kHz PCM closure.
+        let wire_high = self.mikey.tx_pin_drive();
         // Phase 2. LCD pixel emission (12-tick grid) uses pre-write palette and
         // existing pen FIFO half before Phase 3/5/7 mutations on this tick.
         if let Some(pixel) = self.mikey.tick_pixel() {
             video::emit_pixel(pixel, at, video);
         }
-        // Phase 3. Shared domains, then linked slot.
-        if self.mikey.tick_timers().field {
+        // Phase 3. Shared domains, then linked slot across timers and audio 0..=3.
+        let edges = self.mikey.tick_timers_with_audio(&mut self.audio);
+        if edges.field {
             self.board.fields = self.board.fields.wrapping_add(1);
         }
-        // Phase 4 is reserved for the Timer 4 driven UART.
+        // Phase 4. RX uses the frozen wire and TX stages its next intent.
+        self.mikey.tick_uart(wire_high, edges.timer4);
         // Phase 5. DMA samples DRAM before any CPU write on this tick.
         let claim = self
             .mikey
@@ -474,6 +517,12 @@ impl Bus {
             self.suzy
                 .tick(self.mikey.sleeping() && self.suzy.eligible(), triggered);
         }
+        self.mixer.integrate_tick(
+            at,
+            self.audio.stems(),
+            self.audio.active_weights(),
+            self.mikey.powered(),
+        );
     }
 
     fn service<P: Profile, X: Exec>(
@@ -674,18 +723,33 @@ fn run_ticks<P: Profile, X: Exec>(
 }
 
 impl System<Lynx> {
-    /// Power on a standalone model with immutable firmware and a fixed cartridge.
+    /// Resolve a byte buffer and power on a standalone model.
     ///
     /// # Errors
-    /// Refuses unsupported geometry and invalid state layouts.
+    /// Refuses unresolved images, unsupported hardware and invalid state layouts.
     pub fn lynx_power_on(
         config: LynxConfig,
         boot: LynxBoot,
         image: &[u8],
         instance: NonZeroU64,
     ) -> Result<Self, LynxError> {
-        let cart = Cart::parse(image).ok_or(LynxError::CartridgeGeometry)?;
-        let parameters = Parameters::new(config, &boot, &cart);
+        let resolved = resolve(image, ResolveOptions::default()).map_err(LynxError::Cartridge)?;
+        Self::lynx_power_on_resolved(config, boot, &resolved, instance)
+    }
+
+    /// Power on using cartridge metadata already resolved by the caller.
+    /// The caller selects the console model in `config`.
+    ///
+    /// # Errors
+    /// Refuses unsupported hardware and invalid state layouts.
+    pub fn lynx_power_on_resolved(
+        config: LynxConfig,
+        boot: LynxBoot,
+        image: &Resolved<'_>,
+        instance: NonZeroU64,
+    ) -> Result<Self, LynxError> {
+        let cart = Cart::from_resolved(image).ok_or(LynxError::CartridgeGeometry)?;
+        let parameters = Parameters::new(config, &boot, image);
         let identity = MachineIdentity {
             fingerprint: parameters.fingerprint(),
             behaviour_epoch: 1,
@@ -694,6 +758,9 @@ impl System<Lynx> {
             host_event_capacity: u16::try_from(HOST_SLOTS)
                 .map_err(|_| LynxError::State(StateError::Layout))?,
         };
+        let audio = Audio::power_on(config.model.lynx_ii());
+        let mixer = LynxMixer::power_on(audio.active_weights());
+        let pcm = PcmCapture::new(&mixer);
         let mut bus = Bus {
             board: LynxBoard::COLD,
             dram: MemBlock::new(
@@ -705,6 +772,9 @@ impl System<Lynx> {
                 65536,
             ),
             mikey: Mikey::power_on(config.model.lynx_ii(), 0),
+            audio,
+            mixer,
+            pcm,
             suzy: Suzy::power_on(),
             boot,
             cart,

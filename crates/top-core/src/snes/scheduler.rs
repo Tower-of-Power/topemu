@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! ADR-0028 exclusive cuts and ordered board edges.
 
-use super::{BusBeat, Machine, Scalars, Snes};
+use super::{BusBeat, Machine, Scalars, Snes, SnesSample, audio::AudioClock};
 use crate::{
     System,
     exec::{
@@ -9,6 +9,8 @@ use crate::{
     },
 };
 use core::cmp::Ordering;
+use top_sdsp::SampleStems;
+use top_spc700::Cycle as SpcCycle;
 use top_state::StateError;
 use top_time::{DomainId, SnesTimebase, Time};
 use top_w65c816::CycleKind;
@@ -18,6 +20,9 @@ use top_w65c816::CycleKind;
 pub trait DebugObserver {
     fn edge(&mut self, _at: Time) {}
     fn bus(&mut self, _beat: BusBeat) {}
+    fn apu_cycle(&mut self, _at: Time, _cycle: SpcCycle) {}
+    fn apu_sample(&mut self, _at: Time, _stems: SampleStems) {}
+    fn pcm(&mut self, _sample: SnesSample) {}
     fn cpu_access(&mut self, _beat: BusBeat) -> bool {
         false
     }
@@ -31,12 +36,16 @@ pub struct DebugRequest<'a> {
     pub edges: &'a [Time],
     pub pcs: &'a [u32],
     pub step: bool,
+    pub apu_pcs: &'a [u16],
+    pub apu_step: bool,
     pub resume: Option<Resume>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct StopReasons {
     pub pc: Option<u32>,
+    pub apu_pc: Option<u16>,
+    pub apu_instruction_retired: Option<Time>,
     pub master: Option<Time>,
     pub apu: Option<Time>,
     pub instruction_retired: Option<Time>,
@@ -79,7 +88,7 @@ impl Composition for Snes {
     }
 
     fn scalar_seed(machine: &Machine) -> Scalars {
-        machine.state
+        machine.canonical_scalars()
     }
 
     fn normalize_target(machine: &Machine, target: Time) -> Option<Time> {
@@ -157,10 +166,17 @@ impl Machine {
         if apu {
             let edge = Time::snes_apu(self.state.apu);
             reasons.apu = request.edges.contains(&edge).then_some(edge);
+            if !master || self.state.reset != Some(self.state.master) {
+                reasons.apu_pc = self
+                    .apu
+                    .pending_pc(self.state.apu_phase, edge.edge)
+                    .filter(|pc| request.apu_pcs.contains(pc));
+            }
         }
         reasons
     }
 
+    #[allow(clippy::too_many_lines)]
     fn run(
         &mut self,
         target: Time,
@@ -169,12 +185,16 @@ impl Machine {
     ) -> (Time, StopReasons, bool) {
         let grid = self.board.clocks();
         let retired = self.state.retired;
+        let audio = AudioClock::new(self.board);
         loop {
             let (at, master, apu) = self.deadline(grid);
             let order = grid.compare(at, target);
             if order == Some(Ordering::Greater) || at == SnesTimebase::TERMINAL {
                 break;
             }
+            audio.publish(&mut self.state.mixer, at, false, &mut |sample| {
+                obs.pcm(sample)
+            });
             let mut reasons = self.pending_reasons(master, apu, request);
             if let Some(resume) = request.resume.filter(|resume| resume.cut == at) {
                 if reasons.master == resume.reasons.master {
@@ -186,6 +206,9 @@ impl Machine {
                 if reasons.pc == resume.reasons.pc {
                     reasons.pc = None;
                 }
+                if reasons.apu_pc == resume.reasons.apu_pc {
+                    reasons.apu_pc = None;
+                }
             }
             if reasons != StopReasons::default() {
                 return (at, reasons, true);
@@ -193,16 +216,34 @@ impl Machine {
             if order != Some(Ordering::Less) {
                 break;
             }
+            audio.publish(&mut self.state.mixer, at, true, &mut |sample| {
+                obs.pcm(sample)
+            });
+            if master && self.state.reset == Some(self.state.master) {
+                self.apu.reset(&mut self.state.apu_phase, self.state.apu);
+                audio.change(&mut self.state.mixer, at, [0; 2]);
+            }
+            let apu_at = Time::snes_apu(self.state.apu);
+            let mut apu_instruction_retired = None;
             if apu {
-                // Placeholder APU consumer. Its next pending resonator edge serves
-                // as both the continuation and the count of applied edges.
-                obs.edge(Time::snes_apu(self.state.apu));
+                obs.edge(apu_at);
+                let (sample, cycle, retired) =
+                    self.apu.tick(&mut self.state.apu_phase, apu_at.edge);
+                if let Some(sample) = sample {
+                    audio.change(&mut self.state.mixer, apu_at, sample.output);
+                    obs.apu_sample(apu_at, sample);
+                }
+                if let Some(cycle) = cycle {
+                    obs.apu_cycle(apu_at, cycle);
+                }
+                apu_instruction_retired = (request.apu_step && retired).then_some(apu_at);
                 self.state.apu += 1;
             }
+            let mut access = None;
+            let mut instruction_retired = None;
             if master {
                 let edge = self.state.master;
                 obs.edge(Time::snes_master(edge));
-                let mut access = None;
                 self.tick_master(edge, &mut |beat| {
                     obs.bus(beat);
                     if super::logical_access(beat).is_some() && obs.cpu_access(beat) {
@@ -210,18 +251,31 @@ impl Machine {
                     }
                 });
                 self.state.master += 1;
-                let instruction_retired =
-                    (request.step && self.state.retired != retired).then_some(at);
-                if access.is_some() || instruction_retired.is_some() {
-                    let (cut, master, apu) = self.deadline(grid);
-                    let mut reasons = self.pending_reasons(master, apu, request);
-                    let pending = reasons != StopReasons::default();
-                    reasons.instruction_retired = instruction_retired;
-                    reasons.access = access;
-                    return (cut, reasons, pending);
-                }
+                instruction_retired = (request.step && self.state.retired != retired)
+                    .then_some(Time::snes_master(edge));
+            }
+            if apu {
+                self.apu.sample_port(&mut self.state.apu_phase, apu_at.edge);
+            }
+            if access.is_some()
+                || instruction_retired.is_some()
+                || apu_instruction_retired.is_some()
+            {
+                let (cut, master, apu) = self.deadline(grid);
+                audio.publish(&mut self.state.mixer, cut, false, &mut |sample| {
+                    obs.pcm(sample)
+                });
+                let mut reasons = self.pending_reasons(master, apu, request);
+                let pending = reasons != StopReasons::default();
+                reasons.instruction_retired = instruction_retired;
+                reasons.apu_instruction_retired = apu_instruction_retired;
+                reasons.access = access;
+                return (cut, reasons, pending);
             }
         }
+        audio.publish(&mut self.state.mixer, target, false, &mut |sample| {
+            obs.pcm(sample)
+        });
         (target, StopReasons::default(), false)
     }
 }

@@ -9,3 +9,6 @@ description = "Sony S-SMP (SPC700) audio processor core (SNES / Super Famicom) f
 
 [lints]
 workspace = true
+
+[dependencies]
+top-state = { path = "../top-state" }

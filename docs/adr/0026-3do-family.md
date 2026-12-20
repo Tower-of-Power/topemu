@@ -621,7 +621,7 @@ the foundation ADRs continue to govern their shared boundaries.
 [ADR-0016]: 0016-neo-geo-cd-family.md
 [ADR-0025]: 0025-game-boy-family.md
 [board]: ../../crates/top-core/src/tdo/board.rs
-[ARM60]: ../../crates/top-arm/src/armv3.rs
+[ARM60]: ../../crates/top-arm/src/armv3/mod.rs
 [MADAM]: ../../crates/top-madam/src/lib.rs
 [CLIO]: ../../crates/top-clio/src/lib.rs
 [DSPP]: ../../crates/top-dspp/src/lib.rs

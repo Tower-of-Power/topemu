@@ -404,15 +404,19 @@
 //!    `testroms/lynx/README.md`.
 
 use alloc::boxed::Box;
+
+use top_cart::lynx::{Bank, BankKind, Resolved};
 use top_mikey::CartPins;
 use top_state::Pod;
+use top_suzy::CartAccess;
 
 pub(super) const CHUNK: [u8; 4] = *b"LXCT";
+pub(super) const VERSION: u16 = 1;
 
-/// The fixed-geometry CORE1 cartridge boundary.
 pub(super) struct Cart {
     payload: Box<[u8]>,
-    pages: [u16; 2],
+    banks: [Bank; 4],
+    offsets: [usize; 4],
     pub(super) counter: Counter,
 }
 
@@ -433,50 +437,32 @@ impl Counter {
         block: 0,
         offset: 0,
         strobe: false,
-        audin: true,
+        audin: false,
     };
 
     pub(super) fn valid(self, pins: CartPins) -> bool {
         self.strobe == pins.strobe
             && self.offset < 2048
             && (!self.strobe || self.offset == 0)
-            && self.audin == pins.audin.unwrap_or(true)
+            && self.audin == pins.audin.unwrap_or(false)
     }
 }
 
 impl Cart {
-    pub(super) fn parse(image: &[u8]) -> Option<Self> {
-        let (payload, pages) = if image.starts_with(b"LYNX") {
-            let header = image.get(..64)?;
-            if header[8..10] != [1, 0] {
-                return None;
-            }
-            (
-                &image[64..],
-                [
-                    u16::from_le_bytes([header[4], header[5]]),
-                    u16::from_le_bytes([header[6], header[7]]),
-                ],
-            )
-        } else {
-            let page = u16::try_from(image.len() / 256).ok()?;
-            (image, [page, 0])
-        };
-        if !matches!(pages[0], 256 | 512 | 1024 | 2048)
-            || !matches!(pages[1], 0 | 256 | 512 | 1024 | 2048)
-            || payload.len() != 256 * (usize::from(pages[0]) + usize::from(pages[1]))
+    pub(super) fn from_resolved(image: &Resolved<'_>) -> Option<Self> {
+        let banks = image.board().geometry.banks;
+        if banks
+            .iter()
+            .any(|bank| matches!(bank.kind, BankKind::Ram | BankKind::PersistentRam))
         {
             return None;
         }
         Some(Self {
-            payload: payload.into(),
-            pages,
+            payload: image.payload().into(),
+            banks,
+            offsets: image.rom_offsets(),
             counter: Counter::COLD,
         })
-    }
-
-    pub(super) fn identity(&self) -> ([u16; 2], &[u8]) {
-        (self.pages, &self.payload)
     }
 
     pub(super) fn pins(&mut self, pins: CartPins) {
@@ -487,27 +473,36 @@ impl Cart {
             }
         }
         self.counter.strobe = pins.strobe;
-        self.counter.audin = pins.audin.unwrap_or(true);
+        self.counter.audin = pins.audin.unwrap_or(false);
     }
 
-    pub(super) fn peek(&self, bank: u8) -> u8 {
-        let page = self.pages[usize::from(bank)];
-        if page == 0 {
+    pub(super) fn peek(&self, port: u8) -> u8 {
+        let primary = usize::from(port) * 2;
+        let alternate = primary + 1;
+        let index = if self.counter.audin
+            && self.banks[alternate].kind == BankKind::Rom
+            && self.offsets[alternate] < self.payload.len()
+        {
+            alternate
+        } else {
+            primary
+        };
+        let bank = self.banks[index];
+        if bank.kind == BankKind::Unused {
             return 0xff;
         }
-        let base = if bank == 0 {
-            0
-        } else {
-            256 * usize::from(self.pages[0])
-        };
-        let within_page = usize::from(self.counter.offset & (page - 1));
-        self.payload[base + usize::from(self.counter.block) * usize::from(page) + within_page]
+        let block = u16::from(self.counter.block) & (bank.blocks - 1);
+        let offset = self.counter.offset & (bank.page_size - 1);
+        let address = self.offsets[index]
+            + usize::from(block) * usize::from(bank.page_size)
+            + usize::from(offset);
+        self.payload.get(address).copied().unwrap_or(0xff)
     }
 
-    pub(super) fn access(&mut self, bank: u8, access: top_suzy::CartAccess) -> u8 {
+    pub(super) fn access(&mut self, port: u8, access: CartAccess) -> u8 {
         let data = match access {
-            top_suzy::CartAccess::Read => self.peek(bank),
-            top_suzy::CartAccess::Write(_) => 0xff,
+            CartAccess::Read => self.peek(port),
+            CartAccess::Write(_) => 0xff,
         };
         if !self.counter.strobe {
             self.counter.offset = (self.counter.offset + 1) & 2047;
@@ -515,3 +510,7 @@ impl Cart {
         data
     }
 }
+
+#[cfg(test)]
+#[path = "cart_tests.rs"]
+mod tests;

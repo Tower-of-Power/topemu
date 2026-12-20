@@ -442,7 +442,7 @@ fn lynx_tie_suzy_ram_write_and_lcd_dma_burst() {
 fn lynx_vram_and_palette_writes_before_during_after_dma() {
     let mut s = fixture(LynxModel::LynxII, IDLE);
     set_standard_palette(&mut s);
-    for addr in 0x2000..0x3fc0 {
+    for addr in 0x2000..0x3fe0 {
         assert!(s.machine.sys.bus.dram.set(addr, 0x11));
     }
     setup_display(&mut s, 158, 41, 104, 0, 0x0d, 0x2000);
@@ -526,14 +526,14 @@ fn lynx_vram_and_palette_writes_before_during_after_dma() {
 fn lynx_dispctl_flip_dispadr_latch_and_dma_disable() {
     let mut s = fixture(LynxModel::LynxII, IDLE);
     set_standard_palette(&mut s);
-    for addr in 0x2000..0x3fc0 {
+    for addr in 0x2000..0x3fe0 {
         assert!(s.machine.sys.bus.dram.set(addr, 0x00));
     }
     // Four distinct asymmetric corners with distinct high/low nibbles.
     assert!(s.machine.sys.bus.dram.set(0x2000, 0x12)); // Top-left (0, 0)/(1, 0)
     assert!(s.machine.sys.bus.dram.set(0x204f, 0x34)); // Top-right (158, 0)/(159, 0)
-    assert!(s.machine.sys.bus.dram.set(0x3f70, 0x56)); // Bottom-left (0, 101)/(1, 101)
-    assert!(s.machine.sys.bus.dram.set(0x3fbf, 0x78)); // Bottom-right (158, 101)/(159, 101)
+    assert!(s.machine.sys.bus.dram.set(0x3f90, 0x56)); // Bottom-left (0, 101)/(1, 101)
+    assert!(s.machine.sys.bus.dram.set(0x3fdf, 0x78)); // Bottom-right (158, 101)/(159, 101)
 
     // Unaligned 0x2003 must latch to 0x2000 on VBlank line 2.
     setup_display(&mut s, 158, 41, 104, 0, 0x0d, 0x2003);
@@ -545,7 +545,7 @@ fn lynx_dispctl_flip_dispadr_latch_and_dma_disable() {
     let mut writer = arena.writer();
     until_video(&mut s, 8_000, &mut writer);
     assert_eq!(s.lynx_lcd().latched_dispadr(), 0x2000);
-    s.machine.sys.bus.mikey.write(0x94, 0xbc, false);
+    s.machine.sys.bus.mikey.write(0x94, 0xdc, false);
     s.machine.sys.bus.mikey.write(0x95, 0x3f, false);
     assert_eq!(s.lynx_lcd().latched_dispadr(), 0x2000);
     until_video(&mut s, field.target.edge, &mut writer);
@@ -565,7 +565,9 @@ fn lynx_dispctl_flip_dispadr_latch_and_dma_disable() {
     assert_eq!(normal.codes[last_row + 158], lynx_gbr_pixel(0x777));
     assert_eq!(normal.codes[last_row + 159], lynx_gbr_pixel(0x888));
 
-    // Flipped frame: DISPADR = 0x3FBC already written -> latches 0x3FBC, scans down from 0x3FBF.
+    let normal_digest = normal.digest();
+
+    // Flipped frame: DISPADR = 0x3FDC already written -> latches 0x3FDC, scans down from 0x3FDF.
     s.machine.sys.bus.mikey.write(0x92, 0x0f, false);
     let flipped_field = s.lynx_field();
     let mut writer = arena.writer();
@@ -575,7 +577,7 @@ fn lynx_dispctl_flip_dispadr_latch_and_dma_disable() {
         RunOutcome::Reached(_)
     ));
     let flipped = s.finish_lynx_field(flipped_field, writer).unwrap();
-    assert_eq!(s.lynx_lcd().latched_dispadr(), 0x3fbc);
+    assert_eq!(s.lynx_lcd().latched_dispadr(), 0x3fdc);
     assert_eq!(flipped.codes[0], lynx_gbr_pixel(0x888));
     assert_eq!(flipped.codes[1], lynx_gbr_pixel(0x777));
     assert_eq!(flipped.codes[158], lynx_gbr_pixel(0x666));
@@ -584,7 +586,7 @@ fn lynx_dispctl_flip_dispadr_latch_and_dma_disable() {
     assert_eq!(flipped.codes[last_row + 1], lynx_gbr_pixel(0x333));
     assert_eq!(flipped.codes[last_row + 158], lynx_gbr_pixel(0x222));
     assert_eq!(flipped.codes[last_row + 159], lynx_gbr_pixel(0x111));
-    assert_ne!(normal.digest(), flipped.digest());
+    assert_ne!(normal_digest, flipped.digest());
 
     // DISPCTL.0 = 0 emits pen 0's live colour code (not SOURCE_BLANK) with no DMA advance.
     s.machine.sys.bus.mikey.write(0xa0, 0x03, false);
@@ -615,7 +617,7 @@ fn lynx_i_rest_blanking_vs_lynx_ii() {
         s.machine.sys.bus.mikey.write(0x8b, 0x00, false);
         s.machine.sys.bus.mikey.write(0xa0, 0x02, false);
         s.machine.sys.bus.mikey.write(0xb0, 0x48, false);
-        for addr in 0x2000..0x3fc0 {
+        for addr in 0x2000..0x3fe0 {
             assert!(s.machine.sys.bus.dram.set(addr, 0x00));
         }
         setup_display(&mut s, 158, 41, 104, 0, 0x0d, 0x2000);
@@ -670,7 +672,7 @@ fn lynx_video_timing_groups_prefetch_pbkup_and_refresh_coalescing() {
     {
         let mut s = fixture(LynxModel::LynxII, IDLE);
         set_standard_palette(&mut s);
-        for addr in 0x2000..0x3fc0 {
+        for addr in 0x2000..0x3fe0 {
             assert!(s.machine.sys.bus.dram.set(addr, 0x12));
         }
         setup_display(&mut s, t0, pbkup, 104, 0, 0x0d, 0x2000);
@@ -842,7 +844,7 @@ fn lynx_midline_stop_split_restore_canonical_digest_and_lxlc_roundtrip() {
     assert!(lcd.visible());
     assert_eq!(lcd.raster(), 0);
     assert_eq!(lcd.pixel(), 54);
-    assert_eq!(lcd.burst_group(), 3);
+    assert_eq!(lcd.burst_group(), 4);
 
     verify_midline_lxlc_roundtrip(&mut split, mid_line);
 

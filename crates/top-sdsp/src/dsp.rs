@@ -6,6 +6,7 @@ mod echo;
 mod voice;
 
 use echo::Echo;
+use top_state::{pod_enum, pod_struct};
 use voice::{
     Voice,
     VoiceStage::{S1, S2, S3, S3a, S3b, S4, S5, S6, S7, S8, S9},
@@ -45,12 +46,12 @@ pub struct SampleStems {
 
 /// Complete S-DSP continuation. Clone it at either ARAM slot and save the
 /// shared ARAM separately, or clone the owning S-SMP when used with that core.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Dsp {
     registers: [u8; 128],
     flags: u8,
     step: u8,
-    slot: Slot,
+    second: Option<Transfer>,
     voice: [Voice; 8],
     pipe: Pipeline,
     echo: Echo,
@@ -66,7 +67,7 @@ pub struct Dsp {
     sample: Option<SampleStems>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Pipeline {
     directory: u8,
     source_number: u8,
@@ -87,36 +88,75 @@ struct Pipeline {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum Slot {
-    #[default]
-    First,
-    Second(Transfer),
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum Transfer {
+enum TransferKind {
     #[default]
     None,
-    Directory {
-        high_address: u16,
-        low: u8,
-        voice: usize,
-    },
-    BrrData {
-        address: u16,
-        voice: usize,
-    },
-    EchoRead {
-        high_address: u16,
-        low: u8,
-        channel: usize,
-    },
-    EchoWrite {
-        address: u16,
-        word: [u8; 2],
-        enabled: bool,
-        channel: usize,
-    },
+    Directory,
+    BrrData,
+    EchoRead,
+    EchoWrite,
+}
+
+pod_enum!(TransferKind: u8 { None = 0, Directory = 1, BrrData = 2, EchoRead = 3, EchoWrite = 4 });
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Transfer {
+    kind: TransferKind,
+    address: u16,
+    data: [u8; 2],
+    index: u8,
+    enabled: bool,
+}
+
+pod_struct!(Transfer {
+    1 => kind: TransferKind, 2 => address: u16, 3 => data: [u8; 2],
+    4 => index: u8, 5 => enabled: bool,
+});
+pod_struct!(SampleStems {
+    1 => voices: [[i32; 2]; 8], 2 => echo: [i16; 2], 3 => output: [i16; 2],
+});
+pod_struct!(Pipeline {
+    1 => directory: u8, 2 => source_number: u8, 3 => sample_address: u16,
+    4 => next_brr_address: u16, 5 => pitch: i32, 6 => adsr1: u8, 7 => brr_header: u8,
+    8 => brr_data: u8, 9 => voice_output: i16, 10 => looped: u8, 11 => end_buffer: u8,
+    12 => out_buffer: u8, 13 => env_buffer: u8, 14 => pitch_modulation: u8,
+    15 => noise_enable: u8, 16 => echo_enable: u8,
+});
+pod_struct!(Dsp {
+    1 => registers: [u8; 128], 2 => flags: u8, 3 => step: u8, 4 => second: Option<Transfer>,
+    5 => voice: [Voice; 8], 6 => pipe: Pipeline, 7 => echo: Echo, 8 => counter: u16,
+    9 => noise: u16, 10 => every_other_sample: bool, 11 => new_key_on: u8, 12 => key_on: u8,
+    13 => key_off: u8, 14 => main: [i16; 2], 15 => left_output: i16,
+    16 => voice_stems: [[i32; 2]; 8], 17 => sample: Option<SampleStems>,
+});
+
+/// Physical ARAM accessed by the DSP. A board can track writes in its
+/// savestate memory block while standalone callers use slices or arrays.
+pub trait Aram {
+    fn read_byte(&self, address: u16) -> u8;
+    fn write_byte(&mut self, address: u16, value: u8);
+}
+
+impl Aram for [u8] {
+    fn read_byte(&self, address: u16) -> u8 {
+        self.get(usize::from(address)).copied().unwrap_or(0)
+    }
+
+    fn write_byte(&mut self, address: u16, value: u8) {
+        if let Some(byte) = self.get_mut(usize::from(address)) {
+            *byte = value;
+        }
+    }
+}
+
+impl Aram for top_state::MemBlock {
+    fn read_byte(&self, address: u16) -> u8 {
+        self.bytes().read_byte(address)
+    }
+
+    fn write_byte(&mut self, address: u16, value: u8) {
+        let _ = self.write(usize::from(address), &[value]);
+    }
 }
 
 impl Default for Dsp {
@@ -134,7 +174,7 @@ impl Dsp {
             registers: [0; 128],
             flags: SOFT_RESET | MUTE | ECHO_WRITE_DISABLE,
             step: 0,
-            slot: Slot::First,
+            second: None,
             voice: [Voice::default(); 8],
             pipe: Pipeline::default(),
             echo: Echo::default(),
@@ -168,7 +208,33 @@ impl Dsp {
     /// This method is panic-free.
     #[must_use]
     pub fn read_register(&mut self, address: u8) -> u8 {
+        self.peek_register(address)
+    }
+
+    /// Read a register without a guest bus effect.
+    ///
+    /// # Panics
+    ///
+    /// Never panics by construction; `address & 0x7f` is always in `0..128`.
+    #[must_use]
+    pub fn peek_register(&self, address: u8) -> u8 {
         self.registers[usize::from(address & 0x7f)]
+    }
+
+    /// Check bounds used by the sequencer when resuming from a saved cut.
+    #[must_use]
+    pub fn valid(&self) -> bool {
+        self.step < 32
+            && self.counter < 30_720
+            && self.noise <= 0x7fff
+            && (0..=0x7fff).contains(&self.pipe.pitch)
+            && self.echo.valid()
+            && self.voice.iter().all(Voice::valid)
+            && self.second.is_none_or(|transfer| match transfer.kind {
+                TransferKind::None => true,
+                TransferKind::Directory | TransferKind::BrrData => transfer.index < 8,
+                TransferKind::EchoRead | TransferKind::EchoWrite => transfer.index < 2,
+            })
     }
 
     /// Write the register selected by $F2 at the $F3 strobe. The upper half is
@@ -207,7 +273,7 @@ impl Dsp {
     /// Whether the second DSP ARAM slot of the current phase is pending.
     #[must_use]
     pub const fn at_second_slot(&self) -> bool {
-        matches!(self.slot, Slot::Second(_))
+        self.second.is_some()
     }
 
     /// Consume the most recent unread sample, if T27 has emitted one.
@@ -241,19 +307,21 @@ impl Dsp {
     ///
     /// This method is panic-free for any ARAM slice.
     pub fn tick_slot(&mut self, aram: &mut [u8]) {
-        match core::mem::take(&mut self.slot) {
-            Slot::First => {
-                self.slot = Slot::Second(self.start_step(aram));
-            }
-            Slot::Second(transfer) => {
-                self.finish_step(transfer, aram);
-                self.step = (self.step + 1) & 31;
-            }
+        self.tick_aram_slot(aram);
+    }
+
+    /// Advance one slot using the board's physical ARAM backing.
+    pub fn tick_aram_slot(&mut self, aram: &mut (impl Aram + ?Sized)) {
+        if let Some(transfer) = self.second.take() {
+            self.finish_step(transfer, aram);
+            self.step = (self.step + 1) & 31;
+        } else {
+            self.second = Some(self.start_step(aram));
         }
     }
 
-    fn start_step(&mut self, aram: &mut [u8]) -> Transfer {
-        let mut transfer = Transfer::None;
+    fn start_step(&mut self, aram: &mut (impl Aram + ?Sized)) -> Transfer {
+        let mut transfer = Transfer::default();
         for &stage in voice::SCHEDULE[usize::from(self.step)] {
             match stage {
                 S1(v) => self.source(v),
@@ -313,46 +381,34 @@ impl Dsp {
         transfer
     }
 
-    fn finish_step(&mut self, transfer: Transfer, aram: &mut [u8]) {
-        match transfer {
-            Transfer::None => {}
-            Transfer::Directory {
-                high_address,
-                low,
-                voice,
-            } => {
+    fn finish_step(&mut self, transfer: Transfer, aram: &mut (impl Aram + ?Sized)) {
+        let index = usize::from(transfer.index);
+        match transfer.kind {
+            TransferKind::None => {}
+            TransferKind::Directory => {
                 self.pipe.next_brr_address =
-                    u16::from_le_bytes([low, read_aram(aram, high_address)]);
-                self.pipe.adsr1 = self.registers[voice * 16 + 5];
-                self.pipe.pitch = i32::from(self.registers[voice * 16 + 2]);
+                    u16::from_le_bytes([transfer.data[0], aram.read_byte(transfer.address)]);
+                self.pipe.adsr1 = self.registers[index * 16 + 5];
+                self.pipe.pitch = i32::from(self.registers[index * 16 + 2]);
             }
-            Transfer::BrrData { address, voice } => {
-                self.pipe.brr_data = read_aram(aram, address);
-                if voice != 0 {
-                    self.render_voice(voice);
+            TransferKind::BrrData => {
+                self.pipe.brr_data = aram.read_byte(transfer.address);
+                if index != 0 {
+                    self.render_voice(index);
                 }
             }
-            Transfer::EchoRead {
-                high_address,
-                low,
-                channel,
-            } => {
+            TransferKind::EchoRead => {
                 self.echo
-                    .finish_read(channel, [low, read_aram(aram, high_address)]);
-                let taps = if channel == 0 { 0..1 } else { 1..3 };
+                    .finish_read(index, [transfer.data[0], aram.read_byte(transfer.address)]);
+                let taps = if index == 0 { 0..1 } else { 1..3 };
                 self.echo.accumulate_taps(&self.registers, taps);
             }
-            Transfer::EchoWrite {
-                address,
-                word,
-                enabled,
-                channel,
-            } => {
-                if enabled {
-                    write_aram(aram, address.wrapping_add(1), word[1]);
+            TransferKind::EchoWrite => {
+                if transfer.enabled {
+                    aram.write_byte(transfer.address.wrapping_add(1), transfer.data[1]);
                 }
-                self.echo.clear_send(channel);
-                if channel == 0 {
+                self.echo.clear_send(index);
+                if index == 0 {
                     self.echo.latch_write_enable(self.flags);
                 }
             }
@@ -398,16 +454,6 @@ impl Dsp {
         });
         self.main = [0; 2];
         self.voice_stems = [[0; 2]; 8];
-    }
-}
-
-fn read_aram(aram: &[u8], address: u16) -> u8 {
-    aram.get(usize::from(address)).copied().unwrap_or(0)
-}
-
-fn write_aram(aram: &mut [u8], address: u16, value: u8) {
-    if let Some(byte) = aram.get_mut(usize::from(address)) {
-        *byte = value;
     }
 }
 

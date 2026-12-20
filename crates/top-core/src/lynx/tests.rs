@@ -19,7 +19,7 @@ use crate::{Inspect, Play, Rewind, RuleMatch, RunOutcome, System, TableKind};
 const IDLE: &[u8] = &[0x4c, 0x00, 0xfe];
 const MAILBOX: &[u8] = &[0x54, 0x4f, 0x50, 0x01, 0x42];
 
-fn boot(model: LynxModel, seed: u64, code: &[u8], cart: &[u8]) -> System<Lynx> {
+pub(super) fn boot(model: LynxModel, seed: u64, code: &[u8], cart: &[u8]) -> System<Lynx> {
     let mut rom = [0xea; 512];
     rom[..code.len()].copy_from_slice(code);
     rom[0x1fc..0x1fe].copy_from_slice(&0xfe00_u16.to_le_bytes());
@@ -38,7 +38,7 @@ fn fixture(code: &[u8]) -> System<Lynx> {
     system
 }
 
-fn until(system: &mut System<Lynx>, edge: u64) {
+pub(super) fn until(system: &mut System<Lynx>, edge: u64) {
     let mut slot = system.slot();
     assert!(matches!(
         system.run_until(&mut Play, Time::lynx(edge), &mut slot),
@@ -46,7 +46,7 @@ fn until(system: &mut System<Lynx>, edge: u64) {
     ));
 }
 
-fn positional(system: &System<Lynx>) -> Vec<u8> {
+pub(super) fn positional(system: &System<Lynx>) -> Vec<u8> {
     let mut bytes = vec![0; system.lynx_positional_len()];
     system
         .lynx_encode(&mut bytes, &mut system.state_scratch())
@@ -142,7 +142,11 @@ fn armed(watch: Option<(u32, bool)>) -> Inspect<Trace> {
     inspect
 }
 
-fn check_tie(make: impl Fn() -> System<Lynx>, tick: u64, check: impl Fn(&System<Lynx>, bool)) {
+pub(super) fn check_tie(
+    make: impl Fn() -> System<Lynx>,
+    tick: u64,
+    check: impl Fn(&System<Lynx>, bool),
+) {
     let mut split = make();
     let mut restore = split.slot();
     let mut cumulative = armed(None);
@@ -187,7 +191,7 @@ fn receipt(system: &System<Lynx>) -> Option<(Proposal, u64, Timing)> {
     }
 }
 
-fn before_access(system: &mut System<Lynx>, address: u16) -> u64 {
+pub(super) fn before_access(system: &mut System<Lynx>, address: u16) -> u64 {
     let edge = system.cut().edge;
     for tick in edge..edge + 256 {
         until(system, tick + 1);
@@ -684,3 +688,6 @@ fn lynx_stock_boot_cartridge_mailbox() {
     until(&mut s, 16_000_000);
     assert_eq!(&s.lynx_ram()[0x80..0x85], MAILBOX);
 }
+
+#[path = "uart_tests.rs"]
+mod uart_tests;

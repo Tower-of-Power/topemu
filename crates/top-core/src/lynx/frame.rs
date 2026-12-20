@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-use top_bus::av::{Aperture, AudioSink, FieldCut, FieldInfo, Parity, PcmBatch, VideoStandard};
+use top_bus::av::{Aperture, AudioSink, FieldCut, FieldInfo, Parity, VideoStandard};
 use top_state::Slot;
 use top_time::Time;
 
@@ -90,7 +90,7 @@ impl System<Lynx> {
     }
 
     /// Advance the remaining portion of a selected field and publish its
-    /// retained PCM suffix. The audio hardware attaches to this grid in #400.
+    /// retained 48 kHz PCM suffix.
     pub fn run_lynx_field(
         &mut self,
         field: LynxField,
@@ -109,32 +109,11 @@ impl System<Lynx> {
         recovery: &mut Slot<Machine>,
         sink: &mut impl AudioSink,
     ) -> RunOutcome<core::convert::Infallible> {
-        let from = self.cut();
+        let first = self.machine.sys.bus.mixer.index();
+        self.machine.sys.bus.pcm.arm(first);
         let outcome = self.run_until(&mut Play, target, recovery);
-        if matches!(outcome, RunOutcome::Reached(_)) {
-            publish_pcm(from.edge, target.edge, sink);
-        }
+        let keep = matches!(outcome, RunOutcome::Reached(_));
+        self.machine.sys.bus.pcm.finish(keep, sink);
         outcome
-    }
-}
-
-pub(super) fn publish_pcm(from: u64, to: u64, sink: &mut impl AudioSink) {
-    // Closures at the horizon belong to the next interval. The result
-    // fits in u64 even when the intermediate tick multiplication does not.
-    let index = |cut: u64| {
-        u64::try_from((u128::from(cut) * 3).saturating_sub(1) / 1000)
-            .expect("PCM index fits in u64")
-    };
-    let mut first = index(from);
-    let end = index(to);
-    let silence = [[0; 2]; 256];
-    while first < end {
-        let count = usize::try_from((end - first).min(256)).expect("one PCM batch");
-        sink.push(PcmBatch {
-            first,
-            rate: 48_000,
-            frames: &silence[..count],
-        });
-        first += count as u64;
     }
 }
