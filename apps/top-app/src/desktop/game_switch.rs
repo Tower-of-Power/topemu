@@ -512,15 +512,20 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if self.shell.library.view.performance {
             self.performance = Some(performance::History::default());
         }
+        let played = running.source.clone();
         self.game = Some(running);
+        // The library's Continue playing and the living room order by the
+        // last start (UX-D2).
+        self.library_meta
+            .played(&played, super::library_meta::now());
         if self.compare.is_some() {
             self.apply_compare_focus();
         }
         if self.config.settings.save_diagnostic_logs {
             self.enable_diagnostic_log();
             self.load_report_logs();
-            self.publish_library();
         }
+        self.publish_library();
         if let Some(gdb) = self.gdb
             && let Some(game) = &self.game
         {

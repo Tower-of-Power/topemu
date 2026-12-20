@@ -60,6 +60,8 @@ fn library() -> Vec<Game> {
         catalogue_system: system,
         region: None,
         size_bytes: None,
+        date_added: None,
+        favourite: false,
         last_played: (usize::try_from(id).unwrap() < PLAYED).then(|| LastPlayed {
             unix_seconds: 1_800_000_000 - i64::try_from(id).unwrap() * 3_600,
             label: format!("Dec {}", 20 - id),

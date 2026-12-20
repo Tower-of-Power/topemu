@@ -417,6 +417,18 @@ pub enum ShellCommand {
     /// Store the backdrop the player chose for a library game in the
     /// picture viewer (UX-C3), in `[library_view.backdrops]`.
     SetLibraryBackdrop(GameId, crate::game_list::BackdropChoice),
+    /// Start a library game, then continue from one of its save states
+    /// once it runs (UX-D2, ADR-0024 §2.1): the newest readable slot when
+    /// `slot` is `None`. The host checks that the state is the one the
+    /// player chose and belongs to the session it started before loading
+    /// it; otherwise the game keeps its fresh start and the player is told.
+    ResumeFromState {
+        game: GameId,
+        slot: Option<SlotNumber>,
+    },
+    /// Mark or unmark a library game as a favourite (UX-D2). The host
+    /// stores it and publishes the library again.
+    ToggleFavourite(GameId),
     /// Arrange the debugger workspace for a layout preset, opening it first
     /// (UX-A6). Developer view only: the command palette's Debug section.
     DebuggerPreset(crate::debugger::DebuggerPreset),
@@ -839,6 +851,9 @@ impl Hotkeys {
 #[allow(clippy::struct_excessive_bools)] // Independent shell actions and host capture modes.
 pub struct Shell {
     pub library: GameList,
+    /// The living room's own state: its focus, screens and textures
+    /// (ADR-0024 §2.2). It reads `library`, never a copy of it.
+    pub living_room: crate::living_room::LivingRoom,
     pub hotkeys: Hotkeys,
     game: Option<GameId>,
     slot: SlotNumber,
@@ -932,6 +947,18 @@ impl Shell {
     pub fn reset_device(&mut self) {
         self.picker.reset_texture();
         self.library.reset_picture_device();
+        self.living_room.reset_device();
+    }
+
+    /// Draw the living room within the root UI of a `UiBridge::run` pass,
+    /// in place of [`show`](Self::show) (ADR-0024 §2): the same library,
+    /// commands and services, a different presentation root.
+    pub fn show_living_room(
+        &mut self,
+        ui: &mut Ui,
+        model: &crate::living_room::LivingRoomModel<'_>,
+    ) -> crate::living_room::LivingRoomOutput {
+        self.living_room.show(ui, &mut self.library, model)
     }
 
     /// Draw within the root UI of a `UiBridge::run` pass.

@@ -303,6 +303,15 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
     }
 
+    /// Marks or unmarks a library game as a favourite (UX-D2).
+    pub(super) fn toggle_favourite(&mut self, id: GameId) {
+        let Some(source) = self.library.source_of(id).cloned() else {
+            return;
+        };
+        self.library_meta.toggle_favourite(&source);
+        self.publish_library();
+    }
+
     pub(super) fn publish_library(&mut self) {
         let mut report_names = std::collections::HashMap::new();
         let logging = self.config.settings.save_diagnostic_logs;
@@ -310,6 +319,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let pairings = Mode1::entries(&self.config.settings).collect::<Vec<_>>();
         let mut recent: std::collections::BTreeMap<_, _> =
             super::xband::recent(&self.config.settings).collect();
+        let now = super::library_meta::now();
         let mut games: Vec<_> = self
             .library
             .listed()
@@ -328,6 +338,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     &pairings,
                 );
                 let paired = badge.is_some();
+                let meta = self.library_meta.observe(&game.source, now);
                 let mut details = game.details.clone();
                 details.file = Some(game.source.path.display().to_string());
                 details.disc = badge
@@ -348,7 +359,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     },
                     size_bytes: Some(game.size),
                     region: game.region.clone(),
-                    last_played: recent.remove(&game.source),
+                    date_added: meta.added,
+                    favourite: meta.favourite,
+                    last_played: recent
+                        .remove(&game.source)
+                        .or_else(|| meta.played.and_then(super::library_meta::last_played)),
                 }
             })
             .collect();
@@ -382,9 +397,19 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 catalogue_system: top_ui::game_list::System::MegaDrive,
                 size_bytes: None,
                 region: None,
+                date_added: None,
+                favourite: false,
                 last_played: Some(played),
             });
             self.recent_xband.insert(id, source);
+        }
+        if !self.library.scanning() {
+            self.library_meta.settle();
+        }
+        if let Err(error) = self.library_meta.flush() {
+            self.report(format_args!(
+                "Could not save the library's favourites and dates. {error}"
+            ));
         }
         self.shell.library.set_report_logs(report_names);
         self.shell.library.set_games(games);
@@ -829,6 +854,8 @@ mod tests {
             sha1: Some([0x5a; 20]),
             region: None,
             size_bytes: None,
+            date_added: None,
+            favourite: false,
             last_played: None,
         }]);
         assert_eq!(list.media_game(GameId(7)), Some(game));

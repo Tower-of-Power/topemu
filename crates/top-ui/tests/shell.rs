@@ -2124,6 +2124,8 @@ fn populate_library(list: &mut top_ui::game_list::GameList) {
                 year,
                 ..CartridgeDetails::default()
             },
+            date_added: None,
+            favourite: false,
             last_played: None,
             sha1: None,
         },

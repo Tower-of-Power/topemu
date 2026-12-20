@@ -353,6 +353,8 @@ mod tests {
             catalogue_system: system,
             region: None,
             size_bytes: None,
+            date_added: None,
+            favourite: false,
             last_played: None,
         }
     }

@@ -19,7 +19,7 @@ pub use top_i18n::LocaleSnapshot;
 
 /// What the picker shows for one choice. Auto names the language it
 /// resolves to; a preview translation carries its badge.
-fn choice_name(choice: LanguageSetting, auto: LocaleId) -> String {
+pub(crate) fn choice_name(choice: LanguageSetting, auto: LocaleId) -> String {
     match choice {
         LanguageSetting::Auto => t!("settings-language-auto", language = auto.info().endonym),
         LanguageSetting::Locale(locale) => {

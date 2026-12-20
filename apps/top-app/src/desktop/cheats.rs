@@ -161,6 +161,11 @@ pub(super) struct State {
 }
 
 impl State {
+    /// Whether each games-database cheat is on, in the database's order.
+    pub(super) fn index_enabled(&self) -> &[bool] {
+        &self.index_enabled
+    }
+
     /// Why an entry cannot be enabled, if it cannot: an unknown
     /// kind, a code that does not decode or is out of range for
     /// this system, or a ROM code in a session that reported it
