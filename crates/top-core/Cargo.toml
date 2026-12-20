@@ -27,6 +27,8 @@ span-coverage = ["top-vdp/span-coverage"]
 psg-coverage = ["top-psg/path-coverage"]
 
 [dependencies]
+top-mikey = { path = "../top-mikey" }
+top-suzy = { path = "../top-suzy" }
 top-6502 = { path = "../top-6502" }
 top-w65c816 = { path = "../top-w65c816" }
 top-arm = { path = "../top-arm" }

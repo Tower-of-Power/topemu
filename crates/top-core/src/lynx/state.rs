@@ -1,0 +1,402 @@
+// SPDX-License-Identifier: MPL-2.0
+use sha2::{Digest, Sha256};
+
+use top_6502::{Cpu, Lines, M65sc02, M65sc02BitOps, Profile, Registers, Snapshot, Timing};
+use top_mikey::Mikey;
+use top_state::{
+    Form, MemBlock, Pod, Put, Scratch, StateError, Stateful,
+    file::{
+        self, Directory, Error, FileMachine, Identity, IdentityField, LoadReport, MediaPolicy,
+        Medium, PowerOn, Schema, Visitor,
+    },
+};
+use top_suzy::Suzy;
+use top_time::{DomainId, Time};
+
+use super::{
+    Lynx, LynxBoot, LynxConfig, LynxModel, Machine,
+    board::{LynxBoard, MAX_CYCLE, MainCpu, POLICY},
+    cart::{self, Cart, Counter},
+};
+use crate::System;
+
+const BOARD: [u8; 4] = *b"LXBD";
+const CPU: [u8; 4] = *b"65SC";
+const BOARD_PATH: [u8; 4] = [0; 4];
+const CPU_PATH: [u8; 4] = [1, 0, 0, 0];
+const MIKEY_PATH: [u8; 4] = [2, 0, 0, 0];
+const SUZY_PATH: [u8; 4] = [3, 0, 0, 0];
+const CART_PATH: [u8; 4] = [4, 0, 0, 0];
+
+pub struct Parameters {
+    pub(super) config: LynxConfig,
+    media: [Medium; 2],
+    geometry: [u8; 6],
+}
+
+impl Parameters {
+    pub(super) fn new(config: LynxConfig, boot: &LynxBoot, cart: &Cart) -> Self {
+        let (pages, payload) = cart.identity();
+        let [a, b] = pages[0].to_le_bytes();
+        let [c, d] = pages[1].to_le_bytes();
+        Self {
+            config,
+            media: [
+                Medium {
+                    hash: Sha256::digest(boot.bytes).into(),
+                    len: 512,
+                },
+                Medium {
+                    hash: Sha256::digest(payload).into(),
+                    len: payload.len() as u64,
+                },
+            ],
+            geometry: [config.model as u8, u8::from(boot.stock), a, b, c, d],
+        }
+    }
+
+    pub(super) fn fingerprint(&self) -> [u8; 16] {
+        let mut digest = Sha256::new();
+        digest.update(POLICY);
+        digest.update(self.config.seed.to_le_bytes());
+        digest.update(self.geometry);
+        for medium in &self.media {
+            digest.update(medium.hash);
+            digest.update(medium.len.to_le_bytes());
+        }
+        let mut fingerprint = [0; 16];
+        fingerprint.copy_from_slice(&digest.finalize()[..16]);
+        fingerprint
+    }
+
+    fn with_identity<T>(&self, f: impl FnOnce(&Identity<'_>) -> T) -> T {
+        f(&Identity {
+            major: 0,
+            release: 1,
+            power: PowerOn {
+                seed: self.config.seed,
+                ..PowerOn::default()
+            },
+            fields: &[
+                IdentityField {
+                    name: "composition",
+                    bytes: POLICY,
+                },
+                IdentityField {
+                    name: "model, boot and cartridge geometry",
+                    bytes: &self.geometry,
+                },
+            ],
+            manifest: &self.media,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Pod)]
+pub struct Scalars {
+    #[id(1)]
+    board: LynxBoard,
+    #[id(2)]
+    cpu: Snapshot,
+    #[id(3)]
+    mikey: top_mikey::Mikey,
+    #[id(4)]
+    suzy: top_suzy::Suzy,
+    #[id(5)]
+    cart: Counter,
+}
+
+impl Machine {
+    pub(super) fn scalars(&self) -> Scalars {
+        Scalars {
+            board: self.bus.board,
+            cpu: match &self.cpu {
+                MainCpu::I(cpu) => cpu.snapshot(),
+                MainCpu::II(cpu) => cpu.snapshot(),
+            },
+            mikey: self.bus.mikey,
+            suzy: self.bus.suzy,
+            cart: self.bus.cart.counter,
+        }
+    }
+}
+
+impl Stateful for Machine {
+    type Scalars = Scalars;
+    type Config = Parameters;
+    const CHUNK: [u8; 4] = BOARD;
+    const VERSION: u16 = 1;
+
+    fn config(&self) -> &Parameters {
+        &self.parameters
+    }
+
+    fn save_scalars(&self, out: &mut Scalars) {
+        *out = self.scalars();
+    }
+
+    fn load_scalars(&mut self, s: &Scalars) {
+        match &mut self.cpu {
+            MainCpu::I(cpu) => cpu.load_scalars(&s.cpu),
+            MainCpu::II(cpu) => cpu.load_scalars(&s.cpu),
+        }
+        self.bus.board = s.board;
+        self.bus.mikey = s.mikey;
+        self.bus.suzy = s.suzy;
+        self.bus.cart.counter = s.cart;
+    }
+
+    fn describe_instances<W: Put>(w: &mut W) {
+        describe::<LynxBoard>(w, BOARD_PATH, BOARD, Self::VERSION);
+        describe::<Snapshot>(w, CPU_PATH, CPU, 1);
+        describe::<Mikey>(w, MIKEY_PATH, top_mikey::CHUNK, top_mikey::VERSION);
+        describe::<Suzy>(w, SUZY_PATH, top_suzy::CHUNK, top_suzy::VERSION);
+        describe::<Counter>(w, CART_PATH, cart::CHUNK, 1);
+    }
+
+    fn scalar_instances<F: FnMut([u8; 4], [u8; 4], u64)>(s: &Scalars, mut f: F) {
+        hash(&mut f, BOARD_PATH, BOARD, &s.board);
+        hash(&mut f, CPU_PATH, CPU, &s.cpu);
+        hash(&mut f, MIKEY_PATH, top_mikey::CHUNK, &s.mikey);
+        hash(&mut f, SUZY_PATH, top_suzy::CHUNK, &s.suzy);
+        hash(&mut f, CART_PATH, cart::CHUNK, &s.cart);
+    }
+
+    fn validate(s: &Scalars, parameters: &Parameters) -> Result<(), StateError> {
+        match parameters.config.model {
+            LynxModel::LynxI => Cpu::<M65sc02>::validate(&s.cpu, &())?,
+            LynxModel::LynxII => Cpu::<M65sc02BitOps>::validate(&s.cpu, &())?,
+        }
+        if !s.mikey.valid(parameters.config.model.lynx_ii())
+            || !s.suzy.valid()
+            || !s.cart.valid(s.mikey.cart_pins())
+            || (s.mikey.sleeping() && (!s.suzy.eligible() || s.mikey.done_pending()))
+            || (!s.board.map_written && s.board.map != 0)
+            || s.board.row.is_some_and(|row| row & 15 != 0)
+        {
+            return Err(StateError::InvalidScalar);
+        }
+        Ok(())
+    }
+
+    fn validate_cut(s: &Scalars, parameters: &Parameters, cut: Time) -> Result<(), StateError> {
+        Self::validate(s, parameters)?;
+        if cut.domain != DomainId::Lynx || cut.edge == u64::MAX {
+            return Err(StateError::InvalidScalar);
+        }
+        let mut last = Some(cut.edge);
+        for edge in s.board.inputs {
+            if let Some(edge) = edge {
+                if !edge.valid(cut.edge) || last.is_none_or(|prior| prior > edge.tick) {
+                    return Err(StateError::InvalidScalar);
+                }
+                last = Some(edge.tick);
+            } else {
+                last = None;
+            }
+        }
+        match parameters.config.model {
+            LynxModel::LynxI => validate_cpu_cut::<M65sc02>(s, cut.edge),
+            LynxModel::LynxII => validate_cpu_cut::<M65sc02BitOps>(s, cut.edge),
+        }
+    }
+
+    fn blocks<F: FnMut(&MemBlock)>(&self, mut f: F) {
+        f(&self.bus.dram);
+    }
+
+    fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
+        f(&mut self.bus.dram);
+    }
+}
+
+fn validate_cpu_cut<P: Profile>(s: &Scalars, cut: u64) -> Result<(), StateError> {
+    let bad = StateError::InvalidScalar;
+    let mut cpu = Cpu::<P>::new(Registers::ZERO);
+    cpu.load_scalars(&s.cpu);
+    let Some((proposal, grant, timing)) = cpu.in_flight() else {
+        return match s.board.request {
+            Some(request) if request < cut && cpu.was_held() && cpu.proposal().is_some() => Ok(()),
+            None if (cut == 0 || !s.mikey.powered())
+                && !cpu.was_held()
+                && cpu.proposal().is_some() =>
+            {
+                Ok(())
+            }
+            _ => Err(bad),
+        };
+    };
+    if grant >= cut
+        || s.board
+            .request
+            .is_none_or(|request| request > grant || (request < grant) != cpu.was_held())
+    {
+        return Err(bad);
+    }
+    let Some(end) = timing.end else {
+        return if grant > u64::MAX - MAX_CYCLE && timing == Timing::default() {
+            Ok(())
+        } else {
+            Err(bad)
+        };
+    };
+    if end < cut
+        || !(4..=MAX_CYCLE).contains(&(end - grant))
+        || timing != Timing::timed(end - 1, end - 1, end)
+    {
+        return Err(bad);
+    }
+    let effected = cut == end;
+    let sample_due = cpu.sample(proposal.id, end - 1, Lines::default()).is_ok();
+    let effect_due = cpu.effect(proposal.id, end - 1, |_| 0).is_ok();
+    if sample_due == effected || effect_due == effected || cpu.complete(proposal.id, end).is_err() {
+        return Err(bad);
+    }
+    Ok(())
+}
+
+impl FileMachine for Machine {
+    fn visit<V: Visitor>(s: &mut Scalars, v: &mut V) -> Result<(), Error> {
+        visit(v, BOARD_PATH, BOARD, Self::VERSION, &mut s.board)?;
+        visit(v, CPU_PATH, CPU, 1, &mut s.cpu)?;
+        visit(
+            v,
+            MIKEY_PATH,
+            top_mikey::CHUNK,
+            top_mikey::VERSION,
+            &mut s.mikey,
+        )?;
+        visit(
+            v,
+            SUZY_PATH,
+            top_suzy::CHUNK,
+            top_suzy::VERSION,
+            &mut s.suzy,
+        )?;
+        visit(v, CART_PATH, cart::CHUNK, 1, &mut s.cart)
+    }
+}
+
+fn describe<T: Pod>(w: &mut impl Put, path: [u8; 4], tag: [u8; 4], version: u16) {
+    w.put(&path);
+    w.put(&tag);
+    version.put(w);
+    T::describe(w);
+}
+
+fn hash<T: Pod>(f: &mut impl FnMut([u8; 4], [u8; 4], u64), path: [u8; 4], tag: [u8; 4], value: &T) {
+    f(path, tag, top_state::scalar_hash(path, tag, value));
+}
+
+fn visit<T: Pod>(
+    v: &mut impl Visitor,
+    path: [u8; 4],
+    tag: [u8; 4],
+    version: u16,
+    value: &mut T,
+) -> Result<(), Error> {
+    v.instance(
+        path,
+        &Schema {
+            tag,
+            version,
+            previous: None,
+        },
+        value,
+    )
+}
+
+/// Reusable File serializer and decode staging area.
+pub struct LynxFileTools {
+    scratch: Scratch<Machine>,
+    directory: Directory,
+    pub bound: usize,
+}
+
+impl System<Lynx> {
+    #[must_use]
+    pub const fn lynx_positional_len(&self) -> usize {
+        top_state::size_bound(&self.machine)
+    }
+
+    /// # Errors
+    /// Refuses a provisional cut or short output buffer.
+    pub fn lynx_encode(
+        &self,
+        out: &mut [u8],
+        scratch: &mut Scratch<Machine>,
+    ) -> Result<(), StateError> {
+        top_state::encode(&self.machine, Form::Positional, out, scratch)
+    }
+
+    /// # Errors
+    /// Refuses invalid input before applying any bytes to live state.
+    pub fn lynx_decode(
+        &mut self,
+        input: &[u8],
+        scratch: &mut Scratch<Machine>,
+    ) -> Result<(), StateError> {
+        top_state::decode(&mut self.machine, Form::Positional, input, scratch)?;
+        self.debug_epoch = self.debug_epoch.wrapping_add(1);
+        Ok(())
+    }
+
+    /// # Errors
+    /// Refuses unrepresentable state buffer sizes.
+    pub fn lynx_file_tools(&self) -> Result<LynxFileTools, Error> {
+        let mut scratch = self.state_scratch();
+        let (bound, chunks) = self
+            .machine
+            .sys
+            .parameters
+            .with_identity(|id| file::buffer_requirements(&self.machine, id, &mut scratch))?;
+        Ok(LynxFileTools {
+            scratch,
+            directory: Directory::try_new(chunks)?,
+            bound,
+        })
+    }
+
+    /// # Errors
+    /// Refuses a provisional cut, unregistered schema, or short buffer.
+    pub fn lynx_save_file(
+        &self,
+        out: &mut [u8],
+        tools: &mut LynxFileTools,
+    ) -> Result<usize, Error> {
+        self.machine
+            .sys
+            .parameters
+            .with_identity(|id| file::encode(&self.machine, id, out, &mut tools.scratch))
+    }
+
+    /// # Errors
+    /// Refuses mismatched identity or invalid input before committing state.
+    pub fn lynx_load_file(
+        &mut self,
+        input: &[u8],
+        tools: &mut LynxFileTools,
+    ) -> Result<LoadReport, Error> {
+        let parameters = &self.machine.sys.parameters;
+        let identity_copy = Parameters {
+            config: parameters.config,
+            media: parameters.media.each_ref().map(|medium| Medium {
+                hash: medium.hash,
+                len: medium.len,
+            }),
+            geometry: parameters.geometry,
+        };
+        let report = identity_copy.with_identity(|id| {
+            file::decode(
+                &mut self.machine,
+                id,
+                input,
+                &mut tools.scratch,
+                &mut tools.directory,
+                MediaPolicy::Require,
+            )
+        })?;
+        self.debug_epoch = self.debug_epoch.wrapping_add(1);
+        Ok(report)
+    }
+}
