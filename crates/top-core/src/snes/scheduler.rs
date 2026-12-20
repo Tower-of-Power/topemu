@@ -34,6 +34,80 @@ pub trait DebugObserver {
     fn cpu_access(&mut self, _beat: BusBeat) -> bool {
         false
     }
+    /// Whether this observer tracks instruction, CDL, call-stack, or extended
+    /// step events. Returns `false` by default so unobserved runs pay nothing.
+    fn wants_trace(&self) -> bool {
+        false
+    }
+    /// Pure pre-effect execute-range check for the S-CPU (24-bit PC).
+    fn cpu_execute(&self, _pc: u32) -> bool {
+        false
+    }
+    /// Pure pre-effect execute-range check for the SPC700 (16-bit PC).
+    fn apu_execute(&self, _pc: u16) -> bool {
+        false
+    }
+    /// Fired on an S-CPU `ValidProgramFetch` strobe with live pins and pre-instruction registers.
+    fn cpu_fetch(
+        &mut self,
+        _at: Time,
+        _pc: u32,
+        _opcode: u8,
+        _pins: top_w65c816::CycleProposal,
+        _pre_regs: top_w65c816::Registers,
+    ) {
+    }
+    /// Fired when a hardware interrupt sequence begins on the S-CPU.
+    fn cpu_interrupt_start(&mut self, _pre_pc: u32, _pre_s: u16) {}
+    /// Fired when an S-CPU instruction retires. Returning `true` stops at this cut.
+    fn cpu_retired(
+        &mut self,
+        _at: Time,
+        _next_pc: u32,
+        _regs: top_w65c816::Registers,
+        _dormant: top_w65c816::Dormant,
+    ) -> bool {
+        false
+    }
+    /// Fired when a hardware interrupt vector pull completes on the S-CPU.
+    /// Returning `true` stops at handler entry before its first instruction executes.
+    fn cpu_interrupt(
+        &mut self,
+        _at: Time,
+        _vector: u16,
+        _handler_pc: u32,
+        _regs: top_w65c816::Registers,
+    ) -> bool {
+        false
+    }
+    /// Fired when `WAI` wakes without taking an interrupt (`IRQ` with `I = 1`).
+    /// Returning `true` stops at the instruction following `WAI`.
+    fn cpu_wake(&mut self, _at: Time, _next_pc: u32, _regs: top_w65c816::Registers) -> bool {
+        false
+    }
+    /// Fired on each completed SPC700 bus cycle with its semantic role and
+    /// pre-cycle registers. Returning `true` stops after this cycle's effect.
+    fn apu_access(
+        &mut self,
+        _at: Time,
+        _cycle: SpcCycle,
+        _role: top_spc700::CycleRole,
+        _ipl_enabled: bool,
+        _pre_regs: top_spc700::Registers,
+    ) -> bool {
+        false
+    }
+    /// Fired when an SPC700 instruction retires. Returning `true` stops at this cut.
+    fn apu_retired(
+        &mut self,
+        _at: Time,
+        _regs: top_spc700::Registers,
+        _halted: Option<top_spc700::Halt>,
+    ) -> bool {
+        false
+    }
+    /// Fired when the APU resets on a warm master reset edge.
+    fn apu_reset(&mut self, _at: Time) {}
 }
 impl DebugObserver for () {}
 
@@ -80,6 +154,71 @@ impl DebugObserver for VideoObserver<'_> {
     fn cpu_access(&mut self, beat: BusBeat) -> bool {
         self.inner.cpu_access(beat)
     }
+    fn wants_trace(&self) -> bool {
+        self.inner.wants_trace()
+    }
+    fn cpu_execute(&self, pc: u32) -> bool {
+        self.inner.cpu_execute(pc)
+    }
+    fn apu_execute(&self, pc: u16) -> bool {
+        self.inner.apu_execute(pc)
+    }
+    fn cpu_fetch(
+        &mut self,
+        at: Time,
+        pc: u32,
+        opcode: u8,
+        pins: top_w65c816::CycleProposal,
+        pre_regs: top_w65c816::Registers,
+    ) {
+        self.inner.cpu_fetch(at, pc, opcode, pins, pre_regs);
+    }
+    fn cpu_interrupt_start(&mut self, pre_pc: u32, pre_s: u16) {
+        self.inner.cpu_interrupt_start(pre_pc, pre_s);
+    }
+    fn cpu_retired(
+        &mut self,
+        at: Time,
+        next_pc: u32,
+        regs: top_w65c816::Registers,
+        dormant: top_w65c816::Dormant,
+    ) -> bool {
+        self.inner.cpu_retired(at, next_pc, regs, dormant)
+    }
+    fn cpu_interrupt(
+        &mut self,
+        at: Time,
+        vector: u16,
+        handler_pc: u32,
+        regs: top_w65c816::Registers,
+    ) -> bool {
+        self.inner.cpu_interrupt(at, vector, handler_pc, regs)
+    }
+    fn cpu_wake(&mut self, at: Time, next_pc: u32, regs: top_w65c816::Registers) -> bool {
+        self.inner.cpu_wake(at, next_pc, regs)
+    }
+    fn apu_access(
+        &mut self,
+        at: Time,
+        cycle: SpcCycle,
+        role: top_spc700::CycleRole,
+        ipl_enabled: bool,
+        pre_regs: top_spc700::Registers,
+    ) -> bool {
+        self.inner
+            .apu_access(at, cycle, role, ipl_enabled, pre_regs)
+    }
+    fn apu_retired(
+        &mut self,
+        at: Time,
+        regs: top_spc700::Registers,
+        halted: Option<top_spc700::Halt>,
+    ) -> bool {
+        self.inner.apu_retired(at, regs, halted)
+    }
+    fn apu_reset(&mut self, at: Time) {
+        self.inner.apu_reset(at);
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -103,6 +242,9 @@ pub struct StopReasons {
     pub apu: Option<Time>,
     pub instruction_retired: Option<Time>,
     pub access: Option<BusBeat>,
+    pub apu_access: Option<(Time, SpcCycle)>,
+    pub cpu_interrupt: Option<(Time, u16, u32)>,
+    pub cpu_wake: Option<Time>,
 }
 
 /// Opaque, one-use suppression of pending reasons at the returned cut.
@@ -207,14 +349,20 @@ impl Machine {
         .then_some(cycle.pins.addr)
     }
 
-    fn pending_reasons(&self, master: bool, apu: bool, request: DebugRequest<'_>) -> StopReasons {
+    fn pending_reasons(
+        &self,
+        master: bool,
+        apu: bool,
+        request: DebugRequest<'_>,
+        obs: &(impl DebugObserver + ?Sized),
+    ) -> StopReasons {
         let mut reasons = StopReasons::default();
         if master {
             let edge = Time::snes_master(self.state.master);
             reasons.master = request.edges.contains(&edge).then_some(edge);
             reasons.pc = self
                 .pending_pc(edge.edge)
-                .filter(|pc| request.pcs.contains(pc));
+                .filter(|pc| request.pcs.contains(pc) || obs.cpu_execute(*pc));
         }
         if apu {
             let edge = Time::snes_apu(self.state.apu);
@@ -223,7 +371,7 @@ impl Machine {
                 reasons.apu_pc = self
                     .apu
                     .pending_pc(self.state.apu_phase, edge.edge)
-                    .filter(|pc| request.apu_pcs.contains(pc));
+                    .filter(|pc| request.apu_pcs.contains(pc) || obs.apu_execute(*pc));
             }
         }
         reasons
@@ -237,8 +385,8 @@ impl Machine {
         obs: &mut dyn DebugObserver,
     ) -> (Time, StopReasons, bool) {
         let grid = self.board.clocks();
-        let retired = self.state.retired;
         let audio = AudioClock::new(self.board);
+        let trace = obs.wants_trace();
         loop {
             let (at, master, apu) = self.deadline(grid);
             let order = grid.compare(at, target);
@@ -248,7 +396,7 @@ impl Machine {
             audio.publish(&mut self.state.mixer, at, false, &mut |sample| {
                 obs.pcm(sample)
             });
-            let mut reasons = self.pending_reasons(master, apu, request);
+            let mut reasons = self.pending_reasons(master, apu, request, &*obs);
             if let Some(resume) = request.resume.filter(|resume| resume.cut == at) {
                 if reasons.master == resume.reasons.master {
                     reasons.master = None;
@@ -275,11 +423,26 @@ impl Machine {
             if master && self.state.reset == Some(self.state.master) {
                 self.apu.reset(&mut self.state.apu_phase, self.state.apu);
                 audio.change(&mut self.state.mixer, at, [0; 2]);
+                if trace {
+                    obs.apu_reset(Time::snes_apu(self.state.apu));
+                }
             }
             let apu_at = Time::snes_apu(self.state.apu);
             let mut apu_instruction_retired = None;
+            let mut apu_access = None;
             if apu {
                 obs.edge(apu_at);
+                let apu_role = if trace {
+                    self.apu.smp.cpu().next_cycle_role()
+                } else {
+                    None
+                };
+                let apu_pre_regs = if trace {
+                    self.apu.smp.cpu().registers()
+                } else {
+                    top_spc700::Registers::default()
+                };
+                let apu_ipl = trace && self.apu.smp.ipl_enabled();
                 let (sample, cycle, retired) =
                     self.apu.tick(&mut self.state.apu_phase, apu_at.edge);
                 if let Some(sample) = sample {
@@ -288,20 +451,55 @@ impl Machine {
                 }
                 if let Some(cycle) = cycle {
                     obs.apu_cycle(apu_at, cycle);
+                    if let Some(role) = apu_role
+                        && obs.apu_access(apu_at, cycle, role, apu_ipl, apu_pre_regs)
+                    {
+                        apu_access = Some((apu_at, cycle));
+                    }
                 }
-                apu_instruction_retired = (request.apu_step && retired).then_some(apu_at);
+                let stop_apu_retire = retired
+                    && trace
+                    && obs.apu_retired(
+                        apu_at,
+                        self.apu.smp.cpu().registers(),
+                        self.apu.smp.cpu().halted(),
+                    );
+                apu_instruction_retired =
+                    ((request.apu_step || stop_apu_retire) && retired).then_some(apu_at);
                 self.state.apu += 1;
             }
             let mut access = None;
             let mut instruction_retired = None;
+            let mut cpu_interrupt = None;
+            let mut cpu_wake = None;
             if master {
                 let edge = self.state.master;
-                obs.edge(Time::snes_master(edge));
+                let master_at = Time::snes_master(edge);
+                let prev_retired = self.state.retired;
+                let prev_cycle = self.state.cycle;
+                let prev_reset = self.state.reset == Some(edge);
+                let prev_waking = trace && self.state.cpu.waking();
+                let prev_in_interrupt = trace && self.state.cpu.in_interrupt();
+                let prev_regs = self.state.cpu.registers();
+                let finishing_vector_hi = prev_cycle.filter(|cycle| {
+                    trace
+                        && cycle.pins.kind == CycleKind::VectorPull
+                        && cycle.pins.addr & 1 == 1
+                        && cycle.finishing()
+                });
+                obs.edge(master_at);
                 let mut pixels = EdgePixels::default();
                 self.tick_master_video(
                     edge,
                     &mut |beat| {
                         obs.bus(beat);
+                        if trace
+                            && !beat.dma
+                            && beat.kind == Some(CycleKind::ValidProgramFetch)
+                            && let Some(cycle) = prev_cycle
+                        {
+                            obs.cpu_fetch(beat.at, beat.address, beat.data, cycle.pins, prev_regs);
+                        }
                         if super::logical_access(beat).is_some() && obs.cpu_access(beat) {
                             access = Some(beat);
                         }
@@ -319,25 +517,64 @@ impl Machine {
                     );
                 }
                 self.state.master += 1;
-                instruction_retired = (request.step && self.state.retired != retired)
-                    .then_some(Time::snes_master(edge));
+                let cpu_retired_now = self.state.retired != prev_retired;
+                if trace {
+                    let post_regs = self.state.cpu.registers();
+                    let next_pc = super::debug::program_address(post_regs.k, post_regs.pc);
+                    if !prev_in_interrupt
+                        && self.state.cpu.in_interrupt()
+                        && !self.state.instruction_active
+                    {
+                        obs.cpu_interrupt_start(next_pc, post_regs.s);
+                    }
+                    if cpu_retired_now {
+                        if obs.cpu_retired(master_at, next_pc, post_regs, self.state.cpu.dormant())
+                        {
+                            instruction_retired = Some(master_at);
+                        }
+                    } else if !prev_reset
+                        && !self.state.cpu.in_interrupt()
+                        && let Some(cycle) = finishing_vector_hi
+                    {
+                        let [lo, hi, ..] = cycle.pins.addr.to_le_bytes();
+                        let vector = u16::from_le_bytes([lo & 0xfe, hi]);
+                        if obs.cpu_interrupt(master_at, vector, next_pc, post_regs) {
+                            cpu_interrupt = Some((master_at, vector, next_pc));
+                        }
+                    } else if prev_waking
+                        && !self.state.cpu.waking()
+                        && !self.state.cpu.in_interrupt()
+                        && obs.cpu_wake(master_at, next_pc, post_regs)
+                    {
+                        cpu_wake = Some(master_at);
+                    }
+                }
+                if request.step && cpu_retired_now {
+                    instruction_retired = Some(master_at);
+                }
             }
             if apu {
                 self.apu.sample_port(&mut self.state.apu_phase, apu_at.edge);
             }
             if access.is_some()
+                || apu_access.is_some()
                 || instruction_retired.is_some()
                 || apu_instruction_retired.is_some()
+                || cpu_interrupt.is_some()
+                || cpu_wake.is_some()
             {
                 let (cut, master, apu) = self.deadline(grid);
                 audio.publish(&mut self.state.mixer, cut, false, &mut |sample| {
                     obs.pcm(sample)
                 });
-                let mut reasons = self.pending_reasons(master, apu, request);
+                let mut reasons = self.pending_reasons(master, apu, request, &*obs);
                 let pending = reasons != StopReasons::default();
                 reasons.instruction_retired = instruction_retired;
                 reasons.apu_instruction_retired = apu_instruction_retired;
                 reasons.access = access;
+                reasons.apu_access = apu_access;
+                reasons.cpu_interrupt = cpu_interrupt;
+                reasons.cpu_wake = cpu_wake;
                 return (cut, reasons, pending);
             }
         }

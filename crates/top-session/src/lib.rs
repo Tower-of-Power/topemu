@@ -29,6 +29,8 @@ pub use top_probe::{
 mod board_choice;
 mod debug;
 pub use debug::snes::SnesDebugSession;
+pub use debug::snes_cdl::SnesWidthHint;
+pub use debug::snes_stack::{SnesCallFrame, SnesCallKind};
 mod palette;
 pub use debug::cdl::{PhysicalCdl, PhysicalCdlSpace};
 pub use debug::lspc::cartridge_lspc_view;

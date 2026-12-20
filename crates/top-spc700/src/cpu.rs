@@ -39,6 +39,23 @@ pub enum Cycle {
     Internal,
 }
 
+/// Classification of the next pending bus cycle for debugger observation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CycleRole {
+    /// Instruction opcode fetch at `PC`.
+    OpcodeFetch,
+    /// Instruction operand fetch at `PC`.
+    OperandFetch,
+    /// Dummy read at `PC` (implied, branch, or stack dummy fetch).
+    DummyRead,
+    /// Data, stack, or vector read.
+    DataRead,
+    /// Data or stack write.
+    DataWrite,
+    /// Internal idle cycle.
+    Internal,
+}
+
 /// The board's effect for a single SPC700 cycle. Reads, writes and idles
 /// each occur exactly once when using [`Cpu::step_cycle`].
 pub trait Bus {
@@ -145,6 +162,42 @@ impl Cpu {
     #[must_use]
     pub const fn halted(&self) -> Option<Halt> {
         self.halt
+    }
+
+    /// Replace architectural registers at an instruction boundary.
+    /// Returns `false` if an instruction is currently in flight.
+    #[must_use]
+    pub fn debug_set_registers(&mut self, regs: Registers) -> bool {
+        if !self.instruction_boundary() {
+            return false;
+        }
+        self.registers = regs;
+        self.opcode_pc = regs.pc;
+        true
+    }
+
+    /// Semantic role of the next pending cycle, or `None` while halted.
+    ///
+    /// # Panics
+    ///
+    /// Never panics by construction; `PROGRAMS` has 256 entries and `self.row`
+    /// stays within the active program length.
+    #[must_use]
+    pub fn next_cycle_role(&self) -> Option<CycleRole> {
+        if self.halt.is_some() {
+            return None;
+        }
+        let Some(opcode) = self.opcode else {
+            return Some(CycleRole::OpcodeFetch);
+        };
+        let row = PROGRAMS[usize::from(opcode)].rows[usize::from(self.row)];
+        Some(match (row.address, row.write) {
+            (Address::Idle, _) => CycleRole::Internal,
+            (Address::Immediate, None) => CycleRole::OperandFetch,
+            (Address::Pc, None) => CycleRole::DummyRead,
+            (_, Some(_)) => CycleRole::DataWrite,
+            (_, None) => CycleRole::DataRead,
+        })
     }
 
     /// The request remains stable until [`Self::complete_cycle`].
