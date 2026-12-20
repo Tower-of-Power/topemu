@@ -313,6 +313,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     self.cartridge_page = None;
                 }
             }
+            SettingsEdit::Audience(audience) => self.set_audience(audience),
             SettingsEdit::CartridgeBoard { game, choice } => {
                 if choice == AUTO_BOARD {
                     self.config.settings.game_boards.remove(&game);
@@ -720,8 +721,6 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if desktop_only {
             if turns_off && self.shell.guest_diagnostic().is_some() {
                 self.shell.clear_guest_diagnostic();
-                self.guest.waiting.clear();
-                self.guest_closed();
             }
             return Ok(());
         }

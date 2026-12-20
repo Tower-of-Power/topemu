@@ -23,7 +23,7 @@ use top_ui::{
     accesskit::{Action, ActionRequest, Node, NodeId, Role, TreeId, TreeUpdate},
     game_list::GameId,
     shell::{
-        AudioBand, AudioState, BoardReading, BoardSource, GameVideo, GuestCard, Hotkey,
+        Audience, AudioBand, AudioState, BoardReading, BoardSource, GameVideo, GuestCard, Hotkey,
         KeyboardShortcut, Notice, ReservedShortcut, RunningGame, SAVE_NEEDS_PICTURE,
         SAVE_NEEDS_PICTURE_IN_PICKER, SLOT_COUNT, SavedSlot, Shell, ShellCommand, ShellModel,
         ShellOutput, SlotNumber, SlotThumbnail, SpeedBand, SpeedReading,
@@ -253,6 +253,8 @@ fn running<'a>(slots: &'a [Option<SavedSlot<'a>>; SLOT_COUNT]) -> ShellModel<'a>
             }),
             slots,
         }),
+        // The full command set: the Player view's gate has its own tests.
+        audience: Audience::Developer,
         ..Default::default()
     }
 }
@@ -438,9 +440,11 @@ fn library_game_and_osd() {
     idle.text("Ready");
     idle.no_text("Slot 1");
     idle.text("Add a folder with your games");
-    for menu in ["System", "Settings", "View", "Debug", "Help"] {
+    for menu in ["System", "Settings", "View", "Tools", "Help"] {
         idle.node(Role::Button, menu);
     }
+    // The default view is Player: no Debug menu.
+    assert!(idle.find(Role::Button, "Debug").is_none());
     assert!(idle.output.video_rect.is_none());
     assert!(
         script
@@ -1308,14 +1312,11 @@ fn osd_is_announced_politely() {
     menu.node(Role::MenuItem, "Save slot 2");
 }
 
-#[test]
-fn guest_diagnostic_modals_explain_then_copy_the_prompt() {
+fn guest_card() -> GuestCard {
     use top_host_api::guest::{
         self, GuestAccess, GuestCpu, GuestDetail, GuestDiagnostic, GuestDiagnosticKind,
-        PLAYER_BODY, PLAYER_TITLE, PROMPT_OFFER, PromptContext,
+        PromptContext,
     };
-    let mut script = UiScript::default();
-    let model = running(&EMPTY);
     let diagnostic = GuestDiagnostic {
         kind: GuestDiagnosticKind::MdDmaSourceWrap,
         cpu: GuestCpu::VdpDma,
@@ -1326,7 +1327,7 @@ fn guest_diagnostic_modals_explain_then_copy_the_prompt() {
         detail: GuestDetail::None,
     };
     let notice = guest::notice(&diagnostic);
-    let card = GuestCard {
+    GuestCard {
         title: notice.title.into(),
         body: notice.body,
         prompt: guest::prompt(
@@ -1336,61 +1337,100 @@ fn guest_diagnostic_modals_explain_then_copy_the_prompt() {
                 symbol: &|_, _| None,
             },
         ),
-    };
+    }
+}
+
+/// UX-A1 (plan §2.5 D1): a guest diagnostic never interrupts. The
+/// Developer view shows a toast that leads to the card and Copy prompt; the
+/// game keeps its input and nothing is modal.
+#[test]
+fn guest_diagnostic_toast_leads_to_the_prompt_without_a_modal() {
+    use top_host_api::guest::{PLAYER_BODY, PLAYER_TITLE, PROMPT_OFFER};
+    let mut script = UiScript::default();
+    let model = running(&EMPTY);
+    let card = guest_card();
     script.frame(model, []);
     script.shell.show_guest_diagnostic(GameId(14), card.clone());
 
-    // Every player first sees a plain message (after the area's sizing pass).
-    script.frame(model, []);
-    let player = script.frame(model, []);
-    let (_, dialog) = player.node(Role::Dialog, PLAYER_TITLE);
-    assert!(dialog.is_modal());
-    player.text(PLAYER_BODY);
-    player.no_text(&card.body);
-    assert!(player.find(Role::Button, "Copy prompt").is_none());
-
-    // "I'm a developer" replaces it with the explanation and the prompt.
-    script.frame(model, [player.click("I'm a developer")]);
     script.frame(model, []);
     let developer = script.frame(model, []);
-    developer.node(Role::Dialog, &card.title);
+    assert!(developer.find(Role::Dialog, PLAYER_TITLE).is_none());
+    assert!(developer.find(Role::Dialog, &card.title).is_none());
+    assert!(developer.find(Role::Button, "I'm a developer").is_none());
+    developer.no_text(PLAYER_BODY);
+    developer.text(&card.title);
     developer.text(&card.body);
     developer.text(PROMPT_OFFER);
-    developer.no_text(PLAYER_BODY);
     assert!(developer.output.commands.is_empty());
+    // The game keeps the keyboard and the pad.
+    assert!(!script.shell.owns_input(&script.bridge));
+    assert_eq!(
+        script.press(model, Key::P).output.commands,
+        [ShellCommand::TogglePause]
+    );
 
-    let copied = script.frame(model, [developer.click("Copy prompt")]);
+    let shown = script.frame(model, []);
+    let copied = script.frame(model, [shown.click("Copy prompt")]);
     assert_eq!(copied.clipboard.as_deref(), Some(card.prompt.as_str()));
     assert!(copied.output.commands.is_empty());
     let confirmed = script.frame(model, []);
     confirmed.text("Copied");
 
+    // Close hides the toast; the card stays for the game's Details.
     let closed = script.frame(model, [confirmed.click("Close")]);
-    assert_eq!(closed.output.commands, [ShellCommand::DismissGuestNotice]);
-    assert!(script.shell.guest_diagnostic().is_none());
-    script.frame(model, []).no_text(PLAYER_TITLE);
+    assert!(closed.output.commands.is_empty());
+    script.frame(model, []).no_text(&card.body);
+    assert_eq!(script.shell.guest_diagnostic(), Some((GameId(14), &card)));
+    assert_eq!(
+        script.shell.library.developer_notes(GameId(14)),
+        [card.clone()]
+    );
 
-    // Close on the first modal ends it too; a new game never inherits one.
-    script.shell.show_guest_diagnostic(GameId(14), card.clone());
-    script.frame(model, []);
-    let player = script.frame(model, []);
-    let closed = script.frame(model, [player.click("Close")]);
-    assert_eq!(closed.output.commands, [ShellCommand::DismissGuestNotice]);
+    // A new game never inherits the toast.
     script.shell.show_guest_diagnostic(GameId(14), card.clone());
     let mut other = running(&EMPTY);
     other.game.as_mut().unwrap().id = GameId(15);
-    script.frame(other, []).no_text(PLAYER_BODY);
+    script.frame(other, []);
+    script.frame(other, []).no_text(&card.body);
     assert!(script.shell.guest_diagnostic().is_none());
 
     // A game's first diagnostic can arrive before the shell has drawn that
-    // game: the card waits for it instead of being dropped.
-    script.shell.show_guest_diagnostic(GameId(16), card);
+    // game: the toast waits for it instead of being dropped.
+    script.shell.show_guest_diagnostic(GameId(16), card.clone());
     let mut next = running(&EMPTY);
     next.game.as_mut().unwrap().id = GameId(16);
     script.frame(next, []);
-    script.frame(next, []).text(PLAYER_BODY);
-    // The pad drives the UI while it is open, so a pad-only player can close it.
-    assert!(script.shell.owns_input(&script.bridge));
+    script.frame(next, []).text(&card.body);
+    assert!(!script.shell.owns_input(&script.bridge));
+
+    // Turning diagnostics off forgets the card and its note.
+    script.shell.clear_guest_diagnostic();
+    assert!(script.shell.guest_diagnostic().is_none());
+    assert!(script.shell.library.developer_notes(GameId(16)).is_empty());
+}
+
+/// UX-A1: the Player view draws nothing over the game for a guest
+/// diagnostic. Its only trace is a quiet note in the game's Details.
+#[test]
+fn guest_diagnostic_is_a_quiet_note_in_the_player_view() {
+    use top_host_api::guest::{PLAYER_BODY, PLAYER_TITLE, PROMPT_OFFER};
+    let mut script = UiScript::default();
+    let mut model = running(&EMPTY);
+    model.audience = Audience::Player;
+    let id = model.game.unwrap().id;
+    let card = guest_card();
+    script.frame(model, []);
+    script.shell.show_guest_diagnostic(id, card.clone());
+    script.frame(model, []);
+    let player = script.frame(model, []);
+    assert!(player.find(Role::Dialog, PLAYER_TITLE).is_none());
+    player.no_text(PLAYER_BODY);
+    player.no_text(&card.title);
+    player.no_text(&card.body);
+    player.no_text(PROMPT_OFFER);
+    assert!(player.find(Role::Button, "Copy prompt").is_none());
+    assert!(!script.shell.owns_input(&script.bridge));
+    assert_eq!(script.shell.library.developer_notes(id), [card]);
 }
 
 #[test]
@@ -1429,7 +1469,8 @@ fn rewind_control_requires_history_and_respects_integrity() {
     let mut script = UiScript::default();
     let mut model = running(&EMPTY);
     let closed = script.frame(model, []);
-    script.frame(model, [closed.click("System")]);
+    // Frame stepping lives in the Developer view's Debug menu.
+    script.frame(model, [closed.click("Debug")]);
     let menu = script.frame(model, []);
     assert!(
         menu.node(Role::MenuItem, "Rewind one field")
@@ -1897,6 +1938,7 @@ fn library_shortcuts_leave_game_hotkeys_available() {
             video: None,
             slots: &EMPTY,
         }),
+        audience: Audience::Developer,
         ..Default::default()
     };
     assert_eq!(
@@ -2227,7 +2269,11 @@ fn toolbar_and_library_controls_never_overlap_when_narrow() {
 fn music_is_only_in_tools() {
     let mut script = UiScript::default();
     populate_library(&mut script.shell.library);
-    let model = ShellModel::default();
+    // The music editor is a developer tool.
+    let model = ShellModel {
+        audience: Audience::Developer,
+        ..Default::default()
+    };
     let library = script.frame(model, []);
     assert!(library.find(Role::Button, "Music").is_none());
     script.frame(model, [library.click("Tools")]);
@@ -3407,4 +3453,268 @@ fn game_menu_achievements_states_and_command() {
     assert!(!item.is_disabled());
     let clicked = script.frame(hardcore, [menu.click("Achievements")]);
     assert_eq!(clicked.output.commands, [ShellCommand::OpenAchievements]);
+}
+
+/// Open `title`'s menu on a fresh shell and return the pass that shows it.
+fn menu_of(model: ShellModel<'_>, title: &str, prepare: impl FnOnce(&mut Shell)) -> State {
+    let mut script = UiScript::default();
+    prepare(&mut script.shell);
+    let closed = script.frame(model, []);
+    script.frame(model, [closed.click(title)]);
+    script.frame(model, [])
+}
+
+/// A paused game with rewind history, where every developer command is
+/// enabled: what hides them in the Player view is the view alone.
+fn stepping<'a>(
+    slots: &'a [Option<SavedSlot<'a>>; SLOT_COUNT],
+    audience: Audience,
+) -> ShellModel<'a> {
+    let mut model = running(slots);
+    model.game.as_mut().unwrap().paused = true;
+    model.status.rewind_fields = 1;
+    model.audience = audience;
+    model
+}
+
+/// The Developer view's Debug menu. The Player view has no Debug menu and
+/// lists none of these anywhere (plan r3 §3).
+const DEVELOPER_ITEMS: [&str; 9] = [
+    "Record performance (120 s)",
+    "Open debugger",
+    "Event viewer",
+    "Memory",
+    "Enable integrity mode",
+    "Advance frame",
+    "Rewind one field",
+    "Continue",
+    "Step instruction",
+];
+
+/// UX-A1 (#1032): the Developer view is a strict superset. Every command
+/// the shell had before the view existed is still exposed, by name.
+#[test]
+fn the_developer_view_exposes_every_command() {
+    let model = stepping(&EMPTY, Audience::Developer);
+    let memory = |shell: &mut Shell| shell.set_memory_windows(Some(false));
+    let debug = menu_of(model, "Debug", memory);
+    for item in DEVELOPER_ITEMS {
+        debug.node(Role::MenuItem, item);
+    }
+    for viewer in top_ui::vdp::Viewer::ALL {
+        debug.node(Role::MenuItem, viewer.title());
+    }
+    assert!(!debug.node(Role::MenuItem, "Advance frame").1.is_disabled());
+    assert!(
+        !debug
+            .node(Role::MenuItem, "Rewind one field")
+            .1
+            .is_disabled()
+    );
+
+    let system = menu_of(model, "System", |_| {});
+    for item in [
+        "Open game…",
+        "Stop",
+        "Reset",
+        "Resume",
+        "Fast-forward (toggle)",
+    ] {
+        system.node(Role::MenuItem, item);
+    }
+    let tools = menu_of(model, "Tools", |_| {});
+    for item in [
+        "Music",
+        "Find hacks for this game",
+        "Compare with another game…",
+    ] {
+        tools.node(Role::MenuItem, item);
+    }
+    let view = menu_of(model, "View", |_| {});
+    for item in ["Toolbar", "Cheats", "Performance"] {
+        view.node(Role::MenuItemCheckBox, item);
+    }
+    let game = menu_of(model, "Game", |_| {});
+    game.node(Role::MenuItem, "Achievements (Unavailable)");
+
+    // Their keys answer.
+    let mut script = UiScript::default();
+    for (key, command) in [
+        (Key::Period, ShellCommand::AdvanceFrame),
+        (Key::Comma, ShellCommand::RewindField),
+        (Key::F5, ShellCommand::Continue),
+        (Key::F10, ShellCommand::StepInstruction),
+    ] {
+        assert_eq!(script.press(model, key).output.commands, [command]);
+    }
+}
+
+/// UX-A1 (#1032): the Player view hides the developer set from every menu,
+/// and their keys send nothing, while playing, saving and settings stay.
+#[test]
+fn the_player_view_hides_the_developer_commands_and_their_keys() {
+    let model = stepping(&EMPTY, Audience::Player);
+    let memory = |shell: &mut Shell| shell.set_memory_windows(Some(false));
+    let bar = menu_of(model, "System", memory);
+    assert!(bar.find(Role::Button, "Debug").is_none());
+    for item in DEVELOPER_ITEMS {
+        assert!(bar.find(Role::MenuItem, item).is_none(), "{item}");
+    }
+    for item in [
+        "Open game…",
+        "Stop",
+        "Reset",
+        "Resume",
+        "Fast-forward (toggle)",
+    ] {
+        bar.node(Role::MenuItem, item);
+    }
+    bar.node(Role::MenuItem, "Save slot 1");
+
+    let tools = menu_of(model, "Tools", |_| {});
+    assert!(tools.find(Role::MenuItem, "Music").is_none());
+    assert!(
+        tools
+            .find(Role::MenuItem, "Compare with another game…")
+            .is_none()
+    );
+    tools.node(Role::MenuItem, "Find hacks for this game");
+    tools.node(Role::MenuItem, "Take screenshot");
+
+    let view = menu_of(model, "View", |_| {});
+    assert!(view.find(Role::MenuItemCheckBox, "Performance").is_none());
+    view.node(Role::MenuItemCheckBox, "Cheats");
+    view.node(Role::MenuItemCheckBox, "Toolbar");
+
+    let game = menu_of(model, "Game", |_| {});
+    game.node(Role::MenuItem, "Achievements (Unavailable)");
+
+    // Frame stepping and the debugger's run keys send nothing; the
+    // player's keys still do.
+    let mut script = UiScript::default();
+    for key in [Key::Period, Key::Comma, Key::F5, Key::F10] {
+        assert!(
+            script.press(model, key).output.commands.is_empty(),
+            "{key:?}"
+        );
+    }
+    for (key, command) in [
+        (Key::P, ShellCommand::TogglePause),
+        (Key::Tab, ShellCommand::Reset),
+        (Key::F2, ShellCommand::SaveSlot(slot(1))),
+        (Key::F12, ShellCommand::Screenshot),
+    ] {
+        assert_eq!(script.press(model, key).output.commands, [command]);
+    }
+    // Rebinding a developer key does not let it through either.
+    script
+        .shell
+        .hotkeys
+        .bind(
+            Hotkey::AdvanceFrame,
+            Some(KeyboardShortcut::new(Modifiers::NONE, Key::F9)),
+        )
+        .unwrap();
+    assert!(script.press(model, Key::F9).output.commands.is_empty());
+}
+
+/// The Help menu's "Developer tools" check item switches the view.
+#[test]
+fn help_developer_tools_switches_the_view() {
+    use top_ui::accesskit::Toggled;
+    for (audience, toggled, next) in [
+        (Audience::Player, Toggled::False, Audience::Developer),
+        (Audience::Developer, Toggled::True, Audience::Player),
+    ] {
+        let mut model = running(&EMPTY);
+        model.audience = audience;
+        let mut script = UiScript::default();
+        let closed = script.frame(model, []);
+        script.frame(model, [closed.click("Help")]);
+        let menu = script.frame(model, []);
+        let (_, item) = menu.node(Role::MenuItemCheckBox, "Developer tools");
+        assert_eq!(item.toggled(), Some(toggled), "{audience:?}");
+        let clicked = script.frame(model, [menu.click("Developer tools")]);
+        assert_eq!(clicked.output.commands, [ShellCommand::SetAudience(next)]);
+    }
+}
+
+/// The first-run screen asks "How will you use TopEmu?" beside Add folder,
+/// with Play games preselected.
+#[test]
+fn first_run_asks_how_topemu_will_be_used() {
+    let mut script = UiScript::default();
+    let idle = ShellModel::default();
+    let first = script.frame(idle, []);
+    first.node(Role::Button, "Add folder…");
+    first.text("How will you use TopEmu?");
+    first.node(Role::RadioButton, "Play games");
+    let (id, _) = first.node(Role::RadioButton, "Make or debug games");
+    let chosen = script.frame(
+        idle,
+        [UiEvent::Accessibility(ActionRequest {
+            action: Action::Click,
+            target_node: id,
+            target_tree: TreeId::ROOT,
+            data: None,
+        })],
+    );
+    assert_eq!(
+        chosen.output.commands,
+        [ShellCommand::SetAudience(Audience::Developer)]
+    );
+}
+
+/// A compare left open across a Developer to Player switch keeps its
+/// screens, pause, slots and Leave, but loses rewinding one field and frame
+/// stepping, as the Debug menu does.
+#[test]
+fn the_player_compare_column_has_no_rewind_or_frame_step() {
+    use top_ui::shell::{CompareCommand, CompareModel, CompareSide};
+    const STEPPING: [&str; 4] = [
+        "Screen 1: Rewind (hold)",
+        "Screen 1: Step ahead one frame",
+        "Screen 2: Rewind (hold)",
+        "Screen 2: Step ahead one frame",
+    ];
+    let side = |title: &str| CompareSide {
+        title: title.into(),
+        system: "Mega Drive".into(),
+        can_rewind: true,
+        slot_ready: true,
+        ..CompareSide::default()
+    };
+    let mut script = UiScript::default();
+    script.shell.set_compare(Some(CompareModel {
+        sides: [side("Port A"), side("Port B")],
+        ..CompareModel::default()
+    }));
+    let developer = running(&EMPTY);
+    let player = ShellModel {
+        audience: Audience::Player,
+        ..developer
+    };
+
+    let state = script.frame(developer, []);
+    for name in STEPPING {
+        state.node(Role::Button, name);
+    }
+
+    let state = script.frame(player, []);
+    for name in STEPPING {
+        assert!(state.find(Role::Button, name).is_none(), "{name}");
+    }
+    for name in [
+        "Screen 1: takes the controllers and audio",
+        "Screen 2: give it the controllers and audio",
+        "Screen 1: Pause",
+        "Screen 2: Pause",
+    ] {
+        state.node(Role::Button, name);
+    }
+    let left = script.frame(player, [state.click("Leave compare: close screen 2")]);
+    assert_eq!(
+        left.output.commands,
+        [ShellCommand::Compare(CompareCommand::Leave)]
+    );
 }

@@ -1445,6 +1445,7 @@ mod settings {
                         game_system: Some(top_ui::game_list::System::MegaDrive),
                         video_renderer: None,
                         guest_diagnostics: None,
+                        audience: top_ui::shell::Audience::Player,
                         show_enhanced_psg: false,
                         shared_console_note: None,
                         shared_controls_note: None,

@@ -25,8 +25,11 @@ fn paused(app: &mut Desktop) -> bool {
     game(app).core.runtime.status().paused
 }
 
+/// UX-A1 (plan r3 §2.5 D1): a guest diagnostic never pauses the game or
+/// takes its input. Every card reaches the shell, which keeps it for the
+/// game's Details and, in the Developer view, shows it as a toast.
 #[test]
-fn guest_notice_holds_only_the_pause_it_made() {
+fn guest_diagnostics_never_pause_the_game() {
     use top_host_api::guest::GuestDiagnosticKind as Kind;
     let scratch = Scratch::new("desktop-guest-notice");
     let mut app = desktop(&scratch.0.join("config"));
@@ -35,101 +38,47 @@ fn guest_notice_holds_only_the_pause_it_made() {
     let id = game(&mut app).id;
     wait_for("the game to run", || !paused(&mut app));
 
-    // The first card pauses the running game; a second kind waits behind it.
     app.event(guest(Kind::X32RvWindowFetch, 0x88_020a));
     app.event(guest(Kind::X32DmaSourceUnmapped, 0x400));
     pump(&mut app);
-    assert!(paused(&mut app));
-    let (owner, first) = app.shell.guest_diagnostic().unwrap();
+    pump(&mut app);
+    assert!(!paused(&mut app), "a diagnostic never pauses the game");
+    assert!(!game(&mut app).paused());
+    assert!(!app.shell.owns_input(&app.bridge));
+    let (owner, cards) = app.shell.guest_diagnostics().unwrap();
     assert_eq!(owner, id);
-    assert!(first.title.contains("RV"), "{}", first.title);
+    assert_eq!(cards.len(), 2);
+    assert!(cards[0].title.contains("RV"), "{}", cards[0].title);
+    assert!(cards[1].title.contains("DMA"), "{}", cards[1].title);
     // Cartridge games keep ROM context (hash of the launched bytes, labels)
     // since the Mega Drive detectors (#37), so the prompt names the ROM.
-    assert!(first.prompt.contains("ROM SHA-1"), "{}", first.prompt);
-    app.guest_closed();
-    let (_, second) = app.shell.guest_diagnostic().unwrap();
-    assert!(second.title.contains("DMA"), "{}", second.title);
-    pump(&mut app);
-    assert!(paused(&mut app), "still held behind the second card");
-    app.shell.clear_guest_diagnostic();
-    app.guest_closed();
-    pump(&mut app);
-    assert!(!paused(&mut app), "the notice resumes its own pause");
+    assert!(cards[0].prompt.contains("ROM SHA-1"), "{}", cards[0].prompt);
+    assert_eq!(app.shell.library.developer_notes(id).len(), 2);
 
-    // A pause the player made stays after the card closes.
+    // A pause the player makes stays theirs.
     command(&mut game(&mut app).core, Command::UserPause);
     app.event(guest(Kind::X32InterruptWhileRv, 0xff_fff9));
     pump(&mut app);
-    app.shell.clear_guest_diagnostic();
-    app.guest_closed();
-    pump(&mut app);
     assert!(paused(&mut app));
     app.close().unwrap();
 }
 
+/// Diagnostics turned off in the settings drop every card, and later
+/// reports are not kept.
 #[test]
-fn a_card_that_arrives_before_the_pause_reply_keeps_the_pause() {
+fn guest_diagnostics_turned_off_are_not_kept() {
     use top_host_api::guest::GuestDiagnosticKind as Kind;
-    let scratch = Scratch::new("desktop-guest-reply");
+    let scratch = Scratch::new("desktop-guest-off");
     let mut app = desktop(&scratch.0.join("config"));
-    let rom = write(&scratch.0, "game.bin", &counter(b'G'));
+    let rom = write(&scratch.0, "game.bin", &counter(b'O'));
     app.open(&rom).unwrap();
     wait_for("the game to run", || !paused(&mut app));
-
-    // The only card closes before the runtime has answered `NoticePause`,
-    // and another kind arrives before that answer too.
+    app.config
+        .settings
+        .options
+        .insert(super::guest::GUEST_DIAGNOSTICS_KEY.into(), "off".into());
     app.event(guest(Kind::X32RvWindowFetch, 0x88_020a));
-    app.shell.clear_guest_diagnostic();
-    app.guest_closed();
-    app.event(guest(Kind::X32DmaSourceUnmapped, 0x400));
-    // The first pump delivers the answer; the second waits for anything
-    // the answer made the desktop send, which is where a resume would be.
-    pump(&mut app);
-    pump(&mut app);
-    let (_, card) = app.shell.guest_diagnostic().unwrap();
-    assert!(card.title.contains("DMA"), "{}", card.title);
-    assert!(
-        paused(&mut app),
-        "the answer must not resume behind the new card"
-    );
-    app.shell.clear_guest_diagnostic();
-    app.guest_closed();
-    pump(&mut app);
-    assert!(!paused(&mut app), "closing the new card resumes its pause");
-
-    // With no new card, the answer still releases the pause it made.
-    app.event(guest(Kind::X32InterruptWhileRv, 0xff_fff9));
-    app.shell.clear_guest_diagnostic();
-    app.guest_closed();
-    pump(&mut app);
-    pump(&mut app);
+    assert!(app.shell.guest_diagnostic().is_none());
     assert!(!paused(&mut app));
-    app.close().unwrap();
-}
-
-/// Issue 208 review: the card closes before the runtime answers its
-/// `NoticePause`, and the player presses Pause straight away. The press
-/// pauses the running game; the notice's reply must not resume it.
-#[test]
-fn a_pause_press_after_an_early_card_close_keeps_the_game_paused() {
-    use top_host_api::guest::GuestDiagnosticKind as Kind;
-    let scratch = Scratch::new("desktop-guest-toggle");
-    let mut app = desktop(&scratch.0.join("config"));
-    let rom = write(&scratch.0, "game.bin", &counter(b'P'));
-    app.open(&rom).unwrap();
-    pump(&mut app);
-    wait_for("the game to run", || !paused(&mut app));
-    let gate = block(&mut app);
-    app.event(guest(Kind::X32RvWindowFetch, 0x88_020a));
-    app.shell.clear_guest_diagnostic();
-    app.guest_closed();
-    assert!(!game(&mut app).paused(), "the release returns to running");
-    app.game_command(ShellCommand::TogglePause).unwrap();
-    assert!(game(&mut app).paused(), "the press pauses");
-    gate.send(()).unwrap();
-    pump(&mut app);
-    pump(&mut app);
-    assert!(paused(&mut app), "the player's pause holds");
-    assert_eq!(game(&mut app).pause_intent, None);
     app.close().unwrap();
 }

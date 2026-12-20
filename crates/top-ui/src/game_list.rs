@@ -160,6 +160,8 @@ pub enum GameListCommand {
     AddFolder,
     /// The library controls' Refresh button: rescan every folder.
     Refresh,
+    /// The first-run screen's "How will you use `TopEmu`?" answer.
+    SetAudience(crate::shell::Audience),
 }
 
 /// Folder and scan state supplied by the host.
@@ -365,6 +367,12 @@ pub struct GameList {
     scan_progress: Option<String>,
     /// The entry the host is loading, drawn with a spinner over it.
     launching: Option<GameId>,
+    /// The shell's view, copied on every pass. The first-run screen
+    /// preselects it.
+    pub(crate) audience: crate::shell::Audience,
+    /// Guest diagnostics each game reported in this session, listed in its
+    /// Details as notes for developers.
+    developer_notes: HashMap<GameId, Vec<crate::shell::GuestCard>>,
 }
 
 impl GameList {
@@ -511,6 +519,28 @@ impl GameList {
     ) {
         self.details.invalidate_saves();
         self.details_facts = Some((key, facts));
+    }
+
+    /// Keep a guest diagnostic `game` reported for its Details. The same
+    /// card is listed once.
+    pub fn add_developer_note(&mut self, game: GameId, card: crate::shell::GuestCard) {
+        let notes = self.developer_notes.entry(game).or_default();
+        if !notes.contains(&card) {
+            notes.push(card);
+        }
+    }
+
+    /// Forget the notes for developers of `game`.
+    pub fn clear_developer_notes(&mut self, game: GameId) {
+        self.developer_notes.remove(&game);
+    }
+
+    /// The notes for developers `game`'s Details lists.
+    #[must_use]
+    pub fn developer_notes(&self, game: GameId) -> &[crate::shell::GuestCard] {
+        self.developer_notes
+            .get(&game)
+            .map_or(&[][..], Vec::as_slice)
     }
 
     pub fn clear_sidebar_facts(&mut self) {
@@ -961,6 +991,10 @@ impl GameList {
             viewer_unavailable,
             hosted_cover: entry.cover(&self.database, 0).is_some(),
             versions: &versions,
+            developer_notes: self
+                .developer_notes
+                .get(&selected)
+                .map_or(&[][..], Vec::as_slice),
         };
         let output = self.details.draw(
             ui,
@@ -1256,7 +1290,7 @@ impl GameList {
             && self.filter.text.trim().is_empty()
             && !self.filter.recently_played
         {
-            return draw_first_run(ui, &mut self.focus, &mut self.empty_widget);
+            return draw_first_run(ui, &mut self.focus, &mut self.empty_widget, self.audience);
         }
         let response = ui.interact(
             ui.available_rect_before_wrap(),
@@ -2070,6 +2104,7 @@ fn draw_first_run(
     ui: &mut Ui,
     focus: &mut ListFocus<GameId>,
     widget: &mut Option<egui::Id>,
+    audience: crate::shell::Audience,
 ) -> Option<GameListCommand> {
     ui.ctx().accesskit_node_builder(ui.unique_id(), |n| {
         n.set_role(Role::List);
@@ -2095,9 +2130,42 @@ fn draw_first_run(
             if button.clicked() {
                 command = Some(GameListCommand::AddFolder);
             }
+            // Interface preferences follow the folder, one group each, so
+            // the Language choice (UX-B0) can sit beside this one.
+            ui.add_space(space::LG);
+            ui.horizontal_wrapped(|ui| {
+                ui.vertical(|ui| {
+                    if let Some(choice) = first_run_audience(ui, audience) {
+                        command = Some(GameListCommand::SetAudience(choice));
+                    }
+                });
+            });
         });
     });
     command
+}
+
+/// "How will you use `TopEmu`?": Play games (the Player view, preselected)
+/// or Make or debug games (the Developer view). Settings and Help change
+/// it later.
+fn first_run_audience(
+    ui: &mut Ui,
+    audience: crate::shell::Audience,
+) -> Option<crate::shell::Audience> {
+    ui.label(text::label("How will you use TopEmu?"));
+    let mut chosen = None;
+    for choice in crate::shell::Audience::ALL {
+        let radio = ui.radio(audience == choice, choice.first_run_label());
+        design::focus_ring(ui, &radio);
+        if radio.clicked() && audience != choice {
+            chosen = Some(choice);
+        }
+    }
+    ui.label(text::help(
+        "Make or debug games adds the debugger, frame stepping and the developer tools. \
+         You can change this in Settings or the Help menu.",
+    ));
+    chosen
 }
 
 pub(crate) fn format_size(bytes: u64) -> String {

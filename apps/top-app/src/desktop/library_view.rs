@@ -3,8 +3,11 @@ use std::{io, path::PathBuf, sync::mpsc, thread};
 
 use toml::Value;
 use top_runtime::{Command, config::Config, input};
-use top_ui::game_list::{
-    Column, Game, GameId, LibraryStatus, LibraryView, Sort, System, TileSize, ViewMode,
+use top_ui::{
+    game_list::{
+        Column, Game, GameId, LibraryStatus, LibraryView, Sort, System, TileSize, ViewMode,
+    },
+    shell::Audience,
 };
 
 use super::Desktop;
@@ -131,6 +134,21 @@ pub(super) fn load(config: &Config) -> LibraryView {
         }
     }
     view
+}
+
+/// The config key of the interface's view (UX-A1), beside the other
+/// presentation preferences.
+pub(super) const AUDIENCE_KEY: &str = "audience";
+
+/// The stored view, or Player when none is stored or the value is one this
+/// build does not know.
+pub(super) fn audience(config: &Config) -> Audience {
+    config
+        .library_view
+        .get(AUDIENCE_KEY)
+        .and_then(Value::as_str)
+        .and_then(Audience::from_key)
+        .unwrap_or_default()
 }
 
 /// Change only the edited properties, so a newer shell's columns and values survive.
@@ -533,6 +551,36 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             .map_or_else(|| source.title(), crate::library::Listed::title);
         self.settings_window.open_game(opener, key.clone(), title);
         self.known.insert(key, source);
+    }
+
+    /// Switch the interface between the Player and Developer views and
+    /// store the choice. Leaving Developer closes the developer windows, so
+    /// nothing the Player view cannot reach stays open.
+    pub(super) fn set_audience(&mut self, audience: Audience) {
+        if audience == self.audience {
+            return;
+        }
+        self.audience = audience;
+        if !audience.is_developer() {
+            self.show_debugger = false;
+            self.events.open = false;
+            self.debugger.close_memory_windows();
+            self.debugger.close_console();
+            // A performance recording has no control in the Player view:
+            // finish it the way its own button does, so it is still saved.
+            self.stop_recording();
+            if self.vdp_viewers.any_open() {
+                self.vdp_viewers.close_all();
+            }
+            if let Some(game) = &mut self.game {
+                game.refresh = true;
+            }
+        }
+        self.config
+            .settings
+            .library_view
+            .insert(AUDIENCE_KEY.into(), audience.key().into());
+        self.save_config();
     }
 
     pub(super) fn save_library_view(&mut self) {
