@@ -27,6 +27,7 @@ pub(crate) mod gb_tools;
 mod kdebug;
 pub(crate) mod lspc;
 pub(crate) mod lynx;
+pub(crate) mod lynx_audio;
 pub(crate) mod lynx_buffers;
 pub(crate) mod lynx_cpu;
 pub(crate) mod lynx_mikey;

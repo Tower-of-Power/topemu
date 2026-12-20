@@ -18,7 +18,10 @@ use top_host_api::{
     StopReason, Time, TraceConfig, TraceCpuMask, TraceLogView, lynx as api,
 };
 
+use top_host_api::{LynxAudioMix, LynxAudioView};
+
 use super::{LynxSession, Pcm, state::States};
+use crate::debug::lynx_audio;
 use crate::{
     PauseHandle,
     debug::{
@@ -222,6 +225,31 @@ impl LynxSession {
             self.lynx_collectors()
                 .union(LynxCollectorFlags::MIKEY_PANELS),
         )
+    }
+
+    /// Start audio capture and leave any active integrity claim.
+    ///
+    /// # Errors
+    /// Refuses recording or a speculative lane.
+    pub fn open_lynx_audio_panel(&mut self) -> Result<(), DebugError> {
+        self.open_debugger_leaving_claim()?;
+        self.set_lynx_collectors(
+            self.lynx_collectors()
+                .union(LynxCollectorFlags::AUDIO_PANEL),
+        )
+    }
+
+    /// Read the audio monitor and channel registers at the current cut.
+    ///
+    /// # Errors
+    /// Refuses an active integrity claim.
+    pub fn lynx_audio_panel(&self) -> Result<LynxAudioView, DebugError> {
+        self.gate.check()?;
+        let monitor = self
+            .debugger
+            .as_ref()
+            .and_then(|debugger| debugger.obs.audio.as_deref());
+        Ok(lynx_audio::snapshot(&self.system, monitor))
     }
 
     /// Read all Mikey panel values and retained history at the current cut.
@@ -1144,6 +1172,34 @@ impl Probe for LynxSession {
         Ok(())
     }
 
+    fn lynx_audio_supported(&self) -> bool {
+        true
+    }
+
+    fn lynx_audio_view(&self) -> Result<LynxAudioView, DebugError> {
+        self.lynx_audio_panel()
+    }
+
+    fn set_lynx_audio_panel(&mut self, enabled: bool) -> Result<(), DebugError> {
+        if enabled {
+            return self.open_lynx_audio_panel();
+        }
+        let mut flags = self.lynx_collectors();
+        flags.remove(LynxCollectorFlags::AUDIO_PANEL);
+        self.set_lynx_collectors(flags)
+    }
+
+    fn set_lynx_audio_mix(&mut self, mix: LynxAudioMix) -> Result<(), DebugError> {
+        self.gate.check()?;
+        let monitor = self
+            .debugger
+            .as_mut()
+            .and_then(|debugger| debugger.obs.audio.as_mut())
+            .ok_or(DebugError::Refused)?;
+        monitor.mix = mix;
+        Ok(())
+    }
+
     fn lynx_buffers_supported(&self) -> bool {
         true
     }
@@ -1178,6 +1234,9 @@ pub(super) fn run(
     pcm: &mut Pcm,
 ) -> Option<StopReason> {
     inspect.obs.prepare_scb(system.cut());
+    if let Some(audio) = &mut inspect.obs.audio {
+        audio.prepare(system.cut().edge, system.lynx_pcm_index());
+    }
     let endpoint = states
         .endpoint
         .as_mut()

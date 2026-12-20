@@ -24,7 +24,10 @@ use top_time::{DomainId, LynxTimebase, Time};
 use super::{
     audio::{LynxMixer, PcmCapture},
     cart::{Cart, LynxDurableSnapshot, LynxSaveError},
-    debug::{LYNX_APPLY_MIKEY_TIMER, LYNX_APPLY_PALETTE_WRITE, lynx_scb_trace as scb},
+    debug::{
+        LYNX_APPLY_AUDIO_MONITOR, LYNX_APPLY_MIKEY_TIMER, LYNX_APPLY_PALETTE_WRITE,
+        lynx_scb_trace as scb,
+    },
     state::{LynxScalars, Parameters},
     video,
 };
@@ -380,6 +383,54 @@ fn bll_cpu<P: Profile>(load_addr: u16) -> Cpu<P> {
     })
 }
 
+#[derive(Default)]
+struct TickObservation {
+    mikey: bool,
+    audio: Option<AudioObservation>,
+}
+
+#[derive(Default)]
+struct AudioObservation {
+    last: Option<([i8; 4], [[u8; 4]; 2])>,
+}
+
+impl AudioObservation {
+    fn record<X: Exec>(
+        &mut self,
+        run: &mut Execution<'_, X>,
+        at: u64,
+        mixer: &LynxMixer,
+        powered: bool,
+    ) {
+        let signal = if powered {
+            (mixer.stems(), mixer.weights())
+        } else {
+            ([0; 4], [[0; 4]; 2])
+        };
+        if self.last == Some(signal) {
+            return;
+        }
+        self.last = Some(signal);
+        let (stems, weights) = signal;
+        let packed = weights
+            .into_iter()
+            .flatten()
+            .rev()
+            .fold(0, |packed, weight| (packed << 4) | u32::from(weight));
+        emit_apply(
+            run,
+            LYNX_APPLY_AUDIO_MONITOR,
+            SourceId::Device(lynx_target::MIKEY),
+            Class::Change,
+            at,
+            0,
+            0,
+            u32::from_le_bytes(stems.map(|s| s.to_le_bytes()[0])),
+            packed,
+        );
+    }
+}
+
 impl Bus {
     fn apply_bll_mikey(&mut self) {
         self.mikey.write(0x00, 0x9e, false);
@@ -634,8 +685,9 @@ impl Bus {
         at: u64,
         config: LynxConfig,
         video: &mut impl FrameSink,
-        observe_mikey: bool,
+        observation: &mut TickObservation,
     ) -> Option<LcdPixel> {
+        let observe_mikey = observation.mikey;
         // Phase 0. The loop excludes the horizon, then applies stamped inputs.
         self.inputs(cpu, at, config);
         let powered = self.mikey.powered();
@@ -643,8 +695,7 @@ impl Bus {
         self.pcm.close_due(&mut self.mixer, at, powered);
         if !powered {
             self.service(cpu, run, at, observe_mikey);
-            self.mixer
-                .integrate_tick(at, self.audio.stems(), self.audio.active_weights(), false);
+            self.integrate_audio(run, at, false, observation);
             return None;
         }
         let wire_high = if let Some(pins) = &mut self.link {
@@ -756,12 +807,7 @@ impl Bus {
         } else {
             [0; 4]
         };
-        self.mixer.integrate_tick(
-            at,
-            self.audio.stems(),
-            self.audio.active_weights(),
-            self.mikey.powered(),
-        );
+        self.integrate_audio(run, at, self.mikey.powered(), observation);
         if X::OBSERVED && <X::Obs as Observer>::BUS_STREAMS {
             let next_stems = self.audio.stems();
             if next_stems != prev_stems {
@@ -779,6 +825,23 @@ impl Bus {
             }
         }
         pixel
+    }
+
+    #[inline]
+    fn integrate_audio<X: Exec>(
+        &mut self,
+        run: &mut Execution<'_, X>,
+        at: u64,
+        powered: bool,
+        observation: &mut TickObservation,
+    ) {
+        self.mixer
+            .integrate_tick(at, self.audio.stems(), self.audio.active_weights(), powered);
+        if X::OBSERVED
+            && let Some(audio) = &mut observation.audio
+        {
+            audio.record(run, at, &self.mixer, powered);
+        }
     }
 
     fn suzy_transfer<X: Exec>(&mut self, run: &mut Execution<'_, X>, at: u64) {
@@ -1269,8 +1332,22 @@ impl Machine {
         });
         let config = self.parameters.config;
         let pixel = match &mut self.cpu {
-            MainCpu::I(cpu) => self.bus.tick(cpu, run, at, config, &mut (), false),
-            MainCpu::II(cpu) => self.bus.tick(cpu, run, at, config, &mut (), false),
+            MainCpu::I(cpu) => self.bus.tick(
+                cpu,
+                run,
+                at,
+                config,
+                &mut (),
+                &mut TickObservation::default(),
+            ),
+            MainCpu::II(cpu) => self.bus.tick(
+                cpu,
+                run,
+                at,
+                config,
+                &mut (),
+                &mut TickObservation::default(),
+            ),
         };
         self.bus.link = None;
         pixel
@@ -1313,8 +1390,19 @@ fn run_ticks<P: Profile, X: Exec>(
     video: &mut impl FrameSink,
     observe_mikey: bool,
 ) {
+    let observe_audio = X::OBSERVED
+        && <X::Obs as Observer>::BUS_STREAMS
+        && !run.checking_ties()
+        && run
+            .exec
+            .observer()
+            .is_some_and(|obs| obs.wants_lynx_audio());
+    let mut observation = TickObservation {
+        mikey: observe_mikey,
+        audio: observe_audio.then(AudioObservation::default),
+    };
     while at < run.stop_at {
-        let _ = bus.tick(cpu, run, at, config, video, observe_mikey);
+        let _ = bus.tick(cpu, run, at, config, video, &mut observation);
         if X::OBSERVED {
             run.verify_cut(at);
         }

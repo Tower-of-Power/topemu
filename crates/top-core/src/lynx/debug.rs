@@ -33,6 +33,10 @@ pub const LYNX_APPLY_MIKEY_TIMER: u16 = 0x4c21;
 /// CPU palette change. Order is the pen index, address packs line:pixel,
 /// written is the new GBR value, and sampled is the old GBR value.
 pub const LYNX_APPLY_PALETTE_WRITE: u16 = 0x4c22;
+/// Post-tick audio levels for the Lynx monitor, held starting at the event edge.
+/// Written packs four signed stem bytes. Sampled packs four left then four
+/// right weight nibbles, least significant nibble first.
+pub const LYNX_APPLY_AUDIO_MONITOR: u16 = 0x4c26;
 
 /// Apply resource and record tags for passive Suzy SCB inspection.
 #[doc(hidden)]
