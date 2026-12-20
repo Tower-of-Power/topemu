@@ -335,3 +335,131 @@ fn switching_or_closing_games_clears_the_session_flow() {
     app.session_command(ShellCommand::BackToLibrary).unwrap();
     assert_eq!(app.session.front(), session_flow::Front::Game);
 }
+
+/// One press of a controller button, as the pad router sends it.
+fn flow_pad(action: top_ui::PadAction) -> Vec<top_ui::UiEvent> {
+    vec![top_ui::UiEvent::PadAction(top_ui::PadActionEvent {
+        device: top_ui::PadDeviceId(0),
+        glyphs: top_ui::PadGlyphSet::Xbox,
+        action,
+        repeat: false,
+        pressed: true,
+    })]
+}
+
+/// UX-D3: a game played in the living room keeps UX-A4's flow, but its
+/// quick menu is the living room's. Back home leaves the session paused
+/// behind the living room's Home, and Guide there brings it back.
+#[test]
+fn the_living_room_quick_menu_uses_the_session_flow() {
+    use top_ui::{
+        accesskit::Role,
+        living_room::{ItemKey, Presentation, QuickAction, QuickPanel, Screen, ShelfKey, Target},
+    };
+    let scratch = Scratch::new("flow-living-room");
+    let mut app = flow_running(&scratch, b'L');
+    app.presentation = Presentation::LivingRoom;
+    let (_, output) = flow_pass(&mut app, false, Vec::new());
+    assert!(output.game_rect.is_some(), "the game plays in front");
+    assert!(app.living_room_game());
+
+    let (_, output) = flow_pass(&mut app, false, flow_guide());
+    assert_eq!(output.commands, [ShellCommand::OpenQuickMenu]);
+    app.session_command(ShellCommand::OpenQuickMenu).unwrap();
+    assert_eq!(app.session.hold(), Some(false), "the player had not paused");
+    pump(&mut app);
+    assert!(app.quick_menu_model().is_some_and(|menu| menu.ready));
+    flow_pass(&mut app, false, Vec::new());
+    let (frame, _) = flow_pass(&mut app, false, Vec::new());
+    let living_room = &app.shell.living_room;
+    assert_eq!(living_room.quick_panel(), Some(QuickPanel::Root));
+    let at = |action| {
+        Some(Target {
+            shelf: ShelfKey::Menu,
+            item: ItemKey::Quick(action),
+        })
+    };
+    assert_eq!(living_room.focus().target(), at(QuickAction::Resume));
+    assert!(
+        flow_node(&frame, Role::Button, &QuickAction::Resume.label()).is_some(),
+        "the living room draws the menu"
+    );
+    assert!(
+        flow_node(&frame, Role::MenuItem, "Back to library").is_none(),
+        "and the desktop's does not"
+    );
+
+    for _ in 0..QuickAction::ALL.len() {
+        if app.shell.living_room.focus().target() == at(QuickAction::BackHome) {
+            break;
+        }
+        flow_pass(&mut app, false, flow_pad(top_ui::PadAction::Down));
+    }
+    assert_eq!(
+        app.shell.living_room.focus().target(),
+        at(QuickAction::BackHome)
+    );
+    let (_, output) = flow_pass(&mut app, false, flow_pad(top_ui::PadAction::Confirm));
+    assert_eq!(output.commands, [ShellCommand::BackToLibrary]);
+    app.session_command(ShellCommand::BackToLibrary).unwrap();
+    assert!(app.session.in_library());
+    assert_eq!(
+        app.session.hold(),
+        Some(false),
+        "one hold, from before the menu"
+    );
+    assert!(!app.living_room_game());
+
+    flow_pass(&mut app, false, Vec::new());
+    assert_eq!(app.shell.living_room.focus().screen(), Screen::Home);
+    assert_eq!(app.shell.living_room.quick_panel(), None);
+    assert!(paused(&mut app), "the game waits paused");
+    let (_, output) = flow_pass(&mut app, false, flow_guide());
+    assert_eq!(output.commands, [ShellCommand::ReturnToGame]);
+    app.session_command(ShellCommand::ReturnToGame).unwrap();
+    assert_eq!(app.session.front(), session_flow::Front::Game);
+    pump(&mut app);
+    assert!(!paused(&mut app), "the game plays on");
+    let (_, output) = flow_pass(&mut app, false, Vec::new());
+    assert!(output.game_rect.is_some(), "its picture is back in front");
+    app.close().unwrap();
+}
+
+/// UX-D3: the living room's Display panel steps the running game's shader
+/// preset in its system's entry and shows it at once; its Controllers panel
+/// lists the running game's players.
+#[test]
+fn the_living_room_changes_the_shader_and_lists_players_live() {
+    use top_ui::living_room::LivingRoomHook;
+    let scratch = Scratch::new("flow-living-room-display");
+    let mut app = flow_running(&scratch, b'D');
+    let system = super::settings_ui::running_system(game(&mut app));
+    let key = crate::shading::shader_key(system);
+    assert_eq!(app.living_room_display(), (false, "Off".to_owned()));
+
+    assert_eq!(
+        app.living_room_hook(LivingRoomHook::CycleShader { forward: true }),
+        None
+    );
+    assert_eq!(
+        app.config.settings.options.get(key).map(String::as_str),
+        Some("scanlines")
+    );
+    assert_eq!(app.shader, Some("scanlines"), "drawn at once");
+    assert_eq!(app.living_room_display(), (false, "Scanlines".to_owned()));
+
+    app.living_room_hook(LivingRoomHook::CycleShader { forward: false });
+    assert_eq!(
+        app.config.settings.options.get(key).map(String::as_str),
+        Some("off")
+    );
+    assert_eq!(app.shader, None);
+
+    let players = app.living_room_players();
+    assert_eq!(
+        players.first().map(|card| card.port),
+        Some(0),
+        "{players:?}"
+    );
+    app.close().unwrap();
+}

@@ -4,9 +4,10 @@ use top_platform_sdl::key_label;
 use top_runtime::{AudioConfig, Clock as _, input};
 use top_ui::{
     game_list::System,
+    living_room::{DisplayModel, LivingRoomModel, LivingRoomOutput},
     notice::{self, Answer, Message},
     settings::{DataFolder, SettingsChange, SettingsModel, SettingsWindow},
-    shell::{BoardReading, Notice, RunningGame, SLOT_COUNT, ShellCommand, ShellModel},
+    shell::{Audience, BoardReading, Notice, RunningGame, SLOT_COUNT, ShellCommand, ShellModel},
 };
 
 use super::{
@@ -218,6 +219,24 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         // picture is left out, by the shell.
         let quick_menu = self.quick_menu_model();
         let host_overlay = self.host_overlay_open();
+        // A game started in the living room plays full screen with the
+        // living room's quick menu, in the Player view (UX-D3).
+        let living_game = self.living_room_game();
+        let living_players = if living_game {
+            self.living_room_players()
+        } else {
+            Vec::new()
+        };
+        let (living_integer, living_shader) = self.living_room_display();
+        let living_model = LivingRoomModel {
+            players: &living_players,
+            display: DisplayModel {
+                integer_scaling: living_integer,
+                shader: Some(&living_shader),
+            },
+            ..self.living_room_model()
+        };
+        let mut living_output = LivingRoomOutput::default();
         let model = ShellModel {
             debug_modified: status.is_some_and(|s| s.debug_modified),
             game: self
@@ -248,7 +267,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             integer_scaling: self.integer_scaling,
             fullscreen,
             notice,
-            audience: self.audience,
+            audience: if living_game {
+                Audience::Player
+            } else {
+                self.audience
+            },
             motion: self.motion,
             quick_menu,
             // Field by field, not a method on `self`: the pass below
@@ -312,13 +335,18 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             let mut draw_cheats = |ui: &mut top_ui::Ui| {
                 cheat_actions = cheat_panel.show(ui);
             };
-            output = self.shell.show_with_panels(
-                ui,
-                model,
-                workspace,
-                Some(&mut panel),
-                Some(&mut draw_cheats),
-            );
+            if living_game {
+                (output, living_output) =
+                    self.shell.show_living_room_game(ui, model, &living_model);
+            } else {
+                output = self.shell.show_with_panels(
+                    ui,
+                    model,
+                    workspace,
+                    Some(&mut panel),
+                    Some(&mut draw_cheats),
+                );
+            }
             if output.game_only {
                 gun.sample(
                     ui,
@@ -591,6 +619,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 self.shell.justifier_reload_down(ui),
             );
         });
+        self.play_nav_sounds(&living_output.sounds);
+        for hook in std::mem::take(&mut living_output.hooks) {
+            output.commands.extend(self.living_room_hook(hook));
+        }
         if output.game_only {
             // Discard any fading popup meshes, but deliver the atlas updates
             // so the normal UI can resume on the next Escape.
