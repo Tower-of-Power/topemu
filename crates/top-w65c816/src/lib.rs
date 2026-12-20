@@ -783,13 +783,14 @@ mod memory;
 mod tests;
 
 pub use cpu::Cpu;
+pub mod disassemble;
 
 /// Classification of a single 65C816 bus or internal cycle (§8).
 ///
 /// Distinguishes valid-address transfers, dummy bus cycles, and internal
 /// operations so the hosting board (5A22 or SA-1) can apply exact wait states,
 /// open-bus rules, and `SingleStepTests/65816` pin assertions (`dpvremxl`).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[repr(u8)]
 pub enum CycleKind {
     /// Opcode fetch (`VDA = 1, VPA = 1, VPB = 1, RWB = 1`).
@@ -807,6 +808,7 @@ pub enum CycleKind {
     /// Emulation-mode 8-bit RMW dummy write of the unmodified value (`RWB = 0`; \[U-1500]).
     DummyWrite = 6,
     /// Internal operation with no memory access (`VDA = 0, VPA = 0, VPB = 1, RWB = 1`).
+    #[default]
     Internal = 7,
 }
 
@@ -823,7 +825,7 @@ pub enum Dormant {
 }
 
 /// One bus-cycle proposal emitted by the 65C816 core to the hosting board (§8).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct CycleProposal {
     /// Bus-cycle classification (`Valid*`, `Dummy*`, or `Internal`).
     pub kind: CycleKind,

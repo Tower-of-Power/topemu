@@ -9,3 +9,6 @@ description = "WDC W65C816S CPU core (SNES / Super Famicom 5A22 and SA-1) for To
 
 [lints]
 workspace = true
+
+[dependencies]
+top-state = { path = "../top-state" }

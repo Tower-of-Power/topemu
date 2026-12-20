@@ -744,3 +744,76 @@
 //! per D1). Per `docs/process/CLEAN-ROOM.md` and `#865`, the Stage 1 author
 //! (`gemini-4-neon`) may **not** implement `#941` (peripherals) or board-row
 //! wiring cuts (`#876`).
+
+use super::board::CpuStepping;
+use top_time::SnesTimebase;
+
+/// Named retail board configurations from §1 and ADR-0028 §7.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[repr(u8)]
+pub enum Board {
+    #[default]
+    Ntsc3Chip213 = 0,
+    NtscShvc111 = 1,
+    NtscShvc211 = 2,
+    Ntsc3Chip212 = 3,
+    Ntsc1Chip213 = 4,
+    NtscJr213 = 5,
+    Ntsc3Chip21332040 = 6,
+    Pal3Chip213 = 7,
+    Pal1Chip213 = 8,
+    Pal3Chip21332040 = 9,
+}
+
+impl Board {
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Ntsc3Chip213 => "ntsc-3chip-213",
+            Self::NtscShvc111 => "ntsc-shvc-111",
+            Self::NtscShvc211 => "ntsc-shvc-211",
+            Self::Ntsc3Chip212 => "ntsc-3chip-212",
+            Self::Ntsc1Chip213 => "ntsc-1chip-213",
+            Self::NtscJr213 => "ntsc-jr-213",
+            Self::Ntsc3Chip21332040 => "ntsc-3chip-213-32040",
+            Self::Pal3Chip213 => "pal-3chip-213",
+            Self::Pal1Chip213 => "pal-1chip-213",
+            Self::Pal3Chip21332040 => "pal-3chip-213-32040",
+        }
+    }
+
+    #[must_use]
+    pub const fn pal(self) -> bool {
+        matches!(
+            self,
+            Self::Pal3Chip213 | Self::Pal1Chip213 | Self::Pal3Chip21332040
+        )
+    }
+
+    #[must_use]
+    pub const fn clocks(self) -> SnesTimebase {
+        SnesTimebase::new(
+            self.pal(),
+            matches!(self, Self::Ntsc3Chip21332040 | Self::Pal3Chip21332040),
+        )
+    }
+
+    #[must_use]
+    pub const fn cpu(self) -> CpuStepping {
+        match self {
+            Self::NtscShvc111 => CpuStepping::SCpuRev1,
+            Self::NtscShvc211 | Self::Ntsc3Chip212 => CpuStepping::SCpuA,
+            Self::Ntsc1Chip213 | Self::NtscJr213 | Self::Pal1Chip213 => CpuStepping::SCpunA,
+            _ => CpuStepping::SCpuB,
+        }
+    }
+
+    #[must_use]
+    pub const fn ppu2_version(self) -> u8 {
+        match self {
+            Self::NtscShvc111 | Self::NtscShvc211 => 1,
+            Self::Ntsc3Chip212 => 2,
+            _ => 3,
+        }
+    }
+}

@@ -11,4 +11,27 @@
 //!   S-PPU1/S-PPU2 (`#808`), S-SMP/S-DSP (`#852`), and cartridges/MSU-1
 //!   (`#859`), followed by the family ADR (`#869`).
 
+pub mod board;
+pub mod cart;
 pub mod sys;
+
+mod debug;
+mod dma;
+mod io;
+mod machine;
+mod math;
+mod ppu;
+mod scheduler;
+mod state;
+
+#[cfg(test)]
+mod tests;
+
+pub use debug::{Beam, Memory, logical_access};
+pub use machine::{BusBeat, Machine, Scalars};
+pub use scheduler::{DebugObserver, DebugRequest, DebugStop, Resume, StopOutcome, StopReasons};
+pub use state::BootError;
+pub use sys::Board;
+
+/// Native SNES family marker for [`crate::System`].
+pub struct Snes;

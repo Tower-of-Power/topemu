@@ -29,6 +29,7 @@ mod ngp_condition;
 mod ngp_profiler;
 mod ngp_views;
 mod profiler;
+pub(crate) mod snes;
 mod source;
 mod trace;
 mod vdp_raster;

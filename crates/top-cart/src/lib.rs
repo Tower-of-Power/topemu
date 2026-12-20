@@ -171,6 +171,7 @@ mod pier_spi;
 #[cfg(feature = "board-exceptions")]
 mod profiles;
 pub mod sms;
+pub mod snes;
 mod transport;
 mod xband;
 
