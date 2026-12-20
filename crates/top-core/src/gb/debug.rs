@@ -41,6 +41,37 @@ use crate::{Composition, Execution, Play, Rewind, System};
 /// Maximum number of retained events in [`GbSharedObserver`]'s bounded log.
 pub const MAX_OBSERVED_EVENTS: usize = 16_384;
 
+/// Reserved rule ID reported by built-in Game Boy homebrew debug hooks (`ld b,b` / `ld d,d`).
+pub const HOMEBREW_RULE_ID: u64 = 0;
+
+/// Opt-in Game Boy homebrew debug hooks on [`GbSharedObserver`].
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash)]
+pub struct GbHomebrewHooks(u8);
+
+impl GbHomebrewHooks {
+    /// Both `ld b,b` breakpoints and `ld d,d` debug messages disabled.
+    pub const NONE: Self = Self(0);
+    /// Stop execution on SM83 `ld b,b` (`$40`) source breakpoints.
+    pub const LD_BB_BREAK: Self = Self(1 << 0);
+    /// Trigger structured `ld d,d` (`$52`) homebrew debug-message capture.
+    pub const LD_DD_MESSAGE: Self = Self(1 << 1);
+
+    #[must_use]
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    #[must_use]
+    pub const fn contains(self, other: Self) -> bool {
+        (self.0 & other.0) == other.0
+    }
+
+    #[must_use]
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+}
+
 /// Architectural memory region resolved for a Game Boy 16-bit bus address.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum GbMemoryRegion {
@@ -270,6 +301,14 @@ pub enum GbStopReason {
     FieldEnd {
         sequence: u64,
     },
+    /// Opt-in SM83 `ld b,b` (`$40`) source breakpoint.
+    HomebrewBreak {
+        banked: GbBankedAddress,
+    },
+    /// Opt-in SM83 `ld d,d` (`$52`) structured debug-message trigger.
+    HomebrewMessage {
+        banked: GbBankedAddress,
+    },
 }
 
 /// Exact site of a Game Boy debugger stop.
@@ -391,6 +430,7 @@ pub struct GbObserverMark {
 #[derive(Debug, Default)]
 pub struct GbSharedObserver {
     collectors: GbCollectorFlags,
+    homebrew_hooks: GbHomebrewHooks,
     exec_rules: Vec<GbWatchRule>,
     read_rules: Vec<GbWatchRule>,
     write_rules: Vec<GbWatchRule>,
@@ -424,11 +464,28 @@ impl GbSharedObserver {
     #[must_use]
     pub const fn is_active(&self) -> bool {
         !self.collectors.is_empty()
+            || !self.homebrew_hooks.is_empty()
             || !self.exec_rules.is_empty()
             || !self.read_rules.is_empty()
             || !self.write_rules.is_empty()
             || self.step.is_some()
             || self.frame_step.is_some()
+    }
+
+    #[must_use]
+    pub const fn homebrew_hooks(&self) -> GbHomebrewHooks {
+        self.homebrew_hooks
+    }
+
+    pub fn set_homebrew_hooks(&mut self, hooks: GbHomebrewHooks) {
+        if self.homebrew_hooks != hooks {
+            self.homebrew_hooks = hooks;
+            self.resume.retain(|key| key.rule_id != HOMEBREW_RULE_ID);
+        }
+    }
+
+    pub(super) const fn wants_homebrew_hooks(&self) -> bool {
+        !self.homebrew_hooks.is_empty()
     }
 
     #[must_use]
@@ -742,6 +799,30 @@ impl GbSharedObserver {
                 },
             );
         }
+    }
+
+    pub(super) fn on_homebrew_hook(
+        &mut self,
+        at: u64,
+        banked: GbBankedAddress,
+        completed_at: Option<u64>,
+        is_message: bool,
+    ) {
+        let reason = if is_message {
+            if !self.homebrew_hooks.contains(GbHomebrewHooks::LD_DD_MESSAGE) {
+                return;
+            }
+            GbStopReason::HomebrewMessage { banked }
+        } else {
+            if !self.homebrew_hooks.contains(GbHomebrewHooks::LD_BB_BREAK) {
+                return;
+            }
+            GbStopReason::HomebrewBreak { banked }
+        };
+        let occ = self.insn_occ.wrapping_sub(1);
+        let cut = completed_at.map_or(at, |edge| edge.saturating_add(1).max(at));
+        let site = GbStopSite::Exec { banked };
+        self.record_hit(site, at, cut, occ, HOMEBREW_RULE_ID, reason);
     }
 
     pub(super) fn on_opcode_fetched(&mut self, opcode: u8) {
