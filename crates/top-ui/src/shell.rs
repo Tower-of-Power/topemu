@@ -432,6 +432,15 @@ pub enum ShellCommand {
     /// Arrange the debugger workspace for a layout preset, opening it first
     /// (UX-A6). Developer view only: the command palette's Debug section.
     DebuggerPreset(crate::debugger::DebuggerPreset),
+    /// Show the living room (UX-D5, ADR-0024 §10): View → Living room and
+    /// the command palette. The host remembers whether the window was
+    /// fullscreen, goes fullscreen and keeps the selection and any running
+    /// session.
+    EnterLivingRoom,
+    /// Leave the living room for the desktop: its Home menu's Switch to
+    /// desktop (UX-D5). The host restores the window's earlier fullscreen
+    /// state and keeps the selection and any running session.
+    SwitchToDesktop,
 }
 
 fn is_function_key(key: egui::Key) -> bool {
@@ -2448,6 +2457,13 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
                 }
             }
             menu_item(ui, "Fullscreen", true, ShellCommand::ToggleFullscreen, out);
+            menu_item(
+                ui,
+                &t!("shell-menu-living-room"),
+                true,
+                ShellCommand::EnterLivingRoom,
+                out,
+            );
             self.capture_menu_item(ui, model.game.is_some());
             mars_view_menu(ui, model, out);
             if let Some(linked) = model.status.linked_gg {

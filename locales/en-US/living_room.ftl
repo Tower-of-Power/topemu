@@ -210,6 +210,8 @@ living-room-quick-quit = Quit game
 living-room-quick-pausing = Pausing…
 # Context: Living-room quick menu subtitle. $facts is the console, year and region line, possibly empty. Room: ~60 characters.
 living-room-quick-paused = Paused · { $facts }
+# Context: Living-room quick menu subtitle when the game has no console, year or region line. Room: ~20 characters.
+living-room-quick-paused-plain = Paused
 # Context: Living-room quick menu, label above the running game's name. Room: ~20 characters.
 living-room-quick-now-playing = Now playing
 # Context: Living-room quick menu: a save waits until the game runs again to be written. $number is the slot number. Room: ~60 characters.
@@ -240,3 +242,14 @@ living-room-quick-quit-title = Quit { $title }?
 living-room-quick-quit-message = Progress since your last save will be lost.
 # Context: Living-room answer that keeps the game running instead of quitting. Room: ~24 characters.
 living-room-quick-keep-playing = Keep playing
+
+## Home menu (UX-D5): Start on any living-room screen.
+
+# Context: Living-room top bar, the name of the menu the Start button opens. Room: ~16 characters.
+living-room-menu = Menu
+# Context: Living-room Home menu answer that leaves the living room for the desktop interface. Room: ~30 characters.
+living-room-menu-desktop = Switch to desktop
+# Context: Living-room Home menu answer that brings the game running in the background back. Room: ~30 characters.
+living-room-menu-return = Return to game
+# Context: Living-room Home menu answer that quits the application. Keep the brand as is. Room: ~30 characters.
+living-room-menu-quit = Quit TopEmu

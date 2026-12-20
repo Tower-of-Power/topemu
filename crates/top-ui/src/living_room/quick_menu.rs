@@ -50,6 +50,9 @@
 //!    preset back and forth.
 //! 9. One focus: each pass resets egui's own focus movement, so the
 //!    accessibility tree's focus is the focused row or tile.
+//! 10. Cues: moves, choices and steps back name their `NavSound`s as the
+//!     living room's own screens do (UX-D5); the host plays them only with
+//!     navigation sounds on.
 //!
 //! # References
 //!
@@ -69,8 +72,8 @@ use egui::{
 use top_i18n::t;
 
 use super::{
-    Direction, ItemKey, LivingRoom, LivingRoomHook, LivingRoomModel, LivingRoomOutput, Screen,
-    Shelf, ShelfKey, Target, TvFocus, home,
+    Direction, ItemKey, LivingRoom, LivingRoomHook, LivingRoomModel, LivingRoomOutput, NavSound,
+    Screen, Shelf, ShelfKey, Target, TvFocus, cue, cue_select, home,
     paint::{Tv, fit, float, token},
 };
 use crate::{
@@ -548,8 +551,12 @@ impl LivingRoom {
         let shelves = shelves(panel, inputs);
         self.focus.validate(&shelves);
         match action {
-            PadAction::QuickMenu => self.resume(out),
+            PadAction::QuickMenu => {
+                out.sounds.push(NavSound::Back);
+                self.resume(out);
+            }
             PadAction::Back => {
+                out.sounds.push(NavSound::Back);
                 if panel == QuickPanel::Root {
                     self.resume(out);
                 } else {
@@ -557,10 +564,12 @@ impl LivingRoom {
                 }
             }
             PadAction::Up => {
-                self.focus.step(Direction::Up, &shelves);
+                let moved = self.focus.step(Direction::Up, &shelves);
+                cue(out, moved);
             }
             PadAction::Down => {
-                self.focus.step(Direction::Down, &shelves);
+                let moved = self.focus.step(Direction::Down, &shelves);
+                cue(out, moved);
             }
             PadAction::Left | PadAction::Right => {
                 let forward = action == PadAction::Right;
@@ -568,6 +577,7 @@ impl LivingRoom {
                 if panel == QuickPanel::Display
                     && self.focus.target().map(|target| target.item) == shader
                 {
+                    out.sounds.push(NavSound::Select);
                     out.hooks.push(LivingRoomHook::CycleShader { forward });
                 } else {
                     let direction = if forward {
@@ -575,11 +585,18 @@ impl LivingRoom {
                     } else {
                         Direction::Left
                     };
-                    self.focus.step(direction, &shelves);
+                    let moved = self.focus.step(direction, &shelves);
+                    cue(out, moved);
                 }
             }
-            PadAction::Confirm => self.quick_confirm(panel, device, inputs, out),
-            PadAction::Details => self.quick_load(panel, inputs, out),
+            PadAction::Confirm => {
+                cue_select(out, self.focus.target().is_some());
+                self.quick_confirm(panel, device, inputs, out);
+            }
+            PadAction::Details => {
+                let loads = self.quick_load(panel, inputs, out);
+                cue_select(out, loads);
+            }
             _ => {}
         }
     }
@@ -649,14 +666,20 @@ impl LivingRoom {
         }
     }
 
-    /// West on a save state tile: load it and play.
-    fn quick_load(&mut self, panel: QuickPanel, inputs: Inputs<'_>, out: &mut LivingRoomOutput) {
+    /// West on a save state tile: load it and play. Returns whether it
+    /// loaded.
+    fn quick_load(
+        &mut self,
+        panel: QuickPanel,
+        inputs: Inputs<'_>,
+        out: &mut LivingRoomOutput,
+    ) -> bool {
         let Some(Target {
             item: ItemKey::Slot(slot),
             ..
         }) = self.focus.target()
         else {
-            return;
+            return false;
         };
         let game = inputs.game;
         let held = game.slots.get(slot.index()).is_some_and(Option::is_some);
@@ -664,7 +687,9 @@ impl LivingRoom {
             out.commands
                 .extend([ShellCommand::LoadSlot(slot), ShellCommand::CloseQuickMenu]);
             self.close_quick_menu();
+            return true;
         }
+        false
     }
 
     fn quick_choose(
@@ -942,7 +967,11 @@ fn draw_root(
             row
         })
         .collect();
-    let subtitle = t!("living-room-quick-paused", facts = view.facts);
+    let subtitle = if view.facts.is_empty() {
+        t!("living-room-quick-paused-plain")
+    } else {
+        t!("living-room-quick-paused", facts = view.facts)
+    };
     let clicked = list_panel(
         tv,
         view,

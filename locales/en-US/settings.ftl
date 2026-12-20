@@ -161,6 +161,19 @@ settings-video-vsync-timer = A timer paces the picture while a shader preset or 
 # Context: Video settings page, note under VSync when the display driver refused it. Room: one line.
 settings-video-vsync-unsupported = This display driver did not accept VSync, so a timer paces the picture.
 
+## Library page: the living room's preferences (UX-D5, ADR-0024 §10).
+
+# Context: Heading of the Library page section about the living room, the full-screen interface for a TV and a controller. Room: ~24 characters.
+settings-living-room-title = Living room
+# Context: Library page toggle: open the living room instead of the desktop when TopEmu starts. Room: ~32 characters.
+settings-living-room-start = Start in living room
+# Context: Help under "Start in living room". Room: ~160 characters.
+settings-living-room-start-help = TopEmu opens full screen on the living room. Its Home menu (Start button) switches to the desktop.
+# Context: Library page toggle: play short generated sounds when moving, selecting and going back in the living room. Room: ~32 characters.
+settings-living-room-sounds = Navigation sounds
+# Context: Help under "Navigation sounds". Room: ~160 characters.
+settings-living-room-sounds-help = Short tones for moving, selecting, going back and reaching an end, at the main volume.
+
 ## Per-system tabs (General, Video, Audio). Added in UX-A5.
 
 # Context: Settings, per-system tab: fold header over purist and developer options (console board, firmware, DAC profile, per-channel mutes). Closed in the Player view. Room: ~28 characters.

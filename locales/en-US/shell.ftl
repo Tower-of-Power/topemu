@@ -52,6 +52,8 @@ shell-menu-controls = Controls
 
 # Context: View menu item that hides every part of the interface but the game, for screen capture (OBS and the like). Escape brings it back. Room: ~32 characters.
 shell-menu-hide-interface = Hide interface (for capture)
+# Context: View menu item and command palette entry that switches to the living room, the full-screen interface for a TV and a controller (UX-D5). Room: ~24 characters.
+shell-menu-living-room = Living room
 
 ## Tools menu (UX-A2).
 

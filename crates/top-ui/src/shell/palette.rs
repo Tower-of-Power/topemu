@@ -403,6 +403,12 @@ impl Shell {
             true,
             ShellCommand::ToggleFullscreen,
         );
+        list.player(
+            View,
+            t!("shell-menu-living-room"),
+            true,
+            ShellCommand::EnterLivingRoom,
+        );
         list.add(
             View,
             Audience::Player,

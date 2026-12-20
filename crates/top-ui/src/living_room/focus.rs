@@ -43,6 +43,9 @@ pub enum Screen {
     /// The quick menu over the running game, or one of its panels
     /// (UX-D3). It sits over whatever screen launched the game.
     Quick(QuickPanel),
+    /// The Home menu that Start opens (UX-D5): Return to game, Switch to
+    /// desktop and Quit TopEmu.
+    Menu,
 }
 
 /// A shelf, by a stable data key.
@@ -299,6 +302,12 @@ impl TvFocus {
             root: FocusEntry::new(screen),
             above: Vec::new(),
         }
+    }
+
+    /// The root screen's entry: Home's, under any screen opened over it.
+    #[must_use]
+    pub fn root(&self) -> &FocusEntry {
+        &self.root
     }
 
     /// The front screen's entry.
