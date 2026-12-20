@@ -184,6 +184,7 @@ impl Put for VecPut {
 
 impl Core1Snapshot {
     /// Capture the full deterministic Core1 machine state at `cut`.
+    /// This NROM-only fixture panics on test stand-ins.
     #[must_use]
     pub(crate) fn capture(machine: &NesMachine, cut: Time) -> Self {
         let cart = machine.cart.nrom().expect("Core1 NROM snapshot");

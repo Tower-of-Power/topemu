@@ -122,6 +122,10 @@ pub trait NesBoardTrait {
 /// Four-screen wiring returns a flat 4 KiB offset. A Core1 four-screen board
 /// receives the selected 2 KiB window of its legacy 4 KiB snapshot block.
 #[must_use]
+#[allow(
+    clippy::cast_lossless,
+    reason = "From<u16> for usize is not const on stable Rust"
+)]
 pub const fn ciram_index(addr14: u16, mirroring: Mirroring) -> usize {
     let offset = addr14 & 0x0fff;
     let index = match mirroring {

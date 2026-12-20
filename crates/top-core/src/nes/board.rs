@@ -19,6 +19,11 @@ pub enum NesBoard {
 
 impl NesBoard {
     /// NROM image backing Core1 snapshots and configuration identity.
+    #[must_use]
+    #[allow(
+        clippy::single_match_else,
+        reason = "the wildcard exists only when test stand-ins are compiled"
+    )]
     pub(crate) const fn nrom(&self) -> Option<&NromCart> {
         match self {
             Self::Nrom(board) => Some(board),
@@ -27,6 +32,10 @@ impl NesBoard {
         }
     }
 
+    #[allow(
+        clippy::single_match_else,
+        reason = "the wildcard exists only when test stand-ins are compiled"
+    )]
     pub(crate) const fn nrom_mut(&mut self) -> Option<&mut NromCart> {
         match self {
             Self::Nrom(board) => Some(board),

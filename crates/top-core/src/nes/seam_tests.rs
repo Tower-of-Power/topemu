@@ -44,11 +44,11 @@ impl NesBoardTrait for StandInMmc3 {
     }
 
     fn write_ppu(&mut self, addr14: u16, value: u8, ciram: &mut [u8; 2048], _m2_cycle: u64) {
-        ciram[ciram_index(addr14, self.mirroring())] = value;
+        ciram[ciram_index(addr14, self.mirroring()) & 0x07ff] = value;
     }
 
     fn peek_ppu(&self, addr14: u16, ciram: &[u8; 2048]) -> u8 {
-        ciram[ciram_index(addr14, self.mirroring())]
+        ciram[ciram_index(addr14, self.mirroring()) & 0x07ff]
     }
 
     fn irq_asserted(&self) -> bool {
@@ -97,7 +97,7 @@ impl NesBoardTrait for StandInMmc5 {
     }
 
     fn write_ppu(&mut self, addr14: u16, value: u8, ciram: &mut [u8; 2048], _m2_cycle: u64) {
-        ciram[ciram_index(addr14, self.mirroring())] = value;
+        ciram[ciram_index(addr14, self.mirroring()) & 0x07ff] = value;
     }
 
     fn tick_m2(&mut self, m2_cycle: u64) {
@@ -121,7 +121,7 @@ impl NesBoardTrait for StandInMmc5 {
 
     fn peek_ppu(&self, addr14: u16, ciram: &[u8; 2048]) -> u8 {
         match addr14 {
-            0x0000..=0x1fff => ciram[ciram_index(addr14, self.mirroring())],
+            0x0000..=0x1fff => ciram[ciram_index(addr14, self.mirroring()) & 0x07ff],
             _ if addr14 & 0x03ff >= 0x03c0 => 0xe4,
             _ => 0x2a,
         }
@@ -132,6 +132,10 @@ impl NesBoardTrait for StandInMmc5 {
     }
 }
 
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "master enable, timer enable, repeat, and IRQ are independent signals"
+)]
 pub struct StandInFds {
     ram: Box<[u8]>,
     bios: Box<[u8]>,
@@ -180,7 +184,7 @@ impl NesBoardTrait for StandInFds {
     }
 
     fn write_ppu(&mut self, addr14: u16, value: u8, ciram: &mut [u8; 2048], _m2_cycle: u64) {
-        ciram[ciram_index(addr14, self.mirroring())] = value;
+        ciram[ciram_index(addr14, self.mirroring()) & 0x07ff] = value;
     }
 
     fn tick_m2(&mut self, m2_cycle: u64) {
@@ -214,7 +218,7 @@ impl NesBoardTrait for StandInFds {
     }
 
     fn peek_ppu(&self, addr14: u16, ciram: &[u8; 2048]) -> u8 {
-        ciram[ciram_index(addr14, self.mirroring())]
+        ciram[ciram_index(addr14, self.mirroring()) & 0x07ff]
     }
 
     fn mirroring(&self) -> Mirroring {

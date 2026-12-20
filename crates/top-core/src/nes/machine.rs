@@ -804,6 +804,7 @@ impl NesMachine {
     }
 
     #[cfg(test)]
+    #[must_use]
     pub(super) fn last_audio_strobe(&self) -> Option<AudioStrobe> {
         self.audio.last
     }
