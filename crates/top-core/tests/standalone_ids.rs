@@ -1010,10 +1010,11 @@ fn assert_tdo_chunk_layouts() {
     use top_arm::armv3::Arm60State;
     use top_clio::ClioState;
     use top_core::tdo::{
-        ARM_CHUNK, ARM_VERSION, BOARD_CHUNK, BOARD_VERSION, DRIVE_CHUNK, DRIVE_VERSION,
-        MeiDriveState, PBUS_CHUNK, PBUS_VERSION, Tdo, TdoBoardState, TdoMachine, TdoPbusState,
-        XBUS_CHUNK, XBUS_VERSION, XbusFabricState,
+        ARM_CHUNK, ARM_VERSION, AUDIO_CHUNK, AUDIO_VERSION, BOARD_CHUNK, BOARD_VERSION,
+        DRIVE_CHUNK, DRIVE_VERSION, MeiDriveState, PBUS_CHUNK, PBUS_VERSION, Tdo, TdoAudioState,
+        TdoBoardState, TdoMachine, TdoPbusState, XBUS_CHUNK, XBUS_VERSION, XbusFabricState,
     };
+    use top_dspp::DsppState;
     use top_madam::MadamState;
     use top_state::{Stateful, file};
 
@@ -1035,20 +1036,28 @@ fn assert_tdo_chunk_layouts() {
             top_clio::VERSION,
             file::layout::<ClioState>(),
         ),
+        (
+            top_dspp::CHUNK,
+            top_dspp::VERSION,
+            file::layout::<DsppState>(),
+        ),
         (XBUS_CHUNK, XBUS_VERSION, file::layout::<XbusFabricState>()),
         (DRIVE_CHUNK, DRIVE_VERSION, file::layout::<MeiDriveState>()),
         (PBUS_CHUNK, PBUS_VERSION, file::layout::<TdoPbusState>()),
+        (AUDIO_CHUNK, AUDIO_VERSION, file::layout::<TdoAudioState>()),
     ];
     assert_eq!(
         chunks,
         [
             (*b"TDOB", 2, 0x193e_2f31_8fe2_d0c3),
             (*b"ARM6", 1, 0x7b88_2cf7_8d4f_c8ee),
-            (*b"MADA", 3, 0x59e0_bb66_5714_f73b),
+            (*b"MADA", 4, 0xc16e_66ae_4072_f32f),
             (*b"CLIO", 2, 0x032c_bd80_c1f7_56b2),
+            (*b"DSPP", 1, 0x369f_b4a1_f2fa_564b),
             (*b"TXBS", 2, 0xdf34_da47_0354_c4ad),
             (*b"TDRV", 2, 0x884f_784e_5a55_4f33),
             (*b"TPBS", 2, 0x7da4_2e00_204b_0185),
+            (*b"TAUD", 1, 0x17e8_ffe5_7231_fdf9),
         ]
     );
 }
@@ -1073,7 +1082,7 @@ fn tdo_board_identity() {
 
     let base = boot(TdoConfig::stock(TdoProfile::Fz1Usa), rom_a.clone(), None);
     let base_id = base.tdo_state_identity();
-    assert_eq!(base_id.1, 5);
+    assert_eq!(base_id.1, 6);
 
     let pal = boot(
         TdoConfig::stock(TdoProfile::Fz10EuropeAnvil),

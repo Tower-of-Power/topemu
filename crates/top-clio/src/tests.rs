@@ -757,3 +757,73 @@ fn integrated_vdlp_scanline_hdelay_serial_window_and_v2_validation() {
     assert_eq!(pal.vdlp_h_start(), 144);
     assert!(pal.validate().is_ok());
 }
+
+#[test]
+fn dspp_host_helpers_sync_latches_irqs_and_audout_divider() {
+    use super::{DSPPGW_ERROR, DSPPGW_RUN, DSPPGW_SLEEP, DsppHostMirror, STOCK_AUDOUT_DIVIDER};
+
+    let mut clio = ntsc();
+    assert!(!clio.dma_active());
+    assert!(clio.arm_ctl());
+    clio.set_dma_active(true);
+    clio.set_arm_ctl(false);
+    assert!(clio.dma_active());
+    assert!(!clio.arm_ctl());
+    assert_eq!(clio.exp_ctl() & ((1 << 10) | (1 << 7)), 1 << 10);
+
+    assert!(!clio.audout_enabled());
+    write(&mut clio, 0x0024, 0xC002_0F0F);
+    assert!(clio.audout_enabled());
+    assert_eq!(clio.audout(), 0xC002_0F0F);
+    assert_eq!(clio.audout_xaclk_divider(), STOCK_AUDOUT_DIVIDER);
+    write(&mut clio, 0x0020, 0x0003);
+    assert_eq!(clio.audin(), 3);
+
+    write(&mut clio, 0x0050, 1 << 18);
+    assert!(clio.ei_dma_eol_mode(2));
+    assert!(!clio.ei_dma_eol_mode(1));
+    assert!(!clio.ei_dma_eol_mode(13));
+    write(&mut clio, 0x0304, 0x000F_1FFF);
+    assert_eq!(clio.audio_dma_enables(), 0x000F_1FFF);
+    clio.disable_dma_channel(2);
+    assert_eq!(clio.audio_dma_enables() & (1 << 2), 0);
+
+    clio.raise_dspp_irq();
+    clio.raise_ei_dma_irq(5);
+    clio.raise_eo_dma_irq(3);
+    assert_eq!(
+        clio.int0_pending_effective(),
+        (1 << 11) | (1 << 21) | (1 << 15)
+    );
+
+    clio.latch_badbits_priv();
+    clio.latch_dspp_error();
+    let mirror = DsppHostMirror {
+        semaphore: 0x0004_1234,
+        noise: 0x5678,
+        pc: 0x0042,
+        nr: 0x8380,
+        sleeping: true,
+        running: true,
+        interrupt_word: 0xBEEF,
+        reload: 400,
+        fifo_errors: (1 << 3) | (1 << 17),
+        ei_fifo_stat: [0x11; 13],
+        eo_fifo_stat: [0x12; 4],
+    };
+    clio.sync_dspp_host(&mirror);
+    assert_eq!(clio.peek_word(0x17d0), 0x0004_1234);
+    assert_eq!(clio.peek_word(0x17f0), 0x5678);
+    assert_eq!(clio.peek_word(0x17f4), 0x0042);
+    assert_eq!(clio.peek_word(0x17f8), 0x8380);
+    assert_eq!(clio.dspp_reload(), 400);
+    assert!(clio.dspp_running());
+    assert_eq!(
+        clio.dspp_gw() & (DSPPGW_ERROR | DSPPGW_SLEEP | DSPPGW_RUN),
+        DSPPGW_ERROR | DSPPGW_SLEEP | DSPPGW_RUN
+    );
+    assert_eq!(clio.badbits(), (1 << 20) | (1 << 3) | (1 << 17));
+    assert_eq!(clio.peek_word(0x0380), 0x11);
+    assert_eq!(clio.peek_word(0x03c0), 0x12);
+    assert_eq!(clio.int1_pending_effective() & 0x0700, 0x0700);
+}

@@ -6,12 +6,20 @@ use top_bus::{
     CycleKind, CycleStatus, Size,
     arm::{ArmEndian, extract_read},
 };
-use top_clio::{Clio, ClioReadOutcome, ClioWriteOutcome};
-use top_madam::{Madam, MadamBusRegion, PbusBeat, SAM_KEY, SAM_MEM_LEN, SportOutcome, abort, mctl};
+use top_clio::{
+    Clio, ClioReadOutcome, ClioWriteOutcome, DSPPGW_RESET, DSPPGW_RUN, DsppHostMirror,
+    DsppResetKind,
+};
+use top_dspp::Dspp;
+use top_madam::{
+    AudioDmaBeat, AudioDmaDirection, Madam, MadamBusRegion, PbusBeat, SAM_KEY, SAM_MEM_LEN,
+    SportOutcome, abort, mctl,
+};
 use top_state::{MemBlock, MemClass, MemId, Pod, StateError};
 use top_time::TdoTimebase;
 
 use super::{
+    audio::{TdoAudioState, TdoPcmCapture},
     config::{TdoConfig, TdoFirmware},
     nvram::format_empty,
     pbus_chain::TdoPbusState,
@@ -252,15 +260,20 @@ pub(crate) struct TdoBus {
     pub(crate) sam: MemBlock,
     pub(crate) madam: Madam,
     pub(crate) clio: Clio,
+    pub(crate) dspp: Dspp,
     pub(crate) xbus: XbusFabric,
     pub(crate) drive: MeiDrive,
     pub(crate) pbus: TdoPbusState,
+    pub(crate) audio: TdoAudioState,
+    pub(crate) pcm: TdoPcmCapture,
     pub(crate) firmware: TdoFirmware,
     pub(crate) config: TdoConfig,
     pub(crate) timebase: TdoTimebase,
     pub(crate) arm_period: u64,
     pub(crate) bus_period: u64,
+    pub(crate) dspp_period: u64,
     pub(crate) dot_period: u64,
+    pub(crate) output_pair: u64,
 }
 
 impl TdoBus {
@@ -286,7 +299,7 @@ impl TdoBus {
             Some(mounted) => MeiDrive::power_on_with_disc(mounted),
             None => MeiDrive::power_on(),
         };
-        Self {
+        let mut bus = Self {
             board: TdoBoardState::power_on(),
             dram: MemBlock::new(
                 MemId {
@@ -323,15 +336,151 @@ impl TdoBus {
             ),
             madam: Madam::power_on(asic.madam_revision()),
             clio: Clio::power_on(asic.clio_revision(), config.profile.clio_standard()),
+            dspp: Dspp::power_on(),
             xbus: XbusFabric::power_on(),
             drive,
             pbus: TdoPbusState::power_on(),
+            audio: TdoAudioState::power_on(timebase),
+            pcm: TdoPcmCapture::new(),
             firmware,
             config,
             timebase,
             arm_period: u64::from(arm_p),
             bus_period: u64::from(bus_p),
+            dspp_period: u64::from(timebase.dspp()),
             dot_period: u64::from(timebase.dot()),
+            output_pair: u64::from(timebase.output_pair()),
+        };
+        bus.sync_dspp_to_clio();
+        bus
+    }
+
+    /// Current `AUDWS` stereo sample interval in `TdoTimebase` ticks.
+    #[must_use]
+    pub(super) fn current_dac_period(&self) -> u64 {
+        if self.clio.audout_enabled() {
+            u64::from(self.clio.audout_xaclk_divider()) * u64::from(self.timebase.xaclk())
+        } else {
+            u64::from(self.timebase.cdda_pair())
+        }
+    }
+
+    /// Synchronizes CLIO's host-visible DSPP status registers and FIFO flags from `Dspp`.
+    pub(super) fn sync_dspp_to_clio(&mut self) {
+        let pipeline = self.dspp.peek_pipeline();
+        let ei_fifo_stat = core::array::from_fn(|ch| {
+            self.dspp
+                .peek_ei_status(ch)
+                .map_or(0, |status| status.to_le_bytes()[0])
+        });
+        let eo_fifo_stat = core::array::from_fn(|ch| {
+            self.dspp
+                .peek_eo_status(ch)
+                .map_or(0, |status| status.to_le_bytes()[0])
+        });
+        let mirror = DsppHostMirror {
+            semaphore: self.dspp.peek_semaphore(),
+            noise: self.dspp.peek_data(0xEA),
+            pc: pipeline.pc(),
+            nr: pipeline.nr(),
+            sleeping: pipeline.sleeping(),
+            running: self.dspp.running(),
+            interrupt_word: self.dspp.peek_eo(0x3EE),
+            reload: self.dspp.peek_eo(0x3EF),
+            fifo_errors: self.dspp.fifo_errors(),
+            ei_fifo_stat,
+            eo_fifo_stat,
+        };
+        self.clio.sync_dspp_host(&mirror);
+    }
+
+    /// Executes one committed MADAM CLIO audio DMA beat against physical RAM
+    /// (bypassing the ARM reset overlay) and returns the transferred 32-bit word.
+    pub(super) fn apply_audio_dma_beat(&mut self, beat: AudioDmaBeat) -> u32 {
+        let ch = usize::from(beat.channel);
+        let word = match beat.direction {
+            AudioDmaDirection::RamToDspp => {
+                let data = match pbus_ram(beat.address) {
+                    Some((TdoTarget::Dram, offset)) => read_be_word(self.dram.bytes(), offset),
+                    Some((TdoTarget::Vram, offset)) => read_be_word(self.vram.bytes(), offset),
+                    _ => 0,
+                };
+                let [b3, b2, b1, b0] = data.to_be_bytes();
+                let hi = u16::from_be_bytes([b3, b2]);
+                let lo = u16::from_be_bytes([b1, b0]);
+                let _ = self.dspp.push_ei(ch, hi);
+                let _ = self.dspp.push_ei(ch, lo);
+                if beat.eod {
+                    self.dspp.set_ei_end_of_dma(ch, true);
+                    self.clio.disable_dma_channel(beat.crc);
+                }
+                if beat.eol && self.clio.ei_dma_eol_mode(beat.channel) {
+                    self.clio.raise_ei_dma_irq(beat.channel);
+                }
+                data
+            }
+            AudioDmaDirection::DsppToRam => {
+                let hi = self.dspp.pop_eo(ch).unwrap_or(0);
+                let lo = self.dspp.pop_eo(ch).unwrap_or(0);
+                let data = (u32::from(hi) << 16) | u32::from(lo);
+                match pbus_ram(beat.address) {
+                    Some((TdoTarget::Dram, offset)) => {
+                        write_mem(&mut self.dram, offset, Size::Long, data);
+                    }
+                    Some((TdoTarget::Vram, offset)) => {
+                        write_mem(&mut self.vram, offset, Size::Long, data);
+                    }
+                    _ => {}
+                }
+                if beat.eol {
+                    self.clio.raise_eo_dma_irq(beat.channel);
+                }
+                if beat.eod {
+                    self.clio.disable_dma_channel(beat.crc);
+                }
+                data
+            }
+        };
+        self.sync_dspp_to_clio();
+        word
+    }
+
+    fn peek_dspp_eo_word(&self, offset: u32) -> Option<u32> {
+        if (0x3800..=0x39FC).contains(&offset) {
+            let base = 0x300 + u16::try_from((offset - 0x3800) >> 1).ok()?;
+            let hi = self.dspp.peek_eo(base);
+            let lo = self.dspp.peek_eo(base + 1);
+            Some((u32::from(hi) << 16) | u32::from(lo))
+        } else if (0x3C00..=0x3FFC).contains(&offset) {
+            let addr = 0x300 + u16::try_from((offset - 0x3C00) >> 2).ok()?;
+            Some(u32::from(self.dspp.peek_eo(addr)))
+        } else {
+            None
+        }
+    }
+
+    fn write_dspp_mem(&mut self, packed: bool, is_program: bool, offset: u32, value: u32) {
+        let [b3, b2, b1, b0] = value.to_be_bytes();
+        let hi = u16::from_be_bytes([b3, b2]);
+        let lo = u16::from_be_bytes([b1, b0]);
+        if is_program {
+            if packed {
+                if let Ok(base) = u16::try_from((offset >> 2) * 2) {
+                    self.dspp.write_n(base, hi);
+                    self.dspp.write_n(base.wrapping_add(1), lo);
+                }
+            } else if let Ok(addr) = u16::try_from(offset >> 2) {
+                self.dspp.write_n(addr, lo);
+            }
+        } else if packed && offset < 0x100 {
+            if let Ok(base) = u16::try_from((offset >> 2) * 2) {
+                self.dspp.write_ei(base, hi);
+                self.dspp.write_ei(base + 1, lo);
+            }
+        } else if !packed && offset < 0x200 {
+            if let Ok(addr) = u16::try_from(offset >> 2) {
+                self.dspp.write_ei(addr, lo);
+            }
         }
     }
 
@@ -680,6 +829,8 @@ impl TdoBus {
                 if (0x0540..=0x057C).contains(&offset) {
                     let dev_sel = self.clio.peek_word(0x0500).to_le_bytes()[0];
                     u32::from(self.xbus.peek_poll(&self.drive, dev_sel))
+                } else if let Some(word) = self.peek_dspp_eo_word(offset) {
+                    word
                 } else {
                     self.clio.peek_word(offset)
                 }
@@ -907,8 +1058,17 @@ impl TdoBus {
             self.madam.record_abort(abort::USER_MMIO);
             return (0, CycleStatus::BusError, None);
         }
+        if let Some(word) = self.peek_dspp_eo_word(offset) {
+            return (extract_be(word, size, addr), CycleStatus::Ok, None);
+        }
         match self.clio.read_word(offset) {
-            ClioReadOutcome::Value(word) => (extract_be(word, size, addr), CycleStatus::Ok, None),
+            ClioReadOutcome::Value(word) => {
+                if offset == 0x0024 {
+                    let dac_period = self.current_dac_period();
+                    self.audio.resync_dac_schedule(effect_tick, dac_period);
+                }
+                (extract_be(word, size, addr), CycleStatus::Ok, None)
+            }
             ClioReadOutcome::Xbus { op, dev_sel } => {
                 if !self.clio.dipir_allows_read(op, dev_sel) {
                     self.madam.record_abort(abort::CLIOT);
@@ -998,15 +1158,61 @@ impl TdoBus {
                 self.fence_xbus_dma();
                 self.clio.set_exint(self.xbus.exint_asserted(&self.drive));
             }
+            ClioWriteOutcome::FifoInit(mask) => {
+                for ch in 0..13 {
+                    if mask & (1 << ch) != 0 {
+                        self.dspp.reset_ei(ch);
+                    }
+                }
+                for ch in 0..4 {
+                    if mask & (1 << (16 + ch)) != 0 {
+                        self.dspp.reset_eo(ch);
+                    }
+                }
+                self.sync_dspp_to_clio();
+            }
+            ClioWriteOutcome::DsppReset(kind) => {
+                self.dspp.reset(kind == DsppResetKind::Full);
+                self.sync_dspp_to_clio();
+            }
+            ClioWriteOutcome::DsppSemaphore { value, ack_only } => {
+                if ack_only {
+                    self.dspp.acknowledge_semaphore();
+                } else {
+                    self.dspp.write_semaphore(value);
+                }
+                self.sync_dspp_to_clio();
+            }
+            ClioWriteOutcome::DsppMemWrite {
+                packed,
+                is_program,
+                offset: mem_offset,
+                value,
+            } => {
+                self.write_dspp_mem(packed, is_program, mem_offset, value);
+                self.sync_dspp_to_clio();
+            }
+            ClioWriteOutcome::DsppControl {
+                offset: ctrl_offset,
+                value,
+            } => {
+                if ctrl_offset == 0x17FC {
+                    if (value & DSPPGW_RESET) != 0 {
+                        self.dspp.reset(false);
+                    } else {
+                        self.dspp.set_running((value & DSPPGW_RUN) != 0);
+                    }
+                    self.sync_dspp_to_clio();
+                }
+            }
             ClioWriteOutcome::Done => {
+                if offset == 0x0024 {
+                    let dac_period = self.current_dac_period();
+                    self.audio.resync_dac_schedule(effect_tick, dac_period);
+                }
                 self.handle_clio_xbus_control(offset, data, effect_tick);
             }
-            ClioWriteOutcome::FifoInit(_)
-            | ClioWriteOutcome::DsppReset(_)
-            | ClioWriteOutcome::DsppSemaphore { .. }
-            | ClioWriteOutcome::DsppMemWrite { .. }
-            | ClioWriteOutcome::DsppControl { .. }
-            | ClioWriteOutcome::Unmapped => {}
+            ClioWriteOutcome::Unmapped => {}
         }
         self.update_video_setup_latch();
         CycleStatus::Ok

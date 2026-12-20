@@ -24,7 +24,7 @@ impl Put for ByteSink {
 #[test]
 fn cold_defaults_match_retail_board_spec() {
     assert_eq!(CHUNK, *b"MADA");
-    assert_eq!(VERSION, 3);
+    assert_eq!(VERSION, 4);
     assert_eq!(WINDOW_SIZE, 0x800);
 
     let green = Madam::power_on(MadamRevision::Green);
@@ -534,4 +534,133 @@ fn pbus_channel_eight_masks_alignment_and_only_advances_at_commits() {
     malformed.pbus_effect = Some(10);
     assert_eq!(madam.load_state(malformed), Err(StateError::InvalidScalar));
     assert_eq!(madam.state().pbus_effect(), None);
+}
+
+#[test]
+fn audio_dma_stack_reloads_clears_next_and_enforces_inter_burst_gap() {
+    use crate::{AUDIO_DMA_IDLE, AUDIO_INTER_BURST_B_TICKS, AudioDmaDirection, EO_CRC_BASE};
+
+    let mut madam = Madam::power_on(MadamRevision::Green);
+    // Program EI channel 0 (0x0400..=0x040C): NextAddr/NextLen first, then CurAddr/CurLen clears them.
+    madam.write_word(0x0408, 0x0001_0007);
+    madam.write_word(0x040C, 0x0000_000B);
+    assert_eq!(madam.peek_word(0x0408), 0x0001_0004);
+    assert_eq!(madam.peek_word(0x040C), 0x0000_0008);
+    madam.write_word(0x0400, 0x0300_1003);
+    assert_eq!(madam.peek_word(0x0400), 0x0000_1000);
+    assert_eq!(madam.peek_word(0x0408), 0);
+    madam.write_word(0x0404, 0x0000_0004);
+    assert_eq!(madam.peek_word(0x0404), 4);
+    assert_eq!(madam.peek_word(0x040C), 0);
+
+    // Program reload pair for auto-loop on EOL.
+    madam.write_word(0x0408, 0x0000_2000);
+    madam.write_word(0x040C, 0x0000_0000);
+
+    // Grant a 3-word burst at bus_period = 10.
+    assert!(madam.grant_audio_dma(0, 3, 20));
+    assert!(!madam.grant_pbus(20));
+
+    let b0 = madam.commit_audio_dma(20, 10).unwrap();
+    assert_eq!(
+        (
+            b0.crc,
+            b0.channel,
+            b0.direction,
+            b0.address,
+            b0.eol,
+            b0.eod,
+            b0.burst_complete
+        ),
+        (
+            0,
+            0,
+            AudioDmaDirection::RamToDspp,
+            0x1000,
+            false,
+            false,
+            false
+        )
+    );
+    assert_eq!(madam.state().audio_beats_left(), 2);
+    assert!(madam.grant_audio_continuation(40));
+
+    let b1 = madam.commit_audio_dma(40, 10).unwrap();
+    assert_eq!(
+        (b1.address, b1.eol, b1.eod, b1.burst_complete),
+        (0x1004, true, false, false)
+    );
+    // Auto-loop reloaded CurAddr/CurLen from NextAddr/NextLen.
+    assert_eq!(madam.peek_word(0x0400), 0x2000);
+    assert_eq!(madam.peek_word(0x0404), 0);
+    assert!(madam.grant_audio_continuation(60));
+
+    // Clear NextAddr before beat 3 so beat 3 hits EOD and completes the burst.
+    madam.write_word(0x0408, 0);
+    let b2 = madam.commit_audio_dma(60, 10).unwrap();
+    assert_eq!(
+        (b2.address, b2.eol, b2.eod, b2.burst_complete),
+        (0x2000, true, true, true)
+    );
+    assert_eq!(madam.peek_word(0x0404), COLD_PBUS_LEN);
+    assert!(madam.state().audio_cur_len_negative(0));
+    assert_eq!(madam.state().audio_channel(), AUDIO_DMA_IDLE);
+    assert_eq!(
+        madam.state().audio_gap_until(),
+        60 + AUDIO_INTER_BURST_B_TICKS * 10
+    );
+    assert!(!madam.grant_audio_dma(0, 1, 220));
+
+    // EO channel 2 (CRC 18, offset 0x0520) single-word EOD burst.
+    madam.write_word(0x0520, 0x0000_3000);
+    madam.write_word(0x0524, 0);
+    assert!(madam.grant_audio_dma(EO_CRC_BASE + 2, 1, 220));
+    let eo = madam.commit_audio_dma(220, 10).unwrap();
+    assert_eq!(
+        (
+            eo.crc,
+            eo.channel,
+            eo.direction,
+            eo.address,
+            eo.eol,
+            eo.eod,
+            eo.burst_complete
+        ),
+        (
+            18,
+            2,
+            AudioDmaDirection::DsppToRam,
+            0x3000,
+            true,
+            true,
+            true
+        )
+    );
+}
+
+#[test]
+fn audio_dma_validation_rejects_malformed_states() {
+    let madam = Madam::power_on(MadamRevision::Green);
+    let mutations: [fn(&mut MadamState); 4] = [
+        |s| s.audio_channel = 13,
+        |s| {
+            s.audio_channel = 0;
+            s.audio_beats_left = 4;
+            s.audio_effect = Some(100);
+        },
+        |s| {
+            s.audio_channel = 0;
+            s.audio_beats_left = 1;
+            s.audio_effect = None;
+        },
+        |s| s.audio_gap_until = u64::MAX,
+    ];
+    for mutate in mutations {
+        let mut bad = *madam.state();
+        mutate(&mut bad);
+        assert_eq!(
+            Madam::from_state(bad).err(),
+            Some(StateError::InvalidScalar)
+        );
+    }
 }

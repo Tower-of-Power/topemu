@@ -3,6 +3,8 @@
 
 use top_state::{Pod, StateError};
 
+use crate::audio_dma::AUDIO_DMA_IDLE;
+
 /// Cold retail `MSYSBits` value: 1 MiB VRAM (`[2:0] = 1`), 1 MiB DRAM set 0
 /// (`[4:3] = 1`), and 1 MiB DRAM set 1 (`[6:5] = 1`).
 pub const COLD_MSYSBITS: u32 = 0x0000_0029;
@@ -86,7 +88,7 @@ impl MadamRevision {
     }
 }
 
-/// Scalar block for the `MADA` chunk (`v3`, adding PBUS DMA, SPORT, and VDL DMA state).
+/// Scalar block for the `MADA` chunk (`v4`, adding PBUS DMA, SPORT, VDL DMA, and audio DMA state).
 /// Decode into a copy, then validate before replacing the running state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub struct MadamState {
@@ -156,6 +158,14 @@ pub struct MadamState {
     pub(crate) vdl_active: bool,
     #[id(33)]
     pub(crate) vdl_row_pixels: u16,
+    #[id(34)]
+    pub(crate) audio_channel: u8,
+    #[id(35)]
+    pub(crate) audio_beats_left: u8,
+    #[id(36)]
+    pub(crate) audio_effect: Option<u64>,
+    #[id(37)]
+    pub(crate) audio_gap_until: u64,
 }
 
 impl MadamState {
@@ -198,6 +208,10 @@ impl MadamState {
             vdl_hold: false,
             vdl_active: false,
             vdl_row_pixels: 0,
+            audio_channel: AUDIO_DMA_IDLE,
+            audio_beats_left: 0,
+            audio_effect: None,
+            audio_gap_until: 0,
         }
     }
 
@@ -222,6 +236,7 @@ impl MadamState {
             || (self.vdl_hold && self.vdl_lines_rem != 0)
             || (!self.vdl_active && (self.vdl_hold || self.vdl_lines_rem != 0))
             || self.vdl_row_pixels > 1024
+            || !self.valid_audio_dma()
         {
             return Err(StateError::InvalidScalar);
         }

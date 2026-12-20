@@ -6,20 +6,24 @@ use core::num::NonZeroU64;
 use top_arm::armv3::{Arm60, Arm60Config, Arm60Inputs, Arm60State};
 use top_bus::{
     Access, Apply, AsyncIn, Bus, Class, Cycle, CycleKind, CycleReq, CycleStatus, Event, Finish,
-    Limit, Master, MasterId, ProbeEvent, Received, SampleAt, Size, SourceId, Timing,
+    Limit, Master, MasterId, Observer, ProbeEvent, Received, Rewind, SampleAt, Size, SourceId,
+    Timing,
     arm::{ArmCycleKind, ArmMeta},
-    av::{FrameSink, PixelCode, Span},
+    av::{AudioSink, FrameSink, PixelCode, Span},
 };
 use top_clio::{Clio, VdlpDot};
+use top_dspp::{Dspp, FIFO_DEPTH};
 use top_madam::{
+    AUDIO_BURST_WORDS, AUDIO_INTER_BURST_B_TICKS, AudioDmaDirection, EO_CRC_BASE,
     MAX_VDL_ENTRY_WORDS, Madam, SAM_LINE_BYTES, SAM_PAGE_BYTES, SAM_PAGE_WORDS, SAM_SPORT_OFFSET,
     SAM_VDL_CURR_OFFSET, SAM_VDL_PREV_OFFSET, SportOutcome, VdlDmaSnapshot, VdlFetchRecord,
     VdlRowCapture, read_sam_row_pixel,
 };
-use top_state::{MachineIdentity, Synced};
+use top_state::{MachineIdentity, Slot, Synced};
 use top_time::{DomainId, TdoTimebase, Time};
 
 use super::{
+    audio::TdoAudioState,
     bus::{CpuTransfer, TdoBus, TdoTarget, pbus_ram},
     config::{TdoBootError, TdoConfig, TdoFirmware},
     pbus_chain::{TdoController, TdoPbusState},
@@ -28,12 +32,12 @@ use super::{
     xbus::{MeiDrive, TRAY_OP_CLOSE, TRAY_OP_CLOSE_EMPTY, TRAY_OP_OPEN, TdoDisc, XbusFabric},
 };
 use crate::{
-    System,
+    RunOutcome, System,
     exec::{Composition, Exec, Execution, Resource, ResourceTable, TableKind},
 };
 
-pub(super) const POLICY: &[u8] = b"tdo/epoch-5/tie-5";
-pub(super) const BEHAVIOUR_EPOCH: u32 = 5;
+pub(super) const POLICY: &[u8] = b"tdo/epoch-6/tie-6";
+pub(super) const BEHAVIOUR_EPOCH: u32 = 6;
 /// Observation master ID for the ARM60 CPU.
 pub const ARM_MASTER_ID: MasterId = 0;
 /// Physical bus master for MADAM's player-port DMA channel.
@@ -44,9 +48,11 @@ pub const XBUS_DMA_MASTER_ID: MasterId = 2;
 pub const MADAM_SPORT_MASTER_ID: MasterId = 3;
 /// Observation master ID for MADAM VDL / SAM video DMA reads.
 pub const MADAM_VDL_MASTER_ID: MasterId = 4;
+/// Physical bus master for MADAM's CLIO audio DMA channels (EI 0..=12, EO 0..=3).
+pub const AUDIO_DMA_MASTER_ID: MasterId = 5;
 
 pub(super) static TABLE: ResourceTable =
-    ResourceTable::exact::<5, { Resource::Global as usize + 1 }>(|seed| {
+    ResourceTable::exact::<6, { Resource::Global as usize + 1 }>(|seed| {
         top_state::xxh64(seed, POLICY)
     });
 static AUDIT_TABLE: ResourceTable = ResourceTable {
@@ -98,11 +104,15 @@ impl TdoMachine {
     }
 
     /// Computes the next strictly-or-equal non-dot event tick `<= horizon` where
-    /// any device (reset, CLIO timer visit, drive publication, PBUS, XBUS DMA,
-    /// or ARM60 phase) needs service.
+    /// any device (48 kHz audio output, reset, CLIO timer visit, drive
+    /// publication, DSPP/`AUDWS`, PBUS, audio DMA, XBUS DMA, or ARM60 phase)
+    /// needs service.
     fn next_non_dot_tick(&self, cursor: u64, horizon: u64) -> u64 {
         let board = &self.bus.board;
         let mut next = horizon;
+
+        next = next.min(self.bus.audio.next_output_tick(self.bus.output_pair));
+        next = next.min(self.bus.audio.next_dac_tick);
 
         if board.pending_soft_reset {
             next = next.min(board.soft_reset_at);
@@ -129,11 +139,17 @@ impl TdoMachine {
         {
             next = next.min(edge);
         }
+        if let Some(edge) = self.next_dspp_wakeup() {
+            next = next.min(edge);
+        }
 
         if let Some(edge) = self.bus.pbus.next_edge() {
             next = next.min(edge);
         }
         if let Some(edge) = self.next_pbus_dma_tick(cursor) {
+            next = next.min(edge);
+        }
+        if let Some(edge) = self.next_audio_dma_tick(cursor) {
             next = next.min(edge);
         }
 
@@ -157,6 +173,28 @@ impl TdoMachine {
         }
     }
 
+    fn dspp_is_quiescent(&self) -> bool {
+        if !self.bus.dspp.running() {
+            return true;
+        }
+        let pipeline = self.bus.dspp.peek_pipeline();
+        pipeline.sleeping()
+            && pipeline.compute_ticks_remaining() == 0
+            && !pipeline.writeback_pending()
+    }
+
+    fn next_dspp_wakeup(&self) -> Option<u64> {
+        let next_tick = self.bus.audio.dspp_next_tick;
+        if !self.dspp_is_quiescent() {
+            return Some(next_tick);
+        }
+        if !self.bus.dspp.audlock() && self.bus.dspp.peek_eo(0x3EF) != 0 {
+            let skip = u64::from(self.bus.dspp.peek_counter());
+            return Some(next_tick.saturating_add(skip.saturating_mul(self.bus.dspp_period)));
+        }
+        None
+    }
+
     fn next_arm_tick(&self) -> Option<u64> {
         let board = &self.bus.board;
         if board.reset_pending_arm {
@@ -178,11 +216,191 @@ impl TdoMachine {
         (madam.pbus_requested()
             && self.bus.pbus.next_edge().is_none()
             && !self.bus.board.arm_swap_locked)
-            .then_some(cursor.max(self.bus.board.in_flight_end))
+            .then_some(
+                cursor
+                    .max(self.bus.board.in_flight_end)
+                    .max(madam.audio_effect().unwrap_or(0)),
+            )
     }
 
-    /// Advance the serial wire, then service a held or newly eligible grant.
-    fn service_pbus<B: Exec>(&mut self, run: &mut Execution<'_, B>, at: u64) {
+    fn next_audio_dma_tick(&self, cursor: u64) -> Option<u64> {
+        let madam = self.bus.madam.state();
+        if let Some(effect) = madam.audio_effect() {
+            return Some(effect);
+        }
+        if self.bus.board.arm_swap_locked {
+            return None;
+        }
+        let slot_free = cursor
+            .max(self.bus.board.in_flight_end)
+            .max(madam.pbus_effect().unwrap_or(0));
+        if madam.audio_beats_left() > 0 {
+            return Some(slot_free);
+        }
+        let eligible = self.bus.dspp.fifo_dma_requests() & self.bus.clio.audio_dma_enables();
+        (eligible != 0).then_some(slot_free.max(madam.audio_gap_until()))
+    }
+
+    fn step_dspp_tick(&mut self, audws_falling: bool) {
+        let pre_counts: [u8; 13] = core::array::from_fn(|ch| {
+            self.bus
+                .dspp
+                .peek_ei_status(ch)
+                .map_or(0, |status| (status & 0x0F).to_le_bytes()[0])
+        });
+        let events = self.bus.dspp.tick(audws_falling);
+        if events.frame.is_some_and(|frame| frame.overrun) {
+            self.bus.clio.latch_dspp_error();
+        }
+        if events.interrupt.is_some() {
+            self.bus.clio.raise_dspp_irq();
+        }
+        for (ch, &pre) in pre_counts.iter().enumerate() {
+            let status = self.bus.dspp.peek_ei_status(ch).unwrap_or(0);
+            let channel = u8::try_from(ch).unwrap_or(0);
+            if pre != 0 && (status & 0x2F) == 0x20 && !self.bus.clio.ei_dma_eol_mode(channel) {
+                self.bus.clio.raise_ei_dma_irq(channel);
+            }
+        }
+        self.bus.audio.dspp_next_tick = self
+            .bus
+            .audio
+            .dspp_next_tick
+            .saturating_add(self.bus.dspp_period);
+    }
+
+    fn catch_up_dspp_before(&mut self, limit: u64) {
+        let mut stepped = false;
+        while self.bus.audio.dspp_next_tick < limit {
+            self.step_dspp_tick(false);
+            stepped = true;
+        }
+        if stepped {
+            self.bus.sync_dspp_to_clio();
+        }
+    }
+
+    fn advance_dspp_and_audws(&mut self, at: u64) {
+        self.catch_up_dspp_before(at);
+        let audws_due = at == self.bus.audio.next_dac_tick;
+        let x25m_due = at == self.bus.audio.dspp_next_tick;
+        if x25m_due {
+            let audws_edge = audws_due && self.bus.clio.audout_enabled();
+            self.step_dspp_tick(audws_edge);
+            if audws_due {
+                let sample = if self.bus.clio.audout_enabled() {
+                    self.bus.dspp.peek_pcm()
+                } else {
+                    [0; 2]
+                };
+                let dac_period = self.bus.current_dac_period();
+                self.bus.audio.push_dac_sample(at, dac_period, sample);
+            }
+            self.bus.sync_dspp_to_clio();
+        } else if audws_due {
+            if self.bus.clio.audout_enabled()
+                && self
+                    .bus
+                    .dspp
+                    .audws_falling_edge()
+                    .is_some_and(|frame| frame.overrun)
+            {
+                self.bus.clio.latch_dspp_error();
+            }
+            let sample = if self.bus.clio.audout_enabled() {
+                self.bus.dspp.peek_pcm()
+            } else {
+                [0; 2]
+            };
+            let dac_period = self.bus.current_dac_period();
+            self.bus.audio.push_dac_sample(at, dac_period, sample);
+            self.bus.sync_dspp_to_clio();
+        }
+    }
+
+    fn audio_channel_has_word(&self, crc: u8) -> bool {
+        if crc >= EO_CRC_BASE {
+            let ch = usize::from(crc - EO_CRC_BASE);
+            let count = self.bus.dspp.peek_eo_status(ch).unwrap_or(0) & 0x0F;
+            count >= 1
+        } else {
+            let ch = usize::from(crc);
+            let count = self.bus.dspp.peek_ei_status(ch).unwrap_or(0) & 0x0F;
+            count <= u16::from(FIFO_DEPTH) - 2
+        }
+    }
+
+    fn audio_burst_words(&self, crc: u8) -> u8 {
+        if crc >= EO_CRC_BASE {
+            let ch = usize::from(crc - EO_CRC_BASE);
+            let count = (self.bus.dspp.peek_eo_status(ch).unwrap_or(0) & 0x0F).to_le_bytes()[0];
+            count.div_ceil(2).min(AUDIO_BURST_WORDS)
+        } else {
+            let ch = usize::from(crc);
+            let count = (self.bus.dspp.peek_ei_status(ch).unwrap_or(0) & 0x0F).to_le_bytes()[0];
+            (FIFO_DEPTH.saturating_sub(count) / 2).min(AUDIO_BURST_WORDS)
+        }
+    }
+
+    fn arbitrate_audio_dma(&mut self, at: u64) {
+        let bus_period = self.bus.bus_period;
+        let effect = at.saturating_add(2 * bus_period);
+        let gap_until = at
+            .saturating_add(AUDIO_INTER_BURST_B_TICKS.saturating_mul(bus_period))
+            .min(u64::MAX - 1);
+
+        if self.bus.madam.state().audio_beats_left() > 0 {
+            let crc = self.bus.madam.state().audio_channel();
+            let enabled = (self.bus.clio.audio_dma_enables() & (1 << u32::from(crc))) != 0;
+            if enabled && self.bus.madam.state().audio_cur_len_negative(crc) {
+                let is_eo = crc >= EO_CRC_BASE;
+                self.bus.clio.latch_badbits_nfw(crc, is_eo);
+                if is_eo {
+                    self.bus.dspp.clear_eo_flush(usize::from(crc - EO_CRC_BASE));
+                }
+                self.bus.madam.finish_audio_burst(gap_until);
+                self.bus.sync_dspp_to_clio();
+                return;
+            }
+            if enabled && self.audio_channel_has_word(crc) {
+                let granted = self.bus.madam.grant_audio_continuation(effect);
+                debug_assert!(granted);
+            } else {
+                self.bus.madam.finish_audio_burst(gap_until);
+            }
+            return;
+        }
+
+        if at < self.bus.madam.state().audio_gap_until() {
+            return;
+        }
+
+        let mut eligible = self.bus.dspp.fifo_dma_requests() & self.bus.clio.audio_dma_enables();
+        while eligible != 0 {
+            let bit = eligible.trailing_zeros();
+            let crc = u8::try_from(bit).unwrap_or(0);
+            eligible &= !(1 << bit);
+            let is_eo = crc >= EO_CRC_BASE;
+            if self.bus.madam.state().audio_cur_len_negative(crc) {
+                self.bus.clio.latch_badbits_nfw(crc, is_eo);
+                if is_eo {
+                    self.bus.dspp.clear_eo_flush(usize::from(crc - EO_CRC_BASE));
+                }
+                self.bus.sync_dspp_to_clio();
+                continue;
+            }
+            let words = self.audio_burst_words(crc);
+            if words != 0 {
+                let granted = self.bus.madam.grant_audio_dma(crc, words, effect);
+                debug_assert!(granted);
+                return;
+            }
+        }
+    }
+
+    /// Advance the PBUS wire, commit held PBUS or CLIO audio DMA beats, and
+    /// arbitrate a free RAM slot (PBUS channel 8 > CLIO audio > fresh ARM60).
+    fn service_dma<B: Exec>(&mut self, run: &mut Execution<'_, B>, at: u64) {
         self.bus
             .pbus
             .advance(at, u64::from(self.bus.timebase.dspp()));
@@ -212,13 +430,51 @@ impl TdoMachine {
                     at,
                 });
             }
+        } else if let Some(beat) = self.bus.madam.commit_audio_dma(at, self.bus.bus_period) {
+            let data = self.bus.apply_audio_dma_beat(beat);
+            if B::OBSERVED && pbus_ram(beat.address).is_some() {
+                let (class, written, sampled, kind) = match beat.direction {
+                    AudioDmaDirection::RamToDspp => (Class::Observe, 0, data, CycleKind::Read),
+                    AudioDmaDirection::DsppToRam => (Class::Change, data, 0, CycleKind::Write),
+                };
+                run.apply(
+                    Resource::Board as u16,
+                    &Apply {
+                        source: SourceId::Master(AUDIO_DMA_MASTER_ID),
+                        class,
+                        at: Time::tdo(at),
+                        order: 4,
+                        addr: beat.address,
+                        written,
+                        sampled,
+                        status: CycleStatus::Ok,
+                    },
+                );
+                run.probe(&ProbeEvent::After {
+                    master: AUDIO_DMA_MASTER_ID,
+                    addr: beat.address,
+                    size: Size::Long,
+                    pc: None,
+                    data,
+                    kind,
+                    at,
+                });
+            }
         }
-        if self.next_pbus_dma_tick(at) == Some(at) && !self.bus.board.in_flight_active {
+        if self.bus.board.in_flight_active
+            || at < self.bus.board.in_flight_end
+            || self.bus.board.arm_swap_locked
+            || self.bus.madam.state().active_dma_effect().is_some()
+        {
+            return;
+        }
+        if self.next_pbus_dma_tick(at) == Some(at) {
             let effect = at + 2 * self.bus.bus_period;
-            debug_assert!(self.bus.madam.state().pbus_effect().is_none());
             let granted = self.bus.madam.grant_pbus(effect);
             debug_assert!(granted);
+            return;
         }
+        self.arbitrate_audio_dma(at);
     }
 
     /// Advances CLIO B-clock timers up to `at` (inclusive when `inclusive` is
@@ -381,6 +637,7 @@ impl TdoMachine {
             if events.pcsc {
                 self.bus.madam.on_pcsc();
                 if events.watchdog_reset {
+                    self.catch_up_dspp_before(at);
                     self.apply_reset_at(at, true);
                 } else {
                     if events.field_end {
@@ -434,16 +691,21 @@ impl TdoMachine {
             self.bus.clio.watchdog_reset();
             self.bus.madam.soft_reset();
             self.bus.madam.on_field_end();
+            self.bus.dspp = Dspp::power_on();
             self.bus.xbus.soft_reset();
             self.bus.board.pending_soft_reset = false;
+            let dac_period = self.bus.current_dac_period();
+            self.bus.audio.resync_dac_schedule(at, dac_period);
         } else {
             let clear_dipir = self.bus.board.soft_reset_clear_dipir;
             self.bus.clio.soft_reset(clear_dipir);
             self.bus.madam.soft_reset();
+            self.bus.dspp.set_running(false);
             self.bus.xbus.soft_reset();
             self.bus.board.pending_soft_reset = false;
             self.bus.board.soft_reset_clear_dipir = false;
         }
+        self.bus.sync_dspp_to_clio();
         self.bus.pbus.reset_link();
         self.bus.board.overlay_active = true;
         self.bus.board.in_flight_active = false;
@@ -502,15 +764,22 @@ impl TdoMachine {
             let next = next_other.min(next_dot);
             if next >= run.stop_at {
                 // No further discrete event inside [cursor, run.stop_at):
-                // sync partial B-clock timer phase strictly before stop_at.
+                // sync partial B-clock timer and DSPP counts strictly before stop_at.
                 self.advance_clio_timers_to(run.stop_at, false);
+                self.catch_up_dspp_before(run.stop_at);
                 break;
             }
             let at = next.max(cursor);
 
-            // Step 1: deferred soft reset and scheduled host tray/media changes
-            // due at `at` apply before autonomous device work (ADR-0026 step 1).
+            // Step 1: close preceding held audio coverage through `at`, then apply
+            // deferred soft reset and scheduled host tray/media changes due at `at`
+            // before autonomous device work (ADR-0026 step 1).
+            if self.bus.audio.next_output_tick(self.bus.output_pair) == at {
+                let frame = self.bus.audio.emit_sample(at);
+                self.bus.pcm.record(frame);
+            }
             if self.bus.board.pending_soft_reset && self.bus.board.soft_reset_at <= at {
+                self.catch_up_dspp_before(at);
                 self.apply_reset_at(at, false);
             }
             if self.bus.drive.apply_due_tray(at) {
@@ -534,7 +803,8 @@ impl TdoMachine {
                     .capture_beam(&self.bus.clio, self.bus.timebase);
             }
 
-            // Step 3: publish due drive status/sectors/audio for surviving generation.
+            // Step 3: publish due drive status/sectors/audio for surviving generation,
+            // then advance DSPP X25M ticks and AUDWS frame/DAC edges before MADAM DMA.
             let timebase = self.bus.timebase;
             self.bus
                 .drive
@@ -542,9 +812,11 @@ impl TdoMachine {
             self.bus
                 .clio
                 .set_exint(self.bus.xbus.exint_asserted(&self.bus.drive));
+            self.advance_dspp_and_audws(at);
 
-            // Step 4: commit granted PBUS work and XBUS DMA beats ahead of ARM.
-            self.service_pbus(run, at);
+            // Step 4: commit granted MADAM DMA (PBUS ch 8 and CLIO audio channels),
+            // arbitrate free RAM slots, and step XBUS DMA beats ahead of ARM60.
+            self.service_dma(run, at);
             self.step_xbus_dma(run, at);
 
             // Step 5: run ARM60 phases due at `at` (granted strobe, in-cycle sample,
@@ -630,7 +902,7 @@ impl<X: Exec> Bus for TdoArmBus<'_, '_, X> {
                 end: Some(board.in_flight_end),
             });
         }
-        if let Some(effect) = self.bus.madam.state().pbus_effect() {
+        if let Some(effect) = self.bus.madam.state().active_dma_effect() {
             self.bus.board.arm_retry_at = Some(effect);
             return Access::Posted;
         }
@@ -1237,6 +1509,38 @@ impl System<Tdo> {
     #[must_use]
     pub const fn tdo_clio(&self) -> &Clio {
         &self.machine.sys.bus.clio
+    }
+
+    /// Passive read-only view of the embedded DSPP core.
+    #[must_use]
+    pub const fn tdo_dspp(&self) -> &Dspp {
+        &self.machine.sys.bus.dspp
+    }
+
+    /// Passive read-only view of the canonical 48 kHz audio resampler (`TAUD`).
+    #[must_use]
+    pub const fn tdo_audio(&self) -> &TdoAudioState {
+        &self.machine.sys.bus.audio
+    }
+
+    /// Advances to `target` under `exec` and emits canonical 48 kHz stereo PCM
+    /// (`SourceId::TdoClio`) into `sink` upon reaching `target`.
+    pub fn tdo_run_until_audio<X: Exec>(
+        &mut self,
+        exec: &mut X,
+        target: Time,
+        recovery: &mut Slot<TdoMachine>,
+        sink: &mut impl AudioSink,
+    ) -> RunOutcome<<X::Obs as Observer>::Reason>
+    where
+        X::Obs: Rewind,
+    {
+        let first = self.machine.sys.bus.audio.output_index;
+        self.machine.sys.bus.pcm.arm(first);
+        let outcome = self.run_until(exec, target, recovery);
+        let keep = matches!(outcome, RunOutcome::Reached(_));
+        self.machine.sys.bus.pcm.finish(keep, sink);
+        outcome
     }
 
     /// Returns whether the reset ROM overlay is currently active.
