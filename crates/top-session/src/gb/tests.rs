@@ -373,3 +373,116 @@ fn split_flash_import_preserves_both_arrays_in_the_confirmed_format() {
     assert_eq!(save.flash, flash);
     assert!(!save.sector_zero_protected);
 }
+
+fn boot_camera_rom() -> GbSession {
+    let mut rom = vec![0; 0x8000];
+    rom[0x147] = 0xfc;
+    rom[0x149] = 4; // 128 KiB battery SRAM
+    rom[0x100..0x103].copy_from_slice(&[0xc3, 0x50, 0x01]); // JP $0150
+    let program: &[u8] = &[
+        0x3e, 0x10, 0xea, 0x00, 0x40, // LD A,$10; LD ($4000),A (map CAM regs)
+        0x3e, 0x1f, 0xea, 0x01, 0xa0, // LD A,$1F; LD ($A001),A (gain=31, N=0)
+        0x3e, 0x08, 0xea, 0x02, 0xa0, // LD A,$08; LD ($A002),A (exp_hi=$08)
+        0xaf, 0xea, 0x03, 0xa0, // XOR A; LD ($A003),A (exp_lo=$00)
+        0xea, 0x04, 0xa0, // LD ($A004),A (no invert/edge)
+        0x21, 0x06, 0xa0, // LD HL,$A006
+        0x06, 0x10, // LD B,16
+        0x3e, 0x40, 0x22, // LD A,64; LD (HL+),A
+        0x3e, 0x80, 0x22, // LD A,128; LD (HL+),A
+        0x3e, 0xc0, 0x22, // LD A,192; LD (HL+),A
+        0x05, 0x20, 0xf4, // DEC B; JR NZ,-12
+        0x3e, 0x01, 0xea, 0x00, 0xa0, // LD A,1; LD ($A000),A (start capture)
+        0xfa, 0x00, 0xa0, // LD A,($A000)
+        0xe6, 0x01, // AND 1
+        0x20, 0xf9, // JR NZ,-7
+        0xaf, 0xea, 0x00, 0x40, // XOR A; LD ($4000),A (SRAM bank 0)
+        0x18, 0xfe, // JR -2
+    ];
+    rom[0x150..0x150 + program.len()].copy_from_slice(program);
+    rom[0x14d] = rom[0x134..0x14d]
+        .iter()
+        .fold(0u8, |sum, &byte| sum.wrapping_sub(byte).wrapping_sub(1));
+    GbSession::boot(
+        GbConfig::dmg_handover(),
+        rom.into_boxed_slice(),
+        NonZeroU64::MIN,
+    )
+    .unwrap()
+}
+
+fn camera_test_frame(bias: u8) -> Box<[u8; GB_CAMERA_PIXELS]> {
+    let mut pixels = Box::new([0u8; GB_CAMERA_PIXELS]);
+    for y in 0..112usize {
+        for x in 0..128usize {
+            let band = [20u8, 100, 180, 255][(x / 32) & 3];
+            pixels[y * 128 + x] = band.saturating_add(bias);
+        }
+    }
+    pixels
+}
+
+#[test]
+fn pocket_camera_capture_is_deterministic_across_split_and_movie_replay() {
+    let frame_a = camera_test_frame(0);
+    let frame_b = camera_test_frame(60);
+
+    let mut record = boot_camera_rom();
+    record.begin_movie().unwrap();
+    record.push_camera_frame(frame_a.clone()).unwrap();
+    for _ in 0..5 {
+        run(&mut record, ExecutionPhase::Retained);
+    }
+    let movie = record.finish_movie().unwrap();
+    assert!(!record.system().gb_cart().camera_capturing());
+    let tiles_a = record.system().gb_cart().ram_bytes()[0x0100..0x0f00].to_vec();
+    assert!(tiles_a.iter().any(|&b| b != 0xff));
+    assert!(tiles_a.iter().any(|&b| b != 0x00));
+    let save_write = record.take_save_write().unwrap();
+    assert_eq!(save_write.bytes().len(), 131_072);
+    assert_eq!(&save_write.bytes()[0x0100..0x0f00], tiles_a.as_slice());
+
+    // Split run with checkpoint/restore matches unbroken run identically.
+    let mut split = boot_camera_rom();
+    split.push_camera_frame(frame_a).unwrap();
+    assert_eq!(split.advance_to(Time::gb(12_022)).unwrap(), None);
+    let mut checkpoint = split.checkpoint().unwrap();
+    for _ in 0..5 {
+        run(&mut split, ExecutionPhase::Retained);
+    }
+    assert_eq!(evidence(&mut split), evidence(&mut record));
+    assert_eq!(
+        &split.system().gb_cart().ram_bytes()[0x0100..0x0f00],
+        tiles_a.as_slice()
+    );
+    split.restore_checkpoint(&mut checkpoint).unwrap();
+    for _ in 0..5 {
+        run(&mut split, ExecutionPhase::Retained);
+    }
+    assert_eq!(evidence(&mut split), evidence(&mut record));
+
+    // Movie replay reproduces the exact state, digests, and captured SRAM tiles.
+    let mut replay = boot_camera_rom();
+    movie.restore_start(&mut replay).unwrap();
+    let mut cursor = 0;
+    movie.replay_due(&mut replay, &mut cursor).unwrap();
+    assert_eq!(cursor, 1);
+    for _ in 0..5 {
+        run(&mut replay, ExecutionPhase::Replay);
+    }
+    assert_eq!(evidence(&mut replay), evidence(&mut record));
+    assert_eq!(
+        &replay.system().gb_cart().ram_bytes()[0x0100..0x0f00],
+        tiles_a.as_slice()
+    );
+
+    // Distinct host input frame produces distinct captured SRAM output.
+    let mut other = boot_camera_rom();
+    other.push_camera_frame(frame_b).unwrap();
+    for _ in 0..5 {
+        run(&mut other, ExecutionPhase::Retained);
+    }
+    assert_ne!(
+        &other.system().gb_cart().ram_bytes()[0x0100..0x0f00],
+        tiles_a.as_slice()
+    );
+}

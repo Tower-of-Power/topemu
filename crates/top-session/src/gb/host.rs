@@ -79,7 +79,10 @@ impl CoreSession for GbSession {
             }
             return self.set_option(key, value);
         }
-        if matches!(event.kind, HostEventKind::GbCameraFrame { .. }) && self.movie.is_none() {
+        if matches!(event.kind, HostEventKind::GbCameraFrame { .. })
+            && self.movie.is_none()
+            && self.system.gb_cart().config().mapper != top_core::gb::MapperKind::Camera
+        {
             return Err(EventError::Unsupported);
         }
         self.dispatch(at, &event.kind)?;

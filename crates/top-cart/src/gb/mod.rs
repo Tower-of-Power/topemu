@@ -433,7 +433,7 @@ impl MapperKind {
     pub const fn tier2(self) -> bool {
         matches!(
             self,
-            Self::Mbc6 | Self::Huc1 | Self::Huc3 | Self::Tama5 | Self::Mmm01
+            Self::Mbc6 | Self::Camera | Self::Huc1 | Self::Huc3 | Self::Tama5 | Self::Mmm01
         ) || self.is_unlicensed_tier2()
     }
 

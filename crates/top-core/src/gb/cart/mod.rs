@@ -520,6 +520,9 @@ pub struct GbCartScalars {
     mmm01: mmm01::Registers,
     #[id(13)]
     unlicensed: unlicensed::Registers,
+    // ID 14 is reserved for MBC7 (#807).
+    #[id(15)]
+    camera: camera::CameraRegs,
 }
 
 impl GbCartScalars {
@@ -538,6 +541,7 @@ impl GbCartScalars {
             mbc6: mbc6::Registers::default(),
             mmm01: mmm01::Registers::default(),
             unlicensed: unlicensed::Registers::cold(mapper),
+            camera: camera::CameraRegs::cold(),
         }
     }
 
@@ -591,6 +595,10 @@ impl GbCartScalars {
             self.mmm01.valid()
         } else {
             self.mmm01 == cold.mmm01
+        }) && (if expected == MapperKind::Camera {
+            self.camera.valid()
+        } else {
+            self.camera == cold.camera
         }) && self.unlicensed.valid(expected)
     }
 }
@@ -770,7 +778,7 @@ impl GbCart {
                 found: bytes.len(),
             });
         }
-        let ram = (config.ram_bytes != 0).then(|| {
+        let ram = (config.ram_bytes != 0 || config.mapper == MapperKind::Camera).then(|| {
             MemBlock::new(
                 ram_id,
                 if config.battery {
@@ -778,13 +786,15 @@ impl GbCart {
                 } else {
                     MemClass::Volatile
                 },
-                // Keep both MBC6 arrays in the cartridge memory instance so
-                // board snapshots capture pending flash and SRAM together.
+                // Keep mapper-local volatile/flash staging in the cartridge
+                // memory instance so board snapshots capture them with SRAM.
                 config.ram_bytes
-                    + if config.mapper == MapperKind::Mbc6 {
-                        resolver::MBC6_FLASH_BYTES + resolver::MBC6_HIDDEN_BYTES
-                    } else {
-                        0
+                    + match config.mapper {
+                        MapperKind::Mbc6 => {
+                            resolver::MBC6_FLASH_BYTES + resolver::MBC6_HIDDEN_BYTES
+                        }
+                        MapperKind::Camera => camera::EXTRA_BLOCK_BYTES,
+                        _ => 0,
                     },
             )
         });
@@ -848,6 +858,8 @@ impl GbCart {
         self.scalars.tama5.clock = previous.tama5.clock;
         self.scalars.mbc6 = previous.mbc6;
         self.scalars.mbc6.reset();
+        self.scalars.camera = previous.camera;
+        self.scalars.camera.reset();
         if !self.config.battery
             && let Some(ram) = &mut self.ram
         {
@@ -856,7 +868,21 @@ impl GbCart {
             } else {
                 0xff
             };
-            let _ = ram.fill(0, ram.len(), fill);
+            let len = if self.config.mapper == MapperKind::Camera {
+                self.config.ram_bytes
+            } else {
+                ram.len()
+            };
+            let _ = ram.fill(0, len, fill);
+        }
+        if self.config.mapper == MapperKind::Camera
+            && let Some(ram) = &mut self.ram
+        {
+            let _ = ram.fill(
+                self.config.ram_bytes + camera::FRAME_PIXELS,
+                camera::FRAME_PIXELS,
+                0,
+            );
         }
     }
 
@@ -1174,8 +1200,37 @@ impl GbCart {
         }
     }
 
+    /// Buffer the latest canonical `128 × 112` `L8` frame for a Pocket Camera cartridge.
+    /// Does not modify SRAM or interrupt an active capture; latched at the next `CAPTURE` `0 -> 1` edge.
+    pub fn set_camera_frame(&mut self, frame: &[u8; camera::FRAME_PIXELS]) {
+        if self.config.mapper == MapperKind::Camera
+            && let Some(ram) = &mut self.ram
+        {
+            self.scalars
+                .camera
+                .set_host_frame(ram, self.config.ram_bytes, frame);
+        }
+    }
+
+    /// Whether a Pocket Camera capture is currently active (`CAPTURE` bit 0 == `1`).
+    #[must_use]
+    pub const fn camera_capturing(&self) -> bool {
+        matches!(self.config.mapper, MapperKind::Camera) && self.scalars.camera.capturing()
+    }
+
     /// Seam for devices clocked from cartridge PHI, suspended during HALT/STOP.
-    pub const fn clock_phi(&mut self, _m_cycles: u32) {}
+    pub fn clock_phi(&mut self, m_cycles: u32) {
+        if self.config.mapper == MapperKind::Camera
+            && let Some(ram) = &mut self.ram
+            && self
+                .scalars
+                .camera
+                .clock_phi(ram, self.config.ram_bytes, m_cycles)
+            && self.config.battery
+        {
+            self.mark_dirty();
+        }
+    }
 
     #[must_use]
     pub fn peek_rom_raw(&self, offset: usize) -> u8 {
@@ -1249,6 +1304,7 @@ impl GbCart {
                 self.scalars.mbc3.bank()
             }
             MapperKind::Mbc5 | MapperKind::Mbc5Rumble => self.scalars.mbc5.rom_bank,
+            MapperKind::Camera => u16::from(self.scalars.camera.rom_bank),
             _ => 0,
         };
         raw & (banks - 1)
@@ -1285,6 +1341,7 @@ impl GbCart {
                     self.mark_dirty();
                 }
             }
+            MapperKind::Camera => self.scalars.camera.write_rom(addr, value),
             mapper if mapper.is_unlicensed_tier2() => {
                 self.scalars
                     .unlicensed
@@ -1322,8 +1379,9 @@ impl GbCart {
     }
 
     fn ram_offset(&self, addr: u16, read: bool) -> Option<usize> {
-        let read_only =
-            read && self.config.mapper == MapperKind::Huc3 && self.scalars.huc.mode == 0;
+        let read_only = read
+            && ((self.config.mapper == MapperKind::Huc3 && self.scalars.huc.mode == 0)
+                || (self.config.mapper == MapperKind::Camera && !self.scalars.camera.regs_mapped));
         if !(0xa000..=0xbfff).contains(&addr) || !(self.ram_enabled() || read_only) {
             return None;
         }
@@ -1357,6 +1415,11 @@ impl GbCart {
                 }
             }
             MapperKind::Tama5 => return Some(self.scalars.tama5.read(addr)),
+            MapperKind::Camera => {
+                if let Some(value) = self.scalars.camera.read_mapped(addr) {
+                    return Some(value);
+                }
+            }
             _ => {}
         }
         if let Some(register) = self.rtc_register(addr) {
@@ -1388,6 +1451,20 @@ impl GbCart {
                     .as_mut()
                     .is_some_and(|ram| self.scalars.tama5.write(ram, addr, value)),
             ),
+            MapperKind::Camera => {
+                if self.scalars.camera.regs_mapped {
+                    if let Some(ram) = &mut self.ram {
+                        self.scalars
+                            .camera
+                            .write_reg(ram, self.config.ram_bytes, addr, value);
+                    }
+                    return;
+                }
+                if self.scalars.camera.capturing() {
+                    return;
+                }
+                None
+            }
             _ => None,
         };
         if let Some(changed) = changed {
@@ -1484,6 +1561,9 @@ impl CartInspect for GbCart {
             MapperKind::Huc1 | MapperKind::Huc3 => self.scalars.huc.ram_bank,
             MapperKind::Mmm01 => self.scalars.mmm01.ram_bank(),
             MapperKind::Mbc6 => return Some(self.scalars.mbc6.ram_banks[0]),
+            MapperKind::Camera => {
+                (!self.scalars.camera.regs_mapped).then_some(self.scalars.camera.ram_bank)?
+            }
             MapperKind::SachenMmc2 => 0,
             mapper if uses_mbc5_registers(mapper) => self.scalars.mbc5.ram_bank,
             _ => return None,
@@ -1503,6 +1583,9 @@ impl CartInspect for GbCart {
             MapperKind::Huc3 => self.scalars.huc.mode == 0xa,
             MapperKind::Mmm01 => self.scalars.mmm01.ram_enabled(),
             MapperKind::Mbc6 => self.scalars.mbc6.ram_enabled,
+            MapperKind::Camera => {
+                self.scalars.camera.ram_write_enable && !self.scalars.camera.regs_mapped
+            }
             MapperKind::SachenMmc2 => self.config.ram_bytes != 0,
             mapper if uses_mbc5_registers(mapper) => self.scalars.mbc5.ram_enable,
             _ => false,
@@ -1524,7 +1607,7 @@ impl CartInspect for GbCart {
             rumble: has_rumble(self.config.mapper),
             eeprom_bytes: 0,
             tilt: false,
-            camera: false,
+            camera: self.config.mapper == MapperKind::Camera,
             flash_bytes: if self.config.mapper == MapperKind::Mbc6 {
                 resolver::MBC6_FLASH_BYTES
             } else {

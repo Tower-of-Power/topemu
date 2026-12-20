@@ -220,6 +220,15 @@ fn actual_extent_and_ram_hint_set_wiring_without_relabelling_the_image() {
     let mmm01 = resolve_bytes(&image(24 * 1024, 0x0b, 0));
     assert_eq!(mmm01.profile.mapper, MapperKind::Mmm01);
     assert!(mmm01.profile.menu_at_start);
+    let mut cam = image(HEAD, 0xfc, 0);
+    cam[0x149] = 4;
+    checksum(&mut cam);
+    let cam_res = resolve_bytes(&cam);
+    assert_eq!(cam_res.profile.mapper, MapperKind::Camera);
+    assert_eq!(cam_res.profile.ram_bytes, 131_072);
+    assert!(cam_res.profile.battery);
+    assert!(cam_res.capabilities.peripherals.camera);
+    assert!(cam_res.profile.require_supported().is_ok());
 }
 
 #[test]
@@ -237,8 +246,18 @@ fn every_catalogue_row_parses_and_classifies_in_digest_order() {
             Classification::Unknown => 3,
         }] += 1;
     }
-    assert_eq!(counts, [3297, 150, 43, 0]);
+    assert_eq!(counts, [3297, 154, 39, 0]);
     assert_eq!(classify([0; 20]), Classification::Unknown);
+    let camera_sha1 = [
+        0x46, 0x1c, 0x3c, 0x37, 0xed, 0x27, 0x06, 0x81, 0xe3, 0xe9, 0x40, 0x53, 0xef, 0xb2, 0x15,
+        0x04, 0xb6, 0x00, 0xae, 0xf5,
+    ];
+    let camera = lookup(camera_sha1).unwrap();
+    assert_eq!(
+        camera.classification(),
+        Classification::Tier2(MapperKind::Camera)
+    );
+    assert!(camera.battery && camera.peripherals.camera && camera.ram_bytes == 131_072);
     let rtc_sha1 = [
         0xb2, 0xa2, 0x77, 0x43, 0xe8, 0x22, 0x84, 0x27, 0x0d, 0xcf, 0x58, 0x7e, 0x25, 0xe0, 0x32,
         0x8a, 0xd3, 0x0b, 0x06, 0xc1,
