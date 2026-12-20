@@ -13,9 +13,9 @@ use top_core::{
 };
 use top_host_api::{
     AccessKind, AccessSpace, AddressSpace, BeamPosition, DebugCpu, DebugError, DebugStop,
-    LastWriter, ListingLine, Location, Probe, Register, Rule, RuleId, RuleSelector, RuleTrigger,
-    SourceId, StepUnit, StopDetail, StopReason, Time, TraceConfig, TraceCpuMask, TraceLogView,
-    lynx as api,
+    LYNX_SCB_STEP_EVENT, LastWriter, ListingLine, Location, LynxScbLaunch, Probe, Register, Rule,
+    RuleId, RuleSelector, RuleTrigger, SourceId, StepUnit, StopDetail, StopReason, Time,
+    TraceConfig, TraceCpuMask, TraceLogView, lynx as api,
 };
 
 use super::{LynxSession, Pcm, state::States};
@@ -135,9 +135,42 @@ impl LynxSession {
             }
             return Ok(());
         }
+        let cut = self.cut();
         let debugger = self.ensure_debugger()?;
         debugger.obs.set_collectors(flags);
+        debugger.obs.prepare_scb(cut);
         Ok(())
+    }
+
+    /// Open SCB inspection, leaving any active integrity claim.
+    ///
+    /// # Errors
+    /// Refuses an active movie recording or speculative lane.
+    pub fn open_lynx_scb_inspector(&mut self) -> Result<(), DebugError> {
+        self.open_debugger_leaving_claim()?;
+        self.set_lynx_collectors(
+            self.lynx_collectors()
+                .union(LynxCollectorFlags::SCB_INSPECTOR),
+        )
+    }
+
+    /// Retained SPRGO launches in execution order, up to 16 launches and 64
+    /// SCBs per launch. An active SCB's preview is published at completion.
+    #[must_use]
+    pub fn lynx_scb_launches(&self) -> Option<&VecDeque<LynxScbLaunch>> {
+        self.debugger.as_ref()?.obs.scb_launches()
+    }
+
+    /// Stop at the first master-edge cut retaining an SCB completion. The
+    /// next prefix byte may share that tick with the link.
+    ///
+    /// # Errors
+    /// Refuses an active movie recording or speculative lane, or exhausted rule IDs.
+    pub fn step_lynx_scb(&mut self) -> Result<RuleId, DebugError> {
+        self.open_lynx_scb_inspector()?;
+        let id = self.allocate_rule_id()?;
+        self.ensure_debugger()?.obs.set_scb_step(id);
+        Ok(id)
     }
 
     /// Active opt-in telemetry collector flags.
@@ -362,8 +395,10 @@ impl LynxSession {
             return Err(DebugError::Refused);
         }
         self.system.lynx_write_dram(address, value);
+        let cut = self.cut();
         if let Some(debugger) = &mut self.debugger {
             debugger.invalidate_history();
+            debugger.obs.scb_external_write(address, value, cut);
         }
         self.gate.record_outside_write();
         Ok(())
@@ -397,7 +432,7 @@ impl LynxSession {
                 stops.sort_unstable_by_key(|stop| stop.rule_id);
                 let mut reason = stopped(cut, cut);
                 reason.stops = stops;
-                reason.step_pending = debugger.obs.step().is_some();
+                reason.step_pending = debugger.obs.step_pending();
                 reason.field_finalized = true;
                 return Some(reason);
             }
@@ -777,8 +812,15 @@ impl Probe for LynxSession {
         }
     }
 
-    fn last_writer(&self, _storage: AddressSpace, _offset: u64) -> Result<LastWriter, DebugError> {
-        Err(DebugError::Unsupported)
+    fn last_writer(&self, storage: AddressSpace, offset: u64) -> Result<LastWriter, DebugError> {
+        if storage != api::DRAM {
+            return Err(DebugError::Unsupported);
+        }
+        let address = u16::try_from(offset).map_err(|_| DebugError::InvalidTarget)?;
+        self.debugger
+            .as_ref()
+            .and_then(|debugger| debugger.obs.scb_last_writer(address))
+            .ok_or(DebugError::Unsupported)
     }
 
     fn write(
@@ -837,9 +879,13 @@ impl Probe for LynxSession {
         }
         let mut addr = u16::try_from(address).map_err(|_| DebugError::InvalidTarget)?;
         let mut changed = false;
+        let cut = self.cut();
         for &byte in bytes {
             if self.system.lynx_peek_dram(addr) != byte {
                 self.system.lynx_write_dram(addr, byte);
+                if let Some(debugger) = &mut self.debugger {
+                    debugger.obs.scb_external_write(addr, byte, cut);
+                }
                 changed = true;
             }
             addr = addr.wrapping_add(1);
@@ -906,6 +952,7 @@ pub(super) fn run(
     writer: &mut FieldWriter<'_>,
     pcm: &mut Pcm,
 ) -> Option<StopReason> {
+    inspect.obs.prepare_scb(system.cut());
     let endpoint = states
         .endpoint
         .as_mut()
@@ -919,20 +966,26 @@ pub(super) fn run(
         pcm,
     ) {
         top_core::RunOutcome::Reached(cut) if cut == target => {
-            inspect.obs.commit_pending();
+            inspect.obs.commit_pending(cut);
             None
         }
         top_core::RunOutcome::Stopped { cut, stops } => {
-            inspect.obs.commit_pending();
-            if stops
-                .iter()
-                .any(|stop| matches!(stop.reason, StopDetail::Step(_)))
-            {
+            inspect.obs.commit_pending(cut);
+            if stops.iter().any(|stop| {
+                matches!(
+                    stop.reason,
+                    StopDetail::Step(_)
+                        | StopDetail::Event {
+                            kind: LYNX_SCB_STEP_EVENT,
+                            ..
+                        }
+                )
+            }) {
                 inspect.obs.clear_step();
             }
             inspect.resume.replace(&stops);
             let mut reason = stopped(cut, target);
-            reason.step_pending = inspect.obs.step().is_some();
+            reason.step_pending = inspect.obs.step_pending();
             reason.stops = stops
                 .into_iter()
                 .map(|request| DebugStop {
