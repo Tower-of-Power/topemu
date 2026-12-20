@@ -61,6 +61,7 @@ pub(crate) mod snes_symbols;
 mod snes_tools;
 mod source;
 pub(crate) mod tdo_audio;
+pub(crate) mod tdo_system;
 mod trace;
 mod vdp_raster;
 pub(crate) mod ym2610;

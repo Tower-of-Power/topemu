@@ -53,6 +53,10 @@ pub use debug::ngp::{
     TLCS900H_SPACE, VIDEO as NGP_VIDEO, WORK_RAM as NGP_WORK_RAM,
 };
 pub use debug::tdo_audio::tdo_audio_view;
+pub use debug::tdo_system::{
+    TdoOperaIndex, TdoSystemCapture, TdoSystemCaptureMark, parse_tdo_nvram, tdo_nvram_view,
+    tdo_pbus_view,
+};
 pub use debug::writers::PhysicalWriters;
 pub use debug::ym2610::{cartridge_ym2610_vgm_capture, cartridge_ym2610_view};
 pub use debug::{DebugSession, M68K, M68K_SPACE, PaletteEdit, PauseHandle, VDP, Z80, Z80_SPACE};

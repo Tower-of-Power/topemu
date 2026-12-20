@@ -44,6 +44,7 @@ mod line;
 pub mod observe;
 mod record;
 pub mod sync;
+pub mod tdo_observe;
 
 pub use line::{EdgeRule, Filter, Received, Receiver, Receiving};
 pub use record::{Cost, RecordPhase, Transaction};
@@ -1414,6 +1415,10 @@ pub enum CycleRole {
 pub trait Observer {
     type Reason;
     const ENABLED: bool;
+    /// Subscribe to 3DO system telemetry. Default off for existing observers.
+    const TDO_SYSTEM: bool = false;
+    fn tdo_system(&mut self, _: tdo_observe::TdoRasterStamp, _: tdo_observe::TdoSystemEvent) {}
+
     /// Whether this observer consumes VDP FIFO/DMA telemetry events
     /// (`md_vdp_fifo`). Default false: Play and shipping observers pay
     /// nothing and the deferred quiet-dot batching is preserved.
