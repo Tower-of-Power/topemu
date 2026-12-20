@@ -817,7 +817,7 @@ fn gg_link_picker_cancels_and_refuses_without_replacing_the_running_game() {
 
     let mut time = app.clock.now().as_secs_f64();
     let tree = sms_ui(&mut app, &mut time, vec![], None);
-    sms_ui(&mut app, &mut time, sms_ui_click(&tree, "System"), None);
+    sms_ui(&mut app, &mut time, sms_ui_click(&tree, "Game"), None);
     let tree = sms_ui(&mut app, &mut time, vec![], None);
     let (_, output, _) = app.layout(
         top_ui::UiInput {

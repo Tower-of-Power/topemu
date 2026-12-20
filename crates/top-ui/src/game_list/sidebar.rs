@@ -53,7 +53,8 @@ impl Tab {
         match self {
             Self::Details => "Details",
             Self::Music => "Music",
-            Self::Hacks => "Hacks",
+            // Fan-made ROM hacks, not the emulator's Accuracy workarounds.
+            Self::Hacks => "ROM hacks",
             Self::Cheats => "Cheats",
             Self::Saves => "Saves",
         }

@@ -165,6 +165,32 @@ pub enum GameListCommand {
     Refresh,
     /// The first-run screen's "How will you use `TopEmu`?" answer.
     SetAudience(crate::shell::Audience),
+    /// The systems sidebar's context menu: start a console without a game,
+    /// as Game → Start console without a game does (UX-A2).
+    StartConsole(ConsoleBoot),
+}
+
+/// A console that starts without a game, on its BIOS alone.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ConsoleBoot {
+    MegaLdUsa,
+    MegaLdJapan,
+    NeoGeoCd,
+}
+
+impl ConsoleBoot {
+    /// Every one, in the order the menus list them.
+    pub const ALL: [Self; 3] = [Self::MegaLdUsa, Self::MegaLdJapan, Self::NeoGeoCd];
+
+    /// The catalogue message that names the item (`shell.ftl`).
+    #[must_use]
+    pub const fn message_id(self) -> &'static str {
+        match self {
+            Self::MegaLdUsa => "shell-menu-console-mega-ld-usa",
+            Self::MegaLdJapan => "shell-menu-console-mega-ld-japan",
+            Self::NeoGeoCd => "shell-menu-console-neo-geo-cd",
+        }
+    }
 }
 
 /// Folder and scan state supplied by the host.
@@ -728,6 +754,10 @@ impl GameList {
             self.toggle_systems(ui, narrow);
         }
         let action = self.draw_systems(ui, sidebar_rect, sidebar_id, rail);
+        let mut console = match action {
+            Some(systems::Action::StartConsole(boot)) => Some(GameListCommand::StartConsole(boot)),
+            _ => None,
+        };
         if !self.sidebar.drawer_is_open() {
             self.systems_action(ui, action, narrow);
         }
@@ -741,13 +771,14 @@ impl GameList {
             None
         };
         if self.sidebar.drawer_is_open() {
-            self.draw_systems_drawer(ui, area, drawer_id);
+            let drawer = self.draw_systems_drawer(ui, area, drawer_id);
+            console = console.or(drawer);
         }
         self.plan_pictures(
             ui,
             (!narrow_details && self.view.details_open) || self.details.modal(),
         );
-        command.or(details)
+        command.or(details).or(console)
     }
 
     fn draw_systems(
@@ -1135,7 +1166,12 @@ impl GameList {
         }
     }
 
-    fn draw_systems_drawer(&mut self, ui: &Ui, area: egui::Rect, drawer_id: egui::Id) {
+    fn draw_systems_drawer(
+        &mut self,
+        ui: &Ui,
+        area: egui::Rect,
+        drawer_id: egui::Id,
+    ) -> Option<GameListCommand> {
         let w = systems::OPEN_WIDTH.min(area.width());
         let drawer = design::modal(drawer_id)
             .backdrop_color(Color32::TRANSPARENT)
@@ -1181,6 +1217,10 @@ impl GameList {
             self.choose_system(system);
             ui.ctx().request_repaint();
         }
+        match drawer.inner {
+            Some(systems::Action::StartConsole(boot)) => Some(GameListCommand::StartConsole(boot)),
+            _ => None,
+        }
     }
 
     fn systems_action(&mut self, ui: &Ui, action: Option<systems::Action>, narrow: bool) {
@@ -1194,7 +1234,8 @@ impl GameList {
                 self.focus.enter();
                 ui.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
             }
-            None => {}
+            // The command leaves the library in `show`.
+            Some(systems::Action::StartConsole(_)) | None => {}
         }
     }
 
@@ -1375,7 +1416,7 @@ impl GameList {
                     command = Some(GameListCommand::RemoveFromRecents(*id));
                     ui.close();
                 }
-                if !game.details.missing && ui.button("Find hacks for this game").clicked() {
+                if !game.details.missing && ui.button(t!("library-find-rom-hacks")).clicked() {
                     command = Some(GameListCommand::FindHacks(*id));
                     ui.close();
                 }

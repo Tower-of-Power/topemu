@@ -118,7 +118,7 @@ fn cache_refresh_is_atomic_and_stale_entries_survive_a_failed_request() {
     fs::remove_file(path).unwrap();
     assert_eq!(
         get(|| panic!("offline miss")).unwrap_err().to_string(),
-        "The online game database is off. Turn it on in Settings › Library to look for hacks."
+        "The online game database is off. Turn it on in Settings › Library to look for ROM hacks."
     );
 }
 

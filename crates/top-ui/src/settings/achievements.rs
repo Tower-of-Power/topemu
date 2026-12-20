@@ -319,7 +319,7 @@ fn draw_hud_overlay_toggles(
     design::divider(ui, space::SM);
     ui.label(text::label("HUD overlays"));
     ui.label(text::help(
-        "Overlays are automatically hidden in Game only (OBS) mode.",
+        "Overlays are automatically hidden while the interface is hidden for capture.",
     ));
 
     toggle_row(

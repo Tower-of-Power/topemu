@@ -375,7 +375,7 @@ fn idle_window_lists_the_library() {
     let mut gallery = gallery();
     let state = gallery.settled(ShellModel::default());
     state.node(Role::Toolbar, "Emulator commands");
-    state.node(Role::Button, "Start File");
+    state.node(Role::Button, "Open game");
     state.node(Role::Label, "Ready");
     // A row is a table row of the tokens, and the header matches it.
     for name in ["Alpine Rally '94", "Title"] {
@@ -397,7 +397,7 @@ fn running_game_shows_toolbar_and_status() {
         state.node(Role::Label, chip);
     }
     // A command that is unavailable says so to a screen reader as well.
-    assert!(state.node(Role::Button, "Load State").1.is_disabled());
+    assert!(state.node(Role::Button, "Load state").1.is_disabled());
     state.dump("running");
 }
 
@@ -872,7 +872,7 @@ fn first_run_asks_for_a_folder() {
 fn menus_open_from_the_bar() {
     let model = running(&EMPTY);
     for (title, item, scene) in [
-        ("System", "Save slots…", "menu-system"),
+        ("Game", "State slots…", "menu-system"),
         ("View", "Fullscreen", "menu-view"),
     ] {
         let mut gallery = gallery();
@@ -927,7 +927,7 @@ fn the_system_menu_fits_at_the_default_window_size() {
     };
     let model = running(&EMPTY);
     let bar = gallery.frame(model, [], |_, _| {});
-    gallery.frame(model, [bar.click(Role::Button, "System")], |_, _| {});
+    gallery.frame(model, [bar.click(Role::Button, "Game")], |_, _| {});
     for _ in 0..10 {
         gallery.frame(model, [], |_, _| {});
     }
@@ -943,7 +943,7 @@ fn the_system_menu_fits_at_the_default_window_size() {
 
 #[test]
 fn a_menu_scrolls_in_a_window_shorter_than_it() {
-    // 800 × 240 points: the System menu's items need more.
+    // 800 × 240 points: the Game menu's items need more.
     let mut gallery = Gallery {
         window: Some([1200, 360]),
         ..gallery()
@@ -951,7 +951,7 @@ fn a_menu_scrolls_in_a_window_shorter_than_it() {
     let height = 240.;
     let model = running(&EMPTY);
     let bar = gallery.frame(model, [], |_, _| {});
-    gallery.frame(model, [bar.click(Role::Button, "System")], |_, _| {});
+    gallery.frame(model, [bar.click(Role::Button, "Game")], |_, _| {});
     for _ in 0..10 {
         gallery.frame(model, [], |_, _| {});
     }
@@ -2012,19 +2012,41 @@ fn mega_ld_library_and_open_tray_gallery() {
     model.status.board = Some(&board);
     let bar = gallery.settled(model);
     bar.node(Role::Label, "Tray open");
-    gallery.frame(model, [bar.click(Role::Button, "System")], |_, _| {});
+    gallery.frame(model, [bar.click(Role::Button, "Game")], |_, _| {});
+    for _ in 0..10 {
+        gallery.frame(model, [], |_, _| {});
+    }
+    let game = gallery.frame(model, [], |_, _| {});
+    assert!(
+        game.tree
+            .nodes
+            .iter()
+            .any(|(_, node)| node.label() == Some("Start console without a game"))
+    );
+    // The tray and the sides are in Game → Disc (UX-A2).
+    let disc_menu = game
+        .tree
+        .nodes
+        .iter()
+        .find(|(_, node)| node.label() == Some("Disc"))
+        .unwrap()
+        .0;
+    gallery.frame(
+        model,
+        [UiEvent::Accessibility(ActionRequest {
+            action: Action::Click,
+            target_node: disc_menu,
+            target_tree: TreeId::ROOT,
+            data: None,
+        })],
+        |_, _| {},
+    );
     for _ in 0..10 {
         gallery.frame(model, [], |_, _| {});
     }
     let menu = gallery.see().frame(model, [], |_, _| {});
     menu.node(Role::MenuItem, "Close tray");
     menu.node(Role::MenuItem, "No disc");
-    assert!(
-        menu.tree
-            .nodes
-            .iter()
-            .any(|(_, node)| node.label() == Some("Mega LD (no disc)"))
-    );
     let flip = menu
         .tree
         .nodes
@@ -2498,7 +2520,7 @@ const POCKET_BOARD: BoardReading<'_> = BoardReading {
     neogeo: None,
 };
 
-/// Open the System menu of a running game and return its settled frame.
+/// Open the Game menu of a running game and return its settled frame.
 #[allow(clippy::large_types_passed_by_value)] // The gallery mirrors the shell’s by-value model.
 fn system_menu(
     gallery: &mut Gallery,
@@ -2507,7 +2529,7 @@ fn system_menu(
     scene: &str,
 ) -> Vec<(NodeId, bool)> {
     let bar = gallery.settled(model);
-    gallery.frame(model, [bar.click(Role::Button, "System")], |_, _| {});
+    gallery.frame(model, [bar.click(Role::Button, "Game")], |_, _| {});
     for _ in 0..10 {
         gallery.frame(model, [], |_, _| {});
     }

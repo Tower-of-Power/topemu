@@ -445,7 +445,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let source = game.source.clone();
         let disc = game.disc;
         if disc == Some(ListedDisc::Ambiguous) {
-            self.report("Play this disc to choose its system, then open Game Settings.");
+            self.report("Play this disc to choose its system, then open Game settings.");
             return;
         }
         if let Some(key) = self

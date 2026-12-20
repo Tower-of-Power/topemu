@@ -616,7 +616,7 @@ fn game_list_type_ahead_only_listens_while_the_list_waits() {
     ]);
     assert_eq!(menu.text_input, None);
     let shown = s.frame([]);
-    shown.node(Role::Button, "Find hacks for this game");
+    shown.node(Role::Button, "Find ROM hacks…");
     assert_eq!(shown.text_input, None);
 }
 
@@ -3302,8 +3302,8 @@ fn game_sidebar_is_the_next_zone_in_every_view() {
         assert_eq!(panel.tree.focus, panel.node(Role::Tab, "Music").0);
         frame(key(Key::ArrowRight, Modifiers::NONE).into());
         let panel = frame(vec![]).0;
-        assert_eq!(panel.tree.focus, panel.node(Role::Tab, "Hacks").0);
-        assert!(panel.shows("No hacks listed."));
+        assert_eq!(panel.tree.focus, panel.node(Role::Tab, "ROM hacks").0);
+        assert!(panel.shows("No ROM hacks listed."));
         frame(key(Key::Tab, Modifiers::SHIFT).into());
         frame(vec![]);
         assert_eq!(

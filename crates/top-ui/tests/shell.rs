@@ -213,9 +213,9 @@ impl UiScript {
     #[allow(clippy::large_types_passed_by_value)] // Test driver mirrors the shell’s by-value model.
     fn open_picker(&mut self, model: ShellModel<'_>) -> State {
         let state = self.frame(model, []);
-        self.frame(model, [state.click("System")]);
+        self.frame(model, [state.click("Game")]);
         let menu = self.frame(model, []);
-        let click = self.frame(model, [menu.click("Save slots…")]);
+        let click = self.frame(model, [menu.click("State slots…")]);
         let settled = self.frame(model, []);
         State {
             uploaded_preview: click.uploaded_preview.or(settled.uploaded_preview),
@@ -267,7 +267,7 @@ fn fullscreen_picture_and_overlay() {
     };
     let windowed = running(&EMPTY);
     let frame = script.frame(windowed, []);
-    frame.node(Role::Button, "System");
+    frame.node(Role::Button, "Game");
     frame.node(Role::Button, "Fullscreen");
     frame.text("Slot 1");
     assert!(frame.output.video_rect.unwrap().height < 540);
@@ -284,7 +284,7 @@ fn fullscreen_picture_and_overlay() {
         ..windowed
     };
     let frame = script.frame(fullscreen, []);
-    assert!(frame.find(Role::Button, "System").is_none());
+    assert!(frame.find(Role::Button, "Game").is_none());
     assert!(frame.find(Role::Button, "Fullscreen").is_none());
     frame.no_text("Slot 1");
     let fitted = Rect {
@@ -300,18 +300,18 @@ fn fullscreen_picture_and_overlay() {
     assert_ne!(&frame.pixels[120 * 4..121 * 4], &[0, 0, 0, 255]);
 
     let frame = script.frame(fullscreen, [UiEvent::PointerMoved([12., 1.])]);
-    frame.node(Role::Button, "System");
+    frame.node(Role::Button, "Game");
     frame.node(Role::Button, "Pause");
     frame.no_text("Slot 1");
     assert_eq!(frame.output.video_rect, Some(fitted));
     let toolbar_pixel = 75 * 960 * 4;
     assert_ne!(&frame.pixels[toolbar_pixel..][..4], &[0, 0, 0, 255]);
     let frame = script.frame(fullscreen, [UiEvent::PointerMoved([12., 48.])]);
-    frame.node(Role::Button, "System");
+    frame.node(Role::Button, "Game");
     let exit = script.frame(fullscreen, [frame.click("Fullscreen")]);
     assert_eq!(exit.output.commands, [ShellCommand::ToggleFullscreen]);
 
-    script.frame(fullscreen, [exit.click("System")]);
+    script.frame(fullscreen, [exit.click("Game")]);
     let menu = script.frame(fullscreen, [UiEvent::PointerMoved([12., 140.])]);
     let (pause_item, _) = menu.node(Role::MenuItem, "Pause");
     let pause = script.frame(
@@ -327,7 +327,7 @@ fn fullscreen_picture_and_overlay() {
     assert_eq!(pause.output.video_rect, Some(fitted));
 
     let frame = script.frame(fullscreen, [UiEvent::PointerMoved([12., 300.])]);
-    assert!(frame.find(Role::Button, "System").is_none());
+    assert!(frame.find(Role::Button, "Game").is_none());
     assert!(frame.find(Role::Button, "Fullscreen").is_none());
     assert_eq!(frame.output.video_rect, Some(fitted));
 
@@ -440,7 +440,7 @@ fn library_game_and_osd() {
     idle.text("Ready");
     idle.no_text("Slot 1");
     idle.text("Add a folder with your games");
-    for menu in ["System", "Settings", "View", "Tools", "Help"] {
+    for menu in ["Game", "Settings", "View", "Tools", "Help"] {
         idle.node(Role::Button, menu);
     }
     // The default view is Player: no Debug menu.
@@ -541,8 +541,8 @@ fn enabled_hacks_only_show_after_firing() {
         top_session::fired_video_hack_titles(session.fired_video_hacks()).collect();
     model.status.fired_hacks = &unfired;
     let initial = script.frame(model, []);
-    initial.no_text("Hack");
-    initial.no_text("Hacks");
+    initial.no_text("Accuracy workaround");
+    initial.no_text("Accuracy workarounds");
 
     let mut out = FrameOutputs {
         video: VideoOut::None,
@@ -567,7 +567,11 @@ fn enabled_hacks_only_show_after_firing() {
     assert!(!fired.iter().any(|(id, _)| *id == "HACK-0006"));
     model.status.fired_hacks = &fired;
     let running = script.frame(model, []);
-    let label = if fired.len() == 1 { "Hack" } else { "Hacks" };
+    let label = if fired.len() == 1 {
+        "Accuracy workaround"
+    } else {
+        "Accuracy workarounds"
+    };
     assert!(
         running
             .node(Role::Label, label)
@@ -617,7 +621,7 @@ fn status_chips_update_independently() {
         "Save RAM: 1 failed write",
         "DBG",
         "Integrity mode",
-        "Hack",
+        "Accuracy workaround",
     ] {
         degraded.text(text);
     }
@@ -636,7 +640,7 @@ fn status_chips_update_independently() {
         "Save RAM: 3 failed writes",
         "DBG",
         "Integrity mode",
-        "Hack",
+        "Accuracy workaround",
     ] {
         recovered.no_text(text);
     }
@@ -783,10 +787,7 @@ fn slot_picker_draws_f3b_thmb_and_returns_keyboard_focus() {
     script.press(running(&EMPTY), Key::Escape);
     script.frame(running(&EMPTY), []);
     let dismissed = script.frame(running(&EMPTY), []);
-    assert_eq!(
-        dismissed.tree.focus,
-        dismissed.node(Role::Button, "System").0
-    );
+    assert_eq!(dismissed.tree.focus, dismissed.node(Role::Button, "Game").0);
 
     let mut slots = EMPTY;
     slots[1] = Some(SavedSlot {
@@ -826,7 +827,7 @@ fn slot_picker_draws_f3b_thmb_and_returns_keyboard_focus() {
     assert_eq!(load.output.commands, [ShellCommand::LoadSlot(slot(2))]);
     script.frame(model, []);
     let restored = script.frame(model, []);
-    assert_eq!(restored.tree.focus, restored.node(Role::Button, "System").0);
+    assert_eq!(restored.tree.focus, restored.node(Role::Button, "Game").0);
     let reopened = script.open_picker(model);
     assert_eq!(
         reopened.tree.focus,
@@ -913,7 +914,7 @@ fn slot_picker_semantics() {
     let model = running(&slots);
     let mut script = UiScript::default();
     let picker = script.open_picker(model);
-    let (_, dialog) = picker.node(Role::Dialog, "Save slots");
+    let (_, dialog) = picker.node(Role::Dialog, "State slots");
     assert!(dialog.is_modal());
     let dialogs = picker.tree.nodes.iter();
     assert_eq!(dialogs.filter(|(_, n)| n.role() == Role::Dialog).count(), 1);
@@ -979,12 +980,12 @@ fn save_waits_for_a_completed_picture() {
         [ShellCommand::SaveSlot(slot(1))]
     );
 
-    // The System menu's item is disabled with the reason.
+    // The Game menu's item is disabled with the reason.
     let mut script = UiScript::default();
     let shown = script.frame(inside, []);
-    script.frame(inside, [shown.click("System")]);
+    script.frame(inside, [shown.click("Game")]);
     let menu = script.frame(inside, []);
-    let (_, item) = menu.node(Role::MenuItem, "Save slot 1");
+    let (_, item) = menu.node(Role::MenuItem, "Save state");
     assert!(item.is_disabled());
     assert_eq!(item.description(), Some(SAVE_NEEDS_PICTURE));
     script.press(inside, Key::Escape);
@@ -995,10 +996,11 @@ fn save_waits_for_a_completed_picture() {
         [ShellCommand::SaveSlot(slot(1))]
     );
     let shown = script.frame(model, []);
-    script.frame(model, [shown.click("System")]);
+    script.frame(model, [shown.click("Game")]);
     let menu = script.frame(model, []);
-    let (_, item) = menu.node(Role::MenuItem, "Save slot 1");
-    assert!(!item.is_disabled() && item.description().is_none());
+    let (_, item) = menu.node(Role::MenuItem, "Save state");
+    assert!(!item.is_disabled());
+    assert_eq!(item.description(), Some("Slot 1"));
 }
 
 /// The colour a chip's text is painted in: the candidate with the most
@@ -1110,13 +1112,16 @@ fn chips_say_how_serious_they_are() {
         ("Save RAM: 2 failed writes", "error"),
         ("Integrity mode", "primary"),
         ("DBG", "warning"),
-        ("Hacks", "quiet"),
+        ("Accuracy workarounds", "quiet"),
         ("Slot 1", "quiet"),
     ] {
         assert_eq!(tone(&degraded, text), expected, "{text}");
     }
     assert_eq!(
-        degraded.node(Role::Label, "Hacks").1.description(),
+        degraded
+            .node(Role::Label, "Accuracy workarounds")
+            .1
+            .description(),
         Some(
             "The emulator used approximations for behavior that still needs to be measured on real hardware. HACK-0004 Mid-line display transition, HACK-0006 Odd sprite cache write."
         )
@@ -1198,12 +1203,12 @@ fn hotkeys_leave_text_fields_and_menus_alone() {
 
     // An open menu takes the keys too.
     let state = script.frame(model, []);
-    script.frame(model, [state.click("System")]);
+    script.frame(model, [state.click("Game")]);
     assert!(script.press(model, Key::F12).output.commands.is_empty());
 }
 
 /// The review's case (reference 342): with a running game, a controller reached the
-/// game while the System menu was open or a text field had focus. The
+/// game while the Game menu was open or a text field had focus. The
 /// shell says it owns the input then, and the host routes the pad to it.
 #[test]
 fn the_shell_owns_input_while_a_menu_picker_or_field_holds_it() {
@@ -1211,9 +1216,9 @@ fn the_shell_owns_input_while_a_menu_picker_or_field_holds_it() {
     let model = running(&EMPTY);
     let state = script.frame(model, []);
     assert!(!script.shell.owns_input(&script.bridge));
-    script.frame(model, [state.click("System")]);
+    script.frame(model, [state.click("Game")]);
     script.frame(model, []);
-    assert!(script.shell.owns_input(&script.bridge), "System menu");
+    assert!(script.shell.owns_input(&script.bridge), "Game menu");
     script.press(model, Key::Escape);
     script.frame(model, []);
     assert!(!script.shell.owns_input(&script.bridge));
@@ -1251,26 +1256,27 @@ fn menus_name_their_items_and_keys() {
     });
     let mut model = running(&slots);
     let closed = script.frame(model, []);
-    let (_, system) = closed.node(Role::Button, "System");
+    let (_, system) = closed.node(Role::Button, "Game");
     assert_eq!(system.is_expanded(), Some(false));
     assert!(system.has_popup().is_some());
-    script.frame(model, [closed.click("System")]);
+    script.frame(model, [closed.click("Game")]);
     let open = script.frame(model, []);
-    assert_eq!(
-        open.node(Role::Button, "System").1.is_expanded(),
-        Some(true)
-    );
+    assert_eq!(open.node(Role::Button, "Game").1.is_expanded(), Some(true));
     for (name, key) in [
         ("Reset", "Tab"),
         ("Pause", "P"),
-        ("Load slot 1", "F1"),
-        ("Save slot 1", "F2"),
-        ("Next slot", "F4"),
+        ("Load state", "F1"),
+        ("Save state", "F2"),
+        ("Screenshot", "F12"),
     ] {
         let (_, item) = open.node(Role::MenuItem, name);
         assert_eq!(item.keyboard_shortcut(), Some(key), "{name}");
     }
-    open.node(Role::MenuItem, "Save slots…");
+    // Previous slot and Next slot are keys only (UX-A2, M5).
+    for name in ["Previous slot", "Next slot"] {
+        assert!(open.find(Role::MenuItem, name).is_none(), "{name}");
+    }
+    open.node(Role::MenuItem, "State slots…");
     open.node(Role::MenuItem, "Quit");
 
     model.game.as_mut().unwrap().paused = true;
@@ -1304,12 +1310,17 @@ fn osd_is_announced_politely() {
     });
     assert_eq!(announced.count(), 1);
 
-    // The menu names the slot that F1 and F2 act on.
+    // The menu says which slot F1 and F2 act on.
     let state = script.frame(model, []);
-    script.frame(model, [state.click("System")]);
+    script.frame(model, [state.click("Game")]);
     let menu = script.frame(model, []);
-    menu.node(Role::MenuItem, "Load slot 2");
-    menu.node(Role::MenuItem, "Save slot 2");
+    for name in ["Load state", "Save state"] {
+        assert_eq!(
+            menu.node(Role::MenuItem, name).1.description(),
+            Some("Slot 2"),
+            "{name}"
+        );
+    }
 }
 
 fn guest_card() -> GuestCard {
@@ -1721,8 +1732,12 @@ fn a_shader_turned_off_says_why_and_can_be_turned_back_on() {
     shown.no_text("Shader off");
     script.frame(model, [shown.click("View")]);
     let menu = script.frame(model, []);
-    let (_, item) = menu.node(Role::MenuItem, "Turn the shader back on");
-    assert!(item.is_disabled());
+    // Only offered while the shader is off (UX-A2, M8).
+    menu.node(Role::MenuItemCheckBox, "Toolbar");
+    assert!(
+        menu.find(Role::MenuItem, "Turn the shader back on")
+            .is_none()
+    );
     script.press(model, Key::Escape);
     script.frame(model, []);
 
@@ -1752,7 +1767,7 @@ fn toolbar_follows_the_session_and_selected_slot() {
     let assert_order = |state: &State, session: &str| {
         let mut previous = f64::NEG_INFINITY;
         for title in [
-            "Start File",
+            "Open game",
             session,
             "Reset",
             "Stop",
@@ -1769,7 +1784,7 @@ fn toolbar_follows_the_session_and_selected_slot() {
     idle.node(Role::Toolbar, "Emulator commands");
     assert_order(&idle, "Resume");
     assert!(idle.find(Role::Button, "Pause").is_none());
-    for title in ["Start File", "Fullscreen", "Open settings"] {
+    for title in ["Open game", "Fullscreen", "Open settings"] {
         assert!(!idle.node(Role::Button, title).1.is_disabled());
     }
     for title in [
@@ -1777,8 +1792,8 @@ fn toolbar_follows_the_session_and_selected_slot() {
         "Reset",
         "Stop",
         "Screenshot",
-        "Load State",
-        "Save State",
+        "Load state",
+        "Save state",
     ] {
         assert!(idle.node(Role::Button, title).1.is_disabled(), "{title}");
     }
@@ -1788,14 +1803,14 @@ fn toolbar_follows_the_session_and_selected_slot() {
     assert!(!play.node(Role::Button, "Pause").1.is_disabled());
     assert!(!play.node(Role::Button, "Stop").1.is_disabled());
     assert!(play.find(Role::Button, "Resume").is_none());
-    assert!(play.node(Role::Button, "Load State").1.is_disabled());
+    assert!(play.node(Role::Button, "Load state").1.is_disabled());
     for (name, command) in [
         ("Stop", ShellCommand::CloseGame),
         ("Reset", ShellCommand::Reset),
         ("Pause", ShellCommand::TogglePause),
         ("Screenshot", ShellCommand::Screenshot),
-        ("Save State", ShellCommand::SaveSlot(slot(1))),
-        ("Start File", ShellCommand::OpenGame),
+        ("Save state", ShellCommand::SaveSlot(slot(1))),
+        ("Open game", ShellCommand::OpenGame),
         ("Fullscreen", ShellCommand::ToggleFullscreen),
         ("Open game settings", ShellCommand::OpenGameSettings),
         ("Open settings", ShellCommand::OpenSettings),
@@ -1807,7 +1822,7 @@ fn toolbar_follows_the_session_and_selected_slot() {
     }
     model.game.as_mut().unwrap().paused = true;
     let user_paused = script.frame(model, []);
-    assert!(!user_paused.node(Role::Button, "Save State").1.is_disabled());
+    assert!(!user_paused.node(Role::Button, "Save state").1.is_disabled());
     // A debugger can still stop inside a field, without a completed picture.
     model.game.as_mut().unwrap().slot_ready = false;
     let paused = script.frame(model, []);
@@ -1815,7 +1830,7 @@ fn toolbar_follows_the_session_and_selected_slot() {
     assert!(paused.find(Role::Button, "Pause").is_none());
     assert!(!paused.node(Role::Button, "Resume").1.is_disabled());
     assert!(!paused.node(Role::Button, "Stop").1.is_disabled());
-    let save = paused.node(Role::Button, "Save State").1;
+    let save = paused.node(Role::Button, "Save state").1;
     assert!(save.is_disabled());
     assert_eq!(save.description(), Some(SAVE_NEEDS_PICTURE));
     assert_eq!(
@@ -1835,7 +1850,7 @@ fn toolbar_follows_the_session_and_selected_slot() {
 fn system_stop_uses_the_same_close_action_while_running_or_paused() {
     let mut idle = UiScript::default();
     let shown = idle.frame(ShellModel::default(), []);
-    idle.frame(ShellModel::default(), [shown.click("System")]);
+    idle.frame(ShellModel::default(), [shown.click("Game")]);
     assert!(
         idle.frame(ShellModel::default(), [])
             .node(Role::MenuItem, "Stop")
@@ -1847,7 +1862,7 @@ fn system_stop_uses_the_same_close_action_while_running_or_paused() {
         let mut model = running(&EMPTY);
         model.game.as_mut().unwrap().paused = paused;
         let shown = script.frame(model, []);
-        script.frame(model, [shown.click("System")]);
+        script.frame(model, [shown.click("Game")]);
         let menu = script.frame(model, []);
         assert!(!menu.node(Role::MenuItem, "Stop").1.is_disabled());
         assert_eq!(
@@ -2194,15 +2209,15 @@ fn toolbar_and_library_controls_never_overlap_when_narrow() {
 
     // The window has no minimum size, so the narrowest widths are checked too.
     let controls = [
-        "Start File",
+        "Open game",
         "Resume",
         "Reset",
         "Stop",
         "Rewind",
         "Fast-forward",
         "Screenshot",
-        "Load State",
-        "Save State",
+        "Load state",
+        "Save state",
         "Fullscreen",
         "Open game settings",
         "Open settings",
@@ -3201,7 +3216,7 @@ fn scaled_sram_game_keeps_controls_and_status_on_single_rows() {
         script.frame(model, []);
         let shown = script.frame(model, []);
         let bounds = |role, name| shown.node(role, name).1.bounds().unwrap();
-        let start = bounds(Role::Button, "Start File");
+        let start = bounds(Role::Button, "Open game");
         let settings = bounds(Role::Button, "Open settings");
         assert!((settings.y0 - start.y0).abs() < 1.);
         assert!(settings.x1 <= f64::from(surface[0]) / f64::from(scale));
@@ -3228,7 +3243,7 @@ fn enter_capture(script: &mut UiScript, model: ShellModel<'_>) {
     let shown = script.frame(model, []);
     script.frame(model, [shown.click("View")]);
     let menu = script.frame(model, []);
-    script.frame(model, [menu.click("Game only (OBS)")]);
+    script.frame(model, [menu.click("Hide interface (for capture)")]);
 }
 
 #[test]
@@ -3265,7 +3280,7 @@ fn game_only_capture_ignores_chrome_notices_and_pointer_motion() {
         assert_eq!(frame.output.game_rect, Some(whole));
         assert_eq!(frame.output.video_rect, Some(whole));
         assert_eq!(frame.cursor_icon, CursorIcon::None);
-        assert!(frame.find(Role::Button, "System").is_none());
+        assert!(frame.find(Role::Button, "Game").is_none());
         frame.no_text("Slot 1");
         frame.no_text("Loading Next game… 2 s");
         frame.no_text("Not part of the recording");
@@ -3321,7 +3336,7 @@ fn game_music_tab_controls_the_selected_disc_only() {
     populate_library(&mut script.shell.library);
     let model = ShellModel::default();
     let first = script.frame(model, []);
-    let tabs = ["Details", "Music", "Hacks", "Cheats", "Saves"]
+    let tabs = ["Details", "Music", "ROM hacks", "Cheats", "Saves"]
         .map(|name| first.node(Role::Tab, name).1.bounds().unwrap());
     assert!(tabs.windows(2).all(|pair| pair[0].x1 <= pair[1].x0));
     let tab = |frame: &State, name: &str| {
@@ -3512,30 +3527,26 @@ fn the_developer_view_exposes_every_command() {
             .is_disabled()
     );
 
-    let system = menu_of(model, "System", |_| {});
+    let game = menu_of(model, "Game", |_| {});
     for item in [
         "Open game…",
         "Stop",
         "Reset",
         "Resume",
-        "Fast-forward (toggle)",
+        "Rewind",
+        "Fast-forward",
+        "Achievements (Unavailable)",
     ] {
-        system.node(Role::MenuItem, item);
+        game.node(Role::MenuItem, item);
     }
     let tools = menu_of(model, "Tools", |_| {});
-    for item in [
-        "Music",
-        "Find hacks for this game",
-        "Compare with another game…",
-    ] {
+    for item in ["Music", "ROM hacks…", "Compare with another game…"] {
         tools.node(Role::MenuItem, item);
     }
     let view = menu_of(model, "View", |_| {});
     for item in ["Toolbar", "Cheats", "Performance"] {
         view.node(Role::MenuItemCheckBox, item);
     }
-    let game = menu_of(model, "Game", |_| {});
-    game.node(Role::MenuItem, "Achievements (Unavailable)");
 
     // Their keys answer.
     let mut script = UiScript::default();
@@ -3555,7 +3566,7 @@ fn the_developer_view_exposes_every_command() {
 fn the_player_view_hides_the_developer_commands_and_their_keys() {
     let model = stepping(&EMPTY, Audience::Player);
     let memory = |shell: &mut Shell| shell.set_memory_windows(Some(false));
-    let bar = menu_of(model, "System", memory);
+    let bar = menu_of(model, "Game", memory);
     assert!(bar.find(Role::Button, "Debug").is_none());
     for item in DEVELOPER_ITEMS {
         assert!(bar.find(Role::MenuItem, item).is_none(), "{item}");
@@ -3565,11 +3576,17 @@ fn the_player_view_hides_the_developer_commands_and_their_keys() {
         "Stop",
         "Reset",
         "Resume",
-        "Fast-forward (toggle)",
+        "Rewind",
+        "Fast-forward",
+        "Save state",
+        "Load state",
+        "State slots…",
+        "Achievements (Unavailable)",
+        "Screenshot",
+        "Quit",
     ] {
         bar.node(Role::MenuItem, item);
     }
-    bar.node(Role::MenuItem, "Save slot 1");
 
     let tools = menu_of(model, "Tools", |_| {});
     assert!(tools.find(Role::MenuItem, "Music").is_none());
@@ -3578,16 +3595,15 @@ fn the_player_view_hides_the_developer_commands_and_their_keys() {
             .find(Role::MenuItem, "Compare with another game…")
             .is_none()
     );
-    tools.node(Role::MenuItem, "Find hacks for this game");
-    tools.node(Role::MenuItem, "Take screenshot");
+    tools.node(Role::MenuItem, "ROM hacks…");
+    // One Screenshot item, in Game (UX-A2, M8).
+    assert!(tools.find(Role::MenuItem, "Screenshot").is_none());
 
     let view = menu_of(model, "View", |_| {});
     assert!(view.find(Role::MenuItemCheckBox, "Performance").is_none());
     view.node(Role::MenuItemCheckBox, "Cheats");
     view.node(Role::MenuItemCheckBox, "Toolbar");
-
-    let game = menu_of(model, "Game", |_| {});
-    game.node(Role::MenuItem, "Achievements (Unavailable)");
+    assert!(view.find(Role::MenuItem, "Screenshot").is_none());
 
     // Frame stepping and the debugger's run keys send nothing; the
     // player's keys still do.
@@ -3717,4 +3733,96 @@ fn the_player_compare_column_has_no_rewind_or_frame_step() {
         left.output.commands,
         [ShellCommand::Compare(CompareCommand::Leave)]
     );
+}
+
+/// UX-A2 (#1033, plan r3 §2.2 M7): a command on both the toolbar and a
+/// menu has one name. A menu item that opens a window adds an ellipsis.
+#[test]
+fn toolbar_and_menus_name_shared_commands_alike() {
+    for paused in [false, true] {
+        let mut model = running(&EMPTY);
+        model.game.as_mut().unwrap().paused = paused;
+        let toolbar = UiScript::default().frame(model, []);
+        let game = menu_of(model, "Game", |_| {});
+        let view = menu_of(model, "View", |_| {});
+        let session = if paused { "Resume" } else { "Pause" };
+        for (label, menu) in [
+            ("Open game", &game),
+            (session, &game),
+            ("Reset", &game),
+            ("Stop", &game),
+            ("Rewind", &game),
+            ("Fast-forward", &game),
+            ("Screenshot", &game),
+            ("Load state", &game),
+            ("Save state", &game),
+            ("Fullscreen", &view),
+        ] {
+            toolbar.node(Role::Button, label);
+            assert!(
+                menu.find(Role::MenuItem, label)
+                    .or_else(|| menu.find(Role::MenuItem, &format!("{label}…")))
+                    .is_some(),
+                "the menu does not name {label:?} as the toolbar does"
+            );
+        }
+        // One Screenshot item: in Game, not in View or Tools (M8).
+        assert!(view.find(Role::MenuItem, "Screenshot").is_none());
+        let tools = menu_of(model, "Tools", |_| {});
+        assert!(tools.find(Role::MenuItem, "Screenshot").is_none());
+    }
+}
+
+/// UX-A2 (#1033, M1 and M3): one Game menu, whose BIOS-only boots sit
+/// under Start console without a game and send the commands the old
+/// "(no disc)" items sent.
+#[test]
+fn game_menu_starts_a_console_without_a_game() {
+    let model = ShellModel::default();
+    let mut script = UiScript::default();
+    let closed = script.frame(model, []);
+    assert_eq!(
+        closed
+            .tree
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.role() == Role::Button && node.label() == Some("Game"))
+            .count(),
+        1,
+        "exactly one Game menu"
+    );
+    assert!(closed.find(Role::Button, "System").is_none_or(|(_, node)| {
+        // The library table's System column, not a menu.
+        node.has_popup().is_none()
+    }));
+    for (label, command) in [
+        ("Mega LD (USA)", ShellCommand::OpenMegaLd { japan: false }),
+        ("Mega LD (Japan)", ShellCommand::OpenMegaLd { japan: true }),
+        ("Neo Geo CD", ShellCommand::OpenNeoGeoCd),
+    ] {
+        let mut script = UiScript::default();
+        let closed = script.frame(model, []);
+        script.frame(model, [closed.click("Game")]);
+        let menu = script.frame(model, []);
+        assert!(menu.find(Role::MenuItem, "Mega LD (no disc)").is_none());
+        let submenu = menu
+            .tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some("Start console without a game"))
+            .unwrap()
+            .0;
+        script.frame(
+            model,
+            [UiEvent::Accessibility(ActionRequest {
+                action: Action::Click,
+                target_node: submenu,
+                target_tree: TreeId::ROOT,
+                data: None,
+            })],
+        );
+        let open = script.frame(model, []);
+        let chosen = script.frame(model, [open.click(label)]);
+        assert_eq!(chosen.output.commands, [command], "{label}");
+    }
 }

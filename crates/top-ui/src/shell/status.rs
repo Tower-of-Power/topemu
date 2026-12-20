@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use egui::Ui;
+use top_i18n::t;
 
 use super::{ShellModel, SlotNumber};
 use crate::design;
@@ -496,7 +497,12 @@ fn hacks(out: &mut Vec<Chip>, fired: &[(&str, &str)]) {
         .join(", ");
     chip(
         out,
-        if fired.len() == 1 { "Hack" } else { "Hacks" },
+        // The emulator's approximations (HACK-00xx), never fan ROM hacks.
+        if fired.len() == 1 {
+            t!("shell-chip-accuracy-workaround")
+        } else {
+            t!("shell-chip-accuracy-workarounds")
+        },
         format!(
             "The emulator used approximations for behavior that still needs to be measured on real hardware. {names}."
         ),
@@ -807,7 +813,7 @@ mod hover_tests {
         chip.short = Some("H".into());
         assert_eq!(
             chip.hover_text().unwrap(),
-            format!("Hacks\n{}", chip.description)
+            format!("Accuracy workarounds\n{}", chip.description)
         );
 
         let scan = scan_chip("Scanning 3 of 9");
@@ -848,7 +854,7 @@ mod hover_tests {
         let (_, node) = first
             .nodes
             .iter()
-            .find(|(_, node)| node.label().or(node.value()) == Some("Hacks"))
+            .find(|(_, node)| node.label().or(node.value()) == Some("Accuracy workarounds"))
             .expect("the chip is in the tree");
         assert_eq!(node.description(), Some(description.as_str()));
         let r = node.bounds().unwrap();

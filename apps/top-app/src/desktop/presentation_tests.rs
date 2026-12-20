@@ -241,7 +241,7 @@ fn game_only_defers_desktop_dialogs_without_capturing_input() {
     let mut app = desktop(&scratch.0.join("config"));
     app.open(&path).unwrap();
     command(&mut game(&mut app).core, Command::Pause);
-    for label in ["View", "Game only (OBS)"] {
+    for label in ["View", "Hide interface (for capture)"] {
         let (frame, _) = pass(&mut app, vec![]);
         let target_node = frame.accessibility.unwrap().nodes.into_iter()
             .find(|(_, node)| node.label() == Some(label)).unwrap().0;

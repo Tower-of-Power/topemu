@@ -2,7 +2,7 @@
 //! Pure-Rust `RetroAchievements` HUD overlays, status pill model, and drawer.
 //!
 //! Zero dependency on `top-rcheevos` or `top-achievements`. All HUD overlays
-//! automatically suppress themselves when `Game only (OBS)` mode is active.
+//! automatically suppress themselves when `Hide interface (for capture)` is active.
 
 use egui::{
     Align, Button, CollapsingHeader, Color32, CornerRadius, Frame, Image, Layout, Margin,
@@ -246,7 +246,7 @@ pub struct LeaderboardTracker {
 /// View model for all non-blocking `RetroAchievements` viewport overlays.
 #[derive(Clone, Debug, Default)]
 pub struct HudModel<'a> {
-    /// When `true` (`Game only (OBS)` mode), all overlays are suppressed.
+    /// When `true` (`Hide interface (for capture)`), all overlays are suppressed.
     pub game_only: bool,
     pub toasts: &'a [Toast],
     pub challenges: &'a [ChallengeIndicator],

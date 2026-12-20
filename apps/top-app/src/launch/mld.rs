@@ -249,7 +249,7 @@ fn pac_region(
         .filter(|region| *region != CdRegion::Europe)
         .ok_or_else(|| {
             Problem::new(
-                "Mega LD runs only as a USA or Japan machine. Change the region in Game Settings.",
+                "Mega LD runs only as a USA or Japan machine. Change the region in Game settings.",
                 "The selected machine profile has no NTSC Sega PAC region.",
             )
         })

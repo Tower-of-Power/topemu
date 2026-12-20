@@ -3,6 +3,8 @@ use egui::{
     Button, ColorImage, Frame, Id, RichText, ScrollArea, TextureHandle, TextureOptions, Ui, vec2,
 };
 
+use top_i18n::t;
+
 use super::{SAVE_NEEDS_PICTURE_IN_PICKER, ShellCommand, ShellModel, focus_ring};
 use crate::{
     ListFocus,
@@ -148,10 +150,10 @@ impl SlotPicker {
         let dialog = design::modal(id).show(ui.ctx(), |ui| {
             // Name egui's own dialog node, the modal area's root.
             ui.ctx().accesskit_node_builder(id, |n| {
-                n.set_label("Save slots");
+                n.set_label(t!("shell-slots-title"));
                 n.set_modal();
             });
-            ui.label(text::heading("Save slots"));
+            ui.label(text::heading(t!("shell-slots-title")));
             if slots.iter().all(Option::is_none) {
                 ui.label(RichText::new("No saved states yet.").strong());
                 // Without a picture to save, the reason under the

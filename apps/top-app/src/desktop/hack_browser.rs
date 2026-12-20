@@ -104,7 +104,7 @@ impl Browser {
                 self.busy = false;
                 self.status.clear();
                 if self.entries.is_empty() {
-                    self.status = "No hacks found for this game.".into();
+                    self.status = "No ROM hacks found for this game.".into();
                 } else {
                     self.view.selected = self
                         .requested_hack
@@ -286,7 +286,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             entries: Vec::new(),
             requested_hack,
             view: hacks::Browser::default(),
-            status: "Finding hacks…".into(),
+            status: "Finding ROM hacks…".into(),
             busy: true,
             revision,
             jobs: send_jobs,

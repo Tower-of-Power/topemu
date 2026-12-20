@@ -2,6 +2,7 @@
 use std::fmt::Write as _;
 
 use egui::{Frame, Id, Rect, Response, Sense, Ui, WidgetInfo, pos2, vec2};
+use top_i18n::t;
 
 use super::{Model, Output, Sidebar, Tab, chevron};
 use crate::{
@@ -474,7 +475,7 @@ impl Panel<'_> {
 
     fn hacks(&mut self, ui: &mut Ui, model: &Model<'_>) -> Option<GameListCommand> {
         let Some(database) = model.database.filter(|db| !db.hacks.is_empty()) else {
-            ui.label(text::help("No hacks listed."));
+            ui.label(text::help("No ROM hacks listed."));
             return None;
         };
         let mut order: Vec<_> = database.hacks.iter().enumerate().collect();
@@ -577,7 +578,10 @@ fn more_menu(ui: &Ui, trigger: &Response, model: &Model<'_>) -> Option<GameListC
                     action = Some(GameListCommand::GameSettings(game.id));
                 }
                 if ui
-                    .add_enabled(!game.details.missing, egui::Button::new("Find hacks"))
+                    .add_enabled(
+                        !game.details.missing,
+                        egui::Button::new(t!("library-find-rom-hacks")),
+                    )
                     .clicked()
                 {
                     action = Some(GameListCommand::FindHacks(game.id));

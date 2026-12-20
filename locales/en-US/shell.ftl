@@ -6,19 +6,64 @@
 # The product name. A term: never translated, referenced as { -product-name }.
 -product-name = TopEmu
 
-## File menu. Migrated in UX-B1.
+## Game menu (UX-A2): opening, the session, states and Quit.
 
-# Context: File menu item that opens the game file picker. Room: ~24 characters.
+# Context: Menu bar title of the Game menu. Room: ~10 characters.
+shell-menu-game = Game
+# Context: Game menu item that opens the game file picker. The toolbar button says the same without the ellipsis. Room: ~24 characters.
 shell-menu-open-game = Open game…
-# Context: File menu item that quits the application. Room: ~24 characters.
+# Context: Game menu submenu that lists the consoles that start on their BIOS alone, without a game. Also heads the library systems list's context menu. Room: ~32 characters.
+shell-menu-start-console = Start console without a game
+# Context: Item of Start console without a game: a Mega LD (LaserActive) set to the USA, with an empty tray. Room: ~24 characters.
+shell-menu-console-mega-ld-usa = Mega LD (USA)
+# Context: Item of Start console without a game: a Mega LD (LaserActive) set to Japan, with an empty tray. Room: ~24 characters.
+shell-menu-console-mega-ld-japan = Mega LD (Japan)
+# Context: Item of Start console without a game: a Neo Geo CD with no disc. Room: ~24 characters.
+shell-menu-console-neo-geo-cd = Neo Geo CD
+# Context: Game menu submenu, shown only with a disc drive: the tray and the discs. Room: ~16 characters.
+shell-menu-disc = Disc
+# Context: Game menu item that steps the game back, as the toolbar's Rewind button does. Same text as that button. Room: ~16 characters.
+shell-menu-rewind = Rewind
+# Context: Game menu item that turns fast-forward on or off. Same text as the toolbar button. Room: ~16 characters.
+shell-menu-fast-forward = Fast-forward
+# Context: Game menu item that saves the state to the selected slot. Same text as the toolbar button. Room: ~16 characters.
+shell-menu-save-state = Save state
+# Context: Game menu item that loads the state of the selected slot. Same text as the toolbar button. Room: ~16 characters.
+shell-menu-load-state = Load state
+# Context: Accessible description of Save state and Load state: the slot they act on. Read by screen readers only.
+shell-menu-state-slot = Slot { $slot }
+# Context: Game menu item that opens the state slots dialog. Room: ~24 characters.
+shell-menu-state-slots = State slots…
+# Context: Title of the dialog that lists the state slots, with their pictures. Room: ~24 characters.
+shell-slots-title = State slots
+# Context: Game menu item that saves a screenshot. Same text as the toolbar button. Room: ~16 characters.
+shell-menu-screenshot = Screenshot
+# Context: Game menu item that quits the application. Room: ~24 characters.
 shell-menu-quit = Quit
 
 ## Settings menu. Migrated in UX-B1.
 
 # Context: Settings menu item that opens the global Settings window. Room: ~24 characters.
 shell-menu-open-settings = Open settings…
-# Context: Settings menu item that opens Settings on the Controls page. Room: ~24 characters.
-shell-menu-controls = Controls…
+# Context: Settings menu item that opens Settings on the Controls page. Same name as the page. Room: ~24 characters.
+shell-menu-controls = Controls
+
+## View menu (UX-A2).
+
+# Context: View menu item that hides every part of the interface but the game, for screen capture (OBS and the like). Escape brings it back. Room: ~32 characters.
+shell-menu-hide-interface = Hide interface (for capture)
+
+## Tools menu (UX-A2).
+
+# Context: Tools menu item that looks up fan-made ROM hacks of the running game. Never the emulator's Accuracy workarounds. Room: ~24 characters.
+shell-menu-rom-hacks = ROM hacks…
+
+## Status line chips (UX-A2).
+
+# Context: Status line chip shown when one emulator approximation (HACK-00xx) was used. Not fan ROM hacks. Room: ~24 characters.
+shell-chip-accuracy-workaround = Accuracy workaround
+# Context: Status line chip shown when several emulator approximations (HACK-00xx) were used. Not fan ROM hacks. Room: ~24 characters.
+shell-chip-accuracy-workarounds = Accuracy workarounds
 
 ## Help menu. Migrated in UX-B1.
 

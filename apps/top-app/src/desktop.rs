@@ -622,7 +622,7 @@ struct Desktop<I = SdlInput> {
     link_picker: Option<(crate::launch::GgInsert, Receiver<FileChoice>)>,
     xband_prompt: Option<xband::Prompt>,
     xband_file_picker: Option<Receiver<FileChoice>>,
-    /// The recording being chosen for System → Open tape.
+    /// The recording being chosen for Game → Open tape.
     tape_picker: Option<Receiver<FileChoice>>,
     recent_xband: HashMap<GameId, top_content::Source>,
     notice: Option<(String, f64)>,
@@ -1238,7 +1238,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             .is_some_and(|cd| cd.reading.kind == top_ui::shell::DiscKind::X32Cd { exact: false })
         {
             self.show_notice(
-                "The 32X CD debugger requires Exact. Choose Exact under Machine in Game Settings, then reopen the disc.".into(),
+                "The 32X CD debugger requires Exact. Choose Exact under Machine in Game settings, then reopen the disc.".into(),
                 8.0,
             );
             return;
