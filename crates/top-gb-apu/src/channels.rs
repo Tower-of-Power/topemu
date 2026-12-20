@@ -295,6 +295,7 @@ impl Noise {
         };
     }
 
+    #[allow(clippy::cast_lossless, reason = "const fn integer widening")]
     const fn divisor(reg: u8) -> u16 {
         let code = (reg & 7) as u16;
         if code == 0 { 2 } else { 4 * code }
