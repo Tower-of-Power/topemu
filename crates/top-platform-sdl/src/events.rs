@@ -57,6 +57,13 @@ pub struct PumpEvents {
     pub audio_removed: Vec<u32>,
     pub mouse_captured: bool,
     pub quit: bool,
+    /// Secondary display windows (for example ComLynx per-seat windows) whose
+    /// close button was clicked in this pump.
+    pub closed_windows: Vec<u32>,
+    /// Secondary display window that gained input focus in this pump.
+    pub focused_window: Option<u32>,
+    /// Render invalidation events addressed to registered secondary display windows.
+    pub aux_render: Vec<(u32, RenderEvent)>,
     pub errors: Vec<io::Error>,
 }
 
@@ -99,6 +106,7 @@ pub struct SdlPlatform<A> {
     mouse_buttons: u8,
     mouse_start: MouseStart,
     mouse_remainder: [f32; 2],
+    aux_windows: Vec<u32>,
     accessibility: A,
 }
 
@@ -148,8 +156,17 @@ impl<A: AccessibilityAdapter> SdlPlatform<A> {
             mouse_buttons: 0,
             mouse_start: MouseStart::default(),
             mouse_remainder: [0.; 2],
+            aux_windows: Vec::new(),
             accessibility,
         })
+    }
+
+    /// Register secondary display window IDs (such as ComLynx per-seat windows)
+    /// so their keyboard events, focus changes, close requests and render resets
+    /// route back to the main pump.
+    pub fn set_aux_windows(&mut self, ids: &[u32]) {
+        self.aux_windows.clear();
+        self.aux_windows.extend_from_slice(ids);
     }
 
     /// While on, controller buttons move the UI's focus and activate
@@ -349,6 +366,8 @@ impl<A: AccessibilityAdapter> SdlPlatform<A> {
                 let id = unsafe { raw.render.windowID.0 };
                 if id == window.id() {
                     batch.render.push(render);
+                } else if self.aux_windows.contains(&id) {
+                    batch.aux_render.push((id, render));
                 } else if tool.as_ref().is_some_and(|(w, _, _)| id == w.id()) {
                     secondary.render.push(render);
                 }
@@ -356,6 +375,23 @@ impl<A: AccessibilityAdapter> SdlPlatform<A> {
                 let event = unsafe { Event::from_ll(raw) };
                 if event.get_window_id().is_none_or(|id| id == window.id()) {
                     self.translate(event, window, ui_captures_keyboard, &mut batch);
+                } else if let Some(id) = event.get_window_id()
+                    && self.aux_windows.contains(&id)
+                {
+                    match event {
+                        Event::Window {
+                            win_event: WindowEvent::CloseRequested,
+                            ..
+                        } => batch.closed_windows.push(id),
+                        Event::Window {
+                            win_event: WindowEvent::FocusGained,
+                            ..
+                        } => batch.focused_window = Some(id),
+                        Event::KeyDown { .. } | Event::KeyUp { .. } => {
+                            self.translate(event, window, false, &mut batch);
+                        }
+                        _ => {}
+                    }
                 } else if let Some((w, _, platform)) = &mut tool
                     && event.get_window_id() == Some(w.id())
                 {

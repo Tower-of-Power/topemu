@@ -23,7 +23,10 @@ pub use top_core::lynx::LynxModel;
 use top_core::lynx::{LynxBoot, LynxConfig};
 use top_host_api::{EnhancementClass, OptionCategory, OptionDef, OptionValue};
 pub use top_session::LynxPresentation;
-use top_session::{LynxInitialSaves, LynxLaunchError, LynxSession};
+use top_session::{
+    LynxInitialSaves, LynxLaunchError, LynxLinkLaunchError, LynxLinkSeatBoot, LynxLinkSession,
+    LynxSaveStore, LynxSeat, LynxSession, lynx_link_save_filename, lynx_seat_label,
+};
 
 /// Hardware model choice (`auto`, `lynx1`, `lynx2`).
 pub const LYNX_MODEL_KEY: &str = "lynx.model";
@@ -234,6 +237,114 @@ pub fn boot_session(
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, format_launch_error(&error)))?;
     session.set_presentation(params.presentation);
     Ok(session)
+}
+
+/// Cold launch bundle for one seat of a linked ComLynx session (`2..=8` seats).
+#[derive(Clone)]
+pub struct LynxLinkSeatLaunch {
+    pub image: Vec<u8>,
+    pub image_sha256: [u8; 32],
+    pub params: LynxLaunchParams,
+}
+
+/// Boot a linked Atari Lynx ComLynx session (`2..=8` seats) using each seat's
+/// resolved cartridge, verified boot ROM, presentation and isolated save files.
+///
+/// # Errors
+/// Returns topology, cartridge resolution, firmware, save I/O, or boot errors.
+pub fn boot_link_session(
+    seats: &[LynxLinkSeatLaunch],
+    anchor: LynxSeat,
+    focus: LynxSeat,
+    saves_dir: &Path,
+) -> io::Result<LynxLinkSession> {
+    if !(2..=LynxSeat::ALL.len()).contains(&seats.len())
+        || anchor.index() >= seats.len()
+        || focus.index() >= seats.len()
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "ComLynx requires between 2 and 8 seats with valid anchor and audio focus.",
+        ));
+    }
+    let mut resolved_carts = Vec::with_capacity(seats.len());
+    let mut boots = Vec::with_capacity(seats.len());
+    let mut initial_saves: Vec<(Option<Vec<u8>>, Option<Vec<u8>>)> =
+        Vec::with_capacity(seats.len());
+    for (seat, launch) in LynxSeat::ALL.into_iter().zip(seats) {
+        let label = lynx_seat_label(seat);
+        let cart = resolve(
+            &launch.image,
+            ResolveOptions {
+                geometry: launch.params.geometry,
+                ..ResolveOptions::default()
+            },
+        )
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, format!("{label}: {error}")))?;
+        let boot = match &launch.params.boot_bytes {
+            Some(bytes) => Some(LynxBoot::from_slot(Some(bytes)).map_err(|error| {
+                io::Error::new(io::ErrorKind::InvalidData, format!("{label}: {error:?}"))
+            })?),
+            None => None,
+        };
+        let read_optional = |store| -> io::Result<Option<Vec<u8>>> {
+            let path = saves_dir.join(lynx_link_save_filename(launch.image_sha256, seat, store));
+            match fs::read(&path) {
+                Ok(bytes) => Ok(Some(bytes)),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+                Err(error) => Err(io::Error::other(format!(
+                    "{label}: could not read {}: {error}",
+                    path.display()
+                ))),
+            }
+        };
+        let eeprom = read_optional(LynxSaveStore::Eeprom)?;
+        let nvram = read_optional(LynxSaveStore::Nvram)?;
+        resolved_carts.push(cart);
+        boots.push(boot);
+        initial_saves.push((eeprom, nvram));
+    }
+    let seat_boots: Vec<_> = seats
+        .iter()
+        .zip(&resolved_carts)
+        .zip(boots)
+        .zip(&initial_saves)
+        .map(
+            |(((launch, cart), boot), (eeprom, nvram))| LynxLinkSeatBoot {
+                cart,
+                image_sha256: launch.image_sha256,
+                config: LynxConfig {
+                    model: launch.params.model,
+                    bll_direct_load: launch.params.bll_direct_load,
+                    ..LynxConfig::default()
+                },
+                boot,
+                initial: LynxInitialSaves {
+                    eeprom: eeprom.as_deref(),
+                    nvram: nvram.as_deref(),
+                },
+            },
+        )
+        .collect();
+    let mut session =
+        LynxLinkSession::boot(seat_boots, anchor, None, NonZeroU64::MIN).map_err(|error| {
+            io::Error::new(io::ErrorKind::InvalidData, format_link_launch_error(&error))
+        })?;
+    for (seat, launch) in LynxSeat::ALL.into_iter().zip(seats) {
+        let _ = session.set_presentation(seat, launch.params.presentation);
+    }
+    let _ = session.set_audio_focus(focus);
+    Ok(session)
+}
+
+fn format_link_launch_error(error: &LynxLinkLaunchError) -> String {
+    match error {
+        LynxLinkLaunchError::Topology => "Invalid ComLynx seat topology.".into(),
+        LynxLinkLaunchError::Seat { seat, error } => {
+            format!("{}: {}", lynx_seat_label(*seat), format_launch_error(error))
+        }
+        LynxLinkLaunchError::State(inner) => format!("Could not join ComLynx seats: {inner:?}"),
+    }
 }
 
 fn format_launch_error(error: &LynxLaunchError) -> String {

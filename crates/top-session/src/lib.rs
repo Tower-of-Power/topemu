@@ -71,8 +71,10 @@ pub use lynx::{
 };
 mod lynx_link;
 pub use lynx_link::{
-    LynxLinkDigests, LynxLinkLaunchError, LynxLinkMovie, LynxLinkSeatBoot, LynxLinkSession,
-    lynx_link_save_filename,
+    LYNX_LINK_AUDIO_FOCUS_KEY, LYNX_LINK_GRID_GAP, LynxLinkDigests, LynxLinkGridLayout,
+    LynxLinkLaunchError, LynxLinkMovie, LynxLinkSeatBoot, LynxLinkSeatRect, LynxLinkSession,
+    lynx_link_grid_columns, lynx_link_grid_layout, lynx_link_save_filename, lynx_seat_key,
+    lynx_seat_label, parse_lynx_seat_key,
 };
 pub use persistence::LynxSaveStore;
 pub use top_core::lynx::link::LynxSeat;
