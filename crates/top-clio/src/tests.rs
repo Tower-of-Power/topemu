@@ -686,8 +686,8 @@ fn validation_rejects_bad_registers_and_timer_phases_before_loading() {
 
 #[test]
 fn integrated_vdlp_scanline_hdelay_serial_window_and_v2_validation() {
-    use crate::{VdlDmaControl, VdlpDot};
     use crate::vdlp::TDO_CLIO_SOURCE_ID;
+    use crate::{VdlDmaControl, VdlpDot};
     use top_bus::av::PixelCode;
 
     let mut clio = Clio::power_on(ClioRevision::Green, ClioStandard::Ntsc);
