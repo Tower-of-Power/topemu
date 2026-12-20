@@ -952,7 +952,10 @@ mod tests {
                 )
                 .is_empty()
         );
-        assert_mapped_symbol(&session, "BankZero", 1);
+        let symbols = session.nes_symbols().unwrap();
+        assert!(symbols.lookup("BankZero").next().is_some());
+        assert!(symbols.lookup("BankOne").next().is_some());
+        assert_mapped_symbol(&session, "BankZero", 1, 0);
 
         let id = session
             .nes_breakpoint(
@@ -965,10 +968,25 @@ mod tests {
             )
             .unwrap();
         run_until_rule(&mut session, id);
-        assert_mapped_symbol(&session, "BankOne", 2);
+        let before = session.state_hash().unwrap();
+        assert_mapped_symbol(&session, "BankOne", 2, 0x4000);
+        assert_eq!(session.state_hash().unwrap(), before);
     }
 
-    fn assert_mapped_symbol(session: &NesSession, expected: &str, line: u32) {
+    fn assert_mapped_symbol(session: &NesSession, expected: &str, line: u32, offset: usize) {
+        let view = session.system().nes_debug_view();
+        assert_eq!(view.memory_len(NesMemory::PrgRom), 0x1_0000);
+        assert_eq!(
+            view.cpu_storage(0x8000, false),
+            Some((NesMemory::PrgRom, offset))
+        );
+        assert_eq!(view.cpu_storage(0x8000, true), None);
+        assert_eq!(
+            view.peek(NesMemory::PrgRom, offset),
+            view.peek(NesMemory::CpuBus, 0x8000)
+        );
+        assert_eq!(view.peek(NesMemory::PrgRom, 0xc000), Some(0xa9));
+        assert_eq!(view.peek(NesMemory::PrgRom, 0x1_0000), None);
         let row = session.nes_disassemble(0x8000).unwrap();
         assert_eq!(row.label.as_ref().map(|(name, _)| &**name), Some(expected));
         assert!(matches!(

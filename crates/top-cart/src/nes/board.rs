@@ -110,6 +110,21 @@ pub trait NesBoardTrait {
     fn peek_cpu(&self, _addr: u16, _open_bus: u8) -> CpuReadResult {
         CpuReadResult::OpenBus
     }
+    /// Physical PRG-ROM length in bytes, excluding container headers.
+    fn prg_rom_len(&self) -> usize {
+        0
+    }
+
+    /// Inspect a physical PRG-ROM byte without a CPU bus access.
+    fn prg_rom_byte(&self, _offset: usize) -> Option<u8> {
+        None
+    }
+
+    /// Map a CPU read address to the PRG-ROM byte currently driving it.
+    fn prg_rom_offset(&self, _addr: u16) -> Option<usize> {
+        None
+    }
+
     /// Inspect a PPU byte without changing board state.
     fn peek_ppu(&self, addr14: u16, ciram: &[u8; 2048]) -> u8;
 
