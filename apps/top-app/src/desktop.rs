@@ -768,6 +768,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let mut shell = Shell::default();
         let saved_view = library_view::load(&config.settings);
         shell.library.view = saved_view;
+        shell
+            .library
+            .set_backdrops(visual::backdrops(&config.settings));
         let audience = library_view::audience(&config.settings);
         let motion = visual::resolve_motion(&config.settings);
         let rewind_controller = config
@@ -1330,6 +1333,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             ShellCommand::TogglePerformanceRecording => self.toggle_recording(window)?,
             ShellCommand::RevealScreenshot => self.reveal_screenshot()?,
             ShellCommand::SetAudience(audience) => self.set_audience(audience),
+            ShellCommand::SetLibraryBackdrop(id, choice) => self.set_library_backdrop(id, choice),
             ShellCommand::OpenSettings
             | ShellCommand::OpenGameSettings
             | ShellCommand::OpenLibraryGameSettings(_)

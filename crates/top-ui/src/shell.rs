@@ -355,6 +355,9 @@ pub enum ShellCommand {
     CompareWithGame,
     /// A command of the compare view's middle column.
     Compare(CompareCommand),
+    /// Store the backdrop the player chose for a library game in the
+    /// picture viewer (UX-C3), in `[library_view.backdrops]`.
+    SetLibraryBackdrop(GameId, crate::game_list::BackdropChoice),
 }
 
 fn is_function_key(key: egui::Key) -> bool {
@@ -378,6 +381,7 @@ fn library_command(command: GameListCommand) -> ShellCommand {
         GameListCommand::Language(language) => ShellCommand::SetLanguage(language),
         GameListCommand::SetAudience(audience) => ShellCommand::SetAudience(audience),
         GameListCommand::StartConsole(boot) => console_command(boot),
+        GameListCommand::SetBackdrop(id, choice) => ShellCommand::SetLibraryBackdrop(id, choice),
     }
 }
 
