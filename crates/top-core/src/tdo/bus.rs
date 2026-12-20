@@ -388,6 +388,7 @@ impl TdoBus {
         }
 
         let (target, kind, word, count) = if state.dma_write {
+            // Read-only MEI drive ignores DATA writes; RAM read still executes for bus observation.
             let (tgt, w) = self.read_physical_ram_word(phys_addr);
             (tgt, CycleKind::Read, w, max_bytes)
         } else {
