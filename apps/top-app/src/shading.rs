@@ -954,7 +954,10 @@ mod tests {
                 picture.enhancement,
                 Some(EnhancementClass::FinalPresentation)
             );
-            assert_eq!(options.label_context(SHADER_KEY), Some(GB_SHADER_CONTEXT));
+            assert_eq!(
+                options.label_context(SHADER_KEY, None),
+                Some(GB_SHADER_CONTEXT)
+            );
             assert_eq!(row(GB_MODEL_KEY).default, "auto");
             assert_eq!(row(GB_PREFER_CGB_KEY).default, "off");
             assert_eq!(row(GB_BOOT_MODE_KEY).default, "auto");

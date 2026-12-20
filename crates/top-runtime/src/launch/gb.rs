@@ -598,16 +598,18 @@ pub fn resolve_blend(choice: Option<&str>) -> u8 {
     }
 }
 
-fn read_firmware_bytes(path: &Path) -> io::Result<Vec<u8>> {
+fn read_firmware_bytes(path: &Path) -> io::Result<(Vec<u8>, u64)> {
     let file = fs::File::open(path)?;
-    if !file.metadata()?.is_file() {
+    let meta = file.metadata()?;
+    if !meta.is_file() {
         return Err(io::Error::other("Choose a regular file."));
     }
+    let file_len = meta.len();
+    let cap = u64::try_from(firmware::COLOR_BIOS_LEN).unwrap_or(u64::MAX) * 8;
     let mut bytes = Vec::new();
-    // Cap reads well above COLOR_BIOS_LEN while still reporting wrong sizes accurately.
-    file.take(u64::try_from(firmware::COLOR_BIOS_LEN).unwrap_or(u64::MAX) * 8)
-        .read_to_end(&mut bytes)?;
-    Ok(bytes)
+    // Cap reads well above COLOR_BIOS_LEN while returning the true file length for diagnostics.
+    file.take(cap).read_to_end(&mut bytes)?;
+    Ok((bytes, file_len))
 }
 
 /// Scan `folder` for catalogued Game Boy boot ROM images matching `role`,
@@ -671,7 +673,7 @@ fn load_verified_file(
     path: &Path,
     require_official: bool,
 ) -> Result<ResolvedBoot, GbFirmwareError> {
-    let bytes = read_firmware_bytes(path).map_err(|error| {
+    let (bytes, file_len) = read_firmware_bytes(path).map_err(|error| {
         make_firmware_error(
             role,
             GbFirmwareErrorKind::Unreadable {
@@ -680,6 +682,15 @@ fn load_verified_file(
             },
         )
     })?;
+    if u64::try_from(bytes.len()).is_ok_and(|read_len| file_len > read_len) {
+        return Err(make_firmware_error(
+            role,
+            GbFirmwareErrorKind::WrongLength {
+                expected: role.expected_len(),
+                found: usize::try_from(file_len).unwrap_or(usize::MAX),
+            },
+        ));
+    }
     let entry = firmware::resolve(role, Some(&bytes))
         .map_err(|diagnostic| map_diagnostic_error(role, diagnostic))?;
     if require_official && entry.class != firmware::Class::Official {
@@ -1449,6 +1460,23 @@ mod tests {
             GbFirmwareErrorKind::WrongLength {
                 expected: firmware::COLOR_BIOS_LEN,
                 found: 2048,
+            }
+        );
+
+        let oversized_path = empty.path().join("oversized-cgb.bin");
+        fs::write(&oversized_path, vec![0u8; 32_768]).unwrap();
+        let oversized = resolve_firmware(
+            GbProfile::DEFAULT_CGB,
+            BootMode::Official,
+            Some(&oversized_path),
+            empty.path(),
+        )
+        .unwrap_err();
+        assert_eq!(
+            oversized.kind,
+            GbFirmwareErrorKind::WrongLength {
+                expected: firmware::COLOR_BIOS_LEN,
+                found: 32_768,
             }
         );
     }

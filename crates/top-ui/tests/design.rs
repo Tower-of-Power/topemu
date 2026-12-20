@@ -5081,8 +5081,8 @@ fn the_game_boy_bios_settings_controls_and_refusal_screens() {
         ),
         rows: vec![
             BiosRow {
-                key: "gb_dmg_boot",
-                label: "Game Boy (DMG-B) boot ROM",
+                key: "gb-dmg",
+                label: "Game Boy (DMG) boot ROM",
                 status: "Open boot ROM · Official dump optional".into(),
                 detail: "256-byte DMG-B boot ROM, matched by SHA-1.".into(),
                 overridden: false,
@@ -5091,8 +5091,8 @@ fn the_game_boy_bios_settings_controls_and_refusal_screens() {
                 candidates: Vec::new(),
             },
             BiosRow {
-                key: "gb_cgb_boot",
-                label: "Game Boy Color (CGB-E) boot ROM",
+                key: "gb-cgb",
+                label: "Game Boy Color (CGB) boot ROM",
                 status: "cgb_boot.bin is 2,048 bytes (packed dump without the $0100\u{2013}$01FF cartridge header gap). TopEmu expects the 2,304-byte layout."
                     .into(),
                 detail: "2,304-byte CGB-E boot ROM, matched by SHA-1.".into(),
@@ -5186,14 +5186,14 @@ fn the_game_boy_bios_settings_controls_and_refusal_screens() {
         if open == 0 {
             assert!(
                 state.tree.nodes.iter().any(|(_, node)| {
-                    node.label() == Some("Game Boy Color (CGB-E) boot ROM")
-                        || node.value() == Some("Game Boy Color (CGB-E) boot ROM")
+                    node.label() == Some("Game Boy Color (CGB) boot ROM")
+                        || node.value() == Some("Game Boy Color (CGB) boot ROM")
                 }),
                 "{scene}"
             );
             state.node(
                 Role::Button,
-                "Use open boot ROM for Game Boy Color (CGB-E) boot ROM",
+                "Use open boot ROM for Game Boy Color (CGB) boot ROM",
             );
         }
         if open == 1 {
