@@ -115,12 +115,14 @@ impl DesktopAudio {
                 Ok(output) => output,
                 Err(error) if !self.choice.device.is_empty() => {
                     let lost = std::mem::take(&mut self.choice.device);
+                    // Say so only once the default output is open.
+                    let output = SdlAudioOutput::open_with(audio, &self.choice)?;
                     self.notices.push(t!(
                         "shell-audio-device-fallback",
                         device = lost,
                         error = error.to_string()
                     ));
-                    SdlAudioOutput::open_with(audio, &self.choice)?
+                    output
                 }
                 Err(error) => return Err(error),
             };
@@ -202,8 +204,11 @@ impl DesktopAudio {
             return Ok(false);
         }
         let lost = std::mem::take(&mut self.choice.device);
-        self.notices
-            .push(t!("shell-audio-device-unplugged", device = lost));
+        // Empty: already on the default (a reopen deferred by Music).
+        if !lost.is_empty() {
+            self.notices
+                .push(t!("shell-audio-device-unplugged", device = lost));
+        }
         let wanted = Wanted {
             driver: self.driver.clone(),
             choice: self.choice.clone(),

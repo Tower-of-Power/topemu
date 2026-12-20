@@ -41,7 +41,7 @@ settings-audio-latency-automatic = Automatic
 # Context: Audio settings page, one latency choice; $ms is a number of milliseconds. Room: ~10 characters.
 settings-audio-latency-ms = { $ms } ms
 # Context: Audio settings page, help line under the rows; $frames is the open device's buffer in sample frames. Room: one short line.
-settings-audio-buffer = The device buffer holds { $frames } samples.
+settings-audio-buffer = The device buffer holds { $frames } sample frames.
 # Context: Audio settings page, help line under the output rows. Room: one line.
 settings-audio-output-help = Changes apply at once. A running game keeps playing. Lower latency reacts faster but may crackle.
 
@@ -65,3 +65,8 @@ settings-video-vsync-help = Locks the picture to the display's refresh to avoid 
 settings-video-vsync-timer = A timer paces the picture while a shader preset or compare is on.
 # Context: Video settings page, note under VSync when the display driver refused it. Room: one line.
 settings-video-vsync-unsupported = This display driver did not accept VSync, so a timer paces the picture.
+
+## Per-system tabs (General, Video, Audio). Added in UX-A5.
+
+# Context: Settings, per-system tab: fold header over purist and developer options (console board, firmware, DAC profile, per-channel mutes). Closed in the Player view. Room: ~28 characters.
+settings-show-advanced = Show advanced options

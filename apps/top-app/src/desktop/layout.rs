@@ -10,7 +10,7 @@ use top_ui::{
 };
 
 use super::{
-    CartridgeChoice, Desktop, Dialog, Running, playback,
+    CartridgeChoice, Desktop, Dialog, DialogOutcome, Running, playback,
     settings_ui::{open_settings, running_system},
     slots,
 };
@@ -259,7 +259,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             .is_open()
             .then(|| self.neogeo_manager_model(status.as_ref()));
         let mut disc_answer = None;
-        let mut mega_cd_retry = None;
+        let mut dialog_outcome = None;
         let mut mdplus_answer = None;
         let mut mdplus_failure_answer = None;
         let mut ra_reset_answer = None;
@@ -476,8 +476,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     Answer::Secondary(_) => Some(Some(top_content::DiscFamily::Sega)),
                 };
             }
-            if let Some(source) = show_dialog(ui, &mut self.dialog, &mut self.settings_window) {
-                mega_cd_retry = Some(source);
+            if let Some(outcome) = show_dialog(ui, &mut self.dialog, &mut self.settings_window) {
+                dialog_outcome = Some(outcome);
             }
             if self.mdplus_import.as_ref().is_some_and(|import| {
                 notice::preparing(ui, "Preparing MD+ music", &import.cue.display().to_string())
@@ -585,8 +585,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         {
             self.report(error);
         }
-        if let Some(source) = mega_cd_retry {
-            self.request_mega_cd_retry(source);
+        match dialog_outcome {
+            Some(DialogOutcome::MegaCdRetry(source)) => self.request_mega_cd_retry(source),
+            Some(DialogOutcome::LocateFile(source)) => self.locate_missing = Some(source),
+            Some(DialogOutcome::RemoveFromLibrary(source)) => self.remove_missing_file(&source),
+            None => {}
         }
         if let Some(action) = neogeo_action {
             self.handle_neogeo_manager(action);
@@ -976,13 +979,19 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     }
 }
 
-/// The waiting dialog can open settings or retry a refused disc.
+/// The waiting dialog can open settings, retry a refused disc, or recover a
+/// missing file (UX-A5: Locate file…, Remove from library).
 fn show_dialog(
     ui: &top_ui::Ui,
     dialog: &mut Option<Dialog>,
     settings: &mut SettingsWindow,
-) -> Option<top_content::Source> {
+) -> Option<DialogOutcome> {
     let shown = dialog.as_ref()?;
+    let missing = shown.missing_file.as_ref();
+    let locate = missing.map(|_| crate::load_error::MissingFileAction::Locate.label());
+    let remove = missing
+        .filter(|missing| missing.in_library)
+        .map(|_| crate::load_error::MissingFileAction::Remove.label());
     let answer = notice::ask(
         ui,
         &Message {
@@ -993,18 +1002,30 @@ fn show_dialog(
                 .mega_cd_retry
                 .as_ref()
                 .and(shown.cartridge_action.as_ref())
-                .map(|_| "Start as Mega CD"),
+                .map(|_| "Start as Mega CD")
+                .or(remove.as_deref()),
             dismiss: None,
             action: shown
                 .cartridge_action
                 .as_ref()
                 .map(|(_, _, choice)| choice.label())
-                .or(shown.mega_cd_retry.as_ref().map(|_| "Start as Mega CD")),
+                .or(shown.mega_cd_retry.as_ref().map(|_| "Start as Mega CD"))
+                .or(locate.as_deref()),
         },
     );
     match answer {
         Answer::Open => {}
-        Answer::Secondary(_) => return dialog.take()?.mega_cd_retry,
+        Answer::Secondary(_) => {
+            let dialog = dialog.take()?;
+            return dialog
+                .mega_cd_retry
+                .map(DialogOutcome::MegaCdRetry)
+                .or_else(|| {
+                    dialog
+                        .missing_file
+                        .map(|missing| DialogOutcome::RemoveFromLibrary(missing.source))
+                });
+        }
         Answer::Done => *dialog = None,
         Answer::Action(opener) => {
             let dialog = dialog.take()?;
@@ -1015,7 +1036,14 @@ fn show_dialog(
                     CartridgeChoice::Bios(system) => settings.open_bios_for(&opener, system),
                 }
             } else {
-                return dialog.mega_cd_retry;
+                return dialog
+                    .mega_cd_retry
+                    .map(DialogOutcome::MegaCdRetry)
+                    .or_else(|| {
+                        dialog
+                            .missing_file
+                            .map(|missing| DialogOutcome::LocateFile(missing.source))
+                    });
             }
         }
     }
