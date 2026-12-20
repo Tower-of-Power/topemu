@@ -17,6 +17,7 @@ pub mod sys;
 
 mod apu;
 mod audio;
+mod chips;
 mod debug;
 mod dma;
 mod fault_probe;
@@ -30,6 +31,7 @@ mod state;
 mod video;
 
 pub mod witness;
+pub use chips::sa1::Sa1Cycle;
 pub use dma::DmaChannel;
 pub use fault_probe::{FaultCell, FaultEvent, FaultProbe};
 
@@ -53,6 +55,7 @@ pub use state::BootError;
 pub use sys::Board;
 pub use top_audio::SnesSample;
 pub use top_bus::av::{PixelCode, Span};
+pub use top_gsu::GsuScalars;
 pub use top_sdsp::SampleStems;
 pub use top_spc700::{
     Cycle as SpcCycle, CycleRole as SpcCycleRole, Halt as SpcHalt, Registers as SpcRegisters,

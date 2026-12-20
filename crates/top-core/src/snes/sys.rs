@@ -766,6 +766,26 @@ pub enum Board {
 }
 
 impl Board {
+    /// Every named retail SNES / Super Famicom board row in presentation order.
+    pub const ALL: [Self; 10] = [
+        Self::Ntsc3Chip213,
+        Self::Ntsc3Chip21332040,
+        Self::NtscShvc111,
+        Self::NtscShvc211,
+        Self::Ntsc3Chip212,
+        Self::Ntsc1Chip213,
+        Self::NtscJr213,
+        Self::Pal3Chip213,
+        Self::Pal3Chip21332040,
+        Self::Pal1Chip213,
+    ];
+
+    /// Parse a named retail board row from its stable identifier.
+    #[must_use]
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|board| board.name() == name)
+    }
+
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {

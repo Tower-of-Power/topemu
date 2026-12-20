@@ -295,3 +295,16 @@ struct PairSilent;
 impl top_host_api::AudioSink for PairSilent {
     fn push(&mut self, _: top_host_api::PcmBatch<'_>) {}
 }
+
+/// Run an isolated prediction and restore the authoritative cut before
+/// handing its presentation result back to the caller.
+pub(crate) fn with_private_slot<C: top_core::Composition, T>(
+    system: &mut top_core::System<C>,
+    slot: &mut Slot<C::Machine>,
+    speculate: impl FnOnce(&mut top_core::System<C>) -> T,
+) -> Option<T> {
+    system.save(slot).ok()?;
+    let result = speculate(system);
+    system.load(slot).expect("private run-ahead slot");
+    Some(result)
+}

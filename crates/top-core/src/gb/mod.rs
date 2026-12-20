@@ -10,6 +10,7 @@ pub mod boot;
 pub mod cart;
 pub mod debug;
 pub mod debug_events;
+mod fault_probe;
 pub mod gbs;
 pub mod joypad;
 pub mod pair;
@@ -67,9 +68,10 @@ pub use cart::{
 };
 pub use debug::{
     GbAccessKind, GbArmedStep, GbBankedAddress, GbBeam, GbCollectorFlags, GbDebugOutcome,
-    GbDebugRun, GbMemoryRegion, GbMutationError, GbObservedEvent, GbObserverMark, GbSharedObserver,
-    GbStepGoal, GbStopHit, GbStopReason, GbStopSite, GbWatchRule, MAX_OBSERVED_EVENTS,
-    Sm83CycleKind, Sm83CycleRole, Sm83Dormant, Sm83Registers,
+    GbDebugRun, GbHomebrewHooks, GbMemoryRegion, GbMutationError, GbObservedEvent, GbObserverMark,
+    GbSharedObserver, GbStepGoal, GbStopHit, GbStopReason, GbStopSite, GbWatchRule,
+    HOMEBREW_RULE_ID, MAX_OBSERVED_EVENTS, Sm83CycleKind, Sm83CycleRole, Sm83Dormant,
+    Sm83Registers,
 };
 pub use debug_events::{
     GbActiveOamDma, GbActiveVramDma, GbDrainedFrameEvents, GbRawBlockReason, GbRawBlockedTarget,
@@ -84,6 +86,7 @@ pub use ppu_shell::{
 pub use serial::GbSerialState;
 pub use state::{GbFileTools, GbMixer, GbParameters, GbScalars};
 pub use timer::{DividerEdges, GbTimerState, ReloadPhase};
+pub use top_gb_apu::ApuInspection;
 
 /// Attribution of the canonical PCM emitted by the Game Boy frame sink.
 pub const GB_AUDIO_SOURCE: SourceId = SourceId::GbApu;
@@ -484,6 +487,13 @@ impl System<Gb> {
         self.machine.sys.dma
     }
 
+    /// Read live APU state without accessing the CPU bus.
+    #[must_use]
+    pub fn gb_apu_inspect(&self) -> ApuInspection {
+        self.machine.sys.apu.inspect()
+    }
+
+    /// The pixel processing unit at the current cut.
     #[must_use]
     pub const fn gb_ppu(&self) -> GbPpu {
         self.machine.sys.ppu
@@ -1344,6 +1354,14 @@ impl<S: FrameSink> FrameSink for StandaloneOutput<'_, S> {
     fn pcm(&mut self, batch: PcmBatch<'_>) {
         self.0.pcm(batch);
     }
+
+    fn wants_gb_apu_samples(&self) -> bool {
+        self.0.wants_gb_apu_samples()
+    }
+
+    fn gb_apu_sample(&mut self, sample: top_bus::av::GbApuSample) {
+        self.0.gb_apu_sample(sample);
+    }
 }
 
 impl<S: FrameSink> GbOutput for StandaloneOutput<'_, S> {}
@@ -1671,6 +1689,19 @@ impl Machine {
             self.advance_audio(at, true, output);
 
             // Step 0b: Apply queued host inputs stamped at `at` in acceptance order.
+            if DEBUG
+                && let Some(faults) = observer
+                    .as_deref_mut()
+                    .and_then(GbSharedObserver::fault_probe)
+                && self
+                    .board
+                    .events
+                    .iter()
+                    .take_while(|event| event.at == Some(at))
+                    .any(|event| event.kind == GbHostInputKind::Reset)
+            {
+                faults.reset();
+            }
             self.apply_inputs(exec, at);
 
             // Step 0c: Wake a stopped CPU if host input pulled a selected joypad line low.
@@ -1741,6 +1772,9 @@ impl Machine {
             }
             self.hold_audio(edge, clock_held);
             if pcm_at == edge {
+                if output.wants_gb_apu_samples() {
+                    output.gb_apu_sample(self.mixer.inspect_sample(self.apu.digital_outputs()));
+                }
                 let first = self.mixer.index;
                 let frame = self.mixer.sample();
                 output.pcm(PcmBatch {
@@ -1930,11 +1964,19 @@ impl Machine {
                 return;
             }
             let was_halted = matches!(self.cpu.dormant(), Some(Dormant::Halted));
-            let seq = self.cpu.proposal().expect("granted proposal").seq;
+            let proposal = self.cpu.proposal().expect("granted proposal");
+            let stop = DEBUG && proposal.role == top_sm83::Role::Dummy && self.cpu.ir() == 0x10;
             let completion = self
                 .cpu
-                .complete(seq, at, self.cpu_inputs())
+                .complete(proposal.seq, at, self.cpu_inputs())
                 .expect("complete granted SM83 M-cycle");
+            if DEBUG
+                && let Some(faults) = observer
+                    .as_deref_mut()
+                    .and_then(GbSharedObserver::fault_probe)
+            {
+                faults.retired(self, proposal, completion, stop, at);
+            }
             self.apply_cpu_completion(completion, at);
             if DEBUG
                 && let Completion::Acknowledge(irq_bit) = completion
@@ -1948,15 +1990,7 @@ impl Machine {
             }
             completed_at = Some(at);
             let is_dormant = self.cpu.dormant().is_some();
-            let oam_dma_pre = if DEBUG {
-                Some(debug_events::GbOamDmaPre::sample(&self.dma))
-            } else {
-                None
-            };
-            self.dma.end_m_cycle(is_dormant);
-            if DEBUG {
-                self.observe_oam_dma_end(at, oam_dma_pre, observer.as_deref_mut());
-            }
+            self.end_oam_dma_cycle::<DEBUG>(at, is_dormant, observer.as_deref_mut());
             if !is_dormant {
                 self.cart.clock_phi(1);
             }
@@ -2003,11 +2037,7 @@ impl Machine {
             return;
         }
         if matches!(self.dma.vram.phase, VramDmaPhase::PendingStart) {
-            self.dma.vram.begin_burst(at, self.ppu.cgb.vbk);
-            if DEBUG {
-                self.observe_vram_dma_start(at, observer.as_deref_mut());
-            }
-            self.board.cpu_next_at = u64::MAX;
+            self.start_pending_vram_dma::<DEBUG>(at, observer.as_deref_mut());
             return;
         }
 
@@ -2026,13 +2056,20 @@ impl Machine {
             .then(|| debug_events::GbStatPre::sample(&self.ppu))
     }
 
-    fn observe_oam_dma_end(
-        &self,
+    fn end_oam_dma_cycle<const DEBUG: bool>(
+        &mut self,
         at: u64,
-        pre: Option<debug_events::GbOamDmaPre>,
+        is_dormant: bool,
         observer: Option<&mut GbSharedObserver>,
     ) {
-        if let (Some(pre), Some(obs)) = (pre, observer)
+        let pre = if DEBUG {
+            Some(debug_events::GbOamDmaPre::sample(&self.dma))
+        } else {
+            None
+        };
+        self.dma.end_m_cycle(is_dormant);
+        if DEBUG
+            && let (Some(pre), Some(obs)) = (pre, observer)
             && obs.wants_frame_events()
         {
             let beam = debug_events::GbBeamSample::from_ppu(&self.ppu);
@@ -2041,8 +2078,14 @@ impl Machine {
         }
     }
 
-    fn observe_vram_dma_start(&self, at: u64, observer: Option<&mut GbSharedObserver>) {
-        if let Some(obs) = observer
+    fn start_pending_vram_dma<const DEBUG: bool>(
+        &mut self,
+        at: u64,
+        observer: Option<&mut GbSharedObserver>,
+    ) {
+        self.dma.vram.begin_burst(at, self.ppu.cgb.vbk);
+        if DEBUG
+            && let Some(obs) = observer
             && obs.wants_frame_events()
         {
             let fallback_pc = self.banked_address(self.cpu.registers().pc);
@@ -2057,6 +2100,7 @@ impl Machine {
                 fallback_pc,
             });
         }
+        self.board.cpu_next_at = u64::MAX;
     }
 
     fn check_hdma_halt_wake(&mut self) {
@@ -2105,7 +2149,14 @@ impl Machine {
         }
         if proposal.kind == Kind::Internal {
             let strobe = self.arbitration_strobe();
-            self.apply_proposal_oam_corruption(&strobe, proposal);
+            let faults = if DEBUG {
+                observer
+                    .as_deref_mut()
+                    .and_then(GbSharedObserver::fault_probe)
+            } else {
+                None
+            };
+            self.apply_proposal_oam_corruption::<DEBUG>(&strobe, proposal, at, faults);
         }
 
         if DEBUG
@@ -2116,6 +2167,15 @@ impl Machine {
         {
             let banked = self.banked_address(proposal.addr);
             obs.on_insn_start(at, banked, self.cpu.registers(), completed_at);
+            if obs.wants_homebrew_hooks() {
+                match self.peek(proposal.addr, at) {
+                    0x40 => obs.on_homebrew_hook(at, banked, completed_at, false),
+                    0x52 if self.has_ld_dd_message_header(proposal.addr, at) => {
+                        obs.on_homebrew_hook(at, banked, completed_at, true);
+                    }
+                    _ => {}
+                }
+            }
         }
 
         if X::OBSERVED {
@@ -2420,7 +2480,15 @@ impl Machine {
             None
         };
         let if_before_write = self.board.if_reg;
-        let (data, decision, strobe) = self.execute_bus_access(proposal, at, output);
+        let faults = if DEBUG {
+            observer
+                .as_deref_mut()
+                .and_then(GbSharedObserver::fault_probe)
+        } else {
+            None
+        };
+        let (data, decision, strobe) =
+            self.execute_bus_access::<DEBUG>(proposal, at, output, faults);
 
         self.cpu
             .effect(
@@ -2481,7 +2549,14 @@ impl Machine {
         }
     }
 
-    fn apply_proposal_oam_corruption(&mut self, strobe: &ArbitrationStrobe, proposal: Proposal) {
+    #[inline]
+    fn apply_proposal_oam_corruption<const DEBUG: bool>(
+        &mut self,
+        strobe: &ArbitrationStrobe,
+        proposal: Proposal,
+        at: u64,
+        mut faults: Option<&mut fault_probe::FaultProbe>,
+    ) {
         if !self.profile().is_dmg_family() {
             return;
         }
@@ -2492,6 +2567,9 @@ impl Machine {
                 OamCorruptionEvent::Write(row) => (OamCorruptionKind::Write, row),
                 OamCorruptionEvent::Read(row) => (OamCorruptionKind::Read, row),
             };
+            if DEBUG && let Some(faults) = faults.as_deref_mut() {
+                faults.corruption(event.addr, event.idu, at);
+            }
             let mut buf = [0u8; OAM_LEN];
             buf.copy_from_slice(self.oam.bytes());
             self.ppu
@@ -2503,19 +2581,26 @@ impl Machine {
         }
     }
 
-    fn execute_bus_access(
+    #[inline]
+    fn execute_bus_access<const DEBUG: bool>(
         &mut self,
         proposal: Proposal,
         at: u64,
         output: &mut impl GbOutput,
+        mut faults: Option<&mut fault_probe::FaultProbe>,
     ) -> (u8, CpuAccessDecision, ArbitrationStrobe) {
         let strobe = self.arbitration_strobe();
         let decision = cpu_access(&strobe, proposal.kind, proposal.addr);
-        self.apply_proposal_oam_corruption(&strobe, proposal);
+        if DEBUG && let Some(faults) = faults.as_deref_mut() {
+            faults.arbitrate(&strobe, proposal, decision, at);
+        }
+        self.apply_proposal_oam_corruption::<DEBUG>(&strobe, proposal, at, faults.as_deref_mut());
         let data = match proposal.kind {
             Kind::Fetch | Kind::Read => match decision {
-                CpuAccessDecision::Grant => self.read_raw(proposal.addr, at),
-                CpuAccessDecision::ReadAt(eff) => self.read_raw(eff, at),
+                CpuAccessDecision::Grant => {
+                    self.read_cpu::<DEBUG>(proposal, proposal.addr, at, faults)
+                }
+                CpuAccessDecision::ReadAt(eff) => self.read_cpu::<DEBUG>(proposal, eff, at, faults),
                 CpuAccessDecision::ReadFf
                 | CpuAccessDecision::Hold
                 | CpuAccessDecision::Drop
@@ -2525,8 +2610,12 @@ impl Machine {
             Kind::Write => {
                 let value = proposal.data;
                 match decision {
-                    CpuAccessDecision::Grant => self.write_raw(proposal.addr, value, at, output),
-                    CpuAccessDecision::WriteAt(eff) => self.write_raw(eff, value, at, output),
+                    CpuAccessDecision::Grant => {
+                        self.write_cpu::<DEBUG>(proposal, proposal.addr, at, output, faults)
+                    }
+                    CpuAccessDecision::WriteAt(eff) => {
+                        self.write_cpu::<DEBUG>(proposal, eff, at, output, faults)
+                    }
                     CpuAccessDecision::DmaConflict {
                         oam_effect,
                         also_write_at,
@@ -2544,7 +2633,7 @@ impl Machine {
                             debug_assert!(written, "OAM conflict byte in bounds");
                         }
                         if let Some(eff) = also_write_at {
-                            self.write_raw(eff, value, at, output);
+                            self.write_cpu::<DEBUG>(proposal, eff, at, output, faults);
                         }
                     }
                     CpuAccessDecision::Drop
@@ -2582,13 +2671,62 @@ impl Machine {
         byte
     }
 
-    fn read_raw(&mut self, addr: u16, at: u64) -> u8 {
-        let byte = self.read_bus_byte(addr, at);
+    #[inline]
+    fn read_cpu<const DEBUG: bool>(
+        &mut self,
+        proposal: Proposal,
+        addr: u16,
+        at: u64,
+        mut faults: Option<&mut fault_probe::FaultProbe>,
+    ) -> u8 {
+        if DEBUG && let Some(faults) = faults.as_deref_mut() {
+            faults.transfer(self, proposal, addr, at);
+        }
+        let mut undriven = false;
+        let byte = self.read_bus_byte::<DEBUG>(addr, at, &mut undriven);
+        if DEBUG
+            && let Some(faults) = faults
+            && undriven
+            && byte == 0xff
+            && self.is_granted_base_fetch()
+        {
+            faults.open_bus_fetch(proposal.addr, at);
+        }
         self.cart.observe_bus(addr, true);
         byte
     }
 
-    fn read_bus_byte(&mut self, addr: u16, at: u64) -> u8 {
+    #[inline]
+    fn write_cpu<const DEBUG: bool>(
+        &mut self,
+        proposal: Proposal,
+        addr: u16,
+        at: u64,
+        output: &mut impl GbOutput,
+        mut faults: Option<&mut fault_probe::FaultProbe>,
+    ) {
+        if DEBUG && let Some(faults) = faults.as_deref_mut() {
+            faults.transfer(self, proposal, addr, at);
+        }
+        let observe_mapper = DEBUG
+            && faults.is_some()
+            && addr <= 0x7fff
+            && !(self.board.boot_overlay && BootRom::covers_addr(self.profile(), addr));
+        let was_enabled = observe_mapper && self.cart.sram_needs_disabling();
+        self.write_raw(addr, proposal.data, at, output);
+        if observe_mapper && let Some(faults) = faults {
+            faults.sram_control(
+                self.cart.sram_needs_disabling(),
+                was_enabled,
+                addr,
+                proposal.data,
+                at,
+            );
+        }
+    }
+
+    #[inline]
+    fn read_bus_byte<const DEBUG: bool>(&mut self, addr: u16, at: u64, undriven: &mut bool) -> u8 {
         match addr {
             0x0000..=0x7fff => {
                 if self.board.boot_overlay {
@@ -2611,6 +2749,9 @@ impl Machine {
                     self.board.drive_data_bus(byte, at);
                     byte
                 } else {
+                    if DEBUG {
+                        *undriven = true;
+                    }
                     open
                 }
             }
@@ -2823,6 +2964,44 @@ impl Machine {
             0xff74 if color => self.board.ff74 = value,
             0xff75 if color => self.board.ff75 = value & 0x70,
             _ => {}
+        }
+    }
+
+    /// Side-effect-free pre-check for a structured `ld d,d` (`$52`) homebrew
+    /// debug-message header (`jr +N`, `$64 $64`, `$0000`/`$0001`).
+    fn has_ld_dd_message_header(&self, addr: u16, at: u64) -> bool {
+        let Some(a1) = addr.checked_add(1) else {
+            return false;
+        };
+        let Some(a2) = addr.checked_add(2) else {
+            return false;
+        };
+        let Some(a3) = addr.checked_add(3) else {
+            return false;
+        };
+        let Some(a4) = addr.checked_add(4) else {
+            return false;
+        };
+        let Some(a5) = addr.checked_add(5) else {
+            return false;
+        };
+        let Some(a6) = addr.checked_add(6) else {
+            return false;
+        };
+        if self.peek(a1, at) != 0x18 {
+            return false;
+        }
+        let disp = self.peek(a2, at);
+        if !(0x04..=0x7f).contains(&disp) || addr.checked_add(3 + u16::from(disp)).is_none() {
+            return false;
+        }
+        if self.peek(a3, at) != 0x64 || self.peek(a4, at) != 0x64 {
+            return false;
+        }
+        match u16::from_le_bytes([self.peek(a5, at), self.peek(a6, at)]) {
+            0x0000 => true,
+            0x0001 => disp >= 0x08 && addr.checked_add(10).is_some(),
+            _ => false,
         }
     }
 

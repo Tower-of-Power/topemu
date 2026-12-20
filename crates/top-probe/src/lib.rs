@@ -8,6 +8,7 @@ pub mod a2600;
 pub mod access;
 pub mod expression;
 pub mod gb;
+pub mod gb_symbols;
 pub mod listing;
 pub mod mos6502;
 pub mod ngp;

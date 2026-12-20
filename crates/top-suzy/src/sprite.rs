@@ -201,6 +201,22 @@ impl Engine {
         pipeline_debt: 0,
     };
 
+    pub(super) const fn phase_tag(&self) -> u8 {
+        self.phase as u8
+    }
+
+    pub(super) const fn debt(&self) -> u32 {
+        self.debt
+    }
+
+    pub(super) const fn everon(&self) -> bool {
+        self.everon
+    }
+
+    pub(super) const fn max_id(&self) -> u8 {
+        self.max_id
+    }
+
     const fn depth(&self) -> u8 {
         (self.ctl[0] >> 6) + 1
     }

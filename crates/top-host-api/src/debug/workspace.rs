@@ -21,6 +21,8 @@ pub enum WorkspaceCommand {
     ClearA2600Events,
     A2600Faults(bool),
     ClearA2600Faults,
+    GbFaults(bool),
+    ClearGbFaults,
     Profiler(bool),
     ClearProfile,
     Trace(Option<TraceConfig>),
@@ -41,6 +43,10 @@ pub enum WorkspaceCommand {
     A2600Render(super::A2600RenderOptions),
     /// Host-only YM2610 presentation mute/solo selection (T-NEO-DBG5).
     Ym2610Mix(super::Ym2610MixControl),
+    /// Change the Game Boy presentation mix.
+    GbApuMix(super::GbApuMix),
+    /// Enable or disable the Game Boy oscilloscope.
+    GbApuScope(bool),
     /// Send a sound command byte directly to the Z80 driver through the session gate.
     Ym2610SendCommand(u8),
     /// Park or release the 68000 for Z80-only sound-command auditioning.
@@ -65,6 +71,8 @@ pub enum WorkspaceCommand {
     /// Game Boy / Game Boy Color 456 × 154 event viewer and PPU mode timeline (`#828`).
     GbEvents(bool),
     ClearGbEvents,
+    /// Configure opt-in Game Boy homebrew debug console hooks (`ld b,b` / `ld d,d`).
+    GbConsole(super::GbConsoleConfig),
 }
 
 impl WorkspaceCommand {
@@ -115,6 +123,7 @@ impl WorkspaceCommand {
             Self::NgpIterations(on) => probe.set_ngp_iterations(on),
             Self::NgpBios(on) => probe.set_ngp_bios_log(on),
             Self::ClearNgpBios => probe.clear_ngp_bios_log(),
+            Self::GbConsole(config) => probe.set_gb_console(config),
             Self::ClearRaster => probe.clear_vdp_raster_history(),
             Self::NeoBus(on) => probe.set_neo_bus(on),
             Self::ClearNeoBus => probe.clear_neo_bus(),
@@ -128,6 +137,8 @@ impl WorkspaceCommand {
             Self::ClearGbEvents => probe.clear_gb_events(),
             Self::A2600Faults(on) => probe.set_a2600_faults(on),
             Self::ClearA2600Faults => probe.clear_a2600_faults(),
+            Self::GbFaults(on) => probe.set_gb_faults(on),
+            Self::ClearGbFaults => probe.clear_gb_faults(),
             Self::Trace(config) => probe.set_trace_logging(config),
             Self::ClearTrace => probe.clear_trace_log(),
             Self::Cdl(config) => probe.set_cdl_logging(config),
@@ -146,6 +157,8 @@ impl WorkspaceCommand {
             Self::RemoveFreeze(id) => probe.remove_freeze(id),
             Self::A2600Render(options) => probe.set_a2600_render(options),
             Self::Ym2610Mix(mix) => probe.set_ym2610_mix(mix),
+            Self::GbApuMix(mix) => probe.set_gb_apu_mix(mix),
+            Self::GbApuScope(enabled) => probe.set_gb_apu_scope(enabled),
             Self::Ym2610SendCommand(cmd) => probe.ym2610_send_sound_command(cmd),
             Self::Ym2610Hold68000(held) => probe.ym2610_set_hold_68000(held),
             Self::Ym2610ResetSound => probe.ym2610_reset_sound(),

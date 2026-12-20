@@ -1,0 +1,278 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Standalone NES session on the exclusive NES grid (ADR-0029 §§7–9).
+
+mod host;
+mod movie;
+mod saves;
+mod state;
+
+#[cfg(test)]
+mod tests;
+
+pub use host::NesOutput;
+pub use movie::{NES_FRAME_CONVENTION, NesMovie, NesMovieEntry};
+pub use saves::NesSaveWrite;
+pub use state::NesPeerIdentity;
+
+use alloc::{boxed::Box, vec::Vec};
+use core::num::{NonZeroU8, NonZeroU64};
+use top_core::{
+    Inspect, Observer, Play, Rewind, RuleMatch, RunOutcome, System,
+    nes::{Nes, NesConfig, NesFrameRun, NesFrameSteps, NesPowerOnError},
+};
+use top_host_api::{DebugError, EventError, StateError, Time};
+
+use crate::{IntegrityClaim, IntegrityGate, rewind::Ring, state::positional_error};
+
+/// NES machine, retained output, and host timeline.
+pub struct NesSession {
+    system: System<Nes>,
+    states: Box<state::States>,
+    prefix: NesOutput,
+    opening: Time,
+    retained: NesOutput,
+    rewind: Option<Ring>,
+    prediction: Option<Box<state::Prediction>>,
+    run_ahead: Option<NonZeroU8>,
+    movie: Option<NesMovie>,
+    saves: saves::Saves,
+    gate: IntegrityGate,
+    observed_field: bool,
+}
+
+impl NesSession {
+    /// Boot a stock NROM console.
+    ///
+    /// # Errors
+    /// Refuses incompatible cartridge images or console configuration.
+    pub fn boot(
+        config: NesConfig,
+        rom: &[u8],
+        instance: NonZeroU64,
+    ) -> Result<Self, NesPowerOnError> {
+        System::nes_power_on(config, rom, instance).map(Self::from_system)
+    }
+
+    /// Take ownership of a powered NES, including its resolved media identity.
+    #[must_use]
+    pub fn from_system(system: System<Nes>) -> Self {
+        let mut saves = saves::Saves::new(system.nes_initial_battery_ram());
+        saves.reset_field(system.nes_battery_ram());
+        Self {
+            states: Box::new(state::States::new(&system)),
+            saves,
+            opening: system.cut(),
+            system,
+            prefix: NesOutput::default(),
+            retained: NesOutput::default(),
+            rewind: None,
+            prediction: None,
+            run_ahead: None,
+            movie: None,
+            gate: IntegrityGate::default(),
+            observed_field: false,
+        }
+    }
+
+    #[must_use]
+    pub const fn system(&self) -> &System<Nes> {
+        &self.system
+    }
+
+    #[must_use]
+    pub const fn cut(&self) -> Time {
+        self.system.cut()
+    }
+
+    /// Admit an integrity claim at a clean cold boot.
+    ///
+    /// # Errors
+    /// Refuses a tainted timeline or enabled disallowed features.
+    pub fn enter_integrity_claim(&mut self, claim: IntegrityClaim) -> Result<(), DebugError> {
+        self.gate.check_entry(self.cut().edge)?;
+        if self.run_ahead.is_some() || self.rewind.is_some() || self.movie.is_some() {
+            return Err(DebugError::IntegrityOption(
+                "NES timeline modifications are enabled.",
+            ));
+        }
+        self.gate.enter(claim);
+        Ok(())
+    }
+
+    #[must_use]
+    pub const fn active_integrity_claim(&self) -> Option<IntegrityClaim> {
+        self.gate.active_claim()
+    }
+
+    /// Leave the active claim epoch.
+    pub fn leave_integrity_claim(&mut self) {
+        self.gate.leave();
+    }
+
+    /// Set how many future fields to simulate privately after each retained field.
+    ///
+    /// # Errors
+    /// Refuses enabling prediction under an integrity claim.
+    pub fn set_run_ahead(&mut self, depth: u8) -> Result<(), EventError> {
+        if depth != 0 {
+            self.gate.check()?;
+        }
+        self.run_ahead = NonZeroU8::new(depth);
+        self.invalidate_prediction();
+        Ok(())
+    }
+
+    /// Advance up to one field and retain its canonical A/V prefix across calls.
+    ///
+    /// # Errors
+    /// Refuses invalid cuts or inconsistent machine state.
+    pub fn advance_to(&mut self, horizon: Time) -> Result<bool, StateError> {
+        if self.cut() == self.opening {
+            self.capture_rewind()?;
+        }
+        let from = self.cut();
+        let result = self.system.nes_run_frame_video(
+            &mut Play,
+            horizon,
+            &mut self.states.workspace(),
+            &mut self.prefix,
+        );
+        match result.outcome {
+            RunOutcome::Reached(cut) => {
+                if cut != from {
+                    self.invalidate_prediction();
+                }
+                if result.frame_cut {
+                    self.complete_field(!self.observed_field);
+                    self.capture_rewind()?;
+                }
+                Ok(result.frame_cut)
+            }
+            RunOutcome::StateError(error) => Err(positional_error(error)),
+            _ => Err(StateError::Invalid),
+        }
+    }
+
+    /// Advance one field and refresh the optional presentation prediction.
+    ///
+    /// # Errors
+    /// Refuses invalid retained or speculative machine state.
+    pub fn run_frame(&mut self) -> Result<&NesOutput, StateError> {
+        if !self.advance_to(horizon(&self.system)?)? {
+            return Err(StateError::Invalid);
+        }
+        if let Some(depth) = self.run_ahead {
+            self.predict(depth)?;
+        }
+        Ok(self.presented_output())
+    }
+
+    /// Stoppable execution using reusable recovery and ceiling slots. The
+    /// observer owns its effect journal and rewinds it through `Rewind`.
+    ///
+    /// # Errors
+    /// Refuses debugger dispatch under an integrity claim.
+    pub fn run_stoppable<O, R>(
+        &mut self,
+        exec: &mut Inspect<O>,
+        horizon: Time,
+        steps: NesFrameSteps<R>,
+    ) -> Result<NesFrameRun<R>, StateError>
+    where
+        O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
+    {
+        self.gate.check().map_err(|_| StateError::Refused)?;
+        let from = self.cut();
+        let result = self.system.nes_run_frame_stoppable_av(
+            exec,
+            horizon,
+            &mut self.states.workspace(),
+            steps,
+            &mut self.prefix,
+        );
+        if matches!(
+            result.outcome,
+            RunOutcome::Reached(_) | RunOutcome::Stopped { .. }
+        ) {
+            self.gate.invalidate_cold_boot();
+            if self.cut() != from {
+                self.observed_field = true;
+                self.invalidate_prediction();
+            }
+            if result.frame_cut {
+                self.complete_field(false);
+            }
+        }
+        Ok(result)
+    }
+
+    /// Latest completed retained field and its canonical PCM.
+    #[must_use]
+    pub const fn retained_output(&self) -> &NesOutput {
+        &self.retained
+    }
+
+    /// Output selected for presentation. Speculation drops its PCM.
+    #[must_use]
+    pub fn presented_output(&self) -> &NesOutput {
+        self.prediction
+            .as_ref()
+            .filter(|p| !p.output.is_empty())
+            .map_or(&self.retained, |p| &p.output)
+    }
+
+    fn complete_field(&mut self, confirmed: bool) {
+        core::mem::swap(&mut self.retained, &mut self.prefix);
+        self.prefix.clear();
+        self.observed_field = false;
+        self.opening = self.cut();
+        self.saves
+            .finish_field(self.system.nes_battery_ram(), confirmed);
+    }
+
+    fn invalidate_prediction(&mut self) {
+        if let Some(prediction) = &mut self.prediction {
+            prediction.output.clear();
+        }
+    }
+
+    fn predict(&mut self, depth: NonZeroU8) -> Result<(), StateError> {
+        let mut prediction = self.prediction.take().unwrap_or_else(|| {
+            Box::new(state::Prediction {
+                slot: self.system.slot(),
+                output: NesOutput::default(),
+            })
+        });
+        self.system
+            .save(&mut prediction.slot)
+            .map_err(positional_error)?;
+        let result = (0..depth.get()).try_for_each(|_| {
+            prediction.output.clear();
+            let horizon = horizon(&self.system)?;
+            let result = self.system.nes_run_frame_video(
+                &mut Play,
+                horizon,
+                &mut self.states.workspace(),
+                &mut prediction.output,
+            );
+            match result.outcome {
+                RunOutcome::Reached(_) if result.frame_cut => Ok(()),
+                RunOutcome::StateError(error) => Err(positional_error(error)),
+                _ => Err(StateError::Invalid),
+            }
+        });
+        self.system
+            .load(&mut prediction.slot)
+            .map_err(positional_error)?;
+        result?;
+        prediction.output.discard_pcm();
+        self.prediction = Some(prediction);
+        Ok(())
+    }
+}
+
+fn horizon(system: &System<Nes>) -> Result<Time, StateError> {
+    let tb = system.nes_config().profile.timebase();
+    tb.checked_deadline(system.cut(), tb.full_frame_ticks() + tb.ppu_dot_ticks())
+        .ok_or(StateError::Invalid)
+}

@@ -14,9 +14,15 @@ mod bus_irq;
 pub(crate) mod cdl;
 mod dma_fifo;
 pub(crate) mod gb;
+pub(crate) mod gb_apu;
+pub(crate) mod gb_console;
 pub(crate) mod gb_events;
+pub(crate) mod gb_faults;
+pub(crate) mod gb_ppu;
+pub(crate) mod gb_symbols;
 mod kdebug;
 pub(crate) mod lspc;
+pub(crate) mod lynx;
 pub(crate) mod memory_search;
 mod mutation;
 pub(crate) mod neo;
@@ -110,6 +116,14 @@ impl PauseHandle {
     /// requests through [`Self::request`] retain their chunk-boundary behavior.
     pub fn request_field_boundary(&self) {
         self.update(FIELD_PAUSE, true);
+    }
+
+    pub(crate) fn take_debug_pause(&self) -> bool {
+        self.0.load(Ordering::Acquire) & DEBUG_PAUSE != 0 && self.update(DEBUG_PAUSE, false)
+    }
+
+    pub(crate) fn take_field_pause(&self) -> bool {
+        self.0.load(Ordering::Acquire) & FIELD_PAUSE != 0 && self.update(FIELD_PAUSE, false)
     }
 
     fn update(&self, mask: u8, requested: bool) -> bool {

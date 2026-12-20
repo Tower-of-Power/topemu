@@ -20,6 +20,7 @@ use super::{
     audio::AudioClock,
     board::PowerOnPolicy,
     cart::{Cartridge, Mapper},
+    chips::sa1::{IRAM_LEN, Sa1Scalars},
     dma::Phase,
     ipl,
 };
@@ -38,12 +39,12 @@ pub enum BootError {
 
 impl Stateful for Machine {
     type Scalars = Scalars;
-    type Config = Board;
+    type Config = (Board, Mapper);
     const CHUNK: [u8; 4] = *b"SNES";
     const VERSION: u16 = 2;
 
-    fn config(&self) -> &Board {
-        &self.board
+    fn config(&self) -> &Self::Config {
+        &self.state_config
     }
 
     fn save_scalars(&self, out: &mut Scalars) {
@@ -56,11 +57,22 @@ impl Stateful for Machine {
         self.apu.dsp = src.dsp;
     }
 
-    fn validate(s: &Scalars, board: &Board) -> Result<(), StateError> {
-        if s.wram_addr >= 0x2_0000
+    fn validate(s: &Scalars, config: &Self::Config) -> Result<(), StateError> {
+        let (board, mapper) = *config;
+        let gsu_revision = match mapper {
+            Mapper::SuperFx { revision, .. } => Some(revision),
+            _ => None,
+        };
+        let gsu_valid = match (&s.gsu, gsu_revision) {
+            (Some(gsu), Some(revision)) => gsu.valid_for(revision.fast_multiplier()),
+            (None, None) => true,
+            _ => false,
+        };
+        if !gsu_valid
+            || s.wram_addr >= 0x2_0000
             || s.refresh_remaining >= 40
             || s.line_start > s.master
-            || !s.raster.valid(*board)
+            || !s.raster.valid(board)
             || !s.ppu.valid()
             || !s.io.valid(s.master)
             || !s.apu_phase.valid(s.smp, s.dsp, s.apu)
@@ -71,6 +83,8 @@ impl Stateful for Machine {
                 .is_some_and(|at| at < s.master || !board.clocks().is_live(Time::snes_master(at)))
             || s.cycle
                 .is_some_and(|cycle| !cycle.valid() || s.dma.phase != Phase::Idle)
+            || s.sa1.is_some() != matches!(mapper, Mapper::Sa1 { .. })
+            || s.sa1.as_ref().is_some_and(|sa1| !sa1.valid())
             || !s.cpu.valid_continuation(s.cycle.map(|cycle| cycle.pins))
         {
             return Err(StateError::InvalidScalar);
@@ -78,9 +92,10 @@ impl Stateful for Machine {
         Ok(())
     }
 
-    fn validate_cut(s: &Scalars, board: &Board, cut: Time) -> Result<(), StateError> {
-        Self::validate(s, board)?;
-        if !AudioClock::new(*board).valid(s.mixer, cut)
+    fn validate_cut(s: &Scalars, config: &Self::Config, cut: Time) -> Result<(), StateError> {
+        Self::validate(s, config)?;
+        let board = config.0;
+        if !AudioClock::new(board).valid(s.mixer, cut)
             || board.clocks().frontiers(cut) != Some((s.master, s.apu))
             || s.master.saturating_sub(1).saturating_sub(s.line_start) != u64::from(s.raster.h)
         {
@@ -98,6 +113,12 @@ impl Stateful for Machine {
         f(self.ppu_ram.vram_block());
         f(self.ppu_ram.cgram_block());
         f(self.ppu_ram.oam_block());
+        if let Some(iram) = &self.sa1_iram {
+            f(iram);
+        }
+        if let Some(gsu) = &self.cart.gsu {
+            f(&gsu.cache);
+        }
     }
 
     fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
@@ -109,6 +130,12 @@ impl Stateful for Machine {
         f(self.ppu_ram.vram_block_mut());
         f(self.ppu_ram.cgram_block_mut());
         f(self.ppu_ram.oam_block_mut());
+        if let Some(iram) = &mut self.sa1_iram {
+            f(iram);
+        }
+        if let Some(gsu) = &mut self.cart.gsu {
+            f(&mut gsu.cache);
+        }
     }
 }
 
@@ -125,7 +152,7 @@ impl FileMachine for Machine {
 }
 
 impl System<Snes> {
-    /// Boot a named board with a normalized plain cartridge and zero-filled SRAM.
+    /// Boot a named board with a normalized cartridge.
     ///
     /// # Errors
     /// Rejects invalid cartridge extents or state layout.
@@ -154,7 +181,8 @@ impl System<Snes> {
     /// # Errors
     /// Refuses missing or invalid stock firmware, an ineligible open IPL,
     /// invalid cartridge extents or state layout.
-    #[allow(clippy::too_many_arguments)]
+    // Power-on fills, cartridge extents and the resulting machine identity are assembled together.
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     pub fn snes_boot_with_ipl(
         board: Board,
         mapper: Mapper,
@@ -170,7 +198,7 @@ impl System<Snes> {
             return Err(BootError::CartridgeExtent);
         }
         let media_digest = Sha256::digest(&rom).into();
-        let cart = Cartridge::new(mapper, rom, sram_len);
+        let mut cart = Cartridge::new(mapper, rom, sram_len);
         let mut wram = MemBlock::new(
             MemId {
                 path: [0; 4],
@@ -179,7 +207,21 @@ impl System<Snes> {
             MemClass::Volatile,
             WRAM_LEN,
         );
-        let mut state = Scalars::default();
+        let mut state = Scalars {
+            sa1: matches!(mapper, Mapper::Sa1 { .. }).then(Sa1Scalars::default),
+            gsu: cart.gsu.as_ref().map(|_| super::GsuScalars::default()),
+            ..Scalars::default()
+        };
+        let mut sa1_iram = state.sa1.is_some().then(|| {
+            MemBlock::new(
+                MemId {
+                    path: [0; 4],
+                    key: 10,
+                },
+                MemClass::Volatile,
+                IRAM_LEN,
+            )
+        });
         let power = match power {
             PowerOnPolicy::Zeroed => PowerOn {
                 seed: 0,
@@ -187,6 +229,14 @@ impl System<Snes> {
             },
             PowerOnPolicy::Seeded(seed) => {
                 seed_power(seed, &mut wram, &mut state);
+                if let Some(iram) = &mut sa1_iram {
+                    if !cart.iram_is_battery() {
+                        fill_seeded(iram, &mut (seed ^ 0x4952_414d));
+                    }
+                    if matches!(mapper, Mapper::Sa1 { battery: false }) {
+                        fill_seeded(&mut cart.sram, &mut (seed ^ 0x4257_524d));
+                    }
+                }
                 PowerOn {
                     seed,
                     profile: file::FillProfile::Seeded,
@@ -209,12 +259,14 @@ impl System<Snes> {
         );
         let machine = Machine {
             board,
+            state_config: (board, mapper),
             apu: Apu::new(image),
             ipl,
             state,
             wram,
             ppu_ram,
             cart,
+            sa1_iram,
             media_digest,
             power,
         };
@@ -262,7 +314,12 @@ impl System<Snes> {
 
     #[must_use]
     pub fn snes_sram(&self) -> &[u8] {
-        self.machine.sys.cart.sram.bytes()
+        let m = &self.machine.sys;
+        if m.cart.iram_is_battery() {
+            m.sa1_iram.as_ref().map_or(&[], MemBlock::bytes)
+        } else {
+            m.cart.sram.bytes()
+        }
     }
 
     #[must_use]
@@ -281,10 +338,15 @@ impl System<Snes> {
     /// Refuses a non-power-on cut or a mismatched byte length.
     pub fn snes_import_initial_sram(&mut self, bytes: &[u8]) -> Result<(), StateError> {
         let m = &mut self.machine.sys;
-        if m.state.master != 0 || m.state.apu != 0 || bytes.len() != m.cart.sram.len() {
+        let ram = if m.cart.iram_is_battery() {
+            m.sa1_iram.as_mut().ok_or(StateError::InvalidScalar)?
+        } else {
+            &mut m.cart.sram
+        };
+        if m.state.master != 0 || m.state.apu != 0 || bytes.len() != ram.len() {
             return Err(StateError::InvalidScalar);
         }
-        if !bytes.is_empty() && !m.cart.sram.write(0, bytes) {
+        if !bytes.is_empty() && !ram.write(0, bytes) {
             return Err(StateError::InvalidScalar);
         }
         Ok(())
@@ -409,18 +471,24 @@ impl System<Snes> {
     }
 }
 
-fn seed_power(seed: u64, wram: &mut MemBlock, state: &mut Scalars) {
-    let mut next = seed;
-    let mut word = || {
-        next = next.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mixed = (next ^ (next >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        let mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        (mixed ^ (mixed >> 31)).to_le_bytes()
-    };
-    for offset in (0..WRAM_LEN).step_by(8) {
-        let written = wram.write(offset, &word());
+fn seed_word(next: &mut u64) -> [u8; 8] {
+    *next = next.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    let mixed = (*next ^ (*next >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    let mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    (mixed ^ (mixed >> 31)).to_le_bytes()
+}
+
+fn fill_seeded(ram: &mut MemBlock, seed: &mut u64) {
+    for offset in (0..ram.len()).step_by(8) {
+        let bytes = seed_word(seed);
+        let written = ram.write(offset, &bytes[..(ram.len() - offset).min(bytes.len())]);
         debug_assert!(written);
     }
+}
+
+fn seed_power(mut seed: u64, wram: &mut MemBlock, state: &mut Scalars) {
+    fill_seeded(wram, &mut seed);
+    let mut word = || seed_word(&mut seed);
     let [al, ah, x, y, sl, p, ..] = word();
     state.cpu = Cpu::power_on(Registers {
         a: u16::from_le_bytes([al, ah]),

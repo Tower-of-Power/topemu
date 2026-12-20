@@ -366,6 +366,7 @@ impl GbLineTimeline {
 pub struct GbEventFrame {
     /// Logical frame sequence index once finalized, or `None` while open.
     pub frame_index: Option<u64>,
+    /// Inclusive start cut of this retained frame interval.
     pub start: Time,
     /// Exclusive end cut of this retained frame interval.
     pub end: Time,

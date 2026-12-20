@@ -619,7 +619,7 @@ impl GbEventCollector {
             sources |= gb_raw_stat_source::VBLANK_IRQ;
         }
         if stat_irq && sources == 0 {
-            sources = current_mask;
+            sources = current_mask & enabled_mask;
         }
 
         let (line, dot) = self.beam_at_tick(at, ppu);

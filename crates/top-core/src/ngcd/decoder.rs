@@ -210,14 +210,18 @@
 //! CD implementation establishes this case. MCD `cdc.rs` at `70610215`,
 //! `finish_block`, consumes already framed input without testing SYIEN/SYDEN.
 //!
-//! **Project policy.** For the §1.4 audio-only data request with DECEN, WRRQ
-//! and SYIEN still set, use the end of each 588-pair frame as the inserted
-//! boundary, even on CDZ. Feed the original audio bytes to the decoder before
-//! mix gating. With DSCREN, XOR bytes 12–2351 with the \[3] §15, Annex B
-//! sequence (pp. 16, 31, **official** for the scrambling transform). Use normal
-//! SRAM, HEAD, P/Q and EDC processing and /DECI acknowledgement. Do not invent
-//! a Mode 1 header or successful CRC. Keep input phase, the first valid
-//! completion after enabling, and mid-block false syncs open [U-0751].
+//! **Project policy.** For the §1.4 audio-only data request with DECEN, WRRQ,
+//! SYDEN and SYIEN still set, use the end of each 588-pair frame as the
+//! inserted boundary, even on CDZ. Feed the original audio bytes to the
+//! decoder before mix gating. With DSCREN, XOR bytes 12–2351 with the \[3] §15,
+//! Annex B sequence (pp. 16, 31, **official** for the scrambling transform).
+//! Use normal SRAM, HEAD, P/Q and EDC processing and /DECI acknowledgement.
+//! Do not invent a Mode 1 header or successful CRC. Keep input phase, the
+//! first valid completion after enabling, and mid-block false syncs open
+//! [U-0751].
+//! The LC8951 manual implies `NOSYNC` also fires on audio tracks of mixed-mode
+//! discs. This model limits audio-recognition capture to audio-only discs
+//! (`!disc.tracks()[0].data`) and skips audio tracks on mixed-mode discs.
 //!
 //! **Firmware check (single-source, Tower of Power traces).** Repeat §1.4 with
 //! three 12-second stereo tones (440, 660, 880 Hz), starting at power-on. On
@@ -346,6 +350,7 @@ const DECEN: u8 = 0x80;
 const ECOR: u8 = 0x20;
 const WRRQ: u8 = 0x04;
 const SYIEN: u8 = 0x80;
+const SYDEN: u8 = 0x40;
 const DSCREN: u8 = 0x20;
 
 #[derive(Clone, Copy)]
@@ -595,7 +600,7 @@ impl Decoder {
     }
 
     pub(super) const fn inserts_sync_for_capture(&self) -> bool {
-        self.enabled() && self.writes_buffer() && self.ctrl1 & SYIEN != 0
+        self.enabled() && self.writes_buffer() && self.ctrl1 & (SYIEN | SYDEN) == (SYIEN | SYDEN)
     }
 
     /// §2.3 of this module's header. Insert a boundary, not a sync pattern. Unlike

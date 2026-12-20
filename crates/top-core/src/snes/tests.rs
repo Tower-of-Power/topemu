@@ -27,6 +27,7 @@ pub(super) fn fixture(map: Mapper) -> System<Snes> {
         Mapper::LoRom { .. } => (0x8000, 0, 0x20),
         Mapper::HiRom => (0x10000, 0x8000, 0x21),
         Mapper::ExHiRom => (0x410000, 0x408000, 0x25),
+        Mapper::Sa1 { .. } | Mapper::SuperFx { .. } => unreachable!("plain mapper fixture"),
     };
     let mut rom = vec![0; len];
     let mut program = Vec::new();

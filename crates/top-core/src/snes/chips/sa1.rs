@@ -828,3 +828,914 @@
 //!     before IRQ fire. Restore each cut and compare every subsequent I-RAM,
 //!     BW-RAM, register, and interrupt timestamp against an uninterrupted run,
 //!     confirming bit-for-bit identical state and ordered effect lists.
+
+use top_state::{MemBlock, pod_struct};
+use top_w65c816::{Cpu, CycleCompletion, CycleKind, CycleProposal, InterruptLines, Registers};
+
+use crate::snes::{
+    cart::{Cartridge, mirror},
+    machine::{offset, system_bank},
+};
+
+const ADDRESS_MASK: u32 = 0xff_ffff;
+const RESULT_MASK: u64 = (1 << 40) - 1;
+pub(in crate::snes) const IRAM_LEN: usize = 0x800;
+
+/// One completed SA-1 CPU cycle on the SNES master timeline.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Sa1Cycle {
+    pub pins: CycleProposal,
+    pub data: u8,
+    pub before: Registers,
+    pub retired: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::snes) enum Target {
+    Rom(usize),
+    Iram(usize),
+    Bwram(usize),
+    Bitmap(usize),
+    Register(u16),
+    Zero,
+    Open,
+}
+
+const PRIVATE: u8 = 0;
+const ROM: u8 = 1;
+const IRAM: u8 = 2;
+const BWRAM: u8 = 3;
+
+impl Target {
+    fn class(self) -> u8 {
+        match self {
+            Self::Rom(_) => ROM,
+            Self::Iram(_) | Self::Zero => IRAM,
+            Self::Bwram(_) | Self::Bitmap(_) => BWRAM,
+            Self::Register(_) | Self::Open => PRIVATE,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::snes) struct HostMap {
+    pub bank: [u8; 4],
+    pub bw_bank: u8,
+    pub cc1: bool,
+    pub vector_switch: u8,
+}
+
+impl HostMap {
+    pub(in crate::snes) fn target(self, address: u32) -> Target {
+        decode(address, self.bank, self.bw_bank, false)
+    }
+
+    pub(in crate::snes) fn vector_register(self, address: u32) -> Option<u16> {
+        match address {
+            0xffea..=0xffeb if self.vector_switch & 0x10 != 0 => {
+                Some(offset(address) - 0xffea + 0x220c)
+            }
+            0xffee..=0xffef if self.vector_switch & 0x40 != 0 => {
+                Some(offset(address) - 0xffee + 0x220e)
+            }
+            _ => None,
+        }
+    }
+}
+
+fn decode(address: u32, banks: [u8; 4], bw_bank: u8, sa1: bool) -> Target {
+    let bank = usize::from(address.to_le_bytes()[2]);
+    let addr = usize::from(offset(address));
+    if bank >= 0xc0 {
+        return Target::Rom(
+            usize::from(banks[(bank - 0xc0) >> 4] & 7) * 0x10_0000 + (bank & 15) * 0x1_0000 + addr,
+        );
+    }
+    if system_bank(address) {
+        return match addr {
+            0x8000..=0xffff => {
+                let slot = (bank >> 5 & 1) | (bank >> 6 & 2);
+                let mb = if banks[slot] & 0x80 == 0 {
+                    slot
+                } else {
+                    usize::from(banks[slot] & 7)
+                };
+                Target::Rom(mb * 0x10_0000 + (bank & 31) * 0x8000 + (addr & 0x7fff))
+            }
+            0..=0x7ff if sa1 => Target::Iram(addr),
+            0x3000..=0x37ff => Target::Iram(addr & 0x7ff),
+            0x800..=0xfff | 0x3800..=0x3fff if sa1 => Target::Zero,
+            0x2200..=0x23ff => Target::Register(offset(address)),
+            0x6000..=0x7fff if sa1 && bw_bank & 0x80 != 0 => {
+                Target::Bitmap(usize::from(bw_bank & 0x7f) * 0x2000 + (addr & 0x1fff))
+            }
+            0x6000..=0x7fff => Target::Bwram(usize::from(bw_bank & 31) * 0x2000 + (addr & 0x1fff)),
+            _ => Target::Open,
+        };
+    }
+    match bank {
+        0x40..=0x4f => Target::Bwram((bank & 3) * 0x1_0000 + addr),
+        0x50..=0x5f if sa1 => Target::Bwram((bank & 3) * 0x1_0000 + addr),
+        0x60..=0x6f if sa1 => Target::Bitmap((bank & 15) * 0x1_0000 + addr),
+        _ => Target::Open,
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Pending {
+    pins: CycleProposal,
+    clocks: u8,
+}
+
+pod_struct!(Pending {
+    1 => pins: CycleProposal, 2 => clocks: u8,
+});
+
+#[derive(Clone, Copy, Default)]
+struct Math {
+    remaining: u8,
+    mode: u8,
+    a: u16,
+    b: u16,
+}
+
+pod_struct!(Math {
+    1 => remaining: u8, 2 => mode: u8, 3 => a: u16, 4 => b: u16,
+});
+
+#[derive(Clone, Copy)]
+#[allow(clippy::struct_excessive_bools)] // Independent bus, DMA, CPU and math latches.
+pub(in crate::snes) struct Sa1Scalars {
+    cpu: Cpu,
+    pending: Option<Pending>,
+    // Write registers from CCNT (2200) through VDAB (225B).
+    regs: [u8; 92],
+    host_flags: u8,
+    flags: u8,
+    mdr: u8,
+    host_bus: u8,
+    host_fast: bool,
+    opcode: u8,
+    branch_taken: bool,
+    instruction_active: bool,
+    prefetch: u8,
+    dma_clocks: u8,
+    dma_active: bool,
+    cc1: bool,
+    cc2_row: u8,
+    math: Math,
+    result: u64,
+    overflow: bool,
+    vbit: u8,
+    h: u16,
+    v: u16,
+    latched_h: u16,
+    latched_v: u16,
+}
+
+pod_struct!(Sa1Scalars {
+    1 => cpu: Cpu, 2 => pending: Option<Pending>, 3 => regs: [u8; 92],
+    4 => host_flags: u8, 5 => flags: u8, 6 => mdr: u8, 7 => host_bus: u8,
+    8 => host_fast: bool, 9 => opcode: u8, 10 => branch_taken: bool,
+    11 => prefetch: u8, 12 => dma_clocks: u8, 13 => dma_active: bool,
+    14 => cc1: bool, 15 => cc2_row: u8, 16 => math: Math, 17 => result: u64,
+    18 => overflow: bool, 19 => vbit: u8, 20 => h: u16, 21 => v: u16,
+    22 => latched_h: u16, 23 => latched_v: u16, 24 => instruction_active: bool,
+});
+
+impl Default for Sa1Scalars {
+    fn default() -> Self {
+        let mut regs = [0; 92];
+        regs[0] = 0x20;
+        regs[0x20..=0x23].copy_from_slice(&[0, 1, 2, 3]);
+        regs[0x28] = 15;
+        Self {
+            cpu: Cpu::new(),
+            pending: None,
+            regs,
+            host_flags: 0,
+            flags: 0,
+            mdr: 0,
+            host_bus: PRIVATE,
+            host_fast: false,
+            opcode: 0,
+            branch_taken: false,
+            instruction_active: false,
+            prefetch: 0,
+            dma_clocks: 0,
+            dma_active: false,
+            cc1: false,
+            cc2_row: 0,
+            math: Math::default(),
+            result: 0,
+            overflow: false,
+            vbit: 0,
+            h: 0,
+            v: 0,
+            latched_h: 0,
+            latched_v: 0,
+        }
+    }
+}
+
+impl Sa1Scalars {
+    pub(in crate::snes) fn valid(&self) -> bool {
+        self.cpu
+            .valid_continuation(self.pending.map(|cycle| cycle.pins))
+            && self
+                .pending
+                .is_none_or(|cycle| (1..=4).contains(&cycle.clocks))
+            && self.host_bus <= BWRAM
+            && self.prefetch <= 2
+            && self.dma_clocks <= 4
+            && (!self.dma_active || (self.dma_valid() && self.word(0x2238) != 0))
+            && self.cc2_row < 16
+            && self.math.mode <= 3
+            && self.math.remaining <= 6
+            && self.result <= RESULT_MASK
+            && self.vbit < 8
+            && [self.h, self.v, self.latched_h, self.latched_v]
+                .into_iter()
+                .all(|count| count < 512)
+    }
+
+    fn reg(&self, reg: u16) -> u8 {
+        self.regs[usize::from(reg - 0x2200)]
+    }
+
+    fn set(&mut self, reg: u16, value: u8) {
+        self.regs[usize::from(reg - 0x2200)] = value;
+    }
+
+    fn word(&self, reg: u16) -> u16 {
+        u16::from_le_bytes([self.reg(reg), self.reg(reg + 1)])
+    }
+
+    fn addr(&self, reg: u16) -> u32 {
+        u32::from_le_bytes([self.reg(reg), self.reg(reg + 1), self.reg(reg + 2), 0])
+    }
+
+    fn set_addr(&mut self, reg: u16, address: u32) {
+        let [lo, hi, bank, _] = address.to_le_bytes();
+        self.set(reg, lo);
+        self.set(reg + 1, hi);
+        self.set(reg + 2, bank);
+    }
+
+    fn banks(&self) -> [u8; 4] {
+        [
+            self.reg(0x2220),
+            self.reg(0x2221),
+            self.reg(0x2222),
+            self.reg(0x2223),
+        ]
+    }
+
+    pub(in crate::snes) fn host_map(&self) -> HostMap {
+        HostMap {
+            bank: self.banks(),
+            bw_bank: self.reg(0x2224),
+            cc1: self.cc1,
+            vector_switch: self.reg(0x2209),
+        }
+    }
+
+    pub(in crate::snes) fn host_access(&mut self, address: u32, fast: bool) {
+        self.host_bus = self.host_map().target(address).class();
+        self.host_fast = fast;
+    }
+
+    pub(in crate::snes) fn host_irq(&self) -> bool {
+        self.host_flags & self.reg(0x2201) & 0xa0 != 0
+    }
+
+    pub(in crate::snes) fn registers(&self) -> Registers {
+        self.cpu.registers()
+    }
+
+    pub(in crate::snes) fn pending_pc(&self) -> Option<u32> {
+        let cycle = self.pending?;
+        (!self.paused()
+            && !self.dma_active
+            && self.prefetch == 0
+            && cycle.clocks == 1
+            && cycle.pins.kind == CycleKind::ValidProgramFetch)
+            .then_some(cycle.pins.addr)
+    }
+
+    fn paused(&self) -> bool {
+        self.reg(0x2200) & 0x60 != 0
+    }
+
+    fn lines(&self) -> InterruptLines {
+        let pending = self.flags & self.reg(0x220a);
+        InterruptLines {
+            irq: pending & 0xe0 != 0,
+            nmi: pending & 0x10 != 0 && !self.cpu.in_interrupt(),
+            ..InterruptLines::default()
+        }
+    }
+
+    pub(in crate::snes) fn host_peek(
+        &self,
+        cart: &Cartridge,
+        iram: &MemBlock,
+        address: u32,
+        open: u8,
+    ) -> Option<u8> {
+        let map = self.host_map();
+        if let Some(reg) = map.vector_register(address) {
+            return Some(self.reg(reg));
+        }
+        let target = map.target(address);
+        if matches!(target, Target::Open) {
+            return None;
+        }
+        if self.cc1 && !cart.sram.is_empty() {
+            if let Target::Bwram(raw) = target {
+                return Some(self.cc1_byte(cart, iram, raw));
+            }
+        }
+        Some(match target {
+            Target::Register(0x2300) => self.host_flags | (self.reg(0x2209) & 0x5f),
+            _ => self.read_memory(cart, iram, address, target, open),
+        })
+    }
+
+    pub(in crate::snes) fn host_read(
+        &mut self,
+        cart: &Cartridge,
+        iram: &mut MemBlock,
+        address: u32,
+        open: u8,
+    ) -> Option<u8> {
+        let target = self.host_map().target(address);
+        if let (Target::Bwram(raw), true) = (target, self.cc1 && !cart.sram.is_empty()) {
+            let bpp = self.bpp();
+            let index = raw & (8 * bpp - 1);
+            let dst = self.iram_destination();
+            if index == 0 {
+                for (i, byte) in self
+                    .cc1_tile(cart, raw)
+                    .into_iter()
+                    .take(8 * bpp)
+                    .enumerate()
+                {
+                    let _ = iram.write((dst + i) & 0x7ff, &[byte]);
+                }
+            }
+            return Some(iram.bytes()[(dst + index) & 0x7ff]);
+        }
+        self.host_peek(cart, iram, address, open)
+    }
+
+    pub(in crate::snes) fn host_write(
+        &mut self,
+        cart: &mut Cartridge,
+        iram: &mut MemBlock,
+        address: u32,
+        value: u8,
+    ) -> bool {
+        let target = self.host_map().target(address);
+        match target {
+            Target::Register(reg) => self.write_reg(iram, reg, value, false),
+            Target::Open => return false,
+            _ => self.write_memory(cart, iram, target, value, false),
+        }
+        true
+    }
+
+    pub(in crate::snes) fn peek(&self, cart: &Cartridge, iram: &MemBlock, address: u32) -> u8 {
+        let target = self.target(address);
+        match target {
+            Target::Register(reg) => self.peek_reg(cart, iram, reg),
+            _ => self.read_memory(cart, iram, address, target, self.mdr),
+        }
+    }
+
+    fn target(&self, address: u32) -> Target {
+        decode(address, self.banks(), self.reg(0x2225), true)
+    }
+
+    fn bitmap(&self, pixel: usize) -> (usize, u8, u8) {
+        if self.reg(0x223f) & 0x80 != 0 {
+            (
+                pixel >> 2,
+                3,
+                u8::try_from(pixel & 3).unwrap_or_default() * 2,
+            )
+        } else {
+            (
+                pixel >> 1,
+                15,
+                u8::try_from(pixel & 1).unwrap_or_default() * 4,
+            )
+        }
+    }
+
+    fn read_memory(
+        &self,
+        cart: &Cartridge,
+        iram: &MemBlock,
+        addr: u32,
+        target: Target,
+        open: u8,
+    ) -> u8 {
+        match target {
+            Target::Rom(raw) => cart
+                .read_rom(addr, mirror(raw, cart.rom.len()))
+                .unwrap_or(open),
+            Target::Iram(raw) => iram.bytes()[raw],
+            Target::Bwram(raw) => read_bwram(cart, raw, open),
+            Target::Bitmap(pixel) => {
+                let (raw, mask, shift) = self.bitmap(pixel);
+                if cart.sram.is_empty() {
+                    open
+                } else {
+                    (read_bwram(cart, raw, open) >> shift) & mask
+                }
+            }
+            Target::Zero => 0,
+            Target::Open | Target::Register(_) => open,
+        }
+    }
+
+    fn write_memory(
+        &self,
+        cart: &mut Cartridge,
+        iram: &mut MemBlock,
+        target: Target,
+        value: u8,
+        sa1: bool,
+    ) {
+        match target {
+            Target::Iram(raw) => {
+                let wp = self.reg(if sa1 { 0x222a } else { 0x2229 });
+                if wp & (1 << (raw >> 8)) != 0 {
+                    let _ = iram.write(raw, &[value]);
+                }
+            }
+            Target::Bwram(raw) => self.write_bwram(cart, raw, 0xff, 0, value),
+            Target::Bitmap(pixel) => {
+                let (raw, mask, shift) = self.bitmap(pixel);
+                self.write_bwram(cart, raw, mask, shift, value);
+            }
+            Target::Register(_) | Target::Rom(_) | Target::Open | Target::Zero => {}
+        }
+    }
+
+    fn write_bwram(&self, cart: &mut Cartridge, raw: usize, mask: u8, shift: u8, value: u8) {
+        if cart.sram.is_empty() {
+            return;
+        }
+        let index = raw & (cart.sram.len() - 1);
+        let protected = 256 << (self.reg(0x2228) & 15).min(10);
+        if index >= protected || (self.reg(0x2226) | self.reg(0x2227)) & 0x80 != 0 {
+            let preserve = cart.sram.bytes()[index] & !(mask << shift);
+            let _ = cart
+                .sram
+                .write(index, &[preserve | ((value & mask) << shift)]);
+        }
+    }
+
+    fn write_reg(&mut self, iram: &mut MemBlock, reg: u16, value: u8, sa1: bool) {
+        let old = match (sa1, reg) {
+            (false, 0x2200..=0x2208 | 0x2220..=0x2224 | 0x2226 | 0x2228..=0x2229)
+            | (
+                true,
+                0x2209..=0x2215
+                | 0x2225
+                | 0x2227
+                | 0x222a
+                | 0x2230
+                | 0x2238..=0x2239
+                | 0x223f..=0x2254
+                | 0x2258..=0x225b,
+            )
+            | (_, 0x2231..=0x2237) => self.reg(reg),
+            _ => return,
+        };
+        self.set(reg, value);
+        match reg {
+            0x2200 => {
+                self.flags = (self.flags & !0x90) | (value & 0x90);
+                if old & 0x20 != 0 && value & 0x20 == 0 {
+                    self.set(0x222a, 0);
+                    self.cpu = Cpu::from_registers(Registers {
+                        pc: self.word(0x2203),
+                        ..Cpu::new().registers()
+                    });
+                    self.pending = None;
+                    self.instruction_active = false;
+                    self.prefetch = 0;
+                }
+            }
+            0x2202 => self.host_flags &= !(value & 0xa0),
+            0x2209 => self.host_flags = (self.host_flags & !0x80) | (value & 0x80),
+            0x220b => self.flags &= !(value & 0xf0),
+            0x2211 => {
+                self.h = 0;
+                self.v = 0;
+            }
+            0x2230 if value & 0x80 == 0 => self.cc2_row = 0,
+            0x2231 if value & 0x80 != 0 => self.cc1 = false,
+            0x2236..=0x2237 => self.dma_trigger(reg),
+            0x2247 | 0x224f if self.reg(0x2230) & 0xb0 == 0xa0 => self.cc2(iram),
+            0x2250 if value & 2 != 0 => self.result = 0,
+            0x2254 => {
+                let mode = self.reg(0x2250) & 3;
+                self.math = Math {
+                    remaining: if mode & 2 == 0 { 5 } else { 6 },
+                    mode,
+                    a: self.word(0x2251),
+                    b: self.word(0x2253),
+                };
+            }
+            0x2258 if value & 0x80 == 0 => self.advance_bits(),
+            0x225b => self.vbit = 0,
+            _ => {}
+        }
+    }
+
+    fn peek_reg(&self, cart: &Cartridge, iram: &MemBlock, reg: u16) -> u8 {
+        match reg {
+            0x2301 => self.flags | (self.reg(0x2200) & 15),
+            0x2302 => self.h.to_le_bytes()[0],
+            0x2303 => self.latched_h.to_le_bytes()[1],
+            0x2304..=0x2305 => self.latched_v.to_le_bytes()[usize::from(reg - 0x2304)],
+            0x2306..=0x230a => self.result.to_le_bytes()[usize::from(reg - 0x2306)],
+            0x230b => u8::from(self.overflow) << 7,
+            0x230c..=0x230d => {
+                let addr = self.addr(0x2259);
+                let byte = |step| {
+                    let at = (addr + step) & ADDRESS_MASK;
+                    match self.target(at) {
+                        Target::Register(0x230c | 0x230d) => self.mdr,
+                        Target::Register(register) => self.peek_reg(cart, iram, register),
+                        target => self.read_memory(cart, iram, at, target, self.mdr),
+                    }
+                };
+                let window = u32::from_le_bytes([byte(0u32), byte(1), byte(2), 0]) >> self.vbit;
+                window.to_le_bytes()[usize::from(reg - 0x230c)]
+            }
+            _ => self.mdr,
+        }
+    }
+
+    fn advance_bits(&mut self) {
+        let control = self.reg(0x2258);
+        let shift = if control == 0 { 16 } else { control & 15 };
+        let next = shift + self.vbit;
+        self.set_addr(0x2259, self.addr(0x2259) + u32::from(next / 8));
+        self.vbit = next & 7;
+    }
+
+    fn tick_timer(&mut self, pal: bool) {
+        let mode = self.reg(0x2210);
+        let (width, height) = if mode & 0x80 == 0 {
+            (341, if pal { 312 } else { 262 })
+        } else {
+            (512, 512)
+        };
+        self.h += 1;
+        if self.h >= width {
+            self.h = 0;
+            self.v += 1;
+            if self.v >= height {
+                self.v = 0;
+            }
+        }
+        let h_match = self.h == self.word(0x2212) & 511;
+        let v_match = self.v == self.word(0x2214) & 511;
+        if match mode & 3 {
+            1 => h_match,
+            2 => v_match && self.h == 0,
+            3 => h_match && v_match,
+            _ => false,
+        } {
+            self.flags |= 0x40;
+        }
+    }
+
+    fn tick_math(&mut self) {
+        let math = &mut self.math;
+        if math.remaining == 0 {
+            return;
+        }
+        math.remaining -= 1;
+        if math.remaining != 0 {
+            return;
+        }
+        let a = i32::from(i16::from_le_bytes(math.a.to_le_bytes()));
+        let b = i32::from(i16::from_le_bytes(math.b.to_le_bytes()));
+        let product = a * b;
+        match math.mode {
+            0 => self.result = u64::from(u32::from_le_bytes(product.to_le_bytes())),
+            1 => {
+                let divisor = i32::from(math.b);
+                self.result = if divisor == 0 {
+                    0
+                } else {
+                    let remainder = a % divisor + if a < 0 { divisor } else { 0 };
+                    let [q0, q1, ..] = ((a - remainder) / divisor).to_le_bytes();
+                    let [r0, r1, ..] = remainder.to_le_bytes();
+                    u64::from(u32::from_le_bytes([q0, q1, r0, r1]))
+                };
+                self.set(0x2251, 0);
+                self.set(0x2252, 0);
+            }
+            _ => {
+                let sum = self
+                    .result
+                    .wrapping_add(u64::from_le_bytes(i64::from(product).to_le_bytes()));
+                self.overflow = sum & (1 << 40) != 0;
+                self.result = sum & RESULT_MASK;
+            }
+        }
+        self.set(0x2253, 0);
+        self.set(0x2254, 0);
+    }
+
+    fn dma_valid(&self) -> bool {
+        matches!(self.reg(0x2230) & 7, 0 | 1 | 4 | 6)
+    }
+
+    fn dma_trigger(&mut self, reg: u16) {
+        let control = self.reg(0x2230);
+        if reg == 0x2236 && control & 0x30 == 0x30 {
+            self.cc1 = true;
+            self.host_flags |= 0x20;
+        }
+        let destination_register = 0x2236 + u16::from((control >> 2) & 1);
+        if reg == destination_register && control & 0xa0 == 0x80 && self.dma_valid() {
+            self.dma_active = self.word(0x2238) != 0;
+            self.dma_clocks = 0;
+            if !self.dma_active {
+                self.flags |= 0x20;
+            }
+        }
+    }
+
+    fn tick_dma(&mut self, cart: &mut Cartridge, iram: &mut MemBlock) {
+        let path = self.reg(0x2230) & 7;
+        if !self.dma_valid() {
+            self.dma_active = false;
+            self.dma_clocks = 0;
+            return;
+        }
+        if self.dma_clocks == 0 {
+            self.dma_clocks = match (path, self.host_bus) {
+                (0, IRAM) => 3,
+                (0, ROM) | (1 | 6 | 4, PRIVATE | ROM) | (4, IRAM) => 2,
+                (1 | 6 | 4, BWRAM) => 4,
+                (1 | 6, IRAM) => 3,
+                _ => 1,
+            };
+        }
+        self.dma_clocks -= 1;
+        if self.dma_clocks != 0 {
+            return;
+        }
+        let source = self.addr(0x2232);
+        let dst = self.addr(0x2235);
+        let raw = addr_index(source);
+        let value = match path & 3 {
+            0 => self.read_memory(cart, iram, source, self.target(source), self.mdr),
+            1 => read_bwram(cart, raw, self.mdr),
+            _ => iram.bytes()[raw & 0x7ff],
+        };
+        if path & 4 == 0 {
+            let _ = iram.write(addr_index(dst) & 0x7ff, &[value]);
+        } else if !cart.sram.is_empty() {
+            let index = addr_index(dst) & (cart.sram.len() - 1);
+            let _ = cart.sram.write(index, &[value]);
+        }
+        self.set_addr(0x2232, source + 1);
+        self.set_addr(0x2235, dst + 1);
+        let count = self.word(0x2238).wrapping_sub(1);
+        let [lo, hi] = count.to_le_bytes();
+        self.set(0x2238, lo);
+        self.set(0x2239, hi);
+        if count == 0 {
+            self.dma_active = false;
+            self.flags |= 0x20;
+        }
+    }
+
+    fn bpp(&self) -> usize {
+        8 >> (self.reg(0x2231) & 3).min(2)
+    }
+
+    fn iram_destination(&self) -> usize {
+        usize::from(self.word(0x2235) & 0x7ff)
+    }
+
+    fn cc1_byte(&self, cart: &Cartridge, iram: &MemBlock, raw: usize) -> u8 {
+        let index = raw & (8 * self.bpp() - 1);
+        if index == 0 {
+            self.cc1_tile(cart, raw)[0]
+        } else {
+            iram.bytes()[(self.iram_destination() + index) & 0x7ff]
+        }
+    }
+
+    fn cc1_tile(&self, cart: &Cartridge, raw: usize) -> [u8; 64] {
+        let bpp = self.bpp();
+        let width = 1 << (self.reg(0x2231) >> 2 & 7).min(5);
+        let source = addr_index(self.addr(0x2232));
+        let tile = (raw.wrapping_sub(source) & (cart.sram.len() - 1)) / (8 * bpp);
+        let stride = width * bpp;
+        let base = source + (tile / width) * 8 * stride + (tile % width) * bpp;
+        let mut planar = [0; 64];
+        for y in 0..8 {
+            let pixel = |x: usize| {
+                let bit = x * bpp;
+                let byte = read_bwram(cart, base + y * stride + bit / 8, 0);
+                (byte >> (bit & 7)) & (u8::MAX >> (8 - bpp))
+            };
+            for p in 0..bpp {
+                planar[y * 2 + plane_offset(p)] = plane(pixel, p);
+            }
+        }
+        planar
+    }
+
+    fn cc2(&mut self, iram: &mut MemBlock) {
+        let bpp = self.bpp();
+        let row = usize::from(self.cc2_row);
+        let src = 0x40 + (row & 1) * 8;
+        let dst = (self.iram_destination() & !(16 * bpp - 1)) + (row & 8) * bpp + (row & 7) * 2;
+        for p in 0..bpp {
+            let byte = plane(|x| self.regs[src + x], p);
+            let _ = iram.write(dst + plane_offset(p), &[byte]);
+        }
+        self.cc2_row = (self.cc2_row + 1) & 15;
+    }
+
+    pub(in crate::snes) fn tick(
+        &mut self,
+        cart: &mut Cartridge,
+        iram: &mut MemBlock,
+        master: u64,
+        pal: bool,
+    ) -> Option<Sa1Cycle> {
+        self.tick_math();
+        if master & 3 == 3 {
+            self.tick_timer(pal);
+        }
+        if self.paused() {
+            return None;
+        }
+        if self.dma_active {
+            self.tick_dma(cart, iram);
+            return None;
+        }
+        if self.prefetch != 0 {
+            self.prefetch -= 1;
+            if self.prefetch != 0 {
+                return None;
+            }
+        }
+        let mut cycle = None;
+        if let Some(mut pending) = self.pending.take() {
+            pending.clocks -= 1;
+            if pending.clocks != 0 {
+                self.pending = Some(pending);
+                return None;
+            }
+            cycle = Some(self.complete(cart, iram, pending.pins));
+        }
+        if self.prefetch == 0 && !self.dma_active {
+            let lines = self.lines();
+            if let Some(pins) = self.cpu.propose_cycle(lines) {
+                let clocks = self.cycle_clocks(pins);
+                self.pending = Some(Pending { pins, clocks });
+            }
+        }
+        cycle
+    }
+
+    fn cycle_clocks(&self, pins: CycleProposal) -> u8 {
+        if !(pins.valid_address() || pins.is_write()) {
+            return 1;
+        }
+        match (self.target(pins.addr).class(), self.host_bus) {
+            (ROM, ROM) => 2,
+            (IRAM, IRAM) => 2 + u8::from(self.host_fast),
+            (BWRAM, BWRAM) => 4,
+            (BWRAM, _) => 2,
+            _ => 1,
+        }
+    }
+
+    fn complete(
+        &mut self,
+        cart: &mut Cartridge,
+        iram: &mut MemBlock,
+        pins: CycleProposal,
+    ) -> Sa1Cycle {
+        let target = self.target(pins.addr);
+        let before = self.cpu.registers();
+        let data = if pins.is_write() {
+            match target {
+                Target::Register(reg) => self.write_reg(iram, reg, pins.data, true),
+                _ => self.write_memory(cart, iram, target, pins.data, true),
+            }
+            pins.data
+        } else if pins.valid_address() {
+            match (pins.vector_pull(), pins.addr, target) {
+                (true, 0xffea..=0xffeb, _) => self.reg(0x2205 + offset(pins.addr) - 0xffea),
+                (true, 0xffee..=0xffef, _) => self.reg(0x2207 + offset(pins.addr) - 0xffee),
+                (true, 0xfffc..=0xfffd, _) => self.reg(0x2203 + offset(pins.addr) - 0xfffc),
+                (_, _, Target::Register(reg)) => self.read_reg(cart, iram, reg),
+                _ => self.read_memory(cart, iram, pins.addr, target, self.mdr),
+            }
+        } else {
+            self.mdr
+        };
+        self.mdr = data;
+        if pins.kind == CycleKind::ValidProgramFetch {
+            self.opcode = data;
+            self.branch_taken = branch_taken(data, before.p);
+            self.instruction_active = true;
+        }
+        let lines = self.lines();
+        let _ = self.cpu.complete_cycle(CycleCompletion { data, lines });
+        let retired = self.cpu.at_instruction_boundary() && self.instruction_active;
+        if retired {
+            self.instruction_active = false;
+            self.prefetch = self.refill_clocks();
+        }
+        Sa1Cycle {
+            pins,
+            data,
+            before,
+            retired,
+        }
+    }
+
+    fn refill_clocks(&self) -> u8 {
+        let pc = self.cpu.instruction_address();
+        if self.target(pc).class() != ROM {
+            0
+        } else if matches!(
+            self.opcode,
+            0x20 | 0x22 | 0x40 | 0x4c | 0x5c | 0x60 | 0x6b | 0x6c | 0x7c | 0xdc | 0xfc
+        ) {
+            1 + u8::from(self.host_bus == ROM)
+        } else {
+            u8::from(self.branch_taken && pc & 1 != 0)
+        }
+    }
+
+    fn read_reg(&mut self, cart: &Cartridge, iram: &MemBlock, reg: u16) -> u8 {
+        let data = self.peek_reg(cart, iram, reg);
+        if reg == 0x2302 {
+            self.latched_h = self.h;
+            self.latched_v = self.v;
+        }
+        if reg == 0x230d && self.reg(0x2258) & 0x80 != 0 {
+            self.advance_bits();
+        }
+        data
+    }
+}
+
+fn addr_index(addr: u32) -> usize {
+    let [lo, hi, bank, _] = addr.to_le_bytes();
+    usize::from(u16::from_le_bytes([lo, hi])) | (usize::from(bank) << 16)
+}
+
+fn read_bwram(cart: &Cartridge, raw: usize, open: u8) -> u8 {
+    if cart.sram.is_empty() {
+        open
+    } else {
+        cart.sram.bytes()[raw & (cart.sram.len() - 1)]
+    }
+}
+
+fn plane(pixels: impl Fn(usize) -> u8, p: usize) -> u8 {
+    (0..8).fold(0, |bits, x| bits | (((pixels(x) >> p) & 1) << (7 - x)))
+}
+
+fn plane_offset(p: usize) -> usize {
+    (p / 2) * 16 + (p & 1)
+}
+
+fn branch_taken(opcode: u8, status: u8) -> bool {
+    match opcode {
+        0x10 => status & 0x80 == 0,
+        0x30 => status & 0x80 != 0,
+        0x50 => status & 0x40 == 0,
+        0x70 => status & 0x40 != 0,
+        0x90 => status & 1 == 0,
+        0xb0 => status & 1 != 0,
+        0xd0 => status & 2 == 0,
+        0xf0 => status & 2 != 0,
+        0x80 | 0x82 => true,
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -693,3 +693,29 @@ settings-bios-slot-gb-sgb2 = ROM de boot Super Game Boy 2 (SGB2)
 settings-bios-slot-gb-cgb0 = ROM de boot Game Boy Color (CGB-0)
 settings-bios-slot-gb-cgb = ROM de boot Game Boy Color (CGB)
 settings-bios-slot-gb-agb = ROM de boot Game Boy Advance (AGB)
+
+## Audio buffer target (M-NGCD / #1018).
+
+# Context: Audio settings page, caption of the ring buffer target selector. Room: ~20 characters.
+settings-audio-buffer-target = Meta do buffer
+# Context: Audio settings page, default ring buffer target choice; $ms is a number of milliseconds. Room: ~22 characters.
+settings-audio-buffer-target-default = { $ms } ms (padrão)
+# Context: Audio settings page, status line showing the active target; $ms is a number of milliseconds. Room: ~28 characters.
+settings-audio-buffer-target-active = Meta ativa: { $ms } ms
+# Context: Audio settings page, warning when the audio device buffer forces a larger target. Room: one line.
+settings-audio-buffer-target-fallback-device = O dispositivo de áudio exige um buffer maior.
+# Context: Audio settings page, warning after repeated underruns raise the active target. Room: one line.
+settings-audio-buffer-target-fallback-underruns = A meta subiu após falhas repetidas de áudio.
+# Context: Audio settings page, help text under the buffer target selector. Room: two lines.
+settings-audio-buffer-target-help = Metas menores reduzem a latência na fila. O sistema e o dispositivo adicionam seu próprio buffer. A meta sobe automaticamente se precisar de mais quadros ou houver falhas repetidas.
+
+## Neo Geo CD Universe BIOS card preparation (#272).
+
+# Context: Neo Geo CD settings page, button label for the opt-in card setup action. Room: ~44 characters.
+settings-ngcd-prepare-card = Preparar cartão para Universe BIOS no CDZ
+# Context: Neo Geo CD settings page, help text while card preparation is running. Room: one line.
+settings-ngcd-prepare-card-busy = Preparando cartão de memória…
+# Context: Neo Geo CD settings page, help text when disabled because a Neo Geo CD game is running. Room: one line.
+settings-ngcd-prepare-card-blocked = Feche o jogo de Neo Geo CD antes de preparar este cartão.
+# Context: Neo Geo CD settings page, help text under the opt-in card setup button. Room: two lines.
+settings-ngcd-prepare-card-help = Inicia o Universe BIOS em segundo plano para selecionar CDZ e salvar o cartão vazio. Dados existentes nunca são sobrescritos.

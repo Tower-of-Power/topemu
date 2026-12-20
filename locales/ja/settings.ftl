@@ -693,3 +693,29 @@ settings-bios-slot-gb-sgb2 = Super Game Boy 2 (SGB2) ブート ROM
 settings-bios-slot-gb-cgb0 = Game Boy Color (CGB-0) ブート ROM
 settings-bios-slot-gb-cgb = Game Boy Color (CGB) ブート ROM
 settings-bios-slot-gb-agb = Game Boy Advance (AGB) ブート ROM
+
+## Audio buffer target (M-NGCD / #1018).
+
+# Context: Audio settings page, caption of the ring buffer target selector. Room: ~20 characters.
+settings-audio-buffer-target = バッファ目標
+# Context: Audio settings page, default ring buffer target choice; $ms is a number of milliseconds. Room: ~22 characters.
+settings-audio-buffer-target-default = { $ms } ms（既定）
+# Context: Audio settings page, status line showing the active target; $ms is a number of milliseconds. Room: ~28 characters.
+settings-audio-buffer-target-active = 有効な目標：{ $ms } ms
+# Context: Audio settings page, warning when the audio device buffer forces a larger target. Room: one line.
+settings-audio-buffer-target-fallback-device = オーディオ機器はより大きなバッファが必要です。
+# Context: Audio settings page, warning after repeated underruns raise the active target. Room: one line.
+settings-audio-buffer-target-fallback-underruns = 音切れが続いたため目標を引き上げました。
+# Context: Audio settings page, help text under the buffer target selector. Room: two lines.
+settings-audio-buffer-target-help = 低い目標値は遅延を減らします。OSや機器のバッファは別に加算されます。フレーム不足や音切れが続くと自動で引き上げます。
+
+## Neo Geo CD Universe BIOS card preparation (#272).
+
+# Context: Neo Geo CD settings page, button label for the opt-in card setup action. Room: ~44 characters.
+settings-ngcd-prepare-card = CDZ 用 Universe BIOS カードを準備
+# Context: Neo Geo CD settings page, help text while card preparation is running. Room: one line.
+settings-ngcd-prepare-card-busy = メモリーカードを準備中…
+# Context: Neo Geo CD settings page, help text when disabled because a Neo Geo CD game is running. Room: one line.
+settings-ngcd-prepare-card-blocked = 準備する前に実行中の Neo Geo CD ゲームを閉じてください。
+# Context: Neo Geo CD settings page, help text under the opt-in card setup button. Room: two lines.
+settings-ngcd-prepare-card-help = 裏で Universe BIOS を起動し、CDZ を選んで空カードを保存します。既存データは上書きしません。

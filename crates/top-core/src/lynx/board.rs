@@ -7,7 +7,10 @@ use sha1::{Digest, Sha1};
 use top_6502::{
     AccessKind, Cpu, Direction, Lines, M65sc02, M65sc02BitOps, Profile, Proposal, Registers, Timing,
 };
-use top_bus::{CycleKind, CycleStatus, Event, HackId, Observer, ProbeEvent, Size, av::FrameSink};
+use top_bus::{
+    Apply, Class, CycleKind, CycleStatus, Event, HackId, Observer, ProbeEvent, Size, SourceId,
+    av::FrameSink, lynx_target,
+};
 use top_cart::lynx::{
     BootMode, Format, ResolveError, ResolveOptions, Resolved, SaveWarning, resolve,
 };
@@ -227,6 +230,24 @@ impl MainCpu {
             Self::II(cpu) => cpu.registers(),
         }
     }
+
+    pub(super) fn was_held(&self) -> bool {
+        match self {
+            Self::I(cpu) => cpu.was_held(),
+            Self::II(cpu) => cpu.was_held(),
+        }
+    }
+
+    pub(super) fn in_flight_address(&self) -> Option<u16> {
+        match self {
+            Self::I(cpu) => cpu
+                .in_flight()
+                .map(|(proposal, _, _)| proposal.logical_address),
+            Self::II(cpu) => cpu
+                .in_flight()
+                .map(|(proposal, _, _)| proposal.logical_address),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Pod)]
@@ -290,12 +311,12 @@ pub(super) struct Bus {
     pub(super) boot: Option<LynxBoot>,
     pub(super) bll: Option<BllProgram>,
     pub(super) cart: Cart,
-    model: LynxModel,
+    pub(super) model: LynxModel,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(u16)]
-enum Target {
+pub(super) enum Target {
     Ram = 0,
     Rom = 1,
     Map = 2,
@@ -304,7 +325,7 @@ enum Target {
 }
 
 impl LynxBoard {
-    const fn decode(&self, address: u16) -> Target {
+    pub(super) const fn decode(&self, address: u16) -> Target {
         match address {
             0xfc00..=0xfcff if self.map & 1 == 0 => Target::Suzy,
             0xfd00..=0xfdff if self.map & 2 == 0 => Target::Mikey,
@@ -593,14 +614,50 @@ impl Bus {
         let edges = self.mikey.tick_timers_with_audio(&mut self.audio);
         if edges.field {
             self.board.fields = self.board.fields.wrapping_add(1);
+            emit_apply(
+                run,
+                super::debug::LYNX_APPLY_FIELD_EDGE,
+                SourceId::Device(lynx_target::MIKEY),
+                Class::Change,
+                at,
+                0,
+                u32::from(self.mikey.lcd_ref().latched_dispadr()),
+                u32::from(self.mikey.lcd_ref().visible_lines()),
+                u32::try_from(self.board.fields & u64::from(u32::MAX))
+                    .expect("masked field counter"),
+            );
         }
         // Phase 4. RX uses the frozen wire and TX stages its next intent.
         self.mikey.tick_uart(wire_high, edges.timer4);
+        if edges.timer4 {
+            emit_apply(
+                run,
+                super::debug::LYNX_APPLY_UART_TICK,
+                SourceId::Device(lynx_target::MIKEY),
+                Class::Sample,
+                at,
+                u8::from(wire_high),
+                0xfd8c,
+                u32::from(self.mikey.read(0x8c, true, true)),
+                u32::from(self.mikey.read(0x8d, true, true)),
+            );
+        }
         // Phase 5. DMA samples DRAM before any CPU write on this tick.
         let claim = self
             .mikey
             .tick_bus(|address| self.dram.bytes()[usize::from(address)]);
         if claim.ticks != 0 {
+            emit_apply(
+                run,
+                super::debug::LYNX_APPLY_LCD_DMA,
+                SourceId::Device(lynx_target::MIKEY),
+                Class::Start,
+                at,
+                u8::from(claim.lcd_dma),
+                u32::from(self.mikey.lcd_ref().dma_address()),
+                u32::from(claim.ticks),
+                u32::from(self.mikey.lcd_ref().raster()),
+            );
             self.board.row = None;
             if self.mikey.sleeping() && claim.lcd_dma {
                 self.suzy.queue_lcd_ticks(claim.ticks);
@@ -617,6 +674,19 @@ impl Bus {
         }
         // Phase 6. IRQ takes the bus away from a sleeping Suzy.
         let woke = self.mikey.wake_irq();
+        if woke {
+            emit_apply(
+                run,
+                super::debug::LYNX_APPLY_IRQ_WAKE,
+                SourceId::Device(lynx_target::MIKEY),
+                Class::Change,
+                at,
+                0,
+                0xfd80,
+                u32::from(self.mikey.read(0x80, true, true)),
+                0,
+            );
+        }
         // Phase 7. A granted cycle drains even if its own strobe requests sleep.
         let sleeping = self.mikey.sleeping();
         let triggered = self.service(cpu, run, at);
@@ -626,12 +696,33 @@ impl Bus {
                 self.suzy_transfer(run, at);
             }
         }
+        let prev_stems = if X::OBSERVED && <X::Obs as Observer>::BUS_STREAMS {
+            self.mixer.stems()
+        } else {
+            [0; 4]
+        };
         self.mixer.integrate_tick(
             at,
             self.audio.stems(),
             self.audio.active_weights(),
             self.mikey.powered(),
         );
+        if X::OBSERVED && <X::Obs as Observer>::BUS_STREAMS {
+            let next_stems = self.audio.stems();
+            if next_stems != prev_stems {
+                emit_apply(
+                    run,
+                    super::debug::LYNX_APPLY_AUDIO_STEMS,
+                    SourceId::Device(lynx_target::MIKEY),
+                    Class::Change,
+                    at,
+                    self.audio.ultrasonic_mute(),
+                    0xfd20,
+                    u32::from_le_bytes(next_stems.map(|s| s.to_le_bytes()[0])),
+                    u32::from(self.audio.read(0x50)),
+                );
+            }
+        }
     }
 
     fn suzy_transfer<X: Exec>(&mut self, run: &mut Execution<'_, X>, at: u64) {
@@ -674,6 +765,17 @@ impl Bus {
             data
         }) {
             self.mikey.suzy_done();
+            emit_apply(
+                run,
+                super::debug::LYNX_APPLY_SUZY_DONE,
+                SourceId::Device(lynx_target::SUZY),
+                Class::Change,
+                at,
+                0,
+                u32::from(self.suzy.debug_view().scb),
+                u32::from(self.suzy.peek(0x92)),
+                0,
+            );
         }
     }
 
@@ -807,6 +909,35 @@ impl Bus {
             });
         }
         triggered
+    }
+}
+
+#[allow(clippy::too_many_arguments)] // Flat fields of top_bus::Apply compiled away on Play.
+fn emit_apply<X: Exec>(
+    run: &mut Execution<'_, X>,
+    resource: u16,
+    source: SourceId,
+    class: Class,
+    at: u64,
+    order: u8,
+    addr: u32,
+    written: u32,
+    sampled: u32,
+) {
+    if X::OBSERVED && <X::Obs as Observer>::BUS_STREAMS {
+        run.apply(
+            resource,
+            &Apply {
+                source,
+                class,
+                at: Time::lynx(at),
+                order,
+                addr,
+                written,
+                sampled,
+                status: CycleStatus::Ok,
+            },
+        );
     }
 }
 
@@ -1161,6 +1292,62 @@ impl System<Lynx> {
     #[must_use]
     pub fn lynx_ram(&self) -> &[u8] {
         self.machine.sys.bus.dram.bytes()
+    }
+
+    /// Change physical DRAM without touching devices overlaid by MAPCTL.
+    ///
+    /// # Panics
+    /// Panics if the machine was constructed without its 64 KiB DRAM.
+    pub fn lynx_write_dram(&mut self, address: u16, value: u8) {
+        assert!(self.machine.sys.bus.dram.set(usize::from(address), value));
+        self.debug_epoch = self.debug_epoch.wrapping_add(1);
+    }
+
+    /// Install physical ROM byte replacements atomically. An empty set
+    /// restores the original cartridge bytes.
+    pub fn lynx_patch_rom(&mut self, writes: &[(u8, u8, u16, u8)]) -> bool {
+        let changed = self.machine.sys.bus.cart.patch_rom(writes);
+        if changed {
+            self.debug_epoch = self.debug_epoch.wrapping_add(1);
+        }
+        changed
+    }
+
+    /// Current physical cartridge NVRAM, in save-file bank order.
+    #[must_use]
+    pub fn lynx_nvram_bytes(&self) -> Box<[u8]> {
+        self.machine.sys.bus.cart.export_nvram_raw()
+    }
+
+    /// True if the boot image passed the stock firmware preflight.
+    #[must_use]
+    pub fn lynx_stock_boot(&self) -> bool {
+        self.machine
+            .sys
+            .bus
+            .boot
+            .as_ref()
+            .is_some_and(|boot| boot.stock)
+    }
+
+    /// Guest left-handed input inversion at this cut.
+    #[must_use]
+    pub fn lynx_left_hand(&self) -> bool {
+        self.machine.sys.bus.suzy.left_hand()
+    }
+
+    /// Apply a power cycle at the exclusive cut without advancing the clock.
+    pub fn lynx_reset(&mut self) {
+        let at = self.cut().edge;
+        let machine = &mut self.machine.sys;
+        let config = machine.parameters.config;
+        machine.cpu = match &machine.bus.bll {
+            Some(program) => MainCpu::bll(config.model, program.load_addr),
+            None => MainCpu::cold(config),
+        };
+        machine.bus.board.inputs = [None; HOST_SLOTS];
+        machine.bus.reset_devices(config, at);
+        self.debug_epoch = self.debug_epoch.wrapping_add(1);
     }
 
     /// # Errors

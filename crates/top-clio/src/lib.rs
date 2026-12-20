@@ -600,6 +600,7 @@
 #![deny(clippy::float_arithmetic)]
 
 mod clut;
+mod dspp_host;
 mod interrupt;
 pub mod present;
 mod regs;
@@ -613,6 +614,10 @@ mod xbus;
 #[cfg(test)]
 mod tests;
 
+pub use dspp_host::{
+    AUDIO_DMA_MASK, AUDOUT_ENABLE, DSPPGW_ERROR, DSPPGW_RESET, DSPPGW_RUN, DSPPGW_SLEEP,
+    DSPPGW_STEP, DsppHostMirror, INT0_DSPP, INT0_EI_BASE, INT0_EO_BASE, STOCK_AUDOUT_DIVIDER,
+};
 pub use regs::{ClioReadOutcome, ClioWriteOutcome, DsppResetKind};
 pub use state::{ClioRevision, ClioStandard, ClioState};
 pub use sync::ClioSyncEvents;
@@ -625,7 +630,7 @@ use top_state::StateError;
 /// Savestate chunk tag.
 pub const CHUNK: [u8; 4] = *b"CLIO";
 /// Savestate chunk version.
-pub const VERSION: u16 = 1;
+pub const VERSION: u16 = 2;
 /// CLIO's register window in bytes, excluding the other MADAM apertures.
 pub const WINDOW_SIZE: u32 = 0x4000;
 
