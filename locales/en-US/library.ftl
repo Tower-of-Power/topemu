@@ -30,6 +30,17 @@ library-recently-played = Recently played
 library-refresh-library = Refresh library
     .tooltip = Rescan the library folders
 
+## Continue playing shelf at the top of All Games in the Grid. Added in UX-C2.
+
+# Context: Library, Grid view, All Games: heading of the shelf of the games played last, above the grid. Room: one line, ~24 characters.
+library-continue-playing = Continue playing
+# Context: Library, Continue playing shelf: accessible name of one game's card, which starts the game. Read by screen readers only. $title is the game's title.
+library-continue-card = Continue { $title }
+# Context: Library, Continue playing shelf: one line under a card's title giving when its latest save state was written. $time is a date or time formatted by the app. Room: ~24 characters, elided.
+library-continue-saved = Saved { $time }
+# Context: Library, Continue playing shelf: one line under a card's title when the game has no save state, so its cover is shown instead of a save picture. Room: ~24 characters, elided.
+library-continue-no-save = No save state yet
+
 ## Game details hero, picture filmstrip and picture viewer. Added in UX-C3.
 
 # Context: Game details sidebar, label above the horizontal strip of game pictures. Room: ~20 characters.

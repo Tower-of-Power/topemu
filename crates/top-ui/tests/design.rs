@@ -1569,6 +1569,10 @@ fn library_grid_renders_aligned_tile_metadata_in_the_real_shell() {
     let long = "Comet Courier: Deliveries Beyond the Ring and Through the Nebula";
     let untested = "Deep Harbor";
     for game in &mut games {
+        // Without play history the Continue playing shelf stays away and
+        // the first row of cards is whole in the window (the shelf has its
+        // own gallery, `cards_gallery.rs`).
+        game.last_played = None;
         match game.title.as_str() {
             "Alpine Rally '94" => game.sha1 = Some([1; 20]),
             "Comet Courier" => {
@@ -1591,13 +1595,22 @@ fn library_grid_renders_aligned_tile_metadata_in_the_real_shell() {
     let model = ShellModel::default();
     let grid = gallery.settled(model);
 
+    // The compatibility pip sits in the cover's top-right corner and the
+    // system chip at the card's foot, at the same place on every card.
     let meter = Compat::Perfect.color().to_array();
     let chip = design::DARK.tone(design::Tone::Neutral).1.to_array();
-    let band = |title, color, trailing| grid_tile_band(&grid, title, color, trailing);
-    for (color, trailing) in [(meter, true), (chip, false)] {
-        let short_band = band(short, color, trailing);
+    let band = |title, color, pip| grid_tile_band(&grid, title, color, pip);
+    for (color, pip) in [(meter, true), (chip, false)] {
+        let short_band = band(short, color, pip);
+        let long_band = band(long, color, pip);
         assert!(!short_band.is_empty());
-        assert_eq!(short_band, band(long, color, trailing));
+        if pip {
+            // A focused or hovered cover may be part way through its lift:
+            // the pip rises with it, at the same size.
+            assert!(short_band.len().abs_diff(long_band.len()) <= 1);
+        } else {
+            assert_eq!(short_band, long_band);
+        }
     }
     let blank = band(untested, meter, true);
     assert!(blank.is_empty());
@@ -1637,19 +1650,20 @@ fn library_grid_renders_aligned_tile_metadata_in_the_real_shell() {
     narrow.dump("grid-narrow");
 }
 
-/// Find the pixel rows of a token in the chip or meter lane at the tile's foot.
+/// Find the pixel rows of a token in a card's compatibility pip lane (the
+/// cover's top-right corner) or its chip lane (the card's foot).
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-fn grid_tile_band(state: &State, game: &str, color: [u8; 4], trailing: bool) -> Vec<usize> {
+fn grid_tile_band(state: &State, game: &str, color: [u8; 4], pip: bool) -> Vec<usize> {
     let row = state.node(Role::Button, game).1.bounds().unwrap();
     let scale = f64::from(SCALE);
     let point = |n: f64| (n * scale).round() as usize;
-    let (left, right) = if trailing {
-        (row.x1 - 45., row.x1 - 4.)
+    let (left, right, top, bottom) = if pip {
+        (row.x1 - 45., row.x1 - 4., row.y0, row.y0 + 40.)
     } else {
-        (row.x0 + 8., row.x0 + 76.)
+        (row.x0 + 8., row.x0 + 76., row.y1 - 30., row.y1 - 4.)
     };
     let width = state.size[0] as usize;
-    (point(row.y1 - 30.)..point(row.y1 - 4.))
+    (point(top)..point(bottom))
         .filter(|&y| {
             let i = (y * width + point(left)) * 4;
             let j = (y * width + point(right)) * 4;
@@ -1671,6 +1685,11 @@ fn library_database_badges_draw_in_all_three_views() {
         .configure_surface(&SurfaceConfig { size })
         .unwrap();
     let mut games = library();
+    // No Continue playing shelf: the first row of cards stays whole in the
+    // window for the pixel band below.
+    for game in &mut games {
+        game.last_played = None;
+    }
     let tested = games[0].title.clone();
     let untested = games[2].title.clone();
     games[0].sha1 = Some([1; 20]);

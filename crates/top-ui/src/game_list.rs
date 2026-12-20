@@ -7,6 +7,7 @@ mod filters;
 mod grid;
 mod media;
 mod presentation;
+mod shelf;
 mod sidebar;
 mod systems;
 mod view;
@@ -36,6 +37,8 @@ use std::{
 use crate::{
     ListFocus,
     design::{self, Chip, DARK, Tone, radius, size, space, text},
+    motion::Motion,
+    save_thumbnails::{LatestSave, RecentSave},
 };
 use top_i18n::t;
 
@@ -428,6 +431,22 @@ pub struct GameList {
     /// Guest diagnostics each game reported in this session, listed in its
     /// Details as notes for developers.
     developer_notes: HashMap<GameId, Vec<crate::shell::GuestCard>>,
+    /// The player's resolved motion preference (UX-C0): grid cards lift
+    /// and loading covers sweep only with full motion.
+    motion: Motion,
+    /// A row shown has a tall (2:3) box, so the grid's cover slot takes
+    /// that shape (UX-C2).
+    rows_tall: bool,
+    /// The Continue playing shelf's games, most recently played first,
+    /// with when each was played (UX-C2).
+    continue_playing: Vec<(GameId, i64)>,
+    /// The host's answer for those games: the latest readable save state
+    /// of each that has one (UX-C0 query).
+    recent_saves: HashMap<GameId, LatestSave>,
+    /// The save thumbnails' textures, made when first drawn.
+    shelf_textures: HashMap<GameId, egui::TextureHandle>,
+    /// The shelf's games drawn on this pass, for the picture plan.
+    shelf_shown: Vec<GameId>,
     /// The backdrop each game's player chose; a game on the default has
     /// no entry (UX-C3).
     backdrops: HashMap<MediaGame, BackdropChoice>,
@@ -460,6 +479,43 @@ impl GameList {
     #[must_use]
     pub fn launching(&self) -> Option<GameId> {
         self.launching
+    }
+
+    /// The player's resolved motion preference. The shell copies it from
+    /// its model on every pass.
+    pub fn set_motion(&mut self, motion: Motion) {
+        self.motion = motion;
+    }
+
+    /// The games the Continue playing shelf shows, most recently played
+    /// first, each with when it was played, at most five. The host asks
+    /// for their latest save states whenever this changes and answers with
+    /// [`set_recent_saves`](Self::set_recent_saves). Empty when nothing
+    /// has been played.
+    #[must_use]
+    pub fn continue_playing(&self) -> &[(GameId, i64)] {
+        &self.continue_playing
+    }
+
+    /// The host's answer to the recent-saves query: the shelf shows each
+    /// game's latest state, and the game's cover where it has none.
+    /// Returns whether anything changed.
+    pub fn set_recent_saves(&mut self, saves: impl IntoIterator<Item = RecentSave>) -> bool {
+        let saves: HashMap<GameId, LatestSave> = saves
+            .into_iter()
+            .filter_map(|save| Some((save.game, save.latest?)))
+            .collect();
+        if saves == self.recent_saves {
+            return false;
+        }
+        let kept = &self.recent_saves;
+        self.shelf_textures.retain(|game, _| {
+            saves
+                .get(game)
+                .is_some_and(|save| kept.get(game) == Some(save))
+        });
+        self.recent_saves = saves;
+        true
     }
 
     pub fn set_report_logs(&mut self, names: HashMap<GameId, String>) {
@@ -657,6 +713,9 @@ impl GameList {
     pub(crate) fn reset_picture_device(&mut self) {
         self.pictures.reset_device();
         self.details.reset_picture_device();
+        // The shelf's textures go with the device; the retained thumbnails
+        // make them again on the next pass.
+        self.shelf_textures.clear();
     }
 
     /// The columns drawn now. The System column steps aside while a single
@@ -772,6 +831,7 @@ impl GameList {
     /// Draw the list within the available area and return a launch intent.
     pub fn show(&mut self, ui: &mut Ui) -> Option<GameListCommand> {
         self.visible_games.clear();
+        self.shelf_shown.clear();
         self.cover_height = 0;
         self.lookahead = 0..0;
         self.pictures.prepare(ui.ctx());
@@ -1006,6 +1066,21 @@ impl GameList {
             }
         }
         plan.sidebar_pictures = plan.requests.len();
+        // The shelf's games without a save state show their cover.
+        for id in &self.shelf_shown {
+            if let Some(entry) = self.entries.get(id)
+                && !self.recent_saves.contains_key(id)
+            {
+                if let Some(game) = MediaGame::from_game(&entry.game) {
+                    plan.pin(game);
+                }
+                if self.cover_height != 0
+                    && let Some(cover) = entry.cover(&self.database, self.cover_height)
+                {
+                    plan.add(cover, true);
+                }
+            }
+        }
         for (ids, online) in [
             (&self.visible_games[..], true),
             (&self.rows[self.lookahead.clone()], false),
@@ -1496,8 +1571,15 @@ impl GameList {
             return self.empty_collection(ui);
         }
         let mode = self.view.mode;
-        let grid =
-            (mode == ViewMode::Grid).then(|| grid::layout(ui.available_width(), self.view.tile));
+        let cards = grid::Cards {
+            tall: self.rows_tall,
+            chip: self.filter.system == System::All,
+        };
+        let grid = (mode == ViewMode::Grid)
+            .then(|| grid::layout(ui.available_width(), self.view.tile, cards));
+        if grid.is_some() && self.shows_continue_playing() {
+            command = self.draw_continue_playing(ui);
+        }
         if let Some(grid) = grid
             && self
                 .grid_columns
@@ -1516,16 +1598,27 @@ impl GameList {
         };
         let cover_height = media::pixel_height(ui, height);
         let view = self.table_view();
+        let row = RowStyle {
+            view: &view,
+            cards,
+            motion: self.motion,
+        };
         let mut last_visible = None;
         let mut paint = |ui: &mut Ui, id: &GameId, index, tab_stop| {
             let entry = &self.entries[id];
             let game = &entry.game;
             let result = entry.compatibility(&self.database);
-            let response = draw_row(ui, game, &view, result, index, tab_stop, |ui| {
-                (cover_height != 0)
+            let response = draw_row(ui, game, row, result, index, tab_stop, |ui| {
+                let Some(key) = (cover_height != 0)
                     .then(|| entry.cover(&self.database, cover_height))
                     .flatten()
-                    .and_then(|key| self.pictures.get(ui.ctx(), &key))
+                else {
+                    return media::CoverArt::default();
+                };
+                media::CoverArt {
+                    image: self.pictures.get(ui.ctx(), &key),
+                    loading: !self.pictures.unavailable(&key),
+                }
             });
             if ui.is_rect_visible(response.rect) {
                 last_visible = Some(index);
@@ -1590,6 +1683,62 @@ impl GameList {
             self.lookahead = start..(start + 2 * columns).min(self.rows.len());
         }
         command
+    }
+
+    /// The Continue playing shelf shows: the Grid, on All Games, with no
+    /// search text or filter, and something played (UX-C2).
+    fn shows_continue_playing(&self) -> bool {
+        self.view.mode == ViewMode::Grid
+            && self.filter.system == System::All
+            && !self.filter.recently_played
+            && self.filter.text.trim().is_empty()
+            && !self.filter.facets.active()
+            && !self.continue_playing.is_empty()
+    }
+
+    /// Draws the Continue playing shelf above the grid. Activating a card
+    /// launches its game.
+    fn draw_continue_playing(&mut self, ui: &mut Ui) -> Option<GameListCommand> {
+        let layout = shelf::layout(ui.available_width(), self.continue_playing.len())?;
+        let ctx = ui.ctx().clone();
+        let cover_height = media::pixel_height(ui, grid::cover_height(self.view.tile));
+        let mut cards = Vec::with_capacity(layout.count);
+        for &(id, _) in self.continue_playing.iter().take(layout.count) {
+            let Some(entry) = self.entries.get(&id) else {
+                continue;
+            };
+            let save = self.recent_saves.get(&id);
+            let thumbnail = save.map(|save| {
+                let texture = self.shelf_textures.entry(id).or_insert_with(|| {
+                    ctx.load_texture(
+                        format!("continue playing {}", id.0),
+                        std::sync::Arc::clone(&save.thumbnail),
+                        egui::TextureOptions::LINEAR,
+                    )
+                });
+                (texture.id(), texture.size_vec2())
+            });
+            let cover = if save.is_none() {
+                entry
+                    .cover(&self.database, cover_height)
+                    .and_then(|key| self.pictures.get(&ctx, &key))
+            } else {
+                None
+            };
+            self.shelf_shown.push(id);
+            cards.push(shelf::Card {
+                game: &entry.game,
+                thumbnail,
+                saved: save.and_then(|save| save.saved.as_deref()),
+                cover,
+                launching: self.launching == Some(id),
+            });
+        }
+        let activated = shelf::draw(ui, &cards, layout, self.motion);
+        ui.add_space(space::LG);
+        let id = activated?;
+        self.launching = Some(id);
+        Some(GameListCommand::Launch(id))
     }
 
     fn exit_grid(
@@ -1997,6 +2146,8 @@ impl GameList {
         };
         let filters_changed = std::mem::take(&mut self.changed);
         if filters_changed {
+            self.continue_playing =
+                shelf::candidates(self.entries.values().map(|entry| &entry.game));
             let query = self.filter.text.to_lowercase();
             self.counts = systems::Counts::default();
             self.counts.recent = self
@@ -2091,6 +2242,9 @@ impl GameList {
         let sort = self.sort();
         self.rows.sort_unstable_by(|a, b| {
             sort.compare(&self.entries[a], &self.entries[b], &self.database)
+        });
+        self.rows_tall = self.rows.iter().any(|id| {
+            cover::BoxAspect::of(self.entries[id].game.catalogue_system) == cover::BoxAspect::Tall
         });
         if system_changed {
             self.focus.keep_or_first(&self.rows);
@@ -2396,15 +2550,24 @@ fn draw_launching(ui: &Ui, response: &Response, title: &str) {
     });
 }
 
+/// How every row of one pass is drawn: the columns, and the grid's cards.
+#[derive(Clone, Copy)]
+struct RowStyle<'a> {
+    view: &'a LibraryView,
+    cards: grid::Cards,
+    motion: Motion,
+}
+
 fn draw_row(
     ui: &mut Ui,
     game: &Game,
-    view: &LibraryView,
+    style: RowStyle<'_>,
     compatibility: Option<Compat>,
     index: usize,
     tab_stop: bool,
-    cover: impl FnOnce(&Ui) -> Option<media::Asset>,
+    cover: impl FnOnce(&Ui) -> media::CoverArt,
 ) -> Response {
+    let view = style.view;
     let height = match view.mode {
         ViewMode::Table => ROW_HEIGHT,
         ViewMode::List => presentation::LIST_ROW_HEIGHT,
@@ -2446,11 +2609,17 @@ fn draw_row(
         return response;
     }
 
-    let image = cover(ui);
+    let art = cover(ui);
     match view.mode {
         ViewMode::List => {
-            let truncated =
-                presentation::paint_list_row(ui, &response, game, compatibility, selected, image);
+            let truncated = presentation::paint_list_row(
+                ui,
+                &response,
+                game,
+                compatibility,
+                selected,
+                art.image,
+            );
             return if truncated {
                 response.on_hover_text(&game.title)
             } else {
@@ -2459,7 +2628,13 @@ fn draw_row(
         }
         ViewMode::Grid => {
             let state = compatibility.filter(|&state| state != Compat::Untested);
-            grid::paint_tile(ui, &response, game, state, selected, image);
+            let tile = grid::TileState {
+                compatibility: state,
+                selected,
+                cards: style.cards,
+                motion: style.motion,
+            };
+            grid::paint_tile(ui, &response, game, tile, art);
             return response.on_hover_ui(|ui| {
                 ui.label(&game.title);
                 if let Some(state) = state {
@@ -2736,5 +2911,134 @@ mod tests {
         list.focus.request(id);
         list.set_games([]);
         assert_eq!(list.selected_game(), None);
+    }
+
+    fn played(id: u64, system: System, seconds: Option<i64>) -> Game {
+        Game {
+            id: GameId(id),
+            title: format!("Game {id}"),
+            details: CartridgeDetails::default(),
+            sha1: None,
+            system: Some(system.info().short.into()),
+            catalogue_system: system,
+            region: None,
+            size_bytes: None,
+            last_played: seconds.map(|unix_seconds| LastPlayed {
+                unix_seconds,
+                label: String::new(),
+            }),
+        }
+    }
+
+    fn grid_list(games: impl IntoIterator<Item = Game>) -> GameList {
+        let mut list = GameList::default();
+        list.view.mode = ViewMode::Grid;
+        list.set_games(games);
+        list.refresh();
+        list
+    }
+
+    /// The shelf lists at most five played games, most recent first, and
+    /// shows only in the Grid on All Games with no search or filter.
+    #[test]
+    fn continue_playing_shows_only_on_unfiltered_all_games() {
+        let games = (0..8_u64).map(|id| {
+            let system = if id % 2 == 0 {
+                System::MegaDrive
+            } else {
+                System::GameGear
+            };
+            played(
+                id,
+                system,
+                (id < 7).then(|| 1_000 + i64::try_from(id).unwrap()),
+            )
+        });
+        let mut list = grid_list(games);
+        assert_eq!(
+            list.continue_playing()
+                .iter()
+                .map(|(id, _)| id.0)
+                .collect::<Vec<_>>(),
+            [6, 5, 4, 3, 2]
+        );
+        assert!(list.shows_continue_playing());
+
+        list.view.mode = ViewMode::Table;
+        assert!(!list.shows_continue_playing(), "Table");
+        list.view.mode = ViewMode::List;
+        assert!(!list.shows_continue_playing(), "List");
+        list.view.mode = ViewMode::Grid;
+
+        list.filter.text = "game".into();
+        assert!(!list.shows_continue_playing(), "search text");
+        list.filter.text = "  ".into();
+        assert!(list.shows_continue_playing(), "blank search");
+        list.filter.text.clear();
+
+        list.choose_system(System::MegaDrive);
+        assert_eq!(list.filter.system, System::MegaDrive);
+        assert!(!list.shows_continue_playing(), "one system");
+        list.choose_system(System::All);
+        assert!(list.shows_continue_playing());
+
+        list.filter.recently_played = true;
+        assert!(!list.shows_continue_playing(), "Recently played");
+    }
+
+    #[test]
+    fn continue_playing_is_hidden_when_nothing_was_played() {
+        let list = grid_list((0..4).map(|id| played(id, System::MegaDrive, None)));
+        assert!(list.continue_playing().is_empty());
+        assert!(!list.shows_continue_playing());
+    }
+
+    /// A tall box anywhere in the rows gives the grid a tall slot; a
+    /// single 3:4 system keeps the shorter one.
+    #[test]
+    fn the_cover_slot_follows_the_boxes_shown() {
+        let mut list = grid_list([
+            played(1, System::GameGear, None),
+            played(2, System::MegaDrive, None),
+        ]);
+        assert!(list.rows_tall);
+        list.choose_system(System::GameGear);
+        assert!(!list.rows_tall);
+    }
+
+    /// The host's answer keeps the games that have a state, and an answer
+    /// equal to the last changes nothing.
+    #[test]
+    fn recent_saves_keep_the_games_with_a_state() {
+        let mut list = grid_list([played(1, System::MegaDrive, Some(5))]);
+        let save = LatestSave {
+            slot: crate::shell::SlotNumber::default(),
+            unix_seconds: Some(5),
+            saved: Some("Dec 20".into()),
+            thumbnail: std::sync::Arc::new(egui::ColorImage::filled(
+                [4, 3],
+                egui::Color32::from_rgb(10, 20, 30),
+            )),
+        };
+        let answer = || {
+            [
+                RecentSave {
+                    game: GameId(1),
+                    latest: Some(save.clone()),
+                    unreadable: 0,
+                },
+                RecentSave {
+                    game: GameId(2),
+                    latest: None,
+                    unreadable: 1,
+                },
+            ]
+        };
+        assert!(list.set_recent_saves(answer()));
+        assert!(!list.set_recent_saves(answer()));
+        assert_eq!(list.recent_saves.len(), 1);
+        assert_eq!(list.recent_saves[&GameId(1)], save);
+        assert!(list.set_recent_saves([]));
+        assert!(list.recent_saves.is_empty());
     }
 }
