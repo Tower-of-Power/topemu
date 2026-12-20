@@ -384,19 +384,14 @@ pod_enum!(ProtectionKind: u8 {
 /// Matches `docs/hacks/REGISTRY.toml` (`default = true`). Disabling it lets a
 /// strict run reproduce the unmodelled failure (S-NG-PROT quirk 47, U-2436).
 /// Ignored unless [`Cartridge::protection`] is [`ProtectionKind::MslugxSerial`].
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[repr(u8)]
 pub enum MslugxWorkRamHack {
     /// Strict mode: `$0FFF` returns `0` without reading 68000 work RAM.
     Disabled = 0,
     /// Registry default: `$0FFF` reads 68000 work RAM at `$10F00A` (`HACK-0028`).
+    #[default]
     Enabled = 1,
-}
-
-impl Default for MslugxWorkRamHack {
-    fn default() -> Self {
-        Self::Enabled
-    }
 }
 
 /// Battery-backed cartridge RAM and auxiliary I/O profile for `BrezzaSoft`

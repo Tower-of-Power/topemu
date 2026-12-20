@@ -7,8 +7,8 @@
 //! - `jockeygp`, `jockeygpa`: `CMC50` + 8 KiB battery-backed RAM (`CartRam8K`),
 //!   no extra cartridge ports \[1]\[2].
 //! - `vliner`, `vliner7e`, `vliner6e`, `vliner54`, `vliner53`: plain PROG board
-//!   + 8 KiB battery-backed RAM (`CartRam8K`) + operator panel and auxiliary
-//!   input ports (`VlinerIo`) \[1]\[3]\[4].
+//!   with 8 KiB battery-backed RAM (`CartRam8K`), an operator panel and
+//!   auxiliary input ports (`VlinerIo`) \[1]\[3]\[4].
 //!
 //! # Overview
 //!

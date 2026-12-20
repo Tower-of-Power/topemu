@@ -61,7 +61,7 @@ pub(super) const SLOT_PATHS: [[u8; 4]; MAX_SLOTS] =
 const BLOCKS: [usize; 2] = [0x1_0000, 0x800];
 
 /// Mutable scalar state owned by one cartridge slot (`NGCR` v5, `NCS0..NCS5`).
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct SlotState {
     pub(super) pwin: PWindows,
     pub(super) banks: Z80Banks,

@@ -139,6 +139,7 @@
 //!      `ram[$1FF3]` **before** modification, set
 //!      `bank_base = $100000 + (hi << 16 | mid << 8 | lo)` with no extra mask,
 //!      then set `ram[$1FF1] = $A0`, `ram[$1FF0] &= $FE`, and `ram[$1FF2] &= $7F`.
+//!
 //!    Reads in `$2FE000..=$2FFFFF` return RAM bytes with no side effects. Reads
 //!    in `$200000..=$2FDFFF` map to `P[bank_base + (addr - $200000)]`, returning
 //!    `$00` past the end of P. Confidence: `consensus (MAME, FBNeo, Geolith)`
@@ -290,7 +291,7 @@ impl ProCt0 {
         let even = (addr >> 2) & 1 != 0;
         let h = (addr >> 3) & 1 != 0;
         let [b0, b1, b2, b3] = self.sr.to_le_bytes();
-        let (ga_raw, gb_raw) = if h {
+        let (first, second) = if h {
             let ga = (((b3 >> 7) & 1) << 3)
                 | (((b2 >> 7) & 1) << 2)
                 | (((b1 >> 7) & 1) << 1)
@@ -309,9 +310,9 @@ impl ProCt0 {
             (ga, gb)
         };
         let (ga, gb) = if even {
-            (gb_raw, ga_raw)
+            (second, first)
         } else {
-            (ga_raw, gb_raw)
+            (first, second)
         };
         let lo = ((ga >> 2) | (ga << 2)) & 0x0f;
         let hi = ((gb >> 2) | (gb << 2)) & 0x0f;
@@ -535,13 +536,9 @@ impl MslugxSerial {
                 self.counter = self.counter.wrapping_add(1);
                 bit
             }
-            Self::CMD_WORKRAM => {
-                if workram_hack_enabled {
-                    self.workram_hack_fired = true;
-                    Self::stream_bit(p, work_ram_index.wrapping_sub(1))
-                } else {
-                    0
-                }
+            Self::CMD_WORKRAM if workram_hack_enabled => {
+                self.workram_hack_fired = true;
+                Self::stream_bit(p, work_ram_index.wrapping_sub(1))
             }
             _ => 0,
         }
@@ -1105,6 +1102,10 @@ impl PvcDevice {
     ///
     /// For a word write, `hi` is the even/high byte and `lo` is the odd/low
     /// byte. For a byte write, `lo` is written at `addr`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `ram` is shorter than [`Self::RAM_BYTES`].
     pub fn write(&mut self, ram: &mut [u8], addr: u32, word: bool, hi: u8, lo: u8) {
         assert!(ram.len() >= Self::RAM_BYTES, "PVC RAM must be 8 KiB");
         let masked = addr & 0xff_ffff;

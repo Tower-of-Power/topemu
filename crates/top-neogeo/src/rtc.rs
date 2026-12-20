@@ -531,6 +531,8 @@ impl Calendar {
     /// four-year leap rule and first-carry wrap for an out-of-range day), in
     /// bounded time for arbitrarily large `seconds`.
     pub fn advance_seconds(&mut self, seconds: u64) {
+        // 100 years contain 25 leap years (year % 4 == 0) and 75 common years.
+        const DAYS_PER_CENTURY: u64 = 25 * 366 + 75 * 365;
         let secs_of_day =
             u64::from(self.second) + u64::from(self.minute) * 60 + u64::from(self.hour) * 3_600;
         let extra_days = seconds / 86_400;
@@ -559,8 +561,6 @@ impl Calendar {
                 return;
             }
         }
-        // 100 years contain 25 leap years (year % 4 == 0) and 75 common years.
-        const DAYS_PER_CENTURY: u64 = 25 * 366 + 75 * 365;
         days %= DAYS_PER_CENTURY;
         while days > 0 {
             let len = u64::from(Self::month_len(self.month, self.year));
