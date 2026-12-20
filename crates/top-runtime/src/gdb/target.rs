@@ -38,10 +38,15 @@ impl ByteOrder {
         if !(1..=8).contains(&width) {
             return None;
         }
-        Some(match self {
-            Self::Big => hex_encode(&value.to_be_bytes()[8 - width..]),
-            Self::Little => hex_encode(&value.to_le_bytes()[..width]),
-        })
+        let bytes = match self {
+            Self::Big => value.to_be_bytes(),
+            Self::Little => value.to_le_bytes(),
+        };
+        let slice = match self {
+            Self::Big => bytes.get(8usize.checked_sub(width)?..)?,
+            Self::Little => bytes.get(..width)?,
+        };
+        Some(hex_encode(slice))
     }
 
     /// Decode exactly `width` bytes of hexadecimal register data.
@@ -53,15 +58,16 @@ impl ByteOrder {
         }
         let bytes = hex_decode_exact(hex, width)?;
         let mut value = [0; 8];
+        let dst = match self {
+            Self::Big => value.get_mut(8usize.checked_sub(width)?..)?,
+            Self::Little => value.get_mut(..width)?,
+        };
+        for (slot, byte) in dst.iter_mut().zip(bytes) {
+            *slot = byte;
+        }
         Some(match self {
-            Self::Big => {
-                value[8 - width..].copy_from_slice(&bytes);
-                u64::from_be_bytes(value)
-            }
-            Self::Little => {
-                value[..width].copy_from_slice(&bytes);
-                u64::from_le_bytes(value)
-            }
+            Self::Big => u64::from_be_bytes(value),
+            Self::Little => u64::from_le_bytes(value),
         })
     }
 }
@@ -126,7 +132,9 @@ pub trait GdbArch {
     }
 
     /// Prepare a single atomic batch from a validated `G` packet. `values`
-    /// follows the register layout and omits unavailable slots. Architectures
+    /// follows the order of [`Self::registers`]; unavailable entries and any
+    /// slots past `values.len()` are omitted. Implementations should use
+    /// checked access rather than panicking on a short slice. Architectures
     /// may reorder or retain writes whose effects depend on other registers.
     fn register_pokes(&self, values: &[Option<u64>], current: &[Register]) -> Vec<RegisterPoke> {
         self.registers()

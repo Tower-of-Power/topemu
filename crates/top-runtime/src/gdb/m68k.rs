@@ -148,7 +148,10 @@ impl GdbArch for M68k {
     }
 
     fn register_pokes(&self, values: &[Option<u64>], current: &[Register]) -> Vec<RegisterPoke> {
-        let sr_swapped = match (values[SR_INDEX], register_value(current, "SR")) {
+        let sr_swapped = match (
+            values.get(SR_INDEX).copied().flatten(),
+            register_value(current, "SR"),
+        ) {
             (Some(new_sr), Some(old_sr)) => (new_sr ^ old_sr) & 0x2000 != 0,
             _ => false,
         };
@@ -157,8 +160,8 @@ impl GdbArch for M68k {
         (0..SP_INDEX)
             .chain([SR_INDEX, SP_INDEX, PC_INDEX])
             .filter_map(|index| {
-                let value = values[index]?;
-                let name = REGISTERS[index].name;
+                let value = values.get(index).copied().flatten()?;
+                let name = REGISTERS.get(index)?.name;
                 let force = index == SP_INDEX && sr_swapped;
                 (force || register_value(current, name) != Some(value)).then_some(RegisterPoke {
                     master: M68K,
