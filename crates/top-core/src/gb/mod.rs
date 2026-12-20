@@ -401,53 +401,8 @@ impl System<Gb> {
         cart: GbCart,
         instance: NonZeroU64,
     ) -> Result<Self, GbPowerOnError> {
-        let medium = top_state::file::Medium {
-            hash: Sha256::digest(cart.rom()).into(),
-            len: u64::try_from(cart.rom().len()).unwrap_or(u64::MAX),
-        };
-        let (wram, hram, vram, oam) = build_ram_blocks(seed, profile);
-
-        let (cpu, board, ppu, timer, joypad, serial, dma) =
-            init_subsystems(profile, seed, &boot, cart.config(), cart.rom());
-
-        let apu = init_apu(profile, &board, &timer);
-        let parameters = GbParameters {
-            profile,
-            seed,
-            boot_role: boot.role,
-            boot_class: boot.class,
-            boot_sha1: boot.sha1,
-            cart: cart.config(),
-        };
-
-        let mut digest = Sha256::new();
-        digest.update(state::POLICY);
-        digest.update(parameters.config_bytes());
-        digest.update(seed.to_le_bytes());
-        digest.update(medium.len.to_le_bytes());
-        digest.update(medium.hash);
-        let mut fingerprint = [0u8; 16];
-        fingerprint.copy_from_slice(&digest.finalize()[..16]);
-
-        let machine = Machine {
-            parameters,
-            medium,
-            boot,
-            cpu,
-            board,
-            ppu,
-            apu,
-            mixer: GbMixer::COLD,
-            timer,
-            joypad,
-            serial,
-            dma,
-            cart,
-            wram,
-            hram,
-            vram,
-            oam,
-        };
+        let machine = Machine::mount(profile, seed, boot, cart);
+        let fingerprint = machine.fingerprint(state::POLICY, &[]);
         let host_event_capacity = u16::try_from(HOST_EVENT_SLOTS).unwrap_or(u16::MAX);
         let mut synced = Synced::new(
             machine,
@@ -1309,7 +1264,115 @@ const fn sm83_cycle_kind(kind: Kind) -> CycleKind {
     }
 }
 
+// The shared board scheduler uses this seam for devices wired to an external
+// display, matrix and mixer. Standalone keeps its canonical FrameSink path.
+trait GbOutput: FrameSink {
+    const EMBEDDED: bool = false;
+
+    fn joyp(&mut self, _at: u64, _old: u8, _select: u8) -> Option<(u8, u8)> {
+        None
+    }
+
+    fn raster_start(&mut self, _at: u64, _line: u8) {}
+    fn lcd_enable(&mut self, _at: u64, _enabled: bool) {}
+    fn stems(&mut self, _at: u64, _stems: top_gb_apu::PsgStems) {}
+}
+
+struct StandaloneOutput<'a, S>(&'a mut S);
+
+impl<S: FrameSink> FrameSink for StandaloneOutput<'_, S> {
+    fn wants_palette(&self) -> bool {
+        self.0.wants_palette()
+    }
+
+    fn palette_span(&mut self, codes: &[top_bus::av::PixelCode]) {
+        self.0.palette_span(codes);
+    }
+
+    fn span(&mut self, span: top_bus::av::Span, codes: &[top_bus::av::PixelCode]) {
+        self.0.span(span, codes);
+    }
+
+    fn pcm(&mut self, batch: PcmBatch<'_>) {
+        self.0.pcm(batch);
+    }
+}
+
+impl<S: FrameSink> GbOutput for StandaloneOutput<'_, S> {}
+
 impl Machine {
+    fn mount(profile: GbProfile, seed: u64, boot: BootRom, cart: GbCart) -> Self {
+        let medium = top_state::file::Medium {
+            hash: Sha256::digest(cart.rom()).into(),
+            len: u64::try_from(cart.rom().len()).unwrap_or(u64::MAX),
+        };
+        let (wram, hram, vram, oam) = build_ram_blocks(seed, profile);
+
+        let (cpu, board, ppu, timer, joypad, serial, dma) =
+            init_subsystems(profile, seed, &boot, cart.config(), cart.rom());
+
+        let apu = init_apu(profile, &board, &timer);
+        let parameters = GbParameters {
+            profile,
+            seed,
+            boot_role: boot.role,
+            boot_class: boot.class,
+            boot_sha1: boot.sha1,
+            cart: cart.config(),
+        };
+
+        Self {
+            parameters,
+            medium,
+            boot,
+            cpu,
+            board,
+            ppu,
+            apu,
+            mixer: GbMixer::COLD,
+            timer,
+            joypad,
+            serial,
+            dma,
+            cart,
+            wram,
+            hram,
+            vram,
+            oam,
+        }
+    }
+
+    fn fingerprint(&self, policy: &[u8], extra: &[u8]) -> [u8; 16] {
+        let mut digest = Sha256::new();
+        digest.update(policy);
+        digest.update(self.parameters.config_bytes());
+        digest.update(self.parameters.seed.to_le_bytes());
+        digest.update(self.medium.len.to_le_bytes());
+        digest.update(self.medium.hash);
+        digest.update(extra);
+        let mut fingerprint = [0u8; 16];
+        fingerprint.copy_from_slice(&digest.finalize()[..16]);
+        fingerprint
+    }
+
+    const fn joyp_wake(&self) -> bool {
+        // Embedded selectors drive ICD2's sense lines, including its player ID.
+        // On the unconnected reference path the latch is the normal P1 mask.
+        if matches!(self.profile(), GbProfile::Sgb | GbProfile::Sgb2) {
+            self.joypad.last_sensed != 0x0f
+        } else {
+            self.joypad.stop_wake()
+        }
+    }
+
+    fn drive_joyp(&mut self, pressed: u8, sense: u8) {
+        if self.joypad.last_sensed & !sense != 0 {
+            self.board.if_reg |= 0x10;
+        }
+        self.joypad.pressed = pressed;
+        self.joypad.last_sensed = sense;
+    }
+
     const fn profile(&self) -> GbProfile {
         self.parameters.profile
     }
@@ -1342,7 +1405,7 @@ impl Machine {
         Inputs {
             ie: self.board.ie_reg,
             interrupt_flags: self.board.if_reg,
-            joypad_wake: self.joypad.stop_wake(),
+            joypad_wake: self.joyp_wake(),
             speed_armed: self.board.key1_arm,
         }
     }
@@ -1498,10 +1561,24 @@ impl Machine {
         bounded: bool,
         output: &mut impl FrameSink,
     ) {
+        self.advance_with(exec, from, bounded, false, &mut StandaloneOutput(output));
+    }
+
+    fn advance_with<X: Exec, O: GbOutput>(
+        &mut self,
+        exec: &mut Execution<'_, X>,
+        from: u64,
+        bounded: bool,
+        joyp_pending: bool,
+        output: &mut O,
+    ) {
+        // An external pin change is due on the first GB edge of this interval.
+        let mut input_at = if joyp_pending { from } else { u64::MAX };
         let mut at_previous = from;
         let mut rtc_at = from.saturating_sub(1);
         loop {
-            let at = self.next_event_tick();
+            let at = self.next_event_tick().min(input_at);
+            input_at = u64::MAX;
             let elapsed_at = at.min(exec.stop_at);
             self.cart
                 .tick_rumble(elapsed_at.saturating_sub(at_previous));
@@ -1554,14 +1631,21 @@ impl Machine {
             // (ADR-0025 §3.2 step 7), release ended DMA slot, handle mid-cycle HALT sample,
             // and grant the next M-cycle (initiating its DMA byte copy if active).
             self.step_cpu_boundary_and_grant(exec, at);
+            if O::EMBEDDED {
+                output.stems(at, self.apu.current_stems([0; 2]));
+            }
         }
         self.cart
             .tick_rtc(exec.stop_at.saturating_sub(1).saturating_sub(rtc_at));
         self.advance_audio(exec.stop_at, false, output);
     }
 
-    fn advance_audio(&mut self, to: u64, inclusive: bool, output: &mut impl FrameSink) {
+    fn advance_audio<O: GbOutput>(&mut self, to: u64, inclusive: bool, output: &mut O) {
         let clock_held = self.timer.stopped && self.profile().is_monochrome();
+        if O::EMBEDDED {
+            self.advance_native_audio(to, inclusive, clock_held, output);
+            return;
+        }
         loop {
             let pcm_at = self.mixer.next_pcm_tick();
             let step_at = if clock_held {
@@ -1589,6 +1673,29 @@ impl Machine {
                 self.mixer.next_step = step_at.saturating_add(GbTimebase::APU_TICK);
             }
         }
+    }
+
+    fn advance_native_audio(
+        &mut self,
+        to: u64,
+        inclusive: bool,
+        clock_held: bool,
+        output: &mut impl GbOutput,
+    ) {
+        if clock_held {
+            self.mixer.next_step = self.mixer.next_step.saturating_add(to - self.mixer.at);
+        } else {
+            while self.mixer.next_step < to || inclusive && self.mixer.next_step == to {
+                let at = self.mixer.next_step;
+                self.apu.advance_apu_ticks(1, |_, _| {});
+                self.mixer.next_step = at.saturating_add(GbTimebase::APU_TICK);
+                // At a board tie publish the final level after the other phases.
+                if at < to {
+                    output.stems(at, self.apu.current_stems([0; 2]));
+                }
+            }
+        }
+        self.mixer.at = to;
     }
 
     fn hold_audio(&mut self, at: u64, clock_held: bool) {
@@ -1709,7 +1816,7 @@ impl Machine {
     }
 
     fn check_stop_wake(&mut self, at: u64) {
-        if matches!(self.cpu.dormant(), Some(Dormant::Stopped)) && self.joypad.stop_wake() {
+        if matches!(self.cpu.dormant(), Some(Dormant::Stopped)) && self.joyp_wake() {
             let completion = self.cpu.sample_dormant(self.cpu_inputs());
             if matches!(completion, Completion::StopLeave) {
                 self.timer.leave_stop(self.cpu.ime());
@@ -1933,7 +2040,7 @@ impl Machine {
         }
     }
 
-    fn step_devices_phase1(&mut self, at: u64, output: &mut impl FrameSink) {
+    fn step_devices_phase1(&mut self, at: u64, output: &mut impl GbOutput) {
         // Emit canonical blank marker once at the start of an LCD-off frame.
         if !self.ppu.lcd_enabled() && self.ppu.blank_span_pending() {
             self.ppu.emit_pending_blank_span(at, output);
@@ -1958,6 +2065,9 @@ impl Machine {
                 vram: self.vram.bytes(),
                 oam: self.oam.bytes(),
             };
+            if self.ppu.dot == 0 {
+                output.raster_start(at, self.ppu.line);
+            }
             self.ppu.step_dot(at, &bus, output);
         }
 
@@ -2067,7 +2177,7 @@ impl Machine {
         &mut self,
         exec: &mut Execution<'_, X>,
         at: u64,
-        output: &mut impl FrameSink,
+        output: &mut impl GbOutput,
     ) {
         let Some((timing, effect_taken)) = self.cpu.granted() else {
             return;
@@ -2147,7 +2257,7 @@ impl Machine {
         &mut self,
         proposal: Proposal,
         at: u64,
-        output: &mut impl FrameSink,
+        output: &mut impl GbOutput,
     ) -> u8 {
         let strobe = self.arbitration_strobe();
         let decision = cpu_access(&strobe, proposal.kind, proposal.addr);
@@ -2271,7 +2381,7 @@ impl Machine {
         }
     }
 
-    fn write_raw(&mut self, addr: u16, value: u8, at: u64, output: &mut impl FrameSink) {
+    fn write_raw(&mut self, addr: u16, value: u8, at: u64, output: &mut impl GbOutput) {
         self.cart.observe_bus(addr, false);
         match addr {
             0x0000..=0x7fff => {
@@ -2323,6 +2433,9 @@ impl Machine {
         let native = self.is_native_cgb();
         let color = self.profile().is_color();
         match addr {
+            0xff00 if matches!(self.profile(), GbProfile::Sgb | GbProfile::Sgb2) => {
+                0xc0 | self.joypad.select | self.joypad.last_sensed
+            }
             0xff00 => self.joypad.read_p1(),
             0xff01 => self.serial.read_sb(),
             0xff02 => self.serial.read_sc(native),
@@ -2363,12 +2476,17 @@ impl Machine {
         }
     }
 
-    fn write_io(&mut self, addr: u16, value: u8, at: u64, output: &mut impl FrameSink) {
+    fn write_io(&mut self, addr: u16, value: u8, at: u64, output: &mut impl GbOutput) {
         let native = self.is_native_cgb();
         let color = self.profile().is_color();
         match addr {
             0xff00 => {
-                if self.joypad.write_p1(value, self.profile()) {
+                let select = value & 0x30;
+                if let Some((pressed, sense)) = output.joyp(at, self.joypad.select, select) {
+                    self.joypad.select = select;
+                    self.joypad.settling_old_select = select;
+                    self.drive_joyp(pressed, sense);
+                } else if self.joypad.write_p1(value, self.profile()) {
                     self.board.if_reg |= 0x10;
                 }
                 self.board.joypad_settle_at = if self.joypad.settling_ticks > 0 {
@@ -2395,8 +2513,12 @@ impl Machine {
             }
             0xff40 => {
                 let was_in_hblank = self.ppu.in_hdma_hblank();
+                if self.ppu.lcd_enabled() && value & 0x80 == 0 {
+                    output.lcd_enable(at, false);
+                }
                 if let Some(turned_on) = self.ppu.write_lcdc(value, at, output) {
                     if turned_on {
+                        output.lcd_enable(at, true);
                         self.board.lcd_off_at = None;
                     } else {
                         self.board.lcd_off_at = Some(at);
