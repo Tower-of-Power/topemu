@@ -222,6 +222,11 @@ pub enum Family {
     NeoGeoPocketColor,
     /// Neo Geo AES / MVS cartridge family.
     NeoGeo,
+    /// Game Boy, monochrome software. One native family with
+    /// [`Self::GameBoyColor`]; the library keeps a row for each (ADR-0025 §7).
+    GameBoy,
+    /// Game Boy Color (and dual-mode) software.
+    GameBoyColor,
 }
 
 impl From<sms::System> for Family {
@@ -236,11 +241,12 @@ impl From<sms::System> for Family {
 }
 
 impl Family {
-    /// ADR-0005 frame-cut convention as amended by ADR-0020.
+    /// ADR-0005 frame-cut convention as amended by ADR-0020 and ADR-0025.
     #[must_use]
     pub const fn frame_cut(self) -> u8 {
         match self {
             Self::Atari2600 => 2,
+            Self::GameBoy | Self::GameBoyColor => 3,
             _ => 1,
         }
     }
@@ -259,6 +265,8 @@ impl Family {
             Self::NeoGeoPocket => "Neo Geo Pocket",
             Self::NeoGeoPocketColor => "Neo Geo Pocket Color",
             Self::NeoGeo => "Neo Geo",
+            Self::GameBoy => "Game Boy",
+            Self::GameBoyColor => "Game Boy Color",
         }
     }
 
@@ -272,6 +280,12 @@ impl Family {
     #[must_use]
     pub const fn is_neogeo(self) -> bool {
         matches!(self, Self::NeoGeo)
+    }
+
+    /// Either Game Boy row: one native family, one session (ADR-0025 §7).
+    #[must_use]
+    pub const fn is_game_boy(self) -> bool {
+        matches!(self, Self::GameBoy | Self::GameBoyColor)
     }
 }
 
@@ -356,6 +370,9 @@ pub struct FamilyCandidates {
     /// A recognised Pocket header at offset zero (ADR-0019 "Content, model
     /// and firmware resolution"). The file name never supplies it.
     ngp: Option<ngp::Header>,
+    /// A recognised Game Boy cartridge header (`$0104` logo prefix and `$0143`
+    /// CGB flag, ADR-0025 §7). The file name never overrides it.
+    gb_header: Option<Family>,
     atari: AtariEvidence,
     md_error: Option<MdEvidenceError>,
 }
@@ -414,6 +431,9 @@ impl FamilyCandidates {
                     Family::NeoGeoPocket.label(),
                 )));
             }
+            if let Some(gb) = self.gb_header {
+                return Err(FamilyError::Foreign(Foreign::OtherSystem(gb.label())));
+            }
             if self.md_error == Some(MdEvidenceError::Foreign(Foreign::S32x))
                 || self.extension == Some(Family::S32x)
             {
@@ -440,6 +460,8 @@ impl FamilyCandidates {
                                 | Family::NeoGeoPocket
                                 | Family::NeoGeoPocketColor
                                 | Family::NeoGeo
+                                | Family::GameBoy
+                                | Family::GameBoyColor
                         )
                     })
                     .map(Family::label)
@@ -533,11 +555,105 @@ impl FamilyCandidates {
         if let Some(resolution) = self.resolve_pocket(choice)? {
             return Ok(resolution);
         }
+        if let Some(resolution) = self.resolve_game_boy(choice)? {
+            return Ok(resolution);
+        }
         let adapter_header = self.md_error == Some(MdEvidenceError::Foreign(Foreign::S32x));
         if let Some(resolution) = self.resolve_atari(choice, adapter_header) {
             return Ok(resolution);
         }
         self.resolve_sega(choice, adapter_header)
+    }
+
+    /// Game Boy and Game Boy Color library rows over one native family
+    /// (ADR-0025 §7). A recognised GB header selects DMG vs CGB independently
+    /// of filename extension; `.gb`, `.gbc`, `.cgb` and `.sgb` resolve raw or
+    /// custom-logo payloads when no stronger foreign signature applies.
+    fn resolve_game_boy(
+        self,
+        choice: FamilyChoice,
+    ) -> Result<Option<FamilyResolution>, FamilyError> {
+        let hard_foreign = matches!(
+            self.md_error,
+            Some(MdEvidenceError::Foreign(reason))
+                if !matches!(reason, Foreign::S32x | Foreign::OtherSystem("Game Boy"))
+        );
+        if hard_foreign {
+            return Ok(None);
+        }
+        let adapter_header = self.md_error == Some(MdEvidenceError::Foreign(Foreign::S32x));
+        let other = adapter_header
+            .then_some(Family::S32x)
+            .or_else(|| {
+                self.sega_header
+                    .and_then(sms::Header::system)
+                    .map(Family::from)
+            })
+            .or_else(|| (self.md_header || self.known_md_board).then_some(Family::MegaDrive))
+            .or_else(|| (self.atari == AtariEvidence::Catalogue).then_some(Family::Atari2600));
+        let gb_extension = self.extension.filter(|family| family.is_game_boy());
+        let (family, provenance) = match choice {
+            FamilyChoice::Explicit(family) if family.is_game_boy() => {
+                (family, FamilyProvenance::Explicit)
+            }
+            FamilyChoice::Auto => {
+                if let Some(header) = self.gb_header {
+                    if let Some(competing) = other {
+                        return Err(FamilyError::Ambiguous {
+                            first: header,
+                            second: competing,
+                        });
+                    }
+                    if let Some(declared) = self.declaration
+                        && !declared.is_game_boy()
+                    {
+                        return Err(FamilyError::Ambiguous {
+                            first: declared,
+                            second: header,
+                        });
+                    }
+                    (header, FamilyProvenance::Header)
+                } else if let Some(ext_family) = gb_extension {
+                    if let Some(competing) = other {
+                        return Err(FamilyError::Ambiguous {
+                            first: ext_family,
+                            second: competing,
+                        });
+                    }
+                    if let Some(declared) = self.declaration
+                        && declared != ext_family
+                    {
+                        return Err(FamilyError::Ambiguous {
+                            first: declared,
+                            second: ext_family,
+                        });
+                    }
+                    (ext_family, FamilyProvenance::Extension)
+                } else if let Some(declared) = self.declaration
+                    && declared.is_game_boy()
+                {
+                    if let Some(competing) = other {
+                        return Err(FamilyError::Ambiguous {
+                            first: declared,
+                            second: competing,
+                        });
+                    }
+                    (declared, FamilyProvenance::Declaration)
+                } else {
+                    return Ok(None);
+                }
+            }
+            FamilyChoice::Explicit(_) => return Ok(None),
+        };
+        Ok(Some(FamilyResolution {
+            family,
+            provenance,
+            conflicting_hints: other.is_some()
+                || [self.gb_header, self.extension, self.declaration]
+                    .into_iter()
+                    .flatten()
+                    .any(|hint| hint != family),
+        }))
     }
 
     /// The Pocket families. A licensed header at offset zero selects the row
@@ -720,6 +836,10 @@ pub fn identify_family(
                 Some(Family::MasterSystem)
             } else if ext.eq_ignore_ascii_case("gg") {
                 Some(Family::GameGear)
+            } else if ext.eq_ignore_ascii_case("gb") || ext.eq_ignore_ascii_case("sgb") {
+                Some(Family::GameBoy)
+            } else if ext.eq_ignore_ascii_case("gbc") || ext.eq_ignore_ascii_case("cgb") {
+                Some(Family::GameBoyColor)
             } else if ["md", "gen", "smd"]
                 .iter()
                 .any(|known| ext.eq_ignore_ascii_case(known))
@@ -740,6 +860,7 @@ pub fn identify_family(
     let count = usize::try_from(len).unwrap_or(usize::MAX).min(HEAD);
     let head = &head[..head.len().min(count)];
     let legacy = identify_md(name, head, len);
+    let gb_header = gb_header_family(head, len);
     // Keep the existing MD recognition of verified copier formats. Sega
     // 8-bit metadata is parsed only from the extracted payload itself.
     let normalized = legacy
@@ -766,6 +887,7 @@ pub fn identify_family(
         declaration,
         known_md_board,
         ngp: pocket,
+        gb_header,
         // A non-constant prefix may prompt a choice. It never selects Atari.
         atari: if atari_catalogue {
             AtariEvidence::Catalogue
@@ -781,6 +903,24 @@ pub fn identify_family(
             AtariEvidence::None
         },
         md_error: if known_md_board { None } else { legacy.err() },
+    })
+}
+
+fn gb_header_family(head: &[u8], len: u64) -> Option<Family> {
+    if len < 0x150 || head.len() < 0x150 {
+        return None;
+    }
+    if head.get(0x104..0x10a) != Some(&[0xce, 0xed, 0x66, 0x66, 0xcc, 0x0d]) {
+        return None;
+    }
+    let cgb = head[0x143];
+    // Per R-CART quirk 2 and ADR-0025 §7: Dual ($80), CgbOnly ($C0), and
+    // non-standard bit-7 CGB-mode flags ((raw & $0C) == 0) take the Color row;
+    // DMG-only and DMG-compat/PGB non-standard flags take the Game Boy row.
+    Some(if cgb & 0x80 != 0 && cgb & 0x0c == 0 {
+        Family::GameBoyColor
+    } else {
+        Family::GameBoy
     })
 }
 
@@ -923,19 +1063,32 @@ fn is_firmware(name: FileName<'_>, head: &[u8], normalized: &[u8], len: u64) -> 
     {
         return true;
     }
-    if matches!(len, 256 | 1024 | 2048) && head.len() as u64 == len {
+    if matches!(len, 256 | 1024 | 2048 | 2304) && head.len() as u64 == len {
         // The small firmware images fit entirely within the scan prefix.
         // Match the retail digests from the BIOS settings catalog.
         let digest = alloc::format!("{:x}", Sha1::digest(head));
         return matches!(
             (len, digest.as_str()),
-            (256, "dbebd76a448447cb6e524ac3cb0fd19fc065d944")
-                | (1024, "4103668c1bbd66c5e24558e73d4f3f92061a109a")
+            (
+                256,
+                "dbebd76a448447cb6e524ac3cb0fd19fc065d944"
+                    | "8bd501e31921e9601788316dbd3ce9833a97bcbc"
+                    | "4ed31ec6b0b175bb109c0eb5fd3d193da823339f"
+                    | "4e68f9da03c310e84c523654b9026e51f26ce7f0"
+                    | "aa2f50a77dfb4823da96ba99309085a3c6278515"
+                    | "93407ea10d2f30ab96a314d8eca44fe160aea734"
+            ) | (1024, "4103668c1bbd66c5e24558e73d4f3f92061a109a")
                 | (
                     2048,
                     "3f50b76b0529db7f79c396b5e808cc0786ffc311"
                         | "1e5b0b2441a4979b6966d942b20cc76c413b8c5e"
                         | "0b951ea9c6094b3c34e4f0b64d031c75c237564f"
+                )
+                | (
+                    2304,
+                    "df5a0d2d49de38fbd31cc2aab8e62c8550e655c0"
+                        | "1293d68bf9643bc4f36954c1e80e38f39864528d"
+                        | "fa5287e24b0fa533b3b5ef2b28a81245346c1a0f"
                 )
         );
     }
@@ -1323,5 +1476,93 @@ mod tests {
             text[HEAD - 2..HEAD].copy_from_slice(&encode(0));
             assert!(is_utf16(&text[..HEAD], HEAD as u64));
         }
+    }
+
+    fn gb_image(cgb_flag: u8) -> alloc::vec::Vec<u8> {
+        let mut image = alloc::vec![0u8; 0x8000];
+        image[0x104..0x10a].copy_from_slice(&[0xce, 0xed, 0x66, 0x66, 0xcc, 0x0d]);
+        image[0x143] = cgb_flag;
+        image
+    }
+
+    #[test]
+    fn gb_family_uses_frame_cut_3_and_routes_headers_and_extensions() {
+        assert_eq!(Family::GameBoy.frame_cut(), 3);
+        assert_eq!(Family::GameBoyColor.frame_cut(), 3);
+        assert!(Family::GameBoy.is_game_boy());
+        assert!(Family::GameBoyColor.is_game_boy());
+        assert!(!Family::MegaDrive.is_game_boy());
+        assert_eq!(Family::GameBoy.label(), "Game Boy");
+        assert_eq!(Family::GameBoyColor.label(), "Game Boy Color");
+
+        // Header flag drives the library row independently of filename extension.
+        for (flag, expected) in [
+            (0x00, Family::GameBoy),
+            (0x80, Family::GameBoyColor),
+            (0xc0, Family::GameBoyColor),
+            (0x84, Family::GameBoy),
+        ] {
+            let image = gb_image(flag);
+            for ext in [
+                Some("gb"),
+                Some("gbc"),
+                Some("cgb"),
+                Some("sgb"),
+                Some("bin"),
+                None,
+            ] {
+                let name = FileName {
+                    base: None,
+                    extension: ext,
+                };
+                let found = identify_family(name, &image, image.len() as u64, None)
+                    .unwrap()
+                    .resolve(FamilyChoice::Auto)
+                    .unwrap();
+                assert_eq!(found.family, expected, "flag={flag:#x} ext={ext:?}");
+                assert_eq!(found.provenance, FamilyProvenance::Header);
+            }
+        }
+
+        // Raw/homebrew payloads without a standard logo route by .gb/.gbc/.cgb/.sgb.
+        let mut raw = alloc::vec![0u8; 0x8000];
+        raw[0] = 0xc3;
+        for (ext, expected) in [
+            ("gb", Family::GameBoy),
+            ("sgb", Family::GameBoy),
+            ("gbc", Family::GameBoyColor),
+            ("cgb", Family::GameBoyColor),
+        ] {
+            let name = FileName {
+                base: None,
+                extension: Some(ext),
+            };
+            let found = identify_family(name, &raw, raw.len() as u64, None)
+                .unwrap()
+                .resolve(FamilyChoice::Auto)
+                .unwrap();
+            assert_eq!(found.family, expected);
+            assert_eq!(found.provenance, FamilyProvenance::Extension);
+        }
+
+        // Legacy MD identify still reports a GB header as Foreign::OtherSystem.
+        let dmg = gb_image(0x00);
+        assert_eq!(
+            identify(FileName::default(), &dmg, dmg.len() as u64),
+            Err(Foreign::OtherSystem("Game Boy"))
+        );
+
+        // Hard foreign formats renamed .gb still stay Foreign.
+        let png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR";
+        let name = FileName {
+            base: Some("fake.gb"),
+            extension: Some("gb"),
+        };
+        assert_eq!(
+            identify_family(name, png, png.len() as u64, None)
+                .unwrap()
+                .resolve(FamilyChoice::Auto),
+            Err(FamilyError::Foreign(Foreign::NotCartridge))
+        );
     }
 }

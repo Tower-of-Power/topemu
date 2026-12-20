@@ -35,6 +35,8 @@ pub enum System {
     Atari2600,
     NeoGeoPocket,
     NeoGeoPocketColor,
+    GameBoy,
+    GameBoyColor,
 }
 
 pub struct SystemInfo {
@@ -62,9 +64,11 @@ const fn info(
 }
 
 impl System {
-    pub const ROWS: [Self; 16] = [
+    pub const ROWS: [Self; 18] = [
         Self::All,
         Self::Atari2600,
+        Self::GameBoy,
+        Self::GameBoyColor,
         Self::S32x,
         Self::X32Cd,
         Self::GameGear,
@@ -92,6 +96,20 @@ impl System {
                 "Atari 2600",
                 Color32::from_rgb(204, 139, 94),
                 "2600",
+            ),
+            Self::GameBoy => info(
+                "nintendo.gb",
+                "Nintendo - Game Boy",
+                "Game Boy",
+                Color32::from_rgb(134, 168, 114),
+                "GB",
+            ),
+            Self::GameBoyColor => info(
+                "nintendo.gbc",
+                "Nintendo - Game Boy Color",
+                "Game Boy Color",
+                Color32::from_rgb(142, 126, 212),
+                "GBC",
             ),
             Self::S32x => info("sega.32x", "Sega - 32X", "32X", s32x, "32X"),
             Self::X32Cd => info("sega.32xcd", "Sega - 32X CD", "32X CD", s32x, "32XCD"),
@@ -158,8 +176,10 @@ impl System {
         }
     }
 
-    pub const CATALOG: [Self; 14] = [
+    pub const CATALOG: [Self; 16] = [
         Self::Atari2600,
+        Self::GameBoy,
+        Self::GameBoyColor,
         Self::S32x,
         Self::X32Cd,
         Self::GameGear,

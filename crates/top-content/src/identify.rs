@@ -13,7 +13,7 @@ pub use cartridge::{
 /// Loose files remain content-identified, including extensionless homebrew.
 pub const ROM_EXTENSIONS: &[&str] = &[
     "md", "bin", "gen", "smd", "32x", "68k", "sgd", "rom", "mgd", "sms", "gg", "sg", "sg1000",
-    "sc", "sc3000", "a26", "ngp", "ngc", "npc",
+    "sc", "sc3000", "a26", "ngp", "ngc", "npc", "gb", "gbc", "cgb", "sgb",
 ];
 
 #[must_use]
@@ -495,5 +495,27 @@ mod tests {
         assert_eq!(after, oversized);
         assert_eq!(id.bytes, 5 * 1024 * 1024 + 1);
         assert_ne!(id.sha256, before.sha256);
+    }
+
+    #[test]
+    fn gb_extensions_are_recognized_for_archive_and_family_routing() {
+        let mut raw = vec![0u8; 0x8000];
+        raw[0] = 0x00;
+        raw[1] = 0xc3;
+        for (name, expected) in [
+            ("game.gb", Family::GameBoy),
+            ("game.sgb", Family::GameBoy),
+            ("game.gbc", Family::GameBoyColor),
+            ("game.cgb", Family::GameBoyColor),
+        ] {
+            let path = Path::new(name);
+            assert!(has_rom_extension(path), "{name}");
+            let found = identify_family(Some(path), &raw, raw.len() as u64, None)
+                .unwrap()
+                .resolve(FamilyChoice::Auto)
+                .unwrap();
+            assert_eq!(found.family, expected, "{name}");
+            assert_eq!(found.family.frame_cut(), 3);
+        }
     }
 }

@@ -62,6 +62,8 @@ impl BoxAspect {
             | System::Sg1000
             | System::Sc3000
             | System::Atari2600
+            | System::GameBoy
+            | System::GameBoyColor
             | System::NeoGeoPocket
             | System::NeoGeoPocketColor
             | System::NeoGeoCd
@@ -88,6 +90,8 @@ fn system_of(system: &str) -> System {
         "Mega Drive" | "Genesis" => System::MegaDrive,
         "Mega LD" => System::MegaLd,
         "Atari 2600" => System::Atari2600,
+        "Game Boy" => System::GameBoy,
+        "Game Boy Color" => System::GameBoyColor,
         "Neo Geo" => System::NeoGeo,
         "Neo Geo CD" => System::NeoGeoCd,
         "Neo Geo Pocket" | "Pocket" => System::NeoGeoPocket,
@@ -428,6 +432,8 @@ mod tests {
             System::Sg1000,
             System::Sc3000,
             System::Atari2600,
+            System::GameBoy,
+            System::GameBoyColor,
             System::NeoGeoPocket,
             System::NeoGeoPocketColor,
             System::NeoGeoCd,

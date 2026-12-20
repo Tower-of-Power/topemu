@@ -46,6 +46,8 @@ pub enum DomainId {
     NgMvs = 5,
     /// Neo Geo AES cartridge board (ADR-0021): 1/386,685,264,000 s ticks.
     NgAes = 6,
+    /// Game Boy / Game Boy Color family board grid (ADR-0025): 2^24 Hz ticks.
+    Gb = 7,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -55,6 +57,14 @@ pub struct Time {
 }
 
 impl Time {
+    #[must_use]
+    pub const fn gb(edge: u64) -> Self {
+        Self {
+            domain: DomainId::Gb,
+            edge,
+        }
+    }
+
     #[must_use]
     pub const fn ng_mvs(edge: u64) -> Self {
         Self {
@@ -373,7 +383,9 @@ impl DomainTimebase {
     pub const fn is_live(self, t: Time) -> bool {
         match t.domain {
             DomainId::Md => true,
-            DomainId::Ngcd | DomainId::Ngp | DomainId::NgMvs | DomainId::NgAes => false,
+            DomainId::Ngcd | DomainId::Ngp | DomainId::NgMvs | DomainId::NgAes | DomainId::Gb => {
+                false
+            }
             DomainId::Cd => t.edge >= self.cd.edge_origin,
             DomainId::Drive => matches!(self.drive, Some(d) if t.edge >= d.0.edge_origin),
         }
@@ -382,7 +394,7 @@ impl DomainTimebase {
     fn rational(self, t: Time) -> (u128, u128) {
         match t.domain {
             DomainId::Md => (t.edge.into(), 1),
-            DomainId::Ngcd | DomainId::Ngp | DomainId::NgMvs | DomainId::NgAes => {
+            DomainId::Ngcd | DomainId::Ngp | DomainId::NgMvs | DomainId::NgAes | DomainId::Gb => {
                 unreachable!("foreign time on the Sega grid")
             }
             DomainId::Cd => self.cd.rational(t.edge),
@@ -395,7 +407,7 @@ impl DomainTimebase {
         assert!(
             !matches!(
                 clock.domain,
-                DomainId::Ngcd | DomainId::Ngp | DomainId::NgMvs | DomainId::NgAes
+                DomainId::Ngcd | DomainId::Ngp | DomainId::NgMvs | DomainId::NgAes | DomainId::Gb
             ) && (clock.domain != DomainId::Drive || self.drive.is_some()),
             "clock outside the Sega grid"
         );
@@ -406,7 +418,7 @@ impl DomainTimebase {
         let phase = u128::from(clock.phase);
         let (num, den) = match clock.domain {
             DomainId::Md => self.rational(at),
-            DomainId::Ngcd | DomainId::Ngp | DomainId::NgMvs | DomainId::NgAes => {
+            DomainId::Ngcd | DomainId::Ngp | DomainId::NgMvs | DomainId::NgAes | DomainId::Gb => {
                 unreachable!("foreign clock on the Sega grid")
             }
             DomainId::Cd | DomainId::Drive => {
@@ -728,6 +740,118 @@ impl Timebase for NeoGeoTimebase {
             self.is_live(t),
             "timestamp outside the Neo Geo cartridge grid"
         );
+        t.edge
+    }
+}
+
+/// Single-domain integer clock grid for the Game Boy / Game Boy Color family
+/// (ADR-0025 §2): `2^24 = 16,777,216` ticks per second.
+///
+/// A base T-cycle and a PPU dot each cost 4 ticks, an APU tick 8, a normal-speed
+/// SM83 M-cycle 16, a double-speed M-cycle 8 (double-speed T-cycle 2), a scanline
+/// `456 * 4 = 1,824`, and a nominal LCD field `154 * 1,824 = 280,896`.
+///
+/// Reference origin is zero and [`Self::HORIZON`] (`u64::MAX`) is reserved as
+/// the terminal exclusive horizon: live external cuts and events lie in
+/// `0..u64::MAX`, while internal alignment saturates to `u64::MAX` per
+/// [`Timebase`]. The future native `DomainId::Gba` tag and the explicit 1:1
+/// `gb_to_gba` / `gba_to_gb` bridge land under #462.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GbTimebase;
+
+impl GbTimebase {
+    /// `2^24` ticks per second.
+    pub const TICKS_PER_SECOND: u64 = 16_777_216;
+    /// Base T-cycle (4,194,304 Hz): 4 ticks.
+    pub const T_CYCLE: u64 = 4;
+    /// Double-speed CGB CPU T-cycle (8,388,608 Hz): 2 ticks.
+    pub const DOUBLE_T_CYCLE: u64 = 2;
+    /// Normal-speed SM83 M-cycle (1,048,576 Hz): 16 ticks.
+    pub const M_CYCLE: NonZeroU32 = NonZeroU32::new(16).unwrap();
+    /// Double-speed SM83 M-cycle (2,097,152 Hz): 8 ticks.
+    pub const DOUBLE_M_CYCLE: NonZeroU32 = NonZeroU32::new(8).unwrap();
+    /// PPU dot: 4 ticks.
+    pub const DOT: u64 = 4;
+    /// APU base tick (2,097,152 Hz): 8 ticks.
+    pub const APU_TICK: u64 = 8;
+    /// Nominal scanline: 456 dots = 1,824 ticks.
+    pub const LINE: u64 = 456 * Self::DOT;
+    /// Nominal LCD field: 154 lines = 280,896 ticks.
+    pub const FIELD: u64 = 154 * Self::LINE;
+    /// Nominal fields per second as a reduced fraction (`16_777_216 / 280_896`).
+    pub const FIELD_RATE: (u32, u32) = (262_144, 4_389);
+    /// Reserved terminal exclusive horizon (ADR-0025 §2).
+    pub const HORIZON: u64 = u64::MAX;
+
+    /// Whether `t` lies on the Game Boy grid within the live range `0..HORIZON`.
+    #[must_use]
+    pub const fn is_live(self, t: Time) -> bool {
+        matches!(t.domain, DomainId::Gb) && t.edge < Self::HORIZON
+    }
+
+    /// Checked family-local bounds for an ordered exclusive interval `[from, target)`.
+    /// Rejects foreign domains, reversed endpoints and the reserved terminal horizon.
+    #[must_use]
+    pub const fn reference_bounds(self, from: Time, target: Time) -> Option<(u64, u64)> {
+        if self.is_live(from) && self.is_live(target) && from.edge <= target.edge {
+            Some((from.edge, target.edge))
+        } else {
+            None
+        }
+    }
+
+    /// Checked family-local deadline `from + delta`, rejecting foreign domains,
+    /// overflow and the reserved terminal horizon.
+    #[must_use]
+    pub const fn checked_deadline(self, from: Time, delta: u64) -> Option<Time> {
+        if !self.is_live(from) {
+            return None;
+        }
+        let Some(end) = from.edge.checked_add(delta) else {
+            return None;
+        };
+        if end < Self::HORIZON {
+            Some(Time::gb(end))
+        } else {
+            None
+        }
+    }
+
+    /// Strict reference successor `at + 1` on the Game Boy grid, rejecting
+    /// foreign domains and edges whose successor would reach [`Self::HORIZON`].
+    #[must_use]
+    pub const fn strict_successor(self, at: Time) -> Option<Time> {
+        self.checked_deadline(at, 1)
+    }
+
+    fn align(self, clock: &ClockDef, at: Time, strict: bool) -> u64 {
+        assert!(
+            self.is_live(at) && clock.domain == DomainId::Gb && clock.phase < clock.period.get(),
+            "timestamp or clock outside the Game Boy grid"
+        );
+        align_local(clock, at.edge, strict)
+    }
+}
+
+impl Timebase for GbTimebase {
+    fn cmp(&self, a: Time, b: Time) -> Ordering {
+        assert!(
+            self.is_live(a) && self.is_live(b),
+            "timestamp outside the Game Boy grid"
+        );
+        a.edge.cmp(&b.edge)
+    }
+
+    fn align_up(&self, clock: &ClockDef, at: Time) -> u64 {
+        self.align(clock, at, false)
+    }
+
+    fn align_after(&self, clock: &ClockDef, at: Time) -> u64 {
+        self.align(clock, at, true)
+    }
+
+    fn to_ref_floor(&self, t: Time) -> u64 {
+        assert!(self.is_live(t), "timestamp outside the Game Boy grid");
         t.edge
     }
 }
@@ -1114,6 +1238,7 @@ mod ngcd_tests {
             DomainId::Ngp,
             DomainId::NgMvs,
             DomainId::NgAes,
+            DomainId::Gb,
         ];
         for (grid, own) in [
             (NeoGeoTimebase::MVS, DomainId::NgMvs),
@@ -1189,5 +1314,143 @@ mod ngcd_tests {
     fn md_ticks_per_second_matches_ntsc_and_pal_master_clocks() {
         assert_eq!(md_ticks_per_second(false), 3 * 53_693_175);
         assert_eq!(md_ticks_per_second(true), 3 * 53_203_424);
+    }
+
+    #[test]
+    fn gb_grid_follows_adr_0025_constants_and_bounds() {
+        let grid = GbTimebase;
+        assert_eq!(DomainId::Gb as u8, 7);
+        assert_eq!(GbTimebase::TICKS_PER_SECOND, 1 << 24);
+        assert_eq!(GbTimebase::T_CYCLE, 4);
+        assert_eq!(GbTimebase::DOUBLE_T_CYCLE, 2);
+        assert_eq!(GbTimebase::M_CYCLE.get(), 16);
+        assert_eq!(GbTimebase::DOUBLE_M_CYCLE.get(), 8);
+        assert_eq!(GbTimebase::DOT, 4);
+        assert_eq!(GbTimebase::APU_TICK, 8);
+        assert_eq!(GbTimebase::LINE, 1_824);
+        assert_eq!(GbTimebase::FIELD, 280_896);
+        let (num, den) = GbTimebase::FIELD_RATE;
+        assert_eq!(gcd(u64::from(num), u64::from(den)), 1);
+        assert_eq!(
+            u128::from(GbTimebase::TICKS_PER_SECOND) * u128::from(den),
+            u128::from(GbTimebase::FIELD) * u128::from(num)
+        );
+
+        let clock = ClockDef {
+            domain: DomainId::Gb,
+            period: GbTimebase::M_CYCLE,
+            phase: 0,
+            cost: Ratio::IDENTITY,
+        };
+        assert_eq!(grid.align_up(&clock, Time::gb(15)), 16);
+        assert_eq!(grid.align_up(&clock, Time::gb(16)), 16);
+        assert_eq!(grid.align_after(&clock, Time::gb(16)), 32);
+        assert_eq!(grid.align_up(&clock, Time::gb(u64::MAX - 1)), u64::MAX);
+        assert_eq!(grid.align_after(&clock, Time::gb(u64::MAX - 1)), u64::MAX);
+        assert_eq!(grid.to_ref_floor(Time::gb(17)), 17);
+        assert_eq!(grid.cmp(Time::gb(4), Time::gb(8)), Ordering::Less);
+        assert_eq!(grid.cmp(Time::gb(8), Time::gb(8)), Ordering::Equal);
+
+        // Reserved terminal horizon is rejected on external bounds and live checks.
+        let horizon = Time::gb(GbTimebase::HORIZON);
+        assert!(!grid.is_live(horizon));
+        assert!(grid.is_live(Time::gb(GbTimebase::HORIZON - 1)));
+        assert_eq!(
+            grid.reference_bounds(Time::gb(0), Time::gb(16)),
+            Some((0, 16))
+        );
+        assert_eq!(grid.reference_bounds(Time::gb(16), Time::gb(15)), None);
+        assert_eq!(grid.reference_bounds(Time::gb(0), horizon), None);
+        assert_eq!(grid.reference_bounds(horizon, horizon), None);
+        assert_eq!(
+            grid.checked_deadline(Time::gb(10), 280_896),
+            Some(Time::gb(280_906))
+        );
+        assert_eq!(grid.checked_deadline(Time::gb(u64::MAX - 10), 10), None);
+        assert_eq!(grid.strict_successor(Time::gb(4)), Some(Time::gb(5)));
+        assert_eq!(grid.strict_successor(Time::gb(u64::MAX - 1)), None);
+        assert_eq!(grid.strict_successor(horizon), None);
+        assert!(catch_unwind(|| grid.cmp(horizon, horizon)).is_err());
+        assert!(catch_unwind(|| grid.to_ref_floor(horizon)).is_err());
+        assert!(catch_unwind(|| grid.align_up(&clock, horizon)).is_err());
+
+        // Out-of-range clock phase is rejected before computing an edge.
+        let bad_phase = ClockDef {
+            phase: GbTimebase::M_CYCLE.get(),
+            ..clock
+        };
+        assert!(catch_unwind(|| grid.align_up(&bad_phase, Time::gb(0))).is_err());
+        assert!(catch_unwind(|| grid.align_after(&bad_phase, Time::gb(0))).is_err());
+    }
+
+    #[test]
+    fn gb_grid_rejects_foreign_domains_in_both_orders() {
+        let grid = GbTimebase;
+        let clock = ClockDef {
+            domain: DomainId::Gb,
+            period: GbTimebase::M_CYCLE,
+            phase: 0,
+            cost: Ratio::IDENTITY,
+        };
+        // Foreign domains are rejected in both orders and on equal-operand fast paths.
+        let sega = DomainTimebase::new(Epoch::NTSC_CD);
+        let gb = Time::gb(4);
+        assert!(!sega.is_live(gb));
+        assert!(!NgcdTimebase.is_live(gb));
+        assert!(!NgpTimebase.is_live(gb));
+        assert!(!NeoGeoTimebase::MVS.is_live(gb));
+        assert!(!NeoGeoTimebase::AES.is_live(gb));
+        assert_eq!(gb.edge_on(DomainId::Gb), Ok(4));
+        for domain in [
+            DomainId::Md,
+            DomainId::Cd,
+            DomainId::Drive,
+            DomainId::Ngcd,
+            DomainId::Ngp,
+            DomainId::NgMvs,
+            DomainId::NgAes,
+        ] {
+            let other = Time { domain, edge: 4 };
+            let foreign_clock = ClockDef { domain, ..clock };
+            assert!(!grid.is_live(other));
+            assert_eq!(grid.reference_bounds(gb, other), None);
+            assert_eq!(grid.reference_bounds(other, gb), None);
+            assert_eq!(grid.reference_bounds(other, other), None);
+            assert_eq!(grid.checked_deadline(other, 1), None);
+            assert_eq!(grid.strict_successor(other), None);
+            assert_eq!(
+                gb.edge_on(domain),
+                Err(ForeignDomain {
+                    expected: domain,
+                    found: DomainId::Gb
+                })
+            );
+            assert_eq!(
+                other.edge_on(DomainId::Gb),
+                Err(ForeignDomain {
+                    expected: DomainId::Gb,
+                    found: domain
+                })
+            );
+            for (a, b) in [(gb, other), (other, gb), (other, other)] {
+                assert!(catch_unwind(|| grid.cmp(a, b)).is_err());
+            }
+            assert!(catch_unwind(|| grid.to_ref_floor(other)).is_err());
+            assert!(catch_unwind(|| grid.align_up(&clock, other)).is_err());
+            assert!(catch_unwind(|| grid.align_after(&foreign_clock, gb)).is_err());
+        }
+        // Existing timebases independently reject Gb, including identical Gb pairs.
+        for (a, b) in [(gb, Time::md(4)), (Time::md(4), gb), (gb, gb)] {
+            assert!(catch_unwind(|| sega.cmp(a, b)).is_err());
+            assert!(catch_unwind(|| NgcdTimebase.cmp(a, b)).is_err());
+            assert!(catch_unwind(|| NgpTimebase.cmp(a, b)).is_err());
+            assert!(catch_unwind(|| NeoGeoTimebase::MVS.cmp(a, b)).is_err());
+            assert!(catch_unwind(|| NeoGeoTimebase::AES.cmp(a, b)).is_err());
+        }
+        assert!(catch_unwind(|| sega.align_up(&clock, Time::md(4))).is_err());
+        assert!(catch_unwind(|| NgcdTimebase.align_up(&clock, Time::ngcd(4))).is_err());
+        assert!(catch_unwind(|| NgpTimebase.align_up(&clock, Time::ngp(4))).is_err());
+        assert!(catch_unwind(|| NeoGeoTimebase::MVS.align_up(&clock, Time::ng_mvs(4))).is_err());
+        assert!(catch_unwind(|| NeoGeoTimebase::AES.align_up(&clock, Time::ng_aes(4))).is_err());
     }
 }
