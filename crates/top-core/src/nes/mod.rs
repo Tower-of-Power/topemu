@@ -532,12 +532,15 @@ mod scheduler;
 mod state;
 
 #[cfg(test)]
+mod apu_tests;
+#[cfg(test)]
 mod dma_tests;
 #[cfg(test)]
 mod seam_tests;
 #[cfg(test)]
 mod tests;
 
+pub use top_apu::NES_APU_SOURCE;
 pub use top_cart::nes::board::{AudioStrobe, CpuBusOp, CpuReadResult, NesBoardTrait};
 
 pub use apu_stub::ApuFrameState;

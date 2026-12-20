@@ -7,11 +7,12 @@
 use alloc::{boxed::Box, vec::Vec};
 use core::fmt;
 use top_6502::{Cpu, Rp2a03, Rp2a07, Snapshot as CpuSnapshot};
+use top_apu::{ApuState, Resampler};
 use top_state::{Get, MemBlock, Pod, Put, StateError, Stateful, Xxh64};
 use top_time::{DomainId, NesTimebase, Time};
 
 use super::{
-    apu_stub::ApuFrameState,
+    apu_stub,
     dma::DmaState,
     joy::JoyPortsState,
     machine::{NesBoardScalars, NesMachine},
@@ -20,7 +21,7 @@ use super::{
 };
 
 const CORE1_MAGIC: [u8; 4] = *b"NC1S";
-const CORE1_VERSION: u16 = 1;
+const CORE1_VERSION: u16 = 2;
 
 /// Complete scalar snapshot of a Core1 [`NesMachine`].
 ///
@@ -32,13 +33,15 @@ pub struct NesScalars {
     #[id(2)]
     pub ppu: PpuRegState,
     #[id(3)]
-    pub apu: ApuFrameState,
+    pub apu: ApuState,
     #[id(4)]
     pub joy: JoyPortsState,
     #[id(5)]
     pub board: NesBoardScalars,
     #[id(6)]
     pub dma: DmaState,
+    #[id(7)]
+    pub mixer: Resampler,
 }
 
 impl NesMachine {
@@ -47,10 +50,11 @@ impl NesMachine {
         NesScalars {
             cpu: self.cpu.snapshot(),
             ppu: self.ppu.state,
-            apu: self.apu,
+            apu: self.apu.snapshot(),
             joy: self.joy,
             board: self.board,
             dma: self.dma.state,
+            mixer: self.mixer,
         }
     }
 }
@@ -59,7 +63,7 @@ impl Stateful for NesMachine {
     type Scalars = NesScalars;
     type Config = NesConfig;
     const CHUNK: [u8; 4] = *b"NESB";
-    const VERSION: u16 = 1;
+    const VERSION: u16 = 2;
 
     fn config(&self) -> &NesConfig {
         &self.config
@@ -74,7 +78,10 @@ impl Stateful for NesMachine {
             .restore(&src.cpu)
             .expect("validated Ricoh CPU snapshot");
         self.ppu.state = src.ppu;
-        self.apu = src.apu;
+        self.apu
+            .restore(&src.apu)
+            .expect("validated NES APU snapshot");
+        self.mixer = src.mixer;
         self.joy = src.joy;
         self.board = src.board;
         self.dma.state = src.dma;
@@ -87,7 +94,8 @@ impl Stateful for NesMachine {
             Cpu::<Rp2a03>::validate(&s.cpu, &())?;
         }
         s.ppu.validate(config.profile.timing())?;
-        s.apu.validate(config.profile.is_pal_cpu())?;
+        s.apu.validate(apu_stub::revision(config.profile))?;
+        s.mixer.validate(config.profile.timing())?;
         s.joy.validate()?;
         s.dma.validate()?;
         Ok(())
@@ -96,7 +104,7 @@ impl Stateful for NesMachine {
     fn validate_cut(s: &NesScalars, config: &NesConfig, cut: Time) -> Result<(), StateError> {
         Self::validate(s, config)?;
         let tb = NesTimebase::new(config.profile.timing());
-        if !tb.is_live(cut) {
+        if !tb.is_live(cut) || s.mixer.at() != cut.edge {
             return Err(StateError::InvalidScalar);
         }
         s.board.validate(cut.edge)?;
@@ -139,7 +147,7 @@ impl Stateful for NesMachine {
 /// Errors produced by the private Core1 snapshot fixture codec.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Core1SnapshotError {
-    /// Snapshot magic or version does not match Core1 fixture v1.
+    /// Snapshot magic or version does not match the Core1 fixture.
     InvalidEnvelope,
     /// Snapshot payload ended unexpectedly or had trailing garbage.
     Truncated,
@@ -361,10 +369,11 @@ fn seed_scalars(profile: NesConsoleProfile) -> NesScalars {
     NesScalars {
         cpu,
         ppu: PpuRegState::cold(),
-        apu: ApuFrameState::cold(),
+        apu: ApuState::cold(apu_stub::revision(profile)),
         joy: JoyPortsState::cold(),
         board: NesBoardScalars::cold(config),
         dma: DmaState::cold(),
+        mixer: Resampler::cold(),
     }
 }
 

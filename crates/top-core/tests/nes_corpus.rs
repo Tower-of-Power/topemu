@@ -239,6 +239,102 @@ const BLARGG_DMC_DMA_DURING_READ4_CASES: &[BlarggCase] = &[
     },
 ];
 
+const APU_CASES: &[BlarggCase] = &[
+    BlarggCase {
+        path: "testroms/nes/nes-test-roms/apu_test/apu_test.nes",
+        sha256: "00d4722bae1c82a14528dd3220462d3fb9ce4b14b8cec996619dea23e07fef0a",
+        timeout_frames: 1_200,
+    },
+    BlarggCase {
+        path: "testroms/nes/nes-test-roms/apu_test/rom_singles/1-len_ctr.nes",
+        sha256: "aacf86c1d773badd11392e54506a43a06a3dd0b67a4c255909d1daf770a4a1e2",
+        timeout_frames: 1_200,
+    },
+    BlarggCase {
+        path: "testroms/nes/nes-test-roms/apu_test/rom_singles/2-len_table.nes",
+        sha256: "c002ff1483b4dfb36a6eb004d49739cd58a2dff16e0bac167d5a7c12235caeeb",
+        timeout_frames: 1_200,
+    },
+    BlarggCase {
+        path: "testroms/nes/nes-test-roms/apu_test/rom_singles/3-irq_flag.nes",
+        sha256: "dd888551665937391a2d691b1f96d1858316dbfce4951306146e9e396367f079",
+        timeout_frames: 1_200,
+    },
+    BlarggCase {
+        path: "testroms/nes/nes-test-roms/apu_test/rom_singles/4-jitter.nes",
+        sha256: "bff573d72d0f134fe307f0bb8b968b8d2ffdb85e8aadad9c152839068d6db32a",
+        timeout_frames: 1_200,
+    },
+    BlarggCase {
+        path: "testroms/nes/nes-test-roms/apu_test/rom_singles/5-len_timing.nes",
+        sha256: "4d88f8cc0b21303dc151af4d0f4169d79284634a73082d7ea1ae5cfafedd1e46",
+        timeout_frames: 1_200,
+    },
+    BlarggCase {
+        path: "testroms/nes/nes-test-roms/apu_test/rom_singles/6-irq_flag_timing.nes",
+        sha256: "fc1daff82dd1a49c7c1242392ffbf1c6f44fb70156868582117f2a844cc4dffd",
+        timeout_frames: 1_200,
+    },
+    BlarggCase {
+        path: "testroms/nes/nes-test-roms/apu_test/rom_singles/7-dmc_basics.nes",
+        sha256: "547324867ee0ba2aa11401001d8d1288530aa4e0ecaaac1667ce79980a388ec1",
+        timeout_frames: 1_200,
+    },
+    BlarggCase {
+        path: "testroms/nes/nes-test-roms/apu_test/rom_singles/8-dmc_rates.nes",
+        sha256: "5d9a79a505b37fa277cacc95a362f7e2a56e59ace7a698213d78432cc06a8867",
+        timeout_frames: 1_200,
+    },
+];
+
+const DMC_CASES: &[BlarggCase] = &[
+    BlarggCase {
+        path: "testroms/nes/nes-test-roms/dmc_tests/buffer_retained.nes",
+        sha256: "32aaccfa2fda811d1127feeaf4dcf36cf1803cca866800c71815dfb86254daae",
+        timeout_frames: 1_200,
+    },
+    BlarggCase {
+        path: "testroms/nes/nes-test-roms/dmc_tests/latency.nes",
+        sha256: "346c182ce408280a4fb14513f18ae519b135136a250ed3738abc295a6a1b2208",
+        timeout_frames: 1_200,
+    },
+    BlarggCase {
+        path: "testroms/nes/nes-test-roms/dmc_tests/status.nes",
+        sha256: "ef18582e0625dfe522bdf2f8b0b16cd221c630940fbc97c52c8cf23832ce92bd",
+        timeout_frames: 1_200,
+    },
+    BlarggCase {
+        path: "testroms/nes/nes-test-roms/dmc_tests/status_irq.nes",
+        sha256: "81013c38721e966f037969aae7c66a5f904fc706f96437910b93f7262cb77a70",
+        timeout_frames: 1_200,
+    },
+];
+
+// These cases require reading on-screen results. Use the same hash-checked
+// media in the integrated emulator for the manual portion of the epic check.
+const INTERACTIVE_APU_CASES: &[(&str, &str)] = &[
+    (
+        "testroms/nes/AccuracyCoin/AccuracyCoin.nes",
+        "a4af6a36a575df33e0c7e5f8e96c271b90b1e495bdf5368013748a779c08a4d8",
+    ),
+    (
+        "testroms/nes/nes-test-roms/read_joy3/count_errors.nes",
+        "3cfa68394b8202d5fb84b8b0bea9994de70ed7b12ce2f70117edb1e4332cf2ea",
+    ),
+    (
+        "testroms/nes/nes-test-roms/read_joy3/count_errors_fast.nes",
+        "6f2899711449e126e0804898c28bc97f993d7802cece30c12e60ee12bd3b0d6e",
+    ),
+    (
+        "testroms/nes/nes-test-roms/read_joy3/test_buttons.nes",
+        "15f53317fd2adf8454256fdafb4ea6c5fb27940166adcdadd17e9e6fb94fdfac",
+    ),
+    (
+        "testroms/nes/nes-test-roms/read_joy3/thorough_test.nes",
+        "e59de3d542043acd1dbca1e499ea9987b581f8be168ba88603e6e90826f87cf9",
+    ),
+];
+
 fn corpus_root() -> PathBuf {
     PathBuf::from(std::env::var_os("TOP_CORPUS_DIR").expect("TOP_CORPUS_DIR must be set"))
 }
@@ -476,4 +572,31 @@ fn blargg_sprdma_and_dmc_dma_suites_pass_via_6000_protocol() {
 #[ignore = "requires $TOP_CORPUS_DIR/testroms/nes/nes-test-roms and real APU DMC playback (#610)"]
 fn blargg_dmc_dma_during_read4_suites_pass_via_6000_protocol() {
     run_blargg_6000_suite(BLARGG_DMC_DMA_DURING_READ4_CASES);
+}
+
+#[test]
+#[ignore = "requires $TOP_CORPUS_DIR/testroms/nes/nes-test-roms (apu_test)"]
+fn blargg_apu_suites_pass_via_6000_protocol() {
+    run_blargg_6000_suite(APU_CASES);
+}
+
+#[test]
+#[ignore = "requires $TOP_CORPUS_DIR/testroms/nes/nes-test-roms (dmc_tests)"]
+fn blargg_dmc_suites_pass_via_6000_protocol() {
+    run_blargg_6000_suite(DMC_CASES);
+}
+
+/// Verify the inputs for the interactive portion of the APU acceptance check.
+///
+/// For AccuracyCoin, run its APU/DMA rows and record the displayed results
+/// for initial and reload DMA, DMA abort, DMA overlap, and frame/DMC IRQ.
+/// Also check the one-byte duplication row against the selected APU revision.
+/// For read_joy3, follow the pad prompts and record the displayed outcomes.
+/// Media verification alone provides no result for those rows.
+#[test]
+#[ignore = "requires $TOP_CORPUS_DIR/testroms/nes (read_joy3, AccuracyCoin)"]
+fn verify_interactive_apu_suite_media() {
+    for &(path, digest) in INTERACTIVE_APU_CASES {
+        let _rom = load_verified(path, digest);
+    }
 }
