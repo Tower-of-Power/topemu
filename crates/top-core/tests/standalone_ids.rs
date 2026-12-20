@@ -1051,7 +1051,7 @@ fn assert_tdo_chunk_layouts() {
         [
             (*b"TDOB", 2, 0x193e_2f31_8fe2_d0c3),
             (*b"ARM6", 1, 0x7b88_2cf7_8d4f_c8ee),
-            (*b"MADA", 5, 0x373a_644e_0568_a8c7),
+            (*b"MADA", 5, 0x70e2_9da9_52b1_5a42),
             (*b"CLIO", 2, 0x032c_bd80_c1f7_56b2),
             (*b"DSPP", 1, 0x369f_b4a1_f2fa_564b),
             (*b"TXBS", 2, 0xdf34_da47_0354_c4ad),

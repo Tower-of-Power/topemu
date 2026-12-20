@@ -437,8 +437,8 @@ impl TdoMachine {
         }
     }
 
-    /// Advance the PBUS wire, commit held PBUS or CLIO audio DMA beats, and
-    /// arbitrate a free RAM slot (PBUS channel 8 > CLIO audio > fresh ARM60).
+    /// Advance the PBUS wire, commit held PBUS, CLIO audio, or MADAM CEL DMA beats, and
+    /// arbitrate a free RAM slot (PBUS channel 8 > CLIO audio > MADAM CEL > fresh ARM60).
     fn service_dma<B: Exec>(&mut self, run: &mut Execution<'_, B>, at: u64) {
         self.bus
             .pbus
@@ -921,7 +921,7 @@ impl TdoMachine {
                 .set_exint(self.bus.xbus.exint_asserted(&self.bus.drive));
             self.advance_dspp_and_audws(at);
 
-            // Step 4: commit granted MADAM DMA (PBUS ch 8 and CLIO audio channels),
+            // Step 4: commit granted MADAM DMA (PBUS ch 8, CLIO audio, and CEL engine),
             // arbitrate free RAM slots, and step XBUS DMA beats ahead of ARM60.
             self.service_dma(run, at);
             self.step_xbus_dma(run, at);

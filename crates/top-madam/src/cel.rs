@@ -36,7 +36,7 @@ use crate::state::{
 
 /// `PRIV` (`0x0024`) bit 5: CEL address range fault.
 pub const PRIV_CEL_RANGE: u32 = 1 << 5;
-/// `PRIV` (`0x0024`) bit 6: CEL address arithmetic fault.
+/// `PRIV` (`0x0024`) bit 6: CEL address arithmetic fault (reserved; not yet raised in CEL1).
 pub const PRIV_CEL_ARITH: u32 = 1 << 6;
 
 /// Mask for word-aligned 24-bit physical CCB / source / PLUT addresses.
@@ -784,7 +784,7 @@ impl Madam {
         let uncoded = (pre0 & PRE0_LINEAR) != 0;
         let bpp = pre0 & PRE0_BPP_MASK;
         let supported_format = !packed && uncoded && (bpp == BPP_8 || bpp == BPP_16);
-        let winding_enabled = (flags & (ccb_flags::ACW | ccb_flags::ACCW)) != 0;
+        let winding_enabled = (flags & (ccb_flags::ACW | ccb_flags::ACCW | ccb_flags::MARIA)) != 0;
 
         if skipped || !supported_format || !winding_enabled || self.state.cel_source_ptr == 0 {
             return Some(self.finish_ccb(at));
