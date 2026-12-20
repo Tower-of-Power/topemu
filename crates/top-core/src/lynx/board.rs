@@ -130,7 +130,7 @@ pub enum LynxInput {
     PowerOn,
 }
 
-#[derive(Clone, Copy, Pod)]
+#[derive(Clone, Copy, Default, Pod)]
 pub(super) struct InputEdge {
     #[id(1)]
     pub(super) tick: u64,
@@ -276,7 +276,7 @@ impl Bus {
         let source = power(config);
         for address in 0..=u16::MAX {
             let byte = source.byte(*b"LXBD", config.model as u8, 1, u64::from(address));
-            self.dram.set(usize::from(address), byte);
+            assert!(self.dram.set(usize::from(address), byte));
         }
         self.mikey = Mikey::power_on(
             config.model.lynx_ii(),
@@ -379,7 +379,7 @@ impl Bus {
         let reg = address.to_le_bytes()[0];
         match target {
             Target::Ram | Target::Rom => {
-                self.dram.set(usize::from(address), data);
+                assert!(self.dram.set(usize::from(address), data));
             }
             Target::Map => {
                 self.board.map = data;
