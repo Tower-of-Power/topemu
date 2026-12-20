@@ -3,6 +3,7 @@
 //! Canonical pixels and PCM are retained across exact stops. The presenter
 //! and confirmed battery writer consume independent copies of retained output.
 
+mod debug;
 mod host;
 mod movie;
 mod saves;
@@ -12,6 +13,11 @@ mod video;
 #[cfg(test)]
 mod tests;
 
+pub use crate::debug::gb::{
+    BUS as GB_BUS, GbBankedRule, HRAM as GB_HRAM, IE as GB_IE, IO as GB_IO, OAM as GB_OAM,
+    PPU as GB_PPU, ROM as GB_ROM, SM83 as GB_SM83, SRAM as GB_SRAM, VRAM as GB_VRAM,
+    WRAM as GB_WRAM, format_gb_banked_address,
+};
 pub use movie::{GB_FRAME_CONVENTION, GbMovie, GbMovieEntry};
 pub use saves::{
     GbEepromOrder, GbSaveWrite, gb_eeprom_decode, gb_eeprom_encode, gb_eeprom_interchange,
@@ -57,6 +63,7 @@ pub struct GbSession {
     save_key: Option<alloc::string::String>,
     cheats: top_cheats::Patches,
     gate: IntegrityGate,
+    debug: crate::debug::gb::GbDebugger,
     levels: Vec<Level>,
     info: CoreInfo,
     options: Vec<top_host_api::OptionDef>,
@@ -130,6 +137,7 @@ impl GbSession {
             save_key,
             cheats: top_cheats::Patches::new(),
             gate: IntegrityGate::default(),
+            debug: crate::debug::gb::GbDebugger::new(),
             levels: Vec::new(),
             info: CoreInfo {
                 name: "TopEmu Game Boy".into(),
@@ -264,6 +272,9 @@ impl GbSession {
     /// Refuses unsupported claim authority, unqualified firmware, active
     /// cheats, run-ahead, or a tainted launch.
     pub fn enter_integrity_claim(&mut self, claim: IntegrityClaim) -> Result<(), DebugError> {
+        if self.debug.attached() {
+            return Err(DebugError::IntegrityRequiresColdBoot);
+        }
         self.gate.check_entry(self.cut().edge)?;
         let (_, class, _) = self.system.gb_firmware();
         if class != BootClass::Official || claim != IntegrityClaim::Hardcore {
@@ -284,6 +295,7 @@ impl GbSession {
     /// Close the mutation gate in the runtime even when a claim cannot be issued.
     pub fn set_integrity_mode(&mut self, enabled: bool) {
         if enabled && !self.gate.forced {
+            self.debug.detach();
             if self
                 .enter_integrity_claim(IntegrityClaim::Hardcore)
                 .is_err()
@@ -363,6 +375,7 @@ impl GbSession {
             }
             if horizon.domain == self.cut().domain && horizon.edge > self.cut().edge {
                 apply_cheats(&mut self.system, &self.cheats);
+                self.reassert_debug_freezes();
             }
         }
         let result = run_to(
@@ -460,6 +473,7 @@ impl GbSession {
     fn restored(&mut self) {
         self.cadence = None;
         self.unconfirmed = false;
+        self.debug.timeline_changed();
         self.states.opening_x = panel_x(&self.system);
         self.capture.reset(self.system.gb_video_start());
         self.digests = None;
