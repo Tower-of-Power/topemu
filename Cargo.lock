@@ -3350,6 +3350,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-mikey"
+version = "0.1.0"
+
+[[package]]
 name = "top-mmi-synth"
 version = "0.1.0"
 dependencies = [
@@ -3628,6 +3632,10 @@ dependencies = [
  "quote",
  "syn 3.0.10",
 ]
+
+[[package]]
+name = "top-suzy"
+version = "0.1.0"
 
 [[package]]
 name = "top-svp"
