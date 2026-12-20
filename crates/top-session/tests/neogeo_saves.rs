@@ -182,9 +182,12 @@ fn open_session(
 }
 
 fn run_to(system: &mut System<NeoGeo>, edge: u64) {
+    let board = system.neogeo_board();
+    // Callers supply MVS ticks (128 per 68000 clock). Preserve that clock budget on AES.
+    let scale = u64::from(board.grid().m68000().get()) / 128;
     let target = Time {
-        domain: system.neogeo_board().domain(),
-        edge,
+        domain: board.domain(),
+        edge: edge.saturating_mul(scale),
     };
     let mut slot = system.slot();
     assert_eq!(
