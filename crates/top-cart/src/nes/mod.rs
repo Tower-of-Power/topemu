@@ -320,7 +320,7 @@
 //!    - Validate container framing and classify as `NesContainer::INes1`,
 //!      `NesContainer::Nes2`, `NesContainer::Unif`, or `NesContainer::Headerless`
 //!      (only on verified hash match).
-//!    - Preserve `crates/top-cart/src/identify.rs:181-182` (`Foreign::OtherSystem("NES")`)
+//!    - Preserve `crates/top-cart/src/identify.rs:198-199` (`Foreign::OtherSystem("NES")`)
 //!      for non-NES callers and preserve `Foreign::OtherSystem` refusal for any
 //!      payload the NES loader cannot validate (including archives, disc images,
 //!      other consoles, `NSF`/`NSFE`/`STBX` audio/study containers, or raw
@@ -1068,7 +1068,7 @@
 //! 7. **NESdev Wiki — Konami VRC2 and VRC4**, <https://www.nesdev.org/wiki/VRC2_and_VRC4> (40-pin DIP pinout, A0/A1 PCB wiring variants, `$9002` WRAM control, VRC2 Microwire 1-bit latch).
 //! 8. **Holy Mapperel v0.02** (Damian Yerrick / pinobatch), <https://github.com/pinobatch/holy-mapperel/releases/tag/v0.02>, pinned digests in `corpus/testroms/nes.sha256:7-46`.
 //! 9. **nes-test-roms** (`mmc3_test_2` and `mmc3_irq_tests` by Shay Green / blargg), <https://github.com/christopherpow/nes-test-roms> at commit `95d8f621ae55cee0d09b91519a8989ae0e64753b`, pinned digests in `corpus/testroms/nes.sha256:98-109`.
-//! 10. **TopEmu ADR-0015 (SMS/GG/SG-1000 family & A-SG compatibility-exception policy)**, `docs/adr/0015-sms-gg-family.md:478-545`, and **Cartridge Identification**, `crates/top-cart/src/identify.rs:181-182`.
+//! 10. **TopEmu ADR-0015 (SMS/GG/SG-1000 family & A-SG compatibility-exception policy)**, `docs/adr/0015-sms-gg-family.md:478-545`, and **Cartridge Identification**, `crates/top-cart/src/identify.rs:198-199`.
 //! 11. **TopEmu Clean-Room Policy**, `docs/process/CLEAN-ROOM.md` (two-stage research/implementation pipeline and NES reference emulator baseline).
 //!
 //! # Provenance
