@@ -3,6 +3,7 @@
 //! Language reference: `docs/debug-expressions.md`.
 mod context;
 pub mod gb;
+pub mod lynx;
 mod parser;
 mod register;
 mod snes;
