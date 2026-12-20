@@ -393,3 +393,403 @@ pub mod mbc7;
 pub mod mmm01;
 pub mod tama5;
 pub mod unlicensed;
+
+use alloc::boxed::Box;
+use top_state::{MemBlock, MemClass, MemId, Pod, StateError, Stateful};
+
+/// Cartridge mapper family seam.
+///
+/// CORE1 (`#782`) implements starter ROM-only (`$00`), ROM+RAM (`$08`/`$09`),
+/// MBC1 (`$01–$03`) and MBC1M. `#790` CART1 appends the remaining tier-1 and
+/// tier-2 variants here without altering `board.rs`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+#[repr(u8)]
+pub enum GbMapperKind {
+    /// `$00`: unbanked 32 KiB ROM, no external RAM.
+    RomOnly = 0,
+    /// `$08`/`$09`: unbanked 32 KiB ROM with always-enabled linear SRAM.
+    RomRam = 1,
+    /// `$01`/`$02`/`$03`: standard MBC1.
+    Mbc1 = 2,
+    /// `$01`/`$02`/`$03`: MBC1M multicart wiring (`BANK1` bit 4 disconnected).
+    Mbc1m = 3,
+}
+
+/// Cartridge image or header validation errors.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CartError {
+    /// Image is shorter than the `$0150`-byte Game Boy header.
+    TooSmall(usize),
+    /// Recognized or unknown `$0147` code not implemented in this cut.
+    UnsupportedMapper(u8),
+    /// Unrecognized `$0149` RAM size code.
+    InvalidRamSizeCode(u8),
+    /// Supplied durable RAM buffer does not match the resolved geometry.
+    SaveLengthMismatch { expected: usize, found: usize },
+}
+
+/// Immutable resolved cartridge geometry bound into machine identity.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct GbCartConfig {
+    pub mapper: GbMapperKind,
+    /// Power-of-two number of 16 KiB ROM banks addressable on the board (`>= 2`).
+    pub rom_banks: u16,
+    /// External SRAM size in bytes (`0`, `2048`, `8192`, `32768`, `65536`, `131072`).
+    pub ram_bytes: usize,
+    /// Whether external SRAM is battery-backed (`MemClass::Durable`).
+    pub battery: bool,
+    /// Raw cartridge `$0143` CGB capability byte.
+    pub cgb_flag: u8,
+    /// Raw cartridge `$014D` header checksum byte.
+    pub header_checksum: u8,
+}
+
+impl GbCartConfig {
+    /// Resolve starter mapper geometry from the immutable ROM header bytes.
+    ///
+    /// # Errors
+    /// Rejects images shorter than `$0150`, unimplemented `$0147` mapper codes,
+    /// and invalid `$0149` RAM size codes.
+    pub fn from_rom(rom: &[u8]) -> Result<Self, CartError> {
+        if rom.len() < 0x0150 {
+            return Err(CartError::TooSmall(rom.len()));
+        }
+        let cart_type = rom[0x0147];
+        let ram_code = rom[0x0149];
+        let declared_ram = match ram_code {
+            0x00 => 0,
+            0x01 => 2048,
+            0x02 => 8192,
+            0x03 => 32768,
+            0x04 => 131_072,
+            0x05 => 65536,
+            other => return Err(CartError::InvalidRamSizeCode(other)),
+        };
+
+        let is_mbc1m = matches!(cart_type, 0x01..=0x03)
+            && rom.len() >= 0x4_4000
+            && rom[0x0104..0x0134] == rom[0x4_0104..0x4_0134];
+
+        let (mapper, has_ram, battery) = match cart_type {
+            0x00 => (GbMapperKind::RomOnly, false, false),
+            0x01 => (
+                if is_mbc1m {
+                    GbMapperKind::Mbc1m
+                } else {
+                    GbMapperKind::Mbc1
+                },
+                declared_ram > 0,
+                false,
+            ),
+            0x02 => (
+                if is_mbc1m {
+                    GbMapperKind::Mbc1m
+                } else {
+                    GbMapperKind::Mbc1
+                },
+                true,
+                false,
+            ),
+            0x03 => (
+                if is_mbc1m {
+                    GbMapperKind::Mbc1m
+                } else {
+                    GbMapperKind::Mbc1
+                },
+                true,
+                true,
+            ),
+            0x08 => (GbMapperKind::RomRam, true, false),
+            0x09 => (GbMapperKind::RomRam, true, true),
+            other => return Err(CartError::UnsupportedMapper(other)),
+        };
+
+        let ram_bytes = if has_ram { declared_ram } else { 0 };
+        let banks_needed = rom.len().div_ceil(0x4000).max(2);
+        let rom_banks = u16::try_from(banks_needed.next_power_of_two()).unwrap_or(512);
+
+        Ok(Self {
+            mapper,
+            rom_banks,
+            ram_bytes,
+            battery,
+            cgb_flag: rom[0x0143],
+            header_checksum: rom[0x014d],
+        })
+    }
+}
+
+/// Mutable cartridge mapper state serialized under chunk `GBCT` v1.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+pub struct GbCartScalars {
+    #[id(1)]
+    pub mapper: GbMapperKind,
+    #[id(2)]
+    pub mbc1: mbc1::Mbc1Regs,
+    #[id(3)]
+    pub battery_dirty: bool,
+}
+
+impl GbCartScalars {
+    #[must_use]
+    pub const fn cold(mapper: GbMapperKind) -> Self {
+        Self {
+            mapper,
+            mbc1: mbc1::Mbc1Regs::cold(),
+            battery_dirty: false,
+        }
+    }
+}
+
+impl Stateful for GbCartScalars {
+    type Scalars = GbCartScalars;
+    type Config = GbMapperKind;
+    const CHUNK: [u8; 4] = *b"GBCT";
+    const VERSION: u16 = 1;
+
+    fn config(&self) -> &GbMapperKind {
+        &self.mapper
+    }
+
+    fn save_scalars(&self, out: &mut Self) {
+        *out = *self;
+    }
+
+    fn load_scalars(&mut self, src: &Self) {
+        *self = *src;
+    }
+
+    fn blocks<F: FnMut(&MemBlock)>(&self, _f: F) {}
+    fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, _f: F) {}
+
+    fn validate(s: &Self, expected: &GbMapperKind) -> Result<(), StateError> {
+        if s.mapper != *expected || !s.mbc1.valid() {
+            return Err(StateError::InvalidScalar);
+        }
+        Ok(())
+    }
+}
+
+/// Mounted Game Boy cartridge instance owned by the board.
+pub struct GbCart {
+    config: GbCartConfig,
+    rom: Box<[u8]>,
+    ram: Option<MemBlock>,
+    scalars: GbCartScalars,
+}
+
+impl GbCart {
+    /// Mount a cartridge from immutable ROM bytes and optional durable SRAM bytes.
+    ///
+    /// Fresh SRAM is filled with `$FF`; supplied durable bytes are copied verbatim
+    /// and never overwritten by console resets (quirk 4).
+    ///
+    /// # Errors
+    /// Propagates header validation errors or save-length mismatches.
+    pub fn new(rom: Box<[u8]>, save_ram: Option<&[u8]>, ram_id: MemId) -> Result<Self, CartError> {
+        let config = GbCartConfig::from_rom(&rom)?;
+        Self::with_config(config, rom, save_ram, ram_id)
+    }
+
+    /// Mount a cartridge with an explicitly resolved [`GbCartConfig`].
+    ///
+    /// # Errors
+    /// Rejects a mismatched durable save length.
+    pub fn with_config(
+        config: GbCartConfig,
+        rom: Box<[u8]>,
+        save_ram: Option<&[u8]>,
+        ram_id: MemId,
+    ) -> Result<Self, CartError> {
+        let ram = if config.ram_bytes > 0 {
+            let class = if config.battery {
+                MemClass::Durable
+            } else {
+                MemClass::Volatile
+            };
+            let mut block = MemBlock::new(ram_id, class, config.ram_bytes);
+            let filled = block.fill(0, config.ram_bytes, 0xff);
+            debug_assert!(filled, "cartridge RAM fill in bounds");
+            if let Some(bytes) = save_ram {
+                if bytes.len() != config.ram_bytes {
+                    return Err(CartError::SaveLengthMismatch {
+                        expected: config.ram_bytes,
+                        found: bytes.len(),
+                    });
+                }
+                let copied = block.write(0, bytes);
+                debug_assert!(copied, "validated save RAM length");
+            }
+            Some(block)
+        } else {
+            if let Some(bytes) = save_ram {
+                if !bytes.is_empty() {
+                    return Err(CartError::SaveLengthMismatch {
+                        expected: 0,
+                        found: bytes.len(),
+                    });
+                }
+            }
+            None
+        };
+
+        Ok(Self {
+            scalars: GbCartScalars::cold(config.mapper),
+            config,
+            rom,
+            ram,
+        })
+    }
+
+    #[must_use]
+    pub const fn config(&self) -> GbCartConfig {
+        self.config
+    }
+
+    #[must_use]
+    pub fn rom(&self) -> &[u8] {
+        &self.rom
+    }
+
+    #[must_use]
+    pub const fn scalars(&self) -> GbCartScalars {
+        self.scalars
+    }
+
+    pub const fn restore(&mut self, src: &GbCartScalars) {
+        self.scalars = *src;
+    }
+
+    /// Reset mapper registers and non-battery volatile RAM, preserving battery-backed SRAM.
+    pub fn reset(&mut self) {
+        let dirty = self.scalars.battery_dirty;
+        self.scalars = GbCartScalars::cold(self.config.mapper);
+        if self.config.battery {
+            self.scalars.battery_dirty = dirty;
+        } else if let Some(ram) = &mut self.ram {
+            let len = ram.len();
+            let filled = ram.fill(0, len, 0xff);
+            debug_assert!(filled, "volatile cart RAM reset in bounds");
+        }
+    }
+
+    #[must_use]
+    pub const fn ram_block(&self) -> Option<&MemBlock> {
+        self.ram.as_ref()
+    }
+
+    #[must_use]
+    pub const fn ram_block_mut(&mut self) -> Option<&mut MemBlock> {
+        self.ram.as_mut()
+    }
+
+    #[must_use]
+    pub fn ram_bytes(&self) -> &[u8] {
+        self.ram.as_ref().map_or(&[], MemBlock::bytes)
+    }
+
+    #[must_use]
+    pub const fn battery_dirty(&self) -> bool {
+        self.scalars.battery_dirty
+    }
+
+    pub const fn confirm_battery(&mut self) {
+        self.scalars.battery_dirty = false;
+    }
+
+    /// Side-effect-free raw ROM read at a physical offset (`$FF` past EOF).
+    #[must_use]
+    pub fn peek_rom_raw(&self, offset: usize) -> u8 {
+        self.rom.get(offset).copied().unwrap_or(0xff)
+    }
+
+    /// Read from `$0000–$7FFF` through the active mapper's ROM bank windows.
+    #[must_use]
+    pub fn read_rom(&self, addr: u16) -> u8 {
+        let bank = match self.config.mapper {
+            GbMapperKind::RomOnly | GbMapperKind::RomRam => u16::from(addr >= 0x4000),
+            GbMapperKind::Mbc1 => {
+                if addr < 0x4000 {
+                    self.scalars.mbc1.rom0_bank(false, self.config.rom_banks)
+                } else {
+                    self.scalars.mbc1.rom1_bank(false, self.config.rom_banks)
+                }
+            }
+            GbMapperKind::Mbc1m => {
+                if addr < 0x4000 {
+                    self.scalars.mbc1.rom0_bank(true, self.config.rom_banks)
+                } else {
+                    self.scalars.mbc1.rom1_bank(true, self.config.rom_banks)
+                }
+            }
+        };
+        let offset = (usize::from(bank) << 14) | usize::from(addr & 0x3fff);
+        self.peek_rom_raw(offset)
+    }
+
+    /// Write to `$0000–$7FFF` (MBC control registers).
+    pub const fn write_rom(&mut self, addr: u16, value: u8) {
+        match self.config.mapper {
+            GbMapperKind::RomOnly | GbMapperKind::RomRam => {}
+            GbMapperKind::Mbc1 | GbMapperKind::Mbc1m => {
+                self.scalars.mbc1.write_reg(addr, value);
+            }
+        }
+    }
+
+    fn ram_offset(&self, addr: u16) -> Option<usize> {
+        let ram = self.ram.as_ref()?;
+        let len = ram.len();
+        if len == 0 {
+            return None;
+        }
+        let enabled = match self.config.mapper {
+            GbMapperKind::RomOnly => false,
+            GbMapperKind::RomRam => true,
+            GbMapperKind::Mbc1 | GbMapperKind::Mbc1m => self.scalars.mbc1.ram_enable,
+        };
+        if !enabled {
+            return None;
+        }
+        let ram_banks = u16::try_from((len / 0x2000).max(1)).unwrap_or(1);
+        let bank = match self.config.mapper {
+            GbMapperKind::RomOnly | GbMapperKind::RomRam => 0,
+            GbMapperKind::Mbc1 => self.scalars.mbc1.ram_bank(false, ram_banks),
+            GbMapperKind::Mbc1m => self.scalars.mbc1.ram_bank(true, ram_banks),
+        };
+        let raw = (usize::from(bank) << 13) | usize::from(addr & 0x1fff);
+        Some(raw & (len - 1))
+    }
+
+    /// Read from `$A000–$BFFF`. Returns `open_bus` when SRAM is disabled or absent.
+    #[must_use]
+    pub fn read_ram(&self, addr: u16, open_bus: u8) -> u8 {
+        let Some(offset) = self.ram_offset(addr) else {
+            return open_bus;
+        };
+        self.ram
+            .as_ref()
+            .and_then(|ram| ram.get(offset))
+            .unwrap_or(open_bus)
+    }
+
+    /// Write to `$A000–$BFFF`. Silently ignored when SRAM is disabled or absent.
+    pub fn write_ram(&mut self, addr: u16, value: u8) {
+        let Some(offset) = self.ram_offset(addr) else {
+            return;
+        };
+        if let Some(ram) = &mut self.ram {
+            let written = ram.set(offset, value);
+            debug_assert!(written, "masked cart RAM offset in bounds");
+            if self.config.battery {
+                self.scalars.battery_dirty = true;
+            }
+        }
+    }
+
+    /// Seam for `#790` / Tier 2: deliver cartridge `PHI` M-cycles (suspended in HALT/STOP).
+    pub const fn clock_phi(&mut self, _m_cycles: u32) {}
+
+    /// Seam for `#790` / Tier 2: advance fitted 32.768 kHz RTC crystals in `DomainId::Gb` ticks.
+    pub const fn tick_rtc(&mut self, _gb_ticks: u64) {}
+}

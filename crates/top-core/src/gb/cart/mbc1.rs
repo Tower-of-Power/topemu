@@ -142,3 +142,90 @@
 //!    `ares/gb/cartridge/board/mbc1.cpp:1-88`, `ares/gb/cartridge/board/mbc1m.cpp:1-72`.
 //! 7. `c-sp`, [gameboy-test-roms v7.0 (`8e1f6d7f3a`)](https://github.com/c-sp/gameboy-test-roms/releases/tag/v7.0),
 //!    `mooneye-test-suite/emulator-only/mbc1/*.gb` in `corpus/testroms/gb.sha1`.
+
+use top_state::Pod;
+
+/// Mutable MBC1 / MBC1M bank-controller registers.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+pub struct Mbc1Regs {
+    /// `RAMG` (`$0000–$1FFF`): enabled when low nibble equals `$0A`.
+    #[id(1)]
+    pub ram_enable: bool,
+    /// `BANK1` (`$2000–$3FFF`): 5-bit ROM bank register (`0..32`, zero maps to 1).
+    #[id(2)]
+    pub bank1: u8,
+    /// `BANK2` (`$4000–$5FFF`): 2-bit upper ROM or RAM bank register (`0..4`).
+    #[id(3)]
+    pub bank2: u8,
+    /// `MODE` (`$6000–$7FFF`): `false` = simple (mode 0), `true` = advanced (mode 1).
+    #[id(4)]
+    pub mode: bool,
+}
+
+impl Mbc1Regs {
+    /// Deterministic power-on defaults (quirk 6).
+    #[must_use]
+    pub const fn cold() -> Self {
+        Self {
+            ram_enable: false,
+            bank1: 0,
+            bank2: 0,
+            mode: false,
+        }
+    }
+
+    /// Validate register bit widths for savestate restore.
+    #[must_use]
+    pub const fn valid(&self) -> bool {
+        self.bank1 < 32 && self.bank2 < 4
+    }
+
+    /// Decode and latch a register write in `$0000–$7FFF` (immediate effect).
+    pub const fn write_reg(&mut self, addr: u16, value: u8) {
+        match addr {
+            0x0000..=0x1fff => self.ram_enable = (value & 0x0f) == 0x0a,
+            0x2000..=0x3fff => self.bank1 = value & 0x1f,
+            0x4000..=0x5fff => self.bank2 = value & 0x03,
+            0x6000..=0x7fff => self.mode = (value & 0x01) != 0,
+            _ => {}
+        }
+    }
+
+    /// Effective 16 KiB ROM bank mapped at `$0000–$3FFF`.
+    /// `rom_banks` must be a power of two `>= 2`.
+    #[must_use]
+    pub fn rom0_bank(&self, multicart: bool, rom_banks: u16) -> u16 {
+        let raw = if self.mode {
+            u16::from(self.bank2) << if multicart { 4 } else { 5 }
+        } else {
+            0
+        };
+        raw & (rom_banks - 1)
+    }
+
+    /// Effective 16 KiB ROM bank mapped at `$4000–$7FFF`.
+    ///
+    /// Applies the 5-bit `00 -> 01` translation before chip pin masking and
+    /// before MBC1M bit-4 disconnection (quirks 1 and 4).
+    #[must_use]
+    pub fn rom1_bank(&self, multicart: bool, rom_banks: u16) -> u16 {
+        let adj5 = if self.bank1 == 0 { 1 } else { self.bank1 };
+        let raw = if multicart {
+            (u16::from(self.bank2) << 4) | u16::from(adj5 & 0x0f)
+        } else {
+            (u16::from(self.bank2) << 5) | u16::from(adj5)
+        };
+        raw & (rom_banks - 1)
+    }
+
+    /// Effective 8 KiB SRAM bank mapped at `$A000–$BFFF`.
+    /// MBC1M locks SRAM to bank 0 (quirk 4).
+    #[must_use]
+    pub fn ram_bank(&self, multicart: bool, ram_banks: u16) -> u16 {
+        if multicart || !self.mode || ram_banks <= 1 {
+            0
+        } else {
+            u16::from(self.bank2) & (ram_banks - 1)
+        }
+    }
+}
