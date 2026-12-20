@@ -156,3 +156,310 @@ fn a_rebind_that_changes_nothing_leaves_the_config_alone() {
     let start = written.find("controls = [{ Key = 17 }]").expect(&written);
     assert!(up < comment && comment < start, "{written}");
 }
+
+/// Open the global settings, whose Controls tab edits the layout the
+/// desktop last showed (Mega Drive by default).
+fn open_global_controls(app: &mut Desktop) {
+    let mut opener_bridge = top_ui::UiBridge::default();
+    let mut frame = opener_bridge.run(
+        top_ui::UiInput {
+            size: [400, 300],
+            scale: 1.,
+            time: 0.,
+            focused: true,
+        },
+        [],
+        &mut |ui: &mut top_ui::Ui| {
+            let response = ui.button("Settings");
+            app.settings_window.open_global(&response);
+        },
+    );
+    frame.textures.clear();
+}
+
+/// The Mega Drive page's row for `button`.
+fn md_row(button: top_runtime::input::Button) -> usize {
+    crate::library::ROWS
+        .iter()
+        .position(|(candidate, _)| *candidate == button)
+        .unwrap()
+}
+
+fn stick() -> top_ui::settings::AssignedPad {
+    top_ui::settings::AssignedPad {
+        id: top_ui::PadDeviceId(41),
+        slot: 0,
+        name: "Arcade Stick".into(),
+        connected: true,
+        glyphs: top_ui::PadGlyphSet::PlayStation,
+    }
+}
+
+fn second_pad() -> top_ui::settings::AssignedPad {
+    top_ui::settings::AssignedPad {
+        id: top_ui::PadDeviceId(42),
+        slot: 1,
+        name: String::new(),
+        connected: true,
+        glyphs: top_ui::PadGlyphSet::Xbox,
+    }
+}
+
+/// Each player card names the controller its pad rows use, wears that
+/// pad's badges, and follows hot-plug: unplugged, it stays on the card as
+/// disconnected; plugged back into the same slot, it is connected again.
+/// Nothing restarts and no binding changes.
+#[test]
+fn player_cards_follow_hot_plug_without_touching_bindings() {
+    use top_runtime::input::Button;
+    let scratch = Scratch::new("controls-hot-plug");
+    let mut app = desktop(&scratch.0.join("config"));
+    open_global_controls(&mut app);
+    let before = app.config.settings.bindings.clone();
+    assert!(app.set_connected_pads(vec![stick(), second_pad()]));
+    assert!(
+        !app.set_connected_pads(vec![stick(), second_pad()]),
+        "no change"
+    );
+    let page = app.controls_page();
+    assert_eq!(page.players.len(), 2);
+    assert_eq!(page.players[0].slot, Some(0));
+    assert_eq!(page.players[0].pad, Some(stick()));
+    assert_eq!(page.players[1].pad, Some(second_pad()));
+    // South on a shape-labelled pad is the cross; the text stays positional.
+    let south = &page.ports[0].rows[md_row(Button::B)];
+    assert_eq!(south.badge.as_deref(), Some("×"));
+    assert!(south.controller.as_deref().unwrap().contains("South"));
+
+    assert!(app.set_connected_pads(vec![stick()]));
+    let page = app.controls_page();
+    let unplugged = page.players[1].pad.as_ref().unwrap();
+    assert!(!unplugged.connected);
+    assert_eq!(page.players[1].slot, Some(1));
+    assert!(app.set_connected_pads(vec![stick(), second_pad()]));
+    assert!(
+        app.controls_page().players[1]
+            .pad
+            .as_ref()
+            .unwrap()
+            .connected
+    );
+    assert_eq!(app.config.settings.bindings, before);
+}
+
+/// "Assign by press" from synthetic pad presses: a key is ignored, the
+/// first controller button gives that controller to the waiting player,
+/// and the player who had it takes the other one. Keys stay put.
+#[test]
+fn assign_by_press_moves_the_player_to_the_pressed_controller() {
+    use top_runtime::input::{Binding, Button, Port};
+    let scratch = Scratch::new("controls-assign");
+    let mut app = desktop(&scratch.0.join("config"));
+    open_global_controls(&mut app);
+    app.set_connected_pads(vec![stick(), second_pad()]);
+    app.settings_window.listen_for_pad(1);
+    assert!(
+        !app.take_capture(&[Control::Key(0x04)]),
+        "keys do not assign"
+    );
+    assert_eq!(app.settings_window.assigning_pad(), Some(1));
+    assert!(app.take_capture(&[Control::Gamepad(0, Button::B)]));
+    assert_eq!(app.settings_window.assigning_pad(), None);
+    let bindings = &app.config.settings.bindings;
+    let has = |control, port, button| bindings.contains(&Binding::new(control, port, button));
+    assert!(has(Control::Gamepad(0, Button::B), Port::Two, Button::B));
+    assert!(has(Control::Gamepad(1, Button::B), Port::One, Button::B));
+    assert!(
+        has(Control::Key(0x28), Port::One, Button::Start),
+        "keys stay"
+    );
+    let page = app.controls_page();
+    assert_eq!(page.players[0].slot, Some(1));
+    assert_eq!(page.players[1].slot, Some(0));
+    assert_eq!(page.players[1].pad, Some(stick()));
+
+    // Escape while listening changes nothing.
+    let after = app.config.settings.bindings.clone();
+    app.settings_window.listen_for_pad(0);
+    assert!(app.take_capture(&[Control::Key(0x29)]));
+    assert_eq!(app.settings_window.assigning_pad(), None);
+    assert_eq!(app.config.settings.bindings, after);
+}
+
+/// Swap players exchanges the two ports' controllers, keys untouched.
+#[test]
+fn swap_players_exchanges_controllers() {
+    use top_runtime::input::{Binding, Button, Port};
+    let scratch = Scratch::new("controls-swap");
+    let mut app = desktop(&scratch.0.join("config"));
+    open_global_controls(&mut app);
+    app.binding_edit(BindingEdit::SwapPlayers(0, 1));
+    let bindings = &app.config.settings.bindings;
+    let has = |control, port, button| bindings.contains(&Binding::new(control, port, button));
+    assert!(has(
+        Control::Gamepad(1, Button::Start),
+        Port::One,
+        Button::Start
+    ));
+    assert!(has(
+        Control::Gamepad(0, Button::Start),
+        Port::Two,
+        Button::Start
+    ));
+    assert!(!has(
+        Control::Gamepad(0, Button::Start),
+        Port::One,
+        Button::Start
+    ));
+    assert!(has(Control::Key(0x28), Port::One, Button::Start));
+    app.binding_edit(BindingEdit::SwapPlayers(1, 0));
+    assert!(app.config.settings.bindings.contains(&Binding::new(
+        Control::Gamepad(0, Button::Start),
+        Port::One,
+        Button::Start
+    )));
+}
+
+/// "Set up all buttons" through the shell's capture path: each answer
+/// binds the waiting row and the next row waits; Escape ends the setup and
+/// keeps what was set.
+#[test]
+fn guided_setup_captures_in_turn_and_escape_cancels() {
+    use top_runtime::input::{Binding, Port};
+    let scratch = Scratch::new("controls-guided");
+    let mut app = desktop(&scratch.0.join("config"));
+    open_global_controls(&mut app);
+    let rows = app.controls_page().ports[0].rows.clone();
+    app.settings_window.start_guided_setup(0, &rows);
+    let first = app.settings_window.capturing().expect("first row waits");
+    assert!(!rows[first.row].inactive);
+    let z = Control::Key(0x1d);
+    assert!(app.take_capture(&[z]));
+    let second = app.settings_window.capturing().expect("next row waits");
+    assert!(second.row > first.row);
+    assert!(app.settings_window.guided_setup().is_some());
+    assert!(app.take_capture(&[Control::Key(0x29)]));
+    assert!(app.settings_window.guided_setup().is_none());
+    assert_eq!(app.settings_window.capturing(), None);
+    let button = crate::library::ROWS[first.row].0;
+    assert!(
+        app.config
+            .settings
+            .bindings
+            .contains(&Binding::new(z, Port::One, button))
+    );
+}
+
+/// A capture that takes a key from another row leaves a conflict: Swap
+/// gives that row the captured row's old key; Keep both puts the key on
+/// both rows.
+#[test]
+fn conflicts_resolve_by_swap_or_keep_both() {
+    use top_runtime::input::{Binding, Button, Port};
+    let scratch = Scratch::new("controls-conflict");
+    let mut app = desktop(&scratch.0.join("config"));
+    open_global_controls(&mut app);
+    let owner = |app: &Desktop, control: Control| {
+        app.config
+            .settings
+            .bindings
+            .iter()
+            .find(|binding| binding.control == control)
+            .map(|binding| (binding.port, binding.button))
+            .unwrap()
+    };
+    let up = BindingTarget {
+        port: 0,
+        row: md_row(Button::Up),
+    };
+    let s_key = Control::Key(0x16);
+    let up_key = Control::Key(0x52);
+    let (port, button) = owner(&app, s_key);
+    assert_ne!(button, Button::Up);
+    app.capture(up, s_key);
+    let conflict = app.controls_page().conflict.expect("S left its row");
+    assert!(conflict.can_swap, "Up had the Up arrow to give");
+    app.binding_edit(BindingEdit::ResolveConflict(
+        top_ui::settings::ConflictChoice::Swap,
+    ));
+    assert!(app.controls_page().conflict.is_none());
+    let bindings = &app.config.settings.bindings;
+    assert!(bindings.contains(&Binding::new(s_key, Port::One, Button::Up)));
+    assert!(bindings.contains(&Binding::new(up_key, port, button)));
+
+    let d_key = Control::Key(0x07);
+    let (port, button) = owner(&app, d_key);
+    app.capture(up, d_key);
+    assert!(app.controls_page().conflict.is_some());
+    app.binding_edit(BindingEdit::ResolveConflict(
+        top_ui::settings::ConflictChoice::KeepBoth,
+    ));
+    let bindings = &app.config.settings.bindings;
+    assert!(bindings.contains(&Binding::new(d_key, Port::One, Button::Up)));
+    assert!(bindings.contains(&Binding::new(d_key, port, button)));
+    assert!(app.controls_page().conflict.is_none());
+}
+
+/// Test mode: the last press lights the rows it presses and its player's
+/// card; Escape ends test mode and the light.
+#[test]
+fn test_mode_lights_the_rows_of_the_last_press() {
+    use top_runtime::input::Button;
+    let scratch = Scratch::new("controls-test-mode");
+    let mut app = desktop(&scratch.0.join("config"));
+    open_global_controls(&mut app);
+    app.settings_window.start_test_mode();
+    assert!(app.take_capture(&[Control::Gamepad(0, Button::Start)]));
+    let page = app.controls_page();
+    assert!(page.ports[0].rows[md_row(Button::Start)].pressed);
+    assert!(!page.ports[0].rows[md_row(Button::Up)].pressed);
+    assert!(page.players[0].active);
+    assert!(!page.players[1].active);
+    assert!(app.take_capture(&[Control::Key(0x29)]));
+    assert!(!app.settings_window.testing_controls());
+    assert!(!app.controls_page().ports[0].rows[md_row(Button::Start)].pressed);
+}
+
+/// Swap after Keep both loses nothing: a key kept on two rows and then
+/// captured for a third leaves both; Swap gives the first its old row's
+/// key beside what it has, and the second gets the captured key back.
+#[test]
+fn swap_after_keep_both_is_lossless() {
+    use top_runtime::input::{Binding, Button, Port};
+    let scratch = Scratch::new("controls-conflict-keep-swap");
+    let mut app = desktop(&scratch.0.join("config"));
+    open_global_controls(&mut app);
+    let target = |button| BindingTarget {
+        port: 0,
+        row: md_row(button),
+    };
+    let s_key = Control::Key(0x16);
+    let down_key = Control::Key(0x51);
+    let has = |app: &Desktop, control, button| {
+        app.config
+            .settings
+            .bindings
+            .contains(&Binding::new(control, Port::One, button))
+    };
+    assert!(has(&app, s_key, Button::B));
+    app.capture(target(Button::Up), s_key);
+    app.binding_edit(BindingEdit::ResolveConflict(
+        top_ui::settings::ConflictChoice::KeepBoth,
+    ));
+    assert!(has(&app, s_key, Button::Up) && has(&app, s_key, Button::B));
+
+    // S now leaves both Up and B for Down, whose old key was the Down arrow.
+    app.capture(target(Button::Down), s_key);
+    let conflict = app.controls_page().conflict.expect("S left two rows");
+    assert!(conflict.can_swap);
+    app.binding_edit(BindingEdit::ResolveConflict(
+        top_ui::settings::ConflictChoice::Swap,
+    ));
+    assert!(has(&app, s_key, Button::Down));
+    assert!(
+        has(&app, down_key, Button::Up),
+        "the first row takes Down's key"
+    );
+    assert!(has(&app, s_key, Button::B), "the kept row gets S back");
+    assert!(!has(&app, s_key, Button::Up));
+}

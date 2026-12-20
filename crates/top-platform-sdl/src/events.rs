@@ -194,6 +194,24 @@ impl<A: AccessibilityAdapter> SdlPlatform<A> {
         self.apply_pad_output(out);
     }
 
+    /// Every connected controller, for the Controls tab's player cards
+    /// (UX-A10): its controller number, id, name and label family. A pad
+    /// missing from the list was unplugged.
+    #[must_use]
+    pub fn connected_pads(&self) -> Vec<top_ui::settings::AssignedPad> {
+        self.controls
+            .pads()
+            .into_iter()
+            .map(|(slot, id, name)| top_ui::settings::AssignedPad {
+                id: PadDeviceId(id.raw()),
+                slot,
+                name,
+                connected: true,
+                glyphs: glyphs_for(self.gamepads.type_for_id(id)),
+            })
+            .collect()
+    }
+
     /// The pad that owns UI focus; hint glyphs follow it.
     #[must_use]
     pub fn pad_owner(&self) -> Option<PadDeviceId> {

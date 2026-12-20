@@ -7,6 +7,7 @@
 mod achievements;
 mod bios;
 mod controls;
+pub mod controls_model;
 mod library;
 
 use std::collections::BTreeMap;
@@ -18,6 +19,10 @@ pub use bios::{AlternativeBoot, BiosEdit, BiosPage, BiosRow};
 pub use controls::{
     BindingEdit, BindingRow, BindingTarget, ControlsPage, DeviceCatalog, HotkeyRow,
     PROFILE_BINDINGS, PortBindings,
+};
+pub use controls_model::{
+    AssignedPad, Conflict, ConflictChoice, GuidedSetup, GuidedStep, HowToStep, HowToUse,
+    PeripheralChoice, PlayerCard,
 };
 pub use library::{Folder, FolderEdit, LibraryFolders, LibraryPictures, PictureCacheLimit};
 
@@ -437,7 +442,9 @@ impl SettingsWindow {
         self.open(opener, Some((key, title)));
     }
 
-    /// Open the global settings on Mega Drive's Controls tab.
+    /// Open the global settings on Mega Drive's Controls tab. The shell
+    /// opens a system's tab with [`Self::open_controls_for`]; from All Games
+    /// or Unidentified it falls back to Mega Drive, as the BIOS shortcut does.
     pub fn open_controls(&mut self, opener: &Response) {
         self.open_controls_for(opener, System::MegaDrive);
     }
@@ -483,6 +490,75 @@ impl SettingsWindow {
     #[must_use]
     pub fn capturing(&self) -> Option<BindingTarget> {
         self.open.as_ref()?.controls.capturing()
+    }
+
+    /// The port whose card waits for "Assign by press": the shell gives
+    /// it the controller of the next pad button pressed, then answers with
+    /// [`Self::finish_capture`].
+    #[must_use]
+    pub fn assigning_pad(&self) -> Option<usize> {
+        self.open.as_ref()?.controls.assigning_pad()
+    }
+
+    /// Test mode is on: the shell lights the rows of each press and ends
+    /// it on Escape with [`Self::stop_test_mode`].
+    #[must_use]
+    pub fn testing_controls(&self) -> bool {
+        self.open
+            .as_ref()
+            .is_some_and(|open| open.controls.testing())
+    }
+
+    /// The guided "Set up all buttons" in progress, if any. Its current
+    /// row is [`Self::capturing`].
+    #[must_use]
+    pub fn guided_setup(&self) -> Option<&GuidedSetup> {
+        self.open.as_ref()?.controls.guided()
+    }
+
+    /// Escape during a capture: end it, and a guided setup with it.
+    pub fn cancel_capture(&mut self, outcome: impl Into<String>) {
+        if let Some(open) = &mut self.open {
+            open.controls.cancel(outcome.into());
+        }
+    }
+
+    /// Leave test mode. The key that ended it does not reach the page.
+    pub fn stop_test_mode(&mut self) {
+        if let Some(open) = &mut self.open {
+            open.controls.stop_testing();
+        }
+    }
+
+    /// Start "Assign by press" for the port at `port`, as its card's
+    /// button does.
+    pub fn listen_for_pad(&mut self, port: usize) {
+        if let Some(open) = &mut self.open {
+            open.controls.start_assign(port);
+        }
+    }
+
+    /// Turn test mode on, as the Controls tab's button does.
+    pub fn start_test_mode(&mut self) {
+        if let Some(open) = &mut self.open {
+            open.controls.start_testing();
+        }
+    }
+
+    /// Start "Set up all buttons" over `rows` of the port at `port`, as its
+    /// card's button does.
+    pub fn start_guided_setup(&mut self, port: usize, rows: &[BindingRow]) {
+        if let Some(open) = &mut self.open {
+            open.controls.start_guided(port, rows);
+        }
+    }
+
+    /// Say `note` in the Controls tab's live region: the outcome of an edit
+    /// that had no capture, such as a swap.
+    pub fn controls_note(&mut self, note: impl Into<String>) {
+        if let Some(open) = &mut self.open {
+            open.controls.say(note.into());
+        }
     }
 
     #[must_use]
@@ -1502,11 +1578,6 @@ impl OpenSettings {
             })
             .weak(),
         );
-        self.controls.catalog(ui, &page.catalog, game, edits);
-        if page.catalog.selected.is_some() {
-            self.controls.note(ui);
-            return;
-        }
         if game {
             // The game's own rows, or its own device on a port.
             let devices = self
@@ -1532,6 +1603,10 @@ impl OpenSettings {
             }
         }
         self.controls.note(ui);
+        self.controls.test_mode(ui);
+        if let Some(conflict) = &page.conflict {
+            controls::conflict(ui, conflict, edits);
+        }
         for option in &page.options {
             if !page
                 .ports
@@ -1541,6 +1616,7 @@ impl OpenSettings {
                 self.option_row(ui, model, option, changes);
             }
         }
+        let players = &page.players;
         for (index, port) in page.ports.iter().enumerate() {
             ui.add_space(8.);
             ui.label(
@@ -1548,6 +1624,9 @@ impl OpenSettings {
                     .font(text::semibold(text::MD))
                     .color(design::DARK.strong),
             );
+            // The console port's own device, then the player's card: its
+            // controller and the peripheral it configures. A chosen
+            // peripheral's rows replace the port's own.
             let device = port.device.as_ref().and_then(|key| {
                 page.options
                     .iter()
@@ -1556,6 +1635,33 @@ impl OpenSettings {
             });
             if let Some(option) = device {
                 self.option_row(ui, model, option, changes);
+            }
+            let card = players.iter().position(|card| card.port == index);
+            let peripheral = page
+                .catalog
+                .selected
+                .as_ref()
+                .filter(|_| card.is_some() && page.catalog.port == index);
+            if let Some(at) = card {
+                let swap_with = (players.len() > 1).then(|| players[(at + 1) % players.len()].port);
+                let shown = peripheral.map_or((index, port.rows.as_slice()), |selected| {
+                    (PROFILE_BINDINGS, selected.rows.as_slice())
+                });
+                self.controls
+                    .player_header(ui, &players[at], swap_with, shown, edits);
+                self.controls
+                    .peripheral_picker(ui, index, &page.catalog, edits);
+            }
+            if let Some(selected) = peripheral {
+                controls::how_to_use(
+                    ui,
+                    &HowToUse::from_rows(&selected.title, &selected.rows, Vec::new()),
+                );
+                self.controls
+                    .guided_panel(ui, PROFILE_BINDINGS, &selected.rows);
+                self.controls
+                    .port(ui, PROFILE_BINDINGS, selected, game, edits);
+                continue;
             }
             let custom = self
                 .game
@@ -1570,64 +1676,82 @@ impl OpenSettings {
                 )
                 .or_else(|| global_choice(model, option))
             });
-            match selected.map(|value| value.key.as_str()) {
-                Some("sega-mouse") => {
-                    ui.label(text::help("Ctrl+Shift+M captures or releases the mouse. Use the left and right buttons to play."));
-                }
-                Some("mega-mouse") => {
-                    ui.label(text::help("Ctrl+Shift+M captures or releases the mouse. Use the left, right and middle buttons; Enter presses Start when no pad uses that key."));
-                }
-                Some("saturn-keyboard" | "ps2-low" | "ps2-high" | "xband-keyboard") => {
-                    ui.label(text::help("Keyboard Input → Capture keyboard sends physical keys to the game. Ctrl+Alt+Esc releases it. App shortcuts pause while typing."));
-                }
+            let key = selected.map(|value| value.key.as_str());
+            // The "How to use" card's fixed facts for the port's device.
+            let mut notes: Vec<String> = Vec::new();
+            match key {
+                Some("sega-mouse") => notes.push(
+                    "Ctrl+Shift+M captures or releases the mouse. Use the left and right buttons to play."
+                        .into(),
+                ),
+                Some("mega-mouse") => notes.push(
+                    "Ctrl+Shift+M captures or releases the mouse. Use the left, right and middle buttons; Enter presses Start when no pad uses that key."
+                        .into(),
+                ),
+                Some("saturn-keyboard" | "ps2-low" | "ps2-high" | "xband-keyboard") => notes.push(
+                    "Keyboard Input → Capture keyboard sends physical keys to the game. Ctrl+Alt+Esc releases it. App shortcuts pause while typing."
+                        .into(),
+                ),
                 _ => {}
             }
-            let gun = index == 1
-                && selected.is_some_and(|value| {
-                    matches!(value.key.as_str(), "menacer" | "justifier" | "justifiers")
-                });
+            let gun = index == 1 && matches!(key, Some("menacer" | "justifier" | "justifiers"));
             if gun {
                 for key in ["md_gun_crosshair", "md_gun_shot_marker"] {
                     if let Some(option) = model.options.schema().iter().find(|o| o.key == key) {
                         self.option_row(ui, model, option, changes);
                     }
                 }
-                ui.label("Aim with the mouse.");
-                if selected.is_some_and(|value| value.key == "menacer") {
-                    ui.label("Left click = trigger/A; right click = A; middle click = B; Enter = Start; C = C.");
+                notes.push("Aim with the mouse.".into());
+                if key == Some("menacer") {
+                    notes.push(
+                        "Left click = trigger/A; right click = A; middle click = B; Enter = Start; C = C."
+                            .into(),
+                    );
                 } else {
-                    ui.label("Left click = trigger; Enter or right click = Start.");
+                    notes.push("Left click = trigger; Enter or right click = Start.".into());
                     let reload = model
                         .hotkeys
                         .and_then(|rows| rows.get(crate::shell::Hotkey::JustifierReload as usize))
                         .and_then(|row| row.key.as_deref())
                         .unwrap_or("Unbound");
-                    ui.label(format!("Reload: {reload} (trigger + offscreen). Rebind Justifier reload in Hotkeys."));
+                    notes.push(format!(
+                        "Reload: {reload} (trigger + offscreen). Rebind Justifier reload in Hotkeys."
+                    ));
                 }
-                ui.label("Mouse buttons are fixed. Keyboard Start and Menacer C yield to hotkeys.");
-                if selected.is_some_and(|value| value.key == "justifiers") {
-                    ui.label("The mouse drives gun 1. Gun 2 stays offscreen until a second input is supported.");
-                }
-                continue;
-            }
-            match selected.map(|value| value.key.as_str()) {
-                Some("phaser") => {
-                    ui.label("Aim with the mouse or touch. Click or tap to pull the trigger.");
-                    continue;
-                }
-                Some("sports-pad") => {
-                    ui.label(
-                        "Move the mouse over the game. Use the left and right buttons to play.",
+                notes.push(
+                    "Mouse buttons are fixed. Keyboard Start and Menacer C yield to hotkeys."
+                        .into(),
+                );
+                if key == Some("justifiers") {
+                    notes.push(
+                        "The mouse drives gun 1. Gun 2 stays offscreen until a second input is supported."
+                            .into(),
                     );
                 }
-                Some("paddle") => {
-                    ui.label("Move across the picture to turn the paddle. Click or tap to fire.")
-                        .on_hover_text("Sega Paddle Control (HPD-200)");
-                    continue;
+            } else {
+                match key {
+                    Some("phaser") => notes.push(
+                        "Aim with the mouse or touch. Click or tap to pull the trigger.".into(),
+                    ),
+                    Some("sports-pad") => notes.push(
+                        "Move the mouse over the game. Use the left and right buttons to play."
+                            .into(),
+                    ),
+                    Some("paddle") => notes.push(
+                        "Move across the picture to turn the paddle. Click or tap to fire.".into(),
+                    ),
+                    _ => {}
                 }
-                _ => {}
             }
-            if !port.rows.is_empty() {
+            let rows_shown =
+                !gun && !matches!(key, Some("phaser" | "paddle")) && !port.rows.is_empty();
+            if !notes.is_empty() {
+                let name = selected.map_or(port.title.as_str(), |value| value.label.as_str());
+                let rows: &[BindingRow] = if rows_shown { &port.rows } else { &[] };
+                controls::how_to_use(ui, &HowToUse::from_rows(name, rows, notes));
+            }
+            if rows_shown {
+                self.controls.guided_panel(ui, index, &port.rows);
                 self.controls.port(ui, index, port, game, edits);
             }
         }

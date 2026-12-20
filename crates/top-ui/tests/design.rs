@@ -3159,7 +3159,8 @@ fn the_pocket_bios_settings_controls_and_refusal_screens() {
     let controls = ControlsPage {
         catalog: DeviceCatalog::default(),
         options: vec![],
-        layouts: None,
+        players: vec![],
+        conflict: None,
         ports: vec![PortBindings {
             title: "Pocket pad".into(),
             device: None,

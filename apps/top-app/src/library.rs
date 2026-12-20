@@ -1002,6 +1002,8 @@ where
                         warning: (!warnings.is_empty()).then(|| warnings.join(" ")),
                         inactive: mark_six && index >= SIX_BUTTON_ROWS,
                         overrides,
+                        pressed: false,
+                        badge: None,
                     }
                 })
                 .collect(),
