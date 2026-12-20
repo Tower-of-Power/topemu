@@ -793,7 +793,7 @@ fn a_missing_library_file_offers_locate_and_remove() {
     });
     let dialog = app.dialog.take().expect("a launch-failure dialog");
     let missing = dialog.missing_file.expect("a missing-file recovery");
-    assert!(missing.source == source);
+    assert_eq!(missing.source, source);
     assert!(missing.in_library);
 
     app.remove_missing_file(&missing.source);

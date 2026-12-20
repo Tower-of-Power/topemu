@@ -119,3 +119,18 @@ corpus READMEs under `$TOP_CORPUS_DIR/games/` and `$TOP_CORPUS_DIR/oracles/gb/`.
 
 Game Boy test cartridges and firmware are assembled with the pinned
 [RGBDS 1.0.4](../docs/tools/RGBDS.md). Run `tools/build-rgbds.sh` to install it.
+
+## Atari Lynx
+
+M-LYNX uses [Gearlynx](../docs/tools/LYNX-ORACLE.md) (pinned commit
+`29d44b8045c45575d1b587188a3d3d2b8dc56ea9`) as its research-side headless
+oracle for Atari Lynx I and Lynx II. The oracle binary, owner-supplied stock
+512-byte boot ROM (`lynxboot.img`, SHA-1
+`e4ed47fae31693e016b081c6bda48da5b70d7ccb` or byte-`$1F9` alternate dump
+`de60f2263851bbe10e5801ef8f6c357a4bc077e6`), commercial `.lnx`/`.lyx` images,
+and built [`drhelius/lynx-tests`](https://github.com/drhelius/lynx-tests)
+(`a920f01164d37edff94939993fbc0551e5b7000b`) test ROMs stay outside this
+repository under `$TOP_CORPUS_DIR/oracles/lynx/` and
+`$TOP_CORPUS_DIR/testroms/lynx/`. See [LYNX-ORACLE.md](../docs/tools/LYNX-ORACLE.md)
+for the reproducible Linux build recipe, headless flags, stock settings,
+determinism caveat, and clean-room boundary.

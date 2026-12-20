@@ -133,13 +133,14 @@ impl Soundtrack {
             return name.to_owned();
         }
         let number = format!("{:02}", track.number);
-        match self.track_codes.get(index).copied().flatten() {
-            Some(code) => t!(
+        if let Some(code) = self.track_codes.get(index).copied().flatten() {
+            t!(
                 "library-soundtrack-track-command",
                 number = number,
                 command = format!("${code:02X}")
-            ),
-            None => t!("library-soundtrack-track", number = number),
+            )
+        } else {
+            t!("library-soundtrack-track", number = number)
         }
     }
 
@@ -155,7 +156,7 @@ impl Soundtrack {
     /// Whether a track is under way: playing, being prepared or paused
     /// part-way. The mini bar shows while it is.
     #[must_use]
-    pub const fn started(&self) -> bool {
+    pub fn started(&self) -> bool {
         self.playing || self.paused || (self.loading && !self.tracks.is_empty())
     }
 }
@@ -743,7 +744,7 @@ impl GameList {
                 DARK.muted,
                 width,
             );
-            let top = info.center().y - (first.size().y + second.size().y) / 2.;
+            let top = info.center().y - f32::midpoint(first.size().y, second.size().y);
             let second_top = top + first.size().y;
             painter.galley(pos2(text_left, top), first, DARK.strong);
             painter.galley(pos2(text_left, second_top), second, DARK.muted);

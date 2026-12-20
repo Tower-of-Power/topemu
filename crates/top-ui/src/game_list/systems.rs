@@ -483,8 +483,9 @@ fn recent_row(ui: &mut Ui, id: Id, count: usize, active: bool, rail: bool) -> bo
     let rect = rect.shrink2(vec2(if rail { 6. } else { space::SM }, 0.));
     let label = t!("library-recently-played");
     let response = control(ui, rect, id, true, &label, None);
+    let shown = active ^ response.clicked();
     ui.ctx().accesskit_node_builder(response.id, |node| {
-        node.set_toggled(if active {
+        node.set_toggled(if shown {
             egui::accesskit::Toggled::True
         } else {
             egui::accesskit::Toggled::False

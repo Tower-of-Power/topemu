@@ -72,6 +72,7 @@ const KIZUNA4P_BIOS_SHA1: [&str; 2] = [
 ];
 
 /// Resolve the configured MVS special-controller wiring.
+#[allow(clippy::result_large_err)] // Cold launch-error path.
 pub(crate) fn resolve_controller(
     config: &Config,
     game_key: &str,
@@ -169,6 +170,7 @@ pub(crate) fn board_choices() -> Vec<(String, String)> {
 }
 
 /// Resolve the board variant from config + recipe AES-only flag (plan D7).
+#[allow(clippy::result_large_err)] // Cold launch-error path.
 pub(crate) fn resolve_variant(
     config: &Config,
     game_key: &str,
@@ -179,6 +181,7 @@ pub(crate) fn resolve_variant(
 
 /// Resolve the board variant, defaulting to MV-1B when an 8-pin header
 /// peripheral (Irritating Maze or `kizuna4p`) is chosen with Auto board.
+#[allow(clippy::result_large_err)] // Cold launch-error path.
 pub(crate) fn resolve_variant_for_controller(
     config: &Config,
     game_key: &str,
@@ -963,6 +966,7 @@ pub(crate) fn scan_file(path: &Path) -> Option<ScanInfo> {
 }
 
 /// Load a Neo Geo cartridge from a prepared image, `.neo`, or `.zip` archive.
+#[allow(clippy::result_large_err)] // Cold launch-error path.
 fn load_cartridge(
     source: &Source,
     bios_dir: &Path,
@@ -1081,6 +1085,7 @@ pub(crate) struct CartridgeAudio {
 
 /// Extract normalized `M1 + V` audio regions from a Neo Geo cartridge without
 /// loading any BIOS firmware or 68000/video data into the sound player.
+#[allow(clippy::result_large_err)] // Cold launch-error path.
 pub(crate) fn load_cartridge_audio(
     source: &Source,
     bios_dir: &Path,
@@ -1119,7 +1124,7 @@ pub(super) fn stage(
         key: Some(key.clone()),
         choose_system: false,
         disc_choice: None,
-        problem,
+        problem: Box::new(problem),
     };
     let bios_dir = folders.path(DataFolder::Bios, config);
     let (cartridge, aes_only, recipe_supported) =
@@ -1300,7 +1305,7 @@ pub(crate) fn stage_cabinet(
         key: Some(key.clone()),
         choose_system: false,
         disc_choice: None,
-        problem,
+        problem: Box::new(problem),
     };
     let Some(variant) = NeoGeoBoardVariant::from_key(&cabinet.variant) else {
         return Err(refuse(Problem::new(

@@ -1140,6 +1140,7 @@ fn pad(tv: &mut Tv, area: Rect, layout: Layout) {
 /// Which pad is which player, and the buttons that change it.
 #[allow(clippy::too_many_lines)] // One screen, top to bottom.
 fn controllers(tv: &mut Tv) {
+    type MockCard<'a> = (&'a str, Option<(&'a str, &'a str, Layout)>, &'a str);
     let (screen, safe) = (tv.screen, tv.safe);
     vertical(&tv.painter, screen, DARK.panel, DARK.sunken);
     top_bar(tv, Some("Controllers"), "Quick menu › Controllers");
@@ -1147,7 +1148,7 @@ fn controllers(tv: &mut Tv) {
     let left = safe.left() + tv::GUTTER;
     let gap = 40.;
     let width = (safe.right() - tv::GUTTER - left - 2. * gap) / 3.;
-    let cards: [(&str, Option<(&str, &str, Layout)>, &str); 3] = [
+    let cards: [MockCard<'_>; 3] = [
         (
             "Player 1",
             Some(("Pad A", "Xbox layout", Layout::Xbox)),

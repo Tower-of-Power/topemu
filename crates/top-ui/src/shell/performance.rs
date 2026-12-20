@@ -41,6 +41,7 @@ pub struct Row {
 }
 
 impl PanelData {
+    #[allow(clippy::too_many_lines)] // Single scrollable performance panel layout.
     pub fn show(&self, ui: &mut Ui) -> bool {
         let mut toggle = false;
         egui::ScrollArea::vertical().show(ui, |ui| {

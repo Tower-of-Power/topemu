@@ -35,7 +35,7 @@
 //!   as the player left it; Guide on Home or a game page returns to the
 //!   game.
 //! * Menu: the Home menu Start opens over any screen (UX-D5): Return to
-//!   game while one runs, Switch to desktop, Settings and Quit TopEmu.
+//!   game while one runs, Switch to desktop, Settings and Quit `TopEmu`.
 //! * Settings (UX-D4): the desktop's settings tree as large lists, for the
 //!   Player audience (`settings`).
 //! * Controllers (UX-D4): a console's player cards and buttons, assigned
@@ -460,6 +460,7 @@ impl LivingRoom {
 
     /// Draws one pass within the root UI of a `UiBridge::run` pass. A
     /// quick menu left open is put away: the library is in front.
+    #[allow(clippy::too_many_lines)] // Screen router and post-draw pass wiring.
     pub fn show(
         &mut self,
         ui: &mut Ui,
@@ -583,13 +584,13 @@ impl LivingRoom {
     /// Focuses `game` on Home: its console's shelf first.
     fn focus_on(&mut self, game: GameId, shelves: &[Shelf]) {
         let item = ItemKey::Game(game);
-        let shelf = shelves
+        let target_shelf = shelves
             .iter()
-            .filter(|shelf| shelf.items.contains(&item))
-            .min_by_key(|shelf| !shelf.key.is_system())
-            .map(|shelf| shelf.key);
-        if let Some(shelf) = shelf {
-            self.focus.set_target(Target { shelf, item }, shelves);
+            .filter(|row| row.items.contains(&item))
+            .min_by_key(|row| !row.key.is_system())
+            .map(|row| row.key);
+        if let Some(key) = target_shelf {
+            self.focus.set_target(Target { shelf: key, item }, shelves);
         }
     }
 
@@ -692,6 +693,7 @@ impl LivingRoom {
         }
     }
 
+    #[allow(clippy::too_many_lines)] // One arm per semantic PadAction.
     fn act(
         &mut self,
         action: PadAction,
@@ -768,21 +770,21 @@ impl LivingRoom {
                 }
             }
             PadAction::PagePrev | PadAction::PageNext => {
-                let Some(shelf) = self
+                let Some(active) = self
                     .focus
                     .target()
-                    .and_then(|target| shelves.iter().find(|shelf| shelf.key == target.shelf))
+                    .and_then(|target| shelves.iter().find(|row| row.key == target.shelf))
                 else {
                     return;
                 };
-                let direction = match (shelf.vertical, action == PadAction::PageNext) {
+                let direction = match (active.vertical, action == PadAction::PageNext) {
                     (true, true) => Direction::Down,
                     (true, false) => Direction::Up,
                     (false, true) => Direction::Right,
                     (false, false) => Direction::Left,
                 };
                 let mut moved = false;
-                for _ in 0..shelf.visible.max(1) {
+                for _ in 0..active.visible.max(1) {
                     if !self.focus.step(direction, &shelves) {
                         break;
                     }

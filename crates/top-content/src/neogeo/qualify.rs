@@ -714,17 +714,25 @@ pub fn detect_crosshatch_surface(surface: Surface<'_>) -> CrosshatchMetrics {
 pub struct FrameStats {
     pub active_pixels: usize,
     pub distinct_words: usize,
+    pub has_nonzero_color: bool,
     pub digest: u64,
 }
 
+fn is_nonzero_color(pixel: Pixel) -> bool {
+    pixel.rgb5() != [0, 0, 0]
+}
+
 /// Compute active pixel count, distinct palette-word count (capped at
-/// [`MAX_DISTINCT_WORDS`]) and `xxh64` digest of a [`Surface`].
+/// [`MAX_DISTINCT_WORDS`]), presence of nonzero RGB, and `xxh64` digest of a
+/// [`Surface`].
 #[must_use]
 pub fn frame_stats(surface: Surface<'_>) -> FrameStats {
     let mut active_pixels = 0usize;
     let mut words = BTreeSet::new();
+    let mut has_nonzero_color = false;
     for pixel in surface.pixels().flatten() {
         active_pixels += 1;
+        has_nonzero_color |= is_nonzero_color(pixel);
         if words.len() < MAX_DISTINCT_WORDS {
             words.insert(pixel.word);
         }
@@ -732,6 +740,7 @@ pub fn frame_stats(surface: Surface<'_>) -> FrameStats {
     FrameStats {
         active_pixels,
         distinct_words: words.len(),
+        has_nonzero_color,
         digest: surface.digest(),
     }
 }
@@ -1011,6 +1020,7 @@ fn run_aes_empty(
     let mut final_video = 0u64;
     let mut final_audio = 0u64;
     let mut final_words = 0usize;
+    let mut final_nonzero_color = false;
 
     for field in 0..max_fields {
         let target = time_at(board, (field + 1) * field_ticks);
@@ -1024,6 +1034,7 @@ fn run_aes_empty(
         final_video = stats.digest;
         final_audio = audio.digest()?;
         final_words = stats.distinct_words;
+        final_nonzero_color = stats.has_nonzero_color;
         if stats.active_pixels > 0 {
             first_nonblank.get_or_insert(field);
             if last_digest == Some(stats.digest) {
@@ -1044,7 +1055,14 @@ fn run_aes_empty(
         }
     }
 
-    let qualified = first_nonblank.is_some() && first_stable.is_some() && final_words >= 2;
+    // Empty AES hardware has no motherboard SFIX ROM, so stock AES BIOSes
+    // display a solid blue self-test pass backdrop (0x000e) and UniBIOS
+    // displays a solid white/colored backdrop (verified against MAME 0.289).
+    // Reject flat black (0x0000 / 0x8000) while accepting either a non-black
+    // solid backdrop or multi-color output.
+    let qualified = first_nonblank.is_some()
+        && first_stable.is_some()
+        && (final_words >= 2 || final_nonzero_color);
     let pc = sys.neogeo_main_debug_pc();
     Ok(GateReport {
         gate: Gate::AesEmpty,
@@ -1058,7 +1076,7 @@ fn run_aes_empty(
         audio_digest: final_audio,
         backup_sha256: None,
         detail: format!(
-            "first_nonblank={first_nonblank:?},first_stable={first_stable:?},words={final_words},pc=0x{pc:06x}"
+            "first_nonblank={first_nonblank:?},first_stable={first_stable:?},words={final_words},nonzero_color={final_nonzero_color},pc=0x{pc:06x}"
         ),
     })
 }
@@ -1440,6 +1458,24 @@ fn run_cart_boot(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn frame_stats_distinguishes_flat_black_from_solid_aes_backdrop() {
+        for (word, expected) in [
+            (0x0000, false),
+            (0x8000, false),
+            (0x000e, true),
+            (0x0fff, true),
+        ] {
+            let pixel = Pixel {
+                bank: false,
+                index: 0,
+                word,
+                shadow: false,
+            };
+            assert_eq!(is_nonzero_color(pixel), expected, "word=0x{word:04x}");
+        }
+    }
 
     fn synthetic_frame(fill: u16) -> Vec<Option<Pixel>> {
         vec![

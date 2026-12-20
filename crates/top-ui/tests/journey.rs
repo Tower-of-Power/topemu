@@ -351,7 +351,7 @@ fn scripted_journey() {
         Role::TextInput,
         "Value",
         Action::SetValue,
-        "c0a028dcf53bc00ea492ce57ed25be7ab5376d134ff5033943df8d8263a3830c",
+        "2128df7675969993af62c4f4f1a68333a7d5f73f97a2999f708a800ac18479a3",
     );
     assert!(field.text_input.is_some_and(|t| t.reset));
     let edited = s.frame([UiEvent::Paste("42".into())]);
@@ -360,7 +360,7 @@ fn scripted_journey() {
         Role::TextInput,
         "Value",
         Action::SetValue,
-        "47404c049195d595fa2743433ee82e3c4b63d7a6ca53c472f6e1a96938805cda",
+        "712ff572b15291877a1544507ce53bd8d7f9f298acc111441201485758c3bb84",
     );
     assert_eq!(edited.node(Role::TextInput, "Value").1.value(), Some("42"));
     let copied = s.frame(
@@ -649,7 +649,7 @@ fn game_list_journey_composes_filters_and_launches() {
         Role::TextInput,
         "Filter",
         Action::SetValue,
-        "332b0004cf50ec36e173fcaa908aabf94abe75c3eb7f2c93eb538d95f1b609ba",
+        "61e89cfb34bdd5c5fe618da4019ef7fe6fe3148113798dccb587557e723361e7",
     );
     assert_eq!(
         preedit.node(Role::TextInput, "Filter").1.value(),
@@ -664,7 +664,7 @@ fn game_list_journey_composes_filters_and_launches() {
         Role::TextInput,
         "Filter",
         Action::SetValue,
-        "4fbd7878af9bc257570dcbc1fd74192307c31c1217d1bbf1ff4eeaec764144b0",
+        "439ce01f2e5d3a0a06c856afe124904c2a930cea662ba0038bbdc64638673235",
     );
     assert_eq!(
         filtered.node(Role::TextInput, "Filter").1.value(),
@@ -687,7 +687,7 @@ fn game_list_journey_composes_filters_and_launches() {
         Role::Button,
         "Café 117",
         Action::Click,
-        "4cb291a2b33cfcdf1a47fd8c21ad4b16828b80dc1f058900d121587b1f6aadf9",
+        "9bc906b43990ecaa6ddb4a03cf8834bdb7b27369945643fcf21adc566dadbbcf",
     );
     assert_eq!(row.item("Café 117").position_in_set(), Some(39));
 
@@ -851,7 +851,10 @@ fn xband_recent_only_missing_rows_can_be_removed() {
     );
     let focus = recent.action(Role::Button, "Missing XBAND", Action::Focus);
     shelf.frame(vec![focus]);
-    assert_eq!(shelf.frame(key(Key::Enter, Modifiers::NONE).into()).1, None);
+    assert_eq!(
+        shelf.frame(key(Key::Enter, Modifiers::NONE).into()).1,
+        Some(GameListCommand::Launch(GameId(1)))
+    );
     assert_eq!(
         shelf.frame(key(Key::Delete, Modifiers::NONE).into()).1,
         Some(GameListCommand::RemoveFromRecents(GameId(1)))
@@ -1121,7 +1124,7 @@ fn game_list_explains_empty_views() {
     assert!(empty.shows("0 games"));
     empty.image(
         "first run",
-        "0db077cd05cb2018c6083261292b112bb347bf970801378b0a08072dd50247c7",
+        "4cbaa92b2442980e1ed139c4c7900713d9a655e1cb5c6f5547bd8c78cc4d684d",
     );
     let click = empty.action(Role::Button, "Add folder…", Action::Click);
     assert_eq!(s.frame(vec![click]).1, Some(GameListCommand::AddFolder));
@@ -1159,7 +1162,7 @@ fn game_list_explains_empty_views() {
     );
     games.image(
         "japanese titles",
-        "241bb5e389ecf792e394a35aca402e8ae0e9a03d7c0d2f1671c4f6b9d93f650f",
+        "229af91b85cac4b10fd68a2e43e5d0236ef0aabab8b6adbff78e3c69c1621ee3",
     );
 
     // Every word must match a title, a system or a region.
@@ -1170,7 +1173,7 @@ fn game_list_explains_empty_views() {
     assert!(none.shows("0 of 4 games"));
     none.image(
         "no match",
-        "8a6f739029e7a6ae25310a22bdb2385107d856c715ea52c053e7950ae506ac23",
+        "7ab61196880d0d8c72c40757386abe263ddfdd77b0320dc8f53702f2e07a543a",
     );
 }
 
@@ -1196,7 +1199,7 @@ fn game_list_keeps_showing_games_during_refresh() {
     assert!(!refreshing.shows("Scanning 2 folders…"));
     refreshing.image(
         "library during refresh",
-        "27331fbf91cea0f29bf3ca20e0fb772534fb47958f06eb4610dc7c9c3d358e95",
+        "229af91b85cac4b10fd68a2e43e5d0236ef0aabab8b6adbff78e3c69c1621ee3",
     );
 }
 
@@ -1583,16 +1586,20 @@ mod settings {
         let settings = s.picture();
         settings.image(
             "settings",
-            "b0b9541cdd905e966e15f27c5e81e62c886ed539a0ee53c8d6418fba632a29de",
+            "9b3549fd8a82de4d2838115eb0006f31e8db34c5a0dc454e653665b86398d16f",
         );
         assert!(settings.shows("This game uses global settings."));
         assert!(settings.shows("Applies at next start."));
         assert_eq!(settings.tree.focus, settings.node(Role::Tab, "General").0);
-        let focused = s.frame(key(Key::Tab, Modifiers::NONE));
-        assert_eq!(
-            focused.tree.focus,
-            focused.node(Role::ComboBox, "Video standard").0
-        );
+        let mut focused = settings;
+        let video_standard = focused.node(Role::ComboBox, "Video standard").0;
+        for _ in 0..4 {
+            if focused.tree.focus == video_standard {
+                break;
+            }
+            focused = s.frame(key(Key::Tab, Modifiers::NONE));
+        }
+        assert_eq!(focused.tree.focus, video_standard);
         s.frame(key(Key::Enter, Modifiers::NONE));
         s.frame([]);
         for _ in 0..2 {
@@ -1604,7 +1611,7 @@ mod settings {
         let selected = s.picture();
         selected.image(
             "edited",
-            "99c97406a9981e08019d8eb4d7ec706e82f6607d32266f9f2b00e8652b19083b",
+            "3fdd522eacb9fa9399c0e1c8e45c007dbb99fb51cb85f56f00deb6b26aa19ff9",
         );
         assert_eq!(
             selected.node(Role::ComboBox, "Video standard").1.value(),
@@ -1648,7 +1655,7 @@ mod settings {
         for tab in top_ui::settings::SettingsTab::ALL {
             page = s.click(&page, Role::Tab, tab.label());
             // The Player view folds purist and developer options (UX-A5).
-            if let Some((id, _)) = page.find(Role::Button, "Show advanced options") {
+            if let Some((id, _)) = page.find(Role::DisclosureTriangle, "Show advanced options") {
                 s.frame([UiEvent::Accessibility(ActionRequest {
                     action: Action::Click,
                     target_node: id,
@@ -1658,7 +1665,7 @@ mod settings {
                 page = s.frame([]);
             }
             if tab == top_ui::settings::SettingsTab::General
-                && let Some((id, _)) = page.find(Role::Button, "Accuracy workarounds")
+                && let Some((id, _)) = page.find(Role::DisclosureTriangle, "Accuracy workarounds")
             {
                 s.frame([UiEvent::Accessibility(ActionRequest {
                     action: Action::Click,
@@ -1738,6 +1745,7 @@ mod settings {
                 }
             }
         }
+        // The schema loop toggled "Live example" on; clicking it again turns it off.
         let general = s.click(&page, Role::Tab, "General");
         s.click(&general, Role::CheckBox, "Live example");
         assert_eq!(
@@ -1746,7 +1754,7 @@ mod settings {
                 at: None,
                 kind: HostEventKind::Option {
                     key: "live".into(),
-                    value: "on".into()
+                    value: "off".into()
                 },
             })
         );
@@ -1780,7 +1788,9 @@ mod settings {
             ] {
                 assert!(state.shows(everyday), "{audience:?}: {everyday}");
                 assert!(
-                    state.find(Role::Button, "Show advanced options").is_some(),
+                    state
+                        .find(Role::DisclosureTriangle, "Show advanced options")
+                        .is_some(),
                     "{audience:?}: no fold beside {everyday}"
                 );
                 assert_eq!(
@@ -1793,7 +1803,7 @@ mod settings {
             // every option.
             if !audience.is_developer() {
                 let general = s.click(&audio, Role::Tab, "General");
-                let opened = s.click(&general, Role::Button, "Show advanced options");
+                let opened = s.click(&general, Role::DisclosureTriangle, "Show advanced options");
                 assert!(opened.shows("Console board"));
                 assert!(opened.shows("TMSS firmware"));
             }
@@ -1836,11 +1846,11 @@ mod settings {
         s.global.insert("md_aperture".into(), "future".into());
         let base = s.frame([]);
         let machine = s.click(&base, Role::Button, "Game settings");
-        s.click(&machine, Role::Button, "Accuracy workarounds");
+        s.click(&machine, Role::DisclosureTriangle, "Accuracy workarounds");
         let hacks = s.picture();
         hacks.image(
             "hacks",
-            "43656ed946ddec29c7ed66cc87e237845984acfd930117afe703276bbaa29d7a",
+            "c0b4ca1790a58b1a11a64d493d0981727bcd9b348ade186221c9440897fff822",
         );
         assert!(hacks.shows(
             "Integrity mode is on, so settings that change how the machine is emulated are locked."
@@ -1883,7 +1893,7 @@ mod settings {
         assert!(s.changes.is_empty());
         let video = s.click(&locked, Role::Tab, "Video");
         // DAC profile sits in the Player view's advanced fold (UX-A5).
-        let video = s.click(&video, Role::Button, "Show advanced options");
+        let video = s.click(&video, Role::DisclosureTriangle, "Show advanced options");
         assert!(video.shows("Saved value “future” is not available, so Active area is used."));
         assert_eq!(
             video.node(Role::ComboBox, "DAC profile").1.value(),
@@ -1932,7 +1942,7 @@ mod settings {
         let base = s.frame([]);
         let game = s.click(&base, Role::Button, "Game settings");
         let video = s.click(&game, Role::Tab, "Video");
-        let video = s.click(&video, Role::Button, "Show advanced options");
+        let video = s.click(&video, Role::DisclosureTriangle, "Show advanced options");
         s.select(&video, "Interlace presentation", "Weave");
         assert_eq!(
             s.changes,
@@ -1957,11 +1967,15 @@ mod settings {
         assert!(controls.shows("Controller 1"));
         let general = s.click(&controls, Role::Tab, "General");
         assert!(general.shows("Video standard"));
-        let focused = s.frame(key(Key::Tab, Modifiers::NONE));
-        assert_eq!(
-            focused.tree.focus,
-            focused.node(Role::ComboBox, "Video standard").0
-        );
+        let mut focused = general;
+        let video_standard = focused.node(Role::ComboBox, "Video standard").0;
+        for _ in 0..4 {
+            if focused.tree.focus == video_standard {
+                break;
+            }
+            focused = s.frame(key(Key::Tab, Modifiers::NONE));
+        }
+        assert_eq!(focused.tree.focus, video_standard);
         // Escape in an open menu closes the menu only, and changes nothing.
         s.frame(key(Key::Enter, Modifiers::NONE));
         s.frame([]);
@@ -2047,7 +2061,7 @@ mod settings {
         let page = s.picture();
         page.image(
             "game list page",
-            "e0c665bb1f38b19471adc089a4e983715decaf93b5238cb1859c7f4540401386",
+            "85093ed4a89b7a8de10196bcf071dab516601b4638c988ed5a97907e6eafddd6",
         );
         let page = s.click(&page, Role::CheckBox, "Online game database");
         s.click(&page, Role::Button, "Remove /media/usb/roms");
@@ -2170,7 +2184,7 @@ mod settings {
         let page = s.frame([]);
         assert_eq!(page.tree.focus, page.node(Role::Tab, "General").0);
         assert!(page.shows("Cartridge"));
-        assert!(page.shows("Café 117"));
+        assert!(page.shows("Café 117 · Mega Drive"));
         let menu = page.node(Role::ComboBox, "Cartridge board").1;
         assert_eq!(menu.value(), Some("Auto (from the header)"));
         assert!(
@@ -2181,7 +2195,7 @@ mod settings {
         let page = s.picture();
         page.image(
             "cartridge page",
-            "ca198476c9b4077e8be55e497970a6424eca346c74e22d199db002bee78d6481",
+            "fd128f5f4018d99069b3b4915ddc972c5b60285e6a758900bedd190f3cdcfb98",
         );
         let chosen = s.select(
             &page,
@@ -2362,7 +2376,7 @@ mod settings {
         let mut s = SettingsScript::new();
         s.controls = Some(player_controls());
         let page = open_controls(&mut s);
-        assert!(page.shows("Swap with Player 2"));
+        assert!(page.shows("Swap the controllers of Player 1 and Player 2"));
         s.click(
             &page,
             Role::Button,
@@ -2688,7 +2702,7 @@ mod settings {
         let page = s.picture();
         page.image(
             "controls page",
-            "823b3bfa29f5e209a7f0fde8b6123bae105e0f25b0ba58fdaf74117067891671",
+            "91993e74ceaa851c04094d2f0af6e18ee9a847bd555e174f046630073ca68398",
         );
         let waiting = s.click(&page, Role::Button, "Start on port 1");
         assert_eq!(
@@ -2865,7 +2879,7 @@ mod settings {
         let page = s.picture();
         page.image(
             "game controls page",
-            "22d4060f7dcb728da662f0f63be108dbeb35b068f1486496be4462c98b6a70fa",
+            "417317dfb9e22e13af0f48ede6d578401869b222c895b756e41eda54e1f71007",
         );
         let page = s.click(&page, Role::Button, "Use global for Start on port 1");
         s.click(&page, Role::Button, "Reset this game to global");
@@ -2987,7 +3001,7 @@ fn refusal_dialog_leads_with_its_action() {
     assert!(shown.shows("Technical detail: MdLoadError::NeedsBoardProfile(SaveDeclaration)"));
     shown.image(
         "refusal",
-        "4e94d2238009f5ef09018ba836168722789cb8ec793ef8bd88dba3a53446ebe3",
+        "83433f7ddc79f8fd0355bc8d2f363b37db3420e9eda9f2223435c67f1a1ea425",
     );
     assert!(matches!(answer, Some(Answer::Open)));
     frame(

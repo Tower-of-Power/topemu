@@ -29,7 +29,9 @@ pub use top_probe::{
 mod board_choice;
 mod debug;
 mod palette;
+pub use debug::cdl::{PhysicalCdl, PhysicalCdlSpace};
 pub use debug::lspc::cartridge_lspc_view;
+pub use debug::memory_search::Search as PhysicalMemorySearch;
 pub use debug::neo::{
     NEO_M68K, NEO_M68K_SPACE, NEO_Z80, NEO_Z80_SPACE, NeoMapAccess, NeoMapRegion,
 };
@@ -42,6 +44,7 @@ pub use debug::ngp::{
     SOUND_Z80_PORTS as NGP_SOUND_Z80_PORTS, SOUND_Z80_SPACE as NGP_SOUND_Z80_SPACE, TLCS900H,
     TLCS900H_SPACE, VIDEO as NGP_VIDEO, WORK_RAM as NGP_WORK_RAM,
 };
+pub use debug::writers::PhysicalWriters;
 pub use debug::ym2610::{cartridge_ym2610_vgm_capture, cartridge_ym2610_view};
 pub use debug::{DebugSession, M68K, M68K_SPACE, PaletteEdit, PauseHandle, VDP, Z80, Z80_SPACE};
 mod effects;

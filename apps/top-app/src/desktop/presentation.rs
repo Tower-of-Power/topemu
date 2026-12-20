@@ -372,7 +372,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.set_refresh(candidate.filter(|_| supported).map(|(display, _)| display))
     }
 
-    /// Turn VSync on or off from the Video page: saved, and applied by
+    /// Turn `VSync` on or off from the Video page: saved, and applied by
     /// [`Self::select_pacing`] on the next pass while the game runs.
     pub(super) fn set_vsync(&mut self, enabled: bool) {
         if self.config.settings.vsync != enabled {
@@ -384,7 +384,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
     }
 
-    /// The Video page's read-only facts: the presenter in use and VSync.
+    /// The Video page's read-only facts: the presenter in use and `VSync`.
     pub(super) fn video_page(&self) -> top_ui::settings::VideoPage {
         let shader_off = self.shader_off.as_ref().map(|(preset, _)| *preset);
         top_ui::settings::VideoPage {
@@ -436,7 +436,7 @@ pub(super) fn renderer_label(
     }
 }
 
-/// Why VSync is not locking the picture, if it is on but cannot.
+/// Why `VSync` is not locking the picture, if it is on but cannot.
 pub(super) fn vsync_note(enabled: bool, timer_paced: bool, refused: bool) -> Option<String> {
     if !enabled {
         None

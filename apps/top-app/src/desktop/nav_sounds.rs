@@ -125,7 +125,7 @@ fn sectors(samples: &[i16]) -> Vec<[u8; 2352]> {
         .chunks(SECTOR_FRAMES)
         .map(|chunk| {
             let mut sector = [0_u8; 2352];
-            for (frame, sample) in sector.chunks_exact_mut(4).zip(chunk) {
+            for (frame, sample) in sector.as_chunks_mut::<4>().0.iter_mut().zip(chunk) {
                 let [low, high] = sample.to_le_bytes();
                 frame.copy_from_slice(&[low, high, low, high]);
             }
@@ -299,7 +299,7 @@ mod tests {
         assert_eq!(packed.len(), mono.len().div_ceil(SECTOR_FRAMES));
         let frames: Vec<[i16; 2]> = packed
             .iter()
-            .flat_map(|sector| sector.chunks_exact(4))
+            .flat_map(|sector| sector.as_chunks::<4>().0)
             .map(|frame| {
                 [
                     i16::from_le_bytes([frame[0], frame[1]]),

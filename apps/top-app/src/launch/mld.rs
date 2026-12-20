@@ -233,6 +233,7 @@ fn stage_with(
     })
 }
 
+#[allow(clippy::result_large_err)] // Cold launch-error path.
 fn pac_region(
     info: Option<&MediaInfo>,
     player: Option<CdRegion>,
