@@ -1,0 +1,225 @@
+# SPDX-License-Identifier: MPL-2.0
+# SNES / Super Famicom firmware and BIOS role hash inventory (issue #744, epic #651).
+# Hashes and sizes only; never commit media images.
+
+system = "snes"
+
+[[firmware]]
+id = "snes-smp-ipl"
+role = "S-SMP IPL boot ROM"
+kind = "ipl"
+bytes = 64
+sha1 = "97e352553e94242ae823547cd853eecda55c20f0"
+sha256 = "c95f88b299030d5afa55b1031e2b5ef2dff650c4b4e6bb6f8b1359436521278f"
+source = "MEGA Arcade/MAME/MAME ROMs (merged)/s_smp.zip::spc700.rom"
+notes = "Canonical 64-byte Sony SPC700 / S-SMP IPL boot ROM."
+
+[[firmware]]
+id = "snes-dsp1-program"
+role = "NEC uPD7725 DSP-1 / DSP-1A program ROM"
+kind = "coprocessor-program"
+bytes = 6144
+sha1 = "c5d283604beebb3d832f15a0b3fc60d10dd4bddc"
+sha256 = "269584b347a22953a2989494c850a7c1c027f4ca5add517a60e0c7d8833d0fac"
+source = "bios/snes/dsp1.program.rom; No-Intro DSP1 (World) (Enhancement Chip).bin [0x0000..0x1800]"
+notes = "Packed 2048 x 24-bit words. DSP-1A is a die shrink with byte-for-byte identical mask ROM."
+
+[[firmware]]
+id = "snes-dsp1-data"
+role = "NEC uPD7725 DSP-1 / DSP-1A data ROM"
+kind = "coprocessor-data"
+bytes = 2048
+sha1 = "589c158685fe3cf88c7ca77cb6083f0e4de9c7c3"
+sha256 = "0b5da6533e55852ee8fc397977ec5576c5b9f1fb2e05656d8f87123a121b076e"
+source = "bios/snes/dsp1.data.rom; No-Intro DSP1 (World) (Enhancement Chip).bin [0x1800..0x2000]"
+notes = "1024 x 16-bit words. Shared identically by DSP-1 and DSP-1A."
+
+[[firmware]]
+id = "snes-dsp1b-program"
+role = "NEC uPD7725 DSP-1B program ROM"
+kind = "coprocessor-program"
+bytes = 6144
+sha1 = "03c6c0bdb40846c42aeff6b716e1ea0e001c3ae3"
+sha256 = "2eccb54a8f89374911f7e2db48f1b4cde855655e28103f7bda2982a5b418a187"
+source = "bios/snes/dsp1b.program.rom; No-Intro DSP1 B (World) (Enhancement Chip).bin [0x0000..0x1800]"
+notes = "Packed 2048 x 24-bit words."
+
+[[firmware]]
+id = "snes-dsp1b-data"
+role = "NEC uPD7725 DSP-1B data ROM"
+kind = "coprocessor-data"
+bytes = 2048
+sha1 = "19d5e822fe15ee6942e9921c3d8275a761a969df"
+sha256 = "8546cbac530830446bb8a277f6b139d4ad64d650bdbac7e4e150e2f095665049"
+source = "bios/snes/dsp1b.data.rom; No-Intro DSP1 B (World) (Enhancement Chip).bin [0x1800..0x2000]"
+notes = "1024 x 16-bit words."
+
+[[firmware]]
+id = "snes-dsp2-program"
+role = "NEC uPD7725 DSP-2 program ROM"
+kind = "coprocessor-program"
+bytes = 6144
+sha1 = "51a274955ef493cfcf2efad7e2ee54738c81eb15"
+sha256 = "62a2ef8d2d7db638f4ec0fbcebf0e5bf18a75ee95be06e885d9519a10487f0da"
+source = "bios/snes/dsp2.program.rom; No-Intro DSP2 (World) (Enhancement Chip).bin [0x0000..0x1800]"
+notes = "Packed 2048 x 24-bit words."
+
+[[firmware]]
+id = "snes-dsp2-data"
+role = "NEC uPD7725 DSP-2 data ROM"
+kind = "coprocessor-data"
+bytes = 2048
+sha1 = "aed9167cc2897cd8d0432f0b8f713fabbc48f5c4"
+sha256 = "3beef9bffdc1e84c9f99f3301d8bd3e520d2e62909a995320f9faeae8f46ec11"
+source = "bios/snes/dsp2.data.rom; No-Intro DSP2 (World) (Enhancement Chip).bin [0x1800..0x2000]"
+notes = "1024 x 16-bit words."
+
+[[firmware]]
+id = "snes-dsp3-program"
+role = "NEC uPD7725 DSP-3 program ROM"
+kind = "coprocessor-program"
+bytes = 6144
+sha1 = "11b7ba3501a8542af4cdfdbd1c9702ae0a0e3fae"
+sha256 = "aea7b622e7c1de346cb15d16afcbedf92b6798507e179f83ed2a4cff40d0e663"
+source = "bios/snes/dsp3.program.rom; No-Intro DSP3 (Japan) (Enhancement Chip).bin [0x0000..0x1800]"
+notes = "Packed 2048 x 24-bit words."
+
+[[firmware]]
+id = "snes-dsp3-data"
+role = "NEC uPD7725 DSP-3 data ROM"
+kind = "coprocessor-data"
+bytes = 2048
+sha1 = "e7ec3da203a4edba2b17c06d9384787304a025a0"
+sha256 = "7fe51796e9c97fee1fa2aab40592b7c78997f67dd00333e69d0f79a12f3cb69f"
+source = "bios/snes/dsp3.data.rom; No-Intro DSP3 (Japan) (Enhancement Chip).bin [0x1800..0x2000]"
+notes = "1024 x 16-bit words."
+
+[[firmware]]
+id = "snes-dsp4-program"
+role = "NEC uPD7725 DSP-4 program ROM"
+kind = "coprocessor-program"
+bytes = 6144
+sha1 = "1abee528a59238fd5668fdcffd598d079cb056c2"
+sha256 = "89b1826e6038be3a0ea0f923e85d589ff6f02dc1a1819fb2ec8c0cea5b333dcd"
+source = "bios/snes/dsp4.program.rom; No-Intro DSP4 (World) (Enhancement Chip).bin [0x0000..0x1800]"
+notes = "Packed 2048 x 24-bit words."
+
+[[firmware]]
+id = "snes-dsp4-data"
+role = "NEC uPD7725 DSP-4 data ROM"
+kind = "coprocessor-data"
+bytes = 2048
+sha1 = "8f2ffb9c1702aa2f76191e98f3fef43f73e5aab7"
+sha256 = "ef3ffb4256dd896a60213269b4e2d3bdd120c97e2fd623bddabbf43c2be422af"
+source = "bios/snes/dsp4.data.rom; No-Intro DSP4 (World) (Enhancement Chip).bin [0x1800..0x2000]"
+notes = "1024 x 16-bit words."
+
+[[firmware]]
+id = "snes-st010-program"
+role = "NEC uPD96050 ST010 program ROM"
+kind = "coprocessor-program"
+bytes = 49152
+sha1 = "2d0f34074ed3c6dfd61f767ee8b18e699b9769ac"
+sha256 = "2c1f74bb5f466d81c64c326e71ac054489efe1abc9a5d6f91aac7747f2ddab67"
+source = "bios/snes/st010.program.rom; No-Intro ST010 (Japan, USA) (Enhancement Chip).bin [0x0000..0xc000]"
+notes = "Packed 16384 x 24-bit words."
+
+[[firmware]]
+id = "snes-st010-data"
+role = "NEC uPD96050 ST010 data ROM"
+kind = "coprocessor-data"
+bytes = 4096
+sha1 = "bd116501ec41c438fff210fd03233c6c9d15a514"
+sha256 = "dc7056a51b53993d7a8ba5bacf9501f785d2fce5e5be748e9ff2737c5938d4a5"
+source = "bios/snes/st010.data.rom; No-Intro ST010 (Japan, USA) (Enhancement Chip).bin [0xc000..0xd000]"
+notes = "2048 x 16-bit words."
+
+[[firmware]]
+id = "snes-st011-program"
+role = "NEC uPD96050 ST011 program ROM"
+kind = "coprocessor-program"
+bytes = 49152
+sha1 = "375eca92592621e83881f3a9d7fd5ea3e5b306dc"
+sha256 = "d90a5cda380e81cb9ba11a9da7539b173c49b31bedc7a3ac9c3c8b3f97e89e14"
+source = "bios/snes/st011.program.rom; No-Intro ST011 (Japan) (Enhancement Chip).bin [0x0000..0xc000]"
+notes = "Packed 16384 x 24-bit words."
+
+[[firmware]]
+id = "snes-st011-data"
+role = "NEC uPD96050 ST011 data ROM"
+kind = "coprocessor-data"
+bytes = 4096
+sha1 = "798ab84110ca93a6e73a540f4146d21f8d9e1442"
+sha256 = "b5377d1bebe8adc507a024b6e2b9b8fdf4877e451da84fbad05dff4e4a70311e"
+source = "bios/snes/st011.data.rom; No-Intro ST011 (Japan) (Enhancement Chip).bin [0xc000..0xd000]"
+notes = "2048 x 16-bit words."
+
+[[firmware]]
+id = "snes-cx4-data"
+role = "Hitachi HG51B169 Cx4 data ROM"
+kind = "coprocessor-data"
+bytes = 3072
+sha1 = "a002f4efba42775a31185d443f3ed1790b0e949a"
+sha256 = "ae8d4d1961b93421ff00b3caa1d0f0ce7783e749772a3369c36b3dbf0d37ef18"
+source = "bios/snes/cx4.data.rom; No-Intro CX4 (World) (Enhancement Chip).bin"
+notes = "3 KiB internal Cx4 lookup/data ROM."
+
+[[firmware]]
+id = "snes-st018-program"
+role = "ARMv3 ST018 program ROM"
+kind = "coprocessor-program"
+bytes = 131072
+sha1 = "388e3721b94cd074d6ba0eca8616523d2118a6c3"
+sha256 = "6cceff3c6945bb2672040066d218efcd2f31492f3f5c28916c8e53435c2c887e"
+source = "bios/snes/st018.program.rom; No-Intro ST018 (Japan) (Enhancement Chip).bin [0x00000..0x20000]"
+notes = "128 KiB ST018 program ROM."
+
+[[firmware]]
+id = "snes-st018-data"
+role = "ARMv3 ST018 data ROM"
+kind = "coprocessor-data"
+bytes = 32768
+sha1 = "b19c0f8f207d62fdabf4bf71442826063bccc626"
+sha256 = "c67032238b7182696cb80cf41b61bacda91adb2120b5370bea20c9dbf5cc79b8"
+source = "bios/snes/st018.data.rom; No-Intro ST018 (Japan) (Enhancement Chip).bin [0x20000..0x28000]"
+notes = "32 KiB ST018 data ROM."
+
+[[firmware]]
+id = "snes-bsx-jp-rev1"
+role = "Satellaview BS-X base cartridge ROM (Japan, Rev 1)"
+kind = "bios"
+bytes = 1048576
+sha1 = "604556b2e62860af18db5a77f2956ebc75450020"
+sha256 = "3ce321496edc5d77038de2034eb3fb354d7724afd0bc7fd0319f3eb5d57b984d"
+source = "bios/snes/BS-X.bin; No-Intro Satellaview [BIOS] BS-X (Japan) (Rev 1).sfc; MAME snes/bsxsore.zip::shvc-zbsj-1.u2"
+notes = "Official Japanese Rev 1 Satellaview BS-X base ROM."
+
+[[firmware]]
+id = "snes-sufami-turbo-jp"
+role = "Sufami Turbo adapter BIOS (Japan)"
+kind = "bios"
+bytes = 262144
+sha1 = "ef86ea192eed03d5c413fdbbfd46043be1d7a127"
+sha256 = "edacb453da14f825f05d1134d6035f4bf034e55f7cfb97c70c4ee107eabc7342"
+source = "MEGA No-Intro SNES SuFami Turbo (Japan).zip::SuFami Turbo (Japan).sfc; System.zip::STBIOS.bin; MAME snes/sufami.zip"
+notes = "Official Bandai Sufami Turbo adapter BIOS."
+
+[[firmware]]
+id = "snes-xband-us-v101"
+role = "XBAND SNES modem cartridge ROM (USA v1.0.1)"
+kind = "bios"
+bytes = 1048576
+sha1 = "3f56b109a05097f09fd8859205ea635453d1cb45"
+sha256 = "6bf730cc8c70d086fd09e34209e079ff817f04b90e4da6742b77d751aa1ff3d9"
+source = "MEGA No-Intro SNES XBAND (USA) (v1.0.1).zip::XBAND (USA) (v1.0.1).sfc; MAME snes/xband.zip"
+notes = "Catapult XBAND SNES modem cartridge program (USA v1.0.1)."
+
+[[firmware]]
+id = "snes-xband-jp"
+role = "XBAND SNES modem cartridge ROM (Japan)"
+kind = "bios"
+bytes = 2097152
+sha1 = "0ea7c97f82debaef88f27c446a45de784efb145f"
+sha256 = "cb804a832aa25aac23ceaee24b1c21c26948de2ae0c3407809c83aa8fb921017"
+source = "MEGA No-Intro SNES XBAND (Japan).zip::XBAND (Japan).sfc; MAME snes/xband.zip"
+notes = "Catapult XBAND SNES modem cartridge program (Japan)."
