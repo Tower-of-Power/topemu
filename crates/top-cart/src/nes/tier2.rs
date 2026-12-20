@@ -1,0 +1,1012 @@
+// SPDX-License-Identifier: MPL-2.0
+//! NES / Famicom tier-2 cartridge boards (`S-NES-BOARD2`): Bandai FCG &
+//! `X24C01`/`X24C02` EEPROM family, corpus-pinned `Holy Mapperel` v0.02 tier-2
+//! boards, and high-share commercial licensed ASIC/discrete boards.
+//!
+//! # Used in
+//!
+//! Tier-2 NES / Famicom cartridge board resolution, `loader.rs` geometry and
+//! submapper validation, `top-core::nes` closed-enum board execution (`I-NES-BOARD2`,
+//! `#848`), durable SRAM and serial EEPROM save persistence (`SaveKey`), and
+//! `NESC` savestate serialization across `top-cart::nes`, `top-core::nes`, and
+//! `top-session::nes` (`M-NES`, epic `#353`, issue `#805`) \[9]\[11]\[12].
+//!
+//! # Overview
+//!
+//! This specification extends the tier-1 board contract in
+//! `crates/top-cart/src/nes/mod.rs` (`S-NES-BOARD`, `#513`) \[10] to the next
+//! tier of NES / Famicom cartridge hardware (`31` iNES / NES 2.0 mapper IDs).
+//! Every board plugs into the existing closed-enum `NesBoard` seam defined in
+//! `ADR-0029` §6.1 without changing CPU/PPU bus signatures: `observe_cpu`,
+//! `read_cpu` (`Driven` / `Partial` / `OpenBus`), `write_cpu` (with board
+//! bus-conflict `AND` where enabled), `observe_ppu_addr` (including raw
+//! `$3000–$3EFF` and address-only `$2006`/`$2007` transitions), `read_ppu` /
+//! `write_ppu`, `tick_m2`, level-sensitive `irq_asserted()`, side-effect-free
+//! `peek_cpu`/`peek_ppu`, and confirmed-only durable save tracking \[10]\[12].
+//!
+//! ## Census-driven selection rationale (`TopEmu policy` \[9]\[11])
+//!
+//! Per the static board census in `docs/compatibility/nes.md:54-69` (`#672`),
+//! no retail ROM set is committed or was available to measure empirical
+//! percentages locally \[11]. Selection for `S-NES-BOARD2` therefore combines
+//! four objective criteria:
+//!
+//! 1. **Explicit `#805` requirement (Bandai FCG + serial EEPROM):** Mappers
+//!    `16` (submappers `4` and `5`, plus legacy submapper `0`), `159`
+//!    (`X24C01`), and `153` (`8 KiB` PRG-RAM + outer PRG banking), reusing the
+//!    Xicor `X24C01`/`X24C02` I²C protocol already specified in
+//!    `crates/top-cart/src/eeprom.rs` \[13].
+//! 2. **Corpus-pinned `Holy Mapperel` v0.02 tier-2 coverage:** All four
+//!    tier-2 mapper families pinned in `corpus/testroms/nes.sha256` (`118`
+//!    `TxSROM`, `180` inverted `UNROM`, `78.3` `Holy Diver`, and `28`
+//!    `Action 53`), paired with companion `MMC3` variant `119` (`TQROM`, which
+//!    is **not** present in `corpus/testroms/nes.sha256` but shares the
+//!    `NES-TQROM` UNIF mapping already declared in
+//!    `crates/top-cart/src/nes/loader.rs:693,752`) \[9]\[10].
+//! 3. **Public licensed NES / Famicom library share:** The highest-share
+//!    commercial third-party ASIC and discrete boards outside Tier 1 — Jaleco
+//!    `SS 88006` (`18`) & `JF-05..14` (`87`, `140`), Irem `G-101` (`32`),
+//!    `H3001` (`65`), & `IF-12`/`JF-16` (`78`), Taito `TC0190`/`TC0690` (`33`,
+//!    `48`) & `X1-005` (`80`, `207`), Tengen `RAMBO-1` (`64`), Sunsoft-1/2/4
+//!    (`184`, `93`, `68`), Bandai `74x161/161/32` (`70`, `152`), Konami `VRC1`
+//!    (`75`), AVE `NINA-03/06` & HES (`79`, `113`), Namco `3433`/`3443`/`3453`
+//!    (`88`, `154`) & `175`/`340` (`210`), Capcom `HVC-UN1ROM` (`94`), and
+//!    Camerica `BF9096` Quattro (`232`) \[1]\[2]\[5]\[6].
+//! 4. **Reference coverage:** Every selected board is backed by pinned
+//!    `Mesen2` (`b9fa69dd`) \[1] and `ares` (`f14ca405`) \[2] models plus
+//!    public `NESdev` hardware documentation \[3]\[4]\[5]\[6]\[7], following
+//!    the clean-room baseline policy in `docs/process/CLEAN-ROOM.md` \[8].
+//!
+//! ## Clocking, reset, and power-on contract (`TopEmu policy` \[1]\[10]\[12])
+//!
+//! - **Clock source:** Synchronous to CPU `M2` (`tick_m2`) for cycle-counted
+//!   IRQs (`16`/`153`/`159`, `18`, `64` CPU÷4 mode, `65`, `68` licensing timer)
+//!   and to PPU external `A12` edges (`observe_ppu_addr`) for scanline IRQs
+//!   (`48`, `64` A12 mode, `118`, `119`). No wall-clock time or host RNG is
+//!   ever permitted inside `top-core`.
+//! - **Cold power-on:** Follow the versioned deterministic cold-boot policy
+//!   from `S-NES-BOARD` (`U-1147`): zero-filled volatile PRG-RAM, CHR-RAM,
+//!   and virgin non-volatile SRAM/EEPROM arrays unless a board explicitly
+//!   fixes a bank or bit on silicon (noted per board below) \[10].
+//! - **`M2`-only soft reset:** Standard 60-pin Famicom and 72-pin NES
+//!   cartridge edges carry no `/RESET` pin (only `M2` pauses during reset).
+//!   Cartridge bank latches, mirroring bits, and EEPROM/SRAM contents survive
+//!   soft console reset unless a board includes explicit `M2`-loss reset
+//!   circuitry; none of the 31 boards specified here reset latches on soft
+//!   reset (`consensus` \[1]\[2]\[10]).
+//!
+//! # Register / port map
+//!
+//! ## Summary matrix of all 31 tier-2 mappers
+//!
+//! ```text
+//! Mapper  Board / ASIC          Submappers     CPU register decode      PRG / CHR layout               IRQ / Mirroring / RAM
+//! 16      Bandai FCG-1/2 &      0, 4 (FCG1/2), 4: $6000-$7FFF (&$000F)  16K + 16K fix / 8x 1K CHR      16-bit M2 down-cnt / V,H,1A,1B /
+//!         LZ93D50 + X24C02      5 (LZ93D50)    5: $8000-$FFFF (&$000F)                                 sub 5: 0 or 256 B X24C02 EEPROM
+//! 159     Bandai LZ93D50+24C01  0              $8000-$FFFF (&$000F),    16K + 16K fix / 8x 1K CHR      16-bit M2 latched / V,H,1A,1B /
+//!                                              R: $6000-$7FFF bit 4                                    128 B X24C01 EEPROM
+//! 153     Bandai LZ93D50+WRAM   0              $8000-$FFFF (&$000F)     16K+16K fix w/ 256K outer /    16-bit M2 latched / V,H,1A,1B /
+//!                                                                       8K CHR-RAM                     8K PRG-RAM ($800D.5 enable)
+//! 118     Nintendo TxSROM       0              $8000-$FFFF (&$E001)     MMC3 PRG / MMC3 CHR            MMC3 A12 / CHR bit 7 -> CIRAM A10 /
+//!                                                                                                      optional 8K PRG-RAM (TKSROM)
+//! 119     Nintendo TQROM        0              $8000-$FFFF (&$E001)     MMC3 PRG / MMC3 CHR w/ bit 6   MMC3 A12 / V,H / no PRG-RAM /
+//!                                                                       selecting 8K CHR-RAM           64K CHR-ROM + 8K CHR-RAM
+//! 180     HVC-UNROM (inverted)  0, 1, 2        $8000-$FFFF (conflicts*) 16K fix(0) + 16K sw / 8K CHR   None / H or V pad / no PRG-RAM
+//! 78      Irem/Jaleco 74x161/32 0, 1 (JF-16),  $8000-$FFFF (BC)         16K + 16K fix / 8K CHR         None / sub 1: 1A/1B; sub 3: H/V /
+//!                               3 (IF-12)                                                              no PRG-RAM
+//! 28      Action 53             0              $5000-$5FFF sel,         32K or 16K+16K multi-outer /   None / 1A,1B,V,H / no PRG-RAM /
+//!                                              $8000-$FFFF data         8K CHR-RAM (up to 32K)         8K..32K CHR-RAM
+//! 18      Jaleco SS 88006       0              $8000-$FFFF (&$F003)     8K*3 + 8K fix / 8x 1K CHR      4/8/12/16-bit M2 / H,V,1A,1B /
+//!                                                                                                      optional 8K PRG-RAM
+//! 32      Irem G-101            0, 1 (MajorL)  $8000-$BFFF (&$F000/$7)  8K*2 + 16K fix (swappable) /   None / sub 0: V,H; sub 1: 1A fix /
+//!                                                                       8x 1K CHR                      optional 8K PRG-RAM
+//! 33      Taito TC0190          0              $8000-$BFFF (&$A003)     8K*2 + 16K fix / 2K*2 + 1K*4   None / $8000.6 V,H / no PRG-RAM
+//! 48      Taito TC0690          0, 1           $8000-$FFFF (&$E003)     8K*2 + 16K fix / 2K*2 + 1K*4   Delayed inverted A12 / $E000.6 V,H
+//! 64      Tengen RAMBO-1        0              $8000-$FFFF (&$E001)     8K*3 + 8K fix (rot) /          Dual A12 or M2/4 / V,H /
+//!                                                                       2K*2+1K*4 or 8x 1K CHR         no PRG-RAM
+//! 65      Irem H3001            0              $8000-$C000 exact        8K*3 + 8K fix / 8x 1K CHR      16-bit M2 1-shot / V,H(,1A) /
+//!                                                                                                      no PRG-RAM
+//! 68      Sunsoft-4             0, 1 (NTB)     $8000-$FFFF (&$F000)     16K + 16K fix (+ext ROM) /     None (NTB timer) / V,H,1A,1B +
+//!                                                                       4x 2K CHR + 2x 1K ROM NT       CHR-ROM NT / optional 8K PRG-RAM
+//! 70      Bandai 74x161/161/32  0              $8000-$FFFF (BC)         16K + 16K fix / 8K CHR         None / H or V pad / no PRG-RAM
+//! 152     Bandai 74x161/161/32A 0              $8000-$FFFF (BC)         16K + 16K fix / 8K CHR         None / bit 7 -> 1A/1B / no PRG-RAM
+//! 75      Konami VRC1           0              $8000-$FFFF (&$F000)     8K*3 + 8K fix / 2x 4K CHR      None / V,H (or 4-scr) / no PRG-RAM
+//! 79      AVE NINA-03 / NINA-06 0              $4100-$5FFF (&$E100)     32K / 8K CHR                   None / H or V pad / no PRG-RAM
+//! 113     HES NINA-06 multicart 0              $4100-$5FFF (&$E100)     32K (3-bit) / 8K CHR (4-bit)   None / bit 7 -> H/V / no PRG-RAM
+//! 80      Taito X1-005          0              $7EF0-$7EFF exact        8K*3 + 8K fix / 2K*2 + 1K*4    None / $7EF6.0 H,V / 128 B int RAM
+//! 207     Taito X1-005A         0              $7EF0-$7EFF exact        8K*3 + 8K fix / 2K*2 + 1K*4    None / $7EF0/$7EF1.7 NT / 128 B RAM
+//! 87      Jaleco JF-05..10      0              $6000-$7FFF              16K/32K fix / 8K CHR (swapped) None / H or V pad / no PRG-RAM
+//! 140     Jaleco JF-11 / JF-14  0              $6000-$7FFF              32K (2-bit) / 8K CHR (4-bit)   None / H or V pad / no PRG-RAM
+//! 88      Namco 3433 / 3443     0              $8000-$9FFF (&$E001*)    8K*2 + 16K fix / 2K*2+1K*4+A12 None / H or V pad / no PRG-RAM
+//! 154     Namco 3453            0              $8000-$FFFF (mirr D6)    8K*2 + 16K fix / 2K*2+1K*4+A12 None / bit 6 -> 1A/1B / no PRG-RAM
+//! 93      Sunsoft-2 (CHR-RAM)   0              $8000-$FFFF (BC)         16K + 16K fix / 8K CHR-RAM     None / H or V pad / no PRG-RAM
+//! 94      HVC-UN1ROM            0, 1, 2        $8000-$FFFF (conflicts*) 16K (D4:2) + 16K fix / 8K CHR  None / H or V pad / no PRG-RAM
+//! 184     Sunsoft-1             0              $6000-$7FFF              32K fix / 2x 4K CHR (H|4)      None / H or V pad / no PRG-RAM
+//! 210     Namco 175 / 340       0, 1 (N175),   $8000-$F7FF (&$F800)     8K*3 + 8K fix / 8x 1K CHR      None / N175: H/V pad + 2K RAM;
+//!                               2 (N340)                                                               N340: $E000.7:6 mirr, no RAM
+//! 232     Camerica BF9096       0, 1 (Aladdin) $8000-$BFFF outer,       16K + 16K fix-in-64K-block /   None / H or V pad / no PRG-RAM
+//!                                              $C000-$FFFF inner        8K CHR-RAM
+//! ```
+//!
+//! (`*` Bus conflicts on Mappers `94` and `180` follow the NES 2.0 submapper
+//! convention from `S-NES-BOARD`: submapper `1` = no conflicts, submapper `2`
+//! = bitwise `AND` conflicts, submapper `0` = legacy `Inferred`.)
+//!
+//! ## Bandai FCG / `LZ93D50` register and EEPROM wiring (`Mappers 16, 153, 159`)
+//!
+//! ```text
+//! Offset  R/W  FCG-1/2 (16.4: $6000-$7FFF)       LZ93D50 (16.5 / 159: $8000-$FFFF)     Mapper 153 ($8000-$FFFF)
+//! +$00..7 W    CHR 1 KiB bank 0..7 (8-bit)       CHR 1 KiB bank 0..7 (8-bit)           +$00..$03 bit 0 -> outer PRG A18
+//! +$08    W    PRG 16 KiB bank at $8000 (D3:0)   PRG 16 KiB bank at $8000 (D3:0)       PRG 16 KiB inner bank (D3:0)
+//! +$09    W    Mirroring D1:0 (0=V,1=H,2=1A,3=1B) Mirroring D1:0 (0=V,1=H,2=1A,3=1B)   Mirroring D1:0 (0=V,1=H,2=1A,3=1B)
+//! +$0A    W    IRQ control: D0=enable, ack /IRQ  IRQ control: D0=enable, counter=latch, Same as LZ93D50
+//!              (does NOT reload counter)         ack /IRQ
+//! +$0B    W    IRQ counter low byte (direct)     IRQ latch low byte (copied on +$0A)   Same as LZ93D50
+//! +$0C    W    IRQ counter high byte (direct)    IRQ latch high byte (copied on +$0A)  Same as LZ93D50
+//! +$0D    W    Unmapped / ignored                EEPROM control: R D C . ....          PRG-RAM enable: ..E. ....
+//!                                                  D7 (R/OE): 1=read(Hi-Z), 0=write    D5=1 enables 8 KiB $6000-$7FFF
+//!                                                  D6 (D/SDA): host I2C SDA output     RAM; D5=0 disables (open bus)
+//!                                                  D5 (C/SCL): host I2C SCL clock
+//! $6000-  R    Open bus (no EEPROM/RAM)          Partial readback: bit 4 = EEPROM SDA  8 KiB PRG-RAM / PRG-NVRAM
+//! $7FFF                                          line (1=high, 0=low); other bits open (when $800D.5 == 1; else open bus)
+//!                                                bus (mask $EF; Mesen2 masks $E7)
+//! ```
+//!
+//! ## Detailed per-family register tables (complex ASICs)
+//!
+//! ### Jaleco `SS 88006` (`Mapper 18`, decode `addr & $F003`, low nibble `D3:0`)
+//!
+//! ```text
+//! Addr    R/W  Bit layout & meaning
+//! $8000/1 W    PRG 8 KiB slot 0 ($8000): $8000 = D3:0 (bits 3..0), $8001 = D3:0 (bits 7..4; silicon uses bits 5..4)
+//! $8002/3 W    PRG 8 KiB slot 1 ($A000): $8002 = D3:0 (bits 3..0), $8003 = D3:0 (bits 7..4; silicon uses bits 5..4)
+//! $9000/1 W    PRG 8 KiB slot 2 ($C000): $9000 = D3:0 (bits 3..0), $9001 = D3:0 (bits 7..4; silicon uses bits 5..4)
+//! $9002   W    WRAM protect (silicon: D0=enable, D1=write enable; omitted by Mesen2/ares; see U-1180)
+//! $A000.. W    Eight 1 KiB CHR banks, two registers per bank (even = low nibble D3:0, odd = high nibble D3:0):
+//! $D003        $A000/1=CHR0, $A002/3=CHR1, $B000/1=CHR2, $B002/3=CHR3, $C000/1=CHR4, $C002/3=CHR5, $D000/1=CHR6, $D002/3=CHR7
+//! $E000..3 W   16-bit IRQ reload nibbles: $E000=bits 3..0, $E001=bits 7..4, $E002=bits 11..8, $E003=bits 15..12
+//! $F000   W    Reload full 16-bit IRQ counter from reload latch and acknowledge /IRQ
+//! $F001   W    IRQ control & width (also acks /IRQ): D0=enable; width priority D3=4-bit, D2=8-bit, D1=12-bit, else 16-bit
+//! $F002   W    Mirroring D1:0: 0=Horizontal, 1=Vertical, 2=1-screen A, 3=1-screen B
+//! $F003   W    uPD7756 ADPCM speech trigger (optional board hardware; silent/ignored in tier-2)
+//! ```
+//!
+//! ### Taito `TC0190` (`Mapper 33`) and `TC0690` (`Mapper 48`)
+//!
+//! ```text
+//! Addr    TC0190 (mask $A003)                           TC0690 (mask $E003)
+//! $8000   D6: mirror (0=V, 1=H); D5:0: 8K PRG at $8000  D5:0: 8K PRG at $8000 (D6 unused here)
+//! $8001   D5:0: 8K PRG at $A000 ($C000=-2, $E000=-1)    D5:0: 8K PRG at $A000 ($C000=-2, $E000=-1)
+//! $8002   D7:0: 2K CHR bank at $0000-$07FF (bank << 1)  D7:0: 2K CHR bank at $0000-$07FF (bank << 1)
+//! $8003   D7:0: 2K CHR bank at $0800-$0FFF (bank << 1)  D7:0: 2K CHR bank at $0800-$0FFF (bank << 1)
+//! $A000..3 D7:0: four 1K CHR banks at $1000-$1FFF       D7:0: four 1K CHR banks at $1000-$1FFF
+//! $C000   Mirrors $8000 (mask $A003)                    IRQ reload latch (inverted: ~value [+1 sub 1]); acks /IRQ (Mesen2)
+//! $C001   Mirrors $8001                                 IRQ clear/reload flag; acks /IRQ (Mesen2)
+//! $C002   Mirrors $8002                                 IRQ enable
+//! $C003   Mirrors $8003                                 IRQ disable & acknowledge /IRQ
+//! $E000   Mirrors $A000                                 D6: mirror (0=V, 1=H)
+//! ```
+//!
+//! ### Tengen `RAMBO-1` (`Mapper 64`, decode `addr & $E001`)
+//!
+//! ```text
+//! Addr    R/W  Bit layout & meaning
+//! $8000   W    CKP. RRRR: C(7)=CHR A12 invert, P(6)=PRG rotate mode, K(5)=full 1 KiB CHR mode, R(3:0)=reg index
+//! $8001   W    Bank data for R0..R9, RF (R15): R0,R1 (2K when K=0, 1K when K=1); R8,R9 (1K when K=1);
+//!              R2..R5 (four 1K banks); R6,R7,RF (three 8K PRG banks; $E000 fixed -1)
+//! $A000   W    D0: mirroring (0=Vertical, 1=Horizontal)
+//! $C000   W    IRQ reload latch (8-bit)
+//! $C001   W    D0: IRQ clock mode (0=PPU A12 rising edge, 1=CPU M2 / 4); schedules reload & resets /4 prescaler
+//! $E000   W    IRQ disable & acknowledge /IRQ
+//! $E001   W    IRQ enable
+//! ```
+//!
+//! ### Irem `H3001` (`Mapper 65`) and Sunsoft-4 (`Mapper 68`)
+//!
+//! ```text
+//! H3001 (Mapper 65, exact addr)                         Sunsoft-4 (Mapper 68, mask $F000)
+//! $8000   8K PRG bank 0 (D5:0 / 8-bit)                  $8000-$BFFF: four 2K CHR banks ($0000/$0800/$1000/$1800)
+//! $9000   PRG mode D7 (ares/HW; ignored Mesen2, U-1180) $C000: 1K CHR-ROM nametable 0 ((val & $7F) | $80)
+//! $9001   Mirror: D7 (0=V,1=H); D6 1-scr (ares, U-1180) $D000: 1K CHR-ROM nametable 1 ((val & $7F) | $80)
+//! $9003   IRQ enable D7 (0=off, 1=on) & ack /IRQ        $E000: D4=ROM NT enable (1=CHR-ROM, 0=CIRAM),
+//! $9004   Reload 16-bit IRQ counter from latch & ack           D1:0=mirror (0=V, 1=H, 2=1A, 3=1B)
+//! $9005   IRQ reload high byte (bits 15..8)             $F000: D4=WRAM enable ($6000-$7FFF),
+//! $9006   IRQ reload low byte (bits 7..0)                      D3=internal ROM select (0=ext NTB ROM if >128K),
+//! $A000   8K PRG bank 1 (at $A000-$BFFF)                       D2:0=16K PRG bank at $8000 ($C000 fixed bank 7)
+//! $B000..7 Eight 1K CHR banks ($0000-$1FFF)             $6000-$7FFF W: WRAM write (if D4=1) & reloads NTB 107,520-M2
+//! $C000   8K PRG bank 2 ($C000; $E000 fixed -1)                        external-ROM licensing timer (submapper 1)
+//! ```
+//!
+//! ### Taito `X1-005` / `X1-005A` (`Mappers 80, 207`) and `Action 53` (`Mapper 28`)
+//!
+//! ```text
+//! Taito X1-005 / X1-005A (exact addr)                   Action 53 (Mapper 28)
+//! $7EF0   2K CHR at $0000 (D7:1; M207: D7 -> NT 0,1)    $5000-$5FFF W: reg select R = (D7 >> 6) | D0 (0..3)
+//! $7EF1   2K CHR at $0800 (D7:1; M207: D7 -> NT 2,3)    $8000-$FFFF W (target selected by R):
+//! $7EF2..5 Four 1K CHR banks at $1000-$1FFF               R=0 ($00): CHR 8K bank D1:0; D4 -> 1-screen bit (if mirr<2)
+//! $7EF6/7 M80: D0 mirror (0=H, 1=V); M207: ignored        R=1 ($01): PRG inner bank D3:0; D4 -> 1-screen bit (if mirr<2)
+//! $7EF8/9 RAM permission: $A3 enables $7F00-$7FFF RAM     R=2 ($80): Mode: D5:4=game size (32K/64K/128K/256K),
+//! $7EFA/B 8K PRG bank 0 ($8000-$9FFF)                                D3=PRG 16K mode (0=32K, 1=16K), D2=slot (0=$8000 fix,
+//! $7EFC/D 8K PRG bank 1 ($A000-$BFFF)                                1=$C000 fix), D1:0=mirror (0=1A,1=1B,2=V,3=H)
+//! $7EFE/F 8K PRG bank 2 ($C000-$DFFF; $E000 fixed -1)     R=3 ($81): PRG outer 32K bank D7:0 (left-shifted 1 for 16K)
+//! $7F00..$7FFF R/W: 128 B internal RAM (mirrored at $7F80) when permission == $A3; else open bus
+//! ```
+//!
+//! # Behaviour and quirks
+//!
+//! ## 1. Bandai FCG family and `X24C01`/`X24C02` EEPROM (`Mappers 16, 153, 159`)
+//!
+//! 1. **EEPROM protocol reuse (`TopEmu policy` \[13], `consensus` \[1]\[2]\[4]).**
+//!    - Do **not** duplicate the generic Xicor `X24C01`/`X24C02` I²C serial
+//!      protocol in NES board code. Reuse `crates/top-cart/src/eeprom.rs`
+//!      (`Part::X24c01` 128 B with 7-bit address + R/W first byte and 4-byte
+//!      page writes; `Part::X24c02` 256 B with `1010` + 3-bit device select
+//!      `straps = 0` + R/W byte, 8-bit word address, and 4-byte page writes;
+//!      5 ms typical write cycle scheduled in emulated `M2` ticks via
+//!      `Eeprom::new(part, ..., ticks_per_ms)` and `Serial::lines`/`advance`)
+//!      \[13]\[14].
+//!    - **Bandai `$800D` pin wiring (`consensus` \[1]\[2]\[4], `U-1148`):**
+//!      Writes to `$800D` (mirrored across `$8000–$FFFF` via `addr & $000F == $0D`)
+//!      drive the I²C pins as:
+//!      - `bit 5` (`$20`): host `SCL` clock line (`0` = low, `1` = high),
+//!      - `bit 6` (`$40`): host `SDA` data output (`0` = low, `1` = released/high),
+//!      - `bit 7` (`$80`): direction / output enable (`OE`) documented on
+//!        `LZ93D50` silicon (`1` = read / Hi-Z host SDA so the EEPROM can drive
+//!        SDA; `0` = write / host drives SDA from bit 6) \[4]. Both Mesen2
+//!        (`BandaiFcg.h:229-236`) and ares (`bandai-lz93d50.cpp:82-88`) ignore
+//!        bit 7 and pass `(bit 5, bit 6)` directly to an open-drain I²C line
+//!        model (where Bandai games set bit 6 = `1` while reading, releasing
+//!        SDA). TopEmu feeds `scl = bit 5` and `sda = if bit 7 != 0 { true }
+//!        else { bit 6 != 0 }` into `eeprom::Serial::lines` so both open-drain
+//!        bit-6-high reads and explicit bit-7 Hi-Z reads work cleanly (`U-1148`).
+//!    - **`$6000–$7FFF` readback (`consensus` \[1]\[2]\[4], `U-1148`):** On
+//!      EEPROM-equipped `LZ93D50` boards (`16.5` with `256 B` NVRAM, `159`
+//!      with `128 B` NVRAM), reading any address in `$6000–$7FFF` returns
+//!      `Partial { value: u8::from(eeprom.line()) << 4, mask: 0x10 }`, driving
+//!      **bit 4** with the open-drain SDA line level (`1` = high/idle, `0` =
+//!      pulled low by EEPROM ACK or 0-bit) and leaving bits `7..5` and `3..0`
+//!      at CPU open bus (matching ares `bandai-lz93d50.cpp:45-47`; note Mesen2
+//!      `BandaiFcg.h:156` masks open bus with `$E7`, additionally zeroing bit 3
+//!      which belongs to Mapper 157's Datach barcode reader — tracked in
+//!      `U-1148`). When no EEPROM is populated (`16.4` or `16.5` with
+//!      `prg_nvram_bytes == 0`), `$6000–$7FFF` returns `OpenBus`.
+//!    - **`X24C01` bit order (`hw-measured` \[4]\[14], divergence `U-1148`):**
+//!      Physical Xicor `X24C01` silicon is **MSB-first** (`A6..A0, R/W`,
+//!      `D7..D0`), matching `crates/top-cart/src/eeprom.rs:64,281-282,319-322`
+//!      and ares (`m24c.cpp:100-124`) \[2]\[13]\[14]. Mesen2 (`Eeprom24C01.h:11-26`)
+//!      shifts `X24C01` **LSB-first** because Bandai's Famicom software routines
+//!      clock single-byte accesses LSB-first (which on real MSB-first silicon
+//!      simply permutes the 128 addresses and reverses bits within each stored
+//!      byte transparently for single-byte operations) \[1]\[4]. TopEmu reuses
+//!      `eeprom.rs`'s real-silicon MSB-first `Part::X24c01` (`U-1148` records
+//!      the `.eeprom128` file-layout interoperability difference vs Mesen2).
+//!    - **Durable EEPROM persistence key (`TopEmu policy` \[10]\[12]):**
+//!      Battery-backed `X24C01` (`128 B`) and `X24C02` (`256 B`) arrays use
+//!      `SaveKey` with `(payload_sha256, mapper, submapper, aperture_start =
+//!      0x6000, aperture_bytes = 0x2000, bytes = 128 | 256)` and flush strictly
+//!      on confirmed committed frames (never from speculative run-ahead/rewind).
+//!
+//! 2. **Mapper 16 submappers (`4`, `5`, and legacy `0`) (`consensus` \[1]\[2]\[4]).**
+//!    - **Submapper `4` (`FCG-1` / `FCG-2`):** Registers decode strictly in
+//!      `$6000–$7FFF` (`addr & $000F`, writes to `$8000–$FFFF` ignored); **no**
+//!      EEPROM (`$6000–$7FFF` reads return `OpenBus`); **no** separate IRQ
+//!      reload latch — writes to `+$0B` and `+$0C` modify `irq_counter`
+//!      directly, and writes to `+$0A` set `irq_enabled = val & 1` and clear
+//!      `/IRQ` **without** modifying `irq_counter` (`BandaiFcg.h:83-85,193-222`,
+//!      `bandai-fcg.cpp:29-48`) \[1]\[2]\[4].
+//!    - **Submapper `5` (`LZ93D50`):** Registers decode strictly in
+//!      `$8000–$FFFF` (`addr & $000F`, writes to `$6000–$7FFF` ignored);
+//!      optional `256 B` `X24C02` EEPROM populated iff NES 2.0 `prg_nvram_bytes
+//!      == 256` (or `battery == true` in iNES 1.0); **latched** IRQ — writes
+//!      to `+$0B`/`+$0C` modify `irq_latch`, and writes to `+$0A` copy
+//!      `irq_counter = irq_latch`, set `irq_enabled = val & 1`, and clear
+//!      `/IRQ` (`BandaiFcg.h:67-70,86-88,193-222`, `bandai-lz93d50.cpp:61-89`)
+//!      \[1]\[2]\[4].
+//!    - **Submapper `0` (legacy iNES 1.0 ambiguity policy, tagged `Inferred`):**
+//!      Accept register writes across **both** `$6000–$7FFF` and `$8000–$FFFF`,
+//!      use `LZ93D50` latched IRQ semantics (`$800A`/`$600A` copies latch to
+//!      counter), and attach a `256 B` `X24C02` EEPROM (matching Mesen2
+//!      `BandaiFcg.h:68-71,82-88` and ares `mia/medium/famicom.cpp:307-312`).
+//!      Always tag resolved submapper `0` provenance as `Inferred` so NES 2.0
+//!      submappers `4` and `5` remain authoritative \[1]\[10].
+//!    - **PRG / CHR / Mirroring (`16` & `159`):** `$8000–$BFFF` = 4-bit 16 KiB
+//!      PRG bank (`+$08` bits `3..0`), `$C000–$FFFF` fixed to bank `$0F` (last
+//!      16 KiB bank of up to 256 KiB); eight 1 KiB CHR-ROM banks (`+$00..+$07`,
+//!      8-bit -> up to 256 KiB); mirroring `+$09` bits `1..0` (`0` = V, `1` = H,
+//!      `2` = 1A, `3` = 1B); **no bus conflicts** \[1]\[2].
+//!    - **16-bit `M2` IRQ clocking (`single-source (Mesen2)` \[1], `U-1148`):**
+//!      On every `M2` cycle while `irq_enabled == true`: if `irq_counter == 0`,
+//!      assert `/IRQ`, then decrement `irq_counter = irq_counter.wrapping_sub(1)`
+//!      keeping `irq_enabled == true` (so the counter wraps to `$FFFF` and
+//!      continues counting, `BandaiFcg.h:129-139`). Compare ares
+//!      (`bandai-fcg.cpp:15-21`, `bandai-lz93d50.cpp:33-40`), which checks
+//!      `--irqCounter == 0xFFFF` and clears `irqEnable = false`. TopEmu adopts
+//!      Mesen2 as baseline and tracks continuous-wrap vs auto-stop in `U-1148`.
+//!
+//! 3. **Mapper 159 (`LZ93D50` + `X24C01`, `consensus` \[1]\[2]\[4]).**
+//!    - Identical to Mapper `16` submapper `5` (`$8000–$FFFF` register writes,
+//!      latched `M2` IRQ, 256 KiB PRG, 256 KiB CHR, no bus conflicts) except
+//!      the serial EEPROM is a `128 B` `Xicor X24C01` (`Part::X24c01`)
+//!      (`BandaiFcg.h:59-61,73-81`, `mia/medium/famicom.cpp:682-687`) \[1]\[2].
+//!
+//! 4. **Mapper 153 (`LZ93D50` + `8 KiB` PRG-RAM + outer PRG bit, `consensus` \[1]\[2]\[4], `U-1148`).**
+//!    - Used by *Famicom Jump II: Saikyou no 7 Nin* (`512 KiB` PRG-ROM + `8 KiB`
+//!      CHR-RAM + `8 KiB` battery-backed PRG-RAM).
+//!    - Registers decode strictly in `$8000–$FFFF` (`addr & $000F`); `$6000–$7FFF`
+//!      maps `8 KiB` PRG-RAM/PRG-NVRAM gated by **`$800D` bit 5** (`1` = R/W,
+//!      `0` = disabled / `OpenBus`) (`BandaiFcg.h:76-78,225-227`,
+//!      `bandai-lz93d50.cpp:43-45,56-59,87`) \[1]\[2].
+//!    - **Outer PRG bit (`PRG A18`):** CHR-RAM is fixed `8 KiB` at
+//!      `$0000–$1FFF`. On hardware, the `LZ93D50` CHR bank output pin (`CHR
+//!      A10` selected during PPU `$0000–$0FFF` via `$8000–$8003` bit 0) drives
+//!      `PRG A18`, selecting the lower or upper `256 KiB` half for **both**
+//!      `$8000–$BFFF` (`(outer << 4) | prg_page`) and `$C000–$FFFF`
+//!      (`(outer << 4) | $0F`) \[2]\[4]. Notice ares (`bandai-lz93d50.cpp:52,63-66`)
+//!      ORs bit 0 of `$8000–$8003`, whereas Mesen2 (`BandaiFcg.h:165-171`) ORs
+//!      bit 0 of all eight `$8000–$8007`. TopEmu adopts Mesen2's `$8000–$8007`
+//!      OR baseline for retail compatibility and records the exact PPU-muxed
+//!      pin behaviour in `U-1148`.
+//!    - Latched `M2` IRQ identical to Mapper `16.5`; no bus conflicts.
+//!
+//! ## 2. Corpus-pinned `Holy Mapperel` v0.02 tier-2 boards (`118`, `119`, `180`, `78`, `28`)
+//!
+//! 1. **Mapper 118 — `TxSROM` (`TKSROM` / `TLSROM`, `consensus` \[1]\[2]\[6]\[9], `U-1181`).**
+//!    - Identical to `MMC3` (Mapper `4` submapper `0`: PRG/CHR banking, `A12`
+//!      filtered scanline IRQ, optional `8 KiB` `$6000–$7FFF` PRG-RAM with
+//!      `$A001` enable/write-protect on `TKSROM`, no bus conflicts) **except**
+//!      `MMC3` `$A000` mirroring is ignored and `MMC3`'s `CHR A17` output pin
+//!      (bit 7 of the active CHR bank register) is physically wired directly
+//!      to `CIRAM A10` (`TxSRom.h:8-40`, `hvc-txrom.cpp:167-180`) \[1]\[2]\[6]:
+//!      - When `$8000.7 == 0` (`CHR mode 0`): `R0.7` drives nametables `0` and
+//!        `1` (`$2000–$27FF`), `R1.7` drives nametables `2` and `3`
+//!        (`$2800–$2FFF`).
+//!      - When `$8000.7 == 1` (`CHR mode 1`): `R2.7`, `R3.7`, `R4.7`, and
+//!        `R5.7` independently drive nametables `0`, `1`, `2`, and `3`
+//!        (`$2000`, `$2400`, `$2800`, `$2C00`).
+//!    - **Live `$8000.7` recomputation (`hw-measured` \[2]\[6], `U-1181`):**
+//!      Because `CHR A17 -> CIRAM A10` is combinational PCB wiring, toggling
+//!      `$8000.7` immediately switches which registers (`R0/R1` vs `R2–R5`)
+//!      drive `CIRAM A10` (matching ares `hvc-txrom.cpp:167-180`; compare
+//!      Mesen2 `TxSRom.h:15-37`, which only refreshes nametable bindings on
+//!      `$8001` writes). CHR-ROM addressing uses bits `6..0` (`128 KiB` max).
+//!    - **Corpus fixture:** `M118_P128K_C64K.nes` (`corpus/testroms/nes.sha256:12`,
+//!      SHA-256 `a8439589f83ae14c66c53dbfea3b139c6b9dd7f22b44ec24108b0655e0979cfd`) \[9].
+//!
+//! 2. **Mapper 119 — `TQROM` (`consensus` \[1]\[2]\[6]).**
+//!    - Identical to `MMC3` (Mapper `4` submapper `0`: PRG/CHR banking, `$A000`
+//!      V/H mirroring, `A12` filtered scanline IRQ, no PRG-RAM, no bus
+//!      conflicts) **except** `CHR` bank bit 6 (`$40`) selects between `CHR-ROM`
+//!      and `8 KiB` `CHR-RAM` on every 1 KiB CHR slot (`MMC3_ChrRam.h:15-23`,
+//!      `hvc-txrom.cpp:193-197,216-220`) \[1]\[2]\[6]:
+//!      - `bank & $40 == 0`: select 1 KiB page `bank & $3F` from `CHR-ROM`
+//!        (max `64 KiB`); PPU writes ignored.
+//!      - `bank & $40 != 0`: select 1 KiB page `bank & $07` from `8 KiB`
+//!        `CHR-RAM`; PPU reads and writes both reach `CHR-RAM`.
+//!    - **Corpus note:** `M119` is **not** present in `corpus/testroms/nes.sha256`
+//!      (verified across lines `1–148`); `NES-TQROM` UNIF mapping is already
+//!      listed in `crates/top-cart/src/nes/loader.rs:693,752` and requires
+//!      authored unit tests in `#848` \[9]\[10].
+//!
+//! 3. **Mapper 180 — `HVC-UNROM` inverted / `UNROMA` (*Crazy Climber*, `consensus` \[1]\[2]\[5]\[9]).**
+//!    - Discrete `74HC161` + `74HC08` (`AND`) variant of `UxROM`:
+//!      - `$8000–$BFFF`: permanently fixed to 16 KiB PRG bank `0`.
+//!      - `$C000–$FFFF`: switchable 16 KiB PRG bank selected by write to
+//!        `$8000–$FFFF` bits `2..0` (`value & $07`, up to 128 KiB; extend
+//!        modulo PRG bank count for oversize) (`UnRom_180.h:10-20`,
+//!        `hvc-uxrom.cpp:42-55`) \[1]\[2].
+//!      - Note PCB naming: Mapper `180` is `HVC-UNROM` with `74HC08` (`HVC-UNROMA`
+//!        in ares), distinct from Mapper `94` (`HVC-UN1ROM`, *Senjou no Ookami*).
+//!    - Fixed `8 KiB` CHR-RAM (or CHR-ROM if present), hardwired H/V mirroring,
+//!      no PRG-RAM, no IRQ.
+//!    - **Bus conflicts:** Original `HVC-UNROM` (`74HC08`) has bus conflicts;
+//!      both Mesen2 (`UnRom_180.h:1-22`) and ares (`hvc-uxrom.cpp:48-55`) omit
+//!      conflicts by default. Follow `S-NES-BOARD` submapper convention:
+//!      submapper `1` = no conflicts, submapper `2` = bitwise `AND` conflicts,
+//!      submapper `0` = no conflicts (`Inferred`, `U-1143`) \[5]\[10].
+//!    - **Corpus fixtures:** `M180_P128K_CR8K_H.nes` (`corpus/testroms/nes.sha256:15`,
+//!      SHA-256 `211c02ee86c90992fd89404874fa81c0c6c2091b98e81498275e7981d721521b`)
+//!      and `M180_P128K_H.nes` (`corpus/testroms/nes.sha256:16`, SHA-256
+//!      `2ebb89ca58dab86a1898689397224e0ad30fd9d4b2f3c63ea6500ad3b43c489f`) \[9].
+//!
+//! 4. **Mapper 78 — Irem `IF-12` (`Holy Diver`) vs Jaleco `JF-16` (`Cosmo Carrier`) (`consensus` \[1]\[2]\[5]\[9]).**
+//!    - Single register at `$8000–$FFFF` with **bitwise `AND` bus conflicts**
+//!      (`JalecoJf16.h:9,20-29`, `jaleco-jf16.cpp:36-47`) \[1]\[2]\[5]:
+//!      - Bits `2..0`: 16 KiB PRG-ROM bank at `$8000–$BFFF` (`$C000–$FFFF`
+//!        permanently fixed to last 16 KiB bank `-1`; max 128 KiB).
+//!      - Bits `7..4`: 8 KiB CHR-ROM bank at `$0000–$1FFF` (max 128 KiB).
+//!      - Bit `3` (`$08`): Mirroring select, differentiated by NES 2.0
+//!        submapper \[5]:
+//!        - **Submapper `1` (`JALECO-JF-16`, *Uchuusen: Cosmo Carrier*):**
+//!          `0` = 1-screen A (`$2000`), `1` = 1-screen B (`$2400`).
+//!        - **Submapper `3` (`IREM-IF-12`, *Holy Diver*):**
+//!          `0` = Horizontal (`CIRAM A10 = PPU A11`), `1` = Vertical
+//!          (`CIRAM A10 = PPU A10`).
+//!        - **Submapper `0` (legacy iNES 1.0, `Inferred`):** Default to
+//!          submapper `1` (`1A`/`1B`) unless iNES byte 6 bit 3 (`4-screen`
+//!          legacy convention for *Holy Diver*) or a verified hash correction
+//!          selects submapper `3` (`JalecoJf16.h:23-28`, `U-1143`) \[1]\[5].
+//!    - No PRG-RAM, no IRQ.
+//!    - **Corpus fixture:** `M78.3_P128K_C64K.nes` (`corpus/testroms/nes.sha256:43`,
+//!      SHA-256 `459f50efc839872599091e3b66c48b972716df773342b42f4f6e0cbd94c232f0`) \[9].
+//!
+//! 5. **Mapper 28 — `Action 53` multicart CPLD (`consensus` \[1]\[2]\[6]\[9], `U-1181`).**
+//!    - Two-port register interface, **no bus conflicts**, no PRG-RAM, no IRQ
+//!      (`Action53.h:22-91`, `action53.cpp:20-90`) \[1]\[2]\[6]:
+//!      - **`$5000–$5FFF` write (Register Select):** selects internal register
+//!        `reg = ((val & $80) >> 6) | (val & $01)` (`0` = `$00` CHR bank,
+//!        `1` = `$01` PRG inner bank, `2` = `$80` Mode, `3` = `$81` PRG outer bank).
+//!      - **`$8000–$FFFF` write (Register Data):** updates `regs[reg]`.
+//!    - **Mirroring (`regs[2]` bits `1..0`):** `0` = 1-screen A, `1` = 1-screen B,
+//!      `2` = Vertical, `3` = Horizontal. Whenever `regs[2] & 2 == 0`
+//!      (1-screen modes), writing `reg 0` or `reg 1` also updates the active
+//!      1-screen bit from `val.bit(4)` (`(val >> 4) & 1`), mimicking `AxROM`
+//!      single-write bank+nametable switches; writing `reg 2` updates the bit
+//!      from `val.bit(0)` (`Action53.h:37-48,84-90`, `action53.cpp:50-65`) \[1]\[2].
+//!    - **CHR banking:** `regs[0]` bits `1..0` select one of up to four 8 KiB
+//!      `CHR-RAM` (or `CHR-ROM`) banks (`8 KiB`..`32 KiB`, modulo actual CHR
+//!      size). Note ares (`action53.cpp:89`) forgets `characterBank << 13` on
+//!      `writeCHR`, a bug in ares `f14ca405`; both reads and writes must apply
+//!      `characterBank` (`Action53.h:56`) \[1].
+//!    - **PRG banking (up to `4 MiB` / `8 MiB`):** Let `game_size = (regs[2] >> 4) & 3`
+//!      (`0` = `32 KiB`, `1` = `64 KiB`, `2` = `128 KiB`, `3` = `256 KiB`),
+//!      `prg_mode = (regs[2] >> 2) & 3` (`0`/`1` = 32 KiB, `2` = fix `$8000`,
+//!      `3` = fix `$C000`), `outer16 = regs[3] << 1` (9-bit 16 KiB index),
+//!      `inner = regs[1] & $0F`, `inner_mask = (2 << game_size) - 1`
+//!      (`$01`, `$03`, `$07`, `$0F`), and `outer_mask = 0x1FF & !inner_mask`:
+//!      - **32 KiB modes (`prg_mode < 2`):**
+//!        `slot0 = (outer16 & outer_mask) | ((inner << 1) & inner_mask)`,
+//!        `slot1 = (outer16 & outer_mask) | (((inner << 1) | 1) & inner_mask)`.
+//!      - **16 KiB modes (`prg_mode == 2` fixes `$8000`, `prg_mode == 3` fixes `$C000`):**
+//!        fixed slot = `(outer16 & 0x1FE) | (prg_mode & 1)`,
+//!        switched slot = `(outer16 & outer_mask) | (inner & inner_mask)`
+//!        (`Action53.h:50-76`, `action53.cpp:24-37`) \[1]\[2]\[6].
+//!    - **Power-on (`U-1181`):** `$C000–$FFFF` MUST map the very last 16 KiB
+//!      bank (`-1`) on power-on so the multicart menu boots (`Action53.h:24`,
+//!      `action53.cpp:92-101`). TopEmu initializes `regs[3] = $FF`, `regs[2] = 0`
+//!      (mapping `$8000 = -2, $C000 = -1`, matching real Action 53 CPLD power-on
+//!      and ares `action53.cpp:96`, while noting Mesen2 initializes `_regs = 0`
+//!      and calls `SelectPrgPage(1, -1)`).
+//!    - **Corpus fixtures:** `M28_P512K.nes` (`corpus/testroms/nes.sha256:29`,
+//!      SHA-256 `6b0c4fb33dda383f4fd81320e60b4959415f2cdce92f9c7aebbf071e3dc6ec02`)
+//!      and `M28_P512K_CR32K.nes` (`corpus/testroms/nes.sha256:30`, SHA-256
+//!      `d06782c2a893049aad4832e914f0d921e3cd2af8ccf644f51ff76590c6f1ee49`) \[9].
+//!
+//! ## 3. Commercial licensed tier-2 boards by library share
+//!
+//! 1. **Mapper 18 — Jaleco `SS 88006` (`consensus` / `single-source (Mesen2)` \[1]\[2]\[6], `U-1180`).**
+//!    - **Decode:** `$8000–$FFFF` masked by `$F003`; low nibble `D3:0` only on
+//!      every register; no bus conflicts (`JalecoSs88006.h:106-153`,
+//!      `jaleco-jf23.cpp:73-105`) \[1]\[2].
+//!    - **PRG / CHR:** Three 8 KiB PRG banks (`$8000`, `$A000`, `$C000`, built
+//!      from paired low/high nibble writes; `$E000` fixed `-1`; 6-bit silicon
+//!      max `512 KiB`, Mesen2 permits 8-bit oversize up to `2 MiB`) and eight
+//!      1 KiB CHR-ROM banks (`$A000–$D003`, 8-bit -> `256 KiB`) \[1]\[2].
+//!    - **Mirroring:** `$F002` bits `1..0`: `0` = H, `1` = V, `2` = 1A, `3` = 1B.
+//!    - **PRG-RAM:** Optional `8 KiB` PRG-RAM/NVRAM at `$6000–$7FFF` (e.g.,
+//!      *Lord of King* / *Magic John*). Real `SS 88006` documents `$9002` RAM
+//!      enable/write-protect (`D0`/`D1`), omitted by both Mesen2 and ares;
+//!      keep RAM R/W when present pending hardware probe (`U-1180`) \[1]\[2]\[6].
+//!    - **Multi-width `M2` IRQ (`single-source (Mesen2)` \[1], `U-1180`):**
+//!      `$E000–$E003` load 4 nibbles of 16-bit `irq_reload`; `$F000` copies
+//!      all 16 bits into `irq_counter` and clears `/IRQ`; `$F001` clears `/IRQ`,
+//!      sets `irq_enabled = val & 1`, and priority-encodes counter width mask:
+//!      `bit 3 -> $000F` (4-bit), else `bit 2 -> $00FF` (8-bit), else
+//!      `bit 1 -> $0FFF` (12-bit), else `$FFFF` (16-bit) (`JalecoSs88006.h:14,137-146`;
+//!      note ares `jaleco-jf23.cpp:36-41,102` has a bug treating bits `3..1` as
+//!      an integer `0..3` so bit `3` yields case `4`). On every `M2` cycle while
+//!      enabled, decrement `sub = irq_counter & mask`: in Mesen2
+//!      (`JalecoSs88006.h:94-103`), if `--sub == 0` assert `/IRQ`, and write
+//!      `(irq_counter & !mask) | (sub & mask)` without reloading from
+//!      `irq_reload` (preserving upper bits). Compare ares
+//!      (`jaleco-jf23.cpp:33-42`), which triggers on `0 -> FFFF` and reloads
+//!      `irq_reload & mask`. TopEmu adopts Mesen2 as baseline (`U-1180`).
+//!    - **`$F003` speech:** Optional `uPD7756` ADPCM speech trigger is ignored
+//!      (silent) in tier-2 (`JalecoSs88006.h:151-153`, `jaleco-jf23.cpp:104`).
+//!
+//! 2. **Mapper 32 — Irem `G-101` (`consensus` \[1]\[2]\[5]).**
+//!    - **Decode (`addr & $F000`, `$B000–$BFFF` also uses `addr & $0007`):**
+//!      - `$8000–$8FFF`: 5-bit 8 KiB `prg0` (`value & $1F`, max `256 KiB`).
+//!      - `$A000–$AFFF`: 5-bit 8 KiB `prg1` (always mapped at `$A000–$BFFF`).
+//!      - `$9000–$9FFF`: `bit 0` = mirroring (`0` = V, `1` = H), `bit 1` =
+//!        `prg_mode` (`0`: `$8000=prg0, $C000=-2`; `1`: `$8000=-2, $C000=prg0`);
+//!        `$E000–$FFFF` always fixed `-1`.
+//!      - `$B000–$BFFF`: eight 1 KiB CHR banks selected by `addr & $0007`
+//!        (8-bit -> max `256 KiB`) (`IremG101.h:52-75`, `irem-g101.cpp:47-59`) \[1]\[2].
+//!    - **Submapper `1` (*Major League*, `IREM-G101A`, `hw-measured` \[2]\[5]):**
+//!      `CIRAM A10` is tied directly to a fixed 1-screen level (`ScreenAOnly`)
+//!      and `$9000` writes cannot alter mirroring or PRG mode (`prg_mode`
+//!      forced `0`, matching ares `irem-g101.cpp:54-64`; note Mesen2
+//!      `IremG101.h:60-66` forces `_prgMode = 0` but erroneously still executes
+//!      `SetMirroringType(...)` on `$9000` writes!).
+//!    - Optional `8 KiB` `$6000–$7FFF` PRG-RAM (always R/W when populated),
+//!      no IRQ, no bus conflicts.
+//!
+//! 3. **Mappers 33 & 48 — Taito `TC0190` and `TC0690` (`consensus` / `single-source (Mesen2)` \[1]\[2]\[6], `U-1149`).**
+//!    - **Mapper 33 (`TC0190`, `consensus` \[1]\[2]):** Decode `addr & $A003`.
+//!      `$8000` bits `5..0` -> 8 KiB PRG at `$8000` and bit `6` -> mirroring
+//!      (`0` = V, `1` = H); `$8001` bits `5..0` -> 8 KiB PRG at `$A000`;
+//!      `$C000 = -2`, `$E000 = -1` (max `512 KiB` PRG). `$8002`/`$8003` ->
+//!      two 2 KiB CHR banks (`bank << 1`, max `512 KiB` CHR); `$A000–$A003` ->
+//!      four 1 KiB CHR banks at `$1000–$1FFF`. **No IRQ**, no PRG-RAM, no bus
+//!      conflicts (`TaitoTc0190.h:16-39`, `taito-tc0190.cpp:28-56`) \[1]\[2].
+//!    - **Mapper 48 (`TC0690`, `single-source (Mesen2)` \[1], `U-1149`):**
+//!      Decode `addr & $E003`. Identical PRG/CHR banking to `TC0190`, **except**
+//!      mirroring moves from `$8000.6` to **`$E000.6`** (`0` = V, `1` = H),
+//!      and `$C000–$C003` implement an inverted `MMC3`-like `A12` scanline IRQ
+//!      with delayed assertion (`TaitoTc0690.h:26-92`, `taito-tc0690.cpp:15-78`) \[1]\[2]:
+//!      - `$C000`: sets `irq_reload = (value ^ $FF) + (submapper == 1 ? 1 : 0)`
+//!        and clears `/IRQ` (Mesen2; ares uses `~value` without clearing `/IRQ`).
+//!      - `$C001`: clears `irq_counter = 0`, sets `irq_reload_pending = true`,
+//!        and clears `/IRQ` (Mesen2).
+//!      - `$C002`: enables IRQ; `$C003`: disables and clears `/IRQ`.
+//!      - **Delayed assertion (`U-1149`):** When the `A12` rising-edge counter
+//!        (observed via `observe_ppu_addr` with `MMC3` M2-low filtering) hits
+//!        `0` while enabled, start an `M2` countdown `irq_delay` before
+//!        asserting `/IRQ`: `6` M2 cycles for submapper `1` (*The Jetsons*) vs
+//!        `22` M2 cycles for submapper `0` (*The Flintstones* / *Captain Saver*)
+//!        in Mesen2 (`TaitoTc0690.h:30-42`; compare ares `taito-tc0690.cpp:29`
+//!        fixed `6` M2 cycles and missing `observe_ppu_addr`). TopEmu adopts
+//!        Mesen2 as baseline and tracks silicon capture of `TC0690` /
+//!        `TC0190+PAL16R4` delay in `U-1149`. No PRG-RAM, no bus conflicts.
+//!
+//! 4. **Mapper 64 — Tengen `RAMBO-1` (`consensus` / `single-source (Mesen2)` \[1]\[2]\[6], `U-1149`).**
+//!    - **Decode:** `$8000–$FFFF` masked by `$E001`; no PRG-RAM; no bus
+//!      conflicts (`Rambo1.h:126-163`, `tengen-80003x.cpp:61-101`) \[1]\[2].
+//!    - **PRG banking (8 KiB slots, `$E000` fixed `-1`, max `256 KiB` / 5-bit,
+//!      8-bit oversize):** `$8000` bit `6` (`P`) rotates three switchable banks
+//!      (`R6`, `R7`, `RF` = reg `15`):
+//!      - `P == 0`: `$8000 = R6`, `$A000 = R7`, `$C000 = RF`, `$E000 = -1`.
+//!      - `P == 1`: `$8000 = RF`, `$A000 = R6`, `$C000 = R7`, `$E000 = -1`
+//!        (`Rambo1.h:97-105`; note ares `tengen-80003x.cpp:52-55` has a bug
+//!        keeping `R7` at `$A000` like `MMC3` instead of rotating `RF, R6, R7`).
+//!    - **CHR banking (`$8000` bit `7` = `C` A12 invert `^ 4`, bit `5` = `K`
+//!      full 1 KiB mode):**
+//!      - `K == 0`: slots `(0,1)^inv = (R0 & $FE, R0 | 1)` (note Mesen2
+//!        `Rambo1.h:108,120` uses `R0, R0+1` without masking bit 0; ares
+//!        `tengen-80003x.cpp:109-110` masks `& $FE`, tracked in `U-1149`),
+//!        `(2,3)^inv = (R1 & $FE, R1 | 1)`, `(4..7)^inv = R2..R5`.
+//!      - `K == 1`: eight independent 1 KiB slots: `(0,1,2,3)^inv = R0, R8, R1,
+//!        R9` and `(4,5,6,7)^inv = R2, R3, R4, R5`.
+//!      - Recompute PRG/CHR mappings immediately on **both** `$8000` and `$8001`
+//!        writes (hardware behaviour matching ares `tengen-80003x.cpp:64-68`;
+//!        Mesen2 `Rambo1.h:126-133` only calls `UpdateState()` on `$8001`).
+//!    - **Mirroring:** `$A000` bit `0`: `0` = V, `1` = H.
+//!    - **Dual-mode IRQ (`$C000`, `$C001`, `$E000`, `$E001`, `single-source (Mesen2)` \[1], `U-1149`):**
+//!      - `$C000`: 8-bit `irq_reload`.
+//!      - `$C001`: `bit 0` selects mode (`0` = PPU `A12` rising edge filtered by
+//!        `> 30` PPU dots in Mesen2 `Rambo1.h:169` / `A12Watcher.h:26-52`, `1` =
+//!        CPU `M2 ÷ 4` prescaler), schedules `need_reload = true`, resets
+//!        `cpu_div4 = 0` when entering cycle mode, and when switching from cycle
+//!        mode (`1`) to A12 mode (`0`) arms `force_clock = true` so the next
+//!        `÷4` tick executes the pending reload (*Skull & Crossbones*,
+//!        `Rambo1.h:66-73,145-154`) \[1].
+//!      - **Clock step (`Rambo1.h:75-92`):** If `need_reload`, load `irq_counter =
+//!        irq_reload + (irq_reload <= 1 ? 1 : 2)` (*Hard Drivin'*) and clear
+//!        `need_reload`; else if `irq_counter == 0`, load `irq_reload + 1`.
+//!        Decrement `irq_counter`; when `irq_counter == 0 && irq_enabled`, arm
+//!        `irq_delay = 2` M2 cycles (A12 mode) or `1` M2 cycle (CPU÷4 mode)
+//!        before asserting `/IRQ`. `$E000` disables and clears `/IRQ`; `$E001`
+//!        enables IRQ. TopEmu adopts Mesen2 as baseline and tracks silicon
+//!        prescaler-17 / `| 1` findings in `U-1149`.
+//!
+//! 5. **Mapper 65 — Irem `H3001` (`single-source (Mesen2)` \[1], compare \[2]\[6], `U-1180`).**
+//!    - **Registers (exact address decode in Mesen2 `IremH3001.h:49-78` and ares
+//!      `irem-h3001.cpp:36-60`):**
+//!      - `$8000`, `$A000`, `$C000`: three independent 8 KiB PRG-ROM banks at
+//!        `$8000`, `$A000`, `$C000` (`$E000` fixed `-1`, max `512 KiB`; power-on
+//!        banks `0`, `1`, `$FE`, `-1`, `IremH3001.h:20-25`). Note ares
+//!        (`irem-h3001.cpp:25-60`) omits `$C000` and instead implements `$9000`
+//!        bit 7 PRG swap mode (`U-1180`).
+//!      - `$B000–$B007`: eight 1 KiB CHR-ROM banks (max `256 KiB`).
+//!      - `$9001`: bit `7` selects mirroring (`0` = V, `1` = H; ares also
+//!        decodes bit `6` = `1` as 1-screen A, tracked in `U-1180`).
+//!      - **16-bit one-shot `M2` IRQ (`$9003–$9006`):** `$9005` = reload high
+//!        byte, `$9006` = reload low byte (big-endian); `$9004` copies
+//!        `irq_counter = irq_reload` and clears `/IRQ`; `$9003` sets
+//!        `irq_enabled = (val & $80) != 0` and clears `/IRQ`. On each `M2`
+//!        cycle while `irq_enabled == true`: decrement `irq_counter`; when it
+//!        reaches `0`, assert `/IRQ` and stop (`irq_enabled = false` in Mesen2
+//!        `IremH3001.h:39-46`; compare ares `irem-h3001.cpp:15-17` guarding
+//!        `irqCounter != 0`). No PRG-RAM, no bus conflicts.
+//!
+//! 6. **Mapper 68 — `Sunsoft-4` (`consensus` \[1]\[2]\[6], `U-1181`).**
+//!    - **Decode:** `$8000–$FFFF` masked by `$F000`; no IRQ, no bus conflicts
+//!      (`Sunsoft4.h:106-146`, `sunsoft-4.cpp:59-74`) \[1]\[2].
+//!    - **CHR & ROM nametables:** `$8000–$B000` select four 2 KiB CHR-ROM banks
+//!      (max `512 KiB`). `$C000` and `$D000` set two 1 KiB nametable CHR-ROM
+//!      banks with bit 7 forced high (`(val & $7F) | $80`, selecting from the
+//!      upper `128 KiB` of a `256 KiB` CHR-ROM). `$E000` sets mirroring in bits
+//!      `1..0` (`0` = V, `1` = H, `2` = 1A, `3` = 1B) and ROM-nametable enable
+//!      in bit `4`: when `bit 4 == 1`, PPU reads in `$2000–$3EFF` route through
+//!      the active mirroring quadrant select (`0` or `1`) into `CHR-ROM` bank
+//!      `nt_reg[0..1]` instead of `CIRAM`, and PPU writes to `$2000–$3EFF` are
+//!      ignored (unless CHR-RAM is present) (`Sunsoft4.h:17-36`,
+//!      `sunsoft-4.cpp:86-112`) \[1]\[2].
+//!    - **PRG & WRAM (`$F000`):** Bits `2..0` select 16 KiB internal PRG bank
+//!      at `$8000–$BFFF` (`$C000–$FFFF` fixed to bank `7`, last internal bank);
+//!      bit `4` enables `8 KiB` PRG-RAM/NVRAM at `$6000–$7FFF` (`0` = `OpenBus`,
+//!      `1` = R/W).
+//!    - **Submapper `1` (*Nantettatte!! Baseball* external `NTB-ROM`, `U-1181`):**
+//!      When PRG-ROM exceeds `128 KiB` and `$F000` bit `3` == `0`, `$8000–$BFFF`
+//!      maps the external sub-cartridge PRG bank (`0x08 | ((val & 7) % ext_pages)`)
+//!      **only** while `licensing_timer > 0` (otherwise returns `OpenBus`).
+//!      Writing `$6000–$7FFF` reloads `licensing_timer = 107_520` (`1024 * 105`)
+//!      `M2` cycles, which decrements by `1` per `M2` cycle (`Sunsoft4.h:76-104,132-144`,
+//!      `sunsoft-4.cpp:25-65`) \[1]\[2]. Note Mesen2 (`Sunsoft4.h:59-68`) omits
+//!      `_licensingTimer` from savestates; TopEmu MUST persist `licensing_timer`
+//!      in `NESC`.
+//!
+//! 7. **Mappers 70 & 152 — Bandai `74x161/161/32` (`consensus` \[2]\[6], Mesen2 hack rejected).**
+//!    - Single register at `$8000–$FFFF` with **bitwise `AND` bus conflicts** on
+//!      real PCBs (`bandai-74161.cpp:32-44`, `Bandai74161_7432.h:24-40`) \[1]\[2]\[6]:
+//!      - Bits `6..4`: 16 KiB PRG-ROM bank at `$8000–$BFFF` (`$C000–$FFFF` fixed
+//!        to last bank `-1`, max `128 KiB`).
+//!      - Bits `3..0`: 8 KiB CHR-ROM bank at `$0000–$1FFF` (max `128 KiB`).
+//!    - **Mirroring:**
+//!      - **Mapper `70` (`BANDAI-74161`):** Hardwired H/V solder pads from
+//!        header/correction; bit `7` is ignored. (TopEmu explicitly **rejects**
+//!        Mesen2 `Bandai74161_7432.h:20,26-34`'s forced-Vertical and dynamic
+//!        bit-7 heuristic hack; bad headers are handled via ADR-0015 hash
+//!        corrections.)
+//!      - **Mapper `152` (`BANDAI-74161A`):** Bit `7` selects 1-screen mirroring
+//!        (`0` = 1-screen A, `1` = 1-screen B).
+//!    - No PRG-RAM, no IRQ.
+//!
+//! 8. **Mapper 75 — Konami `VRC1` (`consensus` \[1]\[2]\[6]).**
+//!    - Decode `addr & $F000`; no PRG-RAM, no IRQ, no bus conflicts
+//!      (`VRC1.h:32-64`, `konami-vrc1.cpp:33-58`) \[1]\[2]:
+//!      - `$8000`, `$A000`, `$C000`: three 8 KiB PRG-ROM banks (`$E000` fixed
+//!        `-1`; 4-bit `128 KiB` on silicon, Mesen2 supports 8-bit oversize).
+//!      - `$9000`: bit `0` = mirroring (`0` = V, `1` = H; ignored if 4-screen
+//!        VRAM wired), bit `1` = `chr0` bit `4` (`$10`), bit `2` = `chr1` bit `4`.
+//!      - `$E000`: `chr0` low nibble bits `3..0` (4 KiB CHR bank at `$0000–$0FFF`).
+//!      - `$F000`: `chr1` low nibble bits `3..0` (4 KiB CHR bank at `$1000–$1FFF`;
+//!        5-bit combined -> max `128 KiB` CHR).
+//!
+//! 9. **Mappers 79 & 113 — AVE `NINA-03`/`NINA-06` and HES multicart (`consensus` \[1]\[2]\[6]).**
+//!    - **Decode:** `$4100–$5FFF` where `(addr & $E100) == $4100` (i.e., `A15=0`,
+//!      `A14=1`, `A13=0`, `A8=1`); no PRG-RAM, no IRQ, **no bus conflicts**
+//!      (`Nina03_06.h:12-35`, `ave-nina-06.cpp:31-36`) \[1]\[2].
+//!    - **Mapper `79` (`NINA-03`/`NINA-06`):** `bit 3` selects 32 KiB PRG-ROM
+//!      bank (`0..1`, max `64 KiB`); bits `2..0` select 8 KiB CHR-ROM bank
+//!      (`0..7`, max `64 KiB`); hardwired H/V mirroring.
+//!    - **Mapper `113` (`HES` / *Mindblower Pak*):** Bits `5..3` select 32 KiB
+//!      PRG-ROM bank (`0..7`, max `256 KiB`); `(val & $07) | ((val >> 3) & $08)`
+//!      selects 4-bit 8 KiB CHR-ROM bank (`0..15`, max `128 KiB`); `bit 7`
+//!      selects mirroring (`0` = H, `1` = V) (`Nina03_06.h:25-30`) \[1]\[6].
+//!
+//! 10. **Mappers 80 & 207 — Taito `X1-005` and `X1-005A` (`consensus` / `single-source (Mesen2)` \[1]\[2]\[6], `U-1181`).**
+//!     - **Decode:** Exact addresses `$7EF0–$7EFF` (pairs `$7EF6/7`..`$7EFE/F`
+//!       mirror across odd/even); no IRQ, no bus conflicts (`TaitoX1005.h:18-100`,
+//!       `taito-x1-005.cpp:28-84`) \[1]\[2].
+//!     - **PRG banking:** `$7EFA/B`, `$7EFC/D`, `$7EFE/F` select three 8 KiB
+//!       PRG-ROM banks (`$8000`, `$A000`, `$C000`; `$E000` fixed `-1`; 6-bit
+//!       silicon max `512 KiB`, 8-bit oversize).
+//!     - **CHR banking:** `$7EF0`/`$7EF1` select two 2 KiB CHR-ROM banks at
+//!       `$0000–$07FF` and `$0800–$0FFF` (hardware ignores bit 0: `val & $FE`,
+//!       matching ares `taito-x1-005.cpp:54,69-70`; note Mesen2 `TaitoX1005.h:51-61`
+//!       omits `& $FE`, tracked in `U-1181`); `$7EF2–$7EF5` select four 1 KiB
+//!       CHR-ROM banks at `$1000–$1FFF` (max `256 KiB` CHR on M80, `128 KiB` on
+//!       M207 where bit 7 drives mirroring).
+//!     - **Mirroring:**
+//!       - **Mapper `80` (`X1-005`):** `$7EF6`/`$7EF7` bit `0`: `0` = H, `1` = V.
+//!       - **Mapper `207` (`X1-005A`, *Fudou Myouou Den*):** `$7EF6`/`$7EF7` is
+//!         ignored; `$7EF0` bit `7` drives `CIRAM A10` for nametables `0` and
+//!         `1` (`$2000–$27FF`, PPU `A11 == 0`) and `$7EF1` bit `7` drives
+//!         `CIRAM A10` for nametables `2` and `3` (`$2800–$2FFF`, PPU `A11 == 1`)
+//!         (`TaitoX1005.h:53-65`; note ares `taito-x1-005.cpp:80-81` has a bug
+//!         indexing `address >> 12 & 1` instead of `A11`).
+//!     - **128-byte internal RAM (`$7F00–$7FFF`):** Native `128 B` internal RAM
+//!       mirrored twice across `$7F00–$7F7F` and `$7F80–$7FFF` (`addr & $7F`).
+//!       Accessible (R/W) **only** when `$7EF8`/`$7EF9` holds exact magic key
+//!       **`$A3`**; any other value disables `$7F00–$7FFF` (`OpenBus` on read,
+//!       writes ignored) (`TaitoX1005.h:12,38-46,82-85`, `taito-x1-005.cpp:31-34,47-50,61`)
+//!       \[1]\[2]. Battery-backed when `battery == true` (`128 B` `SaveKey` at
+//!       aperture `$7F00`, length `$0100`, capacity `128 B`).
+//!
+//! 11. **Mappers 87 & 140 — Jaleco `JF-05..10` and `JF-11`/`JF-14` (`consensus` \[1]\[2]\[6]).**
+//!     - **Decode:** Writes to `$6000–$7FFF` (no PRG-RAM, no IRQ, **no bus
+//!       conflicts** because registers sit outside ROM space); hardwired H/V
+//!       mirroring (`JalecoJfxx.h:11-31`, `JalecoJf11_14.h:8-24`,
+//!       `jaleco-jf05.cpp:25-32`, `jaleco-jf11.cpp:34-46`) \[1]\[2].
+//!     - **Mapper `87` (`JF-05..10`):** Fixed `16 KiB`/`32 KiB` PRG-ROM; 8 KiB
+//!       CHR-ROM bank selected with **swapped low two bits**:
+//!       `((value & $01) << 1) | ((value & $02) >> 1)` (max `32 KiB` CHR).
+//!     - **Mapper `140` (`JF-11`/`JF-14`):** Bits `5..4` select 32 KiB PRG-ROM
+//!       bank (`0..3`, max `128 KiB`); bits `3..0` select 8 KiB CHR-ROM bank
+//!       (`0..15`, max `128 KiB`).
+//!
+//! 12. **Mappers 88 & 154 — Namco `3433`/`3443` and `3453` (`consensus` \[1]\[2]\[6], `U-1146`).**
+//!     - Extend `Namco 108` / `DxROM` (Mapper `206` in `mod.rs` §6.13): 4-bit
+//!       8 KiB PRG banks (`$8000=R6`, `$A000=R7`, `$C000=-2`, `$E000=-1`, max
+//!       `128 KiB`), 2 KiB `R0`/`R1` at `$0000–$0FFF` (`& $3E`), four 1 KiB
+//!       `R2–R5` at `$1000–$1FFF`, **no IRQ**, **no PRG-RAM**, no bus conflicts
+//!       (`Namco108_88.h:5-19`, `Namco108_154.h:6-13`, `namco-118.cpp:47-100`)
+//!       \[1]\[2].
+//!     - **PPU `A12 -> CHR A16` split (`128 KiB` CHR-ROM):** Pattern table
+//!       `$0000–$0FFF` (`PPU A12 == 0`) forces CHR bank bit `6` = `0` (`R0`/`R1`
+//!       masked `& $3F`); pattern table `$1000–$1FFF` (`PPU A12 == 1`) forces
+//!       CHR bank bit `6` = `1` (`R2–R5` ORed `| $40`) \[1]\[2].
+//!     - **Mirroring:**
+//!       - **Mapper `88` (`NAMCOT-3433`/`3443`):** Hardwired H/V solder pads.
+//!       - **Mapper `154` (`NAMCOT-3453`, *Devil Man*):** Any write to
+//!         `$8000–$FFFF` latches bit `6` (`value & $40`) to `CIRAM A10`
+//!         (`0` = 1-screen A, `1` = 1-screen B) (`Namco108_154.h:9-13`,
+//!         `namco-118.cpp:48,93-95`) \[1]\[2].
+//!     - Register decode follows Mapper `206` (`$8000–$9FFF` mask `$E001` in
+//!       ares/hardware vs `$8000–$FFFF` mask `$8001` in Mesen2; see `U-1146`).
+//!
+//! 13. **Mappers 93, 94, 184 — `Sunsoft-2`, `HVC-UN1ROM`, and `Sunsoft-1` (`consensus` / `hw-measured` \[1]\[2]\[6], `U-1181`).**
+//!     - **Mapper `93` (`SUNSOFT-2` CHR-RAM, *Fantasy Zone* JP):** Writes to
+//!       `$8000–$FFFF` select 16 KiB PRG-ROM bank at `$8000–$BFFF` in bits
+//!       `6..4` (`(val >> 4) & 7`, `$C000` fixed `-1`, max `128 KiB`), and
+//!       enable `8 KiB` `CHR-RAM` via `bit 0` (`1` = enabled, `0` = disabled /
+//!       unmapped in Mesen2 `Sunsoft93.h:16-23`; omitted in ares `sunsoft-2.cpp:40-46`).
+//!       Hardwired H/V mirroring; no PRG-RAM; no IRQ; real PCB has bus conflicts
+//!       (omitted by both Mesen2 and ares; tracked in `U-1181`) \[1]\[2]\[6].
+//!     - **Mapper `94` (`HVC-UN1ROM`, *Senjou no Ookami*):** Writes to
+//!       `$8000–$FFFF` select 16 KiB PRG-ROM bank at `$8000–$BFFF` in **bits
+//!       `4..2`** (`(val >> 2) & 7`, `$C000` fixed `-1`, max `128 KiB`); fixed
+//!       `8 KiB` CHR-RAM; hardwired H/V mirroring; no PRG-RAM; no IRQ
+//!       (`UnRom_94.h:10-23`, `hvc-uxrom.cpp:42-55`) \[1]\[2]. Bus conflicts
+//!       follow submapper `1` (off) / `2` (AND) / `0` (off `Inferred`, `U-1143`).
+//!     - **Mapper `184` (`SUNSOFT-1`, *Atlantis no Nazo* / *Wing of Madoola*):**
+//!       Writes to `$6000–$7FFF` (no PRG-RAM, no bus conflicts) bank two 4 KiB
+//!       CHR-ROM slots: `$0000–$0FFF = val & $07` (`L`), `$1000–$1FFF = ((val >> 4) & $03) | $04`
+//!       (`H`, with bit `2` forced high on hardware, matching ares
+//!       `sunsoft-1.cpp:28-32,57-60` and NESdev \[2]\[6]; note Mesen2
+//!       `Sunsoft184.h:22` has a typo `0x80 | ((value >> 4) & 0x07)` that wraps
+//!       bit 7 away on 32 KiB CHR-ROMs — tracked in `U-1181`). Fixed `32 KiB`
+//!       PRG-ROM (or `16 KiB` mirrored), hardwired H/V mirroring, no IRQ.
+//!
+//! 14. **Mapper 210 — Namco `175` (submapper `1`) and `340` (submapper `2`) (`consensus` \[1]\[2]\[5], `U-1181`).**
+//!     - Stripped-down `Namco 163` derivatives lacking expansion audio, IRQ,
+//!       and CHR-RAM nametables; decode `addr & $F800`, no bus conflicts
+//!       (`Namco163.h:45-50,79-85,204-273`, `namco-340.cpp:27-81`) \[1]\[2]\[5]:
+//!       - `$8000–$B800` (stride `$0800`): eight 1 KiB CHR-ROM banks (max `256 KiB`).
+//!       - `$E000`, `$E800`, `$F000`: three 6-bit 8 KiB PRG-ROM banks (`$E000`
+//!         fixed `-1`, max `512 KiB`).
+//!     - **Submapper `1` (`NAMCOT-175`):** Hardwired H/V mirroring (`$E000` bits
+//!       `7..6` ignored); **`2 KiB`** PRG-RAM/NVRAM mirrored 4× across
+//!       `$6000–$7FFF` (`addr & $07FF`), gated by `$C000` bit `0`: `1` = R/W,
+//!       `0` = Read-only in Mesen2 (`Namco163.h:47`) vs disabled/`OpenBus` in
+//!       ares (`namco-340.cpp:31-35,50-53`) — adopt Mesen2 baseline (`U-1181`).
+//!     - **Submapper `2` (`NAMCOT-340`):** **No** PRG-RAM (`$6000–$7FFF` returns
+//!       `OpenBus`); `$E000` bits `7..6` select mirroring:
+//!       - **Hardware / NESdev / ares (`namco-340.cpp:74-79`):** `0` = 1-screen A,
+//!         `1` = Vertical, `2` = 1-screen B, `3` = Horizontal \[2]\[6].
+//!       - **Mesen2 (`Namco163.h:254-259`):** `0` = 1-screen A, `1` = Vertical,
+//!         `2` = Horizontal, `3` = 1-screen B (swaps codes `2` and `3`!).
+//!       - TopEmu adopts the hardware/NESdev/ares table (`0=1A, 1=V, 2=1B, 3=H`)
+//!         because two independent hardware-backed sources (NESdev + ares)
+//!         corroborate it against Mesen2's apparent swap, and records hardware
+//!         confirmation in `U-1181`.
+//!     - **Submapper `0` (legacy iNES 1.0, `Inferred`):** Select `175` if
+//!       `battery || prg_ram_bytes > 0 || prg_nvram_bytes > 0`, otherwise `340`,
+//!       tagged `Inferred` (no runtime auto-mutation of board variant mid-run).
+//!
+//! 15. **Mapper 232 — Camerica `BF9096` Quattro & `Aladdin Deck Enhancer` (`consensus` \[1]\[2]\[5]).**
+//!     - Two-level 16 KiB PRG banking inside four `64 KiB` outer blocks (`256 KiB`
+//!       PRG-ROM), fixed `8 KiB` CHR-RAM, hardwired H/V mirroring, no PRG-RAM,
+//!       no IRQ, **no bus conflicts** (`BF9096.h:14-44`, `camerica-bf909x.cpp:31-59`)
+//!       \[1]\[2]\[5]:
+//!       - `$8000–$BFFF`: selects 2-bit outer `64 KiB` block `outer`:
+//!         - **Submapper `0` (`BF9096` standard Quattro):** `outer = (val >> 3) & $03`
+//!           (bits `4..3`).
+//!         - **Submapper `1` (`BF9096A` *Aladdin Deck Enhancer* / *Pegasus 4-in-1*):**
+//!           outer bits swapped: `outer = ((val >> 4) & $01) | ((val >> 2) & $02)`
+//!           (bit `4` -> `outer[0]`, bit `3` -> `outer[1]`).
+//!       - `$C000–$FFFF`: selects 2-bit inner `16 KiB` page `inner = val & $03`.
+//!       - Mapped banks: `$8000–$BFFF = (outer << 2) | inner`,
+//!         `$C000–$FFFF = (outer << 2) | 3` (fixed last 16 KiB of active 64 KiB
+//!         block; power-on `outer = 0, inner = 0` -> banks `0` and `3`).
+//!
+//! ## 4. `loader.rs` geometry, submapper, and UNIF validation rules (`TopEmu policy` \[10])
+//!
+//! Stage 2 implementation (`#848`) extends `crates/top-cart/src/nes/loader.rs`
+//! (`validate_mapper`, `default_mirroring`, `default_bus_conflicts`, `unif_board`,
+//! `memory_aperture`, `validate_geometry`, `validate_chr`) with the exact rules
+//! below:
+//!
+//! ```text
+//! Mapper  Submappers  PRG (min/unit/max KiB)  CHR (unit/max KiB/reqROM)  PRG mem aperture & max   Default mirroring / BC
+//! 16      0, 4, 5     32 / 16 / 256           1 / 256 / true             5,0: $6000/$2000 256B*   MapperControlled / false
+//!                                                                        4: none                  (sub 0: Inferred)
+//! 159     0           32 / 16 / 256           1 / 256 / true             $6000/$2000 128B*        MapperControlled / false
+//! 153     0           512 / 16 / 512          8 / 0 / false (8K CRAM)    $6000/$2000 8 KiB        MapperControlled / false
+//! 118     0           32 / 8 / 512            1 / 128 / false            $6000/$2000 8 KiB        MapperControlled / false
+//! 119     0           32 / 8 / 512            1 / 64 / true (+8K CRAM)   none                     MapperControlled / false
+//! 180     0, 1, 2     32 / 16 / 4096          8 / 8 / false              none                     Fixed(H/V) / sub 2=true
+//! 78      0, 1, 3     32 / 16 / 128           8 / 128 / true             none                     MapperControlled / true
+//! 28      0           32 / 16 / 8192          8 / 32 / false (up to 32K) none                     MapperControlled / false
+//! 18      0           32 / 8 / 2048           1 / 256 / false            $6000/$2000 8 KiB        MapperControlled / false
+//! 32      0, 1        32 / 8 / 256            1 / 256 / false            $6000/$2000 8 KiB        0:MC; 1:Fixed(1A) / false
+//! 33      0           32 / 8 / 512            1 / 512 / true             none                     MapperControlled / false
+//! 48      0, 1        32 / 8 / 512            1 / 512 / true             none                     MapperControlled / false
+//! 64      0           32 / 8 / 2048           1 / 256 / true             none                     MapperControlled / false
+//! 65      0           32 / 8 / 512            1 / 256 / true             none                     MapperControlled / false
+//! 68      0, 1        32 / 16 / 256           2 / 512 / false            $6000/$2000 8 KiB        MapperControlled / false
+//! 70      0           32 / 16 / 128           8 / 128 / true             none                     Fixed(H/V) / true
+//! 152     0           32 / 16 / 128           8 / 128 / true             none                     MapperControlled / true
+//! 75      0           32 / 8 / 2048           4 / 128 / false            none                     MapperControlled / false
+//! 79      0           32 / 32 / 64            8 / 64 / true              none                     Fixed(H/V) / false
+//! 113     0           32 / 32 / 256           8 / 128 / true             none                     MapperControlled / false
+//! 80      0           32 / 8 / 512            1 / 256 / true             $7F00/$0100 128 B        MapperControlled / false
+//! 207     0           32 / 8 / 512            1 / 128 / true             $7F00/$0100 128 B        MapperControlled / false
+//! 87      0           16 / 16 / 32            8 / 32 / true              none                     Fixed(H/V) / false
+//! 140     0           32 / 32 / 128           8 / 128 / true             none                     Fixed(H/V) / false
+//! 88      0           32 / 8 / 128            1 / 128 / true             none                     Fixed(H/V) / false
+//! 154     0           32 / 8 / 128            1 / 128 / true             none                     MapperControlled / false
+//! 93      0           32 / 16 / 128           8 / 0 / false (8K CRAM)    none                     Fixed(H/V) / true(U-1181)
+//! 94      0, 1, 2     32 / 16 / 128           8 / 0 / false (8K CRAM)    none                     Fixed(H/V) / sub 2=true
+//! 184     0           16 / 16 / 32            4 / 32 / true              none                     Fixed(H/V) / false
+//! 210     0, 1, 2     32 / 8 / 512            1 / 256 / true             1: $6000/$2000 2 KiB     1:Fixed(H/V); 2:MC / false
+//!                                                                        2: none                  (sub 0: Inferred)
+//! 232     0, 1        64 / 64 / 256           8 / 0 / false (8K CRAM)    none                     Fixed(H/V) / false
+//! ```
+//!
+//! (`*` On Mappers `16.5`/`16.0` and `159`, `prg_nvram_bytes` stores serial
+//! EEPROM size (`0` or `256` B for `16.5`, `256` B default for `16.0`, `128` B
+//! for `159`); volatile `prg_ram_bytes` must be `0`. On `119` (`TQROM`),
+//! `validate_chr` MUST allow simultaneous `chr_rom > 0` (`<= 64 KiB`) and
+//! `chr_ram_bytes == 8 KiB`, relaxing the current `chr != 0 && memory != 0`
+//! exclusion in `crates/top-cart/src/nes/loader.rs:852` specifically for Mapper `119`. On `28`
+//! (`Action 53`), `chr_ram_bytes` may be `8`, `16`, or `32 KiB`. On `80`/`207`,
+//! legacy iNES 1.0 defaults `128 B` internal RAM (`Inferred`), battery-backed
+//! if byte 6 bit 1 is set. On `153`, legacy iNES 1.0 defaults `8 KiB`
+//! `prg_nvram_bytes` (`Inferred`).)
+//!
+//! **UNIF `MAPR` additions for `crates/top-cart/src/nes/loader.rs:688-757`:**
+//! `BANDAI-FCG-1`/`BANDAI-FCG-2` -> `16.4`, `BANDAI-LZ93D50` -> `16.5`,
+//! `BANDAI-FCG-3` -> `153.0`, `BANDAI-74*161/161/32` -> `70.0`,
+//! `BANDAI-74*161/161/32A` -> `152.0`, `IREM-G101` -> `32.0`,
+//! `IREM-G101A` -> `32.1`, `IREM-H3001` -> `65.0`, `IREM-IF-12` -> `78.3`,
+//! `JALECO-JF-05`..`JF-10` -> `87.0`, `JALECO-JF-11`/`JF-14` -> `140.0`,
+//! `JALECO-JF-16` -> `78.1`, `JALECO-JF-23`..`JF-40` -> `18.0`,
+//! `TAITO-TC0190` -> `33.0`, `TAITO-TC0690` -> `48.0`, `TAITO-X1-005` -> `80.0`,
+//! `TAITO-X1-005A` -> `207.0`, `TENGEN-800032` -> `64.0`, `SUNSOFT-1` -> `184.0`,
+//! `SUNSOFT-2` -> `93.0` (when CHR-RAM), `SUNSOFT-4` -> `68.0`,
+//! `KONAMI-VRC-1` -> `75.0`, `AVE-NINA-03`/`AVE-NINA-06` -> `79.0`,
+//! `NAMCO-3433`/`NAMCO-3443` -> `88.0`, `NAMCO-3453` -> `154.0`,
+//! `NAMCO-175` -> `210.1`, `NAMCO-340` -> `210.2`, `HVC-UN1ROM` -> `94.0`,
+//! `HVC-UNROMA` -> `180.0`, `CAMERICA-BF9096` -> `232.0`,
+//! `CAMERICA-BF9096A` -> `232.1`, `ACTION53` -> `28.0`. (`NES-TKSROM`,
+//! `NES-TLSROM`, and `NES-TQROM` are already mapped in
+//! `crates/top-cart/src/nes/loader.rs:692-693`.)
+//!
+//! ## 5. `NESC` savestate fields (append-only `ADR-0029` §7.2 \[12])
+//!
+//! Every tier-2 board variant adds a tagged variant inside the `NESC` chunk
+//! (bumping `NESC` chunk version or behaviour epoch per `AGENTS.md`, updating
+//! `schema.lock`, and keeping all existing non-NES identities byte-identical):
+//!
+//! - **Bandai FCG (`16`, `153`, `159`):** `chr_regs: [u8; 8]`, `prg_page: u8`,
+//!   `prg_outer: u8` (`153`), `mirroring: u8`, `ram_enabled: bool` (`153`),
+//!   `irq_enabled: bool`, `irq_counter: u16`, `irq_latch: u16`, `irq_asserted: bool`,
+//!   optional `eeprom::Serial` (`crates/top-cart/src/eeprom.rs:176-197`) +
+//!   keyed `128 B` / `256 B` EEPROM `MemBlock` or `8 KiB` PRG-RAM `MemBlock` +
+//!   dirty bitmask \[1]\[12]\[13].
+//! - **MMC3 variants (`118`, `119`):** Reuse `MMC3` state (`bank_select`,
+//!   `prg_mode`, `chr_mode`, `regs: [u8; 8]`, `mirroring`, `wram_ctl`,
+//!   `a12_low_m2`, `irq_latch`, `irq_counter`, `irq_reload`, `irq_enabled`,
+//!   `irq_asserted`) plus keyed `8 KiB` PRG-RAM (`118` if present) or `8 KiB`
+//!   CHR-RAM (`119`) `MemBlock`.
+//! - **Simple discrete latches (`70`, `78`, `79`, `87`, `93`, `94`, `113`,
+//!   `140`, `152`, `180`, `184`, `232`):** Latched `prg_bank: u8`,
+//!   `prg_outer: u8` (`232`), `chr_bank: u8` (or `[u8; 2]` for `184`),
+//!   `chr_ram_enabled: bool` (`93`), `mirroring: u8` (`78`, `113`, `152`), plus
+//!   keyed `8 KiB` CHR-RAM `MemBlock` when present.
+//! - **`Action 53` (`28`):** `selected_reg: u8`, `regs: [u8; 4]`,
+//!   `mirroring_bit: u8`, plus keyed `8–32 KiB` CHR-RAM `MemBlock`.
+//! - **`SS 88006` (`18`):** `prg_banks: [u8; 3]`, `chr_banks: [u8; 8]`,
+//!   `mirroring: u8`, `irq_reload: [u8; 4]`, `irq_counter: u16`,
+//!   `irq_size: u8`, `irq_enabled: bool`, `irq_asserted: bool`, plus optional
+//!   keyed `8 KiB` PRG-RAM `MemBlock`.
+//! - **`Irem G-101` (`32`):** `prg_banks: [u8; 2]`, `prg_mode: u8`,
+//!   `chr_banks: [u8; 8]`, `mirroring: u8`, plus optional `8 KiB` PRG-RAM.
+//! - **`TC0190` / `TC0690` (`33`, `48`):** `prg_banks: [u8; 2]`,
+//!   `chr_banks: [u8; 6]`, `mirroring: u8`; `48` adds `a12_low_m2: u64`,
+//!   `irq_latch: u8`, `irq_counter: u8`, `irq_reload: bool`, `irq_enabled: bool`,
+//!   `irq_delay: u8`, `irq_asserted: bool`.
+//! - **`RAMBO-1` (`64`):** `cmd: u8`, `regs: [u8; 16]`, `mirroring: u8`,
+//!   `a12_last_dot: u32`, `a12_low_dots: u32`, `irq_cycle_mode: bool`,
+//!   `cpu_div4: u8`, `force_clock: bool`, `irq_latch: u8`, `irq_counter: u8`,
+//!   `need_reload: bool`, `irq_enabled: bool`, `irq_delay: u8`, `irq_asserted: bool`.
+//! - **`Irem H3001` (`65`):** `prg_banks: [u8; 3]`, `chr_banks: [u8; 8]`,
+//!   `mirroring: u8`, `irq_reload: u16`, `irq_counter: u16`, `irq_enabled: bool`,
+//!   `irq_asserted: bool`.
+//! - **`Sunsoft-4` (`68`):** `chr_banks: [u8; 4]`, `nt_regs: [u8; 2]`,
+//!   `use_rom_nt: bool`, `mirroring: u8`, `prg_bank: u8`, `prg_ram_enabled: bool`,
+//!   `using_ext_rom: bool`, `ext_page: u8`, `licensing_timer: u32`, plus
+//!   optional keyed `8 KiB` PRG-RAM `MemBlock`.
+//! - **`Konami VRC1` (`75`):** `prg_banks: [u8; 3]`, `chr_banks: [u8; 2]`,
+//!   `mirroring: u8`.
+//! - **`Taito X1-005` / `X1-005A` (`80`, `207`):** `prg_banks: [u8; 3]`,
+//!   `chr_banks: [u8; 6]`, `mirroring: u8`, `nt_bits: [u8; 2]` (`207`),
+//!   `ram_permission: u8`, plus keyed `128 B` internal RAM `MemBlock`.
+//! - **`Namco 3433`/`3453` (`88`, `154`):** `bank_select: u8`, `regs: [u8; 8]`,
+//!   `mirroring: u8` (`154`).
+//! - **`Namco 175`/`340` (`210`):** `prg_banks: [u8; 3]`, `chr_banks: [u8; 8]`,
+//!   `mirroring: u8` (`340`), `ram_enable: u8` (`175`), plus keyed `2 KiB`
+//!   PRG-RAM `MemBlock` (`175`).
+//!
+//! ## 6. Verification test ROMs (`corpus/testroms/nes.sha256` \[9])
+//!
+//! Stage 2 (`#848`) verifies the four pinned tier-2 `Holy Mapperel` v0.02
+//! families (`holy-mapperel-bin-0.02.7z` SHA-256
+//! `70f85671e21f293599baebb662faeb06a4c04e9c9ceb283d96d4197f09e4ce7a`) plus
+//! authored per-board unit tests covering EEPROM `X24C01`/`X24C02` line
+//! transitions, every IRQ edge, ROM nametables, and `loader.rs` geometry:
+//!
+//! - **Mapper `118` (`TxSROM`):** `M118_P128K_C64K.nes`
+//!   (`a8439589f83ae14c66c53dbfea3b139c6b9dd7f22b44ec24108b0655e0979cfd`,
+//!   `corpus/testroms/nes.sha256:12`).
+//! - **Mapper `180` (`HVC-UNROM` inverted):** `M180_P128K_CR8K_H.nes`
+//!   (`211c02ee86c90992fd89404874fa81c0c6c2091b98e81498275e7981d721521b`,
+//!   `corpus/testroms/nes.sha256:15`) and `M180_P128K_H.nes`
+//!   (`2ebb89ca58dab86a1898689397224e0ad30fd9d4b2f3c63ea6500ad3b43c489f`,
+//!   `corpus/testroms/nes.sha256:16`).
+//! - **Mapper `28` (`Action 53`):** `M28_P512K.nes`
+//!   (`6b0c4fb33dda383f4fd81320e60b4959415f2cdce92f9c7aebbf071e3dc6ec02`,
+//!   `corpus/testroms/nes.sha256:29`) and `M28_P512K_CR32K.nes`
+//!   (`d06782c2a893049aad4832e914f0d921e3cd2af8ccf644f51ff76590c6f1ee49`,
+//!   `corpus/testroms/nes.sha256:30`).
+//! - **Mapper `78.3` (`Holy Diver`):** `M78.3_P128K_C64K.nes`
+//!   (`459f50efc839872599091e3b66c48b972716df773342b42f4f6e0cbd94c232f0`,
+//!   `corpus/testroms/nes.sha256:43`).
+//!
+//! # Known unknowns
+//!
+//! - `U-1148` (`docs/unknowns/U-1148-nes-bandai-fcg-eeprom-and-irq-edges.md`): Bandai FCG `$800D` bit-7 `OE` gating, `X24C01` MSB-first vs LSB-first save layout, `M2` IRQ wrap vs auto-stop, `$6000–$7FFF` open-bus mask, and Mapper `153` outer `PRG A18` muxing.
+//! - `U-1149` (`docs/unknowns/U-1149-nes-taito-tc0690-and-rambo1-irq-timing.md`): Taito `TC0690` (`48`) exact `M2` IRQ delay (`6` vs `22`), `$C000` `+1`/ack revisions, and Tengen `RAMBO-1` (`64`) `$C001` reload/prescaler quirk, mode-switch clock, and `K=0` `R0`/`R1` bit-0 masking.
+//! - `U-1180` (`docs/unknowns/U-1180-nes-ss88006-and-h3001-irq-and-wram-edges.md`): Jaleco `SS 88006` (`18`) IRQ wrap vs reload and `$9002` WRAM gating, plus Irem `H3001` (`65`) `$9000` PRG mode, `$9001` bit-6 mirroring, and counter stop semantics.
+//! - `U-1181` (`docs/unknowns/U-1181-nes-namco-taito-sunsoft-tier2-divergences.md`): `Namco 340` (`210.2`) `$E000` mirroring codes `2`/`3`, `Namco 175` (`210.1`) `$C000` RAM disable, `Sunsoft-4` (`68`) NTB timer duration, `X1-005` (`80`/`207`) bit-0 masking, `Sunsoft-1` (`184`) `H|4` vs `|0x80`, `Sunsoft-2` (`93`) bus conflicts, `Action 53` (`28`) power-on outer bank, and `TxSROM` (`118`) live `$8000.7` mirroring switch.
+//!
+//! # References
+//!
+//! 1. **Mesen2** (SourMesen), <https://github.com/SourMesen/Mesen2>, pinned commit `b9fa69ddc6d0a331fb103fdb5eef6904305703c2` (M-NES behavioural reference):
+//!    - `Core/NES/MapperFactory.cpp:303-504` (tier-2 mapper dispatch table)
+//!    - `Core/NES/Mappers/Bandai/BandaiFcg.h:12-240`, `BaseEeprom24C0X.h:8-69`, `Eeprom24C01.h:9-128`, `Eeprom24C02.h:9-145`, `Bandai74161_7432.h:6-54`
+//!    - `Core/NES/Mappers/Nintendo/TxSRom.h:6-42`, `UnRom_94.h:5-24`, `UnRom_180.h:5-22`, `MMC3.h:250-336`, `Core/NES/Mappers/Mmc3Variants/MMC3_ChrRam.h:5-38`, `Core/NES/Mappers/A12Watcher.h:15-55`
+//!    - `Core/NES/Mappers/Homebrew/Action53.h:6-92`, `Core/NES/Mappers/Jaleco/JalecoJf16.h:5-31`, `JalecoSs88006.h:7-156`, `JalecoJfxx.h:5-37`, `JalecoJf11_14.h:5-25`
+//!    - `Core/NES/Mappers/Irem/IremG101.h:5-77`, `IremH3001.h:7-81`
+//!    - `Core/NES/Mappers/Taito/TaitoTc0190.h:5-40`, `TaitoTc0690.h:7-94`, `TaitoX1005.h:5-114`
+//!    - `Core/NES/Mappers/Tengen/Rambo1.h:9-178`, `Core/NES/Mappers/Sunsoft/Sunsoft4.h:7-148`, `Sunsoft93.h:5-25`, `Sunsoft184.h:5-25`
+//!    - `Core/NES/Mappers/Konami/VRC1.h:5-65`, `Core/NES/Mappers/Unlicensed/Nina03_06.h:5-41`, `Core/NES/Mappers/Namco/Namco108.h:6-29`, `Namco108_88.h:5-20`, `Namco108_154.h:6-14`, `Namco163.h:16-284`, `Core/NES/Mappers/Codemasters/BF9096.h:5-52`
+//! 2. **ares** (ares-emulator), <https://github.com/ares-emulator/ares>, pinned commit `f14ca4059b788e1f8e57ccafa98d70b0bdfcb558` (comparison emulator):
+//!    - `mia/medium/famicom.cpp:307-768` (iNES/NES 2.0 tier-2 board & submapper routing)
+//!    - `ares/component/eeprom/m24c/m24c.cpp:8-205` (`X24C01`/`M24C02` MSB-first I²C state machine)
+//!    - `ares/fc/cartridge/board/bandai-fcg.cpp:1-85`, `bandai-lz93d50.cpp:1-139`, `bandai-74161.cpp:1-64`
+//!    - `ares/fc/cartridge/board/hvc-txrom.cpp:1-296`, `hvc-uxrom.cpp:1-87`, `jaleco-jf16.cpp:1-66`, `action53.cpp:1-123`
+//!    - `ares/fc/cartridge/board/jaleco-jf23.cpp:1-155`, `jaleco-jf05.cpp:1-53`, `jaleco-jf11.cpp:1-70`
+//!    - `ares/fc/cartridge/board/irem-g101.cpp:1-89`, `irem-h3001.cpp:1-104`, `taito-tc0190.cpp:1-80`, `taito-tc0690.cpp:1-130`, `taito-x1-005.cpp:1-110`
+//!    - `ares/fc/cartridge/board/tengen-80003x.cpp:1-204`, `sunsoft-4.cpp:1-144`, `sunsoft-2.cpp:1-74`, `sunsoft-1.cpp:1-74`
+//!    - `ares/fc/cartridge/board/konami-vrc1.cpp:1-93`, `ave-nina-06.cpp:1-64`, `namco-118.cpp:1-132`, `namco-340.cpp:1-108`, `camerica-bf909x.cpp:1-99`
+//! 3. **NESdev Wiki — NES 2.0 Specification & Submappers**, <https://www.nesdev.org/wiki/NES_2.0> and <https://www.nesdev.org/wiki/NES_2.0_submappers> (submapper definitions for Mappers `016`, `032`, `048`, `068`, `078`, `094`, `180`, `210`, `232`).
+//! 4. **NESdev Wiki — Bandai FCG Boards**, <https://www.nesdev.org/wiki/Bandai_FCG_board>, <https://www.nesdev.org/wiki/INES_Mapper_016>, <https://www.nesdev.org/wiki/INES_Mapper_153>, and <https://www.nesdev.org/wiki/INES_Mapper_159> (`FCG-1`/`FCG-2` vs `LZ93D50`, `$800D` SCL/SDA/OE wiring, `X24C01`/`X24C02` bit-order note, Mapper `153` outer `PRG A18`).
+//! 5. **NESdev Wiki — Corpus-Pinned Tier-2 Mappers**, <https://www.nesdev.org/wiki/TxSROM>, <https://www.nesdev.org/wiki/TQROM>, <https://www.nesdev.org/wiki/INES_Mapper_180>, <https://www.nesdev.org/wiki/INES_Mapper_078>, and <https://www.nesdev.org/wiki/Action_53_mapper>.
+//! 6. **NESdev Wiki — Commercial Licensed Tier-2 Mappers**, <https://www.nesdev.org/wiki/INES_Mapper_018>, <https://www.nesdev.org/wiki/INES_Mapper_032>, <https://www.nesdev.org/wiki/INES_Mapper_033>, <https://www.nesdev.org/wiki/INES_Mapper_048>, <https://www.nesdev.org/wiki/RAMBO-1>, <https://www.nesdev.org/wiki/INES_Mapper_065>, <https://www.nesdev.org/wiki/Sunsoft_4>, <https://www.nesdev.org/wiki/INES_Mapper_070>, <https://www.nesdev.org/wiki/VRC1>, <https://www.nesdev.org/wiki/NINA-03_and_NINA-06>, <https://www.nesdev.org/wiki/INES_Mapper_080>, <https://www.nesdev.org/wiki/INES_Mapper_087>, <https://www.nesdev.org/wiki/INES_Mapper_088>, <https://www.nesdev.org/wiki/INES_Mapper_093>, <https://www.nesdev.org/wiki/INES_Mapper_094>, <https://www.nesdev.org/wiki/INES_Mapper_113>, <https://www.nesdev.org/wiki/INES_Mapper_140>, <https://www.nesdev.org/wiki/INES_Mapper_152>, <https://www.nesdev.org/wiki/INES_Mapper_154>, <https://www.nesdev.org/wiki/INES_Mapper_184>, <https://www.nesdev.org/wiki/INES_Mapper_207>, <https://www.nesdev.org/wiki/INES_Mapper_210>, and <https://www.nesdev.org/wiki/INES_Mapper_232>.
+//! 7. **NESdev Forums — `TC0690` and `RAMBO-1` Hardware Investigations**, <https://forums.nesdev.org/viewtopic.php?t=12465> (Taito `TC0690` scanline IRQ delay) and `RAMBO-1` decapping/logic-analyzer prescaler studies linked from <https://www.nesdev.org/wiki/RAMBO-1>.
+//! 8. **TopEmu Clean-Room Policy**, `docs/process/CLEAN-ROOM.md:1-130` (two-stage pipeline, Mesen2 NES reference baseline, confidence levels).
+//! 9. **Holy Mapperel v0.02** (Damian Yerrick / pinobatch), <https://github.com/pinobatch/holy-mapperel/releases/tag/v0.02>, pinned digests in `corpus/testroms/nes.sha256:4-46`.
+//! 10. **TopEmu NES Tier-1 Board Contract & Staged Loader (`S-NES-BOARD`, `#513`)**, `crates/top-cart/src/nes/mod.rs:113-132,317-489,870-965` and `crates/top-cart/src/nes/loader.rs:650-867`.
+//! 11. **TopEmu NES Compatibility & Static Board Census (`#672`)**, `docs/compatibility/nes.md:11-70`.
+//! 12. **TopEmu ADR-0029 (NES / Famicom family)**, `docs/adr/0029-nes-family.md:295-360` (closed-enum board seam, staged loader, `NESC` savestate chunk, confirmed-only durable saves).
+//! 13. **TopEmu Serial I²C EEPROM Specification & Implementation**, `crates/top-cart/src/eeprom.rs:50-95,99-139,176-360` (`Part::X24c01`, `Part::X24c02`, `Serial` I²C state machine and timing model).
+//! 14. **Xicor 1990 Data Book**, <https://bitsavers.trailing-edge.com/components/xicor/1990_Xicor_Data_Book.pdf>, `X24C01` and `X24C02` data sheets (MSB-first serial protocol, 4-byte page writes, 5 ms typical write cycle).
+//!
+//! # Provenance
+//!
+//! - **Stage 1 researcher:** `gemini-4-neon` (issue `#805`, epic `#353` M-NES).
+//! - **Clean-room boundary:** This specification was authored from pinned
+//!   external reference emulators (Mesen2 `b9fa69ddc6d0a331fb103fdb5eef6904305703c2`,
+//!   ares `f14ca4059b788e1f8e57ccafa98d70b0bdfcb558`), public NESdev Wiki
+//!   hardware documentation, and Xicor `X24C01`/`X24C02` datasheets. Per
+//!   `docs/process/CLEAN-ROOM.md`, whoever authored this Stage 1 specification
+//!   (`gemini-4-neon`) must not implement Stage 2 (`I-NES-BOARD2`, `#848`);
+//!   an independent Stage 2 implementer works strictly from this specification
+//!   and tests without opening reference emulator source.
+//! - **Vendor source exposure:** Zero original vendor source code was read,
+//!   referenced, or quoted.
+
+#![deny(clippy::float_arithmetic)]
