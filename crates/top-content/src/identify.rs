@@ -6,26 +6,14 @@ use top_cart::{identify as cartridge, sms};
 
 pub use cartridge::{
     CartridgeLaunch, DeclaredSystem, Family, FamilyCandidates, FamilyChoice, FamilyError,
-    FamilyProvenance, FamilyResolution, Foreign, HEAD, PBC_KEY, PBC_LABEL,
+    FamilyProvenance, FamilyResolution, Foreign, HEAD, PBC_KEY, PBC_LABEL, ROM_EXTENSIONS,
 };
-
-/// Conventional cartridge extensions used when selecting archive members.
-/// Loose files remain content-identified, including extensionless homebrew.
-pub const ROM_EXTENSIONS: &[&str] = &[
-    "md", "bin", "gen", "smd", "32x", "68k", "sgd", "rom", "mgd", "sms", "gg", "sg", "sg1000",
-    "sc", "sc3000", "a26", "ngp", "ngc", "npc", "gb", "gbc", "cgb", "sgb",
-];
 
 #[must_use]
 pub fn has_rom_extension(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| {
-            ROM_EXTENSIONS
-                .iter()
-                .any(|known| ext.eq_ignore_ascii_case(known))
-                || top_cart::a2600::mapper_extension(ext).is_some()
-        })
+        .is_some_and(cartridge::has_rom_extension)
 }
 
 fn file_name(path: &Path) -> cartridge::FileName<'_> {
@@ -495,6 +483,75 @@ mod tests {
         assert_eq!(after, oversized);
         assert_eq!(id.bytes, 5 * 1024 * 1024 + 1);
         assert_ne!(id.sha256, before.sha256);
+    }
+
+    #[test]
+    fn lynx_family_recognizes_headers_and_raw_extension() {
+        let mut bytes = [0; 65];
+        for (name, magic, provenance) in [
+            ("game.lnx", *b"LYNX", FamilyProvenance::Header),
+            ("game.bin", *b"LNX2", FamilyProvenance::Header),
+            ("game.LYX", [0; 4], FamilyProvenance::Extension),
+        ] {
+            let path = Path::new(name);
+            bytes[..4].copy_from_slice(&magic);
+            assert!(has_rom_extension(path));
+            let result = identify_family(Some(path), &bytes, bytes.len() as u64, None)
+                .unwrap()
+                .resolve(FamilyChoice::Auto)
+                .unwrap();
+            assert_eq!(result.family, Family::Lynx);
+            assert_eq!(result.provenance, provenance);
+            assert_eq!(result.family.frame_cut(), 1);
+            assert_eq!(result.family.label(), "Atari Lynx");
+        }
+
+        bytes[..4].copy_from_slice(b"NES\x1a");
+        assert_eq!(
+            identify_family(
+                Some(Path::new("renamed.lyx")),
+                &bytes,
+                bytes.len() as u64,
+                None
+            )
+            .unwrap()
+            .resolve(FamilyChoice::Auto),
+            Err(FamilyError::Foreign(Foreign::OtherSystem("NES")))
+        );
+    }
+
+    #[test]
+    fn lynx_object_requires_both_signature_fields_and_a_payload() {
+        let path = Path::new("game.O");
+        assert!(has_rom_extension(path));
+        let header = [
+            0x80, 0x08, 0x04, 0x00, 0x00, 0x0b, b'B', b'S', b'9', b'3', 0x00,
+        ];
+        let identify = |bytes: &[u8]| identify_family(Some(path), bytes, bytes.len() as u64, None);
+        let candidates = identify(&header).unwrap();
+        assert_eq!(
+            candidates.resolve(FamilyChoice::Auto).unwrap().family,
+            Family::Lynx
+        );
+        assert_eq!(
+            candidates.resolve_launch(FamilyChoice::Auto, true),
+            Err(FamilyError::Foreign(Foreign::OtherSystem("Atari Lynx")))
+        );
+        let mut bad_prefix = header;
+        bad_prefix[0] = 0;
+        let mut bad_suffix = header;
+        bad_suffix[6] = 0;
+        for bytes in [
+            &bad_prefix[..],
+            &bad_suffix[..],
+            &header[..10],
+            b"\x7fELFobject",
+        ] {
+            assert_eq!(
+                identify(bytes),
+                Err(FamilyError::Foreign(Foreign::NotCartridge))
+            );
+        }
     }
 
     #[test]

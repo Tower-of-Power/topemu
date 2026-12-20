@@ -70,7 +70,7 @@ shell-chip-accuracy-workaround-short = Aprox.
 # Context: Status line chip shown when several emulator approximations (HACK-00xx) were used. Not fan ROM hacks. Room: ~24 characters.
 shell-chip-accuracy-workarounds = Aproximaciones
 # Context: Compact status line label for several emulator approximations when the bar is narrow. Room: ~14 characters.
-shell-chip-accuracy-workarounds-short = Aprox.
+shell-chip-accuracy-workarounds-short = Aproxs.
 
 ## Quiet play (UX-A3).
 

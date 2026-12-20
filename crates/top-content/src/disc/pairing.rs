@@ -117,7 +117,8 @@ pub fn open_paired_disc(
     let evidence = identify_disc(Some(&disc))?;
     if matches!(
         evidence.identification,
-        DiscIdentification::Identified(DiscFamily::NeoGeoCd) | DiscIdentification::Ambiguous { .. }
+        DiscIdentification::Identified(DiscFamily::NeoGeoCd | DiscFamily::Tdo)
+            | DiscIdentification::Ambiguous { .. }
     ) {
         return Err(DiscError::new(
             ErrorKind::IdentityMismatch,

@@ -441,6 +441,7 @@ fn get_cut(r: &mut impl Get) -> Result<Time, StateError> {
         [6] => DomainId::NgAes,
         [7] => DomainId::Gb,
         [8] => DomainId::Tdo,
+        [9] => DomainId::Lynx,
         _ => return Err(StateError::InvalidScalar),
     };
     Ok(Time {
@@ -815,6 +816,7 @@ mod tests {
             DomainId::NgAes,
             DomainId::Gb,
             DomainId::Tdo,
+            DomainId::Lynx,
         ]
         .into_iter()
         .enumerate()
@@ -823,9 +825,10 @@ mod tests {
             let mut wire = [0; 9];
             put_cut(cut, &mut SliceWriter(&mut wire));
             assert_eq!(usize::from(wire[0]), tag);
+            assert_eq!(wire[1..], cut.edge.to_be_bytes());
             assert_eq!(get_cut(&mut wire.as_slice()), Ok(cut));
         }
-        for tag in 9..=255 {
+        for tag in 10..=255 {
             let mut wire = [0; 9];
             wire[0] = tag;
             assert_eq!(
@@ -874,6 +877,11 @@ mod tests {
             } else {
                 Ok(())
             }
+        }
+        fn validate_cut(scalars: &Scalars, config: &(), cut: Time) -> Result<(), StateError> {
+            cut.edge_on(top_time::DomainId::Md)
+                .map_err(|_| StateError::InvalidScalar)?;
+            Self::validate(scalars, config)
         }
         fn blocks<F: FnMut(&MemBlock)>(&self, mut f: F) {
             f(&self.ram);
@@ -964,6 +972,17 @@ mod tests {
         let mut scratch = Scratch::new(Scalars::default());
         encode(&source, Form::Positional, &mut bytes, &mut scratch).unwrap();
         assert_eq!(bytes[size_bound(&source)..], [0; 5]);
+        assert_eq!(bytes[HEADER - 9], 0);
+        for tag in [8, 9] {
+            bytes[HEADER - 9] = tag;
+            assert_eq!(
+                decode(&mut dest, Form::Positional, &bytes, &mut scratch),
+                Err(StateError::InvalidScalar)
+            );
+            assert_eq!(dest.cut(), Time::md(0));
+            assert_eq!(dest.sys.ram.get(0), Some(0xEE));
+        }
+        bytes[HEADER - 9] = 0;
         bytes[HEADER + 2] = 2;
         assert_eq!(
             decode(&mut dest, Form::Positional, &bytes, &mut scratch),

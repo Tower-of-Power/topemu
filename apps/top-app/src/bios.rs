@@ -543,6 +543,7 @@ pub(crate) fn bios_row_belongs_to(system: top_ui::game_list::System, key: &str) 
         System::NeoGeo => neogeo::bios_role(key).is_some(),
         System::NeoGeoCd => ngcd::Slot::from_key(key).is_some(),
         System::Atari2600 => key == a2600::BIOS_KEY,
+        System::Lynx => key == Slot::LynxBoot.key(),
         System::NeoGeoPocket => ngp::bios_role(key) == Some(top_content::firmware::ngp::Role::Ngp),
         System::NeoGeoPocketColor => {
             ngp::bios_role(key) == Some(top_content::firmware::ngp::Role::Ngpc)
@@ -592,6 +593,10 @@ pub(crate) fn slot_label(slot: Slot) -> (&'static str, &'static str) {
             "Needed to run Japanese Mega CD games.",
         ),
         Slot::Svp => ("SVP internal ROM", "Virtua Racing can run without it."),
+        Slot::LynxBoot => (
+            "Atari Lynx boot ROM",
+            "Required for stock Atari Lynx cartridges.",
+        ),
     }
 }
 

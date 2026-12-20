@@ -1409,10 +1409,11 @@ impl OpenSettings {
                     n.set_selected(selected);
                 });
                 focus_ring(ui, &response);
-                if response.clicked() {
+                let clicked = response.clicked();
+                if clicked {
                     response.request_focus();
                 }
-                if response.clicked() && self.tab != *tab {
+                if clicked && self.tab != *tab {
                     self.controls.leave();
                     self.tab = *tab;
                     self.focus_bios = false;
@@ -1651,12 +1652,7 @@ impl OpenSettings {
     ) {
         let Some(page) = model.controls else {
             // Hosts without controller-binding state still configure port devices.
-            let rows: Vec<_> = model
-                .options
-                .schema()
-                .iter()
-                .filter(|option| option_tab(option) == SettingsTab::Controls)
-                .collect();
+            let rows = self.visible_options(model, SettingsTab::Controls);
             for (index, option) in rows.iter().enumerate() {
                 if index > 0 {
                     design::divider(ui, space::SM);

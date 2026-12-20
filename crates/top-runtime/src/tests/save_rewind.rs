@@ -223,7 +223,7 @@ fn palette_command_changes_the_saved_machine_and_rewinds_without_saving_locks() 
         }),
     );
     assert_eq!(rt.status().cut, cut); // An edit runs no CPU or VDP time.
-    assert!(rt.status().debug_modified);
+    assert!(!rt.status().debug_modified); // Admission counts nothing (§6) until boundary application.
     // Live changes are coalesced until the next field is drawn.
     let queued = rt
         .inspect(|probe, _| probe.unwrap().vdp().unwrap().cram[6..8].to_vec())
@@ -232,6 +232,7 @@ fn palette_command_changes_the_saved_machine_and_rewinds_without_saving_locks() 
         .unwrap();
     assert_eq!(queued, before);
     send(&rt, Command::RunField);
+    assert!(rt.status().debug_modified);
     let Reply::State(bytes) = send(
         &rt,
         Command::Save {

@@ -519,8 +519,51 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             {
                 self.import = None;
             }
-            if let Some((source, _, problem)) = &self.disc_prompt {
-                let lines = [problem.message()];
+            if let Some((source, choice, problem)) = &self.disc_prompt {
+                let (primary, secondary, extra_line) = match choice.probe.evidence.identification {
+                    top_content::DiscIdentification::Ambiguous { candidates } => {
+                        match candidates.as_slice() {
+                            [top_content::DiscFamily::Sega, top_content::DiscFamily::Tdo] => (
+                                top_content::DiscFamily::Sega,
+                                top_content::DiscFamily::Tdo,
+                                None,
+                            ),
+                            [
+                                top_content::DiscFamily::NeoGeoCd,
+                                top_content::DiscFamily::Tdo,
+                            ] => (
+                                top_content::DiscFamily::NeoGeoCd,
+                                top_content::DiscFamily::Tdo,
+                                None,
+                            ),
+                            [
+                                top_content::DiscFamily::Sega,
+                                top_content::DiscFamily::NeoGeoCd,
+                                top_content::DiscFamily::Tdo,
+                            ] => (
+                                top_content::DiscFamily::NeoGeoCd,
+                                top_content::DiscFamily::Sega,
+                                Some(
+                                    "3DO launch is not available yet; choose Neo Geo CD or Mega CD to continue.",
+                                ),
+                            ),
+                            _ => (
+                                top_content::DiscFamily::NeoGeoCd,
+                                top_content::DiscFamily::Sega,
+                                None,
+                            ),
+                        }
+                    }
+                    _ => (
+                        top_content::DiscFamily::NeoGeoCd,
+                        top_content::DiscFamily::Sega,
+                        None,
+                    ),
+                };
+                let mut lines = vec![problem.message()];
+                if let Some(extra) = extra_line {
+                    lines.push(extra.to_owned());
+                }
                 let title = top_i18n::t!("dialog-choose-system-title", title = source.title());
                 let cancel = top_i18n::t!("dialog-cancel");
                 disc_answer = match notice::ask(
@@ -529,15 +572,15 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         title: &title,
                         lines: &lines,
                         detail: (!problem.detail.is_empty()).then_some(problem.detail.as_str()),
-                        action: Some("Neo Geo CD"),
-                        secondary: Some("Mega CD"),
+                        action: Some(primary.label()),
+                        secondary: Some(secondary.label()),
                         dismiss: Some(&cancel),
                     },
                 ) {
                     Answer::Open => None,
                     Answer::Done => Some(None),
-                    Answer::Action(_) => Some(Some(top_content::DiscFamily::NeoGeoCd)),
-                    Answer::Secondary(_) => Some(Some(top_content::DiscFamily::Sega)),
+                    Answer::Action(_) => Some(Some(primary)),
+                    Answer::Secondary(_) => Some(Some(secondary)),
                 };
             }
             if let Some(outcome) = show_dialog(ui, &mut self.dialog, &mut self.settings_window) {
