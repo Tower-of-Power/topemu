@@ -64,3 +64,8 @@ $(GAME_ROMS:%=$(OUT)/%.o): game-like.s save-results.inc $(OUT)/game-sound.bin
 .PHONY: ngp
 ngp:
 	$(MAKE) -C ngp $(if $(filter command,$(origin OUT)),OUT="$(abspath $(OUT))/ngp")
+
+# Keep this opt-in so the Mega Drive default does not require ca65 or wla-spc700.
+.PHONY: snes
+snes:
+	$(MAKE) -C snes $(if $(filter command,$(origin OUT)),OUT="$(abspath $(OUT))/snes")
