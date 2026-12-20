@@ -389,7 +389,7 @@ pub(crate) fn stage_universe_card_prep(
     let resolved = resolve(config, key, &inventory)?;
     if !is_universe_cdz(&resolved) {
         return Err(Problem::new(
-            "Select CDZ and Universe BIOS in Neo Geo CD settings before preparing a card.".into(),
+            "Select CDZ and Universe BIOS in Neo Geo CD settings before preparing a card.",
             format!(
                 "Current profile: {} · {}.",
                 model_name(resolved.profile.board),
@@ -401,8 +401,7 @@ pub(crate) fn stage_universe_card_prep(
     match top_runtime::ngcd_card_is_blank(&save_dir, resolved.profile) {
         Ok(true) => Ok(PreparedUniverseCardJob { resolved, save_dir }),
         Ok(false) => Err(Problem::new(
-            "The Neo Geo CD memory card for this profile is not blank, so it was left untouched."
-                .into(),
+            "The Neo Geo CD memory card for this profile is not blank, so it was left untouched.",
             card_path.display().to_string(),
         )),
         Err(error) => Err(Problem::new(
@@ -423,7 +422,9 @@ pub(crate) fn run_universe_card_prep(job: PreparedUniverseCardJob) -> Result<Pat
             );
         }
         Err(error) => {
-            return Err(format!("Could not inspect the Neo Geo CD memory card: {error}"));
+            return Err(format!(
+                "Could not inspect the Neo Geo CD memory card: {error}"
+            ));
         }
     }
     let card = top_session::prepare_universe_cdz_card(profile, job.resolved.firmware)

@@ -386,13 +386,8 @@ fn event_loop(
         let now = app.clock.now();
         let now_instant = Instant::now();
         let deadline_due = now_instant >= redraw;
-        let should_paint = redraw_state.should_paint(
-            now,
-            synced,
-            awaiting_field,
-            ticket.is_some(),
-            deadline_due,
-        );
+        let should_paint =
+            redraw_state.should_paint(now, synced, awaiting_field, ticket.is_some(), deadline_due);
         let painted = drawable && should_paint;
         if painted {
             redraw_state.mark_painted(now);

@@ -427,14 +427,15 @@ fn ngcd_universe_card_prep_guards_and_completion_notices() {
 
     let mut prepared = [0u8; top_core::ngcd::CARD_LEN];
     prepared[2] = 0x02;
-    let saved = top_runtime::save_prepared_ngcd_card_if_blank(&saves, cdz_jp, &prepared).unwrap();
+    let card_path =
+        top_runtime::save_prepared_ngcd_card_if_blank(&saves, cdz_jp, &prepared).unwrap();
     assert_eq!(
-        saved.file_name().and_then(|name| name.to_str()),
+        card_path.file_name().and_then(|name| name.to_str()),
         Some("ngcd-cdz-jp.srm")
     );
     assert!(!top_runtime::ngcd_card_is_blank(&saves, cdz_jp).unwrap());
-    let refused = top_runtime::save_prepared_ngcd_card_if_blank(&saves, cdz_jp, &prepared)
-        .unwrap_err();
+    let refused =
+        top_runtime::save_prepared_ngcd_card_if_blank(&saves, cdz_jp, &prepared).unwrap_err();
     assert_eq!(refused.kind(), io::ErrorKind::AlreadyExists);
 
     let mut app = desktop(&root.0.join("config"));
@@ -460,10 +461,14 @@ fn ngcd_universe_card_prep_guards_and_completion_notices() {
     let (tx, rx) = mpsc::channel();
     app.ngcd_card_prep = Some(rx);
     app.settings_edit(SettingsEdit::PrepareNgcdUniverseCard, &[]);
-    assert!(app.notice.as_ref().is_some_and(|(msg, _)| msg.contains("already in progress")));
+    assert!(
+        app.notice
+            .as_ref()
+            .is_some_and(|(msg, _)| msg.contains("already in progress"))
+    );
 
     // Delivering success clears the job and reports the prepared card name.
-    tx.send(Ok(saved)).unwrap();
+    tx.send(Ok(card_path)).unwrap();
     assert!(app.poll_choices());
     assert!(app.ngcd_card_prep.is_none());
     assert!(app.notice.as_ref().is_some_and(|(msg, _)| {
@@ -476,7 +481,11 @@ fn ngcd_universe_card_prep_guards_and_completion_notices() {
     tx.send(Err("card was modified".into())).unwrap();
     assert!(app.poll_choices());
     assert!(app.ngcd_card_prep.is_none());
-    assert!(app.notice.as_ref().is_some_and(|(msg, _)| msg.contains("card was modified")));
+    assert!(
+        app.notice
+            .as_ref()
+            .is_some_and(|(msg, _)| msg.contains("card was modified"))
+    );
 
     // Dropping the worker channel clears the job and reports an unexpected stop.
     let (tx, rx) = mpsc::channel();
@@ -484,5 +493,9 @@ fn ngcd_universe_card_prep_guards_and_completion_notices() {
     drop(tx);
     assert!(app.poll_choices());
     assert!(app.ngcd_card_prep.is_none());
-    assert!(app.notice.as_ref().is_some_and(|(msg, _)| msg.contains("stopped unexpectedly")));
+    assert!(
+        app.notice
+            .as_ref()
+            .is_some_and(|(msg, _)| msg.contains("stopped unexpectedly"))
+    );
 }

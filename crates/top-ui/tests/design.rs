@@ -4889,7 +4889,10 @@ fn ngcd_universe_card_prep_button_emits_edit_and_respects_busy_and_running_state
         &ready,
         vec![state.click(Role::Button, "Prepare card for Universe BIOS on CDZ")],
     );
-    assert_eq!(window.take_edits(), vec![SettingsEdit::PrepareNgcdUniverseCard]);
+    assert_eq!(
+        window.take_edits(),
+        vec![SettingsEdit::PrepareNgcdUniverseCard]
+    );
 
     let busy = make_model(Some(NgcdCardPrepPage {
         busy: true,
@@ -4913,7 +4916,11 @@ fn ngcd_universe_card_prep_button_emits_edit_and_respects_busy_and_running_state
 
     let hidden = make_model(None);
     let state = draw(&mut gallery, &mut window, &hidden, vec![]);
-    assert!(state.find(Role::Button, "Prepare card for Universe BIOS on CDZ").is_none());
+    assert!(
+        state
+            .find(Role::Button, "Prepare card for Universe BIOS on CDZ")
+            .is_none()
+    );
 }
 
 #[test]
@@ -4973,13 +4980,8 @@ fn audio_latency_page_renders_fallback_and_emits_target_edit() {
 
     let mut gallery = gallery();
     let mut window = SettingsWindow::default();
-    let state = draw(&mut gallery, &mut window, &model, vec![]);
-    let state = draw(
-        &mut gallery,
-        &mut window,
-        &model,
-        vec![state.click(Role::Button, "Audio")],
-    );
+    // Audio is the only emulator-wide page in this model, so open_global lands on it.
+    draw(&mut gallery, &mut window, &model, vec![]);
     let state = draw(&mut gallery, &mut window, &model, vec![]);
     assert!(state.find(Role::Label, "Buffer target").is_some());
     assert!(state.find(Role::Label, "Active target: 60 ms").is_some());
@@ -5009,5 +5011,8 @@ fn audio_latency_page_renders_fallback_and_emits_target_edit() {
         &model,
         vec![menu.click(Role::Button, "40 ms")],
     );
-    assert_eq!(window.take_edits(), vec![SettingsEdit::AudioBufferTarget(40)]);
+    assert_eq!(
+        window.take_edits(),
+        vec![SettingsEdit::AudioBufferTarget(40)]
+    );
 }

@@ -749,7 +749,9 @@ fn set_aside_values(fields: &mut toml::Table, warnings: &mut Vec<ConfigWarning>)
         .get(key)
         .and_then(toml::Value::as_str)
         .and_then(AudioBufferTarget::from_key);
-    if target.is_none_or(|target| target.is_default()) && let Some(value) = fields.remove(key) {
+    if target.is_none_or(|target| target.is_default())
+        && let Some(value) = fields.remove(key)
+    {
         if target.is_none() {
             warnings.push(ConfigWarning::AudioBufferTarget);
         }

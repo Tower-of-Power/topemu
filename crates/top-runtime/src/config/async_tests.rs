@@ -75,7 +75,10 @@ fn malformed_audio_buffer_targets_warn_and_survive_unrelated_edits() {
         config.save().unwrap();
         let reopened = ConfigFile::open(path.clone()).unwrap();
         assert!(reopened.warnings().is_empty());
-        assert_eq!(reopened.settings.audio_buffer_target, AudioBufferTarget::Ms40);
+        assert_eq!(
+            reopened.settings.audio_buffer_target,
+            AudioBufferTarget::Ms40
+        );
     }
 }
 

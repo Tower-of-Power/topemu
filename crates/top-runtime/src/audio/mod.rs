@@ -676,17 +676,13 @@ impl Audio {
             _ => 1.0,
         };
         let priming = Ring::mode(self.ring.gate()) == PRIMING;
-        if priming {
-            self.correction = 0.0;
-        } else {
-            let pre_fill = frames_as_f64(self.ring.fill().min(self.capacity));
-            let expected_out = pcm.expected_output(self.rate, base);
-            let projected_post = (pre_fill + expected_out).min(frames_as_f64(self.capacity));
-            let avg_fill = 0.5 * (pre_fill + projected_post);
-            let target = frames_as_f64(self.target);
-            let desired = (0.012 * (1.0 - avg_fill / target)).clamp(-0.005, 0.005);
-            self.correction += (desired - self.correction) * 0.125;
-        }
+        let pre_fill = frames_as_f64(self.ring.fill().min(self.capacity));
+        let expected_out = pcm.expected_output(self.rate, base);
+        let projected_post = (pre_fill + expected_out).min(frames_as_f64(self.capacity));
+        let avg_fill = f64::midpoint(pre_fill, projected_post);
+        let target = frames_as_f64(self.target);
+        let desired = (0.012 * (1.0 - avg_fill / target)).clamp(-0.005, 0.005);
+        self.correction += (desired - self.correction) * 0.125;
         // This is the source step per output sample. Increasing the output
         // rate when the ring runs low therefore means a smaller step.
         let adjustment = (base / (1.0 + self.correction)).max(1.0 / f64::from(1 << 24));

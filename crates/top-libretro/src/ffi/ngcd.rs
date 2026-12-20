@@ -810,13 +810,31 @@ mod tests {
 
     #[test]
     fn universe_cdz_hint_matches_only_universe_revisions_on_cdz() {
-        assert!(needs_universe_cdz_hint(Board::Cdz, Some(Revision::Universe32)));
-        assert!(needs_universe_cdz_hint(Board::Cdz, Some(Revision::Universe33)));
-        assert!(!needs_universe_cdz_hint(Board::Cdz, Some(Revision::CdzStock)));
+        assert!(needs_universe_cdz_hint(
+            Board::Cdz,
+            Some(Revision::Universe32)
+        ));
+        assert!(needs_universe_cdz_hint(
+            Board::Cdz,
+            Some(Revision::Universe33)
+        ));
+        assert!(!needs_universe_cdz_hint(
+            Board::Cdz,
+            Some(Revision::CdzStock)
+        ));
         assert!(!needs_universe_cdz_hint(Board::Cdz, None));
-        assert!(!needs_universe_cdz_hint(Board::Front, Some(Revision::Universe33)));
-        assert!(!needs_universe_cdz_hint(Board::EarlyTop, Some(Revision::Universe33)));
-        assert!(!needs_universe_cdz_hint(Board::LateTop, Some(Revision::Universe33)));
+        assert!(!needs_universe_cdz_hint(
+            Board::Front,
+            Some(Revision::Universe33)
+        ));
+        assert!(!needs_universe_cdz_hint(
+            Board::EarlyTop,
+            Some(Revision::Universe33)
+        ));
+        assert!(!needs_universe_cdz_hint(
+            Board::LateTop,
+            Some(Revision::Universe33)
+        ));
         assert!(UNIVERSE_CDZ_HINT.contains("SYSTEM to CDZ"));
     }
 }

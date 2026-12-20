@@ -1830,7 +1830,10 @@ impl OpenSettings {
 fn ngcd_card_prep_section(ui: &mut Ui, prep: NgcdCardPrepPage, edits: &mut Vec<SettingsEdit>) {
     ui.add_space(space::XS);
     let enabled = !prep.busy && !prep.blocked_by_running_game;
-    let button = ui.add_enabled(enabled, Button::new("Prepare card for Universe BIOS on CDZ"));
+    let button = ui.add_enabled(
+        enabled,
+        Button::new("Prepare card for Universe BIOS on CDZ"),
+    );
     focus_ring(ui, &button);
     if button.clicked() {
         edits.push(SettingsEdit::PrepareNgcdUniverseCard);

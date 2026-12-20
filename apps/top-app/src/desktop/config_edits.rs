@@ -834,7 +834,10 @@ fn editing_audio_buffer_target_changes_only_its_toml_value() {
     app.config.save().unwrap();
     assert_eq!(
         saved(&path),
-        source.replace("audio_buffer_target = \"40\"", "audio_buffer_target = \"30\"")
+        source.replace(
+            "audio_buffer_target = \"40\"",
+            "audio_buffer_target = \"30\""
+        )
     );
     assert_eq!(
         ConfigFile::open(path).unwrap().settings.audio_buffer_target,

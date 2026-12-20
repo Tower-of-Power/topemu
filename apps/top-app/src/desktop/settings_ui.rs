@@ -401,7 +401,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 );
             }
             Err(error) => {
-                self.report(format!("Could not start Neo Geo CD card preparation: {error}"));
+                self.report(format!(
+                    "Could not start Neo Geo CD card preparation: {error}"
+                ));
             }
         }
     }
