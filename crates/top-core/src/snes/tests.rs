@@ -11,7 +11,8 @@ use super::{
     board::{BusSpeed, PowerOnPolicy},
     cart::Mapper,
     dma::Phase,
-    machine::speed,
+    machine::{Machine, speed},
+    witness::{BusSource, RasterWrite},
 };
 use crate::{Play, RunOutcome, System};
 
@@ -612,4 +613,525 @@ fn warm_reset_preserves_ram_and_absolute_frontiers() {
         (sys.machine.sys.state.master, sys.machine.sys.state.apu),
         grid.frontiers(end).unwrap()
     );
+}
+
+fn dma_fixture(board: Board, cpu: bool) -> System<Snes> {
+    let mut rom = vec![0; 0x8000];
+    // LDA #$08; STA $2126; STP.
+    rom[..6].copy_from_slice(&[0xa9, 8, 0x8d, 0x26, 0x21, 0xdb]);
+    rom[0x7ffc..0x7ffe].copy_from_slice(&0x8000u16.to_le_bytes());
+    let mut sys = System::snes_boot(
+        board,
+        LOROM,
+        rom.into_boxed_slice(),
+        0,
+        PowerOnPolicy::Zeroed,
+        INSTANCE,
+    )
+    .unwrap();
+    if !cpu {
+        sys.machine.sys.state.startup = u64::MAX;
+    }
+    sys
+}
+
+fn channel_setup(m: &mut Machine, ch: u16, mode: u8, b: u8, table: u32, count: u16) {
+    let [low, high, bank, _] = table.to_le_bytes();
+    let [count_lo, count_hi] = count.to_le_bytes();
+    for (offset, value) in (0..).zip([mode, b, low, high, bank, count_lo, count_hi, 0x7e]) {
+        m.write(0x4300 | (u32::from(ch) << 4) | offset, value, 0, false);
+    }
+}
+
+fn run_to(sys: &mut System<Snes>, edge: u64, trace: &mut impl DebugObserver) {
+    let end = Time::snes_master(edge);
+    assert_eq!(
+        sys.run_snes(end, DebugRequest::default(), trace),
+        StopOutcome::Reached(end)
+    );
+}
+
+fn start_mdma(sys: &mut System<Snes>, edge: u64, mask: u8) {
+    run_to(sys, edge + 1, &mut ());
+    let m = &mut sys.machine.sys;
+    m.write(0x420b, mask, edge, false);
+    if m.state.dma.mask != 0 {
+        m.state.dma.start(edge, 8);
+    }
+}
+
+fn raster_writes(trace: &Trace) -> Vec<RasterWrite> {
+    trace
+        .bus
+        .iter()
+        .filter_map(|beat| beat.raster_write)
+        .collect()
+}
+
+#[test]
+fn mdma_alignment_priority_and_zero_count() {
+    for speed in [6, 8, 12] {
+        for phase in 0..8 {
+            for count in [1, 2, 4, 16] {
+                let mut sys = dma_fixture(Board::default(), false);
+                let m = &mut sys.machine.sys;
+                channel_setup(m, 0, 0x08, 0x26, 0x7e_1000, count);
+                m.write(0x420b, 1, phase, false);
+                m.state.dma.start(phase, speed);
+                let byte_end = 24 + 8 * u64::from(count);
+                let elapsed = byte_end - phase;
+                let end = byte_end + u64::from(speed) - elapsed % u64::from(speed);
+                let mut writes = Vec::new();
+                for now in phase + 1..=end {
+                    m.tick_master(now, &mut |beat| writes.extend(beat.raster_write));
+                    assert_eq!(m.state.dma.phase == Phase::Idle, now == end);
+                }
+                assert_eq!(
+                    writes.iter().map(|w| w.master).collect::<Vec<_>>(),
+                    (1..=u64::from(count))
+                        .map(|n| 24 + 8 * n)
+                        .collect::<Vec<_>>(),
+                );
+            }
+        }
+    }
+
+    let mut sys = dma_fixture(Board::default(), false);
+    for channel in 0..8 {
+        let m = &mut sys.machine.sys;
+        let byte = channel.to_le_bytes()[0];
+        let address = 0x7e_1000 + u32::from(channel);
+        m.write(address, byte, 0, false);
+        channel_setup(m, channel, 0, 0x26, address, 1);
+    }
+    start_mdma(&mut sys, 0, 0xff);
+    let mut trace = Trace::default();
+    run_to(&mut sys, 160, &mut trace);
+    assert_eq!(
+        raster_writes(&trace)
+            .iter()
+            .map(|w| (w.source(), w.value))
+            .collect::<Vec<_>>(),
+        (0..8)
+            .map(|ch| (BusSource::Mdma(ch), ch))
+            .collect::<Vec<_>>(),
+    );
+    let m = &mut sys.machine.sys;
+    channel_setup(m, 0, 0x10, 0x80, 0x7e_0000, 0);
+    // Keep an A-bus WRAM source but select a different B-bus port.
+    m.write(0x4301, 0x81, 159, false);
+    start_mdma(&mut sys, 160, 1);
+    let mut written = 0_u32;
+    for now in 161..600_000 {
+        sys.machine
+            .sys
+            .tick_master(now, &mut |beat| written += u32::from(beat.write));
+    }
+    assert_eq!(written, 65_536);
+    let ch = sys.snes_dma_channel(0).unwrap();
+    assert_eq!(&ch.registers[2..7], &[0, 0, 0x7e, 0, 0]);
+    assert!(!ch.mdma_enabled);
+}
+
+#[test]
+fn mdma_forbidden_a_bus_and_forward_wram_conflict() {
+    for address in [0x00_2100, 0x80_420b, 0x00_420c, 0x80_4300, 0x00_5000] {
+        let mut sys = dma_fixture(Board::default(), false);
+        let m = &mut sys.machine.sys;
+        channel_setup(m, 0, 0, 0x26, address, 1);
+        start_mdma(&mut sys, 0, 1);
+        sys.machine.sys.state.mdr = 0x51;
+        let mut trace = Trace::default();
+        run_to(&mut sys, 50, &mut trace);
+        assert_eq!(raster_writes(&trace)[0].value, 0x51);
+        assert_eq!(
+            trace.bus.iter().filter(|beat| !beat.write).count(),
+            usize::from(address == 0x00_5000)
+        );
+
+        let m = &mut sys.machine.sys;
+        channel_setup(m, 0, 0x80, 0x3e, address, 1);
+        start_mdma(&mut sys, 50, 1);
+        let mut trace = Trace::default();
+        run_to(&mut sys, 100, &mut trace);
+        if address != 0x00_5000 {
+            assert!(trace.bus.iter().all(|beat| !beat.write));
+        }
+    }
+
+    let mut sys = dma_fixture(Board::default(), false);
+    let m = &mut sys.machine.sys;
+    m.write(0x7e_0000, 0x26, 0, false);
+    m.write(0x7e_0001, 0x83, 0, false);
+    m.write(0x2181, 1, 0, false);
+    channel_setup(m, 0, 0, 0x80, 0x7e_0000, 1);
+    start_mdma(&mut sys, 0, 1);
+    let mut trace = Trace::default();
+    run_to(&mut sys, 50, &mut trace);
+    assert_eq!(trace.bus.len(), 1);
+    assert!(!trace.bus[0].write);
+    assert_eq!(sys.machine.sys.state.wram_addr, 1);
+    assert_eq!(sys.snes_peek(0x7e_0001), Some(0x83));
+}
+
+#[test]
+fn hdma_direct_and_indirect_modes() {
+    let patterns: [&[u8]; 8] = [
+        &[0],
+        &[0, 1],
+        &[0, 0],
+        &[0, 0, 1, 1],
+        &[0, 1, 2, 3],
+        &[0, 1, 0, 1],
+        &[0, 0],
+        &[0, 0, 1, 1],
+    ];
+    for (mode, offsets) in (0..8).zip(patterns) {
+        for indirect in [false, true] {
+            let mut sys = dma_fixture(Board::default(), false);
+            let m = &mut sys.machine.sys;
+            channel_setup(m, 0, mode | (u8::from(indirect) << 6), 0x26, 0x7e_1000, 0);
+            let data = if indirect { 0x7e_1200 } else { 0x7e_1001 };
+            m.write(0x7e_1000, 1, 0, false);
+            for (i, offset) in (0_u8..).zip(offsets) {
+                m.write(data + u32::from(i), 0x90 | offset, 0, false);
+            }
+            if indirect {
+                for (address, value) in [(0x7e_1001, 0), (0x7e_1002, 0x12), (0x7e_1004, 0x81)] {
+                    m.write(address, value, 0, false);
+                }
+            }
+            m.write(0x420c, 1, 0, false);
+            let mut init = Trace::default();
+            run_to(&mut sys, 80, &mut init);
+            let clocks: &[u64] = if indirect { &[28, 36, 44] } else { &[28] };
+            assert_eq!(
+                init.bus.iter().map(|beat| beat.at.edge).collect::<Vec<_>>(),
+                clocks
+            );
+            let mut trace = Trace::default();
+            run_to(&mut sys, 1200, &mut trace);
+            let actual: Vec<_> = raster_writes(&trace)
+                .iter()
+                .map(|w| (w.source(), w.register, w.value, w.h_clock, w.dot))
+                .collect();
+            let expected: Vec<_> = (0_u16..)
+                .zip(offsets)
+                .map(|(i, offset)| {
+                    let h = 1128 + 8 * i;
+                    (
+                        BusSource::Hdma(0),
+                        0x2126 + u16::from(*offset),
+                        0x90 | offset,
+                        h,
+                        h / 4,
+                    )
+                })
+                .collect();
+            assert_eq!(actual, expected);
+            let ch = sys.snes_dma_channel(0).unwrap();
+            assert!(ch.hdma_finished && ch.hdma_enabled);
+            if indirect {
+                assert_eq!(&ch.registers[5..11], &[0, 0x81, 0x7e, 5, 0x10, 0]);
+            }
+        }
+    }
+}
+
+#[test]
+fn hdma_aborts_only_its_channel_and_leaves_other_mdma_bytes_ordered() {
+    let mut sys = dma_fixture(Board::default(), false);
+    let m = &mut sys.machine.sys;
+    m.write(0x7e_1000, 1, 0, false);
+    m.write(0x7e_1001, 0xa2, 0, false);
+    m.write(0x7e_1100, 0x5b, 0, false);
+    channel_setup(m, 0, 0, 0x26, 0x7e_1000, 20);
+    channel_setup(m, 1, 0, 0x26, 0x7e_1100, 1);
+    m.write(0x420c, 1, 0, false);
+    start_mdma(&mut sys, 1040, 3);
+    let mut trace = Trace::default();
+    run_to(&mut sys, 1200, &mut trace);
+    assert_eq!(
+        raster_writes(&trace)
+            .iter()
+            .map(|w| (w.source(), w.master))
+            .collect::<Vec<_>>(),
+        [
+            (BusSource::Mdma(0), 1072),
+            (BusSource::Mdma(0), 1080),
+            (BusSource::Mdma(0), 1088),
+            (BusSource::Mdma(0), 1096),
+            (BusSource::Mdma(0), 1104),
+            (BusSource::Hdma(0), 1120),
+            (BusSource::Mdma(1), 1144),
+        ],
+    );
+    assert_eq!(
+        &sys.snes_dma_channel(0).unwrap().registers[2..7],
+        &[5, 0x10, 0x7e, 15, 0]
+    );
+    assert_eq!(sys.snes_last_ppu_write(0x2126).unwrap().value, 0x5b);
+    assert!(trace.bus.iter().all(|beat| beat.dma_channel.is_some()));
+}
+
+#[test]
+fn mdma_phase_survives_refresh_on_both_cpu_revisions() {
+    for (board, clocks) in [
+        (Board::NtscShvc111, [528, 576, 584, 592]),
+        (Board::Ntsc3Chip213, [528, 536, 584, 592]),
+    ] {
+        let mut sys = dma_fixture(board, false);
+        channel_setup(&mut sys.machine.sys, 0, 0, 0x26, 0x7e_1000, 4);
+        start_mdma(&mut sys, 500, 1);
+        let mut trace = Trace::default();
+        run_to(&mut sys, 620, &mut trace);
+        assert_eq!(
+            raster_writes(&trace)
+                .iter()
+                .map(|w| w.master)
+                .collect::<Vec<_>>(),
+            clocks
+        );
+    }
+}
+
+#[test]
+fn dma_errata_follow_cpu_stepping_and_bbad() {
+    for board in [
+        Board::NtscShvc111,
+        Board::NtscShvc211,
+        Board::Ntsc3Chip213,
+        Board::Ntsc1Chip213,
+    ] {
+        let rev1 = board == Board::NtscShvc111;
+        let mut sys = dma_fixture(board, false);
+        let m = &mut sys.machine.sys;
+        m.write(0x7e_1000, 1, 0, false);
+        channel_setup(m, 0, 0, 0x26, 0x7e_1000, 1);
+        channel_setup(m, 1, 0, 0x26, 0x7e_1100, 5);
+        m.write(0x420c, 1, 0, false);
+        assert_eq!(
+            sys.snes_peek(0x4210).unwrap() & 0x0f,
+            if rev1 { 1 } else { 2 }
+        );
+        start_mdma(&mut sys, 1040, 2);
+        let mut trace = Trace::default();
+        run_to(&mut sys, 1200, &mut trace);
+        assert_eq!(sys.snes_dma_halted(), rev1);
+        assert_eq!(raster_writes(&trace).len(), if rev1 { 5 } else { 6 });
+
+        for workaround in [false, true] {
+            let mut sys = dma_fixture(board, false);
+            let m = &mut sys.machine.sys;
+            m.write(0x7e_1000, 1, 0, false);
+            m.write(0x7e_1001, 7, 0, false);
+            m.write(0x7e_1002, if workaround { 7 } else { 0 }, 0, false);
+            channel_setup(
+                m,
+                0,
+                u8::from(workaround),
+                if workaround { 0xff } else { 0 },
+                0x7e_1000,
+                1,
+            );
+            channel_setup(m, 1, 0, 0x26, 0x7e_1100, 1);
+            m.write(0x420c, 1, 0, false);
+            start_mdma(&mut sys, 1200, 2);
+            let display = sys.snes_last_ppu_write(0x2100).unwrap();
+            assert_eq!((display.source(), display.value), (BusSource::Hdma(0), 7));
+            assert_eq!(display.master, if workaround { 1136 } else { 1128 });
+            run_to(&mut sys, 1250, &mut ());
+            let failed = board == Board::NtscShvc211 && !workaround;
+            assert_eq!(sys.snes_peek(0x4315), Some(u8::from(failed)));
+            assert_eq!(sys.snes_last_ppu_write(0x2126).is_none(), failed);
+        }
+    }
+}
+
+#[test]
+fn hdma_request_uses_pre_strobe_enable_and_stops_at_vblank() {
+    for edge in [1103, 1104, 1105] {
+        let mut sys = dma_fixture(Board::default(), false);
+        let m = &mut sys.machine.sys;
+        channel_setup(m, 0, 0, 0x26, 0x7e_1000, 1);
+        m.write(0x7e_1000, 0x82, 0, false);
+        m.write(0x420c, 1, 0, false);
+        run_to(&mut sys, 80, &mut ());
+        sys.machine.sys.write(0x420c, 0, 79, false);
+        run_to(&mut sys, edge + 1, &mut ());
+        sys.machine.sys.write(0x420c, 1, edge, false);
+        run_to(&mut sys, 1200, &mut ());
+        assert_eq!(sys.snes_last_ppu_write(0x2126).is_some(), edge < 1104);
+    }
+
+    for display_end in [225, 240] {
+        for line in [display_end - 1, display_end] {
+            let mut sys = dma_fixture(Board::default(), false);
+            let m = &mut sys.machine.sys;
+            channel_setup(m, 0, 0, 0x26, 0x7e_1000, 1);
+            m.write(0x7e_1000, 2, 0, false);
+            m.write(0x420c, 1, 0, false);
+            run_to(&mut sys, 80, &mut ());
+            let m = &mut sys.machine.sys;
+            m.state.raster.display_end = display_end;
+            m.state.raster.v = line;
+            let mut trace = Trace::default();
+            run_to(&mut sys, 1200, &mut trace);
+            assert_eq!(raster_writes(&trace).len(), usize::from(line < display_end));
+        }
+    }
+}
+
+#[test]
+fn raster_strobes_and_dma_state_survive_all_continuations() {
+    for cut in [350, 700, 1126, 2488] {
+        let make = || {
+            let mut sys = dma_fixture(Board::default(), true);
+            let m = &mut sys.machine.sys;
+            channel_setup(m, 0, 0, 0x26, 0x7e_1000, 0);
+            channel_setup(m, 1, 0, 0x26, 0x7e_1100, 1);
+            for (address, value) in [
+                (0x7e_1000, 0x82),
+                (0x7e_1001, 0x12),
+                (0x7e_1002, 0x13),
+                (0x7e_1100, 0x10),
+            ] {
+                m.write(address, value, 0, false);
+            }
+            m.write(0x420c, 1, 0, false);
+            start_mdma(&mut sys, 320, 2);
+            sys
+        };
+        let mut sys = make();
+        let mut prefix = Trace::default();
+        run_to(&mut sys, cut, &mut prefix);
+        let mut slot = sys.slot();
+        sys.save(&mut slot).unwrap();
+        let mut scratch = sys.state_scratch();
+        let mut positional = vec![0; sys.snes_positional_len()];
+        sys.save_snes_positional(&mut positional, &mut scratch)
+            .unwrap();
+        let (size, entries) = sys.snes_file_requirements(&mut scratch).unwrap();
+        let mut file = vec![0; size];
+        let len = sys.save_snes_file(&mut file, &mut scratch).unwrap();
+
+        let mut suffix = Trace::default();
+        run_to(&mut sys, 2600, &mut suffix);
+        let last = sys.snes_last_ppu_write(0x2126);
+        for restore in [0, 1, 2] {
+            match restore {
+                0 => sys.load(&mut slot).unwrap(),
+                1 => sys.load_snes_positional(&positional, &mut scratch).unwrap(),
+                _ => {
+                    let _ = sys
+                        .load_snes_file(&file[..len], &mut scratch, &mut Directory::new(entries))
+                        .unwrap();
+                }
+            }
+            assert_eq!(sys.cut(), Time::snes_master(cut));
+            let mut replay = Trace::default();
+            run_to(&mut sys, 2600, &mut replay);
+            assert_eq!(replay, suffix);
+            assert_eq!(sys.snes_last_ppu_write(0x2126), last);
+        }
+
+        let mut uninterrupted = Trace::default();
+        run_to(&mut make(), 2600, &mut uninterrupted);
+        prefix.bus.extend(suffix.bus);
+        assert_eq!(prefix.bus, uninterrupted.bus);
+        assert_eq!(
+            raster_writes(&prefix)
+                .iter()
+                .map(|w| (w.source(), w.master, w.v, w.dot, w.value))
+                .collect::<Vec<_>>(),
+            [
+                (BusSource::Mdma(1), 352, 0, 88, 0x10),
+                (BusSource::Hdma(0), 1128, 0, 282, 0x12),
+                (BusSource::Hdma(0), 2488, 1, 281, 0x13),
+            ],
+        );
+    }
+
+    let mut sys = dma_fixture(Board::default(), true);
+    let mut trace = Trace::default();
+    run_to(&mut sys, 240, &mut trace);
+    let cpu = raster_writes(&trace)[0];
+    assert_eq!(
+        (cpu.source(), cpu.master, cpu.v, cpu.dot, cpu.value),
+        (BusSource::Cpu, 232, 0, 58, 8)
+    );
+}
+
+#[test]
+fn hdma_write_once_reverse_and_two_indirect_terminators() {
+    let mut sys = dma_fixture(Board::default(), false);
+    let m = &mut sys.machine.sys;
+    // Channel 0 finishes while channel 1 is still active, so its
+    // terminator consumes both indirect pointer bytes.
+    for (offset, value) in (0..).zip([1, 0, 0x12, 0, 0x34, 0x56]) {
+        m.write(0x7e_1000 + offset, value, 0, false);
+    }
+    for (offset, value) in (0..).zip([2, 0, 0x13, 0, 0x78]) {
+        m.write(0x7e_1100 + offset, value, 0, false);
+    }
+    m.write(0x7e_1200, 0x45, 0, false);
+    m.write(0x7e_1301, 0xa5, 0, false);
+    channel_setup(m, 0, 0x40, 0x26, 0x7e_1000, 0);
+    channel_setup(m, 1, 0xc0, 0x3e, 0x7e_1100, 0);
+    m.write(0x420c, 3, 0, false);
+
+    let mut first = Trace::default();
+    run_to(&mut sys, 1250, &mut first);
+    assert_eq!(raster_writes(&first)[0].value, 0x45);
+    let write = first
+        .bus
+        .iter()
+        .find(|beat| beat.write && beat.source == BusSource::Hdma(1))
+        .unwrap();
+    assert_eq!(
+        (write.at.edge, write.address, write.data),
+        (1136, 0x7e_1300, 1)
+    );
+    assert_eq!(sys.snes_peek(0x7e_1300), Some(1));
+    assert_eq!(
+        &sys.snes_dma_channel(0).unwrap().registers[5..11],
+        &[0x34, 0x56, 0x7e, 6, 0x10, 0]
+    );
+
+    let mut second = Trace::default();
+    run_to(&mut sys, 2600, &mut second);
+    assert!(second.bus.iter().all(|beat| !beat.write));
+    assert_eq!(sys.snes_peek(0x7e_1301), Some(0xa5));
+    assert_eq!(
+        &sys.snes_dma_channel(1).unwrap().registers[5..11],
+        &[0, 0x78, 0x7e, 5, 0x11, 0]
+    );
+}
+
+#[test]
+fn hdma_init_phase_and_terminated_indirect_pointer() {
+    for (board, clocks) in [
+        (Board::NtscShvc111, [36, 44]),
+        (Board::NtscShvc211, [28, 36]),
+    ] {
+        let mut sys = dma_fixture(board, false);
+        let m = &mut sys.machine.sys;
+        channel_setup(m, 0, 0x40, 0x26, 0x7e_1000, 0xffff);
+        m.write(0x7e_1001, 0xab, 0, false);
+        m.write(0x420c, 1, 0, false);
+        let mut trace = Trace::default();
+        run_to(&mut sys, 80, &mut trace);
+        assert_eq!(
+            trace
+                .bus
+                .iter()
+                .map(|beat| beat.at.edge)
+                .collect::<Vec<_>>(),
+            clocks
+        );
+        assert_eq!(
+            &sys.snes_dma_channel(0).unwrap().registers[5..11],
+            &[0, 0xab, 0x7e, 2, 0x10, 0]
+        );
+    }
 }

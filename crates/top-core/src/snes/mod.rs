@@ -27,6 +27,9 @@ mod ppu;
 mod scheduler;
 mod state;
 
+pub mod witness;
+pub use dma::DmaChannel;
+
 #[cfg(test)]
 mod apu_tests;
 #[cfg(test)]
@@ -39,6 +42,8 @@ pub use scheduler::{DebugObserver, DebugRequest, DebugStop, Resume, StopOutcome,
 pub use state::BootError;
 pub use sys::Board;
 pub use top_audio::SnesSample;
+pub use top_sdsp::SampleStems;
+pub use top_spc700::Cycle as SpcCycle;
 
 /// Native SNES family marker for [`crate::System`].
 pub struct Snes;

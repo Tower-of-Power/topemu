@@ -9,7 +9,8 @@ use alloc::{
 use top_core::{
     Flow, Observer, ProbeEvent, Rewind, System, Time,
     snes::{
-        DebugRequest, DebugStop as CoreStop, Memory, Resume, Snes, StopOutcome, logical_access,
+        BusBeat, DebugRequest, DebugStop as CoreStop, DmaChannel, Memory, Resume, Snes,
+        StopOutcome, logical_access,
     },
 };
 use top_host_api::{
@@ -18,7 +19,7 @@ use top_host_api::{
     RuleSelector, SourceId, StepUnit, StopDetail, StopReason,
     snes::{CPU, LOGICAL, ROM, SRAM, WRAM},
 };
-use top_probe::snes::{Decoded, decode, decode_spc, matches_access};
+use top_probe::snes::{BusObserver, Decoded, decode, decode_spc, matches_access};
 
 use super::access_observer::SharedObserver;
 
@@ -69,6 +70,31 @@ impl SnesDebugSession {
     /// # Errors
     /// Refuses a foreign or backward target or an unavailable continuation.
     pub fn run_until(&mut self, target: Time) -> Result<Option<StopReason>, DebugError> {
+        self.run(target, None)
+    }
+
+    /// Run with a physical bus tap carrying PPU writes and DMA channel state.
+    ///
+    /// # Errors
+    /// Refuses a foreign or backward target or an unavailable continuation.
+    pub fn run_until_observed(
+        &mut self,
+        target: Time,
+        strobe: &mut dyn FnMut(BusBeat),
+    ) -> Result<Option<StopReason>, DebugError> {
+        self.run(target, Some(strobe))
+    }
+
+    #[must_use]
+    pub fn dma_channel(&self, channel: usize) -> Option<DmaChannel> {
+        self.system.snes_dma_channel(channel)
+    }
+
+    fn run(
+        &mut self,
+        target: Time,
+        strobe: Option<&mut dyn FnMut(BusBeat)>,
+    ) -> Result<Option<StopReason>, DebugError> {
         let mut pcs: Vec<_> = self
             .rules
             .values()
@@ -94,22 +120,31 @@ impl SnesDebugSession {
             apu_pcs.push(pc);
         }
         let mut watches = Watches(&self.rules);
-        let outcome = self.system.run_snes(
-            target,
-            DebugRequest {
-                pcs: &pcs,
-                step: self
-                    .step
-                    .is_some_and(|(_, step)| matches!(step, Step::Instruction(CPU))),
-                apu_pcs: &apu_pcs,
-                apu_step: self
-                    .step
-                    .is_some_and(|(_, step)| matches!(step, Step::Instruction(SMP))),
-                resume: self.resume,
-                ..DebugRequest::default()
-            },
-            &mut SharedObserver::new(&mut watches),
-        );
+        let mut debugger = SharedObserver::new(&mut watches);
+        let request = DebugRequest {
+            pcs: &pcs,
+            step: self
+                .step
+                .is_some_and(|(_, step)| matches!(step, Step::Instruction(CPU))),
+            apu_pcs: &apu_pcs,
+            apu_step: self
+                .step
+                .is_some_and(|(_, step)| matches!(step, Step::Instruction(SMP))),
+            resume: self.resume,
+            ..DebugRequest::default()
+        };
+        let outcome = if let Some(strobe) = strobe {
+            self.system.run_snes(
+                target,
+                request,
+                &mut BusObserver {
+                    debugger: &mut debugger,
+                    strobe,
+                },
+            )
+        } else {
+            self.system.run_snes(target, request, &mut debugger)
+        };
         match outcome {
             StopOutcome::Stopped(stop) => {
                 self.resume = stop.resume;

@@ -26,7 +26,7 @@ use super::{
 use crate::System;
 
 const EPOCH: u32 = 2;
-const CONTRACT: [u8; 3] = [1, 1, 1]; // Tie policy, raster timing, board phases.
+const CONTRACT: [u8; 3] = [1, 1, 2]; // Tie policy, raster timing, board phases.
 pub(super) const WRAM_LEN: usize = 0x2_0000;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -64,7 +64,8 @@ impl Stateful for Machine {
             || !s.io.valid(s.master)
             || !s.apu_phase.valid(s.smp, s.dsp, s.apu)
             || !s.math.valid()
-            || !s.dma.valid()
+            || !s.dma.valid(s.master)
+            || !s.witness.valid(s.master)
             || s.reset
                 .is_some_and(|at| at < s.master || !board.clocks().is_live(Time::snes_master(at)))
             || s.cycle
