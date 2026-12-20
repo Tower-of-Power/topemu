@@ -210,6 +210,7 @@ impl ClioState {
             timer_slot: 0,
             slot_b_rem: SLOT_TICKS,
             timer_carry: false,
+            // Cold baseline from board.rs note 8 (Opera); exact default is U-1045.
             slack: 64,
             dma_req_en: 0,
             ei_fifo_stat: [0; 13],

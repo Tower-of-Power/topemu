@@ -153,6 +153,15 @@ fn badbits_preserve_first_dma_fault_until_write_clear() {
     assert_eq!(clio.peek_word(0x0058), 0x0260_0001);
 }
 
+fn advance_field(clio: &mut Clio) -> bool {
+    loop {
+        let events = clio.advance_line();
+        if events.field_end {
+            return events.watchdog_reset;
+        }
+    }
+}
+
 #[test]
 fn reset_causes_watchdog_and_software_reset_order() {
     let mut clio = ntsc();
@@ -164,22 +173,28 @@ fn reset_causes_watchdog_and_software_reset_order() {
     assert_eq!(clio.peek_word(0x0028), 0x0e00);
     write(&mut clio, 0x002c, 0x0a);
     for _ in 0..10 {
-        assert!(!clio.advance_line().watchdog_reset);
+        assert!(!advance_field(&mut clio));
     }
     write(&mut clio, 0x002c, 0x7b);
-    for _ in 0..8 {
+    for _ in 0..10 {
+        // Lines within a field do not clock the vertical watchdog counter.
         assert!(!clio.advance_line().watchdog_reset);
     }
+    assert_eq!(clio.peek_word(0x0028), 0x0e00);
+    clio.set_vcnt(0);
+    for _ in 0..8 {
+        assert!(!advance_field(&mut clio));
+    }
     assert_eq!(clio.peek_word(0x0028), 0x0e08);
-    assert!(!clio.advance_line().watchdog_reset);
+    assert!(!advance_field(&mut clio));
     write(&mut clio, 0x002c, 0x0b);
     assert_eq!(clio.peek_word(0x0028), 0x0e00);
     for _ in 0..9 {
-        assert!(!clio.advance_line().watchdog_reset);
+        assert!(!advance_field(&mut clio));
     }
-    assert!(clio.advance_line().watchdog_reset);
+    assert!(advance_field(&mut clio));
     assert_eq!(clio.peek_word(0x0028), 0x0e04);
-    assert!(!clio.advance_line().watchdog_reset);
+    assert!(!advance_field(&mut clio));
 
     write(&mut clio, 0x0040, 1 << 30);
     write(&mut clio, 0x0048, 1 << 30);
@@ -196,7 +211,7 @@ fn reset_causes_watchdog_and_software_reset_order() {
         assert_eq!(clio.peek_word(offset), 0);
     }
     assert!(!clio.fiq_asserted());
-    assert!(!clio.advance_line().watchdog_reset);
+    assert!(!advance_field(&mut clio));
     write(&mut clio, 0x0028, 2);
     assert_eq!(clio.peek_word(0x0028), 2);
     write(&mut clio, 0x0028, 0);
@@ -205,9 +220,9 @@ fn reset_causes_watchdog_and_software_reset_order() {
     write(&mut clio, 0x0084, 0x88);
     assert!(clio.force_watchdog());
     assert_eq!(clio.peek_word(0x0028), 4);
-    assert!(!clio.advance_line().watchdog_reset);
+    assert!(!advance_field(&mut clio));
     write(&mut clio, 0x002c, 0x0b);
-    assert!(clio.advance_line().watchdog_reset);
+    assert!(advance_field(&mut clio));
     assert!(clio.record_dipir(0x81));
     write(&mut clio, 0x0400, 0xa00);
     assert_eq!(
@@ -217,7 +232,7 @@ fn reset_causes_watchdog_and_software_reset_order() {
     clio.soft_reset(false);
     assert_eq!(clio.peek_word(0x0410), 0x8081);
     assert_eq!(clio.peek_word(0x0400), 0x80);
-    assert!(!clio.advance_line().watchdog_reset);
+    assert!(!advance_field(&mut clio));
 
     write(&mut clio, 0x0200, 0x77);
     write(&mut clio, 0x0100, 12);

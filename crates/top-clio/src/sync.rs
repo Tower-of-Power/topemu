@@ -67,7 +67,9 @@ impl Clio {
     }
 
     /// Advances directly to the next line, evaluating its VINT compares.
-    /// A returned watchdog request is applied by the board.
+    /// Any pending sample for the current line is skipped; callers should only
+    /// skip provably moot lines. A returned watchdog request is applied by the
+    /// board.
     #[must_use]
     pub fn advance_line(&mut self) -> ClioSyncEvents {
         let mut events = self.start_line();
@@ -111,16 +113,19 @@ impl Clio {
         self.state.vint_sampled = false;
         self.state.vcnt += 1;
         let field_end = self.state.vcnt >= self.field_lines();
-        if field_end {
+        let watchdog_reset = if field_end {
             self.state.vcnt = 0;
             self.state.f0_odd = !self.state.f0_odd;
-        }
+            self.step_watchdog()
+        } else {
+            false
+        };
         ClioSyncEvents {
             pcsc: true,
             vint0: false,
             vint1: false,
             field_end,
-            watchdog_reset: self.step_watchdog(),
+            watchdog_reset,
         }
     }
 
@@ -139,7 +144,7 @@ impl Clio {
     }
 
     fn step_watchdog(&mut self) -> bool {
-        // CORE1 uses the line step and a digital pin model pending U-1050.
+        // Vertical-clocked counter (lib.rs:520) with a digital pin model pending U-1050.
         if !self.state.wdog_armed || self.state.wdog_count == WDOG_EXPIRY {
             return false;
         }
