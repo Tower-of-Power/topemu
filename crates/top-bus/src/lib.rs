@@ -9,8 +9,8 @@
 //! 1. ARM requests encode their pins in the existing [`CycleReq::fc`] byte.
 //!    Bit 0 is `SEQ`, bit 1 is `nTRANS` (set for privileged access), and bit 2
 //!    is `nMREQ` (set for internal work). The encoding covers non-sequential,
-//!    sequential and internal cycles (N/S/I). Encodings 6 and 7 are reserved
-//!    by the ARM extension. The request's wire validator still accepts 0–7.
+//!    sequential and internal cycles (N/S/I). Encodings 5 and 7 (`nMREQ = 1`,
+//!    `SEQ = 1`, the coprocessor combination) are reserved by the ARM extension. The request's wire validator still accepts 0–7.
 //! 2. The little- and big-endian lane helpers return active-high nibbles
 //!    ordered `[D31:24, D23:16, D15:8, D7:0]`. Requests preserve the unmasked
 //!    address and carry right-justified data. The [beat-routing helpers](arm)

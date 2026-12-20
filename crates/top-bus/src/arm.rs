@@ -40,14 +40,15 @@ impl ArmMeta {
         cycle | if self.privileged { 0x2 } else { 0 }
     }
 
-    /// Decode the six ARM encodings in `fc`. Values 6 and 7 (the coprocessor
-    /// combination) and values outside the three-bit field return `None`.
+    /// Decode the six ARM encodings in `fc`. Values 5 and 7 (`nMREQ = 1`,
+    /// `SEQ = 1`, the coprocessor combination) and values outside the
+    /// three-bit field return `None`.
     #[must_use]
     pub const fn from_fc(fc: u8) -> Option<Self> {
         let cycle = match fc {
             0 | 2 => ArmCycleKind::NonSequential,
             1 | 3 => ArmCycleKind::Sequential,
-            4 | 5 => ArmCycleKind::Internal,
+            4 | 6 => ArmCycleKind::Internal,
             _ => return None,
         };
         Some(Self {
@@ -284,7 +285,7 @@ mod tests {
                 assert_eq!(req.with_arm_meta(meta).arm_meta(), Some(meta));
             }
         }
-        for fc in [6, 7, 8, 255] {
+        for fc in [5, 7, 8, 255] {
             assert_eq!(ArmMeta::from_fc(fc), None);
         }
     }
@@ -565,7 +566,7 @@ mod tests {
             assert_eq!(restored.remaining(), 3);
             assert_eq!(restored.next_addr(), 0x1234_567B);
             assert!(restored.privileged());
-            assert_eq!(restored.meta().to_fc(), 5);
+            assert_eq!(restored.meta().to_fc(), 6);
             let mut resumed_bus = bus;
             let mut now = 14;
             for (remaining, clocks) in [(2, 3), (1, 4), (0, 3)] {
