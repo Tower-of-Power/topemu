@@ -316,3 +316,5 @@
 //! and [RetroTechCollection, Atari Lynx LCD and backlight](https://retrotechwiki.com/Atari_Lynx_LCD_%26_Backlight_Mod),
 //! qualitative stock-panel comparisons. TFT/IPS replacement kit descriptions
 //! refer to the aftermarket panels.
+
+pub mod cart;
