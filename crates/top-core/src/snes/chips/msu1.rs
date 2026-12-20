@@ -176,6 +176,9 @@ impl Msu1Scalars {
     }
 
     /// Side-effect-free peek of `$2000..=$2007` (never consumes data or performs I/O).
+    ///
+    /// # Panics
+    /// Never panics by construction: constant indices `0..=5` lie within the 6-byte `MSU1_SIGNATURE` array.
     #[must_use]
     pub const fn peek(&self, reg: u16) -> u8 {
         match reg {

@@ -216,17 +216,20 @@ impl MarsPicture {
                     .info
                     .start_cut
                     .filter(|cut| cut.raster == line.raster && line.origin == field.info.start)
-                    .map_or(0, |cut| cut.offset as usize);
+                    .map_or(0, |cut| usize::try_from(cut.offset).unwrap_or(usize::MAX));
                 for span in &field.spans[line.spans.start as usize..line.spans.end as usize] {
-                    let dot = span.period as usize;
-                    let mut tick = offset + span.start as usize;
+                    let dot = usize::try_from(span.period).unwrap_or(0);
+                    let mut tick =
+                        offset.saturating_add(usize::try_from(span.start).unwrap_or(usize::MAX));
                     for &code in &field.codes
                         [span.first as usize..span.first as usize + usize::from(span.count)]
                     {
                         let left = cells(tick, period).saturating_sub(x).min(width);
-                        tick += dot;
+                        tick = tick.saturating_add(dot);
                         let right = cells(tick, period).saturating_sub(x).min(width);
-                        let rgb = if code.0 >> 24 & 15 == top_core::av::SourceId::MarsVdp as u32 {
+                        let rgb = if u32::from(code.source_tag())
+                            == top_core::av::SourceId::MarsVdp as u32
+                        {
                             // Through/priority select the mux winner; neither
                             // removes the colour from the unoccluded source.
                             if !is_composite && code.0 & top_core::av::PixelCode::SOURCE_BLANK != 0

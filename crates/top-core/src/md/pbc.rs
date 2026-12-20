@@ -1342,13 +1342,10 @@ mod tests {
             .0
             .into_iter()
             .flat_map(|(span, codes)| {
-                codes.into_iter().enumerate().map(move |(i, code)| {
-                    (
-                        span.raster,
-                        span.start + i as u64 * u64::from(span.period),
-                        code,
-                    )
-                })
+                codes
+                    .into_iter()
+                    .enumerate()
+                    .map(move |(i, code)| (span.raster, span.start + i as u64 * span.period, code))
             })
             .collect();
         let (mut scratch, mut cache) = md.hash_tools();
@@ -1759,7 +1756,7 @@ mod tests {
                 [(_, top_vdp::RenderError::DisabledHacks(missing))] if *missing == hack
             ));
             assert!(video.0.iter().all(|(span, codes)| {
-                span.start + (codes.len() as u64 - 1) * u64::from(span.period) < cut.edge
+                span.start + (codes.len() as u64 - 1) * span.period < cut.edge
             }));
             assert_eq!(md.video_observations().hacks & hack.legacy_bits(), 0);
         }

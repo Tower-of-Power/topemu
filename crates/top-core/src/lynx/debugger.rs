@@ -24,7 +24,7 @@ impl System<Lynx> {
     where
         O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
     {
-        self.run_lynx_stop(inspect, target, recovery, endpoint, &mut (), None)
+        self.run_lynx_stop(inspect, target, recovery, endpoint, &mut (), None, false)
     }
 
     /// Run with ADR-0013 exclusive cuts while capturing rewindable canonical
@@ -41,7 +41,7 @@ impl System<Lynx> {
         O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
         V: LynxRetain,
     {
-        self.run_lynx_stop(inspect, target, recovery, endpoint, video, None)
+        self.run_lynx_stop(inspect, target, recovery, endpoint, video, None, false)
     }
 
     /// Publish the PCM interval retained by the stoppable run.
@@ -56,7 +56,15 @@ impl System<Lynx> {
     where
         O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
     {
-        self.run_lynx_stop(inspect, target, recovery, endpoint, &mut (), Some(sink))
+        self.run_lynx_stop(
+            inspect,
+            target,
+            recovery,
+            endpoint,
+            &mut (),
+            Some(sink),
+            false,
+        )
     }
 
     /// Publish both canonical video spans and the retained PCM interval for
@@ -74,10 +82,46 @@ impl System<Lynx> {
         O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
         V: LynxRetain,
     {
-        self.run_lynx_stop(inspect, target, recovery, endpoint, video, Some(sink))
+        self.run_lynx_stop(
+            inspect,
+            target,
+            recovery,
+            endpoint,
+            video,
+            Some(sink),
+            false,
+        )
     }
 
-    #[allow(clippy::too_many_lines)] // Keep the staging and replay transaction in one scope.
+    /// Publish canonical video and audio, with optional Mikey timer and palette
+    /// observations sent through the same observer as the debugger rules.
+    #[allow(clippy::too_many_arguments)] // The AV sinks and Mikey subscription are independent.
+    pub fn run_lynx_stoppable_with_mikey<O, R, V>(
+        &mut self,
+        inspect: &mut Inspect<O>,
+        target: Time,
+        recovery: &mut Slot<Machine>,
+        endpoint: &mut Slot<Machine>,
+        video: &mut V,
+        sink: &mut impl AudioSink,
+        observe_mikey: bool,
+    ) -> RunOutcome<R>
+    where
+        O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
+        V: LynxRetain,
+    {
+        self.run_lynx_stop(
+            inspect,
+            target,
+            recovery,
+            endpoint,
+            video,
+            Some(sink),
+            observe_mikey,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)] // Keep the staging and replay transaction in one scope.
     fn run_lynx_stop<O, R, V>(
         &mut self,
         inspect: &mut Inspect<O>,
@@ -86,6 +130,7 @@ impl System<Lynx> {
         endpoint: &mut Slot<Machine>,
         video: &mut V,
         audio: Option<&mut dyn AudioSink>,
+        observe_mikey: bool,
     ) -> RunOutcome<R>
     where
         O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
@@ -133,7 +178,9 @@ impl System<Lynx> {
         run.pass = Pass::Armed;
         run.from = from.edge;
         run.with_exact_matches();
-        self.machine.sys.run_with_video(&mut run, from.edge, video);
+        self.machine
+            .sys
+            .run_with_video_observing_mikey(&mut run, from.edge, video, observe_mikey);
 
         let cut = Time::lynx(run.stop_at);
         let mut ties = Vec::new();
@@ -150,9 +197,12 @@ impl System<Lynx> {
             retain.pass = Pass::Retain;
             retain.from = from.edge;
             retain.with_exact_matches();
-            self.machine
-                .sys
-                .run_with_video(&mut retain, from.edge, video);
+            self.machine.sys.run_with_video_observing_mikey(
+                &mut retain,
+                from.edge,
+                video,
+                observe_mikey,
+            );
             take_ties(&mut retain.requests, cut.edge, &mut ties);
         }
         self.machine.set_cut(cut);

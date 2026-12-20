@@ -151,6 +151,14 @@ fn documented(byte: u8, mnemonic: &str) -> bool {
     }
 }
 
+/// Whether `byte` is one of the 151 documented NMOS 6502 encodings shared verbatim
+/// with the CMOS 65SC02 instruction set.
+#[must_use]
+pub(crate) fn is_documented(byte: u8) -> bool {
+    let (mnemonic, _) = opcode(byte);
+    documented(byte, mnemonic)
+}
+
 const fn mode_of(suffix: &str) -> Mode {
     // `str` equality is not const, so compare the bytes.
     match suffix.as_bytes() {

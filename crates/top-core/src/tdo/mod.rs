@@ -9,6 +9,7 @@ mod audio_coeffs;
 pub mod board;
 pub mod bus;
 pub mod config;
+pub mod debug;
 pub mod drive;
 pub mod drive_impl;
 pub mod machine;
@@ -21,6 +22,8 @@ pub mod xbus;
 
 #[cfg(test)]
 mod audio_tests;
+#[cfg(test)]
+mod cel_tests;
 #[cfg(test)]
 mod drive_tests;
 #[cfg(test)]
@@ -40,8 +43,8 @@ pub use config::{
     TdoFirmware, TdoFirmwareClass, TdoProfile,
 };
 pub use machine::{
-    ARM_MASTER_ID, AUDIO_DMA_MASTER_ID, MADAM_SPORT_MASTER_ID, MADAM_VDL_MASTER_ID, PBUS_MASTER_ID,
-    Tdo, TdoMachine, XBUS_DMA_MASTER_ID,
+    ARM_MASTER_ID, AUDIO_DMA_MASTER_ID, MADAM_CEL_MASTER_ID, MADAM_SPORT_MASTER_ID,
+    MADAM_VDL_MASTER_ID, PBUS_MASTER_ID, Tdo, TdoMachine, XBUS_DMA_MASTER_ID,
 };
 pub use nvram::{TdoFrameDisposition, TdoNvramProfiles};
 pub use pbus_chain::{PBUS_CHUNK, PBUS_SLOTS, PBUS_VERSION, TdoController, TdoPbusState};

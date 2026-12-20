@@ -143,14 +143,14 @@ impl Ports {
                     return Err(e);
                 }
             };
-            if n == buf.len() || span.raster != dot.line || span.period != u32::from(dot.period) {
+            if n == buf.len() || span.raster != dot.line || span.period != u64::from(dot.period) {
                 if n > 0 {
                     sink.span(span, &buf[..n]);
                 }
                 n = 0;
                 span = Span {
                     start: cursor.next_dot,
-                    period: u32::from(dot.period),
+                    period: u64::from(dot.period),
                     raster: dot.line,
                 };
             }

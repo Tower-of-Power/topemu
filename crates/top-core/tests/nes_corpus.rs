@@ -871,3 +871,218 @@ fn blargg_sprite_hit_2005_suites_pass_via_nametable_protocol() {
 fn blargg_sprite_overflow_suites_pass_via_nametable_protocol() {
     run_blargg_2005_nametable_suite(BLARGG_SPRITE_OVERFLOW_CASES);
 }
+
+const HOLY_MAPPEREL_DISCRETE_CASES: &[(&str, &str)] = &[
+    (
+        "testroms/nes/holy-mapperel/testroms/M11_P64K_C64K_V.nes",
+        "ce96c35263788dec062aed329d951b351415a48bd1681cd7c6eb7328a342c321",
+    ),
+    (
+        "testroms/nes/holy-mapperel/testroms/M11_P64K_CR32K_V.nes",
+        "17a5e37065b314bbddd9ba934db723d39b559d993014caf6f2d6de0d59c5663f",
+    ),
+    (
+        "testroms/nes/holy-mapperel/testroms/M2_P128K_CR8K_V.nes",
+        "c7e83755bd9adbb7c705ea9f29535442af7390444632f9f824fcf4c00632069b",
+    ),
+    (
+        "testroms/nes/holy-mapperel/testroms/M2_P128K_V.nes",
+        "81bd36f2a0aa1ce80e0dfae5a44cc16a1c3ed230b5f2ffdcaf9ac19945687bae",
+    ),
+    (
+        "testroms/nes/holy-mapperel/testroms/M34_P128K_CR8K_H.nes",
+        "cb00e7b0092000b272f1c5bc341038da45031d44993d1a1abde864b5eafb1d85",
+    ),
+    (
+        "testroms/nes/holy-mapperel/testroms/M34_P128K_H.nes",
+        "1b9efae66c5cc34bba56a3eab2b3f95f17b558b871c7df631000a7715bb8cc0c",
+    ),
+    (
+        "testroms/nes/holy-mapperel/testroms/M3_P32K_C32K_H.nes",
+        "499891c6d8c7a1e7631bdc601d9d624938842735f92fe1fda7b19ef9fae514b7",
+    ),
+    (
+        "testroms/nes/holy-mapperel/testroms/M66_P64K_C16K_V.nes",
+        "e62c4e897063fbf71e5bd3901dfb39fe04082150d0fb9291cc6756e08a688496",
+    ),
+    (
+        "testroms/nes/holy-mapperel/testroms/M7_P128K.nes",
+        "e4a63a3e290e7cf3eb8539d7144a4a26cc448dcc4c06d4e865642f6f10c13afb",
+    ),
+    (
+        "testroms/nes/holy-mapperel/testroms/M7_P128K_CR8K.nes",
+        "4aa0050f36ae17e17701506821e5147df5b843bcdf2827468fa9c66e4b7ac1ba",
+    ),
+];
+
+/// Boot the pinned mapper fixtures and execute the initialization frames.
+/// Mapper result screens are assessed during the consolidated corpus check.
+#[test]
+#[ignore = "requires $TOP_CORPUS_DIR/testroms/nes/holy-mapperel/testroms"]
+fn holy_mapperel_discrete_fixtures_boot() {
+    for &(path, digest) in HOLY_MAPPEREL_DISCRETE_CASES {
+        let rom = load_verified(path, digest);
+        let mut system = System::<Nes>::nes_power_on_ines(NesConfig::ntsc(), &rom, INSTANCE)
+            .unwrap_or_else(|error| panic!("{path}: {error}"));
+        let target = Time::nes(3 * NTSC_FRAME_TICKS);
+        assert_eq!(
+            system.nes_run_until_video(&mut Play, target, &mut ()),
+            RunOutcome::Reached(target),
+            "{path}"
+        );
+    }
+}
+
+const HOLY_MAPPEREL_MMC3_CASES: &[(&str, &str)] = &[
+    (
+        "testroms/nes/holy-mapperel/testroms/M4_P128K.nes",
+        "b145558f6d301fd294e3e7641a7a1c414d9f743b1f89aace324c61b72c082e36",
+    ),
+    (
+        "testroms/nes/holy-mapperel/testroms/M4_P128K_CR32K.nes",
+        "428387f3178e1b594f9932af1138e1c5f60f1e0b30ec2f89f5f3c142db1af72d",
+    ),
+    (
+        "testroms/nes/holy-mapperel/testroms/M4_P128K_CR8K.nes",
+        "edb301630dae50a8470c1fb914f436434a150c886d9537d072275b751a9b4125",
+    ),
+    (
+        "testroms/nes/holy-mapperel/testroms/M4_P256K_C256K.nes",
+        "278041824af3a0530d6a1367fa1a1d3bb544d2dd1e97ad8372673f7fe0379b17",
+    ),
+];
+
+const MMC3_IRQ_CASES: &[(&str, &str, u8)] = &[
+    (
+        "testroms/nes/nes-test-roms/mmc3_irq_tests/1.Clocking.nes",
+        "699d0644bd2b6ff4c9ba598c9609f4a3da536594b6363585b2caf82cf337ac88",
+        0,
+    ),
+    (
+        "testroms/nes/nes-test-roms/mmc3_irq_tests/2.Details.nes",
+        "0af95238b69806c072c28aed0fa8ad812157dfee928a6c9cea8d5420268baade",
+        0,
+    ),
+    (
+        "testroms/nes/nes-test-roms/mmc3_irq_tests/3.A12_clocking.nes",
+        "3b936e1079f12bdc5e55aa82def017ddc76fd79e3879ff0478d41ca718302e7c",
+        0,
+    ),
+    (
+        "testroms/nes/nes-test-roms/mmc3_irq_tests/4.Scanline_timing.nes",
+        "3369e8f73a96ec97918c6c9440804a369a19256c57df91e62881555f21528894",
+        0,
+    ),
+    (
+        "testroms/nes/nes-test-roms/mmc3_irq_tests/5.MMC3_rev_A.nes",
+        "6b662c2d08ee4094d89b6d1ddde330e47f81929fb642dc217b6e4c33f8926944",
+        4,
+    ),
+    (
+        "testroms/nes/nes-test-roms/mmc3_irq_tests/6.MMC3_rev_B.nes",
+        "d8a2af42cdafe8046b36109e6f6ff71ca0d7f5d62c7d5953e0aa1d1828a86088",
+        0,
+    ),
+    (
+        "testroms/nes/nes-test-roms/mmc3_test_2/rom_singles/1-clocking.nes",
+        "b06d8a97f0ca672be92c841d6af7d1e650696e86e9cc0cf6eeb90d67a6ab499b",
+        0,
+    ),
+    (
+        "testroms/nes/nes-test-roms/mmc3_test_2/rom_singles/2-details.nes",
+        "e7af16c764b119e60effb7b1cfeec3dd8e2e657041283693cdbbeedb4081f1e3",
+        0,
+    ),
+    (
+        "testroms/nes/nes-test-roms/mmc3_test_2/rom_singles/3-A12_clocking.nes",
+        "b375f15b9f9d372c8084b9c50928be9e41a3ac48be831ce82d203c18891433ad",
+        0,
+    ),
+    (
+        "testroms/nes/nes-test-roms/mmc3_test_2/rom_singles/4-scanline_timing.nes",
+        "14a220b9d1272acc7a820ab38e9762a7cdf2d54c65e753be87f23dfcaf1bb845",
+        0,
+    ),
+    (
+        "testroms/nes/nes-test-roms/mmc3_test_2/rom_singles/5-MMC3.nes",
+        "e0824123d60b83868dac1189b28250f8e10376a01be468a5a74aa59937cb32ca",
+        0,
+    ),
+    (
+        "testroms/nes/nes-test-roms/mmc3_test_2/rom_singles/6-MMC3_alt.nes",
+        "56698b6918453d161a8d4e51f66e363d6966b054939c8176c53c401a6b55269b",
+        4,
+    ),
+];
+
+#[test]
+#[ignore = "requires $TOP_CORPUS_DIR/testroms/nes/holy-mapperel/testroms"]
+fn holy_mapperel_mmc3_fixtures_boot() {
+    for &(path, digest) in HOLY_MAPPEREL_MMC3_CASES {
+        let rom = load_verified(path, digest);
+        let mut system = System::<Nes>::nes_power_on_ines(NesConfig::ntsc(), &rom, INSTANCE)
+            .unwrap_or_else(|error| panic!("{path}: {error}"));
+        let target = Time::nes(3 * NTSC_FRAME_TICKS);
+        assert_eq!(
+            system.nes_run_until_video(&mut Play, target, &mut ()),
+            RunOutcome::Reached(target),
+            "{path}"
+        );
+    }
+}
+
+/// Apply the target revision to a hash-verified fixture before booting it.
+fn select_mmc3_revision(rom: &mut [u8], submapper: u8) {
+    if submapper == 0 {
+        return;
+    }
+    if rom[7] & 0x0c != 8 {
+        // Promote the legacy fixture to NES 2.0 without changing its ROM chips.
+        let chr_ram_shift = if rom[5] == 0 { 7 } else { 0 };
+        let timing = rom[9] & 1;
+        rom[7] = (rom[7] & 0xf3) | 8;
+        rom[8..16].copy_from_slice(&[0, 0, 7, chr_ram_shift, timing, 0, 0, 0]);
+    }
+    rom[8] = (rom[8] & 0x0f) | (submapper << 4);
+}
+
+#[test]
+#[ignore = "requires $TOP_CORPUS_DIR/testroms/nes/nes-test-roms (mmc3_irq_tests and mmc3_test_2)"]
+fn blargg_mmc3_irq_fixtures_report_pass() {
+    for &(path, digest, submapper) in MMC3_IRQ_CASES {
+        let mut rom = load_verified(path, digest);
+        select_mmc3_revision(&mut rom, submapper);
+        let mut system = System::<Nes>::nes_power_on_ines(NesConfig::ntsc(), &rom, INSTANCE)
+            .unwrap_or_else(|error| panic!("{path}: {error}"));
+        let mut passed = false;
+        for frame in 1..=600 {
+            let target = Time::nes(frame * NTSC_FRAME_TICKS);
+            assert_eq!(
+                system.nes_run_until_video(&mut Play, target, &mut ()),
+                RunOutcome::Reached(target),
+                "{path}"
+            );
+            let signature = [0x6001, 0x6002, 0x6003].map(|addr| system.peek_cpu(addr));
+            if signature == [0xde, 0xb0, 0x61] {
+                let status = system.peek_cpu(0x6000);
+                if status < 0x80 {
+                    assert_eq!(status, 0, "{path}: {}", read_blargg_message(&system));
+                    passed = true;
+                    break;
+                }
+            } else {
+                let screen = read_nametable_ascii(&system).to_ascii_uppercase();
+                if screen.contains("PASSED") {
+                    passed = true;
+                    break;
+                }
+                assert!(!screen.contains("FAILED"), "{path}:\n{screen}");
+            }
+        }
+        assert!(
+            passed,
+            "{path}: timed out\n{}",
+            read_nametable_ascii(&system)
+        );
+    }
+}

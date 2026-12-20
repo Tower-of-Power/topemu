@@ -187,6 +187,9 @@ impl XbusFabric {
             return None;
         }
         if !self.state.dma_write {
+            if (self.state.selected & 0x0F) != UNIT_DRIVE {
+                return None;
+            }
             let ready = drive.dma_ready_bytes(self.state.dma_generation);
             if ready == 0 || (ready < 4 && drive.state().read_remaining > 0) {
                 return None;

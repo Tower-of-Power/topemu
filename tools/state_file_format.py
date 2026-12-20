@@ -3,7 +3,7 @@
 
 This is a second implementation of that document and of nothing else: it
 does not read `crates/top-state`. `tools/tests/test_state_file_format.py`
-uses it to rebuild the frozen fixture and the digests of `schema.lock`, so
+uses it to rebuild the frozen fixture and the digests of `schemas/*.lock`, so
 an encoder change the document does not describe fails in CI.
 Standard library only.
 """

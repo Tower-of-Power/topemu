@@ -384,9 +384,23 @@
 //!   DSP revisions requires role evidence. Removing its data role fails
 //!   before construction. Bare `.bs` and `.st` require the named host.
 
+mod bsx;
 mod msu1;
 mod nec;
 mod resolve;
+#[cfg(any(feature = "board-exceptions", feature = "identify"))]
+pub use bsx::verify_bsx_base_rom;
+pub use bsx::{
+    BSX_BASE_JP_REV1, BSX_BASE_JP_REV1_ROLE_ID, BSX_BASE_ROM_BYTES, BSX_FLASH_BLOCK_BYTES,
+    BSX_FLASH_BYTES, BSX_PSRAM_BYTES, BSX_REQ_DRAGON_QUEST, BSX_REQ_EXCITEBIKE,
+    BSX_REQ_FIRE_EMBLEM, BSX_REQ_FZERO_GP, BSX_REQ_FZERO_GP2, BSX_REQ_MARIO_COLLECTION,
+    BSX_REQ_MARIO_USA, BSX_REQ_MARVELOUS, BSX_REQ_WAIWAI_DE_Q, BSX_REQ_ZELDA_AST,
+    BSX_REQ_ZELDA_MAPS, BSX_TOWN_SRAM_BYTES, BsxBaseRomError, BsxBaseRomInput, BsxBaseRomSpec,
+    BsxBootProfile, BsxBroadcastRequirement, BsxBroadcastStatus, BsxCatalogEntry, BsxClockSeed,
+    BsxDirectEntry, BsxDurableFlash, BsxExecutionTarget, BsxPackHeader, BsxPackInput, BsxPackKind,
+    BsxPackMapMode, BsxUtcDateTime, STOCK_BROADCAST_TITLES, VerifiedBsxBaseRom,
+    classify_bsx_broadcast, parse_bsx_pack_header, verify_bsx_base_rom_with_hasher,
+};
 pub use msu1::{
     MSU1_BYTES_PER_FRAME, MSU1_EMPTY_SHA256, MSU1_MAX_DATA_LEN, MSU1_PCM_HEADER_LEN,
     MSU1_PCM_MAGIC, MSU1_REVISION, MSU1_SAMPLE_RATE, MSU1_SIGNATURE, Msu1DataDescriptor,
@@ -464,10 +478,27 @@ pub enum Mapper {
     Sa1 {
         battery: bool,
     },
+    /// S-DD1 MMC and DMA decompressor, with optional 8 KiB battery SRAM.
+    Sdd1,
+    /// SPC7110 and its optional Epson RTC-4513.
+    Spc7110 {
+        rtc: bool,
+    },
+    /// OBC1 sprite staging ASIC. The SHVC-2E3M-01 board decodes additional mirrors.
+    Obc1 {
+        mirrors: bool,
+    },
+    /// ExHiROM with the Sharp S-RTC serial clock.
+    SharpRtc,
     /// Explicit or verified Super FX board with shared Game Pak RAM.
     SuperFx {
         revision: GsuRevision,
         battery: bool,
+    },
+    /// Satellaview (BS-X) MCC cartridge composition (offline profile).
+    Bsx {
+        receiver: bool,
+        direct: bool,
     },
 }
 
@@ -475,6 +506,9 @@ impl Mapper {
     /// Extents accepted by the board wiring. This accepts normalized bytes only.
     #[must_use]
     pub const fn accepts(self, rom: usize, sram: usize) -> bool {
+        if let Self::Bsx { .. } = self {
+            return rom > 0 && rom <= 0x10_0000 && rom % 0x8000 == 0 && sram == 0x8000;
+        }
         if let Self::SuperFx { revision, battery } = self {
             return rom > 0
                 && match revision {
@@ -488,20 +522,42 @@ impl Mapper {
                 };
         }
         let rom_ok = match self {
+            Self::Sdd1 => return rom > 0 && rom <= 0x80_0000 && matches!(sram, 0 | 0x2000),
+            Self::Spc7110 { .. } => {
+                return matches!(rom, 0x20_0000 | 0x30_0000 | 0x50_0000) && sram == 0x2000;
+            }
+            Self::Obc1 { .. } => return rom > 0 && rom <= 0x40_0000 && sram == 0x2000,
+            Self::SharpRtc => rom > 0x40_0000 && rom <= 0x80_0000,
             Self::LoRom { .. } | Self::HiRom => rom > 0 && rom <= 0x40_0000,
             Self::Sa1 { .. } => rom > 0 && rom <= 0x80_0000,
             Self::ExHiRom => rom > 0x40_0000 && rom <= 0x80_0000,
-            Self::SuperFx { .. } => false,
+            Self::SuperFx { .. } | Self::Bsx { .. } => false,
         };
         let maximum_sram = match self {
             Self::LoRom {
                 full_sram: true, ..
             } => 0x10_0000,
-            Self::LoRom { .. } | Self::ExHiRom => 0x8_0000,
+            Self::LoRom { .. } | Self::ExHiRom | Self::SharpRtc => 0x8_0000,
             Self::HiRom | Self::Sa1 { .. } => 0x4_0000,
-            Self::SuperFx { .. } => 0,
+            Self::SuperFx { .. }
+            | Self::Bsx { .. }
+            | Self::Sdd1
+            | Self::Spc7110 { .. }
+            | Self::Obc1 { .. } => 0,
         };
         rom_ok && (sram == 0 || sram.is_power_of_two() && sram <= maximum_sram)
+    }
+
+    /// Decode BS-X wiring identifiers (`0x60..=0x63`) used by movie and state identities.
+    #[must_use]
+    pub const fn from_bsx_identity(tag: u8) -> Option<Self> {
+        match tag {
+            0x60..=0x63 => Some(Self::Bsx {
+                receiver: (tag & 1) != 0,
+                direct: (tag & 2) != 0,
+            }),
+            _ => None,
+        }
     }
 
     /// Decode Super FX wiring identifiers used by movie and state identities.
@@ -521,6 +577,15 @@ impl Mapper {
         })
     }
 
+    /// Whether normalization uses the HiROM header and interleave family.
+    #[must_use]
+    pub const fn hirom_family(self) -> bool {
+        matches!(
+            self,
+            Self::HiRom | Self::ExHiRom | Self::Spc7110 { .. } | Self::SharpRtc
+        )
+    }
+
     /// Stable wiring descriptor for machine identity.
     #[must_use]
     pub const fn identity(self) -> u8 {
@@ -538,8 +603,17 @@ impl Mapper {
             Self::ExHiRom => 5,
             Self::Sa1 { battery: false } => 0x20,
             Self::Sa1 { battery: true } => 0x21,
+            Self::Sdd1 => 0x50,
+            Self::Spc7110 { rtc: false } => 0x51,
+            Self::Spc7110 { rtc: true } => 0x52,
+            Self::Obc1 { mirrors: false } => 0x53,
+            Self::Obc1 { mirrors: true } => 0x54,
+            Self::SharpRtc => 0x55,
             Self::SuperFx { revision, battery } => {
                 0x40 + 2 * revision.tag() + if battery { 1 } else { 0 }
+            }
+            Self::Bsx { receiver, direct } => {
+                0x60 + if receiver { 1 } else { 0 } + if direct { 2 } else { 0 }
             }
         }
     }

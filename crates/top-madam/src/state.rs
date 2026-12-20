@@ -4,6 +4,7 @@
 use top_state::{Pod, StateError};
 
 use crate::audio_dma::AUDIO_DMA_IDLE;
+use crate::cel::{CelPacketMode, CelPhase};
 
 /// Cold retail `MSYSBits` value: 1 MiB VRAM (`[2:0] = 1`), 1 MiB DRAM set 0
 /// (`[4:3] = 1`), and 1 MiB DRAM set 1 (`[6:5] = 1`).
@@ -32,6 +33,21 @@ pub(crate) const DMA_VDL_PREV_INDEX: usize = (0x0590 - 0x0400) / 4;
 
 /// Index of the current framebuffer line pointer (`0x0594`) within `dma_stack`.
 pub(crate) const DMA_VDL_CURR_INDEX: usize = (0x0594 - 0x0400) / 4;
+
+/// Index of the current CCB cursor (`0x05A0`) within `dma_stack`.
+pub(crate) const DMA_CEL_CUR_INDEX: usize = (0x05A0 - 0x0400) / 4;
+/// Index of the next CCB pointer (`0x05A4`) within `dma_stack`.
+pub(crate) const DMA_CEL_NEXT_INDEX: usize = (0x05A4 - 0x0400) / 4;
+/// Index of the CEL PLUT pointer (`0x05A8`) within `dma_stack`.
+pub(crate) const DMA_CEL_PLUT_INDEX: usize = (0x05A8 - 0x0400) / 4;
+/// Index of the CEL source pointer (`0x05AC`) within `dma_stack`.
+pub(crate) const DMA_CEL_SRC_INDEX: usize = (0x05AC - 0x0400) / 4;
+/// Index of the CEL fetch A address (`0x05B0`) within `dma_stack`.
+pub(crate) const DMA_CEL_FETCH_A_ADDR_INDEX: usize = (0x05B0 - 0x0400) / 4;
+/// Index of the CEL fetch A count (`0x05B4`) within `dma_stack`.
+pub(crate) const DMA_CEL_FETCH_A_CNT_INDEX: usize = (0x05B4 - 0x0400) / 4;
+/// Index of the CEL fetch B count (`0x05BC`) within `dma_stack`.
+pub(crate) const DMA_CEL_FETCH_B_CNT_INDEX: usize = (0x05BC - 0x0400) / 4;
 
 /// Mask of 24-bit halfword-aligned framebuffer addresses carried by VDL headers.
 pub(crate) const VDL_ADDR_MASK: u32 = 0x00FF_FFFE;
@@ -88,7 +104,8 @@ impl MadamRevision {
     }
 }
 
-/// Scalar block for the `MADA` chunk (`v4`, adding PBUS DMA, SPORT, VDL DMA, and audio DMA state).
+/// Scalar block for the `MADA` chunk (`v6`, adding PBUS DMA, SPORT, VDL DMA, audio DMA,
+/// and resumable CEL1/CEL2 coded and packed engine state).
 /// Decode into a copy, then validate before replacing the running state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub struct MadamState {
@@ -166,6 +183,68 @@ pub struct MadamState {
     pub(crate) audio_effect: Option<u64>,
     #[id(37)]
     pub(crate) audio_gap_until: u64,
+    #[id(38)]
+    pub(crate) cel_phase: CelPhase,
+    #[id(39)]
+    pub(crate) cel_effect: Option<u64>,
+    #[id(40)]
+    pub(crate) cel_ready_at: u64,
+    #[id(41)]
+    pub(crate) cel_ccb_addr: u32,
+    #[id(42)]
+    pub(crate) cel_next_ccb: u32,
+    #[id(43)]
+    pub(crate) cel_source_ptr: u32,
+    #[id(44)]
+    pub(crate) cel_flags: u32,
+    #[id(45)]
+    pub(crate) cel_pre0: u32,
+    #[id(46)]
+    pub(crate) cel_pre1: u32,
+    #[id(47)]
+    pub(crate) cel_row_ox: i64,
+    #[id(48)]
+    pub(crate) cel_row_oy: i64,
+    #[id(49)]
+    pub(crate) cel_row_dx: i64,
+    #[id(50)]
+    pub(crate) cel_row_dy: i64,
+    #[id(51)]
+    pub(crate) cel_src_y: u16,
+    #[id(52)]
+    pub(crate) cel_src_x: u16,
+    #[id(53)]
+    pub(crate) cel_quad_y: u16,
+    #[id(54)]
+    pub(crate) cel_quad_y_end: u16,
+    #[id(55)]
+    pub(crate) cel_quad_x: u16,
+    #[id(56)]
+    pub(crate) cel_quad_x_end: u16,
+    #[id(57)]
+    pub(crate) cel_cur_pixel: u16,
+    #[id(58)]
+    pub(crate) cel_pending_addr: u32,
+    #[id(59)]
+    pub(crate) cel_pending_pixel: u16,
+    #[id(60)]
+    pub(crate) cel_burst_count: u8,
+    #[id(61)]
+    pub(crate) cel_seq: u32,
+    #[id(62)]
+    pub(crate) cel_pkt_mode: CelPacketMode,
+    #[id(63)]
+    pub(crate) cel_pkt_row_addr: u32,
+    #[id(64)]
+    pub(crate) cel_pkt_bit_pos: u16,
+    #[id(65)]
+    pub(crate) cel_pkt_row_bits: u16,
+    #[id(66)]
+    pub(crate) cel_pkt_rem: u8,
+    #[id(67)]
+    pub(crate) cel_pkt_skip_rem: u8,
+    #[id(68)]
+    pub(crate) cel_pkt_sample: u16,
 }
 
 impl MadamState {
@@ -212,6 +291,37 @@ impl MadamState {
             audio_beats_left: 0,
             audio_effect: None,
             audio_gap_until: 0,
+            cel_phase: CelPhase::Idle,
+            cel_effect: None,
+            cel_ready_at: 0,
+            cel_ccb_addr: 0,
+            cel_next_ccb: 0,
+            cel_source_ptr: 0,
+            cel_flags: 0,
+            cel_pre0: 0,
+            cel_pre1: 0,
+            cel_row_ox: 0,
+            cel_row_oy: 0,
+            cel_row_dx: 0,
+            cel_row_dy: 0,
+            cel_src_y: 0,
+            cel_src_x: 0,
+            cel_quad_y: 0,
+            cel_quad_y_end: 0,
+            cel_quad_x: 0,
+            cel_quad_x_end: 0,
+            cel_cur_pixel: 0,
+            cel_pending_addr: 0,
+            cel_pending_pixel: 0,
+            cel_burst_count: 0,
+            cel_seq: 0,
+            cel_pkt_mode: CelPacketMode::Inactive,
+            cel_pkt_row_addr: 0,
+            cel_pkt_bit_pos: 0,
+            cel_pkt_row_bits: 0,
+            cel_pkt_rem: 0,
+            cel_pkt_skip_rem: 0,
+            cel_pkt_sample: 0,
         }
     }
 
@@ -237,6 +347,7 @@ impl MadamState {
             || (!self.vdl_active && (self.vdl_hold || self.vdl_lines_rem != 0))
             || self.vdl_row_pixels > 1024
             || !self.valid_audio_dma()
+            || !self.valid_cel()
         {
             return Err(StateError::InvalidScalar);
         }

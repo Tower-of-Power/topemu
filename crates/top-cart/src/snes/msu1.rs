@@ -517,6 +517,9 @@ impl ResidentMsu1Source {
     ///
     /// # Errors
     /// Rejects oversized data, duplicate track numbers, or any malformed `.pcm` header/extent.
+    ///
+    /// # Panics
+    /// Never panics by construction: `chunks_exact(4)` yields slices of length 4 before indexing `0..=3`.
     pub fn from_raw_with_hasher<F>(
         data: Box<[u8]>,
         pcm_tracks: Vec<(u16, Box<[u8]>)>,

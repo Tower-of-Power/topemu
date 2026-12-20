@@ -8,6 +8,8 @@ use super::{
     board::{BusSpeed, CpuStepping},
     cart::{Cartridge, Mapper, NecBusTarget, Select},
     chips::{
+        bsx_st::{BsxCartridge, BsxScalars},
+        misc::{MiscScalars, RtcBootPolicy},
         msu1::{Msu1Device, Msu1Scalars},
         nec_dsp::{NecDsp, NecDspScalars, instruction_budget_master},
         sa1::{Sa1Cycle, Sa1Scalars},
@@ -92,7 +94,9 @@ pub struct Scalars {
     pub(super) sa1: Option<Sa1Scalars>,
     pub(super) nec_dsp: Option<NecDspScalars>,
     pub(super) gsu: Option<GsuScalars>,
+    pub(super) misc: Option<MiscScalars>,
     pub(super) msu1: Option<Msu1Scalars>,
+    pub(super) bsx: Option<BsxScalars>,
 }
 
 pod_struct!(Scalars {
@@ -106,7 +110,9 @@ pod_struct!(Scalars {
     25 => sa1: Option<Sa1Scalars>,
     26 => nec_dsp: Option<NecDspScalars>,
     27 => gsu: Option<GsuScalars>,
+    29 => misc: Option<MiscScalars>,
     33 => msu1: Option<Msu1Scalars>,
+    34 => bsx: Option<BsxScalars>,
 });
 
 impl Default for Scalars {
@@ -139,7 +145,9 @@ impl Default for Scalars {
             sa1: None,
             nec_dsp: None,
             gsu: None,
+            misc: None,
             msu1: None,
+            bsx: None,
         }
     }
 }
@@ -169,9 +177,11 @@ pub struct Machine {
     pub(super) cart: Cartridge,
     pub(super) sa1_iram: Option<MemBlock>,
     pub(super) nec_dsp: Option<NecDsp>,
+    pub(super) bsx: Option<BsxCartridge>,
     pub(super) msu1: Option<Msu1Device>,
     pub(super) media_digest: [u8; 32],
     pub(super) power: top_state::file::PowerOn,
+    pub(super) rtc_boot: Option<RtcBootPolicy>,
 }
 
 impl Machine {
@@ -196,6 +206,14 @@ impl Machine {
                 .get(offset)
                 .copied()
                 .unwrap_or(self.state.mdr);
+        }
+        if let Some(value) = self
+            .state
+            .misc
+            .as_ref()
+            .and_then(|chip| chip.peek(&self.cart, address))
+        {
+            return value;
         }
         let reg = offset(address);
         if system_bank(address) {
@@ -225,6 +243,9 @@ impl Machine {
                         .copied()
                         .unwrap_or(self.state.mdr);
                 }
+                0x2188..=0x219f | 0x5000..=0x5fff => {
+                    return self.peek_bsx_io(address, reg).unwrap_or(self.state.mdr);
+                }
                 0x4016 => return (self.state.mdr & 0xfc) | self.state.io.bit(0),
                 0x4017 => return (self.state.mdr & 0xe0) | 0x1c | self.state.io.bit(1),
                 0x4210..=0x421f => return self.cpu_io(reg),
@@ -252,9 +273,37 @@ impl Machine {
                     .unwrap_or(self.state.mdr),
             };
         }
+        if let (Some(bsx_scalars), Some(bsx)) = (&self.state.bsx, &self.bsx) {
+            return bsx
+                .peek_cart(bsx_scalars, &self.cart, address)
+                .unwrap_or(self.state.mdr);
+        }
         self.cart
             .read(address, self.state.gsu.as_ref())
             .unwrap_or(self.state.mdr)
+    }
+
+    fn peek_bsx_io(&self, address: u32, reg: u16) -> Option<u8> {
+        let bsx_scalars = self.state.bsx.as_ref()?;
+        if (0x2188..=0x219f).contains(&reg) {
+            let bsx = self.bsx.as_ref()?;
+            let receiver = bsx_scalars.receiver.as_ref()?;
+            Some(receiver.peek(
+                reg,
+                self.state.master,
+                self.board,
+                bsx.clock_seed(),
+                self.state.mdr,
+            ))
+        } else {
+            BsxCartridge::peek_mcc_or_sram(bsx_scalars, &self.cart.sram, address, self.state.mdr)
+        }
+    }
+
+    fn read_bsx_receiver(&mut self, reg: u16, now: u64) -> Option<u8> {
+        let bsx = self.bsx.as_ref()?;
+        let receiver = self.state.bsx.as_mut()?.receiver.as_mut()?;
+        Some(receiver.read(reg, now, self.board, bsx.clock_seed(), self.state.mdr))
     }
 
     fn peek_gsu(&self, address: u32) -> Option<u8> {
@@ -306,16 +355,25 @@ impl Machine {
 
     #[cfg(test)]
     pub(super) fn read(&mut self, address: u32) -> u8 {
-        self.read_from(address, BusSource::Cpu)
+        self.read_from(address, self.state.master, BusSource::Cpu)
     }
 
-    pub(super) fn read_from(&mut self, address: u32, source: BusSource) -> u8 {
+    pub(super) fn read_from(&mut self, address: u32, now: u64, source: BusSource) -> u8 {
         self.sa1_bus_access(address, source);
         if let (Some(sa1), Some(iram)) = (&mut self.state.sa1, &mut self.sa1_iram) {
             if let Some(value) = sa1.host_read(&self.cart, iram, address, self.state.mdr) {
                 self.state.mdr = value;
                 return value;
             }
+        }
+        if let Some(value) = self
+            .state
+            .misc
+            .as_mut()
+            .and_then(|chip| chip.read(self.board, &self.cart, address))
+        {
+            self.state.mdr = value;
+            return value;
         }
         if system_bank(address) {
             let reg = offset(address);
@@ -342,6 +400,12 @@ impl Machine {
                 self.state.mdr = value;
                 return value;
             }
+            if (0x2188..=0x219f).contains(&reg)
+                && let Some(value) = self.read_bsx_receiver(reg, now)
+            {
+                self.state.mdr = value;
+                return value;
+            }
         }
         if let Some(target) = self.cart.nec_target(address) {
             let value = match target {
@@ -362,6 +426,16 @@ impl Machine {
                     .copied()
                     .unwrap_or(self.state.mdr),
             };
+            self.state.mdr = value;
+            return value;
+        }
+        if wram_offset(address).is_none()
+            && !(system_bank(address) && (0x2000..=0x5fff).contains(&offset(address)))
+            && let (Some(bsx_scalars), Some(bsx)) = (&mut self.state.bsx, &self.bsx)
+        {
+            let value = bsx
+                .read_cart(bsx_scalars, &self.cart, address)
+                .unwrap_or(self.state.mdr);
             self.state.mdr = value;
             return value;
         }
@@ -415,10 +489,36 @@ impl Machine {
                 return None;
             }
         }
+        if self
+            .state
+            .misc
+            .as_mut()
+            .is_some_and(|chip| chip.write(self.board, &mut self.cart, address, data))
+        {
+            return None;
+        }
         if let Some(offset) = wram_offset(address) {
             let _ = self.wram.write(offset, &[data]);
         } else if system_bank(address) && (0x2000..=0x5fff).contains(&offset(address)) {
             let register = offset(address);
+            if (0x2188..=0x219f).contains(&register)
+                && let Some(bsx_scalars) = &mut self.state.bsx
+                && let Some(receiver) = &mut bsx_scalars.receiver
+            {
+                receiver.write(register, data);
+                return None;
+            }
+            if (0x5000..=0x5fff).contains(&register)
+                && let Some(bsx_scalars) = &mut self.state.bsx
+            {
+                let _ = BsxCartridge::write_mcc_or_sram(
+                    bsx_scalars,
+                    &mut self.cart.sram,
+                    address,
+                    data,
+                );
+                return None;
+            }
             if (0x3000..=0x34ff).contains(&register) && self.write_gsu(address, data).is_some() {
                 return None;
             }
@@ -445,6 +545,8 @@ impl Machine {
                     let _ = self.cart.sram.write(offset, &[data]);
                 }
             }
+        } else if let (Some(bsx_scalars), Some(bsx)) = (&mut self.state.bsx, &mut self.bsx) {
+            bsx.write_cart(bsx_scalars, self.cart.rom.len(), address, data);
         } else if let Some(Select::Sram(offset)) = self.cart.select(address).filter(|_| {
             !self
                 .state
@@ -452,8 +554,7 @@ impl Machine {
                 .as_ref()
                 .is_some_and(GsuScalars::ram_conflict)
         }) {
-            let wrote = self.cart.sram.set(offset, data);
-            debug_assert!(wrote);
+            self.cart.write_sram(offset, data);
         }
         None
     }
@@ -562,6 +663,9 @@ impl Machine {
         video: &mut dyn PixelSink,
         hooks: H,
     ) {
+        if let Some(chip) = &mut self.state.misc {
+            chip.tick(self.board);
+        }
         if self.state.reset == Some(now) {
             self.reset(now);
             return;
@@ -777,6 +881,9 @@ impl Machine {
 
     fn reset(&mut self, now: u64) {
         let s = &mut self.state;
+        if let Some(chip) = &mut s.misc {
+            chip.reset();
+        }
         if let Some(gsu) = &mut s.gsu {
             *gsu = GsuScalars::default();
         }
@@ -807,6 +914,9 @@ impl Machine {
         if let (Some(msu1), Some(dev)) = (&mut s.msu1, &mut self.msu1) {
             msu1.reset(dev.manifest());
             dev.clear_preflight();
+        }
+        if let (Some(bsx_scalars), Some(bsx)) = (&mut s.bsx, &self.bsx) {
+            bsx_scalars.warm_reset(bsx.direct_entry());
         }
     }
 

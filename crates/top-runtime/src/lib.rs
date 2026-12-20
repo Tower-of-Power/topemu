@@ -556,6 +556,29 @@ impl Runtime {
         )
     }
 
+    /// Start a SNES session with separate SRAM and RTC battery files.
+    ///
+    /// # Errors
+    /// Reports save I/O, audio configuration or session construction errors.
+    pub fn spawn_snes(
+        clock: impl Clock + Send + 'static,
+        save_path: Option<PathBuf>,
+        rtc_path: Option<PathBuf>,
+        options: RuntimeOptions,
+        create: impl FnOnce(Option<&[u8]>, Option<&[u8]>) -> io::Result<top_session::SnesSession>
+        + Send
+        + 'static,
+    ) -> io::Result<(Self, FrameReceiver)> {
+        let auxiliary = rtc_path.map(|path| (path, driver::AuxiliarySave::SnesRtc));
+        Self::spawn_with_auxiliary(
+            clock,
+            save_path.map(driver::SavePath::Regular),
+            auxiliary,
+            options,
+            create,
+        )
+    }
+
     /// Start a Lynx with independent per-profile EEPROM and NVRAM files.
     /// The factory imports both files before the runtime publishes the session.
     ///

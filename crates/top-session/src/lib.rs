@@ -35,7 +35,10 @@ pub use debug::snes_stack::{SnesCallFrame, SnesCallKind};
 mod palette;
 pub use debug::cdl::{PhysicalCdl, PhysicalCdlSpace};
 pub use debug::lspc::cartridge_lspc_view;
-pub use debug::lynx::{LynxCollectorFlags, LynxObservedEvent, LynxSharedObserver};
+pub use debug::lynx::{
+    LYNX_CLAIM_SUZY_DONE, LYNX_EVENT_SUZY_DONE, LynxCollectorFlags, LynxCpuRule, LynxObservedEvent,
+    LynxSharedObserver,
+};
 pub use debug::memory_search::Search as PhysicalMemorySearch;
 pub use debug::neo::{
     NEO_M68K, NEO_M68K_SPACE, NEO_Z80, NEO_Z80_SPACE, NeoMapAccess, NeoMapRegion,
@@ -49,6 +52,7 @@ pub use debug::ngp::{
     SOUND_Z80_PORTS as NGP_SOUND_Z80_PORTS, SOUND_Z80_SPACE as NGP_SOUND_Z80_SPACE, TLCS900H,
     TLCS900H_SPACE, VIDEO as NGP_VIDEO, WORK_RAM as NGP_WORK_RAM,
 };
+pub use debug::tdo_audio::tdo_audio_view;
 pub use debug::writers::PhysicalWriters;
 pub use debug::ym2610::{cartridge_ym2610_vgm_capture, cartridge_ym2610_view};
 pub use debug::{DebugSession, M68K, M68K_SPACE, PaletteEdit, PauseHandle, VDP, Z80, Z80_SPACE};
@@ -58,12 +62,20 @@ pub mod gb_pair;
 pub use gb::GbSession;
 mod gg_pair;
 pub use gg_pair::{GG_AUDIO_FOCUS_KEY, GgPairSession, GgSeatDigests};
+mod hosted_rewind;
+pub use hosted_rewind::{HostedRewindPicture, HostedRewindRing};
 pub use top_core::sms::{GgLinkOptions, GgPairBoard, GgPairSessionIdentity, GgSeat};
 pub mod lynx;
 pub use lynx::{
     LynxCheckpoint, LynxInitialSaves, LynxLaunchError, LynxMovie, LynxPresentation, LynxSession,
 };
+mod lynx_link;
+pub use lynx_link::{
+    LynxLinkDigests, LynxLinkLaunchError, LynxLinkMovie, LynxLinkSeatBoot, LynxLinkSession,
+    lynx_link_save_filename,
+};
 pub use persistence::LynxSaveStore;
+pub use top_core::lynx::link::LynxSeat;
 mod mars;
 mod mars_debug;
 mod sh_listing;

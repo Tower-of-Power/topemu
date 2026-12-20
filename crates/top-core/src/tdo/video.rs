@@ -233,13 +233,12 @@ impl System<Tdo> {
                 FieldCut {
                     raster: next_raster,
                     offset: 0,
-                    line_ticks: tb.line(),
+                    line_ticks,
                 },
             )
         } else {
             let line_origin = dot_epoch.saturating_sub(u64::from(clio.hcnt()) * dot_period);
             let offset_u64 = start.edge.saturating_sub(line_origin).min(line_ticks);
-            let offset = u32::try_from(offset_u64).unwrap_or(tb.line());
             let remaining = u64::from(clio.field_lines().saturating_sub(clio.vcnt()));
             let origin = if clio.dot_emitted() && clio.hcnt() + 1 == clio.line_dots() {
                 dot_epoch.saturating_add(dot_period)
@@ -251,8 +250,8 @@ impl System<Tdo> {
                 origin,
                 FieldCut {
                     raster: clio.vcnt(),
-                    offset,
-                    line_ticks: tb.line(),
+                    offset: offset_u64,
+                    line_ticks,
                 },
             )
         };
@@ -306,8 +305,8 @@ impl System<Tdo> {
         Some(writer.finish_source(info, SourceId::TdoClio, field.video_origin))
     }
 
-    /// Advances in `Play` mode to `target`, emitting canonical `SourceId::TdoClio`
-    /// (`0x00RRGGBB`) spans into `video`.
+    /// Advances in `Play` mode to `target`, emitting canonical tagged
+    /// `SourceId::TdoClio` RGB888 spans (ADR-0030) into `video`.
     pub fn run_tdo_until_video(
         &mut self,
         target: Time,

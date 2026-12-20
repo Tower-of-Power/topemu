@@ -726,3 +726,8 @@ settings-ngcd-prepare-card-busy = Preparing memory card…
 settings-ngcd-prepare-card-blocked = Close the running Neo Geo CD game before preparing this card.
 # Context: Neo Geo CD settings page, help text under the opt-in card setup button. Room: two lines.
 settings-ngcd-prepare-card-help = Starts Universe BIOS in the background to select CDZ and save the blank card. Existing card data is never overwritten.
+
+## Atari Lynx boot ROM (Settings → BIOS).
+
+# Context: BIOS settings row and launch-failure text: 512-byte stock Atari Lynx boot ROM. Room: ~28 characters.
+settings-bios-slot-lynx-boot = Atari Lynx boot ROM

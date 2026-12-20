@@ -1,0 +1,659 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Bounded rewind history for opaque serialized states and hosted software frames.
+
+use alloc::{boxed::Box, collections::VecDeque, sync::Arc, vec::Vec};
+use core::mem::size_of;
+
+use top_host_api::{FrameRef, PixelFormat, Ratio, StateError, Time};
+
+use crate::rewind::{KEY_INTERVAL, Payload, RewindCapture, RewindResult};
+
+/// An owned software frame associated with a hosted rewind cut.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct HostedRewindPicture {
+    pub width: u32,
+    pub height: u32,
+    pub pitch: u32,
+    pub format: PixelFormat,
+    pub aspect: Ratio,
+    pub pixels: Box<[u8]>,
+}
+
+impl HostedRewindPicture {
+    /// Borrow the frame with its stored pitch forwarded verbatim.
+    #[must_use]
+    pub fn as_frame(&self) -> FrameRef<'_> {
+        FrameRef {
+            width: self.width,
+            height: self.height,
+            pitch: self.pitch,
+            format: self.format,
+            aspect: self.aspect,
+            pixels: &self.pixels,
+            field: None,
+        }
+    }
+
+    #[must_use]
+    pub fn retained_bytes(&self) -> usize {
+        size_of::<Self>() + self.pixels.len()
+    }
+}
+
+struct Entry {
+    cut: Time,
+    distance: usize,
+    payload: Payload,
+    picture: Option<Box<HostedRewindPicture>>,
+}
+
+impl Entry {
+    fn retained_bytes(&self) -> usize {
+        size_of::<Self>()
+            + self.payload.len()
+            + self
+                .picture
+                .as_deref()
+                .map_or(0, HostedRewindPicture::retained_bytes)
+    }
+}
+
+/// Rewind history for a hosted core whose state can be saved to a byte buffer.
+pub struct HostedRewindRing {
+    entries: VecDeque<Entry>,
+    branch: Arc<()>,
+    key_next: bool,
+    bytes: usize,
+    byte_limit: usize,
+    field_limit: usize,
+    hidden: usize,
+    memory_limited: bool,
+}
+
+impl HostedRewindRing {
+    /// Start with empty history. A zero limit disables capture.
+    #[must_use]
+    pub fn new(byte_limit: usize, field_limit: usize) -> Self {
+        Self {
+            entries: VecDeque::new(),
+            branch: Arc::new(()),
+            key_next: true,
+            bytes: 0,
+            byte_limit,
+            field_limit,
+            hidden: 0,
+            memory_limited: false,
+        }
+    }
+
+    /// Set the byte and older-cut limits. Changing the byte limit resets history.
+    /// A zero limit disables capture, clears history, and returns false.
+    pub fn configure(&mut self, bytes: usize, fields: usize) -> bool {
+        if bytes == 0 || fields == 0 {
+            self.disable();
+            return false;
+        }
+        if bytes != self.byte_limit {
+            *self = Self::new(bytes, fields);
+        } else {
+            let increase = fields.saturating_sub(self.field_limit);
+            self.hidden = self.hidden.saturating_sub(increase);
+            self.field_limit = fields;
+            self.trim_length();
+        }
+        true
+    }
+
+    /// Drop history and stop capturing until reconfigured.
+    pub fn disable(&mut self) {
+        *self = Self::new(0, 0);
+    }
+
+    /// Drop history and invalidate outstanding compression jobs.
+    pub fn clear(&mut self) {
+        self.entries.clear();
+        self.bytes = 0;
+        self.hidden = 0;
+        self.memory_limited = false;
+        self.fork();
+    }
+
+    /// Retained entries, their accounted bytes, and whether the byte limit
+    /// has shortened the requested history. Includes internal delta bases.
+    #[must_use]
+    pub fn usage(&self) -> (usize, usize, bool) {
+        (self.entries.len(), self.bytes, self.memory_limited)
+    }
+
+    /// Number of rewind steps available from the live cut.
+    /// A newer, uncaptured live cut counts the newest capture as a step.
+    #[must_use]
+    pub fn available(&self, cut: Time) -> usize {
+        let live_is_last = self.entries.back().is_some_and(|last| last.cut == cut);
+        self.visible()
+            .saturating_sub(usize::from(live_is_last))
+            .min(self.field_limit)
+    }
+
+    /// Store the next completed cut and return its optional worker job.
+    /// Cuts must advance within the same time domain. Clear the ring after
+    /// loading unrelated state or changing domains.
+    #[must_use]
+    pub fn capture(
+        &mut self,
+        cut: Time,
+        state_bytes: &[u8],
+        picture: Option<HostedRewindPicture>,
+    ) -> Option<RewindCapture> {
+        if self.byte_limit == 0
+            || self.field_limit == 0
+            || self
+                .entries
+                .back()
+                .is_some_and(|last| last.cut.domain != cut.domain || last.cut.edge >= cut.edge)
+        {
+            return None;
+        }
+        let picture_bytes = picture
+            .as_ref()
+            .map_or(0, HostedRewindPicture::retained_bytes);
+        let full_cost = state_bytes
+            .len()
+            .checked_add(picture_bytes)
+            .and_then(|bytes| bytes.checked_add(size_of::<Entry>()));
+        let Some(full_cost) = full_cost.filter(|&bytes| bytes <= self.byte_limit) else {
+            self.clear();
+            self.memory_limited = true;
+            return None;
+        };
+        let overhead = full_cost.saturating_sub(state_bytes.len());
+        let (distance, raw) = self.choose_payload(state_bytes, full_cost, overhead);
+        let raw = Arc::new(raw);
+        // choose_payload has already made room for this entry.
+        self.bytes += overhead + raw.len();
+        self.entries.push_back(Entry {
+            cut,
+            distance,
+            payload: Payload::Raw(Arc::clone(&raw)),
+            picture: picture.map(Box::new),
+        });
+        self.trim_length();
+        self.key_next = false;
+        Some(RewindCapture::for_cut(Arc::clone(&self.branch), cut, raw))
+    }
+
+    /// Replace a retained raw payload with its compressed worker result.
+    pub fn accept(&mut self, result: RewindResult) -> bool {
+        let Some((cut, packed)) = result.into_parts_for(&self.branch) else {
+            return false;
+        };
+        let Some(entry) = self.entries.iter_mut().rev().find(|entry| entry.cut == cut) else {
+            return false;
+        };
+        let Payload::Raw(raw) = &entry.payload else {
+            return false;
+        };
+        self.bytes = self
+            .bytes
+            .saturating_sub(raw.len().saturating_sub(packed.len()));
+        entry.payload = Payload::Packed(packed, raw.len());
+        true
+    }
+
+    /// Restore an older cut and discard newer history. One field restores
+    /// the previous capture if `cut` is the newest captured cut, or the
+    /// newest capture if `cut` is newer. [Self::available] gives the maximum
+    /// step count from the same live cut.
+    ///
+    /// # Errors
+    /// Returns [StateError::Invalid] for zero fields, unavailable history,
+    /// or a malformed payload. History is preserved on error.
+    pub fn rewind(
+        &mut self,
+        cut: Time,
+        fields: usize,
+    ) -> Result<(Time, Vec<u8>, Option<HostedRewindPicture>), StateError> {
+        if fields == 0 || fields > self.available(cut) {
+            return Err(StateError::Invalid);
+        }
+        let live_is_last = self.entries.back().is_some_and(|last| last.cut == cut);
+        let target = self
+            .entries
+            .len()
+            .saturating_sub(usize::from(live_is_last))
+            .saturating_sub(fields);
+        let image = self.restore(target)?;
+        let entry = &self.entries[target];
+        let restored = (entry.cut, image, entry.picture.as_deref().cloned());
+        for entry in self.entries.drain(target.saturating_add(1)..) {
+            self.bytes = self.bytes.saturating_sub(entry.retained_bytes());
+        }
+        self.fork();
+        Ok(restored)
+    }
+
+    /// Picture stored at the newest retained cut, if that cut has one.
+    #[must_use]
+    pub fn latest_picture(&self) -> Option<&HostedRewindPicture> {
+        self.entries.back()?.picture.as_deref()
+    }
+
+    fn fork(&mut self) {
+        self.branch = Arc::new(());
+        self.key_next = true;
+    }
+
+    fn visible(&self) -> usize {
+        self.entries.len().saturating_sub(self.hidden)
+    }
+
+    fn evict_group(&mut self) {
+        while let Some(entry) = self.entries.pop_front() {
+            self.bytes = self.bytes.saturating_sub(entry.retained_bytes());
+            self.hidden = self.hidden.saturating_sub(1);
+            if self.entries.front().is_none_or(|next| next.distance == 0) {
+                break;
+            }
+        }
+    }
+
+    fn evict_for_memory(&mut self) {
+        self.evict_group();
+        self.memory_limited |= self.visible() < self.field_limit;
+    }
+
+    fn trim_length(&mut self) {
+        // Keep the hidden prefix needed to reconstruct the oldest visible cut.
+        self.hidden = self.hidden.max(
+            self.entries
+                .len()
+                .saturating_sub(self.field_limit.saturating_add(1)),
+        );
+        while self
+            .entries
+            .get(self.hidden)
+            .is_some_and(|entry| entry.distance < self.hidden)
+        {
+            self.evict_group();
+        }
+        if self.visible() > self.field_limit {
+            self.memory_limited = false;
+        }
+    }
+
+    fn fits(&self, bytes: usize) -> bool {
+        bytes <= self.byte_limit.saturating_sub(self.bytes)
+    }
+
+    fn choose_payload(
+        &mut self,
+        state: &[u8],
+        full_cost: usize,
+        overhead: usize,
+    ) -> (usize, Box<[u8]>) {
+        if let Some((distance, delta)) = self.delta_for(state) {
+            let cost = overhead + delta.len();
+            // The final group is the base of this delta and must stay intact.
+            while !self.fits(cost) && self.entries.len() > distance {
+                self.evict_for_memory();
+            }
+            if self.fits(cost) {
+                return (distance, delta);
+            }
+        }
+        while !self.fits(full_cost) {
+            self.evict_for_memory();
+        }
+        (0, Box::from(state))
+    }
+
+    fn delta_for(&self, state: &[u8]) -> Option<(usize, Box<[u8]>)> {
+        let last = self.entries.back()?;
+        let distance = last.distance.checked_add(1)?;
+        if self.key_next || distance >= KEY_INTERVAL {
+            return None;
+        }
+        let previous = self.restore(self.entries.len().saturating_sub(1)).ok()?;
+        encode_delta(&previous, state).map(|delta| (distance, delta))
+    }
+
+    fn restore(&self, target: usize) -> Result<Vec<u8>, StateError> {
+        let entry = self.entries.get(target).ok_or(StateError::Invalid)?;
+        let key = target
+            .checked_sub(entry.distance)
+            .ok_or(StateError::Invalid)?;
+        let mut history = self.entries.range(key..=target);
+        let base = history
+            .next()
+            .filter(|entry| entry.distance == 0)
+            .ok_or(StateError::Invalid)?;
+        let mut image = base.payload.unpack()?.into_owned();
+        for entry in history {
+            apply_delta(&mut image, &entry.payload.unpack()?)?;
+        }
+        Ok(image)
+    }
+}
+
+// Each packet covers 1–128 bytes. A clear high bit skips unchanged bytes.
+// A set high bit is followed by that many XOR bytes.
+const XOR_RUN: u8 = 0x80;
+
+fn encode_delta(previous: &[u8], current: &[u8]) -> Option<Box<[u8]>> {
+    if current.len() != previous.len() || current.is_empty() {
+        return None;
+    }
+    let mut delta = Vec::new();
+    let mut previous = previous;
+    let mut remaining = current;
+    while let (Some(&old), Some(&new)) = (previous.first(), remaining.first()) {
+        let changed = old != new;
+        let count = previous
+            .iter()
+            .zip(remaining)
+            .take(128)
+            .take_while(|(old, new)| (*old != *new) == changed)
+            .count();
+        let data_len = if changed { count } else { 0 };
+        if delta.len().checked_add(1)?.checked_add(data_len)? >= current.len() {
+            return None;
+        }
+        let header = u8::try_from(count.checked_sub(1)?).ok()?;
+        let (old_run, old_tail) = previous.split_at(count);
+        let (new_run, new_tail) = remaining.split_at(count);
+        delta.push(header | if changed { XOR_RUN } else { 0 });
+        if changed {
+            delta.extend(old_run.iter().zip(new_run).map(|(old, new)| *old ^ *new));
+        }
+        previous = old_tail;
+        remaining = new_tail;
+    }
+    Some(delta.into_boxed_slice())
+}
+
+fn apply_delta(mut image: &mut [u8], mut delta: &[u8]) -> Result<(), StateError> {
+    while let Some((&header, rest)) = delta.split_first() {
+        let count = usize::from(header & !XOR_RUN) + 1;
+        let (run, tail) = image
+            .split_at_mut_checked(count)
+            .ok_or(StateError::Invalid)?;
+        delta = rest;
+        if header & XOR_RUN != 0 {
+            let (xor, rest) = delta.split_at_checked(count).ok_or(StateError::Invalid)?;
+            for (byte, mask) in run.iter_mut().zip(xor) {
+                *byte ^= *mask;
+            }
+            delta = rest;
+        }
+        image = tail;
+    }
+    if image.is_empty() {
+        Ok(())
+    } else {
+        Err(StateError::Invalid)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::num::NonZeroU64;
+
+    use super::*;
+
+    fn picture() -> HostedRewindPicture {
+        HostedRewindPicture {
+            width: 2,
+            height: 1,
+            pitch: 8,
+            format: PixelFormat::Xrgb8888,
+            aspect: Ratio {
+                numerator: 2,
+                denominator: NonZeroU64::MIN,
+            },
+            pixels: Box::new([1, 2, 3, 0, 4, 5, 6, 0]),
+        }
+    }
+
+    #[test]
+    fn restores_consecutive_deltas_and_picture() {
+        let mut ring = HostedRewindRing::new(16_384, 10);
+        let mut state = [0; 512];
+        let first = Time::nes(1);
+        let second = Time::nes(2);
+        let third = Time::nes(3);
+        assert!(ring.capture(first, &state, None).is_some());
+        state[127] = 4;
+        let expected = state;
+        let picture = picture();
+        assert!(
+            ring.capture(second, &state, Some(picture.clone()))
+                .is_some()
+        );
+        state[127] = 8;
+        state[128] = 5;
+        let delta = ring.capture(third, &state, None).unwrap();
+        assert!(delta.bytes().len() < state.len());
+        assert_eq!(ring.entries[1].distance, 1);
+        assert_eq!(ring.entries[2].distance, 2);
+        assert_eq!(ring.available(third), 2);
+        assert_eq!(ring.available(Time::nes(4)), 3);
+        assert_eq!(ring.latest_picture(), None);
+        let (cut, bytes, restored) = ring.rewind(third, 1).unwrap();
+        assert_eq!(cut, second);
+        assert_eq!(bytes.as_slice(), expected.as_slice());
+        assert_eq!(restored.as_ref(), Some(&picture));
+        let frame = ring.latest_picture().unwrap().as_frame();
+        assert_eq!(
+            frame,
+            FrameRef {
+                width: 2,
+                height: 1,
+                pitch: 8,
+                format: PixelFormat::Xrgb8888,
+                aspect: picture.aspect,
+                pixels: &[1, 2, 3, 0, 4, 5, 6, 0],
+                field: None,
+            }
+        );
+        let (cut, bytes, restored) = ring.rewind(second, 1).unwrap();
+        assert_eq!(cut, first);
+        assert_eq!(bytes.as_slice(), &[0; 512]);
+        assert_eq!(restored, None);
+    }
+
+    #[test]
+    fn rewinds_from_an_uncaptured_live_cut() {
+        let mut ring = HostedRewindRing::new(16_384, 3);
+        for edge in 1..=3 {
+            let state = [u8::try_from(edge).unwrap(); 256];
+            assert!(ring.capture(Time::nes(edge), &state, None).is_some());
+        }
+        let live = Time::nes(4);
+        let available = ring.available(live);
+        assert_eq!(available, 3);
+        assert_eq!(ring.rewind(live, available + 1), Err(StateError::Invalid));
+        let (cut, bytes, _) = ring.rewind(live, 1).unwrap();
+        assert_eq!(cut, Time::nes(3));
+        assert_eq!(bytes.as_slice(), &[3; 256]);
+        assert_eq!(ring.available(live), available);
+        let (cut, bytes, _) = ring.rewind(live, available).unwrap();
+        assert_eq!(cut, Time::nes(1));
+        assert_eq!(bytes.as_slice(), &[1; 256]);
+    }
+
+    #[test]
+    fn stores_new_keyframes_for_variable_size_or_inefficient_delta() {
+        let mut ring = HostedRewindRing::new(16_384, 10);
+        let small = [0; 256];
+        let larger = [0; 257];
+        let changed =
+            core::array::from_fn::<_, 257, _>(|index| u8::try_from(index % 255 + 1).unwrap());
+        assert!(ring.capture(Time::nes(1), &small, None).is_some());
+        let larger_key = ring.capture(Time::nes(2), &larger, None).unwrap();
+        assert_eq!(larger_key.bytes(), &larger);
+        assert_eq!(ring.entries[1].distance, 0);
+        let changed_key = ring.capture(Time::nes(3), &changed, None).unwrap();
+        assert_eq!(changed_key.bytes(), &changed);
+        assert_eq!(ring.entries[2].distance, 0);
+        assert!(ring.capture(Time::nes(4), &[], None).is_some());
+        assert_eq!(ring.entries[3].distance, 0);
+        assert_eq!(ring.rewind(Time::nes(4), 1).unwrap().1.as_slice(), &changed);
+        assert_eq!(ring.rewind(Time::nes(3), 1).unwrap().1.as_slice(), &larger);
+        assert_eq!(ring.rewind(Time::nes(2), 1).unwrap().1.as_slice(), &small);
+        assert!(encode_delta(&[0; 2], &[0, 1]).is_none());
+    }
+
+    #[test]
+    fn restores_packed_keyframe_and_packed_delta() {
+        let mut ring = HostedRewindRing::new(16_384, 10);
+        let mut state = [0; 1024];
+        let key = ring.capture(Time::nes(1), &state, None).unwrap();
+        state[1023] = 9;
+        let expected = state;
+        let delta = ring.capture(Time::nes(2), &state, None).unwrap();
+        assert_eq!(ring.entries[1].distance, 1);
+        let (_, before, _) = ring.usage();
+        assert!(ring.accept(delta.compress().unwrap()));
+        assert!(ring.accept(key.compress().unwrap()));
+        assert_eq!(ring.usage(), (2, 2 * size_of::<Entry>() + 22, false));
+        assert!(ring.usage().1 < before);
+
+        state[0] = 1;
+        assert!(ring.capture(Time::nes(3), &state, None).is_some());
+        assert!(ring.entries[2].distance > 0);
+        assert_eq!(
+            ring.rewind(Time::nes(3), 1).unwrap().1.as_slice(),
+            &expected
+        );
+        assert_eq!(
+            ring.rewind(Time::nes(2), 1).unwrap().1.as_slice(),
+            &[0; 1024]
+        );
+    }
+
+    #[test]
+    fn evicts_whole_groups_and_accounts_for_pictures() {
+        let picture = picture();
+        let single = size_of::<Entry>() + picture.retained_bytes() + 256;
+        let limit = single + size_of::<Entry>() + 2;
+        let mut ring = HostedRewindRing::new(limit, 5);
+        let state = [0; 256];
+        let larger = [0; 257];
+        let old_job = ring
+            .capture(Time::nes(1), &state, Some(picture.clone()))
+            .unwrap();
+        assert_eq!(ring.usage(), (1, single, false));
+        assert!(ring.capture(Time::nes(2), &state, None).is_some());
+        assert_eq!(ring.usage(), (2, limit, false));
+        assert!(ring.capture(Time::nes(3), &larger, Some(picture)).is_some());
+        assert_eq!(ring.usage(), (1, single + 1, true));
+        assert_eq!(ring.available(Time::nes(3)), 0);
+        assert!(!ring.accept(old_job.compress().unwrap()));
+    }
+
+    #[test]
+    fn evicts_delta_base_when_the_newest_group_cannot_fit() {
+        let limit = size_of::<Entry>() + 256;
+        let mut ring = HostedRewindRing::new(limit, 5);
+        let state = [0; 256];
+        assert!(ring.capture(Time::nes(1), &state, None).is_some());
+        let next = ring.capture(Time::nes(2), &state, None).unwrap();
+        assert_eq!(next.bytes(), &state);
+        assert_eq!(ring.usage(), (1, limit, true));
+    }
+
+    #[test]
+    fn starts_periodic_keyframes_and_rewinds_across_groups() {
+        let mut ring = HostedRewindRing::new(32_768, 2 * KEY_INTERVAL);
+        let (mut state, mut target) = ([0; 256], [0; 256]);
+        for index in 0..=2 * KEY_INTERVAL {
+            state[0] = u8::try_from(index).unwrap();
+            if index == KEY_INTERVAL - 1 {
+                target = state;
+            }
+            assert!(
+                ring.capture(Time::nes(index as u64), &state, None)
+                    .is_some()
+            );
+            assert_eq!(ring.entries[index].distance, index % KEY_INTERVAL);
+        }
+        let live = Time::nes((2 * KEY_INTERVAL) as u64);
+        let (cut, bytes, _) = ring.rewind(live, KEY_INTERVAL + 1).unwrap();
+        assert_eq!(cut, Time::nes((KEY_INTERVAL - 1) as u64));
+        assert_eq!(bytes.as_slice(), target.as_slice());
+    }
+
+    #[test]
+    fn field_limit_hides_delta_bases_and_configuration_can_reveal_them() {
+        let mut ring = HostedRewindRing::new(32_768, 1);
+        for index in 0..4 {
+            assert!(ring.capture(Time::nes(index), &[0; 256], None).is_some());
+        }
+        assert_eq!(ring.usage().0, 4);
+        assert_eq!(ring.available(Time::nes(3)), 1);
+        assert_eq!(ring.rewind(Time::nes(3), 2), Err(StateError::Invalid));
+        assert!(ring.configure(32_768, 3));
+        assert_eq!(ring.available(Time::nes(3)), 3);
+        assert_eq!(ring.rewind(Time::nes(3), 3).unwrap().0, Time::nes(0));
+    }
+
+    #[test]
+    fn handles_disabled_empty_and_oversized_captures() {
+        let mut ring = HostedRewindRing::new(512, 2);
+        let cut = Time::nes(1);
+        assert_eq!(ring.rewind(cut, 1), Err(StateError::Invalid));
+        assert!(ring.capture(cut, &[0; 128], None).is_some());
+        assert_eq!(ring.rewind(cut, 0), Err(StateError::Invalid));
+        assert_eq!(ring.rewind(cut, 1), Err(StateError::Invalid));
+        assert!(ring.capture(cut, &[0; 128], None).is_none());
+        assert!(ring.capture(Time::nes(2), &[0; 512], None).is_none());
+        assert_eq!(ring.usage(), (0, 0, true));
+        assert!(!ring.configure(0, 2));
+        assert!(ring.capture(cut, &[0; 128], None).is_none());
+        assert_eq!(ring.usage(), (0, 0, false));
+        assert!(!ring.configure(512, 0));
+        assert!(ring.configure(512, 2));
+        assert!(ring.capture(cut, &[0; 128], None).is_some());
+        ring.disable();
+        assert!(ring.capture(Time::nes(2), &[0; 128], None).is_none());
+        assert_eq!(ring.usage(), (0, 0, false));
+    }
+
+    #[test]
+    fn rejects_results_from_cleared_or_rewound_branches() {
+        let mut ring = HostedRewindRing::new(16_384, 5);
+        let first = Time::nes(1);
+        let second = Time::nes(2);
+        let state = [0; 1024];
+        let cleared = ring.capture(first, &state, None).unwrap();
+        ring.clear();
+        let retained = ring.capture(first, &state, None).unwrap();
+        assert!(!ring.accept(cleared.compress().unwrap()));
+        let discarded = ring.capture(second, &state, None).unwrap();
+        assert_eq!(ring.rewind(second, 1).unwrap().0, first);
+        assert!(!ring.accept(retained.compress().unwrap()));
+        let new_key = ring.capture(second, &state, None).unwrap();
+        assert_eq!(new_key.bytes(), &state);
+        assert!(!ring.accept(discarded.compress().unwrap()));
+        assert!(ring.accept(new_key.compress().unwrap()));
+    }
+
+    #[test]
+    fn rejects_malformed_delta_runs() {
+        for malformed in [&[][..], &[0], &[XOR_RUN | 1, 1], &[2], &[1, 0]] {
+            assert_eq!(
+                apply_delta(&mut [0; 2], malformed),
+                Err(StateError::Invalid)
+            );
+        }
+        let mut ring = HostedRewindRing::new(16_384, 5);
+        for index in 0..3 {
+            assert!(ring.capture(Time::nes(index), &[0; 256], None).is_some());
+        }
+        ring.entries[1].payload = Payload::Packed(Box::new([2, 0]), 2);
+        let before = ring.usage();
+        assert_eq!(ring.rewind(Time::nes(2), 1), Err(StateError::Invalid));
+        assert_eq!(ring.usage(), before);
+        assert_eq!(ring.available(Time::nes(2)), 2);
+    }
+}

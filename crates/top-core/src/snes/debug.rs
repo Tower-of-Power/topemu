@@ -7,6 +7,11 @@ use super::{
     DmaChannel, Snes,
     cart::{self, Mapper, NecBusMap, NecBusTarget, Select, mirror},
     chips::{
+        bsx_st::{
+            BsxAddressMap, BsxBootIdentity, BsxCartTarget, BsxCartridge, BsxScalars,
+            decode_cart_target, decode_town_sram_offset,
+        },
+        misc::{MiscMap, MiscScalars},
         msu1::{Msu1Device, Msu1Scalars},
         nec_dsp::{NecBootIdentity, NecDsp},
         sa1::{HostMap, Sa1Scalars, Target},
@@ -15,7 +20,7 @@ use super::{
     witness::RasterWrite,
 };
 use crate::System;
-use top_cart::snes::{Msu1Manifest, NecChip};
+use top_cart::snes::{BsxBroadcastStatus, Msu1Manifest, NecChip};
 use top_spc700::{Halt as SpcHalt, Registers as SpcRegisters};
 use top_sppu::{BgLayerView, EvaluatedSpritesView, SpriteEntryView, TilemapEntry};
 use top_upd77c25::{Registers as NecRegisters, Variant as NecVariant};
@@ -51,6 +56,8 @@ pub struct SnesAddressMap {
     rom_len: usize,
     sram_len: usize,
     sa1: Option<HostMap>,
+    bsx: Option<BsxAddressMap>,
+    misc: Option<MiscMap>,
 }
 
 impl SnesAddressMap {
@@ -64,6 +71,12 @@ impl SnesAddressMap {
             return Some(SnesLogicalTarget::Wram(offset));
         }
         if system_bank(address) && (0x2000..=0x5fff).contains(&offset16(address)) {
+            if self.bsx.is_some()
+                && let Some(offset) = decode_town_sram_offset(address)
+                && offset < self.sram_len
+            {
+                return Some(SnesLogicalTarget::Sram(offset));
+            }
             return Some(SnesLogicalTarget::DevicePort);
         }
         if let Some(map) = self.sa1 {
@@ -93,6 +106,38 @@ impl SnesAddressMap {
                     }
                 }
             });
+        }
+        if let Some(bsx) = self.bsx {
+            return Some(
+                match decode_cart_target(
+                    bsx.mcc,
+                    address,
+                    bsx.base_rom_len,
+                    bsx.pack_kind,
+                    bsx.pack_len,
+                ) {
+                    Some(BsxCartTarget::BaseRom(offset)) => SnesLogicalTarget::Rom(offset),
+                    Some(
+                        BsxCartTarget::Psram(_)
+                        | BsxCartTarget::Flash(_)
+                        | BsxCartTarget::MaskRom(_),
+                    ) => SnesLogicalTarget::DevicePort,
+                    Some(BsxCartTarget::Hole) | None => SnesLogicalTarget::Unmapped,
+                },
+            );
+        }
+        if let Some(map) = self.misc {
+            if map.device_port(self.mapper, address) {
+                return Some(SnesLogicalTarget::DevicePort);
+            }
+            if let Some(Select::Rom(offset)) = map.select(self.mapper, self.rom_len, address) {
+                return Some(SnesLogicalTarget::Rom(offset));
+            }
+        }
+        if super::chips::misc::static_sram(self.mapper, address).is_some_and(|offset| {
+            matches!(self.mapper, Mapper::Obc1 { .. }) && (0x1ff0..=0x1ff4).contains(&offset)
+        }) {
+            return Some(SnesLogicalTarget::DevicePort);
         }
         let ram_len = if matches!(self.nec_bus, Some(NecBusMap::Seta)) {
             0
@@ -262,6 +307,13 @@ impl System<Snes> {
             nec_bus: cart.nec_bus,
             rom_len: cart.rom.len(),
             sram_len: cart.sram.len(),
+            misc: self
+                .machine
+                .sys
+                .state
+                .misc
+                .as_ref()
+                .map(MiscScalars::mapping),
             sa1: self
                 .machine
                 .sys
@@ -269,6 +321,13 @@ impl System<Snes> {
                 .sa1
                 .as_ref()
                 .map(Sa1Scalars::host_map),
+            bsx: self
+                .machine
+                .sys
+                .bsx
+                .as_ref()
+                .zip(self.machine.sys.state.bsx.as_ref())
+                .map(|(bsx, scalars)| bsx.address_map(scalars, cart.rom.len())),
         }
     }
 
@@ -933,6 +992,70 @@ impl System<Snes> {
     #[must_use]
     pub const fn snes_msu1_state(&self) -> Option<Msu1Scalars> {
         self.machine.sys.state.msu1
+    }
+
+    /// Whether a Satellaview (BS-X) offline composition is mounted.
+    #[must_use]
+    pub const fn snes_has_bsx(&self) -> bool {
+        self.machine.sys.bsx.is_some()
+    }
+
+    /// Resolved boot identity of the attached BS-X composition, if present.
+    #[must_use]
+    pub fn snes_bsx_boot_identity(&self) -> Option<BsxBootIdentity> {
+        self.machine.sys.bsx.as_ref().map(|bsx| bsx.identity)
+    }
+
+    /// Broadcast-dependence classification of the mounted BS-X Memory Pack.
+    #[must_use]
+    pub fn snes_bsx_broadcast_status(&self) -> Option<BsxBroadcastStatus> {
+        self.machine
+            .sys
+            .bsx
+            .as_ref()
+            .map(|bsx| bsx.broadcast_status)
+    }
+
+    /// Live BS-X MCC, flash command, and receiver scalar state, if present.
+    #[must_use]
+    pub const fn snes_bsx_scalars(&self) -> Option<&BsxScalars> {
+        self.machine.sys.state.bsx.as_ref()
+    }
+
+    /// Physical 512 KiB BS-X PSRAM bytes, if present.
+    #[must_use]
+    pub fn snes_bsx_psram(&self) -> Option<&[u8]> {
+        self.machine.sys.bsx.as_ref().map(|bsx| bsx.psram.bytes())
+    }
+
+    /// Physical BS-X Memory Pack bytes (Type 1 flash or mask ROM; `None` if empty).
+    #[must_use]
+    pub fn snes_bsx_flash(&self) -> Option<&[u8]> {
+        self.machine
+            .sys
+            .bsx
+            .as_ref()
+            .and_then(BsxCartridge::pack_bytes)
+    }
+
+    /// Writable 1 MiB Type 1 flash bytes for durable pack save export (`None` for empty or mask ROM).
+    #[must_use]
+    pub fn snes_bsx_flash_writable(&self) -> Option<&[u8]> {
+        self.machine
+            .sys
+            .bsx
+            .as_ref()
+            .and_then(BsxCartridge::writable_flash_bytes)
+    }
+
+    /// Battery-backed 32 KiB BS-X town SRAM bytes, if present.
+    #[must_use]
+    pub fn snes_bsx_town_sram(&self) -> Option<&[u8]> {
+        self.machine
+            .sys
+            .bsx
+            .as_ref()
+            .map(|_| self.machine.sys.cart.sram.bytes())
     }
 }
 

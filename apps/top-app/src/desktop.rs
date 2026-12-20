@@ -534,6 +534,7 @@ fn event_loop(
         let (changed, ticket) = app.refresh_game();
         let changed = app.refresh_compare() || changed;
         app.sync_presenter(window);
+        app.sync_window_orientation(window, fullscreen);
         app.select_pacing(window, drawable)?;
         let (synced, awaiting_field) = app.vsync_state();
         let identity = (input.size, input.scale, input.focused, fullscreen);
@@ -823,6 +824,14 @@ struct Desktop<I = SdlInput> {
         launch::ngcd::Choice,
         crate::load_error::Problem,
     )>,
+    lynx_geometry_prompt: Option<(
+        top_content::Source,
+        launch::lynx::GeometryChoice,
+        crate::load_error::Problem,
+    )>,
+    /// Landscape window size remembered before rotating to portrait `av_info`
+    /// (for example Atari Lynx `102×160`), restored when returning to landscape.
+    saved_landscape_window: Option<[u32; 2]>,
     /// The Cartridge page of the game whose settings are open, and the
     /// choice it was built for.
     cartridge_sms_board: Option<top_session::SmsBoard>,
@@ -1036,6 +1045,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             folders_chosen,
             known: HashMap::new(),
             disc_prompt: None,
+            lynx_geometry_prompt: None,
+            saved_landscape_window: None,
             cartridge_sms_board: None,
             cartridge_page: None,
             chooser,
@@ -1082,6 +1093,52 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
         app
     }
+
+    /// Persist a chosen Atari Lynx raw `.lyx` geometry and retry opening the
+    /// image cleanly without disturbing any running session until launch succeeds.
+    pub(super) fn apply_lynx_geometry_choice(
+        &mut self,
+        source: &top_content::Source,
+        key: &str,
+        geometry: top_content::lynx::Geometry,
+    ) {
+        self.config
+            .settings
+            .game_options
+            .entry(key.to_owned())
+            .or_default()
+            .insert(
+                top_runtime::launch::lynx::LYNX_GEOMETRY_KEY.into(),
+                top_runtime::launch::lynx::encode_geometry(geometry),
+            );
+        self.save_config();
+        self.request_open_source(source);
+    }
+
+    /// Keep desktop window orientation aligned with `CoreSession::av_info()`
+    /// (ADR-0027 §10.4): rotates windowed dimensions for portrait sessions
+    /// (`102×160`) and restores the previous landscape size when returning to
+    /// landscape (`160×102`) or closing the game.
+    fn sync_window_orientation(&mut self, window: &Window, fullscreen: bool) {
+        if fullscreen {
+            return;
+        }
+        let av_info = self
+            .game
+            .as_ref()
+            .and_then(|game| game.core.runtime.status().av_info);
+        let (width, height) = window.size();
+        if let Some(target) =
+            target_window_size([width, height], av_info, &mut self.saved_landscape_window)
+            && let Err(error) = top_platform_sdl::set_window_size(window, target)
+        {
+            self.diagnostic(format_args!(
+                "Could not rotate desktop window to {}x{}: {error}",
+                target[0], target[1]
+            ));
+        }
+    }
+
     /// Synchronize host gamepad rumble with the running session's latest
     /// `Level::Rumble` report. Silences motors whenever paused, unfocused, or
     /// when a UI overlay owns input.
@@ -1633,6 +1690,30 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
 #[cfg(test)]
 fn title(path: &Path) -> String {
     top_content::Source::file(path).title()
+}
+
+/// Pure orientation decision driven strictly from `CoreSession::av_info()`.
+/// Returns `Some([width, height])` only when the window must flip between
+/// landscape and portrait.
+pub(super) fn target_window_size(
+    current: [u32; 2],
+    av_info: Option<top_host_api::AvInfo>,
+    saved_landscape: &mut Option<[u32; 2]>,
+) -> Option<[u32; 2]> {
+    let portrait = av_info.is_some_and(|info| info.height > info.width);
+    if portrait {
+        if current[0] > current[1] {
+            let previous = *saved_landscape.get_or_insert(current);
+            let width = previous[1].max(480);
+            let height = previous[0].max(640);
+            return Some([width, height]);
+        }
+        None
+    } else if let Some(previous) = saved_landscape.take() {
+        (previous != current).then_some(previous)
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]

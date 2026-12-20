@@ -2,8 +2,14 @@
 //! Tier H0 headless libretro hosting for trusted, in-process software cores.
 #![deny(unsafe_code)]
 
+mod catalog;
+pub use catalog::*;
 mod eligibility;
 pub use eligibility::*;
+mod info;
+pub use info::*;
+mod provider;
+pub use provider::*;
 mod recorder;
 pub use recorder::*;
 

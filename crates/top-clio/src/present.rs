@@ -25,13 +25,15 @@ const fn identity() -> [u8; 256] {
 /// Version 1 component mapping from encoder-input code to host RGB8.
 pub const PRESENTATION_RGB8_LUT_V1: [u8; 256] = identity();
 
-/// Projects a native CLIO code through the version 1 profile. The source
-/// is carried by the field in ADR-0026.
+/// Projects a native CLIO code through the version 1 profile. Validate both
+/// the field identity and the pixel tag (ADR-0030).
 #[must_use]
 pub fn pixel_to_rgb8(source: SourceId, code: PixelCode) -> Option<[u8; 3]> {
-    let [high, r, g, b] = code.0.to_be_bytes();
-    if source != SourceId::TdoClio || high != 0 {
+    if source != SourceId::TdoClio {
         return None;
     }
-    Some([r, g, b].map(|v| PRESENTATION_RGB8_LUT_V1[usize::from(v)]))
+    Some(
+        code.rgb_components(source)?
+            .map(|v| PRESENTATION_RGB8_LUT_V1[usize::from(v)]),
+    )
 }
