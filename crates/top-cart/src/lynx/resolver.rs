@@ -5,10 +5,14 @@ use core::fmt;
 use sha1::{Digest, Sha1};
 use sha2::Sha256;
 
-use super::{BOOT_ROM_LEN, BOOT_ROM_SHA1, CatalogueEntry, catalogue::hex_sha1, lookup_sha1};
+use super::{
+    BOOT_ROM_LEN, BOOT_ROM_SHA1, CatalogueEntry, CatalogueStatus, catalogue::hex_sha1, lookup_sha1,
+};
 
 const HEADER_LEN: usize = 64;
-const STANDARD_PAGES: [u16; 5] = [0, 256, 512, 1024, 2048];
+const BLL_HEADER_LEN: usize = 10;
+const BLL_RAM_LIMIT: usize = 0xfc00;
+pub(super) const STANDARD_PAGES: [u16; 5] = [0, 256, 512, 1024, 2048];
 const MAX_ROM: usize = 2 * 1024 * 1024;
 const LEGACY_ORDER: [usize; 4] = [0, 2, 1, 3];
 const LNX2_ORDER: [usize; 4] = [0, 1, 2, 3];
@@ -19,6 +23,27 @@ pub enum Format {
     Lnx,
     Lnx2,
     Lyx,
+    Bll,
+}
+
+/// Boot contract selected for a resolved Atari Lynx image (ADR-0027 §9.2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BootMode {
+    /// Boot through the verified 512-byte stock boot ROM (`lynx-boot`).
+    StockBootRom,
+    /// Direct DRAM load of a validated BLL `.o` (`BS93`) executable (`HACK-0029`, `U-2258`).
+    BllDirectLoad { load_addr: u16, payload_len: u16 },
+}
+
+/// Structural classification of an unlisted raw `.lyx` boot frame (`ADR-0027` §10.5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RawBootProbe {
+    /// Leading byte encodes `1..=5` encrypted 51-byte stock boot blocks at offset 0.
+    StockBootFrame { blocks: u8 },
+    /// Epyx headerless development cart (`410` or `512` leading `$00` bytes; `U-2258`).
+    EpyxHeaderless { leading_zeros: u16, blocks: u8 },
+    /// No recognized encrypted boot frame header at offset 0.
+    Unrecognized,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -80,6 +105,11 @@ pub struct Geometry {
 }
 
 impl Geometry {
+    /// Empty cartridge slot geometry (all banks unused, e.g. BLL `.o` direct RAM load).
+    pub const EMPTY: Self = Self {
+        banks: [Bank::UNUSED; 4],
+    };
+
     /// Build a 256-page-per-bank ROM geometry with optional paired AUDIN banks.
     #[must_use]
     pub const fn standard(bank0: u16, bank1: u16, audin: bool) -> Self {
@@ -139,6 +169,44 @@ impl EepromChip {
             Self::C66 => 3,
             Self::C76 => 4,
             Self::C86 => 5,
+        }
+    }
+
+    /// Raw `.e2p` byte capacity of the EEPROM array (`128`..=`2048` bytes).
+    #[must_use]
+    pub const fn byte_len(self) -> usize {
+        match self {
+            Self::C46 => 128,
+            Self::C56 => 256,
+            Self::C66 => 512,
+            Self::C76 => 1024,
+            Self::C86 => 2048,
+        }
+    }
+
+    /// Microwire wire address-field bit width under the provisional Gearlynx
+    /// contract (`U-2254`): `6/7`, `7/8`, `8/9`, `9/10`, `10/11` for `x16`/`x8`.
+    #[must_use]
+    pub const fn address_bits(self, org: EepromOrg) -> u8 {
+        let base = match self {
+            Self::C46 => 6,
+            Self::C56 => 7,
+            Self::C66 => 8,
+            Self::C76 => 9,
+            Self::C86 => 10,
+        };
+        match org {
+            EepromOrg::X16 => base,
+            EepromOrg::X8 => base + 1,
+        }
+    }
+
+    /// Number of addressable cells (`u16` words for `X16`, bytes for `X8`).
+    #[must_use]
+    pub const fn word_count(self, org: EepromOrg) -> usize {
+        match org {
+            EepromOrg::X16 => self.byte_len() / 2,
+            EepromOrg::X8 => self.byte_len(),
         }
     }
 }
@@ -215,6 +283,7 @@ pub enum HeaderError {
     Eeprom,
     SdApi,
     PayloadSize,
+    BllAddressRange,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -244,12 +313,15 @@ impl core::error::Error for ResolveError {}
 pub enum Warning {
     HeaderCatalogueMismatch,
     InvalidRotation(u8),
+    EpyxHeaderless(u16),
 }
 
 /// Checked metadata and original, unpadded bytes borrowed from the input.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Resolved<'a> {
     format: Format,
+    boot_mode: BootMode,
+    raw_boot_probe: RawBootProbe,
     board: BoardProfile,
     rotation: Rotation,
     model: Option<Model>,
@@ -266,6 +338,36 @@ impl<'a> Resolved<'a> {
     #[must_use]
     pub const fn format(&self) -> Format {
         self.format
+    }
+
+    #[must_use]
+    pub const fn boot_mode(&self) -> BootMode {
+        self.boot_mode
+    }
+
+    #[must_use]
+    pub const fn raw_boot_probe(&self) -> RawBootProbe {
+        self.raw_boot_probe
+    }
+
+    /// Hardware blank-fill byte for persistent/volatile cartridge RAM banks:
+    /// `$FF` for `LNX2` RAM banks, `$00` for legacy Bank-1 NVRAM (*Eye of the Beholder*).
+    #[must_use]
+    pub const fn nvram_blank_fill(&self) -> u8 {
+        if matches!(self.format, Format::Lnx2) {
+            0xff
+        } else {
+            0x00
+        }
+    }
+
+    #[must_use]
+    pub const fn catalogue_status(&self) -> CatalogueStatus {
+        match self.catalogue {
+            Some(entry) if entry.hardware_complete() => CatalogueStatus::Known(entry),
+            Some(entry) => CatalogueStatus::KnownPartial(entry),
+            None => CatalogueStatus::Unknown,
+        }
     }
 
     #[must_use]
@@ -382,16 +484,34 @@ pub(super) fn resolve_with_catalogue(
                 Format::Lnx
             } else if image.starts_with(b"LNX2") {
                 Format::Lnx2
+            } else if image.len() >= BLL_HEADER_LEN
+                && image.starts_with(&[0x80, 0x08])
+                && image.get(6..10) == Some(b"BS93")
+            {
+                Format::Bll
             } else {
                 Format::Lyx
             }
         });
-    let header = match format {
-        Format::Lnx | Format::Lnx2 => Some(parse_header(image, format, options)?),
-        Format::Lyx => None,
+    let (header, bll) = match format {
+        Format::Lnx | Format::Lnx2 => (Some(parse_header(image, format, options)?), None),
+        Format::Bll => (None, Some(parse_bll(image)?)),
+        Format::Lyx => (None, None),
     };
-    let payload = header.as_ref().map_or(image, |header| header.payload);
-    let payload_sha1 = if header.is_some() {
+    let (boot_mode, payload) = if let Some((load_addr, payload_len, bll_payload)) = bll {
+        (
+            BootMode::BllDirectLoad {
+                load_addr,
+                payload_len,
+            },
+            bll_payload,
+        )
+    } else if let Some(ref header) = header {
+        (BootMode::StockBootRom, header.payload)
+    } else {
+        (BootMode::StockBootRom, image)
+    };
+    let payload_sha1 = if header.is_some() || bll.is_some() {
         Sha1::digest(payload).into()
     } else {
         image_sha1
@@ -409,6 +529,7 @@ pub(super) fn resolve_with_catalogue(
         image_sha1,
         payload_sha1,
         format,
+        boot_mode,
         header.as_ref(),
         fact,
         options,
@@ -448,11 +569,13 @@ fn check_envelope(image: &[u8]) -> Result<(), ResolveError> {
     Err(ResolveError::Foreign(foreign))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn finish_resolution<'a>(
     payload: &'a [u8],
     image_sha1: [u8; 20],
     payload_sha1: [u8; 20],
     format: Format,
+    boot_mode: BootMode,
     header: Option<&Header<'_>>,
     fact: Option<CatalogueEntry>,
     options: ResolveOptions,
@@ -486,24 +609,38 @@ fn finish_resolution<'a>(
         eeprom = fact.eeprom.unwrap_or(eeprom);
         rotation = fact.rotation;
     }
+    let raw_boot_probe = if format == Format::Lyx {
+        let probe = probe_raw_boot(payload);
+        if let RawBootProbe::EpyxHeaderless { leading_zeros, .. } = probe {
+            warnings.push(Warning::EpyxHeaderless(leading_zeros));
+        }
+        probe
+    } else {
+        RawBootProbe::Unrecognized
+    };
     let geometry = match options.geometry.or(geometry) {
         Some(geometry) => geometry,
         None if format == Format::Lyx => raw_geometry(payload.len())?,
+        None if format == Format::Bll => Geometry::EMPTY,
         None => return Err(ResolveError::InvalidImage(HeaderError::Geometry)),
     };
     if geometry.banks.iter().any(|bank| !bank.valid())
-        || geometry
-            .banks
-            .iter()
-            .all(|bank| bank.kind == BankKind::Unused)
+        || (format != Format::Bll
+            && geometry
+                .banks
+                .iter()
+                .all(|bank| bank.kind == BankKind::Unused))
     {
         return Err(ResolveError::InvalidImage(HeaderError::Geometry));
     }
-    if payload.len() > geometry.rom_capacity() || payload.len() > MAX_ROM {
+    if (format != Format::Bll && payload.len() > geometry.rom_capacity()) || payload.len() > MAX_ROM
+    {
         return Err(ResolveError::InvalidImage(HeaderError::PayloadSize));
     }
     Ok(Resolved {
         format,
+        boot_mode,
+        raw_boot_probe,
         board: BoardProfile {
             geometry,
             eeprom: options.eeprom.unwrap_or(eeprom),
@@ -518,6 +655,166 @@ fn finish_resolution<'a>(
         payload_sha256: Sha256::digest(payload).into(),
         payload,
     })
+}
+
+fn parse_bll(image: &[u8]) -> Result<(u16, u16, &[u8]), HeaderError> {
+    if image.len() < BLL_HEADER_LEN {
+        return Err(HeaderError::Truncated);
+    }
+    if !image.starts_with(&[0x80, 0x08]) || &image[6..10] != b"BS93" {
+        return Err(HeaderError::Magic);
+    }
+    if image.len() == BLL_HEADER_LEN {
+        return Err(HeaderError::Truncated);
+    }
+    let load_addr = u16::from_be_bytes([image[2], image[3]]);
+    let total_len = u16::from_be_bytes([image[4], image[5]]);
+    let total = usize::from(total_len);
+    if total <= BLL_HEADER_LEN {
+        return Err(HeaderError::PayloadSize);
+    }
+    if image.len() < total {
+        return Err(HeaderError::Truncated);
+    }
+    let payload_len = total_len - 10;
+    if usize::from(load_addr) + usize::from(payload_len) > BLL_RAM_LIMIT {
+        return Err(HeaderError::BllAddressRange);
+    }
+    Ok((load_addr, payload_len, &image[BLL_HEADER_LEN..total]))
+}
+
+fn encrypted_frame_blocks(slice: &[u8]) -> Option<u8> {
+    let first = *slice.first()?;
+    if first == 0 {
+        return None;
+    }
+    let blocks = 256u16 - u16::from(first);
+    if !(1..=5).contains(&blocks) {
+        return None;
+    }
+    let needed = 1 + 51 * usize::from(blocks);
+    (slice.len() >= needed).then(|| blocks.to_le_bytes()[0])
+}
+
+/// Structurally classify a raw `.lyx` buffer for either a stock encrypted boot
+/// frame at offset `0` or an Epyx headerless development cart (`410` or `512`
+/// leading `$00` bytes; `U-2258`).
+#[must_use]
+pub fn probe_raw_boot(bytes: &[u8]) -> RawBootProbe {
+    if bytes.len() > 410 && bytes[..410].iter().all(|&b| b == 0) {
+        if let Some(blocks) = encrypted_frame_blocks(&bytes[410..]) {
+            return RawBootProbe::EpyxHeaderless {
+                leading_zeros: 410,
+                blocks,
+            };
+        }
+        if bytes.len() > 512
+            && bytes[410..512].iter().all(|&b| b == 0)
+            && let Some(blocks) = encrypted_frame_blocks(&bytes[512..])
+        {
+            return RawBootProbe::EpyxHeaderless {
+                leading_zeros: 512,
+                blocks,
+            };
+        }
+    }
+    if let Some(blocks) = encrypted_frame_blocks(bytes) {
+        return RawBootProbe::StockBootFrame { blocks };
+    }
+    RawBootProbe::Unrecognized
+}
+
+/// Verify and decrypt a stock encrypted first-stage boot frame (`M = C^3 mod N`)
+/// using a caller-supplied 51-byte big-endian RSA public modulus.
+///
+/// `TopEmu` embeds zero copyrighted boot ROM bytes; callers supply the modulus
+/// from an owner-provided boot ROM or synthetic test fixture.
+#[must_use]
+pub fn verify_rsa_boot_frame(bytes: &[u8], modulus: &[u8; 51]) -> Option<Vec<u8>> {
+    if modulus.iter().all(|&b| b == 0) {
+        return None;
+    }
+    let blocks = usize::from(encrypted_frame_blocks(bytes)?);
+    let mut acc = 0u8;
+    let mut plain = Vec::with_capacity(blocks * 50);
+    for chunk in bytes[1..1 + blocks * 51].chunks_exact(51) {
+        let mut block = [0u8; 51];
+        block.copy_from_slice(chunk);
+        let decrypted = rsa_cube_mod_51(&block, modulus);
+        if decrypted[50] != 0x15 {
+            return None;
+        }
+        for &delta in &decrypted[..50] {
+            acc = acc.wrapping_add(delta);
+            plain.push(acc);
+        }
+    }
+    (acc == 0).then_some(plain)
+}
+
+fn rsa_cube_mod_51(base: &[u8; 51], modulus: &[u8; 51]) -> [u8; 51] {
+    let reduced = reduce_mod_51(*base, modulus);
+    let squared = mod_mul_51(&reduced, &reduced, modulus);
+    mod_mul_51(&squared, &reduced, modulus)
+}
+
+fn reduce_mod_51(value: [u8; 51], modulus: &[u8; 51]) -> [u8; 51] {
+    let mut rem = [0u8; 51];
+    for byte in value {
+        for bit in (0..8).rev() {
+            let mut carry = u16::from((byte >> bit) & 1);
+            for slot in rem.iter_mut().rev() {
+                let shifted = (u16::from(*slot) << 1) | carry;
+                *slot = shifted.to_le_bytes()[0];
+                carry = shifted >> 8;
+            }
+            if carry != 0 || rem >= *modulus {
+                sub_51(&mut rem, modulus);
+            }
+        }
+    }
+    rem
+}
+
+fn mod_mul_51(a: &[u8; 51], b: &[u8; 51], modulus: &[u8; 51]) -> [u8; 51] {
+    let mut acc = [0u8; 51];
+    for &byte in b {
+        for bit in (0..8).rev() {
+            acc = mod_add_51(&acc, &acc, modulus);
+            if (byte >> bit) & 1 != 0 {
+                acc = mod_add_51(&acc, a, modulus);
+            }
+        }
+    }
+    acc
+}
+
+fn mod_add_51(a: &[u8; 51], b: &[u8; 51], modulus: &[u8; 51]) -> [u8; 51] {
+    let mut sum = [0u8; 51];
+    let mut carry = 0u16;
+    for i in (0..51).rev() {
+        let total = u16::from(a[i]) + u16::from(b[i]) + carry;
+        sum[i] = total.to_le_bytes()[0];
+        carry = total >> 8;
+    }
+    if carry != 0 || sum >= *modulus {
+        sub_51(&mut sum, modulus);
+    }
+    sum
+}
+
+fn sub_51(lhs: &mut [u8; 51], rhs: &[u8; 51]) {
+    let mut borrow = 0i16;
+    for i in (0..51).rev() {
+        let diff = i16::from(lhs[i]) - i16::from(rhs[i]) - borrow;
+        if diff < 0 {
+            lhs[i] = (diff + 256).to_le_bytes()[0];
+            borrow = 1;
+        } else {
+            lhs[i] = diff.to_le_bytes()[0];
+            borrow = 0;
+        }
+    }
 }
 
 fn raw_geometry(len: usize) -> Result<Geometry, ResolveError> {

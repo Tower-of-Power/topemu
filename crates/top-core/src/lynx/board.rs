@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-use alloc::format;
+use alloc::{boxed::Box, format};
 use core::{fmt, num::NonZeroU64};
 
 use sha1::{Digest, Sha1};
@@ -7,8 +7,10 @@ use sha1::{Digest, Sha1};
 use top_6502::{
     AccessKind, Cpu, Direction, Lines, M65sc02, M65sc02BitOps, Profile, Proposal, Registers, Timing,
 };
-use top_bus::{CycleKind, CycleStatus, Event, Observer, ProbeEvent, Size, av::FrameSink};
-use top_cart::lynx::{ResolveError, ResolveOptions, Resolved, resolve};
+use top_bus::{CycleKind, CycleStatus, Event, HackId, Observer, ProbeEvent, Size, av::FrameSink};
+use top_cart::lynx::{
+    BootMode, Format, ResolveError, ResolveOptions, Resolved, SaveWarning, resolve,
+};
 use top_mikey::{Audio, Mikey};
 use top_state::{
     MachineIdentity, MemBlock, MemClass, MemId, Pod, StateError, Synced, file::PowerOn,
@@ -18,7 +20,7 @@ use top_time::{DomainId, LynxTimebase, Time};
 
 use super::{
     audio::{LynxMixer, PcmCapture},
-    cart::{Cart, Counter},
+    cart::{Cart, LynxDurableSnapshot, LynxSaveError},
     state::{Parameters, Scalars},
     video,
 };
@@ -57,11 +59,14 @@ impl LynxModel {
     }
 }
 
-/// Construction-bound model and durable cold seed.
+/// Construction-bound model, durable cold seed, and BLL direct-load policy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LynxConfig {
     pub model: LynxModel,
     pub seed: u64,
+    /// Enable `HACK-0029` (`HackId::LynxBllDirectLoad`) for BLL `.o` images.
+    /// Defaults to `true`; disable for strict mode to refuse BLL cleanly.
+    pub bll_direct_load: bool,
 }
 
 impl Default for LynxConfig {
@@ -69,7 +74,36 @@ impl Default for LynxConfig {
         Self {
             model: LynxModel::default(),
             seed: PowerOn::default().seed,
+            bll_direct_load: true,
         }
+    }
+}
+
+/// ADR-0005 / ADR-0027 §11.3 integrity claim classes enforced at the core
+/// boundary and reused by `LynxSession` (`#405`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LynxClaim {
+    Hardcore,
+    Ranked,
+    Verify,
+}
+
+/// Enforce the ADR-0027 §9.2 / §11.3 integrity claim gate for BLL direct load.
+///
+/// # Errors
+/// Returns [`LynxError::ClaimRefused`] when `HACK-0029` (`HackId::LynxBllDirectLoad`)
+/// is active under `Hardcore`, `Ranked`, or `Verify`.
+pub const fn check_lynx_claim(
+    claim: LynxClaim,
+    bll_direct_load_active: bool,
+) -> Result<(), LynxError> {
+    if bll_direct_load_active {
+        Err(LynxError::ClaimRefused {
+            claim,
+            hack: HackId::LynxBllDirectLoad,
+        })
+    } else {
+        Ok(())
     }
 }
 
@@ -111,6 +145,8 @@ pub enum LynxError {
     BootHash,
     Cartridge(ResolveError),
     CartridgeGeometry,
+    DisabledHack(HackId),
+    ClaimRefused { claim: LynxClaim, hack: HackId },
     State(StateError),
 }
 
@@ -124,6 +160,13 @@ impl fmt::Display for LynxError {
             Self::BootHash => out.write_str("Lynx firmware SHA-1 is unknown"),
             Self::Cartridge(error) => write!(out, "{error}"),
             Self::CartridgeGeometry => out.write_str("Lynx cartridge RAM is unavailable"),
+            Self::DisabledHack(hack) => {
+                write!(out, "Atari Lynx launch requires disabled hack {hack:?}")
+            }
+            Self::ClaimRefused { claim, hack } => write!(
+                out,
+                "Integrity claim {claim:?} refuses Atari Lynx hack {hack:?}"
+            ),
             Self::State(error) => write!(out, "Lynx state error: {error:?}"),
         }
     }
@@ -168,6 +211,13 @@ impl MainCpu {
         match config.model {
             LynxModel::LynxI => Self::I(cold_cpu(config)),
             LynxModel::LynxII => Self::II(cold_cpu(config)),
+        }
+    }
+
+    fn bll(model: LynxModel, load_addr: u16) -> Self {
+        match model {
+            LynxModel::LynxI => Self::I(bll_cpu(load_addr)),
+            LynxModel::LynxII => Self::II(bll_cpu(load_addr)),
         }
     }
 
@@ -224,6 +274,11 @@ pub struct Machine {
     pub(super) parameters: Parameters,
 }
 
+pub(super) struct BllProgram {
+    pub(super) load_addr: u16,
+    pub(super) payload: Box<[u8]>,
+}
+
 pub(super) struct Bus {
     pub(super) board: LynxBoard,
     pub(super) dram: MemBlock,
@@ -232,7 +287,8 @@ pub(super) struct Bus {
     pub(super) mixer: LynxMixer,
     pub(super) pcm: PcmCapture,
     pub(super) suzy: Suzy,
-    pub(super) boot: LynxBoot,
+    pub(super) boot: Option<LynxBoot>,
+    pub(super) bll: Option<BllProgram>,
     pub(super) cart: Cart,
     model: LynxModel,
 }
@@ -282,17 +338,49 @@ fn cold_cpu<P: Profile>(config: LynxConfig) -> Cpu<P> {
     cpu
 }
 
+fn bll_cpu<P: Profile>(load_addr: u16) -> Cpu<P> {
+    Cpu::new(Registers {
+        pc: load_addr,
+        a: 0,
+        x: 0,
+        y: 0,
+        s: 0xff,
+        p: 0x34,
+    })
+}
+
 impl Bus {
+    fn apply_bll_mikey(&mut self) {
+        self.mikey.write(0x00, 0x9e, false);
+        self.mikey.write(0x01, 0x18, false);
+        self.mikey.write(0x08, 0x68, false);
+        self.mikey.write(0x09, 0x1f, false);
+        self.mikey.write(0x92, 0x09, false);
+        self.mikey.write(0x93, 0x29, false);
+        for pen in 0..16u8 {
+            self.mikey.write(0xa0 + pen, 0, false);
+            self.mikey.write(0xb0 + pen, 0, false);
+        }
+    }
+
     fn reset_devices(&mut self, config: LynxConfig, at: u64) {
         let source = power(config);
-        for address in 0..=u16::MAX {
-            let byte = source.byte(*b"LXBD", config.model as u8, 1, u64::from(address));
-            assert!(self.dram.set(usize::from(address), byte));
+        if let Some(bll) = &self.bll {
+            assert!(self.dram.fill(0, 65536, 0));
+            assert!(self.dram.write(usize::from(bll.load_addr), &bll.payload));
+        } else {
+            for address in 0..=u16::MAX {
+                let byte = source.byte(*b"LXBD", config.model as u8, 1, u64::from(address));
+                assert!(self.dram.set(usize::from(address), byte));
+            }
         }
         self.mikey = Mikey::power_on(
             config.model.lynx_ii(),
             source.byte(*b"MIKY", config.model as u8, 1, 0),
         );
+        if self.bll.is_some() {
+            self.apply_bll_mikey();
+        }
         self.audio = Audio::power_on(config.model.lynx_ii());
         if at == 0 {
             self.mixer = LynxMixer::power_on(self.audio.active_weights());
@@ -302,8 +390,10 @@ impl Bus {
                 .set_state(self.audio.stems(), self.audio.active_weights());
         }
         self.suzy = Suzy::power_on();
-        self.cart.counter = Counter::COLD;
+        self.cart.reset_power_on();
         self.board = LynxBoard {
+            map: if self.bll.is_some() { 0x0c } else { 0 },
+            map_written: self.bll.is_some(),
             bus_until: at,
             inputs: self.board.inputs,
             retime: self.board.retime.wrapping_add(1),
@@ -320,11 +410,14 @@ impl Bus {
         let reg = address.to_le_bytes()[0];
         match self.board.decode(address) {
             Target::Ram => self.ram(address),
-            Target::Rom => self.boot.bytes[usize::from(address - 0xfe00)],
+            Target::Rom => self
+                .boot
+                .as_ref()
+                .map_or(0xff, |boot| boot.bytes[usize::from(address - 0xfe00)]),
             Target::Map if self.model.lynx_ii() => (self.board.map | 0x70) ^ 0x80,
             Target::Map => self.board.map,
             Target::Mikey if matches!(reg, 0x20..=0x50) => self.audio.read(reg),
-            Target::Mikey => self.mikey.read(reg, true, true),
+            Target::Mikey => self.mikey.read(reg, true, self.cart.audin_out()),
             Target::Suzy if matches!(reg, 0xb2 | 0xb3) => self.cart.peek(reg - 0xb2),
             Target::Suzy => self.suzy.peek(reg),
         }
@@ -375,7 +468,14 @@ impl Bus {
             Direction::Read if target == Target::Mikey && matches!(reg, 0x20..=0x50) => {
                 self.audio.read(reg)
             }
-            Direction::Read if target == Target::Mikey => self.mikey.read_bus(reg, true, true),
+            Direction::Read if target == Target::Mikey => {
+                let audin = if reg == 0x8b && self.mikey.cart_pins().audin.is_none() {
+                    self.cart.poll_audin()
+                } else {
+                    self.cart.audin_out()
+                };
+                self.mikey.read_bus(reg, true, audin)
+            }
             Direction::Read => self.peek(address),
             Direction::Write(data) => {
                 self.write(target, address, data);
@@ -449,7 +549,10 @@ impl Bus {
             self.board.inputs.rotate_left(1);
             self.board.inputs[HOST_SLOTS - 1] = None;
             if edge.power {
-                *cpu = cold_cpu(config);
+                *cpu = match &self.bll {
+                    Some(bll) => bll_cpu(bll.load_addr),
+                    None => cold_cpu(config),
+                };
                 self.reset_devices(config, at);
             } else {
                 let mut buttons = edge.buttons;
@@ -772,33 +875,115 @@ fn run_ticks<P: Profile, X: Exec>(
 }
 
 impl System<Lynx> {
-    /// Resolve a byte buffer and power on a standalone model.
+    /// Resolve a byte buffer and power on a standalone model with a boot ROM.
     ///
     /// # Errors
-    /// Refuses unresolved images, unsupported hardware and invalid state layouts.
+    /// Refuses unresolved images, disabled BLL hack, unsupported hardware, and invalid state layouts.
     pub fn lynx_power_on(
         config: LynxConfig,
         boot: LynxBoot,
         image: &[u8],
         instance: NonZeroU64,
     ) -> Result<Self, LynxError> {
+        Self::lynx_power_on_optional_boot(config, Some(boot), image, instance)
+    }
+
+    /// Resolve a BLL `.o` (`BS93`) image and power on via `HACK-0029` without
+    /// requiring a stock 512-byte boot ROM.
+    ///
+    /// # Errors
+    /// Refuses non-BLL images (without boot ROM), invalid BLL bounds/headers,
+    /// or strict mode (`config.bll_direct_load == false`).
+    pub fn lynx_power_on_bll(
+        config: LynxConfig,
+        image: &[u8],
+        instance: NonZeroU64,
+    ) -> Result<Self, LynxError> {
+        Self::lynx_power_on_optional_boot(config, None, image, instance)
+    }
+
+    /// Resolve a byte buffer and power on with an optional boot ROM (required
+    /// for stock `.lnx`/`LNX2`/`.lyx` cartridges; omitted for BLL `.o` direct load).
+    ///
+    /// # Errors
+    /// Refuses missing boot ROM on stock carts, disabled BLL hack, malformed images,
+    /// unsupported hardware, and invalid state layouts.
+    pub fn lynx_power_on_optional_boot(
+        config: LynxConfig,
+        boot: Option<LynxBoot>,
+        image: &[u8],
+        instance: NonZeroU64,
+    ) -> Result<Self, LynxError> {
         let resolved = resolve(image, ResolveOptions::default()).map_err(LynxError::Cartridge)?;
-        Self::lynx_power_on_resolved(config, boot, &resolved, instance)
+        Self::lynx_power_on_resolved_optional_boot(config, boot, &resolved, instance)
+    }
+
+    /// Resolve and power on while enforcing an ADR-0005 integrity claim gate
+    /// (`Hardcore`, `Ranked`, `Verify`).
+    ///
+    /// # Errors
+    /// Refuses BLL direct load (`HACK-0029`) unconditionally under all claims,
+    /// plus all errors of [`Self::lynx_power_on_optional_boot`].
+    pub fn lynx_power_on_for_claim(
+        config: LynxConfig,
+        boot: Option<LynxBoot>,
+        image: &[u8],
+        claim: LynxClaim,
+        instance: NonZeroU64,
+    ) -> Result<Self, LynxError> {
+        let resolved = resolve(image, ResolveOptions::default()).map_err(LynxError::Cartridge)?;
+        check_lynx_claim(
+            claim,
+            matches!(resolved.boot_mode(), BootMode::BllDirectLoad { .. }),
+        )?;
+        Self::lynx_power_on_resolved_optional_boot(config, boot, &resolved, instance)
     }
 
     /// Power on using cartridge metadata already resolved by the caller.
     /// The caller selects the console model in `config`.
     ///
     /// # Errors
-    /// Refuses unsupported hardware and invalid state layouts.
+    /// Refuses disabled BLL hack, unsupported hardware, and invalid state layouts.
     pub fn lynx_power_on_resolved(
         config: LynxConfig,
         boot: LynxBoot,
         image: &Resolved<'_>,
         instance: NonZeroU64,
     ) -> Result<Self, LynxError> {
-        let cart = Cart::from_resolved(image).ok_or(LynxError::CartridgeGeometry)?;
-        let parameters = Parameters::new(config, &boot, image);
+        Self::lynx_power_on_resolved_optional_boot(config, Some(boot), image, instance)
+    }
+
+    /// Power on using already-resolved cartridge metadata and an optional boot ROM.
+    ///
+    /// Stock `.lnx`/`LNX2`/`.lyx` cartridges require `Some(boot)`. BLL `.o`
+    /// executables require `config.bll_direct_load == true` (`HACK-0029`) and do
+    /// not require `lynx-boot` firmware bytes.
+    ///
+    /// # Errors
+    /// Refuses missing boot ROM on stock carts, disabled BLL hack, and invalid state layouts.
+    pub fn lynx_power_on_resolved_optional_boot(
+        config: LynxConfig,
+        boot: Option<LynxBoot>,
+        image: &Resolved<'_>,
+        instance: NonZeroU64,
+    ) -> Result<Self, LynxError> {
+        let (bll, boot) = match image.boot_mode() {
+            BootMode::BllDirectLoad { load_addr, .. } => {
+                if !config.bll_direct_load {
+                    return Err(LynxError::DisabledHack(HackId::LynxBllDirectLoad));
+                }
+                (
+                    Some(BllProgram {
+                        load_addr,
+                        payload: Box::from(image.payload()),
+                    }),
+                    None,
+                )
+            }
+            BootMode::StockBootRom => (None, Some(boot.ok_or(LynxError::MissingBoot)?)),
+        };
+        let cart = Cart::from_resolved(image);
+        let parameters = Parameters::new(config, boot.as_ref(), image);
         let identity = MachineIdentity {
             fingerprint: parameters.fingerprint(),
             behaviour_epoch: 1,
@@ -810,6 +995,10 @@ impl System<Lynx> {
         let audio = Audio::power_on(config.model.lynx_ii());
         let mixer = LynxMixer::power_on(audio.active_weights());
         let pcm = PcmCapture::new(&mixer);
+        let cpu = match &bll {
+            Some(program) => MainCpu::bll(config.model, program.load_addr),
+            None => MainCpu::cold(config),
+        };
         let mut bus = Bus {
             board: LynxBoard::COLD,
             dram: MemBlock::new(
@@ -826,18 +1015,132 @@ impl System<Lynx> {
             pcm,
             suzy: Suzy::power_on(),
             boot,
+            bll,
             cart,
             model: config.model,
         };
         bus.reset_devices(config, 0);
         let machine = Machine {
-            cpu: MainCpu::cold(config),
+            cpu,
             bus,
             parameters,
         };
         let mut synced = Synced::new(machine, instance, &identity).map_err(LynxError::State)?;
         synced.set_cut(Time::lynx(0));
         Ok(Self::new(synced))
+    }
+
+    /// Validate a BLL `.o` image strictly before any DRAM or register mutation,
+    /// then load it into this machine if valid and `HACK-0029` is enabled.
+    ///
+    /// On any validation or hack-policy error, live DRAM, CPU registers, Mikey
+    /// registers, and `MAPCTL` remain byte-for-byte untouched.
+    ///
+    /// # Errors
+    /// Refuses disabled `HACK-0029` or malformed/out-of-range BLL headers before mutation.
+    pub fn lynx_try_load_bll(&mut self, image: &[u8]) -> Result<(), LynxError> {
+        let config = self.machine.sys.parameters.config;
+        if !config.bll_direct_load {
+            return Err(LynxError::DisabledHack(HackId::LynxBllDirectLoad));
+        }
+        let resolved = resolve(
+            image,
+            ResolveOptions {
+                format: Some(Format::Bll),
+                ..ResolveOptions::default()
+            },
+        )
+        .map_err(LynxError::Cartridge)?;
+        let BootMode::BllDirectLoad { load_addr, .. } = resolved.boot_mode() else {
+            return Err(LynxError::CartridgeGeometry);
+        };
+        let at = self.cut().edge;
+        self.machine.sys.bus.bll = Some(BllProgram {
+            load_addr,
+            payload: Box::from(resolved.payload()),
+        });
+        self.machine.sys.cpu = MainCpu::bll(config.model, load_addr);
+        self.machine.sys.bus.reset_devices(config, at);
+        self.debug_epoch = self.debug_epoch.wrapping_add(1);
+        Ok(())
+    }
+
+    /// Returns `Some(HackId::LynxBllDirectLoad)` when `HACK-0029` fired to boot
+    /// this machine via BLL `.o` direct load.
+    #[must_use]
+    pub const fn lynx_active_hack(&self) -> Option<HackId> {
+        if self.lynx_bll_active() {
+            Some(HackId::LynxBllDirectLoad)
+        } else {
+            None
+        }
+    }
+
+    /// True when this machine booted via BLL `.o` direct load (`HACK-0029`).
+    #[must_use]
+    pub const fn lynx_bll_active(&self) -> bool {
+        self.machine.sys.parameters.bll_active
+    }
+
+    /// Check whether this machine's boot mode is admitted under `claim`.
+    ///
+    /// # Errors
+    /// Refuses BLL `.o` direct load unconditionally under `Hardcore`, `Ranked`, and `Verify`.
+    pub const fn lynx_check_claim(&self, claim: LynxClaim) -> Result<(), LynxError> {
+        check_lynx_claim(claim, self.lynx_bll_active())
+    }
+
+    /// True when EEPROM or persistent RAM has unconfirmed durable changes.
+    #[must_use]
+    pub const fn lynx_battery_dirty(&self) -> bool {
+        self.machine.sys.bus.cart.battery_dirty()
+    }
+
+    /// Monotonic generation token of the current dirty durable save state.
+    #[must_use]
+    pub const fn lynx_dirty_generation(&self) -> Option<u64> {
+        self.machine.sys.bus.cart.dirty_generation()
+    }
+
+    /// Export a detached snapshot of dirty EEPROM and/or persistent RAM bytes
+    /// for confirmed host persistence.
+    #[must_use]
+    pub fn lynx_durable_snapshot(&self) -> Option<LynxDurableSnapshot> {
+        self.machine.sys.bus.cart.durable_snapshot()
+    }
+
+    /// Confirm that the host writer durably flushed `generation`.
+    pub fn lynx_confirm_saved(&mut self, generation: u64) -> bool {
+        self.machine.sys.bus.cart.confirm_saved(generation)
+    }
+
+    /// Import a raw `.e2p` EEPROM save image (`None` initializes blank `$FF`).
+    ///
+    /// # Errors
+    /// Rejects absent EEPROM or oversized `.e2p` files without mutating live data.
+    pub fn lynx_import_eeprom(
+        &mut self,
+        data: Option<&[u8]>,
+    ) -> Result<Option<SaveWarning>, LynxSaveError> {
+        self.machine.sys.bus.cart.import_eeprom(data)
+    }
+
+    /// Import a raw Bank-1 NVRAM / `LNX2` persistent RAM image (`None` initializes
+    /// to `$00` for Bank-1 NVRAM or `$FF` for `LNX2` persistent RAM).
+    ///
+    /// # Errors
+    /// Rejects absent persistent RAM or oversized save files without mutating live data.
+    pub fn lynx_import_nvram(
+        &mut self,
+        data: Option<&[u8]>,
+    ) -> Result<Option<SaveWarning>, LynxSaveError> {
+        self.machine.sys.bus.cart.import_nvram(data)
+    }
+
+    /// Read-only view of the mounted serial EEPROM array, if fitted.
+    #[must_use]
+    pub fn lynx_eeprom_bytes(&self) -> Option<&[u8]> {
+        self.machine.sys.bus.cart.eeprom_bytes()
     }
 
     #[must_use]

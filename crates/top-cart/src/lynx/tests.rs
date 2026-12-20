@@ -278,4 +278,219 @@ fn lynx_checked_envelopes_and_firmware_hashes() {
         resolve(&bad, options),
         Err(ResolveError::InvalidImage(HeaderError::PayloadSize))
     );
+
+    // Direct 64-byte empty-payload `.lnx` returns `HeaderError::Truncated`.
+    let empty_lnx = lnx(256, &[]);
+    assert_eq!(empty_lnx.len(), 64);
+    assert_eq!(
+        resolve(&empty_lnx, options),
+        Err(ResolveError::InvalidImage(HeaderError::Truncated))
+    );
+}
+
+fn bll(load_addr: u16, total_len: u16, payload: &[u8]) -> Vec<u8> {
+    let mut image = Vec::with_capacity(10 + payload.len());
+    image.extend_from_slice(&[0x80, 0x08]);
+    image.extend_from_slice(&load_addr.to_be_bytes());
+    image.extend_from_slice(&total_len.to_be_bytes());
+    image.extend_from_slice(b"BS93");
+    image.extend_from_slice(payload);
+    image
+}
+
+#[test]
+fn lynx_bll_bs93_validation_and_resolution() {
+    let options = ResolveOptions::default();
+    let payload = [0x78, 0xd8, 0x80, 0xfe];
+    let image = bll(0x0400, 14, &payload);
+    assert!(has_bll_signature(&image, image.len() as u64));
+    let resolved = resolve(&image, options).unwrap();
+    assert_eq!(resolved.format(), Format::Bll);
+    assert_eq!(
+        resolved.boot_mode(),
+        BootMode::BllDirectLoad {
+            load_addr: 0x0400,
+            payload_len: 4,
+        }
+    );
+    assert_eq!(resolved.board().geometry, Geometry::EMPTY);
+    assert_eq!(resolved.payload(), &payload);
+    assert_eq!(
+        resolved.image_sha1(),
+        <[u8; 20]>::from(Sha1::digest(&image))
+    );
+    assert_eq!(
+        resolved.payload_sha1(),
+        <[u8; 20]>::from(Sha1::digest(payload))
+    );
+    assert_eq!(
+        resolved.payload_sha256(),
+        <[u8; 32]>::from(Sha256::digest(payload))
+    );
+
+    // Boundary: exact end at `$FC00` succeeds; `$FC01` and 16-bit wraparound fail.
+    let edge_ok = bll(0xfbfc, 14, &payload);
+    assert!(resolve(&edge_ok, options).is_ok());
+    let edge_overlap = bll(0xfbfc, 15, &[0xea; 5]);
+    assert_eq!(
+        resolve(&edge_overlap, options),
+        Err(ResolveError::InvalidImage(HeaderError::BllAddressRange))
+    );
+    let wrap = bll(0xff00, 0x020a, &vec![0xea; 0x0200]);
+    assert_eq!(
+        resolve(&wrap, options),
+        Err(ResolveError::InvalidImage(HeaderError::BllAddressRange))
+    );
+
+    // Truncated, zero-payload, invalid total_len, and bad magic rejections.
+    let zero_payload = bll(0x0400, 10, &[]);
+    assert!(!has_bll_signature(&zero_payload, zero_payload.len() as u64));
+    assert_eq!(
+        resolve(&zero_payload, options),
+        Err(ResolveError::InvalidImage(HeaderError::Truncated))
+    );
+    let bad_total_len = bll(0x0400, 10, &[0xea]);
+    assert_eq!(
+        resolve(&bad_total_len, options),
+        Err(ResolveError::InvalidImage(HeaderError::PayloadSize))
+    );
+    let truncated_payload = bll(0x0400, 20, &[0xea; 4]);
+    assert_eq!(
+        resolve(&truncated_payload, options),
+        Err(ResolveError::InvalidImage(HeaderError::Truncated))
+    );
+    let mut bad_magic = image;
+    bad_magic[0] = 0x00;
+    assert_eq!(
+        resolve(
+            &bad_magic,
+            ResolveOptions {
+                format: Some(Format::Bll),
+                ..options
+            }
+        ),
+        Err(ResolveError::InvalidImage(HeaderError::Magic))
+    );
+}
+
+#[test]
+fn lynx_raw_boot_probe_and_rsa_frame_verification() {
+    let mut stock = vec![0u8; 65_536];
+    stock[0] = 0xff; // 1 encrypted block (256 - 255 = 1).
+    assert_eq!(
+        probe_raw_boot(&stock),
+        RawBootProbe::StockBootFrame { blocks: 1 }
+    );
+    let resolved = resolve(&stock, ResolveOptions::default()).unwrap();
+    assert_eq!(
+        resolved.raw_boot_probe(),
+        RawBootProbe::StockBootFrame { blocks: 1 }
+    );
+    assert!(resolved.warnings().is_empty());
+
+    for leading in [410usize, 512usize] {
+        let mut epyx = vec![0u8; 65_536];
+        epyx[leading] = 0xfe; // 2 encrypted blocks after 410 or 512 zero bytes.
+        let expected_zeros = u16::try_from(leading).unwrap();
+        assert_eq!(
+            probe_raw_boot(&epyx),
+            RawBootProbe::EpyxHeaderless {
+                leading_zeros: expected_zeros,
+                blocks: 2,
+            }
+        );
+        let resolved = resolve(&epyx, ResolveOptions::default()).unwrap();
+        assert_eq!(
+            resolved.warnings(),
+            [Warning::EpyxHeaderless(expected_zeros)]
+        );
+    }
+
+    // Synthetic RSA frame test with a tiny toy modulus where 1^3 mod N == 1 is not used;
+    // pick modulus N = 0x100 (so C = 0x15 -> C^3 = 0x243D -> ...), or even simpler:
+    // choose modulus N = 0x01_00...00 (2^400) and C = 0x01_00... (wait: 0x15^1):
+    // For C = [0; 50] ++ [0x03], C^3 = 27 = 0x1B; with modulus = [0; 50] ++ [0x20]: 27 mod 32 = 27.
+    // To get trailing byte 0x15 (21) and all 50 delta bytes == 0 (accumulator == 0):
+    // 5^3 = 125; 125 mod 104 = 21 (0x15)!
+    let mut modulus = [0u8; 51];
+    modulus[50] = 104;
+    let mut frame = vec![0u8; 52];
+    frame[0] = 0xff; // 1 block
+    frame[51] = 5; // 5^3 mod 104 = 125 mod 104 = 21 = 0x15, all 50 leading delta bytes = 0
+    let plain = verify_rsa_boot_frame(&frame, &modulus).unwrap();
+    assert_eq!(plain, vec![0u8; 50]);
+    frame[51] = 4; // 4^3 mod 104 = 64 != 0x15 -> rejected
+    assert_eq!(verify_rsa_boot_frame(&frame, &modulus), None);
+}
+
+#[test]
+fn lynx_eeprom_geometry_and_durable_save_helpers() {
+    let expected = [
+        (EepromChip::C46, 128usize, 6u8, 7u8),
+        (EepromChip::C56, 256, 7, 8),
+        (EepromChip::C66, 512, 8, 9),
+        (EepromChip::C76, 1024, 9, 10),
+        (EepromChip::C86, 2048, 10, 11),
+    ];
+    for (chip, len, bits16, bits8) in expected {
+        assert_eq!(chip.byte_len(), len);
+        assert_eq!(chip.address_bits(EepromOrg::X16), bits16);
+        assert_eq!(chip.address_bits(EepromOrg::X8), bits8);
+        assert_eq!(chip.word_count(EepromOrg::X16), len / 2);
+        assert_eq!(chip.word_count(EepromOrg::X8), len);
+
+        let blank = import_e2p(chip, EepromOrg::X16, None).unwrap();
+        assert_eq!(blank.bytes.len(), len);
+        assert!(blank.bytes.iter().all(|&b| b == 0xff));
+        assert_eq!(blank.warning, None);
+
+        let short = import_e2p(chip, EepromOrg::X16, Some(&[0x34, 0x12])).unwrap();
+        assert_eq!(
+            short.warning,
+            Some(SaveWarning::ShortFile {
+                expected: len,
+                found: 2,
+            })
+        );
+        assert_eq!(e2p_read_word_le(&short.bytes, 0), Some(0x1234));
+        assert_eq!(e2p_read_word_le(&short.bytes, 1), Some(0xffff));
+
+        let mut exported = export_e2p(chip, EepromOrg::X16, &short.bytes).unwrap();
+        assert!(e2p_write_word_le(&mut exported, 1, 0xabcd));
+        assert_eq!(&exported[2..4], &[0xcd, 0xab]);
+
+        let oversized = vec![0xaa; len + 1];
+        assert_eq!(
+            import_e2p(chip, EepromOrg::X8, Some(&oversized)),
+            Err(SaveError::Oversized {
+                expected: len,
+                found: len + 1,
+            })
+        );
+    }
+
+    let blank_nvram = import_bank1_nvram(8192, None).unwrap();
+    assert_eq!(blank_nvram.bytes.len(), 8192);
+    assert!(blank_nvram.bytes.iter().all(|&b| b == 0x00));
+    assert_eq!(blank_nvram.warning, None);
+
+    let short_nvram = import_bank1_nvram(8192, Some(&[0x55, 0xaa])).unwrap();
+    assert_eq!(
+        short_nvram.warning,
+        Some(SaveWarning::ShortFile {
+            expected: 8192,
+            found: 2,
+        })
+    );
+    assert_eq!(&short_nvram.bytes[..4], &[0x55, 0xaa, 0x00, 0x00]);
+    assert_eq!(
+        import_bank1_nvram(8192, Some(&vec![0; 8193])),
+        Err(SaveError::Oversized {
+            expected: 8192,
+            found: 8193,
+        })
+    );
+
+    let blank_lnx2 = import_lnx2_ram(64, None).unwrap();
+    assert!(blank_lnx2.bytes.iter().all(|&b| b == 0xff));
 }

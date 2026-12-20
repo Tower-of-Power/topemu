@@ -24,7 +24,11 @@ fn boot(model: LynxModel, seed: u64, code: &[u8]) -> System<Lynx> {
     rom[..code.len()].copy_from_slice(code);
     rom[0x1fc..0x1fe].copy_from_slice(&0xfe00_u16.to_le_bytes());
     System::lynx_power_on(
-        LynxConfig { model, seed },
+        LynxConfig {
+            model,
+            seed,
+            ..LynxConfig::default()
+        },
         LynxBoot::synthetic(rom),
         &vec![0; 65_536],
         NonZeroU64::MIN,

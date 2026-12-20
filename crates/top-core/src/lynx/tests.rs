@@ -24,7 +24,11 @@ pub(super) fn boot(model: LynxModel, seed: u64, code: &[u8], cart: &[u8]) -> Sys
     rom[..code.len()].copy_from_slice(code);
     rom[0x1fc..0x1fe].copy_from_slice(&0xfe00_u16.to_le_bytes());
     System::lynx_power_on(
-        LynxConfig { model, seed },
+        LynxConfig {
+            model,
+            seed,
+            ..LynxConfig::default()
+        },
         LynxBoot::synthetic(rom),
         cart,
         NonZeroU64::MIN,
@@ -496,6 +500,89 @@ fn lynx_cut_debugger_stop_retains_target_and_prefix() {
     }
 }
 
+fn check_cart_and_bll_state_roundtrip() {
+    let mut eeprom_nvram_lnx = vec![0u8; 64 + 256];
+    eeprom_nvram_lnx[..10].copy_from_slice(&[b'L', b'Y', b'N', b'X', 0, 1, 32, 0, 1, 0]);
+    eeprom_nvram_lnx[0x3c] = 1; // 93C46 x16
+    let mut cart_sys = boot(LynxModel::LynxII, 0x401, IDLE, &eeprom_nvram_lnx);
+    assert!(cart_sys.lynx_import_eeprom(Some(&[0x34, 0x12])).is_ok());
+    assert!(cart_sys.lynx_import_nvram(Some(&[0xab, 0xcd])).is_ok());
+    until(&mut cart_sys, 120);
+    let cart_expected = positional(&cart_sys);
+    let mut cart_slot = cart_sys.slot();
+    cart_sys.save(&mut cart_slot).unwrap();
+    let mut cart_tools = cart_sys.lynx_file_tools().unwrap();
+    let mut cart_file = vec![0; cart_tools.bound];
+    let cart_written = cart_sys.lynx_save_file(&mut cart_file, &mut cart_tools);
+    until(&mut cart_sys, 240);
+    cart_sys.load(&mut cart_slot).unwrap();
+    assert_eq!(positional(&cart_sys), cart_expected);
+    assert_eq!(&cart_sys.lynx_eeprom_bytes().unwrap()[..2], &[0x34, 0x12]);
+    assert_eq!(cart_sys.lynx_peek(0xfcb3), 0xab);
+    until(&mut cart_sys, 240);
+    cart_sys
+        .lynx_decode(&cart_expected, &mut cart_sys.state_scratch())
+        .unwrap();
+    assert_eq!(positional(&cart_sys), cart_expected);
+    match cart_written {
+        Ok(len) => {
+            until(&mut cart_sys, 240);
+            cart_sys
+                .lynx_load_file(&cart_file[..len], &mut cart_tools)
+                .unwrap();
+            assert_eq!(positional(&cart_sys), cart_expected);
+        }
+        Err(Error::SchemaDrift(key)) => {
+            assert!(matches!(
+                &key.tag,
+                b"LXBD" | b"65SC" | b"MIKY" | b"SUZY" | b"LXCT"
+            ));
+        }
+        Err(error) => panic!("unexpected File error: {error:?}"),
+    }
+
+    let bll_payload = [0xa9, 0x42, 0x85, 0x80, 0x80, 0xfe];
+    let mut bll_img = Vec::with_capacity(10 + bll_payload.len());
+    bll_img.extend_from_slice(&[0x80, 0x08, 0x04, 0x00, 0x00, 16]);
+    bll_img.extend_from_slice(b"BS93");
+    bll_img.extend_from_slice(&bll_payload);
+    let mut bll_sys =
+        System::<Lynx>::lynx_power_on_bll(LynxConfig::default(), &bll_img, NonZeroU64::MIN)
+            .unwrap();
+    until(&mut bll_sys, 80);
+    assert_eq!(bll_sys.lynx_ram()[0x80], 0x42);
+    let bll_expected = positional(&bll_sys);
+    let mut bll_slot = bll_sys.slot();
+    bll_sys.save(&mut bll_slot).unwrap();
+    let mut bll_tools = bll_sys.lynx_file_tools().unwrap();
+    let mut bll_file = vec![0; bll_tools.bound];
+    let bll_written = bll_sys.lynx_save_file(&mut bll_file, &mut bll_tools);
+    until(&mut bll_sys, 160);
+    bll_sys.load(&mut bll_slot).unwrap();
+    assert_eq!(positional(&bll_sys), bll_expected);
+    until(&mut bll_sys, 160);
+    bll_sys
+        .lynx_decode(&bll_expected, &mut bll_sys.state_scratch())
+        .unwrap();
+    assert_eq!(positional(&bll_sys), bll_expected);
+    match bll_written {
+        Ok(len) => {
+            until(&mut bll_sys, 160);
+            bll_sys
+                .lynx_load_file(&bll_file[..len], &mut bll_tools)
+                .unwrap();
+            assert_eq!(positional(&bll_sys), bll_expected);
+        }
+        Err(Error::SchemaDrift(key)) => {
+            assert!(matches!(
+                &key.tag,
+                b"LXBD" | b"65SC" | b"MIKY" | b"SUZY" | b"LXCT"
+            ));
+        }
+        Err(error) => panic!("unexpected File error: {error:?}"),
+    }
+}
+
 #[test]
 fn lynx_state_slot_positional_file_roundtrip() {
     let mut s = fixture(IDLE);
@@ -526,6 +613,8 @@ fn lynx_state_slot_positional_file_roundtrip() {
         Err(Error::SchemaDrift(key)) => assert_eq!(key.tag, *b"LXBD"),
         Err(error) => panic!("unexpected File error: {error:?}"),
     }
+
+    check_cart_and_bll_state_roundtrip();
 }
 
 #[test]
@@ -541,6 +630,24 @@ fn lynx_state_atomic_rejection_preserves_live_state() {
     let other = boot(LynxModel::LynxI, 0x393, IDLE, &vec![0; 65536]);
     assert!(matches!(
         s.lynx_decode(&positional(&other), &mut scratch),
+        Err(StateError::Identity)
+    ));
+    // BLL launch identity must never decode into a stock-boot machine.
+    let mut bll_img = vec![0x80, 0x08, 0x04, 0x00, 0x00, 12, b'B', b'S', b'9', b'3'];
+    bll_img.extend_from_slice(&[0x80, 0xfe]);
+    let bll_sys =
+        System::<Lynx>::lynx_power_on_bll(LynxConfig::default(), &bll_img, NonZeroU64::MIN)
+            .unwrap();
+    assert!(matches!(
+        s.lynx_decode(&positional(&bll_sys), &mut scratch),
+        Err(StateError::Identity)
+    ));
+    // Bank-1 NVRAM geometry must never share launch identity with ROM-only geometry.
+    let mut nvram_lnx = vec![0u8; 64 + 64];
+    nvram_lnx[..10].copy_from_slice(&[b'L', b'Y', b'N', b'X', 0, 1, 32, 0, 1, 0]);
+    let nvram_sys = boot(LynxModel::LynxII, 0x393, IDLE, &nvram_lnx);
+    assert!(matches!(
+        s.lynx_decode(&positional(&nvram_sys), &mut scratch),
         Err(StateError::Identity)
     ));
     let mut tools = s.lynx_file_tools().unwrap();
