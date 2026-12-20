@@ -63,6 +63,17 @@ impl Audience {
         matches!(self, Self::Developer)
     }
 
+    /// Whether this view offers a command meant for `required`: the
+    /// `Developer` view is a strict superset of the `Player` view. The
+    /// command palette's catalogue (UX-A6) filters by this one rule.
+    #[must_use]
+    pub const fn allows(self, required: Self) -> bool {
+        match required {
+            Self::Player => true,
+            Self::Developer => self.is_developer(),
+        }
+    }
+
     /// The other view, as the Help menu's check item toggles it.
     #[must_use]
     pub const fn toggled(self) -> Self {
@@ -87,5 +98,9 @@ mod tests {
         assert_eq!(Audience::from_key("tester"), None);
         assert!(Audience::Developer.is_developer());
         assert!(!Audience::Player.is_developer());
+        assert!(Audience::Player.allows(Audience::Player));
+        assert!(!Audience::Player.allows(Audience::Developer));
+        assert!(Audience::Developer.allows(Audience::Player));
+        assert!(Audience::Developer.allows(Audience::Developer));
     }
 }

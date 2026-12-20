@@ -12,7 +12,7 @@ mod profile;
 mod render;
 mod search;
 pub(super) mod ym2610;
-use super::{Command, Debugger, View, hardware::Hardware};
+use super::{Command, Debugger, DebuggerPreset, View, hardware::Hardware};
 use egui::Ui;
 use top_host_api::{
     A2600Debug, A2600EventsView, A2600FaultsView, A2600RenderFrame, A2600RenderOptions,
@@ -338,6 +338,38 @@ pub(super) struct Tools {
     lspc: crate::lspc::Viewer,
     ym2610: ym2610::Ym2610Panel,
     neo_system: neo_system::NeoSystemPanel,
+    /// The layout preset in effect (UX-A6), until a panel is chosen by hand.
+    preset: Option<DebuggerPreset>,
+    /// The preset waits for the session's panel list to pick its panel.
+    preset_pending: bool,
+}
+
+/// The panel, and on a Neo Geo Pocket the hardware page, that a preset
+/// shows among the panels the session offers: the first offered entry of
+/// the preset's list, else the CPU workspace (see [`DebuggerPreset`]).
+fn preset_layout(preset: DebuggerPreset, offered: &[Panel]) -> (Panel, Option<ngp::Page>) {
+    let choices: &[(Panel, Option<ngp::Page>)] = match preset {
+        DebuggerPreset::Debug => &[(Panel::Cpu, None)],
+        DebuggerPreset::Graphics => &[
+            (Panel::Raster, None),
+            (Panel::Lspc, None),
+            (Panel::Hardware, Some(ngp::Page::Graphics)),
+            (Panel::Render, None),
+            (Panel::Objects, None),
+            (Panel::Dma, None),
+        ],
+        DebuggerPreset::Audio => &[
+            (Panel::Audio, None),
+            (Panel::Ym2610, None),
+            (Panel::Hardware, Some(ngp::Page::Sound)),
+            (Panel::Sound, None),
+        ],
+    };
+    choices
+        .iter()
+        .copied()
+        .find(|(panel, _)| offered.contains(panel))
+        .unwrap_or((Panel::Cpu, None))
 }
 
 impl Debugger {
@@ -345,6 +377,7 @@ impl Debugger {
     pub fn accept_tools(&mut self, view: &mut View) {
         self.tools.data = view.tools.take();
         self.tools.panels = core::mem::take(&mut view.tool_panels);
+        self.tools.resolve_preset();
     }
 
     pub fn clear_tools(&mut self) {
@@ -357,6 +390,33 @@ impl Debugger {
 }
 
 impl Tools {
+    pub(super) fn apply_preset(&mut self, preset: DebuggerPreset) {
+        self.preset = Some(preset);
+        self.preset_pending = true;
+        self.resolve_preset();
+    }
+
+    pub(super) const fn preset(&self) -> Option<DebuggerPreset> {
+        self.preset
+    }
+
+    /// Show the pending preset's panel once the session's panels are known.
+    /// The CPU workspace needs no list.
+    fn resolve_preset(&mut self) {
+        let Some(preset) = self.preset.filter(|_| self.preset_pending) else {
+            return;
+        };
+        if self.panels.is_empty() && preset != DebuggerPreset::Debug {
+            return;
+        }
+        self.preset_pending = false;
+        let (panel, page) = preset_layout(preset, &self.panels);
+        self.panel = panel;
+        if let Some(page) = page {
+            self.hardware_page = page;
+        }
+    }
+
     pub(super) fn request(&self) -> Request {
         let (lspc_sprite, lspc_fix, lspc_fix_bank) = self.lspc.tile_request();
         Request {
@@ -379,6 +439,7 @@ impl Tools {
         if !self.panels.contains(&self.panel) {
             self.panel = Panel::Cpu;
         }
+        let before = self.panel;
         ui.horizontal_wrapped(|ui| {
             for (panel, name) in [
                 (Panel::Cpu, "CPU"),
@@ -412,6 +473,11 @@ impl Tools {
                 }
             }
         });
+        if self.panel != before {
+            // A panel chosen by hand leaves the preset (UX-A6).
+            self.preset = None;
+            self.preset_pending = false;
+        }
         self.panel != Panel::Cpu
     }
 
@@ -660,4 +726,90 @@ fn tracking(ui: &mut Ui, on: bool, toggle: fn(bool) -> Action, clear: Action) ->
         None
     })
     .inner
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DebuggerPreset, Panel, Tools, ngp::Page, preset_layout};
+
+    const MEGA_DRIVE: &[Panel] = &[
+        Panel::Cpu,
+        Panel::Edits,
+        Panel::Search,
+        Panel::Trace,
+        Panel::Cdl,
+        Panel::Dma,
+        Panel::Bus,
+        Panel::Raster,
+        Panel::Audio,
+        Panel::Profile,
+        Panel::Gdb,
+    ];
+    const NEO_GEO: &[Panel] = &[
+        Panel::Cpu,
+        Panel::NeoBus,
+        Panel::NeoEvents,
+        Panel::Lspc,
+        Panel::Ym2610,
+        Panel::NeoSystem,
+    ];
+    const POCKET: &[Panel] = &[Panel::Cpu, Panel::Profile, Panel::Hardware, Panel::Bios];
+    const ATARI_2600: &[Panel] = &[
+        Panel::Cpu,
+        Panel::Objects,
+        Panel::Collisions,
+        Panel::Sound,
+        Panel::Riot,
+        Panel::Events,
+        Panel::Faults,
+        Panel::Render,
+    ];
+
+    #[test]
+    fn each_preset_picks_the_same_panel_for_the_same_session() {
+        for (offered, graphics, audio) in [
+            (MEGA_DRIVE, (Panel::Raster, None), (Panel::Audio, None)),
+            (NEO_GEO, (Panel::Lspc, None), (Panel::Ym2610, None)),
+            (
+                POCKET,
+                (Panel::Hardware, Some(Page::Graphics)),
+                (Panel::Hardware, Some(Page::Sound)),
+            ),
+            (ATARI_2600, (Panel::Render, None), (Panel::Sound, None)),
+        ] {
+            assert_eq!(
+                preset_layout(DebuggerPreset::Debug, offered),
+                (Panel::Cpu, None)
+            );
+            assert_eq!(preset_layout(DebuggerPreset::Graphics, offered), graphics);
+            assert_eq!(preset_layout(DebuggerPreset::Audio, offered), audio);
+        }
+        // A session without such panels keeps the CPU workspace.
+        for preset in DebuggerPreset::ALL {
+            assert_eq!(preset_layout(preset, &[Panel::Cpu]), (Panel::Cpu, None));
+        }
+    }
+
+    #[test]
+    fn a_preset_waits_for_the_panel_list_and_hand_picks_leave_it() {
+        let mut tools = Tools::default();
+        tools.apply_preset(DebuggerPreset::Audio);
+        assert_eq!(tools.panel, Panel::Cpu);
+        assert!(tools.preset_pending);
+        tools.panels = POCKET.to_vec();
+        tools.resolve_preset();
+        assert_eq!(
+            (tools.panel, tools.hardware_page),
+            (Panel::Hardware, Page::Sound)
+        );
+        assert_eq!(tools.preset(), Some(DebuggerPreset::Audio));
+        tools.apply_preset(DebuggerPreset::Graphics);
+        assert_eq!(
+            (tools.panel, tools.hardware_page),
+            (Panel::Hardware, Page::Graphics)
+        );
+        tools.apply_preset(DebuggerPreset::Debug);
+        assert_eq!(tools.panel, Panel::Cpu);
+        assert!(!tools.preset_pending);
+    }
 }

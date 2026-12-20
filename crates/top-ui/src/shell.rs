@@ -31,11 +31,19 @@
 //!
 //! Escape never leaves fullscreen while a game runs: the Fullscreen hotkey
 //! (F11, and Alt+Enter or Ctrl+Cmd+F on macOS) does.
+//!
+//! Command palette (UX-A6, #1037). Ctrl+K (⌘K on macOS) opens a searchable
+//! list of every command the view offers ([`Shell::palette_entries`]),
+//! filtered by the same Audience gate. While it is open it takes Escape
+//! before step 3 above: Escape closes the palette, never opening the quick
+//! menu. It does not open over a host window, the quick menu, a menu, the
+//! slot picker, a text field or capture mode.
 
 mod audience;
 pub mod cheats;
 mod compare;
 mod console;
+mod palette;
 pub mod performance;
 mod quick_menu;
 mod slots;
@@ -56,6 +64,9 @@ use crate::motion::Motion;
 pub use audience::Audience;
 pub use compare::{CompareCommand, CompareModel, CompareSide, Screen};
 pub use console::{ConsoleReading, ConsoleSwitch};
+pub use palette::{
+    CommandPalette, PALETTE_SHORTCUT, PaletteAction, PaletteEntry, PaletteOutcome, PaletteSection,
+};
 pub use quick_menu::{QuickMenu, QuickMenuChoice, QuickMenuItem, QuickMenuModel};
 use slots::SlotPicker;
 pub use slots::{SLOT_COUNT, SavedSlot, SlotNumber, SlotThumbnail};
@@ -159,6 +170,54 @@ impl ShellModel<'_> {
             && self
                 .game
                 .is_some_and(|game| game.paused && !game.slot_ready && game.debug_stop)
+    }
+}
+
+/// When the developer commands can act: one answer for the Debug menu and
+/// the command palette (UX-A6), so the two never disagree.
+impl ShellModel<'_> {
+    /// Debug → Open debugger.
+    fn debugger_available(&self) -> bool {
+        self.game.is_some()
+            && !self.status.integrity
+            && self
+                .status
+                .cd
+                .is_none_or(|disc| matches!(disc.kind, DiscKind::X32Cd { .. } | DiscKind::NeoGeoCd))
+            && self.status.linked_gg.is_none()
+    }
+
+    /// Debug → Enable or Disable integrity mode.
+    fn integrity_available(&self) -> bool {
+        self.game.is_some() && self.status.cd.is_none() && self.status.linked_gg.is_none()
+    }
+
+    /// A Power Base Converter runs the game: no event viewer, no palette.
+    fn converter(&self) -> bool {
+        self.status
+            .board
+            .is_some_and(|board| board.source == BoardSource::Converter)
+    }
+
+    /// Debug → Event viewer, or Close event viewer.
+    fn events_available(&self) -> bool {
+        self.game.is_some()
+            && !self.converter()
+            && (self.status.events_open || !self.status.integrity)
+            && self
+                .status
+                .cd
+                .is_none_or(|disc| disc.kind != DiscKind::MegaLd)
+            && self.status.linked_gg.is_none()
+    }
+
+    /// Debug → one VDP viewer.
+    fn vdp_available(&self, viewer: crate::vdp::Viewer) -> bool {
+        self.game.is_some()
+            && !self.status.integrity
+            && self.status.cd.is_none()
+            && self.status.linked_gg.is_none()
+            && !(self.converter() && viewer == crate::vdp::Viewer::Palette)
     }
 }
 
@@ -358,6 +417,9 @@ pub enum ShellCommand {
     /// Store the backdrop the player chose for a library game in the
     /// picture viewer (UX-C3), in `[library_view.backdrops]`.
     SetLibraryBackdrop(GameId, crate::game_list::BackdropChoice),
+    /// Arrange the debugger workspace for a layout preset, opening it first
+    /// (UX-A6). Developer view only: the command palette's Debug section.
+    DebuggerPreset(crate::debugger::DebuggerPreset),
 }
 
 fn is_function_key(key: egui::Key) -> bool {
@@ -588,6 +650,17 @@ impl Hotkey {
         )
     }
 
+    /// The view that offers the action: [`Self::developer_only`] as an
+    /// [`Audience`], for the command palette's catalogue (UX-A6).
+    #[must_use]
+    pub const fn audience(self) -> Audience {
+        if self.developer_only() {
+            Audience::Developer
+        } else {
+            Audience::Player
+        }
+    }
+
     /// The menu item's text, which names the state it acts on.
     fn menu_label(self, model: &ShellModel<'_>) -> String {
         match self {
@@ -791,6 +864,8 @@ pub struct Shell {
     bars_overlay: bool,
     /// The quick menu's selection while the host has it open (UX-A4).
     quick_menu: QuickMenu,
+    /// The command palette (UX-A6): Ctrl+K or ⌘K.
+    palette: CommandPalette,
 }
 
 /// How long quiet play's menu bar stays after play starts or resumes, or
@@ -905,6 +980,19 @@ impl Shell {
         if model.quick_menu.is_none() {
             self.quick_menu.close();
         }
+        // The command palette (UX-A6) gives way to a host window, the quick
+        // menu and capture mode. Open, it takes its keys before the quick
+        // menu's Escape and the hotkeys read theirs.
+        if model.host_overlay || model.quick_menu.is_some() || self.game_only {
+            self.palette.close();
+        }
+        if self.palette.is_open() {
+            self.palette.take_keys(ui);
+        } else if self.palette_pressed(ui, &model) {
+            self.palette.open();
+            ui.ctx().request_repaint();
+        }
+        let palette_debugger = workspace.is_some();
         // The game in front of the library: a game sent "Back to library"
         // stays in the model, but the library is drawn (UX-A4).
         let in_front = model.game_in_front();
@@ -964,6 +1052,7 @@ impl Shell {
         if fullscreen {
             self.fullscreen(ui, &model, workspace.is_some(), &mut output);
             self.show_quick_menu(ui, &model, &mut output);
+            self.show_palette(ui, &model, palette_debugger, &mut output);
             return output;
         }
         if self.fullscreen_cursor_until.take().is_some() {
@@ -1031,6 +1120,7 @@ impl Shell {
                         .extend(self.library.show(ui).map(library_command));
                     self.osd(ui, area, model.notice, &mut output.commands);
                 });
+            self.show_palette(ui, &model, palette_debugger, &mut output);
             return output;
         };
 
@@ -1052,6 +1142,9 @@ impl Shell {
                 .resizable(true)
                 .default_size(ui.available_width() * 0.6)
                 .show(ui, |ui| {
+                    // The layout presets head the workspace (UX-A6).
+                    debugger.show_presets(ui);
+                    ui.separator();
                     output.debug_command = debugger.show(ui, view);
                 });
         }
@@ -1106,7 +1199,53 @@ impl Shell {
         self.picker
             .show(ui, game.slots, &mut self.slot, &model, &mut output.commands);
         self.show_quick_menu(ui, &model, &mut output);
+        self.show_palette(ui, &model, palette_debugger, &mut output);
         output
+    }
+
+    /// The command palette over everything, and the command it ran
+    /// (UX-A6). The shell's own view switches apply here; the rest go to
+    /// the host.
+    fn show_palette(
+        &mut self,
+        ui: &Ui,
+        model: &ShellModel<'_>,
+        debugger_open: bool,
+        output: &mut ShellOutput,
+    ) {
+        if !self.palette.is_open() {
+            return;
+        }
+        let entries = self.palette_entries(model, debugger_open);
+        let Some(outcome) = self.palette.show(ui, &entries) else {
+            return;
+        };
+        self.palette.close();
+        ui.ctx().request_repaint();
+        let PaletteOutcome::Run(action) = outcome else {
+            return;
+        };
+        match action {
+            PaletteAction::Command(command) => output.commands.push(command),
+            PaletteAction::ToggleToolbar => {
+                self.library.view.toolbar = !self.library.view.toolbar;
+            }
+            PaletteAction::ToggleCheats => self.library.view.cheats = !self.library.view.cheats,
+            PaletteAction::TogglePerformance => {
+                self.library.view.performance = !self.library.view.performance;
+            }
+            PaletteAction::HideInterface => {
+                if model.game.is_some() {
+                    self.game_only = true;
+                }
+            }
+        }
+    }
+
+    /// The command palette is open (UX-A6).
+    #[must_use]
+    pub const fn palette_open(&self) -> bool {
+        self.palette.is_open()
     }
 
     /// Escape and Guide over a game in front, in the UX-A4 order (module
@@ -2242,12 +2381,7 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
                 } else {
                     "Open debugger"
                 },
-                model.game.is_some()
-                    && !model.status.integrity
-                    && model.status.cd.is_none_or(|disc| {
-                        matches!(disc.kind, DiscKind::X32Cd { .. } | DiscKind::NeoGeoCd)
-                    })
-                    && model.status.linked_gg.is_none(),
+                model.debugger_available(),
                 ShellCommand::OpenDebugger,
                 out,
             );
@@ -2263,9 +2397,7 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
             menu_item(
                 ui,
                 text,
-                model.game.is_some()
-                    && model.status.cd.is_none()
-                    && model.status.linked_gg.is_none(),
+                model.integrity_available(),
                 ShellCommand::SetIntegrityMode(!model.status.integrity),
                 out,
             );
@@ -2279,10 +2411,6 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
     }
 
     fn debug_viewers(&self, ui: &mut Ui, model: &ShellModel<'_>, out: &mut Vec<ShellCommand>) {
-        let converter = model
-            .status
-            .board
-            .is_some_and(|board| board.source == BoardSource::Converter);
         if self.memory_windows.is_some() {
             menu_item(
                 ui,
@@ -2299,14 +2427,7 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
             } else {
                 "Event viewer"
             },
-            model.game.is_some()
-                && !converter
-                && (model.status.events_open || !model.status.integrity)
-                && model
-                    .status
-                    .cd
-                    .is_none_or(|disc| disc.kind != DiscKind::MegaLd)
-                && model.status.linked_gg.is_none(),
+            model.events_available(),
             ShellCommand::OpenEvents,
             out,
         );
@@ -2318,11 +2439,7 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
                 } else {
                     viewer.title()
                 },
-                model.game.is_some()
-                    && !model.status.integrity
-                    && model.status.cd.is_none()
-                    && model.status.linked_gg.is_none()
-                    && !(converter && viewer == crate::vdp::Viewer::Palette),
+                model.vdp_available(viewer),
                 ShellCommand::OpenVdpViewer(viewer),
                 out,
             );

@@ -4518,3 +4518,250 @@ fn fullscreen_keys_still_work_with_the_game_behind_the_library() {
     // The session's own keys stay with the game.
     assert!(script.press(model, Key::P).output.commands.is_empty());
 }
+
+/// Ctrl+K, or ⌘K on macOS, as the platform reports it.
+fn palette_key() -> UiEvent {
+    UiEvent::Key {
+        key: Key::K,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::COMMAND,
+    }
+}
+
+fn palette_actions(shell: &Shell, model: &ShellModel<'_>) -> Vec<top_ui::shell::PaletteAction> {
+    shell
+        .palette_entries(model, false)
+        .into_iter()
+        .map(|entry| entry.action)
+        .collect()
+}
+
+/// The palette's catalogue follows the one Audience gate (UX-A6): the
+/// Player view lists exactly its commands, the Developer view every one
+/// of them and the developer commands besides.
+#[test]
+fn the_palette_lists_exactly_the_commands_of_the_view() {
+    use top_ui::{
+        debugger::DebuggerPreset,
+        shell::{PaletteAction as A, PaletteSection},
+        vdp::Viewer,
+    };
+    let shell = Shell::default();
+    let player = ShellModel {
+        audience: Audience::Player,
+        ..running(&EMPTY)
+    };
+    let developer = running(&EMPTY);
+    let slot = SlotNumber::default();
+    let c = A::Command;
+    let player_list = vec![
+        c(ShellCommand::OpenGame),
+        c(ShellCommand::OpenTape),
+        c(ShellCommand::TogglePause),
+        c(ShellCommand::Reset),
+        c(ShellCommand::RewindField),
+        c(ShellCommand::ToggleFastForward),
+        c(ShellCommand::SaveSlot(slot)),
+        c(ShellCommand::LoadSlot(slot)),
+        c(ShellCommand::OpenAchievements),
+        c(ShellCommand::Screenshot),
+        c(ShellCommand::BackToLibrary),
+        c(ShellCommand::CloseGame),
+        c(ShellCommand::Quit),
+        c(ShellCommand::OpenSettings),
+        c(ShellCommand::OpenControls),
+        c(ShellCommand::OpenBios),
+        c(ShellCommand::OpenGameSettings),
+        c(ShellCommand::RefreshLibrary),
+        A::ToggleToolbar,
+        A::ToggleCheats,
+        c(ShellCommand::ToggleFullscreen),
+        A::HideInterface,
+        c(ShellCommand::SetIntegerScaling(true)),
+        c(ShellCommand::FindHacks(None)),
+        c(ShellCommand::About),
+        c(ShellCommand::SetAudience(Audience::Developer)),
+    ];
+    assert_eq!(palette_actions(&shell, &player), player_list);
+    let developer_only = [
+        c(ShellCommand::OpenMusic),
+        c(ShellCommand::CompareWithGame),
+        A::TogglePerformance,
+        c(ShellCommand::TogglePerformanceRecording),
+        c(ShellCommand::OpenDebugger),
+        c(ShellCommand::DebuggerPreset(DebuggerPreset::Debug)),
+        c(ShellCommand::DebuggerPreset(DebuggerPreset::Graphics)),
+        c(ShellCommand::DebuggerPreset(DebuggerPreset::Audio)),
+        c(ShellCommand::OpenEvents),
+        c(ShellCommand::OpenVdpViewer(Viewer::Palette)),
+        c(ShellCommand::OpenVdpViewer(Viewer::Tiles)),
+        c(ShellCommand::OpenVdpViewer(Viewer::Planes)),
+        c(ShellCommand::OpenVdpViewer(Viewer::Sprites)),
+        c(ShellCommand::OpenVdpViewer(Viewer::Registers)),
+        c(ShellCommand::SetIntegrityMode(true)),
+        c(ShellCommand::AdvanceFrame),
+        c(ShellCommand::Continue),
+        c(ShellCommand::StepInstruction),
+    ];
+    let developer_entries = shell.palette_entries(&developer, false);
+    let developer_list: Vec<_> = developer_entries.iter().map(|entry| entry.action).collect();
+    for action in &developer_only {
+        assert!(!player_list.contains(action), "{action:?}");
+        assert!(developer_list.contains(action), "{action:?}");
+    }
+    // A strict superset: every Player command but the view switch, which
+    // turns the other way.
+    for action in &player_list {
+        let action = match action {
+            A::Command(ShellCommand::SetAudience(_)) => {
+                c(ShellCommand::SetAudience(Audience::Player))
+            }
+            other => *other,
+        };
+        assert!(developer_list.contains(&action), "{action:?}");
+    }
+    // Nothing else: the Player list, the developer commands, and Debug's
+    // Rewind one field beside Game's Rewind.
+    assert_eq!(
+        developer_list.len(),
+        player_list.len() + developer_only.len() + 1
+    );
+    let rewind = developer_entries
+        .iter()
+        .filter(|entry| entry.action == c(ShellCommand::RewindField))
+        .map(|entry| (entry.section, entry.audience))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        rewind,
+        [
+            (PaletteSection::Game, Audience::Player),
+            (PaletteSection::Debug, Audience::Developer),
+        ]
+    );
+    assert!(
+        shell
+            .palette_entries(&player, false)
+            .iter()
+            .all(|entry| entry.audience == Audience::Player
+                && entry.section != PaletteSection::Debug)
+    );
+}
+
+/// Ctrl+K opens the palette over the game; typing filters it, the arrows
+/// move over the matches and Enter runs the selected one and closes it.
+#[test]
+fn the_palette_filters_moves_and_runs_from_the_keyboard() {
+    let mut script = UiScript::default();
+    let model = ShellModel {
+        audience: Audience::Player,
+        ..running(&EMPTY)
+    };
+    script.frame(model, []);
+    let opened = script.frame(model, [palette_key()]);
+    assert!(script.shell.palette_open());
+    assert!(
+        opened.output.commands.is_empty(),
+        "{:?}",
+        opened.output.commands
+    );
+    let (_, dialog) = opened.node(Role::Dialog, "Command palette");
+    assert!(dialog.is_modal());
+    opened.node(Role::TextInput, "Search commands");
+    opened.node(Role::Button, "Save state");
+    // The Player view lists no developer command.
+    assert!(opened.find(Role::Button, "Open debugger").is_none());
+    assert!(opened.find(Role::Button, "Music").is_none());
+
+    // "screen": Screenshot (Game), then Fullscreen (View).
+    let filtered = script.frame(model, [UiEvent::Text("screen".into())]);
+    assert!(script.shell.palette_open());
+    let screenshot = filtered.node(Role::Button, "Screenshot").1;
+    assert!(screenshot.is_selected().unwrap_or(false));
+    filtered.node(Role::Button, "Fullscreen");
+    assert!(filtered.find(Role::Button, "Save state").is_none());
+    let moved = script.press(model, Key::ArrowDown);
+    assert!(moved.output.commands.is_empty());
+    assert!(
+        moved
+            .node(Role::Button, "Fullscreen")
+            .1
+            .is_selected()
+            .unwrap_or(false)
+    );
+    let ran = script.press(model, Key::Enter);
+    assert_eq!(ran.output.commands, [ShellCommand::ToggleFullscreen]);
+    assert!(!script.shell.palette_open());
+
+    // A search that matches nothing says so, and Enter runs nothing.
+    script.frame(model, []);
+    script.frame(model, [palette_key()]);
+    let none = script.frame(model, [UiEvent::Text("debug".into())]);
+    none.text("No commands match");
+    let enter = script.press(model, Key::Enter);
+    assert!(enter.output.commands.is_empty());
+    assert!(script.shell.palette_open());
+}
+
+/// Escape closes the palette before anything else: it does not open the
+/// quick menu (UX-A4) while the palette is open, and does once it is gone.
+#[test]
+fn escape_closes_the_palette_before_the_quick_menu() {
+    let mut script = UiScript::default();
+    let model = ShellModel {
+        audience: Audience::Player,
+        ..running(&EMPTY)
+    };
+    script.frame(model, []);
+    script.frame(model, [palette_key()]);
+    assert!(script.shell.palette_open());
+    let closed = script.press(model, Key::Escape);
+    assert!(
+        closed.output.commands.is_empty(),
+        "{:?}",
+        closed.output.commands
+    );
+    assert!(!script.shell.palette_open());
+    script.frame(model, []);
+    let quick = script.press(model, Key::Escape);
+    assert_eq!(quick.output.commands, [ShellCommand::OpenQuickMenu]);
+}
+
+/// The palette never opens over the quick menu or a host window, and in
+/// the Developer view Enter runs a debugger layout preset.
+#[test]
+fn the_palette_respects_modal_precedence_and_runs_presets() {
+    use top_ui::{debugger::DebuggerPreset, shell::QuickMenuModel};
+    let mut script = UiScript::default();
+    let developer = running(&EMPTY);
+    for model in [
+        ShellModel {
+            quick_menu: Some(QuickMenuModel {
+                ready: true,
+                save_queued: false,
+            }),
+            ..developer
+        },
+        ShellModel {
+            host_overlay: true,
+            ..developer
+        },
+    ] {
+        script.frame(model, []);
+        script.frame(model, [palette_key()]);
+        assert!(!script.shell.palette_open());
+    }
+    script.frame(developer, []);
+    script.frame(developer, []);
+    script.frame(developer, [palette_key()]);
+    assert!(script.shell.palette_open());
+    let audio = script.frame(developer, [UiEvent::Text("layout audio".into())]);
+    audio.node(Role::Button, "Debugger layout: Audio");
+    let ran = script.press(developer, Key::Enter);
+    assert_eq!(
+        ran.output.commands,
+        [ShellCommand::DebuggerPreset(DebuggerPreset::Audio)]
+    );
+    assert!(!script.shell.palette_open());
+}

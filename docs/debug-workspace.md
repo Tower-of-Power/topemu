@@ -7,6 +7,18 @@ row to switch CPU context. Use Tab and Shift+Tab to move between controls
 and Enter to activate a focused button. The default F5 binding pauses or
 continues, and F10 steps the selected CPU.
 
+## Layout presets
+
+The **Layout** row above the workspace switches between three presets.
+**Debug** shows the CPU workspace and follows the program counter.
+**Graphics** opens the video chip's panel (Raster on the Mega Drive, LSPC
+on the Neo Geo, the Graphics page of Hardware on the Neo Geo Pocket, Debug
+render on the Atari 2600). **Audio** opens the sound chip's panel (Audio,
+YM2610, the Sound page of Hardware, TIA sound). Choosing a panel by hand
+leaves the preset. In the Developer view, the command palette (Ctrl+K, or
+⌘K on macOS) lists the same presets as **Debugger layout: …** and opens the
+workspace first when it is closed.
+
 ## Find and hold a value
 
 1. Pause, open **Search** and choose a physical space. Offsets are hexadecimal.
