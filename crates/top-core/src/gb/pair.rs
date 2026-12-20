@@ -787,7 +787,7 @@ use crate::{
 
 /// Fixed delivery grid, independent of both LCDs.
 pub const PAIR_DELIVERY_TICKS: u64 = 280_896;
-const LINK_DELAY_TICKS: u64 = 1;
+pub const LINK_DELAY_TICKS: u64 = 1;
 const PANEL_WIDTH: usize = 160;
 const PANEL_HEIGHT: usize = 144;
 const PIXEL_BYTES: usize = 4;
@@ -825,6 +825,7 @@ pub enum SerialTopology {
     Disconnected,
     PeerConsole,
     Printer(GbSeat),
+    FourPlayerAdapter,
 }
 
 /// Optical routing. `ExternalEmitter` is reserved for R-LINK §8.3.
@@ -921,21 +922,60 @@ pub struct GbPairIdentity {
 }
 
 #[derive(Clone, Copy, Default, Pod)]
-struct PanelState {
+pub(super) struct PanelState {
     #[id(1)]
-    x: u16,
+    pub(super) x: u16,
     #[id(2)]
-    picture: bool,
+    pub(super) picture: bool,
 }
 
-struct Panel<'a, O> {
-    seat: GbSeat,
-    state: &'a mut PanelState,
-    buffers: &'a mut [MemBlock; 2],
-    outward: &'a mut O,
+pub(super) trait SeatPanelOutput<S> {
+    fn pcm(&mut self, seat: S, batch: PcmBatch<'_>);
+    fn picture(&mut self, seat: S, boundary: GbFrameBoundary, pixels: &[u8]);
 }
 
-impl<O: GbPairOutput> Panel<'_, O> {
+impl<O: GbPairOutput> SeatPanelOutput<GbSeat> for O {
+    fn pcm(&mut self, seat: GbSeat, batch: PcmBatch<'_>) {
+        GbPairOutput::pcm(self, seat, batch);
+    }
+
+    fn picture(&mut self, seat: GbSeat, boundary: GbFrameBoundary, pixels: &[u8]) {
+        GbPairOutput::picture(self, seat, boundary, pixels);
+    }
+}
+
+pub(super) struct Panel<'a, O, S> {
+    pub(super) seat: S,
+    pub(super) state: &'a mut PanelState,
+    pub(super) buffers: &'a mut [MemBlock; 2],
+    pub(super) outward: &'a mut O,
+}
+
+impl<S: Copy, O: SeatPanelOutput<S>> Panel<'_, O, S> {
+    pub(super) fn prepare<X: Exec>(
+        &mut self,
+        board: &mut Machine,
+        exec: &mut Execution<'_, X>,
+        at: u64,
+    ) {
+        if board.check_frame_boundary(at)
+            && let Some(boundary) = board.board.last_boundary
+        {
+            self.boundary(boundary);
+        }
+        board.advance_audio(at, true, self);
+        if board
+            .board
+            .events
+            .iter()
+            .take_while(|ev| ev.at == Some(at))
+            .any(|ev| ev.kind == GbHostInputKind::Reset)
+        {
+            self.lcd_enable(at, false);
+        }
+        board.apply_inputs(exec, at);
+    }
+
     fn boundary(&mut self, boundary: GbFrameBoundary) {
         if boundary.blanked {
             self.state.picture = false;
@@ -956,7 +996,7 @@ impl<O: GbPairOutput> Panel<'_, O> {
     }
 }
 
-impl<O: GbPairOutput> FrameSink for Panel<'_, O> {
+impl<S: Copy, O: SeatPanelOutput<S>> FrameSink for Panel<'_, O, S> {
     fn span(&mut self, span: Span, codes: &[PixelCode]) {
         let y = usize::from(span.raster);
         if y >= PANEL_HEIGHT {
@@ -979,7 +1019,7 @@ impl<O: GbPairOutput> FrameSink for Panel<'_, O> {
     }
 }
 
-impl<O: GbPairOutput> GbOutput for Panel<'_, O> {
+impl<S: Copy, O: SeatPanelOutput<S>> GbOutput for Panel<'_, O, S> {
     fn raster_start(&mut self, _: u64, _: u8) {
         self.state.x = 0;
     }
@@ -1571,14 +1611,14 @@ impl Stateful for GbPairMachine {
     }
 }
 
-fn describe<P: Pod, W: Put>(w: &mut W, path: [u8; 4], tag: [u8; 4], version: u16) {
+pub(super) fn describe<P: Pod, W: Put>(w: &mut W, path: [u8; 4], tag: [u8; 4], version: u16) {
     w.put(&path);
     w.put(&tag);
     version.put(w);
     P::describe(w);
 }
 
-fn hash_scalar<P: Pod>(
+pub(super) fn hash_scalar<P: Pod>(
     f: &mut impl FnMut([u8; 4], [u8; 4], u64),
     path: [u8; 4],
     tag: [u8; 4],
@@ -1587,11 +1627,11 @@ fn hash_scalar<P: Pod>(
     f(path, tag, top_state::scalar_hash(path, tag, state));
 }
 
-const fn seat_path(i: usize) -> u8 {
-    if i == 0 { b'A' } else { b'B' }
+pub(super) const fn seat_path(i: usize) -> u8 {
+    [b'A', b'B', b'C', b'D'][i]
 }
 
-fn scoped_copy(i: usize, block: &MemBlock) -> MemBlock {
+pub(super) fn scoped_copy(i: usize, block: &MemBlock) -> MemBlock {
     let old = block.id();
     let id = MemId {
         path: [seat_path(i), old.path[0], old.path[1], old.path[2]],
@@ -1714,23 +1754,7 @@ impl GbPairMachine {
                 buffers: &mut self.pictures[i],
                 outward: out,
             };
-            if board.check_frame_boundary(at) {
-                if let Some(boundary) = board.board.last_boundary {
-                    panel.boundary(boundary);
-                }
-            }
-            board.advance_audio(at, true, &mut panel);
-            if board.board.events[0].at == Some(at)
-                && board
-                    .board
-                    .events
-                    .iter()
-                    .take_while(|ev| ev.at == Some(at))
-                    .any(|ev| ev.kind == GbHostInputKind::Reset)
-            {
-                panel.lcd_enable(at, false);
-            }
-            board.apply_inputs(exec, at);
+            panel.prepare(board, exec, at);
         }
         self.deliver(at, out);
         self.printer.advance(at);
@@ -1743,7 +1767,9 @@ impl GbPairMachine {
             board.serial.incoming_line = match topology {
                 SerialTopology::PeerConsole => drives.sample_peer(seat),
                 SerialTopology::Printer(attached) if attached == seat => self.printer.reply(),
-                SerialTopology::Disconnected | SerialTopology::Printer(_) => true,
+                SerialTopology::Disconnected
+                | SerialTopology::Printer(_)
+                | SerialTopology::FourPlayerAdapter => true,
             };
             if due[i] {
                 let mut panel = Panel {
@@ -1795,22 +1821,24 @@ impl GbPairMachine {
                         }
                     }
                 }
-                SerialTopology::Disconnected | SerialTopology::Printer(_) => {}
+                SerialTopology::Disconnected
+                | SerialTopology::Printer(_)
+                | SerialTopology::FourPlayerAdapter => {}
             }
         }
     }
 }
 
-fn step_seat<X: Exec>(
+pub(super) fn step_seat<X: Exec>(
     board: &mut Machine,
     at: u64,
     exec: &mut Execution<'_, X>,
     panel: &mut impl GbOutput,
 ) -> Option<bool> {
     board.check_stop_wake(at);
-    board.step_devices_phase1(at, panel);
+    board.step_devices_phase1::<_, false>(at, panel, None);
     let initial = board.serial;
-    board.step_cpu_strobe(exec, at, panel);
+    board.step_cpu_strobe::<_, _, false>(exec, at, panel, None);
     let after_strobe = board.serial;
 
     let (vblank, stat) = board.ppu.flush_irqs();
@@ -1822,16 +1850,75 @@ fn step_seat<X: Exec>(
         board.board.next_div_tick_at = at.saturating_add(board.board.cpu_t_ticks());
     }
     let after_divider = board.serial;
-    board.step_cpu_boundary_and_grant(exec, at);
+    board.step_cpu_boundary_and_grant::<_, false>(exec, at, None);
     shifted(initial, after_strobe)
         .or_else(|| shifted(after_strobe, after_divider))
         .or_else(|| shifted(after_divider, board.serial))
 }
 
-fn shifted(before: GbSerialState, after: GbSerialState) -> Option<bool> {
+const fn shifted(before: GbSerialState, after: GbSerialState) -> Option<bool> {
     // Includes forced clock toggles from SC writes and divider resets.
-    (before.internal_armed() && before.clock_phase && !after.clock_phase)
-        .then_some(before.sb & 0x80 != 0)
+    if before.internal_armed() && before.clock_phase && !after.clock_phase {
+        Some(before.sb & 0x80 != 0)
+    } else {
+        None
+    }
+}
+
+pub(super) fn queue_input(
+    events: &mut [GbHostEvent],
+    at: u64,
+    input: GbInput,
+) -> Result<(), SubmitError> {
+    let free = events
+        .iter()
+        .position(|event| event.at.is_none())
+        .ok_or(SubmitError::Full)?;
+    let pos = events[..free].partition_point(|event| event.at.is_some_and(|t| t <= at));
+    let (kind, value) = match input {
+        GbInput::Buttons(mask) => (GbHostInputKind::Buttons, mask),
+        GbInput::Reset => (GbHostInputKind::Reset, 0),
+    };
+    events[pos..=free].rotate_right(1);
+    events[pos] = GbHostEvent {
+        at: Some(at),
+        kind,
+        value,
+    };
+    Ok(())
+}
+
+pub(super) fn panel_buffers(i: usize) -> [MemBlock; 2] {
+    [1, 2].map(|key| {
+        let mut buffer = MemBlock::new(
+            MemId {
+                path: [seat_path(i), 0xff, 0, 0],
+                key,
+            },
+            MemClass::Volatile,
+            PANEL_BYTES,
+        );
+        let written = buffer.write(0, BLANK_PANEL.as_flattened());
+        debug_assert!(written);
+        buffer
+    })
+}
+
+pub(super) fn panel_lcd(state: PanelState, buffers: &[MemBlock; 2], raster: u8) -> GbPairLcd<'_> {
+    GbPairLcd {
+        state: if state.picture {
+            LcdState::Picture
+        } else {
+            LcdState::Blanked
+        },
+        pixels: if state.picture {
+            buffers[1].bytes()
+        } else {
+            BLANK_PANEL.as_flattened()
+        },
+        raster,
+        pixels_on_line: state.x,
+    }
 }
 
 impl System<GbPair> {
@@ -1866,6 +1953,7 @@ impl System<GbPair> {
             SerialTopology::PeerConsole => 1,
             SerialTopology::Printer(GbSeat::A) => 2,
             SerialTopology::Printer(GbSeat::B) => 3,
+            SerialTopology::FourPlayerAdapter => return Err(StateError::InvalidScalar),
         };
         digest.update([
             topology,
@@ -1939,21 +2027,7 @@ impl System<GbPair> {
     pub fn gb_pair_lcd(&self, seat: GbSeat) -> GbPairLcd<'_> {
         let i = seat as usize;
         let m = &self.machine.sys;
-        let state = if m.panels[i].picture {
-            LcdState::Picture
-        } else {
-            LcdState::Blanked
-        };
-        GbPairLcd {
-            state,
-            pixels: if state == LcdState::Picture {
-                m.pictures[i][1].bytes()
-            } else {
-                BLANK_PANEL.as_flattened()
-            },
-            raster: m.boards[i].ppu.line,
-            pixels_on_line: m.panels[i].x,
-        }
+        panel_lcd(m.panels[i], &m.pictures[i], m.boards[i].ppu.line)
     }
 
     #[must_use]
@@ -2004,21 +2078,7 @@ impl System<GbPair> {
         }
         self.machine.canonical().map_err(|_| SubmitError::Invalid)?;
         let events = &mut self.machine.sys.boards[seat as usize].board.events;
-        let free = events
-            .iter()
-            .position(|event| event.at.is_none())
-            .ok_or(SubmitError::Full)?;
-        let pos = events[..free].partition_point(|event| event.at.is_some_and(|t| t <= at.edge));
-        let (kind, value) = match input {
-            GbInput::Buttons(mask) => (GbHostInputKind::Buttons, mask),
-            GbInput::Reset => (GbHostInputKind::Reset, 0),
-        };
-        events[pos..=free].rotate_right(1);
-        events[pos] = GbHostEvent {
-            at: Some(at.edge),
-            kind,
-            value,
-        };
+        queue_input(events, at.edge, input)?;
         self.debug_admissions = self.debug_admissions.wrapping_add(1);
         Ok(())
     }
@@ -2132,21 +2192,7 @@ impl GbPairMachine {
                 ..IrMedium::default()
             },
             panels: [PanelState::default(); 2],
-            pictures: core::array::from_fn(|i| {
-                core::array::from_fn(|key| {
-                    let mut buffer = MemBlock::new(
-                        MemId {
-                            path: [seat_path(i), 0xff, 0, 0],
-                            key: if key == 0 { 1 } else { 2 },
-                        },
-                        MemClass::Volatile,
-                        PANEL_BYTES,
-                    );
-                    let written = buffer.write(0, BLANK_PANEL.as_flattened());
-                    debug_assert!(written);
-                    buffer
-                })
-            }),
+            pictures: core::array::from_fn(panel_buffers),
             printer: Printer::default(),
             image: matches!(options.serial, SerialTopology::Printer(_)).then(|| {
                 MemBlock::new(

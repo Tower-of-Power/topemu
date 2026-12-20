@@ -64,6 +64,7 @@ pub use debug::{DebugSession, M68K, M68K_SPACE, PaletteEdit, PauseHandle, VDP, Z
 mod effects;
 pub mod gb;
 pub mod gb_pair;
+pub mod gb_quad;
 pub use gb::GbSession;
 mod gg_pair;
 pub use gg_pair::{GG_AUDIO_FOCUS_KEY, GgPairSession, GgSeatDigests};
