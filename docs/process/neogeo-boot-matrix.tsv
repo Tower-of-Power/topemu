@@ -135,9 +135,9 @@ mvs-service-menu	mvs	3b4c0cd26c176fc6b26c3a2f95143dd478f6abf9	-	541	qualified	6a
 mvs-game-boot	mvs	3b4c0cd26c176fc6b26c3a2f95143dd478f6abf9	-	3600	unqualified	-	-	-	TODO:uni-bios_1_0.rom
 mvs-empty-crosshatch	-	11f95ee6c73b1bcc11d03d5b3127ba5948920c76	-	3600	unadopted	-	-	-	TODO:unadopted(neopen.sp1)
 # I-NG-VARIANTS (#929) board variant rows: column 2 uses <row>:<variant> (top_neogeo::variant::BoardVariant).
-# Available single-slot MVS variants and early LSPC-A0 AES start unqualified with TODO digests.
+# Available single-slot MVS variants and early LSPC-A0 AES have empty-slot rows qualified; cart-boot rows remain unqualified.
 # Unavailable rows (PAL #975, MV-1T/MV-1ACH U-2440) carry TODO:unavailable:<reason> in detail.
-# Multi-slot rows (MV-2B..MV-6F) are available as of I-NG-SLOTS1 (#927) and stay unqualified with TODO digests.
+# Multi-slot rows (MV-2B..MV-6F) are available as of I-NG-SLOTS1 (#927) and have empty-slot crosshatch rows qualified.
 mvs-empty-crosshatch	mvs:mv-1	4f5ed7105b7128794654ce82b51723e16e389543	-	294	qualified	6aafbbd7b08d0792	3f6560e6d8dc1f86	-	first_crosshatch=Some(278),streak=16,h=28,v=40,dark=76%,pc=0xc18714
 mvs-service-menu	mvs:mv-1	4f5ed7105b7128794654ce82b51723e16e389543	-	541	qualified	6aafbbd7b08d0792	e5431cb9deda92dc	1522c448890b2b4849ec306db9c839ee976c176e4139eebbd48bd40c335e2397	boot_init=true,edit_changed=true,diff_bytes=39,survived=36,reboot_ok=true
 mvs-game-boot	mvs:mv-1	4f5ed7105b7128794654ce82b51723e16e389543	-	3600	unqualified	-	-	-	TODO:mv-1:sp-s2.sp1
