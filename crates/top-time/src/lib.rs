@@ -75,6 +75,8 @@ pub enum DomainId {
     SnesMaster = 10,
     /// SNES audio resonator (ADR-0028).
     SnesApu = 11,
+    /// NES / Famicom / Dendy profile-local half-master grid (ADR-0029).
+    Nes = 12,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -83,10 +85,20 @@ pub struct Time {
     pub edge: u64,
 }
 
+mod nes;
 mod snes;
+pub use nes::{NesTimebase, NesTimingProfile};
 pub use snes::SnesTimebase;
 
 impl Time {
+    #[must_use]
+    pub const fn nes(edge: u64) -> Self {
+        Self {
+            domain: DomainId::Nes,
+            edge,
+        }
+    }
+
     #[must_use]
     pub const fn snes_master(edge: u64) -> Self {
         Self {
@@ -1940,6 +1952,7 @@ mod ngcd_tests {
             DomainId::Lynx,
             DomainId::SnesMaster,
             DomainId::SnesApu,
+            DomainId::Nes,
         ];
         for (grid, own) in [
             (NeoGeoTimebase::MVS, DomainId::NgMvs),

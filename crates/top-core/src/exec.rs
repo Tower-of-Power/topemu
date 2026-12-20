@@ -1030,7 +1030,7 @@ pub enum StopSite {
         event: Apply,
     },
     LineStart {
-        raster: u8,
+        raster: u16,
     },
     HandlerEntry {
         master: u8,

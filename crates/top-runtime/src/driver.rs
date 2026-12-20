@@ -186,7 +186,7 @@ fn setup<S: RuntimeSession + 'static>(
             .and_then(|ns| u64::try_from(ns).ok())
             .unwrap_or(u64::MAX),
     );
-    let pacer = Pacer::new(clock.now(), cut.edge, session.ticks_per_second());
+    let pacer = Pacer::new(clock.now(), cut.edge, session.ticks_per_second_ratio());
     let mut audio = Audio::new(device, audio_config, session.audio_family());
     audio.discontinuity(true);
     let rewind = if session.rewind_session().is_some() {
@@ -1185,7 +1185,7 @@ impl Driver<'_> {
         let cut = self.session.cut();
         let fast_forward = self.status.fast_forward;
         let multiplier = fast_forward.and_then(FastForwardSpeed::multiplier);
-        self.pacer = Pacer::new(now, cut.edge, self.session.ticks_per_second())
+        self.pacer = Pacer::new(now, cut.edge, self.session.ticks_per_second_ratio())
             .with_multiplier(multiplier.unwrap_or(1));
         self.vsync = VsyncPacer::default();
         self.anchored = now;
@@ -1668,7 +1668,7 @@ impl Driver<'_> {
         let edge = self.status.cut.edge;
         self.status.speed = self
             .speed
-            .sample(now, edge, self.session.ticks_per_second());
+            .sample(now, edge, self.session.ticks_per_second_ratio());
         self.status.deadline = None;
         if self.status.pacing == PacingMode::Vsync
             && now.saturating_sub(self.anchored) >= Duration::from_secs(1)
@@ -1719,7 +1719,12 @@ impl Driver<'_> {
         };
         let sum = field.and_then(|field| self.cadence.observe(fixed, field));
         let locked = sum.is_some_and(|sum| {
-            cadence_locks(refresh, declared, self.session.ticks_per_second(), sum)
+            cadence_locks(
+                refresh,
+                declared,
+                self.session.ticks_per_second_ratio(),
+                sum,
+            )
         });
         if field.is_none() || (sum.is_some() && !locked) {
             // A header-less field or a failed rate check restarts the window.

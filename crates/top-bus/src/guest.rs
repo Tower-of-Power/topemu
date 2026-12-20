@@ -240,6 +240,8 @@ pub enum GuestCpu {
     M65SC02,
     W65C816 = 6,
     Spc700 = 7,
+    Rp2a03 = 8,
+    Rp2a07 = 9,
 }
 
 impl GuestCpu {
@@ -254,6 +256,8 @@ impl GuestCpu {
             Self::M65SC02 => "65SC02",
             Self::W65C816 => "W65C816",
             Self::Spc700 => "SPC700",
+            Self::Rp2a03 => "RP2A03",
+            Self::Rp2a07 => "RP2A07",
         }
     }
 }

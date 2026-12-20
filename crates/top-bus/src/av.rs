@@ -170,6 +170,8 @@ pub enum SourceId {
     LynxLcd = 9,
     SnesPpu = 10,
     SnesApu = 11,
+    NesPpu = 12,
+    NesApu = 13,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum VideoStandard {
@@ -525,9 +527,11 @@ mod tests {
                 SourceId::LynxLcd,
                 SourceId::SnesPpu,
                 SourceId::SnesApu,
+                SourceId::NesPpu,
+                SourceId::NesApu,
             ]
             .map(|source| source as u8),
-            [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+            [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
         );
     }
 }
