@@ -17,6 +17,7 @@ pub(crate) mod gb;
 pub(crate) mod gb_apu;
 pub(crate) mod gb_console;
 pub(crate) mod gb_ppu;
+pub(crate) mod gb_symbols;
 mod kdebug;
 pub(crate) mod lspc;
 pub(crate) mod memory_search;
