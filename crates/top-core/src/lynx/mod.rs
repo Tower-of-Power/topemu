@@ -338,6 +338,8 @@ pub use video::{
 #[cfg(test)]
 mod audio_tests;
 #[cfg(test)]
+mod suzy_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod video_tests;

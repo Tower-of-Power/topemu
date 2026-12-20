@@ -365,60 +365,6 @@ fn lynx_tie_irq_latch_and_cpu_intrst_intset() {
     }
 }
 
-fn sleep_setup(s: &mut System<Lynx>) {
-    let bus = &mut s.machine.sys.bus;
-    for (reg, data) in [(0x11, 1), (0x90, 1), (0x91, 1), (0x55, 0)] {
-        bus.suzy.write(reg, data, |_, _| unreachable!());
-    }
-    bus.mikey.write(0x90, 0, true);
-}
-
-#[test]
-fn lynx_tie_cpusleep_irq_wake_and_suzy_tick() {
-    let make = || {
-        let mut s = fixture(IDLE);
-        sleep_setup(&mut s);
-        let m = &mut s.machine.sys.bus.mikey;
-        m.write(0x91, 0, true);
-        m.write(1, 0x88, true);
-        s
-    };
-    check_tie(make, 15, |s, after| {
-        let bus = &s.machine.sys.bus;
-        assert_eq!(bus.mikey.sleeping(), !after);
-        assert!(!bus.mikey.done_pending());
-        assert_eq!(
-            bus.suzy.math_ticks(),
-            if s.cut().edge == 14 { 30 } else { 29 }
-        );
-    });
-}
-
-#[test]
-fn lynx_tie_suzy_complete_and_cpusleep_sdoneack() {
-    for write in [0x90, 0x91] {
-        let make = || {
-            let mut s = fixture(&[
-                0xa9, 0, 0x8d, 0x91, 0xfc, 0xa9, 1, 0x8d, 0x91, 0xfc, 0xa9, 0, 0x8d, write, 0xfd,
-                0x80, 0xfe,
-            ]);
-            sleep_setup(&mut s);
-            s
-        };
-        let mut setup = make();
-        let tick = before_access(&mut setup, 0xfc91);
-        check_tie(make, tick, |s, after| {
-            assert_eq!(s.machine.sys.bus.mikey.done_pending(), after)
-        });
-        let next = before_access(&mut setup, u16::from_le_bytes([write, 0xfd]));
-        check_tie(make, next, |s, after| {
-            let bus = &s.machine.sys.bus;
-            assert_eq!(bus.mikey.done_pending(), !after || write == 0x91);
-            assert!(!bus.mikey.sleeping());
-        });
-    }
-}
-
 #[test]
 fn lynx_tie_dram_refresh_and_cpu_page_mode() {
     let make = || {
