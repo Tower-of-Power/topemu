@@ -322,6 +322,16 @@ The MADAM and VDLP probes are blocked pending console access (M-3DO D13).
 - [U-1056 — DSPP host mirrors, DSPPDMA (0x17E0), DSPPGW-step, and semaphore latency](U-1056-tdo-dspp-host-mirrors-dsppdma-step-semaphore.md) (DSPP host; impact low — sentinel writes to `0x1C00`/`0x2800`, CRC-15 DMA test, `DSPPGW-step` PC trace, and ARM-to-DSPP semaphore tick latency)
 - [U-1057 — 3DO board analog audio filter response, AK4316 DAC, and mute calibration](U-1057-tdo-board-analog-audio-filter-and-dac-calibration.md) (Board audio; impact low — sweep impulse/sine/noise through DSPP and capture loaded RCA, controller-port headphone, and `ADBIO` mute transients across FZ-1, FZ-10, GoldStar, and Sanyo)
 
+- **Blocked** — [U-1060, drive timing and DMA](U-1060-3do-drive-speed-and-dma.md). Capture sector readiness, host bus transfer cadence, interrupts and progress during stock boot and steady reads.
+- **Blocked** — [U-1061, XBUS enumeration](U-1061-3do-drive-variants-and-enumeration.md). Record the selection and ID exchange for each fitted mechanism and board revision.
+- **Blocked** — [U-1062, command framing](U-1062-3do-mei-command-variants.md) and [U-1065, sector/TOC variants](U-1065-3do-alternate-sector-and-toc.md). Capture normal and alternate address and reply shapes, plus cancellation and seek transitions.
+- **Blocked** — [U-1063, audio controls and Q](U-1063-3do-cdda-controls-and-q.md). Compare drive commands, delivered Q and playback on known indexed audio/mixed-mode media.
+- **Blocked** — [U-1064, media change](U-1064-3do-tray-and-media-change.md). Trace tray and lid events with an empty drive, insertion and replacement during a transfer.
+- **Blocked** — [U-1066, CD-R readability](U-1066-3do-cdr-readability.md). Compare focus, TOC availability and ordinary reads with pressed and recordable control media.
+- **Blocked** — [U-1067, stock boot](U-1067-3do-stock-boot-observations.md). Record normal transfer and handoff milestones with known-good authenticated media for each firmware profile.
+
+U-1068 and U-1069 start with period documentation and filesystem metadata.
+
 ## All compositions
 
 - [U-0059 — Same-edge grant winners, tie priority, and reset clock phase per board](U-0059-all-same-edge-grants-reset-phase.md) (Bus arbitration (all systems); impact high — determinism claims rest on unmeasured ties; E-clock phase shares the U-0085 ROM)
