@@ -108,7 +108,7 @@
 //! 0x00000008   SWI               6 (tie)    SVC32 / SVC26        swi_pc + 4       MOVS PC, R14_svc    I=1
 //! 0x0000000C   Prefetch Abort    5          ABT32 / SVC26        abort_pc + 4     SUBS PC, R14_abt,#4 I=1
 //! 0x00000010   Data Abort        2          ABT32 / SVC26        abort_pc + 8     SUBS PC, R14_abt,#8 I=1
-//! 0x00000014   Reserved / AddrE  2 (26-bit) --    / SVC26 (n9)   abort_pc + 8     SUBS PC, R14_svc,#8 I=1
+//! 0x00000014   Reserved / AddrE  2 (26-bit) --    / SVC26 (note 9) abort_pc + 8   SUBS PC, R14_svc,#8 I=1
 //! 0x00000018   IRQ               4          IRQ32 / IRQ26        next_pc + 4      SUBS PC, R14_irq,#4 I=1
 //! 0x0000001C   FIQ               3          FIQ32 / FIQ26        next_pc + 4      SUBS PC, R14_fiq,#4 I=1 F=1
 //! ```
@@ -122,8 +122,8 @@
 //!
 //! ```text
 //! Signal    Pin(s)   Dir  Function (active polarity)           FZ-1 (MADAM+CLIO) [6]   FZ-10 (ANVIL) [7]
-//! A[31:0]   30..63   O    32-bit byte address bus              A[31:0] -> MADAM        A[25:0],A31 -> ANVIL; A[30:26] NC
-//! D[31:0]   72..5    I/O  32-bit bidirectional data bus        D[31:0] <-> bus         D[31:0] <-> bus
+//! A[31:0]   30..63*  O    32-bit byte address bus              A[31:0] -> MADAM        A[25:0],A31 -> ANVIL; A[30:26] NC
+//! D[31:0]   72..5*   I/O  32-bit bidirectional data bus        D[31:0] <-> bus         D[31:0] <-> bus
 //! MCLK      14       I    Memory clock (ph1 LOW, ph2 HIGH)     <- MADAM (stretched)    <- ANVIL (stretched)
 //! nWAIT     15       I    Clock stretch enable (active LOW)    tied HIGH (+5V)         tied HIGH (+5V)
 //! BIGEND    10       I    Endianness (1=Big, 0=Little)         tied HIGH (+5V)         tied HIGH (+5V)
@@ -147,11 +147,14 @@
 //! DBE       12       I    Data write driver enable (act HIGH)  <- MADAM DBE            <- ANVIL DBE
 //! nCPI      11       O    Coprocessor instruction (act LOW)    -> MADAM CPI#           NC
 //! CPA       6        I    Coprocessor absent (1=absent)        MADAM + 4.7k pull-up    tied HIGH (+5V)
-//! CPB       28       I    Coprocessor busy (1=busy)            -> MADAM CPBUSY         tied HIGH (+5V)
+//! CPB       28       I    Coprocessor busy (1=busy)            <- MADAM CPBUSY         tied HIGH (+5V)
 //! TCK/TMS/  67..70   I    IEEE 1149.1 JTAG inputs              tied LOW (GND)          tied LOW (GND)
 //! nTRST/TDI
 //! TDO       71       O    IEEE 1149.1 JTAG output              NC                      NC
 //! ```
+//!
+//! \* Pin spans include interleaved `VDD`/`VSS` pins on the 100-pin QFP package \[1]
+//! (official, §12 Table 31).
 //!
 //! ## Big-endian 32-bit lane map and `top-bus` `CycleReq` contract
 //!
@@ -270,10 +273,11 @@
 //!        because bit 31 = `1`): `m = 16` (`1S + 16I`, 17 cycles maximum). Early termination
 //!        tests for all-zero remaining bits only, **not** all-ones \[1] (official, §4.6.3 p.35,
 //!        §7.17 p.88).
-//!    - *Timing divergences*: Opera computes `min(((bit_length(Rs) + 5) >> 1) - 1, 16)`
-//!      \[8] (`opera_arm.c:1601-1647, 1680-1681`), which overcharges by `+1I` for `Rs = 0, 1`
-//!      (`m = 2` instead of `1`) and for every odd bit-length range (`4..=7` gets `m = 3`
-//!      instead of `2`, `16..=31` gets `m = 4` instead of `3`, etc.). MAME uses ARM7TDMI's
+//!    - *Timing divergences*: Opera computes `min(((max(bit_length(Rs), 1) + 5) >> 1) - 1, 16)`
+//!      \[8] (`opera_arm.c:1601-1647, 1680-1681`, returning `1` when `Rs == 0`), which
+//!      overcharges by `+1I` for `Rs = 0, 1` (`m = 2` instead of `1`) and for every odd
+//!      bit-length range (`4..=7` gets `m = 3` instead of `2`, `16..=31` gets `m = 4` instead
+//!      of `3`, etc.). MAME uses ARM7TDMI's
 //!      8-bit signed early-termination formula (`m = 1..=4`, plus `+1I` on `MLA`) \[10]
 //!      (`arm7ops.cpp:1319-1345`). The contract follows the official ARM60 datasheet (`1S + mI`,
 //!      `m = 1..=16`).
@@ -301,11 +305,12 @@
 //!
 //! 4. **`MRS` and `MSR`.** Encoded in the `TST`/`TEQ`/`CMP`/`CMN` with `S = 0` slots \[1]
 //!    (official, §4.5 pp.30–33):
-//!    - `MRS Rd, CPSR|SPSR` (`cond 00010 Ps 001111 Rd 000000000000`).
-//!    - `MSR CPSR|SPSR, Rm` (`cond 00010 Pd 101001 1111 00000000 Rm`, writing flag + control
-//!      bits; bits 19:16 = `1001`).
-//!    - `MSR CPSR_flg|SPSR_flg, Rm|#imm` (`cond 00 I 10 Pd 101000 1111 <op2>`, writing only
-//!      bits `31:28`; bits 19:16 = `1000`).
+//!    - `MRS Rd, CPSR|SPSR` (`cond 00010 P 001111 Rd 000000000000`; bit 22 `P = 0` CPSR,
+//!      `1` SPSR).
+//!    - `MSR CPSR|SPSR, Rm` (`cond 00010 P 101001 1111 00000000 Rm`; bit 22 `P = 0` CPSR,
+//!      `1` SPSR; writing flag + control bits; bits 19:16 = `1001`).
+//!    - `MSR CPSR_flg|SPSR_flg, Rm|#imm` (`cond 00 I 10 P 101000 1111 <op2>`; bit 22
+//!      `P = 0` CPSR, `1` SPSR; writing only bits `31:28`; bits 19:16 = `1000`).
 //!    - In User mode (`USR32` or `USR26`), control bits `7:0` are write-protected: `MSR CPSR, Rm`
 //!      updates only `N,Z,C,V`. Accessing `SPSR` in User mode is forbidden because User mode has
 //!      no `SPSR`; `R15` is forbidden as source or destination \[1] (official, §4.5.1 p.30).
@@ -501,8 +506,9 @@
 //! 13. **Big-endian lane decoding contract for `crates/top-bus` (M-GBA #480 and M-3DO #573).**
 //!     - **Size mapping**: `top-arm::bus::Size::{Byte, Half, Word}` maps 1-to-1 to
 //!       `top-bus::Size::{Byte, Word, Long}` (note the Motorola naming in `top-bus`: `Word` =
-//!       16-bit, `Long` = 32-bit). ARM60 emits **only** `Byte` (`nBW = 0`) and `Long`/`Word`
-//!       (`nBW = 1`), never 16-bit `Half`/`Word`.
+//!       16-bit, `Long` = 32-bit). ARM60 emits **only** `Byte` (`nBW = 0`) and
+//!       `top-arm::bus::Size::Word` / `top-bus::Size::Long` (`nBW = 1`), never 16-bit
+//!       `top-arm::bus::Size::Half` / `top-bus::Size::Word`.
 //!     - **Address and payload invariants**:
 //!       1. `CycleReq::addr` carries the exact unmasked `A[31:0]` (low bits `A[1:0]` preserved
 //!          for byte lane decode, `BWACC` checks, and pin-accurate observers).
@@ -523,9 +529,10 @@
 //!          \[1] (official, §5.2 p.66). Byte writes to MADAM/CLIO registers are illegal (trigger
 //!          `BITE` abort per \[3] §2.4.1 p.27; see U-1019).
 //!       6. **SlowBus / NVRAM (`0x0310_0000..=0x031F_FFFF`)**: Wired to the 8-bit low lane
-//!          `D[7:0]` (lane 0 = big-endian byte 3, `A[1:0] = 11`). Word reads return the byte in
-//!          bits `7:0` with bits `31:8` zeroed \[3] (official, §2.3.1 p.21); byte accesses hit
-//!          `A[1:0] = 11` \[8]\[9] (`opera_arm.c:2191, 2219`, `3do.cpp:161`).
+//!          `D[7:0]` (lane 0 in D-index numbering here — the same physical wire as big-endian
+//!          byte lane 3, `A[1:0] = 11`, in byte-offset numbering in `tdo::pbus`). Word reads
+//!          return the byte in bits `7:0` with bits `31:8` zeroed \[3] (official, §2.3.1 p.21);
+//!          byte accesses hit `A[1:0] = 11` \[8]\[9] (`opera_arm.c:2191, 2219`, `3do.cpp:161`).
 //!     - **Seam extensions bridging #480 (GBA LE) and #573 (3DO BE)**: Extending `top-bus` for
 //!       32-bit ARM masters requires (a) 4-lane strobe helpers `lanes_be(&self) -> u8` and
 //!       `lanes_le(&self) -> u8` alongside existing 16-bit `strobes()`, (b) carrying the
