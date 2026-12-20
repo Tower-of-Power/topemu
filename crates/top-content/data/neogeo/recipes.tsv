@@ -1532,7 +1532,7 @@ L	955ff91ab24eb2a7ec51ff46c9f9f2ec060456b2	2097152	f1947d2b	048-v1.v1		Copy:0:20
 G	C	4194304	
 L	e73d2802bacfbc2b2b16fbbedddde17488e4bbde	2097152	3fa890e9	048-c1.c1		Lane2:0:2097152
 L	2630817e735a6d197377558f4324c1442803fe15	2097152	59c48ad8	048-c2.c2		Lane2:1:2097152
-R	neogeo.jockeygp.r1	jockeygp			runnable	fix-bank-1	8192			cmc-s,cmc50-c-ac,cmc50-m1	cart-ram-8k	audiocrypt-member	reviewed:mng-check:2026-12-20;mame-softlist@7713cf7196a5f412c206117ce2c0d01320e5379f	identified-by-catalogue	-
+R	neogeo.jockeygp.r1	jockeygp			runnable	fix-bank-1	8192			cmc50-m1,cmc50-c-ac,cmc-s	cart-ram-8k	audiocrypt-member	reviewed:mng-check:2026-12-20;mame-softlist@7713cf7196a5f412c206117ce2c0d01320e5379f	identified-by-catalogue	-
 G	P	2097152	
 L	e3c9b03944b4c10cf5081caaf9c8be1f08c06493	1048576	2fb7f388	008-epr.p1		WordSwap:0:1048576
 L		1048576				Fill:1048576:1048576:255
@@ -1871,7 +1871,7 @@ L	ded3c5eb3571647f50533eb682c2675372ace3fb	4194304	be79c5a8	kf10-c7a.bin		Lane2:
 L	76dbb3cb45ce5a4beffa1ed29491204fc6617e42	4194304	a5952ca4	kf10-c8a.bin		Lane2:50331649:4194304
 L	7d2050752a2064cd6729f483a0da93808e2c6033	4194304	3fdb3542	kf10-c7b.bin		Lane2:58720256:4194304
 L	0ae2ad2389134892f156337332b77adade3ddad1	4194304	661b7a52	kf10-c8b.bin		Lane2:58720257:4194304
-R	neogeo.kof2000.r1	kof2000			runnable	fix-bank-2	0			cmc-s,cmc50-c-00,cmc50-m1,sma-p-kof2000	sma-kof2000	audiocrypt-member	reviewed:mng-check:2026-12-20;mame-softlist@7713cf7196a5f412c206117ce2c0d01320e5379f	identified-by-catalogue	-
+R	neogeo.kof2000.r1	kof2000			runnable	fix-bank-2	0			sma-p-kof2000,cmc50-m1,cmc50-c-00,cmc-s	sma-kof2000	audiocrypt-member	reviewed:mng-check:2026-12-20;mame-softlist@7713cf7196a5f412c206117ce2c0d01320e5379f	identified-by-catalogue	-
 G	P	9437184	
 L	1bd29ded4c6b29780db8e8b772c452189699ca89	262144	71c6e6bb	neo-sma		WordSwap:786432:262144
 L	5faa0a7ac7734d6c8e276589bd12dd574264647d	4194304	60947b4c	257-p1.p1		WordSwap:1048576:4194304
@@ -3252,7 +3252,7 @@ L	bbbb5232bba538c277ce2ee02e2956ca2243b787	8388608	1a343323	263-c3.c3		Lane2:167
 L	d9b46c71726383c4581fb042e63897e5a3c92d1b	8388608	942cfb44	263-c4.c4		Lane2:16777217:8388608
 L	2611bbedf9b5d8e82c6b2c99b88f842c46434d41	8388608	a748854f	263-c5.c5		Lane2:33554432:8388608
 L	6034db09c8706d4ddbcefc053efbc47a0953eb92	8388608	5c8ba116	263-c6.c6		Lane2:33554433:8388608
-R	neogeo.mslug5.r1	mslug5			runnable	fix-bank-1	0			cmc-s,cmc50-c-19,cmc50-m1,pcm2-v2-2,pvc-p-mslug5	pvc	audiocrypt-member	reviewed:mng-check:2026-12-20;mame-softlist@7713cf7196a5f412c206117ce2c0d01320e5379f	identified-by-catalogue	-
+R	neogeo.mslug5.r1	mslug5			runnable	fix-bank-1	0			pvc-p-mslug5,pcm2-v2-2,cmc50-m1,cmc50-c-19,cmc-s	pvc	audiocrypt-member	reviewed:mng-check:2026-12-20;mame-softlist@7713cf7196a5f412c206117ce2c0d01320e5379f	identified-by-catalogue	-
 G	P	8388608	
 L	880819933d997fab398f91061e9dbccb959ae8a1	4194304	d0466792	268-p1cr.p1		WordLane4:0:4194304
 L	9ec743d5988b5e3183f37f8edf45c72a8c0c893e	4194304	fbf6b61e	268-p2cr.p2		WordLane4:2:4194304
@@ -3658,7 +3658,7 @@ L	b99767972a2a4fce2b704df8d08e6b092665a696	4194304	67fec4dc	219-c1.c1		Lane2:0:4
 L	9d7d1493946e8fbbd572503d2362b0156c023b76	4194304	86ed01f2	219-c2.c2		Lane2:1:4194304
 L	56f6d2a7224aa4e82a1858079f918e85cadbd6c2	2097152	5fdad0a5	219-c3.c3		Lane2:8388608:2097152
 L	875ca69afbc5304ec23f4bc9186abe92f477f6c8	2097152	f57b4a1c	219-c4.c4		Lane2:8388609:2097152
-R	neogeo.pnyaa.r1	pnyaa			runnable	fix-bank-1	0			cmc-s,cmc50-c-2e,cmc50-m1,pcm2-v1-4		audiocrypt-member	reviewed:mng-check:2026-12-20;mame-softlist@7713cf7196a5f412c206117ce2c0d01320e5379f	identified-by-catalogue	-
+R	neogeo.pnyaa.r1	pnyaa			runnable	fix-bank-1	0			cmc50-m1,cmc50-c-2e,cmc-s,pcm2-v1-4		audiocrypt-member	reviewed:mng-check:2026-12-20;mame-softlist@7713cf7196a5f412c206117ce2c0d01320e5379f	identified-by-catalogue	-
 G	P	1048576	
 L	cfa7a2c7c41601a758414faf34e59583d7537363	1048576	bf34e71c	pn202.p1		WordSwap:0:1048576
 G	S	131072	
@@ -4187,7 +4187,7 @@ L	feb96eb5e80c9125ddd7836e0939212cd3011c34	8388608	4580eacd	254-c5.c5		Lane2:335
 L	6e43e15e27bc914357f977116ab1e2d98711bb21	8388608	e34970fc	254-c6.c6		Lane2:33554433:8388608
 L	5b3e8dd77474203be010ec7363858d806344a320	8388608	f2323239	254-c7.c7		Lane2:50331648:8388608
 L	24d4ed627940a4cf8129761c1da15556e52e199c	8388608	66848c7d	254-c8.c8		Lane2:50331649:8388608
-R	neogeo.samsh5sp.r1	samsh5sp			runnable	fix-bank-1	0			cmc-s,cmc50-c-0d,cmc50-m1,k2k2-p-c,pcm2-v2-6		audiocrypt-member	reviewed:mng-check:2026-12-20;mame-softlist@7713cf7196a5f412c206117ce2c0d01320e5379f	identified-by-catalogue	-
+R	neogeo.samsh5sp.r1	samsh5sp			runnable	fix-bank-1	0			k2k2-p-c,cmc50-m1,cmc50-c-0d,cmc-s,pcm2-v2-6		audiocrypt-member	reviewed:mng-check:2026-12-20;mame-softlist@7713cf7196a5f412c206117ce2c0d01320e5379f	identified-by-catalogue	-
 G	P	8388608	
 L	f68c527208d8a55ca44b0caaa8ab66b3a0ffdfe5	4194304	fb7a6bba	272-p1.p1		WordSwap:0:4194304
 L	6ba946acb62c63ed61a42fe72b7fff3828883bcc	4194304	63492ea6	272-p2.sp2		WordSwap:4194304:4194304
@@ -5451,7 +5451,7 @@ L	d0b56a780a6eba85ff092240b1f1cc6718f17c21	2097152	c09f74f1	zin-v1.bin		Copy:0:2
 G	C	4194304	
 L	ad6929804c5b9a59aa609e6baebc6aa37e858a47	2097152	76aee189	zin-c1.bin		Lane2:0:2097152
 L	fb7cd057bdc6cbe8b78097dd124118bae7402256	2097152	844ed4b3	zin-c2.bin		Lane2:1:2097152
-R	neogeo.zupapa.r1	zupapa			runnable	fix-bank-1	0			cmc-s,cmc42-c-bd			reviewed:mng-check:2026-12-20;mame-softlist@7713cf7196a5f412c206117ce2c0d01320e5379f	identified-by-catalogue	-
+R	neogeo.zupapa.r1	zupapa			runnable	fix-bank-1	0			cmc42-c-bd,cmc-s			reviewed:mng-check:2026-12-20;mame-softlist@7713cf7196a5f412c206117ce2c0d01320e5379f	identified-by-catalogue	-
 G	P	1048576	
 L	49cddec9ca6cc51e5ecf8a34e447a23e1f8a15a1	1048576	5a96203e	070-p1.p1		WordSwap:0:1048576
 G	S	131072	
