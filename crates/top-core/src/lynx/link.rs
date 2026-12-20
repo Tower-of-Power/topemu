@@ -230,7 +230,7 @@ impl LynxLinkMachine {
         &mut self,
         run: &mut Execution<'_, X>,
         mut at: u64,
-        mut output: Option<&mut dyn LynxLinkOutput>,
+        mut output: Option<&mut impl LynxLinkOutput>,
     ) {
         let mut completed = Vec::new();
         let mut order = LynxSeat::ALL;
@@ -476,7 +476,7 @@ impl Composition for LynxLink {
     }
 
     fn run<X: Exec>(machine: &mut LynxLinkMachine, run: &mut Execution<'_, X>, from: u64) {
-        machine.advance::<X, false>(run, from, None);
+        machine.advance::<X, false>(run, from, None::<&mut ()>);
     }
 }
 
@@ -800,7 +800,7 @@ impl System<LynxLink> {
         run.with_exact_matches();
         self.machine
             .sys
-            .advance::<_, false>(&mut run, from.edge, None);
+            .advance::<_, false>(&mut run, from.edge, None::<&mut ()>);
         let cut = Time::lynx(run.stop_at);
         let mut ties = Vec::new();
         take_ties(&mut run.requests, cut.edge, &mut ties);
@@ -816,7 +816,7 @@ impl System<LynxLink> {
             retain.with_exact_matches();
             self.machine
                 .sys
-                .advance::<_, false>(&mut retain, from.edge, None);
+                .advance::<_, false>(&mut retain, from.edge, None::<&mut ()>);
             take_ties(&mut retain.requests, cut.edge, &mut ties);
         }
         self.machine.set_cut(cut);
@@ -837,7 +837,7 @@ impl System<LynxLink> {
         probe.with_exact_matches();
         self.machine
             .sys
-            .advance::<_, false>(&mut probe, cut.edge, None);
+            .advance::<_, false>(&mut probe, cut.edge, None::<&mut ()>);
         take_ties(&mut probe.requests, cut.edge, &mut ties);
         let inspect = probe.exec;
         mark.restore(inspect);
