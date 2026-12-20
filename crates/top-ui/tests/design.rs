@@ -4864,6 +4864,7 @@ fn ngcd_universe_card_prep_button_emits_edit_and_respects_busy_and_running_state
         hotkeys: None,
         playback: None,
         master_volume: None,
+        audio_latency: None,
         save_diagnostic_logs: None,
         enhanced_psg_running: None,
         ngcd_card_prep,
