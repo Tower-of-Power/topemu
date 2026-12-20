@@ -12,6 +12,7 @@ mod a2600;
 mod a2600_events;
 mod a2600_render;
 mod audio;
+mod gb_ppu;
 mod lspc;
 mod memory_search;
 mod neo_bus;
@@ -25,6 +26,7 @@ pub use a2600::*;
 pub use a2600_events::*;
 pub use a2600_render::*;
 pub use audio::*;
+pub use gb_ppu::*;
 pub use lspc::*;
 pub use memory_search::*;
 pub use neo_bus::*;
@@ -2130,6 +2132,19 @@ pub trait Probe {
     fn clear_ngp_profiler(&mut self) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
     }
+    /// Whether this probe provides the Game Boy PPU viewers.
+    fn gb_ppu_supported(&self) -> bool {
+        false
+    }
+
+    /// Read the Game Boy PPU memory and registers at the current cut.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` on other probes or `Refused` when debugging is unavailable.
+    fn gb_ppu_view(&self) -> Result<GbPpuView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
     /// Whether this probe has the Pocket hardware viewers.
     ///
     /// This is the cheap check the panel list uses. [`Self::ngp_view`] copies the chips.
