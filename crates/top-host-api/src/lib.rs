@@ -293,6 +293,16 @@ pub const GB_CAMERA_HEIGHT: usize = 112;
 /// Pixel count of one normalized `128 × 112` L8 Game Boy Pocket Camera frame.
 pub const GB_CAMERA_PIXELS: usize = GB_CAMERA_WIDTH * GB_CAMERA_HEIGHT;
 
+/// Atari Lynx button masks for [`HostEventKind::Pad`].
+pub mod lynx_buttons {
+    /// Option 1 (joypad L).
+    pub const OPTION_1: u16 = 1 << 10;
+    /// Option 2 (joypad R).
+    pub const OPTION_2: u16 = 1 << 11;
+    /// Pause (joypad Start).
+    pub const PAUSE: u16 = 1 << 3;
+}
+
 /// Host events are the only way in for outside input (ADR-0003 §10).
 /// `CoreSession::reset` and the `MediaControl` setters push the same
 /// events, stamped at the current cut. Movie and netplay encodings must assign

@@ -656,7 +656,8 @@ pub(crate) fn sms_settings(
         | Family::NeoGeoPocketColor
         | Family::NeoGeo
         | Family::GameBoy
-        | Family::GameBoyColor => {
+        | Family::GameBoyColor
+        | Family::Lynx => {
             return Err(top_session::UnsupportedCartridgeFamily(family.label()));
         }
     };
@@ -1287,7 +1288,7 @@ fn stage_bytes_with_key(
     if resolution.family.is_pocket() {
         return ngp::stage(config, folders, source, key, bytes, resolution);
     }
-    if resolution.family.is_game_boy() {
+    if resolution.family.is_game_boy() || resolution.family == Family::Lynx {
         return Err(refuse(
             Some(&key),
             load_error::unsupported_family(top_session::UnsupportedCartridgeFamily(
@@ -3178,6 +3179,24 @@ pub(crate) mod tests {
         let staged = stage(&config, &root, &cart).unwrap();
         assert_eq!(staged.board.source, BoardSource::Explicit);
         assert_eq!(staged.board.short, "EEPROM");
+    }
+
+    #[test]
+    fn opening_lynx_media_reports_an_unsupported_family() {
+        let scratch = Scratch::new("lynx");
+        let cart = scratch.0.join("game.lnx");
+        let mut bytes = [0; 65];
+        bytes[..4].copy_from_slice(b"LYNX");
+        fs::write(&cart, bytes).unwrap();
+
+        let refusal = stage(&Config::default(), &scratch.0.join("config"), &cart)
+            .err()
+            .expect("Lynx launch should be refused");
+        assert!(matches!(
+            refusal.problem.kind,
+            crate::load_error::ProblemKind::UnsupportedFamily
+        ));
+        assert!(refusal.problem.summary.contains("Atari Lynx"));
     }
 
     #[test]

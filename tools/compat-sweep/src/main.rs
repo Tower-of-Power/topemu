@@ -21,7 +21,7 @@ use top_cart::{
 
 const USAGE: &str = "usage:
   compat-sweep run --output DIR [--fields N] [--stuck-fields N] [--black-fields N]
-                   [--silent-below N] [--script FILE] [--family auto|md|32x|sms|gg|sg|sc|a26]
+                   [--silent-below N] [--script FILE] [--family auto|md|32x|sms|gg|sg|sc|a26|gb|gbc|lynx]
                    [--sg-manifest FILE]
                    [--boot direct|bios] [--pal] [--japan]
                    [--32x-bios M68000 MASTER SLAVE] [--wall-time] [--timeout-seconds N]
@@ -109,19 +109,24 @@ fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Options
             Some("--japan") => settings.japan = true,
             Some("--pal") => settings.pal = true,
             Some("--family") => {
-                family = match next()?.to_str() {
-                    Some("auto") => FamilyChoice::Auto,
-                    Some("md") => FamilyChoice::Explicit(Family::MegaDrive),
-                    Some("32x") => FamilyChoice::Explicit(Family::S32x),
-                    Some("sms") => FamilyChoice::Explicit(Family::MasterSystem),
-                    Some("gg") => FamilyChoice::Explicit(Family::GameGear),
-                    Some("sg") => FamilyChoice::Explicit(Family::Sg1000),
-                    Some("a26") => FamilyChoice::Explicit(Family::Atari2600),
-                    Some("gb") => FamilyChoice::Explicit(Family::GameBoy),
-                    Some("gbc") => FamilyChoice::Explicit(Family::GameBoyColor),
-                    Some("sc") => FamilyChoice::Explicit(Family::Sc3000),
-                    _ => return Err("expected family auto, md, 32x, sms, gg, sg, sc or a26".into()),
-                };
+                family =
+                    match next()?.to_str() {
+                        Some("auto") => FamilyChoice::Auto,
+                        Some("md") => FamilyChoice::Explicit(Family::MegaDrive),
+                        Some("32x") => FamilyChoice::Explicit(Family::S32x),
+                        Some("sms") => FamilyChoice::Explicit(Family::MasterSystem),
+                        Some("gg") => FamilyChoice::Explicit(Family::GameGear),
+                        Some("sg") => FamilyChoice::Explicit(Family::Sg1000),
+                        Some("a26") => FamilyChoice::Explicit(Family::Atari2600),
+                        Some("gb") => FamilyChoice::Explicit(Family::GameBoy),
+                        Some("gbc") => FamilyChoice::Explicit(Family::GameBoyColor),
+                        Some("lynx") => FamilyChoice::Explicit(Family::Lynx),
+                        Some("sc") => FamilyChoice::Explicit(Family::Sc3000),
+                        _ => return Err(
+                            "expected family auto, md, 32x, sms, gg, sg, sc, a26, gb, gbc or lynx"
+                                .into(),
+                        ),
+                    };
             }
             Some("--sg-manifest") => sg_manifest = Some(read_sg_manifest(Path::new(&next()?))?),
             Some("--boot") => {
@@ -414,7 +419,7 @@ enum FamilyDetails {
         #[serde(skip_serializing_if = "Option::is_none")]
         media: Option<&'static str>,
     },
-    Atari {
+    Unavailable {
         status: run::Status,
     },
     Ambiguous {
@@ -460,6 +465,7 @@ enum Route {
     Ambiguous([&'static str; 2]),
     AmbiguousAtari,
     UnsupportedAtari,
+    UnsupportedLynx,
 }
 
 const fn name(family: Family) -> &'static str {
@@ -477,6 +483,7 @@ const fn name(family: Family) -> &'static str {
         Family::NeoGeoPocketColor => "ngpc",
         Family::GameBoy => "gb",
         Family::GameBoyColor => "gbc",
+        Family::Lynx => "lynx",
     }
 }
 
@@ -511,6 +518,7 @@ fn route(path: &Path, image: &[u8], choice: FamilyChoice, pal: bool) -> (Route, 
                 Family::Sg1000 => Route::Sms(run::SmsProfile::Sg1000Ntsc),
                 Family::Sc3000 => Route::Sms(sc),
                 Family::Atari2600 => Route::UnsupportedAtari,
+                Family::Lynx => Route::UnsupportedLynx,
                 Family::NeoGeo
                 | Family::NeoGeoCd
                 | Family::NeoGeoPocket
@@ -661,18 +669,27 @@ fn identify_run(
             if matches!(route, Route::AmbiguousAtari) {
                 (
                     "unresolved",
-                    FamilyDetails::Atari {
+                    FamilyDetails::Unavailable {
                         status: run::Status::Ambiguous,
                     },
                 )
             } else {
                 (
                     "a26",
-                    FamilyDetails::Atari {
+                    FamilyDetails::Unavailable {
                         status: run::Status::UnsupportedFamily,
                     },
                 )
             }
+        }
+        Route::UnsupportedLynx => {
+            sha256 = format!("{:x}", Sha256::digest(bytes));
+            (
+                "lynx",
+                FamilyDetails::Unavailable {
+                    status: run::Status::UnsupportedFamily,
+                },
+            )
         }
         Route::Ambiguous(candidates) => {
             sha256 = format!("{:x}", Sha256::digest(bytes));
@@ -833,7 +850,9 @@ fn sweep(
         Route::Ambiguous(_) | Route::AmbiguousAtari => {
             run::Report::with_status(run::Status::Ambiguous)
         }
-        Route::UnsupportedAtari => run::Report::with_status(run::Status::UnsupportedFamily),
+        Route::UnsupportedAtari | Route::UnsupportedLynx => {
+            run::Report::with_status(run::Status::UnsupportedFamily)
+        }
         Route::ScDisk(_) => run::Report::without_peripheral("sf7000"),
         Route::Sms(profile) if timeout.is_zero() => {
             run::sms_sweep(bytes.into_boxed_slice(), profile, settings, hints)
