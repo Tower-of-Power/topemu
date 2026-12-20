@@ -42,6 +42,7 @@ pub mod guest;
 mod line;
 pub mod observe;
 mod record;
+pub mod sync;
 
 pub use line::{EdgeRule, Filter, Received, Receiver, Receiving};
 pub use record::{Cost, RecordPhase, Transaction};
