@@ -12,6 +12,7 @@ use crate::{
 pub enum TileBpp {
     Bpp2,
     Bpp4,
+    Bpp8,
 }
 
 /// Decoded BG tilemap entry from VRAM.
@@ -109,6 +110,58 @@ pub fn decode_tile_4bpp(vram: &[u8], word_base: u16, tile: u16) -> [[u8; 8]; 8] 
                 | (((p1 >> bit) & 1) << 1)
                 | (((p2 >> bit) & 1) << 2)
                 | (((p3 >> bit) & 1) << 3);
+        }
+    }
+    out
+}
+
+/// Decode one 8×8 8bpp tile (32 words) from VRAM into color indices (`0..=255`).
+///
+/// # Panics
+/// Never panics by construction; row and column indices are bounded to `0..8`
+/// and VRAM word addresses are masked to `0..0x8000`.
+#[must_use]
+pub fn decode_tile_8bpp(vram: &[u8], word_base: u16, tile: u16) -> [[u8; 8]; 8] {
+    let mut out = [[0u8; 8]; 8];
+    let base_word = word_base.wrapping_add(tile.wrapping_mul(32)) & 0x7fff;
+    for row in 0..8_u16 {
+        let w01 = read_vram_slice_word(vram, base_word.wrapping_add(row) & 0x7fff);
+        let w23 = read_vram_slice_word(vram, base_word.wrapping_add(8 + row) & 0x7fff);
+        let w45 = read_vram_slice_word(vram, base_word.wrapping_add(16 + row) & 0x7fff);
+        let w67 = read_vram_slice_word(vram, base_word.wrapping_add(24 + row) & 0x7fff);
+        let [p0, p1] = w01.to_le_bytes();
+        let [p2, p3] = w23.to_le_bytes();
+        let [p4, p5] = w45.to_le_bytes();
+        let [p6, p7] = w67.to_le_bytes();
+        let row_out = &mut out[usize::from(row)];
+        for col in 0..8_u8 {
+            let bit = 7 - col;
+            row_out[usize::from(col)] = ((p0 >> bit) & 1)
+                | (((p1 >> bit) & 1) << 1)
+                | (((p2 >> bit) & 1) << 2)
+                | (((p3 >> bit) & 1) << 3)
+                | (((p4 >> bit) & 1) << 4)
+                | (((p5 >> bit) & 1) << 5)
+                | (((p6 >> bit) & 1) << 6)
+                | (((p7 >> bit) & 1) << 7);
+        }
+    }
+    out
+}
+
+/// Decode one 8×8 Mode 7 tile (`tile` in `0..=255`, 64 words high-byte indexed).
+///
+/// # Panics
+/// Never panics by construction; row and column indices are bounded to `0..8`.
+#[must_use]
+pub fn decode_mode7_tile(vram: &[u8], tile: u8) -> [[u8; 8]; 8] {
+    let mut out = [[0u8; 8]; 8];
+    let base_word = u16::from(tile) * 64;
+    for row in 0..8_u16 {
+        let row_out = &mut out[usize::from(row)];
+        for col in 0..8_u16 {
+            let word = read_vram_slice_word(vram, base_word + row * 8 + col);
+            row_out[usize::from(col)] = word.to_le_bytes()[1];
         }
     }
     out

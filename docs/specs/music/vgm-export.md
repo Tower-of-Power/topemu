@@ -61,6 +61,7 @@ exactly 735/882. End the command stream with `66`. [VGM header and commands][vgm
 | RF5C164 (Mega CD, M14-13) | `6C` | `B1` register write, `C2` addressed byte write, `C1` direct RAM **block type**. |
 | PWM (32X, M14-13) | `70` | `B2` packs the register nibble and the high data nibble, followed by the low data byte. |
 | YM2610 (Neo Geo CD, M14-14) | `4C` | `58`/`59` register writes, `82` ADPCM-A image block. Use the non-B clock flag and omit ADPCM-B. |
+| Game Boy DMG (`gb`, #802) | `80` | `B3` register write (`aa = offset - 0x10` for `$FF10–$FF3F`). Header is `0x84` bytes (`0x34` data offset `0x50`) with clock `4,194,304` Hz. |
 
 The MD writer encodes each DAC byte as `52 2A dd` at its projected
 position. An ordinary wait carries the elapsed time. This preserves
@@ -87,8 +88,10 @@ are rejected. GD3 reports the system as `SNK Neo Geo CD` / `ネオジオCD`.
 
 The unexpanded MD header occupies 64 bytes; this paragraph applies only
 to that subset. Expansion VGMs are larger: the Mega CD header occupies
-`0x70` bytes, the 32X header `0x74` bytes, and the Neo Geo CD header
-`0x50` bytes (see above). Set both chip clocks
+`0x70` bytes, the 32X header `0x74` bytes, the Neo Geo CD header
+`0x50` bytes (see above), and the Game Boy DMG header `0x84` bytes
+(`4,194,304` Hz at `0x80`, GD3 system `Nintendo Game Boy`, writes emitted
+as `B3 aa dd` where `aa = reg - 0x10`). Set both chip clocks
 from the profile, using the nearest integer to MCLK divided by 15 for PSG
 and by 7 for YM2612.
 

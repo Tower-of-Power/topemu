@@ -7,7 +7,7 @@
 
 use alloc::{boxed::Box, collections::BTreeMap, vec::Vec};
 
-use top_core::snes::{BusBeat, BusSource, Memory, SnesAddressMap, SnesMemoryWrite};
+use top_core::snes::{BusBeat, Memory, SnesAddressMap, SnesMemoryWrite, witness::BusSource};
 use top_host_api::{
     AddressSpace, AppliedWrite, DebugError, FreezeEntry, MutationOrigin, SourceId, WriterOrigin,
     snes::{

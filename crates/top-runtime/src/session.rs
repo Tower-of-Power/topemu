@@ -1330,3 +1330,68 @@ mod tests {
         assert_eq!(session.ports().keyboard_capacity(0), 16);
     }
 }
+
+runtime_rewind!(
+    top_session::GbSession,
+    top_session::GbSession::integrity_mode
+);
+
+impl RuntimeSession for top_session::GbSession {
+    fn core(&mut self) -> &mut dyn CoreSession {
+        self
+    }
+
+    fn cut(&self) -> Time {
+        top_session::GbSession::cut(self)
+    }
+
+    fn ticks_per_second(&self) -> NonZeroU64 {
+        top_session::GbSession::ticks_per_second()
+    }
+
+    fn fixed_vsync_field(&self) -> Option<FixedVsyncField> {
+        Some(FixedVsyncField {
+            ticks: 280_896,
+            tolerance: 1,
+        })
+    }
+
+    fn take_field_cadence(&mut self) -> Option<FieldCadence> {
+        let (ticks, aligned) = top_session::GbSession::take_field_cadence(self)?;
+        Some(FieldCadence { ticks, aligned })
+    }
+
+    fn restored_picture(&self) -> Option<top_host_api::FrameRef<'_>> {
+        self.retained_picture()
+    }
+
+    fn rewind_session(&mut self) -> Option<&mut dyn RuntimeRewind> {
+        Some(self)
+    }
+
+    fn frame_digests(&mut self) -> Option<top_session::FrameDigests> {
+        self.digests()
+    }
+
+    fn set_cheats(&mut self, patches: top_cheats::Patches) -> top_cheats::Support {
+        if self.set_patches(patches).is_ok() {
+            top_cheats::Support::FULL
+        } else {
+            top_cheats::Support::NONE
+        }
+    }
+
+    fn save_ram_write(&mut self) -> Option<(u64, Vec<u8>)> {
+        let write = self.take_save_write()?;
+        Some((write.id(), write.into_bytes()))
+    }
+
+    fn acknowledge_save_ram(&mut self, id: u64, ack: WriteAck) {
+        self.acknowledge_save(id, ack);
+    }
+
+    fn set_integrity_mode(&mut self, enabled: bool) -> Result<(), top_host_api::DebugError> {
+        top_session::GbSession::set_integrity_mode(self, enabled);
+        Ok(())
+    }
+}

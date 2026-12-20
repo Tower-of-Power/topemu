@@ -5,6 +5,7 @@
 use std::{borrow::Cow, fmt};
 
 pub mod a2600;
+pub mod gb;
 pub mod lynx;
 mod mode1;
 pub mod neogeo;
@@ -60,6 +61,9 @@ pub enum Error {
     LynxRegion,
     LynxCapacity { bytes: usize },
     LynxPackage,
+    GbRegion,
+    GbCapacity { field: usize },
+    GbPackage,
 }
 
 impl fmt::Display for Error {
@@ -148,6 +152,16 @@ impl fmt::Display for Error {
             Self::LynxPackage => out.write_str(
                 "Atari Lynx export is a standalone .lnx cartridge, so there is no separate package",
             ),
+            Self::GbRegion => out.write_str(
+                "Game Boy export accepts only gb-dmg-v1 or gb-cgb-v1 profiles; --region ntsc|pal is unsupported",
+            ),
+            Self::GbCapacity { field } => write!(
+                out,
+                "field {field} exceeds the 512 KiB capacity of a Game Boy MBC1 cartridge"
+            ),
+            Self::GbPackage => out.write_str(
+                "Game Boy export is a standalone cartridge, so there is no separate package",
+            ),
         }
     }
 }
@@ -181,6 +195,9 @@ pub fn export(
     }
     if song.target == crate::System::Lynx {
         return lynx::export(song, subsong, region);
+    }
+    if song.target == crate::System::Gb {
+        return gb::export(song, subsong, region);
     }
     if song.target != crate::System::Md {
         return sms::export(song, subsong, region);

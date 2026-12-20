@@ -151,6 +151,37 @@ pad between records. It is not cycle-locked to those ticks, and this cut
 does not qualify the image on the board. Per-voice stems are not part of
 this cut. The target adds no Pocket-specific code to `top-core`. Schema 6.
 
+### D12 — Game Boy APU target
+
+As of 2026-12-20 the editor offers the Game Boy / Game Boy Color APU
+(issue #802, schema 9). Two profiles — `gb-dmg-v1` (DMG silicon) and
+`gb-cgb-v1` (CGB-E silicon) — run on the exact `16,777,216 Hz` (`2^24 Hz`)
+Game Boy scheduler grid (ADR-0025 §2), with one nominal VBlank driver field
+equal to `280,896` ticks (`~59.7275 Hz`). The tracker has four columns:
+Pulse 1, Pulse 2, Wave and Noise, using the `gb` instrument kind (pulse
+duty, 0–15 volume, hardware envelope pace/direction, optional hardware
+length reload, CH1 sweep `NR10`, CH3 16-byte / 32×4-bit Wave RAM, CH4
+15-bit/7-bit LFSR width, and `volume`/`arp`/`pitch`/`noise` macros).
+
+The compiler translates tracker patterns into deterministic `$FF10–$FF3F`
+APU register writes with pure integer pitch math (`131,072 / (2048 - X)`
+for pulses, `65,536 / (2048 - X)` for wave, `524,288 / (d * 2^S)` with
+`S <= 13` for noise), stereo panning (`21xx` -> `NR51`), master volume
+(`22xy` -> `NR50`), and DMG/MGB-safe CH3 Wave RAM loading (`NR30 = $00`
+before updating `$FF30–$FF3F` and retriggering). Offline rendering and live
+desktop preview share `top_sound_rig::gb::GbRig`, wrapping `top-gb-apu` on
+the canonical `131,072 / 375` integer-rational 48 kHz grid with 512 Hz
+DIV-APU edges, the pinned Q24 DMG DC-blocking HPF (`POLE = 16_715_755`),
+and 4-stem solo.
+
+Standalone `.gb` export packs the stream into a 32 KiB ROM-only (`$00`) or
+64–512 KiB MBC1 (`$01`, up to 31 switchable data banks) cartridge with an
+authored 0BSD 77-byte VBlank-paced SM83 player, zero vendor logo bytes,
+and valid `$014D` header complement and `$014E..$0150` global checksums.
+VGM 1.71 export emits the `4,194,304 Hz` DMG clock at `$80` (`0x84` header)
+and `0xB3` register writes. The target adds no music-editor code to
+`top-core`. Schema 9.
+
 ## Rejected alternatives
 
 - A separate desktop binary would duplicate packaging across five platforms

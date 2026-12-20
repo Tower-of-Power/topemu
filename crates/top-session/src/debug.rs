@@ -34,6 +34,7 @@ mod snes_capture;
 pub(crate) mod snes_cdl;
 mod snes_mutation;
 pub(crate) mod snes_stack;
+pub(crate) mod snes_symbols;
 mod snes_tools;
 mod source;
 mod trace;

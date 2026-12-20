@@ -1,0 +1,600 @@
+// SPDX-License-Identifier: MPL-2.0
+//! `System<Tdo>` composition and ADR-0026 tie-ordered event scheduler.
+
+use core::num::NonZeroU64;
+
+use top_arm::armv3::{Arm60, Arm60Config, Arm60Inputs, Arm60State};
+use top_bus::{
+    Access, AsyncIn, Bus, Cycle, CycleKind, CycleReq, CycleStatus, Event, Finish, Limit, Master,
+    MasterId, ProbeEvent, Received, SampleAt, Size, Timing,
+    arm::{ArmCycleKind, ArmMeta},
+};
+use top_clio::Clio;
+use top_madam::Madam;
+use top_state::{MachineIdentity, Synced};
+use top_time::{DomainId, TdoTimebase, Time};
+
+use super::{
+    bus::{CpuTransfer, TdoBus},
+    config::{TdoBootError, TdoConfig, TdoFirmware},
+    state::{TdoParameters, TdoScalars},
+};
+use crate::{
+    System,
+    exec::{Composition, Exec, Execution, Resource, ResourceTable, TableKind},
+};
+
+pub(super) const POLICY: &[u8] = b"tdo/CORE1/epoch-1/tie-1";
+pub(super) const BEHAVIOUR_EPOCH: u32 = 1;
+pub(super) const ARM_MASTER_ID: MasterId = 0;
+
+pub(super) static TABLE: ResourceTable =
+    ResourceTable::exact::<1, { Resource::Global as usize + 1 }>(|seed| {
+        top_state::xxh64(seed, POLICY)
+    });
+static AUDIT_TABLE: ResourceTable = ResourceTable {
+    audit: true,
+    ..TABLE
+};
+
+/// 3DO Interactive Multiplayer family marker for [`System<Tdo>`].
+pub enum Tdo {}
+
+/// Complete 3DO machine owning ARM60, MADAM, CLIO, XBUS, empty drive, board
+/// decode state, physical RAM/VRAM/NVRAM blocks, and normalized firmware.
+pub struct TdoMachine {
+    pub(super) arm: Arm60,
+    pub(super) bus: TdoBus,
+    pub(super) parameters: TdoParameters,
+}
+
+impl TdoMachine {
+    /// Returns the static retail ARM60 configuration used by `TdoMachine`.
+    #[must_use]
+    pub(super) const fn arm_config() -> Arm60Config {
+        Arm60Config::tdo_retail(ARM_MASTER_ID)
+    }
+
+    fn arm_inputs(&self) -> Arm60Inputs {
+        let board = &self.bus.board;
+        Arm60Inputs {
+            reset: AsyncIn {
+                // Arm60::reset_decision consumes edge_id/since/released; CORE1 pulses
+                // always set reset_released, so level stays 0.
+                level: 0,
+                edge_id: board.reset_edge_id,
+                since: board.reset_since,
+                released: board.reset_released,
+            },
+            fiq: Received {
+                level: u8::from(board.fiq_line),
+                since: board.fiq_since,
+                edge_id: board.fiq_edge_id,
+            },
+            irq: Received::default(),
+        }
+    }
+
+    /// Computes the next strictly-or-equal event tick `<= horizon` where any
+    /// device (reset, CLIO timer visit, CLIO sync/VINT/PCSC, drive publication,
+    /// or ARM60 phase) needs service.
+    fn next_event_tick(&self, horizon: u64) -> u64 {
+        let board = &self.bus.board;
+        let mut next = horizon;
+
+        if board.pending_soft_reset {
+            next = next.min(board.soft_reset_at);
+        }
+
+        let timer_b = self.bus.clio.ticks_until_next_timer_step();
+        let next_timer = board
+            .b_tick_epoch
+            .saturating_add(timer_b.saturating_mul(self.bus.bus_period));
+        next = next.min(next_timer);
+
+        let sync_dots = dots_until_next_sync(&self.bus.clio);
+        let next_dot = board
+            .dot_epoch
+            .saturating_add(u64::from(sync_dots).saturating_mul(self.bus.dot_period));
+        next = next.min(next_dot);
+
+        if let Some(pub_at) = self.bus.drive.next_publication() {
+            next = next.min(pub_at);
+        }
+
+        if let Some(arm_edge) = self.next_arm_tick() {
+            next = next.min(arm_edge);
+        }
+
+        next
+    }
+
+    fn next_arm_tick(&self) -> Option<u64> {
+        let board = &self.bus.board;
+        if board.reset_pending_arm {
+            return Some(board.reset_since);
+        }
+        if board.arm_reset_held {
+            return board
+                .reset_released
+                .map(|released| released.max(self.arm.now()));
+        }
+        Some(self.arm.now())
+    }
+
+    /// Advances CLIO B-clock timers and video dots up to `at` (inclusive when
+    /// `inclusive` is `true`, strictly before `at` when `false`).
+    fn advance_clio_to(&mut self, at: u64, inclusive: bool) -> bool {
+        let mut watchdog_reset = false;
+        let limit = if inclusive {
+            at
+        } else {
+            let Some(prev) = at.checked_sub(1) else {
+                return false;
+            };
+            prev
+        };
+
+        if limit >= self.bus.board.b_tick_epoch {
+            let elapsed_b = (limit - self.bus.board.b_tick_epoch) / self.bus.bus_period;
+            if elapsed_b > 0 {
+                self.bus.clio.advance_b_ticks(elapsed_b);
+                self.bus.board.b_tick_epoch += elapsed_b * self.bus.bus_period;
+            }
+        }
+
+        if limit >= self.bus.board.dot_epoch {
+            let elapsed_dots = (limit - self.bus.board.dot_epoch) / self.bus.dot_period;
+            if elapsed_dots > 0 {
+                let dots_u32 = u32::try_from(elapsed_dots).unwrap_or(u32::MAX);
+                let events = self.bus.clio.advance_dots(dots_u32);
+                self.bus.board.dot_epoch += u64::from(dots_u32) * self.bus.dot_period;
+                if events.pcsc {
+                    self.bus.madam.on_pcsc();
+                }
+                if events.watchdog_reset {
+                    watchdog_reset = true;
+                }
+            }
+        }
+
+        watchdog_reset
+    }
+
+    /// Step 1: apply deferred soft reset (after its requesting bus cycle ended)
+    /// or cold-like watchdog reset before autonomous work.
+    fn apply_reset_at(&mut self, at: u64, watchdog: bool) {
+        if watchdog {
+            // CORE1 reuses MADAM/XBUS soft-reset scope pending board.rs note 8 and U-1008/U-1009.
+            self.bus.clio.watchdog_reset();
+            self.bus.madam.soft_reset();
+            self.bus.xbus.soft_reset();
+            self.bus.board.pending_soft_reset = false;
+        } else {
+            let clear_dipir = self.bus.board.soft_reset_clear_dipir;
+            self.bus.clio.soft_reset(clear_dipir);
+            self.bus.madam.soft_reset();
+            self.bus.xbus.soft_reset();
+            self.bus.board.pending_soft_reset = false;
+            self.bus.board.soft_reset_clear_dipir = false;
+        }
+        self.bus.board.overlay_active = true;
+        self.bus.board.in_flight_active = false;
+        self.bus.board.reset_edge_id = self.bus.board.reset_edge_id.wrapping_add(1);
+        self.bus.board.reset_since = at;
+        self.bus.board.reset_released = Some(at.saturating_add(self.bus.bus_period));
+        self.bus.board.reset_pending_arm = true;
+    }
+
+    /// Step 6: recompute CLIO's active-low `nFIQ` from settled pending/enables
+    /// and record any transition for the next legal CPU sample edge (`at + 1`),
+    /// so a tied sample at `at` observes pre-`at` `nFIQ` (ADR-0026 step 6).
+    fn settle_fiq(&mut self, at: u64) {
+        self.bus
+            .clio
+            .set_exint(self.bus.xbus.exint_asserted(&self.bus.drive));
+        let asserted = self.bus.clio.fiq_asserted();
+        if asserted != self.bus.board.fiq_line {
+            self.bus.board.fiq_line = asserted;
+            self.bus.board.fiq_since = at.saturating_add(1);
+            self.bus.board.fiq_edge_id = self.bus.board.fiq_edge_id.wrapping_add(1);
+        }
+    }
+
+    /// Runs the machine over the half-open interval `[from, run.stop_at)` in
+    /// strict ADR-0026 tie order (steps 1–6).
+    fn run_loop<X: Exec>(&mut self, run: &mut Execution<'_, X>, from: u64) {
+        let mut cursor = from;
+        while cursor < run.stop_at {
+            let next = self.next_event_tick(run.stop_at);
+            if next >= run.stop_at {
+                // No further discrete event inside [cursor, run.stop_at):
+                // sync partial timer/dot counts strictly before stop_at.
+                let _ = self.advance_clio_to(run.stop_at, false);
+                break;
+            }
+            let at = next.max(cursor);
+
+            // Step 1: deferred soft reset due at `at` applies before autonomous work.
+            if self.bus.board.pending_soft_reset && self.bus.board.soft_reset_at <= at {
+                self.apply_reset_at(at, false);
+            }
+
+            // Step 2: advance CLIO timers, VINT comparators, PCSC -> MADAM HCNT = 1,
+            // and watchdog expiry (watchdog wins over any tied CPU kick in step 5).
+            let watchdog_expired = self.advance_clio_to(at, true);
+            if watchdog_expired {
+                self.apply_reset_at(at, true);
+            }
+
+            // Step 3: publish due drive status replies for surviving generation.
+            self.bus.drive.publish_due(at);
+            self.bus
+                .clio
+                .set_exint(self.bus.xbus.exint_asserted(&self.bus.drive));
+
+            // Step 4: granted MADAM DMA/CEL commits attach here in #614/#665.
+
+            // Step 5: run ARM60 phases due at `at` (granted strobe, in-cycle sample,
+            // internal step, reset transition, or fresh cycle grant) using pre-`at` `nFIQ` history.
+            let inputs = self.arm_inputs();
+            let arm_due = self.next_arm_tick().is_some_and(|edge| edge <= at);
+            if arm_due {
+                let mut port = TdoArmBus {
+                    bus: &mut self.bus,
+                    run,
+                    now: at,
+                    horizon: at.saturating_add(1),
+                };
+                let limit = Limit {
+                    until: at.saturating_add(1),
+                    steps: 64,
+                };
+                let _ = self.arm.run(&mut port, &inputs, limit);
+            }
+
+            // Step 6: recompute `nFIQ` from settled state; visible on next legal edge.
+            self.settle_fiq(at);
+
+            if X::OBSERVED {
+                run.verify_cut(at);
+            }
+
+            cursor = at.saturating_add(1);
+        }
+    }
+}
+
+/// Computes the exact number of video dots until the next CLIO sync event
+/// (`VINT` compare at dot 4..=5 or `PCSC` / line start at `line_dots`).
+fn dots_until_next_sync(clio: &Clio) -> u16 {
+    let hcnt = clio.peek_word(0x0030).to_le_bytes();
+    let h = u16::from_le_bytes([hcnt[0], hcnt[1]]);
+    if h < 4 {
+        4 - h
+    } else if h < 6 {
+        1
+    } else {
+        clio.line_dots().saturating_sub(h).max(1)
+    }
+}
+
+struct TdoArmBus<'a, 'b, X: Exec> {
+    bus: &'a mut TdoBus,
+    run: &'a mut Execution<'b, X>,
+    now: u64,
+    horizon: u64,
+}
+
+impl<X: Exec> Bus for TdoArmBus<'_, '_, X> {
+    const OBSERVED: bool = X::OBSERVED;
+    const ACCESS_PROBES: bool = X::OBSERVED;
+
+    fn cycle(&mut self, req: &CycleReq) -> Access {
+        let board = &self.bus.board;
+        if board.in_flight_active && board.in_flight_seq == req.seq {
+            return Access::Granted(Timing {
+                grant: board.in_flight_grant,
+                sample: SampleAt::At(board.in_flight_effect),
+                effect: Some(board.in_flight_effect),
+                end: Some(board.in_flight_end),
+            });
+        }
+        let meta = req.arm_meta().unwrap_or(ArmMeta {
+            cycle: ArmCycleKind::NonSequential,
+            privileged: true,
+        });
+        let sequential = meta.cycle == ArmCycleKind::Sequential;
+        let after_internal = self.bus.board.last_cycle_internal;
+        let is_write = req.kind.is_write();
+        let region = self.bus.classify_region(req.addr, is_write);
+        let b_ticks = self
+            .bus
+            .madam
+            .cpu_cycle_b_ticks(region, sequential, after_internal);
+        let duration = u64::from(b_ticks).saturating_mul(self.bus.bus_period);
+        let grant = self.now;
+        let end = grant.saturating_add(duration);
+        let effect = end.saturating_sub(self.bus.bus_period).max(grant);
+
+        self.bus.board.last_cycle_internal = false;
+        self.bus.board.in_flight_active = true;
+        self.bus.board.in_flight_seq = req.seq;
+        self.bus.board.in_flight_kind = req.kind as u8;
+        self.bus.board.in_flight_size = req.size as u8;
+        self.bus.board.in_flight_addr = req.addr;
+        self.bus.board.in_flight_data = req.data;
+        self.bus.board.in_flight_fc = req.fc;
+        self.bus.board.in_flight_grant = grant;
+        self.bus.board.in_flight_effect = effect;
+        self.bus.board.in_flight_end = end;
+
+        self.run.count(|c| c.masters[0].cycles += 1);
+
+        Access::Granted(Timing {
+            grant,
+            sample: SampleAt::At(effect),
+            effect: Some(effect),
+            end: Some(end),
+        })
+    }
+
+    fn finish(&mut self, _master: MasterId, seq: u32) -> Finish {
+        let b = self.bus.board;
+        if !b.in_flight_active || b.in_flight_seq != seq || self.now < b.in_flight_effect {
+            return Finish::Pending;
+        }
+        let kind = decode_cycle_kind(b.in_flight_kind);
+        let size = decode_size(b.in_flight_size);
+        let privileged = ArmMeta::from_fc(b.in_flight_fc).is_none_or(|meta| meta.privileged);
+        let target = self.bus.classify_target(b.in_flight_addr, kind.is_write());
+        let (data, status) = self.bus.apply_cpu_transfer(CpuTransfer {
+            kind,
+            size,
+            addr: b.in_flight_addr,
+            data: b.in_flight_data,
+            privileged,
+            effect_tick: b.in_flight_effect,
+            cycle_end: b.in_flight_end,
+        });
+        self.bus.board.in_flight_active = false;
+
+        if Self::OBSERVED {
+            let observed_data = if kind.is_write() {
+                b.in_flight_data
+            } else {
+                data
+            };
+            self.run.event(
+                ARM_MASTER_ID,
+                &Event::Cycle {
+                    seq,
+                    target: target as u16,
+                    kind,
+                    addr: b.in_flight_addr,
+                    data: observed_data,
+                    status,
+                    request: b.in_flight_grant,
+                    grant: b.in_flight_grant,
+                    effect: b.in_flight_effect,
+                    end: b.in_flight_end,
+                },
+            );
+        }
+
+        Finish::Done(Cycle {
+            grant: b.in_flight_grant,
+            sample: SampleAt::At(b.in_flight_effect),
+            effect: b.in_flight_effect,
+            end: b.in_flight_end,
+            data,
+            status,
+        })
+    }
+
+    fn charge(&mut self, clocks: u16) -> u32 {
+        self.bus.board.last_cycle_internal = true;
+        let ticks = u64::from(clocks).saturating_mul(self.bus.arm_period);
+        u32::try_from(ticks).unwrap_or(u32::MAX)
+    }
+
+    fn until(&self) -> u64 {
+        self.horizon
+    }
+
+    fn granted(&self, _master: MasterId, seq: u32) -> bool {
+        self.bus.board.in_flight_active && self.bus.board.in_flight_seq == seq
+    }
+
+    fn abandon(&mut self, _master: MasterId, at: u64) -> u64 {
+        self.bus.board.in_flight_active = false;
+        self.bus.board.last_cycle_internal = false;
+        self.bus.board.reset_pending_arm = false;
+        self.bus.board.arm_reset_held = true;
+        at
+    }
+
+    fn dismiss(&mut self, _master: MasterId, _at: u64) {
+        self.bus.board.reset_pending_arm = false;
+    }
+
+    fn exit_reset(&mut self, _master: MasterId, _at: u64) {
+        self.bus.board.arm_reset_held = false;
+    }
+
+    fn boundary(&mut self, master: MasterId, at: u64, handler: Option<u32>, commit: u64) {
+        if Self::OBSERVED {
+            let event = match handler {
+                Some(pc) => ProbeEvent::HandlerEntry { master, pc, at },
+                None => ProbeEvent::InsnEnd { master, at },
+            };
+            self.run.probe_committed(&event, Some(commit));
+        }
+    }
+
+    fn probe(&mut self, event: &ProbeEvent) {
+        if Self::OBSERVED {
+            self.run.probe(event);
+        }
+    }
+
+    fn completed_probe(&mut self, event: ProbeEvent, _status: CycleStatus) {
+        if Self::ACCESS_PROBES {
+            self.run.probe(&event);
+        }
+    }
+}
+
+const fn decode_cycle_kind(raw: u8) -> CycleKind {
+    match raw {
+        1 => CycleKind::Write,
+        2 => CycleKind::Fetch,
+        6 => CycleKind::RmwRead,
+        7 => CycleKind::RmwWrite,
+        _ => CycleKind::Read,
+    }
+}
+
+const fn decode_size(raw: u8) -> Size {
+    match raw {
+        1 => Size::Byte,
+        _ => Size::Long,
+    }
+}
+
+impl Composition for Tdo {
+    type Machine = TdoMachine;
+    const REFERENCE_DOMAIN: DomainId = DomainId::Tdo;
+
+    fn table(kind: TableKind) -> &'static ResourceTable {
+        match kind {
+            TableKind::Fast | TableKind::Exact => &TABLE,
+            TableKind::Audit => &AUDIT_TABLE,
+        }
+    }
+
+    fn reference_bounds(machine: &TdoMachine, from: Time, target: Time) -> Option<(u64, u64)> {
+        machine.bus.timebase.reference_bounds(from, target)
+    }
+
+    fn scalar_seed(machine: &TdoMachine) -> TdoScalars {
+        machine.scalars()
+    }
+
+    fn run<X: Exec>(machine: &mut TdoMachine, run: &mut Execution<'_, X>, from: u64) {
+        machine.run_loop(run, from);
+    }
+}
+
+impl System<Tdo> {
+    /// Powers on a 3DO system with validated `firmware` and `config`.
+    ///
+    /// # Errors
+    /// Returns [`TdoBootError::State`] if the state container rejects the layout.
+    pub fn tdo_power_on(
+        config: TdoConfig,
+        firmware: TdoFirmware,
+        instance: NonZeroU64,
+    ) -> Result<Self, TdoBootError> {
+        let parameters = TdoParameters::new(config, &firmware);
+        let identity = MachineIdentity {
+            fingerprint: parameters.fingerprint(),
+            behaviour_epoch: BEHAVIOUR_EPOCH,
+            tables: TABLE.fingerprint(),
+            continuations: &[],
+            host_event_capacity: 0,
+        };
+        let machine = TdoMachine {
+            arm: Arm60::new(TdoMachine::arm_config()),
+            bus: TdoBus::power_on(config, firmware),
+            parameters,
+        };
+        let mut synced = Synced::new(machine, instance, &identity).map_err(TdoBootError::State)?;
+        synced.set_cut(Time::tdo(0));
+        Ok(Self::new(synced))
+    }
+
+    /// Returns the live ARM60 scalar state (registers, CPSR, SPSRs, pipeline).
+    #[must_use]
+    pub const fn tdo_registers(&self) -> &Arm60State {
+        self.machine.sys.arm.state()
+    }
+
+    /// Side-effect-free big-endian aligned word peek across the 3DO address map.
+    #[must_use]
+    pub fn tdo_peek_word(&self, addr: u32) -> u32 {
+        self.machine.sys.bus.peek_word(addr)
+    }
+
+    /// Side-effect-free byte peek across the 3DO address map.
+    #[must_use]
+    pub fn tdo_peek_byte(&self, addr: u32) -> u8 {
+        self.machine.sys.bus.peek_byte(addr)
+    }
+
+    /// Returns whether the guest has reached first video setup (non-zero VDL
+    /// head pointer at `MADAM 0x0580`, `MCTL` video DMA enabled, or non-zero
+    /// `VINT0`/`VINT1` with video/CLUT DMA enabled).
+    #[must_use]
+    pub const fn tdo_video_setup_reached(&self) -> bool {
+        self.machine.sys.bus.board.video_setup_reached
+    }
+
+    /// Returns `(configuration_fingerprint, behaviour_epoch, schema_digest)`.
+    #[must_use]
+    pub const fn tdo_state_identity(&self) -> ([u8; 16], u32, u64) {
+        (
+            self.machine.configuration_fingerprint(),
+            self.machine.behaviour_epoch(),
+            self.machine.schema_digest(),
+        )
+    }
+
+    /// Returns the construction-bound 3DO configuration.
+    #[must_use]
+    pub const fn tdo_config(&self) -> TdoConfig {
+        self.machine.sys.bus.config
+    }
+
+    /// Returns the resolved integer timebase grid.
+    #[must_use]
+    pub const fn tdo_timebase(&self) -> TdoTimebase {
+        self.machine.sys.bus.timebase
+    }
+
+    /// Passive read-only view of MADAM.
+    #[must_use]
+    pub const fn tdo_madam(&self) -> &Madam {
+        &self.machine.sys.bus.madam
+    }
+
+    /// Passive read-only view of CLIO.
+    #[must_use]
+    pub const fn tdo_clio(&self) -> &Clio {
+        &self.machine.sys.bus.clio
+    }
+
+    /// Returns whether the reset ROM overlay is currently active.
+    #[must_use]
+    pub const fn tdo_overlay_active(&self) -> bool {
+        self.machine.sys.bus.board.overlay_active
+    }
+
+    /// Passive read-only view of 2 MiB DRAM.
+    #[must_use]
+    pub fn tdo_dram(&self) -> &[u8] {
+        self.machine.sys.bus.dram.bytes()
+    }
+
+    /// Passive read-only view of 1 MiB VRAM.
+    #[must_use]
+    pub fn tdo_vram(&self) -> &[u8] {
+        self.machine.sys.bus.vram.bytes()
+    }
+
+    /// Passive read-only view of 32 KiB NVRAM.
+    #[must_use]
+    pub fn tdo_nvram(&self) -> &[u8] {
+        self.machine.sys.bus.nvram.bytes()
+    }
+}

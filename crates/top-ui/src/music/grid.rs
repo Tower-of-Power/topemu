@@ -83,6 +83,8 @@ impl Music {
                 ("Atari 2600 PAL", System::A2600, RenderProfile::A2600Pal),
                 ("Atari Lynx II", System::Lynx, RenderProfile::Lynx2V1),
                 ("Atari Lynx I", System::Lynx, RenderProfile::Lynx1V1),
+                ("Game Boy (DMG)", System::Gb, RenderProfile::GbDmg),
+                ("Game Boy Color", System::Gb, RenderProfile::GbCgb),
             ] {
                 if ui.button(label).clicked() {
                     self.replace(
@@ -962,6 +964,7 @@ fn tree_label(row: &TreeRow, song: &top_music::Song) -> String {
                 Instrument::Rhythm(_) => "Rhythm",
                 Instrument::Tia(_) => "TIA",
                 Instrument::Lynx(_) => "Lynx",
+                Instrument::Gb(_) => "GB",
             };
             super::inspector::instrument_name(song, *id).map_or_else(
                 || format!("    {:02X}  {kind}", id.0),

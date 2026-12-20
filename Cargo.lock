@@ -3291,6 +3291,7 @@ dependencies = [
  "top-bus",
  "top-cart",
  "top-cheats",
+ "top-clio",
  "top-gb-apu",
  "top-gb-ppu",
  "top-io",
@@ -3298,6 +3299,7 @@ dependencies = [
  "top-lspc",
  "top-m68000",
  "top-m92",
+ "top-madam",
  "top-md",
  "top-mikey",
  "top-mmi-synth",
@@ -3476,6 +3478,11 @@ version = "0.1.0"
 [[package]]
 name = "top-madam"
 version = "0.1.0"
+dependencies = [
+ "top-bus",
+ "top-state",
+ "top-time",
+]
 
 [[package]]
 name = "top-md"
@@ -3514,6 +3521,7 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "toml 0.9.12+spec-1.1.0",
+ "top-gb-apu",
  "top-ngp",
  "top-sound-rig",
 ]
@@ -3753,6 +3761,7 @@ name = "top-sound-rig"
 version = "0.1.0"
 dependencies = [
  "top-audio",
+ "top-gb-apu",
  "top-mikey",
  "top-ngp",
  "top-opn2",

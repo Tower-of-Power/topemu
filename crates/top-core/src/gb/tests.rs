@@ -721,7 +721,7 @@ fn official_boot_rom_resolution_rejects_wrong_length_or_digest() {
     assert_eq!(
         System::gb_power_on(
             GbConfig {
-                profile: GbProfile::CgbE,
+                profile: GbProfile::Sgb,
                 seed: 1,
                 boot: BootSource::DeterministicHandover,
             },
@@ -730,7 +730,7 @@ fn official_boot_rom_resolution_rejects_wrong_length_or_digest() {
             INSTANCE,
         )
         .err(),
-        Some(GbPowerOnError::UnsupportedProfile(GbProfile::CgbE))
+        Some(GbPowerOnError::UnsupportedProfile(GbProfile::Sgb))
     );
 }
 
@@ -1327,4 +1327,324 @@ fn savestate_mid_line_and_mid_dma_roundtrip_and_hostile_rejection() {
         Err(SubmitError::Invalid)
     );
     assert_eq!(hash_state(&mut check), before_hash);
+}
+
+// ===========================================================================
+// 10. Game Boy Color (CGB1 #795): Double Speed, Banks, Palettes, HDMA, KEY0
+// ===========================================================================
+
+/// Build a 32 KiB synthetic CGB ROM (`$0143 = cgb_flag`) placing `code` at `$0150`.
+fn make_cgb_rom(code: &[u8], cgb_flag: u8) -> Box<[u8]> {
+    let mut rom = make_rom(code, 0x00, 0x00, 0x01);
+    rom[0x0143] = cgb_flag;
+    rom
+}
+
+fn boot_cgb(profile: GbProfile, code: &[u8], cgb_flag: u8) -> System<Gb> {
+    System::gb_power_on(
+        GbConfig::cgb_with_profile(profile),
+        make_cgb_rom(code, cgb_flag),
+        None,
+        INSTANCE,
+    )
+    .unwrap()
+}
+
+#[test]
+fn cgb_speed_switch_key1_stop_pause_and_double_speed_rates() {
+    // Deselect P1 ($30 -> W=0), clear IE, arm KEY1 ($01), execute STOP 00,
+    // then increment B in a tight loop (`inc b; jr -3` = 4 M-cycles/iter).
+    let code: &[u8] = &[
+        0xaf, // xor a
+        0xe0, 0xff, // ldh [$ffff], a (IE=0 -> P=0 -> 131,080 T pause)
+        0x3e, 0x30, // ld a, $30
+        0xe0, 0x00, // ldh [$ff00], a (P1=$30 -> W=0)
+        0x3e, 0x01, // ld a, $01
+        0xe0, 0x4d, // ldh [$ff4d], a (arm KEY1)
+        0x10, 0x00, // stop 0
+        0x04, // inc b
+        0x18, 0xfd, // jr -3
+    ];
+    let mut sys = boot_cgb(GbProfile::CgbE, code, 0xc0);
+    assert!(!sys.gb_board().double_speed);
+    assert_eq!(sys.gb_peek(0xff4d), 0x7e);
+
+    // Run into the middle of the 131,080 double-speed T-cycle pause (262,160 Gb ticks).
+    run_to(&mut sys, 20_000);
+    assert!(sys.gb_board().double_speed);
+    assert!(sys.gb_ppu().cgb.double_speed);
+    assert!(!sys.gb_board().key1_arm);
+    assert_eq!(sys.gb_peek(0xff4d), 0xfe);
+    assert!(sys.gb_board().speed_switch_until > 20_000);
+    assert_eq!(sys.gb_timer().div_counter, 0);
+    assert_eq!(sys.gb_registers().b, 0);
+
+    // Savestate round-trip mid-speed-switch-pause must validate and match unbroken run!
+    let snap = encode_positional(&sys);
+    let mut restored = boot_cgb(GbProfile::CgbE, code, 0xc0);
+    restored
+        .gb_decode(&snap, &mut restored.state_scratch())
+        .unwrap();
+
+    // Advance past pause end (~262,500) + 320 double-speed ticks (10 loop iters * 32 ticks).
+    let resume = sys.gb_board().speed_switch_until;
+    run_to(&mut sys, resume + 320);
+    run_to(&mut restored, resume + 320);
+    assert_eq!(hash_state(&mut sys), hash_state(&mut restored));
+    assert_eq!(sys.gb_board().speed_switch_until, 0);
+    // Double speed executes 4-M-cycle loop in 32 Gb ticks (10 iterations in 320 ticks)!
+    assert_eq!(sys.gb_registers().b, 10);
+
+    // With pending IRQ (IE & IF != 0), STOP switches speed with ZERO pause and consumes 1 byte!
+    let fast_code: &[u8] = &[
+        0x3e, 0x01, // ld a, $01
+        0xe0, 0x0f, // ldh [$ff0f], a (IF=1)
+        0xe0, 0xff, // ldh [$ffff], a (IE=1 -> P=1 -> no pause!)
+        0x3e, 0x30, // ld a, $30
+        0xe0, 0x00, // ldh [$ff00], a (P1=$30 -> W=0)
+        0x3e, 0x01, // ld a, $01
+        0xe0, 0x4d, // ldh [$ff4d], a (arm KEY1)
+        0x10, // stop (1 byte consumed when P=1!)
+        0x04, // inc b (executed immediately!)
+        0x18, 0xfe, // jr -2
+    ];
+    let mut fast = boot_cgb(GbProfile::CgbE, fast_code, 0xc0);
+    run_to(&mut fast, 600);
+    assert!(fast.gb_board().double_speed);
+    assert_eq!(fast.gb_board().speed_switch_until, 0);
+    assert_eq!(fast.gb_registers().b, 1);
+}
+
+#[test]
+fn cgb_vbk_svbk_banking_and_echo_ram_mirroring() {
+    let code: &[u8] = &[
+        0xaf, // xor a
+        0xe0, 0x40, // ldh [$ff40], a (LCD off for free VRAM access)
+        // VRAM bank 0 ($8000) = $11, bank 1 ($8000) = $22.
+        0xe0, 0x4f, // VBK = 0
+        0x3e, 0x11, 0xea, 0x00, 0x80, // [$8000] = $11
+        0x3e, 0x01, 0xe0, 0x4f, // VBK = 1
+        0x3e, 0x22, 0xea, 0x00, 0x80, // [$8000] = $22
+        // WRAM bank 0 ($C000) = $A0, SVBK=0 -> bank 1 ($D000) = $A1,
+        // SVBK=3 ($D000) = $A3, echo write $F001 = $B3 (lands in bank 3 $D001!),
+        // echo write $E001 = $B0 (lands in bank 0 $C001!).
+        0x3e, 0xa0, 0xea, 0x00, 0xc0, // [$C000] = $A0
+        0xaf, 0xe0, 0x70, // SVBK = 0 (reads $F8, maps bank 1!)
+        0x3e, 0xa1, 0xea, 0x00, 0xd0, // [$D000] (bank 1) = $A1
+        0x3e, 0x03, 0xe0, 0x70, // SVBK = 3
+        0x3e, 0xa3, 0xea, 0x00, 0xd0, // [$D000] (bank 3) = $A3
+        0x3e, 0xb3, 0xea, 0x01, 0xf0, // echo [$F001] -> bank 3 [$D001] = $B3
+        0x3e, 0xb0, 0xea, 0x01, 0xe0, // echo [$E001] -> bank 0 [$C001] = $B0
+        0x18, 0xfe, // jr -2
+    ];
+    let mut sys = boot_cgb(GbProfile::CgbE, code, 0xc0);
+    assert_eq!(sys.gb_vram().len(), 16_384);
+    assert_eq!(sys.gb_wram().len(), 32_768);
+    run_to(&mut sys, 2000);
+
+    assert_eq!(sys.gb_peek(0xff4f), 0xff); // VBK = 1
+    assert_eq!(sys.gb_peek(0xff70), 0xfb); // SVBK = 3 ($F8 | 3)
+    assert_eq!(sys.gb_vram()[0x0000], 0x11);
+    assert_eq!(sys.gb_vram()[0x2000], 0x22);
+    assert_eq!(sys.gb_wram()[0x0000], 0xa0);
+    assert_eq!(sys.gb_wram()[0x0001], 0xb0);
+    assert_eq!(sys.gb_wram()[0x1000], 0xa1); // SVBK=0 mapped to bank 1!
+    assert_eq!(sys.gb_wram()[0x3000], 0xa3);
+    assert_eq!(sys.gb_wram()[0x3001], 0xb3);
+}
+
+#[test]
+fn cgb_gdma_transfer_timing_wrap_and_hdma_hblank_cancel_lcd_off() {
+    // 1. GDMA: LCD off, write 32 bytes to WRAM $C000..$C020, VBK=1, GDMA 2 blocks to $8100.
+    let gdma_code: &[u8] = &[
+        0xaf, 0xe0, 0x40, // LCD off
+        0x3e, 0x5a, 0xea, 0x00, 0xc0, // [$C000] = $5A
+        0x3e, 0xa5, 0xea, 0x1f, 0xc0, // [$C01F] = $A5
+        0x3e, 0x01, 0xe0, 0x4f, // VBK = 1
+        0x3e, 0xc0, 0xe0, 0x51, // HDMA1 = $C0
+        0x3e, 0x0f, 0xe0, 0x52, // HDMA2 = $0F (masked to $00!)
+        0x3e, 0x81, 0xe0, 0x53, // HDMA3 = $81
+        0x3e, 0x0f, 0xe0, 0x54, // HDMA4 = $0F (masked to $00!)
+        0x3e, 0x01, 0xe0, 0x55, // HDMA5 = $01 (GDMA, 2 blocks = 32 bytes)
+        0x04, // inc b (runs after GDMA releases CPU!)
+        0x18, 0xfe, // jr -2
+    ];
+    let mut sys = boot_cgb(GbProfile::CgbE, gdma_code, 0xc0);
+    run_to(&mut sys, 2500);
+    assert_eq!(sys.gb_registers().b, 1);
+    assert_eq!(sys.gb_peek(0xff55), 0xff); // idle & complete
+    assert_eq!(sys.gb_vram()[0x2100], 0x5a);
+    assert_eq!(sys.gb_vram()[0x211f], 0xa5);
+
+    // 2. Destination 16-bit counter wrap ($FFF0 + 2 blocks stops after 16 bytes with FF55=$FF).
+    let wrap_code: &[u8] = &[
+        0xaf, 0xe0, 0x40, // LCD off
+        0x3e, 0x77, 0xea, 0x00, 0xc0, // [$C000] = $77
+        0x3e, 0x88, 0xea, 0x10, 0xc0, // [$C010] = $88 (must NOT copy after wrap!)
+        0x3e, 0xc0, 0xe0, 0x51, 0xaf, 0xe0, 0x52, // src = $C000
+        0x3e, 0xff, 0xe0, 0x53, 0x3e, 0xf0, 0xe0, 0x54, // dst = $FFF0 (effective $9FF0)
+        0x3e, 0x03, 0xe0, 0x55, // GDMA 4 blocks (wraps after 1 block!)
+        0x18, 0xfe,
+    ];
+    let mut wrap = boot_cgb(GbProfile::CgbE, wrap_code, 0xc0);
+    run_to(&mut wrap, 2500);
+    assert_eq!(wrap.gb_peek(0xff55), 0xff);
+    assert_eq!(wrap.gb_vram()[0x1ff0], 0x77);
+    assert_ne!(wrap.gb_vram()[0x0000], 0x88);
+
+    // 3. HDMA armed in VBlank runs 1 block on first visible HBlank, then cancels on bit-7-clear write!
+    let hdma_code: &[u8] = &[
+        0x3e, 0x33, 0xea, 0x00, 0xc0, // [$C000] = $33
+        0x3e, 0x44, 0xea, 0x10, 0xc0, // [$C010] = $44
+        0x3e, 0xc0, 0xe0, 0x51, 0xaf, 0xe0, 0x52, // src = $C000
+        0x3e, 0x82, 0xe0, 0x53, 0xaf, 0xe0, 0x54, // dst = $8200
+        0x3e, 0x83, 0xe0,
+        0x55, // HDMA 4 blocks (starts in VBlank LY=144 -> waits for line 0 HBlank)
+        0x18, 0xfe,
+    ];
+    let mut hdma = boot_cgb(GbProfile::CgbE, hdma_code, 0xc0);
+    // Right after arming in VBlank (still line 144): armed with 4 blocks remaining ($03), no bytes copied yet!
+    run_to(&mut hdma, 1000);
+    assert_eq!(hdma.gb_peek(0xff55), 0x03);
+    assert_eq!(hdma.gb_vram()[0x0200], 0x00);
+
+    // Advance across VBlank into line 1 (11 lines = ~20,064 ticks): line 0 HBlank transferred 1 block!
+    run_to(&mut hdma, 11 * LINE);
+    assert_eq!(hdma.gb_vram()[0x0200], 0x33);
+    assert_eq!(hdma.gb_vram()[0x0210], 0x00); // block 2 waits for line 1 HBlank
+    assert_eq!(hdma.gb_peek(0xff55), 0x02); // 3 blocks left
+
+    // Mid-armed HDMA savestate round-trip matches unbroken continuation across next HBlank!
+    let hdma_snap = encode_positional(&hdma);
+    let mut hdma_restored = boot_cgb(GbProfile::CgbE, hdma_code, 0xc0);
+    hdma_restored
+        .gb_decode(&hdma_snap, &mut hdma_restored.state_scratch())
+        .unwrap();
+    run_to(&mut hdma, 12 * LINE);
+    run_to(&mut hdma_restored, 12 * LINE);
+    assert_eq!(hash_state(&mut hdma), hash_state(&mut hdma_restored));
+    assert_eq!(hdma.gb_vram()[0x0210], 0x44);
+
+    // HDMA cancel via bit-7-clear write sets FF55 = 0x80 | (written & 0x7f) without running GDMA.
+    let cancel_code: &[u8] = &[
+        0x3e, 0xc0, 0xe0, 0x51, 0xaf, 0xe0, 0x52, 0x3e, 0x82, 0xe0, 0x53, 0xaf, 0xe0, 0x54, 0x3e,
+        0x85, 0xe0, 0x55, // arm 6 HDMA blocks in VBlank
+        0x3e, 0x12, 0xe0, 0x55, // cancel with low bits $12 -> FF55 reads $92!
+        0x18, 0xfe,
+    ];
+    let mut cancel = boot_cgb(GbProfile::CgbE, cancel_code, 0xc0);
+    run_to(&mut cancel, 1200);
+    assert_eq!(cancel.gb_peek(0xff55), 0x92);
+    assert!(!cancel.gb_dma().vram.hdma_armed);
+}
+
+#[test]
+fn cgb_boot_overlay_key0_dmg_compat_lock_and_profile_registers() {
+    // Project-authored 2,304-byte CGB test boot stub (zero copyrighted bytes):
+    // $0000 jumps to $0200 (testing the split $0200-$08FF boot window), populates BG0 CRAM,
+    // selects DMG-compat KEY0=$04 and OPRI=$01, jumps back to $00FE (`ldh [$ff50], a`).
+    let mut boot_rom = vec![0x00_u8; COLOR_BOOT_LEN];
+    boot_rom[0x0000..0x0003].copy_from_slice(&[0xc3, 0x00, 0x02]); // jp $0200
+    let stub_body: &[u8] = &[
+        0x3e, 0x04, 0xe0, 0x4c, // KEY0 = $04 (DMG compat)
+        0x3e, 0x01, 0xe0, 0x6c, // OPRI = $01 (coord priority)
+        // Populate BG0 palette while boot overlay is still open (allowed after KEY0=$04!).
+        0x3e, 0x80, 0xe0, 0x68, // BCPS = $80 (auto-inc)
+        0x3e, 0x1f, 0xe0, 0x69, // colour 0 lo = $1F (red RGB555)
+        0x3e, 0x00, 0xe0, 0x69, // colour 0 hi = $00
+        0x3e, 0x11, // A = $11
+        0xc3, 0xfe, 0x00, // jp $00FE
+    ];
+    boot_rom[0x0200..0x0200 + stub_body.len()].copy_from_slice(stub_body);
+    boot_rom[0x00fe] = 0xe0; // ldh [$ff50], a
+    boot_rom[0x00ff] = 0x50;
+
+    // Cartridge code at $0150 tries to unlock KEY0 ($00), write VBK ($01), write BCPD ($FF), and write OPRI ($00).
+    let cart_code: &[u8] = &[
+        0xaf, 0xe0, 0x4c, // KEY0 = $00 (MUST be ignored after $FF50 lock!)
+        0x3e, 0x01, 0xe0, 0x4f, // VBK = $01 (MUST be ignored in compat!)
+        0x3e, 0x80, 0xe0, 0x68, // BCPS = $80
+        0x3e, 0xff, 0xe0, 0x69, // BCPD = $FF (MUST be ignored without increment!)
+        0xaf, 0xe0, 0x6c, // OPRI = $00 (MUST be discarded in compat!)
+        0x18, 0xfe,
+    ];
+    let mut sys = System::gb_power_on(
+        GbConfig {
+            profile: GbProfile::CgbE,
+            seed: 7,
+            boot: BootSource::TestStub(boot_rom.into_boxed_slice()),
+        },
+        make_cgb_rom(cart_code, 0x00),
+        None,
+        INSTANCE,
+    )
+    .unwrap();
+    run_to(&mut sys, 2500);
+
+    assert!(!sys.gb_board().boot_overlay);
+    assert!(sys.gb_ppu().cgb.boot_locked);
+    assert!(!sys.gb_ppu().cgb.cgb_native);
+    assert!(sys.gb_ppu().cgb.opri_coord);
+    assert_eq!(sys.gb_ppu().cgb.bg_color(0, 0), 0x001f); // boot palette survived!
+    assert_eq!(sys.gb_peek(0xff68), 0xc0); // BCPD write did NOT increment BCPS!
+    assert_eq!(sys.gb_peek(0xff69), 0xff); // BCPD reads $FF in compat!
+    assert_eq!(sys.gb_peek(0xff4f), 0xfe); // VBK stayed 0!
+    assert_eq!(sys.gb_peek(0xff6c), 0xff); // OPRI stayed 1!
+    assert_eq!(sys.gb_peek(0xff70), 0xff); // SVBK reads $FF in compat!
+    assert_eq!(sys.gb_peek(0xff4d), 0xff); // KEY1 reads $FF in compat!
+    assert_eq!(sys.gb_peek(0xff56), 0xff); // RP reads $FF in compat!
+
+    // Verify revision-specific RP ($FF56), scratch ($FF72-$FF75), AGB native B=1, and $FEA0-$FEFF!
+    let cgb_e = boot_cgb(GbProfile::CgbE, &[0x18, 0xfe], 0xc0);
+    assert_eq!(cgb_e.gb_peek(0xff56), 0x2e); // CGB-E bit 4 low!
+    assert_eq!(cgb_e.gb_peek(0xfea5), 0xaa); // CGB-E prohibited high-nibble repeat!
+    assert_eq!(cgb_e.gb_peek(0xff75), 0x8f);
+
+    let cgb_c = boot_cgb(GbProfile::CgbC, &[0x18, 0xfe], 0xc0);
+    assert_eq!(cgb_c.gb_peek(0xff56), 0x3e); // CGB-C bit 4 high!
+
+    let agb = boot_cgb(GbProfile::Agb, &[0x18, 0xfe], 0xc0);
+    assert_eq!(agb.gb_registers().a, 0x11);
+    assert_eq!(agb.gb_registers().b, 0x01); // GBA detection flag!
+    assert_eq!(agb.gb_registers().f, 0x00);
+    assert_eq!(agb.gb_peek(0xff56), 0x3e);
+    assert_eq!(agb.gb_peek(0xfeb3), 0xbb);
+}
+
+#[test]
+fn cgb_split_bus_oam_dma_and_serial_fast_clock() {
+    // On CGB native: SC=$83 selects fast internal clock (16 T-cycles/bit -> 128 T-cycles = 512 Gb ticks),
+    // and SC reads $7D after completion (bit 1 clear on $81 write, bit 1 set on $83 -> $7F).
+    let code: &[u8] = &[
+        0x3e, 0xa5, 0xe0, 0x01, // SB = $A5
+        0x3e, 0x83, 0xe0, 0x02, // SC = $83 (arm + CGB fast internal clock!)
+        0x18, 0xfe,
+    ];
+    let mut sys = boot_cgb(GbProfile::CgbE, code, 0xc0);
+    run_to(&mut sys, 1200);
+    assert_eq!(sys.gb_serial().last_completed_tx, 0xa5);
+    assert_eq!(sys.gb_peek(0xff01), 0xff); // disconnected port shifts in ones
+    assert_eq!(sys.gb_peek(0xff02), 0x7f); // completed, fast bit still set
+    assert_ne!(sys.gb_board().if_reg & 0x08, 0); // IF.3 serial IRQ raised!
+
+    // CGB split bus arbitration during WRAM-source OAM DMA leaves cartridge ROM free!
+    let mut strobe = sys.gb_arbitration_strobe();
+    strobe.oam_dma_transferring = true;
+    strobe.oam_dma_next_source = 0xc010;
+    strobe.oam_dma_source_bus_addr = 0xc00f;
+    assert_eq!(
+        cpu_access(&strobe, Kind::Read, 0x0150),
+        CpuAccessDecision::Grant
+    );
+    assert_eq!(
+        cpu_access(&strobe, Kind::Read, 0xc050),
+        CpuAccessDecision::ReadAt(0xc00f)
+    );
+    // During cart-source OAM DMA, CGB WRAM access uses the WRAM alias formula!
+    strobe.oam_dma_next_source = 0x1010;
+    strobe.oam_dma_source_bus_addr = 0x100f;
+    assert_eq!(
+        cpu_access(&strobe, Kind::Read, 0xc123),
+        CpuAccessDecision::ReadAt(0xd123)
+    );
 }

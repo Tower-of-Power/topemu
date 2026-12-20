@@ -201,4 +201,12 @@
 47424354 1 a22c65306d62473f
 # GBCT v2 adds tier-2 mapper state (HuC1/HuC3/TAMA5/MBC6/MMM01/unlicensed). Pin its digest in the consolidated M-GB check.
 534e4553 1 5a2b53bb714f48ee
-# SNES v2 adds the APU continuation, ARAM, HDMA, and raster witness. Pin its digest in the consolidated M-SNES check.
+# SNES v2 adds the APU continuation, ARAM, HDMA, raster witness, and PPU2 state. Pin its digest in the consolidated M-SNES check.
+
+# 3DO Interactive Multiplayer (ADR-0026 CORE1, #590)
+54444f42 1 dfb6bff80b5150d0
+41524d36 1 7b882cf78d4fc8ee
+4d414441 1 fe24d264395ccb91
+434c494f 1 1679fef72e1a9df0
+54584253 1 6add0629081afee9
+54445256 1 c0c04f7e43c77b19

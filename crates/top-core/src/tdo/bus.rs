@@ -1,0 +1,678 @@
+// SPDX-License-Identifier: MPL-2.0
+//! 3DO board decode, physical memory blocks (`DRAM`, `VRAM`, `NVRAM`), and
+//! MMIO / XBUS / abort routing (ADR-0026, `board.rs`).
+
+use top_bus::{
+    CycleKind, CycleStatus, Size,
+    arm::{ArmEndian, extract_read},
+};
+use top_clio::{Clio, ClioReadOutcome, ClioWriteOutcome};
+use top_madam::{Madam, MadamBusRegion, abort, mctl};
+use top_state::{MemBlock, MemClass, MemId, Pod, StateError};
+use top_time::TdoTimebase;
+
+use super::{
+    config::{TdoConfig, TdoFirmware},
+    xbus::{EmptyDrive, XbusFabric, XbusFault},
+};
+
+/// Fitted retail DRAM size (2 MiB, two 1 MiB sets).
+pub const DRAM_LEN: usize = 2 * 1024 * 1024;
+/// Fitted retail VRAM size (1 MiB, one set).
+pub const VRAM_LEN: usize = 1024 * 1024;
+/// Fitted retail battery-backed SRAM / NVRAM size (32 KiB).
+pub const NVRAM_LEN: usize = 32 * 1024;
+
+/// Unclaimed bus readback fallback (`board.rs` note 4).
+pub const UNCLAIMED_WORD: u32 = 0xBADA_CCE5;
+
+/// Board memory key for 2 MiB DRAM (`TDOB` path `[0, 0, 0, 0]`, key 16).
+pub const DRAM_KEY: u8 = 16;
+/// Board memory key for 1 MiB VRAM (`TDOB` path `[0, 0, 0, 0]`, key 17).
+pub const VRAM_KEY: u8 = 17;
+/// Board memory key for 32 KiB durable NVRAM (`TDOB` path `[0, 0, 0, 0]`, key 18).
+pub const NVRAM_KEY: u8 = 18;
+
+const ANVIL_ROM2_ENABLE: u32 = 1 << 5;
+const CLIO_INT1_PBUS: u32 = 1 << 0;
+
+/// Board-level decode, interrupt, reset, clock-frontier, and in-flight CPU
+/// cycle continuation (`TDOB` chunk, path `[0, 0, 0, 0]`).
+///
+/// Deliberately does NOT implement `Default` (ADR-0007 C6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "Independent board decode, interrupt, reset and cycle latches"
+)]
+pub struct TdoBoardState {
+    #[id(1)]
+    pub overlay_active: bool,
+    #[id(2)]
+    pub video_setup_reached: bool,
+    #[id(3)]
+    pub fiq_line: bool,
+    #[id(4)]
+    pub fiq_since: u64,
+    #[id(5)]
+    pub fiq_edge_id: u64,
+    #[id(6)]
+    pub reset_edge_id: u64,
+    #[id(7)]
+    pub reset_since: u64,
+    #[id(8)]
+    pub reset_released: Option<u64>,
+    #[id(9)]
+    pub pending_soft_reset: bool,
+    #[id(10)]
+    pub soft_reset_clear_dipir: bool,
+    #[id(11)]
+    pub soft_reset_at: u64,
+    #[id(12)]
+    pub b_tick_epoch: u64,
+    #[id(13)]
+    pub dot_epoch: u64,
+    #[id(14)]
+    pub last_cycle_internal: bool,
+    #[id(15)]
+    pub in_flight_active: bool,
+    #[id(16)]
+    pub in_flight_seq: u32,
+    #[id(17)]
+    pub in_flight_kind: u8,
+    #[id(18)]
+    pub in_flight_size: u8,
+    #[id(19)]
+    pub in_flight_addr: u32,
+    #[id(20)]
+    pub in_flight_data: u32,
+    #[id(21)]
+    pub in_flight_fc: u8,
+    #[id(22)]
+    pub in_flight_grant: u64,
+    #[id(23)]
+    pub in_flight_effect: u64,
+    #[id(24)]
+    pub in_flight_end: u64,
+    #[id(25)]
+    pub reset_pending_arm: bool,
+    #[id(26)]
+    pub arm_reset_held: bool,
+}
+
+impl TdoBoardState {
+    /// Cold power-on board scalar state with reset ROM overlay active.
+    #[must_use]
+    pub const fn power_on() -> Self {
+        Self {
+            overlay_active: true,
+            video_setup_reached: false,
+            fiq_line: false,
+            fiq_since: 0,
+            fiq_edge_id: 0,
+            reset_edge_id: 0,
+            reset_since: 0,
+            reset_released: None,
+            pending_soft_reset: false,
+            soft_reset_clear_dipir: false,
+            soft_reset_at: 0,
+            b_tick_epoch: 0,
+            dot_epoch: 0,
+            last_cycle_internal: false,
+            in_flight_active: false,
+            in_flight_seq: 0,
+            in_flight_kind: 0,
+            in_flight_size: 4,
+            in_flight_addr: 0,
+            in_flight_data: 0,
+            in_flight_fc: 0,
+            in_flight_grant: 0,
+            in_flight_effect: 0,
+            in_flight_end: 0,
+            reset_pending_arm: false,
+            arm_reset_held: false,
+        }
+    }
+
+    /// Validates static field ranges independent of cut edge.
+    ///
+    /// # Errors
+    /// Returns [`StateError::InvalidScalar`] if any in-flight or reset field is malformed.
+    pub const fn validate(&self) -> Result<(), StateError> {
+        if self.in_flight_fc > 7 {
+            return Err(StateError::InvalidScalar);
+        }
+        if self.in_flight_active {
+            let valid_kind = matches!(self.in_flight_kind, 0 | 1 | 2 | 6 | 7);
+            let valid_size = matches!(self.in_flight_size, 1 | 4);
+            if !valid_kind
+                || !valid_size
+                || self.in_flight_grant > self.in_flight_effect
+                || self.in_flight_effect > self.in_flight_end
+            {
+                return Err(StateError::InvalidScalar);
+            }
+        }
+        if self.pending_soft_reset && self.soft_reset_at == u64::MAX {
+            return Err(StateError::InvalidScalar);
+        }
+        match self.reset_released {
+            Some(released) if released < self.reset_since || released == u64::MAX => {
+                return Err(StateError::InvalidScalar);
+            }
+            Some(_) | None => {}
+        }
+        Ok(())
+    }
+
+    /// Validates board frontiers against `cut` on `TdoTimebase`.
+    ///
+    /// # Errors
+    /// Returns [`StateError::InvalidScalar`] if any frontier exceeds `cut`.
+    pub const fn validate_cut(&self, cut: u64) -> Result<(), StateError> {
+        if let Err(err) = self.validate() {
+            return Err(err);
+        }
+        if self.b_tick_epoch > cut || self.dot_epoch > cut || self.fiq_since > cut.saturating_add(1)
+        {
+            return Err(StateError::InvalidScalar);
+        }
+        if self.in_flight_active && (self.in_flight_grant > cut || cut > self.in_flight_effect) {
+            return Err(StateError::InvalidScalar);
+        }
+        Ok(())
+    }
+}
+
+/// Parameters of one granted ARM60 bus strobe delivered at `effect_tick`.
+#[derive(Clone, Copy)]
+pub(crate) struct CpuTransfer {
+    pub(crate) kind: CycleKind,
+    pub(crate) size: Size,
+    pub(crate) addr: u32,
+    pub(crate) data: u32,
+    pub(crate) privileged: bool,
+    pub(crate) effect_tick: u64,
+    pub(crate) cycle_end: u64,
+}
+
+/// Decoded board target ID used in observation events.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u16)]
+pub(crate) enum TdoTarget {
+    Dram = 0,
+    Vram = 1,
+    Rom = 2,
+    Nvram = 3,
+    Sport = 4,
+    Madam = 5,
+    Clio = 6,
+    Unclaimed = 7,
+}
+
+/// Complete board device and memory container driven by `TdoMachine`.
+pub(crate) struct TdoBus {
+    pub(crate) board: TdoBoardState,
+    pub(crate) dram: MemBlock,
+    pub(crate) vram: MemBlock,
+    pub(crate) nvram: MemBlock,
+    pub(crate) madam: Madam,
+    pub(crate) clio: Clio,
+    pub(crate) xbus: XbusFabric,
+    pub(crate) drive: EmptyDrive,
+    pub(crate) firmware: TdoFirmware,
+    pub(crate) config: TdoConfig,
+    pub(crate) timebase: TdoTimebase,
+    pub(crate) arm_period: u64,
+    pub(crate) bus_period: u64,
+    pub(crate) dot_period: u64,
+}
+
+impl TdoBus {
+    #[must_use]
+    pub(crate) fn power_on(config: TdoConfig, firmware: TdoFirmware) -> Self {
+        let timebase = TdoTimebase::new(config.profile.standard());
+        let (arm_p, bus_p) = config.multiplier.arm_bus_periods(timebase);
+        let asic = config.profile.asic();
+        Self {
+            board: TdoBoardState::power_on(),
+            dram: MemBlock::new(
+                MemId {
+                    path: [0; 4],
+                    key: DRAM_KEY,
+                },
+                MemClass::Volatile,
+                DRAM_LEN,
+            ),
+            vram: MemBlock::new(
+                MemId {
+                    path: [0; 4],
+                    key: VRAM_KEY,
+                },
+                MemClass::Volatile,
+                VRAM_LEN,
+            ),
+            nvram: MemBlock::new(
+                MemId {
+                    path: [0; 4],
+                    key: NVRAM_KEY,
+                },
+                MemClass::Durable,
+                NVRAM_LEN,
+            ),
+            madam: Madam::power_on(asic.madam_revision()),
+            clio: Clio::power_on(asic.clio_revision(), config.profile.clio_standard()),
+            xbus: XbusFabric::power_on(),
+            drive: EmptyDrive::power_on(),
+            firmware,
+            config,
+            timebase,
+            arm_period: u64::from(arm_p),
+            bus_period: u64::from(bus_p),
+            dot_period: u64::from(timebase.dot()),
+        }
+    }
+
+    #[must_use]
+    pub(crate) const fn anvil_rom2_active(&self) -> bool {
+        self.config.profile.asic().is_anvil()
+            && (self.madam.anvil_feature() & ANVIL_ROM2_ENABLE) != 0
+    }
+
+    #[must_use]
+    pub(crate) fn classify_region(&self, addr: u32, is_write: bool) -> MadamBusRegion {
+        match addr {
+            0x0000_0000..=0x02FF_FFFF => {
+                if !is_write && self.board.overlay_active {
+                    MadamBusRegion::Rom
+                } else {
+                    MadamBusRegion::Ram
+                }
+            }
+            0x0300_0000..=0x030F_FFFF | 0x0600_0000..=0x060F_FFFF => MadamBusRegion::Rom,
+            0x0310_0000..=0x031F_FFFF => MadamBusRegion::SlowBusShort,
+            0x0320_0000..=0x032F_FFFF => {
+                if is_write {
+                    MadamBusRegion::SportWrite
+                } else {
+                    MadamBusRegion::SportRead
+                }
+            }
+            0x0330_0000..=0x0330_07FF => MadamBusRegion::Madam,
+            0x0340_0000..=0x0340_3FFF => MadamBusRegion::Clio,
+            0x0380_0000..=0x038F_FFFF if self.anvil_rom2_active() => MadamBusRegion::Rom,
+            _ => MadamBusRegion::Ram,
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn classify_target(&self, addr: u32, is_write: bool) -> TdoTarget {
+        match addr {
+            0x0000_0000..=0x001F_FFFF => {
+                if !is_write && self.board.overlay_active {
+                    TdoTarget::Rom
+                } else {
+                    TdoTarget::Dram
+                }
+            }
+            0x0020_0000..=0x002F_FFFF => {
+                if !is_write && self.board.overlay_active {
+                    TdoTarget::Rom
+                } else {
+                    TdoTarget::Vram
+                }
+            }
+            0x0030_0000..=0x02FF_FFFF if !is_write && self.board.overlay_active => TdoTarget::Rom,
+            0x0300_0000..=0x030F_FFFF | 0x0600_0000..=0x060F_FFFF => TdoTarget::Rom,
+            0x0314_0000..=0x0317_FFFF => TdoTarget::Nvram,
+            0x0320_0000..=0x032F_FFFF => TdoTarget::Sport,
+            0x0330_0000..=0x0330_07FF => TdoTarget::Madam,
+            0x0340_0000..=0x0340_3FFF => TdoTarget::Clio,
+            0x0380_0000..=0x038F_FFFF if self.anvil_rom2_active() => TdoTarget::Rom,
+            _ => TdoTarget::Unclaimed,
+        }
+    }
+
+    fn read_selected_rom_word(&self, offset: u32) -> u32 {
+        let aligned = (offset & 0x000F_FFFC) as usize;
+        if self.clio.rom2_selected() {
+            self.firmware
+                .rom2()
+                .map_or(0, |bank| read_be_word(bank, aligned))
+        } else {
+            read_be_word(self.firmware.rom1(), aligned)
+        }
+    }
+
+    fn read_rom2_word(&self, offset: u32) -> u32 {
+        let aligned = (offset & 0x000F_FFFC) as usize;
+        self.firmware
+            .rom2()
+            .map_or(0, |bank| read_be_word(bank, aligned))
+    }
+
+    /// Side-effect-free aligned big-endian word peek across the full 3DO map.
+    ///
+    /// Peeking CLIO `CmdStat`/`Data` returns CLIO's latched register view
+    /// rather than the drive FIFO head.
+    #[must_use]
+    pub(crate) fn peek_word(&self, addr: u32) -> u32 {
+        let aligned = addr & !3;
+        match aligned {
+            0x0000_0000..=0x001F_FFFF => {
+                if self.board.overlay_active {
+                    self.read_selected_rom_word(aligned)
+                } else {
+                    read_be_word(self.dram.bytes(), aligned as usize)
+                }
+            }
+            0x0020_0000..=0x002F_FFFF => {
+                if self.board.overlay_active {
+                    self.read_selected_rom_word(aligned)
+                } else {
+                    read_be_word(self.vram.bytes(), (aligned - 0x0020_0000) as usize)
+                }
+            }
+            0x0030_0000..=0x02FF_FFFF => {
+                if self.board.overlay_active {
+                    self.read_selected_rom_word(aligned)
+                } else {
+                    UNCLAIMED_WORD
+                }
+            }
+            0x0300_0000..=0x030F_FFFF | 0x0600_0000..=0x060F_FFFF => {
+                self.read_selected_rom_word(aligned)
+            }
+            0x0314_0000..=0x0317_FFFF => {
+                let idx = ((aligned >> 2) & 0x7FFF) as usize;
+                u32::from(self.nvram.bytes()[idx])
+            }
+            0x0320_0000..=0x032F_FFFF => 0,
+            0x0330_0000..=0x0330_07FF => self.madam.peek_word(aligned & 0x07FC),
+            0x0340_0000..=0x0340_3FFF => {
+                let offset = aligned & 0x3FFC;
+                if (0x0540..=0x057C).contains(&offset) {
+                    let dev_sel = self.clio.peek_word(0x0500).to_le_bytes()[0];
+                    u32::from(self.xbus.peek_poll(&self.drive, dev_sel))
+                } else {
+                    self.clio.peek_word(offset)
+                }
+            }
+            0x0380_0000..=0x038F_FFFF if self.anvil_rom2_active() => self.read_rom2_word(aligned),
+            _ => UNCLAIMED_WORD,
+        }
+    }
+
+    /// Side-effect-free byte peek across the full 3DO map (big-endian lane order).
+    #[must_use]
+    pub(crate) fn peek_byte(&self, addr: u32) -> u8 {
+        let word = self.peek_word(addr);
+        extract_read(word, Size::Byte, addr, ArmEndian::Big).to_le_bytes()[0]
+    }
+
+    /// Executes one granted ARM60 bus strobe at `transfer.effect_tick` (ADR-0026 step 5).
+    ///
+    /// Returns `(data, status)` with `data` right-justified for `Size::Byte` or
+    /// aligned big-endian word for `Size::Long`.
+    pub(crate) fn apply_cpu_transfer(&mut self, transfer: CpuTransfer) -> (u32, CycleStatus) {
+        if transfer.kind.is_write() {
+            let status = self.cpu_write(transfer);
+            (0, status)
+        } else {
+            self.cpu_read(transfer.size, transfer.addr, transfer.privileged)
+        }
+    }
+
+    fn cpu_read(&mut self, size: Size, addr: u32, privileged: bool) -> (u32, CycleStatus) {
+        let aligned = addr & !3;
+        match aligned {
+            0x0000_0000..=0x001F_FFFF => {
+                let word = if self.board.overlay_active {
+                    self.read_selected_rom_word(aligned)
+                } else {
+                    read_be_word(self.dram.bytes(), aligned as usize)
+                };
+                (extract_be(word, size, addr), CycleStatus::Ok)
+            }
+            0x0020_0000..=0x002F_FFFF => {
+                let word = if self.board.overlay_active {
+                    self.read_selected_rom_word(aligned)
+                } else {
+                    read_be_word(self.vram.bytes(), (aligned - 0x0020_0000) as usize)
+                };
+                (extract_be(word, size, addr), CycleStatus::Ok)
+            }
+            0x0030_0000..=0x02FF_FFFF => {
+                let word = if self.board.overlay_active {
+                    self.read_selected_rom_word(aligned)
+                } else {
+                    UNCLAIMED_WORD
+                };
+                (extract_be(word, size, addr), CycleStatus::Ok)
+            }
+            0x0300_0000..=0x030F_FFFF | 0x0600_0000..=0x060F_FFFF => {
+                let word = self.read_selected_rom_word(aligned);
+                (extract_be(word, size, addr), CycleStatus::Ok)
+            }
+            0x0314_0000..=0x0317_FFFF => {
+                let idx = ((aligned >> 2) & 0x7FFF) as usize;
+                let word = u32::from(self.nvram.bytes()[idx]);
+                (extract_be(word, size, addr), CycleStatus::Ok)
+            }
+            0x0320_0000..=0x032F_FFFF => (0, CycleStatus::Ok),
+            0x0330_0000..=0x0330_07FF => {
+                if !privileged {
+                    self.madam.record_abort(abort::USER_MMIO);
+                    return (0, CycleStatus::BusError);
+                }
+                let word = self.madam.read_word(aligned & 0x07FC);
+                (extract_be(word, size, addr), CycleStatus::Ok)
+            }
+            0x0340_0000..=0x0340_3FFF => {
+                if !privileged {
+                    self.madam.record_abort(abort::USER_MMIO);
+                    return (0, CycleStatus::BusError);
+                }
+                match self.clio.read_word(aligned & 0x3FFC) {
+                    ClioReadOutcome::Value(word) => (extract_be(word, size, addr), CycleStatus::Ok),
+                    ClioReadOutcome::Xbus { op, dev_sel } => {
+                        if !self.clio.dipir_allows_read(op, dev_sel) {
+                            self.madam.record_abort(abort::CLIOT);
+                            return (0, CycleStatus::BusError);
+                        }
+                        match self.xbus.cpu_read(&mut self.drive, op, dev_sel) {
+                            Ok(byte) => {
+                                self.clio.set_exint(self.xbus.exint_asserted(&self.drive));
+                                (extract_be(u32::from(byte), size, addr), CycleStatus::Ok)
+                            }
+                            Err(XbusFault::Timeout) => {
+                                self.madam.record_abort(abort::CLIOT);
+                                (0, CycleStatus::BusError)
+                            }
+                        }
+                    }
+                    ClioReadOutcome::Unmapped => {
+                        (extract_be(UNCLAIMED_WORD, size, addr), CycleStatus::Ok)
+                    }
+                }
+            }
+            0x0380_0000..=0x038F_FFFF if self.anvil_rom2_active() => {
+                let word = self.read_rom2_word(aligned);
+                (extract_be(word, size, addr), CycleStatus::Ok)
+            }
+            _ => (extract_be(UNCLAIMED_WORD, size, addr), CycleStatus::Ok),
+        }
+    }
+
+    fn cpu_write(&mut self, transfer: CpuTransfer) -> CycleStatus {
+        let CpuTransfer {
+            size,
+            addr,
+            data,
+            privileged,
+            effect_tick,
+            cycle_end,
+            ..
+        } = transfer;
+        let aligned = addr & !3;
+        match aligned {
+            0x0000_0000..=0x001F_FFFF => {
+                if !privileged && !self.madam.fence_allows_user_write(addr) {
+                    self.madam.record_abort(abort::FENCE);
+                    return CycleStatus::BusError;
+                }
+                // First DRAM store clears the reset ROM shadow AND writes DRAM (board.rs note 1).
+                self.board.overlay_active = false;
+                write_mem(&mut self.dram, addr as usize, size, data);
+                CycleStatus::Ok
+            }
+            0x0020_0000..=0x002F_FFFF => {
+                if !privileged && !self.madam.fence_allows_user_write(addr) {
+                    self.madam.record_abort(abort::FENCE);
+                    return CycleStatus::BusError;
+                }
+                write_mem(&mut self.vram, (addr - 0x0020_0000) as usize, size, data);
+                CycleStatus::Ok
+            }
+            0x0300_0000..=0x030F_FFFF | 0x0600_0000..=0x060F_FFFF => {
+                self.madam.record_abort(abort::ROM_WRITE);
+                CycleStatus::BusError
+            }
+            0x0380_0000..=0x038F_FFFF if self.anvil_rom2_active() => {
+                self.madam.record_abort(abort::ROM_WRITE);
+                CycleStatus::BusError
+            }
+            0x0314_0000..=0x0317_FFFF => {
+                // 32 KiB NVRAM wired on D[7:0] (word lane or byte offset +3; ADR-0026).
+                if size == Size::Long || (addr & 3) == 3 {
+                    let idx = ((aligned >> 2) & 0x7FFF) as usize;
+                    let byte = data.to_le_bytes()[0];
+                    assert!(self.nvram.set(idx, byte));
+                }
+                CycleStatus::Ok
+            }
+            0x0320_0000..=0x032F_FFFF => {
+                // SPORT/SVF CORE1 stub (full SPORT lands in #599).
+                CycleStatus::Ok
+            }
+            0x0330_0000..=0x0330_07FF => self.write_madam(aligned & 0x07FC, size, data, privileged),
+            0x0340_0000..=0x0340_3FFF => self.write_clio(
+                aligned & 0x3FFC,
+                size,
+                data,
+                privileged,
+                effect_tick,
+                cycle_end,
+            ),
+            _ => CycleStatus::Ok,
+        }
+    }
+
+    fn write_madam(&mut self, offset: u32, size: Size, data: u32, privileged: bool) -> CycleStatus {
+        if !privileged {
+            self.madam.record_abort(abort::USER_MMIO);
+            return CycleStatus::BusError;
+        }
+        if size == Size::Byte {
+            self.madam.record_abort(abort::BITE);
+            return CycleStatus::BusError;
+        }
+        self.madam.write_word(offset, data);
+        if offset == 0x0008 && (data & mctl::PBUS_DMA) != 0 {
+            // CORE1 PBUS stub completion (full PBUS lands in #695).
+            self.madam.finish_pbus_stub();
+            self.clio.raise_int1(CLIO_INT1_PBUS);
+        }
+        self.update_video_setup_latch();
+        CycleStatus::Ok
+    }
+
+    fn write_clio(
+        &mut self,
+        offset: u32,
+        size: Size,
+        data: u32,
+        privileged: bool,
+        effect_tick: u64,
+        cycle_end: u64,
+    ) -> CycleStatus {
+        if !privileged {
+            self.madam.record_abort(abort::USER_MMIO);
+            return CycleStatus::BusError;
+        }
+        if size == Size::Byte {
+            self.madam.record_abort(abort::BITE);
+            return CycleStatus::BusError;
+        }
+        match self.clio.write_word(offset, data) {
+            ClioWriteOutcome::SoftReset { clear_dipir } => {
+                self.board.pending_soft_reset = true;
+                self.board.soft_reset_clear_dipir = clear_dipir;
+                self.board.soft_reset_at = cycle_end;
+            }
+            ClioWriteOutcome::Xbus { op, dev_sel } => {
+                if !self.clio.dipir_allows_write(op, dev_sel) {
+                    self.madam.record_abort(abort::CLIOT);
+                    return CycleStatus::BusError;
+                }
+                if self
+                    .xbus
+                    .cpu_write(&mut self.drive, op, dev_sel, effect_tick, self.bus_period)
+                    .is_err()
+                {
+                    self.madam.record_abort(abort::CLIOT);
+                    return CycleStatus::BusError;
+                }
+                self.clio.set_exint(self.xbus.exint_asserted(&self.drive));
+            }
+            ClioWriteOutcome::Done
+            | ClioWriteOutcome::FifoInit(_)
+            | ClioWriteOutcome::DsppReset(_)
+            | ClioWriteOutcome::DsppSemaphore { .. }
+            | ClioWriteOutcome::DsppMemWrite { .. }
+            | ClioWriteOutcome::DsppControl { .. }
+            | ClioWriteOutcome::Unmapped => {}
+        }
+        self.update_video_setup_latch();
+        CycleStatus::Ok
+    }
+
+    /// Deterministic video-setup detection predicate (CORE1 acceptance gate):
+    /// latches `true` once the guest writes a non-zero VDL head pointer
+    /// (`MADAM 0x0580`), enables `MCTL` video DMA (`bit 14`), or programs a
+    /// non-zero `VINT0`/`VINT1` comparator with `MCTL` video or CLUT DMA active.
+    fn update_video_setup_latch(&mut self) {
+        let vdl_head = self.madam.vdl_head() != 0;
+        let video_dma = (self.madam.mctl() & mctl::VIDEO_DMA) != 0;
+        let clut_or_video = (self.madam.mctl() & (mctl::VIDEO_DMA | mctl::CLUT_DMA)) != 0;
+        let vint_set = self.clio.peek_word(0x0008) != 0 || self.clio.peek_word(0x000C) != 0;
+        if vdl_head || video_dma || (vint_set && clut_or_video) {
+            self.board.video_setup_reached = true;
+        }
+    }
+}
+
+fn read_be_word(bytes: &[u8], offset: usize) -> u32 {
+    let chunk: [u8; 4] = bytes[offset..offset + 4]
+        .try_into()
+        .expect("aligned 4-byte slice within backing memory");
+    u32::from_be_bytes(chunk)
+}
+
+fn write_mem(block: &mut MemBlock, addr: usize, size: Size, data: u32) {
+    match size {
+        Size::Byte => {
+            assert!(block.set(addr, data.to_le_bytes()[0]));
+        }
+        Size::Word | Size::Long => {
+            assert!(block.write(addr & !3, &data.to_be_bytes()));
+        }
+    }
+}
+
+const fn extract_be(word: u32, size: Size, addr: u32) -> u32 {
+    match size {
+        Size::Byte => extract_read(word, Size::Byte, addr, ArmEndian::Big),
+        Size::Word | Size::Long => word,
+    }
+}

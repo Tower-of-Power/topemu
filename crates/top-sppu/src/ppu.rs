@@ -11,6 +11,12 @@ use crate::{
 /// Consumer of canonical 32-bit SNES pixel codes emitted at exact master edges.
 pub trait PixelSink {
     fn pixel(&mut self, raster: u16, master: u64, code: u32);
+
+    /// Emit one canonical pixel code with its native master-clock sample period
+    /// (`4` for low-res 256px dots, `2` for hires/pseudo-hires 512px half-dots).
+    fn pixel_with_period(&mut self, raster: u16, master: u64, _period: u32, code: u32) {
+        self.pixel(raster, master, code);
+    }
 }
 
 impl PixelSink for () {
@@ -25,19 +31,39 @@ pub struct TimedWrite {
     pub value: u8,
 }
 
-/// Fetched BG tilemap word, effective vertical coordinate and plane words for
-/// one 8-dot fetch group.
+/// Fetched BG tilemap word, effective vertical scroll, optional OPT horizontal
+/// subtile parity, and up to four character plane words for one 8-dot fetch group.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct BgTileSlot {
     pub map_word: u16,
-    pub eff_y: u16,
-    pub planes: [u16; 2],
+    pub v_scroll: u16,
+    pub opt_h_sub: Option<bool>,
+    pub planes: [u16; 4],
 }
 
 pod_struct!(BgTileSlot {
     1 => map_word: u16,
-    2 => eff_y: u16,
-    3 => planes: [u16; 2],
+    2 => v_scroll: u16,
+    3 => opt_h_sub: Option<bool>,
+    4 => planes: [u16; 4],
+});
+
+/// Held BG pixel sample repeated across a horizontal mosaic block (spec §5).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct MosaicBgSample {
+    pub opaque: bool,
+    pub priority_hi: bool,
+    pub direct_color: bool,
+    pub index: u8,
+    pub palette: u8,
+}
+
+pod_struct!(MosaicBgSample {
+    1 => opaque: bool,
+    2 => priority_hi: bool,
+    3 => direct_color: bool,
+    4 => index: u8,
+    5 => palette: u8,
 });
 
 /// Sampled OAM position and size held between the even read (`H=2k`) and odd
@@ -136,18 +162,36 @@ impl ObjPixel {
     }
 }
 
-/// Prepared pixel staged between composition (`H=x+22` or `H=23` for `x=1`)
-/// and canonical emission at `line_start + 92 + 4*x` (ADR-0028 §5).
+/// Prepared pixel(s) staged between composition (`H=x+22` or `H=23` for `x=1`)
+/// and canonical emission at `line_start + 92 + 4*x` (and `+ 2` for hires main,
+/// ADR-0028 §5).
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct StagedPixel {
     pub v: u16,
     pub x: u8,
     pub code: u32,
+    pub hires_main: Option<u32>,
 }
 
 pod_struct!(StagedPixel {
     1 => v: u16,
     2 => x: u8,
+    3 => code: u32,
+    4 => hires_main: Option<u32>,
+});
+
+/// Odd (main) half-dot of a hires/pseudo-hires pixel staged for emission two
+/// master clocks after its even (sub) half-dot (`line_start + 94 + 4*x`, ADR-0028 §5).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct StagedHalfPixel {
+    pub v: u16,
+    pub h_clock: u16,
+    pub code: u32,
+}
+
+pod_struct!(StagedHalfPixel {
+    1 => v: u16,
+    2 => h_clock: u16,
     3 => code: u32,
 });
 
@@ -230,6 +274,18 @@ pub struct PpuCore {
     pub(crate) obj_next_line: [u16; 256],
     pub(crate) staged_pixel: Option<StagedPixel>,
     pub(crate) ext_latch: Option<ExternalLatch>,
+    pub(crate) opt_h_word: u16,
+    pub(crate) opt_v_word: u16,
+    pub(crate) m7_hofs_latched: i16,
+    pub(crate) m7_vofs_latched: i16,
+    pub(crate) mosaic_v_start: u16,
+    pub(crate) mosaic_v_count: u8,
+    pub(crate) mosaic_h_rem: u8,
+    pub(crate) mosaic_bg: [MosaicBgSample; 4],
+    pub(crate) prev_main_bgr: u16,
+    pub(crate) prev_main_eligible: bool,
+    pub(crate) prev_sub_covered: bool,
+    pub(crate) staged_half: Option<StagedHalfPixel>,
 }
 
 pod_struct!(PpuCore {
@@ -295,6 +351,18 @@ pod_struct!(PpuCore {
     60 => obj_next_line: [u16; 256],
     61 => staged_pixel: Option<StagedPixel>,
     62 => ext_latch: Option<ExternalLatch>,
+    63 => opt_h_word: u16,
+    64 => opt_v_word: u16,
+    65 => m7_hofs_latched: i16,
+    66 => m7_vofs_latched: i16,
+    67 => mosaic_v_start: u16,
+    68 => mosaic_v_count: u8,
+    69 => mosaic_h_rem: u8,
+    70 => mosaic_bg: [MosaicBgSample; 4],
+    71 => prev_main_bgr: u16,
+    72 => prev_main_eligible: bool,
+    73 => prev_sub_covered: bool,
+    74 => staged_half: Option<StagedHalfPixel>,
 });
 
 impl Default for PpuCore {
@@ -370,6 +438,18 @@ impl PpuCore {
             obj_next_line: [0; 256],
             staged_pixel: None,
             ext_latch: None,
+            opt_h_word: 0,
+            opt_v_word: 0,
+            m7_hofs_latched: 0,
+            m7_vofs_latched: 0,
+            mosaic_v_start: 1,
+            mosaic_v_count: 0,
+            mosaic_h_rem: 0,
+            mosaic_bg: [MosaicBgSample::default(); 4],
+            prev_main_bgr: 0,
+            prev_main_eligible: false,
+            prev_sub_covered: false,
+            staged_half: None,
         }
     }
 
@@ -408,12 +488,27 @@ impl PpuCore {
                     && self.obj_in_flight.priority < 4))
             && self.bg_hofs.iter().all(|&v| v <= 0x03ff)
             && self.bg_vofs.iter().all(|&v| v <= 0x03ff)
+            && self.bg_slots.iter().flatten().all(|s| s.v_scroll <= 0x03ff)
+            && (-4096..=4095).contains(&self.m7x)
+            && (-4096..=4095).contains(&self.m7y)
+            && (-4096..=4095).contains(&self.m7_hofs)
+            && (-4096..=4095).contains(&self.m7_vofs)
+            && (-4096..=4095).contains(&self.m7_hofs_latched)
+            && (-4096..=4095).contains(&self.m7_vofs_latched)
+            && self.mosaic_v_start <= 239
+            && self.mosaic_v_count <= 15
+            && self.mosaic_h_rem <= 15
+            && self.mosaic_bg.iter().all(|m| m.palette < 8)
+            && self.prev_main_bgr <= 0x7fff
             && self.coldata_r <= 31
             && self.coldata_g <= 31
             && self.coldata_b <= 31
             && self.obj_cur_line.iter().all(|&px| px <= 0x01ff)
             && self.obj_next_line.iter().all(|&px| px <= 0x01ff)
             && self.staged_pixel.is_none_or(|p| p.v <= 239)
+            && self
+                .staged_half
+                .is_none_or(|h| h.v <= 239 && h.h_clock < 1368)
             && self.ext_latch.is_none_or(|l| l.v <= 312 && l.h < 1368)
     }
 
@@ -484,6 +579,13 @@ impl PpuCore {
         {
             raster.latch();
             self.ext_latch = None;
+        }
+        if let Some(half) = self
+            .staged_half
+            .filter(|half| half.v == raster.v && half.h_clock == raster.h)
+        {
+            self.staged_half = None;
+            sink.pixel_with_period(half.v, now, 2, half.code);
         }
         if let Some(dot) = raster.dot_at_start() {
             self.tick_dot(*raster, ram, dot, now, sink);
@@ -629,7 +731,18 @@ impl PpuCore {
             }
             0x2104 => self.write_oam(*raster, ram, value),
             0x2105 => self.bgmode = value,
-            0x2106 => self.mosaic = value,
+            0x2106 => {
+                let was_off = self.mosaic & 0x0f == 0;
+                self.mosaic = value;
+                if was_off && (value & 0x0f != 0) {
+                    if raster.is_visible_line() {
+                        self.mosaic_v_start = raster.v;
+                        self.mosaic_v_count = value >> 4;
+                    } else {
+                        self.mosaic_v_count = 0;
+                    }
+                }
+            }
             0x2107..=0x210a => {
                 let idx = usize::from((reg - 0x2107).to_le_bytes()[0]);
                 self.bg_sc[idx] = value;
@@ -869,6 +982,12 @@ impl PpuCore {
         if let Some(latch) = self.ext_latch {
             let candidate = latch.h;
             if latch.v == raster.v && candidate > raster.h && candidate < next {
+                next = candidate;
+            }
+        }
+        if let Some(half) = self.staged_half {
+            let candidate = half.h_clock;
+            if half.v == raster.v && candidate > raster.h && candidate < next {
                 next = candidate;
             }
         }

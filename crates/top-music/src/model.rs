@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 pub const CHANNELS: usize = 10;
-pub const SCHEMA: u32 = 8;
+pub const SCHEMA: u32 = 9;
 pub const ENGINE: u32 = 1;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -33,6 +33,9 @@ pub enum System {
     /// Atari Lynx: Mikey's four 12-bit LFSR audio channels.
     #[serde(rename = "lynx")]
     Lynx,
+    /// Game Boy and Game Boy Color: four-channel APU (two pulses, wave, noise).
+    #[serde(rename = "gb")]
+    Gb,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -104,6 +107,8 @@ pub const A2600_NAMES: &[&str] = &["AUD0", "AUD1"];
 pub const NGP_NAMES: &[&str] = &["Tone 1", "Tone 2", "Tone 3", "Noise", "DAC L", "DAC R"];
 /// Mikey's four LFSR audio channels.
 pub const LYNX_NAMES: &[&str] = &["AUD0", "AUD1", "AUD2", "AUD3"];
+/// The four Game Boy APU channels: Pulse 1 (with sweep), Pulse 2, Wave and Noise.
+pub const GB_NAMES: &[&str] = &["Pulse 1", "Pulse 2", "Wave", "Noise"];
 const RHYTHM_NAMES: &[&str] = &[
     "PSG1",
     "PSG2",
@@ -135,6 +140,7 @@ impl System {
             Self::A2600 => A2600_NAMES,
             Self::Ngp => NGP_NAMES,
             Self::Lynx => LYNX_NAMES,
+            Self::Gb => GB_NAMES,
         }
     }
 
@@ -177,11 +183,12 @@ impl System {
                 } else if matches!(self, Self::Ngp) {
                     channel < 4
                 } else {
-                    !matches!(self, Self::A2600 | Self::Lynx) && channel < 4
+                    !matches!(self, Self::A2600 | Self::Lynx | Self::Gb) && channel < 4
                 }
             }
             Instrument::Tia(_) => matches!(self, Self::A2600),
             Instrument::Lynx(_) => matches!(self, Self::Lynx),
+            Instrument::Gb(_) => matches!(self, Self::Gb),
             Instrument::AdpcmA(_) => {
                 matches!(self, Self::Ngcd | Self::NeoGeo) && matches!(channel, 7..13)
             }
@@ -233,11 +240,21 @@ pub enum RenderProfile {
     Lynx1V1,
     #[serde(rename = "lynx2-v1")]
     Lynx2V1,
+    #[serde(rename = "gb-dmg-v1")]
+    GbDmg,
+    #[serde(rename = "gb-cgb-v1")]
+    GbCgb,
 }
 
 /// Scanlines in one driver field of the Atari 2600 export, by region.
 pub const A2600_NTSC_LINES: u64 = 262;
 pub const A2600_PAL_LINES: u64 = 312;
+/// Game Boy family scheduler ticks per second (`2^24 Hz`, ADR-0025 §2).
+pub const GB_TICKS_PER_SECOND: u64 = top_sound_rig::gb::TICKS_PER_SECOND;
+/// Scheduler ticks per 2,097,152 Hz Game Boy APU step.
+pub const GB_APU_TICK: u64 = top_sound_rig::gb::APU_TICK;
+/// Scheduler ticks in one nominal Game Boy VBlank field (`154 * 456 * 4`).
+pub const GB_FIELD_TICKS: u64 = top_sound_rig::gb::FIELD_TICKS;
 
 impl RenderProfile {
     #[must_use]
@@ -258,6 +275,8 @@ impl RenderProfile {
             Self::NgpV1 => "ngp-v1",
             Self::Lynx1V1 => "lynx1-v1",
             Self::Lynx2V1 => "lynx2-v1",
+            Self::GbDmg => "gb-dmg-v1",
+            Self::GbCgb => "gb-cgb-v1",
         }
     }
 
@@ -300,11 +319,28 @@ impl RenderProfile {
         matches!(self, Self::NgpV1)
     }
 
+    /// Game Boy (DMG or CGB) profiles.
+    #[must_use]
+    pub const fn is_gb(self) -> bool {
+        matches!(self, Self::GbDmg | Self::GbCgb)
+    }
+
+    /// Silicon variant for a Game Boy profile.
+    #[must_use]
+    pub const fn gb_variant(self) -> Option<top_gb_apu::Variant> {
+        match self {
+            Self::GbDmg => Some(top_gb_apu::Variant::Dmg),
+            Self::GbCgb => Some(top_gb_apu::Variant::CgbE),
+            _ => None,
+        }
+    }
+
     const fn is_sega_clock(self) -> bool {
         !matches!(self, Self::NgcdV1 | Self::NgpV1)
             && !self.is_neogeo()
             && !self.is_a2600()
             && !self.is_lynx()
+            && !self.is_gb()
     }
 
     /// Master clocks per field for MD and 8-bit Sega boards. Use
@@ -337,6 +373,7 @@ impl RenderProfile {
                 | (Self::A2600Ntsc | Self::A2600Pal, System::A2600)
                 | (Self::NgpV1, System::Ngp)
                 | (Self::Lynx1V1 | Self::Lynx2V1, System::Lynx)
+                | (Self::GbDmg | Self::GbCgb, System::Gb)
         )
     }
 
@@ -353,7 +390,9 @@ impl RenderProfile {
             | Self::A2600Pal
             | Self::NgpV1
             | Self::Lynx1V1
-            | Self::Lynx2V1 => None,
+            | Self::Lynx2V1
+            | Self::GbDmg
+            | Self::GbCgb => None,
             Self::SmsNtsc => Some(Board::SmsNtsc),
             Self::SmsPal => Some(Board::SmsPal),
             Self::GgNtsc => Some(Board::GameGear),
@@ -372,6 +411,7 @@ impl RenderProfile {
             Self::A2600Pal => A2600_PAL_LINES * top_sound_rig::a2600::LINE_TICKS,
             Self::NgpV1 => top_sound_rig::ngp::FIELD_TICKS,
             Self::Lynx1V1 | Self::Lynx2V1 => top_sound_rig::lynx::FIELD_TICKS,
+            Self::GbDmg | Self::GbCgb => GB_FIELD_TICKS,
             _ => self.field_mclk() * 3,
         }
     }
@@ -387,6 +427,7 @@ impl RenderProfile {
             }
             Self::NgpV1 => top_sound_rig::ngp::TICKS_PER_SECOND,
             Self::Lynx1V1 | Self::Lynx2V1 => top_sound_rig::lynx::TICKS_PER_SECOND,
+            Self::GbDmg | Self::GbCgb => GB_TICKS_PER_SECOND,
             _ => match self.sms_board() {
                 Some(board) => board.ticks_per_second(),
                 None => top_sound_rig::ticks_per_second(self.is_pal()),
@@ -579,6 +620,7 @@ pub enum Instrument {
     Rhythm(RhythmInstrument),
     Tia(TiaInstrument),
     Lynx(LynxInstrument),
+    Gb(GbInstrument),
 }
 
 const fn default_lynx_pan() -> u8 {
@@ -620,6 +662,45 @@ pub struct LynxInstrument {
         skip_serializing_if = "is_default_lynx_pan"
     )]
     pub pan: u8,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub macros: BTreeMap<MacroTarget, Macro>,
+}
+
+/// Default 16-byte (32 × 4-bit nibble) triangle waveform for Game Boy CH3 Wave RAM.
+pub const GB_DEFAULT_WAVE: [u8; 16] = [
+    0x01, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF, 0xFE, 0xDC, 0xBA, 0x98, 0x76, 0x54, 0x32, 0x10,
+];
+
+/// One Game Boy APU voice patch (pulse, wave or noise).
+///
+/// Unused channel-specific fields (such as `sweep` on CH2–CH4 or `wave` on
+/// pulse/noise channels) are ignored by that channel's compiler path.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GbInstrument {
+    /// Pulse duty cycle (`0..=3`: 12.5%, 25%, 50%, 75%), written to `NRx1[7:6]`.
+    #[serde(default)]
+    pub duty: u8,
+    /// Initial channel volume (`0..=15`). On CH3, mapped to `NR32[6:5]` (0/25/50/100%).
+    pub volume: u8,
+    /// Hardware envelope pace (`0..=7`, `NRx2[2:0]`). Zero disables the hardware envelope.
+    #[serde(default)]
+    pub env_pace: u8,
+    /// Hardware envelope direction (`NRx2.3`): `false` decays, `true` rises.
+    #[serde(default)]
+    pub env_up: bool,
+    /// Optional hardware length reload (`0..=63` masked on CH1/CH2/CH4, `0..=255` on CH3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub length: Option<u8>,
+    /// CH1 hardware sweep (`NR10`, bits `6..0`: `pace[6:4] | negate[3] | shift[2:0]`).
+    #[serde(default)]
+    pub sweep: u8,
+    /// CH4 LFSR width (`NR43.3`): `false` = 15-bit white noise, `true` = 7-bit metallic noise.
+    #[serde(default)]
+    pub noise_short: bool,
+    /// CH3 programmable Wave RAM (16 bytes = 32 × 4-bit samples, high nibble first).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wave: Option<[u8; 16]>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub macros: BTreeMap<MacroTarget, Macro>,
 }

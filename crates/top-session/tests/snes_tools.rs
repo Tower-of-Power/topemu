@@ -4,7 +4,10 @@
 use core::num::NonZeroU64;
 use top_core::{
     System, Time,
-    snes::{Board, BusSource, DebugRequest, Snes, StopOutcome, board::PowerOnPolicy, cart::Mapper},
+    snes::{
+        Board, DebugRequest, Snes, StopOutcome, board::PowerOnPolicy, cart::Mapper,
+        witness::BusSource,
+    },
 };
 use top_host_api::{
     AppliedWrite, CdlConfig, CdlFlags, DebugError, LastWriter, MemorySearchEndian,
@@ -264,6 +267,8 @@ fn last_writer_uses_coverage_and_real_engine_after_mid_dma_attachment() {
     ));
 }
 
+// End-to-end verification across trace, CDL, and profiler agreement on retained execution.
+#[allow(clippy::too_many_lines)]
 #[test]
 fn trace_cdl_and_function_profile_agree_on_retained_execution() {
     let mut session = boot(

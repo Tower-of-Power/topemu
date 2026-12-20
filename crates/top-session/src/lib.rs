@@ -24,7 +24,8 @@ pub use top_core::a2600::{PowerOnError as A2600PowerOnError, TapeMedia as A2600T
 pub use top_core::profile;
 pub use top_core::{PRO_SD_IDENTITY_FIELD, ProBattery, ProFpgaModel, ProLoadError, ProMount};
 pub use top_probe::{
-    a2600 as a2600_symbols, listing::Cpu as SymbolCpu, ngp as ngp_symbols, symbols::Symbols,
+    a2600 as a2600_symbols, listing::Cpu as SymbolCpu, ngp as ngp_symbols, snes_symbols,
+    symbols::Symbols,
 };
 mod board_choice;
 mod debug;
@@ -51,6 +52,8 @@ pub use debug::writers::PhysicalWriters;
 pub use debug::ym2610::{cartridge_ym2610_vgm_capture, cartridge_ym2610_view};
 pub use debug::{DebugSession, M68K, M68K_SPACE, PaletteEdit, PauseHandle, VDP, Z80, Z80_SPACE};
 mod effects;
+pub mod gb;
+pub use gb::GbSession;
 mod gg_pair;
 pub use gg_pair::{GG_AUDIO_FOCUS_KEY, GgPairSession, GgSeatDigests};
 pub use top_core::sms::{GgLinkOptions, GgPairBoard, GgPairSessionIdentity, GgSeat};

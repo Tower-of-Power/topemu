@@ -600,3 +600,721 @@
 //! 10. TopEmu, [ADR-0025 — Game Boy family §1, §6, §9](https://github.com/Tower-of-Power/topemu/blob/main/docs/adr/0025-game-boy-family.md)
 //!     (issue #771; `#780`, `#820`, `#951`, `#953`).
 //! 11. TopEmu, `crates/top-gb-apu/src/lib.rs:34-40,518-530` (R-APU #759).
+
+use alloc::boxed::Box;
+use core::num::NonZeroU64;
+
+use top_bus::av::{FrameSink, PixelCode, Span};
+use top_gb_apu::PsgStems;
+use top_state::{MachineIdentity, MemBlock, Pod, StateError, Stateful, Synced};
+use top_time::{DomainId, GbTimebase, Time};
+
+use super::{
+    BootError, BootRom, BootSource, CART_RAM_ID, Gb, GbCart, GbOutput, GbParameters,
+    GbPowerOnError, GbProfile, GbScalars, Machine, TABLE,
+};
+use crate::{Execution, Play, System};
+
+/// Oscillator connected to the ICD2 prescaler.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SgbClock {
+    /// SGB1 follows one oscillator cycle per SNES master cycle in either region.
+    Sgb1,
+    /// SGB2's independent crystal, mapped against the NTSC SNES master clock.
+    Sgb2Ntsc,
+    /// SGB2's independent crystal, mapped against the PAL SNES master clock.
+    Sgb2Pal,
+}
+
+impl SgbClock {
+    /// The silicon profile corresponding to the selected oscillator.
+    #[must_use]
+    pub const fn profile(self) -> GbProfile {
+        match self {
+            Self::Sgb1 => GbProfile::Sgb,
+            Self::Sgb2Ntsc | Self::Sgb2Pal => GbProfile::Sgb2,
+        }
+    }
+
+    // The accumulator measures progress through one GB reference tick. 1260 is
+    // divisible by every ICD2 divider, so a change of rate retains exact phase.
+    const fn grid(self) -> (u64, u64) {
+        const PHASE: u64 = 1260;
+        const CRYSTAL: u64 = 20_971_520;
+        match self {
+            Self::Sgb1 => (PHASE, 4 * PHASE),
+            Self::Sgb2Ntsc => (236_250_000 * PHASE, 4 * PHASE * CRYSTAL * 11),
+            Self::Sgb2Pal => (21_281_370 * PHASE, 4 * PHASE * CRYSTAL),
+        }
+    }
+
+    /// The denominator of timestamps expressed in SNES master cycles.
+    #[must_use]
+    pub const fn subticks_per_master(self) -> u64 {
+        self.grid().1
+    }
+}
+
+const DIVIDERS: [u64; 4] = [4, 5, 7, 9];
+const LCD_WIDTH: usize = 160;
+
+/// Exact SNES master time with a fractional part on the selected clock grid.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub struct SgbStamp {
+    /// Numerator in units of [`SgbClock::subticks_per_master`].
+    pub subticks: u128,
+}
+
+impl SgbStamp {
+    /// The first whole SNES master tick strictly after this edge.
+    #[must_use]
+    pub fn strict_successor(self, clock: SgbClock) -> Option<Time> {
+        let whole = u64::try_from(self.subticks / u128::from(clock.subticks_per_master())).ok()?;
+        let edge = whole.checked_add(1)?;
+        (edge < u64::MAX).then_some(Time::snes_master(edge))
+    }
+}
+
+/// A signal delivered to the host, in emulated order at its exact timestamp.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SgbSignal {
+    /// The post-palette LCD data pins. A suppressed startup pixel drives shade zero.
+    Pixel {
+        line: u8,
+        x: u8,
+        shade: u8,
+        blanked: bool,
+    },
+    /// A visible scanline completed at horizontal reset.
+    RowLatch { line: u8, pixels: u8 },
+    /// Start of a new scanline following visible display.
+    HSync { line: u8 },
+    /// Start of a new LCD frame, including after enabling LCDC.
+    VSync,
+    /// LCDC enable changed, or the host reset line blanked the LCD.
+    LcdEnable(bool),
+    /// A CPU selector write, including a repeated level used as a packet pulse.
+    Joyp { select: u8, sense: u8 },
+    /// The packet receiver accepted the stop pulse.
+    Packet([u8; 16]),
+    /// Sample-and-hold native APU stems. `None` drives silence during reset.
+    Audio(Option<PsgStems>),
+}
+
+/// A synchronous ICD2 signal sink. The host owns delivered edges and row banks.
+pub trait SgbSink {
+    fn signal(&mut self, at: SgbStamp, signal: SgbSignal);
+}
+
+impl SgbSink for () {
+    fn signal(&mut self, _at: SgbStamp, _signal: SgbSignal) {}
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Pod)]
+struct PacketReceiver {
+    #[id(1)]
+    bytes: [u8; 16],
+    #[id(2)]
+    bits: u16,
+    #[id(3)]
+    shift: u8,
+    #[id(4)]
+    armed: bool,
+    #[id(5)]
+    needs_idle: bool,
+    #[id(6)]
+    ready: bool,
+}
+
+impl PacketReceiver {
+    fn pulse(&mut self, select: u8) -> Option<[u8; 16]> {
+        match select {
+            0x00 => {
+                self.finish();
+                self.armed = true;
+                self.needs_idle = true;
+            }
+            0x30 => self.needs_idle = false,
+            _ if !self.armed => {}
+            _ if self.needs_idle => self.finish(),
+            _ if self.bits == 128 => {
+                self.finish();
+                if select == 0x20 {
+                    self.ready = true;
+                    return Some(self.bytes);
+                }
+            }
+            _ => {
+                self.shift = (self.shift >> 1) | (u8::from(select == 0x10) << 7);
+                self.bits += 1;
+                self.needs_idle = true;
+                if self.bits & 7 == 0 {
+                    self.bytes[usize::from(self.bits / 8 - 1)] = self.shift;
+                    self.shift = 0;
+                }
+            }
+        }
+        None
+    }
+
+    fn finish(&mut self) {
+        self.armed = false;
+        self.needs_idle = false;
+        self.bits = 0;
+        self.shift = 0;
+    }
+
+    fn valid(self) -> bool {
+        self.bits <= 128
+            && (!self.needs_idle || self.armed)
+            && (self.armed || self.bits == 0)
+            && self.shift & (0xff >> (self.bits % 8)) == 0
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+struct Pins {
+    #[id(1)]
+    pads: [u8; 4],
+    #[id(2)]
+    player: u8,
+    #[id(3)]
+    player_mask: u8,
+    #[id(4)]
+    receiver: PacketReceiver,
+    #[id(5)]
+    row: [u8; LCD_WIDTH],
+    #[id(6)]
+    line: u8,
+    #[id(7)]
+    pixels: u8,
+}
+
+impl Pins {
+    fn cold() -> Self {
+        Self {
+            pads: [0xff; 4],
+            player: 0,
+            player_mask: 0,
+            receiver: PacketReceiver::default(),
+            row: [0; LCD_WIDTH],
+            line: 0,
+            pixels: 0,
+        }
+    }
+
+    fn clear_row(&mut self, line: u8) {
+        self.row = [0; LCD_WIDTH];
+        self.line = line;
+        self.pixels = 0;
+    }
+
+    fn sense(&self, select: u8) -> (u8, u8) {
+        let pressed = !self.pads[usize::from(self.player)];
+        let sense = if select == 0x30 {
+            0x0f - self.player
+        } else {
+            super::GbJoypadState::sense_nibble(select, pressed)
+        };
+        (pressed, sense)
+    }
+
+    fn valid(&self) -> bool {
+        matches!(self.player_mask, 0 | 1 | 3)
+            && self.player <= self.player_mask
+            && self.receiver.valid()
+            && self.line < 154
+            && usize::from(self.pixels) <= LCD_WIDTH
+            && self.row.iter().all(|&shade| shade <= 3)
+            && self.row[usize::from(self.pixels)..]
+                .iter()
+                .all(|&shade| shade == 0)
+    }
+}
+
+/// POD state of the complete embedded GB and its ICD2-facing signals.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+pub struct SgbScalars {
+    #[id(1)]
+    gb: GbScalars,
+    #[id(2)]
+    gb_at: u64,
+    #[id(3)]
+    master_at: u64,
+    #[id(4)]
+    phase: u64,
+    #[id(5)]
+    divider: u8,
+    #[id(6)]
+    running: bool,
+    #[id(7)]
+    pins: Pins,
+    #[id(8)]
+    joyp_pending: bool,
+}
+
+/// Immutable clock and GB configuration used to validate embedded state.
+pub struct SgbConfig {
+    clock: SgbClock,
+    gb: GbParameters,
+}
+
+/// Embeddable GB board with exact oscillator pacing, JOYP, LCD and native APU pins.
+///
+/// The owning scheduler advances to an exclusive SNES-master cut, then applies
+/// inputs tied with that cut before advancing again. The device starts held in
+/// reset. See R-SGB quirks 2–6 and 9 and ADR-0025 §9.1.
+pub struct SgbCoreDevice {
+    config: SgbConfig,
+    gb: Machine,
+    gb_at: u64,
+    master_at: u64,
+    phase: u64,
+    divider: u8,
+    running: bool,
+    pins: Pins,
+    joyp_pending: bool,
+}
+
+impl SgbCoreDevice {
+    /// Mount immutable firmware and a GB cartridge, with `$6003.7` low.
+    ///
+    /// # Errors
+    /// Rejects mismatched firmware, missing boot code, or invalid cart/save data.
+    pub fn new(
+        clock: SgbClock,
+        seed: u64,
+        boot: BootSource,
+        rom: Box<[u8]>,
+        save_ram: Option<&[u8]>,
+    ) -> Result<Self, GbPowerOnError> {
+        let profile = clock.profile();
+        let boot = BootRom::resolve(profile, boot).map_err(GbPowerOnError::Boot)?;
+        if !boot.has_rom() {
+            return Err(GbPowerOnError::Boot(BootError::WrongLength {
+                expected: profile.default_boot_role().expected_len(),
+                found: 0,
+            }));
+        }
+        let cart = GbCart::new(rom, save_ram, CART_RAM_ID).map_err(GbPowerOnError::Cart)?;
+        let gb = Machine::mount(profile, seed, boot, cart);
+        Ok(Self {
+            config: SgbConfig {
+                clock,
+                gb: gb.parameters,
+            },
+            gb,
+            gb_at: 0,
+            master_at: 0,
+            phase: 0,
+            divider: 0,
+            running: false,
+            pins: Pins::cold(),
+            joyp_pending: false,
+        })
+    }
+
+    /// Fingerprint for an owning composition, binding ROM, firmware, profile and clock.
+    #[must_use]
+    pub fn identity(&self) -> [u8; 16] {
+        let clock = match self.config.clock {
+            SgbClock::Sgb1 => 0,
+            SgbClock::Sgb2Ntsc => 1,
+            SgbClock::Sgb2Pal => 2,
+        };
+        self.gb.fingerprint(b"topemu/gb/sgb/v1", &[clock])
+    }
+
+    /// Bind an isolated device for positional snapshots or rollback slots.
+    /// After advancing `sys`, set the wrapper cut to `sys.cut()` before saving.
+    ///
+    /// # Errors
+    /// Rejects a memory block layout that cannot be represented.
+    pub fn into_synced(self, instance: NonZeroU64) -> Result<Synced<Self>, StateError> {
+        let identity = self.identity();
+        let cut = self.cut();
+        let mut synced = Synced::new(
+            self,
+            instance,
+            &MachineIdentity {
+                fingerprint: identity,
+                behaviour_epoch: super::state::BEHAVIOUR_EPOCH,
+                tables: TABLE.fingerprint(),
+                continuations: &[],
+                host_event_capacity: 0,
+            },
+        )?;
+        synced.set_cut(cut);
+        Ok(synced)
+    }
+
+    /// The current exclusive cut on the SNES master grid.
+    #[must_use]
+    pub const fn cut(&self) -> Time {
+        Time::snes_master(self.master_at)
+    }
+
+    /// The corresponding exclusive cut on the internal GB reference grid.
+    #[must_use]
+    pub const fn gb_cut(&self) -> Time {
+        Time::gb(self.gb_at)
+    }
+
+    /// Exact time of the next GB reference edge, even if tied with the cut.
+    #[must_use]
+    pub fn next_edge(&self) -> Option<SgbStamp> {
+        self.running.then(|| SgbStamp {
+            subticks: self.master_stamp().subticks + self.delay(),
+        })
+    }
+
+    /// Physical raster position of the next PPU dot.
+    #[must_use]
+    pub const fn raster(&self) -> Option<(u8, u16)> {
+        if self.running && self.gb.ppu.lcd_enabled() {
+            Some((self.gb.ppu.line, self.gb.ppu.dot))
+        } else {
+            None
+        }
+    }
+
+    /// Scanline number and the already emitted shade prefix. Across a cut
+    /// at HSync this can still contain the full preceding row.
+    #[must_use]
+    pub fn partial_row(&self) -> (u8, &[u8]) {
+        (
+            self.pins.line,
+            &self.pins.row[..usize::from(self.pins.pixels)],
+        )
+    }
+
+    /// Read the current P14/P15 and ICD2 sense lines, including multiplayer ID.
+    #[must_use]
+    pub const fn joyp(&self) -> u8 {
+        0xc0 | self.gb.joypad.select | self.gb.joypad.last_sensed
+    }
+
+    /// Current native audio level for initializing a restored host mixer.
+    #[must_use]
+    pub fn audio(&self) -> Option<PsgStems> {
+        self.running.then(|| self.gb.apu.current_stems([0; 2]))
+    }
+
+    /// ICD2 `$6002.0` packet-ready latch.
+    #[must_use]
+    pub const fn packet_ready(&self) -> bool {
+        self.pins.receiver.ready
+    }
+
+    /// Read one byte of the packet latch (`$7000–$700F`). Index zero acknowledges it.
+    pub fn read_packet_byte(&mut self, index: u8) -> u8 {
+        let index = index & 15;
+        if index == 0 {
+            self.pins.receiver.ready = false;
+        }
+        self.pins.receiver.bytes[usize::from(index)]
+    }
+
+    /// Apply ICD2 `$6003` at the current cut. Divider changes retain phase.
+    /// Releasing reset restarts the GB at its firmware entry point on this edge.
+    pub fn write_control(&mut self, value: u8, sink: &mut impl SgbSink) {
+        let was_running = self.running;
+        self.running = value & 0x80 != 0;
+        self.divider = value & 3;
+        self.pins.player_mask = match (value >> 4) & 3 {
+            0 => 0,
+            1 => 1,
+            _ => 3,
+        };
+        self.pins.player &= self.pins.player_mask;
+        if self.running && !was_running {
+            self.gb.reset_board_at(self.gb_at);
+            self.gb.ppu.emit_pending_blank_span(self.gb_at, &mut ());
+            self.pins.player = 0;
+            self.pins.receiver = PacketReceiver::default();
+            self.pins.clear_row(0);
+            self.phase = self.config.clock.grid().0;
+            sink.signal(self.master_stamp(), SgbSignal::Audio(self.audio()));
+        } else if !self.running && was_running {
+            self.phase = 0;
+            self.joyp_pending = false;
+            self.pins.clear_row(0);
+            sink.signal(self.master_stamp(), SgbSignal::LcdEnable(false));
+            sink.signal(self.master_stamp(), SgbSignal::Audio(None));
+        }
+        self.refresh_joyp();
+    }
+
+    /// Write active-low controller bits at the current cut. The port index
+    /// is the low two bits, with zero corresponding to `$6004`.
+    pub fn write_pad(&mut self, port: u8, active_low: u8) {
+        self.pins.pads[usize::from(port & 3)] = active_low;
+        self.refresh_joyp();
+    }
+
+    fn refresh_joyp(&mut self) {
+        let (pressed, sense) = self.pins.sense(self.gb.joypad.select);
+        self.joyp_pending |= self.running && sense != self.gb.joypad.last_sensed;
+        self.gb.drive_joyp(pressed, sense);
+    }
+
+    fn master_stamp(&self) -> SgbStamp {
+        SgbStamp {
+            subticks: u128::from(self.master_at)
+                * u128::from(self.config.clock.subticks_per_master()),
+        }
+    }
+
+    fn delay(&self) -> u128 {
+        u128::from(self.config.clock.grid().0 - self.phase) * self.divisor()
+    }
+
+    fn divisor(&self) -> u128 {
+        u128::from(DIVIDERS[usize::from(self.divider)])
+    }
+
+    /// Run all GB reference edges strictly before an exclusive SNES master target.
+    ///
+    /// # Errors
+    /// Rejects foreign domains, backward cuts, and the terminal horizon before
+    /// changing state or emitting signals.
+    pub fn advance_to(&mut self, target: Time, sink: &mut impl SgbSink) -> Result<(), StateError> {
+        if target.domain != DomainId::SnesMaster
+            || target.edge < self.master_at
+            || target.edge == u64::MAX
+        {
+            return Err(StateError::InvalidScalar);
+        }
+        if self.running {
+            let (limit, scale) = self.config.clock.grid();
+            let elapsed = u128::from(target.edge - self.master_at) * u128::from(scale);
+            let delay = self.delay();
+            let divisor = self.divisor();
+            let period = u128::from(limit) * divisor;
+            let count = elapsed.saturating_sub(delay).div_ceil(period);
+            let count = u64::try_from(count).map_err(|_| StateError::InvalidScalar)?;
+            let end = self
+                .gb_at
+                .checked_add(count)
+                .filter(|&t| t < GbTimebase::HORIZON)
+                .ok_or(StateError::InvalidScalar)?;
+            let pending = (delay + u128::from(count) * period - elapsed) / divisor;
+            let pending = u64::try_from(pending).map_err(|_| StateError::InvalidScalar)?;
+            if count != 0 {
+                let mut output = MappedOutput {
+                    pins: &mut self.pins,
+                    sink,
+                    origin: u128::from(self.master_at) * u128::from(scale) + delay,
+                    first: self.gb_at,
+                    period,
+                    lcd: self.gb.ppu.lcd_enabled(),
+                    audio: self.gb.apu.current_stems([0; 2]),
+                };
+                let mut play = Play;
+                let mut exec = Execution::new_reference(&mut play, Time::gb(end), &TABLE);
+                let joyp_pending = core::mem::take(&mut self.joyp_pending);
+                self.gb
+                    .advance_with(&mut exec, self.gb_at, false, joyp_pending, &mut output);
+            }
+            self.gb_at = end;
+            self.phase = limit - pending;
+        }
+        self.master_at = target.edge;
+        Ok(())
+    }
+}
+
+struct MappedOutput<'a, S> {
+    pins: &'a mut Pins,
+    sink: &'a mut S,
+    origin: u128,
+    first: u64,
+    period: u128,
+    lcd: bool,
+    audio: PsgStems,
+}
+
+impl<S: SgbSink> MappedOutput<'_, S> {
+    fn emit(&mut self, at: u64, signal: SgbSignal) {
+        let stamp = SgbStamp {
+            subticks: self.origin + u128::from(at - self.first) * self.period,
+        };
+        self.sink.signal(stamp, signal);
+    }
+}
+
+impl<S: SgbSink> FrameSink for MappedOutput<'_, S> {
+    fn span(&mut self, span: Span, codes: &[PixelCode]) {
+        if !self.lcd {
+            return;
+        }
+        for (index, code) in codes.iter().enumerate() {
+            let x = self.pins.pixels;
+            if usize::from(x) >= LCD_WIDTH {
+                return;
+            }
+            let shade = code.0.to_le_bytes()[0] & 3;
+            self.pins.row[usize::from(x)] = shade;
+            self.pins.pixels += 1;
+            let at = span.start + u64::from(span.period) * u64::try_from(index).unwrap_or(0);
+            self.emit(
+                at,
+                SgbSignal::Pixel {
+                    line: self.pins.line,
+                    x,
+                    shade,
+                    blanked: code.0 & PixelCode::SOURCE_BLANK != 0,
+                },
+            );
+        }
+    }
+}
+
+impl<S: SgbSink> GbOutput for MappedOutput<'_, S> {
+    const EMBEDDED: bool = true;
+
+    fn joyp(&mut self, at: u64, old: u8, select: u8) -> Option<(u8, u8)> {
+        if old & 0x20 == 0 && select & 0x20 != 0 {
+            self.pins.player = (self.pins.player + 1) & self.pins.player_mask;
+        }
+        let (pressed, sense) = self.pins.sense(select);
+        self.emit(at, SgbSignal::Joyp { select, sense });
+        if let Some(packet) = self.pins.receiver.pulse(select) {
+            self.emit(at, SgbSignal::Packet(packet));
+        }
+        Some((pressed, sense))
+    }
+
+    fn raster_start(&mut self, at: u64, line: u8) {
+        match line {
+            0 => self.emit(at, SgbSignal::VSync),
+            1..=144 => {
+                self.emit(
+                    at,
+                    SgbSignal::RowLatch {
+                        line: self.pins.line,
+                        pixels: self.pins.pixels,
+                    },
+                );
+                self.emit(at, SgbSignal::HSync { line });
+            }
+            _ => {}
+        }
+        self.pins.clear_row(line);
+    }
+
+    fn lcd_enable(&mut self, at: u64, enabled: bool) {
+        self.lcd = enabled;
+        self.pins.clear_row(0);
+        self.emit(at, SgbSignal::LcdEnable(enabled));
+    }
+
+    fn stems(&mut self, at: u64, stems: PsgStems) {
+        if stems != self.audio {
+            self.audio = stems;
+            self.emit(at, SgbSignal::Audio(Some(stems)));
+        }
+    }
+}
+
+impl Stateful for SgbCoreDevice {
+    type Scalars = SgbScalars;
+    type Config = SgbConfig;
+    const CHUNK: [u8; 4] = *b"GBSG";
+    const VERSION: u16 = 1;
+
+    fn config(&self) -> &SgbConfig {
+        &self.config
+    }
+
+    fn save_scalars(&self, out: &mut SgbScalars) {
+        *out = self.scalars();
+    }
+
+    fn load_scalars(&mut self, src: &SgbScalars) {
+        self.gb.load_scalars(&src.gb);
+        self.gb_at = src.gb_at;
+        self.master_at = src.master_at;
+        self.phase = src.phase;
+        self.divider = src.divider;
+        self.running = src.running;
+        self.pins = src.pins;
+        self.joyp_pending = src.joyp_pending;
+    }
+
+    fn validate(s: &SgbScalars, config: &SgbConfig) -> Result<(), StateError> {
+        Machine::validate_components(&s.gb, &config.gb, true)?;
+        Machine::validate_timing(&s.gb, &config.gb, Time::gb(s.gb_at))?;
+        if s.master_at == u64::MAX
+            || s.divider > 3
+            || s.phase > config.clock.grid().0
+            || !s.pins.valid()
+            || !s.running && (s.phase != 0 || s.joyp_pending)
+            || (!s.running || !s.gb.ppu.lcd_enabled()) && s.pins.pixels != 0
+        {
+            return Err(StateError::InvalidScalar);
+        }
+        let (pressed, sense) = s.pins.sense(s.gb.joypad.select);
+        if s.gb.joypad.pressed != pressed
+            || s.gb.joypad.last_sensed != sense
+            || s.gb.joypad.settling_ticks != 0
+            || s.gb.board.events[0].at.is_some()
+        {
+            return Err(StateError::InvalidScalar);
+        }
+        Ok(())
+    }
+
+    fn validate_cut(s: &SgbScalars, config: &SgbConfig, cut: Time) -> Result<(), StateError> {
+        if cut != Time::snes_master(s.master_at) {
+            return Err(StateError::InvalidScalar);
+        }
+        Self::validate(s, config)
+    }
+
+    fn blocks<F: FnMut(&MemBlock)>(&self, f: F) {
+        self.gb.blocks(f);
+    }
+
+    fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, f: F) {
+        self.gb.blocks_mut(f);
+    }
+}
+
+impl SgbCoreDevice {
+    /// Current scalars for a composition cut or a snapshot scratch seed.
+    #[must_use]
+    pub fn scalars(&self) -> SgbScalars {
+        SgbScalars {
+            gb: self.gb.scalars(),
+            gb_at: self.gb_at,
+            master_at: self.master_at,
+            phase: self.phase,
+            divider: self.divider,
+            running: self.running,
+            pins: self.pins,
+            joyp_pending: self.joyp_pending,
+        }
+    }
+}
+
+impl System<Gb> {
+    /// Synthetic SGB-profile reference on the standalone clock and A/V path.
+    /// The provided boot stub must be project-authored test code.
+    ///
+    /// # Errors
+    /// Rejects an invalid test stub or cartridge.
+    pub fn gb_sgb_test_reference(
+        clock: SgbClock,
+        seed: u64,
+        stub: Box<[u8]>,
+        rom: Box<[u8]>,
+        instance: NonZeroU64,
+    ) -> Result<Self, GbPowerOnError> {
+        let profile = clock.profile();
+        let boot =
+            BootRom::resolve(profile, BootSource::TestStub(stub)).map_err(GbPowerOnError::Boot)?;
+        let cart = GbCart::new(rom, None, CART_RAM_ID).map_err(GbPowerOnError::Cart)?;
+        Self::gb_mount(profile, seed, boot, cart, instance)
+    }
+}

@@ -2,13 +2,19 @@
 //! ADR-0028 acceptance gates, `Play == Exact`, HDMA witness, and viewer tests for `top-sppu`.
 
 use alloc::{vec, vec::Vec};
-use top_bus::av::{FieldWriter, FrameSink, PixelCode, SourceId, SourceLine, SourceSpan, Span};
-use top_sppu::{pixel_bgr555, pixel_brightness, pixel_to_rgb8, scale_bgr555};
+use top_bus::av::{
+    FieldCut, FieldWriter, FrameSink, Parity, PixelCode, SourceId, SourceLine, SourceSpan, Span,
+};
+use top_sppu::{
+    PixelAspectRatio, SNES_HIRES_PIXEL_ASPECT_RATIO, SNES_PIXEL_ASPECT_RATIO, pixel_bgr555,
+    pixel_brightness, pixel_to_rgb8, scale_bgr555,
+};
 use top_state::file::Directory;
 use top_time::Time;
 
 use super::{
-    Board, DebugRequest, Memory, SNES_VIDEO_SOURCE, Snes, StopOutcome,
+    Board, DebugRequest, Memory, SNES_VIDEO_SOURCE, Snes, SnesAvStage, SnesPresentBuffer,
+    StopOutcome,
     board::PowerOnPolicy,
     machine::Machine,
     tests::{INSTANCE, LOROM},
@@ -576,4 +582,456 @@ fn snes_debug_viewers_and_memory_spaces_are_read_only() {
 
     // Inspection must never mutate machine state.
     assert_eq!(positional_bytes(&sys), before);
+}
+
+#[test]
+fn play_equals_exact_modes_2_to_7_windows_math_hires_and_interlace() {
+    // 65C816 program exercising Mode 5 hires, windows, color math, Mode 7 EXTBG,
+    // mosaic, and interlace, then halting with STP.
+    let program: &[u8] = &[
+        0xa9, 0x00, 0x8d, 0x21, 0x21, // CGADD = 0
+        0xa9, 0x1f, 0x8d, 0x22, 0x21, // CGRAM[0] lo = 0x1F (Red)
+        0xa9, 0x00, 0x8d, 0x22, 0x21, // CGRAM[0] hi = 0x00
+        0xa9, 0xe0, 0x8d, 0x22, 0x21, // CGRAM[1] lo = 0xE0 (Green)
+        0xa9, 0x03, 0x8d, 0x22, 0x21, // CGRAM[1] hi = 0x03
+        0xa9, 0x00, 0x8d, 0x22, 0x21, // CGRAM[2] lo = 0x00 (Blue)
+        0xa9, 0x7c, 0x8d, 0x22, 0x21, // CGRAM[2] hi = 0x7C
+        0xa9, 0x05, 0x8d, 0x05, 0x21, // BGMODE = Mode 5 (hires)
+        0xa9, 0x11, 0x8d, 0x06, 0x21, // MOSAIC = size 2, BG1
+        0xa9, 0x22, 0x8d, 0x23, 0x21, // W12SEL: W1 enable BG1/BG2
+        0xa9, 0x20, 0x8d, 0x25, 0x21, // WOBJSEL: W1 enable color window
+        0xa9, 0x10, 0x8d, 0x26, 0x21, // WH0 = 16
+        0xa9, 0x80, 0x8d, 0x27, 0x21, // WH1 = 128
+        0xa9, 0x03, 0x8d, 0x2c, 0x21, // TM = BG1 + BG2
+        0xa9, 0x03, 0x8d, 0x2d, 0x21, // TS = BG1 + BG2
+        0xa9, 0x01, 0x8d, 0x2e, 0x21, // TMW = BG1
+        0xa9, 0x82, 0x8d, 0x30, 0x21, // CGWSEL: clip inside + sub screen math
+        0xa9, 0x63, 0x8d, 0x31, 0x21, // CGADSUB: half add + backdrop + BG1 + BG2
+        0xa9, 0xe8, 0x8d, 0x32, 0x21, // COLDATA = (8, 8, 8)
+        0xa9, 0x09, 0x8d, 0x33, 0x21, // SETINI: interlace + pseudo-hires
+        0xa9, 0x0f, 0x8d, 0x00, 0x21, // INIDISP = brightness 15, display ON
+        0xdb, // STP
+    ];
+
+    let seed_vram = |sys: &mut System<Snes>| {
+        let m = &mut sys.machine.sys;
+        for row in 0..8_u16 {
+            write_vram_word(m, row, 0x55aa);
+            write_vram_word(m, 0x0008 + row, 0x33cc);
+        }
+        // Also seed Mode 7 map/tile bytes in VRAM for subsequent Mode 7 check.
+        for i in 0..64_u16 {
+            m.ppu_ram.write_vram_high(64 + i, 0x81);
+        }
+        m.ppu_ram.write_vram_low(0, 1);
+    };
+
+    let target = Time::snes_master(1364 * 4);
+
+    // 1. Play execution via System::run_until.
+    let mut play_sys = ppu_fixture(program);
+    seed_vram(&mut play_sys);
+    let mut play_slot = play_sys.slot();
+    assert_eq!(
+        play_sys.run_until(&mut Play, target, &mut play_slot),
+        RunOutcome::Reached(target)
+    );
+    let play_state = positional_bytes(&play_sys);
+
+    // 2. Exact execution via System::run_until(Inspect::trace(..., Exact)).
+    let mut exact_sys = ppu_fixture(program);
+    seed_vram(&mut exact_sys);
+    let mut exact_slot = exact_sys.slot();
+    let mut exact_exec = Inspect::trace(Silent, TableKind::Exact);
+    assert_eq!(
+        exact_sys.run_until(&mut exact_exec, target, &mut exact_slot),
+        RunOutcome::Reached(target)
+    );
+    assert_eq!(play_state, positional_bytes(&exact_sys));
+
+    // 3. Uninterrupted vs irregular mid-dot split SnesAvStage run -> identical VID2 & AUD1 digests.
+    let mut full_sys = ppu_fixture(program);
+    seed_vram(&mut full_sys);
+    let mut full_stage = SnesAvStage::new();
+    let _ = full_stage.begin_field(&full_sys);
+    assert_eq!(
+        full_stage.run_to(&mut full_sys, target, DebugRequest::default(), &mut ()),
+        StopOutcome::Reached(target)
+    );
+    assert_eq!(positional_bytes(&full_sys), play_state);
+    let full_pub = full_stage.finish(&full_sys).unwrap();
+    let full_vid = full_pub.video_digest.expect("complete VID2 digest");
+    let full_aud = full_pub.audio_digest.expect("complete AUD1 digest");
+    assert_eq!(full_pub.video.source, SourceId::SnesPpu);
+    assert_eq!(full_pub.pixel_aspect, SNES_PIXEL_ASPECT_RATIO);
+    assert_eq!(full_pub.buffer_pixel_aspect, SNES_HIRES_PIXEL_ASPECT_RATIO);
+
+    let mut split_sys = ppu_fixture(program);
+    seed_vram(&mut split_sys);
+    let mut split_stage = SnesAvStage::new();
+    let _ = split_stage.begin_field(&split_sys);
+    for edge in [
+        1364 + 93,
+        1364 + 95,
+        1364 + 409,
+        1364 * 2 + 123,
+        1364 * 3 + 777,
+        target.edge,
+    ] {
+        let cut = Time::snes_master(edge);
+        assert_eq!(
+            split_stage.run_to(&mut split_sys, cut, DebugRequest::default(), &mut ()),
+            StopOutcome::Reached(cut)
+        );
+    }
+    assert_eq!(positional_bytes(&split_sys), play_state);
+    let split_pub = split_stage.finish(&split_sys).unwrap();
+    assert_eq!(split_pub.video_digest, Some(full_vid));
+    assert_eq!(split_pub.audio_digest, Some(full_aud));
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn mixed_256_512_vid2_presentation_8_7_par_and_interlace_weave() {
+    // 1. Mixed 256/512 field with mid-line pseudo-hires switch at H=100 (Fixture 7).
+    let mut sys = ppu_fixture(&[]);
+    {
+        let m = &mut sys.machine.sys;
+        fill_solid_2bpp_tile(m, 0x2000, 1, 1);
+        for t in 2..=3_u16 {
+            for row in 0..8_u16 {
+                write_vram_word(m, 0x3000 + t * 16 + row, 0x55aa);
+                write_vram_word(m, 0x3000 + t * 16 + 8 + row, 0x0000);
+            }
+        }
+        for col in 0..32_u16 {
+            write_vram_word(m, col, 1);
+            write_vram_word(m, 0x0400 + col, 2);
+            write_vram_word(m, 0x0800 + col, (1 << 10) | 1);
+            write_vram_word(m, 0x0c00 + col, (2 << 10) | 1);
+        }
+        m.ppu_ram.write_cgram_word(1, 0x001f); // Red
+        m.ppu_ram.write_cgram_word(2, 0x7c00); // Blue
+        m.ppu_ram.write_cgram_word(5, 0x03e0); // Green (BG1 pal 1)
+        m.ppu_ram.write_cgram_word(9, 0x7c00); // Blue (BG1 pal 2)
+        m.ppu_ram.write_cgram_word(33, 0x001f); // Red (Mode 0 BG2)
+
+        for (reg, val) in [
+            (0x2105, 0x00),
+            (0x2107, 0x08),
+            (0x2108, 0x00),
+            (0x210b, 0x22),
+            (0x210e, 0xff),
+            (0x210e, 0x03),
+            (0x2110, 0xff),
+            (0x2110, 0x03),
+            (0x212c, 0x01),
+            (0x212d, 0x00),
+            (0x2100, 0x0f),
+        ] {
+            m.write(reg, val, 0, false);
+        }
+    }
+
+    let mut stage = SnesAvStage::new();
+    let _ = stage.begin_field(&sys);
+    // Line 1: Mode 0 low-res Green.
+    let _ = stage.run_to(
+        &mut sys,
+        Time::snes_master(1364 * 2),
+        DebugRequest::default(),
+        &mut (),
+    );
+    // Line 2: Mode 5 hires Red/Blue.
+    sys.machine.sys.write(0x2105, 0x05, 1364 * 2, false);
+    sys.machine.sys.write(0x2107, 0x04, 1364 * 2, false);
+    sys.machine.sys.write(0x210b, 0x03, 1364 * 2, false);
+    sys.machine.sys.write(0x212d, 0x01, 1364 * 2, false);
+    let _ = stage.run_to(
+        &mut sys,
+        Time::snes_master(1364 * 3),
+        DebugRequest::default(),
+        &mut (),
+    );
+    // Line 3: Pseudo-hires Red sub / Blue main.
+    sys.machine.sys.write(0x2105, 0x00, 1364 * 3, false);
+    sys.machine.sys.write(0x2107, 0x0c, 1364 * 3, false);
+    sys.machine.sys.write(0x210b, 0x22, 1364 * 3, false);
+    sys.machine.sys.write(0x212d, 0x02, 1364 * 3, false);
+    sys.machine.sys.write(0x2133, 0x08, 1364 * 3, false);
+    let _ = stage.run_to(
+        &mut sys,
+        Time::snes_master(1364 * 4),
+        DebugRequest::default(),
+        &mut (),
+    );
+    // Line 4: Start low-res, switch pseudo-hires ON after H=100 (t=1364*4 + 400).
+    sys.machine.sys.write(0x2133, 0x00, 1364 * 4, false);
+    let _ = stage.run_to(
+        &mut sys,
+        Time::snes_master(1364 * 4 + 401),
+        DebugRequest::default(),
+        &mut (),
+    );
+    sys.machine.sys.write(0x2133, 0x08, 1364 * 4 + 400, false);
+    let _ = stage.run_to(
+        &mut sys,
+        Time::snes_master(1364 * 5),
+        DebugRequest::default(),
+        &mut (),
+    );
+
+    let published = stage.finish(&sys).unwrap();
+    assert_eq!(published.video.source, SourceId::SnesPpu);
+    assert_eq!(published.video.lines.len(), 4);
+    // Line 1: 1 span (period 4, count 256); Line 2 & 3: 1 span (period 2, count 512);
+    // Line 4: 2 spans (period 4 count 79 + period 2 count 354).
+    assert_eq!(published.video.lines[0].span_count, 1);
+    assert_eq!(published.video.spans[0].period, 4);
+    assert_eq!(published.video.spans[0].count, 256);
+    assert_eq!(published.video.lines[1].span_count, 1);
+    assert_eq!(published.video.spans[1].period, 2);
+    assert_eq!(published.video.spans[1].count, 512);
+    assert_eq!(published.video.lines[3].span_count, 2);
+    let l4_first = usize::try_from(published.video.lines[3].first_span).unwrap();
+    assert_eq!(published.video.spans[l4_first].period, 4);
+    assert_eq!(published.video.spans[l4_first].count, 79);
+    assert_eq!(published.video.spans[l4_first + 1].period, 2);
+    assert_eq!(published.video.spans[l4_first + 1].count, 354);
+
+    // Present into 512-wide integer RGB8 buffer and verify 8:7 PAR metadata.
+    let mut present = SnesPresentBuffer::new();
+    let info = present.present_field(&published.video, published.overscan);
+    assert_eq!(info.width, 512);
+    assert_eq!(info.height, 448);
+    assert_eq!(info.pixel_aspect, PixelAspectRatio { num: 8, den: 7 });
+    assert_eq!(
+        info.buffer_pixel_aspect,
+        PixelAspectRatio { num: 4, den: 7 }
+    );
+    // Line 1 (progressive -> doubled into rows 0 and 1): solid Green.
+    assert!(present.row(0).unwrap().iter().all(|&p| p == [0, 255, 0]));
+    assert!(present.row(1).unwrap().iter().all(|&p| p == [0, 255, 0]));
+    // Line 2 (row 2): Mode 5 alternating Red/Blue.
+    assert_eq!(present.row(2).unwrap()[0], [255, 0, 0]);
+    assert_eq!(present.row(2).unwrap()[1], [0, 0, 255]);
+    // Line 4 (row 6): 158 Blue (79 duplicated) + 354 alternating Red/Blue!
+    let row6 = present.row(6).unwrap();
+    assert!(row6[..158].iter().all(|&p| p == [0, 0, 255]));
+    assert_eq!(row6[158], [255, 0, 0]);
+    assert_eq!(row6[159], [0, 0, 255]);
+
+    // 2. Interlaced weaving: distinct colors per parity preserve the other field's rows!
+    let mut il = ppu_fixture(&[]);
+    il.machine.sys.ppu_ram.write_cgram_word(0, 0x001f); // Field 0 = Red
+    il.machine.sys.write(0x2133, 0x01, 0, false); // Interlace ON
+    il.machine.sys.write(0x2100, 0x0f, 0, false);
+
+    let mut il_stage = SnesAvStage::new();
+    let f0_pred = il_stage.begin_field(&il);
+    assert_eq!(f0_pred.target, Time::snes_master(358_732)); // NTSC interlace Field 0 = 263 lines
+    assert_eq!(
+        il_stage.run_field(&mut il, DebugRequest::default(), &mut ()),
+        StopOutcome::Reached(f0_pred.target)
+    );
+    let f0_pub = il_stage.finish(&il).unwrap();
+    assert_eq!(f0_pub.video.info.parity, Parity::Even);
+    assert!(f0_pub.video.info.complete && f0_pub.video.info.aligned);
+
+    let mut weave = SnesPresentBuffer::new();
+    let info0 = weave.present_field(&f0_pub.video, f0_pub.overscan);
+    assert!(info0.interlaced);
+    assert_eq!(weave.row(0).unwrap()[0], [255, 0, 0]);
+    assert_eq!(weave.row(1).unwrap()[0], [0, 0, 0]);
+
+    // Switch backdrop to Blue for Field 1 (Parity::Odd) and verify Field 0's even rows stay Red!
+    il.machine.sys.ppu_ram.write_cgram_word(0, 0x7c00);
+    let f1_pred = il_stage.begin_field(&il);
+    assert_eq!(f1_pred.target, Time::snes_master(358_732 + 357_368)); // Field 1 = 262 lines
+    assert_eq!(
+        il_stage.run_field(&mut il, DebugRequest::default(), &mut ()),
+        StopOutcome::Reached(f1_pred.target)
+    );
+    let f1_pub = il_stage.finish(&il).unwrap();
+    assert_eq!(f1_pub.video.info.parity, Parity::Odd);
+    assert!(f1_pub.video.info.complete && f1_pub.video.info.aligned);
+
+    let _ = weave.present_field(&f1_pub.video, f1_pub.overscan);
+    assert_eq!(
+        weave.row(0).unwrap()[0],
+        [255, 0, 0],
+        "Field 0 even row preserved"
+    );
+    assert_eq!(
+        weave.row(1).unwrap()[0],
+        [0, 0, 255],
+        "Field 1 odd row updated"
+    );
+
+    // Re-presenting an Even field (Green) overwrites even rows while preserving Field 1's odd Blue rows!
+    il.machine.sys.ppu_ram.write_cgram_word(0, 0x03e0);
+    let f2_pred = il_stage.begin_field(&il);
+    assert_eq!(
+        il_stage.run_field(&mut il, DebugRequest::default(), &mut ()),
+        StopOutcome::Reached(f2_pred.target)
+    );
+    let f2_pub = il_stage.finish(&il).unwrap();
+    assert_eq!(f2_pub.video.info.parity, Parity::Even);
+    let _ = weave.present_field(&f2_pub.video, f2_pub.overscan);
+    assert_eq!(
+        weave.row(0).unwrap()[0],
+        [0, 255, 0],
+        "Even row updated to Green"
+    );
+    assert_eq!(
+        weave.row(1).unwrap()[0],
+        [0, 0, 255],
+        "Odd row ownership preserved"
+    );
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn av_prefix_staging_internal_stop_replay_vs_incomplete_external_file_restore() {
+    let make = || {
+        let mut sys = ppu_fixture(&[]);
+        let m = &mut sys.machine.sys;
+        m.ppu_ram.write_cgram_word(0, 0x03e0); // Green backdrop
+        m.write(0x212c, 0x00, 0, false);
+        m.write(0x2100, 0x0f, 0, false);
+        sys
+    };
+
+    // 1. Uninterrupted reference Field 0 (357,368 master clocks).
+    let mut ref_sys = make();
+    assert!(ref_sys.snes_at_field_boundary());
+    let mut ref_stage = SnesAvStage::new();
+    let ref_field = ref_stage.begin_field(&ref_sys);
+    assert!(ref_field.opened_on_edge && ref_field.complete);
+    assert_eq!(ref_field.target, Time::snes_master(357_368));
+    assert_eq!(
+        ref_stage.run_field(&mut ref_sys, DebugRequest::default(), &mut ()),
+        StopOutcome::Reached(ref_field.target)
+    );
+    let ref_state = positional_bytes(&ref_sys);
+    let ref_pub = ref_stage.finish(&ref_sys).unwrap();
+    assert!(ref_pub.video.info.complete);
+    assert!(ref_pub.video.info.aligned);
+    assert!(ref_pub.audio_complete);
+    let ref_vid_digest = ref_pub
+        .video_digest
+        .expect("complete reference VID2 digest");
+    let ref_aud_digest = ref_pub
+        .audio_digest
+        .expect("complete reference AUD1 digest");
+
+    // 2. Internal stop/replay with staged A/V prefix at mid-field cut (V=10, H=100).
+    let mid_cut = Time::snes_master(1364 * 10 + 400);
+    let mut live = make();
+    let mut live_stage = SnesAvStage::new();
+    let _ = live_stage.begin_field(&live);
+    let stop_req = DebugRequest {
+        edges: &[mid_cut],
+        ..DebugRequest::default()
+    };
+    let stop = match live_stage.run_field(&mut live, stop_req, &mut ()) {
+        StopOutcome::Stopped(stop) => stop,
+        other => panic!("expected synthetic edge stop, got {other:?}"),
+    };
+    assert_eq!(stop.cut, mid_cut);
+    assert!(!live.snes_at_field_boundary());
+
+    // Capture internal A/V prefix + Slot + external File image at the mid-field cut.
+    let prefix = live_stage.snapshot_prefix().unwrap();
+    let mut slot = live.slot();
+    live.save(&mut slot).unwrap();
+
+    let mut scratch = live.state_scratch();
+    let (size, entries) = live.snes_file_requirements(&mut scratch).unwrap();
+    let mut file_buf = vec![0; size];
+    let file_len = live.save_snes_file(&mut file_buf, &mut scratch).unwrap();
+
+    // Advance past the cut to dirty both machine and staged arenas, then rewind and replay!
+    let _ = live_stage.run_to(
+        &mut live,
+        Time::snes_master(1364 * 12),
+        DebugRequest {
+            resume: stop.resume,
+            ..DebugRequest::default()
+        },
+        &mut (),
+    );
+    live.load(&mut slot).unwrap();
+    live_stage.restore_prefix(prefix);
+    assert_eq!(
+        live_stage.run_field(&mut live, DebugRequest::default(), &mut ()),
+        StopOutcome::Reached(ref_field.target)
+    );
+    let replay_pub = live_stage.finish(&live).unwrap();
+    assert!(replay_pub.video.info.complete);
+    assert!(replay_pub.video.info.aligned);
+    assert!(replay_pub.audio_complete);
+    assert_eq!(replay_pub.video_digest, Some(ref_vid_digest));
+    assert_eq!(replay_pub.audio_digest, Some(ref_aud_digest));
+    assert_eq!(positional_bytes(&live), ref_state);
+
+    // 3. External mid-field File restore WITHOUT its staged A/V prefix MUST report incomplete!
+    let mut external = make();
+    let _ = external
+        .load_snes_file(
+            &file_buf[..file_len],
+            &mut scratch,
+            &mut Directory::new(entries),
+        )
+        .unwrap();
+    assert_eq!(external.cut(), mid_cut);
+    assert!(!external.snes_at_field_boundary());
+
+    let mut ext_stage = SnesAvStage::new();
+    let ext_field = ext_stage.on_external_file_restore(&external);
+    assert!(!ext_field.opened_on_edge);
+    assert!(!ext_field.complete);
+    assert_eq!(
+        ext_field.start_cut,
+        Some(FieldCut {
+            raster: 10,
+            offset: 400,
+            line_ticks: 1364,
+        })
+    );
+    assert_eq!(ext_field.target, ref_field.target);
+    assert_eq!(
+        ext_stage.run_field(&mut external, DebugRequest::default(), &mut ()),
+        StopOutcome::Reached(ref_field.target)
+    );
+    let ext_pub = ext_stage.finish(&external).unwrap();
+    assert!(
+        !ext_pub.video.info.complete,
+        "external mid-field File restore without prefix must be marked incomplete"
+    );
+    assert!(!ext_pub.audio_complete);
+    assert_eq!(ext_pub.video_digest, None);
+    assert_eq!(ext_pub.video.digest(), None);
+    assert_eq!(ext_pub.audio_digest, None);
+    assert_eq!(ext_pub.video.info.start_cut, ext_field.start_cut);
+    // Missing prefix offset preserved on the first emitted scanline; old pixels never redrawn.
+    assert_eq!(ext_pub.video.lines[0].raster, 10);
+    assert_eq!(ext_pub.video.spans[0].start, 400);
+    // Machine continuation still reaches the exact same canonical end-of-field state.
+    assert_eq!(positional_bytes(&external), ref_state);
+
+    // The following field (Field 1) starts on the natural wrap boundary and IS complete!
+    assert!(external.snes_at_field_boundary());
+    let f1 = ext_stage.begin_field(&external);
+    assert!(f1.opened_on_edge && f1.complete);
+    assert_eq!(f1.target, Time::snes_master(357_368 + 357_364));
+    assert_eq!(
+        ext_stage.run_field(&mut external, DebugRequest::default(), &mut ()),
+        StopOutcome::Reached(f1.target)
+    );
+    let f1_pub = ext_stage.finish(&external).unwrap();
+    assert!(f1_pub.video.info.complete && f1_pub.video.info.aligned);
+    assert!(f1_pub.audio_complete);
+    assert!(f1_pub.video_digest.is_some());
+    assert!(f1_pub.audio_digest.is_some());
 }

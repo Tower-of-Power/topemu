@@ -365,6 +365,28 @@ records, and the round-trip test checks 48 kHz stereo PCM parity through
 cycle-locked to the 204,968-tick driver field; board qualification is
 deferred.
 
+## Game Boy standalone cartridge
+
+`top-music export song.topsong --rom out.gb` for a `gb` song writes a
+standalone `.gb` cartridge image (32 KiB ROM-only `$00` when the stream
+fits in one 16 KiB ROMX bank, or 64–512 KiB MBC1 `$01` up to 31
+switchable data banks, staying below MBC1's bank `$20` remapping quirk).
+Bank 0 carries the VBlank ISR (`reti` at `$0040`), entry stub (`$0100`),
+zeroed homebrew logo region (`$0104–$0133`, no vendor logo bytes),
+15-byte title (`$0134–$0142`), CGB flag (`$0143`: `$80` for `gb-cgb-v1`,
+`$00` for `gb-dmg-v1`), standard `$014D` header complement and
+`$014E–$014F` 16-bit global checksums, the 77-byte authored 0BSD SM83
+player (`$0150`, assembled and verified with RGBDS 1.0.4), and the 0BSD
+licence notice (`$0200`).
+
+The player enables VBlank interrupts (`IE = $01`) and `halt`-paces each
+field in ROMX (`$4000..$7FFF`), writing `(reg, value)` pairs directly via
+`ldh [c], a` to `$FF10–$FF3F`, compressing idle runs (`$81–$FD`, up to 125
+fields), crossing banks or looping via 4-byte `JUMP` (`$FE`, bank, addr),
+and terminating one-shot songs at `STOP` (`$FF`). `rom::gb::read_stream`
+and `rom::gb::read_fields` verify the shell, checksums, player bytes and
+stream records.
+
 ## Boot and delivery matrix
 
 | Target | Delivery and qualification |
@@ -377,6 +399,7 @@ deferred.
 | Neo Geo CD, M14-14 | Package with a Z80 player and a 68k loader for program and PCM RAM. Standalone disc acceptance is tracked in [U-0922](../../unknowns/U-0922-ngcd-music-disc-boot.md). |
 | Atari 2600, M-A26 phase 7 | Standalone 4–32 KiB cartridge (F8, F6 or F4) with an authored 6502 player that owns the picture. The single-bank cartridge is qualified headless on the standalone core; banked layouts are not yet ([U-3131](../../unknowns/U-3131-tia-driver-boot-alignment.md), [U-3132](../../unknowns/U-3132-tia-driver-hardware.md)). |
 | Neo Geo Pocket, M-NGP (#313) | Shared-RAM image (`NGPM` v1 container) with an authored 0BSD Z80 player driving T6W28 `$4000`/`$4001` and main-CPU INT5 handoff for `$A2`/`$A3`/`$B8`. Qualified by stream round-trip and `NgpRig` PCM parity; board timing qualification is deferred. |
+| Game Boy, M-GB (#802) | Standalone 32 KiB ROM-only (`$00`) or 64–512 KiB MBC1 (`$01`) `.gb` cartridge with an authored 0BSD 77-byte VBlank-paced SM83 player, zero vendor logo bytes, and standard `$014D`/`$014E–$014F` checksums. Qualified by stream round-trip, RGBDS verification and `GbRig` 48 kHz rendering. |
 
 ## L2 acceptance
 
