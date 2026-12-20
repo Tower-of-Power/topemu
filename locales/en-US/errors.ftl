@@ -183,3 +183,14 @@ error-lynx-firmware-wrong-length = The file selected for { $slot } is { $found }
 error-lynx-firmware-unknown = The file selected for { $slot } does not match a known SHA-1 digest. Choose a verified image in Settings → BIOS.
 # Context: Launch-failure reason: chosen Atari Lynx boot ROM file could not be read; $slot names it, $detail is the OS error. Room: a paragraph.
 error-lynx-firmware-unreadable = { -product-name } could not read { $slot }. Check the file in Settings → BIOS. { $detail }
+
+## Hosted libretro cores (E3.8-2).
+
+# Context: Error dialog when a hosted libretro core binary could not be loaded; $detail is the technical error text. Room: a paragraph.
+error-libretro-load-core = { -product-name } could not load the libretro core. { $detail }
+# Context: Error dialog when a hosted libretro core rejected a ROM file; $detail is the technical error text. Room: a paragraph.
+error-libretro-load-game = The libretro core could not load this file. { $detail }
+# Context: Error dialog when no installed libretro core supports a file's extension; $extension is without leading dot. Room: a paragraph.
+error-libretro-no-core = No installed libretro core supports .{ $extension } files. Add a core in Settings → Libretro cores.
+# Context: Error dialog when a hosted libretro core fails ABI or capability checks; $detail is the technical error text. Room: a paragraph.
+error-libretro-core-incompatible = This libretro core is not compatible with { -product-name }. { $detail }

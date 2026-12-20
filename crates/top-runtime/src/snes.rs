@@ -8,7 +8,10 @@ use top_content::snes::{
     SnesContentError, SnesLoadOptions, SnesLoaderKind, SnesResolvedContent, resolve_snes_bytes,
     resolve_snes_file,
 };
-pub use top_core::snes::{Board, BootMode, IplRequest, board::PowerOnPolicy};
+pub use top_core::snes::{
+    Board, BootMode, IplRequest, RtcBootPolicy, RtcChipKind, board::PowerOnPolicy,
+};
+use top_core::snes::{RtcPersistRecord, cart::Mapper};
 use top_session::{SnesBoot, SnesBootError, SnesSession};
 
 /// Parameters for launching a resolved SNES cartridge into a [`SnesSession`].
@@ -112,20 +115,107 @@ pub fn build_snes_session(
     resolved: &SnesResolvedContent,
     launch: &SnesLaunch<'_>,
 ) -> Result<SnesSession, SnesBootError> {
-    SnesSession::boot(SnesBoot {
-        board: launch.board,
-        mapper: resolved.board.mapper,
-        rom: resolved.rom.clone(),
-        sram_len: resolved.board.sram.bytes(),
-        battery_backed: resolved.board.battery_bytes() != 0,
-        initial_sram: launch.initial_sram,
-        power: launch.power,
-        instance: launch.instance,
-        ipl: launch.ipl,
-        mode: launch.mode,
-        multitap_port2: launch.multitap_port2,
-        machine_altering_options: launch.machine_altering_options.clone(),
-    })
+    build_snes_session_with_rtc(resolved, launch, RtcBootPolicy::FactoryCold)
+}
+
+/// Boot with an RTC seed already resolved by the caller.
+///
+/// # Errors
+/// Reports boot and seed validation errors.
+pub fn build_snes_session_with_rtc(
+    resolved: &SnesResolvedContent,
+    launch: &SnesLaunch<'_>,
+    rtc: RtcBootPolicy,
+) -> Result<SnesSession, SnesBootError> {
+    SnesSession::boot_with_rtc(
+        SnesBoot {
+            board: launch.board,
+            mapper: resolved.board.mapper,
+            rom: resolved.rom.clone(),
+            sram_len: resolved.board.sram.bytes(),
+            battery_backed: resolved.board.battery_bytes() != 0,
+            initial_sram: launch.initial_sram,
+            power: launch.power,
+            instance: launch.instance,
+            ipl: launch.ipl,
+            mode: launch.mode,
+            multitap_port2: launch.multitap_port2,
+            machine_altering_options: launch.machine_altering_options.clone(),
+        },
+        rtc,
+    )
+}
+
+/// RTC type associated with a separate cartridge battery file.
+#[must_use]
+pub const fn cartridge_rtc(mapper: Mapper) -> Option<RtcChipKind> {
+    match mapper {
+        Mapper::Spc7110 { rtc: true } => Some(RtcChipKind::EpsonRtc4513),
+        Mapper::SharpRtc => Some(RtcChipKind::SharpSrtc),
+        _ => None,
+    }
+}
+
+const RTC_MAGIC: &[u8; 8] = b"TOPSNRTC";
+
+/// Load a persisted RTC image and resolve offline elapsed time once.
+/// Replay callers use their recorded boot policy directly.
+///
+/// # Errors
+/// Rejects invalid files and files from a different clock model.
+pub fn persisted_rtc_boot(
+    chip: RtcChipKind,
+    image: Option<&[u8]>,
+    now_unix_secs: u64,
+) -> std::io::Result<RtcBootPolicy> {
+    let Some(image) = image else {
+        return Ok(RtcBootPolicy::FactoryCold);
+    };
+    let invalid = || {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "Invalid SNES RTC battery file",
+        )
+    };
+    decode_rtc_image(chip, image, now_unix_secs).ok_or_else(invalid)
+}
+
+fn decode_rtc_image(chip: RtcChipKind, image: &[u8], now_unix_secs: u64) -> Option<RtcBootPolicy> {
+    let (magic, rest) = image.split_at_checked(RTC_MAGIC.len())?;
+    if magic != RTC_MAGIC || rest.len() != 28 || rest[1] != chip as u8 {
+        return None;
+    }
+    let record = RtcPersistRecord {
+        version: rest[0],
+        chip,
+        nibbles: rest[2..18].try_into().ok()?,
+        subsecond_ticks: u16::from_be_bytes(rest[18..20].try_into().ok()?),
+    };
+    let saved_at = u64::from_be_bytes(rest[20..28].try_into().ok()?);
+    record
+        .valid_for(chip)
+        .then_some(RtcBootPolicy::ExplicitSeed {
+            record,
+            offline_elapsed_secs: now_unix_secs.saturating_sub(saved_at),
+        })
+}
+
+pub(crate) fn rtc_image(record: RtcPersistRecord, saved_at: u64) -> Vec<u8> {
+    let mut image = Vec::with_capacity(36);
+    image.extend_from_slice(RTC_MAGIC);
+    image.extend_from_slice(&[record.version, record.chip as u8]);
+    image.extend_from_slice(&record.nibbles);
+    image.extend_from_slice(&record.subsecond_ticks.to_be_bytes());
+    image.extend_from_slice(&saved_at.to_be_bytes());
+    image
+}
+
+/// Wall-time input for the interactive RTC persistence boundary.
+#[must_use]
+pub fn rtc_host_epoch() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |time| time.as_secs())
 }
 
 #[cfg(test)]
@@ -133,6 +223,29 @@ mod tests {
     use super::*;
     use crate::RuntimeSession;
     use top_host_api::AchievementConsole;
+
+    #[test]
+    fn rtc_battery_envelope_validates_chip_and_clamps_backward_time() {
+        let chip = RtcChipKind::SharpSrtc;
+        let record = RtcPersistRecord {
+            version: 1,
+            chip,
+            nibbles: [0; 16],
+            subsecond_ticks: 13,
+        };
+        let persisted = rtc_image(record, 400_000);
+        for (now, elapsed) in [(0, 0), (400_000, 0), (486_400, 86_400)] {
+            assert_eq!(
+                persisted_rtc_boot(chip, Some(&persisted), now).unwrap(),
+                RtcBootPolicy::ExplicitSeed {
+                    record,
+                    offline_elapsed_secs: elapsed
+                },
+            );
+        }
+        assert!(persisted_rtc_boot(RtcChipKind::EpsonRtc4513, Some(&persisted), 0).is_err());
+        assert!(persisted_rtc_boot(chip, Some(&persisted[..35]), 0).is_err());
+    }
 
     fn synthetic_lorom_with_sram() -> Vec<u8> {
         let mut rom = vec![0u8; 0x8000];

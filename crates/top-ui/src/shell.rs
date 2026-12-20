@@ -71,8 +71,8 @@ pub use quick_menu::{QuickMenu, QuickMenuChoice, QuickMenuItem, QuickMenuModel};
 use slots::SlotPicker;
 pub use slots::{SLOT_COUNT, SavedSlot, SlotNumber, SlotThumbnail};
 pub use status::{
-    AudioBand, AudioState, BoardReading, BoardSource, DiscKind, DiscReading, NeoGeoBoardReading,
-    ShellStatus, SpeedBand, SpeedReading,
+    AudioBand, AudioState, BoardReading, BoardSource, DiscKind, DiscReading, HostedCoreReading,
+    NeoGeoBoardReading, ShellStatus, SpeedBand, SpeedReading,
 };
 use top_i18n::t;
 
@@ -184,6 +184,7 @@ impl ShellModel<'_> {
     /// Debug → Open debugger.
     fn debugger_available(&self) -> bool {
         self.game.is_some()
+            && self.status.hosted_core.is_none()
             && !self.status.integrity
             && self
                 .status
@@ -194,7 +195,10 @@ impl ShellModel<'_> {
 
     /// Debug → Enable or Disable integrity mode.
     fn integrity_available(&self) -> bool {
-        self.game.is_some() && self.status.cd.is_none() && self.status.linked_gg.is_none()
+        self.game.is_some()
+            && self.status.hosted_core.is_none()
+            && self.status.cd.is_none()
+            && self.status.linked_gg.is_none()
     }
 
     /// A Power Base Converter runs the game: no event viewer, no palette.
@@ -207,6 +211,7 @@ impl ShellModel<'_> {
     /// Debug → Event viewer, or Close event viewer.
     fn events_available(&self) -> bool {
         self.game.is_some()
+            && self.status.hosted_core.is_none()
             && !self.converter()
             && (self.status.events_open || !self.status.integrity)
             && self
@@ -219,6 +224,7 @@ impl ShellModel<'_> {
     /// Debug → one VDP viewer.
     fn vdp_available(&self, viewer: crate::vdp::Viewer) -> bool {
         self.game.is_some()
+            && self.status.hosted_core.is_none()
             && !self.status.integrity
             && self.status.cd.is_none()
             && self.status.linked_gg.is_none()
@@ -372,6 +378,8 @@ pub enum ShellCommand {
     SetLanguage(top_i18n::LanguageSetting),
     RefreshLibrary,
     OpenGame,
+    /// Open a ROM file and choose a hosted libretro core to run it.
+    OpenWithLibretroCore,
     CloseGame,
     Reset,
     /// Press the Neo Geo Pocket's Power switch. The BIOS shuts the console
@@ -390,6 +398,8 @@ pub enum ShellCommand {
     OpenLibraryGameSettings(GameId),
     /// Open the global settings on the Controls page.
     OpenControls,
+    /// Open the global settings on the Libretro cores page.
+    OpenLibretroSettings,
     /// Open the `RetroAchievements` drawer.
     OpenAchievements,
     ScKeyboardCapture(bool),
@@ -768,7 +778,8 @@ impl Hotkey {
             Self::StepInstruction
                 if model.status.cd.is_some()
                     || model.status.linked_gg.is_some()
-                    || model.status.mars_view.is_some() =>
+                    || model.status.mars_view.is_some()
+                    || model.status.hosted_core.is_some() =>
             {
                 false
             }
@@ -2122,6 +2133,13 @@ impl Shell {
                     );
                     menu_item(
                         ui,
+                        &t!("shell-menu-open-with-libretro"),
+                        true,
+                        ShellCommand::OpenWithLibretroCore,
+                        out,
+                    );
+                    menu_item(
+                        ui,
                         &t!("shell-palette-open-tape"),
                         true,
                         ShellCommand::OpenTape,
@@ -2286,6 +2304,13 @@ impl Shell {
                         ShellCommand::OpenBios,
                         out,
                     );
+                    menu_item(
+                        ui,
+                        &t!("shell-menu-libretro-cores"),
+                        true,
+                        ShellCommand::OpenLibretroSettings,
+                        out,
+                    );
                     // A running game decides: the library selection is not looked up.
                     let selected = model
                         .game
@@ -2313,6 +2338,7 @@ impl Shell {
                             | ShellCommand::OpenLibraryGameSettings(_)
                             | ShellCommand::OpenControls
                             | ShellCommand::OpenBios
+                            | ShellCommand::OpenLibretroSettings
                     )
                 }) {
                     output.settings_opener = Some(menu.response.clone());

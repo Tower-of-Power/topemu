@@ -18,7 +18,7 @@ use top_bus::{
     av::{Field, FrameSink, PixelCode, SourceId, Span},
 };
 use top_clio::VdlDmaControl;
-use top_madam::{CelPhase, ccb_flags, cel_status, mctl};
+use top_madam::{CelPacketMode, CelPhase, ccb_flags, cel_status, mctl};
 use top_state::xxh64;
 use top_time::Time;
 
@@ -961,4 +961,569 @@ fn hex_lower(bytes: &[u8]) -> alloc::string::String {
         let _ = write!(out, "{b:02x}");
     }
     out
+}
+
+struct BitPack {
+    bytes: Vec<u8>,
+    bit_pos: usize,
+}
+
+impl BitPack {
+    fn new() -> Self {
+        Self {
+            bytes: Vec::new(),
+            bit_pos: 0,
+        }
+    }
+
+    fn push(&mut self, value: u32, width: u8) {
+        for shift in (0..width).rev() {
+            let bit = ((value >> shift) & 1) != 0;
+            let byte_idx = self.bit_pos >> 3;
+            let bit_in_byte = 7 - (self.bit_pos & 7);
+            if byte_idx >= self.bytes.len() {
+                self.bytes.push(0);
+            }
+            if bit {
+                self.bytes[byte_idx] |= 1 << bit_in_byte;
+            }
+            self.bit_pos += 1;
+        }
+    }
+
+    fn finish_words(mut self, min_words: usize) -> Vec<u32> {
+        let target_bytes = self.bytes.len().div_ceil(4).max(min_words) * 4;
+        self.bytes.resize(target_bytes, 0);
+        self.bytes
+            .chunks_exact(4)
+            .map(|c| u32::from_be_bytes([c[0], c[1], c[2], c[3]]))
+            .collect()
+    }
+}
+
+fn boot_cel_rom_with_override(
+    words: &[(u32, u32)],
+    patch_off: u32,
+    patch_word: u32,
+) -> System<Tdo> {
+    let mut rom = build_rom(words);
+    let idx = usize::try_from(patch_off).unwrap();
+    rom[idx..idx + 4].copy_from_slice(&patch_word.to_be_bytes());
+    let firmware = TdoFirmware::synthetic(rom, None).unwrap();
+    System::<Tdo>::tdo_power_on(TdoConfig::stock(TdoProfile::Fz1Usa), firmware, INSTANCE).unwrap()
+}
+
+fn install_cel2_vid2_ccb_list(sys: &mut System<Tdo>) {
+    install_cel2_vid2_unpacked_ccbs(sys);
+    install_cel2_vid2_packed_ccbs(sys);
+}
+
+fn install_cel2_vid2_unpacked_ccbs(sys: &mut System<Tdo>) {
+    // 32-entry PLUT at DRAM 0x0800.
+    let mut plut = [0u16; 32];
+    plut[1] = 0x7C00; // red
+    plut[2] = 0x03E0; // green
+    plut[3] = 0x001F; // blue
+    plut[4] = 0x7FE0; // yellow
+    plut[5] = 0x7C1F; // magenta
+    plut[17] = 0x03FF; // cyan (4bpp PLUTA=0x08 + 1)
+    plut[18] = 0x7FFF; // white (4bpp PLUTA=0x08 + 2)
+    let mut plut_words = [0u32; 16];
+    for i in 0..16usize {
+        plut_words[i] = (u32::from(plut[i * 2]) << 16) | u32::from(plut[i * 2 + 1]);
+    }
+    write_dram_words(sys, 0x0800, &plut_words);
+
+    // CCB #1 (0x0200): 6bpp coded unpacked LRFORM (1 pair = 2 rows, 2 px/row) + LDPLUT.
+    // Even row: [1, 2] -> 0x0420; Odd row: [3, 4] -> 0x0C40.
+    write_dram_words(sys, 0x1000, &[0x0420_0C40, 0]);
+    let ccb_lr6: [u32; 12] = [
+        ccb_flags::NPABS
+            | ccb_flags::SPABS
+            | ccb_flags::PPABS
+            | ccb_flags::LDSIZE
+            | ccb_flags::LDPLUT
+            | ccb_flags::CCBPRE
+            | ccb_flags::YOXY
+            | ccb_flags::ACW,
+        0x0000_0240,
+        0x0000_1000,
+        0x0000_0800,
+        0,
+        0,
+        1 << 20,
+        0,
+        0,
+        1 << 16,
+        4,             // VCNT=0 (1 pair = 2 rows), coded 6bpp
+        (1 << 11) | 1, // LRFORM=1, TLHPCNT=1 (2 px)
+    ];
+    write_dram_words(sys, 0x0200, &ccb_lr6);
+
+    // CCB #2 (0x0240): 4bpp coded unpacked with PLUTA=0x08, SKIPX=1 at (2, 0).
+    write_dram_words(sys, 0x1040, &[0x0120_0000, 0]);
+    let ccb_4p: [u32; 8] = [
+        ccb_flags::NPABS
+            | ccb_flags::SPABS
+            | ccb_flags::CCBPRE
+            | ccb_flags::YOXY
+            | ccb_flags::ACW
+            | 0x08,
+        0x0000_0280,
+        0x0000_1040,
+        0,
+        2 << 16,
+        0,
+        (1 << 24) | 3, // SKIPX=1, coded 4bpp
+        2,             // TLHPCNT=2 (3 total -> 2 retained)
+    ];
+    write_dram_words(sys, 0x0240, &ccb_4p);
+}
+
+fn install_cel2_vid2_packed_ccbs(sys: &mut System<Tdo>) {
+    // CCB #3 (0x0280): 1bpp coded packed (`WOFFSET8`, PLUTA=0x02 -> 4/5), BGND=1 at (0, 2).
+    // lit(1): [0] (yellow), transp(1) (leaves background), rep(2): 1 (magenta), EOL.
+    let mut p1 = BitPack::new();
+    p1.push(0, 8);
+    p1.push(1, 2);
+    p1.push(0, 6);
+    p1.push(0, 1);
+    p1.push(2, 2);
+    p1.push(0, 6);
+    p1.push(3, 2);
+    p1.push(1, 6);
+    p1.push(1, 1);
+    p1.push(0, 2);
+    write_dram_words(sys, 0x1080, &p1.finish_words(2));
+    let ccb_1p: [u32; 7] = [
+        ccb_flags::NPABS
+            | ccb_flags::SPABS
+            | ccb_flags::CCBPRE
+            | ccb_flags::YOXY
+            | ccb_flags::ACW
+            | ccb_flags::PACKED
+            | ccb_flags::BGND
+            | 0x02,
+        0x0000_02C0,
+        0x0000_1080,
+        0,
+        0,
+        2 << 16,
+        1, // VCNT=0, coded 1bpp
+    ];
+    write_dram_words(sys, 0x0280, &ccb_1p);
+
+    // CCB #4 (0x02C0, LAST): 8bpp uncoded packed (`WOFFSET10`), REP8=1, BGND=1 at (0, 3).
+    let mut p8 = BitPack::new();
+    p8.push(0, 16);
+    p8.push(1, 2);
+    p8.push(1, 6);
+    p8.push(0xE3, 8);
+    p8.push(0x00, 8);
+    p8.push(0, 2);
+    write_dram_words(sys, 0x10C0, &p8.finish_words(2));
+    let ccb_8p: [u32; 7] = [
+        ccb_flags::LAST
+            | ccb_flags::SPABS
+            | ccb_flags::CCBPRE
+            | ccb_flags::YOXY
+            | ccb_flags::ACW
+            | ccb_flags::PACKED
+            | ccb_flags::BGND,
+        0,
+        0x0000_10C0,
+        0,
+        0,
+        3 << 16,
+        (1 << 4) | (1 << 3) | 5, // LINEAR, REP8=1, 8bpp
+    ];
+    write_dram_words(sys, 0x02C0, &ccb_8p);
+}
+
+#[test]
+fn synthetic_cel2_coded_packed_plut_lrform_golden_through_vid2() {
+    // Patch ROM_CEL_SPR_FIQ literal CCOBCTL0 at 0x00A4 to 0x6010_0000 (BIT15=1, BIT0=math, IPNLSB=bit0).
+    let mut sys = boot_cel_rom_with_override(ROM_CEL_SPR_FIQ, 0x00A4, 0x6010_0000);
+    install_cel2_vid2_ccb_list(&mut sys);
+    install_bypass_vdl(&mut sys, 0x10_2030, false);
+
+    let f0 = sys.tdo_field();
+    let mut arena = TdoVideoArena::new();
+    let mut slot = sys.slot();
+    let mut writer = arena.writer();
+    assert_eq!(
+        sys.run_tdo_field(f0, &mut slot, &mut writer),
+        RunOutcome::Reached(f0.target)
+    );
+    let field = sys.finish_tdo_field(f0, writer).unwrap();
+
+    assert_eq!(sys.tdo_registers().r[5], 1);
+    assert_eq!(sys.tdo_registers().r[6], 1 << 9);
+    assert!(!sys.tdo_cel_busy());
+
+    let rgb = |r, g, b| PixelCode::rgb888(SourceId::TdoClio, Some([r, g, b]));
+    assert_eq!(dot_code_at(&field, 5, 120), rgb(0xF8, 0x00, 0x00)); // 6bpp LRFORM red
+    assert_eq!(dot_code_at(&field, 5, 122), rgb(0x00, 0xF8, 0x00)); // 6bpp LRFORM green
+    assert_eq!(dot_code_at(&field, 5, 124), rgb(0x00, 0xF8, 0xF8)); // 4bpp PLUTA cyan
+    assert_eq!(dot_code_at(&field, 5, 126), rgb(0xF8, 0xF8, 0xF8)); // 4bpp PLUTA white
+    assert_eq!(dot_code_at(&field, 6, 120), rgb(0x00, 0x00, 0xF8)); // 6bpp LRFORM blue
+    assert_eq!(dot_code_at(&field, 6, 122), rgb(0xF8, 0xF8, 0x00)); // 6bpp LRFORM yellow
+    assert_eq!(dot_code_at(&field, 7, 120), rgb(0xF8, 0xF8, 0x00)); // 1bpp packed yellow
+    assert_eq!(dot_code_at(&field, 7, 122), rgb(0x10, 0x20, 0x30)); // packed transparent -> bg
+    assert_eq!(dot_code_at(&field, 7, 124), rgb(0xF8, 0x00, 0xF8)); // 1bpp packed repeat magenta
+    assert_eq!(dot_code_at(&field, 7, 126), rgb(0xF8, 0x00, 0xF8)); // 1bpp packed repeat magenta
+    assert_eq!(dot_code_at(&field, 8, 120), rgb(0xF8, 0x00, 0xF8)); // 8bpp packed REP8 magenta
+    assert_eq!(dot_code_at(&field, 8, 122), rgb(0x08, 0x00, 0x00)); // 8bpp packed BGND black->0x0400
+}
+
+fn setup_packed_transp_plus_pixel_cel(sys: &mut System<Tdo>, color: u16) {
+    // 1-row packed uncoded 16bpp (`WOFFSET10 = 0`): transp(2) + lit(1): [color] + EOL.
+    // Writes `color` to col 2 (VRAM 0x0020_0008).
+    let mut pk = BitPack::new();
+    pk.push(0, 16);
+    pk.push(2, 2);
+    pk.push(1, 6); // transp count=2 -> advances X from 0 to 2
+    pk.push(1, 2);
+    pk.push(0, 6); // lit count=1
+    pk.push(u32::from(color), 16);
+    pk.push(0, 2);
+    write_dram_words(sys, 0x1000, &pk.finish_words(2));
+
+    let ccb: [u32; 11] = [
+        ccb_flags::LAST
+            | ccb_flags::SPABS
+            | ccb_flags::LDSIZE
+            | ccb_flags::CCBPRE
+            | ccb_flags::YOXY
+            | ccb_flags::ACW
+            | ccb_flags::PACKED,
+        0,
+        0x0000_1000,
+        0,
+        0,
+        0,
+        1 << 20,
+        0,
+        0,
+        1 << 16,
+        (1 << 4) | 6, // LINEAR, 16bpp
+    ];
+    write_dram_words(sys, 0x0200, &ccb);
+}
+
+#[test]
+fn tie_witness_packed_row_transparent_cost_vs_vdl_sam_capture() {
+    let mut probe = boot_cel_rom_with_override(ROM_CEL_SPR_FIQ, 0x00A4, 0x6010_0000);
+    setup_packed_transp_plus_pixel_cel(&mut probe, 0x03E0);
+    let line = u64::from(probe.tdo_timebase().line());
+    let dot = u64::from(probe.tdo_timebase().dot());
+    let mut inspect = Inspect::trace(CelTrace::default(), TableKind::Exact);
+    let mut slot = probe.slot();
+    assert_eq!(
+        probe.run_until(&mut inspect, Time::tdo(2 * line), &mut slot),
+        RunOutcome::Reached(Time::tdo(2 * line))
+    );
+    let t_cel = inspect
+        .obs
+        .cycles
+        .iter()
+        .find_map(|&(m, ev)| match ev {
+            Event::Cycle {
+                addr: 0x0020_0008,
+                kind: CycleKind::Write,
+                effect,
+                ..
+            } if m == MADAM_CEL_MASTER_ID => Some(effect),
+            _ => None,
+        })
+        .expect("packed CEL pixel write to col 2");
+
+    let red = PixelCode::rgb888(SourceId::TdoClio, Some([0xF8, 0x00, 0x00]));
+    let green = PixelCode::rgb888(SourceId::TdoClio, Some([0x00, 0xF8, 0x00]));
+    for (delta, expect_line5, expect_line6) in [
+        (-1i64, green, green),
+        (0i64, red, green),
+        (1i64, red, green),
+    ] {
+        let mut sys = boot_cel_rom_with_override(ROM_CEL_SPR_FIQ, 0x00A4, 0x6010_0000);
+        setup_packed_transp_plus_pixel_cel(&mut sys, 0x03E0);
+        write_vram_words(&mut sys, 0x0008, &[0xFC00_FC00]);
+        install_bypass_vdl(&mut sys, 0x0000_0000, true);
+
+        let t_capture = if delta < 0 {
+            t_cel + 1
+        } else {
+            t_cel - u64::try_from(delta).unwrap()
+        };
+        let t_align = t_capture - dot;
+        let mut s = sys.slot();
+        assert_eq!(
+            sys.run_tdo_until_video(Time::tdo(t_align), &mut s, &mut ()),
+            RunOutcome::Reached(Time::tdo(t_align))
+        );
+        sys.machine.sys.bus.clio.set_vcnt(4);
+        sys.machine.sys.bus.clio.set_hcnt(779);
+        let _ = sys.machine.sys.bus.clio.render_blank_dot();
+        sys.machine.sys.bus.board.dot_epoch = t_align;
+
+        let mut log = DotLog::default();
+        let end = Time::tdo(t_capture + 2 * line);
+        assert_eq!(
+            sys.run_tdo_until_video(end, &mut s, &mut log),
+            RunOutcome::Reached(end)
+        );
+        let line5 = log
+            .0
+            .iter()
+            .find(|&&(r, t, _)| r == 5 && t == t_capture + 124 * dot)
+            .expect("line 5 col 2");
+        let line6 = log
+            .0
+            .iter()
+            .find(|&&(r, t, _)| r == 6 && t == t_capture + line + 124 * dot)
+            .expect("line 6 col 2");
+        assert_eq!(line5.2, expect_line5, "packed delta={delta} line 5");
+        assert_eq!(line6.2, expect_line6, "packed delta={delta} line 6");
+    }
+}
+
+#[test]
+fn tie_witness_packed_row_transparent_cost_vs_cpu_vram_read() {
+    let mut saw_before = false;
+    let mut saw_tie = false;
+    let mut saw_after = false;
+
+    for nops in 0..=30usize {
+        let mut sys = boot_cel_rom_with_override(ROM_CEL_DRAM_LAUNCH, 0x0090, 0x2010_0000);
+        setup_packed_transp_plus_pixel_cel(&mut sys, 0x03E0);
+        write_vram_words(&mut sys, 0x0008, &[0x1111_2222]);
+
+        let mut code = Vec::with_capacity(nops + 3);
+        code.push(0xE581_0100); // str r0, [r1, #0x100] ; SPRSTRT
+        for _ in 0..nops {
+            code.push(0xE1A0_0000); // nop
+        }
+        code.push(0xE593_7008); // ldr r7, [r3, #8] ; read VRAM 0x0020_0008 (col 2)
+        code.push(0xEAFF_FFFE); // b .
+        write_dram_words(&mut sys, 0x0400, &code);
+
+        let line = u64::from(sys.tdo_timebase().line());
+        let mut inspect = Inspect::trace(CelTrace::default(), TableKind::Exact);
+        let mut slot = sys.slot();
+        assert_eq!(
+            sys.run_until(&mut inspect, Time::tdo(line), &mut slot),
+            RunOutcome::Reached(Time::tdo(line))
+        );
+
+        let t_cel_effect = inspect
+            .obs
+            .cycles
+            .iter()
+            .find_map(|&(m, ev)| match ev {
+                Event::Cycle {
+                    addr: 0x0020_0008,
+                    kind: CycleKind::Write,
+                    effect,
+                    ..
+                } if m == MADAM_CEL_MASTER_ID => Some(effect),
+                _ => None,
+            })
+            .expect("packed CEL write edge");
+        let (t_cpu_grant, t_cpu_effect) = inspect
+            .obs
+            .cycles
+            .iter()
+            .find_map(|&(m, ev)| match ev {
+                Event::Cycle {
+                    addr: 0x0020_0008,
+                    kind: CycleKind::Read,
+                    grant,
+                    effect,
+                    ..
+                } if m == ARM_MASTER_ID => Some((grant, effect)),
+                _ => None,
+            })
+            .expect("CPU VRAM read edge");
+
+        let r7 = sys.tdo_registers().r[7];
+        assert_eq!(sys.tdo_peek_word(0x0020_0008), 0x03E0_2222);
+
+        if t_cpu_effect < t_cel_effect {
+            assert_eq!(r7, 0x1111_2222, "packed nops={nops} CPU before CEL");
+            saw_before = true;
+        } else if t_cel_effect == t_cpu_grant {
+            assert_eq!(r7, 0x03E0_2222, "packed nops={nops} exact free-slot tie");
+            saw_tie = true;
+        } else {
+            assert!(t_cel_effect < t_cpu_grant);
+            assert_eq!(r7, 0x03E0_2222, "packed nops={nops} CPU after CEL");
+            saw_after = true;
+        }
+    }
+
+    assert!(saw_before, "expected packed CPU-before-CEL (t+1) witness");
+    assert!(saw_tie, "expected packed exact free-slot tie (t) witness");
+    assert!(saw_after, "expected packed CPU-after-CEL (t-1) witness");
+}
+
+fn install_2row_packed_4bpp_ccb(sys: &mut System<Tdo>) {
+    // 16-entry PLUT at DRAM 0x0800 (non-zero distinct RGB555 entries 1..=15).
+    let mut plut = [0u32; 8];
+    for i in 0..8usize {
+        let a = u16::try_from(i * 2).unwrap();
+        let b = u16::try_from(i * 2 + 1).unwrap();
+        let pa = if a == 0 { 0 } else { (a << 10) | (a << 5) | a };
+        let pb = (b << 10) | (b << 5) | b;
+        plut[i] = (u32::from(pa) << 16) | u32::from(pb);
+    }
+    write_dram_words(sys, 0x0800, &plut);
+
+    // Row 0 (`WOFFSET8 = 2` -> 16B): lit(16) + transp(4) + rep(16) + EOL.
+    let mut r0 = BitPack::new();
+    r0.push(2, 8);
+    r0.push(1, 2);
+    r0.push(15, 6);
+    for i in 0..16u32 {
+        r0.push((i % 15) + 1, 4);
+    }
+    r0.push(2, 2);
+    r0.push(3, 6);
+    r0.push(3, 2);
+    r0.push(15, 6);
+    r0.push(7, 4);
+    r0.push(0, 2);
+    write_dram_words(sys, 0x1000, &r0.finish_words(4));
+
+    // Row 1 (`WOFFSET8 = 2` -> 16B at 0x1010): lit(8) + rep(8) + EOL.
+    let mut r1 = BitPack::new();
+    r1.push(2, 8);
+    r1.push(1, 2);
+    r1.push(7, 6);
+    for i in 1..=8u32 {
+        r1.push(i, 4);
+    }
+    r1.push(3, 2);
+    r1.push(7, 6);
+    r1.push(12, 4);
+    r1.push(0, 2);
+    write_dram_words(sys, 0x1010, &r1.finish_words(4));
+
+    let ccb: [u32; 11] = [
+        ccb_flags::LAST
+            | ccb_flags::SPABS
+            | ccb_flags::PPABS
+            | ccb_flags::LDSIZE
+            | ccb_flags::LDPLUT
+            | ccb_flags::CCBPRE
+            | ccb_flags::YOXY
+            | ccb_flags::ACW
+            | ccb_flags::PACKED,
+        0,
+        0x0000_1000,
+        0x0000_0800,
+        0,
+        0,
+        1 << 20,
+        0,
+        0,
+        1 << 16,
+        (1 << 6) | 3, // VCNT=1 (2 rows), coded 4bpp
+    ];
+    write_dram_words(sys, 0x0200, &ccb);
+}
+
+#[test]
+fn packed_mid_packet_and_mid_row_slot_positional_file_round_trips() {
+    let make = || {
+        let mut sys = boot_cel_rom_with_override(ROM_CEL_SPR_FIQ, 0x00A4, 0x6010_0000);
+        install_2row_packed_4bpp_ccb(&mut sys);
+        sys
+    };
+
+    let mut probe = make();
+    let line = u64::from(probe.tdo_timebase().line());
+    let end = 2 * line;
+    let mut trace = Inspect::trace(CelTrace::default(), TableKind::Exact);
+    let mut p_slot = probe.slot();
+    assert_eq!(
+        probe.run_until(&mut trace, Time::tdo(end), &mut p_slot),
+        RunOutcome::Reached(Time::tdo(end))
+    );
+    let pixel_commits: Vec<u64> = trace
+        .obs
+        .cycles
+        .iter()
+        .filter_map(|&(m, ev)| match ev {
+            Event::Cycle {
+                kind: CycleKind::Write,
+                effect,
+                ..
+            } if m == MADAM_CEL_MASTER_ID => Some(effect),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(pixel_commits.len(), 48); // Row 0: 16 lit + 16 rep; Row 1: 8 lit + 8 rep
+
+    let bus_p = u64::from(probe.tdo_timebase().dspp());
+    let find_cut = |start: u64, stop: u64, want: CelPacketMode| -> u64 {
+        let mut finder = make();
+        let mut t = start;
+        while t < stop {
+            run_to(&mut finder, t);
+            let s = finder.machine.sys.bus.madam.state();
+            if s.cel_phase() == CelPhase::ScanPixel
+                && s.cel_pkt_mode() == want
+                && (want == CelPacketMode::NeedRowHeader || s.cel_pkt_rem() > 0)
+            {
+                return t;
+            }
+            t += bus_p / 2;
+        }
+        panic!("could not locate cut for {want:?} in [{start}, {stop})");
+    };
+    let mid_lit_cut = find_cut(
+        pixel_commits[4] + 13,
+        pixel_commits[10],
+        CelPacketMode::Literal,
+    );
+    let mid_rep_cut = find_cut(
+        pixel_commits[20] + 13,
+        pixel_commits[26],
+        CelPacketMode::Repeat,
+    );
+    let mid_row_cut = find_cut(
+        pixel_commits[31] + 13,
+        pixel_commits[32],
+        CelPacketMode::NeedRowHeader,
+    );
+
+    let mut straight = make();
+    run_to(&mut straight, end);
+    let straight_pos = xxh64(0, &positional_bytes(&straight));
+    let straight_file = xxh64(0, &file_bytes(&straight));
+    assert_eq!(xxh64(0, &positional_bytes(&probe)), straight_pos);
+    assert_eq!(xxh64(0, &file_bytes(&probe)), straight_file);
+
+    for (label, cut, want_mode) in [
+        ("mid-literal packet", mid_lit_cut, CelPacketMode::Literal),
+        ("mid-repeat packet", mid_rep_cut, CelPacketMode::Repeat),
+        ("mid-row header", mid_row_cut, CelPacketMode::NeedRowHeader),
+    ] {
+        let mut check = make();
+        run_to(&mut check, cut);
+        let madam = check.machine.sys.bus.madam.state();
+        assert_eq!(madam.cel_pkt_mode(), want_mode, "{label} pkt_mode");
+        if matches!(want_mode, CelPacketMode::Literal | CelPacketMode::Repeat) {
+            assert!(madam.cel_pkt_rem() > 0, "{label} pkt_rem > 0");
+        }
+        verify_cel_cut_round_trips(
+            &make,
+            label,
+            cut,
+            end,
+            bus_p,
+            CelPhase::ScanPixel,
+            (straight_pos, straight_file),
+        );
+    }
 }

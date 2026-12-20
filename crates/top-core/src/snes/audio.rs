@@ -38,7 +38,11 @@ impl AudioClock {
         }
     }
 
-    fn position(self, at: Time) -> u128 {
+    pub(super) const fn width(self) -> u64 {
+        self.width
+    }
+
+    pub(super) fn position(self, at: Time) -> u128 {
         let factor = if at.domain == DomainId::SnesApu {
             self.apu
         } else {
@@ -47,7 +51,7 @@ impl AudioClock {
         u128::from(at.edge) * u128::from(factor * self.denominator)
     }
 
-    fn start(self, mixer: SnesMixer) -> u128 {
+    pub(super) fn start(self, mixer: SnesMixer) -> u128 {
         u128::from(mixer.index()) * u128::from(self.width)
     }
 

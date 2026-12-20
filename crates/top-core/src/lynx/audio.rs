@@ -16,7 +16,7 @@ const _: () = assert!(MIXER_REV == 1);
 
 /// Closing master tick `B(n) = floor(n * 1_000 / 3)` on the 16 MHz / 48 kHz grid.
 #[must_use]
-pub(super) fn boundary(n: u64) -> u64 {
+pub fn boundary(n: u64) -> u64 {
     u64::try_from(u128::from(n) * 1_000 / 3).unwrap_or(u64::MAX)
 }
 

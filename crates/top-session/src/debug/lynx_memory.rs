@@ -2056,6 +2056,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)] // End-to-end split/restore CDL and trace parity.
     fn lynx_cdl_and_trace_survive_split_and_restore_cleanly() {
         let mut straight = bll_session(CDL_TRACE_PROGRAM);
         let mut split = bll_session(CDL_TRACE_PROGRAM);

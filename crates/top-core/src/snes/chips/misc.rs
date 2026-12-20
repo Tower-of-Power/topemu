@@ -1155,22 +1155,1876 @@ pub struct RtcDirtyState {
     pub generation: u64,
 }
 
-/// Skeleton handle for the S-DD1 enhancement chip (implemented in `#930`).
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct Sdd1;
+use super::super::{
+    cart::{Cartridge, Mapper, Select, mirror},
+    machine::system_bank,
+};
+use top_state::{MemBlock, pod_struct};
 
-/// Skeleton handle for the SPC7110 enhancement chip (implemented in `#930`).
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct Spc7110;
+const MIB: usize = 0x10_0000;
 
-/// Skeleton handle for the Epson RTC-4513 calendar clock (implemented in `#930`).
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct Rtc4513;
+fn address_parts(address: u32) -> (u8, u16) {
+    let [lo, hi, bank, _] = address.to_le_bytes();
+    (bank, u16::from_le_bytes([lo, hi]))
+}
 
-/// Skeleton handle for the OBC1 sprite-staging chip (implemented in `#930`).
+fn sram_window(address: u32) -> bool {
+    system_bank(address) && (0x6000..0x8000).contains(&address_parts(address).1)
+}
+
+/// Nintendo S-DD1 DMA decompressor and memory mapping controller.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Sdd1 {
+    banks: [u8; 4],
+    arm: u8,
+    active: u8,
+    source: [[u8; 3]; 8],
+    length: [[u8; 2]; 8],
+    decoder: Option<Sdd1Decoder>,
+}
+
+pod_struct!(Sdd1 {
+    1 => banks: [u8; 4], 2 => arm: u8, 3 => active: u8,
+    4 => source: [[u8; 3]; 8], 5 => length: [[u8; 2]; 8], 6 => decoder: Option<Sdd1Decoder>,
+});
+
+impl Default for Sdd1 {
+    fn default() -> Self {
+        Self {
+            banks: [0, 1, 2, 3],
+            arm: 0,
+            active: 0,
+            source: [[0; 3]; 8],
+            length: [[0; 2]; 8],
+            decoder: None,
+        }
+    }
+}
+
+impl Sdd1 {
+    fn read(&mut self, cart: &Cartridge, address: u32) -> Option<u8> {
+        let reg = address_parts(address).1;
+        if system_bank(address) {
+            match reg {
+                0x4800 => return Some(self.arm),
+                0x4801 => return Some(self.active),
+                0x4804..=0x4807 => return self.banks.get(usize::from(reg - 0x4804)).copied(),
+                _ => {}
+            }
+        }
+        let channel = self.channel(address)?;
+        let banks = self.banks;
+        let byte = |addr| {
+            sdd1_rom(banks, cart.rom.len(), addr)
+                .and_then(|offset| cart.rom.get(offset).copied())
+                .unwrap_or(0)
+        };
+        let decoder = self.decoder.get_or_insert_with(|| Sdd1Decoder {
+            header: byte(address),
+            input: address,
+            cursor: 4,
+            ..Sdd1Decoder::default()
+        });
+        let result = decoder.decode(&byte);
+        let remaining = u16::from_le_bytes(self.length[channel]).wrapping_sub(1);
+        self.length[channel] = remaining.to_le_bytes();
+        if remaining == 0 {
+            self.active &= !(1 << channel);
+            self.decoder = None;
+        }
+        Some(result)
+    }
+
+    fn channel(&self, address: u32) -> Option<usize> {
+        (0xc0_0000..=0xff_ffff).contains(&address).then_some(())?;
+        let [lo, hi, bank, _] = address.to_le_bytes();
+        self.source
+            .iter()
+            .enumerate()
+            .position(|(channel, source)| {
+                self.arm & self.active & (1 << channel) != 0 && *source == [lo, hi, bank]
+            })
+    }
+
+    fn write(&mut self, address: u32, data: u8) -> bool {
+        if !system_bank(address) {
+            return false;
+        }
+        let reg = address_parts(address).1;
+        match reg {
+            0x4800 => self.arm = data,
+            0x4801 => self.active = data,
+            0x4804..=0x4807 => self.banks[usize::from(reg - 0x4804)] = data,
+            0x4300..=0x437f => {
+                let channel = usize::from((reg >> 4) & 7);
+                match usize::from(reg & 15) {
+                    byte @ 2..=4 => self.source[channel][byte - 2] = data,
+                    byte @ 5..=6 => self.length[channel][byte - 5] = data,
+                    _ => {}
+                }
+                return false;
+            }
+            _ => return false,
+        }
+        true
+    }
+}
+
+fn sdd1_rom(banks: [u8; 4], len: usize, address: u32) -> Option<usize> {
+    let (bank, offset) = address_parts(address);
+    let offset = usize::from(offset);
+    let raw = if bank >= 0xc0 {
+        usize::from(banks[usize::from((bank - 0xc0) >> 4)] & 15) * MIB
+            + (usize::from(bank & 15) << 16)
+            + offset
+    } else if system_bank(address) && offset >= 0x8000 {
+        let mirror_reg = if bank & 0x80 == 0 { 1 } else { 3 };
+        let mask = if banks[mirror_reg] & 0x80 == 0 {
+            63
+        } else {
+            31
+        };
+        usize::from(bank & mask) * 0x8000 + (offset & 0x7fff)
+    } else {
+        return None;
+    };
+    (len != 0).then(|| mirror(raw, len))
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+struct Sdd1Decoder {
+    header: u8,
+    input: u32,
+    cursor: u8,
+    runs: [u8; 8],
+    lps: [bool; 8],
+    states: [u8; 32],
+    mps: [u8; 32],
+    history: [u16; 8],
+    pair: u8,
+    row: u8,
+    pending: Option<u8>,
+}
+
+pod_struct!(Sdd1Decoder {
+    1 => header: u8, 2 => input: u32, 3 => cursor: u8, 4 => runs: [u8; 8],
+    5 => lps: [bool; 8], 6 => states: [u8; 32], 7 => mps: [u8; 32],
+    8 => history: [u16; 8], 9 => pair: u8, 10 => row: u8, 11 => pending: Option<u8>,
+});
+
+impl Sdd1Decoder {
+    fn valid(self) -> bool {
+        self.input <= 0xff_ffff
+            && self.cursor < 8
+            && self.pair <= 6
+            && self.pair % 2 == 0
+            && self.row < 8
+            && self.runs.iter().all(|n| *n <= 128)
+            && self
+                .states
+                .iter()
+                .all(|s| usize::from(*s) < SDD1_EVOLUTION.len())
+            && self.mps.iter().all(|bit| *bit <= 1)
+    }
+
+    fn input_bit(&mut self, read: &impl Fn(u32) -> u8) -> u8 {
+        let bit = (read(self.input) >> (7 - self.cursor)) & 1;
+        self.cursor = (self.cursor + 1) & 7;
+        if self.cursor == 0 {
+            self.input = (self.input + 1) & 0xff_ffff;
+        }
+        bit
+    }
+
+    fn golomb(&mut self, channel: usize, read: &impl Fn(u32) -> u8) -> (u8, bool) {
+        if self.runs[channel] == 0 && !self.lps[channel] {
+            self.lps[channel] = self.input_bit(read) != 0;
+            self.runs[channel] = if self.lps[channel] {
+                (0..channel).fold(0, |run, pos| run | ((1 - self.input_bit(read)) << pos))
+            } else {
+                1 << channel
+            };
+        }
+        let symbol = if self.runs[channel] == 0 {
+            self.lps[channel] = false;
+            1
+        } else {
+            self.runs[channel] -= 1;
+            0
+        };
+        (symbol, self.runs[channel] == 0 && !self.lps[channel])
+    }
+
+    fn plane_bit(&mut self, plane: usize, read: &impl Fn(u32) -> u8) -> u8 {
+        let h = self.history[plane];
+        let context = match (self.header >> 4) & 3 {
+            0 => ((h & 0x1c0) >> 5) | (h & 1),
+            1 => ((h & 0x180) >> 5) | (h & 1),
+            2 => ((h & 0xc0) >> 5) | (h & 1),
+            _ => ((h & 0x180) >> 5) | (h & 3),
+        };
+        let context = ((plane & 1) << 4) | usize::from(context);
+        let state = self.states[context];
+        let (k, next_mps, next_lps) = SDD1_EVOLUTION[usize::from(state)];
+        let (symbol, end) = self.golomb(usize::from(k), read);
+        let bit = symbol ^ self.mps[context];
+        self.history[plane] = (h << 1) | u16::from(bit);
+        if end {
+            self.states[context] = if symbol == 0 { next_mps } else { next_lps };
+            if symbol != 0 && state < 2 {
+                self.mps[context] ^= 1;
+            }
+        }
+        bit
+    }
+
+    fn decode(&mut self, read: &impl Fn(u32) -> u8) -> u8 {
+        if let Some(odd) = self.pending.take() {
+            return odd;
+        }
+        let mode = self.header >> 6;
+        if mode == 3 {
+            return (0..8).fold(0, |byte, plane| {
+                byte | (self.plane_bit(plane, read) << plane)
+            });
+        }
+        let mut even = 0;
+        let mut odd = 0;
+        let plane = usize::from(self.pair);
+        for _ in 0..8 {
+            even = (even << 1) | self.plane_bit(plane, read);
+            odd = (odd << 1) | self.plane_bit(plane + 1, read);
+        }
+        self.pending = Some(odd);
+        self.row = (self.row + 1) & 7;
+        if self.row == 0 {
+            self.pair = match mode {
+                1 => (self.pair + 2) & 7,
+                2 => self.pair ^ 2,
+                _ => 0,
+            };
+        }
+        even
+    }
+}
+
+/// Nintendo OBC1 sprite staging. Its entire live state is in cartridge SRAM.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Obc1;
 
-/// Skeleton handle for the Sharp S-RTC calendar clock (implemented in `#930`).
+impl Obc1 {
+    fn register(mirrors: bool, address: u32) -> Option<usize> {
+        let (bank, offset) = address_parts(address);
+        let mirror = mirrors
+            && matches!(bank, 0x70..=0x71 | 0xf0..=0xf1)
+            && matches!(offset, 0x6000..=0x7fff | 0xe000..=0xffff);
+        (sram_window(address) || mirror).then_some(usize::from(offset & 0x1fff))
+    }
+
+    fn translate(sram: &[u8], offset: usize) -> (usize, Option<u8>) {
+        let index = usize::from(sram.get(0x1ff6).copied().unwrap_or(0) & 127);
+        let base = if sram.get(0x1ff5).copied().unwrap_or(0) & 1 == 0 {
+            0x1c00
+        } else {
+            0x1800
+        };
+        match offset {
+            0x1ff0..=0x1ff3 => (base + index * 4 + (offset & 3), None),
+            0x1ff4 => (
+                base + 0x200 + index / 4,
+                Some(((index & 3) * 2).to_le_bytes()[0]),
+            ),
+            _ => (offset, None),
+        }
+    }
+
+    fn write(sram: &mut MemBlock, offset: usize, data: u8) {
+        let (offset, shift) = Self::translate(sram.bytes(), offset);
+        let value = shift.map_or(data, |shift| {
+            let previous = sram.bytes().get(offset).copied().unwrap_or(0);
+            (previous & !(3 << shift)) | ((data & 3) << shift)
+        });
+        let _ = sram.set(offset, value);
+    }
+}
+
+const SDD1_EVOLUTION: [(u8, u8, u8); 33] = [
+    (0, 25, 25),
+    (0, 2, 1),
+    (0, 3, 1),
+    (0, 4, 2),
+    (0, 5, 3),
+    (1, 6, 4),
+    (1, 7, 5),
+    (1, 8, 6),
+    (1, 9, 7),
+    (2, 10, 8),
+    (2, 11, 9),
+    (2, 12, 10),
+    (2, 13, 11),
+    (3, 14, 12),
+    (3, 15, 13),
+    (3, 16, 14),
+    (3, 17, 15),
+    (4, 18, 16),
+    (4, 19, 17),
+    (5, 20, 18),
+    (5, 21, 19),
+    (6, 22, 20),
+    (6, 23, 21),
+    (7, 24, 22),
+    (7, 24, 23),
+    (0, 26, 1),
+    (1, 27, 2),
+    (2, 28, 4),
+    (3, 29, 8),
+    (4, 30, 12),
+    (5, 31, 16),
+    (6, 32, 18),
+    (7, 24, 22),
+];
+
+const SPC7110_EVOLUTION: [(u8, u8, u8); 53] = [
+    (0x5A, 1, 1),
+    (0x25, 2, 6),
+    (0x11, 3, 8),
+    (0x08, 4, 10),
+    (0x03, 5, 12),
+    (0x01, 5, 15),
+    (0x5A, 7, 7),
+    (0x3F, 8, 19),
+    (0x2C, 9, 21),
+    (0x20, 10, 22),
+    (0x17, 11, 23),
+    (0x11, 12, 25),
+    (0x0C, 13, 26),
+    (0x09, 14, 28),
+    (0x07, 15, 29),
+    (0x05, 16, 31),
+    (0x04, 17, 32),
+    (0x03, 18, 34),
+    (0x02, 5, 35),
+    (0x5A, 20, 20),
+    (0x48, 21, 39),
+    (0x3A, 22, 40),
+    (0x2E, 23, 42),
+    (0x26, 24, 44),
+    (0x1F, 25, 45),
+    (0x19, 26, 46),
+    (0x15, 27, 25),
+    (0x11, 28, 26),
+    (0x0E, 29, 26),
+    (0x0B, 30, 27),
+    (0x09, 31, 28),
+    (0x08, 32, 29),
+    (0x07, 33, 30),
+    (0x05, 34, 31),
+    (0x04, 35, 33),
+    (0x04, 36, 33),
+    (0x03, 37, 34),
+    (0x02, 38, 35),
+    (0x02, 5, 36),
+    (0x58, 40, 39),
+    (0x4D, 41, 47),
+    (0x43, 42, 48),
+    (0x3B, 43, 49),
+    (0x34, 44, 50),
+    (0x2E, 45, 51),
+    (0x29, 46, 44),
+    (0x25, 24, 45),
+    (0x56, 48, 47),
+    (0x4F, 49, 47),
+    (0x47, 50, 48),
+    (0x41, 51, 49),
+    (0x3C, 52, 50),
+    (0x37, 43, 51),
+];
+
+/// Seiko Epson SPC7110 ROM controller, DCU and integer ALU.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Spc7110 {
+    dcu: [u8; 13],
+    port: [u8; 9],
+    alu: [u8; 16],
+    map: [u8; 5],
+    mode: u8,
+    origin: u32,
+    decoder: SpcDecoder,
+    cursor: u8,
+    tile: [u8; 32],
+}
+
+pod_struct!(Spc7110 {
+    1 => dcu: [u8; 13], 2 => port: [u8; 9], 3 => alu: [u8; 16], 4 => map: [u8; 5],
+    5 => mode: u8, 6 => origin: u32, 7 => decoder: SpcDecoder, 8 => cursor: u8,
+    9 => tile: [u8; 32],
+});
+
+impl Default for Spc7110 {
+    fn default() -> Self {
+        Self {
+            dcu: [0; 13],
+            port: [0; 9],
+            alu: [0; 16],
+            map: [0, 0, 1, 2, 0],
+            mode: 0,
+            origin: 0,
+            decoder: SpcDecoder::default(),
+            cursor: 0,
+            tile: [0; 32],
+        }
+    }
+}
+
+fn spc_register(address: u32) -> Option<u16> {
+    let (bank, offset) = address_parts(address);
+    match bank {
+        0x50 => Some(0x4800),
+        0x58 => Some(0x4808),
+        _ if system_bank(address) && (0x4800..=0x483f).contains(&offset) => Some(offset),
+        _ => None,
+    }
+}
+
+fn spc_data(rom: &[u8], config: u8, address: u32) -> u8 {
+    spc_data_offset(rom.len(), config, address)
+        .and_then(|offset| rom.get(offset).copied())
+        .unwrap_or(0)
+}
+
+fn spc_data_offset(rom_len: usize, config: u8, address: u32) -> Option<usize> {
+    let offset = usize::try_from(address).ok()?;
+    (offset < (MIB << (config & 3)) && offset < rom_len.saturating_sub(MIB))
+        .then_some(offset)
+        .map(|offset| MIB + offset)
+}
+
+fn spc_rom(map: [u8; 5], len: usize, address: u32) -> Option<usize> {
+    let (bank, offset) = address_parts(address);
+    let group = match bank {
+        0xc0..=0xff => (bank - 0xc0) >> 4,
+        _ if system_bank(address) && offset >= 0x8000 => (bank & 0x3f) >> 4,
+        _ => return None,
+    };
+    let within = (usize::from(bank & 15) << 16) | usize::from(offset);
+    match group {
+        0 => (within < len).then_some(within),
+        1 if map[4] & 4 != 0 => (MIB + within < len).then_some(MIB + within),
+        _ => {
+            let raw = (u32::from(map[usize::from(group)] & 7) << 20) | (address & 0xf_ffff);
+            spc_data_offset(len, map[4], raw)
+        }
+    }
+}
+
+impl Spc7110 {
+    fn valid(&self) -> bool {
+        self.mode <= 3
+            && self.origin <= 0xff_ffff
+            && self.decoder.valid()
+            && self.cursor < 8 * self.decoder.bpp
+    }
+
+    fn read(&mut self, rom: &[u8], reg: u16) -> Option<u8> {
+        match reg {
+            0x4800 => Some(self.next_tile_byte(rom)),
+            0x4810 => {
+                let prefetched = self.port[0];
+                self.step_port(rom);
+                Some(prefetched)
+            }
+            0x481a => {
+                if self.port[8] >> 5 == 3 {
+                    self.add_offset(rom);
+                }
+                Some(0)
+            }
+            _ => self.peek_register(reg),
+        }
+    }
+
+    fn peek_register(&self, reg: u16) -> Option<u8> {
+        match reg {
+            0x4801..=0x480c => self.dcu.get(usize::from(reg - 0x4800)).copied(),
+            0x4810..=0x4818 => self.port.get(usize::from(reg - 0x4810)).copied(),
+            0x481a => Some(0),
+            0x4820..=0x482f => self.alu.get(usize::from(reg - 0x4820)).copied(),
+            0x4830..=0x4834 => self.map.get(usize::from(reg - 0x4830)).copied(),
+            _ => None,
+        }
+    }
+
+    fn write(&mut self, rom: &[u8], reg: u16, data: u8) {
+        match reg {
+            0x4801..=0x480b if reg != 0x4808 => {
+                self.dcu[usize::from(reg - 0x4800)] = if reg == 0x480b { data & 3 } else { data };
+                match reg {
+                    0x4804 => self.latch_directory(rom, data),
+                    0x4806 => self.start_dcu(rom),
+                    _ => {}
+                }
+            }
+            0x4811..=0x4818 => self.write_port(rom, reg, data),
+            0x4820..=0x4827 => {
+                self.alu[usize::from(reg - 0x4820)] = data;
+                match reg {
+                    0x4825 => self.multiply(),
+                    0x4827 => self.divide(),
+                    _ => {}
+                }
+            }
+            0x482e => self.alu[14] = data & 1,
+            0x4830 => self.map[0] = data & 0x87,
+            0x4831..=0x4834 => self.map[usize::from(reg - 0x4830)] = data & 7,
+            _ => {}
+        }
+    }
+
+    fn latch_directory(&mut self, rom: &[u8], index: u8) {
+        let directory = read24(self.dcu[1], self.dcu[2], self.dcu[3]);
+        let entry = directory + u32::from(index) * 4;
+        let [mode, hi, mid, lo] = [0, 1, 2, 3].map(|i| spc_data(rom, self.map[4], entry + i));
+        self.mode = mode & 3;
+        self.origin = read24(lo, mid, hi);
+    }
+
+    fn start_dcu(&mut self, rom: &[u8]) {
+        if self.mode == 3 {
+            return;
+        }
+        let config = self.map[4];
+        let read = |address| spc_data(rom, config, address);
+        self.decoder = SpcDecoder::new(self.mode, self.origin, &read);
+        let seek = if self.dcu[11] & 2 == 0 {
+            0
+        } else {
+            u16::from_le_bytes([self.dcu[5], self.dcu[6]])
+        };
+        for _ in 0..=seek {
+            self.decoder.decode_row(&read);
+        }
+        self.cursor = 0;
+        self.dcu[12] = 0x80;
+    }
+
+    fn fill_tile(&mut self, rom: &[u8]) {
+        let config = self.map[4];
+        let read = |address| spc_data(rom, config, address);
+        let stride = if self.dcu[11] & 1 == 0 {
+            1
+        } else {
+            self.dcu[7]
+        };
+        let bpp = usize::from(self.decoder.bpp);
+        for row in 0..8 {
+            let planar = self.decoder.planar_row();
+            for (plane, bits) in planar.iter().copied().enumerate().take(bpp) {
+                let index = if bpp == 1 {
+                    row
+                } else {
+                    row * 2 + (plane & 1) + (plane / 2) * 16
+                };
+                self.tile[index] = bits;
+            }
+            for _ in 0..stride {
+                self.decoder.decode_row(&read);
+            }
+        }
+    }
+
+    fn next_tile_byte(&mut self, rom: &[u8]) -> u8 {
+        let count = u16::from_le_bytes([self.dcu[9], self.dcu[10]]);
+        self.dcu[9..11].copy_from_slice(&count.wrapping_sub(1).to_le_bytes());
+        if self.dcu[12] & 0x80 == 0 {
+            return 0;
+        }
+        if self.cursor == 0 {
+            self.fill_tile(rom);
+        }
+        let next = self.tile[usize::from(self.cursor)];
+        self.cursor = (self.cursor + 1) & (8 * self.decoder.bpp - 1);
+        next
+    }
+
+    fn base(&self) -> u32 {
+        read24(self.port[1], self.port[2], self.port[3])
+    }
+
+    fn bump_base(&mut self, delta: u32) {
+        let bytes = self.base().wrapping_add(delta).to_le_bytes();
+        self.port[1..4].copy_from_slice(&bytes[..3]);
+    }
+
+    fn offset(&self) -> u32 {
+        let [lo, hi] = [self.port[4], self.port[5]];
+        match (self.port[8] & 2 != 0, self.port[8] & 8 != 0) {
+            (false, _) => 0,
+            (_, false) => u32::from(u16::from_le_bytes([lo, hi])),
+            (_, true) => u32::from_ne_bytes(i32::from(i16::from_le_bytes([lo, hi])).to_ne_bytes()),
+        }
+    }
+
+    fn refill(&mut self, rom: &[u8]) {
+        let addr = self.base().wrapping_add(self.offset()) & 0xff_ffff;
+        self.port[0] = spc_data(rom, self.map[4], addr);
+    }
+
+    fn add_offset(&mut self, rom: &[u8]) {
+        self.bump_base(self.offset());
+        self.refill(rom);
+    }
+
+    fn step_port(&mut self, rom: &[u8]) {
+        let control = self.port[8];
+        let step = if control & 1 != 0 {
+            [self.port[6], self.port[7]]
+        } else {
+            [1, 0]
+        };
+        if control & 16 != 0 {
+            let new_offset = u16::from_le_bytes([self.port[4], self.port[5]])
+                .wrapping_add(u16::from_le_bytes(step));
+            self.port[4..6].copy_from_slice(&new_offset.to_le_bytes());
+        } else {
+            let delta = if control & 4 == 0 {
+                u32::from(u16::from_le_bytes(step))
+            } else {
+                u32::from_ne_bytes(i32::from(i16::from_le_bytes(step)).to_ne_bytes())
+            };
+            self.bump_base(delta);
+        }
+        self.refill(rom);
+    }
+
+    fn write_port(&mut self, rom: &[u8], reg: u16, data: u8) {
+        self.port[usize::from(reg - 0x4810)] = if reg == 0x4818 { data & 0x7f } else { data };
+        match reg {
+            0x4814 if self.port[8] >> 5 == 1 => self.add_offset(rom),
+            0x4815 if self.port[8] >> 5 == 2 => self.add_offset(rom),
+            0x4815 if self.port[8] & 2 != 0 => self.refill(rom),
+            0x4813 | 0x4818 => self.refill(rom),
+            _ => {}
+        }
+    }
+
+    fn multiply(&mut self) {
+        let lhs = [self.alu[0], self.alu[1]];
+        let rhs = [self.alu[4], self.alu[5]];
+        let result = if self.alu[14] == 0 {
+            (u32::from(u16::from_le_bytes(lhs)) * u32::from(u16::from_le_bytes(rhs))).to_le_bytes()
+        } else {
+            (i32::from(i16::from_le_bytes(lhs)) * i32::from(i16::from_le_bytes(rhs))).to_le_bytes()
+        };
+        self.alu[8..12].copy_from_slice(&result);
+        self.alu[15] = 1;
+    }
+
+    fn divide(&mut self) {
+        let lhs = [self.alu[0], self.alu[1], self.alu[2], self.alu[3]];
+        let rhs = [self.alu[6], self.alu[7]];
+        let (quotient, remainder) = if rhs == [0, 0] {
+            ([0; 4], lhs)
+        } else if self.alu[14] == 0 {
+            let (lhs, rhs) = (u32::from_le_bytes(lhs), u32::from(u16::from_le_bytes(rhs)));
+            ((lhs / rhs).to_le_bytes(), (lhs % rhs).to_le_bytes())
+        } else {
+            let (lhs, rhs) = (i32::from_le_bytes(lhs), i32::from(i16::from_le_bytes(rhs)));
+            (
+                lhs.wrapping_div(rhs).to_le_bytes(),
+                lhs.wrapping_rem(rhs).to_le_bytes(),
+            )
+        };
+        self.alu[8..12].copy_from_slice(&quotient);
+        self.alu[12..14].copy_from_slice(&remainder[..2]);
+    }
+}
+
+const fn read24(lo: u8, mid: u8, hi: u8) -> u32 {
+    u32::from_le_bytes([lo, mid, hi, 0])
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct SpcDecoder {
+    contexts: [[u8; 15]; 5],
+    bpp: u8,
+    offset: u32,
+    bits: u8,
+    range: u16,
+    input: u16,
+    output_bits: u8,
+    pixels: u64,
+    colors: [u8; 16],
+}
+
+pod_struct!(SpcDecoder {
+    1 => contexts: [[u8; 15]; 5], 2 => bpp: u8, 3 => offset: u32,
+    4 => bits: u8, 5 => range: u16, 6 => input: u16, 7 => output_bits: u8,
+    8 => pixels: u64, 9 => colors: [u8; 16],
+});
+
+impl Default for SpcDecoder {
+    fn default() -> Self {
+        Self {
+            contexts: [[0; 15]; 5],
+            bpp: 1,
+            offset: 0,
+            bits: 8,
+            range: 256,
+            input: 0,
+            output_bits: 0,
+            pixels: 0,
+            colors: core::array::from_fn(|i| u8::try_from(i).unwrap_or_default()),
+        }
+    }
+}
+
+impl SpcDecoder {
+    fn new(mode: u8, origin: u32, read: &impl Fn(u32) -> u8) -> Self {
+        Self {
+            bpp: 1 << mode,
+            offset: origin + 2,
+            input: u16::from_be_bytes([read(origin), read(origin + 1)]),
+            ..Self::default()
+        }
+    }
+
+    fn valid(&self) -> bool {
+        matches!(self.bpp, 1 | 2 | 4)
+            && (1..=8).contains(&self.bits)
+            && (128..=256).contains(&self.range)
+            && self
+                .contexts
+                .iter()
+                .flatten()
+                .all(|c| usize::from(c >> 1) < SPC7110_EVOLUTION.len())
+            && self.colors.iter().all(|color| *color < 16)
+    }
+
+    fn symbol(&mut self, set: usize, context: usize, read: &impl Fn(u32) -> u8) {
+        let entry = &mut self.contexts[set][context];
+        let (p, next_mps, next_lps) = SPC7110_EVOLUTION[usize::from(*entry >> 1)];
+        let split = self.range - u16::from(p);
+        let boundary = split << 8;
+        let lps = self.input >= boundary;
+        if lps {
+            self.input -= boundary;
+            self.range = u16::from(p);
+        } else {
+            self.range = split;
+        }
+        self.output_bits = (self.output_bits << 1) | (u8::from(lps) ^ (*entry & 1));
+        if self.range <= 127 {
+            let state = if lps { next_lps } else { next_mps };
+            let invert = (*entry & 1) ^ u8::from(lps && p > 0x55);
+            *entry = (state << 1) | invert;
+        }
+        while self.range <= 127 {
+            self.range <<= 1;
+            self.input <<= 1;
+            self.bits -= 1;
+            if self.bits == 0 {
+                self.bits = 8;
+                self.input |= u16::from(read(self.offset));
+                self.offset = self.offset.wrapping_add(1);
+            }
+        }
+    }
+
+    fn local_colors(&mut self) -> (usize, [u8; 16]) {
+        let (a, b, c) = if self.bpp == 2 {
+            (
+                (self.pixels >> 2) & 3,
+                (self.pixels >> 14) & 3,
+                (self.pixels >> 16) & 3,
+            )
+        } else {
+            (
+                self.pixels & 15,
+                (self.pixels >> 28) & 15,
+                (self.pixels >> 32) & 15,
+            )
+        };
+        let diff = match (a == b, b == c, a == c) {
+            (true, true, true) => 0,
+            (_, true, _) => 1,
+            (_, _, true) => 2,
+            (true, _, _) => 3,
+            _ => 4,
+        };
+        let [a, b, c] = [a, b, c].map(|color| color.to_le_bytes()[0]);
+        move_front(&mut self.colors, a);
+        let mut local = self.colors;
+        for color in [c, b, a] {
+            move_front(&mut local, color);
+        }
+        (diff, local)
+    }
+
+    fn decode_row(&mut self, read: &impl Fn(u32) -> u8) {
+        for pixel in 0..8 {
+            let value = if self.bpp == 1 {
+                let bit = 1 << (pixel & 3);
+                let history = usize::from(self.output_bits) & (bit - 1);
+                self.symbol(usize::from(pixel >= 4), bit + history - 1, read);
+                u64::from(self.output_bits & 1) ^ ((self.pixels >> 15) & 1)
+            } else {
+                let (diff, local) = self.local_colors();
+                for plane in 0..self.bpp {
+                    let bit = 1 << plane;
+                    let history = usize::from(self.output_bits) & (bit - 1);
+                    let set = if self.bpp == 2 || (plane >= 2 && history <= 1) {
+                        diff
+                    } else {
+                        0
+                    };
+                    self.symbol(set, bit + history - 1, read);
+                }
+                u64::from(local[usize::from(self.output_bits & ((1 << self.bpp) - 1))])
+            };
+            self.pixels = (self.pixels << self.bpp) | value;
+        }
+    }
+
+    fn planar_row(&self) -> [u8; 4] {
+        let mut planar = [0; 4];
+        for (plane, byte) in planar.iter_mut().enumerate().take(usize::from(self.bpp)) {
+            for pixel in 0..8 {
+                let shift = usize::from(self.bpp) * pixel + usize::from(self.bpp) - 1 - plane;
+                *byte |= ((self.pixels >> shift).to_le_bytes()[0] & 1) << pixel;
+            }
+        }
+        planar
+    }
+}
+
+fn move_front(colors: &mut [u8; 16], color: u8) {
+    if let Some(position) = colors.iter().position(|&entry| entry == color) {
+        colors[..=position].rotate_right(1);
+    }
+}
+
+use super::super::sys::Board;
+
+const CRYSTAL_HZ: u32 = 32_768;
+const SERIAL_HZ: u32 = CRYSTAL_HZ * 64;
+const SECONDS_PER_DAY: u64 = 86_400;
+const RTC_VERSION: u8 = 1;
+
+impl RtcPersistRecord {
+    /// Check that the record is canonical and matches the installed clock.
+    #[must_use]
+    pub fn valid_for(self, chip: RtcChipKind) -> bool {
+        self.version == RTC_VERSION
+            && self.chip == chip
+            && u32::from(self.subsecond_ticks) < CRYSTAL_HZ
+            && self.nibbles.iter().all(|nibble| *nibble < 16)
+            && (chip == RtcChipKind::EpsonRtc4513 || self.nibbles[13..] == [0; 3])
+    }
+}
+
+impl RtcBootPolicy {
+    pub(in crate::snes) fn valid_for(self, chip: Option<RtcChipKind>) -> bool {
+        match (self, chip) {
+            (Self::ExplicitSeed { record, .. }, Some(chip)) => record.valid_for(chip),
+            (Self::ExplicitSeed { .. }, None) => false,
+            _ => true,
+        }
+    }
+
+    fn image(self, chip: RtcChipKind) -> (RtcBattery, u64) {
+        let mut battery = RtcBattery::default();
+        match self {
+            Self::FactoryCold => {
+                if chip == RtcChipKind::EpsonRtc4513 {
+                    battery.nibbles[1] = 8;
+                }
+            }
+            Self::FixedEpoch => {
+                battery.nibbles[6] = 1;
+                battery.nibbles[8] = 1;
+                battery.nibbles[12] = 6;
+                if chip == RtcChipKind::EpsonRtc4513 {
+                    battery.nibbles[13] = 2;
+                    battery.nibbles[15] = 4;
+                } else {
+                    battery.nibbles[11] = 10;
+                }
+            }
+            Self::ExplicitSeed {
+                record,
+                offline_elapsed_secs,
+            } => {
+                battery.nibbles = record.nibbles;
+                battery.phase = record.subsecond_ticks;
+                return (battery, offline_elapsed_secs);
+            }
+        }
+        (battery, 0)
+    }
+}
+
+pub(in crate::snes) const fn rtc_kind(mapper: Mapper) -> Option<RtcChipKind> {
+    match mapper {
+        Mapper::Spc7110 { rtc: true } => Some(RtcChipKind::EpsonRtc4513),
+        Mapper::SharpRtc => Some(RtcChipKind::SharpSrtc),
+        _ => None,
+    }
+}
+
+const fn clock_ratio(board: Board) -> (u32, u32) {
+    if board.pal() {
+        (21_281_370, 1)
+    } else {
+        (945_000_000, 44)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct SharpRtc;
+struct RtcBattery {
+    nibbles: [u8; 16],
+    phase: u16,
+    fraction: u32,
+    dirty: bool,
+    generation: u64,
+}
+
+pod_struct!(RtcBattery {
+    1 => nibbles: [u8; 16], 2 => phase: u16, 3 => fraction: u32,
+    4 => dirty: bool, 5 => generation: u64,
+});
+
+impl RtcBattery {
+    fn crystal_edge(&mut self, board: Board) -> bool {
+        let (rate, scale) = clock_ratio(board);
+        self.fraction += CRYSTAL_HZ * scale;
+        if self.fraction < rate {
+            return false;
+        }
+        self.fraction -= rate;
+        self.phase = (self.phase + 1) & 0x7fff;
+        true
+    }
+
+    fn record(self, chip: RtcChipKind) -> RtcPersistRecord {
+        RtcPersistRecord {
+            version: RTC_VERSION,
+            chip,
+            nibbles: self.nibbles,
+            subsecond_ticks: self.phase,
+        }
+    }
+
+    fn valid(self, board: Board, chip: RtcChipKind) -> bool {
+        self.record(chip).valid_for(chip) && self.fraction < clock_ratio(board).0
+    }
+
+    fn change(&mut self, previous: [u8; 16]) {
+        if self.nibbles != previous {
+            self.dirty = true;
+            self.generation = self.generation.saturating_add(1);
+        }
+    }
+
+    fn confirm(&mut self, generation: u64) {
+        if self.generation == generation {
+            self.dirty = false;
+        }
+    }
+
+    const fn dirty(self) -> RtcDirtyState {
+        RtcDirtyState {
+            dirty: self.dirty,
+            generation: self.generation,
+        }
+    }
+}
+
+fn bcd(nibbles: &[u8; 16], index: usize, mask: u8) -> u8 {
+    (nibbles[index + 1] & mask) * 10 + nibbles[index]
+}
+
+fn set_bcd(nibbles: &mut [u8; 16], index: usize, mask: u8, value: u8) {
+    nibbles[index] = value % 10;
+    nibbles[index + 1] = (nibbles[index + 1] & !mask) | ((value / 10) & mask);
+}
+
+const fn gregorian_leap(year: u16) -> bool {
+    year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+}
+
+const fn month_days(month: u8, leap: bool) -> u8 {
+    match month {
+        2 if leap => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+}
+
+// Calendar carry by month, including whole-cycle reduction for large offline deltas.
+fn advance_date(
+    mut year: u16,
+    mut month: u8,
+    mut day: u8,
+    days: u64,
+    epson: bool,
+) -> (u16, u8, u8) {
+    let (year_start, year_end, cycle) = if epson {
+        (0, 100, 36_525)
+    } else {
+        (1000, 2600, 584_388)
+    };
+    let mut remaining = days % cycle;
+    while remaining != 0 {
+        let leap = if epson {
+            year % 4 == 0
+        } else {
+            gregorian_leap(year)
+        };
+        let limit = month_days(month, leap);
+        let until_next = u64::from(limit.saturating_sub(day) + 1);
+        if remaining < until_next {
+            day += remaining.to_le_bytes()[0];
+            break;
+        }
+        remaining -= until_next;
+        day = 1;
+        if month == 12 {
+            month = 1;
+            year += 1;
+            if year == year_end {
+                year = year_start;
+            }
+        } else {
+            month += 1;
+        }
+    }
+    (year, month, day)
+}
+
+fn add_time(hour: u8, minute: u8, second: u8, delta: u64) -> (u8, u8, u8, u64) {
+    let current = u64::from(hour) * 3600 + u64::from(minute) * 60 + u64::from(second);
+    let sum = current + delta % SECONDS_PER_DAY;
+    (
+        ((sum / 3600) % 24).to_le_bytes()[0],
+        ((sum / 60) % 60).to_le_bytes()[0],
+        (sum % 60).to_le_bytes()[0],
+        delta / SECONDS_PER_DAY + sum / SECONDS_PER_DAY,
+    )
+}
+
+/// Sharp S-RTC serial bus and battery-backed clock.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SharpRtc {
+    battery: RtcBattery,
+    mode: u8,
+    cursor: i8,
+}
+
+pod_struct!(SharpRtc { 1 => battery: RtcBattery, 2 => mode: u8, 3 => cursor: i8 });
+
+impl Default for SharpRtc {
+    fn default() -> Self {
+        Self::new(RtcBootPolicy::FactoryCold)
+    }
+}
+
+impl SharpRtc {
+    fn new(policy: RtcBootPolicy) -> Self {
+        let (battery, elapsed) = policy.image(RtcChipKind::SharpSrtc);
+        let mut rtc = Self {
+            battery,
+            mode: 2,
+            cursor: -1,
+        };
+        rtc.advance(elapsed);
+        rtc
+    }
+
+    fn reset_bus(&mut self) {
+        self.mode = 2;
+        self.cursor = -1;
+    }
+
+    fn read(&mut self) -> u8 {
+        if self.mode != 2 {
+            return 0;
+        }
+        let value = self.peek();
+        self.cursor = if self.cursor == 13 {
+            -1
+        } else {
+            self.cursor + 1
+        };
+        value
+    }
+
+    fn peek(&self) -> u8 {
+        if self.mode == 2 {
+            usize::try_from(self.cursor)
+                .ok()
+                .filter(|&cursor| cursor < 13)
+                .and_then(|cursor| self.battery.nibbles.get(cursor).copied())
+                .unwrap_or(15)
+        } else {
+            0
+        }
+    }
+
+    fn write(&mut self, value: u8) {
+        let previous = self.battery.nibbles;
+        match (value & 15, self.mode) {
+            (13, _) => self.reset_bus(),
+            (14, _) => self.mode = 1,
+            (15, _) => {}
+            (0, 1) => {
+                self.mode = 3;
+                self.cursor = 0;
+            }
+            (command, 1) => {
+                self.mode = 0;
+                self.cursor = -1;
+                if command == 4 {
+                    self.battery.nibbles = [0; 16];
+                }
+            }
+            (nibble, 3) if (0..12).contains(&self.cursor) => {
+                if let Ok(index) = usize::try_from(self.cursor) {
+                    self.battery.nibbles[index] = nibble;
+                }
+                self.cursor += 1;
+                if self.cursor == 12 {
+                    self.battery.nibbles[12] = self.weekday();
+                }
+            }
+            _ => {}
+        }
+        self.battery.change(previous);
+    }
+
+    fn year(&self) -> u16 {
+        let n = &self.battery.nibbles;
+        1000 + u16::from(n[11]) * 100 + u16::from(n[10]) * 10 + u16::from(n[9])
+    }
+
+    fn weekday(&self) -> u8 {
+        let year = self.year();
+        let n = &self.battery.nibbles;
+        let month = n[8].wrapping_sub(1) % 12 + 1;
+        let days = (1000..year)
+            .map(|y| if gregorian_leap(y) { 366 } else { 365 })
+            .sum::<u32>()
+            + (1..month)
+                .map(|m| u32::from(month_days(m, gregorian_leap(year))))
+                .sum::<u32>()
+            + u32::from(bcd(n, 6, 15).saturating_sub(1));
+        ((days + 3) % 7).to_le_bytes()[0]
+    }
+
+    fn advance(&mut self, delta: u64) {
+        if delta == 0 {
+            return;
+        }
+        let year = self.year();
+        let n = &mut self.battery.nibbles;
+        let (hour, minute, second, days) =
+            add_time(bcd(n, 4, 15), bcd(n, 2, 15), bcd(n, 0, 15), delta);
+        set_bcd(n, 4, 15, hour);
+        set_bcd(n, 2, 15, minute);
+        set_bcd(n, 0, 15, second);
+        if days != 0 {
+            let month = n[8].wrapping_sub(1) % 12 + 1;
+            let (year, month, day) =
+                advance_date(year.min(2599), month, bcd(n, 6, 15), days, false);
+            set_bcd(n, 6, 15, day);
+            n[8] = month;
+            n[9] = (year % 10).to_le_bytes()[0];
+            n[10] = ((year / 10) % 10).to_le_bytes()[0];
+            n[11] = ((year - 1000) / 100).to_le_bytes()[0];
+            n[12] = ((u64::from(n[12]) + days % 7) % 7).to_le_bytes()[0];
+        }
+    }
+
+    fn tick(&mut self, board: Board) {
+        if self.battery.crystal_edge(board) && self.battery.phase == 0 {
+            let previous = self.battery.nibbles;
+            self.advance(1);
+            self.battery.change(previous);
+        }
+    }
+
+    fn valid(&self, board: Board) -> bool {
+        self.mode < 4
+            && (-1..=13).contains(&self.cursor)
+            && self.battery.valid(board, RtcChipKind::SharpSrtc)
+    }
+}
+
+/// Epson RTC-4513 serial interface, control registers and battery-backed clock.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Rtc4513 {
+    battery: RtcBattery,
+    select: u8,
+    mode: u8,
+    index: u8,
+    last: u8,
+    busy: u64,
+    adjust: u64,
+    timer_seconds: u16,
+    irq: bool,
+    wrap: bool,
+    pending_tick: bool,
+}
+
+pod_struct!(Rtc4513 {
+    1 => battery: RtcBattery, 2 => select: u8, 3 => mode: u8, 4 => index: u8, 5 => last: u8,
+    6 => busy: u64, 7 => adjust: u64, 8 => timer_seconds: u16, 9 => irq: bool,
+    10 => wrap: bool, 11 => pending_tick: bool,
+});
+
+impl Default for Rtc4513 {
+    fn default() -> Self {
+        Self::new(RtcBootPolicy::FactoryCold)
+    }
+}
+
+impl Rtc4513 {
+    fn new(policy: RtcBootPolicy) -> Self {
+        let (mut battery, elapsed) = policy.image(RtcChipKind::EpsonRtc4513);
+        battery.nibbles[15] &= !9;
+        let mut rtc = Self {
+            battery,
+            select: 0,
+            mode: 0,
+            index: 0,
+            last: 0,
+            busy: 0,
+            adjust: 0,
+            timer_seconds: 0,
+            irq: false,
+            wrap: false,
+            pending_tick: false,
+        };
+        if !rtc.stopped() && elapsed != 0 {
+            if rtc.hold() {
+                rtc.pending_tick = true;
+            } else {
+                rtc.advance_offline(elapsed);
+            }
+        }
+        rtc
+    }
+
+    fn valid(&self, board: Board) -> bool {
+        let rate = u64::from(clock_ratio(board).0);
+        self.select < 4
+            && self.mode < 5
+            && self.index < 16
+            && self.last < 16
+            && self.busy <= 8 * rate
+            && self.adjust <= 256 * rate
+            && self.timer_seconds < 3600
+            && self.battery.valid(board, RtcChipKind::EpsonRtc4513)
+    }
+
+    fn reset_bus(&mut self) {
+        self.select(0);
+        self.index = 0;
+        self.last = 0;
+    }
+
+    fn select(&mut self, data: u8) {
+        self.select = data & 3;
+        if self.select != 1 {
+            let previous = self.battery.nibbles;
+            self.mode = 0;
+            self.wrap = false;
+            self.busy = 0;
+            self.battery.nibbles[15] &= !9;
+            self.battery.change(previous);
+        }
+    }
+
+    fn peek(&self, reg: u16) -> u8 {
+        match reg {
+            0x4840 => self.select,
+            0x4841 if self.busy == 0 && self.select == 1 => match self.mode {
+                3 => self.register(),
+                4 => self.last,
+                _ => 0,
+            },
+            0x4842 if self.busy == 0 => 0x80,
+            _ => 0,
+        }
+    }
+
+    fn read(&mut self, board: Board, reg: u16) -> u8 {
+        let value = self.peek(reg);
+        if reg == 0x4841 && self.busy == 0 && self.select == 1 && self.mode == 3 {
+            if self.index == 13 {
+                self.irq = false;
+            }
+            self.index = (self.index + 1) & 15;
+            self.busy = 8 * u64::from(clock_ratio(board).0);
+        }
+        value
+    }
+
+    fn write(&mut self, board: Board, reg: u16, data: u8) {
+        if reg == 0x4840 {
+            self.select(data);
+            return;
+        }
+        if reg != 0x4841 || self.select != 1 || self.busy != 0 {
+            return;
+        }
+        let nibble = data & 15;
+        match (self.mode, nibble) {
+            (0, 12) => self.mode = 1,
+            (0, 3) => self.mode = 2,
+            (1 | 2, _) => {
+                self.index = nibble;
+                self.mode += 2;
+            }
+            (4, _) => {
+                self.write_register(board, nibble);
+                self.index = (self.index + 1) & 15;
+            }
+            _ => return,
+        }
+        self.last = nibble;
+        self.busy = 8 * u64::from(clock_ratio(board).0);
+    }
+
+    fn register(&self) -> u8 {
+        let data = self.battery.nibbles[usize::from(self.index)];
+        let wrap = u8::from(self.wrap) << 3;
+        match self.index {
+            3 | 5 | 7 | 9 | 12 => (data & 7) | wrap,
+            13 => (data & !4) | (u8::from(self.irq && self.battery.nibbles[14] & 1 == 0) << 2),
+            _ => data,
+        }
+    }
+
+    fn write_register(&mut self, board: Board, data: u8) {
+        let previous = self.battery.nibbles;
+        let index = usize::from(self.index);
+        let mask = match index {
+            3 | 7 | 9 | 12 => 7,
+            5 if self.hour24() => 3,
+            5 => 5,
+            13 => 11,
+            _ => 15,
+        };
+        self.battery.nibbles[index] = if index == 1 {
+            (data & 7) | (data & previous[1] & 8)
+        } else {
+            data & mask
+        };
+        if index == 13 {
+            if data & 8 != 0 {
+                self.adjust = 256 * u64::from(clock_ratio(board).0);
+            } else {
+                self.adjust = 0;
+            }
+            if previous[13] & 1 != 0 && !self.hold() && self.pending_tick {
+                self.pending_tick = false;
+                self.second();
+            }
+        }
+        if index == 15 {
+            if self.hour24() {
+                self.battery.nibbles[5] &= 3;
+            } else {
+                self.battery.nibbles[5] &= 5;
+            }
+            if data & 1 != 0 {
+                set_bcd(&mut self.battery.nibbles, 0, 7, 0);
+            }
+        }
+        self.battery.change(previous);
+    }
+
+    const fn stopped(&self) -> bool {
+        self.battery.nibbles[15] & 3 != 0
+    }
+
+    const fn hold(&self) -> bool {
+        self.battery.nibbles[13] & 1 != 0
+    }
+
+    const fn hour24(&self) -> bool {
+        self.battery.nibbles[15] & 4 != 0
+    }
+
+    fn tick(&mut self, board: Board) {
+        let scale = u64::from(SERIAL_HZ * clock_ratio(board).1);
+        self.busy = self.busy.saturating_sub(scale);
+        if self.adjust != 0 {
+            self.adjust = self.adjust.saturating_sub(scale);
+            if self.adjust == 0 {
+                self.round_seconds();
+            }
+        }
+        if !self.stopped() && self.battery.crystal_edge(board) {
+            self.timer_tick();
+            if self.battery.phase == 0 {
+                if self.hold() {
+                    self.pending_tick = true;
+                } else {
+                    let previous = self.battery.nibbles;
+                    self.second();
+                    self.battery.change(previous);
+                }
+            }
+        }
+    }
+
+    fn timer_tick(&mut self) {
+        let phase = self.battery.phase;
+        if phase == 0 {
+            self.timer_seconds = (self.timer_seconds + 1) % 3600;
+        }
+        let config = self.battery.nibbles[14];
+        let fire = match config >> 2 {
+            0 => phase % 512 == 0,
+            1 => phase == 0,
+            2 => phase == 0 && self.timer_seconds % 60 == 0,
+            _ => phase == 0 && self.timer_seconds == 0,
+        };
+        if fire {
+            self.irq = true;
+        } else if config & 2 != 0 && phase % 512 == 256 {
+            self.irq = false;
+        }
+    }
+
+    fn round_seconds(&mut self) {
+        let previous = self.battery.nibbles;
+        if previous[1] & 7 >= 3 {
+            self.minute();
+        }
+        set_bcd(&mut self.battery.nibbles, 0, 7, 0);
+        self.battery.nibbles[13] &= !8;
+        self.battery.change(previous);
+    }
+
+    fn second(&mut self) {
+        self.wrap = true;
+        if advance_sixty(&mut self.battery.nibbles, 0) {
+            self.minute();
+        }
+    }
+
+    fn minute(&mut self) {
+        if advance_sixty(&mut self.battery.nibbles, 2) {
+            self.hour();
+        }
+    }
+
+    fn hour(&mut self) {
+        let hour24 = self.hour24();
+        let n = &mut self.battery.nibbles;
+        let previous = bcd(n, 4, if hour24 { 3 } else { 1 });
+        let midnight = if hour24 {
+            if previous == 23 {
+                set_bcd(n, 4, 3, 0);
+                true
+            } else {
+                ripple_digit(n, 4, 3);
+                false
+            }
+        } else {
+            match previous {
+                11 => {
+                    let was_pm = n[5] & 4 != 0;
+                    n[5] ^= 4;
+                    set_bcd(n, 4, 1, 12);
+                    was_pm
+                }
+                12 => {
+                    set_bcd(n, 4, 1, 1);
+                    false
+                }
+                _ => {
+                    ripple_digit(n, 4, 1);
+                    false
+                }
+            }
+        };
+        if midnight {
+            self.advance_days(1);
+        }
+    }
+
+    fn advance_days(&mut self, days: u64) {
+        let n = &mut self.battery.nibbles;
+        if n[13] & 2 == 0 || days == 0 {
+            return;
+        }
+        let year = u16::from(bcd(n, 10, 15));
+        let month = bcd(n, 8, 1);
+        let day = bcd(n, 6, 3);
+        // U-3041: Stage 1 supplies the decimal-unit ripple rule but no
+        // complete invalid month/day truth table.
+        let (year, month, day) = advance_date(year % 100, month.clamp(1, 12), day, days, true);
+        set_bcd(n, 6, 3, day);
+        set_bcd(n, 8, 1, month);
+        set_bcd(n, 10, 15, year.to_le_bytes()[0]);
+        let weekday = n[12] & 7;
+        n[12] = if weekday == 7 {
+            ((days - 1) % 7).to_le_bytes()[0]
+        } else {
+            ((u64::from(weekday) + days % 7) % 7).to_le_bytes()[0]
+        };
+    }
+
+    fn advance_offline(&mut self, elapsed: u64) {
+        let hour24 = self.hour24();
+        let n = &mut self.battery.nibbles;
+        let mut hour = bcd(n, 4, if hour24 { 3 } else { 1 });
+        if !hour24 {
+            hour = hour % 12 + if n[5] & 4 != 0 { 12 } else { 0 };
+        }
+        let (hour, minute, second, days) = add_time(hour, bcd(n, 2, 7), bcd(n, 0, 7), elapsed);
+        set_bcd(n, 0, 7, second);
+        set_bcd(n, 2, 7, minute);
+        if hour24 {
+            set_bcd(n, 4, 3, hour);
+        } else {
+            n[5] = if hour >= 12 { 4 } else { 0 };
+            set_bcd(n, 4, 1, if hour % 12 == 0 { 12 } else { hour % 12 });
+        }
+        self.advance_days(days);
+    }
+}
+
+fn ripple_digit(n: &mut [u8; 16], index: usize, tens_mask: u8) {
+    let digit = n[index];
+    if digit <= 8 || digit == 12 {
+        n[index] += 1;
+    } else {
+        n[index] = 1 - (digit & 1);
+        n[index + 1] = (n[index + 1] & !tens_mask) | ((n[index + 1] + 1) & tens_mask);
+    }
+}
+
+fn advance_sixty(n: &mut [u8; 16], index: usize) -> bool {
+    let digit = n[index];
+    if digit <= 8 || digit == 12 {
+        n[index] += 1;
+        return false;
+    }
+    let tens = n[index + 1] & 7;
+    n[index] = 0;
+    let carry = tens >= 5;
+    n[index + 1] = (n[index + 1] & 8) | if carry { 0 } else { tens + 1 };
+    carry
+}
+
+#[derive(Clone, Copy, Default)]
+pub(in crate::snes) struct MiscScalars {
+    sdd1: Option<Sdd1>,
+    spc: Option<Spc7110>,
+    epson: Option<Rtc4513>,
+    sharp: Option<SharpRtc>,
+}
+
+pod_struct!(MiscScalars {
+    1 => sdd1: Option<Sdd1>, 2 => spc: Option<Spc7110>,
+    3 => epson: Option<Rtc4513>, 4 => sharp: Option<SharpRtc>,
+});
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::snes) struct MiscMap {
+    sdd1: [u8; 4],
+    spc: [u8; 5],
+    intercepted: [Option<u32>; 8],
+}
+
+impl MiscScalars {
+    pub(in crate::snes) fn new(mapper: Mapper, policy: RtcBootPolicy) -> Option<Self> {
+        match mapper {
+            Mapper::Sdd1 => Some(Self {
+                sdd1: Some(Sdd1::default()),
+                ..Self::default()
+            }),
+            Mapper::Spc7110 { rtc } => Some(Self {
+                spc: Some(Spc7110::default()),
+                epson: rtc.then(|| Rtc4513::new(policy)),
+                ..Self::default()
+            }),
+            Mapper::SharpRtc => Some(Self {
+                sharp: Some(SharpRtc::new(policy)),
+                ..Self::default()
+            }),
+            _ => None,
+        }
+    }
+
+    pub(in crate::snes) fn valid(state: Option<&Self>, mapper: Mapper, board: Board) -> bool {
+        let Some(state) = state else {
+            return !matches!(
+                mapper,
+                Mapper::Sdd1 | Mapper::Spc7110 { .. } | Mapper::SharpRtc
+            );
+        };
+        match mapper {
+            Mapper::Sdd1 => {
+                state
+                    .sdd1
+                    .is_some_and(|s| s.decoder.is_none_or(Sdd1Decoder::valid))
+                    && state.spc.is_none()
+                    && state.epson.is_none()
+                    && state.sharp.is_none()
+            }
+            Mapper::Spc7110 { rtc } => {
+                state.spc.as_ref().is_some_and(Spc7110::valid)
+                    && state.sdd1.is_none()
+                    && state.sharp.is_none()
+                    && state.epson.is_some() == rtc
+                    && state.epson.as_ref().is_none_or(|rtc| rtc.valid(board))
+            }
+            Mapper::SharpRtc => {
+                state.sharp.as_ref().is_some_and(|rtc| rtc.valid(board))
+                    && state.epson.is_none()
+                    && state.sdd1.is_none()
+                    && state.spc.is_none()
+            }
+            _ => false,
+        }
+    }
+
+    pub(in crate::snes) fn mapping(&self) -> MiscMap {
+        MiscMap {
+            sdd1: self.sdd1.as_ref().map_or([0, 1, 2, 3], |chip| chip.banks),
+            spc: self.spc.as_ref().map_or([0, 0, 1, 2, 0], |chip| chip.map),
+            intercepted: core::array::from_fn(|channel| {
+                let sdd1 = self.sdd1.as_ref()?;
+                if sdd1.arm & sdd1.active & (1 << channel) == 0 {
+                    return None;
+                }
+                let [lo, hi, bank] = sdd1.source[channel];
+                (bank >= 0xc0).then_some(read24(lo, hi, bank))
+            }),
+        }
+    }
+
+    pub(in crate::snes) fn tick(&mut self, board: Board) {
+        if let Some(rtc) = &mut self.epson {
+            rtc.tick(board);
+        }
+        if let Some(rtc) = &mut self.sharp {
+            rtc.tick(board);
+        }
+    }
+
+    pub(in crate::snes) fn reset(&mut self) {
+        if let Some(chip) = &mut self.sdd1 {
+            *chip = Sdd1::default();
+        }
+        if let Some(chip) = &mut self.spc {
+            *chip = Spc7110::default();
+        }
+        if let Some(rtc) = &mut self.epson {
+            rtc.reset_bus();
+        }
+        if let Some(rtc) = &mut self.sharp {
+            rtc.reset_bus();
+        }
+    }
+
+    fn rtc_port(&self, address: u32) -> Option<u16> {
+        let reg = address_parts(address).1;
+        (self.epson.is_some() && system_bank(address) && (0x4840..=0x4842).contains(&reg))
+            .then_some(reg)
+    }
+
+    pub(in crate::snes) fn read(
+        &mut self,
+        board: Board,
+        cart: &Cartridge,
+        address: u32,
+    ) -> Option<u8> {
+        if let Some(reg) = self.rtc_port(address) {
+            return self.epson.as_mut().map(|rtc| rtc.read(board, reg));
+        }
+        if let Some(rtc) = &mut self.sharp {
+            return (system_bank(address) && address_parts(address).1 == 0x2800)
+                .then(|| rtc.read());
+        }
+        if let Some(sdd1) = &mut self.sdd1 {
+            if let Some(value) = sdd1.read(cart, address) {
+                return Some(value);
+            }
+            return mapped_read(cart, address, Some(sdd1.banks), None);
+        }
+        let spc = self.spc.as_mut()?;
+        if let Some(reg) = spc_register(address) {
+            return spc.read(&cart.rom, reg);
+        }
+        mapped_read(cart, address, None, Some(spc.map))
+    }
+
+    pub(in crate::snes) fn peek(&self, cart: &Cartridge, address: u32) -> Option<u8> {
+        if let Some(reg) = self.rtc_port(address) {
+            return self.epson.as_ref().map(|rtc| rtc.peek(reg));
+        }
+        if let Some(rtc) = &self.sharp {
+            return (system_bank(address) && address_parts(address).1 == 0x2800)
+                .then(|| rtc.peek());
+        }
+        if let Some(sdd1) = &self.sdd1 {
+            if sdd1.channel(address).is_some()
+                || system_bank(address) && (0x4800..=0x4807).contains(&address_parts(address).1)
+            {
+                let mut preview = *sdd1;
+                return preview.read(cart, address);
+            }
+            return mapped_read(cart, address, Some(sdd1.banks), None);
+        }
+        let spc = self.spc.as_ref()?;
+        if let Some(reg) = spc_register(address) {
+            return if reg == 0x4800 {
+                let mut preview = *spc;
+                Some(preview.next_tile_byte(&cart.rom))
+            } else {
+                spc.peek_register(reg)
+            };
+        }
+        mapped_read(cart, address, None, Some(spc.map))
+    }
+
+    pub(in crate::snes) fn write(
+        &mut self,
+        board: Board,
+        cart: &mut Cartridge,
+        address: u32,
+        data: u8,
+    ) -> bool {
+        if let Some(reg) = self.rtc_port(address) {
+            if let Some(rtc) = &mut self.epson {
+                rtc.write(board, reg, data);
+            }
+            return true;
+        }
+        if let Some(rtc) = &mut self.sharp {
+            if system_bank(address) && address_parts(address).1 == 0x2801 {
+                rtc.write(data);
+                return true;
+            }
+        }
+        if let Some(sdd1) = &mut self.sdd1 {
+            return sdd1.write(address, data);
+        }
+        if let Some(spc) = &mut self.spc {
+            if let Some(reg) = spc_register(address) {
+                spc.write(&cart.rom, reg, data);
+                return true;
+            }
+            if sram_window(address) && spc.map[0] & 0x80 == 0 {
+                return true;
+            }
+        }
+        false
+    }
+
+    pub(in crate::snes) fn persistence(&self) -> Option<(RtcPersistRecord, RtcDirtyState)> {
+        if let Some(rtc) = &self.epson {
+            return Some((
+                rtc.battery.record(RtcChipKind::EpsonRtc4513),
+                rtc.battery.dirty(),
+            ));
+        }
+        self.sharp.as_ref().map(|rtc| {
+            (
+                rtc.battery.record(RtcChipKind::SharpSrtc),
+                rtc.battery.dirty(),
+            )
+        })
+    }
+
+    pub(in crate::snes) fn confirm(&mut self, generation: u64) {
+        if let Some(rtc) = &mut self.epson {
+            rtc.battery.confirm(generation);
+        }
+        if let Some(rtc) = &mut self.sharp {
+            rtc.battery.confirm(generation);
+        }
+    }
+}
+
+fn mapped_read(
+    cart: &Cartridge,
+    address: u32,
+    sdd1: Option<[u8; 4]>,
+    spc: Option<[u8; 5]>,
+) -> Option<u8> {
+    if let Some(banks) = sdd1 {
+        return sdd1_rom(banks, cart.rom.len(), address)
+            .and_then(|offset| cart.read_rom(address, offset));
+    }
+    let map = spc?;
+    let (bank, offset) = address_parts(address);
+    if sram_window(address) && map[0] & 0x80 == 0 {
+        return Some(0);
+    }
+    if bank >= 0xc0 || system_bank(address) && offset >= 0x8000 {
+        return Some(
+            spc_rom(map, cart.rom.len(), address)
+                .and_then(|physical| cart.read_rom(address, physical))
+                .unwrap_or(0),
+        );
+    }
+    None
+}
+
+impl MiscMap {
+    pub(in crate::snes) fn device_port(&self, mapper: Mapper, address: u32) -> bool {
+        match mapper {
+            Mapper::Sdd1 => self.intercepted.contains(&Some(address)),
+            Mapper::Spc7110 { .. } => {
+                spc_register(address).is_some() || sram_window(address) && self.spc[0] & 0x80 == 0
+            }
+            _ => false,
+        }
+    }
+
+    pub(in crate::snes) fn select(
+        &self,
+        mapper: Mapper,
+        rom_len: usize,
+        address: u32,
+    ) -> Option<Select> {
+        match mapper {
+            Mapper::Sdd1 => sdd1_rom(self.sdd1, rom_len, address).map(Select::Rom),
+            Mapper::Spc7110 { .. } => spc_rom(self.spc, rom_len, address).map(Select::Rom),
+            _ => None,
+        }
+    }
+}
+
+pub(in crate::snes) fn static_sram(mapper: Mapper, address: u32) -> Option<usize> {
+    let (bank, offset) = address_parts(address);
+    match mapper {
+        Mapper::Sdd1 if (0x70..=0x73).contains(&bank) || sram_window(address) => {
+            Some(usize::from(offset & 0x1fff))
+        }
+        Mapper::Spc7110 { .. } if sram_window(address) => Some(usize::from(offset & 0x1fff)),
+        Mapper::Obc1 { mirrors } => Obc1::register(mirrors, address),
+        _ => None,
+    }
+}
+
+pub(in crate::snes) fn obc1_read(sram: &MemBlock, offset: usize) -> Option<u8> {
+    let (physical, _) = Obc1::translate(sram.bytes(), offset);
+    sram.bytes().get(physical).copied()
+}
+
+pub(in crate::snes) fn obc1_write(sram: &mut MemBlock, offset: usize, data: u8) {
+    Obc1::write(sram, offset, data);
+}
+
+#[cfg(test)]
+#[path = "misc_tests.rs"]
+mod tests;
