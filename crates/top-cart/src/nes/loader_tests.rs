@@ -1,0 +1,750 @@
+// SPDX-License-Identifier: MPL-2.0
+
+use alloc::{boxed::Box, vec, vec::Vec};
+
+use super::{
+    board::Mirroring,
+    container::{
+        self, AudioKind, Console, ConsoleClass, Container, DiskKind, HardwareFields, Header,
+        ImageError, Nametables, NesContainer, OtherMedia, Timing,
+    },
+    corrections::{self, Correction, Evidence, HeaderlessLayout, TableError},
+    loader::{
+        self, Diagnostic, GeometryError, Inference, Load, LoadError, Provenance, ResolvedCartridge,
+        UnsupportedConsole,
+    },
+    save::{SaveError, save_checksum},
+};
+
+const KIB: usize = 1024;
+const SYNTHETIC_HASH: [u8; 32] = [
+    0x4f, 0xe7, 0xb5, 0x9a, 0xf6, 0xde, 0x3b, 0x66, 0x5b, 0x67, 0x78, 0x8c, 0xc2, 0xf9, 0x98, 0x92,
+    0xab, 0x82, 0x7e, 0xfa, 0xe3, 0xa4, 0x67, 0x34, 0x2b, 0x3b, 0xb4, 0xe3, 0xbc, 0x8e, 0x5b, 0xfe,
+];
+const EMPTY: HardwareFields = HardwareFields {
+    timing: None,
+    console: None,
+    mapper: None,
+    submapper: None,
+    mirroring: None,
+    prg_ram_bytes: None,
+    prg_nvram_bytes: None,
+    chr_ram_bytes: None,
+    chr_nvram_bytes: None,
+    battery: None,
+    bus_conflicts: None,
+    expansion_audio: None,
+    default_expansion_device: None,
+};
+const PROVISIONAL: Correction = Correction {
+    payload_sha256: SYNTHETIC_HASH,
+    evidence: Evidence::Compatibility {
+        build: "synthetic fixture",
+        failure: "baseline fixture",
+        recovery: "corrected fixture",
+        unknown: "fixture unknown",
+    },
+    tracking_issue: 624,
+    source: "authored zero-filled PRG fixture",
+    reason: "exercise timing-only selection",
+    fields: HardwareFields {
+        timing: Some(Timing::Dendy),
+        ..EMPTY
+    },
+    headerless: None,
+};
+const BOARD: Correction = Correction {
+    payload_sha256: SYNTHETIC_HASH,
+    evidence: Evidence::BoardEvidence,
+    tracking_issue: 624,
+    source: "authored zero-filled PRG fixture",
+    reason: "exercise the verified raw split",
+    fields: HardwareFields {
+        mapper: Some(0),
+        chr_ram_bytes: Some(8 * KIB),
+        ..EMPTY
+    },
+    headerless: Some(HeaderlessLayout {
+        prg_bytes: 16 * KIB,
+        chr_bytes: 0,
+    }),
+};
+static COMPAT_TABLE: &[Correction] = &[PROVISIONAL];
+static RAW_TABLE: &[Correction] = &[BOARD, PROVISIONAL];
+
+static DUAL_TIER_TABLE: &[Correction] = &[
+    PROVISIONAL,
+    Correction {
+        fields: HardwareFields {
+            timing: Some(Timing::Pal),
+            ..BOARD.fields
+        },
+        ..BOARD
+    },
+];
+
+fn ines(nes2: bool) -> Vec<u8> {
+    let mut image = vec![0; 16 + 16 * KIB];
+    image[..4].copy_from_slice(b"NES\x1a");
+    image[4] = 1;
+    if nes2 {
+        image[7] = 8;
+        image[11] = 7;
+    }
+    image
+}
+
+fn parsed(bytes: &[u8]) -> Box<container::CartridgeImage<'_>> {
+    let Container::Cartridge(image) = container::parse(bytes).unwrap() else {
+        panic!("expected a cartridge envelope")
+    };
+    image
+}
+
+fn cart(result: Result<Load<'_>, LoadError>) -> Box<ResolvedCartridge<'_>> {
+    let Load::Cartridge(cart) = result.unwrap() else {
+        panic!("expected a resolved cartridge")
+    };
+    cart
+}
+
+fn unif() -> Vec<u8> {
+    let mut bytes = vec![0; 32];
+    bytes[..4].copy_from_slice(b"UNIF");
+    bytes[4] = 7;
+    bytes
+}
+
+fn chunk(image: &mut Vec<u8>, id: [u8; 4], bytes: &[u8]) {
+    image.extend_from_slice(&id);
+    image.extend_from_slice(&u32::try_from(bytes.len()).unwrap().to_le_bytes());
+    image.extend_from_slice(bytes);
+}
+
+#[test]
+fn clean_ines_defaults_and_legacy_pal_provenance() {
+    let mut image = ines(false);
+    let ntsc = cart(loader::load(&image, &EMPTY));
+    assert_eq!(ntsc.container, NesContainer::INes1);
+    assert_eq!(ntsc.payload_sha256, SYNTHETIC_HASH);
+    assert_eq!(ntsc.console.value, Console::Nes);
+    assert_eq!(
+        ntsc.console.provenance,
+        Provenance::Inferred(Inference::AmbiguousNtscConsole)
+    );
+    assert_eq!(
+        ntsc.timing.provenance,
+        Provenance::Inferred(Inference::LegacyHeader)
+    );
+    assert_eq!(
+        ntsc.board.mapper.provenance,
+        Provenance::Inferred(Inference::LegacyBoard)
+    );
+    assert_eq!(ntsc.board.chr_ram_bytes.value, 8 * KIB);
+    assert!(ntsc.battery_ram().is_none());
+    image[9] = 1;
+    let pal = cart(loader::load(&image, &EMPTY));
+    assert_eq!(pal.timing.value, Timing::Pal);
+    assert_eq!(pal.console.provenance, Provenance::Default);
+}
+
+#[test]
+fn dirty_ines_keeps_exact_raw_header_but_sanitizes_bytes_seven_through_fifteen() {
+    for tag in [0xf0, 0x44] {
+        let mut image = ines(false);
+        image[7] = tag;
+        image[8] = 7;
+        image[9] = 1;
+        image[15] = b'!';
+        let dirty = cart(loader::load(&image, &EMPTY));
+        assert_eq!(
+            dirty.header,
+            Some(Header::INes1 {
+                raw: image[..16].try_into().unwrap(),
+                dirty: true
+            })
+        );
+        assert_eq!(dirty.board.mapper.value, 0);
+        assert_eq!(dirty.board.prg_ram_bytes.value, 0);
+        assert_eq!(dirty.effective_timing.value, Timing::Ntsc);
+        assert_eq!(dirty.diagnostics, [Diagnostic::DirtyINesHeader]);
+    }
+}
+
+#[test]
+fn ines_zero_prg_count_means_256_banks() {
+    let mut image = ines(false);
+    image[4] = 0;
+    image.resize(16 + 4 * 1024 * KIB, 0);
+    assert_eq!(parsed(&image).chips.prg_len(), 4 * 1024 * KIB);
+}
+
+#[test]
+fn nes2_preserves_all_header_fields_and_noncanonical_regions() {
+    let mut image = ines(true);
+    image.resize(16 + 512 + 16 * KIB + 8 * KIB + 3, 0);
+    image[5] = 1;
+    image[6] = 0xc7;
+    image[7] = 0xb9;
+    image[8] = 0xea;
+    image[10] = 0x75;
+    image[11] = 0x42;
+    image[12] = 3;
+    image[13] = 0x62;
+    image[14] = 3;
+    image[15] = 0x23;
+    let parsed = parsed(&image);
+    assert_eq!(parsed.fields.mapper, Some(0xabc));
+    assert_eq!(parsed.fields.submapper, Some(14));
+    assert_eq!(parsed.fields.prg_ram_bytes, Some(2048));
+    assert_eq!(parsed.fields.prg_nvram_bytes, Some(8192));
+    assert_eq!(parsed.fields.chr_ram_bytes, Some(256));
+    assert_eq!(parsed.fields.chr_nvram_bytes, Some(1024));
+    assert_eq!(
+        parsed.fields.mirroring,
+        Some(Nametables::Fixed(Mirroring::Vertical))
+    );
+    assert_eq!(parsed.fields.battery, Some(true));
+    assert_eq!(parsed.fields.timing, Some(Timing::Dendy));
+    assert_eq!(parsed.fields.default_expansion_device, Some(0x23));
+    assert_eq!(
+        parsed.class,
+        ConsoleClass::VsSystem {
+            ppu: Some(2),
+            hardware: Some(6)
+        }
+    );
+    assert_eq!(parsed.trainer.len(), 512);
+    assert_eq!(parsed.chips.prg_len(), 16 * KIB);
+    assert_eq!(parsed.chips.chr_len(), 8 * KIB);
+    assert_eq!(parsed.misc_rom_count, 3);
+    assert_eq!(parsed.tail.len(), 3);
+}
+
+#[test]
+fn nes2_linear_sizes_use_both_upper_nibbles() {
+    let mut image = ines(true);
+    image[5] = 2;
+    image[9] = 0x21;
+    let expected = 16 + 257 * 16 * 1024 + 514 * 8 * 1024;
+    assert_eq!(
+        container::parse(&image),
+        Err(ImageError::Truncated {
+            expected,
+            actual: image.len()
+        })
+    );
+}
+
+#[test]
+fn nes2_exponent_multiplier_is_exact_and_refuses_sixty() {
+    let mut image = ines(true);
+    image[4] = 14 << 2;
+    image[5] = (10 << 2) | 2;
+    image[9] = 0xff;
+    image.resize(16 + 16 * KIB + 5 * KIB, 0);
+    assert_eq!(parsed(&image).chips.chr_len(), 5 * KIB);
+    image[5] = (60 << 2) | 3;
+    assert_eq!(
+        container::parse(&image),
+        Err(ImageError::RomExponent {
+            offset: 5,
+            exponent: 60
+        })
+    );
+}
+
+#[test]
+fn nes2_rejects_reserved_shift_in_each_memory_field() {
+    for offset in [10, 11] {
+        for (byte, high_nibble) in [(0x0f, false), (0xf0, true)] {
+            let mut image = ines(true);
+            image[usize::from(offset)] = byte;
+            assert_eq!(
+                loader::load(&image, &EMPTY),
+                Err(LoadError::InvalidImage(ImageError::RamShift15 {
+                    offset,
+                    high_nibble
+                }))
+            );
+        }
+    }
+}
+
+#[test]
+fn nes2_console_classes_and_misc_roms_are_typed_refusals() {
+    let mut image = ines(true);
+    for (flag, expected) in [
+        (
+            9,
+            UnsupportedConsole::VsSystem {
+                hardware: Some(6),
+                ppu: Some(4),
+            },
+        ),
+        (10, UnsupportedConsole::PlayChoice10),
+        (11, UnsupportedConsole::Extended(4)),
+    ] {
+        image[7] = flag;
+        image[13] = 0x64;
+        assert_eq!(
+            loader::load(&image, &EMPTY),
+            Err(LoadError::UnsupportedConsole(expected))
+        );
+    }
+    image[13] = 0;
+    assert!(loader::load(&image, &EMPTY).is_ok());
+    image[14] = 1;
+    assert_eq!(
+        container::parse(&image),
+        Err(ImageError::MissingMiscRoms {
+            count: 1,
+            available: 0
+        })
+    );
+    image.push(0);
+    assert_eq!(
+        loader::load(&image, &EMPTY),
+        Err(LoadError::UnsupportedMiscRoms { count: 1 })
+    );
+}
+
+#[test]
+fn ines_legacy_console_bits_are_retained_only_when_clean() {
+    let mut image = ines(false);
+    for (flag, expected) in [
+        (
+            1,
+            UnsupportedConsole::VsSystem {
+                hardware: None,
+                ppu: None,
+            },
+        ),
+        (2, UnsupportedConsole::PlayChoice10),
+    ] {
+        image[7] = flag;
+        assert_eq!(
+            loader::load(&image, &EMPTY),
+            Err(LoadError::UnsupportedConsole(expected))
+        );
+    }
+    image[15] = 1;
+    assert!(loader::load(&image, &EMPTY).is_ok());
+}
+
+#[test]
+fn truncated_header_payload_and_zero_prg_have_distinct_errors() {
+    assert_eq!(
+        container::parse(b"NES\x1a"),
+        Err(ImageError::Truncated {
+            expected: 16,
+            actual: 4
+        })
+    );
+    let mut image = ines(true);
+    image.pop();
+    assert_eq!(
+        container::parse(&image),
+        Err(ImageError::Truncated {
+            expected: 16_400,
+            actual: 16_399
+        })
+    );
+    image[4] = 0;
+    assert_eq!(container::parse(&image), Err(ImageError::ZeroPrgRom));
+}
+
+#[test]
+fn timing_and_physical_wiring_resolve_independently_for_every_mode() {
+    let mut image = ines(true);
+    image[15] = 0x03;
+    for (code, advertised, effective) in [
+        (0, Timing::Ntsc, Timing::Ntsc),
+        (1, Timing::Pal, Timing::Pal),
+        (2, Timing::MultiRegion, Timing::Ntsc),
+        (3, Timing::Dendy, Timing::Dendy),
+    ] {
+        image[12] = code;
+        let resolved = cart(loader::load(&image, &EMPTY));
+        assert_eq!(resolved.timing.value, advertised);
+        assert_eq!(resolved.effective_timing.value, effective);
+        assert_eq!(resolved.console.value, Console::Famicom);
+        assert_eq!(resolved.console.provenance, Provenance::Nes2Header);
+        assert_eq!(
+            resolved.diagnostics,
+            [Diagnostic::UnsupportedPeripheral {
+                code: 3,
+                provenance: Provenance::Nes2Header
+            }]
+        );
+        if code == 2 {
+            assert_eq!(
+                resolved.effective_timing.provenance,
+                Provenance::Inferred(Inference::MultiRegionNtsc)
+            );
+        }
+    }
+}
+
+#[test]
+fn trainer_and_padding_leave_canonical_hash_unchanged() {
+    let mut image = ines(true);
+    image[6] = 4;
+    image[10] = 7;
+    drop(image.splice(16..16, [0x33; 512]));
+    image.extend_from_slice(&[0x55; 6]);
+    let resolved = cart(loader::load(&image, &EMPTY));
+    assert_eq!(resolved.payload_sha256, SYNTHETIC_HASH);
+    assert_ne!(resolved.payload_sha256, resolved.container_sha256);
+    assert_eq!(resolved.trainer, [0x33; 512]);
+    assert_eq!(
+        resolved.diagnostics,
+        [Diagnostic::TrailingBytes { count: 6 }]
+    );
+    assert_eq!(
+        resolved.to_nrom().err(),
+        Some(LoadError::Geometry(GeometryError::Trainer))
+    );
+}
+
+#[test]
+fn unif_uses_index_order_and_preserves_chunk_evidence() {
+    let mut image = unif();
+    chunk(&mut image, *b"PRGF", &[2; 8 * KIB]);
+    chunk(&mut image, *b"MAPR", b" HVC-NROM-128 \0");
+    chunk(&mut image, *b"PRG0", &[1; 8 * KIB]);
+    chunk(&mut image, *b"MIRR", &[1]);
+    chunk(&mut image, *b"TVCI", &[2]);
+    chunk(&mut image, *b"NAME", b"fixture (E)\0");
+    chunk(&mut image, *b"DINF", &[0; 204]);
+    let resolved = cart(loader::load(&image, &EMPTY));
+    let Some(Header::Unif(header)) = &resolved.header else {
+        panic!("expected UNIF evidence")
+    };
+    assert_eq!(header.board_name, "HVC-NROM-128");
+    assert_eq!(header.revision, 7);
+    assert_eq!(header.chunks[0].offset, 32);
+    assert_eq!(header.chunks[0].id, *b"PRGF");
+    assert_eq!(header.title, Some("fixture (E)"));
+    assert!(header.dump_info.is_some());
+    assert_eq!(resolved.timing.value, Timing::MultiRegion);
+    assert_eq!(resolved.console.value, Console::Famicom);
+    let nrom = resolved.to_nrom().unwrap();
+    assert_eq!(nrom.peek_prg(0x8000), Some(1));
+    assert_eq!(nrom.peek_prg(0xa000), Some(2));
+    assert_eq!(nrom.payload_sha256(), resolved.payload_sha256);
+    assert_eq!(nrom.mirroring(), Mirroring::Vertical);
+}
+
+#[test]
+fn unif_rejects_invalid_mapr_dinf_and_duplicate_chips() {
+    let mut image = unif();
+    chunk(&mut image, *b"PRG0", &[0]);
+    assert_eq!(container::parse(&image), Err(ImageError::MissingUnifBoard));
+    for (id, value) in [
+        (b"MAPR", &b"unterminated"[..]),
+        (b"DINF", &[0; 203][..]),
+        (b"PRG0", &[1][..]),
+    ] {
+        let mut malformed = image.clone();
+        chunk(&mut malformed, *id, value);
+        assert!(
+            matches!(container::parse(&malformed), Err(ImageError::InvalidUnifChunk(chunk)) if chunk.id == *id)
+        );
+    }
+    chunk(&mut image, *b"MAPR", b"UNKNOWN-BOARD\0");
+    assert!(
+        matches!(loader::load(&image, &EMPTY), Err(LoadError::UnsupportedUnifBoard(name)) if name == "UNKNOWN-BOARD")
+    );
+    image.pop();
+    assert!(matches!(
+        container::parse(&image),
+        Err(ImageError::InvalidUnifChunk(_))
+    ));
+}
+
+#[test]
+fn unif_expansion_audio_selects_famicom_without_a_region_hint() {
+    let mut image = unif();
+    chunk(&mut image, *b"MAPR", b"SUNSOFT-5B\0");
+    chunk(&mut image, *b"PRG0", &[0; 32 * KIB]);
+    chunk(&mut image, *b"CHR0", &[0; 8 * KIB]);
+    let resolved = cart(loader::load(&image, &EMPTY));
+    assert_eq!(resolved.board.mapper.value, 69);
+    assert!(resolved.board.expansion_audio.value);
+    assert_eq!(resolved.console.value, Console::Famicom);
+    assert_eq!(
+        resolved.console.provenance,
+        Provenance::Inferred(Inference::AmbiguousNtscConsole)
+    );
+}
+
+#[test]
+fn disk_and_audio_magic_route_away_from_cartridge_execution() {
+    let mut fw = vec![0; 16 + 65_500];
+    fw[..4].copy_from_slice(b"FDS\x1a");
+    fw[4] = 1;
+    fw[16..31].copy_from_slice(b"\x01*NINTENDO-HVC*");
+    fw[16 + 56] = 2;
+    assert_eq!(
+        loader::load(&fw, &EMPTY),
+        Ok(Load::Other(OtherMedia::Disk {
+            kind: DiskKind::FwNesHeadered,
+            sides: 1
+        }))
+    );
+    assert_eq!(
+        loader::load(&fw[16..], &EMPTY),
+        Ok(Load::Other(OtherMedia::Disk {
+            kind: DiskKind::FwNesHeaderless,
+            sides: 1
+        }))
+    );
+    let mut qd = vec![0; 65_536];
+    qd[..15].copy_from_slice(b"\x01*NINTENDO-HVC*");
+    qd[58] = 2;
+    assert_eq!(
+        loader::load(&qd, &EMPTY),
+        Ok(Load::Other(OtherMedia::Disk {
+            kind: DiskKind::Qd,
+            sides: 1
+        }))
+    );
+    qd[58] = 0;
+    assert_eq!(container::parse(&qd), Err(ImageError::InvalidDisk));
+    for (magic, kind) in [
+        (&b"NESM\x1a"[..], AudioKind::Nsf),
+        (&b"NSFE"[..], AudioKind::Nsfe),
+        (&b"STBX"[..], AudioKind::Stbx),
+    ] {
+        assert_eq!(
+            loader::load(magic, &EMPTY),
+            Ok(Load::Other(OtherMedia::Audio(kind)))
+        );
+    }
+}
+
+#[test]
+fn only_verified_hash_and_layout_admit_headerless_images() {
+    let mut raw = vec![0; 16 * KIB];
+    let choice = HardwareFields {
+        mapper: Some(0),
+        ..EMPTY
+    };
+    assert_eq!(container::parse(&raw), Ok(Container::Headerless(&raw)));
+    assert_eq!(
+        loader::load(&raw, &choice),
+        Err(LoadError::ForeignUnidentified)
+    );
+    assert_eq!(
+        loader::load_with_table(&raw, &choice, COMPAT_TABLE),
+        Err(LoadError::ForeignUnidentified)
+    );
+    let resolved = cart(loader::load_with_table(&raw, &EMPTY, RAW_TABLE));
+    assert_eq!(resolved.container, NesContainer::Headerless);
+    assert_eq!(resolved.payload_sha256, SYNTHETIC_HASH);
+    assert_eq!(
+        resolved.board.mapper.provenance,
+        Provenance::HashVerified { issue: 624 }
+    );
+    assert_eq!(resolved.console.value, Console::Famicom);
+    assert_eq!(resolved.board.prg_ram_bytes.provenance, Provenance::Default);
+    raw[0] = 1;
+    assert_eq!(
+        loader::load_with_table(&raw, &choice, RAW_TABLE),
+        Err(LoadError::ForeignUnidentified)
+    );
+}
+
+#[test]
+fn selective_compatibility_correction_yields_to_explicit_and_preserves_lower_tiers() {
+    for nes2 in [true, false] {
+        let mut image = ines(nes2);
+        image[6] = 1;
+        image[12] = u8::from(nes2);
+        let resolved = cart(loader::load_with_table(&image, &EMPTY, COMPAT_TABLE));
+        assert_eq!(resolved.timing.value, Timing::Dendy);
+        assert!(resolved.timing.conflicting_hints);
+        assert_eq!(
+            resolved.timing.provenance.label(),
+            "chosen by compatibility exception"
+        );
+        assert_eq!(
+            resolved.board.mirroring.value,
+            Nametables::Fixed(Mirroring::Vertical)
+        );
+        assert_eq!(
+            resolved.board.mirroring.provenance,
+            if nes2 {
+                Provenance::Nes2Header
+            } else {
+                Provenance::Ines1Header
+            }
+        );
+        assert_eq!(
+            resolved.board.expansion_audio.provenance,
+            Provenance::Default
+        );
+        let choice = HardwareFields {
+            timing: Some(Timing::Ntsc),
+            console: Some(Console::AvFamicom),
+            ..EMPTY
+        };
+        let retry = cart(loader::load_with_table(&image, &choice, COMPAT_TABLE));
+        assert_eq!(retry.timing.value, Timing::Ntsc);
+        assert_eq!(retry.timing.provenance, Provenance::Explicit);
+        assert!(retry.timing.conflicting_hints);
+        assert_eq!(retry.console.value, Console::AvFamicom);
+        assert_eq!(retry.board.mirroring, resolved.board.mirroring);
+    }
+}
+
+#[test]
+fn correction_tiers_are_validated_and_board_evidence_wins_per_field() {
+    let bad = Correction {
+        source: "",
+        ..BOARD
+    };
+    assert_eq!(
+        corrections::lookup(&[bad], SYNTHETIC_HASH),
+        Err(TableError::MissingProvenance)
+    );
+    assert_eq!(
+        corrections::lookup(&[BOARD, BOARD], SYNTHETIC_HASH),
+        Err(TableError::DuplicateTier)
+    );
+    let bad = Correction {
+        headerless: BOARD.headerless,
+        ..PROVISIONAL
+    };
+    assert_eq!(
+        corrections::lookup(&[bad], SYNTHETIC_HASH),
+        Err(TableError::InvalidHeaderlessLayout)
+    );
+    let image = ines(true);
+    let resolved = cart(loader::load_with_table(&image, &EMPTY, DUAL_TIER_TABLE));
+    assert_eq!(resolved.timing.value, Timing::Pal);
+    assert_eq!(
+        resolved.timing.provenance,
+        Provenance::HashVerified { issue: 624 }
+    );
+    assert!(resolved.timing.conflicting_hints);
+}
+
+#[test]
+fn unknown_board_unknown_submapper_and_invalid_override_are_distinct() {
+    let mut image = ines(true);
+    image[8] = 4;
+    assert_eq!(
+        loader::load(&image, &EMPTY),
+        Err(LoadError::UnsupportedBoard {
+            mapper: 1024,
+            submapper: 0
+        })
+    );
+    image[6] = 0x40;
+    image[8] = 0x20;
+    assert_eq!(
+        loader::load(&image, &EMPTY),
+        Err(LoadError::UnsupportedSubmapper {
+            mapper: 4,
+            submapper: 2
+        })
+    );
+    let choice = HardwareFields {
+        mapper: Some(0),
+        submapper: Some(0),
+        ..EMPTY
+    };
+    let resolved = cart(loader::load(&image, &choice));
+    assert!(resolved.conflicting_hints());
+    assert!(resolved.to_nrom().is_ok());
+    image[4] = 3;
+    image.resize(16 + 48 * KIB, 0);
+    assert_eq!(
+        loader::load(&image, &choice),
+        Err(LoadError::Geometry(GeometryError::PrgRom {
+            bytes: 48 * KIB
+        }))
+    );
+}
+
+#[test]
+fn legacy_mapper_34_geometry_and_bus_conflict_hint() {
+    let mut image = ines(false);
+    image[4] = 2;
+    image[6] = 0x20;
+    image[7] = 0x20;
+    image.resize(16 + 32 * KIB, 0);
+    let bnrom = cart(loader::load(&image, &EMPTY));
+    assert_eq!(bnrom.board.submapper.value, 2);
+    assert_eq!(
+        bnrom.board.submapper.provenance,
+        Provenance::Inferred(Inference::SubmapperZero)
+    );
+    assert!(bnrom.board.bus_conflicts.value);
+    image[5] = 1;
+    image.resize(16 + 40 * KIB, 0);
+    let nina = cart(loader::load(&image, &EMPTY));
+    assert_eq!(nina.board.submapper.value, 1);
+    assert!(!nina.board.bus_conflicts.value);
+}
+
+#[test]
+fn nes2_distinguishes_volatile_and_confirmed_battery_geometry() {
+    let mut image = ines(true);
+    image[6] = 2;
+    image[10] = 5;
+    let volatile = cart(loader::load(&image, &EMPTY));
+    assert!(volatile.battery_ram().is_none());
+    assert_eq!(volatile.diagnostics, [Diagnostic::UnconfirmedPrgBattery]);
+    let nrom = volatile.to_nrom().unwrap();
+    assert!(!nrom.battery());
+    assert_eq!(nrom.prg_ram_len(), 2048);
+    image[10] = 0x50;
+    let durable = cart(loader::load(&image, &EMPTY));
+    let region = durable.battery_ram().unwrap();
+    assert_eq!(region.key().bytes, 2048);
+    assert_eq!(region.key().aperture_start, 0x6000);
+    assert_eq!(region.key().aperture_bytes, 8192);
+    assert!(durable.to_nrom().unwrap().battery());
+    let zero = region.fresh();
+    assert_eq!(&*zero, &[0; 2048]);
+    assert_eq!(region.validate(&zero, Some(save_checksum(&zero))), Ok(()));
+    assert_eq!(
+        region.validate(&zero, Some([0; 32])),
+        Err(SaveError::Checksum)
+    );
+    assert_eq!(
+        region.validate(&zero[..2047], None),
+        Err(SaveError::Length {
+            expected: 2048,
+            actual: 2047
+        })
+    );
+    assert_eq!(region.confirmed(&zero).unwrap().bytes(), &*zero);
+}
+
+#[test]
+fn legacy_battery_requires_declared_size_or_board_evidence() {
+    let mut image = ines(false);
+    image[6] = 2;
+    let unknown = cart(loader::load(&image, &EMPTY));
+    assert!(unknown.battery_ram().is_none());
+    image[8] = 1;
+    assert_eq!(
+        cart(loader::load(&image, &EMPTY))
+            .battery_ram()
+            .unwrap()
+            .key()
+            .bytes,
+        8 * KIB
+    );
+    let mut image = unif();
+    chunk(&mut image, *b"MAPR", b"NES-SOROM\0");
+    chunk(&mut image, *b"BATR", &[1]);
+    chunk(&mut image, *b"PRG0", &[0; 32 * KIB]);
+    let sorom = cart(loader::load(&image, &EMPTY));
+    assert_eq!(sorom.battery_ram().unwrap().key().bytes, 8 * KIB);
+    assert_eq!(sorom.board.prg_ram_bytes.value, 8 * KIB);
+}
