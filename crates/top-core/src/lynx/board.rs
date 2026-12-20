@@ -7,7 +7,7 @@ use sha1::{Digest, Sha1};
 use top_6502::{
     AccessKind, Cpu, Direction, Lines, M65sc02, M65sc02BitOps, Profile, Proposal, Registers, Timing,
 };
-use top_bus::{CycleKind, CycleStatus, Event, Observer, ProbeEvent, Size};
+use top_bus::{CycleKind, CycleStatus, Event, Observer, ProbeEvent, Size, av::FrameSink};
 use top_cart::lynx::{ResolveError, ResolveOptions, Resolved, resolve};
 use top_mikey::{Audio, Mikey};
 use top_state::{
@@ -20,6 +20,7 @@ use super::{
     audio::{LynxMixer, PcmCapture},
     cart::{Cart, Counter},
     state::{Parameters, Scalars},
+    video,
 };
 use crate::{
     SubmitError, System,
@@ -463,6 +464,7 @@ impl Bus {
         run: &mut Execution<'_, X>,
         at: u64,
         config: LynxConfig,
+        video: &mut impl FrameSink,
     ) {
         // Phase 0. The loop excludes the horizon, then applies stamped inputs.
         self.inputs(cpu, at, config);
@@ -476,7 +478,11 @@ impl Bus {
             return;
         }
         let wire_high = self.mikey.tx_pin_drive();
-        // Phase 2. LCD pixel publication attaches here in #394 before DMA refill.
+        // Phase 2. LCD pixel emission (12-tick grid) uses pre-write palette and
+        // existing pen FIFO half before Phase 3/5/7 mutations on this tick.
+        if let Some(pixel) = self.mikey.tick_pixel() {
+            video::emit_pixel(pixel, at, video);
+        }
         // Phase 3. Shared domains, then linked slot across timers and audio 0..=3.
         let edges = self.mikey.tick_timers_with_audio(&mut self.audio);
         if edges.field {
@@ -485,13 +491,13 @@ impl Bus {
         // Phase 4. RX uses the frozen wire and TX stages its next intent.
         self.mikey.tick_uart(wire_high, edges.timer4);
         // Phase 5. DMA samples DRAM before any CPU write on this tick.
-        let delay = self
+        let claim = self
             .mikey
             .tick_bus(|address| self.dram.bytes()[usize::from(address)]);
-        if delay != 0 {
+        if claim.ticks != 0 {
             self.board.row = None;
-            if self.mikey.sleeping() && delay == 28 {
-                self.suzy.queue_lcd_ticks(delay);
+            if self.mikey.sleeping() && claim.lcd_dma {
+                self.suzy.queue_lcd_ticks(claim.ticks);
             }
             let start = cpu
                 .in_flight()
@@ -501,7 +507,7 @@ impl Bus {
                 .board
                 .bus_until
                 .max(start)
-                .saturating_add(u64::from(delay));
+                .saturating_add(u64::from(claim.ticks));
         }
         // Phase 6. IRQ takes the bus away from a sleeping Suzy.
         let woke = self.mikey.wake_irq();
@@ -680,10 +686,21 @@ impl Composition for Lynx {
     }
 
     fn run<X: Exec>(machine: &mut Machine, run: &mut Execution<'_, X>, from: u64) {
-        let config = machine.parameters.config;
-        match &mut machine.cpu {
-            MainCpu::I(cpu) => run_ticks(&mut machine.bus, cpu, run, config, from),
-            MainCpu::II(cpu) => run_ticks(&mut machine.bus, cpu, run, config, from),
+        machine.run_with_video(run, from, &mut ());
+    }
+}
+
+impl Machine {
+    pub(super) fn run_with_video<X: Exec>(
+        &mut self,
+        run: &mut Execution<'_, X>,
+        from: u64,
+        video: &mut impl FrameSink,
+    ) {
+        let config = self.parameters.config;
+        match &mut self.cpu {
+            MainCpu::I(cpu) => run_ticks(&mut self.bus, cpu, run, config, from, video),
+            MainCpu::II(cpu) => run_ticks(&mut self.bus, cpu, run, config, from, video),
         }
     }
 }
@@ -694,9 +711,10 @@ fn run_ticks<P: Profile, X: Exec>(
     run: &mut Execution<'_, X>,
     config: LynxConfig,
     mut at: u64,
+    video: &mut impl FrameSink,
 ) {
     while at < run.stop_at {
-        bus.tick(cpu, run, at, config);
+        bus.tick(cpu, run, at, config, video);
         if X::OBSERVED {
             run.verify_cut(at);
         }
