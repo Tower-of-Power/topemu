@@ -683,3 +683,42 @@ fn library_soundtrack_opens_and_stops_without_a_running_game() {
     assert!(!app.soundtrack.playing());
     assert!(app.game.is_none());
 }
+
+/// UX-A1 (#1032): the view is stored with the presentation preferences,
+/// Player by default, and leaving Developer closes the developer windows.
+#[test]
+fn audience_is_stored_with_the_presentation_preferences() {
+    let scratch = Scratch::new("desktop-audience");
+    let mut app = desktop(&scratch.0.join("config"));
+    assert_eq!(app.audience, Audience::Player);
+    assert_eq!(library_view::audience(&app.config.settings), Audience::Player);
+
+    app.set_audience(Audience::Developer);
+    assert_eq!(app.audience, Audience::Developer);
+    assert_eq!(
+        app.config
+            .settings
+            .library_view
+            .get("audience")
+            .and_then(toml::Value::as_str),
+        Some("developer")
+    );
+    assert_eq!(
+        library_view::audience(&app.config.settings),
+        Audience::Developer
+    );
+
+    app.show_debugger = true;
+    app.events.open = true;
+    app.set_audience(Audience::Player);
+    assert!(!app.show_debugger);
+    assert!(!app.events.open);
+    assert_eq!(library_view::audience(&app.config.settings), Audience::Player);
+
+    // A value this build does not know reads as Player.
+    app.config
+        .settings
+        .library_view
+        .insert("audience".into(), "tester".into());
+    assert_eq!(library_view::audience(&app.config.settings), Audience::Player);
+}

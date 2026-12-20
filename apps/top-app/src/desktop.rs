@@ -72,7 +72,7 @@ use top_ui::{
     debugger::{self, Debugger, View, ViewRequest},
     game_list::{GameId, LibraryView},
     settings::{CartridgePage, DataFolder, SettingsChange, SettingsWindow},
-    shell::{SLOT_COUNT, Shell, ShellCommand, SlotNumber},
+    shell::{Audience, SLOT_COUNT, Shell, ShellCommand, SlotNumber},
 };
 
 use crate::{
@@ -628,6 +628,9 @@ struct Desktop<I = SdlInput> {
     vdp_exports: (Sender<VdpExportChoice>, Receiver<VdpExportChoice>),
     bram_choices: (Sender<bram::Choice>, Receiver<bram::Choice>),
     integer_scaling: bool,
+    /// The interface's view (UX-A1). Stored with the presentation
+    /// preferences; never read by emulation.
+    audience: Audience,
     audio: audio::DesktopAudio,
     music: music::DesktopMusic,
     soundtrack: soundtrack::Player,
@@ -636,9 +639,6 @@ struct Desktop<I = SdlInput> {
     input: I,
     gun_presses: gun::PointerState,
     clock: MonotonicClock,
-    /// Guest diagnostics waiting behind the open one, and whether opening
-    /// the first paused the game (frontend.md, "Guest diagnostics").
-    guest: guest::Queue,
     /// Optional live GDB stub launch parameters (`--gdb [ADDR] [--gdb-read-only]`).
     gdb: Option<crate::GdbLaunch>,
 }
@@ -681,6 +681,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let mut shell = Shell::default();
         let saved_view = library_view::load(&config.settings);
         shell.library.view = saved_view;
+        let audience = library_view::audience(&config.settings);
         let rewind_controller = config
             .settings
             .options
@@ -791,13 +792,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             vdp_exports: mpsc::channel(),
             bram_choices: mpsc::channel(),
             integer_scaling: false,
+            audience,
             audio: audio::DesktopAudio::new(audio),
             audio_config: AudioConfig::default(),
             rewind_controller,
             input,
             gun_presses: gun::PointerState::default(),
             clock: MonotonicClock::default(),
-            guest: guest::Queue::default(),
             gdb: None,
         };
         app.load_report_logs();
@@ -1208,7 +1209,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             ShellCommand::About => self.about(),
             ShellCommand::TogglePerformanceRecording => self.toggle_recording(window)?,
             ShellCommand::RevealScreenshot => self.reveal_screenshot()?,
-            ShellCommand::DismissGuestNotice => self.guest_closed(),
+            ShellCommand::SetAudience(audience) => self.set_audience(audience),
             ShellCommand::OpenSettings
             | ShellCommand::OpenGameSettings
             | ShellCommand::OpenLibraryGameSettings(_)

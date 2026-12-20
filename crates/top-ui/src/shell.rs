@@ -1,7 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Desktop shell layout and intents. The host owns the session, slot files,
 //! device settings and the game image drawn beneath these meshes.
+//!
+//! The menus, the hotkeys and the panels follow one gate,
+//! [`ShellModel::audience`]: the `Player` view hides the debugger, the
+//! frame-stepping keys, the viewers and the developer tools, and those keys
+//! send nothing; the `Developer` view shows every command (UX-A1, #1032).
 
+mod audience;
 pub mod cheats;
 mod compare;
 mod console;
@@ -20,6 +26,7 @@ use top_host_api::Ratio;
 
 use crate::design;
 use crate::game_list::{GameId, GameList, GameListCommand};
+pub use audience::Audience;
 pub use compare::{CompareCommand, CompareModel, CompareSide, Screen};
 pub use console::{ConsoleReading, ConsoleSwitch};
 use slots::SlotPicker;
@@ -76,6 +83,9 @@ pub struct ShellModel<'a> {
     pub fullscreen: bool,
     /// A transient message from the host, such as a save result.
     pub notice: Option<Notice<'a>>,
+    /// Who the interface is for. The one gate for every developer command;
+    /// emulation never reads it.
+    pub audience: Audience,
 }
 
 /// A game being loaded: from the click until it runs or is refused. The
@@ -121,18 +131,22 @@ pub fn launching_label(launching: &Launching) -> String {
     }
 }
 
-/// The open guest diagnostic and which of its two modals is showing.
+/// The guest diagnostics the running game has reported (frontend.md,
+/// "Guest diagnostics"). Nothing pauses the game or takes the input: the
+/// Developer view shows the newest card as a toast, and every view lists
+/// the cards in the game's Details as notes for developers.
 #[derive(Debug)]
-struct GuestOpen {
-    /// The game that reported it. A card never outlives its game.
+struct GuestNotes {
+    /// The game that reported them. The toast never outlives its game.
     game: GameId,
-    card: GuestCard,
-    developer: bool,
+    cards: Vec<GuestCard>,
+    /// The Developer view's toast shows the newest card until it is closed.
+    toast: bool,
     copied_until: f64,
 }
 
 /// A known homebrew mistake that real hardware rejects (frontend.md,
-/// "Guest diagnostics"). The developer view's title, explanation and prompt.
+/// "Guest diagnostics"). The developer card's title, explanation and prompt.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GuestCard {
     pub title: String,
@@ -240,8 +254,9 @@ pub enum ShellCommand {
     TogglePerformanceRecording,
     /// Try the chosen shader preset again after it was turned off.
     RetryShader,
-    /// The player closed the guest diagnostic; the shell has closed it.
-    DismissGuestNotice,
+    /// Switch the interface between the Player and Developer views. The
+    /// host stores the choice and passes it back in [`ShellModel::audience`].
+    SetAudience(Audience),
     /// Choose a game to run beside the current one (issue #291).
     CompareWithGame,
     /// A command of the compare view's middle column.
@@ -266,6 +281,7 @@ fn library_command(command: GameListCommand) -> ShellCommand {
         GameListCommand::DiscTarget(id, target) => ShellCommand::DiscTarget(id, target),
         GameListCommand::AddFolder => ShellCommand::AddLibraryFolder,
         GameListCommand::Refresh => ShellCommand::RefreshLibrary,
+        GameListCommand::SetAudience(audience) => ShellCommand::SetAudience(audience),
     }
 }
 
@@ -429,6 +445,16 @@ impl Hotkey {
             Self::StepInstruction => "Step instruction",
             Self::Screenshot => "Take screenshot",
         }
+    }
+
+    /// Frame stepping and the debugger's run keys: only the Developer view
+    /// lists them, and only there do their keys send a command.
+    #[must_use]
+    pub const fn developer_only(self) -> bool {
+        matches!(
+            self,
+            Self::AdvanceFrame | Self::RewindField | Self::Continue | Self::StepInstruction
+        )
     }
 
     /// The menu item's text, which names the state it acts on.
@@ -617,7 +643,7 @@ pub struct Shell {
     mouse_capture: Option<bool>,
     mouse_hint_started: Option<f64>,
     open_sc_input_menu: bool,
-    guest: Option<GuestOpen>,
+    guest: Option<GuestNotes>,
     launching: Option<Launching>,
     compare: Option<CompareModel>,
 }
@@ -694,6 +720,7 @@ impl Shell {
         cheats: Option<&mut dyn FnMut(&mut Ui)>,
     ) -> ShellOutput {
         self.library.begin_soundtrack_frame();
+        self.library.audience = model.audience;
         let game = model.game.map(|game| game.id);
         if self.game != game {
             self.game = game;
@@ -718,7 +745,9 @@ impl Shell {
             output.commands.push(ShellCommand::RefreshLibrary);
         }
         if model.game.is_some() && shortcuts_available {
-            for action in self.pressed_hotkeys(ui, workspace.is_some() && !model.fullscreen) {
+            for action in
+                self.pressed_hotkeys(ui, workspace.is_some() && !model.fullscreen, model.audience)
+            {
                 match action {
                     Hotkey::RewindHold => self.rewind_key = model.status.rewind_supported(),
                     Hotkey::FastForwardHold => self.fast_forward_key = true,
@@ -787,6 +816,7 @@ impl Shell {
         };
 
         if self.library.view.performance
+            && model.audience.is_developer()
             && let Some(draw) = performance
         {
             performance::dock(ui, draw);
@@ -823,7 +853,7 @@ impl Shell {
                     );
                 }
                 self.osd(ui, available, model.notice, &mut output.commands);
-                self.guest_modal(ui, &mut output.commands);
+                self.guest_toast(ui, available, model.audience);
             });
         self.picker
             .show(ui, game.slots, &mut self.slot, &model, &mut output.commands);
@@ -964,7 +994,7 @@ impl Shell {
         let notice = loading_notice(ui, model.notice, loading.as_deref());
         self.osd(ui, notice_area, notice, &mut output.commands);
         if model.game.is_some() {
-            self.guest_modal(ui, &mut output.commands);
+            self.guest_toast(ui, notice_area, model.audience);
         }
         if let Some(game) = model.game {
             self.picker
@@ -984,10 +1014,8 @@ impl Shell {
     /// (Q97). `bridge` is the one this shell is drawn through.
     #[must_use]
     pub fn owns_input(&self, bridge: &crate::UiBridge) -> bool {
-        // The guest modals have only buttons, so a pad-only player needs the
-        // pad on the UI to reach Close.
-        !self.game_only
-            && (self.picker.is_open() || self.guest_open() || bridge.captures_keyboard())
+        // A guest diagnostic never takes the input: its toast is not modal.
+        !self.game_only && (self.picker.is_open() || bridge.captures_keyboard())
     }
 
     /// The Continue and Step shortcuts of the hotkey table, as the debugger
@@ -1091,7 +1119,7 @@ impl Shell {
         });
     }
 
-    fn pressed_hotkeys(&self, ui: &Ui, debugger_open: bool) -> Vec<Hotkey> {
+    fn pressed_hotkeys(&self, ui: &Ui, debugger_open: bool, audience: Audience) -> Vec<Hotkey> {
         ui.input_mut(|input| {
             let mut actions = Vec::new();
             if !input.focused || (self.md_keyboard && self.sc_capture == Some(true)) {
@@ -1111,6 +1139,11 @@ impl Shell {
                 let Some(action) = Hotkey::ALL.into_iter().find(|action| {
                     if debugger_open && matches!(action, Hotkey::Continue | Hotkey::StepInstruction)
                     {
+                        return false;
+                    }
+                    // The Player view has no developer keys: theirs reach the
+                    // game like any other key.
+                    if action.developer_only() && !audience.is_developer() {
                         return false;
                     }
                     self.hotkeys.binding(*action).is_some_and(|binding| {
@@ -1170,6 +1203,9 @@ impl Shell {
         let explained =
             action == Hotkey::SaveSlot && model.game.is_some_and(|game| game.video.is_some());
         if !action.enabled(model, self.slot) && !explained {
+            return;
+        }
+        if action.developer_only() && !model.audience.is_developer() {
             return;
         }
         let command = match action {
@@ -1317,8 +1353,7 @@ impl Shell {
                         );
                     }
                     self.hotkey_item(ui, model, Hotkey::TogglePause, out);
-                    self.hotkey_item(ui, model, Hotkey::AdvanceFrame, out);
-                    self.hotkey_item(ui, model, Hotkey::RewindField, out);
+                    // Advance frame and Rewind one field are in Debug.
                     self.hotkey_item(ui, model, Hotkey::FastForwardToggle, out);
                     ui.separator();
                     if model.status.cd.is_some_and(|disc| disc.kind != DiscKind::NeoGeoCd) {
@@ -1437,8 +1472,11 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
                 menu_title(ui, &menu);
                 self.sc_input_menu(ui, out);
                 self.view_menu(ui, model, out);
+                let developer = model.audience.is_developer();
                 let tools = bar_menu(ui, "Tools", |ui| {
-                    menu_item(ui, "Music", !model.status.integrity, ShellCommand::OpenMusic, out);
+                    if developer {
+                        menu_item(ui, "Music", !model.status.integrity, ShellCommand::OpenMusic, out);
+                    }
                     if self.background_game {
                         menu_item(ui, "Return to Running Game", true, ShellCommand::ReturnToGame, out);
                     }
@@ -1452,8 +1490,9 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
                         );
                     }
                     self.hotkey_item(ui, model, Hotkey::Screenshot, out);
-                    ui.separator();
                     if self.compare.is_some() {
+                        // A compare open when the view changed can still be left.
+                        ui.separator();
                         menu_item(
                             ui,
                             "Leave compare",
@@ -1461,7 +1500,8 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
                             ShellCommand::Compare(CompareCommand::Leave),
                             out,
                         );
-                    } else {
+                    } else if developer {
+                        ui.separator();
                         menu_item(
                             ui,
                             "Compare with another game…",
@@ -1472,9 +1512,29 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
                     }
                 });
                 menu_title(ui, &tools);
-                self.debug_menu(ui, model, debugger_open, out);
+                if developer {
+                    self.debug_menu(ui, model, debugger_open, out);
+                }
                 let menu = bar_menu(ui, "Help", |ui| {
                     menu_item(ui, "About TopEmu", true, ShellCommand::About, out);
+                    ui.separator();
+                    // The one place besides Settings and the first run that
+                    // switches the view.
+                    let mut checked = developer;
+                    let toggle = design::menu_indent(ui, |ui| {
+                        ui.checkbox(&mut checked, "Developer tools")
+                    });
+                    menu_role(ui, &toggle, Role::MenuItemCheckBox);
+                    ui.ctx().accesskit_node_builder(toggle.id, |node| {
+                        node.set_description(
+                            "Show the debugger, frame stepping, the viewers and the developer tools.",
+                        );
+                    });
+                    item_focus(ui, &toggle);
+                    if toggle.clicked() {
+                        out.push(ShellCommand::SetAudience(model.audience.toggled()));
+                        ui.close();
+                    }
                 });
                 menu_title(ui, &menu);
             });
@@ -1631,13 +1691,15 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
             if toggle.clicked() {
                 ui.close();
             }
-            let toggle = design::menu_indent(ui, |ui| {
-                ui.checkbox(&mut self.library.view.performance, "Performance")
-            });
-            menu_role(ui, &toggle, Role::MenuItemCheckBox);
-            item_focus(ui, &toggle);
-            if toggle.clicked() {
-                ui.close();
+            if model.audience.is_developer() {
+                let toggle = design::menu_indent(ui, |ui| {
+                    ui.checkbox(&mut self.library.view.performance, "Performance")
+                });
+                menu_role(ui, &toggle, Role::MenuItemCheckBox);
+                item_focus(ui, &toggle);
+                if toggle.clicked() {
+                    ui.close();
+                }
             }
             menu_item(ui, "Fullscreen", true, ShellCommand::ToggleFullscreen, out);
             self.capture_menu_item(ui, model.game.is_some());
@@ -1745,6 +1807,9 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
                 ShellCommand::SetIntegrityMode(!model.status.integrity),
                 out,
             );
+            ui.separator();
+            self.hotkey_item(ui, model, Hotkey::AdvanceFrame, out);
+            self.hotkey_item(ui, model, Hotkey::RewindField, out);
             self.hotkey_item(ui, model, Hotkey::Continue, out);
             self.hotkey_item(ui, model, Hotkey::StepInstruction, out);
         });
@@ -1966,116 +2031,109 @@ let selected = model.game.is_none().then(|| self.library.selected_game()).flatte
 }
 
 impl Shell {
-    /// Show `game`'s guest diagnostic until it is closed or another game
-    /// starts. The host pauses the game while it is open.
+    /// Add `game`'s guest diagnostic. Nothing pauses the game or takes the
+    /// input (UX-A1, plan §2.5 D1): the Developer view shows it as a toast
+    /// with Copy prompt, and every view lists it in the game's Details
+    /// under "Notes for developers".
     pub fn show_guest_diagnostic(&mut self, game: GameId, card: GuestCard) {
-        self.guest = Some(GuestOpen {
-            game,
-            card,
-            developer: false,
-            copied_until: 0.,
-        });
+        self.library.add_developer_note(game, card.clone());
+        if let Some(notes) = self.guest.as_mut().filter(|notes| notes.game == game) {
+            notes.cards.push(card);
+            notes.toast = true;
+        } else {
+            self.guest = Some(GuestNotes {
+                game,
+                cards: vec![card],
+                toast: true,
+                copied_until: 0.,
+            });
+        }
     }
 
+    /// Forget the running game's diagnostics, toast and notes alike, as
+    /// when the player turns them off.
     pub fn clear_guest_diagnostic(&mut self) {
-        self.guest = None;
+        if let Some(notes) = self.guest.take() {
+            self.library.clear_developer_notes(notes.game);
+        }
     }
 
-    /// The open guest diagnostic and the game it belongs to.
+    /// The newest guest diagnostic and the game it belongs to.
     #[must_use]
     pub fn guest_diagnostic(&self) -> Option<(GameId, &GuestCard)> {
-        self.guest.as_ref().map(|open| (open.game, &open.card))
-    }
-
-    /// Whether a guest diagnostic is on screen now, for the drawn game.
-    fn guest_open(&self) -> bool {
         self.guest
             .as_ref()
-            .is_some_and(|open| Some(open.game) == self.game)
+            .and_then(|notes| notes.cards.last().map(|card| (notes.game, card)))
     }
 
-    /// Two modals (frontend.md, "Guest diagnostics"): a plain message for
-    /// every player, then on request the developer's explanation and prompt.
-    fn guest_modal(&mut self, ui: &Ui, commands: &mut Vec<ShellCommand>) {
-        use top_host_api::guest::{PLAYER_BODY, PLAYER_TITLE, PROMPT_OFFER};
-        if !self.guest_open() {
+    /// Every guest diagnostic the game has reported, oldest first.
+    #[must_use]
+    pub fn guest_diagnostics(&self) -> Option<(GameId, &[GuestCard])> {
+        self.guest
+            .as_ref()
+            .map(|notes| (notes.game, notes.cards.as_slice()))
+    }
+
+    /// The Developer view's toast for the newest guest diagnostic: its
+    /// explanation, the prompt offer, Copy prompt and Close. Not modal; the
+    /// game keeps running and keeps its input. The Player view draws
+    /// nothing over the game: its note waits in the game's Details.
+    fn guest_toast(&mut self, ui: &mut Ui, area: egui::Rect, audience: Audience) {
+        use top_host_api::guest::PROMPT_OFFER;
+        if !audience.is_developer() {
             return;
         }
-        let Some(GuestOpen {
-            card,
-            developer,
-            copied_until,
-            ..
-        }) = &self.guest
+        let drawn = self.game;
+        let Some(notes) = self
+            .guest
+            .as_mut()
+            .filter(|notes| notes.toast && Some(notes.game) == drawn)
         else {
             return;
         };
-        let (developer, mut copied_until) = (*developer, *copied_until);
+        let Some(card) = notes.cards.last() else {
+            return;
+        };
         let now = ui.input(|input| input.time);
-        let id = egui::Id::unique(("guest diagnostic", developer));
-        let title = if developer {
-            card.title.as_str()
-        } else {
-            PLAYER_TITLE
-        };
-        let lines: &[&str] = if developer {
-            &[card.body.as_str(), PROMPT_OFFER]
-        } else {
-            &[PLAYER_BODY]
-        };
-        let modal = design::Dialog::new(id, title)
-            .tone(design::Tone::Warning)
-            .show(
-                ui.ctx(),
-                |ui| {
-                    for line in lines {
-                        let label = ui.label(*line);
-                        ui.ctx()
-                            .accesskit_node_builder(label.id, |node| node.set_live(Live::Polite));
-                    }
-                },
-                |ui| {
-                    // Both cards lead from the right end with their primary
-                    // button, which takes the keyboard; the other button is
-                    // one step to its left, and next for Tab.
-                    design::Dialog::focus_first(ui);
-                    if !developer {
-                        // Closing is what a player does.
-                        let close = ui.add(design::Button::primary("Close")).clicked();
-                        let next = ui
-                            .add(design::Button::secondary("I'm a developer"))
-                            .clicked();
-                        return (next, close);
-                    }
-                    // The prompt is what this card is for.
-                    let copy = ui.add(design::Button::primary("Copy prompt")).clicked();
-                    let close = ui.add(design::Button::secondary("Close")).clicked();
-                    if copied_until > now {
-                        design::Chip::new("Copied", design::Tone::Success).show(ui);
-                        if let Ok(delay) =
-                            std::time::Duration::try_from_secs_f64(copied_until - now)
+        let mut copied_until = notes.copied_until;
+        let mut close = false;
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(area.shrink(12.))
+                .layout(Layout::top_down(egui::Align::Min)),
+            |ui| {
+                design::toast(design::Tone::Warning).show(ui, |ui| {
+                    ui.set_max_width((area.width() - 48.).clamp(0., 420.));
+                    let title = ui.label(design::text::label(card.title.as_str()));
+                    ui.ctx()
+                        .accesskit_node_builder(title.id, |node| node.set_live(Live::Polite));
+                    ui.label(card.body.as_str());
+                    ui.label(design::text::help(PROMPT_OFFER));
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add(design::Button::primary("Copy prompt").small())
+                            .clicked()
                         {
-                            ui.ctx().request_repaint_after(delay);
+                            ui.ctx().copy_text(card.prompt.clone());
+                            copied_until = now + 2.;
                         }
-                    }
-                    if copy {
-                        ui.ctx().copy_text(card.prompt.clone());
-                        copied_until = now + 2.;
-                    }
-                    (false, close)
-                },
-            );
-        let (open_developer, close) = modal.actions;
-        if let Some(open) = &mut self.guest {
-            open.copied_until = copied_until;
-            open.developer |= open_developer;
-        }
-        if open_developer {
-            ui.memory_mut(|memory| memory.surrender_focus(memory.focused().unwrap_or(id)));
-        }
-        if close || modal.should_close {
-            self.guest = None;
-            commands.push(ShellCommand::DismissGuestNotice);
+                        close = ui.add(design::Button::secondary("Close").small()).clicked();
+                        if copied_until > now {
+                            design::Chip::new("Copied", design::Tone::Success).show(ui);
+                            if let Ok(delay) =
+                                std::time::Duration::try_from_secs_f64(copied_until - now)
+                            {
+                                ui.ctx().request_repaint_after(delay);
+                            }
+                        }
+                    });
+                });
+            },
+        );
+        notes.copied_until = copied_until;
+        if close {
+            // The note stays in the game's Details.
+            notes.toast = false;
         }
     }
 }

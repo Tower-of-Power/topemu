@@ -119,6 +119,8 @@ pub(super) struct Model<'a> {
     pub viewer_unavailable: Option<usize>,
     pub hosted_cover: bool,
     pub versions: &'a [VersionChoice],
+    /// Guest diagnostics this game reported in this session (UX-A1).
+    pub developer_notes: &'a [crate::shell::GuestCard],
 }
 
 #[derive(Default)]

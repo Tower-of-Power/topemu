@@ -167,10 +167,6 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         match event {
             Event::GuestDiagnostic(diagnostic) => self.guest_diagnostic(&diagnostic),
             Event::ConsoleOff(off) => self.console_off(off),
-            Event::Command {
-                tag,
-                result: Ok(Reply::NoticePaused(paused)),
-            } => self.guest_paused(tag, paused),
             event => self.game_event(event),
         }
     }
@@ -486,10 +482,6 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         // Two quick presses must not both read the same stale status.
         let pausing = command == ShellCommand::TogglePause
             && self.game.as_ref().is_some_and(|game| !game.paused());
-        if pausing {
-            // A pause by hand is the player's, never the notice's.
-            self.guest_pause_taken();
-        }
         let Some(game) = &mut self.game else {
             return Ok(());
         };
@@ -689,13 +681,6 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     }
 
     pub(super) fn debug(&mut self, action: debugger::Command) -> io::Result<()> {
-        if matches!(
-            action,
-            debugger::Command::Continue | debugger::Command::Step(_) | debugger::Command::Pause
-        ) {
-            // A pause or resume by hand is the player's, never the notice's.
-            self.guest_pause_taken();
-        }
         if matches!(
             action,
             debugger::Command::Continue | debugger::Command::Step(_)

@@ -1085,6 +1085,8 @@ fn the_workspace_follows_the_hotkey_table() {
             video: None,
             slots: &slots,
         }),
+        // Continue and Step answer their keys in the Developer view only.
+        audience: top_ui::shell::Audience::Developer,
         ..Default::default()
     };
     let mut tick = 0;

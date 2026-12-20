@@ -230,6 +230,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             integer_scaling: self.integer_scaling,
             fullscreen,
             notice,
+            audience: self.audience,
         };
         self.vdp_viewers.set_capture_ready(
             self.presenter
@@ -435,6 +436,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         controller.as_deref(),
                     )),
                     achievements: Some(&ra_settings),
+                    audience: self.audience,
                 },
             );
             if let Some(import) = &self.import
