@@ -1,0 +1,161 @@
+// SPDX-License-Identifier: MPL-2.0
+
+use core::ops::Range;
+
+use super::{ECHO_WRITE_DISABLE, Transfer, clip16, read_aram, scale, wrap16, write_aram};
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct Echo {
+    page: u8,
+    offset: u16,
+    length: u16,
+    pointer: u16,
+    history: [[i16; 2]; 8],
+    position: usize,
+    fir_sum: [i32; 2],
+    pub(super) filtered: [i16; 2],
+    send: [i16; 2],
+    write_enabled: bool,
+}
+
+impl Echo {
+    pub(super) fn begin_sample(&mut self) {
+        self.pointer = (u16::from(self.page) << 8).wrapping_add(self.offset);
+        self.position = (self.position + 1) & 7;
+        self.fir_sum = [0; 2];
+    }
+
+    pub(super) fn begin_read(&self, channel: usize, aram: &[u8]) -> Transfer {
+        let address = self.channel_address(channel);
+        Transfer::EchoRead {
+            high_address: address.wrapping_add(1),
+            low: read_aram(aram, address),
+            channel,
+        }
+    }
+
+    pub(super) fn finish_read(&mut self, channel: usize, word: [u8; 2]) {
+        self.history[self.position][channel] = i16::from_le_bytes(word) >> 1;
+    }
+
+    pub(super) fn accumulate_taps(&mut self, registers: &[u8; 128], taps: Range<usize>) {
+        for tap in taps {
+            let products = self.tap(tap, registers);
+            for (sum, product) in self.fir_sum.iter_mut().zip(products) {
+                *sum += product;
+            }
+        }
+    }
+
+    pub(super) fn finish_filter(&mut self, registers: &[u8; 128]) {
+        self.accumulate_taps(registers, 6..7);
+        let last = self.tap(7, registers);
+        for ((filtered, sum), last) in self.filtered.iter_mut().zip(self.fir_sum).zip(last) {
+            *filtered = clip16(i32::from(wrap16(sum)) + i32::from(wrap16(last))) & !1;
+        }
+    }
+
+    fn tap(&self, tap: usize, registers: &[u8; 128]) -> [i32; 2] {
+        let gain = i32::from(i8::from_ne_bytes([registers[tap * 16 + 15]]));
+        self.history[(self.position + tap + 1) & 7].map(|sample| (i32::from(sample) * gain) >> 6)
+    }
+
+    pub(super) fn add_send(&mut self, channel: usize, amp: i32) {
+        self.send[channel] = clip16(i32::from(self.send[channel]) + amp);
+    }
+
+    pub(super) fn add_feedback(&mut self, gain: u8) {
+        for (send, input) in self.send.iter_mut().zip(self.filtered) {
+            let feedback = wrap16(scale(input, gain));
+            *send = clip16(i32::from(*send) + i32::from(feedback)) & !1;
+        }
+    }
+
+    pub(super) fn latch_write_enable(&mut self, flags: u8) {
+        self.write_enabled = flags & ECHO_WRITE_DISABLE == 0;
+    }
+
+    pub(super) fn advance(&mut self, delay: u8, page: u8) {
+        self.page = page;
+        if self.offset == 0 {
+            self.length = u16::from(delay & 15) << 11;
+        }
+        self.offset += 4;
+        if self.offset >= self.length {
+            self.offset = 0;
+        }
+    }
+
+    pub(super) fn begin_write(&self, channel: usize, aram: &mut [u8]) -> Transfer {
+        let address = self.channel_address(channel);
+        let word = self.send[channel].to_le_bytes();
+        if self.write_enabled {
+            write_aram(aram, address, word[0]);
+        }
+        Transfer::EchoWrite {
+            address,
+            word,
+            enabled: self.write_enabled,
+            channel,
+        }
+    }
+
+    pub(super) fn clear_send(&mut self, channel: usize) {
+        self.send[channel] = 0;
+    }
+
+    fn channel_address(&self, channel: usize) -> u16 {
+        self.pointer.wrapping_add(if channel == 0 { 0 } else { 2 })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Echo;
+
+    #[test]
+    fn delay_changes_only_at_wrap_and_address_wraps_at_64_kib() {
+        let mut echo = Echo::default();
+        for _ in 0..512 {
+            let delay = if echo.offset == 0 { 1 } else { 2 };
+            echo.advance(delay, 0xff);
+            assert_eq!(echo.length, 2048);
+        }
+        assert_eq!(echo.offset, 0);
+        echo.advance(2, 0xff);
+        assert_eq!(echo.length, 4096);
+        echo.offset = 0x104;
+        echo.begin_sample();
+        assert_eq!(echo.pointer, 4);
+    }
+
+    #[test]
+    fn fir_wraps_before_the_last_tap_and_clamps_after_it() {
+        let mut echo = Echo {
+            history: [[16_383, -16_384]; 8],
+            ..Echo::default()
+        };
+        let mut registers = [0; 128];
+        for tap in 0..7 {
+            registers[tap * 16 + 15] = 64;
+        }
+        registers[0x7f] = 127;
+        echo.accumulate_taps(&registers, 0..1);
+        echo.accumulate_taps(&registers, 1..3);
+        echo.accumulate_taps(&registers, 3..6);
+        echo.finish_filter(&registers);
+        assert_eq!(echo.filtered, [16_118, -16_128]);
+
+        echo.history = [[0; 2]; 8];
+        echo.history[0] = [16_000, -16_000];
+        echo.history[1] = [16_000, -16_000];
+        echo.fir_sum = [0; 2];
+        echo.accumulate_taps(&registers, 0..6);
+        echo.finish_filter(&registers);
+        assert_eq!(echo.filtered, [32_766, i16::MIN]);
+
+        echo.filtered = [i16::MIN, i16::MAX];
+        echo.add_feedback(0x80);
+        assert_eq!(echo.send, [i16::MIN, i16::MIN]);
+    }
+}
