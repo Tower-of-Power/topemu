@@ -556,6 +556,8 @@ mod seam_tests;
 mod state_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod vrc24_tests;
 
 pub use top_apu::{ExpansionAudioRouting, NES_APU_SOURCE, NesMixerRevision};
 pub use top_cart::nes::{
@@ -567,6 +569,7 @@ pub use top_cart::nes::{
     mmc1::{Mmc1Board, Mmc1Config, Mmc1State, Mmc1Variant},
     mmc3::{Mmc3Board, Mmc3Config, Mmc3Revision, Mmc3State},
     mmc24::{Mmc24Board, Mmc24Config, Mmc24State, Mmc24Variant},
+    vrc24::{Vrc24Board, Vrc24Config, Vrc24State, Vrc24Variant},
 };
 pub use top_ppu::{
     DotClass, NesVideoEvidence, NesVideoMetadata, PpuRevision, carrier_phase_at_dot, nesv_digest,
