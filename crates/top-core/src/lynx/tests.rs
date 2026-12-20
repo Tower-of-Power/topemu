@@ -684,3 +684,6 @@ fn lynx_stock_boot_cartridge_mailbox() {
     until(&mut s, 16_000_000);
     assert_eq!(&s.lynx_ram()[0x80..0x85], MAILBOX);
 }
+
+#[path = "uart_tests.rs"]
+mod uart_tests;
