@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The line × position scatter shared by the event viewers: the Mega Drive journal
-//! viewer ([`crate::events`]) and the Neo Geo family "Events" panel. A viewer decides
+//! viewer ([`crate::events`]), the Neo Geo family "Events" panel and the SNES
+//! "Events" panel. A viewer decides
 //! what a mark is and what its horizontal axis counts (master ticks since the line
 //! anchor, or dots); this module draws the plot, picks the mark under the pointer and
 //! reports a click. Marks are plain data, so the plot knows nothing of a chip.

@@ -5,7 +5,7 @@
 //! |---|---|
 //! | $2100–$2133 | Physical PPU writes |
 //! | $4016, $4200–$420D | S-CPU I/O writes |
-//! | $2140–$217F, S-SMP $F4–$F7 | APU communication port strobes |
+//! | $2140–$217F (4-byte mirrors of $2140–$2143), S-SMP $F4–$F7 | APU communication port strobes |
 //! | $2137, $4201.7, external input | Counter latches |
 //! | $4210, $4211 and CPU I/O timer | Interrupt assertions and acknowledgments |
 //! | DMA and HDMA | Physical read and write beats, with channel state |
@@ -19,7 +19,7 @@
 //!    reads, writes or timing changes to the machine. Hardware uncertainties
 //!    remain those of the underlying scheduler and chips.
 //!
-//! [1] `crates/top-core/src/snes/scheduler.rs:852`.
+//! [1] `crates/top-core/src/snes/scheduler.rs:859`.
 //! [2] `crates/top-sppu/src/raster.rs:99`.
 
 use alloc::vec::Vec;

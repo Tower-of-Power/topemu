@@ -547,6 +547,8 @@ fn raster_event_fixture() -> SnesDebugSession {
     session
 }
 
+// End-to-end event-viewer verification across both CPUs and all 8 DMA/HDMA channels.
+#[allow(clippy::too_many_lines)]
 #[test]
 fn snes_event_capture_projects_both_cpus_and_all_dma_channels() {
     use top_host_api::{
