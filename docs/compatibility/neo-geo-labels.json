@@ -8,7 +8,9 @@
   "source_revs": [
     "7713cf7196a5f412c206117ce2c0d01320e5379f"
   ],
-  "oracle_revs": [],
+  "oracle_revs": [
+    "mame:0.289:(mame0289-dirty)"
+  ],
   "label_vocabulary": {
     "identified-by-catalogue": {
       "display": "identified by catalogue",
@@ -21,22 +23,30 @@
   },
   "summary": {
     "total_rows": 307,
-    "supported": 0,
-    "identified_by_catalogue": 307,
+    "supported": 11,
+    "identified_by_catalogue": 296,
     "content_checks": {
-      "unrun": 307
+      "pass": 11,
+      "unrun": 296
     },
     "boot_checks": {
-      "unrun": 307
+      "pass": 11,
+      "unrun": 296
     },
     "device_checks": {
-      "unrun": 307
+      "n/a": 4,
+      "pass": 7,
+      "unrun": 296
     },
     "support_levels": {
-      "listed-only": 307
+      "listed-only": 296,
+      "runnable": 11
     },
     "boards": {
-      "standard": 307
+      "fix-bank-1": 5,
+      "fix-bank-2": 1,
+      "linkable": 1,
+      "standard": 300
     }
   },
   "rows": [
@@ -849,15 +859,15 @@
     {
       "recipe_id": "neogeo.fatfury2.r1",
       "set": "fatfury2",
-      "qual_status": "identified-by-catalogue",
-      "qual_label": "identified by catalogue",
+      "qual_status": "supported",
+      "qual_label": "supported",
       "games_label": "sys:neogeo",
-      "games_state_ceiling": "state:untested",
-      "content_check": "unrun",
-      "boot_check": "unrun",
-      "device_check": "unrun",
-      "oracle_rev": null,
-      "evidence_sha256": null
+      "games_state_ceiling": "state:loads",
+      "content_check": "pass",
+      "boot_check": "pass",
+      "device_check": "pass",
+      "oracle_rev": "mame:0.289:(mame0289-dirty)",
+      "evidence_sha256": "e7de63956768513bbf3c80429e274494a7a3a9327ef5c0749bf0f944cb7e2b9f"
     },
     {
       "recipe_id": "neogeo.fatfury3.r1",
@@ -1252,15 +1262,15 @@
     {
       "recipe_id": "neogeo.jockeygp.r1",
       "set": "jockeygp",
-      "qual_status": "identified-by-catalogue",
-      "qual_label": "identified by catalogue",
+      "qual_status": "supported",
+      "qual_label": "supported",
       "games_label": "sys:neogeo",
-      "games_state_ceiling": "state:untested",
-      "content_check": "unrun",
-      "boot_check": "unrun",
-      "device_check": "unrun",
-      "oracle_rev": null,
-      "evidence_sha256": null
+      "games_state_ceiling": "state:loads",
+      "content_check": "pass",
+      "boot_check": "pass",
+      "device_check": "pass",
+      "oracle_rev": "mame:0.289:(mame0289-dirty)",
+      "evidence_sha256": "5ccde79515bac4a6fd0628710d1ce81e3d597a67f5bd27dacc213b75c0d7c83e"
     },
     {
       "recipe_id": "neogeo.jockeygpa.r1",
@@ -1278,15 +1288,15 @@
     {
       "recipe_id": "neogeo.joyjoy.r1",
       "set": "joyjoy",
-      "qual_status": "identified-by-catalogue",
-      "qual_label": "identified by catalogue",
+      "qual_status": "supported",
+      "qual_label": "supported",
       "games_label": "sys:neogeo",
-      "games_state_ceiling": "state:untested",
-      "content_check": "unrun",
-      "boot_check": "unrun",
-      "device_check": "unrun",
-      "oracle_rev": null,
-      "evidence_sha256": null
+      "games_state_ceiling": "state:loads",
+      "content_check": "pass",
+      "boot_check": "pass",
+      "device_check": "n/a",
+      "oracle_rev": "mame:0.289:(mame0289-dirty)",
+      "evidence_sha256": "16d23188b8d9559527fbc4437a29af7c4ed37de3acfe2917d5488423ac091f54"
     },
     {
       "recipe_id": "neogeo.kabukikl.r1",
@@ -1473,15 +1483,15 @@
     {
       "recipe_id": "neogeo.kof2000.r1",
       "set": "kof2000",
-      "qual_status": "identified-by-catalogue",
-      "qual_label": "identified by catalogue",
+      "qual_status": "supported",
+      "qual_label": "supported",
       "games_label": "sys:neogeo",
-      "games_state_ceiling": "state:untested",
-      "content_check": "unrun",
-      "boot_check": "unrun",
-      "device_check": "unrun",
-      "oracle_rev": null,
-      "evidence_sha256": null
+      "games_state_ceiling": "state:loads",
+      "content_check": "pass",
+      "boot_check": "pass",
+      "device_check": "pass",
+      "oracle_rev": "mame:0.289:(mame0289-dirty)",
+      "evidence_sha256": "102cdc52213c1cf98f3a75e576b3ba6df2f23755a74369723e53a2fdd0c47d81"
     },
     {
       "recipe_id": "neogeo.kof2000n.r1",
@@ -1746,15 +1756,15 @@
     {
       "recipe_id": "neogeo.kof98.r1",
       "set": "kof98",
-      "qual_status": "identified-by-catalogue",
-      "qual_label": "identified by catalogue",
+      "qual_status": "supported",
+      "qual_label": "supported",
       "games_label": "sys:neogeo",
-      "games_state_ceiling": "state:untested",
-      "content_check": "unrun",
-      "boot_check": "unrun",
-      "device_check": "unrun",
-      "oracle_rev": null,
-      "evidence_sha256": null
+      "games_state_ceiling": "state:loads",
+      "content_check": "pass",
+      "boot_check": "pass",
+      "device_check": "pass",
+      "oracle_rev": "mame:0.289:(mame0289-dirty)",
+      "evidence_sha256": "4247e80a6d6d7c6a02e0744556574c4d0b99be26ef341e8d4aeb17ee30c276fd"
     },
     {
       "recipe_id": "neogeo.kof98a.r1",
@@ -2045,15 +2055,15 @@
     {
       "recipe_id": "neogeo.lbowling.r1",
       "set": "lbowling",
-      "qual_status": "identified-by-catalogue",
-      "qual_label": "identified by catalogue",
+      "qual_status": "supported",
+      "qual_label": "supported",
       "games_label": "sys:neogeo",
-      "games_state_ceiling": "state:untested",
-      "content_check": "unrun",
-      "boot_check": "unrun",
-      "device_check": "unrun",
-      "oracle_rev": null,
-      "evidence_sha256": null
+      "games_state_ceiling": "state:loads",
+      "content_check": "pass",
+      "boot_check": "pass",
+      "device_check": "pass",
+      "oracle_rev": "mame:0.289:(mame0289-dirty)",
+      "evidence_sha256": "5e069dc429edabc2fd97d9929a97ced59aee93810962bbd4570276be72ed5b00"
     },
     {
       "recipe_id": "neogeo.legendos.r1",
@@ -2396,15 +2406,15 @@
     {
       "recipe_id": "neogeo.mslug5.r1",
       "set": "mslug5",
-      "qual_status": "identified-by-catalogue",
-      "qual_label": "identified by catalogue",
+      "qual_status": "supported",
+      "qual_label": "supported",
       "games_label": "sys:neogeo",
-      "games_state_ceiling": "state:untested",
-      "content_check": "unrun",
-      "boot_check": "unrun",
-      "device_check": "unrun",
-      "oracle_rev": null,
-      "evidence_sha256": null
+      "games_state_ceiling": "state:loads",
+      "content_check": "pass",
+      "boot_check": "pass",
+      "device_check": "pass",
+      "oracle_rev": "mame:0.289:(mame0289-dirty)",
+      "evidence_sha256": "6ba10700de068f42ef435526cf974574538512115d19278c33929013aa4edab9"
     },
     {
       "recipe_id": "neogeo.mslug5b.r1",
@@ -2435,15 +2445,15 @@
     {
       "recipe_id": "neogeo.mslugx.r1",
       "set": "mslugx",
-      "qual_status": "identified-by-catalogue",
-      "qual_label": "identified by catalogue",
+      "qual_status": "supported",
+      "qual_label": "supported",
       "games_label": "sys:neogeo",
-      "games_state_ceiling": "state:untested",
-      "content_check": "unrun",
-      "boot_check": "unrun",
-      "device_check": "unrun",
-      "oracle_rev": null,
-      "evidence_sha256": null
+      "games_state_ceiling": "state:loads",
+      "content_check": "pass",
+      "boot_check": "pass",
+      "device_check": "pass",
+      "oracle_rev": "mame:0.289:(mame0289-dirty)",
+      "evidence_sha256": "50d7156aeeaed619de168767ee47629c737cec83df7d23254b5e497c646508ea"
     },
     {
       "recipe_id": "neogeo.mutnat.r1",
@@ -2708,15 +2718,15 @@
     {
       "recipe_id": "neogeo.pnyaa.r1",
       "set": "pnyaa",
-      "qual_status": "identified-by-catalogue",
-      "qual_label": "identified by catalogue",
+      "qual_status": "supported",
+      "qual_label": "supported",
       "games_label": "sys:neogeo",
-      "games_state_ceiling": "state:untested",
-      "content_check": "unrun",
-      "boot_check": "unrun",
-      "device_check": "unrun",
-      "oracle_rev": null,
-      "evidence_sha256": null
+      "games_state_ceiling": "state:loads",
+      "content_check": "pass",
+      "boot_check": "pass",
+      "device_check": "n/a",
+      "oracle_rev": "mame:0.289:(mame0289-dirty)",
+      "evidence_sha256": "710019dcfe0c0b8895aee767c119d5e55789d7c60ef358b1a2e83fb5bffd7ced"
     },
     {
       "recipe_id": "neogeo.pnyaaa.r1",
@@ -3098,15 +3108,15 @@
     {
       "recipe_id": "neogeo.samsh5sp.r1",
       "set": "samsh5sp",
-      "qual_status": "identified-by-catalogue",
-      "qual_label": "identified by catalogue",
+      "qual_status": "supported",
+      "qual_label": "supported",
       "games_label": "sys:neogeo",
-      "games_state_ceiling": "state:untested",
-      "content_check": "unrun",
-      "boot_check": "unrun",
-      "device_check": "unrun",
-      "oracle_rev": null,
-      "evidence_sha256": null
+      "games_state_ceiling": "state:loads",
+      "content_check": "pass",
+      "boot_check": "pass",
+      "device_check": "n/a",
+      "oracle_rev": "mame:0.289:(mame0289-dirty)",
+      "evidence_sha256": "9935e6a96b8a3142732edc973802fea51ce45a75e114e968d35c9092a8269ac2"
     },
     {
       "recipe_id": "neogeo.samsh5sph.r1",
@@ -4021,15 +4031,15 @@
     {
       "recipe_id": "neogeo.zupapa.r1",
       "set": "zupapa",
-      "qual_status": "identified-by-catalogue",
-      "qual_label": "identified by catalogue",
+      "qual_status": "supported",
+      "qual_label": "supported",
       "games_label": "sys:neogeo",
-      "games_state_ceiling": "state:untested",
-      "content_check": "unrun",
-      "boot_check": "unrun",
-      "device_check": "unrun",
-      "oracle_rev": null,
-      "evidence_sha256": null
+      "games_state_ceiling": "state:loads",
+      "content_check": "pass",
+      "boot_check": "pass",
+      "device_check": "n/a",
+      "oracle_rev": "mame:0.289:(mame0289-dirty)",
+      "evidence_sha256": "e51dfb031f9bece31c659d23f8d0f9b713610ffcedd2a389a55d8a9e701b1808"
     }
   ]
 }

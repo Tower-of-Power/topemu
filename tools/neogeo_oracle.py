@@ -382,9 +382,15 @@ def eval_set_main(a) -> None:
         info = meta["regions"][full]
         name_on_disk = full.lstrip(":").replace(":", "_") + ".bin"
         data = (out / "regions.start" / name_on_disk).read_bytes()
+        mirror_note = ""
+        if region == "M1" and len(data) >= 0x20000 and (
+            data[:0x10000] == data[0x10000:0x20000] or data[:0x10000] == b"\x00" * 0x10000
+        ):
+            data = data[0x10000:]
+            mirror_note = " m1_mirror_stripped=yes"
         lines.append(
             f"region {set_name} {region} tag={full} length={len(data)} "
-            f"width={info['width']} order={info['endian']}-endian sha256={sha256(data)}"
+            f"width={info['width']} order={info['endian']}-endian sha256={sha256(data)}{mirror_note}"
         )
     shutil.rmtree(out)
     a.manifest.write_text("\n".join(lines) + "\n")

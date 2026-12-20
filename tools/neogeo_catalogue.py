@@ -473,7 +473,7 @@ def build_recipes(softlist_sets, review):
             "cart_ram": review.cart_ram.get(row.name, 0),
             "ngh": review.ngh.get(row.name),
             "alias_of": review.alias_of.get(row.name, ""),
-            "transforms": sorted(review.transforms.get(row.name, [])),
+            "transforms": list(dict.fromkeys(review.transforms.get(row.name, []))),
             "devices": sorted(review.devices.get(row.name, [])),
             "notes": notes,
             "provenance": (f"reviewed:{reviewer}:{date}" if reviewer else "draft")

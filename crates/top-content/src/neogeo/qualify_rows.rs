@@ -386,6 +386,7 @@ pub fn compute_evidence_sha256(
 pub struct OracleRegionHashes {
     pub oracle_rev: Option<String>,
     pub regions: BTreeMap<Region, [u8; 32]>,
+    pub lengths: BTreeMap<Region, usize>,
 }
 
 impl OracleRegionHashes {
@@ -393,7 +394,7 @@ impl OracleRegionHashes {
     /// both `region <run> <R> ... sha256=<hex>` and `R=<hex>` lines).
     ///
     /// # Errors
-    /// Returns a message when a declared hash is malformed.
+    /// Returns a message when a declared hash or length is malformed.
     pub fn parse(text: &str) -> Result<Self, String> {
         let mut out = Self::default();
         for (idx, raw) in text.lines().enumerate() {
@@ -410,12 +411,24 @@ impl OracleRegionHashes {
                 let parts: Vec<&str> = rest.split_whitespace().collect();
                 if parts.len() >= 2
                     && let Some(region) = Region::ALL.into_iter().find(|r| r.name() == parts[1])
-                    && let Some(sha_token) = parts.iter().find_map(|p| p.strip_prefix("sha256="))
                 {
-                    let digest = decode_sha256_hex(sha_token).ok_or_else(|| {
-                        format!("oracle line {line_no}: bad sha256 {sha_token:?}")
-                    })?;
-                    out.regions.insert(region, digest);
+                    if let Some(sha_token) =
+                        parts[2..].iter().find_map(|p| p.strip_prefix("sha256="))
+                    {
+                        let digest = decode_sha256_hex(sha_token).ok_or_else(|| {
+                            format!("oracle line {line_no}: bad sha256 {sha_token:?}")
+                        })?;
+                        out.regions.insert(region, digest);
+                        out.lengths.remove(&region);
+                    }
+                    if let Some(len_token) =
+                        parts[2..].iter().find_map(|p| p.strip_prefix("length="))
+                    {
+                        let len = len_token.parse::<usize>().map_err(|_| {
+                            format!("oracle line {line_no}: bad length {len_token:?}")
+                        })?;
+                        out.lengths.insert(region, len);
+                    }
                 }
                 continue;
             }
@@ -425,6 +438,7 @@ impl OracleRegionHashes {
                 let digest = decode_sha256_hex(value.trim())
                     .ok_or_else(|| format!("oracle line {line_no}: bad sha256 {value:?}"))?;
                 out.regions.insert(region, digest);
+                out.lengths.remove(&region);
             }
         }
         Ok(out)
@@ -469,7 +483,8 @@ pub fn format_region_hashes(hashes: &BTreeMap<Region, [u8; 32]>) -> String {
 }
 
 /// Check 1: compare every post-transform normalized region in `cart` against
-/// the oracle's per-region SHA-256 hashes.
+/// the oracle's per-region SHA-256 hashes. A matching loaded prefix may have
+/// trailing zero padding in the cartridge's declared region.
 #[must_use]
 pub fn check_content_hashes(
     cart: &PreparedCartridge,
@@ -496,6 +511,12 @@ pub fn check_content_hashes(
         actual.insert(region, digest);
         match oracle.regions.get(&region) {
             Some(expected) if expected == &digest => {}
+            Some(expected)
+                if oracle.lengths.get(&region).is_some_and(|&len| {
+                    len < bytes.len()
+                        && bytes[len..].iter().all(|&b| b == 0)
+                        && &sha256_bytes(&bytes[..len]) == expected
+                }) => {}
             Some(_) => mismatches.push(format!("{}:hash-mismatch", region.name())),
             None => mismatches.push(format!("{}:missing-in-oracle", region.name())),
         }
