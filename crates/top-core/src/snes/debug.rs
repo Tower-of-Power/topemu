@@ -1,9 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Side-effect-free S-CPU, SPC700 and board views plus admitted mutation primitives.
 
-use alloc::vec::Vec;
+use alloc::{string::String, vec::Vec};
 
-use super::{DmaChannel, Snes, cart::Mapper, machine::BusBeat, witness::RasterWrite};
+use super::{
+    DmaChannel, Snes,
+    cart::{self, Mapper, Select},
+    machine::BusBeat,
+    witness::RasterWrite,
+};
 use crate::System;
 use top_spc700::{Halt as SpcHalt, Registers as SpcRegisters};
 use top_sppu::{BgLayerView, EvaluatedSpritesView, SpriteEntryView, TilemapEntry};
@@ -52,43 +57,13 @@ impl SnesAddressMap {
         if system_bank(address) && (0x2000..=0x5fff).contains(&offset16(address)) {
             return Some(SnesLogicalTarget::DevicePort);
         }
-        let [lo, hi, bank, _] = address.to_le_bytes();
-        let offset = usize::from(u16::from_le_bytes([lo, hi]));
-        let upper = offset >= 0x8000;
-        let bank = usize::from(bank);
-        let full = bank & 0x40 != 0;
-        let sram = match self.mapper {
-            Mapper::LoRom { full_sram, .. } if bank & 0x7f >= 0x70 && (!upper || full_sram) => {
-                let stride = if full_sram { 0x10000 } else { 0x8000 };
-                Some((bank & 0x0f) * stride + offset)
-            }
-            Mapper::HiRom if bank & 0x60 == 0x20 && (0x6000..0x8000).contains(&offset) => {
-                Some((bank & 0x1f) * 0x2000 + (offset & 0x1fff))
-            }
-            Mapper::ExHiRom
-                if (0x80..0xc0).contains(&bank) && (0x6000..0x8000).contains(&offset) =>
-            {
-                Some((bank & 0x3f) * 0x2000 + (offset & 0x1fff))
-            }
-            _ => None,
-        };
-        if let Some(raw) = sram.filter(|_| self.sram_len != 0) {
-            return Some(SnesLogicalTarget::Sram(raw & (self.sram_len - 1)));
-        }
-        if self.rom_len == 0 {
-            return Some(SnesLogicalTarget::Unmapped);
-        }
-        let raw = match self.mapper {
-            Mapper::LoRom { lower_rom, .. } if upper || full && lower_rom => {
-                (bank & 0x7f) * 0x8000 + (offset & 0x7fff)
-            }
-            Mapper::HiRom if full || upper => (bank & 0x3f) * 0x10000 + offset,
-            Mapper::ExHiRom if full || upper => {
-                (bank & 0x3f) * 0x10000 + offset + if bank < 0x80 { 0x40_0000 } else { 0 }
-            }
-            _ => return Some(SnesLogicalTarget::Unmapped),
-        };
-        Some(SnesLogicalTarget::Rom(mirror_rom(raw, self.rom_len)))
+        Some(
+            match cart::select(self.mapper, self.rom_len, self.sram_len, address) {
+                Some(Select::Rom(offset)) => SnesLogicalTarget::Rom(offset),
+                Some(Select::Sram(offset)) => SnesLogicalTarget::Sram(offset),
+                None => SnesLogicalTarget::Unmapped,
+            },
+        )
     }
 
     /// Resolve a 24-bit S-CPU logical address to its physical backing region and offset.
@@ -271,6 +246,53 @@ impl System<Snes> {
             Memory::Cgram => m.ppu_ram.cgram(),
             Memory::Oam => m.ppu_ram.oam(),
         }
+    }
+
+    /// Snapshot the attached Super FX execution state, if present.
+    #[must_use]
+    pub const fn snes_gsu(&self) -> Option<&super::GsuScalars> {
+        self.machine.sys.state.gsu.as_ref()
+    }
+
+    /// Physical Super FX instruction cache.
+    #[must_use]
+    pub fn snes_gsu_cache(&self) -> Option<&[u8]> {
+        Some(self.machine.sys.cart.gsu.as_ref()?.cache.bytes())
+    }
+
+    /// Peek the GSU's logical address space without acquiring the Game Pak bus.
+    #[must_use]
+    pub fn snes_gsu_peek(&self, address: u32) -> Option<u8> {
+        if address > 0x7f_ffff {
+            return None;
+        }
+        Some(
+            self.snes_gsu()?
+                .logical_byte(&self.machine.sys.cart.gsu_bus()?, address),
+        )
+    }
+
+    /// Disassemble bytes using live prefixes at the executing PC.
+    #[must_use]
+    pub fn snes_gsu_disassemble_bytes(&self, pc: u32, bytes: &[u8]) -> Option<(u8, String)> {
+        let gsu = self.snes_gsu()?;
+        let mut text = String::new();
+        let status = if pc == gsu.pc() { gsu.status() } else { 0 };
+        let len = top_gsu::disassemble(&mut text, bytes, status).ok()??;
+        Some((len, text))
+    }
+
+    /// Disassemble a GSU address with the cache and prefetched instruction visible.
+    #[must_use]
+    pub fn snes_gsu_disassemble(&self, pc: u32) -> Option<(u8, [u8; 3], String)> {
+        if pc > 0x7f_ffff {
+            return None;
+        }
+        let gsu = self.snes_gsu()?;
+        let bus = self.machine.sys.cart.gsu_bus()?;
+        let bytes = [0, 1, 2].map(|index| gsu.instruction_byte(&bus, pc, index));
+        let (len, text) = self.snes_gsu_disassemble_bytes(pc, &bytes)?;
+        Some((len, bytes, text))
     }
 
     /// Side-effect-free snapshot of all 256 CGRAM entries as 15-bit BGR555 words.
@@ -766,16 +788,4 @@ fn wram_offset(address: u32) -> Option<usize> {
                     },
             )
         })
-}
-
-fn mirror_rom(mut address: usize, mut len: usize) -> usize {
-    address &= len.next_power_of_two() - 1;
-    let mut base = 0;
-    while address >= len {
-        let half = len.next_power_of_two() / 2;
-        base += half;
-        len -= half;
-        address = (address - half) & (len.next_power_of_two() - 1);
-    }
-    base + address
 }

@@ -19,7 +19,7 @@ use super::{
     apu::Apu,
     audio::AudioClock,
     board::PowerOnPolicy,
-    cart::{Cartridge, Mapper},
+    cart::{Cartridge, GsuRevision, Mapper},
     dma::Phase,
     ipl,
 };
@@ -36,14 +36,20 @@ pub enum BootError {
     State(StateError),
 }
 
+/// Immutable SNES row and attached chip identity used to validate continuations.
+pub struct SnesStateConfig {
+    board: Board,
+    gsu: Option<GsuRevision>,
+}
+
 impl Stateful for Machine {
     type Scalars = Scalars;
-    type Config = Board;
+    type Config = SnesStateConfig;
     const CHUNK: [u8; 4] = *b"SNES";
     const VERSION: u16 = 2;
 
-    fn config(&self) -> &Board {
-        &self.board
+    fn config(&self) -> &SnesStateConfig {
+        &self.state_config
     }
 
     fn save_scalars(&self, out: &mut Scalars) {
@@ -56,8 +62,15 @@ impl Stateful for Machine {
         self.apu.dsp = src.dsp;
     }
 
-    fn validate(s: &Scalars, board: &Board) -> Result<(), StateError> {
-        if s.wram_addr >= 0x2_0000
+    fn validate(s: &Scalars, config: &SnesStateConfig) -> Result<(), StateError> {
+        let board = &config.board;
+        let gsu_valid = match (&s.gsu, config.gsu) {
+            (Some(gsu), Some(revision)) => gsu.valid_for(revision.fast_multiplier()),
+            (None, None) => true,
+            _ => false,
+        };
+        if !gsu_valid
+            || s.wram_addr >= 0x2_0000
             || s.refresh_remaining >= 40
             || s.line_start > s.master
             || !s.raster.valid(*board)
@@ -78,8 +91,9 @@ impl Stateful for Machine {
         Ok(())
     }
 
-    fn validate_cut(s: &Scalars, board: &Board, cut: Time) -> Result<(), StateError> {
-        Self::validate(s, board)?;
+    fn validate_cut(s: &Scalars, config: &SnesStateConfig, cut: Time) -> Result<(), StateError> {
+        Self::validate(s, config)?;
+        let board = &config.board;
         if !AudioClock::new(*board).valid(s.mixer, cut)
             || board.clocks().frontiers(cut) != Some((s.master, s.apu))
             || s.master.saturating_sub(1).saturating_sub(s.line_start) != u64::from(s.raster.h)
@@ -98,6 +112,9 @@ impl Stateful for Machine {
         f(self.ppu_ram.vram_block());
         f(self.ppu_ram.cgram_block());
         f(self.ppu_ram.oam_block());
+        if let Some(gsu) = &self.cart.gsu {
+            f(&gsu.cache);
+        }
     }
 
     fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
@@ -109,6 +126,9 @@ impl Stateful for Machine {
         f(self.ppu_ram.vram_block_mut());
         f(self.ppu_ram.cgram_block_mut());
         f(self.ppu_ram.oam_block_mut());
+        if let Some(gsu) = &mut self.cart.gsu {
+            f(&mut gsu.cache);
+        }
     }
 }
 
@@ -125,7 +145,7 @@ impl FileMachine for Machine {
 }
 
 impl System<Snes> {
-    /// Boot a named board with a normalized plain cartridge and zero-filled SRAM.
+    /// Boot a named board with a normalized cartridge and zero-filled SRAM.
     ///
     /// # Errors
     /// Rejects invalid cartridge extents or state layout.
@@ -179,7 +199,10 @@ impl System<Snes> {
             MemClass::Volatile,
             WRAM_LEN,
         );
-        let mut state = Scalars::default();
+        let mut state = Scalars {
+            gsu: cart.gsu.as_ref().map(|_| super::GsuScalars::default()),
+            ..Scalars::default()
+        };
         let power = match power {
             PowerOnPolicy::Zeroed => PowerOn {
                 seed: 0,
@@ -209,6 +232,10 @@ impl System<Snes> {
         );
         let machine = Machine {
             board,
+            state_config: SnesStateConfig {
+                board,
+                gsu: cart.gsu.as_ref().map(|chip| chip.revision),
+            },
             apu: Apu::new(image),
             ipl,
             state,

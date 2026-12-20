@@ -2473,7 +2473,7 @@ pub trait Probe {
     }
 }
 
-/// S-CPU and SPC700 sources, address spaces, and CPU masks of the native SNES probe.
+/// S-CPU, SPC700 and Super FX sources, address spaces, and CPU masks of the native SNES probe.
 pub mod snes {
     use super::{AddressSpace, SourceId, TraceCpuMask};
     pub const CPU: SourceId = SourceId(0);
@@ -2512,6 +2512,10 @@ pub mod snes {
     ];
     pub const DEBUGGER: SourceId = SourceId(18);
     pub const SDSP: SourceId = SourceId(19);
+    pub const GSU: SourceId = SourceId(22);
+    pub const GSU_LOGICAL: AddressSpace = AddressSpace(17);
+    pub const GSU_CACHE: AddressSpace = AddressSpace(18);
+    pub const GSU_RAM: AddressSpace = AddressSpace(19);
     pub const CPU_MASK: TraceCpuMask = TraceCpuMask::from_bits(1 << 4);
     pub const SMP_MASK: TraceCpuMask = TraceCpuMask::from_bits(1 << 5);
 }

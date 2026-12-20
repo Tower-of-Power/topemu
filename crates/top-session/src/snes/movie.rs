@@ -287,7 +287,10 @@ const fn decode_mapper(tag: u8) -> Result<Mapper, SnesMovieError> {
         }),
         4 => Ok(Mapper::HiRom),
         5 => Ok(Mapper::ExHiRom),
-        other => Err(SnesMovieError::InvalidMapper(other)),
+        other => match Mapper::from_super_fx_identity(other) {
+            Some(mapper) => Ok(mapper),
+            None => Err(SnesMovieError::InvalidMapper(other)),
+        },
     }
 }
 

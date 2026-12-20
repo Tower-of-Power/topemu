@@ -56,6 +56,10 @@ pub trait DebugObserver {
     fn apu_execute(&self, _pc: u16) -> bool {
         false
     }
+    /// Pure pre-effect execute check at a Super FX instruction boundary.
+    fn gsu_execute(&self, _pc: u32) -> bool {
+        false
+    }
     /// Fired on an S-CPU `ValidProgramFetch` strobe with live pins and pre-instruction registers.
     fn cpu_fetch(
         &mut self,
@@ -188,6 +192,9 @@ impl DebugObserver for VideoObserver<'_> {
     fn apu_execute(&self, pc: u16) -> bool {
         self.inner.apu_execute(pc)
     }
+    fn gsu_execute(&self, pc: u32) -> bool {
+        self.inner.gsu_execute(pc)
+    }
     fn cpu_fetch(
         &mut self,
         at: Time,
@@ -263,6 +270,7 @@ pub struct DebugRequest<'a> {
 pub struct StopReasons {
     pub pc: Option<u32>,
     pub apu_pc: Option<u16>,
+    pub gsu_pc: Option<u32>,
     pub apu_instruction_retired: Option<Time>,
     pub master: Option<Time>,
     pub apu: Option<Time>,
@@ -397,6 +405,14 @@ impl Machine {
             reasons.pc = self
                 .pending_pc(edge.edge)
                 .filter(|pc| request.pcs.contains(pc) || obs.cpu_execute(*pc));
+            if self.state.reset != Some(edge.edge) {
+                reasons.gsu_pc = self
+                    .state
+                    .gsu
+                    .as_ref()
+                    .and_then(top_gsu::GsuScalars::pending_pc)
+                    .filter(|pc| obs.gsu_execute(*pc));
+            }
         }
         if apu {
             let edge = Time::snes_apu(self.state.apu);
@@ -421,6 +437,7 @@ impl Machine {
             && next.h == 0
     }
 
+    // Keep ordered board phases and the debugger cut together.
     #[allow(clippy::too_many_lines)]
     fn run(
         &mut self,
@@ -456,6 +473,9 @@ impl Machine {
                 }
                 if reasons.apu_pc == resume.reasons.apu_pc {
                     reasons.apu_pc = None;
+                }
+                if reasons.gsu_pc == resume.reasons.gsu_pc {
+                    reasons.gsu_pc = None;
                 }
             }
             if reasons != StopReasons::default() {

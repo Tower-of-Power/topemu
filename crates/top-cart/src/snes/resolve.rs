@@ -108,6 +108,14 @@ pub struct BoardProfile {
 }
 
 impl BoardProfile {
+    fn accepts(self, rom_len: usize) -> bool {
+        self.mapper.accepts(rom_len, self.sram.bytes())
+            && match self.mapper {
+                Mapper::SuperFx { battery, .. } => battery == self.sram.is_battery(),
+                Mapper::LoRom { .. } | Mapper::HiRom | Mapper::ExHiRom => true,
+            }
+    }
+
     /// Whether two profiles agree on the complete machine-visible hardware wiring.
     #[must_use]
     pub const fn same_hardware(self, other: Self) -> bool {
@@ -588,10 +596,7 @@ pub fn resolve_board(
 
     // Tier 1: Explicit board choice.
     if let Some(mut profile) = explicit_board {
-        if !profile
-            .mapper
-            .accepts(canonical.len(), profile.sram.bytes())
-        {
+        if !profile.accepts(canonical.len()) {
             return Err(SnesResolveError::InvalidExplicitBoard(
                 "Explicit board mapper rejects cartridge ROM or SRAM extent",
             ));
@@ -613,11 +618,7 @@ pub fn resolve_board(
                 "Manifest digest or length does not match canonical PRG",
             ));
         }
-        if !manifest
-            .profile
-            .mapper
-            .accepts(canonical.len(), manifest.profile.sram.bytes())
-        {
+        if !manifest.profile.accepts(canonical.len()) {
             return Err(SnesResolveError::ManifestMismatch(
                 "Manifest board rejects canonical PRG or SRAM extent",
             ));
@@ -642,11 +643,7 @@ pub fn resolve_board(
         {
             return Err(SnesResolveError::AmbiguousBoard);
         }
-        if !first
-            .profile
-            .mapper
-            .accepts(canonical.len(), first.profile.sram.bytes())
-        {
+        if !first.profile.accepts(canonical.len()) {
             return Err(SnesResolveError::InvalidExtent);
         }
         let mut profile = first.profile;

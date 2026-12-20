@@ -17,6 +17,7 @@ pub mod sys;
 
 mod apu;
 mod audio;
+mod chips;
 mod debug;
 mod dma;
 mod fault_probe;
@@ -49,10 +50,11 @@ pub use machine::{BusBeat, Machine, Scalars};
 pub use scheduler::{
     DebugObserver, DebugRequest, DebugStop, Resume, SNES_VIDEO_SOURCE, StopOutcome, StopReasons,
 };
-pub use state::BootError;
+pub use state::{BootError, SnesStateConfig};
 pub use sys::Board;
 pub use top_audio::SnesSample;
 pub use top_bus::av::{PixelCode, Span};
+pub use top_gsu::GsuScalars;
 pub use top_sdsp::SampleStems;
 pub use top_spc700::{
     Cycle as SpcCycle, CycleRole as SpcCycleRole, Halt as SpcHalt, Registers as SpcRegisters,
