@@ -18,6 +18,27 @@ use super::{
 use crate::{library, presenter::shell_status};
 
 impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
+    /// The Library page of the settings: the folders, the online database
+    /// and the pictures cache. The living room's Settings shows it too.
+    pub(super) fn library_folders_page(&self) -> top_ui::settings::LibraryFolders {
+        let mut folders = library::folders_page(
+            &self.config.settings.content_paths,
+            &self.library.folders,
+            self.library.scanning(),
+            self.folder_note.clone(),
+        );
+        folders.offline = !self
+            .database_online
+            .load(std::sync::atomic::Ordering::Acquire);
+        folders.pictures = top_ui::settings::LibraryPictures {
+            download: super::library_media::download_enabled(&self.config.settings),
+            limit: super::library_media::budget(&self.config.settings),
+            bytes: self.library_data.media.bytes,
+            full: self.library_data.media.full,
+        };
+        folders
+    }
+
     #[allow(clippy::too_many_lines)] // Assemble panels, viewers and game input in one UI pass.
     pub(super) fn layout(
         &mut self,
@@ -32,8 +53,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.tv_window.seen(fullscreen);
         self.nav_sounds.tick(&self.audio);
         if self.living_room_front(&events) {
-            let (frame, output) = self.layout_living_room(input, events);
-            return (frame, output, Vec::new());
+            return self.layout_living_room(input, events);
         }
         self.settings_window
             .set_living_room(Some(top_ui::settings::LivingRoomSettings {
@@ -61,21 +81,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let hotkeys = self.hotkey_rows();
         let locations =
             DataFolder::ALL.map(|which| (which, self.folders.path(which, &self.config.settings)));
-        let mut folders = library::folders_page(
-            &self.config.settings.content_paths,
-            &self.library.folders,
-            self.library.scanning(),
-            self.folder_note.clone(),
-        );
-        folders.offline = !self
-            .database_online
-            .load(std::sync::atomic::Ordering::Acquire);
-        folders.pictures = top_ui::settings::LibraryPictures {
-            download: super::library_media::download_enabled(&self.config.settings),
-            limit: super::library_media::budget(&self.config.settings),
-            bytes: self.library_data.media.bytes,
-            full: self.library_data.media.full,
-        };
+        let folders = self.library_folders_page();
         let status = self.game.as_ref().map(|game| game.core.runtime.status());
         if let Some(cd) = self.game.as_mut().and_then(|game| game.cd.as_mut()) {
             cd.reading.tray = status

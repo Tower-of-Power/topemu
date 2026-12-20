@@ -112,16 +112,21 @@ pub(super) fn shelf_name(key: ShelfKey) -> String {
         ShelfKey::System(system) => system.info().label.to_owned(),
         ShelfKey::RecentlyAdded => t!("living-room-shelf-recent"),
         ShelfKey::Favourites => t!("living-room-shelf-favourites"),
-        ShelfKey::Actions => String::new(),
         ShelfKey::States => t!("living-room-section-states"),
         ShelfKey::Tracks => t!("living-room-section-soundtrack"),
         ShelfKey::Pictures => t!("living-room-section-pictures"),
         ShelfKey::Cheats => t!("living-room-section-cheats"),
-        ShelfKey::Choices
+        ShelfKey::Actions
+        | ShelfKey::Choices
         | ShelfKey::Menu
         | ShelfKey::Assign
         | ShelfKey::Swap
-        | ShelfKey::Options => String::new(),
+        | ShelfKey::Options
+        | ShelfKey::Pages
+        | ShelfKey::Rows
+        | ShelfKey::Players
+        | ShelfKey::Keys(_)
+        | ShelfKey::Results => String::new(),
     }
 }
 

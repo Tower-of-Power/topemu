@@ -46,6 +46,13 @@ pub enum Screen {
     /// The Home menu that Start opens (UX-D5): Return to game, Switch to
     /// desktop and Quit TopEmu.
     Menu,
+    /// Settings: the pages beside the rows of the chosen one (UX-D4).
+    Settings,
+    /// A console's controllers: who plays on which port and with which
+    /// buttons (UX-D4).
+    Controllers(System),
+    /// Search: the on-screen keyboard beside the games that match (UX-D4).
+    Search,
 }
 
 /// A shelf, by a stable data key.
@@ -81,6 +88,16 @@ pub enum ShelfKey {
     Swap,
     /// The quick menu's Display panel.
     Options,
+    /// Settings: the pages, read top to bottom.
+    Pages,
+    /// Settings and Controllers: the rows of the page shown.
+    Rows,
+    /// Controllers: one card per player.
+    Players,
+    /// Search: one row of the on-screen keyboard, from the top.
+    Keys(u8),
+    /// Search: the games that match.
+    Results,
 }
 
 impl ShelfKey {

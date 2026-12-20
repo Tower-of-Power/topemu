@@ -445,7 +445,7 @@ fn event_loop(
             }
             dirty = true;
         }
-        if app.settings_window.is_open() {
+        if app.settings_window.is_open() || app.living_room_controls() {
             // Hot-plug reaches the player cards at once; nothing restarts.
             dirty |= app.set_connected_pads(platform.connected_pads());
         }

@@ -243,7 +243,11 @@ fn start_opens_the_home_menu_and_back_returns_to_the_tile() {
 fn switch_to_desktop_and_quit_leave_as_shell_commands() {
     assert_eq!(
         MenuItem::all(false),
-        [MenuItem::SwitchToDesktop, MenuItem::Quit]
+        [
+            MenuItem::SwitchToDesktop,
+            MenuItem::Settings,
+            MenuItem::Quit
+        ]
     );
     let mut room = Room::new(library());
     room.pass(&[]);
@@ -253,11 +257,13 @@ fn switch_to_desktop_and_quit_leave_as_shell_commands() {
     assert_eq!(room.screen(), Screen::Home, "the menu closed");
 
     room.press(&[PadAction::Menu]);
-    let out = room.press(&[PadAction::Down]);
-    assert_eq!(out.sounds, [NavSound::Move]);
+    for _ in 0..2 {
+        let out = room.press(&[PadAction::Down]);
+        assert_eq!(out.sounds, [NavSound::Move]);
+    }
     let out = room.press(&[PadAction::Down]);
     assert_eq!(out.sounds, [NavSound::Error], "the last answer is an end");
-    assert_eq!(room.target(), menu_at(1));
+    assert_eq!(room.target(), menu_at(2));
     let out = room.press(&[PadAction::Confirm]);
     assert_eq!(out.commands, [ShellCommand::Quit]);
     assert_eq!(out.sounds, [NavSound::Select]);
@@ -270,6 +276,7 @@ fn return_to_game_comes_first_while_a_game_runs() {
         [
             MenuItem::ReturnToGame,
             MenuItem::SwitchToDesktop,
+            MenuItem::Settings,
             MenuItem::Quit
         ]
     );

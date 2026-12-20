@@ -139,7 +139,7 @@ enum Guide {
 }
 
 #[derive(Default)]
-pub(super) struct State {
+pub(crate) struct State {
     capture: Option<Capture>,
     /// The last capture's outcome, or the prompt for the current one.
     note: Option<String>,
@@ -156,7 +156,7 @@ pub(super) struct State {
 }
 
 impl State {
-    pub(super) const fn capturing(&self) -> Option<BindingTarget> {
+    pub(crate) const fn capturing(&self) -> Option<BindingTarget> {
         match self.capture {
             Some(Capture::Row(target)) => Some(target),
             _ => None,
@@ -175,18 +175,18 @@ impl State {
     }
 
     /// The port waiting for "Assign by press".
-    pub(super) const fn assigning_pad(&self) -> Option<usize> {
+    pub(crate) const fn assigning_pad(&self) -> Option<usize> {
         match self.capture {
             Some(Capture::AssignPad(port)) => Some(port),
             _ => None,
         }
     }
 
-    pub(super) const fn testing(&self) -> bool {
+    pub(crate) const fn testing(&self) -> bool {
         self.testing
     }
 
-    pub(super) const fn guided(&self) -> Option<&GuidedSetup> {
+    pub(crate) const fn guided(&self) -> Option<&GuidedSetup> {
         self.guided.as_ref()
     }
 
@@ -220,7 +220,7 @@ impl State {
     }
 
     /// Another page was chosen: nothing is waiting for a control any more.
-    pub(super) fn leave(&mut self) {
+    pub(crate) fn leave(&mut self) {
         self.guided = None;
         // A capture's prompt or test mode's hint no longer applies.
         let testing = std::mem::take(&mut self.testing);
@@ -231,7 +231,7 @@ impl State {
 
     /// The shell answered the capture. In a guided setup the next row
     /// waits for its control at once.
-    pub(super) fn finish(&mut self, outcome: String) {
+    pub(crate) fn finish(&mut self, outcome: String) {
         let Some(capture) = self.capture.take() else {
             return;
         };
@@ -250,7 +250,7 @@ impl State {
 
     /// Escape: end the capture, and a guided setup with it. Rows already
     /// set keep their controls.
-    pub(super) fn cancel(&mut self, outcome: String) {
+    pub(crate) fn cancel(&mut self, outcome: String) {
         let guided = self.guided.take().is_some();
         if let Some(capture) = self.capture.take() {
             self.refocus = Some(capture);
@@ -264,7 +264,7 @@ impl State {
     }
 
     /// Leave test mode; the key that ended it does not reach the page.
-    pub(super) fn stop_testing(&mut self) {
+    pub(crate) fn stop_testing(&mut self) {
         if std::mem::take(&mut self.testing) {
             self.swallow = true;
             self.note = Some(top_i18n::t!("controls-test-mode-off"));
@@ -291,17 +291,17 @@ impl State {
     }
 
     /// Say `note` in the page's live region, without a capture.
-    pub(super) fn say(&mut self, note: String) {
+    pub(crate) fn say(&mut self, note: String) {
         self.note = Some(note);
     }
 
-    pub(super) fn start_testing(&mut self) {
+    pub(crate) fn start_testing(&mut self) {
         self.leave();
         self.testing = true;
         self.note = Some(top_i18n::t!("controls-test-mode-hint"));
     }
 
-    pub(super) fn start_guided(&mut self, port: usize, rows: &[BindingRow]) {
+    pub(crate) fn start_guided(&mut self, port: usize, rows: &[BindingRow]) {
         self.testing = false;
         self.capture = None;
         self.guided = GuidedSetup::new(port, rows);
@@ -311,7 +311,27 @@ impl State {
         }
     }
 
-    pub(super) fn start_assign(&mut self, port: usize) {
+    /// Wait for the control of one row, as clicking it does; `prompt` is
+    /// the note shown while waiting.
+    pub(crate) fn start_row(&mut self, target: BindingTarget, prompt: String) {
+        self.guided = None;
+        self.testing = false;
+        self.capture = Some(Capture::Row(target));
+        self.note = Some(prompt);
+    }
+
+    /// The last outcome, or the prompt of the capture waiting now.
+    pub(crate) fn note(&self) -> Option<&str> {
+        self.note.as_deref()
+    }
+
+    /// Whether a capture or test mode ended since the last call: the press
+    /// that ended it must not also act on the page.
+    pub(crate) fn take_swallow(&mut self) -> bool {
+        std::mem::take(&mut self.swallow)
+    }
+
+    pub(crate) fn start_assign(&mut self, port: usize) {
         self.leave();
         self.capture = Some(Capture::AssignPad(port));
         self.note = Some(top_i18n::t!(

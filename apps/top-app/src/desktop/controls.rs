@@ -350,22 +350,100 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             || self.achievements.reset_prompt.is_some()
     }
 
+    /// The game whose bindings the controls page edits: the settings
+    /// window's, or none (the global layer) for the living room.
+    pub(super) fn controls_game(&self) -> Option<&str> {
+        if self.living_room_settings_system().is_some() {
+            None
+        } else {
+            self.settings_window.game()
+        }
+    }
+
+    /// The binding row waiting for a press, on the living room's
+    /// Controllers screen while it is in front, else in the settings
+    /// window.
+    fn controls_capturing(&self) -> Option<BindingTarget> {
+        if self.living_room_controls() {
+            self.shell.living_room.capturing()
+        } else {
+            self.settings_window.capturing()
+        }
+    }
+
+    fn controls_assigning_pad(&self) -> Option<usize> {
+        if self.living_room_controls() {
+            self.shell.living_room.assigning_pad()
+        } else {
+            self.settings_window.assigning_pad()
+        }
+    }
+
+    fn controls_testing(&self) -> bool {
+        if self.living_room_controls() {
+            self.shell.living_room.testing_controls()
+        } else {
+            self.settings_window.testing_controls()
+        }
+    }
+
+    fn controls_guided(&self) -> bool {
+        if self.living_room_controls() {
+            self.shell.living_room.guided_setup().is_some()
+        } else {
+            self.settings_window.guided_setup().is_some()
+        }
+    }
+
+    /// Ends the capture with `outcome`, where it waits.
+    pub(super) fn finish_controls_capture(&mut self, outcome: impl Into<String>) {
+        if self.living_room_controls() {
+            self.shell.living_room.finish_capture(outcome);
+        } else {
+            self.settings_window.finish_capture(outcome);
+        }
+    }
+
+    fn cancel_controls_capture(&mut self, outcome: impl Into<String>) {
+        if self.living_room_controls() {
+            self.shell.living_room.cancel_capture(outcome);
+        } else {
+            self.settings_window.cancel_capture(outcome);
+        }
+    }
+
+    fn stop_controls_test(&mut self) {
+        if self.living_room_controls() {
+            self.shell.living_room.stop_test_mode();
+        } else {
+            self.settings_window.stop_test_mode();
+        }
+    }
+
+    /// Says `note` where the controls are shown.
+    fn say_controls_note(&mut self, note: impl Into<String>) {
+        if self.living_room_controls() {
+            self.shell.living_room.controls_note(note);
+        } else {
+            self.settings_window.controls_note(note);
+        }
+    }
+
     /// A binding row waits for the next key or controller button: give it
     /// the first one pressed. Returns whether one was.
     pub(super) fn take_capture(&mut self, pressed: &[Control]) -> bool {
         if self.settings_window.capturing_rewind_controller() {
             return self.capture_rewind_controller(pressed);
         }
-        if let Some(port) = self.settings_window.assigning_pad() {
+        if let Some(port) = self.controls_assigning_pad() {
             return self.assign_by_press(port, pressed);
         }
         // Escape ends a guided setup, not only its current row.
-        if pressed.contains(&Control::Key(0x29)) && self.settings_window.guided_setup().is_some() {
-            self.settings_window
-                .cancel_capture(t!("controls-guided-cancelled"));
+        if pressed.contains(&Control::Key(0x29)) && self.controls_guided() {
+            self.cancel_controls_capture(t!("controls-guided-cancelled"));
             return true;
         }
-        match (self.settings_window.capturing(), pressed.first()) {
+        match (self.controls_capturing(), pressed.first()) {
             (Some(target), Some(&control)) => {
                 self.capture(target, control);
                 true
@@ -378,8 +456,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     /// controller to the waiting port; Escape cancels; keys are ignored.
     fn assign_by_press(&mut self, port: usize, pressed: &[Control]) -> bool {
         if pressed.contains(&Control::Key(0x29)) {
-            self.settings_window
-                .finish_capture(t!("controls-assign-cancelled", player = player_title(port)));
+            self.finish_controls_capture(t!(
+                "controls-assign-cancelled",
+                player = player_title(port)
+            ));
             return true;
         }
         let Some(slot) = pressed.iter().find_map(|control| match control {
@@ -389,13 +469,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             return false;
         };
         let outcome = self.assign_pad(port, slot);
-        self.settings_window.finish_capture(outcome);
+        self.finish_controls_capture(outcome);
         true
     }
 
     /// Test mode: the last press lights its rows; Escape ends it.
     fn test_press(&mut self, pressed: &[Control]) -> bool {
-        if !self.settings_window.testing_controls() {
+        if !self.controls_testing() {
             if self.controls_lit.is_empty() {
                 return false;
             }
@@ -403,7 +483,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             return true;
         }
         if pressed.contains(&Control::Key(0x29)) {
-            self.settings_window.stop_test_mode();
+            self.stop_controls_test();
             self.controls_lit.clear();
             return true;
         }
@@ -448,7 +528,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     /// it takes `port`'s old one. Returns the outcome to say.
     pub(super) fn assign_pad(&mut self, port: usize, slot: u8) -> String {
         let layout = self.selected_layout();
-        let game = self.settings_window.game().map(str::to_owned);
+        let game = self.controls_game().map(str::to_owned);
         self.assign_pad_in(layout, game.as_deref(), port, slot)
     }
 
@@ -477,9 +557,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     /// The players on ports `a` and `b` exchange controllers.
     pub(super) fn swap_players(&mut self, a: usize, b: usize) {
         let layout = self.selected_layout();
-        let game = self.settings_window.game().map(str::to_owned);
+        let game = self.controls_game().map(str::to_owned);
         let note = self.swap_players_in(layout, game.as_deref(), a, b);
-        self.settings_window.controls_note(note);
+        self.say_controls_note(note);
     }
 
     /// [`swap_players`](Self::swap_players) in `layout`'s bindings for
@@ -656,7 +736,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             }
         };
         self.store_layout_bindings(conflict.layout, conflict.game.as_deref(), bindings);
-        self.settings_window.controls_note(note);
+        self.say_controls_note(note);
     }
     /// The hotkey this key also triggers, by the shell's table.
     fn hotkey(&self, usage: u16) -> Option<&'static str> {
@@ -708,6 +788,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     }
 
     pub(super) fn selected_settings_system(&self) -> Option<System> {
+        if let Some(system) = self.living_room_settings_system() {
+            return Some(system);
+        }
         self.settings_window
             .game()
             .and_then(|key| self.game_system(key))
@@ -779,7 +862,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     }
 
     pub(super) fn controls_page(&self) -> ControlsPage {
-        let game = self.settings_window.game();
+        let game = self.controls_game();
         let selected_system = self.selected_settings_system();
         let layout = self.selected_layout();
         let bindings = game.map(|game| self.binding_layer(layout, Some(game)));
@@ -1073,7 +1156,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
         let layout = self.selected_layout();
         if let Some(profile) = self
-            .port_pad_profile(layout, self.settings_window.game(), target.port)
+            .port_pad_profile(layout, self.controls_game(), target.port)
             .filter(|p| target.row < p.actions().len())
         {
             self.capture_device(profile, target.port, target.row, control);
@@ -1082,7 +1165,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 layout,
                 target,
                 control,
-                self.pbc_md_pad(self.settings_window.game()),
+                self.pbc_md_pad(self.controls_game()),
             );
         }
     }
@@ -1096,11 +1179,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     ) {
         let Some((port, title, rows)) = library::control_section(layout, target.port, pbc_md_pad)
         else {
-            self.settings_window.finish_capture("Nothing changed.");
+            self.finish_controls_capture("Nothing changed.");
             return;
         };
         let Some(&(button, action)) = rows.get(target.row) else {
-            self.settings_window.finish_capture("Nothing changed.");
+            self.finish_controls_capture("Nothing changed.");
             return;
         };
         let row = if layout == Layout::MegaDrive && pbc_md_pad.is_some() {
@@ -1112,7 +1195,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         } else {
             library::row_name(layout, port, button)
         };
-        let game = self.settings_window.game().map(str::to_owned);
+        let game = self.controls_game().map(str::to_owned);
         let mut bindings = self.binding_layer(layout, game.as_deref());
         let outcome = match control {
             Control::Key(0x29) => format!("Cancelled. {} is unchanged.", capitalised(&row)),
@@ -1162,7 +1245,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if !matches!(control, Control::Key(0x29 | 0x2b)) {
             self.store_layout_bindings(layout, game.as_deref(), bindings);
         }
-        self.settings_window.finish_capture(outcome);
+        self.finish_controls_capture(outcome);
     }
 
     /// Store a layer: the global bindings, or a game's as overrides of them.
@@ -1218,7 +1301,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     }
 
     pub(super) fn binding_edit(&mut self, edit: BindingEdit) {
-        let game = self.settings_window.game().map(str::to_owned);
+        let game = self.controls_game().map(str::to_owned);
         let layout = self.selected_layout();
         if !matches!(edit, BindingEdit::ResolveConflict(_)) {
             self.controls_conflict = None;
@@ -1409,7 +1492,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 outcome
             }
         };
-        self.settings_window.finish_capture(outcome);
+        self.finish_controls_capture(outcome);
     }
 }
 
