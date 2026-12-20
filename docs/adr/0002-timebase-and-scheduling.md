@@ -8,6 +8,8 @@
   [ADR-0008](0008-effect-lookahead.md).
   Amended by [ADR-0013](0013-debugger-stop-and-replay.md) (accepted r2) — §§3.5, 5, 7, 7.1: grant delivered at the grant edge.
   Clarified in place on 2026-12-03 — §4.1: when a released target readies a waiting cycle (dated note in that section).
+  [ADR-0031](0031-wide-timebase-and-video-spans.md) proposes widening
+  clock periods and phases to 64 bits.
 - Date: 2026-11-29
 - Author: fable-5.2 (design sub-agent). Deciders: owner.
 - Independent review (second architecture voice, per

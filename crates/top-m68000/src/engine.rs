@@ -846,6 +846,8 @@ impl M68000 {
     }
 
     fn charge(&mut self, bus: &mut impl Bus, clocks: u16) {
+        // A charge can reach the terminal timestamp. A delayed execution
+        // must remain resumable on a clock edge (see delay_execution).
         let edges = u64::from(bus.charge(clocks)).saturating_mul(self.cfg.clock.period.get());
         self.st.now = self.st.now.saturating_add(edges);
     }

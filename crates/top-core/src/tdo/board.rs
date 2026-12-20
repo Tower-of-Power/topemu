@@ -640,7 +640,7 @@
 //!     [CD-ROM Mastering Guide](https://3dodev.com/documentation/development/opera/pf25/ppgfldr/smmfldr/cdmfldr/cd_rom_mastering_guide)
 //!    and [File System Interface](https://ext.3dodev.com/3DO/Portfolio_2.5/OnLineDoc/DevDocs.backup/ppgfldr/pgsfldr/spg/11spg001.html).
 //!     Official software-visible behavior.
-//! 13. TopEmu [#451], `crates/top-time/src/lib.rs:412–417,938–1109` and
+//! 13. TopEmu [#451], `crates/top-time/src/lib.rs:412–417,941–1112` and
 //!     `crates/top-bus/src/av.rs:90–119,193–205,311–360`. Clock and
 //!     output range constraints. [Epic #422](https://github.com/Tower-of-Power/topemu/issues/422)
 //!     supplies D1 (reference hierarchy) and D13 (hardware availability)

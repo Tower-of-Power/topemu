@@ -413,7 +413,8 @@ enum VideoError {
 }
 
 impl Field<'_> {
-    /// ADR-0031, VID2 or VID3 according to referenced span timing. A partial field has no canonical digest.
+    /// ADR-0031 selects VID2 or VID3 according to referenced span timing.
+    /// A partial field has no canonical digest.
     #[must_use]
     pub fn digest(&self) -> Option<u64> {
         let mut h = top_state::Xxh64::new(0);
@@ -428,8 +429,10 @@ impl Field<'_> {
         Some(h.finish())
     }
 
-    /// Append the full canonical byte stream, including its tag, to a
-    /// composition's evidence (ADR-0017). Discard the sink on failure.
+    /// Append the tagged VID2 stream to a composition's evidence (ADR-0017).
+    /// Returns `None` for incomplete fields, invalid ranges or counts, or
+    /// referenced span timing above `u32::MAX`. Discard the sink on failure
+    /// because it may already contain a prefix of the stream.
     pub fn write_vid2(&self, h: &mut impl top_state::Put) -> Option<()> {
         self.write_video::<false>(h).ok()
     }

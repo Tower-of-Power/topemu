@@ -133,6 +133,8 @@ impl<S: av::FrameSink> av::FrameSink for Winners<'_, S> {
             self.line = Some((span.raster, span.start));
         }
         let origin = self.line.expect("current line").1;
+        // Only MD and MARS feed this mux. Their line-local select runs
+        // and dot periods fit the MD select track's u32 timing words.
         let mut start = u32::try_from(span.start - origin).expect("MD select run offset");
         let period = u32::try_from(span.period).expect("MD dot period");
         let end = u32::try_from(self.end - origin).unwrap_or(u32::MAX);

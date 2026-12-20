@@ -54,7 +54,7 @@
 //! 2. Merged transfer and pixel spec, `crates/top-madam/src/lib.rs:214`
 //!    and notes 15–19 at `crates/top-madam/src/lib.rs:536`.
 //! 3. Native digital video contract, `docs/adr/0026-3do-family.md:348`.
-//! 4. Field framing and digest, `crates/top-bus/src/av.rs:433` (`Field::write_vid2`).
+//! 4. Field framing and digest, `crates/top-bus/src/av.rs:436` (`Field::write_vid2`).
 
 use top_bus::av::{PixelCode, SourceId};
 use top_state::{Pod, StateError};

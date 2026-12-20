@@ -158,6 +158,11 @@ impl SnesPresentBuffer {
             // start (`92` for a full line); subsequent lines start at active clock 92.
             let line_clock_bias: u32 = if line_idx == 0 { 0 } else { 92 };
             for span in spans {
+                let (Ok(start), Ok(period)) =
+                    (u32::try_from(span.start), u32::try_from(span.period))
+                else {
+                    continue;
+                };
                 let Some(first_code) = usize::try_from(span.first).ok() else {
                     continue;
                 };
@@ -172,10 +177,8 @@ impl SnesPresentBuffer {
                 }
                 expand_span_to_row_512(
                     &mut row,
-                    u32::try_from(span.start)
-                        .unwrap_or(u32::MAX)
-                        .saturating_add(line_clock_bias),
-                    u32::try_from(span.period).unwrap_or(0),
+                    start.saturating_add(line_clock_bias),
+                    period,
                     &scratch[..copy_len],
                 );
             }

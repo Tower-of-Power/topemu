@@ -11,6 +11,8 @@
   `adr-0005-review-fable.md`
   (accept with changes); this revision applies that review. §16 is the
   disposition.
+  [ADR-0031](0031-wide-timebase-and-video-spans.md) proposes 64-bit
+  span timing and the VID3 extension to §6.
 - Date: 2026-11-30
 - Decider: project owner or delegated orchestrator
 - Authors: gpt-6.2-astra (revision 1), fable-5.2 (review and revision 2)
@@ -215,6 +217,7 @@ the Atari 2600 detector alone.
 
 ```rust
 // top-bus::av
+// See ADR-0031 for the proposed u64 Span.start and Span.period.
 pub struct PixelCode(pub u32);
 //  bits  0..=14  colour, as the source's DAC receives it
 //  bits 16..=17  gain: 0 normal, 1 shadow, 2 highlight
@@ -538,6 +541,9 @@ confirmed frames.
 
 Beside the state hash of ADR-0003 §7, the session records two XXH64
 (seed 0) digests per complete field, at its end cut.
+[ADR-0031](0031-wide-timebase-and-video-spans.md) specifies VID3 for
+fields with a referenced span start or period above `u32::MAX`. All
+other fields retain the VID2 encoding below.
 
 ```
 VID2 := "VID2" ‖ parity:u8 ‖ aligned:u8 ‖ nlines:u32
