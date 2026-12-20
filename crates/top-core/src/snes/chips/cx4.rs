@@ -424,3 +424,437 @@
 //!   boards and their high-bank mirrors. On the X2 profile $30:9000
 //!   repeats $20:8000 in the Mesen2 contract. On X3 they are different
 //!   locations. Write $7F52 and compare the PRG reads again.
+
+use alloc::{boxed::Box, vec, vec::Vec};
+use sha1::Sha1;
+use sha2::{Digest, Sha256};
+use top_cart::snes::{
+    CANONICAL_CX4_DATA, CX4_DATA_ROM_BYTES, CX4_DATA_ROM_WORDS, CX4_PRAM_BYTES, CX4_RAM_BYTES,
+    Cx4BoardSpec, Cx4FirmwareError, Cx4FirmwareInput, Cx4FirmwareSpec, VerifiedCx4Firmware,
+    pack_data_rom_word, unpack_data_rom_word, verify_cx4_firmware_with_hasher,
+};
+use top_hg51b::{Bus as Hg51bBus, BusKind, Core, CycleResult, ReadBus as Hg51bReadBus};
+use top_state::{MemBlock, MemClass, MemId, pod_struct};
+use top_time::{DomainId, Time};
+
+use crate::snes::{Board, cart::mirror};
+
+/// Pre-allocated volatile Data RAM block ID for Cx4 (3 KiB shared data RAM).
+pub const CX4_RAM_MEM_ID: MemId = MemId {
+    path: [0; 4],
+    key: 16,
+};
+
+/// Pre-allocated volatile Program Cache RAM block ID for Cx4 (2 × 256 words = 1 KiB).
+pub const CX4_PRAM_MEM_ID: MemId = MemId {
+    path: [0; 4],
+    key: 17,
+};
+
+/// Exact reduced rational ratio `(num, den)` converting elapsed SNES master clocks
+/// to nominal 20 MHz Cx4 oscillator cycles (`floor(dt * num / den)`).
+///
+/// - NTSC: `20_000_000 / (236_250_000 / 11) = 176 / 189`.
+/// - PAL:  `20_000_000 / 21_281_370 = 2_000_000 / 2_128_137`.
+#[must_use]
+pub const fn clock_ratio(pal: bool) -> (u64, u64) {
+    if pal {
+        (2_000_000, 2_128_137)
+    } else {
+        (176, 189)
+    }
+}
+
+/// Exact Cx4 oscillator cycle budget at a live SNES cut `at` within the timing
+/// epoch starting at master edge `epoch_master`.
+#[must_use]
+pub fn cycle_budget(board: Board, epoch_master: u64, at: Time) -> Option<u64> {
+    let (num, den) = clock_ratio(board.pal());
+    match at.domain {
+        DomainId::SnesMaster => {
+            let dt = at.edge.checked_sub(epoch_master)?;
+            let product = u128::from(dt).checked_mul(u128::from(num))?;
+            u64::try_from(product / u128::from(den)).ok()
+        }
+        DomainId::SnesApu => {
+            let (r, s) = board.clocks().ratio();
+            let at_scaled = u128::from(at.edge) * u128::from(s);
+            let epoch_scaled = u128::from(epoch_master) * u128::from(r);
+            let dt_scaled = at_scaled.checked_sub(epoch_scaled)?;
+            let numerator = dt_scaled.checked_mul(u128::from(num))?;
+            let denominator = u128::from(r) * u128::from(den);
+            u64::try_from(numerator / denominator).ok()
+        }
+        _ => None,
+    }
+}
+
+/// Exact Cx4 oscillator cycle budget at master edge `master` within `epoch_master`.
+#[must_use]
+pub fn cycle_budget_master(board: Board, epoch_master: u64, master: u64) -> Option<u64> {
+    cycle_budget(board, epoch_master, Time::snes_master(master))
+}
+
+/// Admit and verify user-supplied Cx4 data ROM firmware against an explicit
+/// specification (LLE-only, zero HLE fallback, note 3 / D6).
+///
+/// # Errors
+/// Returns a typed [`Cx4FirmwareError`] identifying missing, ambiguous, wrong-sized,
+/// or digest-mismatched data ROM inputs.
+pub fn admit_firmware(
+    spec: &Cx4FirmwareSpec,
+    input: Cx4FirmwareInput<'_>,
+) -> Result<VerifiedCx4Firmware, Cx4FirmwareError> {
+    verify_cx4_firmware_with_hasher(spec, input, |bytes| {
+        (Sha1::digest(bytes).into(), Sha256::digest(bytes).into())
+    })
+}
+
+/// Admit and verify user-supplied Cx4 data ROM firmware against the canonical
+/// `snes-cx4-data` inventory specification (`corpus/firmware/snes-inventory.toml`).
+///
+/// # Errors
+/// See [`admit_firmware`].
+pub fn admit_canonical(
+    input: Cx4FirmwareInput<'_>,
+) -> Result<VerifiedCx4Firmware, Cx4FirmwareError> {
+    admit_firmware(&CANONICAL_CX4_DATA, input)
+}
+
+/// Compute a [`Cx4FirmwareSpec`] digest descriptor from a 3 KiB little-endian
+/// Cx4 data ROM slice (for unit/integration fixtures without retail firmware).
+#[must_use]
+pub fn digest_data_rom(role_id: &'static str, data_le: &[u8]) -> Cx4FirmwareSpec {
+    Cx4FirmwareSpec {
+        role_id,
+        bytes: data_le.len(),
+        sha1: Sha1::digest(data_le).into(),
+        sha256: Sha256::digest(data_le).into(),
+    }
+}
+
+/// Construct a canonical 3 KiB synthetic Cx4 data ROM from up to 1,024 24-bit
+/// lookup words (zero-filled beyond `words.len()`) together with its matching
+/// [`Cx4FirmwareSpec`] for unit and integration fixtures without retail firmware.
+#[must_use]
+pub fn synthetic_data_rom(words: &[u32]) -> (Vec<u8>, Cx4FirmwareSpec) {
+    let mut bytes = vec![0u8; CX4_DATA_ROM_BYTES];
+    for (idx, &word) in words.iter().take(CX4_DATA_ROM_WORDS).enumerate() {
+        let base = idx * 3;
+        bytes[base..base + 3].copy_from_slice(&pack_data_rom_word(word));
+    }
+    let spec = digest_data_rom("snes-cx4-data-synthetic", &bytes);
+    (bytes, spec)
+}
+
+/// Strict retail Cx4 PRG ROM address decode (`cx4.rs` note 7).
+///
+/// Maps upper halves (`$8000–$FFFF`) of banks `$00–$3F` and `$80–$BF` only.
+/// On two-ROM boards (`SHVC-2DC0N-01`, 1.5 MiB), banks `$30–$3F` / `$B0–$BF`
+/// repeat the first 4 KiB of the second mask ROM (`$100000–$100FFF`) at every
+/// 4 KiB boundary per the Mesen2 comparison contract (U-3034).
+#[must_use]
+pub(crate) fn rom_offset(two_rom: bool, rom_len: usize, address: u32) -> Option<usize> {
+    if rom_len == 0 {
+        return None;
+    }
+    let [lo, hi, bank, _] = address.to_le_bytes();
+    if bank & 0x40 != 0 {
+        return None;
+    }
+    let offset = u16::from_le_bytes([lo, hi]);
+    if offset < 0x8000 {
+        return None;
+    }
+    let raw = usize::from(bank & 0x3F) * 0x8000 + usize::from(offset & 0x7FFF);
+    if two_rom && rom_len > 0x10_0000 && raw >= rom_len {
+        let padded = 0x10_0000 + (raw & 0x0FFF);
+        if padded < rom_len {
+            return Some(padded);
+        }
+    }
+    if raw < rom_len {
+        Some(raw)
+    } else {
+        Some(mirror(raw, rom_len))
+    }
+}
+
+/// Whether `address` falls in the Cx4 host RAM / register aperture
+/// (`$00–$3F,$80–$BF:$6000–$7FFF`).
+#[must_use]
+pub(crate) const fn is_host_window(address: u32) -> bool {
+    let [lo, hi, bank, _] = address.to_le_bytes();
+    let offset = u16::from_le_bytes([lo, hi]);
+    (bank & 0x40 == 0) && (offset & 0xE000) == 0x6000
+}
+
+/// Resolved boot identity of an attached Capcom Cx4 cartridge board.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Cx4BootIdentity {
+    pub two_rom: bool,
+    pub pcb: Option<&'static str>,
+    pub data_role_id: &'static str,
+    pub data_sha256: [u8; 32],
+}
+
+/// Canonical POD scalar state for an attached Cx4 core (stored at `Scalars` tag `28`).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Cx4Scalars {
+    pub core: Core,
+    pub epoch_master: u64,
+    pub cycles: u64,
+}
+
+pod_struct!(Cx4Scalars {
+    1 => core: Core,
+    2 => epoch_master: u64,
+    3 => cycles: u64,
+});
+
+impl Cx4Scalars {
+    /// Cold power-on state at master epoch `0`.
+    #[must_use]
+    pub const fn cold() -> Self {
+        Self {
+            core: Core::power_on(),
+            epoch_master: 0,
+            cycles: 0,
+        }
+    }
+
+    /// Rebase the timing epoch on a console warm reset.
+    pub const fn reset(&mut self, now_master: u64) {
+        self.core.reset();
+        self.epoch_master = now_master;
+        self.cycles = 0;
+    }
+
+    /// Validate POD scalars against `board`, master frontier `master`, and optional `cut`.
+    #[must_use]
+    pub fn valid(&self, board: Board, master: u64, cut: Option<Time>) -> bool {
+        if !self.core.valid() || self.epoch_master > master {
+            return false;
+        }
+        let budget = match cut {
+            Some(at) => cycle_budget(board, self.epoch_master, at),
+            None => cycle_budget_master(board, self.epoch_master, master),
+        };
+        budget.is_some_and(|limit| self.cycles <= limit)
+    }
+}
+
+/// Runtime Cx4 device owned by [`crate::snes::Machine`].
+pub(crate) struct Cx4 {
+    identity: Cx4BootIdentity,
+    data_bytes: Box<[u8]>,
+    data_words: Box<[u32]>,
+    /// 3 KiB shared volatile data RAM (`MemId` key `16`).
+    pub(crate) ram: MemBlock,
+    /// 2 × 256-word volatile program cache RAM (`MemId` key `17`).
+    pub(crate) pram: MemBlock,
+}
+
+impl Cx4 {
+    pub(crate) fn from_verified(spec: Cx4BoardSpec, verified: VerifiedCx4Firmware) -> Self {
+        let data_words: Vec<u32> = verified
+            .data_le
+            .chunks_exact(3)
+            .map(|chunk| unpack_data_rom_word([chunk[0], chunk[1], chunk[2]]))
+            .collect();
+        Self {
+            identity: Cx4BootIdentity {
+                two_rom: spec.two_rom,
+                pcb: spec.pcb,
+                data_role_id: verified.role_id,
+                data_sha256: verified.sha256,
+            },
+            data_bytes: verified.data_le.into_boxed_slice(),
+            data_words: data_words.into_boxed_slice(),
+            ram: MemBlock::new(CX4_RAM_MEM_ID, MemClass::Volatile, CX4_RAM_BYTES),
+            pram: MemBlock::new(CX4_PRAM_MEM_ID, MemClass::Volatile, CX4_PRAM_BYTES),
+        }
+    }
+
+    #[must_use]
+    pub(crate) const fn identity(&self) -> Cx4BootIdentity {
+        self.identity
+    }
+
+    #[must_use]
+    pub(crate) fn data_bytes(&self) -> &[u8] {
+        &self.data_bytes
+    }
+
+    #[must_use]
+    pub(crate) fn ram_bytes(&self) -> &[u8] {
+        self.ram.bytes()
+    }
+
+    #[must_use]
+    pub(crate) fn pram_bytes(&self) -> &[u8] {
+        self.pram.bytes()
+    }
+
+    pub(crate) fn reset_pram(&mut self) {
+        let zeros = [0u8; CX4_PRAM_BYTES];
+        let _ = self.pram.write(0, &zeros);
+    }
+
+    #[must_use]
+    pub(crate) fn peek_host(&self, core: &Core, rom: &[u8], offset: u16) -> u8 {
+        let bus = Cx4BusRead {
+            rom,
+            two_rom: self.identity.two_rom,
+            data_words: &self.data_words,
+            ram: self.ram.bytes(),
+            pram: self.pram.bytes(),
+        };
+        core.read_host(&bus, offset)
+    }
+
+    pub(crate) fn write_host(&mut self, core: &mut Core, rom: &[u8], offset: u16, value: u8) {
+        let mut bus = Cx4BusBridge {
+            rom,
+            two_rom: self.identity.two_rom,
+            data_words: &self.data_words,
+            ram: &mut self.ram,
+            pram: &mut self.pram,
+        };
+        core.write_host(&mut bus, offset, value);
+    }
+
+    #[must_use]
+    pub(crate) fn peek_instruction(&self, core: &Core, rom: &[u8], logical_pc: u32) -> u16 {
+        let bus = Cx4BusRead {
+            rom,
+            two_rom: self.identity.two_rom,
+            data_words: &self.data_words,
+            ram: self.ram.bytes(),
+            pram: self.pram.bytes(),
+        };
+        core.peek_instruction(&bus, logical_pc)
+    }
+
+    pub(crate) fn step_cycle(&mut self, core: &mut Core, rom: &[u8]) -> CycleResult {
+        let mut bus = Cx4BusBridge {
+            rom,
+            two_rom: self.identity.two_rom,
+            data_words: &self.data_words,
+            ram: &mut self.ram,
+            pram: &mut self.pram,
+        };
+        core.step_cycle(&mut bus)
+    }
+}
+
+fn classify_cx4_bus(two_rom: bool, rom_len: usize, addr: u32) -> BusKind {
+    let [lo, hi, bank, _] = addr.to_le_bytes();
+    if bank & 0x40 != 0 {
+        return BusKind::Unmapped;
+    }
+    let offset = u16::from_le_bytes([lo, hi]);
+    match offset {
+        0x8000..=0xFFFF if rom_offset(two_rom, rom_len, addr).is_some() => BusKind::Rom,
+        0x6000..=0x6BFF | 0x7000..=0x7BFF => BusKind::InternalRam,
+        _ => BusKind::Unmapped,
+    }
+}
+
+fn read_cx4_bus(rom: &[u8], two_rom: bool, ram: &[u8], addr: u32) -> u8 {
+    match classify_cx4_bus(two_rom, rom.len(), addr) {
+        BusKind::Rom => rom_offset(two_rom, rom.len(), addr)
+            .and_then(|off| rom.get(off).copied())
+            .unwrap_or(0),
+        BusKind::InternalRam => {
+            let [lo, hi, ..] = addr.to_le_bytes();
+            let off = usize::from(u16::from_le_bytes([lo, hi]) & 0x0FFF);
+            ram.get(off).copied().unwrap_or(0)
+        }
+        BusKind::SaveRam | BusKind::Unmapped => 0,
+    }
+}
+
+struct Cx4BusRead<'a> {
+    rom: &'a [u8],
+    two_rom: bool,
+    data_words: &'a [u32],
+    ram: &'a [u8],
+    pram: &'a [u8],
+}
+
+impl Hg51bReadBus for Cx4BusRead<'_> {
+    fn classify_bus(&self, addr: u32) -> BusKind {
+        classify_cx4_bus(self.two_rom, self.rom.len(), addr)
+    }
+
+    fn read_bus(&self, addr: u32) -> u8 {
+        read_cx4_bus(self.rom, self.two_rom, self.ram, addr)
+    }
+
+    fn read_ram(&self, offset: usize) -> u8 {
+        self.ram.get(offset).copied().unwrap_or(0)
+    }
+
+    fn read_cache(&self, offset: usize) -> u8 {
+        self.pram.get(offset).copied().unwrap_or(0)
+    }
+
+    fn read_data_rom(&self, index: u16) -> u32 {
+        self.data_words
+            .get(usize::from(index & 0x03FF))
+            .copied()
+            .unwrap_or(0)
+    }
+}
+
+struct Cx4BusBridge<'a> {
+    rom: &'a [u8],
+    two_rom: bool,
+    data_words: &'a [u32],
+    ram: &'a mut MemBlock,
+    pram: &'a mut MemBlock,
+}
+
+impl Hg51bReadBus for Cx4BusBridge<'_> {
+    fn classify_bus(&self, addr: u32) -> BusKind {
+        classify_cx4_bus(self.two_rom, self.rom.len(), addr)
+    }
+
+    fn read_bus(&self, addr: u32) -> u8 {
+        read_cx4_bus(self.rom, self.two_rom, self.ram.bytes(), addr)
+    }
+
+    fn read_ram(&self, offset: usize) -> u8 {
+        self.ram.bytes().get(offset).copied().unwrap_or(0)
+    }
+
+    fn read_cache(&self, offset: usize) -> u8 {
+        self.pram.bytes().get(offset).copied().unwrap_or(0)
+    }
+
+    fn read_data_rom(&self, index: u16) -> u32 {
+        self.data_words
+            .get(usize::from(index & 0x03FF))
+            .copied()
+            .unwrap_or(0)
+    }
+}
+
+impl Hg51bBus for Cx4BusBridge<'_> {
+    fn write_bus(&mut self, addr: u32, value: u8) {
+        if classify_cx4_bus(self.two_rom, self.rom.len(), addr) == BusKind::InternalRam {
+            let [lo, hi, ..] = addr.to_le_bytes();
+            let off = usize::from(u16::from_le_bytes([lo, hi]) & 0x0FFF);
+            let _ = self.ram.set(off, value);
+        }
+    }
+
+    fn write_ram(&mut self, offset: usize, value: u8) {
+        let _ = self.ram.set(offset, value);
+    }
+
+    fn write_cache(&mut self, offset: usize, value: u8) {
+        let _ = self.pram.set(offset, value);
+    }
+}

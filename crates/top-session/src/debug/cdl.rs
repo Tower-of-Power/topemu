@@ -724,6 +724,11 @@ impl PhysicalCdl {
         self.epoch
     }
 
+    /// Update the discontinuity epoch while preserving recorded byte flags.
+    pub const fn set_epoch(&mut self, new_epoch: u64) {
+        self.epoch = new_epoch;
+    }
+
     /// Reconfigure the logger, clearing all flags and bumping the epoch when changed.
     pub fn reconfigure(&mut self, config: CdlConfig, new_epoch: u64) -> bool {
         if self.config == config {

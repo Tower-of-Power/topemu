@@ -5,6 +5,7 @@ use super::{
     BusBeat, FaultEvent, FaultProbe, Machine, Scalars, Snes, SnesSample,
     audio::AudioClock,
     chips::{
+        cx4::cycle_budget as cx4_cycle_budget,
         msu1::{SUBTICKS_PER_IN, SUBTICKS_PER_OUT, mix_stereo},
         nec_dsp::instruction_budget,
     },
@@ -143,6 +144,14 @@ pub trait DebugObserver {
     }
     /// Fired when a NEC DSP instruction retires. Returning `true` stops at this cut.
     fn nec_retired(&mut self, _at: Time, _pc: u16, _regs: top_upd77c25::Registers) -> bool {
+        false
+    }
+    /// Pure pre-effect execute-range check for the Cx4 (23-bit logical word PC).
+    fn cx4_execute(&self, _pc: u32) -> bool {
+        false
+    }
+    /// Fired when a Cx4 instruction retires. Returning `true` stops at this cut.
+    fn cx4_retired(&mut self, _at: Time, _pc: u32, _regs: top_hg51b::Registers) -> bool {
         false
     }
 }
@@ -289,6 +298,12 @@ impl DebugObserver for VideoObserver<'_> {
     fn nec_retired(&mut self, at: Time, pc: u16, regs: top_upd77c25::Registers) -> bool {
         self.inner.nec_retired(at, pc, regs)
     }
+    fn cx4_execute(&self, pc: u32) -> bool {
+        self.inner.cx4_execute(pc)
+    }
+    fn cx4_retired(&mut self, at: Time, pc: u32, regs: top_hg51b::Registers) -> bool {
+        self.inner.cx4_retired(at, pc, regs)
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -302,6 +317,8 @@ pub struct DebugRequest<'a> {
     pub apu_step: bool,
     pub nec_pcs: &'a [u16],
     pub nec_step: bool,
+    pub cx4_pcs: &'a [u32],
+    pub cx4_step: bool,
     pub resume: Option<Resume>,
 }
 
@@ -314,6 +331,8 @@ pub struct StopReasons {
     pub apu_instruction_retired: Option<Time>,
     pub nec_pc: Option<u16>,
     pub nec_instruction_retired: Option<Time>,
+    pub cx4_pc: Option<u32>,
+    pub cx4_instruction_retired: Option<Time>,
     pub master: Option<Time>,
     pub apu: Option<Time>,
     pub instruction_retired: Option<Time>,
@@ -547,6 +566,57 @@ impl Machine {
         None
     }
 
+    fn advance_cx4_to(
+        &mut self,
+        at: Time,
+        request: DebugRequest<'_>,
+        obs: &mut dyn DebugObserver,
+        suppress: &mut Option<(Time, u32)>,
+    ) -> Option<(StopReasons, bool)> {
+        let (Some(cx4), Some(scalars)) = (&mut self.cx4, &mut self.state.cx4) else {
+            return None;
+        };
+        let budget = cx4_cycle_budget(self.board, scalars.epoch_master, at)?;
+        let trace = obs.wants_trace();
+        while scalars.cycles < budget {
+            if scalars.core.is_completely_idle() {
+                scalars.cycles = budget;
+                break;
+            }
+            if let Some(pc) = scalars.core.pending_pc()
+                && (request.cx4_pcs.contains(&pc) || obs.cx4_execute(pc))
+            {
+                if *suppress == Some((at, pc)) {
+                    *suppress = None;
+                } else {
+                    return Some((
+                        StopReasons {
+                            cx4_pc: Some(pc),
+                            ..StopReasons::default()
+                        },
+                        true,
+                    ));
+                }
+            }
+            let res = cx4.step_cycle(&mut scalars.core, &self.cart.rom);
+            scalars.cycles += 1;
+            if let Some(retired_pc) = res.retired_pc {
+                *suppress = None;
+                let obs_stop = trace && obs.cx4_retired(at, retired_pc, scalars.core.registers());
+                if request.cx4_step || obs_stop {
+                    return Some((
+                        StopReasons {
+                            cx4_instruction_retired: Some(at),
+                            ..StopReasons::default()
+                        },
+                        false,
+                    ));
+                }
+            }
+        }
+        None
+    }
+
     fn advance_audio_to(
         &mut self,
         audio: AudioClock,
@@ -616,6 +686,9 @@ impl Machine {
         let mut nec_suppress = request
             .resume
             .and_then(|resume| resume.reasons.nec_pc.map(|pc| (resume.cut, pc)));
+        let mut cx4_suppress = request
+            .resume
+            .and_then(|resume| resume.reasons.cx4_pc.map(|pc| (resume.cut, pc)));
         loop {
             let (at, master, apu) = self.deadline(grid);
             let order = grid.compare(at, target);
@@ -633,6 +706,12 @@ impl Machine {
                     self.advance_nec_to(at, request, obs, &mut nec_suppress)
             {
                 return (at, nec_reasons, nec_pending, None);
+            }
+            if !resetting_now
+                && let Some((cx4_reasons, cx4_pending)) =
+                    self.advance_cx4_to(at, request, obs, &mut cx4_suppress)
+            {
+                return (at, cx4_reasons, cx4_pending, None);
             }
             let mut reasons = self.pending_reasons(master, apu, request, &*obs);
             if let Some(resume) = request.resume.filter(|resume| resume.cut == at) {
@@ -877,6 +956,12 @@ impl Machine {
         {
             return (target, nec_reasons, nec_pending, None);
         }
+        if target != SnesTimebase::TERMINAL
+            && let Some((cx4_reasons, cx4_pending)) =
+                self.advance_cx4_to(target, request, obs, &mut cx4_suppress)
+        {
+            return (target, cx4_reasons, cx4_pending, None);
+        }
         (target, StopReasons::default(), false, None)
     }
 }
@@ -999,6 +1084,10 @@ impl System<Snes> {
             || request.edges.iter().any(|edge| !grid.is_live(*edge))
             || request.pcs.iter().any(|&pc| pc > 0xff_ffff)
             || request.nec_pcs.iter().any(|&pc| pc > max_nec_pc)
+            || request
+                .cx4_pcs
+                .iter()
+                .any(|&pc| pc > top_hg51b::MAX_LOGICAL_PC)
         {
             return StopOutcome::InvalidTarget;
         }
