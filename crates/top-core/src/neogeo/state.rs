@@ -427,21 +427,29 @@ impl Stateful for NeoGeoMachine {
     }
 
     fn blocks<F: FnMut(&MemBlock)>(&self, mut f: F) {
+        // Synced::new requires strictly ascending MemId order in both traversals.
         self.memory.video.blocks(&mut f);
         self.memory.ram.iter().for_each(&mut f);
-        self.memory.backup.iter().for_each(&mut f);
         f(&self.memory.card);
-        self.memory.pvc_ram.iter().flatten().for_each(&mut f);
-        self.memory.cart_ram.iter().flatten().for_each(&mut f);
+        self.memory.backup.iter().for_each(&mut f);
+        for (pvc, cart) in self.memory.pvc_ram.iter().zip(&self.memory.cart_ram) {
+            pvc.iter().chain(cart).for_each(&mut f);
+        }
     }
 
     fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
         self.memory.video.blocks_mut(&mut f);
         self.memory.ram.iter_mut().for_each(&mut f);
-        self.memory.backup.iter_mut().for_each(&mut f);
         f(&mut self.memory.card);
-        self.memory.pvc_ram.iter_mut().flatten().for_each(&mut f);
-        self.memory.cart_ram.iter_mut().flatten().for_each(&mut f);
+        self.memory.backup.iter_mut().for_each(&mut f);
+        for (pvc, cart) in self
+            .memory
+            .pvc_ram
+            .iter_mut()
+            .zip(&mut self.memory.cart_ram)
+        {
+            pvc.iter_mut().chain(cart).for_each(&mut f);
+        }
     }
 }
 
@@ -780,13 +788,8 @@ impl System<NeoGeo> {
 mod layout_tests {
     use super::*;
 
-    /// The schema.lock rows of the cartridge chunks (append only).
-    ///
-    /// TODO(M-NG cleanup pass): append the `NGCT` v6 (`4e474354 6 <layout>`),
-    /// `NGMV` v2 (`4e474d56 2 <layout>`) and `NGCR` v5 (`4e474352 5 <layout>`)
-    /// rows to `schema.lock` once compiled and remove `#[ignore]`.
+    /// The current cartridge chunk layouts must appear in the append-only `schema.lock`.
     #[test]
-    #[ignore = "M-NG cleanup pass: refill goldens"]
     fn neogeo_chunk_layouts_are_locked() {
         let lock = include_str!("../../../../schema.lock");
         for (tag, version, layout) in [
