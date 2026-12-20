@@ -315,6 +315,7 @@ pub struct Machine {
     pub(super) serial: GbSerialState,
     pub(super) dma: GbDmaState,
     pub(super) cart: GbCart,
+    cheats: top_cheats::Patches,
     pub(super) wram: MemBlock,
     pub(super) hram: MemBlock,
     pub(super) vram: MemBlock,
@@ -443,6 +444,7 @@ impl System<Gb> {
             serial,
             dma,
             cart,
+            cheats: top_cheats::Patches::new(),
             wram,
             hram,
             vram,
@@ -2019,9 +2021,9 @@ impl Machine {
                 if self.board.boot_overlay {
                     self.boot
                         .read(self.profile(), src)
-                        .unwrap_or_else(|| self.cart.read_rom(src))
+                        .unwrap_or_else(|| self.read_cheated_rom(src))
                 } else {
-                    self.cart.read_rom(src)
+                    self.read_cheated_rom(src)
                 }
             }
             0xa000..=0xbfff => self.cart.read_ram(src, self.board.sample_open_bus(at)),
@@ -2206,7 +2208,7 @@ impl Machine {
                         return byte;
                     }
                 }
-                self.cart.read_rom(addr)
+                self.read_cheated_rom(addr)
             }
             0x8000..=0x9fff => {
                 let eff = self.ppu.alias_cpu_vram_read(addr);
@@ -2235,7 +2237,7 @@ impl Machine {
                         return byte;
                     }
                 }
-                let byte = self.cart.read_rom(addr);
+                let byte = self.read_cheated_rom(addr);
                 self.board.drive_data_bus(byte, at);
                 byte
             }
@@ -2462,7 +2464,7 @@ impl Machine {
                         return byte;
                     }
                 }
-                self.cart.read_rom(addr)
+                self.read_cheated_rom(addr)
             }
             0x8000..=0x9fff => {
                 let eff = self.ppu.alias_cpu_vram_read(addr);
@@ -2479,3 +2481,95 @@ impl Machine {
         }
     }
 }
+
+impl System<Gb> {
+    /// Resolved firmware identity used by the session integrity gate.
+    #[must_use]
+    pub const fn gb_firmware(&self) -> (BootRole, BootClass, [u8; 20]) {
+        let boot = &self.machine.sys.boot;
+        (boot.role, boot.class, boot.sha1)
+    }
+
+    /// The deterministic RAM seed bound into the machine configuration.
+    #[must_use]
+    pub const fn gb_seed(&self) -> u64 {
+        self.machine.sys.parameters.seed
+    }
+
+    /// Install host-side Game Genie patches. The immutable cartridge and
+    /// its identity are kept intact.
+    pub fn gb_set_rom_cheats(&mut self, patches: top_cheats::Patches) {
+        self.machine.sys.cheats = patches;
+    }
+
+    /// Apply a GameShark RAM write at a logical frame opening. The selector
+    /// chooses a physical bank without changing the guest's bank registers.
+    pub fn gb_cheat_write(&mut self, address: u32, value: u8) {
+        let [lo, hi, selector, _] = address.to_le_bytes();
+        let addr = u16::from_le_bytes([lo, hi]);
+        let m = &mut self.machine.sys;
+        match addr {
+            0xa000..=0xbfff => m.write_cheated_sram(addr, selector & 15, value),
+            0xc000..=0xcfff => {
+                let _ = m.wram.set(usize::from(addr - 0xc000), value);
+            }
+            0xd000..=0xdfff => {
+                let bank = if selector & 0xf0 == 0x90 {
+                    usize::from((selector & 7).max(1))
+                } else {
+                    usize::from(m.board.effective_wram_bank())
+                };
+                let _ = m
+                    .wram
+                    .set(bank * 0x1000 + usize::from(addr - 0xd000), value);
+            }
+            0xff80..=0xfffe => {
+                let _ = m.hram.set(usize::from(addr - 0xff80), value);
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Machine {
+    fn read_cheated_rom(&self, addr: u16) -> u8 {
+        let byte = self.cart.read_rom(addr);
+        if self.cheats.rom_is_empty() {
+            byte
+        } else {
+            self.cheats.rom_byte(u32::from(addr), byte).unwrap_or(byte)
+        }
+    }
+
+    fn write_cheated_sram(&mut self, addr: u16, bank: u8, value: u8) {
+        let config = self.cart.config();
+        if config.mapper == MapperKind::Tama5 || config.ram_bytes == 0 {
+            return;
+        }
+        let (offset, value) = if config.mapper == MapperKind::Mbc2 {
+            (usize::from(addr & 0x1ff), value & 15)
+        } else {
+            let stride = config.ram_bytes.min(0x2000);
+            (
+                usize::from(bank) * stride + usize::from(addr - 0xa000) % stride,
+                value,
+            )
+        };
+        if offset < config.ram_bytes
+            && let Some(ram) = self.cart.ram_block_mut()
+            && ram.get(offset) != Some(value)
+            && ram.set(offset, value)
+            && config.battery
+        {
+            // Recompute the writer token from the changed durable block.
+            let scalars = self.cart.scalars();
+            let _ = self.cart.restore(&scalars);
+        }
+    }
+}
+
+// Shared by the session's import and the cart's durable representation.
+pub use top_cart::gb::{
+    MBC6_FLASH_BYTES, MBC6_HIDDEN_BYTES, decode_huc3_rtc, decode_mbc3_rtc, decode_mbc6_save,
+    decode_tama5_rtc,
+};

@@ -15,9 +15,10 @@ use top_session::DebugSession;
 
 #[path = "../../../crates/top-core/tests/support/mod.rs"]
 mod fixture;
+mod gb;
 mod ngp;
 
-const USAGE: &str = "top-bench [idle|dual|ngp|ngpc|SHA1] [--warmup FIELDS] [--fields FIELDS] [--json FILE] [--compare BASELINE] [--threshold PERCENT] [--wall-only] [--exhaustive]";
+const USAGE: &str = "top-bench [idle|dual|gb|ngp|ngpc|SHA1] [--warmup FIELDS] [--fields FIELDS] [--json FILE] [--compare BASELINE] [--threshold PERCENT] [--wall-only] [--exhaustive]";
 struct Options {
     workload: String,
     warmup: u32,
@@ -322,7 +323,9 @@ fn run() -> Result<(), String> {
     let cpu = pin()?;
     #[cfg(not(target_os = "linux"))]
     let cpu = None;
-    if ngp::is_workload(&opts.workload) {
+    if opts.workload == "gb" {
+        gb::run(&opts, cpu)
+    } else if ngp::is_workload(&opts.workload) {
         ngp::run(&opts, cpu)
     } else {
         run_md(&opts, cpu)
