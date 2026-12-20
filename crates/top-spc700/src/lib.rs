@@ -793,7 +793,7 @@ mod decode;
 pub mod disassemble;
 mod smp;
 
-pub use cpu::{Access, Bus, Cpu, Cycle, Halt, Registers};
+pub use cpu::{Access, Bus, Cpu, Cycle, CycleRole, Halt, Registers};
 pub use smp::{Aram, DspPort, RamDisable, Smp, SmpState, Timing};
 
 #[cfg(test)]

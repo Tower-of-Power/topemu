@@ -302,6 +302,17 @@ impl<R: Aram> Smp<R> {
         &self.state.cpu
     }
 
+    /// Mutable access to the SPC700 core for admitted debugger mutations.
+    pub fn cpu_mut(&mut self) -> &mut Cpu {
+        &mut self.state.cpu
+    }
+
+    /// Whether the `$FFC0..=$FFFF` IPL ROM overlay is currently mapped on reads.
+    #[must_use]
+    pub const fn ipl_enabled(&self) -> bool {
+        self.state.ipl_enabled
+    }
+
     /// The physical 64 KiB of ARAM, including bytes shadowed on the CPU bus.
     #[must_use]
     pub fn aram(&self) -> &[u8] {

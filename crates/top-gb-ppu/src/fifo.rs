@@ -7,8 +7,9 @@ use top_state::Pod;
 use crate::{
     oam::{MAX_LINE_OBJS, OamLineBuffer},
     regs::{
-        CgbSeam, GB_PIXEL_BLANK, LCDC_BG_MAP, LCDC_OBJ_ENABLE, LCDC_OBJ_TALL, LCDC_TILE_UNSIGNED,
-        LCDC_WIN_ENABLE, LCDC_WIN_MAP, PpuBus, PpuModel, TransientGlitches, dmg_shade_pixel,
+        CgbSeam, GB_PIXEL_BLANK, LCDC_BG_ENABLE, LCDC_BG_MAP, LCDC_OBJ_ENABLE, LCDC_OBJ_TALL,
+        LCDC_TILE_UNSIGNED, LCDC_WIN_ENABLE, LCDC_WIN_MAP, PpuBus, PpuModel, TransientGlitches,
+        cgb_rgb555_pixel, dmg_shade_pixel,
     },
 };
 
@@ -644,6 +645,8 @@ impl Mode3State {
 
         let pixel = if inp.suppressed_first_frame {
             GB_PIXEL_BLANK
+        } else if inp.model.is_color_family() {
+            mix_cgb_pixel(inp, bg_px, obj_px)
         } else {
             mix_dmg_pixel(inp, bg_px, obj_px)
         };
@@ -791,6 +794,39 @@ impl Mode3State {
             && self.win_tile_x < 32
             && self.bg_fifo.valid()
             && self.obj_fifo.valid()
+    }
+}
+
+fn mix_cgb_pixel(inp: &Mode3Inputs, bg_px: BgPixel, obj_px: ObjPixel) -> PixelCode {
+    let obj_enabled = (inp.lcdc & LCDC_OBJ_ENABLE) != 0;
+    if inp.cgb.cgb_native {
+        let bg_color = bg_px.color & 0x03;
+        let bg_prio = (bg_px.attr & 0x80) != 0;
+        let master_prio = (inp.lcdc & LCDC_BG_ENABLE) != 0;
+        if obj_enabled && obj_px.color != 0 {
+            let obj_behind_bg = (obj_px.flags & 0x80) != 0;
+            let show_obj = bg_color == 0 || !master_prio || (!bg_prio && !obj_behind_bg);
+            if show_obj {
+                let pal = obj_px.flags & 0x07;
+                return cgb_rgb555_pixel(inp.cgb.obj_color(pal, obj_px.color & 0x03));
+            }
+        }
+        let bg_pal = bg_px.attr & 0x07;
+        cgb_rgb555_pixel(inp.cgb.bg_color(bg_pal, bg_color))
+    } else {
+        let bg_enabled = (inp.lcdc & LCDC_BG_ENABLE) != 0;
+        let bg_color = if bg_enabled { bg_px.color & 0x03 } else { 0 };
+        if obj_enabled && obj_px.color != 0 {
+            let obj_behind_bg = (obj_px.flags & 0x80) != 0;
+            if bg_color == 0 || !obj_behind_bg {
+                let obp_idx = (obj_px.flags >> 4) & 1;
+                let palette = if obp_idx != 0 { inp.obp1 } else { inp.obp0 };
+                let shade = (palette >> ((obj_px.color & 0x03) * 2)) & 0x03;
+                return cgb_rgb555_pixel(inp.cgb.obj_color(obp_idx, shade));
+            }
+        }
+        let shade = (inp.bgp >> (bg_color * 2)) & 0x03;
+        cgb_rgb555_pixel(inp.cgb.bg_color(0, shade))
     }
 }
 

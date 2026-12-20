@@ -159,8 +159,12 @@ impl PpuBus for SlicePpuBus<'_> {
     }
 }
 
-/// CGB/AGB extension seam carried in `GBPP` v1 for `#795` CGB1 (zero DMG runtime overhead).
+/// CGB/AGB extension state carried in `GBPP` v2 (zero DMG runtime overhead).
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent CGB mode, speed, priority and boot lock latches"
+)]
 pub struct CgbSeam {
     /// True when executing in native CGB software mode (`KEY0` unlocked/native).
     #[id(1)]
@@ -168,49 +172,120 @@ pub struct CgbSeam {
     /// True when `KEY1` double speed is active (always false on DMG/MGB).
     #[id(2)]
     pub double_speed: bool,
-    /// OBJ priority order: `true` = coordinate X order (DMG / `OPRI.0 = 1`), `false` = OAM index order.
+    /// Effective OBJ priority order: `true` = coordinate X order (DMG / `OPRI.0 = 1`), `false` = OAM index order.
     #[id(3)]
     pub opri_coord: bool,
     /// CPU-selected VRAM bank (`$FF4F`, bit 0; always 0 on DMG/MGB).
     #[id(4)]
     pub vbk: u8,
-    /// Background palette index register (`$FF68`, seam for `#795`).
+    /// Background palette index register (`$FF68`, bit 7 auto-increment, bits 5:0 index).
     #[id(5)]
     pub bcps: u8,
-    /// Object palette index register (`$FF6A`, seam for `#795`).
+    /// Object palette index register (`$FF6A`, bit 7 auto-increment, bits 5:0 index).
     #[id(6)]
     pub ocps: u8,
+    /// Readable `$FF6C` (`OPRI`) bit 0 latch (may diverge from `opri_coord` after native boot).
+    #[id(7)]
+    pub opri_reg: bool,
+    /// Stored `$FF4C` (`KEY0`) boot latch (bit 2/3 selects compat; bit 3 keeps `OPRI` writable).
+    #[id(8)]
+    pub key0: u8,
+    /// True once `$FF50` bit 0 locks out boot-only CGB registers (`KEY0`, compat `CRAM`, `OPRI`).
+    #[id(9)]
+    pub boot_locked: bool,
+    /// 64-byte BG colour palette RAM (8 palettes × 4 little-endian RGB555 colours).
+    #[id(10)]
+    pub bg_cram: [u8; 64],
+    /// 64-byte OBJ colour palette RAM (8 palettes × 4 little-endian RGB555 colours).
+    #[id(11)]
+    pub obj_cram: [u8; 64],
 }
 
 impl CgbSeam {
-    /// Default power-on CGB seam state for `model`.
+    /// Default power-on CGB state for `model` (native mode at reset on colour silicon, R-SYS §4).
     #[must_use]
     pub const fn for_model(model: PpuModel) -> Self {
         Self {
-            cgb_native: false,
+            cgb_native: model.is_color_family(),
             double_speed: false,
             opri_coord: model.is_dmg_family(),
             vbk: 0,
             bcps: 0,
             ocps: 0,
+            opri_reg: model.is_dmg_family(),
+            key0: 0,
+            boot_locked: false,
+            bg_cram: [0; 64],
+            obj_cram: [0; 64],
+        }
+    }
+
+    /// Read one 15-bit RGB555 entry from BG CRAM (`palette` 0..8, `color` 0..4).
+    #[must_use]
+    #[allow(clippy::cast_lossless, reason = "const fn integer widening")]
+    pub const fn bg_color(&self, palette: u8, color: u8) -> u16 {
+        let off = (((palette & 0x07) as usize) * 4 + ((color & 0x03) as usize)) * 2;
+        u16::from_le_bytes([self.bg_cram[off], self.bg_cram[off + 1]]) & 0x7fff
+    }
+
+    /// Read one 15-bit RGB555 entry from OBJ CRAM (`palette` 0..8, `color` 0..4).
+    #[must_use]
+    #[allow(clippy::cast_lossless, reason = "const fn integer widening")]
+    pub const fn obj_color(&self, palette: u8, color: u8) -> u16 {
+        let off = (((palette & 0x07) as usize) * 4 + ((color & 0x03) as usize)) * 2;
+        u16::from_le_bytes([self.obj_cram[off], self.obj_cram[off + 1]]) & 0x7fff
+    }
+
+    /// Populate one 4-colour BG CRAM palette from 15-bit RGB555 entries.
+    pub fn set_bg_palette(&mut self, palette: u8, colors: [u16; 4]) {
+        let base = usize::from(palette & 0x07) * 8;
+        for (i, rgb) in colors.into_iter().enumerate() {
+            let [lo, hi] = (rgb & 0x7fff).to_le_bytes();
+            self.bg_cram[base + i * 2] = lo;
+            self.bg_cram[base + i * 2 + 1] = hi;
+        }
+    }
+
+    /// Populate one 4-colour OBJ CRAM palette from 15-bit RGB555 entries.
+    pub fn set_obj_palette(&mut self, palette: u8, colors: [u16; 4]) {
+        let base = usize::from(palette & 0x07) * 8;
+        for (i, rgb) in colors.into_iter().enumerate() {
+            let [lo, hi] = (rgb & 0x7fff).to_le_bytes();
+            self.obj_cram[base + i * 2] = lo;
+            self.obj_cram[base + i * 2 + 1] = hi;
+        }
+    }
+
+    /// Fill all eight BG palettes with white (`$7FFF`, native CGB boot handover state).
+    pub fn fill_bg_white(&mut self) {
+        for pal in 0u8..8 {
+            self.set_bg_palette(pal, [0x7fff; 4]);
         }
     }
 
     /// Validate invariants against physical `model`.
     #[must_use]
     pub const fn valid(self, model: PpuModel) -> bool {
-        if self.vbk > 1 {
+        if self.vbk > 1 || (self.bcps & 0x40) != 0 || (self.ocps & 0x40) != 0 {
             return false;
         }
         if model.is_dmg_family() {
-            !self.cgb_native && !self.double_speed && self.opri_coord && self.vbk == 0
+            !self.cgb_native
+                && !self.double_speed
+                && self.opri_coord
+                && self.opri_reg
+                && self.vbk == 0
+                && self.bcps == 0
+                && self.ocps == 0
+                && self.key0 == 0
+                && !self.boot_locked
         } else {
             true
         }
     }
 }
 
-/// One-dot transient write latches modelling DMG mid-mode-3 register write edges (R-PPU §§4–5).
+/// One-dot transient write latches modelling DMG/CGB mid-mode-3 register write edges (R-PPU §§4–5).
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 pub struct TransientGlitches {
     #[id(1)]
@@ -235,6 +310,10 @@ pub struct TransientGlitches {
     pub dmg_stat_bug_ticks: u8,
     #[id(11)]
     pub stat_suppress_oam_bug: bool,
+    #[id(12)]
+    pub cgb_stat_prev: u8,
+    #[id(13)]
+    pub cgb_stat_ticks: u8,
 }
 
 impl TransientGlitches {
@@ -253,6 +332,8 @@ impl TransientGlitches {
             wx_inhibit_ticks: 0,
             dmg_stat_bug_ticks: 0,
             stat_suppress_oam_bug: false,
+            cgb_stat_prev: 0,
+            cgb_stat_ticks: 0,
         }
     }
 
@@ -297,7 +378,8 @@ impl TransientGlitches {
     }
 
     /// Advance all 1-dot write glitch counters by one PPU dot.
-    pub const fn tick_dot(&mut self) {
+    /// Returns `true` if a CGB retained-enable STAT transient just expired.
+    pub const fn tick_dot(&mut self) -> bool {
         self.bgp_ticks = self.bgp_ticks.saturating_sub(1);
         self.obp0_ticks = self.obp0_ticks.saturating_sub(1);
         self.obp1_ticks = self.obp1_ticks.saturating_sub(1);
@@ -307,6 +389,9 @@ impl TransientGlitches {
         if self.dmg_stat_bug_ticks == 0 {
             self.stat_suppress_oam_bug = false;
         }
+        let had_cgb_stat = self.cgb_stat_ticks > 0;
+        self.cgb_stat_ticks = self.cgb_stat_ticks.saturating_sub(1);
+        had_cgb_stat && self.cgb_stat_ticks == 0
     }
 
     /// Validate all transient counters for savestate restore.
@@ -318,5 +403,7 @@ impl TransientGlitches {
             && self.lcdc_ticks <= 2
             && self.wx_inhibit_ticks <= 2
             && self.dmg_stat_bug_ticks <= 2
+            && self.cgb_stat_ticks <= 2
+            && (self.cgb_stat_prev & !STAT_ENABLE_MASK) == 0
     }
 }

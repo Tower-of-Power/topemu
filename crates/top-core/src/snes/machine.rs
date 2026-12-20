@@ -41,6 +41,18 @@ impl CpuCycle {
     pub(super) fn valid(self) -> bool {
         matches!(self.speed, 6 | 8 | 12) && (1..=self.speed).contains(&self.clocks)
     }
+
+    pub(super) fn finishing(self) -> bool {
+        self.clocks == 1
+    }
+
+    pub(super) fn retarget(&mut self, pins: CycleProposal, fastrom: bool) {
+        self.pins = pins;
+        self.speed = u8::from(speed(pins, fastrom));
+        if self.clocks > self.speed {
+            self.clocks = self.speed;
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
