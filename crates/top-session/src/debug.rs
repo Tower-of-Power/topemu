@@ -31,6 +31,7 @@ pub(crate) mod lynx_audio;
 pub(crate) mod lynx_buffers;
 pub(crate) mod lynx_cpu;
 pub(crate) mod lynx_events;
+pub(crate) mod lynx_export;
 pub(crate) mod lynx_memory;
 pub(crate) mod lynx_mikey;
 mod lynx_scb;

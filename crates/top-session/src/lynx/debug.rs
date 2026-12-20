@@ -51,6 +51,22 @@ impl LynxSession {
         self.system.lynx_config().model == LynxModel::LynxII
     }
 
+    /// Export the mounted Lynx media as ca65 source using retained CDL coverage.
+    ///
+    /// # Errors
+    /// Returns `Refused` during an integrity claim, `Unavailable` without CDL,
+    /// or `InvalidTarget` if the media or coverage cannot be exported.
+    pub fn cdl_export_source(&self) -> Result<String, DebugError> {
+        self.allow_mutation()?;
+        let debugger = self.debugger.as_ref().ok_or(DebugError::Unavailable)?;
+        self.export_container.export_source(
+            &self.system,
+            &debugger.obs,
+            m65sc02::Profile::from_lynx_ii(self.lynx_ii()),
+            &self.symbols,
+        )
+    }
+
     fn allocate_rule_id(&mut self) -> Result<RuleId, DebugError> {
         let id = self.next_rule_id;
         if id >= INTERNAL_TIMER0_RETIME_ID {
@@ -1732,6 +1748,10 @@ impl Probe for LynxSession {
             .clear_cdl()
     }
 
+    fn cdl_export_source(&self) -> Result<String, DebugError> {
+        LynxSession::cdl_export_source(self)
+    }
+
     fn trace_cpus(&self) -> TraceCpuMask {
         api::CPU_MASK
     }
@@ -2241,5 +2261,25 @@ mod mikey_tests {
                 .contains(LynxCollectorFlags::BUS_TRACE)
         );
         assert!(session.lynx_mikey_panels().unwrap().history.is_some());
+    }
+
+    #[test]
+    fn lynx_cdl_export_refuses_an_active_integrity_claim() {
+        let mut session = fixture();
+        session
+            .set_cdl_logging(Some(CdlConfig {
+                cpus: api::CPU_MASK,
+            }))
+            .unwrap();
+        assert!(session.cdl_export_source().is_ok());
+        for claim in [
+            IntegrityClaim::Hardcore,
+            IntegrityClaim::Ranked,
+            IntegrityClaim::Verify,
+        ] {
+            session.enter_test_claim(claim);
+            assert_eq!(Probe::cdl_export_source(&session), Err(DebugError::Refused));
+            session.leave_integrity_claim();
+        }
     }
 }
