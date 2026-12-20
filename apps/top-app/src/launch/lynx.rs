@@ -76,7 +76,10 @@ impl LynxStart {
                 "Atari Lynx boot ROM".into(),
                 format!("SHA-1 {sha1}"),
             ),
-            (None, None) => crate::diagnostic_log::Firmware::None,
+            (None, None) => crate::diagnostic_log::Firmware::Known(
+                "Atari Lynx boot ROM".into(),
+                "Unavailable".into(),
+            ),
         }
     }
 
