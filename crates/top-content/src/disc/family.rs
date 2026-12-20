@@ -108,6 +108,9 @@ impl DiscCandidates {
     /// Construct a canonical candidate set from any slice of disc families.
     ///
     /// Canonicalizes order to `[Sega, NeoGeoCd, Tdo]` and removes duplicates.
+    ///
+    /// # Panics
+    /// Never panics: internal indexing is bounded by `i < families.len()`.
     #[must_use]
     pub const fn from_slice(families: &[DiscFamily]) -> Self {
         let mut sega = false;
@@ -126,6 +129,9 @@ impl DiscCandidates {
     }
 
     /// Construct a canonical candidate set from two disc families.
+    ///
+    /// Duplicate families are deduplicated and ordered canonically
+    /// (`[Sega, NeoGeoCd, Tdo]`), matching [`Self::from_slice`].
     #[must_use]
     pub const fn pair(a: DiscFamily, b: DiscFamily) -> Self {
         Self::from_flags(
@@ -183,6 +189,9 @@ impl DiscCandidates {
     }
 
     /// Active candidates in canonical order (`[Sega, NeoGeoCd, Tdo]`).
+    ///
+    /// # Panics
+    /// Never panics: internal slice bounds are invariant-bounded by `len <= 3`.
     #[must_use]
     pub fn as_slice(&self) -> &[DiscFamily] {
         match self.len {
@@ -211,6 +220,9 @@ impl DiscCandidates {
     }
 
     /// Returns `true` when `family` is present in this candidate set.
+    ///
+    /// # Panics
+    /// Never panics: internal indexing is bounded by `i < self.len <= 3`.
     #[must_use]
     pub const fn contains(self, family: DiscFamily) -> bool {
         let mut i = 0;

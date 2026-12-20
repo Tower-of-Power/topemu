@@ -449,6 +449,10 @@ pub enum OperaDiagnostic {
         avatar_block: u32,
     },
     /// Multiple plausible Opera labels disagreed on volume or root geometry.
+    ///
+    /// When no valid primary label exists and two backup labels disagree,
+    /// `primary_lba` holds the first accepted label's LBA and `backup_lba`
+    /// holds the second.
     ConflictingLabels { primary_lba: u32, backup_lba: u32 },
 }
 
@@ -895,6 +899,11 @@ pub fn escape_name(bytes: &[u8]) -> String {
 /// # Errors
 /// Returns a structured [`OperaDiagnostic`] when the header magic, version,
 /// block geometry, volume bounds, or active root avatars are invalid.
+///
+/// # Panics
+/// Never panics: all slice accesses are guarded by the `VOLUME_LABEL_BYTES`
+/// (`0x84`) length check, and `root_block_size / block_size` is guarded by
+/// `block_size == DEVICE_BLOCK_LEN` (`2048`).
 pub fn parse_volume_label(
     sector: &[u8],
     lba: u32,
