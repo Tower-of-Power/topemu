@@ -24,6 +24,8 @@ const DEFAULT: DebugRequest<'static> = DebugRequest {
     step: false,
     apu_pcs: &[],
     apu_step: false,
+    nec_pcs: &[],
+    nec_step: false,
     resume: None,
 };
 

@@ -440,4 +440,18 @@ impl top_core::snes::DebugObserver for SharedObserver<'_> {
             obs.apu_reset(at);
         }
     }
+
+    fn nec_execute(&self, pc: u16) -> bool {
+        match &self.0 {
+            Target::Md(_) => false,
+            Target::Snes(obs) => obs.nec_execute(pc),
+        }
+    }
+
+    fn nec_retired(&mut self, at: Time, pc: u16, regs: top_core::snes::NecRegisters) -> bool {
+        match &mut self.0 {
+            Target::Md(_) => false,
+            Target::Snes(obs) => obs.nec_retired(at, pc, regs),
+        }
+    }
 }

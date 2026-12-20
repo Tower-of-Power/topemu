@@ -32,13 +32,14 @@ use top_host_api::{
     SourceView, StepUnit, StopDetail, StopReason, TraceConfig, TraceCpuMask, TraceEntry,
     TraceLogView, TraceRegisters, TranscriptView, WriterOrigin,
     snes::{
-        ARAM, CGRAM, CPU, CPU_MASK, DEBUGGER, DSP, HDMA_CHANNELS, LOGICAL, MDMA_CHANNELS, OAM,
-        PPU_PORTS, ROM, SDSP, SMP, SMP_LOGICAL, SMP_MASK, SRAM, VRAM, WRAM,
+        ARAM, CGRAM, CPU, CPU_MASK, DEBUGGER, DSP, HDMA_CHANNELS, LOGICAL, MDMA_CHANNELS,
+        NEC_DATA_ROM, NEC_DRAM, NEC_DSP, NEC_PRAM, OAM, PPU_PORTS, ROM, SDSP, SMP, SMP_LOGICAL,
+        SMP_MASK, SRAM, VRAM, WRAM,
     },
 };
 use top_probe::snes::{
-    BusObserver, Decoded, decode_spc, decode_with_flags, matches_access, matches_execute,
-    matches_spc_access,
+    BusObserver, Decoded, decode_nec, decode_spc, decode_with_flags, matches_access,
+    matches_execute, matches_spc_access,
 };
 use top_probe::snes_symbols::SnesSymbols;
 
@@ -448,6 +449,27 @@ impl SnesDebugSession {
         {
             apu_pcs.push(pc);
         }
+        let mut nec_pcs: Vec<u16> = self
+            .rules
+            .values()
+            .filter_map(|rule| match rule.selector {
+                RuleSelector::Instruction { pc } if rule.source == NEC_DSP => {
+                    u16::try_from(pc).ok()
+                }
+                _ => None,
+            })
+            .collect();
+        if let Some((
+            _,
+            Step {
+                kind: StepKind::RunTo(NEC_DSP, pc),
+                ..
+            },
+        )) = self.step
+            && let Ok(pc) = u16::try_from(pc)
+        {
+            nec_pcs.push(pc);
+        }
         let has_smp_data_watch = self.rules.values().any(|rule| {
             rule.source == SMP
                 && matches!(
@@ -468,6 +490,10 @@ impl SnesDebugSession {
             apu_step: self
                 .step
                 .is_some_and(|(_, step)| matches!(step.kind, StepKind::Into(SMP))),
+            nec_pcs: &nec_pcs,
+            nec_step: self
+                .step
+                .is_some_and(|(_, step)| matches!(step.kind, StepKind::Into(NEC_DSP))),
             resume: self.resume,
             ..DebugRequest::default()
         };
@@ -606,6 +632,11 @@ impl SnesDebugSession {
                 stop.reasons.apu_pc.map(u32::from),
                 stop.reasons.apu_instruction_retired,
             ),
+            (
+                NEC_DSP,
+                stop.reasons.nec_pc.map(u32::from),
+                stop.reasons.nec_instruction_retired,
+            ),
         ] {
             if let Some(pc) = pc {
                 for (&id, rule) in &self.rules {
@@ -720,23 +751,27 @@ impl SnesDebugSession {
         match master {
             CPU => decode_with_flags(&self.system, pc, self.effective_width_flags(pc)),
             SMP => decode_spc(&self.system, pc),
+            NEC_DSP => decode_nec(&self.system, pc),
             _ => None,
         }
     }
 
-    fn validate_rule(rule: &Rule) -> Result<(), DebugError> {
-        if !matches!(rule.source, CPU | SMP) {
-            return Err(DebugError::InvalidTarget);
-        }
-        let max_addr: u64 = if rule.source == CPU {
-            0xff_ffff
-        } else {
-            0xffff
-        };
-        let expected_space = if rule.source == CPU {
-            AccessSpace::Architectural(LOGICAL)
-        } else {
-            AccessSpace::Architectural(SMP_LOGICAL)
+    fn validate_rule(&self, rule: &Rule) -> Result<(), DebugError> {
+        let (max_addr, expected_space, allow_data_watch) = match rule.source {
+            CPU => (0xff_ffff_u64, AccessSpace::Architectural(LOGICAL), true),
+            SMP => (0xffff_u64, AccessSpace::Architectural(SMP_LOGICAL), true),
+            NEC_DSP => {
+                let variant = self
+                    .system
+                    .snes_nec_variant()
+                    .ok_or(DebugError::InvalidTarget)?;
+                (
+                    u64::from(variant.prog_mask()),
+                    AccessSpace::Architectural(NEC_PRAM),
+                    false,
+                )
+            }
+            _ => return Err(DebugError::InvalidTarget),
         };
         match &rule.selector {
             RuleSelector::Instruction { pc } => {
@@ -763,9 +798,10 @@ impl SnesDebugSession {
                 }
                 let ok = match kind {
                     AccessKind::Execute => *lanes == 0 && value.is_none(),
-                    AccessKind::Read | AccessKind::Write => {
+                    AccessKind::Read | AccessKind::Write if allow_data_watch => {
                         *lanes == 1 && value.is_none_or(|v| v <= 0xff)
                     }
+                    AccessKind::Read | AccessKind::Write => return Err(DebugError::Unsupported),
                 };
                 if ok {
                     Ok(())
@@ -827,6 +863,20 @@ impl DebugObserver for SnesObserver<'_> {
     fn apu_execute(&self, pc: u16) -> bool {
         self.rules.values().any(|rule| {
             rule.source == SMP
+                && matches!(
+                    &rule.selector,
+                    RuleSelector::Access {
+                        addresses,
+                        kind: AccessKind::Execute,
+                        ..
+                    } if matches_execute(u32::from(pc), addresses)
+                )
+        })
+    }
+
+    fn nec_execute(&self, pc: u16) -> bool {
+        self.rules.values().any(|rule| {
+            rule.source == NEC_DSP
                 && matches!(
                     &rule.selector,
                     RuleSelector::Access {
@@ -1329,7 +1379,7 @@ impl Probe for SnesDebugSession {
     }
 
     fn cpus(&self) -> &[DebugCpu] {
-        const CPUS: [DebugCpu; 2] = [
+        const BASE_CPUS: [DebugCpu; 2] = [
             DebugCpu {
                 source: CPU,
                 name: "S-CPU",
@@ -1345,11 +1395,26 @@ impl Probe for SnesDebugSession {
                 ram_start: 0,
             },
         ];
-        &CPUS
+        const NEC_CPUS: [DebugCpu; 3] = [
+            BASE_CPUS[0],
+            BASE_CPUS[1],
+            DebugCpu {
+                source: NEC_DSP,
+                name: "NEC DSP",
+                address_digits: 4,
+                space: NEC_PRAM,
+                ram_start: 0,
+            },
+        ];
+        if self.system.snes_has_nec_dsp() {
+            &NEC_CPUS
+        } else {
+            &BASE_CPUS
+        }
     }
 
     fn sources(&self) -> &[(SourceId, &'static str)] {
-        &[
+        const BASE: [(SourceId, &str); 20] = [
             (CPU, "S-CPU"),
             (SMP, "SPC700"),
             (MDMA_CHANNELS[0], "DMA 0"),
@@ -1370,11 +1435,39 @@ impl Probe for SnesDebugSession {
             (HDMA_CHANNELS[7], "HDMA 7"),
             (DEBUGGER, "Debugger"),
             (SDSP, "S-DSP"),
-        ]
+        ];
+        const WITH_NEC: [(SourceId, &str); 21] = [
+            (CPU, "S-CPU"),
+            (SMP, "SPC700"),
+            (MDMA_CHANNELS[0], "DMA 0"),
+            (MDMA_CHANNELS[1], "DMA 1"),
+            (MDMA_CHANNELS[2], "DMA 2"),
+            (MDMA_CHANNELS[3], "DMA 3"),
+            (MDMA_CHANNELS[4], "DMA 4"),
+            (MDMA_CHANNELS[5], "DMA 5"),
+            (MDMA_CHANNELS[6], "DMA 6"),
+            (MDMA_CHANNELS[7], "DMA 7"),
+            (HDMA_CHANNELS[0], "HDMA 0"),
+            (HDMA_CHANNELS[1], "HDMA 1"),
+            (HDMA_CHANNELS[2], "HDMA 2"),
+            (HDMA_CHANNELS[3], "HDMA 3"),
+            (HDMA_CHANNELS[4], "HDMA 4"),
+            (HDMA_CHANNELS[5], "HDMA 5"),
+            (HDMA_CHANNELS[6], "HDMA 6"),
+            (HDMA_CHANNELS[7], "HDMA 7"),
+            (DEBUGGER, "Debugger"),
+            (SDSP, "S-DSP"),
+            (NEC_DSP, "NEC DSP"),
+        ];
+        if self.system.snes_has_nec_dsp() {
+            &WITH_NEC
+        } else {
+            &BASE
+        }
     }
 
     fn address_spaces(&self) -> &[(AddressSpace, &'static str)] {
-        &[
+        const BASE: [(AddressSpace, &str); 11] = [
             (LOGICAL, "S-CPU"),
             (WRAM, "WRAM"),
             (SRAM, "SRAM"),
@@ -1386,7 +1479,28 @@ impl Probe for SnesDebugSession {
             (CGRAM, "CGRAM"),
             (OAM, "OAM"),
             (PPU_PORTS, "PPU last write strobes"),
-        ]
+        ];
+        const WITH_NEC: [(AddressSpace, &str); 14] = [
+            (LOGICAL, "S-CPU"),
+            (WRAM, "WRAM"),
+            (SRAM, "SRAM"),
+            (ROM, "ROM"),
+            (ARAM, "ARAM (physical)"),
+            (SMP_LOGICAL, "SPC700 (logical)"),
+            (DSP, "S-DSP registers"),
+            (VRAM, "VRAM"),
+            (CGRAM, "CGRAM"),
+            (OAM, "OAM"),
+            (PPU_PORTS, "PPU last write strobes"),
+            (NEC_PRAM, "NEC DSP Program ROM"),
+            (NEC_DRAM, "NEC DSP Data RAM"),
+            (NEC_DATA_ROM, "NEC DSP Data ROM"),
+        ];
+        if self.system.snes_has_nec_dsp() {
+            &WITH_NEC
+        } else {
+            &BASE
+        }
     }
 
     fn editable_spaces(&self) -> Vec<AddressSpace> {
@@ -1401,6 +1515,18 @@ impl Probe for SnesDebugSession {
             SMP_LOGICAL => Some(0x1_0000),
             DSP => Some(128),
             PPU_PORTS => Some(0x34),
+            NEC_PRAM => self
+                .system
+                .snes_nec_prog_rom()
+                .and_then(|bytes| u64::try_from(bytes.len()).ok()),
+            NEC_DRAM => self
+                .system
+                .snes_nec_dram()
+                .and_then(|bytes| u64::try_from(bytes.len()).ok()),
+            NEC_DATA_ROM => self
+                .system
+                .snes_nec_data_rom()
+                .and_then(|bytes| u64::try_from(bytes.len()).ok()),
             _ => u64::try_from(self.system.snes_memory(memory(space)?).len()).ok(),
         }
     }
@@ -1419,6 +1545,7 @@ impl Probe for SnesDebugSession {
         let pc = match master {
             CPU => self.system.snes_pc(),
             SMP => u32::from(self.system.snes_spc_pc()),
+            NEC_DSP => u32::from(self.system.snes_nec_pc().ok_or(DebugError::InvalidTarget)?),
             _ => return Err(DebugError::InvalidTarget),
         };
         let row = self
@@ -1438,7 +1565,9 @@ impl Probe for SnesDebugSession {
         mut pc: u32,
         rows: usize,
     ) -> Result<Vec<ListingLine>, DebugError> {
-        if !matches!(master, CPU | SMP) || rows > 4096 {
+        let valid_master =
+            matches!(master, CPU | SMP) || (master == NEC_DSP && self.system.snes_has_nec_dsp());
+        if !valid_master || rows > 4096 {
             return Err(DebugError::InvalidTarget);
         }
         (0..rows)
@@ -1470,6 +1599,9 @@ impl Probe for SnesDebugSession {
                 .system
                 .snes_spc_disassemble_bytes(u16::try_from(pc).ok()?, bytes)
                 .map(|(_, text)| text),
+            NEC_DSP => self
+                .system
+                .snes_nec_disassemble_bytes(u16::try_from(pc).ok()?, bytes),
             _ => None,
         }
     }
@@ -1496,6 +1628,40 @@ impl Probe for SnesDebugSession {
     }
 
     fn registers(&self, master: SourceId) -> Result<Vec<Register>, DebugError> {
+        if master == NEC_DSP {
+            let reg = self
+                .system
+                .snes_nec_registers()
+                .ok_or(DebugError::InvalidTarget)?;
+            let variant = self
+                .system
+                .snes_nec_variant()
+                .ok_or(DebugError::InvalidTarget)?;
+            let sp_bits = if variant.stack_depth() == 8 { 3 } else { 2 };
+            return Ok([
+                ("PC", u64::from(reg.pc), variant.pc_bits()),
+                ("A", u64::from(reg.a), 16),
+                ("B", u64::from(reg.b), 16),
+                ("FA", u64::from(reg.flags_a.bits()), 6),
+                ("FB", u64::from(reg.flags_b.bits()), 6),
+                ("K", u64::from(reg.k), 16),
+                ("L", u64::from(reg.l), 16),
+                ("M", u64::from(reg.m), 16),
+                ("N", u64::from(reg.n), 16),
+                ("TR", u64::from(reg.tr), 16),
+                ("TRB", u64::from(reg.trb), 16),
+                ("DP", u64::from(reg.dp), 16),
+                ("RP", u64::from(reg.rp), 16),
+                ("DR", u64::from(reg.dr), 16),
+                ("SR", u64::from(reg.sr), 16),
+                ("SI", u64::from(reg.si), 16),
+                ("SO", u64::from(reg.so), 16),
+                ("SP", u64::from(reg.sp), sp_bits),
+            ]
+            .into_iter()
+            .map(|(name, value, bits)| Register { name, value, bits })
+            .collect());
+        }
         if master == SMP {
             let reg = self.system.snes_spc_registers();
             return Ok([
@@ -1571,6 +1737,27 @@ impl Probe for SnesDebugSession {
                     .system
                     .snes_dsp_peek(u8::try_from(addr).map_err(|_| DebugError::InvalidTarget)?);
             }
+        } else if space == NEC_PRAM {
+            let bytes = self
+                .system
+                .snes_nec_prog_rom()
+                .and_then(|slice| slice.get(address..end))
+                .ok_or(DebugError::InvalidTarget)?;
+            out.copy_from_slice(bytes);
+        } else if space == NEC_DRAM {
+            let bytes = self
+                .system
+                .snes_nec_dram()
+                .and_then(|slice| slice.get(address..end))
+                .ok_or(DebugError::InvalidTarget)?;
+            out.copy_from_slice(bytes);
+        } else if space == NEC_DATA_ROM {
+            let bytes = self
+                .system
+                .snes_nec_data_rom()
+                .and_then(|slice| slice.get(address..end))
+                .ok_or(DebugError::InvalidTarget)?;
+            out.copy_from_slice(bytes);
         } else if space == LOGICAL && end <= 0x100_0000 {
             let start = u32::try_from(address).map_err(|_| DebugError::InvalidTarget)?;
             for (addr, byte) in (start..).zip(out) {
@@ -1586,14 +1773,14 @@ impl Probe for SnesDebugSession {
     }
 
     fn set_rule(&mut self, rule: Rule) -> Result<RuleId, DebugError> {
-        Self::validate_rule(&rule)?;
+        self.validate_rule(&rule)?;
         let id = self.allocate()?;
         self.rules.insert(id, rule);
         Ok(id)
     }
 
     fn replace_rule(&mut self, id: RuleId, rule: Rule) -> Result<RuleId, DebugError> {
-        Self::validate_rule(&rule)?;
+        self.validate_rule(&rule)?;
         if !self.rules.contains_key(&id) {
             return Err(DebugError::UnknownRule);
         }
@@ -1629,9 +1816,22 @@ impl Probe for SnesDebugSession {
             StepUnit::Instruction { master } if matches!(master, CPU | SMP) => {
                 StepKind::Into(master)
             }
+            StepUnit::Instruction { master: NEC_DSP } if self.system.snes_has_nec_dsp() => {
+                StepKind::Into(NEC_DSP)
+            }
             StepUnit::RunTo { master: CPU, pc } if pc <= 0xff_ffff => StepKind::RunTo(CPU, pc),
             StepUnit::RunTo { master: SMP, pc } if u16::try_from(pc).is_ok() => {
                 StepKind::RunTo(SMP, pc)
+            }
+            StepUnit::RunTo {
+                master: NEC_DSP,
+                pc,
+            } if self
+                .system
+                .snes_nec_variant()
+                .is_some_and(|variant| pc <= u32::from(variant.prog_mask())) =>
+            {
+                StepKind::RunTo(NEC_DSP, pc)
             }
             StepUnit::Over { master: CPU } => {
                 if self.system.snes_at_instruction_start()

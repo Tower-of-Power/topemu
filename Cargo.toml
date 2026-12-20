@@ -70,6 +70,7 @@ members = [
     "crates/top-dspp",
     "crates/top-sdsp",
     "crates/top-spc700",
+    "crates/top-upd77c25",
     "crates/top-svp",
     "crates/top-sh7604",
     "crates/top-sh2-reference",

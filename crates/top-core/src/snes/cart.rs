@@ -318,7 +318,7 @@
 //!   a supported chip combination.
 
 use alloc::boxed::Box;
-pub use top_cart::snes::Mapper;
+pub use top_cart::snes::{Mapper, NecBusMap, NecBusTarget};
 use top_state::{MemBlock, MemClass, MemId};
 
 /// Resolved physical cartridge region selected by an A-bus address.
@@ -332,12 +332,22 @@ pub(super) struct Cartridge {
     pub(super) rom: Box<[u8]>,
     pub(super) sram: MemBlock,
     pub(super) mapper: Mapper,
+    pub(super) nec_bus: Option<NecBusMap>,
     /// Session-side Game Genie ROM read patches (never serialized).
     pub(super) cheats: top_cheats::Patches,
 }
 
 impl Cartridge {
     pub(super) fn new(mapper: Mapper, rom: Box<[u8]>, sram: usize) -> Self {
+        Self::new_with_nec(mapper, rom, sram, None)
+    }
+
+    pub(super) fn new_with_nec(
+        mapper: Mapper,
+        rom: Box<[u8]>,
+        sram: usize,
+        nec_bus: Option<NecBusMap>,
+    ) -> Self {
         Self {
             rom,
             sram: MemBlock::new(
@@ -349,8 +359,14 @@ impl Cartridge {
                 sram,
             ),
             mapper,
+            nec_bus,
             cheats: top_cheats::Patches::new(),
         }
+    }
+
+    #[must_use]
+    pub(super) fn nec_target(&self, address: u32) -> Option<NecBusTarget> {
+        self.nec_bus.and_then(|bus| bus.decode(address))
     }
 
     pub(super) fn select(&self, address: u32) -> Option<Select> {
@@ -362,20 +378,27 @@ impl Cartridge {
         if matches!(bank, 0x7e | 0x7f) {
             return None;
         }
-        let sram = match self.mapper {
-            Mapper::LoRom { full_sram, .. } if bank & 0x7f >= 0x70 && (!upper || full_sram) => {
-                let stride = if full_sram { 0x10000 } else { 0x8000 };
-                Some((bank & 0x0f) * stride + offset)
+        if self.nec_target(address).is_some() {
+            return None;
+        }
+        let sram = if matches!(self.nec_bus, Some(NecBusMap::Seta)) {
+            None
+        } else {
+            match self.mapper {
+                Mapper::LoRom { full_sram, .. } if bank & 0x7f >= 0x70 && (!upper || full_sram) => {
+                    let stride = if full_sram { 0x10000 } else { 0x8000 };
+                    Some((bank & 0x0f) * stride + offset)
+                }
+                Mapper::HiRom if bank & 0x60 == 0x20 && (0x6000..0x8000).contains(&offset) => {
+                    Some((bank & 0x1f) * 0x2000 + (offset & 0x1fff))
+                }
+                Mapper::ExHiRom
+                    if (0x80..0xc0).contains(&bank) && (0x6000..0x8000).contains(&offset) =>
+                {
+                    Some((bank & 0x3f) * 0x2000 + (offset & 0x1fff))
+                }
+                _ => None,
             }
-            Mapper::HiRom if bank & 0x60 == 0x20 && (0x6000..0x8000).contains(&offset) => {
-                Some((bank & 0x1f) * 0x2000 + (offset & 0x1fff))
-            }
-            Mapper::ExHiRom
-                if (0x80..0xc0).contains(&bank) && (0x6000..0x8000).contains(&offset) =>
-            {
-                Some((bank & 0x3f) * 0x2000 + (offset & 0x1fff))
-            }
-            _ => None,
         };
         if let Some(raw) = sram.filter(|_| !self.sram.is_empty()) {
             return Some(Select::Sram(raw & (self.sram.len() - 1)));
