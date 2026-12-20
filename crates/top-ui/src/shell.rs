@@ -927,10 +927,9 @@ impl Shell {
         if shortcuts_available && self.refresh_pressed(ui, &model) {
             output.commands.push(ShellCommand::RefreshLibrary);
         }
+        let debugger_open = workspace.is_some() && !model.fullscreen;
         if in_front.is_some() && model.quick_menu.is_none() && shortcuts_available {
-            for action in
-                self.pressed_hotkeys(ui, workspace.is_some() && !model.fullscreen, model.audience)
-            {
+            for action in self.pressed_hotkeys(ui, debugger_open, model.audience, false) {
                 match action {
                     Hotkey::RewindHold => self.rewind_key = model.status.rewind_supported(),
                     Hotkey::FastForwardHold => self.fast_forward_key = true,
@@ -942,6 +941,15 @@ impl Shell {
             self.give_keyboard_to_game(ui, model.fullscreen);
         } else {
             self.release_playback_keys();
+            // Fullscreen is the window's, not the session's: it still
+            // toggles with no game in front (UX-A4), so Back to library
+            // from fullscreen never traps the player there.
+            if model.quick_menu.is_none() && shortcuts_available {
+                let toggles = self.pressed_hotkeys(ui, debugger_open, model.audience, true);
+                if !toggles.is_empty() {
+                    output.commands.push(ShellCommand::ToggleFullscreen);
+                }
+            }
         }
         output.rewind_held = self.rewind_key;
         output.fast_forward_held = self.fast_forward_key;
@@ -1107,21 +1115,25 @@ impl Shell {
         let guide = crate::pad::pad_actions(ui.ctx()).iter().any(|event| {
             event.pressed && !event.repeat && event.action == crate::pad::PadAction::QuickMenu
         });
-        let escape = ui.input(|input| {
-            input.focused
-                && input.events.iter().any(|event| {
-                    matches!(
-                        event,
-                        egui::Event::Key {
-                            key: egui::Key::Escape,
-                            pressed: true,
-                            repeat: false,
-                            modifiers,
-                            ..
-                        } if modifiers.is_none()
-                    )
-                })
-        });
+        // The emulated computer's keyboard types Escape into the guest;
+        // Guide stays the way out there.
+        let guest_keyboard = self.md_keyboard && self.sc_capture == Some(true);
+        let escape = !guest_keyboard
+            && ui.input(|input| {
+                input.focused
+                    && input.events.iter().any(|event| {
+                        matches!(
+                            event,
+                            egui::Event::Key {
+                                key: egui::Key::Escape,
+                                pressed: true,
+                                repeat: false,
+                                modifiers,
+                                ..
+                            } if modifiers.is_none()
+                        )
+                    })
+            });
         if !guide && !escape {
             return;
         }
@@ -1572,10 +1584,22 @@ impl Shell {
         });
     }
 
-    fn pressed_hotkeys(&self, ui: &Ui, debugger_open: bool, audience: Audience) -> Vec<Hotkey> {
+    /// The hotkeys pressed this pass, consumed. `window_only` keeps just
+    /// [`Hotkey::Fullscreen`] (the one action without a game in front) and
+    /// leaves every other key alone.
+    fn pressed_hotkeys(
+        &self,
+        ui: &Ui,
+        debugger_open: bool,
+        audience: Audience,
+        window_only: bool,
+    ) -> Vec<Hotkey> {
         ui.input_mut(|input| {
             let mut actions = Vec::new();
-            if !input.focused || (self.md_keyboard && self.sc_capture == Some(true)) {
+            // The emulated keyboard owns every key, but only while its game
+            // is in front.
+            let guest_keyboard = !window_only && self.md_keyboard && self.sc_capture == Some(true);
+            if !input.focused || guest_keyboard {
                 return actions;
             }
             input.events.retain(|event| {
@@ -1624,6 +1648,9 @@ impl Shell {
                 let Some(action) = bound.or_else(alias) else {
                     return true;
                 };
+                if window_only && action != Hotkey::Fullscreen {
+                    return true;
+                }
                 if !repeat || matches!(action, Hotkey::VolumeUp | Hotkey::VolumeDown) {
                     actions.push(action);
                 }

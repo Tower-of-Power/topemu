@@ -345,6 +345,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             || self.xband_prompt.is_some()
             || self.mdplus_prompt.is_some()
             || self.mdplus_failure.is_some()
+            || self.mdplus_import.is_some()
             || self.neogeo_manager.is_open()
             || self.achievements.reset_prompt.is_some()
     }

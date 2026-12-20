@@ -4489,3 +4489,32 @@ fn reset_is_unbound_and_fullscreen_is_f11_or_alt_enter() {
         [ShellCommand::Screenshot]
     );
 }
+
+#[test]
+fn fullscreen_keys_still_work_with_the_game_behind_the_library() {
+    let mut script = UiScript::default();
+    let mut model = running(&EMPTY);
+    model.game.as_mut().unwrap().paused = true;
+    model.background = Some("Aurora Circuit");
+    model.fullscreen = true;
+    script.frame(model, []);
+    script.frame(model, []);
+    assert_eq!(
+        script.press(model, Key::F11).output.commands,
+        [ShellCommand::ToggleFullscreen],
+        "Back to library from fullscreen must not trap the player"
+    );
+    let alt = |pressed| UiEvent::Key {
+        key: Key::Enter,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers: Modifiers::ALT,
+    };
+    assert_eq!(
+        script.frame(model, [alt(true), alt(false)]).output.commands,
+        [ShellCommand::ToggleFullscreen]
+    );
+    // The session's own keys stay with the game.
+    assert!(script.press(model, Key::P).output.commands.is_empty());
+}

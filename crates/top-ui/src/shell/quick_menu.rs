@@ -211,6 +211,8 @@ impl QuickMenu {
                     .request_repaint_after(std::time::Duration::from_millis(16));
                 return None;
             }
+            // A window above the menu owns the pointer as well as the keys.
+            let moved = interactive && ui.input(|input| input.pointer.delta() != egui::Vec2::ZERO);
             let mut responses = Vec::with_capacity(QuickMenuItem::ALL.len());
             for item in QuickMenuItem::ALL {
                 let index = item.index();
@@ -226,11 +228,10 @@ impl QuickMenu {
                 if selected {
                     design::focus_ring_at(ui, response.rect, radius::MD);
                 }
-                let moved = ui.input(|input| input.pointer.delta() != egui::Vec2::ZERO);
                 if response.hovered() && moved && enabled[index] {
                     self.selected = index;
                 }
-                if response.clicked() {
+                if interactive && response.clicked() {
                     self.selected = index;
                     chosen = Some(item);
                 }
