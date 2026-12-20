@@ -220,6 +220,18 @@ fn focus_switches_on_one_sample_grid_and_empty_focus_is_silent() {
 
 #[test]
 fn occupied_audio_focus_matches_each_seats_canonical_pcm() {
+    #[derive(Default)]
+    struct AudioBySeat([Audio; 4]);
+    impl GbQuadOutput for AudioBySeat {
+        fn pcm(&mut self, seat: GbQuadSeat, batch: top_core::av::PcmBatch<'_>) {
+            let buffer = &mut self.0[seat as usize];
+            if buffer.frames.is_empty() {
+                buffer.first = batch.first;
+            }
+            buffer.frames.extend_from_slice(batch.frames);
+        }
+    }
+
     let seats = || {
         GbQuadSeat::ALL.map(|seat_id| {
             Some(seat(
@@ -267,18 +279,6 @@ fn occupied_audio_focus_matches_each_seats_canonical_pcm() {
     let mut reference =
         System::<GbQuad>::gb_quad_from_seats(seats(), Dmg07Options::default(), NonZeroU64::MIN)
             .unwrap();
-
-    #[derive(Default)]
-    struct AudioBySeat([Audio; 4]);
-    impl GbQuadOutput for AudioBySeat {
-        fn pcm(&mut self, seat: GbQuadSeat, batch: top_core::av::PcmBatch<'_>) {
-            let buffer = &mut self.0[seat as usize];
-            if buffer.frames.is_empty() {
-                buffer.first = batch.first;
-            }
-            buffer.frames.extend_from_slice(batch.frames);
-        }
-    }
 
     for focus in GbQuadSeat::ALL {
         let mut expected = AudioBySeat::default();

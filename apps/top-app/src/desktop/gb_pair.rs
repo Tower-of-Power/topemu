@@ -513,11 +513,12 @@ impl LinkDesk {
                     continue;
                 }
                 let mut connected = self.quad.cables[i];
-                let checkbox = column.checkbox(&mut connected, "Connected");
                 let checkbox = if seat == GbQuadSeat::A {
-                    checkbox.on_hover_text("Unplugging Seat A power-cycles the DMG-07.")
+                    column
+                        .checkbox(&mut connected, "Connected (unplugging resets hub)")
+                        .on_hover_text("Unplugging Seat A power-cycles the DMG-07.")
                 } else {
-                    checkbox
+                    column.checkbox(&mut connected, "Connected")
                 };
                 if checkbox.changed()
                     && self.send_input(HostEventKind::Option {
@@ -536,7 +537,7 @@ impl LinkDesk {
                     "Arrows · Z / X · C / Enter",
                     "WASD · F / G · R / T",
                     "IJKL · N / M · U / O",
-                    "Numpad 8456 · 1 / 3 · 7 / 9",
+                    "Numpad 8246 · 1 / 3 · 7 / 9",
                 ][i];
                 column.label(format!("Controller {} · {keys}", i + 1));
             }

@@ -814,12 +814,14 @@ pub enum Dmg07Phase {
 }
 
 #[must_use]
+#[allow(clippy::cast_lossless, reason = "const fn integer widening")]
 pub const fn tx_byte_gap_ticks(rate: u8) -> u64 {
     14_781 + (rate >> 4) as u64 * 1_764
 }
 
 /// Transmission inter-packet gap for a payload of 1–4 bytes per seat.
 #[must_use]
+#[allow(clippy::cast_lossless, reason = "const fn integer widening")]
 pub const fn tx_packet_gap_ticks(rate: u8, size: u8) -> u64 {
     let size = if size == 0 {
         1
@@ -987,6 +989,7 @@ impl Dmg07Hub {
         }
     }
 
+    #[allow(clippy::cast_lossless, reason = "const fn integer widening")]
     const fn ping_gap(&self) -> u64 {
         if self.rate_configured {
             204_682 + (self.rate & 0x0f) as u64 * 16_777
