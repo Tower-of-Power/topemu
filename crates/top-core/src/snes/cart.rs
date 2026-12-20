@@ -319,7 +319,7 @@
 
 use super::chips::superfx::{self, Attachment, GsuBus};
 use alloc::boxed::Box;
-pub use top_cart::snes::{GsuRevision, Mapper};
+pub use top_cart::snes::{GsuRevision, Mapper, NecBusMap, NecBusTarget};
 use top_gsu::GsuScalars;
 use top_state::{MemBlock, MemClass, MemId};
 
@@ -334,6 +334,7 @@ pub(super) struct Cartridge {
     pub(super) rom: Box<[u8]>,
     pub(super) sram: MemBlock,
     pub(super) mapper: Mapper,
+    pub(super) nec_bus: Option<NecBusMap>,
     pub(super) gsu: Option<Attachment>,
     /// Session-side Game Genie ROM read patches (never serialized).
     pub(super) cheats: top_cheats::Patches,
@@ -341,6 +342,15 @@ pub(super) struct Cartridge {
 
 impl Cartridge {
     pub(super) fn new(mapper: Mapper, rom: Box<[u8]>, sram: usize) -> Self {
+        Self::new_with_nec(mapper, rom, sram, None)
+    }
+
+    pub(super) fn new_with_nec(
+        mapper: Mapper,
+        rom: Box<[u8]>,
+        sram: usize,
+        nec_bus: Option<NecBusMap>,
+    ) -> Self {
         Self {
             rom,
             sram: MemBlock::new(
@@ -359,12 +369,18 @@ impl Cartridge {
                 sram,
             ),
             mapper,
+            nec_bus,
             gsu: match mapper {
                 Mapper::SuperFx { revision, .. } => Some(Attachment::new(revision)),
                 Mapper::LoRom { .. } | Mapper::HiRom | Mapper::ExHiRom | Mapper::Sa1 { .. } => None,
             },
             cheats: top_cheats::Patches::new(),
         }
+    }
+
+    #[must_use]
+    pub(super) fn nec_target(&self, address: u32) -> Option<NecBusTarget> {
+        self.nec_bus.and_then(|bus| bus.decode(address))
     }
 
     pub(super) fn iram_is_battery(&self) -> bool {
@@ -385,7 +401,15 @@ impl Cartridge {
     }
 
     pub(super) fn select(&self, address: u32) -> Option<Select> {
-        select(self.mapper, self.rom.len(), self.sram.len(), address)
+        if self.nec_target(address).is_some() {
+            return None;
+        }
+        let ram_len = if matches!(self.nec_bus, Some(NecBusMap::Seta)) {
+            0
+        } else {
+            self.sram.len()
+        };
+        select(self.mapper, self.rom.len(), ram_len, address)
     }
 
     pub(super) fn gsu_bus(&self) -> Option<GsuBus<'_, &MemBlock, &MemBlock>> {

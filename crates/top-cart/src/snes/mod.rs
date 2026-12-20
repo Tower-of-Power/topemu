@@ -384,7 +384,19 @@
 //!   DSP revisions requires role evidence. Removing its data role fails
 //!   before construction. Bare `.bs` and `.st` require the named host.
 
+mod nec;
 mod resolve;
+#[cfg(any(feature = "board-exceptions", feature = "identify"))]
+pub use nec::verify_nec_firmware;
+pub use nec::{
+    CANONICAL_NEC_PAIRS, NecBoardSpec, NecBusMap, NecBusTarget, NecChip, NecContainerEncoding,
+    NecDataEncoding, NecFirmwareError, NecFirmwareInput, NecFirmwarePair, NecProgramEncoding,
+    NecRoleExpectation, NecRoleKind, PAIR_DSP1, PAIR_DSP1B, PAIR_DSP2, PAIR_DSP3, PAIR_DSP4,
+    PAIR_ST010, PAIR_ST011, UPD7725_DATA_BYTES, UPD7725_PADDED_PROG_BYTES, UPD7725_PROG_BYTES,
+    UPD7725_RAM_BYTES, UPD96050_DATA_BYTES, UPD96050_PADDED_PROG_BYTES, UPD96050_PROG_BYTES,
+    UPD96050_RAM_BYTES, VerifiedNecFirmware, container_split_bytes, normalize_data,
+    normalize_program, resolve_nec_revision, verify_nec_firmware_with_hasher,
+};
 pub use resolve::{
     BANK_64K, BLOCK_32K, BoardProfile, BoardTier, COPIER_HEADER_LEN, CopierHeaderKind,
     ExplicitLayout, HashBoardEntry, HeaderLocation, Interleave, InternalHeader,

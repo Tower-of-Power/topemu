@@ -7,8 +7,8 @@ use top_core::{
     ProbeEvent, System, Time,
     snes::{
         BusBeat, CpuCycleProposal, CpuDormant, CpuRegisters, CpuWidthFlags, DebugObserver,
-        PixelCode, SampleStems, Snes, SnesSample, Span, SpcCycle, SpcCycleRole, SpcHalt,
-        SpcRegisters,
+        NecRegisters, PixelCode, SampleStems, Snes, SnesSample, Span, SpcCycle, SpcCycleRole,
+        SpcHalt, SpcRegisters, nec_pack_program_word,
     },
 };
 
@@ -66,6 +66,26 @@ pub fn decode_spc(system: &System<Snes>, pc: u32) -> Option<Decoded> {
         pc: u32::from(pc),
         next: u32::from(pc.wrapping_add(u16::from(len))),
         bytes: bytes.get(..usize::from(len))?.to_vec(),
+        text,
+        target: None,
+    })
+}
+
+/// Decode one NEC DSP 24-bit instruction word at `pc`, wrapping by part width.
+#[must_use]
+pub fn decode_nec(system: &System<Snes>, pc: u32) -> Option<Decoded> {
+    let variant = system.snes_nec_variant()?;
+    let mask = variant.prog_mask();
+    let word_pc = u16::try_from(pc).ok()?;
+    if word_pc > mask {
+        return None;
+    }
+    let (word, text) = system.snes_nec_disassemble(word_pc)?;
+    let next = u32::from(word_pc.wrapping_add(1) & mask);
+    Some(Decoded {
+        pc: u32::from(word_pc),
+        next,
+        bytes: nec_pack_program_word(word).to_vec(),
         text,
         target: None,
     })
@@ -248,5 +268,13 @@ impl DebugObserver for BusObserver<'_, '_> {
 
     fn apu_reset(&mut self, at: Time) {
         self.debugger.apu_reset(at);
+    }
+
+    fn nec_execute(&self, pc: u16) -> bool {
+        self.debugger.nec_execute(pc)
+    }
+
+    fn nec_retired(&mut self, at: Time, pc: u16, regs: NecRegisters) -> bool {
+        self.debugger.nec_retired(at, pc, regs)
     }
 }

@@ -3,7 +3,7 @@
 
 use super::{
     BusBeat, FaultEvent, FaultProbe, Machine, Scalars, Snes, SnesSample, audio::AudioClock,
-    fault_probe::BoardBus,
+    chips::nec_dsp::instruction_budget, fault_probe::BoardBus,
 };
 use crate::{
     System,
@@ -131,6 +131,14 @@ pub trait DebugObserver {
     }
     /// Fired when the APU resets on a warm master reset edge.
     fn apu_reset(&mut self, _at: Time) {}
+    /// Pure pre-effect execute-range check for the NEC DSP (11/14-bit word PC).
+    fn nec_execute(&self, _pc: u16) -> bool {
+        false
+    }
+    /// Fired when a NEC DSP instruction retires. Returning `true` stops at this cut.
+    fn nec_retired(&mut self, _at: Time, _pc: u16, _regs: top_upd77c25::Registers) -> bool {
+        false
+    }
 }
 impl DebugObserver for () {}
 
@@ -269,6 +277,12 @@ impl DebugObserver for VideoObserver<'_> {
     fn apu_reset(&mut self, at: Time) {
         self.inner.apu_reset(at);
     }
+    fn nec_execute(&self, pc: u16) -> bool {
+        self.inner.nec_execute(pc)
+    }
+    fn nec_retired(&mut self, at: Time, pc: u16, regs: top_upd77c25::Registers) -> bool {
+        self.inner.nec_retired(at, pc, regs)
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -280,6 +294,8 @@ pub struct DebugRequest<'a> {
     pub step: bool,
     pub apu_pcs: &'a [u16],
     pub apu_step: bool,
+    pub nec_pcs: &'a [u16],
+    pub nec_step: bool,
     pub resume: Option<Resume>,
 }
 
@@ -290,6 +306,8 @@ pub struct StopReasons {
     pub sa1_pc: Option<u32>,
     pub gsu_pc: Option<u32>,
     pub apu_instruction_retired: Option<Time>,
+    pub nec_pc: Option<u16>,
+    pub nec_instruction_retired: Option<Time>,
     pub master: Option<Time>,
     pub apu: Option<Time>,
     pub instruction_retired: Option<Time>,
@@ -465,6 +483,55 @@ impl Machine {
             && next.h == 0
     }
 
+    fn advance_nec_to(
+        &mut self,
+        at: Time,
+        request: DebugRequest<'_>,
+        obs: &mut dyn DebugObserver,
+        suppress: &mut Option<(Time, u16)>,
+    ) -> Option<(StopReasons, bool)> {
+        let (Some(nec), Some(scalars)) = (&mut self.nec_dsp, &mut self.state.nec_dsp) else {
+            return None;
+        };
+        let budget = instruction_budget(self.board, scalars.chip, scalars.epoch_master, at)?;
+        let trace = obs.wants_trace();
+        let debugging = request.nec_step || !request.nec_pcs.is_empty() || trace;
+        while scalars.retired < budget {
+            if !debugging && nec.is_rqm_self_loop(&scalars.core, &self.cart.sram) {
+                scalars.retired = budget;
+                break;
+            }
+            let pc = scalars.core.pc;
+            if request.nec_pcs.contains(&pc) || obs.nec_execute(pc) {
+                if *suppress == Some((at, pc)) {
+                    *suppress = None;
+                } else {
+                    return Some((
+                        StopReasons {
+                            nec_pc: Some(pc),
+                            ..StopReasons::default()
+                        },
+                        true,
+                    ));
+                }
+            }
+            nec.step_one(&mut scalars.core, &mut self.cart.sram);
+            scalars.retired += 1;
+            *suppress = None;
+            let obs_stop = trace && obs.nec_retired(at, pc, scalars.core.registers());
+            if request.nec_step || obs_stop {
+                return Some((
+                    StopReasons {
+                        nec_instruction_retired: Some(at),
+                        ..StopReasons::default()
+                    },
+                    false,
+                ));
+            }
+        }
+        None
+    }
+
     // The loop groups both exact clock domains and ordered board phases at each shared instant.
     #[allow(clippy::too_many_lines)]
     fn run<H: Hooks>(
@@ -480,6 +547,9 @@ impl Machine {
         let audio = AudioClock::new(self.board);
         let trace = obs.wants_trace();
         let echo_writes = obs.wants_echo_writes();
+        let mut nec_suppress = request
+            .resume
+            .and_then(|resume| resume.reasons.nec_pc.map(|pc| (resume.cut, pc)));
         loop {
             let (at, master, apu) = self.deadline(grid);
             let order = grid.compare(at, target);
@@ -489,6 +559,15 @@ impl Machine {
             audio.publish(&mut self.state.mixer, at, false, &mut |sample| {
                 obs.pcm(sample)
             });
+            let resetting_now = master
+                && order == Some(Ordering::Less)
+                && self.state.reset == Some(self.state.master);
+            if !resetting_now
+                && let Some((nec_reasons, nec_pending)) =
+                    self.advance_nec_to(at, request, obs, &mut nec_suppress)
+            {
+                return (at, nec_reasons, nec_pending);
+            }
             let mut reasons = self.pending_reasons(master, apu, request, &*obs);
             if let Some(resume) = request.resume.filter(|resume| resume.cut == at) {
                 if reasons.master == resume.reasons.master {
@@ -718,6 +797,12 @@ impl Machine {
         audio.publish(&mut self.state.mixer, target, false, &mut |sample| {
             obs.pcm(sample)
         });
+        if target != SnesTimebase::TERMINAL
+            && let Some((nec_reasons, nec_pending)) =
+                self.advance_nec_to(target, request, obs, &mut nec_suppress)
+        {
+            return (target, nec_reasons, nec_pending);
+        }
         (target, StopReasons::default(), false)
     }
 }
@@ -811,9 +896,16 @@ impl System<Snes> {
         let Some(target) = grid.normalize(target) else {
             return StopOutcome::InvalidTarget;
         };
+        let max_nec_pc = self
+            .machine
+            .sys
+            .nec_dsp
+            .as_ref()
+            .map_or(0x3FFF, |nec| nec.variant().prog_mask());
         if !grid.compare(from, target).is_some_and(Ordering::is_le)
             || request.edges.iter().any(|edge| !grid.is_live(*edge))
             || request.pcs.iter().any(|&pc| pc > 0xff_ffff)
+            || request.nec_pcs.iter().any(|&pc| pc > max_nec_pc)
         {
             return StopOutcome::InvalidTarget;
         }

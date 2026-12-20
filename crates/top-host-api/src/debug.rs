@@ -2644,6 +2644,10 @@ pub mod snes {
     pub const SA1_LOGICAL: AddressSpace = AddressSpace(11);
     pub const SA1_IRAM: AddressSpace = AddressSpace(12);
     pub const SA1_BWRAM: AddressSpace = AddressSpace(13);
+    pub const NEC_DSP: SourceId = SourceId(21);
+    pub const NEC_PRAM: AddressSpace = AddressSpace(14);
+    pub const NEC_DRAM: AddressSpace = AddressSpace(15);
+    pub const NEC_DATA_ROM: AddressSpace = AddressSpace(16);
     pub const GSU: SourceId = SourceId(22);
     pub const GSU_LOGICAL: AddressSpace = AddressSpace(17);
     pub const GSU_CACHE: AddressSpace = AddressSpace(18);

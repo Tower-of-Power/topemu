@@ -5,14 +5,19 @@ use alloc::{string::String, vec::Vec};
 
 use super::{
     DmaChannel, Snes,
-    cart::{self, Mapper, Select, mirror},
-    chips::sa1::{HostMap, Sa1Scalars, Target},
+    cart::{self, Mapper, NecBusMap, NecBusTarget, Select, mirror},
+    chips::{
+        nec_dsp::{NecBootIdentity, NecDsp},
+        sa1::{HostMap, Sa1Scalars, Target},
+    },
     machine::BusBeat,
     witness::RasterWrite,
 };
 use crate::System;
+use top_cart::snes::NecChip;
 use top_spc700::{Halt as SpcHalt, Registers as SpcRegisters};
 use top_sppu::{BgLayerView, EvaluatedSpritesView, SpriteEntryView, TilemapEntry};
+use top_upd77c25::{Registers as NecRegisters, Variant as NecVariant};
 use top_w65c816::{CycleKind, Dormant, Registers, disassemble};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -41,6 +46,7 @@ pub enum SnesLogicalTarget {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SnesAddressMap {
     mapper: Mapper,
+    nec_bus: Option<NecBusMap>,
     rom_len: usize,
     sram_len: usize,
     sa1: Option<HostMap>,
@@ -75,8 +81,25 @@ impl SnesAddressMap {
                 }
             });
         }
+        if let Some(target) = self.nec_bus.and_then(|bus| bus.decode(address)) {
+            return Some(match target {
+                NecBusTarget::Dr | NecBusTarget::Sr => SnesLogicalTarget::DevicePort,
+                NecBusTarget::SetaRam(offset) => {
+                    if offset < self.sram_len {
+                        SnesLogicalTarget::Sram(offset)
+                    } else {
+                        SnesLogicalTarget::Unmapped
+                    }
+                }
+            });
+        }
+        let ram_len = if matches!(self.nec_bus, Some(NecBusMap::Seta)) {
+            0
+        } else {
+            self.sram_len
+        };
         Some(
-            match cart::select(self.mapper, self.rom_len, self.sram_len, address) {
+            match cart::select(self.mapper, self.rom_len, ram_len, address) {
                 Some(Select::Rom(offset)) => SnesLogicalTarget::Rom(offset),
                 Some(Select::Sram(offset)) => SnesLogicalTarget::Sram(offset),
                 None => SnesLogicalTarget::Unmapped,
@@ -235,6 +258,7 @@ impl System<Snes> {
         let cart = &self.machine.sys.cart;
         SnesAddressMap {
             mapper: cart.mapper,
+            nec_bus: cart.nec_bus,
             rom_len: cart.rom.len(),
             sram_len: cart.sram.len(),
             sa1: self
@@ -807,6 +831,89 @@ impl System<Snes> {
     #[must_use]
     pub fn snes_cheats(&self) -> &top_cheats::Patches {
         &self.machine.sys.cart.cheats
+    }
+
+    /// Whether an LLE NEC DSP (`uPD7725` / `uPD96050`) is attached to the cartridge.
+    #[must_use]
+    pub const fn snes_has_nec_dsp(&self) -> bool {
+        self.machine.sys.nec_dsp.is_some()
+    }
+
+    /// Resolved boot identity of the attached NEC DSP, if present.
+    #[must_use]
+    pub fn snes_nec_boot_identity(&self) -> Option<NecBootIdentity> {
+        self.machine.sys.nec_dsp.as_ref().map(NecDsp::identity)
+    }
+
+    /// Attached NEC DSP silicon revision, if present.
+    #[must_use]
+    pub fn snes_nec_chip(&self) -> Option<NecChip> {
+        self.snes_nec_boot_identity().map(|id| id.chip)
+    }
+
+    /// Attached NEC DSP core geometry (`Upd7725` or `Upd96050`), if present.
+    #[must_use]
+    pub fn snes_nec_variant(&self) -> Option<NecVariant> {
+        self.machine.sys.nec_dsp.as_ref().map(NecDsp::variant)
+    }
+
+    /// Architectural register snapshot of the attached NEC DSP, if present.
+    #[must_use]
+    pub fn snes_nec_registers(&self) -> Option<NecRegisters> {
+        self.machine
+            .sys
+            .state
+            .nec_dsp
+            .map(|nec| nec.core.registers())
+    }
+
+    /// Current word PC of the attached NEC DSP, if present.
+    #[must_use]
+    pub fn snes_nec_pc(&self) -> Option<u16> {
+        self.machine.sys.state.nec_dsp.map(|nec| nec.core.pc)
+    }
+
+    /// Retired instruction count in the current timing epoch for the attached NEC DSP.
+    #[must_use]
+    pub fn snes_nec_retired(&self) -> Option<u64> {
+        self.machine.sys.state.nec_dsp.map(|nec| nec.retired)
+    }
+
+    /// Canonical packed little-endian program ROM bytes (`3` bytes/word) of the NEC DSP.
+    #[must_use]
+    pub fn snes_nec_prog_rom(&self) -> Option<&[u8]> {
+        self.machine.sys.nec_dsp.as_ref().map(NecDsp::prog_bytes)
+    }
+
+    /// Canonical packed little-endian data ROM bytes (`2` bytes/word) of the NEC DSP.
+    #[must_use]
+    pub fn snes_nec_data_rom(&self) -> Option<&[u8]> {
+        self.machine.sys.nec_dsp.as_ref().map(NecDsp::data_bytes)
+    }
+
+    /// Data RAM bytes (`2` bytes/word LE) of the NEC DSP (volatile DRAM for DSP-n,
+    /// shared battery RAM for SETA ST010/ST011).
+    #[must_use]
+    pub fn snes_nec_dram(&self) -> Option<&[u8]> {
+        let m = &self.machine.sys;
+        m.nec_dsp.as_ref().map(|nec| nec.dram_bytes(&m.cart.sram))
+    }
+
+    /// Disassemble the 24-bit instruction word at `pc` in the attached NEC DSP program ROM.
+    #[must_use]
+    pub fn snes_nec_disassemble(&self, pc: u16) -> Option<(u32, String)> {
+        let nec = self.machine.sys.nec_dsp.as_ref()?;
+        let variant = nec.variant();
+        let masked_pc = pc & variant.prog_mask();
+        let word = nec.prog_word(masked_pc);
+        Some((word, top_upd77c25::disassemble(variant, masked_pc, word)))
+    }
+
+    /// Disassemble 3 canonical little-endian instruction bytes for the attached NEC DSP.
+    #[must_use]
+    pub fn snes_nec_disassemble_bytes(&self, pc: u16, bytes: &[u8]) -> Option<String> {
+        let variant = self.snes_nec_variant()?;
+        top_upd77c25::disassemble_bytes(variant, pc, bytes)
     }
 }
 

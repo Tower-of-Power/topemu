@@ -540,6 +540,14 @@ impl DebugObserver for StageObserver<'_, '_> {
         self.inner.gsu_execute(pc)
     }
 
+    fn nec_execute(&self, pc: u16) -> bool {
+        self.inner.nec_execute(pc)
+    }
+
+    fn nec_retired(&mut self, at: Time, pc: u16, regs: top_upd77c25::Registers) -> bool {
+        self.inner.nec_retired(at, pc, regs)
+    }
+
     fn apu_cycle(&mut self, at: Time, cycle: SpcCycle) {
         self.inner.apu_cycle(at, cycle);
     }
