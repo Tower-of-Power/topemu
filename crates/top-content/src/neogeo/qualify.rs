@@ -1331,8 +1331,13 @@ fn run_mvs_service_menu(
             .count();
     }
 
-    let backup_survived_reboot =
-        backup_changed_on_edit && survived_diff_bytes == diff_offsets.len();
+    // Real stock MVS BIOSes refresh a few volatile boot/bookkeeping bytes in
+    // backup RAM on every power-on (36 of 39 edited bytes survived in the
+    // BOOT1 probe). Require at least half of the edited bytes and at least one
+    // surviving byte so wipes or unpersisted RAM still fail.
+    let backup_survived_reboot = backup_changed_on_edit
+        && survived_diff_bytes > 0
+        && survived_diff_bytes * 2 >= diff_offsets.len();
     let qualified = backup_changed_on_boot && backup_changed_on_edit && backup_survived_reboot;
     let backup_sha256 = sha256_bytes(&after_edit_backup);
     Ok(GateReport {

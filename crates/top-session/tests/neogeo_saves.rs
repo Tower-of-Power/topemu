@@ -96,9 +96,9 @@ fn firmware(board: Board, bios_tag: u8) -> Firmware {
 fn cart(backup_off: u32, backup_val: u8, card_off: u32, card_val: u8) -> Cartridge {
     let mut p = vec![0u8; 0x10_0000];
     let mut code = Vec::new();
-    // Unlock backup RAM (Q6 clear at $3A000D) and card locks (Q2 clear at $3A0005, Q3 set at $3A0017).
+    // Unlock backup RAM (Q6 set at $3A001D) and card locks (Q2 clear at $3A0005, Q3 set at $3A0017).
     code.extend([
-        0x13fc, 0x0000, 0x003a, 0x000d, // MOVE.B #0,$3A000D
+        0x13fc, 0x0000, 0x003a, 0x001d, // MOVE.B #0,$3A001D
         0x13fc, 0x0000, 0x003a, 0x0005, // MOVE.B #0,$3A0005
         0x13fc, 0x0000, 0x003a, 0x0017, // MOVE.B #0,$3A0017
     ]);
