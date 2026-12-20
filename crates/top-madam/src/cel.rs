@@ -74,13 +74,98 @@ const VRAM_BASE: u32 = 0x0020_0000;
 
 /// Bus hold in 25 MHz B-ticks for one CCB header fetch beat.
 pub const CEL_CCB_FETCH_B_TICKS: u64 = 2;
+/// Bus hold in 25 MHz B-ticks for one CCB header fetch beat under `Fast` CEL.
+pub const FAST_CEL_CCB_FETCH_B_TICKS: u64 = 1;
 /// Vendor nominal CCB setup budget in 25 MHz B-ticks (spec note 10, `U-1033`).
 pub const CEL_CCB_SETUP_B_TICKS: u64 = 44;
 /// Same-page RAM read hold in 25 MHz B-ticks for one PIXC framebuffer RMW read
 /// beat (spec note 10).
 pub const CEL_PIXEL_READ_B_TICKS: u64 = 2;
+/// Same-page RAM read hold in 25 MHz B-ticks for one PIXC framebuffer RMW read
+/// beat under `Fast` CEL.
+pub const FAST_CEL_PIXEL_READ_B_TICKS: u64 = 1;
 /// Vendor ideal paired pixel write hold in 25 MHz B-ticks (spec note 10).
 pub const CEL_PIXEL_WRITE_B_TICKS: u64 = 1;
+
+/// MADAM CEL engine timing policy (`ADR-0026`, `ADR-0005`, `U-1033`).
+///
+/// `Exact` models the documented per-CCB setup, fetch, packet, PIXC RMW, and
+/// pixel write latencies. `Fast` is a machine-altering policy that reduces
+/// CCB setup, pipeline, RMW read, and pixel write latency deterministically
+/// while preserving identical PIXC/geometry/pixel output and RAM arbitration.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum CelTimingPolicy {
+    /// Stock hardware-timed per-CCB, per-packet, per-pixel, and RMW costs.
+    #[default]
+    Exact = 0,
+    /// Reduced-latency machine-altering CEL timing policy.
+    Fast = 1,
+}
+
+impl CelTimingPolicy {
+    /// Returns `true` when the machine-altering fast-CEL policy is active.
+    #[must_use]
+    pub const fn is_fast(self) -> bool {
+        matches!(self, Self::Fast)
+    }
+
+    /// Reference-tick hold duration for one CCB header fetch beat.
+    #[must_use]
+    pub const fn ccb_fetch_ticks(self, bus_period: u64) -> u64 {
+        match self {
+            Self::Exact => CEL_CCB_FETCH_B_TICKS.saturating_mul(bus_period),
+            Self::Fast => FAST_CEL_CCB_FETCH_B_TICKS.saturating_mul(bus_period),
+        }
+    }
+
+    /// Remaining setup pipeline ticks after a CCB header fetch commits.
+    #[must_use]
+    pub const fn ccb_setup_remainder_ticks(self, bus_period: u64, plut_words: u64) -> u64 {
+        match self {
+            Self::Exact => {
+                let rem = (CEL_CCB_SETUP_B_TICKS - CEL_CCB_FETCH_B_TICKS)
+                    .saturating_add(plut_words.saturating_mul(2));
+                rem.saturating_mul(bus_period)
+            }
+            Self::Fast => 0,
+        }
+    }
+
+    /// Reference-tick hold duration for one PIXC framebuffer RMW read beat.
+    #[must_use]
+    pub const fn pixel_read_ticks(self, bus_period: u64) -> u64 {
+        match self {
+            Self::Exact => CEL_PIXEL_READ_B_TICKS.saturating_mul(bus_period),
+            Self::Fast => FAST_CEL_PIXEL_READ_B_TICKS.saturating_mul(bus_period),
+        }
+    }
+
+    /// Reference-tick hold duration for one 16-bit CEL pixel write beat.
+    #[must_use]
+    pub const fn pixel_write_ticks(self, bus_period: u64) -> u64 {
+        match self {
+            Self::Exact => CEL_PIXEL_WRITE_B_TICKS.saturating_mul(bus_period),
+            Self::Fast => {
+                let half = bus_period / 2;
+                if half == 0 { 1 } else { half }
+            }
+        }
+    }
+
+    /// Reference-tick pipeline delay for non-writing CEL steps (transparent,
+    /// clipped, packed header/opcode/EOL).
+    #[must_use]
+    pub const fn pipeline_charge_ticks(self, bus_period: u64, exact_b_ticks: u64) -> u64 {
+        match self {
+            Self::Exact => exact_b_ticks.saturating_mul(bus_period),
+            Self::Fast => {
+                let half = bus_period / 2;
+                if half == 0 { 1 } else { half }
+            }
+        }
+    }
+}
 /// Pipeline cost in 25 MHz B-ticks for a decoded transparent pixel (spec note 10).
 pub const CEL_TRANSPARENT_B_TICKS: u64 = 2;
 /// Pipeline cost in 25 MHz B-ticks for a clipped or zero-area source sample.
@@ -489,20 +574,20 @@ impl MadamState {
         self.cel_rendered_any
     }
 
-    /// Duration in 25 MHz B-ticks of whichever MADAM DMA master currently holds
-    /// the physical RAM port (`PBUS`, `Audio DMA`, or `CEL`), or `0` if free.
+    /// Reference-tick duration of whichever MADAM DMA master currently holds
+    /// the physical RAM port under `bus_period` and `cel_timing`, or `0` if free.
     #[must_use]
-    pub const fn active_dma_b_ticks(&self) -> u64 {
+    pub const fn active_dma_ticks(&self, bus_period: u64, cel_timing: CelTimingPolicy) -> u64 {
         if self.pbus_effect.is_some() || self.audio_effect.is_some() {
-            2
+            2u64.saturating_mul(bus_period)
         } else if self.cel_effect.is_some() {
             match self.cel_phase {
-                CelPhase::FetchCcb => CEL_CCB_FETCH_B_TICKS,
+                CelPhase::FetchCcb => cel_timing.ccb_fetch_ticks(bus_period),
                 CelPhase::ScanPixel => {
                     if matches!(self.cel_rmw_state, CelRmwState::ReadingFb) {
-                        CEL_PIXEL_READ_B_TICKS
+                        cel_timing.pixel_read_ticks(bus_period)
                     } else {
-                        CEL_PIXEL_WRITE_B_TICKS
+                        cel_timing.pixel_write_ticks(bus_period)
                     }
                 }
                 CelPhase::Idle | CelPhase::SetupWait | CelPhase::EndCcb => 0,
@@ -892,7 +977,7 @@ impl Madam {
                 if self.state.cel_ccb_addr == 0 {
                     return false;
                 }
-                let effect = at.saturating_add(CEL_CCB_FETCH_B_TICKS.saturating_mul(bus_period));
+                let effect = at.saturating_add(self.cel_timing.ccb_fetch_ticks(bus_period));
                 if effect == u64::MAX {
                     return false;
                 }
@@ -913,7 +998,7 @@ impl Madam {
         fetch_log: Option<&mut [CelFetchWord; MAX_CEL_FETCH_WORDS]>,
     ) -> CelFetchRecord {
         let ccb_addr = self.state.cel_ccb_addr;
-        let grant = at.saturating_sub(CEL_CCB_FETCH_B_TICKS.saturating_mul(bus_period));
+        let grant = at.saturating_sub(self.cel_timing.ccb_fetch_ticks(bus_period));
         let mut reader = CcbReader::new(dram, vram, fetch_log);
 
         let Some(flags) = reader.read(ccb_addr) else {
@@ -975,10 +1060,10 @@ impl Madam {
             &mut reader,
         );
 
-        let rem_setup = (CEL_CCB_SETUP_B_TICKS - CEL_CCB_FETCH_B_TICKS) + plut_words * 2;
-        self.state.cel_ready_at = at
-            .saturating_add(rem_setup.saturating_mul(bus_period))
-            .min(u64::MAX - 1);
+        let rem_ticks = self
+            .cel_timing
+            .ccb_setup_remainder_ticks(bus_period, plut_words);
+        self.state.cel_ready_at = at.saturating_add(rem_ticks).min(u64::MAX - 1);
         self.state.cel_phase = CelPhase::SetupWait;
         let seq = self.next_cel_seq();
 
@@ -1342,7 +1427,10 @@ impl Madam {
             self.state.cel_pre1,
         );
         let ready = at
-            .saturating_add(CEL_PACKED_EOL_B_TICKS.saturating_mul(bus_period))
+            .saturating_add(
+                self.cel_timing
+                    .pipeline_charge_ticks(bus_period, CEL_PACKED_EOL_B_TICKS),
+            )
             .min(u64::MAX - 1);
         if self.state.cel_src_y >= total_rows {
             self.enter_end_ccb(ready);
@@ -1369,7 +1457,10 @@ impl Madam {
                 self.state.cel_pre1,
             );
             let ready = at
-                .saturating_add(CEL_CLIPPED_B_TICKS.saturating_mul(bus_period))
+                .saturating_add(
+                    self.cel_timing
+                        .pipeline_charge_ticks(bus_period, CEL_CLIPPED_B_TICKS),
+                )
                 .min(u64::MAX - 1);
             if self.state.cel_src_y >= total_rows {
                 self.enter_end_ccb(ready);
@@ -1631,7 +1722,7 @@ impl Madam {
     }
 
     fn grant_rmw_write(&mut self, at: u64, bus_period: u64) -> bool {
-        let effect = at.saturating_add(CEL_PIXEL_WRITE_B_TICKS.saturating_mul(bus_period));
+        let effect = at.saturating_add(self.cel_timing.pixel_write_ticks(bus_period));
         if effect == u64::MAX {
             return false;
         }
@@ -1658,7 +1749,7 @@ impl Madam {
                 self.charge_pipeline(at, bus_period, CEL_CLIPPED_B_TICKS);
                 return false;
             }
-            let effect = at.saturating_add(CEL_PIXEL_READ_B_TICKS.saturating_mul(bus_period));
+            let effect = at.saturating_add(self.cel_timing.pixel_read_ticks(bus_period));
             if effect == u64::MAX {
                 return false;
             }
@@ -1669,7 +1760,7 @@ impl Madam {
             return true;
         }
 
-        let effect = at.saturating_add(CEL_PIXEL_WRITE_B_TICKS.saturating_mul(bus_period));
+        let effect = at.saturating_add(self.cel_timing.pixel_write_ticks(bus_period));
         if effect == u64::MAX {
             return false;
         }
@@ -1709,7 +1800,7 @@ impl Madam {
             self.state.cel_pending_pixel = out_pixel;
         }
 
-        let grant = at.saturating_sub(CEL_PIXEL_READ_B_TICKS.saturating_mul(bus_period));
+        let grant = at.saturating_sub(self.cel_timing.pixel_read_ticks(bus_period));
         let seq = self.next_cel_seq();
         CelFbRead {
             seq,
@@ -1745,7 +1836,7 @@ impl Madam {
             .min(CEL_BURST_MAX);
         self.step_after_pixel_commit(at);
 
-        let grant = at.saturating_sub(CEL_PIXEL_WRITE_B_TICKS.saturating_mul(bus_period));
+        let grant = at.saturating_sub(self.cel_timing.pixel_write_ticks(bus_period));
         let seq = self.next_cel_seq();
         CelPixelCommit {
             seq,
@@ -1861,7 +1952,7 @@ impl Madam {
 
     fn charge_pipeline(&mut self, at: u64, bus_period: u64, ticks: u64) {
         self.state.cel_ready_at = at
-            .saturating_add(ticks.saturating_mul(bus_period))
+            .saturating_add(self.cel_timing.pipeline_charge_ticks(bus_period, ticks))
             .min(u64::MAX - 1);
     }
 

@@ -27,6 +27,8 @@ mod cel_tests;
 #[cfg(test)]
 mod drive_tests;
 #[cfg(test)]
+mod opt_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod video_tests;
@@ -39,8 +41,10 @@ pub use bus::{
     DRAM_KEY, DRAM_LEN, NVRAM_KEY, NVRAM_LEN, TdoBoardState, UNCLAIMED_WORD, VRAM_KEY, VRAM_LEN,
 };
 pub use config::{
-    DEFAULT_SEED, KANJI_TRIMMED_LEN, ROM_LEN, TdoAsic, TdoBootError, TdoClockMultiplier, TdoConfig,
-    TdoFirmware, TdoFirmwareClass, TdoProfile,
+    DEFAULT_SEED, KANJI_TRIMMED_LEN, ROM_LEN, TdoAsic, TdoBootError, TdoCdSpeed,
+    TdoCdSpeedQualification, TdoCelSpeed, TdoClockMultiplier, TdoClockMultiplierError, TdoConfig,
+    TdoFirmware, TdoFirmwareClass, TdoProfile, qualified_tdo_cd_speeds,
+    tdo_cd_speed_native_only_reason, tdo_cd_speed_qualification, validate_tdo_cd_speed,
 };
 pub use machine::{
     ARM_MASTER_ID, AUDIO_DMA_MASTER_ID, MADAM_CEL_MASTER_ID, MADAM_SPORT_MASTER_ID,

@@ -85,7 +85,9 @@ impl TdoParameters {
         identity_bytes[14..46].copy_from_slice(&firmware.rom1_sha256());
         let rom2_hash = firmware.rom2_sha256().unwrap_or([0; 32]);
         identity_bytes[46..78].copy_from_slice(&rom2_hash);
-        // Bytes 78..80 reserved zero for tie policy / future extensions.
+        // Machine-affecting enhancement policies bound into identity (ADR-0026 / ADR-0005).
+        identity_bytes[78] = config.cd_speed as u8;
+        identity_bytes[79] = config.cel_speed as u8;
         identity_bytes[80] = u8::from(has_disc);
         identity_bytes[81..113].copy_from_slice(&disc_hash);
 
@@ -311,10 +313,10 @@ impl Stateful for TdoMachine {
             return Err(StateError::InvalidScalar);
         }
         let (_, bus_period) = config.config.multiplier.arm_bus_periods(timebase);
-        let dma_duration = s
-            .madam
-            .active_dma_b_ticks()
-            .saturating_mul(u64::from(bus_period));
+        let dma_duration = s.madam.active_dma_ticks(
+            u64::from(bus_period),
+            config.config.cel_speed.madam_policy(),
+        );
         let gap_duration = AUDIO_INTER_BURST_B_TICKS.saturating_mul(u64::from(bus_period));
         let cel_delay_bound = MAX_CEL_DELAY_B_TICKS.saturating_mul(u64::from(bus_period));
         let matrix_delay_bound = MAX_MATRIX_DELAY_B_TICKS.saturating_mul(u64::from(bus_period));

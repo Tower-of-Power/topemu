@@ -40,8 +40,8 @@ use crate::{
     exec::{Composition, Exec, Execution, Resource, ResourceTable, TableKind},
 };
 
-pub(super) const POLICY: &[u8] = b"tdo/epoch-10/tie-10";
-pub(super) const BEHAVIOUR_EPOCH: u32 = 10;
+pub(super) const POLICY: &[u8] = b"tdo/epoch-11/tie-11";
+pub(super) const BEHAVIOUR_EPOCH: u32 = 11;
 /// CLIO `INT0` bit 9: MADAM CEL engine completion / pause (`SPR`).
 const CLIO_INT0_SPR: u32 = 1 << 9;
 crate::exec::register_masters!(Slot {
@@ -2051,6 +2051,7 @@ impl System<Tdo> {
         disc: Option<TdoDisc>,
         instance: NonZeroU64,
     ) -> Result<Self, TdoBootError> {
+        config.validate(firmware.class())?;
         let parameters = TdoParameters::new(config, &firmware, disc.as_ref());
         let identity = MachineIdentity {
             fingerprint: parameters.fingerprint(),

@@ -361,10 +361,10 @@ fn scheduler_profiler_counts_reference_ticks_without_changing_digests() {
 #[test]
 fn stock_claims_refuse_synthetic_firmware_and_foreign_input_times() {
     let mut session = boot(0, None, None, 1);
-    assert!(matches!(
+    assert_eq!(
         session.enter_integrity_claim(IntegrityClaim::Verify),
-        Err(DebugError::IntegrityOption(_))
-    ));
+        Err(DebugError::IntegrityOption(TDO_OPEN_FIRMWARE_CLAIM_REFUSAL))
+    );
     assert_eq!(
         session.submit_input(Time::md(0), TdoInput::OpenTray),
         Err(EventError::Unsupported)
@@ -374,4 +374,221 @@ fn stock_claims_refuse_synthetic_firmware_and_foreign_input_times() {
         Err(EventError::Unsupported)
     );
     assert!(session.pending.is_empty());
+}
+
+#[test]
+fn option_schema_reflects_board_cd_speed_ceilings_and_live_values() {
+    let (cats, defs) = tdo_option_schema(TdoProfile::Fz1Usa, TdoFirmwareClass::Stock);
+    assert_eq!(cats.len(), 1);
+    assert_eq!(defs.len(), 3);
+    assert_eq!(defs[0].key, TDO_CD_SPEED_KEY);
+    assert_eq!(defs[0].values.len(), 5);
+    assert_eq!(defs[0].default, "native");
+    assert_eq!(defs[1].key, TDO_ARM_CLOCK_KEY);
+    assert_eq!(defs[1].values.len(), 8);
+    assert_eq!(defs[1].default, "1x");
+    assert_eq!(defs[2].key, TDO_CEL_SPEED_KEY);
+    assert_eq!(defs[2].values.len(), 2);
+    assert_eq!(defs[2].default, "exact");
+
+    // GoldStar GDO-101M exposes Native..=8x only; Anvil/Sanyo/FZ-1E expose Native only.
+    let gs_cd = tdo_cd_speed_option(TdoProfile::GoldStarGdo101mUsa, TdoFirmwareClass::Stock);
+    assert_eq!(gs_cd.values.len(), 3);
+    assert!(gs_cd.description.contains("8×"));
+
+    for native_only in [
+        TdoProfile::Fz10EuropeAnvil,
+        TdoProfile::Fz10JapanAnvil,
+        TdoProfile::SanyoTryJapan,
+        TdoProfile::Fz1Europe,
+    ] {
+        let def = tdo_cd_speed_option(native_only, TdoFirmwareClass::Stock);
+        assert_eq!(def.values.len(), 1);
+        assert_eq!(def.values[0].key, "native");
+    }
+
+    // Live OptionSet values and EnhancementClass updates for on/off options.
+    let mut stock = boot(0, None, None, 1);
+    assert_eq!(stock.options().value(TDO_CD_SPEED_KEY), Some("native"));
+    assert_eq!(stock.options().value(TDO_ARM_CLOCK_KEY), Some("1x"));
+    assert_eq!(stock.options().value(TDO_CEL_SPEED_KEY), Some("exact"));
+    assert!(
+        stock
+            .options()
+            .schema()
+            .iter()
+            .all(|d| d.enhancement == Some(EnhancementClass::Configuration))
+    );
+
+    let enhanced_cfg = TdoConfig::stock(TdoProfile::Fz1Usa)
+        .with_cd_speed(top_core::tdo::TdoCdSpeed::Fast8x)
+        .with_cel_speed(top_core::tdo::TdoCelSpeed::Fast)
+        .with_multiplier_ratio(top_core::tdo::TdoClockMultiplier::X2.ratio())
+        .unwrap();
+    let mut enhanced = TdoSession::boot(
+        enhanced_cfg,
+        fixture_firmware(0),
+        None,
+        NonZeroU64::new(2).unwrap(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(enhanced.options().value(TDO_CD_SPEED_KEY), Some("8x"));
+    assert_eq!(enhanced.options().value(TDO_ARM_CLOCK_KEY), Some("2x"));
+    assert_eq!(enhanced.options().value(TDO_CEL_SPEED_KEY), Some("fast"));
+    assert!(
+        enhanced
+            .options()
+            .schema()
+            .iter()
+            .all(|d| d.enhancement == Some(EnhancementClass::MachineAltering))
+    );
+}
+
+#[test]
+fn per_option_claim_refusals_and_integrity_reports_on_and_off() {
+    use top_core::tdo::{TdoCdSpeed, TdoCelSpeed, TdoClockMultiplier};
+
+    let claims = [
+        IntegrityClaim::Hardcore,
+        IntegrityClaim::Ranked,
+        IntegrityClaim::Verify,
+    ];
+    let stock_cfg = TdoConfig::stock(TdoProfile::Fz1Usa);
+
+    // ADR-0026 claim table: Stock + Native CD + 1x ARM + Exact CEL is eligible for all claims.
+    let stock_settings = ResolvedTdoSettings::from_config(stock_cfg, TdoFirmwareClass::Stock);
+    assert!(stock_settings.all_claim_refusal_reasons().is_empty());
+    for claim in claims {
+        assert_eq!(stock_settings.claim_refusal_reason(claim), None);
+    }
+
+    // PatchedNoRsa carries its own explicit refusal reason.
+    let norsa = ResolvedTdoSettings::from_config(stock_cfg, TdoFirmwareClass::PatchedNoRsa);
+    for claim in claims {
+        assert_eq!(
+            norsa.claim_refusal_reason(claim),
+            Some(TDO_PATCHED_NORSA_CLAIM_REFUSAL)
+        );
+    }
+
+    // Each machine-altering option (Fast CD, ARM overclock, Fast CEL) carries its own
+    // distinct refusal reason on live sessions across Hardcore/Ranked/Verify — including
+    // Fast CEL at tick 0 with zero CEL draws.
+    let cases = [
+        (
+            stock_cfg.with_cd_speed(TdoCdSpeed::Fast4x),
+            TDO_CD_SPEED_CLAIM_REFUSAL,
+            TDO_CD_SPEED_KEY,
+            "4x",
+        ),
+        (
+            TdoConfig {
+                multiplier: TdoClockMultiplier::X6_5,
+                ..stock_cfg
+            },
+            TDO_ARM_OVERCLOCK_CLAIM_REFUSAL,
+            TDO_ARM_CLOCK_KEY,
+            "6/5",
+        ),
+        (
+            stock_cfg.with_cel_speed(TdoCelSpeed::Fast),
+            TDO_FAST_CEL_CLAIM_REFUSAL,
+            TDO_CEL_SPEED_KEY,
+            "fast",
+        ),
+    ];
+
+    for (idx, (cfg, expected_reason, expected_key, expected_val)) in cases.into_iter().enumerate() {
+        let mut session = TdoSession::boot(
+            cfg,
+            fixture_firmware(0),
+            None,
+            NonZeroU64::new(u64::try_from(idx + 10).unwrap()).unwrap(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(session.cut().edge, 0);
+        let report = session.integrity();
+        assert!(
+            report
+                .options
+                .contains(&(expected_key.into(), expected_val.into()))
+        );
+        assert!(
+            report
+                .enhancements
+                .contains(&EnhancementClass::MachineAltering)
+        );
+        for claim in claims {
+            assert_eq!(
+                session.enter_integrity_claim(claim),
+                Err(DebugError::IntegrityOption(expected_reason))
+            );
+        }
+    }
+
+    // Turning all three options off yields no MachineAltering enhancement class.
+    let plain = boot(0, None, None, 20);
+    let plain_report = plain.integrity();
+    assert!(
+        !plain_report
+            .enhancements
+            .contains(&EnhancementClass::MachineAltering)
+    );
+}
+
+#[test]
+fn state_and_movie_identity_separate_when_any_option_flips() {
+    use top_core::tdo::{TdoCdSpeed, TdoCelSpeed, TdoClockMultiplier};
+
+    let stock_cfg = TdoConfig::stock(TdoProfile::Fz1Usa);
+    let mut recording = TdoSession::boot(
+        stock_cfg,
+        fixture_firmware(0),
+        Some(disc(0)),
+        NonZeroU64::new(30).unwrap(),
+        None,
+    )
+    .unwrap();
+    recording.begin_movie().unwrap();
+    let _ = run(&mut recording, ExecutionPhase::Retained);
+    let movie = Arc::new(recording.finish_movie().unwrap());
+    let file_bytes = recording.save_bytes(StateContext::File).unwrap();
+    let pos_bytes = recording.save_bytes(StateContext::SameBinary).unwrap();
+    let base_replay = recording.replay_identity().clone();
+
+    let flipped_configs = [
+        stock_cfg.with_cd_speed(TdoCdSpeed::Fast8x),
+        TdoConfig {
+            multiplier: TdoClockMultiplier::X3_2,
+            ..stock_cfg
+        },
+        stock_cfg.with_cel_speed(TdoCelSpeed::Fast),
+    ];
+
+    for (idx, cfg) in flipped_configs.into_iter().enumerate() {
+        let mut other = TdoSession::boot(
+            cfg,
+            fixture_firmware(0),
+            Some(disc(0)),
+            NonZeroU64::new(u64::try_from(idx + 31).unwrap()).unwrap(),
+            None,
+        )
+        .unwrap();
+        assert_ne!(other.replay_identity(), &base_replay);
+        assert_ne!(other.machine_identity().0, recording.machine_identity().0);
+        assert_eq!(
+            other.play_movie(Arc::clone(&movie)),
+            Err(StateError::Incompatible)
+        );
+        assert_eq!(
+            other.load_bytes(StateContext::File, &file_bytes),
+            Err(StateError::Incompatible)
+        );
+        assert_eq!(
+            other.load_bytes(StateContext::SameBinary, &pos_bytes),
+            Err(StateError::Incompatible)
+        );
+    }
 }

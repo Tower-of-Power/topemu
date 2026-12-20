@@ -3670,3 +3670,123 @@ fn mada_v8_state_validation_rejects_malformed_states() {
         );
     }
 }
+
+#[test]
+fn fast_cel_reduces_setup_rmw_and_write_latency_with_identical_pixels() {
+    let run_pair = |ppmpc: u32, bg_fill: u16| -> (u64, u64, Vec<u16>, Vec<u16>) {
+        let mut out_times = [0u64; 2];
+        let mut out_pixels = [Vec::new(), Vec::new()];
+        for (idx, policy) in [CelTimingPolicy::Exact, CelTimingPolicy::Fast]
+            .into_iter()
+            .enumerate()
+        {
+            let mut madam = Madam::power_on_with_cel_timing(MadamRevision::Green, policy);
+            assert_eq!(madam.cel_timing(), policy);
+            let mut dram = new_dram();
+            let mut vram = new_vram();
+            setup_cel_fb(&mut madam);
+            for col in 0..4u16 {
+                let off = usize::from(col) * 4;
+                assert!(vram.write(off, &bg_fill.to_be_bytes()));
+            }
+            // 4x1 unpacked uncoded 16bpp source row.
+            write_words(&mut dram, 0x1000, &[0x7C00_03E0, 0x001F_7FE0]);
+            let ccb = [
+                ccb_flags::LAST
+                    | ccb_flags::SPABS
+                    | ccb_flags::LDSIZE
+                    | ccb_flags::LDPPMP
+                    | ccb_flags::CCBPRE
+                    | ccb_flags::YOXY
+                    | ccb_flags::ACW
+                    | ccb_flags::BGND,
+                0,
+                0x1000,
+                0,
+                0,
+                0,
+                1 << 20,
+                0,
+                0,
+                1 << 16,
+                ppmpc,
+                0x0000_0016, // PRE0: VCNT=0 (1 row), linear 16bpp
+                0x0000_0003, // PRE1: WOFFSET10=0, TLHPCNT=3 (4 pixels)
+            ];
+            let (end_at, ends) = run_single_ccb(&mut madam, &mut dram, &mut vram, 0x0200, &ccb, 0);
+            assert_eq!(ends.len(), 1);
+            assert!(ends[0].raise_spr_irq);
+            out_times[idx] = end_at;
+            out_pixels[idx] = (0..4u16)
+                .map(|col| read_fb_pixel(&vram, 0, 320, col, 0))
+                .collect();
+        }
+        (
+            out_times[0],
+            out_times[1],
+            core::mem::take(&mut out_pixels[0]),
+            core::mem::take(&mut out_pixels[1]),
+        )
+    };
+
+    // Opaque 4-pixel draw (bus_period = 10): Exact = 440 + 40 = 480, Fast = 10 + 20 = 30.
+    let (exact_opaque, fast_opaque, px_exact, px_fast) = run_pair(0x1F00_1F00, 0x0000);
+    assert_eq!(exact_opaque, 480);
+    assert_eq!(fast_opaque, 30);
+    assert!(fast_opaque < exact_opaque);
+    assert_eq!(px_exact, px_fast);
+
+    // 50/50 PIXC RMW blended 4-pixel draw: Exact = 440 + 120 = 560, Fast = 10 + 60 = 70.
+    let (exact_rmw, fast_rmw, blend_exact, blend_fast) = run_pair(0x1F81_1F81, 0x4210);
+    assert_eq!(exact_rmw, 560);
+    assert_eq!(fast_rmw, 70);
+    assert!(fast_rmw < exact_rmw);
+    assert_eq!(blend_exact, blend_fast);
+}
+
+#[test]
+fn fast_cel_active_dma_ticks_match_granted_beats() {
+    for (policy, fetch_exp, write_exp) in [
+        (CelTimingPolicy::Exact, 20u64, 10u64),
+        (CelTimingPolicy::Fast, 10u64, 5u64),
+    ] {
+        let mut madam = Madam::power_on_with_cel_timing(MadamRevision::Green, policy);
+        let mut dram = new_dram();
+        let mut vram = new_vram();
+        setup_cel_fb(&mut madam);
+        write_words(&mut dram, 0x1000, &[0x7C00_0000]);
+        let ccb = [
+            ccb_flags::LAST
+                | ccb_flags::SPABS
+                | ccb_flags::LDSIZE
+                | ccb_flags::CCBPRE
+                | ccb_flags::YOXY
+                | ccb_flags::ACW
+                | ccb_flags::BGND,
+            0,
+            0x1000,
+            0,
+            0,
+            0,
+            1 << 20,
+            0,
+            0,
+            1 << 16,
+            0x0000_0016,
+            0x0000_0000,
+        ];
+        write_words(&mut dram, 0x0200, &ccb);
+        madam.write_word(0x05A4, 0x0200);
+        madam.write_word(0x0100, 1);
+        assert!(madam.grant_cel(0, 10, &dram, &vram, false));
+        assert_eq!(madam.state().cel_effect(), Some(fetch_exp));
+        assert_eq!(madam.state().active_dma_ticks(10, policy), fetch_exp);
+
+        let _ = madam.commit_cel(fetch_exp, 10, &mut dram, &mut vram, None);
+        let ready = madam.state().cel_ready_at();
+        assert!(madam.advance_cel_internal(ready).is_none());
+        assert!(madam.grant_cel(ready, 10, &dram, &vram, false));
+        assert_eq!(madam.state().cel_effect(), Some(ready + write_exp));
+        assert_eq!(madam.state().active_dma_ticks(10, policy), write_exp);
+    }
+}

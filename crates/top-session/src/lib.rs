@@ -82,8 +82,17 @@ pub use hosted_rewind::{HostedRewindPicture, HostedRewindRing};
 pub use top_core::sms::{GgLinkOptions, GgPairBoard, GgPairSessionIdentity, GgSeat};
 pub mod tdo;
 pub use tdo::{
-    TDO_RGB_REVISION, TdoCheckpoint, TdoInput, TdoLaunchError, TdoMovie, TdoMovieEntry,
-    TdoNvramProfiles, TdoNvramStatus, TdoPresentation, TdoSession, tdo_nvram_filename,
+    ResolvedTdoSettings, TDO_ARM_CLOCK_KEY, TDO_ARM_OVERCLOCK_CLAIM_REFUSAL,
+    TDO_CD_SPEED_CLAIM_REFUSAL, TDO_CD_SPEED_KEY, TDO_CEL_SPEED_KEY, TDO_FAST_CD_WARNING,
+    TDO_FAST_CEL_CLAIM_REFUSAL, TDO_OPEN_FIRMWARE_CLAIM_REFUSAL, TDO_PATCHED_NORSA_CLAIM_REFUSAL,
+    TDO_RGB_REVISION, TDO_RUN_AHEAD_CLAIM_REFUSAL, TdoCheckpoint, TdoInput, TdoLaunchError,
+    TdoMovie, TdoMovieEntry, TdoNvramProfiles, TdoNvramStatus, TdoPresentation, TdoReplayIdentity,
+    TdoSession, tdo_arm_clock_option, tdo_cd_speed_option, tdo_cel_speed_option,
+    tdo_nvram_filename, tdo_option_schema,
+};
+pub use top_core::tdo::{
+    TdoCdSpeed, TdoCdSpeedQualification, TdoCelSpeed, TdoClockMultiplier, TdoClockMultiplierError,
+    qualified_tdo_cd_speeds, tdo_cd_speed_native_only_reason, tdo_cd_speed_qualification,
 };
 pub mod lynx;
 pub use lynx::{
