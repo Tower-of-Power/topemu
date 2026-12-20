@@ -1081,5 +1081,5 @@
 //!   component in Stage 2.
 //! - **Vendor source exposure:** Zero original vendor source code was read or
 //!   referenced.
-
+pub mod expansion;
 pub mod fds;
