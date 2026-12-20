@@ -194,3 +194,165 @@
 //!    `rtc3test/tests.md:1-99`, `corpus/testroms/gb.sha1` (`b2a27743...`).
 //! 8. Eric Kirschenmann / HyperHacker, `MBC3-Tester-gb` (`40065adab0`, bundled in `v7.0`),
 //!    `corpus/testroms/gb.sha1` (`81e90191...`).
+
+use top_state::Pod;
+use top_time::GbTimebase;
+
+const MASKS: [u8; 5] = [0x3f, 0x3f, 0x1f, 0xff, 0xc1];
+
+/// A normalized MBC3 clock image. Host epoch metadata belongs to the writer.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Pod)]
+pub struct RtcSnapshot {
+    #[id(1)]
+    pub live: [u8; 5],
+    #[id(2)]
+    pub latched: [u8; 5],
+    #[id(3)]
+    pub phase: u32,
+}
+
+impl RtcSnapshot {
+    pub(super) fn valid(self) -> bool {
+        u64::from(self.phase) < GbTimebase::TICKS_PER_SECOND
+            && self
+                .live
+                .into_iter()
+                .zip(MASKS)
+                .all(|(byte, mask)| byte & !mask == 0)
+            && self
+                .latched
+                .into_iter()
+                .zip(MASKS)
+                .all(|(byte, mask)| byte & !mask == 0)
+    }
+
+    pub(super) fn normalized(mut self) -> Self {
+        for (reg, mask) in MASKS.into_iter().enumerate() {
+            self.live[reg] &= mask;
+            self.latched[reg] &= mask;
+        }
+        self
+    }
+
+    const fn halted(self) -> bool {
+        self.live[4] & 0x40 != 0
+    }
+
+    pub(super) fn latch(&mut self) -> bool {
+        let changed = self.latched != self.live;
+        self.latched = self.live;
+        changed
+    }
+
+    pub(super) fn write(&mut self, register: usize, value: u8) -> bool {
+        let previous = *self;
+        self.live[register] = value & MASKS[register];
+        if register == 0 {
+            self.phase = 0;
+        }
+        previous != *self
+    }
+
+    /// Returns whether counters changed at a second boundary.
+    pub(super) fn tick(&mut self, ticks: u64) -> bool {
+        if self.halted() {
+            return false;
+        }
+        let hz = GbTimebase::TICKS_PER_SECOND;
+        let phase = u64::from(self.phase) + ticks % hz;
+        self.phase = u32::try_from(phase % hz).unwrap_or_default();
+        self.advance(ticks / hz + phase / hz)
+    }
+
+    pub(super) fn advance(&mut self, seconds: u64) -> bool {
+        if self.halted() || seconds == 0 {
+            return false;
+        }
+        let minutes = advance_counter(&mut self.live[0], seconds, 60, 64);
+        let hours = advance_counter(&mut self.live[1], minutes, 60, 64);
+        let days = advance_counter(&mut self.live[2], hours, 24, 32);
+        let day = u64::from(self.live[3]) | (u64::from(self.live[4] & 1) << 8);
+        let day = day + days;
+        self.live[3] = day.to_le_bytes()[0];
+        let high = u8::from(day & 0x100 != 0) | if day >= 512 { 0x80 } else { 0 };
+        self.live[4] = (self.live[4] & 0xc0) | high;
+        true
+    }
+}
+
+// An out-of-calendar value runs to its binary-width wrap before it can
+// produce a carry. Split div/mod before adding the current value.
+fn advance_counter(value: &mut u8, mut steps: u64, modulus: u8, width: u8) -> u64 {
+    if *value >= modulus {
+        let until_wrap = u64::from(width - *value);
+        if steps < until_wrap {
+            *value += steps.to_le_bytes()[0];
+            return 0;
+        }
+        steps -= until_wrap;
+        *value = 0;
+    }
+    let modulus = u64::from(modulus);
+    let sum = u64::from(*value) + steps % modulus;
+    *value = (sum % modulus).to_le_bytes()[0];
+    steps / modulus + sum / modulus
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Pod)]
+pub(super) struct Registers {
+    #[id(1)]
+    pub ram_enable: bool,
+    #[id(2)]
+    bank: u8,
+    #[id(3)]
+    select: u8,
+    #[id(4)]
+    latch_armed: bool,
+}
+
+impl Registers {
+    /// Returns whether a latch strobe was completed.
+    pub fn write(&mut self, addr: u16, value: u8, wide: bool, clock: bool) -> bool {
+        match addr {
+            0..=0x1fff => self.ram_enable = value & 0x0f == 0x0a,
+            0x2000..=0x3fff => self.bank = value & if wide { 0xff } else { 0x7f },
+            0x4000..=0x5fff => self.select = value & if clock { 0x0f } else { ram_mask(wide) },
+            0x6000..=0x7fff if clock => {
+                let latch = self.latch_armed && value == 1;
+                self.latch_armed = value == 0;
+                return latch;
+            }
+            _ => {}
+        }
+        false
+    }
+
+    pub fn bank(self) -> u16 {
+        u16::from(self.bank.max(1))
+    }
+
+    pub fn rtc_register(self) -> Option<usize> {
+        (self.ram_enable && (8..=12).contains(&self.select)).then(|| usize::from(self.select - 8))
+    }
+
+    pub const fn ram_bank(self, wide: bool) -> Option<u8> {
+        if self.select <= ram_mask(wide) {
+            Some(self.select)
+        } else {
+            None
+        }
+    }
+
+    pub const fn valid(self, wide: bool, clock: bool) -> bool {
+        (wide || self.bank < 128)
+            && if clock {
+                self.select < 16
+            } else {
+                self.select <= ram_mask(wide) && !self.latch_armed
+            }
+    }
+}
+
+const fn ram_mask(wide: bool) -> u8 {
+    if wide { 7 } else { 3 }
+}

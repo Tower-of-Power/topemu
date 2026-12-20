@@ -52,7 +52,10 @@ pub use boot::{
     BootClass, BootError, BootRole, BootRom, BootSource, COLOR_BOOT_LEN, HandoverState,
     MONO_BOOT_LEN, OFFICIAL_CATALOG, OfficialBootEntry, handover_state, resolve_official,
 };
-pub use cart::{CartError, GbCart, GbCartConfig, GbCartScalars, GbMapperKind};
+pub use cart::{
+    CartError, CartFeatures, CartInspect, DurableSnapshot, GbCart, GbCartConfig, GbCartScalars,
+    GbMapperKind, MapperKind, RtcSnapshot, SramImport, UnsupportedMapper,
+};
 pub use joypad::{GbJoypadState, gb_buttons};
 pub use ppu_shell::{GB_PIXEL_BLANK, GbPpuShellState, cgb_rgb555_pixel, dmg_shade_pixel};
 pub use serial::GbSerialState;
@@ -310,6 +313,11 @@ impl Composition for Gb {
     }
 }
 
+const CART_RAM_ID: MemId = MemId {
+    path: state::CART_PATH,
+    key: 1,
+};
+
 impl System<Gb> {
     /// Power on a standalone DMG or MGB Game Boy console.
     ///
@@ -322,27 +330,57 @@ impl System<Gb> {
         save_ram: Option<&[u8]>,
         instance: NonZeroU64,
     ) -> Result<Self, GbPowerOnError> {
-        if !config.profile.supported_core1() {
-            return Err(GbPowerOnError::UnsupportedProfile(config.profile));
+        let boot = Self::gb_boot(config.profile, config.boot)?;
+        let cart = GbCart::new(rom, save_ram, CART_RAM_ID).map_err(GbPowerOnError::Cart)?;
+        Self::gb_mount(config.profile, config.seed, boot, cart, instance)
+    }
+
+    /// Power on with a resolved board and its normalized immutable ROM body.
+    ///
+    /// # Errors
+    /// Rejects unsupported profiles, invalid media and mismatched save RAM.
+    pub fn gb_power_on_resolved(
+        config: GbConfig,
+        profile: top_cart::gb::BoardProfile,
+        rom: Box<[u8]>,
+        save_ram: Option<&[u8]>,
+        instance: NonZeroU64,
+    ) -> Result<Self, GbPowerOnError> {
+        let boot = Self::gb_boot(config.profile, config.boot)?;
+        if profile.rom_bytes != rom.len() {
+            return Err(GbPowerOnError::Cart(CartError::InvalidGeometry));
         }
-        let boot = BootRom::resolve(config.profile, config.boot).map_err(GbPowerOnError::Boot)?;
+        let cart = GbCart::with_config(profile.into(), rom, save_ram, CART_RAM_ID)
+            .map_err(GbPowerOnError::Cart)?;
+        Self::gb_mount(config.profile, config.seed, boot, cart, instance)
+    }
+
+    fn gb_boot(profile: GbProfile, source: BootSource) -> Result<BootRom, GbPowerOnError> {
+        if !profile.supported_core1() {
+            return Err(GbPowerOnError::UnsupportedProfile(profile));
+        }
+        BootRom::resolve(profile, source).map_err(GbPowerOnError::Boot)
+    }
+
+    fn gb_mount(
+        profile: GbProfile,
+        seed: u64,
+        boot: BootRom,
+        cart: GbCart,
+        instance: NonZeroU64,
+    ) -> Result<Self, GbPowerOnError> {
         let medium = top_state::file::Medium {
-            hash: Sha256::digest(&rom).into(),
-            len: u64::try_from(rom.len()).unwrap_or(u64::MAX),
+            hash: Sha256::digest(cart.rom()).into(),
+            len: u64::try_from(cart.rom().len()).unwrap_or(u64::MAX),
         };
-        let cart_ram_id = MemId {
-            path: state::CART_PATH,
-            key: 1,
-        };
-        let cart = GbCart::new(rom, save_ram, cart_ram_id).map_err(GbPowerOnError::Cart)?;
-        let (wram, hram, vram, oam) = build_ram_blocks(config.seed, config.profile);
+        let (wram, hram, vram, oam) = build_ram_blocks(seed, profile);
 
         let (cpu, board, ppu, timer, joypad, serial, dma) =
-            init_subsystems(config.profile, config.seed, &boot, cart.config());
+            init_subsystems(profile, seed, &boot, cart.config());
 
         let parameters = GbParameters {
-            profile: config.profile,
-            seed: config.seed,
+            profile,
+            seed,
             boot_role: boot.role,
             boot_class: boot.class,
             boot_sha1: boot.sha1,
@@ -352,7 +390,7 @@ impl System<Gb> {
         let mut digest = Sha256::new();
         digest.update(state::POLICY);
         digest.update(parameters.config_bytes());
-        digest.update(config.seed.to_le_bytes());
+        digest.update(seed.to_le_bytes());
         digest.update(medium.len.to_le_bytes());
         digest.update(medium.hash);
         let mut fingerprint = [0u8; 16];
@@ -450,6 +488,65 @@ impl System<Gb> {
     #[must_use]
     pub const fn gb_cart(&self) -> &GbCart {
         &self.machine.sys.cart
+    }
+
+    /// Retained rumble level for the outward effect sink.
+    #[must_use]
+    pub fn gb_rumble_level(&self, port: u32) -> Option<top_bus::av::Level> {
+        self.machine.sys.cart.rumble_level(port)
+    }
+
+    /// Retained motor duty level at the last logical field boundary.
+    #[must_use]
+    pub fn gb_rumble_field_level(&self, port: u32) -> Option<top_bus::av::Level> {
+        self.machine.sys.cart.rumble_field_level(port)
+    }
+
+    /// Import initial SRAM with mapper-specific normalization.
+    ///
+    /// # Errors
+    /// Rejects a noninitial or provisional machine cut.
+    pub fn gb_import_sram(&mut self, data: &[u8]) -> Result<SramImport, CartError> {
+        if self.cut() != Time::gb(0) || self.machine.canonical().is_err() {
+            return Err(CartError::InvalidImportCut);
+        }
+        Ok(self.machine.sys.cart.import_sram(data))
+    }
+
+    /// Apply a normalized RTC start at the initial machine cut.
+    ///
+    /// # Errors
+    /// Rejects a noninitial cut, a missing RTC or an invalid phase.
+    pub fn gb_set_rtc_start(&mut self, start: RtcSnapshot) -> Result<(), CartError> {
+        if self.cut() != Time::gb(0) || self.machine.canonical().is_err() {
+            return Err(CartError::InvalidRtcCut);
+        }
+        self.machine.begin_provisional();
+        let result = self.machine.sys.cart.set_rtc_start(start);
+        self.machine.set_cut(Time::gb(0));
+        result
+    }
+
+    /// Apply the session's normalized offline delta at the initial cut.
+    ///
+    /// # Errors
+    /// Rejects a noninitial cut or a cartridge without an RTC.
+    pub fn gb_advance_rtc_offline(&mut self, elapsed_seconds: u64) -> Result<(), CartError> {
+        if self.cut() != Time::gb(0) || self.machine.canonical().is_err() {
+            return Err(CartError::InvalidRtcCut);
+        }
+        if !self.machine.sys.cart.config().mapper.has_mbc3_clock() {
+            return Err(CartError::NoRtc);
+        }
+        self.machine.begin_provisional();
+        self.machine.sys.cart.advance_rtc_offline(elapsed_seconds);
+        self.machine.set_cut(Time::gb(0));
+        Ok(())
+    }
+
+    /// Forward confirmation from the owner of the durable writer.
+    pub fn gb_confirm_saved(&mut self, generation: u64) -> bool {
+        self.machine.sys.cart.confirm_saved(generation)
     }
 
     #[must_use]
@@ -1011,6 +1108,7 @@ impl Machine {
             blanked,
             aligned,
         });
+        self.cart.finish_rumble_field();
         self.board.frame_start = at;
         self.board.frame_deadline = at
             .saturating_add(GbTimebase::FIELD)
@@ -1065,12 +1163,18 @@ impl Machine {
     fn advance<X: Exec>(
         &mut self,
         exec: &mut Execution<'_, X>,
-        _from: u64,
+        from: u64,
         bounded: bool,
         output: &mut impl FrameSink,
     ) {
+        let mut at_previous = from;
+        let mut rtc_at = from.saturating_sub(1);
         loop {
             let at = self.next_event_tick();
+            let elapsed_at = at.min(exec.stop_at);
+            self.cart
+                .tick_rumble(elapsed_at.saturating_sub(at_previous));
+            at_previous = elapsed_at;
             if at >= exec.stop_at {
                 // Recognize an exact-target boundary at `stop_at` without executing `stop_at`.
                 let _ = self.check_frame_boundary(exec.stop_at);
@@ -1082,6 +1186,8 @@ impl Machine {
                 break;
             }
             exec.verify_cut(at);
+            self.cart.tick_rtc(at.saturating_sub(rtc_at));
+            rtc_at = at;
 
             // Step 0b: Apply queued host inputs stamped at `at` in acceptance order.
             self.apply_inputs(exec, at);
@@ -1116,6 +1222,8 @@ impl Machine {
             // and grant the next M-cycle (initiating its DMA byte copy if active).
             self.step_cpu_boundary_and_grant(exec, at);
         }
+        self.cart
+            .tick_rtc(exec.stop_at.saturating_sub(1).saturating_sub(rtc_at));
     }
 
     fn apply_divider_edges(&mut self, edges: DividerEdges) {
@@ -1541,9 +1649,12 @@ impl Machine {
             0x8000..=0x9fff => self.vram.get(usize::from(addr & 0x1fff)).unwrap_or(0xff),
             0xa000..=0xbfff => {
                 let open = self.board.sample_open_bus(at);
-                let byte = self.cart.read_ram(addr, open);
-                self.board.drive_data_bus(byte, at);
-                byte
+                if let Some(byte) = self.cart.read_ram_driven(addr) {
+                    self.board.drive_data_bus(byte, at);
+                    byte
+                } else {
+                    open
+                }
             }
             0xc000..=0xfdff => {
                 let byte = self.wram.get(usize::from(addr & 0x1fff)).unwrap_or(0xff);

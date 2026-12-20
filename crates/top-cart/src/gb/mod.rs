@@ -343,3 +343,445 @@
 //!    `mia/medium/game-boy.cpp:1-408`.
 //! 7. MAME 0.289 software lists (`gameboy.xml`, `gbcolor.xml`, CC0-1.0) and
 //!    `c-sp/gameboy-test-roms v7.0` (`corpus/testroms/gb.sha1`).
+
+mod facts;
+mod header;
+mod save;
+
+#[cfg(test)]
+mod tests;
+
+use sha1::{Digest, Sha1};
+use sha2::Sha256;
+use top_state::Pod;
+
+pub use facts::{Classification, Fact, classify, inventory, lookup};
+pub use save::{Mbc3RtcImport, RtcWarning, decode_mbc3_rtc, encode_mbc3_rtc};
+
+/// Stable wire identifiers shared by the resolver and the cartridge device.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+#[repr(u8)]
+pub enum MapperKind {
+    RomOnly = 0,
+    RomRam = 1,
+    Mbc1 = 2,
+    Mbc1m = 3,
+    Mbc2 = 4,
+    Mbc3 = 5,
+    Mbc3Rtc = 6,
+    Mbc30 = 7,
+    Mbc30Rtc = 8,
+    Mbc5 = 9,
+    Mbc5Rumble = 10,
+    Mbc6 = 11,
+    Mbc7 = 12,
+    Mbc7Wide = 13,
+    Camera = 14,
+    Huc1 = 15,
+    Huc3 = 16,
+    Tama5 = 17,
+    Mmm01 = 18,
+    WisdomTree = 19,
+    SachenMmc1 = 20,
+    SachenMmc2 = 21,
+    LiCheng = 22,
+    Bbd = 23,
+    Hitek = 24,
+    NtOld1 = 25,
+    NtOld2 = 26,
+    NtNew = 27,
+    Sintax = 28,
+    M161 = 29,
+    Mbc4 = 30,
+    Tpp1 = 31,
+    Rocket = 32,
+    Rock8 = 33,
+    Ggb81 = 34,
+    Pkjd = 35,
+    Vf001 = 36,
+    Liebao = 37,
+    Yong = 38,
+    Chong = 39,
+    SlMulti = 40,
+    Lasama = 41,
+    Sm3Sp = 42,
+    Gbck003 = 43,
+    NewGbChk = 44,
+    Ems = 45,
+    Bung = 46,
+    TfBoot = 47,
+}
+
+impl MapperKind {
+    #[must_use]
+    pub const fn tier1(self) -> bool {
+        (self as u8) <= Self::Mbc5Rumble as u8
+    }
+
+    #[must_use]
+    pub const fn has_mbc3_clock(self) -> bool {
+        matches!(self, Self::Mbc3Rtc | Self::Mbc30Rtc)
+    }
+
+    #[must_use]
+    pub const fn is_mbc30(self) -> bool {
+        matches!(self, Self::Mbc30 | Self::Mbc30Rtc)
+    }
+}
+
+/// A recognized mapper or header/footer identifier outside the executable set.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum UnsupportedMapper {
+    Known(MapperKind),
+    Header(u8),
+    Gbx([u8; 4]),
+    Fact(&'static str),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PayloadFamily {
+    GbFamily,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LibraryLabel {
+    GameBoy,
+    GameBoyColor,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CgbSupport {
+    DmgOnly,
+    Dual,
+    CgbOnly,
+    NonStandardBit7(u8),
+}
+
+impl CgbSupport {
+    #[must_use]
+    pub const fn from_flag(raw: u8) -> Self {
+        match raw {
+            0..=0x7f => Self::DmgOnly,
+            0x80 => Self::Dual,
+            0xc0 => Self::CgbOnly,
+            other => Self::NonStandardBit7(other),
+        }
+    }
+
+    #[must_use]
+    pub const fn native_mode(self) -> bool {
+        match self {
+            Self::DmgOnly => false,
+            Self::Dual | Self::CgbOnly => true,
+            Self::NonStandardBit7(raw) => raw & 0x0c == 0,
+        }
+    }
+
+    #[must_use]
+    pub const fn label(self) -> LibraryLabel {
+        if self.native_mode() {
+            LibraryLabel::GameBoyColor
+        } else {
+            LibraryLabel::GameBoy
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PreferredModel {
+    Dmg,
+    Sgb,
+    Cgb,
+    CgbDual,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RtcKind {
+    Mbc3,
+    Huc3,
+    Tama5,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Peripherals {
+    pub rumble: bool,
+    pub infrared: bool,
+    pub speaker: bool,
+    pub camera: bool,
+    pub printer: bool,
+    pub tilt: bool,
+    pub eeprom_bytes: usize,
+    pub flash_bytes: usize,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Capabilities {
+    pub cgb: CgbSupport,
+    pub sgb: bool,
+    pub battery: bool,
+    pub rtc: Option<RtcKind>,
+    pub peripherals: Peripherals,
+}
+
+/// An explicit mapper and geometry override, with header capabilities retained.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct BoardOverride {
+    pub mapper: MapperKind,
+    pub ram_bytes: usize,
+    pub battery: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Provenance {
+    ExplicitOverride,
+    FactTable([u8; 20]),
+    GbxFooter,
+    Header,
+    Heuristic,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct BoardProfile {
+    pub mapper: MapperKind,
+    pub rom_bytes: usize,
+    pub rom_banks: u16,
+    pub ram_bytes: usize,
+    pub battery: bool,
+    pub cgb_flag: u8,
+    pub header_checksum: u8,
+    pub preferred_model: PreferredModel,
+    pub provenance: Provenance,
+    pub menu_at_start: bool,
+    pub gbx_mapper_data: Option<[u8; 32]>,
+}
+
+impl BoardProfile {
+    /// Require mapper support before mounting a board.
+    ///
+    /// # Errors
+    /// Returns the recognized mapper when its implementation is deferred.
+    pub const fn require_tier1(self) -> Result<Self, UnsupportedMapper> {
+        if self.mapper.tier1() {
+            Ok(self)
+        } else {
+            Err(UnsupportedMapper::Known(self.mapper))
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Diagnostics {
+    pub bad_header_checksum: bool,
+    pub invalid_rom_size_code: bool,
+    pub invalid_ram_size_code: bool,
+    pub contradictory_rom_size: bool,
+    pub contradictory_ram: bool,
+    pub legacy_2k_ram: bool,
+    pub malformed_gbx: bool,
+    pub nonstandard_cgb: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Digests {
+    pub sha1: [u8; 20],
+    pub sha256: [u8; 32],
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Resolution {
+    pub family: PayloadFamily,
+    pub capabilities: Capabilities,
+    pub label: LibraryLabel,
+    pub profile: BoardProfile,
+    pub diagnostics: Diagnostics,
+    /// Absent for bounded scans, whose profile remains provisional.
+    pub digests: Option<Digests>,
+}
+
+pub const HEAD: usize = 0x8000;
+
+#[derive(Clone, Copy, Debug)]
+pub enum Image<'a> {
+    Full(&'a [u8]),
+    Prefix {
+        head: &'a [u8],
+        len: usize,
+        /// Optional 80 bytes at `len - HEAD + $0100`.
+        tail_header: Option<&'a [u8; 0x50]>,
+        /// Optional final 64 bytes.
+        footer: Option<&'a [u8; 64]>,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Options<'a> {
+    pub extension: Option<&'a str>,
+    /// The caller has explicitly selected the native Game Boy family.
+    pub assume_gb: bool,
+    pub board_override: Option<BoardOverride>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ResolveError {
+    Empty,
+    Firmware,
+    Foreign,
+    TruncatedHeader,
+    InvalidRamSizeCode(u8),
+    ImageTooLarge,
+    UnsupportedMapper(UnsupportedMapper),
+}
+
+/// Resolve a bounded scan or a complete immutable cartridge image.
+///
+/// # Errors
+/// Returns typed errors for foreign, incomplete or unresolvable inputs.
+pub fn resolve(image: Image<'_>, options: Options<'_>) -> Result<Resolution, ResolveError> {
+    let (head, len, tail, footer, full) = match image {
+        Image::Full(bytes) => (
+            bytes,
+            bytes.len(),
+            tail_header(bytes),
+            bytes.last_chunk(),
+            Some(bytes),
+        ),
+        Image::Prefix {
+            head,
+            len,
+            tail_header,
+            footer,
+        } => (
+            &head[..head.len().min(len).min(HEAD)],
+            len,
+            tail_header,
+            footer,
+            None,
+        ),
+    };
+    if len == 0 {
+        return Err(ResolveError::Empty);
+    }
+    if matches!(len, 256 | 1008 | 2304) {
+        return Err(ResolveError::Firmware);
+    }
+    let gbx = footer.and_then(|footer| header::Gbx::parse(footer, len));
+    let len = gbx.as_ref().map_or(len, |footer| footer.rom_bytes);
+    let bytes = full.map(|bytes| &bytes[..len]);
+    let digests = bytes.map(|bytes| Digests {
+        sha1: Sha1::digest(bytes).into(),
+        sha256: Sha256::digest(bytes).into(),
+    });
+    let fact = digests
+        .and_then(|d| lookup(d.sha1))
+        .filter(|fact| fact.rom_bytes == len);
+    let tail = bytes
+        .map_or(tail, tail_header)
+        .filter(|tail| header::mmm01(tail) && (len > HEAD || tail[0x47] != 0x11));
+    let head = &head[..head.len().min(len)];
+    let header = header::Header::parse(head, tail);
+    let trusted =
+        options.assume_gb || options.board_override.is_some() || fact.is_some() || gbx.is_some();
+    if !trusted {
+        header::recognize(head, len, header, options.extension)?;
+    }
+    let mut diagnostics = header.diagnostics(len);
+    diagnostics.malformed_gbx = gbx.is_none() && footer.is_some_and(|f| f.ends_with(b"GBX!"));
+    let (wiring, provenance) = choose_wiring(
+        head,
+        len,
+        header,
+        &mut diagnostics,
+        options.board_override,
+        fact,
+        gbx.as_ref(),
+    )?;
+    let rom_banks = aperture_banks(len)?;
+    let cgb = header.cgb();
+    let sgb = fact.map_or(header.sgb, |fact| fact.sgb);
+    let label = fact.map_or_else(|| cgb.label(), |fact| fact.label(cgb));
+    let hardware_fact = fact.filter(|_| options.board_override.is_none());
+    let peripherals = hardware_fact.map_or_else(
+        || header::peripherals(wiring.mapper),
+        |fact| fact.peripherals,
+    );
+    let capabilities = Capabilities {
+        cgb,
+        sgb,
+        battery: wiring.battery,
+        rtc: hardware_fact.map_or_else(|| header::rtc(wiring.mapper), |fact| fact.rtc),
+        peripherals,
+    };
+    let profile = BoardProfile {
+        mapper: wiring.mapper,
+        rom_bytes: len,
+        rom_banks,
+        ram_bytes: wiring.ram_bytes,
+        battery: wiring.battery,
+        cgb_flag: header.cgb_flag,
+        header_checksum: header.checksum,
+        preferred_model: fact
+            .map_or_else(|| header.preferred_model(sgb), |fact| fact.preferred_model),
+        provenance,
+        menu_at_start: wiring.mapper == MapperKind::Mmm01 && tail.is_none(),
+        gbx_mapper_data: gbx.as_ref().map(|footer| footer.mapper_data),
+    };
+    Ok(Resolution {
+        family: PayloadFamily::GbFamily,
+        capabilities,
+        label,
+        profile,
+        diagnostics,
+        digests,
+    })
+}
+
+fn aperture_banks(len: usize) -> Result<u16, ResolveError> {
+    len.div_ceil(0x4000)
+        .max(2)
+        .checked_next_power_of_two()
+        .and_then(|banks| u16::try_from(banks).ok())
+        .ok_or(ResolveError::ImageTooLarge)
+}
+
+fn choose_wiring(
+    head: &[u8],
+    len: usize,
+    header: header::Header,
+    diagnostics: &mut Diagnostics,
+    board_override: Option<BoardOverride>,
+    fact: Option<Fact>,
+    gbx: Option<&header::Gbx>,
+) -> Result<(BoardOverride, Provenance), ResolveError> {
+    if let Some(config) = board_override {
+        if !config.mapper.tier1() {
+            return Err(ResolveError::UnsupportedMapper(UnsupportedMapper::Known(
+                config.mapper,
+            )));
+        }
+        Ok((config, Provenance::ExplicitOverride))
+    } else if let Some(fact) = fact {
+        Ok((fact.wiring()?, Provenance::FactTable(fact.sha1)))
+    } else if let Some(gbx) = gbx {
+        Ok((gbx.wiring()?, Provenance::GbxFooter))
+    } else {
+        header::wiring(head, len, header, diagnostics)
+    }
+}
+
+fn tail_header(bytes: &[u8]) -> Option<&[u8; 0x50]> {
+    let start = bytes.len().checked_sub(HEAD)? + 0x100;
+    bytes[start..].first_chunk()
+}
+
+// The outer scanner can route a family even when no executable mapper exists.
+#[cfg(feature = "identify")]
+pub(crate) fn prefix_label(head: &[u8], len: u64, extension: Option<&str>) -> Option<LibraryLabel> {
+    let len = usize::try_from(len).ok()?;
+    if matches!(len, 256 | 1008 | 2304) {
+        return None;
+    }
+    let head = &head[..head.len().min(len).min(HEAD)];
+    let header = header::Header::parse(head, None);
+    header::recognize(head, len, header, extension).ok()?;
+    Some(header.cgb().label())
+}
