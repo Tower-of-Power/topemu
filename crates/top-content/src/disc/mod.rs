@@ -109,6 +109,7 @@ mod model;
 pub use mdplus::{MdPlusLoop, MdPlusPack, MdPlusTrack, import_mdplus_cue};
 mod mpeg;
 mod normalize;
+pub mod operafs;
 mod pairing;
 pub use pairing::{PairedDisc, open_paired_disc, read_disc_playlist};
 mod pro;
