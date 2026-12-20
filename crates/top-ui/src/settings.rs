@@ -1239,12 +1239,14 @@ impl OpenSettings {
                 }
                 self.controls_page(ui, model, edits, changes);
             }
-            SettingsTab::Video => self.draw_schema_tab(ui, model, SettingsTab::Video, changes),
+            SettingsTab::Video => {
+                self.draw_schema_tab(ui, system, model, SettingsTab::Video, changes);
+            }
             SettingsTab::Audio => {
                 if model.show_enhanced_psg {
                     self.enhanced_psg_options(ui, model, changes);
                 }
-                self.draw_schema_tab(ui, model, SettingsTab::Audio, changes);
+                self.draw_schema_tab(ui, system, model, SettingsTab::Audio, changes);
             }
         }
     }
@@ -1292,6 +1294,11 @@ impl OpenSettings {
         let (run_ahead, console): (Vec<_>, Vec<_>) = general
             .into_iter()
             .partition(|option| is_run_ahead_key(&option.key));
+        // Purist and developer options leave the main list for the
+        // "Show advanced options" fold (UX-A5).
+        let (advanced, console): (Vec<_>, Vec<_>) = console
+            .into_iter()
+            .partition(|option| is_advanced_option(&option.key));
 
         let overrides = self
             .game
@@ -1301,6 +1308,7 @@ impl OpenSettings {
             && console
                 .iter()
                 .chain(&run_ahead)
+                .chain(&advanced)
                 .chain(&hacks)
                 .any(|o| !o.allowed_in_integrity_mode())
         {
@@ -1312,6 +1320,7 @@ impl OpenSettings {
             || model.shared_console_note.is_some()
             || !console.is_empty()
             || !run_ahead.is_empty()
+            || !advanced.is_empty()
         {
             if wrote_section {
                 design::divider(ui, space::SM);
@@ -1328,13 +1337,17 @@ impl OpenSettings {
             }
             if self.game.is_some()
                 && overrides.is_none_or(BTreeMap::is_empty)
-                && (!console.is_empty() || !run_ahead.is_empty())
+                && (!console.is_empty() || !run_ahead.is_empty() || !advanced.is_empty())
             {
                 ui.label(RichText::new("This game uses global settings.").weak());
             }
             for option in console.into_iter().chain(run_ahead) {
                 design::divider(ui, space::SM);
                 self.option_row(ui, model, option, changes);
+            }
+            if !advanced.is_empty() {
+                design::divider(ui, space::SM);
+                self.advanced_fold(ui, system, SettingsTab::General, model, &advanced, changes);
             }
             wrote_section = true;
         }
@@ -1359,9 +1372,36 @@ impl OpenSettings {
         }
     }
 
+    /// The "Show advanced options" fold of one system tab (UX-A5): closed
+    /// in the Player view, open in the Developer view. The view is part of
+    /// the id, so switching it applies that default; every option inside
+    /// stays reachable in both views.
+    fn advanced_fold(
+        &self,
+        ui: &mut Ui,
+        system: System,
+        tab: SettingsTab,
+        model: &SettingsModel<'_>,
+        options: &[&OptionDef],
+        changes: &mut Vec<SettingsChange>,
+    ) {
+        CollapsingHeader::new(top_i18n::t!("settings-show-advanced"))
+            .id_salt(("advanced options", system, tab, model.audience))
+            .default_open(model.audience.is_developer())
+            .show(ui, |ui| {
+                for (index, option) in options.iter().enumerate() {
+                    if index > 0 {
+                        design::divider(ui, space::SM);
+                    }
+                    self.option_row(ui, model, option, changes);
+                }
+            });
+    }
+
     fn draw_schema_tab(
         &self,
         ui: &mut Ui,
+        system: System,
         model: &SettingsModel<'_>,
         tab: SettingsTab,
         changes: &mut Vec<SettingsChange>,
@@ -1383,11 +1423,20 @@ impl OpenSettings {
         if model.integrity_mode && rows.iter().any(|o| !o.allowed_in_integrity_mode()) {
             ui.label(INTEGRITY_NOTE);
         }
-        for (index, option) in rows.iter().enumerate() {
+        let (advanced, basic): (Vec<_>, Vec<_>) = rows
+            .into_iter()
+            .partition(|option| is_advanced_option(&option.key));
+        for (index, option) in basic.iter().enumerate() {
             if index > 0 || (tab == SettingsTab::Audio && model.show_enhanced_psg) {
                 design::divider(ui, space::SM);
             }
             self.option_row(ui, model, option, changes);
+        }
+        if !advanced.is_empty() {
+            if !basic.is_empty() || (tab == SettingsTab::Audio && model.show_enhanced_psg) {
+                design::divider(ui, space::SM);
+            }
+            self.advanced_fold(ui, system, tab, model, &advanced, changes);
         }
     }
 
@@ -2294,6 +2343,53 @@ fn option_tab(option: &OptionDef) -> SettingsTab {
         Some("audio") => SettingsTab::Audio,
         _ => SettingsTab::General,
     }
+}
+
+/// Options for purists and developers, grouped under "Show advanced
+/// options" in their system tab (UX-A5): console revisions and firmware,
+/// fixed board facts, execution profiles, the DAC colour table, interlace
+/// presentation and per-channel audio mutes. Matched by the stable option
+/// key, never by its label.
+fn is_advanced_option(key: &str) -> bool {
+    matches!(
+        key,
+        // General: console hardware and firmware.
+        "md_board"
+            | "md_tmss"
+            | "32xcd_profile"
+            | "pbc_host"
+            | "pbc_slot"
+            | "pbc_pad"
+            | "sms_profile"
+            | "sms_boot"
+            | "sms_ports"
+            | "sms_audio_route"
+            | "neogeo_board"
+            | "neogeo_bios"
+            | "neogeo_rtc"
+            | "ngcd_copy_protection"
+            | "ngp.model"
+            | "ngp.rtc"
+            | "ngp.hle_bios"
+            | "ngp.power"
+            | "a2600_power_on"
+            // Video: the colour table and frame presentation.
+            | "dac_profile"
+            | "md_interlace"
+            | "32x_video_view"
+            // Audio: per-channel mutes.
+            | "md_fm_1"
+            | "md_fm_2"
+            | "md_fm_3"
+            | "md_fm_4"
+            | "md_fm_5"
+            | "md_fm_6"
+            | "md_dac"
+            | "md_psg_tone_0"
+            | "md_psg_tone_1"
+            | "md_psg_tone_2"
+            | "md_psg_noise"
+    ) || key.starts_with("neogeo_dip_")
 }
 
 fn is_run_ahead_key(key: &str) -> bool {

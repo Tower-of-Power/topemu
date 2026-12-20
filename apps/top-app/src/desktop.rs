@@ -101,6 +101,26 @@ struct Dialog {
     /// The refused game and the choice that can help it start.
     cartridge_action: Option<(String, String, CartridgeChoice)>,
     mega_cd_retry: Option<top_content::Source>,
+    /// A file that is gone (UX-A5): the dialog offers Locate file… and,
+    /// for an entry the library lists, Remove from library.
+    missing_file: Option<MissingFile>,
+}
+
+/// The missing file of a launch-failure dialog.
+struct MissingFile {
+    source: top_content::Source,
+    /// Listed by the library or by Recently played, so it can be removed.
+    in_library: bool,
+}
+
+/// What the player chose in the launch-failure dialog, for the desktop to do
+/// after the pass.
+enum DialogOutcome {
+    MegaCdRetry(top_content::Source),
+    /// Pick where the missing file is now and open it from there.
+    LocateFile(top_content::Source),
+    /// Drop the missing file's entry from the library.
+    RemoveFromLibrary(top_content::Source),
 }
 
 #[derive(Clone, Copy)]
@@ -128,6 +148,7 @@ impl Dialog {
             detail: None,
             cartridge_action: None,
             mega_cd_retry: None,
+            missing_file: None,
         }
     }
 }
@@ -582,6 +603,11 @@ struct Desktop<I = SdlInput> {
     folders: Folders,
     location_choice: (Sender<LocationChoice>, Receiver<LocationChoice>),
     pick_location: Option<DataFolder>,
+    /// A missing library file the player asked to locate: the picker opens
+    /// on the next pass that has the window (UX-A5).
+    locate_missing: Option<top_content::Source>,
+    /// The missing entry the open game picker replaces once a file is chosen.
+    relink_missing: Option<top_content::Source>,
     library: Scanner,
     library_settings: Option<library_view::PendingSettings>,
     library_data: library_data::LibraryData,
@@ -759,6 +785,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             config_save_after: None,
             folders,
             pick_location: None,
+            locate_missing: None,
+            relink_missing: None,
             location_choice: mpsc::channel(),
             library: Scanner::default(),
             library_settings: None,
@@ -1056,6 +1084,17 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             top_platform_sdl::choose_folder(window, move |choice| {
                 let _ = sender.send((location, choice));
             });
+        }
+        if let Some(missing) = self.locate_missing.take() {
+            self.begin_game_picker();
+            self.relink_missing = Some(missing);
+            let sender = self.chooser.clone();
+            if let Err(error) = choose_rom(window, move |choice| {
+                let _ = sender.send(choice);
+            }) && let Err(error) = self.game_picker_choice(Err(error))
+            {
+                self.report(error);
+            }
         }
         false
     }

@@ -67,7 +67,7 @@ impl Panel<'_> {
         let mut select_version = None;
         match tab {
             Tab::Details => select_version = self.details(ui, model),
-            Tab::Music => self.soundtrack(ui, model.game),
+            Tab::Soundtrack => self.soundtrack(ui, model.game),
             Tab::Hacks => command = command.or_else(|| self.hacks(ui, model)),
             Tab::Cheats => cheats(ui, model),
             Tab::Saves => self.saves(ui, model),
@@ -405,46 +405,67 @@ impl Panel<'_> {
             ui.add_space(space::XS);
         }
         let size = game.size_bytes.map(format_size);
-        let crc = model.hashes.map(|hashes| format!("{:08X}", hashes.crc32));
-        let sha = game.sha1.map(|hash| hex(&hash));
         let played = game
             .last_played
             .as_ref()
             .map(|played| played.label.as_str());
-        let board = model.facts.and_then(|facts| facts.board.as_deref());
-        egui::Grid::new(self.id.with("details grid"))
-            .num_columns(2)
-            .show(ui, |ui| {
-                for (name, value) in [
-                    ("Code", game.details.code.as_deref()),
-                    ("Size", size.as_deref()),
-                    ("Header name", game.details.header_name.as_deref()),
-                    ("File", game.details.file.as_deref()),
-                    ("CRC32", crc.as_deref()),
-                    ("SHA-1", sha.as_deref()),
-                    ("Board", board),
-                    ("Last played", played),
-                ] {
-                    ui.label(text::help(name));
-                    ui.add(egui::Label::new(value.unwrap_or("—")).truncate())
-                        .on_hover_text(value.unwrap_or("—"));
-                    ui.end_row();
-                }
-            });
-        if let Some(hashes) = model.hashes
-            && self
-                .button(
-                    ui,
-                    "copy hashes",
-                    Button::secondary("Copy hashes").small(),
-                    false,
-                )
-                .clicked()
-        {
-            ui.ctx().copy_text(hash_text(hashes));
-        }
+        // Player-facing facts first; the title, system, region, year,
+        // publisher and compatibility sit above the tabs (UX-A5).
+        details_grid(
+            ui,
+            self.id.with("details grid"),
+            &[("Size", size.as_deref()), ("Last played", played)],
+        );
+        self.technical(ui, model);
         self.developer_notes(ui, model);
         select_version
+    }
+
+    /// Codes, paths, hashes and the board, folded under "Technical": closed
+    /// in the Player view, open in the Developer view. The view is part of
+    /// the id, so switching it applies that default (UX-A5).
+    fn technical(&mut self, ui: &mut Ui, model: &Model<'_>) {
+        let game = model.game;
+        let crc = model.hashes.map(|hashes| format!("{:08X}", hashes.crc32));
+        let sha = game.sha1.map(|hash| hex(&hash));
+        let board = model.facts.and_then(|facts| facts.board.as_deref());
+        ui.add_space(space::SM);
+        let at = self.controls.len();
+        let fold = egui::CollapsingHeader::new(t!("library-details-technical"))
+            .id_salt((self.id, "technical", model.audience))
+            .default_open(model.audience.is_developer())
+            .show(ui, |ui| {
+                details_grid(
+                    ui,
+                    self.id.with("technical grid"),
+                    &[
+                        ("Code", game.details.code.as_deref()),
+                        ("Header name", game.details.header_name.as_deref()),
+                        ("File", game.details.file.as_deref()),
+                        ("CRC32", crc.as_deref()),
+                        ("SHA-1", sha.as_deref()),
+                        ("Board", board),
+                    ],
+                );
+                if let Some(hashes) = model.hashes
+                    && self
+                        .button(
+                            ui,
+                            "copy hashes",
+                            Button::secondary("Copy hashes").small(),
+                            false,
+                        )
+                        .clicked()
+                {
+                    ui.ctx().copy_text(hash_text(hashes));
+                }
+            });
+        // Up and Down reach the fold before what it holds.
+        let header = fold.header_response;
+        self.register(ui, &header, false);
+        if let Some(id) = self.controls.pop_if(|id| *id == header.id) {
+            self.controls.insert(at, id);
+        }
     }
 
     /// Guest diagnostics, quietly: the Player view's only trace of them,
@@ -528,6 +549,18 @@ impl Panel<'_> {
             }
         });
     }
+}
+
+/// Name and value pairs, two columns; a missing value shows a dash.
+fn details_grid(ui: &mut Ui, id: Id, rows: &[(&str, Option<&str>)]) {
+    egui::Grid::new(id).num_columns(2).show(ui, |ui| {
+        for &(name, value) in rows {
+            ui.label(text::help(name));
+            ui.add(egui::Label::new(value.unwrap_or("—")).truncate())
+                .on_hover_text(value.unwrap_or("—"));
+            ui.end_row();
+        }
+    });
 }
 
 pub(in crate::game_list) fn disc_target_actions(

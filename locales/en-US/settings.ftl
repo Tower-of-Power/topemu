@@ -19,3 +19,8 @@ settings-done = Done
 settings-title = Settings
 # Context: Chip beside the Settings heading when the window edits emulator-wide settings. Room: ~10 characters.
 settings-scope-global = Global
+
+## Per-system tabs (General, Video, Audio). Added in UX-A5.
+
+# Context: Settings, per-system tab: fold header over purist and developer options (console board, firmware, DAC profile, per-channel mutes). Closed in the Player view. Room: ~28 characters.
+settings-show-advanced = Show advanced options

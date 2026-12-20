@@ -261,8 +261,13 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
     ) -> io::Result<()> {
         self.picker_span = None;
         let mut trace = self.picker_trace.take().unwrap_or_default();
+        // Locate file… (UX-A5): the chosen file replaces the missing entry.
+        let relink = self.relink_missing.take();
         match choice {
             Ok(Some(path)) => {
+                if let Some(missing) = relink {
+                    self.remove_missing_file(&missing);
+                }
                 self.request_open_source_traced(&Source::file(path), None, trace);
                 Ok(())
             }

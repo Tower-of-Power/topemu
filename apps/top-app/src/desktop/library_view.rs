@@ -48,9 +48,12 @@ fn system_label(disc: Option<ListedDisc>, game: &Listed, paired: bool) -> Option
     Some(label.into())
 }
 
+/// The stored view, over the defaults of the stored audience (UX-A5): a
+/// property the player never changed follows the audience, one they saved
+/// stays as they left it.
 pub(super) fn load(config: &Config) -> LibraryView {
     let table = &config.library_view;
-    let mut view = LibraryView::default();
+    let mut view = LibraryView::for_audience(audience(config));
     if let Some(mode) = table.get("mode").and_then(Value::as_str) {
         view.mode = ViewMode::from_key(mode);
     }
@@ -560,6 +563,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if audience == self.audience {
             return;
         }
+        // Keep the player's explicit view choices before the defaults move.
+        self.save_library_view();
         self.audience = audience;
         if !audience.is_developer() {
             self.show_debugger = false;
@@ -580,7 +585,41 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             .settings
             .library_view
             .insert(AUDIENCE_KEY.into(), audience.key().into());
+        // The properties the player never set follow the new audience's
+        // defaults (UX-A5); the saved ones stay.
+        let view = load(&self.config.settings);
+        self.shell.library.view = view;
+        self.saved_view = view;
         self.save_config();
+    }
+
+    /// Whether the library or Recently played lists this file, so a
+    /// launch-failure dialog can offer to remove it (UX-A5).
+    pub(super) fn lists_source(&mut self, source: &top_content::Source) -> bool {
+        self.recent_xband.values().any(|recent| recent == source)
+            || self
+                .library
+                .listed()
+                .iter()
+                .any(|(_, game)| game.source == *source)
+    }
+
+    /// Drop a missing file's entry: a recent XBAND file leaves Recently
+    /// played, a scanned file leaves the library now rather than at the
+    /// next rescan (UX-A5).
+    pub(super) fn remove_missing_file(&mut self, source: &top_content::Source) {
+        if let Some(id) = self
+            .recent_xband
+            .iter()
+            .find(|(_, recent)| *recent == source)
+            .map(|(id, _)| *id)
+        {
+            self.remove_xband_recent(id);
+            return;
+        }
+        if self.library.forget_file(&source.path) {
+            self.publish_library();
+        }
     }
 
     pub(super) fn save_library_view(&mut self) {
@@ -634,6 +673,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 detail: Some(problem.detail),
                 cartridge_action: None,
                 mega_cd_retry: None,
+                missing_file: None,
             });
             return;
         };
@@ -735,6 +775,46 @@ mod tests {
         }
     }
 
+    /// UX-A5: a fresh library opens on covers for players and on the
+    /// table for developers; a saved choice wins over either default.
+    #[test]
+    fn library_defaults_follow_the_audience_until_the_player_chooses() {
+        let mut config = Config::default();
+        let player = load(&config);
+        assert_eq!(player.mode, ViewMode::Grid);
+        assert!(!player.columns[Column::Size as usize].visible);
+        assert!(!player.columns[Column::HeaderName as usize].visible);
+
+        config
+            .library_view
+            .insert(AUDIENCE_KEY.into(), Audience::Developer.key().into());
+        let developer = load(&config);
+        assert_eq!(developer.mode, ViewMode::Table);
+        assert!(developer.columns[Column::Size as usize].visible);
+        assert!(developer.columns[Column::HeaderName as usize].visible);
+
+        // A Player who chose the List and showed Size keeps both.
+        config
+            .library_view
+            .insert(AUDIENCE_KEY.into(), Audience::Player.key().into());
+        let mut chosen = LibraryView {
+            mode: ViewMode::List,
+            ..player
+        };
+        chosen.toggle(Column::Size);
+        store(&mut config, player, chosen);
+        assert_eq!(load(&config), chosen);
+        // The same choices survive a switch to the Developer view, while
+        // Header name, never set, follows the new default.
+        config
+            .library_view
+            .insert(AUDIENCE_KEY.into(), Audience::Developer.key().into());
+        let switched = load(&config);
+        assert_eq!(switched.mode, ViewMode::List);
+        assert!(switched.columns[Column::Size as usize].visible);
+        assert!(switched.columns[Column::HeaderName as usize].visible);
+    }
+
     #[test]
     fn library_grid_preferences_round_trip() {
         let root = Scratch::new("library-grid-view");
@@ -761,7 +841,8 @@ mod tests {
         std::fs::write(&path, source).unwrap();
         let mut file = ConfigFile::open(path.clone()).unwrap();
         let old = load(&file.settings);
-        assert_eq!(old.mode, ViewMode::Table);
+        // No audience stored: the Player view's Grid (UX-A5).
+        assert_eq!(old.mode, ViewMode::Grid);
         assert_eq!(old.all_sort.column, Column::Title);
         let mut view = old;
         view.mode = ViewMode::List;

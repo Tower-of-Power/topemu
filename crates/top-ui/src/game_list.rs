@@ -603,6 +603,24 @@ impl GameList {
         self.details.reset_picture_device();
     }
 
+    /// The columns drawn now. The System column steps aside while a single
+    /// system is shown, and comes back for All Games, Unidentified and
+    /// Recently played (UX-A5). The stored preference is kept as it is.
+    fn table_view(&self) -> LibraryView {
+        let mut view = self.view;
+        let single = !self.filter.recently_played
+            && !matches!(self.filter.system, System::All | System::Unidentified);
+        let others = view
+            .columns
+            .iter()
+            .enumerate()
+            .any(|(index, style)| style.visible && index != Column::System as usize);
+        if single && others {
+            view.columns[Column::System as usize].visible = false;
+        }
+        view
+    }
+
     fn sort(&self) -> Sort {
         if self.filter.recently_played {
             self.view.recent_sort
@@ -793,17 +811,11 @@ impl GameList {
                 .id_salt("systems shelf")
                 .max_rect(sidebar_rect),
             |ui| {
+                let shown = (self.filter.system, self.filter.recently_played);
                 if self.sidebar.drawer_is_open() {
-                    systems::Sidebar::default().draw(
-                        ui,
-                        sidebar_id,
-                        &self.counts,
-                        self.filter.system,
-                        rail,
-                    )
+                    systems::Sidebar::default().draw(ui, sidebar_id, &self.counts, shown, rail)
                 } else {
-                    self.sidebar
-                        .draw(ui, sidebar_id, &self.counts, self.filter.system, rail)
+                    self.sidebar.draw(ui, sidebar_id, &self.counts, shown, rail)
                 }
             },
         )
@@ -1029,6 +1041,7 @@ impl GameList {
                 .developer_notes
                 .get(&selected)
                 .map_or(&[][..], Vec::as_slice),
+            audience: self.audience,
         };
         let output = self.details.draw(
             ui,
@@ -1053,7 +1066,7 @@ impl GameList {
         if ((!narrow && self.view.details_open) || self.details.sheet)
             && !entry.game.details.missing
         {
-            if self.details.tab == sidebar::Tab::Music {
+            if self.details.tab == sidebar::Tab::Soundtrack {
                 self.soundtrack_request = Some(selected);
             }
             self.details_request = self.details.tab.data().map(|data| (selected, data));
@@ -1199,8 +1212,13 @@ impl GameList {
                     node.set_label("Systems");
                     node.set_modal();
                 });
-                self.sidebar
-                    .draw(ui, drawer_id, &self.counts, self.filter.system, false)
+                self.sidebar.draw(
+                    ui,
+                    drawer_id,
+                    &self.counts,
+                    (self.filter.system, self.filter.recently_played),
+                    false,
+                )
             });
         let fold = ui.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::B));
         if drawer.should_close()
@@ -1216,6 +1234,8 @@ impl GameList {
         } else if let Some(systems::Action::Select(system)) = drawer.inner {
             self.choose_system(system);
             ui.ctx().request_repaint();
+        } else if let Some(systems::Action::Recent) = drawer.inner {
+            self.toggle_recent(ui);
         }
         match drawer.inner {
             Some(systems::Action::StartConsole(boot)) => Some(GameListCommand::StartConsole(boot)),
@@ -1230,6 +1250,7 @@ impl GameList {
                 self.choose_system(system);
                 ui.ctx().request_repaint();
             }
+            Some(systems::Action::Recent) => self.toggle_recent(ui),
             Some(systems::Action::Collection) => {
                 self.focus.enter();
                 ui.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
@@ -1245,6 +1266,14 @@ impl GameList {
         } else {
             self.view.systems_open = !self.view.systems_open;
         }
+        ui.ctx().request_repaint();
+    }
+
+    /// The systems sidebar's Recently played entry: narrow the list to
+    /// played games, or show every game again.
+    fn toggle_recent(&mut self, ui: &Ui) {
+        self.filter.recently_played = !self.filter.recently_played;
+        self.changed = true;
         ui.ctx().request_repaint();
     }
 
@@ -1382,12 +1411,13 @@ impl GameList {
             ViewMode::Grid => grid::cover_height(self.view.tile),
         };
         let cover_height = media::pixel_height(ui, height);
+        let view = self.table_view();
         let mut last_visible = None;
         let mut paint = |ui: &mut Ui, id: &GameId, index, tab_stop| {
             let entry = &self.entries[id];
             let game = &entry.game;
             let result = entry.compatibility(&self.database);
-            let response = draw_row(ui, game, &self.view, result, index, tab_stop, |ui| {
+            let response = draw_row(ui, game, &view, result, index, tab_stop, |ui| {
                 (cover_height != 0)
                     .then(|| entry.cover(&self.database, cover_height))
                     .flatten()
@@ -1603,10 +1633,6 @@ impl GameList {
                 ui.ctx().request_repaint();
             }
 
-            if recently_played(ui, &mut self.filter.recently_played, plan.compact) {
-                self.changed = true;
-                ui.ctx().request_repaint();
-            }
             self.sort_trigger = None;
             if self.view.mode != ViewMode::Table {
                 let (trigger, column) = presentation::sort_menu(ui, self.sort(), plan.compact);
@@ -1680,7 +1706,7 @@ impl GameList {
     /// must wrap anyway.
     ///
     /// Every dynamic control is measured at its worst-case label (full
-    /// `"{total} of {total} games"`, wider of `"Refresh"` / `"Scanning…"`,
+    /// `"{total} of {total} games"`, the icon-sized Refresh button,
     /// widest sort column, and `"Filters · 99"`) so the plan depends only on
     /// window width and library size and never shifts while typing, sorting,
     /// toggling filters, or scanning.
@@ -1705,23 +1731,20 @@ impl GameList {
         let show_sort = self.view.mode != ViewMode::Table;
         let fixed_width = |compact: bool| {
             let gap = if compact { space::SM } else { space::MD };
-            // Inter-item gaps between: Filter | field | Recently played |
-            // [Sort |] Filters | view switch | trailing. The gap inside
-            // trailing (between count and Refresh) is counted in
-            // `trailing_width_with`.
-            let gaps = if show_sort { 6. } else { 5. } * gap;
+            // Inter-item gaps between: Filter | field | [Sort |] Filters |
+            // view switch | trailing. The gap inside trailing (between the
+            // count and Refresh) is counted in `trailing_width_with`.
+            // Recently played lives in the systems sidebar (UX-A5).
+            let gaps = if show_sort { 5. } else { 4. } * gap;
             let sort = if show_sort {
                 presentation::sort_menu_max_width(ui, compact)
             } else {
                 0.
             };
             let filters = filters::Filters::max_menu_width(ui, compact);
-            let recent = recently_played_width(ui, compact);
-            let button_pad = if compact { space::MD } else { space::LG };
-            let trailing = trailing_width_with(ui, &count, gap, button_pad);
+            let trailing = trailing_width_with(ui, &count, gap);
             filter_label
                 + FILTER_FRAME_PAD
-                + recent
                 + sort
                 + filters
                 + presentation::SWITCH_WIDTH
@@ -1766,6 +1789,8 @@ impl GameList {
         .inner
     }
 
+    /// A compact icon button: its name is spoken and shown as its tooltip,
+    /// so the count and the controls keep to one line (UX-A5).
     fn refresh_button(&self, ui: &mut Ui) -> Option<GameListCommand> {
         let scanning = self.status.scanning;
         let reason = if scanning {
@@ -1777,19 +1802,25 @@ impl GameList {
         };
         let response = ui.add_enabled(
             reason.is_none(),
-            Button::new(if scanning { "Scanning…" } else { "Refresh" }),
+            Button::new(()).min_size(vec2(size::CONTROL, size::CONTROL)),
         );
         let enabled = ui.is_enabled() && reason.is_none();
-        response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, "Refresh library"));
+        let name = t!("library-refresh-library");
+        response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, name.as_str()));
         if let Some(reason) = reason {
             ui.ctx().accesskit_node_builder(response.id, |node| {
                 node.set_description(reason);
             });
         }
+        paint_refresh_icon(
+            ui.painter(),
+            response.rect.center(),
+            if enabled { DARK.text } else { DARK.muted },
+        );
         design::focus_ring(ui, &response);
         let response = match reason {
             Some(reason) => response.on_disabled_hover_text(reason),
-            None => response.on_hover_text("Rescan the library folders"),
+            None => response.on_hover_text(t!("library-refresh-library.tooltip")),
         };
         response.clicked().then_some(GameListCommand::Refresh)
     }
@@ -1864,6 +1895,11 @@ impl GameList {
         if filters_changed {
             let query = self.filter.text.to_lowercase();
             self.counts = systems::Counts::default();
+            self.counts.recent = self
+                .entries
+                .values()
+                .filter(|entry| entry.last_played().is_some())
+                .count();
             self.regions.clear();
             for entry in self
                 .entries
@@ -1963,7 +1999,7 @@ impl GameList {
             ui.spacing_mut().item_spacing.x = 0.;
             // The same inset as the cells, so a header lines up with its column.
             ui.spacing_mut().button_padding.x = CELL_INSET;
-            let view = self.view;
+            let view = self.table_view();
             for (column, cell) in view.visible() {
                 let sort = self.sort();
                 let active = sort.column == column;
@@ -2051,95 +2087,43 @@ struct ToolbarLayout {
     compact: bool,
 }
 
-const RECENTLY_PLAYED_LABEL: &str = "Recently played";
-
-fn recently_played_width(ui: &Ui, compact: bool) -> f32 {
-    let galley = ui.painter().layout_no_wrap(
-        RECENTLY_PLAYED_LABEL.to_owned(),
-        text::regular(text::BASE),
-        Color32::PLACEHOLDER,
-    );
-    let pad = if compact { space::MD } else { space::LG };
-    galley.size().x + 2. * pad
-}
-
-fn recently_played(ui: &mut Ui, active: &mut bool, compact: bool) -> bool {
-    let galley = ui.painter().layout_no_wrap(
-        RECENTLY_PLAYED_LABEL.to_owned(),
-        text::regular(text::BASE),
-        Color32::PLACEHOLDER,
-    );
-    let pad = if compact { space::MD } else { space::LG };
-    let (rect, response) = ui.allocate_exact_size(
-        vec2(galley.size().x + 2. * pad, size::CONTROL),
-        Sense::click(),
-    );
-    if response.clicked() {
-        *active = !*active;
-    }
-    response
-        .widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), RECENTLY_PLAYED_LABEL));
-    ui.ctx().accesskit_node_builder(response.id, |node| {
-        node.set_toggled(if *active {
-            accesskit::Toggled::True
-        } else {
-            accesskit::Toggled::False
-        });
-    });
-    let (fill, ink, border) = if *active {
-        (DARK.accent_subtle, DARK.accent_text, DARK.accent_text)
-    } else {
-        let fill = if response.hovered() {
-            DARK.hover
-        } else {
-            DARK.panel
-        };
-        (fill, DARK.text, DARK.border_strong)
-    };
-    ui.painter().rect(
-        rect,
-        radius::FULL,
-        fill,
-        egui::Stroke::new(1., border),
-        egui::StrokeKind::Inside,
-    );
-    ui.painter()
-        .galley(rect.center() - galley.size() / 2., galley, ink);
-    if response.has_focus() {
-        design::focus_ring_at(ui, rect, radius::FULL);
-    }
-    response.clicked()
-}
-
-/// The width the game count and the Refresh button need side by side, with
-/// the button at its wider label so the row does not move during a scan.
+/// The width the game count and the Refresh icon button need side by side.
 fn trailing_width(ui: &Ui, count: &RichText) -> f32 {
-    trailing_width_with(
-        ui,
-        count,
-        ui.spacing().item_spacing.x,
-        ui.spacing().button_padding.x,
-    )
+    trailing_width_with(ui, count, ui.spacing().item_spacing.x)
 }
 
-fn trailing_width_with(ui: &Ui, count: &RichText, gap: f32, button_pad: f32) -> f32 {
-    let width = |text: WidgetText| {
-        text.into_galley(
+fn trailing_width_with(ui: &Ui, count: &RichText, gap: f32) -> f32 {
+    let label = WidgetText::from(count.clone())
+        .into_galley(
             ui,
             Some(TextWrapMode::Extend),
             f32::INFINITY,
             egui::TextStyle::Button,
         )
         .size()
-        .x
-    };
-    let label = width(count.clone().into());
-    let button = ["Refresh", "Scanning…"]
-        .into_iter()
-        .map(|title| width(title.into()))
-        .fold(0., f32::max)
-        + 2. * button_pad;
-    label + gap + button.max(ui.spacing().interact_size.x)
+        .x;
+    label + gap + size::CONTROL
+}
+
+/// A circular arrow: the Refresh button's icon, drawn at `center`.
+fn paint_refresh_icon(painter: &egui::Painter, center: egui::Pos2, color: Color32) {
+    use std::f32::consts::TAU;
+    const STEPS: u8 = 16;
+    let ring = 6.;
+    let start = 0.15 * TAU;
+    let sweep = 0.75 * TAU;
+    let at = |angle: f32| center + ring * vec2(angle.cos(), angle.sin());
+    let arc: Vec<_> = (0..=STEPS)
+        .map(|step| at(start + sweep * f32::from(step) / f32::from(STEPS)))
+        .collect();
+    let stroke = egui::Stroke::new(1.5, color);
+    painter.add(egui::Shape::line(arc, stroke));
+    let end = start + sweep;
+    let tip = at(end);
+    let along = vec2(-end.sin(), end.cos());
+    let out = vec2(end.cos(), end.sin());
+    painter.line_segment([tip, tip - 3.5 * along + 3. * out], stroke);
+    painter.line_segment([tip, tip - 3.5 * along - 3. * out], stroke);
 }
 
 /// The library before any folder: one sentence and its button, at the

@@ -24,3 +24,13 @@ library-refresh = Refresh
 library-find-rom-hacks = Find ROM hacks…
 # Context: Title of the ROM hacks browser window. Room: ~24 characters.
 library-rom-hacks-title = ROM hacks
+
+## Game details sidebar and library controls. Added in UX-A5.
+
+# Context: Game details sidebar, Details tab: fold header over the code, header name, file path, CRC32, SHA-1, board and Copy hashes. Closed in the Player view. Room: ~16 characters.
+library-details-technical = Technical
+# Context: Systems sidebar entry under All Games that lists the games played most recently. Also its accessible name. Room: ~20 characters.
+library-recently-played = Recently played
+# Context: Library controls, icon-only button that rescans every library folder: its accessible name. Read by screen readers.
+library-refresh-library = Refresh library
+    .tooltip = Rescan the library folders
