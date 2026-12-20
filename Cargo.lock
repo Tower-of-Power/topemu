@@ -3278,6 +3278,7 @@ dependencies = [
  "top-bus",
  "top-cart",
  "top-cheats",
+ "top-gb-ppu",
  "top-io",
  "top-k2ge",
  "top-lspc",
@@ -3325,6 +3326,11 @@ version = "0.1.0"
 [[package]]
 name = "top-gb-ppu"
 version = "0.1.0"
+dependencies = [
+ "top-bus",
+ "top-state",
+ "top-time",
+]
 
 [[package]]
 name = "top-gfx"
