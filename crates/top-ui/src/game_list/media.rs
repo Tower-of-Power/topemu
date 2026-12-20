@@ -219,6 +219,54 @@ impl Asset {
     }
 }
 
+impl Asset {
+    /// Paints the picture over the whole of `slot`, cropping the longer
+    /// side evenly: a card's cover keeps its system's box shape, whatever
+    /// the scan's own proportions.
+    pub fn paint_fill(self, painter: &Painter, slot: Rect) {
+        paint_fill(
+            painter,
+            slot,
+            self.texture,
+            self.size,
+            Color32::WHITE.gamma_multiply(self.opacity),
+        );
+    }
+}
+
+/// Paints the texture of `size` over the whole of `slot`, cropping the
+/// longer side evenly.
+pub(super) fn paint_fill(
+    painter: &Painter,
+    slot: Rect,
+    texture: egui::TextureId,
+    size: egui::Vec2,
+    tint: Color32,
+) {
+    if size.x <= 0. || size.y <= 0. || !slot.is_positive() {
+        return;
+    }
+    let picture = size.x / size.y;
+    let shape = slot.width() / slot.height();
+    let uv = if picture > shape {
+        let width = shape / picture;
+        Rect::from_min_max(pos2((1. - width) / 2., 0.), pos2((1. + width) / 2., 1.))
+    } else {
+        let height = picture / shape;
+        Rect::from_min_max(pos2(0., (1. - height) / 2.), pos2(1., (1. + height) / 2.))
+    };
+    painter.image(texture, slot, uv, tint);
+}
+
+/// A grid card's cover on this pass: the picture once it has a texture,
+/// and whether a hosted picture is still on its way, which draws a
+/// loading placeholder instead of the generated cover (UX-C2).
+#[derive(Clone, Copy, Default)]
+pub(super) struct CoverArt {
+    pub image: Option<Asset>,
+    pub loading: bool,
+}
+
 pub(super) fn paint_cover(painter: &Painter, rect: Rect, game: &Game, art: Option<Asset>) {
     if art.is_none_or(|image| image.opacity < 1.) {
         cover::placeholder(

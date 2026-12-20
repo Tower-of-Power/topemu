@@ -1,22 +1,90 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The cover a game has before its picture arrives, and for ever when it
-//! has none: the system's colour, its mark and the title, drawn by the
-//! painter. No file and no texture (frontend.md, "Pictures without a cost
-//! per frame").
+//! has none, drawn by the painter: no file and no texture (frontend.md,
+//! "Pictures without a cost per frame").
+//!
+//! Generated cover v2 (UX-C2 #1046, plan r3 §5.1). The look is ours and
+//! nobody else's:
+//!
+//! 1. A deep field in the system's colour family, lighter at the top and
+//!    sinking towards the foot.
+//! 2. A quiet texture: a soft disc and a few hairline rings, centred on
+//!    one of the two right-hand corners. The corner follows from the
+//!    title, so two games side by side differ while each stays the same
+//!    on every pass.
+//! 3. The title, large, with balanced line breaks ([`balance_lines`]): the
+//!    lines are as even as the words allow, never one long line over an
+//!    orphan.
+//! 4. `TopEmu`'s own system mark at the foot: a ringed dot and the system's
+//!    short mark.
+//!
+//! No stripes, grids, spines or bands: nothing that imitates a console
+//! maker's box trade dress. A cover too small for words keeps the mark
+//! alone, in the middle.
+//!
+//! [`BoxAspect`] gives a card its system's real box shape.
+use std::ops::Range;
+
 use egui::{
-    Align2, Color32, Mesh, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, text::LayoutJob, vec2,
+    Align2, Color32, Mesh, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, pos2, text::LayoutJob,
+    vec2,
 };
 
+use super::System;
 use crate::design::{DARK, radius, space, stroke, text};
 
-/// A system's colour and its short mark, by the name the library shows.
-/// A Master System cartridge listed for the Power Base Converter is a
-/// Master System game. A name this build does not know takes the neutral
-/// colour and a question mark.
-#[must_use]
-pub fn system_mark(system: &str) -> (Color32, &'static str) {
-    use super::System;
-    let system = match system {
+/// The shape of a system's retail box, which a grid card's cover takes
+/// (plan r3 §5.1: "a 3:4 or 2:3 ratio matching the system's real box").
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum BoxAspect {
+    /// 2:3, the tall plastic case or big box: Mega Drive, Master System,
+    /// 32X, the CD add-ons in their tall cases and the Neo Geo AES box.
+    Tall,
+    /// 3:4, the shorter card box or case: Game Gear, SG-1000, SC-3000,
+    /// Atari 2600, Neo Geo Pocket, Neo Geo CD, Mega LD, and a system this
+    /// build does not know.
+    Standard,
+}
+
+impl BoxAspect {
+    /// The box's shape for `system`.
+    #[must_use]
+    pub const fn of(system: System) -> Self {
+        match system {
+            System::MegaDrive
+            | System::MasterSystem
+            | System::S32x
+            | System::MegaCd
+            | System::X32Cd
+            | System::NeoGeo => Self::Tall,
+            System::All
+            | System::GameGear
+            | System::Sg1000
+            | System::Sc3000
+            | System::Atari2600
+            | System::NeoGeoPocket
+            | System::NeoGeoPocketColor
+            | System::NeoGeoCd
+            | System::MegaLd
+            | System::Unidentified => Self::Standard,
+        }
+    }
+
+    /// Width over height.
+    #[must_use]
+    pub const fn ratio(self) -> f32 {
+        match self {
+            Self::Tall => 2. / 3.,
+            Self::Standard => 3. / 4.,
+        }
+    }
+}
+
+/// The system a library label names. A Master System cartridge listed for
+/// the Power Base Converter is a Master System game. A name this build
+/// does not know is [`System::Unidentified`].
+fn system_of(system: &str) -> System {
+    match system {
         "Mega Drive" | "Genesis" => System::MegaDrive,
         "Mega LD" => System::MegaLd,
         "Atari 2600" => System::Atari2600,
@@ -33,8 +101,16 @@ pub fn system_mark(system: &str) -> (Color32, &'static str) {
         "SG-1000" => System::Sg1000,
         "SC-3000" => System::Sc3000,
         _ => System::Unidentified,
-    };
-    (system.info().color, system.info().mark)
+    }
+}
+
+/// A system's colour and its short mark, by the name the library shows.
+/// A name this build does not know takes the neutral colour and a
+/// question mark.
+#[must_use]
+pub fn system_mark(system: &str) -> (Color32, &'static str) {
+    let info = system_of(system).info();
+    (info.color, info.mark)
 }
 
 /// The library's label for a Master System cartridge run through the Power
@@ -47,28 +123,131 @@ fn mix(over: Color32, under: Color32, amount: f32) -> Color32 {
     under.lerp_to_gamma(over, amount)
 }
 
+/// A stable 32-bit FNV-1a hash of the title: the same title gives the same
+/// cover on every pass, run and platform.
+fn seed(title: &str) -> u32 {
+    title.bytes().fold(0x811c_9dc5_u32, |hash, byte| {
+        (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
+    })
+}
+
+/// Everything a generated cover draws, worked out from the system's colour
+/// and the title alone.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Design {
+    /// The field at the top and at the foot.
+    top: Color32,
+    foot: Color32,
+    /// The texture's disc and rings, a little lighter than the field.
+    disc: Color32,
+    ring: Color32,
+    /// The system mark's ink.
+    mark: Color32,
+    /// The texture sits on the top-right corner, or else the bottom-right.
+    texture_on_top: bool,
+    /// How many hairline rings, three to five.
+    rings: u8,
+}
+
+impl Design {
+    fn new(color: Color32, title: &str) -> Self {
+        let seed = seed(title);
+        let rings = 3 + u8::try_from((seed >> 1) % 3).unwrap_or(0);
+        Self {
+            top: mix(color, DARK.sunken, 0.46),
+            foot: mix(color, DARK.sunken, 0.16),
+            disc: mix(color, DARK.sunken, 0.54),
+            ring: mix(color, DARK.sunken, 0.62),
+            mark: mix(color, DARK.strong, 0.45),
+            texture_on_top: seed & 1 == 0,
+            rings,
+        }
+    }
+}
+
+/// Splits words of the given `widths`, separated by `space`, into at most
+/// `max_lines` lines of at most `room` each, as evenly as possible: the
+/// fewest lines that fit, and among those the split whose longest line is
+/// shortest. Ties go to the split with the earlier breaks. When no split
+/// fits, the most even one in `max_lines` lines is returned and the caller
+/// elides what overflows. Returns word ranges, one per line.
+#[must_use]
+pub(crate) fn balance_lines(
+    widths: &[f32],
+    space: f32,
+    room: f32,
+    max_lines: usize,
+) -> Vec<Range<usize>> {
+    let words = widths.len();
+    if words == 0 || max_lines == 0 {
+        return Vec::new();
+    }
+    let most = max_lines.min(words);
+    // The width of words `start..end` on one line.
+    let starts: Vec<f32> = std::iter::once(0.)
+        .chain(widths.iter().scan(0., |sum, width| {
+            *sum += width;
+            Some(*sum)
+        }))
+        .collect();
+    #[allow(clippy::cast_precision_loss)] // A title has few words.
+    let line = |start: usize, end: usize| {
+        starts[end] - starts[start] + (end - start).saturating_sub(1) as f32 * space
+    };
+    // best[lines][end]: the shortest longest line splitting words 0..end
+    // into `lines` lines, and where its last line starts.
+    let mut best = vec![vec![(f32::INFINITY, 0_usize); words + 1]; most + 1];
+    best[0][0] = (0., 0);
+    let mut chosen = None;
+    for lines in 1..=most {
+        for end in lines..=words {
+            for start in (lines - 1)..end {
+                let longest = best[lines - 1][start].0.max(line(start, end));
+                if longest < best[lines][end].0 {
+                    best[lines][end] = (longest, start);
+                }
+            }
+        }
+        if best[lines][words].0 <= room {
+            chosen = Some(lines);
+            break;
+        }
+    }
+    let mut lines = chosen.unwrap_or(most);
+    let mut end = words;
+    let mut ranges = Vec::with_capacity(lines);
+    while lines > 0 {
+        let start = best[lines][end].1;
+        ranges.push(start..end);
+        end = start;
+        lines -= 1;
+    }
+    ranges.reverse();
+    ranges
+}
+
 /// Paints the generated cover of `title` on `system` into `rect`.
 pub fn placeholder(painter: &Painter, rect: Rect, system: &str, title: &str) {
+    if !rect.is_positive() {
+        return;
+    }
     let (color, mark) = system_mark(system);
+    let design = Design::new(color, title);
     let painter = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
-    // The system's colour fading down into the surface.
+    // 1. The field, sinking from the top to the foot.
     let mut mesh = Mesh::default();
-    for (corner, amount) in [
-        (rect.left_top(), 0.42),
-        (rect.right_top(), 0.30),
-        (rect.right_bottom(), 0.10),
-        (rect.left_bottom(), 0.16),
+    for (corner, ink) in [
+        (rect.left_top(), design.top),
+        (rect.right_top(), design.top),
+        (rect.right_bottom(), design.foot),
+        (rect.left_bottom(), design.foot),
     ] {
-        mesh.colored_vertex(corner, mix(color, DARK.surface, amount));
+        mesh.colored_vertex(corner, ink);
     }
     mesh.add_triangle(0, 1, 2);
     mesh.add_triangle(0, 2, 3);
     painter.add(Shape::mesh(mesh));
-    painter.rect_filled(
-        Rect::from_min_size(rect.min, vec2(rect.width(), 3.)),
-        0,
-        color,
-    );
+
     let room = rect.width() - 2. * space::MD;
     if room < 40. {
         // A thumbnail: the mark alone, in the middle.
@@ -79,32 +258,103 @@ pub fn placeholder(painter: &Painter, rect: Rect, system: &str, title: &str) {
             mark,
             (rect.width() * 0.36).clamp(7., text::BASE),
             rect.width() - 2. * space::XXS,
-            mix(color, DARK.strong, 0.75),
+            design.mark,
         );
     } else {
-        // The mark, large and quiet, in the corner a spine label would be.
-        paint_mark(
+        // 2. The texture: a disc and hairline rings from a right corner.
+        let anchor = if design.texture_on_top {
+            rect.right_top()
+        } else {
+            rect.right_bottom()
+        };
+        let unit = rect.width();
+        painter.circle_filled(anchor, unit * 0.34, design.disc);
+        for ring in 0..design.rings {
+            painter.circle_stroke(
+                anchor,
+                unit * (0.5 + 0.16 * f32::from(ring)),
+                Stroke::new(stroke::HAIRLINE, design.ring),
+            );
+        }
+        // 3. The title, large, in balanced lines.
+        let tall = rect.height() > rect.width() * 1.4;
+        paint_title(
             &painter,
-            rect.right_bottom() - vec2(space::MD, space::SM),
-            Align2::RIGHT_BOTTOM,
-            mark,
-            (rect.width() * 0.30).clamp(text::LG, 44.),
+            rect.min + vec2(space::MD, space::LG),
+            title,
             room,
-            mix(color, DARK.surface, 0.55),
+            (rect.width() * 0.125).clamp(text::SM, text::XXL),
+            if tall { 4 } else { 3 },
         );
-        // At most three lines, elided with an ellipsis: the full title is in the caption below.
-        let galley = painter.layout_job(title_job(title, room));
-        painter.galley(
-            rect.min + vec2(space::MD, space::LG + 3.),
-            galley,
-            DARK.strong,
-        );
+        // 4. The system mark at the foot.
+        paint_system_mark(&painter, rect, mark, design.mark);
     }
     painter.rect_stroke(
         rect,
         radius::SM,
-        Stroke::new(stroke::HAIRLINE, DARK.border),
+        Stroke::new(stroke::HAIRLINE, DARK.border_subtle),
         StrokeKind::Inside,
+    );
+}
+
+/// The title in at most `max_lines` balanced lines from `at`, each line
+/// elided with an ellipsis where even the best split overflows.
+fn paint_title(
+    painter: &Painter,
+    at: Pos2,
+    title: &str,
+    room: f32,
+    font_size: f32,
+    max_lines: usize,
+) {
+    /// A title longer than this many words leaves the rest to the last
+    /// line's ellipsis.
+    const MOST_WORDS: usize = 24;
+    let font = text::semibold(font_size);
+    let words: Vec<&str> = title.split_whitespace().take(MOST_WORDS).collect();
+    if words.is_empty() {
+        return;
+    }
+    let measure = |word: &str| {
+        painter
+            .layout_no_wrap(word.to_owned(), font.clone(), DARK.strong)
+            .size()
+            .x
+    };
+    let widths: Vec<f32> = words.iter().map(|&word| measure(word)).collect();
+    let gap = measure("a b") - measure("ab");
+    let mut y = at.y;
+    for range in balance_lines(&widths, gap.max(0.), room, max_lines) {
+        let mut job = LayoutJob::simple(words[range].join(" "), font.clone(), DARK.strong, room);
+        job.wrap.max_rows = 1;
+        job.wrap.break_anywhere = true;
+        let galley = painter.layout_job(job);
+        let height = galley.size().y;
+        painter.galley(pos2(at.x, y), galley, DARK.strong);
+        y += height;
+    }
+}
+
+/// `TopEmu`'s system mark: a ringed dot, then the system's short mark,
+/// at the cover's foot.
+fn paint_system_mark(painter: &Painter, rect: Rect, mark: &str, ink: Color32) {
+    let size = (rect.width() * 0.09).clamp(text::XS - 2., text::LG);
+    let ring = size * 0.42;
+    let centre = pos2(
+        rect.left() + space::MD + ring,
+        rect.bottom() - space::MD - size / 2.,
+    );
+    painter.circle_stroke(centre, ring, Stroke::new(stroke::HAIRLINE.max(1.5), ink));
+    painter.circle_filled(centre, ring * 0.42, ink);
+    let left = centre.x + ring + space::XS;
+    paint_mark(
+        painter,
+        pos2(left, centre.y),
+        Align2::LEFT_CENTER,
+        mark,
+        size,
+        rect.right() - space::MD - left,
+        ink,
     );
 }
 
@@ -126,17 +376,6 @@ fn paint_mark(
         galley = painter.layout_no_wrap(mark.into(), text::semibold(fit), ink);
     }
     painter.galley(anchor.anchor_size(position, galley.size()).min, galley, ink);
-}
-
-fn title_job(title: &str, room: f32) -> LayoutJob {
-    let mut job = LayoutJob::simple(
-        title.to_owned(),
-        text::semibold(if room < 100. { text::XS } else { text::BASE }),
-        DARK.strong,
-        room,
-    );
-    job.wrap.max_rows = 3;
-    job
 }
 
 #[cfg(test)]
@@ -166,27 +405,166 @@ mod tests {
 
     #[test]
     fn an_unknown_system_is_neutral_and_says_so() {
-        assert_eq!(system_mark("Neo Geo"), (DARK.system[5], "?"));
+        assert_eq!(system_mark("Virtual Console"), (DARK.system[5], "?"));
         assert_eq!(system_mark(""), (DARK.system[5], "?"));
     }
 
+    /// Each system takes its real box's shape: the tall cases at 2:3, the
+    /// card boxes and the rest at 3:4.
     #[test]
-    fn long_placeholder_title_elides_to_three_rows_with_ellipsis() {
+    fn box_aspect_follows_the_real_box() {
+        for system in [
+            System::MegaDrive,
+            System::MasterSystem,
+            System::S32x,
+            System::MegaCd,
+            System::X32Cd,
+            System::NeoGeo,
+        ] {
+            assert_eq!(BoxAspect::of(system), BoxAspect::Tall, "{system:?}");
+        }
+        for system in [
+            System::GameGear,
+            System::Sg1000,
+            System::Sc3000,
+            System::Atari2600,
+            System::NeoGeoPocket,
+            System::NeoGeoPocketColor,
+            System::NeoGeoCd,
+            System::MegaLd,
+            System::Unidentified,
+        ] {
+            assert_eq!(BoxAspect::of(system), BoxAspect::Standard, "{system:?}");
+        }
+        assert!((BoxAspect::Tall.ratio() - 2. / 3.).abs() < 1e-6);
+        assert!((BoxAspect::Standard.ratio() - 0.75).abs() < 1e-6);
+        assert!(BoxAspect::Tall.ratio() < BoxAspect::Standard.ratio());
+    }
+
+    /// One unit per character, one unit per space: the widths a test can
+    /// reason about.
+    fn split(title: &str, room: f32, max_lines: usize) -> Vec<String> {
+        let words: Vec<&str> = title.split_whitespace().collect();
+        #[allow(clippy::cast_precision_loss)]
+        let widths: Vec<f32> = words.iter().map(|word| word.len() as f32).collect();
+        balance_lines(&widths, 1., room, max_lines)
+            .into_iter()
+            .map(|range| words[range].join(" "))
+            .collect()
+    }
+
+    #[test]
+    fn balanced_lines_use_the_fewest_lines_that_fit() {
+        assert_eq!(split("Short", 20., 3), ["Short"]);
+        assert_eq!(split("Alpine Rally", 20., 3), ["Alpine Rally"]);
+        assert!(split("", 20., 3).is_empty());
+        assert!(split("Anything", 20., 0).is_empty());
+    }
+
+    #[test]
+    fn balanced_lines_are_even_not_greedy() {
+        // Greedy wrapping at 21 gives "Deliveries Beyond the" / "Ring": a
+        // long line over an orphan. Balanced keeps the longest line short.
+        assert_eq!(
+            split("Deliveries Beyond the Ring", 21., 3),
+            ["Deliveries", "Beyond the Ring"]
+        );
+        let lines = split(
+            "Comet Courier Deliveries Beyond the Ring and Through the Nebula",
+            22.,
+            4,
+        );
+        assert!(lines.len() <= 4);
+        assert!(lines.iter().all(|line| line.len() <= 22), "{lines:?}");
+        let longest = lines.iter().map(String::len).max().unwrap();
+        let shortest = lines.iter().map(String::len).min().unwrap();
+        assert!(longest - shortest <= 10, "{lines:?}");
+    }
+
+    #[test]
+    fn balanced_lines_overflow_into_the_last_allowed_line() {
+        // Nothing fits in two lines of 8: the most even split is kept, and
+        // the painter elides what overflows.
+        let lines = split("Wonderfully Extraordinary Adventures", 8., 2);
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines.join(" "), "Wonderfully Extraordinary Adventures");
+        // A single overlong word is one line.
+        assert_eq!(split("Supercalifragilistic", 5., 3).len(), 1);
+    }
+
+    #[test]
+    fn balanced_lines_are_deterministic() {
+        let title = "The Quiet Lighthouse of the Northern Sea";
+        let first = split(title, 16., 4);
+        for _ in 0..8 {
+            assert_eq!(split(title, 16., 4), first);
+        }
+    }
+
+    /// Two contexts drawing the same cover produce the same shapes: no
+    /// clock, randomness or per-process hashing reaches the picture.
+    #[test]
+    fn generated_cover_is_deterministic() {
+        fn draw(title: &str, system: &str) -> String {
+            let ctx = egui::Context::default();
+            crate::design::install(&ctx);
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let rect = Rect::from_min_size(pos2(10., 10.), vec2(140., 210.));
+                placeholder(ui.painter(), rect, system, title);
+            });
+            output.textures_delta.clear();
+            format!("{:?}", output.shapes)
+        }
+        let a = draw("Comet Courier", "32X");
+        assert_eq!(a, draw("Comet Courier", "32X"));
+        assert_ne!(a, draw("Comet Courier", "Game Gear"));
+        assert_eq!(
+            Design::new(DARK.system[0], "Alpine Rally '94"),
+            Design::new(DARK.system[0], "Alpine Rally '94")
+        );
+        assert_eq!(seed("Alpine"), seed("Alpine"));
+        assert_ne!(seed("Alpine"), seed("Alpina"));
+    }
+
+    /// The cover's own type stays legible: the title's white on the top of
+    /// every system's field is at least 4.5:1.
+    #[test]
+    fn generated_title_meets_aa_on_every_system_field() {
+        for system in System::ROWS {
+            let design = Design::new(system.info().color, "Any title");
+            let ratio = crate::theme::contrast(DARK.strong, design.top);
+            assert!(ratio >= 4.5, "{system:?}: {ratio:.2}");
+        }
+    }
+
+    #[test]
+    fn long_placeholder_title_stays_inside_the_cover() {
         let ctx = egui::Context::default();
         crate::design::install(&ctx);
-        let mut elided = false;
-        let mut rows = 0;
+        let rect = Rect::from_min_size(pos2(0., 0.), vec2(112., 168.));
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            let title = "Comet Courier: Deliveries Beyond the Ring and Through the Nebula";
-            let job = title_job(title, 110.);
-            assert_eq!(job.wrap.max_rows, 3);
-            assert_eq!(job.wrap.overflow_character, Some('…'));
-            let galley = ui.painter().layout_job(job);
-            elided = galley.elided;
-            rows = galley.rows.len();
+            placeholder(
+                ui.painter(),
+                rect,
+                "Mega Drive",
+                "Comet Courier: Deliveries Beyond the Ring and Through the Nebula",
+            );
         });
         output.textures_delta.clear();
-        assert!(elided, "long generated cover title should elide");
-        assert!(rows <= 3, "expected at most 3 rows, got {rows}");
+        let lines: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                Shape::Text(text) if text.galley.job.text != "MD" => {
+                    Some((shape.clip_rect, text.clone()))
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(!lines.is_empty() && lines.len() <= 4, "{}", lines.len());
+        for (clip, text) in lines {
+            assert!(clip.contains_rect(text.visual_bounding_rect()));
+            assert!(text.galley.rows.len() <= 1);
+        }
     }
 }

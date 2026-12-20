@@ -656,6 +656,8 @@ struct Desktop<I = SdlInput> {
     library: Scanner,
     library_settings: Option<library_view::PendingSettings>,
     library_data: library_data::LibraryData,
+    /// The Continue playing shelf's save-thumbnail query (UX-C2).
+    continue_playing: recent_saves::ContinuePlaying,
     frame_wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
     loading: Option<loading::Load>,
     load_trace: crate::load_trace::Trace,
@@ -844,6 +846,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             library: Scanner::default(),
             library_settings: None,
             library_data: library_data::LibraryData::default(),
+            continue_playing: recent_saves::ContinuePlaying::default(),
             frame_wake: None,
             loading: None,
             load_trace: crate::load_trace::Trace::default(),
@@ -975,6 +978,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         changed |= self.poll_library_data();
         changed |= self.poll_library_details();
         changed |= self.poll_soundtrack();
+        changed |= self.poll_continue_playing();
         changed |= self.poll_library_media();
         let update = self.library.poll_updates();
         if update.rows {

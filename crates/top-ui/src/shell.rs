@@ -796,6 +796,7 @@ impl Shell {
     ) -> ShellOutput {
         self.library.begin_soundtrack_frame();
         self.library.audience = model.audience;
+        self.library.set_motion(model.motion);
         // The debugger workspace belongs to the Developer view: in Player it
         // neither draws nor takes Continue and Step, whatever the host asks.
         let workspace = workspace.filter(|_| model.audience.is_developer());

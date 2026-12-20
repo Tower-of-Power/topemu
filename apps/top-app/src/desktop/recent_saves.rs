@@ -8,19 +8,15 @@
 //! `SLOT_COUNT` slot files each, every file checked against
 //! [`MAX_STATE_BYTES`] before it is read, and per game only the slots from
 //! the newest down to the first that decodes.
-#![cfg_attr(
-    not(test),
-    allow(
-        dead_code,
-        reason = "UX-C2 and UX-D2 shelves consume the recent-saves query"
-    )
-)]
+//!
+//! The library's Continue playing shelf asks again whenever its games or
+//! their play times change ([`Desktop::poll_continue_playing`]).
 use std::{
     fs, io,
     path::PathBuf,
     sync::{
         Arc,
-        mpsc::{self, Receiver},
+        mpsc::{self, Receiver, TryRecvError},
     },
     thread,
     time::{SystemTime, UNIX_EPOCH},
@@ -39,6 +35,14 @@ use super::{Desktop, library_details::save_files, slots::Slot};
 /// A slot file larger than this is not read and counts as unreadable.
 pub(super) const MAX_STATE_BYTES: u64 = 64 << 20;
 
+/// The Continue playing shelf's query (UX-C2): the games last asked
+/// about, with when each was played, and the answer on its way.
+#[derive(Default)]
+pub(super) struct ContinuePlaying {
+    asked: Vec<(GameId, i64)>,
+    answer: Option<Receiver<Vec<RecentSave>>>,
+}
+
 /// What the worker needs to find one game's slot files.
 struct Owner {
     game: GameId,
@@ -49,6 +53,38 @@ struct Owner {
 }
 
 impl<I: InputProvider + Clone + 'static> Desktop<I> {
+    /// Keeps the Continue playing shelf's thumbnails current: asks for the
+    /// latest saves again when the shelf's games or their play times
+    /// change (a game just played moves to the front), and hands the
+    /// answer to the library. Nothing is asked while a game runs; the
+    /// shelf is not drawn then, and the first pass after it asks.
+    pub(super) fn poll_continue_playing(&mut self) -> bool {
+        let wanted = self.shell.library.continue_playing();
+        if self.game.is_none() && wanted != self.continue_playing.asked.as_slice() {
+            let games: Vec<GameId> = wanted.iter().map(|(game, _)| *game).collect();
+            self.continue_playing.asked = wanted.to_vec();
+            if games.is_empty() {
+                self.continue_playing.answer = None;
+                return self.shell.library.set_recent_saves([]);
+            }
+            self.continue_playing.answer = self.request_recent_saves(&games, games.len()).ok();
+        }
+        let Some(answer) = &self.continue_playing.answer else {
+            return false;
+        };
+        match answer.try_recv() {
+            Ok(saves) => {
+                self.continue_playing.answer = None;
+                self.shell.library.set_recent_saves(saves)
+            }
+            Err(TryRecvError::Empty) => false,
+            Err(TryRecvError::Disconnected) => {
+                self.continue_playing.answer = None;
+                false
+            }
+        }
+    }
+
     /// Starts a query for the latest save of up to `limit` games (never more
     /// than `MAX_RECENT_SAVES`), answered in the order given on the
     /// returned channel. Only in-memory lookups run on the calling thread.
