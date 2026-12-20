@@ -28,9 +28,9 @@ pub struct LynxAudioVoice {
     pub lfsr: u16,
     pub tap_mask: u16,
     pub feedback: u8,
-    /// AUDxCTL. Bits 0–2 select the prescaler or link.
+    /// `AUDxCTL`. Bits 0–2 select the prescaler or link.
     pub control: u8,
-    /// AUDxMISC low nibble, including the DONE and borrow flags.
+    /// `AUDxMISC` low nibble, including the DONE and borrow flags.
     pub status: u8,
     pub backup: u8,
     pub count: u8,
