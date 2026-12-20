@@ -3183,7 +3183,9 @@ version = "0.1.0"
 name = "top-arm"
 version = "0.1.0"
 dependencies = [
+ "top-bus",
  "top-state",
+ "top-time",
 ]
 
 [[package]]
