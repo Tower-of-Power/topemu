@@ -38,7 +38,6 @@
 //! * `notofonts/noto-cjk` tag `Sans2.004`, `Sans/SubsetOTF/{SC,TC,KR}`
 //!   (digests below) and its `LICENSE` (SIL Open Font License 1.1).
 use std::{
-    collections::HashSet,
     fmt::{self, Write as _},
     fs, io,
     path::{Path, PathBuf},
@@ -172,10 +171,16 @@ pub(super) fn cjk_fallbacks(
     (into_fallbacks(faces), problem)
 }
 
-fn assemble(
+fn assemble(tag: &str, faces: Vec<Face>, packs: &PackCache<'_>) -> (Vec<Face>, Option<PackError>) {
+    assemble_from(tag, faces, packs, &FONT_PACKS)
+}
+
+/// [`assemble`] over the pack table `specs`.
+fn assemble_from(
     tag: &str,
     mut faces: Vec<Face>,
     packs: &PackCache<'_>,
+    specs: &[FontPackSpec],
 ) -> (Vec<Face>, Option<PackError>) {
     let preferred = CjkScript::for_locale(tag);
     sort_faces(&mut faces, CjkScript::order(preferred));
@@ -185,7 +190,7 @@ fn assemble(
     if faces.iter().any(|face| face.scripts.contains(&script)) {
         return (faces, None);
     }
-    let Some(spec) = FONT_PACKS.iter().find(|spec| spec.script == script) else {
+    let Some(spec) = specs.iter().find(|spec| spec.script == script) else {
         return (faces, None);
     };
     match packs.load(spec) {
@@ -471,7 +476,10 @@ fn candidates() -> Vec<(CjkScript, PathBuf, u32)> {
 #[cfg(target_os = "macos")]
 fn candidates() -> Vec<(CjkScript, PathBuf, u32)> {
     let fonts = PathBuf::from("/System/Library/Fonts");
-    // Face 0 of PingFang.ttc is the Simplified Chinese design.
+    // Face 0 of PingFang.ttc is the Simplified Chinese design. Its
+    // Traditional designs sit at other face indices that are not pinned
+    // here, so zh-Hant hosts draw Han with this face, or with the verified
+    // Traditional Chinese pack once one is cached (quirk 3).
     [
         (CjkScript::Japanese, "ヒラギノ角ゴシック W3.ttc"),
         (CjkScript::SimplifiedChinese, "PingFang.ttc"),
@@ -685,7 +693,7 @@ mod tests {
     }
 
     #[test]
-    fn a_verified_pack_goes_first() {
+    fn a_pack_with_the_wrong_digest_is_never_inserted() {
         let dir = tempfile::tempdir().expect("a temporary folder");
         let spec = &FONT_PACKS[2];
         assert_eq!(spec.script, CjkScript::Korean);
@@ -695,6 +703,24 @@ mod tests {
         let (faces, problem) = assemble("ko", vec![face(CjkScript::Japanese, "ja")], &cache);
         assert_eq!(faces.len(), 1);
         assert!(matches!(problem, Some(PackError::Digest { .. })));
+        assert_eq!(source.calls.get(), 1);
+    }
+
+    #[test]
+    fn a_verified_pack_goes_first() {
+        let dir = tempfile::tempdir().expect("a temporary folder");
+        let source = Fixed::new(TEST_FONT, TEST_LICENCE);
+        let cache = PackCache::new(dir.path().to_owned(), &source);
+        // The host has Japanese only; the Simplified Chinese pack verifies.
+        let system = vec![face(CjkScript::Japanese, "ja")];
+        let (faces, problem) = assemble_from("zh-CN", system, &cache, &[TEST_PACK]);
+        assert!(problem.is_none(), "{problem:?}");
+        assert_eq!(faces.len(), 2);
+        assert_eq!(faces[0].bytes, TEST_FONT);
+        assert_eq!(faces[0].scripts, [CjkScript::SimplifiedChinese]);
+        assert_eq!(faces[0].path, dir.path().join(TEST_PACK.file));
+        assert_eq!(faces[0].index, 0);
+        assert_eq!(faces[1].bytes, b"ja");
         assert_eq!(source.calls.get(), 1);
     }
 
