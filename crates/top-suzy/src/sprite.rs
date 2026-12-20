@@ -542,11 +542,7 @@ impl Suzy {
         self.words[SPRDLINE + usize::from(field - 5)] = byte;
         let e = &mut self.sprite.engine;
         e.field += 1;
-        e.debt = if field >= 11 && e.field & 1 == 1 {
-            6
-        } else {
-            2
-        };
+        e.debt = 2;
         if e.field == e.setup_end() {
             let reload = e.reload();
             self.sprite.engine.phase = if e.ctl[1] & REUSE_PENS == 0 {

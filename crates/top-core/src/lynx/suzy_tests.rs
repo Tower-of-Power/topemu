@@ -137,20 +137,25 @@ fn lynx_tie_cpusleep_irq_wake_and_suzy_tick() {
         let mut s = fixture(LynxModel::LynxII, IDLE);
         prepare(&mut s, 4);
         launch(&mut s);
-        // Pixel 0 would commit at 102. Put Timer 6's seventh borrow there.
-        for _ in 0..9 {
-            s.machine.sys.bus.mikey.tick_timers();
-        }
-        mikey_write(&mut s, 0x1a, 6);
+        // Pixel 0 would commit at 94. Put Timer 6's sixth borrow there
+        // (initial phase 1 + 1 tick = 2; borrows at 14, 30, 46, 62, 78, 94)
+        // and start a 400-tick zero-divisor divide to pin Phase 7 math gating.
+        s.machine.sys.bus.mikey.tick_timers();
+        mikey_write(&mut s, 0x1a, 5);
         mikey_write(&mut s, 0x19, 0x88);
+        suzy_write(&mut s, 0x63, 0);
         s
     };
-    check_tie(make, 102, |s, after| {
+    check_tie(make, 94, |s, after| {
         let bus = &s.machine.sys.bus;
         assert!(busy(s));
         assert_eq!(s.lynx_registers().p & 4, 4);
         assert_eq!(bus.mikey.sleeping(), !after);
         assert!(!bus.mikey.done_pending());
+        assert_eq!(
+            bus.suzy.math_ticks(),
+            if s.cut().edge == 93 { 307 } else { 306 }
+        );
         assert_eq!(s.lynx_peek(VIDEO), 0x56);
     });
 }
@@ -204,8 +209,8 @@ fn lynx_tie_suzy_ram_write_and_lcd_dma_burst() {
             0x2000,
         );
         // Keep the CPU at a grant boundary when injecting the sleep request.
-        s.machine.sys.bus.board.bus_until = 3_093;
-        until(&mut s, 3_093);
+        s.machine.sys.bus.board.bus_until = 3_101;
+        until(&mut s, 3_101);
         prepare(&mut s, 4);
         launch(&mut s);
         s
@@ -217,10 +222,12 @@ fn lynx_tie_suzy_ram_write_and_lcd_dma_burst() {
             let bus = &s.machine.sys.bus;
             assert!(bus.mikey.sleeping());
             assert_eq!(bus.mikey.lcd_ref().burst_group(), u8::from(after));
+            assert_eq!(bus.board.bus_until, if after { 3_195 + 28 } else { 3_101 });
             assert_eq!(s.lynx_peek(VIDEO), 0x56);
-            if after {
-                assert_eq!(&bus.mikey.lcd_ref().pens()[16..18], &[5, 6]);
-            }
+            assert_eq!(
+                &bus.mikey.lcd_ref().pens()[16..18],
+                if after { &[5, 6] } else { &[0, 0] }
+            );
         },
     );
     let mut baseline = make(false);
