@@ -240,3 +240,6 @@
 
 # 3DO MADAM CEL1 engine — unpacked uncoded CELs with timing (ADR-0026, #614)
 4d414441 5 70e29da952b15a42
+
+# NES cartridge latches (#632).
+4e455343 1 d1c8a9bf8c81235b

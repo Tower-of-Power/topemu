@@ -17,6 +17,7 @@ use top_bus::{
     SourceId,
     av::{self, AudioSink},
 };
+use top_cart::nes::loader::LoadError;
 use top_state::{MemBlock, MemClass, MemId, Pod, StateError};
 use top_time::Time;
 
@@ -253,12 +254,14 @@ pub struct NesRasterPosition {
 }
 
 /// Errors returned when powering on `System<Nes>`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NesPowerOnError {
     /// Invalid boot configuration (such as an out-of-range PPU alignment offset).
     InvalidConfig,
     /// Cartridge image failed NROM validation.
     Cart(NromLoadError),
+    /// The staged loader could not resolve or mount the image.
+    Load(LoadError),
     /// State container rejected the machine layout.
     State(StateError),
 }
@@ -268,6 +271,7 @@ impl fmt::Display for NesPowerOnError {
         match *self {
             Self::InvalidConfig => f.write_str("invalid NES boot configuration"),
             Self::Cart(err) => err.fmt(f),
+            Self::Load(ref err) => err.fmt(f),
             Self::State(err) => write!(f, "invalid NES state layout: {err:?}"),
         }
     }
