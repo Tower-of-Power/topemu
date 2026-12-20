@@ -257,8 +257,10 @@ expression grammar, wrapping 64-bit signed arithmetic, short-circuit `&&`/`||`,
 casts and resource limits (`crates/top-probe/src/expression/lynx.rs`) for
 conditional PC breakpoints (`RuleTrigger::Pc`), `LynxCpuRule` access
 watchpoints and live expression evaluation. Names are case-insensitive and
-accept optional prefixes `cpu.`, `m65sc02.`, `mikey.`, `suzy.`, `io.` and
-`lynx.`.
+accept optional scoped prefixes: `lynx.` accepts all Lynx variables,
+`cpu.`/`m65sc02.` accept CPU and frame variables, `mikey.` accepts Mikey
+registers and frame variables, `suzy.` accepts Suzy registers and frame
+variables, and `io.` accepts Mikey/Suzy registers and frame variables.
 
 | Name | Value |
 |---|---|

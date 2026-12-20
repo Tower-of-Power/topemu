@@ -172,8 +172,10 @@ Conditions use the same wrapping 64-bit signed arithmetic, operator precedence,
 short-circuit `&&`/`||`, casts (`u8`, `s8`, `u16`, `s16`, `u32`, `s32`) and
 limits (4,096 source bytes, 128 nodes, depth 32, 32-byte peek budget) described
 in [debugger expressions](debug-expressions.md). Names are case-insensitive and
-accept optional prefixes `cpu.`, `m65sc02.`, `mikey.`, `suzy.`, `io.` and
-`lynx.`.
+accept optional scoped prefixes: `lynx.` accepts all Lynx variables,
+`cpu.`/`m65sc02.` accept CPU and frame variables, `mikey.` accepts Mikey
+registers and frame variables, `suzy.` accepts Suzy registers and frame
+variables, and `io.` accepts Mikey/Suzy registers and frame variables.
 
 | Names | Value |
 | --- | --- |
@@ -627,8 +629,9 @@ findings from retained passes. Each rule reports once per capture; choose
 
 To catch uninitialised DRAM reads (`lynx-uninitialised-ram`), arm the detectors
 at a fresh power-on cut before the first instruction runs (`ram_armed` is
-`true`). A state load, rewind, history gap or DRAM edit disarms RAM tracking
-until the next power cycle.
+`true`). A state load, rewind or history gap disarms RAM tracking until the
+next power cycle; a DRAM edit before arming prevents late arming, while a DRAM
+edit while armed marks the touched bytes as initialised.
 
 | Rule ID | Title | Reports |
 | --- | --- | --- |
