@@ -6,7 +6,8 @@ TopEmu stands for Tower of Power Emulator, named after the “Tower of Power”
 nickname for a Mega Drive, Mega CD and 32X stacked together.
 TopEmu is a pre-release emulator focused on hardware accuracy. It covers the Sega Mega Drive / Genesis, Mega CD / Sega CD, 32X and 32X
 CD, Master System, Game Gear, SG-1000, SC-3000, and Neo Geo CD. Support for
-Pioneer LaserActive with the Sega PAC (Mega LD) is in development.
+Pioneer LaserActive with the Sega PAC (Mega LD) and
+Super Nintendo / Super Famicom is in development.
 
 ## Build from source
 

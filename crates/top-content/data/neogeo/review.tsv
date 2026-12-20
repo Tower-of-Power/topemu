@@ -15,3 +15,76 @@
 # A set with no `support` line stays listed-only: known, not supported (quirk 9).
 # A set with no `qual` line stays identified-by-catalogue with `-` evidence hash.
 # Support rises only through I-NG-QUAL, one line at a time.
+
+# Representative sets across every Neo Geo transform and protection family (I-NG-QUAL, #1263).
+support joyjoy runnable mng-check 2026-12-20
+qual joyjoy supported 16d23188b8d9559527fbc4437a29af7c4ed37de3acfe2917d5488423ac091f54
+
+support lbowling runnable mng-check 2026-12-20
+board lbowling linkable
+device lbowling link
+qual lbowling supported 5e069dc429edabc2fd97d9929a97ced59aee93810962bbd4570276be72ed5b00
+
+support fatfury2 runnable mng-check 2026-12-20
+device fatfury2 pro-ct0
+qual fatfury2 supported e7de63956768513bbf3c80429e274494a7a3a9327ef5c0749bf0f944cb7e2b9f
+
+support zupapa runnable mng-check 2026-12-20
+board zupapa fix-bank-1
+transform zupapa cmc42-c-bd
+transform zupapa cmc-s
+qual zupapa supported e51dfb031f9bece31c659d23f8d0f9b713610ffcedd2a389a55d8a9e701b1808
+
+support jockeygp runnable mng-check 2026-12-20
+board jockeygp fix-bank-1
+cartram jockeygp 8192
+transform jockeygp cmc50-m1
+transform jockeygp cmc50-c-ac
+transform jockeygp cmc-s
+device jockeygp cart-ram-8k
+qual jockeygp supported 5ccde79515bac4a6fd0628710d1ce81e3d597a67f5bd27dacc213b75c0d7c83e
+
+support pnyaa runnable mng-check 2026-12-20
+board pnyaa fix-bank-1
+transform pnyaa cmc50-m1
+transform pnyaa cmc50-c-2e
+transform pnyaa cmc-s
+transform pnyaa pcm2-v1-4
+qual pnyaa supported 710019dcfe0c0b8895aee767c119d5e55789d7c60ef358b1a2e83fb5bffd7ced
+
+support mslugx runnable mng-check 2026-12-20
+device mslugx mslugx-serial
+qual mslugx supported 50d7156aeeaed619de168767ee47629c737cec83df7d23254b5e497c646508ea
+
+support kof98 runnable mng-check 2026-12-20
+transform kof98 kof98-p
+device kof98 kof98-overlay
+qual kof98 supported 4247e80a6d6d7c6a02e0744556574c4d0b99be26ef341e8d4aeb17ee30c276fd
+
+support kof2000 runnable mng-check 2026-12-20
+board kof2000 fix-bank-2
+transform kof2000 sma-p-kof2000
+transform kof2000 cmc50-m1
+transform kof2000 cmc50-c-00
+transform kof2000 cmc-s
+device kof2000 sma-kof2000
+qual kof2000 supported 102cdc52213c1cf98f3a75e576b3ba6df2f23755a74369723e53a2fdd0c47d81
+
+support samsh5sp runnable mng-check 2026-12-20
+board samsh5sp fix-bank-1
+transform samsh5sp k2k2-p-c
+transform samsh5sp cmc50-m1
+transform samsh5sp cmc50-c-0d
+transform samsh5sp cmc-s
+transform samsh5sp pcm2-v2-6
+qual samsh5sp supported 9935e6a96b8a3142732edc973802fea51ce45a75e114e968d35c9092a8269ac2
+
+support mslug5 runnable mng-check 2026-12-20
+board mslug5 fix-bank-1
+transform mslug5 pvc-p-mslug5
+transform mslug5 pcm2-v2-2
+transform mslug5 cmc50-m1
+transform mslug5 cmc50-c-19
+transform mslug5 cmc-s
+device mslug5 pvc
+qual mslug5 supported 6ba10700de068f42ef435526cf974574538512115d19278c33929013aa4edab9

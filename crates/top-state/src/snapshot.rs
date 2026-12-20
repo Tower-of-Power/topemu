@@ -440,7 +440,8 @@ fn get_cut(r: &mut impl Get) -> Result<Time, StateError> {
         [5] => DomainId::NgMvs,
         [6] => DomainId::NgAes,
         [7] => DomainId::Gb,
-        [8] => DomainId::Lynx,
+        [8] => DomainId::Tdo,
+        [9] => DomainId::Lynx,
         _ => return Err(StateError::InvalidScalar),
     };
     Ok(Time {
@@ -814,6 +815,7 @@ mod tests {
             DomainId::NgMvs,
             DomainId::NgAes,
             DomainId::Gb,
+            DomainId::Tdo,
             DomainId::Lynx,
         ]
         .into_iter()
@@ -826,7 +828,7 @@ mod tests {
             assert_eq!(wire[1..], cut.edge.to_be_bytes());
             assert_eq!(get_cut(&mut wire.as_slice()), Ok(cut));
         }
-        for tag in 9..=255 {
+        for tag in 10..=255 {
             let mut wire = [0; 9];
             wire[0] = tag;
             assert_eq!(

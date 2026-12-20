@@ -46,7 +46,8 @@ pub use cmc::{
 pub use export::{ExportError, Exporter, Needs, NeoMetadata, RegionFault};
 pub use import::{
     Collection, Conflict, DirStore, EntryInfo, FileKind, ImportError, Imported, Importer,
-    MemberStore, MemoryStore, UNIDENTIFIED_RECIPE, Unsupported, ZipStore, file_kind,
+    MemberStore, MemoryStore, SUPPORTED_DEVICES, UNIDENTIFIED_RECIPE, Unsupported, ZipStore,
+    file_kind,
 };
 pub use inventory::Inventory;
 pub use k2k2::{

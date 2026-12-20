@@ -350,10 +350,9 @@ macro_rules! pod_enum {
     };
 }
 
-// Retain the legacy chip schema descriptor. NGCD, NGP, Neo Geo, GB and Lynx each
-// admit an additional discriminator under their own composition identities and
-// validate the family of the saved pins and bus receipts before installing
-// them.
+// Retain the legacy chip schema descriptor. Standalone family tags extend the encoding
+// under their own composition identities. Each composition validates the family
+// of the saved pins and bus receipts before installing them.
 #[derive(Clone, Copy)]
 #[repr(u8)]
 enum PinDomain {
@@ -379,7 +378,8 @@ impl Pod for DomainId {
             5 => Self::NgMvs,
             6 => Self::NgAes,
             7 => Self::Gb,
-            8 => Self::Lynx,
+            8 => Self::Tdo,
+            9 => Self::Lynx,
             _ => return Err(StateError::InvalidScalar),
         };
         Ok(())
@@ -493,7 +493,8 @@ mod domain_tests {
             (5, DomainId::NgMvs),
             (6, DomainId::NgAes),
             (7, DomainId::Gb),
-            (8, DomainId::Lynx),
+            (8, DomainId::Tdo),
+            (9, DomainId::Lynx),
         ] {
             let mut out = VecWriter(Vec::new());
             domain.put(&mut out);
@@ -504,8 +505,8 @@ mod domain_tests {
             assert_eq!(decoded, domain);
             assert!(slice.is_empty());
         }
-        // Scalar Drive=2 stays invalid; tags above 8 are invalid.
-        for tag in core::iter::once(2u8).chain(9..=255) {
+        // Scalar Drive=2 stays invalid; tags above 9 stay invalid.
+        for tag in core::iter::once(2u8).chain(10..=255) {
             let mut decoded = DomainId::Md;
             let bytes = [tag];
             let mut slice = bytes.as_slice();

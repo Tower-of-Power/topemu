@@ -31,7 +31,9 @@
 //! 3. S-NG-MVS (`crates/top-neogeo/src/mvs.rs`), hard DIP bit 0 (settings
 //!    mode, active low) and 64 KiB backup RAM.
 
-use super::import::{Collection, FileKind, Importer, MemberStore, ZipStore, file_kind};
+use super::import::{
+    Collection, FileKind, Importer, MemberStore, SUPPORTED_DEVICES, ZipStore, file_kind,
+};
 use super::inventory::Inventory;
 use super::load::Cartridge as PreparedCartridge;
 pub use super::qualify_rows::{
@@ -574,7 +576,7 @@ pub fn load_cartridge_prepared(
         }
         FileKind::Neo => {
             let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-            let importer = Importer::new(catalogue);
+            let importer = Importer::new(catalogue).with_devices(SUPPORTED_DEVICES);
             let result = importer.import_neo(&bytes).map_err(|e| e.to_string())?;
             let id = result.cartridge.identity();
             let core = result.cartridge.to_core_cartridge(Some(catalogue));
@@ -598,7 +600,7 @@ pub fn load_cartridge_prepared(
                     .unwrap_or("neogeo.zip");
                 collection = collection.with_bios(bios_name, bios);
             }
-            let mut importer = Importer::new(catalogue);
+            let mut importer = Importer::new(catalogue).with_devices(SUPPORTED_DEVICES);
             if let Some(inv) = inventory {
                 importer = importer.with_inventory(inv);
             }

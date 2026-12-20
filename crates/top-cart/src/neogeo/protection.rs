@@ -588,7 +588,7 @@
 //!
 //! ## T8 `PvcP`: NEO-PVC program decryption
 //!
-//! Proposed recipe tokens (not yet wired in `top-content`): `pvc-p-mslug5`,
+//! Recipe tokens wired in `top-content::neogeo::pvc`: `pvc-p-mslug5`,
 //! `pvc-p-svc`, `pvc-p-kof2003`, `pvc-p-kof2003h` (device: `pvc`).
 //!
 //! 18. **Region sizes and endianness.** Expected normalized big-endian P byte
@@ -611,9 +611,10 @@
 //!       host-order indexing because `((x ^ 1) | 2) ^ 1 == x | 2`.)
 //!     - **(1) Repeating 32-byte XOR keys `K1` and `K2`.** Using the
 //!       pre-relocation byte offset `b`:
-//!       - For `b` in `$000000..$0FFFFF`, `P[b] ^= K1[b mod 32]`.
-//!       - For `b` in `$100000..$7FFFFF`, `P[b] ^= K2[b mod 32]`.
+//!       - For `b` in `$000000..$0FFFFF`, `P[b] ^= K1[(b ^ 1) mod 32]`.
+//!       - For `b` in `$100000..$7FFFFF`, `P[b] ^= K2[(b ^ 1) mod 32]`.
 //!
+//!       MAME's `rom[i] ^= K[i & 31]` acts on normalized byte `P[i ^ 1]`.
 //!       Bytes in `$800000..$8FFFFF` (9 MiB variants) are **not** XOR-ed with
 //!       `K2`. (`FBNeo` derives `K1` and `K2` from the last 32 bytes of the
 //!       first MiB `$0FFFE0..$0FFFFF` and eighth MiB `$7FFFE0..$7FFFFF`,
@@ -621,14 +622,13 @@
 //!       uninverted for `mslug5` `K1`; MAME records the keys explicitly below.)
 //!     - **(2) Bit permutation of bits 11..4 (`$100000..$7FFFFF`).** For every
 //!       4-byte group `(b0, b1, b2, b3)` starting at `$100000` through
-//!       `$7FFFFC` inclusive (exclusive end `$800000`; never
-//!       `$800000..$8FFFFF`), form the 16-bit value
-//!       `v = b1 | (b2 << 8)` directly from normalized big-endian bytes with
-//!       **no prior 16-bit byte swap** (confirmed in both MAME and `FBNeo`).
+//!       `$7FFFFC` inclusive, form `v = b0 | (b3 << 8)`. MAME's host-order
+//!       bytes `(rom[1], rom[2])` map to normalized byte offsets
+//!       `(0, 3) = (1 ^ 1, 2 ^ 1)` within the group.
 //!       Bits 15..12 and 3..0 are unchanged; bits 11..4 are permuted using the
 //!       variant's row below (absolute 16-bit word bit indices, MSB-to-LSB
-//!       output bit order). Write `v & $FF` back to `b1` and `v >> 8` back to
-//!       `b2`. (`FBNeo` stops early at `$5FFFFF` for `svc` and `$6FFFFF` for
+//!       output bit order). Write `v & $FF` back to `b0` and `v >> 8` back to
+//!       `b3`. (`FBNeo` stops early at `$5FFFFF` for `svc` and `$6FFFFF` for
 //!       `mslug5` because it keeps those tails as scratch; contract MAME: full
 //!       `$100000..$7FFFFF`.)
 //!     - **(3) 64 KiB block reorder in `$000000..$0FFFFF` (gather).** Using a
@@ -711,8 +711,9 @@
 //!     Provenance: `prot_pvc.cpp:99-293` \[7], `d_neogeo.cpp:9882-9926`,
 //!     `:10122-10158`, `:11010-11049`, `:11110-11149` \[30]. Confidence
 //!     `consensus (MAME, FBNeo)` on algorithm, keys/permutations and structure;
-//!     contract MAME for the full step (2) and step (4) ranges. The bytes are
-//!     confirmed by whole-region SHA-256 against the oracle.
+//!     contract MAME for the full step (2) and step (4) ranges. The full 8 MiB
+//!     `mslug5` P region matched MAME 0.289 with SHA-256
+//!     `29112a94b5c073de95919ab4efbc75427287739eab794ef442d2aa7c886c860f`.
 //!
 //! ## T9 `Kof98P`: KOF98 program descramble
 //!

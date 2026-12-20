@@ -178,6 +178,19 @@ class RecipeTests(unittest.TestCase):
         self.assertEqual((crypt[4], crypt[10], crypt[11]), ("neogeo", "cmc42", "sma-id"))
         self.assertIn("A\talpha-aes\talpha", generate()["recipes.tsv"])
 
+    def test_recipe_transforms_preserve_review_order_without_duplicates(self):
+        with tempfile.TemporaryDirectory() as work:
+            review = Path(work) / "review.tsv"
+            review.write_text(
+                "transform crypt cmc42-c-bd\n"
+                "transform crypt cmc-s\n"
+                "transform crypt cmc42-c-bd\n",
+                encoding="utf-8",
+            )
+            text = generate(review=review)["recipes.tsv"]
+        rows = {l.split("\t")[2]: l.split("\t") for l in text.splitlines() if l.startswith("R\t")}
+        self.assertEqual(rows["crypt"][10], "cmc42-c-bd,cmc-s")
+
     def test_notes_name_what_the_layer_one_rows_show(self):
         rows = {l.split("\t")[2]: l.split("\t") for l in generate()["recipes.tsv"].splitlines()
                 if l.startswith("R\t")}

@@ -37,17 +37,19 @@
 //!    from `$100000..$1FFFFF` and writes only to `$800000..$8FFFFF`.
 //! 3. **Step (1) repeating 32-byte XOR keys `K1` and `K2`.** Using the
 //!    pre-relocation byte offset `b`:
-//!    - `$000000..$0FFFFF`: `P[b] ^= K1[b mod 32]`.
-//!    - `$100000..$7FFFFF`: `P[b] ^= K2[b mod 32]`.
+//!    - `$000000..$0FFFFF`: `P[b] ^= K1[(b ^ 1) mod 32]`.
+//!    - `$100000..$7FFFFF`: `P[b] ^= K2[(b ^ 1) mod 32]`.
 //!
-//!    Bytes in `$800000..$8FFFFF` (9 MiB variants) are not XOR-ed with `K2`.
+//!    The key index follows MAME's little-endian host order, where
+//!    `rom[i] == P[i ^ 1]`. `K2` applies only through `$7FFFFF`.
 //! 4. **Step (2) bit permutation of bits 11..4 (`$100000..$7FFFFF`).** For each
 //!    4-byte group `(b0, b1, b2, b3)` starting at `$100000` through `$7FFFFC`
-//!    inclusive (never `$800000..$8FFFFF`), form `v = b1 | (b2 << 8)` directly
-//!    with no prior 16-bit byte swap, permute bits 11..4 (preserving bits
-//!    15..12 and 3..0), and write `v & $FF` back to `b1` and `v >> 8` back to
-//!    `b2`. Contract MAME for the full `$100000..$7FFFFF` range (`FBNeo` stops
-//!    early at `$5FFFFF` for `svc` and `$6FFFFF` for `mslug5`).
+//!    inclusive, form `v = b0 | (b3 << 8)` because MAME's host-order offsets
+//!    `(1, 2)` map to normalized offsets `(0, 3)`. Permute bits 11..4
+//!    (preserving bits 15..12 and 3..0), then write `v & $FF` back to `b0` and
+//!    `v >> 8` back to `b3`. Contract MAME for the full `$100000..$7FFFFF`
+//!    range (`FBNeo` stops early at `$5FFFFF` for `svc` and `$6FFFFF` for
+//!    `mslug5`). The normalized `mslug5` P region matched MAME 0.289 \[1].
 //! 5. **Step (3) 64 KiB block reorder (`$000000..$0FFFFF`).** From a
 //!    non-aliasing snapshot of the first MiB, gather output 64 KiB block `j`
 //!    (`0..16`) from input 64 KiB block `p3(j)`.
@@ -65,13 +67,12 @@
 //!
 //! # Known unknowns
 //!
-//! None for the load-time transform; runtime `PvcDevice` edge cases are tracked
-//! in U-2433. Whole-region SHA-256 verification against the oracle is deferred
-//! to the final check / I-NG-QUAL.
+//! None for the load-time transform. U-2433 tracks runtime `PvcDevice` edge
+//! cases. Qualification tracks whole-region oracle checks for other sets.
 //!
 //! # References
 //!
-//! 1. S-NG-PROT specification, `T8 PvcP` (`crates/top-cart/src/neogeo/protection.rs:589-715`),
+//! 1. S-NG-PROT specification, `T8 PvcP` (`crates/top-cart/src/neogeo/protection.rs:589-716`),
 //!    which records the hardware keys, permutations and provenance citations
 //!    (MAME `prot_pvc.cpp:99-293`, `FBNeo` `d_neogeo.cpp`).
 
@@ -337,19 +338,19 @@ pub fn apply_pvc_p(p: &mut [u8], variant: PvcTransform) -> Result<(), PvcError> 
 
     // Step (1): repeating 32-byte XOR keys K1 ($000000..$0FFFFF) and K2 ($100000..$7FFFFF).
     for (b, byte) in p[..MIB].iter_mut().enumerate() {
-        *byte ^= params.k1[b & 31];
+        *byte ^= params.k1[(b ^ 1) & 31];
     }
     for (i, byte) in p[MIB..STEP_12_END].iter_mut().enumerate() {
         let b = MIB + i;
-        *byte ^= params.k2[b & 31];
+        *byte ^= params.k2[(b ^ 1) & 31];
     }
 
-    // Step (2): permute bits 11..=4 of (b1 | b2 << 8) in each 4-byte group of $100000..$7FFFFF.
+    // Step (2): permute bits 11..=4 of (b0 | b3 << 8) in each 4-byte group of $100000..$7FFFFF.
     for group in p[MIB..STEP_12_END].as_chunks_mut::<4>().0 {
-        let v = u16::from_le_bytes([group[1], group[2]]);
-        let [new_b1, new_b2] = permute_bits_11_4(v, params.p2).to_le_bytes();
-        group[1] = new_b1;
-        group[2] = new_b2;
+        let v = u16::from_le_bytes([group[0], group[3]]);
+        let [new_b0, new_b3] = permute_bits_11_4(v, params.p2).to_le_bytes();
+        group[0] = new_b0;
+        group[3] = new_b3;
     }
 
     // Step (3): 64 KiB block gather in $000000..$0FFFFF.
@@ -531,7 +532,7 @@ mod tests {
                     let pre_off = src_block * BLOCK_64K + delta;
                     assert_eq!(
                         out[dst_off],
-                        raw[pre_off] ^ params.k1[pre_off & 31],
+                        raw[pre_off] ^ params.k1[(pre_off ^ 1) & 31],
                         "{variant:?} first MiB dst={dst_off:#x}"
                     );
                 }
@@ -552,12 +553,12 @@ mod tests {
                     }
                 } else {
                     for (k, byte) in group.iter_mut().enumerate() {
-                        *byte ^= params.k2[(src_o + k) & 31];
+                        *byte ^= params.k2[((src_o + k) ^ 1) & 31];
                     }
-                    let v = u16::from_le_bytes([group[1], group[2]]);
-                    let [nb1, nb2] = permute_bits_11_4(v, params.p2).to_le_bytes();
-                    group[1] = nb1;
-                    group[2] = nb2;
+                    let v = u16::from_le_bytes([group[0], group[3]]);
+                    let [new_b0, new_b3] = permute_bits_11_4(v, params.p2).to_le_bytes();
+                    group[0] = new_b0;
+                    group[3] = new_b3;
                 }
                 assert_eq!(
                     &out[MIB + dst_rel..MIB + dst_rel + 4],
@@ -571,12 +572,12 @@ mod tests {
             let src_o = step4_source_offset(pre_o, variant);
             let mut group = [raw[src_o], raw[src_o + 1], raw[src_o + 2], raw[src_o + 3]];
             for (k, byte) in group.iter_mut().enumerate() {
-                *byte ^= params.k2[(src_o + k) & 31];
+                *byte ^= params.k2[((src_o + k) ^ 1) & 31];
             }
-            let v = u16::from_le_bytes([group[1], group[2]]);
-            let [nb1, nb2] = permute_bits_11_4(v, params.p2).to_le_bytes();
-            group[1] = nb1;
-            group[2] = nb2;
+            let v = u16::from_le_bytes([group[0], group[3]]);
+            let [new_b0, new_b3] = permute_bits_11_4(v, params.p2).to_le_bytes();
+            group[0] = new_b0;
+            group[3] = new_b3;
             assert_eq!(
                 &out[0x20_0000..0x20_0004],
                 &group,
