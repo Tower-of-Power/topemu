@@ -60,8 +60,9 @@
 //!   XBUS timing, DMA handshake, and the embedded DSPP core. ARM60 runs at
 //!   `X25M / 2 = 12.500 MHz`.
 //! - **Video clock (`V25M` / `XV25M`)**: 24.5454 MHz crystal on NTSC boards
-//!   (pixel clock 12.2727 MHz = square-pixel RS-170A; PAL uses 29.500 MHz
-//!   oscillator / 14.750 MHz pixel clock). Connected directly to CLIO and
+//!   (pixel clock 12.2727 MHz = square-pixel RS-170A; PAL uses a 29.500 MHz
+//!   oscillator — half of the 59,000,000 Hz video root modelled in `#433` —
+//!   for a 14.750 MHz pixel clock; see `U-1005`). Connected directly to CLIO and
 //!   buffered to MADAM and the video encoder (official \[1]\[3]).
 //! - **Audio DAC clock (`XACLK`)**: external **16.9344 MHz** crystal
 //!   (`44,100 Hz * 384`, IC200/IC210 on FZ-1) driving CLIO's `AUDOUT` bit

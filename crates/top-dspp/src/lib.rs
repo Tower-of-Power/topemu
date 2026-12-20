@@ -356,8 +356,10 @@
 //!    `WB1`/`WB2` on a Format D or E input operand captures that operand's
 //!    resolved address for automatic write-back without spending an extra
 //!    operand slot (at most one write-back bit may be set per instruction)
-//!    (official \[1] pp. 38–45, App. II pp. 57–63; `OP_MASK` bit numbering
-//!    tracked in `U-1053`).
+//!    (official \[1] pp. 38–45, App. II pp. 57–63; `OP_MASK` bit ordering
+//!    tracked in `U-1053`; because `NUM_OPS = 00` resolves dynamically as
+//!    `0` vs `4` from runtime `OP_MASK`, synthetic fixtures must initialize
+//!    `OP_MASK` explicitly before relying on `NUM_OPS = 00`).
 //! 7. **Register addressing (`RBASE` and `RMAP` twiddle logic).** A 4-bit
 //!    register index `r[3:0]` translates to a 10-bit data-space address
 //!    `addr[9:0]` using 6-bit `RBASE[5:0]` and 3-bit `RMAP[2:0]` (both `0`
@@ -459,8 +461,9 @@
 //!     `0x0330_0500..=0x0330_053C`) has an **8-sample (16-byte) hardware
 //!     FIFO** in CLIO (official \[1] pp. 22–23, \[2] §3.13.4 p. 75, §3.18.1
 //!     p. 93). Address and length registers in MADAM are 22-bit (`bits 23:2`,
-//!     forced 4-byte aligned); length stores **`byte_count - 4`** (word
-//!     count - 1; decrementing past `0` to negative sets MSB = underflow).
+//!     forced 4-byte aligned); length stores **`byte_count - 4`** (4-byte
+//!     word count minus 1, decrementing by 4 bytes per transferred word;
+//!     decrementing past `0` to negative sets MSB = underflow).
 //!     Writing `CurAddr` automatically zeroes `NextAddr` on the next tick, and
 //!     writing `CurLen` automatically zeroes `NextLen` on the next tick. When
 //!     `CurLen` reaches `0` on the final word of a burst, MADAM tests
@@ -546,7 +549,7 @@
 //!     whose filter/phase history is persisted in savestate:
 //!     - Native DSPP DAC sample cadence is exact rational **44,100 Hz** (when
 //!       `AUDOUT` is enabled at standard FZ-1 `16.9344 MHz / 384` dividers;
-//!       generalize via `XACLK / (4 * (BITCLKR + 1) * (WRDREL + 1))` when
+//!       generalize via `XACLK / (8 * (BITCLKR + 1) * (WRDREL + 1))` when
 //!       enabled, outputting silence while `AUDOUT.ENABLE = 0` or `ADBIO`
 //!       mute is active).
 //!     - The native-to-canonical ratio is the exact rational `44,100 / 48,000
