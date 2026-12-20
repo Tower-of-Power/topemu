@@ -21,6 +21,7 @@ use super::{
     fme7::{Fme7Board, Fme7Config, Fme7LoadError},
     mmc1::{Mmc1Board, Mmc1Config, Mmc1LoadError, Mmc1Variant},
     mmc3::{Mmc3Board, Mmc3Config, Mmc3LoadError, Mmc3Revision},
+    mmc24::{Mmc24Board, Mmc24Config, Mmc24LoadError, Mmc24Variant},
     nrom::{NromBoard, NromLoadError, NromPrgRamPolicy},
     save::{BatteryRam, SaveKey},
 };
@@ -265,6 +266,65 @@ impl ResolvedCartridge<'_> {
             image.extend_from_slice(chip);
         }
         NromBoard::from_ines(&image, NromPrgRamPolicy::HeaderOnly).map_err(LoadError::Nrom)
+    }
+
+    /// Materialize a resolved `MMC2` or `MMC4` board and its cartridge RAM.
+    ///
+    /// # Errors
+    /// Refuses other mappers, incompatible wiring and invalid ROM or RAM geometry.
+    pub fn to_mmc24(&self) -> Result<Mmc24Board, LoadError> {
+        let board = &self.board;
+        let mapper = board.mapper.value;
+        let submapper = board.submapper.value;
+        let variant = Mmc24Variant::from_mapper(mapper)
+            .ok_or(LoadError::UnsupportedBoard { mapper, submapper })?;
+        validate_mapper(mapper, submapper)?;
+        validate_geometry(
+            board,
+            &self.chips,
+            self.trainer,
+            memory_aperture(mapper, submapper),
+        )?;
+        let mirroring = match board.mirroring.value {
+            Nametables::MapperControlled => Mirroring::Vertical,
+            Nametables::Fixed(mirroring) => mirroring,
+        };
+        let ram = board.prg_ram_bytes.value;
+        let nvram = board.prg_nvram_bytes.value;
+        let trainer = if self.trainer.is_empty() {
+            None
+        } else {
+            Some(
+                self.trainer
+                    .try_into()
+                    .map_err(|_| LoadError::Geometry(GeometryError::Trainer))?,
+            )
+        };
+        Mmc24Board::new(
+            self.chips.prg.concat().into_boxed_slice(),
+            self.chips.chr.concat().into_boxed_slice(),
+            Mmc24Config {
+                variant,
+                mirroring,
+                prg_ram_len: ram.max(nvram),
+                battery: nvram != 0,
+                payload_sha256: self.payload_sha256,
+            },
+            trainer,
+        )
+        .map_err(|error| {
+            LoadError::Geometry(match error {
+                Mmc24LoadError::PrgRom => GeometryError::PrgRom {
+                    bytes: self.chips.prg_len(),
+                },
+                Mmc24LoadError::ChrRom => GeometryError::ChrRom {
+                    bytes: self.chips.chr_len(),
+                },
+                Mmc24LoadError::PrgRam => GeometryError::PrgMemory { ram, nvram },
+                Mmc24LoadError::Trainer => GeometryError::Trainer,
+                Mmc24LoadError::Mirroring => GeometryError::Mirroring(board.mirroring.value),
+            })
+        })
     }
 
     /// Materialize a resolved discrete board and its cartridge RAM.
@@ -953,8 +1013,9 @@ fn resolve_prg_memory(
         0
     };
     let legacy_mmc1 = mapper == 1 && input.container == NesContainer::Ines1;
-    let legacy_battery =
-        battery && (nina || legacy_mmc1 || (mmc6 && input.container == NesContainer::Unif));
+    let legacy_mmc24 = matches!(mapper, 9 | 10) && input.container == NesContainer::Ines1;
+    let legacy_battery = battery
+        && (nina || legacy_mmc1 || legacy_mmc24 || (mmc6 && input.container == NesContainer::Unif));
     let mut prg_nvram_bytes = inputs.pick(
         |f| f.prg_nvram_bytes,
         inferred_ram(if legacy_battery { legacy_prg } else { 0 }),
@@ -1188,6 +1249,9 @@ fn validate_geometry(
     if matches!(mapper, 4 | 206) {
         validate_mmc3_wiring(board, trainer)?;
     }
+    if let Some(variant) = Mmc24Variant::from_mapper(mapper) {
+        validate_mmc24_wiring(board, trainer, variant)?;
+    }
     // Mapper 69 mounts a single RAM chip, either volatile or durable.
     if mapper == 69 && ram.min(nvram) != 0 {
         return Err(LoadError::Geometry(GeometryError::PrgMemory { ram, nvram }));
@@ -1278,6 +1342,34 @@ fn validate_mmc3_wiring(board: &BoardProfile, trainer: &[u8]) -> Result<(), Load
         {
             return Err(LoadError::Geometry(GeometryError::Trainer));
         }
+    }
+    Ok(())
+}
+
+fn validate_mmc24_wiring(
+    board: &BoardProfile,
+    trainer: &[u8],
+    variant: Mmc24Variant,
+) -> Result<(), LoadError> {
+    let ram = board.prg_ram_bytes.value;
+    let nvram = board.prg_nvram_bytes.value;
+    if ram.min(nvram) != 0 || !variant.valid_prg_ram_len(ram.max(nvram)) {
+        return Err(LoadError::Geometry(GeometryError::PrgMemory { ram, nvram }));
+    }
+    if board.bus_conflicts.value {
+        return Err(LoadError::Geometry(GeometryError::BusConflicts));
+    }
+    if !matches!(
+        board.mirroring.value,
+        Nametables::MapperControlled
+            | Nametables::Fixed(Mirroring::Horizontal | Mirroring::Vertical)
+    ) {
+        return Err(LoadError::Geometry(GeometryError::Mirroring(
+            board.mirroring.value,
+        )));
+    }
+    if !trainer.is_empty() && (trainer.len() != 512 || ram.max(nvram) == 0) {
+        return Err(LoadError::Geometry(GeometryError::Trainer));
     }
     Ok(())
 }
