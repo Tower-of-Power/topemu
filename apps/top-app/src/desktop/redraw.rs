@@ -77,7 +77,9 @@ impl RedrawCoalescer {
                 | UiEvent::Copy
                 | UiEvent::Cut
                 | UiEvent::Paste(_)
-                | UiEvent::Accessibility(_) => {
+                | UiEvent::Accessibility(_)
+                | UiEvent::MediaKey(_)
+                | UiEvent::PadAction(_) => {
                     self.immediate = true;
                     pending.push(event);
                 }
