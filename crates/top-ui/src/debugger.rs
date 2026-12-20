@@ -656,8 +656,10 @@ impl Debugger {
                     let button = ui
                         .selectable_label(active == Some(preset), preset.label())
                         .on_hover_text(preset.description());
-                    ui.ctx()
-                        .accesskit_node_builder(button.id, |n| n.set_role(Role::RadioButton));
+                    ui.ctx().accesskit_node_builder(button.id, |n| {
+                        n.set_role(Role::RadioButton);
+                        n.set_description(preset.description());
+                    });
                     if button.clicked() {
                         chosen = Some(preset);
                     }

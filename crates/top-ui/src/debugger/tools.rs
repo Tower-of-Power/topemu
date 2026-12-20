@@ -377,7 +377,7 @@ impl Debugger {
     pub fn accept_tools(&mut self, view: &mut View) {
         self.tools.data = view.tools.take();
         self.tools.panels = core::mem::take(&mut view.tool_panels);
-        self.tools.resolve_preset();
+        self.tools.refresh_preset();
     }
 
     pub fn clear_tools(&mut self) {
@@ -410,11 +410,21 @@ impl Tools {
             return;
         }
         self.preset_pending = false;
-        let (panel, page) = preset_layout(preset, &self.panels);
+        let (panel, hardware_tab) = preset_layout(preset, &self.panels);
         self.panel = panel;
-        if let Some(page) = page {
-            self.hardware_page = page;
+        if let Some(hardware_tab) = hardware_tab {
+            self.hardware_page = hardware_tab;
         }
+    }
+
+    /// A new panel list arrived. A preset whose panel the list no longer
+    /// offers (another system's session) picks again from the new list,
+    /// instead of falling back to the CPU workspace while it stays named.
+    fn refresh_preset(&mut self) {
+        if self.preset.is_some() && !self.panels.is_empty() && !self.panels.contains(&self.panel) {
+            self.preset_pending = true;
+        }
+        self.resolve_preset();
     }
 
     pub(super) fn request(&self) -> Request {
@@ -811,5 +821,29 @@ mod tests {
         tools.apply_preset(DebuggerPreset::Debug);
         assert_eq!(tools.panel, Panel::Cpu);
         assert!(!tools.preset_pending);
+    }
+
+    #[test]
+    fn a_preset_picks_again_when_another_system_offers_other_panels() {
+        let mut tools = Tools::default();
+        tools.panels = MEGA_DRIVE.to_vec();
+        tools.apply_preset(DebuggerPreset::Graphics);
+        assert_eq!(tools.panel, Panel::Raster);
+        // A Neo Geo Pocket session: Raster is gone.
+        tools.panels = POCKET.to_vec();
+        tools.refresh_preset();
+        assert_eq!(
+            (tools.panel, tools.hardware_page),
+            (Panel::Hardware, Page::Graphics)
+        );
+        assert_eq!(tools.preset(), Some(DebuggerPreset::Graphics));
+        assert!(!tools.preset_pending);
+        // The same list again keeps the panel; so does a hand-picked one.
+        tools.refresh_preset();
+        assert_eq!(tools.panel, Panel::Hardware);
+        tools.apply_preset(DebuggerPreset::Audio);
+        tools.panels = NEO_GEO.to_vec();
+        tools.refresh_preset();
+        assert_eq!(tools.panel, Panel::Ym2610);
     }
 }

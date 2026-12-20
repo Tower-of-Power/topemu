@@ -30,6 +30,17 @@
 //!    East and Guide close it too.
 //! 5. A host window, the quick menu or capture mode closes it.
 //!
+//! # Scope
+//!
+//! The catalogue lists the menus' fixed commands. It leaves out, on
+//! purpose, what only makes sense in its own submenu or on its key: the
+//! Disc tray and disc choices, Start console without a game, the Game Gear
+//! link and audio focus, the companion disc and Mega CD pairing, the 32X
+//! and Game Gear screen views, the mouse and keyboard capture menus, State
+//! slots…, the backup RAM import and export, the Atari 2600 console
+//! switches, and the keys without a menu item (volume, previous and next
+//! slot, the hold keys and the Justifier reload).
+//!
 //! # References
 //!
 //! * `crates/top-ui/src/shell/audience.rs` (the Audience gate).
@@ -685,7 +696,8 @@ impl CommandPalette {
             ui.ctx().accesskit_node_builder(search.id, |node| {
                 node.set_label(t!("shell-palette-search"));
             });
-            if search.changed() {
+            let searched = search.changed();
+            if searched {
                 self.selected = 0;
             }
             let visible: Vec<&PaletteEntry> = entries
@@ -694,15 +706,18 @@ impl CommandPalette {
                 .collect();
             let enabled: Vec<bool> = visible.iter().map(|entry| entry.enabled).collect();
             self.settle(&enabled);
-            let moved = keys.up + keys.down > 0;
+            // A new search or an arrow key brings the selection into view.
+            let moved = searched || keys.up + keys.down > 0;
             for _ in 0..keys.up {
                 self.step(&enabled, false);
             }
             for _ in 0..keys.down {
                 self.step(&enabled, true);
             }
-            if keys.run && enabled.get(self.selected).copied().unwrap_or(false) {
-                chosen = Some(visible[self.selected].action);
+            if keys.run
+                && let Some(entry) = visible.get(self.selected).filter(|entry| entry.enabled)
+            {
+                chosen = Some(entry.action);
             }
             ui.add_space(space::SM);
             if visible.is_empty() {
