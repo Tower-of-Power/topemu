@@ -332,6 +332,17 @@ The MADAM and VDLP probes are blocked pending console access (M-3DO D13).
 
 U-1068 and U-1069 start with period documentation and filesystem metadata.
 
+All items below are **blocked** until real 3DO hardware (FZ-1 Green, FZ-10 Anvil, retail peripherals, and FMV cartridge) is available in the lab (M-3DO decision D13).
+
+- [U-1070 — PBUS DMA serial timing and outgoing buffer latency](U-1070-tdo-pbus-dma-timing-and-outgoing.md) (**blocked**; Control Port PBUS; impact high — logic analyser on `PBCLK`, `PBDO`, `PBDI`, and VSync on FZ-1 and FZ-10 while sweeping `PBUS_LEN` 4..196 bytes, polling `PLAYXEN`/`VCNT` at `INT1_PLYINT`, and aborting mid-transfer)
+- [U-1071 — PBUS hot-plug, pull-up noise, and mixed-chain limits](U-1071-tdo-pbus-hotplug-and-mixed-chains.md) (**blocked**; Control Port topology; impact medium — PBUS sniffer with mixed pad/mouse/flightstick/light-gun/splitter chains, `PBVCC` current draw, hot-plug transient bytes, and 1-gun vs 2-gun enumeration in *Crime Patrol* / *Mad Dog II*)
+- [U-1072 — 3DO Light Gun oscillator, reset edge, luminance threshold, and PAL constants](U-1072-tdo-lightgun-timer-and-optics.md) (**blocked**; Light Gun `0x4D`, companion to [U-0014](U-0014-md-light-gun-latch-timing.md); impact medium — NTSC and PAL console calibration disc with original GameGun aimed at a CRT or synced LED fixture, logging 5-byte PBUS packets across white/blue/black frames and with/without a splitter)
+- [U-1073 — Analog Flightstick calibration/output, Mouse overflow/sign, and 6-button/arcade IDs](U-1073-tdo-flightstick-mouse-arcade-edges.md) (**blocked**; PBUS peripherals; impact low — capture raw PBUS packets from CH Products Flightstick Pro, Panasonic 3DO Mouse `FZ-JM1`, Capcom 6-button pad, and Hori Fighting Stick 3DO)
+- [U-1074 — NVRAM Slow Bus byte-lane accesses, aborts, and factory format bytes](U-1074-tdo-nvram-lanes-aborts-and-format.md) (**blocked**; NVRAM SRAM; impact medium — privileged ARM60 probe running `LDR`/`STR` and `LDRB`/`STRB` across all four byte lanes of `0x0314_0000` while logging `MADAM.Abortbits` and wait cycles; dump virgin SRAM right after retail BIOS format)
+- [U-1075 — Kanji ROM Anvil decode, `ADBIO` readback, and Sanyo TRY dump](U-1075-tdo-kanji-rom-anvil-and-adbio.md) (**blocked**; Kanji ROM; impact medium — probe `0x0300_0000`, `0x0380_0000`, `0x0600_0000`, `ADBIO`, and `MADAM.AnvilFeature` bit 5 on `FZ-1J`, `FZ-10JA`, US `FZ-1`, and Sanyo `IMP-21J`; hash authentic Sanyo TRY Kanji ROM)
+- [U-1076 — Control Port `HC4066` audio passthrough truth table and attenuation](U-1076-tdo-pbus-audio-passthrough.md) (**blocked**; Control Port audio; impact low — send outgoing codes `00`..`11` to `FZ-JP1X` and GoldStar pads with distinct L/R tones and measure headphone jack routing across 1..8 chained pads)
+- [U-1077 — FMV cartridge absent-slot timeout, variant IDs, and DMA thresholds](U-1077-tdo-fmv-cartridge-survey.md) (**blocked**; post-demo #903; impact low — capture `CREADY-` / `ABT_CLIOT` timing on an empty slot, then record `FMVID`, `LFSRREG` ROM reads, and CL450/AV110 DMA bursts on `FZ-FV1`, `FZ-FV10`, and GoldStar DVM)
+
 ## All compositions
 
 - [U-0059 — Same-edge grant winners, tie priority, and reset clock phase per board](U-0059-all-same-edge-grants-reset-phase.md) (Bus arbitration (all systems); impact high — determinism claims rest on unmeasured ties; E-clock phase shares the U-0085 ROM)
