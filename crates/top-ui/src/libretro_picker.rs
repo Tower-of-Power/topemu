@@ -148,7 +148,7 @@ fn draw_picker_body(
     if !ext.is_empty() {
         ui.add_space(space::SM);
         let remember_label = t!("dialog-libretro-picker-remember", extension = ext);
-        let checkbox = ui.add(Checkbox::new(remember, remember_label));
+        let checkbox = ui.add(Checkbox::new(&mut *remember, remember_label));
         design::focus_ring(ui, &checkbox);
     }
 
@@ -190,7 +190,7 @@ fn draw_picker_body(
         {
             answer = Some(LibretroPickerAnswer::Choose {
                 core_path: core.path.clone(),
-                remember_for_extension: *remember,
+                remember_for_extension: !ext.is_empty() && *remember,
             });
         }
     });

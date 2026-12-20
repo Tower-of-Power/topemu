@@ -71,6 +71,8 @@ pub struct SettingsModel<'a> {
     /// library sidebar order (excluding All Games and Unidentified).
     pub systems: &'a [System],
     /// The game's system when the window is open for a single game.
+    /// `None` in a per-game settings view represents a hosted-core context
+    /// when `options.schema()` is non-empty.
     pub game_system: Option<System>,
     /// The global Video page: the renderer in use, read-only, and `VSync`.
     pub video: Option<&'a VideoPage>,
@@ -1334,47 +1336,12 @@ impl OpenSettings {
                 .zip(value.as_deref())
                 .map(|(from, to)| model.options.dependent_edits(&option.key, &from.key, to))
                 .unwrap_or_default();
-            changes.push(self.hosted_change(model, option, value));
+            changes.push(self.change(model, option, value));
             for (key, seed) in seeds {
                 if let Some(def) = model.options.schema().iter().find(|def| def.key == key) {
-                    changes.push(self.hosted_change(model, def, Some(seed)));
+                    changes.push(self.change(model, def, Some(seed)));
                 }
             }
-        }
-    }
-
-    fn hosted_change(
-        &self,
-        model: &SettingsModel<'_>,
-        option: &OptionDef,
-        value: Option<String>,
-    ) -> SettingsChange {
-        let game = self.game.as_ref().map(|(key, _)| key.clone());
-        let effective = value
-            .clone()
-            .or_else(|| global_choice(model, option).map(|v| v.key.clone()));
-        let apply = if option.takes_effect_on_load {
-            ApplySetting::NextStart
-        } else if let Some(val) = effective
-            && model
-                .running_game
-                .is_none_or(|running| game.as_deref() == Some(running))
-        {
-            ApplySetting::Live(HostEvent {
-                at: None,
-                kind: HostEventKind::Option {
-                    key: option.key.clone(),
-                    value: val,
-                },
-            })
-        } else {
-            ApplySetting::Stored
-        };
-        SettingsChange {
-            game,
-            key: option.key.clone(),
-            value,
-            apply,
         }
     }
 

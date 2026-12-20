@@ -370,6 +370,7 @@ fn draw_association_row(
             });
             if combo.inner == Some(true) || cancel {
                 response.request_focus();
+                ui.ctx().request_repaint();
             }
             focus_ring(ui, &response);
             if let Some(core_path) = picked {
