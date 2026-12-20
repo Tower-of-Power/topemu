@@ -10,6 +10,38 @@ use top_cheats::{
 };
 
 #[test]
+fn lynx_ram_and_physical_rom_codes() {
+    let system = System::Lynx;
+    let word = decode(system, Kind::Ram, "FFFE:1234").unwrap();
+    let byte = decode(system, Kind::Ram, "0000:A").unwrap();
+    let invalid = decode(system, Kind::Ram, "FFFF:1234").unwrap();
+    assert!(validate(system, invalid).is_err());
+    let rom = decode(system, Kind::Rom, "3:FE:7FF:42").unwrap();
+    let patches = Patches::from_patches([word, byte, rom]);
+    assert_eq!(patches.validate_for(system), Ok(()));
+    assert_eq!(
+        patches.lynx_rom_writes().collect::<Vec<_>>(),
+        [(3, 254, 2047, 0x42)]
+    );
+    struct Ram(Vec<u8>);
+    impl Memory for Ram {
+        fn write_byte(&mut self, address: u32, value: u8) {
+            self.0[address as usize] = value;
+        }
+    }
+    let mut ram = Ram(vec![0; 65536]);
+    apply_ram(system, &patches, &mut ram);
+    assert_eq!(ram.0[0], 10);
+    assert_eq!(ram.0[0xfffe..], [0x34, 0x12]);
+    for code in ["4:0:0:42", "0:100:0:42", "0:0:800:42", "001000:42"] {
+        assert!(decode(system, Kind::Rom, code).is_err());
+    }
+    for kind in [Kind::GameGenie, Kind::Par] {
+        assert!(decode(system, kind, "01234567").is_err());
+    }
+}
+
+#[test]
 fn mega_drive_game_genie_published_example() {
     // B. Westley, lamp.c header (1993) and cheatarcade.com both state
     // SCRA-BJX0 is address 0x0000_9C76, value 0x5478.
@@ -758,36 +790,4 @@ fn neo_geo_index_entries_admit_matching_hash_and_refuse_mismatch_or_bad_code() {
         admit_index_entry(System::NeoGeo, &rom, &bad_entry),
         Err(AdmitError::Code(DecodeError::OutOfRange("RAM")))
     );
-}
-
-#[test]
-fn lynx_ram_and_physical_rom_codes() {
-    let system = System::Lynx;
-    let word = decode(system, Kind::Ram, "FFFE:1234").unwrap();
-    let byte = decode(system, Kind::Ram, "0000:A").unwrap();
-    let invalid = decode(system, Kind::Ram, "FFFF:1234").unwrap();
-    assert!(validate(system, invalid).is_err());
-    let rom = decode(system, Kind::Rom, "3:FE:7FF:42").unwrap();
-    let patches = Patches::from_patches([word, byte, rom]);
-    assert_eq!(patches.validate_for(system), Ok(()));
-    assert_eq!(
-        patches.lynx_rom_writes().collect::<Vec<_>>(),
-        [(3, 254, 2047, 0x42)]
-    );
-    struct Ram(Vec<u8>);
-    impl Memory for Ram {
-        fn write_byte(&mut self, address: u32, value: u8) {
-            self.0[address as usize] = value;
-        }
-    }
-    let mut ram = Ram(vec![0; 65536]);
-    apply_ram(system, &patches, &mut ram);
-    assert_eq!(ram.0[0], 10);
-    assert_eq!(ram.0[0xfffe..], [0x34, 0x12]);
-    for code in ["4:0:0:42", "0:100:0:42", "0:0:800:42", "001000:42"] {
-        assert!(decode(system, Kind::Rom, code).is_err());
-    }
-    for kind in [Kind::GameGenie, Kind::Par] {
-        assert!(decode(system, kind, "01234567").is_err());
-    }
 }

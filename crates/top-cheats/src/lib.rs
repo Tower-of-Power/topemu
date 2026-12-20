@@ -64,6 +64,12 @@
 //!   times bank size plus the in-bank offset. The console has no code
 //!   device, so Game Genie and PAR forms are refused, and a ROM patch
 //!   changes the cartridge image the session powers on with.
+//! * Atari Lynx: raw RAM codes use `ADDRESS:VALUE` over physical DRAM and
+//!   write words little-endian. ROM codes use `BANK:PAGE:OFFSET:VALUE` in
+//!   hex, where banks 0 through 3 are RCART0, RCART0 AUDIN, RCART1 and
+//!   RCART1 AUDIN. The session validates the locations against the resolved
+//!   ROM banks before installing the replacements. Game Genie and PAR
+//!   forms are refused.
 //! * Neo Geo Pocket / Pocket Color: a RAM code (`Kind::Ram`, key `ram`) is
 //!   `ADDRESS:VALUE` (an `=` separator is also accepted) with a CPU logical
 //!   address of at most six hex digits and a one- or two-digit byte, or a
@@ -84,12 +90,6 @@
 //!   so those forms and `Kind::Rom` are refused; static ROM hacks use
 //!   IPS/BPS/UPS region patches in `top-content::neogeo::patches`, and hacks
 //!   distributed as full romsets are catalogue rows.
-//! * Atari Lynx: raw RAM codes use `ADDRESS:VALUE` over physical DRAM and
-//!   write words little-endian. ROM codes use `BANK:PAGE:OFFSET:VALUE` in
-//!   hex, where banks 0 through 3 are RCART0, RCART0 AUDIN, RCART1 and
-//!   RCART1 AUDIN. The session validates the locations against the resolved
-//!   ROM banks before installing the replacements. Game Genie and PAR
-//!   forms are refused.
 //! * Mega Drive PAR and raw codes on any system: `ADDRESS:VALUE` in hex
 //!   (an `=` separator is also accepted). A two-digit value writes one
 //!   RAM byte; a four-digit value writes one RAM word (big-endian on the
@@ -195,6 +195,8 @@ use core::fmt;
 pub enum System {
     MegaDrive,
     MasterSystem,
+    /// Atari Lynx physical DRAM and banked cartridge ROM.
+    Lynx,
     /// Atari 2600. RAM codes are `ADDRESS:VALUE` in CPU address space
     /// (`$0080..=$00FF`, RIOT RAM). ROM codes are `OFFSET:VALUE` into the
     /// cartridge image, so a bank number and an in-bank offset fold into
@@ -215,8 +217,6 @@ pub enum System {
     NeoGeoPocket,
     /// Game Boy and Game Boy Color. GameShark uses the RAM code path.
     GameBoy,
-    /// Atari Lynx physical DRAM and banked cartridge ROM.
-    Lynx,
 }
 
 /// A code kind, named as the games index names it.
@@ -906,11 +906,11 @@ pub fn apply_ram(system: System, patches: &Patches, memory: &mut impl Memory) {
             Patch::RamWord { address, value } => {
                 let bytes = match system {
                     System::MegaDrive | System::NeoGeo => value.to_be_bytes(),
-                    System::MasterSystem
+                    System::Lynx
+                    | System::MasterSystem
                     | System::Atari2600
                     | System::NeoGeoPocket
-                    | System::GameBoy
-                    | System::Lynx => value.to_le_bytes(),
+                    | System::GameBoy => value.to_le_bytes(),
                 };
                 memory.write_word(address, bytes);
             }
