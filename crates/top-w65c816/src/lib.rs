@@ -14,7 +14,7 @@
 //!
 //! This crate specifies and implements the standalone **65C816 CPU core**
 //! (architectural registers, flags, emulation/native modes, all 256 opcodes,
-//! all 24 addressing modes, cycle-by-cycle bus protocol, ALU/BCD arithmetic,
+//! all addressing modes, cycle-by-cycle bus protocol, ALU/BCD arithmetic,
 //! `WAI`/`STP`, and interrupt entry sequences). Everything surrounding the
 //! core on the SNES motherboard — 5A22 address-region wait states, `MEMSEL`,
 //! WRAM refresh, DMA/HDMA, H/V timers, multiply/divide ALU, auto-joypad, and
@@ -63,7 +63,7 @@
 //! W[addr]     1   0   1   0    Valid data write to 24-bit address
 //! V[vec]      1   0   0   1    Vector pull from bank $00 (VPB active low)
 //! D[addr]     0/1 1/0 1   1    Dummy read (result discarded; bus speed of addr still paid)
-//! DW[addr]    1   0   1   0    Dummy write (unmodified byte in E=1 8-bit RMW; U-1500)
+//! DW[addr]    0   0   1   0    Dummy write (unmodified byte in E=1 8-bit RMW; U-1500)
 //! I           0   0   1   1    Internal operation (no memory strobe; 6 master clocks on 5A22)
 //! IQ          *   *   1   1    Internal cycle I, or D[K:PC] when an interrupt is pending (§6)
 //! ```
@@ -155,9 +155,9 @@
 //!
 //! ## 1. Addressing modes, extra-cycle rules, and wrapping
 //!
-//! The 65C816 implements 24 addressing modes (`official` \[1], `consensus`
-//! \[2]\[3]\[4]\[5]). Every cycle formula below uses these modifier booleans
-//! (`0` or `1`):
+//! The table lists addressing forms separately by operand width and index
+//! register (`official` \[1], `consensus` \[2]\[3]\[4]\[5]). Every cycle
+//! formula below uses these modifier booleans (`0` or `1`):
 //!
 //! - `dl`: `1` if `(D & $00FF) != 0` (direct-page low byte non-zero), else `0`.
 //! - `m`: `1` if `M == 0` (16-bit accumulator/memory), else `0`.
@@ -562,8 +562,8 @@
 //!
 //! ```text
 //! Cycle  Native (E=0, 8 cycles)                Emulation (E=1, 7 cycles)
-//! 1      HW: D[K:PC]   SW: F[K:PC] (PC++)      HW: D[00:PC]   SW: F[00:PC] (PC++)
-//! 2      HW: I         SW: O[K:PC] (PC++)      HW: I          SW: O[00:PC] (PC++)
+//! 1      HW: D[K:PC]   SW: F[K:PC] (PC++)      HW: D[K:PC]    SW: F[K:PC] (PC++)
+//! 2      HW: I         SW: O[K:PC] (PC++)      HW: I          SW: O[K:PC] (PC++)
 //! 3      W[S]   = K      (S--)                 W[S]   = PCH   (SL--)
 //! 4      W[S]   = PCH    (S--)                 W[S]   = PCL   (SL--)
 //! 5      W[S]   = PCL    (S--)                 W[S]   = P_stk (SL--)  [see B-flag note]
@@ -631,22 +631,23 @@
 //!   - `VectorPull` (`VDA = 1, VPA = 0, VPB = 0, RWB = 1`) — vector read.
 //!   - `DummyRead` (`VDA`/`VPA` active, `RWB = 1`, result discarded — e.g.
 //!     `idleIRQ`, hardware interrupt cycle 1, `RES` suppressed stack pushes).
-//!   - `DummyWrite` (`RWB = 0`, unmodified byte in Emulation-mode 8-bit RMW;
-//!     see §5 and [U-1500]).
+//!   - `DummyWrite` (`VDA = 0, VPA = 0, RWB = 0`) — unmodified byte in
+//!     Emulation-mode 8-bit RMW. The board qualifies the write (see §5 and
+//!     [U-1500]).
 //!   - `Internal` (`VDA = 0, VPA = 0, RWB = 1`) — no memory transfer (`6`
 //!     master clocks on 5A22).
-//! - **Pin metadata on every proposal:** `addr: u32` (24-bit), `data: u8`
-//!   (writes only), `mlb: bool` (active during RMW), `e: bool`, `m: bool`,
-//!   `x: bool`. This exposes every signal required by both the 5A22/SA-1 boards
-//!   and the 8-character `SingleStepTests/65816` cycle trace (`dpvremxl`).
+//! - **Pin metadata on every proposal:** `addr` (24-bit), `data` (writes only),
+//!   `mlb` (asserted during RMW), `emulation`, `m_flag`, `x_flag`, `vda`, and
+//!   `vpa`. The proposal also exposes write direction, vector pull, address
+//!   validity, and dummy access through methods.
 //! - **Holds & dormant states:** The board may stall any cycle indefinitely
 //!   (5A22 WRAM refresh, GPDMA, HDMA, SA-1 bus conflict) without mutating the
 //!   pending proposal. [`Dormant`] reports `Running`, `WaitingForInterrupt`
 //!   (`WAI`), or `Stopped` (`STP`) so the board scheduler can fast-forward
 //!   safely while polling [`InterruptLines`].
-//! - **Board inputs sampled once per cycle edge:** `nmi_pending` / `nmi_edge`,
-//!   `irq_level`, `irq_lock` (5A22 post-DMA/write delay), `abort_edge`, and
-//!   `reset`.
+//! - **Board inputs sampled once per cycle edge:** `nmi` and `abort` (assertion edges),
+//!   `irq` and `reset` (asserted levels), and `irq_lock` (board-side
+//!   suppression of IRQ sampling).
 //!
 //! ## 9. Reference emulator divergences & `SingleStepTests/65816` plan
 //!
@@ -664,13 +665,13 @@
 //! - Corpus: `SingleStepTests/65816` (`v1/`, 512 JSON files: `00.e.json`..`ff.e.json`
 //!   for Emulation mode and `00.n.json`..`ff.n.json` for Native mode, captured
 //!   from real WDC W65C816S silicon \[6]). Exact commit hash and per-file
-//!   SHA-256 manifest are pinned by `#698` in `corpus/singlestep/65816.sha256`.
+//!   SHA-256 manifest are pinned by `#698` in `corpus/singlestep/w65c816.sha256`.
 //! - Each cycle tuple `[address, value, "dpvremxl"]` verifies 24-bit address,
 //!   byte value, `VDA` (`d`), `VPA` (`p`), `VPB` (`v`), `RWB` (`r`/`w`),
 //!   `E` (`e`), `M` (`m`), `X` (`x`), and `MLB` (`l`).
-//! - Exceptions file (`corpus/singlestep/65816.exceptions.tsv`) documents any
+//! - Exceptions file (`corpus/singlestep/w65c816.exceptions.tsv`) documents any
 //!   `WAI`/`STP` single-step harness caveats ([U-1503]). The harness lives in
-//!   `crates/top-vectors`; `top-w65c816` itself has zero JSON/std dependencies.
+//!   `tests/singlestep.rs`; the core has zero JSON/std dependencies.
 //!
 //! ## 10. Required fixtures (Stage 2 verification plan for `#871`)
 //!
@@ -772,6 +773,17 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
 
+mod alu;
+mod control;
+mod cpu;
+mod decode;
+mod memory;
+
+#[cfg(test)]
+mod tests;
+
+pub use cpu::Cpu;
+
 /// Classification of a single 65C816 bus or internal cycle (§8).
 ///
 /// Distinguishes valid-address transfers, dummy bus cycles, and internal
@@ -819,6 +831,10 @@ pub struct CycleProposal {
     pub addr: u32,
     /// Byte driven on `D7..D0` for write cycles (`ValidDataWrite` / `DummyWrite`).
     pub data: u8,
+    /// Valid Data Address pin.
+    pub vda: bool,
+    /// Valid Program Address pin.
+    pub vpa: bool,
     /// Memory Lock Bar asserted (true during RMW read/modify/write cycles).
     pub mlb: bool,
     /// Current Emulation-mode (`E`) pin state.
@@ -829,10 +845,36 @@ pub struct CycleProposal {
     pub x_flag: bool,
 }
 
+impl CycleProposal {
+    /// Whether either address-valid pin is asserted.
+    #[must_use]
+    pub const fn valid_address(self) -> bool {
+        self.vda || self.vpa
+    }
+
+    /// Whether this access carries discarded or unmodified data.
+    #[must_use]
+    pub const fn dummy(self) -> bool {
+        matches!(self.kind, CycleKind::DummyRead | CycleKind::DummyWrite)
+    }
+
+    /// Whether RWB is low.
+    #[must_use]
+    pub const fn is_write(self) -> bool {
+        matches!(self.kind, CycleKind::ValidDataWrite | CycleKind::DummyWrite)
+    }
+
+    /// Whether VPB is low.
+    #[must_use]
+    pub const fn vector_pull(self) -> bool {
+        matches!(self.kind, CycleKind::VectorPull)
+    }
+}
+
 /// Interrupt and control inputs sampled by the core from the hosting board (§8).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct InterruptLines {
-    /// Non-maskable interrupt request latched for the next boundary.
+    /// Asserted NMI input (`NMIB` low). Its assertion edge is latched.
     pub nmi: bool,
     /// Active maskable IRQ level (`IRQB` low).
     pub irq: bool,
@@ -840,6 +882,8 @@ pub struct InterruptLines {
     pub irq_lock: bool,
     /// Active hardware abort request (`ABORTB` low; false on stock 5A22).
     pub abort: bool,
+    /// Asserted reset input (`RESB` low).
+    pub reset: bool,
 }
 
 /// Completion payload returned by the hosting board for a [`CycleProposal`] (§8).
