@@ -31,6 +31,7 @@ mod ngp;
 mod profiler;
 mod tdo_audio;
 mod tdo_system;
+mod tdo_video;
 mod ym2610;
 pub use a2600::*;
 pub use a2600_events::*;
@@ -55,6 +56,7 @@ pub use ngp::*;
 pub use profiler::*;
 pub use tdo_audio::*;
 pub use tdo_system::*;
+pub use tdo_video::*;
 pub use ym2610::*;
 
 pub type RuleId = u64;
