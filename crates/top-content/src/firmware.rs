@@ -314,6 +314,7 @@ pub mod a2600;
 pub mod neogeo;
 pub mod ngcd;
 pub mod ngp;
+pub mod tdo;
 
 use sha1::{Digest, Sha1};
 use sha2::Sha256;
