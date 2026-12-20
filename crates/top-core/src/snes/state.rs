@@ -61,6 +61,7 @@ impl Stateful for Machine {
             || s.refresh_remaining >= 40
             || s.line_start > s.master
             || !s.raster.valid(*board)
+            || !s.ppu.valid()
             || !s.io.valid(s.master)
             || !s.apu_phase.valid(s.smp, s.dsp, s.apu)
             || !s.math.valid()
@@ -94,6 +95,9 @@ impl Stateful for Machine {
             f(&self.cart.sram);
         }
         f(self.apu.smp.storage());
+        f(self.ppu_ram.vram_block());
+        f(self.ppu_ram.cgram_block());
+        f(self.ppu_ram.oam_block());
     }
 
     fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
@@ -102,6 +106,9 @@ impl Stateful for Machine {
             f(&mut self.cart.sram);
         }
         f(self.apu.smp.storage_mut());
+        f(self.ppu_ram.vram_block_mut());
+        f(self.ppu_ram.cgram_block_mut());
+        f(self.ppu_ram.oam_block_mut());
     }
 }
 
@@ -186,12 +193,27 @@ impl System<Snes> {
                 }
             }
         };
+        let ppu_ram = top_sppu::PpuRam::new(
+            MemId {
+                path: [0; 4],
+                key: 4,
+            },
+            MemId {
+                path: [0; 4],
+                key: 5,
+            },
+            MemId {
+                path: [0; 4],
+                key: 6,
+            },
+        );
         let machine = Machine {
             board,
             apu: Apu::new(image),
             ipl,
             state,
             wram,
+            ppu_ram,
             cart,
             media_digest,
             power,
