@@ -114,6 +114,7 @@ pub struct LynxSession {
     verification: Option<movie::Verification>,
     debugger: Option<Inspect<debug::Mux>>,
     guest_ram_origin: Option<Time>,
+    memory_tools: Box<crate::debug::lynx_memory::LynxEditState>,
     next_rule_id: top_host_api::RuleId,
     pause: PauseHandle,
     informed: bool,
@@ -208,6 +209,7 @@ impl LynxSession {
             verification: None,
             debugger: None,
             guest_ram_origin: Some(Time::lynx(0)),
+            memory_tools: Box::default(),
             next_rule_id: 2,
             pause: PauseHandle::default(),
             informed: false,
@@ -280,11 +282,13 @@ impl LynxSession {
             || self.informed
             || self.prediction.is_some()
             || self.movie.is_some()
+            || self.memory_tools.has_freezes()
         {
             return Err(DebugError::Refused);
         }
         check_stock(&self.system, self.verified_cart, self.model_compatible)
             .map_err(|_| DebugError::Refused)?;
+        self.memory_tools.on_enter_claim();
         self.gate.enter(claim);
         self.disable_rewind();
         Ok(())
@@ -512,10 +516,12 @@ impl LynxSession {
         self.movie = None;
         self.digests = None;
         self.picture.invalidate();
+        let cut = self.cut();
         if let Some(debugger) = &mut self.debugger {
             debugger.invalidate_history();
-            debugger.obs.on_timeline_change();
+            debugger.obs.on_timeline_change(cut);
         }
+        self.memory_tools.on_timeline_change();
         self.gate.invalidate_cold_boot();
         self.restore_rate();
     }
@@ -754,6 +760,13 @@ impl CoreSession for LynxSession {
                 .picture
                 .frame()
                 .map_or(VideoOut::None, VideoOut::Software);
+        }
+        if ctl.phase == ExecutionPhase::Retained
+            && !self.speculative
+            && self.movie.is_none()
+            && self.allow_mutation().is_ok()
+        {
+            self.reassert_freezes();
         }
         if ctl.phase == ExecutionPhase::Retained
             && let Some(stop) = self.finish_field_stops(info.index, info.end)

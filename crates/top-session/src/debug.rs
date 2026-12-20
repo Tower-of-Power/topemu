@@ -32,6 +32,7 @@ pub(crate) mod lynx_buffers;
 pub(crate) mod lynx_cpu;
 pub(crate) mod lynx_events;
 mod lynx_guest;
+pub(crate) mod lynx_memory;
 pub(crate) mod lynx_mikey;
 mod lynx_scb;
 pub(crate) mod memory_search;

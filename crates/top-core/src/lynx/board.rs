@@ -12,7 +12,8 @@ use top_bus::{
     av::FrameSink, lynx_target,
 };
 use top_cart::lynx::{
-    BootMode, Format, ResolveError, ResolveOptions, Resolved, SaveWarning, resolve,
+    BootMode, Eeprom, EepromOrg, Format, ResolveError, ResolveOptions, Resolved, SaveWarning,
+    resolve,
 };
 use top_mikey::{Audio, LcdPixel, Mikey, TimerClocks};
 use top_state::{
@@ -23,11 +24,12 @@ use top_time::{DomainId, LynxTimebase, Time};
 
 use super::{
     audio::{LynxMixer, PcmCapture},
-    cart::{Cart, LynxDurableSnapshot, LynxSaveError},
+    cart::{Cart, EEPROM_BUSY_POLLS, EepromPhase, EepromState, LynxDurableSnapshot, LynxSaveError},
     debug::{
-        LYNX_APPLY_AUDIO_MONITOR, LYNX_APPLY_EVENT_BUS, LYNX_APPLY_EVENT_IRQ,
-        LYNX_APPLY_MIKEY_TIMER, LYNX_APPLY_PALETTE_WRITE, lynx_event_trace as ev_trace,
-        lynx_guest_trace as guest, lynx_scb_trace as scb,
+        LYNX_APPLY_AUDIO_MONITOR, LYNX_APPLY_CART_ACCESS, LYNX_APPLY_CPU_CYCLE,
+        LYNX_APPLY_EVENT_BUS, LYNX_APPLY_EVENT_IRQ, LYNX_APPLY_MIKEY_TIMER,
+        LYNX_APPLY_PALETTE_WRITE, lynx_event_trace as ev_trace, lynx_guest_trace as guest,
+        lynx_scb_trace as scb,
     },
     state::{LynxScalars, Parameters},
     video,
@@ -251,6 +253,38 @@ impl MainCpu {
             Self::II(cpu) => cpu
                 .in_flight()
                 .map(|(proposal, _, _)| proposal.logical_address),
+        }
+    }
+
+    pub(super) fn in_flight_timing(&self) -> Option<Timing> {
+        match self {
+            Self::I(cpu) => cpu.in_flight().map(|(_, _, timing)| timing),
+            Self::II(cpu) => cpu.in_flight().map(|(_, _, timing)| timing),
+        }
+    }
+
+    pub(super) fn debug_between_instructions(&self) -> bool {
+        match self {
+            Self::I(cpu) => cpu.debug_between_instructions(),
+            Self::II(cpu) => cpu.debug_between_instructions(),
+        }
+    }
+
+    pub(super) fn debug_register(&self, register: top_6502::DebugRegister) -> u16 {
+        match self {
+            Self::I(cpu) => cpu.debug_register(register),
+            Self::II(cpu) => cpu.debug_register(register),
+        }
+    }
+
+    pub(super) fn debug_poke(
+        &mut self,
+        register: top_6502::DebugRegister,
+        value: u32,
+    ) -> Result<(), top_6502::DebugPokeError> {
+        match self {
+            Self::I(cpu) => cpu.debug_poke(register, value),
+            Self::II(cpu) => cpu.debug_poke(register, value),
         }
     }
 
@@ -1158,6 +1192,9 @@ impl Bus {
         .then(|| self.cart.state().eeprom);
         let had_overrun =
             X::OBSERVED && observe.guest && target == Target::Mikey && self.mikey.uart_overrun();
+        let cart_obs = (X::OBSERVED && <X::Obs as Observer>::BUS_STREAMS)
+            .then(|| self.cart_access_snapshot(target, address))
+            .flatten();
         let was_sleeping = X::OBSERVED && observe.events && self.mikey.sleeping();
         let was_powered = X::OBSERVED && observe.events && self.mikey.powered();
         let prev_irq = if X::OBSERVED && observe.events && target == Target::Mikey {
@@ -1202,32 +1239,16 @@ impl Bus {
             }
         }
         if X::OBSERVED {
-            let data = u32::from(transfer.data);
-            run.event(
-                self.master(),
-                &Event::Cycle {
-                    seq: u32::try_from(proposal.id & u64::from(u32::MAX))
-                        .expect("masked request id"),
-                    target: target as u16,
-                    kind,
-                    addr,
-                    data,
-                    status: CycleStatus::Ok,
-                    request: self.board.request.expect("occupied Lynx bus"),
-                    grant,
-                    effect: at,
-                    end: at + 1,
-                },
-            );
-            run.probe(&ProbeEvent::After {
-                master: self.master(),
-                addr,
-                size: Size::Byte,
-                pc: None,
-                data,
+            self.emit_cpu_effect(
+                run,
+                proposal,
+                target,
                 kind,
+                grant,
                 at,
-            });
+                transfer.data,
+                cart_obs,
+            );
         }
         if X::OBSERVED && observe.events {
             if !was_sleeping && self.mikey.sleeping() {
@@ -1354,6 +1375,159 @@ impl Bus {
                     trigger,
                 ],
             );
+        }
+    }
+
+    fn cart_access_snapshot(
+        &self,
+        target: Target,
+        address: u16,
+    ) -> Option<(Option<(u8, u8, u32)>, EepromState)> {
+        if target != Target::Suzy || !matches!(address, 0xfcb2 | 0xfcb3) {
+            return None;
+        }
+        let port = u8::try_from(address - 0xfcb2).expect("cart port 0 or 1");
+        Some((
+            self.cart.current_access_backing(port),
+            self.cart.state().eeprom,
+        ))
+    }
+
+    #[allow(clippy::too_many_arguments)] // Flat observed CPU-cycle fields, compiled away on Play.
+    fn emit_cpu_effect<X: Exec>(
+        &self,
+        run: &mut Execution<'_, X>,
+        proposal: Proposal,
+        target: Target,
+        kind: CycleKind,
+        grant: u64,
+        at: u64,
+        byte: u8,
+        cart_obs: Option<(Option<(u8, u8, u32)>, EepromState)>,
+    ) {
+        if X::OBSERVED {
+            let addr = u32::from(proposal.pin_address);
+            let data = u32::from(byte);
+            emit_apply(
+                run,
+                LYNX_APPLY_CPU_CYCLE,
+                SourceId::Master(self.master()),
+                Class::Sample,
+                at,
+                proposal.kind as u8,
+                addr,
+                data | (u32::from(target as u16) << 8),
+                u32::try_from(at.saturating_sub(grant).min(u64::from(u32::MAX)))
+                    .unwrap_or(u32::MAX),
+            );
+            if let Some((backing, prev_eeprom)) = cart_obs {
+                let is_write = matches!(proposal.direction, Direction::Write(_));
+                self.emit_cart_access(run, at, backing, is_write, data, prev_eeprom);
+            }
+            run.event(
+                self.master(),
+                &Event::Cycle {
+                    seq: u32::try_from(proposal.id & u64::from(u32::MAX))
+                        .expect("masked request id"),
+                    target: target as u16,
+                    kind,
+                    addr,
+                    data,
+                    status: CycleStatus::Ok,
+                    request: self.board.request.expect("occupied Lynx bus"),
+                    grant,
+                    effect: at,
+                    end: at + 1,
+                },
+            );
+            run.probe(&ProbeEvent::After {
+                master: self.master(),
+                addr,
+                size: Size::Byte,
+                pc: None,
+                data,
+                kind,
+                at,
+            });
+        }
+    }
+
+    fn emit_cart_access<X: Exec>(
+        &self,
+        run: &mut Execution<'_, X>,
+        at: u64,
+        backing: Option<(u8, u8, u32)>,
+        is_write: bool,
+        data: u32,
+        prev_eeprom: EepromState,
+    ) {
+        if let Some((space_tag, bank, offset)) = backing
+            && (!is_write || space_tag == 1)
+        {
+            emit_apply(
+                run,
+                LYNX_APPLY_CART_ACCESS,
+                SourceId::Device(lynx_target::CARTRIDGE),
+                Class::Sample,
+                at,
+                space_tag | (u8::from(is_write) << 4),
+                offset,
+                data,
+                u32::from(bank),
+            );
+        }
+        let Eeprom::Microwire(_, org) = self.cart.eeprom_kind() else {
+            return;
+        };
+        let now = self.cart.state().eeprom;
+        let access = if prev_eeprom.phase == EepromPhase::WriteData
+            && prev_eeprom.bits_remaining == 1
+            && !prev_eeprom.readonly
+            && now.phase == EepromPhase::WaitCsLow
+        {
+            Some((prev_eeprom.address, true))
+        } else if prev_eeprom.phase == EepromPhase::Command
+            && prev_eeprom.bits_remaining == 1
+            && !prev_eeprom.readonly
+            && prev_eeprom.busy_polls == 0
+            && now.busy_polls == EEPROM_BUSY_POLLS
+            && now.phase == EepromPhase::WaitCsLow
+        {
+            Some((now.address, true))
+        } else if prev_eeprom.phase == EepromPhase::Command
+            && prev_eeprom.bits_remaining == 1
+            && now.phase == EepromPhase::ReadData
+        {
+            Some((now.address, false))
+        } else {
+            None
+        };
+        let Some((cell, eeprom_write)) = access else {
+            return;
+        };
+        let Some(bytes) = self.cart.eeprom_bytes() else {
+            return;
+        };
+        let (start, width) = match org {
+            EepromOrg::X16 => (usize::from(cell) * 2, 2usize),
+            EepromOrg::X8 => (usize::from(cell), 1usize),
+        };
+        let order = 2 | (u8::from(eeprom_write) << 4);
+        for i in 0..width {
+            let offset = start + i;
+            if let (Some(&byte), Ok(addr)) = (bytes.get(offset), u32::try_from(offset)) {
+                emit_apply(
+                    run,
+                    LYNX_APPLY_CART_ACCESS,
+                    SourceId::Device(lynx_target::CARTRIDGE),
+                    Class::Sample,
+                    at,
+                    order,
+                    addr,
+                    u32::from(byte),
+                    0,
+                );
+            }
         }
     }
 
