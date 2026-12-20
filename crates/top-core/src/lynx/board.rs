@@ -18,13 +18,13 @@ use top_mikey::{Audio, LcdPixel, Mikey, TimerClocks};
 use top_state::{
     MachineIdentity, MemBlock, MemClass, MemId, Pod, StateError, Synced, file::PowerOn,
 };
-use top_suzy::{RamAccess, Suzy};
+use top_suzy::{RamAccess, SpriteBusEvent, SpriteTrace, Suzy};
 use top_time::{DomainId, LynxTimebase, Time};
 
 use super::{
     audio::{LynxMixer, PcmCapture},
     cart::{Cart, LynxDurableSnapshot, LynxSaveError},
-    debug::{LYNX_APPLY_MIKEY_TIMER, LYNX_APPLY_PALETTE_WRITE},
+    debug::{LYNX_APPLY_MIKEY_TIMER, LYNX_APPLY_PALETTE_WRITE, lynx_scb_trace as scb},
     state::{LynxScalars, Parameters},
     video,
 };
@@ -785,7 +785,7 @@ impl Bus {
         let master = self.master() + SUZY_MASTER;
         let dram = &mut self.dram;
         let row = &mut self.board.row;
-        if self.suzy.advance_sprites(1, |access| {
+        let mut transfer = |run: &mut Execution<'_, X>, access| {
             let (address, kind) = match access {
                 RamAccess::Read(address) => (address, CycleKind::Read),
                 RamAccess::Write(address, _) => (address, CycleKind::Write),
@@ -820,7 +820,19 @@ impl Bus {
                 });
             }
             data
-        }) {
+        };
+        let done = if X::OBSERVED && wants_scb_facts(run) {
+            self.suzy.advance_sprites_observed(1, |event| match event {
+                SpriteBusEvent::Ram(access) => transfer(run, access),
+                SpriteBusEvent::Trace(trace) => {
+                    emit_scb_trace(run, at, trace);
+                    0
+                }
+            })
+        } else {
+            self.suzy.advance_sprites(1, |access| transfer(run, access))
+        };
+        if done {
             self.mikey.suzy_done();
             emit_apply(
                 run,
@@ -977,6 +989,26 @@ impl Bus {
                 at,
             });
         }
+        if X::OBSERVED
+            && target == Target::Suzy
+            && address == 0xfc91
+            && let Direction::Write(strobe) = proposal.direction
+            && wants_scb_facts(run)
+        {
+            let view = self.suzy.debug_view();
+            let fields = self.board.fields.to_le_bytes();
+            emit_apply(
+                run,
+                scb::RESOURCE,
+                SourceId::Device(lynx_target::SUZY),
+                Class::Sample,
+                at,
+                scb::SPRGO,
+                u32::from(view.scb) | (u32::from(strobe) << 16),
+                u32::from_le_bytes([fields[0], fields[1], fields[2], fields[3]]),
+                u32::from_le_bytes([fields[4], fields[5], fields[6], fields[7]]),
+            );
+        }
         triggered
     }
 
@@ -1034,6 +1066,94 @@ impl Bus {
             }
         }
         data
+    }
+}
+
+fn wants_scb_facts<X: Exec>(run: &mut Execution<'_, X>) -> bool {
+    X::OBSERVED
+        && <X::Obs as Observer>::BUS_STREAMS
+        && <X::Obs as Observer>::CYCLE_FACTS
+        && run
+            .exec
+            .observer()
+            .is_some_and(|observer| observer.wants_cycle_facts())
+}
+
+fn emit_scb_trace<X: Exec>(run: &mut Execution<'_, X>, at: u64, trace: SpriteTrace) {
+    if X::OBSERVED {
+        let pair = |low: u16, high: u16| u32::from(low) | (u32::from(high) << 16);
+        let optional = |value: Option<u8>| u32::from(value.unwrap_or(u8::MAX));
+        let (tag, addr, written, sampled) = match trace {
+            SpriteTrace::Begin(address) => (scb::BEGIN, u32::from(address), 0, 0),
+            SpriteTrace::Setup {
+                sizes: [h, v, stretch, tilt],
+                pens,
+            } => {
+                let packed: [u8; 8] =
+                    core::array::from_fn(|i| (pens[2 * i] << 4) | pens[2 * i + 1]);
+                emit_apply(
+                    run,
+                    scb::RESOURCE,
+                    SourceId::Device(lynx_target::SUZY),
+                    Class::Sample,
+                    at,
+                    scb::PENS,
+                    0,
+                    u32::from_le_bytes([packed[0], packed[1], packed[2], packed[3]]),
+                    u32::from_le_bytes([packed[4], packed[5], packed[6], packed[7]]),
+                );
+                (scb::SETUP, 0, pair(h, v), pair(stretch, tilt))
+            }
+            SpriteTrace::Pixel { x, y, pen, paints } => (
+                scb::PIXEL,
+                u32::from_le_bytes([x, y, 0, 0]),
+                u32::from(pen),
+                u32::from(paints),
+            ),
+            SpriteTrace::Charge {
+                work,
+                previous_offset,
+            } => (
+                scb::CHARGE,
+                0,
+                u32::from(work as u8),
+                u32::from(previous_offset),
+            ),
+            SpriteTrace::Spent { ticks, pipeline } => (scb::SPENT, 0, ticks, u32::from(pipeline)),
+            SpriteTrace::End {
+                next,
+                stop_on_current,
+                collision,
+                everon_flag,
+            } => (
+                scb::END,
+                u32::from(next),
+                optional(collision) | (u32::from(stop_on_current) << 8),
+                optional(everon_flag.map(u8::from)),
+            ),
+        };
+        emit_apply(
+            run,
+            scb::RESOURCE,
+            SourceId::Device(lynx_target::SUZY),
+            Class::Sample,
+            at,
+            tag,
+            addr,
+            written,
+            sampled,
+        );
+        if tag == scb::END {
+            // The master-edge cut retains the depository and link, including
+            // any prefix access that shares their tick.
+            run.probe_committed(
+                &ProbeEvent::InsnEnd {
+                    master: SUZY_MASTER,
+                    at,
+                },
+                Some(at),
+            );
+        }
     }
 }
 

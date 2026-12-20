@@ -34,6 +34,23 @@ pub const LYNX_APPLY_MIKEY_TIMER: u16 = 0x4c21;
 /// written is the new GBR value, and sampled is the old GBR value.
 pub const LYNX_APPLY_PALETTE_WRITE: u16 = 0x4c22;
 
+/// Apply resource and record tags for passive Suzy SCB inspection.
+#[doc(hidden)]
+pub mod lynx_scb_trace {
+    pub const RESOURCE: u16 = 0x4c07;
+    pub const SPRGO: u8 = 0;
+    pub const BEGIN: u8 = 1;
+    pub const SETUP: u8 = 2;
+    pub const PENS: u8 = 3;
+    pub const PIXEL: u8 = 4;
+    pub const CHARGE: u8 = 5;
+    pub const SPENT: u8 = 6;
+    pub const END: u8 = 7;
+
+    // CPU-cycle targets in the board's physical decode.
+    pub const DRAM_TARGET: u16 = super::super::board::Target::Ram as u16;
+}
+
 /// Decoded target behind a 16-bit logical 65SC02 bus address under live `MAPCTL`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LynxMappedTarget {
