@@ -181,6 +181,18 @@ impl GbMixer {
         })
     }
 
+    fn native_valid(mut self) -> bool {
+        let distance = self.next_step.checked_sub(self.at);
+        if self.at == GbTimebase::HORIZON
+            || !distance.is_some_and(|distance| distance <= GbTimebase::APU_TICK)
+        {
+            return false;
+        }
+        self.at = 0;
+        self.next_step = GbTimebase::APU_TICK;
+        self == Self::COLD
+    }
+
     fn valid(&self) -> bool {
         let start = top_audio::grid_tick(self.index, GbTimebase::TICKS_PER_SECOND);
         let remainder = u128::from(self.index) * u128::from(Self::GRID_NUMERATOR)
@@ -347,6 +359,41 @@ impl Stateful for Machine {
     }
 
     fn validate(s: &GbScalars, params: &GbParameters) -> Result<(), StateError> {
+        Self::validate_components(s, params, false)
+    }
+
+    fn validate_cut(s: &GbScalars, params: &GbParameters, cut: Time) -> Result<(), StateError> {
+        Self::validate(s, params)?;
+        Self::validate_timing(s, params, cut)
+    }
+
+    fn blocks<F: FnMut(&MemBlock)>(&self, mut f: F) {
+        f(&self.wram);
+        f(&self.hram);
+        f(&self.vram);
+        f(&self.oam);
+        if let Some(ram) = self.cart.ram_block() {
+            f(ram);
+        }
+    }
+
+    fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
+        f(&mut self.wram);
+        f(&mut self.hram);
+        f(&mut self.vram);
+        f(&mut self.oam);
+        if let Some(ram) = self.cart.ram_block_mut() {
+            f(ram);
+        }
+    }
+}
+
+impl Machine {
+    pub(super) fn validate_components(
+        s: &GbScalars,
+        params: &GbParameters,
+        native_audio: bool,
+    ) -> Result<(), StateError> {
         Sm83::validate(&s.cpu, &params.profile.sm83_model())?;
         GbPpu::validate(&s.ppu, &profile_to_ppu_model(params.profile))?;
         GbTimerState::validate(&s.timer, &())?;
@@ -357,7 +404,12 @@ impl Stateful for Machine {
         s.board.validate_board(params.profile)?;
         Apu::validate(&s.apu, &apu_variant(params.profile))?;
         let tap = apu_div_level(s.timer.div_counter, s.board.double_speed);
-        if !s.mixer.valid()
+        let mixer_valid = if native_audio {
+            s.mixer.native_valid()
+        } else {
+            s.mixer.valid()
+        };
+        if !mixer_valid
             || !s
                 .apu
                 .host_signals_match(tap, s.board.double_speed, s.timer.stopped)
@@ -383,8 +435,11 @@ impl Stateful for Machine {
         Ok(())
     }
 
-    fn validate_cut(s: &GbScalars, params: &GbParameters, cut: Time) -> Result<(), StateError> {
-        Self::validate(s, params)?;
+    pub(super) fn validate_timing(
+        s: &GbScalars,
+        params: &GbParameters,
+        cut: Time,
+    ) -> Result<(), StateError> {
         if !GbTimebase.is_live(cut) {
             return Err(StateError::InvalidScalar);
         }
@@ -445,26 +500,6 @@ impl Stateful for Machine {
             }
         }
         Ok(())
-    }
-
-    fn blocks<F: FnMut(&MemBlock)>(&self, mut f: F) {
-        f(&self.wram);
-        f(&self.hram);
-        f(&self.vram);
-        f(&self.oam);
-        if let Some(ram) = self.cart.ram_block() {
-            f(ram);
-        }
-    }
-
-    fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
-        f(&mut self.wram);
-        f(&mut self.hram);
-        f(&mut self.vram);
-        f(&mut self.oam);
-        if let Some(ram) = self.cart.ram_block_mut() {
-            f(ram);
-        }
     }
 }
 

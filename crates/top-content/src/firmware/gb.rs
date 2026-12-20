@@ -125,8 +125,8 @@ pub struct Entry {
 }
 
 /// Official and project-authored open boot ROM SHA-1/SHA-256 catalogue
-/// (`firmware/gb-boot/README.md`). Open CGB/AGB hashes are appended in `#804`.
-pub const CATALOG: [Entry; 10] = [
+/// (`firmware/gb-boot/README.md`).
+pub const CATALOG: [Entry; 12] = [
     Entry {
         role: Role::Dmg0,
         class: Class::Official,
@@ -205,6 +205,22 @@ pub const CATALOG: [Entry; 10] = [
         len: MONO_BIOS_LEN,
         sha1: "df981097b8dcbb3ded4aaedeefd99ddbbb1e5010",
         sha256: Some("ef458889365b1fd540debef0c1d7e49c87df9a4663c5cc96e268e46c10f2426d"),
+        claim_eligible: false,
+    },
+    Entry {
+        role: Role::Cgb,
+        class: Class::Open,
+        len: COLOR_BIOS_LEN,
+        sha1: "89aab3e8fc7dced10685e5b7cc32972738d89a6d",
+        sha256: Some("815dbc8870978c4f826a982b05e62c8fc1311000cb3641822d64839ef430dac9"),
+        claim_eligible: false,
+    },
+    Entry {
+        role: Role::Agb,
+        class: Class::Open,
+        len: COLOR_BIOS_LEN,
+        sha1: "27deaba0b17127731b36090e7233f708257bf322",
+        sha256: Some("1b9b580f05a0da4e98319253526bf609ae0e322a125e239c600baf797eab6a29"),
         claim_eligible: false,
     },
 ];
@@ -330,7 +346,7 @@ mod tests {
     #[test]
     fn catalog_covers_all_eight_roles_with_unique_official_and_open_sha1s() {
         assert_eq!(Role::ALL.len(), 8);
-        assert_eq!(CATALOG.len(), 10);
+        assert_eq!(CATALOG.len(), 12);
         let mut seen_official_roles = HashSet::new();
         let mut seen_hashes = HashSet::new();
         for (role, entry) in Role::ALL.into_iter().zip(&CATALOG[..8]) {
@@ -384,8 +400,16 @@ mod tests {
             open_entry(Role::Mgb).map(|entry| entry.sha1),
             Some(CATALOG[9].sha1)
         );
+        assert_eq!(
+            open_entry(Role::Cgb).map(|entry| entry.sha1),
+            Some(CATALOG[10].sha1)
+        );
+        assert_eq!(
+            open_entry(Role::Agb).map(|entry| entry.sha1),
+            Some(CATALOG[11].sha1)
+        );
         assert_eq!(open_entry(Role::Dmg0), None);
-        assert_eq!(open_entry(Role::Cgb), None);
+        assert_eq!(open_entry(Role::Cgb0), None);
         assert_eq!(Role::parse("gb-unknown"), None);
     }
 
@@ -395,6 +419,16 @@ mod tests {
         assert_eq!(missing.cause, Cause::Missing);
         assert_eq!(missing.expected(), [CATALOG[1].sha1]);
         assert_eq!(missing.expected_open(), Some(CATALOG[8].sha1));
+
+        let missing_cgb = resolve(Role::Cgb, None).unwrap_err();
+        assert_eq!(missing_cgb.cause, Cause::Missing);
+        assert_eq!(missing_cgb.expected(), [CATALOG[6].sha1]);
+        assert_eq!(missing_cgb.expected_open(), Some(CATALOG[10].sha1));
+
+        let missing_agb = resolve(Role::Agb, None).unwrap_err();
+        assert_eq!(missing_agb.cause, Cause::Missing);
+        assert_eq!(missing_agb.expected(), [CATALOG[7].sha1]);
+        assert_eq!(missing_agb.expected_open(), Some(CATALOG[11].sha1));
 
         // Packed 2,048-byte colour image must be rejected, never accepted as 2,304 B.
         assert_eq!(

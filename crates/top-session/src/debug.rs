@@ -33,6 +33,7 @@ pub(crate) mod snes;
 pub(crate) mod snes_cdl;
 mod snes_mutation;
 pub(crate) mod snes_stack;
+pub(crate) mod snes_symbols;
 mod source;
 mod trace;
 mod vdp_raster;

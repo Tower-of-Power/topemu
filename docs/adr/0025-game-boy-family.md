@@ -675,7 +675,7 @@ clock mappings below.
 | SGB1 clock input | SNES-master-derived. Use the host SNES domain and selected ICD2 divider/latch, including the nominal divide-by-five setting. Changes are timestamped, preserve pending phase and follow #780 for exact divider options and transitions. |
 | SGB2 clock input | Independent exact 20,971,520 Hz crystal divided by 5 = 4,194,304 GB base T-cycles/s. Relate its edges to the host with an exact rational epoch and saved phase. Use host-reference comparison for exclusive cuts, including strict successor for post-stop effects. |
 | LCD | Timestamped final 2-bit shade pixels and row position/row latch events (with explicit blanking and raster phase), consumed by the ICD2 row storage on the SNES side. The GB side can provide the partial row at a composition cut. The SNES side owns transfer and composition. |
-| Input and packets | Timestamped joypad lines from the SNES host into the GB P1 matrix. Expose ordered JOYP selector transitions and reset/clock lines to the ICD2 packet receiver, including boot packets. Interpret packets and controller multiplexing in the SNES-side device as specified by #780/#953. |
+| Input and packets | Timestamped controller inputs from the host, ordered P14/P15 writes out, and immediate P10–P13 sense into the GB P1 matrix. The GB-side pin adapter provides the packet receiver and player index. The SNES side owns command interpretation and delivers its resulting control writes. |
 | Audio | Hand the host timestamped native integer stereo spans on the actual device clock mapping. The SNES audio layer integrates/mixes them on its own reference. The embedded device has no standalone 48 kHz pacing or desktop session. |
 | Save/restore | One atomic host composition snapshot with the selected GB profile and both firmware identities, clock origin/divider/phase, GB continuation, joypad/packet lines, pending pixel/audio edges and ICD2 latches in their owning chunks. Stage validation across both sides before committing. |
 
@@ -685,6 +685,70 @@ drives that same interface and matches a standalone-equivalent
 video digest under equal GB clock steps and inputs, including a
 split and restore during a partial row or packet. [#951], [#780],
 [R-SYS], [R-BOOT].
+
+### 9.1 GB device contract
+
+`gb::sgb::SgbCoreDevice` mounts one SGB-profile board with its own
+GB boot identity and cartridge. It reuses the normal board scheduler
+with an ICD2 pin sink and a native APU path. The constructed device
+starts with `$6003.7` low. The host calls `advance_to` with an exclusive
+`SnesMaster` cut and applies tied control and pad writes at that cut
+before resuming. `next_edge` gives the exact next GB reference edge.
+A host effect that must follow an emitted edge can use
+`SgbStamp::strict_successor` to find the next whole master tick.
+
+- **Clock.** A GB reference tick is one quarter of a base T-cycle.
+  `$6003[1:0]` selects 4, 5, 7 or 9 oscillator cycles per base
+  T-cycle. SGB1 takes oscillator cycles directly from the SNES master
+  grid. SGB2 maps its 20,971,520 Hz crystal against the NTSC
+  236,250,000/11 Hz or PAL 21,281,370 Hz master clock, including for
+  dividers other than the nominal 5. Timestamps are integer numerators
+  over the device's fixed `subticks_per_master`. Divider changes
+  preserve the fraction already elapsed toward the next GB reference
+  edge. Reset hold freezes GB execution and drives silence. Release
+  resets the GB board into its mounted boot overlay and starts a fresh
+  clock phase at the release cut. It clears the pin-side packet, player
+  index and partial row while retaining the host-supplied pad levels.
+  Cartridge reset follows the shared GB board's RAM retention rules.
+  Live divider and reset-pin measurements remain U-2073.
+- **LCD.** Each `Pixel` carries a post-palette shade (0–3), line and
+  column. The startup picture suppressed by the shared PPU carries
+  the blank flag and shade zero. `RowLatch` completes a visible
+  row, followed at the same timestamp by `HSync` at the next
+  scanline, including the transition into VBlank. `VSync` marks the
+  next line-zero start. Disabling LCDC removes the partial row and
+  emits an enable edge. The host can freeze its previous picture until
+  active output resumes. The host consumes the pin events into its
+  four physical row banks and controls read-out and DMA. Exact
+  hardware sync and freeze timing remain U-2074.
+- **JOYP.** Supply the four active-low pad bytes in ICD2 port order.
+  The pin adapter applies the selected row to the active controller,
+  steps the index on every rising P15, and returns `$F - index`
+  with both selectors high. `$6003[5:4]` masks the index for 1,
+  2 or 4 players, using four for the provisional code 2. Every
+  resolved GB selector write reaches the packet receiver, including
+  writes during boot. The receiver accepts a start pulse, separated
+  LSB-first data pulses and a zero stop bit after 128 bits. The host
+  can observe accepted packets or poll the ready latch and read its
+  sixteen bytes. Reading byte zero acknowledges the latch. Firmware
+  on the SNES side owns boot acceptance and multi-packet commands.
+- **Audio.** `Audio` emits changes to the native `top_gb_apu::PsgStems`
+  level, held until the next edge. Each channel and VIN are routed
+  integer stereo pairs, with left/right master volumes supplied in
+  the same payload. VIN is zero for this board. A reset-silence edge
+  carries no stems. The SNES mixer applies its own integration, gain
+  and filtering on the actual master grid. The embedded scheduler
+  clocks the APU directly and has no 48 kHz resampler.
+- **State.** The `GBSG` v1 `Stateful` component holds the GB
+  CPU, board, PPU, APU, local continuation, oscillator phase,
+  selector/sense and player state, packet shift cursor, and partial
+  row. The same canonical RAM and cartridge blocks are visited in
+  board order. The current audio level derives from saved APU and
+  reset state. The GB identity binds the cartridge digest, firmware
+  hash, seed, model, and clock. The host binds that identity and its
+  own identity in the composition, then stages both components
+  before committing a restore. Edges already sent to the sink,
+  SNES row banks and SNES mixer history belong to the owning host.
 
 ## 10. Performance and implementation gates
 

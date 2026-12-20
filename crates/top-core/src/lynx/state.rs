@@ -444,7 +444,8 @@ impl System<Lynx> {
     }
 
     /// # Errors
-    /// Refuses mismatched identity or invalid input before committing state.
+    /// Refuses mismatched identity or invalid continuations before committing
+    /// state, including a partially executed Suzy sprite.
     pub fn lynx_load_file(
         &mut self,
         input: &[u8],

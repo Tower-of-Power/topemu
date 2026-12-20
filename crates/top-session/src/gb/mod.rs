@@ -29,8 +29,8 @@ use top_core::{
     },
 };
 use top_host_api::{
-    CoreInfo, DebugError, EventError, ExecutionPhase, HostEventKind, Level, PortDevice,
-    SessionCaps, StateError, Time,
+    CoreInfo, DebugError, EventError, ExecutionPhase, HostEventKind, Level, PortDevice, StateError,
+    Time,
 };
 
 use crate::{FrameDigests, IntegrityClaim, IntegrityGate};
