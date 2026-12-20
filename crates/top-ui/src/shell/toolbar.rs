@@ -512,6 +512,7 @@ mod tests {
             id: GameId(1),
             paused: false,
             slot_ready: false,
+            debug_stop: false,
             video: None,
             slots: &slots,
         };
@@ -612,6 +613,7 @@ mod tests {
             id: GameId(1),
             paused: false,
             slot_ready: false,
+            debug_stop: false,
             video: None,
             slots: &slots,
         };

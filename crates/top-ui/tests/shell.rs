@@ -244,6 +244,7 @@ fn running<'a>(slots: &'a [Option<SavedSlot<'a>>; SLOT_COUNT]) -> ShellModel<'a>
             id: GameId(14),
             paused: false,
             slot_ready: true,
+            debug_stop: false,
             video: Some(GameVideo {
                 aspect: Ratio {
                     numerator: 4,
@@ -957,6 +958,8 @@ fn save_waits_for_a_completed_picture() {
     let game = inside.game.as_mut().unwrap();
     game.paused = true;
     game.slot_ready = false;
+    // A debugger stop inside a field (UX-A3: the only refusal left).
+    game.debug_stop = true;
     let mut script = UiScript::default();
     let picker = script.open_picker(inside);
     let (_, save) = picker.node(Role::Button, "Save");
@@ -1841,7 +1844,9 @@ fn toolbar_follows_the_session_and_selected_slot() {
     let user_paused = script.frame(model, []);
     assert!(!user_paused.node(Role::Button, "Save state").1.is_disabled());
     // A debugger can still stop inside a field, without a completed picture.
-    model.game.as_mut().unwrap().slot_ready = false;
+    let game = model.game.as_mut().unwrap();
+    game.slot_ready = false;
+    game.debug_stop = true;
     let paused = script.frame(model, []);
     assert_order(&paused, "Resume");
     assert!(paused.find(Role::Button, "Pause").is_none());
@@ -1967,6 +1972,7 @@ fn library_shortcuts_leave_game_hotkeys_available() {
             id: GameId(1),
             paused: true,
             slot_ready: false,
+            debug_stop: false,
             video: None,
             slots: &EMPTY,
         }),
@@ -4162,9 +4168,25 @@ fn save_without_a_picture_is_offered_outside_a_developer_stop() {
     let shown = script.frame(running_dev, []);
     assert!(!shown.node(Role::Button, "Save state").1.is_disabled());
 
+    // Paused after a load in the Developer view: no debugger stop, so the
+    // save is offered and the host queues it.
+    let mut loaded = running_dev;
+    loaded.game.as_mut().unwrap().paused = true;
+    let shown = script.frame(loaded, []);
+    let (_, save) = shown.node(Role::Button, "Save state");
+    assert!(!save.is_disabled());
+    assert_ne!(save.description(), Some(SAVE_NEEDS_PICTURE));
+    assert_eq!(
+        script
+            .frame(loaded, [shown.click("Save state")])
+            .output
+            .commands,
+        [ShellCommand::SaveSlot(slot(1))]
+    );
+
     // Stopped inside a field in the Developer view: refused, with why.
-    let mut stopped = running_dev;
-    stopped.game.as_mut().unwrap().paused = true;
+    let mut stopped = loaded;
+    stopped.game.as_mut().unwrap().debug_stop = true;
     let shown = script.frame(stopped, []);
     let (_, save) = shown.node(Role::Button, "Save state");
     assert!(save.is_disabled());

@@ -63,6 +63,10 @@ pub struct RunningGame<'a> {
     /// The machine is at the end of a complete field, where a slot can be
     /// saved. A stop inside a field is not (`top_runtime::Status::slot_ready`).
     pub slot_ready: bool,
+    /// The host stopped inside a field for the debugger (a breakpoint or
+    /// an instruction step), or cannot queue a save for this screen: a save
+    /// without a picture waits for Advance frame (UX-A3).
+    pub debug_stop: bool,
     pub video: Option<GameVideo>,
     pub slots: &'a [Option<SavedSlot<'a>>; SLOT_COUNT],
 }
@@ -122,7 +126,7 @@ impl ShellModel<'_> {
         self.audience.is_developer()
             && self
                 .game
-                .is_some_and(|game| game.paused && !game.slot_ready)
+                .is_some_and(|game| game.paused && !game.slot_ready && game.debug_stop)
     }
 }
 

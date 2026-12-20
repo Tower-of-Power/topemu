@@ -36,6 +36,7 @@ fn running<'a>(slots: &'a [Option<SavedSlot<'a>>; SLOT_COUNT]) -> ShellModel<'a>
             id: GameId(1),
             paused: false,
             slot_ready: true,
+            debug_stop: false,
             video: Some(GameVideo {
                 aspect: Ratio {
                     numerator: 4,

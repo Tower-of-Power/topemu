@@ -503,8 +503,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 // waits for Advance frame, says why. Anywhere else the save
                 // waits for the next completed field: about one field while
                 // running, or the first one after a resume (UX-A3).
-                let refused = self.audience.is_developer() && status.paused && game.debug_stop;
+                // The pause the player last asked for, as the notice says.
                 let paused = game.paused();
+                let refused = self.audience.is_developer() && paused && game.debug_stop;
                 if !refused {
                     game.queued_save = Some(slot);
                 }
@@ -721,6 +722,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         };
         game.queued_save = None;
         if let Err(error) = self.game_command(ShellCommand::SaveSlot(slot)) {
+            // Keep the save for the next field rather than losing it.
+            if let Some(game) = self.game.as_mut() {
+                game.queued_save = Some(slot);
+            }
             self.report(error);
         }
     }

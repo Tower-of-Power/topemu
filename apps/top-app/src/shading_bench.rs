@@ -137,6 +137,7 @@ fn measure(rom: &[u8], preset: &'static str, window: &top_platform_sdl::Window) 
                     id: GameId(1),
                     paused: status.paused,
                     slot_ready: status.slot_ready,
+                    debug_stop: false,
                     video: sdl.game_video(),
                     slots: &slots,
                 }),

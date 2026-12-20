@@ -1213,6 +1213,7 @@ impl<B: GfxBackend> Runner<'_, B> {
                 id: GameId(0),
                 paused: status.paused,
                 slot_ready: status.slot_ready,
+                debug_stop: false,
                 video: self.presenter.game_video(),
                 slots: &[None; 10],
             }),
