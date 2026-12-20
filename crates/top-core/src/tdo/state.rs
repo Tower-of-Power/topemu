@@ -19,6 +19,7 @@ use super::{
     bus::TdoBoardState,
     config::{ROM_LEN, TdoConfig, TdoFirmware},
     machine::{BEHAVIOUR_EPOCH, POLICY, Tdo, TdoMachine},
+    pbus_chain::{PBUS_CHUNK, PBUS_VERSION, TdoPbusState},
     xbus::{
         DRIVE_CHUNK, DRIVE_VERSION, EmptyDriveState, XBUS_CHUNK, XBUS_VERSION, XbusFabricState,
     },
@@ -28,7 +29,7 @@ use crate::System;
 /// Board chunk tag (`TDOB`, path `[0, 0, 0, 0]`).
 pub const BOARD_CHUNK: [u8; 4] = *b"TDOB";
 /// Board chunk version.
-pub const BOARD_VERSION: u16 = 1;
+pub const BOARD_VERSION: u16 = 2;
 /// ARM60 chunk tag (`ARM6`, path `[1, 0, 0, 0]`).
 pub const ARM_CHUNK: [u8; 4] = *b"ARM6";
 /// ARM60 chunk version.
@@ -41,6 +42,8 @@ const CLIO_PATH: [u8; 4] = [3, 0, 0, 0];
 // Path [4, 0, 0, 0] is reserved for DSPP (#665).
 const XBUS_PATH: [u8; 4] = [5, 0, 0, 0];
 const DRIVE_PATH: [u8; 4] = [5, 1, 0, 0];
+const PBUS_PATH: [u8; 4] = [6, 0, 0, 0];
+const MAX_CPU_B_TICKS: u64 = 4 * (0x1F + 2);
 
 /// Construction-bound machine identity parameters for `TdoMachine`.
 pub struct TdoParameters {
@@ -146,8 +149,7 @@ impl TdoParameters {
     }
 }
 
-/// Complete scalar snapshot of a CORE1 [`TdoMachine`], covering all six
-/// ADR-0026 chunks (`TDOB`, `ARM6`, `MADA`, `CLIO`, `TXBS`, `TDRV`).
+/// Complete scalar snapshot of a [`TdoMachine`], including the PBUS link.
 ///
 /// Deliberately does NOT implement `Default` (ADR-0007 C6).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
@@ -164,6 +166,9 @@ pub struct TdoScalars {
     pub xbus: XbusFabricState,
     #[id(6)]
     pub drive: EmptyDriveState,
+    /// Control-port link and joypad latches.
+    #[id(7)]
+    pub pbus: TdoPbusState,
 }
 
 impl TdoMachine {
@@ -176,6 +181,7 @@ impl TdoMachine {
             clio: *self.bus.clio.state(),
             xbus: *self.bus.xbus.state(),
             drive: *self.bus.drive.state(),
+            pbus: self.bus.pbus,
         }
     }
 }
@@ -196,6 +202,7 @@ impl Stateful for TdoMachine {
 
     fn load_scalars(&mut self, src: &TdoScalars) {
         self.bus.board = src.board;
+        self.bus.pbus = src.pbus;
         self.arm.load_scalars(&src.arm);
         self.bus
             .madam
@@ -222,6 +229,7 @@ impl Stateful for TdoMachine {
         describe::<ClioState>(w, CLIO_PATH, top_clio::CHUNK, top_clio::VERSION);
         describe::<XbusFabricState>(w, XBUS_PATH, XBUS_CHUNK, XBUS_VERSION);
         describe::<EmptyDriveState>(w, DRIVE_PATH, DRIVE_CHUNK, DRIVE_VERSION);
+        describe::<TdoPbusState>(w, PBUS_PATH, PBUS_CHUNK, PBUS_VERSION);
     }
 
     fn scalar_instances<F: FnMut([u8; 4], [u8; 4], u64)>(s: &TdoScalars, mut f: F) {
@@ -231,6 +239,7 @@ impl Stateful for TdoMachine {
         hash(&mut f, CLIO_PATH, top_clio::CHUNK, &s.clio);
         hash(&mut f, XBUS_PATH, XBUS_CHUNK, &s.xbus);
         hash(&mut f, DRIVE_PATH, DRIVE_CHUNK, &s.drive);
+        hash(&mut f, PBUS_PATH, PBUS_CHUNK, &s.pbus);
     }
 
     fn validate(s: &TdoScalars, _config: &TdoParameters) -> Result<(), StateError> {
@@ -240,6 +249,19 @@ impl Stateful for TdoMachine {
         s.clio.validate()?;
         s.xbus.validate()?;
         s.drive.validate()?;
+        s.pbus.validate()?;
+        let grant = s.madam.pbus_effect();
+        if (s.pbus.frame_open() && !s.madam.pbus_requested())
+            || (grant.is_some()
+                && (s.board.in_flight_active
+                    || s.board.arm_swap_locked
+                    || s.pbus.next_edge().is_some()))
+            || (s.board.arm_retry_at.is_some() && s.board.arm_retry_at != grant)
+            || ((s.board.in_flight_active || s.board.arm_swap_locked)
+                && s.board.arm_swap_locked != matches!(s.board.in_flight_kind, 6 | 7))
+        {
+            return Err(StateError::InvalidScalar);
+        }
         Ok(())
     }
 
@@ -249,8 +271,23 @@ impl Stateful for TdoMachine {
         if !timebase.is_live(cut) {
             return Err(StateError::InvalidScalar);
         }
+        let (_, bus_period) = config.config.multiplier.arm_bus_periods(timebase);
+        let dma_duration = 2 * u64::from(bus_period);
+        if s.madam.pbus_effect().is_some_and(|effect| {
+            effect < cut.edge
+                || effect - cut.edge > dma_duration
+                || effect
+                    .checked_sub(dma_duration)
+                    .is_none_or(|grant| grant < s.board.in_flight_end)
+        }) || s.board.in_flight_end
+            > cut
+                .edge
+                .saturating_add(MAX_CPU_B_TICKS * u64::from(bus_period))
+        {
+            return Err(StateError::InvalidScalar);
+        }
         s.board.validate_cut(cut.edge)?;
-        Ok(())
+        s.pbus.validate_cut(cut.edge, u64::from(timebase.dspp()))
     }
 
     fn blocks<F: FnMut(&MemBlock)>(&self, mut f: F) {
@@ -286,7 +323,8 @@ impl FileMachine for TdoMachine {
             &mut s.clio,
         )?;
         visit(v, XBUS_PATH, XBUS_CHUNK, XBUS_VERSION, &mut s.xbus)?;
-        visit(v, DRIVE_PATH, DRIVE_CHUNK, DRIVE_VERSION, &mut s.drive)
+        visit(v, DRIVE_PATH, DRIVE_CHUNK, DRIVE_VERSION, &mut s.drive)?;
+        visit(v, PBUS_PATH, PBUS_CHUNK, PBUS_VERSION, &mut s.pbus)
     }
 }
 

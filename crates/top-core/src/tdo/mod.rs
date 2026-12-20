@@ -9,7 +9,9 @@ pub mod bus;
 pub mod config;
 pub mod drive;
 pub mod machine;
+mod nvram;
 pub mod pbus;
+mod pbus_chain;
 pub mod state;
 pub mod xbus;
 
@@ -23,7 +25,9 @@ pub use config::{
     DEFAULT_SEED, KANJI_TRIMMED_LEN, ROM_LEN, TdoAsic, TdoBootError, TdoClockMultiplier, TdoConfig,
     TdoFirmware, TdoFirmwareClass, TdoProfile,
 };
-pub use machine::{Tdo, TdoMachine};
+pub use machine::{PBUS_MASTER_ID, Tdo, TdoMachine};
+pub use nvram::{TdoFrameDisposition, TdoNvramProfiles};
+pub use pbus_chain::{PBUS_CHUNK, PBUS_SLOTS, PBUS_VERSION, TdoPbusState};
 pub use state::{
     ARM_CHUNK, ARM_VERSION, BOARD_CHUNK, BOARD_VERSION, TdoFileTools, TdoParameters, TdoScalars,
 };
