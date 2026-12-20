@@ -582,7 +582,7 @@ impl Viewers {
                 continue;
             }
             let mut open = true;
-            egui::Window::new(if snapshot.sms.is_some() { viewer.sms_title() } else { viewer.title() }).id(egui::Id::new(("vdp viewer window", viewer.index()))).open(&mut open).default_pos([96.,108.]).fade_in(false).fade_out(false).default_size(if viewer == Viewer::Sprites {[920.,560.]} else {[720.,560.]}).max_width((ui.ctx().content_rect().width()-24.).max(200.)).show(ui.ctx(),|ui| {
+            egui::Window::new(if snapshot.sms.is_some() { viewer.sms_title() } else { viewer.title() }).id(egui::Id::unique(("vdp viewer window", viewer.index()))).open(&mut open).default_pos([96.,108.]).fade_in(false).fade_out(false).default_size(if viewer == Viewer::Sprites {[920.,560.]} else {[720.,560.]}).max_width((ui.ctx().content_rect().width()-24.).max(200.)).show(ui.ctx(),|ui| {
                 if !snapshot.available {ui.label("Waiting for a VDP snapshot."); return;}
                 if let Some(meta) = snapshot.sms {
                     let v = SmsVdpDebug { vram: &snapshot.vram, cram: &snapshot.cram, ..meta };

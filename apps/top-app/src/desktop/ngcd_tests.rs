@@ -185,6 +185,7 @@ fn render_ngcd_ui(
 fn ngcd_settings_and_firmware_refusal_render_offscreen() {
     let root = Scratch::new("ngcd-settings");
     let mut app = desktop(&root.0);
+    app.audience = Audience::Developer;
     let mut time = 0.;
     let tree = render_ngcd_ui(&mut app, &mut time, Vec::new(), None::<&str>);
     render_ngcd_ui(&mut app, &mut time, sms_ui_click(&tree, "Settings"), None);
@@ -210,7 +211,6 @@ fn ngcd_settings_and_firmware_refusal_render_offscreen() {
         "Run-ahead",
         "CD speed",
         "Copy protection",
-        "Open BIOS settings",
     ] {
         assert!(
             tree.nodes

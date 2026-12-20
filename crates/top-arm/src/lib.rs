@@ -28,6 +28,8 @@
 //!
 //! ```text
 //! module     scope                                              owner / extends
+//! armv3      ARM60 (ARMv3, big-endian): ISA delta, 2-bit Booth   shared. 3DO S-ARM60 #436;
+//!            MUL/MLA, bus timing, board strapping, BE lane map   SNES ST018 reuses LE variant
 //! armv4t     ARM7TDMI-S: ARM + Thumb ISA, cycle timing, bus      shared. M-GBA S-GBA-CPU #464
 //!            cycle contract, exceptions                           appends GBA-specific sections
 //! cpu, arm,  the implementation of armv4t: state, banking,       shared; no cartridge knowledge
@@ -39,12 +41,13 @@
 //! drivers    DPC+, CDF, CDFJ and CDFJ+ driver protocols           A2600-specific
 //! ```
 //!
-//! `armv3` for the 3DO ARM60 and SNES ST018 (issue #436) is a sibling module added by that
-//! plan. Nothing in `lpc2103`, `harmony` or `drivers` belongs to the shared core, and the
-//! shared core must never learn about cartridges. The cartridge-facing behaviour in
-//! `harmony` and `drivers` is implemented in `crates/top-a2600/src/cart/tier1/arm.rs`
-//! (I-ARMCART #420). That module's header records the readings it took; these headers stay
-//! here as the research record and the contract the implementation follows.
+//! [`armv3`] holds the specification for the 3DO ARM60 and SNES ST018 (issue #436;
+//! implementation tracked in I-ARM60 #582). Nothing in `lpc2103`, `harmony` or `drivers`
+//! belongs to the shared core, and the shared core must never learn about cartridges. The
+//! cartridge-facing behaviour in `harmony` and `drivers` is implemented in
+//! `crates/top-a2600/src/cart/tier1/arm.rs` (I-ARMCART #420). That module's header records
+//! the readings it took; these headers stay here as the research record and the contract the
+//! implementation follows.
 //!
 //! # Scope
 //!
@@ -94,6 +97,7 @@
 
 mod alu;
 mod arm;
+pub mod armv3;
 pub mod armv4t;
 pub mod bus;
 mod cpu;

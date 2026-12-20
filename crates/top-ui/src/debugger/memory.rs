@@ -266,8 +266,7 @@ impl Window {
                 if cpu.is_some() {
                     request.expression = Some(text.to_owned());
                 } else if let Some(offset) =
-                    super::parse_address(text.strip_prefix("0x").unwrap_or(text))
-                        .filter(|&offset| offset <= region.end)
+                    super::parse_address(text).filter(|&offset| offset <= region.end)
                 {
                     request.start = offset;
                 } else {
@@ -346,35 +345,56 @@ fn show_writer(
         }
     };
     let value_time = format!("value ${:02X} at tick {}", write.value, write.at.edge);
-    let Some(cpu) = view.cpus().iter().find(|cpu| cpu.source == write.source) else {
-        ui.label(format!("Last written by an unknown CPU, {value_time}"));
-        return None;
-    };
-    let WriterOrigin::Instruction { pc } = write.origin else {
-        ui.label(format!(
-            "Last written by {} at an unknown PC, {value_time}",
-            cpu.name
-        ));
-        return None;
-    };
-    let symbol = writer
-        .label
-        .as_ref()
-        .map_or_else(String::new, |(name, offset)| {
-            if *offset == 0 {
-                format!(" ({name})")
+    let cpu = view.cpus().iter().find(|cpu| cpu.source == write.source);
+    let source_label = view
+        .sources()
+        .iter()
+        .find_map(|&(id, name)| (id == write.source).then_some(name))
+        .or_else(|| cpu.map(|cpu| cpu.name));
+    match write.origin {
+        WriterOrigin::Dma { beat } => {
+            let who = source_label.unwrap_or("DMA");
+            ui.label(format!(
+                "Last written by {who} DMA beat {beat}, {value_time}"
+            ));
+            None
+        }
+        WriterOrigin::Unknown => {
+            if let Some(who) = source_label {
+                ui.label(format!(
+                    "Last written by {who} at an unknown PC, {value_time}"
+                ));
             } else {
-                format!(" ({name}+${offset:X})")
+                ui.label(format!("Last written by an unknown source, {value_time}"));
             }
-        });
-    let text = format!(
-        "Last written by {} at PC ${pc:0w$X}{symbol} {value_time}",
-        cpu.name,
-        w = cpu.address_digits
-    );
-    let link = ui.link(text);
-    describe(ui, &link, "Show writing instruction in the listing");
-    link.clicked().then_some((write.source, pc))
+            None
+        }
+        WriterOrigin::Instruction { pc } => {
+            let Some(cpu) = cpu else {
+                let who = source_label.unwrap_or("an unknown CPU");
+                ui.label(format!("Last written by {who} at PC ${pc:X} {value_time}"));
+                return None;
+            };
+            let symbol = writer
+                .label
+                .as_ref()
+                .map_or_else(String::new, |(name, offset)| {
+                    if *offset == 0 {
+                        format!(" ({name})")
+                    } else {
+                        format!(" ({name}+${offset:X})")
+                    }
+                });
+            let text = format!(
+                "Last written by {} at PC ${pc:0w$X}{symbol} {value_time}",
+                cpu.name,
+                w = cpu.address_digits
+            );
+            let link = ui.link(text);
+            describe(ui, &link, "Show writing instruction in the listing");
+            link.clicked().then_some((write.source, pc))
+        }
+    }
 }
 
 fn selectors(ui: &mut Ui, view: &View, space: &mut AddressSpace, group: &mut Group) {
@@ -390,7 +410,8 @@ fn selectors(ui: &mut Ui, view: &View, space: &mut AddressSpace, group: &mut Gro
                     }
                 }
                 for &(id, name) in view.address_spaces() {
-                    if view.memory_len(id).is_some_and(|length| length != 0)
+                    if !view.cpus().iter().any(|cpu| cpu.space == id)
+                        && view.memory_len(id).is_some_and(|length| length != 0)
                         && ui.selectable_value(space, id, name).clicked()
                     {
                         ui.close();

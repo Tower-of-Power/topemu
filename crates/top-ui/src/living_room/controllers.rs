@@ -456,16 +456,15 @@ impl LivingRoom {
                     self.focus.set_target(target, &shelves);
                 }
             }
-            PadAction::Confirm => match row {
-                Some(row) => {
+            PadAction::Confirm => {
+                if let Some(row) = row {
                     out.sounds.push(NavSound::Select);
                     self.control_row(row, page, card, out);
-                }
-                None => {
+                } else {
                     let moved = self.focus.set_target(FIRST_ROW, &shelves);
                     cue_select(out, moved);
                 }
-            },
+            }
             PadAction::Back => {
                 out.sounds.push(NavSound::Back);
                 if row.is_some() {
@@ -633,19 +632,17 @@ impl LivingRoom {
         card: usize,
         shelves: &[Shelf],
     ) -> Option<Target> {
-        let shelf = shelves
-            .iter()
-            .find(|shelf| shelf.key == ShelfKey::Players)?;
+        let strip = shelves.iter().find(|row| row.key == ShelfKey::Players)?;
         let focused = self.focus.target();
         let start = self.focus.start(ShelfKey::Players);
         let left = tv.safe.left() + tv.px(token::GUTTER);
         let top = list_top(tv);
         let mut clicked = None;
-        for (column, item) in shelf
+        for (column, item) in strip
             .items
             .iter()
             .skip(start)
-            .take(shelf.visible.max(1))
+            .take(strip.visible.max(1))
             .enumerate()
         {
             let ItemKey::Choice(index) = *item else {
@@ -736,7 +733,7 @@ impl LivingRoom {
         card: usize,
         shelves: &[Shelf],
     ) -> Option<Target> {
-        let shelf = shelves.iter().find(|shelf| shelf.key == ShelfKey::Rows)?;
+        let strip = shelves.iter().find(|row| row.key == ShelfKey::Rows)?;
         let rows = row_list(page, card);
         let focused = self.focus.target();
         let start = self.focus.start(ShelfKey::Rows);
@@ -746,11 +743,11 @@ impl LivingRoom {
         let port = page.players.get(card).map(|player| player.port);
         let waiting = self.controllers.capture.capturing();
         let mut clicked = None;
-        for (line, item) in shelf
+        for (line, item) in strip
             .items
             .iter()
             .skip(start)
-            .take(shelf.visible.max(1))
+            .take(strip.visible.max(1))
             .enumerate()
         {
             let ItemKey::Choice(index) = *item else {

@@ -61,7 +61,7 @@ pub enum PadControl {
     RightStick,
 }
 
-/// What a hint draws for a control. TopEmu draws these from generic shapes
+/// What a hint draws for a control. `TopEmu` draws these from generic shapes
 /// and letters; no vendor artwork ships.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PadGlyph {

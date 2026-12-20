@@ -261,6 +261,98 @@ Only the DMA timing item is triaged here so far. The other Neo Geo CD unknowns
 - [U-1356 — stock BIOS boot audio](U-1356-ngp-stock-bios-boot-audio.md). Record the headphone output of both models from a virgin and a configured profile and align it to the power-on and key-press times.
 - [U-1320 — Dreamcast link cable](U-1320-ngp-inputs.md). Open one NEOP-22020 and record both pinouts and whether the mid-cable drivers invert. Log link sense, TX, RX, RTS and CTS with the cable absent, the Dreamcast off and the Dreamcast waiting, on a Color unit and a monochrome unit, and measure the TX bit width against the gear byte during one transfer.
 
+## 3DO (`tdo`)
+
+**Blocked** (M-3DO D13). The maintainer's console is unavailable. Use named
+NTSC and PAL boards, with discrete and Anvil specimens where applicable.
+Keep media identity to hashes and byte lengths.
+
+- [U-1000 — Reset ROM overlay decode](U-1000-reset-overlay.md). Capture reset-vector fetch, overlay drop and first write.
+- [U-1001 — Transient memory sizing decode](U-1001-memory-sizing.md). Trace bank-size probing and mirrors with known patterns.
+- [U-1002 — MMIO subword access and SlowBus lanes](U-1002-bus-widths.md). Sweep byte and word strobes and observe selected lanes.
+- [U-1003 — Unclaimed addresses and physical aliases](U-1003-unclaimed-bus.md). Probe decode boundaries, bus hold, waits and aborts.
+- [U-1004 — Kanji bank population and ROM switching](U-1004-rom2-bank.md). Identify ROM2 by hash and trace ADBIO and ROM select.
+- [U-1005 — Board oscillator and divider inventory](U-1005-clock-sources.md). Record oscillator markings and measure domain rates on each revision.
+- [U-1006 — Raster and VINT parity timing](U-1006-raster-cadence.md). Capture both field parities, line totals and FIQ compare edges.
+- [U-1007 — DSPP, DAC and CD-DA clock phase](U-1007-dspp-clock-phase.md). Correlate DSPP execution markers and serial audio clocks.
+- [U-1008 — Cold and retained state](U-1008-power-on-state.md). Read first register and memory values on cold and warm reset.
+- [U-1009 — Watchdog and in-flight reset domains](U-1009-reset-domains.md). Scope reset, watchdog and DMA ownership across reset classes.
+- [U-1010 — Retail FIQ assertion and acknowledgment](U-1010-firq-edge.md). Correlate enabled pending, CPU clock and FIQ acknowledgment.
+- [U-1011 — XBUS, media and DMA interrupt ordering](U-1011-xbus-interrupt-order.md). Trace normal disc-read DMA and media-change interrupt ordering.
+- [U-1012 — Timer visit, cascade and slack-write semantics](U-1012-timer-slots.md). Sweep count, cascade and slack writes around visits.
+- [U-1013 — Anvil and discrete board identification](U-1013-board-revisions.md). Record PCB, revision registers, strap values and firmware hashes.
+
+[U-1014](U-1014-firmware-module-inventory.md) starts with authorized local
+metadata and period documents. A normal boot trace can confirm the handoff.
+
+- [U-1015 — ARM60 C flag after MULS and MLAS](U-1015-arm60-mul-c-flag.md) (ARM60 2-bit Booth multiplier; impact low — self-measuring CD-R probe logging `CPSR` via `MRS` across `MULS`/`MLAS` operands with `C` pre-set to 0 and 1 on FZ-1 and GoldStar)
+- [U-1016 — Unaligned word accesses: MADAM BWACC abort versus ARM60 rotation](U-1016-arm60-unaligned-word-bwacc-abort.md) (ARM60 / MADAM; impact high — Data Abort handler CD-R probing `LDR`/`STR`/`LDM`/`STM`/`SWP` at `A[1:0] = 01, 10, 11` across DRAM, VRAM, ROM, and MMIO on FZ-1 and FZ-10, logging `AbortBits` and loaded register values)
+- [U-1017 — ARM60 silicon behaviour on unallocated encodings and unpredictable corners](U-1017-arm60-unallocated-and-unpredictable-ops.md) (ARM60 ISA corners; impact low — single-instruction probe CD-R with an Undefined handler testing multiply holes, `BX`, `System` mode, empty `LDM`/`STM`, `MLA Rd==Rm`, User `SPSR`/`TEQP`, and `MSR` `s`/`x` masks; batches with U-1015)
+- [U-1018 — Undefined instruction and absent-coprocessor trap cycle count](U-1018-arm60-undef-copro-cycle-count.md) (ARM60 trap timing; impact low — compare tight Undefined/coprocessor trap loop against `SWI` loop via CLIO timer on FZ-1 and FZ-10; optional logic-analyser capture on `nMREQ`/`SEQ`/`nCPI` on FZ-1)
+- [U-1019 — LATEABT strapping on non-Panasonic boards and MADAM BITE abort](U-1019-arm60-lateabt-and-abort-wiring.md) (ARM60 / MADAM abort; impact medium — pin-16 continuity check on GoldStar/Sanyo/Blaster plus abort-handler CD-R checking post-indexed `LDR`/`STR` `Rn` unwind and `STRB` to MADAM/CLIO `AbortBits`; batches with U-1016)
+- [U-1020 — MADAM/ANVIL MCLK stretching, merged I-S, and nFIQ synchroniser edges](U-1020-arm60-madam-mclk-stretch-and-is-merge.md) (ARM60 / MADAM bus timing; impact high — CLIO-timed instruction-class benchmark CD-R (`ADD`, shift-by-reg, `LDR`, `STR`, `LDM`/`STM`, `MUL` across `Rs` ranges, `SWP`, timer `FIQ`) plus logic-analyser capture of `MCLK`, `nMREQ`, `SEQ`, and `FIRQ#` on FZ-1 and FZ-10)
+- [U-1021 — ARM60 R14_svc and SPSR_svc state across CLIO soft and DIPIR reset](U-1021-arm60-soft-reset-saved-pc-cpsr.md) (ARM60 soft reset; impact medium — trigger controlled CLIO soft reset from known RAM PC/CPSR and capture `R14_svc` and `SPSR_svc` on FZ-1 and FZ-10)
+
+[U-1022](U-1022-arm60-mode26-and-st018-pin-strapping.md) is settled offline for 3DO via BIOS/corpus audit and under SNES epic #353 for ST018.
+
+The MADAM and VDLP probes are blocked pending console access (M-3DO D13).
+
+- **Blocked** — [U-1025](U-1025-madam-decode.md) Probe aligned word read/write and reset state on Green, Preen and Anvil, then exercise supervisor/user writes on either side of a fence boundary. Record MMIO 0x040/044 and the abort latches.
+- **Blocked** — [U-1026](U-1026-madam-ram-waits.md) Measure MCLK, MREQ, SEQ, RAS, CAS and write enable for paired code fetches, byte and word reads/writes, SWP and alternating DRAM/VRAM sets. Sweep aligned and boundary addresses.
+- **Blocked** — [U-1027](U-1027-madam-refresh.md) Compare DRAM and both VRAM RAS strobes with H sync on idle and bus-loaded NTSC/PAL units. Sweep 512 and 1024 row wrap points as applicable.
+- **Blocked** — [U-1028](U-1028-madam-ccb-list.md) Use paired synthetic CCBs that differ only in SKIP, optional state, address wrap or LAST. Observe the first drawable CEL and DMA stack readback. Run malformed cases with a reset fixture.
+- **Blocked** — [U-1029](U-1029-madam-cel-row-formats.md) Draw distinct row masks for each depth. End streams at a final opcode or partial sample exactly at the DMA row bound, and vary SKIPX with an unpacked paired-row source.
+- **Blocked** — [U-1030](U-1030-madam-plut.md) Seed 32 distinct PLUT values, load each depth with PLUTA patterns, read the whole PIP and draw a following CEL. Probe linear RGB332 under both REP8 settings and the reserved BPP codes.
+- **Blocked** — [U-1031](U-1031-madam-pixc.md) Sweep component/AMV extremes, USEAV divider code 3, 2S=01 under USEAV, XOR with negate/extend, black replacement and XY parity. Observe raw VRAM halfwords on both read/write base selections.
+- **Blocked** — [U-1032](U-1032-madam-cel-coverage.md) Draw adjacent quads with four-bit subpixel slope differences and a cumulative destination blend. Sweep negative and zero-area regions, ACW/ACCW and TWD, paired versus uncoupled engines, and 10/11-bit CWIN limits.
+- **Blocked** — [U-1033](U-1033-madam-cel-latency.md) Trace MCLK/RAS/CAS and the status port with CCBs varying alignment, palette depth, packet lengths, target readback, pause and interrupt phase.
+- **Blocked** — [U-1034](U-1034-madam-vram-visibility.md) Write a tagged word with CEL, CPU and SPORT just before, during and after a VRAM serial transfer, and observe serial, CPU and DMA readers. Re-run each ordering on Green and Anvil.
+- **Blocked** — [U-1035](U-1035-madam-matrix-precision.md) Load distinct bank patterns, run signed fractional operands, overflowing sums, extreme depths and zero Z, and observe all 40 words and status before/after swap.
+- **Blocked** — [U-1036](U-1036-madam-matrix-timing.md) For commands 0..5, 8, 9 and C, record trigger-to-busy, early/real busy, publish edge and bank aliasing. Seed distinct input vectors for the two CCB conversion paths and divide.
+- **Blocked** — [U-1037](U-1037-madam-dma-channels.md) Trace one-beat, reload, negative count and FIFO-empty cases by channel and direction. Compare address readback, last RAM beat, CLIO pending and memory writeback across wrap.
+- **Blocked** — [U-1038](U-1038-madam-dma-arbitration.md) Pair PBUS with refresh, XBUS, DSPP and CEL requests. Capture address strobes, PBDCLK/in/out, MCLK and FIQ at RAM completion and wire completion.
+- **Blocked** — [U-1039](U-1039-madam-sport.md) Capture a source, alter it, and copy with one-bit and full masks. Repeat across sets and at HBlank/VBlank phase boundaries around CLUT and pixel transfers. Check fault/status and next serial data.
+- **Blocked** — [U-1040](U-1040-madam-vdl-sequencing.md) Use numbered color bars for relative and absolute links, counts 0/1/max, 34+ optional words, independent previous pointer, and writes across forced-load phase. Observe the serial bus and RGB output.
+- **Blocked** — [U-1041](U-1041-madam-interpolation.md) Capture encoder input for impulses and odd-valued ramps across two known CLUT banks. Sweep all H/V positions, both parities, edges, path selectors and blue-bit choices.
+- **Blocked** — [U-1042](U-1042-madam-video-overlays.md) Capture RGB and the encoder key signal on repeated cold/warm starts. Vary RANDOMEN, replicate and bypass selection, and supply identified digital or external video test patterns where supported.
+- **Blocked** — [U-1043](U-1043-madam-video-raster.md) Capture pixel clock, display enable, H/V sync and CLIO counters on NTSC and PAL boards across both parities and supported progressive modes. Compare forced fetch and first/last visible dot.
+- **Blocked** — [U-1044](U-1044-madam-video-tap.md) Compare encoder data and keying on a known Anvil board against a discrete FZ-1 using a palette ramp, bypass and blanking. Trace the integrated encoder route if the bus is inaccessible externally.
+
+- [U-1045 — CLIO timer FLABLODE, cascade carry and SLACK width/default](U-1045-tdo-clio-timer-flablode-cascade-slack.md) (CLIO timers; impact medium — read `0x0220` before Portfolio init, mask-probe `0xFFFF_FFFF`, sweep `FLABLODE` and cascade across disabled slots on Green and Anvil)
+- [U-1046 — CLIO VINT0/VINT1 field gating and H/V sync windows](U-1046-tdo-clio-vint-field-and-hv-windows.md) (CLIO video sync; impact high — log `(VCNT, HCNT, F0)` in `VINT0`/`VINT1` FIQ handlers on NTSC and PAL hardware, sweep `VINT` around `HCNT = 4..6`, verify whether `VCNT` 0..3 appear)
+- [U-1047 — CLIO nFIQ MCLK-high gating and set/clear write races](U-1047-tdo-clio-fiq-mclk-gating-and-races.md) (CLIO interrupts; impact medium — timer-synced ARM60 sweep of `ClrInt0Bits`/`ClrInt0EnBits` against underflow edges and FIQ unmask; logic analyser on `MCLK`/`nFIQ`)
+- [U-1048 — CLIO SEED/RAND and DSPP NOISE LFSR polynomials](U-1048-tdo-clio-seed-rand-and-dspp-noise-lfsr.md) (CLIO/DSPP PRNG; impact low — load known seeds to `0x0038`, sample consecutive `0x003C` and `0x17F0` reads at fixed `X25M` spacing to recover polynomials)
+- [U-1049 — CLIO XBUS TYPE0..4 timing, CREADY timeout and XFRCNT tails](U-1049-tdo-clio-xbus-timing-cready-timeout-xfrcnt.md) (CLIO XBUS; impact medium — time absent-unit `RD_POL` abort against CLIO timers; inspect DRAM tail bytes on `XFRCNT % 4 != 0`)
+- [U-1050 — CLIO watchdog RC timing, SOFTRES retention, ADBIO and Anvil extensions](U-1050-tdo-clio-watchdog-softres-adbio-anvil.md) (CLIO reset/GPIO; impact medium — dump CLIO registers across `PON`, `SOFTRES`, `SOFTRES|CLRDIP`, and forced `ROD` on FZ-1 Green and FZ-10 Anvil; time `WDOG` pin charge)
+- [U-1051 — CLIO internal DMA requester priority and 14-tick inter-burst gap](U-1051-tdo-clio-dma-arbiter-priority-and-gap.md) (CLIO DMA; impact medium — run competing EI/EO audio and XBUS DMAs simultaneously and log MADAM `CurAddr` progression and `BADBITS`)
+- [U-1052 — DSPP pipeline COMPUTE_WAIT stalls and MOVE/write-back hazards](U-1052-tdo-dspp-pipeline-compute-wait-and-hazards.md) (DSPP timing; impact high — DSPP `0x0EF` (`DSPPCNT`) delta benchmark on Green and Anvil covering transfer, ALU, multiply, MAC, indirect, 2/3-reg, `MOVE`-adjacent, and `BFM` sequences)
+- [U-1053 — DSPP OP_MASK bit order, BSEL=1000 rotate, 0x8000*0x8000, and ALU C/V flags](U-1053-tdo-dspp-opmask-rotate-multiply-and-flags.md) (DSPP ISA; impact medium — DSPP micro-probe logging EO quick-out latches for single-bit `OP_MASK`, `BSEL=1000` rotate under `C=0/1`, `0x8000*0x8000`, and `NEG`/`ADDC`/`SUBB`/`A±1` flags)
+- [U-1054 — DSPP AudioOutStatus (0x0EB) bit layout, 64-bit DAC buffer, and overrun DSPPError](U-1054-tdo-dspp-audio-status-dac-buffer-and-overrun.md) (DSPP DAC/overrun; impact medium — `AUDLOCK=0` write-count sweep of `0x3FE`/`0x3FF` sampling `0x0EB`, plus forced overrun and operand-fault readback of `0x17FC`)
+- [U-1055 — DSPP FIFO DMA watermarks, 1-tick EI refill, CPU EI queue, and 0x3FD flush](U-1055-tdo-dspp-fifo-watermarks-refill-and-flush.md) (DSPP FIFOs; impact medium — step-pop EI FIFO logging `0x0D0`/`0x0380`, test consecutive-tick `0x0F0` reads, and test `0x3FD` flush with 1/2/3/5 samples)
+- [U-1056 — DSPP host mirrors, DSPPDMA (0x17E0), DSPPGW-step, and semaphore latency](U-1056-tdo-dspp-host-mirrors-dsppdma-step-semaphore.md) (DSPP host; impact low — sentinel writes to `0x1C00`/`0x2800`, CRC-15 DMA test, `DSPPGW-step` PC trace, and ARM-to-DSPP semaphore tick latency)
+- [U-1057 — 3DO board analog audio filter response, AK4316 DAC, and mute calibration](U-1057-tdo-board-analog-audio-filter-and-dac-calibration.md) (Board audio; impact low — sweep impulse/sine/noise through DSPP and capture loaded RCA, controller-port headphone, and `ADBIO` mute transients across FZ-1, FZ-10, GoldStar, and Sanyo)
+
+- **Blocked** — [U-1060, drive timing and DMA](U-1060-3do-drive-speed-and-dma.md). Capture sector readiness, host bus transfer cadence, interrupts and progress during stock boot and steady reads.
+- **Blocked** — [U-1061, XBUS enumeration](U-1061-3do-drive-variants-and-enumeration.md). Record the selection and ID exchange for each fitted mechanism and board revision.
+- **Blocked** — [U-1062, command framing](U-1062-3do-mei-command-variants.md) and [U-1065, sector/TOC variants](U-1065-3do-alternate-sector-and-toc.md). Capture normal and alternate address and reply shapes, plus cancellation and seek transitions.
+- **Blocked** — [U-1063, audio controls and Q](U-1063-3do-cdda-controls-and-q.md). Compare drive commands, delivered Q and playback on known indexed audio/mixed-mode media.
+- **Blocked** — [U-1064, media change](U-1064-3do-tray-and-media-change.md). Trace tray and lid events with an empty drive, insertion and replacement during a transfer.
+- **Blocked** — [U-1066, CD-R readability](U-1066-3do-cdr-readability.md). Compare focus, TOC availability and ordinary reads with pressed and recordable control media.
+- **Blocked** — [U-1067, stock boot](U-1067-3do-stock-boot-observations.md). Record normal transfer and handoff milestones with known-good authenticated media for each firmware profile.
+
+U-1068 and U-1069 start with period documentation and filesystem metadata.
+
+All items below are **blocked** until real 3DO hardware (FZ-1 Green, FZ-10 Anvil, retail peripherals, and FMV cartridge) is available in the lab (M-3DO decision D13).
+
+- [U-1070 — PBUS DMA serial timing and outgoing buffer latency](U-1070-tdo-pbus-dma-timing-and-outgoing.md) (**blocked**; Control Port PBUS; impact high — logic analyser on `PBCLK`, `PBDO`, `PBDI`, and VSync on FZ-1 and FZ-10 while sweeping `PBUS_LEN` 4..196 bytes, polling `PLAYXEN`/`VCNT` at `INT1_PLYINT`, and aborting mid-transfer)
+- [U-1071 — PBUS hot-plug, pull-up noise, and mixed-chain limits](U-1071-tdo-pbus-hotplug-and-mixed-chains.md) (**blocked**; Control Port topology; impact medium — PBUS sniffer with mixed pad/mouse/flightstick/light-gun/splitter chains, `PBVCC` current draw, hot-plug transient bytes, and 1-gun vs 2-gun enumeration in *Crime Patrol* / *Mad Dog II*)
+- [U-1072 — 3DO Light Gun oscillator, reset edge, luminance threshold, and PAL constants](U-1072-tdo-lightgun-timer-and-optics.md) (**blocked**; Light Gun `0x4D`, companion to [U-0014](U-0014-md-light-gun-latch-timing.md); impact medium — NTSC and PAL console calibration disc with original GameGun aimed at a CRT or synced LED fixture, logging 5-byte PBUS packets across white/blue/black frames and with/without a splitter)
+- [U-1073 — Analog Flightstick calibration/output, Mouse overflow/sign, and 6-button/arcade IDs](U-1073-tdo-flightstick-mouse-arcade-edges.md) (**blocked**; PBUS peripherals; impact low — capture raw PBUS packets from CH Products Flightstick Pro, Panasonic 3DO Mouse `FZ-JM1`, Capcom 6-button pad, and Hori Fighting Stick 3DO)
+- [U-1074 — NVRAM Slow Bus byte-lane accesses, aborts, and factory format bytes](U-1074-tdo-nvram-lanes-aborts-and-format.md) (**blocked**; NVRAM SRAM; impact medium — privileged ARM60 probe running `LDR`/`STR` and `LDRB`/`STRB` across all four byte lanes of `0x0314_0000` while logging `MADAM.Abortbits` and wait cycles; dump virgin SRAM right after retail BIOS format)
+- [U-1075 — Kanji ROM Anvil decode, `ADBIO` readback, and Sanyo TRY dump](U-1075-tdo-kanji-rom-anvil-and-adbio.md) (**blocked**; Kanji ROM; impact medium — probe `0x0300_0000`, `0x0380_0000`, `0x0600_0000`, `ADBIO`, and `MADAM.AnvilFeature` bit 5 on `FZ-1J`, `FZ-10JA`, US `FZ-1`, and Sanyo `IMP-21J`; hash authentic Sanyo TRY Kanji ROM)
+- [U-1076 — Control Port `HC4066` audio passthrough truth table and attenuation](U-1076-tdo-pbus-audio-passthrough.md) (**blocked**; Control Port audio; impact low — send outgoing codes `00`..`11` to `FZ-JP1X` and GoldStar pads with distinct L/R tones and measure headphone jack routing across 1..8 chained pads)
+- [U-1077 — FMV cartridge absent-slot timeout, variant IDs, and DMA thresholds](U-1077-tdo-fmv-cartridge-survey.md) (**blocked**; post-demo #903; impact low — capture `CREADY-` / `ABT_CLIOT` timing on an empty slot, then record `FMVID`, `LFSRREG` ROM reads, and CL450/AV110 DMA bursts on `FZ-FV1`, `FZ-FV10`, and GoldStar DVM)
+
 ## All compositions
 
 - [U-0059 — Same-edge grant winners, tie priority, and reset clock phase per board](U-0059-all-same-edge-grants-reset-phase.md) (Bus arbitration (all systems); impact high — determinism claims rest on unmeasured ties; E-clock phase shares the U-0085 ROM)

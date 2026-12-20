@@ -2315,7 +2315,7 @@ pub(crate) mod tests {
                 let refusal = opened.err().expect("Open refuses it").problem;
                 assert_eq!(
                     refusal,
-                    crate::load_error::foreign_problem(*foreign),
+                    Box::new(crate::load_error::foreign_problem(*foreign)),
                     "{name}: Open"
                 );
                 continue;

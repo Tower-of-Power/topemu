@@ -168,7 +168,8 @@ impl Library {
         };
         let mut command = None;
         let list = &mut self.list;
-        let out = self.bridge.run(input, events, |ui| command = list.show(ui));
+        let mut out = self.bridge.run(input, events, |ui| command = list.show(ui));
+        out.textures.clear();
         Frame {
             tree: out.accessibility.unwrap(),
             command,

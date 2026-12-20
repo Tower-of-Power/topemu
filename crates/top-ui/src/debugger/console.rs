@@ -11,7 +11,7 @@ impl Debugger {
         self.console_open
     }
 
-    /// Close the KDebug console window, as leaving the Developer view does.
+    /// Close the `KDebug` console window, as leaving the Developer view does.
     pub const fn close_console(&mut self) {
         self.console_open = false;
     }

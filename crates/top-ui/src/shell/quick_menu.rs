@@ -185,10 +185,10 @@ impl QuickMenu {
         };
         if model.ready {
             for _ in 0..navigation.up {
-                self.step(&enabled, false);
+                self.step(enabled, false);
             }
             for _ in 0..navigation.down {
-                self.step(&enabled, true);
+                self.step(enabled, true);
             }
         }
         let mut chosen = None;
@@ -262,7 +262,7 @@ impl QuickMenu {
     }
 
     /// Move the selection one enabled item up or down, stopping at the ends.
-    fn step(&mut self, enabled: &[bool; QuickMenuItem::ALL.len()], down: bool) {
+    fn step(&mut self, enabled: [bool; QuickMenuItem::ALL.len()], down: bool) {
         let mut next = self.selected;
         loop {
             next = if down {
@@ -381,17 +381,17 @@ mod tests {
         let mut enabled = [true; QuickMenuItem::ALL.len()];
         enabled[QuickMenuItem::SaveState.index()] = false;
         enabled[QuickMenuItem::LoadState.index()] = false;
-        menu.step(&enabled, false);
+        menu.step(enabled, false);
         assert_eq!(menu.selected(), QuickMenuItem::Resume);
-        menu.step(&enabled, true);
+        menu.step(enabled, true);
         assert_eq!(menu.selected(), QuickMenuItem::Rewind);
         for _ in 0..10 {
-            menu.step(&enabled, true);
+            menu.step(enabled, true);
         }
         assert_eq!(menu.selected(), QuickMenuItem::BackToLibrary);
         enabled[QuickMenuItem::Resume.index()] = true;
         for _ in 0..10 {
-            menu.step(&enabled, false);
+            menu.step(enabled, false);
         }
         assert_eq!(menu.selected(), QuickMenuItem::Resume);
     }

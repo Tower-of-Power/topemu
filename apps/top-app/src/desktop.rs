@@ -670,6 +670,7 @@ enum Pending {
     Debug(debugger::Command),
 }
 
+#[allow(clippy::struct_excessive_bools)] // Independent desktop session/UI flags.
 struct Desktop<I = SdlInput> {
     database_online: std::sync::Arc<std::sync::atomic::AtomicBool>,
     hack_browser: Option<hack_browser::Browser>,
@@ -719,7 +720,7 @@ struct Desktop<I = SdlInput> {
     /// A preset turned off, and why, until it is chosen again or the shell's
     /// Turn the shader back on (Q88).
     shader_off: Option<(&'static str, String)>,
-    /// VSync is on in the Video page, but the presenter refused it, so
+    /// `VSync` is on in the Video page, but the presenter refused it, so
     /// the timer paces (UX-A9).
     vsync_refused: bool,
     /// Whether the UI has made its first pass, which makes the font atlas.
@@ -1175,6 +1176,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.screenshot_file = None;
         self.notice = Some((message, self.clock.now().as_secs_f64() + seconds));
     }
+    #[allow(clippy::too_many_lines)] // Dispatches shell commands and settings edits.
     fn handle(
         &mut self,
         output: top_ui::shell::ShellOutput,

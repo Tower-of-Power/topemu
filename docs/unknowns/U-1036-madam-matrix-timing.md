@@ -1,0 +1,7 @@
+# U-1036 — Matrix operation timing and uncommon commands
+
+- **Question** — Which operands and latencies apply to alternate MAC, CCB conversion and divide commands?
+- **Why it matters** — Polling and double-buffered updates depend on the result handoff and concurrent bank access.
+- **What the references say** — Opera Hardware Addresses pp. 18–20 enumerates command and status encodings. Opera Hardware Specification §3.16 leaves invocation ticks unfinished. Opera and MAME compute commands 0..3 synchronously. The period material is official design or board evidence. Emulator-only details are single-source behavior pending a board trace. See the [MADAM spec](../../crates/top-madam/src/lib.rs) for section and line citations. [Opera hardware specification](https://3dodev.com/_media/documentation/hardware/opera/opera_-_specification_1993-08-18_.pdf), [pinned Opera](https://github.com/libretro/opera-libretro/tree/ad9d717a44076282f059830ddf52f716bbd844d2/libopera), [pinned MAME](https://github.com/mamedev/mame/tree/043dda967f580d5d926124c2f866b9e5ce46f663/src/mame/misc).
+- **How it could be settled** — For commands 0..5, 8, 9 and C, record trigger-to-busy, early/real busy, publish edge and bank aliasing. Seed distinct input vectors for the two CCB conversion paths and divide.
+- **Current implementation choice** — Use status polling as the interface. Preserve listed command identities without assigning unverified timing or conversion details. The crate currently contains the specification only.

@@ -549,17 +549,15 @@ impl LivingRoom {
             );
             return None;
         }
-        let shelf = shelves
-            .iter()
-            .find(|shelf| shelf.key == ShelfKey::Results)?;
+        let list = shelves.iter().find(|row| row.key == ShelfKey::Results)?;
         let start = self.focus.start(ShelfKey::Results);
         let focused = self.focus.target();
         let mut clicked = None;
-        for (line, item) in shelf
+        for (line, item) in list
             .items
             .iter()
             .skip(start)
-            .take(shelf.visible.max(1))
+            .take(list.visible.max(1))
             .enumerate()
         {
             let ItemKey::Game(id) = *item else {

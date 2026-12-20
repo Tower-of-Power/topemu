@@ -93,6 +93,8 @@ impl WorkspaceCommand {
             Self::Bus(on) => probe.set_bus_irq_telemetry(on),
             Self::ClearBus => probe.clear_bus_irq_history(),
             Self::Raster(on) => probe.set_vdp_raster_tracking(on),
+            Self::Profiler(on) if probe.profiler_enabled().is_some() => probe.set_profiler(on),
+            Self::ClearProfile if probe.profiler_enabled().is_some() => probe.clear_profiler(),
             Self::Profiler(on) if probe.ngp_profiler_enabled().is_some() => {
                 probe.set_ngp_profiler(on)
             }
