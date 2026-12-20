@@ -30,7 +30,7 @@ pub use config::{
 };
 pub use machine::{PBUS_MASTER_ID, Tdo, TdoMachine, XBUS_DMA_MASTER_ID};
 pub use nvram::{TdoFrameDisposition, TdoNvramProfiles};
-pub use pbus_chain::{PBUS_CHUNK, PBUS_SLOTS, PBUS_VERSION, TdoPbusState};
+pub use pbus_chain::{PBUS_CHUNK, PBUS_SLOTS, PBUS_VERSION, TdoController, TdoPbusState};
 pub use state::{
     ARM_CHUNK, ARM_VERSION, BOARD_CHUNK, BOARD_VERSION, TdoFileTools, TdoParameters, TdoScalars,
 };

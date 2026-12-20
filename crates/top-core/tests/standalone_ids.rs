@@ -1048,7 +1048,7 @@ fn assert_tdo_chunk_layouts() {
             (*b"CLIO", 1, 0x1679_fef7_2e1a_9df0),
             (*b"TXBS", 2, 0xdf34_da47_0354_c4ad),
             (*b"TDRV", 2, 0x884f_784e_5a55_4f33),
-            (*b"TPBS", 1, 0xa9ee_2d5c_090d_a101),
+            (*b"TPBS", 2, 0x7da4_2e00_204b_0185),
         ]
     );
 }
@@ -1073,7 +1073,7 @@ fn tdo_board_identity() {
 
     let base = boot(TdoConfig::stock(TdoProfile::Fz1Usa), rom_a.clone(), None);
     let base_id = base.tdo_state_identity();
-    assert_eq!(base_id.1, 3);
+    assert_eq!(base_id.1, 4);
 
     let pal = boot(
         TdoConfig::stock(TdoProfile::Fz10EuropeAnvil),

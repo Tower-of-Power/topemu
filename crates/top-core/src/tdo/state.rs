@@ -260,7 +260,8 @@ impl Stateful for TdoMachine {
         s.xbus.validate()?;
         s.drive
             .validate_with_disc(config.has_disc, config.disc_lead_out)?;
-        s.pbus.validate()?;
+        s.pbus
+            .validate(TdoTimebase::new(config.config.profile.standard()))?;
         let grant = s.madam.pbus_effect();
         if (s.pbus.frame_open() && !s.madam.pbus_requested())
             || (grant.is_some()
