@@ -5,7 +5,8 @@ use toml::Value;
 use top_runtime::{Command, config::Config, input};
 use top_ui::{
     game_list::{
-        Column, Game, GameId, LibraryStatus, LibraryView, Sort, System, TileSize, ViewMode,
+        BackdropChoice, Column, Game, GameId, LibraryStatus, LibraryView, MediaGame, Sort, System,
+        TileSize, ViewMode,
     },
     shell::Audience,
 };
@@ -593,6 +594,17 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.save_config();
     }
 
+    /// Store the backdrop the player chose in the picture viewer (UX-C3).
+    /// The library already shows it; this keeps it for the next session.
+    pub(super) fn set_library_backdrop(&mut self, id: GameId, choice: BackdropChoice) {
+        let Some(game) = self.shell.library.media_game(id) else {
+            return;
+        };
+        if store_library_backdrop(&mut self.config.settings, game, choice) {
+            self.save_config();
+        }
+    }
+
     /// Whether the library or Recently played lists this file, so a
     /// launch-failure dialog can offer to remove it (UX-A5).
     pub(super) fn lists_source(&self, source: &top_content::Source) -> bool {
@@ -693,6 +705,16 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     }
 }
 
+/// Writes a game's backdrop into `[library_view.backdrops]`. Returns
+/// whether the stored value changed, so an unchanged choice is not saved.
+fn store_library_backdrop(config: &mut Config, game: MediaGame, choice: BackdropChoice) -> bool {
+    if super::visual::backdrop(config, game) == choice {
+        return false;
+    }
+    super::visual::store_backdrop(config, game, choice);
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -768,6 +790,61 @@ mod tests {
         assert_eq!(table["sort"].as_str(), Some("-system"));
         assert_eq!(table["recent_sort"].as_str(), Some("system"));
         assert_eq!(load(&reopened.settings), edited);
+    }
+
+    /// UX-C3: "Set as backdrop" writes `[library_view.backdrops]`, the
+    /// saved file reads back the same choice, and the library is seeded
+    /// from it on the next start.
+    #[test]
+    fn set_as_backdrop_persists_in_the_library_view_table() {
+        use top_ui::game_list::MediaSlot;
+        let root = Scratch::new("library-backdrop");
+        let path = root.0.join("config.toml");
+        std::fs::write(&path, "[library_view]\nmode = 'grid'\n").unwrap();
+        let game = MediaGame {
+            system: "md",
+            sha1: [0x5a; 20],
+        };
+        let shot = BackdropChoice::Slot(MediaSlot::Screenshot(3));
+        let mut file = ConfigFile::open(path.clone()).unwrap();
+        assert!(store_library_backdrop(&mut file.settings, game, shot));
+        assert!(!store_library_backdrop(&mut file.settings, game, shot));
+        file.save().unwrap();
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert!(written.contains("backdrops"), "{written}");
+        assert!(written.contains(&"5a".repeat(20)), "{written}");
+        assert!(written.contains("shot-3"), "{written}");
+        let mut reopened = ConfigFile::open(path.clone()).unwrap();
+        // Other library_view keys are kept.
+        assert_eq!(load(&reopened.settings).mode, ViewMode::Grid);
+        assert_eq!(
+            super::super::visual::backdrop(&reopened.settings, game),
+            shot
+        );
+        let mut list = top_ui::game_list::GameList::default();
+        list.set_backdrops(super::super::visual::backdrops(&reopened.settings));
+        list.set_games([Game {
+            id: GameId(7),
+            title: "Backdrop".into(),
+            system: Some("Mega Drive".into()),
+            catalogue_system: System::MegaDrive,
+            details: top_ui::game_list::CartridgeDetails::default(),
+            sha1: Some([0x5a; 20]),
+            region: None,
+            size_bytes: None,
+            last_played: None,
+        }]);
+        assert_eq!(list.media_game(GameId(7)), Some(game));
+        assert_eq!(list.backdrop(GameId(7)), shot);
+        // Back to the default removes the entry and the empty table.
+        assert!(store_library_backdrop(
+            &mut reopened.settings,
+            game,
+            BackdropChoice::Default
+        ));
+        reopened.save().unwrap();
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert!(!written.contains("backdrops"), "{written}");
     }
 
     #[test]

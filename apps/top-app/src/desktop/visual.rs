@@ -108,6 +108,39 @@ fn game_key(game: MediaGame) -> String {
     key
 }
 
+/// The inverse of [`game_key`]: `None` for a system the media index does
+/// not cover or a malformed hash.
+fn parse_game_key(key: &str) -> Option<MediaGame> {
+    let (system, hex) = key.split_once('/')?;
+    let system = MediaGame::SYSTEMS
+        .into_iter()
+        .find(|known| *known == system)?;
+    if hex.len() != 40 || !hex.is_ascii() {
+        return None;
+    }
+    let mut sha1 = [0; 20];
+    for (byte, pair) in sha1.iter_mut().zip(hex.as_bytes().chunks_exact(2)) {
+        *byte = u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()?;
+    }
+    Some(MediaGame { system, sha1 })
+}
+
+/// Every stored backdrop, for the library at start-up. Entries this shell
+/// cannot read are skipped and kept in the file.
+pub(super) fn backdrops(config: &Config) -> Vec<(MediaGame, BackdropChoice)> {
+    config
+        .library_view
+        .get(BACKDROPS)
+        .and_then(Value::as_table)
+        .into_iter()
+        .flatten()
+        .filter_map(|(key, value)| {
+            let choice = value.as_str().and_then(BackdropChoice::from_key)?;
+            Some((parse_game_key(key)?, choice))
+        })
+        .collect()
+}
+
 pub(super) fn backdrop(config: &Config, game: MediaGame) -> BackdropChoice {
     config
         .library_view
@@ -293,6 +326,47 @@ mod tests {
         assert_eq!(backdrop(&config, GAME), BackdropChoice::Default);
         store_backdrop(&mut config, other, BackdropChoice::Default);
         assert!(!config.library_view.contains_key(BACKDROPS));
+    }
+
+    #[test]
+    fn stored_backdrops_read_back_for_the_library() {
+        let mut config = Config::default();
+        assert!(backdrops(&config).is_empty());
+        let shot = BackdropChoice::Slot(top_ui::game_list::MediaSlot::Screenshot(2));
+        let pocket = MediaGame {
+            system: "sg1000",
+            sha1: [0x0f; 20],
+        };
+        store_backdrop(&mut config, GAME, shot);
+        store_backdrop(
+            &mut config,
+            pocket,
+            BackdropChoice::Slot(top_ui::game_list::MediaSlot::Title),
+        );
+        // Entries from a newer shell or a hand edit are skipped, not lost.
+        if let Some(Value::Table(table)) = config.library_view.get_mut(BACKDROPS) {
+            table.insert("nes/00".into(), "title".into());
+            table.insert(format!("md/{}", "zz".repeat(20)), "title".into());
+            table.insert(format!("gg/{}", "01".repeat(20)), "poster".into());
+        }
+        let mut read = backdrops(&reopen(&config));
+        read.sort_by_key(|(game, _)| game.system);
+        assert_eq!(
+            read,
+            [
+                (GAME, shot),
+                (
+                    pocket,
+                    BackdropChoice::Slot(top_ui::game_list::MediaSlot::Title)
+                ),
+            ]
+        );
+        assert_eq!(parse_game_key(&game_key(GAME)), Some(GAME));
+        assert_eq!(parse_game_key(&game_key(pocket)), Some(pocket));
+        assert_eq!(parse_game_key("md"), None);
+        assert_eq!(parse_game_key(&format!("md/{}", "ab".repeat(19))), None);
+        let table = &reopen(&config).library_view[BACKDROPS];
+        assert_eq!(table.as_table().unwrap().len(), 5);
     }
 
     #[test]
