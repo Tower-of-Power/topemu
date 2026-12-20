@@ -22,7 +22,10 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
-use core::{cmp::Ordering, num::NonZeroU32};
+use core::{
+    cmp::Ordering,
+    num::{NonZeroU32, NonZeroU64},
+};
 
 /// One MD tick is 1/(3 × MCLK).
 pub const MCLK_TICKS: u32 = 3;
@@ -408,8 +411,8 @@ impl Ratio {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ClockDef {
     pub domain: DomainId,
-    pub period: NonZeroU32,
-    pub phase: u32,
+    pub period: NonZeroU64,
+    pub phase: u64,
     pub cost: Ratio,
 }
 
@@ -506,7 +509,7 @@ impl DomainTimebase {
             _ => unreachable!("foreign clock on the Sega grid"),
         };
         if num < phase * den {
-            return u64::from(clock.phase);
+            return clock.phase;
         }
         let delta = num - phase * den;
         let stride = period * den;
@@ -833,9 +836,9 @@ impl GbTimebase {
     /// Double-speed CGB CPU T-cycle (8,388,608 Hz): 2 ticks.
     pub const DOUBLE_T_CYCLE: u64 = 2;
     /// Normal-speed SM83 M-cycle (1,048,576 Hz): 16 ticks.
-    pub const M_CYCLE: NonZeroU32 = NonZeroU32::new(16).unwrap();
+    pub const M_CYCLE: NonZeroU64 = NonZeroU64::new(16).unwrap();
     /// Double-speed SM83 M-cycle (2,097,152 Hz): 8 ticks.
-    pub const DOUBLE_M_CYCLE: NonZeroU32 = NonZeroU32::new(8).unwrap();
+    pub const DOUBLE_M_CYCLE: NonZeroU64 = NonZeroU64::new(8).unwrap();
     /// PPU dot: 4 ticks.
     pub const DOT: u64 = 4;
     /// APU base tick (2,097,152 Hz): 8 ticks.
@@ -942,6 +945,7 @@ pub struct TdoTimebase {
 impl TdoTimebase {
     /// Exclusive terminal edge; live timestamps satisfy `edge < HORIZON`.
     pub const HORIZON: u64 = u64::MAX;
+    // ADR-0026 profile limits, independent of the shared timing widths.
     /// Largest admitted primitive `ClockDef` period (PAL 44.1 kHz).
     pub const MAX_CLOCK_PERIOD: u32 = 354_000_000;
     /// Largest admitted `FieldCut::line_ticks` (PAL 944-dot line).
@@ -1081,14 +1085,14 @@ impl TdoTimebase {
         period != 0 && period <= Self::MAX_CLOCK_PERIOD as u64 && phase < period
     }
 
-    /// Validate a raw line length and line-local field cut before narrowing.
+    /// Validate a raw line length and line-local cut against ADR-0026.
     #[must_use]
     pub const fn valid_field_cut(line_ticks: u64, offset: u64) -> bool {
         line_ticks <= Self::MAX_LINE_TICKS as u64 && offset <= line_ticks
     }
 
-    /// Validate the line-local extent of a frame span or source span before
-    /// narrowing. The start includes any retained prefix.
+    /// Validate the line-local extent of a frame span or source span against
+    /// ADR-0026. The start includes any retained prefix.
     #[must_use]
     pub const fn valid_span(line_ticks: u64, start: u64, count: u64, period: u64) -> bool {
         if count > Self::MAX_SPAN_DOTS as u64 || period > Self::MAX_DOT_PERIOD as u64 {
@@ -1306,8 +1310,8 @@ impl Timebase for LynxTimebase {
 }
 
 fn align_local(clock: &ClockDef, edge: u64, strict: bool) -> u64 {
-    let phase = u64::from(clock.phase);
-    let period = u64::from(clock.period.get());
+    let phase = clock.phase;
+    let period = clock.period.get();
     let Some(delta) = edge.checked_sub(phase) else {
         return phase;
     };
@@ -1389,7 +1393,7 @@ mod tdo_tests {
     ];
     const CLOCK: ClockDef = ClockDef {
         domain: DomainId::Tdo,
-        period: NonZeroU32::new(4).unwrap(),
+        period: NonZeroU64::new(4).unwrap(),
         phase: 1,
         cost: Ratio::IDENTITY,
     };
@@ -1400,6 +1404,37 @@ mod tdo_tests {
             assert_eq!(usize::from(domain as u8), tag);
         }
         assert_eq!(Time::tdo(42).edge_on(DomainId::Tdo), Ok(42));
+    }
+
+    #[test]
+    fn unified_grid_and_extreme_foreign_alignment() {
+        for (rate, ticks) in [(44_100, 7_788_000_000), (48_000, 7_155_225_000)] {
+            assert_eq!(ticks * rate, 343_450_800_000_000);
+            let clock = ClockDef {
+                period: NonZeroU64::new(ticks).unwrap(),
+                phase: ticks - 1,
+                ..CLOCK
+            };
+            assert_eq!(PAL.align_up(&clock, Time::tdo(ticks - 1)), ticks - 1);
+            assert_eq!(PAL.align_after(&clock, Time::tdo(ticks - 1)), 2 * ticks - 1);
+            assert_eq!(PAL.align_after(&clock, Time::tdo(u64::MAX - 1)), u64::MAX);
+        }
+        let max = (1 << 31) - 1;
+        let epoch = Epoch::new(0, 0, max, max - 1, 0).unwrap();
+        let grid = DomainTimebase::with_drive(
+            epoch,
+            DriveClock(Epoch::new(0, 0, max - 1, max, 0).unwrap()),
+        );
+        let clock = ClockDef {
+            domain: DomainId::Cd,
+            period: NonZeroU64::MAX,
+            phase: 7_788_000_000,
+            ..CLOCK
+        };
+        assert_eq!(
+            grid.align_after(&clock, Time::drive(u64::MAX - 1)),
+            u64::MAX
+        );
     }
 
     #[test]
@@ -1642,7 +1677,7 @@ mod tests {
             assert_eq!(hz * u64::from(period.get()), PalScClock::TICKS_PER_SECOND);
             let clock = ClockDef {
                 domain: DomainId::Md,
-                period,
+                period: period.into(),
                 phase: 0,
                 cost: Ratio::IDENTITY,
             };
@@ -1699,7 +1734,7 @@ mod tests {
         let main = ClockDef {
             domain: DomainId::Md,
             phase: 12,
-            period: NonZeroU32::new(M68000_TICKS).unwrap(),
+            period: NonZeroU64::new(u64::from(M68000_TICKS)).unwrap(),
             cost: Ratio::IDENTITY,
         };
         assert_eq!(timebase.to_ref_floor(sub), 12);
@@ -1715,7 +1750,7 @@ mod tests {
         let sub = ClockDef {
             domain: DomainId::Cd,
             phase: 0,
-            period: NonZeroU32::new(4).unwrap(),
+            period: NonZeroU64::new(4).unwrap(),
             cost: Ratio::IDENTITY,
         };
         // CD edge 4 is at 12 + 39/44 ticks: after tick 12, before tick 13.
@@ -1743,7 +1778,7 @@ mod tests {
         let md = ClockDef {
             domain: DomainId::Md,
             phase: 0,
-            period: NonZeroU32::new(1).unwrap(),
+            period: NonZeroU64::new(1).unwrap(),
             cost: Ratio::IDENTITY,
         };
         assert_eq!(timebase.align_up(&md, cd(0)), 1);
@@ -1801,7 +1836,7 @@ mod ngcd_tests {
         let grid = NgcdTimebase;
         let clock = ClockDef {
             domain: DomainId::Ngcd,
-            period: NgcdTimebase::M68000,
+            period: NgcdTimebase::M68000.into(),
             phase: 0,
             cost: Ratio::IDENTITY,
         };
@@ -1830,7 +1865,7 @@ mod ngcd_tests {
         let t = Time::ngp(4);
         let clock = ClockDef {
             domain: t.domain,
-            period: NgpTimebase::Z80,
+            period: NgpTimebase::Z80.into(),
             phase: 0,
             cost: Ratio::IDENTITY,
         };
@@ -1872,7 +1907,7 @@ mod ngcd_tests {
         assert!(catch_unwind(|| grid.cmp(md, md)).is_err());
         let ngcd_clock = ClockDef {
             domain: DomainId::Ngcd,
-            period: NgcdTimebase::M68000,
+            period: NgcdTimebase::M68000.into(),
             phase: 0,
             cost: Ratio::IDENTITY,
         };
@@ -1964,7 +1999,7 @@ mod ngcd_tests {
             };
             let clock = ClockDef {
                 domain: own,
-                period: grid.z80(),
+                period: grid.z80().into(),
                 phase: 0,
                 cost: Ratio::IDENTITY,
             };
@@ -2035,7 +2070,7 @@ mod ngcd_tests {
         let grid = LynxTimebase;
         let clock = ClockDef {
             domain: DomainId::Lynx,
-            period: NonZeroU32::new(4).unwrap(),
+            period: NonZeroU64::new(4).unwrap(),
             phase: 0,
             cost: Ratio::IDENTITY,
         };
@@ -2069,13 +2104,16 @@ mod ngcd_tests {
         let own = Time::lynx(4);
         let clock = ClockDef {
             domain: own.domain,
-            period: NonZeroU32::new(4).unwrap(),
+            period: NonZeroU64::new(4).unwrap(),
             phase: 0,
             cost: Ratio::IDENTITY,
         };
         for foreign in [
             Time::md(4),
-            Time::cd(4),
+            Time {
+                domain: DomainId::Cd,
+                edge: 4,
+            },
             Time::drive(4),
             Time::ngcd(4),
             Time::ngp(4),

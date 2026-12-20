@@ -449,8 +449,8 @@ impl VideoStart {
             aligned: boundary.is_some_and(|b| b.aligned),
             start_cut: (self.offset != 0).then_some(FieldCut {
                 raster: self.raster,
-                offset: self.offset,
-                line_ticks: top_tia::LINE_TICKS,
+                offset: u64::from(self.offset),
+                line_ticks: u64::from(top_tia::LINE_TICKS),
             }),
         };
         writer.finish_source(
@@ -1403,7 +1403,7 @@ impl Machine {
                     top_bus::av::Span {
                         raster,
                         start: at,
-                        period: top_tia::PERIOD,
+                        period: u64::from(top_tia::PERIOD),
                     },
                     &[pixel],
                 );

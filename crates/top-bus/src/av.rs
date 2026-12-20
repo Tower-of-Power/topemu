@@ -98,7 +98,7 @@ pub struct FieldInfo {
     pub parity: Parity,
     pub aligned: bool,
     /// Presentation metadata for an interval that opens inside a scanline.
-    /// This does not participate in VID2.
+    /// This does not participate in VID2 or VID3.
     pub start_cut: Option<FieldCut>,
 }
 
@@ -106,16 +106,16 @@ pub struct FieldInfo {
 pub struct FieldCut {
     pub raster: u16,
     /// Reference ticks from the start of the aperture row to the cut.
-    pub offset: u32,
-    pub line_ticks: u32,
+    pub offset: u64,
+    pub line_ticks: u64,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Span {
     pub raster: u16,
-    /// Absolute MD reference tick of the first pixel in the batch.
+    /// Absolute reference tick of the first pixel in the batch.
     pub start: u64,
-    pub period: u32,
+    pub period: u64,
 }
 
 /// Borrowed line segments. Split calls at a common period are contiguous in
@@ -198,8 +198,8 @@ pub struct SourceLine {
 }
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct SourceSpan {
-    pub start: u32,
-    pub period: u32,
+    pub start: u64,
+    pub period: u64,
     pub count: u16,
     pub first: u32,
 }
@@ -311,10 +311,7 @@ impl<'a> FieldWriter<'a> {
     pub fn finish_source(mut self, info: FieldInfo, source: SourceId, origin: u64) -> Field<'a> {
         if self.nl != 0 {
             let first = &mut self.lines[0];
-            let offset = first
-                .origin
-                .checked_sub(origin)
-                .and_then(|n| u32::try_from(n).ok());
+            let offset = first.origin.checked_sub(origin);
             if let Some(offset) = offset {
                 first.origin = origin;
                 for span in &mut self.spans[..first.span_count as usize] {
@@ -343,14 +340,16 @@ impl<'a> FieldWriter<'a> {
         } else {
             s.start
         };
-        let start = u32::try_from(s.start.checked_sub(origin)?).ok()?;
+        let start = s.start.checked_sub(origin)?;
         let merge = self.spans[..self.ns]
             .last()
             .filter(|p| {
                 same_line
                     && p.period == s.period
-                    && u64::from(p.start) + u64::from(p.count) * u64::from(p.period)
-                        == u64::from(start)
+                    && p.period
+                        .checked_mul(u64::from(p.count))
+                        .and_then(|n| p.start.checked_add(n))
+                        == Some(start)
             })
             .and_then(|p| p.count.checked_add(n));
         if let Some(total) = merge {
@@ -408,23 +407,40 @@ impl FrameSink for () {
     fn span(&mut self, _: Span, _: &[PixelCode]) {}
 }
 
+enum VideoError {
+    Invalid,
+    Wide,
+}
+
 impl Field<'_> {
-    /// ADR-0005 §6, VID2. A partial field has no canonical digest.
+    /// ADR-0031, VID2 or VID3 according to referenced span timing. A partial field has no canonical digest.
     #[must_use]
     pub fn digest(&self) -> Option<u64> {
         let mut h = top_state::Xxh64::new(0);
-        self.write_vid2(&mut h)?;
+        match self.write_video::<false>(&mut h) {
+            Ok(()) => {}
+            Err(VideoError::Invalid) => return None,
+            Err(VideoError::Wide) => {
+                h = top_state::Xxh64::new(0);
+                self.write_video::<true>(&mut h).ok()?;
+            }
+        }
         Some(h.finish())
     }
 
     /// Append the full canonical byte stream, including its tag, to a
     /// composition's evidence (ADR-0017). Discard the sink on failure.
     pub fn write_vid2(&self, h: &mut impl top_state::Put) -> Option<()> {
+        self.write_video::<false>(h).ok()
+    }
+
+    fn write_video<const WIDE: bool>(&self, h: &mut impl top_state::Put) -> Result<(), VideoError> {
+        use VideoError::{Invalid, Wide};
         use top_state::Pod;
         if !self.info.complete {
-            return None;
+            return Err(Invalid);
         }
-        h.put(b"VID2");
+        h.put(if WIDE { b"VID3" } else { b"VID2" });
         let parity: u8 = match self.info.parity {
             Parity::Progressive => 0,
             Parity::Even => 1,
@@ -432,27 +448,37 @@ impl Field<'_> {
         };
         parity.put(h);
         self.info.aligned.put(h);
-        u32::try_from(self.lines.len()).ok()?.put(h);
+        u32::try_from(self.lines.len()).map_err(|_| Invalid)?.put(h);
         for line in self.lines {
             (self.source as u8).put(h);
             line.raster.put(h);
             line.span_count.put(h);
             let first = line.first_span as usize;
-            let end = first.checked_add(line.span_count as usize)?;
-            for span in self.spans.get(first..end)? {
+            let end = first.checked_add(line.span_count as usize).ok_or(Invalid)?;
+            for span in self.spans.get(first..end).ok_or(Invalid)? {
                 let first = span.first as usize;
                 let codes = self
                     .codes
-                    .get(first..first.checked_add(usize::from(span.count))?)?;
+                    .get(first..first.checked_add(usize::from(span.count)).ok_or(Invalid)?)
+                    .ok_or(Invalid)?;
                 let mut bytes = [0; 256];
-                bytes[..4].copy_from_slice(&span.start.to_be_bytes());
-                bytes[4..8].copy_from_slice(&span.period.to_be_bytes());
-                bytes[8..12].copy_from_slice(&u32::from(span.count).to_be_bytes());
-                let (head, rest) = codes.split_at(codes.len().min(61));
-                for (dst, code) in bytes[12..].chunks_exact_mut(4).zip(head) {
+                let header = if WIDE {
+                    bytes[..8].copy_from_slice(&span.start.to_be_bytes());
+                    bytes[8..16].copy_from_slice(&span.period.to_be_bytes());
+                    20
+                } else {
+                    let start = u32::try_from(span.start).map_err(|_| Wide)?;
+                    let period = u32::try_from(span.period).map_err(|_| Wide)?;
+                    bytes[..4].copy_from_slice(&start.to_be_bytes());
+                    bytes[4..8].copy_from_slice(&period.to_be_bytes());
+                    12
+                };
+                bytes[header - 4..header].copy_from_slice(&u32::from(span.count).to_be_bytes());
+                let (head, rest) = codes.split_at(codes.len().min((256 - header) / 4));
+                for (dst, code) in bytes[header..].chunks_exact_mut(4).zip(head) {
                     dst.copy_from_slice(&code.0.to_be_bytes());
                 }
-                h.put(&bytes[..12 + head.len() * 4]);
+                h.put(&bytes[..header + head.len() * 4]);
                 for chunk in rest.chunks(64) {
                     for (dst, code) in bytes.chunks_exact_mut(4).zip(chunk) {
                         dst.copy_from_slice(&code.0.to_be_bytes());
@@ -461,14 +487,21 @@ impl Field<'_> {
                 }
             }
         }
-        u32::try_from(self.select.len()).ok()?.put(h);
+        u32::try_from(self.select.len())
+            .map_err(|_| Invalid)?
+            .put(h);
         for run in self.select {
             run.raster.put(h);
-            run.start.put(h);
-            run.len.put(h);
+            if WIDE {
+                u64::from(run.start).put(h);
+                u64::from(run.len).put(h);
+            } else {
+                run.start.put(h);
+                run.len.put(h);
+            }
             (run.pass as u8).put(h);
         }
-        Some(())
+        Ok(())
     }
 }
 
@@ -518,7 +551,144 @@ pub enum RumbleMotor {
 
 #[cfg(test)]
 mod tests {
-    use super::SourceId;
+    use super::*;
+    use top_state::{Put, Xxh64};
+
+    const INFO: FieldInfo = FieldInfo {
+        index: 0,
+        complete: true,
+        aperture: Aperture::FullRaster,
+        standard: VideoStandard::Pal,
+        start: 0,
+        end: 1 << 50,
+        parity: Parity::Progressive,
+        aligned: true,
+        start_cut: None,
+    };
+
+    #[test]
+    fn timing_width_is_selected_per_referenced_field() {
+        let max = u64::from(u32::MAX);
+        for (start, period) in [
+            (max, max),
+            (max + 1, max),
+            (max, max + 1),
+            (max + (1 << 32), max),
+        ] {
+            let spans = [
+                SourceSpan {
+                    start,
+                    period,
+                    count: 62,
+                    first: 0,
+                },
+                SourceSpan {
+                    start: u64::MAX,
+                    ..SourceSpan::default()
+                },
+            ];
+            let mut field = Field {
+                info: INFO,
+                source: SourceId::MegaDrive,
+                lines: &[SourceLine {
+                    raster: 2,
+                    origin: 0,
+                    first_span: 0,
+                    span_count: 1,
+                }],
+                spans: &spans,
+                codes: &[PixelCode(42); 62],
+                select: &[SelRun {
+                    raster: 2,
+                    start: 1,
+                    len: 2,
+                    pass: SourceId::MegaDrive,
+                }],
+            };
+            let wide = start > max || period > max;
+            let mut expected = Xxh64::new(0);
+            expected.put(if wide { b"VID3" } else { b"VID2" });
+            expected.put(&[0, 1, 0, 0, 0, 1, 0, 0, 2, 0, 0, 0, 1]);
+            if wide {
+                expected.put(&start.to_be_bytes());
+                expected.put(&period.to_be_bytes());
+            } else {
+                expected.put(&[255; 8]);
+            }
+            expected.put(&[0, 0, 0, 62]);
+            for _ in 0..62 {
+                expected.put(&[0, 0, 0, 42]);
+            }
+            expected.put(&[0, 0, 0, 1, 0, 2]);
+            if wide {
+                expected.put(&1u64.to_be_bytes());
+                expected.put(&2u64.to_be_bytes());
+            } else {
+                expected.put(&1u32.to_be_bytes());
+                expected.put(&2u32.to_be_bytes());
+            }
+            expected.put(&[0]);
+            assert_eq!(field.digest(), Some(expected.finish()));
+            assert_eq!(field.write_vid2(&mut Xxh64::new(0)).is_none(), wide);
+            field.codes = &[];
+            assert_eq!(field.digest(), None);
+        }
+    }
+
+    #[test]
+    fn wide_prefix_and_resumed_spans_coalesce_without_wrapping() {
+        let mut lines = [SourceLine::default(); 1];
+        let mut spans = [SourceSpan::default(); 2];
+        let mut codes = [PixelCode(0); 3];
+        let period = 1u64 << 33;
+        let span = Span {
+            raster: 0,
+            start: period,
+            period,
+        };
+        let prefix = {
+            let mut writer = FieldWriter::new(&mut lines, &mut spans, &mut codes);
+            writer.span(span, &[PixelCode(1)]);
+            writer.prefix()
+        };
+        let mut writer = FieldWriter::new(&mut lines, &mut spans, &mut codes);
+        writer.resume(prefix);
+        writer.span(
+            Span {
+                start: period * 2,
+                ..span
+            },
+            &[PixelCode(1)],
+        );
+        let field = writer.finish_source(INFO, SourceId::TdoClio, 0);
+        assert_eq!(
+            field.spans,
+            &[SourceSpan {
+                start: period,
+                period,
+                count: 2,
+                first: 0
+            }]
+        );
+        let digest = field.digest().unwrap();
+        let mut writer = FieldWriter::new(&mut lines, &mut spans, &mut codes);
+        writer.span(span, &[PixelCode(1); 2]);
+        assert_eq!(
+            writer.finish_source(INFO, SourceId::TdoClio, 0).digest(),
+            Some(digest)
+        );
+
+        let mut writer = FieldWriter::new(&mut lines, &mut spans, &mut codes);
+        let huge = Span {
+            period: 1 << 63,
+            ..span
+        };
+        writer.span(huge, &[PixelCode(1); 2]);
+        writer.span(huge, &[PixelCode(1)]);
+        let field = writer.finish_source(INFO, SourceId::TdoClio, period + 1);
+        assert_eq!(field.spans.len(), 2);
+        assert_eq!(field.digest(), None);
+    }
 
     #[test]
     fn native_video_source_ids_are_stable_in_recordings() {

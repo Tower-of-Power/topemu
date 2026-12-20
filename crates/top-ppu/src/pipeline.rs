@@ -487,12 +487,11 @@ fn emit_dot(
     revision: PpuRevision,
     code: PixelCode,
 ) {
-    let period = u32::try_from(revision.dot_ticks()).unwrap_or(8);
     sink.span(
         Span {
             raster: line,
             start: at_tick,
-            period,
+            period: revision.dot_ticks(),
         },
         &[code],
     );

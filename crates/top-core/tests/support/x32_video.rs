@@ -1026,14 +1026,13 @@ struct NativeDots(Vec<(u64, u16, u32)>);
 
 impl crate::av::FrameSink for NativeDots {
     fn span(&mut self, span: crate::av::Span, codes: &[crate::av::PixelCode]) {
-        assert_eq!(span.period, 8 * top_time::MCLK_TICKS);
-        self.0.extend(codes.iter().enumerate().map(|(i, code)| {
-            (
-                span.start + i as u64 * u64::from(span.period),
-                span.raster,
-                code.0,
-            )
-        }));
+        assert_eq!(span.period, 8 * u64::from(top_time::MCLK_TICKS));
+        self.0.extend(
+            codes
+                .iter()
+                .enumerate()
+                .map(|(i, code)| (span.start + i as u64 * span.period, span.raster, code.0)),
+        );
     }
 }
 
@@ -1399,7 +1398,7 @@ fn mux_mixed_bands_match_exact_for_black_backdrops_single_source_u0333() {
             self.0.extend(
                 c.iter()
                     .enumerate()
-                    .map(|(i, p)| (s.start + i as u64 * u64::from(s.period), p.0)),
+                    .map(|(i, p)| (s.start + i as u64 * s.period, p.0)),
             );
         }
     }

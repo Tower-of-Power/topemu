@@ -349,8 +349,7 @@ struct Record(Vec<(u64, u32)>);
 impl FrameSink for Record {
     fn span(&mut self, span: Span, codes: &[PixelCode]) {
         for (i, code) in codes.iter().enumerate() {
-            self.0
-                .push((span.start + i as u64 * u64::from(span.period), code.0));
+            self.0.push((span.start + i as u64 * span.period, code.0));
         }
     }
 }

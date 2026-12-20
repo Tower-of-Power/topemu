@@ -936,7 +936,7 @@ impl Tia {
                         Span {
                             raster,
                             start,
-                            period: PERIOD,
+                            period: u64::from(PERIOD),
                         },
                         &codes,
                     );
@@ -972,7 +972,7 @@ impl Tia {
                 Span {
                     raster,
                     start,
-                    period: PERIOD,
+                    period: u64::from(PERIOD),
                 },
                 &codes[..count],
             );
@@ -994,7 +994,7 @@ fn emit(
         Span {
             raster,
             start,
-            period: PERIOD,
+            period: u64::from(PERIOD),
         },
         codes,
     );

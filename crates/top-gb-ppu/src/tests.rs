@@ -20,7 +20,7 @@ struct CaptureSink {
 impl FrameSink for CaptureSink {
     fn span(&mut self, span: Span, codes: &[PixelCode]) {
         for (i, &code) in codes.iter().enumerate() {
-            let start = span.start + u64::try_from(i).unwrap_or(0) * u64::from(span.period);
+            let start = span.start + u64::try_from(i).unwrap_or(0) * span.period;
             self.pixels.push((span.raster, start, code));
         }
     }

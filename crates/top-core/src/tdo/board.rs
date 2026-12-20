@@ -311,43 +311,29 @@
 //!    P/A-P     11/10                                              171725400000000       11642400         10990425600
 //!    ```
 //!
-//!    `ClockDef` uses nonzero u32 periods and u32 phases (limit
-//!    4294967295). With phase reduced modulo its period at a shared epoch,
-//!    all primitive clocks fit this table. The slowest is 44100, yielding
-//!    worst periods of 66000000 (NTSC) and 3894000000 (PAL). The maximum
-//!    NTSC and PAL 48 kHz periods are 60637500 and 3577612500. This
-//!    proves field capacity for reduced phases only. Measured phase
-//!    relationships remain open. `FieldCut.offset` and
-//!    `FieldCut.line_ticks` are both u32. The video offset limit is per
-//!    line, including the clipped prefix added to the first recorded span.
-//!    `SourceLine.origin` and field timestamps already use u64. PAL at
-//!    11/10 cannot store a complete line or arbitrary cut prefix in u32
-//!    (10990425600 ticks, with even a half-line at 5495212800). Every
-//!    other row in the table fits the per-line limit. Keeping the stock
-//!    oscillator and scaling ARM alone or ARM plus B leaves these
-//!    results unchanged except 8/5 shares the stock grid. The PAL 11/10
-//!    failure persists. For a common NTSC/PAL grid take the PAL rate
-//!    in each multiplier row. It is divisible by the corresponding NTSC
-//!    rate. The least grid shared across both standards and every
-//!    listed multiplier is 343450800000000. On that grid 44100 takes
-//!    7788000000 ticks and 48000 takes 7155225000, both overflowing u32.
+//!    ADR-0031 gives `ClockDef` a nonzero u64 period and u64 phase.
+//!    Reduce phases modulo the period. Physical phase relationships
+//!    remain open. Field cut offsets, line lengths and span timing use
+//!    u64 ticks, including any clipped prefix. PAL 11/10 now fits even
+//!    with a 5495212800-tick half-line prefix. Keeping the stock root
+//!    and scaling ARM alone or ARM plus B gives the same table except
+//!    that 8/5 shares the stock grid.
 //!
-//!    Do not put an entire field in a u32 line offset. Even stock NTSC
-//!    is 4414410000 ticks/field, and stock PAL is 312228000000. If
-//!    represented as independent clocks, these field periods would also
-//!    exceed `ClockDef`. The table's primitive clock result does not
-//!    cover slow derived events. At 75 sectors/s the period is
-//!    `T/75 = 588 * (T/44100)`, already 208152000000 ticks on stock
-//!    PAL. Programmed CLIO timer laps likewise are multiples of bus
-//!    ticks and can exceed u32 at sufficiently large slack. Use wide
-//!    timestamps plus derived counts, or keep these on independent
-//!    epochs and compare rational times. An ADR that admits PAL 11/10
-//!    with this single grid requires wider video offsets or a separately
-//!    represented video clock and offset unit. Restricting the option set
-//!    can also satisfy the bound. Scope of the audit is nominal clock
-//!    edges, with no assertion of a physically coincident reset edge
+//!    The PAL rate in each row is divisible by the corresponding NTSC
+//!    rate. The least grid across all rows is 343450800000000 ticks/s.
+//!    Its 44100 and 48000 periods (7788000000 and 7155225000) fit, but
+//!    the absolute timestamp horizon falls to about 14.9 hours.
+//!    ADR-0026 retains the smaller stock grids and multiplier allowlist.
+//!    Keep offsets line-local. A field takes 4414410000 ticks on stock
+//!    NTSC and 312228000000 on stock PAL. A sector at 75/s takes
+//!    588 CD-DA pair periods, or 208152000000 ticks on stock PAL.
+//!    Check derived counts such as programmed CLIO timer laps for
+//!    overflow independently of the primitive periods. The audit covers
+//!    nominal edges without asserting physically coincident reset edges
 //!    (timing assumptions \[1]\[3]\[6]\[7], field definitions \[13]).
 //!
+//!    The following comparisons use the former u32 timing limits.
+//!    ADR-0031 widens those fields while retaining u64 timestamps.
 //!    Treating alternate source rates as exact makes a material
 //!    difference. Literal MAME NTSC root 49090000 gives a stock grid of
 //!    1298921400000000, a 44100 period of 29454000000 and a line of
@@ -654,8 +640,8 @@
 //!     [CD-ROM Mastering Guide](https://3dodev.com/documentation/development/opera/pf25/ppgfldr/smmfldr/cdmfldr/cd_rom_mastering_guide)
 //!    and [File System Interface](https://ext.3dodev.com/3DO/Portfolio_2.5/OnLineDoc/DevDocs.backup/ppgfldr/pgsfldr/spg/11spg001.html).
 //!     Official software-visible behavior.
-//! 13. TopEmu [#451], `crates/top-time/src/lib.rs:325–328,735–747` and
-//!     `crates/top-bus/src/av.rs:84–111,175–187,291–313,329`. Clock and
+//! 13. TopEmu [#451], `crates/top-time/src/lib.rs:412–417,938–1109` and
+//!     `crates/top-bus/src/av.rs:90–119,193–205,311–360`. Clock and
 //!     output range constraints. [Epic #422](https://github.com/Tower-of-Power/topemu/issues/422)
 //!     supplies D1 (reference hierarchy) and D13 (hardware availability)
 //!     through the [approved plan](https://plans.paulo.dev/p/m-3do-3do-interactive-multiplayer-cf4ba76b).

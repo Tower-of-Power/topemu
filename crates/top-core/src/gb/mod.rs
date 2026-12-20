@@ -300,7 +300,7 @@ impl GbVideoStart {
             aligned: boundary.is_some_and(|b| b.aligned),
             start_cut: (self.offset != 0).then_some(FieldCut {
                 raster: self.raster,
-                offset: self.offset,
+                offset: u64::from(self.offset),
                 line_ticks: 1824,
             }),
         };

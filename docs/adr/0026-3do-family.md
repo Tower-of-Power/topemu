@@ -192,7 +192,7 @@ overflows `u64` itself. The literal MAME NTSC 49,090,000 Hz root would require
 `1,298,921,400,000,000` ticks/s even at stock, giving `29,454,000,000`
 ticks per 44.1 kHz pair and `27,060,862,500` per 48 kHz pair.
 
-The largest primitive period is PAL's 354,000,000 ticks. All
+These are profile limits under ADR-0031. The largest primitive period is PAL's 354,000,000 ticks. All
 `ClockDef.period` values are positive and strictly below `u32::MAX`.
 Represent a valid `ClockDef.phase` as `0 <= phase < period` relative to the
 reference epoch. A/V uses absolute `u64` line origins and line-local offsets.
@@ -200,8 +200,7 @@ The largest `FieldCut.line_ticks` is 999,129,600 and
 `0 <= FieldCut.offset <= line_ticks`. `Span.period` and
 `SourceSpan.period` use the output dot period, at most 1,058,400 ticks.
 `SourceSpan.start` is line-local, including any retained prefix. Check
-`start + count × period <= line_ticks` in wide arithmetic before
-narrowing. A span has at most 944 dots, within `u16`. `SourceSpan.first`
+`start + count × period <= line_ticks` using checked arithmetic. A span has at most 944 dots, within `u16`. `SourceSpan.first`
 is an index into the field's code buffer. Bound the total by 313 × 944 =
 295,472 codes (the maximum even when each dot gets its own span), also
 within `u32`. Emit a new line origin on wrap and use half-line geometry

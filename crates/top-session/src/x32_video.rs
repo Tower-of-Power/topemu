@@ -110,7 +110,7 @@ impl av::FrameSink for Source {
         if let Some((last, count)) = self.spans.last_mut()
             && last.raster == span.raster
             && last.period == span.period
-            && last.start + *count as u64 * u64::from(last.period) == span.start
+            && last.start + *count as u64 * last.period == span.start
         {
             *count += codes.len();
         } else {
@@ -133,8 +133,8 @@ impl<S: av::FrameSink> av::FrameSink for Winners<'_, S> {
             self.line = Some((span.raster, span.start));
         }
         let origin = self.line.expect("current line").1;
-        let mut start = u32::try_from(span.start - origin).expect("line offset");
-        let period = span.period;
+        let mut start = u32::try_from(span.start - origin).expect("MD select run offset");
+        let period = u32::try_from(span.period).expect("MD dot period");
         let end = u32::try_from(self.end - origin).unwrap_or(u32::MAX);
         for code in codes {
             let len = period.min(end - start);
@@ -160,7 +160,7 @@ impl<S: av::FrameSink> av::FrameSink for Winners<'_, S> {
 
 fn opening_origin(info: av::FieldInfo) -> Option<(u16, u64)> {
     let cut = info.start_cut?;
-    Some((cut.raster, info.start.checked_sub(u64::from(cut.offset))?))
+    Some((cut.raster, info.start.checked_sub(cut.offset)?))
 }
 
 impl S32xLayers {
@@ -243,7 +243,7 @@ impl S32xLayers {
                     });
                 }
                 let line = self.lines.last_mut().expect("source line");
-                let start = u32::try_from(s.start - line.origin.edge).expect("line offset");
+                let start = s.start - line.origin.edge;
                 let count = u16::try_from(n).expect("line dots");
                 self.spans.push(av::SourceSpan {
                     start,
@@ -693,7 +693,9 @@ mod tests {
         let pass = |t| {
             f.select
                 .iter()
-                .find(|r| r.raster == 100 && (r.start..r.start + r.len).contains(&t))
+                .find(|r| {
+                    r.raster == 100 && (u64::from(r.start)..u64::from(r.start + r.len)).contains(&t)
+                })
                 .unwrap()
                 .pass
         };
@@ -947,7 +949,7 @@ mod tests {
         assert!(interval.start < md_cut && md_cut < interval.end);
         for source in [&prefix, &md, &mars] {
             let (last, count) = *source.spans.last().unwrap();
-            assert!(last.start + (count as u64 - 1) * u64::from(last.period) < md_cut);
+            assert!(last.start + (count as u64 - 1) * last.period < md_cut);
         }
         let mut anchor = cd.slot();
         cd.save(&mut anchor).unwrap();

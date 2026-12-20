@@ -700,13 +700,12 @@ mod tests {
 
         impl FrameSink for Pixels {
             fn span(&mut self, span: Span, codes: &[PixelCode]) {
-                self.0.extend(codes.iter().enumerate().map(|(i, &code)| {
-                    (
-                        span.raster,
-                        span.start + i as u64 * u64::from(span.period),
-                        code,
-                    )
-                }));
+                self.0.extend(
+                    codes
+                        .iter()
+                        .enumerate()
+                        .map(|(i, &code)| (span.raster, span.start + i as u64 * span.period, code)),
+                );
             }
         }
 

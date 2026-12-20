@@ -543,7 +543,7 @@ impl NeoGeoConfig {
 fn main_clock(board: Board) -> ClockDef {
     ClockDef {
         domain: board.domain(),
-        period: board.grid().m68000(),
+        period: board.grid().m68000().into(),
         phase: 0,
         cost: Ratio::IDENTITY,
     }
@@ -568,7 +568,7 @@ fn sound_cpu(board: Board) -> Z80Config {
 
 fn sound_clock(board: Board) -> ClockDef {
     ClockDef {
-        period: board.grid().z80(),
+        period: board.grid().z80().into(),
         ..main_clock(board)
     }
 }

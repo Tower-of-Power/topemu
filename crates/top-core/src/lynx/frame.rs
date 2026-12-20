@@ -24,7 +24,7 @@ pub struct LynxField {
 impl LynxField {
     pub(super) fn video_origin(self) -> u64 {
         match self.start_cut {
-            Some(cut) => self.start.edge.saturating_sub(u64::from(cut.offset)),
+            Some(cut) => self.start.edge.saturating_sub(cut.offset),
             None => self.start.edge,
         }
     }
@@ -60,8 +60,8 @@ impl System<Lynx> {
                     .visible_cut()
                     .map(|(raster, offset, line_ticks)| FieldCut {
                         raster: u16::from(raster),
-                        offset,
-                        line_ticks,
+                        offset: u64::from(offset),
+                        line_ticks: u64::from(line_ticks),
                     })
             },
         }
