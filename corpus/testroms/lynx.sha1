@@ -1,0 +1,28 @@
+# Paths are relative to $TOP_CORPUS_DIR/testroms/lynx. See corpus/README.md.
+# Release: https://github.com/drhelius/lynx-tests/releases/tag/1.4.9 (commit b583dc43d532d3c41563a6fa35420614fbcead89)
+# Archive lynx-tests-1.4.9.zip SHA-1: afe43a35e3fbaee437194990f4842c68a3808f8c
+# Extract the archive under lynx-tests-1.4.9/.
+25f24e0de8f384ac0966e1d97fac00111f4c0da4  lynx-tests-1.4.9/audio.lnx
+13890f1c7b00bdffde216ca68b8bc7071b938a28  lynx-tests-1.4.9/audio2.lnx
+8b1daca1ee1dc1839950f88c8055833896829c82  lynx-tests-1.4.9/cpu.lnx
+b240d29a1912c15c3962ed08c7e27fada9022bc3  lynx-tests-1.4.9/math.lnx
+817255677a2279bc23062b740576ce3058811fb4  lynx-tests-1.4.9/memio.lnx
+59729bfb801dc39f8633a2270a1891e256230259  lynx-tests-1.4.9/page-mode.lnx
+9f8fc37178ed2843aee5a8e6acdefd71111ebc1a  lynx-tests-1.4.9/refresh-rate.lnx
+597522f2ab79f2b78a78db3f67e7b83bd729e067  lynx-tests-1.4.9/sdoneack.lnx
+1c51149cd07d0587d54298bd92f23333433f0c57  lynx-tests-1.4.9/sprites1.lnx
+2dc5253385ceb6b4c98b96253463a39b5aff80b5  lynx-tests-1.4.9/sprites2.lnx
+0ad58a1c0dc5154d7e7456552944fe51d6494ed1  lynx-tests-1.4.9/sprites3.lnx
+d264636e8f174cda0afce773d82b1ef88417cbf3  lynx-tests-1.4.9/sprites4.lnx
+779238dd18c824388f9254184f818b8b83ed2851  lynx-tests-1.4.9/sprites5.lnx
+0c590b277413af55d799127276bfe8d4234ed58e  lynx-tests-1.4.9/timers.lnx
+fa86c714cc34a4818480d56f26a9bdd75488d348  lynx-tests-1.4.9/timers2.lnx
+4efef172e6e6f303962633d5a3ba4bf94a1986d5  lynx-tests-1.4.9/uart.lnx
+3d1330e3c4e246492e162fe64cc57c10d8a8d14c  lynx-tests-1.4.9/uart2.lnx
+aa76d5a1add0f047a59d88e5b9d31bf01e4469a2  lynx-tests-1.4.9/uart3.lnx
+ebf56ab5940a286ec87a01b94493442958786b5b  lynx-tests-1.4.9/uart4.lnx
+# Tutorial media: https://github.com/AtariLynx/programming-tutorial/tree/04b6c588370d8bd41a01a1f5379d7c8ea8e8b6e3
+# Keep the selected tutorial paths under programming-tutorial/.
+f5f91ff2df8bfad24c26bbfb7310cfc28f3c2b9f  programming-tutorial/interrupts/tutorial-interrupts.lnx
+38c66613487f63583627a7bca85e06289b5aac37  programming-tutorial/math/tutorial-math.lnx
+65bd91b47c34e0faedacc5ebd1c9e7e136b6549c  programming-tutorial/serial/tutorial-serial.lnx
