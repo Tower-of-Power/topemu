@@ -5,7 +5,10 @@ use alloc::{string::ToString, vec::Vec};
 use core::ops::RangeInclusive;
 use top_core::{
     ProbeEvent, System, Time,
-    snes::{BusBeat, DebugObserver, SampleStems, Snes, SnesSample, SpcCycle},
+    snes::{
+        BusBeat, CpuCycleProposal, CpuDormant, CpuRegisters, CpuWidthFlags, DebugObserver,
+        SampleStems, Snes, SnesSample, SpcCycle, SpcCycleRole, SpcHalt, SpcRegisters,
+    },
 };
 
 pub struct Decoded {
@@ -13,12 +16,22 @@ pub struct Decoded {
     pub next: u32,
     pub bytes: Vec<u8>,
     pub text: alloc::string::String,
+    pub target: Option<u32>,
 }
 
-/// Decode one row at a 24-bit address, wrapping its next PC in the same bank.
+/// Decode one row at a 24-bit address using live `E`/`M`/`X` widths, wrapping
+/// its next PC in the same bank.
 #[must_use]
 pub fn decode(system: &System<Snes>, pc: u32) -> Option<Decoded> {
-    let (instruction, bytes) = system.snes_disassemble(pc)?;
+    let flags = CpuWidthFlags::from_registers(system.snes_registers());
+    decode_with_flags(system, pc, flags)
+}
+
+/// Decode one S-CPU row at a 24-bit address with explicit `E`/`M`/`X` widths
+/// (for example from a Code/Data Logger width hint on an off-PC address).
+#[must_use]
+pub fn decode_with_flags(system: &System<Snes>, pc: u32, flags: CpuWidthFlags) -> Option<Decoded> {
+    let (instruction, bytes) = system.snes_disassemble_with_flags(pc, flags)?;
     let len = instruction.byte_len();
     let next = (pc & 0xff_0000) | (pc.wrapping_add(u32::from(len)) & 0xffff);
     Some(Decoded {
@@ -26,6 +39,7 @@ pub fn decode(system: &System<Snes>, pc: u32) -> Option<Decoded> {
         next,
         bytes: bytes.get(..usize::from(len))?.to_vec(),
         text: instruction.to_string(),
+        target: instruction.branch_target(),
     })
 }
 
@@ -40,10 +54,17 @@ pub fn decode_spc(system: &System<Snes>, pc: u32) -> Option<Decoded> {
         next: u32::from(pc.wrapping_add(u16::from(len))),
         bytes: bytes.get(..usize::from(len))?.to_vec(),
         text,
+        target: None,
     })
 }
 
-/// Match only a logical CPU event. Physical bus strobes use a different input.
+/// Match an execute-range breakpoint against a 24-bit S-CPU or 16-bit SPC700 PC.
+#[must_use]
+pub fn matches_execute(pc: u32, range: &RangeInclusive<u64>) -> bool {
+    range.contains(&u64::from(pc))
+}
+
+/// Match only a logical S-CPU event. Physical DMA/HDMA strobes use a different input.
 #[must_use]
 pub fn matches_access(
     event: &ProbeEvent,
@@ -63,6 +84,25 @@ pub fn matches_access(
         kind == top_core::CycleKind::Read
     }) && range.contains(&u64::from(addr))
         && value.is_none_or(|value| value == u64::from(data))
+}
+
+/// Match a logical SPC700 data read or write against an address range and optional
+/// byte value filter. Opcode fetches, operand fetches, dummy reads and internal
+/// cycles never match data watches.
+#[must_use]
+pub fn matches_spc_access(
+    cycle: SpcCycle,
+    role: SpcCycleRole,
+    range: &RangeInclusive<u64>,
+    write: bool,
+    value: Option<u64>,
+) -> bool {
+    let (addr, data) = match (write, role, cycle) {
+        (true, SpcCycleRole::DataWrite, SpcCycle::Write(addr, data))
+        | (false, SpcCycleRole::DataRead, SpcCycle::Read(addr, data)) => (addr, data),
+        _ => return false,
+    };
+    range.contains(&u64::from(addr)) && value.is_none_or(|expected| expected == u64::from(data))
 }
 
 /// Tap physical strobes while the shared debugger handles logical CPU watches.
@@ -95,5 +135,76 @@ impl DebugObserver for BusObserver<'_, '_> {
 
     fn cpu_access(&mut self, beat: BusBeat) -> bool {
         self.debugger.cpu_access(beat)
+    }
+
+    fn wants_trace(&self) -> bool {
+        self.debugger.wants_trace()
+    }
+
+    fn cpu_execute(&self, pc: u32) -> bool {
+        self.debugger.cpu_execute(pc)
+    }
+
+    fn apu_execute(&self, pc: u16) -> bool {
+        self.debugger.apu_execute(pc)
+    }
+
+    fn cpu_fetch(
+        &mut self,
+        at: Time,
+        pc: u32,
+        opcode: u8,
+        pins: CpuCycleProposal,
+        pre_regs: CpuRegisters,
+    ) {
+        self.debugger.cpu_fetch(at, pc, opcode, pins, pre_regs);
+    }
+
+    fn cpu_interrupt_start(&mut self, pre_pc: u32, pre_s: u16) {
+        self.debugger.cpu_interrupt_start(pre_pc, pre_s);
+    }
+
+    fn cpu_retired(
+        &mut self,
+        at: Time,
+        next_pc: u32,
+        regs: CpuRegisters,
+        dormant: CpuDormant,
+    ) -> bool {
+        self.debugger.cpu_retired(at, next_pc, regs, dormant)
+    }
+
+    fn cpu_interrupt(
+        &mut self,
+        at: Time,
+        vector: u16,
+        handler_pc: u32,
+        regs: CpuRegisters,
+    ) -> bool {
+        self.debugger.cpu_interrupt(at, vector, handler_pc, regs)
+    }
+
+    fn cpu_wake(&mut self, at: Time, next_pc: u32, regs: CpuRegisters) -> bool {
+        self.debugger.cpu_wake(at, next_pc, regs)
+    }
+
+    fn apu_access(
+        &mut self,
+        at: Time,
+        cycle: SpcCycle,
+        role: SpcCycleRole,
+        ipl_enabled: bool,
+        pre_regs: SpcRegisters,
+    ) -> bool {
+        self.debugger
+            .apu_access(at, cycle, role, ipl_enabled, pre_regs)
+    }
+
+    fn apu_retired(&mut self, at: Time, regs: SpcRegisters, halted: Option<SpcHalt>) -> bool {
+        self.debugger.apu_retired(at, regs, halted)
+    }
+
+    fn apu_reset(&mut self, at: Time) {
+        self.debugger.apu_reset(at);
     }
 }

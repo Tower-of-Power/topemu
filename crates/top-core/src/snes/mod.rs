@@ -35,7 +35,10 @@ mod apu_tests;
 #[cfg(test)]
 mod tests;
 
-pub use debug::{Beam, Memory, logical_access};
+pub use debug::{
+    Beam, Memory, SnesAddressMap, SnesLogicalTarget, SnesMemoryChange, SnesMemoryWrite,
+    SnesMutationError, logical_access,
+};
 pub use ipl::{BootMode, IplError, IplIdentity, IplRequest};
 pub use machine::{BusBeat, Machine, Scalars};
 pub use scheduler::{DebugObserver, DebugRequest, DebugStop, Resume, StopOutcome, StopReasons};
@@ -43,7 +46,15 @@ pub use state::BootError;
 pub use sys::Board;
 pub use top_audio::SnesSample;
 pub use top_sdsp::SampleStems;
-pub use top_spc700::Cycle as SpcCycle;
+pub use top_spc700::{
+    Cycle as SpcCycle, CycleRole as SpcCycleRole, Halt as SpcHalt, Registers as SpcRegisters,
+    disassemble as spc_disassemble,
+};
+pub use top_w65c816::{
+    CycleKind as CpuCycleKind, CycleProposal as CpuCycleProposal, Dormant as CpuDormant,
+    Registers as CpuRegisters,
+    disassemble::{Instruction as CpuInstruction, WidthFlags as CpuWidthFlags},
+};
 
 /// Native SNES family marker for [`crate::System`].
 pub struct Snes;
