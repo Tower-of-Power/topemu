@@ -765,6 +765,270 @@ fn mmm01_multiplex_routes_rom_and_ram_to_different_latches() {
     assert_eq!(device.active_ram_bank(), Some(2));
 }
 
+fn camera_set_uniform_dither(device: &mut GbCart, r0: u8, r1: u8, r2: u8) {
+    device.write_rom(0x4000, 0x10);
+    for cell in 0..16u16 {
+        let base = 0xa006 + cell * 3;
+        device.write_ram(base, r0);
+        device.write_ram(base + 1, r1);
+        device.write_ram(base + 2, r2);
+    }
+}
+
+fn camera_read_shade(device: &GbCart, x: usize, y: usize) -> u8 {
+    let tile_x = x / 8;
+    let tile_y = y / 8;
+    let row = y % 8;
+    let shift = 7 - (x % 8);
+    let offset = 0x0100 + (tile_y * 16 + tile_x) * 16 + row * 2;
+    let ram = device.ram_bytes();
+    let lo = (ram[offset] >> shift) & 1;
+    let hi = (ram[offset + 1] >> shift) & 1;
+    (hi << 1) | lo
+}
+
+#[test]
+fn pocket_camera_banking_ram_vs_reg_mode_and_busy_lockout() {
+    let mut device = cart(MapperKind::Camera, 64, 131_072, true);
+    let features = device.cartridge_features();
+    assert!(features.camera && features.battery && features.sram_bytes == 131_072);
+    assert_eq!(device.active_rom_banks(), [0, 1]);
+    device.write_rom(0x2000, 0);
+    assert_eq!(device.active_rom_banks(), [0, 0]);
+    device.write_rom(0x2000, 0x7f);
+    assert_eq!(device.active_rom_banks(), [0, 63]);
+
+    // SRAM reads work without RAMG == $xA; writes require RAMG == $xA.
+    assert!(!device.ram_enabled());
+    assert_eq!(device.active_ram_bank(), Some(0));
+    assert_eq!(device.read_ram(0xa000, 0x55), 0xff);
+    device.write_ram(0xa000, 0x42);
+    assert_eq!(device.read_ram(0xa000, 0x55), 0xff);
+    assert!(!device.battery_dirty());
+    device.write_rom(0x0000, 0xfa);
+    assert!(device.ram_enabled());
+    device.write_ram(0xa000, 0x42);
+    assert_eq!(device.read_ram(0xa000, 0x55), 0x42);
+    assert!(device.battery_dirty());
+    device.confirm_battery();
+
+    // Bit 4 of $4000-$5FFF maps CAM registers mirrored every $80 bytes;
+    // only $00 is readable (bits 2..0), and RAMG does not gate CAM registers.
+    device.write_rom(0x0000, 0x00);
+    device.write_rom(0x4000, 0x10);
+    assert_eq!(device.active_ram_bank(), None);
+    assert!(!device.ram_enabled());
+    device.write_ram(0xa001, 0x1f); // N=0, gain=31
+    device.write_ram(0xa002, 0x00);
+    device.write_ram(0xa003, 0x10); // exposure = 16
+    assert_eq!(device.read_ram(0xa001, 0x77), 0x00);
+    assert_eq!(device.read_ram(0xa081, 0x77), 0x00);
+    assert_eq!(device.read_ram(0xa000, 0x77), 0x00);
+
+    // Start capture: expected M-cycles = 32_448 + 512 (N=0) + 16*16 + 0 (phi_half=0) = 33_216.
+    device.write_ram(0xa080, 0x05);
+    assert!(device.camera_capturing());
+    assert_eq!(device.read_ram(0xa000, 0x77), 0x05);
+    // Mid-capture cancellation is ignored (bit 0 stays 1).
+    device.write_ram(0xa000, 0x00);
+    assert_eq!(device.read_ram(0xa000, 0x77) & 1, 1);
+
+    // While capturing, SRAM reads in any bank return $00 and writes are ignored.
+    device.write_rom(0x0000, 0x0a);
+    device.write_rom(0x4000, 0x00);
+    assert_eq!(device.read_ram(0xa000, 0x77), 0x00);
+    device.write_ram(0xa000, 0x99);
+    device.write_rom(0x4000, 0x03);
+    assert_eq!(device.read_ram(0xa000, 0x77), 0x00);
+
+    device.clock_phi(33_215);
+    assert!(device.camera_capturing());
+    assert_eq!(device.read_ram(0xa000, 0x77), 0x00);
+
+    device.clock_phi(1);
+    assert!(!device.camera_capturing());
+    assert!(device.battery_dirty());
+    device.write_rom(0x4000, 0x00);
+    assert_eq!(device.read_ram(0xa000, 0x77), 0x42);
+    device.write_rom(0x4000, 0x10);
+    assert_eq!(device.read_ram(0xa000, 0x77) & 1, 0);
+
+    // Verify N=1 saves 512 M-cycles and odd phi_half adds 1 M-cycle.
+    device.clock_phi(1); // phi_half becomes 1 (33_216 was even)
+    device.write_ram(0xa001, 0x80); // N=1
+    device.write_ram(0xa002, 0x00);
+    device.write_ram(0xa003, 0x00); // exposure = 0
+    device.write_ram(0xa000, 0x01);
+    device.clock_phi(32_448);
+    assert!(device.camera_capturing());
+    device.clock_phi(1);
+    assert!(!device.camera_capturing());
+}
+
+#[test]
+fn pocket_camera_sensor_gain_exposure_invert_edge_and_dither() {
+    let mut device = cart(MapperKind::Camera, 64, 131_072, true);
+    camera_set_uniform_dither(&mut device, 64, 128, 192);
+
+    // Exposure and gain scaling: L8=128 at exposure=$1000 gives ~113 (shade 2) at gain=0
+    // and ~213 (shade 0) at gain=31.
+    let mid_grey = [128u8; camera::FRAME_PIXELS];
+    device.set_camera_frame(&mid_grey);
+    device.write_rom(0x4000, 0x10);
+    device.write_ram(0xa001, 0x00); // gain=0
+    device.write_ram(0xa002, 0x10);
+    device.write_ram(0xa003, 0x00);
+    device.write_ram(0xa004, 0x00);
+    device.write_ram(0xa000, 0x01);
+    device.clock_phi(120_000);
+    assert_eq!(camera_read_shade(&device, 10, 10), 2);
+
+    device.write_ram(0xa001, 0x1f); // gain=31
+    device.write_ram(0xa000, 0x01);
+    device.clock_phi(120_000);
+    assert_eq!(camera_read_shade(&device, 10, 10), 0);
+
+    // Inversion ($A004 bit 3): zero exposure produces shade 3 normally, shade 0 inverted.
+    device.write_ram(0xa002, 0x00);
+    device.write_ram(0xa003, 0x00);
+    device.write_ram(0xa004, 0x00);
+    device.write_ram(0xa000, 0x01);
+    device.clock_phi(40_000);
+    assert_eq!(camera_read_shade(&device, 0, 0), 3);
+
+    device.write_ram(0xa004, 0x08); // I=1
+    device.write_ram(0xa000, 0x01);
+    device.clock_phi(40_000);
+    assert_eq!(camera_read_shade(&device, 0, 0), 0);
+
+    // 2D edge enhancement boosts an isolated bright pixel relative to flat grey surround.
+    let mut impulse = [100u8; camera::FRAME_PIXELS];
+    impulse[5 * camera::FRAME_WIDTH + 5] = 140;
+    device.set_camera_frame(&impulse);
+    device.write_ram(0xa001, 0xe0); // N=1, VH=11 (2D enhancement), gain=0
+    device.write_ram(0xa002, 0x10);
+    device.write_ram(0xa003, 0x00);
+    device.write_ram(0xa004, 0x40); // alpha=2.0, E3=0, I=0
+    device.write_ram(0xa000, 0x01);
+    device.clock_phi(120_000);
+    assert!(camera_read_shade(&device, 5, 5) < camera_read_shade(&device, 5, 6));
+
+    // 1D horizontal filtering responds to horizontal steps while ignoring vertical-only steps.
+    let mut step_h = [100u8; camera::FRAME_PIXELS];
+    for y in 0..camera::FRAME_HEIGHT {
+        for x in 10..camera::FRAME_WIDTH {
+            step_h[y * camera::FRAME_WIDTH + x] = 140;
+        }
+    }
+    device.set_camera_frame(&step_h);
+    device.write_ram(0xa001, 0x20); // N=0, VH=01 (horizontal), gain=0
+    device.write_ram(0xa004, 0x60); // alpha=4.0
+    device.write_ram(0xa000, 0x01);
+    device.clock_phi(120_000);
+    assert_eq!(camera_read_shade(&device, 10, 8), 0);
+    assert_eq!(camera_read_shade(&device, 9, 8), 3);
+
+    // 4x4 Bayer threshold matrix selects per-cell shades independently.
+    let flat = [128u8; camera::FRAME_PIXELS];
+    device.set_camera_frame(&flat);
+    device.write_ram(0xa001, 0x00); // gain=0 -> scaled ~113
+    device.write_ram(0xa004, 0x00);
+    for cy in 0..4u16 {
+        for cx in 0..4u16 {
+            let base = 0xa006 + (cx + cy * 4) * 3;
+            let (r0, r1, r2) = match (cx + cy) & 3 {
+                0 => (200, 220, 240), // 113 < 200 -> shade 3
+                1 => (50, 200, 240),  // 50 <= 113 < 200 -> shade 2
+                2 => (50, 80, 200),   // 80 <= 113 < 200 -> shade 1
+                _ => (20, 40, 80),    // 113 >= 80 -> shade 0
+            };
+            device.write_ram(base, r0);
+            device.write_ram(base + 1, r1);
+            device.write_ram(base + 2, r2);
+        }
+    }
+    device.write_ram(0xa000, 0x01);
+    device.clock_phi(120_000);
+    assert_eq!(camera_read_shade(&device, 0, 0), 3);
+    assert_eq!(camera_read_shade(&device, 1, 0), 2);
+    assert_eq!(camera_read_shade(&device, 2, 0), 1);
+    assert_eq!(camera_read_shade(&device, 3, 0), 0);
+}
+
+#[test]
+fn pocket_camera_latch_isolation_fallback_and_savestate_round_trip() {
+    // Capture latches atomically at 0->1; updating host preview mid-capture
+    // affects only the subsequent capture.
+    let mut device = cart(MapperKind::Camera, 64, 131_072, true);
+    camera_set_uniform_dither(&mut device, 64, 128, 192);
+    device.write_rom(0x4000, 0x10);
+    device.write_ram(0xa001, 0x1f);
+    device.write_ram(0xa002, 0x10);
+    device.write_ram(0xa003, 0x00);
+
+    device.set_camera_frame(&[255u8; camera::FRAME_PIXELS]);
+    device.write_ram(0xa000, 0x01);
+    device.clock_phi(10_000);
+    device.set_camera_frame(&[0u8; camera::FRAME_PIXELS]);
+
+    // Save mid-capture state into a Slot and verify restore finishes identically.
+    let identity = MachineIdentity {
+        fingerprint: [0; 16],
+        behaviour_epoch: 2,
+        tables: 0,
+        continuations: &[],
+        host_event_capacity: 0,
+    };
+    let saved = device.scalars();
+    let mut synced = Synced::new(device, NonZeroU64::MIN, &identity).unwrap();
+    synced.set_cut(Time::gb(0));
+    let mut slot = top_state::Slot::new(&synced, saved);
+    top_state::save(&mut synced, &mut slot).unwrap();
+
+    synced.sys.clock_phi(110_000);
+    assert!(!synced.sys.camera_capturing());
+    assert_eq!(camera_read_shade(&synced.sys, 4, 4), 0); // latched bright frame won
+    let first_tiles = synced.sys.ram_bytes()[0x0100..0x0f00].to_vec();
+
+    // Triggering again now latches the dark preview submitted during capture 1.
+    synced.sys.write_ram(0xa000, 0x01);
+    synced.sys.clock_phi(120_000);
+    assert_eq!(camera_read_shade(&synced.sys, 4, 4), 3);
+
+    // Restoring mid-capture slot reproduces capture 1 bit-for-bit.
+    top_state::load(&mut synced, &mut slot).unwrap();
+    assert!(synced.sys.camera_capturing());
+    synced.sys.clock_phi(110_000);
+    assert_eq!(
+        &synced.sys.ram_bytes()[0x0100..0x0f00],
+        first_tiles.as_slice()
+    );
+
+    // Invalid camera scalar domains are rejected.
+    let mut bad = saved;
+    bad.camera.rom_bank = 64;
+    assert_eq!(synced.sys.restore(&bad), Err(StateError::InvalidScalar));
+    let mut bad_ram = saved;
+    bad_ram.camera.ram_bank = 16;
+    assert_eq!(synced.sys.restore(&bad_ram), Err(StateError::InvalidScalar));
+
+    // Deterministic synthetic fallback when no host frame is attached.
+    let mut f1 = cart(MapperKind::Camera, 64, 131_072, true);
+    let mut f2 = cart(MapperKind::Camera, 64, 131_072, true);
+    for dev in [&mut f1, &mut f2] {
+        camera_set_uniform_dither(dev, 64, 128, 192);
+        dev.write_rom(0x4000, 0x10);
+        dev.write_ram(0xa001, 0x10);
+        dev.write_ram(0xa002, 0x10);
+        dev.write_ram(0xa000, 0x01);
+        dev.clock_phi(120_000);
+    }
+    assert_eq!(
+        &f1.ram_bytes()[0x0100..0x0f00],
+        &f2.ram_bytes()[0x0100..0x0f00]
+    );
+}
+
 fn mbc7_axes(device: &GbCart) -> [u16; 2] {
     [0xa020, 0xa040]
         .map(|reg| u16::from_le_bytes([device.read_ram(reg, 0), device.read_ram(reg + 0x10, 0)]))
