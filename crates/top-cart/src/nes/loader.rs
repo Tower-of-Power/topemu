@@ -1,0 +1,891 @@
+// SPDX-License-Identifier: MPL-2.0
+//! D6 timing, console, and board resolution with per-field evidence.
+//!
+//! Resolution describes supported wiring. Mounting a resolved image in Core1
+//! is a separate operation with the narrower capabilities of its NROM board.
+
+#![deny(clippy::float_arithmetic)]
+
+use alloc::{boxed::Box, string::String, vec::Vec};
+use core::fmt;
+use sha2::{Digest, Sha256};
+
+use super::{
+    board::Mirroring,
+    container::{
+        self, Console, ConsoleClass, Container, HardwareFields, Header, ImageError, Nametables,
+        NesContainer, OtherMedia, RomChips, Timing,
+    },
+    corrections::{self, Correction, Matches, TableError},
+    nrom::{NromBoard, NromLoadError, NromPrgRamPolicy},
+    save::{BatteryRam, SaveKey},
+};
+
+const KIB: usize = 1024;
+
+/// Where a resolved field came from.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Provenance {
+    Explicit,
+    HashVerified { issue: u32 },
+    CompatibilityException { issue: u32 },
+    Nes2Header,
+    UnifBoard,
+    Ines1Header,
+    Inferred(Inference),
+    Default,
+}
+
+impl Provenance {
+    /// User-facing source label, including the ADR-0015 compatibility label.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Explicit => "explicit choice",
+            Self::HashVerified { .. } => "verified board evidence",
+            Self::CompatibilityException { .. } => corrections::COMPATIBILITY_LABEL,
+            Self::Nes2Header => "NES 2.0 header",
+            Self::UnifBoard => "UNIF metadata",
+            Self::Ines1Header => "iNES 1.0 header",
+            Self::Inferred(_) => "inferred",
+            Self::Default => "deterministic default",
+        }
+    }
+}
+
+/// The reason a value was inferred.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Inference {
+    LegacyHeader,
+    LegacyBoard,
+    LegacyRam,
+    AmbiguousNtscConsole,
+    MultiRegionNtsc,
+    SubmapperZero,
+}
+
+/// A field and whether a lower-priority source supplied a different value.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Resolved<T> {
+    pub value: T,
+    pub provenance: Provenance,
+    pub conflicting_hints: bool,
+}
+
+impl<T> Resolved<T> {
+    const fn new(value: T, provenance: Provenance) -> Self {
+        Self {
+            value,
+            provenance,
+            conflicting_hints: false,
+        }
+    }
+}
+
+/// Board metadata selected independently of the console form factor.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BoardProfile {
+    pub mapper: Resolved<u16>,
+    pub submapper: Resolved<u8>,
+    pub mirroring: Resolved<Nametables>,
+    pub prg_ram_bytes: Resolved<usize>,
+    pub prg_nvram_bytes: Resolved<usize>,
+    pub chr_ram_bytes: Resolved<usize>,
+    pub chr_nvram_bytes: Resolved<usize>,
+    pub battery: Resolved<bool>,
+    pub bus_conflicts: Resolved<bool>,
+    pub expansion_audio: Resolved<bool>,
+    pub default_expansion_device: Resolved<u8>,
+}
+
+/// Warnings that do not prevent profile resolution.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Diagnostic {
+    DirtyINesHeader,
+    TrailingBytes { count: usize },
+    UnsupportedPeripheral { code: u8, provenance: Provenance },
+    UnconfirmedPrgBattery,
+}
+
+/// Typed refusal of console classes that require a different machine.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum UnsupportedConsole {
+    VsSystem {
+        ppu: Option<u8>,
+        hardware: Option<u8>,
+    },
+    PlayChoice10,
+    Extended(u8),
+}
+
+/// Incompatible board or runtime geometry.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GeometryError {
+    HeaderlessLength,
+    PrgRom { bytes: usize },
+    ChrRom { bytes: usize },
+    PrgMemory { ram: usize, nvram: usize },
+    ChrMemory { ram: usize, nvram: usize },
+    Mirroring(Nametables),
+    Trainer,
+    BusConflicts,
+}
+
+/// A staged loader refusal suitable for scan diagnostics and retry UI.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum LoadError {
+    InvalidImage(ImageError),
+    ForeignUnidentified,
+    InvalidCorrection(TableError),
+    UnsupportedConsole(UnsupportedConsole),
+    UnsupportedBoard { mapper: u16, submapper: u8 },
+    UnsupportedUnifBoard(String),
+    UnsupportedSubmapper { mapper: u16, submapper: u8 },
+    UnsupportedMiscRoms { count: u8 },
+    Geometry(GeometryError),
+    Nrom(NromLoadError),
+}
+
+impl fmt::Display for LoadError {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidImage(error) => fmt::Display::fmt(error, out),
+            Self::ForeignUnidentified => out.write_str("unrecognized NES cartridge payload"),
+            Self::UnsupportedConsole(UnsupportedConsole::VsSystem { .. }) => {
+                out.write_str("Nintendo Vs. System is unsupported (#315)")
+            }
+            Self::UnsupportedConsole(UnsupportedConsole::PlayChoice10) => {
+                out.write_str("Nintendo PlayChoice-10 is unsupported (#316)")
+            }
+            Self::Nrom(error) => fmt::Display::fmt(error, out),
+            other => write!(out, "NES cartridge refused: {other:?}"),
+        }
+    }
+}
+
+impl core::error::Error for LoadError {}
+
+/// A cartridge profile or an explicit route to another loader.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Load<'a> {
+    Cartridge(Box<ResolvedCartridge<'a>>),
+    Other(OtherMedia),
+}
+
+/// Validated input and selected hardware. Bytes remain borrowed from the input.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ResolvedCartridge<'a> {
+    pub container: NesContainer,
+    pub header: Option<Header<'a>>,
+    pub header_fields: HardwareFields,
+    pub explicit: HardwareFields,
+    pub corrections: Matches<'static>,
+    pub payload_sha256: [u8; 32],
+    pub container_sha256: [u8; 32],
+    pub chips: RomChips<'a>,
+    pub trainer: &'a [u8],
+    pub timing: Resolved<Timing>,
+    pub effective_timing: Resolved<Timing>,
+    pub console: Resolved<Console>,
+    pub board: BoardProfile,
+    pub diagnostics: Vec<Diagnostic>,
+    battery_ram: Option<BatteryRam>,
+}
+
+impl ResolvedCartridge<'_> {
+    /// Confirmed non-volatile PRG-RAM geometry, when available.
+    #[must_use]
+    pub const fn battery_ram(&self) -> Option<BatteryRam> {
+        self.battery_ram
+    }
+
+    /// Whether a higher-priority field overrode incompatible metadata.
+    #[must_use]
+    pub const fn conflicting_hints(&self) -> bool {
+        let board = &self.board;
+        self.timing.conflicting_hints
+            || self.console.conflicting_hints
+            || board.mapper.conflicting_hints
+            || board.submapper.conflicting_hints
+            || board.mirroring.conflicting_hints
+            || board.prg_ram_bytes.conflicting_hints
+            || board.prg_nvram_bytes.conflicting_hints
+            || board.chr_ram_bytes.conflicting_hints
+            || board.chr_nvram_bytes.conflicting_hints
+            || board.battery.conflicting_hints
+            || board.bus_conflicts.conflicting_hints
+            || board.expansion_audio.conflicting_hints
+            || board.default_expansion_device.conflicting_hints
+    }
+
+    /// Materialize a Core1 NROM board through its existing validated constructor.
+    /// The temporary envelope expresses the resolved wiring around unchanged ROM chips.
+    ///
+    /// # Errors
+    /// Rejects geometry or wiring the existing NROM board cannot represent.
+    pub fn to_nrom(&self) -> Result<NromBoard, LoadError> {
+        let mapper = self.board.mapper.value;
+        let submapper = self.board.submapper.value;
+        if mapper != 0 {
+            return Err(LoadError::UnsupportedBoard { mapper, submapper });
+        }
+        if submapper != 0 {
+            return Err(LoadError::UnsupportedSubmapper { mapper, submapper });
+        }
+        validate_nrom(&self.board, &self.chips)?;
+        if !self.trainer.is_empty() {
+            return Err(LoadError::Geometry(GeometryError::Trainer));
+        }
+        let mut header = [0; 16];
+        header[..4].copy_from_slice(b"NES\x1a");
+        header[4] = if self.chips.prg_len() == 16 * KIB {
+            1
+        } else {
+            2
+        };
+        header[5] = u8::from(self.chips.chr_len() != 0);
+        header[6] = match self.board.mirroring.value {
+            Nametables::Fixed(Mirroring::Horizontal) => 0,
+            Nametables::Fixed(Mirroring::Vertical) => 1,
+            Nametables::Fixed(Mirroring::FourScreen) => 8,
+            other => return Err(LoadError::Geometry(GeometryError::Mirroring(other))),
+        } | (u8::from(self.board.prg_nvram_bytes.value != 0) << 1);
+        header[7] = 8;
+        header[10] = nrom_ram_shift(self.board.prg_ram_bytes.value)
+            | (nrom_ram_shift(self.board.prg_nvram_bytes.value) << 4);
+        header[11] = nrom_ram_shift(self.board.chr_ram_bytes.value);
+        let mut image = Vec::from(header);
+        for chip in self.chips.prg.iter().chain(&self.chips.chr) {
+            image.extend_from_slice(chip);
+        }
+        NromBoard::from_ines(&image, NromPrgRamPolicy::HeaderOnly).map_err(LoadError::Nrom)
+    }
+}
+
+const fn nrom_ram_shift(bytes: usize) -> u8 {
+    match bytes {
+        2048 => 5,
+        4096 => 6,
+        8192 => 7,
+        _ => 0,
+    }
+}
+
+/// Resolve a byte buffer using the production correction table.
+///
+/// # Errors
+/// Returns a typed invalid image, unsupported hardware, or unmatched headerless image.
+pub fn load<'a>(bytes: &'a [u8], explicit: &HardwareFields) -> Result<Load<'a>, LoadError> {
+    load_with_table(bytes, explicit, corrections::TABLE)
+}
+
+pub(super) fn load_with_table<'a>(
+    bytes: &'a [u8],
+    explicit: &HardwareFields,
+    table: &'static [Correction],
+) -> Result<Load<'a>, LoadError> {
+    let input = match container::parse(bytes).map_err(LoadError::InvalidImage)? {
+        Container::Other(route) => return Ok(Load::Other(route)),
+        Container::Cartridge(image) => Parsed::from_cartridge(*image, table)?,
+        Container::Headerless(raw) => Parsed::from_headerless(raw, table)?,
+    };
+    resolve(input, explicit, Sha256::digest(bytes).into())
+        .map(|cart| Load::Cartridge(Box::new(cart)))
+}
+
+struct Parsed<'a> {
+    container: NesContainer,
+    header: Option<Header<'a>>,
+    fields: HardwareFields,
+    matches: Matches<'static>,
+    digest: [u8; 32],
+    chips: RomChips<'a>,
+    trainer: &'a [u8],
+    diagnostics: Vec<Diagnostic>,
+}
+
+impl<'a> Parsed<'a> {
+    fn from_cartridge(
+        image: container::CartridgeImage<'a>,
+        table: &'static [Correction],
+    ) -> Result<Self, LoadError> {
+        validate_console(image.class)?;
+        if image.misc_rom_count != 0 {
+            return Err(LoadError::UnsupportedMiscRoms {
+                count: image.misc_rom_count,
+            });
+        }
+        let mut diagnostics = Vec::new();
+        if !image.tail.is_empty() {
+            diagnostics.push(Diagnostic::TrailingBytes {
+                count: image.tail.len(),
+            });
+        }
+        let container = match image.header {
+            Header::Ines1 { dirty, .. } => {
+                if dirty {
+                    diagnostics.push(Diagnostic::DirtyINesHeader);
+                }
+                NesContainer::Ines1
+            }
+            Header::Nes2 { .. } => NesContainer::Nes2,
+            Header::Unif(_) => NesContainer::Unif,
+        };
+        let digest = corrections::payload_sha256(&image.chips);
+        let matches = corrections::lookup(table, digest).map_err(LoadError::InvalidCorrection)?;
+        Ok(Self {
+            container,
+            header: Some(image.header),
+            fields: image.fields,
+            matches,
+            digest,
+            chips: image.chips,
+            trainer: image.trainer,
+            diagnostics,
+        })
+    }
+
+    fn from_headerless(raw: &'a [u8], table: &'static [Correction]) -> Result<Self, LoadError> {
+        let digest = Sha256::digest(raw).into();
+        let matches = corrections::lookup(table, digest).map_err(LoadError::InvalidCorrection)?;
+        let layout = matches
+            .board
+            .and_then(|row| row.headerless)
+            .ok_or(LoadError::ForeignUnidentified)?;
+        if layout.prg_bytes.checked_add(layout.chr_bytes) != Some(raw.len()) {
+            return Err(LoadError::Geometry(GeometryError::HeaderlessLength));
+        }
+        let (prg, chr) = raw.split_at(layout.prg_bytes);
+        Ok(Self {
+            container: NesContainer::Headerless,
+            header: None,
+            fields: HardwareFields::default(),
+            matches,
+            digest,
+            chips: RomChips {
+                prg: alloc::vec![prg],
+                chr: if chr.is_empty() {
+                    Vec::new()
+                } else {
+                    alloc::vec![chr]
+                },
+            },
+            trainer: &[],
+            diagnostics: Vec::new(),
+        })
+    }
+}
+
+fn validate_console(class: ConsoleClass) -> Result<(), LoadError> {
+    let unsupported = match class {
+        ConsoleClass::Regular => return Ok(()),
+        ConsoleClass::VsSystem { ppu, hardware } => UnsupportedConsole::VsSystem { ppu, hardware },
+        ConsoleClass::PlayChoice10 => UnsupportedConsole::PlayChoice10,
+        ConsoleClass::Extended(code) => UnsupportedConsole::Extended(code),
+    };
+    Err(LoadError::UnsupportedConsole(unsupported))
+}
+
+struct Inputs<'a> {
+    explicit: &'a HardwareFields,
+    matches: Matches<'static>,
+    header: &'a HardwareFields,
+    source: Provenance,
+}
+
+impl Inputs<'_> {
+    fn pick<T: Copy + Eq>(
+        &self,
+        field: impl Fn(&HardwareFields) -> Option<T>,
+        fallback: Resolved<T>,
+        header_source: Provenance,
+    ) -> Resolved<T> {
+        let values = [
+            field(self.explicit).map(|value| Resolved::new(value, Provenance::Explicit)),
+            self.matches.board.and_then(|row| {
+                field(&row.fields).map(|value| {
+                    Resolved::new(
+                        value,
+                        Provenance::HashVerified {
+                            issue: row.tracking_issue,
+                        },
+                    )
+                })
+            }),
+            self.matches.compatibility.and_then(|row| {
+                field(&row.fields).map(|value| {
+                    Resolved::new(
+                        value,
+                        Provenance::CompatibilityException {
+                            issue: row.tracking_issue,
+                        },
+                    )
+                })
+            }),
+            field(self.header).map(|value| Resolved::new(value, header_source)),
+        ];
+        let mut candidates = values.into_iter().flatten();
+        let mut selected = candidates.next().unwrap_or(fallback);
+        selected.conflicting_hints = candidates.any(|candidate| candidate.value != selected.value);
+        selected
+    }
+
+    fn field<T: Copy + Eq>(
+        &self,
+        field: impl Fn(&HardwareFields) -> Option<T>,
+        fallback: T,
+    ) -> Resolved<T> {
+        self.pick(
+            field,
+            Resolved::new(fallback, Provenance::Default),
+            self.source,
+        )
+    }
+}
+
+fn resolve<'a>(
+    mut input: Parsed<'a>,
+    explicit: &HardwareFields,
+    container_sha256: [u8; 32],
+) -> Result<ResolvedCartridge<'a>, LoadError> {
+    let source = match input.container {
+        NesContainer::Ines1 => Provenance::Ines1Header,
+        NesContainer::Nes2 => Provenance::Nes2Header,
+        NesContainer::Unif => Provenance::UnifBoard,
+        NesContainer::Headerless => Provenance::Default,
+    };
+    let mut fields = input.fields;
+    if let Some(Header::Unif(unif)) = &input.header {
+        unif_board(unif.board_name, &mut fields);
+    }
+    fields.console = fields
+        .console
+        .or_else(|| fields.default_expansion_device.and_then(device_console));
+    // iNES uses one size byte for the PRG memory selected by the battery flag.
+    if input.container == NesContainer::Ines1 && fields.battery == Some(true) {
+        fields.prg_nvram_bytes = fields.prg_ram_bytes.take();
+    }
+    let inputs = Inputs {
+        explicit,
+        matches: input.matches,
+        header: &fields,
+        source,
+    };
+    let timing = inputs.pick(
+        |f| f.timing,
+        Resolved::new(Timing::Ntsc, Provenance::Default),
+        legacy(source, Inference::LegacyHeader),
+    );
+    let effective_timing = if timing.value == Timing::MultiRegion {
+        Resolved::new(
+            Timing::Ntsc,
+            Provenance::Inferred(Inference::MultiRegionNtsc),
+        )
+    } else {
+        timing
+    };
+    let board = resolve_board(&inputs, &input)?;
+    let console = inputs.pick(
+        |f| f.console,
+        default_console(effective_timing.value, board.expansion_audio.value),
+        source,
+    );
+    if board.default_expansion_device.value > 1 {
+        input.diagnostics.push(Diagnostic::UnsupportedPeripheral {
+            code: board.default_expansion_device.value,
+            provenance: board.default_expansion_device.provenance,
+        });
+    }
+    let battery_ram = battery_region(&board, input.digest);
+    if board.battery.value && battery_ram.is_none() && board.chr_nvram_bytes.value == 0 {
+        input.diagnostics.push(Diagnostic::UnconfirmedPrgBattery);
+    }
+    Ok(ResolvedCartridge {
+        container: input.container,
+        header: input.header,
+        header_fields: fields,
+        explicit: *explicit,
+        corrections: input.matches,
+        payload_sha256: input.digest,
+        container_sha256,
+        chips: input.chips,
+        trainer: input.trainer,
+        timing,
+        effective_timing,
+        console,
+        board,
+        diagnostics: input.diagnostics,
+        battery_ram,
+    })
+}
+
+fn device_console(device: u8) -> Option<Console> {
+    match device {
+        0x02 | 0x0b | 0x0c | 0x0f => Some(Console::Nes),
+        0x03 | 0x0d | 0x0e | 0x10 | 0x12..=0x17 | 0x20 | 0x21 | 0x23 => Some(Console::Famicom),
+        _ => None,
+    }
+}
+
+fn default_console(timing: Timing, expansion_audio: bool) -> Resolved<Console> {
+    match timing {
+        Timing::Dendy => Resolved::new(Console::Famicom, Provenance::Default),
+        Timing::Pal => Resolved::new(Console::Nes, Provenance::Default),
+        _ => Resolved::new(
+            if expansion_audio {
+                Console::Famicom
+            } else {
+                Console::Nes
+            },
+            Provenance::Inferred(Inference::AmbiguousNtscConsole),
+        ),
+    }
+}
+
+const fn legacy(source: Provenance, inference: Inference) -> Provenance {
+    if matches!(source, Provenance::Ines1Header) {
+        Provenance::Inferred(inference)
+    } else {
+        source
+    }
+}
+
+fn resolve_board(inputs: &Inputs<'_>, input: &Parsed<'_>) -> Result<BoardProfile, LoadError> {
+    let mapper = inputs.pick(
+        |f| f.mapper,
+        Resolved::new(u16::MAX, Provenance::Default),
+        legacy(inputs.source, Inference::LegacyBoard),
+    );
+    if mapper.provenance == Provenance::Default
+        && let Some(Header::Unif(header)) = &input.header
+    {
+        return Err(LoadError::UnsupportedUnifBoard(String::from(
+            header.board_name,
+        )));
+    }
+    let mut submapper = inputs.pick(
+        |f| f.submapper,
+        Resolved::new(
+            0,
+            if input.container == NesContainer::Ines1 {
+                Provenance::Inferred(Inference::LegacyBoard)
+            } else {
+                Provenance::Default
+            },
+        ),
+        inputs.source,
+    );
+    if mapper.value == 34 && submapper.value == 0 {
+        submapper.value = if input.chips.chr_len() == 0 { 2 } else { 1 };
+        submapper.provenance = Provenance::Inferred(Inference::SubmapperZero);
+    }
+    if submapper.value == 0
+        && matches!(mapper.value, 21 | 23 | 25)
+        && matches!(submapper.provenance, Provenance::Nes2Header)
+    {
+        submapper.provenance = Provenance::Inferred(Inference::SubmapperZero);
+    }
+    validate_mapper(mapper.value, submapper.value)?;
+    let cap = memory_aperture(mapper.value, submapper.value);
+    let inferred_ram = |bytes| {
+        Resolved::new(
+            bytes,
+            if bytes == 0 {
+                Provenance::Default
+            } else {
+                Provenance::Inferred(Inference::LegacyRam)
+            },
+        )
+    };
+    let legacy_prg = if input.container == NesContainer::Ines1
+        && cap.is_some()
+        && (matches!(mapper.value, 1 | 4 | 9 | 10 | 69)
+            || (mapper.value, submapper.value) == (34, 1))
+    {
+        8 * KIB
+    } else {
+        0
+    };
+    let legacy_chr = if matches!(input.container, NesContainer::Ines1 | NesContainer::Unif)
+        && input.chips.chr_len() == 0
+    {
+        8 * KIB
+    } else {
+        0
+    };
+    let battery = inputs.field(|f| f.battery, false);
+    let prg_nvram_bytes = inputs.field(|f| f.prg_nvram_bytes, 0);
+    let board = BoardProfile {
+        mapper,
+        submapper,
+        battery,
+        prg_nvram_bytes,
+        mirroring: inputs.field(
+            |f| f.mirroring,
+            default_mirroring(mapper.value, submapper.value),
+        ),
+        prg_ram_bytes: inputs.pick(
+            |f| f.prg_ram_bytes,
+            inferred_ram(if prg_nvram_bytes.value == 0 {
+                legacy_prg
+            } else {
+                0
+            }),
+            inputs.source,
+        ),
+        chr_ram_bytes: inputs.pick(|f| f.chr_ram_bytes, inferred_ram(legacy_chr), inputs.source),
+        chr_nvram_bytes: inputs.field(|f| f.chr_nvram_bytes, 0),
+        bus_conflicts: inputs.pick(
+            |f| f.bus_conflicts,
+            default_bus_conflicts(mapper.value, submapper),
+            inputs.source,
+        ),
+        expansion_audio: inputs.field(|f| f.expansion_audio, false),
+        default_expansion_device: inputs.field(|f| f.default_expansion_device, 0),
+    };
+    validate_geometry(&board, &input.chips, input.trainer, cap)?;
+    Ok(board)
+}
+
+fn default_bus_conflicts(mapper: u16, submapper: Resolved<u8>) -> Resolved<bool> {
+    if !matches!(mapper, 2 | 3 | 7 | 11 | 34 | 66) || (mapper == 34 && submapper.value == 1) {
+        return Resolved::new(false, Provenance::Default);
+    }
+    match submapper.value {
+        1 => Resolved::new(false, submapper.provenance),
+        2 => Resolved::new(true, submapper.provenance),
+        _ => Resolved::new(mapper == 11, Provenance::Inferred(Inference::SubmapperZero)),
+    }
+}
+
+const fn default_mirroring(mapper: u16, submapper: u8) -> Nametables {
+    if matches!(
+        (mapper, submapper),
+        (1 | 4 | 7 | 9 | 10 | 21 | 22 | 23 | 25 | 69, _) | (71, 1)
+    ) {
+        Nametables::MapperControlled
+    } else {
+        Nametables::Fixed(Mirroring::Horizontal)
+    }
+}
+
+fn validate_mapper(mapper: u16, submapper: u8) -> Result<(), LoadError> {
+    let supported = match mapper {
+        0 | 9 | 10 | 22 | 69 | 206 => submapper == 0,
+        1 => matches!(submapper, 0 | 5),
+        2 | 3 | 7 | 11 | 21 | 34 | 66 => submapper <= 2,
+        4 => matches!(submapper, 0 | 1 | 3 | 4),
+        23 | 25 => submapper <= 3,
+        71 => submapper <= 1,
+        _ => return Err(LoadError::UnsupportedBoard { mapper, submapper }),
+    };
+    if !supported {
+        return Err(LoadError::UnsupportedSubmapper { mapper, submapper });
+    }
+    Ok(())
+}
+
+fn unif_board(name: &str, fields: &mut HardwareFields) {
+    let (mapper, submapper, audio) = match name {
+        "NES-HKROM" => (4, 1, None),
+        "NES-SEROM" | "NES-SHROM" | "NES-SH1ROM" => (1, 5, None),
+        "NES-TKSROM" | "NES-TLSROM" => (118, 0, None),
+        "NES-TQROM" => (119, 0, None),
+        "CAMERICA-BF9097" => (71, 1, None),
+        "AVE-NINA-001" => (34, 1, None),
+        "NES-BNROM" => (34, 2, None),
+        "SUNSOFT-5B" => (69, 0, Some(true)),
+        "SUNSOFT-FME-7" => (69, 0, Some(false)),
+        _ => {
+            let board = ["NES-", "HVC-", "UNL-", "BTL-", "BMC-"]
+                .into_iter()
+                .find_map(|prefix| name.strip_prefix(prefix))
+                .unwrap_or(name);
+            let Some((mapper, submapper)) = canonical_unif_board(board) else {
+                return;
+            };
+            (mapper, submapper, None)
+        }
+    };
+    fields.mapper = Some(mapper);
+    fields.submapper = Some(submapper);
+    fields.expansion_audio = audio;
+    if name.starts_with("HVC-") {
+        fields.console = Some(Console::Famicom);
+    }
+    // Only MAPR variants with positively specified memory layouts imply save RAM.
+    let board = name
+        .strip_prefix("NES-")
+        .or_else(|| name.strip_prefix("HVC-"))
+        .unwrap_or(name);
+    let prg_ram = match board {
+        "SNROM" | "SUROM" | "PEEOROM" | "FJROM" | "FKROM" => 8 * KIB,
+        "SXROM" => 32 * KIB,
+        "SOROM" => 16 * KIB,
+        _ => return,
+    };
+    match (board, fields.battery) {
+        ("SOROM", Some(true)) => {
+            fields.prg_ram_bytes = Some(8 * KIB);
+            fields.prg_nvram_bytes = Some(8 * KIB);
+        }
+        (_, Some(true)) | ("FKROM", None) => fields.prg_nvram_bytes = Some(prg_ram),
+        _ => fields.prg_ram_bytes = Some(prg_ram),
+    }
+}
+
+fn canonical_unif_board(board: &str) -> Option<(u16, u8)> {
+    Some(match board {
+        "NROM" | "NROM-128" | "NROM-256" | "RROM" => (0, 0),
+        "SEROM" | "SHROM" | "SH1ROM" => (1, 5),
+        "SAROM" | "SBROM" | "SCROM" | "SC1ROM" | "SFROM" | "SF1ROM" | "SFEXPROM" | "SGROM"
+        | "SIROM" | "SJROM" | "SKROM" | "SLROM" | "SL1ROM" | "SL2ROM" | "SL3ROM" | "SLRROM"
+        | "SMROM" | "SNROM" | "SOROM" | "SUROM" | "SXROM" => (1, 0),
+        "UNROM" | "UOROM" => (2, 0),
+        "CNROM" => (3, 0),
+        "TBROM" | "TCROM" | "TEROM" | "TFROM" | "TGROM" | "TKROM" | "TLROM" | "TL1ROM"
+        | "TL2ROM" | "TNROM" | "TR1ROM" | "TSROM" | "TVROM" => (4, 0),
+        "ANROM" | "AMROM" | "AOROM" => (7, 0),
+        "PNROM" | "PEEOROM" => (9, 0),
+        "FJROM" | "FKROM" => (10, 0),
+        "TKSROM" | "TLSROM" => (118, 0),
+        "TQROM" => (119, 0),
+        "MHROM" | "GNROM" => (66, 0),
+        "DRROM" | "DE1ROM" => (206, 0),
+        _ => return None,
+    })
+}
+
+// The decoded PRG-memory window and maximum populated bytes. MMC6 decodes its
+// own 1 KiB chip at $7000 with mirrors and separate protection halves.
+const fn memory_aperture(mapper: u16, submapper: u8) -> Option<(u16, u16, usize)> {
+    let capacity = match (mapper, submapper) {
+        (4, 1) => return Some((0x7000, 0x1000, KIB)),
+        (1, 0) => 32 * KIB,
+        (69, _) => 512 * KIB,
+        (0 | 4 | 9 | 10 | 21 | 22 | 23 | 25, _) | (34, 1) => 8 * KIB,
+        _ => return None,
+    };
+    Some((0x6000, 0x2000, capacity))
+}
+
+fn battery_region(board: &BoardProfile, payload_sha256: [u8; 32]) -> Option<BatteryRam> {
+    let bytes = board.prg_nvram_bytes.value;
+    let (aperture_start, aperture_bytes, _) =
+        memory_aperture(board.mapper.value, board.submapper.value)?;
+    (bytes != 0).then(|| {
+        BatteryRam::new(SaveKey {
+            payload_sha256,
+            mapper: board.mapper.value,
+            submapper: board.submapper.value,
+            aperture_start,
+            aperture_bytes,
+            bytes,
+        })
+    })
+}
+
+fn validate_geometry(
+    board: &BoardProfile,
+    chips: &RomChips<'_>,
+    trainer: &[u8],
+    aperture: Option<(u16, u16, usize)>,
+) -> Result<(), LoadError> {
+    let ram = board.prg_ram_bytes.value;
+    let nvram = board.prg_nvram_bytes.value;
+    if ram.saturating_add(nvram) > aperture.map_or(0, |(_, _, capacity)| capacity) {
+        return Err(LoadError::Geometry(GeometryError::PrgMemory { ram, nvram }));
+    }
+    if !trainer.is_empty() && ram.max(nvram) < trainer.len() {
+        return Err(LoadError::Geometry(GeometryError::Trainer));
+    }
+    let mapper = board.mapper.value;
+    let submapper = board.submapper.value;
+    if mapper == 0 {
+        return validate_nrom(board, chips);
+    }
+    let prg = chips.prg_len();
+    let (prg_min, prg_unit, prg_max) = match mapper {
+        1 if submapper == 5 => (32, 32, 32),
+        1 | 71 => (16, 16, 512),
+        2 => (16, 16, 4096),
+        3 => (16, 16, 32),
+        4 | 69 => (32, 8, 512),
+        7 => (32, 32, 512),
+        34 => (32, 32, if submapper == 1 { 64 } else { 8192 }),
+        9 => (32, 8, 128),
+        21 | 22 | 23 | 25 => (32, 8, 256),
+        10 => (32, 16, 256),
+        11 => (32, 32, 512),
+        66 => (32, 32, 128),
+        206 => (32, 8, 128),
+        _ => return Err(LoadError::UnsupportedBoard { mapper, submapper }),
+    };
+    if !(prg_min * KIB..=prg_max * KIB).contains(&prg) || !prg.is_multiple_of(prg_unit * KIB) {
+        return Err(LoadError::Geometry(GeometryError::PrgRom { bytes: prg }));
+    }
+    validate_chr(board, chips.chr_len())
+}
+
+fn validate_chr(board: &BoardProfile, chr: usize) -> Result<(), LoadError> {
+    let mapper = board.mapper.value;
+    let submapper = board.submapper.value;
+    let ram = board.chr_ram_bytes.value;
+    let nvram = board.chr_nvram_bytes.value;
+    let memory = ram.saturating_add(nvram);
+    let (unit, limit, required_rom) = match (mapper, submapper) {
+        (2, _) => (8, 8, false),
+        (7 | 71, _) | (34, 2) => (8, 0, false),
+        (3, _) => (8, 2048, true),
+        (11, _) => (8, 128, true),
+        (66, _) => (8, 32, true),
+        (9 | 10 | 34, _) => (4, 128, true),
+        (1, _) => (4, 128, false),
+        (206, _) => (1, 64, true),
+        (21 | 23 | 25, _) => (1, 512, false),
+        _ => (1, 256, false),
+    };
+    if chr > limit * KIB || !chr.is_multiple_of(unit * KIB) || (required_rom && chr == 0) {
+        return Err(LoadError::Geometry(GeometryError::ChrRom { bytes: chr }));
+    }
+    if (chr == 0 && memory < 8 * KIB)
+        || (chr != 0 && memory != 0)
+        || (limit <= 8 && memory > 8 * KIB)
+        || memory > 256 * KIB
+    {
+        return Err(LoadError::Geometry(GeometryError::ChrMemory { ram, nvram }));
+    }
+    Ok(())
+}
+
+fn validate_nrom(board: &BoardProfile, chips: &RomChips<'_>) -> Result<(), LoadError> {
+    let prg = chips.prg_len();
+    if !matches!(prg, 16_384 | 32_768) {
+        return Err(LoadError::Geometry(GeometryError::PrgRom { bytes: prg }));
+    }
+    let chr = chips.chr_len();
+    let ram = board.chr_ram_bytes.value;
+    let nvram = board.chr_nvram_bytes.value;
+    if !matches!(chr, 0 | 8192) {
+        return Err(LoadError::Geometry(GeometryError::ChrRom { bytes: chr }));
+    }
+    if nvram != 0 || ram != 8 * KIB - chr {
+        return Err(LoadError::Geometry(GeometryError::ChrMemory { ram, nvram }));
+    }
+    let ram = board.prg_ram_bytes.value;
+    let nvram = board.prg_nvram_bytes.value;
+    if !matches!(ram.max(nvram), 0 | 2048 | 4096 | 8192) || ram.min(nvram) != 0 {
+        return Err(LoadError::Geometry(GeometryError::PrgMemory { ram, nvram }));
+    }
+    let mirroring = board.mirroring.value;
+    if !matches!(
+        mirroring,
+        Nametables::Fixed(Mirroring::Horizontal | Mirroring::Vertical | Mirroring::FourScreen)
+    ) {
+        return Err(LoadError::Geometry(GeometryError::Mirroring(mirroring)));
+    }
+    if board.bus_conflicts.value {
+        return Err(LoadError::Geometry(GeometryError::BusConflicts));
+    }
+    Ok(())
+}

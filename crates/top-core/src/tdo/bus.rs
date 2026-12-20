@@ -7,13 +7,15 @@ use top_bus::{
     arm::{ArmEndian, extract_read},
 };
 use top_clio::{Clio, ClioReadOutcome, ClioWriteOutcome};
-use top_madam::{Madam, MadamBusRegion, abort, mctl};
+use top_madam::{Madam, MadamBusRegion, PbusBeat, abort, mctl};
 use top_state::{MemBlock, MemClass, MemId, Pod, StateError};
 use top_time::TdoTimebase;
 
 use super::{
     config::{TdoConfig, TdoFirmware},
-    xbus::{EmptyDrive, XbusFabric, XbusFault},
+    nvram::format_empty,
+    pbus_chain::TdoPbusState,
+    xbus::{DRIVE_BUF_KEY, DRIVE_BUF_LEN, DriveTiming, MeiDrive, TdoDisc, XbusFabric, XbusFault},
 };
 
 /// Fitted retail DRAM size (2 MiB, two 1 MiB sets).
@@ -35,6 +37,15 @@ pub const NVRAM_KEY: u8 = 18;
 
 const ANVIL_ROM2_ENABLE: u32 = 1 << 5;
 const CLIO_INT1_PBUS: u32 = 1 << 0;
+const CLIO_INT0_DEXINT: u32 = 1 << 29;
+const CLIO_EXP_EXPRST: u32 = 1 << 15;
+const CLIO_EXP_DMARST: u32 = 1 << 14;
+const MADAM_XBUS_CUR_ADDR: u32 = 0x0540;
+const MADAM_XBUS_CUR_LEN: u32 = 0x0544;
+const MADAM_XBUS_NEXT_ADDR: u32 = 0x0548;
+const MADAM_XBUS_NEXT_LEN: u32 = 0x054C;
+const MADAM_DMA_EXHAUSTED: u32 = 0xFFFF_FFFC;
+const DRIVE_PATH: [u8; 4] = [5, 1, 0, 0];
 
 /// Board-level decode, interrupt, reset, clock-frontier, and in-flight CPU
 /// cycle continuation (`TDOB` chunk, path `[0, 0, 0, 0]`).
@@ -98,6 +109,12 @@ pub struct TdoBoardState {
     pub reset_pending_arm: bool,
     #[id(26)]
     pub arm_reset_held: bool,
+    // The read phase of SWP holds the RAM port through the write grant.
+    #[id(27)]
+    pub(crate) arm_swap_locked: bool,
+    // Revisit a posted ARM request when the held DMA slot releases.
+    #[id(28)]
+    pub(crate) arm_retry_at: Option<u64>,
 }
 
 impl TdoBoardState {
@@ -131,6 +148,8 @@ impl TdoBoardState {
             in_flight_end: 0,
             reset_pending_arm: false,
             arm_reset_held: false,
+            arm_swap_locked: false,
+            arm_retry_at: None,
         }
     }
 
@@ -210,16 +229,31 @@ pub(crate) enum TdoTarget {
     Unclaimed = 7,
 }
 
+/// One committed 32-bit XBUS DMA beat for observation and watch hooks (ADR-0026 step 4).
+#[derive(Clone, Copy)]
+pub(crate) struct XbusDmaBeat {
+    pub(crate) seq: u32,
+    pub(crate) target: TdoTarget,
+    pub(crate) kind: CycleKind,
+    pub(crate) addr: u32,
+    pub(crate) word: u32,
+    pub(crate) status: CycleStatus,
+    pub(crate) grant: u64,
+    pub(crate) end: u64,
+}
+
 /// Complete board device and memory container driven by `TdoMachine`.
 pub(crate) struct TdoBus {
     pub(crate) board: TdoBoardState,
     pub(crate) dram: MemBlock,
     pub(crate) vram: MemBlock,
     pub(crate) nvram: MemBlock,
+    pub(crate) drive_buf: MemBlock,
     pub(crate) madam: Madam,
     pub(crate) clio: Clio,
     pub(crate) xbus: XbusFabric,
-    pub(crate) drive: EmptyDrive,
+    pub(crate) drive: MeiDrive,
+    pub(crate) pbus: TdoPbusState,
     pub(crate) firmware: TdoFirmware,
     pub(crate) config: TdoConfig,
     pub(crate) timebase: TdoTimebase,
@@ -230,10 +264,27 @@ pub(crate) struct TdoBus {
 
 impl TdoBus {
     #[must_use]
-    pub(crate) fn power_on(config: TdoConfig, firmware: TdoFirmware) -> Self {
+    pub(crate) fn power_on(
+        config: TdoConfig,
+        firmware: TdoFirmware,
+        disc: Option<TdoDisc>,
+    ) -> Self {
         let timebase = TdoTimebase::new(config.profile.standard());
         let (arm_p, bus_p) = config.multiplier.arm_bus_periods(timebase);
         let asic = config.profile.asic();
+        let mut nvram = MemBlock::new(
+            MemId {
+                path: [0; 4],
+                key: NVRAM_KEY,
+            },
+            MemClass::Durable,
+            NVRAM_LEN,
+        );
+        format_empty(&mut nvram);
+        let drive = match disc {
+            Some(mounted) => MeiDrive::power_on_with_disc(mounted),
+            None => MeiDrive::power_on(),
+        };
         Self {
             board: TdoBoardState::power_on(),
             dram: MemBlock::new(
@@ -252,24 +303,226 @@ impl TdoBus {
                 MemClass::Volatile,
                 VRAM_LEN,
             ),
-            nvram: MemBlock::new(
+            nvram,
+            drive_buf: MemBlock::new(
                 MemId {
-                    path: [0; 4],
-                    key: NVRAM_KEY,
+                    path: DRIVE_PATH,
+                    key: DRIVE_BUF_KEY,
                 },
-                MemClass::Durable,
-                NVRAM_LEN,
+                MemClass::Volatile,
+                DRIVE_BUF_LEN,
             ),
             madam: Madam::power_on(asic.madam_revision()),
             clio: Clio::power_on(asic.clio_revision(), config.profile.clio_standard()),
             xbus: XbusFabric::power_on(),
-            drive: EmptyDrive::power_on(),
+            drive,
+            pbus: TdoPbusState::power_on(),
             firmware,
             config,
             timebase,
             arm_period: u64::from(arm_p),
             bus_period: u64::from(bus_p),
             dot_period: u64::from(timebase.dot()),
+        }
+    }
+
+    #[must_use]
+    pub(crate) const fn drive_timing(&self, now: u64) -> DriveTiming {
+        DriveTiming {
+            now,
+            bus_period: self.bus_period,
+            timebase: self.timebase,
+        }
+    }
+
+    /// Disarms any XBUS-to-RAM DMA whose admitted generation no longer matches
+    /// the drive's live `media_generation`.
+    pub(crate) fn fence_xbus_dma(&mut self) {
+        if self
+            .xbus
+            .fence_generation(self.drive.peek_media_generation())
+        {
+            self.clio.set_xbus_dma_active(false);
+        }
+    }
+
+    /// Commits one granted 32-bit XBUS DMA beat due at `at` (ADR-0026 step 4).
+    pub(crate) fn step_xbus_dma(&mut self, at: u64) -> Option<XbusDmaBeat> {
+        let state = *self.xbus.state();
+        if !state.dma_armed || !state.dma_active {
+            return None;
+        }
+        let dev_sel = self.clio.xbus_dev_sel();
+        if !self.clio.dipir_allows_dma(dev_sel) {
+            return None;
+        }
+        if !state.dma_write
+            && self
+                .xbus
+                .fence_generation(self.drive.peek_media_generation())
+        {
+            self.clio.set_xbus_dma_active(false);
+            return None;
+        }
+        if at < state.dma_next_beat_at {
+            return None;
+        }
+
+        let Some((cur_addr, cur_len)) = self.prepare_xbus_dma_descriptor(state.dma_use_xfrcnt)
+        else {
+            return None;
+        };
+
+        let xfrcnt = self.clio.xbus_xfrcnt();
+        let max_bytes = if state.dma_use_xfrcnt {
+            usize::try_from(xfrcnt.min(4)).unwrap_or(4)
+        } else {
+            4
+        };
+        let phys_addr = cur_addr & 0x00FF_FFFC;
+        if phys_addr >= 0x0030_0000 {
+            self.clio.latch_badbits_priv();
+            self.xbus.disarm_dma();
+            self.clio.finish_xbus_dma();
+            return None;
+        }
+
+        let (target, kind, word, count) = if state.dma_write {
+            // Read-only MEI drive ignores DATA writes; RAM read still executes for bus observation.
+            let (tgt, w) = self.read_physical_ram_word(phys_addr);
+            (tgt, CycleKind::Read, w, max_bytes)
+        } else {
+            if (dev_sel & 0x0F) != 0 {
+                return None;
+            }
+            let timing = self.drive_timing(at);
+            let (bytes, taken) = self.drive.pop_dma_beat(
+                &self.drive_buf,
+                max_bytes,
+                state.dma_generation,
+                timing,
+            )?;
+            let tgt = self.write_physical_ram_bytes(phys_addr, &bytes[..taken]);
+            (tgt, CycleKind::Write, u32::from_be_bytes(bytes), taken)
+        };
+
+        let done = self.advance_xbus_dma_descriptors(
+            cur_addr,
+            cur_len,
+            state.dma_use_xfrcnt,
+            xfrcnt,
+            count,
+        );
+        let beat_b =
+            XbusFabric::dma_beat_b_ticks(self.clio.xbus_type0_4(), dev_sel, state.dma_write);
+        let next_at = at.saturating_add(beat_b.saturating_mul(self.bus_period));
+        let seq = self.xbus.advance_dma_beat(next_at);
+        if done {
+            self.complete_xbus_dma();
+        }
+        self.clio.set_exint(self.xbus.exint_asserted(&self.drive));
+
+        Some(XbusDmaBeat {
+            seq,
+            target,
+            kind,
+            addr: phys_addr,
+            word,
+            status: CycleStatus::Ok,
+            grant: at,
+            end: next_at,
+        })
+    }
+
+    fn prepare_xbus_dma_descriptor(&mut self, use_xfrcnt: bool) -> Option<(u32, u32)> {
+        if use_xfrcnt && self.clio.xbus_xfrcnt() == 0 {
+            self.complete_xbus_dma();
+            return None;
+        }
+        let cur_addr = self.madam.peek_word(MADAM_XBUS_CUR_ADDR);
+        let cur_len = self.madam.peek_word(MADAM_XBUS_CUR_LEN);
+        if cur_len != MADAM_DMA_EXHAUSTED {
+            return Some((cur_addr, cur_len));
+        }
+        let next_addr = self.madam.peek_word(MADAM_XBUS_NEXT_ADDR);
+        let next_len = self.madam.peek_word(MADAM_XBUS_NEXT_LEN);
+        if next_addr != 0 && next_len != MADAM_DMA_EXHAUSTED {
+            self.madam.write_word(MADAM_XBUS_CUR_ADDR, next_addr);
+            self.madam.write_word(MADAM_XBUS_CUR_LEN, next_len);
+            self.madam.write_word(MADAM_XBUS_NEXT_ADDR, 0);
+            self.madam
+                .write_word(MADAM_XBUS_NEXT_LEN, MADAM_DMA_EXHAUSTED);
+            return Some((next_addr, next_len));
+        }
+        self.complete_xbus_dma();
+        None
+    }
+
+    fn advance_xbus_dma_descriptors(
+        &mut self,
+        cur_addr: u32,
+        cur_len: u32,
+        use_xfrcnt: bool,
+        xfrcnt: u32,
+        count: usize,
+    ) -> bool {
+        let new_addr = cur_addr.wrapping_add(4);
+        let new_len = cur_len.wrapping_sub(4);
+        let eol = cur_len < 4;
+        let new_xfrcnt = if use_xfrcnt {
+            xfrcnt.saturating_sub(u32::try_from(count).unwrap_or(4))
+        } else {
+            xfrcnt
+        };
+        self.clio.set_xbus_xfrcnt(new_xfrcnt);
+        let xfr_done = use_xfrcnt && new_xfrcnt == 0;
+        let next_addr = self.madam.peek_word(MADAM_XBUS_NEXT_ADDR);
+        let next_len = self.madam.peek_word(MADAM_XBUS_NEXT_LEN);
+
+        if !xfr_done && eol && next_addr != 0 && next_len != MADAM_DMA_EXHAUSTED {
+            self.madam.write_word(MADAM_XBUS_CUR_ADDR, next_addr);
+            self.madam.write_word(MADAM_XBUS_CUR_LEN, next_len);
+            self.madam.write_word(MADAM_XBUS_NEXT_ADDR, 0);
+            self.madam
+                .write_word(MADAM_XBUS_NEXT_LEN, MADAM_DMA_EXHAUSTED);
+            false
+        } else {
+            self.madam.write_word(MADAM_XBUS_CUR_ADDR, new_addr);
+            self.madam.write_word(
+                MADAM_XBUS_CUR_LEN,
+                if eol { MADAM_DMA_EXHAUSTED } else { new_len },
+            );
+            xfr_done || eol
+        }
+    }
+
+    fn complete_xbus_dma(&mut self) {
+        self.xbus.disarm_dma();
+        self.clio.finish_xbus_dma();
+        self.clio.raise_int0(CLIO_INT0_DEXINT);
+    }
+
+    fn read_physical_ram_word(&self, phys_addr: u32) -> (TdoTarget, u32) {
+        if phys_addr < 0x0020_0000 {
+            (
+                TdoTarget::Dram,
+                read_be_word(self.dram.bytes(), phys_addr as usize),
+            )
+        } else {
+            (
+                TdoTarget::Vram,
+                read_be_word(self.vram.bytes(), (phys_addr - 0x0020_0000) as usize),
+            )
+        }
+    }
+
+    fn write_physical_ram_bytes(&mut self, phys_addr: u32, bytes: &[u8]) -> TdoTarget {
+        if phys_addr < 0x0020_0000 {
+            assert!(self.dram.write(phys_addr as usize, bytes));
+            TdoTarget::Dram
+        } else {
+            assert!(self.vram.write((phys_addr - 0x0020_0000) as usize, bytes));
+            TdoTarget::Vram
         }
     }
 
@@ -351,6 +604,30 @@ impl TdoBus {
             .map_or(0, |bank| read_be_word(bank, aligned))
     }
 
+    /// DMA uses the physical RAM port and cannot see the ARM reset overlay.
+    pub(super) fn exchange_pbus(&mut self, at: u64, beat: PbusBeat) -> u32 {
+        let send = match pbus_ram(beat.source) {
+            Some((TdoTarget::Dram, offset)) => read_be_word(self.dram.bytes(), offset),
+            Some((TdoTarget::Vram, offset)) => read_be_word(self.vram.bytes(), offset),
+            _ => u32::MAX,
+        };
+        let clock = u64::from(self.timebase.dspp());
+        let receive = self.pbus.exchange_word(at, clock, send, beat.complete);
+        match pbus_ram(beat.destination) {
+            Some((TdoTarget::Dram, offset)) => {
+                write_mem(&mut self.dram, offset, Size::Long, receive)
+            }
+            Some((TdoTarget::Vram, offset)) => {
+                write_mem(&mut self.vram, offset, Size::Long, receive)
+            }
+            _ => {}
+        }
+        if beat.complete {
+            self.clio.raise_int1(CLIO_INT1_PBUS);
+        }
+        receive
+    }
+
     /// Side-effect-free aligned big-endian word peek across the full 3DO map.
     ///
     /// Peeking CLIO `CmdStat`/`Data` returns CLIO's latched register view
@@ -419,11 +696,22 @@ impl TdoBus {
             let status = self.cpu_write(transfer);
             (0, status)
         } else {
-            self.cpu_read(transfer.size, transfer.addr, transfer.privileged)
+            self.cpu_read(
+                transfer.size,
+                transfer.addr,
+                transfer.privileged,
+                transfer.effect_tick,
+            )
         }
     }
 
-    fn cpu_read(&mut self, size: Size, addr: u32, privileged: bool) -> (u32, CycleStatus) {
+    fn cpu_read(
+        &mut self,
+        size: Size,
+        addr: u32,
+        privileged: bool,
+        effect_tick: u64,
+    ) -> (u32, CycleStatus) {
         let aligned = addr & !3;
         match aligned {
             0x0000_0000..=0x001F_FFFF => {
@@ -480,7 +768,14 @@ impl TdoBus {
                             self.madam.record_abort(abort::CLIOT);
                             return (0, CycleStatus::BusError);
                         }
-                        match self.xbus.cpu_read(&mut self.drive, op, dev_sel) {
+                        let timing = self.drive_timing(effect_tick);
+                        match self.xbus.cpu_read(
+                            &mut self.drive,
+                            &self.drive_buf,
+                            op,
+                            dev_sel,
+                            timing,
+                        ) {
                             Ok(byte) => {
                                 self.clio.set_exint(self.xbus.exint_asserted(&self.drive));
                                 (extract_be(u32::from(byte), size, addr), CycleStatus::Ok)
@@ -544,7 +839,7 @@ impl TdoBus {
             }
             0x0314_0000..=0x0317_FFFF => {
                 // 32 KiB NVRAM wired on D[7:0] (word lane or byte offset +3; ADR-0026).
-                if size == Size::Long || (addr & 3) == 3 {
+                if size != Size::Byte || (addr & 3) == 3 {
                     let idx = ((aligned >> 2) & 0x7FFF) as usize;
                     let byte = data.to_le_bytes()[0];
                     assert!(self.nvram.set(idx, byte));
@@ -578,10 +873,8 @@ impl TdoBus {
             return CycleStatus::BusError;
         }
         self.madam.write_word(offset, data);
-        if offset == 0x0008 && (data & mctl::PBUS_DMA) != 0 {
-            // CORE1 PBUS stub completion (full PBUS lands in #695).
-            self.madam.finish_pbus_stub();
-            self.clio.raise_int1(CLIO_INT1_PBUS);
+        if !self.madam.state().pbus_requested() {
+            self.pbus.close_frame();
         }
         self.update_video_setup_latch();
         CycleStatus::Ok
@@ -615,18 +908,22 @@ impl TdoBus {
                     self.madam.record_abort(abort::CLIOT);
                     return CycleStatus::BusError;
                 }
+                let timing = self.drive_timing(effect_tick);
                 if self
                     .xbus
-                    .cpu_write(&mut self.drive, op, dev_sel, effect_tick, self.bus_period)
+                    .cpu_write(&mut self.drive, op, dev_sel, timing)
                     .is_err()
                 {
                     self.madam.record_abort(abort::CLIOT);
                     return CycleStatus::BusError;
                 }
+                self.fence_xbus_dma();
                 self.clio.set_exint(self.xbus.exint_asserted(&self.drive));
             }
-            ClioWriteOutcome::Done
-            | ClioWriteOutcome::FifoInit(_)
+            ClioWriteOutcome::Done => {
+                self.handle_clio_xbus_control(offset, data, effect_tick);
+            }
+            ClioWriteOutcome::FifoInit(_)
             | ClioWriteOutcome::DsppReset(_)
             | ClioWriteOutcome::DsppSemaphore { .. }
             | ClioWriteOutcome::DsppMemWrite { .. }
@@ -635,6 +932,50 @@ impl TdoBus {
         }
         self.update_video_setup_latch();
         CycleStatus::Ok
+    }
+
+    fn handle_clio_xbus_control(&mut self, offset: u32, data: u32, effect_tick: u64) {
+        if offset == 0x0400 {
+            if (data & CLIO_EXP_EXPRST) != 0 {
+                self.xbus.soft_reset();
+                self.drive.bus_reset();
+                self.clio.finish_xbus_dma();
+                self.clio.set_exint(self.xbus.exint_asserted(&self.drive));
+                return;
+            }
+            if (data & CLIO_EXP_DMARST) != 0 {
+                self.xbus.disarm_dma();
+                self.clio.finish_xbus_dma();
+                return;
+            }
+        }
+        if matches!(offset, 0x0304 | 0x0308 | 0x0400 | 0x0404) {
+            self.sync_xbus_dma_arm(effect_tick);
+        }
+    }
+
+    fn sync_xbus_dma_arm(&mut self, effect_tick: u64) {
+        let requested = self.clio.xbus_dma_requested();
+        if requested && !self.xbus.state().dma_armed {
+            let dma_write = self.clio.xbus_dma_write();
+            let use_xfrcnt = self.clio.xbus_xfrcnt() > 0;
+            let beat_b = XbusFabric::dma_beat_b_ticks(
+                self.clio.xbus_type0_4(),
+                self.clio.xbus_dev_sel(),
+                dma_write,
+            );
+            let first_beat_at = effect_tick.saturating_add(beat_b.saturating_mul(self.bus_period));
+            self.xbus.arm_dma(
+                dma_write,
+                use_xfrcnt,
+                self.drive.peek_media_generation(),
+                first_beat_at,
+            );
+            self.clio.set_xbus_dma_active(true);
+        } else if !requested && self.xbus.state().dma_armed {
+            self.xbus.disarm_dma();
+            self.clio.set_xbus_dma_active(false);
+        }
     }
 
     /// Deterministic video-setup detection predicate (CORE1 acceptance gate):
@@ -649,6 +990,16 @@ impl TdoBus {
         if vdl_head || video_dma || (vint_set && clut_or_video) {
             self.board.video_setup_reached = true;
         }
+    }
+}
+
+// Unfitted addresses do not select RAM. Channel 8 fault details are U-1037.
+#[must_use]
+pub(super) const fn pbus_ram(addr: u32) -> Option<(TdoTarget, usize)> {
+    match addr {
+        0x0000_0000..=0x001F_FFFF => Some((TdoTarget::Dram, addr as usize)),
+        0x0020_0000..=0x002F_FFFF => Some((TdoTarget::Vram, (addr - 0x0020_0000) as usize)),
+        _ => None,
     }
 }
 

@@ -332,6 +332,8 @@ pub(super) struct Cartridge {
     pub(super) rom: Box<[u8]>,
     pub(super) sram: MemBlock,
     pub(super) mapper: Mapper,
+    /// Session-side Game Genie ROM read patches (never serialized).
+    pub(super) cheats: top_cheats::Patches,
 }
 
 impl Cartridge {
@@ -347,6 +349,7 @@ impl Cartridge {
                 sram,
             ),
             mapper,
+            cheats: top_cheats::Patches::new(),
         }
     }
 
@@ -392,7 +395,15 @@ impl Cartridge {
 
     pub(super) fn read(&self, address: u32) -> Option<u8> {
         match self.select(address)? {
-            Select::Rom(offset) => self.rom.get(offset).copied(),
+            Select::Rom(offset) => {
+                let byte = self.rom.get(offset).copied()?;
+                if !self.cheats.rom_is_empty()
+                    && let Some(patched) = self.cheats.rom_byte(address & 0xff_ffff, byte)
+                {
+                    return Some(patched);
+                }
+                Some(byte)
+            }
             Select::Sram(offset) => self.sram.bytes().get(offset).copied(),
         }
     }

@@ -241,6 +241,56 @@ impl System<Snes> {
     }
 
     #[must_use]
+    pub const fn snes_board(&self) -> Board {
+        self.machine.sys.board
+    }
+
+    #[must_use]
+    pub const fn snes_mapper(&self) -> Mapper {
+        self.machine.sys.cart.mapper
+    }
+
+    #[must_use]
+    pub const fn snes_media_digest(&self) -> [u8; 32] {
+        self.machine.sys.media_digest
+    }
+
+    #[must_use]
+    pub fn snes_rom_len(&self) -> usize {
+        self.machine.sys.cart.rom.len()
+    }
+
+    #[must_use]
+    pub fn snes_sram(&self) -> &[u8] {
+        self.machine.sys.cart.sram.bytes()
+    }
+
+    #[must_use]
+    pub const fn snes_power_on(&self) -> PowerOn {
+        self.machine.sys.power
+    }
+
+    #[must_use]
+    pub const fn snes_audio_index(&self) -> u64 {
+        self.machine.sys.state.mixer.index()
+    }
+
+    /// Seed durable battery SRAM before the first guest edge at cold power-on.
+    ///
+    /// # Errors
+    /// Refuses a non-power-on cut or a mismatched byte length.
+    pub fn snes_import_initial_sram(&mut self, bytes: &[u8]) -> Result<(), StateError> {
+        let m = &mut self.machine.sys;
+        if m.state.master != 0 || m.state.apu != 0 || bytes.len() != m.cart.sram.len() {
+            return Err(StateError::InvalidScalar);
+        }
+        if !bytes.is_empty() && !m.cart.sram.write(0, bytes) {
+            return Err(StateError::InvalidScalar);
+        }
+        Ok(())
+    }
+
+    #[must_use]
     pub const fn snes_state_identity(&self) -> ([u8; 16], u32, u64) {
         (
             self.machine.configuration_fingerprint(),
@@ -291,6 +341,22 @@ impl System<Snes> {
     ) -> Result<usize, Error> {
         let config = FileConfig::new(&self.machine.sys);
         config.with_identity(|identity| file::encode(&self.machine, identity, out, scratch))
+    }
+
+    /// Save a portable File image with opaque session chunks (`META`/`THMB`).
+    ///
+    /// # Errors
+    /// Refuses a short output, provisional state, invalid chunk keys or schema mismatch.
+    pub fn save_snes_file_with_session(
+        &self,
+        out: &mut [u8],
+        scratch: &mut Scratch<Machine>,
+        session: &[file::SessionChunk<'_>],
+    ) -> Result<usize, Error> {
+        let config = FileConfig::new(&self.machine.sys);
+        config.with_identity(|identity| {
+            file::encode_with_session(&self.machine, identity, out, scratch, session)
+        })
     }
 
     /// # Errors

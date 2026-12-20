@@ -1086,3 +1086,13 @@ pub mod expansion;
 pub mod fds;
 #[cfg(any(feature = "board-exceptions", feature = "identify"))]
 pub mod nrom;
+
+pub mod container;
+#[cfg(any(feature = "board-exceptions", feature = "identify"))]
+pub mod corrections;
+#[cfg(any(feature = "board-exceptions", feature = "identify"))]
+pub mod loader;
+#[cfg(all(test, any(feature = "board-exceptions", feature = "identify")))]
+mod loader_tests;
+#[cfg(any(feature = "board-exceptions", feature = "identify"))]
+pub mod save;

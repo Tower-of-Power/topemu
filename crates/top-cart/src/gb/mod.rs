@@ -436,6 +436,7 @@ impl MapperKind {
             Self::Mbc6
                 | Self::Mbc7
                 | Self::Mbc7Wide
+                | Self::Camera
                 | Self::Huc1
                 | Self::Huc3
                 | Self::Tama5
