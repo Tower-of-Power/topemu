@@ -214,6 +214,14 @@ impl LynxSession {
         self.system.cut()
     }
 
+    /// Borrow physical DRAM at a confirmed cut. Private run-ahead restores the
+    /// retained machine before returning to the caller.
+    #[must_use]
+    pub(crate) fn confirmed_lynx_ram(&self) -> Option<&[u8]> {
+        (!self.speculative && self.capture.is_none() && !self.incomplete)
+            .then(|| self.system.lynx_ram())
+    }
+
     #[must_use]
     pub const fn ticks_per_second() -> NonZeroU64 {
         HZ
