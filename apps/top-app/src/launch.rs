@@ -1228,7 +1228,7 @@ fn stage_bytes_with_key(
         };
         if a2600::looks_like_tape(&source, &bytes) {
             refusal.choose_system = false;
-            refusal.problem.summary = a2600::TAPE_ELSEWHERE.into();
+            refusal.problem.retext(a2600::TAPE_ELSEWHERE);
         }
         refusal
     })?;
@@ -1658,11 +1658,7 @@ fn stage_gg_seat(
 }
 
 fn seat_refusal(seat: top_session::GgSeat, mut refusal: Refusal) -> Refusal {
-    refusal.problem.summary = format!(
-        "{} could not start. {}",
-        seat_label(seat),
-        refusal.problem.summary
-    );
+    refusal.problem.for_seat(seat_label(seat));
     refusal
 }
 

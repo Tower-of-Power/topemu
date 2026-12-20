@@ -475,7 +475,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 self.import = None;
             }
             if let Some((source, _, problem)) = &self.disc_prompt {
-                let lines = [problem.summary.clone()];
+                let lines = [problem.message()];
                 disc_answer = match notice::ask(
                     ui,
                     &Message {
@@ -1004,30 +1004,37 @@ fn show_dialog(
     settings: &mut SettingsWindow,
 ) -> Option<DialogOutcome> {
     let shown = dialog.as_ref()?;
+    // Worded on every pass in the interface language (UX-B3); the detail
+    // stays as the program reported it.
+    let (title, lines) = shown.text();
     let missing = shown.missing_file.as_ref();
     let locate = missing.map(|_| crate::load_error::MissingFileAction::Locate.label());
     let remove = missing
         .filter(|missing| missing.in_library)
         .map(|_| crate::load_error::MissingFileAction::Remove.label());
+    let mega_cd = shown
+        .mega_cd_retry
+        .as_ref()
+        .map(|_| top_i18n::t!("error-action-start-mega-cd"));
+    let secondary = mega_cd
+        .clone()
+        .filter(|_| shown.cartridge_action.is_some())
+        .or(remove);
+    let action = shown
+        .cartridge_action
+        .as_ref()
+        .map(|(_, _, choice)| choice.label())
+        .or(mega_cd)
+        .or(locate);
     let answer = notice::ask(
         ui,
         &Message {
-            title: &shown.title,
-            lines: &shown.lines,
+            title: &title,
+            lines: &lines,
             detail: shown.detail.as_deref(),
-            secondary: shown
-                .mega_cd_retry
-                .as_ref()
-                .and(shown.cartridge_action.as_ref())
-                .map(|_| "Start as Mega CD")
-                .or(remove.as_deref()),
+            secondary: secondary.as_deref(),
             dismiss: None,
-            action: shown
-                .cartridge_action
-                .as_ref()
-                .map(|(_, _, choice)| choice.label())
-                .or(shown.mega_cd_retry.as_ref().map(|_| "Start as Mega CD"))
-                .or(locate.as_deref()),
+            action: action.as_deref(),
         },
     );
     match answer {

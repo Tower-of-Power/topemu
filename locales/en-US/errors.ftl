@@ -1,8 +1,156 @@
 # SPDX-License-Identifier: MPL-2.0
 ### Errors shown to the player. Keep the technical detail ($detail) as the
-### system reported it; translate only the sentence around it.
+### system reported it; translate only the sentence around it. Paths, file
+### formats and console names arrive as they are and stay so.
 
 # Context: Dialog line when a game file cannot be opened; $detail is the system's error text. Room: a paragraph.
 error-open-game = Could not open the game. { $detail }
 # Context: Dialog line when the settings file cannot be saved; $detail is the system's error text. Room: a paragraph.
 error-save-settings = Could not save the settings. { $detail }
+
+## Launch-failure dialog (UX-B3): its title, buttons and notes. The lines
+## below come from typed failures and are worded again on every frame, so
+## a language switch reaches an open dialog.
+
+# Context: Launch-failure dialog title; $game is the game's title. Room: one line.
+error-launch-title = “{ $game }” did not start
+# Context: Launch-failure dialog title when the library entry no longer names a game. Room: one line.
+error-launch-title-unknown = The game did not start
+# Context: Launch-failure dialog, note under the reason when the disc can be started as Mega CD instead. Room: one line.
+error-mega-cd-retry-note = Starting as Mega CD also saves it as the system for this disc or playlist.
+# Context: Launch-failure dialog button: start the refused disc as a Mega CD disc. Room: ~20 characters.
+error-action-start-mega-cd = Start as Mega CD
+# Context: Launch-failure dialog button: open the game's settings at its cartridge board menu. Room: ~28 characters.
+error-action-choose-board = Choose a cartridge board…
+# Context: Launch-failure dialog button: open the game's settings at its cartridge system menu. Room: ~28 characters.
+error-action-choose-system = Choose a cartridge system…
+# Context: Launch-failure dialog button: open the BIOS settings page. Room: ~24 characters.
+error-action-open-bios = Open BIOS settings
+# Context: Launch-failure line for one Game Gear of a linked pair; $seat is "Game Gear A" or "Game Gear B", $message the reason (already translated). Room: a paragraph.
+error-seat-could-not-start = { $seat } could not start. { $message }
+
+## Why a game did not start: the library, the loader's preparation and the
+## desktop's bookkeeping.
+
+# Context: Launch-failure reason: the library entry has no file any more. Room: a paragraph.
+error-not-in-library = This game is no longer in the library. Choose Refresh library, then open it again.
+# Context: Launch-failure reason: the background loader could not be started. Room: a paragraph.
+error-queue-failed = { -product-name } could not start loading this game. Open it again; if this keeps happening, restart { -product-name }.
+# Context: Launch-failure reason: the background loader crashed. Room: a paragraph.
+error-worker-stopped = This file could not be loaded: { -product-name } hit an internal error while reading it. Please report it with the diagnostic log.
+# Context: Launch-failure reason: a step before the start failed. $step selects it; $path is the disc description file for attach-disc. Room: a paragraph.
+error-launch-setup = { -product-name } could not { $step ->
+        [mega-cd-system] save Mega CD as this disc's system
+        [mega-cd-pairing] save the Mega CD pairing
+        [attach-disc] attach { $path }
+        [megasd-firmware] use this game's MegaSD firmware setting
+       *[mdplus-pack] save the MD+ pack choice
+    }, so the game was not started. Check that the game's files can be read and that { -product-name }'s settings folder can be written to, then try again.
+# Context: Launch-failure reason: settings changed during loading. Room: a paragraph.
+error-settings-changed = Settings changed while this game was loading, so it was not started. Open it again to start it with the new settings.
+# Context: Launch-failure reason: a data folder moved during loading. Room: a paragraph.
+error-data-folders-changed = A data folder changed while this game was loading, so it was not started. Open it again.
+# Context: Launch-failure reason when nothing more specific is known. Room: a paragraph.
+error-could-not-start = { -product-name } could not start this game.
+# Context: Launch-failure reason: the running game's save could not be written, so the new file was not opened; $folder is the save folder. Room: a paragraph.
+error-save-kept = The running game's progress could not be saved, so that game is still running and this file was not opened. Check that this folder can be written to, then open the file again: { $folder }
+
+## The file itself.
+
+# Context: Launch-failure reason: the file is gone (the dialog offers Locate file… and Remove from library). Room: a paragraph.
+error-file-missing = The file is no longer there. It may have been moved or renamed.
+# Context: Launch-failure reason: the system refuses to let the app read the file. Room: a paragraph.
+error-permission-denied = { -product-name } is not allowed to read this file. Check its permissions.
+# Context: Launch-failure reason: a folder was opened as a game. Room: a paragraph.
+error-folder = This is a folder. Add it to the library in Settings → Game list.
+# Context: Launch-failure reason: any other read failure. Room: a paragraph.
+error-unreadable = The file could not be read.
+# Context: Launch-failure reason: the file has no bytes. Room: a paragraph.
+error-empty-file = The file is empty. It may not have finished copying: copy it again.
+# Context: Launch-failure reason: the file is not a Mega Drive cartridge. Room: a paragraph.
+error-not-cartridge = This file is not a Mega Drive cartridge.
+# Context: Launch-failure reason: the file is a console's firmware (BIOS), not a game. Room: a paragraph.
+error-firmware-file = This file is console firmware.
+# Context: Launch-failure reason: an archive; $format is its format's name, such as ZIP or 7z. Room: a paragraph.
+error-archive = This is a { $format } archive. { -product-name } cannot open this format: extract the cartridge from it, then open that file.
+# Context: Launch-failure reason: a Mega CD disc opened alone. Room: a paragraph.
+error-mega-cd-disc = This is a Mega CD disc. Standalone Mega CD boot is unsupported. Open the companion cartridge to use a soundtrack.
+# Context: Launch-failure reason: a disc description file; $format is its type, such as cue or CHD. Room: a paragraph.
+error-disc-file = This is a disc file ({ $format }). Standalone Mega CD boot is unsupported. Open the companion cartridge to use a soundtrack.
+# Context: Launch-failure reason: a 32X cartridge opened as a Mega Drive one. Room: a paragraph.
+error-needs-32x = This cartridge requires the 32X adapter. Select automatic cartridge system detection.
+# Context: Launch-failure reason: another console's image; $system is that console's name. Room: a paragraph.
+error-other-system = This is a { $system } image. This build runs Mega Drive, 32X, Master System, Game Gear, SG-1000 and SC-3000 cartridges.
+# Context: Launch-failure reason: the cartridge fits two systems; $first and $second are their names. Room: a paragraph.
+error-ambiguous-family = The cartridge could be for { $first } or { $second }. Choose its cartridge system, then open it again.
+# Context: Launch-failure reason: no system recognises the cartridge. Room: a paragraph.
+error-unidentified = { -product-name } could not identify this cartridge. If you know which system it is for, choose its cartridge system and open it again.
+# Context: Launch-failure reason: the battery save file is the wrong size; $path is that file. Room: a paragraph.
+error-battery-size = The battery save does not fit this cartridge. Move { $path } aside to start without it.
+# Context: Launch-failure reason: the SVP internal ROM file chosen cannot be used; $path is that file. Room: a paragraph.
+error-svp-irom-file = The 2,048-byte SVP internal ROM at { $path } could not be used. Choose its file in Settings → BIOS.
+
+## The cartridge loader's refusals. $feature names what the header leaves
+## open: serial-eeprom, extended-mapper, known-unresolved or another board.
+
+# Context: Launch-failure reason: a ROM too large for the widest supported mapper. Room: a paragraph.
+error-board-wide-ssf-capacity = This ROM exceeds the 128 MiB capacity of the Wide SSF compatibility mapper.
+# Context: Launch-failure reason: a ROM larger than any board this build has. Room: a paragraph.
+error-board-large-image = This cartridge uses more than 32 MiB of ROM, beyond the default mappers. This build has no matching cartridge board, so it cannot start this game. Images this large are usually made for a flash cartridge's own mapper. Please report the file so that mapper can be added.
+# Context: Launch-failure reason: the cartridge needs a board this build lacks; $feature selects what it uses. Room: a paragraph.
+error-board-unsupported = This cartridge uses { $feature ->
+        [serial-eeprom] a serial EEPROM save chip (a T-5740 board)
+        [extended-mapper] an extended bank-switching mapper (SSF)
+        [large-image] more than 32 MiB of ROM, beyond the default mappers
+        [wide-ssf] more than 128 MiB of ROM
+       *[known-unresolved] a known unresolved board
+    }. This build has no matching cartridge board, so it cannot start this game.
+# Context: Launch-failure reason: the player must choose a board in the game's settings (a button opens them); $feature selects what the cartridge uses. Room: a paragraph.
+error-board-needs-profile = This cartridge uses { $feature ->
+        [serial-eeprom] a serial EEPROM save chip (a T-5740 board)
+        [large-image] more than 32 MiB of ROM, beyond the default mappers
+        [wide-ssf] more than 128 MiB of ROM
+        [known-unresolved] a known unresolved board
+       *[extended-mapper] an extended bank-switching mapper (SSF)
+    }, which its header does not fully describe, and the loader needs a board profile. Choose a cartridge board in this game's settings.
+# Context: Launch-failure reason: Virtua Racing's SVP internal ROM is needed. Room: a paragraph.
+error-svp-irom = This cartridge needs its 2,048-byte SVP internal ROM with the current settings. Choose the file in Settings → BIOS.
+# Context: Launch-failure reason: a damaged SMD or MDX copier image. Room: a paragraph.
+error-image-container = The file looks like a copier image (SMD or MDX), but its contents are damaged. Try another copy of the game.
+# Context: Launch-failure reason: one part of a split copier image. Room: a paragraph.
+error-image-part-chain = This is one part of a split copier image. This build opens a game only from a single file, so it cannot start split images: use a single-file copy of the game.
+# Context: Launch-failure reason: out of memory. Room: a paragraph.
+error-image-allocation = There was not enough memory to load this file.
+# Context: Launch-failure reason: the saved game does not fit the cartridge's save memory; $path is the save file. Room: a paragraph.
+error-save-length = The saved game for this cartridge does not fit its save memory, so the game was not started. To start without it, move this file elsewhere: { $path }
+# Context: Launch-failure reason: the chosen board is too small; $bytes and $capacity are byte counts written as plain digits. Room: a paragraph.
+error-image-too-large = This cartridge has { $bytes } bytes, but the selected board can address only { $capacity } bytes. Choose a larger board in this game's settings.
+# Context: Launch-failure reason: the chosen board needs a header that declares SRAM. The quoted text is the board's name in the board menu. Room: a paragraph.
+error-board-mismatch = The cartridge board does not fit this cartridge: "SRAM at the header's range" needs a header that declares SRAM. Choose another board in this game's settings.
+# Context: Launch-failure reason: the console profile has no cartridge slot. Room: a paragraph.
+error-no-native-interface = This console profile has no native Mega Drive cartridge interface.
+# Context: Launch-failure reason: the XBAND modem image is not the USA one. Room: a paragraph.
+error-xband-modem-image = The modem image must be XBAND (USA).
+# Context: Launch-failure reason: the game paired with XBAND uses an unsupported board. Room: a paragraph.
+error-xband-game-board = The game fitted to XBAND must use a supported linear Mega Drive board.
+# Context: Launch-failure reason: the emulated console could not be built from the settings. Room: a paragraph.
+error-machine-setup = The console could not be set up with the current settings. Check Settings → Machine and Input, or return them to their defaults.
+
+## 32X CD firmware. $slot is a BIOS slot's name as the BIOS page shows it.
+
+# Context: Launch-failure reason: a 32X CD firmware file is missing; $slot names it. Room: a paragraph.
+error-x32cd-firmware-missing = Choose { $slot } in Settings → BIOS.
+# Context: Launch-failure reason: the chosen 32X CD firmware file is unusable; $slot names it. Room: a paragraph.
+error-x32cd-firmware-invalid = 32X CD could not use the selected { $slot }. Check the file in Settings → BIOS.
+# Context: Launch-failure reason: the Japanese console board cannot run 32X CD at PAL. Room: a paragraph.
+error-x32cd-unsupported-board = The Japanese board requires NTSC for 32X CD. In Settings → Machine, choose NTSC or select the export board to keep PAL.
+# Context: Launch-failure reason: the Mega CD BIOS is for another region. $actual is the BIOS's region and $expected the console's: japan, usa or europe. Room: a paragraph.
+error-x32cd-region-mismatch = The Mega CD BIOS is for { $actual ->
+        [japan] Japan
+        [usa] USA
+       *[europe] Europe
+    }. Choose a BIOS for { $expected ->
+        [japan] Japan
+        [usa] USA
+       *[europe] Europe
+    } in Settings → BIOS.

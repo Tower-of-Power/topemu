@@ -165,3 +165,80 @@ settings-video-vsync-unsupported = This display driver did not accept VSync, so 
 
 # Context: Settings, per-system tab: fold header over purist and developer options (console board, firmware, DAC profile, per-channel mutes). Closed in the Player view. Room: ~28 characters.
 settings-show-advanced = Show advanced options
+
+## Option rows (UX-B3). Labels and choices live in options.ftl.
+
+# Context: Settings, quiet line under an option without help of its own: when a change takes effect. $timing is next-start, video-output or immediately. Room: one line.
+settings-option-timing = { $timing ->
+        [next-start] Applies at next start.
+        [video-output] Updates video output.
+       *[immediately] Applies immediately.
+    }
+# Context: Settings, quiet line under an option: $description says what it does (already translated, ends with a full stop), then when a change takes effect. $timing is next-start, video-output or immediately. Room: two lines.
+settings-option-help = { $timing ->
+        [next-start] { $description } Applies at next start.
+        [video-output] { $description } Updates video output.
+       *[immediately] { $description } Applies immediately.
+    }
+# Context: Settings, a game's option line when the game overrides it: $help is the line above, $value the global choice it replaces. Room: two lines.
+settings-option-help-global = { $help } Global: { $value }.
+# Context: Settings, note under an option whose saved value this build does not offer; $saved is the saved key as stored, $used the choice used instead. Room: one line.
+settings-saved-value-unavailable-used = Saved value “{ $saved }” is not available, so { $used } is used.
+# Context: Settings, note under an option whose saved value this build does not offer and nothing replaces; $saved is the saved key as stored. Room: one line.
+settings-saved-value-unavailable = Saved value “{ $saved }” is not available.
+# Context: Settings, an option's menu or switch when none of its choices is current. Room: ~16 characters.
+settings-value-unavailable = Unavailable
+# Context: Settings, controller menu: heading over devices that need an adapter or are for homebrew. Room: ~24 characters.
+settings-value-adapters = Homebrew / adapters
+
+## A game's Cartridge section and the Audio tab's Enhancements (UX-B3).
+
+# Context: Game settings, Cartridge section: label of the board menu. $kind is neogeo (an arcade board variant), a2600 (a bank-switching scheme) or cartridge. Room: ~20 characters.
+settings-cartridge-board-heading = { $kind ->
+        [neogeo] Board
+        [a2600] Cartridge scheme
+       *[cartridge] Cartridge board
+    }
+# Context: Game settings, Cartridge section: label of the menu that chooses which console a cartridge is for. Room: ~20 characters.
+settings-cartridge-system = Cartridge system
+# Context: Audio tab, heading over enhancement options such as Enhanced PSG. Room: ~20 characters.
+settings-enhancements-heading = Enhancements
+# Context: Audio tab, a game's Enhanced PSG check box: the global choice overrides it; $state is on or off. Room: ~28 characters.
+settings-enhanced-psg-global-override = { $state ->
+        [on] Global override: On
+       *[off] Global override: Off
+    }
+# Context: Audio tab, what the running game uses for Enhanced PSG; $state is on or off. Room: ~28 characters.
+settings-enhanced-psg-running = { $state ->
+        [on] Running game: On
+       *[off] Running game: Off
+    }
+# Context: Audio tab, global Enhanced PSG menu: each game keeps its own choice. Room: ~24 characters.
+settings-enhanced-psg-choice-game = Use game setting
+# Context: Audio tab, global Enhanced PSG menu: on for every game, whatever each one saved. Room: ~24 characters.
+settings-enhanced-psg-choice-on = On for all games
+# Context: Audio tab, global Enhanced PSG menu: off for every game, whatever each one saved. Room: ~24 characters.
+settings-enhanced-psg-choice-off = Off for all games
+# Context: Audio tab, help under Enhanced PSG. "Enhanced PSG" is a feature name. Room: two lines.
+settings-enhanced-psg-help = Give two tone channels synth voices and a short echo. This sound is not hardware-accurate. Applies at the next game start.
+
+## BIOS rows (UX-B3). Rows not listed here keep their English names.
+
+# Context: BIOS settings, quiet line under the heading. Room: one line.
+settings-bios-applies = Changes apply at the next start.
+# Context: BIOS settings row and launch-failure text: the Mega Drive TMSS boot ROM file. Room: ~32 characters.
+settings-bios-slot-tmss = Mega Drive TMSS boot ROM
+# Context: BIOS settings row and launch-failure text: the 32X 68000 BIOS file. Room: ~32 characters.
+settings-bios-slot-32x-68000 = 32X 68000 BIOS
+# Context: BIOS settings row and launch-failure text: the 32X master SH-2 BIOS file. Room: ~32 characters.
+settings-bios-slot-32x-master = 32X Master SH-2
+# Context: BIOS settings row and launch-failure text: the 32X slave SH-2 BIOS file. Room: ~32 characters.
+settings-bios-slot-32x-slave = 32X Slave SH-2
+# Context: BIOS settings row and launch-failure text: the Mega CD BIOS for USA consoles. Room: ~32 characters.
+settings-bios-slot-mega-cd-usa = Mega CD BIOS · USA
+# Context: BIOS settings row and launch-failure text: the Mega CD BIOS for European consoles. Room: ~32 characters.
+settings-bios-slot-mega-cd-europe = Mega CD BIOS · Europe
+# Context: BIOS settings row and launch-failure text: the Mega CD BIOS for Japanese consoles. Room: ~32 characters.
+settings-bios-slot-mega-cd-japan = Mega CD BIOS · Japan
+# Context: BIOS settings row and launch-failure text: Virtua Racing's SVP internal ROM file. Room: ~32 characters.
+settings-bios-slot-svp = SVP internal ROM
