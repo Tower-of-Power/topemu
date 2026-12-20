@@ -469,6 +469,12 @@ impl<B: GfxBackend> Runner<'_, B> {
             .map_err(|error| {
             io::Error::other(crate::load_error::family_problem(error).summary)
         })?;
+        if resolution.payload.family == top_content::Family::Lynx {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                top_session::UnsupportedCartridgeFamily(resolution.payload.family.label()),
+            ));
+        }
         if (adapter.is_some() || m92.is_some())
             && resolution.payload.family != top_content::Family::S32x
         {
@@ -803,6 +809,7 @@ impl<B: GfxBackend> Runner<'_, B> {
 
     /// Build a Mode 1 session first; only on success replace the running
     /// game. A failed media/BIOS launch leaves the existing session intact.
+    #[allow(clippy::too_many_lines)]
     fn open_cd(
         &mut self,
         rom_path: &Path,
