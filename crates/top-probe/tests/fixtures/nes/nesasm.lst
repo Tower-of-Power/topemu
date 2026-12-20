@@ -1,0 +1,8 @@
+#[1]   src/start.asm
+    1  00:C000            Reset:
+    2  00:C000 A9 01       lda #1
+    3  00:C002             .bank 1
+#[2]   src/other.asm
+    1  01:C000            Subroutine
+    2  01:C000 60          rts
+    3  02:0000 B0          .db $b0

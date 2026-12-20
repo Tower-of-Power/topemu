@@ -29,6 +29,39 @@ symbols beyond physical RAM (`$0000–$1FFF`) carry a note. Bank-window actions
 use the currently mapped bank. Values above `$FFFF` are visible in the list
 with their full value.
 
+# NES debugger symbols and source
+
+Place sidecars beside the cartridge image. For `game.nes`, the native session
+looks for these names through the host reader passed to
+`NesSession::nes_load_symbols`.
+
+| Sidecar | What it imports |
+| --- | --- |
+| `game.mlb` | Mesen and Mesen 2 labels and comments for CPU registers, internal RAM, PRG-ROM, work RAM, and save RAM |
+| `game.nes.ram.nl`, `game.nes.N.nl` | FCEUX NameLists with CPU RAM and register addresses, or a hexadecimal 16 KiB PRG page number in place of `N` |
+| `game.dbg` | ld65 `--dbgfile` v2 labels, scopes, and assembly and cc65 C lines |
+| `game.elf` or `game.nes.elf` | llvm-mos linked ELF32 names and uncompressed DWARF lines |
+| `game.lst` | asm6 or NESASM listing labels and locations |
+
+A missing sidecar is normal. The loader reports individual import errors and
+continues with the other files. The host resolves recorded source paths within
+the image directory. asm6 omits source filenames and line numbers, so its
+excerpt uses the listing itself. NESASM uses the source filenames and line
+numbers when the listing includes file markers.
+
+The debugger resolves PRG names and lines through the current physical mapping,
+so banks can use the same CPU address. Logical CPU names fill in when there is
+no applicable physical name. Address ranges and comments are available in
+the disassembly and symbol table. The source view can interleave the currently
+mapped instructions. Sidecar imports and queries use the session's immutable
+debugger view.
+
+Pass the original iNES header so that ld65 output offsets account for a trainer
+and Mesen cartridge RAM names use the image's RAM type. For NES 2.0 images with
+both kinds of cartridge RAM, the symbol table retains both address spaces for
+lookup by name. CPU-address projection of those cartridge RAM names requires
+a debugger view that distinguishes the two kinds of RAM.
+
 # Atari 2600 debugger symbols and source
 
 This page is part of the [Atari 2600 debugger guide](debug-atari-2600.md#names-and-source).

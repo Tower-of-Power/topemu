@@ -4,6 +4,7 @@
 use alloc::{
     boxed::Box,
     collections::{BTreeMap, VecDeque},
+    string::String,
     vec::Vec,
 };
 use top_core::{
@@ -12,9 +13,12 @@ use top_core::{
 };
 use top_host_api::{
     DebugError, MemorySearchPage, MemorySearchRefinement, MemorySearchRequest,
-    MemorySearchRevision, MemorySearchSummary, RuleId, StateError, Time,
+    MemorySearchRevision, MemorySearchSummary, RuleId, SourceView, StateError, Time,
 };
-use top_probe::{NesExpression, NesExpressionContext};
+use top_probe::{
+    NesExpression, NesExpressionContext,
+    symbols::nes::{NesSymbol, NesSymbols},
+};
 use top_state::Slot;
 
 use super::{NesOutput, NesSession, horizon};
@@ -25,6 +29,7 @@ use crate::debug::{
         NesStop, NesTraceEntry, Rule,
     },
     nes_cpu::{NesCpuView, NesListingRow},
+    nes_symbols::Symbols,
 };
 
 const MAX_RULES: usize = 256;
@@ -129,7 +134,54 @@ impl NesSession {
     /// Disassemble one instruction in the current CPU mapping.
     #[must_use]
     pub fn nes_disassemble(&self, pc: u16) -> Option<NesListingRow> {
-        NesListingRow::at(self.system.nes_debug_view(), pc)
+        let view = self.system.nes_debug_view();
+        self.symbols.as_ref().map_or_else(
+            || NesListingRow::at(view, pc),
+            |symbols| symbols.disassemble(view, pc),
+        )
+    }
+
+    /// Discover debugger sidecars for an image and replace the session's symbol table.
+    ///
+    /// Pass the original 16-byte iNES header. An empty slice assumes a
+    /// trainerless iNES layout. The sidecar reader receives basenames and a
+    /// byte limit. It reads beside the image and returns `Ok(None)` for a
+    /// missing file. The source reader resolves and validates recorded paths under that same
+    /// directory. Returns import messages, retaining other sidecars when one fails.
+    pub fn nes_load_symbols(
+        &mut self,
+        image_name: &str,
+        header: &[u8],
+        read: impl FnMut(&str, usize) -> Result<Option<Vec<u8>>, String>,
+        source: impl FnMut(&str, Option<&str>, usize) -> Result<String, String>,
+    ) -> Vec<String> {
+        let view = self.system.nes_debug_view();
+        let prg_len = u32::try_from(view.memory_len(NesMemory::PrgRom)).unwrap_or(u32::MAX);
+        let (symbols, messages) = Symbols::load(image_name, header, prg_len, read, source);
+        self.symbols = Some(Box::new(symbols));
+        messages
+    }
+
+    /// The loaded table, including exact name lookup across physical banks.
+    #[must_use]
+    pub fn nes_symbols(&self) -> Option<&NesSymbols> {
+        Some(&self.symbols.as_ref()?.table)
+    }
+
+    /// Labels and comments visible at this address in the current CPU mapping.
+    pub fn nes_symbols_at(&self, pc: u16) -> impl Iterator<Item = &NesSymbol> {
+        let view = self.system.nes_debug_view();
+        self.symbols
+            .iter()
+            .flat_map(move |symbols| symbols.at(view, pc))
+    }
+
+    /// Source excerpt for a CPU address in the current mapping.
+    #[must_use]
+    pub fn nes_source_view(&self, pc: u16, interleaved: bool) -> Option<SourceView> {
+        self.symbols
+            .as_ref()?
+            .source_view(self.system.nes_debug_view(), pc, interleaved)
     }
 
     /// Evaluate an NES expression at the current cut.
@@ -776,6 +828,206 @@ mod tests {
             }
             other => panic!("expected debugger stop, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn nes_symbol_sidecars_feed_disassembly_and_source_views() {
+        let mut session = program();
+        let dbg = concat!(
+            "version\tmajor=2,minor=0\n",
+            "file\tid=0,name=\"main.c\"\n",
+            "seg\tid=0,start=0xC000,ooffs=16\n",
+            "span\tid=0,seg=0,start=0,size=5\n",
+            "line\tid=0,file=0,line=2,type=1,span=0\n",
+        );
+        let messages = session.nes_load_symbols(
+            "/demo/game.nes",
+            &[],
+            |name, _| {
+                Ok(match name {
+                    "game.dbg" => Some(dbg.as_bytes().to_vec()),
+                    "game.mlb" => Some(b"P:0000:Initialize:First instruction\n".to_vec()),
+                    "game.nes.ram.nl" => Some(b"$0801#MirroredScratch#RAM mirror\n".to_vec()),
+                    "game.nes.0.nl" => Some(b"$C00D#Loop#Stable loop\n".to_vec()),
+                    "game.lst" => Some(b"unrecognized listing".to_vec()),
+                    _ => None,
+                })
+            },
+            |path, _, _| {
+                assert_eq!(path, "main.c");
+                Ok("void init(void) {\n    scratch = 0x42;\n}\n".into())
+            },
+        );
+        assert_eq!(messages.len(), 1);
+        assert!(messages[0].starts_with("game.lst:"));
+        let row = session.nes_disassemble(0xc000).unwrap();
+        assert_eq!(
+            row.label.as_ref().map(|(name, delta)| (&**name, *delta)),
+            Some(("Initialize", 0))
+        );
+        assert_eq!(row.comment.as_deref(), Some("First instruction"));
+        // NROM-128 maps the same physical PRG bytes in both CPU windows.
+        assert_eq!(session.nes_disassemble(0x8000).unwrap().label, row.label);
+        assert_eq!(
+            session
+                .nes_disassemble(0xc002)
+                .unwrap()
+                .operand_label
+                .as_ref()
+                .map(|(name, delta)| (&**name, *delta)),
+            Some(("MirroredScratch", 0)),
+        );
+        assert_eq!(
+            session
+                .nes_symbols_at(0xc00d)
+                .next()
+                .unwrap()
+                .name
+                .as_deref(),
+            Some("Loop")
+        );
+        assert!(
+            session
+                .nes_symbols()
+                .unwrap()
+                .lookup("Initialize")
+                .next()
+                .is_some()
+        );
+        let Some(SourceView::Excerpt {
+            file,
+            current_line,
+            lines,
+            diagnostic,
+        }) = session.nes_source_view(0xc002, true)
+        else {
+            panic!("expected interleaved C source");
+        };
+        assert_eq!(
+            (file.as_str(), current_line, diagnostic),
+            ("main.c", 2, None)
+        );
+        let code = &lines[1].listing;
+        assert_eq!(
+            code.iter().map(|row| row.pc).collect::<Vec<_>>(),
+            [0xc000, 0xc002]
+        );
+    }
+
+    #[test]
+    fn nes_symbols_follow_the_mapped_bank_at_the_same_cpu_address() {
+        let mut rom = vec![0xea; 16 + 4 * 0x4000 + 0x2000];
+        let (header, payload) = rom.split_at_mut(16);
+        header.fill(0);
+        header[..7].copy_from_slice(b"NES\x1a\x04\x01\x20");
+        // UxROM's bank register is written from fixed PRG. Put $FF at the
+        // switched window's write address so bus conflicts preserve the value.
+        payload[0] = 0xff;
+        let fixed = &mut payload[3 * 0x4000..4 * 0x4000];
+        fixed[..8].copy_from_slice(&[0xa9, 1, 0x8d, 0, 0x80, 0x4c, 5, 0xc0]);
+        fixed[0x3ffa..].copy_from_slice(&[0, 0xc0, 0, 0xc0, 0, 0xc0]);
+        let mut session = NesSession::boot(NesConfig::ntsc(), &rom, NonZeroU64::MIN).unwrap();
+        let dbg = concat!(
+            "version\tmajor=2,minor=0\n",
+            "file\tid=0,name=\"banks.s\"\n",
+            "seg\tid=0,start=0x8000,ooffs=16\n",
+            "seg\tid=1,start=0x8000,ooffs=16400\n",
+            "span\tid=0,seg=0,start=0,size=1\n",
+            "span\tid=1,seg=1,start=0,size=1\n",
+            "line\tid=0,file=0,line=1,span=0\n",
+            "line\tid=1,file=0,line=2,span=1\n",
+        );
+        assert!(
+            session
+                .nes_load_symbols(
+                    "banked.nes",
+                    &rom[..16],
+                    |name, _| Ok(match name {
+                        "banked.nes.0.nl" => Some(b"$8000#BankZero#".to_vec()),
+                        "banked.nes.1.nl" => Some(b"$8000#BankOne#".to_vec()),
+                        "banked.dbg" => Some(dbg.as_bytes().to_vec()),
+                        _ => None,
+                    }),
+                    |_, _, _| Ok(".db $FF\nnop\n".into()),
+                )
+                .is_empty()
+        );
+        assert_mapped_symbol(&session, "BankZero", 1);
+
+        let id = session
+            .nes_breakpoint(
+                NesBreak::Memory {
+                    space: NesMemory::CpuBus,
+                    range: 0xc005..=0xc005,
+                    access: NesAccess::Execute,
+                },
+                None,
+            )
+            .unwrap();
+        run_until_rule(&mut session, id);
+        assert_mapped_symbol(&session, "BankOne", 2);
+    }
+
+    fn assert_mapped_symbol(session: &NesSession, expected: &str, line: u32) {
+        let row = session.nes_disassemble(0x8000).unwrap();
+        assert_eq!(row.label.as_ref().map(|(name, _)| &**name), Some(expected));
+        assert!(matches!(
+            session.nes_source_view(0x8000, false),
+            Some(SourceView::Excerpt { current_line, .. }) if current_line == line
+        ));
+    }
+
+    #[test]
+    fn nes_symbol_views_preserve_pending_irqs_and_ppu_latches() {
+        // Set the scroll write latch and spin with IRQs masked.
+        let mut session = session(&[0xa9, 0x42, 0x8d, 0x05, 0x20, 0x4c, 0x05, 0xc0]);
+        session.nes_step(NesStep::Frame).unwrap();
+        let id = session
+            .nes_breakpoint(
+                NesBreak::Raster {
+                    scanline: 242,
+                    dot: Some(12),
+                },
+                None,
+            )
+            .unwrap();
+        run_until_rule(&mut session, id);
+        let before = session.nes_cpu_view();
+        let cut = session.cut();
+        assert!(before.ppu.raster.vblank);
+        let read = |session: &NesSession, address| {
+            let mut byte = [0];
+            session
+                .nes_peek(NesMemory::CpuBus, address, &mut byte)
+                .unwrap();
+            byte[0]
+        };
+        let status = read(&session, 0x4015);
+        assert_ne!(status & 0x40, 0);
+        let ppu_status = read(&session, 0x2002);
+        assert_ne!(ppu_status & 0x80, 0);
+
+        let messages = session.nes_load_symbols(
+            "game.nes",
+            &[],
+            |name, _| {
+                Ok((name == "game.mlb").then(|| b"G:2002:PPUSTATUS\nG:4015:APUSTATUS".to_vec()))
+            },
+            |_, _, _| Err("fixture has no source files".into()),
+        );
+        assert!(messages.is_empty());
+        for address in [0x2002, 0x2007, 0x4015, 0x4016, 0x4017, 0xc005] {
+            assert!(session.nes_disassemble(address).is_some());
+            let _ = session.nes_source_view(address, true);
+            let _ = session.nes_symbols_at(address).count();
+        }
+        assert_eq!(session.nes_cpu_view(), before);
+        assert_eq!(session.cut(), cut);
+        assert_eq!(read(&session, 0x4015), status);
+        assert_eq!(read(&session, 0x2002), ppu_status);
+        assert_eq!(before.dwarf_register(0), Some(0x42));
+        assert_eq!(before.dwarf_register(5), Some(before.registers.pc));
+        assert_eq!(before.dwarf_register(6), None);
     }
 
     #[test]
