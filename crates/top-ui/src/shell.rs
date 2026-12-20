@@ -6,6 +6,15 @@
 //! [`ShellModel::audience`]: the `Player` view hides the debugger, the
 //! frame-stepping keys, the viewers and the developer tools, and those keys
 //! send nothing; the `Developer` view shows every command (UX-A1, #1032).
+//!
+//! Quiet play (UX-A3, #1034, plan r3 §2.1 F1–F4): the toolbar offers only
+//! what the moment can use, the library's few commands or the session's
+//! transport and state. While a game runs in the `Player` view the toolbar
+//! is off and the menu bar steps aside: it shows over the picture when play
+//! starts, while the pointer is at the window's top edge or over it, while
+//! a menu is open and while Alt is held. The status bar then lists only
+//! what is abnormal or active. The `Developer` view keeps every bar and
+//! every chip.
 
 mod audience;
 pub mod cheats;
@@ -26,6 +35,7 @@ use top_host_api::Ratio;
 
 use crate::design;
 use crate::game_list::{ConsoleBoot, GameId, GameList, GameListCommand};
+use crate::motion::Motion;
 pub use audience::Audience;
 pub use compare::{CompareCommand, CompareModel, CompareSide, Screen};
 pub use console::{ConsoleReading, ConsoleSwitch};
@@ -53,14 +63,21 @@ pub struct RunningGame<'a> {
     /// The machine is at the end of a complete field, where a slot can be
     /// saved. A stop inside a field is not (`top_runtime::Status::slot_ready`).
     pub slot_ready: bool,
+    /// The host stopped inside a field for the debugger (a breakpoint or
+    /// an instruction step), or cannot queue a save for this screen: a save
+    /// without a picture waits for Advance frame (UX-A3).
+    pub debug_stop: bool,
     pub video: Option<GameVideo>,
     pub slots: &'a [Option<SavedSlot<'a>>; SLOT_COUNT],
 }
 
 /// Why Save is unavailable: no completed picture at this cut. That is a
 /// stop inside a field, and also the cut right after a load, where the
-/// machine is at a field boundary but the picture is gone (Q89). The menu
-/// item and a host's notice for the save key say this.
+/// machine is at a field boundary but the picture is gone (Q89). A save
+/// asked for then is queued and written at the next completed field
+/// (UX-A3); only the Developer view's stop inside the debugger, where the
+/// next field waits for Advance frame, refuses it with this reason. The
+/// menu item and a host's notice for the save key say it.
 pub const SAVE_NEEDS_PICTURE: &str = "Save needs a completed picture. Choose Advance frame first.";
 /// The same reason, inside the slot picker.
 pub const SAVE_NEEDS_PICTURE_IN_PICKER: &str =
@@ -87,6 +104,30 @@ pub struct ShellModel<'a> {
     /// Who the interface is for. The one gate for every developer command;
     /// emulation never reads it.
     pub audience: Audience,
+    /// The player's resolved motion preference. Quiet play's bars appear
+    /// and leave at once with reduced motion.
+    pub motion: Motion,
+}
+
+impl ShellModel<'_> {
+    /// Quiet play (UX-A3): the Player view while a game runs, not paused.
+    /// The toolbar is off and the menu bar shows only when asked for.
+    #[must_use]
+    pub fn quiet_play(&self) -> bool {
+        !self.audience.is_developer() && self.game.is_some_and(|game| !game.paused)
+    }
+
+    /// The game is stopped inside a field in the Developer view: a save has
+    /// no completed picture and the next one waits for Advance frame, so
+    /// Save is refused with [`SAVE_NEEDS_PICTURE`]. Anywhere else a save
+    /// without a picture is queued for the next completed field (UX-A3).
+    #[must_use]
+    pub fn save_needs_advance(&self) -> bool {
+        self.audience.is_developer()
+            && self
+                .game
+                .is_some_and(|game| game.paused && !game.slot_ready && game.debug_stop)
+    }
 }
 
 /// A game being loaded: from the click until it runs or is refused. The
@@ -505,7 +546,9 @@ impl Hotkey {
             Self::Continue => game.paused,
             Self::RewindField => !model.status.integrity && model.status.rewind_fields > 0,
             Self::LoadSlot => !model.status.integrity && game.slots[slot.index()].is_some(),
-            Self::SaveSlot => game.video.is_some() && game.slot_ready,
+            // Without a completed picture the host queues the save for the
+            // next one (UX-A3), except at a Developer stop inside a field.
+            Self::SaveSlot => game.video.is_some() && !model.save_needs_advance(),
             Self::Screenshot => game.video.is_some(),
             _ => true,
         }
@@ -655,6 +698,29 @@ pub struct Shell {
     guest: Option<GuestNotes>,
     launching: Option<Launching>,
     compare: Option<CompareModel>,
+    quiet: QuietChrome,
+    /// The bars are drawn over the picture this pass (quiet play), not as
+    /// panels that take room from it.
+    bars_overlay: bool,
+}
+
+/// How long quiet play's menu bar stays after play starts or resumes, or
+/// after the last thing that asked for it (UX-A3).
+const QUIET_LINGER: f64 = 2.;
+/// The band along the window's top edge that brings the menu bar back.
+const QUIET_REVEAL_BAND: f32 = 8.;
+
+/// Quiet play's menu bar (UX-A3, plan r3 §2.1 F2). It is laid over the
+/// picture, so showing or hiding it never moves the game.
+#[derive(Debug, Default)]
+struct QuietChrome {
+    /// Quiet play was on last pass. Entering it shows the bar for a moment.
+    active: bool,
+    /// The bar shows until this time, in the clock of `UiInput::time`.
+    until: f64,
+    /// The bar's bottom edge last pass, while it was drawn: the pointer
+    /// over the bar keeps it, as the band at the top edge does.
+    bottom: Option<f32>,
 }
 
 impl Shell {
@@ -747,6 +813,12 @@ impl Shell {
         }
 
         let mut output = ShellOutput::default();
+        // Quiet play is the windowed view's: capture shows no bars at all and
+        // fullscreen has its own reveal at the top edge.
+        let quiet = !model.fullscreen && !self.game_only && model.quiet_play();
+        if !quiet {
+            self.quiet = QuietChrome::default();
+        }
         // Keys go to a focused text field first, as the debugger's F5 and F10
         // do (Q58): typing in "Break at" must not control playback.
         let shortcuts_available = !self.picker.is_open()
@@ -793,22 +865,35 @@ impl Shell {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(250));
         }
-        self.menu(ui, &model, workspace.is_some(), &mut output);
-        if self.library.view.toolbar {
-            self.toolbar(ui, &model, &mut output);
+        let debugger_open = workspace.is_some();
+        let window = ui.available_rect_before_wrap();
+        // Quiet play lays the menu bar over the picture once it is drawn,
+        // and only when asked for; the toolbar stays off (UX-A3, F2).
+        let reveal = quiet.then(|| self.quiet_reveal(ui, window, model.motion));
+        if !quiet {
+            self.menu(ui, &model, debugger_open, &mut output);
+            if self.library.view.toolbar {
+                self.toolbar(ui, &model, &mut output);
+            }
         }
         let chips = status::chips(
             &model,
             self.slot,
             self.library.scan_progress(),
             self.launching.as_ref(),
+            self.library.game_count(),
         );
-        let frame = design::bar(ui);
-        let (lines, height) = status::lines(ui, chips, ui.available_width(), frame.inner_margin);
-        Panel::bottom("shell status")
-            .frame(frame)
-            .exact_size(height)
-            .show(ui, |ui| output.commands.extend(status::show(ui, lines)));
+        // The Player view's bar lists only exceptions: with none, the
+        // picture takes its room too (F3).
+        if !chips.is_empty() {
+            let frame = design::bar(ui);
+            let (lines, height) =
+                status::lines(ui, chips, ui.available_width(), frame.inner_margin);
+            Panel::bottom("shell status")
+                .frame(frame)
+                .exact_size(height)
+                .show(ui, |ui| output.commands.extend(status::show(ui, lines)));
+        }
         if model.game.is_some() {
             self.console_bar(ui, &model, &mut output.commands);
             Self::tape_bar(ui, &model, &mut output.commands);
@@ -848,10 +933,20 @@ impl Shell {
                     output.debug_command = debugger.show(ui, view);
                 });
         }
+        // Notices start below quiet play's bar while it shows.
+        let bar_bottom = reveal
+            .filter(|opacity| *opacity > 0.)
+            .and(self.quiet.bottom);
+        let mut picture_area = None;
         egui::CentralPanel::default()
             .frame(Frame::new())
             .show(ui, |ui| {
                 let available = ui.available_rect_before_wrap();
+                picture_area = Some(available);
+                let mut notice_area = available;
+                if let Some(bottom) = bar_bottom.filter(|bottom| *bottom > notice_area.min.y) {
+                    notice_area.min.y = bottom.min(notice_area.max.y);
+                }
                 output.game_rect = Some(physical_rect(ui, available));
                 if self.compare.is_some() {
                     self.compare_view(
@@ -871,12 +966,114 @@ impl Shell {
                         model.status.mars_view,
                     );
                 }
-                self.osd(ui, available, model.notice, &mut output.commands);
-                self.guest_toast(ui, available, model.audience);
+                self.osd(ui, notice_area, model.notice, &mut output.commands);
+                self.guest_toast(ui, notice_area, model.audience);
             });
+        if let Some(opacity) = reveal
+            && let Some(bottom) =
+                self.quiet_bars(ui, &model, window, opacity, debugger_open, &mut output)
+            && let Some(mut area) = picture_area
+        {
+            // The bar covers the top of the picture: pointer input there is
+            // the bar's, not the game's (a light gun's, for one).
+            if bottom > area.min.y {
+                area.min.y = bottom.min(area.max.y);
+            }
+            output.game_rect = Some(physical_rect(ui, area));
+        }
         self.picker
             .show(ui, game.slots, &mut self.slot, &model, &mut output.commands);
         output
+    }
+
+    /// Quiet play's menu bar this pass, as an opacity where 0 is hidden
+    /// (UX-A3, plan r3 §2.1 F2). It shows for [`QUIET_LINGER`] when play
+    /// starts or resumes, and while the pointer is in the band at the
+    /// window's top edge or over the bar, a press began there, a menu or the
+    /// slot picker is open, or Alt is held. A bar due to leave asks for one
+    /// repaint at that moment, never a stream of them, and reduced motion
+    /// shows and hides it at once.
+    fn quiet_reveal(&mut self, ui: &Ui, window: egui::Rect, motion: Motion) -> f32 {
+        let (now, focused, pointer, pressed, alt) = ui.input(|input| {
+            (
+                input.time,
+                input.focused,
+                input.pointer.hover_pos(),
+                input
+                    .pointer
+                    .primary_down()
+                    .then(|| input.pointer.press_origin())
+                    .flatten(),
+                input.modifiers.alt,
+            )
+        });
+        if !self.quiet.active {
+            self.quiet = QuietChrome {
+                active: true,
+                until: now + QUIET_LINGER,
+                bottom: None,
+            };
+        }
+        let band = window.top() + QUIET_REVEAL_BAND;
+        let bottom = self.quiet.bottom.map_or(band, |bottom| bottom.max(band));
+        let in_bar = |pos: egui::Pos2| window.contains(pos) && pos.y <= bottom;
+        let asked = focused
+            && (pointer.is_some_and(in_bar)
+                || pressed.is_some_and(in_bar)
+                || alt
+                || self.picker.is_open()
+                || self.open_sc_input_menu
+                || egui::Popup::is_any_open(ui.ctx()));
+        if asked {
+            self.quiet.until = self.quiet.until.max(now + QUIET_LINGER);
+        }
+        let shown = now < self.quiet.until;
+        if shown
+            && !asked
+            && let Ok(delay) = std::time::Duration::try_from_secs_f64(self.quiet.until - now)
+        {
+            ui.ctx().request_repaint_after(delay);
+        }
+        let opacity = design::motion::animate(
+            ui.ctx(),
+            egui::Id::unique("quiet play bar"),
+            shown,
+            motion,
+            design::motion::FADE_MS,
+        );
+        if opacity <= 0. {
+            self.quiet.bottom = None;
+        }
+        opacity
+    }
+
+    /// Quiet play's menu bar, laid over the top of the picture so that it
+    /// never moves the game. Returns the bar's bottom edge, or `None` when
+    /// it is hidden.
+    fn quiet_bars(
+        &mut self,
+        ui: &mut Ui,
+        model: &ShellModel<'_>,
+        window: egui::Rect,
+        opacity: f32,
+        debugger_open: bool,
+        output: &mut ShellOutput,
+    ) -> Option<f32> {
+        if opacity <= 0. {
+            return None;
+        }
+        let mut overlay = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt("quiet play bars")
+                .max_rect(window),
+        );
+        overlay.multiply_opacity(opacity);
+        self.bars_overlay = true;
+        self.menu(&mut overlay, model, debugger_open, output);
+        self.bars_overlay = false;
+        let bottom = overlay.available_rect_before_wrap().top();
+        self.quiet.bottom = Some(bottom);
+        Some(bottom)
     }
 
     /// OBS captures the presented surface, including anything painted on it.
@@ -1284,7 +1481,8 @@ impl Shell {
         output: &mut ShellOutput,
     ) {
         let out = &mut output.commands;
-        top_bar(ui, model.fullscreen, "shell menus", |ui| {
+        let overlay = model.fullscreen || self.bars_overlay;
+        top_bar(ui, overlay, "shell menus", |ui| {
             let config = egui::containers::menu::MenuConfig::new().style(design::menu_style);
             let bar = egui::MenuBar::new()
                 .style(design::menu_style)
@@ -2150,8 +2348,10 @@ fn mars_view_menu(ui: &mut Ui, model: &ShellModel<'_>, out: &mut Vec<ShellComman
     });
 }
 
-fn top_bar(ui: &mut Ui, fullscreen: bool, id: &'static str, contents: impl FnOnce(&mut Ui)) {
-    if fullscreen {
+/// A bar along the window's top: a panel, or with `overlay` a frame laid
+/// over the picture (fullscreen and quiet play).
+fn top_bar(ui: &mut Ui, overlay: bool, id: &'static str, contents: impl FnOnce(&mut Ui)) {
+    if overlay {
         // A Panel clips to its previous height. The overlay needs to draw
         // its full menu and wrapped toolbar on the pass that reveals them.
         ui.push_id(id, |ui| {

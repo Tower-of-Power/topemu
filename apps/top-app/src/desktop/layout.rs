@@ -215,6 +215,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         id: game.id,
                         paused: two.paused,
                         slot_ready: two.slot_ready,
+                        // Screen 2 has no queue: a save there always
+                        // waits for a completed picture.
+                        debug_stop: true,
                         slots: &slots,
                         video: self.presenter.compare_video(),
                     },
@@ -222,6 +225,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         id: game.id,
                         paused: status.paused,
                         slot_ready: status.slot_ready,
+                        debug_stop: game.debug_stop,
                         slots: &slots,
                         video: self.presenter.game_video(),
                     },
@@ -231,6 +235,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             fullscreen,
             notice,
             audience: self.audience,
+            motion: self.motion,
         };
         self.vdp_viewers.set_capture_ready(
             self.presenter

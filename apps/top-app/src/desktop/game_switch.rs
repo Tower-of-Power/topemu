@@ -381,6 +381,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             pending: HashMap::new(),
             pause_intent: None,
             stop: None,
+            queued_save: None,
+            debug_stop: false,
             view: View::default(),
             fired_hacks: 0,
             reader: None,

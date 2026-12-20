@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 use std::{fs, io, sync::mpsc, time::Instant};
 use top_host_api::{DebugError, EffectKind, MessageTarget, RunOutcome, StepUnit};
+use top_i18n::t;
 use top_runtime::{Clock, Command, CommandError, Event, Reply, atomic_replace, input};
 use top_session::M68K;
 use top_ui::{
@@ -30,6 +31,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             self.dialog = Some(Dialog::plain("The game stopped", vec![reason]));
             return (true, None);
         }
+        self.flush_queued_save();
         let Some(game) = &mut self.game else {
             return (recording_changed, None);
         };
@@ -340,6 +342,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         }
                     }
                     (Some(Pending::Load(slot)), Ok(_)) => {
+                        // A load leaves the stop behind it: a save now
+                        // waits for the next completed field.
+                        game.debug_stop = false;
                         if !game.core.runtime.status().integrity
                             && !self.achievements.is_hardcore_active()
                         {
@@ -375,11 +380,19 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         "Slot {} needs the same Mega EverDrive PRO virtual SD card. Restore the original folder contents and set TOP_PRO_SD before starting Tower.",
                         slot.get()
                     )),
-                    // The cut moved between the check and the save.
+                    // The cut moved between the check and the save: at a
+                    // Developer stop inside a field, say why; anywhere
+                    // else, wait for the next completed field (UX-A3).
                     (
-                        Some(Pending::Save(_)),
+                        Some(Pending::Save(slot)),
                         Err(CommandError::State(top_host_api::StateError::Invalid)),
-                    ) => self.notify(SAVE_NEEDS_PICTURE.into(), 6.),
+                    ) => {
+                        if self.audience.is_developer() && game.debug_stop {
+                            self.notify(SAVE_NEEDS_PICTURE.into(), 6.);
+                        } else {
+                            game.queued_save = Some(slot);
+                        }
+                    }
                     (Some(Pending::Save(slot)), Err(error)) => {
                         self.report(format!("Slot {} was not saved: {error:?}", slot.get()));
                     }
@@ -412,6 +425,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     self.show_debugger = true;
                 }
                 game.reader = None;
+                // A breakpoint or an instruction step stops inside a field;
+                // a pause and a frame step finish theirs.
+                game.debug_stop = !stop.field_finalized;
                 game.stop = Some(stop);
                 game.refresh = true;
                 if let Some(error) = live_m92_error {
@@ -477,15 +493,29 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 ));
             }
         }
-        if matches!(command, ShellCommand::SaveSlot(_))
-            && self
-                .game
-                .as_ref()
-                .is_some_and(|game| !game.core.runtime.status().slot_ready)
+        if let ShellCommand::SaveSlot(slot) = command
+            && let Some(game) = self.game.as_mut()
         {
-            // The session would refuse it (`save_slot`); say why instead.
-            self.notify(SAVE_NEEDS_PICTURE.into(), 6.);
-            return Ok(());
+            let status = game.core.runtime.status();
+            if !status.slot_ready {
+                // The session would refuse it (`save_slot`). Only the
+                // Developer view's stop inside a field, whose next picture
+                // waits for Advance frame, says why. Anywhere else the save
+                // waits for the next completed field: about one field while
+                // running, or the first one after a resume (UX-A3).
+                // The pause the player last asked for, as the notice says.
+                let paused = game.paused();
+                let refused = self.audience.is_developer() && paused && game.debug_stop;
+                if !refused {
+                    game.queued_save = Some(slot);
+                }
+                if refused {
+                    self.notify(SAVE_NEEDS_PICTURE.into(), 6.);
+                } else if paused {
+                    self.notify(t!("shell-notice-save-queued", slot = slot.get()), 3.);
+                }
+                return Ok(());
+            }
         }
         // Two quick presses must not both read the same stale status.
         let pausing = command == ShellCommand::TogglePause
@@ -533,10 +563,15 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     Some(Pending::Save(slot)),
                 )
             }
-            ShellCommand::LoadSlot(slot) => (
-                Command::Load(fs::read(game.slot_path(slot))?),
-                Some(Pending::Load(slot)),
-            ),
+            ShellCommand::LoadSlot(slot) => {
+                // A save still waiting for a picture would keep the loaded
+                // state instead of the one it was asked for.
+                game.queued_save = None;
+                (
+                    Command::Load(fs::read(game.slot_path(slot))?),
+                    Some(Pending::Load(slot)),
+                )
+            }
             ShellCommand::MarsView(view) => {
                 return self.set_mars_view(view);
             }
@@ -672,6 +707,27 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             game.pending.insert(tag, pending);
         }
         Ok(())
+    }
+
+    /// Write a save that waited for a completed picture once the core has
+    /// one: the next field while running, or the first after a resume
+    /// (UX-A3). A refusal on the way queues it again.
+    fn flush_queued_save(&mut self) {
+        let Some(game) = &mut self.game else { return };
+        let Some(slot) = game
+            .queued_save
+            .filter(|_| game.core.runtime.status().slot_ready)
+        else {
+            return;
+        };
+        game.queued_save = None;
+        if let Err(error) = self.game_command(ShellCommand::SaveSlot(slot)) {
+            // Keep the save for the next field rather than losing it.
+            if let Some(game) = self.game.as_mut() {
+                game.queued_save = Some(slot);
+            }
+            self.report(error);
+        }
     }
 
     fn set_mars_view(&mut self, view: top_host_api::S32xView) -> io::Result<()> {

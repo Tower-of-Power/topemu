@@ -260,13 +260,23 @@ impl Tone {
 }
 
 /// The chips, in section 6's order, each a function of the model alone.
+///
+/// The Developer view lists every reading. The Player view lists only what
+/// is abnormal or active (UX-A3, plan r3 §2.1 F3): slow speed,
+/// fast-forward, rewinding, a pause, muted audio, failed saves, a shader
+/// turned off, accuracy workarounds, the media, the modes the player chose
+/// and the `RetroAchievements` pill. Healthy readings (the video backend,
+/// audio on, full speed, the slot and a well-known board) are left out,
+/// and the idle bar counts the library's `games` instead of saying "Ready".
 pub(super) fn chips(
     model: &ShellModel<'_>,
     slot: SlotNumber,
     scan: Option<&str>,
     launching: Option<&super::Launching>,
+    games: usize,
 ) -> Vec<Chip> {
     let status = model.status;
+    let player = !model.audience.is_developer();
     let mut out: Vec<_> = (scan.map(scan_chip).into_iter())
         .chain(launching.map(launching_chip))
         .collect();
@@ -276,12 +286,12 @@ pub(super) fn chips(
         // "Ready" would contradict a launch in progress.
         if (scan.is_none() || model.game.is_some()) && (launching.is_none() || model.game.is_some())
         {
-            speed(out, model);
+            speed(out, model, games);
         }
         playback(out, model);
-        video(out, &status);
+        video(out, &status, player);
         if let Some(audio) = status.audio {
-            self::audio(out, audio, status.rewinding);
+            self::audio(out, audio, status.rewinding, player);
         }
         if status.save_failures > 0 {
             let count = status.save_failures;
@@ -324,7 +334,7 @@ pub(super) fn chips(
         }
         debug_status(out, model);
         hacks(out, status.fired_hacks);
-        if model.game.is_some() {
+        if model.game.is_some() && !player {
             chip(
                 out,
                 format!("Slot {}", slot.get()),
@@ -332,7 +342,10 @@ pub(super) fn chips(
                 Tone::Quiet,
             );
         }
-        if let Some(board) = status.board.filter(|_| model.game.is_some()) {
+        // The Player view shows a board only when it is in doubt.
+        if let Some(board) = status.board.filter(|board| {
+            model.game.is_some() && (!player || matches!(board.source.tone(), Tone::Warning))
+        }) {
             out.push(board_chip(board));
         }
         if let Some(pill) = status.achievements {
@@ -359,7 +372,7 @@ fn achievements_chip(pill: &crate::achievements::StatusPill<'_>) -> Chip {
     }
 }
 
-fn video(out: &mut Vec<Chip>, status: &ShellStatus<'_>) {
+fn video(out: &mut Vec<Chip>, status: &ShellStatus<'_>, player: bool) {
     if let Some(backend) = status.video_backend {
         if status.video_fallback {
             chip(
@@ -368,7 +381,7 @@ fn video(out: &mut Vec<Chip>, status: &ShellStatus<'_>) {
                 format!("The preferred video backend failed. Drawing with {backend}."),
                 Tone::Warning,
             );
-        } else {
+        } else if !player {
             out.push(Chip {
                 label: format!("Video {backend}"),
                 short: Some(backend.to_owned()),
@@ -444,7 +457,11 @@ fn debug_status(out: &mut Vec<Chip>, model: &ShellModel<'_>) {
 
 fn playback(out: &mut Vec<Chip>, model: &ShellModel<'_>) {
     let status = model.status;
-    if let Some(seconds) = status.rewind_seconds {
+    // The Player view shows the history only while rewinding, or when the
+    // RAM budget has cut it short.
+    if let Some(seconds) = status.rewind_seconds.filter(|_| {
+        model.audience.is_developer() || status.rewinding || status.rewind_memory_limited
+    }) {
         let verb = if status.rewinding {
             "Rewinding"
         } else {
@@ -510,13 +527,29 @@ fn hacks(out: &mut Vec<Chip>, fired: &[(&str, &str)]) {
     );
 }
 
-fn speed(out: &mut Vec<Chip>, model: &ShellModel<'_>) {
+fn speed(out: &mut Vec<Chip>, model: &ShellModel<'_>, games: usize) {
+    let player = !model.audience.is_developer();
     match (model.game, model.status.speed) {
+        // The Player view's idle bar counts the library instead (F3).
+        (None, _) if player => chip(
+            out,
+            t!("shell-chip-game-count", count = games),
+            "No game is running.",
+            Tone::Quiet,
+        ),
         (None, _) => chip(out, "Ready", "No game is running.", Tone::Quiet),
         (Some(game), _) if game.paused => {
             chip(out, "Paused", "The game is paused.", Tone::Primary);
         }
         _ if model.status.rewinding => {}
+        // Full speed is the healthy reading the Player view leaves out.
+        (
+            _,
+            Some(SpeedReading {
+                band: SpeedBand::Full,
+                ..
+            }),
+        ) if player => {}
         (_, Some(SpeedReading { ratio, band })) => {
             let percent = format!("{:.0} %", ratio * 100.);
             let (tone, said) = match band {
@@ -530,11 +563,12 @@ fn speed(out: &mut Vec<Chip>, model: &ShellModel<'_>) {
                 tone,
             );
         }
+        _ if player => {}
         _ => chip(out, "Speed …", "Measuring the speed.", Tone::Quiet),
     }
 }
 
-fn audio(out: &mut Vec<Chip>, audio: AudioState, rewinding: bool) {
+fn audio(out: &mut Vec<Chip>, audio: AudioState, rewinding: bool, player: bool) {
     let (label, said, tone) = match (audio.band, audio.muted) {
         (AudioBand::Muted, _) => ("Audio muted", "Audio playback is off.", Tone::Error),
         (_, true) if rewinding => ("Audio muted", "Audio is silent during rewind.", Tone::Quiet),
@@ -560,6 +594,12 @@ fn audio(out: &mut Vec<Chip>, audio: AudioState, rewinding: bool) {
         ),
         (AudioBand::Dynamic, false) => ("Audio on", "Audio is playing.", Tone::Quiet),
     };
+    // Muted playback is an Error tone and stays. The quiet readings
+    // (audio on, silent while paused or rewinding, settling) are what the
+    // other chips already say, so the Player view leaves them out.
+    if player && matches!(tone, Tone::Quiet) {
+        return;
+    }
     chip(out, label, said, tone);
 }
 
@@ -784,7 +824,7 @@ mod mdplus_tests {
                 },
                 ..ShellModel::default()
             };
-            let chip = chips(&model, SlotNumber::default(), None, None).remove(0);
+            let chip = chips(&model, SlotNumber::default(), None, None, 0).remove(0);
             assert_eq!(chip.label, reading.short);
             assert_eq!(chip.description, reading.detail);
             assert_eq!(matches!(chip.tone, Tone::Warning), warning);
@@ -909,7 +949,7 @@ mod achievements_status_tests {
                 },
                 ..ShellModel::default()
             };
-            let found = chips(&model, SlotNumber::default(), None, None);
+            let found = chips(&model, SlotNumber::default(), None, None, 0);
             let pill = found
                 .iter()
                 .find(|chip| chip.command == Some(super::super::ShellCommand::OpenAchievements))

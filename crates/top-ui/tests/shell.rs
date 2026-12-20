@@ -244,6 +244,7 @@ fn running<'a>(slots: &'a [Option<SavedSlot<'a>>; SLOT_COUNT]) -> ShellModel<'a>
             id: GameId(14),
             paused: false,
             slot_ready: true,
+            debug_stop: false,
             video: Some(GameVideo {
                 aspect: Ratio {
                     numerator: 4,
@@ -437,7 +438,9 @@ fn fullscreen_cursor_follows_mouse_activity() {
 fn library_game_and_osd() {
     let mut script = UiScript::default();
     let idle = script.frame(ShellModel::default(), []);
-    idle.text("Ready");
+    // The Player view's idle bar counts the library (UX-A3).
+    idle.text("No games");
+    idle.no_text("Ready");
     idle.no_text("Slot 1");
     idle.text("Add a folder with your games");
     for menu in ["Game", "Settings", "View", "Tools", "Help"] {
@@ -955,6 +958,8 @@ fn save_waits_for_a_completed_picture() {
     let game = inside.game.as_mut().unwrap();
     game.paused = true;
     game.slot_ready = false;
+    // A debugger stop inside a field (UX-A3: the only refusal left).
+    game.debug_stop = true;
     let mut script = UiScript::default();
     let picker = script.open_picker(inside);
     let (_, save) = picker.node(Role::Button, "Save");
@@ -1654,9 +1659,10 @@ fn playback_toolbar_shows_active_and_disabled_states() {
         Some(Toggled::True)
     );
 
+    // The library has nothing to rewind: the buttons are left out (UX-A3).
     let shown = script.frame(ShellModel::default(), []);
-    assert!(shown.node(Role::Button, "Rewind").1.is_disabled());
-    assert!(shown.node(Role::Button, "Fast-forward").1.is_disabled());
+    assert!(shown.find(Role::Button, "Rewind").is_none());
+    assert!(shown.find(Role::Button, "Fast-forward").is_none());
 }
 
 /// The board chip names the loader's provenance and is gone with no game.
@@ -1782,20 +1788,34 @@ fn toolbar_follows_the_session_and_selected_slot() {
     let mut script = UiScript::default();
     let idle = script.frame(ShellModel::default(), []);
     idle.node(Role::Toolbar, "Emulator commands");
-    assert_order(&idle, "Resume");
-    assert!(idle.find(Role::Button, "Pause").is_none());
+    // The library keeps only what it can use; the session's transport and
+    // state are left out, not dimmed (UX-A3, F1).
+    let mut previous = f64::NEG_INFINITY;
+    for title in [
+        "Open game",
+        "Fullscreen",
+        "Open game settings",
+        "Open settings",
+    ] {
+        let bounds = idle.node(Role::Button, title).1.bounds().unwrap();
+        assert!(bounds.x0 > previous, "{title} is out of order");
+        previous = bounds.x0;
+    }
     for title in ["Open game", "Fullscreen", "Open settings"] {
         assert!(!idle.node(Role::Button, title).1.is_disabled());
     }
     for title in [
+        "Pause",
         "Resume",
         "Reset",
         "Stop",
+        "Rewind",
+        "Fast-forward",
         "Screenshot",
         "Load state",
         "Save state",
     ] {
-        assert!(idle.node(Role::Button, title).1.is_disabled(), "{title}");
+        assert!(idle.find(Role::Button, title).is_none(), "{title}");
     }
     let mut model = running(&EMPTY);
     let play = script.frame(model, []);
@@ -1824,7 +1844,9 @@ fn toolbar_follows_the_session_and_selected_slot() {
     let user_paused = script.frame(model, []);
     assert!(!user_paused.node(Role::Button, "Save state").1.is_disabled());
     // A debugger can still stop inside a field, without a completed picture.
-    model.game.as_mut().unwrap().slot_ready = false;
+    let game = model.game.as_mut().unwrap();
+    game.slot_ready = false;
+    game.debug_stop = true;
     let paused = script.frame(model, []);
     assert_order(&paused, "Resume");
     assert!(paused.find(Role::Button, "Pause").is_none());
@@ -1950,6 +1972,7 @@ fn library_shortcuts_leave_game_hotkeys_available() {
             id: GameId(1),
             paused: true,
             slot_ready: false,
+            debug_stop: false,
             video: None,
             slots: &EMPTY,
         }),
@@ -2208,16 +2231,9 @@ fn toolbar_and_library_controls_never_overlap_when_narrow() {
     use top_ui::game_list::LibraryStatus;
 
     // The window has no minimum size, so the narrowest widths are checked too.
+    // The library's toolbar (UX-A3): no session commands without a game.
     let controls = [
         "Open game",
-        "Resume",
-        "Reset",
-        "Stop",
-        "Rewind",
-        "Fast-forward",
-        "Screenshot",
-        "Load state",
-        "Save state",
         "Fullscreen",
         "Open game settings",
         "Open settings",
@@ -3860,4 +3876,319 @@ fn game_menu_starts_a_console_without_a_game() {
         let chosen = script.frame(model, [open.click(label)]);
         assert_eq!(chosen.output.commands, [command], "{label}");
     }
+}
+
+/// Whether any node is named or valued `text`, whatever its role: a chip
+/// with a command is a button, a plain chip a label.
+fn shows(state: &State, text: &str) -> bool {
+    state
+        .tree
+        .nodes
+        .iter()
+        .any(|(_, node)| node.label() == Some(text) || node.value() == Some(text))
+}
+
+/// UX-A3 (plan r3 §2.1 F1–F2): the Player view's toolbar is off while a
+/// game runs and back once it is paused; the Developer view keeps it.
+#[test]
+fn player_toolbar_is_off_while_playing() {
+    let mut script = UiScript::default();
+    let developer = running(&EMPTY);
+    let mut player = ShellModel {
+        audience: Audience::Player,
+        ..developer
+    };
+    let playing = script.frame(player, []);
+    assert!(playing.find(Role::Toolbar, "Emulator commands").is_none());
+    for title in ["Pause", "Reset", "Stop", "Screenshot", "Save state"] {
+        assert!(playing.find(Role::Button, title).is_none(), "{title}");
+    }
+
+    player.game.as_mut().unwrap().paused = true;
+    let paused = script.frame(player, []);
+    paused.node(Role::Toolbar, "Emulator commands");
+    assert!(!paused.node(Role::Button, "Resume").1.is_disabled());
+
+    let shown = script.frame(developer, []);
+    shown.node(Role::Toolbar, "Emulator commands");
+    assert!(!shown.node(Role::Button, "Pause").1.is_disabled());
+    shown.node(Role::Button, "Game");
+}
+
+/// UX-A3 (F2): while a game runs in the Player view the menu bar steps
+/// aside. It shows for a moment when play starts, comes back at the top
+/// edge, stays while a menu is open or Alt is held, and never moves the
+/// picture. With reduced motion it comes and goes at once, and a hidden
+/// bar asks for no repaints.
+#[test]
+fn player_menu_bar_hides_during_play_and_returns_at_the_top_edge() {
+    let mut script = UiScript {
+        surface: Some((SIZE, 1.)),
+        ..Default::default()
+    };
+    let mut model = running(&EMPTY);
+    model.audience = Audience::Player;
+    model.motion = top_ui::motion::Motion::REDUCED;
+
+    let start = script.frame(model, []);
+    start.node(Role::Button, "Game");
+    let picture = start.output.video_rect;
+    assert!(picture.is_some());
+    // Lingering, the bar asks for one repaint when it is due to leave.
+    let lingering = script.frame(model, []);
+    lingering.node(Role::Button, "Game");
+    assert!(lingering.repaint_after <= Duration::from_secs(2));
+
+    script.tick += 150;
+    let hidden = script.frame(model, []);
+    assert!(hidden.find(Role::Button, "Game").is_none());
+    assert_eq!(hidden.output.video_rect, picture, "the picture stays put");
+    let still = script.frame(model, []);
+    assert!(still.find(Role::Button, "Game").is_none());
+    assert!(
+        still.repaint_after >= Duration::from_secs(1),
+        "no continuous repaints: {:?}",
+        still.repaint_after
+    );
+
+    // The pointer at the top edge brings it back over the picture.
+    let edge = script.frame(model, [UiEvent::PointerMoved([12., 1.])]);
+    edge.node(Role::Button, "Game");
+    assert_eq!(edge.output.video_rect, picture, "the bar is laid over it");
+
+    // An open menu keeps it, wherever the pointer goes.
+    script.frame(model, [edge.click("Game")]);
+    script.tick += 150;
+    let menu = script.frame(model, [UiEvent::PointerMoved([12., 300.])]);
+    menu.node(Role::Button, "Game");
+    menu.node(Role::MenuItem, "Pause");
+    script.press(model, Key::Escape);
+    script.tick += 150;
+    let closed = script.frame(model, []);
+    assert!(closed.find(Role::Button, "Game").is_none());
+
+    // Alt, as a keyboard user's way in, shows it too.
+    let alt = script.frame(model, [UiEvent::ModifiersChanged(Modifiers::ALT)]);
+    alt.node(Role::Button, "Game");
+    script.frame(model, [UiEvent::ModifiersChanged(Modifiers::NONE)]);
+    script.tick += 150;
+    assert!(script.frame(model, []).find(Role::Button, "Game").is_none());
+
+    // Paused, and in the Developer view, every bar stays.
+    script.tick += 150;
+    let mut paused = model;
+    paused.game.as_mut().unwrap().paused = true;
+    let shown = script.frame(paused, []);
+    shown.node(Role::Button, "Game");
+    shown.node(Role::Toolbar, "Emulator commands");
+    let developer = ShellModel {
+        audience: Audience::Developer,
+        ..model
+    };
+    script.tick += 150;
+    let shown = script.frame(developer, []);
+    shown.node(Role::Button, "Game");
+    shown.node(Role::Toolbar, "Emulator commands");
+}
+
+/// UX-A3 (F3): the Player view's status bar lists only what is abnormal
+/// or active. The Developer view keeps every reading.
+#[test]
+fn player_status_bar_lists_only_exceptions() {
+    use top_ui::achievements::{AchievementsState, StatusPill};
+    let healthy_board = BoardReading {
+        short: "SRAM",
+        full: "SRAM, battery backed",
+        source: BoardSource::Header,
+        console: None,
+        tape: None,
+        pocket: false,
+        neogeo: None,
+    };
+    let doubtful_board = BoardReading {
+        source: BoardSource::Unverified,
+        ..healthy_board
+    };
+    let mut developer = running(&EMPTY);
+    developer.status.video_backend = Some("OpenGL");
+    developer.status.speed = Some(SpeedReading {
+        ratio: 0.996,
+        band: SpeedBand::Full,
+    });
+    developer.status.audio = Some(AudioState {
+        band: AudioBand::Dynamic,
+        muted: false,
+    });
+    developer.status.board = Some(&healthy_board);
+    developer.status.rewind_fields = 600;
+    developer.status.rewind_seconds = Some(10.);
+    let healthy = [
+        "Speed 100 %",
+        "Video OpenGL",
+        "Audio on",
+        "Slot 1",
+        "Board SRAM · Inferred from header",
+        "Rewind 10.0 s",
+    ];
+    let mut script = UiScript::default();
+    let all = script.frame(developer, []);
+    for text in healthy {
+        assert!(shows(&all, text), "the Developer view shows {text}");
+    }
+    let mut player = ShellModel {
+        audience: Audience::Player,
+        ..developer
+    };
+    let quiet = script.frame(player, []);
+    for text in healthy {
+        assert!(!shows(&quiet, text), "the Player view hides {text}");
+    }
+    assert!(!shows(&quiet, "Ready"));
+
+    // Each exception shows in the Player view.
+    player.status.speed = Some(SpeedReading {
+        ratio: 0.94,
+        band: SpeedBand::Slow,
+    });
+    player.status.audio = Some(AudioState {
+        band: AudioBand::Muted,
+        muted: true,
+    });
+    player.status.save_failures = 1;
+    player.status.shader_off = Some("The shader cannot keep up.");
+    player.status.fired_hacks = &[("HACK-0004", "Mid-line display transition")];
+    player.status.board = Some(&doubtful_board);
+    let pill = StatusPill {
+        state: AchievementsState::Softcore,
+        rich_presence: None,
+        detail: None,
+    };
+    player.status.achievements = Some(&pill);
+    let degraded = script.frame(player, []);
+    for text in [
+        "Speed 94 %",
+        "Audio muted",
+        "Save RAM: 1 failed write",
+        "Shader off",
+        "Accuracy workaround",
+        "Board SRAM · Unverified",
+        "RA: Softcore",
+    ] {
+        assert!(shows(&degraded, text), "the Player view shows {text}");
+    }
+    for text in ["Video OpenGL", "Slot 1", "Rewind 10.0 s"] {
+        assert!(!shows(&degraded, text), "{text}");
+    }
+
+    // Fast-forward, rewinding and a pause are active states.
+    player.status.save_failures = 0;
+    player.status.fast_forward = Some(Some(4));
+    assert!(shows(&script.frame(player, []), "FF ×4"));
+    player.status.fast_forward = None;
+    player.status.rewinding = true;
+    assert!(shows(&script.frame(player, []), "Rewinding 10.0 s"));
+    player.status.rewinding = false;
+    player.game.as_mut().unwrap().paused = true;
+    assert!(shows(&script.frame(player, []), "Paused"));
+
+    // Idle, the Player view counts the library instead of "Ready".
+    let idle = ShellModel {
+        audience: Audience::Player,
+        ..ShellModel::default()
+    };
+    let mut script = UiScript::default();
+    let empty = script.frame(idle, []);
+    assert!(shows(&empty, "No games"));
+    assert!(!shows(&empty, "Ready"));
+    populate_library(&mut script.shell.library);
+    let listed = script.frame(idle, []);
+    let (_, count) = listed
+        .tree
+        .nodes
+        .iter()
+        .find(|(_, node)| {
+            node.role() == Role::Label && node.description() == Some("No game is running.")
+        })
+        .expect("the idle chip");
+    let label = count.label().or(count.value()).unwrap();
+    assert!(label.ends_with(" games") && label != "No games", "{label}");
+    script
+        .shell
+        .library
+        .set_scan_progress(Some("Scanning 2 of 9 files".into()));
+    let scanning = script.frame(idle, []);
+    assert!(shows(&scanning, "Scanning 2 of 9 files"));
+    // The scan replaces the count (the library's own header keeps its).
+    assert!(!scanning.tree.nodes.iter().any(|(_, node)| {
+        node.role() == Role::Label && node.description() == Some("No game is running.")
+    }));
+    // The Developer view still says "Ready".
+    script.shell.library.set_scan_progress(None);
+    let developer_idle = ShellModel {
+        audience: Audience::Developer,
+        ..ShellModel::default()
+    };
+    assert!(shows(&script.frame(developer_idle, []), "Ready"));
+}
+
+/// UX-A3 (F4): Save without a completed picture is offered wherever the
+/// host can queue it for the next field. Only the Developer view's stop
+/// inside a field refuses it with the Advance frame reason.
+#[test]
+fn save_without_a_picture_is_offered_outside_a_developer_stop() {
+    let developer = running(&EMPTY);
+    let mut player = ShellModel {
+        audience: Audience::Player,
+        ..developer
+    };
+    let game = player.game.as_mut().unwrap();
+    game.paused = true;
+    game.slot_ready = false;
+    let mut script = UiScript::default();
+    let paused = script.frame(player, []);
+    let (_, save) = paused.node(Role::Button, "Save state");
+    assert!(!save.is_disabled());
+    assert_ne!(save.description(), Some(SAVE_NEEDS_PICTURE));
+    assert_eq!(
+        script
+            .frame(player, [paused.click("Save state")])
+            .output
+            .commands,
+        [ShellCommand::SaveSlot(slot(1))]
+    );
+    let picker = script.open_picker(player);
+    let (_, save) = picker.node(Role::Button, "Save");
+    assert!(!save.is_disabled());
+    picker.no_text(SAVE_NEEDS_PICTURE_IN_PICKER);
+
+    // Running in the Developer view, the next field comes on its own.
+    let mut running_dev = developer;
+    running_dev.game.as_mut().unwrap().slot_ready = false;
+    let mut script = UiScript::default();
+    let shown = script.frame(running_dev, []);
+    assert!(!shown.node(Role::Button, "Save state").1.is_disabled());
+
+    // Paused after a load in the Developer view: no debugger stop, so the
+    // save is offered and the host queues it.
+    let mut loaded = running_dev;
+    loaded.game.as_mut().unwrap().paused = true;
+    let shown = script.frame(loaded, []);
+    let (_, save) = shown.node(Role::Button, "Save state");
+    assert!(!save.is_disabled());
+    assert_ne!(save.description(), Some(SAVE_NEEDS_PICTURE));
+    assert_eq!(
+        script
+            .frame(loaded, [shown.click("Save state")])
+            .output
+            .commands,
+        [ShellCommand::SaveSlot(slot(1))]
+    );
+
+    // Stopped inside a field in the Developer view: refused, with why.
+    let mut stopped = loaded;
+    stopped.game.as_mut().unwrap().debug_stop = true;
+    let shown = script.frame(stopped, []);
+    let (_, save) = shown.node(Role::Button, "Save state");
+    assert!(save.is_disabled());
+    assert_eq!(save.description(), Some(SAVE_NEEDS_PICTURE));
 }
