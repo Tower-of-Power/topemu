@@ -10,6 +10,7 @@ pub mod hacks;
 pub mod i18n;
 pub mod k2ge;
 pub mod layout_scale;
+pub mod libretro_picker;
 mod line_map;
 mod list_focus;
 pub mod living_room;

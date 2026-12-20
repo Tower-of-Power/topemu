@@ -174,3 +174,10 @@ error-lynx-firmware-missing = { $slot } が見つかりませんでした。設�
 error-lynx-firmware-wrong-length = { $slot } に選択されたファイルは { $found } バイトですが、{ $expected } バイトが必要です。設定 → BIOS で正しいイメージを選択してください。
 error-lynx-firmware-unknown = { $slot } に選択されたファイルは既知の SHA-1 ダイジェストと一致しません。設定 → BIOS で検証済みイメージを選択してください。
 error-lynx-firmware-unreadable = { -product-name } は { $slot } を読み込めませんでした。設定 → BIOS でファイルを確認してください。{ $detail }
+
+## Hosted libretro cores (E3.8-2).
+
+error-libretro-load-core = { -product-name } は libretro コアを読み込めませんでした。{ $detail }
+error-libretro-load-game = libretro コアはこのファイルを読み込めませんでした。{ $detail }
+error-libretro-no-core = .{ $extension } ファイルに対応する libretro コアがありません。設定 → Libretro コアから追加してください。
+error-libretro-core-incompatible = この libretro コアは { -product-name } と互換性がありません。{ $detail }

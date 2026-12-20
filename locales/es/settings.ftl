@@ -723,3 +723,37 @@ settings-ngcd-prepare-card-help = Inicia Universe BIOS en segundo plano para ele
 ## Atari Lynx boot ROM (Settings → BIOS).
 
 settings-bios-slot-lynx-boot = ROM de arranque de Atari Lynx
+
+## Libretro cores page and hosted core options (E3.8-2).
+
+settings-page-libretro = Núcleos Libretro
+settings-libretro-intro = Gestiona núcleos libretro externos, carpetas de núcleos y asociaciones de extensiones.
+settings-libretro-folders-heading = Carpetas de núcleos
+settings-libretro-default-dir = Carpeta predeterminada: { $path }
+settings-libretro-no-folders = No hay carpetas adicionales.
+settings-libretro-remove-folder = Quitar
+settings-libretro-remove-folder-for = Quitar { $path }
+settings-libretro-add-folder = Añadir carpeta…
+settings-libretro-rescan = Reanalizar
+settings-libretro-scanning = Analizando…
+settings-libretro-rescan-scanning = Reanalizar, analizando ahora
+settings-libretro-cores-heading = Núcleos instalados
+settings-libretro-no-cores = No se encontraron núcleos libretro. Añade una carpeta o coloca núcleos en la carpeta predeterminada y elige Reanalizar.
+settings-libretro-info-badge = Info
+settings-libretro-no-info-badge = Sin .info
+settings-libretro-extensions = Extensiones: { $extensions }
+settings-libretro-firmware = Firmware: { $summary }
+settings-libretro-launch = Iniciar
+settings-libretro-launch-for = Iniciar { $core } sin juego
+settings-libretro-open-rom = Abrir ROM…
+settings-libretro-open-rom-for = Abrir ROM con { $core }
+settings-libretro-assoc-heading = Asociaciones de extensión
+settings-libretro-assoc-help = Elige el núcleo libretro predeterminado para cada extensión o déjalo en Auto / Preguntar.
+settings-libretro-no-assoc = No hay asociaciones de extensión configuradas.
+settings-libretro-assoc-auto = Auto / Preguntar
+settings-libretro-assoc-for = Núcleo libretro predeterminado para archivos { $extension }
+settings-libretro-options-heading = Opciones del núcleo
+settings-libretro-options-general = General
+settings-libretro-option-default = Predeterminado: { $value }
+settings-libretro-option-reset = Restablecer
+settings-libretro-option-reset-for = Restablecer { $option } al predeterminado

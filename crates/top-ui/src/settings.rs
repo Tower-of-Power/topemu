@@ -9,6 +9,7 @@ mod bios;
 mod controls;
 pub mod controls_model;
 mod library;
+mod libretro;
 pub mod option_text;
 
 use std::collections::BTreeMap;
@@ -27,6 +28,10 @@ pub use controls_model::{
     PeripheralChoice, PlayerCard,
 };
 pub use library::{Folder, FolderEdit, LibraryFolders, LibraryPictures, PictureCacheLimit};
+pub use libretro::{
+    LibretroCoreRow, LibretroExtensionAssoc, LibretroSettingsEdit, LibretroSettingsPage,
+};
+pub(crate) use libretro::{core_label, format_extensions};
 pub use option_text::ApplyTiming;
 
 use crate::design::{self, Tone, size, space, text};
@@ -107,6 +112,8 @@ pub struct SettingsModel<'a> {
     pub ngcd_card_prep: Option<NgcdCardPrepPage>,
     /// The "`RetroAchievements`" page of the global settings, if configured.
     pub achievements: Option<&'a AchievementsSettingsPage>,
+    /// The "Libretro cores" page of the global settings, if configured.
+    pub libretro: Option<&'a LibretroSettingsPage>,
     /// The interface's view, chosen in the footer. Developer opens the
     /// advanced folds, such as "Accuracy workarounds", by default.
     pub audience: Audience,
@@ -305,6 +312,7 @@ pub enum SettingsEdit {
     Folder(FolderEdit),
     Bios(BiosEdit),
     Achievements(AchievementsSettingsEdit),
+    Libretro(LibretroSettingsEdit),
     BrowseLocation(DataFolder),
     ResetLocation(DataFolder),
     Binding(BindingEdit),
@@ -451,6 +459,7 @@ enum Page {
     Audio,
     Video,
     Achievements,
+    Libretro,
     System(System),
     CartridgeOnly,
 }
@@ -580,6 +589,15 @@ impl SettingsWindow {
         self.open(opener, None);
         if let Some(open) = &mut self.open {
             open.page = Page::Achievements;
+            open.pinned = true;
+        }
+    }
+
+    /// Open the global settings on the Libretro cores page.
+    pub fn open_libretro(&mut self, opener: &Response) {
+        self.open(opener, None);
+        if let Some(open) = &mut self.open {
+            open.page = Page::Libretro;
             open.pinned = true;
         }
     }
@@ -962,6 +980,9 @@ impl OpenSettings {
             // A service's name: the catalogue may keep it as it is.
             pages.push((Page::Achievements, t!("settings-page-achievements")));
         }
+        if model.libretro.is_some() {
+            pages.push((Page::Libretro, t!("settings-page-libretro")));
+        }
         pages
     }
 
@@ -1154,8 +1175,207 @@ impl OpenSettings {
             self.draw_cartridge_section(ui, model, edits, changes);
             return;
         }
+        if model.game_system.is_none() && !model.options.schema().is_empty() {
+            self.draw_hosted_core_options(ui, model, changes);
+            return;
+        }
         let system = model.game_system.unwrap_or(System::MegaDrive);
         self.draw_system_tabs(ui, system, model, edits, changes, None, last_tab);
+    }
+
+    fn draw_hosted_core_options(
+        &self,
+        ui: &mut Ui,
+        model: &SettingsModel<'_>,
+        changes: &mut Vec<SettingsChange>,
+    ) {
+        let overrides = self
+            .game
+            .as_ref()
+            .and_then(|(key, _)| model.per_game.get(key));
+        let visible: Vec<&OptionDef> = model
+            .options
+            .schema()
+            .iter()
+            .filter(|option| self.option_visible(model, option, overrides))
+            .collect();
+
+        ui.label(text::title(t!("settings-libretro-options-heading")));
+        if visible.is_empty() {
+            ui.label(RichText::new(t!("settings-page-empty")).strong());
+            return;
+        }
+        if overrides.is_none_or(BTreeMap::is_empty) {
+            ui.label(RichText::new(t!("settings-game-uses-global")).weak());
+        }
+        if model.integrity_mode
+            && visible
+                .iter()
+                .any(|option| !option.allowed_in_integrity_mode())
+        {
+            ui.label(integrity_note());
+        }
+
+        let categories = model.options.categories();
+        let mut drew_group = false;
+        for category in categories {
+            let group: Vec<&OptionDef> = visible
+                .iter()
+                .copied()
+                .filter(|option| option.category.as_deref() == Some(category.key.as_str()))
+                .collect();
+            if group.is_empty() {
+                continue;
+            }
+            if drew_group {
+                design::divider(ui, space::SM);
+            }
+            let heading = if category.label.is_empty() {
+                category.key.as_str()
+            } else {
+                category.label.as_str()
+            };
+            ui.label(text::section(option_text::category_label(
+                &category.key,
+                heading,
+            )));
+            if !category.description.is_empty()
+                && !category.description.eq_ignore_ascii_case(heading)
+            {
+                ui.label(text::help(&category.description));
+            }
+            for option in group {
+                design::divider(ui, space::XS);
+                self.hosted_option_row(ui, model, option, overrides, changes);
+            }
+            drew_group = true;
+        }
+
+        let uncategorized: Vec<&OptionDef> = visible
+            .iter()
+            .copied()
+            .filter(|option| {
+                option
+                    .category
+                    .as_deref()
+                    .is_none_or(|key| !categories.iter().any(|category| category.key == key))
+            })
+            .collect();
+        if !uncategorized.is_empty() {
+            if drew_group {
+                design::divider(ui, space::SM);
+                ui.label(text::section(t!("settings-libretro-options-general")));
+            }
+            for option in uncategorized {
+                design::divider(ui, space::XS);
+                self.hosted_option_row(ui, model, option, overrides, changes);
+            }
+        }
+    }
+
+    fn hosted_option_row(
+        &self,
+        ui: &mut Ui,
+        model: &SettingsModel<'_>,
+        option: &OptionDef,
+        overrides: Option<&BTreeMap<String, String>>,
+        changes: &mut Vec<SettingsChange>,
+    ) {
+        let global = model.global.get(&option.key).map(String::as_str);
+        let custom = overrides
+            .and_then(|values| values.get(&option.key))
+            .map(String::as_str);
+        let current = choice(option, custom).or_else(|| global_choice(model, option));
+        let locked = model.integrity_mode && !option.allowed_in_integrity_mode();
+        let reason = if locked {
+            Some(locked_note())
+        } else if option.values.is_empty() {
+            Some(t!("settings-no-choices"))
+        } else if option.values.len() == 1 {
+            Some(t!("settings-one-choice"))
+        } else {
+            None
+        };
+        let label = option_text::option_label(Some(model.options), option);
+        let help = option_text::option_help(Some(model.options), option);
+        let why = locked_why();
+        let description = if locked {
+            why.as_str()
+        } else {
+            reason.as_deref().or(help.as_deref()).unwrap_or("")
+        };
+
+        let row = HostedRowContext {
+            model,
+            option,
+            current,
+            custom,
+            global,
+            locked,
+            reason: reason.as_deref(),
+            help: help.as_deref(),
+            label: &label,
+            description,
+        };
+        let edit = ui
+            .push_id(("hosted option", &option.key), |ui| {
+                let edit = hosted_option_control(ui, &row);
+                hosted_option_notes(ui, &row);
+                edit
+            })
+            .inner;
+
+        if let Some(edit) = edit {
+            let value = match edit {
+                RowEdit::Inherit => None,
+                RowEdit::Set(value) => Some(value),
+            };
+            let seeds = current
+                .zip(value.as_deref())
+                .map(|(from, to)| model.options.dependent_edits(&option.key, &from.key, to))
+                .unwrap_or_default();
+            changes.push(self.hosted_change(model, option, value));
+            for (key, seed) in seeds {
+                if let Some(def) = model.options.schema().iter().find(|def| def.key == key) {
+                    changes.push(self.hosted_change(model, def, Some(seed)));
+                }
+            }
+        }
+    }
+
+    fn hosted_change(
+        &self,
+        model: &SettingsModel<'_>,
+        option: &OptionDef,
+        value: Option<String>,
+    ) -> SettingsChange {
+        let game = self.game.as_ref().map(|(key, _)| key.clone());
+        let effective = value
+            .clone()
+            .or_else(|| global_choice(model, option).map(|v| v.key.clone()));
+        let apply = if option.takes_effect_on_load {
+            ApplySetting::NextStart
+        } else if let Some(val) = effective
+            && model
+                .running_game
+                .is_none_or(|running| game.as_deref() == Some(running))
+        {
+            ApplySetting::Live(HostEvent {
+                at: None,
+                kind: HostEventKind::Option {
+                    key: option.key.clone(),
+                    value: val,
+                },
+            })
+        } else {
+            ApplySetting::Stored
+        };
+        SettingsChange {
+            game,
+            key: option.key.clone(),
+            value,
+            apply,
+        }
     }
 
     #[allow(clippy::too_many_lines)]
@@ -1206,6 +1426,11 @@ impl OpenSettings {
             (Page::Achievements, _) => {
                 if let Some(page) = model.achievements {
                     self.achievements.draw(ui, page, edits);
+                }
+            }
+            (Page::Libretro, _) => {
+                if let Some(page) = model.libretro {
+                    libretro::draw(ui, page, edits);
                 }
             }
             (Page::System(system), _) => {
@@ -2136,6 +2361,113 @@ impl OpenSettings {
             value,
             apply,
         }
+    }
+}
+
+struct HostedRowContext<'m, 'a> {
+    model: &'m SettingsModel<'a>,
+    option: &'m OptionDef,
+    current: Option<&'m OptionValue>,
+    custom: Option<&'m str>,
+    global: Option<&'m str>,
+    locked: bool,
+    reason: Option<&'m str>,
+    help: Option<&'m str>,
+    label: &'m str,
+    description: &'m str,
+}
+
+fn hosted_option_control(ui: &mut Ui, row: &HostedRowContext<'_, '_>) -> Option<RowEdit> {
+    let mut edit = None;
+    let value_width = (ui.available_width() - 8.).clamp(0., 220.);
+    let reset_width = if row.custom.is_some() { 76. } else { 0. };
+    let label_width =
+        ui.available_width() - value_width - reset_width - 2. * ui.spacing().item_spacing.x;
+    let draw = |ui: &mut Ui| {
+        let heading = ui
+            .allocate_ui_with_layout(
+                vec2(label_width.max(0.), size::CONTROL),
+                Layout::top_down(Align::Min),
+                |ui| {
+                    if label_width >= 110. {
+                        ui.set_width(label_width);
+                        ui.add_space(space::SM);
+                    }
+                    ui.label(text::label(row.label))
+                },
+            )
+            .inner;
+        let (response, selected) = ui
+            .add_enabled_ui(row.reason.is_none(), |ui| {
+                value_picker(
+                    ui,
+                    Some(row.model.options),
+                    row.option,
+                    row.current,
+                    value_width,
+                    row.custom.is_none(),
+                )
+            })
+            .inner;
+        let response = response.labelled_by(heading.id);
+        if !row.description.is_empty() {
+            ui.ctx().accesskit_node_builder(response.id, |node| {
+                node.set_description(row.description);
+            });
+        }
+        focus_ring(ui, &response);
+        if let Some(value) = selected {
+            edit = Some(RowEdit::Set(value));
+        }
+        if row.custom.is_some() {
+            let reset_label = t!("settings-libretro-option-reset");
+            let reset =
+                ui.add_enabled(!row.locked, design::Button::secondary(&reset_label).small());
+            ui.ctx().accesskit_node_builder(reset.id, |node| {
+                node.set_label(t!("settings-libretro-option-reset-for", option = row.label));
+            });
+            focus_ring(ui, &reset);
+            if reset.clicked() {
+                edit = Some(RowEdit::Inherit);
+            }
+        }
+    };
+    if label_width >= 110. {
+        ui.horizontal_top(draw);
+    } else {
+        ui.vertical(draw);
+    }
+    edit
+}
+
+fn hosted_option_notes(ui: &mut Ui, row: &HostedRowContext<'_, '_>) {
+    if let Some(help) = row.help {
+        ui.label(text::help(help));
+    }
+    if let Some(default) = choice(row.option, Some(&row.option.default)) {
+        let default_label = option_text::value_label(Some(row.model.options), row.option, default);
+        ui.label(text::help(t!(
+            "settings-libretro-option-default",
+            value = default_label.as_str()
+        )));
+    }
+    if let Some(reason) = row.reason {
+        ui.label(reason);
+    }
+    if let Some(saved) = row
+        .custom
+        .or(row.global)
+        .filter(|v| choice(row.option, Some(v)).is_none())
+    {
+        ui.label(if let Some(used) = row.current {
+            t!(
+                "settings-saved-value-unavailable-used",
+                saved = saved,
+                used = option_text::value_label(Some(row.model.options), row.option, used)
+            )
+        } else {
+            t!("settings-saved-value-unavailable", saved = saved)
+        });
     }
 }
 
