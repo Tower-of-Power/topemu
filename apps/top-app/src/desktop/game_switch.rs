@@ -44,6 +44,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             None
         };
         let mega_cd_retry = problem.mega_cd_retry.then(|| source.clone());
+        let missing_file =
+            (!problem.missing_file_actions().is_empty()).then(|| super::MissingFile {
+                source: source.clone(),
+                in_library: self.lists_source(source),
+            });
         let mut lines = vec![problem.summary];
         if mega_cd_retry.is_some() {
             lines.push(
@@ -56,6 +61,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             detail: Some(problem.detail),
             cartridge_action: action,
             mega_cd_retry,
+            missing_file,
         });
     }
 

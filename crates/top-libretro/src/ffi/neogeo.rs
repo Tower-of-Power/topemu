@@ -1033,7 +1033,7 @@ mod tests {
         let mut bios = vec![0u8; 0x2_0000];
         bios[0..8].copy_from_slice(&[0x00, 0x10, 0x00, 0x00, 0x00, 0xc0, 0x00, 0x80]);
         bios[0x80..0x82].copy_from_slice(&[0x60, 0xfe]); // BRA.S .
-        let l0 = vec![0u8; 0x2_0000].into_boxed_slice();
+        let l0 = vec![0u8; 0x1_0000].into_boxed_slice(); // ZOOM_BYTES (64 KiB)
         let (sm1, sfix) = if board == Board::Mvs {
             (
                 Some(vec![0u8; 0x2_0000].into_boxed_slice()),

@@ -107,7 +107,10 @@ fn remember(config: &mut Config, key: &str, modem: &Source, game: &Source) -> io
     Ok(true)
 }
 
-fn forget_recent(config: &mut Config, modem: &Source) {
+/// Clear the Recently played mark of every XBAND game remembered for
+/// `modem`. Returns whether the configuration changed.
+fn forget_recent(config: &mut Config, modem: &Source) -> bool {
+    let mut changed = false;
     if let Some(table) = config
         .extra
         .get_mut(PREFERENCE)
@@ -120,10 +123,11 @@ fn forget_recent(config: &mut Config, modem: &Source) {
                 .is_ok_and(|entry| entry.modem.source() == *modem)
                 && let Some(entry) = value.as_table_mut()
             {
-                entry.remove("last_launch");
+                changed |= entry.remove("last_launch").is_some();
             }
         }
     }
+    changed
 }
 
 struct ValidationWork {
@@ -448,6 +452,14 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         forget_recent(&mut self.config.settings, modem);
         self.defer_config_save();
         self.publish_library();
+    }
+
+    /// Clear a file's XBAND Recently played mark without publishing the
+    /// library, for callers that publish once themselves (UX-A5).
+    pub(super) fn forget_xband_recent(&mut self, modem: &Source) {
+        if forget_recent(&mut self.config.settings, modem) {
+            self.defer_config_save();
+        }
     }
 
     pub(super) fn remember_xband(&mut self, key: &str, modem: &Source, game: &Source) {
