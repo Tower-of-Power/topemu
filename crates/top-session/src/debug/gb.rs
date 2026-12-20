@@ -25,10 +25,10 @@ use top_core::{
 };
 use top_host_api::{
     AccessKind, AccessPhase, AccessSpace, AddressSpace, BeamPosition, BeamTarget, CpuActivity,
-    DebugCpu, DebugError, DebugStop, FreezeEntry, ListingLine, Location, MutationChange,
-    MutationOrigin, Register, RegisterPoke, Rule, RuleAction, RuleHit, RuleHitCategory, RuleId,
-    RuleOptions, RuleSelector, RuleStatus, RuleTrigger, SourceId, StepUnit, StopDetail,
-    TranscriptEntry, TranscriptView,
+    DebugCpu, DebugError, DebugStop, FreezeEntry, GbEventsView, ListingLine, Location,
+    MutationChange, MutationOrigin, Register, RegisterPoke, Rule, RuleAction, RuleHit,
+    RuleHitCategory, RuleId, RuleOptions, RuleSelector, RuleStatus, RuleTrigger, SourceId,
+    StepUnit, StopDetail, TranscriptEntry, TranscriptView,
 };
 use top_probe::{
     expression::{
@@ -372,6 +372,8 @@ pub(crate) struct GbDebugger {
     freezes: Vec<FreezeEntry>,
     next_freeze_id: u64,
     mutations: MutationLog,
+    events: Option<super::gb_events::GbEventsLog>,
+    events_epoch: u64,
 }
 
 impl Default for GbDebugger {
@@ -395,6 +397,8 @@ impl GbDebugger {
             freezes: Vec::new(),
             next_freeze_id: 1,
             mutations: MutationLog::default(),
+            events: None,
+            events_epoch: 0,
         }
     }
 
@@ -471,6 +475,63 @@ impl GbDebugger {
         self.mutations.outside_writes
     }
 
+    #[must_use]
+    pub(crate) const fn gb_events_on(&self) -> bool {
+        self.events.is_some()
+    }
+
+    pub(crate) fn set_gb_events(&mut self, enabled: bool, cut: Time) {
+        if enabled {
+            if self.events.is_none() {
+                self.events_epoch = self.events_epoch.wrapping_add(1);
+                self.events = Some(super::gb_events::GbEventsLog::new(self.events_epoch, cut));
+                self.observer.clear_frame_events();
+                let mut flags = self.observer.collectors();
+                flags.insert(GbCollectorFlags::FRAME_EVENTS);
+                self.observer.set_collectors(flags);
+            }
+        } else if self.events.take().is_some() {
+            self.events_epoch = self.events_epoch.wrapping_add(1);
+            let mut flags = self.observer.collectors();
+            flags.remove(GbCollectorFlags::FRAME_EVENTS);
+            self.observer.set_collectors(flags);
+            self.observer.clear_frame_events();
+        }
+    }
+
+    /// Snapshot of retained Game Boy event frames and per-line PPU mode timelines.
+    ///
+    /// # Errors
+    /// Returns [`DebugError::Unavailable`] when event capture is disabled.
+    pub(crate) fn gb_events_view(&self, cut: Time) -> Result<GbEventsView, DebugError> {
+        self.events
+            .as_ref()
+            .map(|log| log.view(cut))
+            .ok_or(DebugError::Unavailable)
+    }
+
+    /// Clear retained event frames and bump the capture epoch without disabling.
+    ///
+    /// # Errors
+    /// Returns [`DebugError::Unavailable`] when event capture is disabled.
+    pub(crate) fn clear_gb_events(&mut self, cut: Time) -> Result<(), DebugError> {
+        let Some(log) = self.events.as_mut() else {
+            return Err(DebugError::Unavailable);
+        };
+        self.events_epoch = self.events_epoch.wrapping_add(1);
+        log.clear(self.events_epoch, cut);
+        self.observer.clear_frame_events();
+        Ok(())
+    }
+
+    pub(crate) fn retain_events_pass(&mut self, from: Time, end: Time) {
+        let Some(log) = self.events.as_mut() else {
+            return;
+        };
+        let drained = self.observer.take_frame_events();
+        log.retain_pass(from, end, drained);
+    }
+
     pub(crate) fn detach(&mut self) {
         self.gates = GbDebugGates::default();
         self.cancel_step();
@@ -479,9 +540,13 @@ impl GbDebugger {
         self.freezes.clear();
         self.observer.clear_rules();
         self.observer.clear_events();
+        self.observer.clear_frame_events();
         self.observer.set_collectors(GbCollectorFlags::NONE);
         self.observer.set_frame_step(None);
         self.observer.invalidate_history();
+        if self.events.take().is_some() {
+            self.events_epoch = self.events_epoch.wrapping_add(1);
+        }
         self.mutations.clear();
         self.take_pause();
         self.take_field_pause();
@@ -492,6 +557,11 @@ impl GbDebugger {
         self.freezes.clear();
         self.observer.invalidate_history();
         self.observer.clear_events();
+        self.observer.clear_frame_events();
+        if let Some(log) = self.events.as_mut() {
+            self.events_epoch = self.events_epoch.wrapping_add(1);
+            log.discontinuity(self.events_epoch);
+        }
         self.hits.clear();
         self.mutations.mark_historical();
         let mut reenable = Vec::new();
@@ -907,6 +977,9 @@ impl GbDebugger {
     /// Account for a completed logical frame, enforcing `STEP_FIELDS` navigation
     /// deadlines and field-index rules.
     pub(crate) fn field_done(&mut self, cut: Time, sequence: u64, out: &mut Vec<DebugStop>) {
+        if let Some(log) = self.events.as_mut() {
+            log.finish_frame(sequence, cut);
+        }
         for (&id, entry) in &self.rules {
             if entry.field_index == Some(sequence) && out.iter().all(|s| s.rule_id != id) {
                 out.push(field_stop(id, cut));

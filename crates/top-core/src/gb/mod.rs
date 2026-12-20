@@ -9,6 +9,7 @@ pub mod board;
 pub mod boot;
 pub mod cart;
 pub mod debug;
+pub mod debug_events;
 pub mod gbs;
 pub mod joypad;
 pub mod pair;
@@ -69,6 +70,11 @@ pub use debug::{
     GbDebugRun, GbMemoryRegion, GbMutationError, GbObservedEvent, GbObserverMark, GbSharedObserver,
     GbStepGoal, GbStopHit, GbStopReason, GbStopSite, GbWatchRule, MAX_OBSERVED_EVENTS,
     Sm83CycleKind, Sm83CycleRole, Sm83Dormant, Sm83Registers,
+};
+pub use debug_events::{
+    GbActiveOamDma, GbActiveVramDma, GbDrainedFrameEvents, GbRawBlockReason, GbRawBlockedTarget,
+    GbRawEvent, GbRawEventKind, GbRawLine, GbRawMode3Penalties, MAX_RAW_FRAME_EVENTS,
+    MAX_RAW_PASS_LINES, gb_raw_stat_source,
 };
 pub use joypad::{GbJoypadState, gb_buttons};
 pub use ppu_shell::{
@@ -1677,12 +1683,21 @@ impl Machine {
             self.step_cpu_strobe::<X, O, DEBUG>(exec, at, output, observer.as_deref_mut());
 
             // Step 3: PPU compare, STAT OR-gate and VBlank IRQ publication.
+            let pre_stat = if DEBUG {
+                self.sample_stat_pre(observer.as_deref())
+            } else {
+                None
+            };
             let (vblank_irq, stat_irq) = self.ppu.flush_irqs();
             if vblank_irq {
                 self.board.if_reg |= 0x01;
             }
             if stat_irq {
                 self.board.if_reg |= 0x02;
+            }
+            if DEBUG && let (Some(pre), Some(obs)) = (pre_stat, observer.as_deref_mut()) {
+                let fallback_pc = self.banked_address(self.cpu.registers().pc);
+                obs.on_frame_stat_flush(at, pre, &self.ppu, vblank_irq, stat_irq, fallback_pc);
             }
 
             // Step 4–6: Divider / TIMA, DIV-APU seam, and Serial divider shift.
@@ -1933,7 +1948,15 @@ impl Machine {
             }
             completed_at = Some(at);
             let is_dormant = self.cpu.dormant().is_some();
+            let oam_dma_pre = if DEBUG {
+                Some(debug_events::GbOamDmaPre::sample(&self.dma))
+            } else {
+                None
+            };
             self.dma.end_m_cycle(is_dormant);
+            if DEBUG {
+                self.observe_oam_dma_end(at, oam_dma_pre, observer.as_deref_mut());
+            }
             if !is_dormant {
                 self.cart.clock_phi(1);
             }
@@ -1981,6 +2004,9 @@ impl Machine {
         }
         if matches!(self.dma.vram.phase, VramDmaPhase::PendingStart) {
             self.dma.vram.begin_burst(at, self.ppu.cgb.vbk);
+            if DEBUG {
+                self.observe_vram_dma_start(at, observer.as_deref_mut());
+            }
             self.board.cpu_next_at = u64::MAX;
             return;
         }
@@ -1989,6 +2015,48 @@ impl Machine {
             return;
         };
         self.grant_cpu_cycle::<X, DEBUG>(exec, proposal, at, completed_at, observer);
+    }
+
+    fn sample_stat_pre(
+        &self,
+        observer: Option<&GbSharedObserver>,
+    ) -> Option<debug_events::GbStatPre> {
+        observer
+            .is_some_and(GbSharedObserver::wants_frame_events)
+            .then(|| debug_events::GbStatPre::sample(&self.ppu))
+    }
+
+    fn observe_oam_dma_end(
+        &self,
+        at: u64,
+        pre: Option<debug_events::GbOamDmaPre>,
+        observer: Option<&mut GbSharedObserver>,
+    ) {
+        if let (Some(pre), Some(obs)) = (pre, observer)
+            && obs.wants_frame_events()
+        {
+            let beam = debug_events::GbBeamSample::from_ppu(&self.ppu);
+            let fallback_pc = self.banked_address(self.cpu.registers().pc);
+            obs.on_frame_oam_dma_end_m_cycle(at, beam, pre, &self.dma, fallback_pc);
+        }
+    }
+
+    fn observe_vram_dma_start(&self, at: u64, observer: Option<&mut GbSharedObserver>) {
+        if let Some(obs) = observer
+            && obs.wants_frame_events()
+        {
+            let fallback_pc = self.banked_address(self.cpu.registers().pc);
+            obs.on_frame_vram_dma_start(debug_events::GbVramDmaBurstInfo {
+                tick: at,
+                beam: debug_events::GbBeamSample::from_ppu(&self.ppu),
+                is_hdma: self.dma.vram.hdma_armed,
+                src: self.dma.vram.src,
+                dst: 0x8000 | (self.dma.vram.dst & 0x1fff),
+                vbk: self.dma.vram.latched_vbk,
+                blocks: self.dma.vram.burst_blocks_left,
+                fallback_pc,
+            });
+        }
     }
 
     fn check_hdma_halt_wake(&mut self) {
@@ -2010,7 +2078,7 @@ impl Machine {
         proposal: Proposal,
         at: u64,
         completed_at: Option<u64>,
-        observer: Option<&mut GbSharedObserver>,
+        mut observer: Option<&mut GbSharedObserver>,
     ) {
         let at_insn_start = DEBUG && self.cpu.instruction_boundary();
         let t_ticks = self.board.cpu_t_ticks();
@@ -2029,7 +2097,12 @@ impl Machine {
         self.board.cpu_next_at = end;
         // OAM DMA copies one byte at the opening of each active transfer M-cycle
         // (paused while CPU is Halted/Stopped).
-        self.step_dma_slot_copy(at);
+        if self.step_dma_slot_copy(at)
+            && DEBUG
+            && let Some(obs) = observer.as_deref_mut()
+        {
+            obs.on_frame_oam_dma_byte();
+        }
         if proposal.kind == Kind::Internal {
             let strobe = self.arbitration_strobe();
             self.apply_proposal_oam_corruption(&strobe, proposal);
@@ -2039,7 +2112,7 @@ impl Machine {
             && at_insn_start
             && proposal.kind == Kind::Fetch
             && proposal.role == top_sm83::Role::Opcode
-            && let Some(obs) = observer
+            && let Some(obs) = observer.as_deref_mut()
         {
             let banked = self.banked_address(proposal.addr);
             obs.on_insn_start(at, banked, self.cpu.registers(), completed_at);
@@ -2119,7 +2192,7 @@ impl Machine {
         }
     }
 
-    fn step_dma_slot_copy(&mut self, at: u64) {
+    fn step_dma_slot_copy(&mut self, at: u64) -> bool {
         if let Some((eff_src, oam_idx)) = self.dma.begin_slot_copy(self.profile()) {
             let byte = match eff_src {
                 Some(src_addr) => self.read_dma_source(src_addr, at),
@@ -2127,6 +2200,9 @@ impl Machine {
             };
             let written = self.oam.set(usize::from(oam_idx), byte);
             debug_assert!(written, "OAM DMA index < 160");
+            true
+        } else {
+            false
         }
     }
 
@@ -2134,7 +2210,7 @@ impl Machine {
         &mut self,
         at: u64,
         output: &mut O,
-        observer: Option<&mut GbSharedObserver>,
+        mut observer: Option<&mut GbSharedObserver>,
     ) {
         // Emit canonical blank marker once at the start of an LCD-off frame.
         if !self.ppu.lcd_enabled() && self.ppu.blank_span_pending() {
@@ -2144,7 +2220,7 @@ impl Machine {
         // Advance pixel-FIFO PPU dot if due at `at`, routing VRAM/OAM reads through `ppu_access`.
         if self.ppu.lcd_enabled() && self.ppu.next_dot_at == at {
             if DEBUG
-                && let Some(obs) = observer
+                && let Some(obs) = observer.as_deref_mut()
                 && obs.wants_beam_events()
             {
                 let banked_pc = self.banked_address(self.cpu.registers().pc);
@@ -2168,6 +2244,15 @@ impl Machine {
                 self.dma.vram.request_hblank_block();
                 self.dma.vram.hblank_used_on_line = true;
             }
+            let pre_dot = if DEBUG
+                && observer
+                    .as_deref()
+                    .is_some_and(GbSharedObserver::wants_frame_events)
+            {
+                Some(debug_events::GbPpuDotPre::sample(&self.ppu))
+            } else {
+                None
+            };
             let bus = BoardPpuBus {
                 strobe: self.arbitration_strobe(),
                 vram: self.vram.bytes(),
@@ -2177,11 +2262,28 @@ impl Machine {
                 output.raster_start(at, self.ppu.line);
             }
             self.ppu.step_dot(at, &bus, output);
+            if DEBUG && let (Some(pre), Some(obs)) = (pre_dot, observer.as_deref_mut()) {
+                obs.on_frame_ppu_dot(at, pre, &self.ppu);
+            }
         }
 
         // Step active CGB GDMA / HDMA burst if due at `at` (R-PPU §9).
         if self.dma.vram.holding_cpu() && self.dma.vram.next_tick_at == at {
-            self.step_vram_dma(at);
+            let (vram_byte, vram_done, oam_byte, oam_done) = self.step_vram_dma(at);
+            if DEBUG && let Some(obs) = observer.as_deref_mut() {
+                if vram_byte {
+                    obs.on_frame_vram_dma_byte();
+                }
+                if oam_byte {
+                    obs.on_frame_oam_dma_byte();
+                }
+                if oam_done {
+                    obs.on_frame_oam_dma_finish(at, true);
+                }
+                if vram_done {
+                    obs.on_frame_vram_dma_end(at);
+                }
+            }
         }
 
         // Advance DMG/MGB joypad select settling timer if due at `at`.
@@ -2197,28 +2299,35 @@ impl Machine {
         }
     }
 
-    fn step_vram_dma(&mut self, at: u64) {
+    fn step_vram_dma(&mut self, at: u64) -> (bool, bool, bool, bool) {
         match self.dma.vram.phase {
             VramDmaPhase::LeadIn => {
                 self.dma.vram.phase = VramDmaPhase::Payload;
-                self.transfer_vram_dma_byte(at);
+                let (oam_byte, oam_done) = self.transfer_vram_dma_byte(at);
                 self.dma.vram.next_tick_at = at.saturating_add(GbTimebase::DOT * 2);
+                (true, false, oam_byte, oam_done)
             }
             VramDmaPhase::Payload => {
                 if self.dma.vram.burst_blocks_left == 0 {
                     if self.board.double_speed {
                         self.finish_vram_dma_burst(at);
+                        (false, true, false, false)
                     } else {
                         self.dma.vram.phase = VramDmaPhase::Tail;
                         self.dma.vram.next_tick_at = at.saturating_add(GbTimebase::DOT * 2);
+                        (false, false, false, false)
                     }
                 } else {
-                    self.transfer_vram_dma_byte(at);
+                    let (oam_byte, oam_done) = self.transfer_vram_dma_byte(at);
                     self.dma.vram.next_tick_at = at.saturating_add(GbTimebase::DOT * 2);
+                    (true, false, oam_byte, oam_done)
                 }
             }
-            VramDmaPhase::Tail => self.finish_vram_dma_burst(at),
-            VramDmaPhase::Idle | VramDmaPhase::PendingStart => {}
+            VramDmaPhase::Tail => {
+                self.finish_vram_dma_burst(at);
+                (false, true, false, false)
+            }
+            VramDmaPhase::Idle | VramDmaPhase::PendingStart => (false, false, false, false),
         }
     }
 
@@ -2230,7 +2339,7 @@ impl Machine {
         }
     }
 
-    fn transfer_vram_dma_byte(&mut self, at: u64) {
+    fn transfer_vram_dma_byte(&mut self, at: u64) -> (bool, bool) {
         let src = self.dma.vram.src;
         let byte = match src {
             0x0000..=0x7fff => {
@@ -2270,15 +2379,20 @@ impl Machine {
             }
         }
 
+        let mut oam_byte = false;
+        let mut oam_done = false;
         if self.dma.transferring
             && (self.board.double_speed || (self.dma.vram.byte_in_block & 1) == 1)
         {
             if let Some(oam_idx) = self.dma.advance_during_vram_dma() {
                 let _ = self.oam.set(usize::from(oam_idx), byte);
+                oam_byte = true;
+                oam_done = !self.dma.transferring;
             }
         }
 
         let _ = self.dma.vram.advance_byte();
+        (oam_byte, oam_done)
     }
 
     fn step_cpu_strobe<X: Exec, O: GbOutput, const DEBUG: bool>(
@@ -2286,7 +2400,7 @@ impl Machine {
         exec: &mut Execution<'_, X>,
         at: u64,
         output: &mut O,
-        observer: Option<&mut GbSharedObserver>,
+        mut observer: Option<&mut GbSharedObserver>,
     ) {
         let Some((timing, effect_taken)) = self.cpu.granted() else {
             return;
@@ -2300,8 +2414,13 @@ impl Machine {
                 .as_deref()
                 .is_some_and(GbSharedObserver::wants_opcode)
             && self.is_granted_base_fetch();
+        let pre_beam = if DEBUG {
+            Some(debug_events::GbBeamSample::from_ppu(&self.ppu))
+        } else {
+            None
+        };
         let if_before_write = self.board.if_reg;
-        let data = self.execute_bus_access(proposal, at, output);
+        let (data, decision, strobe) = self.execute_bus_access(proposal, at, output);
 
         self.cpu
             .effect(
@@ -2314,9 +2433,18 @@ impl Machine {
             )
             .expect("apply SM83 bus effect");
 
-        if DEBUG && let Some(obs) = observer {
+        if DEBUG && let Some(obs) = observer.as_deref_mut() {
             if is_base_fetch {
                 obs.on_opcode_fetched(data);
+            }
+            if let Some(beam) = pre_beam
+                && obs.wants_frame_events()
+            {
+                let fallback_pc = self.banked_address(self.cpu.registers().pc);
+                obs.on_frame_bus_access(at, beam, proposal, data, decision, strobe, fallback_pc);
+                if beam.lcd_enabled && !self.ppu.lcd_enabled() {
+                    obs.on_frame_lcd_off();
+                }
             }
             let banked = self.banked_address(proposal.addr);
             obs.on_bus_access(at, banked, proposal.kind, proposal.role, data);
@@ -2380,11 +2508,11 @@ impl Machine {
         proposal: Proposal,
         at: u64,
         output: &mut impl GbOutput,
-    ) -> u8 {
+    ) -> (u8, CpuAccessDecision, ArbitrationStrobe) {
         let strobe = self.arbitration_strobe();
         let decision = cpu_access(&strobe, proposal.kind, proposal.addr);
         self.apply_proposal_oam_corruption(&strobe, proposal);
-        match proposal.kind {
+        let data = match proposal.kind {
             Kind::Fetch | Kind::Read => match decision {
                 CpuAccessDecision::Grant => self.read_raw(proposal.addr, at),
                 CpuAccessDecision::ReadAt(eff) => self.read_raw(eff, at),
@@ -2427,7 +2555,8 @@ impl Machine {
                 value
             }
             Kind::Internal => 0xff,
-        }
+        };
+        (data, decision, strobe)
     }
 
     fn read_dma_source(&mut self, addr: u16, at: u64) -> u8 {

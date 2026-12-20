@@ -32,9 +32,13 @@ pub use top_sm83::{
 };
 
 use super::{
-    BootRom, CGB_VRAM_LEN, CGB_WRAM_LEN, CartInspect, DMG_VRAM_LEN, DMG_WRAM_LEN, Gb,
-    GbFrameBoundary, GbFrameWorkspace, GbRetain, HRAM_LEN, Machine, MapperKind, OAM_LEN,
-    StandaloneOutput,
+    ArbitrationStrobe, BootRom, CGB_VRAM_LEN, CGB_WRAM_LEN, CartInspect, CpuAccessDecision,
+    DMG_VRAM_LEN, DMG_WRAM_LEN, Gb, GbDmaState, GbDrainedFrameEvents, GbFrameBoundary,
+    GbFrameWorkspace, GbPpu, GbRetain, HRAM_LEN, Machine, MapperKind, OAM_LEN, StandaloneOutput,
+    debug_events::{
+        GbBeamSample, GbEventCollector, GbEventCollectorMark, GbOamDmaPre, GbPpuDotPre, GbStatPre,
+        GbVramDmaBurstInfo,
+    },
 };
 use crate::{Composition, Execution, Play, Rewind, System};
 
@@ -120,6 +124,7 @@ impl GbCollectorFlags {
     pub const BUS_ACCESSES: Self = Self(1 << 1);
     pub const INTERRUPTS: Self = Self(1 << 2);
     pub const PPU_LINES: Self = Self(1 << 3);
+    pub const FRAME_EVENTS: Self = Self(1 << 4);
 
     #[must_use]
     pub const fn from_bits(bits: u32) -> Self {
@@ -385,6 +390,7 @@ pub struct GbObserverMark {
     access_occ: u64,
     irq_occ: u64,
     line_occ: u64,
+    frame_events: GbEventCollectorMark,
 }
 
 /// Non-generic concrete observer multiplexer for Game Boy / Game Boy Color.
@@ -398,6 +404,7 @@ pub struct GbSharedObserver {
     frame_step: Option<u64>,
     events: Vec<GbObservedEvent>,
     dropped_events: u64,
+    frame_events: GbEventCollector,
     last_opcode: Option<u8>,
     saw_return: bool,
     pass: Option<GbPass>,
@@ -453,6 +460,121 @@ impl GbSharedObserver {
     pub fn clear_events(&mut self) {
         self.events.clear();
         self.dropped_events = 0;
+    }
+
+    /// Drain retained frame events and completed scanline timelines accumulated
+    /// since the previous drain, keeping in-progress scanline and DMA spans alive.
+    pub fn take_frame_events(&mut self) -> GbDrainedFrameEvents {
+        self.frame_events.take_drained()
+    }
+
+    /// Discard all buffered frame events, scanlines, and in-progress DMA state.
+    pub fn clear_frame_events(&mut self) {
+        self.frame_events.clear_all();
+    }
+
+    #[must_use]
+    pub(super) const fn wants_frame_events(&self) -> bool {
+        self.collectors.contains(GbCollectorFlags::FRAME_EVENTS)
+    }
+
+    const fn recording_frame_events(&self) -> bool {
+        self.wants_frame_events() && !matches!(self.pass, Some(GbPass::Ties))
+    }
+
+    pub(super) fn on_frame_ppu_dot(&mut self, at: u64, pre: GbPpuDotPre, ppu: &GbPpu) {
+        if self.recording_frame_events() {
+            self.frame_events.on_ppu_dot(at, pre, ppu);
+        }
+    }
+
+    pub(super) fn on_frame_lcd_off(&mut self) {
+        if self.recording_frame_events() {
+            self.frame_events.on_lcd_off();
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn on_frame_bus_access(
+        &mut self,
+        at: u64,
+        beam: GbBeamSample,
+        proposal: top_sm83::Proposal,
+        data: u8,
+        decision: CpuAccessDecision,
+        strobe: ArbitrationStrobe,
+        fallback_pc: GbBankedAddress,
+    ) {
+        if self.recording_frame_events() {
+            self.frame_events.on_bus_access(
+                at,
+                beam,
+                proposal,
+                data,
+                decision,
+                strobe,
+                fallback_pc,
+            );
+        }
+    }
+
+    pub(super) fn on_frame_stat_flush(
+        &mut self,
+        at: u64,
+        pre: GbStatPre,
+        ppu: &GbPpu,
+        vblank_irq: bool,
+        stat_irq: bool,
+        fallback_pc: GbBankedAddress,
+    ) {
+        if self.recording_frame_events() {
+            self.frame_events
+                .on_stat_flush(at, pre, ppu, vblank_irq, stat_irq, fallback_pc);
+        }
+    }
+
+    pub(super) fn on_frame_oam_dma_end_m_cycle(
+        &mut self,
+        at: u64,
+        beam: GbBeamSample,
+        pre: GbOamDmaPre,
+        dma: &GbDmaState,
+        fallback_pc: GbBankedAddress,
+    ) {
+        if self.recording_frame_events() {
+            self.frame_events
+                .on_oam_dma_end_m_cycle(at, beam, pre, dma, fallback_pc);
+        }
+    }
+
+    pub(super) const fn on_frame_oam_dma_byte(&mut self) {
+        if self.recording_frame_events() {
+            self.frame_events.on_oam_dma_byte();
+        }
+    }
+
+    pub(super) fn on_frame_oam_dma_finish(&mut self, at: u64, completed: bool) {
+        if self.recording_frame_events() {
+            self.frame_events.finish_oam_dma(at, completed);
+        }
+    }
+
+    pub(super) fn on_frame_vram_dma_start(&mut self, info: GbVramDmaBurstInfo) {
+        if self.recording_frame_events() {
+            self.frame_events.on_vram_dma_start(info);
+        }
+    }
+
+    pub(super) const fn on_frame_vram_dma_byte(&mut self) {
+        if self.recording_frame_events() {
+            self.frame_events.on_vram_dma_byte();
+        }
+    }
+
+    pub(super) fn on_frame_vram_dma_end(&mut self, at: u64) {
+        if self.recording_frame_events() {
+            self.frame_events.on_vram_dma_end(at);
+        }
     }
 
     pub fn add_rule(&mut self, rule: GbWatchRule) {
@@ -676,6 +798,9 @@ impl GbSharedObserver {
         regs: Sm83Registers,
         completed_at: Option<u64>,
     ) {
+        if self.recording_frame_events() {
+            self.frame_events.on_insn_start(banked);
+        }
         if self.collectors.contains(GbCollectorFlags::INSTRUCTIONS) {
             self.push_event(GbObservedEvent::Insn {
                 at,
@@ -856,6 +981,7 @@ impl Rewind for GbSharedObserver {
             access_occ: self.access_occ,
             irq_occ: self.irq_occ,
             line_occ: self.line_occ,
+            frame_events: self.frame_events.mark(),
         }
     }
 
@@ -868,6 +994,7 @@ impl Rewind for GbSharedObserver {
         self.access_occ = to.access_occ;
         self.irq_occ = to.irq_occ;
         self.line_occ = to.line_occ;
+        self.frame_events.rewind(&to.frame_events);
     }
 }
 

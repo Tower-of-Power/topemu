@@ -13,9 +13,9 @@ use top_core::{
 };
 use top_host_api::{
     AddressSpace, BeamPosition, DebugCpu, DebugError, ExecutionPhase, FrameOutputs, FreezeEntry,
-    LastWriter, ListingLine, Location, MutationOrigin, Probe, Register, RegisterPoke, Rule,
-    RuleHit, RuleId, RuleStatus, RunControl, RunOutcome, SourceId, StepUnit, StopReason, Time,
-    TranscriptView, VideoOut,
+    GbEventsView, LastWriter, ListingLine, Location, MutationOrigin, Probe, Register, RegisterPoke,
+    Rule, RuleHit, RuleId, RuleStatus, RunControl, RunOutcome, SourceId, StepUnit, StopReason,
+    Time, TranscriptView, VideoOut,
 };
 use top_probe::gb::{self as probe_gb, GbDisassembled};
 
@@ -504,19 +504,23 @@ impl GbSession {
     }
 
     fn run_debug_pass(&mut self, horizon: Time) -> top_core::gb::GbDebugRun {
+        let from = self.cut();
         let mut workspace = GbFrameWorkspace {
             recovery: &mut self.states.recovery,
             equality: &mut self.states.equality,
         };
         let system = &mut self.system;
         let observer = &mut self.debug.observer;
-        self.capture.with_sink(|sink| {
+        let run = self.capture.with_sink(|sink| {
             let mut staged = StagedAv::new(sink.video);
             let run =
                 system.gb_run_frame_debug(observer, horizon, &mut workspace, Some(&mut staged));
             staged.flush_pcm(sink.audio);
             run
-        })
+        });
+        let cut = self.system.cut();
+        self.debug.retain_events_pass(from, cut);
+        run
     }
 
     fn seal_debug_frame(
@@ -901,5 +905,25 @@ impl Probe for GbSession {
         self.admit_freeze()?;
         self.debug.clear_freezes();
         Ok(())
+    }
+
+    fn gb_events_tracking(&self) -> Option<bool> {
+        self.admit_probe().ok().map(|()| self.debug.gb_events_on())
+    }
+
+    fn set_gb_events(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.admit_probe()?;
+        self.debug.set_gb_events(enabled, self.cut());
+        Ok(())
+    }
+
+    fn gb_events_view(&self) -> Result<GbEventsView, DebugError> {
+        self.admit_probe()?;
+        self.debug.gb_events_view(self.cut())
+    }
+
+    fn clear_gb_events(&mut self) -> Result<(), DebugError> {
+        self.admit_probe()?;
+        self.debug.clear_gb_events(self.cut())
     }
 }
