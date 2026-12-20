@@ -456,6 +456,18 @@ pub enum Mapper {
     Sa1 {
         battery: bool,
     },
+    /// S-DD1 MMC and DMA decompressor, with optional 8 KiB battery SRAM.
+    Sdd1,
+    /// SPC7110 and its optional Epson RTC-4513.
+    Spc7110 {
+        rtc: bool,
+    },
+    /// OBC1 sprite staging ASIC. The SHVC-2E3M-01 board decodes additional mirrors.
+    Obc1 {
+        mirrors: bool,
+    },
+    /// ExHiROM with the Sharp S-RTC serial clock.
+    SharpRtc,
     /// Explicit or verified Super FX board with shared Game Pak RAM.
     SuperFx {
         revision: GsuRevision,
@@ -480,6 +492,12 @@ impl Mapper {
                 };
         }
         let rom_ok = match self {
+            Self::Sdd1 => return rom > 0 && rom <= 0x80_0000 && matches!(sram, 0 | 0x2000),
+            Self::Spc7110 { .. } => {
+                return matches!(rom, 0x20_0000 | 0x30_0000 | 0x50_0000) && sram == 0x2000;
+            }
+            Self::Obc1 { .. } => return rom > 0 && rom <= 0x40_0000 && sram == 0x2000,
+            Self::SharpRtc => rom > 0x40_0000 && rom <= 0x80_0000,
             Self::LoRom { .. } | Self::HiRom => rom > 0 && rom <= 0x40_0000,
             Self::Sa1 { .. } => rom > 0 && rom <= 0x80_0000,
             Self::ExHiRom => rom > 0x40_0000 && rom <= 0x80_0000,
@@ -489,9 +507,9 @@ impl Mapper {
             Self::LoRom {
                 full_sram: true, ..
             } => 0x10_0000,
-            Self::LoRom { .. } | Self::ExHiRom => 0x8_0000,
+            Self::LoRom { .. } | Self::ExHiRom | Self::SharpRtc => 0x8_0000,
             Self::HiRom | Self::Sa1 { .. } => 0x4_0000,
-            Self::SuperFx { .. } => 0,
+            Self::SuperFx { .. } | Self::Sdd1 | Self::Spc7110 { .. } | Self::Obc1 { .. } => 0,
         };
         rom_ok && (sram == 0 || sram.is_power_of_two() && sram <= maximum_sram)
     }
@@ -513,6 +531,15 @@ impl Mapper {
         })
     }
 
+    /// Whether normalization uses the HiROM header and interleave family.
+    #[must_use]
+    pub const fn hirom_family(self) -> bool {
+        matches!(
+            self,
+            Self::HiRom | Self::ExHiRom | Self::Spc7110 { .. } | Self::SharpRtc
+        )
+    }
+
     /// Stable wiring descriptor for machine identity.
     #[must_use]
     pub const fn identity(self) -> u8 {
@@ -530,6 +557,12 @@ impl Mapper {
             Self::ExHiRom => 5,
             Self::Sa1 { battery: false } => 0x20,
             Self::Sa1 { battery: true } => 0x21,
+            Self::Sdd1 => 0x50,
+            Self::Spc7110 { rtc: false } => 0x51,
+            Self::Spc7110 { rtc: true } => 0x52,
+            Self::Obc1 { mirrors: false } => 0x53,
+            Self::Obc1 { mirrors: true } => 0x54,
+            Self::SharpRtc => 0x55,
             Self::SuperFx { revision, battery } => {
                 0x40 + 2 * revision.tag() + if battery { 1 } else { 0 }
             }

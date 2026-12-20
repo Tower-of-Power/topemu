@@ -26,3 +26,10 @@ Run an automated register-sweep ROM on a real `SHVC-LDH3C-01` cartridge writing 
 ## Current implementation choice
 
 Adopt ares/bsnes's deterministic BCD ripple-counter rules for RTC-4513 ticking (never host `gmtime`) and define explicit `FactoryCold` (all zeroes with `LOST = 1`) and `FixedEpoch` (`2000-01-01 00:00:00` Saturday, `24/12 = 1`, `CAL/HW = 1`, `LOST = 0`) boot policies.
+
+
+The Stage 1 header gives examples of ripple transitions but does not include
+the complete invalid day/month truth table. Stage 2 implements the documented
+decimal-unit transitions and uses bounded calendar arithmetic for invalid date
+fields. A complete table and independent hardware vectors are needed to
+verify invalid dates and counter carry chains.

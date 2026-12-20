@@ -342,6 +342,12 @@ pub trait RuntimeSession {
         None
     }
 
+    fn snes_rtc_write(&mut self, _force: bool) -> Option<(u64, Vec<u8>)> {
+        None
+    }
+
+    fn acknowledge_snes_rtc(&mut self, _id: u64, _ack: WriteAck) {}
+
     fn lynx_nvram_write(&mut self) -> Option<(u64, Vec<u8>)> {
         None
     }
@@ -536,6 +542,20 @@ impl RuntimeSession for top_session::SnesSession {
     fn save_ram_write(&mut self) -> Option<(u64, Vec<u8>)> {
         let write = self.save_write()?.clone();
         Some(save_image(&write, self.persisted_save()))
+    }
+
+    fn snes_rtc_write(&mut self, force: bool) -> Option<(u64, Vec<u8>)> {
+        let (record, generation) = self.rtc_write(force)?;
+        Some((
+            generation,
+            crate::snes::rtc_image(record, crate::snes::rtc_host_epoch()),
+        ))
+    }
+
+    fn acknowledge_snes_rtc(&mut self, generation: u64, ack: WriteAck) {
+        if ack == WriteAck::Complete {
+            self.confirm_rtc_flushed(generation);
+        }
     }
 
     fn acknowledge_save_ram(&mut self, id: u64, ack: WriteAck) {

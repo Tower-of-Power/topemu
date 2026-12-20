@@ -112,7 +112,11 @@ impl BoardProfile {
         self.mapper.accepts(rom_len, self.sram.bytes())
             && match self.mapper {
                 Mapper::SuperFx { battery, .. } => battery == self.sram.is_battery(),
-                Mapper::LoRom { .. } | Mapper::HiRom | Mapper::ExHiRom | Mapper::Sa1 { .. } => true,
+                Mapper::Sdd1 => matches!(self.sram, SramKind::None | SramKind::Battery(_)),
+                Mapper::Obc1 { .. } | Mapper::Spc7110 { .. } | Mapper::SharpRtc => {
+                    self.sram.is_battery()
+                }
+                _ => true,
             }
     }
 
@@ -431,12 +435,22 @@ fn score_header_at(canonical: &[u8], location: HeaderLocation) -> Option<Interna
     let mode_matches = match location {
         HeaderLocation::LoRom => matches!(mode_base, 0x20 | 0x22 | 0x23),
         HeaderLocation::ExLoRom => matches!(mode_base, 0x20 | 0x22),
-        HeaderLocation::HiRom | HeaderLocation::ExHiRom => matches!(mode_base, 0x21 | 0x25),
+        HeaderLocation::HiRom => matches!(mode_base, 0x21 | 0x25 | 0x2a),
+        HeaderLocation::ExHiRom => matches!(mode_base, 0x21 | 0x25),
     };
     if mode_matches {
         score += 1;
     }
-    if cart_type < 0x08 || (mode_base == 0x23 && matches!(cart_type, 0x34 | 0x35)) {
+    if cart_type < 0x08
+        || matches!(
+            (mode_base, cart_type),
+            (0x23, 0x34 | 0x35)
+                | (0x22, 0x43 | 0x45)
+                | (0x20, 0x25)
+                | (0x2a, 0xf5 | 0xf9)
+                | (0x25, 0x55)
+        )
+    {
         score += 1;
     }
     if rom_exp < 0x10 {
@@ -520,7 +534,11 @@ pub fn resolve_header_fallback(
 }
 
 fn mapper_from_header(winner: InternalHeader, len: usize) -> Result<Mapper, SnesResolveError> {
-    if winner.location == HeaderLocation::ExLoRom || winner.mode_base() == 0x22 {
+    if winner.location == HeaderLocation::ExLoRom
+        || (winner.mode_base() == 0x22
+            && !(winner.location == HeaderLocation::LoRom
+                && matches!(winner.cart_type, 0x43 | 0x45)))
+    {
         return Err(SnesResolveError::UnsupportedMapper(
             "ExLoROM is excluded from Milestone 1",
         ));
@@ -532,6 +550,17 @@ fn mapper_from_header(winner: InternalHeader, len: usize) -> Result<Mapper, Snes
         return Ok(Mapper::Sa1 {
             battery: winner.cart_type == 0x35,
         });
+    }
+    match (winner.location, winner.mode_base(), winner.cart_type) {
+        (HeaderLocation::LoRom, 0x22, 0x43 | 0x45) => return Ok(Mapper::Sdd1),
+        (HeaderLocation::LoRom, 0x20, 0x25) => return Ok(Mapper::Obc1 { mirrors: true }),
+        (HeaderLocation::HiRom, 0x2a, 0xf5 | 0xf9) => {
+            return Ok(Mapper::Spc7110 {
+                rtc: winner.cart_type == 0xf9,
+            });
+        }
+        (HeaderLocation::ExHiRom, 0x25, 0x55) => return Ok(Mapper::SharpRtc),
+        _ => {}
     }
     if winner.cart_type >= 0x03 {
         return Err(SnesResolveError::UnsupportedMapper(
@@ -574,7 +603,7 @@ fn mapper_from_header(winner: InternalHeader, len: usize) -> Result<Mapper, Snes
 
 fn sram_from_header(winner: InternalHeader) -> Result<SramKind, SnesResolveError> {
     match winner.cart_type {
-        0x00 => {
+        0x00 | 0x43 => {
             if winner.sram_exp != 0 {
                 return Err(SnesResolveError::InconsistentHeader(
                     "ROM-only cartridge type declares nonzero SRAM exponent",
@@ -600,14 +629,14 @@ fn sram_from_header(winner: InternalHeader) -> Result<SramKind, SnesResolveError
                 SramKind::None
             })
         }
-        0x01 | 0x02 => {
+        0x01 | 0x02 | 0x25 | 0x45 | 0x55 | 0xf5 | 0xf9 => {
             if winner.sram_exp == 0 || winner.sram_exp >= 0x08 {
                 return Err(SnesResolveError::InconsistentHeader(
                     "RAM cartridge type declares invalid SRAM size exponent",
                 ));
             }
             let bytes = 1024usize << usize::from(winner.sram_exp);
-            if winner.cart_type == 0x02 {
+            if winner.cart_type != 0x01 {
                 Ok(SramKind::Battery(bytes))
             } else {
                 Ok(SramKind::Volatile(bytes))
@@ -992,7 +1021,7 @@ fn check_linear_hint(
             .0
             .mapper
     };
-    let is_hi = matches!(mapper, Mapper::HiRom | Mapper::ExHiRom);
+    let is_hi = mapper.hirom_family();
     if is_hi != hirom_hint {
         return Err(SnesResolveError::InvalidCopierHeader(
             "Copier low/high map flag conflicts with cartridge board",
@@ -1030,15 +1059,14 @@ fn resolve_envelope_interleave(
             continue;
         };
         let valid = if let Some(mapper) = has_known_board(&candidate) {
-            interleave == Interleave::Linear || matches!(mapper, Mapper::HiRom | Mapper::ExHiRom)
+            interleave == Interleave::Linear || mapper.hirom_family()
         } else {
             match resolve_header_fallback(&candidate) {
                 Ok((profile, header)) => {
                     if interleave == Interleave::Linear {
                         true
                     } else {
-                        matches!(profile.mapper, Mapper::HiRom | Mapper::ExHiRom)
-                            && header.valid_checksum()
+                        profile.mapper.hirom_family() && header.valid_checksum()
                     }
                 }
                 Err(_) => false,
@@ -1072,5 +1100,55 @@ fn resolve_envelope_interleave(
         })
     } else {
         Err(SnesResolveError::AmbiguousLayout(diagnostics))
+    }
+}
+
+#[cfg(test)]
+mod misc_mapper_tests {
+    use super::*;
+
+    #[test]
+    fn header_fallback_identifies_misc_chip_wiring() {
+        for (location, mode, kind, exp, size_mib, expected) in [
+            (HeaderLocation::LoRom, 0x32, 0x43, 0, 4, Mapper::Sdd1),
+            (HeaderLocation::LoRom, 0x32, 0x45, 3, 6, Mapper::Sdd1),
+            (
+                HeaderLocation::LoRom,
+                0x30,
+                0x25,
+                3,
+                2,
+                Mapper::Obc1 { mirrors: true },
+            ),
+            (
+                HeaderLocation::HiRom,
+                0x3a,
+                0xf5,
+                3,
+                2,
+                Mapper::Spc7110 { rtc: false },
+            ),
+            (
+                HeaderLocation::HiRom,
+                0x3a,
+                0xf9,
+                3,
+                5,
+                Mapper::Spc7110 { rtc: true },
+            ),
+            (HeaderLocation::ExHiRom, 0x35, 0x55, 3, 5, Mapper::SharpRtc),
+        ] {
+            let mut rom = vec![0; size_mib * 0x10_0000];
+            let base = location.title_offset();
+            let entry = location.reset_opcode_offset(0x8000).unwrap();
+            rom[entry] = 0x78;
+            rom[base + 0x15..base + 0x19].copy_from_slice(&[mode, kind, 12, exp]);
+            rom[base + 0x1c..base + 0x20].copy_from_slice(&[0x55, 0xaa, 0xaa, 0x55]);
+            rom[base + 0x3c..base + 0x3e].copy_from_slice(&0x8000u16.to_le_bytes());
+            let (board, header) = resolve_header_fallback(&rom).unwrap();
+            assert_eq!(header.location, location);
+            assert_eq!(board.mapper, expected);
+            assert_eq!(board.battery_bytes(), if exp == 0 { 0 } else { 0x2000 });
+        }
     }
 }
