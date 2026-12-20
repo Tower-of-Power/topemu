@@ -45,6 +45,7 @@ pub(crate) mod ngcd;
 pub(crate) mod ngp;
 pub(crate) mod snes;
 mod source;
+pub(crate) mod tdo;
 pub(crate) mod xband;
 
 /// A file that did not start: why, and the game's key once it is known,
@@ -318,6 +319,7 @@ enum Launch {
     MegaCd(Box<top_runtime::mdcd::NoDiscMedia>),
     X32Cd(Box<X32CdLaunch>),
     Ngcd(Box<ngcd::Media>),
+    Tdo(Box<tdo::Media>),
     Mld(Box<mld::Media>),
     Md(Box<MdLaunch>),
     Sms(SmsLaunch),
@@ -1047,21 +1049,7 @@ pub(crate) fn stage_selected_disc(
         top_content::DiscFamily::Sega => {
             stage_sega_disc_set(config, folders, source, imported, trace)
         }
-        top_content::DiscFamily::Tdo => {
-            let detail = imported
-                .as_ref()
-                .map(|choice| ngcd::disc_details(&choice.probe.evidence))
-                .filter(|detail| !detail.is_empty())
-                .unwrap_or_else(|| "3DO native session support arrives in Phase 4.".into());
-            Err(Refusal::new(
-                source,
-                None,
-                Problem::new(
-                    "3DO disc launch is not available in this build yet.",
-                    detail,
-                ),
-            ))
-        }
+        top_content::DiscFamily::Tdo => tdo::stage(config, folders, source, imported, trace),
     }
 }
 
@@ -2066,6 +2054,7 @@ impl Staged {
                 info.firmware.extend(diagnostic_adapter(&launch.media));
             }
             Launch::Ngcd(media) => return media.diagnostic_media(),
+            Launch::Tdo(media) => return media.diagnostic_media(),
             Launch::Mld(media) => return media.diagnostic_media(),
             Launch::A2600(a2600) => info.region = Some(a2600.region()),
             Launch::Gb(gb) => {
@@ -2122,6 +2111,13 @@ impl Staged {
     /// consumes: the one-shot setting must be cleared once it did.
     pub(crate) fn pocket_factory(&self) -> bool {
         matches!(&self.launch, Launch::Ngp(ngp) if ngp.factory())
+    }
+
+    pub(crate) fn tdo_titles(&self) -> Option<&[String]> {
+        match &self.launch {
+            Launch::Tdo(media) => Some(&media.titles),
+            _ => None,
+        }
     }
 
     pub fn ngcd_titles(&self) -> Option<&[String]> {
@@ -2252,7 +2248,8 @@ impl Staged {
             | Launch::NeoGeo(_)
             | Launch::Gb(_)
             | Launch::Lynx(_)
-            | Launch::Nes(_) => None,
+            | Launch::Nes(_)
+            | Launch::Tdo(_) => None,
             Launch::Md(_) => Some(AchievementMedia::Cartridge {
                 console: if self.family == Family::S32x {
                     AchievementConsole::Sega32x
@@ -2374,6 +2371,7 @@ impl Staged {
             Launch::MegaCd(_)
             | Launch::X32Cd(_)
             | Launch::Ngcd(_)
+            | Launch::Tdo(_)
             | Launch::Mld(_)
             | Launch::Sms(_)
             | Launch::A2600(_)
@@ -2400,6 +2398,7 @@ impl Staged {
             Launch::MegaCd(_)
             | Launch::X32Cd(_)
             | Launch::Ngcd(_)
+            | Launch::Tdo(_)
             | Launch::Mld(_)
             | Launch::Md(_)
             | Launch::A2600(_)
@@ -2457,6 +2456,11 @@ impl Staged {
             let directory = self.files.save.parent().expect("memory card folder");
             return media
                 .spawn(clock, directory, options)
+                .map_err(|error| self.refusal(&error));
+        }
+        if let Launch::Tdo(media) = &self.launch {
+            return media
+                .spawn(clock, &self.files.save, options)
                 .map_err(|error| self.refusal(&error));
         }
         if let Launch::Linked(linked) = &self.launch {

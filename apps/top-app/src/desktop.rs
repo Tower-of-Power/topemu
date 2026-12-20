@@ -50,6 +50,7 @@ mod settings_ui;
 mod shutdown;
 mod slots;
 mod soundtrack;
+mod tdo_nvram;
 mod vdp;
 mod visual;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
@@ -702,6 +703,8 @@ impl Running {
     fn input_layout(&self) -> top_runtime::input::Layout {
         if self.hosted.is_some() {
             top_runtime::input::Layout::Libretro
+        } else if crate::launch::tdo::game_key(&self.key) {
+            top_runtime::input::Layout::Snes
         } else if self.ngcd {
             top_runtime::input::Layout::NeoGeoCd
         } else {
@@ -733,6 +736,7 @@ impl Running {
 enum Pending {
     EnableIntegrity,
     ExportBram(PathBuf),
+    ExportTdoNvram(PathBuf),
     Events,
     Palette(bool),
     Cheats,
@@ -809,6 +813,7 @@ struct Desktop<I = SdlInput> {
     config: ConfigFile,
     config_save_after: Option<Duration>,
     bios: crate::bios::Settings,
+    tdo_nvram: tdo_nvram::Manager,
     ngcd_card_prep: Option<Receiver<Result<PathBuf, String>>>,
     saved_view: LibraryView,
     folders: Folders,
@@ -981,6 +986,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 .path(DataFolder::Root, &config.settings)
                 .join(library_meta::FILE),
         );
+        let locale = settings_ui::interface_locale(&config.settings.language);
+        let mut options = DesktopOptions::default();
+        options.localize_tdo(&locale);
         let mut app = Self {
             database_online: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
                 config
@@ -1011,7 +1019,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             presenter: Presenter::new(backend),
             bridge: {
                 let mut bridge = UiBridge::default();
-                bridge.set_locale(settings_ui::interface_locale(&config.settings.language));
+                bridge.set_locale(locale);
                 bridge
             },
             shell,
@@ -1037,7 +1045,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             known_pads: std::collections::BTreeMap::new(),
             controls_lit: Vec::new(),
             controls_conflict: None,
-            options: DesktopOptions::default(),
+            options,
             shader: None,
             shader_off: None,
             vsync_refused: false,
@@ -1047,6 +1055,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             builds: gl::Builds::default(),
             bios: crate::bios::Settings::new(&config.settings, folders.default_bios()),
+            tdo_nvram: tdo_nvram::Manager::default(),
             ngcd_card_prep: None,
             config,
             config_save_after: None,
@@ -1507,6 +1516,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if self.settings_edits(edits) {
             self.browse_folders(window);
         }
+        if let Err(error) = self.pick_tdo_export(window) {
+            self.report(error);
+        }
         if let Err(error) = self.bios.show_picker(window) {
             self.report(error);
         }
@@ -1647,6 +1659,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             ShellCommand::ExportCdBram => self.choose_bram(true, window)?,
             ShellCommand::OpenMegaLd { japan } => self.request_mld_player(japan),
             ShellCommand::OpenNeoGeoCd => self.request_ngcd(None),
+            ShellCommand::OpenTdo => self.request_tdo(),
             ShellCommand::OpenGame => {
                 self.begin_game_picker();
                 let sender = self.chooser.clone();

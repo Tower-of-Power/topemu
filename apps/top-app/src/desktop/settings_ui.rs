@@ -151,8 +151,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             .config_value()
             .clone_into(&mut self.config.settings.language);
         self.save_config();
-        self.bridge
-            .set_locale(interface_locale(&self.config.settings.language));
+        let locale = interface_locale(&self.config.settings.language);
+        self.options.localize_tdo(&locale);
+        self.bridge.set_locale(locale);
         self.refresh_font_fallbacks();
     }
 
@@ -406,6 +407,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 self.invalidate_library_details();
                 self.save_config();
             }
+            SettingsEdit::OpenTdoNvram => self.open_tdo_nvram(),
             SettingsEdit::PrepareNgcdUniverseCard => self.prepare_ngcd_universe_card(),
         }
         false
@@ -550,6 +552,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             return;
         };
         if launch::ngcd::game_key(&key)
+            || launch::tdo::game_key(&key)
             || launch::mld::is_game_key(&key)
             || self
                 .game
@@ -921,6 +924,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         } else {
             options.remove(&change.key);
         }
+        if scope.is_none()
+            && matches!(
+                changed_key.as_str(),
+                launch::tdo::MODEL | launch::tdo::FIRMWARE
+            )
+        {
+            self.bios.refresh_tdo(&self.config.settings);
+        }
         if let Some(jack) = a2600_jack {
             self.pair_keyboard_jacks(scope.as_deref(), jack);
         }
@@ -980,6 +991,26 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     },
                 }))?;
                 game.refresh = true;
+            }
+            return Ok(());
+        }
+        if let Some(port) = launch::tdo::PORTS
+            .iter()
+            .position(|&key| key == changed_key)
+        {
+            for game in self.game.iter_mut().chain(
+                self.compare
+                    .iter_mut()
+                    .map(super::compare::Compare::running_mut),
+            ) {
+                if launch::tdo::game_key(&game.key)
+                    && scope.as_ref().is_none_or(|key| key == &game.key)
+                {
+                    let [one, two] = launch::tdo::ports(&self.config.settings, &game.key);
+                    let (port, device) = if port == 0 { (0, one) } else { (1, two) };
+                    game.core.send(Command::SetPortDevice { port, device })?;
+                    game.refresh = true;
+                }
             }
             return Ok(());
         }
@@ -1088,6 +1119,8 @@ fn cartridge_launch_options(
 pub(super) fn running_system(game: &Running) -> System {
     if game.hosted.is_some() {
         System::MegaDrive
+    } else if launch::tdo::game_key(&game.key) {
+        System::Tdo
     } else if game.ngcd {
         System::NeoGeoCd
     } else if game.cd.as_ref().is_some_and(|cd| cd.x32cd) {

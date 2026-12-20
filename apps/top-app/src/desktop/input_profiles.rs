@@ -214,6 +214,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                     System::Snes => matches!(p, Profile::SnesPad | Profile::SnesMultitap),
                     System::Nes => p == Profile::NesPad,
                     System::NeoGeoCd
+                    | System::Tdo
                     | System::Atari2600
                     | System::NeoGeoPocket
                     | System::NeoGeoPocketColor

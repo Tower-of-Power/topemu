@@ -949,6 +949,7 @@ fn report_system(system: System) -> (&'static str, &'static str) {
         System::Snes => ("SNES", "sys:snes"),
         System::Lynx => ("LYNX", "sys:lynx"),
         System::NeoGeo => ("NEO", "sys:neogeo"),
+        System::Tdo => ("3DO", "sys:tdo"),
         System::NeoGeoCd => ("NGCD", "sys:ngcd"),
         System::NeoGeoPocket => ("NGP", "sys:ngp"),
         System::NeoGeoPocketColor => ("NGPC", "sys:ngpc"),

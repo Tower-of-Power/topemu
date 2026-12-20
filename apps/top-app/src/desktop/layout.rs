@@ -342,7 +342,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             .and_then(|value| value.parse::<u8>().ok())
             .unwrap_or_default();
         self.vdp_viewers.set_run_ahead_depth(run_ahead);
-        let mut gun = super::gun::Presentation::new(self, input.focused);
+        let input_focused = input.focused;
+        let mut gun = super::gun::Presentation::new(self, input_focused);
         let config = &self.config.settings;
         let controller = self
             .rewind_controller
@@ -408,6 +409,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 );
             }
             if output.game_only {
+                super::gun::tdo_pointer(ui, &output, &self.presenter, self.game.as_ref(), self.compare.as_ref(), input_focused);
                 gun.sample(
                     ui,
                     output.video_rect,
@@ -624,69 +626,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             {
                 self.import = None;
             }
+            let tdo_in_use = self.game.iter().chain(self.compare.iter().map(super::compare::Compare::running))
+                .any(|game| game.files.save == self.tdo_nvram.path());
+            self.tdo_nvram.show(ui, tdo_in_use);
             if let Some((source, choice, problem)) = &self.disc_prompt {
-                let (primary, secondary, extra_line) = match choice.probe.evidence.identification {
-                    top_content::DiscIdentification::Ambiguous { candidates } => {
-                        match candidates.as_slice() {
-                            [top_content::DiscFamily::Sega, top_content::DiscFamily::Tdo] => (
-                                top_content::DiscFamily::Sega,
-                                top_content::DiscFamily::Tdo,
-                                None,
-                            ),
-                            [
-                                top_content::DiscFamily::NeoGeoCd,
-                                top_content::DiscFamily::Tdo,
-                            ] => (
-                                top_content::DiscFamily::NeoGeoCd,
-                                top_content::DiscFamily::Tdo,
-                                None,
-                            ),
-                            [
-                                top_content::DiscFamily::Sega,
-                                top_content::DiscFamily::NeoGeoCd,
-                                top_content::DiscFamily::Tdo,
-                            ] => (
-                                top_content::DiscFamily::NeoGeoCd,
-                                top_content::DiscFamily::Sega,
-                                Some(
-                                    "3DO launch is not available yet; choose Neo Geo CD or Mega CD to continue.",
-                                ),
-                            ),
-                            _ => (
-                                top_content::DiscFamily::NeoGeoCd,
-                                top_content::DiscFamily::Sega,
-                                None,
-                            ),
-                        }
-                    }
-                    _ => (
-                        top_content::DiscFamily::NeoGeoCd,
-                        top_content::DiscFamily::Sega,
-                        None,
-                    ),
-                };
-                let mut lines = vec![problem.message()];
-                if let Some(extra) = extra_line {
-                    lines.push(extra.to_owned());
-                }
-                let title = top_i18n::t!("dialog-choose-system-title", title = source.title());
-                let cancel = top_i18n::t!("dialog-cancel");
-                disc_answer = match notice::ask(
-                    ui,
-                    &Message {
-                        title: &title,
-                        lines: &lines,
-                        detail: (!problem.detail.is_empty()).then_some(problem.detail.as_str()),
-                        action: Some(primary.label()),
-                        secondary: Some(secondary.label()),
-                        dismiss: Some(&cancel),
-                    },
-                ) {
-                    Answer::Open => None,
-                    Answer::Done => Some(None),
-                    Answer::Action(_) => Some(Some(primary)),
-                    Answer::Secondary(_) => Some(Some(secondary)),
-                };
+                disc_answer = select_disc_family(ui, source, choice, problem);
             }
             if let Some((source, choice, problem)) = &self.lynx_geometry_prompt {
                 let title =
@@ -815,6 +759,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 &config.retroachievements,
                 output.game_only,
             );
+            super::gun::tdo_pointer(ui, &output, &self.presenter, self.game.as_ref(), self.compare.as_ref(),
+                input_focused && !self.settings_window.is_open() && !self.tdo_nvram.is_open());
             gun.sample(
                 ui,
                 output.video_rect,
@@ -1348,4 +1294,45 @@ fn show_dialog(
         }
     }
     None
+}
+
+fn select_disc_family(
+    ui: &top_ui::Ui,
+    source: &top_content::Source,
+    choice: &crate::launch::ngcd::Choice,
+    problem: &crate::load_error::Problem,
+) -> Option<Option<top_content::DiscFamily>> {
+    use top_content::{DiscFamily, DiscIdentification};
+    let families = match choice.probe.evidence.identification {
+        DiscIdentification::Ambiguous { candidates } => candidates.as_slice().to_vec(),
+        _ => vec![DiscFamily::NeoGeoCd, DiscFamily::Sega, DiscFamily::Tdo],
+    };
+    let title = top_i18n::t!("dialog-choose-system-title", title = source.title());
+    let body = problem.message();
+    let detail = (!problem.detail.is_empty()).then_some(problem.detail.as_str());
+    if let [DiscFamily::Sega, DiscFamily::NeoGeoCd] = families.as_slice() {
+        let cancel = top_i18n::t!("dialog-cancel");
+        return match notice::ask(
+            ui,
+            &Message {
+                title: &title,
+                lines: &[body],
+                detail,
+                action: Some(DiscFamily::NeoGeoCd.label()),
+                secondary: Some(DiscFamily::Sega.label()),
+                dismiss: Some(&cancel),
+            },
+        ) {
+            Answer::Open => None,
+            Answer::Done => Some(None),
+            Answer::Action(_) => Some(Some(DiscFamily::NeoGeoCd)),
+            Answer::Secondary(_) => Some(Some(DiscFamily::Sega)),
+        };
+    }
+    let labels = families
+        .iter()
+        .map(|family| family.label().to_owned())
+        .collect::<Vec<_>>();
+    notice::choose_from_list(ui, "choose disc family", &title, &body, detail, &labels)
+        .map(|answer| answer.and_then(|index| families.get(index).copied()))
 }

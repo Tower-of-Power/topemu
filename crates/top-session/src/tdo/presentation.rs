@@ -79,6 +79,38 @@ impl TdoPresentation {
     }
 }
 
+impl super::TdoSession {
+    /// Project the SDK gun coordinate origin and horizontal sweep onto the
+    /// retained encoder raster. The PBUS device still validates the hit time.
+    ///
+    /// # Panics
+    /// Never panics. The fixed timer rate is nonzero and raster divisors are checked.
+    #[must_use]
+    pub fn gun_geometry(&self) -> Option<top_host_api::GunGeometry> {
+        let frame = self.retained_picture()?;
+        // Match the catalogue calibration in the PBUS spec and gun timing model.
+        let (origin, sweep, columns) = if self.video_standard() == VideoStandard::Pal {
+            (58_995_u64, 1051_u64, 388)
+        } else {
+            (12_835, 1030, 320)
+        };
+        let timing = self.system.tdo_timebase();
+        let counter = timing.ticks_per_second() / 20_000_000;
+        let dot = u64::from(timing.dot());
+        let line = u64::from(frame.width);
+        let start = (origin * counter).checked_div(dot)?;
+        let x = u32::try_from(start.checked_rem(line)?).ok()?;
+        let y = u32::try_from(start.checked_div(line)?).ok()?;
+        let width = u32::try_from((sweep * counter).checked_div(dot)?).ok()?;
+        let height = frame.height.saturating_sub(y);
+        Some(top_host_api::GunGeometry {
+            source: [frame.width, frame.height],
+            active: [x, y, width.min(frame.width.saturating_sub(x)), height],
+            beam: [columns, u16::try_from(height).ok()?],
+        })
+    }
+}
+
 pub(super) fn dimensions(standard: VideoStandard) -> (u32, u32) {
     if standard == VideoStandard::Pal {
         (944, 313)

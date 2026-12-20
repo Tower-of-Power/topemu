@@ -131,6 +131,7 @@ pub enum DiscKind {
     X32Cd { exact: bool },
     MegaLd,
     NeoGeoCd,
+    Tdo,
 }
 
 impl DiscKind {
@@ -145,7 +146,7 @@ impl DiscKind {
             Self::X32Cd { exact: true } => "shell-debugger-notice-32x-cd",
             Self::X32Cd { exact: false } => "shell-debugger-notice-32x-cd-exact",
             Self::MegaLd => "shell-debugger-notice-mega-ld",
-            Self::NeoGeoCd => return None,
+            Self::NeoGeoCd | Self::Tdo => return None,
         };
         Some(t!(id))
     }

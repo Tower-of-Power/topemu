@@ -227,8 +227,21 @@ pub fn choose_lynx_geometry(
     detail: Option<&str>,
     choices: &[String],
 ) -> Option<Option<usize>> {
+    choose_from_list(ui, "choose lynx geometry", title, body, detail, choices)
+}
+
+/// Select one of the offered items. The outer option indicates dismissal.
+#[must_use]
+pub fn choose_from_list(
+    ui: &Ui,
+    id: &str,
+    title: &str,
+    body: &str,
+    detail: Option<&str>,
+    choices: &[String],
+) -> Option<Option<usize>> {
     let mut picked = None;
-    let shown = Dialog::new(Id::unique("choose lynx geometry"), title)
+    let shown = Dialog::new(Id::unique(id), title)
         .tone(Tone::Warning)
         .description(body)
         .show(

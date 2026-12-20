@@ -19,6 +19,7 @@ enum System {
     Sega8,
     Pbc,
     Ngcd,
+    Tdo,
     Mld,
     Atari2600,
     Pocket,
@@ -31,7 +32,9 @@ enum System {
 
 impl System {
     fn for_game(game: &super::Running) -> Self {
-        if game
+        if crate::launch::tdo::game_key(&game.key) {
+            Self::Tdo
+        } else if game
             .cd
             .as_ref()
             .is_some_and(|cd| cd.reading.kind == top_ui::shell::DiscKind::MegaLd)
@@ -69,6 +72,9 @@ impl System {
             SnesDsp, SnesPpu, SnesSmp, Sub68000, Svp, T6w28, Tlcs900, Ui, Vdp, Video, XChip,
             XDevices, XDriver, XPair, XPrefix, XScan, Ym2610, Z80,
         };
+        if matches!(self, Self::Tdo) {
+            return matches!(stage, Presentation | Scheduler | Idle | Ui | Panel);
+        }
         match stage {
             Presentation | Scheduler | Idle => true,
             Z80 => !matches!(
@@ -442,6 +448,8 @@ impl<I: top_runtime::input::InputProvider + Clone + 'static> Desktop<I> {
             "md-pbc"
         } else if matches!(system, System::MarsCd) {
             "32xcd"
+        } else if matches!(system, System::Tdo) {
+            "tdo"
         } else {
             match (game.family, game.cd.is_some()) {
                 (Family::MegaDrive, true) => "mcd",
