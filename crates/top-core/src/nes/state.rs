@@ -12,6 +12,7 @@ use top_time::{DomainId, NesTimebase, Time};
 
 use super::{
     apu_stub::ApuFrameState,
+    dma::DmaState,
     joy::JoyPortsState,
     machine::{NesBoardScalars, NesMachine},
     ppu_regs::PpuRegState,
@@ -36,6 +37,8 @@ pub struct NesScalars {
     pub joy: JoyPortsState,
     #[id(5)]
     pub board: NesBoardScalars,
+    #[id(6)]
+    pub dma: DmaState,
 }
 
 impl NesMachine {
@@ -47,6 +50,7 @@ impl NesMachine {
             apu: self.apu,
             joy: self.joy,
             board: self.board,
+            dma: self.dma.state,
         }
     }
 }
@@ -73,6 +77,7 @@ impl Stateful for NesMachine {
         self.apu = src.apu;
         self.joy = src.joy;
         self.board = src.board;
+        self.dma.state = src.dma;
     }
 
     fn validate(s: &NesScalars, config: &NesConfig) -> Result<(), StateError> {
@@ -84,6 +89,7 @@ impl Stateful for NesMachine {
         s.ppu.validate(config.profile.timing())?;
         s.apu.validate(config.profile.is_pal_cpu())?;
         s.joy.validate()?;
+        s.dma.validate()?;
         Ok(())
     }
 
@@ -358,6 +364,7 @@ fn seed_scalars(profile: NesConsoleProfile) -> NesScalars {
         apu: ApuFrameState::cold(),
         joy: JoyPortsState::cold(),
         board: NesBoardScalars::cold(config),
+        dma: DmaState::cold(),
     }
 }
 
