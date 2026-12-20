@@ -222,3 +222,7 @@
 
 # 3DO mixed player-port devices and beam capture (ADR-0026 PBUS2, #726)
 54504253 2 7da42e00204b0185
+
+# 3DO MADAM SPORT/VDL DMA and integrated CLIO VDLP (ADR-0026 VIDEO1, #599)
+4d414441 3 59e0bb665714f73b
+434c494f 2 032cbd80c1f756b2

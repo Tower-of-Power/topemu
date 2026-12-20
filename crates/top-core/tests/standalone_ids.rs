@@ -1044,8 +1044,8 @@ fn assert_tdo_chunk_layouts() {
         [
             (*b"TDOB", 2, 0x193e_2f31_8fe2_d0c3),
             (*b"ARM6", 1, 0x7b88_2cf7_8d4f_c8ee),
-            (*b"MADA", 2, 0xfc54_7f83_abcd_3679),
-            (*b"CLIO", 1, 0x1679_fef7_2e1a_9df0),
+            (*b"MADA", 3, 0x59e0_bb66_5714_f73b),
+            (*b"CLIO", 2, 0x032c_bd80_c1f7_56b2),
             (*b"TXBS", 2, 0xdf34_da47_0354_c4ad),
             (*b"TDRV", 2, 0x884f_784e_5a55_4f33),
             (*b"TPBS", 2, 0x7da4_2e00_204b_0185),
@@ -1073,7 +1073,7 @@ fn tdo_board_identity() {
 
     let base = boot(TdoConfig::stock(TdoProfile::Fz1Usa), rom_a.clone(), None);
     let base_id = base.tdo_state_identity();
-    assert_eq!(base_id.1, 4);
+    assert_eq!(base_id.1, 5);
 
     let pal = boot(
         TdoConfig::stock(TdoProfile::Fz10EuropeAnvil),

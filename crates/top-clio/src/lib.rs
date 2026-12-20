@@ -625,7 +625,7 @@ use top_state::StateError;
 /// Savestate chunk tag.
 pub const CHUNK: [u8; 4] = *b"CLIO";
 /// Savestate chunk version.
-pub const VERSION: u16 = 1;
+pub const VERSION: u16 = 2;
 /// CLIO's register window in bytes, excluding the other MADAM apertures.
 pub const WINDOW_SIZE: u32 = 0x4000;
 
