@@ -5,17 +5,21 @@ Qualification matrix and procedure for real Neo Geo AES and MVS firmware rows
 (issue #886, ADR-0021). This page mirrors
 [NGCD-BASELINES.md](NGCD-BASELINES.md) for the cartridge family.
 
-> **Status (empty-slot BIOS qualified):** 90 of the 101 available empty-slot
-> BIOS and board-variant rows are `qualified` and pinned in
-> [`neogeo-boot-matrix.tsv`](neogeo-boot-matrix.tsv). The remaining 11
-> available empty-slot rows — 10 UniBIOS 2.0–4.0 `mvs-service-menu` rows
-> (`unibios2+-dip1-empty-crosshatch`) and 1 UniBIOS 1.3 `aes-empty` row
-> (`unibios13-aes-empty-black-screen`) — remain honestly `unqualified`,
-> matching MAME 0.289. Three board-variant rows remain `TODO:unavailable:`, 1
-> BIOS (`neopen.sp1`) remains `unadopted`, and all 54 cartridge-boot rows
-> (`aes-cart-title`, `mvs-game-boot`) remain `unqualified` pending cartridge
-> qualification. Never invent digests or mark a row `qualified` without
-> running the corpus-gated harness.
+> **Status (BIOS and cart-boot qualified):** 136 of the 155 available BIOS and
+> board-variant rows are `qualified` and pinned in
+> [`neogeo-boot-matrix.tsv`](neogeo-boot-matrix.tsv) (90/101 empty-slot plus
+> 46/54 cart-boot with normalized unprotected cartridge SHA-256
+> `ca9e030bc35438f392d6e4f9742e1a876fd79d8bdf5b2787e2c6d6618c3ec6e3`). The
+> remaining 19 available rows remain honestly `unqualified`, matching MAME 0.289:
+> 10 UniBIOS 2.0–4.0 `mvs-service-menu` rows
+> (`unibios2+-dip1-empty-crosshatch`), 1 UniBIOS 1.3 `aes-empty` row
+> (`unibios13-aes-empty-black-screen`), and 8 UniBIOS 1.0–2.0 cart-boot rows
+> (`unibios10-20-firstboot-prompt`, waiting on the first-boot setup prompt:
+> `PC=0xc1c516..0xc1c522` observed in MAME 0.289 for UniBIOS 2.0 MVS and
+> `PC=0xc055ea..0xc056fa` on AES in our harness). Three board-variant rows
+> remain `TODO:unavailable:` and 1 BIOS (`neopen.sp1`) remains `unadopted`.
+> Never invent digests or mark a row `qualified` without running the
+> corpus-gated harness.
 
 ## Gates
 
@@ -46,49 +50,48 @@ cartridge LSPC lookup table, matching Neo Geo CD.
 
 Machine-readable matrix: [`neogeo-boot-matrix.tsv`](neogeo-boot-matrix.tsv).
 Every adopted row reports `qualified` or `unqualified` separately per gate.
-Recorded digests (`video_digest`, `audio_digest`, `backup_sha256`) for
-qualified empty-slot rows are now pinned in the matrix; cartridge-boot rows
-(`cart_sha256` and boot digests) and honestly `unqualified` empty-slot rows
-remain `-`.
+Recorded digests (`cart_sha256`, `video_digest`, `audio_digest`,
+`backup_sha256`) for qualified empty-slot and cart-boot rows are pinned in the
+matrix, while honestly `unqualified` rows remain `-`.
 
 | Name (hint) | SHA-1 | Bytes | Class | Rows | `aes-empty` | `aes-cart-title` | `mvs-empty-crosshatch` | `mvs-service-menu` | `mvs-game-boot` | Recorded digests |
 |---|---|---:|---|---|---|---|---|---|---|---|
-| `sp-s2.sp1` | `4f5ed7105b7128794654ce82b51723e16e389543` | 131072 | Stock | mvs | n/a | n/a | qualified | qualified | unqualified | empty-slot pinned |
-| `sp-s.sp1` | `09576ff20b4d6b365e78e6a5698ea450262697cd` | 131072 | Stock | mvs | n/a | n/a | qualified | qualified | unqualified | empty-slot pinned |
-| `sp-45.sp1` | `cdf1f49e3ff2bac528c21ed28449cf35b7957dc1` | 524288 | Stock | mvs | n/a | n/a | qualified | qualified | unqualified | empty-slot pinned |
-| `sp-s3.sp1` | `720a3e20d26818632aedf2c2fd16c54f213543e1` | 131072 | Stock | mvs | n/a | n/a | qualified | qualified | unqualified | empty-slot pinned |
-| `sp-u2.sp1` | `5c6bba07d2ec8ac95776aa3511109f5e1e2e92eb` | 131072 | Stock | mvs | n/a | n/a | qualified | qualified | unqualified | empty-slot pinned |
-| `sp-e.sp1` | `5dbff7531cf04886cde3ef022fb5ca687573dcb8` | 131072 | Stock | mvs | n/a | n/a | qualified | qualified | unqualified | empty-slot pinned |
-| `sp1-u2` | `62d372269e1b3161c64ae21123655a0a22ffd1bb` | 131072 | Stock | mvs | n/a | n/a | qualified | qualified | unqualified | empty-slot pinned |
-| `sp1-u4.bin` | `866817f47aa84d903d0b819d61f6ef356893d16a` | 131072 | Stock | mvs | n/a | n/a | qualified | qualified | unqualified | empty-slot pinned |
-| `sp1-u3.bin` | `73d774746196f377111cd7aa051cc8bb5dd948b3` | 131072 | Stock | mvs | n/a | n/a | qualified | qualified | unqualified | empty-slot pinned |
-| `vs-bios.rom` | `ecf01eda815909f1facec62abf3594eaa8d11075` | 131072 | Stock | mvs | n/a | n/a | qualified | qualified | unqualified | empty-slot pinned |
-| `sp-j2.sp1` | `b6f97acd282fd7e94d9426078a90f059b5e9dd91` | 131072 | Stock | mvs | n/a | n/a | qualified | qualified | unqualified | empty-slot pinned |
-| `sp1.jipan.1024` | `18a987ce2229df79a8cf6a84f968f0e42ce4e59d` | 131072 | Stock | mvs | n/a | n/a | qualified | qualified | unqualified | empty-slot pinned |
-| `japan-j3.bin` | `e92910e20092577a4523a6b39d578a71d4de7085` | 131072 | Stock | mvs | n/a | n/a | qualified | qualified | unqualified | empty-slot pinned |
-| `sp1-j3.bin` | `46b2b409b5b68869e367b40c846373623edb632a` | 131072 | Stock | mvs | n/a | n/a | qualified | qualified | unqualified | empty-slot pinned |
-| `sp-j3.sp1` | `52c21ea817928904b80745a8c8d15cbad61e1dc1` | 524288 | Stock | mvs | n/a | n/a | qualified | qualified | unqualified | empty-slot pinned |
-| `sp-1v1_3db8c.bin` | `fe1c6dd3dfcf97d960065b1bb46c1e11cb7bf271` | 131072 | Stock | mvs | n/a | n/a | qualified | qualified | unqualified | empty-slot pinned |
-| `236-bios.sp1` | `de369cb4a7df147b55168fa7aaf0b98c753b735e` | 131072 | GameCarried | mvs-game | n/a | n/a | qualified | qualified | unqualified | empty-slot pinned |
-| `236-bios_japan_hack.sp1` | `f4aa64bfe0b93e5df07b4fe2e0f638d91c7f2e71` | 131072 | GameCarried | mvs-game | n/a | n/a | qualified | qualified | unqualified | empty-slot pinned |
-| `neo-epo.bin` | `1b3b22092f30c4d1b2c15f04d1670eb1e9fbea07` | 131072 | Stock | aes | qualified | unqualified | n/a | n/a | n/a | empty-slot pinned |
-| `neo-po.bin` | `4e4a440cae46f3889d20234aebd7f8d5f522e22c` | 131072 | Stock | aes | qualified | unqualified | n/a | n/a | n/a | empty-slot pinned |
-| `neodebug.rom` | `081c49aa8cc7dad5939833dc1b18338321ea0a07` | 131072 | Development | aes-dev | qualified | n/a | n/a | n/a | n/a | empty-slot pinned |
-| `uni-bios_4_0.rom` | `938a0bda7d9a357240718c2cec319878d36b8f72` | 131072 | Universe | mvs, aes | qualified | unqualified | qualified | unqualified | unqualified | partial |
-| `uni-bios_3_3.rom` | `0ad92efb0c2338426635e0159d1f60b4473d0785` | 131072 | Universe | mvs, aes | qualified | unqualified | qualified | unqualified | unqualified | partial |
-| `uni-bios_3_2.rom` | `c92f18c3f1edda543d264ecd0ea915240e7c8258` | 131072 | Universe | mvs, aes | qualified | unqualified | qualified | unqualified | unqualified | partial |
-| `uni-bios_3_1.rom` | `29329a3448c2505e1ff45ffa75e61e9693165153` | 131072 | Universe | mvs, aes | qualified | unqualified | qualified | unqualified | unqualified | partial |
-| `uni-bios_3_0.rom` | `97a5eff3b119062f10e31ad6f04fe4b90d366e7f` | 131072 | Universe | mvs, aes | qualified | unqualified | qualified | unqualified | unqualified | partial |
-| `uni-bios_2_3.rom` | `5b02900a3ccf3df168bdcfc98458136fd2b92ac0` | 131072 | Universe | mvs, aes | qualified | unqualified | qualified | unqualified | unqualified | partial |
-| `uni-bios_2_3o.rom` | `1b8a72c720cdb5ee3f1d735bbcf447b09204b8d9` | 131072 | Universe | mvs, aes | qualified | unqualified | qualified | unqualified | unqualified | partial |
-| `uni-bios_2_2.rom` | `5241a4fb0c63b1a23fd1da8efa9c9a9bd3b4279c` | 131072 | Universe | mvs, aes | qualified | unqualified | qualified | unqualified | unqualified | partial |
-| `uni-bios_2_1.rom` | `c23732c4491d966cf0373c65c83c7a4e88f0082c` | 131072 | Universe | mvs, aes | qualified | unqualified | qualified | unqualified | unqualified | partial |
+| `sp-s2.sp1` | `4f5ed7105b7128794654ce82b51723e16e389543` | 131072 | Stock | mvs | n/a | n/a | qualified | qualified | qualified | all pinned |
+| `sp-s.sp1` | `09576ff20b4d6b365e78e6a5698ea450262697cd` | 131072 | Stock | mvs | n/a | n/a | qualified | qualified | qualified | all pinned |
+| `sp-45.sp1` | `cdf1f49e3ff2bac528c21ed28449cf35b7957dc1` | 524288 | Stock | mvs | n/a | n/a | qualified | qualified | qualified | all pinned |
+| `sp-s3.sp1` | `720a3e20d26818632aedf2c2fd16c54f213543e1` | 131072 | Stock | mvs | n/a | n/a | qualified | qualified | qualified | all pinned |
+| `sp-u2.sp1` | `5c6bba07d2ec8ac95776aa3511109f5e1e2e92eb` | 131072 | Stock | mvs | n/a | n/a | qualified | qualified | qualified | all pinned |
+| `sp-e.sp1` | `5dbff7531cf04886cde3ef022fb5ca687573dcb8` | 131072 | Stock | mvs | n/a | n/a | qualified | qualified | qualified | all pinned |
+| `sp1-u2` | `62d372269e1b3161c64ae21123655a0a22ffd1bb` | 131072 | Stock | mvs | n/a | n/a | qualified | qualified | qualified | all pinned |
+| `sp1-u4.bin` | `866817f47aa84d903d0b819d61f6ef356893d16a` | 131072 | Stock | mvs | n/a | n/a | qualified | qualified | qualified | all pinned |
+| `sp1-u3.bin` | `73d774746196f377111cd7aa051cc8bb5dd948b3` | 131072 | Stock | mvs | n/a | n/a | qualified | qualified | qualified | all pinned |
+| `vs-bios.rom` | `ecf01eda815909f1facec62abf3594eaa8d11075` | 131072 | Stock | mvs | n/a | n/a | qualified | qualified | qualified | all pinned |
+| `sp-j2.sp1` | `b6f97acd282fd7e94d9426078a90f059b5e9dd91` | 131072 | Stock | mvs | n/a | n/a | qualified | qualified | qualified | all pinned |
+| `sp1.jipan.1024` | `18a987ce2229df79a8cf6a84f968f0e42ce4e59d` | 131072 | Stock | mvs | n/a | n/a | qualified | qualified | qualified | all pinned |
+| `japan-j3.bin` | `e92910e20092577a4523a6b39d578a71d4de7085` | 131072 | Stock | mvs | n/a | n/a | qualified | qualified | qualified | all pinned |
+| `sp1-j3.bin` | `46b2b409b5b68869e367b40c846373623edb632a` | 131072 | Stock | mvs | n/a | n/a | qualified | qualified | qualified | all pinned |
+| `sp-j3.sp1` | `52c21ea817928904b80745a8c8d15cbad61e1dc1` | 524288 | Stock | mvs | n/a | n/a | qualified | qualified | qualified | all pinned |
+| `sp-1v1_3db8c.bin` | `fe1c6dd3dfcf97d960065b1bb46c1e11cb7bf271` | 131072 | Stock | mvs | n/a | n/a | qualified | qualified | qualified | all pinned |
+| `236-bios.sp1` | `de369cb4a7df147b55168fa7aaf0b98c753b735e` | 131072 | GameCarried | mvs-game | n/a | n/a | qualified | qualified | qualified | all pinned |
+| `236-bios_japan_hack.sp1` | `f4aa64bfe0b93e5df07b4fe2e0f638d91c7f2e71` | 131072 | GameCarried | mvs-game | n/a | n/a | qualified | qualified | qualified | all pinned |
+| `neo-epo.bin` | `1b3b22092f30c4d1b2c15f04d1670eb1e9fbea07` | 131072 | Stock | aes | qualified | qualified | n/a | n/a | n/a | all pinned |
+| `neo-po.bin` | `4e4a440cae46f3889d20234aebd7f8d5f522e22c` | 131072 | Stock | aes | qualified | qualified | n/a | n/a | n/a | all pinned |
+| `neodebug.rom` | `081c49aa8cc7dad5939833dc1b18338321ea0a07` | 131072 | Development | aes-dev | qualified | n/a | n/a | n/a | n/a | all pinned |
+| `uni-bios_4_0.rom` | `938a0bda7d9a357240718c2cec319878d36b8f72` | 131072 | Universe | mvs, aes | qualified | qualified | qualified | unqualified | qualified | partial |
+| `uni-bios_3_3.rom` | `0ad92efb0c2338426635e0159d1f60b4473d0785` | 131072 | Universe | mvs, aes | qualified | qualified | qualified | unqualified | qualified | partial |
+| `uni-bios_3_2.rom` | `c92f18c3f1edda543d264ecd0ea915240e7c8258` | 131072 | Universe | mvs, aes | qualified | qualified | qualified | unqualified | qualified | partial |
+| `uni-bios_3_1.rom` | `29329a3448c2505e1ff45ffa75e61e9693165153` | 131072 | Universe | mvs, aes | qualified | qualified | qualified | unqualified | qualified | partial |
+| `uni-bios_3_0.rom` | `97a5eff3b119062f10e31ad6f04fe4b90d366e7f` | 131072 | Universe | mvs, aes | qualified | qualified | qualified | unqualified | qualified | partial |
+| `uni-bios_2_3.rom` | `5b02900a3ccf3df168bdcfc98458136fd2b92ac0` | 131072 | Universe | mvs, aes | qualified | qualified | qualified | unqualified | qualified | partial |
+| `uni-bios_2_3o.rom` | `1b8a72c720cdb5ee3f1d735bbcf447b09204b8d9` | 131072 | Universe | mvs, aes | qualified | qualified | qualified | unqualified | qualified | partial |
+| `uni-bios_2_2.rom` | `5241a4fb0c63b1a23fd1da8efa9c9a9bd3b4279c` | 131072 | Universe | mvs, aes | qualified | qualified | qualified | unqualified | qualified | partial |
+| `uni-bios_2_1.rom` | `c23732c4491d966cf0373c65c83c7a4e88f0082c` | 131072 | Universe | mvs, aes | qualified | qualified | qualified | unqualified | qualified | partial |
 | `uni-bios_2_0.rom` | `37bcd4d30f3892078b46841d895a6eff16dc921e` | 131072 | Universe | mvs, aes | qualified | unqualified | qualified | unqualified | unqualified | partial |
 | `uni-bios_1_3.rom` | `eca8851d30557b97c309a0d9f4a9d20e5b14af4e` | 131072 | Universe | mvs, aes | unqualified | unqualified | qualified | qualified | unqualified | partial |
-| `uni-bios_1_2.rom` | `682e13ec1c42beaa2d04473967840c88fd52c75a` | 131072 | Universe | mvs | n/a | n/a | qualified | qualified | unqualified | empty-slot pinned |
-| `uni-bios_1_2o.rom` | `af88ef837f44a3af2d7144bb46a37c8512b67770` | 131072 | Universe | mvs | n/a | n/a | qualified | qualified | unqualified | empty-slot pinned |
-| `uni-bios_1_1.rom` | `4153d533c02926a2577e49c32657214781ff29b7` | 131072 | Universe | mvs | n/a | n/a | qualified | qualified | unqualified | empty-slot pinned |
-| `uni-bios_1_0.rom` | `3b4c0cd26c176fc6b26c3a2f95143dd478f6abf9` | 131072 | Universe | mvs | n/a | n/a | qualified | qualified | unqualified | empty-slot pinned |
+| `uni-bios_1_2.rom` | `682e13ec1c42beaa2d04473967840c88fd52c75a` | 131072 | Universe | mvs | n/a | n/a | qualified | qualified | unqualified | partial |
+| `uni-bios_1_2o.rom` | `af88ef837f44a3af2d7144bb46a37c8512b67770` | 131072 | Universe | mvs | n/a | n/a | qualified | qualified | unqualified | partial |
+| `uni-bios_1_1.rom` | `4153d533c02926a2577e49c32657214781ff29b7` | 131072 | Universe | mvs | n/a | n/a | qualified | qualified | unqualified | partial |
+| `uni-bios_1_0.rom` | `3b4c0cd26c176fc6b26c3a2f95143dd478f6abf9` | 131072 | Universe | mvs | n/a | n/a | qualified | qualified | unqualified | partial |
 | `neopen.sp1` | `11f95ee6c73b1bcc11d03d5b3127ba5948920c76` | 131072 | Unadopted | none | n/a | n/a | unadopted | n/a | n/a | unadopted |
 
 ## Board variant rows (I-NG-VARIANTS, #929)
@@ -103,16 +106,16 @@ stays populated). Unavailable rows are marked
 
 | Variant key | Name | Family | TV | Slots | Chipset | Card slot | Audio (`top-opnb` §8.6) | Fit | Status / Reason | Representative BIOS |
 |---|---|---|---|---:|---|---|---|---|---|---|
-| `aes` | AES | aes | NTSC | 1 | LSPC2-A2+NEO-B1 | BuiltIn | stereo | n/a | available (empty-slot qualified) | `neo-epo.bin` |
-| `aes-early` | AES-early | aes | NTSC | 1 | LSPC-A0+PRO-B0+PRO-C0 | BuiltIn | stereo | n/a | available (empty-slot qualified) | `neo-po.bin` |
+| `aes` | AES | aes | NTSC | 1 | LSPC2-A2+NEO-B1 | BuiltIn | stereo | n/a | available (qualified) | `neo-epo.bin` |
+| `aes-early` | AES-early | aes | NTSC | 1 | LSPC-A0+PRO-B0+PRO-C0 | BuiltIn | stereo | n/a | available (qualified) | `neo-po.bin` |
 | `aes-pal` | AES-PAL | aes | PAL | 1 | LSPC2-A2+NEO-B1 | BuiltIn | stereo | n/a | unavailable (PAL timing, #975) | `neo-epo.bin` |
-| `mv-1` | MV-1 | mvs | NTSC | 1 | LSPC-A0+PRO-B0+PRO-C0 | Header | stereo | JAMMA | available (empty-slot qualified) | `sp-s2.sp1` |
-| `mv-1f` | MV-1F | mvs | NTSC | 1 | LSPC2-A2+NEO-B1 | None | stereo | JAMMA | available (empty-slot qualified) | `sp-s2.sp1` |
-| `mv-1fz` | MV-1FZ | mvs | NTSC | 1 | LSPC2-A2+NEO-B1 | None | mono | JAMMA | available (empty-slot qualified) | `sp-s2.sp1` |
-| `mv-1a` | MV-1A | mvs | NTSC | 1 | NEO-MGA+NEO-GRC | None | unspecified | JAMMA (no lockouts) | available (empty-slot qualified) | `sp-s2.sp1` |
-| `mv-1ax` | MV-1AX | mvs | NTSC | 1 | NEO-MGA+NEO-GRC | None | unspecified | JAMMA (no lockouts) | available (empty-slot qualified) | `sp-s2.sp1` |
-| `mv-1b` | MV-1B | mvs | NTSC | 1 | NEO-GRC2 | None | unspecified | JAMMA (no lockouts) | available (empty-slot qualified; U-2410) | `sp-s3.sp1` |
-| `mv-1c` | MV-1C | mvs | NTSC | 1 | NEO-GRZ | None | unspecified | JAMMA (no lockouts) | available (empty-slot qualified; U-2410) | `sp-45.sp1` |
+| `mv-1` | MV-1 | mvs | NTSC | 1 | LSPC-A0+PRO-B0+PRO-C0 | Header | stereo | JAMMA | available (qualified) | `sp-s2.sp1` |
+| `mv-1f` | MV-1F | mvs | NTSC | 1 | LSPC2-A2+NEO-B1 | None | stereo | JAMMA | available (qualified) | `sp-s2.sp1` |
+| `mv-1fz` | MV-1FZ | mvs | NTSC | 1 | LSPC2-A2+NEO-B1 | None | mono | JAMMA | available (qualified) | `sp-s2.sp1` |
+| `mv-1a` | MV-1A | mvs | NTSC | 1 | NEO-MGA+NEO-GRC | None | unspecified | JAMMA (no lockouts) | available (qualified) | `sp-s2.sp1` |
+| `mv-1ax` | MV-1AX | mvs | NTSC | 1 | NEO-MGA+NEO-GRC | None | unspecified | JAMMA (no lockouts) | available (qualified) | `sp-s2.sp1` |
+| `mv-1b` | MV-1B | mvs | NTSC | 1 | NEO-GRC2 | None | unspecified | JAMMA (no lockouts) | available (qualified; U-2410) | `sp-s3.sp1` |
+| `mv-1c` | MV-1C | mvs | NTSC | 1 | NEO-GRZ | None | unspecified | JAMMA (no lockouts) | available (qualified; U-2410) | `sp-45.sp1` |
 | `mv-1t` | MV-1T | mvs | NTSC | 1 | unspecified | Unspecified | unspecified | unspecified (U-2440) | unavailable (U-2440) | `sp-s2.sp1` |
 | `mv-1ach` | MV-1ACH | mvs | NTSC | 1 | NEO-MGA+NEO-GRC | Unspecified | unspecified | JAMMA (no lockouts) | unavailable (U-2440) | `sp-s2.sp1` |
 | `mv-2b` | MV-2B | mvs | NTSC | 2 | LSPC-A0+PRO-B0+PRO-C0 | Header | unspecified | MVS edge | empty-slot qualified (I-NG-SLOTS1 #927) | `sp-u2.sp1` |
@@ -176,6 +179,14 @@ Re-run without `--print` to check against pinned values.
 - UniBIOS 2.0–4.0 on empty MVS with DIP 1 ON (`mvs-service-menu`) routes to
   Hardware Test crosshatch (`PC=0xc1871c`, verified against MAME 0.289) rather
   than SNK Setting Mode; those 10 rows remain `unqualified` with `-` digests.
+- UniBIOS 1.0–2.0 cart-boot (`unibios10-20-firstboot-prompt`): 6 MVS rows
+  (`uni-bios_2_0.rom` through `uni-bios_1_0.rom`) and 2 AES rows
+  (`uni-bios_2_0.rom`, `uni-bios_1_3.rom`) stay `unqualified` with `-` digests
+  because fresh zeroed backup RAM stops at the first-boot region/setup prompt
+  waiting for user input (`PC=0xc1c516..0xc1c522` observed in MAME 0.289 for
+  UniBIOS 2.0 MVS; `PC=0xc1c516` on 2.0, `PC=0xc1c4d4` on 1.3, `PC=0xc1c1d0` on
+  1.2/1.2o, `PC=0xc1c23a` on 1.1, `PC=0xc1c974` on 1.0 MVS, and
+  `PC=0xc055ea..0xc056fa` on AES in our harness).
 - `service_menu_inputs` in `crates/top-content/src/neogeo/qualify.rs` uses a
   deterministic placeholder button sequence (Start / A / Down / A / Right / B).
   Verify exact field timing against the real MVS BIOS menu screens and adjust
@@ -196,9 +207,13 @@ family. This pipeline reuses BOOT1 (`top-content::neogeo::qualify`), ORACLE0/1
 `k2k2`, `pvc`, `kof98`), and the runtime protection devices (`PROT1`, `SMA1`,
 `PVC1`, `CARTRAM`).
 
-> **Status (fast mode):** All 307 recipe rows in
+> **Status (11 families qualified):** 11 of 307 recipe rows (`joyjoy`,
+> `lbowling`, `fatfury2`, `zupapa`, `jockeygp`, `pnyaa`, `mslugx`, `kof98`,
+> `kof2000`, `samsh5sp`, `mslug5`) covering every Neo Geo transform and runtime
+> protection family are `supported` in
 > [`crates/top-content/data/neogeo/recipes.tsv`](../../crates/top-content/data/neogeo/recipes.tsv)
-> and [`neogeo-qual-matrix.tsv`](neogeo-qual-matrix.tsv) remain
+> and [`neogeo-qual-matrix.tsv`](neogeo-qual-matrix.tsv) against MAME 0.289
+> with pinned SHA-256 region and evidence digests. The remaining 296 rows stay
 > `identified-by-catalogue` with `unrun` checks and `-` hashes. No row may be
 > marked `supported` without running the pipeline against the pinned oracle.
 
@@ -262,10 +277,6 @@ TOP_NEOGEO_ORACLE_DIR=/path/to/oracle \
 
 - **M-NG-2 demo (unverified):** one exact revision per protection recipe
   reaches gameplay — deferred to the owner's final general check.
-- `Cartridge::to_core_cartridge` in `crates/top-content/src/neogeo/load.rs`
-  currently leaves `protection` and `fix_bank` at their defaults; wire the
-  recipe device/fix-bank mapping before qualifying protected titles in runtime
-  boot gates.
 - Full `System<NeoGeo>` save/restore (`save_neogeo_positional` /
   `load_neogeo_positional`) vectors for each protection device remain covered by
   `top-neogeo`'s `Pod` round-trip tests and `top-core::neogeo` tests.

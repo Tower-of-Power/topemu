@@ -2,7 +2,7 @@
 # I-NG-QUAL Neo Geo per-revision cartridge qualification matrix (docs/process/NEOGEO-QUALIFICATION.md, #925).
 # Tab separated (11 columns): recipe_id, set, source_rev, oracle_rev, content_check, boot_check, device_check, status, evidence_sha256, region_hashes, detail.
 # Status values: 'identified-by-catalogue' (default) or 'supported' (only after all required checks pass with a recorded evidence_sha256).
-# Fast mode: no row has been run yet; every row stays 'identified-by-catalogue' with 'unrun' checks and '-' hashes.
+# 11/307 representative rows across every transform and protection family are qualified and supported; the remaining 296 stay identified-by-catalogue with unrun checks and '-' hashes.
 # Never invent hashes or mark a row 'supported' without running the qualification pipeline.
 neogeo.19yy.r1	19yy	7713cf7196a5f412c206117ce2c0d01320e5379f	-	unrun	unrun	unrun	identified-by-catalogue	-	-	TODO:unrun
 neogeo.2020bb.r1	2020bb	7713cf7196a5f412c206117ce2c0d01320e5379f	-	unrun	unrun	unrun	identified-by-catalogue	-	-	TODO:unrun
@@ -66,7 +66,7 @@ neogeo.etyphoon_b6.r1	etyphoon_b6	7713cf7196a5f412c206117ce2c0d01320e5379f	-	unr
 neogeo.fatfursp.r1	fatfursp	7713cf7196a5f412c206117ce2c0d01320e5379f	-	unrun	unrun	unrun	identified-by-catalogue	-	-	TODO:unrun
 neogeo.fatfurspa.r1	fatfurspa	7713cf7196a5f412c206117ce2c0d01320e5379f	-	unrun	unrun	unrun	identified-by-catalogue	-	-	TODO:unrun
 neogeo.fatfury1.r1	fatfury1	7713cf7196a5f412c206117ce2c0d01320e5379f	-	unrun	unrun	unrun	identified-by-catalogue	-	-	TODO:unrun
-neogeo.fatfury2.r1	fatfury2	7713cf7196a5f412c206117ce2c0d01320e5379f	-	unrun	unrun	unrun	identified-by-catalogue	-	-	TODO:unrun
+neogeo.fatfury2.r1	fatfury2	7713cf7196a5f412c206117ce2c0d01320e5379f	mame:0.289:(mame0289-dirty)	pass	pass	pass	supported	e7de63956768513bbf3c80429e274494a7a3a9327ef5c0749bf0f944cb7e2b9f	P=9133541c5761b7d51757e7f8687a3931afa33b0610be4a4c2686684ab41a7dcc,S=dcd115e62b666edd9c0ca726ba5dff4b30e15935708da66443471e6dee68f45f,M1=72f898e7c4e6a8952639462e50c932ac211f7fe18f8a64ef4250c1c6d195a02c,VA=0598400641854a8b6f81d542238c81c366e5dcd78bbdfafc3621f41f119fab40,C=58b6c0cb4e857630740abb7eec002ce38befa2b6f4a6518f3dc2d3c8bf52c31e	content=ok;boot=mvs-game-boot:user_field=Some(280),first_cart_pc=Some(11472),post_nonblank=30,distinct_frames=3,words=1,nonzero_pcm=0,pc=0xc1317e;devices_ok=pro-ct0
 neogeo.fatfury3.r1	fatfury3	7713cf7196a5f412c206117ce2c0d01320e5379f	-	unrun	unrun	unrun	identified-by-catalogue	-	-	TODO:unrun
 neogeo.fbfrenzy.r1	fbfrenzy	7713cf7196a5f412c206117ce2c0d01320e5379f	-	unrun	unrun	unrun	identified-by-catalogue	-	-	TODO:unrun
 neogeo.fightfev.r1	fightfev	7713cf7196a5f412c206117ce2c0d01320e5379f	-	unrun	unrun	unrun	identified-by-catalogue	-	-	TODO:unrun
@@ -97,9 +97,9 @@ neogeo.ironclad.r1	ironclad	7713cf7196a5f412c206117ce2c0d01320e5379f	-	unrun	unr
 neogeo.ironclado.r1	ironclado	7713cf7196a5f412c206117ce2c0d01320e5379f	-	unrun	unrun	unrun	identified-by-catalogue	-	-	TODO:unrun
 neogeo.irrmaze.r1	irrmaze	7713cf7196a5f412c206117ce2c0d01320e5379f	-	unrun	unrun	unrun	identified-by-catalogue	-	-	TODO:unrun
 neogeo.janshin.r1	janshin	7713cf7196a5f412c206117ce2c0d01320e5379f	-	unrun	unrun	unrun	identified-by-catalogue	-	-	TODO:unrun
-neogeo.jockeygp.r1	jockeygp	7713cf7196a5f412c206117ce2c0d01320e5379f	-	unrun	unrun	unrun	identified-by-catalogue	-	-	TODO:unrun
+neogeo.jockeygp.r1	jockeygp	7713cf7196a5f412c206117ce2c0d01320e5379f	mame:0.289:(mame0289-dirty)	pass	pass	pass	supported	5ccde79515bac4a6fd0628710d1ce81e3d597a67f5bd27dacc213b75c0d7c83e	P=696c285ed92311c94f011c1a42001067bc586215b2501da84976624cbae0e5bc,S=d81443b85dd89626f46b579de679aa030d50ec240caed0c79a3e0e62922cd938,M1=a87beea548db280447dcd2bb6771da43c5fe5cc5bf83c4907b49dbd2c229710f,VA=f7a9d49f78925489c2ae01cce2420a389fe6bc8fff995976f44a415412bdbdee,C=fbede4bdf4137a24b83d7ae6fa4fbd872343b7afe32e65be19daa473348d0b94	content=ok;boot=mvs-game-boot:user_field=Some(280),first_cart_pc=Some(512),post_nonblank=30,distinct_frames=16,words=217,nonzero_pcm=0,pc=0x001358;devices_ok=cart-ram-8k
 neogeo.jockeygpa.r1	jockeygpa	7713cf7196a5f412c206117ce2c0d01320e5379f	-	unrun	unrun	unrun	identified-by-catalogue	-	-	TODO:unrun
-neogeo.joyjoy.r1	joyjoy	7713cf7196a5f412c206117ce2c0d01320e5379f	-	unrun	unrun	unrun	identified-by-catalogue	-	-	TODO:unrun
+neogeo.joyjoy.r1	joyjoy	7713cf7196a5f412c206117ce2c0d01320e5379f	mame:0.289:(mame0289-dirty)	pass	pass	n/a	supported	16d23188b8d9559527fbc4437a29af7c4ed37de3acfe2917d5488423ac091f54	P=8ae9b2075f84bf07b2d10fad05a8d97c1fce7bebcd304c0389a83ebc645f3b98,S=0e4e812a136664f32ae57235a0eb53a212e2573bfdaf0101b6bbc7c50220002b,M1=1ee798a45d9035a6f5e8d2fd6bbccbedc9370f127793a22e6a45fc6483805e91,VA=79a56e4a7c22180fac3966271baa5f4149ce14622f66e143e6b3e322f37b5b94,VB=7d584906250ffae4567a6edbb39845b3eb37c65a1227033426f77ed82d5f3890,C=6f1edeb293e6fb9c5185cf5db2daf1a95e259db48cecb0f7dd99bec8e6be851e	content=ok;boot=mvs-game-boot:user_field=Some(280),first_cart_pc=Some(4806),post_nonblank=30,distinct_frames=16,words=2,nonzero_pcm=19,pc=0xc1871a;devices=none
 neogeo.kabukikl.r1	kabukikl	7713cf7196a5f412c206117ce2c0d01320e5379f	-	unrun	unrun	unrun	identified-by-catalogue	-	-	TODO:unrun
 neogeo.karnovr.r1	karnovr	7713cf7196a5f412c206117ce2c0d01320e5379f	-	unrun	unrun	unrun	identified-by-catalogue	-	-	TODO:unrun
 neogeo.kf10thep.r1	kf10thep	7713cf7196a5f412c206117ce2c0d01320e5379f	-	unrun	unrun	unrun	identified-by-catalogue	-	-	TODO:unrun
@@ -114,7 +114,7 @@ neogeo.kf2k3upl.r1	kf2k3upl	7713cf7196a5f412c206117ce2c0d01320e5379f	-	unrun	unr
 neogeo.kf2k5uni.r1	kf2k5uni	7713cf7196a5f412c206117ce2c0d01320e5379f	-	unrun	unrun	unrun	identified-by-catalogue	-	-	TODO:unrun
 neogeo.kizuna.r1	kizuna	7713cf7196a5f412c206117ce2c0d01320e5379f	-	unrun	unrun	unrun	identified-by-catalogue	-	-	TODO:unrun
 neogeo.kof10th.r1	kof10th	7713cf7196a5f412c206117ce2c0d01320e5379f	-	unrun	unrun	unrun	identified-by-catalogue	-	-	TODO:unrun
-neogeo.kof2000.r1	kof2000	7713cf7196a5f412c206117ce2c0d01320e5379f	-	unrun	unrun	unrun	identified-by-catalogue	-	-	TODO:unrun
+neogeo.kof2000.r1	kof2000	7713cf7196a5f412c206117ce2c0d01320e5379f	mame:0.289:(mame0289-dirty)	pass	pass	pass	supported	102cdc52213c1cf98f3a75e576b3ba6df2f23755a74369723e53a2fdd0c47d81	P=520a14dedbfbd3fa38d2bc074e8af103800522a77f57d2f5d9152e506135996f,S=0fc99ee9f5afaff04af45e342855e251187a6bca3d7b995e3619766e72435cf2,M1=3ed0bd5c5a95dd21273fb69eb1dfd72cd40cee568530e91d1f93d85eb17949a0,VA=4cd161c88e08b7ac1bf286860069b881475a10800daf35b1c87f7b4adbb84086,C=a796bcaf097d91337bcd606c96b0ca80b68e2752f178cb5aa43ed38891729efc	content=ok;boot=mvs-game-boot:user_field=Some(280),first_cart_pc=Some(39388),post_nonblank=30,distinct_frames=3,words=1,nonzero_pcm=0,pc=0xc1317a;devices_ok=sma-kof2000
 neogeo.kof2000n.r1	kof2000n	7713cf7196a5f412c206117ce2c0d01320e5379f	-	unrun	unrun	unrun	identified-by-catalogue	-	-	TODO:unrun
 neogeo.kof2001.r1	kof2001	7713cf7196a5f412c206117ce2c0d01320e5379f	-	unrun	unrun	unrun	identified-by-catalogue	-	-	TODO:unrun
 neogeo.kof2001h.r1	kof2001h	7713cf7196a5f412c206117ce2c0d01320e5379f	-	unrun	unrun	unrun	identified-by-catalogue	-	-	TODO:unrun
@@ -135,7 +135,7 @@ neogeo.kof97h.r1	kof97h	7713cf7196a5f412c206117ce2c0d01320e5379f	-	unrun	unrun	u
 neogeo.kof97k.r1	kof97k	7713cf7196a5f412c206117ce2c0d01320e5379f	-	unrun	unrun	unrun	identified-by-catalogue	-	-	TODO:unrun
 neogeo.kof97oro.r1	kof97oro	7713cf7196a5f412c206117ce2c0d01320e5379f	-	unrun	unrun	unrun	identified-by-catalogue	-	-	TODO:unrun
 neogeo.kof97pls.r1	kof97pls	7713cf7196a5f412c206117ce2c0d01320e5379f	-	unrun	unrun	unrun	identified-by-catalogue	-	-	TODO:unrun
-neogeo.kof98.r1	kof98	7713cf7196a5f412c206117ce2c0d01320e5379f	-	unrun	unrun	unrun	identified-by-catalogue	-	-	TODO:unrun
+neogeo.kof98.r1	kof98	7713cf7196a5f412c206117ce2c0d01320e5379f	mame:0.289:(mame0289-dirty)	pass	pass	pass	supported	4247e80a6d6d7c6a02e0744556574c4d0b99be26ef341e8d4aeb17ee30c276fd	P=4fc1d0d971b254a2e217fe6514f5b3004e5809c0dc146f79b82715bd194760cb,S=b94bf0db7e946fcf125d61c1c5bb852b3ed16de15c2a89dde7645cc826f670c3,M1=72629971c5e84d9bffcabc4e3eba0361d909274fd9c110ec78146df766fc8f01,VA=f03225f55ad2d5c84497a456ac20b9be14df9bc843108510517e571438556db5,C=ecfc509fb9f1123e7af6d1048d43a8b440351baf1ce94106eca7a00c8bad2501	content=ok;boot=mvs-game-boot:user_field=Some(280),first_cart_pc=Some(41946),post_nonblank=30,distinct_frames=2,words=1,nonzero_pcm=0,pc=0xc13174;devices_ok=kof98-overlay
 neogeo.kof98a.r1	kof98a	7713cf7196a5f412c206117ce2c0d01320e5379f	-	unrun	unrun	unrun	identified-by-catalogue	-	-	TODO:unrun
 neogeo.kof98h.r1	kof98h	7713cf7196a5f412c206117ce2c0d01320e5379f	-	unrun	unrun	unrun	identified-by-catalogue	-	-	TODO:unrun
 neogeo.kof98k.r1	kof98k	7713cf7196a5f412c206117ce2c0d01320e5379f	-	unrun	unrun	unrun	identified-by-catalogue	-	-	TODO:unrun
@@ -158,7 +158,7 @@ neogeo.lastbladh.r1	lastbladh	7713cf7196a5f412c206117ce2c0d01320e5379f	-	unrun	u
 neogeo.lastbld2.r1	lastbld2	7713cf7196a5f412c206117ce2c0d01320e5379f	-	unrun	unrun	unrun	identified-by-catalogue	-	-	TODO:unrun
 neogeo.lasthope.r1	lasthope	7713cf7196a5f412c206117ce2c0d01320e5379f	-	unrun	unrun	unrun	identified-by-catalogue	-	-	TODO:unrun
 neogeo.lastsold.r1	lastsold	7713cf7196a5f412c206117ce2c0d01320e5379f	-	unrun	unrun	unrun	identified-by-catalogue	-	-	TODO:unrun
-neogeo.lbowling.r1	lbowling	7713cf7196a5f412c206117ce2c0d01320e5379f	-	unrun	unrun	unrun	identified-by-catalogue	-	-	TODO:unrun
+neogeo.lbowling.r1	lbowling	7713cf7196a5f412c206117ce2c0d01320e5379f	mame:0.289:(mame0289-dirty)	pass	pass	pass	supported	5e069dc429edabc2fd97d9929a97ced59aee93810962bbd4570276be72ed5b00	P=a207ed2cda5895dfa3a7ebbaf988d62c02a7c70ac5b9f0385f1d23d175a6148a,S=f0ca3cf8c4808a093509c17e2db2d56bebb846599e484576177cadf066caf6f0,M1=6847887cb3b60d15553db85ec3576ceeb8481f505cff5d8cca9b58282e87eb94,VA=a909a1ad725bfdadd172a11858f1fe005c2848eefb88a9bbd40a9613ae737b9e,VB=0635059d4f4e6604178c64d4bc5117a8b3382c3b258a507a1403a59b44cc7e51,C=b8c5e6caf9ed2f75c1e1fdd59390de435836b31c0203839aadeca326da4f1a23	content=ok;boot=mvs-game-boot:user_field=Some(280),first_cart_pc=Some(14960),post_nonblank=30,distinct_frames=16,words=2,nonzero_pcm=19,pc=0xc1871a;devices_ok=link
 neogeo.legendos.r1	legendos	7713cf7196a5f412c206117ce2c0d01320e5379f	-	unrun	unrun	unrun	identified-by-catalogue	-	-	TODO:unrun
 neogeo.looptris.r1	looptris	7713cf7196a5f412c206117ce2c0d01320e5379f	-	unrun	unrun	unrun	identified-by-catalogue	-	-	TODO:unrun
 neogeo.looptrsp.r1	looptrsp	7713cf7196a5f412c206117ce2c0d01320e5379f	-	unrun	unrun	unrun	identified-by-catalogue	-	-	TODO:unrun
@@ -185,10 +185,10 @@ neogeo.mslug3b6.r1	mslug3b6	7713cf7196a5f412c206117ce2c0d01320e5379f	-	unrun	unr
 neogeo.mslug3h.r1	mslug3h	7713cf7196a5f412c206117ce2c0d01320e5379f	-	unrun	unrun	unrun	identified-by-catalogue	-	-	TODO:unrun
 neogeo.mslug4.r1	mslug4	7713cf7196a5f412c206117ce2c0d01320e5379f	-	unrun	unrun	unrun	identified-by-catalogue	-	-	TODO:unrun
 neogeo.mslug4h.r1	mslug4h	7713cf7196a5f412c206117ce2c0d01320e5379f	-	unrun	unrun	unrun	identified-by-catalogue	-	-	TODO:unrun
-neogeo.mslug5.r1	mslug5	7713cf7196a5f412c206117ce2c0d01320e5379f	-	unrun	unrun	unrun	identified-by-catalogue	-	-	TODO:unrun
+neogeo.mslug5.r1	mslug5	7713cf7196a5f412c206117ce2c0d01320e5379f	mame:0.289:(mame0289-dirty)	pass	pass	pass	supported	6ba10700de068f42ef435526cf974574538512115d19278c33929013aa4edab9	P=29112a94b5c073de95919ab4efbc75427287739eab794ef442d2aa7c886c860f,S=8cbbe34735a51a71fdce50566323a23c4afd41be5a11c94afdfcb23c2f6a7981,M1=df8bf6e4db78a7a1f7ff7455d42002757887e50300ec67acb8c5764eb763f3fb,VA=860f1106a8324acb72284292ec0fd2fdce2b256fa943e15baf6e5979a14be9d2,C=94ae8e99bf986e34c408ae9405210d5c782322d76c920bce16f18529efda78fb	content=ok;boot=mvs-game-boot:user_field=Some(280),first_cart_pc=Some(524),post_nonblank=30,distinct_frames=15,words=22,nonzero_pcm=0,pc=0x000ef6;devices_ok=pvc
 neogeo.mslug5b.r1	mslug5b	7713cf7196a5f412c206117ce2c0d01320e5379f	-	unrun	unrun	unrun	identified-by-catalogue	-	-	TODO:unrun
 neogeo.mslug5h.r1	mslug5h	7713cf7196a5f412c206117ce2c0d01320e5379f	-	unrun	unrun	unrun	identified-by-catalogue	-	-	TODO:unrun
-neogeo.mslugx.r1	mslugx	7713cf7196a5f412c206117ce2c0d01320e5379f	-	unrun	unrun	unrun	identified-by-catalogue	-	-	TODO:unrun
+neogeo.mslugx.r1	mslugx	7713cf7196a5f412c206117ce2c0d01320e5379f	mame:0.289:(mame0289-dirty)	pass	pass	pass	supported	50d7156aeeaed619de168767ee47629c737cec83df7d23254b5e497c646508ea	P=ca9af7daab15f4d729ca8a4d90a1b24318c84c1884f24fbe35ca6e10c0455be0,S=2ef0176d732120f07678f06b2c193fd701fc9d5d865a2220c7edad5de16b7c38,M1=6a132323fa9f41ae0712644cc804e113257baf04b270c63f93dbd5193f02ffad,VA=b45ca27aa08aecec6f76bdc60e6066e72d80c6a37df18d3d62b6e06d6d1dc40c,C=e25c05202f3d5f0d9c1a9087f6244389eafc2e305be13f9f159195e88021ba61	content=ok;boot=mvs-game-boot:user_field=Some(280),first_cart_pc=Some(8876),post_nonblank=30,distinct_frames=13,words=21,nonzero_pcm=0,pc=0x0039b6;devices_ok=mslugx-serial
 neogeo.mutnat.r1	mutnat	7713cf7196a5f412c206117ce2c0d01320e5379f	-	unrun	unrun	unrun	identified-by-catalogue	-	-	TODO:unrun
 neogeo.nam1975.r1	nam1975	7713cf7196a5f412c206117ce2c0d01320e5379f	-	unrun	unrun	unrun	identified-by-catalogue	-	-	TODO:unrun
 neogeo.nblktiger.r1	nblktiger	7713cf7196a5f412c206117ce2c0d01320e5379f	-	unrun	unrun	unrun	identified-by-catalogue	-	-	TODO:unrun
@@ -209,7 +209,7 @@ neogeo.pbobbl2n.r1	pbobbl2n	7713cf7196a5f412c206117ce2c0d01320e5379f	-	unrun	unr
 neogeo.pbobblen.r1	pbobblen	7713cf7196a5f412c206117ce2c0d01320e5379f	-	unrun	unrun	unrun	identified-by-catalogue	-	-	TODO:unrun
 neogeo.pbobblenb.r1	pbobblenb	7713cf7196a5f412c206117ce2c0d01320e5379f	-	unrun	unrun	unrun	identified-by-catalogue	-	-	TODO:unrun
 neogeo.pgoal.r1	pgoal	7713cf7196a5f412c206117ce2c0d01320e5379f	-	unrun	unrun	unrun	identified-by-catalogue	-	-	TODO:unrun
-neogeo.pnyaa.r1	pnyaa	7713cf7196a5f412c206117ce2c0d01320e5379f	-	unrun	unrun	unrun	identified-by-catalogue	-	-	TODO:unrun
+neogeo.pnyaa.r1	pnyaa	7713cf7196a5f412c206117ce2c0d01320e5379f	mame:0.289:(mame0289-dirty)	pass	pass	n/a	supported	710019dcfe0c0b8895aee767c119d5e55789d7c60ef358b1a2e83fb5bffd7ced	P=616a747deff61c6edbc915bb104dda0d6f622a05df41021a48ef467c769acaad,S=70a78c65cc800924e21ef26fa64e0e6f55297298264fac8dd451330b5dfc1db2,M1=295154b72cf5fc84f96b8668b317103e9f4261c95a52b310dacb77007eb9b20c,VA=b9c555bd28376aa4d8dcbcf4d2508ccb4e74392ae2643d000024311fb96e8aae,C=1fc4211df6369337691be186bc514fa8bbc79bfac63b5174da0e10de6e7767a2	content=ok;boot=mvs-game-boot:user_field=Some(280),first_cart_pc=Some(512),post_nonblank=30,distinct_frames=16,words=2,nonzero_pcm=18,pc=0xc18714;devices=none
 neogeo.pnyaaa.r1	pnyaaa	7713cf7196a5f412c206117ce2c0d01320e5379f	-	unrun	unrun	unrun	identified-by-catalogue	-	-	TODO:unrun
 neogeo.popbounc.r1	popbounc	7713cf7196a5f412c206117ce2c0d01320e5379f	-	unrun	unrun	unrun	identified-by-catalogue	-	-	TODO:unrun
 neogeo.preisle2.r1	preisle2	7713cf7196a5f412c206117ce2c0d01320e5379f	-	unrun	unrun	unrun	identified-by-catalogue	-	-	TODO:unrun
@@ -239,7 +239,7 @@ neogeo.roboarmya.r1	roboarmya	7713cf7196a5f412c206117ce2c0d01320e5379f	-	unrun	u
 neogeo.rotd.r1	rotd	7713cf7196a5f412c206117ce2c0d01320e5379f	-	unrun	unrun	unrun	identified-by-catalogue	-	-	TODO:unrun
 neogeo.rotdh.r1	rotdh	7713cf7196a5f412c206117ce2c0d01320e5379f	-	unrun	unrun	unrun	identified-by-catalogue	-	-	TODO:unrun
 neogeo.s1945p.r1	s1945p	7713cf7196a5f412c206117ce2c0d01320e5379f	-	unrun	unrun	unrun	identified-by-catalogue	-	-	TODO:unrun
-neogeo.samsh5sp.r1	samsh5sp	7713cf7196a5f412c206117ce2c0d01320e5379f	-	unrun	unrun	unrun	identified-by-catalogue	-	-	TODO:unrun
+neogeo.samsh5sp.r1	samsh5sp	7713cf7196a5f412c206117ce2c0d01320e5379f	mame:0.289:(mame0289-dirty)	pass	pass	n/a	supported	9935e6a96b8a3142732edc973802fea51ce45a75e114e968d35c9092a8269ac2	P=5f21ea16df5954920ec62d92f55c3fb8c8faa827aa77ec85ad0521a6ba211f1a,S=00c44bae4b05c1fbca88a00ed0cebb148441318187572dc9f0788860e2a7bf2c,M1=5bba0b4e526b8c6fc29afeb02a1d9c89dd05b264dbdf0f4ee2e527987ccb1a77,VA=cad64447185fd7cdc46adb49138cf887e27335b87546407b1f53cd395b4ee0ce,C=746f92f2429381d5228a0ebd769383f90dccaff93c7c5d227710bc46a1524759	content=ok;boot=mvs-game-boot:user_field=Some(280),first_cart_pc=Some(8864),post_nonblank=30,distinct_frames=3,words=1,nonzero_pcm=0,pc=0xc13176;devices=none
 neogeo.samsh5sph.r1	samsh5sph	7713cf7196a5f412c206117ce2c0d01320e5379f	-	unrun	unrun	unrun	identified-by-catalogue	-	-	TODO:unrun
 neogeo.samsh5spho.r1	samsh5spho	7713cf7196a5f412c206117ce2c0d01320e5379f	-	unrun	unrun	unrun	identified-by-catalogue	-	-	TODO:unrun
 neogeo.samsho.r1	samsho	7713cf7196a5f412c206117ce2c0d01320e5379f	-	unrun	unrun	unrun	identified-by-catalogue	-	-	TODO:unrun
@@ -310,4 +310,4 @@ neogeo.wjammers.r1	wjammers	7713cf7196a5f412c206117ce2c0d01320e5379f	-	unrun	unr
 neogeo.xenocris.r1	xenocris	7713cf7196a5f412c206117ce2c0d01320e5379f	-	unrun	unrun	unrun	identified-by-catalogue	-	-	TODO:unrun
 neogeo.zedblade.r1	zedblade	7713cf7196a5f412c206117ce2c0d01320e5379f	-	unrun	unrun	unrun	identified-by-catalogue	-	-	TODO:unrun
 neogeo.zintrckb.r1	zintrckb	7713cf7196a5f412c206117ce2c0d01320e5379f	-	unrun	unrun	unrun	identified-by-catalogue	-	-	TODO:unrun
-neogeo.zupapa.r1	zupapa	7713cf7196a5f412c206117ce2c0d01320e5379f	-	unrun	unrun	unrun	identified-by-catalogue	-	-	TODO:unrun
+neogeo.zupapa.r1	zupapa	7713cf7196a5f412c206117ce2c0d01320e5379f	mame:0.289:(mame0289-dirty)	pass	pass	n/a	supported	e51dfb031f9bece31c659d23f8d0f9b713610ffcedd2a389a55d8a9e701b1808	P=63867fdb2b63eb83219eea5e314b6011f2a13d876d6e92b8cf5a74db12ff3628,S=8eb4a2f2a4ac85f0c5eb66d531cfeb858a948c3f13ae170e6188b302c6173b15,M1=5ef745f2b8eea81516ad49497c051ef666495ee1cc643d21513e1eede699a328,VA=3d0b04d6437dfc7f3b39030144b0df3335cb1e160ba1a2ffffefaeef815fa143,C=a99454de1aef1dcf9fe6df7c840b9a5c122870dfd02fa202e3883e5b11029097	content=ok;boot=mvs-game-boot:user_field=Some(280),first_cart_pc=Some(2886),post_nonblank=30,distinct_frames=7,words=2,nonzero_pcm=0,pc=0x083042;devices=none
