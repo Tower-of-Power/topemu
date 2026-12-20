@@ -1,0 +1,682 @@
+# SPDX-License-Identifier: MPL-2.0
+### Brazilian Portuguese (pt-BR) translation of locales/en-US/settings.ftl.
+### Review status: Preview (machine-assisted, not yet reviewed by a fluent
+### speaker). Ids, attributes, $variables and selector keys match en-US; the
+### comments are the source catalogue's and stay in English (ADR-0023).
+
+## Footer row, under every page.
+
+# Context: Settings footer and first-run screen, label beside the language picker. Room: ~12 characters.
+settings-language-label = Idioma
+    .tooltip = O idioma dos menus e das mensagens. Auto segue o idioma do sistema.
+# Context: Language picker entry that follows the system; $language is the name of the language it resolved to, in that language (for example "English"). Room: ~24 characters.
+settings-language-auto = Auto ({ $language })
+# Context: Language picker, badge after a language whose translation is a preview (machine-assisted or incomplete). Room: ~10 characters.
+settings-language-preview = Prévia
+# Context: Language picker tooltip line, added while a preview translation is chosen: what a preview translation is. Room: ~90 characters.
+settings-language-preview-note = Traduções em prévia são rascunhos feitos com ajuda de máquina que ainda não foram revisados por um falante fluente.
+# Context: Settings footer, primary button that closes the window. Changes are already applied. Room: ~10 characters.
+settings-done = Concluído
+
+## Window title and scope chip. Migrated in UX-B1.
+
+# Context: Settings window heading and accessible dialog name. Room: ~16 characters.
+settings-title = Configurações
+# Context: Chip beside the Settings heading when the window edits emulator-wide settings. Room: ~10 characters.
+settings-scope-global = Global
+
+## Controls tab: player cards (UX-A10). One card per console port.
+
+# Context: Controls tab, heading of a player's card; $number is the console port, from 1. Room: ~12 characters.
+controls-player-title = Jogador { $number }
+# Context: Controls tab, player card: a physical controller by the host's number, from 1. Room: ~16 characters.
+controls-pad-controller = Controle { $number }
+# Context: Controls tab, player card: $controller is "Controller 2", $name the name the device reports. Room: ~48 characters.
+controls-pad-named = { $controller } · { $name }
+# Context: Controls tab, player card's controller line; $controller names the controller, $status is Connected or Disconnected. Room: ~64 characters.
+controls-pad-line = { $controller } · { $status }
+# Context: Controls tab, player card: the assigned controller is plugged in. Room: ~14 characters.
+controls-pad-connected = Conectado
+# Context: Controls tab, player card: the assigned controller is unplugged; also a warning chip. Room: ~14 characters.
+controls-pad-disconnected = Desconectado
+# Context: Controls tab, player card when no binding row names a controller. Room: ~28 characters.
+controls-pad-none = Nenhum controle atribuído
+# Context: Controls tab, player card chip: the pad wears A B X Y letters with A at the bottom. Brand-neutral wording. Room: ~20 characters.
+controls-pad-family-xbox = Rótulos estilo Xbox
+# Context: Controls tab, player card chip: the pad wears cross, circle, square and triangle. Room: ~20 characters.
+controls-pad-family-playstation = Rótulos de formas
+# Context: Controls tab, player card chip: the pad wears letters with A on the right and B at the bottom. Room: ~20 characters.
+controls-pad-family-switch = Rótulos estilo Switch
+# Context: Controls tab, player card chip: unknown labels, so buttons are named by position. Room: ~20 characters.
+controls-pad-family-generic = Nomes por posição
+# Context: Controls tab, player card button: the next controller button pressed plays for this player. Room: ~18 characters.
+controls-assign = Atribuir ao pressionar
+# Context: Controls tab, accessible name of the Assign by press button; $player is "Player 1". Not shown.
+controls-assign-for = Atribuir um controle a { $player } pressionando um botão nele
+# Context: Controls tab, live note while waiting for a controller press; $player is "Player 1". Room: one line.
+controls-assign-listening = Pressione qualquer botão no controle de { $player }. Esc cancela.
+# Context: Controls tab, note after Assign by press; $controller is "Controller 2", $player is "Player 1". Room: one line.
+controls-assign-done = { $controller } agora joga como { $player }.
+# Context: Controls tab, note after Escape during Assign by press; $player is "Player 1". Room: one line.
+controls-assign-cancelled = Cancelado. { $player } mantém o controle.
+# Context: Controls tab, note when the port has no controller rows to move; $player is "Player 1". Room: one line.
+controls-assign-no-rows = { $player } ainda não tem botões de controle. Use Configurar todos os botões primeiro.
+# Context: Controls tab, player card button; $other is "Player 2". Room: ~22 characters.
+controls-swap = Trocar com { $other }
+# Context: Controls tab, accessible name of the Swap button; $player and $other are "Player 1" and "Player 2". Not shown.
+controls-swap-for = Trocar os controles de { $player } e { $other }
+# Context: Controls tab, note after a swap; $first and $second are "Player 1" and "Player 2". Room: one line.
+controls-swap-done = { $first } e { $second } trocaram de controle.
+# Context: Controls tab, note when one of the two players has no controller rows, so a swap changes nothing. Room: one line.
+controls-swap-nothing = Nada para trocar: os dois jogadores precisam de um controle.
+# Context: Controls tab, player card button that starts a step-by-step capture of every button. Room: ~22 characters.
+controls-guided-start = Configurar todos os botões
+# Context: Controls tab, accessible name of Set up all buttons; $player is "Player 1". Not shown.
+controls-guided-start-for = Configurar todos os botões de { $player }
+# Context: Controls tab, guided setup prompt; $step and $total count the steps, $action is the pad button ("Start"). Room: one line.
+controls-guided-step = Passo { $step } de { $total }: pressione a tecla ou o botão do controle para { $action }.
+# Context: Controls tab, guided setup button: return to the previous button. Room: ~10 characters.
+controls-guided-back = Voltar
+# Context: Controls tab, guided setup button: leave this button as it is. Room: ~10 characters.
+controls-guided-skip = Pular
+# Context: Controls tab, guided setup button: stop the setup, keeping what was set. Room: ~10 characters.
+controls-guided-cancel = Cancelar
+# Context: Controls tab, note when the guided setup ends; $set and $skipped count buttons. Room: one line.
+controls-guided-done = Configuração concluída: { $set } definidos, { $skipped } pulados.
+# Context: Controls tab, note when the guided setup is cancelled. Room: one line.
+controls-guided-cancelled = Configuração cancelada. Os botões definidos até agora foram mantidos.
+# Context: Controls tab, toggle button that lights the row of each key or button pressed. Room: ~16 characters.
+controls-test-mode = Modo de teste
+# Context: Controls tab, the same toggle while test mode is on. Room: ~16 characters.
+controls-test-mode-stop = Parar teste
+# Context: Controls tab, live note while test mode is on. Room: one line.
+controls-test-mode-hint = Pressione qualquer tecla ou botão do controle: a linha dele acende. Esc para.
+# Context: Controls tab, live note when test mode ends. Room: one line.
+controls-test-mode-off = O modo de teste está desligado.
+# Context: Controls tab, player card chip while test mode sees a control of this player pressed. Room: ~10 characters.
+controls-test-pressed = Pressionado
+# Context: Controls tab, appended to a binding row's accessible description in test mode. Not shown.
+controls-row-pressed = Pressionado agora.
+# Context: Controls tab, label before the player card's peripheral picker. Room: ~12 characters.
+controls-peripheral = Periférico
+# Context: Controls tab, peripheral picker entry for the device chosen for the console port above. Room: ~24 characters.
+controls-peripheral-port-device = O dispositivo da porta
+# Context: Controls tab, accessible name of the peripheral picker; $player is "Player 1". Not shown.
+controls-peripheral-for = Periférico de { $player }
+# Context: Controls tab, heading of the How to use card; $device is the peripheral's name. Room: ~40 characters.
+controls-howto-title = Como usar: { $device }
+# Context: Controls tab, How to use card: two ways to press an action; $first is a key, $second a controller button. Room: ~40 characters.
+controls-howto-or = { $first } ou { $second }
+# Context: Controls tab, How to use card: nothing presses this action. Room: ~12 characters.
+controls-howto-unbound = Sem atribuição
+# Context: Controls tab, conflict card button: the other row takes the captured row's previous control. Room: ~10 characters.
+controls-conflict-swap = Trocar
+# Context: Controls tab, conflict card button: the control presses both rows. Room: ~12 characters.
+controls-conflict-keep-both = Manter os dois
+# Context: Controls tab, conflict card: $control was moved from $other to $row (row names such as "B on port 1"). Room: two lines.
+controls-conflict-moved = { $control } agora pressiona { $row } e não pressiona mais { $other }. Trocar os controles das duas linhas ou manter { $control } nas duas?
+# Context: Controls tab, note after choosing Swap; $row and $other are row names such as "B on port 1". Room: one line.
+controls-conflict-swapped = { $row } e { $other } trocaram de controle.
+# Context: Controls tab, note after choosing Keep both; $control is a key or button, $row and $other row names. Room: one line.
+controls-conflict-kept = { $control } agora pressiona { $row } e { $other }.
+
+## Global Audio page: output rows (UX-A9). A row with one possible choice is shown as plain text.
+
+# Context: Audio settings page, small heading above the driver, device and latency rows. Room: ~16 characters.
+settings-audio-output-heading = Saída
+# Context: Audio settings page, caption of the audio driver choice (for example PulseAudio or WASAPI). Room: ~16 characters.
+settings-audio-driver = Driver
+# Context: Audio settings page, driver choice that lets SDL pick; $driver is the driver SDL runs now, such as "pipewire". Room: ~28 characters.
+settings-audio-driver-automatic = Automático ({ $driver })
+# Context: Audio settings page, caption of the output device choice (speakers, headphones). Room: ~16 characters.
+settings-audio-device = Dispositivo de saída
+# Context: Audio settings page, device choice that follows the operating system's default output. Room: ~24 characters.
+settings-audio-device-default = Padrão do sistema
+# Context: Audio settings page, the chosen device when it is not connected; $device is the device's name as the system reports it. Room: ~40 characters.
+settings-audio-device-missing = { $device } (desconectado)
+# Context: Audio settings page, caption of the output buffer length choice. Room: ~16 characters.
+settings-audio-latency = Latência
+# Context: Audio settings page, latency choice that keeps the driver's own buffer size. Room: ~16 characters.
+settings-audio-latency-automatic = Automática
+# Context: Audio settings page, one latency choice; $ms is a number of milliseconds. Room: ~10 characters.
+settings-audio-latency-ms = { $ms } ms
+# Context: Audio settings page, help line under the rows; $frames is the open device's buffer in sample frames. Room: one short line.
+settings-audio-buffer = O buffer do dispositivo comporta { $frames } quadros de amostra.
+# Context: Audio settings page, help line under the output rows. Room: one line.
+settings-audio-output-help = As mudanças valem na hora. Um jogo em execução continua tocando. Latência menor reage mais rápido, mas pode estalar.
+
+## Global Video page (UX-A9).
+
+# Context: Video settings page, caption above the read-only renderer description. Room: ~16 characters.
+settings-video-renderer-label = Renderizador
+# Context: Video settings page, renderer description while a shader preset draws the picture. Room: ~40 characters.
+settings-video-renderer-gl = OpenGL (um preset de shader está ativo)
+# Context: Video settings page, renderer description without a shader preset; $renderer is SDL's renderer name, such as "metal" or "opengl". Room: ~56 characters.
+settings-video-renderer-sdl = SDL ({ $renderer }); OpenGL quando um preset de shader está ativo
+# Context: Video settings page, renderer description after a shader preset was turned off because OpenGL failed; $renderer is SDL's renderer name; $preset is the preset's name. Room: ~64 characters.
+settings-video-renderer-fallback = SDL ({ $renderer }); o OpenGL não está disponível, então { $preset } está desligado
+# Context: Video settings page, help line under the renderer. Room: one line.
+settings-video-renderer-help = O TopEmu escolhe o renderizador: OpenGL quando um preset de shader está ativo, SDL nos outros casos.
+# Context: Video settings page, toggle that locks the picture to the display's refresh. Room: ~16 characters.
+settings-video-vsync = VSync
+# Context: Video settings page, help line under the VSync toggle. Room: one line.
+settings-video-vsync-help = Sincroniza a imagem com a atualização da tela para evitar cortes. Vale na hora.
+# Context: Video settings page, note under VSync while a shader preset or compare mode paces the picture with a timer instead. Room: one line.
+settings-video-vsync-timer = Um temporizador controla o ritmo da imagem enquanto um preset de shader ou a comparação está ativo.
+# Context: Video settings page, note under VSync when the display driver refused it. Room: one line.
+settings-video-vsync-unsupported = Este driver de tela não aceitou o VSync, então um temporizador controla o ritmo da imagem.
+
+## Library page: the living room's preferences (UX-D5, ADR-0024 §10).
+
+# Context: Heading of the Library page section about the living room, the full-screen interface for a TV and a controller. Room: ~24 characters.
+settings-living-room-title = Sala de estar
+# Context: Library page toggle: open the living room instead of the desktop when TopEmu starts. Room: ~32 characters.
+settings-living-room-start = Iniciar na sala de estar
+# Context: Help under "Start in living room". Room: ~160 characters.
+settings-living-room-start-help = O TopEmu abre em tela cheia na sala de estar. O menu Início dela (botão Start) muda para o desktop.
+# Context: Library page toggle: play short generated sounds when moving, selecting and going back in the living room. Room: ~32 characters.
+settings-living-room-sounds = Sons de navegação
+# Context: Help under "Navigation sounds". Room: ~160 characters.
+settings-living-room-sounds-help = Tons curtos ao mover, selecionar, voltar e chegar ao fim, no volume principal.
+
+## Per-system tabs (General, Video, Audio). Added in UX-A5.
+
+# Context: Settings, per-system tab: fold header over purist and developer options (console board, firmware, DAC profile, per-channel mutes). Closed in the Player view. Room: ~28 characters.
+settings-show-advanced = Mostrar opções avançadas
+
+## Option rows (UX-B3). Labels and choices live in options.ftl.
+
+# Context: Settings, quiet line under an option without help of its own: when a change takes effect. $timing is next-start, video-output or immediately. Room: one line.
+settings-option-timing = { $timing ->
+        [next-start] Vale no próximo início.
+        [video-output] Atualiza a saída de vídeo.
+       *[immediately] Vale na hora.
+    }
+# Context: Settings, quiet line under an option: $description says what it does (already translated, ends with a full stop), then when a change takes effect. $timing is next-start, video-output or immediately. Room: two lines.
+settings-option-help = { $timing ->
+        [next-start] { $description } Vale no próximo início.
+        [video-output] { $description } Atualiza a saída de vídeo.
+       *[immediately] { $description } Vale na hora.
+    }
+# Context: Settings, a game's option line when the game overrides it: $help is the line above, $value the global choice it replaces. Room: two lines.
+settings-option-help-global = { $help } Global: { $value }.
+# Context: Settings, note under an option whose saved value this build does not offer; $saved is the saved key as stored, $used the choice used instead. Room: one line.
+settings-saved-value-unavailable-used = O valor salvo “{ $saved }” não está disponível, então { $used } é usado.
+# Context: Settings, note under an option whose saved value this build does not offer and nothing replaces; $saved is the saved key as stored. Room: one line.
+settings-saved-value-unavailable = O valor salvo “{ $saved }” não está disponível.
+# Context: Settings, an option's menu or switch when none of its choices is current. Room: ~16 characters.
+settings-value-unavailable = Indisponível
+# Context: Settings, controller menu: heading over devices that need an adapter or are for homebrew. Room: ~24 characters.
+settings-value-adapters = Homebrew / adaptadores
+
+## A game's Cartridge section and the Audio tab's Enhancements (UX-B3).
+
+# Context: Game settings, Cartridge section: label of the board menu. $kind is neogeo (an arcade board variant), a2600 (a bank-switching scheme) or cartridge. Room: ~20 characters.
+settings-cartridge-board-heading = { $kind ->
+        [neogeo] Placa
+        [a2600] Esquema do cartucho
+       *[cartridge] Placa do cartucho
+    }
+# Context: Game settings, Cartridge section: label of the menu that chooses which console a cartridge is for. Room: ~20 characters.
+settings-cartridge-system = Sistema do cartucho
+# Context: Audio tab, heading over enhancement options such as Enhanced PSG. Room: ~20 characters.
+settings-enhancements-heading = Melhorias
+# Context: Audio tab, a game's Enhanced PSG check box: the global choice overrides it; $state is on or off. Room: ~28 characters.
+settings-enhanced-psg-global-override = { $state ->
+        [on] Global substitui: Ligado
+       *[off] Global substitui: Desligado
+    }
+# Context: Audio tab, what the running game uses for Enhanced PSG; $state is on or off. Room: ~28 characters.
+settings-enhanced-psg-running = { $state ->
+        [on] Jogo atual: Ligado
+       *[off] Jogo atual: Desligado
+    }
+# Context: Audio tab, global Enhanced PSG menu: each game keeps its own choice. Room: ~24 characters.
+settings-enhanced-psg-choice-game = Usar config. do jogo
+# Context: Audio tab, global Enhanced PSG menu: on for every game, whatever each one saved. Room: ~24 characters.
+settings-enhanced-psg-choice-on = Ligado em todos os jogos
+# Context: Audio tab, global Enhanced PSG menu: off for every game, whatever each one saved. Room: ~24 characters.
+settings-enhanced-psg-choice-off = Desligado em todos os jogos
+# Context: Audio tab, help under Enhanced PSG. "Enhanced PSG" is a feature name. Room: two lines.
+settings-enhanced-psg-help = Dá vozes de sintetizador e um eco curto a dois canais de tom. Este som não é fiel ao hardware. Vale no próximo início de jogo.
+
+## BIOS rows (UX-B3). Rows not listed here keep their English names.
+
+# Context: BIOS settings, quiet line under the heading. Room: one line.
+settings-bios-applies = As mudanças valem no próximo início.
+# Context: BIOS settings row and launch-failure text: the Mega Drive TMSS boot ROM file. Room: ~32 characters.
+settings-bios-slot-tmss = ROM de boot TMSS do Mega Drive
+# Context: BIOS settings row and launch-failure text: the 32X 68000 BIOS file. Room: ~32 characters.
+settings-bios-slot-32x-68000 = BIOS 68000 do 32X
+# Context: BIOS settings row and launch-failure text: the 32X master SH-2 BIOS file. Room: ~32 characters.
+settings-bios-slot-32x-master = SH-2 mestre do 32X
+# Context: BIOS settings row and launch-failure text: the 32X slave SH-2 BIOS file. Room: ~32 characters.
+settings-bios-slot-32x-slave = SH-2 escravo do 32X
+# Context: BIOS settings row and launch-failure text: the Mega CD BIOS for USA consoles. Room: ~32 characters.
+settings-bios-slot-mega-cd-usa = BIOS do Mega CD · EUA
+# Context: BIOS settings row and launch-failure text: the Mega CD BIOS for European consoles. Room: ~32 characters.
+settings-bios-slot-mega-cd-europe = BIOS do Mega CD · Europa
+# Context: BIOS settings row and launch-failure text: the Mega CD BIOS for Japanese consoles. Room: ~32 characters.
+settings-bios-slot-mega-cd-japan = BIOS do Mega CD · Japão
+# Context: BIOS settings row and launch-failure text: Virtua Racing's SVP internal ROM file. Room: ~32 characters.
+settings-bios-slot-svp = ROM interna do SVP
+
+## Window, page list and footer. Migrated in UX-B2.
+
+# Context: Settings window, game scope: button at the heading's right that opens the system's emulator-wide settings. $system is a system name (not translated). Room: ~32 characters.
+settings-edit-system-defaults = Editar padrões do { $system }…
+# Context: Settings window, shown when there is nothing to configure. Room: one line.
+settings-none = Nenhuma configuração disponível.
+# Context: Settings window, help under "No settings available." The core is the emulation engine. Room: one line.
+settings-none-help = As configurações aparecem quando o núcleo oferece opções.
+# Context: Settings page list (left rail, ~196 pt wide, may truncate) and page heading: the library page. Room: ~18 characters.
+settings-page-library = Biblioteca
+# Context: Settings page list and page heading: where TopEmu keeps its files. Room: ~18 characters.
+settings-page-folders = Pastas
+# Context: Settings page list and page heading: keyboard shortcuts. Room: ~18 characters.
+settings-page-hotkeys = Atalhos
+# Context: Settings page list and page heading: sound for every system. Room: ~18 characters.
+settings-page-audio = Áudio
+# Context: Settings page list and page heading: picture for every system. Room: ~18 characters.
+settings-page-video = Vídeo
+# Context: Settings page list: the RetroAchievements service's page. A service name: keep it unless the service uses another name in this language. Room: ~18 characters.
+settings-page-achievements = RetroAchievements
+# Context: Settings, per-system page: accessible name of the General, Controls, Video and Audio tab row. $system is a system name (not translated). Read by screen readers only.
+settings-system-tabs = Configurações do { $system }
+# Context: Settings, a page or tab with no option to show. Room: one line.
+settings-page-empty = Nenhuma configuração nesta página.
+# Context: Settings, game scope: the game has no setting of its own yet. Room: one line.
+settings-game-uses-global = Este jogo usa as configurações globais.
+# Context: Settings, General tab: heading over the console options (board, region, firmware). Room: ~20 characters.
+settings-console-heading = Console
+# Context: Settings, note above options that integrity mode locks (a mode for verified play, such as speedruns). Room: two lines.
+settings-integrity-note = O modo de integridade está ligado, então as configurações que mudam como a máquina é emulada estão bloqueadas.
+# Context: Settings, under a locked option. Room: one line.
+settings-locked = Bloqueado pelo modo de integridade.
+# Context: Settings, accessible description of a locked option. Read by screen readers only.
+settings-locked-why = Bloqueado pelo modo de integridade, que não permite mudanças na forma como a máquina é emulada.
+# Context: Settings, under an option whose menu has no choice. Room: one line.
+settings-no-choices = Nenhuma opção disponível.
+# Context: Settings, under an option whose menu has a single choice. Room: one line.
+settings-one-choice = Só uma opção está disponível.
+# Context: Settings, game scope: check box beside an option that follows the global setting. Room: ~12 characters.
+settings-use-global = Usar global
+# Context: Settings, accessible name of "Use global"; $option is the option's (translated) name. Read by screen readers only.
+settings-use-global-for = Usar global para { $option }
+# Context: Settings footer, label before the View picker (Player or Developer). Room: ~10 characters.
+settings-view-label = Exibição
+# Context: Settings footer, View picker: the Player view, for playing games. Room: ~14 characters.
+settings-view-player = Jogador
+# Context: Settings footer, View picker: the Developer view, with debugging tools. Room: ~14 characters.
+settings-view-developer = Desenvolvedor
+# Context: Settings footer, accessible description of the View picker. Read by screen readers only.
+settings-view-help = Desenvolvedor adiciona o depurador, o avanço quadro a quadro e as ferramentas de desenvolvedor.
+
+## Folders page.
+
+# Context: Folders page, the top folder that holds TopEmu's files. Room: ~24 characters.
+settings-folder-root = Pasta do usuário
+# Context: Folders page, the folder of configuration files. Room: ~24 characters.
+settings-folder-config = Configuração
+# Context: Folders page, the folder of battery saves. Room: ~24 characters.
+settings-folder-saves = Saves
+# Context: Folders page, the folder of save states. Room: ~24 characters.
+settings-folder-states = Estados
+# Context: Folders page, the folder of screenshots. Room: ~24 characters.
+settings-folder-screenshots = Capturas de tela
+# Context: Folders page, the folder of diagnostic logs. Room: ~24 characters.
+settings-folder-logs = Logs
+# Context: Folders page, the folder of performance captures. Room: ~24 characters.
+settings-folder-performance = Desempenho
+# Context: Folders page, the folder of BIOS files. BIOS is a hardware term. Room: ~24 characters.
+settings-folder-bios = BIOS
+# Context: Folders page, the folder the file picker opens for games. Room: ~24 characters.
+settings-folder-roms = Pasta padrão de ROMs
+# Context: Folders page, button under a folder's path: pick another folder. Room: ~18 characters.
+settings-folder-choose = Escolher pasta…
+# Context: Folders page, accessible name of "Choose folder…". $folder is the folder's name above. Read by screen readers only.
+settings-folder-choose-for = Escolher { $folder }
+# Context: Folders page, button under a folder's path: go back to the default folder. Room: ~18 characters.
+settings-folder-reset = Restaurar padrão
+# Context: Folders page, accessible name of "Reset to default". $folder is the folder's name above. Read by screen readers only.
+settings-folder-reset-for = Restaurar { $folder } ao padrão
+# Context: Folders page, heading of the diagnostics section. Room: ~20 characters.
+settings-diagnostics = Diagnóstico
+# Context: Folders page, Diagnostics: check box that keeps a log file of each game run. Room: ~28 characters.
+settings-diagnostic-logs = Salvar logs de diagnóstico
+# Context: Folders page, help under "Save diagnostic logs". ~ stands for the home folder. Room: two lines.
+settings-diagnostic-logs-help = Salva um log por execução de jogo na pasta Logs. Caminhos na sua pasta pessoal aparecem como ~. Anexe um log ao relatar um problema.
+
+## Hotkeys page.
+
+# Context: Hotkeys page, heading of the rewind and fast-forward controls. Room: ~28 characters.
+settings-playback-heading = Retroceder e avanço rápido
+# Context: Hotkeys page, switch that keeps a rewind history. Room: ~20 characters.
+settings-rewind-enable = Ativar retroceder
+# Context: Hotkeys page, slider of the rewind history length in seconds. Room: ~16 characters.
+settings-rewind-length = Duração do retrocesso
+# Context: Hotkeys page, under the rewind slider. $seconds is the history length, $estimate and $budget are memory sizes in MiB. Room: one line.
+settings-rewind-estimate = A RAM estimada para { $seconds } s é de cerca de { $estimate } MiB. O orçamento é de { $budget } MiB.
+# Context: Hotkeys page, under the rewind slider while integrity mode is on. Room: one line.
+settings-rewind-locked = Retroceder está bloqueado pelo modo de integridade.
+# Context: Hotkeys page, warning when the memory budget limits rewind. A field is half a video frame. Room: two lines.
+settings-rewind-budget-warning = O orçamento de RAM pode encurtar o histórico para retroceder. Retroceder continua andando um campo por vez.
+# Context: Hotkeys page, menu of the fast-forward speed cap. Room: ~20 characters.
+settings-fast-forward-speed = Velocidade do avanço rápido
+# Context: Hotkeys page, fast-forward speed choice with no cap. Room: ~12 characters.
+settings-fast-forward-unlimited = Ilimitada
+# Context: Hotkeys page, help above the shortcut rows. Room: two lines.
+settings-hotkeys-help = Os atalhos agem no jogo em execução e são os mesmos para todos os jogos. Escolha uma linha e pressione o novo atalho.
+# Context: Hotkeys page, the action name used in the notes below when a row has none. Room: ~16 characters.
+settings-hotkey-fallback = O atalho
+# Context: Hotkeys page, note after Escape during a shortcut capture. $action is the hotkey's name. Room: one line.
+settings-hotkey-cancelled = Cancelado. { $action } não mudou.
+# Context: Hotkeys page, note when Tab is pressed during a shortcut capture. $action is the hotkey's name. Room: one line.
+settings-hotkey-tab-refused = Tab move entre os controles, então não pode ser um atalho. { $action } não mudou.
+
+## Audio page: master volume.
+
+# Context: Audio page, heading of the volume for every system. Room: ~20 characters.
+settings-master-volume = Volume principal
+# Context: Audio page, accessible name of the master volume slider. Room: ~12 characters.
+settings-master-volume-slider = Volume
+# Context: Audio page, switch that silences every game. Room: ~10 characters.
+settings-master-mute = Mudo
+# Context: Audio page, help under the master volume. Room: two lines.
+settings-master-volume-help = 100% usa o nível padrão de cada sistema. Picos altos são suavizados para reduzir a distorção.
+
+## Controls tab: help, reset and the How to use card's notes.
+
+# Context: Controls tab, game scope: help above the rows. Room: two lines.
+settings-controls-help-game = Este jogo usa os controles globais, exceto onde uma linha indica o contrário. Escolha uma linha e pressione a tecla ou o botão do controle para ela.
+# Context: Controls tab: help above the rows. Room: two lines.
+settings-controls-help = Escolha uma linha e pressione a tecla ou o botão do controle para ela. As mudanças valem na hora.
+# Context: Controls tab, game scope: button that drops the game's own controls. Room: ~28 characters.
+settings-controls-reset-game = Voltar este jogo ao global
+# Context: How to use card for the Sega Mouse. Ctrl+Shift+M is a shortcut. Room: two lines.
+settings-howto-sega-mouse = Ctrl+Shift+M captura ou libera o mouse. Use os botões esquerdo e direito para jogar.
+# Context: How to use card for the Mega Mouse. Ctrl+Shift+M is a shortcut; Start is a pad button. Room: two lines.
+settings-howto-mega-mouse = Ctrl+Shift+M captura ou libera o mouse. Use os botões esquerdo, direito e do meio; Enter pressiona Start quando nenhum controle usa essa tecla.
+# Context: How to use card for keyboards. "Input → Capture keyboard" is a menu path; Ctrl+Alt+Esc a shortcut. Room: two lines.
+settings-howto-keyboard = Entrada do teclado → Capturar teclado envia as teclas físicas ao jogo. Ctrl+Alt+Esc o libera. Os atalhos do app ficam pausados durante a digitação.
+# Context: How to use card for light guns. Room: one line.
+settings-howto-gun-aim = Mire com o mouse.
+# Context: How to use card for the Menacer light gun. A, B, C and Start are gun buttons. Room: two lines.
+settings-howto-menacer = Clique esquerdo = gatilho/A; clique direito = A; clique do meio = B; Enter = Start; C = C.
+# Context: How to use card for the Justifier light gun. Start is a gun button. Room: one line.
+settings-howto-justifier = Clique esquerdo = gatilho; Enter ou clique direito = Start.
+# Context: How to use card, the reload shortcut when no key is bound to it. Room: ~10 characters.
+settings-howto-unbound = Sem atalho
+# Context: How to use card for the Justifier. $key is the reload shortcut or "Unbound"; "Justifier reload" is a Hotkeys row. Room: two lines.
+settings-howto-justifier-reload = Recarregar: { $key } (gatilho + fora da tela). Mude Recarregar Justifier em Atalhos.
+# Context: How to use card for light guns. Start and C are gun buttons; Menacer is a product name. Room: one line.
+settings-howto-gun-fixed = Os botões do mouse são fixos. Start do teclado e C do Menacer dão lugar aos atalhos.
+# Context: How to use card for two Justifiers. Room: two lines.
+settings-howto-justifiers = O mouse controla a pistola 1. A pistola 2 fica fora da tela até haver suporte a uma segunda entrada.
+# Context: How to use card for the Light Phaser. Room: one line.
+settings-howto-phaser = Mire com o mouse ou o toque. Clique ou toque para puxar o gatilho.
+# Context: How to use card for the Sports Pad. Room: one line.
+settings-howto-sports-pad = Mova o mouse sobre o jogo. Use os botões esquerdo e direito para jogar.
+# Context: How to use card for the paddle controller. Room: one line.
+settings-howto-paddle = Mova sobre a imagem para girar o paddle. Clique ou toque para atirar.
+
+## A game's Cartridge section.
+
+# Context: Game settings, heading of the Cartridge section. Room: ~20 characters.
+settings-cartridge-heading = Cartucho
+# Context: Cartridge section, Neo Geo games: help above the board menu. MVS MV-1 and AES are hardware names. Room: two lines.
+settings-cartridge-help-neogeo = Auto usa a BIOS mundial MVS MV-1 (ou AES para conjuntos só AES). Variantes de placa indisponíveis explicam por que ainda não iniciam.
+# Context: Cartridge section, Atari 2600 games: help above the bank-switching scheme menu. Room: two lines.
+settings-cartridge-help-a2600 = Auto lê o esquema do catálogo de cartuchos, depois do nome do arquivo e da própria imagem. Escolha um esquema quando o jogo não iniciar ou a imagem quebrar.
+# Context: Cartridge section, Master System family games: help above the board menu. Room: one line.
+settings-cartridge-help-sms = Escolha uma placa de cartucho se você souber qual o jogo usa.
+# Context: Cartridge section: help above the board menu. Room: two lines.
+settings-cartridge-help = Auto lê a placa do cabeçalho do cartucho. Escolha uma placa quando o cabeçalho não a descreve: o jogo é recusado ou os saves não são mantidos.
+# Context: Cartridge section, MD+ music packs. $device is a flash cartridge's product name (not translated). Room: ~40 characters.
+settings-mdplus-title = Música MD+ ({ $device })
+# Context: Cartridge section, MD+ music: button that picks a music pack. Room: ~18 characters.
+settings-mdplus-choose = Escolher pacote…
+# Context: Cartridge section, MD+ music: button that turns MD+ music off. Room: ~22 characters.
+settings-mdplus-off = Desligar música MD+
+# Context: Cartridge section, MD+ music: ask again at the next start. Room: ~18 characters.
+settings-mdplus-ask = Perguntar da próxima vez
+# Context: Cartridge section, MD+ music: label before the MegaSD firmware versions. MegaSD is a product name. Room: ~20 characters.
+settings-mdplus-firmware = Firmware MegaSD
+# Context: Cartridge section, accessible name of one firmware version button. $version is such as 1.04. Read by screen readers only.
+settings-mdplus-firmware-version = Firmware MegaSD { $version }
+# Context: Cartridge section, XBAND: the modem cartridge's name. $modem is data. Room: one line.
+settings-xband-modem = Modem: { $modem }
+# Context: Cartridge section, XBAND: the game in the modem's pass-through slot. $game is a game title. Room: one line.
+settings-xband-inserted = Jogo inserido: { $game }
+# Context: Cartridge section, XBAND: button that picks another game for the modem. Room: ~18 characters.
+settings-xband-change-game = Trocar jogo…
+# Context: Cartridge section, 32X CD games: button that goes back to the plain cartridge slot. Room: ~32 characters.
+settings-cartridge-standard-slot = Usar o slot de cartucho padrão
+# Context: Cartridge section, 32X CD games: button that uses a Mega EverDrive PRO. A product name. Room: ~32 characters.
+settings-cartridge-everdrive-pro = Usar Mega EverDrive PRO
+# Context: Cartridge section, the paged RAM cartridge's name. 16MB-PCB-CD32X is a board name. Room: ~32 characters.
+settings-pcb-title = 16MB-PCB-CD32X (só no emulador)
+# Context: Cartridge section, help under the paged RAM cartridge. Room: one line.
+settings-pcb-help = Cartucho de RAM de 16 MiB não inicializável para pilhas de boot de homebrew.
+# Context: Cartridge section, paged RAM cartridge menu: none inserted. Room: ~16 characters.
+settings-pcb-none = Sem cartucho
+# Context: Cartridge section, paged RAM cartridge menu: one of nine battery files. $number is 1 to 9. Room: ~12 characters.
+settings-pcb-battery = Bateria { $number }
+# Context: Cartridge section, check box that keeps the battery file read-only. Room: ~16 characters.
+settings-pcb-write-protect = Proteger gravação
+# Context: Cartridge section, the chosen battery file exists. Room: ~20 characters.
+settings-pcb-ready = Bateria pronta
+# Context: Cartridge section, the chosen battery file does not exist yet. Room: ~24 characters.
+settings-pcb-empty = Vazia — começa apagada
+# Context: Cartridge section, menu that erases the battery file. Room: ~20 characters.
+settings-pcb-clear = Limpar arquivo de bateria…
+# Context: Cartridge section, warning inside "Clear battery file…". $number is 1 to 9. Room: one line.
+settings-pcb-clear-shared = A bateria { $number } é compartilhada por todos os jogos que a usam.
+# Context: Cartridge section, confirm button inside "Clear battery file…". $number is 1 to 9. Room: ~28 characters.
+settings-pcb-clear-confirm = Apagar todos os dados da bateria { $number }
+# Context: Cartridge section, button that creates the battery file. Room: ~20 characters.
+settings-pcb-create = Criar arquivo de bateria
+# Context: Cartridge section, note at its bottom. Room: one line.
+settings-pcb-applies = O cartucho e a proteção de gravação valem no próximo início.
+# Context: Cartridge section, accessible name of the board menu itself (its visible label is the heading beside it). Read by screen readers only.
+settings-cartridge-board = Placa do cartucho
+
+## RetroAchievements page. RetroAchievements, Hardcore, Softcore and Rich Presence are the service's names.
+
+# Context: RetroAchievements page, intro under the heading. Room: one line.
+settings-ra-intro = Acompanhe conquistas, placares e Rich Presence nos jogos suportados.
+# Context: RetroAchievements page, main switch. Room: ~28 characters.
+settings-ra-enable = Ativar RetroAchievements
+# Context: RetroAchievements page, heading of the sign-in card. Room: ~16 characters.
+settings-ra-sign-in-heading = Entrar
+# Context: RetroAchievements sign-in card, label of the user name field. Room: ~16 characters.
+settings-ra-username = Usuário
+# Context: RetroAchievements sign-in card, placeholder in the empty user name field. Room: ~28 characters.
+settings-ra-username-hint = Usuário do RetroAchievements
+# Context: RetroAchievements sign-in card, label of the password field. Room: ~16 characters.
+settings-ra-password = Senha
+# Context: RetroAchievements sign-in card, placeholder in the empty password field. Room: ~28 characters.
+settings-ra-password-hint = Senha (nunca guardada)
+# Context: RetroAchievements sign-in card, primary button. Room: ~14 characters.
+settings-ra-sign-in = Entrar
+# Context: RetroAchievements sign-in card, the button while signing in. Room: ~14 characters.
+settings-ra-connecting = Conectando…
+# Context: RetroAchievements sign-in card, help under the button. Room: one line.
+settings-ra-password-help = Sua senha é apagada assim que você entra e nunca é salva.
+# Context: RetroAchievements page, chip beside the user name once signed in. Room: ~12 characters.
+settings-ra-signed-in = Conectado
+# Context: RetroAchievements page, the Hardcore score. $points is a number with thousands separators. Room: ~24 characters.
+settings-ra-hardcore-points = Hardcore: { $points } pts
+# Context: RetroAchievements page, the Softcore score. $points is a number with thousands separators. Room: ~24 characters.
+settings-ra-softcore-points = Softcore: { $points } pts
+# Context: RetroAchievements page, button that signs out. Room: ~14 characters.
+settings-ra-sign-out = Sair
+# Context: RetroAchievements page, heading of the mode switches. Room: ~16 characters.
+settings-ra-mode = Modo
+# Context: RetroAchievements page, switch. Room: ~24 characters.
+settings-ra-hardcore = Modo Hardcore
+# Context: RetroAchievements page, help under "Hardcore mode". Room: one line.
+settings-ra-hardcore-help = Desativa o carregamento de estados salvos, retroceder, trapaças e os recursos do depurador.
+# Context: RetroAchievements page, warning while a game runs and Hardcore is off. Room: two lines.
+settings-ra-hardcore-running = Ativar o modo Hardcore com um jogo em execução exige uma reinicialização completa.
+# Context: RetroAchievements page, note while a game runs and Hardcore is on. Room: two lines.
+settings-ra-hardcore-reenable = Reativar o modo Hardcore depois de desligá-lo no meio do jogo exige uma reinicialização completa.
+# Context: RetroAchievements page, switch. Room: ~28 characters.
+settings-ra-unofficial = Conquistas não oficiais
+# Context: RetroAchievements page, help under "Unofficial achievements". Room: one line.
+settings-ra-unofficial-help = Inclui conjuntos não oficiais para testes e desenvolvimento.
+# Context: RetroAchievements page, switch. Room: ~24 characters.
+settings-ra-encore = Modo Encore
+# Context: RetroAchievements page, help under "Encore mode". Room: one line.
+settings-ra-encore-help = Permite que conquistas já desbloqueadas disparem de novo localmente.
+# Context: RetroAchievements page, switch. Room: ~24 characters.
+settings-ra-spectator = Modo espectador
+# Context: RetroAchievements page, help under "Spectator mode". Room: one line.
+settings-ra-spectator-help = Avalia as conquistas sem enviar desbloqueios nem pontuações.
+# Context: RetroAchievements page, heading of the on-screen overlay switches. HUD is the heads-up display. Room: ~20 characters.
+settings-ra-hud = Sobreposições do HUD
+# Context: RetroAchievements page, help under "HUD overlays". Room: one line.
+settings-ra-hud-help = As sobreposições ficam ocultas automaticamente enquanto a interface está oculta para captura.
+# Context: RetroAchievements page, overlay switch. Room: ~28 characters.
+settings-ra-notifications = Avisos de desbloqueio
+# Context: RetroAchievements page, overlay switch. Room: ~28 characters.
+settings-ra-challenge-indicators = Indicadores de desafio
+# Context: RetroAchievements page, overlay switch. Room: ~28 characters.
+settings-ra-progress-indicators = Indicadores de progresso
+# Context: RetroAchievements page, overlay switch. Room: ~28 characters.
+settings-ra-leaderboard-trackers = Acompanhamento de placares
+# Context: RetroAchievements page, overlay switch: shows what the player is doing on their profile. The service's name. Room: ~28 characters.
+settings-ra-rich-presence = Rich Presence
+
+## BIOS folder and rows (UX-B2).
+
+# Context: Folders page and per-system General tab: heading of the BIOS section. BIOS is a hardware term. Room: ~16 characters.
+settings-bios-heading = BIOS
+# Context: BIOS section, button that picks the BIOS folder. Room: ~14 characters.
+settings-bios-browse = Procurar…
+# Context: BIOS section, accessible name of "Browse…". Read by screen readers only.
+settings-bios-browse-name = Escolher pasta de BIOS
+# Context: BIOS section, accessible name of "Reset to default". Read by screen readers only.
+settings-bios-reset-name = Restaurar a pasta de BIOS ao padrão
+# Context: BIOS section, button that looks for BIOS files again. Room: ~12 characters.
+settings-bios-rescan = Escanear
+# Context: BIOS section, accessible name of "Rescan". Read by screen readers only.
+settings-bios-rescan-name = Escanear arquivos de BIOS de novo
+# Context: BIOS row button: take the file from the BIOS folder again. Room: ~14 characters; two buttons share 180 pt.
+settings-bios-use-folder = Usar pasta
+# Context: BIOS row, accessible name of "Use folder". $slot is the row's name, such as Mega Drive TMSS boot ROM. Read by screen readers only.
+settings-bios-use-folder-for = Usar a pasta de BIOS para { $slot }
+# Context: BIOS row button: pick the file by hand. Room: ~14 characters; two buttons share 180 pt.
+settings-bios-choose-file = Escolher arquivo…
+# Context: BIOS row, accessible name of "Choose file…". $slot is the row's name. Read by screen readers only.
+settings-bios-choose-file-for = Escolher arquivo para { $slot }
+# Context: BIOS row, menu of files that match the slot's size. Room: ~24 characters.
+settings-bios-candidate = Escolher candidato…
+# Context: BIOS row, accessible name of the candidate menu. $slot is the row's name. Read by screen readers only.
+settings-bios-candidate-for = Escolher BIOS candidata para { $slot }
+# Context: TMSS BIOS row button: boot with the emulator's own open boot ROM. Room: ~16 characters.
+settings-bios-builtin = Usar embutida
+# Context: Accessible name of "Use built-in". Read by screen readers only.
+settings-bios-builtin-name = Usar a ROM de boot aberta embutida
+# Context: BIOS row button: start the game without a BIOS. Room: ~18 characters.
+settings-bios-direct = Usar boot direto
+# Context: Accessible name of "Use direct boot". $slot is the row's name. Read by screen readers only.
+settings-bios-direct-for = Usar boot direto para { $slot }
+
+## Library page: folders, game database and pictures (UX-B2).
+
+# Context: Library page, help under the heading. Room: one line.
+settings-library-help = A biblioteca lista os cartuchos destas pastas e das subpastas delas.
+# Context: Library page, when no library folder is set. Room: one line.
+settings-library-no-folders = Nenhuma pasta ainda.
+# Context: Library page, button beside a folder that removes it from the library (files stay). Room: ~10 characters; the button is 80 pt wide.
+settings-library-remove = Remover
+# Context: Library page, accessible name of "Remove". $path is the folder's path. Read by screen readers only.
+settings-library-remove-for = Remover { $path }
+# Context: Library page, button that opens the folder picker. Room: ~16 characters.
+settings-library-add-folder = Adicionar pasta…
+# Context: Library page, button that scans the folders again. Room: ~12 characters.
+settings-library-rescan = Escanear
+# Context: Library page, the Rescan button while a scan runs. Room: ~12 characters.
+settings-library-scanning = Escaneando…
+# Context: Library page, accessible name of the Rescan button while a scan runs. Read by screen readers only.
+settings-library-rescan-scanning = Escanear, escaneando agora
+# Context: Library page, check box: look games up in the online games repository. Room: ~28 characters.
+settings-library-online-database = Banco de dados on-line
+# Context: Library page, label of the field where a folder path can be typed. Room: ~28 characters.
+settings-library-typed = Ou digite o caminho de uma pasta
+# Context: Library page, placeholder of the path field: an example path. Room: ~20 characters.
+settings-library-typed-hint = /caminho/dos/jogos
+# Context: Library page, button that adds the typed path. Room: ~8 characters.
+settings-library-typed-add = Adicionar
+# Context: Library page, accessible name of "Add". Read by screen readers only.
+settings-library-typed-add-name = Adicionar a pasta digitada
+# Context: Library page, check box: download box art and screenshots for the library. Room: ~36 characters.
+settings-library-download-pictures = Baixar capas e capturas de tela
+# Context: Library page, label of the picture cache size menu. Room: ~24 characters.
+settings-library-cache-limit = Limite do cache de imagens
+# Context: Library page, button that empties the picture cache. Room: ~10 characters.
+settings-library-cache-clear = Limpar
+# Context: Library page, accessible name of "Clear". Read by screen readers only.
+settings-library-cache-clear-name = Limpar o cache de imagens
+# Context: Library page, picture cache use. $size is such as 12.50 MiB. Room: one line.
+settings-library-cache-used = { $size } guardados
+# Context: Library page, picture cache use when the cache is full. $size is such as 512.00 MiB. Room: one line.
+settings-library-cache-full = Cache cheio · { $size } guardados
+
+## Controls tab: binding rows, captures and the Hotkeys rows (UX-B2).
+
+# Context: Controls tab, column title painted over the binding rows: the pad button. Room: ~10 characters; the column is 60 to 100 pt wide.
+controls-column-button = Botão
+# Context: Controls tab, column title over the keys. Room: ~14 characters.
+controls-column-keyboard = Teclado
+# Context: Controls tab, column title over the controller buttons. Room: ~14 characters.
+controls-column-controller = Controle
+# Context: Controls tab, game scope: column title over where a row comes from (Global or the game). Room: ~10 characters; the column is 110 pt wide.
+controls-column-from = Origem
+# Context: Controls tab, a binding row's accessible name. $action is the pad button (host data), $port the port's name in lower case, such as "port 1". Read by screen readers only.
+controls-row-name = { $action } em { $port }
+# Context: Controls tab and Hotkeys page: no key or button is bound. Room: ~10 characters.
+controls-binding-none = Nenhum
+# Context: Controls tab, a binding row's accessible description. $keyboard and $controller are bindings or "None". Read by screen readers only.
+controls-row-description = Teclado: { $keyboard }. Controle: { $controller }.
+# Context: Controls tab, added to the description of a button only the 6-button pad has. Read by screen readers only.
+controls-row-six-button = Só o controle de 6 botões.
+# Context: Controls tab, game scope: added to the description of a row the game overrides. $global is the global binding. Read by screen readers only.
+controls-row-game-own = Próprio deste jogo. Global: { $global }.
+# Context: Controls tab, game scope: added to the description of a row that follows the global settings. Read by screen readers only.
+controls-row-from-global = Das configurações globais.
+# Context: Controls tab, painted across a row while it waits for its control. Room: ~40 characters, truncated.
+controls-row-waiting = Pressione uma tecla ou um botão do controle…
+# Context: Controls tab, game scope: source column of a row that follows the global settings. Room: ~10 characters.
+controls-source-global = Global
+# Context: Controls tab, game scope: accessible description of "Use global". $value is the global binding. Read by screen readers only.
+controls-global-value = Global: { $value }.
+# Context: Controls tab, note while a row waits for its control. Room: one line.
+controls-capture-prompt = Pressione uma tecla ou um botão do controle. Esc cancela, Delete limpa.
+# Context: Controls tab, note while the SC-3000 keyboard's Reset row waits. SC Reset is a key's name. Room: one line.
+controls-capture-prompt-sc3000 = Pressione uma tecla ou um botão do controle. Delete atribui SC Reset, Backspace limpa, Esc cancela.
+# Context: Controls tab, after the capture prompt: which row waits. $action is the pad button, $port the port's name in lower case. Room: one line.
+controls-capture-binding = Atribuindo { $action } em { $port }.
+# Context: Controls tab, button that restores a port's default bindings. Room: ~20 characters.
+controls-reset = Restaurar padrões
+# Context: Controls tab, accessible name of "Reset to defaults". $port is the port's name. Read by screen readers only.
+controls-reset-for = Restaurar { $port } aos padrões
+# Context: Controls tab, note after "Reset to defaults". $port is the port's name. Room: one line.
+controls-reset-done = { $port } usa as atribuições padrão.
+# Context: Hotkeys page, the rewind button's row: name and accessible name. Room: ~24 characters.
+controls-rewind-controller = Retroceder (controle)
+# Context: Hotkeys page, the rewind button's row while it waits. Room: ~28 characters.
+controls-rewind-waiting = Pressione um botão do controle…
+# Context: Hotkeys page, accessible description of the rewind button's row. $binding is the button or "None". Read by screen readers only.
+controls-binding-is = A atribuição é { $binding }.
+# Context: Hotkeys page, note while the rewind button's row waits. Room: one line.
+controls-rewind-prompt = Pressione um botão do controle. Esc cancela, Delete limpa.
+# Context: Hotkeys page, a shortcut row while it waits. Room: ~24 characters.
+controls-hotkey-waiting = Pressione o novo atalho…
+# Context: Hotkeys page, a shortcut row's accessible description. $key is the shortcut. Read by screen readers only.
+controls-hotkey-description = Atalho: { $key }.
+# Context: Hotkeys page, a shortcut row's accessible description when it has no shortcut. Read by screen readers only.
+controls-hotkey-description-none = Atalho: nenhum.
+# Context: Hotkeys page, note while a shortcut row waits. $action is the hotkey's name. Room: one line.
+controls-hotkey-prompt = Pressione o novo atalho para { $action }. Esc cancela, Delete limpa.

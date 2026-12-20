@@ -70,7 +70,15 @@ Rejected alternatives:
 - A translation adds `locales/<tag>/` with the same file names and one row
   in the crate's installed-locale table (tag, endonym, review status).
 - The review status is `Source`, `Reviewed` or `Preview`. The picker marks a
-  `Preview` locale with a badge.
+  `Preview` locale with a badge, and while one is active the picker tooltip
+  (and the living-room Language help) says it is a machine-assisted draft.
+- Each translation keeps `locales/<tag>/sources.lock`: the SHA-256 of the
+  English entry every id was translated from. `tools/i18n/sync.py` reports
+  missing, stale and orphan ids, writes translation batches and lints a
+  translation. `locales/glossary.txt` lists do-not-translate terms and the
+  per-locale glossary. A `top-i18n` unit test (the gate) checks every
+  installed translation against `en-US`: structure, variables, plural
+  categories, glossary, the lock and glyph coverage of the bundled fonts.
 
 ## 4. Catalogue rules
 
@@ -90,8 +98,9 @@ Rejected alternatives:
   stores it as the top-level `language` key of the config file: empty means
   Auto. `top-runtime` stores the string and never interprets it.
 - `Auto` negotiates the first system locale (`sys-locale`) against the
-  installed set: exact tag, then language subtag, then `en-US`. Auto never
-  selects `en-XA`.
+  installed `Source` and `Reviewed` locales: exact tag, then language
+  subtag, then `en-US`. Auto never selects `en-XA` or a `Preview`
+  translation; those are opt-in, chosen explicitly in the picker.
 - `LocaleSnapshot` is an immutable, reference-counted handle on the
   resolved bundles (`fluent_bundle::concurrent::FluentBundle`, so it is
   `Send + Sync`). The desktop rebuilds it only when the setting changes and

@@ -461,7 +461,8 @@ fn describe(
                     active.setting(),
                     active.auto_locale(),
                 )),
-                t!("living-room-settings-language-help"),
+                crate::i18n::preview_note(active.locale())
+                    .unwrap_or_else(|| t!("living-room-settings-language-help")),
             )
         }
         Row::Controllers(system) => (
