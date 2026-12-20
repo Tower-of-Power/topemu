@@ -10,7 +10,7 @@
 
 Automated sweep: **No sweep yet**.
 
-Per-revision qualification (I-NG-QUAL): **0 / 307 supported** (307 identified by catalogue).
+Per-revision qualification (I-NG-QUAL): **11 / 307 supported** (296 identified by catalogue).
 
 Support labels are earned per exact software-list revision (ADR-0021, plan D13),
 never per family. Until qualification runs pass all required checks against the
@@ -71,20 +71,20 @@ separate evidence per the games repository policy.
 ## Qualification status summary
 
 - Catalogue source revision: `7713cf7196a5f412c206117ce2c0d01320e5379f`
-- Oracle revision(s): none run yet
+- Oracle revision(s): `mame:0.289:(mame0289-dirty)`
 - Catalogue flags seen across rows: `audiocrypt-member` (32), `bad-dump` (5), `mcu-member` (2), `no-dump` (1)
 
 | Status | Rows |
 | --- | ---: |
-| identified by catalogue | 307 |
-| supported | 0 |
+| identified by catalogue | 296 |
+| supported | 11 |
 | **Total** | **307** |
 
 | Check | `unrun` | `pass` | `fail` | `n/a` |
 | --- | ---: | ---: | ---: | ---: |
-| Content | 307 | 0 | 0 | 0 |
-| Boot | 307 | 0 | 0 | 0 |
-| Device | 307 | 0 | 0 | 0 |
+| Content | 296 | 11 | 0 | 0 |
+| Boot | 296 | 11 | 0 | 0 |
+| Device | 296 | 7 | 0 | 4 |
 
 ## Known limits
 
@@ -206,7 +206,7 @@ committed files match the inputs (exits `1` when stale). You may also pass
 | `neogeo.fatfursp.r1` | `fatfursp` | Fatal Fury Special / Garou Densetsu Special (NGM-058 ~ NGH-058, set 1) | 1993 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
 | `neogeo.fatfurspa.r1` | `fatfurspa` | Fatal Fury Special / Garou Densetsu Special (NGM-058 ~ NGH-058, set 2) | 1993 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
 | `neogeo.fatfury1.r1` | `fatfury1` | Fatal Fury - King of Fighters / Garou Densetsu - Shukumei no Tatakai (NGM-033 ~ NGH-033) | 1991 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.fatfury2.r1` | `fatfury2` | Fatal Fury 2 / Garou Densetsu 2 - Arata-naru Tatakai (NGM-047 ~ NGH-047) | 1992 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
+| `neogeo.fatfury2.r1` | `fatfury2` | Fatal Fury 2 / Garou Densetsu 2 - Arata-naru Tatakai (NGM-047 ~ NGH-047) | 1992 | supported | `pass` | `pass` | `pass` | `standard` | `runnable` | `e7de63956768` | — |
 | `neogeo.fatfury3.r1` | `fatfury3` | Fatal Fury 3 - Road to the Final Victory / Garou Densetsu 3 - Haruka-naru Tatakai (NGM-069 ~ NGH-069) | 1995 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
 | `neogeo.fbfrenzy.r1` | `fbfrenzy` | Football Frenzy (NGM-034 ~ NGH-034) | 1992 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
 | `neogeo.fightfev.r1` | `fightfev` | Fight Fever / Wang Jung Wang (set 1) | 1994 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
@@ -237,9 +237,9 @@ committed files match the inputs (exits `1` when stale). You may also pass
 | `neogeo.ironclado.r1` | `ironclado` | Choutetsu Brikin'ger / Iron Clad (prototype, bootleg) | 1996 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
 | `neogeo.irrmaze.r1` | `irrmaze` | The Irritating Maze / Ultra Denryu Iraira Bou | 1997 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
 | `neogeo.janshin.r1` | `janshin` | Janshin Densetsu - Quest of Jongmaster | 1994 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.jockeygp.r1` | `jockeygp` | Jockey Grand Prix (set 1) | 2001 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | audiocrypt-member |
+| `neogeo.jockeygp.r1` | `jockeygp` | Jockey Grand Prix (set 1) | 2001 | supported | `pass` | `pass` | `pass` | `fix-bank-1` | `runnable` | `5ccde79515ba` | audiocrypt-member |
 | `neogeo.jockeygpa.r1` | `jockeygpa` | Jockey Grand Prix (set 2) | 2001 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | audiocrypt-member |
-| `neogeo.joyjoy.r1` | `joyjoy` | Puzzled / Joy Joy Kid (NGM-021 ~ NGH-021) | 1990 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
+| `neogeo.joyjoy.r1` | `joyjoy` | Puzzled / Joy Joy Kid (NGM-021 ~ NGH-021) | 1990 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `16d23188b8d9` | — |
 | `neogeo.kabukikl.r1` | `kabukikl` | Far East of Eden - Kabuki Klash / Tengai Makyou - Shin Den | 1995 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
 | `neogeo.karnovr.r1` | `karnovr` | Karnov's Revenge / Fighter's History Dynamite | 1994 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
 | `neogeo.kf10thep.r1` | `kf10thep` | The King of Fighters 10th Anniversary Extra Plus (bootleg of The King of Fighters 2002) | 2005 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
@@ -254,7 +254,7 @@ committed files match the inputs (exits `1` when stale). You may also pass
 | `neogeo.kf2k5uni.r1` | `kf2k5uni` | The King of Fighters 10th Anniversary 2005 Unique (bootleg of The King of Fighters 2002) | 2004 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
 | `neogeo.kizuna.r1` | `kizuna` | Kizuna Encounter - Super Tag Battle / Fu'un Super Tag Battle | 1996 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
 | `neogeo.kof10th.r1` | `kof10th` | The King of Fighters 10th Anniversary (bootleg of The King of Fighters 2002) | 2002 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.kof2000.r1` | `kof2000` | The King of Fighters 2000 (NGM-2570 ~ NGH-2570) | 2000 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | audiocrypt-member |
+| `neogeo.kof2000.r1` | `kof2000` | The King of Fighters 2000 (NGM-2570 ~ NGH-2570) | 2000 | supported | `pass` | `pass` | `pass` | `fix-bank-2` | `runnable` | `102cdc52213c` | audiocrypt-member |
 | `neogeo.kof2000n.r1` | `kof2000n` | The King of Fighters 2000 (not encrypted) | 2000 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | audiocrypt-member |
 | `neogeo.kof2001.r1` | `kof2001` | The King of Fighters 2001 (NGM-262?) | 2001 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | audiocrypt-member |
 | `neogeo.kof2001h.r1` | `kof2001h` | The King of Fighters 2001 (NGH-2621) | 2001 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | audiocrypt-member |
@@ -275,7 +275,7 @@ committed files match the inputs (exits `1` when stale). You may also pass
 | `neogeo.kof97k.r1` | `kof97k` | The King of Fighters '97 (Korean release) | 1997 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
 | `neogeo.kof97oro.r1` | `kof97oro` | The King of Fighters '97 Chongchu Jianghu Plus 2003 (bootleg) | 1997 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | bad-dump |
 | `neogeo.kof97pls.r1` | `kof97pls` | The King of Fighters '97 Plus (bootleg) | 1997 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.kof98.r1` | `kof98` | The King of Fighters '98 - The Slugfest / King of Fighters '98 - Dream Match Never Ends (NGM-2420) | 1998 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
+| `neogeo.kof98.r1` | `kof98` | The King of Fighters '98 - The Slugfest / King of Fighters '98 - Dream Match Never Ends (NGM-2420) | 1998 | supported | `pass` | `pass` | `pass` | `standard` | `runnable` | `4247e80a6d6d` | — |
 | `neogeo.kof98a.r1` | `kof98a` | The King of Fighters '98 - The Slugfest / King of Fighters '98 - Dream Match Never Ends (NGM-2420, alt board) | 1998 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
 | `neogeo.kof98h.r1` | `kof98h` | The King of Fighters '98 - The Slugfest / King of Fighters '98 - Dream Match Never Ends (NGH-2420) | 1998 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
 | `neogeo.kof98k.r1` | `kof98k` | The King of Fighters '98 - The Slugfest / King of Fighters '98 - Dream Match Never Ends (Korean board, set 1) | 1998 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
@@ -298,7 +298,7 @@ committed files match the inputs (exits `1` when stale). You may also pass
 | `neogeo.lastbld2.r1` | `lastbld2` | The Last Blade 2 / Bakumatsu Roman - Dai Ni Maku Gekka no Kenshi (NGM-2430 ~ NGH-2430) | 1998 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
 | `neogeo.lasthope.r1` | `lasthope` | Last Hope | 2005 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
 | `neogeo.lastsold.r1` | `lastsold` | The Last Soldier (Korean release of The Last Blade) | 1997 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.lbowling.r1` | `lbowling` | League Bowling (NGM-019 ~ NGH-019) | 1990 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
+| `neogeo.lbowling.r1` | `lbowling` | League Bowling (NGM-019 ~ NGH-019) | 1990 | supported | `pass` | `pass` | `pass` | `linkable` | `runnable` | `5e069dc429ed` | — |
 | `neogeo.legendos.r1` | `legendos` | Legend of Success Joe / Ashita no Joe Densetsu | 1991 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
 | `neogeo.looptris.r1` | `looptris` | Looptris | 2021 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
 | `neogeo.looptrsp.r1` | `looptrsp` | Looptris Plus | 2022 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
@@ -325,10 +325,10 @@ committed files match the inputs (exits `1` when stale). You may also pass
 | `neogeo.mslug3h.r1` | `mslug3h` | Metal Slug 3 (NGH-2560) | 2000 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
 | `neogeo.mslug4.r1` | `mslug4` | Metal Slug 4 (NGM-2630) | 2002 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | audiocrypt-member |
 | `neogeo.mslug4h.r1` | `mslug4h` | Metal Slug 4 (NGH-2630) | 2002 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | audiocrypt-member |
-| `neogeo.mslug5.r1` | `mslug5` | Metal Slug 5 (NGM-2680) | 2003 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | audiocrypt-member |
+| `neogeo.mslug5.r1` | `mslug5` | Metal Slug 5 (NGM-2680) | 2003 | supported | `pass` | `pass` | `pass` | `fix-bank-1` | `runnable` | `6ba10700de06` | audiocrypt-member |
 | `neogeo.mslug5b.r1` | `mslug5b` | Metal Slug 5 (bootleg) | 2003 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
 | `neogeo.mslug5h.r1` | `mslug5h` | Metal Slug 5 (NGH-2680) | 2003 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | audiocrypt-member |
-| `neogeo.mslugx.r1` | `mslugx` | Metal Slug X - Super Vehicle-001 (NGM-2500 ~ NGH-2500) | 1999 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
+| `neogeo.mslugx.r1` | `mslugx` | Metal Slug X - Super Vehicle-001 (NGM-2500 ~ NGH-2500) | 1999 | supported | `pass` | `pass` | `pass` | `standard` | `runnable` | `50d7156aeeae` | — |
 | `neogeo.mutnat.r1` | `mutnat` | Mutation Nation (NGM-014 ~ NGH-014) | 1992 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
 | `neogeo.nam1975.r1` | `nam1975` | NAM-1975 (NGM-001 ~ NGH-001) | 1990 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
 | `neogeo.nblktiger.r1` | `nblktiger` | NeoBlack Tiger (demo) | 2020 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
@@ -349,7 +349,7 @@ committed files match the inputs (exits `1` when stale). You may also pass
 | `neogeo.pbobblen.r1` | `pbobblen` | Puzzle Bobble / Bust-A-Move (Neo-Geo, NGM-083) | 1994 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
 | `neogeo.pbobblenb.r1` | `pbobblenb` | Puzzle Bobble / Bust-A-Move (Neo-Geo, bootleg) | 1994 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
 | `neogeo.pgoal.r1` | `pgoal` | Pleasure Goal / Futsal - 5 on 5 Mini Soccer (NGM-219) | 1996 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.pnyaa.r1` | `pnyaa` | Pochi and Nyaa (Ver 2.02) | 2003 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | audiocrypt-member |
+| `neogeo.pnyaa.r1` | `pnyaa` | Pochi and Nyaa (Ver 2.02) | 2003 | supported | `pass` | `pass` | `n/a` | `fix-bank-1` | `runnable` | `710019dcfe0c` | audiocrypt-member |
 | `neogeo.pnyaaa.r1` | `pnyaaa` | Pochi and Nyaa (Ver 2.00) | 2003 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | audiocrypt-member |
 | `neogeo.popbounc.r1` | `popbounc` | Pop 'n Bounce / Gapporin | 1997 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
 | `neogeo.preisle2.r1` | `preisle2` | Prehistoric Isle 2 | 1999 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
@@ -379,7 +379,7 @@ committed files match the inputs (exits `1` when stale). You may also pass
 | `neogeo.rotd.r1` | `rotd` | Rage of the Dragons (NGM-2640?) | 2002 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | audiocrypt-member |
 | `neogeo.rotdh.r1` | `rotdh` | Rage of the Dragons (NGH-2640?) | 2002 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | audiocrypt-member |
 | `neogeo.s1945p.r1` | `s1945p` | Strikers 1945 Plus | 1999 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.samsh5sp.r1` | `samsh5sp` | Samurai Shodown V Special / Samurai Spirits Zero Special (NGM-2720) | 2004 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | audiocrypt-member |
+| `neogeo.samsh5sp.r1` | `samsh5sp` | Samurai Shodown V Special / Samurai Spirits Zero Special (NGM-2720) | 2004 | supported | `pass` | `pass` | `n/a` | `fix-bank-1` | `runnable` | `9935e6a96b8a` | audiocrypt-member |
 | `neogeo.samsh5sph.r1` | `samsh5sph` | Samurai Shodown V Special / Samurai Spirits Zero Special (NGH-2720, 2nd release, less censored) | 2004 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | audiocrypt-member |
 | `neogeo.samsh5spho.r1` | `samsh5spho` | Samurai Shodown V Special / Samurai Spirits Zero Special (NGH-2720, 1st release, censored) | 2004 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | audiocrypt-member |
 | `neogeo.samsho.r1` | `samsho` | Samurai Shodown / Samurai Spirits (NGM-045) | 1993 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
@@ -450,6 +450,6 @@ committed files match the inputs (exits `1` when stale). You may also pass
 | `neogeo.xenocris.r1` | `xenocris` | Xeno Crisis | 2021 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
 | `neogeo.zedblade.r1` | `zedblade` | Zed Blade / Operation Ragnarok | 1994 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
 | `neogeo.zintrckb.r1` | `zintrckb` | Zintrick / Oshidashi Zentrix (bootleg of CD version) | 1996 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.zupapa.r1` | `zupapa` | Zupapa! | 2001 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
+| `neogeo.zupapa.r1` | `zupapa` | Zupapa! | 2001 | supported | `pass` | `pass` | `n/a` | `fix-bank-1` | `runnable` | `e51dfb031f9b` | — |
 
 Owner-verified results: none recorded yet.
