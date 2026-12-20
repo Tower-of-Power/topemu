@@ -1083,6 +1083,7 @@
 //!   referenced.
 pub mod board;
 pub mod discrete;
+pub mod mmc3;
 
 pub use board::{NESC_CHUNK, NESC_VERSION, NesCartState};
 pub mod expansion;

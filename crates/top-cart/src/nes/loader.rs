@@ -18,6 +18,7 @@ use super::{
     },
     corrections::{self, Correction, Matches, TableError},
     discrete::{DiscreteBoard, DiscreteConfig, DiscreteLoadError, DiscreteVariant},
+    mmc3::{Mmc3Board, Mmc3Config, Mmc3LoadError, Mmc3Revision},
     nrom::{NromBoard, NromLoadError, NromPrgRamPolicy},
     save::{BatteryRam, SaveKey},
 };
@@ -337,6 +338,79 @@ impl ResolvedCartridge<'_> {
                 },
                 DiscreteLoadError::Trainer => GeometryError::Trainer,
                 DiscreteLoadError::BusConflicts => GeometryError::BusConflicts,
+            })
+        })
+    }
+
+    /// Materialize a resolved mapper 4 or 206 cartridge.
+    ///
+    /// # Errors
+    /// Refuses unsupported mappers, submappers, wiring and chip geometry.
+    pub fn to_mmc3(&self) -> Result<Mmc3Board, LoadError> {
+        let board = &self.board;
+        let mapper = board.mapper.value;
+        let submapper = board.submapper.value;
+        validate_mapper(mapper, submapper)?;
+        let revision = match (mapper, submapper) {
+            (4, 0) => Mmc3Revision::Standard,
+            (4, 1) => Mmc3Revision::Mmc6,
+            (4, 3) => Mmc3Revision::McAcc,
+            (4, 4) => Mmc3Revision::Alternate,
+            (206, 0) => Mmc3Revision::DxRom,
+            _ => return Err(LoadError::UnsupportedBoard { mapper, submapper }),
+        };
+        validate_geometry(
+            board,
+            &self.chips,
+            self.trainer,
+            memory_aperture(mapper, submapper),
+        )?;
+        let mirroring = match board.mirroring.value {
+            Nametables::Fixed(mirroring) => mirroring,
+            Nametables::MapperControlled => Mirroring::Vertical,
+        };
+        let ram = board.prg_ram_bytes.value;
+        let nvram = board.prg_nvram_bytes.value;
+        let chr_ram = board.chr_ram_bytes.value;
+        let chr_nvram = board.chr_nvram_bytes.value;
+        let trainer = if self.trainer.is_empty() {
+            None
+        } else {
+            Some(
+                self.trainer
+                    .try_into()
+                    .map_err(|_| LoadError::Geometry(GeometryError::Trainer))?,
+            )
+        };
+        Mmc3Board::new(
+            self.chips.prg.concat().into_boxed_slice(),
+            self.chips.chr.concat().into_boxed_slice(),
+            Mmc3Config {
+                revision,
+                mirroring,
+                prg_ram_len: ram.max(nvram),
+                chr_ram_len: chr_ram.max(chr_nvram),
+                prg_battery: nvram != 0,
+                chr_battery: chr_nvram != 0,
+                payload_sha256: self.payload_sha256,
+            },
+            trainer,
+        )
+        .map_err(|error| {
+            LoadError::Geometry(match error {
+                Mmc3LoadError::PrgRom => GeometryError::PrgRom {
+                    bytes: self.chips.prg_len(),
+                },
+                Mmc3LoadError::ChrRom => GeometryError::ChrRom {
+                    bytes: self.chips.chr_len(),
+                },
+                Mmc3LoadError::PrgRam => GeometryError::PrgMemory { ram, nvram },
+                Mmc3LoadError::ChrRam => GeometryError::ChrMemory {
+                    ram: chr_ram,
+                    nvram: chr_nvram,
+                },
+                Mmc3LoadError::Mirroring => GeometryError::Mirroring(board.mirroring.value),
+                Mmc3LoadError::Trainer => GeometryError::Trainer,
             })
         })
     }
@@ -667,26 +741,9 @@ fn resolve_board(inputs: &Inputs<'_>, input: &Parsed<'_>) -> Result<BoardProfile
     }
     validate_mapper(mapper.value, submapper.value)?;
     let cap = memory_aperture(mapper.value, submapper.value);
-    let inferred_ram = |bytes| {
-        Resolved::new(
-            bytes,
-            if bytes == 0 {
-                Provenance::Default
-            } else {
-                Provenance::Inferred(Inference::LegacyRam)
-            },
-        )
-    };
-    let nina = (mapper.value, submapper.value) == (34, 1);
-    let legacy_prg = if (input.container == NesContainer::Ines1
-        && cap.is_some()
-        && matches!(mapper.value, 1 | 4 | 9 | 10 | 69))
-        || (nina && matches!(input.container, NesContainer::Ines1 | NesContainer::Unif))
-    {
-        8 * KIB
-    } else {
-        0
-    };
+    let battery = inputs.field(|f| f.battery, false);
+    let (prg_ram_bytes, prg_nvram_bytes) =
+        resolve_prg_memory(inputs, input, mapper.value, submapper.value, battery.value);
     let legacy_chr = if matches!(input.container, NesContainer::Ines1 | NesContainer::Unif)
         && input.chips.chr_len() == 0
     {
@@ -694,12 +751,6 @@ fn resolve_board(inputs: &Inputs<'_>, input: &Parsed<'_>) -> Result<BoardProfile
     } else {
         0
     };
-    let battery = inputs.field(|f| f.battery, false);
-    let prg_nvram_bytes = inputs.pick(
-        |f| f.prg_nvram_bytes,
-        inferred_ram(if nina && battery.value { legacy_prg } else { 0 }),
-        inputs.source,
-    );
     let board = BoardProfile {
         mapper,
         submapper,
@@ -709,15 +760,7 @@ fn resolve_board(inputs: &Inputs<'_>, input: &Parsed<'_>) -> Result<BoardProfile
             |f| f.mirroring,
             default_mirroring(mapper.value, submapper.value),
         ),
-        prg_ram_bytes: inputs.pick(
-            |f| f.prg_ram_bytes,
-            inferred_ram(if prg_nvram_bytes.value == 0 {
-                legacy_prg
-            } else {
-                0
-            }),
-            inputs.source,
-        ),
+        prg_ram_bytes,
         chr_ram_bytes: inputs.pick(|f| f.chr_ram_bytes, inferred_ram(legacy_chr), inputs.source),
         chr_nvram_bytes: inputs.field(|f| f.chr_nvram_bytes, 0),
         bus_conflicts: inputs.pick(
@@ -730,6 +773,75 @@ fn resolve_board(inputs: &Inputs<'_>, input: &Parsed<'_>) -> Result<BoardProfile
     };
     validate_geometry(&board, &input.chips, input.trainer, cap)?;
     Ok(board)
+}
+
+fn resolve_prg_memory(
+    inputs: &Inputs<'_>,
+    input: &Parsed<'_>,
+    mapper: u16,
+    submapper: u8,
+    battery: bool,
+) -> (Resolved<usize>, Resolved<usize>) {
+    let cap = memory_aperture(mapper, submapper);
+    let nina = (mapper, submapper) == (34, 1);
+    let mmc6 = (mapper, submapper) == (4, 1);
+    let legacy_prg = if mmc6 {
+        KIB
+    } else if (input.container == NesContainer::Ines1
+        && cap.is_some()
+        && matches!(mapper, 1 | 4 | 9 | 10 | 69))
+        || (nina && matches!(input.container, NesContainer::Ines1 | NesContainer::Unif))
+    {
+        8 * KIB
+    } else {
+        0
+    };
+    let legacy_battery = battery && (nina || (mmc6 && input.container == NesContainer::Unif));
+    let mut prg_nvram_bytes = inputs.pick(
+        |f| f.prg_nvram_bytes,
+        inferred_ram(if legacy_battery { legacy_prg } else { 0 }),
+        inputs.source,
+    );
+    let mut prg_ram_bytes = inputs.pick(
+        |f| f.prg_ram_bytes,
+        inferred_ram(if prg_nvram_bytes.value == 0 {
+            legacy_prg
+        } else {
+            0
+        }),
+        inputs.source,
+    );
+    if mapper == 4
+        && input.container == NesContainer::Ines1
+        && battery
+        && prg_nvram_bytes.provenance == Provenance::Default
+        && matches!(
+            prg_ram_bytes.provenance,
+            Provenance::Ines1Header | Provenance::Inferred(Inference::LegacyRam)
+        )
+    {
+        prg_nvram_bytes = prg_ram_bytes;
+        prg_ram_bytes = inferred_ram(0);
+    }
+    if mmc6 && prg_ram_bytes.value == 0 && prg_nvram_bytes.value == 0 {
+        if battery {
+            prg_nvram_bytes = inferred_ram(KIB);
+        } else {
+            prg_ram_bytes = inferred_ram(KIB);
+        }
+    }
+    (prg_ram_bytes, prg_nvram_bytes)
+}
+
+fn inferred_ram(bytes: usize) -> Resolved<usize> {
+    Resolved::new(
+        bytes,
+        if bytes == 0 {
+            Provenance::Default
+        } else {
+            Provenance::Inferred(Inference::LegacyRam)
+        },
+    )
 }
 
 const fn infer_submapper(mapper: u16, submapper: u8, chr_len: usize) -> u8 {
@@ -780,7 +892,6 @@ fn validate_mapper(mapper: u16, submapper: u8) -> Result<(), LoadError> {
 
 fn unif_board(name: &str, fields: &mut HardwareFields) {
     let (mapper, submapper, audio) = match name {
-        "NES-HKROM" => (4, 1, None),
         "NES-SEROM" | "NES-SHROM" | "NES-SH1ROM" => (1, 5, None),
         "NES-TKSROM" | "NES-TLSROM" => (118, 0, None),
         "NES-TQROM" => (119, 0, None),
@@ -806,11 +917,14 @@ fn unif_board(name: &str, fields: &mut HardwareFields) {
     if name.starts_with("HVC-") {
         fields.console = Some(Console::Famicom);
     }
-    // Only MAPR variants with positively specified memory layouts imply save RAM.
     let board = name
         .strip_prefix("NES-")
         .or_else(|| name.strip_prefix("HVC-"))
         .unwrap_or(name);
+    if matches!(board, "TR1ROM" | "TVROM" | "DRROM") && fields.mirroring.is_none() {
+        fields.mirroring = Some(Nametables::Fixed(Mirroring::FourScreen));
+    }
+    // Only MAPR variants with positively specified memory layouts imply save RAM.
     let prg_ram = match board {
         "SNROM" | "SUROM" | "PEEOROM" | "FJROM" | "FKROM" => 8 * KIB,
         "SXROM" => 32 * KIB,
@@ -836,6 +950,9 @@ fn canonical_unif_board(board: &str) -> Option<(u16, u8)> {
         | "SMROM" | "SNROM" | "SOROM" | "SUROM" | "SXROM" => (1, 0),
         "UNROM" | "UOROM" => (2, 0),
         "CNROM" => (3, 0),
+        "HKROM" => (4, 1),
+        "MC-ACC" | "ACCLAIM-MC-ACC" => (4, 3),
+        "MMC3A" => (4, 4),
         "TBROM" | "TCROM" | "TEROM" | "TFROM" | "TGROM" | "TKROM" | "TLROM" | "TL1ROM"
         | "TL2ROM" | "TNROM" | "TR1ROM" | "TSROM" | "TVROM" => (4, 0),
         "ANROM" | "AMROM" | "AOROM" => (7, 0),
@@ -892,6 +1009,9 @@ fn validate_geometry(
     let mapper = board.mapper.value;
     let submapper = board.submapper.value;
     let discrete = matches!(mapper, 2 | 3 | 7 | 11 | 34 | 66 | 71);
+    if matches!(mapper, 4 | 206) {
+        validate_mmc3_wiring(board, trainer)?;
+    }
     if (mapper, submapper) == (34, 1) && (ram.max(nvram) != 8 * KIB || ram.min(nvram) != 0) {
         return Err(LoadError::Geometry(GeometryError::PrgMemory { ram, nvram }));
     }
@@ -934,6 +1054,41 @@ fn validate_geometry(
         return Err(LoadError::Geometry(GeometryError::PrgRom { bytes: prg }));
     }
     validate_chr(board, chips.chr_len())
+}
+
+fn validate_mmc3_wiring(board: &BoardProfile, trainer: &[u8]) -> Result<(), LoadError> {
+    let mmc6 = board.submapper.value == 1;
+    let ram = board.prg_ram_bytes.value;
+    let nvram = board.prg_nvram_bytes.value;
+    if ram.min(nvram) != 0 || (mmc6 && ram.max(nvram) != KIB) {
+        return Err(LoadError::Geometry(GeometryError::PrgMemory { ram, nvram }));
+    }
+    let ram = board.chr_ram_bytes.value;
+    let nvram = board.chr_nvram_bytes.value;
+    if ram.min(nvram) != 0 {
+        return Err(LoadError::Geometry(GeometryError::ChrMemory { ram, nvram }));
+    }
+    if board.bus_conflicts.value {
+        return Err(LoadError::Geometry(GeometryError::BusConflicts));
+    }
+    let mirroring = board.mirroring.value;
+    if !(matches!(
+        mirroring,
+        Nametables::Fixed(Mirroring::Horizontal | Mirroring::Vertical | Mirroring::FourScreen)
+    ) || (board.mapper.value == 4 && mirroring == Nametables::MapperControlled))
+    {
+        return Err(LoadError::Geometry(GeometryError::Mirroring(mirroring)));
+    }
+    if !trainer.is_empty() {
+        let capacity = board.prg_ram_bytes.value.max(board.prg_nvram_bytes.value);
+        if trainer.len() != 512
+            || capacity < 512
+            || (!mmc6 && 0x1000 % capacity + trainer.len() > capacity)
+        {
+            return Err(LoadError::Geometry(GeometryError::Trainer));
+        }
+    }
+    Ok(())
 }
 
 fn validate_chr(board: &BoardProfile, chr: usize) -> Result<(), LoadError> {
