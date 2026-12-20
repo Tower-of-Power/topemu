@@ -1,17 +1,24 @@
 // SPDX-License-Identifier: MPL-2.0
 use std::fmt::Write as _;
 
-use egui::{Frame, Id, Rect, Response, Sense, Ui, WidgetInfo, pos2, vec2};
+use egui::{Frame, Id, Rect, Response, ScrollArea, Sense, Ui, Vec2, WidgetInfo, pos2, vec2};
 use top_i18n::t;
 
-use super::{Model, Output, Sidebar, Tab, chevron};
+use super::{HERO_HEIGHT, Model, Output, Sidebar, THUMB_HEIGHT, Tab, chevron};
 use crate::{
-    design::{self, Button, Chip, DARK, Tone, space, text},
+    design::{self, Button, Chip, DARK, Elevation, Skeleton, Tone, space, text},
     game_list::{
         CartridgeHashes, Compatibility, Game, GameListCommand, System, cover, disc_actions,
-        format_size, media,
+        format_size,
+        media::{self, ImageVariant},
     },
+    pad::PadAction,
 };
+
+/// The cover in the game hero.
+const COVER: Vec2 = Vec2::new(76., 106.);
+/// How far the hero's cover reaches up into the backdrop band.
+const COVER_OVERLAP: f32 = 56.;
 
 pub(super) struct Panel<'a> {
     pub state: &'a mut Sidebar,
@@ -57,8 +64,7 @@ impl Panel<'_> {
     }
 
     pub fn draw(&mut self, ui: &mut Ui, model: &Model<'_>) -> Output {
-        let fold = self.header(ui, model);
-        let mut command = self.play_actions(ui, model);
+        let (fold, mut command) = self.hero(ui, model);
         let more = self.controls.pop_if(|id| *id == self.id.with("more"));
         self.compatibility(ui, model);
         self.pictures(ui, model);
@@ -82,20 +88,61 @@ impl Panel<'_> {
         }
     }
 
-    fn header(&self, ui: &mut Ui, model: &Model<'_>) -> Response {
+    /// The game hero (UX-C3): the backdrop band across the top, the cover
+    /// overlapping its bottom edge, and beside the cover the title, the
+    /// system, year, region and publisher, and Play. Returns the fold (or
+    /// Back) button and the command Play or the "…" menu chose.
+    fn hero(&mut self, ui: &mut Ui, model: &Model<'_>) -> (Response, Option<GameListCommand>) {
         let game = model.game;
         let width = ui.available_width();
+        let (band, _) = ui.allocate_exact_size(vec2(width, HERO_HEIGHT), Sense::hover());
+        paint_backdrop(ui.painter(), band, model);
+        let fold = self.fold_button(ui, band);
         let short = game.catalogue_system.info().short;
-        let (band, _) = ui.allocate_exact_size(vec2(width, 152.), Sense::hover());
-        let color = game.catalogue_system.info().color;
-        ui.painter().rect_filled(
-            band,
-            design::radius::MD,
-            DARK.surface.lerp_to_gamma(color, 0.21),
-        );
-        let art = Rect::from_center_size(band.center(), vec2(85., 120.));
-        ui.painter().add(design::shadow::POPUP.as_shape(art, 3));
-        media::paint_cover(ui.painter(), art, game, model.cover);
+        let mut command = None;
+        ui.add_space(space::SM);
+        ui.horizontal_top(|ui| {
+            ui.add_space(space::MD);
+            let art = Rect::from_min_size(
+                pos2(ui.cursor().left(), band.bottom() - COVER_OVERLAP),
+                COVER,
+            );
+            let below = (art.bottom() - ui.cursor().top()).max(0.);
+            ui.allocate_exact_size(vec2(COVER.x, below), Sense::hover());
+            let painter = ui.painter();
+            painter.add(
+                Elevation::Floating
+                    .shadow()
+                    .as_shape(art, design::radius::SM),
+            );
+            media::paint_cover(painter, art, game, model.cover);
+            ui.vertical(|ui| {
+                ui.set_max_width(ui.available_width());
+                ui.label(text::HEADING.paragraph(&game.title));
+                ui.horizontal_wrapped(|ui| {
+                    Chip::new(short, Tone::Neutral).small().show(ui);
+                    if let Some(year) = game.details.year {
+                        ui.label(text::help(year.to_string()));
+                    }
+                    if let Some(region) = &game.region {
+                        for region in region.split(", ") {
+                            Chip::new(region, Tone::Neutral).small().show(ui);
+                        }
+                    }
+                    if let Some(publisher) = &game.details.publisher {
+                        ui.label(text::help(publisher));
+                    }
+                });
+                ui.add_space(space::XS);
+                command = self.play_actions(ui, model);
+            });
+        });
+        (fold, command)
+    }
+
+    /// The fold button at the band's top right, or Back at its top left in
+    /// the narrow sheet.
+    fn fold_button(&self, ui: &Ui, band: Rect) -> Response {
         let id = self.id.with("fold");
         let text = if self.sheet {
             "Back"
@@ -127,22 +174,6 @@ impl Panel<'_> {
         } else {
             chevron(ui, &response, true);
         }
-        ui.add_space(space::SM);
-        ui.label(text::heading(&game.title));
-        ui.horizontal_wrapped(|ui| {
-            Chip::new(short, Tone::Neutral).small().show(ui);
-            if let Some(region) = &game.region {
-                for region in region.split(", ") {
-                    Chip::new(region, Tone::Neutral).small().show(ui);
-                }
-            }
-            if let Some(year) = game.details.year {
-                ui.label(text::help(year.to_string()));
-            }
-            if let Some(publisher) = &game.details.publisher {
-                ui.label(text::help(publisher));
-            }
-        });
         response.on_hover_text(text)
     }
 
@@ -266,58 +297,98 @@ impl Panel<'_> {
             });
     }
 
+    /// The filmstrip (UX-C3): every picture at [`THUMB_HEIGHT`] in its own
+    /// aspect ratio, in a row that scrolls sideways. Clicking one, or Enter
+    /// or a pad's Confirm on it, opens the viewer there.
     fn pictures(&mut self, ui: &mut Ui, model: &Model<'_>) {
         ui.add_space(space::SM);
-        ui.label(text::label("Pictures"));
-        ui.horizontal_wrapped(|ui| {
-            for index in 0..=model.pictures.len() {
-                let label = if index == 0 {
-                    "Cover"
-                } else {
-                    &model.pictures[index - 1].label
-                };
-                let id = self.id.with(("picture", index));
-                let (sense, accessible) = self.sense(ui, id, false);
-                let (_, rect) = ui.allocate_space(vec2(54., 38.));
-                let fill = DARK.raised;
-                ui.painter().rect_filled(rect, design::radius::SM, fill);
-                if index == 0 {
-                    if model.cover.is_none_or(|cover| cover.opacity < 1.) {
-                        cover::placeholder(
-                            ui.painter(),
-                            Rect::from_center_size(rect.center(), vec2(25., 34.)),
-                            model.game.catalogue_system.info().short,
-                            "",
-                        );
+        ui.label(text::label(t!("library-pictures")));
+        let confirm = super::pad_pressed(ui, PadAction::Confirm);
+        ScrollArea::horizontal()
+            .id_salt(self.id.with("filmstrip"))
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    for index in 0..=model.pictures.len() {
+                        self.thumbnail(ui, model, index, confirm);
                     }
-                    if let Some(cover) = model.cover {
-                        cover.paint(ui.painter(), rect.shrink(2.));
-                    }
-                } else if let Some(loaded) = model.pictures[index - 1].image {
-                    loaded.paint(ui.painter(), rect.shrink(2.));
-                }
-                let available = index == 0 || model.pictures[index - 1].image.is_some();
-                let response = if available {
-                    ui.interact(rect, id, sense)
-                } else {
-                    ui.add_enabled_ui(false, |ui| ui.interact(rect, id, Sense::hover()))
-                        .inner
-                }
-                .on_hover_text(label);
-                response.widget_info(|| WidgetInfo::labeled(egui::Role::Button, available, label));
-                self.register(ui, &response, accessible && available);
-                design::focus_ring(ui, &response);
-                if self.state.picture_focus == Some(index) && !ui.is_sizing_pass() {
-                    self.state.picture_focus = None;
-                    response.request_focus();
-                }
-                if response.clicked() {
-                    self.state.viewer = Some(index);
-                    self.state.viewer_origin = index;
-                    self.state.enter_viewer = true;
-                }
+                });
+            });
+    }
+
+    fn thumbnail(&mut self, ui: &mut Ui, model: &Model<'_>, index: usize, confirm: bool) {
+        let label = model.caption(index);
+        let (image, art) = if index == 0 {
+            (model.cover, true)
+        } else {
+            let picture = &model.pictures[index - 1];
+            (picture.image, picture.slot.variant() == ImageVariant::Art)
+        };
+        // Until the picture arrives: a box's shape for art, the 4:3 of a
+        // television picture for title screens and screenshots.
+        let aspect = image
+            .and_then(media::Asset::aspect)
+            .unwrap_or(if art { COVER.x / COVER.y } else { 4. / 3. })
+            .clamp(0.4, 2.5);
+        let id = self.id.with(("picture", index));
+        let (sense, accessible) = self.sense(ui, id, false);
+        let (_, rect) = ui.allocate_space(vec2(THUMB_HEIGHT * aspect, THUMB_HEIGHT));
+        let painter = ui.painter();
+        if index == 0 {
+            painter.rect_filled(rect, design::radius::SM, DARK.raised);
+            if model.cover.is_none_or(|cover| cover.opacity < 1.) {
+                cover::placeholder(
+                    painter,
+                    rect.shrink(space::SM),
+                    model.game.catalogue_system.info().short,
+                    "",
+                );
             }
-        });
+            if let Some(cover) = model.cover {
+                cover.paint(painter, rect);
+            }
+        } else if let Some(loaded) = image {
+            painter.rect_filled(rect, design::radius::SM, DARK.sunken);
+            loaded.paint(painter, rect);
+        } else {
+            Skeleton::new(rect.size(), crate::motion::Motion::REDUCED)
+                .radius(design::radius::SM)
+                .paint(painter, rect);
+        }
+        let current = model.is_current_backdrop(index);
+        if current {
+            // The backdrop's picture: an accent rule along its foot.
+            painter.hline(
+                rect.x_range().shrink(space::SM),
+                rect.bottom() - 2.,
+                egui::Stroke::new(2., DARK.accent_text),
+            );
+        }
+        let available = index == 0 || image.is_some();
+        let response = if available {
+            ui.interact(rect, id, sense)
+        } else {
+            ui.add_enabled_ui(false, |ui| ui.interact(rect, id, Sense::hover()))
+                .inner
+        }
+        .on_hover_text(label.as_str());
+        response.widget_info(|| WidgetInfo::labeled(egui::Role::Button, available, &label));
+        if current {
+            ui.ctx().accesskit_node_builder(id, |node| {
+                node.set_description(t!("library-viewer-current-backdrop"));
+            });
+        }
+        self.register(ui, &response, accessible && available);
+        design::focus_ring(ui, &response);
+        if self.state.picture_focus == Some(index) && !ui.is_sizing_pass() {
+            self.state.picture_focus = None;
+            response.request_focus();
+        }
+        if response.clicked() || (available && confirm && response.has_focus()) {
+            self.state.viewer = Some(index);
+            self.state.viewer_origin = index;
+            self.state.enter_viewer = true;
+        }
     }
 
     fn tabs(&mut self, ui: &mut Ui) -> Tab {
@@ -681,6 +752,64 @@ fn cheats(ui: &mut Ui, model: &Model<'_>) {
     ui.label(text::help(
         "Enable cheats while playing from View, then Cheats.",
     ));
+}
+
+/// The hero's backdrop band: a soft gradient in the system's colour, the
+/// game's blurred and dimmed backdrop over it once it arrives, and a fade
+/// into the panel along the bottom, under the cover and the title. The
+/// gradient's lean comes from the title, so each game keeps its own.
+fn paint_backdrop(painter: &egui::Painter, band: Rect, model: &Model<'_>) {
+    let color = model.game.catalogue_system.info().color;
+    let strong = DARK.surface.lerp_to_gamma(color, 0.42);
+    let soft = DARK.surface.lerp_to_gamma(color, 0.12);
+    let lean = f32::from(
+        model
+            .game
+            .title
+            .bytes()
+            .fold(0_u8, |sum, byte| sum.wrapping_add(byte))
+            % 5,
+    ) / 10.;
+    let painter = painter.with_clip_rect(painter.clip_rect().intersect(band));
+    gradient(
+        &painter,
+        band,
+        [
+            strong,
+            strong.lerp_to_gamma(soft, lean + 0.3),
+            soft,
+            soft.lerp_to_gamma(strong, lean),
+        ],
+    );
+    if let Some(image) = model.backdrop {
+        image.paint_fill(&painter, band);
+    }
+    let fade = Rect::from_min_max(
+        egui::pos2(band.left(), band.bottom() - band.height() * 0.45),
+        band.max,
+    );
+    let clear = egui::Color32::TRANSPARENT;
+    gradient(&painter, fade, [clear, clear, DARK.surface, DARK.surface]);
+}
+
+/// Fills `rect` blending the colours at its corners: top left, top right,
+/// bottom right, bottom left.
+fn gradient(painter: &egui::Painter, rect: Rect, corners: [egui::Color32; 4]) {
+    let mut mesh = egui::Mesh::default();
+    for (point, color) in [
+        rect.left_top(),
+        rect.right_top(),
+        rect.right_bottom(),
+        rect.left_bottom(),
+    ]
+    .into_iter()
+    .zip(corners)
+    {
+        mesh.colored_vertex(point, color);
+    }
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    painter.add(egui::Shape::mesh(mesh));
 }
 
 pub(super) fn paint_picture(ui: &Ui, texture: &egui::TextureHandle, slot: Rect) {

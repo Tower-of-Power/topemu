@@ -168,6 +168,10 @@ pub enum GameListCommand {
     /// The systems sidebar's context menu: start a console without a game,
     /// as Game → Start console without a game does (UX-A2).
     StartConsole(ConsoleBoot),
+    /// The picture viewer's "Set as backdrop": store the game's backdrop
+    /// (UX-C3). The list shows it at once; the host saves it in
+    /// `[library_view.backdrops]`.
+    SetBackdrop(GameId, BackdropChoice),
 }
 
 /// A console that starts without a game, on its BIOS alone.
@@ -335,6 +339,28 @@ impl Entry {
             .chain(title.into_iter().map(|file| (MediaSlot::Title, file)))
             .chain(shots.map(|(file, number)| (MediaSlot::Screenshot(number), file)))
     }
+    /// The blurred backdrop key for the game hero: the picture `choice`
+    /// resolves to among this game's pictures, `height` pixels tall.
+    fn backdrop(
+        &self,
+        database: &Database,
+        game: MediaGame,
+        choice: BackdropChoice,
+        height: u16,
+    ) -> Option<MediaKey> {
+        let slots: Vec<MediaSlot> = self.pictures(database).map(|(slot, _)| slot).collect();
+        let slot = choice.resolve(&slots)?;
+        let (_, file) = self.pictures(database).find(|(shown, _)| *shown == slot)?;
+        let key = MediaKey {
+            game,
+            slot,
+            source: file.clone(),
+            height,
+            effect: MediaEffect::Plain,
+        };
+        Some(key.backdrop(height))
+    }
+
     fn viewer_picture(
         &self,
         database: &Database,
@@ -402,6 +428,9 @@ pub struct GameList {
     /// Guest diagnostics each game reported in this session, listed in its
     /// Details as notes for developers.
     developer_notes: HashMap<GameId, Vec<crate::shell::GuestCard>>,
+    /// The backdrop each game's player chose; a game on the default has
+    /// no entry (UX-C3).
+    backdrops: HashMap<MediaGame, BackdropChoice>,
 }
 
 impl GameList {
@@ -575,6 +604,33 @@ impl GameList {
     pub fn clear_sidebar_facts(&mut self) {
         self.details.invalidate_saves();
         self.details_facts = None;
+    }
+
+    /// The backdrops the host stored, replacing any set before. Default
+    /// choices are dropped.
+    pub fn set_backdrops(
+        &mut self,
+        backdrops: impl IntoIterator<Item = (MediaGame, BackdropChoice)>,
+    ) {
+        self.backdrops = backdrops
+            .into_iter()
+            .filter(|(_, choice)| *choice != BackdropChoice::Default)
+            .collect();
+    }
+
+    /// The backdrop the player chose for a game.
+    #[must_use]
+    pub fn backdrop(&self, id: GameId) -> BackdropChoice {
+        self.media_game(id)
+            .and_then(|game| self.backdrops.get(&game).copied())
+            .unwrap_or_default()
+    }
+
+    /// The key the game's pictures, and its stored backdrop, go by. `None`
+    /// for a game the media index does not cover.
+    #[must_use]
+    pub fn media_game(&self, id: GameId) -> Option<MediaGame> {
+        MediaGame::from_game(&self.entries.get(&id)?.game)
     }
 
     #[must_use]
@@ -930,11 +986,20 @@ impl GameList {
                             game,
                             slot,
                             source: file.clone(),
-                            height: sidebar_height(ui, slot),
+                            height: sidebar_height(ui),
                             effect: MediaEffect::Plain,
                         },
                         true,
                     );
+                }
+                let choice = self.backdrops.get(&game).copied().unwrap_or_default();
+                if let Some(backdrop) = entry.backdrop(
+                    &self.database,
+                    game,
+                    choice,
+                    media::pixel_height(ui, sidebar::HERO_HEIGHT),
+                ) {
+                    plan.add(backdrop, true);
                 }
             } else if let Some(cover) = entry.cover(&self.database, media::pixel_height(ui, 46.)) {
                 plan.add(cover, true);
@@ -985,10 +1050,13 @@ impl GameList {
         let mut pictures = Vec::new();
         let mut viewer_picture = None;
         let mut viewer_unavailable = None;
-        if let Some(game) = MediaGame::from_game(&entry.game) {
+        let mut slots = Vec::new();
+        let mut backdrop = None;
+        let media_game = MediaGame::from_game(&entry.game);
+        if let Some(game) = media_game {
             for (slot, file) in entry.pictures(&self.database) {
                 let height = if sidebar_open {
-                    sidebar_height(ui, slot)
+                    sidebar_height(ui)
                 } else {
                     media::pixel_height(ui, 46.)
                 };
@@ -999,19 +1067,27 @@ impl GameList {
                     height,
                     effect: MediaEffect::Plain,
                 };
+                slots.push(slot);
                 if slot == MediaSlot::Front {
                     cover = self.pictures.get(ui.ctx(), &key);
                 } else if sidebar_open {
                     pictures.push(sidebar::SidebarPicture {
-                        label: match slot {
-                            MediaSlot::BoxBack => "Box back".into(),
-                            MediaSlot::Title => "Title screen".into(),
-                            MediaSlot::Screenshot(number) => format!("Screenshot {number}"),
-                            MediaSlot::Front => unreachable!(),
-                        },
+                        slot,
+                        label: slot.caption(),
                         image: self.pictures.get(ui.ctx(), &key),
                     });
                 }
+            }
+            let choice = self.backdrops.get(&game).copied().unwrap_or_default();
+            if sidebar_open
+                && let Some(key) = entry.backdrop(
+                    &self.database,
+                    game,
+                    choice,
+                    media::pixel_height(ui, sidebar::HERO_HEIGHT),
+                )
+            {
+                backdrop = self.pictures.get(ui.ctx(), &key);
             }
             if let Some(index) = self.details.viewer_index()
                 && let Some(key) = entry.viewer_picture(&self.database, game, index)
@@ -1042,6 +1118,15 @@ impl GameList {
             viewer_picture,
             viewer_unavailable,
             hosted_cover: entry.cover(&self.database, 0).is_some(),
+            backdrop,
+            backdrop_slot: media_game.and_then(|game| {
+                self.backdrops
+                    .get(&game)
+                    .copied()
+                    .unwrap_or_default()
+                    .resolve(&slots)
+            }),
+            can_set_backdrop: media_game.is_some(),
             versions: &versions,
             developer_notes: self
                 .developer_notes
@@ -1056,6 +1141,19 @@ impl GameList {
             &mut self.view,
             &model,
         );
+        if let Some(GameListCommand::SetBackdrop(id, choice)) = output.command
+            && let Some(game) = self
+                .entries
+                .get(&id)
+                .and_then(|entry| MediaGame::from_game(&entry.game))
+        {
+            if choice == BackdropChoice::Default {
+                self.backdrops.remove(&game);
+            } else {
+                self.backdrops.insert(game, choice);
+            }
+            ui.ctx().request_repaint();
+        }
         if let Some(next_id) = output.select_version
             && let Some(group) = self
                 .entries
@@ -2249,8 +2347,10 @@ fn remove_recent_button(ui: &mut Ui) -> bool {
     .clicked()
 }
 
-fn sidebar_height(ui: &Ui, slot: MediaSlot) -> u16 {
-    media::pixel_height(ui, if slot == MediaSlot::Front { 120. } else { 38. })
+/// The pixel height the sidebar requests a picture at: the hero's cover
+/// and the filmstrip share the front cover's request (UX-C3).
+fn sidebar_height(ui: &Ui) -> u16 {
+    media::pixel_height(ui, sidebar::THUMB_HEIGHT)
 }
 
 /// A spinner and "Loading…" over the entry being loaded, and the same

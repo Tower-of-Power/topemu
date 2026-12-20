@@ -13,6 +13,11 @@ use crate::design::{self, DARK, radius, space};
 
 pub const NARROW_AT: f32 = 760.;
 pub const RAIL_WIDTH: f32 = 48.;
+/// The height of the game hero's backdrop band (UX-C3).
+pub const HERO_HEIGHT: f32 = 150.;
+/// The height of a picture in the filmstrip: a 4:3 screenshot is about
+/// 160 pt wide (UX-C3).
+pub const THUMB_HEIGHT: f32 = 120.;
 
 #[derive(Default)]
 #[allow(clippy::struct_excessive_bools)] // Sheet visibility and focus requests are independent.
@@ -26,6 +31,9 @@ pub(super) struct Sidebar {
     viewer_origin: usize,
     enter_viewer: bool,
     picture_focus: Option<usize>,
+    /// The picture viewer scales pixel art smoothly to fit instead of by a
+    /// whole number. Off by default: pixels stay sharp (UX-C3).
+    smooth: bool,
     controls: Vec<Id>,
     had_focus: bool,
     textures: std::collections::HashMap<usize, TextureHandle>,
@@ -99,6 +107,7 @@ pub struct SidebarSlot {
 }
 
 pub(super) struct SidebarPicture {
+    pub slot: media::MediaSlot,
     pub label: String,
     pub image: Option<media::Asset>,
 }
@@ -122,12 +131,49 @@ pub(super) struct Model<'a> {
     pub viewer_picture: Option<(usize, media::Asset)>,
     pub viewer_unavailable: Option<usize>,
     pub hosted_cover: bool,
+    /// The blurred, dimmed backdrop behind the game hero (UX-C3).
+    pub backdrop: Option<media::Asset>,
+    /// The picture the backdrop shows: the chosen one, else the title
+    /// screen, else the front cover.
+    pub backdrop_slot: Option<media::MediaSlot>,
+    /// Whether the game can have hosted pictures, so "Set as backdrop"
+    /// can be stored for it.
+    pub can_set_backdrop: bool,
     pub versions: &'a [VersionChoice],
     /// Guest diagnostics this game reported in this session (UX-A1).
     pub developer_notes: &'a [crate::shell::GuestCard],
     /// The interface's view: the Technical section starts folded in the
     /// Player view and open in the Developer view (UX-A5).
     pub audience: crate::shell::Audience,
+}
+
+impl Model<'_> {
+    /// The hosted picture at a viewer index: the front cover at 0, when the
+    /// game has one, then the others in strip order.
+    pub fn picture_slot(&self, index: usize) -> Option<media::MediaSlot> {
+        if index == 0 {
+            self.hosted_cover.then_some(media::MediaSlot::Front)
+        } else {
+            self.pictures.get(index - 1).map(|picture| picture.slot)
+        }
+    }
+
+    /// The caption of the picture at a viewer index.
+    pub fn caption(&self, index: usize) -> String {
+        if index == 0 {
+            media::MediaSlot::Front.caption()
+        } else {
+            self.pictures
+                .get(index - 1)
+                .map_or_else(String::new, |picture| picture.label.clone())
+        }
+    }
+
+    /// Whether the picture at a viewer index is the game's backdrop now.
+    pub fn is_current_backdrop(&self, index: usize) -> bool {
+        self.picture_slot(index)
+            .is_some_and(|slot| Some(slot) == self.backdrop_slot)
+    }
 }
 
 #[derive(Default)]
@@ -158,6 +204,11 @@ impl Sidebar {
 
     pub fn viewer_index(&self) -> Option<usize> {
         self.viewer
+    }
+
+    /// Whether the picture viewer shows pixel art at a whole-number scale.
+    pub fn integer_scale(&self) -> bool {
+        !self.smooth
     }
 
     pub fn modal(&self) -> bool {
@@ -279,7 +330,8 @@ impl Sidebar {
                 self.enter_from_collection(ui, id, false, view);
             }
         }
-        self.draw_viewer(ui, id.with("viewer"), model);
+        let viewer = self.draw_viewer(ui, id.with("viewer"), model);
+        output.command = output.command.or(viewer);
         if output.fold {
             view.details_open = false;
             output.collection = true;
@@ -505,6 +557,15 @@ pub(super) fn take(ui: &Ui, modifiers: Modifiers, key: Key) -> bool {
         });
         input.events.len() != start
     })
+}
+
+/// Whether a pad sent `action` in this pass. Read on the first pass only, so
+/// a pass egui repeats for layout does not act twice on one press.
+pub(super) fn pad_pressed(ui: &Ui, action: crate::pad::PadAction) -> bool {
+    ui.ctx().current_pass_index() == 0
+        && crate::pad::pad_actions(ui.ctx())
+            .iter()
+            .any(|event| event.pressed && event.action == action)
 }
 
 fn stop_move(ui: &Ui) {
