@@ -17,7 +17,7 @@ use top_time::{DomainId, TdoTimebase, Time};
 use super::{
     bus::{CpuTransfer, TdoBus, pbus_ram},
     config::{TdoBootError, TdoConfig, TdoFirmware},
-    pbus_chain::TdoPbusState,
+    pbus_chain::{TdoController, TdoPbusState},
     state::{TdoParameters, TdoScalars},
     xbus::{MeiDrive, TRAY_OP_CLOSE, TRAY_OP_CLOSE_EMPTY, TRAY_OP_OPEN, TdoDisc, XbusFabric},
 };
@@ -26,8 +26,8 @@ use crate::{
     exec::{Composition, Exec, Execution, Resource, ResourceTable, TableKind},
 };
 
-pub(super) const POLICY: &[u8] = b"tdo/epoch-3/tie-3";
-pub(super) const BEHAVIOUR_EPOCH: u32 = 3;
+pub(super) const POLICY: &[u8] = b"tdo/epoch-4/tie-4";
+pub(super) const BEHAVIOUR_EPOCH: u32 = 4;
 pub(super) const ARM_MASTER_ID: MasterId = 0;
 /// Physical bus master for MADAM's player-port DMA channel.
 pub const PBUS_MASTER_ID: MasterId = 1;
@@ -110,6 +110,14 @@ impl TdoMachine {
 
         if let Some(pub_at) = self.bus.drive.next_publication() {
             next = next.min(pub_at);
+        }
+
+        if let Some(edge) =
+            self.bus
+                .pbus
+                .next_beam_edge(&self.bus.clio, board.dot_epoch, self.bus.timebase)
+        {
+            next = next.min(edge);
         }
 
         if let Some(edge) = self.bus.pbus.next_edge() {
@@ -309,6 +317,13 @@ impl TdoMachine {
             let watchdog_expired = self.advance_clio_to(at, true);
             if watchdog_expired {
                 self.apply_reset_at(at, true);
+            }
+
+            // Sample the settled raster before a PBUS Load at this edge.
+            if self.bus.board.dot_epoch == at {
+                self.bus
+                    .pbus
+                    .capture_beam(&self.bus.clio, self.bus.timebase);
             }
 
             // Step 3: publish due drive status/sectors/audio for surviving generation.
@@ -805,7 +820,19 @@ impl System<Tdo> {
     /// from bit zero up. Y/B/A map to 3DO A/B/C, Select to Stop and Start
     /// to Play/Pause. Host X is unused.
     pub fn tdo_set_pad(&mut self, slot: u8, host: Option<u16>) -> bool {
-        self.machine.sys.bus.pbus.set_pad(slot, host)
+        self.tdo_set_controller(slot, host.map(|buttons| TdoController::Pad { buttons }))
+    }
+
+    /// Submits held controls or swaps the device in a zero-indexed PBUS slot.
+    ///
+    /// The next Load applies the latest device type, buttons and absolute
+    /// axes. Mouse deltas accumulate between Loads. A gun's aim is armed
+    /// at Load and the next capture is reported on the following Load.
+    /// Pass `None` to disconnect the device. Returns false for an invalid
+    /// slot. A swap leaves the current serial packet intact.
+    pub fn tdo_set_controller(&mut self, slot: u8, host: Option<TdoController>) -> bool {
+        let bus = &mut self.machine.sys.bus;
+        bus.pbus.set_controller(slot, host, bus.timebase)
     }
 
     /// Passive read-only view of the PBUS wire.

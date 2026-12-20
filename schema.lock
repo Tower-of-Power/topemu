@@ -219,3 +219,6 @@
 # 3DO MEI CD-ROM drive and XBUS DMA continuation (ADR-0026 CD1, #686)
 54584253 2 df34da470354c4ad
 54445256 2 884f784e5a554f33
+
+# 3DO mixed player-port devices and beam capture (ADR-0026 PBUS2, #726)
+54504253 2 7da42e00204b0185
