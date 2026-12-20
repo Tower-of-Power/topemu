@@ -8,7 +8,7 @@ use top_content::snes::{
     SnesContentError, SnesLoadOptions, SnesLoaderKind, SnesResolvedContent, resolve_snes_bytes,
     resolve_snes_file,
 };
-use top_core::snes::{Board, BootMode, IplRequest, board::PowerOnPolicy};
+pub use top_core::snes::{Board, BootMode, IplRequest, board::PowerOnPolicy};
 use top_session::{SnesBoot, SnesBootError, SnesSession};
 
 /// Parameters for launching a resolved SNES cartridge into a [`SnesSession`].
@@ -117,7 +117,7 @@ pub fn build_snes_session(
         mapper: resolved.board.mapper,
         rom: resolved.rom.clone(),
         sram_len: resolved.board.sram.bytes(),
-        battery_backed: resolved.board.sram.is_battery(),
+        battery_backed: resolved.board.battery_bytes() != 0,
         initial_sram: launch.initial_sram,
         power: launch.power,
         instance: launch.instance,

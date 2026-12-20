@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
 //! SNES trace and profiler consumers of the native instruction observer.
 //! Both count elapsed clocks from the opcode strobe through retirement, in
-//! each CPU's own observer domain. The two CPUs can execute concurrently.
+//! each CPU's own observer domain. The CPUs can execute concurrently.
 
 use alloc::{collections::BTreeMap, vec, vec::Vec};
 use core::cmp::Reverse;
 use top_host_api::{
     MAX_PROFILE_FUNCTIONS, MAX_PROFILE_PCS, MAX_TRACE_BYTES, ProfileAddress, ProfileCost,
-    ProfileCpu, ProfileFunction, ProfileLoss, ProfilePc, ProfilerView, SnesTraceDetail, Time,
-    TraceConfig, TraceCpuMask, TraceEntry, TraceRegisters,
+    ProfileCpu, ProfileFunction, ProfileLoss, ProfilePc, ProfilerView, SnesTraceDetail, SourceId,
+    Time, TraceConfig, TraceCpuMask, TraceEntry, TraceRegisters,
     snes::{CPU, SMP},
 };
 
@@ -16,20 +16,20 @@ use super::{snes_stack::SnesCallFrame, trace::TraceBuffer};
 
 pub(super) struct SnesTrace {
     pub(super) ring: TraceBuffer,
-    active: [Option<u64>; 2],
+    active: [Option<u64>; 3],
 }
 
 impl SnesTrace {
     pub(super) fn new(config: TraceConfig, epoch: u64, seq: u64) -> Self {
         Self {
             ring: TraceBuffer::new(config, epoch, seq),
-            active: [None; 2],
+            active: [None; 3],
         }
     }
 
     pub(super) fn clear(&mut self, epoch: u64) {
         self.ring.clear(epoch);
-        self.active = [None; 2];
+        self.active = [None; 3];
     }
 
     pub(super) fn start(
@@ -67,7 +67,7 @@ impl SnesTrace {
             return;
         };
         let next = (entry.pc & 0xff_0000) | (entry.pc.wrapping_add(u32::from(entry.len)) & 0xffff);
-        let max_len = if cpu == 0 { 4 } else { 3 };
+        let max_len = if cpu == 1 { 3 } else { 4 };
         if pc == next && entry.len < max_len {
             entry.bytes[usize::from(entry.len)] = byte;
             entry.len += 1;
@@ -91,7 +91,7 @@ impl SnesTrace {
 }
 
 pub(super) fn trace_entry(
-    cpu: usize,
+    source: SourceId,
     pc: u32,
     cut: Time,
     emx: Option<[bool; 3]>,
@@ -100,9 +100,9 @@ pub(super) fn trace_entry(
     TraceEntry {
         seq: 0,
         cut,
-        source: if cpu == 0 { CPU } else { SMP },
+        source,
         pc,
-        bank: (cpu == 0).then(|| u16::from(pc.to_le_bytes()[2])),
+        bank: (source != SMP).then(|| u16::from(pc.to_le_bytes()[2])),
         bytes: [0; MAX_TRACE_BYTES],
         len: 0,
         registers: Some(registers),

@@ -3,6 +3,8 @@
 
 use top_state::{Pod, StateError};
 
+use crate::vdlp::VdlpState;
+
 pub(crate) const TIMER_SLOTS: u8 = 16;
 pub(crate) const SLOT_TICKS: u16 = 4;
 pub(crate) const SLACK_MASK: u16 = 0x03ff;
@@ -37,19 +39,42 @@ impl ClioRevision {
 }
 
 impl ClioStandard {
-    pub(crate) const fn line_dots(self) -> u16 {
+    /// Total encoder-input dots per full scanline (`780` NTSC, `944` PAL).
+    #[must_use]
+    pub const fn line_dots(self) -> u16 {
         match self {
             Self::Ntsc => 780,
             Self::Pal => 944,
         }
     }
 
-    pub(crate) const fn field_lines(self, odd: bool) -> u16 {
+    /// Total scanlines in an even (`odd == false`) or odd (`odd == true`) field.
+    #[must_use]
+    pub const fn field_lines(self, odd: bool) -> u16 {
         match (self, odd) {
             (Self::Ntsc, false) => 263,
             (Self::Ntsc, true) => 262,
             (Self::Pal, false) => 312,
             (Self::Pal, true) => 313,
+        }
+    }
+
+    /// Half-open `[start, end)` range of VDL-driven scanlines per field
+    /// (`5..261` NTSC, `8..312` PAL; note 15 and U-1040/U-1043).
+    #[must_use]
+    pub const fn vdl_line_range(self) -> (u16, u16) {
+        match self {
+            Self::Ntsc => (5, 261),
+            Self::Pal => (8, 312),
+        }
+    }
+
+    /// Baseline HBlank dot offset before active pixels when `HDELAY == 0`.
+    #[must_use]
+    pub const fn base_h_start(self) -> u16 {
+        match self {
+            Self::Ntsc => 120,
+            Self::Pal => 144,
         }
     }
 }
@@ -170,6 +195,18 @@ pub struct ClioState {
     pub(crate) dspp_reload: u16,
     #[id(54)]
     pub(crate) vint_sampled: bool,
+    #[id(55)]
+    pub(crate) vdlp: VdlpState,
+    #[id(56)]
+    pub(crate) vdlp_line_active: bool,
+    #[id(57)]
+    pub(crate) vdlp_h_start: u16,
+    #[id(58)]
+    pub(crate) dot_emitted: bool,
+    #[id(59)]
+    pub(crate) field_index: u64,
+    #[id(60)]
+    pub(crate) raster_retime: u32,
 }
 
 impl ClioState {
@@ -230,6 +267,12 @@ impl ClioState {
             dspp_int: 0,
             dspp_reload: DSPP_RELOAD,
             vint_sampled: false,
+            vdlp: VdlpState::power_on(),
+            vdlp_line_active: false,
+            vdlp_h_start: 0,
+            dot_emitted: false,
+            field_index: 0,
+            raster_retime: 0,
         }
     }
 
@@ -254,6 +297,29 @@ impl ClioState {
             || self.wdog_count > crate::sync::WDOG_EXPIRY
             || self.rand == 0
         {
+            return Err(StateError::InvalidScalar);
+        }
+        self.vdlp.validate()?;
+        let line_dots = self.standard.line_dots();
+        if self.vdlp_line_active {
+            let active_dots = self.vdlp.line_dots();
+            if active_dots == 0
+                || u32::from(self.vdlp_h_start) + u32::from(active_dots) > u32::from(line_dots)
+            {
+                return Err(StateError::InvalidScalar);
+            }
+            let dots_passed = if self.dot_emitted {
+                self.hcnt + 1
+            } else {
+                self.hcnt
+            };
+            let expected_dot = dots_passed
+                .saturating_sub(self.vdlp_h_start)
+                .min(active_dots);
+            if self.vdlp.dot_cursor() != expected_dot {
+                return Err(StateError::InvalidScalar);
+            }
+        } else if self.vdlp_h_start != 0 || self.vdlp.source_column().is_some() {
             return Err(StateError::InvalidScalar);
         }
         Ok(())

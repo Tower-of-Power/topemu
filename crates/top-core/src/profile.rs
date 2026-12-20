@@ -45,10 +45,14 @@ pub enum Stage {
     K2geRender,
     T6w28,
     NgpMix,
+    SnesCpu,
+    SnesPpu,
+    SnesSmp,
+    SnesDsp,
 }
 
 impl Stage {
-    pub const ALL: [Self; 40] = [
+    pub const ALL: [Self; 44] = [
         Self::M68000,
         Self::Z80,
         Self::Video,
@@ -89,6 +93,10 @@ impl Stage {
         Self::K2geRender,
         Self::T6w28,
         Self::NgpMix,
+        Self::SnesCpu,
+        Self::SnesPpu,
+        Self::SnesSmp,
+        Self::SnesDsp,
     ];
 
     #[must_use]
@@ -134,6 +142,10 @@ impl Stage {
             Self::K2geRender => "K2GE rendering",
             Self::T6w28 => "T6W28 / DACs",
             Self::NgpMix => "Pocket mixer",
+            Self::SnesCpu => "S-CPU (65C816)",
+            Self::SnesPpu => "S-PPU",
+            Self::SnesSmp => "S-SMP (SPC700)",
+            Self::SnesDsp => "S-DSP",
         }
     }
 
@@ -145,8 +157,10 @@ impl Stage {
             | Self::Sub68000
             | Self::ShMaster
             | Self::ShSlave
-            | Self::Tlcs900 => "instructions",
-            Self::Video => "dots",
+            | Self::Tlcs900
+            | Self::SnesCpu
+            | Self::SnesSmp => "instructions",
+            Self::Video | Self::SnesPpu => "dots",
             Self::Vdp => "device edges",
             Self::Fm => "operator slots",
             Self::Psg => "master ticks",
@@ -155,6 +169,7 @@ impl Stage {
             Self::T6w28 => "PSG visits",
             Self::NgpMcu => "device updates",
             Self::Svp => "DSP edges",
+            Self::SnesDsp => "DSP slots",
             Self::CdDrive => "Sub CDC host reads",
             Self::XDevices => "DREQ DMA read bytes",
             Self::Scheduler => "bus requests",

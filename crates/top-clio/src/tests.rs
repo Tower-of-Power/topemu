@@ -605,7 +605,7 @@ impl Put for Bytes {
 #[test]
 fn positional_and_file_round_trip_at_partial_cut() {
     assert_eq!(CHUNK, *b"CLIO");
-    assert_eq!(VERSION, 1);
+    assert_eq!(VERSION, 2);
     let mut source = Clio::power_on(ClioRevision::Anvil, ClioStandard::Pal);
     write(&mut source, 0x0200, 0x57);
     write(&mut source, 0x0104, 0xabcd);
@@ -682,4 +682,148 @@ fn validation_rejects_bad_registers_and_timer_phases_before_loading() {
     assert_eq!(clio.state().timer_slot, 0);
     assert_eq!(clio.ticks_until_next_timer_step(), 3);
     assert_eq!(clio.validate(), Ok(()));
+}
+
+#[test]
+fn integrated_vdlp_scanline_hdelay_serial_window_and_v2_validation() {
+    use crate::{VdlDmaControl, VdlpDot};
+    use top_bus::av::PixelCode;
+
+    let mut clio = Clio::power_on(ClioRevision::Green, ClioStandard::Ntsc);
+    write(&mut clio, 0x0080, 10); // HDELAY = 10 -> h_start = 120 + 10 = 130.
+    // Advance to line 5 (NTSC VDL start line).
+    for _ in 0..5 {
+        let _ = clio.advance_line();
+    }
+    assert!(clio.is_vdl_start_line());
+    assert!(clio.is_active_display_line());
+    clio.set_hcnt(0);
+
+    let entry = [
+        VdlDmaControl::BITMAP | (3 << 9) | 1,
+        0x0020_0000,
+        0x0020_0000,
+        0,
+        0x0112_3456, // CLUT entry 1 = 0x123456
+        0xE0AB_CDEF, // Background = 0xABCDEF
+        0xC000_0020, // Blue LSB from framebuffer bit 0
+    ];
+    let (width, bitmap) = clio.begin_vdl_scanline(Some(&entry), true, false);
+    assert_eq!((width, bitmap), (320, true));
+    assert_eq!(clio.vdlp_h_start(), 130);
+    assert_eq!(clio.vdlp_active_dots(), 640);
+    assert!(!clio.serial_clocks_active());
+    assert_eq!(clio.vdlp_source_column(), None);
+
+    // Advance across HBlank to dot 130 (first active dot).
+    let _ = clio.advance_dots(130);
+    assert!(clio.serial_clocks_active());
+    assert_eq!(clio.vdlp_source_column(), Some(0));
+    let dot_in = VdlpDot {
+        current: [0x0421; 3],
+        previous: [0x0421; 3],
+        overlay: None,
+    };
+    let px = clio.render_current_dot(dot_in);
+    assert_eq!(px, PixelCode(0x0012_3456));
+    assert!(clio.validate().is_ok());
+
+    // Mid-line checkpoint validation rejects mismatched dot cursor or h_start.
+    let mid = *clio.state();
+    let mut bad_h = mid;
+    bad_h.vdlp_h_start = 200;
+    assert_eq!(bad_h.validate(), Err(StateError::InvalidScalar));
+    let mut bad_idle = mid;
+    bad_idle.vdlp_line_active = false;
+    assert_eq!(bad_idle.validate(), Err(StateError::InvalidScalar));
+
+    // PAL with PAL_SELECT selects 384 source pixels (768 output dots).
+    let mut pal = Clio::power_on(ClioRevision::Anvil, ClioStandard::Pal);
+    for _ in 0..8 {
+        let _ = pal.advance_line();
+    }
+    assert!(pal.is_vdl_start_line());
+    pal.set_hcnt(0);
+    let pal_entry = [
+        VdlDmaControl::BITMAP | (1 << 9) | 1,
+        0x0020_0000,
+        0x0020_0000,
+        0,
+        0xC000_0000 | (1 << 27), // PAL_SELECT
+    ];
+    let (p_width, p_bitmap) = pal.begin_vdl_scanline(Some(&pal_entry), true, false);
+    assert_eq!((p_width, p_bitmap), (384, true));
+    assert_eq!(pal.vdlp_active_dots(), 768);
+    assert_eq!(pal.vdlp_h_start(), 144);
+    assert!(pal.validate().is_ok());
+}
+
+#[test]
+fn dspp_host_helpers_sync_latches_irqs_and_audout_divider() {
+    use super::{DSPPGW_ERROR, DSPPGW_RUN, DSPPGW_SLEEP, DsppHostMirror, STOCK_AUDOUT_DIVIDER};
+
+    let mut clio = ntsc();
+    assert!(!clio.dma_active());
+    assert!(clio.arm_ctl());
+    clio.set_dma_active(true);
+    clio.set_arm_ctl(false);
+    assert!(clio.dma_active());
+    assert!(!clio.arm_ctl());
+    assert_eq!(clio.exp_ctl() & ((1 << 10) | (1 << 7)), 1 << 10);
+
+    assert!(!clio.audout_enabled());
+    write(&mut clio, 0x0024, 0xC002_0F0F);
+    assert!(clio.audout_enabled());
+    assert_eq!(clio.audout(), 0xC002_0F0F);
+    assert_eq!(clio.audout_xaclk_divider(), STOCK_AUDOUT_DIVIDER);
+    write(&mut clio, 0x0020, 0x0003);
+    assert_eq!(clio.audin(), 3);
+
+    write(&mut clio, 0x0050, 1 << 18);
+    assert!(clio.ei_dma_eol_mode(2));
+    assert!(!clio.ei_dma_eol_mode(1));
+    assert!(!clio.ei_dma_eol_mode(13));
+    write(&mut clio, 0x0304, 0x000F_1FFF);
+    assert_eq!(clio.audio_dma_enables(), 0x000F_1FFF);
+    clio.disable_dma_channel(2);
+    assert_eq!(clio.audio_dma_enables() & (1 << 2), 0);
+
+    clio.raise_dspp_irq();
+    clio.raise_ei_dma_irq(5);
+    clio.raise_eo_dma_irq(3);
+    assert_eq!(
+        clio.int0_pending_effective(),
+        (1 << 11) | (1 << 21) | (1 << 15)
+    );
+
+    clio.latch_badbits_priv();
+    clio.latch_dspp_error();
+    let mirror = DsppHostMirror {
+        semaphore: 0x0004_1234,
+        noise: 0x5678,
+        pc: 0x0042,
+        nr: 0x8380,
+        sleeping: true,
+        running: true,
+        interrupt_word: 0xBEEF,
+        reload: 400,
+        fifo_errors: (1 << 3) | (1 << 17),
+        ei_fifo_stat: [0x11; 13],
+        eo_fifo_stat: [0x12; 4],
+    };
+    clio.sync_dspp_host(&mirror);
+    assert_eq!(clio.peek_word(0x17d0), 0x0004_1234);
+    assert_eq!(clio.peek_word(0x17f0), 0x5678);
+    assert_eq!(clio.peek_word(0x17f4), 0x0042);
+    assert_eq!(clio.peek_word(0x17f8), 0x8380);
+    assert_eq!(clio.dspp_reload(), 400);
+    assert!(clio.dspp_running());
+    assert_eq!(
+        clio.dspp_gw() & (DSPPGW_ERROR | DSPPGW_SLEEP | DSPPGW_RUN),
+        DSPPGW_ERROR | DSPPGW_SLEEP | DSPPGW_RUN
+    );
+    assert_eq!(clio.badbits(), (1 << 20) | (1 << 3) | (1 << 17));
+    assert_eq!(clio.peek_word(0x0380), 0x11);
+    assert_eq!(clio.peek_word(0x03c0), 0x12);
+    assert_eq!(clio.int1_pending_effective() & 0x0700, 0x0700);
 }

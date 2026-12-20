@@ -345,11 +345,32 @@ impl Cartridge {
                     path: [0; 4],
                     key: 2,
                 },
-                MemClass::Durable,
+                if matches!(mapper, Mapper::Sa1 { battery: false }) {
+                    MemClass::Volatile
+                } else {
+                    MemClass::Durable
+                },
                 sram,
             ),
             mapper,
             cheats: top_cheats::Patches::new(),
+        }
+    }
+
+    pub(super) fn iram_is_battery(&self) -> bool {
+        matches!(self.mapper, Mapper::Sa1 { battery: true }) && self.sram.is_empty()
+    }
+
+    pub(super) fn read_rom(&self, address: u32, offset: usize) -> Option<u8> {
+        let byte = self.rom.get(offset).copied()?;
+        if self.cheats.rom_is_empty() {
+            Some(byte)
+        } else {
+            Some(
+                self.cheats
+                    .rom_byte(address & 0xff_ffff, byte)
+                    .unwrap_or(byte),
+            )
         }
     }
 
@@ -395,22 +416,14 @@ impl Cartridge {
 
     pub(super) fn read(&self, address: u32) -> Option<u8> {
         match self.select(address)? {
-            Select::Rom(offset) => {
-                let byte = self.rom.get(offset).copied()?;
-                if !self.cheats.rom_is_empty()
-                    && let Some(patched) = self.cheats.rom_byte(address & 0xff_ffff, byte)
-                {
-                    return Some(patched);
-                }
-                Some(byte)
-            }
+            Select::Rom(offset) => self.read_rom(address, offset),
             Select::Sram(offset) => self.sram.bytes().get(offset).copied(),
         }
     }
 }
 
 /// Fold binary-decoded tails before selecting the physical byte (cart §2).
-fn mirror(mut address: usize, mut len: usize) -> usize {
+pub(super) fn mirror(mut address: usize, mut len: usize) -> usize {
     address &= len.next_power_of_two() - 1;
     let mut base = 0;
     while address >= len {

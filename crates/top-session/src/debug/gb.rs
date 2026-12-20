@@ -24,11 +24,11 @@ use top_core::{
     },
 };
 use top_host_api::{
-    AccessKind, AccessPhase, AccessSpace, AddressSpace, BeamPosition, BeamTarget, CpuActivity,
-    DebugCpu, DebugError, DebugStop, FreezeEntry, ListingLine, Location, MutationChange,
-    MutationOrigin, Register, RegisterPoke, Rule, RuleAction, RuleHit, RuleHitCategory, RuleId,
-    RuleOptions, RuleSelector, RuleStatus, RuleTrigger, SourceId, StepUnit, StopDetail,
-    TranscriptEntry, TranscriptView,
+    AccessKind, AccessPhase, AccessSpace, AddressSpace, BeamPosition, BeamTarget, ConsoleView,
+    CpuActivity, DebugCpu, DebugError, DebugStop, FreezeEntry, GbConsoleConfig, ListingLine,
+    Location, MutationChange, MutationOrigin, Register, RegisterPoke, Rule, RuleAction, RuleHit,
+    RuleHitCategory, RuleId, RuleOptions, RuleSelector, RuleStatus, RuleTrigger, SourceId,
+    StepUnit, StopDetail, TranscriptEntry, TranscriptView,
 };
 use top_probe::{
     expression::{
@@ -39,7 +39,11 @@ use top_probe::{
     gb_symbols::{GbSymbolAddress, GbSymbols},
 };
 
-use super::{DEBUG_PAUSE, FIELD_PAUSE, PauseHandle, STEP_FIELDS, field_stop, gb_symbols};
+use super::{
+    DEBUG_PAUSE, FIELD_PAUSE, PauseHandle, STEP_FIELDS, field_stop,
+    gb_console::{GB_LD_BB_CLAIM, GB_LD_BB_EVENT_KIND, GbConsole},
+    gb_symbols,
+};
 
 /// PPU source ID for Game Boy frame, line, and beam events.
 pub const PPU: SourceId = SourceId(0);
@@ -367,6 +371,7 @@ fn entry_bytes(entry: &TranscriptEntry) -> u64 {
 pub(crate) struct GbDebugger {
     gates: GbDebugGates,
     pub(crate) observer: GbSharedObserver,
+    pub(crate) apu: super::gb_apu::ApuMonitor,
     rules: BTreeMap<RuleId, StoredRule>,
     hits: VecDeque<RuleHit>,
     step: Option<ActiveStep>,
@@ -376,6 +381,7 @@ pub(crate) struct GbDebugger {
     freezes: Vec<FreezeEntry>,
     next_freeze_id: u64,
     mutations: MutationLog,
+    console: GbConsole,
     pub(crate) symbols: GbSymbols,
 }
 
@@ -391,6 +397,7 @@ impl GbDebugger {
         Self {
             gates: GbDebugGates::default(),
             observer: GbSharedObserver::new(),
+            apu: super::gb_apu::ApuMonitor::default(),
             rules: BTreeMap::new(),
             hits: VecDeque::new(),
             step: None,
@@ -400,6 +407,7 @@ impl GbDebugger {
             freezes: Vec::new(),
             next_freeze_id: 1,
             mutations: MutationLog::default(),
+            console: GbConsole::new(),
             symbols: GbSymbols::default(),
         }
     }
@@ -477,12 +485,38 @@ impl GbDebugger {
         self.mutations.outside_writes
     }
 
+    #[must_use]
+    pub(crate) fn console_view(&self) -> ConsoleView {
+        self.console.view()
+    }
+
+    #[must_use]
+    pub(crate) const fn console_config(&self) -> GbConsoleConfig {
+        self.console.config()
+    }
+
+    pub(crate) fn set_console_config(&mut self, config: GbConsoleConfig) {
+        self.console.set_config(config);
+        self.observer.set_homebrew_hooks(self.console.hooks());
+    }
+
+    pub(crate) fn clear_console(&mut self) -> Result<(), DebugError> {
+        if !self.console.is_enabled() {
+            return Err(DebugError::Unavailable);
+        }
+        self.console.clear();
+        Ok(())
+    }
+
     pub(crate) fn detach(&mut self) {
+        self.apu = super::gb_apu::ApuMonitor::default();
         self.gates = GbDebugGates::default();
         self.cancel_step();
         self.rules.clear();
         self.hits.clear();
         self.freezes.clear();
+        self.console.detach();
+        self.observer.set_homebrew_hooks(self.console.hooks());
         self.observer.clear_rules();
         self.observer.clear_events();
         self.observer.set_collectors(GbCollectorFlags::NONE);
@@ -494,8 +528,10 @@ impl GbDebugger {
     }
 
     pub(crate) fn timeline_changed(&mut self) {
+        self.apu.timeline_changed();
         self.cancel_step();
         self.freezes.clear();
+        self.console.new_history();
         self.observer.invalidate_history();
         self.observer.clear_events();
         self.hits.clear();
@@ -837,6 +873,29 @@ impl GbDebugger {
     ) {
         self.observer.install_resume(&raw_hits);
         for hit in raw_hits {
+            match hit.reason {
+                GbStopReason::HomebrewBreak { banked } => {
+                    out.push(DebugStop {
+                        source: SM83,
+                        at: hit.at,
+                        occurrence: hit.occurrence,
+                        rule_id: hit.rule_id,
+                        pending: hit.pending,
+                        detail: StopDetail::Event {
+                            kind: GB_LD_BB_EVENT_KIND,
+                            claim: GB_LD_BB_CLAIM,
+                        },
+                        location: Some(gb_location(system, &self.symbols, banked.addr)),
+                        activity: None,
+                    });
+                    continue;
+                }
+                GbStopReason::HomebrewMessage { banked } => {
+                    self.console.handle_ld_dd(system, hit.at, banked);
+                    continue;
+                }
+                _ => {}
+            }
             if let Some(active) = self.step
                 && active.id == hit.rule_id
             {
@@ -1502,7 +1561,7 @@ fn project_rule_stop(system: &System<Gb>, symbols: &GbSymbols, hit: GbStopHit) -
                 interrupt_accepted: true,
             }),
         },
-        GbStopReason::Step { banked, .. } => DebugStop {
+        GbStopReason::Step { banked, .. } | GbStopReason::HomebrewMessage { banked } => DebugStop {
             source: SM83,
             at: hit.at,
             occurrence: hit.occurrence,
@@ -1510,6 +1569,19 @@ fn project_rule_stop(system: &System<Gb>, symbols: &GbSymbols, hit: GbStopHit) -
             pending: hit.pending,
             detail: StopDetail::Instruction {
                 pc: u32::from(banked.addr),
+            },
+            location: Some(gb_location(system, symbols, banked.addr)),
+            activity: None,
+        },
+        GbStopReason::HomebrewBreak { banked } => DebugStop {
+            source: SM83,
+            at: hit.at,
+            occurrence: hit.occurrence,
+            rule_id: hit.rule_id,
+            pending: hit.pending,
+            detail: StopDetail::Event {
+                kind: GB_LD_BB_EVENT_KIND,
+                claim: GB_LD_BB_CLAIM,
             },
             location: Some(gb_location(system, symbols, banked.addr)),
             activity: None,

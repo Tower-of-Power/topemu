@@ -32,7 +32,19 @@ pub fn decode(system: &System<Snes>, pc: u32) -> Option<Decoded> {
 /// (for example from a Code/Data Logger width hint on an off-PC address).
 #[must_use]
 pub fn decode_with_flags(system: &System<Snes>, pc: u32, flags: CpuWidthFlags) -> Option<Decoded> {
-    let (instruction, bytes) = system.snes_disassemble_with_flags(pc, flags)?;
+    decode_816(pc, system.snes_disassemble_with_flags(pc, flags)?)
+}
+
+/// Decode one SA-1 row from the coprocessor bus.
+#[must_use]
+pub fn decode_sa1(system: &System<Snes>, pc: u32) -> Option<Decoded> {
+    decode_816(pc, system.snes_sa1_disassemble(pc)?)
+}
+
+fn decode_816(
+    pc: u32,
+    (instruction, bytes): (top_core::snes::CpuInstruction, [u8; 4]),
+) -> Option<Decoded> {
     let len = instruction.byte_len();
     let next = (pc & 0xff_0000) | (pc.wrapping_add(u32::from(len)) & 0xffff);
     Some(Decoded {
@@ -160,6 +172,14 @@ impl DebugObserver for BusObserver<'_, '_> {
 
     fn cpu_execute(&self, pc: u32) -> bool {
         self.debugger.cpu_execute(pc)
+    }
+
+    fn sa1_execute(&self, pc: u32) -> bool {
+        self.debugger.sa1_execute(pc)
+    }
+
+    fn sa1_cycle(&mut self, at: Time, cycle: top_core::snes::Sa1Cycle) {
+        self.debugger.sa1_cycle(at, cycle);
     }
 
     fn apu_execute(&self, pc: u16) -> bool {

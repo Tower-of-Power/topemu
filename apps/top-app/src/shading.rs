@@ -52,6 +52,7 @@ pub(crate) const fn shader_key(system: System) -> &'static str {
         System::Atari2600 => "shader.atari.2600",
         System::GameBoy => "shader.nintendo.gb",
         System::GameBoyColor => "shader.nintendo.gbc",
+        System::Snes => "shader.nintendo.snes",
         System::Lynx => "shader.atari.lynx",
         System::S32x => "shader.sega.32x",
         System::X32Cd => "shader.sega.32xcd",
@@ -254,6 +255,7 @@ pub(crate) const fn system_for_family(family: top_content::Family) -> System {
         Family::NeoGeoPocketColor => System::NeoGeoPocketColor,
         Family::GameBoy => System::GameBoy,
         Family::GameBoyColor => System::GameBoyColor,
+        Family::Snes => System::Snes,
         Family::Lynx => System::Lynx,
     }
 }
@@ -274,6 +276,7 @@ pub(crate) struct DesktopOptions {
     gb: VideoOptions,
     ngp: VideoOptions,
     neogeo: VideoOptions,
+    snes: VideoOptions,
     guest_diagnostics: OptionDef,
 }
 
@@ -355,6 +358,7 @@ impl Default for DesktopOptions {
         let gb = gb_options(&shader);
         let ngp = ngp_options(&shader);
         let neogeo = neogeo_options(&shader);
+        let snes = snes_options(&shader, video_category.clone());
         let mut mars = MdSettings::default();
         mars.add_s32x_hacks();
         let mut mars_schema = mars.schema().to_vec();
@@ -395,6 +399,7 @@ impl Default for DesktopOptions {
             gb,
             ngp,
             neogeo,
+            snes,
             guest_diagnostics,
         }
     }
@@ -464,6 +469,21 @@ fn ngp_options(shader: &OptionDef) -> VideoOptions {
 /// run-ahead, presentation-only 304-px crop (ADR-0005), and shader preset.
 fn neogeo_options(shader: &OptionDef) -> VideoOptions {
     let (categories, mut rows) = top_session::neogeo_option_schema();
+    rows.push(shader.clone());
+    VideoOptions {
+        rows,
+        categories,
+        shader_context: None,
+    }
+}
+
+/// Super Nintendo / Super Famicom settings: region, console board row,
+/// S-SMP IPL firmware, Port-2 device, run-ahead, and shader preset.
+fn snes_options(shader: &OptionDef, video_category: OptionCategory) -> VideoOptions {
+    let (mut categories, mut rows) = top_session::snes_option_schema();
+    if !categories.iter().any(|category| category.key == "video") {
+        categories.push(video_category);
+    }
     rows.push(shader.clone());
     VideoOptions {
         rows,
@@ -575,6 +595,7 @@ impl DesktopOptions {
                 false,
             ),
             System::NeoGeo => (&self.neogeo, Layout::NeoGeo, None, None, false),
+            System::Snes => (&self.snes, Layout::Snes, None, None, false),
             System::NeoGeoCd => (&self.ngcd, Layout::NeoGeoCd, None, None, false),
             System::NeoGeoPocket | System::NeoGeoPocketColor => (
                 &self.ngp,
