@@ -305,3 +305,95 @@ option-guest-diagnostics = Homebrew diagnostics
 
 # Context: Audio tab, the Enhanced PSG sound enhancement; "Enhanced PSG" is a feature name. Room: ~28 characters.
 option-sms-enhanced-psg = Enhanced PSG (Enhancement)
+
+## Game Boy / Game Boy Color settings.
+
+# Context: Game Boy General tab, hardware model choice. Room: ~24 characters.
+option-gb-model = Hardware model
+    .help = Auto runs Game Boy Color and dual-mode games on CGB and monochrome games on DMG.
+# Context: Game Boy hardware model choice. Room: ~32 characters.
+option-gb-model-auto = Auto
+# Context: Game Boy hardware model choice. Room: ~32 characters.
+option-gb-model-dmg = Game Boy (DMG-B)
+# Context: Game Boy hardware model choice. Room: ~32 characters.
+option-gb-model-mgb = Game Boy Pocket (MGB)
+# Context: Game Boy hardware model choice. Room: ~32 characters.
+option-gb-model-cgb = Game Boy Color (CGB-E)
+# Context: Game Boy hardware model choice. Room: ~32 characters.
+option-gb-model-agb = Game Boy Advance (AGB)
+# Context: Game Boy hardware model choice. Room: ~32 characters.
+option-gb-model-dmg0 = Game Boy (DMG-0, early)
+# Context: Game Boy hardware model choice. Room: ~32 characters.
+option-gb-model-cgb0 = Game Boy Color (CGB-0, early)
+
+# Context: Game Boy General tab, global preference to run monochrome games on Game Boy Color. Room: ~28 characters.
+option-gb-prefer-cgb = Prefer Game Boy Color
+    .help = When Hardware model is Auto, run monochrome Game Boy games on Game Boy Color with DMG colourisation.
+
+# Context: Game Boy General tab, boot ROM policy. Room: ~24 characters.
+option-gb-boot-mode = Boot ROM
+    .help = Auto uses a verified official boot ROM if installed, otherwise plays with the open boot ROM or handover.
+# Context: Game Boy boot ROM mode choice. Room: ~36 characters.
+option-gb-boot-mode-auto = Auto (official if installed, else open)
+# Context: Game Boy boot ROM mode choice. Room: ~36 characters.
+option-gb-boot-mode-official = Official boot ROM required
+# Context: Game Boy boot ROM mode choice. Room: ~36 characters.
+option-gb-boot-mode-open = Open boot ROM
+# Context: Game Boy boot ROM mode choice. Room: ~36 characters.
+option-gb-boot-mode-fast = Fast boot (skip splash)
+
+# Context: Game Boy General tab (advanced), developer cold-boot RAM randomisation. Room: ~28 characters.
+option-gb-power-on-random = Power-on randomisation
+    .help = Developer option: use a fresh random seed for uninitialised RAM on each cold boot instead of the deterministic default.
+
+# Context: Game Boy General tab, speculative run-ahead depth. Room: ~24 characters.
+option-gb-run-ahead = Run-ahead
+    .help = Reduce input latency by speculatively advancing one or two frames. Disabled in Hardcore mode.
+# Context: Game Boy run-ahead choice. Room: ~24 characters.
+option-gb-run-ahead-0 = Off
+# Context: Game Boy run-ahead choice. Room: ~24 characters.
+option-gb-run-ahead-1 = One frame
+# Context: Game Boy run-ahead choice. Room: ~24 characters.
+option-gb-run-ahead-2 = Two frames
+
+# Context: Game Boy Video tab, monochrome DMG shade palette. Room: ~24 characters.
+option-gb-palette = DMG palette
+    .help = Colour palette used for monochrome Game Boy shade output.
+# Context: Game Boy DMG palette choice. Room: ~32 characters.
+option-gb-palette-auto = Auto (by console)
+# Context: Game Boy DMG palette choice. Room: ~32 characters.
+option-gb-palette-green = Classic DMG green
+# Context: Game Boy DMG palette choice. Room: ~32 characters.
+option-gb-palette-pocket = Pocket grey
+# Context: Game Boy DMG palette choice. Room: ~32 characters.
+option-gb-palette-amber = Warm amber
+# Context: Game Boy DMG palette choice. Room: ~32 characters.
+option-gb-palette-classic = Classic olive
+# Context: Game Boy DMG palette choice. Room: ~32 characters.
+option-gb-palette-custom = User palette
+
+# Context: Game Boy Video tab, integer LCD colour correction matrix. Room: ~28 characters.
+option-gb-lcd-correction = LCD colour correction
+    .help = Integer colour matrix matching reflective Game Boy Color or Game Boy Advance screens.
+# Context: Game Boy LCD colour correction choice. Room: ~28 characters.
+option-gb-lcd-correction-off = Off
+# Context: Game Boy LCD colour correction choice. Room: ~28 characters.
+option-gb-lcd-correction-cgb = Game Boy Color
+# Context: Game Boy LCD colour correction choice. Room: ~28 characters.
+option-gb-lcd-correction-agb = Game Boy Advance
+
+# Context: Game Boy Video tab, integer LCD frame blending. Room: ~24 characters.
+option-gb-lcd-blend = Frame blending
+    .help = Integer fixed-point LCD frame blending to smooth flicker effects without host floats.
+# Context: Game Boy frame blending choice. Room: ~24 characters.
+option-gb-lcd-blend-off = Off
+# Context: Game Boy frame blending choice. Room: ~24 characters.
+option-gb-lcd-blend-quarter = 25%
+# Context: Game Boy frame blending choice. Room: ~24 characters.
+option-gb-lcd-blend-half = 50%
+# Context: Game Boy frame blending choice. Room: ~24 characters.
+option-gb-lcd-blend-three-quarters = 75%
+
+# Context: Game Boy Video tab, the shader row named for the handheld's LCD. Room: ~24 characters.
+option-shader-for-gb = LCD presentation
+    .help = A preset drawn over the screen, never over the menus. It needs OpenGL; without it the picture is drawn plain. DMG palette, colour correction and frame blending are separate options on this page.

@@ -680,3 +680,16 @@ controls-hotkey-description = Atajo: { $key }.
 controls-hotkey-description-none = Atajo: ninguno.
 # Context: Hotkeys page, note while a shortcut row waits. $action is the hotkey's name. Room: one line.
 controls-hotkey-prompt = Pulsa el nuevo atajo para { $action }. Escape cancela, Supr borra.
+
+## Game Boy / Game Boy Color boot ROM roles.
+
+settings-bios-open-gb = Usar ROM de arranque abierta
+settings-bios-open-gb-for = Usar ROM de arranque abierta para { $slot }
+settings-bios-slot-gb-dmg0 = ROM de arranque Game Boy (DMG-0)
+settings-bios-slot-gb-dmg = ROM de arranque Game Boy (DMG)
+settings-bios-slot-gb-mgb = ROM de arranque Game Boy Pocket (MGB)
+settings-bios-slot-gb-sgb = ROM de arranque Super Game Boy (SGB)
+settings-bios-slot-gb-sgb2 = ROM de arranque Super Game Boy 2 (SGB2)
+settings-bios-slot-gb-cgb0 = ROM de arranque Game Boy Color (CGB-0)
+settings-bios-slot-gb-cgb = ROM de arranque Game Boy Color (CGB)
+settings-bios-slot-gb-agb = ROM de arranque Game Boy Advance (AGB)

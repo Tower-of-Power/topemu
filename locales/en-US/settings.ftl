@@ -677,3 +677,26 @@ controls-hotkey-description = Shortcut: { $key }.
 controls-hotkey-description-none = Shortcut: none.
 # Context: Hotkeys page, note while a shortcut row waits. $action is the hotkey's name. Room: one line.
 controls-hotkey-prompt = Press the new shortcut for { $action }. Escape cancels, Delete clears.
+
+## Game Boy / Game Boy Color boot ROM roles (Settings → BIOS).
+
+# Context: BIOS settings button on a Game Boy boot ROM row to switch back to the open boot ROM. Room: ~24 characters.
+settings-bios-open-gb = Use open boot ROM
+# Context: Accessible name of "Use open boot ROM"; $slot is the BIOS row's name. Read by screen readers only.
+settings-bios-open-gb-for = Use open boot ROM for { $slot }
+# Context: BIOS settings row and launch-failure text: early DMG-CPU 0 boot ROM. Room: ~32 characters.
+settings-bios-slot-gb-dmg0 = Game Boy (DMG-0) boot ROM
+# Context: BIOS settings row and launch-failure text: mainline DMG boot ROM. Room: ~32 characters.
+settings-bios-slot-gb-dmg = Game Boy (DMG) boot ROM
+# Context: BIOS settings row and launch-failure text: Game Boy Pocket boot ROM. Room: ~32 characters.
+settings-bios-slot-gb-mgb = Game Boy Pocket (MGB) boot ROM
+# Context: BIOS settings row and launch-failure text: Super Game Boy boot ROM. Room: ~32 characters.
+settings-bios-slot-gb-sgb = Super Game Boy (SGB) boot ROM
+# Context: BIOS settings row and launch-failure text: Super Game Boy 2 boot ROM. Room: ~32 characters.
+settings-bios-slot-gb-sgb2 = Super Game Boy 2 (SGB2) boot ROM
+# Context: BIOS settings row and launch-failure text: early CGB-0 boot ROM. Room: ~32 characters.
+settings-bios-slot-gb-cgb0 = Game Boy Color (CGB-0) boot ROM
+# Context: BIOS settings row and launch-failure text: mainline Game Boy Color boot ROM. Room: ~32 characters.
+settings-bios-slot-gb-cgb = Game Boy Color (CGB) boot ROM
+# Context: BIOS settings row and launch-failure text: Game Boy Advance compatibility boot ROM. Room: ~32 characters.
+settings-bios-slot-gb-agb = Game Boy Advance (AGB) boot ROM

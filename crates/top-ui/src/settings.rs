@@ -2608,6 +2608,7 @@ fn is_advanced_option(key: &str) -> bool {
             | "a2600_power_on"
             | "a2600_fast_load"
             | "a2600_elf_fast"
+            | "gb.power_on_random"
             // Video: the colour table and frame presentation.
             | "dac_profile"
             | "md_interlace"
@@ -2630,7 +2631,7 @@ fn is_advanced_option(key: &str) -> bool {
 fn is_run_ahead_key(key: &str) -> bool {
     matches!(
         key,
-        "run_ahead" | "ngcd_run_ahead" | "ngp.run_ahead" | "a2600_run_ahead"
+        "run_ahead" | "ngcd_run_ahead" | "ngp.run_ahead" | "a2600_run_ahead" | "gb.run_ahead"
     )
 }
 

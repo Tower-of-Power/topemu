@@ -4908,3 +4908,334 @@ fn neogeo_music_tab_gallery() {
     state.node(Role::Button, "Pause track");
     state.dump("neogeo-music-tab");
 }
+
+#[test]
+fn the_game_boy_rows_are_distinct_library_systems_with_sgb_badge() {
+    use top_ui::game_list::System;
+
+    let dmg = System::GameBoy.info();
+    let gbc = System::GameBoyColor.info();
+    assert_eq!(dmg.label, "Nintendo - Game Boy");
+    assert_eq!(gbc.label, "Nintendo - Game Boy Color");
+    assert_eq!(dmg.mark, "GB");
+    assert_eq!(gbc.mark, "GBC");
+    assert_ne!(dmg.key, gbc.key);
+    assert_ne!(dmg.mark, gbc.mark);
+    for system in [System::GameBoy, System::GameBoyColor] {
+        assert_eq!(System::from_key(system.info().key), Some(system));
+        assert!(System::ROWS.contains(&system));
+    }
+
+    let mut gallery = gallery();
+    gallery.window = Some([1920, 1080]);
+    let mut games = library();
+    games.push(Game {
+        id: GameId(210),
+        title: "Synthetic DMG Enhanced".into(),
+        details: CartridgeDetails {
+            sgb_enhanced: true,
+            header_name: Some("SYNTHETIC DMG".into()),
+            file: Some("Synthetic DMG Enhanced.gb".into()),
+            ..Default::default()
+        },
+        sha1: None,
+        system: Some("GB".into()),
+        catalogue_system: System::GameBoy,
+        region: None,
+        size_bytes: Some(256 * 1024),
+        date_added: None,
+        favourite: false,
+        last_played: None,
+    });
+    games.push(Game {
+        id: GameId(211),
+        title: "Synthetic Color Dual".into(),
+        details: CartridgeDetails {
+            header_name: Some("SYNTHETIC GBC".into()),
+            file: Some("Synthetic Color Dual.gbc".into()),
+            ..Default::default()
+        },
+        sha1: None,
+        system: Some("GBC".into()),
+        catalogue_system: System::GameBoyColor,
+        region: None,
+        size_bytes: Some(1024 * 1024),
+        date_added: None,
+        favourite: false,
+        last_played: None,
+    });
+    gallery.shell.library.set_games(games);
+    let list = gallery.settled(ShellModel::default());
+    list.node(Role::Button, "Nintendo - Game Boy, 1 game");
+    list.node(Role::Button, "Nintendo - Game Boy Color, 1 game");
+    let (_, sgb_row) = list.node(Role::Button, "Synthetic DMG Enhanced");
+    assert!(
+        sgb_row
+            .description()
+            .is_some_and(|text| text.contains("Super Game Boy enhanced.")),
+        "SGB Enhanced rows expose the badge to screen readers"
+    );
+    list.dump("game-boy-library");
+}
+
+/// The Game Boy and Game Boy Color BIOS, settings, controls and refusal screens.
+#[test]
+#[allow(clippy::too_many_lines)] // One fixture per screen.
+fn the_game_boy_bios_settings_controls_and_refusal_screens() {
+    use top_host_api::{EnhancementClass, OptionCategory, OptionDef, OptionValue};
+    use top_ui::settings::{
+        AlternativeBoot, BindingRow, BiosPage, BiosRow, ControlsPage, DeviceCatalog, PortBindings,
+    };
+
+    let val = |key: &str, label: &str| OptionValue {
+        key: key.into(),
+        label: label.into(),
+    };
+    let options = A2600Rows(
+        vec![
+            OptionCategory {
+                key: "general".into(),
+                label: "General".into(),
+                description: String::new(),
+            },
+            OptionCategory {
+                key: "video".into(),
+                label: "Video".into(),
+                description: String::new(),
+            },
+        ],
+        vec![
+            OptionDef {
+                key: "gb.model".into(),
+                label: "Hardware model".into(),
+                description: "Choose which Game Boy console runs the game.".into(),
+                category: Some("general".into()),
+                values: vec![
+                    val("auto", "Auto"),
+                    val("dmg", "Game Boy (DMG-B)"),
+                    val("cgb", "Game Boy Color (CGB-E)"),
+                ],
+                default: "auto".into(),
+                takes_effect_on_load: true,
+                enhancement: Some(EnhancementClass::Configuration),
+            },
+            OptionDef {
+                key: "gb.prefer_cgb".into(),
+                label: "Prefer Game Boy Color".into(),
+                description: "Run monochrome games on Game Boy Color when Hardware model is Auto."
+                    .into(),
+                category: Some("general".into()),
+                values: vec![val("off", "Off"), val("on", "On")],
+                default: "off".into(),
+                takes_effect_on_load: true,
+                enhancement: Some(EnhancementClass::Configuration),
+            },
+            OptionDef {
+                key: "gb.palette".into(),
+                label: "DMG palette".into(),
+                description: "Colour palette used for monochrome Game Boy shade output.".into(),
+                category: Some("video".into()),
+                values: vec![
+                    val("auto", "Auto (by console)"),
+                    val("green", "Classic DMG green"),
+                    val("pocket", "Pocket grey"),
+                    val("custom", "User palette"),
+                ],
+                default: "auto".into(),
+                takes_effect_on_load: false,
+                enhancement: Some(EnhancementClass::FinalPresentation),
+            },
+            OptionDef {
+                key: "gb.lcd.correction".into(),
+                label: "LCD colour correction".into(),
+                description: "Integer colour matrix matching reflective LCD panels.".into(),
+                category: Some("video".into()),
+                values: vec![
+                    val("off", "Off"),
+                    val("cgb", "Game Boy Color"),
+                    val("agb", "Game Boy Advance"),
+                ],
+                default: "off".into(),
+                takes_effect_on_load: false,
+                enhancement: Some(EnhancementClass::FinalPresentation),
+            },
+            OptionDef {
+                key: "gb.lcd.blend".into(),
+                label: "Frame blending".into(),
+                description: "Integer fixed-point LCD frame blending.".into(),
+                category: Some("video".into()),
+                values: vec![val("off", "Off"), val("half", "50%")],
+                default: "off".into(),
+                takes_effect_on_load: false,
+                enhancement: Some(EnhancementClass::FinalPresentation),
+            },
+        ],
+    );
+    let (global, per_game) = (BTreeMap::new(), BTreeMap::new());
+    let bios = BiosPage {
+        folder: "/home/player/TopEmu/BIOS".into(),
+        folder_overridden: false,
+        note: Some(
+            "Official boot ROMs are optional. Without one, TopEmu plays with the open boot ROM."
+                .into(),
+        ),
+        rows: vec![
+            BiosRow {
+                key: "gb_dmg_boot",
+                label: "Game Boy (DMG-B) boot ROM",
+                status: "Open boot ROM · Official dump optional".into(),
+                detail: "256-byte DMG-B boot ROM, matched by SHA-1.".into(),
+                overridden: false,
+                warning: false,
+                alternative_boot: None,
+                candidates: Vec::new(),
+            },
+            BiosRow {
+                key: "gb_cgb_boot",
+                label: "Game Boy Color (CGB-E) boot ROM",
+                status: "cgb_boot.bin is 2,048 bytes (packed dump without the $0100\u{2013}$01FF cartridge header gap). TopEmu expects the 2,304-byte layout."
+                    .into(),
+                detail: "2,304-byte CGB-E boot ROM, matched by SHA-1.".into(),
+                overridden: true,
+                warning: true,
+                alternative_boot: Some(AlternativeBoot::OpenGbBoot),
+                candidates: Vec::new(),
+            },
+        ],
+    };
+    let action = |name: &str, key: &str, controller: &str| BindingRow {
+        action: name.into(),
+        keyboard: Some(key.into()),
+        controller: Some(controller.into()),
+        ..BindingRow::default()
+    };
+    let controls = ControlsPage {
+        catalog: DeviceCatalog::default(),
+        options: vec![],
+        players: vec![],
+        conflict: None,
+        ports: vec![PortBindings {
+            title: "Game Boy pad".into(),
+            device: None,
+            rows: vec![
+                action("Up", "Up", "Controller 1 D-pad up"),
+                action("Down", "Down", "Controller 1 D-pad down"),
+                action("Left", "Left", "Controller 1 D-pad left"),
+                action("Right", "Right", "Controller 1 D-pad right"),
+                action("B", "A", "Controller 1 South"),
+                action("A", "S", "Controller 1 East"),
+                action("Select", "Backspace", "Controller 1 Back"),
+                action("Start", "Return", "Controller 1 Start"),
+            ],
+        }],
+    };
+    let mut gallery = gallery();
+    let model = SettingsModel {
+        options: &options,
+        running_options: None,
+        systems: &[
+            top_ui::game_list::System::GameBoy,
+            top_ui::game_list::System::GameBoyColor,
+        ],
+        game_system: Some(top_ui::game_list::System::GameBoyColor),
+        video: None,
+        audio_output: None,
+        guest_diagnostics: None,
+        audience: top_ui::shell::Audience::Player,
+        show_enhanced_psg: false,
+        shared_console_note: None,
+        shared_controls_note: None,
+        system_note: None,
+        global: &global,
+        per_game: &per_game,
+        running_game: None,
+        integrity_mode: false,
+        cartridge: None,
+        folders: None,
+        library: None,
+        bios: Some(&bios),
+        controls: Some(&controls),
+        hotkeys: None,
+        playback: None,
+        master_volume: None,
+        save_diagnostic_logs: None,
+        enhanced_psg_running: None,
+        achievements: None,
+    };
+    for (scene, open) in [
+        ("game-boy-bios", 0),
+        ("game-boy-controls", 1),
+        ("game-boy-game", 2),
+    ] {
+        let mut window = SettingsWindow::default();
+        let mut draw = |gallery: &mut Gallery, events: Vec<UiEvent>| {
+            gallery.see().page(events, |ui| {
+                let opener = ui.button("Open");
+                if !window.is_open() {
+                    match open {
+                        0 => window.open_bios_for(&opener, top_ui::game_list::System::GameBoyColor),
+                        1 => window.open_controls_for(&opener, top_ui::game_list::System::GameBoy),
+                        _ => window.open_game(&opener, "gb".into(), "Synthetic Color Dual".into()),
+                    }
+                }
+                window.show(ui, &model);
+            })
+        };
+        draw(&mut gallery, vec![]);
+        let state = draw(&mut gallery, vec![]);
+        if open == 0 {
+            assert!(
+                state.tree.nodes.iter().any(|(_, node)| {
+                    node.label() == Some("Game Boy Color (CGB-E) boot ROM")
+                        || node.value() == Some("Game Boy Color (CGB-E) boot ROM")
+                }),
+                "{scene}"
+            );
+            state.node(
+                Role::Button,
+                "Use open boot ROM for Game Boy Color (CGB-E) boot ROM",
+            );
+        }
+        if open == 1 {
+            for action in ["Up", "Down", "Left", "Right", "B", "A", "Select", "Start"] {
+                let name = format!("{action} on game boy pad");
+                assert!(
+                    state
+                        .tree
+                        .nodes
+                        .iter()
+                        .any(|(_, node)| node.label() == Some(name.as_str())),
+                    "{name} is a row of the Game Boy pad"
+                );
+            }
+        }
+        state.dump(scene);
+    }
+
+    // A refusal when the user explicitly required an official boot ROM that is not installed.
+    let lines = vec![
+        "This game is set to require the official Game Boy Color (CGB-E) boot ROM, which was not \
+         found. Add the 2,304-byte dump in Settings \u{2192} BIOS, or switch Boot ROM back to \
+         Auto to play with the open boot ROM."
+            .to_owned(),
+    ];
+    let message = Message {
+        title: "\u{201c}Synthetic Color Dual\u{201d} did not start",
+        lines: &lines,
+        detail: Some("Game Boy Color (CGB-E) boot ROM Missing"),
+        action: Some("Open BIOS settings\u{2026}"),
+        secondary: None,
+        dismiss: None,
+    };
+    let running_model = running(&EMPTY);
+    for _ in 0..2 {
+        gallery.frame(running_model, [], |ui, _| {
+            let _ = ask(ui, &message);
+        });
+    }
+    let shown = gallery.see().frame(running_model, [], |ui, _| {
+        let _ = ask(ui, &message);
+    });
+    shown.node(Role::Dialog, message.title);
+    shown.dump("game-boy-bios-refusal");
+}
