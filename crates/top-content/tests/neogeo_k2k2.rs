@@ -106,7 +106,7 @@ fn build_simple_p_recipe(
     let s = vec![0_u8; 32];
     let m1 = vec![0x00_u8, 0xf3, 0x76, 0xc9];
     let va = vec![0x11_u8; 16];
-    let c = vec![0x22_u8; 64];
+    let c = vec![0x22_u8; 128];
     let lines = [
         format!(
             "R\tneogeo.{set}.r1\t{set}\t\t\trunnable\tstandard\t0\t265\t\t{transforms}\t\t\tdraft"
@@ -119,8 +119,8 @@ fn build_simple_p_recipe(
         step("m1.m1", &m1, "Copy:0:4"),
         "G\tVA\t16\t".to_owned(),
         step("v1.v1", &va, "Copy:0:16"),
-        "G\tC\t64\t".to_owned(),
-        step("c1.c1", &c, "Copy:0:64"),
+        "G\tC\t128\t".to_owned(),
+        step("c1.c1", &c, "Copy:0:128"),
     ];
     let store = MemoryStore::new()
         .with("p1.p1", p_member)
@@ -306,7 +306,7 @@ fn importer_still_rejects_unimplemented_transforms_alongside_k2k2() {
     let p_raw = vec![0_u8; K2K2_ORDER_A_SPAN];
     let (text, store) = build_simple_p_recipe(
         "k2k2pvc",
-        "k2k2-p-a,pvc-p-mslug5",
+        "k2k2-p-a,bootleg-unimplemented-p",
         &p_raw,
         &format!("Copy:0:{}", p_raw.len()),
         "",
@@ -320,7 +320,7 @@ fn importer_still_rejects_unimplemented_transforms_alongside_k2k2() {
         ImportError::RecipeUnsupported {
             reason: Unsupported::Transform(ref name),
             ..
-        } if name == "pvc-p-mslug5"
+        } if name == "bootleg-unimplemented-p"
     ));
 }
 
@@ -330,7 +330,7 @@ fn neo_import_accepts_already_normalized_k2k2_regions_without_retransforming() {
     let s_norm = vec![0x22_u8; 32];
     let m1_norm = vec![0x33_u8; 16];
     let va_norm = vec![0x44_u8; 8];
-    let c_norm = vec![0x55_u8; 64];
+    let c_norm = vec![0x55_u8; 128];
 
     let lines = [
         "R\tneogeo.k2k2neo.r1\tk2k2neo\t\t\trunnable\tstandard\t0\t265\t\tk2k2-p-a\t\t\tdraft"
@@ -343,8 +343,8 @@ fn neo_import_accepts_already_normalized_k2k2_regions_without_retransforming() {
         step("m1.m1", &m1_norm, "Copy:0:16"),
         format!("G\tVA\t8\t{}", sha256_hex(&va_norm)),
         step("v1.v1", &va_norm, "Copy:0:8"),
-        format!("G\tC\t64\t{}", sha256_hex(&c_norm)),
-        step("c1.c1", &c_norm, "Copy:0:64"),
+        format!("G\tC\t128\t{}", sha256_hex(&c_norm)),
+        step("c1.c1", &c_norm, "Copy:0:128"),
     ];
     let catalogue = Catalogue::parse(&lines.join("\n")).unwrap();
     let loader = Importer::new(&catalogue);
