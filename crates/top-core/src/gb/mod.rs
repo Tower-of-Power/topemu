@@ -11,4 +11,5 @@ pub mod cart;
 pub mod joypad;
 pub mod pair;
 pub mod serial;
+pub mod sgb;
 pub mod timer;
