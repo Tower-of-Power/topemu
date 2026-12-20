@@ -54,3 +54,6 @@ dialog-mdplus-no = Jugar sin ella
 dialog-mdplus-choose = Elegir otro paquete…
 # Context: Title of the dialog asking which console a disc belongs to; $title is the disc's title. Room: one line.
 dialog-choose-system-title = Elige un sistema para { $title }
+
+dialog-lynx-geometry-title = Elegir geometría de cartucho para { $title }
+dialog-lynx-geometry-body = Esta imagen .lyx sin cabecera de { $bytes } bytes encaja con más de una disposición de cartucho. Elige su disposición para iniciarla.

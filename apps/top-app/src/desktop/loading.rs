@@ -91,6 +91,7 @@ impl Load {
                             key: None,
                             choose_system: false,
                             disc_choice: None,
+                            lynx_geometry: None,
                             problem: Box::new(Problem::worker_stopped(panic_message(
                                 payload.as_ref(),
                             ))),
@@ -118,6 +119,7 @@ impl Load {
                 key: None,
                 choose_system: false,
                 disc_choice: None,
+                lynx_geometry: None,
                 problem: Box::new(Problem::worker_stopped(None)),
             })),
         }
@@ -184,6 +186,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 key: None,
                 choose_system: false,
                 disc_choice: None,
+                lynx_geometry: None,
                 problem: Box::new(problem()),
             });
         }
@@ -237,6 +240,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         self.discard_load("superseded");
         self.library_settings = None;
         self.disc_prompt = None;
+        self.lynx_geometry_prompt = None;
         self.import = None;
         self.mdplus_failure = None;
         self.mdplus_prompt = None;
@@ -546,6 +550,7 @@ mod tests {
                     key: None,
                     choose_system: false,
                     disc_choice: None,
+                    lynx_geometry: None,
                     problem: Box::new(Problem::new("test", "test")),
                 })
             },

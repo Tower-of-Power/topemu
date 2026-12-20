@@ -397,3 +397,53 @@ option-gb-lcd-blend-three-quarters = 75%
 # Context: Game Boy Video tab, the shader row named for the handheld's LCD. Room: ~24 characters.
 option-shader-for-gb = LCD presentation
     .help = A preset drawn over the screen, never over the menus. It needs OpenGL; without it the picture is drawn plain. DMG palette, colour correction and frame blending are separate options on this page.
+
+## Atari Lynx settings.
+
+# Context: Atari Lynx General tab, hardware model choice. Room: ~24 characters.
+option-lynx-model = Hardware model
+    .help = Auto uses Lynx II unless a cartridge declares Lynx I.
+# Context: Atari Lynx hardware model choice. Room: ~28 characters.
+option-lynx-model-auto = Auto (Lynx II)
+# Context: Atari Lynx hardware model choice. Room: ~28 characters.
+option-lynx-model-lynx1 = Atari Lynx I
+# Context: Atari Lynx hardware model choice. Room: ~28 characters.
+option-lynx-model-lynx2 = Atari Lynx II
+
+# Context: Atari Lynx General tab, toggle for BLL .o direct DRAM load (HACK-0029). Room: ~32 characters.
+option-lynx-bll-direct-load = BLL direct load (HACK-0029)
+    .help = Load BS93 .o executables directly into DRAM without a stock boot ROM. Refused under integrity claims.
+
+# Context: Atari Lynx Video tab, display rotation override. Room: ~24 characters.
+option-lynx-rotation = Display rotation
+    .help = Auto follows the cartridge header or catalogue orientation.
+# Context: Atari Lynx display rotation choice. Room: ~28 characters.
+option-lynx-rotation-auto = Auto
+# Context: Atari Lynx display rotation choice. Room: ~28 characters.
+option-lynx-rotation-none = Landscape
+# Context: Atari Lynx display rotation choice. Room: ~28 characters.
+option-lynx-rotation-cw90 = Clockwise (90°)
+# Context: Atari Lynx display rotation choice. Room: ~28 characters.
+option-lynx-rotation-ccw90 = Counterclockwise (90°)
+
+# Context: Atari Lynx Video tab, integer fixed-point LCD ghosting switch. Room: ~24 characters.
+option-lynx-lcd-ghosting = LCD ghosting
+    .help = Integer fixed-point frame persistence matching passive-matrix LCD response.
+
+# Context: Atari Lynx Video tab, colour DAC profile choice. Room: ~28 characters.
+option-lynx-lcd-dac-profile = Palette / DAC profile
+    .help = Colour conversion profile for the 12-bit Mikey palette.
+# Context: Atari Lynx DAC profile choice. Room: ~32 characters.
+option-lynx-lcd-dac-profile-linear = Linear 4-to-8-bit (rev 1)
+
+# Context: Atari Lynx Video tab, opt-in Follow the flip switch. Room: ~24 characters.
+option-lynx-lcd-follow-flip = Follow the flip
+    .help = Rotate the picture and D-pad automatically when a game toggles left-handed flip mode.
+
+# Context: Atari Lynx Video tab, Lynx II LCD backlight switch. Room: ~24 characters.
+option-lynx-lcd-backlight = Lynx II backlight
+    .help = Toggle the Lynx II LCD backlight switch. No effect on Lynx I.
+
+# Context: Atari Lynx Video tab, the shader row named for the handheld's LCD. Room: ~24 characters.
+option-shader-for-lynx = LCD presentation
+    .help = A preset drawn over the screen, never over the menus. It needs OpenGL; without it the picture is drawn plain. Rotation, ghosting and Follow the flip are separate options on this page.

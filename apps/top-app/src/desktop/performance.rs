@@ -119,6 +119,7 @@ impl System {
             Stage::Scheduler if matches!(self, Self::Atari2600) => "Console (6507, TIA, RIOT)",
             Stage::Scheduler if matches!(self, Self::Pocket) => "Console (scheduler, RTC, flash)",
             Stage::Scheduler if matches!(self, Self::GameBoy) => "Console (SM83, PPU, APU)",
+            Stage::Scheduler if matches!(self, Self::Lynx) => "Console (65SC02, Mikey, Suzy)",
             Stage::Scheduler if matches!(self, Self::Snes) => "Coordination (board, DMA, audio)",
             _ => stage.label(),
         }
