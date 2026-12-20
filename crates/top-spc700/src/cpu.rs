@@ -111,6 +111,11 @@ impl Cpu {
     }
 
     /// The request remains stable until [`Self::complete_cycle`].
+    ///
+    /// # Panics
+    ///
+    /// Never panics by construction; `PROGRAMS` has 256 entries and `self.row`
+    /// stays within the active program length.
     #[must_use]
     pub fn request(&self) -> Option<Access> {
         if self.halt.is_some() {
@@ -130,6 +135,12 @@ impl Cpu {
     /// Retire the pending cycle after the board applies its effect. Supply
     /// the sampled byte on reads and zero on writes or internal cycles.
     /// Returns true at instruction retirement, including halt entry.
+    ///
+    /// # Panics
+    ///
+    /// Never panics by construction; `PROGRAMS` has 256 entries and `self.row`
+    /// stays within the active program length.
+    #[must_use]
     pub fn complete_cycle(&mut self, data: u8) -> bool {
         if self.halt.is_some() {
             return false;
@@ -158,6 +169,7 @@ impl Cpu {
     }
 
     /// Apply and retire one bus cycle. A dormant CPU offers no cycles.
+    #[must_use]
     pub fn step_cycle(&mut self, bus: &mut impl Bus) -> Option<Cycle> {
         let (cycle, data) = match self.request()? {
             Access::Read(address) => {
@@ -173,7 +185,7 @@ impl Cpu {
                 (Cycle::Internal, 0)
             }
         };
-        self.complete_cycle(data);
+        let _ = self.complete_cycle(data);
         Some(cycle)
     }
 

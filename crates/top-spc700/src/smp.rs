@@ -71,6 +71,10 @@ impl Timer {
     }
 
     fn clock(&mut self, clocks: u8, half_period: u8, gated_on: bool) {
+        debug_assert!(
+            u16::from(clocks) < u16::from(half_period) * 2,
+            "timer clocks exceed two prescaler half-periods"
+        );
         self.phase += clocks;
         if self.phase >= half_period {
             self.phase -= half_period;
@@ -172,6 +176,10 @@ impl Smp {
     }
 
     /// Sample a synchronized S-CPU B-Bus read of a port mirror.
+    ///
+    /// # Panics
+    ///
+    /// Never panics by construction; `address & 3` is always in `0..4`.
     #[must_use]
     pub fn cpu_port_read(&self, address: u16) -> u8 {
         self.smp_to_cpu[usize::from(address & 3)]
@@ -181,6 +189,10 @@ impl Smp {
     /// input-clock offset from the pending SMP cycle's start. Offsets 0 and
     /// 1 are visible on that cycle; later writes commit after its bus effect
     /// (U-1551). Synchronization also applies before a port clear or reset.
+    ///
+    /// # Panics
+    ///
+    /// Never panics by construction; `address & 3` is always in `0..4`.
     pub fn cpu_port_write(&mut self, address: u16, value: u8, input_clock_offset: u8) {
         let port = usize::from(address & 3);
         if input_clock_offset <= 1 {
@@ -198,6 +210,7 @@ impl Smp {
     /// Advance one SPC700 cycle. Once dormant, it returns no CPU cycle but
     /// still clocks the DSP. SLEEP uses internal timing and runs the timers;
     /// STOP advances one DSP tick with frozen timers (U-1553).
+    #[must_use]
     pub fn step_cycle(&mut self, dsp: &mut impl DspPort) -> Option<Cycle> {
         let access = self.cpu.request();
         let timing = self.timing(access);
@@ -205,16 +218,16 @@ impl Smp {
         let cycle = match access {
             Some(Access::Read(address)) => {
                 let value = self.read(address, dsp);
-                self.cpu.complete_cycle(value);
+                let _ = self.cpu.complete_cycle(value);
                 Some(Cycle::Read(address, value))
             }
             Some(Access::Write(address, value)) => {
                 self.write(address, value, dsp);
-                self.cpu.complete_cycle(0);
+                let _ = self.cpu.complete_cycle(0);
                 Some(Cycle::Write(address, value))
             }
             Some(Access::Internal) => {
-                self.cpu.complete_cycle(0);
+                let _ = self.cpu.complete_cycle(0);
                 Some(Cycle::Internal)
             }
             None => None,
