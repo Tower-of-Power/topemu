@@ -10,7 +10,7 @@ use top_6502::{
     AccessKind, BusError, Cpu, DebugPokeError, DebugRegister, Direction, Lines, Proposal,
     Registers, Rp2a03, Rp2a07, Snapshot as CpuSnapshot, Timing, Transfer,
 };
-use top_apu::{Resampler, mix};
+use top_apu::{ApuStems, Resampler, mix_versioned};
 use top_bus::{
     Apply, Class, CycleKind, CycleStatus, Event, InputKind, ProbeEvent, Reservation, Size,
     SourceId,
@@ -361,7 +361,7 @@ pub struct NesMachine {
     pub(crate) dma: DmaArbiter,
     pub(crate) joy: JoyPortsState,
     pub(crate) cart: NesBoard,
-    audio: ExpansionAudio,
+    pub(crate) audio: ExpansionAudio,
     pub(crate) board: NesBoardScalars,
 }
 
@@ -405,10 +405,7 @@ impl NesMachine {
             dma: DmaArbiter::cold(),
             joy: JoyPortsState::cold(),
             cart,
-            audio: ExpansionAudio {
-                #[cfg(test)]
-                last: None,
-            },
+            audio: ExpansionAudio::cold(),
             board: NesBoardScalars::cold(config),
         })
     }
@@ -422,7 +419,9 @@ impl NesMachine {
         self.cpu.reset(true);
         self.cpu.reset(false);
         self.apu.reset_warm();
-        self.mixer.hold(mix(self.apu.stems(), 0));
+        self.audio.reset();
+        let level = self.mixed_audio_level(self.apu.stems());
+        self.mixer.hold(level);
         self.dma.reset_warm();
         self.joy.reset_warm();
         self.cart.reset_m2_only();
@@ -482,6 +481,30 @@ impl NesMachine {
     #[must_use]
     pub const fn config(&self) -> NesConfig {
         self.config
+    }
+
+    #[must_use]
+    fn mixed_audio_level(&self, stems: ApuStems) -> i32 {
+        mix_versioned(
+            self.config.mixer_revision,
+            self.config.expansion_routing,
+            stems,
+            self.audio.held_sample(),
+        )
+    }
+
+    /// Current held pre-routing expansion-audio stem (signed Q15).
+    #[must_use]
+    pub const fn expansion_sample(&self) -> i16 {
+        self.audio.held_sample()
+    }
+
+    /// Update the held expansion-audio stem routed through the active console
+    /// routing profile and versioned mixer (ADR-0029 §5.2, `S-NES-EXP` §7).
+    pub fn set_expansion_sample(&mut self, sample: i16) {
+        self.audio.set_sample(sample);
+        let level = self.mixed_audio_level(self.apu.stems());
+        self.mixer.hold(level);
     }
 
     /// Active CPU registers.
@@ -626,7 +649,9 @@ impl NesMachine {
         let phi2_edge = tb.phi2_edge();
         let vbl_line = tb.vblank_start_line();
         let mut stems = self.apu.stems();
-        self.mixer.hold(mix(stems, 0));
+        let mut expansion = self.audio.held_sample();
+        let level = self.mixed_audio_level(stems);
+        self.mixer.hold(level);
 
         loop {
             let ppu_at = self.board.next_ppu_dot_at;
@@ -719,9 +744,12 @@ impl NesMachine {
             }
             if apu_edge {
                 let next = self.apu.stems();
-                if next != stems {
-                    self.mixer.hold(mix(next, 0));
+                let next_expansion = self.audio.held_sample();
+                if next != stems || next_expansion != expansion {
+                    let level = self.mixed_audio_level(next);
+                    self.mixer.hold(level);
                     stems = next;
+                    expansion = next_expansion;
                 }
             }
         }
@@ -1129,14 +1157,35 @@ impl NesMachine {
     }
 }
 
-struct ExpansionAudio {
+pub(crate) struct ExpansionAudio {
+    held_sample: i16,
     #[cfg(test)]
     last: Option<AudioStrobe>,
 }
 
 impl ExpansionAudio {
+    const fn cold() -> Self {
+        Self {
+            held_sample: 0,
+            #[cfg(test)]
+            last: None,
+        }
+    }
+
+    pub(crate) const fn held_sample(&self) -> i16 {
+        self.held_sample
+    }
+
+    pub(crate) fn set_sample(&mut self, sample: i16) {
+        self.held_sample = sample;
+    }
+
+    fn reset(&mut self) {
+        self.held_sample = 0;
+    }
+
     fn forward(&mut self, strobe: Option<AudioStrobe>) {
-        // Core1 ships with NROM. Sibling expansion audio units land in I-NES-EXPMIX.
+        // Core1 ships with NROM. Sibling expansion audio units land in Wave 7.
         #[cfg(not(test))]
         let _ = (self, strobe);
         #[cfg(test)]

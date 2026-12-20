@@ -536,13 +536,15 @@ mod apu_tests;
 #[cfg(test)]
 mod dma_tests;
 #[cfg(test)]
+mod expmix_tests;
+#[cfg(test)]
 mod ppu_tests;
 #[cfg(test)]
 mod seam_tests;
 #[cfg(test)]
 mod tests;
 
-pub use top_apu::NES_APU_SOURCE;
+pub use top_apu::{ExpansionAudioRouting, NES_APU_SOURCE, NesMixerRevision};
 pub use top_cart::nes::board::{AudioStrobe, CpuBusOp, CpuReadResult, NesBoardTrait};
 pub use top_ppu::{
     DotClass, NesVideoEvidence, NesVideoMetadata, PpuRevision, carrier_phase_at_dot, nesv_digest,
