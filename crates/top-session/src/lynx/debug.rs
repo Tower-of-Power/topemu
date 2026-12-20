@@ -1010,6 +1010,8 @@ mod mikey_tests {
 
     const PALETTE: u16 = 0xfda3;
     const MARKER: u16 = 0x0081;
+    // Five seven-byte field headers, four bytes, and one u32 per timer.
+    const TIMER_LEN: usize = 5 * 7 + 4 + 4;
 
     fn fixture() -> LynxSession {
         let code = [
@@ -1076,8 +1078,6 @@ mod mikey_tests {
     fn assert_chunks(file: &[u8], panel: &LynxMikeyView) {
         let miky = chunk(file, b"MIKY");
         let timers = scalar(miky, 1);
-        // Five seven-byte field headers, four bytes, and one u32 per timer.
-        const TIMER_LEN: usize = 5 * 7 + 4 + 4;
         assert_eq!(timers.len(), panel.timers.len() * TIMER_LEN);
         for (row, fields) in panel.timers.iter().zip(timers.chunks_exact(TIMER_LEN)) {
             assert_eq!(scalar(fields, 1), [row.bkup]);
