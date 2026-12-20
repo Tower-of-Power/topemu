@@ -19,6 +19,7 @@ pub mod snes_symbols;
 pub mod stack;
 pub mod symbols;
 pub mod tdo;
+pub mod tdo_symbols;
 pub mod trace;
 pub mod writes;
 
