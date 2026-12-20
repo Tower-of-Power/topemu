@@ -167,3 +167,14 @@ living-room-folders-up = Up one level
 living-room-folders-folder = Folder
 # Context: Living-room folder browser, what a screen reader adds to a file row. Room: ~12 characters.
 living-room-folders-file = File
+
+## Home menu (UX-D5): Start on any living-room screen.
+
+# Context: Living-room top bar, the name of the menu the Start button opens. Room: ~16 characters.
+living-room-menu = Menu
+# Context: Living-room Home menu answer that leaves the living room for the desktop interface. Room: ~30 characters.
+living-room-menu-desktop = Switch to desktop
+# Context: Living-room Home menu answer that brings the game running in the background back. Room: ~30 characters.
+living-room-menu-return = Return to game
+# Context: Living-room Home menu answer that quits the application. Keep the brand as is. Room: ~30 characters.
+living-room-menu-quit = Quit TopEmu

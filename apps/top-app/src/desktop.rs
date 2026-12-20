@@ -34,6 +34,7 @@ mod living_room;
 mod loading;
 mod mdplus;
 mod music;
+mod nav_sounds;
 mod performance;
 mod playback;
 mod presentation;
@@ -288,6 +289,14 @@ pub(crate) fn run(launch: crate::DesktopArgs) -> io::Result<()> {
     app.gdb = launch.gdb;
     app.shell.hotkeys = hotkeys;
     app.bridge.set_font_fallbacks(fonts::system_cjk());
+    // `--living-room` or "Start in living room" (UX-D5): full screen from
+    // the first pass.
+    if living_room::starts_in_living_room(launch.living_room, &app.config.settings) {
+        // Leaving restores the window as it opened, not windowed.
+        app.tv_window.seen(is_fullscreen(&window));
+        app.enter_living_room();
+        app.apply_window_request(&window);
+    }
     if let Some(path) = launch.rom {
         app.request_open(&path);
     }
@@ -799,6 +808,10 @@ struct Desktop<I = SdlInput> {
     pending_continue: Option<continue_flow::PendingContinue>,
     /// The game the living room last asked to start, for Try again.
     living_room_launch: Option<GameId>,
+    /// The window's fullscreen state across the living room (UX-D5).
+    tv_window: living_room::TvWindow,
+    /// The living room's navigation sounds (UX-D5).
+    nav_sounds: nav_sounds::NavSounds,
     audio: audio::DesktopAudio,
     music: music::DesktopMusic,
     soundtrack: soundtrack::Player,
@@ -987,6 +1000,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             library_meta,
             pending_continue: None,
             living_room_launch: None,
+            tv_window: living_room::TvWindow::default(),
+            nav_sounds: nav_sounds::NavSounds::default(),
             audio: audio::DesktopAudio::new(audio),
             audio_config: AudioConfig::default(),
             rewind_controller,
@@ -1174,6 +1189,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 self.report(error);
             }
         }
+        // Entering or leaving the living room asked for a window state.
+        self.apply_window_request(window);
         let shell = if self.ui_owns_input() {
             self.shell.release_playback_keys();
             playback::Holds::default()
@@ -1444,6 +1461,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             ShellCommand::TogglePerformanceRecording => self.toggle_recording(window)?,
             ShellCommand::RevealScreenshot => self.reveal_screenshot()?,
             ShellCommand::SetAudience(audience) => self.set_audience(audience),
+            ShellCommand::EnterLivingRoom => self.enter_living_room(),
+            ShellCommand::SwitchToDesktop => self.leave_living_room(),
             ShellCommand::SetLibraryBackdrop(id, choice) => self.set_library_backdrop(id, choice),
             ShellCommand::OpenSettings
             | ShellCommand::OpenGameSettings

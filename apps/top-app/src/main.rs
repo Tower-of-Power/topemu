@@ -31,14 +31,14 @@ use std::{
 use top_runtime::{Event, FrameReceiver, Runtime, config::Config};
 use top_session::{DebugSession, Format, MdLoadError, MdSettings};
 
-const USAGE_HELP: &str = "Usage: topemu [ROM] [--gdb [ADDR]] [--gdb-read-only]\n       \
+const USAGE_HELP: &str = "Usage: topemu [ROM] [--gdb [ADDR]] [--gdb-read-only] [--living-room]\n       \
 topemu --headless --script FILE\n       \
 topemu --headless-mega-cd BIOS [FIELDS] [--region usa|europe|japan]\n       \
 topemu --headless-cd ROM CUE|- BIOS [FIELDS]\n       \
 topemu --headless ROM --device megasd [--cue PATH] [--firmware 1.03|1.04]\n       \
 topemu --headless ROM --device m92 [--cue PATH] [--fields N]";
 
-const USAGE_INLINE: &str = "usage: topemu [ROM] [--gdb [ADDR]] [--gdb-read-only], \
+const USAGE_INLINE: &str = "usage: topemu [ROM] [--gdb [ADDR]] [--gdb-read-only] [--living-room], \
 topemu --headless --script FILE, \
 topemu --headless-mega-cd BIOS [FIELDS] [--region usa|europe|japan], \
 topemu --headless-cd ROM CUE|- BIOS [FIELDS], \
@@ -55,6 +55,9 @@ pub(crate) struct GdbLaunch {
 pub(crate) struct DesktopArgs {
     pub rom: Option<PathBuf>,
     pub gdb: Option<GdbLaunch>,
+    /// `--living-room`: start in the living room, full screen (UX-D5,
+    /// ADR-0024 §10), whatever the "Start in living room" setting says.
+    pub living_room: bool,
 }
 
 fn looks_like_socket_addr(text: &str) -> bool {
@@ -103,6 +106,7 @@ pub(crate) fn parse_desktop_args(args: &[OsString]) -> io::Result<DesktopArgs> {
     let mut gdb_seen = false;
     let mut gdb_addr: Option<SocketAddr> = None;
     let mut gdb_read_only = false;
+    let mut living_room = false;
 
     let mut index = 0;
     while index < args.len() {
@@ -155,6 +159,10 @@ pub(crate) fn parse_desktop_args(args: &[OsString]) -> io::Result<DesktopArgs> {
                 gdb_read_only = true;
                 continue;
             }
+            if text == "--living-room" {
+                living_room = true;
+                continue;
+            }
             if text.starts_with('-') {
                 return Err(io::Error::other(USAGE_INLINE));
             }
@@ -183,7 +191,11 @@ pub(crate) fn parse_desktop_args(args: &[OsString]) -> io::Result<DesktopArgs> {
     } else {
         None
     };
-    Ok(DesktopArgs { rom, gdb })
+    Ok(DesktopArgs {
+        rom,
+        gdb,
+        living_room,
+    })
 }
 
 fn main() -> ExitCode {
@@ -455,6 +467,7 @@ mod cli_tests {
             DesktopArgs {
                 rom: Some(PathBuf::from("game.md")),
                 gdb: None,
+                living_room: false,
             }
         );
     }
@@ -470,6 +483,7 @@ mod cli_tests {
                     addr: default_addr,
                     config: GdbConfig { allow_writes: true },
                 }),
+                living_room: false,
             }
         );
         assert_eq!(
@@ -480,6 +494,7 @@ mod cli_tests {
                     addr: default_addr,
                     config: GdbConfig { allow_writes: true },
                 }),
+                living_room: false,
             }
         );
         assert_eq!(
@@ -492,6 +507,7 @@ mod cli_tests {
                         allow_writes: false,
                     },
                 }),
+                living_room: false,
             }
         );
         assert_eq!(
@@ -502,6 +518,7 @@ mod cli_tests {
                     addr: default_addr,
                     config: GdbConfig { allow_writes: true },
                 }),
+                living_room: false,
             }
         );
         assert_eq!(
@@ -512,6 +529,7 @@ mod cli_tests {
                     addr: default_addr,
                     config: GdbConfig { allow_writes: true },
                 }),
+                living_room: false,
             }
         );
         assert_eq!(
@@ -524,6 +542,7 @@ mod cli_tests {
                         allow_writes: false,
                     },
                 }),
+                living_room: false,
             }
         );
         assert_eq!(
@@ -534,6 +553,7 @@ mod cli_tests {
                     addr: "[::1]:0".parse().unwrap(),
                     config: GdbConfig { allow_writes: true },
                 }),
+                living_room: false,
             }
         );
     }
@@ -557,6 +577,36 @@ mod cli_tests {
         }
         let non_loopback = parse(&["--gdb", "0.0.0.0:2345", "game.md"]).unwrap_err();
         assert_eq!(non_loopback.kind(), io::ErrorKind::PermissionDenied);
+    }
+
+    #[test]
+    fn desktop_args_living_room_flag_starts_in_the_living_room() {
+        assert!(!parse(&[]).unwrap().living_room);
+        assert!(!parse(&["game.md"]).unwrap().living_room);
+        assert_eq!(
+            parse(&["--living-room"]).unwrap(),
+            DesktopArgs {
+                rom: None,
+                gdb: None,
+                living_room: true,
+            }
+        );
+        assert_eq!(
+            parse(&["game.md", "--living-room"]).unwrap(),
+            DesktopArgs {
+                rom: Some(PathBuf::from("game.md")),
+                gdb: None,
+                living_room: true,
+            }
+        );
+        // It never takes the place of the address after --gdb.
+        let with_gdb = parse(&["--gdb", "--living-room", "game.md"]).unwrap();
+        assert!(with_gdb.living_room);
+        assert_eq!(with_gdb.rom, Some(PathBuf::from("game.md")));
+        assert!(with_gdb.gdb.is_some());
+        assert!(parse(&["--living-rooms"]).is_err());
+        assert!(USAGE_HELP.contains("[--living-room]"));
+        assert!(USAGE_INLINE.contains("[--living-room]"));
     }
 
     #[test]

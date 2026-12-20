@@ -470,6 +470,10 @@ pub struct GameList {
     /// The backdrop each game's player chose; a game on the default has
     /// no entry (UX-C3).
     backdrops: HashMap<MediaGame, BackdropChoice>,
+    /// Counts changes to what the living room's shelves are built from:
+    /// the catalogue, the Continue playing query and its save states. The
+    /// living room rebuilds Home only when it moves (UX-D5).
+    tv_revision: u64,
 }
 
 impl GameList {
@@ -543,6 +547,7 @@ impl GameList {
                 .is_some_and(|save| kept.get(game) == Some(save))
         });
         self.recent_saves = saves;
+        self.tv_revision = self.tv_revision.wrapping_add(1);
         true
     }
 
@@ -559,6 +564,7 @@ impl GameList {
             .map(|game| (game.id, game.into()))
             .collect();
         self.changed = true;
+        self.tv_revision = self.tv_revision.wrapping_add(1);
     }
 
     pub(crate) fn select_initial_game(&mut self) {
@@ -2190,6 +2196,7 @@ impl GameList {
         };
         let filters_changed = std::mem::take(&mut self.changed);
         if filters_changed {
+            self.tv_revision = self.tv_revision.wrapping_add(1);
             self.continue_playing =
                 shelf::candidates(self.entries.values().map(|entry| &entry.game));
             let query = self.filter.text.to_lowercase();
