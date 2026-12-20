@@ -848,7 +848,7 @@ const FLAG_VRAM_RELEASE_ALIAS: u8 = 1 << 7;
 /// Sentinel value for `GbPpu::comparator_ly` while the `LY == LYC` comparator is unavailable.
 const COMPARATOR_UNAVAILABLE: u8 = 0xff;
 
-/// Complete serializable Game Boy PPU state serialized under chunk `GBPP` v1 (ADR-0025 §6).
+/// Complete serializable Game Boy PPU state serialized under chunk `GBPP` v2 (ADR-0025 §6).
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 pub struct GbPpu {
     #[id(1)]
@@ -1040,7 +1040,7 @@ impl GbPpu {
             flags: 0,
             win_line: -1,
             mode3_end_dot: if lcd_on && line < 144 && dot >= 256 {
-                256
+                255
             } else {
                 0
             },
@@ -1163,6 +1163,7 @@ impl GbPpu {
         if !self.lcd_enabled() || self.line >= 144 {
             return true;
         }
+        let release = if self.cgb.double_speed { 2 } else { 1 };
         if self.line == 0 && self.first_line_after_enable() {
             let sdot = self.startup_dot();
             let close_at = if self.model.is_dmg_family() || self.cgb.double_speed {
@@ -1170,12 +1171,13 @@ impl GbPpu {
             } else {
                 83
             };
-            return sdot < close_at || (self.mode3_end_dot != 0 && self.dot >= self.mode3_end_dot);
+            return sdot < close_at
+                || (self.mode3_end_dot != 0 && self.dot >= self.mode3_end_dot + release);
         }
         if self.model.is_dmg_family() && self.dot >= 80 && self.dot < 84 {
             return false;
         }
-        self.dot < 84 || (self.mode3_end_dot != 0 && self.dot >= self.mode3_end_dot)
+        self.dot < 84 || (self.mode3_end_dot != 0 && self.dot >= self.mode3_end_dot + release)
     }
 
     /// Whether CPU VRAM writes are permitted by the PPU access gate (R-PPU §§6, 8).
@@ -1184,6 +1186,7 @@ impl GbPpu {
         if !self.lcd_enabled() || self.line >= 144 {
             return true;
         }
+        let release = if self.cgb.double_speed { 2 } else { 1 };
         if self.line == 0 && self.first_line_after_enable() {
             let sdot = self.startup_dot();
             let close_at = if self.model.is_dmg_family() || self.cgb.double_speed {
@@ -1191,9 +1194,10 @@ impl GbPpu {
             } else {
                 83
             };
-            return sdot < close_at || (self.mode3_end_dot != 0 && self.dot >= self.mode3_end_dot);
+            return sdot < close_at
+                || (self.mode3_end_dot != 0 && self.dot >= self.mode3_end_dot + release);
         }
-        self.dot < 84 || (self.mode3_end_dot != 0 && self.dot >= self.mode3_end_dot)
+        self.dot < 84 || (self.mode3_end_dot != 0 && self.dot >= self.mode3_end_dot + release)
     }
 
     /// Whether CPU OAM reads are permitted by the PPU access gate (R-PPU §§6, 8).
@@ -1202,11 +1206,24 @@ impl GbPpu {
         if !self.lcd_enabled() || self.line >= 144 {
             return true;
         }
+        let release = if self.cgb.double_speed || self.model.is_late_color() {
+            2
+        } else {
+            1
+        };
         if self.line == 0 && self.first_line_after_enable() {
             let sdot = self.startup_dot();
-            return sdot < 78 || (self.mode3_end_dot != 0 && self.dot >= self.mode3_end_dot);
+            return sdot < 78
+                || (self.mode3_end_dot != 0 && self.dot >= self.mode3_end_dot + release);
         }
-        self.dot < 3 || (self.mode3_end_dot != 0 && self.dot >= self.mode3_end_dot)
+        let close_at =
+            if self.model.is_color_family() && !self.model.is_late_color() && self.cgb.double_speed
+            {
+                4
+            } else {
+                3
+            };
+        self.dot < close_at || (self.mode3_end_dot != 0 && self.dot >= self.mode3_end_dot + release)
     }
 
     /// Whether CPU OAM writes are permitted by the PPU access gate (R-PPU §§6, 8).
@@ -1215,9 +1232,11 @@ impl GbPpu {
         if !self.lcd_enabled() || self.line >= 144 {
             return true;
         }
+        let release = if self.cgb.double_speed { 2 } else { 1 };
         if self.line == 0 && self.first_line_after_enable() {
             let sdot = self.startup_dot();
-            return sdot < 76 || (self.mode3_end_dot != 0 && self.dot >= self.mode3_end_dot);
+            return sdot < 76
+                || (self.mode3_end_dot != 0 && self.dot >= self.mode3_end_dot + release);
         }
         if self.model.is_dmg_family() && self.dot >= 80 && self.dot < 84 {
             return true;
@@ -1229,7 +1248,193 @@ impl GbPpu {
         } else {
             0
         };
-        self.dot < close_at || (self.mode3_end_dot != 0 && self.dot >= self.mode3_end_dot)
+        self.dot < close_at || (self.mode3_end_dot != 0 && self.dot >= self.mode3_end_dot + release)
+    }
+
+    /// Whether CPU colour palette data (`$FF69`/`$FF6B`) access is permitted by the PPU gate (R-PPU §§6, 8).
+    #[must_use]
+    pub const fn cram_open(&self) -> bool {
+        if !self.lcd_enabled() || self.line >= 144 {
+            return true;
+        }
+        if self.mode3_end_dot != 0 {
+            let open_delay = if self.cgb.double_speed { 3 } else { 5 };
+            return self.dot >= self.mode3_end_dot + open_delay;
+        }
+        if self.line == 0 && self.first_line_after_enable() {
+            self.startup_dot() < 80
+        } else {
+            self.dot < 87
+        }
+    }
+
+    /// True on the exact visible-line dot (`mode3_end + 3`) that grants an armed HDMA block (R-PPU §9).
+    #[must_use]
+    pub const fn at_hdma_hblank_edge(&self) -> bool {
+        self.lcd_enabled()
+            && self.line < 144
+            && self.mode3_end_dot != 0
+            && self.dot == self.mode3_end_dot + 3
+    }
+
+    /// True while the PPU is in an eligible visible HBlank window for an immediate `FF55` HDMA block (R-PPU §9).
+    #[must_use]
+    pub const fn in_hdma_hblank(&self) -> bool {
+        self.lcd_enabled()
+            && self.line < 144
+            && self.reported_mode == 0
+            && !(self.dot == 3 && self.mode3_end_dot == 0)
+            && !(self.line == 0 && self.first_line_after_enable() && self.mode3_end_dot == 0)
+    }
+
+    /// Write `$FF4C` (`KEY0`): selects CGB native vs DMG compatibility mode while boot overlay is active (R-PPU §7).
+    pub const fn write_key0(&mut self, value: u8) {
+        if self.model.is_color_family() && !self.cgb.boot_locked {
+            self.cgb.key0 = value;
+            self.cgb.cgb_native = (value & 0x0c) == 0;
+        }
+    }
+
+    /// Lock boot-only CGB registers (`KEY0`, compat `CRAM`, `OPRI` effect) when `$FF50` bit 0 is written (R-PPU §7).
+    pub const fn lock_boot(&mut self) {
+        if self.model.is_color_family() {
+            self.cgb.boot_locked = true;
+        }
+    }
+
+    /// Read `$FF4F` (`VBK`): `$FE | bank` on colour silicon (including compatibility), `$FF` on DMG (R-PPU §7).
+    #[must_use]
+    pub const fn read_vbk(&self) -> u8 {
+        if self.model.is_color_family() {
+            0xfe | (self.cgb.vbk & 1)
+        } else {
+            0xff
+        }
+    }
+
+    /// Write `$FF4F` (`VBK`): gated by native CGB software mode (R-PPU §7).
+    pub const fn write_vbk(&mut self, value: u8) {
+        if self.model.is_color_family() && self.cgb.cgb_native {
+            self.cgb.vbk = value & 1;
+        }
+    }
+
+    /// Read `$FF6C` (`OPRI`): `$FE | latch` on colour silicon, `$FF` on DMG (R-PPU §7).
+    #[must_use]
+    pub const fn read_opri(&self) -> u8 {
+        if !self.model.is_color_family() {
+            0xff
+        } else if self.cgb.opri_reg {
+            0xff
+        } else {
+            0xfe
+        }
+    }
+
+    /// Write `$FF6C` (`OPRI`): boot or `KEY0.3` updates both latch and effective order;
+    /// post-boot native updates latch only; post-boot compat discards writes (R-PPU §7).
+    pub const fn write_opri(&mut self, value: u8) {
+        if !self.model.is_color_family() {
+            return;
+        }
+        let coord = (value & 1) != 0;
+        let key0_bit3 = (self.cgb.key0 & 0x08) != 0;
+        if !self.cgb.boot_locked || key0_bit3 {
+            self.cgb.opri_reg = coord;
+            self.cgb.opri_coord = coord;
+        } else if self.cgb.cgb_native {
+            self.cgb.opri_reg = coord;
+        }
+    }
+
+    /// Read `$FF68` (`BCPS`/`BGPI`): bit 6 forced high on colour silicon, `$FF` on DMG (R-PPU §7).
+    #[must_use]
+    pub const fn read_bcps(&self) -> u8 {
+        if self.model.is_color_family() {
+            0x40 | (self.cgb.bcps & 0xbf)
+        } else {
+            0xff
+        }
+    }
+
+    /// Write `$FF68` (`BCPS`/`BGPI`).
+    pub const fn write_bcps(&mut self, value: u8) {
+        if self.model.is_color_family() {
+            self.cgb.bcps = value & 0xbf;
+        }
+    }
+
+    /// Read `$FF6A` (`OCPS`/`OBPI`): bit 6 forced high on colour silicon, `$FF` on DMG (R-PPU §7).
+    #[must_use]
+    pub const fn read_ocps(&self) -> u8 {
+        if self.model.is_color_family() {
+            0x40 | (self.cgb.ocps & 0xbf)
+        } else {
+            0xff
+        }
+    }
+
+    /// Write `$FF6A` (`OCPS`/`OBPI`).
+    pub const fn write_ocps(&mut self, value: u8) {
+        if self.model.is_color_family() {
+            self.cgb.ocps = value & 0xbf;
+        }
+    }
+
+    const fn cram_visible(&self) -> bool {
+        self.model.is_color_family() && (self.cgb.cgb_native || !self.cgb.boot_locked)
+    }
+
+    /// Read `$FF69` (`BCPD`/`BGPD`), gated by visibility and Mode 3 CRAM lock (R-PPU §§7–8).
+    #[must_use]
+    #[allow(clippy::cast_lossless, reason = "const fn integer widening")]
+    pub const fn read_bcpd(&self) -> u8 {
+        if !self.cram_visible() || !self.cram_open() {
+            return 0xff;
+        }
+        self.cgb.bg_cram[(self.cgb.bcps & 0x3f) as usize]
+    }
+
+    /// Write `$FF69` (`BCPD`/`BGPD`). Always auto-increments when visible and bit 7 is set,
+    /// even when Mode 3 blocks the CRAM byte write (R-PPU §7).
+    #[allow(clippy::cast_lossless, reason = "const fn integer widening")]
+    pub const fn write_bcpd(&mut self, value: u8) {
+        if !self.cram_visible() {
+            return;
+        }
+        let idx = (self.cgb.bcps & 0x3f) as usize;
+        if self.cram_open() {
+            self.cgb.bg_cram[idx] = value;
+        }
+        if (self.cgb.bcps & 0x80) != 0 {
+            self.cgb.bcps = 0x80 | ((self.cgb.bcps + 1) & 0x3f);
+        }
+    }
+
+    /// Read `$FF6B` (`OCPD`/`OBPD`), gated by visibility and Mode 3 CRAM lock (R-PPU §§7–8).
+    #[must_use]
+    #[allow(clippy::cast_lossless, reason = "const fn integer widening")]
+    pub const fn read_ocpd(&self) -> u8 {
+        if !self.cram_visible() || !self.cram_open() {
+            return 0xff;
+        }
+        self.cgb.obj_cram[(self.cgb.ocps & 0x3f) as usize]
+    }
+
+    /// Write `$FF6B` (`OCPD`/`OBPD`). Always auto-increments when visible and bit 7 is set,
+    /// even when Mode 3 blocks the CRAM byte write (R-PPU §7).
+    #[allow(clippy::cast_lossless, reason = "const fn integer widening")]
+    pub const fn write_ocpd(&mut self, value: u8) {
+        if !self.cram_visible() {
+            return;
+        }
+        let idx = (self.cgb.ocps & 0x3f) as usize;
+        if self.cram_open() {
+            self.cgb.obj_cram[idx] = value;
+        }
+        if (self.cgb.ocps & 0x80) != 0 {
+            self.cgb.ocps = 0x80 | ((self.cgb.ocps + 1) & 0x3f);
+        }
     }
 
     /// Apply the DMG first-released-VRAM-dot bit-12 read alias when active (R-PPU §8).
@@ -1365,7 +1570,9 @@ impl GbPpu {
             self.step_line_153_dot();
         }
 
-        self.glitches.tick_dot();
+        if self.glitches.tick_dot() {
+            self.flags |= FLAG_PENDING_STAT_EVAL;
+        }
 
         let line_len = self.line_dots();
         self.dot += 1;
@@ -1412,6 +1619,7 @@ impl GbPpu {
             self.maybe_eval_pending_wy();
             self.step_mode3(at, sdot, 78, bus, output);
         } else if self.mode3_end_dot != 0 && self.dot == self.mode3_end_dot + 1 {
+            self.reported_mode = 0;
             self.stat_sources |= STAT_SRC_HBLANK;
             self.flags |= FLAG_PENDING_STAT_EVAL;
         }
@@ -1463,6 +1671,7 @@ impl GbPpu {
             self.maybe_eval_pending_wy();
             self.step_mode3(at, self.dot, 84, bus, output);
         } else if self.mode3_end_dot != 0 && self.dot == self.mode3_end_dot + 1 {
+            self.reported_mode = 0;
             self.stat_sources |= STAT_SRC_HBLANK;
             self.flags |= FLAG_PENDING_STAT_EVAL;
         }
@@ -1546,7 +1755,9 @@ impl GbPpu {
                 }
                 self.mode3_end_dot = self.dot;
                 self.last_mode3_len = phase_dot.saturating_sub(start_dot);
-                self.reported_mode = 0;
+                if !self.cgb.double_speed {
+                    self.reported_mode = 0;
+                }
                 self.flags |= FLAG_VRAM_RELEASE_ALIAS | FLAG_PENDING_STAT_EVAL;
             }
         }
@@ -1747,7 +1958,7 @@ impl GbPpu {
         None
     }
 
-    /// Write `$FF41` (`STAT`). Stages the DMG transient all-enabled pulse on DMG/MGB (R-PPU §5).
+    /// Write `$FF41` (`STAT`). Stages DMG transient all-enabled pulse or CGB retained enable bit (R-PPU §5).
     pub const fn write_stat(&mut self, value: u8) {
         let old_enable = self.stat_enable;
         self.stat_enable = value & STAT_ENABLE_MASK;
@@ -1758,6 +1969,9 @@ impl GbPpu {
                 // R-PPU §5: HBlank-to-OAM edge can suppress the temporary OAM enable if HBlank alone was enabled.
                 self.glitches.stat_suppress_oam_bug =
                     old_enable == STAT_HBLANK_INT && self.line < 144 && self.dot == 3;
+            } else {
+                self.glitches.cgb_stat_prev = old_enable;
+                self.glitches.cgb_stat_ticks = 1;
             }
         }
     }
@@ -1818,8 +2032,12 @@ impl GbPpu {
     /// Write `$FF4B` (`WX`). Inhibits DMG late match for 1 dot and handles mid-window boundary glitch (R-PPU §§3–4).
     pub fn write_wx(&mut self, value: u8) {
         let changed = self.wx != value;
+        let old_wx = self.wx;
         self.wx = value;
-        if self.lcd_enabled() && self.model.is_dmg_family() {
+        if !self.lcd_enabled() {
+            return;
+        }
+        if self.model.is_dmg_family() {
             self.glitches.wx_inhibit_ticks = 1;
             if changed
                 && self.mode3.active
@@ -1828,6 +2046,13 @@ impl GbPpu {
             {
                 self.mode3.inject_zero_bg_pixel();
             }
+        } else if changed
+            && (value == 0 || old_wx == 0)
+            && self.mode3.active
+            && self.mode3.window_active
+            && self.mode3.bg_phase == BgFetchPhase::TileAddr
+        {
+            self.mode3.inject_zero_bg_pixel();
         }
     }
 
@@ -1841,6 +2066,7 @@ impl GbPpu {
         if !self.lcd_enabled() {
             self.glitches.dmg_stat_bug_ticks = 0;
             self.glitches.stat_suppress_oam_bug = false;
+            self.glitches.cgb_stat_ticks = 0;
             return (false, false);
         }
 
@@ -1867,10 +2093,22 @@ impl GbPpu {
                 }
             }
 
-            let new_wire = ((self.stat_enable & STAT_HBLANK_INT) != 0 && hblank)
-                || ((self.stat_enable & STAT_VBLANK_INT) != 0 && vblank)
-                || ((self.stat_enable & STAT_OAM_INT) != 0 && oam)
-                || ((self.stat_enable & STAT_LYC_INT) != 0 && lyc);
+            let effective_enable =
+                if self.model.is_color_family() && self.glitches.cgb_stat_ticks > 0 {
+                    let retain = if self.cgb.double_speed {
+                        STAT_HBLANK_INT
+                    } else {
+                        STAT_LYC_INT
+                    };
+                    (self.stat_enable & !retain) | (self.glitches.cgb_stat_prev & retain)
+                } else {
+                    self.stat_enable
+                };
+
+            let new_wire = ((effective_enable & STAT_HBLANK_INT) != 0 && hblank)
+                || ((effective_enable & STAT_VBLANK_INT) != 0 && vblank)
+                || ((effective_enable & STAT_OAM_INT) != 0 && oam)
+                || ((effective_enable & STAT_LYC_INT) != 0 && lyc);
             if !old_wire && new_wire {
                 stat_irq = true;
             }
@@ -1914,7 +2152,7 @@ impl Stateful for GbPpu {
     type Scalars = GbPpu;
     type Config = PpuModel;
     const CHUNK: [u8; 4] = *b"GBPP";
-    const VERSION: u16 = 1;
+    const VERSION: u16 = 2;
 
     fn config(&self) -> &PpuModel {
         &self.model

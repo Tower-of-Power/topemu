@@ -45,9 +45,9 @@ use crate::{
 
 pub use board::{
     ArbitrationStrobe, Bus, BusOwner, CpuAccessDecision, GbBoardState, GbCutReason, GbDmaState,
-    GbFrameBoundary, GbHostEvent, GbHostInputKind, GbProfile, HOST_EVENT_SLOTS, OamCorruptionEvent,
-    OamWriteEffect, PpuAccessDecision, RamRegion, bus_of, cpu_access, cpu_held, oam_corruption,
-    owner, power_on_byte, ppu_access, same_source_bus,
+    GbFrameBoundary, GbHostEvent, GbHostInputKind, GbProfile, GbVramDmaState, HOST_EVENT_SLOTS,
+    OamCorruptionEvent, OamWriteEffect, PpuAccessDecision, RamRegion, VramDmaPhase, bus_of,
+    cpu_access, cpu_held, oam_corruption, owner, power_on_byte, ppu_access, same_source_bus,
 };
 pub use boot::{
     BootClass, BootError, BootRole, BootRom, BootSource, COLOR_BOOT_LEN, HandoverState,
@@ -69,9 +69,11 @@ pub use timer::{DividerEdges, GbTimerState, ReloadPhase};
 /// Attribution of the canonical PCM emitted by the Game Boy frame sink.
 pub const GB_AUDIO_SOURCE: SourceId = SourceId::GbApu;
 
-const WRAM_LEN: usize = 8192;
+const DMG_WRAM_LEN: usize = 8192;
+const CGB_WRAM_LEN: usize = 32_768;
 const HRAM_LEN: usize = 127;
-const VRAM_LEN: usize = 8192;
+const DMG_VRAM_LEN: usize = 8192;
+const CGB_VRAM_LEN: usize = 16_384;
 const OAM_LEN: usize = 160;
 
 static TABLE: ResourceTable =
@@ -110,6 +112,26 @@ impl GbConfig {
     pub const fn mgb_handover() -> Self {
         Self {
             profile: GbProfile::Mgb,
+            seed: PowerOn::DEFAULT_SEED_VALUE,
+            boot: BootSource::DeterministicHandover,
+        }
+    }
+
+    /// Default CGB-E (Game Boy Color) configuration using deterministic handover.
+    #[must_use]
+    pub const fn cgb_handover() -> Self {
+        Self {
+            profile: GbProfile::DEFAULT_CGB,
+            seed: PowerOn::DEFAULT_SEED_VALUE,
+            boot: BootSource::DeterministicHandover,
+        }
+    }
+
+    /// CGB/AGB configuration for a specific physical revision using deterministic handover.
+    #[must_use]
+    pub const fn cgb_with_profile(profile: GbProfile) -> Self {
+        Self {
+            profile,
             seed: PowerOn::DEFAULT_SEED_VALUE,
             boot: BootSource::DeterministicHandover,
         }
@@ -365,7 +387,7 @@ impl System<Gb> {
     }
 
     fn gb_boot(profile: GbProfile, source: BootSource) -> Result<BootRom, GbPowerOnError> {
-        if !profile.supported_core1() {
+        if !profile.supported_standalone() {
             return Err(GbPowerOnError::UnsupportedProfile(profile));
         }
         BootRom::resolve(profile, source).map_err(GbPowerOnError::Boot)
@@ -385,9 +407,9 @@ impl System<Gb> {
         let (wram, hram, vram, oam) = build_ram_blocks(seed, profile);
 
         let (cpu, board, ppu, timer, joypad, serial, dma) =
-            init_subsystems(profile, seed, &boot, cart.config());
+            init_subsystems(profile, seed, &boot, cart.config(), cart.rom());
 
-        let apu = init_apu(config.profile, &board, &timer);
+        let apu = init_apu(profile, &board, &timer);
         let parameters = GbParameters {
             profile,
             seed,
@@ -928,13 +950,23 @@ impl System<Gb> {
 }
 
 fn build_ram_blocks(seed: u64, profile: GbProfile) -> (MemBlock, MemBlock, MemBlock, MemBlock) {
+    let wram_len = if profile.is_color() {
+        CGB_WRAM_LEN
+    } else {
+        DMG_WRAM_LEN
+    };
+    let vram_len = if profile.is_color() {
+        CGB_VRAM_LEN
+    } else {
+        DMG_VRAM_LEN
+    };
     let mut wram = MemBlock::new(
         MemId {
             path: state::BOARD_PATH,
             key: 1,
         },
         MemClass::Volatile,
-        WRAM_LEN,
+        wram_len,
     );
     let mut hram = MemBlock::new(
         MemId {
@@ -950,7 +982,7 @@ fn build_ram_blocks(seed: u64, profile: GbProfile) -> (MemBlock, MemBlock, MemBl
             key: 1,
         },
         MemClass::Volatile,
-        VRAM_LEN,
+        vram_len,
     );
     let mut oam = MemBlock::new(
         MemId {
@@ -972,6 +1004,7 @@ fn init_subsystems(
     seed: u64,
     boot: &BootRom,
     cart_cfg: GbCartConfig,
+    rom: &[u8],
 ) -> (
     Sm83,
     GbBoardState,
@@ -994,6 +1027,8 @@ fn init_subsystems(
             GbSerialState::cold(),
             GbDmaState::cold(profile),
         )
+    } else if profile.is_color() {
+        init_cgb_handover(profile, seed, cart_cfg, rom)
     } else {
         let h = boot::handover_state(profile, cart_cfg.header_checksum);
         let mut dma = GbDmaState::cold(profile);
@@ -1019,6 +1054,146 @@ fn init_subsystems(
     }
 }
 
+/// Deterministic CGB/AGB post-boot handover state per R-SYS §5 and `firmware/gb-boot/README.md`.
+fn init_cgb_handover(
+    profile: GbProfile,
+    seed: u64,
+    cart_cfg: GbCartConfig,
+    rom: &[u8],
+) -> (
+    Sm83,
+    GbBoardState,
+    GbPpu,
+    GbTimerState,
+    GbJoypadState,
+    GbSerialState,
+    GbDmaState,
+) {
+    let ppu_model = ppu_shell::profile_to_ppu_model(profile);
+    let native = (cart_cfg.cgb_flag & 0x80) != 0;
+    let apu_regs = [
+        0x80, 0xbf, 0xf3, 0xff, 0xbf, 0xff, 0x3f, 0x00, 0xff, 0xbf, 0x7f, 0xff, 0x9f, 0xff, 0xbf,
+        0xff, 0xff, 0x00, 0x00, 0xbf, 0x77, 0xf3, 0xf1,
+    ];
+    let mut board = GbBoardState::handover(seed, profile, 0x01, 0x00, apu_regs);
+    if !matches!(profile, GbProfile::Cgb0) {
+        // Mainline CGB and AGB boot write alternating $00/$FF to wave RAM (R-SYS §5).
+        for (i, slot) in board.wave_ram.iter_mut().enumerate() {
+            *slot = if (i & 1) == 0 { 0x00 } else { 0xff };
+        }
+    }
+
+    let mut ppu = GbPpu::handover(ppu_model, 0x91, 0x00, 144, 0, 0x00, 0xfc, [0x00, 0x00]);
+    let mut serial = GbSerialState::handover(false);
+    let (registers, div_counter) = if native {
+        cgb_native_handover(profile, cart_cfg.cgb_flag, &mut ppu, &mut serial)
+    } else {
+        cgb_compat_handover(profile, rom, &mut ppu)
+    };
+
+    (
+        Sm83::new(profile.sm83_model(), registers),
+        board,
+        ppu,
+        GbTimerState::handover(div_counter),
+        GbJoypadState::handover(),
+        serial,
+        GbDmaState::cold(profile),
+    )
+}
+
+fn cgb_native_handover(
+    profile: GbProfile,
+    cgb_flag: u8,
+    ppu: &mut GbPpu,
+    serial: &mut GbSerialState,
+) -> (Registers, u16) {
+    ppu.write_key0(cgb_flag);
+    ppu.cgb.fill_bg_white();
+    ppu.lock_boot();
+    serial.sc = 0x03;
+    let regs = Registers {
+        a: 0x11,
+        f: if matches!(profile, GbProfile::Agb) {
+            0x00
+        } else {
+            0x80
+        },
+        b: u8::from(matches!(profile, GbProfile::Agb)),
+        c: 0x00,
+        d: 0xff,
+        e: 0x56,
+        h: 0x00,
+        l: 0x0d,
+        sp: 0xfffe,
+        pc: 0x0100,
+    };
+    let div = match profile {
+        GbProfile::Cgb0 => 0x20ac,
+        GbProfile::Agb => 0x1ea4,
+        _ => 0x1ea0,
+    };
+    (regs, div)
+}
+
+fn cgb_compat_handover(profile: GbProfile, rom: &[u8], ppu: &mut GbPpu) -> (Registers, u16) {
+    // DMG-compatibility mode on CGB/AGB (R-SYS §5 & firmware/gb-boot/README.md).
+    let old_lic = rom.get(0x014b).copied().unwrap_or(0);
+    let new_lic_01 = rom.get(0x0144..=0x0145) == Some(b"01");
+    let title_sum = if old_lic == 0x01 || (old_lic == 0x33 && new_lic_01) {
+        rom.get(0x0134..=0x0143).map_or(0u8, |title| {
+            title.iter().copied().fold(0u8, u8::wrapping_add)
+        })
+    } else {
+        0u8
+    };
+    let hl: u16 = if title_sum == 0x43 || title_sum == 0x58 {
+        0x991a
+    } else {
+        0x007c
+    };
+    let [h, l] = hl.to_be_bytes();
+    let (b, f) = if matches!(profile, GbProfile::Agb) {
+        let b_val = title_sum.wrapping_add(1);
+        let fz = if b_val == 0 { 0x80 } else { 0x00 };
+        let fh = if (title_sum & 0x0f) == 0x0f {
+            0x20
+        } else {
+            0x00
+        };
+        (b_val, fz | fh)
+    } else {
+        (title_sum, 0x80)
+    };
+    ppu.write_key0(0x04);
+    ppu.write_opri(0x01);
+    // Default DMG-compatibility palette configuration 1C/3 (firmware/gb-boot/README.md).
+    ppu.cgb.set_bg_palette(0, [0x7fff, 0x1bef, 0x6180, 0x0000]);
+    ppu.cgb.set_obj_palette(0, [0x7fff, 0x421f, 0x1cf2, 0x0000]);
+    ppu.cgb.set_obj_palette(1, [0x7fff, 0x421f, 0x1cf2, 0x0000]);
+    ppu.write_bcps(0x88);
+    ppu.write_ocps(0x90);
+    ppu.lock_boot();
+    let regs = Registers {
+        a: 0x11,
+        f,
+        b,
+        c: 0x00,
+        d: 0x00,
+        e: 0x08,
+        h,
+        l,
+        sp: 0xfffe,
+        pc: 0x0100,
+    };
+    let div = if matches!(profile, GbProfile::Cgb0) {
+        0x2800
+    } else {
+        0x2600
+    };
+    (regs, div)
+}
+
 struct BoardPpuBus<'a> {
     strobe: ArbitrationStrobe,
     vram: &'a [u8],
@@ -1026,17 +1201,22 @@ struct BoardPpuBus<'a> {
 }
 
 impl PpuBus for BoardPpuBus<'_> {
-    fn read_vram(&self, _bank: u8, addr: u16) -> u8 {
+    fn read_vram(&self, bank: u8, addr: u16) -> u8 {
+        let bank_base = if (bank & 1) != 0 && self.vram.len() >= CGB_VRAM_LEN {
+            0x2000
+        } else {
+            0
+        };
         match ppu_access(&self.strobe, Bus::Vram, addr) {
             PpuAccessDecision::Grant => self
                 .vram
-                .get(usize::from(addr & 0x1fff))
+                .get(bank_base + usize::from(addr & 0x1fff))
                 .copied()
                 .unwrap_or(0xff),
             PpuAccessDecision::Constant(byte) => byte,
             PpuAccessDecision::ReadAt(eff) => self
                 .vram
-                .get(usize::from(eff & 0x1fff))
+                .get(bank_base + usize::from(eff & 0x1fff))
                 .copied()
                 .unwrap_or(0xff),
         }
@@ -1099,6 +1279,30 @@ impl Machine {
         self.parameters.profile
     }
 
+    const fn is_native_cgb(&self) -> bool {
+        self.profile().is_color() && self.ppu.cgb.cgb_native
+    }
+
+    fn wram_offset(&self, addr: u16) -> usize {
+        let off = usize::from(addr & 0x0fff);
+        if (addr & 0x1000) == 0 {
+            off
+        } else if self.profile().is_color() {
+            usize::from(self.board.effective_wram_bank()) * 0x1000 + off
+        } else {
+            0x1000 + off
+        }
+    }
+
+    fn vram_offset(&self, bank: u8, addr: u16) -> usize {
+        let bank_idx = if self.profile().is_color() {
+            usize::from(bank & 1)
+        } else {
+            0
+        };
+        bank_idx * 0x2000 + usize::from(addr & 0x1fff)
+    }
+
     const fn cpu_inputs(&self) -> Inputs {
         Inputs {
             ie: self.board.ie_reg,
@@ -1123,8 +1327,8 @@ impl Machine {
             oam_dma_warmup_oam_write_blocked: self.dma.warmup_oam_write_blocked(),
             oam_dma_source_bus_addr: self.dma.last_driven_source,
             oam_dma_next_source: self.dma.next_source,
-            vram_dma_holding_cpu: false,
-            vram_dma_source_addr: 0,
+            vram_dma_holding_cpu: self.dma.vram.holding_cpu(),
+            vram_dma_source_addr: self.dma.vram.src,
             ppu_fetching_vram: self.ppu.lcd_enabled() && mode == 3,
             ppu_fetching_oam: self.ppu.lcd_enabled() && matches!(mode, 2 | 3),
         }
@@ -1227,6 +1431,9 @@ impl Machine {
         }
         if self.board.joypad_settle_at != u64::MAX {
             next = next.min(self.board.joypad_settle_at);
+        }
+        if self.dma.vram.holding_cpu() {
+            next = next.min(self.dma.vram.next_tick_at);
         }
         if let Some((timing, effect_taken)) = self.cpu.granted() {
             if !effect_taken {
@@ -1351,8 +1558,13 @@ impl Machine {
 
     fn hold_audio(&mut self, at: u64, clock_held: bool) {
         if at > self.mixer.at {
-            self.mixer
-                .hold(at, self.apu.current_stems([0; 2]), clock_held);
+            let always_connected = self.profile().is_color();
+            self.mixer.hold(
+                at,
+                self.apu.current_stems([0; 2]),
+                clock_held,
+                always_connected,
+            );
         }
     }
 
@@ -1370,7 +1582,7 @@ impl Machine {
         } else if !tap_before && self.apu_div_level() {
             self.apu.div_apu_rising_edge();
         }
-        let native_cgb = false;
+        let native_cgb = self.is_native_cgb();
         let sio_fall = if self.serial.fast_clock(native_cgb) {
             edges.serial_fast_fall
         } else {
@@ -1427,8 +1639,13 @@ impl Machine {
         board::seed_mem_block(seed, profile, RamRegion::Oam, &mut self.oam);
         self.cart.reset();
 
-        let (cpu, mut board, mut ppu, timer, joypad, serial, dma) =
-            init_subsystems(profile, seed, &self.boot, self.cart.config());
+        let (cpu, mut board, mut ppu, timer, joypad, serial, dma) = init_subsystems(
+            profile,
+            seed,
+            &self.boot,
+            self.cart.config(),
+            self.cart.rom(),
+        );
         board.events = events;
         board.frame_start = frame_start;
         board.frame_deadline = frame_deadline;
@@ -1473,6 +1690,9 @@ impl Machine {
         if matches!(self.cpu.dormant(), Some(Dormant::Halted)) && self.board.halt_sample_at == at {
             let _ = self.cpu.sample_dormant(self.cpu_inputs());
             self.board.halt_sample_at = u64::MAX;
+            if self.cpu.dormant().is_none() {
+                self.check_hdma_halt_wake();
+            }
         }
 
         // Complete an in-flight M-cycle ending at `at`, sampling IRQ lines updated by steps 0–6.
@@ -1481,12 +1701,16 @@ impl Machine {
             if timing.end != at {
                 return;
             }
+            let was_halted = matches!(self.cpu.dormant(), Some(Dormant::Halted));
             let seq = self.cpu.proposal().expect("granted proposal").seq;
             let completion = self
                 .cpu
                 .complete(seq, at, self.cpu_inputs())
                 .expect("complete granted SM83 M-cycle");
             self.apply_cpu_completion(completion, at);
+            if !was_halted && matches!(self.cpu.dormant(), Some(Dormant::Halted)) {
+                self.dma.vram.halt_entered_in_mode0 = self.ppu.in_hdma_hblank();
+            }
             completed_at = Some(at);
             let is_dormant = self.cpu.dormant().is_some();
             self.dma.end_m_cycle(is_dormant);
@@ -1495,6 +1719,14 @@ impl Machine {
             }
         } else if self.board.cpu_next_at != at {
             return;
+        }
+
+        if self.board.speed_switch_until != 0 {
+            if at < self.board.speed_switch_until {
+                self.board.cpu_next_at = self.board.speed_switch_until;
+                return;
+            }
+            self.board.speed_switch_until = 0;
         }
 
         // Handle HALT polling cycle boundary.
@@ -1507,6 +1739,7 @@ impl Machine {
                     self.board.halt_sample_at = u64::MAX;
                     return;
                 }
+                self.check_hdma_halt_wake();
             } else {
                 self.board.halt_sample_at =
                     at.saturating_add(u64::from(offset) * self.board.cpu_t_ticks());
@@ -1521,10 +1754,34 @@ impl Machine {
             return;
         }
 
+        // VRAM DMA (GDMA / granted HDMA) holds the CPU globally until the burst finishes.
+        if self.dma.vram.holding_cpu() {
+            self.board.cpu_next_at = u64::MAX;
+            return;
+        }
+        if matches!(self.dma.vram.phase, VramDmaPhase::PendingStart) {
+            self.dma.vram.begin_burst(at, self.ppu.cgb.vbk);
+            self.board.cpu_next_at = u64::MAX;
+            return;
+        }
+
         let Some(proposal) = self.cpu.proposal() else {
             return;
         };
         self.grant_cpu_cycle(exec, proposal, at, completed_at);
+    }
+
+    fn check_hdma_halt_wake(&mut self) {
+        let entered_in_mode0 = core::mem::take(&mut self.dma.vram.halt_entered_in_mode0);
+        if !entered_in_mode0
+            && self.dma.vram.hdma_armed
+            && matches!(self.dma.vram.phase, VramDmaPhase::Idle)
+            && self.ppu.in_hdma_hblank()
+            && !self.dma.vram.hblank_used_on_line
+        {
+            self.dma.vram.request_hblank_block();
+            self.dma.vram.hblank_used_on_line = true;
+        }
     }
 
     fn grant_cpu_cycle<X: Exec>(
@@ -1604,15 +1861,27 @@ impl Machine {
                 self.board.halt_sample_at = u64::MAX;
                 self.board.next_div_tick_at = u64::MAX;
             }
-            Completion::SpeedSwitch { .. } => {
+            Completion::SpeedSwitch { pause_cpu_ticks } => {
                 if self.profile().is_color() {
                     let tap_before = self.apu_div_level();
                     let edges = self.timer.reset_for_speed_switch(self.board.double_speed);
                     self.apply_divider_edges(edges, tap_before);
                     self.board.double_speed = !self.board.double_speed;
+                    self.ppu.cgb.double_speed = self.board.double_speed;
                     self.apu.set_double_speed(self.board.double_speed);
+                    self.apu.set_div_apu_level(self.apu_div_level());
                     self.board.key1_arm = false;
-                    self.board.next_div_tick_at = at.saturating_add(self.board.cpu_t_ticks());
+                    if pause_cpu_ticks > 0 {
+                        let pause =
+                            u64::from(pause_cpu_ticks).saturating_mul(self.board.cpu_t_ticks());
+                        let resume_at = at.saturating_add(pause);
+                        self.board.speed_switch_until = resume_at;
+                        self.board.cpu_next_at = resume_at;
+                        self.board.next_div_tick_at = resume_at;
+                    } else {
+                        self.board.speed_switch_until = 0;
+                        self.board.next_div_tick_at = at.saturating_add(self.board.cpu_t_ticks());
+                    }
                 }
             }
         }
@@ -1637,12 +1906,29 @@ impl Machine {
 
         // Advance pixel-FIFO PPU dot if due at `at`, routing VRAM/OAM reads through `ppu_access`.
         if self.ppu.lcd_enabled() && self.ppu.next_dot_at == at {
+            if self.ppu.line < 144 && self.ppu.dot == 0 {
+                self.dma.vram.hblank_used_on_line = false;
+            }
+            if self.ppu.at_hdma_hblank_edge()
+                && self.cpu.dormant().is_none()
+                && !self.dma.vram.hblank_used_on_line
+                && self.dma.vram.hdma_armed
+                && matches!(self.dma.vram.phase, VramDmaPhase::Idle)
+            {
+                self.dma.vram.request_hblank_block();
+                self.dma.vram.hblank_used_on_line = true;
+            }
             let bus = BoardPpuBus {
                 strobe: self.arbitration_strobe(),
                 vram: self.vram.bytes(),
                 oam: self.oam.bytes(),
             };
             self.ppu.step_dot(at, &bus, output);
+        }
+
+        // Step active CGB GDMA / HDMA burst if due at `at` (R-PPU §9).
+        if self.dma.vram.holding_cpu() && self.dma.vram.next_tick_at == at {
+            self.step_vram_dma(at);
         }
 
         // Advance DMG/MGB joypad select settling timer if due at `at`.
@@ -1656,6 +1942,90 @@ impl Machine {
                 u64::MAX
             };
         }
+    }
+
+    fn step_vram_dma(&mut self, at: u64) {
+        match self.dma.vram.phase {
+            VramDmaPhase::LeadIn => {
+                self.dma.vram.phase = VramDmaPhase::Payload;
+                self.transfer_vram_dma_byte(at);
+                self.dma.vram.next_tick_at = at.saturating_add(GbTimebase::DOT * 2);
+            }
+            VramDmaPhase::Payload => {
+                if self.dma.vram.burst_blocks_left == 0 {
+                    if self.board.double_speed {
+                        self.finish_vram_dma_burst(at);
+                    } else {
+                        self.dma.vram.phase = VramDmaPhase::Tail;
+                        self.dma.vram.next_tick_at = at.saturating_add(GbTimebase::DOT * 2);
+                    }
+                } else {
+                    self.transfer_vram_dma_byte(at);
+                    self.dma.vram.next_tick_at = at.saturating_add(GbTimebase::DOT * 2);
+                }
+            }
+            VramDmaPhase::Tail => self.finish_vram_dma_burst(at),
+            VramDmaPhase::Idle | VramDmaPhase::PendingStart => {}
+        }
+    }
+
+    fn finish_vram_dma_burst(&mut self, at: u64) {
+        self.dma.vram.phase = VramDmaPhase::Idle;
+        self.dma.vram.next_tick_at = u64::MAX;
+        if self.board.speed_switch_until == 0 || at >= self.board.speed_switch_until {
+            self.board.cpu_next_at = at;
+        }
+    }
+
+    fn transfer_vram_dma_byte(&mut self, at: u64) {
+        let src = self.dma.vram.src;
+        let byte = match src {
+            0x0000..=0x7fff => {
+                if self.board.boot_overlay {
+                    self.boot
+                        .read(self.profile(), src)
+                        .unwrap_or_else(|| self.cart.read_rom(src))
+                } else {
+                    self.cart.read_rom(src)
+                }
+            }
+            0xa000..=0xbfff => self.cart.read_ram(src, self.board.sample_open_bus(at)),
+            0xc000..=0xdfff => self.wram.get(self.wram_offset(src)).unwrap_or(0xff),
+            // Invalid VRAM/high sources use the CPU data-bus latch (R-PPU §9).
+            _ => self.board.sample_open_bus(at),
+        };
+
+        let dst_addr = 0x8000 | (self.dma.vram.dst & 0x1fff);
+        let bank = self.dma.vram.latched_vbk & 1;
+        if self.ppu.vram_write_open() {
+            let off = self.vram_offset(bank, dst_addr);
+            let written = self.vram.set(off, byte);
+            debug_assert!(written, "VRAM DMA write in bounds");
+        } else {
+            let allow_write = self.board.double_speed
+                || matches!(self.profile(), GbProfile::CgbE | GbProfile::Agb);
+            if allow_write {
+                let eff_addr = if self.ppu.physical_mode() == 3 {
+                    0x8000 | ((dst_addr & self.ppu.mode3.last_pattern_addr) & 0x1fff)
+                } else {
+                    dst_addr
+                };
+                let off0 = self.vram_offset(bank, eff_addr);
+                let off1 = self.vram_offset(bank ^ 1, eff_addr);
+                let _ = self.vram.set(off0, byte);
+                let _ = self.vram.set(off1, byte);
+            }
+        }
+
+        if self.dma.transferring
+            && (self.board.double_speed || (self.dma.vram.byte_in_block & 1) == 1)
+        {
+            if let Some(oam_idx) = self.dma.advance_during_vram_dma() {
+                let _ = self.oam.set(usize::from(oam_idx), byte);
+            }
+        }
+
+        let _ = self.dma.vram.advance_byte();
     }
 
     fn step_cpu_strobe<X: Exec>(
@@ -1805,10 +2175,11 @@ impl Machine {
             }
             0x8000..=0x9fff => {
                 let eff = self.ppu.alias_cpu_vram_read(addr);
-                self.vram.get(usize::from(eff & 0x1fff)).unwrap_or(0xff)
+                let off = self.vram_offset(self.ppu.cgb.vbk, eff);
+                self.vram.get(off).unwrap_or(0xff)
             }
             0xa000..=0xbfff => self.cart.read_ram(addr, self.board.sample_open_bus(at)),
-            0xc000..=0xdfff => self.wram.get(usize::from(addr & 0x1fff)).unwrap_or(0xff),
+            0xc000..=0xdfff => self.wram.get(self.wram_offset(addr)).unwrap_or(0xff),
             _ => 0xff,
         }
     }
@@ -1827,7 +2198,8 @@ impl Machine {
             }
             0x8000..=0x9fff => {
                 let eff = self.ppu.alias_cpu_vram_read(addr);
-                self.vram.get(usize::from(eff & 0x1fff)).unwrap_or(0xff)
+                let off = self.vram_offset(self.ppu.cgb.vbk, eff);
+                self.vram.get(off).unwrap_or(0xff)
             }
             0xa000..=0xbfff => {
                 let open = self.board.sample_open_bus(at);
@@ -1839,13 +2211,13 @@ impl Machine {
                 }
             }
             0xc000..=0xfdff => {
-                let byte = self.wram.get(usize::from(addr & 0x1fff)).unwrap_or(0xff);
+                let off = self.wram_offset(addr);
+                let byte = self.wram.get(off).unwrap_or(0xff);
                 self.board.drive_data_bus(byte, at);
                 byte
             }
             0xfe00..=0xfe9f => self.oam.get(usize::from(addr - 0xfe00)).unwrap_or(0xff),
-            // Prohibited $FEA0–$FEFF: $00 when unblocked on monochrome profiles (R-SYS quirk 1).
-            0xfea0..=0xfeff => 0x00,
+            0xfea0..=0xfeff => self.board.read_extra_oam(self.profile(), addr),
             0xff10..=0xff3f | 0xff76..=0xff77 => {
                 let context = self.apu_bus_context(addr);
                 self.apu.read_gb_reg(context.address_bus_low, context)
@@ -1867,7 +2239,8 @@ impl Machine {
                 self.cart.write_rom(addr, value);
             }
             0x8000..=0x9fff => {
-                let written = self.vram.set(usize::from(addr & 0x1fff), value);
+                let off = self.vram_offset(self.ppu.cgb.vbk, addr);
+                let written = self.vram.set(off, value);
                 debug_assert!(written, "VRAM write in bounds");
             }
             0xa000..=0xbfff => {
@@ -1876,14 +2249,15 @@ impl Machine {
             }
             0xc000..=0xfdff => {
                 self.board.drive_data_bus(value, at);
-                let written = self.wram.set(usize::from(addr & 0x1fff), value);
+                let off = self.wram_offset(addr);
+                let written = self.wram.set(off, value);
                 debug_assert!(written, "WRAM/echo write in bounds");
             }
             0xfe00..=0xfe9f => {
                 let written = self.oam.set(usize::from(addr - 0xfe00), value);
                 debug_assert!(written, "OAM write in bounds");
             }
-            0xfea0..=0xfeff => {}
+            0xfea0..=0xfeff => self.board.write_extra_oam(self.profile(), addr, value),
             0xff00..=0xff7f => self.write_io(addr, value, at, output),
             0xff80..=0xfffe => {
                 let written = self.hram.set(usize::from(addr - 0xff80), value);
@@ -1902,10 +2276,12 @@ impl Machine {
     }
 
     fn read_io(&self, addr: u16) -> u8 {
+        let native = self.is_native_cgb();
+        let color = self.profile().is_color();
         match addr {
             0xff00 => self.joypad.read_p1(),
             0xff01 => self.serial.read_sb(),
-            0xff02 => self.serial.read_sc(false),
+            0xff02 => self.serial.read_sc(native),
             0xff04 => self.timer.read_div(),
             0xff05 => self.timer.read_tima(),
             0xff06 => self.timer.read_tma(),
@@ -1924,12 +2300,28 @@ impl Machine {
             0xff49 => self.ppu.obp1,
             0xff4a => self.ppu.wy,
             0xff4b => self.ppu.wx,
+            0xff4d => self.board.read_key1(self.profile(), native),
+            0xff4f => self.ppu.read_vbk(),
             0xff50 => self.board.read_ff50(),
+            0xff55 if native => self.dma.vram.read_ff55(),
+            0xff56 => self.board.read_rp(self.profile(), native),
+            0xff68 => self.ppu.read_bcps(),
+            0xff69 => self.ppu.read_bcpd(),
+            0xff6a => self.ppu.read_ocps(),
+            0xff6b => self.ppu.read_ocpd(),
+            0xff6c => self.ppu.read_opri(),
+            0xff70 => self.board.read_svbk(self.profile(), native),
+            0xff72 if color => self.board.ff72,
+            0xff73 if color => self.board.ff73,
+            0xff74 if native => self.board.ff74,
+            0xff75 if color => 0x8f | (self.board.ff75 & 0x70),
             _ => 0xff,
         }
     }
 
     fn write_io(&mut self, addr: u16, value: u8, at: u64, output: &mut impl FrameSink) {
+        let native = self.is_native_cgb();
+        let color = self.profile().is_color();
         match addr {
             0xff00 => {
                 if self.joypad.write_p1(value, self.profile()) {
@@ -1943,7 +2335,7 @@ impl Machine {
             }
             0xff01 => self.serial.write_sb(value),
             0xff02 => {
-                if self.serial.write_sc(value, false) {
+                if self.serial.write_sc(value, native) {
                     self.board.if_reg |= 0x08;
                 }
             }
@@ -1958,11 +2350,19 @@ impl Machine {
                     .write_gb_reg(context.address_bus_low, value, context);
             }
             0xff40 => {
+                let was_in_hblank = self.ppu.in_hdma_hblank();
                 if let Some(turned_on) = self.ppu.write_lcdc(value, at, output) {
                     if turned_on {
                         self.board.lcd_off_at = None;
                     } else {
                         self.board.lcd_off_at = Some(at);
+                        if !was_in_hblank
+                            && self.dma.vram.hdma_armed
+                            && matches!(self.dma.vram.phase, VramDmaPhase::Idle)
+                            && self.cpu.dormant().is_none()
+                        {
+                            self.dma.vram.request_hblank_block();
+                        }
                     }
                 }
             }
@@ -1976,11 +2376,35 @@ impl Machine {
             0xff49 => self.ppu.write_obp1(value),
             0xff4a => self.ppu.write_wy(value),
             0xff4b => self.ppu.write_wx(value),
+            0xff4c => self.ppu.write_key0(value),
+            0xff4d => self.board.write_key1(self.profile(), native, value),
+            0xff4f => self.ppu.write_vbk(value),
             0xff50 => {
                 if (value & 0x01) != 0 {
                     self.board.boot_overlay = false;
+                    self.ppu.lock_boot();
                 }
             }
+            0xff51 if native => self.dma.vram.write_hdma1(value),
+            0xff52 if native => self.dma.vram.write_hdma2(value),
+            0xff53 if native => self.dma.vram.write_hdma3(value),
+            0xff54 if native => self.dma.vram.write_hdma4(value),
+            0xff55 if native => {
+                let lcd_on = self.ppu.lcd_enabled();
+                let in_hb = self.ppu.in_hdma_hblank();
+                self.dma.vram.write_hdma5(value, lcd_on, in_hb);
+            }
+            0xff56 => self.board.write_rp(self.profile(), value),
+            0xff68 => self.ppu.write_bcps(value),
+            0xff69 => self.ppu.write_bcpd(value),
+            0xff6a => self.ppu.write_ocps(value),
+            0xff6b => self.ppu.write_ocpd(value),
+            0xff6c => self.ppu.write_opri(value),
+            0xff70 => self.board.write_svbk(self.profile(), native, value),
+            0xff72 if color => self.board.ff72 = value,
+            0xff73 if color => self.board.ff73 = value,
+            0xff74 if color => self.board.ff74 = value,
+            0xff75 if color => self.board.ff75 = value & 0x70,
             _ => {}
         }
     }
@@ -1998,12 +2422,13 @@ impl Machine {
             }
             0x8000..=0x9fff => {
                 let eff = self.ppu.alias_cpu_vram_read(addr);
-                self.vram.get(usize::from(eff & 0x1fff)).unwrap_or(0xff)
+                let off = self.vram_offset(self.ppu.cgb.vbk, eff);
+                self.vram.get(off).unwrap_or(0xff)
             }
             0xa000..=0xbfff => self.cart.read_ram(addr, self.board.sample_open_bus(at)),
-            0xc000..=0xfdff => self.wram.get(usize::from(addr & 0x1fff)).unwrap_or(0xff),
+            0xc000..=0xfdff => self.wram.get(self.wram_offset(addr)).unwrap_or(0xff),
             0xfe00..=0xfe9f => self.oam.get(usize::from(addr - 0xfe00)).unwrap_or(0xff),
-            0xfea0..=0xfeff => 0x00,
+            0xfea0..=0xfeff => self.board.read_extra_oam(self.profile(), addr),
             0xff00..=0xff7f => self.read_io(addr),
             0xff80..=0xfffe => self.hram.get(usize::from(addr - 0xff80)).unwrap_or(0xff),
             0xffff => self.board.ie_reg,

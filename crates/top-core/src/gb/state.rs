@@ -24,7 +24,8 @@ use super::{
     timer::GbTimerState,
 };
 
-pub(super) const POLICY: &[u8] = b"GB/SM83/DMG-MGB/tie-v1/frame-cut-3/ppu-v1/cart-tier1-v1/apu-v1";
+pub(super) const POLICY: &[u8] =
+    b"GB/SM83/DMG-MGB-CGB-AGB/tie-v1/frame-cut-3/ppu-v2/cart-tier1-v1/apu-v1/cgb-v1";
 
 pub(super) const BOARD_PATH: [u8; 4] = [0, 0, 0, 0];
 pub(super) const CPU_PATH: [u8; 4] = [1, 0, 0, 0];
@@ -47,8 +48,9 @@ pub(super) const SIO_CHUNK: [u8; 4] = GbSerialState::CHUNK;
 pub(super) const DMA_CHUNK: [u8; 4] = GbDmaState::CHUNK;
 pub(super) const CART_CHUNK: [u8; 4] = GbCart::CHUNK;
 
-pub(super) const BEHAVIOUR_EPOCH: u32 = 2;
+pub(super) const BEHAVIOUR_EPOCH: u32 = 3;
 const CHUNK_VERSION: u16 = 1;
+const BOARD_VERSION: u16 = 2;
 const MIXER_CHUNK: [u8; 4] = *b"GBMX";
 
 /// Immutable machine parameters bound into `Stateful::Config`.
@@ -134,14 +136,20 @@ impl GbMixer {
         self.boundary.saturating_add(u64::from(interval))
     }
 
-    pub(super) fn hold(&mut self, to: u64, stems: PsgStems, clock_held: bool) {
+    pub(super) fn hold(
+        &mut self,
+        to: u64,
+        stems: PsgStems,
+        clock_held: bool,
+        always_connected: bool,
+    ) {
         let ticks = to - self.at;
         let elapsed = i64::try_from(ticks).unwrap_or(0);
         self.at = to;
         if clock_held {
             self.next_step = self.next_step.saturating_add(ticks);
         }
-        self.connected |= stems.dac_enabled != 0;
+        self.connected |= always_connected || stems.dac_enabled != 0;
         for (area, frame) in self
             .areas
             .iter_mut()
@@ -289,7 +297,7 @@ impl Stateful for Machine {
     type Scalars = GbScalars;
     type Config = GbParameters;
     const CHUNK: [u8; 4] = BOARD_CHUNK;
-    const VERSION: u16 = CHUNK_VERSION;
+    const VERSION: u16 = BOARD_VERSION;
 
     fn config(&self) -> &GbParameters {
         &self.parameters
@@ -313,16 +321,16 @@ impl Stateful for Machine {
     }
 
     fn describe_instances<W: Put>(w: &mut W) {
-        describe::<GbBoardState, _>(w, BOARD_PATH, BOARD_CHUNK);
-        describe::<top_sm83::Snapshot, _>(w, CPU_PATH, CPU_CHUNK);
-        describe::<GbPpu, _>(w, PPU_PATH, PPU_CHUNK);
-        describe::<GbTimerState, _>(w, TIMER_PATH, TIMER_CHUNK);
-        describe::<GbJoypadState, _>(w, JOY_PATH, JOY_CHUNK);
-        describe::<GbSerialState, _>(w, SIO_PATH, SIO_CHUNK);
-        describe::<GbDmaState, _>(w, DMA_PATH, DMA_CHUNK);
-        describe::<GbCartScalars, _>(w, CART_PATH, CART_CHUNK);
+        describe::<GbBoardState, _>(w, BOARD_PATH, BOARD_CHUNK, BOARD_VERSION);
+        describe::<top_sm83::Snapshot, _>(w, CPU_PATH, CPU_CHUNK, Sm83::VERSION);
+        describe::<GbPpu, _>(w, PPU_PATH, PPU_CHUNK, GbPpu::VERSION);
+        describe::<GbTimerState, _>(w, TIMER_PATH, TIMER_CHUNK, GbTimerState::VERSION);
+        describe::<GbJoypadState, _>(w, JOY_PATH, JOY_CHUNK, GbJoypadState::VERSION);
+        describe::<GbSerialState, _>(w, SIO_PATH, SIO_CHUNK, GbSerialState::VERSION);
+        describe::<GbDmaState, _>(w, DMA_PATH, DMA_CHUNK, GbDmaState::VERSION);
+        describe::<GbCartScalars, _>(w, CART_PATH, CART_CHUNK, GbCart::VERSION);
         top_state::describe_instance::<Apu, _>(APU_PATH, w);
-        describe::<GbMixer, _>(w, MIXER_PATH, MIXER_CHUNK);
+        describe::<GbMixer, _>(w, MIXER_PATH, MIXER_CHUNK, CHUNK_VERSION);
     }
 
     fn scalar_instances<F: FnMut([u8; 4], [u8; 4], u64)>(s: &GbScalars, mut f: F) {
@@ -357,6 +365,12 @@ impl Stateful for Machine {
             return Err(StateError::InvalidScalar);
         }
 
+        if s.board.double_speed != s.ppu.cgb.double_speed
+            || (params.profile.is_color() && s.board.boot_overlay == s.ppu.cgb.boot_locked)
+            || (params.profile.is_monochrome() && s.dma.vram.is_active())
+        {
+            return Err(StateError::InvalidScalar);
+        }
         if matches!(params.boot_class, BootClass::DeterministicHandover) && s.board.boot_overlay {
             return Err(StateError::InvalidScalar);
         }
@@ -390,6 +404,22 @@ impl Stateful for Machine {
 
         let mut cpu = Sm83::new(params.profile.sm83_model(), Registers::default());
         cpu.restore(&s.cpu)?;
+        if s.dma.vram.holding_cpu()
+            && (s.dma.vram.next_tick_at < at
+                || s.dma.vram.next_tick_at >= GbTimebase::HORIZON
+                || cpu.granted().is_some()
+                || s.board.cpu_next_at != u64::MAX)
+        {
+            return Err(StateError::InvalidScalar);
+        }
+        if s.board.speed_switch_until != 0
+            && at < s.board.speed_switch_until
+            && (cpu.granted().is_some()
+                || s.board.cpu_next_at != s.board.speed_switch_until
+                || s.board.next_div_tick_at != s.board.speed_switch_until)
+        {
+            return Err(StateError::InvalidScalar);
+        }
         if let Some((timing, effect_taken)) = cpu.granted() {
             if at < timing.start || at > timing.end || s.board.cpu_next_at != timing.end {
                 return Err(StateError::InvalidScalar);
@@ -438,10 +468,10 @@ impl Stateful for Machine {
     }
 }
 
-fn describe<T: Pod, W: Put>(w: &mut W, path: [u8; 4], tag: [u8; 4]) {
+fn describe<T: Pod, W: Put>(w: &mut W, path: [u8; 4], tag: [u8; 4], version: u16) {
     w.put(&path);
     w.put(&tag);
-    CHUNK_VERSION.put(w);
+    version.put(w);
     T::describe(w);
 }
 
@@ -451,16 +481,34 @@ fn hash<T: Pod>(f: &mut impl FnMut([u8; 4], [u8; 4], u64), path: [u8; 4], tag: [
 
 impl FileMachine for Machine {
     fn visit<V: Visitor>(s: &mut GbScalars, v: &mut V) -> Result<(), Error> {
-        visit(v, BOARD_PATH, BOARD_CHUNK, &mut s.board)?;
-        visit(v, CPU_PATH, CPU_CHUNK, &mut s.cpu)?;
-        visit(v, PPU_PATH, PPU_CHUNK, &mut s.ppu)?;
-        visit(v, TIMER_PATH, TIMER_CHUNK, &mut s.timer)?;
-        visit(v, JOY_PATH, JOY_CHUNK, &mut s.joypad)?;
-        visit(v, SIO_PATH, SIO_CHUNK, &mut s.serial)?;
-        visit(v, DMA_PATH, DMA_CHUNK, &mut s.dma)?;
-        visit(v, CART_PATH, CART_CHUNK, &mut s.cart)?;
-        visit(v, APU_PATH, Apu::CHUNK, &mut s.apu)?;
-        visit(v, MIXER_PATH, MIXER_CHUNK, &mut s.mixer)
+        visit(v, BOARD_PATH, BOARD_CHUNK, BOARD_VERSION, &mut s.board)?;
+        visit(v, CPU_PATH, CPU_CHUNK, Sm83::VERSION, &mut s.cpu)?;
+        visit(v, PPU_PATH, PPU_CHUNK, GbPpu::VERSION, &mut s.ppu)?;
+        visit(
+            v,
+            TIMER_PATH,
+            TIMER_CHUNK,
+            GbTimerState::VERSION,
+            &mut s.timer,
+        )?;
+        visit(
+            v,
+            JOY_PATH,
+            JOY_CHUNK,
+            GbJoypadState::VERSION,
+            &mut s.joypad,
+        )?;
+        visit(
+            v,
+            SIO_PATH,
+            SIO_CHUNK,
+            GbSerialState::VERSION,
+            &mut s.serial,
+        )?;
+        visit(v, DMA_PATH, DMA_CHUNK, GbDmaState::VERSION, &mut s.dma)?;
+        visit(v, CART_PATH, CART_CHUNK, GbCart::VERSION, &mut s.cart)?;
+        visit(v, APU_PATH, Apu::CHUNK, Apu::VERSION, &mut s.apu)?;
+        visit(v, MIXER_PATH, MIXER_CHUNK, CHUNK_VERSION, &mut s.mixer)
     }
 }
 
@@ -468,13 +516,14 @@ fn visit<T: Pod, V: Visitor>(
     v: &mut V,
     path: [u8; 4],
     tag: [u8; 4],
+    version: u16,
     value: &mut T,
 ) -> Result<(), Error> {
     v.instance(
         path,
         &Schema {
             tag,
-            version: CHUNK_VERSION,
+            version,
             previous: None,
         },
         value,
