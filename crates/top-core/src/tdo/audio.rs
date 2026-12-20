@@ -42,6 +42,7 @@ const Q15_MASK: i64 = (1 << 15) - 1;
 const MIN_XACLK_DIVIDER: u64 = 8;
 const MAX_XACLK_DIVIDER: u64 = 8 * 16 * 256;
 
+#[allow(clippy::cast_lossless, reason = "const integer widening")]
 const _: () = assert!(FIR_PHASES == RESAMPLER_DEN as usize);
 
 /// Canonical 3DO audio resampler and fixed-25 MHz DSPP clock continuation

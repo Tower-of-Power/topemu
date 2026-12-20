@@ -42,7 +42,7 @@ const DSPP_OVERRUN: &[u16] = &[0x8000, 0x8400];
 const DSPP_CONST_DAC: &[u16] = &[0x9BFE, 0xE200, 0x9BFF, 0xFE00, 0x8380];
 
 // Big-endian ARMv3 ROM assembled with `/usr/bin/llvm-mc --triple=armeb-none-eabi`.
-// Uploads a 13-word DSPP program (assembled via `tools/dspp_asm.py`) to DSPPN32,
+// Uploads a 13-word DSPP program plus sleep padding (14 words total) (assembled via `tools/dspp_asm.py`) to DSPPN32,
 // primes DRAM 0x0400 with 12 PCM samples, arms looping EI0 + EOD EO0 DMA, enables
 // 44.1 kHz AUDOUT (0xC002_0F0F), and starts DSPP via DSPPGW.
 const ROM_END_TO_END_AUDIO: &[(u32, u32)] = &[

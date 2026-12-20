@@ -110,7 +110,7 @@ impl Clio {
         self.state.dma_mode
     }
 
-    /// Reports whether EI channel `channel` (`0..13`) uses `EOL` (`mode = 1`)
+    /// Reports whether EI channel `channel` (`0..=12`) uses `EOL` (`mode = 1`)
     /// rather than `EOD + empty FIFO` (`mode = 0`) for `DRDINT`.
     #[allow(clippy::cast_lossless, reason = "const fn integer widening")]
     #[must_use]
