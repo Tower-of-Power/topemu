@@ -325,6 +325,7 @@ pub struct Resolved<'a> {
     board: BoardProfile,
     rotation: Rotation,
     model: Option<Model>,
+    required_model: Option<Model>,
     custom: Option<u8>,
     warnings: Vec<Warning>,
     catalogue: Option<CatalogueEntry>,
@@ -383,6 +384,12 @@ impl<'a> Resolved<'a> {
     #[must_use]
     pub const fn model(&self) -> Option<Model> {
         self.model
+    }
+
+    /// Model restriction carried by the media, before applying user overrides.
+    #[must_use]
+    pub const fn required_model(&self) -> Option<Model> {
+        self.required_model
     }
 
     /// The LNX2 custom header byte, when present.
@@ -647,6 +654,7 @@ fn finish_resolution<'a>(
         },
         rotation: options.rotation.unwrap_or(rotation),
         model: options.model.or(model),
+        required_model: model,
         custom,
         warnings,
         catalogue: fact,

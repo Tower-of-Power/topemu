@@ -16,10 +16,11 @@ use top_session::DebugSession;
 #[path = "../../../crates/top-core/tests/support/mod.rs"]
 mod fixture;
 mod gb;
+mod lynx;
 mod ngp;
 mod snes;
 
-const USAGE: &str = "top-bench [idle|dual|gb|ngp|ngpc|snes-light-lorom|snes-hdma-heavy|snes-sa1|snes-superfx|SHA1] [--warmup FIELDS] [--fields FIELDS] [--json FILE] [--compare BASELINE] [--threshold PERCENT] [--wall-only] [--exhaustive]\nSNES options: --snes-export FILE, --snes-hold";
+const USAGE: &str = "top-bench [idle|dual|gb|lynx|ngp|ngpc|snes-light-lorom|snes-hdma-heavy|snes-sa1|snes-superfx|SHA1] [--warmup FIELDS] [--fields FIELDS] [--json FILE] [--compare BASELINE] [--threshold PERCENT] [--wall-only] [--exhaustive]\nSNES options: --snes-export FILE, --snes-hold";
 struct Options {
     workload: String,
     warmup: u32,
@@ -342,6 +343,8 @@ fn run() -> Result<(), String> {
     let cpu = None;
     if opts.workload == "gb" {
         gb::run(&opts, cpu)
+    } else if opts.workload == "lynx" {
+        lynx::run(&opts, cpu)
     } else if ngp::is_workload(&opts.workload) {
         ngp::run(&opts, cpu)
     } else {
