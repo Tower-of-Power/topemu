@@ -665,3 +665,22 @@
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
+
+mod alu;
+mod device;
+mod fifo;
+mod memory;
+mod pipeline;
+mod state;
+
+#[cfg(test)]
+mod tests;
+
+pub use device::{Dspp, Frame, TickEvents};
+pub use fifo::{DAC_CHANNELS, EI_CHANNELS, EO_CHANNELS, FIFO_DEPTH};
+pub use state::{DsppState, PipelineState};
+
+/// Savestate chunk tag.
+pub const CHUNK: [u8; 4] = *b"DSPP";
+/// Savestate chunk version.
+pub const VERSION: u16 = 1;

@@ -58,6 +58,10 @@ pub use cart::{
     CartError, CartFeatures, CartInspect, DurableExtra, DurableImport, DurableSnapshot, GbCart,
     GbCartConfig, GbCartScalars, GbMapperKind, MapperKind, RtcSnapshot, SramImport,
     UnsupportedMapper,
+    camera::{
+        CameraRegs, FRAME_HEIGHT as GB_CAMERA_HEIGHT, FRAME_PIXELS as GB_CAMERA_PIXELS,
+        FRAME_WIDTH as GB_CAMERA_WIDTH,
+    },
 };
 pub use joypad::{GbJoypadState, gb_buttons};
 pub use ppu_shell::{
@@ -530,6 +534,13 @@ impl System<Gb> {
     /// Consume the pending cartridge speaker tone selection.
     pub fn gb_take_cart_tone(&mut self) -> Option<u8> {
         self.machine.sys.cart.take_tone()
+    }
+
+    /// Supply the latest canonical `128 × 112` `L8` sensor frame for a Pocket
+    /// Camera cartridge. Buffered as the host preview image and latched
+    /// atomically at the next `CAPTURE` `0 -> 1` edge.
+    pub fn gb_set_camera_frame(&mut self, frame: &[u8; cart::camera::FRAME_PIXELS]) {
+        self.machine.sys.cart.set_camera_frame(frame);
     }
 
     /// Seed mapper-specific persistent storage at the initial machine cut.
