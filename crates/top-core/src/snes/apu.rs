@@ -22,11 +22,15 @@
 //! [2] `crates/top-sdsp/src/lib.rs` §1 (DSP schedule).
 //! [3] `crates/top-spc700/src/lib.rs` §§2–5 (SMP timing and interconnect).
 
-use super::audio::AudioClock;
+use super::{
+    audio::AudioClock,
+    fault_probe::{FaultEvent, FaultProbe},
+};
 use top_audio::SnesMixer;
-use top_sdsp::{Dsp, SampleStems};
+use top_sdsp::{Aram, Dsp, SampleStems};
 use top_spc700::{Access, Cycle, DspPort, RamDisable, Smp, SmpState};
 use top_state::{MemBlock, MemClass, MemId, pod_struct};
+use top_time::Time;
 
 const SLOT_TICKS: u64 = 12;
 const WINDOW_TICKS: u64 = 24;
@@ -113,12 +117,22 @@ impl Apu {
         &mut self,
         phase: &mut ApuPhase,
         edge: u64,
+        faults: Option<&mut FaultProbe>,
     ) -> (Option<SampleStems>, Option<Cycle>, bool) {
         let elapsed = edge - phase.origin;
         if elapsed == 0 || elapsed % SLOT_TICKS != 0 {
             return (None, None, false);
         }
-        self.dsp.tick_aram_slot(self.smp.storage_mut());
+        let ram = self.smp.storage_mut();
+        if let Some(probe) = faults {
+            self.dsp.tick_aram_slot(&mut ObservedAram {
+                ram,
+                at: Time::snes_apu(edge),
+                events: &mut probe.events,
+            });
+        } else {
+            self.dsp.tick_aram_slot(ram);
+        }
         let sample = self.dsp.take_sample();
         if let Some(stems) = sample {
             phase.stems = stems;
@@ -145,6 +159,28 @@ impl Apu {
         {
             phase.sampled_port = Some(self.peek(address));
         }
+    }
+}
+
+// The DSP's only ARAM writes are its scheduled echo bytes. Capture the
+// physical stores, including same-value writes and wrapping destinations.
+struct ObservedAram<'a> {
+    ram: &'a mut MemBlock,
+    at: Time,
+    events: &'a mut alloc::vec::Vec<FaultEvent>,
+}
+
+impl Aram for ObservedAram<'_> {
+    fn read_byte(&self, address: u16) -> u8 {
+        self.ram.read_byte(address)
+    }
+
+    fn write_byte(&mut self, address: u16, value: u8) {
+        self.ram.write_byte(address, value);
+        self.events.push(FaultEvent::EchoWrite {
+            at: self.at,
+            address,
+        });
     }
 }
 

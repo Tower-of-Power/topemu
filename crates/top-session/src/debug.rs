@@ -31,6 +31,7 @@ mod ngp_views;
 mod profiler;
 pub(crate) mod snes;
 pub(crate) mod snes_cdl;
+mod snes_faults;
 mod snes_mutation;
 pub(crate) mod snes_stack;
 mod source;

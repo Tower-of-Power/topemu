@@ -124,9 +124,25 @@ pub enum GuestDiagnosticKind {
     /// Cartridge header checksum at `$014D` fails official boot ROM validation
     /// (ADR-0025 §6.1, #838).
     GbBadHeaderChecksum = 32,
+    /// A VRAM data-port write was inhibited outside force blank and VBlank.
+    SnesVramBlocked = 33,
+    /// A high-phase CGRAM write committed the pair at the PPU-selected address.
+    SnesCgramRedirect = 34,
+    /// A contended OAM write landed in the PPU-selected high-table byte.
+    SnesOamRedirect = 35,
+    /// An A/B-bus transfer tried to use WRAM on both sides via WMDATA.
+    SnesWramDmaConflict = 36,
+    /// The selected SNES board exhibited a DMA/HDMA stepping erratum.
+    SnesDmaRevision = 37,
+    /// A manual serial-port read occurred during auto-joypad polling.
+    SnesManualJoyRead = 38,
+    /// A guest read observed volatile storage before initialisation.
+    SnesUninitialised = 39,
+    /// A physical DSP echo write overlapped previously fetched SPC700 code.
+    SnesEchoCodeOverlap = 40,
 }
 
-const _: () = assert!((GuestDiagnosticKind::GbBadHeaderChecksum as u8) < 64);
+const _: () = assert!((GuestDiagnosticKind::SnesEchoCodeOverlap as u8) < 64);
 
 impl GuestDiagnosticKind {
     /// Whether this rule applies to the stand-alone Mega Drive.
@@ -182,6 +198,22 @@ impl GuestDiagnosticKind {
         )
     }
 
+    /// Whether this rule applies to the SNES family.
+    #[must_use]
+    pub const fn is_snes(self) -> bool {
+        matches!(
+            self,
+            Self::SnesVramBlocked
+                | Self::SnesCgramRedirect
+                | Self::SnesOamRedirect
+                | Self::SnesWramDmaConflict
+                | Self::SnesDmaRevision
+                | Self::SnesManualJoyRead
+                | Self::SnesUninitialised
+                | Self::SnesEchoCodeOverlap
+        )
+    }
+
     /// Stable identifier for logs and settings.
     #[must_use]
     pub const fn id(self) -> &'static str {
@@ -219,6 +251,14 @@ impl GuestDiagnosticKind {
             Self::GbUninitialisedRam => "gb-uninitialised-ram",
             Self::GbBankOutOfRange => "gb-bank-out-of-range",
             Self::GbBadHeaderChecksum => "gb-bad-header-checksum",
+            Self::SnesVramBlocked => "snes-vram-blocked",
+            Self::SnesCgramRedirect => "snes-cgram-redirect",
+            Self::SnesOamRedirect => "snes-oam-redirect",
+            Self::SnesWramDmaConflict => "snes-wram-dma-conflict",
+            Self::SnesDmaRevision => "snes-dma-revision",
+            Self::SnesManualJoyRead => "snes-manual-joy-read",
+            Self::SnesUninitialised => "snes-uninitialised",
+            Self::SnesEchoCodeOverlap => "snes-echo-code-overlap",
         }
     }
 
@@ -298,6 +338,24 @@ pub struct GuestDiagnostic {
     pub detail: GuestDetail,
 }
 
+/// SNES engine that generated a physical access.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SnesFaultSource {
+    Cpu,
+    Mdma(u8),
+    Hdma(u8),
+}
+
+impl core::fmt::Display for SnesFaultSource {
+    fn fmt(&self, out: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Cpu => out.write_str("S-CPU"),
+            Self::Mdma(channel) => write!(out, "MDMA channel {channel}"),
+            Self::Hdma(channel) => write!(out, "HDMA channel {channel}"),
+        }
+    }
+}
+
 /// Additional facts captured at the offending bus cycle.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum GuestDetail {
@@ -319,6 +377,26 @@ pub enum GuestDetail {
     DummyCycle,
     /// The bank switch came from an indexed access.
     IndexedCycle,
+    /// Physical byte offset and raster position at a SNES PPU write.
+    SnesPpu {
+        source: SnesFaultSource,
+        v: u16,
+        h: u16,
+        h_clock: u16,
+        requested: u32,
+        actual: Option<u32>,
+    },
+    /// A SNES DMA access, or a revision-specific failure on a named board.
+    SnesDma {
+        source: SnesFaultSource,
+        reverse: bool,
+        board: Option<&'static str>,
+    },
+    /// A volatile memory byte or register used before initialisation.
+    SnesStorage {
+        memory: &'static str,
+        source: SnesFaultSource,
+    },
 }
 
 /// A passive, once-per-kind collector. It holds no emulation state.

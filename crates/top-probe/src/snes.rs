@@ -122,6 +122,10 @@ impl DebugObserver for BusObserver<'_, '_> {
         (self.strobe)(beat);
     }
 
+    fn fault(&mut self, event: top_core::snes::FaultEvent) {
+        self.debugger.fault(event);
+    }
+
     fn apu_cycle(&mut self, at: Time, cycle: SpcCycle) {
         self.debugger.apu_cycle(at, cycle);
     }

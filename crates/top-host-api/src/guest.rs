@@ -9,6 +9,7 @@ use core::fmt::Write;
 
 pub use top_bus::guest::{
     GuestAccess, GuestCause, GuestCpu, GuestDetail, GuestDiagnostic, GuestDiagnosticKind,
+    GuestLatch, SnesFaultSource,
 };
 
 /// The first message, for every player: no jargon.
@@ -159,8 +160,128 @@ pub fn notice(d: &GuestDiagnostic) -> GuestNotice {
         | Kind::MdSoundBusDenied
         | Kind::MdTmssVdpLocked
         | Kind::MdVramCopyWithoutCd4 => return md_notice(d, &format!("${at:06X}")),
+        kind if kind.is_snes() => return snes_notice(d),
         kind if kind.is_gb() => return gb_notice(d, &|address| format!("${address:04X}")),
         _ => return a2600_notice(d, &|address| format!("${address:04X}")),
+    };
+    GuestNotice { title, body }
+}
+
+#[allow(clippy::too_many_lines)] // Keep each diagnostic and its wording together.
+fn snes_notice(d: &GuestDiagnostic) -> GuestNotice {
+    use GuestDiagnosticKind as Kind;
+    let port = d.address;
+    let (title, body) = match (d.kind, d.detail) {
+        (
+            kind,
+            GuestDetail::SnesPpu {
+                source,
+                v,
+                h,
+                h_clock,
+                requested,
+                actual,
+            },
+        ) => {
+            let when = format!(
+                "{source} wrote to ${port:04X} at V={v}, H={h} (master clock {h_clock} on the line)."
+            );
+            match (kind, actual) {
+                (Kind::SnesVramBlocked, _) => (
+                    "SNES VRAM write blocked",
+                    format!(
+                        "{when} Force blank was off before VBlank, so the write to VRAM byte ${requested:04X} was blocked. Move the write to VBlank or force blank."
+                    ),
+                ),
+                (Kind::SnesCgramRedirect, Some(actual)) => (
+                    "SNES CGRAM write redirected",
+                    format!(
+                        "{when} The byte pair requested at CGRAM byte ${requested:03X} landed at CGRAM bytes ${actual:03X}–${:03X}. Move the write outside the palette fetch interval.",
+                        actual + 1
+                    ),
+                ),
+                (Kind::SnesOamRedirect, Some(actual)) => (
+                    "SNES OAM write redirected",
+                    format!(
+                        "{when} The write requested at OAM byte ${requested:03X} landed at OAM high-table byte ${actual:03X}. Move the write to VBlank or force blank."
+                    ),
+                ),
+                _ => ("SNES PPU port access", when),
+            }
+        }
+        (
+            Kind::SnesWramDmaConflict,
+            GuestDetail::SnesDma {
+                source, reverse, ..
+            },
+        ) => {
+            let outcome = if reverse {
+                format!(
+                    "The read from WMDATA ($2180) was suppressed and invalid bus data (modeled as $FF) was written to WRAM at ${port:06X}."
+                )
+            } else {
+                format!(
+                    "The read from WRAM at ${port:06X} completed, but the write to WMDATA ($2180) was suppressed."
+                )
+            };
+            (
+                "SNES DMA uses WRAM on both buses",
+                format!(
+                    "{source} tried to transfer between WRAM and WMDATA. {outcome} WMADD did not advance. Use a CPU copy for WRAM-to-WRAM transfers."
+                ),
+            )
+        }
+        (
+            Kind::SnesDmaRevision,
+            GuestDetail::SnesDma {
+                source,
+                board: Some(board),
+                ..
+            },
+        ) => {
+            if port == 0x420b {
+                (
+                    "S-CPU-A rejected DMA",
+                    format!(
+                        "On {board}, a prior HDMA write to INIDISP ($2100) with BBAD=$00 caused this MDMAEN write to transfer zero bytes and leave DAS unchanged. Use the two-register HDMA workaround with BBAD=$FF."
+                    ),
+                )
+            } else {
+                (
+                    "S-CPU Rev 1 DMA collision",
+                    format!(
+                        "On {board}, the final byte of {source} coincided with the HDMA request and the DMA sequencer latched a CPU halt. Schedule general-purpose DMA away from HDMA request boundaries."
+                    ),
+                )
+            }
+        }
+        (Kind::SnesManualJoyRead, _) => (
+            "SNES manual joypad read during auto-read",
+            format!(
+                "A manual read of ${port:04X} occurred while HVBJOY.0 was set. It clocked the same serial port used by the auto-reader and can shift the remaining result bits. Wait until auto-read finishes before a manual read."
+            ),
+        ),
+        (Kind::SnesUninitialised, GuestDetail::SnesStorage { memory, source }) => (
+            "SNES access to uninitialised storage",
+            format!(
+                "{} used {memory} at ${port:04X} before it was initialised. Initialise that storage before the access.",
+                if d.cpu == GuestCpu::Spc700 {
+                    String::from("SPC700")
+                } else {
+                    format!("{source}")
+                }
+            ),
+        ),
+        (Kind::SnesEchoCodeOverlap, _) => (
+            "Possible SPC700 echo overwrite of code",
+            format!(
+                "An S-DSP echo write reached ARAM byte ${port:04X}, previously fetched as SPC700 code. If this overlap is unintended, move the echo buffer or disable echo writes before they reach the code."
+            ),
+        ),
+        _ => (
+            "SNES guest diagnostic",
+            format!("Observed a guest access at ${port:04X}."),
+        ),
     };
     GuestNotice { title, body }
 }
@@ -572,6 +693,25 @@ pub fn prompt(d: &GuestDiagnostic, context: &PromptContext<'_>) -> String {
             text,
             "\nTopEmu observed this while running my game. {}\n\n\
              Please find the relevant code and show me how to correct it.",
+            notice.body
+        );
+        return text;
+    }
+    if d.kind.is_snes() {
+        let notice = snes_notice(d);
+        let mut text = format!(
+            "I am developing a Super NES game. TopEmu reported {}.\n",
+            notice.title
+        );
+        if let Some(sha1) = context.rom_sha1 {
+            let _ = writeln!(text, "ROM SHA-1: {sha1}");
+        }
+        if let Some(pc) = writer_pc(d) {
+            let _ = writeln!(text, "Instruction: {}.", context.at(d.cpu, pc));
+        }
+        let _ = write!(
+            text,
+            "\n{}\n\nPlease help me verify this observation and adjust the code if needed.",
             notice.body
         );
         return text;
