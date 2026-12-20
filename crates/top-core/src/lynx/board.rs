@@ -321,7 +321,7 @@ struct LinkPins {
     wire_high: bool,
     local_high: bool,
     noexp: bool,
-    master: u8,
+    masters: (u8, u8),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -459,7 +459,7 @@ impl Bus {
     }
 
     fn master(&self) -> u8 {
-        self.link.map_or(0, |pins| pins.master)
+        self.link.map_or(0, |pins| pins.masters.0)
     }
 
     fn lines(&self) -> Lines {
@@ -782,7 +782,7 @@ impl Bus {
     }
 
     fn suzy_transfer<X: Exec>(&mut self, run: &mut Execution<'_, X>, at: u64) {
-        let master = self.master() + SUZY_MASTER;
+        let master = self.link.map_or(SUZY_MASTER, |pins| pins.masters.1);
         let dram = &mut self.dram;
         let row = &mut self.board.row;
         let mut transfer = |run: &mut Execution<'_, X>, access| {
@@ -1259,13 +1259,13 @@ impl Machine {
         at: u64,
         wire_high: bool,
         connected: bool,
-        master: u8,
+        masters: (u8, u8),
     ) -> Option<LcdPixel> {
         self.bus.link = Some(LinkPins {
             wire_high,
             local_high: self.bus.mikey.local_tx_high(),
             noexp: !connected,
-            master,
+            masters,
         });
         let config = self.parameters.config;
         let pixel = match &mut self.cpu {
