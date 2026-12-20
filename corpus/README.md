@@ -8,6 +8,18 @@ Chip oracle tests look under `$TOP_CORPUS_DIR/oracles/`. See the
 [trace format](../docs/specs/ORACLE-TRACE-FORMAT.md), the
 [CPU vector format](../docs/specs/CPU-VECTOR-FORMAT.md) and `corpus/oracles/*.sha256`.
 
+## Atari Lynx test ROMs
+
+The [Lynx hardware test catalogue](../testroms/lynx/README.md#public-hardware-tests)
+lists pinned upstream releases, expected results and hardware evidence. The
+[SHA-1 manifest](testroms/lynx.sha1) identifies the external cartridge images.
+Keep the paths in the manifest under `$TOP_CORPUS_DIR/testroms/lynx/` and verify
+them from the TopEmu checkout. Run this command against the complete set.
+
+```sh
+(cd "$TOP_CORPUS_DIR/testroms/lynx" && sha1sum --strict -c -) < corpus/testroms/lynx.sha1
+```
+
 ## NES test ROMs
 
 The [NES manifest](testroms/nes.sha256) lists third-party test ROMs and the
