@@ -68,7 +68,7 @@ static TABLE: [Armv3Class; 4096] = build_table();
 /// # Panics
 /// The 12-bit index always fits the 4096-entry table.
 #[must_use]
-pub const fn class_of(op: u32) -> Armv3Class {
+pub fn class_of(op: u32) -> Armv3Class {
     TABLE[(((op >> 16) & 0xFF0) | ((op >> 4) & 0xF)) as usize]
 }
 

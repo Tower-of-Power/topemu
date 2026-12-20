@@ -333,7 +333,7 @@ pub struct Arm60State {
     /// Inactive R13/R14 banks in USR, FIQ, IRQ, SVC, ABT, UND order.
     #[id(4)]
     pub bank: [[u32; 2]; 6],
-    /// Inactive copy of R8–R12.
+    /// Inactive copy of R8-R12.
     #[id(5)]
     pub fiq_hi: [u32; 5],
     #[id(6)]
@@ -479,6 +479,9 @@ impl Arm60 {
     }
 
     /// Install an already fetched instruction pair at an instruction boundary.
+    ///
+    /// # Panics
+    /// Never panics; register index 15 is always within `[u32; 16]`.
     #[must_use]
     pub fn seed_pipeline(&mut self, next_fetch: u32, words: [u32; 2]) -> bool {
         if !self.jump_to(next_fetch) {
@@ -546,7 +549,8 @@ impl Arm60 {
         self.s.insn_pc = self.pc(self.s.r[15].wrapping_sub(8));
         self.s.op = self.s.pipe[0];
         if self.config.pins.effective_fetch_addr(self.s.r[15]).is_err() {
-            // Validate the program address before selecting lower-priority traps.
+            // Fetch-side Address Exception (PROG32 = 0, unused on 3DO/ST018; U-1022)
+            // is taken immediately rather than tagged in the pipeline.
             self.s.stage = Stage::Advance;
             return;
         }
