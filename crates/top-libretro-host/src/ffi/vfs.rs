@@ -155,8 +155,8 @@ unsafe extern "C" fn seek(file: *mut abi::VfsFileHandle, offset: i64, origin: c_
             _ => return -1,
         };
         with_file(file, |file| match file.file.seek(from) {
-            Ok(position) if i64::try_from(position).is_ok() => 0,
-            _ => -1,
+            Ok(position) => i64::try_from(position).unwrap_or(-1),
+            Err(_) => -1,
         })
         .unwrap_or(-1)
     })
@@ -236,10 +236,7 @@ unsafe extern "C" fn remove(path: *const c_char) -> c_int {
 unsafe extern "C" fn rename(old: *const c_char, new: *const c_char) -> c_int {
     ffi_boundary(-1, || {
         with_path(old, |_, old| {
-            with_path(new, |_, new| match fs::symlink_metadata(new) {
-                Err(error) if error.kind() == ErrorKind::NotFound => fs::rename(old, new).ok(),
-                _ => None,
-            })
+            with_path(new, |_, new| fs::rename(old, new).ok())
         })
         .map_or(-1, |()| 0)
     })
