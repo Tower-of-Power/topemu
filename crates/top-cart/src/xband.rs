@@ -669,15 +669,39 @@
 
 use super::{
     Beat, Board, Box, CartConfig, CartError, CartScalars, Cartridge, CycleReq, Driven, Image,
-    LinearRom, Mapper, MemClass, Save, Stateful, Time,
+    LinearRom, Mapper, Save, Stateful, Time, xband_asic,
 };
 
-pub(super) const SRAM_BYTES: usize = 0x1_0000;
 /// State instance path for the board fitted to the XBAND slot.
 /// It sorts after `CART` and before the later MD devices in the block walk.
 pub const XBAND_GAME_PATH: [u8; 4] = *b"CGAM";
+
+const PUMP_BASE: u32 = 0x3b_c180;
+
 pub(super) fn selector_write(beat: Beat, req: &CycleReq) -> bool {
     beat.addr == 0x3b_fe02 && beat.low() && req.kind.is_write()
+}
+
+fn pump_register(addr: u32) -> Option<u8> {
+    let offset = addr.checked_sub(PUMP_BASE)?;
+    if offset < u32::from(xband_asic::PUMP_REGISTER_COUNT) * 2 && offset & 1 == 0 {
+        u8::try_from(offset >> 1).ok()
+    } else {
+        None
+    }
+}
+
+pub(super) fn logical_address(asic: xband_asic::State, addr: u32) -> Option<u32> {
+    let (window, offset) = match addr {
+        0..0x08_0000 => (xband_asic::DirectWindow::Low, addr),
+        0x20_0000..0x28_0000 => (xband_asic::DirectWindow::High, addr - 0x20_0000),
+        0x3a_0000..0x3c_0000 => return Some(addr),
+        _ => return None,
+    };
+    Some(match asic.direct_target(window) {
+        xband_asic::DirectTarget::Rom => offset,
+        xband_asic::DirectTarget::Sram => 0x20_0000 + offset,
+    })
 }
 
 impl Board {
@@ -712,8 +736,7 @@ impl Cartridge {
         }
         let mut modem = Self::new(image, board, path)?;
         let game = Self::new(game, game_board, XBAND_GAME_PATH)?;
-        let save = modem.save.as_ref().ok_or(CartError::Board)?;
-        if save.len() != SRAM_BYTES || save.class() != MemClass::Durable {
+        if modem.xband_sram.is_none() {
             return Err(CartError::Board);
         }
         modem.config.xband_offline = offline;
@@ -766,16 +789,22 @@ impl Cartridge {
     /// Whether this completed beat drives one of the offline status bits.
     #[must_use]
     pub fn xband_offline_status(&self, req: &CycleReq) -> bool {
-        self.config.xband_offline
-            && self.selected_xband_game().is_none()
-            && !req.kind.is_write()
-            && Beat::new(req)
-                .is_some_and(|beat| beat.low() && matches!(beat.addr, 0x3b_c196 | 0x3b_c1bc))
+        if self.xband_game.is_none() || req.kind.is_write() {
+            return false;
+        }
+        let asic = self.scalars.mapper.xband_asic();
+        Beat::new(req).is_some_and(|beat| {
+            beat.low()
+                && pump_register(beat.addr)
+                    .and_then(|reg| asic.offline_pump_status(self.config.xband_offline, reg))
+                    .is_some()
+        })
     }
 
     pub(super) fn read_xband(&self, beat: Beat, req: &CycleReq, at: Time) -> Option<Driven> {
         let game = self.xband_game.as_deref()?;
-        if self.scalars.mapper.xband_reset_map() && (0x100..0x200).contains(&beat.addr) {
+        let asic = self.scalars.mapper.xband_asic();
+        if asic.is_reset_map() && (0x100..0x200).contains(&beat.addr) {
             return Some(
                 LinearRom {
                     bytes: &game.rom,
@@ -785,16 +814,161 @@ impl Cartridge {
                 .read(req),
             );
         }
-        if let Some(game) = self.selected_xband_game() {
+        if asic.is_game_selected() {
             return Some(game.read_driven(req, at));
         }
-        let (bits, mask) = match beat.addr {
-            // HACK-0022: the software samples D3 as an initialization gate.
-            0x3b_c1bc if self.config.xband_offline => (0x08, 0x08),
-            // HACK-0022: D7 clear selects the OS's no-line timeout.
-            0x3b_c196 if self.config.xband_offline => (0x00, 0x80),
-            _ => return None,
+        let reg = pump_register(beat.addr)?;
+        let byte = asic.offline_pump_status(self.config.xband_offline, reg)?;
+        Some(Driven::from_word(
+            beat,
+            u16::from(byte.data),
+            u16::from(byte.mask),
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Beat, Mapper, logical_address, pump_register, xband_asic};
+    use crate::mapper::Latches;
+
+    #[test]
+    fn md_pump_register_decode_matches_rockwell_aperture() {
+        assert_eq!(pump_register(0x3b_c17e), None);
+        assert_eq!(pump_register(0x3b_c180), Some(0x00));
+        assert_eq!(pump_register(0x3b_c181), None);
+        assert_eq!(
+            pump_register(0x3b_c196),
+            Some(xband_asic::PUMP_REG_CALL_PROGRESS)
+        );
+        assert_eq!(
+            pump_register(0x3b_c1bc),
+            Some(xband_asic::PUMP_REG_TX_STATUS)
+        );
+        assert_eq!(pump_register(0x3b_c1be), Some(0x1f));
+        assert_eq!(pump_register(0x3b_c1c0), None);
+        assert_eq!(pump_register(0x3b_fe02), None);
+    }
+
+    #[test]
+    fn md_direct_map_exchanges_low_and_high_512k_windows_on_d2() {
+        let reset = xband_asic::State::reset();
+        assert_eq!(logical_address(reset, 0x00_0000), Some(0x00_0000));
+        assert_eq!(logical_address(reset, 0x07_fffe), Some(0x07_fffe));
+        assert_eq!(logical_address(reset, 0x08_0000), None);
+        assert_eq!(logical_address(reset, 0x20_0000), Some(0x20_0000));
+        assert_eq!(logical_address(reset, 0x20_fffe), Some(0x20_fffe));
+        assert_eq!(logical_address(reset, 0x27_fffe), Some(0x27_fffe));
+        assert_eq!(logical_address(reset, 0x28_0000), None);
+        assert_eq!(logical_address(reset, 0x3a_0000), Some(0x3a_0000));
+        assert_eq!(logical_address(reset, 0x3b_fffe), Some(0x3b_fffe));
+        assert_eq!(logical_address(reset, 0x3c_0000), None);
+
+        let mut high = reset;
+        high.set_high_rom(true);
+        assert_eq!(logical_address(high, 0x00_0000), Some(0x20_0000));
+        assert_eq!(logical_address(high, 0x00_fffe), Some(0x20_fffe));
+        assert_eq!(logical_address(high, 0x07_fffe), Some(0x27_fffe));
+        assert_eq!(logical_address(high, 0x20_0000), Some(0x00_0000));
+        assert_eq!(logical_address(high, 0x27_fffe), Some(0x07_fffe));
+        assert_eq!(logical_address(high, 0x3b_fe02), Some(0x3b_fe02));
+        assert_eq!(logical_address(high, 0x08_0000), None);
+    }
+
+    #[test]
+    fn md_selector_trace_preserves_three_states_d2_and_opposite_lane() {
+        let mut latches = Latches::reset();
+        assert!(latches.valid(Mapper::Xband));
+        assert!(latches.xband_asic().is_reset_map());
+        assert!(!latches.xband_game_selected());
+        assert_eq!(latches.control, 0);
+
+        // Opposite-lane (even-byte) write to $3BFE02 must not change selector or D2.
+        let high_only = Beat {
+            addr: 0x3b_fe02,
+            data: 0x0400,
+            mask: 0xff00,
         };
-        Some(Driven::from_word(beat, bits, mask))
+        latches.select_xband_game(high_only);
+        latches.write(Mapper::Xband, high_only);
+        assert!(latches.xband_asic().is_reset_map());
+        assert_eq!(latches.control, 0);
+
+        // Word write $0004 to $3BFE02 (low lane strobed) exchanges banks and leaves reset map.
+        let word_04 = Beat {
+            addr: 0x3b_fe02,
+            data: 0x0004,
+            mask: 0xffff,
+        };
+        latches.select_xband_game(word_04);
+        latches.write(Mapper::Xband, word_04);
+        assert!(latches.valid(Mapper::Xband));
+        assert_eq!(latches.control, 4);
+        assert_eq!(latches.xband_asic().slot(), xband_asic::SlotSelect::Xband);
+        assert!(latches.xband_asic().high_rom());
+
+        // Low-byte write $10 keeps XBAND selected and clears D2.
+        let byte_10 = Beat {
+            addr: 0x3b_fe02,
+            data: 0x0010,
+            mask: 0x00ff,
+        };
+        latches.select_xband_game(byte_10);
+        latches.write(Mapper::Xband, byte_10);
+        assert_eq!(latches.control, 0);
+        assert_eq!(latches.xband_asic().slot(), xband_asic::SlotSelect::Xband);
+
+        // Low-byte write $00 selects the fitted game and clears D2.
+        let byte_00 = Beat {
+            addr: 0x3b_fe02,
+            data: 0x0000,
+            mask: 0x00ff,
+        };
+        latches.select_xband_game(byte_00);
+        latches.write(Mapper::Xband, byte_00);
+        assert!(latches.valid(Mapper::Xband));
+        assert!(latches.xband_game_selected());
+        assert_eq!(latches.control, 0);
+        assert_eq!(
+            latches
+                .xband_asic()
+                .offline_pump_status(true, xband_asic::PUMP_REG_TX_STATUS),
+            None
+        );
+
+        // Low-byte write $04 returns to XBAND with high ROM active.
+        let byte_04 = Beat {
+            addr: 0x3b_fe02,
+            data: 0x0004,
+            mask: 0x00ff,
+        };
+        latches.select_xband_game(byte_04);
+        latches.write(Mapper::Xband, byte_04);
+        assert!(latches.valid(Mapper::Xband));
+        assert!(!latches.xband_game_selected());
+        assert_eq!(latches.xband_asic().slot(), xband_asic::SlotSelect::Xband);
+        assert_eq!(latches.control, 4);
+        assert_eq!(
+            latches
+                .xband_asic()
+                .offline_pump_status(true, xband_asic::PUMP_REG_TX_STATUS),
+            Some(xband_asic::OFFLINE_TX_EMPTY)
+        );
+        assert_eq!(
+            latches
+                .xband_asic()
+                .offline_pump_status(true, xband_asic::PUMP_REG_CALL_PROGRESS),
+            Some(xband_asic::OFFLINE_CALL_PROGRESS)
+        );
+
+        // Standalone XBAND (no select_xband_game call) toggles D2 while staying Initial.
+        let mut standalone = Latches::reset();
+        standalone.write(Mapper::Xband, byte_04);
+        assert!(standalone.valid(Mapper::Xband));
+        assert!(standalone.xband_asic().is_reset_map());
+        assert_eq!(standalone.control, 4);
+        standalone.write(Mapper::Xband, byte_00);
+        assert!(standalone.xband_asic().is_reset_map());
+        assert_eq!(standalone.control, 0);
     }
 }

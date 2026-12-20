@@ -173,6 +173,7 @@ mod profiles;
 pub mod sms;
 mod transport;
 mod xband;
+pub mod xband_asic;
 
 use alloc::{boxed::Box, sync::Arc, vec, vec::Vec};
 use top_bus::{CycleKind, CycleReq, CycleStatus, Device, LineSink, Response, Size, Target};
@@ -536,6 +537,7 @@ pub struct Cartridge {
     megasd_tracks: Box<[megasd::Track]>,
     /// Mega Net UART registers and both byte queues.
     meganet: Option<MemBlock>,
+    xband_sram: Option<xband_asic::Sram>,
     xband_game: Option<Box<Cartridge>>,
     /// Session cheat patches consulted on ROM reads. Empty unless the
     /// host enabled cheats; never serialized (see top-cheats).
@@ -581,6 +583,15 @@ impl Cartridge {
                 let _ = block.fill(0, block.len(), 0xff);
                 Some(block)
             }
+        };
+        let (save, xband_sram) = if board.mapper == Mapper::Xband {
+            match save.map(xband_asic::Sram::from_block) {
+                Some(Ok(sram)) => (None, Some(sram)),
+                Some(Err(block)) => (Some(block), None),
+                None => (None, None),
+            }
+        } else {
+            (save, None)
         };
         let writable = if let Save::Flash(f) = board.save {
             let mut base = vec![0xff; f.bytes as usize];
@@ -648,6 +659,7 @@ impl Cartridge {
             paprium,
             megasd_tracks: Box::new([]),
             meganet,
+            xband_sram,
             xband_game: None,
             cheats: top_cheats::Patches::new(),
         })
@@ -844,11 +856,7 @@ impl Cartridge {
                 .and_then(|m| m.bytes().get(f.save_start as usize..=f.save_end as usize))
                 .unwrap_or_default();
         }
-        if let Some(save) = self
-            .save
-            .as_ref()
-            .filter(|m| m.class() == MemClass::Durable)
-        {
+        if let Some(save) = self.save_block().filter(|m| m.class() == MemClass::Durable) {
             return save.bytes();
         }
         self.backup.as_ref().map_or(&[], MemBlock::bytes)
@@ -867,8 +875,10 @@ impl Cartridge {
                 let _ = mem.write(f.save_start as usize, bytes);
             }
         } else if let Some(mem) = self
-            .save
+            .xband_sram
             .as_mut()
+            .map(xband_asic::Sram::block_mut)
+            .or(self.save.as_mut())
             .filter(|m| m.class() == MemClass::Durable)
             .or(self.backup.as_mut())
         {
@@ -1120,12 +1130,26 @@ impl Cartridge {
         &self.rom[..self.config.image_bytes()]
     }
 
+    fn save_block(&self) -> Option<&MemBlock> {
+        self.xband_sram
+            .as_ref()
+            .map(xband_asic::Sram::block)
+            .or(self.save.as_ref())
+    }
+
+    fn save_block_mut(&mut self) -> Option<&mut MemBlock> {
+        self.xband_sram
+            .as_mut()
+            .map(xband_asic::Sram::block_mut)
+            .or(self.save.as_mut())
+    }
+
     /// Physical SRAM bytes in chip order, independent of lane wiring and save gates.
     #[must_use]
     pub fn debug_sram(&self) -> Option<&[u8]> {
         match self.config.board.save {
             Save::Parallel(save) if save.kind == ParallelKind::Sram => {
-                self.save.as_ref().map(MemBlock::bytes)
+                self.save_block().map(MemBlock::bytes)
             }
             _ => None,
         }
@@ -1141,7 +1165,7 @@ impl Cartridge {
         if save.kind != ParallelKind::Sram {
             return None;
         }
-        let mem = self.save.as_mut()?;
+        let mem = self.save_block_mut()?;
         if offset >= mem.len() {
             return None;
         }
@@ -1384,18 +1408,7 @@ impl Cartridge {
 
     fn logical_address(&self, addr: u32) -> Option<u32> {
         if self.config.board.mapper == Mapper::Xband {
-            // ROM and SRAM exchange apertures. The I/O window stays put.
-            return match addr {
-                0..0x08_0000 | 0x20_0000..0x28_0000 => {
-                    Some(if self.scalars.mapper.control & 4 != 0 {
-                        addr ^ 0x20_0000
-                    } else {
-                        addr
-                    })
-                }
-                0x3a_0000..0x3c_0000 => Some(addr),
-                _ => None,
-            };
+            return xband::logical_address(self.scalars.mapper.xband_asic(), addr);
         }
         if self.aperture_swapped() {
             addr.checked_sub(APERTURE).filter(|&a| a < APERTURE)
@@ -1430,7 +1443,7 @@ impl Cartridge {
         }
         if let Some((p, _)) = self.parallel(addr) {
             if let Some(index) = p.index(addr) {
-                return self.save.as_ref()?.get(index);
+                return self.save_block()?.get(index);
             }
             if !p.other_lane_rom {
                 return None;
@@ -1697,7 +1710,7 @@ impl Cartridge {
     fn write_byte(&mut self, addr: u32, value: u8) -> bool {
         if let Some((p, writable)) = self.parallel(addr) {
             if let Some(index) = p.index(addr) {
-                if writable && let Some(mem) = &mut self.save {
+                if writable && let Some(mem) = self.save_block_mut() {
                     return mem.set(index, value);
                 }
                 return false;
@@ -1941,11 +1954,11 @@ impl Stateful for Cartridge {
 
     fn blocks<F: FnMut(&MemBlock)>(&self, mut f: F) {
         for block in [
-            &self.writable,
-            &self.save,
-            &self.backup,
-            &self.transport,
-            &self.meganet,
+            self.writable.as_ref(),
+            self.save_block(),
+            self.backup.as_ref(),
+            self.transport.as_ref(),
+            self.meganet.as_ref(),
         ]
         .into_iter()
         .flatten()
@@ -1963,11 +1976,14 @@ impl Stateful for Cartridge {
 
     fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
         for block in [
-            &mut self.writable,
-            &mut self.save,
-            &mut self.backup,
-            &mut self.transport,
-            &mut self.meganet,
+            self.writable.as_mut(),
+            self.xband_sram
+                .as_mut()
+                .map(xband_asic::Sram::block_mut)
+                .or(self.save.as_mut()),
+            self.backup.as_mut(),
+            self.transport.as_mut(),
+            self.meganet.as_mut(),
         ]
         .into_iter()
         .flatten()
