@@ -65,21 +65,21 @@ use sdl3::gamepad::{Axis, Button, GamepadType};
 use top_ui::{PadAction, PadActionEvent, PadDeviceId, PadGlyphSet};
 
 /// The chord's second button must come within this of the first.
-pub(crate) const CHORD_WINDOW_MS: u64 = 150;
+const CHORD_WINDOW_MS: u64 = 150;
 /// Both chord buttons held this long complete the chord.
-pub(crate) const CHORD_HOLD_MS: u64 = 400;
+const CHORD_HOLD_MS: u64 = 400;
 /// Guide held this long sends `QuickMenuHold`.
-pub(crate) const GUIDE_HOLD_MS: u64 = 1000;
-pub(crate) const REPEAT_DELAY_MS: u64 = 400;
-pub(crate) const REPEAT_INTERVAL_MS: u64 = 80;
-pub(crate) const REPEAT_FAST_AFTER_MS: u64 = 2000;
-pub(crate) const REPEAT_FAST_INTERVAL_MS: u64 = 40;
+const GUIDE_HOLD_MS: u64 = 1000;
+const REPEAT_DELAY_MS: u64 = 400;
+const REPEAT_INTERVAL_MS: u64 = 80;
+const REPEAT_FAST_AFTER_MS: u64 = 2000;
+const REPEAT_FAST_INTERVAL_MS: u64 = 40;
 /// Fraction of full deflection that engages a direction or trigger.
-pub(crate) const STICK_ENGAGE: f32 = 0.5;
+const STICK_ENGAGE: f32 = 0.5;
 /// Fraction below which an engaged direction or trigger releases.
-pub(crate) const STICK_RELEASE: f32 = 0.35;
+const STICK_RELEASE: f32 = 0.35;
 /// The right stick's dead zone for scrolling.
-pub(crate) const SCROLL_DEAD_ZONE: f32 = 0.2;
+const SCROLL_DEAD_ZONE: f32 = 0.2;
 
 /// SDL's gamepad type as the family of labels the pad wears.
 #[must_use]
@@ -182,8 +182,10 @@ struct Pad {
     swallow: Vec<Button>,
     /// Buttons whose press reached the guest.
     guest_held: Vec<Button>,
-    /// UI actions sent pressed and not yet released.
-    ui_held: Vec<PadAction>,
+    /// UI actions held, one entry per holding source (a D-pad button, the
+    /// stick, a trigger). The UI sees a press when the first source takes
+    /// an action and a release when the last lets go.
+    ui_held: Vec<(PadAction, Option<RepeatSource>)>,
     pending: Chord,
     guide: Option<GuideHold>,
     repeats: Vec<Repeat>,
@@ -329,7 +331,12 @@ impl Pad {
         source: Option<RepeatSource>,
         out: &mut RouterOutput,
     ) {
-        self.ui_held.push(action);
+        let already = self.ui_held.iter().any(|(held, _)| *held == action);
+        self.ui_held.push((action, source));
+        if already {
+            // Another source holds it: no second edge, no second repeat.
+            return;
+        }
         out.ui.push(ctx.event(action, false, true));
         if let Some(source) = source {
             self.repeats.push(Repeat {
@@ -348,10 +355,27 @@ impl Pad {
         source: Option<RepeatSource>,
         out: &mut RouterOutput,
     ) {
-        if let Some(source) = source {
-            self.repeats.retain(|repeat| repeat.source != source);
+        if !remove(&mut self.ui_held, &(action, source)) {
+            return;
         }
-        if remove(&mut self.ui_held, &action) {
+        let repeat = source.and_then(|source| {
+            let at = self.repeats.iter().position(|r| r.source == source)?;
+            Some(self.repeats.remove(at))
+        });
+        let other = self
+            .ui_held
+            .iter()
+            .find(|(held, _)| *held == action)
+            .map(|&(_, other)| other);
+        if let Some(other) = other {
+            // Still held by another source: it keeps the repeat's timing.
+            if let (Some(repeat), Some(other)) = (repeat, other) {
+                self.repeats.push(Repeat {
+                    source: other,
+                    ..repeat
+                });
+            }
+        } else {
             out.ui.push(ctx.event(action, false, false));
         }
     }
@@ -451,8 +475,12 @@ impl Pad {
                 pressed: false,
             });
         }
-        for action in self.ui_held.drain(..) {
-            out.ui.push(ctx.event(action, false, false));
+        let mut released: Vec<PadAction> = Vec::new();
+        for (action, _) in self.ui_held.drain(..) {
+            if !released.contains(&action) {
+                released.push(action);
+                out.ui.push(ctx.event(action, false, false));
+            }
         }
         self.swallow.clone_from(&self.down);
         self.pending = Chord::Idle;
@@ -488,6 +516,15 @@ impl PadRouter {
                 pad.chord = chord;
             })
             .or_insert_with(|| Pad::new(glyphs, chord));
+    }
+
+    /// SDL remapped a known pad: its labels or its Guide button may have
+    /// changed. Unknown pads are ignored.
+    pub fn device_remapped(&mut self, device: PadDeviceId, glyphs: PadGlyphSet, chord: bool) {
+        if let Some(pad) = self.pads.get_mut(&device) {
+            pad.glyphs = glyphs;
+            pad.chord = chord;
+        }
     }
 
     /// A pad disconnected: everything returns to neutral first.
@@ -1122,6 +1159,74 @@ mod tests {
         assert_eq!(
             actions(&axis(&mut r, 90, P1, Axis::LeftY, -0.8)),
             [(PadAction::Up, false, true)]
+        );
+    }
+
+    #[test]
+    fn dpad_and_stick_on_one_direction_make_one_press_and_one_release() {
+        let mut r = router(true);
+        assert_eq!(
+            actions(&press(&mut r, 0, P1, Button::DPadRight)),
+            [(PadAction::Right, false, true)]
+        );
+        assert!(
+            axis(&mut r, 100, P1, Axis::LeftX, 0.9).ui.is_empty(),
+            "a second source adds no press"
+        );
+        assert_eq!(
+            actions(&tick(&mut r, 400)),
+            [(PadAction::Right, true, true)],
+            "one repeat, not one per source"
+        );
+        assert!(
+            release(&mut r, 450, P1, Button::DPadRight).ui.is_empty(),
+            "the stick still holds Right"
+        );
+        // The stick inherits the repeat's timing: next at 480.
+        assert_eq!(
+            actions(&tick(&mut r, 480)),
+            [(PadAction::Right, true, true)]
+        );
+        assert_eq!(
+            actions(&axis(&mut r, 500, P1, Axis::LeftX, 0.)),
+            [(PadAction::Right, false, false)]
+        );
+        assert!(tick(&mut r, 2000).ui.is_empty(), "no repeat after release");
+
+        // The other order: stick first, D-pad released last.
+        axis(&mut r, 3000, P1, Axis::LeftX, 0.9);
+        press(&mut r, 3010, P1, Button::DPadRight);
+        assert!(axis(&mut r, 3020, P1, Axis::LeftX, 0.).ui.is_empty());
+        assert_eq!(
+            actions(&release(&mut r, 3030, P1, Button::DPadRight)),
+            [(PadAction::Right, false, false)]
+        );
+    }
+
+    #[test]
+    fn a_reset_releases_a_doubly_held_action_once() {
+        let mut r = router(true);
+        press(&mut r, 0, P1, Button::DPadUp);
+        axis(&mut r, 0, P1, Axis::LeftY, -1.);
+        let mut out = RouterOutput::default();
+        r.reset_neutral(&mut out);
+        assert_eq!(actions(&out), [(PadAction::Up, false, false)]);
+    }
+
+    #[test]
+    fn remapping_updates_the_chord_flag() {
+        let mut r = router(false);
+        r.device_remapped(P1, PadGlyphSet::Xbox, false);
+        assert_eq!(
+            press(&mut r, 0, P1, Button::Start).guest,
+            [guest(P1, Button::Start, true)],
+            "a pad that gained Guide skips the chord"
+        );
+        r.device_remapped(PadDeviceId(9), PadGlyphSet::Switch, true);
+        assert!(
+            press(&mut r, 0, PadDeviceId(9), Button::South)
+                .guest
+                .is_empty()
         );
     }
 

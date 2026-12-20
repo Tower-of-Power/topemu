@@ -278,11 +278,11 @@ pub struct PadActionEvent {
 }
 
 fn actions_key() -> egui::Id {
-    egui::Id::new("top-ui pad actions of this pass")
+    egui::Id::unique("top-ui pad actions of this pass")
 }
 
 fn glyphs_key() -> egui::Id {
-    egui::Id::new("top-ui owning pad glyphs")
+    egui::Id::unique("top-ui owning pad glyphs")
 }
 
 /// Record the pass's pad actions for [`pad_actions`] and keep the latest

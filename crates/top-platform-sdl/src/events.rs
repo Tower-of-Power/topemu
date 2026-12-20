@@ -341,7 +341,8 @@ impl<A: AccessibilityAdapter> SdlPlatform<A> {
         batch.mouse_captured = self.mouse_captured;
         self.pump_accessibility(window, bridge, &mut batch);
         if let Some((w, ui, platform)) = tool {
-            secondary.ui.append(&mut platform.pad_actions);
+            // No pad actions here: SDL gamepad events carry no window, so
+            // they always reach the main platform's router.
             platform.pump_accessibility(w, ui, &mut secondary);
         }
         if let Some(runtime) = runtime {
@@ -564,7 +565,15 @@ impl<A: AccessibilityAdapter> SdlPlatform<A> {
                 self.apply_pad_output(out);
                 self.controls.remove_pad(which);
             }
-            GamepadRemapped { .. } => self.reset_pad_neutral(),
+            GamepadRemapped { which, .. } => {
+                self.reset_pad_neutral();
+                // A new mapping may add or drop Guide, and with it the chord.
+                self.pad_router.device_remapped(
+                    PadDeviceId(which.raw()),
+                    glyphs_for(self.gamepads.type_for_id(which)),
+                    !self.controls.has_guide(which),
+                );
+            }
             GamepadAxisMotion {
                 which, axis, value, ..
             } => {
