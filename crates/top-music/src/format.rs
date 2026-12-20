@@ -328,6 +328,13 @@ fn migrate(version: i64, value: &mut toml::Value) -> Result<i64, Error> {
             "Neo Geo cartridge requires schema 7",
         )?;
     }
+    if version < 8 {
+        require(
+            value.get("target").and_then(toml::Value::as_str) != Some("lynx"),
+            "target",
+            "Atari Lynx requires schema 8",
+        )?;
+    }
     value["version"] = toml::Value::Integer(version + 1);
     Ok(version + 1)
 }
@@ -476,7 +483,7 @@ fn validate_instrument(
     samples: &BTreeMap<Id, Sample>,
     path: fmt::Arguments<'_>,
 ) -> Result<(), Error> {
-    let (fm, macros, noise_max) = match i {
+    let (fm, macros, vol_max, noise_max) = match i {
         Instrument::Ym2413(opll) => {
             return require(
                 opll.volume <= 15
@@ -502,7 +509,7 @@ fn validate_instrument(
         }
         Instrument::Psg(psg) => {
             require(psg.volume <= 15, path, "PSG volume exceeds 15")?;
-            (false, &psg.macros, 7)
+            (false, &psg.macros, 15, 7)
         }
         Instrument::Tia(tia) => {
             require(
@@ -510,7 +517,15 @@ fn validate_instrument(
                 path,
                 "TIA waveform and volume must be 0–15",
             )?;
-            (false, &tia.macros, 15)
+            (false, &tia.macros, 15, 15)
+        }
+        Instrument::Lynx(lynx) => {
+            require(
+                lynx.feedback <= 0x1ff && lynx.shift_init <= 0xfff && lynx.volume <= 127,
+                path,
+                "Lynx feedback must be 0–511, shift_init 0–4095 and volume 0–127",
+            )?;
+            (false, &lynx.macros, 127, 511)
         }
         Instrument::Fm(fm) => {
             require(
@@ -534,14 +549,14 @@ fn validate_instrument(
                     "FM operator field out of range",
                 )?;
             }
-            (true, &fm.macros, 7)
+            (true, &fm.macros, 0, 7)
         }
     };
     for (&target, lane) in macros {
         let range = match target {
             MacroTarget::Arp => -119..=119,
             MacroTarget::Pitch => -3072..=3072,
-            MacroTarget::Volume if !fm => 0..=15,
+            MacroTarget::Volume if !fm => 0..=vol_max,
             MacroTarget::Noise if !fm => 0..=noise_max,
             t if fm && MacroTarget::TL.contains(&t) => 0..=127,
             _ => return Err(error(format_args!("{path}: unsupported macro {target:?}"))),
@@ -755,6 +770,16 @@ fn valid_effect(effect: Effect, sub: &Subsong, target: System, channel: usize) -
             0xB => usize::from(value) < sub.orders.len(),
             0xA | 0xD | 0xEC | 0xED | 0..=4 => true,
             0xF => value != 0,
+            _ => false,
+        };
+    }
+    if target == System::Lynx {
+        return match command {
+            9 => sub.grooves.contains_key(&Id(value)),
+            0xB => usize::from(value) < sub.orders.len(),
+            0xA | 0xD | 0xEC | 0xED | 0..=4 | 8 => true,
+            0xF => value != 0,
+            0x21 => value <= 3,
             _ => false,
         };
     }

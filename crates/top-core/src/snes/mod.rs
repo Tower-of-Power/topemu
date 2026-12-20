@@ -33,6 +33,8 @@ pub use dma::DmaChannel;
 #[cfg(test)]
 mod apu_tests;
 #[cfg(test)]
+mod ppu_tests;
+#[cfg(test)]
 mod tests;
 
 pub use debug::{
@@ -41,15 +43,19 @@ pub use debug::{
 };
 pub use ipl::{BootMode, IplError, IplIdentity, IplRequest};
 pub use machine::{BusBeat, Machine, Scalars};
-pub use scheduler::{DebugObserver, DebugRequest, DebugStop, Resume, StopOutcome, StopReasons};
+pub use scheduler::{
+    DebugObserver, DebugRequest, DebugStop, Resume, SNES_VIDEO_SOURCE, StopOutcome, StopReasons,
+};
 pub use state::BootError;
 pub use sys::Board;
 pub use top_audio::SnesSample;
+pub use top_bus::av::{PixelCode, Span};
 pub use top_sdsp::SampleStems;
 pub use top_spc700::{
     Cycle as SpcCycle, CycleRole as SpcCycleRole, Halt as SpcHalt, Registers as SpcRegisters,
     disassemble as spc_disassemble,
 };
+pub use top_sppu::{BgLayerView, EvaluatedSpritesView, SpriteEntryView, TileBpp, TilemapEntry};
 pub use top_w65c816::{
     CycleKind as CpuCycleKind, CycleProposal as CpuCycleProposal, Dormant as CpuDormant,
     Registers as CpuRegisters,

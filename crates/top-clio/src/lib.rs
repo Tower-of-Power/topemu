@@ -598,3 +598,96 @@
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
+
+mod interrupt;
+mod regs;
+pub mod state;
+mod sync;
+mod timers;
+mod xbus;
+
+#[cfg(test)]
+mod tests;
+
+pub use regs::{ClioReadOutcome, ClioWriteOutcome, DsppResetKind};
+pub use state::{ClioRevision, ClioStandard, ClioState};
+pub use sync::ClioSyncEvents;
+pub use xbus::{XbusCpuReadOp, XbusCpuWriteOp};
+
+use top_state::StateError;
+
+/// Savestate chunk tag.
+pub const CHUNK: [u8; 4] = *b"CLIO";
+/// Savestate chunk version.
+pub const VERSION: u16 = 1;
+/// CLIO's register window in bytes, excluding the other MADAM apertures.
+pub const WINDOW_SIZE: u32 = 0x4000;
+
+/// CLIO's chip-local state and register interface. The board owns bus
+/// decoding, external devices and the application of reset requests.
+pub struct Clio {
+    state: ClioState,
+}
+
+impl Clio {
+    /// Initializes a cold chip at the first timer slot and video field.
+    #[must_use]
+    pub const fn power_on(rev: ClioRevision, standard: ClioStandard) -> Self {
+        Self {
+            state: ClioState::power_on(rev, standard),
+        }
+    }
+
+    /// Returns the complete scalar state.
+    #[must_use]
+    pub const fn state(&self) -> &ClioState {
+        &self.state
+    }
+
+    /// Constructs a chip at a saved cut.
+    ///
+    /// # Errors
+    /// Returns `InvalidScalar` if a saved register or timing phase is invalid.
+    pub fn from_state(state: ClioState) -> Result<Self, StateError> {
+        state.validate()?;
+        Ok(Self { state })
+    }
+
+    /// Replaces the chip state after validation.
+    ///
+    /// # Errors
+    /// Returns `InvalidScalar` if a saved register or timing phase is invalid.
+    pub fn load_state(&mut self, state: ClioState) -> Result<(), StateError> {
+        state.validate()?;
+        self.state = state;
+        Ok(())
+    }
+
+    /// Checks the current chip state against its timing and register bounds.
+    ///
+    /// # Errors
+    /// Returns `InvalidScalar` if a saved register or timing phase is invalid.
+    pub fn validate(&self) -> Result<(), StateError> {
+        self.state.validate()
+    }
+
+    /// Applies a software reset after the board finishes the requesting cycle.
+    /// A DIPIR reset also changes active media latches into previous-device
+    /// records. The chip retains its raster, timers, GPIO and interrupt state.
+    pub fn soft_reset(&mut self, clear_dipir: bool) {
+        if clear_dipir {
+            self.clear_dipir();
+            self.state.cstatbits |= regs::DIPIRES;
+        }
+        self.reset_xbus_host();
+        self.state.wdog_armed = false;
+        self.state.wdog_count = 0;
+        self.state.dspp_gw &= !1;
+    }
+
+    /// Applies a cold-like watchdog reset, retaining the board straps.
+    pub fn watchdog_reset(&mut self) {
+        self.state = ClioState::power_on(self.state.revision, self.state.standard);
+        self.state.cstatbits = regs::RODBIT;
+    }
+}

@@ -3,7 +3,9 @@ use sha2::{Digest, Sha256};
 
 use top_6502::{Cpu, Lines, M65sc02, M65sc02BitOps, Profile, Registers, Snapshot, Timing};
 use top_cart::lynx::{Eeprom, Resolved};
-use top_mikey::{Audio, Mikey, MikeyState, UART_CHUNK, UART_VERSION, Uart};
+use top_mikey::{
+    Audio, LCD_CHUNK, LCD_VERSION, Lcd, Mikey, MikeyState, UART_CHUNK, UART_VERSION, Uart,
+};
 use top_state::{
     Form, MemBlock, Pod, Put, Scratch, StateError, Stateful,
     file::{
@@ -29,7 +31,7 @@ const CPU_PATH: [u8; 4] = [1, 0, 0, 0];
 const MIKEY_PATH: [u8; 4] = [2, 0, 0, 0];
 const SUZY_PATH: [u8; 4] = [3, 0, 0, 0];
 const CART_PATH: [u8; 4] = [4, 0, 0, 0];
-// Path 5 is reserved for the display chunk (LXLC, #394).
+const LCD_PATH: [u8; 4] = [5, 0, 0, 0];
 const AUDIO_PATH: [u8; 4] = [6, 0, 0, 0];
 const MIXER_PATH: [u8; 4] = [7, 0, 0, 0];
 const UART_PATH: [u8; 4] = [8, 0, 0, 0];
@@ -122,9 +124,11 @@ pub struct Scalars {
     #[id(3)]
     mikey: MikeyState,
     #[id(4)]
-    suzy: top_suzy::Suzy,
+    suzy: Suzy,
     #[id(5)]
     cart: Counter,
+    #[id(6)]
+    lcd: Lcd,
     #[id(7)]
     audio: top_mikey::Audio,
     #[id(8)]
@@ -135,7 +139,7 @@ pub struct Scalars {
 
 impl Machine {
     pub(super) fn scalars(&self) -> Scalars {
-        let (mikey, uart) = self.bus.mikey.scalars();
+        let (mikey, lcd, uart) = self.bus.mikey.scalars();
         Scalars {
             board: self.bus.board,
             cpu: match &self.cpu {
@@ -145,6 +149,7 @@ impl Machine {
             mikey,
             suzy: self.bus.suzy,
             cart: self.bus.cart.counter,
+            lcd,
             audio: self.bus.audio,
             mixer: self.bus.mixer,
             uart,
@@ -172,7 +177,7 @@ impl Stateful for Machine {
             MainCpu::II(cpu) => cpu.load_scalars(&s.cpu),
         }
         self.bus.board = s.board;
-        self.bus.mikey = Mikey::from_scalars(s.mikey, s.uart);
+        self.bus.mikey = Mikey::from_scalars(s.mikey, s.lcd, s.uart);
         self.bus.suzy = s.suzy;
         self.bus.cart.counter = s.cart;
         self.bus.audio = s.audio;
@@ -186,6 +191,7 @@ impl Stateful for Machine {
         describe::<MikeyState>(w, MIKEY_PATH, top_mikey::CHUNK, top_mikey::VERSION);
         describe::<Suzy>(w, SUZY_PATH, top_suzy::CHUNK, top_suzy::VERSION);
         describe::<Counter>(w, CART_PATH, cart::CHUNK, cart::VERSION);
+        describe::<Lcd>(w, LCD_PATH, LCD_CHUNK, LCD_VERSION);
         describe::<Audio>(
             w,
             AUDIO_PATH,
@@ -202,6 +208,7 @@ impl Stateful for Machine {
         hash(&mut f, MIKEY_PATH, top_mikey::CHUNK, &s.mikey);
         hash(&mut f, SUZY_PATH, top_suzy::CHUNK, &s.suzy);
         hash(&mut f, CART_PATH, cart::CHUNK, &s.cart);
+        hash(&mut f, LCD_PATH, LCD_CHUNK, &s.lcd);
         hash(&mut f, AUDIO_PATH, top_mikey::AUDIO_CHUNK, &s.audio);
         hash(&mut f, MIXER_PATH, audio::MIXER_CHUNK, &s.mixer);
         hash(&mut f, UART_PATH, UART_CHUNK, &s.uart);
@@ -213,7 +220,7 @@ impl Stateful for Machine {
             LynxModel::LynxII => Cpu::<M65sc02BitOps>::validate(&s.cpu, &())?,
         }
         let lynx_ii = parameters.config.model.lynx_ii();
-        let mikey = Mikey::from_scalars(s.mikey, s.uart);
+        let mikey = Mikey::from_scalars(s.mikey, s.lcd, s.uart);
         if !mikey.valid(lynx_ii)
             || !s.audio.valid(lynx_ii, mikey.timer7_period())
             || !s.mixer.valid(s.audio.stems(), s.audio.active_weights())
@@ -261,12 +268,13 @@ impl Stateful for Machine {
 
 fn validate_cpu_cut<P: Profile>(s: &Scalars, cut: u64) -> Result<(), StateError> {
     let bad = StateError::InvalidScalar;
+    let mikey = Mikey::from_scalars(s.mikey, s.lcd, s.uart);
     let mut cpu = Cpu::<P>::new(Registers::ZERO);
     cpu.load_scalars(&s.cpu);
     let Some((proposal, grant, timing)) = cpu.in_flight() else {
         return match s.board.request {
             Some(request) if request < cut && cpu.was_held() && cpu.proposal().is_some() => Ok(()),
-            None if (cut == 0 || !Mikey::from_scalars(s.mikey, s.uart).powered())
+            None if (cut == 0 || !mikey.powered())
                 && !cpu.was_held()
                 && cpu.proposal().is_some() =>
             {
@@ -323,6 +331,7 @@ impl FileMachine for Machine {
             &mut s.suzy,
         )?;
         visit(v, CART_PATH, cart::CHUNK, cart::VERSION, &mut s.cart)?;
+        visit(v, LCD_PATH, LCD_CHUNK, LCD_VERSION, &mut s.lcd)?;
         visit(
             v,
             AUDIO_PATH,

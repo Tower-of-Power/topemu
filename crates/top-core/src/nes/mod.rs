@@ -306,7 +306,7 @@
 //! arbiter selects get when the pre-cycle counter is even. For cold boot
 //! give the board a recorded initial get/put phase independently of PPU
 //! phase. On ordinary $4017 writes, the frame sequencer restarts on the
-//! second get after the write (+3 CPU cycles after put, +4 after get,
+//! second get after the write (+3 CPU cycles on GET / even cycle, +4 on PUT / odd cycle,
 //! hardware timing discussed in \[19]).
 //! See S-NES-APU for frame/DMC counters. \[5]\[15]\[19] (hw-measured for
 //! the NES-CPU-07 baseline, TopEmu policy for deterministic inputs,
@@ -519,3 +519,33 @@
 //! used the pinned emulator sources as behavioral evidence. Zero original
 //! vendor source exposure. The Stage 1 researcher must hand this component
 //! to an independent Stage 2 implementer using the spec and tests.
+
+mod apu_stub;
+mod board;
+mod joy;
+mod machine;
+mod nrom;
+mod ppu_regs;
+mod profile;
+mod scheduler;
+mod state;
+
+#[cfg(test)]
+mod seam_tests;
+#[cfg(test)]
+mod tests;
+
+pub use top_cart::nes::board::{AudioStrobe, CpuBusOp, CpuReadResult, NesBoardTrait};
+
+pub use apu_stub::ApuFrameState;
+pub use board::NesBoard;
+pub use joy::{JoyButton, JoyPortsState};
+pub use machine::{NesMachine, NesPowerOnError, NesRasterPosition, RicohCpu};
+pub use nrom::{Mirroring, NromCart, NromLoadError, NromPrgRamPolicy};
+pub use ppu_regs::PpuRegState;
+pub use profile::{NesConfig, NesConsoleProfile, PowerOnRamPattern};
+pub use scheduler::{NesFrameRun, NesFrameWorkspace};
+pub use state::{Core1Snapshot, Core1SnapshotError};
+
+/// Native NES / Famicom / Dendy family marker for [`crate::System`].
+pub struct Nes;

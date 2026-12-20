@@ -7,7 +7,8 @@ use top_core::{
     ProbeEvent, System, Time,
     snes::{
         BusBeat, CpuCycleProposal, CpuDormant, CpuRegisters, CpuWidthFlags, DebugObserver,
-        SampleStems, Snes, SnesSample, SpcCycle, SpcCycleRole, SpcHalt, SpcRegisters,
+        PixelCode, SampleStems, Snes, SnesSample, Span, SpcCycle, SpcCycleRole, SpcHalt,
+        SpcRegisters,
     },
 };
 
@@ -131,6 +132,10 @@ impl DebugObserver for BusObserver<'_, '_> {
 
     fn pcm(&mut self, sample: SnesSample) {
         self.debugger.pcm(sample);
+    }
+
+    fn video(&mut self, span: Span, codes: &[PixelCode]) {
+        self.debugger.video(span, codes);
     }
 
     fn cpu_access(&mut self, beat: BusBeat) -> bool {

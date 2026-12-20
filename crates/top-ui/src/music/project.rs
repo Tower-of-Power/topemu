@@ -7,8 +7,8 @@ use std::{
     time::{Duration, Instant},
 };
 use top_music::{
-    ENGINE, FmInstrument, Id, Instrument, Operator, PsgInstrument, RenderProfile, RhythmInstrument,
-    Row, SCHEMA, Song, Subsong, System, TiaInstrument, Ym2413Instrument, format,
+    ENGINE, FmInstrument, Id, Instrument, LynxInstrument, Operator, PsgInstrument, RenderProfile,
+    RhythmInstrument, Row, SCHEMA, Song, Subsong, System, TiaInstrument, Ym2413Instrument, format,
 };
 
 pub(super) const AUTOSAVE_INTERVAL: Duration = Duration::from_secs(15);
@@ -105,6 +105,31 @@ pub(super) fn blank_for(
                 )
             })
             .collect();
+    } else if target == System::Lynx {
+        // Starter Mikey LFSR patches: 50% square, 33% pulse, integrated
+        // triangle, and long-cycle noise.
+        song.instruments = [
+            (0x001, 0x000, false, 96),
+            (0x003, 0x000, false, 96),
+            (0x008, 0x000, true, 30),
+            (0x181, 0x001, false, 72),
+        ]
+        .into_iter()
+        .zip(0..)
+        .map(|((feedback, shift_init, integrate, volume), id)| {
+            (
+                Id(id),
+                Instrument::Lynx(LynxInstrument {
+                    feedback,
+                    shift_init,
+                    integrate,
+                    volume,
+                    pan: 0xff,
+                    macros: BTreeMap::new(),
+                }),
+            )
+        })
+        .collect();
     } else if !matches!(target, System::Md | System::Ngcd | System::NeoGeo) {
         song.instruments.remove(&Id(0));
         if target.has_opll() {

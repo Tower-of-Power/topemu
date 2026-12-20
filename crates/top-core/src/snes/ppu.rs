@@ -1,162 +1,97 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Counters and CPU-facing latches from the merged PPU and system specs.
+//! Board-side adapter around `top-sppu`'s raster counters and PPU silicon profile.
+
+use core::ops::{Deref, DerefMut};
+use top_sppu::PpuProfile;
+use top_state::{FieldDef, Get, Pod, Put, StateError};
 
 use super::sys::Board;
-use top_state::pod_struct;
 
-#[derive(Clone, Copy, Default)]
-#[allow(clippy::struct_excessive_bools)] // Independent hardware latches.
-pub(super) struct Raster {
-    pub(super) h: u16,
-    pub(super) v: u16,
-    pub(super) field: bool,
-    pub(super) frame: u64,
-    pub(super) display_end: u16,
-    interlace: bool,
-    setini: u8,
-    short_line: bool,
-    h_latch: u16,
-    v_latch: u16,
-    h_high: bool,
-    v_high: bool,
-    latched: bool,
-    mdr: u8,
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(super) struct Raster(top_sppu::Raster);
+
+impl Deref for Raster {
+    type Target = top_sppu::Raster;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
 }
 
-pod_struct!(Raster {
-    1 => h: u16, 2 => v: u16, 3 => field: bool, 4 => display_end: u16,
-    5 => interlace: bool, 6 => setini: u8, 7 => short_line: bool,
-    8 => h_latch: u16, 9 => v_latch: u16, 10 => h_high: bool, 11 => v_high: bool,
-    12 => latched: bool, 13 => mdr: u8, 14 => frame: u64,
-});
+impl DerefMut for Raster {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+impl Pod for Raster {
+    const WIRE: u8 = top_sppu::Raster::WIRE;
+    const WIRE_LEN: usize = top_sppu::Raster::WIRE_LEN;
+    const FIELDS: &'static [FieldDef] = top_sppu::Raster::FIELDS;
+    const FILE_LEN: usize = top_sppu::Raster::FILE_LEN;
+
+    fn put_file<W: Put>(&self, w: &mut W) {
+        self.0.put_file(w);
+    }
+
+    fn get_file<R: Get>(&mut self, r: &mut R) -> Result<(), StateError> {
+        self.0.get_file(r)
+    }
+
+    fn put<W: Put>(&self, w: &mut W) {
+        self.0.put(w);
+    }
+
+    fn get<R: Get>(&mut self, r: &mut R) -> Result<(), StateError> {
+        self.0.get(r)
+    }
+
+    fn describe<W: Put>(w: &mut W) {
+        top_sppu::Raster::describe(w);
+    }
+
+    fn describe_file<W: Put>(w: &mut W) {
+        top_sppu::Raster::describe_file(w);
+    }
+}
 
 impl Raster {
     pub(super) fn cold() -> Self {
-        Self {
-            display_end: 225,
-            ..Self::default()
-        }
+        Self(top_sppu::Raster::cold())
     }
 
     pub(super) fn reset(&mut self) {
-        *self = Self {
-            setini: self.setini,
-            frame: self.frame,
-            ..Self::cold()
-        };
+        self.0.reset();
     }
 
-    fn lines(self, board: Board) -> u16 {
-        let base = if board.pal() { 312 } else { 262 };
-        base + u16::from(self.interlace && !self.field)
+    pub(super) const fn inner(self) -> top_sppu::Raster {
+        self.0
     }
 
-    fn line_clocks(self, board: Board) -> u16 {
-        if self.short_line {
-            1360
-        } else if board.pal() && self.interlace && self.field && self.v == 311 {
-            1368
-        } else {
-            1364
-        }
+    pub(super) const fn inner_mut(&mut self) -> &mut top_sppu::Raster {
+        &mut self.0
     }
 
-    pub(super) fn valid(self, board: Board) -> bool {
-        self.h < self.line_clocks(board)
-            && self.v < self.lines(board)
-            && matches!(self.display_end, 225 | 240)
-            && self.h_latch <= 340
-            && self.v_latch <= 312
-            && (!self.short_line || !board.pal() && self.field && self.v == 240)
+    pub(super) const fn valid(self, board: Board) -> bool {
+        self.0.valid(board.pal())
     }
 
     pub(super) fn advance(&mut self, board: Board) {
-        self.h += 1;
-        if self.h == self.line_clocks(board) {
-            self.h = 0;
-            self.short_line = false;
-            if self.v == 0 {
-                self.interlace = self.setini & 1 != 0;
-                self.display_end = if self.setini & 4 != 0 { 240 } else { 225 };
-            }
-            self.v += 1;
-            if self.v == self.lines(board) {
-                self.v = 0;
-                self.field = !self.field;
-                self.frame = self.frame.wrapping_add(1);
-            }
-        }
-        // The NTSC short-line predicate samples live SETINI at H=323.
-        if self.h == 1292 && !board.pal() && self.field && self.v == 240 {
-            self.short_line = self.setini & 1 == 0;
-        }
+        self.0.advance(board.pal());
     }
 
-    pub(super) fn dot(self) -> u16 {
-        let stretch1 = if !self.short_line {
-            self.h.saturating_sub(1295).min(2)
-        } else {
-            0
-        };
-        let stretch2 = if !self.short_line {
-            self.h.saturating_sub(1313).min(2)
-        } else {
-            0
-        };
-        (self.h - stretch1 - stretch2) / 4
-    }
-
-    pub(super) fn latch(&mut self) {
-        self.h_latch = self.dot();
-        self.v_latch = self.v;
-        self.latched = true;
-    }
-
-    pub(super) fn peek(self, board: Board, address: u16, mdr: u8) -> u8 {
-        match address {
-            0x213c => counter_byte(self.h_latch, self.h_high, self.mdr),
-            0x213d => counter_byte(self.v_latch, self.v_high, self.mdr),
-            0x213e => 1,
-            0x213f => {
-                (u8::from(self.field) << 7)
-                    | (u8::from(self.latched) << 6)
-                    | (self.mdr & 0x20)
-                    | (u8::from(board.pal()) << 4)
-                    | board.ppu2_version()
-            }
-            _ => mdr,
-        }
-    }
-
-    pub(super) fn read(&mut self, board: Board, address: u16, mdr: u8, latch_enabled: bool) -> u8 {
-        let value = self.peek(board, address, mdr);
-        match address {
-            0x2137 if latch_enabled => self.latch(),
-            0x213c => self.h_high = !self.h_high,
-            0x213d => self.v_high = !self.v_high,
-            0x213f => {
-                self.h_high = false;
-                self.v_high = false;
-                if latch_enabled {
-                    self.latched = false;
-                }
-            }
-            _ => {}
-        }
-        if matches!(address, 0x213c | 0x213d | 0x213f) {
-            self.mdr = value;
-        }
-        value
-    }
-
+    #[cfg(test)]
     pub(super) fn write(&mut self, address: u16, value: u8) {
         if address == 0x2133 {
-            self.setini = value;
+            self.0.setini = value;
         }
     }
 }
 
-fn counter_byte(counter: u16, high: bool, mdr: u8) -> u8 {
-    let [lo, hi] = counter.to_le_bytes();
-    if high { (mdr & 0xfe) | hi } else { lo }
+pub(super) const fn profile(board: Board) -> PpuProfile {
+    PpuProfile {
+        pal: board.pal(),
+        ppu1_version: 1,
+        ppu2_version: board.ppu2_version(),
+    }
 }

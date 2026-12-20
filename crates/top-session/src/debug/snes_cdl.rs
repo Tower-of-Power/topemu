@@ -364,7 +364,7 @@ const fn cpu_table_index(backing: (Memory, usize)) -> Option<(usize, usize)> {
         Memory::Wram => Some((WRAM_IDX, backing.1)),
         Memory::Sram => Some((SRAM_IDX, backing.1)),
         Memory::Rom => Some((ROM_IDX, backing.1)),
-        Memory::Aram => None,
+        Memory::Aram | Memory::Vram | Memory::Cgram | Memory::Oam => None,
     }
 }
 

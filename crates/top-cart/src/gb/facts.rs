@@ -10,6 +10,7 @@ const TABLE: &str = include_str!("fact_table.tsv");
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Classification {
     Tier1(MapperKind),
+    Tier2(MapperKind),
     KnownUnsupported(MapperKind),
     Unknown,
 }
@@ -36,6 +37,7 @@ impl Fact {
     pub const fn classification(self) -> Classification {
         match self.mapper {
             Some(mapper) if mapper.tier1() => Classification::Tier1(mapper),
+            Some(mapper) if mapper.tier2() => Classification::Tier2(mapper),
             Some(mapper) => Classification::KnownUnsupported(mapper),
             None => Classification::Unknown,
         }

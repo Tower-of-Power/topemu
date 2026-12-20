@@ -1495,7 +1495,11 @@ fn discontinuities_replace_queued_pcm_and_prime_before_the_next_pull() {
 #[test]
 fn deadline_before_the_emulated_anchor_uses_the_host_anchor() {
     let host = Duration::from_secs(7);
-    assert_eq!(pacing::Pacer::new(host, 200, HZ).due(199), host);
+    let hz = Ratio {
+        numerator: HZ.get(),
+        denominator: NonZeroU64::MIN,
+    };
+    assert_eq!(pacing::Pacer::new(host, 200, hz).due(199), host);
 }
 
 #[test]

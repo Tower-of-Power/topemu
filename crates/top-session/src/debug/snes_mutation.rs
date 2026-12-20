@@ -49,12 +49,13 @@ const fn map_error(error: SnesMutationError) -> DebugError {
     }
 }
 
-const fn space_for(region: Memory) -> AddressSpace {
+const fn space_for(region: Memory) -> Option<AddressSpace> {
     match region {
-        Memory::Wram => WRAM,
-        Memory::Sram => SRAM,
-        Memory::Rom => ROM,
-        Memory::Aram => ARAM,
+        Memory::Wram => Some(WRAM),
+        Memory::Sram => Some(SRAM),
+        Memory::Rom => Some(ROM),
+        Memory::Aram => Some(ARAM),
+        Memory::Vram | Memory::Cgram | Memory::Oam => None,
     }
 }
 
@@ -376,6 +377,9 @@ impl SnesDebugSession {
         origin: MutationOrigin,
         kind: EntryKind,
     ) -> Result<bool, DebugError> {
+        if writes.iter().any(|write| space_for(write.region).is_none()) {
+            return Err(DebugError::Refused);
+        }
         let applied = self
             .system
             .snes_debug_write_memory(writes)
@@ -383,15 +387,16 @@ impl SnesDebugSession {
         if applied.is_empty() {
             return Ok(false);
         }
-        let changes: Vec<MutationChange> = applied
-            .into_iter()
-            .map(|change| MutationChange::Memory {
-                space: space_for(change.region),
+        let mut changes = Vec::with_capacity(applied.len());
+        for change in applied {
+            let space = space_for(change.region).ok_or(DebugError::Refused)?;
+            changes.push(MutationChange::Memory {
+                space,
                 address: u64::try_from(change.offset).unwrap_or(u64::MAX),
                 before: change.before,
                 after: change.after,
-            })
-            .collect();
+            });
+        }
         self.record_mutation(origin, kind, changes);
         Ok(true)
     }

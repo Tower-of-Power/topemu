@@ -42,7 +42,12 @@ impl PromptContext<'_> {
         };
         let width = if matches!(
             cpu,
-            GuestCpu::M6507 | GuestCpu::Sm83 | GuestCpu::M65SC02 | GuestCpu::Spc700
+            GuestCpu::M6507
+                | GuestCpu::Sm83
+                | GuestCpu::M65SC02
+                | GuestCpu::Spc700
+                | GuestCpu::Rp2a03
+                | GuestCpu::Rp2a07
         ) {
             4
         } else {

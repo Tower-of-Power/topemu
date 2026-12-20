@@ -148,3 +148,17 @@
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
+
+mod chip;
+mod state;
+mod tables;
+
+#[cfg(test)]
+mod tests;
+
+pub use chip::{AyChip, AyOutput};
+pub use state::{
+    AyScalars, AySnapshot, AyVariant, VARIANT_AY38910, VARIANT_SUNSOFT_5B,
+    VARIANT_YM2149F_SEL_HIGH, VARIANT_YM2149F_SEL_LOW,
+};
+pub use tables::{AY_DAC_TABLE, YM_DAC_TABLE, channel_dac, reg_mask};

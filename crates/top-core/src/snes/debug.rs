@@ -6,6 +6,7 @@ use alloc::vec::Vec;
 use super::{DmaChannel, Snes, cart::Mapper, machine::BusBeat, witness::RasterWrite};
 use crate::System;
 use top_spc700::{Halt as SpcHalt, Registers as SpcRegisters};
+use top_sppu::{BgLayerView, EvaluatedSpritesView, SpriteEntryView, TilemapEntry};
 use top_w65c816::{CycleKind, Dormant, Registers, disassemble};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -14,6 +15,9 @@ pub enum Memory {
     Sram,
     Rom,
     Aram,
+    Vram,
+    Cgram,
+    Oam,
 }
 
 /// Side-effect-free classification of a 24-bit S-CPU logical address.
@@ -263,7 +267,81 @@ impl System<Snes> {
             Memory::Sram => m.cart.sram.bytes(),
             Memory::Rom => &m.cart.rom,
             Memory::Aram => m.apu.smp.aram(),
+            Memory::Vram => m.ppu_ram.vram(),
+            Memory::Cgram => m.ppu_ram.cgram(),
+            Memory::Oam => m.ppu_ram.oam(),
         }
+    }
+
+    /// Side-effect-free snapshot of all 256 CGRAM entries as 15-bit BGR555 words.
+    #[must_use]
+    pub fn snes_palette_bgr555(&self) -> [u16; 256] {
+        top_sppu::palette_bgr555(self.machine.sys.ppu_ram.cgram())
+    }
+
+    /// Side-effect-free host RGB8 palette using the versioned integer LUT at `brightness`.
+    #[must_use]
+    pub fn snes_palette_rgb8(&self, brightness: u8) -> [[u8; 3]; 256] {
+        top_sppu::palette_rgb8(self.machine.sys.ppu_ram.cgram(), brightness)
+    }
+
+    /// Side-effect-free 8×8 2bpp tile decode from VRAM.
+    #[must_use]
+    pub fn snes_tile_2bpp(&self, word_base: u16, tile: u16) -> [[u8; 8]; 8] {
+        top_sppu::decode_tile_2bpp(self.machine.sys.ppu_ram.vram(), word_base, tile)
+    }
+
+    /// Side-effect-free 8×8 4bpp tile decode from VRAM.
+    #[must_use]
+    pub fn snes_tile_4bpp(&self, word_base: u16, tile: u16) -> [[u8; 8]; 8] {
+        top_sppu::decode_tile_4bpp(self.machine.sys.ppu_ram.vram(), word_base, tile)
+    }
+
+    /// Side-effect-free BG layer configuration view (`bg` in `0..4`).
+    #[must_use]
+    pub fn snes_bg_layer(&self, bg: usize) -> Option<BgLayerView> {
+        self.machine.sys.state.ppu.bg_layer(bg)
+    }
+
+    /// Side-effect-free BG tilemap entry view at `(tile_x, tile_y)`.
+    #[must_use]
+    pub fn snes_tilemap_entry(&self, bg: usize, tile_x: u8, tile_y: u8) -> Option<TilemapEntry> {
+        self.machine
+            .sys
+            .state
+            .ppu
+            .tilemap_entry(&self.machine.sys.ppu_ram, bg, tile_x, tile_y)
+    }
+
+    /// Side-effect-free OAM sprite entry view (`index` in `0..128`).
+    #[must_use]
+    pub fn snes_sprite_entry(&self, index: u8) -> Option<SpriteEntryView> {
+        self.machine
+            .sys
+            .state
+            .ppu
+            .sprite_entry(&self.machine.sys.ppu_ram, index)
+    }
+
+    /// Side-effect-free snapshot of evaluated OBJ indices and overflow flags.
+    #[must_use]
+    pub const fn snes_evaluated_sprites(&self) -> EvaluatedSpritesView {
+        self.machine.sys.state.ppu.evaluated_sprites()
+    }
+
+    /// Schedule an autonomous external beam latch at scanline `v`, master clock `h_clock`.
+    #[must_use]
+    pub fn snes_schedule_external_latch(&mut self, v: u16, h_clock: u16) -> bool {
+        let ok = self
+            .machine
+            .sys
+            .state
+            .ppu
+            .schedule_external_latch(v, h_clock);
+        if ok {
+            self.debug_epoch = self.debug_epoch.wrapping_add(1);
+        }
+        ok
     }
 
     #[must_use]
@@ -389,6 +467,9 @@ impl System<Snes> {
                     len
                 }
                 Memory::Aram => self.machine.sys.apu.smp.storage().len(),
+                Memory::Vram => self.machine.sys.ppu_ram.vram_block().len(),
+                Memory::Cgram => self.machine.sys.ppu_ram.cgram_block().len(),
+                Memory::Oam => self.machine.sys.ppu_ram.oam_block().len(),
             };
             let end = write
                 .offset
@@ -408,6 +489,9 @@ impl System<Snes> {
                 Memory::Wram => &mut self.machine.sys.wram,
                 Memory::Sram => &mut self.machine.sys.cart.sram,
                 Memory::Aram => self.machine.sys.apu.smp.storage_mut(),
+                Memory::Vram => self.machine.sys.ppu_ram.vram_block_mut(),
+                Memory::Cgram => self.machine.sys.ppu_ram.cgram_block_mut(),
+                Memory::Oam => self.machine.sys.ppu_ram.oam_block_mut(),
                 Memory::Rom => unreachable!("ROM writes refused in validation"),
             };
             let Some(current) = block.bytes().get(write.offset..end) else {
