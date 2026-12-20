@@ -278,7 +278,7 @@ fn private_pocket_performance_panel() {
 }
 
 #[test]
-fn frame_wake_fires_on_runtime_post_and_pacing_sleep_delegates_timeout() {
+fn frame_wake_fires_on_runtime_post_and_pacing_wait_delegates_timeout() {
     use std::sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -292,10 +292,14 @@ fn frame_wake_fires_on_runtime_post_and_pacing_sleep_delegates_timeout() {
         count.fetch_add(1, Ordering::Relaxed);
     }));
 
+    let ms = Duration::from_millis;
     let mut seen = Vec::new();
-    app.pacing_sleep(false, |timeout| seen.push(timeout));
-    app.pacing_sleep(true, |timeout| seen.push(timeout));
-    assert_eq!(seen, [Duration::from_millis(4), Duration::from_millis(1)]);
+    app.pacing_wait(false, None, |timeout| seen.push(timeout));
+    app.pacing_wait(true, None, |timeout| seen.push(timeout));
+    app.pacing_wait(false, Some(ms(2)), |timeout| seen.push(timeout));
+    app.pacing_wait(false, Some(ms(10)), |timeout| seen.push(timeout));
+    app.pacing_wait(false, Some(Duration::ZERO), |timeout| seen.push(timeout));
+    assert_eq!(seen, [ms(4), ms(1), ms(2), ms(4)]);
 
     let rom = write(&scratch.0, "Wake.bin", &counter(b'W'));
     app.open(&rom).unwrap();

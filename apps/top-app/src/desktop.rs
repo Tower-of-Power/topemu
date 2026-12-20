@@ -34,6 +34,7 @@ mod music;
 mod performance;
 mod playback;
 mod presentation;
+mod redraw;
 mod screenshots;
 mod settings_ui;
 mod shutdown;
@@ -246,7 +247,8 @@ fn event_loop(
     let mut redraw = Instant::now();
     let mut previous_input = None;
     let mut previous_mouse_capture = false;
-    let mut dirty = false;
+    let mut redraw_state = redraw::RedrawCoalescer::new();
+    redraw_state.request_immediate();
     let mut ui_events = Vec::new();
     loop {
         let captures_keys = app.ui_owns_input();
@@ -295,7 +297,9 @@ fn event_loop(
             0,
             "the core waited for an undrained event queue"
         );
-        dirty |= previous_mouse_capture != batch.mouse_captured;
+        if previous_mouse_capture != batch.mouse_captured {
+            redraw_state.request_immediate();
+        }
         previous_mouse_capture = batch.mouse_captured;
         app.shell
             .set_mouse_capture(app.md_mouse().then_some(batch.mouse_captured));
@@ -303,21 +307,23 @@ fn event_loop(
             if app.music_can_close() {
                 break;
             }
-            dirty = true;
+            redraw_state.request_immediate();
         }
         if batch.sc_capture_exited {
             app.set_sc_capture(false);
             if !captures_keys {
                 app.shell.show_sc_input_menu();
             }
-            dirty = true;
+            redraw_state.request_immediate();
         }
-        dirty |= app.take_capture(&batch.pressed);
-        dirty |= !batch.ui.is_empty()
+        if app.take_capture(&batch.pressed)
             || !batch.runtime.is_empty()
             || !batch.errors.is_empty()
-            || !batch.render.is_empty();
-        ui_events.extend(batch.ui);
+            || !batch.render.is_empty()
+        {
+            redraw_state.request_immediate();
+        }
+        redraw_state.push_ui_events(&mut ui_events, batch.ui);
         for error in batch.errors {
             app.report(error);
         }
@@ -336,7 +342,9 @@ fn event_loop(
             recovered?;
         }
         let files = batch.dropped_files;
-        dirty |= app.poll_choices();
+        if app.poll_choices() {
+            redraw_state.request_immediate();
+        }
         if let Some(tool) = &mut editor {
             if let Err(error) = tool.frame(app, music_events) {
                 app.report(error);
@@ -349,12 +357,13 @@ fn event_loop(
             }
             if !app.music.active {
                 editor = None;
-                dirty = true;
+                redraw_state.request_immediate();
             }
         }
         if let Some(path) = files.first() {
             app.request_open(path);
             // The new runtime did not exist during this iteration's pump.
+            redraw_state.request_immediate();
             redraw = Instant::now();
             ui_events.clear();
             continue;
@@ -371,10 +380,20 @@ fn event_loop(
         app.select_pacing(window, drawable)?;
         let (synced, awaiting_field) = app.vsync_state();
         let identity = (input.size, input.scale, input.focused, fullscreen);
-        dirty |= previous_input.replace(identity) != Some(identity) || changed;
-        if drawable && (ticket.is_some() || !awaiting_field && (dirty || Instant::now() >= redraw))
-        {
-            dirty = false;
+        if previous_input.replace(identity) != Some(identity) || changed {
+            redraw_state.request_immediate();
+        }
+        let now = app.clock.now();
+        let deadline_due = Instant::now() >= redraw;
+        let should_paint = redraw_state.should_paint(
+            now,
+            synced,
+            awaiting_field,
+            ticket.is_some(),
+            deadline_due,
+        );
+        if drawable && should_paint {
+            redraw_state.mark_painted(now);
             let (output, settings, recovered) = app.measure_paint(|app| {
                 let layout_span = app.presenter.load_trace.repeated("ui_layout");
                 let (mut frame, output, settings) =
@@ -402,13 +421,23 @@ fn event_loop(
             }
             let media_changed = app.poll_library_media();
             if needs_redraw || media_changed {
+                redraw_state.request_immediate();
                 redraw = Instant::now();
             }
         }
         // The synchronized swap already waited. Wait on SDL events instead of
         // sleeping blindly so OS input and newly posted frames wake at once.
         if !synced || ticket.is_none() {
-            app.pacing_sleep(synced, |timeout| platform.wait_event(timeout));
+            let max_wait = if drawable && !awaiting_field {
+                redraw_state.wait_cap(
+                    app.clock.now(),
+                    synced,
+                    redraw.saturating_duration_since(Instant::now()),
+                )
+            } else {
+                None
+            };
+            app.pacing_wait(synced, max_wait, |timeout| platform.wait_event(timeout));
         }
     }
     Ok(())
