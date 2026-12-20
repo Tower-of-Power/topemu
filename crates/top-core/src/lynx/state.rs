@@ -3,7 +3,7 @@ use sha2::{Digest, Sha256};
 
 use top_6502::{Cpu, Lines, M65sc02, M65sc02BitOps, Profile, Registers, Snapshot, Timing};
 use top_cart::lynx::{Eeprom, Resolved};
-use top_mikey::Mikey;
+use top_mikey::{Mikey, MikeyState, UART_CHUNK, UART_VERSION, Uart};
 use top_state::{
     Form, MemBlock, Pod, Put, Scratch, StateError, Stateful,
     file::{
@@ -28,6 +28,8 @@ const CPU_PATH: [u8; 4] = [1, 0, 0, 0];
 const MIKEY_PATH: [u8; 4] = [2, 0, 0, 0];
 const SUZY_PATH: [u8; 4] = [3, 0, 0, 0];
 const CART_PATH: [u8; 4] = [4, 0, 0, 0];
+// Paths 5–7 are available for the display and audio chunks in this wave.
+const UART_PATH: [u8; 4] = [8, 0, 0, 0];
 
 pub struct Parameters {
     pub(super) config: LynxConfig,
@@ -115,24 +117,28 @@ pub struct Scalars {
     #[id(2)]
     cpu: Snapshot,
     #[id(3)]
-    mikey: top_mikey::Mikey,
+    mikey: MikeyState,
     #[id(4)]
     suzy: top_suzy::Suzy,
     #[id(5)]
     cart: Counter,
+    #[id(9)]
+    uart: Uart,
 }
 
 impl Machine {
     pub(super) fn scalars(&self) -> Scalars {
+        let (mikey, uart) = self.bus.mikey.scalars();
         Scalars {
             board: self.bus.board,
             cpu: match &self.cpu {
                 MainCpu::I(cpu) => cpu.snapshot(),
                 MainCpu::II(cpu) => cpu.snapshot(),
             },
-            mikey: self.bus.mikey,
+            mikey,
             suzy: self.bus.suzy,
             cart: self.bus.cart.counter,
+            uart,
         }
     }
 }
@@ -157,7 +163,7 @@ impl Stateful for Machine {
             MainCpu::II(cpu) => cpu.load_scalars(&s.cpu),
         }
         self.bus.board = s.board;
-        self.bus.mikey = s.mikey;
+        self.bus.mikey = Mikey::from_scalars(s.mikey, s.uart);
         self.bus.suzy = s.suzy;
         self.bus.cart.counter = s.cart;
     }
@@ -165,9 +171,10 @@ impl Stateful for Machine {
     fn describe_instances<W: Put>(w: &mut W) {
         describe::<LynxBoard>(w, BOARD_PATH, BOARD, Self::VERSION);
         describe::<Snapshot>(w, CPU_PATH, CPU, 1);
-        describe::<Mikey>(w, MIKEY_PATH, top_mikey::CHUNK, top_mikey::VERSION);
+        describe::<MikeyState>(w, MIKEY_PATH, top_mikey::CHUNK, top_mikey::VERSION);
         describe::<Suzy>(w, SUZY_PATH, top_suzy::CHUNK, top_suzy::VERSION);
         describe::<Counter>(w, CART_PATH, cart::CHUNK, cart::VERSION);
+        describe::<Uart>(w, UART_PATH, UART_CHUNK, UART_VERSION);
     }
 
     fn scalar_instances<F: FnMut([u8; 4], [u8; 4], u64)>(s: &Scalars, mut f: F) {
@@ -176,6 +183,7 @@ impl Stateful for Machine {
         hash(&mut f, MIKEY_PATH, top_mikey::CHUNK, &s.mikey);
         hash(&mut f, SUZY_PATH, top_suzy::CHUNK, &s.suzy);
         hash(&mut f, CART_PATH, cart::CHUNK, &s.cart);
+        hash(&mut f, UART_PATH, UART_CHUNK, &s.uart);
     }
 
     fn validate(s: &Scalars, parameters: &Parameters) -> Result<(), StateError> {
@@ -183,10 +191,11 @@ impl Stateful for Machine {
             LynxModel::LynxI => Cpu::<M65sc02>::validate(&s.cpu, &())?,
             LynxModel::LynxII => Cpu::<M65sc02BitOps>::validate(&s.cpu, &())?,
         }
-        if !s.mikey.valid(parameters.config.model.lynx_ii())
+        let mikey = Mikey::from_scalars(s.mikey, s.uart);
+        if !mikey.valid(parameters.config.model.lynx_ii())
             || !s.suzy.valid()
-            || !s.cart.valid(s.mikey.cart_pins())
-            || (s.mikey.sleeping() && (!s.suzy.eligible() || s.mikey.done_pending()))
+            || !s.cart.valid(mikey.cart_pins())
+            || (mikey.sleeping() && (!s.suzy.eligible() || mikey.done_pending()))
             || (!s.board.map_written && s.board.map != 0)
             || s.board.row.is_some_and(|row| row & 15 != 0)
         {
@@ -233,7 +242,7 @@ fn validate_cpu_cut<P: Profile>(s: &Scalars, cut: u64) -> Result<(), StateError>
     let Some((proposal, grant, timing)) = cpu.in_flight() else {
         return match s.board.request {
             Some(request) if request < cut && cpu.was_held() && cpu.proposal().is_some() => Ok(()),
-            None if (cut == 0 || !s.mikey.powered())
+            None if (cut == 0 || !Mikey::from_scalars(s.mikey, s.uart).powered())
                 && !cpu.was_held()
                 && cpu.proposal().is_some() =>
             {
@@ -289,7 +298,8 @@ impl FileMachine for Machine {
             top_suzy::VERSION,
             &mut s.suzy,
         )?;
-        visit(v, CART_PATH, cart::CHUNK, cart::VERSION, &mut s.cart)
+        visit(v, CART_PATH, cart::CHUNK, cart::VERSION, &mut s.cart)?;
+        visit(v, UART_PATH, UART_CHUNK, UART_VERSION, &mut s.uart)
     }
 }
 

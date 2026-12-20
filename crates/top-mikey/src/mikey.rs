@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 use top_state::Pod;
 
+use crate::uart::{IRQ_BIT, Uart};
+
 const TAPS: [u16; 7] = [1, 17, 56, 120, 120, 376, 897];
 const SELECTOR: u8 = 7;
 const COUNT: u8 = 8;
@@ -214,9 +216,9 @@ impl Display {
     }
 }
 
-/// Mikey's register file and timing continuation at an exclusive master tick.
+/// Mikey's timer, display, I/O and interrupt continuation (MIKY v1).
 #[derive(Clone, Copy, Pod)]
-pub struct Mikey {
+pub struct MikeyState {
     #[id(1)]
     timers: [Timer; 8],
     #[id(2)]
@@ -245,23 +247,73 @@ pub struct Mikey {
     lynx_ii: bool,
 }
 
+/// Mikey with its ComLynx UART attached.
+#[derive(Clone, Copy)]
+pub struct Mikey {
+    state: MikeyState,
+    uart: Uart,
+}
+
 impl Mikey {
     #[must_use]
     pub fn power_on(lynx_ii: bool, seed: u8) -> Self {
         Self {
-            timers: [Timer::COLD; 8],
-            phase: u16::from(seed % 7 + 1),
-            irq_pending: 0,
-            irq_mask: 0,
-            iodir: 0,
-            iodat: 0,
-            sysctl: 2,
-            sleeping: false,
-            done: true,
-            display: Display::COLD,
-            green: [15; 16],
-            bluered: [255; 16],
-            lynx_ii,
+            uart: Uart::COLD,
+            state: MikeyState {
+                timers: [Timer::COLD; 8],
+                phase: u16::from(seed % 7 + 1),
+                irq_pending: 0,
+                irq_mask: 0,
+                iodir: 0,
+                iodat: 0,
+                sysctl: 2,
+                sleeping: false,
+                done: true,
+                display: Display::COLD,
+                green: [15; 16],
+                bluered: [255; 16],
+                lynx_ii,
+            },
+        }
+    }
+
+    /// Independent MIKY and LXUA continuations.
+    #[must_use]
+    pub const fn scalars(&self) -> (MikeyState, Uart) {
+        (self.state, self.uart)
+    }
+
+    /// Reassemble the chip from separately decoded continuations.
+    #[must_use]
+    pub const fn from_scalars(state: MikeyState, uart: Uart) -> Self {
+        Self { state, uart }
+    }
+
+    /// External ComLynx drive intent for a Phase-0 wire snapshot (true releases it).
+    #[must_use]
+    pub const fn tx_pin_drive(&self) -> bool {
+        self.uart.pin_drive()
+    }
+
+    /// Phase 4. Sample the Phase-0 wire before staging the next transmit level.
+    pub fn tick_uart(&mut self, resolved_wire_high: bool, timer4_borrow: bool) {
+        self.uart.tick(
+            resolved_wire_high,
+            timer4_borrow,
+            self.state.phase & 15 == TAPS[0],
+        );
+        self.latch_uart_irq();
+    }
+
+    /// Apply a Timer 4 terminal borrow caused by a Phase-7 software timer write.
+    pub fn software_uart_borrow(&mut self, resolved_wire_high: bool) {
+        self.uart.timer4_borrow(resolved_wire_high);
+        self.latch_uart_irq();
+    }
+
+    const fn latch_uart_irq(&mut self) {
+        if self.uart.irq_level() {
+            self.state.irq_pending |= IRQ_BIT;
         }
     }
 
@@ -273,38 +325,39 @@ impl Mikey {
             0x20..=0x3f => 8 + ((reg - 0x20) >> 3),
             _ => return 0,
         };
-        u64::from(slot.wrapping_sub(self.phase.to_le_bytes()[0]) & 15)
+        u64::from(slot.wrapping_sub(self.state.phase.to_le_bytes()[0]) & 15)
     }
 
     #[must_use]
     pub const fn irq(&self) -> bool {
-        self.irq_pending & self.irq_mask != 0
+        let mask = self.state.irq_mask | if self.uart.irq_enabled() { IRQ_BIT } else { 0 };
+        self.state.irq_pending & mask != 0
     }
 
     #[must_use]
     pub const fn powered(&self) -> bool {
-        self.sysctl & 2 != 0
+        self.state.sysctl & 2 != 0
     }
 
     #[must_use]
     pub const fn sleeping(&self) -> bool {
-        self.sleeping
+        self.state.sleeping
     }
 
     #[must_use]
     pub const fn done_pending(&self) -> bool {
-        self.done
+        self.state.done
     }
 
     pub const fn suzy_done(&mut self) {
-        self.done = true;
-        self.sleeping = false;
+        self.state.done = true;
+        self.state.sleeping = false;
     }
 
     /// Returns true on an IRQ wake that suspends Suzy for the rest of the tick.
     pub const fn wake_irq(&mut self) -> bool {
-        if self.sleeping && self.irq() {
-            self.sleeping = false;
+        if self.state.sleeping && self.irq() {
+            self.state.sleeping = false;
             return true;
         }
         false
@@ -313,10 +366,10 @@ impl Mikey {
     #[must_use]
     pub const fn cart_pins(&self) -> CartPins {
         CartPins {
-            strobe: self.sysctl & 1 != 0,
-            serial_data: self.iodat & 2 != 0,
-            audin: if self.iodir & 16 != 0 {
-                Some(self.iodat & 16 != 0)
+            strobe: self.state.sysctl & 1 != 0,
+            serial_data: self.state.iodat & 2 != 0,
+            audin: if self.state.iodir & 16 != 0 {
+                Some(self.state.iodat & 16 != 0)
             } else {
                 None
             },
@@ -324,7 +377,7 @@ impl Mikey {
     }
 
     const fn forced_rest(&self) -> bool {
-        self.iodir & 8 != 0 && self.iodat & 8 == 0
+        self.state.iodir & 8 != 0 && self.state.iodat & 8 == 0
     }
 
     /// Field prediction uses the same clocks and link service as live execution.
@@ -332,9 +385,9 @@ impl Mikey {
     #[must_use]
     pub fn predict_field(self, limit: u64) -> Option<u64> {
         if !self.powered()
-            || self.timers[0].control & COUNT == 0
-            || self.timers[0].control & SELECTOR == SELECTOR
-            || self.timers[2].control & COUNT == 0
+            || self.state.timers[0].control & COUNT == 0
+            || self.state.timers[0].control & SELECTOR == SELECTOR
+            || self.state.timers[2].control & COUNT == 0
         {
             return None;
         }
@@ -348,22 +401,25 @@ impl Mikey {
     }
 
     fn link(&mut self, slot: usize) {
-        let timer = &mut self.timers[slot];
+        let timer = &mut self.state.timers[slot];
         timer.linked = timer.linked.saturating_add(1);
         timer.status |= IN;
     }
 
     fn clock(&mut self, slot: usize, software: bool, edges: &mut Edges) {
-        if !self.timers[slot].clock(software) {
+        if !self.state.timers[slot].clock(software) {
             return;
         }
         if slot != 4 {
-            self.irq_pending |= 1 << slot;
+            self.state.irq_pending |= 1 << slot;
         }
         match slot {
             0 => {
                 let forced_rest = self.forced_rest();
-                edges.field = self.display.line(self.timers[2], forced_rest, self.lynx_ii);
+                edges.field =
+                    self.state
+                        .display
+                        .line(self.state.timers[2], forced_rest, self.state.lynx_ii);
                 self.link(2);
             }
             1 | 2 | 3 | 5 => self.link(slot + 2),
@@ -376,18 +432,18 @@ impl Mikey {
     /// Phase 3 of the board's tick.
     pub fn tick_timers(&mut self) -> Edges {
         let mut edges = Edges::default();
-        self.phase = (self.phase + 1) & 1023;
+        self.state.phase = (self.state.phase + 1) & 1023;
         for (selector, tap) in (0u8..).zip(TAPS) {
-            if self.phase & ((16 << selector) - 1) == tap {
+            if self.state.phase & ((16 << selector) - 1) == tap {
                 for slot in 0..8 {
-                    if self.timers[slot].control & SELECTOR == selector {
+                    if self.state.timers[slot].control & SELECTOR == selector {
                         self.clock(slot, false, &mut edges);
                     }
                 }
             }
         }
-        let slot = usize::from(self.phase & 15);
-        if let Some(timer) = self.timers.get_mut(slot) {
+        let slot = usize::from(self.state.phase & 15);
+        if let Some(timer) = self.state.timers.get_mut(slot) {
             timer.status &= !(IN | OUT);
             timer.clear_done();
             if timer.linked != 0 {
@@ -401,7 +457,7 @@ impl Mikey {
     }
 
     fn line_ticks(&self) -> u32 {
-        let horizontal = self.timers[0];
+        let horizontal = self.state.timers[0];
         (16 << (horizontal.control & SELECTOR)) * (u32::from(horizontal.backup) + 1)
     }
 
@@ -409,9 +465,9 @@ impl Mikey {
     #[must_use]
     pub fn visible_cut(&self) -> Option<(u8, u32, u32)> {
         let ticks = self.line_ticks();
-        (self.display.visible && self.display.elapsed < ticks).then_some((
-            self.display.raster,
-            self.display.elapsed,
+        (self.state.display.visible && self.state.display.elapsed < ticks).then_some((
+            self.state.display.raster,
+            self.state.display.elapsed,
             ticks,
         ))
     }
@@ -419,12 +475,13 @@ impl Mikey {
     /// Horizontal sync position on the 60-tick P4/H grid.
     #[must_use]
     pub fn p4h_tick(&self) -> u32 {
-        8 + (u32::from(self.display.pbkup) + 1) * 60
+        8 + (u32::from(self.state.display.pbkup) + 1) * 60
     }
 
     /// Phase 5, returning DRAM occupation in master ticks.
     pub fn tick_bus(&mut self, read: impl FnMut(u16) -> u8) -> u8 {
-        self.display
+        self.state
+            .display
             .bus(self.line_ticks().saturating_sub(1920), read)
     }
 
@@ -432,16 +489,16 @@ impl Mikey {
     pub fn read(&self, reg: u8, noexp: bool, audin: bool) -> u8 {
         match reg {
             0..=0x1f => {
-                let timer = self.timers[usize::from(reg >> 2)];
+                let timer = self.state.timers[usize::from(reg >> 2)];
                 [timer.backup, timer.control, timer.count, timer.status][usize::from(reg & 3)]
             }
             0x20..=0x3f => 0,
-            0x40..=0x50 if !self.lynx_ii => 0xfd,
-            0x40..=0x44 | 0x50 | 0x84..=0x85 | 0x8d => 0,
-            0x80 | 0x81 => self.irq_pending,
+            0x40..=0x50 if !self.state.lynx_ii => 0xfd,
+            0x40..=0x44 | 0x50 | 0x84..=0x85 => 0,
+            0x80 | 0x81 => self.state.irq_pending,
             0x86 | 0x87 => 0x80,
             0x88 => {
-                if self.lynx_ii {
+                if self.state.lynx_ii {
                     2
                 } else {
                     1
@@ -449,14 +506,24 @@ impl Mikey {
             }
             0x8b => {
                 let inputs = 1 | (u8::from(noexp) << 2) | (u8::from(audin) << 4);
-                let outputs = self.iodat & if self.display.rest { 31 } else { 23 };
-                (inputs & !self.iodir) | (outputs & self.iodir)
+                let outputs = self.state.iodat & if self.state.display.rest { 31 } else { 23 };
+                (inputs & !self.state.iodir) | (outputs & self.state.iodir)
             }
-            0x8c => 0xa0,
+            0x8c => self.uart.status(),
+            0x8d => self.uart.peek_data(),
             0x98 => 0xfd,
-            0xa0..=0xaf => self.green[usize::from(reg & 15)],
-            0xb0..=0xbf => self.bluered[usize::from(reg & 15)],
+            0xa0..=0xaf => self.state.green[usize::from(reg & 15)],
+            0xb0..=0xbf => self.state.bluered[usize::from(reg & 15)],
             _ => 0xff,
+        }
+    }
+
+    /// Bus read. SERDAT advances the receive queue, unlike a debugger peek.
+    pub fn read_bus(&mut self, reg: u8, noexp: bool, audin: bool) -> u8 {
+        if reg == 0x8d {
+            self.uart.read_data()
+        } else {
+            self.read(reg, noexp, audin)
         }
     }
 
@@ -464,28 +531,37 @@ impl Mikey {
         let mut edges = Edges::default();
         match reg {
             0..=0x1f => self.write_timer(reg, data, &mut edges),
-            0x80 => self.irq_pending &= !data,
-            0x81 => self.irq_pending |= data,
-            0x87 => self.sysctl = data & 3,
-            0x8a => self.iodir = data & 31,
-            0x8b => self.iodat = data & 31,
-            0x90 => self.done = false,
-            0x91 if data == 0 => self.sleeping = suzy_eligible && !self.done && !self.irq(),
-            0x92 => self.display.control = data & 15,
-            0x93 => self.display.pbkup = data,
-            0x94 => self.display.base = (self.display.base & 0xff00) | u16::from(data),
-            0x95 => self.display.base = (self.display.base & 0x00ff) | (u16::from(data) << 8),
-            0xa0..=0xaf => self.green[usize::from(reg & 15)] = data & 15,
-            0xb0..=0xbf => self.bluered[usize::from(reg & 15)] = data,
+            0x80 => self.state.irq_pending &= !data,
+            0x81 => self.state.irq_pending |= data,
+            0x87 => self.state.sysctl = data & 3,
+            0x8a => self.state.iodir = data & 31,
+            0x8b => self.state.iodat = data & 31,
+            0x8c => self.uart.write_control(data),
+            0x8d => self.uart.write_data(data),
+            0x90 => self.state.done = false,
+            0x91 if data == 0 => {
+                self.state.sleeping = suzy_eligible && !self.state.done && !self.irq()
+            }
+            0x92 => self.state.display.control = data & 15,
+            0x93 => self.state.display.pbkup = data,
+            0x94 => self.state.display.base = (self.state.display.base & 0xff00) | u16::from(data),
+            0x95 => {
+                self.state.display.base =
+                    (self.state.display.base & 0x00ff) | (u16::from(data) << 8)
+            }
+            0x9c => self.uart.write_test(data),
+            0xa0..=0xaf => self.state.green[usize::from(reg & 15)] = data & 15,
+            0xb0..=0xbf => self.state.bluered[usize::from(reg & 15)] = data,
             _ => {}
         }
-        self.display.released_rest |= !self.forced_rest();
+        self.latch_uart_irq();
+        self.state.display.released_rest |= !self.forced_rest();
         edges
     }
 
     fn write_timer(&mut self, reg: u8, data: u8, edges: &mut Edges) {
         let slot = usize::from(reg >> 2);
-        let timer = &mut self.timers[slot];
+        let timer = &mut self.state.timers[slot];
         match reg & 3 {
             0 => timer.backup = data,
             1 => {
@@ -496,7 +572,8 @@ impl Mikey {
                 timer.clear_done();
                 if slot != 4 {
                     let bit = 1 << slot;
-                    self.irq_mask = (self.irq_mask & !bit) | (u8::from(data & IRQ != 0) << slot);
+                    self.state.irq_mask =
+                        (self.state.irq_mask & !bit) | (u8::from(data & IRQ != 0) << slot);
                 }
             }
             2 => timer.count = data,
@@ -504,35 +581,38 @@ impl Mikey {
                 if data & !timer.status & IN != 0 {
                     self.clock(slot, true, edges);
                 }
-                self.timers[slot].status = data & DONE;
+                self.state.timers[slot].status = data & DONE;
             }
         }
     }
 
     #[must_use]
     pub fn valid(&self, lynx_ii: bool) -> bool {
-        self.lynx_ii == lynx_ii
-            && self.phase < 1024
-            && self.irq_mask & 16 == 0
-            && self.iodir <= 31
-            && self.iodat <= 31
-            && self.sysctl <= 3
-            && self.display.control <= 15
-            && self.display.latched & 3 == 0
-            && self.display.refresh == self.display.elapsed.to_le_bytes()[0]
-            && self.display.raster <= 102
-            && self.display.group <= 10
-            && self.display.half <= 1
+        self.state.lynx_ii == lynx_ii
+            && self.state.phase < 1024
+            && self.state.irq_mask & IRQ_BIT == 0
+            && self.uart.valid()
+            && (!self.uart.irq_level() || self.state.irq_pending & IRQ_BIT != 0)
+            && self.state.iodir <= 31
+            && self.state.iodat <= 31
+            && self.state.sysctl <= 3
+            && self.state.display.control <= 15
+            && self.state.display.latched & 3 == 0
+            && self.state.display.refresh == self.state.display.elapsed.to_le_bytes()[0]
+            && self.state.display.raster <= 102
+            && self.state.display.group <= 10
+            && self.state.display.half <= 1
             && self
+                .state
                 .display
                 .pens
                 .iter()
-                .chain(&self.green)
+                .chain(&self.state.green)
                 .all(|&pen| pen < 16)
-            && self.timers.iter().enumerate().all(|(slot, timer)| {
+            && self.state.timers.iter().enumerate().all(|(slot, timer)| {
                 timer.status < 16
                     && (slot == 4
-                        || (self.irq_mask & (1 << slot) != 0) == (timer.control & IRQ != 0))
+                        || (self.state.irq_mask & (1 << slot) != 0) == (timer.control & IRQ != 0))
             })
     }
 }
@@ -593,7 +673,7 @@ mod tests {
             bursts,
             [0, 636, 828, 1020, 1212, 1404, 1596, 1788, 1980, 2172, 2364]
         );
-        assert_eq!(m.display.address, 88);
+        assert_eq!(m.state.display.address, 88);
         assert_eq!(m.p4h_tick(), 2528);
     }
 }

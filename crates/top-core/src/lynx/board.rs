@@ -355,6 +355,7 @@ impl Bus {
             Direction::Read if target == Target::Suzy => {
                 self.suzy.read(reg, |port, op| self.cart.access(port, op))
             }
+            Direction::Read if target == Target::Mikey => self.mikey.read_bus(reg, true, true),
             Direction::Read => self.peek(address),
             Direction::Write(data) => {
                 self.write(target, address, data);
@@ -393,6 +394,10 @@ impl Bus {
                     self.board.retime = self.board.retime.wrapping_add(1);
                 }
                 let edges = self.mikey.write(reg, data, self.suzy.eligible());
+                if edges.timer4 {
+                    let wire_high = self.mikey.tx_pin_drive();
+                    self.mikey.software_uart_borrow(wire_high);
+                }
                 self.board.fields = self.board.fields.wrapping_add(u64::from(edges.field));
                 self.cart.pins(self.mikey.cart_pins());
             }
@@ -437,13 +442,16 @@ impl Bus {
             self.service(cpu, run, at);
             return;
         }
+        let wire_high = self.mikey.tx_pin_drive();
         // Phases 1 and 2. PCM is published for the retained cut, and LCD
         // pixel publication attaches here in #394 before the DMA refill.
         // Phase 3. Shared domains, then linked slot.
-        if self.mikey.tick_timers().field {
+        let edges = self.mikey.tick_timers();
+        if edges.field {
             self.board.fields = self.board.fields.wrapping_add(1);
         }
-        // Phase 4 is reserved for the Timer 4 driven UART.
+        // Phase 4. RX uses the frozen wire and TX stages its next intent.
+        self.mikey.tick_uart(wire_high, edges.timer4);
         // Phase 5. DMA samples DRAM before any CPU write on this tick.
         let delay = self
             .mikey

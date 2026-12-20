@@ -3201,6 +3201,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-ay"
+version = "0.1.0"
+
+[[package]]
 name = "top-bench"
 version = "0.1.0"
 dependencies = [
@@ -3279,6 +3283,7 @@ dependencies = [
  "top-bus",
  "top-cart",
  "top-cheats",
+ "top-gb-apu",
  "top-io",
  "top-k2ge",
  "top-lspc",
@@ -3324,6 +3329,9 @@ version = "0.1.0"
 [[package]]
 name = "top-gb-apu"
 version = "0.1.0"
+dependencies = [
+ "top-state",
+]
 
 [[package]]
 name = "top-gb-ppu"

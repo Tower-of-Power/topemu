@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Side-effect-free S-CPU and board views.
 
-use super::{Snes, machine::BusBeat};
+use super::{DmaChannel, Snes, machine::BusBeat, witness::RasterWrite};
 use crate::System;
 use top_w65c816::{CycleKind, Registers, disassemble};
 
@@ -10,6 +10,7 @@ pub enum Memory {
     Wram,
     Sram,
     Rom,
+    Aram,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -22,6 +23,24 @@ pub struct Beam {
 }
 
 impl System<Snes> {
+    /// Inspect a channel at the current cut without touching either bus.
+    #[must_use]
+    pub fn snes_dma_channel(&self, channel: usize) -> Option<DmaChannel> {
+        self.machine.sys.state.dma.channel_view(channel)
+    }
+
+    /// The last applied byte strobe at a PPU write port, if any.
+    #[must_use]
+    pub fn snes_last_ppu_write(&self, register: u16) -> Option<RasterWrite> {
+        self.machine.sys.state.witness.last(register)
+    }
+
+    /// Whether a Rev 1 collision has latched a CPU halt.
+    #[must_use]
+    pub fn snes_dma_halted(&self) -> bool {
+        self.machine.sys.state.dma.phase == super::dma::Phase::Halt
+    }
+
     #[must_use]
     pub const fn snes_registers(&self) -> Registers {
         self.machine.sys.state.cpu.registers()
@@ -74,7 +93,45 @@ impl System<Snes> {
             Memory::Wram => m.wram.bytes(),
             Memory::Sram => m.cart.sram.bytes(),
             Memory::Rom => &m.cart.rom,
+            Memory::Aram => m.apu.smp.aram(),
         }
+    }
+
+    #[must_use]
+    pub const fn snes_spc_registers(&self) -> top_spc700::Registers {
+        self.machine.sys.apu.smp.cpu().registers()
+    }
+
+    #[must_use]
+    pub const fn snes_spc_pc(&self) -> u16 {
+        self.machine.sys.apu.smp.cpu().instruction_address()
+    }
+
+    /// Peek the SPC700 logical bus, including the active IPL overlay.
+    #[must_use]
+    pub fn snes_spc_peek(&self, address: u16) -> u8 {
+        self.machine.sys.apu.peek(address)
+    }
+
+    /// Side-effect-free register view. The hardware mirrors the low 128 bytes.
+    #[must_use]
+    pub fn snes_dsp_peek(&self, address: u8) -> u8 {
+        self.machine.sys.apu.dsp.peek_register(address)
+    }
+
+    /// Latest native voice, echo and stereo taps captured together at T27.
+    #[must_use]
+    pub const fn snes_apu_stems(&self) -> top_sdsp::SampleStems {
+        self.machine.sys.state.apu_phase.stems()
+    }
+
+    #[must_use]
+    pub fn snes_spc_disassemble_bytes(
+        &self,
+        address: u16,
+        bytes: &[u8],
+    ) -> Option<(u8, alloc::string::String)> {
+        top_spc700::disassemble::decode(address, bytes)
     }
 
     #[must_use]

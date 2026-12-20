@@ -195,9 +195,18 @@ fn source_files(chip: &Path, dir: &Path, files: &mut Map<PathBuf>) -> Result<()>
 }
 
 // Hash the generator-owned remainder first, then the sorted path/content pairs.
-pub fn behaviour_digest(chip: &Path, output: &Path, mut digest: Digest) -> Result<String> {
+pub fn behaviour_digest(chip: &Path, output: &Path, digest: Digest) -> Result<String> {
+    behaviour_digest_in(chip, &chip.join("src"), output, digest)
+}
+
+pub fn behaviour_digest_in(
+    chip: &Path,
+    dir: &Path,
+    output: &Path,
+    mut digest: Digest,
+) -> Result<String> {
     let mut files = Map::new();
-    source_files(chip, &chip.join("src"), &mut files)?;
+    source_files(chip, dir, &mut files)?;
     for (name, path) in files {
         if path != output {
             let bytes = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
