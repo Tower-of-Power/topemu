@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 pub const CHANNELS: usize = 10;
-pub const SCHEMA: u32 = 8;
+pub const SCHEMA: u32 = 9;
 pub const ENGINE: u32 = 1;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -30,6 +30,9 @@ pub enum System {
     /// Neo Geo Pocket and Pocket Color: T6W28 and two direct DACs.
     #[serde(rename = "ngp")]
     Ngp,
+    /// Atari Lynx: Mikey's four 12-bit LFSR audio channels.
+    #[serde(rename = "lynx")]
+    Lynx,
     /// Game Boy and Game Boy Color: four-channel APU (two pulses, wave, noise).
     #[serde(rename = "gb")]
     Gb,
@@ -102,6 +105,8 @@ pub const NEOGEO_NAMES: &[&str] = &[
 pub const A2600_NAMES: &[&str] = &["AUD0", "AUD1"];
 /// T6W28 voices, then the two direct DACs. Tone numbers are the chip's, from 1.
 pub const NGP_NAMES: &[&str] = &["Tone 1", "Tone 2", "Tone 3", "Noise", "DAC L", "DAC R"];
+/// Mikey's four LFSR audio channels.
+pub const LYNX_NAMES: &[&str] = &["AUD0", "AUD1", "AUD2", "AUD3"];
 /// The four Game Boy APU channels: Pulse 1 (with sweep), Pulse 2, Wave and Noise.
 pub const GB_NAMES: &[&str] = &["Pulse 1", "Pulse 2", "Wave", "Noise"];
 const RHYTHM_NAMES: &[&str] = &[
@@ -134,6 +139,7 @@ impl System {
             Self::NeoGeo => NEOGEO_NAMES,
             Self::A2600 => A2600_NAMES,
             Self::Ngp => NGP_NAMES,
+            Self::Lynx => LYNX_NAMES,
             Self::Gb => GB_NAMES,
         }
     }
@@ -152,7 +158,7 @@ impl System {
                 13 if matches!(self, Self::NeoGeo) => 255,
                 _ => 15,
             }
-        } else if matches!(self, Self::Md) && channel < 6 {
+        } else if (matches!(self, Self::Md) && channel < 6) || matches!(self, Self::Lynx) {
             127
         } else {
             15
@@ -177,10 +183,11 @@ impl System {
                 } else if matches!(self, Self::Ngp) {
                     channel < 4
                 } else {
-                    !matches!(self, Self::A2600 | Self::Gb) && channel < 4
+                    !matches!(self, Self::A2600 | Self::Lynx | Self::Gb) && channel < 4
                 }
             }
             Instrument::Tia(_) => matches!(self, Self::A2600),
+            Instrument::Lynx(_) => matches!(self, Self::Lynx),
             Instrument::Gb(_) => matches!(self, Self::Gb),
             Instrument::AdpcmA(_) => {
                 matches!(self, Self::Ngcd | Self::NeoGeo) && matches!(channel, 7..13)
@@ -229,6 +236,10 @@ pub enum RenderProfile {
     A2600Pal,
     #[serde(rename = "ngp-v1")]
     NgpV1,
+    #[serde(rename = "lynx1-v1")]
+    Lynx1V1,
+    #[serde(rename = "lynx2-v1")]
+    Lynx2V1,
     #[serde(rename = "gb-dmg-v1")]
     GbDmg,
     #[serde(rename = "gb-cgb-v1")]
@@ -262,6 +273,8 @@ impl RenderProfile {
             Self::A2600Ntsc => "a2600-ntsc-v1",
             Self::A2600Pal => "a2600-pal-v1",
             Self::NgpV1 => "ngp-v1",
+            Self::Lynx1V1 => "lynx1-v1",
+            Self::Lynx2V1 => "lynx2-v1",
             Self::GbDmg => "gb-dmg-v1",
             Self::GbCgb => "gb-cgb-v1",
         }
@@ -270,6 +283,20 @@ impl RenderProfile {
     #[must_use]
     pub const fn is_a2600(self) -> bool {
         matches!(self, Self::A2600Ntsc | Self::A2600Pal)
+    }
+
+    #[must_use]
+    pub const fn is_lynx(self) -> bool {
+        matches!(self, Self::Lynx1V1 | Self::Lynx2V1)
+    }
+
+    #[must_use]
+    pub const fn lynx_board(self) -> Option<top_sound_rig::lynx::Board> {
+        match self {
+            Self::Lynx1V1 => Some(top_sound_rig::lynx::Board::LynxI),
+            Self::Lynx2V1 => Some(top_sound_rig::lynx::Board::LynxII),
+            _ => None,
+        }
     }
 
     #[must_use]
@@ -312,6 +339,7 @@ impl RenderProfile {
         !matches!(self, Self::NgcdV1 | Self::NgpV1)
             && !self.is_neogeo()
             && !self.is_a2600()
+            && !self.is_lynx()
             && !self.is_gb()
     }
 
@@ -344,6 +372,7 @@ impl RenderProfile {
                 | (Self::NeoGeoMvs | Self::NeoGeoAes, System::NeoGeo)
                 | (Self::A2600Ntsc | Self::A2600Pal, System::A2600)
                 | (Self::NgpV1, System::Ngp)
+                | (Self::Lynx1V1 | Self::Lynx2V1, System::Lynx)
                 | (Self::GbDmg | Self::GbCgb, System::Gb)
         )
     }
@@ -360,6 +389,8 @@ impl RenderProfile {
             | Self::A2600Ntsc
             | Self::A2600Pal
             | Self::NgpV1
+            | Self::Lynx1V1
+            | Self::Lynx2V1
             | Self::GbDmg
             | Self::GbCgb => None,
             Self::SmsNtsc => Some(Board::SmsNtsc),
@@ -379,6 +410,7 @@ impl RenderProfile {
             Self::A2600Ntsc => A2600_NTSC_LINES * top_sound_rig::a2600::LINE_TICKS,
             Self::A2600Pal => A2600_PAL_LINES * top_sound_rig::a2600::LINE_TICKS,
             Self::NgpV1 => top_sound_rig::ngp::FIELD_TICKS,
+            Self::Lynx1V1 | Self::Lynx2V1 => top_sound_rig::lynx::FIELD_TICKS,
             Self::GbDmg | Self::GbCgb => GB_FIELD_TICKS,
             _ => self.field_mclk() * 3,
         }
@@ -394,6 +426,7 @@ impl RenderProfile {
                 top_sound_rig::a2600::ticks_per_second(matches!(self, Self::A2600Pal))
             }
             Self::NgpV1 => top_sound_rig::ngp::TICKS_PER_SECOND,
+            Self::Lynx1V1 | Self::Lynx2V1 => top_sound_rig::lynx::TICKS_PER_SECOND,
             Self::GbDmg | Self::GbCgb => GB_TICKS_PER_SECOND,
             _ => match self.sms_board() {
                 Some(board) => board.ticks_per_second(),
@@ -586,7 +619,51 @@ pub enum Instrument {
     Ym2413(Ym2413Instrument),
     Rhythm(RhythmInstrument),
     Tia(TiaInstrument),
+    Lynx(LynxInstrument),
     Gb(GbInstrument),
+}
+
+const fn default_lynx_pan() -> u8 {
+    0xff
+}
+
+const fn is_default_lynx_pan(pan: &u8) -> bool {
+    *pan == 0xff
+}
+
+/// One Atari Lynx Mikey LFSR voice.
+///
+/// `feedback` packs the nine hardware feedback taps into bits `0..=8`:
+/// bits `0..=5` map to `AUDcSHFTFB[5:0]` (LFSR bits `0..=5`), bit `6` maps to
+/// `AUDcCTL.7` (LFSR bit `7`), and bits `7..=8` map to `AUDcSHFTFB[7:6]`
+/// (LFSR bits `10..=11`). `shift_init` is the 12-bit initial LFSR seed
+/// (`0..=4095`), `integrate` enables saturating integration (`AUDcCTL.5`),
+/// `volume` is the default `AUDcVOL` level (`0..=127`), and `pan` is the
+/// Lynx II `ATTEN` byte (`high` nibble left `0..=15`, `low` nibble right
+/// `0..=15`; ignored on Lynx I).
+///
+/// The `noise` macro lane replaces `feedback` on each tick (`0..=511`).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LynxInstrument {
+    /// Nine-bit feedback tap mask (`0..=511`).
+    pub feedback: u16,
+    /// Twelve-bit initial LFSR state (`0..=4095`).
+    #[serde(default)]
+    pub shift_init: u16,
+    /// Saturating integrate mode (`AUDcCTL.5`).
+    #[serde(default)]
+    pub integrate: bool,
+    /// Default `AUDcVOL` magnitude (`0..=127`).
+    pub volume: u8,
+    /// Lynx II `ATTEN` stereo attenuation (`0xLLRR`, default `0xFF`).
+    #[serde(
+        default = "default_lynx_pan",
+        skip_serializing_if = "is_default_lynx_pan"
+    )]
+    pub pan: u8,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub macros: BTreeMap<MacroTarget, Macro>,
 }
 
 /// Default 16-byte (32 × 4-bit nibble) triangle waveform for Game Boy CH3 Wave RAM.

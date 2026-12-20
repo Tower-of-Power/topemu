@@ -2,6 +2,7 @@
 //! Engine v1 row traversal, effects and scheduling.
 mod expansion;
 pub mod gb;
+pub mod lynx;
 pub mod neogeo;
 pub mod ngcd;
 pub mod ngp;

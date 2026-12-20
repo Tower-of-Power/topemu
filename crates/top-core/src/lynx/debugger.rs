@@ -5,7 +5,7 @@ use top_bus::{Observer, av::AudioSink};
 use top_state::Slot;
 use top_time::Time;
 
-use super::{Lynx, Machine, audio::PcmCapture, board::TABLE};
+use super::{Lynx, Machine, audio::PcmCapture, board::TABLE, video::LynxRetain};
 use crate::{
     Inspect, Rewind, RuleMatch, RunOutcome, System,
     exec::{Composition, DebugHistory, Execution, Pass, RunMark, flatten, site_order, take_ties},
@@ -24,7 +24,24 @@ impl System<Lynx> {
     where
         O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
     {
-        self.run_lynx_stop(inspect, target, recovery, endpoint, None)
+        self.run_lynx_stop(inspect, target, recovery, endpoint, &mut (), None)
+    }
+
+    /// Run with ADR-0013 exclusive cuts while capturing rewindable canonical
+    /// `SourceId::LynxLcd` video spans.
+    pub fn run_lynx_stoppable_with_video<O, R, V>(
+        &mut self,
+        inspect: &mut Inspect<O>,
+        target: Time,
+        recovery: &mut Slot<Machine>,
+        endpoint: &mut Slot<Machine>,
+        video: &mut V,
+    ) -> RunOutcome<R>
+    where
+        O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
+        V: LynxRetain,
+    {
+        self.run_lynx_stop(inspect, target, recovery, endpoint, video, None)
     }
 
     /// Publish the PCM interval retained by the stoppable run.
@@ -39,20 +56,40 @@ impl System<Lynx> {
     where
         O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
     {
-        self.run_lynx_stop(inspect, target, recovery, endpoint, Some(sink))
+        self.run_lynx_stop(inspect, target, recovery, endpoint, &mut (), Some(sink))
     }
 
-    #[allow(clippy::too_many_lines)] // Keep the staging and replay transaction in one scope.
-    fn run_lynx_stop<O, R>(
+    /// Publish both canonical video spans and the retained PCM interval for
+    /// a stoppable debugger run.
+    pub fn run_lynx_stoppable_with_av<O, R, V>(
         &mut self,
         inspect: &mut Inspect<O>,
         target: Time,
         recovery: &mut Slot<Machine>,
         endpoint: &mut Slot<Machine>,
+        video: &mut V,
+        sink: &mut impl AudioSink,
+    ) -> RunOutcome<R>
+    where
+        O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
+        V: LynxRetain,
+    {
+        self.run_lynx_stop(inspect, target, recovery, endpoint, video, Some(sink))
+    }
+
+    #[allow(clippy::too_many_lines)] // Keep the staging and replay transaction in one scope.
+    fn run_lynx_stop<O, R, V>(
+        &mut self,
+        inspect: &mut Inspect<O>,
+        target: Time,
+        recovery: &mut Slot<Machine>,
+        endpoint: &mut Slot<Machine>,
+        video: &mut V,
         audio: Option<&mut dyn AudioSink>,
     ) -> RunOutcome<R>
     where
         O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
+        V: LynxRetain,
     {
         let from = self.cut();
         if Lynx::reference_bounds(&self.machine.sys, from, target).is_none() {
@@ -86,6 +123,7 @@ impl System<Lynx> {
             }
         }
         let entry = RunMark::take(inspect);
+        let video_mark = video.mark();
         if audio.is_some() {
             let first = self.machine.sys.bus.mixer.index();
             self.machine.sys.bus.pcm.arm(first);
@@ -95,13 +133,14 @@ impl System<Lynx> {
         run.pass = Pass::Armed;
         run.from = from.edge;
         run.with_exact_matches();
-        Lynx::run(&mut self.machine.sys, &mut run, from.edge);
+        self.machine.sys.run_with_video(&mut run, from.edge, video);
 
         let cut = Time::lynx(run.stop_at);
         let mut ties = Vec::new();
         take_ties(&mut run.requests, cut.edge, &mut ties);
         if run.through.is_some_and(|edge| edge >= cut.edge) {
             entry.restore(run.exec);
+            video.resume(video_mark);
             if let Err(error) = top_state::load(&mut self.machine, recovery) {
                 self.machine.sys.bus.pcm.discard();
                 return RunOutcome::StateError(error);
@@ -111,7 +150,9 @@ impl System<Lynx> {
             retain.pass = Pass::Retain;
             retain.from = from.edge;
             retain.with_exact_matches();
-            Lynx::run(&mut self.machine.sys, &mut retain, from.edge);
+            self.machine
+                .sys
+                .run_with_video(&mut retain, from.edge, video);
             take_ties(&mut retain.requests, cut.edge, &mut ties);
         }
         self.machine.set_cut(cut);
@@ -120,10 +161,12 @@ impl System<Lynx> {
         let stolen = audio.is_some().then(|| self.machine.sys.bus.pcm.steal());
 
         // A probe due at the returned frontier must be reported without
-        // publishing its effects, host inputs, counters, or observer events.
+        // publishing its effects, host inputs, counters, video spans, or observer events.
         let inspect = run.exec;
         if let Err(error) = self.save(endpoint) {
             entry.restore(inspect);
+            video.resume(video_mark);
+            self.machine.sys.bus.pcm.discard();
             let error = top_state::load(&mut self.machine, recovery)
                 .err()
                 .unwrap_or(error);
@@ -135,11 +178,15 @@ impl System<Lynx> {
         test.pass = Pass::Ties;
         test.from = cut.edge;
         test.with_exact_matches();
-        Lynx::run(&mut self.machine.sys, &mut test, cut.edge);
+        self.machine
+            .sys
+            .run_with_video(&mut test, cut.edge, &mut ());
         take_ties(&mut test.requests, cut.edge, &mut ties);
         mark.restore(test.exec);
         if let Err(error) = top_state::load(&mut self.machine, endpoint) {
             entry.restore(test.exec);
+            video.resume(video_mark);
+            self.machine.sys.bus.pcm.discard();
             let error = top_state::load(&mut self.machine, recovery)
                 .err()
                 .unwrap_or(error);

@@ -77,6 +77,8 @@ pub enum Error {
     NoChip,
     /// Neo Geo Pocket direct DACs and `$B8` source switch have no VGM export.
     NgpUnsupported,
+    /// Atari Lynx Mikey LFSR audio has no VGM chip command.
+    LynxUnsupported,
 }
 
 impl fmt::Display for Error {
@@ -100,6 +102,9 @@ impl fmt::Display for Error {
             ),
             Self::NgpUnsupported => out.write_str(
                 "Neo Geo Pocket export has no VGM support (direct DACs and the $B8 source switch have no VGM commands). Render audio or export the shared-RAM image instead",
+            ),
+            Self::LynxUnsupported => out.write_str(
+                "Atari Lynx Mikey has no VGM chip command. Render audio or export a .lnx cartridge instead",
             ),
         }
     }
@@ -633,6 +638,9 @@ pub fn export(song: &Song, subsong: usize, format: Format) -> Result<Vec<u8>, Er
     if song.target == crate::System::Ngp {
         return Err(Error::NgpUnsupported);
     }
+    if song.target == crate::System::Lynx {
+        return Err(Error::LynxUnsupported);
+    }
     let profile = song.render_profile;
     let opts = compiler::Options::default();
     let (projection, adpcm_a_rom, adpcm_b_rom) = if song.target == crate::System::Md {
@@ -1069,6 +1077,7 @@ fn gd3(bytes: &mut Vec<u8>, song: &Song) -> Result<(), Error> {
         crate::System::NeoGeo => ("SNK Neo Geo", "ネオジオ"),
         crate::System::A2600 => ("Atari 2600", ""),
         crate::System::Ngp => ("SNK Neo Geo Pocket", ""),
+        crate::System::Lynx => ("Atari Lynx", ""),
         crate::System::Gb => ("Nintendo Game Boy", ""),
     };
     let fields = [

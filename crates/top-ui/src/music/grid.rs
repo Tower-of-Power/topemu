@@ -81,6 +81,8 @@ impl Music {
                 ("Neo Geo Pocket", System::Ngp, RenderProfile::NgpV1),
                 ("Atari 2600 NTSC", System::A2600, RenderProfile::A2600Ntsc),
                 ("Atari 2600 PAL", System::A2600, RenderProfile::A2600Pal),
+                ("Atari Lynx II", System::Lynx, RenderProfile::Lynx2V1),
+                ("Atari Lynx I", System::Lynx, RenderProfile::Lynx1V1),
                 ("Game Boy (DMG)", System::Gb, RenderProfile::GbDmg),
                 ("Game Boy Color", System::Gb, RenderProfile::GbCgb),
             ] {
@@ -961,6 +963,7 @@ fn tree_label(row: &TreeRow, song: &top_music::Song) -> String {
                 Instrument::Ym2413(_) => "YM2413",
                 Instrument::Rhythm(_) => "Rhythm",
                 Instrument::Tia(_) => "TIA",
+                Instrument::Lynx(_) => "Lynx",
                 Instrument::Gb(_) => "GB",
             };
             super::inspector::instrument_name(song, *id).map_or_else(

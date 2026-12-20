@@ -154,7 +154,7 @@ this cut. The target adds no Pocket-specific code to `top-core`. Schema 6.
 ### D12 — Game Boy APU target
 
 As of 2026-12-20 the editor offers the Game Boy / Game Boy Color APU
-(issue #802, schema 8). Two profiles — `gb-dmg-v1` (DMG silicon) and
+(issue #802, schema 9). Two profiles — `gb-dmg-v1` (DMG silicon) and
 `gb-cgb-v1` (CGB-E silicon) — run on the exact `16,777,216 Hz` (`2^24 Hz`)
 Game Boy scheduler grid (ADR-0025 §2), with one nominal VBlank driver field
 equal to `280,896` ticks (`~59.7275 Hz`). The tracker has four columns:
@@ -180,7 +180,7 @@ authored 0BSD 77-byte VBlank-paced SM83 player, zero vendor logo bytes,
 and valid `$014D` header complement and `$014E..$0150` global checksums.
 VGM 1.71 export emits the `4,194,304 Hz` DMG clock at `$80` (`0x84` header)
 and `0xB3` register writes. The target adds no music-editor code to
-`top-core`. Schema 8.
+`top-core`. Schema 9.
 
 ## Rejected alternatives
 

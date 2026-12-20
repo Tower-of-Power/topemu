@@ -24,3 +24,16 @@ Dumping and reverse-engineering physical PCBs / GALs for each bootleg board, swe
 ## Current implementation choice
 
 Implement the documented Tier 2 unlicensed mappers (`Wisdom Tree`, `M161`, `Sachen MMC1/MMC2`, `Li Cheng`, `BBD`, `Hitek`, `NT Old 1/2`, `NT New`, `Sintax`) using the confirmed permutation tables (identity fallback + warning on unconfirmed modes), and tag out-of-scope bootleg boards as `UNL_UNSUPPORTED:<kind>` in `fact_table.tsv` so the resolver reports a clear diagnostic.
+
+## CART2 implementation findings
+
+The R-CART headers enumerate mode numbers but omit even the confirmed BBD
+non-identity permutations, all Hitek permutations, and Sintax's non-identity
+bank permutations. They also omit the NT Old bit permutation and the
+encoding of the bank-count and SRAM control fields in register `$5002`.
+The resolver marks these boards with `incomplete_mapper_spec`. Their
+registers are retained, and the core uses identity transformations and the
+physical ROM aperture until the tables and decode are specified. The
+secondary-logo CRC values and complete fixed-dump guards are absent, so those
+boards rely on catalogue hashes, GBX where available, or explicit overrides.
+These limits affect gameplay on images with active protection.

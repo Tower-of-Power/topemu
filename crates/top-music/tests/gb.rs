@@ -442,7 +442,7 @@ fn rom_export_scales_to_mbc1_and_reports_typed_region_and_package_errors() {
 }
 
 #[test]
-fn vgm_export_midi_round_trip_and_schema_8_migration_work() {
+fn vgm_export_midi_round_trip_and_schema_9_migration_work() {
     let fixture = format::read_song(include_str!("fixtures/gb.topsong")).unwrap();
     assert_eq!(fixture.version, SCHEMA);
 
@@ -477,12 +477,14 @@ fn vgm_export_midi_round_trip_and_schema_8_migration_work() {
     assert!(imported.report.notes_imported > 0);
     assert!(gb::compile(&imported.song, 0, compiler::Options::default()).is_ok());
 
-    // Schema 8 rejects Game Boy songs declared at schema 7.
+    // Schema 9 rejects Game Boy songs declared at schema 8.
     let text = include_str!("fixtures/gb.topsong");
-    let downgraded = text.replace("version = 8", "version = 7");
+    let downgraded = text.replace("version = 9", "version = 8");
     assert!(format::read_song(&downgraded).is_err());
 
-    // Older fixtures still migrate cleanly to schema 8.
+    // Older fixtures (including v8 Lynx and v6 NGP) still migrate cleanly to schema 9.
+    let migrated_lynx = format::read_song(include_str!("fixtures/lynx.topsong")).unwrap();
+    assert_eq!(migrated_lynx.version, SCHEMA);
     let migrated = format::read_song(include_str!("fixtures/ngp.topsong")).unwrap();
     assert_eq!(migrated.version, SCHEMA);
 }

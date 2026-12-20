@@ -93,8 +93,8 @@ impl System<Nes> {
         cart: NromCart,
         instance: NonZeroU64,
     ) -> Result<Self, NesPowerOnError> {
+        let fingerprint = compute_fingerprint(config, &cart);
         let machine = NesMachine::cold(config, cart)?;
-        let fingerprint = compute_fingerprint(&machine);
         let mut synced = Synced::new(
             machine,
             instance,
@@ -454,8 +454,7 @@ impl System<Nes> {
     }
 }
 
-fn compute_fingerprint(machine: &NesMachine) -> [u8; 16] {
-    let config = machine.config;
+fn compute_fingerprint(config: NesConfig, cart: &NromCart) -> [u8; 16] {
     let digest = Sha256::new()
         .chain_update(POLICY)
         .chain_update([
@@ -463,22 +462,22 @@ fn compute_fingerprint(machine: &NesMachine) -> [u8; 16] {
             u8::from(config.initial_put_phase),
             config.initial_ppu_alignment,
             config.nrom_prg_ram as u8,
-            machine.cart.mirroring() as u8,
-            u8::from(machine.cart.battery()),
-            u8::from(machine.cart.has_chr_ram()),
+            cart.mirroring() as u8,
+            u8::from(cart.battery()),
+            u8::from(cart.has_chr_ram()),
         ])
         .chain_update(config.ram_pattern.identity_bytes())
         .chain_update(
-            u64::try_from(machine.cart.prg_len())
+            u64::try_from(cart.prg_len())
                 .unwrap_or_default()
                 .to_le_bytes(),
         )
         .chain_update(
-            u64::try_from(machine.cart.prg_ram_len())
+            u64::try_from(cart.prg_ram_len())
                 .unwrap_or_default()
                 .to_le_bytes(),
         )
-        .chain_update(machine.cart.payload_sha256())
+        .chain_update(cart.payload_sha256())
         .finalize();
     let mut out = [0u8; 16];
     out.copy_from_slice(&digest[..16]);

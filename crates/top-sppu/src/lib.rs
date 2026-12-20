@@ -766,3 +766,33 @@
 //!    Uninterrupted and resumed runs report the same latched pair.
 #![no_std]
 #![forbid(unsafe_code)]
+#![deny(clippy::float_arithmetic)]
+
+#[cfg(test)]
+extern crate alloc;
+
+mod color;
+mod memory;
+mod ppu;
+mod raster;
+mod render;
+mod view;
+
+#[cfg(test)]
+mod tests;
+
+pub use color::{
+    PRESENTATION_LUT_VERSION, PRESENTATION_RGB8_LUT_V1, SNES_PPU_SOURCE_ID, SOURCE_BLANK_BIT,
+    brightness_scale_channel, canonical_pixel_code, force_blank_pixel_code, pixel_bgr555,
+    pixel_brightness, pixel_is_blank, pixel_to_rgb8, scale_bgr555,
+};
+pub use memory::{CGRAM_LEN, OAM_LEN, PpuRam, VRAM_LEN};
+pub use ppu::{
+    BgTileSlot, ExternalLatch, ObjEvalSample, ObjFetchJob, ObjPixel, ObjSetupPos, PixelSink, Ppu,
+    PpuCore, StagedPixel, TimedWrite,
+};
+pub use raster::{PpuProfile, Raster};
+pub use view::{
+    BgLayerView, EvaluatedSpritesView, SpriteEntryView, TileBpp, TilemapEntry, decode_tile_2bpp,
+    decode_tile_4bpp, palette_bgr555, palette_rgb8, palette_scaled_5bit,
+};

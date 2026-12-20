@@ -1,4 +1,4 @@
-version = 8
+version = 9
 engine = 1
 render_profile = "gb-dmg-v1"
 target = "gb"

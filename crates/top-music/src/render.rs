@@ -13,6 +13,7 @@ use std::fmt;
 use std::num::NonZeroU32;
 pub use top_sound_rig::a2600::TiaChannel;
 pub use top_sound_rig::gb::GbChannel;
+pub use top_sound_rig::lynx::LynxChannel;
 pub use top_sound_rig::neogeo::NeoGeoChannel;
 pub use top_sound_rig::ngcd::NgcdChannel;
 pub use top_sound_rig::sms::{OutputSource, SmsChannel};
@@ -20,6 +21,7 @@ use top_sound_rig::{
     BoardRig, EventLog, SoundRig,
     a2600::{BOOT_LINES, TiaRig, TiaWrite},
     gb::{self, GbRig, GbVariant, GbWrite},
+    lynx::{Board as LynxBoard, LynxRig, LynxWrite},
     neogeo::{Board as NeoGeoBoard, NeoGeoRig, NeoGeoWrite},
     ngcd::{NgcdRig, NgcdWrite},
     ngp::{NgpRig, NgpWrite},
@@ -90,6 +92,7 @@ enum Events {
     NeoGeo(EventLog<NeoGeoWrite>, NeoGeoBoard, Vec<u8>, Option<Vec<u8>>),
     Tia(EventLog<TiaWrite>),
     Ngp(EventLog<NgpWrite>),
+    Lynx(EventLog<LynxWrite>, LynxBoard),
     Gb(EventLog<GbWrite>, GbVariant),
 }
 
@@ -102,6 +105,7 @@ pub enum Channel {
     Ngcd(NgcdChannel),
     NeoGeo(NeoGeoChannel),
     Tia(TiaChannel),
+    Lynx(LynxChannel),
     Gb(GbChannel),
 }
 
@@ -113,55 +117,14 @@ impl Renderer {
     pub fn new(song: &Song, subsong: usize, options: Options) -> Result<Self, Error> {
         let profile = song.render_profile;
         let hz = u128::from(profile.tick_hz());
-        let opts = compiler::Options::default();
-        let (events, end, loop_start) = if song.target == System::Md {
-            let compiled = compiler::compile(song, subsong, opts).map_err(Error::Compile)?;
-            let end = compiled.driver.end_time();
-            let start = compiled
-                .driver
-                .loop_tick()
-                .map(|field| field as u64 * profile.field_ticks());
-            (Events::Md(compiled.events), end, start)
-        } else if song.target == System::Ngcd {
-            let compiled = compiler::ngcd::compile(song, subsong, opts).map_err(Error::Compile)?;
-            let (end, start) = (compiled.end_time(), compiled.loop_time());
-            (Events::Ngcd(compiled.events, compiled.pcm), end, start)
-        } else if song.target == System::NeoGeo {
-            let compiled =
-                compiler::neogeo::compile(song, subsong, opts).map_err(Error::Compile)?;
-            let (end, start) = (compiled.end_time(), compiled.loop_time());
-            let vb = (!compiled.vb.is_empty()).then_some(compiled.vb);
-            (
-                Events::NeoGeo(compiled.events, compiled.board, compiled.va, vb),
-                end,
-                start,
-            )
-        } else if song.target == System::A2600 {
-            let compiled = compiler::tia::compile(song, subsong, opts).map_err(Error::Compile)?;
-            let (end, start) = (compiled.end_time(), compiled.loop_time());
-            (Events::Tia(compiled.events), end, start)
-        } else if song.target == System::Ngp {
-            let compiled = compiler::ngp::compile(song, subsong, opts).map_err(Error::Compile)?;
-            let (end, start) = (compiled.end_time(), compiled.loop_time());
-            (Events::Ngp(compiled.events), end, start)
-        } else if song.target == System::Gb {
-            let compiled = compiler::gb::compile(song, subsong, opts).map_err(Error::Compile)?;
-            let variant = profile
-                .gb_variant()
-                .ok_or(Error::Compile(compiler::Error::Target))?;
-            let (end, start) = (compiled.end_time(), compiled.loop_time());
-            (Events::Gb(compiled.events, variant), end, start)
-        } else {
-            let compiled = compiler::sms::compile(song, subsong, opts).map_err(Error::Compile)?;
-            let (end, start) = (compiled.end_time(), compiled.loop_time());
-            (Events::Sms(compiled.events), end, start)
-        };
+        let (events, end, loop_start) = compile_events(song, subsong)?;
         let passes = loop_start.map_or(1, |_| options.loops.get());
         let loop_start = loop_start.unwrap_or(0);
         let music_end = (end - loop_start)
             .checked_mul(u64::from(passes))
             .and_then(|length| loop_start.checked_add(length))
             .ok_or(Error::Length)?;
+        let rate = u128::from(RATE);
         let (frames, tail_ticks) = if song.target == System::Gb {
             let base_frames = gb::closed_sample_count(music_end);
             let total_frames = base_frames
@@ -176,18 +139,32 @@ impl Renderer {
                 tail_end - music_end
             };
             (total_frames, tail_ticks)
+        } else if song.target == System::Lynx {
+            // Lynx closes sample `i` at B(i + 1) = floor((i + 1) * 1_000 / 3)
+            // strictly before the exclusive cut (ADR-0027 §1.5).
+            let base = (u128::from(music_end) * 3)
+                .div_ceil(1_000)
+                .saturating_sub(1);
+            let total = base + u128::from(options.tail_samples);
+            let tail_ticks = if options.tail_samples == 0 {
+                0
+            } else {
+                let tail_end = u64::try_from(total * 1_000 / 3 + 1).map_err(|_| Error::Length)?;
+                tail_end - music_end
+            };
+            let frames = u64::try_from(total).map_err(|_| Error::Length)?;
+            (frames, tail_ticks)
         } else {
-            let rate = u128::from(RATE);
             // The frame at floor(index * hz / rate) is pending at an exact cut.
-            let frames =
+            let total =
                 (u128::from(music_end) * rate).div_ceil(hz) + u128::from(options.tail_samples);
             let tail_ticks = if options.tail_samples == 0 {
                 0
             } else {
-                let tail_end = u64::try_from(frames * hz / rate).map_err(|_| Error::Length)?;
+                let tail_end = u64::try_from(total * hz / rate).map_err(|_| Error::Length)?;
                 tail_end - music_end
             };
-            let frames = u64::try_from(frames).map_err(|_| Error::Length)?;
+            let frames = u64::try_from(total).map_err(|_| Error::Length)?;
             (frames, tail_ticks)
         };
         Ok(Self {
@@ -224,7 +201,51 @@ impl Renderer {
     /// # Panics
     /// Panics if the prepared profile has no matching audio board.
     pub fn render_source(&self, channel: Option<Channel>) -> Result<Vec<Frame>, Error> {
-        let mut rig = match &self.events {
+        let mut rig = self.build_rig(channel)?;
+        let mut frames = Vec::new();
+        frames
+            .try_reserve_exact(usize::try_from(self.frames).map_err(|_| Error::Length)?)
+            .map_err(Error::Allocation)?;
+        // Board rigs disagree on the emit index (frame ordinal vs absolute
+        // tick for NGCD), so the fade position is the push ordinal.
+        let mut emit = |_index, frame| {
+            let index = frames.len() as u64;
+            frames.push(if index >= self.frames - self.fade_samples {
+                fade(frame, self.frames - 1 - index, self.fade_samples)
+            } else {
+                frame
+            });
+        };
+        rig.replay_window(0..self.end, &mut emit);
+        for _ in 1..self.passes {
+            rig.replay_window(self.loop_start..self.end, &mut emit);
+        }
+        if self.tail_ticks != 0 {
+            rig.render_tail(self.tail_ticks, &mut emit);
+        }
+        if frames.len() as u64 != self.frame_count() {
+            return Err(Error::Length);
+        }
+        Ok(frames)
+    }
+
+    fn build_rig(
+        &self,
+        channel: Option<Channel>,
+    ) -> Result<
+        BoardRig<
+            &EventLog,
+            &EventLog<SmsWrite>,
+            &EventLog<NgcdWrite>,
+            &EventLog<TiaWrite>,
+            &EventLog<NgpWrite>,
+            &EventLog<NeoGeoWrite>,
+            &EventLog<LynxWrite>,
+            &EventLog<GbWrite>,
+        >,
+        Error,
+    > {
+        Ok(match &self.events {
             Events::Md(events) => {
                 let mut rig =
                     SoundRig::with_expansion(events, self.profile.is_pal(), self.expansion.audio());
@@ -278,6 +299,15 @@ impl Renderer {
                 }
                 BoardRig::Ngp(Box::new(NgpRig::new(events)))
             }
+            Events::Lynx(events, board) => {
+                let mut rig = LynxRig::new(events, *board);
+                rig.solo(match channel {
+                    Some(Channel::Lynx(source)) => Some(source),
+                    Some(_) => return Err(Error::Stem),
+                    None => None,
+                });
+                BoardRig::Lynx(Box::new(rig))
+            }
             Events::Gb(events, variant) => {
                 let mut rig = GbRig::new(events, *variant);
                 rig.solo(match channel {
@@ -287,32 +317,57 @@ impl Renderer {
                 });
                 BoardRig::Gb(Box::new(rig))
             }
-        };
-        let mut frames = Vec::new();
-        frames
-            .try_reserve_exact(usize::try_from(self.frames).map_err(|_| Error::Length)?)
-            .map_err(Error::Allocation)?;
-        // Board rigs disagree on the emit index (frame ordinal vs absolute
-        // tick for NGCD), so the fade position is the push ordinal.
-        let mut emit = |_index, frame| {
-            let index = frames.len() as u64;
-            frames.push(if index >= self.frames - self.fade_samples {
-                fade(frame, self.frames - 1 - index, self.fade_samples)
-            } else {
-                frame
-            });
-        };
-        rig.replay_window(0..self.end, &mut emit);
-        for _ in 1..self.passes {
-            rig.replay_window(self.loop_start..self.end, &mut emit);
-        }
-        if self.tail_ticks != 0 {
-            rig.render_tail(self.tail_ticks, &mut emit);
-        }
-        if frames.len() as u64 != self.frame_count() {
-            return Err(Error::Length);
-        }
-        Ok(frames)
+        })
+    }
+}
+
+fn compile_events(song: &Song, subsong: usize) -> Result<(Events, u64, Option<u64>), Error> {
+    let profile = song.render_profile;
+    let opts = compiler::Options::default();
+    if song.target == System::Md {
+        let compiled = compiler::compile(song, subsong, opts).map_err(Error::Compile)?;
+        let end = compiled.driver.end_time();
+        let start = compiled
+            .driver
+            .loop_tick()
+            .map(|field| field as u64 * profile.field_ticks());
+        Ok((Events::Md(compiled.events), end, start))
+    } else if song.target == System::Ngcd {
+        let compiled = compiler::ngcd::compile(song, subsong, opts).map_err(Error::Compile)?;
+        let (end, start) = (compiled.end_time(), compiled.loop_time());
+        Ok((Events::Ngcd(compiled.events, compiled.pcm), end, start))
+    } else if song.target == System::NeoGeo {
+        let compiled = compiler::neogeo::compile(song, subsong, opts).map_err(Error::Compile)?;
+        let (end, start) = (compiled.end_time(), compiled.loop_time());
+        let vb = (!compiled.vb.is_empty()).then_some(compiled.vb);
+        Ok((
+            Events::NeoGeo(compiled.events, compiled.board, compiled.va, vb),
+            end,
+            start,
+        ))
+    } else if song.target == System::A2600 {
+        let compiled = compiler::tia::compile(song, subsong, opts).map_err(Error::Compile)?;
+        let (end, start) = (compiled.end_time(), compiled.loop_time());
+        Ok((Events::Tia(compiled.events), end, start))
+    } else if song.target == System::Ngp {
+        let compiled = compiler::ngp::compile(song, subsong, opts).map_err(Error::Compile)?;
+        let (end, start) = (compiled.end_time(), compiled.loop_time());
+        Ok((Events::Ngp(compiled.events), end, start))
+    } else if song.target == System::Lynx {
+        let compiled = compiler::lynx::compile(song, subsong, opts).map_err(Error::Compile)?;
+        let (end, start) = (compiled.end_time(), compiled.loop_time());
+        Ok((Events::Lynx(compiled.events, compiled.board), end, start))
+    } else if song.target == System::Gb {
+        let compiled = compiler::gb::compile(song, subsong, opts).map_err(Error::Compile)?;
+        let variant = profile
+            .gb_variant()
+            .ok_or(Error::Compile(compiler::Error::Target))?;
+        let (end, start) = (compiled.end_time(), compiled.loop_time());
+        Ok((Events::Gb(compiled.events, variant), end, start))
+    } else {
+        let compiled = compiler::sms::compile(song, subsong, opts).map_err(Error::Compile)?;
+        let (end, start) = (compiled.end_time(), compiled.loop_time());
+        Ok((Events::Sms(compiled.events), end, start))
     }
 }
 

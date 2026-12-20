@@ -732,6 +732,42 @@ fn neo_geo_pocket_blank_project_validates_auditions_and_imports_wav_as_dac() {
 }
 
 #[test]
+fn atari_lynx_blank_project_validates_and_auditions() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut music = Music::new(dir.path().join("backup"));
+    music.finish_replace(
+        Replace::New(System::Lynx, RenderProfile::Lynx2V1, Expansion::None),
+        Instant::now(),
+    );
+    assert_eq!(music.song().target, System::Lynx);
+    assert_eq!(
+        music.song().channel_names(),
+        ["AUD0", "AUD1", "AUD2", "AUD3"]
+    );
+    assert!(
+        music
+            .song()
+            .instruments
+            .values()
+            .all(|instrument| matches!(instrument, Instrument::Lynx(_)))
+    );
+    format::validate_song(music.song()).unwrap();
+    compiler::lynx::compile(music.song(), 0, compiler::Options::default()).unwrap();
+
+    let _ = music.take_actions();
+    music.instrument = Some(Id(0));
+    music.note(Note::Pitch(57), true, Instant::now());
+    assert_eq!(
+        music.take_actions(),
+        vec![Action::Audition(Note::Pitch(57), 0, Id(0))]
+    );
+    let preview = music.audition(Note::Pitch(57), 0, Id(0)).unwrap();
+    compiler::lynx::compile(&preview, 0, compiler::Options::default()).unwrap();
+    assert!(music.audition(Note::Pitch(57), 3, Id(0)).is_some());
+    assert!(music.audition(Note::Pitch(57), 4, Id(0)).is_none());
+}
+
+#[test]
 fn game_boy_blank_project_validates_and_auditions_on_its_four_channels() {
     let dir = tempfile::tempdir().unwrap();
     let mut music = Music::new(dir.path().join("backup"));

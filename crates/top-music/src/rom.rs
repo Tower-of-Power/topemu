@@ -6,6 +6,7 @@ use std::{borrow::Cow, fmt};
 
 pub mod a2600;
 pub mod gb;
+pub mod lynx;
 mod mode1;
 pub mod neogeo;
 mod ngcd;
@@ -57,6 +58,9 @@ pub enum Error {
     NgpRegion,
     NgpCapacity { bytes: usize },
     NgpPackage,
+    LynxRegion,
+    LynxCapacity { bytes: usize },
+    LynxPackage,
     GbRegion,
     GbCapacity { field: usize },
     GbPackage,
@@ -137,6 +141,17 @@ impl fmt::Display for Error {
             Self::NgpPackage => out.write_str(
                 "Neo Geo Pocket export is a shared-RAM image, so there is no separate package",
             ),
+            Self::LynxRegion => out.write_str(
+                "Atari Lynx selects Lynx I / Lynx II via its render profile; --region is unsupported",
+            ),
+            Self::LynxCapacity { bytes } => write!(
+                out,
+                "Atari Lynx stream needs {bytes} bytes of DRAM. The player holds {} bytes",
+                lynx::MAX_PAYLOAD
+            ),
+            Self::LynxPackage => out.write_str(
+                "Atari Lynx export is a standalone .lnx cartridge, so there is no separate package",
+            ),
             Self::GbRegion => out.write_str(
                 "Game Boy export accepts only gb-dmg-v1 or gb-cgb-v1 profiles; --region ntsc|pal is unsupported",
             ),
@@ -177,6 +192,9 @@ pub fn export(
     }
     if song.target == crate::System::Ngp {
         return ngp::export(song, subsong, region);
+    }
+    if song.target == crate::System::Lynx {
+        return lynx::export(song, subsong, region);
     }
     if song.target == crate::System::Gb {
         return gb::export(song, subsong, region);

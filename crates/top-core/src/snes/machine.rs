@@ -10,12 +10,13 @@ use super::{
     dma::{Dma, DmaChannel, Phase},
     io::Io,
     math::Math,
-    ppu::Raster,
+    ppu::{self, Raster},
     sys::Board,
     witness::{BusSource, RasterWrite, Witness},
 };
 use top_sdsp::Dsp;
 use top_spc700::SmpState;
+use top_sppu::{PixelSink, PpuCore, PpuRam};
 use top_state::{MemBlock, pod_struct};
 use top_time::Time;
 use top_w65c816::{Cpu, CycleCompletion, CycleKind, CycleProposal, InterruptLines};
@@ -67,6 +68,7 @@ pub struct Scalars {
     pub(super) mixer: Mixer,
     pub(super) smp: SmpState,
     pub(super) dsp: Dsp,
+    pub(super) ppu: PpuCore,
 }
 
 pod_struct!(Scalars {
@@ -76,7 +78,7 @@ pod_struct!(Scalars {
     14 => irq_lock: bool, 15 => refresh_remaining: u8, 16 => startup: u64,
     17 => reset: Option<u64>, 18 => instruction_active: bool,
     19 => apu_phase: ApuPhase, 20 => mixer: Mixer, 21 => smp: SmpState, 22 => dsp: Dsp,
-    23 => witness: Witness,
+    23 => witness: Witness, 24 => ppu: PpuCore,
 });
 
 impl Default for Scalars {
@@ -105,6 +107,7 @@ impl Default for Scalars {
             mixer: Mixer::default(),
             smp: SmpState::default(),
             dsp: Dsp::default(),
+            ppu: PpuCore::cold(),
         }
     }
 }
@@ -129,6 +132,7 @@ pub struct Machine {
     pub(super) ipl: IplIdentity,
     pub(super) state: Scalars,
     pub(super) wram: MemBlock,
+    pub(super) ppu_ram: PpuRam,
     pub(super) cart: Cartridge,
     pub(super) media_digest: [u8; 32],
     pub(super) power: top_state::file::PowerOn,
@@ -155,7 +159,15 @@ impl Machine {
         let reg = offset(address);
         if system_bank(address) {
             match reg {
-                0x2100..=0x213f => return self.state.raster.peek(self.board, reg, self.state.mdr),
+                0x2100..=0x213f => {
+                    return self.state.ppu.peek(
+                        self.state.raster.inner(),
+                        &self.ppu_ram,
+                        ppu::profile(self.board),
+                        reg,
+                        self.state.mdr,
+                    );
+                }
                 0x2140..=0x217f => return self.apu.smp.cpu_port_read(reg),
                 0x2180 => {
                     return self
@@ -203,14 +215,26 @@ impl Machine {
     }
 
     pub(super) fn read(&mut self, address: u32) -> u8 {
+        if system_bank(address) {
+            let reg = offset(address);
+            if (0x2100..=0x213f).contains(&reg) {
+                let value = self.state.ppu.read(
+                    self.state.raster.inner_mut(),
+                    &self.ppu_ram,
+                    ppu::profile(self.board),
+                    reg,
+                    self.state.mdr,
+                    self.state.io.wrio & 0x80 != 0,
+                );
+                self.state.mdr = value;
+                return value;
+            }
+        }
         let value = self.peek(address);
         if system_bank(address) {
             let reg = offset(address);
             let s = &mut self.state;
             match reg {
-                0x2100..=0x213f => {
-                    let _ = s.raster.read(self.board, reg, s.mdr, s.io.wrio & 0x80 != 0);
-                }
                 0x2180 => s.wram_addr = (s.wram_addr + 1) & 0x1ffff,
                 0x4016..=0x4017 => {
                     s.io.clock(usize::from(reg & 1));
@@ -265,7 +289,9 @@ impl Machine {
     fn write_io(&mut self, reg: u16, data: u8, now: u64, math_finished: bool) {
         let s = &mut self.state;
         match reg {
-            0x2100..=0x213f => s.raster.write(reg, data),
+            0x2100..=0x213f => s
+                .ppu
+                .write(s.raster.inner_mut(), &mut self.ppu_ram, reg, data),
             0x2140..=0x217f => {
                 self.apu
                     .main_write(s.apu_phase, AudioClock::new(self.board), now, reg, data);
@@ -318,13 +344,25 @@ impl Machine {
 
     /// Retire the board work at one master edge. This is shared by trace,
     /// debugger and unobserved execution.
+    #[cfg(test)]
     pub(super) fn tick_master(&mut self, now: u64, bus: &mut dyn FnMut(BusBeat)) {
+        self.tick_master_video(now, bus, &mut ());
+    }
+
+    /// Retire the board work at one master edge, forwarding canonical PPU pixel
+    /// emissions to `video`.
+    pub(super) fn tick_master_video(
+        &mut self,
+        now: u64,
+        bus: &mut dyn FnMut(BusBeat),
+        video: &mut dyn PixelSink,
+    ) {
         let mut lines = self.lines();
         if self.state.reset == Some(now) {
             self.reset(now);
             return;
         }
-        self.tick_devices(now);
+        self.tick_devices(now, video);
         if self.state.refresh_remaining != 0 {
             self.state.refresh_remaining -= 1;
             return;
@@ -415,7 +453,7 @@ impl Machine {
         }
     }
 
-    fn tick_devices(&mut self, now: u64) {
+    fn tick_devices(&mut self, now: u64, video: &mut dyn PixelSink) {
         let s = &mut self.state;
         if now != s.line_start {
             s.raster.advance(self.board);
@@ -423,6 +461,8 @@ impl Machine {
                 s.line_start = now;
             }
         }
+        s.ppu
+            .tick_clock(s.raster.inner_mut(), &self.ppu_ram, now, video);
         s.io.tick(s.raster, now);
         s.dma
             .sample_hdma(now, s.line_start, s.raster, self.board.cpu());
@@ -459,6 +499,7 @@ impl Machine {
         s.cycle = None;
         s.instruction_active = false;
         s.raster.reset();
+        s.ppu.reset();
         s.line_start = now;
         s.io.reset();
         s.math.idle();

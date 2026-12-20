@@ -9,11 +9,18 @@ use crate::{
     },
 };
 use core::cmp::Ordering;
+use top_bus::av::{
+    Aperture, FieldInfo, FrameSink, Parity, PixelCode, SourceId, Span, VideoStandard,
+};
 use top_sdsp::SampleStems;
 use top_spc700::Cycle as SpcCycle;
+use top_sppu::PixelSink;
 use top_state::StateError;
 use top_time::{DomainId, SnesTimebase, Time};
 use top_w65c816::CycleKind;
+
+/// Canonical video source tag for SNES PPU publication (`SourceId::SnesPpu`).
+pub const SNES_VIDEO_SOURCE: SourceId = SourceId::SnesPpu;
 
 /// Observes committed edges and physical bus strobes. Logical CPU accesses are
 /// reported separately and never include DMA strobes.
@@ -23,11 +30,57 @@ pub trait DebugObserver {
     fn apu_cycle(&mut self, _at: Time, _cycle: SpcCycle) {}
     fn apu_sample(&mut self, _at: Time, _stems: SampleStems) {}
     fn pcm(&mut self, _sample: SnesSample) {}
+    fn video(&mut self, _span: Span, _codes: &[PixelCode]) {}
     fn cpu_access(&mut self, _beat: BusBeat) -> bool {
         false
     }
 }
 impl DebugObserver for () {}
+
+#[derive(Default)]
+struct EdgePixels {
+    items: [(u16, u64, u32); 2],
+    len: usize,
+}
+
+impl PixelSink for EdgePixels {
+    fn pixel(&mut self, raster: u16, master: u64, code: u32) {
+        if let Some(slot) = self.items.get_mut(self.len) {
+            *slot = (raster, master, code);
+            self.len += 1;
+        }
+    }
+}
+
+struct VideoObserver<'a> {
+    inner: &'a mut dyn DebugObserver,
+    video: &'a mut dyn FrameSink,
+}
+
+impl DebugObserver for VideoObserver<'_> {
+    fn edge(&mut self, at: Time) {
+        self.inner.edge(at);
+    }
+    fn bus(&mut self, beat: BusBeat) {
+        self.inner.bus(beat);
+    }
+    fn apu_cycle(&mut self, at: Time, cycle: SpcCycle) {
+        self.inner.apu_cycle(at, cycle);
+    }
+    fn apu_sample(&mut self, at: Time, stems: SampleStems) {
+        self.inner.apu_sample(at, stems);
+    }
+    fn pcm(&mut self, sample: SnesSample) {
+        self.inner.pcm(sample);
+    }
+    fn video(&mut self, span: Span, codes: &[PixelCode]) {
+        self.inner.video(span, codes);
+        self.video.span(span, codes);
+    }
+    fn cpu_access(&mut self, beat: BusBeat) -> bool {
+        self.inner.cpu_access(beat)
+    }
+}
 
 #[derive(Clone, Copy, Default)]
 pub struct DebugRequest<'a> {
@@ -244,12 +297,27 @@ impl Machine {
             if master {
                 let edge = self.state.master;
                 obs.edge(Time::snes_master(edge));
-                self.tick_master(edge, &mut |beat| {
-                    obs.bus(beat);
-                    if super::logical_access(beat).is_some() && obs.cpu_access(beat) {
-                        access = Some(beat);
-                    }
-                });
+                let mut pixels = EdgePixels::default();
+                self.tick_master_video(
+                    edge,
+                    &mut |beat| {
+                        obs.bus(beat);
+                        if super::logical_access(beat).is_some() && obs.cpu_access(beat) {
+                            access = Some(beat);
+                        }
+                    },
+                    &mut pixels,
+                );
+                for &(raster, master, code) in &pixels.items[..pixels.len] {
+                    obs.video(
+                        Span {
+                            raster,
+                            start: master,
+                            period: 4,
+                        },
+                        &[PixelCode(code)],
+                    );
+                }
                 self.state.master += 1;
                 instruction_retired = (request.step && self.state.retired != retired)
                     .then_some(Time::snes_master(edge));
@@ -333,6 +401,58 @@ impl System<Snes> {
                 pending,
                 resume,
             })
+        }
+    }
+
+    /// Run to an exact exclusive cut while forwarding canonical S-PPU spans to
+    /// `video` (`FrameSink`, tagged with [`SourceId::SnesPpu`]).
+    #[must_use]
+    pub fn run_snes_video(
+        &mut self,
+        target: Time,
+        request: DebugRequest<'_>,
+        observer: &mut dyn DebugObserver,
+        video: &mut dyn FrameSink,
+    ) -> StopOutcome {
+        let mut combined = VideoObserver {
+            inner: observer,
+            video,
+        };
+        self.run_snes(target, request, &mut combined)
+    }
+
+    /// Build [`FieldInfo`] metadata for a published SNES video interval whose
+    /// `FieldWriter::finish_source` source tag is [`SourceId::SnesPpu`].
+    #[must_use]
+    pub fn snes_field_info(
+        &self,
+        start: u64,
+        end: u64,
+        complete: bool,
+        aligned: bool,
+    ) -> FieldInfo {
+        let raster = self.machine.sys.state.raster;
+        let parity = if !raster.interlace {
+            Parity::Progressive
+        } else if raster.field {
+            Parity::Odd
+        } else {
+            Parity::Even
+        };
+        FieldInfo {
+            index: raster.frame,
+            complete,
+            aperture: Aperture::FullRaster,
+            standard: if self.machine.sys.board.pal() {
+                VideoStandard::Pal
+            } else {
+                VideoStandard::Ntsc
+            },
+            start,
+            end,
+            parity,
+            aligned,
+            start_cut: None,
         }
     }
 }

@@ -3203,6 +3203,9 @@ dependencies = [
 [[package]]
 name = "top-ay"
 version = "0.1.0"
+dependencies = [
+ "top-state",
+]
 
 [[package]]
 name = "top-bench"
@@ -3247,6 +3250,11 @@ version = "0.1.0"
 [[package]]
 name = "top-clio"
 version = "0.1.0"
+dependencies = [
+ "top-bus",
+ "top-state",
+ "top-time",
+]
 
 [[package]]
 name = "top-content"
@@ -3747,6 +3755,7 @@ version = "0.1.0"
 dependencies = [
  "top-audio",
  "top-gb-apu",
+ "top-mikey",
  "top-ngp",
  "top-opn2",
  "top-opnb",

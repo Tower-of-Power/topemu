@@ -16,6 +16,7 @@ use top_state::{MemBlock, MemClass, MemId, Pod, StateError};
 use top_time::Time;
 
 use super::{
+    AudioStrobe, CpuBusOp, NesBoard, NesBoardTrait,
     apu_stub::{
         ApuFrameState, OAM_DMA_ALIGN, OAM_DMA_IDLE, OAM_DMA_PENDING, OAM_DMA_READ, OAM_DMA_WRITE,
     },
@@ -330,7 +331,8 @@ pub struct NesMachine {
     pub(crate) ppu: PpuRegs,
     pub(crate) apu: ApuFrameState,
     pub(crate) joy: JoyPortsState,
-    pub(crate) cart: NromCart,
+    pub(crate) cart: NesBoard,
+    audio: ExpansionAudio,
     pub(crate) board: NesBoardScalars,
 }
 
@@ -340,6 +342,13 @@ impl NesMachine {
     /// # Errors
     /// Rejects invalid configurations (such as an out-of-range PPU dot offset).
     pub fn cold(config: NesConfig, cart: NromCart) -> Result<Self, NesPowerOnError> {
+        Self::cold_with_board(config, NesBoard::Nrom(cart))
+    }
+
+    pub(super) fn cold_with_board(
+        config: NesConfig,
+        cart: NesBoard,
+    ) -> Result<Self, NesPowerOnError> {
         if !config.valid() {
             return Err(NesPowerOnError::InvalidConfig);
         }
@@ -365,6 +374,10 @@ impl NesMachine {
             apu: ApuFrameState::cold(),
             joy: JoyPortsState::cold(),
             cart,
+            audio: ExpansionAudio {
+                #[cfg(test)]
+                last: None,
+            },
             board: NesBoardScalars::cold(config),
         })
     }
@@ -379,8 +392,14 @@ impl NesMachine {
         self.cpu.reset(false);
         self.apu.reset_warm();
         self.joy.reset_warm();
+        self.cart.reset_m2_only();
         if self.config.profile.reset_resets_ppu() {
+            let was_rendering = self.ppu.state.rendering_enabled();
             self.ppu.reset();
+            if was_rendering {
+                self.cart
+                    .observe_ppu_addr(self.ppu.state.v & 0x3fff, self.board.m2_cycle);
+            }
         }
     }
 
@@ -422,7 +441,7 @@ impl NesMachine {
     pub fn peek_cpu(&self, addr: u16) -> u8 {
         match addr {
             0x0000..=0x1fff => self.wram.get(usize::from(addr & 0x07ff)).unwrap_or(0),
-            0x2000..=0x3fff => self.ppu.peek_reg(addr, &self.cart),
+            0x2000..=0x3fff => self.ppu.peek_reg(addr),
             0x4015 => self.apu.peek_status(self.board.open_bus),
             0x4016 => self
                 .joy
@@ -431,7 +450,10 @@ impl NesMachine {
                 .joy
                 .peek_port(1, self.config.profile, self.board.open_bus),
             0x4000..=0x401f => self.board.open_bus,
-            0x4020..=0xffff => self.cart.peek_prg(addr).unwrap_or(self.board.open_bus),
+            0x4020..=0xffff => self
+                .cart
+                .peek_cpu(addr, self.board.open_bus)
+                .resolve(self.board.open_bus),
         }
     }
 
@@ -457,7 +479,7 @@ impl NesMachine {
     #[must_use]
     pub(crate) fn sample_lines(&self) -> Lines {
         Lines {
-            irq_low: self.apu.irq_asserted(),
+            irq_low: self.apu.irq_asserted() || self.cart.irq_asserted(),
             nmi_low: self.ppu.state.nmi_low(),
             so_low: false,
         }
@@ -530,7 +552,9 @@ impl NesMachine {
 
             // Phase 2: PPU dot edge.
             if at == ppu_at {
-                let ev = self.ppu.tick_dot(timing);
+                let ev = self
+                    .ppu
+                    .tick_dot_on_bus(timing, &mut self.cart, self.board.m2_cycle);
                 self.board.next_ppu_dot_at = ppu_at.saturating_add(ppu_dot_ticks);
                 if ev.frame_cut {
                     self.board.frame_cut_seq = self.board.frame_cut_seq.wrapping_add(1);
@@ -736,6 +760,8 @@ impl NesMachine {
     fn tick_phase3_cpu_cycle(&mut self) {
         self.apu.tick_cpu_cycle(self.config.profile.is_pal_cpu());
         self.board.m2_cycle = self.board.m2_cycle.wrapping_add(1);
+        self.cart.tick_m2(self.board.m2_cycle);
+        self.audio.forward(self.cart.audio_strobe());
         let next_put = !self.board.is_put();
         self.board.set_flag(BOARD_FLAG_IS_PUT, next_put);
         if next_put {
@@ -744,59 +770,43 @@ impl NesMachine {
     }
 
     fn execute_cpu_effect(&mut self, req: Proposal, at: u64) -> Transfer {
-        let is_put = self.board.is_put();
-        let profile = self.config.profile;
-        let timing = profile.timing();
-        let wram = &mut self.wram;
-        let ppu = &mut self.ppu;
-        let apu = &mut self.apu;
-        let joy = &mut self.joy;
-        let cart = &mut self.cart;
-        let open_bus = &mut self.board.open_bus;
-
-        self.cpu
-            .effect(req.id, at, |proposal| {
-                let addr = proposal.pin_address;
-                match proposal.direction {
-                    Direction::Read => {
-                        if addr == 0x4015 {
-                            // Internal APU status read: uses bit 5 of open bus without
-                            // mutating the external CPU data-bus latch (S-NES-SYS §1).
-                            apu.read_status(*open_bus, is_put)
-                        } else {
-                            let value = match addr {
-                                0x0000..=0x1fff => {
-                                    wram.get(usize::from(addr & 0x07ff)).unwrap_or(0)
-                                }
-                                0x2000..=0x3fff => ppu.read_reg(addr, timing, cart),
-                                0x4016 => joy.read_port(0, profile, *open_bus),
-                                0x4017 => joy.read_port(1, profile, *open_bus),
-                                0x4000..=0x401f => *open_bus,
-                                0x4020..=0xffff => cart.read_prg(addr).unwrap_or(*open_bus),
-                            };
-                            *open_bus = value;
-                            value
-                        }
-                    }
-                    Direction::Write(value) => {
-                        *open_bus = value;
-                        match addr {
-                            0x0000..=0x1fff => {
-                                let written = wram.set(usize::from(addr & 0x07ff), value);
-                                debug_assert!(written);
-                            }
-                            0x2000..=0x3fff => ppu.write_reg(addr, value, timing, cart),
-                            0x4014 => apu.arm_oam_dma(value),
-                            0x4016 => joy.write_4016(value),
-                            0x4000..=0x4013 | 0x4015 | 0x4017 => apu.write_reg(addr, value, is_put),
-                            0x4018..=0x401f => {}
-                            0x4020..=0xffff => cart.write_prg(addr, value),
-                        }
-                        value
-                    }
+        let (cpu, mut bus) = self.cpu_bus();
+        cpu.effect(req.id, at, |proposal| {
+            let addr = proposal.pin_address;
+            match proposal.direction {
+                Direction::Read => bus.read(addr, false),
+                Direction::Write(value) => {
+                    bus.write(addr, value);
+                    value
                 }
-            })
-            .expect("scheduled CPU effect")
+            }
+        })
+        .expect("scheduled CPU effect")
+    }
+
+    pub(super) fn cpu_bus(&mut self) -> (&mut RicohCpu, NesCpuBus<'_>) {
+        let is_put = self.board.is_put();
+        (
+            &mut self.cpu,
+            NesCpuBus {
+                wram: &mut self.wram,
+                ppu: &mut self.ppu,
+                apu: &mut self.apu,
+                joy: &mut self.joy,
+                cart: &mut self.cart,
+                audio: &mut self.audio,
+                open_bus: &mut self.board.open_bus,
+                m2_cycle: self.board.m2_cycle,
+                profile: self.config.profile,
+                is_put,
+            },
+        )
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub(super) fn last_audio_strobe(&self) -> Option<AudioStrobe> {
+        self.audio.last
     }
 
     /// Step the Core1 `$4014` OAM DMA stub if active and `proposal` is hold-eligible.
@@ -836,16 +846,15 @@ impl NesMachine {
             OAM_DMA_READ => {
                 let src =
                     (u16::from(self.apu.oam_dma_page) << 8) | u16::from(self.apu.oam_dma_index);
-                let byte = self.dma_read_byte(src);
-                self.board.open_bus = byte;
+                let (_, mut bus) = self.cpu_bus();
+                let byte = bus.read(src, true);
                 self.apu.oam_dma_latch = byte;
                 self.apu.oam_dma_phase = OAM_DMA_WRITE;
             }
             OAM_DMA_WRITE => {
                 let byte = self.apu.oam_dma_latch;
-                self.board.open_bus = byte;
-                self.ppu
-                    .write_reg(0x2004, byte, self.config.profile.timing(), &mut self.cart);
+                let (_, mut bus) = self.cpu_bus();
+                bus.write(0x2004, byte);
                 if self.apu.oam_dma_index == u8::MAX {
                     self.apu.oam_dma_phase = OAM_DMA_IDLE;
                 } else {
@@ -859,14 +868,89 @@ impl NesMachine {
         }
         true
     }
+}
 
-    fn dma_read_byte(&mut self, addr: u16) -> u8 {
-        let timing = self.config.profile.timing();
-        match addr {
+struct ExpansionAudio {
+    #[cfg(test)]
+    last: Option<AudioStrobe>,
+}
+
+impl ExpansionAudio {
+    fn forward(&mut self, strobe: Option<AudioStrobe>) {
+        // Core1 ships with NROM. Sibling expansion audio units land in I-NES-EXPMIX.
+        #[cfg(not(test))]
+        let _ = (self, strobe);
+        #[cfg(test)]
+        if strobe.is_some() {
+            self.last = strobe;
+        }
+    }
+}
+
+pub(super) struct NesCpuBus<'a> {
+    wram: &'a mut MemBlock,
+    ppu: &'a mut PpuRegs,
+    apu: &'a mut ApuFrameState,
+    joy: &'a mut JoyPortsState,
+    cart: &'a mut NesBoard,
+    audio: &'a mut ExpansionAudio,
+    open_bus: &'a mut u8,
+    m2_cycle: u64,
+    profile: NesConsoleProfile,
+    is_put: bool,
+}
+
+impl NesCpuBus<'_> {
+    pub(super) fn read(&mut self, addr: u16, oam_dma: bool) -> u8 {
+        if addr == 0x4015 && !oam_dma {
+            // Internal APU read preserves the external data latch (S-NES-SYS §1).
+            return self.apu.read_status(*self.open_bus, self.is_put);
+        }
+
+        self.cart
+            .observe_cpu(addr, CpuBusOp::Read, *self.open_bus, self.m2_cycle);
+        let value = match addr {
             0x0000..=0x1fff => self.wram.get(usize::from(addr & 0x07ff)).unwrap_or(0),
-            0x2000..=0x3fff => self.ppu.read_reg(addr, timing, &self.cart),
-            0x4000..=0x401f => self.board.open_bus,
-            0x4020..=0xffff => self.cart.read_prg(addr).unwrap_or(self.board.open_bus),
+            0x2000..=0x3fff => {
+                self.ppu
+                    .read_reg_on_bus(addr, self.profile.timing(), self.cart, self.m2_cycle)
+            }
+            0x4016 if !oam_dma => self.joy.read_port(0, self.profile, *self.open_bus),
+            0x4017 if !oam_dma => self.joy.read_port(1, self.profile, *self.open_bus),
+            0x4000..=0x401f => *self.open_bus,
+            0x4020..=0xffff => {
+                let read = self.cart.read_cpu(addr, *self.open_bus, self.m2_cycle);
+                self.audio.forward(self.cart.audio_strobe());
+                read.resolve(*self.open_bus)
+            }
+        };
+        *self.open_bus = value;
+        value
+    }
+
+    pub(super) fn write(&mut self, addr: u16, value: u8) {
+        self.cart
+            .observe_cpu(addr, CpuBusOp::Write, value, self.m2_cycle);
+        *self.open_bus = value;
+        match addr {
+            0x0000..=0x1fff => {
+                let written = self.wram.set(usize::from(addr & 0x07ff), value);
+                debug_assert!(written);
+            }
+            0x2000..=0x3fff => self.ppu.write_reg_on_bus(
+                addr,
+                value,
+                self.profile.timing(),
+                self.cart,
+                self.m2_cycle,
+            ),
+            0x4014 => self.apu.arm_oam_dma(value),
+            0x4016 => self.joy.write_4016(value),
+            0x4000..=0x4013 | 0x4015 | 0x4017 => self.apu.write_reg(addr, value, self.is_put),
+            0x4018..=0x401f => {}
+            0x4020..=0xffff => self
+                .audio
+                .forward(self.cart.write_cpu(addr, value, self.m2_cycle)),
         }
     }
 }
