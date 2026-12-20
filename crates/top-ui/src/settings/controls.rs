@@ -222,8 +222,9 @@ impl State {
     /// Another page was chosen: nothing is waiting for a control any more.
     pub(super) fn leave(&mut self) {
         self.guided = None;
-        self.testing = false;
-        if self.capture.take().is_some() {
+        // A capture's prompt or test mode's hint no longer applies.
+        let testing = std::mem::take(&mut self.testing);
+        if self.capture.take().is_some() || testing {
             self.note = None;
         }
     }
@@ -579,7 +580,7 @@ impl State {
                         });
                         focus_ring(ui, &reset);
                         if reset.clicked() {
-                            self.capture = None;
+                            self.leave();
                             self.note =
                                 Some(format!("{} uses its default bindings.", bindings.title));
                             edits.push(SettingsEdit::Binding(BindingEdit::Reset(port)));

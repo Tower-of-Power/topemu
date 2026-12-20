@@ -341,9 +341,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             return self.assign_by_press(port, pressed);
         }
         // Escape ends a guided setup, not only its current row.
-        if pressed.first() == Some(&Control::Key(0x29))
-            && self.settings_window.guided_setup().is_some()
-        {
+        if pressed.contains(&Control::Key(0x29)) && self.settings_window.guided_setup().is_some() {
             self.settings_window
                 .cancel_capture(t!("controls-guided-cancelled"));
             return true;
@@ -514,8 +512,21 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let other = library::row_name(conflict.layout, port, button);
         let note = match choice {
             ConflictChoice::Swap => {
+                // Lossless: the first row the control left takes the
+                // captured row's old controls beside any it still has, and
+                // every further row (a control kept on both) gets it back.
                 for &control in &conflict.previous {
-                    input::assign(&mut bindings, control, port, button);
+                    let present = bindings.iter().any(|binding| {
+                        binding.control == control
+                            && binding.port == port
+                            && binding.button == button
+                    });
+                    if !present {
+                        bindings.push(input::Binding::new(control, port, button));
+                    }
+                }
+                for &(port, button) in &conflict.others[1..] {
+                    bindings.push(input::Binding::new(conflict.control, port, button));
                 }
                 t!("controls-conflict-swapped", row = row, other = other)
             }

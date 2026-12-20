@@ -217,7 +217,10 @@ fn player_cards_follow_hot_plug_without_touching_bindings() {
     open_global_controls(&mut app);
     let before = app.config.settings.bindings.clone();
     assert!(app.set_connected_pads(vec![stick(), second_pad()]));
-    assert!(!app.set_connected_pads(vec![stick(), second_pad()]), "no change");
+    assert!(
+        !app.set_connected_pads(vec![stick(), second_pad()]),
+        "no change"
+    );
     let page = app.controls_page();
     assert_eq!(page.players.len(), 2);
     assert_eq!(page.players[0].slot, Some(0));
@@ -234,7 +237,13 @@ fn player_cards_follow_hot_plug_without_touching_bindings() {
     assert!(!unplugged.connected);
     assert_eq!(page.players[1].slot, Some(1));
     assert!(app.set_connected_pads(vec![stick(), second_pad()]));
-    assert!(app.controls_page().players[1].pad.as_ref().unwrap().connected);
+    assert!(
+        app.controls_page().players[1]
+            .pad
+            .as_ref()
+            .unwrap()
+            .connected
+    );
     assert_eq!(app.config.settings.bindings, before);
 }
 
@@ -249,7 +258,10 @@ fn assign_by_press_moves_the_player_to_the_pressed_controller() {
     open_global_controls(&mut app);
     app.set_connected_pads(vec![stick(), second_pad()]);
     app.settings_window.listen_for_pad(1);
-    assert!(!app.take_capture(&[Control::Key(0x04)]), "keys do not assign");
+    assert!(
+        !app.take_capture(&[Control::Key(0x04)]),
+        "keys do not assign"
+    );
     assert_eq!(app.settings_window.assigning_pad(), Some(1));
     assert!(app.take_capture(&[Control::Gamepad(0, Button::B)]));
     assert_eq!(app.settings_window.assigning_pad(), None);
@@ -257,7 +269,10 @@ fn assign_by_press_moves_the_player_to_the_pressed_controller() {
     let has = |control, port, button| bindings.contains(&Binding::new(control, port, button));
     assert!(has(Control::Gamepad(0, Button::B), Port::Two, Button::B));
     assert!(has(Control::Gamepad(1, Button::B), Port::One, Button::B));
-    assert!(has(Control::Key(0x28), Port::One, Button::Start), "keys stay");
+    assert!(
+        has(Control::Key(0x28), Port::One, Button::Start),
+        "keys stay"
+    );
     let page = app.controls_page();
     assert_eq!(page.players[0].slot, Some(1));
     assert_eq!(page.players[1].slot, Some(0));
@@ -281,17 +296,28 @@ fn swap_players_exchanges_controllers() {
     app.binding_edit(BindingEdit::SwapPlayers(0, 1));
     let bindings = &app.config.settings.bindings;
     let has = |control, port, button| bindings.contains(&Binding::new(control, port, button));
-    assert!(has(Control::Gamepad(1, Button::Start), Port::One, Button::Start));
-    assert!(has(Control::Gamepad(0, Button::Start), Port::Two, Button::Start));
-    assert!(!has(Control::Gamepad(0, Button::Start), Port::One, Button::Start));
+    assert!(has(
+        Control::Gamepad(1, Button::Start),
+        Port::One,
+        Button::Start
+    ));
+    assert!(has(
+        Control::Gamepad(0, Button::Start),
+        Port::Two,
+        Button::Start
+    ));
+    assert!(!has(
+        Control::Gamepad(0, Button::Start),
+        Port::One,
+        Button::Start
+    ));
     assert!(has(Control::Key(0x28), Port::One, Button::Start));
     app.binding_edit(BindingEdit::SwapPlayers(1, 0));
-    assert!(
-        app.config
-            .settings
-            .bindings
-            .contains(&Binding::new(Control::Gamepad(0, Button::Start), Port::One, Button::Start))
-    );
+    assert!(app.config.settings.bindings.contains(&Binding::new(
+        Control::Gamepad(0, Button::Start),
+        Port::One,
+        Button::Start
+    )));
 }
 
 /// "Set up all buttons" through the shell's capture path: each answer
@@ -353,7 +379,9 @@ fn conflicts_resolve_by_swap_or_keep_both() {
     app.capture(up, s_key);
     let conflict = app.controls_page().conflict.expect("S left its row");
     assert!(conflict.can_swap, "Up had the Up arrow to give");
-    app.binding_edit(BindingEdit::ResolveConflict(top_ui::settings::ConflictChoice::Swap));
+    app.binding_edit(BindingEdit::ResolveConflict(
+        top_ui::settings::ConflictChoice::Swap,
+    ));
     assert!(app.controls_page().conflict.is_none());
     let bindings = &app.config.settings.bindings;
     assert!(bindings.contains(&Binding::new(s_key, Port::One, Button::Up)));
@@ -363,7 +391,9 @@ fn conflicts_resolve_by_swap_or_keep_both() {
     let (port, button) = owner(&app, d_key);
     app.capture(up, d_key);
     assert!(app.controls_page().conflict.is_some());
-    app.binding_edit(BindingEdit::ResolveConflict(top_ui::settings::ConflictChoice::KeepBoth));
+    app.binding_edit(BindingEdit::ResolveConflict(
+        top_ui::settings::ConflictChoice::KeepBoth,
+    ));
     let bindings = &app.config.settings.bindings;
     assert!(bindings.contains(&Binding::new(d_key, Port::One, Button::Up)));
     assert!(bindings.contains(&Binding::new(d_key, port, button)));
@@ -388,4 +418,48 @@ fn test_mode_lights_the_rows_of_the_last_press() {
     assert!(app.take_capture(&[Control::Key(0x29)]));
     assert!(!app.settings_window.testing_controls());
     assert!(!app.controls_page().ports[0].rows[md_row(Button::Start)].pressed);
+}
+
+/// Swap after Keep both loses nothing: a key kept on two rows and then
+/// captured for a third leaves both; Swap gives the first its old row's
+/// key beside what it has, and the second gets the captured key back.
+#[test]
+fn swap_after_keep_both_is_lossless() {
+    use top_runtime::input::{Binding, Button, Port};
+    let scratch = Scratch::new("controls-conflict-keep-swap");
+    let mut app = desktop(&scratch.0.join("config"));
+    open_global_controls(&mut app);
+    let target = |button| BindingTarget {
+        port: 0,
+        row: md_row(button),
+    };
+    let s_key = Control::Key(0x16);
+    let down_key = Control::Key(0x51);
+    let has = |app: &Desktop, control, button| {
+        app.config
+            .settings
+            .bindings
+            .contains(&Binding::new(control, Port::One, button))
+    };
+    assert!(has(&app, s_key, Button::B));
+    app.capture(target(Button::Up), s_key);
+    app.binding_edit(BindingEdit::ResolveConflict(
+        top_ui::settings::ConflictChoice::KeepBoth,
+    ));
+    assert!(has(&app, s_key, Button::Up) && has(&app, s_key, Button::B));
+
+    // S now leaves both Up and B for Down, whose old key was the Down arrow.
+    app.capture(target(Button::Down), s_key);
+    let conflict = app.controls_page().conflict.expect("S left two rows");
+    assert!(conflict.can_swap);
+    app.binding_edit(BindingEdit::ResolveConflict(
+        top_ui::settings::ConflictChoice::Swap,
+    ));
+    assert!(has(&app, s_key, Button::Down));
+    assert!(
+        has(&app, down_key, Button::Up),
+        "the first row takes Down's key"
+    );
+    assert!(has(&app, s_key, Button::B), "the kept row gets S back");
+    assert!(!has(&app, s_key, Button::Up));
 }

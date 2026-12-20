@@ -2324,7 +2324,7 @@ mod settings {
         assert!(page.shows("Step 2 of 2: press the key or controller button for Start."));
         let page = s.click(&page, Role::Button, "Back");
         assert_eq!(s.window.capturing(), row(0));
-        let page = s.click(&page, Role::Button, "Skip");
+        s.click(&page, Role::Button, "Skip");
         assert_eq!(s.window.capturing(), row(1));
         s.window
             .finish_capture("Space now presses Start on port 2.");
