@@ -40,6 +40,7 @@ pub use identify::{
     FamilyProvenance, FamilyResolution, Foreign, HEAD, PBC_KEY, PBC_LABEL, ROM_EXTENSIONS,
     SmsImageFormat, SmsPayloadError, has_rom_extension, identify, identify_family, sms_payload,
 };
+pub use top_cart::lynx::has_bll_signature;
 
 mod xband;
 pub use xband::{is_xband, read_xband_game, read_xband_pair, xband_compatible};

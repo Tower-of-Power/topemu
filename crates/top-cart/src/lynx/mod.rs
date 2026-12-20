@@ -407,3 +407,18 @@
 //! 8. TopEmu project-authored mailbox fixtures and cc65 bootstrap notes:
 //!    `testroms/lynx/mailbox.s`, `testroms/lynx/bll.cfg`,
 //!    `testroms/lynx/cart.cfg`, and `docs/tools/CC65-LYNX.md`.
+
+/// Stored byte length of each stock boot ROM.
+pub const BOOT_ROM_LEN: u64 = 512;
+
+/// Stock boot ROM digests from ADR-0027 §9.1, with the primary dump first.
+pub const BOOT_ROM_SHA1: [&str; 2] = [
+    "e4ed47fae31693e016b081c6bda48da5b70d7ccb",
+    "de60f2263851bbe10e5801ef8f6c357a4bc077e6",
+];
+
+/// Check the two fixed fields of a BLL signature and require a payload byte.
+#[must_use]
+pub fn has_bll_signature(prefix: &[u8], len: u64) -> bool {
+    len > 10 && prefix.starts_with(&[0x80, 0x08]) && prefix.get(6..10) == Some(b"BS93")
+}

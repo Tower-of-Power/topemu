@@ -726,7 +726,12 @@ fn reset_tray_audio(
             DomainId::Md => MD_EPOCH,
             DomainId::Cd => config.epoch,
             DomainId::Drive => config.drive.0,
-            DomainId::Ngcd | DomainId::Ngp | DomainId::NgMvs | DomainId::NgAes | DomainId::Gb => {
+            DomainId::Ngcd
+            | DomainId::Ngp
+            | DomainId::NgMvs
+            | DomainId::NgAes
+            | DomainId::Gb
+            | DomainId::Lynx => {
                 unreachable!("CD composition cut")
             }
         };
@@ -2534,11 +2539,21 @@ impl Stateful for CdMachine {
             || !s.board.cycle.is_valid()
             || matches!(
                 s.board.lines.ipl_time().domain,
-                DomainId::Ngcd | DomainId::Ngp | DomainId::NgMvs | DomainId::NgAes | DomainId::Gb
+                DomainId::Ngcd
+                    | DomainId::Ngp
+                    | DomainId::NgMvs
+                    | DomainId::NgAes
+                    | DomainId::Gb
+                    | DomainId::Lynx
             )
             || matches!(
                 s.board.cycle.req().request.domain,
-                DomainId::Ngcd | DomainId::Ngp | DomainId::NgMvs | DomainId::NgAes | DomainId::Gb
+                DomainId::Ngcd
+                    | DomainId::Ngp
+                    | DomainId::NgMvs
+                    | DomainId::NgAes
+                    | DomainId::Gb
+                    | DomainId::Lynx
             )
         {
             return Err(StateError::InvalidScalar);
@@ -3362,7 +3377,8 @@ impl System<MdCd> {
                 | DomainId::Ngp
                 | DomainId::NgMvs
                 | DomainId::NgAes
-                | DomainId::Gb => {
+                | DomainId::Gb
+                | DomainId::Lynx => {
                     return Err(SubmitError::Invalid);
                 }
             };

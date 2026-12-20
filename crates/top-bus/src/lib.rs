@@ -21,6 +21,15 @@ pub type LineId = u16;
 pub type ResourceId = u16;
 pub type TargetId = u16;
 
+/// Board-local Atari Lynx target IDs for [`SourceId::Device`].
+pub mod lynx_target {
+    use super::TargetId;
+
+    pub const MIKEY: TargetId = 0;
+    pub const SUZY: TargetId = 1;
+    pub const CARTRIDGE: TargetId = 2;
+}
+
 /// Stable IDs from the hardware hypothesis registry.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 #[repr(u16)]

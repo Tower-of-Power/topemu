@@ -48,6 +48,8 @@ pub enum DomainId {
     NgAes = 6,
     /// Game Boy / Game Boy Color family board grid (ADR-0025): 2^24 Hz ticks.
     Gb = 7,
+    /// Atari Lynx family crystal grid (ADR-0027): 16 MHz ticks.
+    Lynx = 8,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -57,6 +59,14 @@ pub struct Time {
 }
 
 impl Time {
+    #[must_use]
+    pub const fn lynx(edge: u64) -> Self {
+        Self {
+            domain: DomainId::Lynx,
+            edge,
+        }
+    }
+
     #[must_use]
     pub const fn gb(edge: u64) -> Self {
         Self {
@@ -383,9 +393,12 @@ impl DomainTimebase {
     pub const fn is_live(self, t: Time) -> bool {
         match t.domain {
             DomainId::Md => true,
-            DomainId::Ngcd | DomainId::Ngp | DomainId::NgMvs | DomainId::NgAes | DomainId::Gb => {
-                false
-            }
+            DomainId::Ngcd
+            | DomainId::Ngp
+            | DomainId::NgMvs
+            | DomainId::NgAes
+            | DomainId::Gb
+            | DomainId::Lynx => false,
             DomainId::Cd => t.edge >= self.cd.edge_origin,
             DomainId::Drive => matches!(self.drive, Some(d) if t.edge >= d.0.edge_origin),
         }
@@ -394,7 +407,12 @@ impl DomainTimebase {
     fn rational(self, t: Time) -> (u128, u128) {
         match t.domain {
             DomainId::Md => (t.edge.into(), 1),
-            DomainId::Ngcd | DomainId::Ngp | DomainId::NgMvs | DomainId::NgAes | DomainId::Gb => {
+            DomainId::Ngcd
+            | DomainId::Ngp
+            | DomainId::NgMvs
+            | DomainId::NgAes
+            | DomainId::Gb
+            | DomainId::Lynx => {
                 unreachable!("foreign time on the Sega grid")
             }
             DomainId::Cd => self.cd.rational(t.edge),
@@ -407,7 +425,12 @@ impl DomainTimebase {
         assert!(
             !matches!(
                 clock.domain,
-                DomainId::Ngcd | DomainId::Ngp | DomainId::NgMvs | DomainId::NgAes | DomainId::Gb
+                DomainId::Ngcd
+                    | DomainId::Ngp
+                    | DomainId::NgMvs
+                    | DomainId::NgAes
+                    | DomainId::Gb
+                    | DomainId::Lynx
             ) && (clock.domain != DomainId::Drive || self.drive.is_some()),
             "clock outside the Sega grid"
         );
@@ -418,7 +441,12 @@ impl DomainTimebase {
         let phase = u128::from(clock.phase);
         let (num, den) = match clock.domain {
             DomainId::Md => self.rational(at),
-            DomainId::Ngcd | DomainId::Ngp | DomainId::NgMvs | DomainId::NgAes | DomainId::Gb => {
+            DomainId::Ngcd
+            | DomainId::Ngp
+            | DomainId::NgMvs
+            | DomainId::NgAes
+            | DomainId::Gb
+            | DomainId::Lynx => {
                 unreachable!("foreign clock on the Sega grid")
             }
             DomainId::Cd | DomainId::Drive => {
@@ -856,6 +884,77 @@ impl Timebase for GbTimebase {
     }
 }
 
+/// Atari Lynx I/II's single 16 MHz crystal grid (ADR-0027 §1.3).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LynxTimebase;
+
+impl LynxTimebase {
+    pub const TICKS_PER_SECOND: u64 = 16_000_000;
+    pub const MASTER: u64 = 1;
+    pub const CPU_PAGE: u64 = 4;
+    pub const CPU_NORMAL: u64 = 5;
+    pub const PIXEL: u64 = 12;
+    pub const DMA_BURST: u64 = 28;
+    pub const DMA_CADENCE: u64 = 192;
+    pub const REFRESH: u64 = 256;
+    pub const STD_LINE_60HZ: u64 = 2_544;
+    pub const STD_FRAME_60HZ: u64 = 105 * Self::STD_LINE_60HZ;
+    /// Reserved terminal exclusive horizon for external cuts.
+    pub const HORIZON: u64 = u64::MAX;
+
+    /// Whether a timestamp belongs to the Lynx crystal grid.
+    #[must_use]
+    pub const fn is_live(self, t: Time) -> bool {
+        matches!(t.domain, DomainId::Lynx)
+    }
+
+    /// Convert an ordered exclusive interval to local ticks. External cuts
+    /// must lie below the terminal horizon.
+    #[must_use]
+    pub const fn reference_bounds(self, from: Time, target: Time) -> Option<(u64, u64)> {
+        if self.is_live(from)
+            && self.is_live(target)
+            && from.edge <= target.edge
+            && target.edge < Self::HORIZON
+        {
+            Some((from.edge, target.edge))
+        } else {
+            None
+        }
+    }
+
+    fn align(self, clock: &ClockDef, at: Time, strict: bool) -> u64 {
+        assert!(
+            self.is_live(at) && clock.domain == DomainId::Lynx && clock.phase < clock.period.get(),
+            "timestamp or clock outside the Atari Lynx grid"
+        );
+        align_local(clock, at.edge, strict)
+    }
+}
+
+impl Timebase for LynxTimebase {
+    fn cmp(&self, a: Time, b: Time) -> Ordering {
+        assert!(
+            self.is_live(a) && self.is_live(b),
+            "timestamp outside the Atari Lynx grid"
+        );
+        a.edge.cmp(&b.edge)
+    }
+
+    fn align_up(&self, clock: &ClockDef, at: Time) -> u64 {
+        self.align(clock, at, false)
+    }
+
+    fn align_after(&self, clock: &ClockDef, at: Time) -> u64 {
+        self.align(clock, at, true)
+    }
+
+    fn to_ref_floor(&self, t: Time) -> u64 {
+        assert!(self.is_live(t), "timestamp outside the Atari Lynx grid");
+        t.edge
+    }
+}
+
 fn align_local(clock: &ClockDef, edge: u64, strict: bool) -> u64 {
     let phase = u64::from(clock.phase);
     let period = u64::from(clock.period.get());
@@ -1239,6 +1338,7 @@ mod ngcd_tests {
             DomainId::NgMvs,
             DomainId::NgAes,
             DomainId::Gb,
+            DomainId::Lynx,
         ];
         for (grid, own) in [
             (NeoGeoTimebase::MVS, DomainId::NgMvs),
@@ -1314,6 +1414,88 @@ mod ngcd_tests {
     fn md_ticks_per_second_matches_ntsc_and_pal_master_clocks() {
         assert_eq!(md_ticks_per_second(false), 3 * 53_693_175);
         assert_eq!(md_ticks_per_second(true), 3 * 53_203_424);
+    }
+
+    #[test]
+    fn lynx_grid_follows_adr_0027_constants_and_bounds() {
+        let grid = LynxTimebase;
+        let clock = ClockDef {
+            domain: DomainId::Lynx,
+            period: NonZeroU32::new(4).unwrap(),
+            phase: 0,
+            cost: Ratio::IDENTITY,
+        };
+        let horizon = Time::lynx(LynxTimebase::HORIZON);
+        assert_eq!(DomainId::Lynx as u8, 8);
+        assert_eq!(LynxTimebase::TICKS_PER_SECOND, 16_000_000);
+        assert_eq!(LynxTimebase::STD_FRAME_60HZ, 267_120);
+        assert_eq!(grid.cmp(Time::lynx(4), Time::lynx(8)), Ordering::Less);
+        assert_eq!(grid.cmp(Time::lynx(8), Time::lynx(4)), Ordering::Greater);
+        assert_eq!(grid.to_ref_floor(Time::lynx(9)), 9);
+        assert_eq!(grid.align_up(&clock, Time::lynx(3)), 4);
+        assert_eq!(grid.align_up(&clock, Time::lynx(4)), 4);
+        assert_eq!(grid.align_after(&clock, Time::lynx(4)), 8);
+        assert_eq!(grid.align_up(&clock, Time::lynx(u64::MAX - 1)), u64::MAX);
+        assert_eq!(grid.align_after(&clock, horizon), u64::MAX);
+        assert_eq!(
+            grid.reference_bounds(Time::lynx(4), Time::lynx(8)),
+            Some((4, 8))
+        );
+        assert_eq!(
+            grid.reference_bounds(Time::lynx(4), Time::lynx(4)),
+            Some((4, 4))
+        );
+        assert_eq!(grid.reference_bounds(Time::lynx(8), Time::lynx(4)), None);
+        assert_eq!(grid.reference_bounds(Time::lynx(0), horizon), None);
+    }
+
+    #[test]
+    fn lynx_timebase_rejects_foreign_in_both_orders() {
+        let grid = LynxTimebase;
+        let own = Time::lynx(4);
+        let clock = ClockDef {
+            domain: own.domain,
+            period: NonZeroU32::new(4).unwrap(),
+            phase: 0,
+            cost: Ratio::IDENTITY,
+        };
+        for foreign in [
+            Time::md(4),
+            Time::cd(4),
+            Time::drive(4),
+            Time::ngcd(4),
+            Time::ngp(4),
+            Time::ng_mvs(4),
+            Time::ng_aes(4),
+            Time::gb(4),
+        ] {
+            let foreign_clock = ClockDef {
+                domain: foreign.domain,
+                ..clock
+            };
+            assert!(!grid.is_live(foreign));
+            for (a, b) in [(own, foreign), (foreign, own), (foreign, foreign)] {
+                assert!(catch_unwind(|| grid.cmp(a, b)).is_err());
+                assert_eq!(grid.reference_bounds(a, b), None);
+            }
+            assert!(catch_unwind(|| grid.to_ref_floor(foreign)).is_err());
+            assert!(catch_unwind(|| grid.align_up(&clock, foreign)).is_err());
+            assert!(catch_unwind(|| grid.align_after(&clock, foreign)).is_err());
+            assert!(catch_unwind(|| grid.align_up(&foreign_clock, own)).is_err());
+            assert!(catch_unwind(|| grid.align_after(&foreign_clock, own)).is_err());
+        }
+
+        let md = Time::md(4);
+        let sega = DomainTimebase::new(Epoch::NTSC_CD);
+        assert!(!sega.is_live(own));
+        assert!(!NgcdTimebase.is_live(own));
+        assert!(!NgpTimebase.is_live(own));
+        assert!(!NeoGeoTimebase::MVS.is_live(own));
+        assert!(!NeoGeoTimebase::AES.is_live(own));
+        assert!(!GbTimebase.is_live(own));
+        for (a, b) in [(md, own), (own, md), (own, own)] {
+            assert!(catch_unwind(|| sega.cmp(a, b)).is_err());
+        }
     }
 
     #[test]
