@@ -348,10 +348,12 @@ mod facts;
 mod header;
 mod save;
 
-#[cfg(test)]
+#[cfg(all(test, any(feature = "board-exceptions", feature = "identify")))]
 mod tests;
 
+#[cfg(any(feature = "board-exceptions", feature = "identify"))]
 use sha1::{Digest, Sha1};
+#[cfg(any(feature = "board-exceptions", feature = "identify"))]
 use sha2::Sha256;
 use top_state::Pod;
 
@@ -672,10 +674,7 @@ pub fn resolve(image: Image<'_>, options: Options<'_>) -> Result<Resolution, Res
     let gbx = footer.and_then(|footer| header::Gbx::parse(footer, len));
     let len = gbx.as_ref().map_or(len, |footer| footer.rom_bytes);
     let bytes = full.map(|bytes| &bytes[..len]);
-    let digests = bytes.map(|bytes| Digests {
-        sha1: Sha1::digest(bytes).into(),
-        sha256: Sha256::digest(bytes).into(),
-    });
+    let digests = compute_digests(bytes);
     let fact = digests
         .and_then(|d| lookup(d.sha1))
         .filter(|fact| fact.rom_bytes == len);
@@ -738,6 +737,19 @@ pub fn resolve(image: Image<'_>, options: Options<'_>) -> Result<Resolution, Res
         diagnostics,
         digests,
     })
+}
+
+#[cfg(any(feature = "board-exceptions", feature = "identify"))]
+fn compute_digests(bytes: Option<&[u8]>) -> Option<Digests> {
+    bytes.map(|bytes| Digests {
+        sha1: Sha1::digest(bytes).into(),
+        sha256: Sha256::digest(bytes).into(),
+    })
+}
+
+#[cfg(not(any(feature = "board-exceptions", feature = "identify")))]
+const fn compute_digests(_bytes: Option<&[u8]>) -> Option<Digests> {
+    None
 }
 
 fn aperture_banks(len: usize) -> Result<u16, ResolveError> {
