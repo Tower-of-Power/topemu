@@ -298,6 +298,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     }
                 }
             }
+            SettingsEdit::Libretro(edit) => self.libretro_edit(edit),
             SettingsEdit::Binding(edit) => {
                 self.diagnostic(format_args!("Controller bindings changed"));
                 self.binding_edit(edit);
@@ -548,7 +549,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             self.cartridge_page = None;
             return;
         };
-        if launch::ngcd::game_key(&key) || launch::mld::is_game_key(&key) {
+        if launch::ngcd::game_key(&key)
+            || launch::mld::is_game_key(&key)
+            || self
+                .game
+                .as_ref()
+                .is_some_and(|game| game.key == key && game.hosted.is_some())
+        {
             self.cartridge_page = None;
             return;
         }
@@ -792,6 +799,79 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         ));
         let cd_region_changed =
             change.game.is_none() && matches!(change.key.as_str(), "md_region" | "md_board");
+        if let Some(game) = &mut self.game
+            && let Some(hosted) = &mut game.hosted
+            && change.game.as_deref() == Some(game.key.as_str())
+        {
+            let target = if hosted.no_game {
+                self.config
+                    .settings
+                    .libretro
+                    .core_options
+                    .entry(hosted.core_id.clone())
+                    .or_default()
+            } else {
+                self.config
+                    .settings
+                    .game_options
+                    .entry(game.key.clone())
+                    .or_default()
+            };
+            let key = change.key.clone();
+            let cleared = change.value.is_none();
+            if let Some(value) = change.value {
+                target.insert(change.key, value);
+            } else {
+                target.remove(&change.key);
+            }
+            if hosted.no_game {
+                if self
+                    .config
+                    .settings
+                    .libretro
+                    .core_options
+                    .get(&hosted.core_id)
+                    .is_some_and(std::collections::BTreeMap::is_empty)
+                {
+                    self.config
+                        .settings
+                        .libretro
+                        .core_options
+                        .remove(&hosted.core_id);
+                }
+            } else if self
+                .config
+                .settings
+                .game_options
+                .get(&game.key)
+                .is_some_and(std::collections::BTreeMap::is_empty)
+            {
+                self.config.settings.game_options.remove(&game.key);
+            }
+            let live_event = match change.apply {
+                ApplySetting::Live(event) | ApplySetting::FinalPresentation(event) => Some(event),
+                ApplySetting::Stored if hosted.no_game && cleared => hosted
+                    .snapshot
+                    .options
+                    .iter()
+                    .find(|option| option.key == key && !option.takes_effect_on_load)
+                    .map(|option| top_host_api::HostEvent {
+                        at: None,
+                        kind: top_host_api::HostEventKind::Option {
+                            key,
+                            value: option.default.clone(),
+                        },
+                    }),
+                _ => None,
+            };
+            if let Some(event) = live_event {
+                game.core.send(Command::Input(event))?;
+                if let Ok(rx) = game.core.runtime.hosted_snapshot() {
+                    hosted.snapshot_rx = Some(rx);
+                }
+            }
+            return Ok(());
+        }
         let a2600_jack = top_session::A2600_PORT_KEYS
             .iter()
             .position(|&key| key == change.key);
@@ -978,7 +1058,9 @@ fn cartridge_launch_options(
 }
 
 pub(super) fn running_system(game: &Running) -> System {
-    if game.ngcd {
+    if game.hosted.is_some() {
+        System::MegaDrive
+    } else if game.ngcd {
         System::NeoGeoCd
     } else if game.cd.as_ref().is_some_and(|cd| cd.x32cd) {
         System::X32Cd
@@ -1003,6 +1085,13 @@ pub(super) fn open_settings(
         return;
     };
     if output.commands.contains(&ShellCommand::OpenAchievements) {
+        return;
+    }
+    if output
+        .commands
+        .contains(&ShellCommand::OpenLibretroSettings)
+    {
+        settings.open_libretro(opener);
         return;
     }
     if output.commands.contains(&ShellCommand::OpenControls) {

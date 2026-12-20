@@ -507,6 +507,7 @@ pub(super) fn stage(
         choose_system,
         disc_choice: None,
         lynx_geometry: None,
+        libretro_choice: None,
         problem: Box::new(problem),
     };
     let explicit = matches!(

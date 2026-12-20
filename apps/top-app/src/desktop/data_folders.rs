@@ -197,6 +197,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     self.bios
                         .refresh(&self.config.settings, self.folders.default_bios());
                 }
+                if matches!(location, DataFolder::Root | DataFolder::Config) {
+                    self.rescan_libretro_cores();
+                }
                 self.sync_diagnostic_setting();
                 self.notify("Folder updated.".into(), 3.);
             }

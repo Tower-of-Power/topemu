@@ -92,6 +92,7 @@ impl Load {
                             choose_system: false,
                             disc_choice: None,
                             lynx_geometry: None,
+                            libretro_choice: None,
                             problem: Box::new(Problem::worker_stopped(panic_message(
                                 payload.as_ref(),
                             ))),
@@ -120,6 +121,7 @@ impl Load {
                 choose_system: false,
                 disc_choice: None,
                 lynx_geometry: None,
+                libretro_choice: None,
                 problem: Box::new(Problem::worker_stopped(None)),
             })),
         }
@@ -187,6 +189,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 choose_system: false,
                 disc_choice: None,
                 lynx_geometry: None,
+                libretro_choice: None,
                 problem: Box::new(problem()),
             });
         }
@@ -241,6 +244,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         self.library_settings = None;
         self.disc_prompt = None;
         self.lynx_geometry_prompt = None;
+        self.libretro.close_picker();
         self.import = None;
         self.mdplus_failure = None;
         self.mdplus_prompt = None;
@@ -349,6 +353,22 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             }
             Err(error) => self.refuse(source, None, Problem::queue_failed(&error)),
         }
+    }
+
+    pub(super) fn request_open_libretro(
+        &mut self,
+        core_path: std::path::PathBuf,
+        rom: Option<Source>,
+    ) {
+        let source = rom
+            .clone()
+            .unwrap_or_else(|| Source::file(core_path.clone()));
+        self.request_disc(source, move |config, folders, _, trace| {
+            let mut staged =
+                launch::libretro::stage_explicit(config, folders, &core_path, rom.as_ref(), None)?;
+            staged.trace = trace.clone();
+            Ok(staged)
+        });
     }
 
     pub(super) fn request_ngcd(
@@ -551,6 +571,7 @@ mod tests {
                     choose_system: false,
                     disc_choice: None,
                     lynx_geometry: None,
+                    libretro_choice: None,
                     problem: Box::new(Problem::new("test", "test")),
                 })
             },

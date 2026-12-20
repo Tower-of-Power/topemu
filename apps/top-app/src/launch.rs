@@ -34,6 +34,7 @@ use crate::{
 
 pub(crate) mod a2600;
 pub(crate) mod gb;
+pub(crate) mod libretro;
 pub(crate) mod lynx;
 pub(crate) mod mld;
 pub(crate) mod mode1;
@@ -54,6 +55,7 @@ pub(crate) struct Refusal {
     pub choose_system: bool,
     pub disc_choice: Option<Box<ngcd::Choice>>,
     pub lynx_geometry: Option<Box<lynx::GeometryChoice>>,
+    pub libretro_choice: Option<Box<libretro::LibretroChoice>>,
     pub problem: Box<Problem>,
 }
 
@@ -65,6 +67,7 @@ impl Refusal {
             choose_system: false,
             disc_choice: None,
             lynx_geometry: None,
+            libretro_choice: None,
             problem: Box::new(problem),
         }
     }
@@ -274,6 +277,16 @@ pub(crate) enum AchievementMedia<'a> {
         console: top_host_api::achievements::AchievementConsole,
         path: &'a Path,
     },
+    Hosted {
+        core_name: &'a str,
+        core_version: &'a str,
+        system_name: &'a str,
+        extension: &'a str,
+        core_options: &'a [(String, String)],
+        rom_path: Option<&'a Path>,
+        rom_bytes: Option<&'a [u8]>,
+        is_disc: bool,
+    },
 }
 
 /// A file checked and ready to start.
@@ -313,6 +326,7 @@ enum Launch {
     Snes(Box<snes::SnesStart>),
     Linked(Box<LinkedLaunch>),
     Pbc(Box<PbcStart>),
+    Libretro(Box<libretro::LibretroLaunch>),
 }
 
 struct X32CdLaunch {
@@ -795,6 +809,7 @@ pub(crate) fn stage_game(
     )
 }
 
+#[allow(clippy::too_many_lines)] // Dispatch native and hosted libretro staging paths.
 pub(crate) fn stage_game_traced(
     config: &Config,
     folders: &crate::folders::Folders,
@@ -824,14 +839,72 @@ pub(crate) fn stage_game_traced(
         return Ok(staged);
     }
     let read_span = trace.step("file_read_unpack");
-    let (bytes, source) = read(source).map_err(|error| Refusal {
-        source: Box::new(source.clone()),
-        key: None,
-        choose_system: false,
-        disc_choice: None,
-        lynx_geometry: None,
-        problem: Box::new(mode1::cartridge_read_problem(paired, &error)),
-    })?;
+    let (bytes, source) = match read(source) {
+        Ok(read_result) => read_result,
+        Err(error) => {
+            if !paired
+                && source.member.is_none()
+                && !matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound
+                        | io::ErrorKind::PermissionDenied
+                        | io::ErrorKind::IsADirectory
+                )
+            {
+                if let Some(pinned) = libretro::pinned_game_core(config, "", source) {
+                    let mut staged =
+                        libretro::stage_explicit(config, folders, &pinned, Some(source), None)?;
+                    staged.trace = trace.clone();
+                    return Ok(staged);
+                }
+                let ext = libretro::normalized_extension(source.game_path());
+                if !ext.is_empty() {
+                    if let Some(configured) = libretro::configured_extension_core(config, &ext) {
+                        let mut staged = libretro::stage_explicit(
+                            config,
+                            folders,
+                            &configured,
+                            Some(source),
+                            None,
+                        )?;
+                        staged.trace = trace.clone();
+                        return Ok(staged);
+                    }
+                    let catalog = libretro::scan_catalog(folders, config);
+                    if !catalog.cores().is_empty() {
+                        match libretro::resolve_core_for_extension(&catalog, config, &ext) {
+                            libretro::CoreResolution::Selected(core_path) => {
+                                let mut staged = libretro::stage_explicit(
+                                    config,
+                                    folders,
+                                    &core_path,
+                                    Some(source),
+                                    None,
+                                )?;
+                                staged.trace = trace.clone();
+                                return Ok(staged);
+                            }
+                            libretro::CoreResolution::Ambiguous(candidates) => {
+                                return Err(libretro::picker_refusal(
+                                    source, None, ext, candidates,
+                                ));
+                            }
+                            libretro::CoreResolution::NoMatch => {}
+                        }
+                    }
+                }
+            }
+            return Err(Refusal {
+                source: Box::new(source.clone()),
+                key: None,
+                choose_system: false,
+                disc_choice: None,
+                lynx_geometry: None,
+                libretro_choice: None,
+                problem: Box::new(mode1::cartridge_read_problem(paired, &error)),
+            });
+        }
+    };
     drop(read_span);
     let span = trace.step("sha256");
     let key = game_key(&bytes);
@@ -869,6 +942,7 @@ pub(crate) fn stage_disc(
         choose_system: false,
         disc_choice: None,
         lynx_geometry: None,
+        libretro_choice: None,
         problem: Box::new(Problem::new(error, "Disc import")),
     };
     let path = top_runtime::mdcd::disc_image_path(&source.path)
@@ -925,6 +999,7 @@ pub(crate) fn stage_disc(
         choose_system: false,
         disc_choice: Some(Box::new(choice)),
         lynx_geometry: None,
+        libretro_choice: None,
         problem: Box::new(Problem::new(summary, detail)),
     })
 }
@@ -1270,23 +1345,93 @@ fn stage_bytes_with_key(
 ) -> Result<Staged, Refusal> {
     let rom = &source.path;
     let refuse = |key: Option<&String>, problem| Refusal::new(&source, key.cloned(), problem);
+    if let Some(core_path) = libretro::pinned_game_core(config, &key, &source) {
+        return libretro::stage_explicit(
+            config,
+            folders,
+            &core_path,
+            Some(&source),
+            Some((key, bytes)),
+        );
+    }
     let span = trace.step("system_resolution");
-    let resolution = resolve(&source, &bytes, config, &key).map_err(|error| {
-        let mut refusal = Refusal {
-            choose_system: matches!(
-                error,
-                FamilyError::Ambiguous { .. }
-                    | FamilyError::AmbiguousAtari
-                    | FamilyError::Foreign(top_content::Foreign::NotCartridge)
-            ),
-            ..refuse(Some(&key), load_error::family_problem(error))
-        };
-        if a2600::looks_like_tape(&source, &bytes) {
-            refusal.choose_system = false;
-            refusal.problem.retext(a2600::TAPE_ELSEWHERE);
+    let resolution = match resolve(&source, &bytes, config, &key) {
+        Ok(resolution) => resolution,
+        Err(error) => {
+            if !a2600::looks_like_tape(&source, &bytes)
+                && system_choice(config, &key).is_none()
+                && matches!(
+                    error,
+                    FamilyError::Foreign(
+                        top_content::Foreign::OtherSystem(_)
+                            | top_content::Foreign::NotCartridge
+                            | top_content::Foreign::DiscFile(_)
+                            | top_content::Foreign::Archive(_)
+                    )
+                )
+            {
+                let ext = libretro::normalized_extension(source.game_path());
+                if !ext.is_empty() {
+                    if let Some(core_path) = libretro::configured_extension_core(config, &ext) {
+                        return libretro::stage_explicit(
+                            config,
+                            folders,
+                            &core_path,
+                            Some(&source),
+                            Some((key, bytes)),
+                        );
+                    }
+                    let catalog = libretro::scan_catalog(folders, config);
+                    if !catalog.cores().is_empty() {
+                        match libretro::resolve_core_for_extension(&catalog, config, &ext) {
+                            libretro::CoreResolution::Selected(core_path) => {
+                                return libretro::stage_explicit(
+                                    config,
+                                    folders,
+                                    &core_path,
+                                    Some(&source),
+                                    Some((key, bytes)),
+                                );
+                            }
+                            libretro::CoreResolution::Ambiguous(candidates) => {
+                                return Err(libretro::picker_refusal(
+                                    &source,
+                                    Some(key),
+                                    ext,
+                                    candidates,
+                                ));
+                            }
+                            libretro::CoreResolution::NoMatch => {
+                                if matches!(
+                                    error,
+                                    FamilyError::Foreign(top_content::Foreign::OtherSystem(_))
+                                ) {
+                                    return Err(refuse(
+                                        Some(&key),
+                                        load_error::libretro_no_core(&ext),
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            let mut refusal = Refusal {
+                choose_system: matches!(
+                    error,
+                    FamilyError::Ambiguous { .. }
+                        | FamilyError::AmbiguousAtari
+                        | FamilyError::Foreign(top_content::Foreign::NotCartridge)
+                ),
+                ..refuse(Some(&key), load_error::family_problem(error))
+            };
+            if a2600::looks_like_tape(&source, &bytes) {
+                refusal.choose_system = false;
+                refusal.problem.retext(a2600::TAPE_ELSEWHERE);
+            }
+            return Err(refusal);
         }
-        refusal
-    })?;
+    };
     drop(span);
     let span = trace.step("settings_and_save_paths");
     if resolution.pbc {
@@ -1509,6 +1654,7 @@ fn stage_pbc(
         choose_system: false,
         disc_choice: None,
         lynx_geometry: None,
+        libretro_choice: None,
         problem: Box::new(Problem::new(error.to_string(), path.display().to_string())),
     };
     let pbc = PbcStart::new(config, &key).map_err(|error| refuse(&error, &source.path))?;
@@ -1584,6 +1730,7 @@ fn stage_sms(
         choose_system: false,
         disc_choice: None,
         lynx_geometry: None,
+        libretro_choice: None,
         problem: Box::new(problem),
     };
     let rom = &source.path;
@@ -1694,6 +1841,7 @@ fn stage_gg_seat(
                     choose_system: false,
                     disc_choice: None,
                     lynx_geometry: None,
+                    libretro_choice: None,
                     problem: Box::new(load_error::unreadable(&error)),
                 },
             )
@@ -1709,6 +1857,7 @@ fn stage_gg_seat(
                 choose_system: false,
                 disc_choice: None,
                 lynx_geometry: None,
+                libretro_choice: None,
                 problem: Box::new(problem),
             },
         )
@@ -1934,6 +2083,7 @@ impl Staged {
                     .map(cd_region_label)
                     .map(str::to_owned);
             }
+            Launch::Libretro(hosted) => return hosted.diagnostic_media(),
         }
         info
     }
@@ -2007,7 +2157,8 @@ impl Staged {
     /// Resolve filesystem companions on the loading worker too. Imported media
     /// still goes through its existing validation and cancellation path.
     pub fn discover(&mut self) {
-        if self.sega_cd().is_some()
+        if self.is_libretro()
+            || self.sega_cd().is_some()
             || self.ngcd_titles().is_some()
             || self.mld().is_some()
             || self.family != Family::MegaDrive
@@ -2033,9 +2184,21 @@ impl Staged {
         let bytes = match &self.launch {
             Launch::Linked(linked) => &*linked.seats[0].payload,
             Launch::Snes(snes) => &*snes.resolved.rom,
+            Launch::Libretro(hosted) => hosted.rom_bytes.as_deref().unwrap_or(&[]),
             _ => self.bytes.as_slice(),
         };
         crate::games_index::rom_sha1(bytes)
+    }
+
+    pub(crate) fn libretro(&self) -> Option<&libretro::LibretroLaunch> {
+        match &self.launch {
+            Launch::Libretro(hosted) => Some(hosted),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn is_libretro(&self) -> bool {
+        matches!(self.launch, Launch::Libretro(_))
     }
 
     /// Returns the resolved media and `RetroAchievements` console ID for this
@@ -2122,6 +2285,16 @@ impl Staged {
                 path_hint,
                 is_patched,
             }),
+            Launch::Libretro(hosted) => Some(AchievementMedia::Hosted {
+                core_name: &hosted.core_name,
+                core_version: &hosted.core_version,
+                system_name: &hosted.system_name,
+                extension: &hosted.extension,
+                core_options: &hosted.core_options,
+                rom_path: hosted.rom_path.as_deref(),
+                rom_bytes: hosted.rom_bytes.as_deref(),
+                is_disc: hosted.is_disc,
+            }),
         }
     }
 
@@ -2185,7 +2358,8 @@ impl Staged {
             | Launch::NeoGeo(_)
             | Launch::Snes(_)
             | Launch::Pbc(_)
-            | Launch::Linked(_) => None,
+            | Launch::Linked(_)
+            | Launch::Libretro(_) => None,
         }
     }
 
@@ -2209,7 +2383,8 @@ impl Staged {
             | Launch::NeoGeo(_)
             | Launch::Snes(_)
             | Launch::Pbc(_)
-            | Launch::Linked(_) => None,
+            | Launch::Linked(_)
+            | Launch::Libretro(_) => None,
             Launch::Sms(sms) => {
                 (!sms.settings.board().is_discrete_ti()).then(|| sms.settings.enhanced_psg())
             }
@@ -2317,6 +2492,16 @@ impl Staged {
             }
             return neogeo
                 .spawn(clock, options)
+                .map_err(|error| self.refusal(&error));
+        }
+        if let Launch::Libretro(hosted) = &self.launch {
+            if media.is_some() {
+                return Err(self.refusal(&io::Error::other(
+                    "A hosted libretro core cannot start with a companion disc.",
+                )));
+            }
+            return hosted
+                .spawn(clock, options, save_path)
                 .map_err(|error| self.refusal(&error));
         }
         if let Launch::Snes(snes) = &self.launch {
@@ -2557,6 +2742,7 @@ impl Staged {
             choose_system: false,
             disc_choice: None,
             lynx_geometry: None,
+            libretro_choice: None,
             problem: Box::new(problem),
         }
     }
@@ -2568,6 +2754,7 @@ impl Staged {
             choose_system: false,
             disc_choice: None,
             lynx_geometry: None,
+            libretro_choice: None,
             problem: Box::new(load_error::from_start(error, &self.files.save)),
         }
     }

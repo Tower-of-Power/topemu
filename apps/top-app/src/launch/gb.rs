@@ -536,6 +536,7 @@ pub(super) fn stage(
         choose_system: false,
         disc_choice: None,
         lynx_geometry: None,
+        libretro_choice: None,
         problem: Box::new(problem),
     };
     let ext = source

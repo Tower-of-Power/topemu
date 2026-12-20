@@ -340,6 +340,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     enhanced_psg_running: None,
                     ngcd_card_prep: None,
                     achievements: None,
+                    libretro: None,
                     audience: Audience::Player,
                 },
                 system: settings_system,

@@ -32,6 +32,7 @@ mod library_meta;
 #[cfg(test)]
 mod library_scan_tests;
 mod library_view;
+mod libretro;
 mod living_room;
 mod loading;
 mod mdplus;
@@ -300,7 +301,9 @@ pub(crate) fn run(launch: crate::DesktopArgs) -> io::Result<()> {
         app.enter_living_room();
         app.apply_window_request(&window);
     }
-    if let Some(path) = launch.rom {
+    if let Some(core_path) = launch.core {
+        app.request_open_libretro(core_path, launch.rom.map(top_content::Source::file));
+    } else if let Some(path) = launch.rom {
         app.request_open(&path);
     }
     if !warnings.is_empty() {
@@ -661,6 +664,8 @@ struct Running {
     last_port_two_device: Option<u32>,
     /// The launched ROM's hash and sidecar labels for the diagnostic prompt.
     guest_rom: Option<guest::GuestRom>,
+    /// Active hosted libretro core state, when running a third-party core.
+    hosted: Option<libretro::HostedCoreState>,
 }
 impl Running {
     /// Whether the game is paused once every Pause or Resume sent so far has
@@ -679,7 +684,9 @@ impl Running {
     }
 
     fn input_layout(&self) -> top_runtime::input::Layout {
-        if self.ngcd {
+        if self.hosted.is_some() {
+            top_runtime::input::Layout::Libretro
+        } else if self.ngcd {
             top_runtime::input::Layout::NeoGeoCd
         } else {
             controls::input_layout_or_default(Some(self.family))
@@ -691,7 +698,8 @@ impl Running {
     }
 
     fn supports_memory_windows(&self) -> bool {
-        self.family == top_content::Family::MegaDrive
+        self.hosted.is_none()
+            && self.family == top_content::Family::MegaDrive
             && self.cd.is_none()
             && !self.ngcd
             && !self.is_pbc()
@@ -730,6 +738,7 @@ struct Desktop<I = SdlInput> {
     gates: compare::Gates,
     cheats: cheats::State,
     achievements: achievements::DesktopAchievements,
+    libretro: libretro::DesktopLibretro,
     performance: Option<performance::History>,
     recording: Option<top_runtime::performance::recording::Recorder>,
     last_present: Option<Instant>,
@@ -967,6 +976,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             gates: compare::Gates::default(),
             cheats: cheats::State::default(),
             achievements,
+            libretro: libretro::DesktopLibretro::default(),
             launch_id: 0,
             performance: None,
             recording: None,
@@ -1084,6 +1094,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         };
         app.audio
             .configure(audio::Wanted::from_config(&app.config.settings));
+        app.rescan_libretro_cores();
         app.load_report_logs();
         app.restore_library();
         if let Some(error) = library_meta_error {
@@ -1282,6 +1293,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         changed |= self.poll_xband_file();
         changed |= self.poll_tape_picker();
         changed |= self.poll_music_file();
+        changed |= self.poll_libretro();
         changed |= self.poll_hacks();
         changed |= self.poll_library_data();
         changed |= self.poll_library_details();
@@ -1345,8 +1357,23 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             env!("TOP_APP_VERSION").to_owned(),
             top_i18n::t!("dialog-about-name"),
         ];
-        if let Some(cd) = self.game.as_ref().and_then(|game| game.cd.as_ref()) {
+        if let Some(cd) = self.game.as_ref().and_then(|game| game.cd.as_ref())
+            && self.game.as_ref().is_some_and(|game| game.hosted.is_none())
+        {
             lines.extend([cd.reading.detail.clone(), disc::UNAVAILABLE.into()]);
+        }
+        if let Some(hosted) = self.game.as_ref().and_then(|game| game.hosted.as_ref()) {
+            let mut summary = format!(
+                "Hosted libretro core: {} {}",
+                hosted.snapshot.info.name, hosted.snapshot.info.version
+            );
+            if !hosted.system_name.is_empty() {
+                summary.push_str(" (");
+                summary.push_str(&hosted.system_name);
+                summary.push(')');
+            }
+            lines.push(summary);
+            lines.push(hosted.core_path.display().to_string());
         }
         self.dialog = Some(Dialog::plain(&top_i18n::t!("dialog-about-title"), lines));
     }
@@ -1443,6 +1470,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if let Err(error) = self.bios.show_picker(window) {
             self.report(error);
         }
+        self.show_libretro_pickers(window);
         if let Some(source) = self.mdplus_browse.take() {
             let sender = self.mdplus_picker.0.clone();
             if let Err(error) = top_platform_sdl::choose_cue(window, move |result| {
@@ -1588,6 +1616,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     self.game_picker_choice(Err(error))?;
                 }
             }
+            ShellCommand::OpenWithLibretroCore => self.open_with_libretro_core(window)?,
             ShellCommand::OpenTape => {
                 let (send, receive) = mpsc::channel();
                 top_platform_sdl::choose_wav(window, move |choice| {
@@ -1655,6 +1684,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             | ShellCommand::OpenLibraryGameSettings(_)
             | ShellCommand::OpenControls
             | ShellCommand::OpenBios
+            | ShellCommand::OpenLibretroSettings
             | ShellCommand::SelectSlot(_)
             | ShellCommand::Quit => {}
             _ => self.game_command(command)?,
