@@ -818,6 +818,22 @@ const LYNX_ROWS: [(Button, &str); 9] = [
     (Button::Start, "Pause"),
 ];
 
+/// A Super Nintendo / Super Famicom standard controller (12 buttons).
+const SNES_ROWS: [(Button, &str); 12] = [
+    SMS_ROWS[0],
+    SMS_ROWS[1],
+    SMS_ROWS[2],
+    SMS_ROWS[3],
+    (Button::B, "B"),
+    (Button::Y, "Y"),
+    (Button::A, "A"),
+    (Button::X, "X"),
+    (Button::L, "L"),
+    (Button::R, "R"),
+    (Button::Start, "Start"),
+    (Button::Select, "Select"),
+];
+
 type ButtonRows = &'static [(Button, &'static str)];
 
 pub(crate) fn binding_section(
@@ -840,6 +856,7 @@ pub(crate) fn binding_section(
         Layout::NeoGeoPocket => NGP_ROWS.as_slice(),
         Layout::GameBoy => GB_ROWS.as_slice(),
         Layout::Lynx => LYNX_ROWS.as_slice(),
+        Layout::Snes => SNES_ROWS.as_slice(),
     };
     Some((port, port_title(layout, port), rows))
 }
@@ -895,6 +912,8 @@ fn port_title(layout: Layout, port: Port) -> &'static str {
         (Layout::NeoGeoCd | Layout::NeoGeo, Port::Two) => "Player 2",
         (Layout::Atari2600, Port::One) => "Left jack",
         (Layout::Atari2600, Port::Two) => "Right jack",
+        (Layout::Snes, Port::One) => "Port 1",
+        (Layout::Snes, Port::Two) => "Port 2",
     }
 }
 
@@ -1033,6 +1052,7 @@ where
                 Layout::Atari2600 => top_session::A2600_PORT_KEYS
                     .get(index)
                     .map(|key| (*key).into()),
+                Layout::Snes => (index == 1).then(|| top_session::SNES_PORT2_KEY.into()),
                 Layout::GameGear
                 | Layout::NeoGeoCd
                 | Layout::NeoGeo

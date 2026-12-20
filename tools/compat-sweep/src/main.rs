@@ -120,10 +120,11 @@ fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Options
                         Some("a26") => FamilyChoice::Explicit(Family::Atari2600),
                         Some("gb") => FamilyChoice::Explicit(Family::GameBoy),
                         Some("gbc") => FamilyChoice::Explicit(Family::GameBoyColor),
+                        Some("snes") => FamilyChoice::Explicit(Family::Snes),
                         Some("lynx") => FamilyChoice::Explicit(Family::Lynx),
                         Some("sc") => FamilyChoice::Explicit(Family::Sc3000),
                         _ => return Err(
-                            "expected family auto, md, 32x, sms, gg, sg, sc, a26, gb, gbc or lynx"
+                            "expected family auto, md, 32x, sms, gg, sg, sc, a26, gb, gbc, snes or lynx"
                                 .into(),
                         ),
                     };
@@ -483,6 +484,7 @@ const fn name(family: Family) -> &'static str {
         Family::NeoGeoPocketColor => "ngpc",
         Family::GameBoy => "gb",
         Family::GameBoyColor => "gbc",
+        Family::Snes => "snes",
         Family::Lynx => "lynx",
     }
 }
@@ -524,7 +526,8 @@ fn route(path: &Path, image: &[u8], choice: FamilyChoice, pal: bool) -> (Route, 
                 | Family::NeoGeoPocket
                 | Family::NeoGeoPocketColor
                 | Family::GameBoy
-                | Family::GameBoyColor => Route::LegacyLoadError,
+                | Family::GameBoyColor
+                | Family::Snes => Route::LegacyLoadError,
             };
             return (route, result.conflicting_hints);
         }

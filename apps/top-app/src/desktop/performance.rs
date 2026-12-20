@@ -24,6 +24,7 @@ enum System {
     Pocket,
     NeoGeo,
     GameBoy,
+    Snes,
     Lynx,
 }
 
@@ -49,6 +50,7 @@ impl System {
                 Family::NeoGeo => Self::NeoGeo,
                 Family::NeoGeoPocket | Family::NeoGeoPocketColor => Self::Pocket,
                 Family::GameBoy | Family::GameBoyColor => Self::GameBoy,
+                Family::Snes => Self::Snes,
                 Family::Lynx => Self::Lynx,
                 Family::MasterSystem | Family::GameGear | Family::Sg1000 | Family::Sc3000 => {
                     Self::Sega8
@@ -61,12 +63,16 @@ impl System {
         use Stage::{
             BusDecode, CdDrive, CdStamp, Fm, Idle, K2geRender, LspcRender, LspcTiming, M68000,
             MdContext, MdMaterialize, MdTail, Mix, NgcdDma, NgcdMix, NgcdOutput, NgpMcu, NgpMix,
-            Panel, Presentation, Psg, Recovery, Scheduler, ShMaster, ShSlave, Sub68000, Svp, T6w28,
-            Tlcs900, Ui, Vdp, Video, XChip, XDevices, XDriver, XPair, XPrefix, XScan, Ym2610, Z80,
+            Panel, Presentation, Psg, Recovery, Scheduler, ShMaster, ShSlave, SnesCpu, SnesDsp,
+            SnesPpu, SnesSmp, Sub68000, Svp, T6w28, Tlcs900, Ui, Vdp, Video, XChip, XDevices,
+            XDriver, XPair, XPrefix, XScan, Ym2610, Z80,
         };
         match stage {
             Presentation | Scheduler | Idle => true,
-            Z80 => !matches!(self, Self::Atari2600 | Self::GameBoy | Self::Lynx),
+            Z80 => !matches!(
+                self,
+                Self::Atari2600 | Self::GameBoy | Self::Lynx | Self::Snes
+            ),
             M68000 => matches!(
                 self,
                 Self::MegaDrive | Self::MegaCd | Self::Mars | Self::Ngcd | Self::NeoGeo
@@ -79,6 +85,7 @@ impl System {
                     | Self::Pocket
                     | Self::GameBoy
                     | Self::Lynx
+                    | Self::Snes
             ),
             Fm | Svp => matches!(self, Self::MegaDrive | Self::MegaCd | Self::Mars),
             MdContext | MdTail | MdMaterialize => {
@@ -100,6 +107,7 @@ impl System {
                         ))
             }
             Tlcs900 | NgpMcu | K2geRender | T6w28 | NgpMix => matches!(self, Self::Pocket),
+            SnesCpu | SnesPpu | SnesSmp | SnesDsp => matches!(self, Self::Snes),
             Ui | Panel | ShMaster | ShSlave => false,
         }
     }
@@ -112,6 +120,7 @@ impl System {
             Stage::Scheduler if matches!(self, Self::Pocket) => "Console (scheduler, RTC, flash)",
             Stage::Scheduler if matches!(self, Self::GameBoy) => "Console (SM83, PPU, APU)",
             Stage::Scheduler if matches!(self, Self::Lynx) => "Console (65SC02, Mikey, Suzy)",
+            Stage::Scheduler if matches!(self, Self::Snes) => "Coordination (board, DMA, audio)",
             _ => stage.label(),
         }
     }
@@ -444,6 +453,7 @@ impl<I: top_runtime::input::InputProvider + Clone + 'static> Desktop<I> {
                 (Family::NeoGeo, _) => "neogeo",
                 (Family::GameBoy, _) => "gb",
                 (Family::GameBoyColor, _) => "gbc",
+                (Family::Snes, _) => "snes",
                 (Family::Lynx, _) => "lynx",
             }
         };
@@ -719,10 +729,21 @@ mod tests {
             (System::Sega8, Stage::Psg, Stage::M68000),
             (System::Pbc, Stage::Vdp, Stage::Fm),
             (System::Ngcd, Stage::BusDecode, Stage::Vdp),
+            (System::Snes, Stage::SnesCpu, Stage::M68000),
+            (System::Snes, Stage::SnesPpu, Stage::Vdp),
+            (System::Snes, Stage::SnesSmp, Stage::Z80),
+            (System::Snes, Stage::SnesDsp, Stage::Fm),
         ] {
             let view = History::default().view(system, &Status::default(), Duration::ZERO);
             assert!(view.rows.iter().any(|r| r.name == present.label()));
             assert!(!view.rows.iter().any(|r| r.name == absent.label()));
         }
+        let snes_view = History::default().view(System::Snes, &Status::default(), Duration::ZERO);
+        assert!(
+            snes_view
+                .rows
+                .iter()
+                .any(|r| r.name == "Coordination (board, DMA, audio)")
+        );
     }
 }

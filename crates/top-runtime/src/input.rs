@@ -76,10 +76,12 @@ pub enum Layout {
     GameBoy,
     /// Atari Lynx: D-pad, B, A, Option 1, Option 2 and Pause.
     Lynx,
+    /// Super Nintendo / Super Famicom: D-pad, B, Y, A, X, L, R, Start, Select.
+    Snes,
 }
 
 impl Layout {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::MegaDrive,
         Self::MasterSystem,
         Self::GameGear,
@@ -89,6 +91,7 @@ impl Layout {
         Self::NeoGeo,
         Self::GameBoy,
         Self::Lynx,
+        Self::Snes,
     ];
 
     #[must_use]
@@ -110,6 +113,7 @@ impl Layout {
             Self::NeoGeo => ("neogeo_bindings", "game_neogeo_bindings"),
             Self::GameBoy => ("gb_bindings", "game_gb_bindings"),
             Self::Lynx => ("lynx_bindings", "game_lynx_bindings"),
+            Self::Snes => ("snes_bindings", "game_snes_bindings"),
         }
     }
 
@@ -117,6 +121,9 @@ impl Layout {
     pub fn defaults(self) -> Vec<Binding> {
         if self == Self::MegaDrive {
             return default_bindings();
+        }
+        if self == Self::Snes {
+            return default_snes_bindings();
         }
         if self == Self::NeoGeoCd {
             return default_ngcd_bindings();
@@ -205,6 +212,13 @@ pub(crate) fn default_gg_bindings() -> Vec<Binding> {
 
 pub(crate) fn default_neogeo_bindings() -> Vec<Binding> {
     default_ngcd_bindings()
+}
+
+pub(crate) fn default_snes_bindings() -> Vec<Binding> {
+    let mut bindings = default_bindings();
+    // Bind Select to R (USB HID 0x15) on Port 1 so all 12 SNES buttons have keyboard defaults.
+    bindings.push(Binding::new(Control::Key(0x15), Port::One, Button::Select));
+    bindings
 }
 
 pub(crate) fn default_ngcd_bindings() -> Vec<Binding> {
@@ -1287,6 +1301,32 @@ impl Input {
                         },
                     })?;
                 }
+            }
+        }
+        if self.layout == Layout::Snes && devices[1] == Some(top_session::SNES_MULTITAP) {
+            let map = self.profiles.devices.get(&(1, Profile::SnesMultitap));
+            for socket in 0..4u8 {
+                let slot = socket + 1;
+                let mut buttons = 0u16;
+                for button in BUTTONS {
+                    let action = 16 * u16::from(socket) + button as u16;
+                    let control = map
+                        .and_then(|rows| rows.get(&action))
+                        .copied()
+                        .unwrap_or(Some(Control::Gamepad(slot, button)));
+                    if control.is_some_and(|c| self.pressed.contains(&c)) {
+                        buttons |= 1 << (button as u16);
+                    }
+                }
+                push(HostEvent {
+                    at: Some(cut),
+                    kind: HostEventKind::TapPad {
+                        ea: false,
+                        port: 1,
+                        socket,
+                        buttons,
+                    },
+                })?;
             }
         }
         Ok(())

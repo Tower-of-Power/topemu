@@ -557,7 +557,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     || game.linked
                     || matches!(
                         game.family,
-                        top_content::Family::S32x | top_content::Family::Lynx
+                        top_content::Family::S32x
+                            | top_content::Family::Lynx
+                            | top_content::Family::Snes
                     ) =>
             {
                 (Command::RunField, None)

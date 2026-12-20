@@ -685,6 +685,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     } else if resolution.family == Family::Lynx {
                         (page.in_use, page.problem) =
                             launch::lynx::cartridge_status(config, &key, &bytes);
+                    } else if resolution.family == Family::Snes {
+                        launch::snes::cartridge_page(&mut page, &source, &bytes);
                     } else if pbc
                         .as_ref()
                         .is_none_or(|pbc| pbc.as_ref().is_ok_and(|pbc| !pbc.card()))
@@ -820,6 +822,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let gb_key = change.key.starts_with("gb.");
         let lynx_key = change.key.starts_with("lynx.");
         let ngp_key = change.key.starts_with("ngp.");
+        let snes_key = change.key.starts_with("snes.");
         let md_port = top_session::PAD_KEYS.contains(&change.key.as_str());
         let sms_port = top_session::SMS_PORT_KEYS.contains(&change.key.as_str());
         let sms_3d = matches!(
@@ -885,6 +888,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             && (gb_key == game.family.is_game_boy())
             && (lynx_key == (game.family == Family::Lynx))
             && (ngp_key == game.family.is_pocket())
+            && (snes_key == (game.family == Family::Snes))
             && (!ngcd_run_ahead || game.ngcd)
             && (!game.ngcd || ngcd_run_ahead)
             && (!sms_aperture
