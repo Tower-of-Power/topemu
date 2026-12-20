@@ -158,7 +158,7 @@ impl SlotPicker {
                 ui.label(RichText::new("No saved states yet.").strong());
                 // Without a picture to save, the reason under the
                 // buttons is the instruction to follow, not this one.
-                if model.game.is_none_or(|game| game.slot_ready) {
+                if !model.save_needs_advance() {
                     ui.label(RichText::new("Choose a slot and save the current state.").weak());
                 }
             }
@@ -255,7 +255,7 @@ impl SlotPicker {
                 commands.push(ShellCommand::LoadSlot(selected));
                 ui.close();
             }
-            let ready = model.game.is_none_or(|game| game.slot_ready);
+            let ready = !model.save_needs_advance();
             let can_save = ready && model.game.is_some_and(|game| game.video.is_some());
             let mut save = ui.add_enabled(can_save, design::Button::secondary("Save"));
             if !ready {
@@ -281,7 +281,7 @@ impl SlotPicker {
                 ui.close();
             }
         });
-        if !model.game.is_none_or(|game| game.slot_ready) {
+        if model.save_needs_advance() {
             ui.add(egui::Label::new(SAVE_NEEDS_PICTURE_IN_PICKER).wrap());
         }
     }

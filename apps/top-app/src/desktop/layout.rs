@@ -231,6 +231,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             fullscreen,
             notice,
             audience: self.audience,
+            motion: self.motion,
         };
         self.vdp_viewers.set_capture_ready(
             self.presenter

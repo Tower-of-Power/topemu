@@ -65,6 +65,17 @@ shell-chip-accuracy-workaround = Accuracy workaround
 # Context: Status line chip shown when several emulator approximations (HACK-00xx) were used. Not fan ROM hacks. Room: ~24 characters.
 shell-chip-accuracy-workarounds = Accuracy workarounds
 
+## Quiet play (UX-A3).
+
+# Context: Status line chip of the Player view with no game running, in place of "Ready": how many games the library lists. Room: ~16 characters.
+shell-chip-game-count = { $count ->
+        [0] No games
+        [one] { $count } game
+       *[other] { $count } games
+    }
+# Context: Notice over the paused game after the player asked to save the state while no completed picture exists (just after loading a state). The save is written by itself as soon as the game runs again. Room: ~60 characters.
+shell-notice-save-queued = Slot { $slot } is saved when the game resumes.
+
 ## Help menu. Migrated in UX-B1.
 
 # Context: Help menu item that opens the About dialog. Room: ~24 characters.

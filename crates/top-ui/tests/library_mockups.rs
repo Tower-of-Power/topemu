@@ -1464,7 +1464,8 @@ impl Stage {
         let tree = frame.accessibility.unwrap();
         let chrome = [
             (Role::Button, "Open settings"),
-            (Role::Label, "Ready"),
+            // The Player view's idle chip: an empty library (UX-A3).
+            (Role::Label, "No games"),
             (Role::Button, "Open game"),
         ]
         .into_iter()

@@ -457,6 +457,13 @@ struct Running {
     /// second Pause/Resume press reads this instead (issue 208).
     pause_intent: Option<(u64, bool)>,
     stop: Option<StopReason>,
+    /// A save asked for without a completed picture, written at the next
+    /// completed field: within a field while running, or once the game
+    /// resumes (UX-A3). Dropped with the game, and by a load.
+    queued_save: Option<SlotNumber>,
+    /// The last stop was inside a field (a breakpoint or an instruction
+    /// step), where the Developer view refuses a save until Advance frame.
+    debug_stop: bool,
     view: View,
     fired_hacks: u32,
     reader: Option<Receiver<View>>,
@@ -633,6 +640,9 @@ struct Desktop<I = SdlInput> {
     /// The interface's view (UX-A1). Stored with the presentation
     /// preferences; never read by emulation.
     audience: Audience,
+    /// The motion preference resolved against the OS (UX-C0), read once at
+    /// start: quiet play's bar appears and leaves at once when reduced.
+    motion: top_ui::motion::Motion,
     audio: audio::DesktopAudio,
     music: music::DesktopMusic,
     soundtrack: soundtrack::Player,
@@ -684,6 +694,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let saved_view = library_view::load(&config.settings);
         shell.library.view = saved_view;
         let audience = library_view::audience(&config.settings);
+        let motion = visual::resolve_motion(&config.settings);
         let rewind_controller = config
             .settings
             .options
@@ -799,6 +810,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             bram_choices: mpsc::channel(),
             integer_scaling: false,
             audience,
+            motion,
             audio: audio::DesktopAudio::new(audio),
             audio_config: AudioConfig::default(),
             rewind_controller,

@@ -685,6 +685,12 @@ impl GameList {
         self.scan_progress.as_deref()
     }
 
+    /// The games in the library, as the systems list's All row counts
+    /// them. The Player view's idle status bar shows it (UX-A3).
+    pub(crate) fn game_count(&self) -> usize {
+        self.counts.present[System::All as usize]
+    }
+
     pub(crate) fn scanning(&self) -> bool {
         self.status.scanning
     }

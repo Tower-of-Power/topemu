@@ -376,7 +376,8 @@ fn idle_window_lists_the_library() {
     let state = gallery.settled(ShellModel::default());
     state.node(Role::Toolbar, "Emulator commands");
     state.node(Role::Button, "Open game");
-    state.node(Role::Label, "Ready");
+    // The Player view's idle bar counts the library (UX-A3).
+    state.node(Role::Label, "11 games");
     // A row is a table row of the tokens, and the header matches it.
     for name in ["Alpine Rally '94", "Title"] {
         let bounds = state.node(Role::Button, name).1.bounds().unwrap();
@@ -537,7 +538,7 @@ fn a_launch_shows_loading_on_its_entry_and_in_the_status_bar() {
     gallery.shell.set_launching(launching(0.2));
     let state = gallery.settled(model);
     state.node(Role::Label, "Loading Comet Courier…");
-    assert!(state.find(Role::Label, "Ready").is_none());
+    assert!(state.find(Role::Label, "11 games").is_none());
     assert!(description(&state, "Comet Courier").starts_with("Loading Comet Courier…"));
     assert!(!description(&state, "Alpine Rally '94").contains("Loading"));
     // Past a second, whole seconds.
@@ -555,7 +556,7 @@ fn a_launch_shows_loading_on_its_entry_and_in_the_status_bar() {
     gallery.shell.library.view.mode = ViewMode::Table;
     gallery.shell.set_launching(None);
     let idle = gallery.settled(model);
-    idle.node(Role::Label, "Ready");
+    idle.node(Role::Label, "11 games");
     assert!(!description(&idle, "Comet Courier").contains("Loading"));
 }
 
@@ -590,7 +591,7 @@ fn failure_notice_shows_summary_and_technical_detail() {
         Some("Technical detail: No such file or directory (os error 2)")
     );
     shown.node(Role::Button, "Done");
-    shown.node(Role::Label, "Ready");
+    shown.node(Role::Label, "11 games");
     shown.dump("launch-failed");
 }
 

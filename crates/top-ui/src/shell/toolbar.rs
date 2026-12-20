@@ -2,8 +2,8 @@
 use super::{Hotkey, RunningGame, Shell, ShellCommand, ShellModel, ShellOutput, top_bar};
 use crate::design::{self, ToolButton, size, space};
 use egui::{
-    Color32, PointerButton, Pos2, Role, Sense, Shape, Stroke, Ui, WidgetInfo, accesskit::Toggled,
-    vec2,
+    Color32, PointerButton, Pos2, Rect, Role, Sense, Shape, Stroke, Ui, WidgetInfo,
+    accesskit::Toggled, pos2, vec2,
 };
 
 /// The toolbar's groups: file, session, playback, state, window and
@@ -15,11 +15,131 @@ const GAP: f32 = 2. * space::XS + 1.;
 const GAME_SETTINGS_NEEDS_GAME: &str =
     "Start a game or select one in the library to change its settings.";
 
+/// The commands the toolbar keeps in the library, with no game running
+/// (UX-A3, plan r3 §2.1 F1): there is nothing to pause, reset, rewind,
+/// capture or save, so those buttons are left out rather than dimmed.
+const fn library_tool(command: ShellCommand) -> bool {
+    matches!(
+        command,
+        ShellCommand::OpenGame
+            | ShellCommand::ToggleFullscreen
+            | ShellCommand::OpenGameSettings
+            | ShellCommand::OpenLibraryGameSettings(_)
+            | ShellCommand::OpenSettings
+    )
+}
+
 #[derive(Clone, Copy)]
 enum Icon {
     Glyph(char),
     Rewind,
     FastForward,
+    /// A floppy disk: the state is kept (UX-A3). Drawn, as the bundled
+    /// icon subset has no such glyph, and never a share or upload arrow.
+    SaveState,
+    /// A clock with an arrow turning back: the game returns to a kept
+    /// moment (UX-A3). Never a download arrow.
+    LoadState,
+}
+
+/// One part of a drawn icon, in points around the icon's origin.
+enum Part {
+    Fill(Vec<Pos2>),
+    Outline(Vec<Pos2>),
+    Line(Vec<Pos2>),
+}
+
+impl Part {
+    fn points(&self) -> &[Pos2] {
+        match self {
+            Self::Fill(points) | Self::Outline(points) | Self::Line(points) => points,
+        }
+    }
+}
+
+/// Paint `parts` centred on `center` by their joint bounds, as a glyph is
+/// centred by its painted bounds.
+fn paint_parts(ui: &Ui, center: Pos2, color: Color32, parts: Vec<Part>) {
+    let bounds = Rect::from_points(
+        &parts
+            .iter()
+            .flat_map(Part::points)
+            .copied()
+            .collect::<Vec<_>>(),
+    );
+    let shift = center - bounds.center();
+    let stroke = Stroke::new(1.5, color);
+    let painter = ui.painter();
+    for part in parts {
+        match part {
+            Part::Fill(points) => {
+                let points = points.into_iter().map(|point| point + shift).collect();
+                painter.add(Shape::convex_polygon(points, color, Stroke::NONE));
+            }
+            Part::Outline(points) => {
+                let points = points.into_iter().map(|point| point + shift).collect();
+                painter.add(Shape::closed_line(points, stroke));
+            }
+            Part::Line(points) => {
+                let points = points.into_iter().map(|point| point + shift).collect();
+                painter.add(Shape::line(points, stroke));
+            }
+        }
+    }
+}
+
+/// The floppy disk of Save state: body with a cut corner, shutter and label.
+fn save_state_parts() -> Vec<Part> {
+    vec![
+        Part::Outline(vec![
+            pos2(-6.5, -6.5),
+            pos2(3.5, -6.5),
+            pos2(6.5, -3.5),
+            pos2(6.5, 6.5),
+            pos2(-6.5, 6.5),
+        ]),
+        Part::Fill(vec![
+            pos2(-3.5, -6.5),
+            pos2(2., -6.5),
+            pos2(2., -2.5),
+            pos2(-3.5, -2.5),
+        ]),
+        Part::Outline(vec![
+            pos2(-4., 1.),
+            pos2(4., 1.),
+            pos2(4., 6.5),
+            pos2(-4., 6.5),
+        ]),
+    ]
+}
+
+/// The clock of Load state: a dial open at its upper left, where an arrow
+/// head turns back, and two hands.
+fn load_state_parts() -> Vec<Part> {
+    const RADIUS: f32 = 6.5;
+    // Screen angles in degrees, y down: from just left of the top, round
+    // through the right, the bottom and the left, stopping short of the top.
+    let at = |degrees: f32| {
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        pos2(RADIUS * cos, RADIUS * sin)
+    };
+    let dial = (0..=31_u16)
+        .map(|step| at(250. + 10. * f32::from(step)))
+        .collect::<Vec<_>>();
+    // The arrow head at the dial's start, pointing back (anticlockwise).
+    let start = at(250.);
+    let (sin, cos) = 250_f32.to_radians().sin_cos();
+    let back = vec2(sin, -cos);
+    let across = vec2(-back.y, back.x);
+    vec![
+        Part::Line(dial),
+        Part::Fill(vec![
+            start + back * 2.5,
+            start + across * 2.,
+            start - across * 2.,
+        ]),
+        Part::Line(vec![pos2(0., -3.5), pos2(0., 0.), pos2(2.5, 1.5)]),
+    ]
 }
 
 impl Icon {
@@ -38,6 +158,8 @@ impl Icon {
             }
             Self::Rewind => -1.,
             Self::FastForward => 1.,
+            Self::SaveState => return paint_parts(ui, center, color, save_state_parts()),
+            Self::LoadState => return paint_parts(ui, center, color, load_state_parts()),
         };
         for offset in [-4.5, 4.5] {
             let center = center + vec2(offset, 0.);
@@ -92,16 +214,28 @@ impl Shell {
         output: &mut ShellOutput,
     ) {
         use ShellCommand as Cmd;
-        let tools = self.toolbar_tools(model);
-        top_bar(ui, model.fullscreen, "shell toolbar", |ui| {
+        // Each tool keeps its index in the full row, which places the
+        // hairlines between groups whatever the context leaves out.
+        let tools = self
+            .toolbar_tools(model)
+            .into_iter()
+            .enumerate()
+            .filter(|(_, (.., command))| model.game.is_some() || library_tool(*command))
+            .collect::<Vec<_>>();
+        let overlay = model.fullscreen || self.bars_overlay;
+        top_bar(ui, overlay, "shell toolbar", |ui| {
             // Work in logical points. The system scale already applies to the
             // icons and hit targets. Reserve the wider Pause/Resume state.
-            let gaps = GROUPS.iter().map(|_| GAP + space::XXS).sum::<f32>();
+            let gaps = tools
+                .iter()
+                .filter(|(index, _)| GROUPS.contains(index))
+                .map(|_| GAP + space::XXS)
+                .sum::<f32>();
             let row_width = |buttons: f32| buttons + gaps - space::XXS;
             let compact = row_width(
                 tools
                     .iter()
-                    .map(|(title, ..)| {
+                    .map(|(_, (title, ..))| {
                         ToolButton::new(if *title == "Pause" { "Resume" } else { title })
                             .labeled_width(ui)
                             + space::XXS
@@ -117,7 +251,7 @@ impl Shell {
                     node.set_label("Emulator commands");
                 });
                 ui.spacing_mut().item_spacing = vec2(space::XXS, space::XXS);
-                for (index, (title, icon, enabled, command)) in tools.into_iter().enumerate() {
+                for (index, (title, icon, enabled, command)) in tools {
                     if separators && GROUPS.contains(&index) {
                         group_gap(ui, compact);
                     }
@@ -230,13 +364,13 @@ impl Shell {
             ),
             (
                 "Load state",
-                Icon::Glyph('\u{f1bc}'),
+                Icon::LoadState,
                 enabled(Hotkey::LoadSlot),
                 Cmd::LoadSlot(self.slot),
             ),
             (
                 "Save state",
-                Icon::Glyph('\u{f1c6}'),
+                Icon::SaveState,
                 enabled(Hotkey::SaveSlot),
                 Cmd::SaveSlot(self.slot),
             ),
