@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: MPL-2.0
+[package]
+name = "top-clio"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "3DO CLIO system I/O, interrupt, timer, XBUS host and audio interface ASIC specification for TopEmu."
+
+[lints]
+workspace = true
