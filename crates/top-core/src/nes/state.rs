@@ -118,7 +118,7 @@ impl Stateful for NesMachine {
 
     fn blocks<F: FnMut(&MemBlock)>(&self, mut f: F) {
         // Strictly ascending `(path, key)` order:
-        // ([0,0,0,0], 1) < ([2,0,0,0], 1..=3) < ([3,0,0,0], 1..=2).
+        // ([0,0,0,0], 1) < ([2,0,0,0], 1..=3) < ([3,0,0,0], 1..=3).
         f(&self.wram);
         f(&self.ppu.ciram);
         f(&self.ppu.oam);
@@ -128,6 +128,9 @@ impl Stateful for NesMachine {
         }
         if let Some(chr_ram) = self.cart.chr_ram_block() {
             f(chr_ram);
+        }
+        if let Some(extra_prg_ram) = self.cart.extra_prg_ram_block() {
+            f(extra_prg_ram);
         }
     }
 
@@ -141,6 +144,9 @@ impl Stateful for NesMachine {
         }
         if let Some(chr_ram) = self.cart.chr_ram_block_mut() {
             f(chr_ram);
+        }
+        if let Some(extra_prg_ram) = self.cart.extra_prg_ram_block_mut() {
+            f(extra_prg_ram);
         }
     }
 }
@@ -747,7 +753,7 @@ pub struct NesBootMedia<'a> {
     pub battery_ram: Option<&'a [u8]>,
 }
 
-pub(super) const BEHAVIOUR_EPOCH: u32 = 5;
+pub(super) const BEHAVIOUR_EPOCH: u32 = 6;
 const POLICY: &[u8] = b"NES/RP2A03-RP2A07/tie-v1/frame-cut-1/expmix-1/pcm48000";
 
 #[derive(Clone)]

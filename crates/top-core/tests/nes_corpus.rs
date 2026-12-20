@@ -920,7 +920,11 @@ const HOLY_MAPPEREL_DISCRETE_CASES: &[(&str, &str)] = &[
 #[test]
 #[ignore = "requires $TOP_CORPUS_DIR/testroms/nes/holy-mapperel/testroms"]
 fn holy_mapperel_discrete_fixtures_boot() {
-    for &(path, digest) in HOLY_MAPPEREL_DISCRETE_CASES {
+    boot_holy_mapperel_fixtures(HOLY_MAPPEREL_DISCRETE_CASES);
+}
+
+fn boot_holy_mapperel_fixtures(cases: &[(&str, &str)]) {
+    for &(path, digest) in cases {
         let rom = load_verified(path, digest);
         let mut system = System::<Nes>::nes_power_on_ines(NesConfig::ntsc(), &rom, INSTANCE)
             .unwrap_or_else(|error| panic!("{path}: {error}"));
@@ -1085,4 +1089,62 @@ fn blargg_mmc3_irq_fixtures_report_pass() {
             read_nametable_ascii(&system)
         );
     }
+}
+
+const HOLY_MAPPEREL_MMC1_CASES: &[(&str, &str)] = &[
+    (
+        "testroms/nes/holy-mapperel/testroms/M1_P128K.nes",
+        "d02b15ed43c87141f5cbd728ebdddb54332c9c74959ae78667f6012439f00834",
+    ),
+    (
+        "testroms/nes/holy-mapperel/testroms/M1_P128K_C128K.nes",
+        "a3f520601c1cc92842f02b415b803d6b8c95bbf0c34ff6baaca34a79b127765b",
+    ),
+    (
+        "testroms/nes/holy-mapperel/testroms/M1_P128K_C128K_S8K.nes",
+        "2263d212fe9c8e857f89c846962e7e78f3ba885e1413644b94e50cfff65ecd08",
+    ),
+    (
+        "testroms/nes/holy-mapperel/testroms/M1_P128K_C128K_W8K.nes",
+        "f1d76578b70617d49440c123a30b40f5c6b4a53836aa50fb078c734bac8e0868",
+    ),
+    (
+        "testroms/nes/holy-mapperel/testroms/M1_P128K_C32K.nes",
+        "77f77f779720741185bc07442d16dee6b99856ab8ccdb20762cde17570d0e88e",
+    ),
+    (
+        "testroms/nes/holy-mapperel/testroms/M1_P128K_C32K_S8K.nes",
+        "c6101b411ee99f6b0c8e6ec0abe32b9fcfa5c32cef8017dd728bb3c992d16efd",
+    ),
+    (
+        "testroms/nes/holy-mapperel/testroms/M1_P128K_C32K_W8K.nes",
+        "3d330d32bb45d41ce6c9666b80f580ff2912444b44f833ee89d062794abdfe32",
+    ),
+    (
+        "testroms/nes/holy-mapperel/testroms/M1_P128K_CR8K.nes",
+        "0595f0896d71d6e54ad19b00a2cdfb6d1665e3166167a06935c5971105ed5793",
+    ),
+    (
+        "testroms/nes/holy-mapperel/testroms/M1_P512K_CR8K_S32K.nes",
+        "7db5b5191ce842d44a5a8cb132a58d7116741053d4bd0f8a5def832be80e655a",
+    ),
+    (
+        "testroms/nes/holy-mapperel/testroms/M1_P512K_CR8K_S8K.nes",
+        "c3f239ea8f2fa1023a272b5e1b5add884b583e79ffd6487771cc53a1f4566b5c",
+    ),
+    (
+        "testroms/nes/holy-mapperel/testroms/M1_P512K_S32K.nes",
+        "0d86aa1a48ce6dfac4e71a858797f6ab4969776d7b5c6cd06208e64382f31977",
+    ),
+    (
+        "testroms/nes/holy-mapperel/testroms/M1_P512K_S8K.nes",
+        "d9ae34427b0c73033426c5310f1bfa66ababf00567c9aa83267f8b23ebac9fcf",
+    ),
+];
+
+/// Verify the mapper 1 media and execute its initialization frames.
+#[test]
+#[ignore = "requires $TOP_CORPUS_DIR/testroms/nes/holy-mapperel/testroms"]
+fn holy_mapperel_mmc1_fixtures_boot() {
+    boot_holy_mapperel_fixtures(HOLY_MAPPEREL_MMC1_CASES);
 }
