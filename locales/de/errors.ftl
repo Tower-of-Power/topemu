@@ -174,3 +174,10 @@ error-lynx-firmware-missing = { $slot } wurde nicht gefunden. Wählen Sie das ve
 error-lynx-firmware-wrong-length = Die für { $slot } gewählte Datei hat { $found } Bytes, aber { $expected } Bytes sind erforderlich. Wählen Sie das passende Abbild unter Einstellungen → BIOS.
 error-lynx-firmware-unknown = Die für { $slot } gewählte Datei stimmt mit keinem bekannten SHA-1-Digest überein. Wählen Sie ein verifiziertes Abbild unter Einstellungen → BIOS.
 error-lynx-firmware-unreadable = { -product-name } konnte { $slot } nicht lesen. Prüfen Sie die Datei unter Einstellungen → BIOS. { $detail }
+
+## Hosted libretro cores (E3.8-2).
+
+error-libretro-load-core = { -product-name } konnte den libretro-Kern nicht laden. { $detail }
+error-libretro-load-game = Der libretro-Kern konnte diese Datei nicht laden. { $detail }
+error-libretro-no-core = Kein installierter libretro-Kern unterstützt .{ $extension }-Dateien. Füge einen Kern unter Einstellungen → Libretro-Kerne hinzu.
+error-libretro-core-incompatible = Dieser libretro-Kern ist nicht mit { -product-name } kompatibel. { $detail }

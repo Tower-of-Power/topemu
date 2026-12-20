@@ -723,3 +723,37 @@ settings-ngcd-prepare-card-help = Inicia o Universe BIOS em segundo plano para s
 ## Atari Lynx boot ROM (Settings → BIOS).
 
 settings-bios-slot-lynx-boot = ROM de inicialização do Atari Lynx
+
+## Libretro cores page and hosted core options (E3.8-2).
+
+settings-page-libretro = Núcleos Libretro
+settings-libretro-intro = Gerencie núcleos libretro externos, pastas de núcleos e associações de extensões.
+settings-libretro-folders-heading = Pastas de núcleos
+settings-libretro-default-dir = Pasta padrão: { $path }
+settings-libretro-no-folders = Nenhuma pasta extra adicionada.
+settings-libretro-remove-folder = Remover
+settings-libretro-remove-folder-for = Remover { $path }
+settings-libretro-add-folder = Adicionar pasta…
+settings-libretro-rescan = Reexaminar
+settings-libretro-scanning = Examinando…
+settings-libretro-rescan-scanning = Reexaminar, examinando agora
+settings-libretro-cores-heading = Núcleos instalados
+settings-libretro-no-cores = Nenhum núcleo libretro encontrado. Adicione uma pasta ou coloque núcleos na pasta padrão e escolha Reexaminar.
+settings-libretro-info-badge = Info
+settings-libretro-no-info-badge = Sem .info
+settings-libretro-extensions = Extensões: { $extensions }
+settings-libretro-firmware = Firmware: { $summary }
+settings-libretro-launch = Iniciar
+settings-libretro-launch-for = Iniciar { $core } sem um jogo
+settings-libretro-open-rom = Abrir ROM…
+settings-libretro-open-rom-for = Abrir ROM com { $core }
+settings-libretro-assoc-heading = Associações de extensão
+settings-libretro-assoc-help = Escolha o núcleo libretro padrão para cada extensão, ou deixe em Auto / Perguntar.
+settings-libretro-no-assoc = Nenhuma associação de extensão configurada.
+settings-libretro-assoc-auto = Auto / Perguntar
+settings-libretro-assoc-for = Núcleo libretro padrão para arquivos { $extension }
+settings-libretro-options-heading = Opções do núcleo
+settings-libretro-options-general = Geral
+settings-libretro-option-default = Padrão: { $value }
+settings-libretro-option-reset = Redefinir
+settings-libretro-option-reset-for = Redefinir { $option } para o padrão
