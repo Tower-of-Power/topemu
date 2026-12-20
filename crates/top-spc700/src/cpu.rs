@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
+use top_state::{pod_enum, pod_struct};
+
 use crate::decode::{Address, Condition, Effect, Index, Offset, PROGRAMS, Slot, Value, Word};
 
 pub(crate) const C: u8 = 0x01;
@@ -50,6 +52,7 @@ pub enum Halt {
     Sleep,
     Stop,
 }
+pod_enum!(Halt: u8 { Sleep = 0, Stop = 1 });
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Reg {
@@ -62,11 +65,12 @@ pub(crate) enum Reg {
 
 /// Cycle-resumable SPC700 state. Clone captures the pending micro-operation
 /// and all of its latches. The board owns bus service and elapsed time.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Cpu {
     registers: Registers,
     opcode: Option<u8>,
-    row: usize,
+    opcode_pc: u16,
+    row: u8,
     lo: u8,
     hi: u8,
     ptr_lo: u8,
@@ -77,12 +81,31 @@ pub struct Cpu {
     halt: Option<Halt>,
 }
 
+pod_struct!(Registers {
+    1 => pc: u16, 2 => a: u8, 3 => x: u8, 4 => y: u8, 5 => sp: u8, 6 => psw: u8,
+});
+
+pod_struct!(Cpu {
+    1 => registers: Registers, 2 => opcode: Option<u8>, 3 => row: u8,
+    4 => lo: u8, 5 => hi: u8, 6 => ptr_lo: u8, 7 => ptr_hi: u8, 8 => data: u8,
+    9 => source: u8, 10 => word_carry: bool, 11 => halt: Option<Halt>, 12 => opcode_pc: u16,
+});
+
 impl Cpu {
+    /// Check the saved micro-operation before using it as a program index.
+    #[must_use]
+    pub fn valid_continuation(&self) -> bool {
+        self.opcode.map_or(self.row == 0, |op| {
+            self.halt.is_none() && usize::from(self.row) < PROGRAMS[usize::from(op)].len
+        })
+    }
+
     #[must_use]
     pub const fn new(registers: Registers) -> Self {
         Self {
             registers,
             opcode: None,
+            opcode_pc: registers.pc,
             row: 0,
             lo: 0,
             hi: 0,
@@ -98,6 +121,16 @@ impl Cpu {
     #[must_use]
     pub const fn registers(&self) -> Registers {
         self.registers
+    }
+
+    /// Address of the current opcode, or the next fetch at a boundary.
+    #[must_use]
+    pub const fn instruction_address(&self) -> u16 {
+        if self.opcode.is_some() {
+            self.opcode_pc
+        } else {
+            self.registers.pc
+        }
     }
 
     #[must_use]
@@ -124,7 +157,7 @@ impl Cpu {
         let Some(opcode) = self.opcode else {
             return Some(Access::Read(self.registers.pc));
         };
-        let row = PROGRAMS[usize::from(opcode)].rows[self.row];
+        let row = PROGRAMS[usize::from(opcode)].rows[usize::from(self.row)];
         Some(match (row.address, row.write) {
             (Address::Idle, _) => Access::Internal,
             (address, Some(value)) => Access::Write(self.address(address), self.value(value)),
@@ -146,12 +179,13 @@ impl Cpu {
             return false;
         }
         let Some(opcode) = self.opcode else {
+            self.opcode_pc = self.registers.pc;
             self.registers.pc = self.registers.pc.wrapping_add(1);
             self.opcode = Some(data);
             return false;
         };
         let program = &PROGRAMS[usize::from(opcode)];
-        let row = program.rows[self.row];
+        let row = program.rows[usize::from(self.row)];
         match row.address {
             Address::Immediate => self.registers.pc = self.registers.pc.wrapping_add(1),
             Address::Push => self.registers.sp = self.registers.sp.wrapping_sub(1),
@@ -160,7 +194,7 @@ impl Cpu {
             _ => {}
         }
         self.row += 1;
-        if self.effect(row.effect, data) && self.row < program.len {
+        if self.effect(row.effect, data) && usize::from(self.row) < program.len {
             return false;
         }
         self.opcode = None;

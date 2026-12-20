@@ -15,20 +15,24 @@ use top_time::{DomainId, Time};
 use top_w65c816::{Cpu, Registers};
 
 use super::{
-    Board, Machine, Scalars, Snes,
+    Board, BootMode, IplError, IplIdentity, IplRequest, Machine, Scalars, Snes,
+    apu::Apu,
+    audio::AudioClock,
     board::PowerOnPolicy,
     cart::{Cartridge, Mapper},
     dma::Phase,
+    ipl,
 };
 use crate::System;
 
-const EPOCH: u32 = 1;
+const EPOCH: u32 = 2;
 const CONTRACT: [u8; 3] = [1, 1, 1]; // Tie policy, raster timing, board phases.
 pub(super) const WRAM_LEN: usize = 0x2_0000;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BootError {
     CartridgeExtent,
+    Ipl(IplError),
     State(StateError),
 }
 
@@ -36,18 +40,20 @@ impl Stateful for Machine {
     type Scalars = Scalars;
     type Config = Board;
     const CHUNK: [u8; 4] = *b"SNES";
-    const VERSION: u16 = 1;
+    const VERSION: u16 = 2;
 
     fn config(&self) -> &Board {
         &self.board
     }
 
     fn save_scalars(&self, out: &mut Scalars) {
-        *out = self.state;
+        *out = self.canonical_scalars();
     }
 
     fn load_scalars(&mut self, src: &Scalars) {
         self.state = *src;
+        self.apu.smp.load_state(src.smp);
+        self.apu.dsp = src.dsp;
     }
 
     fn validate(s: &Scalars, board: &Board) -> Result<(), StateError> {
@@ -56,6 +62,7 @@ impl Stateful for Machine {
             || s.line_start > s.master
             || !s.raster.valid(*board)
             || !s.io.valid(s.master)
+            || !s.apu_phase.valid(s.smp, s.dsp, s.apu)
             || !s.math.valid()
             || !s.dma.valid()
             || s.reset
@@ -71,7 +78,8 @@ impl Stateful for Machine {
 
     fn validate_cut(s: &Scalars, board: &Board, cut: Time) -> Result<(), StateError> {
         Self::validate(s, board)?;
-        if board.clocks().frontiers(cut) != Some((s.master, s.apu))
+        if !AudioClock::new(*board).valid(s.mixer, cut)
+            || board.clocks().frontiers(cut) != Some((s.master, s.apu))
             || s.master.saturating_sub(1).saturating_sub(s.line_start) != u64::from(s.raster.h)
         {
             return Err(StateError::InvalidScalar);
@@ -84,6 +92,7 @@ impl Stateful for Machine {
         if !self.cart.sram.is_empty() {
             f(&self.cart.sram);
         }
+        f(self.apu.smp.storage());
     }
 
     fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
@@ -91,6 +100,7 @@ impl Stateful for Machine {
         if !self.cart.sram.is_empty() {
             f(&mut self.cart.sram);
         }
+        f(self.apu.smp.storage_mut());
     }
 }
 
@@ -119,6 +129,35 @@ impl System<Snes> {
         power: PowerOnPolicy,
         instance: NonZeroU64,
     ) -> Result<Self, BootError> {
+        Self::snes_boot_with_ipl(
+            board,
+            mapper,
+            rom,
+            sram_len,
+            power,
+            instance,
+            IplRequest::OpenIpl,
+            BootMode::Play,
+        )
+    }
+
+    /// Resolve the selected IPL and boot eligibility before constructing a board.
+    ///
+    /// # Errors
+    /// Refuses missing or invalid stock firmware, an ineligible open IPL,
+    /// invalid cartridge extents or state layout.
+    #[allow(clippy::too_many_arguments)]
+    pub fn snes_boot_with_ipl(
+        board: Board,
+        mapper: Mapper,
+        rom: Box<[u8]>,
+        sram_len: usize,
+        power: PowerOnPolicy,
+        instance: NonZeroU64,
+        request: IplRequest<'_>,
+        mode: BootMode,
+    ) -> Result<Self, BootError> {
+        let (ipl, image) = ipl::resolve(request, mode).map_err(BootError::Ipl)?;
         if !mapper.accepts(rom.len(), sram_len) {
             return Err(BootError::CartridgeExtent);
         }
@@ -148,6 +187,8 @@ impl System<Snes> {
         };
         let machine = Machine {
             board,
+            apu: Apu::new(image),
+            ipl,
             state,
             wram,
             cart,
@@ -169,6 +210,11 @@ impl System<Snes> {
         .map_err(BootError::State)?;
         synced.set_cut(Time::snes_master(0));
         Ok(Self::new(synced))
+    }
+
+    #[must_use]
+    pub const fn snes_ipl_identity(&self) -> IplIdentity {
+        self.machine.sys.ipl
     }
 
     #[must_use]
@@ -308,11 +354,20 @@ fn seed_power(seed: u64, wram: &mut MemBlock, state: &mut Scalars) {
 }
 
 impl Machine {
+    pub(super) fn canonical_scalars(&self) -> Scalars {
+        Scalars {
+            smp: self.apu.smp.state(),
+            dsp: self.apu.dsp,
+            ..self.state
+        }
+    }
+
     fn wiring(&self) -> [u8; 2] {
         [self.board as u8, self.cart.mapper.identity()]
     }
 
     fn fingerprint(&self) -> [u8; 16] {
+        let (kind, ipl_hash) = self.ipl.wire();
         let digest = Sha256::new()
             .chain_update(b"TopEmu SNES board")
             .chain_update(CONTRACT)
@@ -325,6 +380,8 @@ impl Machine {
             .chain_update(self.power.seed.to_le_bytes())
             .chain_update([self.power.profile as u8])
             .chain_update(self.media_digest)
+            .chain_update([kind])
+            .chain_update(ipl_hash)
             .finalize();
         let mut identity = [0; 16];
         identity.copy_from_slice(&digest[..16]);
@@ -335,18 +392,24 @@ impl Machine {
 struct FileConfig {
     wiring: [u8; 2],
     power: PowerOn,
-    media: [Medium; 1],
+    media: [Medium; 2],
+    ipl_kind: [u8; 1],
 }
 
 impl FileConfig {
     fn new(machine: &Machine) -> Self {
+        let (kind, hash) = machine.ipl.wire();
         Self {
             wiring: machine.wiring(),
             power: machine.power,
-            media: [Medium {
-                hash: machine.media_digest,
-                len: u64::try_from(machine.cart.rom.len()).unwrap_or_default(),
-            }],
+            ipl_kind: [kind],
+            media: [
+                Medium {
+                    hash: machine.media_digest,
+                    len: u64::try_from(machine.cart.rom.len()).unwrap_or_default(),
+                },
+                Medium { hash, len: 64 },
+            ],
         }
     }
 
@@ -363,6 +426,10 @@ impl FileConfig {
                 IdentityField {
                     name: "SNES board and mapper",
                     bytes: &self.wiring,
+                },
+                IdentityField {
+                    name: "SNES IPL kind",
+                    bytes: &self.ipl_kind,
                 },
             ],
             manifest: &self.media,

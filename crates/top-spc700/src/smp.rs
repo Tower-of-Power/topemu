@@ -2,6 +2,7 @@
 
 use alloc::{boxed::Box, vec};
 use core::mem;
+use top_state::{MemBlock, pod_struct};
 
 use crate::{Access, Cpu, Cycle, Halt, Registers, cpu::P};
 
@@ -96,14 +97,15 @@ impl Timer {
     }
 }
 
-/// S-SMP state with shared ARAM and a caller-supplied IPL. S-DSP state and
-/// S-CPU↔APU time conversion are kept by the composition.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Smp {
+pod_struct!(Timer {
+    1 => phase: u8, 2 => stage1: bool, 3 => divider: u8, 4 => output: u8,
+    5 => target: u8, 6 => enabled: bool,
+});
+
+/// Mutable S-SMP continuation. Physical ARAM and immutable IPL are separate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SmpState {
     cpu: Cpu,
-    aram: Box<[u8]>,
-    ipl: [u8; 64],
-    ram_disable: RamDisable,
     ipl_enabled: bool,
     test: u8,
     timers: [Timer; 3],
@@ -114,16 +116,16 @@ pub struct Smp {
     aux: [u8; 2],
 }
 
-impl Smp {
-    /// Cold power-on. ARAM starts zero-filled and the IPL supplies the reset
-    /// vector. The image is supplied by the caller in full.
-    #[must_use]
-    pub fn new(ipl: [u8; 64], ram_disable: RamDisable) -> Self {
+pod_struct!(SmpState {
+    1 => cpu: Cpu, 2 => ipl_enabled: bool, 3 => test: u8, 4 => timers: [Timer; 3],
+    5 => dsp_address: u8, 6 => cpu_to_smp: [u8; 4], 7 => pending_cpu_to_smp: [Option<u8>; 4],
+    8 => smp_to_cpu: [u8; 4], 9 => aux: [u8; 2],
+});
+
+impl Default for SmpState {
+    fn default() -> Self {
         Self {
-            cpu: Self::reset_cpu(&ipl),
-            aram: vec![0; RAM_SIZE].into_boxed_slice(),
-            ipl,
-            ram_disable,
+            cpu: Cpu::new(Registers::default()),
             ipl_enabled: true,
             test: TEST_RESET,
             timers: [Timer {
@@ -137,106 +139,12 @@ impl Smp {
             aux: [0; 2],
         }
     }
+}
 
-    /// Soft reset the S-SMP and its port latches, preserving ARAM and IPL.
-    pub fn reset(&mut self) {
-        self.cpu = Self::reset_cpu(&self.ipl);
-        self.ipl_enabled = true;
-        self.test = TEST_RESET;
-        self.timers = [Timer::default(); 3];
-        self.dsp_address = 0;
-        self.cpu_to_smp = [0; 4];
-        self.pending_cpu_to_smp = [None; 4];
-        self.smp_to_cpu = [0; 4];
-        self.aux = [0; 2];
-    }
-
-    fn reset_cpu(ipl: &[u8; 64]) -> Cpu {
-        Cpu::new(Registers {
-            pc: u16::from_le_bytes([ipl[62], ipl[63]]),
-            sp: 0xff,
-            ..Registers::default()
-        })
-    }
-
-    #[must_use]
-    pub const fn cpu(&self) -> &Cpu {
-        &self.cpu
-    }
-
-    /// The physical 64 KiB of ARAM, including bytes shadowed on the CPU bus.
-    #[must_use]
-    pub fn aram(&self) -> &[u8] {
-        &self.aram
-    }
-
-    /// Unmapped ARAM, for the DSP, initialization or diagnostics.
-    pub fn aram_mut(&mut self) -> &mut [u8] {
-        &mut self.aram
-    }
-
-    /// Sample a synchronized S-CPU B-Bus read of a port mirror.
-    ///
-    /// # Panics
-    ///
-    /// Never panics by construction; `address & 3` is always in `0..4`.
-    #[must_use]
-    pub fn cpu_port_read(&self, address: u16) -> u8 {
-        self.smp_to_cpu[usize::from(address & 3)]
-    }
-
-    /// Queue a synchronized S-CPU B-Bus write. The composition supplies the
-    /// input-clock offset from the pending SMP cycle's start. Offsets 0 and
-    /// 1 are visible on that cycle; later writes commit after its bus effect
-    /// (U-1551). Synchronization also applies before a port clear or reset.
-    ///
-    /// # Panics
-    ///
-    /// Never panics by construction; `address & 3` is always in `0..4`.
-    pub fn cpu_port_write(&mut self, address: u16, value: u8, input_clock_offset: u8) {
-        let port = usize::from(address & 3);
-        if input_clock_offset <= 1 {
-            self.cpu_to_smp[port] = value;
-        } else {
-            self.pending_cpu_to_smp[port] = Some(value);
-        }
-    }
-
+impl SmpState {
     #[must_use]
     pub fn next_timing(&self) -> Timing {
-        self.timing(self.cpu.request())
-    }
-
-    /// Advance one SPC700 cycle. Once dormant, it returns no CPU cycle but
-    /// still clocks the DSP. SLEEP uses internal timing and runs the timers;
-    /// STOP advances one DSP tick with frozen timers (U-1553).
-    #[must_use]
-    pub fn step_cycle(&mut self, dsp: &mut impl DspPort) -> Option<Cycle> {
         let access = self.cpu.request();
-        let timing = self.timing(access);
-        self.advance(timing, dsp);
-        let cycle = match access {
-            Some(Access::Read(address)) => {
-                let value = self.read(address, dsp);
-                let _ = self.cpu.complete_cycle(value);
-                Some(Cycle::Read(address, value))
-            }
-            Some(Access::Write(address, value)) => {
-                self.write(address, value, dsp);
-                let _ = self.cpu.complete_cycle(0);
-                Some(Cycle::Write(address, value))
-            }
-            Some(Access::Internal) => {
-                let _ = self.cpu.complete_cycle(0);
-                Some(Cycle::Internal)
-            }
-            None => None,
-        };
-        self.commit_ports();
-        cycle
-    }
-
-    fn timing(&self, access: Option<Access>) -> Timing {
         let internal = match access {
             Some(Access::Read(address)) => {
                 self.ipl_enabled && address >= IPL_BASE || is_io(address)
@@ -259,18 +167,222 @@ impl Smp {
         Timing::wait_code(code)
     }
 
-    fn advance(&mut self, timing: Timing, dsp: &mut impl DspPort) {
-        let gated_on = self.timers_gated_on();
-        for (timer, period) in self.timers.iter_mut().zip(PRESCALER_HALF_PERIOD) {
-            timer.clock(timing.timer_clocks, period, gated_on);
+    #[must_use]
+    pub fn valid(&self) -> bool {
+        self.cpu.valid_continuation()
+            && self
+                .timers
+                .iter()
+                .zip(PRESCALER_HALF_PERIOD)
+                .all(|(timer, period)| timer.phase < period && timer.output <= 0x0f)
+    }
+}
+
+/// Physical ARAM storage with byte-granular writes.
+pub trait Aram {
+    fn bytes(&self) -> &[u8];
+    fn write_byte(&mut self, address: u16, value: u8);
+}
+
+impl Aram for Box<[u8]> {
+    fn bytes(&self) -> &[u8] {
+        self
+    }
+
+    fn write_byte(&mut self, address: u16, value: u8) {
+        if let Some(byte) = self.get_mut(usize::from(address)) {
+            *byte = value;
         }
+    }
+}
+
+impl Aram for MemBlock {
+    fn bytes(&self) -> &[u8] {
+        self.bytes()
+    }
+
+    fn write_byte(&mut self, address: u16, value: u8) {
+        let _ = self.write(usize::from(address), &[value]);
+    }
+}
+
+/// S-SMP with shared ARAM and a caller-supplied IPL. The board owns the DSP
+/// and exact time conversion. The standalone constructor owns a boxed array.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Smp<R = Box<[u8]>> {
+    state: SmpState,
+    aram: R,
+    ipl: [u8; 64],
+    ram_disable: RamDisable,
+}
+
+impl Smp {
+    /// Cold power-on with zero-filled ARAM.
+    #[must_use]
+    pub fn new(ipl: [u8; 64], ram_disable: RamDisable) -> Self {
+        Self::with_aram(ipl, ram_disable, vec![0; RAM_SIZE].into_boxed_slice())
+    }
+
+    /// Unmapped ARAM for standalone DSP service, initialization or diagnostics.
+    pub fn aram_mut(&mut self) -> &mut [u8] {
+        &mut self.aram
+    }
+
+    /// Advance one SPC700 cycle. A dormant CPU still clocks the DSP.
+    #[must_use]
+    pub fn step_cycle(&mut self, dsp: &mut impl DspPort) -> Option<Cycle> {
+        let timing = self.next_timing();
+        self.clock_timers(timing);
         for _ in 0..timing.dsp_ticks() {
             dsp.tick(&mut self.aram);
         }
+        let cycle = self.finish_cycle(dsp, None);
+        self.commit_ports();
+        cycle
+    }
+}
+
+impl<R: Aram> Smp<R> {
+    /// Cold power-on backed by caller-owned physical ARAM storage.
+    #[must_use]
+    pub fn with_aram(ipl: [u8; 64], ram_disable: RamDisable, aram: R) -> Self {
+        Self {
+            state: SmpState {
+                cpu: Self::reset_cpu(&ipl),
+                ..SmpState::default()
+            },
+            aram,
+            ipl,
+            ram_disable,
+        }
     }
 
-    fn commit_ports(&mut self) {
-        for (latch, pending) in self.cpu_to_smp.iter_mut().zip(&mut self.pending_cpu_to_smp) {
+    #[must_use]
+    pub const fn state(&self) -> SmpState {
+        self.state
+    }
+
+    /// Install a continuation validated together with the board state.
+    pub fn load_state(&mut self, state: SmpState) {
+        self.state = state;
+    }
+
+    #[must_use]
+    pub const fn storage(&self) -> &R {
+        &self.aram
+    }
+
+    pub fn storage_mut(&mut self) -> &mut R {
+        &mut self.aram
+    }
+
+    /// Soft reset the S-SMP and its port latches, preserving ARAM and IPL.
+    pub fn reset(&mut self) {
+        self.state.cpu = Self::reset_cpu(&self.ipl);
+        self.state.ipl_enabled = true;
+        self.state.test = TEST_RESET;
+        self.state.timers = [Timer::default(); 3];
+        self.state.dsp_address = 0;
+        self.state.cpu_to_smp = [0; 4];
+        self.state.pending_cpu_to_smp = [None; 4];
+        self.state.smp_to_cpu = [0; 4];
+        self.state.aux = [0; 2];
+    }
+
+    fn reset_cpu(ipl: &[u8; 64]) -> Cpu {
+        Cpu::new(Registers {
+            pc: u16::from_le_bytes([ipl[62], ipl[63]]),
+            sp: 0xff,
+            ..Registers::default()
+        })
+    }
+
+    #[must_use]
+    pub const fn cpu(&self) -> &Cpu {
+        &self.state.cpu
+    }
+
+    /// The physical 64 KiB of ARAM, including bytes shadowed on the CPU bus.
+    #[must_use]
+    pub fn aram(&self) -> &[u8] {
+        self.aram.bytes()
+    }
+
+    /// Sample a synchronized S-CPU B-Bus read of a port mirror.
+    ///
+    /// # Panics
+    ///
+    /// Never panics by construction; `address & 3` is always in `0..4`.
+    #[must_use]
+    pub fn cpu_port_read(&self, address: u16) -> u8 {
+        self.state.smp_to_cpu[usize::from(address & 3)]
+    }
+
+    /// Queue a synchronized S-CPU B-Bus write. The composition supplies the
+    /// input-clock offset from the pending SMP cycle's start. Offsets 0 and
+    /// 1 are visible on that cycle; later writes commit after its bus effect
+    /// (U-1551). Synchronization also applies before a port clear or reset.
+    ///
+    /// # Panics
+    ///
+    /// Never panics by construction; `address & 3` is always in `0..4`.
+    pub fn cpu_port_write(&mut self, address: u16, value: u8, input_clock_offset: u8) {
+        let port = usize::from(address & 3);
+        if input_clock_offset <= 1 {
+            self.state.cpu_to_smp[port] = value;
+        } else {
+            self.state.pending_cpu_to_smp[port] = Some(value);
+        }
+    }
+
+    #[must_use]
+    pub fn next_timing(&self) -> Timing {
+        self.state.next_timing()
+    }
+
+    /// Complete the bus phase after the board has applied the due DSP and
+    /// timer work. A separately sampled input port byte may be supplied.
+    #[must_use]
+    pub fn finish_cycle(&mut self, dsp: &mut impl DspPort, input: Option<u8>) -> Option<Cycle> {
+        let access = self.state.cpu.request();
+        match access {
+            Some(Access::Read(address)) => {
+                let value = input.unwrap_or_else(|| self.read(address, dsp));
+                let _ = self.state.cpu.complete_cycle(value);
+                Some(Cycle::Read(address, value))
+            }
+            Some(Access::Write(address, value)) => {
+                self.write(address, value, dsp);
+                let _ = self.state.cpu.complete_cycle(0);
+                Some(Cycle::Write(address, value))
+            }
+            Some(Access::Internal) => {
+                let _ = self.state.cpu.complete_cycle(0);
+                Some(Cycle::Internal)
+            }
+            None => None,
+        }
+    }
+
+    /// Apply the timer clocks from the pending cycle before its bus effect.
+    ///
+    /// # Panics
+    /// Supplying a fabricated timing with out-of-range timer clocks can panic.
+    pub fn clock_timers(&mut self, timing: Timing) {
+        let gated_on = self.timers_gated_on();
+        for (timer, period) in self.state.timers.iter_mut().zip(PRESCALER_HALF_PERIOD) {
+            timer.clock(timing.timer_clocks, period, gated_on);
+        }
+    }
+
+    /// Mature staged main-bus writes at the port-window rollover.
+    pub fn commit_ports(&mut self) {
+        for (latch, pending) in self
+            .state
+            .cpu_to_smp
+            .iter_mut()
+            .zip(&mut self.state.pending_cpu_to_smp)
+        {
             if let Some(value) = pending.take() {
                 *latch = value;
             }
@@ -278,11 +390,11 @@ impl Smp {
     }
 
     fn timers_gated_on(&self) -> bool {
-        self.test & 0x09 == 0x08
+        self.state.test & 0x09 == 0x08
     }
 
     fn disabled_ram_value(&self) -> Option<u8> {
-        if self.test & 4 == 0 {
+        if self.state.test & 4 == 0 {
             return None;
         }
         match self.ram_disable {
@@ -292,42 +404,62 @@ impl Smp {
         }
     }
 
-    fn read(&mut self, address: u16, dsp: &mut impl DspPort) -> u8 {
+    /// Side-effect-free logical memory view. DSP register reads use the
+    /// caller's register snapshot, and timer reads leave their counters intact.
+    ///
+    /// The decoded ranges constrain every internal array index.
+    #[must_use]
+    pub fn peek(&self, address: u16, dsp: impl FnOnce(u8) -> u8) -> u8 {
         match address {
             0xf0 | 0xf1 | 0xfa..=0xfc => 0,
-            0xf2 => self.dsp_address,
-            0xf3 => dsp.read_register(self.dsp_address & 0x7f),
-            0xf4..=0xf7 => self.cpu_to_smp[usize::from(address - 0xf4)],
-            0xf8..=0xf9 => self.aux[usize::from(address - 0xf8)],
-            0xfd..=0xff => mem::take(&mut self.timers[usize::from(address - 0xfd)].output),
-            IPL_BASE..=0xffff if self.ipl_enabled => self.ipl[usize::from(address - IPL_BASE)],
-            _ => self
-                .disabled_ram_value()
-                .unwrap_or(self.aram[usize::from(address)]),
+            0xf2 => self.state.dsp_address,
+            0xf3 => dsp(self.state.dsp_address & 0x7f),
+            0xf4..=0xf7 => self.state.cpu_to_smp[usize::from(address - 0xf4)],
+            0xf8..=0xf9 => self.state.aux[usize::from(address - 0xf8)],
+            0xfd..=0xff => self.state.timers[usize::from(address - 0xfd)].output,
+            IPL_BASE..=0xffff if self.state.ipl_enabled => {
+                self.ipl[usize::from(address - IPL_BASE)]
+            }
+            _ => self.disabled_ram_value().unwrap_or_else(|| {
+                self.aram
+                    .bytes()
+                    .get(usize::from(address))
+                    .copied()
+                    .unwrap_or(0)
+            }),
+        }
+    }
+
+    fn read(&mut self, address: u16, dsp: &mut impl DspPort) -> u8 {
+        match address {
+            0xfd..=0xff => mem::take(&mut self.state.timers[usize::from(address - 0xfd)].output),
+            _ => self.peek(address, |register| dsp.read_register(register)),
         }
     }
 
     fn write(&mut self, address: u16, value: u8, dsp: &mut impl DspPort) {
-        if self.test & 2 != 0 && self.disabled_ram_value().is_none() {
-            self.aram[usize::from(address)] = value;
+        if self.state.test & 2 != 0 && self.disabled_ram_value().is_none() {
+            self.aram.write_byte(address, value);
         }
         match address {
-            0xf0 if self.cpu.registers().psw & P == 0 => self.write_test(value),
+            0xf0 if self.state.cpu.registers().psw & P == 0 => self.write_test(value),
             0xf1 => self.write_control(value),
-            0xf2 => self.dsp_address = value,
-            0xf3 if self.dsp_address < 0x80 => dsp.write_register(self.dsp_address, value),
-            0xf4..=0xf7 => self.smp_to_cpu[usize::from(address - 0xf4)] = value,
-            0xf8..=0xf9 => self.aux[usize::from(address - 0xf8)] = value,
-            0xfa..=0xfc => self.timers[usize::from(address - 0xfa)].target = value,
+            0xf2 => self.state.dsp_address = value,
+            0xf3 if self.state.dsp_address < 0x80 => {
+                dsp.write_register(self.state.dsp_address, value)
+            }
+            0xf4..=0xf7 => self.state.smp_to_cpu[usize::from(address - 0xf4)] = value,
+            0xf8..=0xf9 => self.state.aux[usize::from(address - 0xf8)] = value,
+            0xfa..=0xfc => self.state.timers[usize::from(address - 0xfa)].target = value,
             _ => {}
         }
     }
 
     fn write_test(&mut self, value: u8) {
         let was_gated_on = self.timers_gated_on();
-        self.test = value;
+        self.state.test = value;
         if was_gated_on && !self.timers_gated_on() {
-            for timer in &mut self.timers {
+            for timer in &mut self.state.timers {
                 if timer.stage1 {
                     timer.falling_edge();
                 }
@@ -336,15 +468,15 @@ impl Smp {
     }
 
     fn write_control(&mut self, value: u8) {
-        self.ipl_enabled = value & 0x80 != 0;
-        for (index, timer) in self.timers.iter_mut().enumerate() {
+        self.state.ipl_enabled = value & 0x80 != 0;
+        for (index, timer) in self.state.timers.iter_mut().enumerate() {
             timer.enable(value & (1 << index) != 0);
         }
         if value & 0x10 != 0 {
-            self.cpu_to_smp[..2].fill(0);
+            self.state.cpu_to_smp[..2].fill(0);
         }
         if value & 0x20 != 0 {
-            self.cpu_to_smp[2..].fill(0);
+            self.state.cpu_to_smp[2..].fill(0);
         }
     }
 }

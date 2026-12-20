@@ -2,6 +2,9 @@
 //! 5A22 board composition and ordered bus phases.
 
 use super::{
+    IplIdentity,
+    apu::{Apu, ApuPhase, Mixer},
+    audio::AudioClock,
     board::{BusSpeed, CpuStepping},
     cart::{Cartridge, Select},
     dma::{Dma, Phase},
@@ -10,6 +13,8 @@ use super::{
     ppu::Raster,
     sys::Board,
 };
+use top_sdsp::Dsp;
+use top_spc700::SmpState;
 use top_state::{MemBlock, pod_struct};
 use top_time::Time;
 use top_w65c816::{Cpu, CycleCompletion, CycleKind, CycleProposal, InterruptLines};
@@ -56,6 +61,10 @@ pub struct Scalars {
     pub(super) refresh_remaining: u8,
     pub(super) startup: u64,
     pub(super) reset: Option<u64>,
+    pub(super) apu_phase: ApuPhase,
+    pub(super) mixer: Mixer,
+    pub(super) smp: SmpState,
+    pub(super) dsp: Dsp,
 }
 
 pod_struct!(Scalars {
@@ -64,6 +73,7 @@ pod_struct!(Scalars {
     9 => mdr: u8, 10 => fastrom: bool, 11 => io: Io, 12 => math: Math, 13 => dma: Dma,
     14 => irq_lock: bool, 15 => refresh_remaining: u8, 16 => startup: u64,
     17 => reset: Option<u64>, 18 => instruction_active: bool,
+    19 => apu_phase: ApuPhase, 20 => mixer: Mixer, 21 => smp: SmpState, 22 => dsp: Dsp,
 });
 
 impl Default for Scalars {
@@ -87,6 +97,10 @@ impl Default for Scalars {
             refresh_remaining: 0,
             startup: RESET_WAIT,
             reset: None,
+            apu_phase: ApuPhase::default(),
+            mixer: Mixer::default(),
+            smp: SmpState::default(),
+            dsp: Dsp::default(),
         }
     }
 }
@@ -104,6 +118,8 @@ pub struct BusBeat {
 
 pub struct Machine {
     pub(super) board: Board,
+    pub(super) apu: Apu,
+    pub(super) ipl: IplIdentity,
     pub(super) state: Scalars,
     pub(super) wram: MemBlock,
     pub(super) cart: Cartridge,
@@ -133,6 +149,7 @@ impl Machine {
         if system_bank(address) {
             match reg {
                 0x2100..=0x213f => return self.state.raster.peek(self.board, reg, self.state.mdr),
+                0x2140..=0x217f => return self.apu.smp.cpu_port_read(reg),
                 0x2180 => {
                     return self
                         .wram
@@ -222,6 +239,10 @@ impl Machine {
         let s = &mut self.state;
         match reg {
             0x2100..=0x213f => s.raster.write(reg, data),
+            0x2140..=0x217f => {
+                self.apu
+                    .main_write(s.apu_phase, AudioClock::new(self.board), now, reg, data);
+            }
             0x2180 => {
                 let _ = self.wram.write(wram_index(s.wram_addr), &[data]);
                 s.wram_addr = (s.wram_addr + 1) & 0x1ffff;

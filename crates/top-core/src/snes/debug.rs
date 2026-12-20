@@ -10,6 +10,7 @@ pub enum Memory {
     Wram,
     Sram,
     Rom,
+    Aram,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -74,7 +75,45 @@ impl System<Snes> {
             Memory::Wram => m.wram.bytes(),
             Memory::Sram => m.cart.sram.bytes(),
             Memory::Rom => &m.cart.rom,
+            Memory::Aram => m.apu.smp.aram(),
         }
+    }
+
+    #[must_use]
+    pub const fn snes_spc_registers(&self) -> top_spc700::Registers {
+        self.machine.sys.apu.smp.cpu().registers()
+    }
+
+    #[must_use]
+    pub const fn snes_spc_pc(&self) -> u16 {
+        self.machine.sys.apu.smp.cpu().instruction_address()
+    }
+
+    /// Peek the SPC700 logical bus, including the active IPL overlay.
+    #[must_use]
+    pub fn snes_spc_peek(&self, address: u16) -> u8 {
+        self.machine.sys.apu.peek(address)
+    }
+
+    /// Side-effect-free register view. The hardware mirrors the low 128 bytes.
+    #[must_use]
+    pub fn snes_dsp_peek(&self, address: u8) -> u8 {
+        self.machine.sys.apu.dsp.peek_register(address)
+    }
+
+    /// Latest native voice, echo and stereo taps captured together at T27.
+    #[must_use]
+    pub const fn snes_apu_stems(&self) -> top_sdsp::SampleStems {
+        self.machine.sys.state.apu_phase.stems()
+    }
+
+    #[must_use]
+    pub fn snes_spc_disassemble_bytes(
+        &self,
+        address: u16,
+        bytes: &[u8],
+    ) -> Option<(u8, alloc::string::String)> {
+        top_spc700::disassemble::decode(address, bytes)
     }
 
     #[must_use]
