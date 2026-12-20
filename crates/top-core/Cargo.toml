@@ -43,6 +43,7 @@ top-k2ge = { path = "../top-k2ge" }
 sha1 = { version = "0.10", default-features = false }
 sha2 = { version = "0.10", default-features = false }
 top-bus = { path = "../top-bus" }
+top-apu = { path = "../top-apu" }
 top-audio = { path = "../top-audio" }
 top-gb-apu = { path = "../top-gb-apu" }
 top-m68000 = { path = "../top-m68000" }
