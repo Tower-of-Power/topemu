@@ -521,6 +521,8 @@
 //! to an independent Stage 2 implementer using the spec and tests.
 
 mod apu_stub;
+mod board;
+mod dma;
 mod joy;
 mod machine;
 mod nrom;
@@ -530,9 +532,21 @@ mod scheduler;
 mod state;
 
 #[cfg(test)]
+mod dma_tests;
+#[cfg(test)]
+mod seam_tests;
+#[cfg(test)]
 mod tests;
 
+pub use top_cart::nes::board::{AudioStrobe, CpuBusOp, CpuReadResult, NesBoardTrait};
+
 pub use apu_stub::ApuFrameState;
+pub use board::NesBoard;
+pub use dma::{
+    DmaArbiter, DmaState, DmaStepOutcome, DmcRequestKind, DmcTransfer, NES_MASTER_CPU,
+    NES_MASTER_DMC_DMA, NES_MASTER_OAM_DMA, ScriptedDmcAction, ScriptedDmcEvent,
+    ScriptedDmcRequester, contiguous_controller_oe, next_dmc_addr,
+};
 pub use joy::{JoyButton, JoyPortsState};
 pub use machine::{NesMachine, NesPowerOnError, NesRasterPosition, RicohCpu};
 pub use nrom::{Mirroring, NromCart, NromLoadError, NromPrgRamPolicy};

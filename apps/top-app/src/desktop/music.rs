@@ -117,6 +117,25 @@ impl Schedule {
                 field_ticks,
                 rows: compiled.rows,
             })
+        } else if song.target == System::Lynx {
+            let compiled = compiler::lynx::compile(song, subsong, options)?;
+            Ok(Self {
+                end: compiled.end_time(),
+                loop_tick: compiled.loop_time(),
+                events: EditorEvents::Lynx(Arc::new(compiled.events), compiled.board),
+                field_ticks,
+                rows: compiled.rows,
+            })
+        } else if song.target == System::Gb {
+            let compiled = compiler::gb::compile(song, subsong, options)?;
+            let variant = profile.gb_variant().ok_or(compiler::Error::Target)?;
+            Ok(Self {
+                end: compiled.end_time(),
+                loop_tick: compiled.loop_time(),
+                events: EditorEvents::Gb(Arc::new(compiled.events), variant),
+                field_ticks,
+                rows: compiled.rows,
+            })
         } else {
             let compiled = compiler::sms::compile(song, subsong, options)?;
             let board = profile.sms_board().ok_or(compiler::Error::Target)?;
@@ -647,8 +666,9 @@ mod tests {
     use super::*;
     use std::collections::BTreeMap;
     use top_music::{
-        DacInstrument, Effect, Expansion, FmInstrument, Id, Instrument, Note, Operator,
-        PsgInstrument, RenderProfile, Row, Sample, Subsong, TiaInstrument, format,
+        DacInstrument, Effect, Expansion, FmInstrument, GbInstrument, Id, Instrument,
+        LynxInstrument, Note, Operator, PsgInstrument, RenderProfile, Row, Sample, Subsong,
+        TiaInstrument, format,
     };
 
     #[test]
@@ -941,6 +961,117 @@ mod tests {
         let schedule = Schedule::new(&song, 0).unwrap();
         assert!(matches!(&schedule.events, EditorEvents::Ngp(_)));
         assert_eq!(schedule.events.tick_hz(), 12_288_000);
+        assert!(schedule.loop_tick.is_some());
+    }
+
+    #[test]
+    fn lynx_schedule_runs_on_the_mikey_clock_and_loops() {
+        let note = Row {
+            note: Note::Pitch(57),
+            instrument: Some(Id(0)),
+            volume: None,
+            effects: vec![None],
+        };
+        let jump = Row {
+            note: Note::Off,
+            instrument: None,
+            volume: None,
+            effects: vec![Some(Effect {
+                command: 0xb,
+                value: 0,
+            })],
+        };
+        let mut patterns: Vec<BTreeMap<Id, Vec<Row>>> = (0..4)
+            .map(|_| BTreeMap::from([(Id(0), vec![Row::default(); 2])]))
+            .collect();
+        patterns[0].insert(Id(0), vec![note, jump]);
+        let song = Song {
+            version: top_music::SCHEMA,
+            engine: top_music::ENGINE,
+            render_profile: RenderProfile::Lynx2V1,
+            target: System::Lynx,
+            expansion: Expansion::None,
+            pwm_rate: None,
+            instruments: BTreeMap::from([(
+                Id(0),
+                Instrument::Lynx(LynxInstrument {
+                    feedback: 0x001,
+                    shift_init: 0x000,
+                    integrate: false,
+                    volume: 96,
+                    pan: 0xff,
+                    macros: BTreeMap::new(),
+                }),
+            )]),
+            samples: BTreeMap::new(),
+            subsongs: vec![Subsong {
+                speed: 2,
+                grooves: BTreeMap::new(),
+                orders: vec![vec![Id(0); 4]],
+                patterns,
+            }],
+            ext: BTreeMap::new().into_iter().collect(),
+        };
+        let schedule = Schedule::new(&song, 0).unwrap();
+        assert!(matches!(&schedule.events, EditorEvents::Lynx(_, _)));
+        assert_eq!(schedule.events.tick_hz(), 16_000_000);
+        assert!(schedule.loop_tick.is_some());
+    }
+
+    #[test]
+    fn gb_schedule_runs_on_the_gb_clock_and_loops() {
+        let note = Row {
+            note: Note::Pitch(57),
+            instrument: Some(Id(0)),
+            volume: None,
+            effects: vec![None],
+        };
+        let jump = Row {
+            note: Note::Off,
+            instrument: None,
+            volume: None,
+            effects: vec![Some(Effect {
+                command: 0xb,
+                value: 0,
+            })],
+        };
+        let mut patterns: Vec<BTreeMap<Id, Vec<Row>>> = (0..4)
+            .map(|_| BTreeMap::from([(Id(0), vec![Row::default(); 2])]))
+            .collect();
+        patterns[0].insert(Id(0), vec![note, jump]);
+        let song = Song {
+            version: top_music::SCHEMA,
+            engine: top_music::ENGINE,
+            render_profile: RenderProfile::GbDmg,
+            target: System::Gb,
+            expansion: Expansion::None,
+            pwm_rate: None,
+            instruments: BTreeMap::from([(
+                Id(0),
+                Instrument::Gb(GbInstrument {
+                    duty: 2,
+                    volume: 14,
+                    env_pace: 0,
+                    env_up: false,
+                    length: None,
+                    sweep: 0,
+                    noise_short: false,
+                    wave: None,
+                    macros: BTreeMap::new(),
+                }),
+            )]),
+            samples: BTreeMap::new(),
+            subsongs: vec![Subsong {
+                speed: 2,
+                grooves: BTreeMap::new(),
+                orders: vec![vec![Id(0); 4]],
+                patterns,
+            }],
+            ext: BTreeMap::new().into_iter().collect(),
+        };
+        let schedule = Schedule::new(&song, 0).unwrap();
+        assert!(matches!(&schedule.events, EditorEvents::Gb(_, _)));
+        assert_eq!(schedule.events.tick_hz(), 16_777_216);
         assert!(schedule.loop_tick.is_some());
     }
 }

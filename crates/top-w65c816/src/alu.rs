@@ -60,15 +60,22 @@ impl Registers {
         self.p = (self.p & !mask) | if value { mask } else { 0 };
     }
 
-    pub(crate) fn normalize(&mut self) {
+    /// Return a copy normalized according to the `E` and `X` width rules.
+    #[must_use]
+    pub const fn normalized(mut self) -> Self {
         if self.e {
             self.p |= M | X;
             self.s = 0x100 | (self.s & 0xff);
         }
-        if self.flag(X) {
+        if self.p & X != 0 {
             self.x &= 0xff;
             self.y &= 0xff;
         }
+        self
+    }
+
+    pub(crate) fn normalize(&mut self) {
+        *self = self.normalized();
     }
 
     pub(crate) fn nz(&mut self, value: u16, width: Width) {

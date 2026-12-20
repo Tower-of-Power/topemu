@@ -176,3 +176,240 @@
 //! 5. ares contributors, [ares at `f14ca4059b`](https://github.com/ares-emulator/ares/tree/f14ca4059b788e1f8e57ccafa98d70b0bdfcb558),
 //!    `ares/gb/cartridge/board/huc1.cpp:1-85`, `ares/gb/cartridge/board/huc3.cpp:1-77`.
 //! 6. MAME 0.289 software lists (`gameboy.xml`, `gbcolor.xml`, CC0-1.0), HuC1 and HuC3 PCB entries.
+
+use top_state::Pod;
+use top_time::GbTimebase;
+
+use super::MapperKind;
+
+const MINUTE: u64 = 60 * GbTimebase::TICKS_PER_SECOND;
+const DAY: u64 = 1440;
+const CYCLE: u64 = DAY * 65536;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+pub(super) struct Registers {
+    #[id(1)]
+    pub rom_bank: u8,
+    #[id(2)]
+    pub ram_bank: u8,
+    #[id(3)]
+    pub mode: u8,
+    #[id(4)]
+    pub ir_out: bool,
+    #[id(5)]
+    pub ir_in: bool,
+    #[id(6)]
+    pub mcu: [u8; 256],
+    #[id(7)]
+    index: u8,
+    #[id(8)]
+    mailbox: u8,
+    #[id(9)]
+    response: u8,
+    #[id(10)]
+    tone_armed: bool,
+    #[id(11)]
+    pub tone: Option<u8>,
+    #[id(12)]
+    phase: u64,
+}
+
+impl Default for Registers {
+    fn default() -> Self {
+        Self {
+            rom_bank: 1,
+            ram_bank: 0,
+            mode: 0,
+            ir_out: false,
+            ir_in: false,
+            mcu: [0; 256],
+            index: 0,
+            mailbox: 0,
+            response: 0,
+            tone_armed: false,
+            tone: None,
+            phase: 0,
+        }
+    }
+}
+
+impl Registers {
+    pub fn valid(&self, mapper: MapperKind) -> bool {
+        if mapper == MapperKind::Huc1 {
+            return self.rom_bank < 64
+                && self.ram_bank < 4
+                && matches!(self.mode, 0 | 0xe)
+                && *self
+                    == Self {
+                        rom_bank: self.rom_bank,
+                        ram_bank: self.ram_bank,
+                        mode: self.mode,
+                        ir_out: self.ir_out,
+                        ir_in: self.ir_in,
+                        ..Self::default()
+                    };
+        }
+        self.rom_bank < 128
+            && self.ram_bank < 16
+            && self.mode < 16
+            && self.mailbox < 128
+            && self.response < 128
+            && self.mcu.iter().all(|&n| n < 16)
+            && self.tone.is_none_or(|tone| tone < 4)
+            && self.phase < MINUTE
+    }
+
+    pub fn reset(&mut self) {
+        *self = Self {
+            mcu: self.mcu,
+            phase: self.phase,
+            ir_in: self.ir_in,
+            ..Self::default()
+        };
+    }
+
+    pub fn write_rom(&mut self, mapper: MapperKind, addr: u16, value: u8) {
+        let huc1 = mapper == MapperKind::Huc1;
+        match addr {
+            0..=0x1fff => {
+                self.mode = if huc1 && value & 15 != 0xe {
+                    0
+                } else {
+                    value & 15
+                };
+            }
+            0x2000..=0x3fff => self.rom_bank = value & if huc1 { 63 } else { 127 },
+            0x4000..=0x5fff => self.ram_bank = value & if huc1 { 3 } else { 15 },
+            _ => {}
+        }
+    }
+
+    pub fn read_port(&self, mapper: MapperKind) -> Option<u8> {
+        match self.mode {
+            0xc => Some(0x80 | self.response),
+            0xd => Some(1), // U-2060: commit completes immediately.
+            0xe if mapper == MapperKind::Huc1 => Some(0xc0 | u8::from(self.ir_in || self.ir_out)),
+            0xe => Some(u8::from(self.ir_in)), // U-2068: upper bits.
+            _ => None,
+        }
+    }
+
+    pub fn write_port(&mut self, value: u8) -> bool {
+        match self.mode {
+            0xb => self.mailbox = value & 0x7f,
+            0xd if value & 1 == 0 => return self.execute(),
+            0xe => self.ir_out = value & 1 != 0,
+            _ => {}
+        }
+        false
+    }
+
+    fn execute(&mut self) -> bool {
+        let arg = self.mailbox & 15;
+        let index = usize::from(self.index);
+        let mut result = arg;
+        let mut changed = false;
+        match self.mailbox >> 4 {
+            1 => {
+                result = self.mcu[index];
+                self.index = self.index.wrapping_add(1);
+            }
+            3 => {
+                changed = self.mcu[index] != arg;
+                self.mcu[index] = arg;
+                self.index = self.index.wrapping_add(1);
+            }
+            4 => self.index = (self.index & 0xf0) | arg,
+            5 => self.index = (self.index & 15) | (arg << 4),
+            6 => (result, changed) = self.extended(arg),
+            _ => {} // U-2060: unknown commands.
+        }
+        self.response = (self.mailbox & 0x70) | result;
+        if self.mailbox != 0x6e {
+            self.tone_armed = false;
+        }
+        changed
+    }
+
+    fn extended(&mut self, arg: u8) -> (u8, bool) {
+        match arg {
+            0 => {
+                let changed = self.mcu[..7] != self.mcu[0x10..0x17];
+                self.mcu.copy_within(0x10..0x17, 0);
+                (arg, changed)
+            }
+            1 => {
+                let old = self.time(0x10);
+                let new = self.time(0);
+                let previous = self.mcu;
+                let alarm = (self.time(0x58) + CYCLE + new - old) % CYCLE;
+                self.mcu.copy_within(..7, 0x10);
+                self.set_time(0x58, alarm);
+                self.phase = 0;
+                (arg, self.mcu != previous)
+            }
+            2 => (1, false),
+            0xe => {
+                if self.tone_armed && self.mcu[0x27] == 1 {
+                    self.tone = Some(self.mcu[0x26] & 3);
+                }
+                self.tone_armed = !self.tone_armed;
+                (arg, false)
+            }
+            _ => (arg, false),
+        }
+    }
+
+    fn time(&self, index: usize) -> u64 {
+        let field = |start: usize, len: usize| {
+            (0..len).rev().fold(0, |value, offset| {
+                (value << 4) | u64::from(self.mcu[start + offset])
+            })
+        };
+        (field(index, 3) + DAY * field(index + 3, 4)) % CYCLE
+    }
+
+    fn set_time(&mut self, index: usize, time: u64) {
+        let minutes = (time % DAY).to_le_bytes();
+        let days = (time / DAY).to_le_bytes();
+        self.mcu[index..index + 7].copy_from_slice(&[
+            minutes[0] & 15,
+            minutes[0] >> 4,
+            minutes[1],
+            days[0] & 15,
+            days[0] >> 4,
+            days[1] & 15,
+            days[1] >> 4,
+        ]);
+    }
+
+    pub fn tick(&mut self, ticks: u64) -> bool {
+        let phase = self.phase + ticks % MINUTE;
+        self.phase = phase % MINUTE;
+        self.advance_minutes(ticks / MINUTE + phase / MINUTE)
+    }
+
+    pub fn advance(&mut self, seconds: u64) -> bool {
+        self.tick(seconds % 60 * GbTimebase::TICKS_PER_SECOND) | self.advance_minutes(seconds / 60)
+    }
+
+    fn advance_minutes(&mut self, minutes: u64) -> bool {
+        if minutes == 0 {
+            return false;
+        }
+        let old = self.time(0x10);
+        let new = (old + minutes % CYCLE) % CYCLE;
+        let distance = (self.time(0x58) + CYCLE - old) % CYCLE;
+        let distance = if distance == 0 { CYCLE } else { distance };
+        if minutes >= distance && self.mcu[0x5f] & 1 != 0 && self.mcu[0x27] == 1 {
+            self.tone = Some(self.mcu[0x26] & 3);
+        }
+        self.set_time(0x10, new);
+        new != old
+    }
+
+    pub fn import(&mut self, mcu: [u8; 256]) {
+        self.mcu = mcu;
+        self.phase = 0;
+    }
+}

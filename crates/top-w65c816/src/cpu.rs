@@ -231,6 +231,50 @@ impl Cpu {
         matches!(self.stage, Stage::Boundary)
     }
 
+    /// Whether the CPU is currently executing the 1-cycle `WAI` wake stage.
+    #[must_use]
+    pub const fn waking(&self) -> bool {
+        matches!(self.stage, Stage::Wake)
+    }
+
+    /// Whether an interrupt or exception entry sequence is currently in flight.
+    #[must_use]
+    pub const fn in_interrupt(&self) -> bool {
+        self.interrupt.is_some()
+    }
+
+    /// Whether a hardware reset sequence is pending.
+    #[must_use]
+    pub const fn reset_pending(&self) -> bool {
+        self.reset_pending
+    }
+
+    /// Replace architectural registers at an instruction start (`Stage::Boundary`
+    /// or pre-strobe `Stage::Opcode`). When a fetch proposal was already queued,
+    /// returns the updated proposal so the hosting board stays consistent.
+    #[must_use]
+    pub fn debug_set_registers(
+        &mut self,
+        mut regs: Registers,
+        has_pending_fetch: bool,
+    ) -> Option<CycleProposal> {
+        regs.normalize();
+        self.regs = regs;
+        self.checkpoint = regs;
+        if has_pending_fetch && self.stage == Stage::Opcode && self.head == 0 && self.len == 1 {
+            let transfer = Transfer::new(
+                CycleKind::ValidProgramFetch,
+                self.program_address(),
+                Effect::Program(0),
+            );
+            self.queue[0] = transfer;
+            let proposal = transfer.proposal(self.regs, self.last_address);
+            self.proposal = Some(proposal);
+            return Some(proposal);
+        }
+        None
+    }
+
     /// Propose the next cycle. An outstanding proposal is returned unchanged
     /// until completed. A dormant or reset-held CPU can return `None`; poll
     /// again when a control input changes. Internal cycles retain the last

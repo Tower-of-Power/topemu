@@ -24,3 +24,13 @@ Probe a physical *Net de Get* cartridge with a cartridge reader / logic analyzer
 ## Current implementation choice
 
 Decode `FLASH_WP` across `$1000–$1FFF`, reset ROM half-banks A/B to `2`/`3` and RAM half-banks A/B to `0`/`0`, and implement the Pan Docs `MX29F008TC-14` command state machine returning ready (`$80`) status deterministically.
+
+## CART2 implementation findings
+
+The command table describes a final write to the last address but leaves the
+write cadence and cross-page behavior open. The core commits on a repeated
+write to the last buffered address, treats `$F0` as a command reset, and
+rejects a page change during programming. Erase and program reach ready
+status immediately. The implementation uses the full `$1000–$1FFF` window
+for the write-protect pin and reports its effective protection in the ready
+status byte. All of these choices need a hardware trace.

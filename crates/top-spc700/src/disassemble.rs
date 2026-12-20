@@ -3,18 +3,43 @@
 
 use alloc::{format, string::String};
 
-/// Decode one complete instruction and return the byte count and listing text.
+/// Whether `opcode` is an SPC700 subroutine call (`CALL`, `PCALL`, or `TCALL`).
+#[must_use]
+pub const fn is_call(opcode: u8) -> bool {
+    matches!(opcode, 0x3f | 0x4f) || opcode & 0x0f == 0x01
+}
+
+/// Whether `opcode` returns from a call or break (`RET` or `RETI`).
+#[must_use]
+pub const fn is_return(opcode: u8) -> bool {
+    matches!(opcode, 0x6f | 0x7f)
+}
+
+/// Whether `opcode` is the SPC700 software break (`BRK`).
+#[must_use]
+pub const fn is_software_interrupt(opcode: u8) -> bool {
+    opcode == 0x0f
+}
+
+/// Whether `opcode` enters a dormant halt state (`SLEEP` or `STOP`).
+#[must_use]
+pub const fn is_dormant(opcode: u8) -> bool {
+    matches!(opcode, 0xef | 0xff)
+}
+
+/// Byte length (`1..=3`) of the SPC700 instruction starting with `opcode`.
 ///
 /// # Panics
 ///
 /// Never panics by construction; `TEMPLATES` has 256 entries indexed by `u8`.
 #[must_use]
-pub fn decode(pc: u16, bytes: &[u8]) -> Option<(u8, String)> {
-    let (&opcode, operands) = bytes.split_first()?;
-    let template = TEMPLATES[usize::from(opcode)];
-    let tokens = template.split('@');
+pub fn instruction_len(opcode: u8) -> u8 {
+    template_len(TEMPLATES[usize::from(opcode)]).unwrap_or(1)
+}
+
+fn template_len(template: &str) -> Option<u8> {
     let mut len = 1u8;
-    for token in tokens.clone().skip(1) {
+    for token in template.split('@').skip(1) {
         len = len.max(match token.as_bytes().first()? {
             b'w' | b'b' | b'2' => 3,
             b'd' if template.contains("@i") => 3,
@@ -29,7 +54,20 @@ pub fn decode(pc: u16, bytes: &[u8]) -> Option<(u8, String)> {
             _ => return None,
         });
     }
-    let mut tokens = tokens;
+    Some(len)
+}
+
+/// Decode one complete instruction and return the byte count and listing text.
+///
+/// # Panics
+///
+/// Never panics by construction; `TEMPLATES` has 256 entries indexed by `u8`.
+#[must_use]
+pub fn decode(pc: u16, bytes: &[u8]) -> Option<(u8, String)> {
+    let (&opcode, operands) = bytes.split_first()?;
+    let template = TEMPLATES[usize::from(opcode)];
+    let len = template_len(template)?;
+    let mut tokens = template.split('@');
     let mut text = String::from(tokens.next()?);
     for token in tokens {
         let (&kind, suffix) = token.as_bytes().split_first()?;

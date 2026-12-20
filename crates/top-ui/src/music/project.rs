@@ -7,8 +7,9 @@ use std::{
     time::{Duration, Instant},
 };
 use top_music::{
-    ENGINE, FmInstrument, Id, Instrument, Operator, PsgInstrument, RenderProfile, RhythmInstrument,
-    Row, SCHEMA, Song, Subsong, System, TiaInstrument, Ym2413Instrument, format,
+    ENGINE, FmInstrument, GB_DEFAULT_WAVE, GbInstrument, Id, Instrument, LynxInstrument, Operator,
+    PsgInstrument, RenderProfile, RhythmInstrument, Row, SCHEMA, Song, Subsong, System,
+    TiaInstrument, Ym2413Instrument, format,
 };
 
 pub(super) const AUTOSAVE_INTERVAL: Duration = Duration::from_secs(15);
@@ -89,22 +90,11 @@ pub(super) fn blank_for(
         ext: std::iter::empty().collect(),
     };
     if target == System::A2600 {
-        // Divide by six reaches the middle octaves, polynomial 9 is noise and
-        // waveform 6 (divide by 31) reaches the bass.
-        song.instruments = [(12, 12), (8, 10), (6, 12)]
-            .into_iter()
-            .zip(0..)
-            .map(|((waveform, volume), id)| {
-                (
-                    Id(id),
-                    Instrument::Tia(TiaInstrument {
-                        waveform,
-                        volume,
-                        macros: BTreeMap::new(),
-                    }),
-                )
-            })
-            .collect();
+        song.instruments = tia_starter_instruments();
+    } else if target == System::Lynx {
+        song.instruments = lynx_starter_instruments();
+    } else if target == System::Gb {
+        song.instruments = gb_starter_instruments();
     } else if !matches!(target, System::Md | System::Ngcd | System::NeoGeo) {
         song.instruments.remove(&Id(0));
         if target.has_opll() {
@@ -123,6 +113,78 @@ pub(super) fn blank_for(
         }
     }
     song
+}
+
+fn tia_starter_instruments() -> BTreeMap<Id, Instrument> {
+    // Divide by six reaches the middle octaves, polynomial 9 is noise and
+    // waveform 6 (divide by 31) reaches the bass.
+    [(12, 12), (8, 10), (6, 12)]
+        .into_iter()
+        .zip(0..)
+        .map(|((waveform, volume), id)| {
+            (
+                Id(id),
+                Instrument::Tia(TiaInstrument {
+                    waveform,
+                    volume,
+                    macros: BTreeMap::new(),
+                }),
+            )
+        })
+        .collect()
+}
+
+fn lynx_starter_instruments() -> BTreeMap<Id, Instrument> {
+    // Starter Mikey LFSR patches: 50% square, 33% pulse, integrated
+    // triangle, and long-cycle noise.
+    [
+        (0x001, 0x000, false, 96),
+        (0x003, 0x000, false, 96),
+        (0x008, 0x000, true, 30),
+        (0x181, 0x001, false, 72),
+    ]
+    .into_iter()
+    .zip(0..)
+    .map(|((feedback, shift_init, integrate, volume), id)| {
+        (
+            Id(id),
+            Instrument::Lynx(LynxInstrument {
+                feedback,
+                shift_init,
+                integrate,
+                volume,
+                pan: 0xff,
+                macros: BTreeMap::new(),
+            }),
+        )
+    })
+    .collect()
+}
+
+fn gb_starter_instruments() -> BTreeMap<Id, Instrument> {
+    [
+        (0, 2, 12, 0, None),
+        (1, 0, 14, 0, Some(GB_DEFAULT_WAVE)),
+        (2, 0, 12, 2, None),
+    ]
+    .into_iter()
+    .map(|(id, duty, volume, env_pace, wave)| {
+        (
+            Id(id),
+            Instrument::Gb(GbInstrument {
+                duty,
+                volume,
+                env_pace,
+                env_up: false,
+                length: None,
+                sweep: 0,
+                noise_short: false,
+                wave,
+                macros: BTreeMap::new(),
+            }),
+        )
+    })
+    .collect()
 }
 
 pub(super) struct Project {

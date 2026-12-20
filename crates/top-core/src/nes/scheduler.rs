@@ -11,6 +11,7 @@ use top_time::{DomainId, NesTimebase, Time};
 
 use super::{
     Nes,
+    dma::{DmaState, DmcTransfer, ScriptedDmcRequester},
     machine::{NesMachine, NesPowerOnError, NesRasterPosition},
     nrom::NromCart,
     profile::NesConfig,
@@ -93,8 +94,8 @@ impl System<Nes> {
         cart: NromCart,
         instance: NonZeroU64,
     ) -> Result<Self, NesPowerOnError> {
+        let fingerprint = compute_fingerprint(config, &cart);
         let machine = NesMachine::cold(config, cart)?;
-        let fingerprint = compute_fingerprint(&machine);
         let mut synced = Synced::new(
             machine,
             instance,
@@ -202,6 +203,33 @@ impl System<Nes> {
     #[must_use]
     pub fn peek_palette(&self, index: u8) -> u8 {
         self.machine.sys.peek_palette(index)
+    }
+
+    /// Side-effect-free view of the shared OAM/DMC DMA arbiter scalar state.
+    #[must_use]
+    pub const fn dma_state(&self) -> &DmaState {
+        self.machine.sys.dma_state()
+    }
+
+    /// Attach a deterministic scripted DMC requester for `#591` DMA fixtures.
+    pub fn attach_scripted_dmc(&mut self, requester: ScriptedDmcRequester) {
+        self.machine.sys.attach_scripted_dmc(requester);
+    }
+
+    /// Replace or detach the scripted DMC requester.
+    pub fn set_scripted_dmc(&mut self, requester: Option<ScriptedDmcRequester>) {
+        self.machine.sys.set_scripted_dmc(requester);
+    }
+
+    /// Detach any scripted DMC requester.
+    pub fn clear_scripted_dmc(&mut self) {
+        self.machine.sys.clear_scripted_dmc();
+    }
+
+    /// Consume and return the most recently completed DMC sample fetch, if any.
+    #[must_use]
+    pub fn take_dmc_sample(&mut self) -> Option<DmcTransfer> {
+        self.machine.sys.take_dmc_sample()
     }
 
     /// Capture a private deterministic Core1 fixture snapshot at the current cut.
@@ -454,8 +482,7 @@ impl System<Nes> {
     }
 }
 
-fn compute_fingerprint(machine: &NesMachine) -> [u8; 16] {
-    let config = machine.config;
+fn compute_fingerprint(config: NesConfig, cart: &NromCart) -> [u8; 16] {
     let digest = Sha256::new()
         .chain_update(POLICY)
         .chain_update([
@@ -463,22 +490,22 @@ fn compute_fingerprint(machine: &NesMachine) -> [u8; 16] {
             u8::from(config.initial_put_phase),
             config.initial_ppu_alignment,
             config.nrom_prg_ram as u8,
-            machine.cart.mirroring() as u8,
-            u8::from(machine.cart.battery()),
-            u8::from(machine.cart.has_chr_ram()),
+            cart.mirroring() as u8,
+            u8::from(cart.battery()),
+            u8::from(cart.has_chr_ram()),
         ])
         .chain_update(config.ram_pattern.identity_bytes())
         .chain_update(
-            u64::try_from(machine.cart.prg_len())
+            u64::try_from(cart.prg_len())
                 .unwrap_or_default()
                 .to_le_bytes(),
         )
         .chain_update(
-            u64::try_from(machine.cart.prg_ram_len())
+            u64::try_from(cart.prg_ram_len())
                 .unwrap_or_default()
                 .to_le_bytes(),
         )
-        .chain_update(machine.cart.payload_sha256())
+        .chain_update(cart.payload_sha256())
         .finalize();
     let mut out = [0u8; 16];
     out.copy_from_slice(&digest[..16]);

@@ -42,6 +42,12 @@ pub fn export(
     if song.target == System::Ngp {
         return Err(Error::NgpPackage);
     }
+    if song.target == System::Lynx {
+        return Err(Error::LynxPackage);
+    }
+    if song.target == System::Gb {
+        return Err(Error::GbPackage);
+    }
     if song.expansion == Expansion::MegaCd {
         return Err(Error::Expansion);
     }

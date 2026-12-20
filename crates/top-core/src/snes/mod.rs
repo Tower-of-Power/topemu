@@ -38,7 +38,10 @@ mod ppu_tests;
 #[cfg(test)]
 mod tests;
 
-pub use debug::{Beam, Memory, logical_access};
+pub use debug::{
+    Beam, Memory, SnesAddressMap, SnesLogicalTarget, SnesMemoryChange, SnesMemoryWrite,
+    SnesMutationError, logical_access,
+};
 pub use ipl::{BootMode, IplError, IplIdentity, IplRequest};
 pub use machine::{BusBeat, Machine, Scalars};
 pub use scheduler::{
@@ -47,12 +50,21 @@ pub use scheduler::{
 pub use state::BootError;
 pub use sys::Board;
 pub use top_audio::SnesSample;
+pub use top_bus::av::{PixelCode, Span};
 pub use top_sdsp::SampleStems;
-pub use top_spc700::Cycle as SpcCycle;
+pub use top_spc700::{
+    Cycle as SpcCycle, CycleRole as SpcCycleRole, Halt as SpcHalt, Registers as SpcRegisters,
+    disassemble as spc_disassemble,
+};
 pub use top_sppu::{
     BgLayerView, EvaluatedSpritesView, PixelAspectRatio, SNES_HIRES_PIXEL_ASPECT_RATIO,
     SNES_MAX_INTERLACED_HEIGHT, SNES_MAX_PROGRESSIVE_HEIGHT, SNES_PIXEL_ASPECT_RATIO,
     SNES_PRESENT_WIDTH, SpriteEntryView, TileBpp, TilemapEntry,
+};
+pub use top_w65c816::{
+    CycleKind as CpuCycleKind, CycleProposal as CpuCycleProposal, Dormant as CpuDormant,
+    Registers as CpuRegisters,
+    disassemble::{Instruction as CpuInstruction, WidthFlags as CpuWidthFlags},
 };
 pub use video::{
     SNES_VIDEO_CODES_CAP, SNES_VIDEO_LINES_CAP, SNES_VIDEO_SPANS_CAP, SnesAvPrefix, SnesAvStage,

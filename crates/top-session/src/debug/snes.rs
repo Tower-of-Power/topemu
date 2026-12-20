@@ -1,5 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Native SNES bring-up debugger. The full audiovisual session is a later cut.
+//! Full native SNES CPU debugger for the S-CPU (65C816) and SPC700.
+//!
+//! All tools are opt-in and cost nothing when off: when no rule, step, call-stack
+//! tracker, or Code/Data Logger is active, `run_until` runs with the no-op `()`
+//! observer. Armed runs route through the shared non-generic [`SharedObserver`]
+//! path with zero new generic scheduler instantiations. Logical CPU watches stay
+//! strictly separate from physical DMA/HDMA beats, peeks are side-effect-free,
+//! and mutations follow `docs/debug-mutation.md`.
 
 use alloc::{
     collections::BTreeMap,
@@ -7,39 +14,97 @@ use alloc::{
     vec::Vec,
 };
 use top_core::{
-    Flow, Observer, ProbeEvent, Rewind, System, Time,
+    ProbeEvent, System, Time,
     snes::{
-        BusBeat, DebugRequest, DebugStop as CoreStop, DmaChannel, Memory, Resume, Snes,
-        StopOutcome, logical_access,
+        BusBeat, CpuCycleKind, CpuCycleProposal, CpuDormant, CpuRegisters, CpuWidthFlags,
+        DebugObserver, DebugRequest, DebugStop as CoreStop, DmaChannel, Memory, Resume, Snes,
+        SnesAddressMap, SpcCycle, SpcCycleRole, SpcHalt, SpcRegisters, StopOutcome, logical_access,
+        spc_disassemble,
     },
 };
 use top_host_api::{
-    AccessKind, AccessPhase, AccessSpace, AddressSpace, BeamPosition, DebugCpu, DebugError,
-    DebugStop, LastWriter, ListingLine, Location, Probe, Register, Rule, RuleAction, RuleId,
-    RuleSelector, SourceId, StepUnit, StopDetail, StopReason,
-    snes::{CPU, LOGICAL, ROM, SRAM, WRAM},
+    AccessKind, AccessPhase, AccessSpace, AddressSpace, BeamPosition, CallHistory, CdlConfig,
+    CdlFlags, CdlSummary, CpuActivity, DebugCpu, DebugError, DebugStop, LastWriter, ListingLine,
+    Location, MutationOrigin, Probe, Register, RegisterPoke, Rule, RuleAction, RuleId,
+    RuleSelector, SourceId, StepUnit, StopDetail, StopReason, TraceCpuMask, TranscriptView,
+    snes::{ARAM, CPU, CPU_MASK, DSP, LOGICAL, ROM, SMP, SMP_LOGICAL, SMP_MASK, SRAM, WRAM},
 };
-use top_probe::snes::{BusObserver, Decoded, decode, decode_spc, matches_access};
+use top_probe::snes::{
+    BusObserver, Decoded, decode_spc, decode_with_flags, matches_access, matches_execute,
+    matches_spc_access,
+};
 
 use super::access_observer::SharedObserver;
-
-const SMP: SourceId = SourceId(1);
-const ARAM: AddressSpace = AddressSpace(4);
-const SMP_LOGICAL: AddressSpace = AddressSpace(5);
-const DSP: AddressSpace = AddressSpace(6);
+use super::mutation::EntryKind;
+use super::snes_cdl::{SnesCdl, SnesWidthHint};
+use super::snes_mutation::SnesMutations;
+use super::snes_stack::{
+    SnesCallFrame, SnesCallKind, SnesCallStack, stack_above_cpu, stack_above_spc,
+};
 
 #[derive(Clone, Copy)]
-enum Step {
-    Instruction(SourceId),
-    At(SourceId, u32),
+pub(super) struct Step {
+    unit: StepUnit,
+    kind: StepKind,
+}
+
+impl Step {
+    const fn master(self) -> SourceId {
+        match self.kind {
+            StepKind::Into(master)
+            | StepKind::RunTo(master, _)
+            | StepKind::Over { master, .. }
+            | StepKind::Out { master, .. } => master,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum StepKind {
+    Into(SourceId),
+    RunTo(SourceId, u32),
+    Over {
+        master: SourceId,
+        return_pc: u32,
+        caller_sp: u16,
+    },
+    Out {
+        master: SourceId,
+        caller_sp: u16,
+        emulation: bool,
+    },
+}
+
+#[derive(Clone, Copy)]
+struct CpuFetch {
+    pc: u32,
+    opcode: u8,
+    caller_sp: u16,
+    emulation: bool,
+}
+
+#[derive(Clone, Copy)]
+struct SpcFetch {
+    pc: u16,
+    opcode: u8,
+    caller_sp: u8,
 }
 
 pub struct SnesDebugSession {
-    system: System<Snes>,
+    pub(super) system: System<Snes>,
     rules: BTreeMap<RuleId, Rule>,
-    step: Option<(RuleId, Step)>,
-    resume: Option<Resume>,
+    pub(super) step: Option<(RuleId, Step)>,
+    pub(super) resume: Option<Resume>,
     next_id: RuleId,
+    call_stack_enabled: bool,
+    cpu_stack: SnesCallStack,
+    smp_stack: SnesCallStack,
+    cdl: Option<SnesCdl>,
+    cdl_epoch: u64,
+    pub(super) mutations: SnesMutations,
+    cpu_pending_fetch: Option<CpuFetch>,
+    cpu_pending_hw_irq: Option<(u32, u16)>,
+    smp_pending_fetch: Option<SpcFetch>,
 }
 
 impl SnesDebugSession {
@@ -51,6 +116,15 @@ impl SnesDebugSession {
             step: None,
             resume: None,
             next_id: 1,
+            call_stack_enabled: false,
+            cpu_stack: SnesCallStack::new(true),
+            smp_stack: SnesCallStack::new(false),
+            cdl: None,
+            cdl_epoch: 0,
+            mutations: SnesMutations::default(),
+            cpu_pending_fetch: None,
+            cpu_pending_hw_irq: None,
+            smp_pending_fetch: None,
         }
     }
 
@@ -62,6 +136,75 @@ impl SnesDebugSession {
     #[must_use]
     pub fn into_system(self) -> System<Snes> {
         self.system
+    }
+
+    /// Whether any rule, step, call-stack tracker, or CDL collector requires
+    /// attaching the shared observer on the next run.
+    #[must_use]
+    pub fn is_observing(&self) -> bool {
+        self.step.is_some()
+            || !self.rules.is_empty()
+            || self.call_stack_enabled
+            || self.cdl.is_some()
+    }
+
+    /// Whether opt-in observed call-stack tracking is currently enabled.
+    #[must_use]
+    pub const fn call_stack_tracking(&self) -> bool {
+        self.call_stack_enabled
+    }
+
+    /// Enable or disable opt-in observed call-stack tracking for both CPUs.
+    /// Disabling discards retained frames and restores zero-cost execution.
+    pub fn set_call_stack_tracking(&mut self, enabled: bool) {
+        if self.call_stack_enabled == enabled {
+            return;
+        }
+        self.call_stack_enabled = enabled;
+        self.cpu_stack.clear();
+        self.smp_stack.clear();
+    }
+
+    /// Clear retained call-stack frames and history without changing the enabled state.
+    pub fn clear_call_stack(&mut self) {
+        self.cpu_stack.clear();
+        self.smp_stack.clear();
+    }
+
+    /// Active observed call-stack frames (outermost caller first) for `CPU` or `SMP`,
+    /// or `None` when call-stack tracking is off or `master` is unknown.
+    #[must_use]
+    pub fn call_stack(&self, master: SourceId) -> Option<&[SnesCallFrame]> {
+        if !self.call_stack_enabled {
+            return None;
+        }
+        match master {
+            CPU => Some(self.cpu_stack.frames()),
+            SMP => Some(self.smp_stack.frames()),
+            _ => None,
+        }
+    }
+
+    /// CDL-recorded 65C816 `(E, M, X)` width hint at a 24-bit S-CPU address, when
+    /// CDL is enabled and that physical byte has been executed.
+    #[must_use]
+    pub fn cdl_width_hint(&self, address: u32) -> Option<SnesWidthHint> {
+        let cdl = self.cdl.as_ref()?;
+        let backing = self.system.snes_backing(address)?;
+        cdl.width_hint(backing)
+    }
+
+    /// Effective 65C816 width flags used to disassemble `address`: live CPU flags
+    /// at the current PC, or CDL-assisted flags when an unambiguous hint exists
+    /// for an off-PC address.
+    #[must_use]
+    pub fn effective_width_flags(&self, address: u32) -> CpuWidthFlags {
+        let live = CpuWidthFlags::from_registers(self.system.snes_registers());
+        if address == self.system.snes_pc() {
+            return live;
+        }
+        self.cdl_width_hint(address)
+            .map_or(live, |hint| hint.resolve(live))
     }
 
     /// Run the native probe to an exact master or resonator cut. A stop
@@ -95,56 +238,31 @@ impl SnesDebugSession {
         target: Time,
         strobe: Option<&mut dyn FnMut(BusBeat)>,
     ) -> Result<Option<StopReason>, DebugError> {
-        let mut pcs: Vec<_> = self
-            .rules
-            .values()
-            .filter_map(|rule| match &rule.selector {
-                RuleSelector::Instruction { pc } if rule.source == CPU => Some(*pc),
-                _ => None,
-            })
-            .collect();
-        if let Some((_, Step::At(CPU, pc))) = self.step {
-            pcs.push(pc);
-        }
-        let mut apu_pcs: Vec<_> = self
-            .rules
-            .values()
-            .filter_map(|rule| match rule.selector {
-                RuleSelector::Instruction { pc } if rule.source == SMP => u16::try_from(pc).ok(),
-                _ => None,
-            })
-            .collect();
-        if let Some((_, Step::At(SMP, pc))) = self.step
-            && let Ok(pc) = u16::try_from(pc)
-        {
-            apu_pcs.push(pc);
-        }
-        let mut watches = Watches(&self.rules);
-        let mut debugger = SharedObserver::new(&mut watches);
-        let request = DebugRequest {
-            pcs: &pcs,
-            step: self
-                .step
-                .is_some_and(|(_, step)| matches!(step, Step::Instruction(CPU))),
-            apu_pcs: &apu_pcs,
-            apu_step: self
-                .step
-                .is_some_and(|(_, step)| matches!(step, Step::Instruction(SMP))),
-            resume: self.resume,
-            ..DebugRequest::default()
-        };
-        let outcome = if let Some(strobe) = strobe {
-            self.system.run_snes(
-                target,
-                request,
-                &mut BusObserver {
-                    debugger: &mut debugger,
-                    strobe,
-                },
-            )
+        let start_cut = self.system.cut();
+        let outcome = if self.is_observing() {
+            self.run_observed(target, strobe)
         } else {
-            self.system.run_snes(target, request, &mut debugger)
+            let request = DebugRequest {
+                resume: self.resume,
+                ..DebugRequest::default()
+            };
+            if let Some(strobe) = strobe {
+                let mut idle = ();
+                self.system.run_snes(
+                    target,
+                    request,
+                    &mut BusObserver {
+                        debugger: &mut idle,
+                        strobe,
+                    },
+                )
+            } else {
+                self.system.run_snes(target, request, &mut ())
+            }
         };
+        if self.system.cut() != start_cut {
+            self.mutations.mark_historical();
+        }
         match outcome {
             StopOutcome::Stopped(stop) => {
                 self.resume = stop.resume;
@@ -163,31 +281,127 @@ impl SnesDebugSession {
         }
     }
 
+    fn run_observed(
+        &mut self,
+        target: Time,
+        strobe: Option<&mut dyn FnMut(BusBeat)>,
+    ) -> StopOutcome {
+        let mut pcs: Vec<u32> = self
+            .rules
+            .values()
+            .filter_map(|rule| match rule.selector {
+                RuleSelector::Instruction { pc } if rule.source == CPU => Some(pc),
+                _ => None,
+            })
+            .collect();
+        if let Some((
+            _,
+            Step {
+                kind: StepKind::RunTo(CPU, pc),
+                ..
+            },
+        )) = self.step
+        {
+            pcs.push(pc);
+        }
+        let mut apu_pcs: Vec<u16> = self
+            .rules
+            .values()
+            .filter_map(|rule| match rule.selector {
+                RuleSelector::Instruction { pc } if rule.source == SMP => u16::try_from(pc).ok(),
+                _ => None,
+            })
+            .collect();
+        if let Some((
+            _,
+            Step {
+                kind: StepKind::RunTo(SMP, pc),
+                ..
+            },
+        )) = self.step
+            && let Ok(pc) = u16::try_from(pc)
+        {
+            apu_pcs.push(pc);
+        }
+        let has_smp_data_watch = self.rules.values().any(|rule| {
+            rule.source == SMP
+                && matches!(
+                    rule.selector,
+                    RuleSelector::Access {
+                        kind: AccessKind::Read | AccessKind::Write,
+                        ..
+                    }
+                )
+        });
+        let address_map = self.system.snes_address_map();
+        let request = DebugRequest {
+            pcs: &pcs,
+            step: self
+                .step
+                .is_some_and(|(_, step)| matches!(step.kind, StepKind::Into(CPU))),
+            apu_pcs: &apu_pcs,
+            apu_step: self
+                .step
+                .is_some_and(|(_, step)| matches!(step.kind, StepKind::Into(SMP))),
+            resume: self.resume,
+            ..DebugRequest::default()
+        };
+        let mut observer = SnesObserver {
+            rules: &self.rules,
+            step: self.step.map(|(_, step)| step),
+            address_map,
+            call_stack_enabled: self.call_stack_enabled,
+            cpu_stack: &mut self.cpu_stack,
+            smp_stack: &mut self.smp_stack,
+            cdl: self.cdl.as_mut(),
+            cpu_pending_fetch: &mut self.cpu_pending_fetch,
+            cpu_pending_hw_irq: &mut self.cpu_pending_hw_irq,
+            smp_pending_fetch: &mut self.smp_pending_fetch,
+            has_smp_data_watch,
+        };
+        let mut debugger = SharedObserver::snes(&mut observer);
+        if let Some(strobe) = strobe {
+            self.system.run_snes(
+                target,
+                request,
+                &mut BusObserver {
+                    debugger: &mut debugger,
+                    strobe,
+                },
+            )
+        } else {
+            self.system.run_snes(target, request, &mut debugger)
+        }
+    }
+
+    #[allow(clippy::too_many_lines)]
     fn stop_report(&self, field_target: Time, stop: CoreStop) -> StopReason {
         let mut stops = Vec::new();
-        let mut add = |source, rule_id, at, pending, detail| {
-            stops.push(DebugStop {
-                source,
-                at,
-                occurrence: 0,
-                rule_id,
-                pending,
-                detail,
-                location: self.location(source).ok(),
-                activity: None,
-            });
-        };
+        let mut push_stop =
+            |source, rule_id, at, pending, detail, activity: Option<CpuActivity>| {
+                stops.push(DebugStop {
+                    source,
+                    at,
+                    occurrence: 0,
+                    rule_id,
+                    pending,
+                    detail,
+                    location: self.location(source).ok(),
+                    activity,
+                });
+            };
+
         if let Some(beat) = stop.reasons.access
             && let Some(event) = logical_access(beat)
         {
             for (&id, rule) in &self.rules {
-                if watch_matches(rule, &event) {
+                if cpu_watch_matches(rule, &event) {
                     let kind = if beat.write {
                         AccessKind::Write
                     } else {
                         AccessKind::Read
                     };
-                    add(
+                    push_stop(
                         CPU,
                         id,
                         beat.at,
@@ -201,10 +415,44 @@ impl SnesDebugSession {
                             value: Some(u64::from(beat.data)),
                             status: None,
                         },
+                        None,
                     );
                 }
             }
         }
+
+        if let Some((at, cycle)) = stop.reasons.apu_access {
+            let (kind, role, addr, data) = match cycle {
+                SpcCycle::Read(addr, data) => {
+                    (AccessKind::Read, SpcCycleRole::DataRead, addr, data)
+                }
+                SpcCycle::Write(addr, data) => {
+                    (AccessKind::Write, SpcCycleRole::DataWrite, addr, data)
+                }
+                SpcCycle::Internal => (AccessKind::Read, SpcCycleRole::Internal, 0, 0),
+            };
+            for (&id, rule) in &self.rules {
+                if smp_watch_matches(rule, cycle, role) {
+                    push_stop(
+                        SMP,
+                        id,
+                        at,
+                        false,
+                        StopDetail::Access {
+                            space: AccessSpace::Architectural(SMP_LOGICAL),
+                            address: u64::from(addr),
+                            kind,
+                            lanes: 1,
+                            phase: AccessPhase::Post,
+                            value: Some(u64::from(data)),
+                            status: None,
+                        },
+                        None,
+                    );
+                }
+            }
+        }
+
         for (source, pc, retired) in [
             (CPU, stop.reasons.pc, stop.reasons.instruction_retired),
             (
@@ -215,38 +463,94 @@ impl SnesDebugSession {
         ] {
             if let Some(pc) = pc {
                 for (&id, rule) in &self.rules {
-                    if rule.source == source
-                        && matches!(rule.selector, RuleSelector::Instruction { pc: address } if address == pc)
-                    {
-                        add(source, id, stop.cut, true, StopDetail::Instruction { pc });
+                    if rule.source != source {
+                        continue;
+                    }
+                    match &rule.selector {
+                        RuleSelector::Instruction { pc: address } if *address == pc => {
+                            push_stop(
+                                source,
+                                id,
+                                stop.cut,
+                                true,
+                                StopDetail::Instruction { pc },
+                                None,
+                            );
+                        }
+                        RuleSelector::Access {
+                            space,
+                            addresses,
+                            kind: AccessKind::Execute,
+                            ..
+                        } if matches_execute(pc, addresses) => {
+                            push_stop(
+                                source,
+                                id,
+                                stop.cut,
+                                true,
+                                StopDetail::Access {
+                                    space: *space,
+                                    address: u64::from(pc),
+                                    kind: AccessKind::Execute,
+                                    lanes: 0,
+                                    phase: AccessPhase::Post,
+                                    value: None,
+                                    status: None,
+                                },
+                                None,
+                            );
+                        }
+                        _ => {}
                     }
                 }
-                if let Some((id, Step::At(master, target))) = self.step
+                if let Some((
+                    id,
+                    Step {
+                        unit,
+                        kind: StepKind::RunTo(master, target),
+                    },
+                )) = self.step
                     && source == master
                     && pc == target
                 {
-                    add(
-                        source,
-                        id,
-                        stop.cut,
-                        true,
-                        StopDetail::Step(StepUnit::RunTo { master, pc }),
-                    );
+                    push_stop(source, id, stop.cut, true, StopDetail::Step(unit), None);
                 }
             }
             if let Some(at) = retired
-                && let Some((id, Step::Instruction(master))) = self.step
-                && master == source
+                && let Some((id, step)) = self.step
+                && step.master() == source
+                && !matches!(step.kind, StepKind::RunTo(..))
             {
-                add(
-                    source,
-                    id,
-                    at,
-                    false,
-                    StopDetail::Step(StepUnit::Instruction { master }),
-                );
+                push_stop(source, id, at, false, StopDetail::Step(step.unit), None);
             }
         }
+
+        if let Some((at, vector, _handler_pc)) = stop.reasons.cpu_interrupt
+            && let Some((id, step)) = self.step
+            && matches!(step.kind, StepKind::Into(CPU))
+        {
+            push_stop(
+                CPU,
+                id,
+                at,
+                false,
+                StopDetail::Step(step.unit),
+                Some(CpuActivity {
+                    access: None,
+                    address_registers: Vec::new(),
+                    exception_vector: Some(vector.to_le_bytes()[0]),
+                    interrupt_accepted: true,
+                }),
+            );
+        }
+
+        if let Some(at) = stop.reasons.cpu_wake
+            && let Some((id, step)) = self.step
+            && matches!(step.kind, StepKind::Into(CPU))
+        {
+            push_stop(CPU, id, at, false, StopDetail::Step(step.unit), None);
+        }
+
         let step_pending = self
             .step
             .is_some_and(|(id, _)| stops.iter().all(|hit| hit.rule_id != id));
@@ -265,58 +569,400 @@ impl SnesDebugSession {
         self.next_id = id.checked_add(1).ok_or(DebugError::QueueFull)?;
         Ok(id)
     }
-}
 
-fn decode_source(system: &System<Snes>, master: SourceId, pc: u32) -> Option<Decoded> {
-    match master {
-        CPU => decode(system, pc),
-        SMP => decode_spc(system, pc),
-        _ => None,
+    fn decode_source(&self, master: SourceId, pc: u32) -> Option<Decoded> {
+        match master {
+            CPU => decode_with_flags(&self.system, pc, self.effective_width_flags(pc)),
+            SMP => decode_spc(&self.system, pc),
+            _ => None,
+        }
     }
-}
 
-struct Watches<'a>(&'a BTreeMap<RuleId, Rule>);
-
-impl Rewind for Watches<'_> {
-    type Mark = ();
-    fn mark(&mut self) {}
-    fn rewind(&mut self, (): &()) {}
-}
-
-impl Observer for Watches<'_> {
-    type Reason = Vec<top_core::RuleMatch<top_probe::MdDebugReason>>;
-    const ENABLED: bool = true;
-
-    fn event(&mut self, _: u8, _: &top_core::Event) {}
-    fn apply(&mut self, _: u16, _: &top_core::Apply) {}
-
-    fn probe(&mut self, event: &ProbeEvent, _: bool) -> Flow<Self::Reason> {
-        let matches: Vec<_> = self
-            .0
-            .iter()
-            .filter(|(_, rule)| watch_matches(rule, event))
-            .map(|(&rule_id, _)| top_core::RuleMatch {
-                rule_id,
-                reason: top_probe::MdDebugReason::Access { lanes: 1 },
-            })
-            .collect();
-        if matches.is_empty() {
-            Flow::Continue
+    fn validate_rule(rule: &Rule) -> Result<(), DebugError> {
+        if !matches!(rule.source, CPU | SMP) {
+            return Err(DebugError::InvalidTarget);
+        }
+        let max_addr: u64 = if rule.source == CPU {
+            0xff_ffff
         } else {
-            Flow::Stop(matches)
+            0xffff
+        };
+        let expected_space = if rule.source == CPU {
+            AccessSpace::Architectural(LOGICAL)
+        } else {
+            AccessSpace::Architectural(SMP_LOGICAL)
+        };
+        match &rule.selector {
+            RuleSelector::Instruction { pc } => {
+                if u64::from(*pc) > max_addr {
+                    return Err(DebugError::InvalidTarget);
+                }
+                Ok(())
+            }
+            RuleSelector::Access {
+                space,
+                addresses,
+                kind,
+                lanes,
+                phase: AccessPhase::Post,
+                value,
+                status: None,
+                action: RuleAction::Stop,
+            } => {
+                if *space != expected_space {
+                    return Err(DebugError::Unsupported);
+                }
+                if addresses.is_empty() || *addresses.end() > max_addr {
+                    return Err(DebugError::InvalidTarget);
+                }
+                let ok = match kind {
+                    AccessKind::Execute => *lanes == 0 && value.is_none(),
+                    AccessKind::Read | AccessKind::Write => {
+                        *lanes == 1 && value.is_none_or(|v| v <= 0xff)
+                    }
+                };
+                if ok {
+                    Ok(())
+                } else {
+                    Err(DebugError::InvalidTarget)
+                }
+            }
+            _ => Err(DebugError::Unsupported),
         }
     }
 }
 
-fn watch_matches(rule: &Rule, event: &ProbeEvent) -> bool {
+struct SnesObserver<'a> {
+    rules: &'a BTreeMap<RuleId, Rule>,
+    step: Option<Step>,
+    address_map: SnesAddressMap,
+    call_stack_enabled: bool,
+    cpu_stack: &'a mut SnesCallStack,
+    smp_stack: &'a mut SnesCallStack,
+    cdl: Option<&'a mut SnesCdl>,
+    cpu_pending_fetch: &'a mut Option<CpuFetch>,
+    cpu_pending_hw_irq: &'a mut Option<(u32, u16)>,
+    smp_pending_fetch: &'a mut Option<SpcFetch>,
+    has_smp_data_watch: bool,
+}
+
+impl DebugObserver for SnesObserver<'_> {
+    fn wants_trace(&self) -> bool {
+        self.call_stack_enabled
+            || self.cdl.is_some()
+            || self.step.is_some()
+            || self.has_smp_data_watch
+    }
+
+    fn cpu_execute(&self, pc: u32) -> bool {
+        self.rules.values().any(|rule| {
+            rule.source == CPU
+                && matches!(
+                    &rule.selector,
+                    RuleSelector::Access {
+                        addresses,
+                        kind: AccessKind::Execute,
+                        ..
+                    } if matches_execute(pc, addresses)
+                )
+        })
+    }
+
+    fn apu_execute(&self, pc: u16) -> bool {
+        self.rules.values().any(|rule| {
+            rule.source == SMP
+                && matches!(
+                    &rule.selector,
+                    RuleSelector::Access {
+                        addresses,
+                        kind: AccessKind::Execute,
+                        ..
+                    } if matches_execute(u32::from(pc), addresses)
+                )
+        })
+    }
+
+    fn bus(&mut self, beat: BusBeat) {
+        if beat.dma {
+            return;
+        }
+        let Some(cdl) = self.cdl.as_deref_mut() else {
+            return;
+        };
+        let Some(kind) = beat.kind else {
+            return;
+        };
+        match kind {
+            CpuCycleKind::ValidProgramRead => {
+                cdl.record_cpu_operand(self.address_map.backing(beat.address));
+            }
+            CpuCycleKind::ValidDataRead => {
+                cdl.record_cpu_data(self.address_map.backing(beat.address), false);
+            }
+            CpuCycleKind::ValidDataWrite => {
+                cdl.record_cpu_data(self.address_map.backing(beat.address), true);
+            }
+            _ => {}
+        }
+    }
+
+    fn cpu_access(&mut self, beat: BusBeat) -> bool {
+        let Some(event) = logical_access(beat) else {
+            return false;
+        };
+        self.rules
+            .values()
+            .any(|rule| cpu_watch_matches(rule, &event))
+    }
+
+    fn cpu_fetch(
+        &mut self,
+        _at: Time,
+        pc: u32,
+        opcode: u8,
+        pins: CpuCycleProposal,
+        pre_regs: CpuRegisters,
+    ) {
+        let flags = CpuWidthFlags {
+            e: pins.emulation,
+            m: pins.m_flag,
+            x: pins.x_flag,
+        };
+        if let Some(cdl) = self.cdl.as_deref_mut() {
+            cdl.record_cpu_fetch(self.address_map.backing(pc), flags);
+        }
+        *self.cpu_pending_fetch = Some(CpuFetch {
+            pc,
+            opcode,
+            caller_sp: pre_regs.s,
+            emulation: pre_regs.e,
+        });
+    }
+
+    fn cpu_interrupt_start(&mut self, pre_pc: u32, pre_s: u16) {
+        *self.cpu_pending_hw_irq = Some((pre_pc, pre_s));
+    }
+
+    fn cpu_retired(
+        &mut self,
+        at: Time,
+        next_pc: u32,
+        regs: CpuRegisters,
+        _dormant: CpuDormant,
+    ) -> bool {
+        let fetched = self.cpu_pending_fetch.take();
+        if self.call_stack_enabled
+            && let Some(fetch) = fetched
+        {
+            match fetch.opcode {
+                0x20 | 0xfc => {
+                    let return_pc = (fetch.pc & 0xff_0000) | (fetch.pc.wrapping_add(3) & 0xffff);
+                    self.cpu_stack.push_call(SnesCallFrame {
+                        kind: SnesCallKind::Call,
+                        call_pc: fetch.pc,
+                        target_pc: next_pc,
+                        return_pc,
+                        caller_sp: fetch.caller_sp,
+                        entry_sp: regs.s,
+                        at: at.edge,
+                    });
+                }
+                0x22 => {
+                    let return_pc = (fetch.pc & 0xff_0000) | (fetch.pc.wrapping_add(4) & 0xffff);
+                    self.cpu_stack.push_call(SnesCallFrame {
+                        kind: SnesCallKind::LongCall,
+                        call_pc: fetch.pc,
+                        target_pc: next_pc,
+                        return_pc,
+                        caller_sp: fetch.caller_sp,
+                        entry_sp: regs.s,
+                        at: at.edge,
+                    });
+                }
+                0x00 | 0x02 => {
+                    let return_pc = (fetch.pc & 0xff_0000) | (fetch.pc.wrapping_add(2) & 0xffff);
+                    self.cpu_stack.push_call(SnesCallFrame {
+                        kind: SnesCallKind::SoftwareInterrupt(fetch.opcode),
+                        call_pc: fetch.pc,
+                        target_pc: next_pc,
+                        return_pc,
+                        caller_sp: fetch.caller_sp,
+                        entry_sp: regs.s,
+                        at: at.edge,
+                    });
+                }
+                0x40 | 0x60 | 0x6b => {
+                    self.cpu_stack
+                        .pop_return(at.edge, next_pc, regs.s, fetch.emulation);
+                }
+                _ => {}
+            }
+        }
+        match self.step.map(|step| step.kind) {
+            Some(StepKind::Over {
+                master: CPU,
+                return_pc,
+                caller_sp,
+            }) => next_pc == return_pc && regs.s == caller_sp,
+            Some(StepKind::Out {
+                master: CPU,
+                caller_sp,
+                emulation,
+            }) => {
+                fetched.is_some_and(|fetch| matches!(fetch.opcode, 0x40 | 0x60 | 0x6b))
+                    && stack_above_cpu(caller_sp, regs.s, emulation)
+            }
+            _ => false,
+        }
+    }
+
+    fn cpu_interrupt(
+        &mut self,
+        at: Time,
+        vector: u16,
+        handler_pc: u32,
+        regs: CpuRegisters,
+    ) -> bool {
+        let origin = self.cpu_pending_hw_irq.take();
+        *self.cpu_pending_fetch = None;
+        if vector == 0xfffc {
+            if self.call_stack_enabled {
+                self.cpu_stack.clear();
+            }
+            return matches!(self.step.map(|step| step.kind), Some(StepKind::Into(CPU)));
+        }
+        if self.call_stack_enabled {
+            let (call_pc, caller_sp) = origin.unwrap_or((handler_pc, regs.s));
+            self.cpu_stack.push_call(SnesCallFrame {
+                kind: SnesCallKind::HardwareInterrupt(vector.to_le_bytes()[0]),
+                call_pc,
+                target_pc: handler_pc,
+                return_pc: call_pc,
+                caller_sp,
+                entry_sp: regs.s,
+                at: at.edge,
+            });
+        }
+        matches!(self.step.map(|step| step.kind), Some(StepKind::Into(CPU)))
+    }
+
+    fn cpu_wake(&mut self, _at: Time, _next_pc: u32, _regs: CpuRegisters) -> bool {
+        matches!(self.step.map(|step| step.kind), Some(StepKind::Into(CPU)))
+    }
+
+    fn apu_access(
+        &mut self,
+        _at: Time,
+        cycle: SpcCycle,
+        role: SpcCycleRole,
+        ipl_enabled: bool,
+        pre_regs: SpcRegisters,
+    ) -> bool {
+        if let Some(cdl) = self.cdl.as_deref_mut() {
+            cdl.record_spc_cycle(cycle, role, ipl_enabled);
+        }
+        if role == SpcCycleRole::OpcodeFetch
+            && let SpcCycle::Read(pc, opcode) = cycle
+        {
+            *self.smp_pending_fetch = Some(SpcFetch {
+                pc,
+                opcode,
+                caller_sp: pre_regs.sp,
+            });
+        }
+        self.has_smp_data_watch
+            && self
+                .rules
+                .values()
+                .any(|rule| smp_watch_matches(rule, cycle, role))
+    }
+
+    fn apu_retired(&mut self, at: Time, regs: SpcRegisters, _halted: Option<SpcHalt>) -> bool {
+        let fetched = self.smp_pending_fetch.take();
+        if self.call_stack_enabled
+            && let Some(fetch) = fetched
+        {
+            let call = if fetch.opcode == 0x3f {
+                Some((SnesCallKind::Call, 3u16))
+            } else if fetch.opcode == 0x4f {
+                Some((SnesCallKind::PageCall, 2u16))
+            } else if fetch.opcode & 0x0f == 0x01 {
+                Some((SnesCallKind::TableCall(fetch.opcode >> 4), 1u16))
+            } else if fetch.opcode == 0x0f {
+                Some((SnesCallKind::SoftwareInterrupt(0x0f), 1u16))
+            } else {
+                None
+            };
+            if let Some((kind, len)) = call {
+                self.smp_stack.push_call(SnesCallFrame {
+                    kind,
+                    call_pc: u32::from(fetch.pc),
+                    target_pc: u32::from(regs.pc),
+                    return_pc: u32::from(fetch.pc.wrapping_add(len)),
+                    caller_sp: u16::from(fetch.caller_sp),
+                    entry_sp: u16::from(regs.sp),
+                    at: at.edge,
+                });
+            } else if matches!(fetch.opcode, 0x6f | 0x7f) {
+                self.smp_stack
+                    .pop_return(at.edge, u32::from(regs.pc), u16::from(regs.sp), false);
+            }
+        }
+        match self.step.map(|step| step.kind) {
+            Some(StepKind::Over {
+                master: SMP,
+                return_pc,
+                caller_sp,
+            }) => u32::from(regs.pc) == return_pc && u16::from(regs.sp) == caller_sp,
+            Some(StepKind::Out {
+                master: SMP,
+                caller_sp,
+                ..
+            }) => {
+                fetched.is_some_and(|fetch| matches!(fetch.opcode, 0x6f | 0x7f))
+                    && stack_above_spc(caller_sp.to_le_bytes()[0], regs.sp)
+            }
+            _ => false,
+        }
+    }
+
+    fn apu_reset(&mut self, _at: Time) {
+        *self.smp_pending_fetch = None;
+        if self.call_stack_enabled {
+            self.smp_stack.clear();
+        }
+    }
+}
+
+fn cpu_watch_matches(rule: &Rule, event: &ProbeEvent) -> bool {
+    if rule.source != CPU {
+        return false;
+    }
     if let RuleSelector::Access {
         addresses,
-        kind,
+        kind: kind @ (AccessKind::Read | AccessKind::Write),
         value,
         ..
     } = &rule.selector
     {
         matches_access(event, addresses, *kind == AccessKind::Write, *value)
+    } else {
+        false
+    }
+}
+
+fn smp_watch_matches(rule: &Rule, cycle: SpcCycle, role: SpcCycleRole) -> bool {
+    if rule.source != SMP {
+        return false;
+    }
+    if let RuleSelector::Access {
+        addresses,
+        kind: kind @ (AccessKind::Read | AccessKind::Write),
+        value,
+        ..
+    } = &rule.selector
+    {
+        matches_spc_access(cycle, role, addresses, *kind == AccessKind::Write, *value)
     } else {
         false
     }
@@ -333,6 +979,17 @@ fn memory(space: AddressSpace) -> Option<Memory> {
 }
 
 impl Probe for SnesDebugSession {
+    fn call_history(&self, master: SourceId) -> Option<CallHistory> {
+        if !self.call_stack_enabled {
+            return None;
+        }
+        match master {
+            CPU => Some(self.cpu_stack.history()),
+            SMP => Some(self.smp_stack.history()),
+            _ => None,
+        }
+    }
+
     fn cpus(&self) -> &[DebugCpu] {
         const CPUS: [DebugCpu; 2] = [
             DebugCpu {
@@ -370,7 +1027,10 @@ impl Probe for SnesDebugSession {
     }
 
     fn editable_spaces(&self) -> Vec<AddressSpace> {
-        Vec::new()
+        [WRAM, SRAM, ARAM]
+            .into_iter()
+            .filter(|&space| self.memory_len(space).is_some_and(|len| len != 0))
+            .collect()
     }
 
     fn memory_len(&self, space: AddressSpace) -> Option<u64> {
@@ -397,7 +1057,9 @@ impl Probe for SnesDebugSession {
             SMP => u32::from(self.system.snes_spc_pc()),
             _ => return Err(DebugError::InvalidTarget),
         };
-        let row = decode_source(&self.system, master, pc).ok_or(DebugError::Unavailable)?;
+        let row = self
+            .decode_source(master, pc)
+            .ok_or(DebugError::Unavailable)?;
         Ok(Location {
             pc,
             bytes: row.bytes,
@@ -417,8 +1079,9 @@ impl Probe for SnesDebugSession {
         }
         (0..rows)
             .map(|_| {
-                let row =
-                    decode_source(&self.system, master, pc).ok_or(DebugError::InvalidTarget)?;
+                let row = self
+                    .decode_source(master, pc)
+                    .ok_or(DebugError::InvalidTarget)?;
                 pc = row.next;
                 Ok(ListingLine {
                     pc: row.pc,
@@ -435,7 +1098,7 @@ impl Probe for SnesDebugSession {
         match master {
             CPU => self
                 .system
-                .snes_disassemble_bytes(pc, bytes)
+                .snes_disassemble_bytes_with_flags(pc, bytes, self.effective_width_flags(pc))
                 .map(|op| op.to_string()),
             SMP => self
                 .system
@@ -524,31 +1187,21 @@ impl Probe for SnesDebugSession {
     }
 
     fn set_rule(&mut self, rule: Rule) -> Result<RuleId, DebugError> {
-        if !matches!(rule.source, CPU | SMP) {
-            return Err(DebugError::InvalidTarget);
-        }
-        match &rule.selector {
-            RuleSelector::Instruction { pc }
-                if *pc <= 0xff_ffff && (rule.source == CPU || u16::try_from(*pc).is_ok()) => {}
-            RuleSelector::Access {
-                space: AccessSpace::Architectural(LOGICAL),
-                addresses,
-                kind,
-                lanes: 1,
-                phase: AccessPhase::Post,
-                value,
-                status: None,
-                action: RuleAction::Stop,
-            } if rule.source == CPU
-                && !addresses.is_empty()
-                && *addresses.end() <= 0xff_ffff
-                && matches!(kind, AccessKind::Read | AccessKind::Write)
-                && value.is_none_or(|value| value <= 0xff) => {}
-            _ => return Err(DebugError::Unsupported),
-        }
+        Self::validate_rule(&rule)?;
         let id = self.allocate()?;
         self.rules.insert(id, rule);
         Ok(id)
+    }
+
+    fn replace_rule(&mut self, id: RuleId, rule: Rule) -> Result<RuleId, DebugError> {
+        Self::validate_rule(&rule)?;
+        if !self.rules.contains_key(&id) {
+            return Err(DebugError::UnknownRule);
+        }
+        let fresh = self.allocate()?;
+        let _ = self.rules.remove(&id);
+        self.rules.insert(fresh, rule);
+        Ok(fresh)
     }
 
     fn clear_rule(&mut self, id: RuleId) -> Result<(), DebugError> {
@@ -569,28 +1222,209 @@ impl Probe for SnesDebugSession {
     }
 
     fn armed(&self) -> bool {
-        self.step.is_some() || !self.rules.is_empty()
+        self.is_observing()
     }
 
     fn step(&mut self, unit: StepUnit) -> Result<RuleId, DebugError> {
-        let step = match unit {
+        let kind = match unit {
             StepUnit::Instruction { master } if matches!(master, CPU | SMP) => {
-                Step::Instruction(master)
+                StepKind::Into(master)
             }
-            StepUnit::RunTo { master: CPU, pc } if pc <= 0xff_ffff => Step::At(CPU, pc),
-            StepUnit::RunTo { master: SMP, pc } if u16::try_from(pc).is_ok() => Step::At(SMP, pc),
-            _ => return Err(DebugError::Unsupported),
+            StepUnit::RunTo { master: CPU, pc } if pc <= 0xff_ffff => StepKind::RunTo(CPU, pc),
+            StepUnit::RunTo { master: SMP, pc } if u16::try_from(pc).is_ok() => {
+                StepKind::RunTo(SMP, pc)
+            }
+            StepUnit::Over { master: CPU } => {
+                if self.system.snes_at_instruction_start()
+                    && self.system.snes_dormant() == CpuDormant::Running
+                {
+                    let pc = self.system.snes_pc();
+                    if let Some((instr, _)) = self.system.snes_disassemble(pc)
+                        && (instr.is_call() || instr.is_software_interrupt())
+                    {
+                        let return_pc = (pc & 0xff_0000)
+                            | (pc.wrapping_add(u32::from(instr.byte_len())) & 0xffff);
+                        StepKind::Over {
+                            master: CPU,
+                            return_pc,
+                            caller_sp: self.system.snes_registers().s,
+                        }
+                    } else {
+                        StepKind::Into(CPU)
+                    }
+                } else {
+                    StepKind::Into(CPU)
+                }
+            }
+            StepUnit::Over { master: SMP } => {
+                if self.system.snes_spc_at_instruction_start()
+                    && self.system.snes_spc_halted().is_none()
+                {
+                    let pc = self.system.snes_spc_pc();
+                    let opcode = self.system.snes_spc_peek(pc);
+                    if spc_disassemble::is_call(opcode)
+                        || spc_disassemble::is_software_interrupt(opcode)
+                    {
+                        let len = spc_disassemble::instruction_len(opcode);
+                        StepKind::Over {
+                            master: SMP,
+                            return_pc: u32::from(pc.wrapping_add(u16::from(len))),
+                            caller_sp: u16::from(self.system.snes_spc_registers().sp),
+                        }
+                    } else {
+                        StepKind::Into(SMP)
+                    }
+                } else {
+                    StepKind::Into(SMP)
+                }
+            }
+            StepUnit::Out { master: CPU } => {
+                let regs = self.system.snes_registers();
+                StepKind::Out {
+                    master: CPU,
+                    caller_sp: regs.s,
+                    emulation: regs.e,
+                }
+            }
+            StepUnit::Out { master: SMP } => StepKind::Out {
+                master: SMP,
+                caller_sp: u16::from(self.system.snes_spc_registers().sp),
+                emulation: false,
+            },
+            StepUnit::Instruction { .. }
+            | StepUnit::RunTo { .. }
+            | StepUnit::Over { .. }
+            | StepUnit::Out { .. } => return Err(DebugError::InvalidTarget),
+            StepUnit::Line | StepUnit::Field | StepUnit::Beam(_) | StepUnit::Source { .. } => {
+                return Err(DebugError::Unsupported);
+            }
         };
         let id = self.allocate()?;
-        self.step = Some((id, step));
+        self.step = Some((id, Step { unit, kind }));
         Ok(id)
     }
 
     fn pause(&mut self) -> Result<Time, DebugError> {
+        self.step = None;
         Ok(self.system.cut())
     }
 
     fn last_writer(&self, _: AddressSpace, _: u64) -> Result<LastWriter, DebugError> {
         Err(DebugError::Unsupported)
+    }
+
+    fn write(
+        &mut self,
+        space: AddressSpace,
+        address: u64,
+        lanes: u8,
+        value: u64,
+        at: Time,
+    ) -> Result<(), DebugError> {
+        self.gdb_write(space, address, lanes, value, at)
+    }
+
+    fn write_bytes(
+        &mut self,
+        space: AddressSpace,
+        address: u64,
+        bytes: &[u8],
+        at: Time,
+    ) -> Result<(), DebugError> {
+        self.gdb_write_bytes(space, address, bytes, at)
+    }
+
+    fn edit_memory(
+        &mut self,
+        space: AddressSpace,
+        address: u64,
+        bytes: &[u8],
+    ) -> Result<(), DebugError> {
+        self.edit_memory_with_origin(space, address, bytes, MutationOrigin::UserEdit)
+    }
+
+    fn undo_mutation(&mut self) -> Result<(), DebugError> {
+        self.undo_or_redo(true)
+    }
+
+    fn redo_mutation(&mut self) -> Result<(), DebugError> {
+        self.undo_or_redo(false)
+    }
+
+    fn mutation_transcript(&self) -> Option<TranscriptView> {
+        Some(
+            self.mutations
+                .view(self.system.cut(), self.system.snes_debug_epoch()),
+        )
+    }
+
+    fn poke_registers(&mut self, pokes: &[RegisterPoke]) -> Result<(), DebugError> {
+        let _ = self.poke_registers_with_origin(
+            pokes,
+            MutationOrigin::RegisterPoke,
+            EntryKind::Normal,
+        )?;
+        Ok(())
+    }
+
+    fn trace_cpus(&self) -> TraceCpuMask {
+        CPU_MASK.union(SMP_MASK)
+    }
+
+    fn cdl_config(&self) -> Option<CdlConfig> {
+        self.cdl.as_ref().map(SnesCdl::config)
+    }
+
+    fn set_cdl_logging(&mut self, config: Option<CdlConfig>) -> Result<(), DebugError> {
+        match config {
+            None => {
+                if let Some(cdl) = self.cdl.take() {
+                    self.cdl_epoch = cdl.epoch().wrapping_add(1);
+                }
+            }
+            Some(config) if !SnesCdl::valid(config) => return Err(DebugError::InvalidTarget),
+            Some(config) => {
+                let rom_len = self.system.snes_memory(Memory::Rom).len();
+                let sram_len = self.system.snes_memory(Memory::Sram).len();
+                if let Some(cdl) = &mut self.cdl {
+                    let next_epoch = cdl.epoch().wrapping_add(1);
+                    if cdl.reconfigure(config, rom_len, sram_len, next_epoch) {
+                        self.cdl_epoch = next_epoch;
+                    }
+                } else {
+                    self.cdl = Some(SnesCdl::new(config, rom_len, sram_len, self.cdl_epoch));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn cdl_read(
+        &self,
+        space: AddressSpace,
+        offset: u64,
+        len: usize,
+    ) -> Result<Vec<CdlFlags>, DebugError> {
+        self.cdl
+            .as_ref()
+            .ok_or(DebugError::Unavailable)?
+            .read(space, offset, len)
+    }
+
+    fn cdl_summary(&self) -> Result<CdlSummary, DebugError> {
+        Ok(self.cdl.as_ref().map_or_else(
+            || CdlSummary {
+                epoch: self.cdl_epoch,
+                ..CdlSummary::default()
+            },
+            SnesCdl::summary,
+        ))
+    }
+
+    fn clear_cdl(&mut self) -> Result<(), DebugError> {
+        let cdl = self.cdl.as_mut().ok_or(DebugError::Unavailable)?;
+        self.cdl_epoch = cdl.epoch().wrapping_add(1);
+        cdl.clear(self.cdl_epoch);
+        Ok(())
     }
 }
