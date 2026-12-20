@@ -15,8 +15,8 @@ use top_music::{
     midi::{ExportOptions as MidiExportOptions, ImportOptions},
     patch::{PatchFormat, Y12Metadata},
     render::{
-        Channel, LynxChannel, MdChannel, NeoGeoChannel, NgcdChannel, Options, OutputSource, RATE,
-        Renderer, SmsChannel, TiaChannel, resample_44100, wav,
+        Channel, GbChannel, LynxChannel, MdChannel, NeoGeoChannel, NgcdChannel, Options,
+        OutputSource, RATE, Renderer, SmsChannel, TiaChannel, resample_44100, wav,
     },
     rom, vgm, xgm,
 };
@@ -34,8 +34,8 @@ const USAGE: &str = "Usage:
   top-music export <song.topsong> --echo DIR [--subsong N] [--echo-pcm-rate HZ]
                    (DIR must not exist)
   top-music import-midi <in.mid> -o out.topsong
-                   [--target md|sms|gg|sg1000|sms-fm|sms-fm-rhythm|ngcd|neogeo|a2600|ngp|lynx]
-                   [--profile ntsc|pal|sms-ntsc|sms-pal|sms-fm-ntsc|gg-ntsc|sg-ntsc|ngcd-v1|neogeo-mvs-v1|neogeo-aes-v1|a2600-ntsc|a2600-pal|ngp-v1|lynx1-v1|lynx2-v1]
+                   [--target md|sms|gg|sg1000|sms-fm|sms-fm-rhythm|ngcd|neogeo|a2600|ngp|lynx|gb]
+                   [--profile ntsc|pal|sms-ntsc|sms-pal|sms-fm-ntsc|gg-ntsc|sg-ntsc|ngcd-v1|neogeo-mvs-v1|neogeo-aes-v1|a2600-ntsc|a2600-pal|ngp-v1|lynx1-v1|lynx2-v1|gb-dmg-v1|gb-cgb-v1]
                    [--speed N] [--rows N]
   top-music patch export <song.topsong> --instrument ID -o out.(tfi|vgi|eif|y12)
                    [--name S] [--dumper S] [--game S]
@@ -145,6 +145,14 @@ fn stems_for(song: &Song) -> Vec<(&'static str, Channel)> {
             ("aud1", Channel::Lynx(LynxChannel::Aud1)),
             ("aud2", Channel::Lynx(LynxChannel::Aud2)),
             ("aud3", Channel::Lynx(LynxChannel::Aud3)),
+        ];
+    }
+    if target == System::Gb {
+        return vec![
+            ("pulse1", Channel::Gb(GbChannel::Pulse1)),
+            ("pulse2", Channel::Gb(GbChannel::Pulse2)),
+            ("wave", Channel::Gb(GbChannel::Wave)),
+            ("noise", Channel::Gb(GbChannel::Noise)),
         ];
     }
     let mut stems = ["psg1", "psg2", "psg3", "noise"]
@@ -479,9 +487,11 @@ fn parse_system(value: &OsStr) -> Result<System, String> {
         Ok(System::Ngp)
     } else if value == "lynx" {
         Ok(System::Lynx)
+    } else if value == "gb" {
+        Ok(System::Gb)
     } else {
         Err(format!(
-            "invalid --target value: {} (expected md|sms|gg|sg1000|sms-fm|sms-fm-rhythm|ngcd|neogeo|a2600|ngp|lynx)",
+            "invalid --target value: {} (expected md|sms|gg|sg1000|sms-fm|sms-fm-rhythm|ngcd|neogeo|a2600|ngp|lynx|gb)",
             value.to_string_lossy()
         ))
     }
@@ -518,10 +528,14 @@ fn parse_profile(value: &OsStr) -> Result<RenderProfile, String> {
         Ok(RenderProfile::Lynx1V1)
     } else if value == "lynx2-v1" {
         Ok(RenderProfile::Lynx2V1)
+    } else if value == "gb-dmg-v1" {
+        Ok(RenderProfile::GbDmg)
+    } else if value == "gb-cgb-v1" {
+        Ok(RenderProfile::GbCgb)
     } else {
         Err(format!(
             "invalid --profile value: {} (expected \
-             ntsc|pal|sms-ntsc|sms-pal|sms-fm-ntsc|gg-ntsc|sg-ntsc|ngcd-v1|neogeo-mvs-v1|neogeo-aes-v1|a2600-ntsc|a2600-pal|ngp-v1|lynx1-v1|lynx2-v1)",
+             ntsc|pal|sms-ntsc|sms-pal|sms-fm-ntsc|gg-ntsc|sg-ntsc|ngcd-v1|neogeo-mvs-v1|neogeo-aes-v1|a2600-ntsc|a2600-pal|ngp-v1|lynx1-v1|lynx2-v1|gb-dmg-v1|gb-cgb-v1)",
             value.to_string_lossy()
         ))
     }
@@ -539,6 +553,7 @@ fn default_profile(target: System) -> RenderProfile {
         System::A2600 => RenderProfile::A2600Ntsc,
         System::Ngp => RenderProfile::NgpV1,
         System::Lynx => RenderProfile::Lynx2V1,
+        System::Gb => RenderProfile::GbDmg,
     }
 }
 
@@ -856,6 +871,26 @@ fn check(song: &Song) -> ExitCode {
                 Ok(compiled) => {
                     let peak = compiled.fields.iter().map(Vec::len).max().unwrap_or(0);
                     let capacity = compiler::lynx::MAX_WRITES;
+                    println!("subsong {index}");
+                    println!("  budget: {peak}/{capacity} peak sound strobes per field");
+                    println!("  conflicts: none");
+                    match compiled.loop_field {
+                        Some(field) => println!("  loop point: field {field}"),
+                        None => println!("  loop point: none"),
+                    }
+                }
+                Err(error) => {
+                    eprintln!("subsong {index}: {error}");
+                    status = ExitCode::FAILURE;
+                }
+            }
+            continue;
+        }
+        if song.target == System::Gb {
+            match compiler::gb::compile(song, index, compiler::Options::default()) {
+                Ok(compiled) => {
+                    let peak = compiled.fields.iter().map(Vec::len).max().unwrap_or(0);
+                    let capacity = compiler::gb::MAX_WRITES;
                     println!("subsong {index}");
                     println!("  budget: {peak}/{capacity} peak sound strobes per field");
                     println!("  conflicts: none");

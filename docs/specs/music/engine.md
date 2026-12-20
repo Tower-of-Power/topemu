@@ -139,6 +139,44 @@ The rig is [`NgpRig`](../../../crates/top-sound-rig/src/ngp.rs), wrapping
 48 kHz headphone stereo projection. Per-voice stems are not part of this
 cut.
 
+### Game Boy
+
+The Game Boy target (`target = "gb"`) uses the `16,777,216 Hz` (`2^24 Hz`)
+scheduler grid (`top_sound_rig::gb::TICKS_PER_SECOND`, ADR-0025 §2) and
+two profiles: `gb-dmg-v1` (`Variant::Dmg`) and `gb-cgb-v1`
+(`Variant::CgbE`). One nominal VBlank driver field is `280,896` ticks
+(`~59.7275 Hz`, 35,112 APU ticks). Up to 64 register writes per field land
+at `FIRST_TICK = 512` and `SLOT_TICKS = 256` (exact multiples of 8 ticks).
+The four columns are Pulse 1, Pulse 2, Wave and Noise, using `gb`
+instruments with a 0–15 volume range.
+
+- **Pulse 1 and Pulse 2 (`$FF10–$FF19`):** 11-bit period
+  `f = 131,072 / (2048 - X) Hz`, duty `0..=3` (`NRx1[7:6]`), hardware
+  envelope (`NRx2`), optional 6-bit length (`NRx1[5:0]`, `NRx4.6`), and
+  CH1 hardware frequency sweep (`NR10`). Effect `20xx` (`0..=3`) or the
+  `noise` macro overrides duty.
+- **Wave (`$FF1A–$FF1E`, `$FF30–$FF3F`):** 11-bit period
+  `f = 65,536 / (2048 - X) Hz`, 16-byte (32×4-bit nibble) Wave RAM, 2-bit
+  output level (`NR32[6:5]` mapped from volume 0 / 1–4 / 5–10 / 11–15),
+  and optional 8-bit length (`NR31`). Before writing changed Wave RAM
+  bytes or retriggering CH3, the compiler disables `NR30` (`$00`) so
+  DMG/MGB hardware never drops writes or triggers Wave RAM corruption.
+- **Noise (`$FF20–$FF23`):** `NR43` clock shift `S` (`0..=13`, never
+  entering frozen `14`/`15`), LFSR width (`0` = 15-bit, `1` = 7-bit) and
+  divisor code `R` (`0..=7`), targeting `524,288 / (d * 2^S) ≈ 127 * f` so
+  7-bit metallic mode tracks musical pitch. Effect `20xy` sets optional
+  divisor override `x` (`0` = auto, `1..=7` = fixed) and width `y`
+  (`0..=1`).
+- **Global controls:** effect `21xx` (`0..=3`) routes each channel into
+  `NR51` (bit 0 right, bit 1 left, default 3); effect `22xy` (`x, y` in
+  `0..=7`) updates `NR50` master left/right volume (default `$77`).
+
+The shared rig is [`GbRig`](../../../crates/top-sound-rig/src/gb.rs),
+wrapping `top_gb_apu::Apu` on the exact `131,072 / 375` integer-rational
+48 kHz grid with 512 Hz DIV-APU edges, the pinned Q24 DMG DC-blocking HPF
+(`POLE = 16_715_755`), and 4-stem solo (`Pulse1`, `Pulse2`, `Wave`,
+`Noise`). Both offline rendering and live desktop preview use `GbRig`.
+
 ## Desktop playback
 
 A playback generation has an immutable EventLog, a board clock and

@@ -15,6 +15,7 @@ extern crate alloc;
 
 pub mod a2600;
 pub mod expansion;
+pub mod gb;
 pub mod lynx;
 pub mod neogeo;
 pub mod ngcd;
@@ -377,6 +378,7 @@ pub enum BoardRig<
     P = EventLog<ngp::NgpWrite>,
     C = EventLog<neogeo::NeoGeoWrite>,
     L = EventLog<lynx::LynxWrite>,
+    G = EventLog<gb::GbWrite>,
 > {
     Md(Box<SoundRig<M>>),
     Sms(Box<sms::SmsRig<S>>),
@@ -385,6 +387,7 @@ pub enum BoardRig<
     Ngp(Box<ngp::NgpRig<P>>),
     NeoGeo(Box<neogeo::NeoGeoRig<C>>),
     Lynx(Box<lynx::LynxRig<L>>),
+    Gb(Box<gb::GbRig<G>>),
 }
 
 impl<
@@ -395,7 +398,8 @@ impl<
     P: Borrow<EventLog<ngp::NgpWrite>>,
     C: Borrow<EventLog<neogeo::NeoGeoWrite>>,
     L: Borrow<EventLog<lynx::LynxWrite>>,
-> BoardRig<M, S, N, T, P, C, L>
+    G: Borrow<EventLog<gb::GbWrite>>,
+> BoardRig<M, S, N, T, P, C, L, G>
 {
     /// Replay a half-open source window on the current board.
     ///
@@ -410,6 +414,7 @@ impl<
             Self::Ngp(rig) => rig.replay_window(ticks, emit),
             Self::NeoGeo(rig) => rig.replay_window(ticks, emit),
             Self::Lynx(rig) => rig.replay_window(ticks, emit),
+            Self::Gb(rig) => rig.replay_window(ticks, emit),
         }
     }
 
@@ -426,6 +431,7 @@ impl<
             Self::Ngp(rig) => rig.render_tail(ticks, emit),
             Self::NeoGeo(rig) => rig.render_tail(ticks, emit),
             Self::Lynx(rig) => rig.render_tail(ticks, emit),
+            Self::Gb(rig) => rig.render_tail(ticks, emit),
         }
     }
 }

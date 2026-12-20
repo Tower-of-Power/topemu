@@ -768,6 +768,52 @@ fn atari_lynx_blank_project_validates_and_auditions() {
 }
 
 #[test]
+fn game_boy_blank_project_validates_and_auditions_on_its_four_channels() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut music = Music::new(dir.path().join("backup"));
+    for profile in [RenderProfile::GbDmg, RenderProfile::GbCgb] {
+        music.finish_replace(
+            Replace::New(System::Gb, profile, Expansion::None),
+            Instant::now(),
+        );
+        assert_eq!(music.song().target, System::Gb);
+        assert_eq!(music.song().render_profile, profile);
+        assert_eq!(
+            music.song().channel_names(),
+            ["Pulse 1", "Pulse 2", "Wave", "Noise"]
+        );
+        assert_eq!(music.song().instruments.len(), 3);
+        assert!(
+            music
+                .song()
+                .instruments
+                .values()
+                .all(|instrument| matches!(instrument, Instrument::Gb(_)))
+        );
+        assert!(matches!(
+            music.song().instruments.get(&Id(1)),
+            Some(Instrument::Gb(gb)) if gb.wave.is_some()
+        ));
+        format::validate_song(music.song()).unwrap();
+        compiler::gb::compile(music.song(), 0, compiler::Options::default()).unwrap();
+
+        let _ = music.take_actions();
+        music.instrument = Some(Id(0));
+        music.note(Note::Pitch(57), true, Instant::now());
+        assert_eq!(
+            music.take_actions(),
+            vec![Action::Audition(Note::Pitch(57), 0, Id(0))]
+        );
+        for ch in 0..4 {
+            let inst = Id(u8::try_from(ch.min(2)).unwrap());
+            let preview = music.audition(Note::Pitch(57), ch, inst).unwrap();
+            compiler::gb::compile(&preview, 0, compiler::Options::default()).unwrap();
+        }
+        assert!(music.audition(Note::Pitch(57), 4, Id(0)).is_none());
+    }
+}
+
+#[test]
 fn eight_bit_layouts_play_from_their_outer_channels() {
     let dir = tempfile::tempdir().unwrap();
     let mut music = Music::new(dir.path().join("backup"));

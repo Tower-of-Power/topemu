@@ -335,6 +335,13 @@ fn migrate(version: i64, value: &mut toml::Value) -> Result<i64, Error> {
             "Atari Lynx requires schema 8",
         )?;
     }
+    if version < 9 {
+        require(
+            value.get("target").and_then(toml::Value::as_str) != Some("gb"),
+            "target",
+            "Game Boy requires schema 9",
+        )?;
+    }
     value["version"] = toml::Value::Integer(version + 1);
     Ok(version + 1)
 }
@@ -527,28 +534,16 @@ fn validate_instrument(
             )?;
             (false, &lynx.macros, 127, 511)
         }
-        Instrument::Fm(fm) => {
+        Instrument::Gb(gb) => {
             require(
-                fm.algorithm <= 7 && fm.feedback <= 7 && fm.ams <= 3 && fm.fms <= 7,
+                gb.duty <= 3 && gb.volume <= 15 && gb.env_pace <= 7 && gb.sweep <= 0x7F,
                 path,
-                "FM channel field out of range",
+                "Game Boy duty (0–3), volume (0–15), env_pace (0–7) or sweep (0–127) out of range",
             )?;
-            for op in fm.operators {
-                require(
-                    op.detune <= 7
-                        && op.multiplier <= 15
-                        && op.tl <= 127
-                        && op.rate_scale <= 3
-                        && op.attack <= 31
-                        && op.decay <= 31
-                        && op.sustain_rate <= 31
-                        && op.sustain_level <= 15
-                        && op.release <= 15
-                        && op.ssg_eg <= 15,
-                    path,
-                    "FM operator field out of range",
-                )?;
-            }
+            (false, &gb.macros, 15, 15)
+        }
+        Instrument::Fm(fm) => {
+            validate_fm_instrument(fm, path)?;
             (true, &fm.macros, 0, 7)
         }
     };
@@ -569,6 +564,31 @@ fn validate_instrument(
                     .is_none_or(|start| usize::from(start) < lane.values.len()),
             path,
             "macro values or loop out of range",
+        )?;
+    }
+    Ok(())
+}
+
+fn validate_fm_instrument(fm: &crate::FmInstrument, path: fmt::Arguments<'_>) -> Result<(), Error> {
+    require(
+        fm.algorithm <= 7 && fm.feedback <= 7 && fm.ams <= 3 && fm.fms <= 7,
+        path,
+        "FM channel field out of range",
+    )?;
+    for op in fm.operators {
+        require(
+            op.detune <= 7
+                && op.multiplier <= 15
+                && op.tl <= 127
+                && op.rate_scale <= 3
+                && op.attack <= 31
+                && op.decay <= 31
+                && op.sustain_rate <= 31
+                && op.sustain_level <= 15
+                && op.release <= 15
+                && op.ssg_eg <= 15,
+            path,
+            "FM operator field out of range",
         )?;
     }
     Ok(())
@@ -792,6 +812,27 @@ fn valid_effect(effect: Effect, sub: &Subsong, target: System, channel: usize) -
             0xF => value != 0,
             0x20 => channel == 3 && value >> 4 <= 3 && value & 15 <= 1,
             0x21 => channel < 4 && value <= 3,
+            _ => false,
+        };
+    }
+    if target == System::Gb {
+        return match command {
+            9 => sub.grooves.contains_key(&Id(value)),
+            0xB => usize::from(value) < sub.orders.len(),
+            0..=4 | 0xA | 0xD | 0xEC | 0xED => true,
+            0xF => value != 0,
+            0x20 => {
+                if channel < 2 {
+                    value <= 3
+                } else {
+                    // CH4: high nibble 0..=7 sets optional divisor override (0 = auto);
+                    // low nibble is strictly 0 (15-bit) or 1 (7-bit) so undocumented
+                    // bits 1..=3 are rejected even though the compiler reads bit 0.
+                    channel == 3 && value >> 4 <= 7 && value & 15 <= 1
+                }
+            }
+            0x21 => channel < 4 && value <= 3,
+            0x22 => value >> 4 <= 7 && value & 15 <= 7,
             _ => false,
         };
     }

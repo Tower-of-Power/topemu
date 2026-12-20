@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Canonical offline playback through the shared Mega Drive audio front end.
+//! Canonical offline 48 kHz playback through the shared board audio rigs
+//! (Mega Drive, SMS/GG/SG-1000, Neo Geo CD/AES/MVS, Atari 2600 TIA, Neo Geo
+//! Pocket, and Game Boy `top-gb-apu` via `top_sound_rig::gb::GbRig`).
 
 mod resample;
 pub mod wav;
@@ -10,6 +12,7 @@ use crate::{Expansion, RenderProfile, Song, System, compiler};
 use std::fmt;
 use std::num::NonZeroU32;
 pub use top_sound_rig::a2600::TiaChannel;
+pub use top_sound_rig::gb::GbChannel;
 pub use top_sound_rig::lynx::LynxChannel;
 pub use top_sound_rig::neogeo::NeoGeoChannel;
 pub use top_sound_rig::ngcd::NgcdChannel;
@@ -17,6 +20,7 @@ pub use top_sound_rig::sms::{OutputSource, SmsChannel};
 use top_sound_rig::{
     BoardRig, EventLog, SoundRig,
     a2600::{BOOT_LINES, TiaRig, TiaWrite},
+    gb::{self, GbRig, GbVariant, GbWrite},
     lynx::{Board as LynxBoard, LynxRig, LynxWrite},
     neogeo::{Board as NeoGeoBoard, NeoGeoRig, NeoGeoWrite},
     ngcd::{NgcdRig, NgcdWrite},
@@ -89,6 +93,7 @@ enum Events {
     Tia(EventLog<TiaWrite>),
     Ngp(EventLog<NgpWrite>),
     Lynx(EventLog<LynxWrite>, LynxBoard),
+    Gb(EventLog<GbWrite>, GbVariant),
 }
 
 /// Source of one stem on the selected board.
@@ -101,6 +106,7 @@ pub enum Channel {
     NeoGeo(NeoGeoChannel),
     Tia(TiaChannel),
     Lynx(LynxChannel),
+    Gb(GbChannel),
 }
 
 impl Renderer {
@@ -119,7 +125,21 @@ impl Renderer {
             .and_then(|length| loop_start.checked_add(length))
             .ok_or(Error::Length)?;
         let rate = u128::from(RATE);
-        let (frames, tail_ticks) = if song.target == System::Lynx {
+        let (frames, tail_ticks) = if song.target == System::Gb {
+            let base_frames = gb::closed_sample_count(music_end);
+            let total_frames = base_frames
+                .checked_add(options.tail_samples)
+                .ok_or(Error::Length)?;
+            let tail_ticks = if options.tail_samples == 0 {
+                0
+            } else {
+                let tail_end = gb::boundary_tick(total_frames)
+                    .and_then(|tick| tick.checked_add(1))
+                    .ok_or(Error::Length)?;
+                tail_end - music_end
+            };
+            (total_frames, tail_ticks)
+        } else if song.target == System::Lynx {
             // Lynx closes sample `i` at B(i + 1) = floor((i + 1) * 1_000 / 3)
             // strictly before the exclusive cut (ADR-0027 §1.5).
             let base = (u128::from(music_end) * 3)
@@ -132,7 +152,8 @@ impl Renderer {
                 let tail_end = u64::try_from(total * 1_000 / 3 + 1).map_err(|_| Error::Length)?;
                 tail_end - music_end
             };
-            (total, tail_ticks)
+            let frames = u64::try_from(total).map_err(|_| Error::Length)?;
+            (frames, tail_ticks)
         } else {
             // The frame at floor(index * hz / rate) is pending at an exact cut.
             let total =
@@ -143,9 +164,9 @@ impl Renderer {
                 let tail_end = u64::try_from(total * hz / rate).map_err(|_| Error::Length)?;
                 tail_end - music_end
             };
-            (total, tail_ticks)
+            let frames = u64::try_from(total).map_err(|_| Error::Length)?;
+            (frames, tail_ticks)
         };
-        let frames = u64::try_from(frames).map_err(|_| Error::Length)?;
         Ok(Self {
             events,
             profile,
@@ -220,6 +241,7 @@ impl Renderer {
             &EventLog<NgpWrite>,
             &EventLog<NeoGeoWrite>,
             &EventLog<LynxWrite>,
+            &EventLog<GbWrite>,
         >,
         Error,
     > {
@@ -286,6 +308,15 @@ impl Renderer {
                 });
                 BoardRig::Lynx(Box::new(rig))
             }
+            Events::Gb(events, variant) => {
+                let mut rig = GbRig::new(events, *variant);
+                rig.solo(match channel {
+                    Some(Channel::Gb(source)) => Some(source),
+                    Some(_) => return Err(Error::Stem),
+                    None => None,
+                });
+                BoardRig::Gb(Box::new(rig))
+            }
         })
     }
 }
@@ -326,6 +357,13 @@ fn compile_events(song: &Song, subsong: usize) -> Result<(Events, u64, Option<u6
         let compiled = compiler::lynx::compile(song, subsong, opts).map_err(Error::Compile)?;
         let (end, start) = (compiled.end_time(), compiled.loop_time());
         Ok((Events::Lynx(compiled.events, compiled.board), end, start))
+    } else if song.target == System::Gb {
+        let compiled = compiler::gb::compile(song, subsong, opts).map_err(Error::Compile)?;
+        let variant = profile
+            .gb_variant()
+            .ok_or(Error::Compile(compiler::Error::Target))?;
+        let (end, start) = (compiled.end_time(), compiled.loop_time());
+        Ok((Events::Gb(compiled.events, variant), end, start))
     } else {
         let compiled = compiler::sms::compile(song, subsong, opts).map_err(Error::Compile)?;
         let (end, start) = (compiled.end_time(), compiled.loop_time());
