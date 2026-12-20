@@ -72,6 +72,7 @@ pub use lynx::{
 mod lynx_link;
 pub use lynx_link::{
     LynxLinkDigests, LynxLinkLaunchError, LynxLinkMovie, LynxLinkSeatBoot, LynxLinkSession,
+    LynxNetplayError, LynxNetplayInput, LynxNetplayOutcome, LynxNetplaySession, LynxPeerIdentity,
     lynx_link_save_filename,
 };
 pub use persistence::LynxSaveStore;

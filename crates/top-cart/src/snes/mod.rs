@@ -385,6 +385,8 @@
 //!   before construction. Bare `.bs` and `.st` require the named host.
 
 mod bsx;
+mod cx4;
+mod msu1;
 mod nec;
 mod resolve;
 #[cfg(any(feature = "board-exceptions", feature = "identify"))]
@@ -399,6 +401,21 @@ pub use bsx::{
     BsxDirectEntry, BsxDurableFlash, BsxExecutionTarget, BsxPackHeader, BsxPackInput, BsxPackKind,
     BsxPackMapMode, BsxUtcDateTime, STOCK_BROADCAST_TITLES, VerifiedBsxBaseRom,
     classify_bsx_broadcast, parse_bsx_pack_header, verify_bsx_base_rom_with_hasher,
+};
+#[cfg(any(feature = "board-exceptions", feature = "identify"))]
+pub use cx4::verify_cx4_firmware;
+pub use cx4::{
+    CANONICAL_CX4_DATA, CX4_DATA_ROM_BYTES, CX4_DATA_ROM_WORDS, CX4_DUAL_ROM_BYTES, CX4_PRAM_BYTES,
+    CX4_RAM_BYTES, CX4_SINGLE_ROM_MAX_BYTES, Cx4BoardSpec, Cx4FirmwareError, Cx4FirmwareInput,
+    Cx4FirmwareSpec, VerifiedCx4Firmware, pack_data_rom_word, unpack_data_rom_word,
+    verify_cx4_firmware_with_hasher,
+};
+pub use msu1::{
+    MSU1_BYTES_PER_FRAME, MSU1_EMPTY_SHA256, MSU1_MAX_DATA_LEN, MSU1_PCM_HEADER_LEN,
+    MSU1_PCM_MAGIC, MSU1_REVISION, MSU1_SAMPLE_RATE, MSU1_SIGNATURE, Msu1DataDescriptor,
+    Msu1Manifest, Msu1ManifestError, Msu1PcmError, Msu1PcmHeader, Msu1ReadError, Msu1Source,
+    Msu1TrackDescriptor, ResidentMsu1Source, msu1_compatible_mapper, msu1_compatible_nec,
+    parse_msu1_pcm_header,
 };
 #[cfg(any(feature = "board-exceptions", feature = "identify"))]
 pub use nec::verify_nec_firmware;
@@ -487,6 +504,10 @@ pub enum Mapper {
         revision: GsuRevision,
         battery: bool,
     },
+    /// Capcom Cx4 (`HG51B169`) board (`SHVC-1DC0N-01` single-ROM or `SHVC-2DC0N-01` two-ROM).
+    Cx4 {
+        two_rom: bool,
+    },
     /// Satellaview (BS-X) MCC cartridge composition (offline profile).
     Bsx {
         receiver: bool,
@@ -513,6 +534,9 @@ impl Mapper {
                     }
                 };
         }
+        if let Self::Cx4 { .. } = self {
+            return rom > 0 && rom <= 0x20_0000 && sram == 0;
+        }
         let rom_ok = match self {
             Self::Sdd1 => return rom > 0 && rom <= 0x80_0000 && matches!(sram, 0 | 0x2000),
             Self::Spc7110 { .. } => {
@@ -523,7 +547,7 @@ impl Mapper {
             Self::LoRom { .. } | Self::HiRom => rom > 0 && rom <= 0x40_0000,
             Self::Sa1 { .. } => rom > 0 && rom <= 0x80_0000,
             Self::ExHiRom => rom > 0x40_0000 && rom <= 0x80_0000,
-            Self::SuperFx { .. } | Self::Bsx { .. } => false,
+            Self::SuperFx { .. } | Self::Cx4 { .. } | Self::Bsx { .. } => false,
         };
         let maximum_sram = match self {
             Self::LoRom {
@@ -532,12 +556,23 @@ impl Mapper {
             Self::LoRom { .. } | Self::ExHiRom | Self::SharpRtc => 0x8_0000,
             Self::HiRom | Self::Sa1 { .. } => 0x4_0000,
             Self::SuperFx { .. }
+            | Self::Cx4 { .. }
             | Self::Bsx { .. }
             | Self::Sdd1
             | Self::Spc7110 { .. }
             | Self::Obc1 { .. } => 0,
         };
         rom_ok && (sram == 0 || sram.is_power_of_two() && sram <= maximum_sram)
+    }
+
+    /// Decode Cx4 wiring identifiers (`0x30` single-ROM, `0x31` two-ROM).
+    #[must_use]
+    pub const fn from_cx4_identity(tag: u8) -> Option<Self> {
+        match tag {
+            0x30 => Some(Self::Cx4 { two_rom: false }),
+            0x31 => Some(Self::Cx4 { two_rom: true }),
+            _ => None,
+        }
     }
 
     /// Decode BS-X wiring identifiers (`0x60..=0x63`) used by movie and state identities.
@@ -595,6 +630,8 @@ impl Mapper {
             Self::ExHiRom => 5,
             Self::Sa1 { battery: false } => 0x20,
             Self::Sa1 { battery: true } => 0x21,
+            Self::Cx4 { two_rom: false } => 0x30,
+            Self::Cx4 { two_rom: true } => 0x31,
             Self::Sdd1 => 0x50,
             Self::Spc7110 { rtc: false } => 0x51,
             Self::Spc7110 { rtc: true } => 0x52,

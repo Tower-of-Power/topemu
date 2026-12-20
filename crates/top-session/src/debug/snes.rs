@@ -17,10 +17,10 @@ use alloc::{
 use top_core::{
     ProbeEvent, System, Time,
     snes::{
-        BusBeat, CpuCycleKind, CpuCycleProposal, CpuDormant, CpuRegisters, CpuWidthFlags,
-        DebugObserver, DebugRequest, DebugStop as CoreStop, DmaChannel, FaultEvent, Memory, Resume,
-        Snes, SnesAddressMap, SpcCycle, SpcCycleRole, SpcHalt, SpcRegisters, StopOutcome,
-        logical_access, spc_disassemble,
+        BusBeat, CX4_MAX_LOGICAL_PC, CpuCycleKind, CpuCycleProposal, CpuDormant, CpuRegisters,
+        CpuWidthFlags, DebugObserver, DebugRequest, DebugStop as CoreStop, DmaChannel, FaultEvent,
+        Memory, Resume, Snes, SnesAddressMap, SpcCycle, SpcCycleRole, SpcHalt, SpcRegisters,
+        StopOutcome, logical_access, spc_disassemble,
     },
 };
 use top_host_api::{
@@ -32,15 +32,15 @@ use top_host_api::{
     SourceView, StepUnit, StopDetail, StopReason, TraceConfig, TraceCpuMask, TraceEntry,
     TraceLogView, TraceRegisters, TranscriptView, WriterOrigin,
     snes::{
-        ARAM, BSX_FLASH, BSX_PSRAM, CGRAM, CPU, CPU_MASK, DEBUGGER, DSP, GSU, GSU_CACHE,
-        GSU_LOGICAL, GSU_RAM, HDMA_CHANNELS, LOGICAL, MDMA_CHANNELS, NEC_DATA_ROM, NEC_DRAM,
-        NEC_DSP, NEC_PRAM, OAM, PPU_PORTS, ROM, SA1, SA1_BWRAM, SA1_IRAM, SA1_LOGICAL, SA1_MASK,
-        SDSP, SMP, SMP_LOGICAL, SMP_MASK, SRAM, VRAM, WRAM,
+        ARAM, BSX_FLASH, BSX_PSRAM, CGRAM, CPU, CPU_MASK, CX4, CX4_DATA_ROM, CX4_PRAM, CX4_RAM,
+        DEBUGGER, DSP, GSU, GSU_CACHE, GSU_LOGICAL, GSU_RAM, HDMA_CHANNELS, LOGICAL, MDMA_CHANNELS,
+        NEC_DATA_ROM, NEC_DRAM, NEC_DSP, NEC_PRAM, OAM, PPU_PORTS, ROM, SA1, SA1_BWRAM, SA1_IRAM,
+        SA1_LOGICAL, SA1_MASK, SDSP, SMP, SMP_LOGICAL, SMP_MASK, SRAM, VRAM, WRAM,
     },
 };
 use top_probe::snes::{
-    BusObserver, Decoded, decode_nec, decode_sa1, decode_spc, decode_with_flags, matches_access,
-    matches_execute, matches_spc_access,
+    BusObserver, Decoded, decode_cx4, decode_nec, decode_sa1, decode_spc, decode_with_flags,
+    matches_access, matches_execute, matches_spc_access,
 };
 use top_probe::snes_symbols::SnesSymbols;
 
@@ -402,7 +402,9 @@ impl SnesDebugSession {
                 Ok(None)
             }
             StopOutcome::InvalidTarget => Err(DebugError::InvalidTarget),
-            StopOutcome::InvalidResume | StopOutcome::StateError(_) => Err(DebugError::Unavailable),
+            StopOutcome::InvalidResume
+            | StopOutcome::StateError(_)
+            | StopOutcome::MediaFault { .. } => Err(DebugError::Unavailable),
         }
     }
 
@@ -472,6 +474,24 @@ impl SnesDebugSession {
         {
             nec_pcs.push(pc);
         }
+        let mut cx4_pcs: Vec<u32> = self
+            .rules
+            .values()
+            .filter_map(|rule| match rule.selector {
+                RuleSelector::Instruction { pc } if rule.source == CX4 => Some(pc),
+                _ => None,
+            })
+            .collect();
+        if let Some((
+            _,
+            Step {
+                kind: StepKind::RunTo(CX4, pc),
+                ..
+            },
+        )) = self.step
+        {
+            cx4_pcs.push(pc);
+        }
         let has_smp_data_watch = self.rules.values().any(|rule| {
             rule.source == SMP
                 && matches!(
@@ -496,6 +516,10 @@ impl SnesDebugSession {
             nec_step: self
                 .step
                 .is_some_and(|(_, step)| matches!(step.kind, StepKind::Into(NEC_DSP))),
+            cx4_pcs: &cx4_pcs,
+            cx4_step: self
+                .step
+                .is_some_and(|(_, step)| matches!(step.kind, StepKind::Into(CX4))),
             resume: self.resume,
             ..DebugRequest::default()
         };
@@ -642,6 +666,11 @@ impl SnesDebugSession {
                 stop.reasons.nec_pc.map(u32::from),
                 stop.reasons.nec_instruction_retired,
             ),
+            (
+                CX4,
+                stop.reasons.cx4_pc,
+                stop.reasons.cx4_instruction_retired,
+            ),
         ] {
             if let Some(pc) = pc {
                 for (&id, rule) in &self.rules {
@@ -757,6 +786,7 @@ impl SnesDebugSession {
             CPU => decode_with_flags(&self.system, pc, self.effective_width_flags(pc)),
             SMP => decode_spc(&self.system, pc),
             NEC_DSP => decode_nec(&self.system, pc),
+            CX4 => decode_cx4(&self.system, pc),
             SA1 => decode_sa1(&self.system, pc),
             GSU => {
                 let (len, bytes, text) = self.system.snes_gsu_disassemble(pc)?;
@@ -863,6 +893,98 @@ impl SnesDebugSession {
         Ok(())
     }
 
+    fn validate_cx4_rule(&self, rule: &Rule) -> Result<(), DebugError> {
+        if !self.system.snes_has_cx4() {
+            return Err(DebugError::InvalidTarget);
+        }
+        let max_addr = u64::from(CX4_MAX_LOGICAL_PC);
+        match &rule.selector {
+            RuleSelector::Instruction { pc } => {
+                if u64::from(*pc) > max_addr {
+                    return Err(DebugError::InvalidTarget);
+                }
+                Ok(())
+            }
+            RuleSelector::Access {
+                space: AccessSpace::Architectural(CX4_PRAM),
+                addresses,
+                kind: AccessKind::Execute,
+                lanes: 0,
+                phase: AccessPhase::Post,
+                value: None,
+                status: None,
+                action: RuleAction::Stop,
+            } => {
+                if addresses.is_empty() || *addresses.end() > max_addr {
+                    return Err(DebugError::InvalidTarget);
+                }
+                Ok(())
+            }
+            _ => Err(DebugError::Unsupported),
+        }
+    }
+
+    fn cx4_registers(&self) -> Result<Vec<Register>, DebugError> {
+        const GPR_NAMES: [&str; 16] = [
+            "R0", "R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8", "R9", "R10", "R11", "R12", "R13",
+            "R14", "R15",
+        ];
+        let reg = self
+            .system
+            .snes_cx4_registers()
+            .ok_or(DebugError::InvalidTarget)?;
+        let mut out: Vec<Register> = [
+            ("PC", u64::from(reg.pc), 23),
+            ("PB", u64::from(reg.pb), 15),
+            ("P", u64::from(reg.p), 15),
+            ("A", u64::from(reg.a), 24),
+            ("FLAGS", u64::from(reg.flags), 4),
+            ("MULH", u64::from(reg.mul_hi), 24),
+            ("MULL", u64::from(reg.mul_lo), 24),
+            ("MDR", u64::from(reg.mdr), 24),
+            ("ROM", u64::from(reg.rom_latch), 24),
+            ("RAM", u64::from(reg.ram_latch), 24),
+            ("MAR", u64::from(reg.bus_addr), 24),
+            ("DPR", u64::from(reg.ram_dp), 24),
+            ("SP", u64::from(reg.sp), 3),
+            ("STATUS", u64::from(reg.status), 8),
+        ]
+        .into_iter()
+        .map(|(name, value, bits)| Register { name, value, bits })
+        .collect();
+        out.extend(
+            GPR_NAMES
+                .into_iter()
+                .zip(reg.r)
+                .map(|(name, value)| Register {
+                    name,
+                    value: u64::from(value),
+                    bits: 24,
+                }),
+        );
+        Ok(out)
+    }
+
+    fn peek_cx4(
+        &self,
+        space: AddressSpace,
+        address: usize,
+        end: usize,
+        out: &mut [u8],
+    ) -> Result<(), DebugError> {
+        let slice = match space {
+            CX4_PRAM => self.system.snes_cx4_pram(),
+            CX4_RAM => self.system.snes_cx4_ram(),
+            CX4_DATA_ROM => self.system.snes_cx4_data_rom(),
+            _ => None,
+        };
+        let bytes = slice
+            .and_then(|bytes| bytes.get(address..end))
+            .ok_or(DebugError::InvalidTarget)?;
+        out.copy_from_slice(bytes);
+        Ok(())
+    }
+
     fn peek_bsx(
         &self,
         space: AddressSpace,
@@ -881,9 +1003,46 @@ impl SnesDebugSession {
         Ok(())
     }
 
+    fn step_over(&self, master: SourceId) -> StepKind {
+        if master == CPU {
+            if self.system.snes_at_instruction_start()
+                && self.system.snes_dormant() == CpuDormant::Running
+            {
+                let pc = self.system.snes_pc();
+                if let Some((instr, _)) = self.system.snes_disassemble(pc)
+                    && (instr.is_call() || instr.is_software_interrupt())
+                {
+                    let return_pc =
+                        (pc & 0xff_0000) | (pc.wrapping_add(u32::from(instr.byte_len())) & 0xffff);
+                    return StepKind::Over {
+                        master: CPU,
+                        return_pc,
+                        caller_sp: self.system.snes_registers().s,
+                    };
+                }
+            }
+            return StepKind::Into(CPU);
+        }
+        if self.system.snes_spc_at_instruction_start() && self.system.snes_spc_halted().is_none() {
+            let pc = self.system.snes_spc_pc();
+            let opcode = self.system.snes_spc_peek(pc);
+            if spc_disassemble::is_call(opcode) || spc_disassemble::is_software_interrupt(opcode) {
+                let len = spc_disassemble::instruction_len(opcode);
+                return StepKind::Over {
+                    master: SMP,
+                    return_pc: u32::from(pc.wrapping_add(u16::from(len))),
+                    caller_sp: u16::from(self.system.snes_spc_registers().sp),
+                };
+            }
+        }
+        StepKind::Into(SMP)
+    }
     fn validate_rule(&self, rule: &Rule) -> Result<(), DebugError> {
         if rule.source == NEC_DSP {
             return self.validate_nec_rule(rule);
+        }
+        if rule.source == CX4 {
+            return self.validate_cx4_rule(rule);
         }
         if rule.source == GSU {
             if self.system.snes_gsu().is_none() {
@@ -1084,6 +1243,20 @@ impl DebugObserver for SnesObserver<'_> {
                         kind: AccessKind::Execute,
                         ..
                     } if matches_execute(u32::from(pc), addresses)
+                )
+        })
+    }
+
+    fn cx4_execute(&self, pc: u32) -> bool {
+        self.rules.values().any(|rule| {
+            rule.source == CX4
+                && matches!(
+                    &rule.selector,
+                    RuleSelector::Access {
+                        addresses,
+                        kind: AccessKind::Execute,
+                        ..
+                    } if matches_execute(pc, addresses)
                 )
         })
     }
@@ -1583,6 +1756,282 @@ fn memory(space: AddressSpace) -> Option<Memory> {
     }
 }
 
+static SA1_CPUS: [DebugCpu; 3] = [
+    DebugCpu {
+        source: CPU,
+        name: "S-CPU",
+        address_digits: 6,
+        space: LOGICAL,
+        ram_start: 0x7e_0000,
+    },
+    DebugCpu {
+        source: SMP,
+        name: "SPC700",
+        address_digits: 4,
+        space: SMP_LOGICAL,
+        ram_start: 0,
+    },
+    DebugCpu {
+        source: SA1,
+        name: "SA-1",
+        address_digits: 6,
+        space: SA1_LOGICAL,
+        ram_start: 0,
+    },
+];
+
+static NEC_CPUS: [DebugCpu; 3] = [
+    DebugCpu {
+        source: CPU,
+        name: "S-CPU",
+        address_digits: 6,
+        space: LOGICAL,
+        ram_start: 0x7e_0000,
+    },
+    DebugCpu {
+        source: SMP,
+        name: "SPC700",
+        address_digits: 4,
+        space: SMP_LOGICAL,
+        ram_start: 0,
+    },
+    DebugCpu {
+        source: NEC_DSP,
+        name: "NEC DSP",
+        address_digits: 4,
+        space: NEC_PRAM,
+        ram_start: 0,
+    },
+];
+
+static GSU_CPUS: [DebugCpu; 3] = [
+    DebugCpu {
+        source: CPU,
+        name: "S-CPU",
+        address_digits: 6,
+        space: LOGICAL,
+        ram_start: 0x7e_0000,
+    },
+    DebugCpu {
+        source: SMP,
+        name: "SPC700",
+        address_digits: 4,
+        space: SMP_LOGICAL,
+        ram_start: 0,
+    },
+    DebugCpu {
+        source: GSU,
+        name: "Super FX",
+        address_digits: 6,
+        space: GSU_LOGICAL,
+        ram_start: 0x70_0000,
+    },
+];
+
+static CX4_CPUS: [DebugCpu; 3] = [
+    DebugCpu {
+        source: CPU,
+        name: "S-CPU",
+        address_digits: 6,
+        space: LOGICAL,
+        ram_start: 0x7e_0000,
+    },
+    DebugCpu {
+        source: SMP,
+        name: "SPC700",
+        address_digits: 4,
+        space: SMP_LOGICAL,
+        ram_start: 0,
+    },
+    DebugCpu {
+        source: CX4,
+        name: "Cx4",
+        address_digits: 6,
+        space: CX4_PRAM,
+        ram_start: 0,
+    },
+];
+
+const SA1_SOURCES: &[(SourceId, &str)] = &[
+    (CPU, "S-CPU"),
+    (SMP, "SPC700"),
+    (MDMA_CHANNELS[0], "DMA 0"),
+    (MDMA_CHANNELS[1], "DMA 1"),
+    (MDMA_CHANNELS[2], "DMA 2"),
+    (MDMA_CHANNELS[3], "DMA 3"),
+    (MDMA_CHANNELS[4], "DMA 4"),
+    (MDMA_CHANNELS[5], "DMA 5"),
+    (MDMA_CHANNELS[6], "DMA 6"),
+    (MDMA_CHANNELS[7], "DMA 7"),
+    (HDMA_CHANNELS[0], "HDMA 0"),
+    (HDMA_CHANNELS[1], "HDMA 1"),
+    (HDMA_CHANNELS[2], "HDMA 2"),
+    (HDMA_CHANNELS[3], "HDMA 3"),
+    (HDMA_CHANNELS[4], "HDMA 4"),
+    (HDMA_CHANNELS[5], "HDMA 5"),
+    (HDMA_CHANNELS[6], "HDMA 6"),
+    (HDMA_CHANNELS[7], "HDMA 7"),
+    (DEBUGGER, "Debugger"),
+    (SDSP, "S-DSP"),
+    (SA1, "SA-1"),
+];
+
+const NEC_SOURCES: &[(SourceId, &str)] = &[
+    (CPU, "S-CPU"),
+    (SMP, "SPC700"),
+    (MDMA_CHANNELS[0], "DMA 0"),
+    (MDMA_CHANNELS[1], "DMA 1"),
+    (MDMA_CHANNELS[2], "DMA 2"),
+    (MDMA_CHANNELS[3], "DMA 3"),
+    (MDMA_CHANNELS[4], "DMA 4"),
+    (MDMA_CHANNELS[5], "DMA 5"),
+    (MDMA_CHANNELS[6], "DMA 6"),
+    (MDMA_CHANNELS[7], "DMA 7"),
+    (HDMA_CHANNELS[0], "HDMA 0"),
+    (HDMA_CHANNELS[1], "HDMA 1"),
+    (HDMA_CHANNELS[2], "HDMA 2"),
+    (HDMA_CHANNELS[3], "HDMA 3"),
+    (HDMA_CHANNELS[4], "HDMA 4"),
+    (HDMA_CHANNELS[5], "HDMA 5"),
+    (HDMA_CHANNELS[6], "HDMA 6"),
+    (HDMA_CHANNELS[7], "HDMA 7"),
+    (DEBUGGER, "Debugger"),
+    (SDSP, "S-DSP"),
+    (NEC_DSP, "NEC DSP"),
+];
+
+const GSU_SOURCES: &[(SourceId, &str)] = &[
+    (CPU, "S-CPU"),
+    (SMP, "SPC700"),
+    (MDMA_CHANNELS[0], "DMA 0"),
+    (MDMA_CHANNELS[1], "DMA 1"),
+    (MDMA_CHANNELS[2], "DMA 2"),
+    (MDMA_CHANNELS[3], "DMA 3"),
+    (MDMA_CHANNELS[4], "DMA 4"),
+    (MDMA_CHANNELS[5], "DMA 5"),
+    (MDMA_CHANNELS[6], "DMA 6"),
+    (MDMA_CHANNELS[7], "DMA 7"),
+    (HDMA_CHANNELS[0], "HDMA 0"),
+    (HDMA_CHANNELS[1], "HDMA 1"),
+    (HDMA_CHANNELS[2], "HDMA 2"),
+    (HDMA_CHANNELS[3], "HDMA 3"),
+    (HDMA_CHANNELS[4], "HDMA 4"),
+    (HDMA_CHANNELS[5], "HDMA 5"),
+    (HDMA_CHANNELS[6], "HDMA 6"),
+    (HDMA_CHANNELS[7], "HDMA 7"),
+    (DEBUGGER, "Debugger"),
+    (SDSP, "S-DSP"),
+    (GSU, "Super FX"),
+];
+
+const CX4_SOURCES: &[(SourceId, &str)] = &[
+    (CPU, "S-CPU"),
+    (SMP, "SPC700"),
+    (MDMA_CHANNELS[0], "DMA 0"),
+    (MDMA_CHANNELS[1], "DMA 1"),
+    (MDMA_CHANNELS[2], "DMA 2"),
+    (MDMA_CHANNELS[3], "DMA 3"),
+    (MDMA_CHANNELS[4], "DMA 4"),
+    (MDMA_CHANNELS[5], "DMA 5"),
+    (MDMA_CHANNELS[6], "DMA 6"),
+    (MDMA_CHANNELS[7], "DMA 7"),
+    (HDMA_CHANNELS[0], "HDMA 0"),
+    (HDMA_CHANNELS[1], "HDMA 1"),
+    (HDMA_CHANNELS[2], "HDMA 2"),
+    (HDMA_CHANNELS[3], "HDMA 3"),
+    (HDMA_CHANNELS[4], "HDMA 4"),
+    (HDMA_CHANNELS[5], "HDMA 5"),
+    (HDMA_CHANNELS[6], "HDMA 6"),
+    (HDMA_CHANNELS[7], "HDMA 7"),
+    (DEBUGGER, "Debugger"),
+    (SDSP, "S-DSP"),
+    (CX4, "Cx4"),
+];
+
+const SA1_SPACES: &[(AddressSpace, &str)] = &[
+    (LOGICAL, "S-CPU"),
+    (WRAM, "WRAM"),
+    (SRAM, "SRAM"),
+    (ROM, "ROM"),
+    (ARAM, "ARAM (physical)"),
+    (SMP_LOGICAL, "SPC700 (logical)"),
+    (DSP, "S-DSP registers"),
+    (VRAM, "VRAM"),
+    (CGRAM, "CGRAM"),
+    (OAM, "OAM"),
+    (PPU_PORTS, "PPU last write strobes"),
+    (SA1_LOGICAL, "SA-1 (logical)"),
+    (SA1_IRAM, "SA-1 I-RAM"),
+    (SA1_BWRAM, "SA-1 BW-RAM"),
+];
+
+const NEC_SPACES: &[(AddressSpace, &str)] = &[
+    (LOGICAL, "S-CPU"),
+    (WRAM, "WRAM"),
+    (SRAM, "SRAM"),
+    (ROM, "ROM"),
+    (ARAM, "ARAM (physical)"),
+    (SMP_LOGICAL, "SPC700 (logical)"),
+    (DSP, "S-DSP registers"),
+    (VRAM, "VRAM"),
+    (CGRAM, "CGRAM"),
+    (OAM, "OAM"),
+    (PPU_PORTS, "PPU last write strobes"),
+    (NEC_PRAM, "NEC DSP Program ROM"),
+    (NEC_DRAM, "NEC DSP Data RAM"),
+    (NEC_DATA_ROM, "NEC DSP Data ROM"),
+];
+
+const GSU_SPACES: &[(AddressSpace, &str)] = &[
+    (LOGICAL, "S-CPU"),
+    (WRAM, "WRAM"),
+    (SRAM, "SRAM"),
+    (ROM, "ROM"),
+    (ARAM, "ARAM (physical)"),
+    (SMP_LOGICAL, "SPC700 (logical)"),
+    (DSP, "S-DSP registers"),
+    (VRAM, "VRAM"),
+    (CGRAM, "CGRAM"),
+    (OAM, "OAM"),
+    (PPU_PORTS, "PPU last write strobes"),
+    (GSU_LOGICAL, "Super FX (logical)"),
+    (GSU_CACHE, "Super FX instruction cache"),
+    (GSU_RAM, "Super FX Game Pak RAM"),
+];
+
+const CX4_SPACES: &[(AddressSpace, &str)] = &[
+    (LOGICAL, "S-CPU"),
+    (WRAM, "WRAM"),
+    (SRAM, "SRAM"),
+    (ROM, "ROM"),
+    (ARAM, "ARAM (physical)"),
+    (SMP_LOGICAL, "SPC700 (logical)"),
+    (DSP, "S-DSP registers"),
+    (VRAM, "VRAM"),
+    (CGRAM, "CGRAM"),
+    (OAM, "OAM"),
+    (PPU_PORTS, "PPU last write strobes"),
+    (CX4_PRAM, "Cx4 program cache"),
+    (CX4_RAM, "Cx4 shared RAM"),
+    (CX4_DATA_ROM, "Cx4 data ROM"),
+];
+
+const BSX_SPACES: &[(AddressSpace, &str)] = &[
+    (LOGICAL, "S-CPU"),
+    (WRAM, "WRAM"),
+    (SRAM, "SRAM"),
+    (ROM, "ROM"),
+    (ARAM, "ARAM (physical)"),
+    (SMP_LOGICAL, "SPC700 (logical)"),
+    (DSP, "S-DSP registers"),
+    (VRAM, "VRAM"),
+    (CGRAM, "CGRAM"),
+    (OAM, "OAM"),
+    (PPU_PORTS, "PPU last write strobes"),
+    (BSX_PSRAM, "BS-X PSRAM"),
+    (BSX_FLASH, "BS-X Memory Pack"),
+];
+
 impl Probe for SnesDebugSession {
     fn call_history(&self, master: SourceId) -> Option<CallHistory> {
         if !self.call_stack_enabled {
@@ -1596,237 +2045,42 @@ impl Probe for SnesDebugSession {
     }
 
     fn cpus(&self) -> &[DebugCpu] {
-        static SA1_CPUS: [DebugCpu; 3] = [
-            DebugCpu {
-                source: CPU,
-                name: "S-CPU",
-                address_digits: 6,
-                space: LOGICAL,
-                ram_start: 0x7e_0000,
-            },
-            DebugCpu {
-                source: SMP,
-                name: "SPC700",
-                address_digits: 4,
-                space: SMP_LOGICAL,
-                ram_start: 0,
-            },
-            DebugCpu {
-                source: SA1,
-                name: "SA-1",
-                address_digits: 6,
-                space: SA1_LOGICAL,
-                ram_start: 0,
-            },
-        ];
-        static NEC_CPUS: [DebugCpu; 3] = [
-            DebugCpu {
-                source: CPU,
-                name: "S-CPU",
-                address_digits: 6,
-                space: LOGICAL,
-                ram_start: 0x7e_0000,
-            },
-            DebugCpu {
-                source: SMP,
-                name: "SPC700",
-                address_digits: 4,
-                space: SMP_LOGICAL,
-                ram_start: 0,
-            },
-            DebugCpu {
-                source: NEC_DSP,
-                name: "NEC DSP",
-                address_digits: 4,
-                space: NEC_PRAM,
-                ram_start: 0,
-            },
-        ];
-        static GSU_CPUS: [DebugCpu; 3] = [
-            DebugCpu {
-                source: CPU,
-                name: "S-CPU",
-                address_digits: 6,
-                space: LOGICAL,
-                ram_start: 0x7e_0000,
-            },
-            DebugCpu {
-                source: SMP,
-                name: "SPC700",
-                address_digits: 4,
-                space: SMP_LOGICAL,
-                ram_start: 0,
-            },
-            DebugCpu {
-                source: GSU,
-                name: "Super FX",
-                address_digits: 6,
-                space: GSU_LOGICAL,
-                ram_start: 0x70_0000,
-            },
-        ];
         if self.system.snes_gsu().is_some() {
             &GSU_CPUS
         } else if self.system.snes_sa1_registers().is_some() {
             &SA1_CPUS
         } else if self.system.snes_has_nec_dsp() {
             &NEC_CPUS
+        } else if self.system.snes_has_cx4() {
+            &CX4_CPUS
         } else {
             &SA1_CPUS[..2]
         }
     }
 
     fn sources(&self) -> &[(SourceId, &'static str)] {
-        const SA1_SOURCES: &[(SourceId, &str)] = &[
-            (CPU, "S-CPU"),
-            (SMP, "SPC700"),
-            (MDMA_CHANNELS[0], "DMA 0"),
-            (MDMA_CHANNELS[1], "DMA 1"),
-            (MDMA_CHANNELS[2], "DMA 2"),
-            (MDMA_CHANNELS[3], "DMA 3"),
-            (MDMA_CHANNELS[4], "DMA 4"),
-            (MDMA_CHANNELS[5], "DMA 5"),
-            (MDMA_CHANNELS[6], "DMA 6"),
-            (MDMA_CHANNELS[7], "DMA 7"),
-            (HDMA_CHANNELS[0], "HDMA 0"),
-            (HDMA_CHANNELS[1], "HDMA 1"),
-            (HDMA_CHANNELS[2], "HDMA 2"),
-            (HDMA_CHANNELS[3], "HDMA 3"),
-            (HDMA_CHANNELS[4], "HDMA 4"),
-            (HDMA_CHANNELS[5], "HDMA 5"),
-            (HDMA_CHANNELS[6], "HDMA 6"),
-            (HDMA_CHANNELS[7], "HDMA 7"),
-            (DEBUGGER, "Debugger"),
-            (SDSP, "S-DSP"),
-            (SA1, "SA-1"),
-        ];
-        const NEC_SOURCES: &[(SourceId, &str)] = &[
-            (CPU, "S-CPU"),
-            (SMP, "SPC700"),
-            (MDMA_CHANNELS[0], "DMA 0"),
-            (MDMA_CHANNELS[1], "DMA 1"),
-            (MDMA_CHANNELS[2], "DMA 2"),
-            (MDMA_CHANNELS[3], "DMA 3"),
-            (MDMA_CHANNELS[4], "DMA 4"),
-            (MDMA_CHANNELS[5], "DMA 5"),
-            (MDMA_CHANNELS[6], "DMA 6"),
-            (MDMA_CHANNELS[7], "DMA 7"),
-            (HDMA_CHANNELS[0], "HDMA 0"),
-            (HDMA_CHANNELS[1], "HDMA 1"),
-            (HDMA_CHANNELS[2], "HDMA 2"),
-            (HDMA_CHANNELS[3], "HDMA 3"),
-            (HDMA_CHANNELS[4], "HDMA 4"),
-            (HDMA_CHANNELS[5], "HDMA 5"),
-            (HDMA_CHANNELS[6], "HDMA 6"),
-            (HDMA_CHANNELS[7], "HDMA 7"),
-            (DEBUGGER, "Debugger"),
-            (SDSP, "S-DSP"),
-            (NEC_DSP, "NEC DSP"),
-        ];
-        const GSU_SOURCES: &[(SourceId, &str)] = &[
-            (CPU, "S-CPU"),
-            (SMP, "SPC700"),
-            (MDMA_CHANNELS[0], "DMA 0"),
-            (MDMA_CHANNELS[1], "DMA 1"),
-            (MDMA_CHANNELS[2], "DMA 2"),
-            (MDMA_CHANNELS[3], "DMA 3"),
-            (MDMA_CHANNELS[4], "DMA 4"),
-            (MDMA_CHANNELS[5], "DMA 5"),
-            (MDMA_CHANNELS[6], "DMA 6"),
-            (MDMA_CHANNELS[7], "DMA 7"),
-            (HDMA_CHANNELS[0], "HDMA 0"),
-            (HDMA_CHANNELS[1], "HDMA 1"),
-            (HDMA_CHANNELS[2], "HDMA 2"),
-            (HDMA_CHANNELS[3], "HDMA 3"),
-            (HDMA_CHANNELS[4], "HDMA 4"),
-            (HDMA_CHANNELS[5], "HDMA 5"),
-            (HDMA_CHANNELS[6], "HDMA 6"),
-            (HDMA_CHANNELS[7], "HDMA 7"),
-            (DEBUGGER, "Debugger"),
-            (SDSP, "S-DSP"),
-            (GSU, "Super FX"),
-        ];
         if self.system.snes_gsu().is_some() {
             GSU_SOURCES
         } else if self.system.snes_sa1_registers().is_some() {
             SA1_SOURCES
         } else if self.system.snes_has_nec_dsp() {
             NEC_SOURCES
+        } else if self.system.snes_has_cx4() {
+            CX4_SOURCES
         } else {
             &SA1_SOURCES[..SA1_SOURCES.len() - 1]
         }
     }
 
     fn address_spaces(&self) -> &[(AddressSpace, &'static str)] {
-        const SA1_SPACES: &[(AddressSpace, &str)] = &[
-            (LOGICAL, "S-CPU"),
-            (WRAM, "WRAM"),
-            (SRAM, "SRAM"),
-            (ROM, "ROM"),
-            (ARAM, "ARAM (physical)"),
-            (SMP_LOGICAL, "SPC700 (logical)"),
-            (DSP, "S-DSP registers"),
-            (VRAM, "VRAM"),
-            (CGRAM, "CGRAM"),
-            (OAM, "OAM"),
-            (PPU_PORTS, "PPU last write strobes"),
-            (SA1_LOGICAL, "SA-1 (logical)"),
-            (SA1_IRAM, "SA-1 I-RAM"),
-            (SA1_BWRAM, "SA-1 BW-RAM"),
-        ];
-        const NEC_SPACES: &[(AddressSpace, &str)] = &[
-            (LOGICAL, "S-CPU"),
-            (WRAM, "WRAM"),
-            (SRAM, "SRAM"),
-            (ROM, "ROM"),
-            (ARAM, "ARAM (physical)"),
-            (SMP_LOGICAL, "SPC700 (logical)"),
-            (DSP, "S-DSP registers"),
-            (VRAM, "VRAM"),
-            (CGRAM, "CGRAM"),
-            (OAM, "OAM"),
-            (PPU_PORTS, "PPU last write strobes"),
-            (NEC_PRAM, "NEC DSP Program ROM"),
-            (NEC_DRAM, "NEC DSP Data RAM"),
-            (NEC_DATA_ROM, "NEC DSP Data ROM"),
-        ];
-        const GSU_SPACES: &[(AddressSpace, &str)] = &[
-            (LOGICAL, "S-CPU"),
-            (WRAM, "WRAM"),
-            (SRAM, "SRAM"),
-            (ROM, "ROM"),
-            (ARAM, "ARAM (physical)"),
-            (SMP_LOGICAL, "SPC700 (logical)"),
-            (DSP, "S-DSP registers"),
-            (VRAM, "VRAM"),
-            (CGRAM, "CGRAM"),
-            (OAM, "OAM"),
-            (PPU_PORTS, "PPU last write strobes"),
-            (GSU_LOGICAL, "Super FX (logical)"),
-            (GSU_CACHE, "Super FX instruction cache"),
-            (GSU_RAM, "Super FX Game Pak RAM"),
-        ];
-        const BSX_SPACES: &[(AddressSpace, &str)] = &[
-            (LOGICAL, "S-CPU"),
-            (WRAM, "WRAM"),
-            (SRAM, "SRAM"),
-            (ROM, "ROM"),
-            (ARAM, "ARAM (physical)"),
-            (SMP_LOGICAL, "SPC700 (logical)"),
-            (DSP, "S-DSP registers"),
-            (VRAM, "VRAM"),
-            (CGRAM, "CGRAM"),
-            (OAM, "OAM"),
-            (PPU_PORTS, "PPU last write strobes"),
-            (BSX_PSRAM, "BS-X PSRAM"),
-            (BSX_FLASH, "BS-X Memory Pack"),
-        ];
         if self.system.snes_gsu().is_some() {
             GSU_SPACES
         } else if self.system.snes_sa1_registers().is_some() {
             SA1_SPACES
         } else if self.system.snes_has_nec_dsp() {
             NEC_SPACES
+        } else if self.system.snes_has_cx4() {
+            CX4_SPACES
         } else if self.system.snes_has_bsx() {
             BSX_SPACES
         } else {
@@ -1864,6 +2118,18 @@ impl Probe for SnesDebugSession {
                 .system
                 .snes_nec_data_rom()
                 .and_then(|bytes| u64::try_from(bytes.len()).ok()),
+            CX4_PRAM => self
+                .system
+                .snes_cx4_pram()
+                .and_then(|bytes| u64::try_from(bytes.len()).ok()),
+            CX4_RAM => self
+                .system
+                .snes_cx4_ram()
+                .and_then(|bytes| u64::try_from(bytes.len()).ok()),
+            CX4_DATA_ROM => self
+                .system
+                .snes_cx4_data_rom()
+                .and_then(|bytes| u64::try_from(bytes.len()).ok()),
             SA1_LOGICAL => self.system.snes_sa1_registers().map(|_| 0x100_0000),
             SA1_IRAM => u64::try_from(self.system.snes_sa1_iram()?.len()).ok(),
             SA1_BWRAM => {
@@ -1897,6 +2163,7 @@ impl Probe for SnesDebugSession {
             CPU => self.system.snes_pc(),
             SMP => u32::from(self.system.snes_spc_pc()),
             NEC_DSP => u32::from(self.system.snes_nec_pc().ok_or(DebugError::InvalidTarget)?),
+            CX4 => self.system.snes_cx4_pc().ok_or(DebugError::InvalidTarget)?,
             SA1 => {
                 let reg = self
                     .system
@@ -1925,7 +2192,8 @@ impl Probe for SnesDebugSession {
         rows: usize,
     ) -> Result<Vec<ListingLine>, DebugError> {
         let valid_master = matches!(master, CPU | SMP | SA1 | GSU)
-            || (master == NEC_DSP && self.system.snes_has_nec_dsp());
+            || (master == NEC_DSP && self.system.snes_has_nec_dsp())
+            || (master == CX4 && self.system.snes_has_cx4());
         if !valid_master || rows > 4096 {
             return Err(DebugError::InvalidTarget);
         }
@@ -1969,6 +2237,7 @@ impl Probe for SnesDebugSession {
             NEC_DSP => self
                 .system
                 .snes_nec_disassemble_bytes(u16::try_from(pc).ok()?, bytes),
+            CX4 => self.system.snes_cx4_disassemble_bytes(bytes),
             GSU => self
                 .system
                 .snes_gsu_disassemble_bytes(pc, bytes)
@@ -2001,6 +2270,9 @@ impl Probe for SnesDebugSession {
     fn registers(&self, master: SourceId) -> Result<Vec<Register>, DebugError> {
         if master == NEC_DSP {
             return self.nec_registers();
+        }
+        if master == CX4 {
+            return self.cx4_registers();
         }
         if master == SMP {
             let reg = self.system.snes_spc_registers();
@@ -2153,6 +2425,8 @@ impl Probe for SnesDebugSession {
             }
         } else if matches!(space, NEC_PRAM | NEC_DRAM | NEC_DATA_ROM) {
             return self.peek_nec(space, address, end, out);
+        } else if matches!(space, CX4_PRAM | CX4_RAM | CX4_DATA_ROM) {
+            return self.peek_cx4(space, address, end, out);
         } else if matches!(space, BSX_PSRAM | BSX_FLASH) {
             return self.peek_bsx(space, address, end, out);
         } else if space == LOGICAL && end <= 0x100_0000 {
@@ -2216,11 +2490,19 @@ impl Probe for SnesDebugSession {
             StepUnit::Instruction { master: NEC_DSP } if self.system.snes_has_nec_dsp() => {
                 StepKind::Into(NEC_DSP)
             }
+            StepUnit::Instruction { master: CX4 } if self.system.snes_has_cx4() => {
+                StepKind::Into(CX4)
+            }
             StepUnit::RunTo { master: CPU, pc } if pc <= 0xff_ffff => StepKind::RunTo(CPU, pc),
             StepUnit::RunTo { master: GSU, pc }
                 if pc <= 0x7f_ffff && self.system.snes_gsu().is_some() =>
             {
                 StepKind::RunTo(GSU, pc)
+            }
+            StepUnit::RunTo { master: CX4, pc }
+                if pc <= CX4_MAX_LOGICAL_PC && self.system.snes_has_cx4() =>
+            {
+                StepKind::RunTo(CX4, pc)
             }
             StepUnit::RunTo { master: SMP, pc } if u16::try_from(pc).is_ok() => {
                 StepKind::RunTo(SMP, pc)
@@ -2235,50 +2517,7 @@ impl Probe for SnesDebugSession {
             {
                 StepKind::RunTo(NEC_DSP, pc)
             }
-            StepUnit::Over { master: CPU } => {
-                if self.system.snes_at_instruction_start()
-                    && self.system.snes_dormant() == CpuDormant::Running
-                {
-                    let pc = self.system.snes_pc();
-                    if let Some((instr, _)) = self.system.snes_disassemble(pc)
-                        && (instr.is_call() || instr.is_software_interrupt())
-                    {
-                        let return_pc = (pc & 0xff_0000)
-                            | (pc.wrapping_add(u32::from(instr.byte_len())) & 0xffff);
-                        StepKind::Over {
-                            master: CPU,
-                            return_pc,
-                            caller_sp: self.system.snes_registers().s,
-                        }
-                    } else {
-                        StepKind::Into(CPU)
-                    }
-                } else {
-                    StepKind::Into(CPU)
-                }
-            }
-            StepUnit::Over { master: SMP } => {
-                if self.system.snes_spc_at_instruction_start()
-                    && self.system.snes_spc_halted().is_none()
-                {
-                    let pc = self.system.snes_spc_pc();
-                    let opcode = self.system.snes_spc_peek(pc);
-                    if spc_disassemble::is_call(opcode)
-                        || spc_disassemble::is_software_interrupt(opcode)
-                    {
-                        let len = spc_disassemble::instruction_len(opcode);
-                        StepKind::Over {
-                            master: SMP,
-                            return_pc: u32::from(pc.wrapping_add(u16::from(len))),
-                            caller_sp: u16::from(self.system.snes_spc_registers().sp),
-                        }
-                    } else {
-                        StepKind::Into(SMP)
-                    }
-                } else {
-                    StepKind::Into(SMP)
-                }
-            }
+            StepUnit::Over { master } if matches!(master, CPU | SMP) => self.step_over(master),
             StepUnit::Out { master: CPU } => {
                 let regs = self.system.snes_registers();
                 StepKind::Out {

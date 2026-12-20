@@ -17,7 +17,9 @@ mod gb_events;
 mod gb_mapper;
 mod gb_ppu;
 mod lspc;
+mod lynx_audio;
 mod lynx_buffers;
+mod lynx_events;
 mod lynx_mikey;
 mod lynx_scb;
 mod memory_search;
@@ -38,7 +40,9 @@ pub use gb_events::*;
 pub use gb_mapper::*;
 pub use gb_ppu::*;
 pub use lspc::*;
+pub use lynx_audio::*;
 pub use lynx_buffers::*;
+pub use lynx_events::*;
 pub use lynx_mikey::*;
 pub use lynx_scb::*;
 pub use memory_search::*;
@@ -1500,6 +1504,35 @@ pub trait Probe {
         Err(DebugError::Unsupported)
     }
 
+    /// Whether this probe supports the Lynx audio monitor.
+    fn lynx_audio_supported(&self) -> bool {
+        false
+    }
+
+    /// Read the Lynx audio snapshot and optional scope.
+    ///
+    /// # Errors
+    /// Refuses restricted sessions or unsupported families.
+    fn lynx_audio_view(&self) -> Result<LynxAudioView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Enable or disable Lynx audio capture and monitoring.
+    ///
+    /// # Errors
+    /// Refuses restricted sessions or unsupported families.
+    fn set_lynx_audio_panel(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Change which channels are heard in Lynx host playback.
+    ///
+    /// # Errors
+    /// Refuses when monitoring is unavailable.
+    fn set_lynx_audio_mix(&mut self, _mix: LynxAudioMix) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
     /// Whether this probe offers the Game Boy APU viewer.
     fn gb_apu_supported(&self) -> bool {
         false
@@ -2419,6 +2452,40 @@ pub trait Probe {
         Err(DebugError::Unsupported)
     }
 
+    /// Whether this probe supports the Atari Lynx event viewer and frame-budget
+    /// collector (`#424`), and whether capture is currently enabled.
+    fn lynx_events_tracking(&self) -> Option<bool> {
+        None
+    }
+
+    /// Enable or disable opt-in Atari Lynx event viewer and frame-budget capture.
+    /// Disabling releases retained history and restores zero-overhead `Play` execution.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` on other probes or `Refused` in integrity mode.
+    fn set_lynx_events(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Owned snapshot of the retained Atari Lynx event frames, bus-ownership timelines,
+    /// and 16 MHz frame budget.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` on other probes, `Refused` in integrity mode, or
+    /// `Unavailable` when capture is disabled.
+    fn lynx_events_view(&self) -> Result<LynxEventsView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Clear captured Atari Lynx event frames and bump the capture epoch without disabling.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` on other probes, `Refused` in integrity mode, or
+    /// `Unavailable` when capture is disabled.
+    fn clear_lynx_events(&mut self) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
     /// Whether this probe has the Pocket hardware viewers.
     ///
     /// This is the cheap check the panel list uses. [`Self::ngp_view`] copies the chips.
@@ -2826,6 +2893,10 @@ pub mod snes {
     pub const GSU_LOGICAL: AddressSpace = AddressSpace(17);
     pub const GSU_CACHE: AddressSpace = AddressSpace(18);
     pub const GSU_RAM: AddressSpace = AddressSpace(19);
+    pub const CX4: SourceId = SourceId(23);
+    pub const CX4_PRAM: AddressSpace = AddressSpace(20);
+    pub const CX4_RAM: AddressSpace = AddressSpace(21);
+    pub const CX4_DATA_ROM: AddressSpace = AddressSpace(22);
     pub const BSX_PSRAM: AddressSpace = AddressSpace(26);
     pub const BSX_FLASH: AddressSpace = AddressSpace(27);
     pub const CPU_MASK: TraceCpuMask = TraceCpuMask::from_bits(1 << 4);

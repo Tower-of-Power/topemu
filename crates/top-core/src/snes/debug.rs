@@ -11,7 +11,9 @@ use super::{
             BsxAddressMap, BsxBootIdentity, BsxCartTarget, BsxCartridge, BsxScalars,
             decode_cart_target, decode_town_sram_offset,
         },
+        cx4::{Cx4, Cx4BootIdentity, is_host_window as cx4_host_window},
         misc::{MiscMap, MiscScalars},
+        msu1::{Msu1Device, Msu1Scalars},
         nec_dsp::{NecBootIdentity, NecDsp},
         sa1::{HostMap, Sa1Scalars, Target},
     },
@@ -19,7 +21,8 @@ use super::{
     witness::RasterWrite,
 };
 use crate::System;
-use top_cart::snes::{BsxBroadcastStatus, NecChip};
+use top_cart::snes::{BsxBroadcastStatus, Msu1Manifest, NecChip};
+use top_hg51b::Registers as Cx4Registers;
 use top_spc700::{Halt as SpcHalt, Registers as SpcRegisters};
 use top_sppu::{BgLayerView, EvaluatedSpritesView, SpriteEntryView, TilemapEntry};
 use top_upd77c25::{Registers as NecRegisters, Variant as NecVariant};
@@ -105,6 +108,9 @@ impl SnesAddressMap {
                     }
                 }
             });
+        }
+        if matches!(self.mapper, Mapper::Cx4 { .. }) && cx4_host_window(address) {
+            return Some(SnesLogicalTarget::DevicePort);
         }
         if let Some(bsx) = self.bsx {
             return Some(
@@ -973,6 +979,93 @@ impl System<Snes> {
     pub fn snes_nec_disassemble_bytes(&self, pc: u16, bytes: &[u8]) -> Option<String> {
         let variant = self.snes_nec_variant()?;
         top_upd77c25::disassemble_bytes(variant, pc, bytes)
+    }
+
+    /// Whether an LLE Capcom Cx4 (`HG51B169`) is attached to the cartridge.
+    #[must_use]
+    pub const fn snes_has_cx4(&self) -> bool {
+        self.machine.sys.cx4.is_some()
+    }
+
+    /// Resolved boot identity of the attached Cx4, if present.
+    #[must_use]
+    pub fn snes_cx4_boot_identity(&self) -> Option<Cx4BootIdentity> {
+        self.machine.sys.cx4.as_ref().map(Cx4::identity)
+    }
+
+    /// Architectural register snapshot of the attached Cx4, if present.
+    #[must_use]
+    pub fn snes_cx4_registers(&self) -> Option<Cx4Registers> {
+        self.machine.sys.state.cx4.map(|cx4| cx4.core.registers())
+    }
+
+    /// Current 23-bit logical word PC `((pb & 0x7FFF) << 8) | pc` of the attached Cx4.
+    #[must_use]
+    pub fn snes_cx4_pc(&self) -> Option<u32> {
+        self.machine.sys.state.cx4.map(|cx4| cx4.core.logical_pc())
+    }
+
+    /// Oscillator cycles elapsed in the current timing epoch for the attached Cx4.
+    #[must_use]
+    pub fn snes_cx4_cycles(&self) -> Option<u64> {
+        self.machine.sys.state.cx4.map(|cx4| cx4.cycles)
+    }
+
+    /// 3 KiB shared volatile data RAM bytes of the attached Cx4.
+    #[must_use]
+    pub fn snes_cx4_ram(&self) -> Option<&[u8]> {
+        self.machine.sys.cx4.as_ref().map(Cx4::ram_bytes)
+    }
+
+    /// 1 KiB (`2 × 256` little-endian words) program cache RAM bytes of the attached Cx4.
+    #[must_use]
+    pub fn snes_cx4_pram(&self) -> Option<&[u8]> {
+        self.machine.sys.cx4.as_ref().map(Cx4::pram_bytes)
+    }
+
+    /// 3 KiB canonical little-endian internal data ROM bytes of the attached Cx4.
+    #[must_use]
+    pub fn snes_cx4_data_rom(&self) -> Option<&[u8]> {
+        self.machine.sys.cx4.as_ref().map(Cx4::data_bytes)
+    }
+
+    /// Disassemble one 16-bit instruction word at 23-bit logical PC `pc` for the attached Cx4.
+    #[must_use]
+    pub fn snes_cx4_disassemble(&self, pc: u32) -> Option<(u16, String)> {
+        if pc > top_hg51b::MAX_LOGICAL_PC {
+            return None;
+        }
+        let m = &self.machine.sys;
+        let cx4 = m.cx4.as_ref()?;
+        let scalars = m.state.cx4.as_ref()?;
+        let word = cx4.peek_instruction(&scalars.core, &m.cart.rom, pc);
+        Some((word, top_hg51b::disassemble(word)))
+    }
+
+    /// Disassemble 2 little-endian instruction bytes for the attached Cx4.
+    #[must_use]
+    pub fn snes_cx4_disassemble_bytes(&self, bytes: &[u8]) -> Option<String> {
+        self.snes_has_cx4()
+            .then(|| top_hg51b::disassemble_bytes(bytes))
+            .flatten()
+    }
+
+    /// Whether an FXPAK revision 2 MSU-1 cartridge device is attached.
+    #[must_use]
+    pub const fn snes_has_msu1(&self) -> bool {
+        self.machine.sys.msu1.is_some()
+    }
+
+    /// Immutable manifest of the attached MSU-1 pack, if present.
+    #[must_use]
+    pub fn snes_msu1_manifest(&self) -> Option<&Msu1Manifest> {
+        self.machine.sys.msu1.as_ref().map(Msu1Device::manifest)
+    }
+
+    /// Side-effect-free snapshot of the attached MSU-1 scalar state, if present.
+    #[must_use]
+    pub const fn snes_msu1_state(&self) -> Option<Msu1Scalars> {
+        self.machine.sys.state.msu1
     }
 
     /// Whether a Satellaview (BS-X) offline composition is mounted.

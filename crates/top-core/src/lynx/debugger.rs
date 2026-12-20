@@ -5,7 +5,12 @@ use top_bus::{Observer, av::AudioSink};
 use top_state::Slot;
 use top_time::Time;
 
-use super::{Lynx, Machine, audio::PcmCapture, board::TABLE, video::LynxRetain};
+use super::{
+    Lynx, Machine,
+    audio::PcmCapture,
+    board::{ObserveOpts, TABLE},
+    video::LynxRetain,
+};
 use crate::{
     Inspect, Rewind, RuleMatch, RunOutcome, System,
     exec::{Composition, DebugHistory, Execution, Pass, RunMark, flatten, site_order, take_ties},
@@ -24,7 +29,15 @@ impl System<Lynx> {
     where
         O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
     {
-        self.run_lynx_stop(inspect, target, recovery, endpoint, &mut (), None, false)
+        self.run_lynx_stop(
+            inspect,
+            target,
+            recovery,
+            endpoint,
+            &mut (),
+            None,
+            ObserveOpts::default(),
+        )
     }
 
     /// Run with ADR-0013 exclusive cuts while capturing rewindable canonical
@@ -41,7 +54,15 @@ impl System<Lynx> {
         O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
         V: LynxRetain,
     {
-        self.run_lynx_stop(inspect, target, recovery, endpoint, video, None, false)
+        self.run_lynx_stop(
+            inspect,
+            target,
+            recovery,
+            endpoint,
+            video,
+            None,
+            ObserveOpts::default(),
+        )
     }
 
     /// Publish the PCM interval retained by the stoppable run.
@@ -63,7 +84,7 @@ impl System<Lynx> {
             endpoint,
             &mut (),
             Some(sink),
-            false,
+            ObserveOpts::default(),
         )
     }
 
@@ -89,7 +110,7 @@ impl System<Lynx> {
             endpoint,
             video,
             Some(sink),
-            false,
+            ObserveOpts::default(),
         )
     }
 
@@ -117,7 +138,42 @@ impl System<Lynx> {
             endpoint,
             video,
             Some(sink),
-            observe_mikey,
+            ObserveOpts {
+                mikey: observe_mikey,
+                events: false,
+            },
+        )
+    }
+
+    /// Publish canonical video and audio, with optional Mikey panel and event-viewer
+    /// observations routed through the single shared observer (`#421`, `#424`).
+    #[allow(clippy::too_many_arguments)] // The AV sinks and observation toggles are independent.
+    pub fn run_lynx_stoppable_observed<O, R, V>(
+        &mut self,
+        inspect: &mut Inspect<O>,
+        target: Time,
+        recovery: &mut Slot<Machine>,
+        endpoint: &mut Slot<Machine>,
+        video: &mut V,
+        sink: &mut impl AudioSink,
+        observe_mikey: bool,
+        observe_events: bool,
+    ) -> RunOutcome<R>
+    where
+        O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
+        V: LynxRetain,
+    {
+        self.run_lynx_stop(
+            inspect,
+            target,
+            recovery,
+            endpoint,
+            video,
+            Some(sink),
+            ObserveOpts {
+                mikey: observe_mikey,
+                events: observe_events,
+            },
         )
     }
 
@@ -130,7 +186,7 @@ impl System<Lynx> {
         endpoint: &mut Slot<Machine>,
         video: &mut V,
         audio: Option<&mut dyn AudioSink>,
-        observe_mikey: bool,
+        observe: ObserveOpts,
     ) -> RunOutcome<R>
     where
         O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
@@ -180,7 +236,7 @@ impl System<Lynx> {
         run.with_exact_matches();
         self.machine
             .sys
-            .run_with_video_observing_mikey(&mut run, from.edge, video, observe_mikey);
+            .run_with_video_observed(&mut run, from.edge, video, observe);
 
         let cut = Time::lynx(run.stop_at);
         let mut ties = Vec::new();
@@ -197,12 +253,9 @@ impl System<Lynx> {
             retain.pass = Pass::Retain;
             retain.from = from.edge;
             retain.with_exact_matches();
-            self.machine.sys.run_with_video_observing_mikey(
-                &mut retain,
-                from.edge,
-                video,
-                observe_mikey,
-            );
+            self.machine
+                .sys
+                .run_with_video_observed(&mut retain, from.edge, video, observe);
             take_ties(&mut retain.requests, cut.edge, &mut ties);
         }
         self.machine.set_cut(cut);

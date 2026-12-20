@@ -13,12 +13,14 @@ use top_core::{
 };
 use top_host_api::{
     AddressSpace, BeamPosition, DebugCpu, DebugError, DebugStop, LastWriter, ListingLine, Location,
-    LynxBufferFlipLog, LynxBufferFollowMode, LynxBufferView, LynxMikeyView, LynxScbLaunch, Probe,
-    Register, Rule, RuleHit, RuleId, RuleSelector, RuleStatus, SourceId, StepUnit, StopDetail,
-    StopReason, Time, TraceConfig, TraceCpuMask, TraceLogView, lynx as api,
+    LynxAudioMix, LynxAudioView, LynxBufferFlipLog, LynxBufferFollowMode, LynxBufferView,
+    LynxEventsView, LynxMikeyView, LynxScbLaunch, Probe, Register, Rule, RuleHit, RuleId,
+    RuleSelector, RuleStatus, SourceId, StepUnit, StopDetail, StopReason, Time, TraceConfig,
+    TraceCpuMask, TraceLogView, lynx as api,
 };
 
 use super::{LynxSession, Pcm, state::States};
+use crate::debug::lynx_audio;
 use crate::{
     PauseHandle,
     debug::{
@@ -28,6 +30,7 @@ use crate::{
             disassemble_65sc02,
         },
         lynx_cpu::{self, INTERNAL_TIMER0_RETIME_ID, LynxCpuDebugger, LynxCpuRule},
+        lynx_events::LynxTailState,
         lynx_mikey,
     },
     system::stopped,
@@ -155,12 +158,14 @@ impl LynxSession {
                 .lynx_collectors()
                 .contains(LynxCollectorFlags::GUEST_DIAGNOSTICS);
         let loaded = arm_ram.then(|| self.system.lynx_bll_dram_range());
+        let tail = LynxTailState::sample(&self.system);
         let debugger = self.ensure_debugger()?;
         debugger.obs.set_collectors(flags);
         if let Some(loaded) = loaded {
             debugger.obs.guest_power_on(loaded);
         }
         debugger.obs.prepare_scb(cut);
+        debugger.obs.prepare_events(cut, tail);
         Ok(())
     }
 
@@ -243,6 +248,31 @@ impl LynxSession {
             self.lynx_collectors()
                 .union(LynxCollectorFlags::MIKEY_PANELS),
         )
+    }
+
+    /// Start audio capture and leave any active integrity claim.
+    ///
+    /// # Errors
+    /// Refuses recording or a speculative lane.
+    pub fn open_lynx_audio_panel(&mut self) -> Result<(), DebugError> {
+        self.open_debugger_leaving_claim()?;
+        self.set_lynx_collectors(
+            self.lynx_collectors()
+                .union(LynxCollectorFlags::AUDIO_PANEL),
+        )
+    }
+
+    /// Read the audio monitor and channel registers at the current cut.
+    ///
+    /// # Errors
+    /// Refuses an active integrity claim.
+    pub fn lynx_audio_panel(&self) -> Result<LynxAudioView, DebugError> {
+        self.gate.check()?;
+        let monitor = self
+            .debugger
+            .as_ref()
+            .and_then(|debugger| debugger.obs.audio.as_deref());
+        Ok(lynx_audio::snapshot(&self.system, monitor))
     }
 
     /// Read all Mikey panel values and retained history at the current cut.
@@ -411,6 +441,88 @@ impl LynxSession {
             return Err(DebugError::Unavailable);
         };
         if !debugger.obs.clear_buffer_flips() {
+            return Err(DebugError::Unavailable);
+        }
+        Ok(())
+    }
+
+    /// True when the opt-in Atari Lynx event viewer and frame-budget collector (`#424`)
+    /// is currently enabled.
+    #[must_use]
+    pub fn lynx_events_tracking(&self) -> bool {
+        self.debugger
+            .as_ref()
+            .is_some_and(|debugger| debugger.obs.event_viewer_enabled())
+    }
+
+    /// Open the Atari Lynx event viewer and frame budget, leaving any active
+    /// integrity claim cleanly (`#424`, ADR-0027 §11.3).
+    ///
+    /// # Errors
+    /// Refuses an active movie recording or speculative lane.
+    pub fn open_lynx_event_viewer(&mut self) -> Result<(), DebugError> {
+        self.open_debugger_leaving_claim()?;
+        self.set_lynx_events(true)
+    }
+
+    /// Enable or disable opt-in Atari Lynx event viewer and frame-budget capture
+    /// inside [`crate::LynxSharedObserver`]. Disabling releases history and
+    /// restores the zero-cost `Play` path when no other debug features are armed.
+    ///
+    /// # Errors
+    /// Refuses enabling capture under any integrity claim, active movie, or speculative lane.
+    pub fn set_lynx_events(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.allow_mutation()?;
+        if !enabled {
+            if let Some(debugger) = &mut self.debugger {
+                let mut flags = debugger.obs.collectors();
+                flags.remove(LynxCollectorFlags::EVENT_VIEWER);
+                debugger.obs.set_collectors(flags);
+            }
+            return Ok(());
+        }
+        if self.movie.is_some() || self.speculative {
+            return Err(DebugError::Refused);
+        }
+        let cut = self.cut();
+        let tail = LynxTailState::sample(&self.system);
+        let flags = self
+            .lynx_collectors()
+            .union(LynxCollectorFlags::EVENT_VIEWER);
+        let debugger = self.ensure_debugger()?;
+        debugger.obs.set_collectors(flags);
+        debugger.obs.prepare_events(cut, tail);
+        Ok(())
+    }
+
+    /// Owned snapshot of the retained Atari Lynx event frames, bus-ownership timelines,
+    /// and 16 MHz frame budget (`#424`).
+    ///
+    /// # Errors
+    /// Returns [`DebugError::Refused`] under an integrity claim or
+    /// [`DebugError::Unavailable`] when capture is disabled.
+    pub fn lynx_events_view(&self) -> Result<LynxEventsView, DebugError> {
+        self.allow_mutation()?;
+        self.debugger
+            .as_ref()
+            .and_then(|debugger| debugger.obs.event_viewer_snapshot(self.cut()))
+            .ok_or(DebugError::Unavailable)
+    }
+
+    /// Clear retained Atari Lynx event frames and bump the capture epoch
+    /// without disabling capture.
+    ///
+    /// # Errors
+    /// Returns [`DebugError::Refused`] under an integrity claim or
+    /// [`DebugError::Unavailable`] when capture is disabled.
+    pub fn clear_lynx_events(&mut self) -> Result<(), DebugError> {
+        self.allow_mutation()?;
+        let cut = self.cut();
+        let tail = LynxTailState::sample(&self.system);
+        let Some(debugger) = &mut self.debugger else {
+            return Err(DebugError::Unavailable);
+        };
+        if !debugger.obs.clear_event_viewer(cut, tail) {
             return Err(DebugError::Unavailable);
         }
         Ok(())
@@ -1203,6 +1315,34 @@ impl Probe for LynxSession {
             .clear_guest()
     }
 
+    fn lynx_audio_supported(&self) -> bool {
+        true
+    }
+
+    fn lynx_audio_view(&self) -> Result<LynxAudioView, DebugError> {
+        self.lynx_audio_panel()
+    }
+
+    fn set_lynx_audio_panel(&mut self, enabled: bool) -> Result<(), DebugError> {
+        if enabled {
+            return self.open_lynx_audio_panel();
+        }
+        let mut flags = self.lynx_collectors();
+        flags.remove(LynxCollectorFlags::AUDIO_PANEL);
+        self.set_lynx_collectors(flags)
+    }
+
+    fn set_lynx_audio_mix(&mut self, mix: LynxAudioMix) -> Result<(), DebugError> {
+        self.gate.check()?;
+        let monitor = self
+            .debugger
+            .as_mut()
+            .and_then(|debugger| debugger.obs.audio.as_mut())
+            .ok_or(DebugError::Refused)?;
+        monitor.mix = mix;
+        Ok(())
+    }
+
     fn lynx_buffers_supported(&self) -> bool {
         true
     }
@@ -1226,6 +1366,22 @@ impl Probe for LynxSession {
     fn clear_lynx_buffer_flips(&mut self) -> Result<(), DebugError> {
         Self::clear_lynx_buffer_flips(self)
     }
+
+    fn lynx_events_tracking(&self) -> Option<bool> {
+        Some(Self::lynx_events_tracking(self))
+    }
+
+    fn set_lynx_events(&mut self, enabled: bool) -> Result<(), DebugError> {
+        Self::set_lynx_events(self, enabled)
+    }
+
+    fn lynx_events_view(&self) -> Result<LynxEventsView, DebugError> {
+        Self::lynx_events_view(self)
+    }
+
+    fn clear_lynx_events(&mut self) -> Result<(), DebugError> {
+        Self::clear_lynx_events(self)
+    }
 }
 
 pub(super) fn run(
@@ -1237,6 +1393,18 @@ pub(super) fn run(
     pcm: &mut Pcm,
 ) -> Option<StopReason> {
     inspect.obs.prepare_scb(system.cut());
+    if let Some(audio) = &mut inspect.obs.audio {
+        audio.prepare(system.cut().edge, system.lynx_pcm_index());
+    }
+    let observe_events = inspect
+        .obs
+        .collectors()
+        .contains(LynxCollectorFlags::EVENT_VIEWER);
+    if observe_events {
+        inspect
+            .obs
+            .prepare_events(system.cut(), LynxTailState::sample(system));
+    }
     let endpoint = states
         .endpoint
         .as_mut()
@@ -1246,6 +1414,7 @@ pub(super) fn run(
         .collectors()
         .contains(LynxCollectorFlags::MIKEY_PANELS);
     loop {
+        let from = system.cut();
         let line_goal = inspect.obs.step().and_then(|step| {
             (step.goal == StepGoal::Line)
                 .then(|| lynx_cpu::predict_next_line_edge(system).map(|edge| (step, edge)))
@@ -1255,7 +1424,7 @@ pub(super) fn run(
             Some((_, line_cut)) if line_cut.edge <= target.edge => line_cut,
             _ => target,
         };
-        match system.run_lynx_stoppable_with_mikey(
+        match system.run_lynx_stoppable_observed(
             inspect,
             run_target,
             &mut states.recovery,
@@ -1263,9 +1432,12 @@ pub(super) fn run(
             writer,
             pcm,
             observe_mikey,
+            observe_events,
         ) {
             top_core::RunOutcome::Reached(cut) => {
-                inspect.obs.commit_pending(cut);
+                inspect
+                    .obs
+                    .commit_pending(from, cut, LynxTailState::sample(system));
                 if let Some((step, line_cut)) = line_goal
                     && cut == line_cut
                     && cut.edge > step.start_edge
@@ -1281,7 +1453,9 @@ pub(super) fn run(
                 }
             }
             top_core::RunOutcome::Stopped { cut, stops } => {
-                inspect.obs.commit_pending(cut);
+                inspect
+                    .obs
+                    .commit_pending(from, cut, LynxTailState::sample(system));
                 inspect.resume.replace(&stops);
                 let mut outcome = lynx_cpu::project_stops(system, &mut inspect.obs, stops, cut);
                 for disabled_id in outcome.disable_rules {

@@ -318,7 +318,7 @@
 //!   a supported chip combination.
 
 use super::chips::{
-    misc,
+    cx4, misc,
     superfx::{self, Attachment, GsuBus},
 };
 use alloc::boxed::Box;
@@ -479,6 +479,9 @@ pub(super) fn select(
     }
     if let Mapper::SuperFx { revision, .. } = mapper {
         return superfx::host_select(revision, address, rom_len, ram_len);
+    }
+    if let Mapper::Cx4 { two_rom } = mapper {
+        return cx4::rom_offset(two_rom, rom_len, address).map(Select::Rom);
     }
     if let Some(raw) = misc::static_sram(mapper, address) {
         return (ram_len != 0).then(|| Select::Sram(raw % ram_len));
