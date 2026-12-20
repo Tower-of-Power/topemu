@@ -20,8 +20,8 @@ image for that role. Never substitute firmware from another role.
 | Role | Official revision | User-supplied official SHA-1 | Open SHA-1 |
 | --- | --- | --- | --- |
 | `gb-dmg0` | Early DMG | `8bd501e31921e9601788316dbd3ce9833a97bcbc` | Pending build |
-| `gb-dmg` | Mainline DMG | `4ed31ec6b0b175bb109c0eb5fd3d193da823339f` | Pending #793 |
-| `gb-mgb` | Game Boy Pocket | `4e68f9da03c310e84c523654b9026e51f26ce7f0` | Pending #793 |
+| `gb-dmg` | Mainline DMG | `4ed31ec6b0b175bb109c0eb5fd3d193da823339f` | `a2e1be3adea245c9164ddc60faf26fa3f8f8a97b` |
+| `gb-mgb` | Game Boy Pocket | `4e68f9da03c310e84c523654b9026e51f26ce7f0` | `df981097b8dcbb3ded4aaedeefd99ddbbb1e5010` |
 | `gb-sgb` | Super Game Boy | `aa2f50a77dfb4823da96ba99309085a3c6278515` | Pending build |
 | `gb-sgb2` | Super Game Boy 2 | `93407ea10d2f30ab96a314d8eca44fe160aea734` | Pending build |
 | `gb-cgb0` | Early CGB | `df5a0d2d49de38fbd31cc2aab8e62c8550e655c0` | Pending build |
@@ -438,6 +438,70 @@ Open firmware remains ineligible for Hardcore, Ranked and Verify claims until
 the gate qualifies the specific firmware hash and policy. Fast boot is a
 separate machine-altering path and is refused for claims. A failure to qualify
 any firmware must not silently switch boot identity during a claim.
+
+## Open DMG and MGB firmware (#793)
+
+The project-authored monochrome open boot ROMs live in this directory:
+
+- `dmg.asm` (`gb-dmg`, `BOOT_A = $01`) and `mgb.asm` (`gb-mgb`, `BOOT_A = $FF`),
+  both including the shared clean-room body `mono.inc`.
+- `build.sh` assembles deterministic 256-byte images with pinned RGBDS 1.0.4
+  (`TOP_RGBDS` or `~/.local/opt/top-rgbds-1.0.4`, falling back to `PATH`).
+- `sha1` and `sha256` record the reproducible image manifests. Generated `.bin`
+  files are never committed, matching [open TMSS].
+
+### Rebuilding
+
+```sh
+firmware/gb-boot/build.sh dmg /path/to/dmg.bin
+firmware/gb-boot/build.sh mgb /path/to/mgb.bin
+# Or assemble both images into one directory:
+firmware/gb-boot/build.sh all /path/to/out-dir
+```
+
+Hosts without RGBDS can supply pre-built images via `TOP_OPEN_GB_DMG_BUILD`
+and `TOP_OPEN_GB_MGB_BUILD`, verified against [sha256](sha256) and [sha1](sha1).
+
+### Manifest and identity
+
+Both images are 256 bytes, differ solely in the final `A` immediate (`$01` vs
+`$FF`), carry zero Nintendo logo or vendor bytes, and stay **ineligible for
+ADR-0005 claims** until separately qualified by the gate:
+
+| Role | Size | SHA-1 | SHA-256 | Claim status |
+| --- | --- | --- | --- | --- |
+| `gb-dmg` | 256 B | `a2e1be3adea245c9164ddc60faf26fa3f8f8a97b` | `714a84ad03bcd47aad0a2c392e7697df09ad9e7c8f752694697744b1cc6f59d3` | Open (ineligible) |
+| `gb-mgb` | 256 B | `df981097b8dcbb3ded4aaedeefd99ddbbb1e5010` | `ef458889365b1fd540debef0c1d7e49c87df9a4663c5cc96e268e46c10f2426d` | Open (ineligible) |
+
+### Handover state and remaining intentional differences
+
+Both `gb-dmg` and `gb-mgb` clear VRAM (`$8000–$9FFF`) while the LCD is off,
+expand cartridge `$0104–$0133` live in a constant-time loop into 24 doubled
+2bpp tiles at `$8010–$818F`, install a project-original open-boot mark glyph
+at tile `$19` (`$8190–$819F`), populate the centered two-row tilemap
+(`$9904–$9910`, `$9924–$992F`), initialize APU registers (`$FF26=$80`,
+`$FF11=$80`, `$FF24=$77`, `$FF25=$F3`, `$FF12=$F3`), scroll `SCY` from `$60`
+to `$00` over 16 VBlanks while triggering the two-note CH1 chime (`$783` on
+step 15, `$7C1` on step 16), hold 4 VBlanks, synchronize into line 153 (`LY=0`,
+`STAT=$85`, `IF=$E1`), derive `F` (`$80` when `[$014D]==0`, else `$B0`) in
+constant time without locking up, load `BC=$0013`, `DE=$00D8`, `HL=$014D`,
+and execute `ldh [$ff50], a` at `$00FE–$00FF` to hand off at `PC=$0100`.
+
+| Aspect | Official DMG / MGB target | Open `gb-dmg` / `gb-mgb` (`#793`) | Status |
+| --- | --- | --- | --- |
+| CPU registers & flags (`AF`, `BC`, `DE`, `HL`, `SP`, `PC`, `IME`) | `A=$01/$FF`, `F=$80` (`[$014D]==0`) or `$B0`, `BC=$0013`, `DE=$00D8`, `HL=$014D`, `SP=$FFFE`, `PC=$0100`, `IME=0` | Exact match on all valid and malformed headers | Matched |
+| Overlay & `$FF50` unmap | `$FF50` written `$01`/`$FF` at `$00FE`, reads `$FF`, one-way unmap to `$0100` | Exact match | Matched |
+| PPU, IRQ, Timer/Serial/Joypad I/O | `LCDC=$91`, `STAT=$85`, `SCY=SCX=LY=LYC=WY=WX=$00`, `BGP=$FC`, `OBP0/1/DMA=$FF`, `IF=$E1`, `IE=$00`, `TIMA=TMA=SB=$00`, `TAC=$F8`, `SC=$7E`, `P1=$CF` | Exact match (handover lands on line 153 inside the `LY=0`, `STAT=$85` window) | Matched |
+| APU registers (`$FF10–$FF26`) | `NR10–NR51` per R-SYS table, `NR52=$F1` (CH1 active) | Exact match on `$FF10–$FF25`; `NR52` reads `$F1` with full APU (`#788`) and `$F0` under CORE1's provisional APU latches | Matched (APU1 updates `NR52.0`) |
+| VRAM logo tiles & tilemap | `$8010–$818F` expanded from `$0104–$0133`, mark tile `$19` at `$8190–$819F`, centered two-row map at `$9904–$9910` and `$9924–$992F` | Header logo tiles & map layout match; tile `$19` is an original TopEmu hollow-circle mark glyph rather than `®` | Intentional (original artwork) |
+| Malformed logo or `$014D` checksum | Official DMG/MGB freeze inside boot with overlay mapped | No comparison or lock-up; identical constant-time boot to `$0100` with live-decoded header pixels and `F` derived from `[$014D]` | Intentional (R-BOOT contract) |
+| Animation, chime cadence & elapsed time | 100 scroll steps + 32 hold steps (~330 frames, ~23.2 M T-cycles), CH1 on steps 98 & 100 | 16 scroll steps (6 px/frame from `SCY=$60` to `$00`) + 4 hold frames (20 VBlanks, `1,670,472` T-cycles / `417,618` M-cycles on CORE1 provisional PPU), CH1 `$783`/`$7C1` on VBlanks 15 & 16 | Intentional (measured shorter splash) |
+| `DIV` counter phase at handover | `AB.34` (`$ABD0`) | `7D.12` (`$7D48` on CORE1 provisional PPU; identical across DMG, MGB, zero/nonzero `$014D`, and malformed logos; final exact dot/DIV re-verified once `#786` PPU1 integrates) | Intentional (shorter elapsed time; U-2046) |
+
+### License
+
+The open boot ROM sources (`dmg.asm`, `mgb.asm`, `mono.inc`), mark glyph,
+manifests, and `build.sh` are licensed under [MPL-2.0](../../LICENSE).
 
 ## Divergences and limits of evidence
 
