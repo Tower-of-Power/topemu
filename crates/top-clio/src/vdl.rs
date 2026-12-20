@@ -63,6 +63,7 @@ impl VdlDmaControl {
 /// Mandatory words from a VDL entry, in transfer order.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct VdlHeader {
+    /// DMA control word (length, modulo, persistence, and fetch flags).
     pub dma: VdlDmaControl,
     /// Current (upper input) framebuffer address, including the half selector.
     pub current: u32,

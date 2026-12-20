@@ -9,6 +9,7 @@ pub const PRESENTATION_PROFILE: &str = "tdo-clio-rgb888";
 /// Revision of the host profile.
 pub const PRESENTATION_LUT_VERSION: u16 = 1;
 
+#[allow(clippy::cast_lossless, reason = "const fn integer widening")]
 const fn identity() -> [u8; 256] {
     let mut table = [0; 256];
     let mut component = 0u8;

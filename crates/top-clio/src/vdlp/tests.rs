@@ -465,18 +465,18 @@ fn checkpoint_round_trips_at_the_second_dot_of_a_pixel() {
     let mut file = Bytes::<{ VdlpState::FILE_LEN }>::new();
     state.put(&mut positional);
     state.put_file(&mut file);
-    let mut pos_input = positional.as_slice();
+    let mut positional_input = positional.as_slice();
     let mut file_input = file.as_slice();
-    let mut restored_pos = VdlpState::power_on();
-    let mut restored_file = VdlpState::power_on();
-    restored_pos.get(&mut pos_input).unwrap();
-    restored_file.get_file(&mut file_input).unwrap();
-    assert!(pos_input.is_empty() && file_input.is_empty());
-    assert_eq!(restored_pos, state);
-    assert_eq!(restored_file, state);
-    let mut resumed = Vdlp::from_state(restored_pos).unwrap();
+    let mut positional_restored = VdlpState::power_on();
+    let mut file_restored = VdlpState::power_on();
+    positional_restored.get(&mut positional_input).unwrap();
+    file_restored.get_file(&mut file_input).unwrap();
+    assert!(positional_input.is_empty() && file_input.is_empty());
+    assert_eq!(positional_restored, state);
+    assert_eq!(file_restored, state);
+    let mut resumed = Vdlp::from_state(positional_restored).unwrap();
     let mut loaded = Vdlp::power_on();
-    loaded.load_state(restored_file).unwrap();
+    loaded.load_state(file_restored).unwrap();
     assert_eq!(resumed.source_column(), Some(1));
     for _ in 0..4 {
         let expected = source.render_dot(sample);

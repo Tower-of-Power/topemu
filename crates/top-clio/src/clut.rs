@@ -50,6 +50,7 @@ impl Clut {
     }
 }
 
+#[allow(clippy::cast_lossless, reason = "const fn integer widening")]
 const fn bypass_table() -> [u8; 32] {
     let mut table = [0; 32];
     let mut pen = 0u8;

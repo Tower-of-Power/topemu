@@ -302,6 +302,7 @@ impl Vdlp {
 
     /// Advances one dot with the supplied SAM and digital overlay samples.
     /// Returns `None` at a line boundary without advancing the PRNG.
+    #[must_use]
     pub fn render_dot(&mut self, input: VdlpDot) -> Option<PixelCode> {
         let x = self.source_column()?;
         let state = &mut self.state;
@@ -449,18 +450,18 @@ fn select_overlay(mut sample: Sample, display: u32, overlay: Option<Rgb>) -> Sam
 fn sample(clut: &Clut, display: u32, word: u16, context: DotContext) -> Sample {
     let window = display & BYPASS != 0 && word & 0x8000 != 0;
     let path = if window { display >> 13 } else { display >> 2 };
-    let live_h = u8::from(word & 1 != 0);
-    let live_v = u8::from(word & 0x8000 != 0);
+    let live_bit0 = u8::from(word & 1 != 0);
+    let live_bit15 = u8::from(word & 0x8000 != 0);
     let (h, v) = if path & (1 << 8) != 0 {
-        (live_v, live_h)
+        (live_bit15, live_bit0)
     } else {
-        (live_h, live_v)
+        (live_bit0, live_bit15)
     };
 
     let five_bits = |shift: u32| ((word >> shift) & 31).to_le_bytes()[0];
     let blue_lsb = match (path >> 2) & 3 {
         1 => u8::from(word & (1 << 5) != 0),
-        2 => live_h,
+        2 => live_bit0,
         _ => 0,
     };
     let pens = [five_bits(10), five_bits(5), (five_bits(0) & !1) | blue_lsb];
