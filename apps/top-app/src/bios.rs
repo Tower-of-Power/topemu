@@ -534,7 +534,12 @@ pub(crate) fn bios_row_belongs_to(system: top_ui::game_list::System, key: &str) 
         .iter()
         .any(|board| board.bios_filename() == Some(key)),
         System::GameGear => SmsBoard::GameGear3155378Ntsc.bios_filename() == Some(key),
-        System::Sc3000 | System::Sg1000 | System::All | System::Unidentified => false,
+        System::Sc3000
+        | System::Sg1000
+        | System::GameBoy
+        | System::GameBoyColor
+        | System::All
+        | System::Unidentified => false,
         System::NeoGeo => neogeo::bios_role(key).is_some(),
         System::NeoGeoCd => ngcd::Slot::from_key(key).is_some(),
         System::Atari2600 => key == a2600::BIOS_KEY,

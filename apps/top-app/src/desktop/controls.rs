@@ -212,6 +212,7 @@ const fn input_layout(family: top_content::Family) -> Layout {
         top_content::Family::NeoGeoPocket | top_content::Family::NeoGeoPocketColor => {
             Layout::NeoGeoPocket
         }
+        top_content::Family::GameBoy | top_content::Family::GameBoyColor => Layout::MegaDrive,
     }
 }
 

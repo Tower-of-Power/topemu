@@ -164,6 +164,8 @@ pub enum SourceId {
     DiscreteTiVdp = 4,
     ScIoBus = 5,
     Tia = 6,
+    GbPpu = 7,
+    GbApu = 8,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum VideoStandard {
@@ -511,9 +513,14 @@ mod tests {
                 SourceId::MasterSystem,
                 SourceId::GameGear,
                 SourceId::MarsVdp,
+                SourceId::DiscreteTiVdp,
+                SourceId::ScIoBus,
+                SourceId::Tia,
+                SourceId::GbPpu,
+                SourceId::GbApu,
             ]
             .map(|source| source as u8),
-            [0, 1, 2, 3]
+            [0, 1, 2, 3, 4, 5, 6, 7, 8]
         );
     }
 }

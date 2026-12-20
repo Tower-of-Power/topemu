@@ -311,6 +311,7 @@
 //! 4. This repository's launch code at the time of the contract: `apps/top-app/src/{bios.rs,headless.rs,launch.rs}`, `crates/top-libretro/src/ffi.rs` (desktop/headless/libretro entry points named in section 3).
 //! 5. Machine identity and core inputs for the resolved BIOS: `crates/top-core/src/mcd/bios.rs`. BRAM contract: `crates/top-core/src/mcd/bram.rs`.
 pub mod a2600;
+pub mod gb;
 pub mod neogeo;
 pub mod ngcd;
 pub mod ngp;

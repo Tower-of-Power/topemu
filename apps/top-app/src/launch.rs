@@ -654,7 +654,9 @@ pub(crate) fn sms_settings(
         | Family::Atari2600
         | Family::NeoGeoPocket
         | Family::NeoGeoPocketColor
-        | Family::NeoGeo => {
+        | Family::NeoGeo
+        | Family::GameBoy
+        | Family::GameBoyColor => {
             return Err(top_session::UnsupportedCartridgeFamily(family.label()));
         }
     };
@@ -1244,6 +1246,14 @@ fn stage_bytes_with_key(
     }
     if resolution.family.is_pocket() {
         return ngp::stage(config, folders, source, key, bytes, resolution);
+    }
+    if resolution.family.is_game_boy() {
+        return Err(refuse(
+            Some(&key),
+            load_error::unsupported_family(top_session::UnsupportedCartridgeFamily(
+                resolution.family.label(),
+            )),
+        ));
     }
     if !matches!(resolution.family, Family::MegaDrive | Family::S32x) {
         return stage_sms(config, folders, source, key, bytes, resolution, true);

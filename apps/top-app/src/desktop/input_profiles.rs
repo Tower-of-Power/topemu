@@ -209,6 +209,8 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                     | System::Atari2600
                     | System::NeoGeoPocket
                     | System::NeoGeoPocketColor
+                    | System::GameBoy
+                    | System::GameBoyColor
                     | System::All
                     | System::Unidentified => false,
                 }
