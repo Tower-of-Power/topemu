@@ -14,6 +14,7 @@ use super::{
         msu1::{Msu1Device, Msu1Scalars},
         nec_dsp::{NecDsp, NecDspScalars, instruction_budget_master},
         sa1::{Sa1Cycle, Sa1Scalars},
+        sufami_turbo::{SufamiTurboCartridge, SufamiTurboScalars},
     },
     dma::{Dma, DmaChannel, Phase},
     fault_probe::BoardBus,
@@ -99,6 +100,7 @@ pub struct Scalars {
     pub(super) misc: Option<MiscScalars>,
     pub(super) msu1: Option<Msu1Scalars>,
     pub(super) bsx: Option<BsxScalars>,
+    pub(super) sufami_turbo: Option<SufamiTurboScalars>,
 }
 
 pod_struct!(Scalars {
@@ -116,6 +118,7 @@ pod_struct!(Scalars {
     29 => misc: Option<MiscScalars>,
     33 => msu1: Option<Msu1Scalars>,
     34 => bsx: Option<BsxScalars>,
+    35 => sufami_turbo: Option<SufamiTurboScalars>,
 });
 
 impl Default for Scalars {
@@ -152,6 +155,7 @@ impl Default for Scalars {
             misc: None,
             msu1: None,
             bsx: None,
+            sufami_turbo: None,
         }
     }
 }
@@ -183,6 +187,7 @@ pub struct Machine {
     pub(super) nec_dsp: Option<NecDsp>,
     pub(super) cx4: Option<Cx4>,
     pub(super) bsx: Option<BsxCartridge>,
+    pub(super) sufami_turbo: Option<SufamiTurboCartridge>,
     pub(super) msu1: Option<Msu1Device>,
     pub(super) media_digest: [u8; 32],
     pub(super) power: top_state::file::PowerOn,
@@ -287,6 +292,9 @@ impl Machine {
             return bsx
                 .peek_cart(bsx_scalars, &self.cart, address)
                 .unwrap_or(self.state.mdr);
+        }
+        if let Some(st) = &self.sufami_turbo {
+            return st.peek_cart(&self.cart, address).unwrap_or(self.state.mdr);
         }
         self.cart
             .read(address, self.state.gsu.as_ref())
@@ -561,6 +569,8 @@ impl Machine {
             }
         } else if let (Some(bsx_scalars), Some(bsx)) = (&mut self.state.bsx, &mut self.bsx) {
             bsx.write_cart(bsx_scalars, self.cart.rom.len(), address, data);
+        } else if let Some(st) = &mut self.sufami_turbo {
+            st.write_cart(self.cart.rom.len(), address, data);
         } else if let Some(Select::Sram(offset)) = self.cart.select(address).filter(|_| {
             !self
                 .state

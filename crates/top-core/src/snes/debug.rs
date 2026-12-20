@@ -16,12 +16,16 @@ use super::{
         msu1::{Msu1Device, Msu1Scalars},
         nec_dsp::{NecBootIdentity, NecDsp},
         sa1::{HostMap, Sa1Scalars, Target},
+        sufami_turbo::{
+            SufamiAddressMap, SufamiBootIdentity, SufamiTarget, SufamiTurboScalars,
+            decode_target as decode_sufami_target,
+        },
     },
     machine::BusBeat,
     witness::RasterWrite,
 };
 use crate::System;
-use top_cart::snes::{BsxBroadcastStatus, Msu1Manifest, NecChip};
+use top_cart::snes::{BsxBroadcastStatus, Msu1Manifest, NecChip, SufamiSlotId};
 use top_hg51b::Registers as Cx4Registers;
 use top_spc700::{Halt as SpcHalt, Registers as SpcRegisters};
 use top_sppu::{BgLayerView, EvaluatedSpritesView, SpriteEntryView, TilemapEntry};
@@ -59,6 +63,7 @@ pub struct SnesAddressMap {
     sram_len: usize,
     sa1: Option<HostMap>,
     bsx: Option<BsxAddressMap>,
+    sufami_turbo: Option<SufamiAddressMap>,
     misc: Option<MiscMap>,
 }
 
@@ -131,6 +136,9 @@ impl SnesAddressMap {
                 },
             );
         }
+        if let Some(st) = self.sufami_turbo {
+            return Some(sufami_logical_target(st, address));
+        }
         if let Some(map) = self.misc {
             if map.device_port(self.mapper, address) {
                 return Some(SnesLogicalTarget::DevicePort);
@@ -169,6 +177,26 @@ impl SnesAddressMap {
         }
     }
 }
+fn sufami_logical_target(st: SufamiAddressMap, address: u32) -> SnesLogicalTarget {
+    match decode_sufami_target(
+        address,
+        st.bios_rom_len,
+        st.slot_a_rom_len,
+        st.slot_a_sram_len,
+        st.slot_b_rom_len,
+        st.slot_b_sram_len,
+    ) {
+        Some(SufamiTarget::BiosRom(offset)) => SnesLogicalTarget::Rom(offset),
+        Some(
+            SufamiTarget::SlotARom(_)
+            | SufamiTarget::SlotBRom(_)
+            | SufamiTarget::SlotASram(_)
+            | SufamiTarget::SlotBSram(_),
+        ) => SnesLogicalTarget::DevicePort,
+        None => SnesLogicalTarget::Unmapped,
+    }
+}
+
 /// One validated physical write submitted to [`System::snes_debug_write_memory`].
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SnesMemoryWrite {
@@ -333,6 +361,12 @@ impl System<Snes> {
                 .as_ref()
                 .zip(self.machine.sys.state.bsx.as_ref())
                 .map(|(bsx, scalars)| bsx.address_map(scalars, cart.rom.len())),
+            sufami_turbo: self
+                .machine
+                .sys
+                .sufami_turbo
+                .as_ref()
+                .map(|st| st.address_map(cart.rom.len())),
         }
     }
 
@@ -1196,6 +1230,44 @@ impl System<Snes> {
             .bsx
             .as_ref()
             .map(|_| self.machine.sys.cart.sram.bytes())
+    }
+
+    /// Whether a Bandai Sufami Turbo (`PT-923`) composition is mounted.
+    #[must_use]
+    pub const fn snes_has_sufami_turbo(&self) -> bool {
+        self.machine.sys.sufami_turbo.is_some()
+    }
+
+    /// Resolved boot identity of the attached Sufami Turbo composition, if present.
+    #[must_use]
+    pub fn snes_sufami_boot_identity(&self) -> Option<SufamiBootIdentity> {
+        self.machine.sys.sufami_turbo.as_ref().map(|st| st.identity)
+    }
+
+    /// Live Sufami Turbo scalar state, if present.
+    #[must_use]
+    pub const fn snes_sufami_scalars(&self) -> Option<&SufamiTurboScalars> {
+        self.machine.sys.state.sufami_turbo.as_ref()
+    }
+
+    /// Populated mini-cartridge ROM bytes for Sufami Turbo `slot` (`None` if empty).
+    #[must_use]
+    pub fn snes_sufami_slot_rom(&self, slot: SufamiSlotId) -> Option<&[u8]> {
+        self.machine
+            .sys
+            .sufami_turbo
+            .as_ref()
+            .and_then(|st| st.slot_rom(slot))
+    }
+
+    /// Durable mini-cartridge SRAM bytes for Sufami Turbo `slot` (`None` if empty or battery-less).
+    #[must_use]
+    pub fn snes_sufami_slot_sram(&self, slot: SufamiSlotId) -> Option<&[u8]> {
+        self.machine
+            .sys
+            .sufami_turbo
+            .as_ref()
+            .and_then(|st| st.slot_sram(slot))
     }
 }
 

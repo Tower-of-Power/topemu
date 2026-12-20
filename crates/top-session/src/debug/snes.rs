@@ -20,7 +20,7 @@ use top_core::{
         BusBeat, CX4_MAX_LOGICAL_PC, CpuCycleKind, CpuCycleProposal, CpuDormant, CpuRegisters,
         CpuWidthFlags, DebugObserver, DebugRequest, DebugStop as CoreStop, DmaChannel, FaultEvent,
         Memory, Resume, Snes, SnesAddressMap, SpcCycle, SpcCycleRole, SpcHalt, SpcRegisters,
-        StopOutcome, logical_access, spc_disassemble,
+        StopOutcome, SufamiSlotId, logical_access, spc_disassemble,
     },
 };
 use top_host_api::{
@@ -35,7 +35,8 @@ use top_host_api::{
         ARAM, BSX_FLASH, BSX_PSRAM, CGRAM, CPU, CPU_MASK, CX4, CX4_DATA_ROM, CX4_PRAM, CX4_RAM,
         DEBUGGER, DSP, GSU, GSU_CACHE, GSU_LOGICAL, GSU_RAM, HDMA_CHANNELS, LOGICAL, MDMA_CHANNELS,
         NEC_DATA_ROM, NEC_DRAM, NEC_DSP, NEC_PRAM, OAM, PPU_PORTS, ROM, SA1, SA1_BWRAM, SA1_IRAM,
-        SA1_LOGICAL, SA1_MASK, SDSP, SMP, SMP_LOGICAL, SMP_MASK, SRAM, VRAM, WRAM,
+        SA1_LOGICAL, SA1_MASK, SDSP, SMP, SMP_LOGICAL, SMP_MASK, SRAM, ST_SLOT_A_ROM,
+        ST_SLOT_A_SRAM, ST_SLOT_B_ROM, ST_SLOT_B_SRAM, VRAM, WRAM,
     },
 };
 use top_probe::snes::{
@@ -996,6 +997,26 @@ impl SnesDebugSession {
             self.system.snes_bsx_psram()
         } else {
             self.system.snes_bsx_flash()
+        }
+        .ok_or(DebugError::Unavailable)?;
+        let bytes = slice.get(address..end).ok_or(DebugError::InvalidTarget)?;
+        out.copy_from_slice(bytes);
+        Ok(())
+    }
+
+    fn peek_sufami_turbo(
+        &self,
+        space: AddressSpace,
+        address: usize,
+        end: usize,
+        out: &mut [u8],
+    ) -> Result<(), DebugError> {
+        let slice = match space {
+            ST_SLOT_A_ROM => self.system.snes_sufami_slot_rom(SufamiSlotId::SlotA),
+            ST_SLOT_A_SRAM => self.system.snes_sufami_slot_sram(SufamiSlotId::SlotA),
+            ST_SLOT_B_ROM => self.system.snes_sufami_slot_rom(SufamiSlotId::SlotB),
+            ST_SLOT_B_SRAM => self.system.snes_sufami_slot_sram(SufamiSlotId::SlotB),
+            _ => None,
         }
         .ok_or(DebugError::Unavailable)?;
         let bytes = slice.get(address..end).ok_or(DebugError::InvalidTarget)?;
@@ -2032,6 +2053,24 @@ const BSX_SPACES: &[(AddressSpace, &str)] = &[
     (BSX_FLASH, "BS-X Memory Pack"),
 ];
 
+const SUFAMI_TURBO_SPACES: &[(AddressSpace, &str)] = &[
+    (LOGICAL, "S-CPU"),
+    (WRAM, "WRAM"),
+    (SRAM, "SRAM"),
+    (ROM, "ROM"),
+    (ARAM, "ARAM (physical)"),
+    (SMP_LOGICAL, "SPC700 (logical)"),
+    (DSP, "S-DSP registers"),
+    (VRAM, "VRAM"),
+    (CGRAM, "CGRAM"),
+    (OAM, "OAM"),
+    (PPU_PORTS, "PPU last write strobes"),
+    (ST_SLOT_A_ROM, "Sufami Turbo Slot A ROM"),
+    (ST_SLOT_A_SRAM, "Sufami Turbo Slot A SRAM"),
+    (ST_SLOT_B_ROM, "Sufami Turbo Slot B ROM"),
+    (ST_SLOT_B_SRAM, "Sufami Turbo Slot B SRAM"),
+];
+
 impl Probe for SnesDebugSession {
     fn call_history(&self, master: SourceId) -> Option<CallHistory> {
         if !self.call_stack_enabled {
@@ -2083,6 +2122,8 @@ impl Probe for SnesDebugSession {
             CX4_SPACES
         } else if self.system.snes_has_bsx() {
             BSX_SPACES
+        } else if self.system.snes_has_sufami_turbo() {
+            SUFAMI_TURBO_SPACES
         } else {
             &SA1_SPACES[..SA1_SPACES.len() - 3]
         }
@@ -2143,6 +2184,22 @@ impl Probe for SnesDebugSession {
             BSX_FLASH => self
                 .system
                 .snes_bsx_flash()
+                .and_then(|bytes| u64::try_from(bytes.len()).ok()),
+            ST_SLOT_A_ROM => self
+                .system
+                .snes_sufami_slot_rom(SufamiSlotId::SlotA)
+                .and_then(|bytes| u64::try_from(bytes.len()).ok()),
+            ST_SLOT_A_SRAM => self
+                .system
+                .snes_sufami_slot_sram(SufamiSlotId::SlotA)
+                .and_then(|bytes| u64::try_from(bytes.len()).ok()),
+            ST_SLOT_B_ROM => self
+                .system
+                .snes_sufami_slot_rom(SufamiSlotId::SlotB)
+                .and_then(|bytes| u64::try_from(bytes.len()).ok()),
+            ST_SLOT_B_SRAM => self
+                .system
+                .snes_sufami_slot_sram(SufamiSlotId::SlotB)
                 .and_then(|bytes| u64::try_from(bytes.len()).ok()),
             _ => u64::try_from(self.system.snes_memory(memory(space)?).len()).ok(),
         }
@@ -2429,6 +2486,11 @@ impl Probe for SnesDebugSession {
             return self.peek_cx4(space, address, end, out);
         } else if matches!(space, BSX_PSRAM | BSX_FLASH) {
             return self.peek_bsx(space, address, end, out);
+        } else if matches!(
+            space,
+            ST_SLOT_A_ROM | ST_SLOT_A_SRAM | ST_SLOT_B_ROM | ST_SLOT_B_SRAM
+        ) {
+            return self.peek_sufami_turbo(space, address, end, out);
         } else if space == LOGICAL && end <= 0x100_0000 {
             let start = u32::try_from(address).map_err(|_| DebugError::InvalidTarget)?;
             for (addr, byte) in (start..).zip(out) {

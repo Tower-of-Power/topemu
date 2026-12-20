@@ -32,6 +32,10 @@ use super::{
         msu1::{Msu1Device, Msu1Scalars},
         nec_dsp::{NecDsp, NecDspScalars, admit_canonical, admit_firmware},
         sa1::{IRAM_LEN, Sa1Scalars},
+        sufami_turbo::{
+            SufamiBootError, SufamiBootIdentity, SufamiComposition, SufamiTurboCartridge,
+            admit_bios, admit_stock_bios,
+        },
     },
     dma::Phase,
     ipl,
@@ -40,8 +44,9 @@ use crate::System;
 use top_cart::snes::{
     BSX_FLASH_BYTES, BSX_TOWN_SRAM_BYTES, BsxBaseRomSpec, CANONICAL_CX4_DATA, Cx4BoardSpec,
     Cx4FirmwareError, Cx4FirmwareInput, Cx4FirmwareSpec, Msu1ManifestError, Msu1Source,
-    NecBoardSpec, NecFirmwareError, NecFirmwareInput, NecFirmwarePair, VerifiedBsxBaseRom,
-    VerifiedCx4Firmware, msu1_compatible_mapper, msu1_compatible_nec,
+    NecBoardSpec, NecFirmwareError, NecFirmwareInput, NecFirmwarePair, SufamiBiosSpec,
+    SufamiSlotId, VerifiedBsxBaseRom, VerifiedCx4Firmware, VerifiedSufamiBios,
+    msu1_compatible_mapper, msu1_compatible_nec,
 };
 
 const EPOCH: u32 = 2;
@@ -57,6 +62,7 @@ pub enum BootError {
     NecFirmware(NecFirmwareError),
     Cx4Firmware(Cx4FirmwareError),
     Bsx(BsxBootError),
+    SufamiTurbo(SufamiBootError),
     Msu1(Msu1ManifestError),
     State(StateError),
 }
@@ -114,6 +120,8 @@ impl Stateful for Machine {
             || s.cx4.is_some_and(|cx4| !cx4.valid(board, s.master, None))
             || s.bsx.is_some() != matches!(mapper, Mapper::Bsx { .. })
             || s.bsx.as_ref().is_some_and(|bsx| !bsx.valid(mapper))
+            || s.sufami_turbo.is_some() != matches!(mapper, Mapper::SufamiTurbo { .. })
+            || s.sufami_turbo.as_ref().is_some_and(|st| !st.valid(mapper))
             || !s.cpu.valid_continuation(s.cycle.map(|cycle| cycle.pins))
             || s.nec_dsp
                 .is_some_and(|nec| !nec.valid(board, s.master, None))
@@ -170,6 +178,14 @@ impl Stateful for Machine {
                 f(flash);
             }
         }
+        if let Some(st) = &self.sufami_turbo {
+            if let Some(sram) = st.slot_a.as_ref().and_then(|slot| slot.sram.as_ref()) {
+                f(sram);
+            }
+            if let Some(sram) = st.slot_b.as_ref().and_then(|slot| slot.sram.as_ref()) {
+                f(sram);
+            }
+        }
     }
 
     fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
@@ -198,6 +214,14 @@ impl Stateful for Machine {
             f(&mut bsx.psram);
             if let Some(flash) = &mut bsx.flash {
                 f(flash);
+            }
+        }
+        if let Some(st) = &mut self.sufami_turbo {
+            if let Some(sram) = st.slot_a.as_mut().and_then(|slot| slot.sram.as_mut()) {
+                f(sram);
+            }
+            if let Some(sram) = st.slot_b.as_mut().and_then(|slot| slot.sram.as_mut()) {
+                f(sram);
             }
         }
     }
@@ -347,6 +371,9 @@ impl System<Snes> {
         if matches!(mapper, Mapper::Bsx { .. }) {
             return Err(BootError::Bsx(BsxBootError::CompositionRequired));
         }
+        if matches!(mapper, Mapper::SufamiTurbo { .. }) {
+            return Err(BootError::SufamiTurbo(SufamiBootError::CompositionRequired));
+        }
         if !rtc.valid_for(rtc_kind(mapper)) {
             return Err(BootError::RtcSeed);
         }
@@ -441,6 +468,7 @@ impl System<Snes> {
             nec_dsp: None,
             cx4: None,
             bsx: None,
+            sufami_turbo: None,
             msu1: msu1_dev,
             media_digest,
             power,
@@ -696,6 +724,7 @@ impl System<Snes> {
             nec_dsp: Some(nec_dsp),
             cx4: None,
             bsx: None,
+            sufami_turbo: None,
             msu1: msu1_dev,
             media_digest,
             power,
@@ -837,6 +866,7 @@ impl System<Snes> {
             nec_dsp: None,
             cx4: Some(cx4),
             bsx: None,
+            sufami_turbo: None,
             msu1: None,
             media_digest,
             power,
@@ -989,6 +1019,156 @@ impl System<Snes> {
             nec_dsp: None,
             cx4: None,
             bsx: Some(bsx),
+            sufami_turbo: None,
+            msu1: None,
+            media_digest,
+            power,
+            rtc_boot: None,
+        };
+        let digest = machine.fingerprint();
+        let mut synced = Synced::new(
+            machine,
+            instance,
+            &MachineIdentity {
+                fingerprint: digest,
+                behaviour_epoch: EPOCH,
+                tables: u64::from_le_bytes([CONTRACT[0], CONTRACT[1], CONTRACT[2], 0, 0, 0, 0, 0]),
+                continuations: &[file::layout::<Cpu>()],
+                host_event_capacity: 1,
+            },
+        )
+        .map_err(BootError::State)?;
+        synced.set_cut(Time::snes_master(0));
+        Ok(Self::new(synced))
+    }
+
+    /// Boot a Bandai Sufami Turbo (`PT-923`) composition using the canonical verified
+    /// stock Japanese adapter BIOS (`snes-sufami-turbo-jp`).
+    ///
+    /// # Errors
+    /// Refuses missing, wrong-role, or digest-mismatched BIOS images, invalid Slot A/B
+    /// ROM or SRAM extents, duplicate durable save keys, IPL errors, or state errors.
+    pub fn snes_boot_with_sufami_turbo(
+        board: Board,
+        composition: SufamiComposition<'_>,
+        power: PowerOnPolicy,
+        instance: NonZeroU64,
+        request: IplRequest<'_>,
+        mode: BootMode,
+    ) -> Result<Self, BootError> {
+        let verified = admit_stock_bios(composition.bios)
+            .map_err(|err| BootError::SufamiTurbo(SufamiBootError::Bios(err)))?;
+        Self::snes_boot_with_verified_sufami_turbo(
+            board,
+            verified,
+            composition,
+            power,
+            instance,
+            request,
+            mode,
+        )
+    }
+
+    /// Boot a Bandai Sufami Turbo (`PT-923`) composition verified against an explicit
+    /// BIOS specification (for synthetic fixtures or explicit non-stock images).
+    ///
+    /// # Errors
+    /// See [`Self::snes_boot_with_sufami_turbo`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn snes_boot_with_sufami_turbo_spec(
+        board: Board,
+        expected_bios: &SufamiBiosSpec,
+        stock_bios: bool,
+        composition: SufamiComposition<'_>,
+        power: PowerOnPolicy,
+        instance: NonZeroU64,
+        request: IplRequest<'_>,
+        mode: BootMode,
+    ) -> Result<Self, BootError> {
+        let verified = admit_bios(expected_bios, stock_bios, composition.bios)
+            .map_err(|err| BootError::SufamiTurbo(SufamiBootError::Bios(err)))?;
+        Self::snes_boot_with_verified_sufami_turbo(
+            board,
+            verified,
+            composition,
+            power,
+            instance,
+            request,
+            mode,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn snes_boot_with_verified_sufami_turbo(
+        board: Board,
+        bios: VerifiedSufamiBios,
+        composition: SufamiComposition<'_>,
+        power: PowerOnPolicy,
+        instance: NonZeroU64,
+        request: IplRequest<'_>,
+        mode: BootMode,
+    ) -> Result<Self, BootError> {
+        let (ipl, image) = ipl::resolve(request, mode).map_err(BootError::Ipl)?;
+        let (st, st_scalars, mapper) =
+            SufamiTurboCartridge::build(&bios, composition).map_err(BootError::SufamiTurbo)?;
+        if !mapper.accepts(bios.bytes.len(), 0) {
+            return Err(BootError::CartridgeExtent);
+        }
+        let media_digest = bios.sha256;
+        let cart = Cartridge::new(mapper, bios.bytes, 0);
+        let mut wram = MemBlock::new(
+            MemId {
+                path: [0; 4],
+                key: 1,
+            },
+            MemClass::Volatile,
+            WRAM_LEN,
+        );
+        let mut state = Scalars {
+            sufami_turbo: Some(st_scalars),
+            ..Scalars::default()
+        };
+        let power = match power {
+            PowerOnPolicy::Zeroed => PowerOn {
+                seed: 0,
+                profile: file::FillProfile::Zeros,
+            },
+            PowerOnPolicy::Seeded(seed) => {
+                seed_power(seed, &mut wram, &mut state);
+                PowerOn {
+                    seed,
+                    profile: file::FillProfile::Seeded,
+                }
+            }
+        };
+        let ppu_ram = top_sppu::PpuRam::new(
+            MemId {
+                path: [0; 4],
+                key: 4,
+            },
+            MemId {
+                path: [0; 4],
+                key: 5,
+            },
+            MemId {
+                path: [0; 4],
+                key: 6,
+            },
+        );
+        let machine = Machine {
+            board,
+            state_config: (board, mapper),
+            apu: Apu::new(image),
+            ipl,
+            state,
+            wram,
+            ppu_ram,
+            cart,
+            sa1_iram: None,
+            nec_dsp: None,
+            cx4: None,
+            bsx: None,
+            sufami_turbo: Some(st),
             msu1: None,
             media_digest,
             power,
@@ -1112,6 +1292,32 @@ impl System<Snes> {
             .and_then(|bsx| bsx.flash.as_mut())
             .ok_or(StateError::InvalidScalar)?;
         if !flash.write(0, bytes) {
+            return Err(StateError::InvalidScalar);
+        }
+        Ok(())
+    }
+
+    /// Seed durable SRAM for Sufami Turbo Slot A or Slot B at cold power-on
+    /// (`bsx_st.rs` note 11).
+    ///
+    /// # Errors
+    /// Refuses a non-power-on cut, a machine without Sufami Turbo, an empty or
+    /// battery-less target slot, or a mismatched byte length.
+    pub fn snes_sufami_import_sram(
+        &mut self,
+        slot: SufamiSlotId,
+        bytes: &[u8],
+    ) -> Result<(), StateError> {
+        let m = &mut self.machine.sys;
+        if m.state.master != 0 || m.state.apu != 0 {
+            return Err(StateError::InvalidScalar);
+        }
+        let sram = m
+            .sufami_turbo
+            .as_mut()
+            .and_then(|st| st.slot_sram_block_mut(slot))
+            .ok_or(StateError::InvalidScalar)?;
+        if bytes.len() != sram.len() || !sram.write(0, bytes) {
             return Err(StateError::InvalidScalar);
         }
         Ok(())
@@ -1354,6 +1560,9 @@ impl Machine {
                 )
                 .chain_update(id.clock_seed.utc_seconds.to_le_bytes());
         }
+        if let Some(st) = &self.sufami_turbo {
+            hasher = hash_sufami_turbo(hasher, st);
+        }
         if let Some(policy) = self.rtc_boot {
             hasher.update(b"RTC");
             match policy {
@@ -1394,10 +1603,13 @@ struct FileConfig {
     nec_wire: Option<[u8; 2]>,
     cx4_wire: Option<[u8; 1]>,
     bsx_wire: Option<[u8; 20]>,
+    st_wire: Option<[u8; 19]>,
     msu1_wire: Option<[u8; 1]>,
 }
 
 impl FileConfig {
+    // Assembles media manifest entries and per-chip wire headers across all SNES cartridge families.
+    #[allow(clippy::too_many_lines)]
     fn new(machine: &Machine) -> Self {
         let (kind, hash) = machine.ipl.wire();
         const EMPTY: Medium = Medium {
@@ -1418,6 +1630,7 @@ impl FileConfig {
         let mut nec_wire = None;
         let mut cx4_wire = None;
         let mut bsx_wire = None;
+        let mut st_wire = None;
         if let Some(nec) = &machine.nec_dsp {
             let id = nec.identity();
             nec_wire = Some([id.chip.identity(), id.bus_map.identity()]);
@@ -1478,6 +1691,18 @@ impl FileConfig {
                 len: u64::try_from(id.pack_source_len).unwrap_or_default(),
             };
             media_len += 1;
+        } else if let Some(st) = &machine.sufami_turbo {
+            let id = st.identity;
+            st_wire = Some(sufami_turbo_file_wire(id));
+            media[media_len] = Medium {
+                hash: id.slot_a.rom_sha256,
+                len: u64::try_from(id.slot_a.rom_len).unwrap_or_default(),
+            };
+            media[media_len + 1] = Medium {
+                hash: id.slot_b.rom_sha256,
+                len: u64::try_from(id.slot_b.rom_len).unwrap_or_default(),
+            };
+            media_len += 2;
         }
         let mut msu1_wire = None;
         if let Some(msu1) = &machine.msu1 {
@@ -1498,6 +1723,7 @@ impl FileConfig {
             nec_wire,
             cx4_wire,
             bsx_wire,
+            st_wire,
             msu1_wire,
         }
     }
@@ -1548,6 +1774,13 @@ impl FileConfig {
             };
             len += 1;
         }
+        if let Some(st_bytes) = self.st_wire.as_ref() {
+            fields[len] = IdentityField {
+                name: "SNES Sufami Turbo composition",
+                bytes: st_bytes,
+            };
+            len += 1;
+        }
         if let Some(msu1_bytes) = self.msu1_wire.as_ref() {
             fields[len] = IdentityField {
                 name: "SNES MSU-1 profile",
@@ -1557,4 +1790,70 @@ impl FileConfig {
         }
         f(&self.identity(&fields[..len]))
     }
+}
+
+fn hash_sufami_turbo(hasher: Sha256, st: &SufamiTurboCartridge) -> Sha256 {
+    let id = st.identity;
+    hasher
+        .chain_update(b"SUFAMI-TURBO")
+        .chain_update(id.bios_role_id.as_bytes())
+        .chain_update([
+            u8::from(id.bios_stock),
+            u8::from(id.slot_a.present),
+            u8::from(id.slot_b.present),
+        ])
+        .chain_update(id.bios_sha256)
+        .chain_update(id.slot_a.rom_sha256)
+        .chain_update(
+            u64::try_from(id.slot_a.rom_len)
+                .unwrap_or_default()
+                .to_le_bytes(),
+        )
+        .chain_update(
+            u64::try_from(id.slot_a.sram_len)
+                .unwrap_or_default()
+                .to_le_bytes(),
+        )
+        .chain_update(id.slot_b.rom_sha256)
+        .chain_update(
+            u64::try_from(id.slot_b.rom_len)
+                .unwrap_or_default()
+                .to_le_bytes(),
+        )
+        .chain_update(
+            u64::try_from(id.slot_b.sram_len)
+                .unwrap_or_default()
+                .to_le_bytes(),
+        )
+}
+
+fn sufami_turbo_file_wire(id: SufamiBootIdentity) -> [u8; 19] {
+    let role_digest: [u8; 32] = Sha256::digest(id.bios_role_id.as_bytes()).into();
+    let a_sram = u32::try_from(id.slot_a.sram_len)
+        .unwrap_or_default()
+        .to_le_bytes();
+    let b_sram = u32::try_from(id.slot_b.sram_len)
+        .unwrap_or_default()
+        .to_le_bytes();
+    [
+        u8::from(id.bios_stock),
+        u8::from(id.slot_a.present),
+        u8::from(id.slot_b.present),
+        a_sram[0],
+        a_sram[1],
+        a_sram[2],
+        a_sram[3],
+        b_sram[0],
+        b_sram[1],
+        b_sram[2],
+        b_sram[3],
+        role_digest[0],
+        role_digest[1],
+        role_digest[2],
+        role_digest[3],
+        role_digest[4],
+        role_digest[5],
+        role_digest[6],
+        role_digest[7],
+    ]
 }

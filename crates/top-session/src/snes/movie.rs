@@ -398,6 +398,8 @@ const fn decode_mapper(tag: u8) -> Result<Mapper, SnesMovieError> {
                 Ok(mapper)
             } else if let Some(mapper) = Mapper::from_bsx_identity(other) {
                 Ok(mapper)
+            } else if let Some(mapper) = Mapper::from_sufami_turbo_identity(other) {
+                Ok(mapper)
             } else {
                 Err(SnesMovieError::InvalidMapper(other))
             }
@@ -645,6 +647,22 @@ mod tests {
             Mapper::Obc1 { mirrors: false },
             Mapper::Obc1 { mirrors: true },
             Mapper::SharpRtc,
+            Mapper::SufamiTurbo {
+                slot_a: false,
+                slot_b: false,
+            },
+            Mapper::SufamiTurbo {
+                slot_a: true,
+                slot_b: false,
+            },
+            Mapper::SufamiTurbo {
+                slot_a: false,
+                slot_b: true,
+            },
+            Mapper::SufamiTurbo {
+                slot_a: true,
+                slot_b: true,
+            },
         ] {
             assert_eq!(decode_mapper(mapper.identity()), Ok(mapper));
         }
