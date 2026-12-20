@@ -113,14 +113,18 @@ impl DebugObserver for () {}
 
 #[derive(Default)]
 struct EdgePixels {
-    items: [(u16, u64, u32); 2],
+    items: [(u16, u64, u32, u32); 2],
     len: usize,
 }
 
 impl PixelSink for EdgePixels {
     fn pixel(&mut self, raster: u16, master: u64, code: u32) {
+        self.pixel_with_period(raster, master, 4, code);
+    }
+
+    fn pixel_with_period(&mut self, raster: u16, master: u64, period: u32, code: u32) {
         if let Some(slot) = self.items.get_mut(self.len) {
-            *slot = (raster, master, code);
+            *slot = (raster, master, period, code);
             self.len += 1;
         }
     }
@@ -506,12 +510,12 @@ impl Machine {
                     },
                     &mut pixels,
                 );
-                for &(raster, master, code) in &pixels.items[..pixels.len] {
+                for &(raster, master, period, code) in &pixels.items[..pixels.len] {
                     obs.video(
                         Span {
                             raster,
                             start: master,
-                            period: 4,
+                            period,
                         },
                         &[PixelCode(code)],
                     );

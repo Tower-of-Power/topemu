@@ -782,17 +782,21 @@ mod view;
 mod tests;
 
 pub use color::{
-    PRESENTATION_LUT_VERSION, PRESENTATION_RGB8_LUT_V1, SNES_PPU_SOURCE_ID, SOURCE_BLANK_BIT,
-    brightness_scale_channel, canonical_pixel_code, force_blank_pixel_code, pixel_bgr555,
-    pixel_brightness, pixel_is_blank, pixel_to_rgb8, scale_bgr555,
+    PRESENTATION_LUT_VERSION, PRESENTATION_RGB8_LUT_V1, PixelAspectRatio,
+    SNES_HIRES_PIXEL_ASPECT_RATIO, SNES_MAX_INTERLACED_HEIGHT, SNES_MAX_PROGRESSIVE_HEIGHT,
+    SNES_PIXEL_ASPECT_RATIO, SNES_PPU_SOURCE_ID, SNES_PRESENT_WIDTH, SOURCE_BLANK_BIT,
+    brightness_scale_channel, canonical_pixel_code, direct_color_bgr555, expand_span_to_row_512,
+    force_blank_pixel_code, pixel_bgr555, pixel_brightness, pixel_is_blank, pixel_to_rgb8,
+    scale_bgr555,
 };
 pub use memory::{CGRAM_LEN, OAM_LEN, PpuRam, VRAM_LEN};
 pub use ppu::{
-    BgTileSlot, ExternalLatch, ObjEvalSample, ObjFetchJob, ObjPixel, ObjSetupPos, PixelSink, Ppu,
-    PpuCore, StagedPixel, TimedWrite,
+    BgTileSlot, ExternalLatch, MosaicBgSample, ObjEvalSample, ObjFetchJob, ObjPixel, ObjSetupPos,
+    PixelSink, Ppu, PpuCore, StagedHalfPixel, StagedPixel, TimedWrite,
 };
 pub use raster::{PpuProfile, Raster};
 pub use view::{
-    BgLayerView, EvaluatedSpritesView, SpriteEntryView, TileBpp, TilemapEntry, decode_tile_2bpp,
-    decode_tile_4bpp, palette_bgr555, palette_rgb8, palette_scaled_5bit,
+    BgLayerView, EvaluatedSpritesView, SpriteEntryView, TileBpp, TilemapEntry, decode_mode7_tile,
+    decode_tile_2bpp, decode_tile_4bpp, decode_tile_8bpp, palette_bgr555, palette_rgb8,
+    palette_scaled_5bit,
 };

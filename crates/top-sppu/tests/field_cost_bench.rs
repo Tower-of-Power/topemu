@@ -23,7 +23,7 @@ fn synthetic_mode1_sprite_field_cost_benchmark() {
     const NTSC_FIELD_CLOCKS: u64 = 357_368;
 
     let mut ppu = Ppu::new(PpuProfile::ntsc_baseline());
-    // Populate 4bpp BG1/BG2 tiles, 2bpp BG3 tiles, and 32 active 16x16 sprites.
+    // Populate 4bpp BG1/BG2 tiles, 2bpp BG3 tiles, and 32 active 8x8 sprites.
     for word in 0..4096_u16 {
         let [lo, hi] = (word.wrapping_mul(0x0101)).to_le_bytes();
         ppu.ram.write_vram_low(0x2000 + word, lo);
