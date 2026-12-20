@@ -498,6 +498,15 @@ impl Controls {
         Some(control)
     }
 
+    /// Whether the open pad has a Guide button; pads without one use the
+    /// Select+Start chord (ADR-0024 §5.1).
+    pub fn has_guide(&self, id: JoystickId) -> bool {
+        self.slots
+            .iter()
+            .flatten()
+            .any(|(key, pad)| *key == id && pad.has_button(SdlButton::Guide))
+    }
+
     /// Lift every controller button, as when the UI takes the pad.
     pub fn release_pads(&mut self) {
         self.release_controls(|control| !matches!(control, Control::Gamepad(..)));

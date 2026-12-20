@@ -40,6 +40,9 @@ pub enum UiEvent {
         pressed: bool,
         modifiers: Modifiers,
     },
+    /// A semantic action from an identified pad (ADR-0024 §5). It does not
+    /// become an egui key: screens read it with [`crate::pad_actions`].
+    PadAction(crate::pad::PadActionEvent),
     /// The held modifiers changed. The state lasts until the next change.
     ModifiersChanged(Modifiers),
     PointerMoved([f32; 2]),
@@ -104,7 +107,9 @@ impl UiEvent {
                 repeat: false,
                 modifiers,
             },
-            Self::MusicOctave(_) => unreachable!("host-only keypad events are filtered"),
+            Self::MusicOctave(_) | Self::PadAction(_) => {
+                unreachable!("host-only and semantic pad events are filtered")
+            }
             Self::ModifiersChanged(m) => Event::ModifiersChanged(m),
             Self::PointerMoved(pos) => Event::PointerMoved(point(pos)),
             Self::MouseMoved([x, y]) => Event::MouseMoved(egui::vec2(x, y)),
@@ -417,9 +422,15 @@ impl UiBridge {
             .ctx
             .data(|data| data.get_temp::<bool>(source))
             .unwrap_or_default();
+        let mut actions = Vec::new();
         raw.events.extend(events.into_iter().filter_map(|event| {
             match &event {
                 UiEvent::MusicOctave(_) => return None,
+                UiEvent::PadAction(action) => {
+                    pad |= action.pressed;
+                    actions.push(*action);
+                    return None;
+                }
                 UiEvent::PadKey { pressed: true, .. } => pad = true,
                 UiEvent::Key { pressed: true, .. } | UiEvent::PointerMoved(_) => pad = false,
                 _ => {}
@@ -428,6 +439,7 @@ impl UiBridge {
         }));
         self.ctx.data_mut(|data| {
             data.insert_temp(source, pad);
+            crate::pad::remember(data, actions);
             data.remove::<TypeAhead>(TypeAhead::key());
         });
         // Every `t!` in the pass sees the same language.
