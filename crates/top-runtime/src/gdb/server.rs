@@ -1,13 +1,18 @@
 // SPDX-License-Identifier: MPL-2.0
-//! A GDB Remote Serial Protocol server for one Mega Drive or Neo Geo family session.
+//! A GDB Remote Serial Protocol server for one debuggable session.
 //!
 //! The stub serves a single client over a loopback TCP listener. It can
 //! read and write registers and memory (subject to [`GdbConfig`] and
 //! the session's A0-mut admission pipeline), set instruction breakpoints
 //! and read/write/access watchpoints, and continue or single-step the
-//! 68000. When [`GdbConfig::allow_writes`] is `false` (read-only mode),
+//! attached CPU. When [`GdbConfig::allow_writes`] is `false` (read-only mode),
 //! every write packet and explicit resume address is refused with `E30`
 //! so a debug run leaves the machine identical to Play.
+//!
+//! Reverse step (`bs`) and reverse continue (`bc`) are deferred. The probe
+//! contract offers forward steps and no instruction-history execution API.
+//! Both transports leave reverse capabilities unadvertised and return the
+//! standard empty reply to those packets.
 
 use std::{
     collections::BTreeMap,
@@ -16,16 +21,15 @@ use std::{
 };
 
 use top_host_api::{
-    AccessKind, AccessPhase, AccessSpace, AudioSink, CoreSession, DebugError, Effect, EffectSink,
-    ExecutionPhase, FrameOutputs, PcmBatch, RegisterPoke, Rule, RuleAction, RuleId, RuleSelector,
-    RunControl, RunOutcome, StepUnit, StopDetail, StopReason, VideoOut,
+    AccessKind, AudioSink, CoreSession, DebugError, Effect, EffectSink, ExecutionPhase,
+    FrameOutputs, PcmBatch, RegisterPoke, RuleId, RunControl, RunOutcome, StepUnit, StopDetail,
+    StopReason, VideoOut,
 };
-use top_session::{DebugSession, M68K, M68K_SPACE};
+use top_session::DebugSession;
 
 use super::{
-    m68k,
-    protocol::{Connection, PacketEvent, PollInterrupt},
-    target::GdbTarget,
+    protocol::{Connection, PacketEvent, PollInterrupt, hex_decode_exact, hex_encode},
+    target::{self, GdbArch, GdbRegister, GdbTarget},
 };
 
 /// Default loopback address for the GDB stub when no address is specified.
@@ -240,8 +244,8 @@ pub(super) enum PacketAction {
 
 pub(super) struct Handler {
     config: GdbConfig,
-    /// Breakpoint type (0 = software, 1 = hardware) and address to rule.
-    breakpoints: BTreeMap<(u8, u32), RuleId>,
+    /// Breakpoint type (0 = software, 1 = hardware), address and RSP kind to rule.
+    breakpoints: BTreeMap<(u8, u32, u32), RuleId>,
     /// Watchpoint type (2 = write, 3 = read, 4 = access), address and
     /// watched byte length to the underlying session access rule(s).
     watchpoints: BTreeMap<(u8, u32, u32), Vec<RuleId>>,
@@ -328,9 +332,11 @@ impl Handler {
         }
         match text.as_str() {
             "?" => return PacketAction::Reply("T05thread:1;".to_owned()),
+            "bs" | "bc" => return PacketAction::Reply(String::new()),
             "g" => {
-                return PacketAction::Reply(match session.registers(M68K) {
-                    Ok(registers) => m68k::format_registers(&registers),
+                let arch = session.arch();
+                return PacketAction::Reply(match session.registers(arch.master()) {
+                    Ok(registers) => target::format_registers(arch, &registers),
                     Err(_) => "E01".to_owned(),
                 });
             }
@@ -411,7 +417,7 @@ impl Handler {
             ));
         }
         if text.starts_with("qXfer:features:read:") {
-            return Some(m68k::features_read(text));
+            return Some(target::features_read(session.arch(), text));
         }
         if text.starts_with("qXfer:memory-map:read:") {
             // A target that does not describe its map is not offered one.
@@ -419,7 +425,7 @@ impl Handler {
             return Some(if regions.is_empty() {
                 String::new()
             } else {
-                m68k::memory_map_read(text, &regions)
+                target::memory_map_read(text, &regions)
             });
         }
         let reply = match text {
@@ -452,13 +458,12 @@ impl Handler {
         let Ok(index) = usize::try_from(index) else {
             return "E22".to_owned();
         };
-        if index >= m68k::REGISTER_COUNT {
+        let arch = session.arch();
+        let Some(register) = find_register(arch, index) else {
             return "E22".to_owned();
-        }
-        match session.registers(M68K) {
-            Ok(registers) => {
-                m68k::format_register(&registers, index).unwrap_or_else(|| "xxxxxxxx".to_owned())
-            }
+        };
+        match session.registers(arch.master()) {
+            Ok(registers) => target::format_register(register, arch.byte_order(), &registers),
             Err(_) => "E01".to_owned(),
         }
     }
@@ -479,18 +484,25 @@ impl Handler {
         if len == 0 {
             return String::new();
         }
+        let arch = session.arch();
+        let max_address = u64::from(arch.max_address());
+        if addr > max_address {
+            return "E14".to_owned();
+        }
+        let len = len.min(max_address - addr + 1);
+        let space = arch.memory_space();
         let Ok(len_usize) = usize::try_from(len) else {
             return "E22".to_owned();
         };
         let mut buf = vec![0u8; len_usize];
-        if session.peek(M68K_SPACE, addr, &mut buf).is_ok() {
+        if session.peek(space, addr, &mut buf).is_ok() {
             return hex_encode(&buf);
         }
         // Partial fallback: return the contiguous readable prefix.
         let mut prefix = Vec::new();
         for offset in 0..len {
             let mut byte = [0u8; 1];
-            match session.peek(M68K_SPACE, addr + offset, &mut byte) {
+            match session.peek(space, addr + offset, &mut byte) {
                 Ok(()) => prefix.push(byte[0]),
                 Err(_) => break,
             }
@@ -513,89 +525,54 @@ impl Handler {
         else {
             return "E22".to_owned();
         };
-        let Some(name) = m68k::register_name(index) else {
+        let arch = session.arch();
+        let Some(register) = find_register(arch, index) else {
             return "E22".to_owned();
         };
-        let val_text = val_text.trim();
-        let Some(value) = parse_hex_u32(val_text) else {
+        let Some(value) = arch.decode_single_register(register, val_text.trim()) else {
             return "E22".to_owned();
         };
-        if index == m68k::SR_INDEX && value > 0xffff {
-            return "E22".to_owned();
-        }
-        match session.poke_register(RegisterPoke {
-            master: M68K,
-            name,
-            value: u64::from(value),
-        }) {
-            Ok(()) => "OK".to_owned(),
-            Err(error) => map_mutation_error(error),
-        }
+        mutation_reply(poke_register(session, register, value))
     }
 
-    fn write_all_registers(&self, session: &mut dyn GdbTarget, rest: &str) -> String {
+    fn write_all_registers(&self, session: &mut dyn GdbTarget, mut rest: &str) -> String {
         if !self.config.allow_writes {
             return "E30".to_owned();
         }
-        if !rest.is_ascii() || rest.len() != m68k::REGISTER_COUNT * 8 {
+        if !rest.is_ascii() {
             return "E22".to_owned();
         }
-        let mut parsed = [None; m68k::REGISTER_COUNT];
-        for (index, slot) in parsed.iter_mut().enumerate() {
-            let chunk = &rest[index * 8..index * 8 + 8];
-            if chunk.eq_ignore_ascii_case("xxxxxxxx") {
-                *slot = None;
-            } else if let Some(value) = parse_hex_u32(chunk) {
-                *slot = Some(value);
-            } else {
+        let arch = session.arch();
+        let mut values = Vec::with_capacity(arch.registers().len());
+        for &register in arch.registers() {
+            let Some((chunk, remaining)) = rest.split_at_checked(register.width * 2) else {
                 return "E22".to_owned();
+            };
+            rest = remaining;
+            if chunk.bytes().all(|byte| matches!(byte, b'x' | b'X')) {
+                values.push(None);
+                continue;
             }
+            let Some(value) = arch.byte_order().decode(chunk, register.width) else {
+                return "E22".to_owned();
+            };
+            if let Err(error) = arch.validate_register_write(register, value) {
+                return map_mutation_error(error);
+            }
+            values.push(Some(value));
         }
-        if parsed[m68k::SR_INDEX].is_some_and(|sr| sr > 0xffff) {
+        if !rest.is_empty() {
             return "E22".to_owned();
         }
-        if parsed[m68k::PC_INDEX].is_some_and(|pc| pc > 0x00ff_ffff || pc & 1 != 0) {
-            return "E22".to_owned();
-        }
-        let current = match session.registers(M68K) {
+        let current = match session.registers(arch.master()) {
             Ok(registers) => registers,
             Err(error) => return map_mutation_error(error),
         };
-        let current_of = |name: &str| {
-            current
-                .iter()
-                .find(|reg| reg.name == name)
-                .map(|reg| reg.value)
-        };
-        let sr_swapped = match (parsed[m68k::SR_INDEX], current_of("SR")) {
-            (Some(new_sr), Some(cur_sr)) => ((u64::from(new_sr) ^ cur_sr) & 0x2000) != 0,
-            _ => false,
-        };
-        // Submit only changed registers in §4.1 pinned order (`D0..D7`,
-        // `A0..A6`, `SR`, `A7`, `PC`), always including `A7` when `SR.S`
-        // flips so the post-swap active stack pointer matches `G`.
-        let mut pokes = Vec::new();
-        for index in (0..15).chain([m68k::SR_INDEX, m68k::SP_INDEX, m68k::PC_INDEX]) {
-            let Some(value) = parsed[index] else {
-                continue;
-            };
-            let name = m68k::register_name(index).expect("valid register index");
-            let force = index == m68k::SP_INDEX && sr_swapped;
-            if force || current_of(name) != Some(u64::from(value)) {
-                pokes.push(RegisterPoke {
-                    master: M68K,
-                    name,
-                    value: u64::from(value),
-                });
-            }
-        }
+        let pokes = arch.register_pokes(&values, &current);
         if pokes.is_empty() {
             return "OK".to_owned();
         }
-        match session.poke_registers(&pokes) {
-            Ok(()) => "OK".to_owned(),
-            Err(error) => map_mutation_error(error),
-        }
+        mutation_reply(session.poke_registers(&pokes))
     }
 
     fn memory_write_hex(&self, session: &mut dyn GdbTarget, rest: &str) -> String {
@@ -605,16 +582,13 @@ impl Handler {
         let Some((header, data_hex)) = rest.split_once(':') else {
             return "E22".to_owned();
         };
-        let Some((addr, len)) = parse_memory_range(header, MAX_MEMORY_ACCESS) else {
+        let Some((addr, len)) = parse_memory_range(header, session.arch().max_address()) else {
             return "E22".to_owned();
         };
-        let Some(bytes) = hex_decode_exact(data_hex, len) else {
+        let Some(bytes) = hex_decode_exact(data_hex, len as usize) else {
             return "E22".to_owned();
         };
-        match session.write_bytes(M68K_SPACE, addr, &bytes, session.cut()) {
-            Ok(()) => "OK".to_owned(),
-            Err(error) => map_mutation_error(error),
-        }
+        write_memory(session, addr, &bytes)
     }
 
     fn memory_write_binary(&self, session: &mut dyn GdbTarget, rest: &[u8]) -> String {
@@ -628,16 +602,13 @@ impl Handler {
             return "E22".to_owned();
         };
         let data = &rest[colon + 1..];
-        let Some((addr, len)) = parse_memory_range(header, MAX_MEMORY_ACCESS) else {
+        let Some((addr, len)) = parse_memory_range(header, session.arch().max_address()) else {
             return "E22".to_owned();
         };
-        if data.len() != len {
+        if data.len() != len as usize {
             return "E22".to_owned();
         }
-        match session.write_bytes(M68K_SPACE, addr, data, session.cut()) {
-            Ok(()) => "OK".to_owned(),
-            Err(error) => map_mutation_error(error),
-        }
+        write_memory(session, addr, data)
     }
 
     fn breakpoint_or_watchpoint(&mut self, session: &mut dyn GdbTarget, text: &str) -> String {
@@ -656,27 +627,29 @@ impl Handler {
         let Some(rest) = rest.strip_prefix(',') else {
             return "E22".to_owned();
         };
-        let Some((addr_text, _kind)) = rest.split_once(',') else {
+        let Some((addr_text, kind_text)) = rest.split_once(',') else {
             return "E22".to_owned();
         };
-        let Some(addr) = parse_hex_u64(addr_text.trim()) else {
+        let (Some(addr), Some(kind)) = (
+            parse_hex_u32(addr_text.trim()),
+            parse_hex_u32(kind_text.trim()),
+        ) else {
             return "E22".to_owned();
         };
-        if addr > 0x00ff_ffff || addr & 1 != 0 {
+        let arch = session.arch();
+        if addr > arch.max_address() {
             return "E22".to_owned();
         }
-        let Ok(addr) = u32::try_from(addr) else {
-            return "E22".to_owned();
+        let rule = match arch.breakpoint(addr, kind) {
+            Ok(rule) => rule,
+            Err(error) => return map_rule_error(error),
         };
-        let key = (bp_type, addr);
+        let key = (bp_type, addr, kind);
         if insert {
             if self.breakpoints.contains_key(&key) {
                 return "OK".to_owned();
             }
-            return match session.set_rule(Rule {
-                source: M68K,
-                selector: RuleSelector::Instruction { pc: addr },
-            }) {
+            return match session.set_rule(rule) {
                 Ok(id) => {
                     self.breakpoints.insert(key, id);
                     "OK".to_owned()
@@ -704,50 +677,35 @@ impl Handler {
         let Some(rest) = rest.strip_prefix(',') else {
             return "E22".to_owned();
         };
-        let Some((addr_text, len_text)) = rest.split_once(',') else {
+        let arch = session.arch();
+        let Some((addr, len)) = parse_memory_range(rest, arch.max_address()) else {
             return "E22".to_owned();
         };
-        let (Some(addr), Some(len)) = (
-            parse_hex_u64(addr_text.trim()),
-            parse_hex_u64(len_text.trim()),
-        ) else {
+        let Some(span) = len.checked_sub(1) else {
             return "E22".to_owned();
         };
-        if len == 0 || len > MAX_MEMORY_ACCESS || addr > 0x00ff_ffff {
-            return "E22".to_owned();
-        }
-        let Some(end) = addr.checked_add(len - 1).filter(|&end| end <= 0x00ff_ffff) else {
-            return "E22".to_owned();
+        let end = addr + span;
+        let key = (wp_type, addr, len);
+        let kinds: &[AccessKind] = match wp_type {
+            2 => &[AccessKind::Write],
+            3 => &[AccessKind::Read],
+            4 => &[AccessKind::Read, AccessKind::Write],
+            _ => return String::new(),
         };
-        let (Ok(addr_u32), Ok(len_u32)) = (u32::try_from(addr), u32::try_from(len)) else {
-            return "E22".to_owned();
+        let rules: Result<Vec<_>, _> = kinds
+            .iter()
+            .map(|&kind| arch.watchpoint(kind, addr..=end))
+            .collect();
+        let rules = match rules {
+            Ok(rules) => rules,
+            Err(error) => return map_rule_error(error),
         };
-        let key = (wp_type, addr_u32, len_u32);
         if insert {
             if self.watchpoints.contains_key(&key) {
                 return "OK".to_owned();
             }
-            let kinds: &[AccessKind] = match wp_type {
-                2 => &[AccessKind::Write],
-                3 => &[AccessKind::Read],
-                4 => &[AccessKind::Read, AccessKind::Write],
-                _ => return String::new(),
-            };
-            let mut installed = Vec::with_capacity(kinds.len());
-            for &kind in kinds {
-                let rule = Rule {
-                    source: M68K,
-                    selector: RuleSelector::Access {
-                        space: AccessSpace::Architectural(M68K_SPACE),
-                        addresses: addr..=end,
-                        kind,
-                        lanes: 3,
-                        phase: AccessPhase::Post,
-                        value: None,
-                        status: None,
-                        action: RuleAction::Stop,
-                    },
-                };
+            let mut installed = Vec::with_capacity(rules.len());
+            for rule in rules {
                 match session.set_rule(rule) {
                     Ok(id) => installed.push(id),
                     Err(error) => {
@@ -787,14 +745,15 @@ impl Handler {
         if !self.config.allow_writes {
             return PacketAction::Reply("E30".to_owned());
         }
-        let Some(addr) = parse_hex_u64(addr_text.trim()) else {
+        let arch = session.arch();
+        let Some(addr) = parse_hex_u32(addr_text.trim()).filter(|&addr| addr <= arch.max_address())
+        else {
             return PacketAction::Reply("E22".to_owned());
         };
-        if let Err(error) = session.poke_register(RegisterPoke {
-            master: M68K,
-            name: "PC",
-            value: addr,
-        }) {
+        let Some(register) = find_register(arch, arch.pc_register()) else {
+            return PacketAction::Reply("E22".to_owned());
+        };
+        if let Err(error) = poke_register(session, register, u64::from(addr)) {
             return PacketAction::Reply(map_mutation_error(error));
         }
         self.prepare_resume(session, step)
@@ -802,7 +761,8 @@ impl Handler {
 
     fn prepare_resume(&mut self, session: &mut dyn GdbTarget, step: bool) -> PacketAction {
         if step {
-            match session.step(StepUnit::Instruction { master: M68K }) {
+            let master = session.arch().master();
+            match session.step(StepUnit::Instruction { master }) {
                 Ok(id) => self.step_rule = Some(id),
                 Err(DebugError::InvalidTarget) => return PacketAction::Reply("E22".to_owned()),
                 Err(_) => return PacketAction::Reply("E01".to_owned()),
@@ -910,57 +870,47 @@ fn parse_hex_u64(text: &str) -> Option<u64> {
 }
 
 fn parse_hex_u32(text: &str) -> Option<u32> {
-    if text.is_empty() || text.len() > 8 || !text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return None;
-    }
-    u32::from_str_radix(text, 16).ok()
+    u32::try_from(parse_hex_u64(text)?).ok()
 }
 
-fn parse_memory_range(header: &str, max_len: u64) -> Option<(u64, usize)> {
+fn parse_memory_range(header: &str, max_address: u32) -> Option<(u32, u32)> {
     let (addr_text, len_text) = header.split_once(',')?;
-    let addr = parse_hex_u64(addr_text.trim())?;
-    let len = parse_hex_u64(len_text.trim())?;
-    if len > max_len || addr > 0x00ff_ffff {
-        return None;
-    }
-    if len > 0
-        && addr
-            .checked_add(len - 1)
-            .is_none_or(|end| end > 0x00ff_ffff)
-    {
-        return None;
-    }
-    let len_usize = usize::try_from(len).ok()?;
-    Some((addr, len_usize))
+    let addr = parse_hex_u32(addr_text.trim())?;
+    let len = parse_hex_u32(len_text.trim())?;
+    let end = addr.checked_add(len.saturating_sub(1))?;
+    (u64::from(len) <= MAX_MEMORY_ACCESS && end <= max_address).then_some((addr, len))
 }
 
-fn hex_decode_exact(hex: &str, expected_bytes: usize) -> Option<Vec<u8>> {
-    if hex.len() != expected_bytes.checked_mul(2)? {
-        return None;
-    }
-    let mut out = Vec::with_capacity(expected_bytes);
-    for pair in hex.as_bytes().chunks_exact(2) {
-        let hi = hex_nibble(pair[0])?;
-        let lo = hex_nibble(pair[1])?;
-        out.push((hi << 4) | lo);
-    }
-    Some(out)
+fn find_register(arch: &dyn GdbArch, number: usize) -> Option<GdbRegister> {
+    arch.registers()
+        .iter()
+        .find(|register| register.number == number)
+        .copied()
 }
 
-fn hex_nibble(byte: u8) -> Option<u8> {
-    match byte {
-        b'0'..=b'9' => Some(byte - b'0'),
-        b'a'..=b'f' => Some(byte - b'a' + 10),
-        b'A'..=b'F' => Some(byte - b'A' + 10),
-        _ => None,
-    }
+fn poke_register(
+    session: &mut dyn GdbTarget,
+    register: GdbRegister,
+    value: u64,
+) -> Result<(), DebugError> {
+    let arch = session.arch();
+    arch.validate_register_write(register, value)?;
+    session.poke_register(RegisterPoke {
+        master: arch.master(),
+        name: register.name,
+        value,
+    })
 }
 
-fn hex_encode(bytes: &[u8]) -> String {
-    use std::fmt::Write as _;
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        let _ = write!(out, "{byte:02x}");
+fn write_memory(session: &mut dyn GdbTarget, addr: u32, bytes: &[u8]) -> String {
+    let space = session.arch().memory_space();
+    let cut = session.cut();
+    mutation_reply(session.write_bytes(space, u64::from(addr), bytes, cut))
+}
+
+fn mutation_reply(result: Result<(), DebugError>) -> String {
+    match result {
+        Ok(()) => "OK".to_owned(),
+        Err(error) => map_mutation_error(error),
     }
-    out
 }

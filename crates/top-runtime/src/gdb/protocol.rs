@@ -326,6 +326,54 @@ fn parse_hex_pair(hi: u8, lo: u8) -> Option<u8> {
     Some((value(hi)? << 4) | value(lo)?)
 }
 
+pub(super) fn hex_decode_exact(hex: &str, expected_bytes: usize) -> Option<Vec<u8>> {
+    if hex.len() != expected_bytes.checked_mul(2)? {
+        return None;
+    }
+    hex.as_bytes()
+        .chunks_exact(2)
+        .map(|pair| parse_hex_pair(pair[0], pair[1]))
+        .collect()
+}
+
+pub(super) fn hex_encode(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
+/// Serve `offset,length` out of `document` as an `m` or `l` chunk.
+pub(super) fn read_chunk(range: &str, document: &str) -> String {
+    let Some((offset, length)) = range.split_once(',') else {
+        return "E22".to_owned();
+    };
+    let (Ok(offset), Ok(length)) = (
+        u64::from_str_radix(offset.trim(), 16),
+        u64::from_str_radix(length.trim(), 16),
+    ) else {
+        return "E22".to_owned();
+    };
+    let xml = document.as_bytes();
+    let total = u64::try_from(xml.len()).unwrap_or(u64::MAX);
+    if offset >= total || length == 0 {
+        return "l".to_owned();
+    }
+    let start = usize::try_from(offset).unwrap_or(xml.len());
+    let remaining = u64::try_from(xml.len() - start).unwrap_or(u64::MAX);
+    let take = usize::try_from(length.min(remaining)).unwrap_or(xml.len() - start);
+    let end = start + take;
+    let prefix = if u64::try_from(end).is_ok_and(|end| end < total) {
+        "m"
+    } else {
+        "l"
+    };
+    format!("{prefix}{}", String::from_utf8_lossy(&xml[start..end]))
+}
+
 enum RxState {
     Idle,
     Body(Vec<u8>),
