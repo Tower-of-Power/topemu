@@ -82,6 +82,13 @@ pub struct Edges {
     pub audio0: bool,
 }
 
+/// Accepted timer clocks and terminal borrows, with one bit per timer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TimerClocks {
+    pub clocked: u8,
+    pub borrowed: u8,
+}
+
 /// Cartridge pins driven by Mikey after the current register access.
 #[derive(Clone, Copy)]
 pub struct CartPins {
@@ -432,9 +439,9 @@ impl Mikey {
         timer.status |= IN;
     }
 
-    fn clock(&mut self, slot: usize, software: bool, edges: &mut Edges) {
+    fn clock(&mut self, slot: usize, software: bool, edges: &mut Edges) -> bool {
         if !self.state.timers[slot].clock(software) {
-            return;
+            return false;
         }
         if slot != 4 {
             self.state.irq_pending |= 1 << slot;
@@ -455,6 +462,26 @@ impl Mikey {
             4 => edges.timer4 = true,
             7 => edges.audio0 = true,
             _ => {}
+        }
+        true
+    }
+
+    fn clock_observable<const CAPTURE: bool>(
+        &mut self,
+        slot: usize,
+        software: bool,
+        edges: &mut Edges,
+        clocks: &mut TimerClocks,
+    ) {
+        let before = if CAPTURE {
+            self.state.timers[slot].count
+        } else {
+            0
+        };
+        let borrowed = self.clock(slot, software, edges);
+        if CAPTURE {
+            clocks.clocked |= u8::from(borrowed || self.state.timers[slot].count != before) << slot;
+            clocks.borrowed |= u8::from(borrowed) << slot;
         }
     }
 
@@ -488,6 +515,21 @@ impl Mikey {
 
     /// Phase 3 of the board's tick with the four audio channels attached.
     pub fn tick_timers_with_audio(&mut self, audio: &mut Audio) -> Edges {
+        self.tick_timers_observable::<false>(audio, &mut TimerClocks::default())
+    }
+
+    /// Tick phase 3 and return its accepted timer clocks for debugger telemetry.
+    pub fn tick_timers_with_audio_observed(&mut self, audio: &mut Audio) -> (Edges, TimerClocks) {
+        let mut clocks = TimerClocks::default();
+        let edges = self.tick_timers_observable::<true>(audio, &mut clocks);
+        (edges, clocks)
+    }
+
+    fn tick_timers_observable<const CAPTURE: bool>(
+        &mut self,
+        audio: &mut Audio,
+        clocks: &mut TimerClocks,
+    ) -> Edges {
         let mut edges = Edges::default();
         self.state.phase = (self.state.phase + 1) & 1023;
         for (selector, tap) in (0u8..).zip(TAPS) {
@@ -495,7 +537,7 @@ impl Mikey {
                 for slot in 0..8 {
                     if self.state.timers[slot].control & SELECTOR == selector {
                         let mut step = Edges::default();
-                        self.clock(slot, false, &mut step);
+                        self.clock_observable::<CAPTURE>(slot, false, &mut step, clocks);
                         edges.field |= step.field;
                         edges.timer4 |= step.timer4;
                         edges.audio0 |= step.audio0;
@@ -517,7 +559,7 @@ impl Mikey {
                 timer.linked -= 1;
                 if timer.control & SELECTOR == SELECTOR {
                     let mut step = Edges::default();
-                    self.clock(slot, false, &mut step);
+                    self.clock_observable::<CAPTURE>(slot, false, &mut step, clocks);
                     edges.field |= step.field;
                     edges.timer4 |= step.timer4;
                     edges.audio0 |= step.audio0;
@@ -635,9 +677,31 @@ impl Mikey {
     }
 
     pub fn write(&mut self, reg: u8, data: u8, suzy_eligible: bool) -> Edges {
+        self.write_observable::<false>(reg, data, suzy_eligible, &mut TimerClocks::default())
+    }
+
+    /// Write a register and return any software timer clock accepted by CTLB.
+    pub fn write_observed(
+        &mut self,
+        reg: u8,
+        data: u8,
+        suzy_eligible: bool,
+    ) -> (Edges, TimerClocks) {
+        let mut clocks = TimerClocks::default();
+        let edges = self.write_observable::<true>(reg, data, suzy_eligible, &mut clocks);
+        (edges, clocks)
+    }
+
+    fn write_observable<const CAPTURE: bool>(
+        &mut self,
+        reg: u8,
+        data: u8,
+        suzy_eligible: bool,
+        clocks: &mut TimerClocks,
+    ) -> Edges {
         let mut edges = Edges::default();
         match reg {
-            0..=0x1f => self.write_timer(reg, data, &mut edges),
+            0..=0x1f => self.write_timer::<CAPTURE>(reg, data, &mut edges, clocks),
             0x80 => self.state.irq_pending &= !data,
             0x81 => self.state.irq_pending |= data,
             0x87 => self.state.sysctl = data & 3,
@@ -663,7 +727,13 @@ impl Mikey {
         edges
     }
 
-    fn write_timer(&mut self, reg: u8, data: u8, edges: &mut Edges) {
+    fn write_timer<const CAPTURE: bool>(
+        &mut self,
+        reg: u8,
+        data: u8,
+        edges: &mut Edges,
+        clocks: &mut TimerClocks,
+    ) {
         let slot = usize::from(reg >> 2);
         let timer = &mut self.state.timers[slot];
         match reg & 3 {
@@ -683,7 +753,7 @@ impl Mikey {
             2 => timer.count = data,
             _ => {
                 if data & !timer.status & IN != 0 {
-                    self.clock(slot, true, edges);
+                    self.clock_observable::<CAPTURE>(slot, true, edges, clocks);
                 }
                 self.state.timers[slot].status = data & DONE;
             }
