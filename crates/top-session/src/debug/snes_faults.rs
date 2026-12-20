@@ -242,7 +242,6 @@ pub(super) struct Collector {
     initialised: Option<Initialised>,
     fetched: Vec<bool>,
     cpu_pc: Option<u32>,
-    spc_ram_writable: bool,
 }
 
 impl Collector {
@@ -254,7 +253,6 @@ impl Collector {
             initialised: cold.then(Initialised::new),
             fetched: vec![false; 0x1_0000],
             cpu_pc: None,
-            spc_ram_writable: cold,
         }
     }
 
@@ -267,7 +265,6 @@ impl Collector {
 
     pub(super) fn reset(&mut self) {
         self.discard();
-        self.spc_ram_writable = true;
         if let Some(initialised) = &mut self.initialised {
             initialised.vram_buffer = None;
         }
@@ -474,17 +471,12 @@ impl Collector {
         cycle: SpcCycle,
         role: SpcCycleRole,
         ipl: bool,
-        psw: u8,
+        aram_writable: bool,
     ) {
         match cycle {
-            SpcCycle::Write(address, value) => {
-                if self.spc_ram_writable
-                    && let Some(initialised) = &mut self.initialised
-                {
+            SpcCycle::Write(address, _value) => {
+                if aram_writable && let Some(initialised) = &mut self.initialised {
                     initialised.aram[usize::from(address)] = true;
-                }
-                if address == 0xf0 && psw & 0x20 == 0 {
-                    self.spc_ram_writable = value & 2 != 0;
                 }
             }
             SpcCycle::Read(address, _)

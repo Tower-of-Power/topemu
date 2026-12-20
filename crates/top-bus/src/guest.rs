@@ -282,6 +282,7 @@ pub enum GuestCpu {
     Spc700 = 7,
     Rp2a03 = 8,
     Rp2a07 = 9,
+    Arm60 = 10,
 }
 
 impl GuestCpu {
@@ -298,6 +299,7 @@ impl GuestCpu {
             Self::Spc700 => "SPC700",
             Self::Rp2a03 => "RP2A03",
             Self::Rp2a07 => "RP2A07",
+            Self::Arm60 => "ARM60",
         }
     }
 }
@@ -488,5 +490,11 @@ mod tests {
     fn lynx_guest_cpu_appends_the_65sc02() {
         assert_eq!(GuestCpu::M65SC02 as u8, 5);
         assert_eq!(GuestCpu::M65SC02.name(), "65SC02");
+    }
+
+    #[test]
+    fn tdo_guest_cpu_appends_the_arm60() {
+        assert_eq!(GuestCpu::Arm60 as u8, 10);
+        assert_eq!(GuestCpu::Arm60.name(), "ARM60");
     }
 }

@@ -41,18 +41,15 @@ impl PromptContext<'_> {
             GuestCpu::VdpDma => GuestCpu::M68000,
             _ => cpu,
         };
-        let width = if matches!(
-            cpu,
+        let width = match cpu {
             GuestCpu::M6507
-                | GuestCpu::Sm83
-                | GuestCpu::M65SC02
-                | GuestCpu::Spc700
-                | GuestCpu::Rp2a03
-                | GuestCpu::Rp2a07
-        ) {
-            4
-        } else {
-            6
+            | GuestCpu::Sm83
+            | GuestCpu::M65SC02
+            | GuestCpu::Spc700
+            | GuestCpu::Rp2a03
+            | GuestCpu::Rp2a07 => 4,
+            GuestCpu::Arm60 => 8,
+            GuestCpu::M68000 | GuestCpu::Z80 | GuestCpu::VdpDma | GuestCpu::W65C816 => 6,
         };
         (self.symbol)(cpu, address).map_or_else(
             || format!("${address:0width$X}"),

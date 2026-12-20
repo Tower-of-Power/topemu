@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
+use super::snes::{SnesSpace, register};
 use super::{
     Binary, Cpu, Diagnostic, Expression, MAX_DEPTH, MAX_NODES, MAX_SOURCE_BYTES, Node, Op,
-    ParseError, Selector, Symbols, Unary, context::Field, register::Register,
+    ParseError, PeekSpace, Selector, Symbols, Unary, context::Field, register::Register,
 };
 use alloc::vec::Vec;
 
@@ -164,14 +165,23 @@ impl<'a> Parser<'a> {
         } {
             self.expect("(")?;
             let name = self.token();
-            let space = match name {
-                "m68k" => Cpu::M68k,
-                "z80" => Cpu::Z80,
-                _ => return Err(self.error(ParseError::Expected("m68k or z80"))),
+            let space = if matches!(self.selector, Selector::Snes(_)) {
+                let space = SnesSpace::parse(name)
+                    .ok_or_else(|| self.error(ParseError::Expected("SNES address space")))?;
+                PeekSpace::Snes(space)
+            } else {
+                PeekSpace::Md(match name {
+                    "m68k" => Cpu::M68k,
+                    "z80" => Cpu::Z80,
+                    _ => return Err(self.error(ParseError::Expected("m68k or z80"))),
+                })
             };
             self.offset += name.len();
             self.expect(",")?;
-            let outer_space = self.symbol_space.replace(space);
+            let outer_space = self.symbol_space;
+            if let PeekSpace::Md(cpu) = space {
+                self.symbol_space = Some(cpu);
+            }
             let addr = self.expr(1, depth + 1)?;
             self.symbol_space = outer_space;
             self.expect(")")?;
@@ -230,6 +240,14 @@ impl<'a> Parser<'a> {
             let n = u64::from_str_radix(digits, radix)
                 .map_err(|_| error(ParseError::InvalidLiteral))?;
             Op::Constant(i64::from_ne_bytes(n.to_ne_bytes()))
+        } else if let Selector::Snes(cpu) = self.selector {
+            if let Some((source, name)) = register(cpu, token) {
+                Op::SnesRegister(source, name)
+            } else if let Some(field) = Field::parse(token) {
+                Op::Field(field)
+            } else {
+                return Err(error(ParseError::UnknownName));
+            }
         } else if token.starts_with("m68k:") || token.starts_with("z80:") {
             let (cpu, addr) = self
                 .symbols

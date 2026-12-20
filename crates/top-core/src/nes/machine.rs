@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! `NesMachine`: Ricoh 6502 (`RP2A03` / `RP2A07`), 2 KiB WRAM, PPU register
-//! shell, APU frame-counter shell, shared OAM/DMC DMA arbiter, controller I/O,
+//! shell, native APU, shared OAM/DMC DMA arbiter, controller I/O,
 //! NROM cartridge, and the half-master tick scheduler (ADR-0029 §4, `S-NES-SYS`
 //! §§1–6).
 
@@ -10,6 +10,8 @@ use top_6502::{
     AccessKind, BusError, Cpu, DebugPokeError, DebugRegister, Direction, Lines, Proposal,
     Registers, Rp2a03, Rp2a07, Snapshot as CpuSnapshot, Timing, Transfer,
 };
+use top_apu::{Resampler, mix};
+use top_bus::av::AudioSink;
 use top_bus::{
     Apply, Class, CycleKind, CycleStatus, Event, InputKind, ProbeEvent, Reservation, Size, SourceId,
 };
@@ -18,7 +20,7 @@ use top_time::Time;
 
 use super::{
     AudioStrobe, CpuBusOp, NesBoard, NesBoardTrait,
-    apu_stub::ApuFrameState,
+    apu_stub::{self, ApuFrameState},
     dma::{
         DmaArbiter, DmaBusContext, DmaState, DmaStepOutcome, DmcRequestKind, DmcTransfer,
         NES_MASTER_DMC_DMA, NES_MASTER_OAM_DMA, ScriptedDmcRequester, contiguous_controller_oe,
@@ -354,6 +356,7 @@ pub struct NesMachine {
     pub(crate) wram: MemBlock,
     pub(crate) ppu: PpuRegs,
     pub(crate) apu: ApuFrameState,
+    pub(crate) mixer: Resampler,
     pub(crate) dma: DmaArbiter,
     pub(crate) joy: JoyPortsState,
     pub(crate) cart: NesBoard,
@@ -396,7 +399,8 @@ impl NesMachine {
             cpu: RicohCpu::cold(config.profile),
             wram,
             ppu,
-            apu: ApuFrameState::cold(),
+            apu: ApuFrameState::new(apu_stub::revision(config.profile)),
+            mixer: Resampler::cold(),
             dma: DmaArbiter::cold(),
             joy: JoyPortsState::cold(),
             cart,
@@ -417,6 +421,7 @@ impl NesMachine {
         self.cpu.reset(true);
         self.cpu.reset(false);
         self.apu.reset_warm();
+        self.mixer.hold(mix(self.apu.stems(), 0));
         self.dma.reset_warm();
         self.joy.reset_warm();
         self.cart.reset_m2_only();
@@ -579,12 +584,29 @@ impl NesMachine {
         stop_on_frame_cut: bool,
         stop_on_line: Option<u16>,
     ) {
+        self.advance_with_audio(exec, from, stop_on_frame_cut, stop_on_line, &mut ());
+    }
+
+    #[allow(
+        clippy::too_many_lines,
+        reason = "The event loop keeps the ordered CPU, PPU, DMA, and audio edges together."
+    )]
+    pub(super) fn advance_with_audio<X: Exec>(
+        &mut self,
+        exec: &mut Execution<'_, X>,
+        from: u64,
+        stop_on_frame_cut: bool,
+        stop_on_line: Option<u16>,
+        output: &mut impl AudioSink,
+    ) {
         let timing = self.config.profile.timing();
         let tb = self.config.profile.timebase();
         let cpu_ticks = tb.cpu_ticks();
         let ppu_dot_ticks = tb.ppu_dot_ticks();
         let phi2_edge = tb.phi2_edge();
         let vbl_line = tb.vblank_start_line();
+        let mut stems = self.apu.stems();
+        self.mixer.hold(mix(stems, 0));
 
         loop {
             let ppu_at = self.board.next_ppu_dot_at;
@@ -618,6 +640,12 @@ impl NesMachine {
             }
 
             exec.verify_cut(at);
+
+            // Close samples on the old DAC levels before any APU mutation at this edge.
+            let apu_edge = at == effect_at || at == cpu_at;
+            if apu_edge {
+                self.mixer.advance(at, timing, output);
+            }
 
             // Phase 2: PPU dot edge.
             if at == ppu_at {
@@ -665,7 +693,16 @@ impl NesMachine {
             if at == cpu_at {
                 self.step_cpu_boundary(exec, at, cpu_ticks, phi2_edge);
             }
+            if apu_edge {
+                let next = self.apu.stems();
+                if next != stems {
+                    self.mixer.hold(mix(next, 0));
+                    stems = next;
+                }
+            }
         }
+        // A cut can fall anywhere inside a held DAC span or at a sample boundary.
+        self.mixer.advance(exec.stop_at, timing, output);
     }
 
     fn pending_receipt_edges(&self, cpu_ticks: u64, phi2_edge: u64) -> (u64, u64) {
@@ -910,8 +947,8 @@ impl NesMachine {
     }
 
     fn tick_phase3_cpu_cycle(&mut self) {
-        self.apu.tick_cpu_cycle(self.config.profile.is_pal_cpu());
         self.dma.tick_phase3();
+        apu_stub::clock(&mut self.apu, &mut self.dma, self.board.is_put());
         self.board.m2_cycle = self.board.m2_cycle.wrapping_add(1);
         self.cart.tick_m2(self.board.m2_cycle);
         self.audio.forward(self.cart.audio_strobe());
@@ -979,6 +1016,11 @@ impl NesMachine {
         };
         let (outcome, bus_byte, cycle_oe) = self.dma.step_effect(&mut ctx);
         self.audio.forward(ctx.last_audio_strobe);
+        if let DmaStepOutcome::DmcRead(transfer) = outcome
+            && transfer.address == self.apu.read_address()
+        {
+            self.apu.deliver_dma_byte(transfer.byte);
+        }
         self.dma.finish_cycle_oe(&mut self.joy, profile, cycle_oe);
         self.board.set_flag(BOARD_FLAG_EFFECT_TAKEN, true);
 
@@ -1152,6 +1194,7 @@ impl NesCpuBus<'_> {
             0x4014 => self.dma.arm_oam(value),
             0x4015 => {
                 self.apu.write_reg(addr, value, self.is_put);
+                // Retain the arbiter-side disable path for scripted DMC requesters.
                 if (value & 0x10) == 0 {
                     self.dma.schedule_dmc_disable(self.is_put);
                 } else {

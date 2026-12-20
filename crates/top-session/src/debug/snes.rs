@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Full native SNES CPU debugger for the S-CPU (65C816) and SPC700.
 //!
-//! All tools are opt-in and cost nothing when off: when no rule, step, call-stack
-//! tracker, Code/Data Logger or guest-fault collector is active, `run_until` runs with the no-op `()`
+//! Tools are opt-in. When no rule, step, observation-based tool, or guest-fault
+//! collector is active, `run_until` runs with the no-op `()`
 //! observer. Armed runs route through the shared non-generic [`SharedObserver`]
 //! path with zero new generic scheduler instantiations. Logical CPU watches stay
 //! strictly separate from physical DMA/HDMA beats, peeks are side-effect-free,
@@ -24,25 +24,36 @@ use top_core::{
     },
 };
 use top_host_api::{
-    AccessKind, AccessPhase, AccessSpace, AddressSpace, BeamPosition, CallHistory, CdlConfig,
-    CdlFlags, CdlSummary, CpuActivity, DebugCpu, DebugError, DebugStop, LastWriter, ListingLine,
-    Location, MutationOrigin, Probe, Register, RegisterPoke, Rule, RuleAction, RuleId,
-    RuleSelector, SourceId, StepUnit, StopDetail, StopReason, TraceCpuMask, TranscriptView,
-    snes::{ARAM, CPU, CPU_MASK, DSP, LOGICAL, ROM, SMP, SMP_LOGICAL, SMP_MASK, SRAM, WRAM},
+    AccessKind, AccessPhase, AccessSpace, AddressSpace, AppliedWrite, BeamPosition, CallHistory,
+    CdlConfig, CdlFlags, CdlSummary, CpuActivity, DebugCpu, DebugError, DebugStop, FreezeEntry,
+    LastWriter, ListingLine, Location, MemorySearchPage, MemorySearchRefinement,
+    MemorySearchRequest, MemorySearchRevision, MemorySearchSummary, MutationOrigin, Probe,
+    ProfilerView, Register, RegisterPoke, Rule, RuleAction, RuleId, RuleSelector, SourceId,
+    SourceView, StepUnit, StopDetail, StopReason, TraceConfig, TraceCpuMask, TraceEntry,
+    TraceLogView, TraceRegisters, TranscriptView, WriterOrigin,
+    snes::{
+        ARAM, CGRAM, CPU, CPU_MASK, DEBUGGER, DSP, HDMA_CHANNELS, LOGICAL, MDMA_CHANNELS, OAM,
+        PPU_PORTS, ROM, SDSP, SMP, SMP_LOGICAL, SMP_MASK, SRAM, VRAM, WRAM,
+    },
 };
 use top_probe::snes::{
     BusObserver, Decoded, decode_spc, decode_with_flags, matches_access, matches_execute,
     matches_spc_access,
 };
+use top_probe::snes_symbols::SnesSymbols;
 
 use super::access_observer::SharedObserver;
+use super::memory_search::Search;
 use super::mutation::EntryKind;
+use super::snes_capture::{SnesProfiler, SnesTrace, trace_entry};
 use super::snes_cdl::{SnesCdl, SnesWidthHint};
 use super::snes_faults::{Collector as FaultCollector, Faults};
-use super::snes_mutation::SnesMutations;
+use super::snes_mutation::{SnesMutations, region_for, space_for};
 use super::snes_stack::{
     SnesCallFrame, SnesCallKind, SnesCallStack, stack_above_cpu, stack_above_spc,
 };
+use super::snes_tools::{EDITABLE, SnesTools, physical_writer_space, record_bus};
+use super::writers::PhysicalWriters;
 
 #[derive(Clone, Copy)]
 pub(super) struct Step {
@@ -82,7 +93,9 @@ struct CpuFetch {
     pc: u32,
     opcode: u8,
     caller_sp: u16,
-    emulation: bool,
+    flags: CpuWidthFlags,
+    at: Time,
+    profile_epoch: Option<u64>,
 }
 
 #[derive(Clone, Copy)]
@@ -90,6 +103,8 @@ struct SpcFetch {
     pc: u16,
     opcode: u8,
     caller_sp: u8,
+    at: Time,
+    profile_epoch: Option<u64>,
 }
 
 pub struct SnesDebugSession {
@@ -103,7 +118,9 @@ pub struct SnesDebugSession {
     smp_stack: SnesCallStack,
     cdl: Option<SnesCdl>,
     cdl_epoch: u64,
+    pub(super) symbols: SnesSymbols,
     pub(super) mutations: SnesMutations,
+    pub(super) tools: SnesTools,
     pub(super) faults: Option<Box<Faults>>,
     cpu_pending_fetch: Option<CpuFetch>,
     cpu_pending_hw_irq: Option<(u32, u16)>,
@@ -124,7 +141,9 @@ impl SnesDebugSession {
             smp_stack: SnesCallStack::new(false),
             cdl: None,
             cdl_epoch: 0,
+            symbols: SnesSymbols::default(),
             mutations: SnesMutations::default(),
+            tools: SnesTools::default(),
             faults: None,
             cpu_pending_fetch: None,
             cpu_pending_hw_irq: None,
@@ -142,14 +161,16 @@ impl SnesDebugSession {
         self.system
     }
 
-    /// Whether a rule, step, call-stack tracker, CDL collector or guest-fault
-    /// collector needs the shared observer on the next run.
+    /// Whether the next run needs the shared debugger observer.
     #[must_use]
     pub fn is_observing(&self) -> bool {
         self.step.is_some()
             || !self.rules.is_empty()
             || self.call_stack_enabled
             || self.cdl.is_some()
+            || self.tools.writers.is_some()
+            || self.tools.trace.is_some()
+            || self.tools.profiler.is_some()
             || self.faults.is_some()
     }
 
@@ -166,14 +187,19 @@ impl SnesDebugSession {
             return;
         }
         self.call_stack_enabled = enabled;
-        self.cpu_stack.clear();
-        self.smp_stack.clear();
+        if self.tools.profiler.is_none() {
+            self.clear_call_stack();
+        }
     }
 
     /// Clear retained call-stack frames and history without changing the enabled state.
     pub fn clear_call_stack(&mut self) {
         self.cpu_stack.clear();
         self.smp_stack.clear();
+        if let Some(profiler) = &mut self.tools.profiler {
+            profiler.cpus[0].discontinuity();
+            profiler.cpus[1].discontinuity();
+        }
     }
 
     /// Active observed call-stack frames (outermost caller first) for `CPU` or `SMP`,
@@ -190,6 +216,30 @@ impl SnesDebugSession {
         }
     }
 
+    pub(super) fn invalidate_cpu_context(&mut self, cpu: bool, smp: bool) {
+        if cpu {
+            self.cpu_pending_fetch = None;
+            self.cpu_pending_hw_irq = None;
+            self.cpu_stack.clear();
+        }
+        if smp {
+            self.smp_pending_fetch = None;
+            self.smp_stack.clear();
+        }
+        for (index, affected) in [cpu, smp].into_iter().enumerate() {
+            if affected {
+                if let Some(trace) = &mut self.tools.trace {
+                    trace.abandon(index);
+                }
+                if let Some(profiler) = &mut self.tools.profiler
+                    && let Some(profile) = profiler.cpus.get_mut(index)
+                {
+                    profile.discontinuity();
+                }
+            }
+        }
+    }
+
     /// CDL-recorded 65C816 `(E, M, X)` width hint at a 24-bit S-CPU address, when
     /// CDL is enabled and that physical byte has been executed.
     #[must_use]
@@ -197,6 +247,15 @@ impl SnesDebugSession {
         let cdl = self.cdl.as_ref()?;
         let backing = self.system.snes_backing(address)?;
         cdl.width_hint(backing)
+    }
+
+    /// Observed S-CPU E/M/X states for a physical opcode, operand or data byte.
+    /// ARAM has fixed-width SPC700 instructions and carries no 65C816 flags.
+    #[must_use]
+    pub fn cdl_access_width_hint(&self, space: AddressSpace, offset: u64) -> Option<SnesWidthHint> {
+        let region = memory(space)?;
+        let offset = usize::try_from(offset).ok()?;
+        self.cdl.as_ref()?.access_width_hint((region, offset))
     }
 
     /// Effective 65C816 width flags used to disassemble `address`: live CPU flags
@@ -244,9 +303,54 @@ impl SnesDebugSession {
         strobe: Option<&mut dyn FnMut(BusBeat)>,
     ) -> Result<Option<StopReason>, DebugError> {
         self.sync_guest_diagnostics();
+        if self.tools.freezes.is_empty() {
+            return self.run_once(target, strobe, false);
+        }
+        let mut strobe = strobe;
+        let order = self
+            .system
+            .snes_compare_cuts(self.system.cut(), target)
+            .ok_or(DebugError::InvalidTarget)?;
+        if order.is_lt() && self.resume.is_none() && self.system.snes_at_field_boundary() {
+            self.apply_freezes()?;
+        }
+        loop {
+            let start = self.system.cut();
+            let stop = match strobe.as_mut() {
+                Some(tap) => self.run_once(target, Some(&mut **tap), true)?,
+                None => self.run_once(target, None, true)?,
+            };
+            let field_completed =
+                self.system.cut() != start && self.system.snes_at_field_boundary();
+            if field_completed {
+                self.apply_freezes()?;
+            }
+            if stop.is_some()
+                || !field_completed
+                || self
+                    .system
+                    .snes_compare_cuts(self.system.cut(), target)
+                    .is_none_or(|order| !order.is_lt())
+            {
+                return Ok(stop);
+            }
+        }
+    }
+
+    fn run_once(
+        &mut self,
+        target: Time,
+        strobe: Option<&mut dyn FnMut(BusBeat)>,
+        field_end: bool,
+    ) -> Result<Option<StopReason>, DebugError> {
         let start_cut = self.system.cut();
+        let run = if field_end {
+            System::<Snes>::run_snes_to_field_end
+        } else {
+            System::<Snes>::run_snes
+        };
         let outcome = if self.is_observing() {
-            self.run_observed(target, strobe)
+            self.run_observed(target, strobe, field_end)
         } else {
             let request = DebugRequest {
                 resume: self.resume,
@@ -254,7 +358,8 @@ impl SnesDebugSession {
             };
             if let Some(strobe) = strobe {
                 let mut idle = ();
-                self.system.run_snes(
+                run(
+                    &mut self.system,
                     target,
                     request,
                     &mut BusObserver {
@@ -263,11 +368,23 @@ impl SnesDebugSession {
                     },
                 )
             } else {
-                self.system.run_snes(target, request, &mut ())
+                run(&mut self.system, target, request, &mut ())
             }
         };
-        if self.system.cut() != start_cut {
+        let cut = self.system.cut();
+        if cut != start_cut {
             self.mutations.mark_historical();
+            if let Some(writers) = &mut self.tools.writers {
+                writers.retain(cut);
+            }
+            if let Some(profiler) = &mut self.tools.profiler {
+                profiler.through = Some(cut);
+            }
+            if !self.is_observing() {
+                self.cpu_pending_fetch = None;
+                self.smp_pending_fetch = None;
+                self.cpu_pending_hw_irq = None;
+            }
         }
         match outcome {
             StopOutcome::Stopped(stop) => {
@@ -287,10 +404,12 @@ impl SnesDebugSession {
         }
     }
 
+    #[allow(clippy::too_many_lines)]
     fn run_observed(
         &mut self,
         target: Time,
         strobe: Option<&mut dyn FnMut(BusBeat)>,
+        field_end: bool,
     ) -> StopOutcome {
         let mut pcs: Vec<u32> = self
             .rules
@@ -359,7 +478,12 @@ impl SnesDebugSession {
             rules: &self.rules,
             step: self.step.map(|(_, step)| step),
             address_map,
-            call_stack_enabled: self.call_stack_enabled,
+            call_stack_enabled: self.call_stack_enabled || self.tools.profiler.is_some(),
+            trace: self.tools.trace.as_deref_mut(),
+            profile: self.tools.profiler.as_deref_mut(),
+            profile_epoch: self.tools.profile_epoch,
+            writers: self.tools.writers.as_mut(),
+            wram_port: self.system.snes_wram_port_offset(),
             cpu_stack: &mut self.cpu_stack,
             smp_stack: &mut self.smp_stack,
             cdl: self.cdl.as_mut(),
@@ -369,9 +493,20 @@ impl SnesDebugSession {
             has_smp_data_watch,
             faults,
         };
+        if !observer.wants_trace() {
+            *observer.cpu_pending_fetch = None;
+            *observer.cpu_pending_hw_irq = None;
+            *observer.smp_pending_fetch = None;
+        }
         let mut debugger = SharedObserver::snes(&mut observer);
+        let run = if field_end {
+            System::<Snes>::run_snes_to_field_end_with_fault_probe
+        } else {
+            System::<Snes>::run_snes_with_fault_probe
+        };
         if let Some(strobe) = strobe {
-            self.system.run_snes_with_fault_probe(
+            run(
+                &mut self.system,
                 target,
                 request,
                 &mut BusObserver {
@@ -381,8 +516,7 @@ impl SnesDebugSession {
                 probe,
             )
         } else {
-            self.system
-                .run_snes_with_fault_probe(target, request, &mut debugger, probe)
+            run(&mut self.system, target, request, &mut debugger, probe)
         }
     }
 
@@ -656,6 +790,11 @@ struct SnesObserver<'a> {
     cpu_pending_hw_irq: &'a mut Option<(u32, u16)>,
     smp_pending_fetch: &'a mut Option<SpcFetch>,
     has_smp_data_watch: bool,
+    trace: Option<&'a mut SnesTrace>,
+    profile: Option<&'a mut SnesProfiler>,
+    profile_epoch: u64,
+    writers: Option<&'a mut PhysicalWriters>,
+    wram_port: u32,
     faults: Option<&'a mut FaultCollector>,
 }
 
@@ -665,6 +804,9 @@ impl DebugObserver for SnesObserver<'_> {
             || self.cdl.is_some()
             || self.step.is_some()
             || self.has_smp_data_watch
+            || self.trace.is_some()
+            || self.profile.is_some()
+            || self.writers.is_some()
             || self.faults.is_some()
     }
 
@@ -697,25 +839,33 @@ impl DebugObserver for SnesObserver<'_> {
     }
 
     fn bus(&mut self, beat: BusBeat) {
+        let instruction = *self.cpu_pending_fetch;
+        if let Some(writers) = self.writers.as_deref_mut() {
+            record_bus(
+                writers,
+                self.address_map,
+                &mut self.wram_port,
+                beat,
+                instruction.map(|fetch| fetch.pc),
+            );
+        }
         if beat.dma {
             return;
+        }
+        if beat.kind == Some(CpuCycleKind::ValidProgramRead)
+            && let Some(trace) = self.trace.as_deref_mut()
+        {
+            trace.operand(0, beat.address, beat.data);
         }
         let Some(cdl) = self.cdl.as_deref_mut() else {
             return;
         };
-        let Some(kind) = beat.kind else {
-            return;
-        };
-        match kind {
-            CpuCycleKind::ValidProgramRead => {
-                cdl.record_cpu_operand(self.address_map.backing(beat.address));
-            }
-            CpuCycleKind::ValidDataRead => {
-                cdl.record_cpu_data(self.address_map.backing(beat.address), false);
-            }
-            CpuCycleKind::ValidDataWrite => {
-                cdl.record_cpu_data(self.address_map.backing(beat.address), true);
-            }
+        let backing = self.address_map.backing(beat.address);
+        let flags = instruction.map(|fetch| fetch.flags);
+        match beat.kind {
+            Some(CpuCycleKind::ValidProgramRead) => cdl.record_cpu_operand(backing, flags),
+            Some(CpuCycleKind::ValidDataRead) => cdl.record_cpu_data(backing, false, flags),
+            Some(CpuCycleKind::ValidDataWrite) => cdl.record_cpu_data(backing, true, flags),
             _ => {}
         }
     }
@@ -723,6 +873,26 @@ impl DebugObserver for SnesObserver<'_> {
     fn fault(&mut self, event: FaultEvent) {
         if let Some(faults) = self.faults.as_deref_mut() {
             faults.board(event);
+        }
+    }
+
+    fn wants_echo_writes(&self) -> bool {
+        self.writers.is_some()
+    }
+
+    fn echo_write(&mut self, at: Time, address: u16, value: u8) {
+        if let Some(writers) = self.writers.as_deref_mut() {
+            writers.record_byte(
+                ARAM,
+                u64::from(address),
+                AppliedWrite {
+                    origin: WriterOrigin::Echo,
+                    source: SDSP,
+                    lanes: 1,
+                    value: u64::from(value),
+                    at,
+                },
+            );
         }
     }
 
@@ -737,7 +907,7 @@ impl DebugObserver for SnesObserver<'_> {
 
     fn cpu_fetch(
         &mut self,
-        _at: Time,
+        at: Time,
         pc: u32,
         opcode: u8,
         pins: CpuCycleProposal,
@@ -754,11 +924,41 @@ impl DebugObserver for SnesObserver<'_> {
         if let Some(cdl) = self.cdl.as_deref_mut() {
             cdl.record_cpu_fetch(self.address_map.backing(pc), flags);
         }
+        if let Some(trace) = self.trace.as_deref_mut() {
+            let CpuRegisters {
+                a,
+                x,
+                y,
+                s,
+                d,
+                dbr,
+                p,
+                ..
+            } = pre_regs;
+            let entry = trace_entry(
+                0,
+                pc,
+                at,
+                Some([flags.e, flags.m, flags.x]),
+                TraceRegisters::W65c816 {
+                    a,
+                    x,
+                    y,
+                    s,
+                    d,
+                    dbr,
+                    p,
+                },
+            );
+            trace.start(0, CPU_MASK, entry, opcode);
+        }
         *self.cpu_pending_fetch = Some(CpuFetch {
             pc,
             opcode,
             caller_sp: pre_regs.s,
-            emulation: pre_regs.e,
+            flags,
+            at,
+            profile_epoch: self.profile.as_ref().map(|_| self.profile_epoch),
         });
     }
 
@@ -774,6 +974,16 @@ impl DebugObserver for SnesObserver<'_> {
         _dormant: CpuDormant,
     ) -> bool {
         let fetched = self.cpu_pending_fetch.take();
+        let empty_stack = self.cpu_stack.frames().is_empty();
+        if let Some(trace) = self.trace.as_deref_mut() {
+            trace.retire(0, at);
+        }
+        if let Some(profile) = self.profile.as_deref_mut() {
+            let instruction = fetched
+                .filter(|fetch| fetch.profile_epoch == Some(self.profile_epoch))
+                .map(|fetch| (fetch.pc, fetch.at));
+            profile.cpus[0].retire(instruction, at, self.cpu_stack.frames());
+        }
         if self.call_stack_enabled
             && let Some(fetch) = fetched
         {
@@ -816,9 +1026,23 @@ impl DebugObserver for SnesObserver<'_> {
                 }
                 0x40 | 0x60 | 0x6b => {
                     self.cpu_stack
-                        .pop_return(at.edge, next_pc, regs.s, fetch.emulation);
+                        .pop_return(at.edge, next_pc, regs.s, fetch.flags.e);
                 }
                 _ => {}
+            }
+        }
+        if let Some(profile) = self.profile.as_deref_mut() {
+            if let Some(frame) = self
+                .cpu_stack
+                .frames()
+                .last()
+                .filter(|frame| frame.at == at.edge)
+            {
+                profile.cpus[0].entered(frame.target_pc);
+            } else if empty_stack
+                && fetched.is_some_and(|fetch| matches!(fetch.opcode, 0x40 | 0x60 | 0x6b))
+            {
+                profile.cpus[0].discontinuity();
             }
         }
         match self.step.map(|step| step.kind) {
@@ -848,7 +1072,13 @@ impl DebugObserver for SnesObserver<'_> {
     ) -> bool {
         let origin = self.cpu_pending_hw_irq.take();
         *self.cpu_pending_fetch = None;
+        if let Some(trace) = self.trace.as_deref_mut() {
+            trace.abandon(0);
+        }
         if vector == 0xfffc {
+            if let Some(profile) = self.profile.as_deref_mut() {
+                profile.cpus[0].reset();
+            }
             if self.call_stack_enabled {
                 self.cpu_stack.clear();
             }
@@ -865,6 +1095,9 @@ impl DebugObserver for SnesObserver<'_> {
                 entry_sp: regs.s,
                 at: at.edge,
             });
+            if let Some(profile) = self.profile.as_deref_mut() {
+                profile.cpus[0].entered(handler_pc);
+            }
         }
         matches!(self.step.map(|step| step.kind), Some(StepKind::Into(CPU)))
     }
@@ -879,22 +1112,64 @@ impl DebugObserver for SnesObserver<'_> {
         cycle: SpcCycle,
         role: SpcCycleRole,
         ipl_enabled: bool,
+        aram_writable: bool,
         pre_regs: SpcRegisters,
     ) -> bool {
         if let Some(cdl) = self.cdl.as_deref_mut() {
-            cdl.record_spc_cycle(cycle, role, ipl_enabled);
+            cdl.record_spc_cycle(cycle, role, ipl_enabled, aram_writable);
         }
         if let Some(faults) = self.faults.as_deref_mut() {
-            faults.spc(at, cycle, role, ipl_enabled, pre_regs.psw);
+            faults.spc(at, cycle, role, ipl_enabled, aram_writable);
         }
-        if role == SpcCycleRole::OpcodeFetch
-            && let SpcCycle::Read(pc, opcode) = cycle
-        {
-            *self.smp_pending_fetch = Some(SpcFetch {
-                pc,
-                opcode,
-                caller_sp: pre_regs.sp,
-            });
+        match (role, cycle) {
+            (SpcCycleRole::OpcodeFetch, SpcCycle::Read(pc, opcode)) => {
+                if let Some(trace) = self.trace.as_deref_mut() {
+                    let SpcRegisters {
+                        a, x, y, sp, psw, ..
+                    } = pre_regs;
+                    let entry = trace_entry(
+                        1,
+                        u32::from(pc),
+                        at,
+                        None,
+                        TraceRegisters::Spc700 { a, x, y, sp, psw },
+                    );
+                    trace.start(1, SMP_MASK, entry, opcode);
+                }
+                *self.smp_pending_fetch = Some(SpcFetch {
+                    pc,
+                    opcode,
+                    caller_sp: pre_regs.sp,
+                    at,
+                    profile_epoch: self.profile.as_ref().map(|_| self.profile_epoch),
+                });
+            }
+            (SpcCycleRole::OperandFetch, SpcCycle::Read(pc, byte)) => {
+                if let Some(trace) = self.trace.as_deref_mut() {
+                    trace.operand(1, u32::from(pc), byte);
+                }
+            }
+            (_, SpcCycle::Write(addr, byte)) if aram_writable => {
+                if let Some(writers) = self.writers.as_deref_mut() {
+                    let origin = self
+                        .smp_pending_fetch
+                        .map_or(WriterOrigin::Unknown, |fetch| WriterOrigin::Instruction {
+                            pc: u32::from(fetch.pc),
+                        });
+                    writers.record_byte(
+                        ARAM,
+                        u64::from(addr),
+                        AppliedWrite {
+                            origin,
+                            source: SMP,
+                            lanes: 1,
+                            value: u64::from(byte),
+                            at,
+                        },
+                    );
+                }
+            }
+            _ => {}
         }
         self.has_smp_data_watch
             && self
@@ -905,6 +1180,16 @@ impl DebugObserver for SnesObserver<'_> {
 
     fn apu_retired(&mut self, at: Time, regs: SpcRegisters, _halted: Option<SpcHalt>) -> bool {
         let fetched = self.smp_pending_fetch.take();
+        let empty_stack = self.smp_stack.frames().is_empty();
+        if let Some(trace) = self.trace.as_deref_mut() {
+            trace.retire(1, at);
+        }
+        if let Some(profile) = self.profile.as_deref_mut() {
+            let instruction = fetched
+                .filter(|fetch| fetch.profile_epoch == Some(self.profile_epoch))
+                .map(|fetch| (u32::from(fetch.pc), fetch.at));
+            profile.cpus[1].retire(instruction, at, self.smp_stack.frames());
+        }
         if self.call_stack_enabled
             && let Some(fetch) = fetched
         {
@@ -934,6 +1219,20 @@ impl DebugObserver for SnesObserver<'_> {
                     .pop_return(at.edge, u32::from(regs.pc), u16::from(regs.sp), false);
             }
         }
+        if let Some(profile) = self.profile.as_deref_mut() {
+            if let Some(frame) = self
+                .smp_stack
+                .frames()
+                .last()
+                .filter(|frame| frame.at == at.edge)
+            {
+                profile.cpus[1].entered(frame.target_pc);
+            } else if empty_stack
+                && fetched.is_some_and(|fetch| matches!(fetch.opcode, 0x6f | 0x7f))
+            {
+                profile.cpus[1].discontinuity();
+            }
+        }
         match self.step.map(|step| step.kind) {
             Some(StepKind::Over {
                 master: SMP,
@@ -956,7 +1255,18 @@ impl DebugObserver for SnesObserver<'_> {
         if let Some(faults) = self.faults.as_deref_mut() {
             faults.reset();
         }
+        *self.cpu_pending_fetch = None;
+        *self.cpu_pending_hw_irq = None;
         *self.smp_pending_fetch = None;
+        self.cpu_stack.clear();
+        if let Some(trace) = self.trace.as_deref_mut() {
+            trace.abandon(0);
+            trace.abandon(1);
+        }
+        if let Some(profile) = self.profile.as_deref_mut() {
+            profile.cpus[0].reset();
+            profile.cpus[1].reset();
+        }
         if self.call_stack_enabled {
             self.smp_stack.clear();
         }
@@ -1002,8 +1312,7 @@ fn memory(space: AddressSpace) -> Option<Memory> {
         WRAM => Some(Memory::Wram),
         SRAM => Some(Memory::Sram),
         ROM => Some(Memory::Rom),
-        ARAM => Some(Memory::Aram),
-        _ => None,
+        _ => region_for(space),
     }
 }
 
@@ -1040,7 +1349,28 @@ impl Probe for SnesDebugSession {
     }
 
     fn sources(&self) -> &[(SourceId, &'static str)] {
-        &[(CPU, "S-CPU"), (SMP, "SPC700")]
+        &[
+            (CPU, "S-CPU"),
+            (SMP, "SPC700"),
+            (MDMA_CHANNELS[0], "DMA 0"),
+            (MDMA_CHANNELS[1], "DMA 1"),
+            (MDMA_CHANNELS[2], "DMA 2"),
+            (MDMA_CHANNELS[3], "DMA 3"),
+            (MDMA_CHANNELS[4], "DMA 4"),
+            (MDMA_CHANNELS[5], "DMA 5"),
+            (MDMA_CHANNELS[6], "DMA 6"),
+            (MDMA_CHANNELS[7], "DMA 7"),
+            (HDMA_CHANNELS[0], "HDMA 0"),
+            (HDMA_CHANNELS[1], "HDMA 1"),
+            (HDMA_CHANNELS[2], "HDMA 2"),
+            (HDMA_CHANNELS[3], "HDMA 3"),
+            (HDMA_CHANNELS[4], "HDMA 4"),
+            (HDMA_CHANNELS[5], "HDMA 5"),
+            (HDMA_CHANNELS[6], "HDMA 6"),
+            (HDMA_CHANNELS[7], "HDMA 7"),
+            (DEBUGGER, "Debugger"),
+            (SDSP, "S-DSP"),
+        ]
     }
 
     fn address_spaces(&self) -> &[(AddressSpace, &'static str)] {
@@ -1052,11 +1382,15 @@ impl Probe for SnesDebugSession {
             (ARAM, "ARAM (physical)"),
             (SMP_LOGICAL, "SPC700 (logical)"),
             (DSP, "S-DSP registers"),
+            (VRAM, "VRAM"),
+            (CGRAM, "CGRAM"),
+            (OAM, "OAM"),
+            (PPU_PORTS, "PPU last write strobes"),
         ]
     }
 
     fn editable_spaces(&self) -> Vec<AddressSpace> {
-        [WRAM, SRAM, ARAM]
+        EDITABLE
             .into_iter()
             .filter(|&space| self.memory_len(space).is_some_and(|len| len != 0))
             .collect()
@@ -1066,6 +1400,7 @@ impl Probe for SnesDebugSession {
         match space {
             SMP_LOGICAL => Some(0x1_0000),
             DSP => Some(128),
+            PPU_PORTS => Some(0x34),
             _ => u64::try_from(self.system.snes_memory(memory(space)?).len()).ok(),
         }
     }
@@ -1093,7 +1428,7 @@ impl Probe for SnesDebugSession {
             pc,
             bytes: row.bytes,
             complete: true,
-            label: None,
+            label: self.resolve_symbol(master, pc),
         })
     }
 
@@ -1115,9 +1450,11 @@ impl Probe for SnesDebugSession {
                 Ok(ListingLine {
                     pc: row.pc,
                     bytes: row.bytes,
-                    label: None,
+                    label: self.resolve_symbol(master, row.pc),
                     text: row.text,
-                    target: None,
+                    target: row
+                        .target
+                        .and_then(|target| self.resolve_symbol(master, target)),
                 })
             })
             .collect()
@@ -1135,6 +1472,27 @@ impl Probe for SnesDebugSession {
                 .map(|(_, text)| text),
             _ => None,
         }
+    }
+
+    fn symbol_at(&self, master: SourceId, pc: u32, _bank: Option<u16>) -> Option<(String, u32)> {
+        self.resolve_symbol(master, pc)
+    }
+
+    fn space_symbol(&self, space: AddressSpace, offset: u64) -> Option<(String, u32)> {
+        self.resolve_space_symbol(space, offset)
+    }
+
+    fn source_view(
+        &self,
+        master: SourceId,
+        pc: Option<u32>,
+        interleaved: bool,
+    ) -> Option<SourceView> {
+        self.snes_source_view(master, pc, interleaved)
+    }
+
+    fn break_at_label(&mut self, name: &str) -> Result<RuleId, DebugError> {
+        self.snes_break_at_label(name)
     }
 
     fn registers(&self, master: SourceId) -> Result<Vec<Register>, DebugError> {
@@ -1195,6 +1553,18 @@ impl Probe for SnesDebugSession {
                     .system
                     .snes_spc_peek(u16::try_from(addr).map_err(|_| DebugError::InvalidTarget)?);
             }
+        } else if space == PPU_PORTS && end <= 0x34 {
+            let mut values = [0; 0x34];
+            for (offset, value) in (address..end).zip(&mut values) {
+                let register =
+                    u16::try_from(offset).map_err(|_| DebugError::InvalidTarget)? + 0x2100;
+                *value = self
+                    .system
+                    .snes_last_ppu_write(register)
+                    .ok_or(DebugError::Unavailable)?
+                    .value;
+            }
+            out.copy_from_slice(&values[..out.len()]);
         } else if space == DSP && end <= 128 {
             for (addr, byte) in (address..end).zip(out) {
                 *byte = self
@@ -1338,8 +1708,190 @@ impl Probe for SnesDebugSession {
         Ok(self.system.cut())
     }
 
-    fn last_writer(&self, _: AddressSpace, _: u64) -> Result<LastWriter, DebugError> {
-        Err(DebugError::Unsupported)
+    fn last_writer_tracking(&self) -> Option<bool> {
+        Some(self.tools.writers.is_some())
+    }
+
+    fn set_last_writer_tracking(&mut self, enabled: bool) -> Result<(), DebugError> {
+        if enabled && self.tools.writers.is_none() {
+            let lengths = [
+                (WRAM, self.system.snes_memory(Memory::Wram).len()),
+                (SRAM, self.system.snes_memory(Memory::Sram).len()),
+                (ARAM, self.system.snes_memory(Memory::Aram).len()),
+                (PPU_PORTS, 0x34),
+            ];
+            self.tools.writers = Some(PhysicalWriters::new(self.system.cut(), &lengths));
+        } else if !enabled {
+            self.tools.writers = None;
+        }
+        Ok(())
+    }
+
+    fn last_writer_storage(
+        &self,
+        space: AddressSpace,
+        address: u64,
+    ) -> Option<(AddressSpace, u64)> {
+        let key = match space {
+            LOGICAL => {
+                let addr = u32::try_from(address).ok()?;
+                if let Some((region, offset)) = self.system.snes_backing(addr) {
+                    (space_for(region), u64::try_from(offset).ok()?)
+                } else {
+                    let [lo, hi, bank, _] = addr.to_le_bytes();
+                    if bank & 0x40 != 0 {
+                        return None;
+                    }
+                    let offset = u16::from_le_bytes([lo, hi]).checked_sub(0x2100)?;
+                    (PPU_PORTS, u64::from(offset))
+                }
+            }
+            SMP_LOGICAL
+                if !(0xf0..=0xff).contains(&address)
+                    && !(self.system.snes_spc_ipl_enabled() && address >= 0xffc0) =>
+            {
+                (ARAM, address)
+            }
+            _ => (space, address),
+        };
+        (physical_writer_space(key.0) && key.1 < self.memory_len(key.0)?).then_some(key)
+    }
+
+    fn last_writer(&self, space: AddressSpace, offset: u64) -> Result<LastWriter, DebugError> {
+        if !physical_writer_space(space) {
+            return Err(DebugError::Unsupported);
+        }
+        self.tools
+            .writers
+            .as_ref()
+            .ok_or(DebugError::Unavailable)?
+            .last_writer(space, offset)
+    }
+
+    fn evaluate_expression(&self, master: SourceId, text: &str) -> Result<i64, DebugError> {
+        use top_probe::expression::{Context, Expression, Selector, SnesCpu};
+        let cpu = match master {
+            CPU => SnesCpu::Main,
+            SMP => SnesCpu::Sound,
+            _ => return Err(DebugError::InvalidTarget),
+        };
+        let expression =
+            Expression::compile_for(text, Selector::Snes(cpu), None).map_err(|error| {
+                DebugError::InvalidCondition {
+                    offset: error.offset,
+                }
+            })?;
+        expression
+            .evaluate(&Context::SnesStop {
+                system: &self.system,
+                cpu,
+            })
+            .map_err(|_| DebugError::Unavailable)
+    }
+
+    fn evaluate_address(&self, space: AddressSpace, text: &str) -> Result<u64, DebugError> {
+        let (source, len) = match space {
+            LOGICAL => (CPU, 0x100_0000),
+            SMP_LOGICAL => (SMP, 0x1_0000),
+            _ => (
+                CPU,
+                self.memory_len(space).ok_or(DebugError::InvalidTarget)?,
+            ),
+        };
+        let value = self.evaluate_expression(source, text)?;
+        u64::try_from(value)
+            .ok()
+            .filter(|&address| address < len)
+            .ok_or(DebugError::InvalidTarget)
+    }
+
+    fn memory_search_start(
+        &mut self,
+        request: MemorySearchRequest,
+    ) -> Result<MemorySearchSummary, DebugError> {
+        let search = Search::start(
+            request,
+            self.system.cut(),
+            self.search_storage(request.space)?,
+        )?;
+        let summary = search.summary();
+        self.tools.search = Some(Box::new(search));
+        Ok(summary)
+    }
+
+    fn memory_search_refine(
+        &mut self,
+        refinement: MemorySearchRefinement,
+    ) -> Result<MemorySearchSummary, DebugError> {
+        let search = self.tools.search.as_mut().ok_or(DebugError::Unavailable)?;
+        let region = region_for(search.space()).ok_or(DebugError::InvalidTarget)?;
+        search.refine(
+            refinement,
+            self.system.cut(),
+            self.system.snes_memory(region),
+        )
+    }
+
+    fn memory_search_page(
+        &self,
+        offset: usize,
+        limit: usize,
+    ) -> Result<MemorySearchPage, DebugError> {
+        self.tools
+            .search
+            .as_ref()
+            .ok_or(DebugError::Unavailable)?
+            .page(offset, limit)
+    }
+
+    fn memory_search_clear(&mut self) -> Result<(), DebugError> {
+        self.tools.search = None;
+        Ok(())
+    }
+
+    fn freeze_memory_search_result(
+        &mut self,
+        revision: &MemorySearchRevision,
+        address: u64,
+    ) -> Result<u64, DebugError> {
+        let search = self.tools.search.as_ref().ok_or(DebugError::Unavailable)?;
+        let space = search.space();
+        let len = search.verify_freeze(
+            revision,
+            self.system.cut(),
+            address,
+            self.search_storage(space)?,
+        )?;
+        self.register_freeze(space, address, len)
+    }
+
+    fn add_freeze(
+        &mut self,
+        space: AddressSpace,
+        address: u64,
+        len: u64,
+    ) -> Result<u64, DebugError> {
+        self.register_freeze(space, address, len)
+    }
+
+    fn remove_freeze(&mut self, id: u64) -> Result<(), DebugError> {
+        let index = self
+            .tools
+            .freezes
+            .iter()
+            .position(|freeze| freeze.id == id)
+            .ok_or(DebugError::InvalidTarget)?;
+        let _ = self.tools.freezes.remove(index);
+        Ok(())
+    }
+
+    fn freezes(&self) -> Vec<FreezeEntry> {
+        self.tools.freezes.clone()
+    }
+
+    fn clear_freezes(&mut self) -> Result<(), DebugError> {
+        self.tools.freezes.clear();
+        Ok(())
     }
 
     fn write(
@@ -1398,6 +1950,100 @@ impl Probe for SnesDebugSession {
 
     fn trace_cpus(&self) -> TraceCpuMask {
         CPU_MASK.union(SMP_MASK)
+    }
+
+    fn trace_config(&self) -> Option<TraceConfig> {
+        self.tools.trace.as_ref().map(|trace| trace.ring.config())
+    }
+
+    fn set_trace_logging(&mut self, config: Option<TraceConfig>) -> Result<(), DebugError> {
+        if config.is_some_and(|config| !config.is_valid_for(self.trace_cpus())) {
+            return Err(DebugError::InvalidTarget);
+        }
+        if config == self.trace_config() {
+            return Ok(());
+        }
+        if let Some(trace) = self.tools.trace.take() {
+            self.tools.trace_seq = trace.ring.next_seq();
+            self.tools.trace_epoch = self.tools.trace_epoch.wrapping_add(1);
+        }
+        self.tools.trace = config.map(|config| {
+            Box::new(SnesTrace::new(
+                config,
+                self.tools.trace_epoch,
+                self.tools.trace_seq,
+            ))
+        });
+        Ok(())
+    }
+
+    fn trace_log(&self) -> Result<TraceLogView, DebugError> {
+        Ok(self.tools.trace.as_ref().map_or_else(
+            || TraceLogView {
+                epoch: self.tools.trace_epoch,
+                ..TraceLogView::default()
+            },
+            |trace| trace.ring.view(),
+        ))
+    }
+
+    fn clear_trace_log(&mut self) -> Result<(), DebugError> {
+        let trace = self.tools.trace.as_mut().ok_or(DebugError::Unavailable)?;
+        self.tools.trace_epoch = self.tools.trace_epoch.wrapping_add(1);
+        trace.clear(self.tools.trace_epoch);
+        Ok(())
+    }
+
+    fn disassemble_trace(&self, entry: &TraceEntry) -> Option<String> {
+        if entry.source == CPU
+            && let Some([e, m, x]) = entry.snes.and_then(|detail| detail.emx)
+        {
+            self.system
+                .snes_disassemble_bytes_with_flags(
+                    entry.pc,
+                    entry.instruction_bytes(),
+                    CpuWidthFlags { e, m, x },
+                )
+                .map(|op| op.to_string())
+        } else {
+            self.disassemble(entry.source, entry.pc, entry.instruction_bytes())
+        }
+    }
+
+    fn profiler_enabled(&self) -> Option<bool> {
+        Some(self.tools.profiler.is_some())
+    }
+
+    fn set_profiler(&mut self, enabled: bool) -> Result<(), DebugError> {
+        if enabled != self.tools.profiler.is_some() {
+            self.tools.profile_epoch = self.tools.profile_epoch.wrapping_add(1);
+            self.tools.profiler =
+                enabled.then(|| Box::new(SnesProfiler::new(self.tools.profile_epoch)));
+            if !self.call_stack_enabled {
+                self.cpu_stack.clear();
+                self.smp_stack.clear();
+            }
+        }
+        Ok(())
+    }
+
+    fn profiler_view(&self) -> Result<ProfilerView, DebugError> {
+        self.tools
+            .profiler
+            .as_ref()
+            .map(|profile| profile.view())
+            .ok_or(DebugError::Unavailable)
+    }
+
+    fn clear_profiler(&mut self) -> Result<(), DebugError> {
+        let profile = self
+            .tools
+            .profiler
+            .as_mut()
+            .ok_or(DebugError::Unavailable)?;
+        self.tools.profile_epoch = self.tools.profile_epoch.wrapping_add(1);
+        **profile = SnesProfiler::new(self.tools.profile_epoch);
+        Ok(())
     }
 
     fn cdl_config(&self) -> Option<CdlConfig> {

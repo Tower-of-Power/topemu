@@ -2,7 +2,7 @@
 //! `Composition` for `System<Nes>`, frame cuts, and ADR-0013 stoppable execution.
 
 use alloc::vec::Vec;
-use core::num::NonZeroU64;
+use core::{convert::Infallible, num::NonZeroU64};
 use sha2::{Digest, Sha256};
 use top_6502::{DebugPokeError, DebugRegister, Registers};
 use top_bus::{Observer, SourceId, av};
@@ -18,15 +18,15 @@ use super::{
     state::{Core1Snapshot, Core1SnapshotError, NesScalars},
 };
 use crate::{
-    Inspect, Rewind, RuleMatch, RunOutcome, StopRequest, StopSite, System,
+    Inspect, Play, Rewind, RuleMatch, RunOutcome, StopRequest, StopSite, System,
     exec::{
         Composition, DebugHistory, Exec, Execution, Hit, Pass, Resource, ResourceTable, RunMark,
         TableKind, flatten, site_order, take_ties,
     },
 };
 
-const POLICY: &[u8] = b"NES/RP2A03-RP2A07/tie-v1/frame-cut-1/core1-v1";
-const BEHAVIOUR_EPOCH: u32 = 1;
+const POLICY: &[u8] = b"NES/RP2A03-RP2A07/tie-v1/frame-cut-1/apu-mixer-1";
+const BEHAVIOUR_EPOCH: u32 = 2;
 
 static TABLE: ResourceTable = ResourceTable::exact::<1, { Resource::COUNT }>(|seed| seed);
 
@@ -110,6 +110,31 @@ impl System<Nes> {
         .map_err(NesPowerOnError::State)?;
         synced.set_cut(Time::nes(0));
         Ok(Self::new(synced))
+    }
+
+    /// Advance to an exclusive target and emit canonical 48 kHz NES APU PCM.
+    pub fn nes_run_until_audio(
+        &mut self,
+        exec: &mut Play,
+        target: Time,
+        output: &mut impl av::AudioSink,
+    ) -> RunOutcome<Infallible> {
+        let from = self.cut();
+        if Nes::reference_bounds(&self.machine.sys, from, target).is_none() {
+            return RunOutcome::InvalidTarget;
+        }
+        if let Err(error) = self.machine.canonical() {
+            return RunOutcome::StateError(error);
+        }
+        if target != from {
+            self.machine.begin_provisional();
+            let mut run = Execution::new_reference(exec, target, Nes::table(TableKind::Fast));
+            self.machine
+                .sys
+                .advance_with_audio(&mut run, from.edge, false, None, output);
+            self.machine.set_cut(target);
+        }
+        RunOutcome::Reached(target)
     }
 
     /// Apply a console warm reset (`S-NES-SYS` §6).
