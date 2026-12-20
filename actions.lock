@@ -1479,3 +1479,10 @@ behaviour_rev 9 71b36cd69abc231c
 Dma 3 19ffc7bbd0e60d37
 Instruction 1 7045ec54b68bd624
 Transfer 7 dcf97552d2cc3d78
+# arm60 action revisions, source-arm digests and CPU behaviour digest (FNV-1a)
+# pending means the action body has yet to be implemented.
+behaviour_rev 1 76e53ee904788853
+Bus 1 42bb4c4ac84229c5
+Core 1 4577f06c451e81a0
+Decode 1 0abd91c1cbec4855
+Execute 1 e9468e7e6400055d
