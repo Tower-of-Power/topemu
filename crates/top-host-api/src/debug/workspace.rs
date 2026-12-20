@@ -75,6 +75,9 @@ pub enum WorkspaceCommand {
     /// Game Boy / Game Boy Color 456 × 154 event viewer and PPU mode timeline (`#828`).
     GbEvents(bool),
     ClearGbEvents,
+    /// Atari Lynx event viewer and 16 MHz frame budget (`#424`).
+    LynxEvents(bool),
+    ClearLynxEvents,
     /// Configure opt-in Game Boy homebrew debug console hooks (`ld b,b` / `ld d,d`).
     GbConsole(super::GbConsoleConfig),
 }
@@ -139,6 +142,8 @@ impl WorkspaceCommand {
             Self::ClearA2600Events => probe.clear_a2600_events(),
             Self::GbEvents(on) => probe.set_gb_events(on),
             Self::ClearGbEvents => probe.clear_gb_events(),
+            Self::LynxEvents(on) => probe.set_lynx_events(on),
+            Self::ClearLynxEvents => probe.clear_lynx_events(),
             Self::A2600Faults(on) => probe.set_a2600_faults(on),
             Self::ClearA2600Faults => probe.clear_a2600_faults(),
             Self::GbFaults(on) => probe.set_gb_faults(on),

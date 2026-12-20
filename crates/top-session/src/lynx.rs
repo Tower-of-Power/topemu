@@ -472,6 +472,9 @@ impl LynxSession {
             .expect("runner reached the selected Lynx cut");
         field.info.complete &= !core::mem::take(&mut self.incomplete);
         let info = Self::project(field.info);
+        if let Some(debugger) = &mut self.debugger {
+            debugger.obs.finish_event_frame(info.index, info.end);
+        }
         let aud1 = av::audio_digest(capture.pcm.first, &capture.pcm.frames);
         self.digests = field
             .digest()

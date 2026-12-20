@@ -19,6 +19,7 @@ mod gb_ppu;
 mod lspc;
 mod lynx_audio;
 mod lynx_buffers;
+mod lynx_events;
 mod lynx_mikey;
 mod lynx_scb;
 mod memory_search;
@@ -41,6 +42,7 @@ pub use gb_ppu::*;
 pub use lspc::*;
 pub use lynx_audio::*;
 pub use lynx_buffers::*;
+pub use lynx_events::*;
 pub use lynx_mikey::*;
 pub use lynx_scb::*;
 pub use memory_search::*;
@@ -2414,6 +2416,40 @@ pub trait Probe {
     /// Returns `Unsupported` on other probes, `Refused` in integrity mode, or
     /// `Unavailable` when flip tracking is disabled.
     fn clear_lynx_buffer_flips(&mut self) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Whether this probe supports the Atari Lynx event viewer and frame-budget
+    /// collector (`#424`), and whether capture is currently enabled.
+    fn lynx_events_tracking(&self) -> Option<bool> {
+        None
+    }
+
+    /// Enable or disable opt-in Atari Lynx event viewer and frame-budget capture.
+    /// Disabling releases retained history and restores zero-overhead `Play` execution.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` on other probes or `Refused` in integrity mode.
+    fn set_lynx_events(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Owned snapshot of the retained Atari Lynx event frames, bus-ownership timelines,
+    /// and 16 MHz frame budget.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` on other probes, `Refused` in integrity mode, or
+    /// `Unavailable` when capture is disabled.
+    fn lynx_events_view(&self) -> Result<LynxEventsView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Clear captured Atari Lynx event frames and bump the capture epoch without disabling.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` on other probes, `Refused` in integrity mode, or
+    /// `Unavailable` when capture is disabled.
+    fn clear_lynx_events(&mut self) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
     }
 
