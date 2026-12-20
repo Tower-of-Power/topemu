@@ -25,8 +25,8 @@ pub(super) struct Sidebar {
     enter: bool,
     pub sheet: bool,
     pub tab: Tab,
-    pub soundtrack: Option<(super::GameId, Soundtrack)>,
-    pub transport: Option<Transport>,
+    pub soundtrack: Option<(super::GameId, super::Soundtrack)>,
+    pub transport: Option<super::SoundtrackCommand>,
     viewer: Option<usize>,
     viewer_origin: usize,
     enter_viewer: bool,
@@ -145,6 +145,9 @@ pub(super) struct Model<'a> {
     /// The interface's view: the Technical section starts folded in the
     /// Player view and open in the Developer view (UX-A5).
     pub audience: crate::shell::Audience,
+    /// The player's motion preference: the Soundtrack tab's equaliser
+    /// stands still with reduced motion (UX-C4).
+    pub motion: crate::motion::Motion,
 }
 
 impl Model<'_> {
@@ -586,62 +589,4 @@ fn chevron(ui: &Ui, button: &Response, right: bool) {
         egui::Stroke::new(1.5, DARK.text),
     );
     design::focus_ring(ui, button);
-}
-
-/// One playable track. CD times use 75 sectors per second.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct AudioTrack {
-    pub number: u8,
-    pub sectors: u32,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[allow(clippy::struct_excessive_bools)] // Independent view and filter flags.
-pub struct Soundtrack {
-    pub tracks: std::sync::Arc<[AudioTrack]>,
-    /// Optional per-track display names aligned with `tracks` (e.g. from the `games` repository).
-    pub track_names: std::sync::Arc<[Option<String>]>,
-    /// Optional per-track sound command codes aligned with `tracks` (e.g. `$01..=$FF`).
-    pub track_codes: std::sync::Arc<[Option<u8>]>,
-    /// Source label shown beside the selected track (defaults to `"CD audio"`).
-    pub source_label: Option<String>,
-    pub selected: usize,
-    pub position: u32,
-    pub playing: bool,
-    pub repeat: bool,
-    pub volume: u8,
-    pub message: Option<String>,
-    /// True while probing a cartridge or preparing a track in the background.
-    pub loading: bool,
-    /// Whether the seek bar can jump to another position.
-    pub seekable: bool,
-}
-
-impl Default for Soundtrack {
-    fn default() -> Self {
-        Self {
-            tracks: std::sync::Arc::default(),
-            track_names: std::sync::Arc::default(),
-            track_codes: std::sync::Arc::default(),
-            source_label: None,
-            selected: 0,
-            position: 0,
-            playing: false,
-            repeat: false,
-            volume: 100,
-            message: None,
-            loading: false,
-            seekable: true,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Transport {
-    Play(usize),
-    Toggle,
-    Stop,
-    Seek(u32),
-    Repeat,
-    Volume(u8),
 }

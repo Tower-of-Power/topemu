@@ -74,3 +74,61 @@ library-viewer-current-backdrop = Current backdrop
 library-viewer-loading = Loading…
 # Context: Picture viewer, shown in place of the picture when it cannot be downloaded or read. Room: ~24 characters.
 library-viewer-unavailable = Picture unavailable
+
+## Soundtrack player and the library's Now playing bar. Added in UX-C4.
+
+# Context: Soundtrack tab and Now playing bar: a track without a name in the games repository. $number is its two-digit track number, such as 02. Room: ~24 characters.
+library-soundtrack-track = Track { $number }
+# Context: Soundtrack tab and Now playing bar: a cartridge track without a name. $number is its two-digit track number, $command its sound command, such as $05. Room: ~24 characters.
+library-soundtrack-track-command = Track { $number } ({ $command })
+# Context: Soundtrack tab, under the album's title: how many tracks and how long the album plays. $duration is a time such as 48:12 or 1:02:05. Room: ~28 characters.
+library-soundtrack-summary = { $count ->
+        [one] 1 track · { $duration }
+       *[other] { $count } tracks · { $duration }
+    }
+# Context: Soundtrack tab, under the album's title: where the music of a disc comes from. Room: ~16 characters.
+library-soundtrack-source-cd = CD audio
+# Context: Soundtrack tab, shown instead of the player when the game's file is missing. Room: one line.
+library-soundtrack-missing = The game file is missing.
+# Context: Soundtrack tab, shown before the host answers with the game's tracks. Room: one line.
+library-soundtrack-looking = Looking for audio tracks…
+# Context: Soundtrack tab: accessible name of the seek line under the current track. Read by screen readers only.
+library-soundtrack-position = Track position
+# Context: Soundtrack tab: what a screen reader says for the seek line's value. $elapsed and $total are times such as 0:18 and 2:30. Read by screen readers only.
+library-soundtrack-position-value = { $elapsed } of { $total }
+# Context: Soundtrack tab, right of the seek line and on the playing track's row: the time left in the track. $time is a time such as 1:12. Room: ~8 characters.
+library-soundtrack-remaining = -{ $time }
+# Context: Soundtrack tab: accessible name of the large round Play button, which plays or resumes the selected track. Read by screen readers only.
+library-soundtrack-play = Play track
+# Context: Soundtrack tab: accessible name of the large round Pause button. Read by screen readers only.
+library-soundtrack-pause = Pause track
+# Context: Soundtrack tab: accessible name of the Previous track button. Read by screen readers only.
+library-soundtrack-previous = Previous track
+# Context: Soundtrack tab: accessible name of the Next track button. Read by screen readers only.
+library-soundtrack-next = Next track
+# Context: Soundtrack tab: accessible name of the Shuffle toggle, which plays the album's tracks in a random order. Read by screen readers only, with its on or off state.
+library-soundtrack-shuffle = Shuffle
+# Context: Soundtrack tab: accessible name of the Repeat toggle, which plays the current track again and again. Read by screen readers only, with its on or off state.
+library-soundtrack-repeat = Repeat track
+# Context: Soundtrack tab: label of the volume slider. Room: ~12 characters.
+library-soundtrack-volume = Volume
+# Context: Soundtrack tab: accessible name of one track's row. $number is its two-digit number, $title its name, $time its length such as 2:30. Read by screen readers only.
+library-soundtrack-row = { $number }. { $title }, { $time }
+# Context: Soundtrack tab: accessible name of the row of the track playing or paused. $time is the time left in it, such as 1:12. Read by screen readers only.
+library-soundtrack-row-current = { $number }. { $title }, now playing, { $time } left
+# Context: Soundtrack tab, when Play is refused because a game is running in front of the library. Room: two lines.
+library-soundtrack-blocked-game = The game is using the sound. Pause it and go back to the library to listen here.
+# Context: Soundtrack tab, when Play is refused because the music editor is open. Room: two lines.
+library-soundtrack-blocked-music = Close the music editor to listen here.
+# Context: Accessible name of the Now playing bar at the bottom of the library, which keeps playing a game's soundtrack while the player browses. $title is that game's title. Read by screen readers only.
+library-now-playing-region = Soundtrack: { $title }
+# Context: Now playing bar: accessible name of the album area (cover and titles), which shows the game and its Soundtrack tab. $track is the track's title, $title the game's. Read by screen readers only.
+library-now-playing-show = { $track }, from { $title }. Show the soundtrack
+# Context: Now playing bar: accessible name of the round Close button, which stops the music and hides the bar. Read by screen readers only.
+library-now-playing-close = Stop and close the player
+# Context: Now playing bar: accessible name of the round Play button, which resumes the paused soundtrack. Read by screen readers only.
+library-now-playing-play = Play soundtrack
+# Context: Now playing bar: accessible name of the round Pause button. Read by screen readers only.
+library-now-playing-pause = Pause soundtrack
+# Context: Now playing bar: accessible name of the Next button, which skips to the album's next track. Read by screen readers only.
+library-now-playing-next = Next soundtrack track

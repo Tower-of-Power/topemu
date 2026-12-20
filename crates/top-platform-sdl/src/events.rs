@@ -22,8 +22,8 @@ use sdl3_sys::everything::{
 };
 use top_runtime::{Event as RuntimeEvent, Runtime, input::Control};
 use top_ui::{
-    CursorIcon, Key, Modifiers, PadDeviceId, PointerButton, ScrollUnit, UiBridge, UiEvent, UiFrame,
-    accesskit::Rect,
+    CursorIcon, Key, MediaKey, Modifiers, PadDeviceId, PointerButton, ScrollUnit, UiBridge,
+    UiEvent, UiFrame, accesskit::Rect,
 };
 
 use crate::{
@@ -757,6 +757,15 @@ impl<A: AccessibilityAdapter> SdlPlatform<A> {
                     batch.pressed.push(control);
                 }
             }
+            // OS media keys go to the host's soundtrack player (UX-C4),
+            // never while the emulated keyboard holds the keys.
+            if pressed
+                && !repeat
+                && !self.controls.sc_capture()
+                && let Some(media) = keycode.and_then(media_key)
+            {
+                batch.ui.push(UiEvent::MediaKey(media));
+            }
             if pressed && !repeat && !self.modifiers.any() {
                 match scancode {
                     Some(Scancode::KpDivide) => batch.ui.push(UiEvent::MusicOctave(-1)),
@@ -805,6 +814,21 @@ fn modifiers(keys: Mod) -> Modifiers {
         },
         mac,
     )
+}
+
+/// The soundtrack command of an OS media key. `sdl3` 0.23.0 names them
+/// `MediaPlay`, `MediaPause`, `MediaPlayPause`, `MediaStop`,
+/// `MediaNextTrack` and `MediaPreviousTrack` (`SDLK_MEDIA_*`).
+const fn media_key(key: Keycode) -> Option<MediaKey> {
+    Some(match key {
+        Keycode::MediaPlay => MediaKey::Play,
+        Keycode::MediaPause => MediaKey::Pause,
+        Keycode::MediaPlayPause => MediaKey::PlayPause,
+        Keycode::MediaStop => MediaKey::Stop,
+        Keycode::MediaNextTrack => MediaKey::Next,
+        Keycode::MediaPreviousTrack => MediaKey::Previous,
+        _ => return None,
+    })
 }
 
 fn ui_key(key: Keycode) -> Option<Key> {
@@ -1050,6 +1074,24 @@ mod tests {
         assert_eq!(pad_navigation(Pad::RightShoulder), Some((Key::Tab, none)));
         assert_eq!(pad_navigation(Pad::Start), None);
     }
+    #[test]
+    fn media_keys_reach_the_soundtrack_player() {
+        assert_eq!(media_key(Keycode::MediaPlay), Some(MediaKey::Play));
+        assert_eq!(media_key(Keycode::MediaPause), Some(MediaKey::Pause));
+        assert_eq!(
+            media_key(Keycode::MediaPlayPause),
+            Some(MediaKey::PlayPause)
+        );
+        assert_eq!(media_key(Keycode::MediaStop), Some(MediaKey::Stop));
+        assert_eq!(media_key(Keycode::MediaNextTrack), Some(MediaKey::Next));
+        assert_eq!(
+            media_key(Keycode::MediaPreviousTrack),
+            Some(MediaKey::Previous)
+        );
+        assert_eq!(media_key(Keycode::MediaEject), None);
+        assert_eq!(media_key(Keycode::Space), None);
+    }
+
     #[test]
     fn volume_key_aliases_reach_the_shell() {
         assert_eq!(ui_key(Keycode::Equals), Some(Key::Equals));

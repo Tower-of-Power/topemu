@@ -23,7 +23,7 @@ pub mod settings;
 pub mod theme;
 pub mod vdp;
 pub mod xband;
-pub use bridge::{ScrollUnit, TextInput, UiBridge, UiEvent, UiFrame, UiInput};
+pub use bridge::{MediaKey, ScrollUnit, TextInput, UiBridge, UiEvent, UiFrame, UiInput};
 /// The egui types the device contract names. A shell takes them from here.
 pub use egui::{
     ClippedPrimitive, CursorIcon, Key, Modifiers, OpenUrl, PointerButton, Response, TexturesDelta,

@@ -36,6 +36,9 @@
 //! 6. A save asked for from the menu without a completed picture is queued
 //!    (UX-A3) and written at the first field after the game resumes; the
 //!    menu says so while it waits.
+//! 7. Library playback (UX-C4) may use the audio only while the game waits
+//!    paused in [`Front::Library`]; returning to the game, or resuming it
+//!    from the library, pauses the soundtrack (`desktop/soundtrack.rs`).
 //!
 //! # Known unknowns
 //!
@@ -156,6 +159,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             return Ok(());
         }
         self.session.front = Front::Game;
+        // The game takes the audio back: library playback pauses (UX-C4).
+        self.soundtrack.yield_audio();
         let Some(paused_before) = self.session.hold.take() else {
             return Ok(());
         };

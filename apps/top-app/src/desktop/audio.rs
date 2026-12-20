@@ -317,8 +317,9 @@ impl<I: top_runtime::input::InputProvider + Clone + 'static> Desktop<I> {
     /// restarting the game: its stream moves to the reopened output.
     pub(super) fn reopen_audio(&mut self) {
         let wanted = Wanted::from_config(&self.config.settings);
-        // Library playback restarts on the new output when played again.
-        self.soundtrack.stop_playback();
+        // Library playback pauses with its album and position (UX-C4) and
+        // resumes on the new output when played again.
+        self.soundtrack.yield_audio();
         let game = self
             .game
             .as_mut()
@@ -353,7 +354,9 @@ impl<I: top_runtime::input::InputProvider + Clone + 'static> Desktop<I> {
             let result = self.audio.device_removed(which, &mut streams);
             drop(streams);
             match result {
-                Ok(true) => self.soundtrack.stop_playback(),
+                Ok(true) => {
+                    self.soundtrack.yield_audio();
+                }
                 Ok(false) => {}
                 Err(error) => {
                     self.report(t!("shell-audio-reopen-failed", error = error.to_string()));
@@ -422,7 +425,8 @@ impl<I: top_runtime::input::InputProvider + Clone + 'static> Desktop<I> {
         staged: &crate::launch::Staged,
         options: &mut RuntimeOptions,
     ) -> Option<SdlAudio> {
-        self.soundtrack.reset();
+        // A starting game takes the audio: the soundtrack pauses (UX-C4).
+        self.soundtrack.yield_audio();
         if self.audio.output.is_none() {
             let _open = staged.trace.step("audio_device_open");
             if let Err(error) = self.audio.ensure_output() {

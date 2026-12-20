@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 use std::fmt::Write as _;
 
+mod player;
+
 use egui::{Frame, Id, Rect, Response, ScrollArea, Sense, Ui, Vec2, WidgetInfo, pos2, vec2};
 use top_i18n::t;
 
@@ -73,7 +75,7 @@ impl Panel<'_> {
         let mut select_version = None;
         match tab {
             Tab::Details => select_version = self.details(ui, model),
-            Tab::Soundtrack => self.soundtrack(ui, model.game),
+            Tab::Soundtrack => self.soundtrack(ui, model),
             Tab::Hacks => command = command.or_else(|| self.hacks(ui, model)),
             Tab::Cheats => cheats(ui, model),
             Tab::Saves => self.saves(ui, model),
@@ -970,162 +972,6 @@ fn report_form(game: &Game, hashes: CartridgeHashes, log: Option<&str>) -> Strin
         query(&identity),
         query(regions),
     )
-}
-
-fn track_time(sectors: u32) -> String {
-    let seconds = sectors / 75;
-    format!("{}:{:02}", seconds / 60, seconds % 60)
-}
-
-impl Panel<'_> {
-    fn soundtrack(&mut self, ui: &mut Ui, game: &Game) {
-        use super::Transport;
-        if game.details.missing {
-            ui.label("The game file is missing.");
-            return;
-        }
-        let Some((_, player)) = self
-            .state
-            .soundtrack
-            .clone()
-            .filter(|(id, _)| *id == game.id)
-        else {
-            ui.label("Looking for audio tracks…");
-            return;
-        };
-        if let Some(message) = &player.message {
-            ui.label(message);
-        }
-        let Some(track) = player.tracks.get(player.selected) else {
-            return;
-        };
-        let source = player.source_label.as_deref().unwrap_or("CD audio");
-        let selected_name = player
-            .track_names
-            .get(player.selected)
-            .and_then(Option::as_deref);
-        let selected_code = player.track_codes.get(player.selected).copied().flatten();
-        let heading = match (selected_name, selected_code) {
-            (Some(name), Some(code)) => format!("{name}   ·   ${code:02X} · {source}"),
-            (Some(name), None) => format!("{name}   ·   {source}"),
-            (None, Some(code)) => {
-                format!("Track {:02} (${code:02X})   ·   {source}", track.number)
-            }
-            (None, None) => format!("Track {:02}   ·   {source}", track.number),
-        };
-        ui.strong(heading);
-        ui.horizontal(|ui| {
-            ui.monospace(track_time(player.position));
-            let scrub = self.id.with(("seek", game.id, player.selected));
-            let mut pos = ui
-                .data(|d| d.get_temp::<u32>(scrub))
-                .unwrap_or(player.position);
-            ui.spacing_mut().slider_width = (ui.available_width() - 58.).max(60.);
-            let can_seek = player.seekable && !player.loading && track.sectors > 0;
-            let seek = ui.add_enabled(
-                can_seek,
-                egui::Slider::new(&mut pos, 0..=track.sectors.saturating_sub(1)).show_value(false),
-            );
-            self.register(ui, &seek, false);
-            ui.ctx()
-                .accesskit_node_builder(seek.id, |node| node.set_label("Track position"));
-            if seek.dragged() {
-                ui.data_mut(|d| d.insert_temp(scrub, pos));
-            } else if seek.changed() || seek.drag_stopped() {
-                ui.data_mut(|d| d.remove::<u32>(scrub));
-                self.state.transport = Some(Transport::Seek(pos));
-            }
-            ui.monospace(track_time(track.sectors));
-        });
-        self.transport_buttons(ui, &player);
-        ui.horizontal(|ui| {
-            let label = ui.label("Volume");
-            let mut volume = player.volume;
-            ui.spacing_mut().slider_width = (ui.available_width() - 65.).clamp(60., 170.);
-            let response = ui
-                .add(egui::Slider::new(&mut volume, 0..=100).suffix("%"))
-                .labelled_by(label.id);
-            self.register(ui, &response, false);
-            if response.changed() {
-                self.state.transport = Some(Transport::Volume(volume));
-            }
-        });
-        ui.separator();
-        for (index, item) in player.tracks.iter().enumerate() {
-            let name = player.track_names.get(index).and_then(Option::as_deref);
-            let code = player.track_codes.get(index).copied().flatten();
-            let duration = track_time(item.sectors);
-            let label = match (name, code) {
-                (Some(name), _) => format!("{:02}. {name}     {duration}", item.number),
-                (None, Some(code)) => {
-                    format!("Track {:02} (${code:02X})     {duration}", item.number)
-                }
-                (None, None) => format!("Track {:02}     {duration}", item.number),
-            };
-            let button = if index == player.selected {
-                Button::secondary(&label)
-            } else {
-                Button::ghost(&label)
-            };
-            if self
-                .button(
-                    ui,
-                    ("track", index),
-                    button.small().min_width(ui.available_width()),
-                    false,
-                )
-                .clicked()
-            {
-                self.state.transport = Some(Transport::Play(index));
-            }
-        }
-    }
-
-    fn transport_buttons(&mut self, ui: &mut Ui, player: &super::Soundtrack) {
-        use super::Transport;
-        ui.horizontal_wrapped(|ui| {
-            let count = player.tracks.len();
-            for (key, label, action) in [
-                (
-                    "prev",
-                    "Prev",
-                    Transport::Play((player.selected + count - 1) % count),
-                ),
-                (
-                    "toggle",
-                    if player.playing {
-                        "Pause"
-                    } else {
-                        "Play track"
-                    },
-                    Transport::Toggle,
-                ),
-                ("stop", "Stop", Transport::Stop),
-                (
-                    "next",
-                    "Next",
-                    Transport::Play((player.selected + 1) % count),
-                ),
-                (
-                    "repeat",
-                    if player.repeat { "Repeat on" } else { "Repeat" },
-                    Transport::Repeat,
-                ),
-            ] {
-                if self
-                    .button(
-                        ui,
-                        key,
-                        Button::secondary(label).small().compact().min_width(0.),
-                        false,
-                    )
-                    .clicked()
-                {
-                    self.state.transport = Some(action);
-                }
-            }
-        });
-    }
 }
 
 #[cfg(test)]

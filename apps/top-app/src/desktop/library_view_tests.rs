@@ -644,8 +644,11 @@ fn library_picture_settings_persist_independently_of_the_database() {
 }
 
 #[test]
-fn library_soundtrack_opens_and_stops_without_a_running_game() {
-    use top_ui::{UiEvent, accesskit::{Action, ActionRequest, Role, TreeId}};
+fn library_soundtrack_keeps_playing_and_stops_from_the_bar() {
+    use top_ui::{
+        UiEvent,
+        accesskit::{Action, ActionRequest, Role, TreeId},
+    };
     let _lock = crate::SDL_TEST_LOCK.lock().unwrap();
     let _dummy = top_platform_sdl::init_headless().unwrap();
     let sdl = top_platform_sdl::init().unwrap();
@@ -653,37 +656,74 @@ fn library_soundtrack_opens_and_stops_without_a_running_game() {
     let roms = scratch.path().join("roms");
     fs::create_dir(&roms).unwrap();
     write(&roms, "Beta.md", &counter(b'B'));
-    write(&roms, "Beta.cue", b"FILE \"track.bin\" BINARY\n TRACK 01 AUDIO\n INDEX 01 00:00:00\n");
+    write(
+        &roms,
+        "Beta.cue",
+        b"FILE \"track.bin\" BINARY\n TRACK 01 AUDIO\n INDEX 01 00:00:00\n",
+    );
     write(&roms, "track.bin", &vec![7; 2352 * 750]);
     let mut app = desktop(&scratch.path().join("config"));
     app.audio = audio::DesktopAudio::new(Ok(sdl.audio().unwrap()));
     app.config.settings.add_content_path(roms);
     rescan(&mut app);
     let click = |frame: &UiFrame, role, name: &str| {
-        let target_node = frame.accessibility.as_ref().unwrap().nodes.iter()
-            .find(|(_,node)| node.role() == role && node.label() == Some(name)).unwrap().0;
+        let target_node = frame
+            .accessibility
+            .as_ref()
+            .unwrap()
+            .nodes
+            .iter()
+            .find(|(_, node)| node.role() == role && node.label() == Some(name))
+            .unwrap()
+            .0;
         UiEvent::Accessibility(ActionRequest {
-            action:Action::Click, target_node, target_tree:TreeId::ROOT, data:None
+            action: Action::Click,
+            target_node,
+            target_tree: TreeId::ROOT,
+            data: None,
         })
     };
     let frame = pass(&mut app, vec![]).0;
     pass(&mut app, vec![click(&frame, Role::Tab, "Soundtrack")]);
     wait_for("the soundtrack list", || {
         app.poll_choices();
-        pass(&mut app, vec![]).0.accessibility.unwrap().nodes.iter()
-            .any(|(_,node)| node.label() == Some("Play track"))
+        pass(&mut app, vec![])
+            .0
+            .accessibility
+            .unwrap()
+            .nodes
+            .iter()
+            .any(|(_, node)| node.label() == Some("Play track"))
     });
     let frame = pass(&mut app, vec![]).0;
     pass(&mut app, vec![click(&frame, Role::Button, "Play track")]);
     app.poll_choices();
     assert!(app.soundtrack.playing());
     let playing = pass(&mut app, vec![]).0;
-    assert!(playing.accessibility.as_ref().unwrap().nodes.iter().any(|(_,n)| n.label() == Some("Pause") && n.role() == Role::Button));
+    assert!(
+        playing
+            .accessibility
+            .as_ref()
+            .unwrap()
+            .nodes
+            .iter()
+            .any(|(_, n)| n.label() == Some("Pause track") && n.role() == Role::Button)
+    );
     assert!(app.game.is_none());
+    // UX-C4: leaving the tab keeps the album playing in the Now playing bar.
     pass(&mut app, vec![click(&playing, Role::Tab, "Details")]);
     app.poll_choices();
     assert!(app.shell.library.soundtrack_request().0.is_none());
+    assert!(app.soundtrack.playing());
+    assert!(app.shell.library.now_playing().is_some());
+    let bar = pass(&mut app, vec![]).0;
+    pass(
+        &mut app,
+        vec![click(&bar, Role::Button, "Stop and close the player")],
+    );
+    app.poll_choices();
     assert!(!app.soundtrack.playing());
+    assert!(app.shell.library.now_playing().is_none());
     assert!(app.game.is_none());
 }
 
