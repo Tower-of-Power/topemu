@@ -895,11 +895,17 @@ pub struct TdoTimebase {
 }
 
 impl TdoTimebase {
+    /// Exclusive terminal edge; live timestamps satisfy `edge < HORIZON`.
     pub const HORIZON: u64 = u64::MAX;
+    /// Largest admitted primitive `ClockDef` period (PAL 44.1 kHz).
     pub const MAX_CLOCK_PERIOD: u32 = 354_000_000;
+    /// Largest admitted `FieldCut::line_ticks` (PAL 944-dot line).
     pub const MAX_LINE_TICKS: u32 = 999_129_600;
+    /// Largest admitted dot period (`Span::period` / `SourceSpan::period`).
     pub const MAX_DOT_PERIOD: u32 = 1_058_400;
+    /// Maximum dots per line span (PAL 944-dot line).
     pub const MAX_SPAN_DOTS: u16 = 944;
+    /// Maximum total pixel codes per field (`313 * 944`).
     pub const MAX_FIELD_CODES: u32 = 313 * Self::MAX_SPAN_DOTS as u32;
 
     #[must_use]
