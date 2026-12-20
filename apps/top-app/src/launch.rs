@@ -34,6 +34,7 @@ use crate::{
 
 pub(crate) mod a2600;
 pub(crate) mod gb;
+pub(crate) mod lynx;
 pub(crate) mod mld;
 pub(crate) mod mode1;
 mod neo_symbols;
@@ -52,6 +53,7 @@ pub(crate) struct Refusal {
     pub key: Option<String>,
     pub choose_system: bool,
     pub disc_choice: Option<Box<ngcd::Choice>>,
+    pub lynx_geometry: Option<Box<lynx::GeometryChoice>>,
     pub problem: Box<Problem>,
 }
 
@@ -62,6 +64,7 @@ impl Refusal {
             key,
             choose_system: false,
             disc_choice: None,
+            lynx_geometry: None,
             problem: Box::new(problem),
         }
     }
@@ -304,6 +307,7 @@ enum Launch {
     Sms(SmsLaunch),
     A2600(Box<a2600::A2600Launch>),
     Gb(Box<gb::GbStart>),
+    Lynx(Box<lynx::LynxStart>),
     Ngp(Box<ngp::NgpStart>),
     NeoGeo(Box<neogeo::NeoGeoStart>),
     Snes(Box<snes::SnesStart>),
@@ -825,6 +829,7 @@ pub(crate) fn stage_game_traced(
         key: None,
         choose_system: false,
         disc_choice: None,
+        lynx_geometry: None,
         problem: Box::new(mode1::cartridge_read_problem(paired, &error)),
     })?;
     drop(read_span);
@@ -863,6 +868,7 @@ pub(crate) fn stage_disc(
         key: None,
         choose_system: false,
         disc_choice: None,
+        lynx_geometry: None,
         problem: Box::new(Problem::new(error, "Disc import")),
     };
     let path = top_runtime::mdcd::disc_image_path(&source.path)
@@ -918,6 +924,7 @@ pub(crate) fn stage_disc(
         key: None,
         choose_system: false,
         disc_choice: Some(Box::new(choice)),
+        lynx_geometry: None,
         problem: Box::new(Problem::new(summary, detail)),
     })
 }
@@ -1300,12 +1307,7 @@ fn stage_bytes_with_key(
         return snes::stage(config, folders, source, key, bytes, resolution);
     }
     if resolution.family == Family::Lynx {
-        return Err(refuse(
-            Some(&key),
-            load_error::unsupported_family(top_session::UnsupportedCartridgeFamily(
-                resolution.family.label(),
-            )),
-        ));
+        return lynx::stage(config, folders, source, key, bytes, resolution);
     }
     if !matches!(resolution.family, Family::MegaDrive | Family::S32x) {
         return stage_sms(config, folders, source, key, bytes, resolution, true);
@@ -1506,6 +1508,7 @@ fn stage_pbc(
         key: Some(key.clone()),
         choose_system: false,
         disc_choice: None,
+        lynx_geometry: None,
         problem: Box::new(Problem::new(error.to_string(), path.display().to_string())),
     };
     let pbc = PbcStart::new(config, &key).map_err(|error| refuse(&error, &source.path))?;
@@ -1580,6 +1583,7 @@ fn stage_sms(
         key: Some(key.clone()),
         choose_system: false,
         disc_choice: None,
+        lynx_geometry: None,
         problem: Box::new(problem),
     };
     let rom = &source.path;
@@ -1689,6 +1693,7 @@ fn stage_gg_seat(
                     key: None,
                     choose_system: false,
                     disc_choice: None,
+                    lynx_geometry: None,
                     problem: Box::new(load_error::unreadable(&error)),
                 },
             )
@@ -1703,6 +1708,7 @@ fn stage_gg_seat(
                 key: Some(key.clone()),
                 choose_system: false,
                 disc_choice: None,
+                lynx_geometry: None,
                 problem: Box::new(problem),
             },
         )
@@ -1898,6 +1904,10 @@ impl Staged {
                 info.region = Some(gb.console().into());
                 info.firmware.push(gb.diagnostic_firmware());
             }
+            Launch::Lynx(lynx) => {
+                info.region = Some(lynx.model_label().into());
+                info.firmware.push(lynx.diagnostic_firmware());
+            }
             Launch::Ngp(ngp) => info.region = Some(ngp.console().into()),
             Launch::NeoGeo(ng) => return ng.diagnostic_media(),
             Launch::Snes(snes) => return snes.diagnostic_media(),
@@ -2053,8 +2063,8 @@ impl Staged {
                     path: &self.source.path,
                 })
             }
-            // ADR-0022 §4: MLD has no RA console ID; Neo Geo is deferred to #960; GB RA memory map lands separately.
-            Launch::Mld(_) | Launch::NeoGeo(_) | Launch::Gb(_) => None,
+            // ADR-0022 §4: MLD has no RA console ID; Neo Geo is deferred to #960; GB/Lynx RA memory maps land separately (#727).
+            Launch::Mld(_) | Launch::NeoGeo(_) | Launch::Gb(_) | Launch::Lynx(_) => None,
             Launch::Md(_) => Some(AchievementMedia::Cartridge {
                 console: if self.family == Family::S32x {
                     AchievementConsole::Sega32x
@@ -2170,6 +2180,7 @@ impl Staged {
             | Launch::Sms(_)
             | Launch::A2600(_)
             | Launch::Gb(_)
+            | Launch::Lynx(_)
             | Launch::Ngp(_)
             | Launch::NeoGeo(_)
             | Launch::Snes(_)
@@ -2193,6 +2204,7 @@ impl Staged {
             | Launch::Md(_)
             | Launch::A2600(_)
             | Launch::Gb(_)
+            | Launch::Lynx(_)
             | Launch::Ngp(_)
             | Launch::NeoGeo(_)
             | Launch::Snes(_)
@@ -2272,6 +2284,17 @@ impl Staged {
             }
             return gb
                 .spawn(clock, options, save_path, bytes)
+                .map(GameRuntime::new)
+                .map_err(|error| self.refusal(&error));
+        }
+        if let Launch::Lynx(lynx) = &self.launch {
+            if media.is_some() {
+                return Err(self.refusal(&io::Error::other(
+                    "An Atari Lynx cartridge cannot start with a companion disc.",
+                )));
+            }
+            return lynx
+                .spawn(clock, options, bytes)
                 .map(GameRuntime::new)
                 .map_err(|error| self.refusal(&error));
         }
@@ -2533,6 +2556,7 @@ impl Staged {
             key: Some(self.key.clone()),
             choose_system: false,
             disc_choice: None,
+            lynx_geometry: None,
             problem: Box::new(problem),
         }
     }
@@ -2543,6 +2567,7 @@ impl Staged {
             key: Some(self.key.clone()),
             choose_system: false,
             disc_choice: None,
+            lynx_geometry: None,
             problem: Box::new(load_error::from_start(error, &self.files.save)),
         }
     }
@@ -3230,21 +3255,29 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn opening_lynx_media_reports_an_unsupported_family() {
+    fn opening_lynx_stock_cart_without_boot_rom_points_to_bios_settings() {
         let scratch = Scratch::new("lynx");
         let cart = scratch.0.join("game.lnx");
-        let mut bytes = [0; 65];
-        bytes[..4].copy_from_slice(b"LYNX");
-        fs::write(&cart, bytes).unwrap();
+        let mut bytes = vec![0u8; 64 + 64 * 1024];
+        bytes[0..4].copy_from_slice(b"LYNX");
+        bytes[4..6].copy_from_slice(&256u16.to_le_bytes());
+        bytes[8..10].copy_from_slice(&1u16.to_le_bytes());
+        fs::write(&cart, &bytes).unwrap();
 
         let refusal = stage(&Config::default(), &scratch.0.join("config"), &cart)
             .err()
-            .expect("Lynx launch should be refused");
+            .expect("stock Lynx launch without lynx-boot should be refused");
+        assert!(refusal.problem.firmware);
+        assert_eq!(
+            refusal.problem.firmware_system,
+            Some(top_ui::game_list::System::Lynx)
+        );
         assert!(matches!(
             refusal.problem.kind,
-            crate::load_error::ProblemKind::UnsupportedFamily
+            crate::load_error::ProblemKind::LynxFirmware(
+                top_runtime::launch::lynx::LynxFirmwareError::Missing
+            )
         ));
-        assert!(refusal.problem.summary.contains("Atari Lynx"));
     }
 
     #[test]

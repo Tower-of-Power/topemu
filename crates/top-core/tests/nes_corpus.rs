@@ -871,3 +871,64 @@ fn blargg_sprite_hit_2005_suites_pass_via_nametable_protocol() {
 fn blargg_sprite_overflow_suites_pass_via_nametable_protocol() {
     run_blargg_2005_nametable_suite(BLARGG_SPRITE_OVERFLOW_CASES);
 }
+
+const HOLY_MAPPEREL_DISCRETE_CASES: &[(&str, &str)] = &[
+    (
+        "testroms/nes/holy-mapperel/testroms/M11_P64K_C64K_V.nes",
+        "ce96c35263788dec062aed329d951b351415a48bd1681cd7c6eb7328a342c321",
+    ),
+    (
+        "testroms/nes/holy-mapperel/testroms/M11_P64K_CR32K_V.nes",
+        "17a5e37065b314bbddd9ba934db723d39b559d993014caf6f2d6de0d59c5663f",
+    ),
+    (
+        "testroms/nes/holy-mapperel/testroms/M2_P128K_CR8K_V.nes",
+        "c7e83755bd9adbb7c705ea9f29535442af7390444632f9f824fcf4c00632069b",
+    ),
+    (
+        "testroms/nes/holy-mapperel/testroms/M2_P128K_V.nes",
+        "81bd36f2a0aa1ce80e0dfae5a44cc16a1c3ed230b5f2ffdcaf9ac19945687bae",
+    ),
+    (
+        "testroms/nes/holy-mapperel/testroms/M34_P128K_CR8K_H.nes",
+        "cb00e7b0092000b272f1c5bc341038da45031d44993d1a1abde864b5eafb1d85",
+    ),
+    (
+        "testroms/nes/holy-mapperel/testroms/M34_P128K_H.nes",
+        "1b9efae66c5cc34bba56a3eab2b3f95f17b558b871c7df631000a7715bb8cc0c",
+    ),
+    (
+        "testroms/nes/holy-mapperel/testroms/M3_P32K_C32K_H.nes",
+        "499891c6d8c7a1e7631bdc601d9d624938842735f92fe1fda7b19ef9fae514b7",
+    ),
+    (
+        "testroms/nes/holy-mapperel/testroms/M66_P64K_C16K_V.nes",
+        "e62c4e897063fbf71e5bd3901dfb39fe04082150d0fb9291cc6756e08a688496",
+    ),
+    (
+        "testroms/nes/holy-mapperel/testroms/M7_P128K.nes",
+        "e4a63a3e290e7cf3eb8539d7144a4a26cc448dcc4c06d4e865642f6f10c13afb",
+    ),
+    (
+        "testroms/nes/holy-mapperel/testroms/M7_P128K_CR8K.nes",
+        "4aa0050f36ae17e17701506821e5147df5b843bcdf2827468fa9c66e4b7ac1ba",
+    ),
+];
+
+/// Boot the pinned mapper fixtures and execute the initialization frames.
+/// Mapper result screens are assessed during the consolidated corpus check.
+#[test]
+#[ignore = "requires $TOP_CORPUS_DIR/testroms/nes/holy-mapperel/testroms"]
+fn holy_mapperel_discrete_fixtures_boot() {
+    for &(path, digest) in HOLY_MAPPEREL_DISCRETE_CASES {
+        let rom = load_verified(path, digest);
+        let mut system = System::<Nes>::nes_power_on_ines(NesConfig::ntsc(), &rom, INSTANCE)
+            .unwrap_or_else(|error| panic!("{path}: {error}"));
+        let target = Time::nes(3 * NTSC_FRAME_TICKS);
+        assert_eq!(
+            system.nes_run_until_video(&mut Play, target, &mut ()),
+            RunOutcome::Reached(target),
+            "{path}"
+        );
+    }
+}

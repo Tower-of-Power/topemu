@@ -19,7 +19,7 @@ pub const NESV_MAGIC: [u8; 4] = *b"NESV";
 /// Canonical `NESV` format version (`1`).
 pub const NESV_VERSION: u8 = 1;
 
-const NES_SOURCE_BITS: u32 = (SourceId::NesPpu as u32) << 24;
+const NES_SOURCE_BITS: u32 = SourceId::NesPpu.pixel_tag();
 
 /// Explicit 2-bit dot-class tag carried in `NESV` v1 `dot_code` bits `9..=10`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -248,8 +248,8 @@ pub fn write_nesv(field: &Field<'_>, meta: NesVideoMetadata, sink: &mut impl Put
             let end_code = first_code.checked_add(usize::from(span.count))?;
             let codes = field.codes.get(first_code..end_code)?;
 
-            span.start.put(sink);
-            span.period.put(sink);
+            u32::try_from(span.start).ok()?.put(sink);
+            u32::try_from(span.period).ok()?.put(sink);
             u32::from(span.count).put(sink);
 
             let mut buf = [0u8; 256];

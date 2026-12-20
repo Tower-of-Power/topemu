@@ -13,9 +13,9 @@ use top_core::{
 };
 use top_host_api::{
     AddressSpace, BeamPosition, ConsoleView, DebugCpu, DebugError, ExecutionPhase, FrameOutputs,
-    FreezeEntry, GbConsoleConfig, LastWriter, ListingLine, Location, MutationOrigin, Probe,
-    Register, RegisterPoke, Rule, RuleHit, RuleId, RuleStatus, RunControl, RunOutcome, SourceId,
-    SourceView, StepUnit, StopReason, Time, TranscriptView, VideoOut,
+    FreezeEntry, GbConsoleConfig, GbEventsView, LastWriter, ListingLine, Location, MutationOrigin,
+    Probe, Register, RegisterPoke, Rule, RuleHit, RuleId, RuleStatus, RunControl, RunOutcome,
+    SourceId, SourceView, StepUnit, StopReason, Time, TranscriptView, VideoOut,
 };
 use top_probe::{
     gb::{self as probe_gb, GbDisassembled},
@@ -417,6 +417,10 @@ impl GbSession {
             }
             if let Some(boundary) = run.boundary {
                 self.seal_debug_frame(ctl, boundary, out.audio);
+                if ctl.phase != ExecutionPhase::Speculative {
+                    self.debug
+                        .finish_events_frame(boundary.sequence, self.cut());
+                }
                 self.debug
                     .field_done(self.cut(), boundary.sequence, &mut stops);
                 let field_pause = self.debug.take_field_pause();
@@ -500,6 +504,8 @@ impl GbSession {
                 self.capture.reset(self.system.gb_video_start());
                 self.display.invalidate();
                 self.debug
+                    .finish_events_frame(boundary.sequence, self.cut());
+                self.debug
                     .field_done(self.cut(), boundary.sequence, &mut stops);
                 true
             } else {
@@ -546,6 +552,7 @@ impl GbSession {
     }
 
     fn run_debug_pass(&mut self, horizon: Time, phase: ExecutionPhase) -> top_core::gb::GbDebugRun {
+        let from = self.cut();
         let mut workspace = GbFrameWorkspace {
             recovery: &mut self.states.recovery,
             equality: &mut self.states.equality,
@@ -560,11 +567,19 @@ impl GbSession {
                 &mut staged,
                 apu.capture(phase != ExecutionPhase::Speculative),
             );
+            observer.suspend_faults(phase == ExecutionPhase::Speculative);
             let run = system.gb_run_frame_debug(observer, horizon, &mut workspace, Some(&mut tap));
+            observer.suspend_faults(false);
             staged.flush_pcm(sink.audio);
             run
         });
         apu.retain_scope(sample_start);
+        if phase != ExecutionPhase::Speculative {
+            let cut = self.system.cut();
+            self.debug.retain_events_pass(from, cut);
+        } else {
+            let _ = self.debug.observer.take_frame_events();
+        }
         run
     }
 
@@ -654,6 +669,27 @@ impl GbSession {
 }
 
 impl Probe for GbSession {
+    fn gb_faults_tracking(&self) -> Option<bool> {
+        self.admit_probe().ok()?;
+        Some(self.debug.faults_enabled())
+    }
+
+    fn set_gb_faults(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.admit_probe()?;
+        self.debug.set_faults(&self.system, enabled);
+        Ok(())
+    }
+
+    fn gb_faults_view(&self) -> Result<top_host_api::GbFaultsView, DebugError> {
+        self.admit_probe()?;
+        self.debug.faults_view()
+    }
+
+    fn clear_gb_faults(&mut self) -> Result<(), DebugError> {
+        self.admit_probe()?;
+        self.debug.clear_faults()
+    }
+
     fn gb_apu_supported(&self) -> bool {
         true
     }
@@ -1028,6 +1064,26 @@ impl Probe for GbSession {
         self.admit_freeze()?;
         self.debug.clear_freezes();
         Ok(())
+    }
+
+    fn gb_events_tracking(&self) -> Option<bool> {
+        self.admit_probe().ok().map(|()| self.debug.gb_events_on())
+    }
+
+    fn set_gb_events(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.admit_probe()?;
+        self.debug.set_gb_events(enabled, self.cut());
+        Ok(())
+    }
+
+    fn gb_events_view(&self) -> Result<GbEventsView, DebugError> {
+        self.admit_probe()?;
+        self.debug.gb_events_view(self.cut())
+    }
+
+    fn clear_gb_events(&mut self) -> Result<(), DebugError> {
+        self.admit_probe()?;
+        self.debug.clear_gb_events(self.cut())
     }
 
     fn kdebug_console(&self) -> Option<ConsoleView> {

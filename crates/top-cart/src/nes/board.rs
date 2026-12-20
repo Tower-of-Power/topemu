@@ -5,6 +5,10 @@
 
 #![deny(clippy::float_arithmetic)]
 
+use top_state::{Pod, StateError};
+
+use super::discrete::DiscreteState;
+
 /// Nametable wiring. The first three discriminants are used by Core1 identities.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u8)]
@@ -136,4 +140,47 @@ pub const fn ciram_index(addr14: u16, mirroring: Mirroring) -> usize {
         Mirroring::OneScreenHigh => 0x0400 | (offset & 0x03ff),
     };
     index as usize
+}
+
+/// File chunk holding board-specific latch state.
+pub const NESC_CHUNK: [u8; 4] = *b"NESC";
+/// Initial NROM and discrete cartridge layout.
+pub const NESC_VERSION: u16 = 1;
+
+/// Cartridge continuation, tagged independently of the console's bus state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
+pub struct NesCartState {
+    /// 0 = NROM, 1 = discrete.
+    #[id(1)]
+    pub kind: u8,
+    #[id(2)]
+    pub discrete: DiscreteState,
+}
+
+impl NesCartState {
+    /// Canonical continuation for a cartridge without latches.
+    #[must_use]
+    pub const fn cold_nrom() -> Self {
+        Self {
+            kind: 0,
+            discrete: DiscreteState::cold(Mirroring::Horizontal),
+        }
+    }
+
+    /// Validate the tag and board-independent shape.
+    ///
+    /// # Errors
+    /// Refuses unknown kinds, invalid mirroring, and noncanonical NROM state.
+    pub fn validate_structural(&self) -> Result<(), StateError> {
+        let valid = match self.kind {
+            0 => *self == Self::cold_nrom(),
+            1 => Mirroring::from_u8(self.discrete.mirroring).is_some(),
+            _ => false,
+        };
+        if valid {
+            Ok(())
+        } else {
+            Err(StateError::InvalidScalar)
+        }
+    }
 }

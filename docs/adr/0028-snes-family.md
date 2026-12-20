@@ -607,7 +607,7 @@ leaves machine, sinks and durable state unchanged. Slot and
 Positional loads must match the live composition. File may rebind
 verified media from the same identities before atomically installing
 the image. Use append-only chunk versions or a behavior epoch
-change as appropriate, updating [schema.lock] and
+change as appropriate, updating [schema registry] and
 [standalone identity tests] whenever an identity changes. A
 migration missing a necessary history cannot claim exact
 continuation. Cold power-on uses defined register values and zeroing
@@ -687,7 +687,7 @@ canonical ordering or projection require a versioned decision.
 [Mesen2 oracle recipe]: ../tools/SNES-MESEN-ORACLE.md
 [clean-room policy]: ../process/CLEAN-ROOM.md
 [hacks registry]: ../process/HACKS.md
-[schema.lock]: ../../schema.lock
+[schema registry]: ../../schemas/
 [standalone identity tests]: ../../crates/top-core/tests/standalone_ids.rs
 [U-1511]: ../unknowns/U-1511-snes-5a22-hvbjoy-hblank-and-pal-1368-line.md
 [U-1520]: ../unknowns/U-1520-sppu-raster-counter.md

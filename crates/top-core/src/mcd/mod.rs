@@ -448,10 +448,7 @@ mod word;
 pub use word::WordRamProfile;
 
 use alloc::{boxed::Box, sync::Arc, vec::Vec};
-use core::{
-    cmp::Ordering,
-    num::{NonZeroU32, NonZeroU64},
-};
+use core::{cmp::Ordering, num::NonZeroU64};
 use sha2::{Digest, Sha256};
 use top_bus::{CycleReq, Timing, Transaction};
 use top_m68000::M68000;
@@ -466,6 +463,8 @@ use crate::{
     cartridge::{CartError, Format, Image},
     md,
 };
+#[cfg(test)]
+use core::num::NonZeroU32;
 pub use gate::Unknown;
 use gate::{Gate, Port};
 use sub::{CLOCK, CONFIG, Island, Lines, cd};
@@ -476,7 +475,7 @@ impl From<Unknown> for crate::RunFault {
     }
 }
 
-pub(crate) const SUB_PERIOD: u32 = CLOCK.period.get();
+pub(crate) const SUB_PERIOD: u32 = 4;
 
 const CDC_DMA: u8 = 4;
 
@@ -488,7 +487,7 @@ pub(crate) const SUB_MASTER: u8 = sub::SUB;
 
 pub(crate) const MD: ClockDef = ClockDef {
     domain: DomainId::Md,
-    period: NonZeroU32::MIN,
+    period: NonZeroU64::MIN,
     phase: 0,
     cost: Ratio::IDENTITY,
 };
@@ -585,11 +584,11 @@ impl Crossing {
     /// already owns its initiating bus samples DTACK strictly after the drive.
     fn release_edges(time: &DomainTimebase, master: u8, released: Time) -> (u64, u64) {
         let arbiter = ClockDef {
-            period: NonZeroU32::MIN,
+            period: NonZeroU64::MIN,
             ..CLOCK
         };
         let requester = ClockDef {
-            period: NonZeroU32::new(match master {
+            period: NonZeroU64::new(match master {
                 0 => 21,
                 1 => 45,
                 _ => 1,
@@ -1583,7 +1582,7 @@ impl CdPlayView<'_> {
         // The arbiter first sees the release on its own grid. The holder
         // samples the drive strictly later, retaining its original /AS.
         let oscillator = ClockDef {
-            period: NonZeroU32::MIN,
+            period: NonZeroU64::MIN,
             ..CLOCK
         };
         let arb = self.config.word.select(
@@ -1779,7 +1778,7 @@ impl CdPlayView<'_> {
                     return Err((md_time, Unknown::MailboxRace.into()));
                 }
                 let oscillator = ClockDef {
-                    period: NonZeroU32::MIN,
+                    period: NonZeroU64::MIN,
                     ..CLOCK
                 };
                 let edge = t.align_after(&oscillator, md_time).saturating_sub(1);

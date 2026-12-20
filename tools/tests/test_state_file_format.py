@@ -3,7 +3,7 @@
 
 `tools/state_file_format.py` is written from the document. Here it rebuilds
 the frozen synthetic fixture of `crates/top-state` and the layout digests
-in `schema.lock`. Run with:
+in `schemas/*.lock`. Run with:
     python3 -m unittest discover -s tools/tests -v
 """
 
@@ -38,10 +38,17 @@ TOY_CPU = [(1, [(1, "u16", None), (2, "u16", "index"), (3, "u16", None)], None),
 
 def lock():
     rows = {}
-    for line in (ROOT / "schema.lock").read_text(encoding="utf-8").splitlines():
-        row = line.partition("#")[0].split()
-        if row:
-            rows[(bytes.fromhex(row[0]), int(row[1]))] = int(row[2], 16)
+    for path in sorted((ROOT / "schemas").glob("*.lock")):
+        if path.name.startswith(".") or path.is_symlink() or not path.is_file():
+            continue
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if not line.strip() or line.lstrip().startswith("#"):
+                continue
+            tag, version, digest = line.split()
+            key = bytes.fromhex(tag), int(version)
+            if key in rows:
+                raise ValueError(f"duplicate layout in {path}: {line}")
+            rows[key] = int(digest, 16)
     return rows
 
 

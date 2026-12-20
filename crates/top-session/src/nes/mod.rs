@@ -1,14 +1,18 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Standalone NES session on the exclusive NES grid (ADR-0029 §§7–9).
 
+mod fm2;
 mod host;
 mod movie;
 mod saves;
 mod state;
 
 #[cfg(test)]
+mod fm2_tests;
+#[cfg(test)]
 mod tests;
 
+pub use fm2::{Fm2Error, Fm2Frame, Fm2Header, Fm2Movie, Fm2Unsupported, import_fm2, parse_fm2};
 pub use host::NesOutput;
 pub use movie::{NES_FRAME_CONVENTION, NesMovie, NesMovieEntry};
 pub use saves::NesSaveWrite;

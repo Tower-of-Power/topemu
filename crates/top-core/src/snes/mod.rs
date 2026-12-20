@@ -38,10 +38,18 @@ pub use fault_probe::{FaultCell, FaultEvent, FaultProbe};
 #[cfg(test)]
 mod apu_tests;
 #[cfg(test)]
+mod nec_dsp_tests;
+#[cfg(test)]
 mod ppu_tests;
 #[cfg(test)]
 mod tests;
 
+pub use chips::nec_dsp::{
+    NEC_DRAM_MEM_ID, NecBootIdentity, NecDspScalars, admit_canonical as snes_nec_admit_canonical,
+    admit_firmware as snes_nec_admit_firmware, chip_variant as snes_nec_chip_variant,
+    clock_ratio as snes_nec_clock_ratio, digest_firmware_pair as snes_nec_digest_firmware_pair,
+    instruction_budget as snes_nec_instruction_budget,
+};
 pub use debug::{
     Beam, Memory, SnesAddressMap, SnesLogicalTarget, SnesMemoryChange, SnesMemoryWrite,
     SnesMutationError, logical_access,
@@ -55,6 +63,13 @@ pub use state::BootError;
 pub use sys::Board;
 pub use top_audio::SnesSample;
 pub use top_bus::av::{PixelCode, Span};
+pub use top_cart::snes::{
+    CANONICAL_NEC_PAIRS, NecBoardSpec, NecBusMap, NecBusTarget, NecChip, NecContainerEncoding,
+    NecDataEncoding, NecFirmwareError, NecFirmwareInput, NecFirmwarePair, NecProgramEncoding,
+    NecRoleExpectation, NecRoleKind, PAIR_DSP1, PAIR_DSP1B, PAIR_DSP2, PAIR_DSP3, PAIR_DSP4,
+    PAIR_ST010, PAIR_ST011, VerifiedNecFirmware, resolve_nec_revision,
+};
+pub use top_gsu::GsuScalars;
 pub use top_sdsp::SampleStems;
 pub use top_spc700::{
     Cycle as SpcCycle, CycleRole as SpcCycleRole, Halt as SpcHalt, Registers as SpcRegisters,
@@ -64,6 +79,11 @@ pub use top_sppu::{
     BgLayerView, EvaluatedSpritesView, PixelAspectRatio, SNES_HIRES_PIXEL_ASPECT_RATIO,
     SNES_MAX_INTERLACED_HEIGHT, SNES_MAX_PROGRESSIVE_HEIGHT, SNES_PIXEL_ASPECT_RATIO,
     SNES_PRESENT_WIDTH, SpriteEntryView, TileBpp, TilemapEntry,
+};
+pub use top_upd77c25::{
+    Core as NecCore, Flags as NecFlags, Registers as NecRegisters, Variant as NecVariant,
+    disassemble as nec_disassemble, pack_program_word as nec_pack_program_word,
+    unpack_program_word as nec_unpack_program_word,
 };
 pub use top_w65c816::{
     CycleKind as CpuCycleKind, CycleProposal as CpuCycleProposal, Dormant as CpuDormant,

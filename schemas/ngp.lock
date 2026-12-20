@@ -1,0 +1,20 @@
+# Append only. See docs/specs/STATE-FILE-FORMAT.md §5 for the row format.
+4e4d4355 1 91bc63f497496791
+# Neo Geo Pocket board (ADR-0019 CORE1)
+4e475020 1 3bc06aea002cdc42
+4e4d4355 2 a4f8b1cb9371107c
+4e525443 1 2f36fb0035fad4ce
+4e475020 2 dcde21edf9c0e441
+4e475020 3 a5afbdf93e2dc434
+# Neo Geo Pocket T6W28, board mixer and wiring (ADR-0019 SND2)
+54365738 1 9c2e9ddb814e5ed5
+4e50414d 1 cc7f23c742069fe8
+4e475020 4 92de7e685f8b1979
+# Neo Geo Pocket cartridge flash and board wiring (ADR-0019 CART1)
+4e475020 5 92de7e685f8b1979
+4e464c41 1 65dea99d5c8c27cf
+# Neo Geo Pocket battery calendar with alarm and the BIOS off path tracker (ADR-0019 RTC1)
+4e525443 2 d7d09115f9369aee
+4e53444e 1 2fd628e8e281b868
+# Neo Geo Pocket optional HLE BIOS state (NHLE v1, epoch 8, issue #309)
+4e484c45 1 3ab18893eaeae787

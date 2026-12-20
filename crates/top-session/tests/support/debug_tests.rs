@@ -68,8 +68,8 @@ fn debugger_stop_after_the_cut_preserves_the_last_active_row() {
             let head = complete.info.end.edge - last.origin.edge;
             let tail = next.origin.edge - first.origin.edge;
             assert_eq!(last.raster, cut.raster, "mode {mode:#06x}");
-            assert_eq!(u64::from(cut.offset), head, "mode {mode:#06x}");
-            assert_eq!(u64::from(cut.line_ticks), head + tail, "mode {mode:#06x}");
+            assert_eq!(cut.offset, head, "mode {mode:#06x}");
+            assert_eq!(cut.line_ticks, head + tail, "mode {mode:#06x}");
         } else {
             assert_eq!(warmup, 1, "mode {mode:#06x} needs an aligned field");
         }

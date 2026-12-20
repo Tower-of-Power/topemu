@@ -1,0 +1,25 @@
+# Append only. See docs/specs/STATE-FILE-FORMAT.md §5 for the row format.
+# 3DO Interactive Multiplayer (ADR-0026 CORE1, #590)
+54444f42 1 dfb6bff80b5150d0
+4d414441 1 fe24d264395ccb91
+434c494f 1 1679fef72e1a9df0
+54584253 1 6add0629081afee9
+54445256 1 c0c04f7e43c77b19
+# 3DO player-port DMA and control-port chain (ADR-0026, #695)
+54444f42 2 193e2f318fe2d0c3
+4d414441 2 fc547f83abcd3679
+54504253 1 a9ee2d5c090da101
+# 3DO MEI CD-ROM drive and XBUS DMA continuation (ADR-0026 CD1, #686)
+54584253 2 df34da470354c4ad
+54445256 2 884f784e5a554f33
+# 3DO mixed player-port devices and beam capture (ADR-0026 PBUS2, #726)
+54504253 2 7da42e00204b0185
+# 3DO MADAM SPORT/VDL DMA and integrated CLIO VDLP (ADR-0026 VIDEO1, #599)
+4d414441 3 59e0bb665714f73b
+434c494f 2 032cbd80c1f756b2
+# 3DO DSPP audio, MADAM audio DMA, and 48 kHz resampler (ADR-0026, #665)
+4d414441 4 c16e66ae4072f32f
+44535050 1 369fb4a1f2fa564b
+54415544 1 17e8ffe57231fdf9
+# 3DO MADAM CEL1 engine — unpacked uncoded CELs with timing (ADR-0026, #614)
+4d414441 5 70e29da952b15a42

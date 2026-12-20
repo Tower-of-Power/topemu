@@ -185,7 +185,7 @@ impl Grid {
                     continue;
                 };
                 for (k, code) in codes.iter().enumerate() {
-                    let tick = u64::from(span.start) + k as u64 * u64::from(span.period);
+                    let tick = span.start + k as u64 * span.period;
                     let h = (tick / top_core::a2600::COLOUR_TICKS) as usize;
                     if h < LINE_CLOCKS {
                         self.codes[raster * LINE_CLOCKS + h] = code.0;

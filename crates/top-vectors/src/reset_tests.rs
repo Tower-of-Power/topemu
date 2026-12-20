@@ -218,7 +218,6 @@ fn z80_clocked(master: u8, pc: u16, now: u64, period: std::num::NonZeroU32) -> Z
 }
 
 fn m68k(master: u8, opcode: u16, now: u64) -> M68000 {
-    use std::num::NonZeroU32;
     use top_m68000::{Config, Registers};
     use top_time::{ClockDef, DomainId};
 
@@ -227,7 +226,7 @@ fn m68k(master: u8, opcode: u16, now: u64) -> M68000 {
             master,
             clock: ClockDef {
                 domain: DomainId::Md,
-                period: NonZeroU32::MIN,
+                period: core::num::NonZeroU64::MIN,
                 phase: 0,
                 cost: Ratio::IDENTITY,
             },

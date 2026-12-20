@@ -26,20 +26,20 @@ pub const STAT_ENABLE_MASK: u8 = 0x78;
 /// Carries `PixelCode::SOURCE_BLANK`, making it strictly distinct in `VID2`
 /// digests from drawn DMG shade 0 (`dmg_shade_pixel(0)`) and CGB RGB555 `$7FFF`.
 pub const GB_PIXEL_BLANK: PixelCode =
-    PixelCode(PixelCode::SOURCE_BLANK | ((SourceId::GbPpu as u32) << 24));
+    PixelCode(PixelCode::SOURCE_BLANK | SourceId::GbPpu.pixel_tag());
 
 /// Canonical DMG/MGB 2-bit shade (`0..=3`) after `BGP`/`OBP` lookup (R-PPU §11).
 #[must_use]
 #[allow(clippy::cast_lossless, reason = "const fn integer widening")]
 pub const fn dmg_shade_pixel(shade: u8) -> PixelCode {
-    PixelCode(((SourceId::GbPpu as u32) << 24) | ((shade & 0x03) as u32))
+    PixelCode(SourceId::GbPpu.pixel_tag() | ((shade & 0x03) as u32))
 }
 
 /// Canonical CGB/AGB 15-bit RGB555 pixel after `CRAM` lookup (seam for `#795` CGB1).
 #[must_use]
 #[allow(clippy::cast_lossless, reason = "const fn integer widening")]
 pub const fn cgb_rgb555_pixel(rgb555: u16) -> PixelCode {
-    PixelCode(((SourceId::GbPpu as u32) << 24) | (1 << 16) | ((rgb555 & 0x7fff) as u32))
+    PixelCode(SourceId::GbPpu.pixel_tag() | (1 << 16) | ((rgb555 & 0x7fff) as u32))
 }
 
 /// Physical Game Boy PPU silicon profile (R-PPU §12, ADR-0025 §1).

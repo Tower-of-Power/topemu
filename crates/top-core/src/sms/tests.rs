@@ -1520,6 +1520,16 @@ fn ti_signal_adapter_keeps_indices_and_output_part_tags() {
     use super::{PixelCode, VideoSignal, pixel_code};
     use top_vdp::ti::TiOutput;
 
+    for signal in [
+        VideoSignal::Active(63),
+        VideoSignal::BorderRgb444(0xfff),
+        VideoSignal::ActiveTi(TiOutput::Composite, 15),
+        VideoSignal::BorderTi(TiOutput::Component, 15),
+        VideoSignal::Blank,
+        VideoSignal::Sync,
+    ] {
+        assert_eq!(pixel_code(signal).0 & 0xf000_0000, 0);
+    }
     assert_eq!(
         pixel_code(VideoSignal::ActiveTi(TiOutput::Composite, 12)),
         PixelCode(PixelCode::TI_COMPOSITE | 0xc),

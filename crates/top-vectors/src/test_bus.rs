@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    num::NonZeroU32,
-};
+use std::collections::{BTreeMap, BTreeSet};
 
 use top_bus::{
     Access, Bus, Cost, CycleKind, CycleReq, CycleStatus, EdgeRule, Filter, Finish, InputKind,
@@ -23,7 +20,7 @@ pub(crate) const M68000_CYCLE_CLOCKS: u16 = 4;
 pub const RESET_LINE: u8 = 0;
 const CLOCK: ClockDef = ClockDef {
     domain: DomainId::Md,
-    period: NonZeroU32::MIN,
+    period: core::num::NonZeroU64::MIN,
     phase: 0,
     cost: Ratio::IDENTITY,
 };
@@ -302,12 +299,12 @@ impl TestBus {
     }
 
     fn period(&self, master: MasterId) -> u64 {
-        u64::from(self.config.clocks[usize::from(master)].period.get())
+        self.config.clocks[usize::from(master)].period.get()
     }
 
     #[cfg(test)]
-    pub(crate) fn set_period(&mut self, master: MasterId, period: NonZeroU32) {
-        self.config.clocks[usize::from(master)].period = period;
+    pub(crate) fn set_period(&mut self, master: MasterId, period: core::num::NonZeroU32) {
+        self.config.clocks[usize::from(master)].period = period.into();
     }
 
     fn corpus(&self, master: MasterId) -> Corpus {

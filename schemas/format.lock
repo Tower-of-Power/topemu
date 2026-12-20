@@ -1,0 +1,10 @@
+# ADR-0003 §6.1 File layouts: hex chunk type, version, XXH64 layout digest
+# (docs/specs/STATE-FILE-FORMAT.md §5). Append only: a row never changes
+# once it is on main (tools/check_schema_history.py). "MEM " covers every
+# block. TEST and TCPU are the synthetic fixtures of crates/top-state/tests.
+4944454e 1 8ae3df273dc6da27
+454e4420 1 f697682f0ad8fd7b
+4d454d20 1 21571fce91f84b09
+54455354 1 fd1e1a7fd62676c1
+54455354 2 6bb8595a71d4f0e6
+54435055 1 b2ba067724ccb992

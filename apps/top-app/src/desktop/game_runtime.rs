@@ -557,7 +557,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     || game.linked
                     || matches!(
                         game.family,
-                        top_content::Family::S32x | top_content::Family::Snes
+                        top_content::Family::S32x
+                            | top_content::Family::Lynx
+                            | top_content::Family::Snes
                     ) =>
             {
                 (Command::RunField, None)
@@ -660,10 +662,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             ShellCommand::Reset => (
                 Command::Input(top_host_api::HostEvent {
                     at: None,
-                    // The console has no soft reset: its Game Reset switch is a
-                    // pad button. Reset here is the power switch.
+                    // Atari 2600 and Atari Lynx have no soft reset (ADR-0027 D11).
+                    // Reset here is the power switch.
                     kind: top_host_api::HostEventKind::Reset(
-                        if game.family == top_content::Family::Atari2600 {
+                        if matches!(
+                            game.family,
+                            top_content::Family::Atari2600 | top_content::Family::Lynx
+                        ) {
                             top_host_api::ResetKind::PowerOn
                         } else {
                             top_host_api::ResetKind::Soft

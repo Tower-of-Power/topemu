@@ -1,16 +1,23 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Session tests for the full SNES CPU debugger (S-CPU and SPC700, issue #955).
+//! Session tests for S-CPU, SPC700 and Super FX debugging.
 
 use core::num::NonZeroU64;
 use top_core::{
     System, Time,
-    snes::{Board, CpuDormant, Memory, Snes, SpcHalt, board::PowerOnPolicy, cart::Mapper},
+    snes::{
+        Board, CpuDormant, Memory, Snes, SpcHalt,
+        board::PowerOnPolicy,
+        cart::{GsuRevision, Mapper},
+    },
 };
 use top_host_api::{
     AccessKind, AccessPhase, AccessSpace, CdlConfig, CdlFlags, DebugError, MutationOrigin, Probe,
     RegisterPoke, Rule, RuleAction, RuleSelector, SourceId, StepUnit, StopDetail, StopReason,
     observe::StackFlow,
-    snes::{ARAM, CPU, CPU_MASK, DSP, LOGICAL, ROM, SMP, SMP_LOGICAL, SMP_MASK, SRAM, WRAM},
+    snes::{
+        ARAM, CPU, CPU_MASK, DSP, GSU, GSU_CACHE, GSU_LOGICAL, GSU_RAM, LOGICAL, ROM, SMP,
+        SMP_LOGICAL, SMP_MASK, SRAM, WRAM,
+    },
 };
 use top_session::{SnesCallKind, SnesDebugSession, SnesWidthHint};
 
@@ -1016,4 +1023,61 @@ fn zero_overhead_disabled_observer_equivalence() {
         buf
     };
     assert_eq!(snapshot(&plain), snapshot(&observed));
+}
+
+#[test]
+fn super_fx_context_and_breakpoint_through_the_session() {
+    let mut program = Vec::new();
+    for (register, value) in [
+        (0x3100_u16, 0xd0),
+        (0x3101, 0),
+        (0x3102, 1),
+        (0x310f, 1),
+        (0x301e, 0),
+        (0x301f, 0),
+    ] {
+        let [lo, hi] = register.to_le_bytes();
+        program.extend([0xa9, value, 0x8d, lo, hi]);
+    }
+    program.push(0xdb);
+    let system = System::<Snes>::snes_boot(
+        Board::default(),
+        Mapper::SuperFx {
+            revision: GsuRevision::Gsu2,
+            battery: false,
+        },
+        lorom_with_program(&program).into_boxed_slice(),
+        0x8000,
+        PowerOnPolicy::Zeroed,
+        INSTANCE,
+    )
+    .unwrap();
+    let mut session = SnesDebugSession::new(system);
+    assert!(
+        session
+            .cpus()
+            .iter()
+            .any(|cpu| cpu.source == GSU && cpu.space == GSU_LOGICAL)
+    );
+    assert_eq!(session.memory_len(GSU_CACHE), Some(512));
+    assert_eq!(session.memory_len(GSU_RAM), Some(0x8000));
+    let id = session.set_rule(pc_rule(GSU, 0)).unwrap();
+    let end = Time::snes_master(2000);
+    let hit = expect_stop(&mut session, end);
+    assert!(
+        hit.stops
+            .iter()
+            .any(|s| s.rule_id == id && s.detail == StopDetail::Instruction { pc: 0 })
+    );
+    let location = session.location(GSU).unwrap();
+    assert_eq!(location.bytes, [0xd0]);
+    assert_eq!(session.listing(GSU, 0, 1).unwrap()[0].text, "INC R0");
+    assert_eq!(session.registers(GSU).unwrap()[0].value, 0);
+    let mut peek = [0; 1];
+    for space in [GSU_CACHE, GSU_LOGICAL] {
+        session.peek(space, 0, &mut peek).unwrap();
+        assert_eq!(peek, [0xd0]);
+    }
+    assert!(session.run_until(end).unwrap().is_none());
+    assert_eq!(session.registers(GSU).unwrap()[0].value, 1);
 }

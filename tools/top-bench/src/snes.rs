@@ -14,7 +14,8 @@ use top_core::{
     System,
     snes::{
         Board, BootMode, DebugRequest, IplRequest, Snes, SnesAvStage, StopOutcome,
-        board::PowerOnPolicy, cart::Mapper,
+        board::PowerOnPolicy,
+        cart::{GsuRevision, Mapper},
     },
 };
 
@@ -49,7 +50,7 @@ impl Scenario {
             Self::LightLoRom => Ok(false),
             Self::HdmaHeavy => Ok(true),
             Self::Sa1 => Ok(false),
-            Self::SuperFx => Err(Error::NotImplemented { issue: 926 }),
+            Self::SuperFx => Ok(false),
         }
     }
 }
@@ -185,19 +186,28 @@ pub(super) fn run(scenario: Scenario, opts: &Options) -> Result<(), Error> {
             "SNES instruction counts and comparisons use tools/snes-bench-gate.py and docs/tools/SNES-PERF.md".into(),
         ));
     }
-    let mut rom = fixture::cartridge(heavy);
-    let sa1 = matches!(scenario, Scenario::Sa1);
-    let (mapper, sram_len) = if sa1 {
-        sa1_workload(&mut rom);
-        (Mapper::Sa1 { battery: false }, 0x2000)
-    } else {
-        (
+    let (rom, mapper, sram_len) = match scenario {
+        Scenario::SuperFx => (
+            fixture::super_fx_cartridge(),
+            Mapper::SuperFx {
+                revision: GsuRevision::Gsu2,
+                battery: false,
+            },
+            0x8000,
+        ),
+        Scenario::Sa1 => {
+            let mut rom = fixture::cartridge(heavy);
+            sa1_workload(&mut rom);
+            (rom, Mapper::Sa1 { battery: false }, 0x2000)
+        }
+        Scenario::LightLoRom | Scenario::HdmaHeavy => (
+            fixture::cartridge(heavy),
             Mapper::LoRom {
                 lower_rom: true,
                 full_sram: false,
             },
             0,
-        )
+        ),
     };
     let cartridge_sha256 = format!("{:x}", Sha256::digest(&rom));
     if let Some(path) = &opts.snes_export {
@@ -233,6 +243,12 @@ pub(super) fn run(scenario: Scenario, opts: &Options) -> Result<(), Error> {
     if system.snes_peek(0x0100) != Some(0xa5) {
         return Err(Error::Replay(
             "SNES fixture setup did not finish during warmup".into(),
+        ));
+    }
+
+    if matches!(scenario, Scenario::SuperFx) && system.snes_sram().first() != Some(&0xff) {
+        return Err(Error::Replay(
+            "Super FX fixture did not flush its first sliver during warmup".into(),
         ));
     }
 

@@ -102,7 +102,7 @@ fn expected(writer: &mut FieldWriter<'_>, start: u64, late: bool) {
             Span {
                 raster,
                 start: at,
-                period: top_tia::PERIOD,
+                period: u64::from(top_tia::PERIOD),
             },
             &row[first..end],
         );
@@ -138,7 +138,7 @@ fn a2600_ca65_video() {
         );
         std::println!("{name} expected VID2 {want:016x}");
         let actual_field = opening.finish(&m, writer);
-        assert_eq!(actual_field.spans[0].start, 15 * top_tia::PERIOD);
+        assert_eq!(actual_field.spans[0].start, 15 * u64::from(top_tia::PERIOD));
         let got = actual_field.digest().unwrap();
         for (i, (a, b)) in actual.codes.iter().zip(&golden.codes).enumerate() {
             assert_eq!(

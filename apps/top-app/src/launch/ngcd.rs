@@ -888,6 +888,7 @@ pub(crate) fn stage(
         key: Some(key.clone()),
         choose_system: false,
         disc_choice: None,
+        lynx_geometry: None,
         problem: Box::new(problem),
     };
     let folder = folders.default_bios();
