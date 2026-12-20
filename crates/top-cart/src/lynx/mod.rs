@@ -427,13 +427,21 @@ pub fn has_bll_signature(prefix: &[u8], len: u64) -> bool {
 mod catalogue;
 #[cfg(any(feature = "board-exceptions", feature = "identify"))]
 mod resolver;
+#[cfg(any(feature = "board-exceptions", feature = "identify"))]
+mod save;
 
 #[cfg(any(feature = "board-exceptions", feature = "identify"))]
-pub use catalogue::{CatalogueEntry, lookup_sha1};
+pub use catalogue::{CatalogueEntry, CatalogueStatus, classify_sha1, lookup_sha1};
 #[cfg(any(feature = "board-exceptions", feature = "identify"))]
 pub use resolver::{
-    Bank, BankKind, BoardProfile, Eeprom, EepromChip, EepromOrg, Foreign, Format, Geometry,
-    HeaderError, Model, ResolveError, ResolveOptions, Resolved, Rotation, SdApi, Warning, resolve,
+    Bank, BankKind, BoardProfile, BootMode, Eeprom, EepromChip, EepromOrg, Foreign, Format,
+    Geometry, HeaderError, Model, RawBootProbe, ResolveError, ResolveOptions, Resolved, Rotation,
+    SdApi, Warning, probe_raw_boot, resolve, verify_rsa_boot_frame,
+};
+#[cfg(any(feature = "board-exceptions", feature = "identify"))]
+pub use save::{
+    SaveError, SaveImport, SaveWarning, e2p_read_word_le, e2p_write_word_le, export_e2p,
+    import_bank1_nvram, import_e2p, import_lnx2_ram, import_save_bytes,
 };
 
 #[cfg(all(test, any(feature = "board-exceptions", feature = "identify")))]

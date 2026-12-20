@@ -94,3 +94,15 @@ quirk 47, [U-2436](../unknowns/U-2436-neogeo-mslugx-serial-mechanism.md)).
 It is enabled by default for Metal Slug X cartridges, disable-able via
 `MslugxWorkRamHack::Disabled`, reported in the protection device state and
 debugger model when it fires, and bound to machine and File identity.
+
+## Atari Lynx BLL `.o` direct load
+
+[HACK-0029](../hacks/HACK-0029-lynx-bll-direct-load.md) registers direct
+DRAM loading of Atari Lynx BLL `.o` (`BS93`) homebrew executables without a
+stock 512-byte boot ROM (`ADR-0027` §9.2,
+[U-2258](../unknowns/U-2258-lynx-bll-direct-load-handoff-and-epyx-headerless.md)).
+It strictly validates header magic, payload length and `$0000..$FC00` bounds
+before mutating memory or registers, is enabled by default for BLL media,
+disable-able via `LynxConfig::bll_direct_load = false`, bound into launch and
+`File` savestate identity, and unconditionally refused under `Hardcore`,
+`Ranked` and `Verify` integrity claims.
