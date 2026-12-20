@@ -218,6 +218,8 @@ pub(super) mod family {
             Family::NeoGeoPocket,
             Family::NeoGeoPocketColor,
             Family::NeoGeo,
+            Family::GameBoy,
+            Family::GameBoyColor,
         ]
         .into_iter()
         .find(|&family| top_runtime::content::family_key(family) == key)

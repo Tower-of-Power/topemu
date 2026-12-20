@@ -458,15 +458,17 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             Event::HardwareFrameUnsupported => {
                 self.report("The presenter cannot draw the core's hardware frame.");
             }
-            Event::Effect(effect) => {
-                let EffectKind::Message(message) = effect.kind;
-                if message.target != MessageTarget::Osd {
-                    say(&message.text);
+            Event::Effect(effect) => match effect.kind {
+                EffectKind::Message(message) => {
+                    if message.target != MessageTarget::Osd {
+                        say(&message.text);
+                    }
+                    if message.target != MessageTarget::Log {
+                        self.notify(message.text, f64::from(message.duration_ms) / 1000.);
+                    }
                 }
-                if message.target != MessageTarget::Log {
-                    self.notify(message.text, f64::from(message.duration_ms) / 1000.);
-                }
-            }
+                EffectKind::GbPrintedPage(_) => {}
+            },
             _ => {}
         }
     }

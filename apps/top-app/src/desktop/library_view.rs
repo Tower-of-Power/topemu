@@ -233,6 +233,8 @@ fn catalogue_system(family: Option<top_content::Family>, pbc: bool) -> System {
         (Some(Family::NeoGeoCd), false) => System::NeoGeoCd,
         (Some(Family::NeoGeoPocket), false) => System::NeoGeoPocket,
         (Some(Family::NeoGeoPocketColor), false) => System::NeoGeoPocketColor,
+        (Some(Family::GameBoy), false) => System::GameBoy,
+        (Some(Family::GameBoyColor), false) => System::GameBoyColor,
         (None, false) => System::Unidentified,
     }
 }

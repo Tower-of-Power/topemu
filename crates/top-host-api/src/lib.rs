@@ -5,7 +5,7 @@
 
 extern crate alloc;
 
-use alloc::{string::String, vec::Vec};
+use alloc::{boxed::Box, string::String, vec::Vec};
 
 pub mod achievements;
 mod av;
@@ -286,6 +286,13 @@ pub const fn multitap_pad(port: u8, socket: u8, ea: bool) -> u8 {
     }
 }
 
+/// Width of a Game Boy Pocket Camera sensor frame in pixels (ADR-0025 §7.1).
+pub const GB_CAMERA_WIDTH: usize = 128;
+/// Height of a Game Boy Pocket Camera sensor frame in pixels (ADR-0025 §7.1).
+pub const GB_CAMERA_HEIGHT: usize = 112;
+/// Pixel count of one normalized `128 × 112` L8 Game Boy Pocket Camera frame.
+pub const GB_CAMERA_PIXELS: usize = GB_CAMERA_WIDTH * GB_CAMERA_HEIGHT;
+
 /// Host events are the only way in for outside input (ADR-0003 §10).
 /// `CoreSession::reset` and the `MediaControl` setters push the same
 /// events, stamped at the current cut. Movie and netplay encodings must assign
@@ -442,6 +449,38 @@ pub enum HostEventKind {
     /// Press a key of the cassette deck at the event tick: the Atari 2600
     /// Supercharger's tape. Movies and netplay record it like any other input.
     AtariTape(TapeKey),
+    /// Initial normalized RTC seed/anchor at a Game Boy session's start cut
+    /// (ADR-0025 §7.1). `seat` is `0` in standalone or `0`/`1` in a linked
+    /// pair; `epoch_seconds` is the host-normalized Unix timestamp in seconds
+    /// (`0` when unanchored).
+    GbRtcStart {
+        seat: u8,
+        epoch_seconds: u64,
+    },
+    /// One stamped offline RTC catch-up delta applied on Game Boy reopen
+    /// before first guest execution (ADR-0025 §7.1). `elapsed_seconds` is the
+    /// clamped non-negative advance and `anchor_seconds` is the resulting
+    /// normalized host epoch anchor.
+    GbRtcAdvance {
+        seat: u8,
+        elapsed_seconds: u64,
+        anchor_seconds: u64,
+    },
+    /// Two-axis tilt sample for a Game Boy accelerometer cartridge (MBC7,
+    /// ADR-0025 §7.1). Each axis is signed 16-bit fixed-point normalized over
+    /// `[-4g, +4g]` (`1/8192 g` per unit, saturating at the positive endpoint).
+    GbTilt {
+        seat: u8,
+        x: i16,
+        y: i16,
+    },
+    /// Normalized `128 × 112` L8 frame supplied to a Game Boy Pocket Camera
+    /// cartridge as recorded data (ADR-0025 §7.1). Host acquisition and
+    /// normalization never run in the core.
+    GbCameraFrame {
+        seat: u8,
+        pixels: Box<[u8; GB_CAMERA_PIXELS]>,
+    },
     Reset(ResetKind),
     DiscEjected(bool),
     DiscIndex(u32),

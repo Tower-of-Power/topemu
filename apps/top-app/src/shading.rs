@@ -50,6 +50,8 @@ pub(crate) const fn shader_key(system: System) -> &'static str {
     match system {
         System::All => "shader.all",
         System::Atari2600 => "shader.atari.2600",
+        System::GameBoy => "shader.nintendo.gb",
+        System::GameBoyColor => "shader.nintendo.gbc",
         System::S32x => "shader.sega.32x",
         System::X32Cd => "shader.sega.32xcd",
         System::GameGear => "shader.sega.gg",
@@ -249,6 +251,8 @@ pub(crate) const fn system_for_family(family: top_content::Family) -> System {
         Family::Atari2600 => System::Atari2600,
         Family::NeoGeoPocket => System::NeoGeoPocket,
         Family::NeoGeoPocketColor => System::NeoGeoPocketColor,
+        Family::GameBoy => System::GameBoy,
+        Family::GameBoyColor => System::GameBoyColor,
     }
 }
 
@@ -555,7 +559,9 @@ impl DesktopOptions {
                 Some(NGP_SHARED),
                 false,
             ),
-            System::All | System::Unidentified => (&self.md, Layout::MegaDrive, None, None, false),
+            System::GameBoy | System::GameBoyColor | System::All | System::Unidentified => {
+                (&self.md, Layout::MegaDrive, None, None, false)
+            }
         };
         (
             options,

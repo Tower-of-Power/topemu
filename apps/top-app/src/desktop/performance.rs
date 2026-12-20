@@ -23,6 +23,7 @@ enum System {
     Atari2600,
     Pocket,
     NeoGeo,
+    GameBoy,
 }
 
 impl System {
@@ -46,6 +47,7 @@ impl System {
                 Family::NeoGeoCd => Self::Ngcd,
                 Family::NeoGeo => Self::NeoGeo,
                 Family::NeoGeoPocket | Family::NeoGeoPocketColor => Self::Pocket,
+                Family::GameBoy | Family::GameBoyColor => Self::GameBoy,
                 Family::MasterSystem | Family::GameGear | Family::Sg1000 | Family::Sc3000 => {
                     Self::Sega8
                 }
@@ -62,14 +64,14 @@ impl System {
         };
         match stage {
             Presentation | Scheduler | Idle => true,
-            Z80 => !matches!(self, Self::Atari2600),
+            Z80 => !matches!(self, Self::Atari2600 | Self::GameBoy),
             M68000 => matches!(
                 self,
                 Self::MegaDrive | Self::MegaCd | Self::Mars | Self::Ngcd | Self::NeoGeo
             ),
             Video | Vdp | Psg | Mix => !matches!(
                 self,
-                Self::Ngcd | Self::NeoGeo | Self::Atari2600 | Self::Pocket
+                Self::Ngcd | Self::NeoGeo | Self::Atari2600 | Self::Pocket | Self::GameBoy
             ),
             Fm | Svp => matches!(self, Self::MegaDrive | Self::MegaCd | Self::Mars),
             MdContext | MdTail | MdMaterialize => {
@@ -421,6 +423,8 @@ impl<I: top_runtime::input::InputProvider + Clone + 'static> Desktop<I> {
                 (Family::NeoGeoPocket, _) => "ngp",
                 (Family::NeoGeoPocketColor, _) => "ngpc",
                 (Family::NeoGeo, _) => "neogeo",
+                (Family::GameBoy, _) => "gb",
+                (Family::GameBoyColor, _) => "gbc",
             }
         };
         let stamp = std::time::SystemTime::now()

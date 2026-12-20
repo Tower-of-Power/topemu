@@ -40,7 +40,11 @@ impl PromptContext<'_> {
             GuestCpu::VdpDma => GuestCpu::M68000,
             _ => cpu,
         };
-        let width = if cpu == GuestCpu::M6507 { 4 } else { 6 };
+        let width = if matches!(cpu, GuestCpu::M6507 | GuestCpu::Sm83) {
+            4
+        } else {
+            6
+        };
         (self.symbol)(cpu, address).map_or_else(
             || format!("${address:0width$X}"),
             |label| format!("${address:0width$X} ({label})"),
@@ -147,7 +151,158 @@ pub fn notice(d: &GuestDiagnostic) -> GuestNotice {
         | Kind::MdSoundBusDenied
         | Kind::MdTmssVdpLocked
         | Kind::MdVramCopyWithoutCd4 => return md_notice(d, &format!("${at:06X}")),
+        kind if kind.is_gb() => return gb_notice(d, &|address| format!("${address:04X}")),
         _ => return a2600_notice(d, &|address| format!("${address:04X}")),
+    };
+    GuestNotice { title, body }
+}
+
+/// The notice of a Game Boy / Game Boy Color rule. `label` names an SM83 address.
+#[allow(clippy::too_many_lines)] // One arm per rule keeps the wording next to its kind.
+fn gb_notice(d: &GuestDiagnostic, label: &dyn Fn(u32) -> String) -> GuestNotice {
+    use GuestDiagnosticKind as Kind;
+    let at = label(d.address);
+    let writer = writer_pc(d).map_or_else(|| String::from("the program"), label);
+    let (title, body) = match d.kind {
+        Kind::GbVramWriteInMode3 => (
+            "VRAM written during PPU mode 3",
+            format!(
+                "The instruction at {writer} wrote VRAM at {at} while the PPU was drawing in \
+                 mode 3. On real Game Boy hardware, CPU writes to VRAM during mode 3 are ignored. \
+                 Fix: wait for STAT mode 0, 1 or 2 (or run the transfer in VBlank or HBlank) \
+                 before writing VRAM."
+            ),
+        ),
+        Kind::GbOamWriteInLockedMode => (
+            "OAM written while locked by the PPU",
+            format!(
+                "The instruction at {writer} wrote OAM at {at} while the PPU held OAM in mode 2 \
+                 or mode 3. Real hardware drops CPU OAM writes in those modes. Fix: update OAM \
+                 during VBlank or HBlank, or use OAM DMA ($FF46) from a shadow buffer."
+            ),
+        ),
+        Kind::GbLcdOffOutsideVblank => (
+            "LCD switched off outside VBlank",
+            format!(
+                "The instruction at {at} cleared LCDC bit 7 while the PPU was outside VBlank. \
+                 Nintendo documentation warns that disabling the LCD during active display can \
+                 damage monochrome panels and produces a visible bar. Fix: wait until LY reaches \
+                 144 (mode 1 VBlank) before clearing LCDC bit 7."
+            ),
+        ),
+        Kind::GbDmaBusConflict => (
+            "CPU accessed a bus owned by active DMA",
+            format!(
+                "The SM83 accessed {at} while an active DMA held that bus. Real Game Boy models \
+                 contend or substitute data on the shared bus during OAM DMA. Fix: run the OAM \
+                 DMA wait loop from HRAM ($FF80-$FFFE) and keep accesses off the source bus \
+                 until DMA finishes."
+            ),
+        ),
+        Kind::GbOamCorruption => (
+            "16-bit register operation triggered DMG OAM corruption",
+            format!(
+                "The instruction at {at} drove the 16-bit IDU with an address in $FE00-$FEFF \
+                 during mode 2 on monochrome hardware. On DMG and Pocket silicon, that glitches \
+                 the OAM rows currently being scanned. Fix: avoid 16-bit INC/DEC and stack \
+                 operations with values in $FE00-$FEFF while the LCD is in mode 2."
+            ),
+        ),
+        Kind::GbHaltBug => (
+            "HALT executed with IME clear and a pending interrupt",
+            format!(
+                "The HALT instruction at {at} ran with IME=0 while an enabled interrupt was \
+                 already pending in IF. On real hardware the CPU fails to increment PC after the \
+                 next opcode fetch, reading the following byte twice. Fix: clear pending IF bits \
+                 or add a NOP after HALT whenever IME is disabled."
+            ),
+        ),
+        Kind::GbSramDisabledAccess => (
+            "Cartridge SRAM accessed while disabled",
+            format!(
+                "The instruction at {writer} accessed cartridge RAM at {at} without enabling the \
+                 mapper's RAM gate first. Real cartridges ignore writes and return open bus on \
+                 reads while SRAM is disabled. Fix: write $0A to $0000-$1FFF before accessing \
+                 $A000-$BFFF, and disable it again afterwards."
+            ),
+        ),
+        Kind::GbSramLeftEnabled => (
+            "Cartridge SRAM left enabled",
+            format!(
+                "The program left cartridge SRAM enabled after the access at {at}. Leaving SRAM \
+                 enabled risks corrupting battery-backed saves on power-off or stray writes. \
+                 Fix: write $00 to $0000-$1FFF as soon as the save read or write completes."
+            ),
+        ),
+        Kind::GbInvalidSpeedSwitch => (
+            "CGB speed switch attempted without full setup",
+            format!(
+                "The STOP instruction at {at} attempted a CGB speed switch without the required \
+                 KEY1, IE and JOYP setup. Real CGB hardware can hang or fail to switch speed \
+                 when those registers are misconfigured. Fix: disarm interrupts, select both \
+                 button groups in P1 ($FF00 = $30), arm KEY1 bit 0 and execute STOP."
+            ),
+        ),
+        Kind::GbStopOnDmg => (
+            "STOP instruction executed on monochrome hardware",
+            format!(
+                "The program executed STOP at {at} on a DMG/MGB console. Real monochrome \
+                 hardware halts the oscillator and blanks the LCD until a joypad line goes low \
+                 with quirky resume timing. Fix: use HALT for idle loops on DMG and guard CGB \
+                 speed-switch STOP behind a colour-hardware check."
+            ),
+        ),
+        Kind::GbCgbPaletteInMode3 => (
+            "CGB palette RAM accessed during mode 3",
+            format!(
+                "The instruction at {writer} accessed CGB palette data at {at} during PPU mode \
+                 3. Real CGB hardware blocks BGPD/OBPD reads and writes in mode 3 while still \
+                 advancing auto-increment index ports. Fix: update BGPD and OBPD during VBlank, \
+                 HBlank or mode 2."
+            ),
+        ),
+        Kind::GbOpenBusRst38 => (
+            "CPU executed $FF (RST $38) from open bus",
+            format!(
+                "The SM83 fetched $FF from unmapped space at {at}, executing RST $38. This \
+                 usually means control jumped into unmapped RAM or beyond the mapped ROM bank. \
+                 Fix: check the jump, call or bank switch that reached {at}."
+            ),
+        ),
+        Kind::GbIllegalOpcode => (
+            "SM83 executed an illegal locking opcode",
+            format!(
+                "The SM83 fetched an unimplemented opcode at {at} and locked up. On real Game \
+                 Boy hardware, only a power cycle or reset recovers from that state. Fix: find \
+                 the jump, return or bank mismatch that sent execution into data at {at}."
+            ),
+        ),
+        Kind::GbUninitialisedRam => (
+            "WRAM or HRAM read before first write",
+            format!(
+                "The instruction at {writer} read {at} before the program wrote that byte after \
+                 power-on. Real Game Boy RAM powers up with console-dependent contents, so \
+                 uninitialised reads behave differently across units. Fix: zero WRAM and HRAM at \
+                 start-up and initialise every variable before reading it."
+            ),
+        ),
+        Kind::GbBankOutOfRange => (
+            "Cartridge bank selected past declared ROM or RAM size",
+            format!(
+                "The instruction at {writer} selected a bank beyond the cartridge's declared \
+                 capacity at {at}. Real mappers wrap or ignore upper bank bits depending on PCB \
+                 wiring. Fix: keep bank indices within the ROM/RAM size declared in $0148/$0149."
+            ),
+        ),
+        Kind::GbBadHeaderChecksum => (
+            "Cartridge header checksum fails official boot ROM check",
+            format!(
+                "The header checksum at {at} does not match bytes $0134-$014C. Official Game Boy \
+                 and Game Boy Color boot ROMs freeze before entering $0100 when this checksum is \
+                 wrong. Fix: run rgbfix (or your build tool's header fixer) to recompute $014D."
+            ),
+        ),
+        _ => unreachable!("Game Boy notice requires a Game Boy diagnostic"),
     };
     GuestNotice { title, body }
 }
@@ -405,6 +560,23 @@ pub fn prompt(d: &GuestDiagnostic, context: &PromptContext<'_>) -> String {
             let _ = writeln!(text, "ROM SHA-1: {sha1}");
         }
         let notice = a2600_notice(d, &|address| context.at(GuestCpu::M6507, address));
+        let _ = write!(
+            text,
+            "\nTopEmu observed this while running my game. {}\n\n\
+             Please find the relevant code and show me how to correct it.",
+            notice.body
+        );
+        return text;
+    }
+    if d.kind.is_gb() {
+        let mut text = String::from(
+            "I am developing a Game Boy game and want help checking this hardware \
+             issue.\n\nPlatform: Game Boy / Game Boy Color cartridge.\n",
+        );
+        if let Some(sha1) = context.rom_sha1 {
+            let _ = writeln!(text, "ROM SHA-1: {sha1}");
+        }
+        let notice = gb_notice(d, &|address| context.at(GuestCpu::Sm83, address));
         let _ = write!(
             text,
             "\nTopEmu observed this while running my game. {}\n\n\
@@ -852,5 +1024,65 @@ mod tests {
             pal: false,
         };
         assert!(!notice(&d).body.contains("colour"));
+    }
+
+    const GB: [GuestDiagnosticKind; 16] = [
+        GuestDiagnosticKind::GbVramWriteInMode3,
+        GuestDiagnosticKind::GbOamWriteInLockedMode,
+        GuestDiagnosticKind::GbLcdOffOutsideVblank,
+        GuestDiagnosticKind::GbDmaBusConflict,
+        GuestDiagnosticKind::GbOamCorruption,
+        GuestDiagnosticKind::GbHaltBug,
+        GuestDiagnosticKind::GbSramDisabledAccess,
+        GuestDiagnosticKind::GbSramLeftEnabled,
+        GuestDiagnosticKind::GbInvalidSpeedSwitch,
+        GuestDiagnosticKind::GbStopOnDmg,
+        GuestDiagnosticKind::GbCgbPaletteInMode3,
+        GuestDiagnosticKind::GbOpenBusRst38,
+        GuestDiagnosticKind::GbIllegalOpcode,
+        GuestDiagnosticKind::GbUninitialisedRam,
+        GuestDiagnosticKind::GbBankOutOfRange,
+        GuestDiagnosticKind::GbBadHeaderChecksum,
+    ];
+
+    #[test]
+    fn every_gb_kind_has_a_short_notice_and_a_prompt_with_labels() {
+        let symbol = |cpu: GuestCpu, address: u32| {
+            assert_eq!(cpu, GuestCpu::Sm83);
+            (address == 0x4123).then(|| String::from("draw_row+0x4"))
+        };
+        for kind in GB {
+            assert!(
+                kind.is_gb() && !kind.is_md() && !kind.is_a2600(),
+                "{kind:?}"
+            );
+            let mut d = diagnostic(kind, 0x4123, Some(0x4123));
+            d.cpu = GuestCpu::Sm83;
+            let notice = notice(&d);
+            let sentences = notice.body.matches(". ").count() + 1;
+            assert!((2..=4).contains(&sentences), "{kind:?}: {}", notice.body);
+            assert!(notice.body.contains("Fix: ") && !notice.title.is_empty());
+            assert!(
+                notice.body.is_ascii() && notice.title.is_ascii(),
+                "{kind:?}"
+            );
+            assert!(notice.body.contains("$4123"), "{kind:?}: {}", notice.body);
+            let text = prompt(
+                &d,
+                &PromptContext {
+                    rom_sha1: Some("da39a3ee5e6b4b0d3255bfef95601890afd80709"),
+                    symbol: &symbol,
+                },
+            );
+            assert!(text.is_ascii(), "{kind:?}");
+            for needle in [
+                "Platform: Game Boy / Game Boy Color cartridge.",
+                "ROM SHA-1: da39a3ee5e6b4b0d3255bfef95601890afd80709",
+                "$4123 (draw_row+0x4)",
+                "Fix: ",
+            ] {
+                assert!(text.contains(needle), "{kind:?} lacks {needle:?}:\n{text}");
+            }
+        }
     }
 }

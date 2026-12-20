@@ -80,7 +80,53 @@ pub enum GuestDiagnosticKind {
     /// HMOVE strobe (TIA spec §6). `address` is the writing instruction,
     /// [`GuestDetail::Register`] the register and `cause` the HMOVE strobe.
     A2600HmoveRace = 16,
+    /// A Game Boy CPU write to VRAM while the PPU holds the VRAM bus in mode 3
+    /// (ADR-0025 §3, #838).
+    GbVramWriteInMode3 = 17,
+    /// A Game Boy CPU write to OAM while the PPU holds OAM in mode 2 or 3
+    /// (ADR-0025 §3, #838).
+    GbOamWriteInLockedMode = 18,
+    /// LCDC bit 7 cleared while the PPU is outside VBlank (ADR-0025 §4, #838).
+    GbLcdOffOutsideVblank = 19,
+    /// A Game Boy CPU access collided with a bus owned by active DMA, per
+    /// hardware model arbitration (ADR-0025 §3, #838).
+    GbDmaBusConflict = 20,
+    /// A 16-bit IDU INC/DEC or read/write triggered monochrome DMG OAM
+    /// corruption in mode 2 (ADR-0025 §3, #838).
+    GbOamCorruption = 21,
+    /// Execution triggered the SM83 HALT bug (IME=0 with IE & IF != 0) under
+    /// conditions that change program meaning (#838).
+    GbHaltBug = 22,
+    /// Cartridge SRAM accessed while the mapper's RAM enable gate was closed
+    /// (#838).
+    GbSramDisabledAccess = 23,
+    /// Cartridge SRAM left enabled past active save operations (#838).
+    GbSramLeftEnabled = 24,
+    /// CGB speed-switch STOP attempted without the required KEY1/IE/JOYP setup
+    /// (#838).
+    GbInvalidSpeedSwitch = 25,
+    /// STOP instruction executed on monochrome DMG hardware (#838).
+    GbStopOnDmg = 26,
+    /// CGB palette data port (BGPD/OBPD) accessed while locked in mode 3
+    /// (ADR-0025 §3, #838).
+    GbCgbPaletteInMode3 = 27,
+    /// The SM83 fetched `$FF` (`RST $38`) from an unmapped or open bus (#838).
+    GbOpenBusRst38 = 28,
+    /// The SM83 executed an unimplemented/illegal opcode that locks up the CPU
+    /// (#838).
+    GbIllegalOpcode = 29,
+    /// WRAM or HRAM read before the program wrote that byte after power-on
+    /// (ADR-0025 §6, #838).
+    GbUninitialisedRam = 30,
+    /// Cartridge ROM or RAM bank selected beyond the header's declared size
+    /// (#838).
+    GbBankOutOfRange = 31,
+    /// Cartridge header checksum at `$014D` fails official boot ROM validation
+    /// (ADR-0025 §6.1, #838).
+    GbBadHeaderChecksum = 32,
 }
+
+const _: () = assert!((GuestDiagnosticKind::GbBadHeaderChecksum as u8) < 64);
 
 impl GuestDiagnosticKind {
     /// Whether this rule applies to the stand-alone Mega Drive.
@@ -112,6 +158,30 @@ impl GuestDiagnosticKind {
         )
     }
 
+    /// Whether this rule applies to the Game Boy family.
+    #[must_use]
+    pub const fn is_gb(self) -> bool {
+        matches!(
+            self,
+            Self::GbVramWriteInMode3
+                | Self::GbOamWriteInLockedMode
+                | Self::GbLcdOffOutsideVblank
+                | Self::GbDmaBusConflict
+                | Self::GbOamCorruption
+                | Self::GbHaltBug
+                | Self::GbSramDisabledAccess
+                | Self::GbSramLeftEnabled
+                | Self::GbInvalidSpeedSwitch
+                | Self::GbStopOnDmg
+                | Self::GbCgbPaletteInMode3
+                | Self::GbOpenBusRst38
+                | Self::GbIllegalOpcode
+                | Self::GbUninitialisedRam
+                | Self::GbBankOutOfRange
+                | Self::GbBadHeaderChecksum
+        )
+    }
+
     /// Stable identifier for logs and settings.
     #[must_use]
     pub const fn id(self) -> &'static str {
@@ -133,11 +203,27 @@ impl GuestDiagnosticKind {
             Self::A2600StackOverflow => "a2600-stack-overflow",
             Self::A2600TimerWrapRead => "a2600-timer-wrap-read",
             Self::A2600HmoveRace => "a2600-hmove-race",
+            Self::GbVramWriteInMode3 => "gb-vram-write-in-mode-3",
+            Self::GbOamWriteInLockedMode => "gb-oam-write-in-locked-mode",
+            Self::GbLcdOffOutsideVblank => "gb-lcd-off-outside-vblank",
+            Self::GbDmaBusConflict => "gb-dma-bus-conflict",
+            Self::GbOamCorruption => "gb-oam-corruption",
+            Self::GbHaltBug => "gb-halt-bug",
+            Self::GbSramDisabledAccess => "gb-sram-disabled-access",
+            Self::GbSramLeftEnabled => "gb-sram-left-enabled",
+            Self::GbInvalidSpeedSwitch => "gb-invalid-speed-switch",
+            Self::GbStopOnDmg => "gb-stop-on-dmg",
+            Self::GbCgbPaletteInMode3 => "gb-cgb-palette-in-mode-3",
+            Self::GbOpenBusRst38 => "gb-open-bus-rst-38",
+            Self::GbIllegalOpcode => "gb-illegal-opcode",
+            Self::GbUninitialisedRam => "gb-uninitialised-ram",
+            Self::GbBankOutOfRange => "gb-bank-out-of-range",
+            Self::GbBadHeaderChecksum => "gb-bad-header-checksum",
         }
     }
 
-    pub(crate) const fn bit(self) -> u32 {
-        1 << self as u8
+    pub(crate) const fn bit(self) -> u64 {
+        1u64 << (self as u8)
     }
 }
 
@@ -149,6 +235,7 @@ pub enum GuestCpu {
     /// The MD VDP's 68000-bus DMA.
     VdpDma,
     M6507,
+    Sm83,
 }
 
 impl GuestCpu {
@@ -159,6 +246,7 @@ impl GuestCpu {
             Self::Z80 => "Z80",
             Self::VdpDma => "VDP DMA",
             Self::M6507 => "6507",
+            Self::Sm83 => "SM83",
         }
     }
 }
@@ -226,7 +314,7 @@ pub enum GuestDetail {
 #[derive(Clone, Debug, Default)]
 pub struct GuestLatch {
     disabled: bool,
-    fired: u32,
+    fired: u64,
 }
 
 impl GuestLatch {
@@ -258,5 +346,52 @@ impl GuestLatch {
     /// Undo `fire` for an observation from execution that was discarded.
     pub fn release(&mut self, kind: GuestDiagnosticKind) {
         self.fired &= !kind.bit();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gb_diagnostic_kinds_have_unique_ids_and_non_overlapping_latch_bits() {
+        use GuestDiagnosticKind as Kind;
+        let gb = [
+            Kind::GbVramWriteInMode3,
+            Kind::GbOamWriteInLockedMode,
+            Kind::GbLcdOffOutsideVblank,
+            Kind::GbDmaBusConflict,
+            Kind::GbOamCorruption,
+            Kind::GbHaltBug,
+            Kind::GbSramDisabledAccess,
+            Kind::GbSramLeftEnabled,
+            Kind::GbInvalidSpeedSwitch,
+            Kind::GbStopOnDmg,
+            Kind::GbCgbPaletteInMode3,
+            Kind::GbOpenBusRst38,
+            Kind::GbIllegalOpcode,
+            Kind::GbUninitialisedRam,
+            Kind::GbBankOutOfRange,
+            Kind::GbBadHeaderChecksum,
+        ];
+        let mut latch = GuestLatch::default();
+        let mut seen = 0u64;
+        for (offset, kind) in gb.into_iter().enumerate() {
+            assert_eq!(usize::from(kind as u8), 17 + offset);
+            assert!(kind.is_gb());
+            assert!(!kind.is_md());
+            assert!(!kind.is_a2600());
+            assert!(kind.id().starts_with("gb-"));
+            let bit = kind.bit();
+            assert_ne!(bit, 0);
+            assert_eq!(seen & bit, 0);
+            seen |= bit;
+            assert!(latch.fire(kind));
+            assert!(!latch.fire(kind));
+            latch.release(kind);
+            assert!(latch.wants(kind));
+            assert!(latch.fire(kind));
+        }
+        assert_eq!(GuestCpu::Sm83.name(), "SM83");
     }
 }

@@ -943,6 +943,8 @@ fn report_system(system: System) -> (&'static str, &'static str) {
         System::MegaDrive => ("GEN", "sys:gen"),
         System::MegaLd => ("LD", "sys:mld"),
         System::Atari2600 => ("2600", ""),
+        System::GameBoy => ("GB", "sys:gb"),
+        System::GameBoyColor => ("GBC", "sys:gbc"),
         System::NeoGeo => ("NEO", "sys:neogeo"),
         System::NeoGeoCd => ("NGCD", "sys:ngcd"),
         System::NeoGeoPocket => ("NGP", "sys:ngp"),

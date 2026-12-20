@@ -13,7 +13,7 @@ impl FileMachine for CdMachine {
         // Mega CD also admits live sub-CPU and drive cuts on the Sega grid.
         if matches!(
             cut.domain,
-            DomainId::Ngcd | DomainId::Ngp | DomainId::NgMvs | DomainId::NgAes
+            DomainId::Ngcd | DomainId::Ngp | DomainId::NgMvs | DomainId::NgAes | DomainId::Gb
         ) {
             return Err(StateError::InvalidScalar);
         }
