@@ -14,9 +14,9 @@ use top_core::{
 use top_host_api::{
     AccessKind, AccessSpace, AddressSpace, BeamPosition, DebugCpu, DebugError, DebugStop,
     LYNX_SCB_STEP_EVENT, LastWriter, ListingLine, Location, LynxBufferFlipLog,
-    LynxBufferFollowMode, LynxBufferView, LynxMikeyView, LynxScbLaunch, Probe, Register, Rule,
-    RuleId, RuleSelector, RuleTrigger, SourceId, StepUnit, StopDetail, StopReason, Time,
-    TraceConfig, TraceCpuMask, TraceLogView, lynx as api,
+    LynxBufferFollowMode, LynxBufferView, LynxEventsView, LynxMikeyView, LynxScbLaunch, Probe,
+    Register, Rule, RuleId, RuleSelector, RuleTrigger, SourceId, StepUnit, StopDetail, StopReason,
+    Time, TraceConfig, TraceCpuMask, TraceLogView, lynx as api,
 };
 
 use super::{LynxSession, Pcm, state::States};
@@ -27,6 +27,7 @@ use crate::{
             self as lynx_dbg, ArmedStep, LynxCollectorFlags, LynxObservedEvent, StepGoal,
             disassemble_65sc02, instruction_len_65sc02,
         },
+        lynx_events::LynxTailState,
         lynx_mikey,
     },
     system::stopped,
@@ -140,9 +141,11 @@ impl LynxSession {
             return Ok(());
         }
         let cut = self.cut();
+        let tail = LynxTailState::sample(&self.system);
         let debugger = self.ensure_debugger()?;
         debugger.obs.set_collectors(flags);
         debugger.obs.prepare_scb(cut);
+        debugger.obs.prepare_events(cut, tail);
         Ok(())
     }
 
@@ -381,6 +384,88 @@ impl LynxSession {
             return Err(DebugError::Unavailable);
         };
         if !debugger.obs.clear_buffer_flips() {
+            return Err(DebugError::Unavailable);
+        }
+        Ok(())
+    }
+
+    /// True when the opt-in Atari Lynx event viewer and frame-budget collector (`#424`)
+    /// is currently enabled.
+    #[must_use]
+    pub fn lynx_events_tracking(&self) -> bool {
+        self.debugger
+            .as_ref()
+            .is_some_and(|debugger| debugger.obs.event_viewer_enabled())
+    }
+
+    /// Open the Atari Lynx event viewer and frame budget, leaving any active
+    /// integrity claim cleanly (`#424`, ADR-0027 §11.3).
+    ///
+    /// # Errors
+    /// Refuses an active movie recording or speculative lane.
+    pub fn open_lynx_event_viewer(&mut self) -> Result<(), DebugError> {
+        self.open_debugger_leaving_claim()?;
+        self.set_lynx_events(true)
+    }
+
+    /// Enable or disable opt-in Atari Lynx event viewer and frame-budget capture
+    /// inside [`crate::LynxSharedObserver`]. Disabling releases history and
+    /// restores the zero-cost `Play` path when no other debug features are armed.
+    ///
+    /// # Errors
+    /// Refuses enabling capture under any integrity claim, active movie, or speculative lane.
+    pub fn set_lynx_events(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.allow_mutation()?;
+        if !enabled {
+            if let Some(debugger) = &mut self.debugger {
+                let mut flags = debugger.obs.collectors();
+                flags.remove(LynxCollectorFlags::EVENT_VIEWER);
+                debugger.obs.set_collectors(flags);
+            }
+            return Ok(());
+        }
+        if self.movie.is_some() || self.speculative {
+            return Err(DebugError::Refused);
+        }
+        let cut = self.cut();
+        let tail = LynxTailState::sample(&self.system);
+        let flags = self
+            .lynx_collectors()
+            .union(LynxCollectorFlags::EVENT_VIEWER);
+        let debugger = self.ensure_debugger()?;
+        debugger.obs.set_collectors(flags);
+        debugger.obs.prepare_events(cut, tail);
+        Ok(())
+    }
+
+    /// Owned snapshot of the retained Atari Lynx event frames, bus-ownership timelines,
+    /// and 16 MHz frame budget (`#424`).
+    ///
+    /// # Errors
+    /// Returns [`DebugError::Refused`] under an integrity claim or
+    /// [`DebugError::Unavailable`] when capture is disabled.
+    pub fn lynx_events_view(&self) -> Result<LynxEventsView, DebugError> {
+        self.allow_mutation()?;
+        self.debugger
+            .as_ref()
+            .and_then(|debugger| debugger.obs.event_viewer_snapshot(self.cut()))
+            .ok_or(DebugError::Unavailable)
+    }
+
+    /// Clear retained Atari Lynx event frames and bump the capture epoch
+    /// without disabling capture.
+    ///
+    /// # Errors
+    /// Returns [`DebugError::Refused`] under an integrity claim or
+    /// [`DebugError::Unavailable`] when capture is disabled.
+    pub fn clear_lynx_events(&mut self) -> Result<(), DebugError> {
+        self.allow_mutation()?;
+        let cut = self.cut();
+        let tail = LynxTailState::sample(&self.system);
+        let Some(debugger) = &mut self.debugger else {
+            return Err(DebugError::Unavailable);
+        };
+        if !debugger.obs.clear_event_viewer(cut, tail) {
             return Err(DebugError::Unavailable);
         }
         Ok(())
@@ -1119,6 +1204,22 @@ impl Probe for LynxSession {
     fn clear_lynx_buffer_flips(&mut self) -> Result<(), DebugError> {
         Self::clear_lynx_buffer_flips(self)
     }
+
+    fn lynx_events_tracking(&self) -> Option<bool> {
+        Some(Self::lynx_events_tracking(self))
+    }
+
+    fn set_lynx_events(&mut self, enabled: bool) -> Result<(), DebugError> {
+        Self::set_lynx_events(self, enabled)
+    }
+
+    fn lynx_events_view(&self) -> Result<LynxEventsView, DebugError> {
+        Self::lynx_events_view(self)
+    }
+
+    fn clear_lynx_events(&mut self) -> Result<(), DebugError> {
+        Self::clear_lynx_events(self)
+    }
 }
 
 pub(super) fn run(
@@ -1129,7 +1230,17 @@ pub(super) fn run(
     writer: &mut FieldWriter<'_>,
     pcm: &mut Pcm,
 ) -> Option<StopReason> {
-    inspect.obs.prepare_scb(system.cut());
+    let from = system.cut();
+    inspect.obs.prepare_scb(from);
+    if inspect
+        .obs
+        .collectors()
+        .contains(LynxCollectorFlags::EVENT_VIEWER)
+    {
+        inspect
+            .obs
+            .prepare_events(from, LynxTailState::sample(system));
+    }
     let endpoint = states
         .endpoint
         .as_mut()
@@ -1138,7 +1249,11 @@ pub(super) fn run(
         .obs
         .collectors()
         .contains(LynxCollectorFlags::MIKEY_PANELS);
-    match system.run_lynx_stoppable_with_mikey(
+    let observe_events = inspect
+        .obs
+        .collectors()
+        .contains(LynxCollectorFlags::EVENT_VIEWER);
+    match system.run_lynx_stoppable_observed(
         inspect,
         target,
         &mut states.recovery,
@@ -1146,13 +1261,18 @@ pub(super) fn run(
         writer,
         pcm,
         observe_mikey,
+        observe_events,
     ) {
         top_core::RunOutcome::Reached(cut) if cut == target => {
-            inspect.obs.commit_pending(cut);
+            inspect
+                .obs
+                .commit_pending(from, cut, LynxTailState::sample(system));
             None
         }
         top_core::RunOutcome::Stopped { cut, stops } => {
-            inspect.obs.commit_pending(cut);
+            inspect
+                .obs
+                .commit_pending(from, cut, LynxTailState::sample(system));
             if stops.iter().any(|stop| {
                 matches!(
                     stop.reason,

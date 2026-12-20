@@ -29,19 +29,20 @@ use alloc::{
 use top_core::{
     Apply, CycleKind, Event, Flow, Observer, ProbeEvent, Rewind, RuleMatch, Time,
     lynx::{
-        LYNX_APPLY_AUDIO_STEMS, LYNX_APPLY_FIELD_EDGE, LYNX_APPLY_IRQ_WAKE, LYNX_APPLY_LCD_DMA,
-        LYNX_APPLY_MIKEY_TIMER, LYNX_APPLY_PALETTE_WRITE, LYNX_APPLY_SUZY_DONE,
-        LYNX_APPLY_UART_TICK, lynx_scb_trace,
+        LYNX_APPLY_AUDIO_STEMS, LYNX_APPLY_EVENT_BUS, LYNX_APPLY_EVENT_IRQ, LYNX_APPLY_FIELD_EDGE,
+        LYNX_APPLY_IRQ_WAKE, LYNX_APPLY_LCD_DMA, LYNX_APPLY_MIKEY_TIMER, LYNX_APPLY_PALETTE_WRITE,
+        LYNX_APPLY_SUZY_DONE, LYNX_APPLY_UART_TICK, lynx_scb_trace,
     },
 };
 use top_host_api::{
     AccessKind, AccessPhase, AddressSpace, AppliedWrite, DebugCpu, LYNX_SCB_STEP_EVENT, LastWriter,
-    LynxBufferFlipLog, LynxScbLaunch, MAX_TRACE_BYTES, Rule, RuleId, RuleSelector, RuleTrigger,
-    SourceId, StepUnit, StopDetail, TraceConfig, TraceEntry, TraceLogView, TraceRegisters,
-    WriterOrigin, lynx as api,
+    LynxBufferFlipLog, LynxEventsView, LynxScbLaunch, MAX_TRACE_BYTES, Rule, RuleId, RuleSelector,
+    RuleTrigger, SourceId, StepUnit, StopDetail, TraceConfig, TraceEntry, TraceLogView,
+    TraceRegisters, WriterOrigin, lynx as api,
 };
 
 use super::lynx_buffers::{LynxBufferAddresses, LynxBufferFlipTracker};
+use super::lynx_events::{LynxEventsCollector, LynxTailState};
 use super::lynx_mikey::{HistoryMark, MikeyCollector};
 use super::lynx_scb::ScbInspector;
 
@@ -97,6 +98,8 @@ impl LynxCollectorFlags {
     pub const SCB_INSPECTOR: Self = Self(1 << 5);
     /// Timer clocks and palette changes for the Mikey panels (#421).
     pub const MIKEY_PANELS: Self = Self(1 << 8);
+    /// Line × time bus ownership, sleep, timer IRQ, and frame budget viewer (`#424`).
+    pub const EVENT_VIEWER: Self = Self(1 << 9);
     /// Every Lynx collector enabled simultaneously.
     pub const ALL: Self = Self(
         Self::CPU_TRACE.0
@@ -105,7 +108,8 @@ impl LynxCollectorFlags {
             | Self::SUZY_SPRITE.0
             | Self::MIKEY_AUDIO_UART.0
             | Self::SCB_INSPECTOR.0
-            | Self::MIKEY_PANELS.0,
+            | Self::MIKEY_PANELS.0
+            | Self::EVENT_VIEWER.0,
     );
 
     #[must_use]
@@ -235,6 +239,7 @@ pub(crate) struct ArmedStep {
 pub struct LynxObserverMark {
     pending_events_len: usize,
     pending_scb_len: usize,
+    pending_event_viewer_len: usize,
     mikey: [HistoryMark; 2],
     pending_trace_len: usize,
     trace_next_seq: u64,
@@ -277,6 +282,8 @@ pub struct LynxSharedObserver {
     trace_expected_len: u8,
     buffer_tracker: Option<LynxBufferFlipTracker>,
     buffer_epoch: u64,
+    event_viewer: Option<Box<LynxEventsCollector>>,
+    event_viewer_epoch: u64,
 }
 
 impl Default for LynxSharedObserver {
@@ -316,6 +323,8 @@ impl LynxSharedObserver {
             trace_expected_len: 0,
             buffer_tracker: None,
             buffer_epoch: 0,
+            event_viewer: None,
+            event_viewer_epoch: 0,
         }
     }
 
@@ -341,10 +350,54 @@ impl LynxSharedObserver {
         {
             self.mikey.clear();
         }
+        if !flags.contains(LynxCollectorFlags::EVENT_VIEWER) && self.event_viewer.take().is_some() {
+            self.event_viewer_epoch = self.event_viewer_epoch.wrapping_add(1);
+        }
         self.collectors = flags;
         if !flags.contains(LynxCollectorFlags::SCB_INSPECTOR) {
             self.scb = None;
             self.scb_step = None;
+        }
+    }
+
+    pub(crate) fn prepare_events(&mut self, cut: Time, state: LynxTailState) {
+        if !self.collectors.contains(LynxCollectorFlags::EVENT_VIEWER) {
+            return;
+        }
+        if let Some(collector) = &mut self.event_viewer {
+            collector.sync_if_needed(cut, state);
+        } else {
+            self.event_viewer_epoch = self.event_viewer_epoch.wrapping_add(1);
+            self.event_viewer = Some(Box::new(LynxEventsCollector::new(
+                self.event_viewer_epoch,
+                cut,
+                state,
+            )));
+        }
+    }
+
+    #[must_use]
+    pub(crate) const fn event_viewer_enabled(&self) -> bool {
+        self.collectors.contains(LynxCollectorFlags::EVENT_VIEWER) && self.event_viewer.is_some()
+    }
+
+    #[must_use]
+    pub(crate) fn event_viewer_snapshot(&self, cut: Time) -> Option<LynxEventsView> {
+        self.event_viewer.as_ref().map(|col| col.view(cut))
+    }
+
+    pub(crate) fn clear_event_viewer(&mut self, cut: Time, state: LynxTailState) -> bool {
+        let Some(collector) = &mut self.event_viewer else {
+            return false;
+        };
+        self.event_viewer_epoch = self.event_viewer_epoch.wrapping_add(1);
+        collector.clear(self.event_viewer_epoch, cut, state);
+        true
+    }
+
+    pub(crate) fn finish_event_frame(&mut self, sequence: u64, end: Time) {
+        if let Some(collector) = &mut self.event_viewer {
+            collector.finish_frame(sequence, end);
         }
     }
 
@@ -512,10 +565,13 @@ impl LynxSharedObserver {
     }
 
     /// Commit staged events and trace entries from a retained stoppable pass.
-    pub(crate) fn commit_pending(&mut self, cut: Time) {
+    pub(crate) fn commit_pending(&mut self, from: Time, cut: Time, tail: LynxTailState) {
         self.mikey.commit();
         if let Some(inspector) = &mut self.scb {
             inspector.commit(cut);
+        }
+        if let Some(collector) = &mut self.event_viewer {
+            collector.commit_pass(from, cut, tail);
         }
         for event in self.pending_events.drain(..) {
             if self.events.len() >= MAX_OBSERVED_EVENTS {
@@ -544,6 +600,9 @@ impl LynxSharedObserver {
         if let Some(inspector) = &mut self.scb {
             inspector.rewind(0);
         }
+        if let Some(collector) = &mut self.event_viewer {
+            collector.discard();
+        }
         self.pending_events.clear();
         self.pending_trace.clear();
     }
@@ -564,6 +623,10 @@ impl LynxSharedObserver {
         if let Some(tracker) = &mut self.buffer_tracker {
             self.buffer_epoch = self.buffer_epoch.wrapping_add(1);
             tracker.on_timeline_change(self.buffer_epoch);
+        }
+        if let Some(collector) = &mut self.event_viewer {
+            self.event_viewer_epoch = self.event_viewer_epoch.wrapping_add(1);
+            collector.discontinuity(self.event_viewer_epoch);
         }
     }
 
@@ -636,6 +699,10 @@ impl Rewind for LynxSharedObserver {
                 .scb
                 .as_ref()
                 .map_or(0, |inspector| inspector.pending_len()),
+            pending_event_viewer_len: self
+                .event_viewer
+                .as_ref()
+                .map_or(0, |collector| collector.pending_len()),
             mikey: self.mikey.mark(),
             pending_trace_len: self.pending_trace.len(),
             trace_next_seq: self.trace_next_seq,
@@ -651,6 +718,9 @@ impl Rewind for LynxSharedObserver {
         self.pending_events.truncate(mark.pending_events_len);
         if let Some(inspector) = &mut self.scb {
             inspector.rewind(mark.pending_scb_len);
+        }
+        if let Some(collector) = &mut self.event_viewer {
+            collector.rewind(mark.pending_event_viewer_len);
         }
         self.mikey.rewind(mark.mikey);
         self.pending_trace.truncate(mark.pending_trace_len);
@@ -705,6 +775,31 @@ impl Observer for LynxSharedObserver {
                 },
             );
         }
+        if master == 0
+            && let Some(collector) = &mut self.event_viewer
+            && let Event::Cycle {
+                target,
+                kind,
+                addr,
+                data,
+                request,
+                grant,
+                effect,
+                end,
+                ..
+            } = *event
+        {
+            collector.stage_cpu_cycle(
+                request,
+                grant,
+                effect,
+                end,
+                target,
+                kind,
+                u16::try_from(addr & 0xffff).expect("masked 16-bit Lynx address"),
+                u8::try_from(data & 0xff).expect("masked Lynx byte"),
+            );
+        }
         if !self.collectors.contains(LynxCollectorFlags::BUS_TRACE) {
             return;
         }
@@ -749,6 +844,16 @@ impl Observer for LynxSharedObserver {
             {
                 self.mikey.stage_palette(event);
             }
+            LYNX_APPLY_EVENT_BUS => {
+                if let Some(collector) = &mut self.event_viewer {
+                    collector.stage_bus_apply(event);
+                }
+            }
+            LYNX_APPLY_EVENT_IRQ => {
+                if let Some(collector) = &mut self.event_viewer {
+                    collector.stage_irq_apply(event);
+                }
+            }
             LYNX_APPLY_LCD_DMA => {
                 if matches!(
                     self.step,
@@ -790,6 +895,9 @@ impl Observer for LynxSharedObserver {
                 }
             }
             LYNX_APPLY_IRQ_WAKE => {
+                if let Some(collector) = &mut self.event_viewer {
+                    collector.stage_irq_wake(event);
+                }
                 if self.collectors.contains(LynxCollectorFlags::RASTER_LCD_DMA)
                     || self.collectors.contains(LynxCollectorFlags::SUZY_SPRITE)
                 {
@@ -800,6 +908,9 @@ impl Observer for LynxSharedObserver {
                 }
             }
             LYNX_APPLY_SUZY_DONE => {
+                if let Some(collector) = &mut self.event_viewer {
+                    collector.stage_suzy_done(event);
+                }
                 if self.collectors.contains(LynxCollectorFlags::SUZY_SPRITE) {
                     self.stage_event(LynxObservedEvent::SuzyDone {
                         at: event.at.edge,
@@ -859,6 +970,9 @@ impl Observer for LynxSharedObserver {
             } => {
                 let pc16 = u16::try_from(pc & 0xffff).expect("masked 16-bit Lynx PC");
                 self.last_pc = Some(pc16);
+                if let Some(collector) = &mut self.event_viewer {
+                    collector.stage_insn(pc16);
+                }
                 let regs = self.last_regs.unwrap_or([pc16, 0, 0, 0, 0, 0]);
                 let [_, a, x, y, s, p] = regs.map(|v| u8::try_from(v & 0xff).expect("byte reg"));
 

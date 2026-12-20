@@ -8,6 +8,7 @@ mod gb_events;
 mod gb_faults;
 mod gb_ppu;
 mod inspection;
+mod lynx_events;
 mod neo_bus;
 mod neo_events;
 pub(super) mod neo_system;
@@ -22,9 +23,9 @@ use egui::Ui;
 use top_host_api::{
     A2600Debug, A2600EventsView, A2600FaultsView, A2600RenderFrame, A2600RenderOptions,
     AddressSpace, BusIrqView, CdlFlags, CdlSummary, DebugCpu, DebugError, DmaFifoView, FreezeEntry,
-    GbApuView, GbEventsView, GbFaultsView, LspcView, MdAudioDebug, NeoBusView, NeoEventsView,
-    NeoSystemDebug, Probe, TraceLogView, TranscriptView, VdpRasterView, WorkspaceCommand as Action,
-    Ym2610Debug, Ym2610VgmCapture,
+    GbApuView, GbEventsView, GbFaultsView, LspcView, LynxEventsView, MdAudioDebug, NeoBusView,
+    NeoEventsView, NeoSystemDebug, Probe, TraceLogView, TranscriptView, VdpRasterView,
+    WorkspaceCommand as Action, Ym2610Debug, Ym2610VgmCapture,
 };
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,6 +51,8 @@ pub(super) enum Panel {
     Events,
     /// The Game Boy / Game Boy Color 456 × 154 event viewer and PPU mode timeline.
     GbEvents,
+    /// The Atari Lynx line × time event viewer and 16 MHz frame budget.
+    LynxEvents,
     /// The Neo Geo family bus and interrupt telemetry.
     NeoBus,
     /// The Neo Geo family line × dot event viewer.
@@ -83,6 +86,7 @@ pub(super) struct Request {
     lspc_fix_bank: u8,
     ym2610_export_vgm: bool,
     gb_events_selected: Option<(u16, u16)>,
+    lynx_events_selected: Option<u16>,
 }
 
 pub(super) type TraceMeta = Vec<(Option<String>, Option<(String, u32)>)>;
@@ -139,6 +143,11 @@ pub(super) enum Data {
         on: bool,
         view: Option<Box<GbEventsView>>,
         selected: Option<Box<gb_events::SelectedSource>>,
+    },
+    LynxEvents {
+        on: bool,
+        view: Option<Box<LynxEventsView>>,
+        selected: Option<Box<lynx_events::SelectedSource>>,
     },
     A2600Faults {
         on: bool,
@@ -210,6 +219,9 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
     }
     if probe.gb_events_tracking().is_some() {
         panels.push(Panel::GbEvents);
+    }
+    if probe.lynx_events_tracking().is_some() {
+        panels.push(Panel::LynxEvents);
     }
     if probe.neo_bus_tracking().is_some() {
         panels.push(Panel::NeoBus);
@@ -407,6 +419,17 @@ impl Request {
                     .map(Box::new);
                 Data::GbEvents { on, view, selected }
             }
+            Panel::LynxEvents => {
+                let on = probe.lynx_events_tracking()?;
+                let view = on
+                    .then(|| probe.lynx_events_view().ok().map(Box::new))
+                    .flatten();
+                let selected = self
+                    .lynx_events_selected
+                    .and_then(|pc| lynx_events::capture_selected(probe, pc))
+                    .map(Box::new);
+                Data::LynxEvents { on, view, selected }
+            }
             Panel::Faults => {
                 if let Some(on) = probe.gb_faults_tracking() {
                     let view = probe.gb_faults_view().ok().map(Box::new);
@@ -433,6 +456,7 @@ pub(super) struct Tools {
     hardware: Hardware,
     beam: beam::Beam,
     gb_events: gb_events::GbEvents,
+    lynx_events: lynx_events::LynxEvents,
     neo_events: neo_events::NeoEvents,
     render: render::Render,
     hot_pcs: bool,
@@ -554,6 +578,9 @@ impl Tools {
             gb_events_selected: (self.panel == Panel::GbEvents)
                 .then(|| self.gb_events.selected_pc())
                 .flatten(),
+            lynx_events_selected: (self.panel == Panel::LynxEvents)
+                .then(|| self.lynx_events.selected_pc())
+                .flatten(),
         }
     }
 
@@ -587,6 +614,7 @@ impl Tools {
                 (Panel::NeoSystem, "System"),
                 (Panel::Events, "Events"),
                 (Panel::GbEvents, "GB events"),
+                (Panel::LynxEvents, "Lynx events"),
                 (Panel::Faults, "Guest faults"),
                 (Panel::Render, "Debug render"),
                 (Panel::Audio, "Audio"),
@@ -615,7 +643,8 @@ impl Tools {
         let pc = self
             .beam
             .take_jump()
-            .or_else(|| self.gb_events.take_jump())?;
+            .or_else(|| self.gb_events.take_jump())
+            .or_else(|| self.lynx_events.take_jump())?;
         self.panel = Panel::Cpu;
         Some(pc)
     }
@@ -745,6 +774,15 @@ impl Tools {
                 let cmd = tracking(ui, *on, Action::GbEvents, Action::ClearGbEvents);
                 if let Some(view) = view {
                     self.gb_events.show(ui, view, selected.as_deref());
+                } else if *on {
+                    ui.label("Reading session…");
+                }
+                cmd
+            }
+            (Panel::LynxEvents, Data::LynxEvents { on, view, selected }) => {
+                let cmd = tracking(ui, *on, Action::LynxEvents, Action::ClearLynxEvents);
+                if let Some(view) = view {
+                    self.lynx_events.show(ui, view, selected.as_deref());
                 } else if *on {
                     ui.label("Reading session…");
                 }
