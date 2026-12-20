@@ -755,8 +755,7 @@ pub(crate) fn binding_section(
         Layout::MegaDrive => ROWS.as_slice(),
         Layout::MasterSystem => &SMS_ROWS[..6],
         Layout::GameGear => GG_ROWS.as_slice(),
-        Layout::NeoGeoCd => NGCD_ROWS.as_slice(),
-        Layout::NeoGeo => NGCD_ROWS.as_slice(),
+        Layout::NeoGeoCd | Layout::NeoGeo => NGCD_ROWS.as_slice(),
         Layout::Atari2600 => A26_ROWS.as_slice(),
         Layout::NeoGeoPocket => NGP_ROWS.as_slice(),
     };
@@ -808,8 +807,8 @@ fn port_title(layout: Layout, port: Port) -> &'static str {
         (Layout::MasterSystem, Port::Two) => "Pad 2",
         (Layout::GameGear, _) => "Game Gear pad",
         (Layout::NeoGeoPocket, _) => "Pocket pad",
-        (Layout::NeoGeoCd, Port::One) | (Layout::NeoGeo, Port::One) => "Player 1",
-        (Layout::NeoGeoCd, Port::Two) | (Layout::NeoGeo, Port::Two) => "Player 2",
+        (Layout::NeoGeoCd | Layout::NeoGeo, Port::One) => "Player 1",
+        (Layout::NeoGeoCd | Layout::NeoGeo, Port::Two) => "Player 2",
         (Layout::Atari2600, Port::One) => "Left jack",
         (Layout::Atari2600, Port::Two) => "Right jack",
     }

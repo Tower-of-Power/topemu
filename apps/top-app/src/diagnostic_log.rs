@@ -125,12 +125,6 @@ impl Redactor {
 /// Redacts `RetroAchievements` passwords, API tokens, and auth headers from
 /// diagnostic log text (ADR-0022 §3.2).
 pub(crate) fn redact_ra_credentials(text: &str, known_secrets: &[&str]) -> String {
-    let mut out = text.to_owned();
-    for secret in known_secrets {
-        if !secret.is_empty() {
-            out = out.replace(secret, "<redacted>");
-        }
-    }
     const KEY_MARKERS: [&str; 10] = [
         "password=",
         "\"password\":\"",
@@ -143,6 +137,12 @@ pub(crate) fn redact_ra_credentials(text: &str, known_secrets: &[&str]) -> Strin
         "&t=",
         "&y=",
     ];
+    let mut out = text.to_owned();
+    for secret in known_secrets {
+        if !secret.is_empty() {
+            out = out.replace(secret, "<redacted>");
+        }
+    }
     let mut cursor = 0;
     while cursor < out.len() {
         let lower = out[cursor..].to_ascii_lowercase();
