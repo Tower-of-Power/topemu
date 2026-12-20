@@ -317,7 +317,10 @@
 //!   audio stream after the host resumes. Repeat with empty data and
 //!   a supported chip combination.
 
-use super::chips::superfx::{self, Attachment, GsuBus};
+use super::chips::{
+    cx4,
+    superfx::{self, Attachment, GsuBus},
+};
 use alloc::boxed::Box;
 pub use top_cart::snes::{GsuRevision, Mapper, NecBusMap, NecBusTarget};
 use top_gsu::GsuScalars;
@@ -372,7 +375,11 @@ impl Cartridge {
             nec_bus,
             gsu: match mapper {
                 Mapper::SuperFx { revision, .. } => Some(Attachment::new(revision)),
-                Mapper::LoRom { .. } | Mapper::HiRom | Mapper::ExHiRom | Mapper::Sa1 { .. } => None,
+                Mapper::LoRom { .. }
+                | Mapper::HiRom
+                | Mapper::ExHiRom
+                | Mapper::Sa1 { .. }
+                | Mapper::Cx4 { .. } => None,
             },
             cheats: top_cheats::Patches::new(),
         }
@@ -464,6 +471,9 @@ pub(super) fn select(
     }
     if let Mapper::SuperFx { revision, .. } = mapper {
         return superfx::host_select(revision, address, rom_len, ram_len);
+    }
+    if let Mapper::Cx4 { two_rom } = mapper {
+        return cx4::rom_offset(two_rom, rom_len, address).map(Select::Rom);
     }
     let sram = match mapper {
         Mapper::LoRom { full_sram, .. } if bank & 0x7f >= 0x70 && (!upper || full_sram) => {

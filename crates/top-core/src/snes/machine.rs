@@ -8,6 +8,7 @@ use super::{
     board::{BusSpeed, CpuStepping},
     cart::{Cartridge, Mapper, NecBusTarget, Select},
     chips::{
+        cx4::{Cx4, Cx4Scalars, cycle_budget_master, is_host_window as cx4_host_window},
         nec_dsp::{NecDsp, NecDspScalars, instruction_budget_master},
         sa1::{Sa1Cycle, Sa1Scalars},
     },
@@ -91,6 +92,7 @@ pub struct Scalars {
     pub(super) sa1: Option<Sa1Scalars>,
     pub(super) nec_dsp: Option<NecDspScalars>,
     pub(super) gsu: Option<GsuScalars>,
+    pub(super) cx4: Option<Cx4Scalars>,
 }
 
 pod_struct!(Scalars {
@@ -104,6 +106,7 @@ pod_struct!(Scalars {
     25 => sa1: Option<Sa1Scalars>,
     26 => nec_dsp: Option<NecDspScalars>,
     27 => gsu: Option<GsuScalars>,
+    28 => cx4: Option<Cx4Scalars>,
 });
 
 impl Default for Scalars {
@@ -136,6 +139,7 @@ impl Default for Scalars {
             sa1: None,
             nec_dsp: None,
             gsu: None,
+            cx4: None,
         }
     }
 }
@@ -165,6 +169,7 @@ pub struct Machine {
     pub(super) cart: Cartridge,
     pub(super) sa1_iram: Option<MemBlock>,
     pub(super) nec_dsp: Option<NecDsp>,
+    pub(super) cx4: Option<Cx4>,
     pub(super) media_digest: [u8; 32],
     pub(super) power: top_state::file::PowerOn,
 }
@@ -221,6 +226,11 @@ impl Machine {
                 0x2000..=0x5fff => return self.state.mdr,
                 _ => {}
             }
+        }
+        if cx4_host_window(address)
+            && let (Some(cx4), Some(scalars)) = (&self.cx4, &self.state.cx4)
+        {
+            return cx4.peek_host(&scalars.core, &self.cart.rom, reg);
         }
         if let Some(target) = self.cart.nec_target(address) {
             return match target {
@@ -407,6 +417,10 @@ impl Machine {
                     .witness
                     .record(self.state.raster, now, register, data, source);
             }
+        } else if cx4_host_window(address)
+            && let (Some(cx4), Some(scalars)) = (&mut self.cx4, &mut self.state.cx4)
+        {
+            cx4.write_host(&mut scalars.core, &self.cart.rom, offset(address), data);
         } else if let Some(target) = self.cart.nec_target(address) {
             match target {
                 NecBusTarget::Dr => {
@@ -540,6 +554,7 @@ impl Machine {
             return;
         }
         self.catch_up_nec_master(now);
+        self.catch_up_cx4_master(now);
         // Preserve the pre-edge IRQ sample. GSU writes then precede tied A-bus
         // strobes, with host MMIO changing ownership for the next master edge.
         let mut lines = self.lines();
@@ -705,7 +720,8 @@ impl Machine {
             nmi: s.io.nmi_pending && !s.irq_lock,
             irq: s.io.irq_pin
                 || s.sa1.as_ref().is_some_and(Sa1Scalars::host_irq)
-                || s.gsu.as_ref().is_some_and(GsuScalars::irq),
+                || s.gsu.as_ref().is_some_and(GsuScalars::irq)
+                || s.cx4.as_ref().is_some_and(|cx4| cx4.core.irq_line()),
             irq_lock: s.irq_lock,
             ..InterruptLines::default()
         }
@@ -745,6 +761,30 @@ impl Machine {
         }
         if let Some(nec) = &mut s.nec_dsp {
             nec.reset(now);
+        }
+        if let (Some(cx4), Some(scalars)) = (&mut self.cx4, &mut s.cx4) {
+            scalars.reset(now);
+            cx4.reset_pram();
+        }
+    }
+
+    pub(super) fn catch_up_cx4_master(&mut self, now: u64) {
+        let (Some(cx4), Some(scalars)) = (&mut self.cx4, &mut self.state.cx4) else {
+            return;
+        };
+        let Some(budget) = cycle_budget_master(self.board, scalars.epoch_master, now) else {
+            return;
+        };
+        if scalars.cycles >= budget {
+            return;
+        }
+        while scalars.cycles < budget {
+            if scalars.core.is_completely_idle() {
+                scalars.cycles = budget;
+                break;
+            }
+            let _ = cx4.step_cycle(&mut scalars.core, &self.cart.rom);
+            scalars.cycles += 1;
         }
     }
 

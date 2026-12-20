@@ -384,8 +384,17 @@
 //!   DSP revisions requires role evidence. Removing its data role fails
 //!   before construction. Bare `.bs` and `.st` require the named host.
 
+mod cx4;
 mod nec;
 mod resolve;
+#[cfg(any(feature = "board-exceptions", feature = "identify"))]
+pub use cx4::verify_cx4_firmware;
+pub use cx4::{
+    CANONICAL_CX4_DATA, CX4_DATA_ROM_BYTES, CX4_DATA_ROM_WORDS, CX4_DUAL_ROM_BYTES, CX4_PRAM_BYTES,
+    CX4_RAM_BYTES, CX4_SINGLE_ROM_MAX_BYTES, Cx4BoardSpec, Cx4FirmwareError, Cx4FirmwareInput,
+    Cx4FirmwareSpec, VerifiedCx4Firmware, pack_data_rom_word, unpack_data_rom_word,
+    verify_cx4_firmware_with_hasher,
+};
 #[cfg(any(feature = "board-exceptions", feature = "identify"))]
 pub use nec::verify_nec_firmware;
 pub use nec::{
@@ -461,6 +470,10 @@ pub enum Mapper {
         revision: GsuRevision,
         battery: bool,
     },
+    /// Capcom Cx4 (`HG51B169`) board (`SHVC-1DC0N-01` single-ROM or `SHVC-2DC0N-01` two-ROM).
+    Cx4 {
+        two_rom: bool,
+    },
 }
 
 impl Mapper {
@@ -479,11 +492,14 @@ impl Mapper {
                     }
                 };
         }
+        if let Self::Cx4 { .. } = self {
+            return rom > 0 && rom <= 0x20_0000 && sram == 0;
+        }
         let rom_ok = match self {
             Self::LoRom { .. } | Self::HiRom => rom > 0 && rom <= 0x40_0000,
             Self::Sa1 { .. } => rom > 0 && rom <= 0x80_0000,
             Self::ExHiRom => rom > 0x40_0000 && rom <= 0x80_0000,
-            Self::SuperFx { .. } => false,
+            Self::SuperFx { .. } | Self::Cx4 { .. } => false,
         };
         let maximum_sram = match self {
             Self::LoRom {
@@ -491,9 +507,19 @@ impl Mapper {
             } => 0x10_0000,
             Self::LoRom { .. } | Self::ExHiRom => 0x8_0000,
             Self::HiRom | Self::Sa1 { .. } => 0x4_0000,
-            Self::SuperFx { .. } => 0,
+            Self::SuperFx { .. } | Self::Cx4 { .. } => 0,
         };
         rom_ok && (sram == 0 || sram.is_power_of_two() && sram <= maximum_sram)
+    }
+
+    /// Decode Cx4 wiring identifiers (`0x30` single-ROM, `0x31` two-ROM).
+    #[must_use]
+    pub const fn from_cx4_identity(tag: u8) -> Option<Self> {
+        match tag {
+            0x30 => Some(Self::Cx4 { two_rom: false }),
+            0x31 => Some(Self::Cx4 { two_rom: true }),
+            _ => None,
+        }
     }
 
     /// Decode Super FX wiring identifiers used by movie and state identities.
@@ -530,6 +556,8 @@ impl Mapper {
             Self::ExHiRom => 5,
             Self::Sa1 { battery: false } => 0x20,
             Self::Sa1 { battery: true } => 0x21,
+            Self::Cx4 { two_rom: false } => 0x30,
+            Self::Cx4 { two_rom: true } => 0x31,
             Self::SuperFx { revision, battery } => {
                 0x40 + 2 * revision.tag() + if battery { 1 } else { 0 }
             }

@@ -112,7 +112,11 @@ impl BoardProfile {
         self.mapper.accepts(rom_len, self.sram.bytes())
             && match self.mapper {
                 Mapper::SuperFx { battery, .. } => battery == self.sram.is_battery(),
-                Mapper::LoRom { .. } | Mapper::HiRom | Mapper::ExHiRom | Mapper::Sa1 { .. } => true,
+                Mapper::LoRom { .. }
+                | Mapper::HiRom
+                | Mapper::ExHiRom
+                | Mapper::Sa1 { .. }
+                | Mapper::Cx4 { .. } => true,
             }
     }
 

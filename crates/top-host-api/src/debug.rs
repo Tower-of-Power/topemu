@@ -2652,6 +2652,10 @@ pub mod snes {
     pub const GSU_LOGICAL: AddressSpace = AddressSpace(17);
     pub const GSU_CACHE: AddressSpace = AddressSpace(18);
     pub const GSU_RAM: AddressSpace = AddressSpace(19);
+    pub const CX4: SourceId = SourceId(23);
+    pub const CX4_PRAM: AddressSpace = AddressSpace(20);
+    pub const CX4_RAM: AddressSpace = AddressSpace(21);
+    pub const CX4_DATA_ROM: AddressSpace = AddressSpace(22);
     pub const CPU_MASK: TraceCpuMask = TraceCpuMask::from_bits(1 << 4);
     pub const SMP_MASK: TraceCpuMask = TraceCpuMask::from_bits(1 << 5);
     pub const SA1_MASK: TraceCpuMask = TraceCpuMask::from_bits(1 << 6);

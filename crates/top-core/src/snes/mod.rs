@@ -38,12 +38,20 @@ pub use fault_probe::{FaultCell, FaultEvent, FaultProbe};
 #[cfg(test)]
 mod apu_tests;
 #[cfg(test)]
+mod cx4_tests;
+#[cfg(test)]
 mod nec_dsp_tests;
 #[cfg(test)]
 mod ppu_tests;
 #[cfg(test)]
 mod tests;
 
+pub use chips::cx4::{
+    CX4_PRAM_MEM_ID, CX4_RAM_MEM_ID, Cx4BootIdentity, Cx4Scalars,
+    admit_canonical as snes_cx4_admit_canonical, admit_firmware as snes_cx4_admit_firmware,
+    clock_ratio as snes_cx4_clock_ratio, cycle_budget as snes_cx4_cycle_budget,
+    digest_data_rom as snes_cx4_digest_data_rom, synthetic_data_rom as snes_cx4_synthetic_data_rom,
+};
 pub use chips::nec_dsp::{
     NEC_DRAM_MEM_ID, NecBootIdentity, NecDspScalars, admit_canonical as snes_nec_admit_canonical,
     admit_firmware as snes_nec_admit_firmware, chip_variant as snes_nec_chip_variant,
@@ -64,12 +72,20 @@ pub use sys::Board;
 pub use top_audio::SnesSample;
 pub use top_bus::av::{PixelCode, Span};
 pub use top_cart::snes::{
-    CANONICAL_NEC_PAIRS, NecBoardSpec, NecBusMap, NecBusTarget, NecChip, NecContainerEncoding,
-    NecDataEncoding, NecFirmwareError, NecFirmwareInput, NecFirmwarePair, NecProgramEncoding,
-    NecRoleExpectation, NecRoleKind, PAIR_DSP1, PAIR_DSP1B, PAIR_DSP2, PAIR_DSP3, PAIR_DSP4,
-    PAIR_ST010, PAIR_ST011, VerifiedNecFirmware, resolve_nec_revision,
+    CANONICAL_CX4_DATA, CANONICAL_NEC_PAIRS, CX4_DATA_ROM_BYTES, CX4_DATA_ROM_WORDS,
+    CX4_DUAL_ROM_BYTES, CX4_PRAM_BYTES, CX4_RAM_BYTES, CX4_SINGLE_ROM_MAX_BYTES, Cx4BoardSpec,
+    Cx4FirmwareError, Cx4FirmwareInput, Cx4FirmwareSpec, NecBoardSpec, NecBusMap, NecBusTarget,
+    NecChip, NecContainerEncoding, NecDataEncoding, NecFirmwareError, NecFirmwareInput,
+    NecFirmwarePair, NecProgramEncoding, NecRoleExpectation, NecRoleKind, PAIR_DSP1, PAIR_DSP1B,
+    PAIR_DSP2, PAIR_DSP3, PAIR_DSP4, PAIR_ST010, PAIR_ST011, VerifiedCx4Firmware,
+    VerifiedNecFirmware, pack_data_rom_word as cx4_pack_data_rom_word, resolve_nec_revision,
+    unpack_data_rom_word as cx4_unpack_data_rom_word,
 };
 pub use top_gsu::GsuScalars;
+pub use top_hg51b::{
+    Core as Cx4Core, MAX_LOGICAL_PC as CX4_MAX_LOGICAL_PC, Registers as Cx4Registers,
+    disassemble as cx4_disassemble, disassemble_bytes as cx4_disassemble_bytes,
+};
 pub use top_sdsp::SampleStems;
 pub use top_spc700::{
     Cycle as SpcCycle, CycleRole as SpcCycleRole, Halt as SpcHalt, Registers as SpcRegisters,

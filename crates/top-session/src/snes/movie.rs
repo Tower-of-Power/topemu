@@ -289,6 +289,8 @@ const fn decode_mapper(tag: u8) -> Result<Mapper, SnesMovieError> {
         5 => Ok(Mapper::ExHiRom),
         0x20 => Ok(Mapper::Sa1 { battery: false }),
         0x21 => Ok(Mapper::Sa1 { battery: true }),
+        0x30 => Ok(Mapper::Cx4 { two_rom: false }),
+        0x31 => Ok(Mapper::Cx4 { two_rom: true }),
         other => match Mapper::from_super_fx_identity(other) {
             Some(mapper) => Ok(mapper),
             None => Err(SnesMovieError::InvalidMapper(other)),
