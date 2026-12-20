@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Standalone NES session on the exclusive NES grid (ADR-0029 §§7–9).
 
+mod debug;
 mod fm2;
 mod host;
 mod movie;
@@ -12,11 +13,20 @@ mod fm2_tests;
 #[cfg(test)]
 mod tests;
 
+pub use crate::debug::{
+    nes::{
+        NesAccess, NesBreak, NesCdl, NesProfileEntry, NesProfileKey, NesStep, NesStop,
+        NesTraceEntry,
+    },
+    nes_cpu::{NesCpuView, NesListingRow},
+};
+pub use debug::NesEditRecord;
 pub use fm2::{Fm2Error, Fm2Frame, Fm2Header, Fm2Movie, Fm2Unsupported, import_fm2, parse_fm2};
 pub use host::NesOutput;
 pub use movie::{NES_FRAME_CONVENTION, NesMovie, NesMovieEntry};
 pub use saves::NesSaveWrite;
 pub use state::NesPeerIdentity;
+pub use top_core::nes::{NesDebugEvent, NesMemory, NesMemoryChange};
 
 use alloc::{boxed::Box, vec::Vec};
 use core::num::{NonZeroU8, NonZeroU64};
@@ -42,6 +52,7 @@ pub struct NesSession {
     saves: saves::Saves,
     gate: IntegrityGate,
     observed_field: bool,
+    debugger: Option<Box<debug::Debugger>>,
 }
 
 impl NesSession {
@@ -75,6 +86,7 @@ impl NesSession {
             movie: None,
             gate: IntegrityGate::default(),
             observed_field: false,
+            debugger: None,
         }
     }
 
@@ -94,7 +106,11 @@ impl NesSession {
     /// Refuses a tainted timeline or enabled disallowed features.
     pub fn enter_integrity_claim(&mut self, claim: IntegrityClaim) -> Result<(), DebugError> {
         self.gate.check_entry(self.cut().edge)?;
-        if self.run_ahead.is_some() || self.rewind.is_some() || self.movie.is_some() {
+        if self.run_ahead.is_some()
+            || self.rewind.is_some()
+            || self.movie.is_some()
+            || self.debugger.is_some()
+        {
             return Err(DebugError::IntegrityOption(
                 "NES timeline modifications are enabled.",
             ));
@@ -120,6 +136,9 @@ impl NesSession {
     pub fn set_run_ahead(&mut self, depth: u8) -> Result<(), EventError> {
         if depth != 0 {
             self.gate.check()?;
+            if self.debugger.is_some() {
+                return Err(EventError::Refused);
+            }
         }
         self.run_ahead = NonZeroU8::new(depth);
         self.invalidate_prediction();
@@ -131,6 +150,15 @@ impl NesSession {
     /// # Errors
     /// Refuses invalid cuts or inconsistent machine state.
     pub fn advance_to(&mut self, horizon: Time) -> Result<bool, StateError> {
+        if self.debugger.is_some() {
+            self.gate.check().map_err(|_| StateError::Refused)?;
+            let result = self.run_native_debug(horizon)?;
+            let completed = result.frame_cut;
+            if let Some(debug) = self.debugger.as_mut() {
+                debug.last_run = Some(result);
+            }
+            return Ok(completed);
+        }
         if self.cut() == self.opening {
             self.capture_rewind()?;
         }

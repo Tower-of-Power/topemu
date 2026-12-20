@@ -39,6 +39,8 @@ pub(crate) mod neo_analysis;
 mod neo_bus;
 mod neo_events;
 pub(crate) mod neo_system;
+pub(crate) mod nes;
+pub(crate) mod nes_cpu;
 pub(crate) mod ngp;
 mod ngp_bios;
 mod ngp_cdl;
