@@ -534,6 +534,8 @@ mod state;
 #[cfg(test)]
 mod apu_tests;
 #[cfg(test)]
+mod discrete_tests;
+#[cfg(test)]
 mod dma_tests;
 #[cfg(test)]
 mod expmix_tests;
@@ -547,7 +549,12 @@ mod state_tests;
 mod tests;
 
 pub use top_apu::{ExpansionAudioRouting, NES_APU_SOURCE, NesMixerRevision};
-pub use top_cart::nes::board::{AudioStrobe, CpuBusOp, CpuReadResult, NesBoardTrait};
+pub use top_cart::nes::{
+    NESC_CHUNK, NESC_VERSION, NesCartState,
+    board::{AudioStrobe, CpuBusOp, CpuReadResult, NesBoardTrait},
+    discrete::{DiscreteBoard, DiscreteConfig, DiscreteLoadError, DiscreteState, DiscreteVariant},
+    loader::{LoadError, ResolvedCartridge},
+};
 pub use top_ppu::{
     DotClass, NesVideoEvidence, NesVideoMetadata, PpuRevision, carrier_phase_at_dot, nesv_digest,
 };

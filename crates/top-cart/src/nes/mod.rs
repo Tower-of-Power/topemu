@@ -1082,6 +1082,9 @@
 //! - **Vendor source exposure:** Zero original vendor source code was read or
 //!   referenced.
 pub mod board;
+pub mod discrete;
+
+pub use board::{NESC_CHUNK, NESC_VERSION, NesCartState};
 pub mod expansion;
 pub mod fds;
 #[cfg(any(feature = "board-exceptions", feature = "identify"))]

@@ -255,6 +255,50 @@ impl Mikey {
         self.uart.pin_drive()
     }
 
+    /// Local TX level, including TTL mode.
+    #[must_use]
+    pub const fn local_tx_high(&self) -> bool {
+        self.uart.local_tx_high()
+    }
+
+    /// Earliest possible hardware UART bit edge, measured in ticks from the
+    /// next unexecuted tick. CPU writes and power inputs require a new prediction.
+    #[must_use]
+    pub fn uart_deadline(&self) -> Option<u64> {
+        if !self.powered() {
+            return None;
+        }
+        let phase = self.state.phase + 1;
+        if self.uart.turbo() {
+            return Some(u64::from(TAPS[0].wrapping_sub(phase) & 15));
+        }
+        let timer = self.state.timers[4];
+        if timer.control & COUNT == 0
+            || (timer.control & (RELOAD | RESET_DONE) == 0 && timer.status & DONE != 0)
+        {
+            return None;
+        }
+        let selector = timer.control & SELECTOR;
+        if selector == SELECTOR {
+            // T2 can enqueue new borrows. Slot 4 is the earliest one
+            // can be consumed, regardless of T0/T2's current settings.
+            return Some(u64::from(4u16.wrapping_sub(phase) & 15));
+        }
+        let period = 16u16 << selector;
+        let tap = TAPS[usize::from(selector)];
+        let extra = self.uart.borrows_until_bit() - 1;
+        if extra != 0 && timer.control & (RELOAD | RESET_DONE) == 0 {
+            return None;
+        }
+        let reload = if timer.control & RELOAD == 0 {
+            0
+        } else {
+            timer.backup
+        };
+        let clocks = u64::from(timer.count) + u64::from(extra) * (u64::from(reload) + 1);
+        Some(u64::from(tap.wrapping_sub(phase) & (period - 1)) + u64::from(period) * clocks)
+    }
+
     /// Phase 4. Sample the Phase-0 wire before staging the next transmit level.
     pub fn tick_uart(&mut self, resolved_wire_high: bool, timer4_borrow: bool) {
         self.uart.tick(
@@ -268,6 +312,13 @@ impl Mikey {
     /// Apply a Timer 4 terminal borrow caused by a Phase-7 software timer write.
     pub fn software_uart_borrow(&mut self, resolved_wire_high: bool) {
         self.uart.timer4_borrow(resolved_wire_high);
+        self.latch_uart_irq();
+    }
+
+    /// Apply a software borrow using both linked Phase-0 pin levels, even if a
+    /// hardware borrow earlier on the tick advanced TX.
+    pub fn software_link_uart_borrow(&mut self, wire_high: bool, local_high: bool) {
+        self.uart.timer4_borrow_with_local(wire_high, local_high);
         self.latch_uart_irq();
     }
 
