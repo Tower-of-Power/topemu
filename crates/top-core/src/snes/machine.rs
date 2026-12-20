@@ -1,0 +1,551 @@
+// SPDX-License-Identifier: MPL-2.0
+//! 5A22 board composition and ordered bus phases.
+
+use super::{
+    IplIdentity,
+    apu::{Apu, ApuPhase, Mixer},
+    audio::AudioClock,
+    board::{BusSpeed, CpuStepping},
+    cart::{Cartridge, Select},
+    dma::{Dma, DmaChannel, Phase},
+    io::Io,
+    math::Math,
+    ppu::Raster,
+    sys::Board,
+    witness::{BusSource, RasterWrite, Witness},
+};
+use top_sdsp::Dsp;
+use top_spc700::SmpState;
+use top_state::{MemBlock, pod_struct};
+use top_time::Time;
+use top_w65c816::{Cpu, CycleCompletion, CycleKind, CycleProposal, InterruptLines};
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct CpuCycle {
+    pub(super) pins: CycleProposal,
+    clocks: u8,
+    speed: u8,
+    data: u8,
+}
+
+pod_struct!(CpuCycle {
+    1 => pins: CycleProposal, 2 => clocks: u8, 3 => speed: u8, 4 => data: u8,
+});
+
+impl CpuCycle {
+    pub(super) fn clocks_to_strobe(self) -> u8 {
+        self.clocks.saturating_sub(4)
+    }
+
+    pub(super) fn valid(self) -> bool {
+        matches!(self.speed, 6 | 8 | 12) && (1..=self.speed).contains(&self.clocks)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Scalars {
+    pub(super) cpu: Cpu,
+    pub(super) cycle: Option<CpuCycle>,
+    pub(super) master: u64,
+    pub(super) apu: u64,
+    pub(super) retired: u64,
+    pub(super) instruction_active: bool,
+    pub(super) raster: Raster,
+    pub(super) line_start: u64,
+    pub(super) wram_addr: u32,
+    pub(super) mdr: u8,
+    pub(super) fastrom: bool,
+    pub(super) io: Io,
+    pub(super) math: Math,
+    pub(super) dma: Dma,
+    pub(super) irq_lock: bool,
+    pub(super) refresh_remaining: u8,
+    pub(super) startup: u64,
+    pub(super) reset: Option<u64>,
+    pub(super) witness: Witness,
+    pub(super) apu_phase: ApuPhase,
+    pub(super) mixer: Mixer,
+    pub(super) smp: SmpState,
+    pub(super) dsp: Dsp,
+}
+
+pod_struct!(Scalars {
+    1 => cpu: Cpu, 2 => cycle: Option<CpuCycle>, 3 => master: u64, 4 => apu: u64,
+    5 => retired: u64, 6 => raster: Raster, 7 => line_start: u64, 8 => wram_addr: u32,
+    9 => mdr: u8, 10 => fastrom: bool, 11 => io: Io, 12 => math: Math, 13 => dma: Dma,
+    14 => irq_lock: bool, 15 => refresh_remaining: u8, 16 => startup: u64,
+    17 => reset: Option<u64>, 18 => instruction_active: bool,
+    19 => apu_phase: ApuPhase, 20 => mixer: Mixer, 21 => smp: SmpState, 22 => dsp: Dsp,
+    23 => witness: Witness,
+});
+
+impl Default for Scalars {
+    fn default() -> Self {
+        Self {
+            cpu: Cpu::new(),
+            cycle: None,
+            master: 0,
+            apu: 0,
+            retired: 0,
+            instruction_active: false,
+            raster: Raster::cold(),
+            line_start: 0,
+            wram_addr: 0,
+            mdr: 0,
+            fastrom: false,
+            io: Io::default(),
+            math: Math::default(),
+            dma: Dma::default(),
+            irq_lock: false,
+            refresh_remaining: 0,
+            startup: RESET_WAIT,
+            reset: None,
+            witness: Witness::default(),
+            apu_phase: ApuPhase::default(),
+            mixer: Mixer::default(),
+            smp: SmpState::default(),
+            dsp: Dsp::default(),
+        }
+    }
+}
+
+/// One physical board strobe. DMA beats carry no logical S-CPU access.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct BusBeat {
+    pub at: Time,
+    pub address: u32,
+    pub data: u8,
+    pub write: bool,
+    pub dma: bool,
+    pub kind: Option<CycleKind>,
+    pub source: BusSource,
+    pub raster_write: Option<RasterWrite>,
+    pub dma_channel: Option<DmaChannel>,
+}
+
+pub struct Machine {
+    pub(super) board: Board,
+    pub(super) apu: Apu,
+    pub(super) ipl: IplIdentity,
+    pub(super) state: Scalars,
+    pub(super) wram: MemBlock,
+    pub(super) cart: Cartridge,
+    pub(super) media_digest: [u8; 32],
+    pub(super) power: top_state::file::PowerOn,
+}
+
+impl Machine {
+    pub(super) fn cpu_version(&self) -> u8 {
+        if self.board.cpu() == CpuStepping::SCpuRev1 {
+            1
+        } else {
+            2
+        }
+    }
+
+    pub(super) fn peek(&self, address: u32) -> u8 {
+        if let Some(offset) = wram_offset(address) {
+            return self
+                .wram
+                .bytes()
+                .get(offset)
+                .copied()
+                .unwrap_or(self.state.mdr);
+        }
+        let reg = offset(address);
+        if system_bank(address) {
+            match reg {
+                0x2100..=0x213f => return self.state.raster.peek(self.board, reg, self.state.mdr),
+                0x2140..=0x217f => return self.apu.smp.cpu_port_read(reg),
+                0x2180 => {
+                    return self
+                        .wram
+                        .bytes()
+                        .get(wram_index(self.state.wram_addr))
+                        .copied()
+                        .unwrap_or(self.state.mdr);
+                }
+                0x4016 => return (self.state.mdr & 0xfc) | self.state.io.bit(0),
+                0x4017 => return (self.state.mdr & 0xe0) | 0x1c | self.state.io.bit(1),
+                0x4210..=0x421f => return self.cpu_io(reg),
+                0x4300..=0x437f => return self.state.dma.peek(reg, self.state.mdr),
+                0x2000..=0x5fff => return self.state.mdr,
+                _ => {}
+            }
+        }
+        self.cart.read(address).unwrap_or(self.state.mdr)
+    }
+
+    fn cpu_io(&self, reg: u16) -> u8 {
+        let s = &self.state;
+        let beam = s.raster;
+        let mdr = s.mdr;
+        match reg {
+            0x4210 => (u8::from(s.io.nmi) << 7) | (mdr & 0x70) | self.cpu_version(),
+            0x4211 => (u8::from(s.io.irq) << 7) | (mdr & 0x7f),
+            0x4212 => {
+                (u8::from(beam.v >= beam.display_end) << 7)
+                    | (u8::from(!(4..=1096).contains(&beam.h)) << 6)
+                    | (mdr & 0x3e)
+                    | u8::from(s.io.busy)
+            }
+            0x4213 => s.io.wrio,
+            0x4214 => s.math.quotient.to_le_bytes()[0],
+            0x4215 => s.math.quotient.to_le_bytes()[1],
+            0x4216 => s.math.product.to_le_bytes()[0],
+            0x4217 => s.math.product.to_le_bytes()[1],
+            0x4218..=0x421f => {
+                let index = usize::from(reg - 0x4218);
+                s.io.joy[index / 2].to_le_bytes()[index % 2]
+            }
+            _ => mdr,
+        }
+    }
+
+    pub(super) fn read(&mut self, address: u32) -> u8 {
+        let value = self.peek(address);
+        if system_bank(address) {
+            let reg = offset(address);
+            let s = &mut self.state;
+            match reg {
+                0x2100..=0x213f => {
+                    let _ = s.raster.read(self.board, reg, s.mdr, s.io.wrio & 0x80 != 0);
+                }
+                0x2180 => s.wram_addr = (s.wram_addr + 1) & 0x1ffff,
+                0x4016..=0x4017 => {
+                    s.io.clock(usize::from(reg & 1));
+                }
+                0x4210
+                    if !(s.raster.v == s.raster.display_end && (2..=5).contains(&s.raster.h)) =>
+                {
+                    s.io.nmi = false;
+                }
+                0x4211 => s.io.ack_irq(),
+                _ => {}
+            }
+            if (0x4000..=0x43ff).contains(&reg) {
+                return value;
+            }
+        }
+        self.state.mdr = value;
+        value
+    }
+
+    #[cfg(test)]
+    pub(super) fn write(&mut self, address: u32, data: u8, now: u64, math_finished: bool) {
+        let _ = self.write_from(address, data, now, math_finished, BusSource::Cpu);
+    }
+
+    pub(super) fn write_from(
+        &mut self,
+        address: u32,
+        data: u8,
+        now: u64,
+        math_finished: bool,
+        source: BusSource,
+    ) -> Option<RasterWrite> {
+        self.state.mdr = data;
+        if let Some(offset) = wram_offset(address) {
+            let _ = self.wram.write(offset, &[data]);
+        } else if system_bank(address) && (0x2000..=0x5fff).contains(&offset(address)) {
+            let register = offset(address);
+            self.write_io(register, data, now, math_finished);
+            if (0x2100..=0x2133).contains(&register) {
+                return self
+                    .state
+                    .witness
+                    .record(self.state.raster, now, register, data, source);
+            }
+        } else if let Some(Select::Sram(offset)) = self.cart.select(address) {
+            let _ = self.cart.sram.write(offset, &[data]);
+        }
+        None
+    }
+
+    fn write_io(&mut self, reg: u16, data: u8, now: u64, math_finished: bool) {
+        let s = &mut self.state;
+        match reg {
+            0x2100..=0x213f => s.raster.write(reg, data),
+            0x2140..=0x217f => {
+                self.apu
+                    .main_write(s.apu_phase, AudioClock::new(self.board), now, reg, data);
+            }
+            0x2180 => {
+                let _ = self.wram.write(wram_index(s.wram_addr), &[data]);
+                s.wram_addr = (s.wram_addr + 1) & 0x1ffff;
+            }
+            0x2181..=0x2183 => {
+                let mut bytes = s.wram_addr.to_le_bytes();
+                bytes[usize::from(reg - 0x2181)] = data;
+                s.wram_addr = u32::from_le_bytes(bytes) & 0x1ffff;
+            }
+            0x4016 => s.io.manual_strobe(data & 1 != 0),
+            0x4200 => {
+                s.irq_lock |= data & !s.io.enable & 0x80 != 0 && s.io.nmi;
+                s.io.write_enable(data, s.raster, now);
+            }
+            0x4201 => {
+                if s.io.wrio & !data & 0x80 != 0 {
+                    s.raster.latch();
+                }
+                s.io.wrio = data;
+            }
+            0x4202 => s.math.factor = data,
+            0x4203 => s.math.multiply(data, math_finished),
+            0x4204 => s.math.dividend = set_low(s.math.dividend, data),
+            0x4205 => s.math.dividend = set_high(s.math.dividend, data),
+            0x4206 => s.math.divide(data, math_finished),
+            0x4207..=0x420a => {
+                let target = if reg < 0x4209 {
+                    &mut s.io.h_target
+                } else {
+                    &mut s.io.v_target
+                };
+                *target = if reg & 1 != 0 {
+                    set_low(*target, data)
+                } else {
+                    set_high(*target, data & 1)
+                };
+                s.io.compare(s.raster.h, now);
+            }
+            0x420b => s.dma.arm(data),
+            0x420c => s.dma.enable_hdma(data),
+            0x420d => s.fastrom = data & 1 != 0,
+            0x4300..=0x437f => s.dma.write(reg, data),
+            _ => {}
+        }
+    }
+
+    /// Retire the board work at one master edge. This is shared by trace,
+    /// debugger and unobserved execution.
+    pub(super) fn tick_master(&mut self, now: u64, bus: &mut dyn FnMut(BusBeat)) {
+        let mut lines = self.lines();
+        if self.state.reset == Some(now) {
+            self.reset(now);
+            return;
+        }
+        self.tick_devices(now);
+        if self.state.refresh_remaining != 0 {
+            self.state.refresh_remaining -= 1;
+            return;
+        }
+        if self.state.dma.phase == Phase::Idle
+            && self.state.cycle.is_none()
+            && self.state.dma.grant_hdma(now, u8::from(BusSpeed::Fast))
+        {
+            return;
+        }
+        if self.state.dma.phase != Phase::Idle {
+            self.tick_dma(now, bus);
+            if self.state.dma.phase != Phase::Idle {
+                return;
+            }
+            lines = self.lines();
+        }
+        if let Some(mut pending) = self.state.cycle.take() {
+            pending.clocks -= 1;
+            let pins = pending.pins;
+            let external = pins.valid_address() || pins.is_write();
+            if external && !pins.is_write() && pending.clocks == 4 {
+                pending.data = self.read(pins.addr);
+                bus(BusBeat {
+                    at: Time::snes_master(now),
+                    address: pins.addr,
+                    data: pending.data,
+                    write: false,
+                    dma: false,
+                    kind: Some(pins.kind),
+                    source: BusSource::Cpu,
+                    raster_write: None,
+                    dma_channel: None,
+                });
+            }
+            if pending.clocks != 0 {
+                self.state.cycle = Some(pending);
+                return;
+            }
+            let finished = self.state.math.tick();
+            let start_dma = self.state.dma.mask != 0;
+            self.state.irq_lock = false;
+            if pins.is_write() {
+                let raster_write =
+                    self.write_from(pins.addr, pins.data, now, finished, BusSource::Cpu);
+                bus(BusBeat {
+                    at: Time::snes_master(now),
+                    address: pins.addr,
+                    data: pins.data,
+                    write: true,
+                    dma: false,
+                    kind: Some(pins.kind),
+                    source: BusSource::Cpu,
+                    raster_write,
+                    dma_channel: None,
+                });
+            }
+            self.sample_nmi(lines);
+            let _ = self.state.cpu.complete_cycle(CycleCompletion {
+                data: pending.data,
+                lines,
+            });
+            if self.state.cpu.at_instruction_boundary() && self.state.instruction_active {
+                self.state.instruction_active = false;
+                self.state.retired = self.state.retired.wrapping_add(1);
+            }
+            if start_dma && self.state.dma.mask != 0 {
+                self.state.dma.start(now, pending.speed);
+                return;
+            }
+            if self.state.dma.grant_hdma(now, pending.speed) {
+                return;
+            }
+        }
+        if now >= self.state.startup {
+            let lines = self.lines();
+            if let Some(pins) = self.state.cpu.propose_cycle(lines) {
+                self.sample_nmi(lines);
+                self.state.instruction_active |= pins.kind == CycleKind::ValidProgramFetch;
+                let speed = u8::from(speed(pins, self.state.fastrom));
+                self.state.cycle = Some(CpuCycle {
+                    pins,
+                    clocks: speed,
+                    speed,
+                    data: 0,
+                });
+            }
+        }
+    }
+
+    fn tick_devices(&mut self, now: u64) {
+        let s = &mut self.state;
+        if now != s.line_start {
+            s.raster.advance(self.board);
+            if s.raster.h == 0 {
+                s.line_start = now;
+            }
+        }
+        s.io.tick(s.raster, now);
+        s.dma
+            .sample_hdma(now, s.line_start, s.raster, self.board.cpu());
+        if s.raster.h == refresh_offset(self.board, s.line_start) {
+            s.refresh_remaining = 40;
+        }
+    }
+
+    pub(super) fn refresh_at(&self, now: u64) -> bool {
+        self.state.refresh_remaining != 0
+            || now - self.state.line_start
+                == u64::from(refresh_offset(self.board, self.state.line_start))
+    }
+
+    fn lines(&self) -> InterruptLines {
+        let s = &self.state;
+        InterruptLines {
+            nmi: s.io.nmi_pending && !s.irq_lock,
+            irq: s.io.irq_pin,
+            irq_lock: s.irq_lock,
+            ..InterruptLines::default()
+        }
+    }
+
+    fn sample_nmi(&mut self, lines: InterruptLines) {
+        if lines.nmi {
+            self.state.io.nmi_pending = false;
+        }
+    }
+
+    fn reset(&mut self, now: u64) {
+        let s = &mut self.state;
+        s.cpu.reset();
+        s.cycle = None;
+        s.instruction_active = false;
+        s.raster.reset();
+        s.line_start = now;
+        s.io.reset();
+        s.math.idle();
+        s.dma.reset();
+        s.fastrom = false;
+        s.mdr = 0;
+        s.refresh_remaining = 0;
+        s.irq_lock = false;
+        s.startup = now + RESET_WAIT;
+        s.reset = None;
+    }
+}
+
+// The nominal 186-clock startup includes the 54-clock cold vector sequence.
+const RESET_WAIT: u64 = 132;
+
+impl From<BusSpeed> for u8 {
+    fn from(value: BusSpeed) -> Self {
+        value as Self
+    }
+}
+
+pub(super) fn speed(pins: CycleProposal, fastrom: bool) -> BusSpeed {
+    if !pins.valid_address() {
+        return BusSpeed::Fast;
+    }
+    let reg = offset(pins.addr);
+    if system_bank(pins.addr) {
+        match reg {
+            0x4000..=0x41ff => return BusSpeed::ExtraSlow,
+            0x2000..=0x5fff => return BusSpeed::Fast,
+            _ => {}
+        }
+    }
+    if fastrom && (pins.addr >= 0xc0_0000 || pins.addr >= 0x80_8000 && reg >= 0x8000) {
+        BusSpeed::Fast
+    } else {
+        BusSpeed::Slow
+    }
+}
+
+fn system_bank(address: u32) -> bool {
+    address & 0x40_0000 == 0
+}
+
+fn offset(address: u32) -> u16 {
+    let [lo, hi, ..] = address.to_le_bytes();
+    u16::from_le_bytes([lo, hi])
+}
+
+fn wram_index(address: u32) -> usize {
+    let [lo, hi, top, _] = address.to_le_bytes();
+    (usize::from(top & 1) << 16) | usize::from(u16::from_le_bytes([lo, hi]))
+}
+
+pub(super) fn wram_offset(address: u32) -> Option<usize> {
+    (matches!(address >> 16, 0x7e | 0x7f) || system_bank(address) && offset(address) < 0x2000).then(
+        || {
+            wram_index(
+                address
+                    & if system_bank(address) {
+                        0xffff
+                    } else {
+                        0x1ffff
+                    },
+            )
+        },
+    )
+}
+
+pub(super) fn blocked(address: u32) -> bool {
+    system_bank(address)
+        && matches!(offset(address), 0x2100..=0x21ff | 0x420b | 0x420c | 0x4300..=0x437f)
+}
+
+fn set_low(word: u16, value: u8) -> u16 {
+    u16::from_le_bytes([value, word.to_le_bytes()[1]])
+}
+
+fn set_high(word: u16, value: u8) -> u16 {
+    u16::from_le_bytes([word.to_le_bytes()[0], value])
+}
+
+fn refresh_offset(board: Board, line_start: u64) -> u16 {
+    if board.cpu() == CpuStepping::SCpuRev1 {
+        530
+    } else {
+        538 - u16::from(line_start.to_le_bytes()[0] & 7)
+    }
+}

@@ -11,6 +11,7 @@ pub mod echo;
 pub mod format;
 pub mod midi;
 mod model;
+pub mod nsf;
 pub mod patch;
 pub mod render;
 pub mod rom;

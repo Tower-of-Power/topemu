@@ -229,6 +229,7 @@ impl GuestDiagnosticKind {
 
 /// The processor that performed the offending access.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
 pub enum GuestCpu {
     M68000,
     Z80,
@@ -237,6 +238,8 @@ pub enum GuestCpu {
     M6507,
     Sm83,
     M65SC02,
+    W65C816 = 6,
+    Spc700 = 7,
 }
 
 impl GuestCpu {
@@ -249,6 +252,8 @@ impl GuestCpu {
             Self::M6507 => "6507",
             Self::Sm83 => "SM83",
             Self::M65SC02 => "65SC02",
+            Self::W65C816 => "W65C816",
+            Self::Spc700 => "SPC700",
         }
     }
 }

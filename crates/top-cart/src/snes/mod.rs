@@ -383,3 +383,52 @@
 //!   tier in turn and observe the next board. Same PRG with two valid
 //!   DSP revisions requires role evidence. Removing its data role fails
 //!   before construction. Bare `.bs` and `.st` require the named host.
+
+/// Plain cartridge wiring resolved before construction of the SNES board.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Mapper {
+    /// LoROM with explicitly selected lower ROM mirrors and SRAM aperture.
+    LoRom {
+        lower_rom: bool,
+        full_sram: bool,
+    },
+    HiRom,
+    ExHiRom,
+}
+
+impl Mapper {
+    /// Extents accepted by the plain maps. This accepts normalized bytes only.
+    #[must_use]
+    pub const fn accepts(self, rom: usize, sram: usize) -> bool {
+        let rom_ok = match self {
+            Self::LoRom { .. } | Self::HiRom => rom > 0 && rom <= 0x40_0000,
+            Self::ExHiRom => rom > 0x40_0000 && rom <= 0x80_0000,
+        };
+        let maximum_sram = match self {
+            Self::LoRom {
+                full_sram: true, ..
+            } => 0x10_0000,
+            Self::LoRom { .. } | Self::ExHiRom => 0x8_0000,
+            Self::HiRom => 0x4_0000,
+        };
+        rom_ok && (sram == 0 || sram.is_power_of_two() && sram <= maximum_sram)
+    }
+
+    /// Stable wiring descriptor for machine identity.
+    #[must_use]
+    pub const fn identity(self) -> u8 {
+        match self {
+            Self::LoRom {
+                lower_rom,
+                full_sram,
+            } => match (lower_rom, full_sram) {
+                (false, false) => 0,
+                (true, false) => 1,
+                (false, true) => 2,
+                (true, true) => 3,
+            },
+            Self::HiRom => 4,
+            Self::ExHiRom => 5,
+        }
+    }
+}

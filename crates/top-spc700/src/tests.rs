@@ -268,7 +268,7 @@ fn direct_pointer_wrap_and_snapshot_resume() {
     for _ in 0..4 {
         assert!(cpu.step_cycle(&mut ram).is_some());
     }
-    let mut restored = cpu.clone();
+    let mut restored = cpu;
     assert_eq!(cpu.request(), Some(Access::Read(0x0100)));
     assert_eq!(
         instruction(&mut cpu, &mut ram),

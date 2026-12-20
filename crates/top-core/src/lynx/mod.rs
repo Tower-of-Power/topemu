@@ -318,3 +318,15 @@
 //! refer to the aftermarket panels.
 
 pub mod cart;
+
+mod board;
+mod debugger;
+mod frame;
+mod state;
+
+pub use board::{Lynx, LynxBoot, LynxConfig, LynxError, LynxInput, LynxModel, Machine};
+pub use frame::{FIELD_MAX, LynxField};
+pub use state::LynxFileTools;
+
+#[cfg(test)]
+mod tests;

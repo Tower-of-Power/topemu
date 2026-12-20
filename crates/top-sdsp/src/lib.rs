@@ -734,3 +734,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
+
+mod dsp;
+
+pub use dsp::{Dsp, SampleStems};

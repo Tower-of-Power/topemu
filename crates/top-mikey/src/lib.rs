@@ -1050,3 +1050,8 @@
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
+
+mod mikey;
+mod uart;
+pub use mikey::{CHUNK, CartPins, Edges, Mikey, MikeyState, VERSION};
+pub use uart::{UART_CHUNK, UART_VERSION, Uart};

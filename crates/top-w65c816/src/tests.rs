@@ -42,7 +42,7 @@ fn cycle(
     after: InterruptLines,
 ) -> CycleProposal {
     let cycle = cpu.propose_cycle(before).unwrap();
-    assert_eq!(cpu.clone().propose_cycle(after), Some(cycle));
+    assert_eq!((*cpu).propose_cycle(after), Some(cycle));
     let data = if cycle.is_write() {
         ram.insert(cycle.addr, cycle.data);
         0

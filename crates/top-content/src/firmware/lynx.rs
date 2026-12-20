@@ -30,6 +30,21 @@ pub(super) fn identify(size: u64, sha1: &str) -> Option<Known> {
     CATALOG.into_iter().find(|entry| entry.sha1 == sha1)
 }
 
+/// Resolve and load stock Lynx firmware through the inventory's Lynx slot.
+///
+/// # Errors
+/// Reports missing, unreadable, wrong-sized, or unknown firmware.
+pub fn boot_rom(
+    folder: &super::Folder,
+    override_path: Option<&std::path::Path>,
+) -> std::io::Result<top_core::lynx::LynxBoot> {
+    let path = folder
+        .resolve(Slot::LynxBoot, override_path, None)
+        .ok_or_else(|| std::io::Error::other(top_core::lynx::LynxError::MissingBoot))?;
+    let bytes = Slot::LynxBoot.read(&path)?;
+    top_core::lynx::LynxBoot::from_slot(Some(&bytes)).map_err(std::io::Error::other)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Game Boy family savestate layout, validation and portable File tools (ADR-0025 §6).
 
+use top_gb_apu::{Apu, PsgStems};
 use top_gb_ppu::GbPpu;
 use top_sm83::{Dormant, Registers, Sm83};
 use top_state::{
@@ -13,7 +14,7 @@ use top_state::{
 use top_time::{GbTimebase, Time};
 
 use super::{
-    Gb, Machine, System,
+    Gb, Machine, System, apu_div_level, apu_variant,
     board::{GbBoardState, GbDmaState, GbProfile},
     boot::{BootClass, BootRole},
     cart::{GbCartConfig, GbCartScalars},
@@ -23,7 +24,8 @@ use super::{
     timer::GbTimerState,
 };
 
-pub(super) const POLICY: &[u8] = b"GB/SM83/DMG-MGB/tie-v1/frame-cut-3/ppu-v1/cart-starter-v1";
+pub(super) const POLICY: &[u8] =
+    b"GB/SM83/DMG-MGB/tie-v1/frame-cut-3/ppu-v1/cart-starter-v1/apu-v1";
 
 pub(super) const BOARD_PATH: [u8; 4] = [0, 0, 0, 0];
 pub(super) const CPU_PATH: [u8; 4] = [1, 0, 0, 0];
@@ -33,6 +35,9 @@ pub(super) const JOY_PATH: [u8; 4] = [4, 0, 0, 0];
 pub(super) const SIO_PATH: [u8; 4] = [5, 0, 0, 0];
 pub(super) const DMA_PATH: [u8; 4] = [6, 0, 0, 0];
 pub(super) const CART_PATH: [u8; 4] = [7, 0, 0, 0];
+
+const APU_PATH: [u8; 4] = [8, 0, 0, 0];
+const MIXER_PATH: [u8; 4] = [9, 0, 0, 0];
 
 pub(super) const BOARD_CHUNK: [u8; 4] = *b"GBBD";
 pub(super) const CPU_CHUNK: [u8; 4] = Sm83::CHUNK;
@@ -45,6 +50,7 @@ pub(super) const CART_CHUNK: [u8; 4] = GbCartScalars::CHUNK;
 
 pub(super) const BEHAVIOUR_EPOCH: u32 = 1;
 const CHUNK_VERSION: u16 = 1;
+const MIXER_CHUNK: [u8; 4] = *b"GBMX";
 
 /// Immutable machine parameters bound into `Stateful::Config`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -80,6 +86,128 @@ impl GbParameters {
     }
 }
 
+/// Canonical PCM grid, partial stem integrals and DC-blocking filter state.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+pub struct GbMixer {
+    #[id(1)]
+    pub(super) at: u64,
+    #[id(2)]
+    pub(super) next_step: u64,
+    #[id(3)]
+    pub(super) index: u64,
+    #[id(4)]
+    areas: [[i64; 2]; 5],
+    #[id(5)]
+    connected: bool,
+    #[id(6)]
+    charge: [i64; 2],
+    #[id(7)]
+    boundary: u64,
+    #[id(8)]
+    remainder: u16,
+}
+
+impl GbMixer {
+    pub(super) const COLD: Self = Self {
+        at: 0,
+        next_step: GbTimebase::APU_TICK,
+        index: 0,
+        areas: [[0; 2]; 5],
+        connected: false,
+        charge: [0; 2],
+        boundary: 0,
+        remainder: 0,
+    };
+
+    const FRACTION: i64 = 1 << 16;
+    const GAIN: i64 = 64;
+    // Q24 pole at 48 kHz, from the DMG crystal-rate pole in R-APU §9.
+    const POLE_SCALE: i64 = 1 << 24;
+    const POLE: i64 = 16_715_755;
+    // Four DACs at 15 × 8 units. The standalone cartridge VIN level is zero.
+    const MAX_STEM: i64 = 120;
+
+    const GRID_NUMERATOR: u32 = 131_072;
+    const GRID_DENOMINATOR: u32 = 375;
+
+    pub(super) fn next_pcm_tick(&self) -> u64 {
+        let interval = (u32::from(self.remainder) + Self::GRID_NUMERATOR) / Self::GRID_DENOMINATOR;
+        self.boundary.saturating_add(u64::from(interval))
+    }
+
+    pub(super) fn hold(&mut self, to: u64, stems: PsgStems, clock_held: bool) {
+        let ticks = to - self.at;
+        let elapsed = i64::try_from(ticks).unwrap_or(0);
+        self.at = to;
+        if clock_held {
+            self.next_step = self.next_step.saturating_add(ticks);
+        }
+        self.connected |= stems.dac_enabled != 0;
+        for (area, frame) in self
+            .areas
+            .iter_mut()
+            .zip(stems.channels.into_iter().chain([stems.vin]))
+        {
+            for ((side, level), volume) in area.iter_mut().zip(frame).zip(stems.volumes) {
+                *side += i64::from(level) * i64::from(volume) * elapsed;
+            }
+        }
+    }
+
+    pub(super) fn sample(&mut self) -> [i16; 2] {
+        let elapsed = i64::try_from(self.at - self.boundary).unwrap_or(1);
+        let areas = core::mem::take(&mut self.areas);
+        self.index += 1;
+        self.boundary = self.at;
+        let remainder = (u32::from(self.remainder) + Self::GRID_NUMERATOR) % Self::GRID_DENOMINATOR;
+        self.remainder = u16::try_from(remainder).unwrap_or(0);
+        if !core::mem::take(&mut self.connected) {
+            return [0; 2];
+        }
+        core::array::from_fn(|side| {
+            let area: i64 = areas.iter().map(|stem| stem[side]).sum();
+            let input = round_div(area * Self::GAIN * Self::FRACTION, elapsed);
+            let filtered = input - self.charge[side];
+            self.charge[side] = input - round_div(filtered * Self::POLE, Self::POLE_SCALE);
+            let pcm = round_div(filtered, Self::FRACTION);
+            i16::try_from(pcm).unwrap_or(if pcm < 0 { i16::MIN } else { i16::MAX })
+        })
+    }
+
+    fn valid(&self) -> bool {
+        let start = top_audio::grid_tick(self.index, GbTimebase::TICKS_PER_SECOND);
+        let remainder = u128::from(self.index) * u128::from(Self::GRID_NUMERATOR)
+            % u128::from(Self::GRID_DENOMINATOR);
+        if self.boundary != start || u128::from(self.remainder) != remainder {
+            return false;
+        }
+        let limit = (4 * Self::MAX_STEM * Self::GAIN * Self::FRACTION).unsigned_abs();
+        let Some(elapsed) = self.at.checked_sub(start) else {
+            return false;
+        };
+        self.at < GbTimebase::HORIZON
+            && self.at <= self.next_pcm_tick()
+            && self
+                .next_step
+                .checked_sub(self.at)
+                .is_some_and(|distance| distance <= 8)
+            && (elapsed != 0 || !self.connected)
+            && self.areas[4] == [0; 2]
+            && self.areas.iter().flatten().all(|area| {
+                area.unsigned_abs() <= Self::MAX_STEM.unsigned_abs() * elapsed
+                    && (self.connected || *area == 0)
+            })
+            && self
+                .charge
+                .iter()
+                .all(|charge| charge.unsigned_abs() <= limit)
+    }
+}
+
+fn round_div(value: i64, divisor: i64) -> i64 {
+    (value + divisor / 2).div_euclid(divisor)
+}
+
 /// Complete scalar snapshot of a standalone Game Boy machine (ADR-0025 §6).
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 pub struct GbScalars {
@@ -99,6 +227,10 @@ pub struct GbScalars {
     pub dma: GbDmaState,
     #[id(8)]
     pub cart: GbCartScalars,
+    #[id(9)]
+    pub apu: Apu,
+    #[id(10)]
+    pub mixer: GbMixer,
 }
 
 impl Machine {
@@ -113,6 +245,8 @@ impl Machine {
             serial: self.serial,
             dma: self.dma,
             cart: self.cart.scalars(),
+            apu: self.apu,
+            mixer: self.mixer,
         }
     }
 
@@ -175,6 +309,8 @@ impl Stateful for Machine {
         self.serial = src.serial;
         self.dma = src.dma;
         self.cart.restore(&src.cart);
+        self.apu.load_scalars(&src.apu);
+        self.mixer = src.mixer;
     }
 
     fn describe_instances<W: Put>(w: &mut W) {
@@ -186,6 +322,8 @@ impl Stateful for Machine {
         describe::<GbSerialState, _>(w, SIO_PATH, SIO_CHUNK);
         describe::<GbDmaState, _>(w, DMA_PATH, DMA_CHUNK);
         describe::<GbCartScalars, _>(w, CART_PATH, CART_CHUNK);
+        top_state::describe_instance::<Apu, _>(APU_PATH, w);
+        describe::<GbMixer, _>(w, MIXER_PATH, MIXER_CHUNK);
     }
 
     fn scalar_instances<F: FnMut([u8; 4], [u8; 4], u64)>(s: &GbScalars, mut f: F) {
@@ -197,6 +335,8 @@ impl Stateful for Machine {
         hash(&mut f, SIO_PATH, SIO_CHUNK, &s.serial);
         hash(&mut f, DMA_PATH, DMA_CHUNK, &s.dma);
         hash(&mut f, CART_PATH, CART_CHUNK, &s.cart);
+        hash(&mut f, APU_PATH, Apu::CHUNK, &s.apu);
+        hash(&mut f, MIXER_PATH, MIXER_CHUNK, &s.mixer);
     }
 
     fn validate(s: &GbScalars, params: &GbParameters) -> Result<(), StateError> {
@@ -208,6 +348,15 @@ impl Stateful for Machine {
         GbDmaState::validate(&s.dma, &())?;
         GbCartScalars::validate(&s.cart, &params.cart.mapper)?;
         s.board.validate_board(params.profile)?;
+        Apu::validate(&s.apu, &apu_variant(params.profile))?;
+        let tap = apu_div_level(s.timer.div_counter, s.board.double_speed);
+        if !s.mixer.valid()
+            || !s
+                .apu
+                .host_signals_match(tap, s.board.double_speed, s.timer.stopped)
+        {
+            return Err(StateError::InvalidScalar);
+        }
 
         if matches!(params.boot_class, BootClass::DeterministicHandover) && s.board.boot_overlay {
             return Err(StateError::InvalidScalar);
@@ -227,7 +376,8 @@ impl Stateful for Machine {
             return Err(StateError::InvalidScalar);
         }
         let at = cut.edge;
-        if s.board.frame_start > at
+        if s.mixer.at != at
+            || s.board.frame_start > at
             || at > s.board.frame_deadline
             || s.board.events[0].at.is_some_and(|tick| tick < at)
             || s.board.lcd_off_at.is_some_and(|off_at| off_at > at)
@@ -309,7 +459,9 @@ impl FileMachine for Machine {
         visit(v, JOY_PATH, JOY_CHUNK, &mut s.joypad)?;
         visit(v, SIO_PATH, SIO_CHUNK, &mut s.serial)?;
         visit(v, DMA_PATH, DMA_CHUNK, &mut s.dma)?;
-        visit(v, CART_PATH, CART_CHUNK, &mut s.cart)
+        visit(v, CART_PATH, CART_CHUNK, &mut s.cart)?;
+        visit(v, APU_PATH, Apu::CHUNK, &mut s.apu)?;
+        visit(v, MIXER_PATH, MIXER_CHUNK, &mut s.mixer)
     }
 }
 
