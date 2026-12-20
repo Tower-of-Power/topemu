@@ -167,6 +167,7 @@ impl Dma {
             && matches!(self.speed, 6 | 8 | 12)
             && self.clocks <= 12
             && (matches!(self.phase, Phase::Idle | Phase::Halt) == (self.clocks == 0))
+            && (self.phase != Phase::Halt || (self.hdma.pending.is_none() && self.mask == 0))
             && (self.mask != 0
                 || !matches!(
                     self.phase,

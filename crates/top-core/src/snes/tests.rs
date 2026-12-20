@@ -639,7 +639,7 @@ fn channel_setup(m: &mut Machine, ch: u16, mode: u8, b: u8, table: u32, count: u
     let [low, high, bank, _] = table.to_le_bytes();
     let [count_lo, count_hi] = count.to_le_bytes();
     for (offset, value) in (0..).zip([mode, b, low, high, bank, count_lo, count_hi, 0x7e]) {
-        m.write(0x4300 | (ch << 4) | offset, value, 0, false);
+        m.write(0x4300 | (u32::from(ch) << 4) | offset, value, 0, false);
     }
 }
 
