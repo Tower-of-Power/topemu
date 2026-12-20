@@ -23,3 +23,5 @@
 54415544 1 17e8ffe57231fdf9
 # 3DO MADAM CEL1 engine — unpacked uncoded CELs with timing (ADR-0026, #614)
 4d414441 5 70e29da952b15a42
+# 3DO MADAM CEL2 engine — coded and packed CELs, PLUT, all bpp (ADR-0026, #627)
+4d414441 6 cb700d4bd8610c5f
