@@ -3343,6 +3343,11 @@ dependencies = [
 [[package]]
 name = "top-dspp"
 version = "0.1.0"
+dependencies = [
+ "top-bus",
+ "top-state",
+ "top-time",
+]
 
 [[package]]
 name = "top-gb-apu"
