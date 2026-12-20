@@ -402,3 +402,116 @@
 //! 8. TopEmu cc65 toolchain and bootstrap documentation:
 //!    `docs/tools/CC65-LYNX.md`, `docs/tools/LYNX-ORACLE.md`, and
 //!    `testroms/lynx/README.md`.
+
+use alloc::boxed::Box;
+use top_mikey::CartPins;
+use top_state::Pod;
+
+pub(super) const CHUNK: [u8; 4] = *b"LXCT";
+
+/// The fixed-geometry CORE1 cartridge boundary.
+pub(super) struct Cart {
+    payload: Box<[u8]>,
+    pages: [u16; 2],
+    pub(super) counter: Counter,
+}
+
+#[derive(Clone, Copy, Pod)]
+pub(super) struct Counter {
+    #[id(1)]
+    block: u8,
+    #[id(2)]
+    offset: u16,
+    #[id(3)]
+    strobe: bool,
+    #[id(4)]
+    audin: bool,
+}
+
+impl Counter {
+    pub(super) const COLD: Self = Self {
+        block: 0,
+        offset: 0,
+        strobe: false,
+        audin: true,
+    };
+
+    pub(super) fn valid(self, pins: CartPins) -> bool {
+        self.strobe == pins.strobe
+            && self.offset < 2048
+            && (!self.strobe || self.offset == 0)
+            && self.audin == pins.audin.unwrap_or(true)
+    }
+}
+
+impl Cart {
+    pub(super) fn parse(image: &[u8]) -> Option<Self> {
+        let (payload, pages) = if image.starts_with(b"LYNX") {
+            let header = image.get(..64)?;
+            if header[8..10] != [1, 0] {
+                return None;
+            }
+            (
+                &image[64..],
+                [
+                    u16::from_le_bytes([header[4], header[5]]),
+                    u16::from_le_bytes([header[6], header[7]]),
+                ],
+            )
+        } else {
+            let page = u16::try_from(image.len() / 256).ok()?;
+            (image, [page, 0])
+        };
+        if !matches!(pages[0], 256 | 512 | 1024 | 2048)
+            || !matches!(pages[1], 0 | 256 | 512 | 1024 | 2048)
+            || payload.len() != 256 * (usize::from(pages[0]) + usize::from(pages[1]))
+        {
+            return None;
+        }
+        Some(Self {
+            payload: payload.into(),
+            pages,
+            counter: Counter::COLD,
+        })
+    }
+
+    pub(super) fn identity(&self) -> ([u16; 2], &[u8]) {
+        (self.pages, &self.payload)
+    }
+
+    pub(super) fn pins(&mut self, pins: CartPins) {
+        if pins.strobe {
+            self.counter.offset = 0;
+            if !self.counter.strobe {
+                self.counter.block = (self.counter.block << 1) | u8::from(pins.serial_data);
+            }
+        }
+        self.counter.strobe = pins.strobe;
+        self.counter.audin = pins.audin.unwrap_or(true);
+    }
+
+    pub(super) fn peek(&self, bank: u8) -> u8 {
+        let page = self.pages[usize::from(bank)];
+        if page == 0 {
+            return 0xff;
+        }
+        let base = if bank == 0 {
+            0
+        } else {
+            256 * usize::from(self.pages[0])
+        };
+        let within_page = usize::from(self.counter.offset & (page - 1));
+        self.payload[base + usize::from(self.counter.block) * usize::from(page) + within_page]
+    }
+
+    pub(super) fn access(&mut self, bank: u8, access: top_suzy::CartAccess) -> u8 {
+        let data = match access {
+            top_suzy::CartAccess::Read => self.peek(bank),
+            top_suzy::CartAccess::Write(_) => 0xff,
+        };
+        if !self.counter.strobe {
+            self.counter.offset = (self.counter.offset + 1) & 2047;
+        }
+        data
+    }
+}

@@ -3282,6 +3282,7 @@ dependencies = [
  "top-m68000",
  "top-m92",
  "top-md",
+ "top-mikey",
  "top-mmi-synth",
  "top-music",
  "top-neogeo",
@@ -3295,6 +3296,7 @@ dependencies = [
  "top-sms",
  "top-sound-rig",
  "top-state",
+ "top-suzy",
  "top-svp",
  "top-tia",
  "top-time",
@@ -3460,6 +3462,9 @@ dependencies = [
 [[package]]
 name = "top-mikey"
 version = "0.1.0"
+dependencies = [
+ "top-state",
+]
 
 [[package]]
 name = "top-mmi-synth"
@@ -3654,6 +3659,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-sdsp"
+version = "0.1.0"
+
+[[package]]
 name = "top-session"
 version = "0.1.0"
 dependencies = [
@@ -3728,6 +3737,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-spc700"
+version = "0.1.0"
+
+[[package]]
+name = "top-sppu"
+version = "0.1.0"
+
+[[package]]
 name = "top-state"
 version = "0.1.0"
 dependencies = [
@@ -3747,6 +3764,9 @@ dependencies = [
 [[package]]
 name = "top-suzy"
 version = "0.1.0"
+dependencies = [
+ "top-state",
+]
 
 [[package]]
 name = "top-svp"
@@ -3834,6 +3854,10 @@ dependencies = [
  "top-ym2413",
  "top-z80",
 ]
+
+[[package]]
+name = "top-w65c816"
+version = "0.1.0"
 
 [[package]]
 name = "top-ym2413"
