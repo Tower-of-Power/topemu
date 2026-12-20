@@ -57,6 +57,7 @@ top-cheats = { path = "../top-cheats" }
 top-io = { path = "../top-io" }
 top-opn2 = { path = "../top-opn2" }
 top-opnb = { path = "../top-opnb" }
+top-ppu = { path = "../top-ppu" }
 top-psg = { path = "../top-psg" }
 top-ym2413 = { path = "../top-ym2413" }
 top-sh7604 = { path = "../top-sh7604" }

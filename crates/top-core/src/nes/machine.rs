@@ -11,9 +11,10 @@ use top_6502::{
     Registers, Rp2a03, Rp2a07, Snapshot as CpuSnapshot, Timing, Transfer,
 };
 use top_apu::{Resampler, mix};
-use top_bus::av::AudioSink;
 use top_bus::{
-    Apply, Class, CycleKind, CycleStatus, Event, InputKind, ProbeEvent, Reservation, Size, SourceId,
+    Apply, Class, CycleKind, CycleStatus, Event, InputKind, ProbeEvent, Reservation, Size,
+    SourceId,
+    av::{self, AudioSink},
 };
 use top_state::{MemBlock, MemClass, MemId, Pod, StateError};
 use top_time::Time;
@@ -506,6 +507,12 @@ impl NesMachine {
         }
     }
 
+    /// Canonical `NESV` v1 video metadata for the active/just-completed field.
+    #[must_use]
+    pub const fn video_metadata(&self) -> top_ppu::NesVideoMetadata {
+        self.ppu.video_metadata(self.config.profile.timing())
+    }
+
     /// Side-effect-free read of the 16-bit CPU address space (`$0000–$FFFF`).
     ///
     /// Never clears `$2002` `VBlank`/`w`, never refills `$2007` or increments `v`,
@@ -583,21 +590,34 @@ impl NesMachine {
         from: u64,
         stop_on_frame_cut: bool,
         stop_on_line: Option<u16>,
+        video: &mut impl av::FrameSink,
     ) {
-        self.advance_with_audio(exec, from, stop_on_frame_cut, stop_on_line, &mut ());
+        self.advance_with_av(exec, from, stop_on_frame_cut, stop_on_line, video, &mut ());
     }
 
-    #[allow(
-        clippy::too_many_lines,
-        reason = "The event loop keeps the ordered CPU, PPU, DMA, and audio edges together."
-    )]
     pub(super) fn advance_with_audio<X: Exec>(
         &mut self,
         exec: &mut Execution<'_, X>,
         from: u64,
         stop_on_frame_cut: bool,
         stop_on_line: Option<u16>,
-        output: &mut impl AudioSink,
+        audio: &mut impl AudioSink,
+    ) {
+        self.advance_with_av(exec, from, stop_on_frame_cut, stop_on_line, &mut (), audio);
+    }
+
+    #[allow(
+        clippy::too_many_lines,
+        reason = "The event loop keeps the ordered CPU, PPU, DMA, and audio edges together."
+    )]
+    pub(super) fn advance_with_av<X: Exec>(
+        &mut self,
+        exec: &mut Execution<'_, X>,
+        from: u64,
+        stop_on_frame_cut: bool,
+        stop_on_line: Option<u16>,
+        video: &mut impl av::FrameSink,
+        audio: &mut impl AudioSink,
     ) {
         let timing = self.config.profile.timing();
         let tb = self.config.profile.timebase();
@@ -644,14 +664,18 @@ impl NesMachine {
             // Close samples on the old DAC levels before any APU mutation at this edge.
             let apu_edge = at == effect_at || at == cpu_at;
             if apu_edge {
-                self.mixer.advance(at, timing, output);
+                self.mixer.advance(at, timing, audio);
             }
 
             // Phase 2: PPU dot edge.
             if at == ppu_at {
-                let ev = self
-                    .ppu
-                    .tick_dot_on_bus(timing, &mut self.cart, self.board.m2_cycle);
+                let ev = self.ppu.tick_dot_with_sink(
+                    timing,
+                    at,
+                    &mut self.cart,
+                    self.board.m2_cycle,
+                    video,
+                );
                 self.board.next_ppu_dot_at = ppu_at.saturating_add(ppu_dot_ticks);
                 if ev.frame_cut {
                     self.board.frame_cut_seq = self.board.frame_cut_seq.wrapping_add(1);
@@ -702,7 +726,7 @@ impl NesMachine {
             }
         }
         // A cut can fall anywhere inside a held DAC span or at a sample boundary.
-        self.mixer.advance(exec.stop_at, timing, output);
+        self.mixer.advance(exec.stop_at, timing, audio);
     }
 
     fn pending_receipt_edges(&self, cpu_ticks: u64, phi2_edge: u64) -> (u64, u64) {

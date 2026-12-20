@@ -3315,6 +3315,7 @@ dependencies = [
  "top-ngp",
  "top-opn2",
  "top-opnb",
+ "top-ppu",
  "top-psg",
  "top-riot",
  "top-sh7604",
@@ -3610,6 +3611,11 @@ dependencies = [
 [[package]]
 name = "top-ppu"
 version = "0.1.0"
+dependencies = [
+ "top-bus",
+ "top-state",
+ "top-time",
+]
 
 [[package]]
 name = "top-probe"

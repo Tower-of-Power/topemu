@@ -335,6 +335,178 @@ const INTERACTIVE_APU_CASES: &[(&str, &str)] = &[
     ),
 ];
 
+/// PPU `VBlank` / NMI / odd-frame timing NROM singles wired by `#604`
+/// (`corpus/testroms/nes.sha256`, Blargg `$6000` status protocol).
+const BLARGG_PPU_VBL_NMI_SINGLES: &[BlarggCase] = &[
+    BlarggCase {
+        path: "testroms/nes/nes-test-roms/ppu_vbl_nmi/rom_singles/01-vbl_basics.nes",
+        sha256: "06aea5af4edab4e3141c939cd5ac9936f8758203b25dcaf84ae1a09db49e024a",
+        timeout_frames: 600,
+    },
+    BlarggCase {
+        path: "testroms/nes/nes-test-roms/ppu_vbl_nmi/rom_singles/02-vbl_set_time.nes",
+        sha256: "dd98856130078844e3aa4bd95a9be8ab501ea84c089f1d8ad49a1b20af4b3a80",
+        timeout_frames: 600,
+    },
+    BlarggCase {
+        path: "testroms/nes/nes-test-roms/ppu_vbl_nmi/rom_singles/03-vbl_clear_time.nes",
+        sha256: "787fdaa4dd6c5b6df5f4308fb6d55b57e2c2f69bd5ecdf8ad5c69735db4fcc72",
+        timeout_frames: 600,
+    },
+    BlarggCase {
+        path: "testroms/nes/nes-test-roms/ppu_vbl_nmi/rom_singles/04-nmi_control.nes",
+        sha256: "84722c75b896c47c8642f83220230fe14f0a31e55e26ecb83c400e6a26d91b32",
+        timeout_frames: 600,
+    },
+    BlarggCase {
+        path: "testroms/nes/nes-test-roms/ppu_vbl_nmi/rom_singles/05-nmi_timing.nes",
+        sha256: "72e515d689d7404ae5779b8c9c4c7b3563a755a94bd44864516f1b03df044482",
+        timeout_frames: 600,
+    },
+    BlarggCase {
+        path: "testroms/nes/nes-test-roms/ppu_vbl_nmi/rom_singles/06-suppression.nes",
+        sha256: "811dd5997bbf48c2e5687ab06845f17ea76b2be472786596c334137582cc72aa",
+        timeout_frames: 600,
+    },
+    BlarggCase {
+        path: "testroms/nes/nes-test-roms/ppu_vbl_nmi/rom_singles/07-nmi_on_timing.nes",
+        sha256: "1ed154363660b5775b112ae63ce9bb4e400ebde2afef4d0ac12fc433efda3702",
+        timeout_frames: 600,
+    },
+    BlarggCase {
+        path: "testroms/nes/nes-test-roms/ppu_vbl_nmi/rom_singles/08-nmi_off_timing.nes",
+        sha256: "1d2a4093091c8e58a7f99d6a3531bbc6346b52cfc59bcb17ca04c1f2376cf2fc",
+        timeout_frames: 600,
+    },
+    BlarggCase {
+        path: "testroms/nes/nes-test-roms/ppu_vbl_nmi/rom_singles/09-even_odd_frames.nes",
+        sha256: "1ac04283021ddd9294cc74ee709c55e20a350dc4815c15a8a93b3654837e858d",
+        timeout_frames: 600,
+    },
+    BlarggCase {
+        path: "testroms/nes/nes-test-roms/ppu_vbl_nmi/rom_singles/10-even_odd_timing.nes",
+        sha256: "7217d2d172ce11ad45c4da40c2f22201cf0eb758bc2cd8dd39d2cf0a7d4ca83e",
+        timeout_frames: 600,
+    },
+];
+
+/// Combined multi-test `ppu_vbl_nmi.nes` ROM wired by `#604`
+/// (`corpus/testroms/nes.sha256`, Blargg `$6000` status protocol; requires MMC1 `#637`).
+const BLARGG_PPU_VBL_NMI_MULTI: &[BlarggCase] = &[BlarggCase {
+    path: "testroms/nes/nes-test-roms/ppu_vbl_nmi/ppu_vbl_nmi.nes",
+    sha256: "8dbab1be785585c399cf055ef02147b788ab75fd80e81cf9568a2feafc03fb7d",
+    timeout_frames: 2_400,
+}];
+
+/// PPU I/O open-bus decay and `$2007` read-buffer / palette-refill suites wired by `#604`
+/// (`corpus/testroms/nes.sha256`, Blargg `$6000` status protocol).
+const BLARGG_PPU_BUS_AND_BUFFER_CASES: &[BlarggCase] = &[
+    BlarggCase {
+        path: "testroms/nes/nes-test-roms/ppu_open_bus/ppu_open_bus.nes",
+        sha256: "d4208a3ff6340532dd0fced7f9d408d5b6585853a0ddc9c1f64ee1722ef08e67",
+        timeout_frames: 900,
+    },
+    BlarggCase {
+        path: "testroms/nes/nes-test-roms/ppu_read_buffer/test_ppu_read_buffer.nes",
+        sha256: "230a52fc557c098eba163801d1b6bbf9f57fe8c5ff79a3f968c804dedb1290ba",
+        timeout_frames: 1_200,
+    },
+];
+
+/// Blargg 2005 sprite-zero hit suite wired by `#604` (`corpus/testroms/nes.sha256`).
+///
+/// Uses Blargg's 2005 nametable + `$00F8` result protocol (`$00F8 == $01` and
+/// ASCII `"PASSED"` rendered into nametable `$2000..$23C0`; `$02..` / `"FAILED"` on error).
+const BLARGG_SPRITE_HIT_2005_CASES: &[BlarggCase] = &[
+    BlarggCase {
+        path: "testroms/nes/nes-test-roms/sprite_hit_tests_2005.10.05/01.basics.nes",
+        sha256: "51819e8e502bd88fe3b7244198a074dbeef2e848f66c587be04b04f1f0d4bb52",
+        timeout_frames: 600,
+    },
+    BlarggCase {
+        path: "testroms/nes/nes-test-roms/sprite_hit_tests_2005.10.05/02.alignment.nes",
+        sha256: "125bbb3ce1e67370f1f4559c2ad3221e52a3e98880b9789400292b5f3a8b39e6",
+        timeout_frames: 600,
+    },
+    BlarggCase {
+        path: "testroms/nes/nes-test-roms/sprite_hit_tests_2005.10.05/03.corners.nes",
+        sha256: "9dd57776bc6267fe6183c5521d67cbe3fccc6662ae545eb2c419949bf39644d3",
+        timeout_frames: 600,
+    },
+    BlarggCase {
+        path: "testroms/nes/nes-test-roms/sprite_hit_tests_2005.10.05/04.flip.nes",
+        sha256: "5f7142bddb51b7577f93fa22f9f668efebbeea00346d7255089e1863acb9d46a",
+        timeout_frames: 600,
+    },
+    BlarggCase {
+        path: "testroms/nes/nes-test-roms/sprite_hit_tests_2005.10.05/05.left_clip.nes",
+        sha256: "69b329658c17b953f149c2f0de77eb272089df22c815bd2fd3d6f43206791c13",
+        timeout_frames: 600,
+    },
+    BlarggCase {
+        path: "testroms/nes/nes-test-roms/sprite_hit_tests_2005.10.05/06.right_edge.nes",
+        sha256: "8e6653fcb869e06873e29e5e4423122ea72ba0bf38f3ba9e39f471420db759a4",
+        timeout_frames: 600,
+    },
+    BlarggCase {
+        path: "testroms/nes/nes-test-roms/sprite_hit_tests_2005.10.05/07.screen_bottom.nes",
+        sha256: "05849956f80267838c5b6556310266b794078a4300841cbb36339fd141905a0b",
+        timeout_frames: 600,
+    },
+    BlarggCase {
+        path: "testroms/nes/nes-test-roms/sprite_hit_tests_2005.10.05/08.double_height.nes",
+        sha256: "127fd966b6b32d6d88a53c5f59d7e938827783c9ad056091f119be1c4ab21c71",
+        timeout_frames: 600,
+    },
+    BlarggCase {
+        path: "testroms/nes/nes-test-roms/sprite_hit_tests_2005.10.05/09.timing_basics.nes",
+        sha256: "311698c717e50150edd0b5fd0016c41de686463205c20efb5630d6adb90859fd",
+        timeout_frames: 600,
+    },
+    BlarggCase {
+        path: "testroms/nes/nes-test-roms/sprite_hit_tests_2005.10.05/10.timing_order.nes",
+        sha256: "0f36bc07bfe51c416e3cc1a5231053572aa6b15aa60e6d2fd0568be49b6dc2e9",
+        timeout_frames: 600,
+    },
+    BlarggCase {
+        path: "testroms/nes/nes-test-roms/sprite_hit_tests_2005.10.05/11.edge_timing.nes",
+        sha256: "5a7c121f6e76617be88a0a7035c0e402293be5c685c95b97190a8d70835736ab",
+        timeout_frames: 600,
+    },
+];
+
+/// Blargg 2005 sprite-overflow suite wired by `#604` (`corpus/testroms/nes.sha256`).
+///
+/// Uses Blargg's 2005 nametable + `$00F8` result protocol (`$00F8 == $01` and
+/// ASCII `"PASSED"` rendered into nametable `$2000..$23C0`; `$02..` / `"FAILED"` on error).
+const BLARGG_SPRITE_OVERFLOW_CASES: &[BlarggCase] = &[
+    BlarggCase {
+        path: "testroms/nes/nes-test-roms/sprite_overflow_tests/1.Basics.nes",
+        sha256: "1a6782f63ccb3a3dd1aa6a24272036c9c3aa232c2d1ff0b21e872741a3ee4fe2",
+        timeout_frames: 600,
+    },
+    BlarggCase {
+        path: "testroms/nes/nes-test-roms/sprite_overflow_tests/2.Details.nes",
+        sha256: "6405a7ff1042fe7a50d9bfe521e43460a3251799425bd3e1863b29b67e7cd587",
+        timeout_frames: 600,
+    },
+    BlarggCase {
+        path: "testroms/nes/nes-test-roms/sprite_overflow_tests/3.Timing.nes",
+        sha256: "2252ec8fc35932b408f409ef9b6863edf084aa871fc10ad180b0ac4c2468ef8c",
+        timeout_frames: 600,
+    },
+    BlarggCase {
+        path: "testroms/nes/nes-test-roms/sprite_overflow_tests/4.Obscure.nes",
+        sha256: "aebf2199344321465ae0d8dcd81f6c528c7f661f31f1814711365b4e573a8263",
+        timeout_frames: 600,
+    },
+    BlarggCase {
+        path: "testroms/nes/nes-test-roms/sprite_overflow_tests/5.Emulator.nes",
+        sha256: "cf994454219696de82794f0b84f2bd63458444d12a1171c85bba8697ab94acb4",
+        timeout_frames: 600,
+    },
+];
+
 fn corpus_root() -> PathBuf {
     PathBuf::from(std::env::var_os("TOP_CORPUS_DIR").expect("TOP_CORPUS_DIR must be set"))
 }
@@ -599,4 +771,103 @@ fn verify_interactive_apu_suite_media() {
     for &(path, digest) in INTERACTIVE_APU_CASES {
         let _rom = load_verified(path, digest);
     }
+}
+
+fn read_nametable_ascii(sys: &System<Nes>) -> String {
+    let mut out = String::new();
+    for row in 0..30u16 {
+        let mut line = String::new();
+        for col in 0..32u16 {
+            let tile = sys.peek_ppu(0x2000 + row * 32 + col);
+            let ch = if (0x20..=0x7e).contains(&tile) {
+                char::from(tile)
+            } else {
+                ' '
+            };
+            line.push(ch);
+        }
+        let trimmed = line.trim_end();
+        if !trimmed.is_empty() {
+            out.push_str(trimmed);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// Runner for Blargg's 2005 sprite-hit and sprite-overflow ROMs.
+///
+/// These suites predate the `$6000` status protocol: they render printable ASCII
+/// status text (`"PASSED"` or `"FAILED #N"`) directly into nametable `$2000..$23BF`,
+/// store the numeric result code at zero-page `$00F8` (`$01` = pass, `$02+` = fail),
+/// and halt in a tight loop.
+fn run_blargg_2005_nametable_suite(cases: &[BlarggCase]) {
+    for case in cases {
+        let rom = load_verified(case.path, case.sha256);
+        let mut config = NesConfig::new(NesConsoleProfile::Nes001);
+        config.nrom_prg_ram = NromPrgRamPolicy::Always8KiB;
+        let mut sys = System::<Nes>::nes_power_on(config, &rom, INSTANCE)
+            .unwrap_or_else(|e| panic!("{}: power_on failed: {e}", case.path));
+        let mut slot = sys.slot();
+
+        let mut now = 0u64;
+        let mut passed = false;
+        let mut failed_code: Option<u8> = None;
+
+        for _ in 0..case.timeout_frames {
+            now += NTSC_FRAME_TICKS;
+            assert_eq!(
+                sys.run_until(&mut Play, Time::nes(now), &mut slot),
+                RunOutcome::Reached(Time::nes(now))
+            );
+
+            let screen = read_nametable_ascii(&sys);
+            let code_f8 = sys.peek_cpu(0x00f8);
+            if screen.contains("PASSED") || code_f8 == 0x01 {
+                passed = true;
+                break;
+            }
+            if screen.contains("FAILED") || code_f8 >= 0x02 {
+                failed_code = Some(code_f8);
+                break;
+            }
+        }
+
+        let screen = read_nametable_ascii(&sys);
+        assert!(
+            passed,
+            "{} failed ($00F8={failed_code:?}):\n{screen}",
+            case.path
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires $TOP_CORPUS_DIR/testroms/nes/nes-test-roms (ppu_vbl_nmi/rom_singles)"]
+fn blargg_ppu_vbl_nmi_singles_pass_via_6000_protocol() {
+    run_blargg_6000_suite(BLARGG_PPU_VBL_NMI_SINGLES);
+}
+
+#[test]
+#[ignore = "requires $TOP_CORPUS_DIR/testroms/nes/nes-test-roms (ppu_vbl_nmi.nes; requires MMC1 #637)"]
+fn blargg_ppu_vbl_nmi_multi_passes_via_6000_protocol() {
+    run_blargg_6000_suite(BLARGG_PPU_VBL_NMI_MULTI);
+}
+
+#[test]
+#[ignore = "requires $TOP_CORPUS_DIR/testroms/nes/nes-test-roms (ppu_open_bus, ppu_read_buffer)"]
+fn blargg_ppu_open_bus_and_read_buffer_pass_via_6000_protocol() {
+    run_blargg_6000_suite(BLARGG_PPU_BUS_AND_BUFFER_CASES);
+}
+
+#[test]
+#[ignore = "requires $TOP_CORPUS_DIR/testroms/nes/nes-test-roms (sprite_hit_tests_2005.10.05)"]
+fn blargg_sprite_hit_2005_suites_pass_via_nametable_protocol() {
+    run_blargg_2005_nametable_suite(BLARGG_SPRITE_HIT_2005_CASES);
+}
+
+#[test]
+#[ignore = "requires $TOP_CORPUS_DIR/testroms/nes/nes-test-roms (sprite_overflow_tests)"]
+fn blargg_sprite_overflow_suites_pass_via_nametable_protocol() {
+    run_blargg_2005_nametable_suite(BLARGG_SPRITE_OVERFLOW_CASES);
 }
