@@ -20,6 +20,9 @@ import json
 from pathlib import Path
 import sys
 
+if len(sys.argv) != 3:
+    raise SystemExit("usage: decode <file> <sha256>")
+
 file = Path(sys.argv[1])
 raw = file.read_bytes()
 if sha256(raw).hexdigest() != sys.argv[2]:

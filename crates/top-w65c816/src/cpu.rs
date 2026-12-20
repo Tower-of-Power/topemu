@@ -207,6 +207,11 @@ impl Cpu {
     /// until completed. A dormant or reset-held CPU can return `None`; poll
     /// again when a control input changes. Internal cycles retain the last
     /// bus address for tracing, with neither address-valid pin asserted.
+    ///
+    /// # Panics
+    ///
+    /// Never panics by construction; the transfer queue index is bounded by
+    /// the decoded instruction and interrupt sequences.
     #[must_use]
     pub fn propose_cycle(&mut self, lines: InterruptLines) -> Option<CycleProposal> {
         if let Some(proposal) = self.proposal {
@@ -231,6 +236,12 @@ impl Cpu {
     /// Present ABORT before proposing a write to suppress it. An input seen
     /// on completion can prevent CPU commit and later writes; any transfer
     /// the board has already applied remains externally visible.
+    ///
+    /// # Panics
+    ///
+    /// Never panics by construction; the transfer queue index is bounded by
+    /// the decoded instruction and interrupt sequences.
+    #[must_use]
     pub fn complete_cycle(&mut self, completion: CycleCompletion) -> bool {
         let Some(proposal) = self.proposal.take() else {
             return false;
@@ -407,7 +418,8 @@ impl Cpu {
     }
 
     pub(crate) const fn bank(bank: u8, offset: u16) -> u32 {
-        (bank as u32) << 16 | offset as u32
+        let [lo, hi] = offset.to_le_bytes();
+        u32::from_le_bytes([lo, hi, bank, 0])
     }
 
     pub(crate) const fn program_address(&self) -> u32 {
