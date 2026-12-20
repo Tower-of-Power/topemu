@@ -78,6 +78,24 @@ pub const LYNX_APPLY_CPU_CYCLE: u16 = 0x4c28;
 /// - `sampled`: bank index (`0..=3`) for ROM/NVRAM, or `0` for EEPROM.
 pub const LYNX_APPLY_CART_ACCESS: u16 = 0x4c29;
 
+/// Passive guest-diagnostic facts. Only the opted-in Lynx observer consumes these.
+#[doc(hidden)]
+pub mod lynx_guest_trace {
+    pub const RESOURCE: u16 = 0x4c2a;
+    pub const POWER: u8 = 0;
+    pub const SLEEP: u8 = 1;
+    pub const VIDEO_WRITE: u8 = 2;
+    pub const COLLISION_WRITE: u8 = 3;
+    pub const EEPROM: u8 = 4;
+    pub const PUSH_WRAP: u8 = 5;
+    pub const PULL_WRAP: u8 = 6;
+    pub const MATH_READ: u8 = 7;
+    pub const DRAM_READ: u8 = 8;
+    pub const DRAM_FETCH: u8 = 9;
+    pub const DRAM_WRITE: u8 = 10;
+    pub const UART_OVERRUN: u8 = 11;
+}
+
 /// Apply resource and record tags for passive Suzy SCB inspection.
 #[doc(hidden)]
 pub mod lynx_scb_trace {
@@ -160,6 +178,12 @@ pub struct LynxCartDebugView {
 }
 
 impl System<Lynx> {
+    /// Physical DRAM range populated by the direct loader at power-on.
+    #[must_use]
+    pub fn lynx_bll_dram_range(&self) -> core::ops::Range<usize> {
+        self.machine.sys.bus.bll_dram_range()
+    }
+
     /// Side-effect-free 65SC02 CPU registers, hold/sleep status, and IRQ line snapshot.
     #[must_use]
     pub fn lynx_cpu_debug(&self) -> LynxCpuDebugView {

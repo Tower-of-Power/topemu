@@ -172,13 +172,16 @@ pub enum StepUnit {
     },
 }
 
-/// Retained Game Boy guest faults from the current debugger capture.
+/// Retained guest findings from an opt-in debugger capture.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct GbFaultsView {
+pub struct GuestFaultsView {
     pub found: Vec<crate::guest::GuestDiagnostic>,
-    /// Whether initialisation is known for physical WRAM and HRAM.
+    /// Whether the collector can identify unwritten bytes of physical RAM.
     pub ram_armed: bool,
 }
+
+/// Retained Game Boy guest faults from the current debugger capture.
+pub type GbFaultsView = GuestFaultsView;
 
 /// Where a [`StepUnit::Beam`] run ends.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -2248,6 +2251,36 @@ pub trait Probe {
     /// # Errors
     /// Returns the same admission errors as [`Self::gb_faults_view`].
     fn clear_gb_faults(&mut self) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Whether this probe supports Lynx guest faults, and whether collection is active.
+    fn lynx_faults_tracking(&self) -> Option<bool> {
+        None
+    }
+
+    /// Start or stop passive Lynx diagnostics.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` on other probes or `Refused` when debugging is unavailable.
+    fn set_lynx_faults(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// View retained findings from the active Lynx collector.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` on other probes, `Refused` under a claim,
+    /// or `Unavailable` with the detectors off.
+    fn lynx_faults_view(&self) -> Result<GuestFaultsView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Allow each Lynx detector to report again while retaining write history.
+    ///
+    /// # Errors
+    /// Returns the same admission errors as [`Self::lynx_faults_view`].
+    fn clear_lynx_faults(&mut self) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
     }
 

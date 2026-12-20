@@ -1515,6 +1515,10 @@ pub trait Observer {
         _backing: Option<CycleBacking>,
     ) {
     }
+    /// Whether to sample the passive Atari Lynx guest diagnostic stream.
+    fn wants_lynx_guest_facts(&self) -> bool {
+        false
+    }
     /// Whether this observer wants the facts about a bus cycle that no bus signal shows
     /// (`cycle_fact`). Default off, so Play and shipping observers pay nothing.
     const CYCLE_FACTS: bool = false;
