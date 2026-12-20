@@ -2,7 +2,7 @@
 use alloc::vec::Vec;
 use top_host_api::{EventError, HostEventKind, StateContext, StateError, Time};
 
-use super::GbSession;
+use super::{GbPeripheralMovieEntry, GbSession};
 
 /// ADR-0025 logical frame convention used by both GB library labels.
 pub const GB_FRAME_CONVENTION: u8 = 3;
@@ -24,6 +24,8 @@ pub struct GbMovie {
     pub seed: u64,
     pub initial_rtc_events: Vec<HostEventKind>,
     pub entries: Vec<GbMovieEntry>,
+    pub peripheral_entries: Vec<GbPeripheralMovieEntry>,
+    pub(super) next_peripheral_order: u64,
 }
 
 impl GbMovie {
@@ -106,6 +108,8 @@ impl GbSession {
             seed: self.system.gb_seed(),
             initial_rtc_events,
             entries: Vec::new(),
+            peripheral_entries: Vec::new(),
+            next_peripheral_order: 0,
         });
         Ok(())
     }

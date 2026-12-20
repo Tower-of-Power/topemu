@@ -399,6 +399,9 @@ use alloc::{boxed::Box, vec::Vec};
 use top_bus::av::Level;
 use top_cart::gb::{self as resolver, BoardProfile, Image, Options, ResolveError};
 use top_state::{MemBlock, MemClass, MemId, Pod, StateError, Stateful};
+use top_time::Time;
+
+use crate::SubmitError;
 
 pub use mbc3::RtcSnapshot;
 pub use resolver::RtcWarning;
@@ -480,6 +483,7 @@ impl GbCartConfig {
                     && self.rom_banks <= 128
             }
             MapperKind::Tama5 => self.ram_bytes == 32 && self.battery,
+            MapperKind::PocketSonar => self.ram_bytes == 0 && !self.battery,
             MapperKind::WisdomTree | MapperKind::M161 | MapperKind::SachenMmc1 => {
                 self.ram_bytes == 0
             }
@@ -530,6 +534,8 @@ pub struct GbCartScalars {
     mbc7: mbc7::Registers,
     #[id(15)]
     camera: camera::CameraRegs,
+    #[id(16)]
+    sonar: sonar::SonarRegs,
 }
 
 impl GbCartScalars {
@@ -550,6 +556,7 @@ impl GbCartScalars {
             unlicensed: unlicensed::Registers::cold(mapper),
             mbc7: mbc7::Registers::default(),
             camera: camera::CameraRegs::cold(),
+            sonar: sonar::SonarRegs::cold(),
         }
     }
 
@@ -611,6 +618,10 @@ impl GbCartScalars {
             self.camera.valid()
         } else {
             self.camera == cold.camera
+        }) && (if expected == MapperKind::PocketSonar {
+            self.sonar.valid()
+        } else {
+            self.sonar == cold.sonar
         }) && self.unlicensed.valid(expected)
     }
 }
@@ -666,6 +677,24 @@ pub trait CartInspect {
     fn rumble_active(&self) -> Option<bool> {
         None
     }
+
+    /// Read-only Pocket Sonar state when a Pocket Sonar cartridge is mounted.
+    fn sonar_inspect(&self) -> Option<CartSonarInspect> {
+        None
+    }
+}
+
+/// Read-only Pocket Sonar cartridge state for inspection tools.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CartSonarInspect {
+    pub rom_bank: u8,
+    pub sonar_mode: bool,
+    pub ping_high: bool,
+    pub sample_latch: u8,
+    pub current_len: u16,
+    pub active_len: u16,
+    pub active_cursor: u16,
+    pub pending_events: u8,
 }
 
 /// Read-only cartridge RTC state across supported Game Boy clock chips.
@@ -751,6 +780,7 @@ pub struct CartFeatures {
     pub flash_bytes: usize,
     pub infrared: bool,
     pub speaker: bool,
+    pub sonar: bool,
 }
 
 /// Detached save payload and its writer confirmation token.
@@ -965,6 +995,8 @@ impl GbCart {
         self.scalars.mbc7.tilt = previous.mbc7.tilt;
         self.scalars.camera = previous.camera;
         self.scalars.camera.reset();
+        self.scalars.sonar = previous.sonar;
+        self.scalars.sonar.reset();
         if !self.config.battery
             && let Some(ram) = &mut self.ram
         {
@@ -1324,6 +1356,50 @@ impl GbCart {
         }
     }
 
+    /// Admit a timestamped `0..=256`-byte Pocket Sonar water-column profile event.
+    ///
+    /// # Errors
+    /// Rejects non-sonar cartridges, foreign/terminal/past timestamps, payloads
+    /// longer than 256 bytes, and full queues atomically.
+    pub fn submit_sonar_profile(
+        &mut self,
+        at: Time,
+        cut: Time,
+        samples: &[u8],
+    ) -> Result<(), SubmitError> {
+        if self.config.mapper != MapperKind::PocketSonar {
+            return Err(SubmitError::Invalid);
+        }
+        self.scalars.sonar.submit_profile(at, cut, samples)
+    }
+
+    /// Earliest scheduled Pocket Sonar profile update tick, if any.
+    #[must_use]
+    pub const fn next_sonar_event_at(&self) -> Option<u64> {
+        if matches!(self.config.mapper, MapperKind::PocketSonar) {
+            self.scalars.sonar.next_event_at()
+        } else {
+            None
+        }
+    }
+
+    /// Apply all Pocket Sonar profile updates due at `at` before that tick's cartridge strobe.
+    pub fn apply_sonar_events(&mut self, at: u64) {
+        if self.config.mapper == MapperKind::PocketSonar {
+            self.scalars.sonar.apply_due_events(at);
+        }
+    }
+
+    /// Read-only view of Pocket Sonar register and profile state, when mounted.
+    #[must_use]
+    pub const fn sonar_regs(&self) -> Option<&sonar::SonarRegs> {
+        if matches!(self.config.mapper, MapperKind::PocketSonar) {
+            Some(&self.scalars.sonar)
+        } else {
+            None
+        }
+    }
+
     /// Whether a Pocket Camera capture is currently active (`CAPTURE` bit 0 == `1`).
     #[must_use]
     pub const fn camera_capturing(&self) -> bool {
@@ -1422,6 +1498,7 @@ impl GbCart {
             }
             MapperKind::Mbc5 | MapperKind::Mbc5Rumble => self.scalars.mbc5.rom_bank,
             MapperKind::Camera => u16::from(self.scalars.camera.rom_bank),
+            MapperKind::PocketSonar => u16::from(self.scalars.sonar.rom_bank),
             _ => 0,
         }
     }
@@ -1544,6 +1621,7 @@ impl GbCart {
                 }
             }
             MapperKind::Camera => self.scalars.camera.write_rom(addr, value),
+            MapperKind::PocketSonar => self.scalars.sonar.write_rom(addr, value),
             mapper if mapper.is_unlicensed_tier2() => {
                 self.scalars
                     .unlicensed
@@ -1630,6 +1708,7 @@ impl GbCart {
                     return Some(value);
                 }
             }
+            MapperKind::PocketSonar => return Some(self.scalars.sonar.peek_sample()),
             _ => {}
         }
         if let Some(register) = self.rtc_register(addr) {
@@ -1641,6 +1720,20 @@ impl GbCart {
         } else {
             byte
         })
+    }
+
+    /// Perform a live bus read from `$A000–$BFFF`, advancing read-paced cartridge
+    /// devices such as Pocket Sonar while returning `None` when undriven.
+    pub fn read_ram_bus_driven(&mut self, addr: u16) -> Option<u8> {
+        if self.config.mapper == MapperKind::PocketSonar && (0xa000..=0xbfff).contains(&addr) {
+            return Some(self.scalars.sonar.read_sample());
+        }
+        self.read_ram_driven(addr)
+    }
+
+    /// Perform a live bus read from `$A000–$BFFF`, returning `open_bus` when undriven.
+    pub fn read_ram_bus(&mut self, addr: u16, open_bus: u8) -> u8 {
+        self.read_ram_bus_driven(addr).unwrap_or(open_bus)
     }
 
     #[must_use]
@@ -1680,6 +1773,7 @@ impl GbCart {
                 }
                 None
             }
+            MapperKind::PocketSonar => return,
             _ => None,
         };
         if let Some(changed) = changed {
@@ -1809,6 +1903,7 @@ impl CartInspect for GbCart {
             },
             infrared: matches!(self.config.mapper, MapperKind::Huc1 | MapperKind::Huc3),
             speaker: self.config.mapper == MapperKind::Huc3,
+            sonar: self.config.mapper == MapperKind::PocketSonar,
         }
     }
 
@@ -1929,6 +2024,19 @@ impl CartInspect for GbCart {
                 self.rumble_level(0),
                 Some(Level::Rumble { strength, .. }) if strength != 0
             )
+        })
+    }
+
+    fn sonar_inspect(&self) -> Option<CartSonarInspect> {
+        (self.config.mapper == MapperKind::PocketSonar).then_some(CartSonarInspect {
+            rom_bank: self.scalars.sonar.rom_bank,
+            sonar_mode: self.scalars.sonar.sonar_mode,
+            ping_high: self.scalars.sonar.ping_high,
+            sample_latch: self.scalars.sonar.sample_latch,
+            current_len: self.scalars.sonar.current_len,
+            active_len: self.scalars.sonar.active_len,
+            active_cursor: self.scalars.sonar.active_cursor,
+            pending_events: self.scalars.sonar.event_len,
         })
     }
 }
