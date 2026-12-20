@@ -363,6 +363,7 @@ fn entry_bytes(entry: &TranscriptEntry) -> u64 {
 pub(crate) struct GbDebugger {
     gates: GbDebugGates,
     pub(crate) observer: GbSharedObserver,
+    pub(crate) apu: super::gb_apu::ApuMonitor,
     rules: BTreeMap<RuleId, StoredRule>,
     hits: VecDeque<RuleHit>,
     step: Option<ActiveStep>,
@@ -386,6 +387,7 @@ impl GbDebugger {
         Self {
             gates: GbDebugGates::default(),
             observer: GbSharedObserver::new(),
+            apu: super::gb_apu::ApuMonitor::default(),
             rules: BTreeMap::new(),
             hits: VecDeque::new(),
             step: None,
@@ -472,6 +474,7 @@ impl GbDebugger {
     }
 
     pub(crate) fn detach(&mut self) {
+        self.apu = super::gb_apu::ApuMonitor::default();
         self.gates = GbDebugGates::default();
         self.cancel_step();
         self.rules.clear();
@@ -488,6 +491,7 @@ impl GbDebugger {
     }
 
     pub(crate) fn timeline_changed(&mut self) {
+        self.apu.timeline_changed();
         self.cancel_step();
         self.freezes.clear();
         self.observer.invalidate_history();

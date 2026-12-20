@@ -350,6 +350,19 @@ impl SnesAvStage {
         request: DebugRequest<'_>,
         observer: &mut dyn DebugObserver,
     ) -> StopOutcome {
+        self.run_to_with_hooks(sys, target, request, observer, ())
+    }
+
+    /// Advance `sys` toward `target` with host-supplied profiling hooks.
+    #[must_use]
+    pub fn run_to_with_hooks<H: crate::profile::Hooks>(
+        &mut self,
+        sys: &mut System<Snes>,
+        target: Time,
+        request: DebugRequest<'_>,
+        observer: &mut dyn DebugObserver,
+        hooks: H,
+    ) -> StopOutcome {
         let field = match self.field {
             Some(field) => field,
             None => self.begin_field(sys),
@@ -381,7 +394,7 @@ impl SnesAvStage {
                 first_line_origin: &mut first_line_origin,
                 cut_line_origin,
             };
-            sys.run_snes(target, request, &mut stage_obs)
+            sys.run_snes_with_hooks(target, request, &mut stage_obs, hooks)
         };
         self.video_prefix = writer.prefix();
         self.first_line_origin = first_line_origin;
@@ -400,11 +413,23 @@ impl SnesAvStage {
         request: DebugRequest<'_>,
         observer: &mut dyn DebugObserver,
     ) -> StopOutcome {
+        self.run_field_with_hooks(sys, request, observer, ())
+    }
+
+    /// Advance `sys` to the active field's predicted target with profiling hooks.
+    #[must_use]
+    pub fn run_field_with_hooks<H: crate::profile::Hooks>(
+        &mut self,
+        sys: &mut System<Snes>,
+        request: DebugRequest<'_>,
+        observer: &mut dyn DebugObserver,
+        hooks: H,
+    ) -> StopOutcome {
         let target = match self.field {
             Some(field) => field.target,
             None => self.begin_field(sys).target,
         };
-        self.run_to(sys, target, request, observer)
+        self.run_to_with_hooks(sys, target, request, observer, hooks)
     }
 
     /// Finalize the staged A/V arenas into a [`SnesPublishedField`].
@@ -509,6 +534,10 @@ impl DebugObserver for StageObserver<'_, '_> {
 
     fn sa1_cycle(&mut self, at: Time, cycle: super::Sa1Cycle) {
         self.inner.sa1_cycle(at, cycle);
+    }
+
+    fn gsu_execute(&self, pc: u32) -> bool {
+        self.inner.gsu_execute(pc)
     }
 
     fn apu_cycle(&mut self, at: Time, cycle: SpcCycle) {

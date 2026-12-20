@@ -361,7 +361,7 @@ impl Cartridge {
             mapper,
             gsu: match mapper {
                 Mapper::SuperFx { revision, .. } => Some(Attachment::new(revision)),
-                Mapper::LoRom { .. } | Mapper::HiRom | Mapper::ExHiRom => None,
+                Mapper::LoRom { .. } | Mapper::HiRom | Mapper::ExHiRom | Mapper::Sa1 { .. } => None,
             },
             cheats: top_cheats::Patches::new(),
         }

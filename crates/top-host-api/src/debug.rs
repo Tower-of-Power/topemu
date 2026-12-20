@@ -12,6 +12,8 @@ mod a2600;
 mod a2600_events;
 mod a2600_render;
 mod audio;
+mod gb_apu;
+mod gb_ppu;
 mod lspc;
 mod memory_search;
 mod neo_bus;
@@ -25,6 +27,8 @@ pub use a2600::*;
 pub use a2600_events::*;
 pub use a2600_render::*;
 pub use audio::*;
+pub use gb_apu::*;
+pub use gb_ppu::*;
 pub use lspc::*;
 pub use memory_search::*;
 pub use neo_bus::*;
@@ -1401,6 +1405,35 @@ pub trait Probe {
         Err(DebugError::Unsupported)
     }
 
+    /// Whether this probe offers the Game Boy APU viewer.
+    fn gb_apu_supported(&self) -> bool {
+        false
+    }
+
+    /// Read live channel latches and retained oscilloscope samples.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` without a Game Boy APU and `Refused` under integrity.
+    fn gb_apu_view(&self) -> Result<GbApuView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Set the mute/solo mix for host audio.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` without a Game Boy APU and `Refused` under integrity.
+    fn set_gb_apu_mix(&mut self, _mix: GbApuMix) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Enable or disable retained per-channel oscilloscope sampling.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` without a Game Boy APU and `Refused` under integrity.
+    fn set_gb_apu_scope(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
     /// Length of a physical debugger memory view in bytes, when supported.
     fn memory_len(&self, _space: AddressSpace) -> Option<u64> {
         None
@@ -2130,6 +2163,19 @@ pub trait Probe {
     fn clear_ngp_profiler(&mut self) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
     }
+    /// Whether this probe provides the Game Boy PPU viewers.
+    fn gb_ppu_supported(&self) -> bool {
+        false
+    }
+
+    /// Read the Game Boy PPU memory and registers at the current cut.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` on other probes or `Refused` when debugging is unavailable.
+    fn gb_ppu_view(&self) -> Result<GbPpuView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
     /// Whether this probe has the Pocket hardware viewers.
     ///
     /// This is the cheap check the panel list uses. [`Self::ngp_view`] copies the chips.

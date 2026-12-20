@@ -10,6 +10,7 @@ use crate::{
     exec::{
         Composition, Exec, Execution, Resource, ResourceTable, RunFault, TableKind, static_table,
     },
+    profile::Hooks,
 };
 use core::cmp::Ordering;
 use top_bus::av::{
@@ -356,6 +357,7 @@ impl Composition for Snes {
             &mut ExecObserver(exec),
             None,
             None,
+            (),
         );
     }
 
@@ -371,6 +373,7 @@ impl Composition for Snes {
             &mut ExecObserver(exec),
             None,
             None,
+            (),
         );
         Ok(())
     }
@@ -464,13 +467,14 @@ impl Machine {
 
     // The loop groups both exact clock domains and ordered board phases at each shared instant.
     #[allow(clippy::too_many_lines)]
-    fn run(
+    fn run<H: Hooks>(
         &mut self,
         target: Time,
         request: DebugRequest<'_>,
         obs: &mut dyn DebugObserver,
         mut faults: Option<&mut FaultProbe>,
         stop_at_field_end: Option<Time>,
+        hooks: H,
     ) -> (Time, StopReasons, bool) {
         let grid = self.board.clocks();
         let audio = AudioClock::new(self.board);
@@ -560,7 +564,8 @@ impl Machine {
                         }
                     };
                     let tap = wants_echo.then_some(&mut echo as &mut dyn FnMut(u16, u8));
-                    self.apu.tick(&mut self.state.apu_phase, apu_at.edge, tap)
+                    self.apu
+                        .tick(&mut self.state.apu_phase, apu_at.edge, tap, hooks)
                 };
                 forward_faults(&mut faults, obs);
                 if let Some(sample) = sample {
@@ -635,6 +640,7 @@ impl Machine {
                         },
                     },
                     &mut pixels,
+                    hooks,
                 );
                 forward_faults(&mut faults, obs);
                 for &(raster, master, period, code) in &pixels.items[..pixels.len] {
@@ -734,7 +740,19 @@ impl System<Snes> {
         request: DebugRequest<'_>,
         observer: &mut dyn DebugObserver,
     ) -> StopOutcome {
-        self.run_snes_inner(target, request, observer, None, false)
+        self.run_snes_inner(target, request, observer, None, false, ())
+    }
+
+    /// Run to an exact exclusive cut with host-supplied profiling hooks.
+    #[must_use]
+    pub fn run_snes_with_hooks<H: Hooks>(
+        &mut self,
+        target: Time,
+        request: DebugRequest<'_>,
+        observer: &mut dyn DebugObserver,
+        hooks: H,
+    ) -> StopOutcome {
+        self.run_snes_inner(target, request, observer, None, false, hooks)
     }
 
     /// Run to the same exclusive cut with optional physical guest-fault instrumentation.
@@ -746,7 +764,7 @@ impl System<Snes> {
         observer: &mut dyn DebugObserver,
         probe: Option<&mut FaultProbe>,
     ) -> StopOutcome {
-        self.run_snes_inner(target, request, observer, probe, false)
+        self.run_snes_inner(target, request, observer, probe, false, ())
     }
 
     /// Like [Self::run_snes], with an additional exclusive cut at field completion.
@@ -758,7 +776,7 @@ impl System<Snes> {
         request: DebugRequest<'_>,
         observer: &mut dyn DebugObserver,
     ) -> StopOutcome {
-        self.run_snes_inner(target, request, observer, None, true)
+        self.run_snes_inner(target, request, observer, None, true, ())
     }
 
     /// Like [Self::run_snes_to_field_end], with optional physical guest-fault instrumentation.
@@ -770,7 +788,7 @@ impl System<Snes> {
         observer: &mut dyn DebugObserver,
         probe: Option<&mut FaultProbe>,
     ) -> StopOutcome {
-        self.run_snes_inner(target, request, observer, probe, true)
+        self.run_snes_inner(target, request, observer, probe, true, ())
     }
 
     /// Compare live SNES cuts across the two supported clock domains.
@@ -779,13 +797,14 @@ impl System<Snes> {
         self.machine.sys.board.clocks().compare(left, right)
     }
 
-    fn run_snes_inner(
+    fn run_snes_inner<H: Hooks>(
         &mut self,
         target: Time,
         request: DebugRequest<'_>,
         observer: &mut dyn DebugObserver,
         probe: Option<&mut FaultProbe>,
         stop_at_field_end: bool,
+        hooks: H,
     ) -> StopOutcome {
         let from = self.cut();
         let grid = self.machine.sys.board.clocks();
@@ -815,6 +834,7 @@ impl System<Snes> {
             observer,
             probe,
             stop_at_field_end.then_some(from),
+            hooks,
         );
         if cut != from || reasons != StopReasons::default() {
             self.debug_admissions = self.debug_admissions.wrapping_add(1);

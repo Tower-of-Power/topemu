@@ -8,7 +8,7 @@ use top_content::snes::{
     SnesContentError, SnesLoadOptions, SnesLoaderKind, SnesResolvedContent, resolve_snes_bytes,
     resolve_snes_file,
 };
-use top_core::snes::{Board, BootMode, IplRequest, board::PowerOnPolicy};
+pub use top_core::snes::{Board, BootMode, IplRequest, board::PowerOnPolicy};
 use top_session::{SnesBoot, SnesBootError, SnesSession};
 
 /// Parameters for launching a resolved SNES cartridge into a [`SnesSession`].

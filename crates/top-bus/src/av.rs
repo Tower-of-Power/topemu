@@ -130,6 +130,21 @@ pub trait FrameSink {
     /// Canonical PCM from a board that mixes sound in the same pass as its
     /// picture. The default drops it, as a picture-only sink must.
     fn pcm(&mut self, _batch: PcmBatch<'_>) {}
+    /// Opt in to Game Boy APU inspection on the same grid as canonical PCM.
+    fn wants_gb_apu_samples(&self) -> bool {
+        false
+    }
+    fn gb_apu_sample(&mut self, _sample: GbApuSample) {}
+}
+
+/// Game Boy channel signals before the canonical mix and high-pass filter.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct GbApuSample {
+    pub index: u64,
+    pub digital: [u8; 4],
+    /// Integrated, stereo channel contributions in Q16 PCM units.
+    pub input: [[i64; 2]; 4],
+    pub connected: bool,
 }
 
 /// A picture sink paired with a PCM sink, for a board that produces both

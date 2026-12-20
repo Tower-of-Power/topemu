@@ -924,7 +924,10 @@
 #![deny(clippy::float_arithmetic)]
 
 mod channels;
+mod inspect;
 mod regs;
+
+pub use inspect::{ApuInspection, ChannelInspection, EnvelopeInspection, SweepInspection};
 
 use channels::{Envelope, Noise, Pulse, Sweep, Voice, Wave};
 use top_state::{Pod, StateError, Stateful, pod_struct};
