@@ -8,6 +8,7 @@ use top_6502::{
     AccessKind, Cpu, Direction, Lines, M65sc02, M65sc02BitOps, Profile, Proposal, Registers, Timing,
 };
 use top_bus::{CycleKind, CycleStatus, Event, Observer, ProbeEvent, Size};
+use top_cart::lynx::{ResolveError, ResolveOptions, Resolved, resolve};
 use top_mikey::Mikey;
 use top_state::{
     MachineIdentity, MemBlock, MemClass, MemId, Pod, StateError, Synced, file::PowerOn,
@@ -98,11 +99,12 @@ impl LynxBoot {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LynxError {
     MissingBoot,
     BootSize(usize),
     BootHash,
+    Cartridge(ResolveError),
     CartridgeGeometry,
     State(StateError),
 }
@@ -115,7 +117,8 @@ impl fmt::Display for LynxError {
             }
             Self::BootSize(size) => write!(out, "Lynx firmware needs 512 bytes, received {size}"),
             Self::BootHash => out.write_str("Lynx firmware SHA-1 is unknown"),
-            Self::CartridgeGeometry => out.write_str("Invalid fixed-geometry Lynx cartridge"),
+            Self::Cartridge(error) => write!(out, "{error}"),
+            Self::CartridgeGeometry => out.write_str("Lynx cartridge RAM is unavailable"),
             Self::State(error) => write!(out, "Lynx state error: {error:?}"),
         }
     }
@@ -656,18 +659,33 @@ fn run_ticks<P: Profile, X: Exec>(
 }
 
 impl System<Lynx> {
-    /// Power on a standalone model with immutable firmware and a fixed cartridge.
+    /// Resolve a byte buffer and power on a standalone model.
     ///
     /// # Errors
-    /// Refuses unsupported geometry and invalid state layouts.
+    /// Refuses unresolved images, unsupported hardware and invalid state layouts.
     pub fn lynx_power_on(
         config: LynxConfig,
         boot: LynxBoot,
         image: &[u8],
         instance: NonZeroU64,
     ) -> Result<Self, LynxError> {
-        let cart = Cart::parse(image).ok_or(LynxError::CartridgeGeometry)?;
-        let parameters = Parameters::new(config, &boot, &cart);
+        let resolved = resolve(image, ResolveOptions::default()).map_err(LynxError::Cartridge)?;
+        Self::lynx_power_on_resolved(config, boot, &resolved, instance)
+    }
+
+    /// Power on using cartridge metadata already resolved by the caller.
+    /// The caller selects the console model in `config`.
+    ///
+    /// # Errors
+    /// Refuses unsupported hardware and invalid state layouts.
+    pub fn lynx_power_on_resolved(
+        config: LynxConfig,
+        boot: LynxBoot,
+        image: &Resolved<'_>,
+        instance: NonZeroU64,
+    ) -> Result<Self, LynxError> {
+        let cart = Cart::from_resolved(image).ok_or(LynxError::CartridgeGeometry)?;
+        let parameters = Parameters::new(config, &boot, image);
         let identity = MachineIdentity {
             fingerprint: parameters.fingerprint(),
             behaviour_epoch: 1,
