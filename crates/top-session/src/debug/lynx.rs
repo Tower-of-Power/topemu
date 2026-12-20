@@ -29,7 +29,8 @@ use top_core::{
     Apply, CycleKind, Event, Flow, Observer, ProbeEvent, Rewind, RuleMatch, Time,
     lynx::{
         LYNX_APPLY_AUDIO_STEMS, LYNX_APPLY_FIELD_EDGE, LYNX_APPLY_IRQ_WAKE, LYNX_APPLY_LCD_DMA,
-        LYNX_APPLY_SUZY_DONE, LYNX_APPLY_UART_TICK,
+        LYNX_APPLY_MIKEY_TIMER, LYNX_APPLY_PALETTE_WRITE, LYNX_APPLY_SUZY_DONE,
+        LYNX_APPLY_UART_TICK,
     },
 };
 use top_host_api::{
@@ -37,6 +38,8 @@ use top_host_api::{
     RuleTrigger, SourceId, StepUnit, StopDetail, TraceConfig, TraceEntry, TraceLogView,
     TraceRegisters, lynx as api,
 };
+
+use super::lynx_mikey::{HistoryMark, MikeyCollector};
 
 /// Maximum number of retained non-trace events in [`LynxSharedObserver`].
 pub const MAX_OBSERVED_EVENTS: usize = 16_384;
@@ -86,13 +89,16 @@ impl LynxCollectorFlags {
     pub const SUZY_SPRITE: Self = Self(1 << 3);
     /// Mikey audio writes/stem changes and ComLynx UART ticks/register accesses (`#421`, `#426`, `#437`).
     pub const MIKEY_AUDIO_UART: Self = Self(1 << 4);
+    /// Timer clocks and palette changes for the Mikey panels (#421).
+    pub const MIKEY_PANELS: Self = Self(1 << 8);
     /// Every Lynx collector enabled simultaneously.
     pub const ALL: Self = Self(
         Self::CPU_TRACE.0
             | Self::BUS_TRACE.0
             | Self::RASTER_LCD_DMA.0
             | Self::SUZY_SPRITE.0
-            | Self::MIKEY_AUDIO_UART.0,
+            | Self::MIKEY_AUDIO_UART.0
+            | Self::MIKEY_PANELS.0,
     );
 
     #[must_use]
@@ -221,6 +227,7 @@ pub(crate) struct ArmedStep {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct LynxObserverMark {
     pending_events_len: usize,
+    mikey: [HistoryMark; 2],
     pending_trace_len: usize,
     trace_next_seq: u64,
     trace_expected_len: u8,
@@ -249,6 +256,7 @@ pub struct LynxSharedObserver {
     events: VecDeque<LynxObservedEvent>,
     pending_events: Vec<LynxObservedEvent>,
     dropped_events: u64,
+    pub(crate) mikey: MikeyCollector,
     trace_config: Option<TraceConfig>,
     trace: VecDeque<TraceEntry>,
     pending_trace: Vec<TraceEntry>,
@@ -283,6 +291,7 @@ impl LynxSharedObserver {
             events: VecDeque::new(),
             pending_events: Vec::new(),
             dropped_events: 0,
+            mikey: MikeyCollector::default(),
             trace_config: None,
             trace: VecDeque::new(),
             pending_trace: Vec::new(),
@@ -310,7 +319,12 @@ impl LynxSharedObserver {
         self.collectors
     }
 
-    pub const fn set_collectors(&mut self, flags: LynxCollectorFlags) {
+    pub fn set_collectors(&mut self, flags: LynxCollectorFlags) {
+        if self.collectors.contains(LynxCollectorFlags::MIKEY_PANELS)
+            && !flags.contains(LynxCollectorFlags::MIKEY_PANELS)
+        {
+            self.mikey.clear();
+        }
         self.collectors = flags;
     }
 
@@ -332,6 +346,7 @@ impl LynxSharedObserver {
         self.events.clear();
         self.pending_events.clear();
         self.dropped_events = 0;
+        self.mikey.clear();
     }
 
     pub(crate) fn rules(&self) -> &BTreeMap<RuleId, Rule> {
@@ -402,6 +417,7 @@ impl LynxSharedObserver {
 
     /// Commit staged events and trace entries from a retained stoppable pass.
     pub(crate) fn commit_pending(&mut self) {
+        self.mikey.commit();
         for event in self.pending_events.drain(..) {
             if self.events.len() >= MAX_OBSERVED_EVENTS {
                 let _ = self.events.pop_front();
@@ -425,12 +441,14 @@ impl LynxSharedObserver {
 
     /// Discard staged events after a failed pass.
     pub(crate) fn discard_pending(&mut self) {
+        self.mikey.discard();
         self.pending_events.clear();
         self.pending_trace.clear();
     }
 
     /// Reset transient pass state after a load, rewind, or power reset.
     pub(crate) fn on_timeline_change(&mut self) {
+        self.mikey.clear();
         self.clear_step();
         self.last_regs = None;
         self.last_pc = None;
@@ -507,6 +525,7 @@ impl Rewind for LynxSharedObserver {
     fn mark(&mut self) -> Self::Mark {
         LynxObserverMark {
             pending_events_len: self.pending_events.len(),
+            mikey: self.mikey.mark(),
             pending_trace_len: self.pending_trace.len(),
             trace_next_seq: self.trace_next_seq,
             trace_expected_len: self.trace_expected_len,
@@ -519,6 +538,7 @@ impl Rewind for LynxSharedObserver {
 
     fn rewind(&mut self, mark: &Self::Mark) {
         self.pending_events.truncate(mark.pending_events_len);
+        self.mikey.rewind(mark.mikey);
         self.pending_trace.truncate(mark.pending_trace_len);
         self.trace_next_seq = mark.trace_next_seq;
         self.trace_expected_len = mark.trace_expected_len;
@@ -571,6 +591,16 @@ impl Observer for LynxSharedObserver {
 
     fn apply(&mut self, resource: u16, event: &Apply) {
         match resource {
+            LYNX_APPLY_MIKEY_TIMER
+                if self.collectors.contains(LynxCollectorFlags::MIKEY_PANELS) =>
+            {
+                self.mikey.stage_timer(event);
+            }
+            LYNX_APPLY_PALETTE_WRITE
+                if self.collectors.contains(LynxCollectorFlags::MIKEY_PANELS) =>
+            {
+                self.mikey.stage_palette(event);
+            }
             LYNX_APPLY_LCD_DMA => {
                 if matches!(
                     self.step,
