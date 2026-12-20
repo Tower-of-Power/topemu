@@ -1096,3 +1096,4 @@ pub mod loader;
 mod loader_tests;
 #[cfg(any(feature = "board-exceptions", feature = "identify"))]
 pub mod save;
+pub mod tier2;
