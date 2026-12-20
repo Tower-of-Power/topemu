@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 use top_state::Pod;
 
+use crate::lcd::{BusClaim, Lcd, LcdPixel};
+
 const TAPS: [u16; 7] = [1, 17, 56, 120, 120, 376, 897];
 const SELECTOR: u8 = 7;
 const COUNT: u8 = 8;
@@ -84,139 +86,9 @@ pub struct CartPins {
     pub audin: Option<bool>,
 }
 
+/// Mikey timer, IRQ, GPIO, system-control, and refresh state persisted under chunk `MIKY` v1.
 #[derive(Clone, Copy, Pod)]
-#[allow(clippy::struct_excessive_bools)] // Independent LCD timing latches.
-struct Display {
-    #[id(1)]
-    control: u8,
-    #[id(2)]
-    pbkup: u8,
-    #[id(3)]
-    base: u16,
-    #[id(4)]
-    latched: u16,
-    #[id(5)]
-    address: u16,
-    #[id(6)]
-    elapsed: u32,
-    #[id(7)]
-    refresh: u8,
-    #[id(8)]
-    visible: bool,
-    #[id(9)]
-    rest: bool,
-    #[id(10)]
-    released_rest: bool,
-    #[id(11)]
-    blanked: bool,
-    #[id(12)]
-    initial: bool,
-    #[id(13)]
-    group: u8,
-    #[id(14)]
-    half: u8,
-    #[id(15)]
-    pens: [u8; 32],
-    #[id(16)]
-    raster: u8,
-}
-
-impl Display {
-    const COLD: Self = Self {
-        control: 0,
-        pbkup: 0,
-        base: 0,
-        latched: 0,
-        address: 0,
-        elapsed: 0,
-        refresh: 0,
-        visible: false,
-        rest: false,
-        released_rest: false,
-        blanked: false,
-        initial: false,
-        group: 0,
-        half: 0,
-        pens: [0; 32],
-        raster: 0,
-    };
-
-    fn line(&mut self, vertical: Timer, forced_rest: bool, lynx_ii: bool) -> bool {
-        self.elapsed = 0;
-        self.refresh = 0;
-        self.group = 0;
-        let first = vertical.backup.saturating_sub(2).min(102);
-        self.visible = (1..=first).contains(&vertical.count);
-        self.initial = self.visible && vertical.count == first;
-        self.raster = first.saturating_sub(vertical.count);
-        if self.initial {
-            self.address = self.latched | if self.control & 2 != 0 { 3 } else { 0 };
-            self.half = 0;
-        }
-        if vertical.count == 0 {
-            self.rest = true;
-            self.blanked = !lynx_ii && !self.released_rest && forced_rest;
-            self.released_rest = !forced_rest;
-            true
-        } else {
-            if vertical.count == vertical.backup {
-                self.rest = false;
-            } else if vertical.backup.checked_sub(1) == Some(vertical.count) {
-                self.latched = self.base & !3;
-            } else if self.visible && vertical.count == first - 1 {
-                self.rest = true;
-            }
-            false
-        }
-    }
-
-    fn burst(&mut self, mut read: impl FnMut(u16) -> u8) -> u8 {
-        let start = usize::from(self.half) * 16;
-        self.half ^= 1;
-        if self.control & 1 == 0 {
-            self.pens[start..start + 16].fill(0);
-            return 0;
-        }
-        let flip = self.control & 2 != 0;
-        for pair in self.pens[start..start + 16].chunks_exact_mut(2) {
-            let byte = read(self.address);
-            if flip {
-                self.address = self.address.wrapping_sub(1);
-                pair.copy_from_slice(&[byte & 15, byte >> 4]);
-            } else {
-                self.address = self.address.wrapping_add(1);
-                pair.copy_from_slice(&[byte >> 4, byte & 15]);
-            }
-        }
-        28
-    }
-
-    fn bus(&mut self, offset: u32, read: impl FnMut(u16) -> u8) -> u8 {
-        let refresh_due = self.elapsed != 0 && self.refresh == 0;
-        let initial = core::mem::take(&mut self.initial);
-        let regular = self.visible
-            && self.group < 10
-            && self.elapsed >= offset + 12 + 192 * u32::from(self.group);
-        self.group += u8::from(regular);
-        self.elapsed = self.elapsed.wrapping_add(1);
-        self.refresh = self.refresh.wrapping_add(1);
-        if initial || regular {
-            let delay = self.burst(read);
-            if delay != 0 {
-                return delay;
-            }
-        }
-        if refresh_due && (!self.visible || self.control & 1 == 0) {
-            4
-        } else {
-            0
-        }
-    }
-}
-
-/// Mikey's register file and timing continuation at an exclusive master tick.
-#[derive(Clone, Copy, Pod)]
-pub struct Mikey {
+pub struct MikeyState {
     #[id(1)]
     timers: [Timer; 8],
     #[id(2)]
@@ -236,33 +108,79 @@ pub struct Mikey {
     #[id(9)]
     done: bool,
     #[id(10)]
-    display: Display,
+    refresh: u8,
     #[id(11)]
-    green: [u8; 16],
-    #[id(12)]
-    bluered: [u8; 16],
-    #[id(13)]
     lynx_ii: bool,
+}
+
+impl MikeyState {
+    #[must_use]
+    pub fn valid(&self, lynx_ii: bool) -> bool {
+        self.lynx_ii == lynx_ii
+            && self.phase < 1024
+            && self.irq_mask & 16 == 0
+            && self.iodir <= 31
+            && self.iodat <= 31
+            && self.sysctl <= 3
+            && self.timers.iter().enumerate().all(|(slot, timer)| {
+                timer.status < 16
+                    && (slot == 4
+                        || (self.irq_mask & (1 << slot) != 0) == (timer.control & IRQ != 0))
+            })
+    }
+}
+
+/// Mikey's register file and timing continuation at an exclusive master tick.
+#[derive(Clone, Copy)]
+pub struct Mikey {
+    state: MikeyState,
+    lcd: Lcd,
 }
 
 impl Mikey {
     #[must_use]
     pub fn power_on(lynx_ii: bool, seed: u8) -> Self {
         Self {
-            timers: [Timer::COLD; 8],
-            phase: u16::from(seed % 7 + 1),
-            irq_pending: 0,
-            irq_mask: 0,
-            iodir: 0,
-            iodat: 0,
-            sysctl: 2,
-            sleeping: false,
-            done: true,
-            display: Display::COLD,
-            green: [15; 16],
-            bluered: [255; 16],
-            lynx_ii,
+            state: MikeyState {
+                timers: [Timer::COLD; 8],
+                phase: u16::from(seed % 7 + 1),
+                irq_pending: 0,
+                irq_mask: 0,
+                iodir: 0,
+                iodat: 0,
+                sysctl: 2,
+                sleeping: false,
+                done: true,
+                refresh: 0,
+                lynx_ii,
+            },
+            lcd: Lcd::power_on(),
         }
+    }
+
+    #[must_use]
+    pub const fn state(&self) -> MikeyState {
+        self.state
+    }
+
+    #[must_use]
+    pub const fn lcd(&self) -> Lcd {
+        self.lcd
+    }
+
+    #[must_use]
+    pub const fn lcd_ref(&self) -> &Lcd {
+        &self.lcd
+    }
+
+    #[must_use]
+    pub const fn from_parts(state: MikeyState, lcd: Lcd) -> Self {
+        Self { state, lcd }
+    }
+
+    pub const fn restore(&mut self, state: MikeyState, lcd: Lcd) {
+        self.state = state;
+        self.lcd = lcd;
     }
 
     /// Arbitration wait using the phase already advanced for the grant tick.
@@ -273,38 +191,38 @@ impl Mikey {
             0x20..=0x3f => 8 + ((reg - 0x20) >> 3),
             _ => return 0,
         };
-        u64::from(slot.wrapping_sub(self.phase.to_le_bytes()[0]) & 15)
+        u64::from(slot.wrapping_sub(self.state.phase.to_le_bytes()[0]) & 15)
     }
 
     #[must_use]
     pub const fn irq(&self) -> bool {
-        self.irq_pending & self.irq_mask != 0
+        self.state.irq_pending & self.state.irq_mask != 0
     }
 
     #[must_use]
     pub const fn powered(&self) -> bool {
-        self.sysctl & 2 != 0
+        self.state.sysctl & 2 != 0
     }
 
     #[must_use]
     pub const fn sleeping(&self) -> bool {
-        self.sleeping
+        self.state.sleeping
     }
 
     #[must_use]
     pub const fn done_pending(&self) -> bool {
-        self.done
+        self.state.done
     }
 
     pub const fn suzy_done(&mut self) {
-        self.done = true;
-        self.sleeping = false;
+        self.state.done = true;
+        self.state.sleeping = false;
     }
 
     /// Returns true on an IRQ wake that suspends Suzy for the rest of the tick.
     pub const fn wake_irq(&mut self) -> bool {
-        if self.sleeping && self.irq() {
-            self.sleeping = false;
+        if self.state.sleeping && self.irq() {
+            self.state.sleeping = false;
             return true;
         }
         false
@@ -313,10 +231,10 @@ impl Mikey {
     #[must_use]
     pub const fn cart_pins(&self) -> CartPins {
         CartPins {
-            strobe: self.sysctl & 1 != 0,
-            serial_data: self.iodat & 2 != 0,
-            audin: if self.iodir & 16 != 0 {
-                Some(self.iodat & 16 != 0)
+            strobe: self.state.sysctl & 1 != 0,
+            serial_data: self.state.iodat & 2 != 0,
+            audin: if self.state.iodir & 16 != 0 {
+                Some(self.state.iodat & 16 != 0)
             } else {
                 None
             },
@@ -324,7 +242,7 @@ impl Mikey {
     }
 
     const fn forced_rest(&self) -> bool {
-        self.iodir & 8 != 0 && self.iodat & 8 == 0
+        self.state.iodir & 8 != 0 && self.state.iodat & 8 == 0
     }
 
     /// Field prediction uses the same clocks and link service as live execution.
@@ -332,9 +250,9 @@ impl Mikey {
     #[must_use]
     pub fn predict_field(self, limit: u64) -> Option<u64> {
         if !self.powered()
-            || self.timers[0].control & COUNT == 0
-            || self.timers[0].control & SELECTOR == SELECTOR
-            || self.timers[2].control & COUNT == 0
+            || self.state.timers[0].control & COUNT == 0
+            || self.state.timers[0].control & SELECTOR == SELECTOR
+            || self.state.timers[2].control & COUNT == 0
         {
             return None;
         }
@@ -348,22 +266,28 @@ impl Mikey {
     }
 
     fn link(&mut self, slot: usize) {
-        let timer = &mut self.timers[slot];
+        let timer = &mut self.state.timers[slot];
         timer.linked = timer.linked.saturating_add(1);
         timer.status |= IN;
     }
 
     fn clock(&mut self, slot: usize, software: bool, edges: &mut Edges) {
-        if !self.timers[slot].clock(software) {
+        if !self.state.timers[slot].clock(software) {
             return;
         }
         if slot != 4 {
-            self.irq_pending |= 1 << slot;
+            self.state.irq_pending |= 1 << slot;
         }
         match slot {
             0 => {
                 let forced_rest = self.forced_rest();
-                edges.field = self.display.line(self.timers[2], forced_rest, self.lynx_ii);
+                self.state.refresh = 0;
+                edges.field = self.lcd.on_line_start(
+                    self.state.timers[2].backup,
+                    self.state.timers[2].count,
+                    forced_rest,
+                    self.state.lynx_ii,
+                );
                 self.link(2);
             }
             1 | 2 | 3 | 5 => self.link(slot + 2),
@@ -373,21 +297,27 @@ impl Mikey {
         }
     }
 
+    /// Phase 2 of the board's tick: emit one timed pixel on the 12-tick grid.
+    pub fn tick_pixel(&mut self) -> Option<LcdPixel> {
+        let line_ticks = self.line_ticks();
+        self.lcd.tick_pixel(line_ticks)
+    }
+
     /// Phase 3 of the board's tick.
     pub fn tick_timers(&mut self) -> Edges {
         let mut edges = Edges::default();
-        self.phase = (self.phase + 1) & 1023;
+        self.state.phase = (self.state.phase + 1) & 1023;
         for (selector, tap) in (0u8..).zip(TAPS) {
-            if self.phase & ((16 << selector) - 1) == tap {
+            if self.state.phase & ((16 << selector) - 1) == tap {
                 for slot in 0..8 {
-                    if self.timers[slot].control & SELECTOR == selector {
+                    if self.state.timers[slot].control & SELECTOR == selector {
                         self.clock(slot, false, &mut edges);
                     }
                 }
             }
         }
-        let slot = usize::from(self.phase & 15);
-        if let Some(timer) = self.timers.get_mut(slot) {
+        let slot = usize::from(self.state.phase & 15);
+        if let Some(timer) = self.state.timers.get_mut(slot) {
             timer.status &= !(IN | OUT);
             timer.clear_done();
             if timer.linked != 0 {
@@ -401,47 +331,52 @@ impl Mikey {
     }
 
     fn line_ticks(&self) -> u32 {
-        let horizontal = self.timers[0];
+        let horizontal = self.state.timers[0];
         (16 << (horizontal.control & SELECTOR)) * (u32::from(horizontal.backup) + 1)
     }
 
     /// The visible line fragment at this exclusive cut.
     #[must_use]
     pub fn visible_cut(&self) -> Option<(u8, u32, u32)> {
-        let ticks = self.line_ticks();
-        (self.display.visible && self.display.elapsed < ticks).then_some((
-            self.display.raster,
-            self.display.elapsed,
-            ticks,
-        ))
+        self.lcd.visible_cut(self.line_ticks())
     }
 
-    /// Horizontal sync position on the 60-tick P4/H grid.
+    /// Horizontal sync position on the 60-tick `P4/H` grid.
     #[must_use]
     pub fn p4h_tick(&self) -> u32 {
-        8 + (u32::from(self.display.pbkup) + 1) * 60
+        self.lcd.p4h_tick()
     }
 
-    /// Phase 5, returning DRAM occupation in master ticks.
-    pub fn tick_bus(&mut self, read: impl FnMut(u16) -> u8) -> u8 {
-        self.display
-            .bus(self.line_ticks().saturating_sub(1920), read)
+    /// Phase 5, returning DRAM occupation in master ticks and whether it was an
+    /// enabled 28-tick LCD DMA burst.
+    pub fn tick_bus(&mut self, read: impl FnMut(u16) -> u8) -> BusClaim {
+        let refresh_due = self.lcd.elapsed() != 0 && self.state.refresh == 0;
+        self.state.refresh = self.state.refresh.wrapping_add(1);
+        let claim = self.lcd.tick_dma(self.line_ticks(), read);
+        if claim.ticks != 0 {
+            return claim;
+        }
+        if refresh_due && !self.lcd.coalesces_refresh() {
+            BusClaim::REFRESH
+        } else {
+            BusClaim::NONE
+        }
     }
 
     #[must_use]
     pub fn read(&self, reg: u8, noexp: bool, audin: bool) -> u8 {
         match reg {
             0..=0x1f => {
-                let timer = self.timers[usize::from(reg >> 2)];
+                let timer = self.state.timers[usize::from(reg >> 2)];
                 [timer.backup, timer.control, timer.count, timer.status][usize::from(reg & 3)]
             }
             0x20..=0x3f => 0,
-            0x40..=0x50 if !self.lynx_ii => 0xfd,
+            0x40..=0x50 if !self.state.lynx_ii => 0xfd,
             0x40..=0x44 | 0x50 | 0x84..=0x85 | 0x8d => 0,
-            0x80 | 0x81 => self.irq_pending,
+            0x80 | 0x81 => self.state.irq_pending,
             0x86 | 0x87 => 0x80,
             0x88 => {
-                if self.lynx_ii {
+                if self.state.lynx_ii {
                     2
                 } else {
                     1
@@ -449,13 +384,13 @@ impl Mikey {
             }
             0x8b => {
                 let inputs = 1 | (u8::from(noexp) << 2) | (u8::from(audin) << 4);
-                let outputs = self.iodat & if self.display.rest { 31 } else { 23 };
-                (inputs & !self.iodir) | (outputs & self.iodir)
+                let outputs = self.state.iodat & if self.lcd.rest() { 31 } else { 23 };
+                (inputs & !self.state.iodir) | (outputs & self.state.iodir)
             }
             0x8c => 0xa0,
             0x98 => 0xfd,
-            0xa0..=0xaf => self.green[usize::from(reg & 15)],
-            0xb0..=0xbf => self.bluered[usize::from(reg & 15)],
+            0xa0..=0xaf => self.lcd.read_green(reg & 15),
+            0xb0..=0xbf => self.lcd.read_bluered(reg & 15),
             _ => 0xff,
         }
     }
@@ -464,28 +399,30 @@ impl Mikey {
         let mut edges = Edges::default();
         match reg {
             0..=0x1f => self.write_timer(reg, data, &mut edges),
-            0x80 => self.irq_pending &= !data,
-            0x81 => self.irq_pending |= data,
-            0x87 => self.sysctl = data & 3,
-            0x8a => self.iodir = data & 31,
-            0x8b => self.iodat = data & 31,
-            0x90 => self.done = false,
-            0x91 if data == 0 => self.sleeping = suzy_eligible && !self.done && !self.irq(),
-            0x92 => self.display.control = data & 15,
-            0x93 => self.display.pbkup = data,
-            0x94 => self.display.base = (self.display.base & 0xff00) | u16::from(data),
-            0x95 => self.display.base = (self.display.base & 0x00ff) | (u16::from(data) << 8),
-            0xa0..=0xaf => self.green[usize::from(reg & 15)] = data & 15,
-            0xb0..=0xbf => self.bluered[usize::from(reg & 15)] = data,
+            0x80 => self.state.irq_pending &= !data,
+            0x81 => self.state.irq_pending |= data,
+            0x87 => self.state.sysctl = data & 3,
+            0x8a => self.state.iodir = data & 31,
+            0x8b => self.state.iodat = data & 31,
+            0x90 => self.state.done = false,
+            0x91 if data == 0 => {
+                self.state.sleeping = suzy_eligible && !self.state.done && !self.irq();
+            }
+            0x92 => self.lcd.write_control(data),
+            0x93 => self.lcd.write_pbkup(data),
+            0x94 => self.lcd.write_dispadr_lo(data),
+            0x95 => self.lcd.write_dispadr_hi(data),
+            0xa0..=0xaf => self.lcd.write_green(reg & 15, data),
+            0xb0..=0xbf => self.lcd.write_bluered(reg & 15, data),
             _ => {}
         }
-        self.display.released_rest |= !self.forced_rest();
+        self.lcd.note_rest_released(!self.forced_rest());
         edges
     }
 
     fn write_timer(&mut self, reg: u8, data: u8, edges: &mut Edges) {
         let slot = usize::from(reg >> 2);
-        let timer = &mut self.timers[slot];
+        let timer = &mut self.state.timers[slot];
         match reg & 3 {
             0 => timer.backup = data,
             1 => {
@@ -496,7 +433,8 @@ impl Mikey {
                 timer.clear_done();
                 if slot != 4 {
                     let bit = 1 << slot;
-                    self.irq_mask = (self.irq_mask & !bit) | (u8::from(data & IRQ != 0) << slot);
+                    self.state.irq_mask =
+                        (self.state.irq_mask & !bit) | (u8::from(data & IRQ != 0) << slot);
                 }
             }
             2 => timer.count = data,
@@ -504,36 +442,16 @@ impl Mikey {
                 if data & !timer.status & IN != 0 {
                     self.clock(slot, true, edges);
                 }
-                self.timers[slot].status = data & DONE;
+                self.state.timers[slot].status = data & DONE;
             }
         }
     }
 
     #[must_use]
     pub fn valid(&self, lynx_ii: bool) -> bool {
-        self.lynx_ii == lynx_ii
-            && self.phase < 1024
-            && self.irq_mask & 16 == 0
-            && self.iodir <= 31
-            && self.iodat <= 31
-            && self.sysctl <= 3
-            && self.display.control <= 15
-            && self.display.latched & 3 == 0
-            && self.display.refresh == self.display.elapsed.to_le_bytes()[0]
-            && self.display.raster <= 102
-            && self.display.group <= 10
-            && self.display.half <= 1
-            && self
-                .display
-                .pens
-                .iter()
-                .chain(&self.green)
-                .all(|&pen| pen < 16)
-            && self.timers.iter().enumerate().all(|(slot, timer)| {
-                timer.status < 16
-                    && (slot == 4
-                        || (self.irq_mask & (1 << slot) != 0) == (timer.control & IRQ != 0))
-            })
+        self.state.valid(lynx_ii)
+            && self.lcd.valid(lynx_ii)
+            && self.state.refresh == self.lcd.elapsed().to_le_bytes()[0]
     }
 }
 
@@ -580,20 +498,19 @@ mod tests {
         let mut bursts = [0; 11];
         let mut count = 0;
         for tick in 0..2544 {
-            match m.tick_bus(|_| 0x12) {
-                28 => {
-                    bursts[count] = tick;
-                    count += 1;
-                }
-                0 => {}
-                delay => panic!("unexpected bus delay {delay}"),
+            let claim = m.tick_bus(|_| 0x12);
+            if claim == BusClaim::LCD_DMA {
+                bursts[count] = tick;
+                count += 1;
+            } else {
+                assert_eq!(claim, BusClaim::NONE);
             }
         }
         assert_eq!(
             bursts,
             [0, 636, 828, 1020, 1212, 1404, 1596, 1788, 1980, 2172, 2364]
         );
-        assert_eq!(m.display.address, 88);
+        assert_eq!(m.lcd_ref().dma_address(), 88);
         assert_eq!(m.p4h_tick(), 2528);
     }
 }

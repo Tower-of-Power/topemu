@@ -323,10 +323,17 @@ mod board;
 mod debugger;
 mod frame;
 mod state;
+mod video;
 
 pub use board::{Lynx, LynxBoot, LynxConfig, LynxError, LynxInput, LynxModel, Machine};
 pub use frame::{FIELD_MAX, LynxField};
 pub use state::LynxFileTools;
+pub use video::{
+    LYNX_HEIGHT, LYNX_PIXEL_BLANK, LYNX_PIXEL_PERIOD, LYNX_VIDEO_CODES_CAP, LYNX_VIDEO_LINES_CAP,
+    LYNX_VIDEO_SPANS_CAP, LYNX_WIDTH, LynxRetain, LynxVideoArena, lynx_gbr_pixel,
+};
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod video_tests;

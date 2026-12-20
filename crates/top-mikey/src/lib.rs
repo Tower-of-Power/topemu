@@ -1051,5 +1051,11 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
 
+mod lcd;
 mod mikey;
-pub use mikey::{CHUNK, CartPins, Edges, Mikey, VERSION};
+pub use lcd::{
+    ACTIVE_LINE_TICKS, BusClaim, DMA_BURST_OFFSET, DMA_BURST_TICKS, DMA_GROUP_TICKS, DMA_GROUPS,
+    LCD_CHUNK, LCD_HEIGHT, LCD_VERSION, LCD_WIDTH, Lcd, LcdPixel, PBKUP_BASE_TICKS,
+    PBKUP_STEP_TICKS, PIXEL_TICKS, REFRESH_TICKS,
+};
+pub use mikey::{CHUNK, CartPins, Edges, Mikey, MikeyState, VERSION};
