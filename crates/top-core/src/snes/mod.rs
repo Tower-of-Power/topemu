@@ -31,6 +31,7 @@ mod state;
 mod video;
 
 pub mod witness;
+pub use chips::sa1::Sa1Cycle;
 pub use dma::DmaChannel;
 pub use fault_probe::{FaultCell, FaultEvent, FaultProbe};
 
@@ -50,7 +51,7 @@ pub use machine::{BusBeat, Machine, Scalars};
 pub use scheduler::{
     DebugObserver, DebugRequest, DebugStop, Resume, SNES_VIDEO_SOURCE, StopOutcome, StopReasons,
 };
-pub use state::{BootError, SnesStateConfig};
+pub use state::BootError;
 pub use sys::Board;
 pub use top_audio::SnesSample;
 pub use top_bus::av::{PixelCode, Span};

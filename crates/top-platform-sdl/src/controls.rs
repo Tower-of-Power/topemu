@@ -529,6 +529,20 @@ impl Controls {
         self.release_controls(|control| !matches!(control, Control::Gamepad(..)));
     }
 
+    /// Drive the rumble motors on the gamepad at logical `slot`, if open.
+    pub fn set_rumble(&mut self, slot: u8, low: u16, high: u16, duration_ms: u32) {
+        if let Some(Some((_, pad))) = self.slots.get_mut(usize::from(slot)) {
+            let _ = pad.set_rumble(low, high, duration_ms);
+        }
+    }
+
+    /// Silence rumble motors on every open gamepad.
+    pub fn stop_all_rumble(&mut self) {
+        for (_, pad) in self.slots.iter_mut().flatten() {
+            let _ = pad.set_rumble(0, 0, 0);
+        }
+    }
+
     /// The control a pad button is, without pressing it for the game.
     pub fn pad_control(&self, id: JoystickId, button: SdlButton) -> Option<Control> {
         let slot = self.slot(id)?;

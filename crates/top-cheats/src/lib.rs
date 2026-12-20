@@ -64,6 +64,12 @@
 //!   times bank size plus the in-bank offset. The console has no code
 //!   device, so Game Genie and PAR forms are refused, and a ROM patch
 //!   changes the cartridge image the session powers on with.
+//! * Atari Lynx: raw RAM codes use `ADDRESS:VALUE` over physical DRAM and
+//!   write words little-endian. ROM codes use `BANK:PAGE:OFFSET:VALUE` in
+//!   hex, where banks 0 through 3 are RCART0, RCART0 AUDIN, RCART1 and
+//!   RCART1 AUDIN. The session validates the locations against the resolved
+//!   ROM banks before installing the replacements. Game Genie and PAR
+//!   forms are refused.
 //! * Neo Geo Pocket / Pocket Color: a RAM code (`Kind::Ram`, key `ram`) is
 //!   `ADDRESS:VALUE` (an `=` separator is also accepted) with a CPU logical
 //!   address of at most six hex digits and a one- or two-digit byte, or a
@@ -205,6 +211,8 @@ use core::fmt;
 pub enum System {
     MegaDrive,
     MasterSystem,
+    /// Atari Lynx physical DRAM and banked cartridge ROM.
+    Lynx,
     /// Atari 2600. RAM codes are `ADDRESS:VALUE` in CPU address space
     /// (`$0080..=$00FF`, RIOT RAM). ROM codes are `OFFSET:VALUE` into the
     /// cartridge image, so a bank number and an in-bank offset fold into
@@ -378,8 +386,9 @@ pub fn decode(system: System, kind: Kind, code: &str) -> Result<Patch, DecodeErr
             _ => Err(DecodeError::ValueTooWide),
         },
         (System::Atari2600, Kind::Rom) => decode_atari_rom(code),
+        (System::Lynx, Kind::Rom) => decode_lynx_rom(code),
         (
-            System::Atari2600 | System::NeoGeo | System::NeoGeoPocket,
+            System::Atari2600 | System::NeoGeo | System::NeoGeoPocket | System::Lynx,
             Kind::GameGenie | Kind::Par,
         )
         | (_, Kind::Rom) => Err(DecodeError::OutOfRange("the codes this system uses")),
@@ -470,6 +479,7 @@ pub fn validate(system: System, patch: Patch) -> Result<(), DecodeError> {
                     || (0x00A0_0000..=last).contains(&address) && last <= 0x00A0_1FFF
             }
             System::MasterSystem => (0xC000..=last).contains(&address) && last <= 0xFFFF,
+            System::Lynx => u16::try_from(last).is_ok(),
             System::GameBoy => last == address && gb_ram_address(address),
             System::Atari2600 => (0x80..=last).contains(&address) && last <= 0xFF,
             // Canonical 68000 work RAM (64 KiB). Mirrors at $110000..=$1FFFFF,
@@ -518,6 +528,14 @@ pub fn validate(system: System, patch: Patch) -> Result<(), DecodeError> {
             }
             Ok(())
         }
+        (
+            System::Lynx,
+            Patch::RomByte {
+                address,
+                compare: None,
+                ..
+            },
+        ) if address < 4 << 19 => Ok(()),
         (System::Atari2600, Patch::RamWord { .. }) => {
             Err(DecodeError::OutOfRange("the byte-wide RAM"))
         }
@@ -864,6 +882,32 @@ fn decode_atari_rom(code: &str) -> Result<Patch, DecodeError> {
     })
 }
 
+// The address uses a constant stride, independent of the installed bank geometry.
+// Bank order is RCART0, RCART0 AUDIN, RCART1, RCART1 AUDIN.
+fn decode_lynx_rom(code: &str) -> Result<Patch, DecodeError> {
+    let (location, value) = code.rsplit_once(':').ok_or(DecodeError::MissingSeparator)?;
+    let (bank, rest) = location
+        .split_once(':')
+        .ok_or(DecodeError::MissingSeparator)?;
+    let (page, offset) = rest.split_once(':').ok_or(DecodeError::MissingSeparator)?;
+    let bank = parse_hex(hex_text(bank), DecodeError::AddressTooWide)?;
+    let page = parse_hex(hex_text(page), DecodeError::AddressTooWide)?;
+    let offset = parse_hex(hex_text(offset), DecodeError::AddressTooWide)?;
+    if bank >= 4 || page >= 256 || offset >= 2048 {
+        return Err(DecodeError::OutOfRange("Lynx ROM bank/page/offset"));
+    }
+    let value = hex_text(value);
+    if !(1..=2).contains(&value.len()) {
+        return Err(DecodeError::ValueTooWide);
+    }
+    Ok(Patch::RomByte {
+        address: (bank << 19) | (page << 11) | offset,
+        value: u8::try_from(parse_hex(value, DecodeError::ValueTooWide)?)
+            .map_err(|_| DecodeError::ValueTooWide)?,
+        compare: None,
+    })
+}
+
 fn decode_raw(system: System, code: &str) -> Result<Patch, DecodeError> {
     let (address, value) = code
         .split_once([':', '='])
@@ -878,7 +922,7 @@ fn decode_raw(system: System, code: &str) -> Result<Patch, DecodeError> {
             !address_text.is_empty() && address_text.len() <= 6
         }
         System::MasterSystem | System::GameBoy => address_text.len() == 4,
-        System::Atari2600 => !address_text.is_empty() && address_text.len() <= 4,
+        System::Atari2600 | System::Lynx => !address_text.is_empty() && address_text.len() <= 4,
     };
     if !address_ok {
         return Err(
@@ -1028,6 +1072,18 @@ impl Patches {
             .map(|(_, value, _)| *value)
     }
 
+    /// Iterate over the physical ROM locations of a set validated for Lynx.
+    /// Each item carries bank, page, in-page offset and byte, in code order.
+    #[must_use]
+    pub fn lynx_rom_writes(&self) -> impl Iterator<Item = (u8, u8, u16, u8)> + '_ {
+        self.rom_bytes.iter().map(|&(address, value, _)| {
+            let bank = u8::try_from((address >> 19) & 3).unwrap_or(0);
+            let page = u8::try_from((address >> 11) & 255).unwrap_or(0);
+            let offset = u16::try_from(address & 2047).unwrap_or(0);
+            (bank, page, offset, value)
+        })
+    }
+
     /// The RAM writes for one field, in list order.
     #[must_use]
     pub fn ram_writes(&self) -> &[Patch] {
@@ -1066,7 +1122,8 @@ pub fn apply_ram(system: System, patches: &Patches, memory: &mut impl Memory) {
             Patch::RamWord { address, value } => {
                 let bytes = match system {
                     System::MegaDrive | System::NeoGeo => value.to_be_bytes(),
-                    System::MasterSystem
+                    System::Lynx
+                    | System::MasterSystem
                     | System::Atari2600
                     | System::NeoGeoPocket
                     | System::GameBoy

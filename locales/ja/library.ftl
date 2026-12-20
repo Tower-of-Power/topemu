@@ -470,3 +470,8 @@ library-saves-slot = スロット { $number }
 library-cheats-none = 登録されているチートはありません。
 # Context: Game details, Cheats tab, help: where to turn cheats on. View and Cheats are menu names. Room: one line.
 library-cheats-help = チートはプレイ中に「表示」→「チート」で有効にできます。
+
+## Game Boy capability badges.
+
+library-badge-sgb-enhanced = SGB Enhanced
+library-row-sgb-enhanced = スーパーゲームボーイ対応。

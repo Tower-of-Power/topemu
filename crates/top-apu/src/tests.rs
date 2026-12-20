@@ -7,8 +7,9 @@ use top_bus::av::{AudioSink, PcmBatch};
 use top_time::{NesTimebase, NesTimingProfile};
 
 use crate::{
-    ApuStems, DmcDmaAction, DmcDmaKind, NesApu, NesApuRevision, NesOutputFilter, PULSE_LUT,
-    Resampler, mix, mixer::tnd, noise::period, pulse::Pulse,
+    ApuStems, DmcDmaAction, DmcDmaKind, ExpansionAudioRouting, NesApu, NesApuRevision,
+    NesMixerRevision, NesOutputFilter, PULSE_LUT, Resampler, mix, mix_versioned, mixer::tnd,
+    noise::period, pulse::Pulse,
 };
 
 #[test]
@@ -290,4 +291,117 @@ fn digital_restore_resumes_channel_phase_and_pending_dma() {
         assert_eq!(apu.stems(), restored.stems());
     }
     assert_eq!(apu.snapshot().digest(), restored.snapshot().digest());
+}
+
+#[test]
+fn mixer_revision_and_expansion_routing_wire_round_trip() {
+    assert_eq!(NesMixerRevision::CURRENT, NesMixerRevision::V1);
+    assert_eq!(NesMixerRevision::V1.wire_id(), 1);
+    assert_eq!(NesMixerRevision::from_u8(1), Some(NesMixerRevision::V1));
+    assert_eq!(NesMixerRevision::from_u8(0), None);
+    for raw in 2..=u8::MAX {
+        assert_eq!(NesMixerRevision::from_u8(raw), None);
+    }
+
+    let routings = [
+        (0u8, ExpansionAudioRouting::StockNesNone, false),
+        (1u8, ExpansionAudioRouting::StockFamicomLoop, true),
+        (2u8, ExpansionAudioRouting::Nes001ExpAudioMod, true),
+        (3u8, ExpansionAudioRouting::AdapterPassthrough, true),
+    ];
+    for (wire, routing, allowed) in routings {
+        assert_eq!(routing.wire_id(), wire);
+        assert_eq!(ExpansionAudioRouting::from_u8(wire), Some(routing));
+        assert_eq!(routing.allows_expansion_audio(), allowed);
+    }
+    for raw in 4..=u8::MAX {
+        assert_eq!(ExpansionAudioRouting::from_u8(raw), None);
+    }
+}
+
+#[test]
+fn expansion_routing_gates_samples_and_mix_versioned_preserves_bounds() {
+    let silent = ApuStems {
+        pulse1: 0,
+        pulse2: 0,
+        triangle: 0,
+        noise: 0,
+        dmc: 0,
+    };
+    let mid = ApuStems {
+        pulse1: 12,
+        pulse2: 7,
+        triangle: 9,
+        noise: 4,
+        dmc: 64,
+    };
+    let peak = ApuStems {
+        pulse1: 15,
+        pulse2: 15,
+        triangle: 15,
+        noise: 15,
+        dmc: 127,
+    };
+    let active_routings = [
+        ExpansionAudioRouting::StockFamicomLoop,
+        ExpansionAudioRouting::Nes001ExpAudioMod,
+        ExpansionAudioRouting::AdapterPassthrough,
+    ];
+
+    for sample in [i16::MIN, -4096, -1, 0, 1, 4096, i16::MAX] {
+        assert_eq!(
+            ExpansionAudioRouting::StockNesNone.route_expansion(sample),
+            0
+        );
+        for stems in [silent, mid, peak] {
+            assert_eq!(
+                mix_versioned(
+                    NesMixerRevision::V1,
+                    ExpansionAudioRouting::StockNesNone,
+                    stems,
+                    sample,
+                ),
+                mix(stems, 0),
+            );
+        }
+        for routing in active_routings {
+            assert_eq!(routing.route_expansion(sample), sample);
+            for stems in [silent, mid, peak] {
+                assert_eq!(
+                    mix_versioned(NesMixerRevision::V1, routing, stems, sample),
+                    mix(stems, sample),
+                );
+            }
+        }
+    }
+
+    let min_level = mix_versioned(
+        NesMixerRevision::V1,
+        ExpansionAudioRouting::StockFamicomLoop,
+        silent,
+        i16::MIN,
+    );
+    let max_level = mix_versioned(
+        NesMixerRevision::V1,
+        ExpansionAudioRouting::StockFamicomLoop,
+        peak,
+        i16::MAX,
+    );
+    assert_eq!(min_level, -32_768);
+    assert_eq!(max_level, 65_534);
+
+    for timing in [
+        NesTimingProfile::Ntsc,
+        NesTimingProfile::Pal,
+        NesTimingProfile::Dendy,
+    ] {
+        let mut resampler = Resampler::cold();
+        let mut pcm = Pcm::default();
+        resampler.hold(min_level);
+        resampler.advance(1_500, timing, &mut pcm);
+        resampler.hold(max_level);
+        resampler.advance(3_000, timing, &mut pcm);
+        resampler.validate(timing).unwrap();
+        assert!(!pcm.0.is_empty());
+    }
 }

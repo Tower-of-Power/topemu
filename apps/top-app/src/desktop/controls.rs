@@ -201,11 +201,10 @@ pub(super) fn input_layout_or_default(family: Option<top_content::Family>) -> La
 
 const fn input_layout(family: top_content::Family) -> Layout {
     match family {
-        top_content::Family::S32x
-        | top_content::Family::MegaDrive
-        | top_content::Family::GameBoy
-        | top_content::Family::GameBoyColor
-        | top_content::Family::Lynx => Layout::MegaDrive,
+        top_content::Family::S32x | top_content::Family::MegaDrive | top_content::Family::Lynx => {
+            Layout::MegaDrive
+        }
+        top_content::Family::GameBoy | top_content::Family::GameBoyColor => Layout::GameBoy,
         top_content::Family::MasterSystem
         | top_content::Family::Sg1000
         | top_content::Family::Sc3000 => Layout::MasterSystem,
@@ -220,6 +219,11 @@ const fn input_layout(family: top_content::Family) -> Layout {
 }
 
 impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
+    /// Logical host gamepad slot currently bound to player 1 (used for rumble).
+    pub(super) fn port_zero_pad_slot(&self) -> u8 {
+        port_slots(&self.live_bindings())[0].unwrap_or(0)
+    }
+
     /// A pad drives the window with no game, and whenever the UI owns the
     /// input: a dialog or the settings over the game, an open menu, the
     /// slot picker or a focused text field (Q97).

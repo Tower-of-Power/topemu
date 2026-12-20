@@ -327,7 +327,7 @@ impl GsuScalars {
                 return arg;
             }
             let [lo, hi, bank, _] = self.operand_pc.to_le_bytes();
-            return self.peek_code(
+            return self.logical_byte(
                 bus,
                 address(bank, u16::from_le_bytes([lo, hi]).wrapping_add(index - 1)),
             );
@@ -339,7 +339,7 @@ impl GsuScalars {
             return self.logical_byte(bus, address(self.pbr, self.r[15].wrapping_add(index - 1)));
         }
         let [lo, hi, bank, _] = pc.to_le_bytes();
-        self.peek_code(
+        self.logical_byte(
             bus,
             address(bank, u16::from_le_bytes([lo, hi]).wrapping_add(index)),
         )

@@ -2512,10 +2512,15 @@ pub mod snes {
     ];
     pub const DEBUGGER: SourceId = SourceId(18);
     pub const SDSP: SourceId = SourceId(19);
+    pub const SA1: SourceId = SourceId(20);
+    pub const SA1_LOGICAL: AddressSpace = AddressSpace(11);
+    pub const SA1_IRAM: AddressSpace = AddressSpace(12);
+    pub const SA1_BWRAM: AddressSpace = AddressSpace(13);
     pub const GSU: SourceId = SourceId(22);
     pub const GSU_LOGICAL: AddressSpace = AddressSpace(17);
     pub const GSU_CACHE: AddressSpace = AddressSpace(18);
     pub const GSU_RAM: AddressSpace = AddressSpace(19);
     pub const CPU_MASK: TraceCpuMask = TraceCpuMask::from_bits(1 << 4);
     pub const SMP_MASK: TraceCpuMask = TraceCpuMask::from_bits(1 << 5);
+    pub const SA1_MASK: TraceCpuMask = TraceCpuMask::from_bits(1 << 6);
 }

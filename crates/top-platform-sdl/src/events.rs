@@ -240,6 +240,16 @@ impl<A: AccessibilityAdapter> SdlPlatform<A> {
             .extend(out.ui.into_iter().map(UiEvent::PadAction));
     }
 
+    /// Drive the rumble motors on the gamepad at logical `slot`, if open.
+    pub fn set_rumble(&mut self, slot: u8, low: u16, high: u16, duration_ms: u32) {
+        self.controls.set_rumble(slot, low, high, duration_ms);
+    }
+
+    /// Silence rumble motors on every open gamepad.
+    pub fn stop_all_rumble(&mut self) {
+        self.controls.stop_all_rumble();
+    }
+
     /// Request SC capture whenever the UI does not own the keyboard.
     pub fn set_sc_capture(&mut self, on: bool) {
         self.controls.set_sc_capture(on);

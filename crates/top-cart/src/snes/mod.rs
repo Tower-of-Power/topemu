@@ -430,7 +430,6 @@ impl GsuRevision {
         }
     }
 }
-
 /// Cartridge wiring resolved before construction of the SNES board.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Mapper {
@@ -441,6 +440,10 @@ pub enum Mapper {
     },
     HiRom,
     ExHiRom,
+    /// SA-1 Super MMC wiring. A battery with no BW-RAM backs the 2 KiB I-RAM.
+    Sa1 {
+        battery: bool,
+    },
     /// Explicit or verified Super FX board with shared Game Pak RAM.
     SuperFx {
         revision: GsuRevision,
@@ -466,6 +469,7 @@ impl Mapper {
         }
         let rom_ok = match self {
             Self::LoRom { .. } | Self::HiRom => rom > 0 && rom <= 0x40_0000,
+            Self::Sa1 { .. } => rom > 0 && rom <= 0x80_0000,
             Self::ExHiRom => rom > 0x40_0000 && rom <= 0x80_0000,
             Self::SuperFx { .. } => false,
         };
@@ -474,7 +478,7 @@ impl Mapper {
                 full_sram: true, ..
             } => 0x10_0000,
             Self::LoRom { .. } | Self::ExHiRom => 0x8_0000,
-            Self::HiRom => 0x4_0000,
+            Self::HiRom | Self::Sa1 { .. } => 0x4_0000,
             Self::SuperFx { .. } => 0,
         };
         rom_ok && (sram == 0 || sram.is_power_of_two() && sram <= maximum_sram)
@@ -512,6 +516,8 @@ impl Mapper {
             },
             Self::HiRom => 4,
             Self::ExHiRom => 5,
+            Self::Sa1 { battery: false } => 0x20,
+            Self::Sa1 { battery: true } => 0x21,
             Self::SuperFx { revision, battery } => {
                 0x40 + 2 * revision.tag() + if battery { 1 } else { 0 }
             }

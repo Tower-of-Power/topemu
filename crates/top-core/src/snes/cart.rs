@@ -348,7 +348,10 @@ impl Cartridge {
                     path: [0; 4],
                     key: 2,
                 },
-                if matches!(mapper, Mapper::SuperFx { battery: false, .. }) {
+                if matches!(
+                    mapper,
+                    Mapper::SuperFx { battery: false, .. } | Mapper::Sa1 { battery: false }
+                ) {
                     MemClass::Volatile
                 } else {
                     MemClass::Durable
@@ -361,6 +364,23 @@ impl Cartridge {
                 Mapper::LoRom { .. } | Mapper::HiRom | Mapper::ExHiRom => None,
             },
             cheats: top_cheats::Patches::new(),
+        }
+    }
+
+    pub(super) fn iram_is_battery(&self) -> bool {
+        matches!(self.mapper, Mapper::Sa1 { battery: true }) && self.sram.is_empty()
+    }
+
+    pub(super) fn read_rom(&self, address: u32, offset: usize) -> Option<u8> {
+        let byte = self.rom.get(offset).copied()?;
+        if self.cheats.rom_is_empty() {
+            Some(byte)
+        } else {
+            Some(
+                self.cheats
+                    .rom_byte(address & 0xff_ffff, byte)
+                    .unwrap_or(byte),
+            )
         }
     }
 
@@ -391,13 +411,7 @@ impl Cartridge {
                     let [lo, ..] = address.to_le_bytes();
                     return Some(superfx::ROM_CONFLICT[usize::from(lo & 15)]);
                 }
-                let byte = self.rom.get(offset).copied()?;
-                if !self.cheats.rom_is_empty()
-                    && let Some(patched) = self.cheats.rom_byte(address & 0xff_ffff, byte)
-                {
-                    return Some(patched);
-                }
-                Some(byte)
+                self.read_rom(address, offset)
             }
             Select::Sram(offset) => {
                 if gsu.is_some_and(GsuScalars::ram_conflict) {
