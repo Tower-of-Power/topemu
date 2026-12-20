@@ -8,8 +8,8 @@ use core::convert::Infallible;
 use top_bus::{
     Observer,
     av::{
-        Aperture, Field, FieldCut, FieldInfo, FieldPrefix, FieldWriter, FrameSink, Parity,
-        PixelCode, SourceId, SourceLine, SourceSpan, Span, VideoStandard,
+        Aperture, AudioSink, Field, FieldCut, FieldInfo, FieldPrefix, FieldWriter, FrameSink,
+        Parity, PixelCode, SourceId, SourceLine, SourceSpan, Span, VideoStandard,
     },
 };
 use top_state::Slot;
@@ -333,6 +333,26 @@ impl System<Tdo> {
         self.machine.sys.run_with_video(&mut run, from.edge, video);
         self.machine.set_cut(target);
         RunOutcome::Reached(target)
+    }
+
+    /// Advances one Play interval and captures video and indexed PCM from the
+    /// same execution. The exclusive target applies to both streams.
+    pub fn run_tdo_until_av(
+        &mut self,
+        target: Time,
+        recovery: &mut Slot<TdoMachine>,
+        video: &mut impl FrameSink,
+        audio: &mut impl AudioSink,
+    ) -> RunOutcome<Infallible> {
+        let bus = &mut self.machine.sys.bus;
+        bus.pcm.arm(bus.audio.output_index);
+        let outcome = self.run_tdo_until_video(target, recovery, video);
+        self.machine
+            .sys
+            .bus
+            .pcm
+            .finish(matches!(outcome, RunOutcome::Reached(_)), audio);
+        outcome
     }
 
     /// Advances the remaining interval of `field` in `Play` mode, emitting

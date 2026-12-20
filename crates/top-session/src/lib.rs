@@ -70,6 +70,11 @@ pub use gg_pair::{GG_AUDIO_FOCUS_KEY, GgPairSession, GgSeatDigests};
 mod hosted_rewind;
 pub use hosted_rewind::{HostedRewindPicture, HostedRewindRing};
 pub use top_core::sms::{GgLinkOptions, GgPairBoard, GgPairSessionIdentity, GgSeat};
+pub mod tdo;
+pub use tdo::{
+    TDO_RGB_REVISION, TdoCheckpoint, TdoInput, TdoLaunchError, TdoMovie, TdoMovieEntry,
+    TdoNvramProfiles, TdoNvramStatus, TdoPresentation, TdoSession, tdo_nvram_filename,
+};
 pub mod lynx;
 pub use lynx::{
     LynxCheckpoint, LynxInitialSaves, LynxLaunchError, LynxMovie, LynxPresentation, LynxSession,

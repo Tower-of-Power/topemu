@@ -1529,7 +1529,7 @@ impl Driver<'_> {
     }
 
     fn measured_frame(&mut self) -> (RunOutcome, Delivery) {
-        use crate::performance::{LiveFrame, SAMPLE_PERIOD, Stage, measure, measure_sampled};
+        use crate::performance::{LiveFrame, SAMPLE_PERIOD, measure, measure_sampled};
         let now = std::time::Instant::now();
         let live = self.performance.as_mut().unwrap();
         let interval = live
@@ -1540,6 +1540,7 @@ impl Driver<'_> {
         let sample = live.index % SAMPLE_PERIOD == 0;
         live.index = live.index.wrapping_add(1);
         let instructions = self.recording.is_none();
+        let root = self.session.performance_root();
         let run = |hooks| {
             if sample {
                 self.session.set_profiling(Some(hooks));
@@ -1551,11 +1552,11 @@ impl Driver<'_> {
             result
         };
         let (result, meter) = if sample {
-            measure_sampled(Stage::Presentation, run)
+            measure_sampled(root, run)
         } else {
-            measure(instructions, Stage::Presentation, run)
+            measure(instructions, root, run)
         };
-        let plain_instructions = meter.instructions.map(|n| n[Stage::Presentation as usize]);
+        let plain_instructions = meter.instructions.map(|n| n[root as usize]);
         let emulation = now.elapsed();
         self.io.video.timing = Some(crate::performance::FieldTiming { emulation, idle });
         if sample && let Some(sink) = &self.recording {

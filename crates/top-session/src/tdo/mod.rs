@@ -1,0 +1,820 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Native 3DO host session at the CLIO field cut (ADR-0026).
+//!
+//! The machine supplies canonical video, indexed PCM, PBUS and tray edges.
+//! The session owns queued input, output prefixes, movies, rewind, and the
+//! independent confirmed LinkedMem writer.
+
+use alloc::{
+    collections::{BTreeMap, VecDeque},
+    vec,
+    vec::Vec,
+};
+use core::num::{NonZeroU8, NonZeroU64};
+use top_core::{
+    Slot, System,
+    av::VideoStandard,
+    profile::{Callbacks, Hooks, Stage},
+    tdo::{
+        DRAM_LEN, NVRAM_LEN, PBUS_SLOTS, Tdo, TdoClockMultiplier, TdoConfig, TdoDisc, TdoFirmware,
+        TdoFirmwareClass, TdoFrameDisposition, TdoMachine, TdoProfile, VRAM_LEN,
+    },
+};
+use top_host_api::{
+    AddressSpace, AvInfo, ControlError, CoreInfo, CoreSession, DebugError, EnhancementClass,
+    EventError, ExecutionPhase, FrameOutputs, FrameRef, HostEvent, HostEventKind, IntegrityReport,
+    LayerTap, Level, MediaControl, MemoryDescriptor, MemoryMap, OptionCategory, OptionDef,
+    OptionSet, PortDevice, PortSet, Probe, Ratio, ResetKind, RunControl, RunOutcome, SessionCaps,
+    StateContext, StateError, StateSink, StateSource, StateToken, StopReason, Time, VideoOut,
+};
+
+use crate::{
+    FrameDigests, HostedRewindRing, IntegrityClaim, IntegrityGate, state::positional_error,
+};
+
+mod input;
+mod movie;
+mod nvram;
+mod presentation;
+mod state;
+#[cfg(test)]
+mod tests;
+
+pub use input::{TdoInput, TdoMovieEntry};
+pub use movie::TdoMovie;
+pub use nvram::{TdoLaunchError, TdoNvramProfiles, TdoNvramStatus, tdo_nvram_filename};
+pub use presentation::{TDO_RGB_REVISION, TdoPresentation};
+pub use state::TdoCheckpoint;
+
+use input::{Port, control_error, initial_ports, port_slot};
+use movie::Playback;
+use nvram::Nvram;
+use presentation::{ASPECT, Capture, dimensions, new_image};
+
+const CAPS: SessionCaps = SessionCaps {
+    probe: false,
+    layers: false,
+    timestamped_input: true,
+    managed_states: true,
+    determinism_claim: true,
+    preserves_state_on_load_failure: true,
+};
+
+/// Native 3DO session for one resolved profile and optional bound disc.
+pub struct TdoSession {
+    system: System<Tdo>,
+    firmware: TdoFirmware,
+    disc: Option<TdoDisc>,
+    instance: NonZeroU64,
+    info: CoreInfo,
+    devices: Vec<PortDevice>,
+    pending: VecDeque<TdoMovieEntry>,
+    attached: [Port; PBUS_SLOTS],
+    capture: Capture,
+    capture_open: bool,
+    picture: Option<TdoPresentation>,
+    predicted: Option<TdoPresentation>,
+    predictor: Option<Predictor>,
+    run_ahead: Option<NonZeroU8>,
+    digests: Option<FrameDigests>,
+    cadence: Option<(u64, bool)>,
+    states: state::Tools,
+    slots: BTreeMap<u64, TdoCheckpoint>,
+    next_slot: u64,
+    history: HostedRewindRing,
+    rewind_enabled: bool,
+    recording: Option<TdoMovie>,
+    playback: Option<Playback>,
+    private: bool,
+    gate: IntegrityGate,
+    nvram: Nvram,
+    profiling: Option<Callbacks>,
+}
+
+struct Predictor {
+    slot: Slot<TdoMachine>,
+    capture: Capture,
+}
+
+impl TdoSession {
+    /// Cold boots the resolved profile with an optional disc and raw 32 KiB save.
+    ///
+    /// # Errors
+    /// Returns device construction errors or refuses an invalid save image.
+    pub fn boot(
+        config: TdoConfig,
+        firmware: TdoFirmware,
+        disc: Option<TdoDisc>,
+        instance: NonZeroU64,
+        initial_nvram: Option<&[u8]>,
+    ) -> Result<Self, TdoLaunchError> {
+        let mut profiles = TdoNvramProfiles::default();
+        if initial_nvram.is_some_and(|image| !profiles.import(config.profile, image)) {
+            return Err(TdoLaunchError::Nvram(StateError::Invalid));
+        }
+        let system = nvram::power_on(config, firmware.clone(), disc.clone(), instance, &profiles)?;
+        Ok(Self {
+            capture: Capture::new(system.tdo_field(), system.tdo_audio().output_index),
+            states: state::Tools::new(&system),
+            nvram: Nvram::new(&system, profiles),
+            system,
+            firmware,
+            disc,
+            instance,
+            info: CoreInfo {
+                name: "TopEmu 3DO".into(),
+                version: env!("CARGO_PKG_VERSION").into(),
+                build_id: env!("CARGO_PKG_VERSION").into(),
+                systems: vec!["tdo".into()],
+                content_types: vec!["cue".into(), "chd".into(), "iso".into()],
+            },
+            devices: input::devices(),
+            pending: VecDeque::new(),
+            attached: initial_ports(),
+            capture_open: false,
+            picture: None,
+            predicted: None,
+            predictor: None,
+            run_ahead: None,
+            digests: None,
+            cadence: None,
+            slots: BTreeMap::new(),
+            next_slot: 0,
+            history: HostedRewindRing::new(0, 0),
+            rewind_enabled: false,
+            recording: None,
+            playback: None,
+            private: false,
+            gate: IntegrityGate::default(),
+            profiling: None,
+        })
+    }
+
+    pub(super) fn install_reboot(&mut self, system: System<Tdo>, instance: NonZeroU64) {
+        self.system = system;
+        self.instance = instance;
+        self.states = state::Tools::new(&self.system);
+        self.slots.clear();
+        self.pending.clear();
+        self.history.clear();
+        self.attached = initial_ports();
+        self.predictor = None;
+        self.gate = IntegrityGate::default();
+        self.clear_output();
+    }
+
+    #[must_use]
+    pub const fn cut(&self) -> Time {
+        self.system.cut()
+    }
+
+    #[must_use]
+    pub const fn ticks_per_second(&self) -> NonZeroU64 {
+        match NonZeroU64::new(self.system.tdo_timebase().ticks_per_second()) {
+            Some(rate) => rate,
+            None => NonZeroU64::MIN,
+        }
+    }
+
+    #[must_use]
+    pub const fn fixed_field_ticks(&self) -> u64 {
+        self.system.tdo_timebase().field()
+    }
+
+    #[must_use]
+    pub fn cadence_tolerance(&self) -> u64 {
+        u64::from(self.system.tdo_timebase().half_line())
+    }
+
+    #[must_use]
+    pub const fn machine_identity(&self) -> ([u8; 16], u32, u64) {
+        self.system.tdo_state_identity()
+    }
+
+    #[must_use]
+    pub const fn digests(&self) -> Option<FrameDigests> {
+        self.digests
+    }
+
+    #[must_use]
+    pub fn slot_ready(&self) -> bool {
+        !self.capture_open && self.system.tdo_field().start_cut().is_none()
+    }
+
+    pub fn take_field_cadence(&mut self) -> Option<(u64, bool)> {
+        self.cadence.take()
+    }
+
+    #[must_use]
+    pub fn retained_picture(&self) -> Option<FrameRef<'_>> {
+        Some(self.picture.as_ref()?.frame())
+    }
+
+    #[must_use]
+    pub fn presentation(&self) -> Option<&TdoPresentation> {
+        self.picture.as_ref()
+    }
+
+    #[must_use]
+    pub const fn integrity_mode(&self) -> bool {
+        self.gate.forced
+    }
+
+    #[must_use]
+    pub const fn has_disc(&self) -> bool {
+        self.disc.is_some()
+    }
+
+    /// The physical door and disc-presence lines at this exclusive cut.
+    #[must_use]
+    pub const fn tray(&self) -> (bool, bool) {
+        let drive = self.system.tdo_drive();
+        (!drive.peek_door_closed(), drive.peek_disc_present())
+    }
+
+    /// Arms host-side accounting at system scheduler and output boundaries.
+    pub fn set_profiling(&mut self, hooks: Option<Callbacks>) {
+        self.profiling = hooks;
+    }
+
+    /// Enable prediction of up to the supplied number of future fields.
+    ///
+    /// # Errors
+    /// Refuses prediction while a claim or movie playback is active.
+    pub fn set_run_ahead(&mut self, depth: Option<NonZeroU8>) -> Result<(), DebugError> {
+        if depth.is_some() && (self.integrity_mode() || self.playback.is_some()) {
+            return Err(DebugError::IntegrityOption(
+                "3DO run-ahead requires a live, unclaimed timeline.",
+            ));
+        }
+        self.run_ahead = depth;
+        if depth.is_none() {
+            self.predictor = None;
+            self.predicted = None;
+        }
+        Ok(())
+    }
+
+    /// Start a stock integrity claim at an eligible cold boot.
+    ///
+    /// # Errors
+    /// Refuses machine-altering policies, a private timeline or a non-cold cut.
+    pub fn enter_integrity_claim(&mut self, claim: IntegrityClaim) -> Result<(), DebugError> {
+        if self.firmware.class() != TdoFirmwareClass::Stock {
+            return Err(DebugError::IntegrityOption(
+                "3DO stock claims require stock firmware.",
+            ));
+        }
+        if self.system.tdo_config().multiplier != TdoClockMultiplier::X1 {
+            return Err(DebugError::IntegrityOption(
+                "3DO stock claims require the stock ARM clock.",
+            ));
+        }
+        if self.run_ahead.is_some()
+            || self.recording.is_some()
+            || self.playback.is_some()
+            || self.private
+            || self.nvram_status() != TdoNvramStatus::Attached
+        {
+            return Err(DebugError::IntegrityOption(
+                "3DO stock claims require a live timeline without prediction or movies.",
+            ));
+        }
+        self.gate.check_entry(self.cut().edge)?;
+        let profile = self.system.tdo_config().profile;
+        TdoFirmware::from_stock_bytes(
+            profile,
+            self.firmware.rom1().into(),
+            self.firmware.rom2().map(Into::into),
+        )
+        .map_err(|_| {
+            DebugError::IntegrityOption("3DO stock firmware must match the console profile.")
+        })?;
+        self.history.clear();
+        self.gate.enter(claim);
+        Ok(())
+    }
+
+    pub fn leave_integrity_claim(&mut self) {
+        self.gate.leave();
+    }
+
+    fn video_standard(&self) -> VideoStandard {
+        if matches!(
+            self.system.tdo_config().profile,
+            TdoProfile::Fz1Europe | TdoProfile::Fz10EuropeAnvil
+        ) {
+            VideoStandard::Pal
+        } else {
+            VideoStandard::Ntsc
+        }
+    }
+
+    fn open_capture(&mut self) {
+        if !self.capture_open {
+            self.capture.reset(
+                self.system.tdo_field(),
+                self.system.tdo_audio().output_index,
+            );
+            self.capture_open = true;
+        }
+    }
+
+    /// Advance to an exclusive cut within the current field and keep its A/V
+    /// prefix for the next field delivery or same-instance checkpoint.
+    ///
+    /// # Errors
+    /// Refuses a foreign or out-of-interval cut, or a request during playback.
+    pub fn run_to_cut(&mut self, target: Time) -> Result<(), StateError> {
+        if self.playback.is_some() || self.integrity_mode() {
+            return Err(StateError::Refused);
+        }
+        let end = if self.capture_open {
+            self.capture.field.target
+        } else {
+            self.system.next_tdo_field_cut()
+        };
+        if !self.system.tdo_timebase().is_live(target)
+            || target.edge < self.cut().edge
+            || target.edge >= end.edge
+        {
+            return Err(StateError::Invalid);
+        }
+        if target != self.cut() {
+            self.open_capture();
+            self.advance(target, !self.private)?;
+        }
+        Ok(())
+    }
+
+    fn advance(&mut self, target: Time, record: bool) -> Result<(), StateError> {
+        let _scope = self.profiling.map(|hooks| hooks.scope(Stage::Scheduler));
+        while self.cut().edge < target.edge {
+            let queued = self
+                .playback
+                .as_ref()
+                .map_or_else(|| self.pending.front().copied(), Playback::next);
+            let next = queued.filter(|entry| entry.at.edge < target.edge);
+            let stop = next.map_or(target, |entry| entry.at);
+            let cut = self.cut();
+            if stop.edge < cut.edge {
+                return Err(StateError::Invalid);
+            }
+            if stop != cut {
+                let (mut video, pcm) = self.capture.sinks();
+                let result =
+                    self.system
+                        .run_tdo_until_av(stop, &mut self.states.recovery, &mut video, pcm);
+                if !matches!(result, top_core::RunOutcome::Reached(reached) if reached == stop) {
+                    return Err(StateError::Invalid);
+                }
+                self.capture.prefix = Some(video.prefix());
+                if let Some(hooks) = self.profiling {
+                    hooks.work(Stage::Scheduler, stop.edge - cut.edge);
+                }
+            }
+            if let Some(entry) = next {
+                if let Some(playback) = &mut self.playback {
+                    playback.cursor += 1;
+                } else {
+                    self.pending.pop_front();
+                }
+                self.apply_input(entry);
+                if let Some(movie) = self.recording.as_mut().filter(|_| record) {
+                    movie.entries.push(entry);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn finish_field(&mut self, show: bool, record: bool) -> Result<(), StateError> {
+        self.open_capture();
+        let field = self.capture.field;
+        self.advance(field.target, record)?;
+        self.capture_open = false;
+        let _scope = self.profiling.map(|hooks| hooks.scope(Stage::Video));
+        let dot = u64::from(self.system.tdo_timebase().dot());
+        let (writer, pcm) = self.capture.sinks();
+        let mut video = self
+            .system
+            .finish_tdo_field(field, writer)
+            .ok_or(StateError::Invalid)?;
+        // A native restore has all machine state but no prior emitted pixels
+        // or PCM. A typed prefix instead retains the original opening cut.
+        video.info.complete &= field.start_cut().is_none();
+        self.cadence = Some((video.info.end - video.info.start, video.info.aligned));
+        self.digests = presentation::digests(&video, pcm);
+        if show {
+            let (width, height) = dimensions(video.info.standard);
+            let picture = self.picture.get_or_insert_with(|| TdoPresentation {
+                image: new_image(width, height),
+                info: None,
+            });
+            picture.render(&video, dot);
+        } else {
+            self.picture = None;
+        }
+        Ok(())
+    }
+
+    fn predict(&mut self, depth: NonZeroU8) -> Result<bool, StateError> {
+        let mut predictor = self.predictor.take().unwrap_or_else(|| Predictor {
+            slot: self.system.slot(),
+            capture: Capture::new(
+                self.system.tdo_field(),
+                self.system.tdo_audio().output_index,
+            ),
+        });
+        self.system
+            .save(&mut predictor.slot)
+            .map_err(positional_error)?;
+        let pending = self.pending.clone();
+        let attached = self.attached;
+        let cadence = self.cadence;
+        let digests = self.digests;
+        core::mem::swap(&mut self.capture, &mut predictor.capture);
+        core::mem::swap(&mut self.picture, &mut self.predicted);
+        let predicted = (0..depth.get()).all(|index| {
+            let result = self.finish_field(index + 1 == depth.get(), false);
+            if result.is_ok() {
+                self.nvram
+                    .finish_frame(&self.system, TdoFrameDisposition::Speculative);
+            }
+            result.is_ok()
+        });
+        let result = self
+            .system
+            .load(&mut predictor.slot)
+            .map_err(positional_error);
+        core::mem::swap(&mut self.capture, &mut predictor.capture);
+        core::mem::swap(&mut self.picture, &mut self.predicted);
+        self.predictor = Some(predictor);
+        self.pending = pending;
+        self.attached = attached;
+        self.cadence = cadence;
+        self.digests = digests;
+        self.capture_open = false;
+        result.map(|()| predicted)
+    }
+
+    fn clear_output(&mut self) {
+        self.capture_open = false;
+        self.picture = None;
+        self.predicted = None;
+        self.digests = None;
+        self.cadence = None;
+    }
+
+    fn stopped(&self, field_target: Time) -> RunOutcome {
+        RunOutcome::Stopped(StopReason {
+            cut: self.cut(),
+            stops: Vec::new(),
+            device_errors: Vec::new(),
+            step_pending: false,
+            field_target,
+            field_finalized: false,
+        })
+    }
+}
+
+impl CoreSession for TdoSession {
+    fn info(&self) -> &CoreInfo {
+        &self.info
+    }
+
+    fn caps(&self) -> &SessionCaps {
+        &CAPS
+    }
+
+    fn av_info(&self) -> AvInfo {
+        let standard = self.video_standard();
+        let (width, height) = dimensions(standard);
+        let (numerator, denominator) = if standard == VideoStandard::Pal {
+            (50, 1)
+        } else {
+            (60_000, 1_001)
+        };
+        AvInfo {
+            width,
+            height,
+            max_width: 944,
+            max_height: 313,
+            aspect: ASPECT,
+            fps: Ratio {
+                numerator,
+                denominator: NonZeroU64::new(denominator).unwrap_or(NonZeroU64::MIN),
+            },
+            sample_rate: Ratio {
+                numerator: u64::from(top_core::tdo::AUDIO_RATE),
+                denominator: NonZeroU64::MIN,
+            },
+        }
+    }
+
+    fn options(&mut self) -> &mut dyn OptionSet {
+        self
+    }
+
+    fn ports(&mut self) -> &mut dyn PortSet {
+        self
+    }
+
+    fn media(&mut self) -> Option<&mut dyn MediaControl> {
+        Some(self)
+    }
+
+    fn memory(&self) -> &dyn MemoryMap {
+        self
+    }
+
+    fn levels(&self) -> Option<&[Level]> {
+        None
+    }
+
+    fn push_event(&mut self, event: HostEvent) -> Result<(), EventError> {
+        let cut = self.cut();
+        let at = event.at.unwrap_or(cut);
+        if !self.system.tdo_timebase().is_live(at) {
+            return Err(EventError::Unsupported);
+        }
+        if at.edge < cut.edge {
+            return Err(EventError::Past);
+        }
+        if let HostEventKind::Reset(kind) = event.kind {
+            return if at == cut {
+                self.reset(kind)
+            } else {
+                Err(EventError::Unsupported)
+            };
+        }
+        let input = self.host_input(at, event.kind)?;
+        self.submit_input(at, input)
+    }
+
+    fn run_frame<'frame>(
+        &'frame mut self,
+        ctl: RunControl,
+        out: &mut FrameOutputs<'_, 'frame>,
+    ) -> RunOutcome {
+        out.video = VideoOut::None;
+        self.digests = None;
+        self.cadence = None;
+        let target = if self.capture_open {
+            self.capture.field.target
+        } else {
+            self.system.next_tdo_field_cut()
+        };
+        if !self.system.tdo_timebase().is_live(target)
+            || target.edge <= self.cut().edge
+            || self
+                .playback
+                .as_ref()
+                .is_some_and(|playback| target.edge > playback.movie.end.edge)
+            || (self.integrity_mode() && ctl.phase != ExecutionPhase::Retained)
+            || (self.recording.is_some() && ctl.phase != ExecutionPhase::Retained)
+        {
+            return self.stopped(target);
+        }
+
+        // Any advancement on a caller's private timeline stays private until a
+        // checkpoint is restored. Prediction below rolls back its own branch.
+        self.private |= ctl.phase != ExecutionPhase::Retained || self.playback.is_some();
+        let confirmed = !self.private && self.gate.active_claim() != Some(IntegrityClaim::Verify);
+        let show = ctl.video;
+        if self.finish_field(show, confirmed).is_err() {
+            return self.stopped(target);
+        }
+        let disposition = if confirmed {
+            TdoFrameDisposition::Confirmed
+        } else {
+            TdoFrameDisposition::Speculative
+        };
+        self.nvram.finish_frame(&self.system, disposition);
+
+        if ctl.audio && !self.capture.pcm.frames.is_empty() {
+            out.audio.push(self.capture.pcm.batch());
+        }
+        let mut predicted = false;
+        if let Some(depth) = self.run_ahead.filter(|_| show && confirmed) {
+            let Ok(rendered) = self.predict(depth) else {
+                return self.stopped(target);
+            };
+            predicted = rendered;
+        }
+        if show {
+            let picture = if predicted {
+                &self.predicted
+            } else {
+                &self.picture
+            };
+            out.video = picture.as_ref().map_or(VideoOut::None, |picture| {
+                VideoOut::Software(picture.frame())
+            });
+        }
+        RunOutcome::FrameDone
+    }
+
+    fn save_state(
+        &mut self,
+        ctx: StateContext,
+        sink: &mut dyn StateSink,
+    ) -> Result<StateToken, StateError> {
+        if ctx == StateContext::SameInstanceManaged {
+            return self.save_managed();
+        }
+        sink.write(&self.save_bytes(ctx)?)?;
+        Ok(StateToken::Unmanaged)
+    }
+
+    fn load_state(&mut self, ctx: StateContext, src: StateSource<'_>) -> Result<(), StateError> {
+        match (ctx, src) {
+            (StateContext::SameInstanceManaged, StateSource::Managed(token)) => {
+                self.load_managed(token)
+            }
+            (ctx, StateSource::Bytes(bytes)) => self.load_bytes(ctx, bytes),
+            _ => Err(StateError::Unsupported),
+        }
+    }
+
+    fn release_state(&mut self, token: StateToken) {
+        if let StateToken::Managed(token) = token {
+            self.release_managed(token);
+        }
+    }
+
+    fn reset(&mut self, kind: ResetKind) -> Result<(), EventError> {
+        self.gate.check()?;
+        if self.recording.is_some() || self.playback.is_some() {
+            return Err(EventError::Refused);
+        }
+        match kind {
+            ResetKind::PowerOn => self.reboot(),
+            ResetKind::Soft => Err(EventError::Unsupported),
+        }
+    }
+
+    fn integrity(&self) -> IntegrityReport {
+        let mut report = IntegrityReport::default();
+        for (active, key, class) in [
+            (
+                self.system.tdo_config().multiplier != TdoClockMultiplier::X1,
+                "tdo_arm_overclock",
+                EnhancementClass::MachineAltering,
+            ),
+            (
+                self.firmware.class() == TdoFirmwareClass::PatchedNoRsa,
+                "tdo_patched_no_rsa",
+                EnhancementClass::MachineAltering,
+            ),
+            (
+                self.firmware.class() == TdoFirmwareClass::OpenFirmware,
+                "tdo_open_firmware",
+                EnhancementClass::Configuration,
+            ),
+            (
+                self.run_ahead.is_some(),
+                "tdo_run_ahead",
+                EnhancementClass::MachineAltering,
+            ),
+        ] {
+            if active {
+                report.options.push((key.into(), "enabled".into()));
+                report.enhancements.push(class);
+            }
+        }
+        report
+    }
+
+    fn probe(&mut self) -> Option<&mut dyn Probe> {
+        None
+    }
+
+    fn layers(&mut self) -> Option<&mut dyn LayerTap> {
+        None
+    }
+}
+
+impl PortSet for TdoSession {
+    fn devices(&self, port: u32) -> &[PortDevice] {
+        if port_slot(port).is_ok() {
+            &self.devices
+        } else {
+            &[]
+        }
+    }
+
+    fn device(&self, port: u32) -> Option<u32> {
+        self.requested_port(self.cut(), port_slot(port).ok()?)
+            .map(Port::id)
+    }
+
+    fn set_device(&mut self, port: u32, device: u32) -> Result<(), ControlError> {
+        let slot = port_slot(port).map_err(control_error)?;
+        let state = Port::from_id(device)
+            .ok_or(ControlError::Unsupported)?
+            .neutral();
+        self.submit_input(self.cut(), TdoInput::Controller { slot, state })
+            .map_err(control_error)
+    }
+}
+
+impl MediaControl for TdoSession {
+    fn ejected(&self) -> bool {
+        self.pending
+            .iter()
+            .rev()
+            .filter(|entry| entry.at == self.cut())
+            .find_map(|entry| match entry.input {
+                TdoInput::OpenTray => Some(true),
+                TdoInput::CloseTray | TdoInput::CloseEmpty => Some(false),
+                TdoInput::Controller { .. } => None,
+            })
+            .unwrap_or_else(|| self.tray().0)
+    }
+
+    fn image_count(&self) -> u32 {
+        u32::from(self.has_disc())
+    }
+
+    fn image_index(&self) -> u32 {
+        if self.ejected() || self.tray().1 {
+            0
+        } else {
+            self.image_count()
+        }
+    }
+
+    fn set_ejected(&mut self, open: bool) -> Result<(), ControlError> {
+        self.submit_input(
+            self.cut(),
+            if open {
+                TdoInput::OpenTray
+            } else {
+                TdoInput::CloseTray
+            },
+        )
+        .map_err(control_error)
+    }
+
+    fn set_image_index(&mut self, index: u32) -> Result<(), ControlError> {
+        let input = self
+            .host_input(self.cut(), HostEventKind::DiscIndex(index))
+            .map_err(|_| ControlError::Invalid)?;
+        self.submit_input(self.cut(), input).map_err(control_error)
+    }
+}
+
+impl OptionSet for TdoSession {
+    fn categories(&self) -> &[OptionCategory] {
+        &[]
+    }
+
+    fn schema(&self) -> &[OptionDef] {
+        &[]
+    }
+
+    fn value(&self, _: &str) -> Option<&str> {
+        None
+    }
+}
+
+impl MemoryMap for TdoSession {
+    fn descriptors(&self) -> &[MemoryDescriptor] {
+        const MAP: [MemoryDescriptor; 3] = [
+            MemoryDescriptor {
+                space: AddressSpace(0),
+                start: 0,
+                len: DRAM_LEN as u64,
+                read_only: true,
+                big_endian: true,
+            },
+            MemoryDescriptor {
+                space: AddressSpace(0),
+                start: 0x0020_0000,
+                len: VRAM_LEN as u64,
+                read_only: true,
+                big_endian: true,
+            },
+            // The compact LinkedMem image has its own address space. The
+            // ARM SlowBus exposes these bytes at a stride of four.
+            MemoryDescriptor {
+                space: AddressSpace(1),
+                start: 0,
+                len: NVRAM_LEN as u64,
+                read_only: true,
+                big_endian: true,
+            },
+        ];
+        &MAP
+    }
+
+    fn view(&self, region: usize) -> Option<&[u8]> {
+        match region {
+            0 => Some(self.system.tdo_dram()),
+            1 => Some(self.system.tdo_vram()),
+            2 => Some(self.system.tdo_nvram()),
+            _ => None,
+        }
+    }
+}
