@@ -23,6 +23,7 @@
 //! [3] `crates/top-spc700/src/lib.rs` §§2–5 (SMP timing and interconnect).
 
 use super::audio::AudioClock;
+use crate::profile::{Hooks, Stage};
 use top_audio::SnesMixer;
 use top_sdsp::{Dsp, SampleStems};
 use top_spc700::{Access, Cycle, DspPort, RamDisable, Smp, SmpState};
@@ -109,25 +110,30 @@ impl Apu {
         .then(|| cpu.registers().pc)
     }
 
-    pub(super) fn tick(
+    pub(super) fn tick<H: Hooks>(
         &mut self,
         phase: &mut ApuPhase,
         edge: u64,
         echo_write: Option<&mut dyn FnMut(u16, u8)>,
+        hooks: H,
     ) -> (Option<SampleStems>, Option<Cycle>, bool) {
         let elapsed = edge - phase.origin;
         if elapsed == 0 || elapsed % SLOT_TICKS != 0 {
             return (None, None, false);
         }
-        let aram = self.smp.storage_mut();
-        if let Some(record) = echo_write {
-            let mut observed = EchoWrites { aram, record };
-            self.dsp
-                .tick_aram_slot(&mut observed as &mut dyn top_sdsp::Aram);
-        } else {
-            self.dsp.tick_aram_slot(aram);
-        }
-        let sample = self.dsp.take_sample();
+        let sample = {
+            let _dsp = hooks.scope(Stage::SnesDsp);
+            hooks.work(Stage::SnesDsp, 1);
+            let aram = self.smp.storage_mut();
+            if let Some(record) = echo_write {
+                let mut observed = EchoWrites { aram, record };
+                self.dsp
+                    .tick_aram_slot(&mut observed as &mut dyn top_sdsp::Aram);
+            } else {
+                self.dsp.tick_aram_slot(aram);
+            }
+            self.dsp.take_sample()
+        };
         if let Some(stems) = sample {
             phase.stems = stems;
         }
@@ -137,12 +143,19 @@ impl Apu {
         if edge - phase.cycle_start != self.cycle_ticks() {
             return (sample, None, false);
         }
-        self.smp.clock_timers(self.smp.next_timing());
-        let cycle = self
-            .smp
-            .finish_cycle(&mut DspRegisters(&mut self.dsp), phase.sampled_port.take());
-        phase.cycle_start = edge;
-        let retired = cycle.is_some() && self.smp.cpu().instruction_boundary();
+        let (cycle, retired) = {
+            let _smp = hooks.scope(Stage::SnesSmp);
+            self.smp.clock_timers(self.smp.next_timing());
+            let cycle = self
+                .smp
+                .finish_cycle(&mut DspRegisters(&mut self.dsp), phase.sampled_port.take());
+            phase.cycle_start = edge;
+            let retired = cycle.is_some() && self.smp.cpu().instruction_boundary();
+            if retired {
+                hooks.work(Stage::SnesSmp, 1);
+            }
+            (cycle, retired)
+        };
         (sample, cycle, retired)
     }
 

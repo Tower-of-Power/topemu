@@ -220,6 +220,7 @@ pub(super) mod family {
             Family::NeoGeo,
             Family::GameBoy,
             Family::GameBoyColor,
+            Family::Snes,
             Family::Lynx,
         ]
         .into_iter()

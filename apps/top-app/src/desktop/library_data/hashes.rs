@@ -86,7 +86,10 @@ fn lookup(job: &Job, prev: Option<&CachedHash>) -> io::Result<CachedHash> {
         Media::Saved(stamp) => stamp,
     }
     .ok_or(io::ErrorKind::NotFound)?;
-    let normalize_md = matches!(job.family, Some(Family::MegaDrive | Family::S32x));
+    let normalize_md = matches!(
+        job.family,
+        Some(Family::MegaDrive | Family::S32x | Family::Snes)
+    );
     if let Some(prev) =
         prev.filter(|entry| entry.stamp == stamp && entry.normalize_md == normalize_md)
     {
@@ -98,12 +101,26 @@ fn lookup(job: &Job, prev: Option<&CachedHash>) -> io::Result<CachedHash> {
     #[cfg(test)]
     PAYLOAD_READS.set(PAYLOAD_READS.get() + 1);
     let (bytes, _) = job.source.read_library_payload_bounded()?;
-    let payload: Cow<'_, [u8]> = if normalize_md {
+    let payload: Cow<'_, [u8]> = if matches!(job.family, Some(Family::MegaDrive | Family::S32x)) {
         Cow::Owned(
             top_session::Image::load(&bytes, top_session::Format::Auto)
                 .map_err(|error| io::Error::other(format!("Invalid cartridge image: {error:?}")))?
                 .into_bytes(),
         )
+    } else if job.family == Some(Family::Snes) {
+        let opts = top_content::snes::SnesLoadOptions {
+            file_name: job
+                .source
+                .game_path()
+                .file_name()
+                .and_then(|name| name.to_str())
+                .map(ToOwned::to_owned),
+            ..top_content::snes::SnesLoadOptions::default()
+        };
+        match top_content::snes::resolve_snes_desktop(&bytes, &opts) {
+            Ok(resolved) => Cow::Owned(resolved.rom.into_vec()),
+            Err(_) => Cow::Borrowed(&bytes),
+        }
     } else {
         Cow::Borrowed(&bytes)
     };
@@ -168,6 +185,10 @@ impl<'a> Saves<'a> {
                     || self.states.contains(&identity)
                     || (family == Family::MasterSystem
                         && self.states.contains(&("pbc".to_owned(), key)))
+            }
+            Some(Family::Snes) => {
+                let identity = ("snes".to_owned(), key.to_owned());
+                self.battery.contains(&identity) || self.states.contains(&identity)
             }
             _ => self.folders.library_has_save(
                 self.config,

@@ -39,6 +39,7 @@ mod neo_symbols;
 pub(crate) mod neogeo;
 pub(crate) mod ngcd;
 pub(crate) mod ngp;
+pub(crate) mod snes;
 mod source;
 pub(crate) mod xband;
 
@@ -303,6 +304,7 @@ enum Launch {
     A2600(Box<a2600::A2600Launch>),
     Ngp(Box<ngp::NgpStart>),
     NeoGeo(Box<neogeo::NeoGeoStart>),
+    Snes(Box<snes::SnesStart>),
     Linked(Box<LinkedLaunch>),
     Pbc(Box<PbcStart>),
 }
@@ -657,7 +659,8 @@ pub(crate) fn sms_settings(
         | Family::NeoGeo
         | Family::GameBoy
         | Family::GameBoyColor
-        | Family::Lynx => {
+        | Family::Lynx
+        | Family::Snes => {
             return Err(top_session::UnsupportedCartridgeFamily(family.label()));
         }
     };
@@ -1288,6 +1291,9 @@ fn stage_bytes_with_key(
     if resolution.family.is_pocket() {
         return ngp::stage(config, folders, source, key, bytes, resolution);
     }
+    if resolution.family == Family::Snes {
+        return snes::stage(config, folders, source, key, bytes, resolution);
+    }
     if resolution.family.is_game_boy() || resolution.family == Family::Lynx {
         return Err(refuse(
             Some(&key),
@@ -1885,6 +1891,7 @@ impl Staged {
             Launch::A2600(a2600) => info.region = Some(a2600.region()),
             Launch::Ngp(ngp) => info.region = Some(ngp.console().into()),
             Launch::NeoGeo(ng) => return ng.diagnostic_media(),
+            Launch::Snes(snes) => return snes.diagnostic_media(),
             Launch::Sms(sms) => {
                 info.region = Some(sms.settings.board().label().into());
                 info.firmware
@@ -2006,6 +2013,7 @@ impl Staged {
     pub fn rom_sha1(&self) -> String {
         let bytes = match &self.launch {
             Launch::Linked(linked) => &*linked.seats[0].payload,
+            Launch::Snes(snes) => &*snes.resolved.rom,
             _ => self.bytes.as_slice(),
         };
         crate::games_index::rom_sha1(bytes)
@@ -2089,6 +2097,12 @@ impl Staged {
                 path_hint,
                 is_patched,
             }),
+            Launch::Snes(snes) => Some(AchievementMedia::Cartridge {
+                console: AchievementConsole::Snes,
+                bytes: &snes.resolved.rom,
+                path_hint,
+                is_patched,
+            }),
         }
     }
 
@@ -2148,6 +2162,7 @@ impl Staged {
             | Launch::A2600(_)
             | Launch::Ngp(_)
             | Launch::NeoGeo(_)
+            | Launch::Snes(_)
             | Launch::Pbc(_)
             | Launch::Linked(_) => None,
         }
@@ -2169,6 +2184,7 @@ impl Staged {
             | Launch::A2600(_)
             | Launch::Ngp(_)
             | Launch::NeoGeo(_)
+            | Launch::Snes(_)
             | Launch::Pbc(_)
             | Launch::Linked(_) => None,
             Launch::Sms(sms) => {
@@ -2256,6 +2272,16 @@ impl Staged {
             }
             return neogeo
                 .spawn(clock, options)
+                .map_err(|error| self.refusal(&error));
+        }
+        if let Launch::Snes(snes) = &self.launch {
+            if media.is_some() {
+                return Err(self.refusal(&io::Error::other(
+                    "A Super Nintendo cartridge cannot start with a companion disc.",
+                )));
+            }
+            return snes
+                .spawn(clock, options, save_path)
                 .map_err(|error| self.refusal(&error));
         }
         if let Launch::Sms(sms) = &self.launch {

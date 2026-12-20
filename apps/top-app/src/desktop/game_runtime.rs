@@ -535,7 +535,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 return self.debug(debugger::Command::Continue);
             }
             ShellCommand::AdvanceFrame
-                if game.cd.is_some() || game.linked || game.family == top_content::Family::S32x =>
+                if game.cd.is_some()
+                    || game.linked
+                    || matches!(
+                        game.family,
+                        top_content::Family::S32x | top_content::Family::Snes
+                    ) =>
             {
                 (Command::RunField, None)
             }
