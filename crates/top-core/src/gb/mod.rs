@@ -127,6 +127,9 @@ pub struct GbConfig {
 }
 
 impl GbConfig {
+    /// Default deterministic cold-boot power-on seed (ADR-0025 §6).
+    pub const DEFAULT_SEED: u64 = PowerOn::DEFAULT_SEED_VALUE;
+
     /// Default DMG-B configuration using deterministic handover.
     #[must_use]
     pub const fn dmg_handover() -> Self {

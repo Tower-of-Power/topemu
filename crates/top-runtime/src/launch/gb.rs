@@ -32,8 +32,8 @@ use top_host_api::{
 };
 use top_session::{WriteAck, gb::GbSession};
 
-/// Default deterministic cold-boot power-on seed (ADR-0025 §6, matches `top_state::file::DEFAULT_SEED`).
-pub const DEFAULT_SEED: u64 = 0x546f_7765_724f_6650;
+/// Default deterministic cold-boot power-on seed (ADR-0025 §6).
+pub const DEFAULT_SEED: u64 = GbConfig::DEFAULT_SEED;
 
 use crate::session::{FieldCadence, FixedVsyncField, RuntimeRewind, RuntimeSession};
 

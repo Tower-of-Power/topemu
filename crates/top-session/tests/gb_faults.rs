@@ -88,8 +88,16 @@ fn wait_mode(code: &mut Vec<u8>, mode: u8) {
     code.extend_from_slice(&[0xf0, 0x41, 0xe6, 3, 0xfe, mode, 0x20, 0xf8]);
 }
 
+fn wait_not_mode(code: &mut Vec<u8>, mode: u8) {
+    // LDH A,($41); AND 3; CP mode; JR Z,back
+    code.extend_from_slice(&[0xf0, 0x41, 0xe6, 3, 0xfe, mode, 0x28, 0xf8]);
+}
+
 fn ppu_access(config: GbConfig, cgb: bool, mode: u8, access: &[u8]) -> GbSession {
     let mut code = Vec::new();
+    if mode == 1 {
+        wait_not_mode(&mut code, 1);
+    }
     wait_mode(&mut code, mode);
     code.extend_from_slice(access);
     session(&code, config, cgb, 0, 0, false)
