@@ -60,10 +60,17 @@ dialog-lynx-geometry-body = Esta imagem .lyx bruta de { $bytes } bytes correspon
 
 ## Hosted libretro core picker dialog (E3.8-2).
 
+# Context: Title of the modal dialog asking which libretro core to launch a ROM with; $title is the ROM title. Room: one line.
 dialog-libretro-picker-title = Escolher núcleo libretro para { $title }
+# Context: Subtitle under the picker title when the file has an extension; $extension is without leading dot (e.g. "nes"). Room: one line.
 dialog-libretro-picker-subtitle = Selecione um núcleo libretro para abrir este arquivo .{ $extension }.
+# Context: Subtitle under the picker title when the file has no extension. Room: one line.
 dialog-libretro-picker-subtitle-generic = Selecione um núcleo libretro para abrir este arquivo.
+# Context: Empty state in the core picker when no installed core matches the file. Room: two lines.
 dialog-libretro-picker-empty = Nenhum núcleo libretro compatível encontrado. Escolha Procurar núcleo… para selecionar um arquivo de núcleo.
+# Context: Checkbox in the core picker to save the selected core as default for this extension; $extension is without leading dot. Room: one line.
 dialog-libretro-picker-remember = Lembrar este núcleo para arquivos .{ $extension }
+# Context: Secondary button in the core picker that opens a file dialog for a core binary. Room: ~20 characters.
 dialog-libretro-picker-browse = Procurar núcleo…
+# Context: Primary button in the core picker that starts the ROM with the chosen core. Room: ~12 characters.
 dialog-libretro-picker-launch = Iniciar

@@ -726,34 +726,65 @@ settings-bios-slot-lynx-boot = ROM de arranque de Atari Lynx
 
 ## Libretro cores page and hosted core options (E3.8-2).
 
+# Context: Settings page list and page heading: external libretro cores. Room: ~18 characters.
 settings-page-libretro = Núcleos Libretro
+# Context: Libretro cores page, intro under the heading. Room: one line.
 settings-libretro-intro = Gestiona núcleos libretro externos, carpetas de núcleos y asociaciones de extensiones.
+# Context: Libretro cores page, heading of the core folders section. Room: ~20 characters.
 settings-libretro-folders-heading = Carpetas de núcleos
+# Context: Libretro cores page, quiet note showing the built-in default core folder; $path is a filesystem path. Room: one line.
 settings-libretro-default-dir = Carpeta predeterminada: { $path }
+# Context: Libretro cores page, shown when no extra core folders have been added. Room: one line.
 settings-libretro-no-folders = No hay carpetas adicionales.
+# Context: Libretro cores page, button beside a core folder that removes it from the search list. Room: ~10 characters.
 settings-libretro-remove-folder = Quitar
+# Context: Libretro cores page, accessible name of Remove beside a core folder; $path is the folder path. Read by screen readers only.
 settings-libretro-remove-folder-for = Quitar { $path }
+# Context: Libretro cores page, button that opens the folder picker to add a cores folder. Room: ~16 characters.
 settings-libretro-add-folder = Añadir carpeta…
+# Context: Libretro cores page, button that rescans core folders for libretro cores. Room: ~12 characters.
 settings-libretro-rescan = Reanalizar
+# Context: Libretro cores page, Rescan button label and live status note while a scan runs. Room: ~12 characters.
 settings-libretro-scanning = Analizando…
+# Context: Libretro cores page, accessible name of Rescan while scanning. Read by screen readers only.
 settings-libretro-rescan-scanning = Reanalizar, analizando ahora
+# Context: Libretro cores page, heading of the discovered cores list. Room: ~20 characters.
 settings-libretro-cores-heading = Núcleos instalados
+# Context: Libretro cores page, empty state when no cores were found. Room: two lines.
 settings-libretro-no-cores = No se encontraron núcleos libretro. Añade una carpeta o coloca núcleos en la carpeta predeterminada y elige Reanalizar.
+# Context: Libretro cores page, small chip on a core card when a matching .info file was loaded. Room: ~8 characters.
 settings-libretro-info-badge = Info
+# Context: Libretro cores page, small warning chip on a core card when no .info file was found. Room: ~12 characters.
 settings-libretro-no-info-badge = Sin .info
+# Context: Libretro cores page, line listing supported ROM file extensions; $extensions is a comma-separated list like ".nes, .unf". Room: one line.
 settings-libretro-extensions = Extensiones: { $extensions }
+# Context: Libretro cores page, line summarizing required firmware for a core; $summary is host-provided text. Room: one line.
 settings-libretro-firmware = Firmware: { $summary }
+# Context: Libretro cores page, button that starts a core without a ROM (when the core supports contentless launch). Room: ~10 characters.
 settings-libretro-launch = Iniciar
+# Context: Libretro cores page, accessible name of Launch; $core is the core's display name. Read by screen readers only.
 settings-libretro-launch-for = Iniciar { $core } sin juego
+# Context: Libretro cores page, button that picks a ROM file to open with this core. Room: ~14 characters.
 settings-libretro-open-rom = Abrir ROM…
+# Context: Libretro cores page, accessible name of Open ROM…; $core is the core's display name. Read by screen readers only.
 settings-libretro-open-rom-for = Abrir ROM con { $core }
+# Context: Libretro cores page, heading of the file extension associations table. Room: ~28 characters.
 settings-libretro-assoc-heading = Asociaciones de extensión
+# Context: Libretro cores page, help line under Extension associations. Room: one line.
 settings-libretro-assoc-help = Elige el núcleo libretro predeterminado para cada extensión o déjalo en Auto / Preguntar.
+# Context: Libretro cores page, empty state when no extension associations exist. Room: one line.
 settings-libretro-no-assoc = No hay asociaciones de extensión configuradas.
+# Context: Libretro cores page, dropdown choice meaning no fixed core is pinned for an extension. Room: ~14 characters.
 settings-libretro-assoc-auto = Auto / Preguntar
+# Context: Libretro cores page, accessible name of an extension's core dropdown; $extension is such as ".nes". Read by screen readers only.
 settings-libretro-assoc-for = Núcleo libretro predeterminado para archivos { $extension }
+# Context: Game settings window for a hosted libretro core: page heading. Room: ~20 characters.
 settings-libretro-options-heading = Opciones del núcleo
+# Context: Game settings window for a hosted libretro core: heading for uncategorized options. Room: ~16 characters.
 settings-libretro-options-general = General
+# Context: Game settings window for a hosted libretro core: quiet line showing an option's default choice; $value is the choice label. Room: one line.
 settings-libretro-option-default = Predeterminado: { $value }
+# Context: Game settings window for a hosted libretro core: button that clears a per-game override back to the default. Room: ~10 characters.
 settings-libretro-option-reset = Restablecer
+# Context: Game settings window for a hosted libretro core: accessible name of Reset; $option is the option's label. Read by screen readers only.
 settings-libretro-option-reset-for = Restablecer { $option } al predeterminado

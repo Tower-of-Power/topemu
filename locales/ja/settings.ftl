@@ -726,34 +726,65 @@ settings-bios-slot-lynx-boot = Atari Lynx ブート ROM
 
 ## Libretro cores page and hosted core options (E3.8-2).
 
+# Context: Settings page list and page heading: external libretro cores. Room: ~18 characters.
 settings-page-libretro = Libretro コア
+# Context: Libretro cores page, intro under the heading. Room: one line.
 settings-libretro-intro = 外部 libretro コア、コアフォルダ、拡張子の関連付けを管理します。
+# Context: Libretro cores page, heading of the core folders section. Room: ~20 characters.
 settings-libretro-folders-heading = コアフォルダ
+# Context: Libretro cores page, quiet note showing the built-in default core folder; $path is a filesystem path. Room: one line.
 settings-libretro-default-dir = 標準フォルダ: { $path }
+# Context: Libretro cores page, shown when no extra core folders have been added. Room: one line.
 settings-libretro-no-folders = 追加のコアフォルダはありません。
+# Context: Libretro cores page, button beside a core folder that removes it from the search list. Room: ~10 characters.
 settings-libretro-remove-folder = 削除
+# Context: Libretro cores page, accessible name of Remove beside a core folder; $path is the folder path. Read by screen readers only.
 settings-libretro-remove-folder-for = { $path } を削除
+# Context: Libretro cores page, button that opens the folder picker to add a cores folder. Room: ~16 characters.
 settings-libretro-add-folder = フォルダを追加…
+# Context: Libretro cores page, button that rescans core folders for libretro cores. Room: ~12 characters.
 settings-libretro-rescan = 再スキャン
+# Context: Libretro cores page, Rescan button label and live status note while a scan runs. Room: ~12 characters.
 settings-libretro-scanning = スキャン中…
+# Context: Libretro cores page, accessible name of Rescan while scanning. Read by screen readers only.
 settings-libretro-rescan-scanning = 再スキャン、スキャン中
+# Context: Libretro cores page, heading of the discovered cores list. Room: ~20 characters.
 settings-libretro-cores-heading = インストール済みコア
+# Context: Libretro cores page, empty state when no cores were found. Room: two lines.
 settings-libretro-no-cores = libretro コアが見つかりません。フォルダを追加するか標準フォルダに配置して、再スキャンを選んでください。
+# Context: Libretro cores page, small chip on a core card when a matching .info file was loaded. Room: ~8 characters.
 settings-libretro-info-badge = Info
+# Context: Libretro cores page, small warning chip on a core card when no .info file was found. Room: ~12 characters.
 settings-libretro-no-info-badge = .info なし
+# Context: Libretro cores page, line listing supported ROM file extensions; $extensions is a comma-separated list like ".nes, .unf". Room: one line.
 settings-libretro-extensions = 拡張子: { $extensions }
+# Context: Libretro cores page, line summarizing required firmware for a core; $summary is host-provided text. Room: one line.
 settings-libretro-firmware = ファームウェア: { $summary }
+# Context: Libretro cores page, button that starts a core without a ROM (when the core supports contentless launch). Room: ~10 characters.
 settings-libretro-launch = 起動
+# Context: Libretro cores page, accessible name of Launch; $core is the core's display name. Read by screen readers only.
 settings-libretro-launch-for = ゲームなしで { $core } を起動
+# Context: Libretro cores page, button that picks a ROM file to open with this core. Room: ~14 characters.
 settings-libretro-open-rom = ROM を開く…
+# Context: Libretro cores page, accessible name of Open ROM…; $core is the core's display name. Read by screen readers only.
 settings-libretro-open-rom-for = { $core } で ROM を開く
+# Context: Libretro cores page, heading of the file extension associations table. Room: ~28 characters.
 settings-libretro-assoc-heading = 拡張子の関連付け
+# Context: Libretro cores page, help line under Extension associations. Room: one line.
 settings-libretro-assoc-help = 各拡張子で使う標準の libretro コアを選ぶか、自動 / 毎回確認のままにします。
+# Context: Libretro cores page, empty state when no extension associations exist. Room: one line.
 settings-libretro-no-assoc = 拡張子の関連付けはありません。
+# Context: Libretro cores page, dropdown choice meaning no fixed core is pinned for an extension. Room: ~14 characters.
 settings-libretro-assoc-auto = 自動 / 毎回確認
+# Context: Libretro cores page, accessible name of an extension's core dropdown; $extension is such as ".nes". Read by screen readers only.
 settings-libretro-assoc-for = { $extension } ファイルの標準 libretro コア
+# Context: Game settings window for a hosted libretro core: page heading. Room: ~20 characters.
 settings-libretro-options-heading = コアオプション
+# Context: Game settings window for a hosted libretro core: heading for uncategorized options. Room: ~16 characters.
 settings-libretro-options-general = 一般
+# Context: Game settings window for a hosted libretro core: quiet line showing an option's default choice; $value is the choice label. Room: one line.
 settings-libretro-option-default = 標準: { $value }
+# Context: Game settings window for a hosted libretro core: button that clears a per-game override back to the default. Room: ~10 characters.
 settings-libretro-option-reset = リセット
+# Context: Game settings window for a hosted libretro core: accessible name of Reset; $option is the option's label. Read by screen readers only.
 settings-libretro-option-reset-for = { $option } を標準に戻す
