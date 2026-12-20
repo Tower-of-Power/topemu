@@ -8,12 +8,14 @@
 //!    read buffers, address latches, open bus and mapper clocks. [1]
 //! 2. Writes land at a canonical instruction boundary and address backing
 //!    storage directly. Palette and primary OAM use their hardware masks. [2]
-//! 3. Physical ROM resolution currently covers fixed NROM wiring. Banked
-//!    board ROM images/offsets require a physical mapping API on those boards.
+//! 3. Physical PRG-ROM reads use cartridge image offsets. The board projects
+//!    CPU read addresses through its current mapping without driving the bus.
+//!    Physical CHR-ROM resolution covers fixed NROM wiring. [3]
 //!
 //! References (local implementation and debugger policy):
 //! [1] `machine.rs:561`, `ppu_regs.rs:192`, `board.rs:255`.
 //! [2] `ppu_regs.rs:295`, `docs/debug-mutation.md` §§2–3.
+//! [3] `crates/top-cart/src/nes/board.rs:114`, `board.rs:376`.
 
 use alloc::vec::Vec;
 use core::cell::RefCell;
@@ -200,7 +202,7 @@ impl<'a> NesDebugView<'a> {
         match space {
             M::CpuBus => 0x1_0000,
             M::PpuBus => 0x4000,
-            M::PrgRom if self.0.cart.nrom().is_some() => self.0.cart.prg_len(),
+            M::PrgRom => self.0.cart.prg_rom_len(),
             M::ChrRom if self.0.cart.nrom().is_some() => self.0.cart.chr_len(),
             M::SecondaryOam => self.0.ppu.state.secondary_oam.len(),
             _ => self.storage(space).len(),
@@ -213,7 +215,7 @@ impl<'a> NesDebugView<'a> {
         storage(self.0, space)
     }
 
-    /// Resolve a live CPU address to physical RAM or a fixed NROM byte.
+    /// Resolve a live CPU address to physical RAM or the currently mapped PRG-ROM byte.
     #[must_use]
     pub fn cpu_storage(self, address: u16, write: bool) -> Option<(NesMemory, usize)> {
         use NesMemory as M;
@@ -223,9 +225,11 @@ impl<'a> NesDebugView<'a> {
             0x6000..=0x7fff if self.0.cart.nrom().is_some() && self.memory_len(M::PrgRam) != 0 => {
                 Some((M::PrgRam, (off - 0x6000) % self.memory_len(M::PrgRam)))
             }
-            0x8000..=0xffff if !write && self.memory_len(M::PrgRom) != 0 => {
-                Some((M::PrgRom, (off - 0x8000) % self.memory_len(M::PrgRom)))
-            }
+            _ if !write => self
+                .0
+                .cart
+                .prg_rom_offset(address)
+                .map(|offset| (M::PrgRom, offset)),
             _ => None,
         }
     }
@@ -240,14 +244,12 @@ impl<'a> NesDebugView<'a> {
     #[must_use]
     pub fn peek(self, space: NesMemory, offset: usize) -> Option<u8> {
         use NesMemory as M;
-        if offset >= self.memory_len(space) {
-            return None;
-        }
         let addr = u16::try_from(offset).ok();
         match space {
+            M::PrgRom => self.0.cart.prg_rom_byte(offset),
+            _ if offset >= self.memory_len(space) => None,
             M::CpuBus => Some(self.0.peek_cpu(addr?)),
             M::PpuBus | M::ChrRom => Some(self.0.peek_ppu(addr?)),
-            M::PrgRom => Some(self.0.peek_cpu(addr? + 0x8000)),
             M::Palette => Some(self.0.peek_palette(u8::try_from(offset).ok()?)),
             _ => self.storage(space).get(offset).copied(),
         }

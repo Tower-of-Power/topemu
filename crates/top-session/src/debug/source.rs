@@ -88,6 +88,18 @@ pub(crate) fn excerpt(
     interleaved: bool,
     decode: impl Fn(u32, usize) -> Result<Vec<ListingLine>, DebugError>,
 ) -> Option<SourceView> {
+    excerpt_projected(table, pc, interleaved, true, decode, |row| Some(row.pc))
+}
+
+/// Like [`excerpt`], with separate listing and source coordinates.
+pub(super) fn excerpt_projected(
+    table: &SourceLines,
+    pc: Option<u32>,
+    interleaved: bool,
+    can_break: bool,
+    decode: impl Fn(u32, usize) -> Result<Vec<ListingLine>, DebugError>,
+    coordinate: impl Fn(&ListingLine) -> Option<u32>,
+) -> Option<SourceView> {
     if !table.has_data() {
         return None;
     }
@@ -109,7 +121,7 @@ pub(crate) fn excerpt(
                 let mut row = SourceRow {
                     line,
                     text: display_text(text),
-                    can_break: code.is_some(),
+                    can_break: can_break && code.is_some(),
                     listing: Vec::new(),
                     listing_truncated: false,
                 };
@@ -117,7 +129,7 @@ pub(crate) fn excerpt(
                     && let Some((actual, ranges)) = code
                     && actual == line
                 {
-                    (row.listing, row.listing_truncated) = listing(&decode, ranges);
+                    (row.listing, row.listing_truncated) = listing(&decode, &coordinate, ranges);
                 }
                 lines.push(row);
             }
@@ -149,6 +161,7 @@ fn display_text(text: &str) -> String {
 
 fn listing(
     decode: &impl Fn(u32, usize) -> Result<Vec<ListingLine>, DebugError>,
+    coordinate: &impl Fn(&ListingLine) -> Option<u32>,
     ranges: &[Range<u32>],
 ) -> (Vec<ListingLine>, bool) {
     let mut listing = Vec::new();
@@ -161,7 +174,7 @@ fn listing(
         // At the bus wrap the decoder resumes at zero. End this range there.
         let mut rows = rows
             .into_iter()
-            .take_while(|row| (range.start..end).contains(&row.pc));
+            .take_while(|row| coordinate(row).is_some_and(|pc| (range.start..end).contains(&pc)));
         listing.extend(rows.by_ref().take(budget));
         if rows.next().is_some() {
             return (listing, true);

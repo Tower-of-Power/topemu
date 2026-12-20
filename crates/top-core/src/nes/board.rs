@@ -373,6 +373,18 @@ impl NesBoardTrait for NesBoard {
         dispatch_board!(self, peek_cpu(addr, open_bus))
     }
 
+    fn prg_rom_len(&self) -> usize {
+        dispatch_board!(self, prg_rom_len())
+    }
+
+    fn prg_rom_byte(&self, offset: usize) -> Option<u8> {
+        dispatch_board!(self, prg_rom_byte(offset))
+    }
+
+    fn prg_rom_offset(&self, addr: u16) -> Option<usize> {
+        dispatch_board!(self, prg_rom_offset(addr))
+    }
+
     fn peek_ppu(&self, addr14: u16, ciram: &[u8; 2048]) -> u8 {
         dispatch_board!(self, peek_ppu(addr14, ciram))
     }

@@ -42,6 +42,7 @@ struct Span {
 #[derive(Clone, Debug, Default)]
 pub struct SourceLines {
     bus_16bit: bool,
+    linear: bool,
     files: Vec<SourceFile>,
     paths: BTreeMap<String, usize>,
     spans: Vec<Span>,
@@ -51,6 +52,20 @@ pub struct SourceLines {
 }
 
 impl SourceLines {
+    pub(super) fn linear() -> Self {
+        Self {
+            linear: true,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn set_text(&mut self, path: &str, text: &str) {
+        if let Some(&id) = self.paths.get(path) {
+            self.files[id].text =
+                Some(cache_text(&mut self.read_bytes, text.len(), || text.into()));
+        }
+    }
+
     pub(super) fn z80() -> Self {
         Self {
             bus_16bit: true,
@@ -70,6 +85,8 @@ impl SourceLines {
     pub fn line_for(&self, pc: u32) -> Option<(&str, u32)> {
         let pc = if self.bus_16bit {
             u32::from(u16::try_from(pc).ok()?)
+        } else if self.linear {
+            pc
         } else {
             pc & (BUS_SIZE - 1)
         };
@@ -187,10 +204,16 @@ impl SourceLines {
         }
         self.row_count += added.row_count;
         self.bus_16bit = added.bus_16bit;
+        self.linear = added.linear;
         let mut ids = Vec::new();
         for file in added.files {
             let id = self.file_id(&file.path, file.comp_dir)?;
             ids.push(id);
+            if self.files[id].text.is_none() {
+                self.files[id].text = file.text.map(|text| {
+                    text.and_then(|text| cache_text(&mut self.read_bytes, text.len(), || text))
+                });
+            }
             let code = &mut self.files[id].code;
             for (line, ranges) in file.code {
                 let merged = code.entry(line).or_default();
@@ -217,6 +240,7 @@ impl SourceLines {
         dwarf: &Dwarf<DwarfReader<'a>>,
         unit: &Unit<DwarfReader<'a>>,
         program: IncompleteLineProgram<DwarfReader<'a>>,
+        project: &impl Fn((u32, u32)) -> Option<(u32, u32)>,
     ) -> Result<(), String> {
         let mut rows = program.rows();
         let mut files = BTreeMap::new();
@@ -231,7 +255,7 @@ impl SourceLines {
                 return Err("DWARF source sequence addresses run backwards".into());
             }
             if row.end_sequence() {
-                self.finish_sequence(&sequence, address)?;
+                self.finish_sequence(&sequence, address, project)?;
                 sequence.clear();
                 continue;
             }
@@ -273,7 +297,12 @@ impl SourceLines {
         Ok(())
     }
 
-    fn finish_sequence(&mut self, sequence: &[MatrixRow], end: u64) -> Result<(), String> {
+    fn finish_sequence(
+        &mut self,
+        sequence: &[MatrixRow],
+        end: u64,
+        project: &impl Fn((u32, u32)) -> Option<(u32, u32)>,
+    ) -> Result<(), String> {
         let Some(&(start, _)) = sequence.first() else {
             return Ok(());
         };
@@ -292,7 +321,9 @@ impl SourceLines {
             let address = u32::try_from(address).map_err(message)?;
             let next = sequence.get(index + 1).map_or(end, |&(address, _)| address);
             let len = u32::try_from(next - u64::from(address)).map_err(message)?;
-            self.push_row(address, len, location);
+            if let Some((address, len)) = project((address, len)) {
+                self.push_row(address, len, location);
+            }
         }
         Ok(())
     }
@@ -317,8 +348,12 @@ impl SourceLines {
     }
 
     fn push_row(&mut self, address: u32, len: u32, location: Option<Position>) {
-        let pc = address & (BUS_SIZE - 1);
-        let limit = (pc + len).min(BUS_SIZE);
+        let (pc, limit) = if self.linear {
+            (address, address.saturating_add(len))
+        } else {
+            let pc = address & (BUS_SIZE - 1);
+            (pc, (pc + len).min(BUS_SIZE))
+        };
         if let Some((file, line)) = location {
             self.files[file]
                 .code
@@ -329,7 +364,7 @@ impl SourceLines {
         if pc < limit {
             self.push_span(pc, limit, location);
         }
-        if pc + len > BUS_SIZE {
+        if !self.linear && pc + len > BUS_SIZE {
             self.push_span(0, pc + len - BUS_SIZE, location);
         }
     }
@@ -342,6 +377,19 @@ impl SourceLines {
             max_end: end,
         });
     }
+}
+
+fn cache_text(
+    read: &mut usize,
+    bytes: usize,
+    text: impl FnOnce() -> String,
+) -> Result<String, String> {
+    let limit = (MAX_TOTAL_SOURCE_BYTES - *read).min(MAX_SOURCE_BYTES);
+    if bytes > limit {
+        return Err("Source file exceeds the debugger's size limit.".into());
+    }
+    *read += bytes;
+    Ok(text())
 }
 
 fn absolute(path: &str) -> bool {
@@ -391,7 +439,7 @@ mod tests {
         let file = lines.file_id("test.c", None).unwrap();
         for start in [0_u64, 0xffff_fffe, 0xffff_ffff, u64::MAX - 1, u64::MAX] {
             lines
-                .finish_sequence(&[(start, Some((file, 1)))], start.saturating_add(1))
+                .finish_sequence(&[(start, Some((file, 1)))], start.saturating_add(1), &Some)
                 .unwrap();
         }
         assert!(lines.spans.is_empty());

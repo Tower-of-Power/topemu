@@ -57,6 +57,7 @@ pub struct NesSession {
     gate: IntegrityGate,
     observed_field: bool,
     debugger: Option<Box<debug::Debugger>>,
+    symbols: Option<Box<crate::debug::nes_symbols::Symbols>>,
 }
 
 impl NesSession {
@@ -95,6 +96,7 @@ impl NesSession {
             gate: IntegrityGate::default(),
             observed_field: false,
             debugger: None,
+            symbols: None,
         }
     }
 
