@@ -73,6 +73,8 @@ mod md;
 mod mdcd;
 pub mod mld;
 pub use mld::MldSession;
+pub mod nes;
+pub use nes::NesSession;
 mod neogeo;
 pub mod neogeo_persist;
 mod neogeo_saves;

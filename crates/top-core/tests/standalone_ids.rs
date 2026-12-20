@@ -1129,3 +1129,76 @@ fn tdo_board_identity() {
     let mut other_tools = other.tdo_file_tools().unwrap();
     assert!(other.tdo_load_file(&buf[..len], &mut other_tools).is_err());
 }
+
+#[test]
+fn nes_standalone_identity_and_file_round_trip() {
+    use top_core::{
+        RunOutcome, Time,
+        nes::{
+            ExpansionAudioRouting, Nes, NesConfig, NesContinuation, NesHostEvent, NesMachine,
+            PowerOnRamPattern,
+        },
+    };
+    use top_state::{Stateful, file};
+
+    assert_eq!(Nes::REFERENCE_DOMAIN, top_time::DomainId::Nes);
+    assert_eq!((NesMachine::CHUNK, NesMachine::VERSION), (*b"NESB", 4));
+    assert_eq!(file::layout::<NesContinuation>(), 0x3938_ac53_44ad_f8cf);
+
+    let mut rom = vec![0xea; 16 + 0x4000];
+    rom[..16].fill(0);
+    rom[..4].copy_from_slice(b"NES\x1a");
+    rom[4] = 1;
+    rom[16..19].copy_from_slice(&[0x4c, 0x00, 0xc0]);
+    rom[16 + 0x3ffc..16 + 0x3ffe].copy_from_slice(&[0x00, 0xc0]);
+    let boot = |config| System::<Nes>::nes_power_on(config, &rom, INSTANCE).unwrap();
+
+    let stock = NesConfig::ntsc();
+    let modded = stock.with_expansion_routing(ExpansionAudioRouting::Nes001ExpAudioMod);
+    let mut base = boot(modded);
+    let identity = base.nes_state_identity();
+    assert_ne!(identity, boot(stock).nes_state_identity());
+    assert_eq!(identity.1, 3);
+    let mut seeded = modded;
+    seeded.ram_pattern = PowerOnRamPattern::DeterministicPattern(0x1234_5678_89ab_cdef);
+    assert_ne!(identity, boot(seeded).nes_state_identity());
+
+    base.nes_set_expansion_sample(7_500);
+    let cut = Time::nes(1234);
+    base.nes_push_event(
+        Time::nes(1400),
+        NesHostEvent::Pad {
+            port: 1,
+            buttons: 0x81,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        base.nes_run_until_video(&mut top_core::Play, cut, &mut ()),
+        RunOutcome::Reached(cut)
+    );
+    let mut tools = base.nes_file_tools().unwrap();
+    let mut bytes = vec![0; tools.bound];
+    let len = base.nes_save_file(&mut bytes, &mut tools).unwrap();
+
+    let mut restored = boot(modded);
+    restored.nes_load_file(&bytes[..len], &mut tools).unwrap();
+    assert_eq!(restored.cut(), cut);
+    assert_eq!(restored.nes_expansion_sample(), 7_500);
+    let (mut scratch, mut cache) = restored.hash_tools();
+    assert_eq!(
+        restored.state_hash(&mut scratch, &mut cache).unwrap(),
+        base.state_hash(&mut scratch, &mut cache).unwrap()
+    );
+
+    for mut other in [boot(stock), boot(NesConfig::pal())] {
+        let mut other_tools = other.nes_file_tools().unwrap();
+        assert_ne!(identity, other.nes_state_identity());
+        assert!(
+            other
+                .nes_load_file(&bytes[..len], &mut other_tools)
+                .is_err()
+        );
+        assert_eq!(other.cut(), Time::nes(0));
+    }
+}
