@@ -49,10 +49,12 @@ cartridge LSPC lookup table, matching Neo Geo CD.
 ## Firmware row status table
 
 Machine-readable matrix: [`neogeo-boot-matrix.tsv`](neogeo-boot-matrix.tsv).
-Every adopted row reports `qualified` or `unqualified` separately per gate.
-Recorded digests (`cart_sha256`, `video_digest`, `audio_digest`,
-`backup_sha256`) for qualified empty-slot and cart-boot rows are pinned in the
-matrix, while honestly `unqualified` rows remain `-`.
+This table reports base-row status (`aes`, `aes-dev`, `mvs`, `mvs-game`);
+explicit board-variant rows (`<row>:<variant>`) are summarized in the board
+variant table below. Every adopted row reports `qualified` or `unqualified`
+separately per gate. Recorded digests (`cart_sha256`, `video_digest`,
+`audio_digest`, `backup_sha256`) for qualified empty-slot and cart-boot rows
+are pinned in the matrix, while honestly `unqualified` rows remain `-`.
 
 | Name (hint) | SHA-1 | Bytes | Class | Rows | `aes-empty` | `aes-cart-title` | `mvs-empty-crosshatch` | `mvs-service-menu` | `mvs-game-boot` | Recorded digests |
 |---|---|---:|---|---|---|---|---|---|---|---|

@@ -774,6 +774,10 @@ pub fn file_kind(head: &[u8]) -> FileKind {
 
 /// Runtime device tokens implemented by `top-core` and accepted by
 /// production and qualification Neo Geo cartridge importers.
+///
+/// Includes tokens not yet referenced by `review.tsv` (such as `sma-kof99`,
+/// `sma-garou`, `sma-garouh`, `sma-mslug3`, `sma-mslug3a`, and `vliner-io`)
+/// that are pre-wired for upcoming catalogue reviews.
 pub const SUPPORTED_DEVICES: &[&str] = &[
     "pro-ct0",
     "kof98-overlay",
