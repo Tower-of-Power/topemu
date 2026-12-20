@@ -809,6 +809,7 @@ impl<B: GfxBackend> Runner<'_, B> {
 
     /// Build a Mode 1 session first; only on success replace the running
     /// game. A failed media/BIOS launch leaves the existing session intact.
+    #[allow(clippy::too_many_lines)]
     fn open_cd(
         &mut self,
         rom_path: &Path,

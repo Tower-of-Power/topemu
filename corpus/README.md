@@ -134,3 +134,32 @@ repository under `$TOP_CORPUS_DIR/oracles/lynx/` and
 `$TOP_CORPUS_DIR/testroms/lynx/`. See [LYNX-ORACLE.md](../docs/tools/LYNX-ORACLE.md)
 for the reproducible Linux build recipe, headless flags, stock settings,
 determinism caveat, and clean-room boundary.
+
+## SNES SingleStepTests (`w65c816` and `spc700`)
+
+M-SNES pins two SingleStepTests vector repositories (both MIT-licensed). Vector
+files are never committed; fetch them under `$TOP_CORPUS_DIR/singlestep/` and
+verify them against the sorted SHA-256 manifests here.
+
+| Core | Upstream repository | Pinned commit | Licence | Corpus directory | Vector files | Manifest / exceptions |
+|---|---|---|---|---|---|---|
+| W65C816 (5A22) | [SingleStepTests/65816](https://github.com/SingleStepTests/65816) | `307c63f5673c8c6b861c52f71ddb89212a227480` | MIT | `$TOP_CORPUS_DIR/singlestep/w65c816/` | 512 JSON files in `v1/` (`00.e.json`–`ff.e.json` emulation mode, `00.n.json`–`ff.n.json` native mode; 10,000 tests per file except `MVN`/`MVP` with 200 each) | [`singlestep/w65c816.sha256`](singlestep/w65c816.sha256), [`singlestep/w65c816.exceptions.tsv`](singlestep/w65c816.exceptions.tsv) |
+| SPC700 (S-SMP) | [SingleStepTests/spc700](https://github.com/SingleStepTests/spc700) | `67d15f492b2740964abd4efd1229e0ec9c342228` | MIT | `$TOP_CORPUS_DIR/singlestep/spc700/` | 256 JSON files in `v1/` (`00.json`–`ff.json`; excludes upstream `v1/simple_py_serve.py`) | [`singlestep/spc700.sha256`](singlestep/spc700.sha256), [`singlestep/spc700.exceptions.tsv`](singlestep/spc700.exceptions.tsv) |
+
+Fetch and strictly verify both sets from the repository root (`REPO`):
+
+```sh
+# W65C816 (~453 MiB compressed, ~2.6 GiB unpacked)
+mkdir -p "$TOP_CORPUS_DIR/singlestep/w65c816"
+curl --fail --location --retry 3 \
+  https://codeload.github.com/SingleStepTests/65816/tar.gz/307c63f5673c8c6b861c52f71ddb89212a227480 \
+  | tar -xz -C "$TOP_CORPUS_DIR/singlestep/w65c816" --strip-components=1
+(cd "$TOP_CORPUS_DIR/singlestep/w65c816" && sha256sum --strict -c --quiet - < "$REPO/corpus/singlestep/w65c816.sha256")
+
+# SPC700 (~15 MiB compressed)
+mkdir -p "$TOP_CORPUS_DIR/singlestep/spc700"
+curl --fail --location --retry 3 \
+  https://codeload.github.com/SingleStepTests/spc700/tar.gz/67d15f492b2740964abd4efd1229e0ec9c342228 \
+  | tar -xz -C "$TOP_CORPUS_DIR/singlestep/spc700" --strip-components=1
+(cd "$TOP_CORPUS_DIR/singlestep/spc700" && sha256sum --strict -c --quiet - < "$REPO/corpus/singlestep/spc700.sha256")
+```
