@@ -53,9 +53,15 @@ pub use boot::{
     BootClass, BootError, BootRole, BootRom, BootSource, COLOR_BOOT_LEN, HandoverState,
     MONO_BOOT_LEN, OFFICIAL_CATALOG, OfficialBootEntry, handover_state, resolve_official,
 };
-pub use cart::{CartError, GbCart, GbCartConfig, GbCartScalars, GbMapperKind};
+pub use cart::{
+    CartError, CartFeatures, CartInspect, DurableSnapshot, GbCart, GbCartConfig, GbCartScalars,
+    GbMapperKind, MapperKind, RtcSnapshot, SramImport, UnsupportedMapper,
+};
 pub use joypad::{GbJoypadState, gb_buttons};
-pub use ppu_shell::{GB_PIXEL_BLANK, GbPpuShellState, cgb_rgb555_pixel, dmg_shade_pixel};
+pub use ppu_shell::{
+    GB_PIXEL_BLANK, GbPpu, GbPpuShellState, OamCorruptionKind, PpuBus, PpuModel, cgb_rgb555_pixel,
+    dmg_shade_pixel,
+};
 pub use serial::GbSerialState;
 pub use state::{GbFileTools, GbMixer, GbParameters, GbScalars};
 pub use timer::{DividerEdges, GbTimerState, ReloadPhase};
@@ -278,7 +284,7 @@ pub struct Machine {
     pub(super) boot: BootRom,
     pub(super) cpu: Sm83,
     pub(super) board: GbBoardState,
-    pub(super) ppu: GbPpuShellState,
+    pub(super) ppu: GbPpu,
     pub(super) apu: Apu,
     pub(super) mixer: GbMixer,
     pub(super) timer: GbTimerState,
@@ -316,6 +322,11 @@ impl Composition for Gb {
     }
 }
 
+const CART_RAM_ID: MemId = MemId {
+    path: state::CART_PATH,
+    key: 1,
+};
+
 impl System<Gb> {
     /// Power on a standalone DMG or MGB Game Boy console.
     ///
@@ -328,28 +339,58 @@ impl System<Gb> {
         save_ram: Option<&[u8]>,
         instance: NonZeroU64,
     ) -> Result<Self, GbPowerOnError> {
-        if !config.profile.supported_core1() {
-            return Err(GbPowerOnError::UnsupportedProfile(config.profile));
+        let boot = Self::gb_boot(config.profile, config.boot)?;
+        let cart = GbCart::new(rom, save_ram, CART_RAM_ID).map_err(GbPowerOnError::Cart)?;
+        Self::gb_mount(config.profile, config.seed, boot, cart, instance)
+    }
+
+    /// Power on with a resolved board and its normalized immutable ROM body.
+    ///
+    /// # Errors
+    /// Rejects unsupported profiles, invalid media and mismatched save RAM.
+    pub fn gb_power_on_resolved(
+        config: GbConfig,
+        profile: top_cart::gb::BoardProfile,
+        rom: Box<[u8]>,
+        save_ram: Option<&[u8]>,
+        instance: NonZeroU64,
+    ) -> Result<Self, GbPowerOnError> {
+        let boot = Self::gb_boot(config.profile, config.boot)?;
+        if profile.rom_bytes != rom.len() {
+            return Err(GbPowerOnError::Cart(CartError::InvalidGeometry));
         }
-        let boot = BootRom::resolve(config.profile, config.boot).map_err(GbPowerOnError::Boot)?;
+        let cart = GbCart::with_config(profile.into(), rom, save_ram, CART_RAM_ID)
+            .map_err(GbPowerOnError::Cart)?;
+        Self::gb_mount(config.profile, config.seed, boot, cart, instance)
+    }
+
+    fn gb_boot(profile: GbProfile, source: BootSource) -> Result<BootRom, GbPowerOnError> {
+        if !profile.supported_core1() {
+            return Err(GbPowerOnError::UnsupportedProfile(profile));
+        }
+        BootRom::resolve(profile, source).map_err(GbPowerOnError::Boot)
+    }
+
+    fn gb_mount(
+        profile: GbProfile,
+        seed: u64,
+        boot: BootRom,
+        cart: GbCart,
+        instance: NonZeroU64,
+    ) -> Result<Self, GbPowerOnError> {
         let medium = top_state::file::Medium {
-            hash: Sha256::digest(&rom).into(),
-            len: u64::try_from(rom.len()).unwrap_or(u64::MAX),
+            hash: Sha256::digest(cart.rom()).into(),
+            len: u64::try_from(cart.rom().len()).unwrap_or(u64::MAX),
         };
-        let cart_ram_id = MemId {
-            path: state::CART_PATH,
-            key: 1,
-        };
-        let cart = GbCart::new(rom, save_ram, cart_ram_id).map_err(GbPowerOnError::Cart)?;
-        let (wram, hram, vram, oam) = build_ram_blocks(config.seed, config.profile);
+        let (wram, hram, vram, oam) = build_ram_blocks(seed, profile);
 
         let (cpu, board, ppu, timer, joypad, serial, dma) =
-            init_subsystems(config.profile, config.seed, &boot, cart.config());
+            init_subsystems(profile, seed, &boot, cart.config());
 
         let apu = init_apu(config.profile, &board, &timer);
         let parameters = GbParameters {
-            profile: config.profile,
-            seed: config.seed,
+            profile,
+            seed,
             boot_role: boot.role,
             boot_class: boot.class,
             boot_sha1: boot.sha1,
@@ -359,7 +400,7 @@ impl System<Gb> {
         let mut digest = Sha256::new();
         digest.update(state::POLICY);
         digest.update(parameters.config_bytes());
-        digest.update(config.seed.to_le_bytes());
+        digest.update(seed.to_le_bytes());
         digest.update(medium.len.to_le_bytes());
         digest.update(medium.hash);
         let mut fingerprint = [0u8; 16];
@@ -447,7 +488,7 @@ impl System<Gb> {
     }
 
     #[must_use]
-    pub const fn gb_ppu(&self) -> GbPpuShellState {
+    pub const fn gb_ppu(&self) -> GbPpu {
         self.machine.sys.ppu
     }
 
@@ -459,6 +500,65 @@ impl System<Gb> {
     #[must_use]
     pub const fn gb_cart(&self) -> &GbCart {
         &self.machine.sys.cart
+    }
+
+    /// Retained rumble level for the outward effect sink.
+    #[must_use]
+    pub fn gb_rumble_level(&self, port: u32) -> Option<top_bus::av::Level> {
+        self.machine.sys.cart.rumble_level(port)
+    }
+
+    /// Retained motor duty level at the last logical field boundary.
+    #[must_use]
+    pub fn gb_rumble_field_level(&self, port: u32) -> Option<top_bus::av::Level> {
+        self.machine.sys.cart.rumble_field_level(port)
+    }
+
+    /// Import initial SRAM with mapper-specific normalization.
+    ///
+    /// # Errors
+    /// Rejects a noninitial or provisional machine cut.
+    pub fn gb_import_sram(&mut self, data: &[u8]) -> Result<SramImport, CartError> {
+        if self.cut() != Time::gb(0) || self.machine.canonical().is_err() {
+            return Err(CartError::InvalidImportCut);
+        }
+        Ok(self.machine.sys.cart.import_sram(data))
+    }
+
+    /// Apply a normalized RTC start at the initial machine cut.
+    ///
+    /// # Errors
+    /// Rejects a noninitial cut, a missing RTC or an invalid phase.
+    pub fn gb_set_rtc_start(&mut self, start: RtcSnapshot) -> Result<(), CartError> {
+        if self.cut() != Time::gb(0) || self.machine.canonical().is_err() {
+            return Err(CartError::InvalidRtcCut);
+        }
+        self.machine.begin_provisional();
+        let result = self.machine.sys.cart.set_rtc_start(start);
+        self.machine.set_cut(Time::gb(0));
+        result
+    }
+
+    /// Apply the session's normalized offline delta at the initial cut.
+    ///
+    /// # Errors
+    /// Rejects a noninitial cut or a cartridge without an RTC.
+    pub fn gb_advance_rtc_offline(&mut self, elapsed_seconds: u64) -> Result<(), CartError> {
+        if self.cut() != Time::gb(0) || self.machine.canonical().is_err() {
+            return Err(CartError::InvalidRtcCut);
+        }
+        if !self.machine.sys.cart.config().mapper.has_mbc3_clock() {
+            return Err(CartError::NoRtc);
+        }
+        self.machine.begin_provisional();
+        self.machine.sys.cart.advance_rtc_offline(elapsed_seconds);
+        self.machine.set_cut(Time::gb(0));
+        Ok(())
+    }
+
+    /// Forward confirmation from the owner of the durable writer.
+    pub fn gb_confirm_saved(&mut self, generation: u64) -> bool {
+        self.machine.sys.cart.confirm_saved(generation)
     }
 
     #[must_use]
@@ -875,7 +975,7 @@ fn init_subsystems(
 ) -> (
     Sm83,
     GbBoardState,
-    GbPpuShellState,
+    GbPpu,
     GbTimerState,
     GbJoypadState,
     GbSerialState,
@@ -883,11 +983,12 @@ fn init_subsystems(
 ) {
     // R-SYS §5: DMG/MGB power on with OBP0/OBP1 floating high ($FF); CGB initializes them to $00.
     let obp = if profile.is_monochrome() { 0xff } else { 0x00 };
+    let ppu_model = ppu_shell::profile_to_ppu_model(profile);
     if boot.has_rom() {
         (
             Sm83::new(profile.sm83_model(), Registers::default()),
             GbBoardState::cold(seed, profile),
-            GbPpuShellState::cold(obp, obp),
+            GbPpu::cold(ppu_model, obp, obp),
             GbTimerState::cold(),
             GbJoypadState::cold(),
             GbSerialState::cold(),
@@ -900,12 +1001,58 @@ fn init_subsystems(
         (
             Sm83::new(profile.sm83_model(), h.registers),
             GbBoardState::handover(seed, profile, h.if_reg, h.ie_reg, h.apu_regs),
-            GbPpuShellState::handover(h.lcdc, h.stat_enable, h.ly, h.dot, h.lyc, h.bgp, [obp, obp]),
+            GbPpu::handover(
+                ppu_model,
+                h.lcdc,
+                h.stat_enable,
+                h.ly,
+                h.dot,
+                h.lyc,
+                h.bgp,
+                [obp, obp],
+            ),
             GbTimerState::handover(h.div_counter),
             GbJoypadState::handover(),
             GbSerialState::handover(h.serial_clock_phase),
             dma,
         )
+    }
+}
+
+struct BoardPpuBus<'a> {
+    strobe: ArbitrationStrobe,
+    vram: &'a [u8],
+    oam: &'a [u8],
+}
+
+impl PpuBus for BoardPpuBus<'_> {
+    fn read_vram(&self, _bank: u8, addr: u16) -> u8 {
+        match ppu_access(&self.strobe, Bus::Vram, addr) {
+            PpuAccessDecision::Grant => self
+                .vram
+                .get(usize::from(addr & 0x1fff))
+                .copied()
+                .unwrap_or(0xff),
+            PpuAccessDecision::Constant(byte) => byte,
+            PpuAccessDecision::ReadAt(eff) => self
+                .vram
+                .get(usize::from(eff & 0x1fff))
+                .copied()
+                .unwrap_or(0xff),
+        }
+    }
+
+    fn read_oam(&self, index: u8) -> u8 {
+        let addr = 0xfe00 + u16::from(index);
+        match ppu_access(&self.strobe, Bus::Oam, addr) {
+            PpuAccessDecision::Grant => self.oam.get(usize::from(index)).copied().unwrap_or(0xff),
+            PpuAccessDecision::Constant(byte) => byte,
+            PpuAccessDecision::ReadAt(eff) => self
+                .oam
+                .get(usize::from(eff.wrapping_sub(0xfe00)))
+                .copied()
+                .unwrap_or(0xff),
+        }
     }
 }
 
@@ -939,7 +1086,6 @@ fn init_apu(profile: GbProfile, board: &GbBoardState, timer: &GbTimerState) -> A
     apu.set_div_apu_level(apu_div_level(timer.div_counter, board.double_speed));
     apu
 }
-
 const fn sm83_cycle_kind(kind: Kind) -> CycleKind {
     match kind {
         Kind::Fetch => CycleKind::Fetch,
@@ -1051,6 +1197,7 @@ impl Machine {
             blanked,
             aligned,
         });
+        self.cart.finish_rumble_field();
         self.board.frame_start = at;
         self.board.frame_deadline = at
             .saturating_add(GbTimebase::FIELD)
@@ -1105,12 +1252,18 @@ impl Machine {
     fn advance<X: Exec>(
         &mut self,
         exec: &mut Execution<'_, X>,
-        _from: u64,
+        from: u64,
         bounded: bool,
         output: &mut impl FrameSink,
     ) {
+        let mut at_previous = from;
+        let mut rtc_at = from.saturating_sub(1);
         loop {
             let at = self.next_event_tick();
+            let elapsed_at = at.min(exec.stop_at);
+            self.cart
+                .tick_rumble(elapsed_at.saturating_sub(at_previous));
+            at_previous = elapsed_at;
             if at >= exec.stop_at {
                 // Recognize an exact-target boundary at `stop_at` without executing `stop_at`.
                 let _ = self.check_frame_boundary(exec.stop_at);
@@ -1122,6 +1275,8 @@ impl Machine {
                 break;
             }
             exec.verify_cut(at);
+            self.cart.tick_rtc(at.saturating_sub(rtc_at));
+            rtc_at = at;
             self.advance_audio(at, true, output);
 
             // Step 0b: Apply queued host inputs stamped at `at` in acceptance order.
@@ -1158,6 +1313,8 @@ impl Machine {
             // and grant the next M-cycle (initiating its DMA byte copy if active).
             self.step_cpu_boundary_and_grant(exec, at);
         }
+        self.cart
+            .tick_rtc(exec.stop_at.saturating_sub(1).saturating_sub(rtc_at));
         self.advance_audio(exec.stop_at, false, output);
     }
 
@@ -1394,6 +1551,10 @@ impl Machine {
         // OAM DMA copies one byte at the opening of each active transfer M-cycle
         // (paused while CPU is Halted/Stopped).
         self.step_dma_slot_copy(at);
+        if proposal.kind == Kind::Internal {
+            let strobe = self.arbitration_strobe();
+            self.apply_proposal_oam_corruption(&strobe, proposal);
+        }
 
         if X::OBSERVED {
             let addr = u32::from(proposal.addr);
@@ -1474,9 +1635,14 @@ impl Machine {
             self.ppu.emit_pending_blank_span(at, output);
         }
 
-        // Advance provisional PPU shell dot if due at `at`.
+        // Advance pixel-FIFO PPU dot if due at `at`, routing VRAM/OAM reads through `ppu_access`.
         if self.ppu.lcd_enabled() && self.ppu.next_dot_at == at {
-            self.ppu.step_dot(at, self.vram.bytes(), output);
+            let bus = BoardPpuBus {
+                strobe: self.arbitration_strobe(),
+                vram: self.vram.bytes(),
+                oam: self.oam.bytes(),
+            };
+            self.ppu.step_dot(at, &bus, output);
         }
 
         // Advance DMG/MGB joypad select settling timer if due at `at`.
@@ -1550,6 +1716,28 @@ impl Machine {
         }
     }
 
+    fn apply_proposal_oam_corruption(&mut self, strobe: &ArbitrationStrobe, proposal: Proposal) {
+        if !self.profile().is_dmg_family() {
+            return;
+        }
+        for event in proposal.bus_events().into_iter().flatten() {
+            let corr = oam_corruption(strobe, event);
+            let (kind, row) = match corr {
+                OamCorruptionEvent::None => continue,
+                OamCorruptionEvent::Write(row) => (OamCorruptionKind::Write, row),
+                OamCorruptionEvent::Read(row) => (OamCorruptionKind::Read, row),
+            };
+            let mut buf = [0u8; OAM_LEN];
+            buf.copy_from_slice(self.oam.bytes());
+            self.ppu
+                .apply_oam_corruption(&mut buf, kind, event.addr, row);
+            if buf != self.oam.bytes() {
+                let written = self.oam.write(0, &buf);
+                debug_assert!(written, "OAM corruption writeback in bounds");
+            }
+        }
+    }
+
     fn execute_bus_access(
         &mut self,
         proposal: Proposal,
@@ -1558,6 +1746,7 @@ impl Machine {
     ) -> u8 {
         let strobe = self.arbitration_strobe();
         let decision = cpu_access(&strobe, proposal.kind, proposal.addr);
+        self.apply_proposal_oam_corruption(&strobe, proposal);
         match proposal.kind {
             Kind::Fetch | Kind::Read => match decision {
                 CpuAccessDecision::Grant => self.read_raw(proposal.addr, at),
@@ -1614,7 +1803,10 @@ impl Machine {
                 }
                 self.cart.read_rom(addr)
             }
-            0x8000..=0x9fff => self.vram.get(usize::from(addr & 0x1fff)).unwrap_or(0xff),
+            0x8000..=0x9fff => {
+                let eff = self.ppu.alias_cpu_vram_read(addr);
+                self.vram.get(usize::from(eff & 0x1fff)).unwrap_or(0xff)
+            }
             0xa000..=0xbfff => self.cart.read_ram(addr, self.board.sample_open_bus(at)),
             0xc000..=0xdfff => self.wram.get(usize::from(addr & 0x1fff)).unwrap_or(0xff),
             _ => 0xff,
@@ -1633,12 +1825,18 @@ impl Machine {
                 self.board.drive_data_bus(byte, at);
                 byte
             }
-            0x8000..=0x9fff => self.vram.get(usize::from(addr & 0x1fff)).unwrap_or(0xff),
+            0x8000..=0x9fff => {
+                let eff = self.ppu.alias_cpu_vram_read(addr);
+                self.vram.get(usize::from(eff & 0x1fff)).unwrap_or(0xff)
+            }
             0xa000..=0xbfff => {
                 let open = self.board.sample_open_bus(at);
-                let byte = self.cart.read_ram(addr, open);
-                self.board.drive_data_bus(byte, at);
-                byte
+                if let Some(byte) = self.cart.read_ram_driven(addr) {
+                    self.board.drive_data_bus(byte, at);
+                    byte
+                } else {
+                    open
+                }
             }
             0xc000..=0xfdff => {
                 let byte = self.wram.get(usize::from(addr & 0x1fff)).unwrap_or(0xff);
@@ -1768,16 +1966,16 @@ impl Machine {
                     }
                 }
             }
-            0xff41 => self.ppu.write_stat(value, self.profile()),
-            0xff42 => self.ppu.scy = value,
-            0xff43 => self.ppu.scx = value,
+            0xff41 => self.ppu.write_stat(value),
+            0xff42 => self.ppu.write_scy(value),
+            0xff43 => self.ppu.write_scx(value),
             0xff45 => self.ppu.write_lyc(value),
             0xff46 => self.dma.write_ff46(value),
-            0xff47 => self.ppu.bgp = value,
-            0xff48 => self.ppu.obp0 = value,
-            0xff49 => self.ppu.obp1 = value,
-            0xff4a => self.ppu.wy = value,
-            0xff4b => self.ppu.wx = value,
+            0xff47 => self.ppu.write_bgp(value),
+            0xff48 => self.ppu.write_obp0(value),
+            0xff49 => self.ppu.write_obp1(value),
+            0xff4a => self.ppu.write_wy(value),
+            0xff4b => self.ppu.write_wx(value),
             0xff50 => {
                 if (value & 0x01) != 0 {
                     self.board.boot_overlay = false;
@@ -1798,7 +1996,10 @@ impl Machine {
                 }
                 self.cart.read_rom(addr)
             }
-            0x8000..=0x9fff => self.vram.get(usize::from(addr & 0x1fff)).unwrap_or(0xff),
+            0x8000..=0x9fff => {
+                let eff = self.ppu.alias_cpu_vram_read(addr);
+                self.vram.get(usize::from(eff & 0x1fff)).unwrap_or(0xff)
+            }
             0xa000..=0xbfff => self.cart.read_ram(addr, self.board.sample_open_bus(at)),
             0xc000..=0xfdff => self.wram.get(usize::from(addr & 0x1fff)).unwrap_or(0xff),
             0xfe00..=0xfe9f => self.oam.get(usize::from(addr - 0xfe00)).unwrap_or(0xff),

@@ -25,7 +25,7 @@ pub enum Foreign {
 /// Ordinary identification prefix, covering the Master System check at
 /// `$7ff0` and an SMD image's first `$4200` bytes. Known headerless boards
 /// require the entire image to verify their digest.
-pub const HEAD: usize = 0x8000;
+pub const HEAD: usize = crate::gb::HEAD;
 
 /// Conventional cartridge extensions used when selecting archive members.
 /// This list selects candidates for inspection. BLL objects require a signature.
@@ -943,7 +943,7 @@ pub fn identify_family(
     let count = usize::try_from(len).unwrap_or(usize::MAX).min(HEAD);
     let head = &head[..head.len().min(count)];
     let legacy = identify_md(name, head, len);
-    let gb_header = gb_header_family(head, len);
+    let gb_header = gb_header_family(head, len, name.extension);
     // Keep the existing MD recognition of verified copier formats. Sega
     // 8-bit metadata is parsed only from the extracted payload itself.
     let normalized = legacy
@@ -1000,21 +1000,22 @@ pub fn identify_family(
     })
 }
 
-fn gb_header_family(head: &[u8], len: u64) -> Option<Family> {
-    if len < 0x150 || head.len() < 0x150 {
-        return None;
-    }
-    if head.get(0x104..0x10a) != Some(&[0xce, 0xed, 0x66, 0x66, 0xcc, 0x0d]) {
-        return None;
-    }
-    let cgb = head[0x143];
-    // Per R-CART quirk 2 and ADR-0025 §7: Dual ($80), CgbOnly ($C0), and
-    // non-standard bit-7 CGB-mode flags ((raw & $0C) == 0) take the Color row;
-    // DMG-only and DMG-compat/PGB non-standard flags take the Game Boy row.
-    Some(if cgb & 0x80 != 0 && cgb & 0x0c == 0 {
-        Family::GameBoyColor
-    } else {
-        Family::GameBoy
+fn gb_header_family(head: &[u8], len: u64, extension: Option<&str>) -> Option<Family> {
+    // Keep the CORE1 short signature for legacy callers. The native resolver
+    // verifies a logo checksum before using that evidence for board selection.
+    let label = crate::gb::prefix_label(head, len, extension).or_else(|| {
+        if head.len() < 0x150
+            || len < 0x150
+            || matches!(len, 1008 | 2304)
+            || head.get(0x104..0x10a) != Some(&[0xce, 0xed, 0x66, 0x66, 0xcc, 0x0d])
+        {
+            return None;
+        }
+        Some(crate::gb::CgbSupport::from_flag(head[0x143]).label())
+    })?;
+    Some(match label {
+        crate::gb::LibraryLabel::GameBoy => Family::GameBoy,
+        crate::gb::LibraryLabel::GameBoyColor => Family::GameBoyColor,
     })
 }
 

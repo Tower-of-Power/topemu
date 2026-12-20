@@ -3233,6 +3233,7 @@ name = "top-cart"
 version = "0.1.0"
 dependencies = [
  "sha1",
+ "sha2 0.10.9",
  "top-bus",
  "top-cheats",
  "top-state",
@@ -3246,6 +3247,11 @@ version = "0.1.0"
 [[package]]
 name = "top-clio"
 version = "0.1.0"
+dependencies = [
+ "top-bus",
+ "top-state",
+ "top-time",
+]
 
 [[package]]
 name = "top-content"
@@ -3283,6 +3289,7 @@ dependencies = [
  "top-cart",
  "top-cheats",
  "top-gb-apu",
+ "top-gb-ppu",
  "top-io",
  "top-k2ge",
  "top-lspc",
@@ -3335,6 +3342,11 @@ dependencies = [
 [[package]]
 name = "top-gb-ppu"
 version = "0.1.0"
+dependencies = [
+ "top-bus",
+ "top-state",
+ "top-time",
+]
 
 [[package]]
 name = "top-gfx"

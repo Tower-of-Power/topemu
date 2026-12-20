@@ -232,6 +232,15 @@ pub trait RuntimeSession {
     fn cut(&self) -> Time;
     fn ticks_per_second(&self) -> NonZeroU64;
 
+    /// Exact rational tick rate in Hz for families whose tick grid is a
+    /// non-integer rational (such as NTSC NES at `472,500,000 / 11` Hz).
+    fn ticks_per_second_ratio(&self) -> top_host_api::Ratio {
+        top_host_api::Ratio {
+            numerator: self.ticks_per_second().get(),
+            denominator: NonZeroU64::MIN,
+        }
+    }
+
     /// Whether [`Self::save_user`] can encode at this cut. A native session
     /// saves only at the end of a complete field.
     fn slot_ready(&self) -> bool {

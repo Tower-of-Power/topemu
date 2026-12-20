@@ -1,0 +1,396 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Community NES CPU / timing / interrupt test-ROM integration suite gated on
+//! `$TOP_CORPUS_DIR`.
+//!
+//! References pinned SHA-256 digests from `corpus/testroms/nes.sha256`.
+//! Zero copyrighted ROM or log bytes are committed in this repository.
+//! Run with:
+//! `TOP_CORPUS_DIR=/path/to/corpus cargo test -p top-core --test nes_corpus -- --ignored --nocapture`
+
+use std::{num::NonZeroU64, path::PathBuf};
+
+use sha2::{Digest, Sha256};
+use top_6502::DebugRegister;
+use top_core::{
+    Apply, Event, Flow, Inspect, Observer, Play, ProbeEvent, Rewind, RunOutcome, System, TableKind,
+    Time,
+    nes::{Nes, NesConfig, NesConsoleProfile, NromPrgRamPolicy},
+};
+use top_time::NesTimebase;
+
+const INSTANCE: NonZeroU64 = NonZeroU64::MIN;
+const NTSC_CPU_TICKS: u64 = NesTimebase::NTSC_CPU_TICKS;
+const NTSC_FRAME_TICKS: u64 = NesTimebase::NTSC_FULL_FRAME_TICKS;
+
+const NESTEST_ROM_PATH: &str = "testroms/nes/nes-test-roms/other/nestest.nes";
+const NESTEST_ROM_SHA256: &str = "f67d55fd6b3cf0bad1cc85f1df0d739c65b53e79cecb7fea8f77ec0eadab0004";
+const NESTEST_LOG_PATH: &str = "testroms/nes/nes-test-roms/other/nestest.log";
+const NESTEST_LOG_SHA256: &str = "442c4dd5539c7e88b3fd73c7b732a7eadbd22b47c2cd9e58397ef147f64f6f8f";
+
+#[derive(Clone, Copy, Debug)]
+struct BlarggCase {
+    path: &'static str,
+    sha256: &'static str,
+    timeout_frames: u64,
+}
+
+/// Core1 NROM Blargg `$6000` status-protocol suites (`corpus/testroms/nes.sha256`).
+const BLARGG_NROM_CASES: &[BlarggCase] = &[
+    BlarggCase {
+        path: "testroms/nes/nes-test-roms/instr_test-v5/rom_singles/01-basics.nes",
+        sha256: "4dd1cdd406bc3f747972e7da314ce8ca89321eb7a836c1ced569ee54ae44a384",
+        timeout_frames: 600,
+    },
+    BlarggCase {
+        path: "testroms/nes/nes-test-roms/instr_test-v5/rom_singles/02-implied.nes",
+        sha256: "1c4d4fa130cf6feebc072543a5cd3627ae71063b56b08642bf43e9a6c6f44996",
+        timeout_frames: 600,
+    },
+    BlarggCase {
+        path: "testroms/nes/nes-test-roms/instr_test-v5/rom_singles/03-immediate.nes",
+        sha256: "6f7ad8ff31c762c37deaee0f323df03eb94025cf1f3b0343ebe6fe567da0e943",
+        timeout_frames: 600,
+    },
+    BlarggCase {
+        path: "testroms/nes/nes-test-roms/instr_test-v5/rom_singles/04-zero_page.nes",
+        sha256: "7a8feada4bb4460250c8f05401e5d728878bbe71956756d0b11d488e57eb12fd",
+        timeout_frames: 600,
+    },
+    BlarggCase {
+        path: "testroms/nes/nes-test-roms/instr_test-v5/rom_singles/05-zp_xy.nes",
+        sha256: "767f422dc4e651e331456b207f7c6d60d19329fde0c0827e83591dbd91ae5e23",
+        timeout_frames: 600,
+    },
+    BlarggCase {
+        path: "testroms/nes/nes-test-roms/instr_test-v5/rom_singles/06-absolute.nes",
+        sha256: "98df36dc4fcc4f37d9eb0539c71283020776b1e5dc6a6ce58671739a8d6534af",
+        timeout_frames: 600,
+    },
+    BlarggCase {
+        path: "testroms/nes/nes-test-roms/instr_test-v5/rom_singles/07-abs_xy.nes",
+        sha256: "9ff58d77d8d384cc918fcd3ed877898c5e7330cd475ed2dafb11cbe80ff32eff",
+        timeout_frames: 600,
+    },
+    BlarggCase {
+        path: "testroms/nes/nes-test-roms/instr_test-v5/rom_singles/08-ind_x.nes",
+        sha256: "2ec6f5d4a8caee5d8295cebe563f203c26ea9bc05f1dbc967feb88f5dc4f261f",
+        timeout_frames: 600,
+    },
+    BlarggCase {
+        path: "testroms/nes/nes-test-roms/instr_test-v5/rom_singles/09-ind_y.nes",
+        sha256: "0fbc8b228d5daa83a4a083bf87ae3a61b5247ebdd91a6b91c8cf8c42784804ac",
+        timeout_frames: 600,
+    },
+    BlarggCase {
+        path: "testroms/nes/nes-test-roms/instr_test-v5/rom_singles/10-branches.nes",
+        sha256: "63ab768e88931db6f7dfcfafe43d5e29ebc3dcb80da8fc7fcda8c930f34aef54",
+        timeout_frames: 600,
+    },
+    BlarggCase {
+        path: "testroms/nes/nes-test-roms/instr_test-v5/rom_singles/11-stack.nes",
+        sha256: "c534191fe3ea4c8940944fda98dd58eb42710268d453f97e8e2c4ae7f15f9cdb",
+        timeout_frames: 600,
+    },
+    BlarggCase {
+        path: "testroms/nes/nes-test-roms/instr_test-v5/rom_singles/12-jmp_jsr.nes",
+        sha256: "f5b4652690fc04e6b573a2b3b54a29407ad0615d3c264e7cb618b6694b50de55",
+        timeout_frames: 600,
+    },
+    BlarggCase {
+        path: "testroms/nes/nes-test-roms/instr_test-v5/rom_singles/13-rts.nes",
+        sha256: "b711d25bc55585c252046a1304a0bc64c13cacce7c96a1bac5c8e91f9fc2597f",
+        timeout_frames: 600,
+    },
+    BlarggCase {
+        path: "testroms/nes/nes-test-roms/instr_test-v5/rom_singles/14-rti.nes",
+        sha256: "f084b00605be1840946b53935032581e68abe1bb24479942751cfe46ddfcb280",
+        timeout_frames: 600,
+    },
+    BlarggCase {
+        path: "testroms/nes/nes-test-roms/instr_test-v5/rom_singles/15-brk.nes",
+        sha256: "da7ae9a191c4483b540771e15b1f6f18df68f1d1ecd717b59ea8b1ee3596ec3e",
+        timeout_frames: 600,
+    },
+    BlarggCase {
+        path: "testroms/nes/nes-test-roms/instr_test-v5/rom_singles/16-special.nes",
+        sha256: "7d03410b61784e49920901e84b00a4f31a19078391f20005c6fac9036d2190f7",
+        timeout_frames: 600,
+    },
+    BlarggCase {
+        path: "testroms/nes/nes-test-roms/cpu_timing_test6/cpu_timing_test.nes",
+        sha256: "6ab4fe8af23b12ca0dfccfc030de3d4069bf2498e3ef20ddcf1ca75555065b85",
+        timeout_frames: 900,
+    },
+    BlarggCase {
+        path: "testroms/nes/nes-test-roms/cpu_interrupts_v2/rom_singles/1-cli_latency.nes",
+        sha256: "e402d36118f77dcbbe8ddca90c15fc76a46bcb30b25cb028c383e4a621de5fc0",
+        timeout_frames: 600,
+    },
+    BlarggCase {
+        path: "testroms/nes/nes-test-roms/cpu_interrupts_v2/rom_singles/2-nmi_and_brk.nes",
+        sha256: "6e6bf6205930afcfebdc213c583df53986a688a8b36f8856b805ef4c1853e6eb",
+        timeout_frames: 600,
+    },
+    BlarggCase {
+        path: "testroms/nes/nes-test-roms/cpu_interrupts_v2/rom_singles/3-nmi_and_irq.nes",
+        sha256: "3008a9524d174a8aca562ff0361eba81da53e38cf1ebb5125322fe151f14d945",
+        timeout_frames: 600,
+    },
+    BlarggCase {
+        path: "testroms/nes/nes-test-roms/cpu_interrupts_v2/rom_singles/5-branch_delays_irq.nes",
+        sha256: "f9e10b4a24d8f3cd3e51fb7457c72858aab96a6467fdbbd806d0661c2d32fdc7",
+        timeout_frames: 600,
+    },
+    BlarggCase {
+        path: "testroms/nes/nes-test-roms/cpu_dummy_reads/cpu_dummy_reads.nes",
+        sha256: "db4f91b80c5fbc123e7dcb420fb7fea9b8a18613edf4de7f3d1e3ed95e3117c9",
+        timeout_frames: 600,
+    },
+    BlarggCase {
+        path: "testroms/nes/nes-test-roms/cpu_dummy_writes/cpu_dummy_writes_oam.nes",
+        sha256: "7c1d71a38b2e873d0874add8b823ff39b99151bb29f50096d8021787020c566c",
+        timeout_frames: 600,
+    },
+    BlarggCase {
+        path: "testroms/nes/nes-test-roms/cpu_dummy_writes/cpu_dummy_writes_ppumem.nes",
+        sha256: "f59ac329f4872277ccbeff9dd595b901d861af8d53e8a43dcca93bb86752a6b3",
+        timeout_frames: 600,
+    },
+    BlarggCase {
+        path: "testroms/nes/nes-test-roms/instr_misc/rom_singles/01-abs_x_wrap.nes",
+        sha256: "892e892b3b5d3526913b5491252f628d987baf44509dd28a7d109efc8a16bacc",
+        timeout_frames: 600,
+    },
+    BlarggCase {
+        path: "testroms/nes/nes-test-roms/instr_misc/rom_singles/02-branch_wrap.nes",
+        sha256: "2e535f572a16ab0e27bf6e076de6aaa2a9885c9ae1b02acda7853810529b24c5",
+        timeout_frames: 600,
+    },
+    BlarggCase {
+        path: "testroms/nes/nes-test-roms/instr_misc/rom_singles/03-dummy_reads.nes",
+        sha256: "9210b8a274c060e0abf9cf7a9f4a140598a8fa01ce852b0a9aef500c9728e822",
+        timeout_frames: 600,
+    },
+    BlarggCase {
+        path: "testroms/nes/nes-test-roms/instr_misc/rom_singles/04-dummy_reads_apu.nes",
+        sha256: "3e4e974a57b82247861576bc855b589fa6d00291ec159f79795c9e3f50c39fef",
+        timeout_frames: 600,
+    },
+];
+
+fn corpus_root() -> PathBuf {
+    PathBuf::from(std::env::var_os("TOP_CORPUS_DIR").expect("TOP_CORPUS_DIR must be set"))
+}
+
+fn load_verified(rel_path: &str, expected_sha256: &str) -> Vec<u8> {
+    let full = corpus_root().join(rel_path);
+    let bytes = std::fs::read(&full).unwrap_or_else(|e| panic!("read {}: {e}", full.display()));
+    let got = format!("{:x}", Sha256::digest(&bytes));
+    assert_eq!(got, expected_sha256, "SHA-256 mismatch for {rel_path}");
+    bytes
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct NestestExpected {
+    pc: u16,
+    a: u8,
+    x: u8,
+    y: u8,
+    p: u8,
+    sp: u8,
+    cyc: u64,
+}
+
+fn parse_nestest_line(line: &str) -> NestestExpected {
+    let pc = u16::from_str_radix(&line[0..4], 16).expect("PC hex");
+    let parse_field = |tag: &str| -> u8 {
+        let pos = line.find(tag).expect(tag) + tag.len();
+        u8::from_str_radix(&line[pos..pos + 2], 16).expect("reg hex")
+    };
+    let a = parse_field("A:");
+    let x = parse_field("X:");
+    let y = parse_field("Y:");
+    let p = parse_field("P:");
+    let sp = parse_field("SP:");
+    let cyc_pos = line.find("CYC:").expect("CYC:") + 4;
+    let cyc = line[cyc_pos..].trim().parse::<u64>().expect("CYC decimal");
+    NestestExpected {
+        pc,
+        a,
+        x,
+        y,
+        p,
+        sp,
+        cyc,
+    }
+}
+
+#[derive(Clone, Default)]
+struct InsnBoundaryCollector {
+    seen_insn: bool,
+}
+
+impl Rewind for InsnBoundaryCollector {
+    type Mark = bool;
+
+    fn mark(&mut self) -> Self::Mark {
+        self.seen_insn
+    }
+
+    fn rewind(&mut self, &mark: &Self::Mark) {
+        self.seen_insn = mark;
+    }
+}
+
+impl Observer for InsnBoundaryCollector {
+    type Reason = ();
+    const ENABLED: bool = true;
+
+    fn event(&mut self, _: u8, _: &Event) {}
+    fn apply(&mut self, _: u16, _: &Apply) {}
+
+    fn probe(&mut self, event: &ProbeEvent, _: bool) -> Flow<()> {
+        if matches!(event, ProbeEvent::Insn { .. }) {
+            self.seen_insn = true;
+        }
+        Flow::Continue
+    }
+}
+
+fn read_blargg_message(sys: &System<Nes>) -> String {
+    let mut out = Vec::new();
+    for offset in 0..2048u16 {
+        let byte = sys.peek_cpu(0x6004 + offset);
+        if byte == 0 {
+            break;
+        }
+        out.push(byte);
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+#[test]
+#[ignore = "requires $TOP_CORPUS_DIR/testroms/nes/nes-test-roms/other/nestest.nes"]
+fn nestest_automation_log_matches_cycle_for_cycle() {
+    let rom = load_verified(NESTEST_ROM_PATH, NESTEST_ROM_SHA256);
+    let log_bytes = load_verified(NESTEST_LOG_PATH, NESTEST_LOG_SHA256);
+    let log_text = String::from_utf8(log_bytes).expect("UTF-8 nestest.log");
+
+    let mut config = NesConfig::new(NesConsoleProfile::Nes001);
+    config.nrom_prg_ram = NromPrgRamPolicy::Always8KiB;
+    let mut sys = System::<Nes>::nes_power_on(config, &rom, INSTANCE).expect("nestest power on");
+    let mut slot = sys.slot();
+
+    // Advance past the 7-cycle reset sequence so CPU is between instructions at CYC:7.
+    let reset_done = NTSC_CPU_TICKS * 7 + 1;
+    assert_eq!(
+        sys.run_until(&mut Play, Time::nes(reset_done), &mut slot),
+        RunOutcome::Reached(Time::nes(reset_done))
+    );
+    assert!(sys.cpu_between_instructions());
+    sys.nes_debug_poke(DebugRegister::Pc, 0xc000)
+        .expect("redirect PC to $C000");
+
+    let mut now = reset_done;
+    let mut exec = Inspect::trace(InsnBoundaryCollector::default(), TableKind::Exact);
+
+    for (index, line) in log_text.lines().enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let expected = parse_nestest_line(line);
+        let r = sys.registers();
+        let actual_p = r.p | 0x20;
+        let actual_cyc = sys.m2_cycle();
+        assert_eq!(
+            (r.pc, r.a, r.x, r.y, actual_p, r.s, actual_cyc),
+            (
+                expected.pc,
+                expected.a,
+                expected.x,
+                expected.y,
+                expected.p,
+                expected.sp,
+                expected.cyc
+            ),
+            "nestest divergence at line {}: {line}",
+            index + 1
+        );
+
+        // Step one CPU cycle at a time until the next instruction boundary.
+        exec.obs.seen_insn = false;
+        let mut guard = 0u32;
+        while !exec.obs.seen_insn {
+            now += NTSC_CPU_TICKS;
+            assert_eq!(
+                sys.run_until(&mut exec, Time::nes(now), &mut slot),
+                RunOutcome::Reached(Time::nes(now))
+            );
+            guard += 1;
+            assert!(guard <= 16, "nestest hung at line {}", index + 1);
+        }
+    }
+
+    assert_eq!(sys.peek_cpu(0x0002), 0x00, "nestest official opcode result");
+    assert_eq!(
+        sys.peek_cpu(0x0003),
+        0x00,
+        "nestest unofficial opcode result"
+    );
+}
+
+#[test]
+#[ignore = "requires $TOP_CORPUS_DIR/testroms/nes/nes-test-roms"]
+fn blargg_core1_nrom_suites_pass_via_6000_protocol() {
+    for case in BLARGG_NROM_CASES {
+        let rom = load_verified(case.path, case.sha256);
+        let mut config = NesConfig::new(NesConsoleProfile::Nes001);
+        config.nrom_prg_ram = NromPrgRamPolicy::Always8KiB;
+        let mut sys = System::<Nes>::nes_power_on(config, &rom, INSTANCE)
+            .unwrap_or_else(|e| panic!("{}: power_on failed: {e}", case.path));
+        let mut slot = sys.slot();
+
+        let mut now = 0u64;
+        let mut reset_countdown: Option<u64> = None;
+        let mut result_code: Option<u8> = None;
+
+        for _ in 0..case.timeout_frames {
+            now += NTSC_FRAME_TICKS;
+            assert_eq!(
+                sys.run_until(&mut Play, Time::nes(now), &mut slot),
+                RunOutcome::Reached(Time::nes(now))
+            );
+
+            let sig = [
+                sys.peek_cpu(0x6001),
+                sys.peek_cpu(0x6002),
+                sys.peek_cpu(0x6003),
+            ];
+            if sig != [0xde, 0xb0, 0x61] {
+                continue;
+            }
+            let status = sys.peek_cpu(0x6000);
+            if status == 0x81 {
+                match reset_countdown {
+                    None => reset_countdown = Some(6), // ~100 ms before reset
+                    Some(0) => {
+                        sys.nes_reset();
+                        reset_countdown = None;
+                    }
+                    Some(rem) => reset_countdown = Some(rem - 1),
+                }
+            } else if status < 0x80 {
+                result_code = Some(status);
+                break;
+            }
+        }
+
+        let message = read_blargg_message(&sys);
+        assert_eq!(
+            result_code,
+            Some(0x00),
+            "{} failed (code={result_code:?}):\n{message}",
+            case.path
+        );
+    }
+}

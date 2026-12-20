@@ -2,6 +2,7 @@
 //! Game Boy family savestate layout, validation and portable File tools (ADR-0025 §6).
 
 use top_gb_apu::{Apu, PsgStems};
+use top_gb_ppu::GbPpu;
 use top_sm83::{Dormant, Registers, Sm83};
 use top_state::{
     Form, MemBlock, Pod, Put, Scratch, StateError, Stateful,
@@ -16,15 +17,14 @@ use super::{
     Gb, Machine, System, apu_div_level, apu_variant,
     board::{GbBoardState, GbDmaState, GbProfile},
     boot::{BootClass, BootRole},
-    cart::{GbCartConfig, GbCartScalars},
+    cart::{GbCart, GbCartConfig, GbCartScalars},
     joypad::GbJoypadState,
-    ppu_shell::GbPpuShellState,
+    ppu_shell::profile_to_ppu_model,
     serial::GbSerialState,
     timer::GbTimerState,
 };
 
-pub(super) const POLICY: &[u8] =
-    b"GB/SM83/DMG-MGB/tie-v1/frame-cut-3/ppu-shell-v1/cart-starter-v1/apu-v1";
+pub(super) const POLICY: &[u8] = b"GB/SM83/DMG-MGB/tie-v1/frame-cut-3/ppu-v1/cart-tier1-v1/apu-v1";
 
 pub(super) const BOARD_PATH: [u8; 4] = [0, 0, 0, 0];
 pub(super) const CPU_PATH: [u8; 4] = [1, 0, 0, 0];
@@ -40,14 +40,14 @@ const MIXER_PATH: [u8; 4] = [9, 0, 0, 0];
 
 pub(super) const BOARD_CHUNK: [u8; 4] = *b"GBBD";
 pub(super) const CPU_CHUNK: [u8; 4] = Sm83::CHUNK;
-pub(super) const PPU_CHUNK: [u8; 4] = GbPpuShellState::CHUNK;
+pub(super) const PPU_CHUNK: [u8; 4] = GbPpu::CHUNK;
 pub(super) const TIMER_CHUNK: [u8; 4] = GbTimerState::CHUNK;
 pub(super) const JOY_CHUNK: [u8; 4] = GbJoypadState::CHUNK;
 pub(super) const SIO_CHUNK: [u8; 4] = GbSerialState::CHUNK;
 pub(super) const DMA_CHUNK: [u8; 4] = GbDmaState::CHUNK;
-pub(super) const CART_CHUNK: [u8; 4] = GbCartScalars::CHUNK;
+pub(super) const CART_CHUNK: [u8; 4] = GbCart::CHUNK;
 
-pub(super) const BEHAVIOUR_EPOCH: u32 = 1;
+pub(super) const BEHAVIOUR_EPOCH: u32 = 2;
 const CHUNK_VERSION: u16 = 1;
 const MIXER_CHUNK: [u8; 4] = *b"GBMX";
 
@@ -215,7 +215,7 @@ pub struct GbScalars {
     #[id(2)]
     pub cpu: top_sm83::Snapshot,
     #[id(3)]
-    pub ppu: GbPpuShellState,
+    pub ppu: GbPpu,
     #[id(4)]
     pub timer: GbTimerState,
     #[id(5)]
@@ -307,7 +307,7 @@ impl Stateful for Machine {
         self.joypad = src.joypad;
         self.serial = src.serial;
         self.dma = src.dma;
-        self.cart.restore(&src.cart);
+        self.cart.load_scalars(&src.cart);
         self.apu.load_scalars(&src.apu);
         self.mixer = src.mixer;
     }
@@ -315,7 +315,7 @@ impl Stateful for Machine {
     fn describe_instances<W: Put>(w: &mut W) {
         describe::<GbBoardState, _>(w, BOARD_PATH, BOARD_CHUNK);
         describe::<top_sm83::Snapshot, _>(w, CPU_PATH, CPU_CHUNK);
-        describe::<GbPpuShellState, _>(w, PPU_PATH, PPU_CHUNK);
+        describe::<GbPpu, _>(w, PPU_PATH, PPU_CHUNK);
         describe::<GbTimerState, _>(w, TIMER_PATH, TIMER_CHUNK);
         describe::<GbJoypadState, _>(w, JOY_PATH, JOY_CHUNK);
         describe::<GbSerialState, _>(w, SIO_PATH, SIO_CHUNK);
@@ -340,12 +340,12 @@ impl Stateful for Machine {
 
     fn validate(s: &GbScalars, params: &GbParameters) -> Result<(), StateError> {
         Sm83::validate(&s.cpu, &params.profile.sm83_model())?;
-        GbPpuShellState::validate(&s.ppu, &())?;
+        GbPpu::validate(&s.ppu, &profile_to_ppu_model(params.profile))?;
         GbTimerState::validate(&s.timer, &())?;
         GbJoypadState::validate(&s.joypad, &())?;
         GbSerialState::validate(&s.serial, &())?;
         GbDmaState::validate(&s.dma, &())?;
-        GbCartScalars::validate(&s.cart, &params.cart.mapper)?;
+        GbCart::validate(&s.cart, &params.cart)?;
         s.board.validate_board(params.profile)?;
         Apu::validate(&s.apu, &apu_variant(params.profile))?;
         let tap = apu_div_level(s.timer.div_counter, s.board.double_speed);
