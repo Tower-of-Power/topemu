@@ -29,42 +29,55 @@ impl Registers {
         self.nz(left.wrapping_sub(right))
     }
 
-    fn adc(&mut self, operand: u8, decimal: bool) {
+    fn adc(&mut self, operand: u8, decimal: bool, cmos: bool) {
         let a = self.a;
         let carry = i16::from(self.test(C));
         let binary = i16::from(a) + i16::from(operand) + carry;
         let result = binary.to_le_bytes()[0];
-        self.nz(result);
         if decimal {
             let low = i16::from(a & 15) + i16::from(operand & 15) + carry;
             let high = i16::from(a >> 4) + i16::from(operand >> 4) + i16::from(low >= 10);
+            let pre_n = high & 8 != 0;
             self.set(C, high >= 10);
-            self.set(N, high & 8 != 0);
-            self.set(V, (a ^ operand) & N == 0 && (a & N != 0) != self.test(N));
-            self.a = (((high + 6 * i16::from(high >= 10)).to_le_bytes()[0]) << 4)
+            self.set(V, (a ^ operand) & N == 0 && (a & N != 0) != pre_n);
+            let adjusted = (((high + 6 * i16::from(high >= 10)).to_le_bytes()[0]) << 4)
                 | ((low + 6 * i16::from(low >= 10)).to_le_bytes()[0] & 15);
+            if cmos {
+                self.a = self.nz(adjusted);
+            } else {
+                self.set(Z, result == 0);
+                self.set(N, pre_n);
+                self.a = adjusted;
+            }
         } else {
+            self.nz(result);
             self.set(C, binary > 255);
             self.set(V, (!(a ^ operand) & (a ^ result) & N) != 0);
             self.a = result;
         }
     }
 
-    fn sbc(&mut self, operand: u8, decimal: bool) {
+    fn sbc(&mut self, operand: u8, decimal: bool, cmos: bool) {
         let a = self.a;
         let borrow = i16::from(!self.test(C));
         let binary = i16::from(a) - i16::from(operand) - borrow;
-        let result = self.nz(binary.to_le_bytes()[0]);
+        let result = binary.to_le_bytes()[0];
         self.set(C, binary >= 0);
         self.set(V, ((a ^ operand) & (a ^ result) & N) != 0);
-        self.a = if decimal {
+        if decimal {
             let low = i16::from(a & 15) - i16::from(operand & 15) - borrow;
-            let high = i16::from(a >> 4) - i16::from(operand >> 4) - i16::from(low < 0);
-            (((high - 6 * i16::from(high < 0)).to_le_bytes()[0]) << 4)
-                | ((low - 6 * i16::from(low < 0)).to_le_bytes()[0] & 15)
+            if cmos {
+                let adjusted = binary - 6 * i16::from(low < 0) - 0x60 * i16::from(binary < 0);
+                self.a = self.nz(adjusted.to_le_bytes()[0]);
+            } else {
+                self.nz(result);
+                let high = i16::from(a >> 4) - i16::from(operand >> 4) - i16::from(low < 0);
+                self.a = (((high - 6 * i16::from(high < 0)).to_le_bytes()[0]) << 4)
+                    | ((low - 6 * i16::from(low < 0)).to_le_bytes()[0] & 15);
+            }
         } else {
-            result
-        };
+            self.a = self.nz(result);
+        }
     }
 
     fn arr(&mut self, operand: u8, decimal: bool) {
@@ -85,14 +98,21 @@ impl Registers {
         }
     }
 
-    pub(crate) fn read(&mut self, op: Op, operand: u8, decimal_enabled: bool, magic: u8) {
+    pub(crate) fn read(
+        &mut self,
+        op: Op,
+        operand: u8,
+        decimal_enabled: bool,
+        cmos: bool,
+        magic: u8,
+    ) {
         #[allow(clippy::enum_glob_use)]
         use Op::*;
         let decimal = decimal_enabled && self.test(D);
         match op {
             Lda | Pla => self.a = self.nz(operand),
-            Ldx => self.x = self.nz(operand),
-            Ldy => self.y = self.nz(operand),
+            Ldx | Plx => self.x = self.nz(operand),
+            Ldy | Ply => self.y = self.nz(operand),
             And => self.a = self.nz(self.a & operand),
             Ora => self.a = self.nz(self.a | operand),
             Eor => self.a = self.nz(self.a ^ operand),
@@ -100,6 +120,7 @@ impl Registers {
                 self.set(Z, self.a & operand == 0);
                 self.p = (self.p & !(N | V)) | (operand & (N | V));
             }
+            BitImm => self.set(Z, self.a & operand == 0),
             Cmp => {
                 self.compare(self.a, operand);
             }
@@ -109,8 +130,8 @@ impl Registers {
             Cpy => {
                 self.compare(self.y, operand);
             }
-            Adc => self.adc(operand, decimal),
-            Sbc => self.sbc(operand, decimal),
+            Adc => self.adc(operand, decimal, cmos),
+            Sbc => self.sbc(operand, decimal, cmos),
             Lax => {
                 self.a = self.nz(operand);
                 self.x = self.a;
@@ -136,7 +157,7 @@ impl Registers {
                 self.a = self.nz((self.a | magic) & operand);
                 self.x = self.a;
             }
-            Nop => {}
+            Nop | Nop1 | Nop5c => {}
             _ => unreachable!("read operation"),
         }
     }
@@ -179,7 +200,19 @@ impl Registers {
             Bcs => self.test(C),
             Bne => !self.test(Z),
             Beq => self.test(Z),
+            Bra => true,
             _ => unreachable!("branch operation"),
+        }
+    }
+
+    pub(crate) fn bit_branch(op: Op, value: u8) -> bool {
+        let Some(mask) = op.bit_mask() else {
+            unreachable!("bit branch operation");
+        };
+        if op.is_bit_branch_set() {
+            value & mask != 0
+        } else {
+            value & mask == 0
         }
     }
 
@@ -194,11 +227,15 @@ impl Registers {
             Ror | Rra => (value >> 1) | (carry << 7),
             Inc | Isc => value.wrapping_add(1),
             Dec | Dcp => value.wrapping_sub(1),
+            Tsb => value | self.a,
+            Trb => value & !self.a,
+            op if op.is_rmb() => value & !op.bit_mask().unwrap_or(0),
+            op if op.is_smb() => value | op.bit_mask().unwrap_or(0),
             _ => unreachable!("modify operation"),
         }
     }
 
-    pub(crate) fn modify(&mut self, op: Op, old: u8, new: u8, decimal_enabled: bool) {
+    pub(crate) fn modify(&mut self, op: Op, old: u8, new: u8, decimal_enabled: bool, cmos: bool) {
         #[allow(clippy::enum_glob_use)]
         use Op::*;
         match op {
@@ -211,11 +248,13 @@ impl Registers {
             Slo => self.a = self.nz(self.a | new),
             Rla => self.a = self.nz(self.a & new),
             Sre => self.a = self.nz(self.a ^ new),
-            Rra => self.adc(new, decimal),
+            Rra => self.adc(new, decimal, cmos),
             Dcp => {
                 self.compare(self.a, new);
             }
-            Isc => self.sbc(new, decimal),
+            Isc => self.sbc(new, decimal, cmos),
+            Tsb | Trb => self.set(Z, self.a & old == 0),
+            op if op.is_rmb() || op.is_smb() => {}
             _ => {
                 self.nz(new);
             }
