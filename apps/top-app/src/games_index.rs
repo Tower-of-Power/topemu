@@ -24,6 +24,13 @@ const ROOT: &str = "https://tower-of-power.github.io/games/";
 const TTL: Duration = Duration::from_secs(3600);
 const INDEX_LIMIT: u64 = 32 << 20;
 pub(crate) const IMAGE_LIMIT: u64 = 8 << 20;
+pub(crate) const TDO: &str = "tdo";
+
+pub(crate) fn supports_rom_hacks(system: &str) -> bool {
+    // The games schema only defines IPS, BPS and UPS for single ROM files.
+    // 3DO disc-image patching requires a disc patch format in that schema.
+    system != TDO
+}
 
 pub(crate) fn rom_sha1(bytes: &[u8]) -> String {
     format!("{:x}", sha1::Sha1::digest(bytes))
@@ -394,6 +401,9 @@ fn hacks(bytes: &[u8], system: &str) -> io::Result<Vec<Hack>> {
 }
 
 pub(crate) fn lookup(cache: &Cache, system: &str, sha1: &str) -> io::Result<Vec<Hack>> {
+    if !supports_rom_hacks(system) {
+        return Ok(Vec::new());
+    }
     let compat = cache.get(&format!("{ROOT}compat/{system}.json"), INDEX_LIMIT, |b| {
         compat::parse(b, system)
     })?;

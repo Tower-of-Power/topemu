@@ -229,6 +229,18 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         id: Option<GameId>,
         requested_hack: Option<String>,
     ) -> io::Result<()> {
+        let tdo = id.map_or_else(
+            || self.game.as_ref().is_some_and(|game| game.is_tdo()),
+            |id| {
+                self.library
+                    .game_of(id)
+                    .is_some_and(|game| game.disc == Some(crate::library::ListedDisc::Tdo))
+            },
+        );
+        // Single-file ROM patches (IPS/BPS/UPS) do not apply to 3DO discs while no disc patch format exists in the games schema.
+        if tdo {
+            return Ok(());
+        }
         let (target, title) = if let Some(id) = id {
             let Some(source) = self.library.source_of(id).cloned() else {
                 return Ok(());

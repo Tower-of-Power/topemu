@@ -390,12 +390,17 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     |media| media.title.clone(),
                 )
             });
+        let cheat_sha1 = if staged.tdo_titles().is_some() {
+            diagnostic_media.content_sha1()
+        } else {
+            rom_sha1
+        };
         Running {
             live_m92,
             diagnostic_run,
             diagnostic_media,
             diagnostic_sha1,
-            rom_sha1,
+            cheat_sha1,
             no_disc: staged.no_disc().is_some()
                 || staged.ngcd_titles().is_some_and(<[String]>::is_empty)
                 || staged.tdo_titles().is_some_and(<[String]>::is_empty)
@@ -570,7 +575,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             self.performance = Some(performance::History::default());
         }
         let played = running.source.clone();
+        let tdo = running.is_tdo();
         self.game = Some(running);
+        if tdo {
+            self.update_library_systems();
+        }
         // The library's Continue playing and the living room order by the
         // last start (UX-D2).
         self.library_meta
@@ -781,6 +790,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.tape_picker = None;
         self.game.take().map_or(Ok(()), |mut game| {
             let was_ngcd = game.ngcd;
+            if game.is_tdo() {
+                self.update_library_systems();
+            }
             let closed = if let Some(log) = game.core.diagnostic_log.take() {
                 let (mut status, closed) = game.core.runtime.shutdown_with_status();
                 status.dropped_frames = game.core.frames.dropped();

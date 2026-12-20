@@ -72,7 +72,9 @@ use top_runtime::{
 };
 use top_ui::{
     MediaKey, UiEvent,
-    game_list::{AudioTrack, GameId, GameTrack, Soundtrack, SoundtrackCommand, Transport},
+    game_list::{
+        AudioTrack, GameId, GameList, GameTrack, Soundtrack, SoundtrackCommand, Transport,
+    },
     settings::DataFolder,
 };
 
@@ -131,6 +133,7 @@ struct DiscAlbum {
     toc: Arc<CddaReader>,
     starts: Vec<u32>,
     tracks: Arc<[AudioTrack]>,
+    raw_identity: Option<DiscIdentity>,
     /// The repository's names last put on the tracks, and the disc they
     /// were filed under.
     names: Option<(DiscIdentity, Vec<GameTrack>)>,
@@ -166,7 +169,7 @@ fn load(
     options: &ImportOptions<'_>,
     streaming: &StreamOptions,
 ) -> Result<Album, String> {
-    let (toc, manifest) = match media {
+    let disc = match media {
         Media::MdPlus(path) => {
             let pack = top_content::import_mdplus_cue(path, options).map_err(|e| e.to_string())?;
             let (toc, tracks, _) = pack.into_parts();
@@ -180,13 +183,16 @@ fn load(
                         sectors: t.length_sectors,
                     })
                     .collect(),
+                raw_identity: None,
                 names: None,
             }));
         }
-        Media::Disc(path) => top_content::stream_disc(path, options, streaming)
-            .map_err(|e| e.to_string())?
-            .into_parts(),
+        Media::Disc(path) => {
+            top_content::stream_disc(path, options, streaming).map_err(|e| e.to_string())?
+        }
     };
+    let raw_identity = disc.data_track_raw_sha1().map(DiscIdentity);
+    let (toc, manifest) = disc.into_parts();
     let (starts, tracks): (Vec<_>, Vec<_>) = manifest
         .tracks
         .iter()
@@ -208,8 +214,29 @@ fn load(
         toc: Arc::new(CddaReader::new(toc)),
         starts,
         tracks: tracks.into(),
+        raw_identity,
         names: None,
     }))
+}
+
+fn track_metadata<'a>(
+    library: &'a GameList,
+    id: GameId,
+    library_identity: Option<DiscIdentity>,
+    album: &Album,
+    tdo: bool,
+) -> (Option<DiscIdentity>, &'a [GameTrack]) {
+    if tdo && let Album::Disc(album) = album {
+        let tracks = album
+            .raw_identity
+            .and_then(|disc| library.database_by_system_sha1(crate::games_index::TDO, disc.0))
+            .map_or(&[][..], |game| game.tracks.as_slice());
+        return (album.raw_identity, tracks);
+    }
+    let tracks = library
+        .database_game(id)
+        .map_or(&[][..], |game| game.tracks.as_slice());
+    (library_identity, tracks)
 }
 
 fn resolve(
@@ -1349,42 +1376,37 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
     /// Take finished track lists and name their tracks from the games
     /// repository. Returns whether a view changed.
     fn soundtrack_receive(&mut self) -> bool {
+        let lookup = |id, album: &Album| {
+            let identity = self
+                .library_data
+                .local(id)
+                .map(|local| DiscIdentity::of(&local.hashes));
+            let tdo = self
+                .library
+                .game_of(id)
+                .is_some_and(|game| game.disc == Some(crate::library::ListedDisc::Tdo));
+            track_metadata(&self.shell.library, id, identity, album, tdo)
+        };
         let player = &mut self.soundtrack;
         let mut changed = receive(&mut player.loading, &mut player.album, &mut player.view);
         if let Some(browse) = &mut player.browse {
             changed |= receive(&mut browse.loading, &mut browse.album, &mut browse.view);
         }
-        if let Some(id) = self.soundtrack.id {
-            let disc = self
-                .library_data
-                .local(id)
-                .map(|local| DiscIdentity::of(&local.hashes));
-            let tracks = self
-                .shell
-                .library
-                .database_game(id)
-                .map_or(&[][..], |game| game.tracks.as_slice());
-            let player = &mut self.soundtrack;
-            let playing = player.playback.is_some();
-            if let Some(album) = player.album.as_mut() {
-                changed |= name_tracks(album, &mut player.view, tracks, disc, playing);
-            }
+        if let (Some(id), Some(album)) = (player.id, player.album.as_mut()) {
+            let (disc, tracks) = lookup(id, album);
+            changed |= name_tracks(
+                album,
+                &mut player.view,
+                tracks,
+                disc,
+                player.playback.is_some(),
+            );
         }
-        if let Some(id) = self.soundtrack.browse.as_ref().map(|browse| browse.id) {
-            let disc = self
-                .library_data
-                .local(id)
-                .map(|local| DiscIdentity::of(&local.hashes));
-            let tracks = self
-                .shell
-                .library
-                .database_game(id)
-                .map_or(&[][..], |game| game.tracks.as_slice());
-            if let Some(browse) = &mut self.soundtrack.browse
-                && let Some(album) = browse.album.as_mut()
-            {
-                changed |= name_tracks(album, &mut browse.view, tracks, disc, false);
-            }
+        if let Some(browse) = &mut player.browse
+            && let Some(album) = browse.album.as_mut()
+        {
+            let (disc, tracks) = lookup(browse.id, album);
+            changed |= name_tracks(album, &mut browse.view, tracks, disc, false);
         }
         changed
     }
@@ -1457,6 +1479,109 @@ mod tests {
         fs,
         time::{Duration, Instant},
     };
+
+    fn tdo_cue(dir: &Path, with_audio: bool) -> (PathBuf, DiscIdentity) {
+        use top_content::operafs::{
+            LABEL_RECORD_TYPE, LABEL_SYNC, LABEL_VERSION, VOLUME_BLOCK_BYTES,
+        };
+
+        let mut blocks = vec![0; 40 * 2048];
+        blocks[0] = LABEL_RECORD_TYPE;
+        blocks[1..6].copy_from_slice(&LABEL_SYNC);
+        blocks[6] = LABEL_VERSION;
+        blocks[0x28..0x2d].copy_from_slice(b"Music");
+        for (offset, value) in [
+            (0x48, 0x003D_0002),
+            (0x4c, VOLUME_BLOCK_BYTES),
+            (0x50, 40),
+            (0x54, 1),
+            (0x58, 1),
+            (0x5c, VOLUME_BLOCK_BYTES),
+            (0x64, 1),
+            (2048, u32::MAX),
+            (2052, u32::MAX),
+            (2060, 0x14),
+            (2064, 0x14),
+        ] {
+            blocks[offset..offset + 4].copy_from_slice(&value.to_be_bytes());
+        }
+        let cooked = top_content::import_cooked_iso(&blocks).unwrap();
+        let toc = cooked.toc();
+        let index_one = usize::try_from(toc.tracks()[0].index_one).unwrap();
+        let raw: Vec<u8> = toc.sectors()[index_one..]
+            .iter()
+            .flat_map(|sector| sector.raw.iter().copied())
+            .collect();
+        fs::write(dir.join("data.bin"), &raw).unwrap();
+        let mut sheet =
+            String::from("FILE \"data.bin\" BINARY\nTRACK 01 MODE1/2352\nINDEX 01 00:00:00\n");
+        if with_audio {
+            fs::write(dir.join("audio.bin"), vec![42; 2352 * 75]).unwrap();
+            sheet.push_str("FILE \"audio.bin\" BINARY\nTRACK 02 AUDIO\nINDEX 01 00:00:00\n");
+        }
+        let cue = dir.join("music.cue");
+        fs::write(&cue, sheet).unwrap();
+        let evidence = top_content::probe_disc_file(&cue, &ImportOptions::new()).unwrap();
+        assert_eq!(
+            evidence.evidence.identification,
+            top_content::DiscIdentification::Identified(top_content::DiscFamily::Tdo),
+        );
+        let identity = DiscIdentity::from_hex(&crate::games_index::rom_sha1(&raw)).unwrap();
+        (cue, identity)
+    }
+
+    #[test]
+    fn tdo_music_uses_disc_track_numbers_and_the_streamed_redump_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let (cue, expected) = tdo_cue(dir.path(), true);
+        let media = resolve(cue, None, None, false).unwrap();
+        let mut album = load(&media, &ImportOptions::new(), &StreamOptions::default()).unwrap();
+        let Album::Disc(disc) = &album else {
+            panic!("expected disc album");
+        };
+        assert_eq!(
+            &*disc.tracks,
+            &[AudioTrack {
+                number: 2,
+                sectors: 75
+            }]
+        );
+        assert_eq!(disc.toc.sector(disc.starts[0]).unwrap()[0], 42);
+        let mut library = GameList::default();
+        let catalogued = top_ui::game_list::DatabaseGame {
+            tracks: vec![GameTrack {
+                command: 2,
+                name: "Fixture Theme".into(),
+                duration_secs: None,
+            }],
+            ..Default::default()
+        };
+        library.set_database_system(crate::games_index::TDO, [(expected.0, catalogued)].into());
+        let (identity, tracks) = track_metadata(
+            &library,
+            GameId(1),
+            Some(DiscIdentity([0xff; 20])),
+            &album,
+            true,
+        );
+        assert_eq!(identity, Some(expected));
+        let mut view = Soundtrack::default();
+        assert!(name_tracks(&mut album, &mut view, tracks, identity, false));
+        assert_eq!(view.track_names[0].as_deref(), Some("Fixture Theme"));
+    }
+
+    #[test]
+    fn tdo_data_only_cue_has_no_music_tracks() {
+        let dir = tempfile::tempdir().unwrap();
+        let (cue, _) = tdo_cue(dir.path(), false);
+        let media = resolve(cue, None, None, false).unwrap();
+        assert_eq!(
+            load(&media, &ImportOptions::new(), &StreamOptions::default())
+                .err()
+                .as_deref(),
+            Some("This disc has no CD audio tracks."),
+        );
+    }
 
     fn disc() -> (tempfile::TempDir, DiscAlbum) {
         let dir = tempfile::tempdir().unwrap();
