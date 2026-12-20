@@ -15,6 +15,7 @@ pub mod gb;
 pub mod gb_camera;
 pub mod gb_tilt;
 pub mod gdb;
+pub mod launch;
 pub use top_content::firmware;
 mod bram_backup;
 pub mod input;

@@ -31,6 +31,7 @@ pub(crate) enum ProblemKind {
     UnsupportedFamily,
     X32CdBoot,
     X32CdFirmware(X32CdFirmwareProblem),
+    GbFirmware(top_runtime::launch::gb::GbFirmwareError),
     X32CdPairing(PairingProblem),
     /// The library entry has no file any more.
     NotInLibrary,
@@ -203,6 +204,7 @@ impl ProblemKind {
                     actual = region_key(*actual)
                 ),
             },
+            Self::GbFirmware(error) => gb_firmware_text(locale, error),
             Self::MissingFile => t!(locale => "error-file-missing"),
             Self::NotInLibrary => t!(locale => "error-not-in-library"),
             Self::QueueFailed => t!(locale => "error-queue-failed"),
@@ -243,6 +245,55 @@ impl ProblemKind {
             }
             Self::Refused { error, save } => return refusal_text(locale, *error, save),
         })
+    }
+}
+
+fn gb_role_name(locale: &LocaleSnapshot, role: top_content::firmware::gb::Role) -> String {
+    let id = format!(
+        "settings-bios-slot-{}",
+        top_ui::settings::option_text::id_part(role.id())
+    );
+    keyed(
+        locale,
+        &id,
+        top_runtime::launch::gb::role_display_name(role),
+    )
+}
+
+fn gb_firmware_text(
+    locale: &LocaleSnapshot,
+    error: &top_runtime::launch::gb::GbFirmwareError,
+) -> String {
+    use top_runtime::launch::gb::GbFirmwareErrorKind;
+    let role = gb_role_name(locale, error.role);
+    match &error.kind {
+        GbFirmwareErrorKind::MissingOfficial => t!(
+            locale => "error-gb-firmware-missing",
+            role = role.as_str(),
+            fallback = if error.has_open_fallback { "open" } else { "handover" }
+        ),
+        GbFirmwareErrorKind::WrongLength { expected, found } => t!(
+            locale => "error-gb-firmware-wrong-length",
+            role = role.as_str(),
+            expected = expected.to_string(),
+            found = found.to_string()
+        ),
+        GbFirmwareErrorKind::UnknownDigest { .. } => {
+            t!(locale => "error-gb-firmware-unknown", role = role.as_str())
+        }
+        GbFirmwareErrorKind::WrongRole { found } => t!(
+            locale => "error-gb-firmware-wrong-role",
+            role = role.as_str(),
+            found = gb_role_name(locale, *found)
+        ),
+        GbFirmwareErrorKind::OpenWhenOfficialRequired { .. } => {
+            t!(locale => "error-gb-firmware-open-not-official", role = role.as_str())
+        }
+        GbFirmwareErrorKind::Unreadable { message, .. } => t!(
+            locale => "error-gb-firmware-unreadable",
+            role = role.as_str(),
+            detail = message.as_str()
+        ),
     }
 }
 
@@ -429,6 +480,20 @@ impl Problem {
             firmware,
             firmware_system: firmware.then_some(top_ui::game_list::System::X32Cd),
             ..Self::typed(ProblemKind::X32CdFirmware(kind), "", detail)
+        }
+    }
+
+    pub(crate) fn gb_firmware(error: top_runtime::launch::gb::GbFirmwareError) -> Self {
+        let system = if error.role.is_color() {
+            top_ui::game_list::System::GameBoyColor
+        } else {
+            top_ui::game_list::System::GameBoy
+        };
+        let detail = error.to_string();
+        Self {
+            firmware: true,
+            firmware_system: Some(system),
+            ..Self::typed(ProblemKind::GbFirmware(error), "", detail)
         }
     }
 

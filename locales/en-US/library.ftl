@@ -471,3 +471,10 @@ library-saves-slot = Slot { $number }
 library-cheats-none = No cheats listed.
 # Context: Game details, Cheats tab, help: where to turn cheats on. View and Cheats are menu names. Room: one line.
 library-cheats-help = Enable cheats while playing from View, then Cheats.
+
+## Game Boy capability badges.
+
+# Context: Library table, list and details badge for a Game Boy cartridge with Super Game Boy enhancements. Room: ~16 characters.
+library-badge-sgb-enhanced = SGB Enhanced
+# Context: Library row accessible description appended for an SGB Enhanced cartridge. Read by screen readers only.
+library-row-sgb-enhanced = Super Game Boy enhanced.

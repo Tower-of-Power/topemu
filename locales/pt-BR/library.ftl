@@ -474,3 +474,8 @@ library-saves-slot = Slot { $number }
 library-cheats-none = Nenhuma trapaça listada.
 # Context: Game details, Cheats tab, help: where to turn cheats on. View and Cheats are menu names. Room: one line.
 library-cheats-help = Ative trapaças durante o jogo em Exibir, depois Trapaças.
+
+## Game Boy capability badges.
+
+library-badge-sgb-enhanced = SGB Enhanced
+library-row-sgb-enhanced = Compatível com Super Game Boy.

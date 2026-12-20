@@ -680,3 +680,16 @@ controls-hotkey-description = Atalho: { $key }.
 controls-hotkey-description-none = Atalho: nenhum.
 # Context: Hotkeys page, note while a shortcut row waits. $action is the hotkey's name. Room: one line.
 controls-hotkey-prompt = Pressione o novo atalho para { $action }. Esc cancela, Delete limpa.
+
+## Game Boy / Game Boy Color boot ROM roles.
+
+settings-bios-open-gb = Usar ROM de boot aberta
+settings-bios-open-gb-for = Usar ROM de boot aberta para { $slot }
+settings-bios-slot-gb-dmg0 = ROM de boot Game Boy (DMG-0)
+settings-bios-slot-gb-dmg = ROM de boot Game Boy (DMG)
+settings-bios-slot-gb-mgb = ROM de boot Game Boy Pocket (MGB)
+settings-bios-slot-gb-sgb = ROM de boot Super Game Boy (SGB)
+settings-bios-slot-gb-sgb2 = ROM de boot Super Game Boy 2 (SGB2)
+settings-bios-slot-gb-cgb0 = ROM de boot Game Boy Color (CGB-0)
+settings-bios-slot-gb-cgb = ROM de boot Game Boy Color (CGB)
+settings-bios-slot-gb-agb = ROM de boot Game Boy Advance (AGB)
