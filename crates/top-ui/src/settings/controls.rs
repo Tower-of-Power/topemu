@@ -116,7 +116,10 @@ pub enum BindingEdit {
     ResolveConflict(ConflictChoice),
 }
 
-const PROMPT: &str = "Press a key or a controller button. Escape cancels, Delete clears.";
+/// The note while a row waits for its key or controller button.
+fn prompt() -> String {
+    top_i18n::t!("controls-capture-prompt")
+}
 
 /// What a capture is for: a pad row, a hotkey by its index, the rewind
 /// button, or a player's controller by the next pad press.
@@ -193,20 +196,21 @@ impl State {
     pub(super) fn rewind_controller(&mut self, ui: &mut Ui, binding: Option<&str>) {
         let waiting = self.capturing_rewind_controller();
         let label = if waiting {
-            "Press a controller button…"
+            top_i18n::t!("controls-rewind-waiting")
         } else {
-            binding.unwrap_or("None")
+            binding.map_or_else(|| top_i18n::t!("controls-binding-none"), str::to_owned)
         };
+        let name = top_i18n::t!("controls-rewind-controller");
         let response = ui.add(
             Button::new(())
-                .left_text(RichText::new("Rewind (controller)").strong())
-                .right_text(label)
+                .left_text(RichText::new(name.as_str()).strong())
+                .right_text(label.as_str())
                 .selected(waiting)
                 .min_size(vec2(ui.available_width(), 28.)),
         );
         ui.ctx().accesskit_node_builder(response.id, |node| {
-            node.set_label("Rewind (controller)");
-            node.set_description(format!("Binding is {label}."));
+            node.set_label(name);
+            node.set_description(top_i18n::t!("controls-binding-is", binding = label));
         });
         if self.refocus == Some(Capture::RewindController) {
             self.refocus = None;
@@ -215,7 +219,7 @@ impl State {
         focus_ring(ui, &response);
         if response.clicked() {
             self.capture = Some(Capture::RewindController);
-            self.note = Some("Press a controller button. Escape cancels, Delete clears.".into());
+            self.note = Some(top_i18n::t!("controls-rewind-prompt"));
         }
     }
 
@@ -594,15 +598,20 @@ impl State {
             if !game {
                 ui.horizontal(|ui| {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let reset = ui.button("Reset to defaults");
+                        let reset = ui.button(top_i18n::t!("controls-reset"));
                         ui.ctx().accesskit_node_builder(reset.id, |node| {
-                            node.set_label(format!("Reset {} to defaults", bindings.title));
+                            node.set_label(top_i18n::t!(
+                                "controls-reset-for",
+                                port = bindings.title.as_str()
+                            ));
                         });
                         focus_ring(ui, &reset);
                         if reset.clicked() {
                             self.leave();
-                            self.note =
-                                Some(format!("{} uses its default bindings.", bindings.title));
+                            self.note = Some(top_i18n::t!(
+                                "controls-reset-done",
+                                port = bindings.title.as_str()
+                            ));
                             edits.push(SettingsEdit::Binding(BindingEdit::Reset(port)));
                         }
                     });
@@ -617,14 +626,21 @@ impl State {
                     self.guided = None;
                     self.testing = false;
                     self.capture = Some(Capture::Row(target));
-                    let prompt = if port == PROFILE_BINDINGS && bindings.title == "SC-3000 keyboard" && binding.action == "Reset" {
-                        "Press a key or controller button. Delete binds SC Reset, Backspace clears, Escape cancels."
-                    } else { PROMPT };
-                    self.note = Some(format!(
-                        "{prompt} Binding {} on {}.",
-                        binding.action,
-                        bindings.title.to_lowercase()
-                    ));
+                    // The host names these rows; the comparison is on its words.
+                    let prompt = if port == PROFILE_BINDINGS
+                        && bindings.title == "SC-3000 keyboard"
+                        && binding.action == "Reset"
+                    {
+                        top_i18n::t!("controls-capture-prompt-sc3000")
+                    } else {
+                        prompt()
+                    };
+                    let target = top_i18n::t!(
+                        "controls-capture-binding",
+                        action = binding.action.as_str(),
+                        port = bindings.title.to_lowercase()
+                    );
+                    self.note = Some(format!("{prompt} {target}"));
                     ui.ctx().request_repaint();
                 }
                 if let Some(warning) = &binding.warning {
@@ -659,14 +675,22 @@ impl State {
                         ui.add_space(6.);
                         match &binding.overrides {
                             None => {
-                                ui.label(RichText::new("Global").weak());
+                                ui.label(
+                                    RichText::new(top_i18n::t!("controls-source-global")).weak(),
+                                );
                             }
                             Some(global) => {
-                                let button = ui.button("Use global");
-                                let row = format!("{} on {}", binding.action, port.to_lowercase());
+                                let button = ui.button(top_i18n::t!("settings-use-global"));
+                                let row = row_name(binding, port);
                                 ui.ctx().accesskit_node_builder(button.id, |node| {
-                                    node.set_label(format!("Use global for {row}"));
-                                    node.set_description(format!("Global: {global}."));
+                                    node.set_label(top_i18n::t!(
+                                        "settings-use-global-for",
+                                        option = row
+                                    ));
+                                    node.set_description(top_i18n::t!(
+                                        "controls-global-value",
+                                        value = global.as_str()
+                                    ));
                                 });
                                 focus_ring(ui, &button);
                                 if button.clicked() {
@@ -703,23 +727,31 @@ impl State {
         // view before the visibility check below skips painting it.
         keep_in_view(ui, &response);
         let waiting = self.capture == Some(Capture::Row(target));
-        let keyboard = binding.keyboard.as_deref().unwrap_or("None");
-        let controller = binding.controller.as_deref().unwrap_or("None");
-        let label = format!("{} on {}", binding.action, port.to_lowercase());
+        let none = top_i18n::t!("controls-binding-none");
+        let keyboard = binding.keyboard.as_deref().unwrap_or(&none);
+        let controller = binding.controller.as_deref().unwrap_or(&none);
+        let label = row_name(binding, port);
         response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), &label));
         ui.ctx().accesskit_node_builder(id, |node| {
             node.set_description(if waiting {
-                PROMPT.to_owned()
+                prompt()
             } else {
-                let mut text = format!("Keyboard: {keyboard}. Controller: {controller}.");
+                let mut text = top_i18n::t!(
+                    "controls-row-description",
+                    keyboard = keyboard,
+                    controller = controller
+                );
                 if binding.inactive {
-                    text.push_str(" The 6-button pad only.");
+                    let _ = write!(text, " {}", top_i18n::t!("controls-row-six-button"));
                 }
                 match &binding.overrides {
                     Some(global) => {
-                        let _ = write!(text, " This game's own. Global: {global}.");
+                        let own = top_i18n::t!("controls-row-game-own", global = global.as_str());
+                        let _ = write!(text, " {own}");
                     }
-                    None if widths[3] > 0. => text.push_str(" From the global settings."),
+                    None if widths[3] > 0. => {
+                        let _ = write!(text, " {}", top_i18n::t!("controls-row-from-global"));
+                    }
                     None => {}
                 }
                 if let Some(warning) = &binding.warning {
@@ -786,14 +818,11 @@ impl State {
             }
             _ => controller,
         };
+        let pressing = top_i18n::t!("controls-row-waiting");
         let cells: [(&str, Color32, f32); 3] = if waiting {
             [
                 (&binding.action, strong, widths[0]),
-                (
-                    "Press a key or a controller button…",
-                    strong,
-                    widths[1] + widths[2],
-                ),
+                (pressing.as_str(), strong, widths[1] + widths[2]),
                 ("", text, 0.),
             ]
         } else {
@@ -832,9 +861,12 @@ impl State {
         for (index, hotkey) in rows.iter().enumerate() {
             let waiting = self.capture == Some(Capture::Hotkey(index));
             let text = if waiting {
-                "Press the new shortcut…".to_owned()
+                top_i18n::t!("controls-hotkey-waiting")
             } else {
-                hotkey.key.clone().unwrap_or_else(|| "None".into())
+                hotkey
+                    .key
+                    .clone()
+                    .unwrap_or_else(|| top_i18n::t!("controls-binding-none"))
             };
             let response = ui.add(
                 egui::Button::new(())
@@ -845,7 +877,10 @@ impl State {
             );
             ui.ctx().accesskit_node_builder(response.id, |node| {
                 node.set_label(hotkey.action.as_str());
-                let mut said = format!("Shortcut: {}.", hotkey.key.as_deref().unwrap_or("none"));
+                let mut said = match &hotkey.key {
+                    Some(key) => top_i18n::t!("controls-hotkey-description", key = key.as_str()),
+                    None => top_i18n::t!("controls-hotkey-description-none"),
+                };
                 if let Some(warning) = &hotkey.warning {
                     said.push(' ');
                     said.push_str(warning);
@@ -859,9 +894,9 @@ impl State {
             focus_ring(ui, &response);
             if response.clicked() {
                 self.capture = Some(Capture::Hotkey(index));
-                self.note = Some(format!(
-                    "Press the new shortcut for {}. Escape cancels, Delete clears.",
-                    hotkey.action
+                self.note = Some(top_i18n::t!(
+                    "controls-hotkey-prompt",
+                    action = hotkey.action.as_str()
                 ));
             }
             if let Some(warning) = &hotkey.warning {
@@ -869,6 +904,15 @@ impl State {
             }
         }
     }
+}
+
+/// A binding row's name, "B on port 1": the host's action and port names.
+fn row_name(binding: &BindingRow, port: &str) -> String {
+    top_i18n::t!(
+        "controls-row-name",
+        action = binding.action.as_str(),
+        port = port.to_lowercase()
+    )
 }
 
 /// One hotkey action as the Hotkeys page lists it.
@@ -894,16 +938,21 @@ fn header(ui: &mut Ui, widths: &[f32; 4], game: bool) {
     // Painted at the rows' column edges, so each title sits over its column.
     let (_, rect) = ui.allocate_space(vec2(widths.iter().sum(), 20.));
     let titles = [
-        "Button",
-        "Keyboard",
-        "Controller",
-        if game { "From" } else { "" },
+        top_i18n::t!("controls-column-button"),
+        top_i18n::t!("controls-column-keyboard"),
+        top_i18n::t!("controls-column-controller"),
+        if game {
+            top_i18n::t!("controls-column-from")
+        } else {
+            String::new()
+        },
     ];
     let color = ui.visuals().weak_text_color();
     let mut x = rect.left();
     for (title, width) in titles.into_iter().zip(widths) {
         if *width > 0. && !title.is_empty() {
-            ui.painter().text(
+            crate::i18n::paint_text(
+                ui.painter(),
                 pos2(x + 6., rect.center().y),
                 Align2::LEFT_CENTER,
                 title,

@@ -283,21 +283,22 @@ impl Sidebar {
             area.right() - space::LG - size::CONTROL / 2.
         };
         if !rail {
-            ui.painter().text(
+            crate::i18n::paint_text(
+                ui.painter(),
                 pos2(area.left() + space::XL, y),
                 Align2::LEFT_CENTER,
-                "Systems",
+                t!("library-systems"),
                 text::semibold(text::SM),
                 DARK.muted,
             );
         }
         let rect = Rect::from_center_size(pos2(x, y), vec2(size::CONTROL, size::CONTROL));
         let fold_label = if rail {
-            "Open systems sidebar"
+            t!("library-systems-open")
         } else {
-            "Collapse systems sidebar"
+            t!("library-systems-collapse")
         };
-        let fold_response = control(ui, rect, fold, self.fold_focus, fold_label, None);
+        let fold_response = control(ui, rect, fold, self.fold_focus, &fold_label, None);
         draw_fold(ui, &fold_response, rail);
         if fold_response.clicked() {
             action = Some(Action::Toggle);
@@ -313,7 +314,7 @@ impl Sidebar {
         scroll.show(ui, |ui| {
             ui.ctx().accesskit_node_builder(ui.unique_id(), |n| {
                 n.set_role(Role::List);
-                n.set_label("Systems");
+                n.set_label(t!("library-systems"));
                 n.set_size_of_set(counts.rows().count());
             });
             ui.spacing_mut().item_spacing.y = space::XXS;
@@ -322,11 +323,7 @@ impl Sidebar {
                     ui.allocate_exact_size(vec2(ui.available_width(), 32.), Sense::hover());
                 let rect = rect.shrink2(vec2(if rail { 6. } else { space::SM }, 0.));
                 let count = counts.matching[row as usize];
-                let label = format!(
-                    "{}, {count} {}",
-                    row.info().label,
-                    if count == 1 { "game" } else { "games" }
-                );
+                let label = t!("library-system-row", system = row_name(row), count = count);
                 let response = control(
                     ui,
                     rect,
@@ -607,6 +604,16 @@ fn rail_mark_colors(system: System, dimmed: bool) -> (Color32, Color32, Color32)
     (edge, fill, ink)
 }
 
+/// The name a Systems row shows: the canonical system name, never
+/// translated, or the translated All Games entry (ADR-0023).
+fn row_name(system: System) -> String {
+    if system == System::All {
+        t!("library-systems-all")
+    } else {
+        system.info().label.to_owned()
+    }
+}
+
 fn draw_row(
     ui: &Ui,
     response: &Response,
@@ -680,7 +687,8 @@ fn draw_row(
         } else {
             text::regular(text::BASE)
         };
-        let console = if let Some((vendor, console)) = meta.label.split_once(" - ") {
+        let name = row_name(system);
+        let console = if let Some((vendor, console)) = name.split_once(" - ") {
             job.append(
                 &format!("{vendor} - "),
                 0.,
@@ -688,7 +696,7 @@ fn draw_row(
             );
             console
         } else {
-            meta.label
+            name.as_str()
         };
         job.append(console, 0., TextFormat::simple(font, ink));
         job.wrap = TextWrapping::truncate_at_width((number.left() - space::MD - left).max(0.));
@@ -701,18 +709,39 @@ fn draw_row(
 }
 
 pub(super) fn pad_hints(ui: &Ui, bar: Rect, systems: bool) {
-    let hints: &[(&str, &str)] = if systems {
-        &[
-            ("Up Down", "System"),
-            ("LB RB", "Areas"),
-            ("A", "To the games"),
-        ]
+    let areas = t!("library-hint-areas");
+    if systems {
+        let up_down = t!("library-hint-key-up-down");
+        let system = t!("library-hint-system");
+        let to_games = t!("library-hint-to-games");
+        draw_hints(
+            ui,
+            bar,
+            &[
+                (up_down.as_str(), system.as_str()),
+                ("LB RB", areas.as_str()),
+                ("A", to_games.as_str()),
+            ],
+        );
     } else {
-        &[("Left", "Systems"), ("LB RB", "Areas"), ("A", "Play")]
-    };
-    draw_hints(ui, bar, hints);
+        let left = t!("library-hint-key-left");
+        let systems_hint = t!("library-hint-systems");
+        let play = t!("library-hint-play");
+        draw_hints(
+            ui,
+            bar,
+            &[
+                (left.as_str(), systems_hint.as_str()),
+                ("LB RB", areas.as_str()),
+                ("A", play.as_str()),
+            ],
+        );
+    }
 }
 
+/// The controller hint bar: key caps and what they do, right-aligned.
+/// Both are painted through [`crate::i18n::paint_text`], so the
+/// pseudo-locale report sees them (UX-B2).
 pub(super) fn draw_hints(ui: &Ui, bar: Rect, hints: &[(&str, &str)]) {
     let painter = ui.painter().with_clip_rect(bar.intersect(ui.clip_rect()));
     painter.rect_filled(bar, 0, DARK.panel);
@@ -734,10 +763,20 @@ pub(super) fn draw_hints(ui: &Ui, bar: Rect, hints: &[(&str, &str)]) {
             Stroke::new(1., DARK.border_strong),
             StrokeKind::Inside,
         );
-        painter.galley(cap.center() - key.size() / 2., key, DARK.strong);
-        painter.galley(
-            pos2(x - words.size().x, bar.center().y - words.size().y / 2.),
-            words,
+        crate::i18n::paint_text(
+            &painter,
+            cap.center(),
+            Align2::CENTER_CENTER,
+            button,
+            text::semibold(text::XS),
+            DARK.strong,
+        );
+        crate::i18n::paint_text(
+            &painter,
+            pos2(x, bar.center().y),
+            Align2::RIGHT_CENTER,
+            action,
+            text::regular(text::SM),
             DARK.text,
         );
         x = left - space::XL;

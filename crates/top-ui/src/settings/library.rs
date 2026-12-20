@@ -2,6 +2,8 @@
 //! The global settings' Library page: the folders the library scans.
 use egui::{Align, Key, Layout, RichText, TextEdit, Ui, accesskit::Live};
 
+use top_i18n::t;
+
 use super::{SettingsEdit, focus_ring};
 
 /// The library folders as the shell last scanned them.
@@ -127,13 +129,8 @@ impl State {
         edits: &mut Vec<SettingsEdit>,
     ) {
         let mut edit = |edit| edits.push(SettingsEdit::Folder(edit));
-        ui.label(crate::design::text::title("Library"));
-        ui.label(
-            RichText::new(
-                "The library lists the cartridges in these folders and in their subfolders.",
-            )
-            .weak(),
-        );
+        ui.label(crate::design::text::title(t!("settings-page-library")));
+        ui.label(RichText::new(t!("settings-library-help")).weak());
         if let Some(note) = &model.note {
             let label = ui.label(note);
             ui.ctx()
@@ -142,7 +139,7 @@ impl State {
         ui.separator();
 
         if model.folders.is_empty() {
-            ui.label(RichText::new("No folders yet.").strong());
+            ui.label(RichText::new(t!("settings-library-no-folders")).strong());
         }
         for (index, folder) in model.folders.iter().enumerate() {
             // Keyed by the path, not the position: when the list changes
@@ -169,9 +166,12 @@ impl State {
                             });
                         },
                     );
-                    let remove = ui.button("Remove");
+                    let remove = ui.button(t!("settings-library-remove"));
                     ui.ctx().accesskit_node_builder(remove.id, |node| {
-                        node.set_label(format!("Remove {}", folder.path));
+                        node.set_label(t!(
+                            "settings-library-remove-for",
+                            path = folder.path.as_str()
+                        ));
                     });
                     focus_ring(ui, &remove);
                     if remove.clicked() {
@@ -188,7 +188,7 @@ impl State {
             if std::mem::take(&mut self.refocus) {
                 ui.memory_mut(|memory| memory.request_focus(add));
             }
-            let browse = ui.button("Add folder…");
+            let browse = ui.button(t!("settings-library-add-folder"));
             focus_ring(ui, &browse);
             if browse.clicked() {
                 edit(FolderEdit::Browse);
@@ -196,16 +196,16 @@ impl State {
             let rescan = ui.add_enabled(
                 !model.scanning && !model.folders.is_empty(),
                 egui::Button::new(if model.scanning {
-                    "Scanning…"
+                    t!("settings-library-scanning")
                 } else {
-                    "Rescan"
+                    t!("settings-library-rescan")
                 }),
             );
             ui.ctx().accesskit_node_builder(rescan.id, |node| {
                 node.set_label(if model.scanning {
-                    "Rescan, scanning now"
+                    t!("settings-library-rescan-scanning")
                 } else {
-                    "Rescan"
+                    t!("settings-library-rescan")
                 });
             });
             focus_ring(ui, &rescan);
@@ -216,7 +216,7 @@ impl State {
         self.draw_typed(ui, edits);
         ui.separator();
         let mut online = !model.offline;
-        let toggle = ui.checkbox(&mut online, "Online game database");
+        let toggle = ui.checkbox(&mut online, t!("settings-library-online-database"));
         focus_ring(ui, &toggle);
         if toggle.changed() {
             edits.push(SettingsEdit::Folder(FolderEdit::OnlineDatabase(online)));
@@ -228,7 +228,7 @@ impl State {
     /// hand: type it, then Enter or Add.
     fn draw_typed(&mut self, ui: &mut Ui, edits: &mut Vec<SettingsEdit>) {
         ui.add_space(10.);
-        let label = ui.label("Or type a folder's path");
+        let label = ui.label(t!("settings-library-typed"));
         ui.horizontal(|ui| {
             let id = ui.make_persistent_id("folder path");
             // Enter adds and keeps the focus here, ready for the next path.
@@ -239,13 +239,16 @@ impl State {
                 .desired_width((ui.available_width() - 70.).max(120.));
             // egui picks the hint before it applies input (F10a).
             if !ui.memory(|memory| memory.has_focus(id)) {
-                field = field.hint_text("/path/to/games");
+                field = field.hint_text(t!("settings-library-typed-hint"));
             }
             ui.add(field).labelled_by(label.id);
             let path = self.typed.trim().to_owned();
-            let add = ui.add_enabled(!path.is_empty(), egui::Button::new("Add"));
+            let add = ui.add_enabled(
+                !path.is_empty(),
+                egui::Button::new(t!("settings-library-typed-add")),
+            );
             ui.ctx().accesskit_node_builder(add.id, |node| {
-                node.set_label("Add typed folder");
+                node.set_label(t!("settings-library-typed-add-name"));
             });
             focus_ring(ui, &add);
             if (add.clicked() || enter) && !path.is_empty() {
@@ -260,7 +263,7 @@ fn picture_settings(ui: &mut Ui, current: &LibraryPictures, edits: &mut Vec<Sett
     let mut download = current.download;
     ui.horizontal_wrapped(|ui| {
         ui.add_space(crate::design::space::LG);
-        let download_toggle = ui.checkbox(&mut download, "Download covers and screenshots");
+        let download_toggle = ui.checkbox(&mut download, t!("settings-library-download-pictures"));
         focus_ring(ui, &download_toggle);
         if download_toggle.changed() {
             edits.push(SettingsEdit::Folder(FolderEdit::DownloadPictures(download)));
@@ -268,7 +271,7 @@ fn picture_settings(ui: &mut Ui, current: &LibraryPictures, edits: &mut Vec<Sett
     });
     let mut limit = current.limit;
     ui.horizontal_wrapped(|ui| {
-        let label = ui.label("Picture cache limit");
+        let label = ui.label(t!("settings-library-cache-limit"));
         let salt = egui::IdSalt::new("picture cache limit");
         let cancel = egui::ComboBox::is_open(ui.ctx(), ui.make_persistent_id(salt))
             && ui.input(|input| input.key_pressed(Key::Escape));
@@ -291,9 +294,10 @@ fn picture_settings(ui: &mut Ui, current: &LibraryPictures, edits: &mut Vec<Sett
             choice.request_focus();
         }
         focus_ring(ui, &choice);
-        let clear = ui.button("Clear");
-        ui.ctx()
-            .accesskit_node_builder(clear.id, |node| node.set_label("Clear picture cache"));
+        let clear = ui.button(t!("settings-library-cache-clear"));
+        ui.ctx().accesskit_node_builder(clear.id, |node| {
+            node.set_label(t!("settings-library-cache-clear-name"));
+        });
         focus_ring(ui, &clear);
         if clear.clicked() {
             edits.push(SettingsEdit::Folder(FolderEdit::ClearPictureCache));
@@ -304,9 +308,9 @@ fn picture_settings(ui: &mut Ui, current: &LibraryPictures, edits: &mut Vec<Sett
     }
     let size = crate::game_list::format_size(current.bytes);
     let usage = if current.full {
-        format!("Cache full · {size} stored")
+        t!("settings-library-cache-full", size = size)
     } else {
-        format!("{size} stored")
+        t!("settings-library-cache-used", size = size)
     };
     ui.label(crate::design::text::help(usage));
 }

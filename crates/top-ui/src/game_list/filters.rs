@@ -5,6 +5,8 @@ use egui::{
     Id, Key, Popup, PopupCloseBehavior, Role, ScrollArea, Sense, Ui, UiBuilder, WidgetInfo,
 };
 
+use top_i18n::t;
+
 use super::{Compat, DatabaseGame};
 use crate::design::{self, Button, Chip, Tone, radius, space, text};
 
@@ -18,13 +20,15 @@ enum Filter {
 }
 
 impl Filter {
-    fn label(&self) -> &str {
+    /// The filter's name: a region as the catalogue spells it (data, not
+    /// translated), or a catalogue message.
+    fn label(&self) -> String {
         match self {
-            Self::Region(region) => region,
-            Self::State(state) => state.label(),
-            Self::Hacks => "Has ROM hacks",
-            Self::Cheats => "Has cheats",
-            Self::Saves => "Has saves",
+            Self::Region(region) => region.clone(),
+            Self::State(state) => state.name(),
+            Self::Hacks => t!("library-filter-hacks"),
+            Self::Cheats => t!("library-filter-cheats"),
+            Self::Saves => t!("library-filter-saves"),
         }
     }
 }
@@ -94,14 +98,14 @@ impl Filters {
     }
 
     pub(super) fn max_menu_width(ui: &Ui, compact: bool) -> f32 {
-        Self::menu_width_for(ui, "Filters · 99", compact)
+        Self::menu_width_for(ui, &t!("library-filters-count", count = 99), compact)
     }
 
     fn menu_title(&self) -> String {
         if self.active() {
-            format!("Filters · {}", self.0.len())
+            t!("library-filters-count", count = self.0.len())
         } else {
-            "Filters".to_owned()
+            t!("library-filters")
         }
     }
 
@@ -185,13 +189,13 @@ impl Filters {
                 }
             };
             if !regions.is_empty() {
-                ui.label(design::text::label("Region"));
+                ui.label(design::text::label(t!("library-filters-region")));
                 for region in regions {
                     item(ui, Filter::Region(region.clone()));
                 }
                 ui.separator();
             }
-            ui.label(design::text::label("Compatibility"));
+            ui.label(design::text::label(t!("library-filters-compatibility")));
             for state in Compat::ALL {
                 item(ui, Filter::State(state));
             }
@@ -222,7 +226,7 @@ impl Filters {
                         WidgetInfo::labeled(
                             Role::Button,
                             true,
-                            format!("Remove {} filter", filter.label()),
+                            t!("library-filter-remove", filter = filter.label()),
                         )
                     });
                     chip.paint(ui.painter(), rect.left_center());

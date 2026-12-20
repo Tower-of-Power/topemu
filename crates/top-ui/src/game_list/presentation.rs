@@ -6,6 +6,8 @@ use egui::{
     vec2,
 };
 
+use top_i18n::t;
+
 use super::{Column, Compat, Game, Sort, ViewMode, draw_regions, media};
 use crate::design::{self, DARK, radius, size, space, text};
 
@@ -34,7 +36,7 @@ pub(super) fn view_switch(ui: &mut Ui, id: Id, mode: ViewMode) -> ViewMode {
     ui.set_min_size(rect.size());
     ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
         node.set_role(Role::RadioGroup);
-        node.set_label("View");
+        node.set_label(t!("library-view"));
     });
     let mut selected = mode;
     if view_switch_focused(ui, id, mode)
@@ -52,9 +54,9 @@ pub(super) fn view_switch(ui: &mut Ui, id: Id, mode: ViewMode) -> ViewMode {
     let mut left = rect.left();
     let segments = ViewMode::ALL.map(|mode| {
         let (label, key) = match mode {
-            ViewMode::Table => ("Table view", Key::Num1),
-            ViewMode::Grid => ("Grid view", Key::Num2),
-            ViewMode::List => ("List view", Key::Num3),
+            ViewMode::Table => (t!("library-view-table"), Key::Num1),
+            ViewMode::Grid => (t!("library-view-grid"), Key::Num2),
+            ViewMode::List => (t!("library-view-list"), Key::Num3),
         };
         let cell = Rect::from_min_size(pos2(left, rect.top()), vec2(SEGMENT_WIDTH, rect.height()));
         left += SEGMENT_WIDTH;
@@ -74,11 +76,8 @@ pub(super) fn view_switch(ui: &mut Ui, id: Id, mode: ViewMode) -> ViewMode {
         let shortcut = ui
             .ctx()
             .format_shortcut(&egui::KeyboardShortcut::new(Modifiers::COMMAND, key));
-        (
-            mode,
-            label,
-            response.on_hover_text(format!("{label} ({shortcut})")),
-        )
+        let response = response.on_hover_text(format!("{label} ({shortcut})"));
+        (mode, label, response)
     });
 
     let painter = ui.painter();
@@ -92,7 +91,7 @@ pub(super) fn view_switch(ui: &mut Ui, id: Id, mode: ViewMode) -> ViewMode {
     for (mode, label, response) in segments {
         let active = mode == selected;
         response.widget_info(|| {
-            WidgetInfo::selected(Role::RadioButton, ui.is_enabled(), active, label)
+            WidgetInfo::selected(Role::RadioButton, ui.is_enabled(), active, &label)
         });
         ui.ctx().accesskit_node_builder(response.id, |node| {
             node.add_action(accesskit::Action::Click);
@@ -149,7 +148,7 @@ fn paint_view_segment(ui: &Ui, response: &Response, mode: ViewMode, active: bool
 
 fn sort_label(sort: Sort) -> String {
     let arrow = if sort.descending { "↓" } else { "↑" };
-    format!("Sort: {} {arrow}", sort.column.label())
+    t!("library-sort", column = sort.column.label(), arrow = arrow)
 }
 
 pub(super) fn sort_menu_max_width(ui: &Ui, compact: bool) -> f32 {

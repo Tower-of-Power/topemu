@@ -8,6 +8,8 @@ use egui::{
     Sense, TextureHandle, Ui, Vec2, WidgetInfo, pos2, vec2,
 };
 
+use top_i18n::t;
+
 use super::{CartridgeHashes, Compat, DatabaseGame, Game, GameListCommand, LibraryView, media};
 use crate::design::{self, DARK, radius, space};
 
@@ -60,15 +62,29 @@ impl Tab {
         Self::Cheats,
         Self::Hacks,
     ];
-    const fn label(self) -> &'static str {
+    /// A stable key for the tab's widget id: the id must not follow the
+    /// translated label (ADR-0023), and these are the ids English builds
+    /// always used.
+    const fn key(self) -> &'static str {
         match self {
             Self::Details => "Details",
             Self::Soundtrack => "Soundtrack",
             Self::Saves => "Saves",
             Self::Cheats => "Cheats",
-            // Fan-made ROM hacks, not the emulator's Accuracy workarounds.
             Self::Hacks => "ROM hacks",
         }
+    }
+
+    fn label(self) -> String {
+        let id = match self {
+            Self::Details => "library-tab-details",
+            Self::Soundtrack => "library-tab-soundtrack",
+            Self::Saves => "library-tab-saves",
+            Self::Cheats => "library-tab-cheats",
+            // Fan-made ROM hacks, not the emulator's Accuracy workarounds.
+            Self::Hacks => "library-rom-hacks-title",
+        };
+        t!(id)
     }
 
     fn step(self, forward: bool) -> Self {
@@ -371,12 +387,12 @@ impl Sidebar {
             Sense::CLICK
         };
         let button = ui.interact(square, open, sense);
-        button.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Open game details"));
+        button.widget_info(|| WidgetInfo::labeled(Role::Button, true, t!("library-details-open")));
         ui.ctx().accesskit_node_builder(open, |node| {
             let title = &model.game.title;
             let description = model.state.map_or_else(
                 || title.clone(),
-                |state| format!("{title}. {}.", state.label()),
+                |state| format!("{title}. {}.", state.name()),
             );
             node.set_description(description);
         });
@@ -431,7 +447,7 @@ impl Sidebar {
             .frame(Frame::new().shadow(design::shadow::MODAL))
             .show(ui.ctx(), |ui| {
                 ui.ctx().accesskit_node_builder(id, |node| {
-                    node.set_label("Game details");
+                    node.set_label(t!("library-details"));
                     node.set_modal();
                 });
                 let mut panel_size = size;
@@ -443,7 +459,7 @@ impl Sidebar {
                 let output = self.panel(ui, id, panel_size, true, model);
                 if hints {
                     let rect = Rect::from_min_max(origin + vec2(0., panel_size.y), origin + size);
-                    Self::hints(ui, rect, "Close");
+                    Self::hints(ui, rect, &t!("library-hint-close"));
                     ui.set_min_size(size);
                 }
                 output
@@ -539,11 +555,11 @@ impl Sidebar {
             ui,
             rect,
             &[
-                ("A", "Choose"),
-                ("B", "Back"),
+                ("A", t!("library-hint-choose").as_str()),
+                ("B", t!("library-hint-back").as_str()),
                 ("X", toggle),
-                ("↑ ↓", "Controls"),
-                ("← →", "Tabs"),
+                ("↑ ↓", t!("library-hint-controls").as_str()),
+                ("← →", t!("library-hint-tabs").as_str()),
             ],
         );
     }
