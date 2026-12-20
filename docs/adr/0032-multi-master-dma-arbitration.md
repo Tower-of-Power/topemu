@@ -1,11 +1,15 @@
-# ADR-0032 · Multi-master DMA arbitration
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+# ADR-0032 — Multi-master DMA arbitration
+
+- Status: proposed
+- Date: 2026-12-20
+- Decider: project owner or delegated orchestrator, after review
 
 ## Context
 
 ADR-0002 and ADR-0004 define CPU transactions. A DMA engine may already
 have a grant when a CPU issues, or become ready during the tick that
-publishes device data. A queue of predicted winners would need invalidation
-across reset, media changes and other same-tick effects.
+publishes device data.
 
 ## Decision
 
@@ -35,9 +39,7 @@ CPU and device images.
 ## Registration and compatibility
 
 Use `exec::register_masters!` in stable identity order. The macro derives
-dense IDs and the Exact table count together. The 32X last-slot expression
-and 32X CD ID arrays remain local alternatives. Deriving both from one list
-avoids maintaining a separate last slot or ID array.
+dense IDs and the Exact table count together.
 
 Appending a master preserves earlier numbers but changes the Exact masks
 and table fingerprint in machine identity. Treat it as an identity change
@@ -52,3 +54,15 @@ using seven slots total. Actual grouping requires hardware evidence.
 Independent simultaneous grants, fairness, cross-domain ordering and
 device-specific priority remain composition decisions. Other families
 can use the deadline and descriptor helpers independently.
+
+## Alternatives considered
+
+A queue of predicted winners would require invalidation on reset, media
+changes and same-tick device effects. Scanning the fixed channel list lets
+each device check current state at service time. A single shared grant
+policy for all channels would incorrectly block XBUS during an ARM swap.
+
+32X computes its count from the last slot and 32X CD uses ID arrays.
+Both conventions remain local to those families. Deriving the count and
+IDs from one declaration avoids updating a separate last slot or listing
+the same masters again in an array.

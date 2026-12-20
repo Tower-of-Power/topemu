@@ -116,7 +116,8 @@ impl TdoMachine {
         }
     }
 
-    /// Earliest service tick in [cursor, horizon).
+    /// Earliest service tick in `[cursor, horizon)` across reset, tray,
+    /// CLIO timers and sync, drive publication, PBUS, XBUS and ARM.
     fn next_event_tick(&self, cursor: u64, horizon: u64) -> Option<u64> {
         let board = &self.bus.board;
         let mut next = Deadline::new(horizon);
@@ -955,6 +956,7 @@ mod arbitration_tests {
             let eligible = pbus_eligible(requested, serial);
             for cursor in [9, 10, 11] {
                 for effect in [None, Some(8), Some(10), Some(12)] {
+                    // Freeze the pre-refactor truth table independently of SharedBus.
                     let legacy = effect.or_else(|| {
                         (requested && serial.is_none() && !board.arm_swap_locked)
                             .then_some(cursor.max(board.in_flight_end))

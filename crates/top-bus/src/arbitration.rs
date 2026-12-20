@@ -16,18 +16,24 @@ use crate::MasterId;
 /// Array order defines service order independently of numeric identity.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DmaChannel<K> {
+    /// Device-local channel identity used for dispatch.
     pub key: K,
+    /// Bus identity used for attribution and resource masks.
     pub master: MasterId,
 }
 
 /// Transient view of a resource with one outstanding DMA grant at most.
 /// The board retains lock ownership across both halves of a CPU RMW.
 /// A posted CPU retry can outlive the grant until the CPU issues again.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SharedBus {
+    /// End of the current or most recently retired CPU cycle.
     pub cpu_end: u64,
+    /// The CPU still owns an in-flight cycle.
     pub cpu_active: bool,
+    /// Atomic ownership persists between the read and write cycles.
     pub cpu_locked: bool,
+    /// Effect tick of a held DMA grant, cleared at commit.
     pub dma_effect: Option<u64>,
 }
 
@@ -106,7 +112,7 @@ mod tests {
     }
 
     #[test]
-    fn channels_share_identity_and_recheck_after_the_first_grant() {
+    fn first_grant_blocks_the_next_channel_on_the_same_master() {
         let channels = [0, 1].map(|key| DmaChannel { key, master: 4 });
         let mut bus = SharedBus {
             cpu_end: 5,
