@@ -5,7 +5,7 @@ use alloc::{string::ToString, vec::Vec};
 use core::ops::RangeInclusive;
 use top_core::{
     ProbeEvent, System, Time,
-    snes::{BusBeat, DebugObserver, Snes},
+    snes::{BusBeat, DebugObserver, SampleStems, Snes, SnesSample, SpcCycle},
 };
 
 pub struct Decoded {
@@ -26,6 +26,20 @@ pub fn decode(system: &System<Snes>, pc: u32) -> Option<Decoded> {
         next,
         bytes: bytes.get(..usize::from(len))?.to_vec(),
         text: instruction.to_string(),
+    })
+}
+
+/// Decode the mapped SPC700 bytes, including wrapped operands and IPL.
+#[must_use]
+pub fn decode_spc(system: &System<Snes>, pc: u32) -> Option<Decoded> {
+    let pc = u16::try_from(pc).ok()?;
+    let bytes = [0, 1, 2].map(|offset| system.snes_spc_peek(pc.wrapping_add(offset)));
+    let (len, text) = system.snes_spc_disassemble_bytes(pc, &bytes)?;
+    Some(Decoded {
+        pc: u32::from(pc),
+        next: u32::from(pc.wrapping_add(u16::from(len))),
+        bytes: bytes.get(..usize::from(len))?.to_vec(),
+        text,
     })
 }
 
@@ -65,6 +79,18 @@ impl DebugObserver for BusObserver<'_, '_> {
     fn bus(&mut self, beat: BusBeat) {
         self.debugger.bus(beat);
         (self.strobe)(beat);
+    }
+
+    fn apu_cycle(&mut self, at: Time, cycle: SpcCycle) {
+        self.debugger.apu_cycle(at, cycle);
+    }
+
+    fn apu_sample(&mut self, at: Time, stems: SampleStems) {
+        self.debugger.apu_sample(at, stems);
+    }
+
+    fn pcm(&mut self, sample: SnesSample) {
+        self.debugger.pcm(sample);
     }
 
     fn cpu_access(&mut self, beat: BusBeat) -> bool {
