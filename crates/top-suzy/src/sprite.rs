@@ -173,6 +173,8 @@ pub(super) struct Engine {
     subsequent: bool,
     #[id(19)]
     short_control: bool,
+    #[id(20)]
+    pipeline_debt: u32,
 }
 
 impl Engine {
@@ -196,6 +198,7 @@ impl Engine {
         row: Row::COLD,
         subsequent: false,
         short_control: false,
+        pipeline_debt: 0,
     };
 
     const fn depth(&self) -> u8 {
@@ -257,6 +260,7 @@ impl Engine {
             && self.copy <= self.copies
             && self.max_id < 16
             && self.debt <= 2_000_000
+            && self.pipeline_debt <= self.row.charged
             && self.stolen < 38
             && match self.phase {
                 Phase::Header => self.field < 5,
@@ -466,6 +470,10 @@ impl Suzy {
                 let elapsed = ticks.min(e.debt);
                 ticks -= elapsed;
                 e.debt -= elapsed;
+            } else if e.pipeline_debt != 0 {
+                let elapsed = ticks.min(e.pipeline_debt);
+                ticks -= elapsed;
+                e.pipeline_debt -= elapsed;
             } else if self.sprite_step(&mut ram) {
                 self.sprite.go &= EVERON;
                 self.sprite.busy = false;
@@ -929,7 +937,7 @@ impl Suzy {
     fn charge_row(&mut self, end: bool) {
         let e = &mut self.sprite.engine;
         let ready = e.readiness(end).max(e.row.bus);
-        e.debt += ready.saturating_sub(e.row.charged);
+        e.pipeline_debt += ready.saturating_sub(e.row.charged);
         e.row.charged = e.row.charged.max(ready);
     }
 
@@ -999,6 +1007,12 @@ impl Suzy {
 
     fn deposit(&mut self, ram: &mut impl FnMut(RamAccess) -> u8) {
         let e = self.sprite.engine;
+        // STOPONCURRENT or SCBNEXT may have changed during an IRQ pause.
+        if e.short_control && (self.system & STOP != 0 || self.word(SCBNEXT) < 0x100) {
+            self.sprite.engine.short_control = false;
+            self.sprite.engine.debt = 48;
+            return;
+        }
         let address = self.sprite.scb.wrapping_add(self.word(COLLOFF));
         if e.kind().detects() && self.collision_enabled() {
             ram(RamAccess::Write(address, e.max_id));
@@ -1079,7 +1093,7 @@ impl Suzy {
             // effect waits for the full stolen interval.
             let previous = e.row.charged;
             e.row.charged = previous.max(e.row.bus);
-            e.debt = (e.debt + e.row.charged - previous).saturating_sub(overlap);
+            e.pipeline_debt = (e.pipeline_debt + e.row.charged - previous).saturating_sub(overlap);
         }
         if painting || e.phase == Phase::Transform {
             e.row.lcd = true;
