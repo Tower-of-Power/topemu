@@ -1256,6 +1256,7 @@ fn normalize(entry: TdoEntry, mut bytes: Vec<u8>) -> Box<[u8]> {
     match entry.transform {
         TdoTransform::Identity => {}
         TdoTransform::PadFfTo1MiB => {
+            debug_assert!(bytes.len() <= KANJI_ROM_LEN);
             bytes.resize(KANJI_ROM_LEN, 0xFF);
         }
         TdoTransform::SwapWordBytes => {
@@ -1273,6 +1274,7 @@ fn normalize(entry: TdoEntry, mut bytes: Vec<u8>) -> Box<[u8]> {
 }
 
 fn effective_class(system: TdoEntry, kanji: Option<TdoEntry>) -> TdoFirmwareClass {
+    // System class takes precedence if both roles were ever non-stock with distinct classes.
     if !system.is_stock() {
         return system.class;
     }
