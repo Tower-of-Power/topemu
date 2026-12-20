@@ -318,6 +318,7 @@
 //! refer to the aftermarket panels.
 
 pub mod cart;
+pub mod link;
 
 mod audio;
 mod board;

@@ -234,6 +234,18 @@ impl Uart {
         self.control & TXOPEN == 0 || self.staged_tx_high
     }
 
+    pub(crate) const fn local_tx_high(&self) -> bool {
+        self.staged_tx_high
+    }
+
+    pub(crate) const fn turbo(&self) -> bool {
+        self.turbo
+    }
+
+    pub(crate) const fn borrows_until_bit(&self) -> u8 {
+        8 - self.divider
+    }
+
     pub(crate) fn tick(&mut self, wire_high: bool, timer4_borrow: bool, us_tap: bool) {
         self.rx_head.echo_hold = self.rx_head.echo_hold.saturating_sub(1);
         self.rx_hold.echo_hold = self.rx_hold.echo_hold.saturating_sub(1);
@@ -251,25 +263,33 @@ impl Uart {
 
     // Software borrow-in can also produce a Timer 4 terminal edge in Phase 7.
     pub(crate) fn timer4_borrow(&mut self, wire_high: bool) {
+        self.timer4_borrow_with_local(wire_high, self.staged_tx_high);
+    }
+
+    pub(crate) fn timer4_borrow_with_local(&mut self, wire_high: bool, local_high: bool) {
         if !self.turbo {
             self.divider = (self.divider + 1) & 7;
             if self.divider == 0 {
-                self.clock_bit(wire_high);
+                self.clock_bit_with_local(wire_high, local_high);
             }
         }
     }
 
     fn clock_bit(&mut self, wire_high: bool) {
+        self.clock_bit_with_local(wire_high, self.staged_tx_high);
+    }
+
+    fn clock_bit_with_local(&mut self, wire_high: bool, local_high: bool) {
         // TTL mode still feeds the local receiver even though it releases the cable.
-        self.sample_rx(wire_high && self.staged_tx_high);
+        self.sample_rx(wire_high && local_high, local_high);
         self.advance_tx();
     }
 
-    fn sample_rx(&mut self, high: bool) {
+    fn sample_rx(&mut self, high: bool, local_high: bool) {
         match self.rx_next {
             0 if !high => {
                 self.rx_next = 1;
-                self.rx_local_echo = !self.staged_tx_high;
+                self.rx_local_echo = !local_high;
             }
             0 => {}
             STOP_BIT => {
@@ -282,7 +302,7 @@ impl Uart {
                 self.receive(RxByte {
                     data,
                     flags,
-                    echo_hold: ECHO_HOLD,
+                    echo_hold: if self.rx_local_echo { ECHO_HOLD } else { 0 },
                 });
                 self.rx_next = 0;
                 self.rx_bits = 0;
