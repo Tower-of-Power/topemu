@@ -522,6 +522,7 @@
 
 mod apu_stub;
 mod board;
+mod debug;
 mod dma;
 mod joy;
 mod machine;
@@ -540,7 +541,11 @@ mod dma_tests;
 #[cfg(test)]
 mod expmix_tests;
 #[cfg(test)]
+mod fme7_tests;
+#[cfg(test)]
 mod mmc1_tests;
+#[cfg(test)]
+mod mmc24_tests;
 #[cfg(test)]
 mod mmc3_tests;
 #[cfg(test)]
@@ -557,9 +562,11 @@ pub use top_cart::nes::{
     NESC_CHUNK, NESC_VERSION, NesCartState,
     board::{AudioStrobe, CpuBusOp, CpuReadResult, NesBoardTrait},
     discrete::{DiscreteBoard, DiscreteConfig, DiscreteLoadError, DiscreteState, DiscreteVariant},
+    fme7::{Fme7Board, Fme7Config, Fme7State},
     loader::{LoadError, ResolvedCartridge},
     mmc1::{Mmc1Board, Mmc1Config, Mmc1State, Mmc1Variant},
     mmc3::{Mmc3Board, Mmc3Config, Mmc3Revision, Mmc3State},
+    mmc24::{Mmc24Board, Mmc24Config, Mmc24State, Mmc24Variant},
 };
 pub use top_ppu::{
     DotClass, NesVideoEvidence, NesVideoMetadata, PpuRevision, carrier_phase_at_dot, nesv_digest,
@@ -567,6 +574,10 @@ pub use top_ppu::{
 
 pub use apu_stub::ApuFrameState;
 pub use board::NesBoard;
+pub use debug::{
+    NesDebugEvent, NesDebugHook, NesDebugState, NesDebugView, NesEditError, NesMemory,
+    NesMemoryChange,
+};
 pub use dma::{
     DmaArbiter, DmaState, DmaStepOutcome, DmcRequestKind, DmcTransfer, NES_MASTER_CPU,
     NES_MASTER_DMC_DMA, NES_MASTER_OAM_DMA, ScriptedDmcAction, ScriptedDmcEvent,
@@ -582,6 +593,7 @@ pub use state::{
     Core1Snapshot, Core1SnapshotError, NesBootMedia, NesContinuation, NesFileTools, NesHostEvent,
     NesHostEventError,
 };
+pub use top_6502::{AccessKind as NesCpuAccess, Registers as NesCpuRegisters};
 
 /// Native NES / Famicom / Dendy family marker for [`crate::System`].
 pub struct Nes;

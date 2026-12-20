@@ -1,10 +1,16 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Passive Game Boy fault controls and retained findings.
+//! Passive guest fault controls and retained findings.
 
 use egui::Ui;
-use top_host_api::{GbFaultsView, WorkspaceCommand as Action, guest};
+use top_host_api::{GuestFaultsView, WorkspaceCommand as Action, guest};
 
-pub(super) fn show(ui: &mut Ui, on: bool, view: Option<&GbFaultsView>) -> Option<Action> {
+pub(super) fn show(
+    ui: &mut Ui,
+    on: bool,
+    view: Option<&GuestFaultsView>,
+    toggle: Action,
+    clear: Action,
+) -> Option<Action> {
     let mut action = None;
     ui.horizontal_wrapped(|ui| {
         if ui
@@ -15,10 +21,10 @@ pub(super) fn show(ui: &mut Ui, on: bool, view: Option<&GbFaultsView>) -> Option
             })
             .clicked()
         {
-            action = Some(Action::GbFaults(!on));
+            action = Some(toggle);
         }
         if on && ui.button("Report again").clicked() {
-            action = Some(Action::ClearGbFaults);
+            action = Some(clear);
         }
         if on {
             ui.weak("Each rule reports once. Stopping forgets the findings.");

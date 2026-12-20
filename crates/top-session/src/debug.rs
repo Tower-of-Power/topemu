@@ -31,6 +31,8 @@ pub(crate) mod lynx_audio;
 pub(crate) mod lynx_buffers;
 pub(crate) mod lynx_cpu;
 pub(crate) mod lynx_events;
+mod lynx_guest;
+pub(crate) mod lynx_memory;
 pub(crate) mod lynx_mikey;
 mod lynx_scb;
 pub(crate) mod memory_search;
@@ -40,6 +42,8 @@ pub(crate) mod neo_analysis;
 mod neo_bus;
 mod neo_events;
 pub(crate) mod neo_system;
+pub(crate) mod nes;
+pub(crate) mod nes_cpu;
 pub(crate) mod ngp;
 mod ngp_bios;
 mod ngp_cdl;
@@ -57,6 +61,8 @@ pub(crate) mod snes_symbols;
 mod snes_tools;
 mod source;
 pub(crate) mod tdo_audio;
+pub(crate) mod tdo_system;
+pub(crate) mod tdo_video;
 mod trace;
 mod vdp_raster;
 pub(crate) mod ym2610;
@@ -1958,8 +1964,13 @@ impl DebugSession {
             .symbols
             .lookup(name)
             .ok_or(DebugError::InvalidTarget)?;
+        let source = match cpu {
+            Cpu::M68k => M68K,
+            Cpu::Z80 => Z80,
+            Cpu::M65sc02 => return Err(DebugError::InvalidTarget),
+        };
         self.set_rule(Rule {
-            source: if cpu == Cpu::M68k { M68K } else { Z80 },
+            source,
             selector: RuleSelector::Instruction { pc },
         })
     }

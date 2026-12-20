@@ -263,12 +263,16 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         })
     }
 
-    /// Whether the mouse drives a jack: a Mega Drive mouse, a Neo Geo trackball
+    /// Whether the mouse drives a jack: a Mega Drive or SNES mouse, a Neo Geo trackball
     /// or dial, or an Atari 2600 paddle, driving controller, pointing device or
     /// `MindLink`.
-    pub(super) fn md_mouse(&self) -> bool {
+    pub(super) fn relative_mouse(&self) -> bool {
         self.game.as_ref().is_some_and(|game| {
             let status = game.core.runtime.status();
+            if game.family == top_content::Family::Snes {
+                return [status.port_one_device, status.port_two_device]
+                    .contains(&Some(top_session::SNES_MOUSE));
+            }
             if game.family == top_content::Family::NeoGeo {
                 return [status.port_one_device, status.port_two_device]
                     .into_iter()
@@ -917,7 +921,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 top_session::snes_option_schema()
                     .1
                     .into_iter()
-                    .filter(|option| option.key == top_session::SNES_PORT2_KEY)
+                    .filter(|option| top_session::SNES_PORT_KEYS.contains(&option.key.as_str()))
                     .collect()
             } else {
                 Vec::new()
@@ -1384,7 +1388,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 }
                 top_content::Family::MasterSystem => &top_session::SMS_PORT_KEYS[..],
                 top_content::Family::Atari2600 => &top_session::A2600_PORT_KEYS[..],
-                top_content::Family::Snes => &[top_session::SNES_PORT2_KEY],
+                top_content::Family::Snes => &top_session::SNES_PORT_KEYS,
                 _ => &[],
             };
             for &key in keys {
@@ -1442,7 +1446,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 let keys: &[&str] = match layout {
                     Layout::MasterSystem => &top_session::SMS_PORT_KEYS,
                     Layout::Atari2600 => &top_session::A2600_PORT_KEYS,
-                    Layout::Snes => &[top_session::SNES_PORT2_KEY],
+                    Layout::Snes => &top_session::SNES_PORT_KEYS,
                     _ => &[],
                 };
                 for key in keys {

@@ -4,7 +4,7 @@
 use alloc::{string::String, vec::Vec};
 
 use super::{
-    DmaChannel, Snes,
+    DmaChannel, Snes, SnesGunInput, SnesMouseInput, SnesPeripheral,
     cart::{self, Mapper, NecBusMap, NecBusTarget, Select, mirror},
     chips::{
         bsx_st::{
@@ -16,12 +16,16 @@ use super::{
         msu1::{Msu1Device, Msu1Scalars},
         nec_dsp::{NecBootIdentity, NecDsp},
         sa1::{HostMap, Sa1Scalars, Target},
+        sufami_turbo::{
+            SufamiAddressMap, SufamiBootIdentity, SufamiTarget, SufamiTurboScalars,
+            decode_target as decode_sufami_target,
+        },
     },
     machine::BusBeat,
     witness::RasterWrite,
 };
 use crate::System;
-use top_cart::snes::{BsxBroadcastStatus, Msu1Manifest, NecChip};
+use top_cart::snes::{BsxBroadcastStatus, Msu1Manifest, NecChip, SufamiSlotId};
 use top_hg51b::Registers as Cx4Registers;
 use top_spc700::{Halt as SpcHalt, Registers as SpcRegisters};
 use top_sppu::{BgLayerView, EvaluatedSpritesView, SpriteEntryView, TilemapEntry};
@@ -59,6 +63,7 @@ pub struct SnesAddressMap {
     sram_len: usize,
     sa1: Option<HostMap>,
     bsx: Option<BsxAddressMap>,
+    sufami_turbo: Option<SufamiAddressMap>,
     misc: Option<MiscMap>,
 }
 
@@ -131,6 +136,9 @@ impl SnesAddressMap {
                 },
             );
         }
+        if let Some(st) = self.sufami_turbo {
+            return Some(sufami_logical_target(st, address));
+        }
         if let Some(map) = self.misc {
             if map.device_port(self.mapper, address) {
                 return Some(SnesLogicalTarget::DevicePort);
@@ -169,6 +177,26 @@ impl SnesAddressMap {
         }
     }
 }
+fn sufami_logical_target(st: SufamiAddressMap, address: u32) -> SnesLogicalTarget {
+    match decode_sufami_target(
+        address,
+        st.bios_rom_len,
+        st.slot_a_rom_len,
+        st.slot_a_sram_len,
+        st.slot_b_rom_len,
+        st.slot_b_sram_len,
+    ) {
+        Some(SufamiTarget::BiosRom(offset)) => SnesLogicalTarget::Rom(offset),
+        Some(
+            SufamiTarget::SlotARom(_)
+            | SufamiTarget::SlotBRom(_)
+            | SufamiTarget::SlotASram(_)
+            | SufamiTarget::SlotBSram(_),
+        ) => SnesLogicalTarget::DevicePort,
+        None => SnesLogicalTarget::Unmapped,
+    }
+}
+
 /// One validated physical write submitted to [`System::snes_debug_write_memory`].
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SnesMemoryWrite {
@@ -333,6 +361,12 @@ impl System<Snes> {
                 .as_ref()
                 .zip(self.machine.sys.state.bsx.as_ref())
                 .map(|(bsx, scalars)| bsx.address_map(scalars, cart.rom.len())),
+            sufami_turbo: self
+                .machine
+                .sys
+                .sufami_turbo
+                .as_ref()
+                .map(|st| st.address_map(cart.rom.len())),
         }
     }
 
@@ -856,10 +890,76 @@ impl System<Snes> {
         self.machine.sys.state.io.pad.get(port).copied()
     }
 
+    /// Select a controller attachment on port 0 or 1.
+    #[must_use]
+    pub fn snes_set_peripheral(&mut self, port: usize, kind: SnesPeripheral) -> bool {
+        let io = &mut self.machine.sys.state.io;
+        let [first, second] = &mut io.peripherals;
+        match (port, kind) {
+            (0, SnesPeripheral::Pad | SnesPeripheral::Mouse) => first.set_kind(kind),
+            (1, SnesPeripheral::Multitap) => {
+                io.multitap = true;
+                second.set_kind(SnesPeripheral::Pad);
+            }
+            (1, _) => {
+                io.multitap = false;
+                second.set_kind(kind);
+            }
+            _ => return false,
+        }
+        self.debug_epoch = self.debug_epoch.wrapping_add(1);
+        true
+    }
+
+    /// The current physical controller attachment.
+    #[must_use]
+    pub fn snes_peripheral(&self, port: usize) -> Option<SnesPeripheral> {
+        let io = &self.machine.sys.state.io;
+        if port == 1 && io.multitap {
+            Some(SnesPeripheral::Multitap)
+        } else {
+            io.peripherals.get(port).map(|p| p.kind)
+        }
+    }
+
+    /// Add raw motion and set button levels for the selected Mouse.
+    #[must_use]
+    pub fn snes_mouse(&mut self, port: usize, input: SnesMouseInput) -> bool {
+        let Some(peripheral) = self.machine.sys.state.io.peripherals.get_mut(port) else {
+            return false;
+        };
+        if peripheral.kind != SnesPeripheral::Mouse {
+            return false;
+        }
+        peripheral.mouse_input(input);
+        self.debug_epoch = self.debug_epoch.wrapping_add(1);
+        true
+    }
+
+    /// Update the Scope or Blue/Pink Justifier attached to Port 2.
+    #[must_use]
+    pub fn snes_gun(&mut self, secondary: bool, input: SnesGunInput) -> bool {
+        let [_, port] = &mut self.machine.sys.state.io.peripherals;
+        match (port.kind, secondary) {
+            (SnesPeripheral::SuperScope | SnesPeripheral::Justifier, false)
+            | (SnesPeripheral::DualJustifier, _) => {
+                let [blue, pink] = &mut port.guns;
+                *if secondary { pink } else { blue } = input;
+                self.debug_epoch = self.debug_epoch.wrapping_add(1);
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Attach or detach the Port-2 Super Multitap (4 sub-ports, Players 2–5).
     pub fn snes_set_multitap(&mut self, enabled: bool) {
-        self.machine.sys.state.io.multitap = enabled;
-        self.debug_epoch = self.debug_epoch.wrapping_add(1);
+        let kind = if enabled {
+            SnesPeripheral::Multitap
+        } else {
+            SnesPeripheral::Pad
+        };
+        let _ = self.snes_set_peripheral(1, kind);
     }
 
     /// Whether the Port-2 Super Multitap is currently attached.
@@ -1206,6 +1306,44 @@ impl System<Snes> {
             .bsx
             .as_ref()
             .map(|_| self.machine.sys.cart.sram.bytes())
+    }
+
+    /// Whether a Bandai Sufami Turbo (`PT-923`) composition is mounted.
+    #[must_use]
+    pub const fn snes_has_sufami_turbo(&self) -> bool {
+        self.machine.sys.sufami_turbo.is_some()
+    }
+
+    /// Resolved boot identity of the attached Sufami Turbo composition, if present.
+    #[must_use]
+    pub fn snes_sufami_boot_identity(&self) -> Option<SufamiBootIdentity> {
+        self.machine.sys.sufami_turbo.as_ref().map(|st| st.identity)
+    }
+
+    /// Live Sufami Turbo scalar state, if present.
+    #[must_use]
+    pub const fn snes_sufami_scalars(&self) -> Option<&SufamiTurboScalars> {
+        self.machine.sys.state.sufami_turbo.as_ref()
+    }
+
+    /// Populated mini-cartridge ROM bytes for Sufami Turbo `slot` (`None` if empty).
+    #[must_use]
+    pub fn snes_sufami_slot_rom(&self, slot: SufamiSlotId) -> Option<&[u8]> {
+        self.machine
+            .sys
+            .sufami_turbo
+            .as_ref()
+            .and_then(|st| st.slot_rom(slot))
+    }
+
+    /// Durable mini-cartridge SRAM bytes for Sufami Turbo `slot` (`None` if empty or battery-less).
+    #[must_use]
+    pub fn snes_sufami_slot_sram(&self, slot: SufamiSlotId) -> Option<&[u8]> {
+        self.machine
+            .sys
+            .sufami_turbo
+            .as_ref()
+            .and_then(|st| st.slot_sram(slot))
     }
 }
 

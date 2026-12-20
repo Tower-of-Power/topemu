@@ -8,6 +8,7 @@ pub(super) mod msu1;
 pub(super) mod nec_dsp;
 pub(super) mod sa1;
 pub(super) mod st018;
+pub(super) mod sufami_turbo;
 pub(super) mod superfx;
 
 #[cfg(test)]

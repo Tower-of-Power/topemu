@@ -14,6 +14,7 @@ use top_time::{DomainId, NesTimebase, Time};
 
 use super::{
     Nes, NesBoard, NesBoardTrait,
+    debug::NesDebugHook,
     dma::{DmaState, DmcTransfer, ScriptedDmcRequester},
     machine::{NesMachine, NesPowerOnError, NesRasterPosition},
     nrom::NromCart,
@@ -531,6 +532,7 @@ impl System<Nes> {
             false,
             (None, None),
             &mut DiscardOutput,
+            None,
         )
     }
 
@@ -569,8 +571,28 @@ impl System<Nes> {
     where
         O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
     {
+        self.run_debug_frame(exec, horizon, workspace, steps, output, None)
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "The hook shares the same transactional replay path."
+    )]
+    /// Stoppable field execution with immutable NES-specific probe operands.
+    pub fn run_debug_frame<O, R>(
+        &mut self,
+        exec: &mut Inspect<O>,
+        horizon: Time,
+        workspace: &mut NesFrameWorkspace<'_>,
+        steps: NesFrameSteps<R>,
+        output: &mut (impl av::FrameSink + Rewind),
+        hook: Option<NesDebugHook<Inspect<O>>>,
+    ) -> NesFrameRun<R>
+    where
+        O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
+    {
         let from = self.cut();
-        let outcome = self.run_observed(exec, horizon, workspace, true, steps, output);
+        let outcome = self.run_observed(exec, horizon, workspace, true, steps, output, hook);
         let frame_cut = match &outcome {
             RunOutcome::Reached(cut) | RunOutcome::Stopped { cut, .. } => {
                 cut.edge > from.edge && self.at_vblank_frame_cut(*cut)
@@ -595,6 +617,7 @@ impl System<Nes> {
 
     #[allow(
         clippy::too_many_lines,
+        clippy::too_many_arguments,
         reason = "The transactional passes share one entry mark."
     )]
     fn run_observed<O, R>(
@@ -605,6 +628,7 @@ impl System<Nes> {
         stop_on_frame_cut: bool,
         (line_step, frame_step): NesFrameSteps<R>,
         output: &mut (impl av::FrameSink + Rewind),
+        hook: Option<NesDebugHook<Inspect<O>>>,
     ) -> RunOutcome<R>
     where
         O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
@@ -646,9 +670,14 @@ impl System<Nes> {
         run.from = from.edge;
         run.with_matches();
         self.machine.begin_provisional();
-        self.machine
-            .sys
-            .advance(&mut run, from.edge, stop_on_frame_cut, stop_on_line, output);
+        self.machine.sys.advance_debug(
+            &mut run,
+            from.edge,
+            stop_on_frame_cut,
+            stop_on_line,
+            output,
+            hook,
+        );
         let cut = Time::nes(run.stop_at);
         let mut ties = Vec::new();
         take_ties(&mut run.requests, cut.edge, &mut ties);
@@ -664,19 +693,20 @@ impl System<Nes> {
             retain.pass = Pass::Retain;
             retain.from = from.edge;
             retain.with_matches();
-            self.machine.sys.advance(
+            self.machine.sys.advance_debug(
                 &mut retain,
                 from.edge,
                 stop_on_frame_cut,
                 stop_on_line,
                 output,
+                hook,
             );
             ties.retain(|hit| hit.at.edge < cut.edge);
         }
 
         self.machine.set_cut(cut);
         let exec = run.exec;
-        if let Err(error) = self.equal_cut(exec, cut, workspace.equality, &mut ties) {
+        if let Err(error) = self.equal_cut(exec, cut, workspace.equality, &mut ties, hook) {
             entry.restore(exec);
             output.rewind(&output_mark);
             return RunOutcome::StateError(
@@ -704,6 +734,7 @@ impl System<Nes> {
         cut: Time,
         equality: &mut Slot<NesMachine>,
         ties: &mut Vec<Hit<Vec<RuleMatch<R>>>>,
+        hook: Option<NesDebugHook<Inspect<O>>>,
     ) -> Result<(), StateError>
     where
         O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
@@ -721,7 +752,7 @@ impl System<Nes> {
         self.machine.begin_provisional();
         self.machine
             .sys
-            .advance(&mut instant, cut.edge, false, None, &mut ());
+            .advance_debug(&mut instant, cut.edge, false, None, &mut (), hook);
         take_ties(&mut instant.requests, cut.edge, ties);
         mark.restore(exec);
         top_state::load(&mut self.machine, equality)

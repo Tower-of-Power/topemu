@@ -12,7 +12,8 @@ use top_bus::{
     av::FrameSink, lynx_target,
 };
 use top_cart::lynx::{
-    BootMode, Format, ResolveError, ResolveOptions, Resolved, SaveWarning, resolve,
+    BootMode, Eeprom, EepromOrg, Format, ResolveError, ResolveOptions, Resolved, SaveWarning,
+    resolve,
 };
 use top_mikey::{Audio, LcdPixel, Mikey, TimerClocks};
 use top_state::{
@@ -23,10 +24,11 @@ use top_time::{DomainId, LynxTimebase, Time};
 
 use super::{
     audio::{LynxMixer, PcmCapture},
-    cart::{Cart, LynxDurableSnapshot, LynxSaveError},
+    cart::{Cart, EEPROM_BUSY_POLLS, EepromPhase, EepromState, LynxDurableSnapshot, LynxSaveError},
     debug::{
-        LYNX_APPLY_AUDIO_MONITOR, LYNX_APPLY_EVENT_BUS, LYNX_APPLY_EVENT_IRQ,
-        LYNX_APPLY_MIKEY_TIMER, LYNX_APPLY_PALETTE_WRITE, lynx_event_trace as ev_trace,
+        LYNX_APPLY_AUDIO_MONITOR, LYNX_APPLY_CART_ACCESS, LYNX_APPLY_CPU_CYCLE,
+        LYNX_APPLY_EVENT_BUS, LYNX_APPLY_EVENT_IRQ, LYNX_APPLY_MIKEY_TIMER,
+        LYNX_APPLY_PALETTE_WRITE, lynx_event_trace as ev_trace, lynx_guest_trace as guest,
         lynx_scb_trace as scb,
     },
     state::{LynxScalars, Parameters},
@@ -254,6 +256,38 @@ impl MainCpu {
         }
     }
 
+    pub(super) fn in_flight_timing(&self) -> Option<Timing> {
+        match self {
+            Self::I(cpu) => cpu.in_flight().map(|(_, _, timing)| timing),
+            Self::II(cpu) => cpu.in_flight().map(|(_, _, timing)| timing),
+        }
+    }
+
+    pub(super) fn debug_between_instructions(&self) -> bool {
+        match self {
+            Self::I(cpu) => cpu.debug_between_instructions(),
+            Self::II(cpu) => cpu.debug_between_instructions(),
+        }
+    }
+
+    pub(super) fn debug_register(&self, register: top_6502::DebugRegister) -> u16 {
+        match self {
+            Self::I(cpu) => cpu.debug_register(register),
+            Self::II(cpu) => cpu.debug_register(register),
+        }
+    }
+
+    pub(super) fn debug_poke(
+        &mut self,
+        register: top_6502::DebugRegister,
+        value: u32,
+    ) -> Result<(), top_6502::DebugPokeError> {
+        match self {
+            Self::I(cpu) => cpu.debug_poke(register, value),
+            Self::II(cpu) => cpu.debug_poke(register, value),
+        }
+    }
+
     pub(super) fn in_flight_grant(&self) -> Option<u64> {
         match self {
             Self::I(cpu) => cpu.in_flight().map(|(_, grant, _)| grant),
@@ -402,6 +436,7 @@ fn bll_cpu<P: Profile>(load_addr: u16) -> Cpu<P> {
 struct TickObservation {
     mikey: bool,
     events: bool,
+    guest: bool,
     audio: Option<AudioObservation>,
 }
 
@@ -459,6 +494,13 @@ impl Bus {
             self.mikey.write(0xa0 + pen, 0, false);
             self.mikey.write(0xb0 + pen, 0, false);
         }
+    }
+
+    pub(super) fn bll_dram_range(&self) -> core::ops::Range<usize> {
+        self.bll.as_ref().map_or(0..0, |program| {
+            let start = usize::from(program.load_addr);
+            start..start + program.payload.len()
+        })
     }
 
     fn reset_devices(&mut self, config: LynxConfig, at: u64) {
@@ -674,7 +716,14 @@ impl Bus {
         }
     }
 
-    fn inputs<P: Profile>(&mut self, cpu: &mut Cpu<P>, at: u64, config: LynxConfig) {
+    fn inputs<P: Profile, X: Exec>(
+        &mut self,
+        cpu: &mut Cpu<P>,
+        run: &mut Execution<'_, X>,
+        at: u64,
+        config: LynxConfig,
+        observe_guest: bool,
+    ) {
         while let Some(edge) = self.board.inputs[0].filter(|edge| edge.tick == at) {
             self.board.inputs.rotate_left(1);
             self.board.inputs[HOST_SLOTS - 1] = None;
@@ -684,6 +733,19 @@ impl Bus {
                     None => cold_cpu(config),
                 };
                 self.reset_devices(config, at);
+                if X::OBSERVED && observe_guest {
+                    let range = self.bll_dram_range();
+                    emit_guest(
+                        run,
+                        at,
+                        guest::POWER,
+                        [
+                            u32::try_from(range.start).expect("DRAM start"),
+                            u32::try_from(range.end).expect("DRAM end"),
+                            0,
+                        ],
+                    );
+                }
             } else {
                 let mut buttons = edge.buttons;
                 if self.suzy.left_hand() {
@@ -704,12 +766,13 @@ impl Bus {
         video: &mut impl FrameSink,
         observation: &mut TickObservation,
     ) -> Option<LcdPixel> {
-        let observe = ObserveOpts {
+        let observe = Observations {
             mikey: observation.mikey,
             events: observation.events,
+            guest: observation.guest,
         };
         // Phase 0. The loop excludes the horizon, then applies stamped inputs.
-        self.inputs(cpu, at, config);
+        self.inputs(cpu, run, at, config, observe.guest);
         let powered = self.mikey.powered();
         // Phase 1. Close any 48 kHz sample due at `at` using pre-tick stems.
         self.pcm.close_due(&mut self.mixer, at, powered);
@@ -770,7 +833,11 @@ impl Bus {
             );
         }
         // Phase 4. RX uses the frozen wire and TX stages its next intent.
+        let had_overrun = X::OBSERVED && observe.guest && self.mikey.uart_overrun();
         self.mikey.tick_uart(wire_high, edges.timer4);
+        if X::OBSERVED && observe.guest {
+            self.observe_uart_overrun(run, at, had_overrun, 0);
+        }
         if X::OBSERVED && observe.events {
             let cur_irq = self.mikey.read(0x80, true, true);
             if (cur_irq & 0x10) != 0 && (prev_irq_pending & 0x10) == 0 {
@@ -791,9 +858,18 @@ impl Bus {
             );
         }
         // Phase 5. DMA samples DRAM before any CPU write on this tick.
-        let claim = self
-            .mikey
-            .tick_bus(|address| self.dram.bytes()[usize::from(address)]);
+        let claim = self.mikey.tick_bus(|address| {
+            let value = self.dram.bytes()[usize::from(address)];
+            if X::OBSERVED && observe.guest {
+                emit_guest(
+                    run,
+                    at,
+                    guest::DRAM_READ,
+                    [u32::from(address), u32::from(value), 2],
+                );
+            }
+            value
+        });
         if claim.ticks != 0 {
             emit_apply(
                 run,
@@ -859,8 +935,11 @@ impl Bus {
         if !woke {
             self.suzy.tick_math(triggered);
             if sleeping && self.suzy.eligible() && cpu.in_flight().is_none() {
-                self.suzy_transfer(run, at, observe.events);
+                self.suzy_transfer(run, at, observe);
             }
+        }
+        if X::OBSERVED && observe.guest && self.sleep_without_wake_source() {
+            emit_guest(run, at, guest::SLEEP, [0xfd91, 0, 0]);
         }
         let prev_stems = if X::OBSERVED && <X::Obs as Observer>::BUS_STREAMS {
             self.mixer.stems()
@@ -908,10 +987,10 @@ impl Bus {
         &mut self,
         run: &mut Execution<'_, X>,
         at: u64,
-        observe_events: bool,
+        observe: Observations,
     ) {
         let master = self.link.map_or(SUZY_MASTER, |pins| pins.masters.1);
-        let lcd_debt_before = if X::OBSERVED && observe_events {
+        let lcd_debt_before = if X::OBSERVED && observe.events {
             self.suzy.sprite_lcd_debt()
         } else {
             0
@@ -941,6 +1020,14 @@ impl Bus {
                     data
                 }
             };
+            if X::OBSERVED && observe.guest {
+                let tag = if kind.is_write() {
+                    guest::DRAM_WRITE
+                } else {
+                    guest::DRAM_READ
+                };
+                emit_guest(run, at, tag, [addr, u32::from(data), 1]);
+            }
             if X::OBSERVED {
                 run.probe(&ProbeEvent::After {
                     master,
@@ -958,14 +1045,14 @@ impl Bus {
             self.suzy.advance_sprites_observed(1, |event| match event {
                 SpriteBusEvent::Ram(access) => transfer(run, access),
                 SpriteBusEvent::Trace(trace) => {
-                    emit_scb_trace(run, at, trace);
+                    emit_scb_trace(run, at, trace, observe.guest);
                     0
                 }
             })
         } else {
             self.suzy.advance_sprites(1, |access| transfer(run, access))
         };
-        if X::OBSERVED && observe_events && !done {
+        if X::OBSERVED && observe.events && !done {
             let lcd_debt_after = self.suzy.sprite_lcd_debt();
             if lcd_debt_after < lcd_debt_before {
                 let granted = lcd_debt_before - lcd_debt_after;
@@ -1004,7 +1091,7 @@ impl Bus {
         cpu: &mut Cpu<P>,
         run: &mut Execution<'_, X>,
         at: u64,
-        observe: ObserveOpts,
+        observe: Observations,
     ) -> bool {
         if let Some((proposal, grant, timing)) = cpu.in_flight() {
             if timing.effect == Some(at) {
@@ -1081,7 +1168,7 @@ impl Bus {
         proposal: Proposal,
         grant: u64,
         at: u64,
-        observe: ObserveOpts,
+        observe: Observations,
     ) -> bool {
         let address = proposal.pin_address;
         let kind = cycle_kind(proposal);
@@ -1098,6 +1185,16 @@ impl Bus {
                 at,
             });
         }
+        let eeprom = (X::OBSERVED
+            && observe.guest
+            && ((target == Target::Suzy && matches!(address, 0xfcb2..=0xfcb3))
+                || (target == Target::Mikey && kind.is_write())))
+        .then(|| self.cart.state().eeprom);
+        let had_overrun =
+            X::OBSERVED && observe.guest && target == Target::Mikey && self.mikey.uart_overrun();
+        let cart_obs = (X::OBSERVED && <X::Obs as Observer>::BUS_STREAMS)
+            .then(|| self.cart_access_snapshot(target, address))
+            .flatten();
         let was_sleeping = X::OBSERVED && observe.events && self.mikey.sleeping();
         let was_powered = X::OBSERVED && observe.events && self.mikey.powered();
         let prev_irq = if X::OBSERVED && observe.events && target == Target::Mikey {
@@ -1120,33 +1217,38 @@ impl Bus {
             .expect("single Lynx CPU effect");
         cpu.sample(proposal.id, at, self.lines())
             .expect("single Lynx CPU sample");
+        if X::OBSERVED && observe.guest {
+            let data = transfer.data;
+            self.observe_cpu_cycle(run, at, proposal, target, data);
+            if let Some(before) = eeprom
+                && let Some(reason) = self.cart.eeprom_violation_since(before)
+            {
+                emit_guest(
+                    run,
+                    at,
+                    guest::EEPROM,
+                    [
+                        addr,
+                        u32::from(reason as u8),
+                        u32::from(before.bits_remaining) | (u32::from(kind.is_write()) << 8),
+                    ],
+                );
+            }
+            if target == Target::Mikey {
+                self.observe_uart_overrun(run, at, had_overrun, addr);
+            }
+        }
         if X::OBSERVED {
-            let data = u32::from(transfer.data);
-            run.event(
-                self.master(),
-                &Event::Cycle {
-                    seq: u32::try_from(proposal.id & u64::from(u32::MAX))
-                        .expect("masked request id"),
-                    target: target as u16,
-                    kind,
-                    addr,
-                    data,
-                    status: CycleStatus::Ok,
-                    request: self.board.request.expect("occupied Lynx bus"),
-                    grant,
-                    effect: at,
-                    end: at + 1,
-                },
-            );
-            run.probe(&ProbeEvent::After {
-                master: self.master(),
-                addr,
-                size: Size::Byte,
-                pc: None,
-                data,
+            self.emit_cpu_effect(
+                run,
+                proposal,
+                target,
                 kind,
+                grant,
                 at,
-            });
+                transfer.data,
+                cart_obs,
+            );
         }
         if X::OBSERVED && observe.events {
             if !was_sleeping && self.mikey.sleeping() {
@@ -1197,6 +1299,236 @@ impl Bus {
             );
         }
         triggered
+    }
+
+    fn observe_cpu_cycle<X: Exec>(
+        &self,
+        run: &mut Execution<'_, X>,
+        at: u64,
+        proposal: Proposal,
+        target: Target,
+        value: u8,
+    ) {
+        let address = u32::from(proposal.pin_address);
+        let data = u32::from(value);
+        match (proposal.kind, address) {
+            (AccessKind::StackPush, 0x0100) => {
+                emit_guest(run, at, guest::PUSH_WRAP, [address, data, 0]);
+            }
+            (AccessKind::StackPull, 0x0100) => {
+                emit_guest(run, at, guest::PULL_WRAP, [address, data, 0]);
+            }
+            _ => {}
+        }
+        match proposal.direction {
+            Direction::Write(_) if matches!(target, Target::Ram | Target::Rom) => {
+                emit_guest(run, at, guest::DRAM_WRITE, [address, data, 0]);
+            }
+            Direction::Read
+                if !matches!(
+                    proposal.kind,
+                    AccessKind::DummyRead | AccessKind::DiscardedOpcode
+                ) =>
+            {
+                if target == Target::Ram {
+                    let tag = if proposal.kind == AccessKind::Opcode {
+                        guest::DRAM_FETCH
+                    } else {
+                        guest::DRAM_READ
+                    };
+                    emit_guest(run, at, tag, [address, data, 0]);
+                }
+                if target == Target::Suzy
+                    && matches!(address, 0xfc52..=0xfc55 | 0xfc60..=0xfc63 | 0xfc6c..=0xfc6f)
+                    && self.suzy.math_ticks() != 0
+                {
+                    let sample =
+                        u32::from(self.suzy.math_ticks()) | (u32::from(self.suzy.peek(0x92)) << 16);
+                    emit_guest(run, at, guest::MATH_READ, [address, data, sample]);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn sleep_without_wake_source(&self) -> bool {
+        self.mikey.sleeping()
+            && self.mikey.enabled_irq_mask() == 0
+            && self.suzy.peek(0x92) & 0x81 == 0
+    }
+
+    fn observe_uart_overrun<X: Exec>(
+        &self,
+        run: &mut Execution<'_, X>,
+        at: u64,
+        before: bool,
+        trigger: u32,
+    ) {
+        if !before && self.mikey.uart_overrun() {
+            emit_guest(
+                run,
+                at,
+                guest::UART_OVERRUN,
+                [
+                    0xfd8c,
+                    u32::from(self.mikey.read(0x8c, true, true)),
+                    trigger,
+                ],
+            );
+        }
+    }
+
+    fn cart_access_snapshot(
+        &self,
+        target: Target,
+        address: u16,
+    ) -> Option<(Option<(u8, u8, u32)>, EepromState)> {
+        if target != Target::Suzy || !matches!(address, 0xfcb2 | 0xfcb3) {
+            return None;
+        }
+        let port = u8::try_from(address - 0xfcb2).expect("cart port 0 or 1");
+        Some((
+            self.cart.current_access_backing(port),
+            self.cart.state().eeprom,
+        ))
+    }
+
+    #[allow(clippy::too_many_arguments)] // Flat observed CPU-cycle fields, compiled away on Play.
+    fn emit_cpu_effect<X: Exec>(
+        &self,
+        run: &mut Execution<'_, X>,
+        proposal: Proposal,
+        target: Target,
+        kind: CycleKind,
+        grant: u64,
+        at: u64,
+        byte: u8,
+        cart_obs: Option<(Option<(u8, u8, u32)>, EepromState)>,
+    ) {
+        if X::OBSERVED {
+            let addr = u32::from(proposal.pin_address);
+            let data = u32::from(byte);
+            emit_apply(
+                run,
+                LYNX_APPLY_CPU_CYCLE,
+                SourceId::Master(self.master()),
+                Class::Sample,
+                at,
+                proposal.kind as u8,
+                addr,
+                data | (u32::from(target as u16) << 8),
+                u32::try_from(at.saturating_sub(grant).min(u64::from(u32::MAX)))
+                    .unwrap_or(u32::MAX),
+            );
+            if let Some((backing, prev_eeprom)) = cart_obs {
+                let is_write = matches!(proposal.direction, Direction::Write(_));
+                self.emit_cart_access(run, at, backing, is_write, data, prev_eeprom);
+            }
+            run.event(
+                self.master(),
+                &Event::Cycle {
+                    seq: u32::try_from(proposal.id & u64::from(u32::MAX))
+                        .expect("masked request id"),
+                    target: target as u16,
+                    kind,
+                    addr,
+                    data,
+                    status: CycleStatus::Ok,
+                    request: self.board.request.expect("occupied Lynx bus"),
+                    grant,
+                    effect: at,
+                    end: at + 1,
+                },
+            );
+            run.probe(&ProbeEvent::After {
+                master: self.master(),
+                addr,
+                size: Size::Byte,
+                pc: None,
+                data,
+                kind,
+                at,
+            });
+        }
+    }
+
+    fn emit_cart_access<X: Exec>(
+        &self,
+        run: &mut Execution<'_, X>,
+        at: u64,
+        backing: Option<(u8, u8, u32)>,
+        is_write: bool,
+        data: u32,
+        prev_eeprom: EepromState,
+    ) {
+        if let Some((space_tag, bank, offset)) = backing
+            && (!is_write || space_tag == 1)
+        {
+            emit_apply(
+                run,
+                LYNX_APPLY_CART_ACCESS,
+                SourceId::Device(lynx_target::CARTRIDGE),
+                Class::Sample,
+                at,
+                space_tag | (u8::from(is_write) << 4),
+                offset,
+                data,
+                u32::from(bank),
+            );
+        }
+        let Eeprom::Microwire(_, org) = self.cart.eeprom_kind() else {
+            return;
+        };
+        let now = self.cart.state().eeprom;
+        let access = if prev_eeprom.phase == EepromPhase::WriteData
+            && prev_eeprom.bits_remaining == 1
+            && !prev_eeprom.readonly
+            && now.phase == EepromPhase::WaitCsLow
+        {
+            Some((prev_eeprom.address, true))
+        } else if prev_eeprom.phase == EepromPhase::Command
+            && prev_eeprom.bits_remaining == 1
+            && !prev_eeprom.readonly
+            && prev_eeprom.busy_polls == 0
+            && now.busy_polls == EEPROM_BUSY_POLLS
+            && now.phase == EepromPhase::WaitCsLow
+        {
+            Some((now.address, true))
+        } else if prev_eeprom.phase == EepromPhase::Command
+            && prev_eeprom.bits_remaining == 1
+            && now.phase == EepromPhase::ReadData
+        {
+            Some((now.address, false))
+        } else {
+            None
+        };
+        let Some((cell, eeprom_write)) = access else {
+            return;
+        };
+        let Some(bytes) = self.cart.eeprom_bytes() else {
+            return;
+        };
+        let (start, width) = match org {
+            EepromOrg::X16 => (usize::from(cell) * 2, 2usize),
+            EepromOrg::X8 => (usize::from(cell), 1usize),
+        };
+        let order = 2 | (u8::from(eeprom_write) << 4);
+        for i in 0..width {
+            let offset = start + i;
+            if let (Some(&byte), Ok(addr)) = (bytes.get(offset), u32::try_from(offset)) {
+                emit_apply(
+                    run,
+                    LYNX_APPLY_CART_ACCESS,
+                    SourceId::Device(lynx_target::CARTRIDGE),
+                    Class::Sample,
+                    at,
+                    order,
+                    addr,
+                    u32::from(byte),
+                    0,
+                );
+            }
+        }
     }
 
     fn emit_timer_clocks<X: Exec>(
@@ -1278,7 +1610,7 @@ impl Bus {
         run: &mut Execution<'_, X>,
         proposal: Proposal,
         at: u64,
-        observe: ObserveOpts,
+        observe: Observations,
         prev_irq: u8,
     ) -> u8 {
         let reg = proposal.pin_address.to_le_bytes()[0];
@@ -1336,12 +1668,38 @@ fn wants_scb_facts<X: Exec>(run: &mut Execution<'_, X>) -> bool {
             .is_some_and(|observer| observer.wants_cycle_facts())
 }
 
-fn emit_scb_trace<X: Exec>(run: &mut Execution<'_, X>, at: u64, trace: SpriteTrace) {
+fn emit_scb_trace<X: Exec>(
+    run: &mut Execution<'_, X>,
+    at: u64,
+    trace: SpriteTrace,
+    observe_guest: bool,
+) {
     if X::OBSERVED {
         let pair = |low: u16, high: u16| u32::from(low) | (u32::from(high) << 16);
         let optional = |value: Option<u8>| u32::from(value.unwrap_or(u8::MAX));
         let (tag, addr, written, sampled) = match trace {
             SpriteTrace::Begin(address) => (scb::BEGIN, u32::from(address), 0, 0),
+            SpriteTrace::DrawWrite {
+                address,
+                value,
+                base,
+                collision,
+            } => {
+                if observe_guest {
+                    let tag = if collision {
+                        guest::COLLISION_WRITE
+                    } else {
+                        guest::VIDEO_WRITE
+                    };
+                    emit_guest(
+                        run,
+                        at,
+                        tag,
+                        [u32::from(address), u32::from(value), u32::from(base)],
+                    );
+                }
+                return;
+            }
             SpriteTrace::Setup {
                 sizes: [h, v, stretch, tilt],
                 pens,
@@ -1412,6 +1770,40 @@ fn emit_scb_trace<X: Exec>(run: &mut Execution<'_, X>, at: u64, trace: SpriteTra
             );
         }
     }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Observations {
+    mikey: bool,
+    events: bool,
+    guest: bool,
+}
+
+fn emit_guest<X: Exec>(
+    run: &mut Execution<'_, X>,
+    at: u64,
+    tag: u8,
+    [addr, written, sampled]: [u32; 3],
+) {
+    let source = match (tag, sampled) {
+        (guest::VIDEO_WRITE | guest::COLLISION_WRITE, _)
+        | (guest::DRAM_READ | guest::DRAM_WRITE, 1) => SourceId::Device(lynx_target::SUZY),
+        (guest::DRAM_READ, 2) | (guest::SLEEP | guest::UART_OVERRUN | guest::POWER, _) => {
+            SourceId::Device(lynx_target::MIKEY)
+        }
+        _ => SourceId::Master(0),
+    };
+    emit_apply(
+        run,
+        guest::RESOURCE,
+        source,
+        Class::Sample,
+        at,
+        tag,
+        addr,
+        written,
+        sampled,
+    );
 }
 
 #[allow(clippy::too_many_arguments)] // Flat fields of top_bus::Apply compiled away on Play.
@@ -1587,9 +1979,15 @@ fn run_ticks<P: Profile, X: Exec>(
             .exec
             .observer()
             .is_some_and(|obs| obs.wants_lynx_audio());
+    let observe_guest = X::OBSERVED
+        && run
+            .exec
+            .observer()
+            .is_some_and(|obs| obs.wants_lynx_guest_facts());
     let mut observation = TickObservation {
         mikey: observe.mikey,
         events: observe.events,
+        guest: observe_guest,
         audio: observe_audio.then(AudioObservation::default),
     };
     while at < run.stop_at {
@@ -1986,5 +2384,31 @@ impl Machine {
         queue[index..].rotate_right(1);
         queue[index] = Some(edge);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod guest_sleep_tests {
+    use core::num::NonZeroU64;
+
+    use super::*;
+
+    #[test]
+    fn lynx_guest_sleep_requires_an_active_sleep_without_irq_or_suzy_work() {
+        let image = [0x80, 8, 2, 0, 0, 12, b'B', b'S', b'9', b'3', 0x80, 0xfe];
+        let mut system =
+            System::lynx_power_on_bll(LynxConfig::default(), &image, NonZeroU64::MIN).unwrap();
+        let bus = &mut system.machine.sys.bus;
+        // The modeled CPUSLEEP strobe checks Suzy eligibility. Inject the
+        // sleeping latch directly through Mikey to exercise the state the
+        // watchdog is meant to catch, with Suzy idle on the board.
+        bus.mikey.write(0x91, 0, true);
+        assert!(bus.sleep_without_wake_source());
+
+        bus.mikey.write(0x8c, 0x40, false); // RX IRQ enabled, no IRQ pending.
+        assert!(!bus.sleep_without_wake_source());
+        bus.mikey.write(0x8c, 0, false);
+        bus.mikey.suzy_done();
+        assert!(!bus.sleep_without_wake_source());
     }
 }

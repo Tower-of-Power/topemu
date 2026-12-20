@@ -140,11 +140,43 @@ pub enum GuestDiagnosticKind {
     SnesUninitialised = 39,
     /// A physical DSP echo write overlapped previously fetched SPC700 code.
     SnesEchoCodeOverlap = 40,
+    /// CPUSLEEP is active with no IRQ sources enabled and Suzy idle.
+    LynxSleepDeadlock = 41,
+    /// A Suzy pixel write leaves its declared physical draw buffer.
+    LynxDrawBufferOverrun = 42,
+    /// An observed Microwire command violates framing, write protection, or busy.
+    LynxEepromProtocol = 43,
+    /// An executed stack push or pull wraps the page-one stack pointer.
+    LynxStackWrap = 44,
+    /// The CPU reads a Suzy math result register while SPRSYS.7 is set.
+    LynxMathResultBusy = 45,
+    /// A Suzy sprite run revisits an SCB or begins its 1,025th entry.
+    LynxScbChain = 46,
+    /// A consumed physical DRAM byte is read before initialisation.
+    LynxUninitialisedRam = 47,
+    /// Mikey raises the ComLynx receive overrun latch after losing a byte.
+    LynxUartOverrun = 48,
 }
 
-const _: () = assert!((GuestDiagnosticKind::SnesEchoCodeOverlap as u8) < 64);
+const _: () = assert!((GuestDiagnosticKind::LynxUartOverrun as u8) < 64);
 
 impl GuestDiagnosticKind {
+    /// Whether this rule applies to the Atari Lynx family.
+    #[must_use]
+    pub const fn is_lynx(self) -> bool {
+        matches!(
+            self,
+            Self::LynxSleepDeadlock
+                | Self::LynxDrawBufferOverrun
+                | Self::LynxEepromProtocol
+                | Self::LynxStackWrap
+                | Self::LynxMathResultBusy
+                | Self::LynxScbChain
+                | Self::LynxUninitialisedRam
+                | Self::LynxUartOverrun
+        )
+    }
+
     /// Whether this rule applies to the stand-alone Mega Drive.
     #[must_use]
     pub const fn is_md(self) -> bool {
@@ -259,6 +291,14 @@ impl GuestDiagnosticKind {
             Self::SnesManualJoyRead => "snes-manual-joy-read",
             Self::SnesUninitialised => "snes-uninitialised",
             Self::SnesEchoCodeOverlap => "snes-echo-code-overlap",
+            Self::LynxSleepDeadlock => "lynx-sleep-deadlock",
+            Self::LynxDrawBufferOverrun => "lynx-draw-buffer-overrun",
+            Self::LynxEepromProtocol => "lynx-eeprom-protocol",
+            Self::LynxStackWrap => "lynx-stack-wrap",
+            Self::LynxMathResultBusy => "lynx-math-result-busy",
+            Self::LynxScbChain => "lynx-scb-chain",
+            Self::LynxUninitialisedRam => "lynx-uninitialised-ram",
+            Self::LynxUartOverrun => "lynx-uart-overrun",
         }
     }
 
@@ -358,6 +398,60 @@ impl core::fmt::Display for SnesFaultSource {
     }
 }
 
+/// Reason a Microwire transaction was rejected or cut short.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum LynxEepromViolation {
+    CommandAborted,
+    WriteAborted,
+    WriteProtected,
+    BusyStart,
+}
+
+/// Evidence captured from the Lynx bus and device state at the diagnostic edge.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LynxEvidence {
+    Sleep,
+    Draw {
+        base: u16,
+        collision: bool,
+        value: u8,
+    },
+    Eeprom {
+        reason: LynxEepromViolation,
+        remaining: u8,
+    },
+    Stack {
+        before: u8,
+        after: u8,
+    },
+    Math {
+        status: u8,
+        remaining: u16,
+        value: u8,
+    },
+    Scb {
+        first: u16,
+        count: u16,
+        repeated: bool,
+    },
+    Ram {
+        source: LynxRamReader,
+        value: u8,
+    },
+    Uart {
+        status: u8,
+    },
+}
+
+/// Bus master that consumed an unwritten DRAM byte.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LynxRamReader {
+    Cpu,
+    Suzy,
+    Lcd,
+}
+
 /// Additional facts captured at the offending bus cycle.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum GuestDetail {
@@ -365,6 +459,11 @@ pub enum GuestDetail {
     None,
     /// This sound access was denied while Z80 RESET was asserted.
     SoundResetAsserted,
+    /// Atari Lynx observation and the instruction responsible, when available.
+    Lynx {
+        pc: Option<u16>,
+        evidence: LynxEvidence,
+    },
     /// An Atari 2600 field of `lines` lines after one of `previous`
     /// (zero when none). `pal` tells a 50 Hz console, where an odd count
     /// also loses the colour.

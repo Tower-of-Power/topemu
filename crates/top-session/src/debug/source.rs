@@ -82,7 +82,7 @@ pub(super) fn view(
 
 /// The source excerpt around `pc` from one CPU's table. `decode` returns up to
 /// the requested number of consecutive listing rows from an address.
-pub(super) fn excerpt(
+pub(crate) fn excerpt(
     table: &SourceLines,
     pc: Option<u32>,
     interleaved: bool,

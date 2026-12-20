@@ -121,7 +121,8 @@ impl BoardProfile {
                 | Mapper::ExHiRom
                 | Mapper::Sa1 { .. }
                 | Mapper::Cx4 { .. }
-                | Mapper::Bsx { .. } => true,
+                | Mapper::Bsx { .. }
+                | Mapper::SufamiTurbo { .. } => true,
             }
     }
 

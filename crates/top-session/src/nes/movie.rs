@@ -96,6 +96,9 @@ impl NesSession {
         if self.movie.is_some() {
             return Err(StateError::Invalid);
         }
+        if self.debugger.is_some() {
+            return Err(StateError::Refused);
+        }
         let checkpoint = self.save_bytes(StateContext::File)?;
         self.movie = Some(NesMovie {
             checkpoint,

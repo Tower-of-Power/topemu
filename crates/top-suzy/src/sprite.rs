@@ -50,6 +50,13 @@ pub enum RamAccess {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SpriteTrace {
     Begin(u16),
+    /// A pixel store and the live register defining its destination.
+    DrawWrite {
+        address: u16,
+        value: u8,
+        base: u16,
+        collision: bool,
+    },
     Setup {
         sizes: [u16; 4],
         pens: [u8; 16],
@@ -91,6 +98,24 @@ pub enum SpriteWork {
 pub enum SpriteBusEvent {
     Ram(RamAccess),
     Trace(SpriteTrace),
+}
+
+fn draw_write<const TRACE: bool>(
+    bus: &mut impl FnMut(SpriteBusEvent) -> u8,
+    address: u16,
+    value: u8,
+    base: u16,
+    collision: bool,
+) {
+    bus(SpriteBusEvent::Ram(RamAccess::Write(address, value)));
+    if TRACE {
+        bus(SpriteBusEvent::Trace(SpriteTrace::DrawWrite {
+            address,
+            value,
+            base,
+            collision,
+        }));
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
@@ -579,7 +604,7 @@ impl Suzy {
                 if TRACE && let Some(trace) = self.sprite_trace_before_step(phase) {
                     bus(SpriteBusEvent::Trace(trace));
                 }
-                let done = self.sprite_step(&mut |access| bus(SpriteBusEvent::Ram(access)));
+                let done = self.sprite_step::<TRACE>(&mut bus);
                 if TRACE && self.sprite.engine.debt != 0 {
                     let work = match phase {
                         Phase::Header | Phase::Setup | Phase::Palette => SpriteWork::Setup,
@@ -651,7 +676,11 @@ impl Suzy {
         }
     }
 
-    fn sprite_step(&mut self, ram: &mut impl FnMut(RamAccess) -> u8) -> bool {
+    fn sprite_step<const TRACE: bool>(
+        &mut self,
+        bus: &mut impl FnMut(SpriteBusEvent) -> u8,
+    ) -> bool {
+        let ram = &mut |access| bus(SpriteBusEvent::Ram(access));
         match self.sprite.engine.phase {
             Phase::Header => self.header(ram),
             Phase::Setup => self.setup(ram),
@@ -660,7 +689,7 @@ impl Suzy {
             Phase::Offset => self.offset(ram),
             Phase::Row => self.begin_row(),
             Phase::Decode => self.decode(ram),
-            Phase::Output => self.output(ram),
+            Phase::Output => self.output::<TRACE>(bus),
             Phase::Transform => self.transform(),
             Phase::Deposit => self.deposit(ram),
             Phase::Link => return self.link(),
@@ -1014,14 +1043,14 @@ impl Suzy {
         self.charge_row(false);
     }
 
-    fn output(&mut self, ram: &mut impl FnMut(RamAccess) -> u8) {
+    fn output<const TRACE: bool>(&mut self, bus: &mut impl FnMut(SpriteBusEvent) -> u8) {
         let e = &self.sprite.engine;
         let x = e.row.x;
         let forward = e.right();
         if !e.row.clipped {
             self.sprite.engine.row.outputs += 1;
             if (0..WIDTH).contains(&x) {
-                self.pixel(ram);
+                self.pixel::<TRACE>(bus);
             } else if away(x, WIDTH, forward) {
                 self.sprite.engine.row.clipped = true;
             }
@@ -1035,7 +1064,7 @@ impl Suzy {
         self.charge_row(false);
     }
 
-    fn pixel(&mut self, ram: &mut impl FnMut(RamAccess) -> u8) {
+    fn pixel<const TRACE: bool>(&mut self, bus: &mut impl FnMut(SpriteBusEvent) -> u8) {
         let e = &self.sprite.engine;
         let pen = e.row.pen;
         let kind = e.kind();
@@ -1044,8 +1073,10 @@ impl Suzy {
         let collision_id = e.ctl[2] & 15;
         let max_id = e.max_id;
         let index = 80 * y + x / 2;
-        let video = self.word(VIDBAS).wrapping_add(index);
-        let collision = self.word(COLLBAS).wrapping_add(index);
+        let video_base = self.word(VIDBAS);
+        let collision_base = self.word(COLLBAS);
+        let video = video_base.wrapping_add(index);
+        let collision = collision_base.wrapping_add(index);
         let shift = if x & 1 == 0 { 4 } else { 0 };
         let merge = if self.collision_enabled() {
             kind.collision(pen)
@@ -1053,27 +1084,30 @@ impl Suzy {
             Collision::None
         };
         if merge != Collision::None {
-            let old = ram(RamAccess::Read(collision));
+            let old = bus(SpriteBusEvent::Ram(RamAccess::Read(collision)));
             if merge == Collision::Detect {
                 self.sprite.engine.max_id = max_id.max((old >> shift) & 15);
             }
             if merge != Collision::Preserve {
-                ram(RamAccess::Write(
+                draw_write::<TRACE>(
+                    bus,
                     collision,
                     replace(old, collision_id, shift),
-                ));
+                    collision_base,
+                    true,
+                );
             }
         }
         let video_write = kind.paints(pen);
         let xor = video_write && kind == SpriteType::XorShadow;
         if video_write {
-            let old = ram(RamAccess::Read(video));
+            let old = bus(SpriteBusEvent::Ram(RamAccess::Read(video)));
             let byte = if xor {
                 old ^ (pen << shift)
             } else {
                 replace(old, pen, shift)
             };
-            ram(RamAccess::Write(video, byte));
+            draw_write::<TRACE>(bus, video, byte, video_base, false);
         }
         let e = &mut self.sprite.engine;
         e.everon = true;

@@ -16,6 +16,7 @@ include!(concat!(env!("OUT_DIR"), "/listing.rs"));
 pub enum Cpu {
     M68k,
     Z80,
+    M65sc02,
 }
 impl Cpu {
     /// Mask of addresses representable on this CPU's logical bus.
@@ -23,7 +24,7 @@ impl Cpu {
     pub const fn mask(self) -> u32 {
         match self {
             Self::M68k => 0xff_ffff,
-            Self::Z80 => 0xffff,
+            Self::Z80 | Self::M65sc02 => 0xffff,
         }
     }
 }
@@ -32,6 +33,7 @@ impl fmt::Display for Cpu {
         out.write_str(match self {
             Self::M68k => "m68k",
             Self::Z80 => "z80",
+            Self::M65sc02 => "65sc02",
         })
     }
 }
@@ -119,6 +121,16 @@ pub fn decode(cpu: Cpu, pc: u32, bytes: &[u8]) -> Option<ListingRow<'_>> {
     let (form, instruction) = match cpu {
         Cpu::M68k => m68k::instruction(pc, &mut cursor)?,
         Cpu::Z80 => z80::instruction(pc, &mut cursor)?,
+        Cpu::M65sc02 => {
+            let row = crate::m65sc02::decode(
+                u16::try_from(pc).ok()?,
+                bytes,
+                crate::m65sc02::Profile::LynxII,
+            )?;
+            cursor.pos = row.bytes.len();
+            cursor.target = row.target.map(u32::from);
+            (row.mnemonic, row.text)
+        }
     };
     Some(ListingRow {
         cpu,

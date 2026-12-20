@@ -58,6 +58,10 @@ macro_rules! runtime_rewind {
         }
     };
 }
+runtime_rewind!(
+    top_session::TdoSession,
+    top_session::TdoSession::integrity_mode
+);
 runtime_rewind!(DebugSession, DebugSession::integrity_mode);
 runtime_rewind!(
     top_session::NativeSession<top_core::S32xProfile<false, true, PEER>>,
@@ -143,6 +147,29 @@ pub trait RuntimeSession {
     fn diagnostic_epoch(&self) -> Option<u32> {
         None
     }
+    /// Rotation requested by the core for presentation.
+    fn video_rotation(&self) -> top_gfx::Rotation {
+        top_gfx::Rotation::R0
+    }
+
+    fn core_shutdown_requested(&self) -> bool {
+        false
+    }
+
+    fn hosted_snapshot(&mut self) -> Option<crate::libretro::HostedCoreSnapshot> {
+        None
+    }
+
+    /// # Errors
+    /// Returns an error for an unknown port or unsupported device.
+    fn set_port_device(
+        &mut self,
+        port: u32,
+        device: u32,
+    ) -> Result<(), top_host_api::ControlError> {
+        self.core().ports().set_device(port, device)
+    }
+
     fn cd_tray(&mut self) -> Option<crate::CdTrayStatus> {
         None
     }
@@ -203,6 +230,11 @@ pub trait RuntimeSession {
             .map(|session| session as &mut dyn crate::gdb::GdbTarget)
     }
 
+    /// Root accounting stage for this session's native execution.
+    fn performance_root(&self) -> crate::performance::Stage {
+        crate::performance::Stage::Presentation
+    }
+
     fn set_profiling(&mut self, hooks: Option<crate::performance::Callbacks>) {
         if let Some(session) = self.presenter_session() {
             session.set_profiling(hooks);
@@ -222,6 +254,10 @@ pub trait RuntimeSession {
         None
     }
 
+    fn lynx_audio_focus(&self) -> Option<top_session::LynxSeat> {
+        None
+    }
+
     /// Drive one retained field through the runtime's effect journal.
     fn run_field<'frame>(
         &'frame mut self,
@@ -232,6 +268,9 @@ pub trait RuntimeSession {
     ) -> top_host_api::RunOutcome {
         journal.run_frame(index, self.core(), control, out)
     }
+
+    /// Finish retained-frame bookkeeping after the driver releases the output borrow.
+    fn finish_field(&mut self) {}
 
     fn cut(&self) -> Time;
     fn ticks_per_second(&self) -> NonZeroU64;
@@ -354,6 +393,29 @@ pub trait RuntimeSession {
 
     fn acknowledge_lynx_nvram(&mut self, _id: u64, _ack: WriteAck) {}
 
+    fn lynx_link_save_paths(
+        &self,
+    ) -> Vec<(top_session::LynxSeat, top_session::LynxSaveStore, PathBuf)> {
+        Vec::new()
+    }
+
+    fn lynx_link_save_write(
+        &mut self,
+        _seat: top_session::LynxSeat,
+        _store: top_session::LynxSaveStore,
+    ) -> Option<(u64, Vec<u8>)> {
+        None
+    }
+
+    fn acknowledge_lynx_link_save(
+        &mut self,
+        _seat: top_session::LynxSeat,
+        _store: top_session::LynxSaveStore,
+        _id: u64,
+        _ack: WriteAck,
+    ) {
+    }
+
     fn pcb_battery_pending(&self) -> bool {
         false
     }
@@ -459,6 +521,10 @@ pub trait RuntimeSession {
 }
 
 impl RuntimeSession for top_session::SnesSession {
+    fn software_gun_geometry(&self) -> Option<top_host_api::GunGeometry> {
+        self.gun_geometry()
+    }
+
     fn set_cheats(&mut self, patches: top_cheats::Patches) -> top_cheats::Support {
         top_session::SnesSession::set_cheats(self, patches)
     }
@@ -563,7 +629,7 @@ impl RuntimeSession for top_session::SnesSession {
     }
 }
 
-struct StateBytes(Vec<u8>);
+pub(crate) struct StateBytes(pub(crate) Vec<u8>);
 
 impl StateSink for StateBytes {
     fn write(&mut self, bytes: &[u8]) -> Result<(), StateError> {
@@ -1728,5 +1794,93 @@ const fn gb_seat(seat: GgSeat) -> top_core::gb::pair::GbSeat {
     match seat {
         GgSeat::A => GbSeat::A,
         GgSeat::B => GbSeat::B,
+    }
+}
+
+struct LinkedLynxSession {
+    link: top_session::LynxLinkSession,
+    saves: Vec<(top_session::LynxSeat, top_session::LynxSaveStore, PathBuf)>,
+}
+
+impl crate::Runtime {
+    /// Start a paused ComLynx link session (`2..=8` seats) with independent
+    /// durable writers for every seat's EEPROM and Bank-1 NVRAM save slots.
+    ///
+    /// # Errors
+    /// Returns runtime startup or durable save worker errors.
+    pub fn spawn_lynx_link(
+        clock: impl crate::Clock + Send + 'static,
+        link: top_session::LynxLinkSession,
+        folder: &Path,
+        options: crate::RuntimeOptions,
+    ) -> io::Result<(Self, crate::FrameReceiver)> {
+        use top_session::{LynxSaveStore, LynxSeat};
+        let mut saves = Vec::new();
+        for seat in LynxSeat::ALL.into_iter().take(link.seat_count()) {
+            for store in [LynxSaveStore::Eeprom, LynxSaveStore::Nvram] {
+                if let Some(name) = link.save_filename(seat, store) {
+                    saves.push((seat, store, folder.join(name)));
+                }
+            }
+        }
+        Self::spawn_with(clock, None, options, move |_| {
+            Ok(LinkedLynxSession { link, saves })
+        })
+    }
+}
+
+impl RuntimeSession for LinkedLynxSession {
+    fn core(&mut self) -> &mut dyn CoreSession {
+        &mut self.link
+    }
+
+    fn cut(&self) -> Time {
+        self.link.cut()
+    }
+
+    fn ticks_per_second(&self) -> NonZeroU64 {
+        top_session::LynxLinkSession::ticks_per_second()
+    }
+
+    fn port_one_device(&self) -> Option<u32> {
+        Some(1)
+    }
+
+    fn port_two_device(&self) -> Option<u32> {
+        Some(1)
+    }
+
+    fn lynx_audio_focus(&self) -> Option<top_session::LynxSeat> {
+        Some(self.link.audio_focus())
+    }
+
+    fn restored_picture(&self) -> Option<top_host_api::FrameRef<'_>> {
+        Some(self.link.composite_picture())
+    }
+
+    fn lynx_link_save_paths(
+        &self,
+    ) -> Vec<(top_session::LynxSeat, top_session::LynxSaveStore, PathBuf)> {
+        self.saves.clone()
+    }
+
+    fn lynx_link_save_write(
+        &mut self,
+        seat: top_session::LynxSeat,
+        store: top_session::LynxSaveStore,
+    ) -> Option<(u64, Vec<u8>)> {
+        let write = self.link.save_write(seat, store)?.clone();
+        let persisted = self.link.persisted_save(seat, store)?;
+        Some(save_image(&write, persisted))
+    }
+
+    fn acknowledge_lynx_link_save(
+        &mut self,
+        seat: top_session::LynxSeat,
+        store: top_session::LynxSaveStore,
+        id: u64,
+        ack: WriteAck,
+    ) {
+        let _ = self.link.acknowledge_save(seat, store, id, ack);
     }
 }

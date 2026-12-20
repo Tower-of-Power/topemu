@@ -8,16 +8,21 @@ use top_core::{
     av::FieldWriter,
     lynx::{
         AudioDebugView, Lynx, LynxCartDebugView, LynxCpuDebugView, LynxMapDebugView,
-        LynxMixerDebugView, LynxModel, MikeyDebugView, SuzyDebugView, UartDebugView,
+        LynxMappedTarget, LynxMixerDebugView, LynxModel, MikeyDebugView, SuzyDebugView,
+        UartDebugView,
     },
 };
 use top_host_api::{
-    AddressSpace, BeamPosition, DebugCpu, DebugError, DebugStop, LastWriter, ListingLine, Location,
+    AccessKind, AccessSpace, AddressSpace, BeamPosition, CdlConfig, CdlFlags, CdlSummary, DebugCpu,
+    DebugError, DebugStop, FreezeEntry, LYNX_SCB_STEP_EVENT, LastWriter, ListingLine, Location,
     LynxAudioMix, LynxAudioView, LynxBufferFlipLog, LynxBufferFollowMode, LynxBufferView,
-    LynxEventsView, LynxMikeyView, LynxScbLaunch, Probe, Register, Rule, RuleHit, RuleId,
-    RuleSelector, RuleStatus, SourceId, StepUnit, StopDetail, StopReason, Time, TraceConfig,
-    TraceCpuMask, TraceLogView, lynx as api,
+    LynxEventsView, LynxMikeyView, LynxScbLaunch, MemorySearchPage, MemorySearchRefinement,
+    MemorySearchRequest, MemorySearchRevision, MemorySearchSummary, MutationOrigin, Probe,
+    ProfilerView, Register, RegisterPoke, Rule, RuleHit, RuleId, RuleSelector, RuleStatus,
+    RuleTrigger, SourceId, SourceView, StepUnit, StopDetail, StopReason, Time, TraceConfig,
+    TraceCpuMask, TraceLogView, TranscriptView, lynx as api,
 };
+use top_probe::{listing::Cpu, m65sc02, symbols::Symbols};
 
 use super::{LynxSession, Pcm, state::States};
 use crate::debug::lynx_audio;
@@ -25,12 +30,14 @@ use crate::{
     PauseHandle,
     debug::{
         STEP_FIELDS,
+        cdl::PhysicalCdlSpace,
         lynx::{
             self as lynx_dbg, ArmedStep, LynxCollectorFlags, LynxObservedEvent, StepGoal,
             disassemble_65sc02,
         },
         lynx_cpu::{self, INTERNAL_TIMER0_RETIME_ID, LynxCpuDebugger, LynxCpuRule},
         lynx_events::LynxTailState,
+        lynx_memory::AppliedPhysicalWrites,
         lynx_mikey,
     },
     system::stopped,
@@ -38,8 +45,6 @@ use crate::{
 
 // Single non-generic observer type behind `Inspect<Mux>` (ADR-0004 §8, ADR-0027 §12.2).
 pub(super) use crate::debug::lynx::LynxSharedObserver as Mux;
-
-const MAX_EDIT_BYTES: usize = 65_536;
 
 impl LynxSession {
     fn lynx_ii(&self) -> bool {
@@ -109,6 +114,7 @@ impl LynxSession {
     pub fn detach_debugger(&mut self) {
         self.debugger = None;
         self.states.endpoint = None;
+        self.memory_tools.search_clear();
         let _ = self.pause.take_debug_pause();
         let _ = self.pause.take_field_pause();
     }
@@ -152,12 +158,33 @@ impl LynxSession {
             return Ok(());
         }
         let cut = self.cut();
+        let arm_ram = self.guest_ram_origin == Some(cut)
+            && flags.contains(LynxCollectorFlags::GUEST_DIAGNOSTICS)
+            && !self
+                .lynx_collectors()
+                .contains(LynxCollectorFlags::GUEST_DIAGNOSTICS);
+        let loaded = arm_ram.then(|| self.system.lynx_bll_dram_range());
         let tail = LynxTailState::sample(&self.system);
         let debugger = self.ensure_debugger()?;
         debugger.obs.set_collectors(flags);
+        if let Some(loaded) = loaded {
+            debugger.obs.guest_power_on(loaded);
+        }
         debugger.obs.prepare_scb(cut);
         debugger.obs.prepare_events(cut, tail);
         Ok(())
+    }
+
+    /// Open the guest detectors, leaving any active integrity claim.
+    ///
+    /// # Errors
+    /// Refuses an active movie recording or speculative lane.
+    pub fn open_lynx_guest_diagnostics(&mut self) -> Result<(), DebugError> {
+        self.open_debugger_leaving_claim()?;
+        self.set_lynx_collectors(
+            self.lynx_collectors()
+                .union(LynxCollectorFlags::GUEST_DIAGNOSTICS),
+        )
     }
 
     /// Open SCB inspection, leaving any active integrity claim.
@@ -653,6 +680,63 @@ impl LynxSession {
         ]
     }
 
+    /// Read-only view of the session's Atari Lynx symbol and source-line tables.
+    ///
+    /// Symbols are host-only metadata that never arm the debugger observer or
+    /// alter `Play` execution.
+    #[must_use]
+    pub const fn symbols(&self) -> &Symbols {
+        &self.symbols
+    }
+
+    /// Mutable access to the session's Atari Lynx symbol and source-line tables.
+    pub fn symbols_mut(&mut self) -> &mut Symbols {
+        &mut self.symbols
+    }
+
+    /// Replace the session's Atari Lynx symbol and source-line tables, dropping
+    /// any previously bound `SourceLine` rules.
+    pub fn set_symbols(&mut self, symbols: Symbols) {
+        if let Some(debugger) = &mut self.debugger {
+            for id in debugger.obs.drop_source_rules() {
+                debugger.invalidate_rule(id);
+            }
+        }
+        self.symbols = symbols;
+    }
+
+    /// Import `cc65`/`ca65` `ld65 --dbgfile` symbols and C/assembly source lines.
+    ///
+    /// # Errors
+    /// Unsupported versions, malformed records, or debugger size limits.
+    pub fn add_cc65_dbg(&mut self, file: &str, text: &str) -> Result<Vec<String>, String> {
+        self.symbols.add_cc65_dbg(file, text)
+    }
+
+    /// Import `lyxass`/BLL symbol and equate entries.
+    ///
+    /// # Errors
+    /// Malformed records or debugger size limits.
+    pub fn add_lyxass_symbols(&mut self, file: &str, text: &str) -> Result<Vec<String>, String> {
+        self.symbols.add_lyxass_symbols(file, text)
+    }
+
+    /// Import `newcc65` (`link65`) or `ld65 -m` linker `.map` symbols.
+    ///
+    /// # Errors
+    /// Unrecognized formats, malformed records, or debugger size limits.
+    pub fn add_newcc65_map(&mut self, file: &str, text: &str) -> Result<Vec<String>, String> {
+        self.symbols.add_newcc65_map(file, text)
+    }
+
+    /// Cache referenced source text via `read` for source views and interleaved listings.
+    pub fn load_symbol_sources(
+        &mut self,
+        read: impl FnMut(&str, Option<&str>, usize) -> Result<String, String>,
+    ) {
+        self.symbols.load_sources(read);
+    }
+
     /// Install a Lynx 65SC02/bus breakpoint or watchpoint with optional
     /// `top-probe` conditional expression, `every`, `once`, or `Mark` action.
     ///
@@ -661,7 +745,7 @@ impl LynxSession {
     /// invalid address/space targets, or malformed condition syntax.
     pub fn set_lynx_cpu_rule(&mut self, rule: LynxCpuRule) -> Result<RuleId, DebugError> {
         self.allow_mutation()?;
-        let (host_rule, entry) = LynxCpuDebugger::compile_cpu_rule(rule)?;
+        let (host_rule, entry) = LynxCpuDebugger::compile_cpu_rule(rule, &self.symbols)?;
         let id = self.allocate_rule_id()?;
         let debugger = self.ensure_debugger()?;
         debugger.obs.insert_rule(id, host_rule);
@@ -715,29 +799,151 @@ impl LynxSession {
     }
 
     /// Evaluate a side-effect-free `top-probe` expression against live 65SC02,
-    /// Mikey, Suzy, and frame variables.
+    /// Mikey, Suzy, frame variables, and loaded 65SC02 symbols.
     ///
     /// # Errors
     /// Refuses active integrity claims and propagates syntax or evaluation errors.
     pub fn evaluate_lynx_expression(&self, text: &str) -> Result<i64, DebugError> {
         self.allow_mutation()?;
-        lynx_cpu::evaluate_expression(&self.system, text)
+        lynx_cpu::evaluate_expression(&self.system, &self.symbols, text)
     }
 
+    /// Side-effect-free peek of cartridge ROM or bank RAM by bank (`0..4`),
+    /// page (`0..bank.blocks`), and byte offset within that page (`#429`).
+    ///
+    /// Never advances the `74HC4040` ripple counter or clocks EEPROM pins.
+    ///
     /// # Errors
-    /// Refuses claims and writes while a movie is recording.
-    pub fn debug_write_dram(&mut self, address: u16, value: u8) -> Result<(), DebugError> {
+    /// Returns [`DebugError::InvalidTarget`] when `bank` is unused or coordinates
+    /// are out of range.
+    pub fn lynx_peek_cart_page(
+        &self,
+        bank: u8,
+        page: u16,
+        offset: u16,
+        out: &mut [u8],
+    ) -> Result<usize, DebugError> {
+        self.system
+            .lynx_peek_cart_page(bank, page, offset, out)
+            .ok_or(DebugError::InvalidTarget)
+    }
+
+    fn admit_edit(&self) -> Result<(), DebugError> {
         self.allow_mutation()?;
-        if self.movie.is_some() {
+        if self.movie.is_some() || self.speculative {
             return Err(DebugError::Refused);
         }
-        self.system.lynx_write_dram(address, value);
+        Ok(())
+    }
+
+    fn finish_memory_mutation(&mut self, applied: AppliedPhysicalWrites, cancel_step: bool) {
+        if applied.is_empty() {
+            return;
+        }
+        if applied.iter().any(|(space, _, _)| *space == api::DRAM) {
+            self.guest_ram_origin = None;
+        }
         let cut = self.cut();
+        self.gate.record_outside_write();
+        self.prediction = None;
         if let Some(debugger) = &mut self.debugger {
             debugger.invalidate_history();
-            debugger.obs.scb_external_write(address, value, cut);
+            if cancel_step {
+                debugger.obs.clear_step();
+            }
+            for (space, address, bytes) in applied {
+                debugger
+                    .obs
+                    .record_external_write(space, address, &bytes, cut);
+            }
+        }
+    }
+
+    fn finish_register_mutation(&mut self, changed: bool) {
+        if !changed {
+            return;
         }
         self.gate.record_outside_write();
+        self.prediction = None;
+        if let Some(debugger) = &mut self.debugger {
+            debugger.invalidate_history();
+            debugger.obs.clear_step();
+        }
+    }
+
+    pub(super) fn reassert_freezes(&mut self) {
+        if !self.memory_tools.has_freezes() {
+            return;
+        }
+        let applied = self.memory_tools.reassert_freezes(&mut self.system);
+        self.finish_memory_mutation(applied, false);
+    }
+
+    fn cdl_spaces(&self) -> Vec<PhysicalCdlSpace> {
+        let mut spaces = vec![PhysicalCdlSpace {
+            space: api::DRAM,
+            len: 65_536,
+            writable: true,
+        }];
+        if self.system.lynx_peek_boot_rom().is_some() {
+            spaces.push(PhysicalCdlSpace {
+                space: api::BOOT_ROM,
+                len: 512,
+                writable: false,
+            });
+        }
+        let rom_len = self.system.lynx_cart_rom_bytes().len();
+        if rom_len > 0 {
+            spaces.push(PhysicalCdlSpace {
+                space: api::CART_ROM,
+                len: rom_len,
+                writable: false,
+            });
+        }
+        let cart = self.system.lynx_cart_debug();
+        if cart.nvram_len > 0 {
+            spaces.push(PhysicalCdlSpace {
+                space: api::CART_NVRAM,
+                len: cart.nvram_len,
+                writable: true,
+            });
+        }
+        if cart.eeprom_len > 0 {
+            spaces.push(PhysicalCdlSpace {
+                space: api::EEPROM,
+                len: cart.eeprom_len,
+                writable: true,
+            });
+        }
+        spaces
+    }
+
+    fn writer_spaces(&self) -> Vec<(AddressSpace, usize)> {
+        let mut spaces = vec![(api::DRAM, 65_536)];
+        let cart = self.system.lynx_cart_debug();
+        if cart.nvram_len > 0 {
+            spaces.push((api::CART_NVRAM, cart.nvram_len));
+        }
+        if cart.eeprom_len > 0 {
+            spaces.push((api::EEPROM, cart.eeprom_len));
+        }
+        spaces
+    }
+
+    /// Write one byte to physical DRAM through the workspace mutation contract.
+    ///
+    /// # Errors
+    /// Refuses claims and writes while a movie is recording or speculative.
+    pub fn debug_write_dram(&mut self, address: u16, value: u8) -> Result<(), DebugError> {
+        self.admit_edit()?;
+        let applied = self.memory_tools.edit_memory(
+            &mut self.system,
+            api::DRAM,
+            u64::from(address),
+            &[value],
+            MutationOrigin::UserEdit,
+        )?;
+        self.finish_memory_mutation(applied, true);
         Ok(())
     }
 
@@ -782,7 +988,7 @@ impl LynxSession {
                             unit: step.unit,
                             fields: STEP_FIELDS,
                         },
-                        location: Some(lynx_cpu::cpu_location(&self.system)),
+                        location: Some(lynx_cpu::cpu_location(&self.system, &self.symbols)),
                         activity: None,
                     });
                     debugger.obs.clear_step();
@@ -821,7 +1027,7 @@ fn field_stop(rule_id: RuleId, cut: Time) -> DebugStop {
 impl Probe for LynxSession {
     fn evaluate_address(&self, space: AddressSpace, text: &str) -> Result<u64, DebugError> {
         self.allow_mutation()?;
-        lynx_cpu::evaluate_address(&self.system, space, text)
+        lynx_cpu::evaluate_address(&self.system, &self.symbols, space, text)
     }
 
     fn evaluate_expression(&self, master: SourceId, text: &str) -> Result<i64, DebugError> {
@@ -829,7 +1035,7 @@ impl Probe for LynxSession {
         if !matches!(master, api::CPU | api::SUZY | api::MIKEY) {
             return Err(DebugError::InvalidTarget);
         }
-        lynx_cpu::evaluate_expression(&self.system, text)
+        lynx_cpu::evaluate_expression(&self.system, &self.symbols, text)
     }
 
     fn beam(&self) -> Option<BeamPosition> {
@@ -869,14 +1075,63 @@ impl Probe for LynxSession {
     }
 
     fn editable_spaces(&self) -> Vec<AddressSpace> {
-        vec![api::DRAM]
+        let mut spaces = vec![api::DRAM];
+        let cart = self.system.lynx_cart_debug();
+        if cart.nvram_len > 0 {
+            spaces.push(api::CART_NVRAM);
+        }
+        if cart.eeprom_len > 0 {
+            spaces.push(api::EEPROM);
+        }
+        spaces
+    }
+
+    fn memory_search_start(
+        &mut self,
+        request: MemorySearchRequest,
+    ) -> Result<MemorySearchSummary, DebugError> {
+        self.allow_mutation()?;
+        self.memory_tools.search_start(&self.system, request)
+    }
+
+    fn memory_search_refine(
+        &mut self,
+        refinement: MemorySearchRefinement,
+    ) -> Result<MemorySearchSummary, DebugError> {
+        self.allow_mutation()?;
+        self.memory_tools.search_refine(&self.system, refinement)
+    }
+
+    fn memory_search_page(
+        &self,
+        offset: usize,
+        limit: usize,
+    ) -> Result<MemorySearchPage, DebugError> {
+        self.allow_mutation()?;
+        self.memory_tools.search_page(offset, limit)
+    }
+
+    fn memory_search_clear(&mut self) -> Result<(), DebugError> {
+        self.allow_mutation()?;
+        self.memory_tools.search_clear();
+        Ok(())
+    }
+
+    fn freeze_memory_search_result(
+        &mut self,
+        revision: &MemorySearchRevision,
+        address: u64,
+    ) -> Result<u64, DebugError> {
+        self.admit_edit()?;
+        self.memory_tools
+            .freeze_search_result(&self.system, revision, address)
     }
 
     fn location(&self, master: SourceId) -> Result<Location, DebugError> {
         if master != api::CPU {
             return Err(DebugError::InvalidTarget);
         }
-        Ok(lynx_cpu::cpu_location(&self.system))
+        Ok(lynx_cpu::cpu_location(&self.system, &self.symbols))
     }
 
     fn listing(
@@ -888,7 +1143,7 @@ impl Probe for LynxSession {
         if master != api::CPU {
             return Err(DebugError::InvalidTarget);
         }
-        let lynx_ii = self.lynx_ii();
+        let profile = m65sc02::Profile::from_lynx_ii(self.lynx_ii());
         let mut cursor = u16::try_from(pc & 0xffff).unwrap_or(0);
         let mut out = Vec::with_capacity(rows);
         for _ in 0..rows {
@@ -897,14 +1152,21 @@ impl Probe for LynxSession {
                 self.system.lynx_peek(cursor.wrapping_add(1)),
                 self.system.lynx_peek(cursor.wrapping_add(2)),
             ];
-            let (len, text) = disassemble_65sc02(cursor, &raw, lynx_ii)
-                .unwrap_or_else(|| (1, alloc::format!(".BYTE ${:02X}", raw[0])));
+            let (len, text, target) = match m65sc02::decode(cursor, &raw, profile) {
+                Some(row) => (
+                    row.bytes.len(),
+                    row.text,
+                    row.target
+                        .and_then(|addr| lynx_cpu::resolve_symbol(&self.symbols, u32::from(addr))),
+                ),
+                None => (1, alloc::format!(".BYTE ${:02X}", raw[0]), None),
+            };
             out.push(ListingLine {
                 pc: u32::from(cursor),
                 bytes: raw[..len].to_vec(),
-                label: None,
+                label: lynx_cpu::resolve_symbol(&self.symbols, u32::from(cursor)),
                 text,
-                target: None,
+                target,
             });
             cursor = cursor.wrapping_add(u16::try_from(len).unwrap_or(1));
         }
@@ -919,8 +1181,61 @@ impl Probe for LynxSession {
         disassemble_65sc02(pc16, bytes, self.lynx_ii()).map(|(_, text)| text)
     }
 
+    fn symbol_at(&self, master: SourceId, pc: u32, _bank: Option<u16>) -> Option<(String, u32)> {
+        if master != api::CPU {
+            return None;
+        }
+        lynx_cpu::resolve_symbol(&self.symbols, pc)
+    }
+
+    fn space_symbol(&self, space: AddressSpace, offset: u64) -> Option<(String, u32)> {
+        match space {
+            api::BUS | api::DRAM => {
+                let pc = u32::try_from(offset).ok().filter(|&addr| addr <= 0xffff)?;
+                lynx_cpu::resolve_symbol(&self.symbols, pc)
+            }
+            api::MIKEY_REGS => {
+                let reg = u32::try_from(offset).ok().filter(|&r| r <= 0xff)?;
+                lynx_cpu::resolve_symbol(&self.symbols, 0xfd00 | reg)
+            }
+            api::SUZY_REGS => {
+                let reg = u32::try_from(offset).ok().filter(|&r| r <= 0xff)?;
+                lynx_cpu::resolve_symbol(&self.symbols, 0xfc00 | reg)
+            }
+            _ => None,
+        }
+    }
+
+    fn source_view(
+        &self,
+        master: SourceId,
+        pc: Option<u32>,
+        interleaved: bool,
+    ) -> Option<SourceView> {
+        self.allow_mutation().ok()?;
+        if master != api::CPU {
+            return None;
+        }
+        let target_pc = pc.or_else(|| Some(u32::from(self.system.lynx_registers().pc)));
+        crate::debug::source::excerpt(
+            self.symbols.source_lines_for(Cpu::M65sc02),
+            target_pc,
+            interleaved,
+            |start, rows| self.listing(api::CPU, start, rows),
+        )
+    }
+
     fn armed(&self) -> bool {
         self.debugger_armed()
+    }
+
+    fn break_at_label(&mut self, name: &str) -> Result<RuleId, DebugError> {
+        self.allow_mutation()?;
+        let pc = lynx_cpu::lookup_symbol(&self.symbols, name).ok_or(DebugError::InvalidTarget)?;
+        self.set_rule(Rule {
+            source: api::CPU,
+            selector: RuleSelector::Instruction { pc },
+        })
     }
 
     fn rule_status(&self, id: RuleId) -> Option<RuleStatus> {
@@ -943,10 +1258,13 @@ impl Probe for LynxSession {
 
     fn set_rule(&mut self, rule: Rule) -> Result<RuleId, DebugError> {
         self.allow_mutation()?;
-        let entry = LynxCpuDebugger::compile_host_rule(&rule)?;
+        let (entry, source_pcs) = LynxCpuDebugger::compile_host_rule(&rule, &self.symbols)?;
         let id = self.allocate_rule_id()?;
         let debugger = self.ensure_debugger()?;
-        debugger.obs.insert_rule(id, rule);
+        debugger.obs.insert_rule(id, entry.host_rule.clone());
+        if let Some(pcs) = source_pcs {
+            debugger.obs.insert_source_pcs(id, pcs);
+        }
         debugger.obs.cpu.insert_rule(id, entry);
         Ok(id)
     }
@@ -960,12 +1278,15 @@ impl Probe for LynxSession {
         {
             return Err(DebugError::UnknownRule);
         }
-        let entry = LynxCpuDebugger::compile_host_rule(&rule)?;
+        let (entry, source_pcs) = LynxCpuDebugger::compile_host_rule(&rule, &self.symbols)?;
         let next_id = self.allocate_rule_id()?;
         let debugger = self.ensure_debugger()?;
         let _ = debugger.obs.remove_rule(id);
         debugger.invalidate_rule(id);
-        debugger.obs.insert_rule(next_id, rule);
+        debugger.obs.insert_rule(next_id, entry.host_rule.clone());
+        if let Some(pcs) = source_pcs {
+            debugger.obs.insert_source_pcs(next_id, pcs);
+        }
         debugger.obs.cpu.insert_rule(next_id, entry);
         Ok(next_id)
     }
@@ -985,6 +1306,7 @@ impl Probe for LynxSession {
     fn step(&mut self, unit: StepUnit) -> Result<RuleId, DebugError> {
         self.allow_mutation()?;
         let regs = self.system.lynx_registers();
+        let mut source_ranges = Vec::new();
         let (goal, bounded) = match unit {
             StepUnit::Instruction { master } => {
                 if master != api::CPU {
@@ -1021,9 +1343,25 @@ impl Probe for LynxSession {
                 let target = u16::try_from(pc).map_err(|_| DebugError::InvalidTarget)?;
                 (StepGoal::RunTo { pc: target }, true)
             }
+            StepUnit::Source { master } => {
+                if master != api::CPU {
+                    return Err(DebugError::InvalidTarget);
+                }
+                let table = self.symbols.source_lines_for(Cpu::M65sc02);
+                if let Some((file, line)) = table.line_for(u32::from(regs.pc)) {
+                    if let Some((actual, ranges)) = table.code_at_or_after(file, line)
+                        && actual == line
+                    {
+                        source_ranges.extend(ranges.iter().map(|range| (range.start, range.end)));
+                    }
+                    (StepGoal::Source { origin_pc: regs.pc }, true)
+                } else {
+                    (StepGoal::Instruction, false)
+                }
+            }
             StepUnit::Line => (StepGoal::Line, true),
             StepUnit::Field => (StepGoal::Field, false),
-            StepUnit::Beam(_) | StepUnit::Source { .. } => return Err(DebugError::Unsupported),
+            StepUnit::Beam(_) => return Err(DebugError::Unsupported),
         };
         let id = self.allocate_rule_id()?;
         let start_edge = self.cut().edge;
@@ -1034,6 +1372,9 @@ impl Probe for LynxSession {
             goal,
             start_edge,
         }));
+        if !source_ranges.is_empty() {
+            debugger.obs.set_source_step_ranges(source_ranges);
+        }
         debugger.obs.cpu.arm_step_limit(bounded);
         Ok(id)
     }
@@ -1125,15 +1466,107 @@ impl Probe for LynxSession {
         }
     }
 
+    fn last_writer_tracking(&self) -> Option<bool> {
+        Some(
+            self.debugger
+                .as_ref()
+                .is_some_and(|debugger| debugger.obs.last_writer_tracking()),
+        )
+    }
+
+    fn set_last_writer_tracking(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.allow_mutation()?;
+        if enabled {
+            let cut = self.cut();
+            let spaces = self.writer_spaces();
+            let debugger = self.ensure_debugger()?;
+            debugger.obs.set_last_writer_tracking(true, cut, &spaces);
+        } else if let Some(debugger) = &mut self.debugger {
+            debugger
+                .obs
+                .set_last_writer_tracking(false, self.system.cut(), &[]);
+        }
+        Ok(())
+    }
+
+    fn last_writer_storage(
+        &self,
+        space: AddressSpace,
+        address: u64,
+    ) -> Option<(AddressSpace, u64)> {
+        match space {
+            api::DRAM => (address < 65_536).then_some((api::DRAM, address)),
+            api::BUS => {
+                let addr16 = u16::try_from(address).ok()?;
+                (self.system.lynx_decode_address(addr16) == LynxMappedTarget::Dram)
+                    .then_some((api::DRAM, address))
+            }
+            api::CART_NVRAM => {
+                let len = u64::try_from(self.system.lynx_cart_debug().nvram_len).ok()?;
+                (address < len).then_some((api::CART_NVRAM, address))
+            }
+            api::EEPROM => {
+                let len = u64::try_from(self.system.lynx_cart_debug().eeprom_len).ok()?;
+                (address < len).then_some((api::EEPROM, address))
+            }
+            _ => None,
+        }
+    }
+
     fn last_writer(&self, storage: AddressSpace, offset: u64) -> Result<LastWriter, DebugError> {
-        if storage != api::DRAM {
+        self.allow_mutation()?;
+        if !matches!(storage, api::DRAM | api::CART_NVRAM | api::EEPROM) {
             return Err(DebugError::Unsupported);
         }
-        let address = u16::try_from(offset).map_err(|_| DebugError::InvalidTarget)?;
+        if let Some(debugger) = &self.debugger {
+            if debugger.obs.last_writer_tracking() {
+                return debugger.obs.tracked_last_writer(storage, offset);
+            }
+            if storage == api::DRAM
+                && let Ok(address) = u16::try_from(offset)
+                && let Some(writer) = debugger.obs.scb_last_writer(address)
+            {
+                return Ok(writer);
+            }
+        }
+        Err(DebugError::Unavailable)
+    }
+
+    fn profiler_enabled(&self) -> Option<bool> {
+        Some(
+            self.debugger
+                .as_ref()
+                .is_some_and(|debugger| debugger.obs.profiler_enabled()),
+        )
+    }
+
+    fn set_profiler(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.allow_mutation()?;
+        if enabled {
+            let debugger = self.ensure_debugger()?;
+            debugger.obs.set_profiler_enabled(true);
+        } else if let Some(debugger) = &mut self.debugger {
+            debugger.obs.set_profiler_enabled(false);
+        }
+        Ok(())
+    }
+
+    fn profiler_view(&self) -> Result<ProfilerView, DebugError> {
+        self.allow_mutation()?;
         self.debugger
             .as_ref()
-            .and_then(|debugger| debugger.obs.scb_last_writer(address))
-            .ok_or(DebugError::Unsupported)
+            .ok_or(DebugError::Unavailable)?
+            .obs
+            .profiler_view()
+    }
+
+    fn clear_profiler(&mut self) -> Result<(), DebugError> {
+        self.allow_mutation()?;
+        self.debugger
+            .as_mut()
+            .ok_or(DebugError::Unavailable)?
+            .obs
+            .clear_profiler()
     }
 
     fn write(
@@ -1144,28 +1577,53 @@ impl Probe for LynxSession {
         value: u64,
         at: Time,
     ) -> Result<(), DebugError> {
-        self.allow_mutation()?;
-        if self.movie.is_some() {
-            return Err(DebugError::Refused);
+        self.admit_edit()?;
+        let cut = self.cut();
+        if at.domain != cut.domain || at.edge > cut.edge {
+            return Err(DebugError::InvalidTarget);
         }
-        if at != self.cut() {
-            return Err(
-                if at.domain != self.cut().domain || at.edge > self.cut().edge {
-                    DebugError::InvalidTarget
-                } else {
-                    DebugError::Refused
-                },
-            );
-        }
-        if space != api::DRAM {
+        if at.edge < cut.edge {
             return Err(DebugError::Refused);
         }
         if lanes != 1 || value > 0xff {
             return Err(DebugError::InvalidTarget);
         }
-        let addr = u16::try_from(address).map_err(|_| DebugError::InvalidTarget)?;
         let byte = u8::try_from(value).map_err(|_| DebugError::InvalidTarget)?;
-        self.debug_write_dram(addr, byte)
+        let applied = self.memory_tools.edit_memory(
+            &mut self.system,
+            space,
+            address,
+            &[byte],
+            MutationOrigin::GdbWrite,
+        )?;
+        self.finish_memory_mutation(applied, true);
+        Ok(())
+    }
+
+    fn write_bytes(
+        &mut self,
+        space: AddressSpace,
+        address: u64,
+        bytes: &[u8],
+        at: Time,
+    ) -> Result<(), DebugError> {
+        self.admit_edit()?;
+        let cut = self.cut();
+        if at.domain != cut.domain || at.edge > cut.edge {
+            return Err(DebugError::InvalidTarget);
+        }
+        if at.edge < cut.edge {
+            return Err(DebugError::Refused);
+        }
+        let applied = self.memory_tools.edit_memory(
+            &mut self.system,
+            space,
+            address,
+            bytes,
+            MutationOrigin::GdbWrite,
+        )?;
+        self.finish_memory_mutation(applied, true);
+        Ok(())
     }
 
     fn edit_memory(
@@ -1174,42 +1632,128 @@ impl Probe for LynxSession {
         address: u64,
         bytes: &[u8],
     ) -> Result<(), DebugError> {
-        self.allow_mutation()?;
-        if self.movie.is_some() {
-            return Err(DebugError::Refused);
-        }
-        if space != api::DRAM {
-            return Err(DebugError::Refused);
-        }
-        if bytes.len() > MAX_EDIT_BYTES {
-            return Err(DebugError::InvalidTarget);
-        }
-        let end = address
-            .checked_add(bytes.len() as u64)
-            .ok_or(DebugError::InvalidTarget)?;
-        if end > 65_536 {
-            return Err(DebugError::InvalidTarget);
-        }
-        let mut addr = u16::try_from(address).map_err(|_| DebugError::InvalidTarget)?;
-        let mut changed = false;
-        let cut = self.cut();
-        for &byte in bytes {
-            if self.system.lynx_peek_dram(addr) != byte {
-                self.system.lynx_write_dram(addr, byte);
-                if let Some(debugger) = &mut self.debugger {
-                    debugger.obs.scb_external_write(addr, byte, cut);
-                }
-                changed = true;
-            }
-            addr = addr.wrapping_add(1);
-        }
-        if changed {
-            if let Some(debugger) = &mut self.debugger {
-                debugger.invalidate_history();
-            }
-            self.gate.record_outside_write();
+        self.admit_edit()?;
+        let applied = self.memory_tools.edit_memory(
+            &mut self.system,
+            space,
+            address,
+            bytes,
+            MutationOrigin::UserEdit,
+        )?;
+        self.finish_memory_mutation(applied, true);
+        Ok(())
+    }
+
+    fn undo_mutation(&mut self) -> Result<(), DebugError> {
+        self.admit_edit()?;
+        let applied = self.memory_tools.undo_redo(&mut self.system, true)?;
+        if applied.is_empty() {
+            self.finish_register_mutation(true);
+        } else {
+            self.finish_memory_mutation(applied, true);
         }
         Ok(())
+    }
+
+    fn redo_mutation(&mut self) -> Result<(), DebugError> {
+        self.admit_edit()?;
+        let applied = self.memory_tools.undo_redo(&mut self.system, false)?;
+        if applied.is_empty() {
+            self.finish_register_mutation(true);
+        } else {
+            self.finish_memory_mutation(applied, true);
+        }
+        Ok(())
+    }
+
+    fn mutation_transcript(&self) -> Option<TranscriptView> {
+        self.allow_mutation().ok()?;
+        Some(self.memory_tools.transcript(&self.system))
+    }
+
+    fn poke_registers(&mut self, pokes: &[RegisterPoke]) -> Result<(), DebugError> {
+        self.admit_edit()?;
+        let changed = self.memory_tools.poke_registers(&mut self.system, pokes)?;
+        self.finish_register_mutation(changed);
+        Ok(())
+    }
+
+    fn add_freeze(
+        &mut self,
+        space: AddressSpace,
+        address: u64,
+        len: u64,
+    ) -> Result<u64, DebugError> {
+        self.admit_edit()?;
+        self.memory_tools
+            .add_freeze(&self.system, space, address, len)
+    }
+
+    fn remove_freeze(&mut self, id: u64) -> Result<(), DebugError> {
+        self.allow_mutation()?;
+        self.memory_tools.remove_freeze(id)
+    }
+
+    fn freezes(&self) -> Vec<FreezeEntry> {
+        self.memory_tools.freezes()
+    }
+
+    fn clear_freezes(&mut self) -> Result<(), DebugError> {
+        self.allow_mutation()?;
+        self.memory_tools.clear_freezes();
+        Ok(())
+    }
+
+    fn cdl_config(&self) -> Option<CdlConfig> {
+        self.debugger
+            .as_ref()
+            .and_then(|debugger| debugger.obs.cdl_config())
+    }
+
+    fn set_cdl_logging(&mut self, config: Option<CdlConfig>) -> Result<(), DebugError> {
+        self.allow_mutation()?;
+        if let Some(cfg) = config {
+            if !cfg.cpus.is_valid_for(api::CPU_MASK) {
+                return Err(DebugError::InvalidTarget);
+            }
+            let spaces = self.cdl_spaces();
+            let debugger = self.ensure_debugger()?;
+            debugger.obs.set_cdl_config(Some(cfg), &spaces);
+        } else if let Some(debugger) = &mut self.debugger {
+            debugger.obs.set_cdl_config(None, &[]);
+        }
+        Ok(())
+    }
+
+    fn cdl_read(
+        &self,
+        space: AddressSpace,
+        offset: u64,
+        len: usize,
+    ) -> Result<Vec<CdlFlags>, DebugError> {
+        self.allow_mutation()?;
+        self.debugger
+            .as_ref()
+            .ok_or(DebugError::Unavailable)?
+            .obs
+            .cdl_read(space, offset, len)
+    }
+
+    fn cdl_summary(&self) -> Result<CdlSummary, DebugError> {
+        self.allow_mutation()?;
+        Ok(self
+            .debugger
+            .as_ref()
+            .map_or_else(CdlSummary::default, |debugger| debugger.obs.cdl_summary()))
+    }
+
+    fn clear_cdl(&mut self) -> Result<(), DebugError> {
+        self.allow_mutation()?;
+        self.debugger
+            .as_mut()
+            .ok_or(DebugError::Unavailable)?
+            .obs
+            .clear_cdl()
     }
 
     fn trace_cpus(&self) -> TraceCpuMask {
@@ -1254,6 +1798,40 @@ impl Probe for LynxSession {
         }
         debugger.obs.clear_trace_log();
         Ok(())
+    }
+
+    fn lynx_faults_tracking(&self) -> Option<bool> {
+        Some(
+            self.lynx_collectors()
+                .contains(LynxCollectorFlags::GUEST_DIAGNOSTICS),
+        )
+    }
+
+    fn set_lynx_faults(&mut self, enabled: bool) -> Result<(), DebugError> {
+        if enabled {
+            self.open_lynx_guest_diagnostics()
+        } else {
+            let mut flags = self.lynx_collectors();
+            flags.remove(LynxCollectorFlags::GUEST_DIAGNOSTICS);
+            self.set_lynx_collectors(flags)
+        }
+    }
+
+    fn lynx_faults_view(&self) -> Result<top_host_api::GuestFaultsView, DebugError> {
+        self.allow_mutation()?;
+        self.debugger
+            .as_ref()
+            .and_then(|debugger| debugger.obs.guest_view())
+            .ok_or(DebugError::Unavailable)
+    }
+
+    fn clear_lynx_faults(&mut self) -> Result<(), DebugError> {
+        self.allow_mutation()?;
+        self.debugger
+            .as_mut()
+            .ok_or(DebugError::Unavailable)?
+            .obs
+            .clear_guest()
     }
 
     fn lynx_audio_supported(&self) -> bool {
@@ -1328,6 +1906,7 @@ impl Probe for LynxSession {
 pub(super) fn run(
     system: &mut System<Lynx>,
     inspect: &mut Inspect<Mux>,
+    symbols: &Symbols,
     target: Time,
     states: &mut States,
     writer: &mut FieldWriter<'_>,
@@ -1398,7 +1977,8 @@ pub(super) fn run(
                     .obs
                     .commit_pending(from, cut, LynxTailState::sample(system));
                 inspect.resume.replace(&stops);
-                let mut outcome = lynx_cpu::project_stops(system, &mut inspect.obs, stops, cut);
+                let mut outcome =
+                    lynx_cpu::project_stops(system, &mut inspect.obs, symbols, stops, cut);
                 for disabled_id in outcome.disable_rules {
                     inspect.invalidate_rule(disabled_id);
                 }

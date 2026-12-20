@@ -12,13 +12,23 @@ use top_core::{
         link::{LynxLink, LynxLinkMachine, LynxLinkOutput, LynxLinkPicture, LynxSeat},
     },
 };
-use top_host_api::{AudioSink, DebugError, EventError, PcmBatch, Ratio, StateError, Time};
+use top_host_api::{
+    AudioSink, AvInfo, ControlError, CoreInfo, CoreSession, DebugError, EnhancementClass,
+    EventError, FrameOutputs, FrameRef, HostEvent, HostEventKind, IntegrityReport, LayerTap, Level,
+    MediaControl, MemoryDescriptor, MemoryMap, OptionCategory, OptionDef, OptionSet, OptionValue,
+    PcmBatch, PixelFormat, PortDevice, PortSet, Probe, Ratio, ResetKind, RunControl,
+    RunOutcome as HostRunOutcome, SessionCaps, StateContext, StateError, StateSink, StateSource,
+    StateToken, Time, VideoOut,
+};
 use top_state::{HashCache, Scratch, StateHash, xxh64};
 
 use crate::{
     IntegrityClaim, IntegrityGate, LynxInitialSaves, LynxLaunchError, LynxPresentation,
-    LynxSaveStore, SaveWrite, WriteAck, lynx::LYNX_FRAME_CUT, persistence::SaveRam,
+    LynxSaveStore, SaveWrite, WriteAck,
+    lynx::{LYNX_FRAME_CUT, parse_rotation},
+    persistence::SaveRam,
     state::positional_error,
+    system::stopped,
 };
 
 mod netplay;
@@ -27,6 +37,8 @@ pub use netplay::{
 };
 
 const HZ: u32 = 48_000;
+const LINK_HZ: NonZeroU64 = NonZeroU64::new(16_000_000).unwrap();
+const NOMINAL_FPS: Ratio = ratio(200_000, 3_339);
 const RATE: Ratio = Ratio {
     numerator: HZ as u64,
     denominator: NonZeroU64::MIN,
@@ -35,6 +47,191 @@ const MAGIC: &[u8; 8] = b"TOPLXLKM";
 const MOVIE_VERSION: u8 = 1;
 const ENTRY_LEN: usize = 19;
 const SEATS: usize = LynxSeat::ALL.len();
+const GRID_BG: u32 = 0x0010_1418;
+
+/// Option key selecting which ComLynx seat drives stereo audio output.
+/// Accepts `"a"`..=`"h"` or `"next"` to cycle to the next active seat.
+pub const LYNX_LINK_AUDIO_FOCUS_KEY: &str = "lynx.link.audio";
+/// Pixel gap between adjacent cells in the composite ComLynx grid picture.
+pub const LYNX_LINK_GRID_GAP: u32 = 8;
+
+const LINK_CAPS: SessionCaps = SessionCaps {
+    probe: false,
+    layers: false,
+    timestamped_input: true,
+    managed_states: false,
+    determinism_claim: true,
+    preserves_state_on_load_failure: true,
+};
+
+const fn ratio(numerator: u64, denominator: u64) -> Ratio {
+    Ratio {
+        numerator,
+        denominator: match NonZeroU64::new(denominator) {
+            Some(value) => value,
+            None => NonZeroU64::MIN,
+        },
+    }
+}
+
+/// Stable option value (`"a"`..=`"h"`) identifying one ComLynx seat.
+#[must_use]
+pub const fn lynx_seat_key(seat: LynxSeat) -> &'static str {
+    match seat {
+        LynxSeat::A => "a",
+        LynxSeat::B => "b",
+        LynxSeat::C => "c",
+        LynxSeat::D => "d",
+        LynxSeat::E => "e",
+        LynxSeat::F => "f",
+        LynxSeat::G => "g",
+        LynxSeat::H => "h",
+    }
+}
+
+/// Human-readable label (`"Seat A"`..=`"Seat H"`) for one ComLynx seat.
+#[must_use]
+pub const fn lynx_seat_label(seat: LynxSeat) -> &'static str {
+    match seat {
+        LynxSeat::A => "Seat A",
+        LynxSeat::B => "Seat B",
+        LynxSeat::C => "Seat C",
+        LynxSeat::D => "Seat D",
+        LynxSeat::E => "Seat E",
+        LynxSeat::F => "Seat F",
+        LynxSeat::G => "Seat G",
+        LynxSeat::H => "Seat H",
+    }
+}
+
+/// Parse a seat key (`"a"`..=`"h"`, case-insensitive) into a [`LynxSeat`].
+#[must_use]
+pub fn parse_lynx_seat_key(value: &str) -> Option<LynxSeat> {
+    if value.eq_ignore_ascii_case("a") {
+        Some(LynxSeat::A)
+    } else if value.eq_ignore_ascii_case("b") {
+        Some(LynxSeat::B)
+    } else if value.eq_ignore_ascii_case("c") {
+        Some(LynxSeat::C)
+    } else if value.eq_ignore_ascii_case("d") {
+        Some(LynxSeat::D)
+    } else if value.eq_ignore_ascii_case("e") {
+        Some(LynxSeat::E)
+    } else if value.eq_ignore_ascii_case("f") {
+        Some(LynxSeat::F)
+    } else if value.eq_ignore_ascii_case("g") {
+        Some(LynxSeat::G)
+    } else if value.eq_ignore_ascii_case("h") {
+        Some(LynxSeat::H)
+    } else {
+        None
+    }
+}
+
+/// Native presented rectangle of one ComLynx seat inside a composite grid picture.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct LynxLinkSeatRect {
+    pub seat: LynxSeat,
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Deterministic grid arrangement for `2..=8` ComLynx seats respecting per-seat orientation.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LynxLinkGridLayout {
+    pub columns: u32,
+    pub rows: u32,
+    pub width: u32,
+    pub height: u32,
+    pub seats: Vec<LynxLinkSeatRect>,
+}
+
+/// Grid column count for `seat_count` ComLynx consoles (`2×1`, `2×2`, `3×2`, `4×2`).
+#[must_use]
+pub const fn lynx_link_grid_columns(seat_count: usize) -> u32 {
+    match seat_count {
+        0 | 1 => 1,
+        2..=4 => 2,
+        5 | 6 => 3,
+        _ => 4,
+    }
+}
+
+const fn rotation_size(rotation: Rotation) -> (u32, u32) {
+    match rotation {
+        Rotation::None => (160, 102),
+        Rotation::Cw90 | Rotation::Ccw90 => (102, 160),
+    }
+}
+
+/// Compute the pixel-exact tiled grid layout for `rotations`, sizing each
+/// column and row to fit mixed landscape (`160×102`) and portrait (`102×160`) seats.
+#[must_use]
+pub fn lynx_link_grid_layout(rotations: &[Rotation]) -> LynxLinkGridLayout {
+    let count = rotations.len().min(SEATS);
+    if count == 0 {
+        return LynxLinkGridLayout {
+            columns: 1,
+            rows: 1,
+            width: 160,
+            height: 102,
+            seats: Vec::new(),
+        };
+    }
+    let columns = lynx_link_grid_columns(count);
+    let cols = usize::try_from(columns).unwrap_or(1).max(1);
+    let rows = count.div_ceil(cols).max(1);
+    let mut col_w = vec![0u32; cols];
+    let mut row_h = vec![0u32; rows];
+    let mut sizes = Vec::with_capacity(count);
+    for (index, &rotation) in rotations.iter().take(count).enumerate() {
+        let (w, h) = rotation_size(rotation);
+        let col = index % cols;
+        let row = index / cols;
+        col_w[col] = col_w[col].max(w);
+        row_h[row] = row_h[row].max(h);
+        sizes.push((w, h));
+    }
+    let mut col_x = Vec::with_capacity(cols);
+    let mut width = 0u32;
+    for (col, &w) in col_w.iter().enumerate() {
+        if col > 0 {
+            width = width.saturating_add(LYNX_LINK_GRID_GAP);
+        }
+        col_x.push(width);
+        width = width.saturating_add(w);
+    }
+    let mut row_y = Vec::with_capacity(rows);
+    let mut height = 0u32;
+    for (row, &h) in row_h.iter().enumerate() {
+        if row > 0 {
+            height = height.saturating_add(LYNX_LINK_GRID_GAP);
+        }
+        row_y.push(height);
+        height = height.saturating_add(h);
+    }
+    let mut seats = Vec::with_capacity(count);
+    for (index, (w, h)) in sizes.into_iter().enumerate() {
+        let col = index % cols;
+        let row = index / cols;
+        seats.push(LynxLinkSeatRect {
+            seat: LynxSeat::ALL[index],
+            x: col_x[col] + (col_w[col] - w) / 2,
+            y: row_y[row] + (row_h[row] - h) / 2,
+            width: w,
+            height: h,
+        });
+    }
+    LynxLinkGridLayout {
+        columns,
+        rows: u32::try_from(rows).unwrap_or(1),
+        width: width.max(1),
+        height: height.max(1),
+        seats,
+    }
+}
 
 /// Cold launch parameters for one seat. The full file hash uses the same
 /// SHA-256 key as standalone Lynx saves, including any cartridge header.
@@ -185,6 +382,11 @@ pub struct LynxLinkSession {
     focus: LynxSeat,
     pcm: Vec<Pcm>,
     digests: Vec<LynxLinkDigests>,
+    layout: LynxLinkGridLayout,
+    pixels: Vec<u8>,
+    info: CoreInfo,
+    pad: [PortDevice; 1],
+    schema: Vec<OptionDef>,
     gate: IntegrityGate,
     detached: bool,
     movie: Option<LynxLinkMovie>,
@@ -237,7 +439,12 @@ impl LynxLinkSession {
         if let Some(claim) = claim {
             gate.enter(claim);
         }
-        Ok(Self {
+        let rotations: Vec<_> = seats
+            .iter()
+            .map(|seat| seat.presentation.rotation)
+            .collect();
+        let layout = lynx_link_grid_layout(&rotations);
+        let mut session = Self {
             recovery: Box::new(system.slot()),
             system,
             scratch: Box::new(scratch),
@@ -246,16 +453,37 @@ impl LynxLinkSession {
             focus: LynxSeat::A,
             pcm: (0..count).map(|_| Pcm::default()).collect(),
             digests: vec![LynxLinkDigests::default(); count],
+            layout,
+            pixels: Vec::new(),
+            info: CoreInfo {
+                name: "TopEmu Atari Lynx ComLynx".into(),
+                version: env!("CARGO_PKG_VERSION").into(),
+                build_id: env!("CARGO_PKG_VERSION").into(),
+                systems: vec!["Atari Lynx".into()],
+                content_types: ["lnx", "lyx", "o"].into_iter().map(String::from).collect(),
+            },
+            pad: [PortDevice {
+                id: 1,
+                label: "Atari Lynx controls".into(),
+            }],
+            schema: link_option_schema(count),
             gate,
             detached: false,
             movie: None,
             playback: None,
-        })
+        };
+        session.compose();
+        Ok(session)
     }
 
     #[must_use]
     pub const fn cut(&self) -> Time {
         self.system.cut()
+    }
+
+    #[must_use]
+    pub const fn ticks_per_second() -> NonZeroU64 {
+        LINK_HZ
     }
 
     #[must_use]
@@ -266,6 +494,94 @@ impl LynxLinkSession {
     #[must_use]
     pub const fn anchor(&self) -> LynxSeat {
         self.system.lynx_link_anchor()
+    }
+
+    #[must_use]
+    pub const fn audio_focus(&self) -> LynxSeat {
+        self.focus
+    }
+
+    /// Cycle audio focus to the next active seat, wrapping back to Seat A.
+    pub fn cycle_audio_focus(&mut self) -> LynxSeat {
+        let next = LynxSeat::ALL[(self.focus.index() + 1) % self.seats.len()];
+        self.focus = next;
+        next
+    }
+
+    /// Current composite grid layout reflecting each seat's active rotation.
+    #[must_use]
+    pub fn grid_layout(&self) -> LynxLinkGridLayout {
+        let rotations: Vec<_> = self
+            .seats
+            .iter()
+            .map(|seat| seat.presentation.rotation)
+            .collect();
+        lynx_link_grid_layout(&rotations)
+    }
+
+    /// Latest composite XRGB8888 grid frame spanning all active seats.
+    #[must_use]
+    pub fn composite_picture(&self) -> FrameRef<'_> {
+        FrameRef {
+            pixels: &self.pixels,
+            width: self.layout.width,
+            height: self.layout.height,
+            pitch: self.layout.width.saturating_mul(4),
+            format: PixelFormat::Xrgb8888,
+            aspect: ratio(u64::from(self.layout.width), u64::from(self.layout.height)),
+            field: None,
+        }
+    }
+
+    fn compose(&mut self) {
+        let layout = self.grid_layout();
+        let total_w = usize::try_from(layout.width).unwrap_or(1);
+        let total_h = usize::try_from(layout.height).unwrap_or(1);
+        self.pixels.resize(total_w * total_h * 4, 0);
+        let bg = GRID_BG.to_ne_bytes();
+        for px in self.pixels.chunks_exact_mut(4) {
+            px.copy_from_slice(&bg);
+        }
+        for &rect in &layout.seats {
+            let Some(host) = self.seats.get(rect.seat.index()) else {
+                continue;
+            };
+            let rx = usize::try_from(rect.x).unwrap_or(0);
+            let ry = usize::try_from(rect.y).unwrap_or(0);
+            let rw = usize::try_from(rect.width).unwrap_or(0);
+            let rh = usize::try_from(rect.height).unwrap_or(0);
+            let picture = self.system.lynx_link_picture(rect.seat);
+            let flags = self.system.lynx_link_display_flags(rect.seat);
+            let Some((picture, (flipped, _, lynx_ii))) = picture.zip(flags) else {
+                for y in 0..rh {
+                    let start = ((ry + y) * total_w + rx) * 4;
+                    self.pixels[start..start + rw * 4].fill(0);
+                }
+                continue;
+            };
+            let black = lynx_ii && !host.presentation.backlight;
+            for y in 0..rh {
+                let row_offset = (ry + y) * total_w + rx;
+                for x in 0..rw {
+                    let [r, g, b] = if black {
+                        [0; 3]
+                    } else {
+                        seat_pixel_rgb(
+                            picture.pixels,
+                            &host.response,
+                            host.presentation,
+                            flipped,
+                            x,
+                            y,
+                        )
+                    };
+                    let word = (u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b);
+                    let start = (row_offset + x) * 4;
+                    self.pixels[start..start + 4].copy_from_slice(&word.to_ne_bytes());
+                }
+            }
+        }
+        self.layout = layout;
     }
 
     /// # Errors
@@ -321,7 +637,11 @@ impl LynxLinkSession {
         if host.presentation.ghosting != presentation.ghosting {
             host.response.clear();
         }
+        let resized = host.presentation.rotation != presentation.rotation;
         host.presentation = presentation;
+        if resized {
+            self.compose();
+        }
         Ok(())
     }
 
@@ -357,22 +677,14 @@ impl LynxLinkSession {
         if lynx_ii && !host.presentation.backlight {
             return Some([0; 3]);
         }
-        let (x, y) = match host.presentation.rotation {
-            Rotation::None => (x, y),
-            Rotation::Cw90 => (y, LYNX_HEIGHT - 1 - x),
-            Rotation::Ccw90 => (LYNX_WIDTH - 1 - y, x),
-        };
-        let (x, y) = if host.presentation.follow_flip && flipped {
-            (LYNX_WIDTH - 1 - x, LYNX_HEIGHT - 1 - y)
-        } else {
-            (x, y)
-        };
-        let i = y * LYNX_WIDTH + x;
-        let rgb = host.response.get(i).map_or_else(
-            || panel_rgb(&picture.pixels[2 * i..2 * i + 2]),
-            |channels| channels.map(|channel| channel >> 8),
-        );
-        Some(rgb.map(|channel| channel.to_le_bytes()[0]))
+        Some(seat_pixel_rgb(
+            picture.pixels,
+            &host.response,
+            host.presentation,
+            flipped,
+            x,
+            y,
+        ))
     }
 
     #[must_use]
@@ -428,6 +740,10 @@ impl LynxLinkSession {
     /// # Errors
     /// Refuses failed replay admissions and invalid machine cuts.
     pub fn run_frame(&mut self, sink: &mut impl AudioSink) -> Result<Time, EventError> {
+        self.run_frame_into(Some(sink))
+    }
+
+    fn run_frame_into(&mut self, sink: Option<&mut dyn AudioSink>) -> Result<Time, EventError> {
         self.feed_playback()?;
         let end = self.advance(true).map_err(|_| EventError::Refused)?;
         self.update_digests();
@@ -436,7 +752,9 @@ impl LynxLinkSession {
                 host.stage(&mut self.system, seat);
             }
         }
-        self.deliver_pcm(sink);
+        if let Some(sink) = sink {
+            self.deliver_pcm(sink);
+        }
         Ok(end)
     }
 
@@ -455,7 +773,7 @@ impl LynxLinkSession {
         }
     }
 
-    fn deliver_pcm(&self, sink: &mut impl AudioSink) {
+    fn deliver_pcm(&self, sink: &mut dyn AudioSink) {
         let pcm = &self.pcm[self.focus.index()];
         if !pcm.frames.is_empty() {
             sink.push(PcmBatch {
@@ -693,6 +1011,27 @@ impl LynxLinkSession {
     }
 }
 
+fn link_option_schema(count: usize) -> Vec<OptionDef> {
+    let values = LynxSeat::ALL
+        .into_iter()
+        .take(count)
+        .map(|seat| OptionValue {
+            key: lynx_seat_key(seat).into(),
+            label: lynx_seat_label(seat).into(),
+        })
+        .collect();
+    vec![OptionDef {
+        key: LYNX_LINK_AUDIO_FOCUS_KEY.into(),
+        label: "Audio focus".into(),
+        description: "Choose the ComLynx seat heard through stereo output.".into(),
+        category: None,
+        values,
+        default: "a".into(),
+        takes_effect_on_load: false,
+        enhancement: Some(EnhancementClass::FinalPresentation),
+    }]
+}
+
 fn seat_error(seat: LynxSeat, error: LynxLaunchError) -> LynxLinkLaunchError {
     LynxLinkLaunchError::Seat { seat, error }
 }
@@ -775,6 +1114,32 @@ impl top_cheats::Memory for Dram<'_> {
 fn panel_rgb(sample: &[u8]) -> [u16; 3] {
     let gbr = u16::from_be_bytes([sample[0], sample[1]]);
     [0, 8, 4].map(|shift| ((gbr >> shift) & 15) * 17)
+}
+
+fn seat_pixel_rgb(
+    pixels: &[u8],
+    response: &[[u16; 3]],
+    presentation: LynxPresentation,
+    flipped: bool,
+    x: usize,
+    y: usize,
+) -> [u8; 3] {
+    let (x, y) = match presentation.rotation {
+        Rotation::None => (x, y),
+        Rotation::Cw90 => (y, LYNX_HEIGHT - 1 - x),
+        Rotation::Ccw90 => (LYNX_WIDTH - 1 - y, x),
+    };
+    let (x, y) = if presentation.follow_flip && flipped {
+        (LYNX_WIDTH - 1 - x, LYNX_HEIGHT - 1 - y)
+    } else {
+        (x, y)
+    };
+    let i = y * LYNX_WIDTH + x;
+    let rgb = response.get(i).map_or_else(
+        || panel_rgb(&pixels[2 * i..2 * i + 2]),
+        |channels| channels.map(|channel| channel >> 8),
+    );
+    rgb.map(|channel| channel.to_le_bytes()[0])
 }
 
 fn map_pad(options: LynxPresentation, buttons: u16, flipped: bool, left_hand: bool) -> (u8, bool) {
@@ -1049,6 +1414,192 @@ impl LynxLinkSession {
             playback.cursor += 1;
         }
         Ok(())
+    }
+}
+
+impl CoreSession for LynxLinkSession {
+    fn info(&self) -> &CoreInfo {
+        &self.info
+    }
+
+    fn caps(&self) -> &SessionCaps {
+        &LINK_CAPS
+    }
+
+    fn av_info(&self) -> AvInfo {
+        let picture = self.composite_picture();
+        AvInfo {
+            width: picture.width,
+            height: picture.height,
+            max_width: picture.width.max(160),
+            max_height: picture.height.max(160),
+            aspect: picture.aspect,
+            fps: NOMINAL_FPS,
+            sample_rate: RATE,
+        }
+    }
+
+    fn options(&mut self) -> &mut dyn OptionSet {
+        self
+    }
+
+    fn ports(&mut self) -> &mut dyn PortSet {
+        self
+    }
+
+    fn media(&mut self) -> Option<&mut dyn MediaControl> {
+        None
+    }
+
+    fn memory(&self) -> &dyn MemoryMap {
+        self
+    }
+
+    fn levels(&self) -> Option<&[Level]> {
+        None
+    }
+
+    fn push_event(&mut self, ev: HostEvent) -> Result<(), EventError> {
+        let cut = self.cut();
+        let at = ev.at.unwrap_or(cut);
+        match ev.kind {
+            HostEventKind::Pad { port, buttons } => {
+                let seat = usize::try_from(port)
+                    .ok()
+                    .filter(|&index| index < self.seats.len())
+                    .map(|index| LynxSeat::ALL[index])
+                    .ok_or(EventError::Unsupported)?;
+                self.submit_pad(seat, at, buttons)
+            }
+            HostEventKind::Option { key, value } if at == cut => {
+                if key == LYNX_LINK_AUDIO_FOCUS_KEY {
+                    if value == "next" {
+                        self.cycle_audio_focus();
+                        return Ok(());
+                    }
+                    if value == "prev" {
+                        let count = self.seats.len();
+                        self.focus = LynxSeat::ALL[(self.focus.index() + count - 1) % count];
+                        return Ok(());
+                    }
+                    let seat = parse_lynx_seat_key(&value).ok_or(EventError::Unsupported)?;
+                    return self.set_audio_focus(seat);
+                }
+                if let Some(suffix) = key.strip_prefix("lynx.link.rotation.") {
+                    let seat = parse_lynx_seat_key(suffix).ok_or(EventError::Unsupported)?;
+                    let rotation = parse_rotation(&value).ok_or(EventError::Unsupported)?;
+                    let mut presentation =
+                        self.presentation(seat).ok_or(EventError::Unsupported)?;
+                    presentation.rotation = rotation;
+                    return self.set_presentation(seat, presentation);
+                }
+                Err(EventError::Unsupported)
+            }
+            _ => Err(EventError::Unsupported),
+        }
+    }
+
+    fn run_frame<'frame>(
+        &'frame mut self,
+        ctl: RunControl,
+        out: &mut FrameOutputs<'_, 'frame>,
+    ) -> HostRunOutcome {
+        out.video = VideoOut::None;
+        let sink: Option<&mut dyn AudioSink> = if ctl.audio { Some(out.audio) } else { None };
+        if self.run_frame_into(sink).is_err() {
+            let cut = self.cut();
+            return HostRunOutcome::Stopped(stopped(cut, cut));
+        }
+        if ctl.video {
+            self.compose();
+            out.video = VideoOut::Software(self.composite_picture());
+        }
+        HostRunOutcome::FrameDone
+    }
+
+    fn save_state(
+        &mut self,
+        _ctx: StateContext,
+        sink: &mut dyn StateSink,
+    ) -> Result<StateToken, StateError> {
+        sink.write(&LynxLinkSession::save_state(self)?)?;
+        Ok(StateToken::Unmanaged)
+    }
+
+    fn load_state(&mut self, _ctx: StateContext, src: StateSource<'_>) -> Result<(), StateError> {
+        let StateSource::Bytes(bytes) = src else {
+            return Err(StateError::Unsupported);
+        };
+        LynxLinkSession::load_state(self, bytes)?;
+        self.compose();
+        Ok(())
+    }
+
+    fn release_state(&mut self, _: StateToken) {}
+
+    fn reset(&mut self, _kind: ResetKind) -> Result<(), EventError> {
+        Err(EventError::Unsupported)
+    }
+
+    fn integrity(&self) -> IntegrityReport {
+        IntegrityReport::default()
+    }
+
+    fn probe(&mut self) -> Option<&mut dyn Probe> {
+        None
+    }
+
+    fn layers(&mut self) -> Option<&mut dyn LayerTap> {
+        None
+    }
+}
+
+impl PortSet for LynxLinkSession {
+    fn devices(&self, port: u32) -> &[PortDevice] {
+        if usize::try_from(port).is_ok_and(|index| index < self.seats.len()) {
+            &self.pad
+        } else {
+            &[]
+        }
+    }
+
+    fn device(&self, port: u32) -> Option<u32> {
+        usize::try_from(port)
+            .ok()
+            .filter(|&index| index < self.seats.len())
+            .map(|_| 1)
+    }
+
+    fn set_device(&mut self, port: u32, device: u32) -> Result<(), ControlError> {
+        if self.device(port) == Some(device) {
+            Ok(())
+        } else {
+            Err(ControlError::Unsupported)
+        }
+    }
+}
+
+impl OptionSet for LynxLinkSession {
+    fn categories(&self) -> &[OptionCategory] {
+        &[]
+    }
+
+    fn schema(&self) -> &[OptionDef] {
+        &self.schema
+    }
+
+    fn value(&self, key: &str) -> Option<&str> {
+        (key == LYNX_LINK_AUDIO_FOCUS_KEY).then_some(lynx_seat_key(self.focus))
+    }
+}
+
+impl MemoryMap for LynxLinkSession {
+    fn descriptors(&self) -> &[MemoryDescriptor] {
+        &[]
+    }
+
+    fn view(&self, _: usize) -> Option<&[u8]> {
+        None
     }
 }
 
@@ -1367,5 +1918,150 @@ mod tests {
                 error: LynxLaunchError::Machine(LynxError::ClaimRefused { .. }),
             })
         ));
+    }
+
+    #[test]
+    fn lynx_link_grid_layout_covers_two_to_eight_seats_and_mixed_rotations() {
+        // 2 landscape seats -> 2x1 side-by-side.
+        let pair = lynx_link_grid_layout(&[Rotation::None, Rotation::None]);
+        assert_eq!((pair.columns, pair.rows), (2, 1));
+        assert_eq!((pair.width, pair.height), (328, 102));
+        assert_eq!(pair.seats[0].x, 0);
+        assert_eq!(pair.seats[1].x, 168);
+
+        // 4 portrait seats -> 2x2 grid respecting 102x160 orientation.
+        let quad = lynx_link_grid_layout(&[Rotation::Cw90; 4]);
+        assert_eq!((quad.columns, quad.rows), (2, 2));
+        assert_eq!((quad.width, quad.height), (212, 328));
+        assert_eq!((quad.seats[3].x, quad.seats[3].y), (110, 168));
+        assert_eq!((quad.seats[3].width, quad.seats[3].height), (102, 160));
+
+        // 8 seats -> 4x2 grid with mixed landscape and portrait centered in cells.
+        let mixed = lynx_link_grid_layout(&[
+            Rotation::None,
+            Rotation::Cw90,
+            Rotation::Ccw90,
+            Rotation::None,
+            Rotation::None,
+            Rotation::None,
+            Rotation::Cw90,
+            Rotation::None,
+        ]);
+        assert_eq!((mixed.columns, mixed.rows), (4, 2));
+        assert_eq!(mixed.seats.len(), 8);
+        for rect in &mixed.seats {
+            assert!(rect.x + rect.width <= mixed.width);
+            assert!(rect.y + rect.height <= mixed.height);
+        }
+        // Seat A (160x102) in row 0 (height 160 due to Seat B portrait) is vertically centered.
+        assert_eq!(mixed.seats[0].y, (160 - 102) / 2);
+        // Seat B (102x160) in col 1 (width 160 due to Seat F landscape) is horizontally centered.
+        assert_eq!(mixed.seats[1].x, 160 + LYNX_LINK_GRID_GAP + (160 - 102) / 2);
+    }
+
+    #[test]
+    fn lynx_link_core_session_cycles_audio_focus_without_changing_digests() {
+        use top_host_api::{Effect, EffectSink, ExecutionPhase};
+
+        struct DiscardEffects;
+        impl EffectSink for DiscardEffects {
+            fn stage(&mut self, _: Effect) {}
+        }
+
+        let image = fixture();
+        let sha256 = Sha256::digest(&image).into();
+        let cart = resolve(&image, ResolveOptions::default()).unwrap();
+        let make = || {
+            let boots = (0..3).map(|_| LynxLinkSeatBoot {
+                cart: &cart,
+                image_sha256: sha256,
+                config: LynxConfig::default(),
+                boot: None,
+                initial: LynxInitialSaves::default(),
+            });
+            LynxLinkSession::boot(boots, LynxSeat::A, None, NonZeroU64::MIN).unwrap()
+        };
+
+        let mut baseline = make();
+        let mut cycled = make();
+        assert_eq!(cycled.audio_focus(), LynxSeat::A);
+        cycled
+            .push_event(HostEvent {
+                at: None,
+                kind: HostEventKind::Option {
+                    key: LYNX_LINK_AUDIO_FOCUS_KEY.into(),
+                    value: "next".into(),
+                },
+            })
+            .unwrap();
+        assert_eq!(cycled.audio_focus(), LynxSeat::B);
+        cycled
+            .push_event(HostEvent {
+                at: None,
+                kind: HostEventKind::Option {
+                    key: LYNX_LINK_AUDIO_FOCUS_KEY.into(),
+                    value: "next".into(),
+                },
+            })
+            .unwrap();
+        assert_eq!(cycled.audio_focus(), LynxSeat::C);
+        cycled
+            .push_event(HostEvent {
+                at: None,
+                kind: HostEventKind::Option {
+                    key: LYNX_LINK_AUDIO_FOCUS_KEY.into(),
+                    value: "next".into(),
+                },
+            })
+            .unwrap();
+        assert_eq!(cycled.audio_focus(), LynxSeat::A);
+        cycled
+            .push_event(HostEvent {
+                at: None,
+                kind: HostEventKind::Option {
+                    key: LYNX_LINK_AUDIO_FOCUS_KEY.into(),
+                    value: "prev".into(),
+                },
+            })
+            .unwrap();
+        assert_eq!(cycled.audio_focus(), LynxSeat::C);
+
+        let ctl = RunControl {
+            video: true,
+            audio: true,
+            audio_never_needed: false,
+            phase: ExecutionPhase::Retained,
+        };
+        let mut sink_a = Sink::default();
+        let mut sink_c = Sink::default();
+        let mut effects = DiscardEffects;
+        {
+            let mut out = FrameOutputs {
+                video: VideoOut::None,
+                audio: &mut sink_a,
+                effects: &mut effects,
+            };
+            assert_eq!(
+                CoreSession::run_frame(&mut baseline, ctl, &mut out),
+                HostRunOutcome::FrameDone
+            );
+            assert!(
+                matches!(out.video, VideoOut::Software(frame) if frame.width == 328 && frame.height == 212)
+            );
+        }
+        {
+            let mut out = FrameOutputs {
+                video: VideoOut::None,
+                audio: &mut sink_c,
+                effects: &mut effects,
+            };
+            assert_eq!(
+                CoreSession::run_frame(&mut cycled, ctl, &mut out),
+                HostRunOutcome::FrameDone
+            );
+        }
+        assert_eq!(baseline.digests, cycled.digests);
+        assert_eq!(sink_a.0, baseline.digests(LynxSeat::A).unwrap().aud1);
+        assert_eq!(sink_c.0, cycled.digests(LynxSeat::C).unwrap().aud1);
     }
 }

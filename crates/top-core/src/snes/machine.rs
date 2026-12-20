@@ -15,6 +15,7 @@ use super::{
         nec_dsp::{NecDsp, NecDspScalars, instruction_budget_master},
         sa1::{Sa1Cycle, Sa1Scalars},
         st018::{St018, St018Scalars, is_host_window as st018_host_window},
+        sufami_turbo::{SufamiTurboCartridge, SufamiTurboScalars},
     },
     dma::{Dma, DmaChannel, Phase},
     fault_probe::BoardBus,
@@ -101,6 +102,7 @@ pub struct Scalars {
     pub(super) misc: Option<MiscScalars>,
     pub(super) msu1: Option<Msu1Scalars>,
     pub(super) bsx: Option<BsxScalars>,
+    pub(super) sufami_turbo: Option<SufamiTurboScalars>,
 }
 
 pod_struct!(Scalars {
@@ -118,6 +120,7 @@ pod_struct!(Scalars {
     29 => misc: Option<MiscScalars>,
     33 => msu1: Option<Msu1Scalars>,
     34 => bsx: Option<BsxScalars>,
+    35 => sufami_turbo: Option<SufamiTurboScalars>,
     36 => st018: Option<St018Scalars>,
 });
 
@@ -156,6 +159,7 @@ impl Default for Scalars {
             misc: None,
             msu1: None,
             bsx: None,
+            sufami_turbo: None,
         }
     }
 }
@@ -188,6 +192,7 @@ pub struct Machine {
     pub(super) cx4: Option<Cx4>,
     pub(super) st018: Option<St018>,
     pub(super) bsx: Option<BsxCartridge>,
+    pub(super) sufami_turbo: Option<SufamiTurboCartridge>,
     pub(super) msu1: Option<Msu1Device>,
     pub(super) media_digest: [u8; 32],
     pub(super) power: top_state::file::PowerOn,
@@ -297,6 +302,9 @@ impl Machine {
             return bsx
                 .peek_cart(bsx_scalars, &self.cart, address)
                 .unwrap_or(self.state.mdr);
+        }
+        if let Some(st) = &self.sufami_turbo {
+            return st.peek_cart(&self.cart, address).unwrap_or(self.state.mdr);
         }
         self.cart
             .read(address, self.state.gsu.as_ref())
@@ -586,6 +594,8 @@ impl Machine {
             }
         } else if let (Some(bsx_scalars), Some(bsx)) = (&mut self.state.bsx, &mut self.bsx) {
             bsx.write_cart(bsx_scalars, self.cart.rom.len(), address, data);
+        } else if let Some(st) = &mut self.sufami_turbo {
+            st.write_cart(self.cart.rom.len(), address, data);
         } else if let Some(Select::Sram(offset)) = self.cart.select(address).filter(|_| {
             !self
                 .state
@@ -638,7 +648,7 @@ impl Machine {
                 bytes[usize::from(reg - 0x2181)] = data;
                 s.wram_addr = u32::from_le_bytes(bytes) & 0x1ffff;
             }
-            0x4016 => s.io.manual_strobe(data & 1 != 0),
+            0x4016 => s.io.manual_strobe(data & 1 != 0, s.raster.display_end),
             0x4200 => {
                 s.irq_lock |= data & !s.io.enable & 0x80 != 0 && s.io.nmi;
                 s.io.write_enable(data, s.raster, now);
@@ -856,6 +866,7 @@ impl Machine {
             s.ppu
                 .tick_clock(s.raster.inner_mut(), &self.ppu_ram, now, video);
         }
+        s.io.tick_light_gun(&mut s.raster);
         s.io.tick(s.raster, now);
         s.dma
             .sample_hdma(now, s.line_start, s.raster, self.board.cpu());

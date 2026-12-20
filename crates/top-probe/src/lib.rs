@@ -7,6 +7,7 @@ extern crate alloc;
 pub mod a2600;
 pub mod access;
 pub mod expression;
+pub use expression::nes::{NesExpression, NesExpressionContext};
 pub mod gb;
 pub mod gb_export;
 pub mod gb_symbols;

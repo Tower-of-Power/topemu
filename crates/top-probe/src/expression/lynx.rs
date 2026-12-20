@@ -18,6 +18,7 @@ use super::{
     Binary, Diagnostic, MAX_DEPTH, MAX_NODES, MAX_PEEK_BYTES, MAX_SOURCE_BYTES, ParseError, Unary,
     Unavailable,
 };
+use crate::{listing::Cpu, symbols::Symbols};
 
 /// 65SC02 register snapshot supplied to [`LynxExpressionContext`].
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -448,6 +449,18 @@ impl LynxExpression {
     /// # Errors
     /// Returns a positioned syntax, unknown-name, or resource-limit diagnostic.
     pub fn compile(source: &str) -> Result<Self, Diagnostic<ParseError>> {
+        Self::compile_with_symbols(source, None)
+    }
+
+    /// Compile an Atari Lynx expression string, freezing any resolved 65SC02
+    /// symbol addresses from `symbols` into constants.
+    ///
+    /// # Errors
+    /// Returns a positioned syntax, unknown-name, or resource-limit diagnostic.
+    pub fn compile_with_symbols(
+        source: &str,
+        symbols: Option<&Symbols>,
+    ) -> Result<Self, Diagnostic<ParseError>> {
         if source.len() > MAX_SOURCE_BYTES {
             let mut offset = MAX_SOURCE_BYTES;
             while !source.is_char_boundary(offset) {
@@ -462,6 +475,7 @@ impl LynxExpression {
             input: source,
             offset: 0,
             nodes: Vec::new(),
+            symbols,
         };
         parser.expr(1, 1)?;
         if !parser.token().is_empty() {
@@ -742,6 +756,7 @@ struct LynxParser<'a> {
     input: &'a str,
     offset: usize,
     nodes: Vec<LynxNode>,
+    symbols: Option<&'a Symbols>,
 }
 
 #[derive(Clone, Copy)]
@@ -763,7 +778,9 @@ impl<'a> LynxParser<'a> {
         }
         let len = text
             .bytes()
-            .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'$'))
+            .take_while(|c| {
+                c.is_ascii_alphanumeric() || matches!(c, b'_' | b':' | b'.' | b'@' | b'$')
+            })
             .count();
         if len > 0 {
             &text[..len]
@@ -928,7 +945,16 @@ impl<'a> LynxParser<'a> {
         let Some(&first) = token.as_bytes().first() else {
             return Err(error(ParseError::ExpectedOperand));
         };
-        let op = if first.is_ascii_digit() || first == b'$' {
+        let op = if let Some(rest) = token
+            .strip_prefix("65sc02:")
+            .or_else(|| token.strip_prefix("lynx:"))
+        {
+            let addr = self
+                .symbols
+                .and_then(|symbols| symbols.lookup_cpu(Cpu::M65sc02, rest))
+                .ok_or_else(|| error(ParseError::UnknownName))?;
+            LynxOp::Constant(i64::from(addr))
+        } else if first.is_ascii_digit() || first == b'$' {
             let (digits, radix) = if let Some(hex) = token
                 .strip_prefix('$')
                 .or_else(|| token.strip_prefix("0x"))
@@ -948,12 +974,19 @@ impl<'a> LynxParser<'a> {
             LynxOp::Constant(i64::from_ne_bytes(n.to_ne_bytes()))
         } else if let Some(var) = parse_var(token) {
             LynxOp::Var(var)
+        } else if let Some(addr) = self
+            .symbols
+            .and_then(|symbols| symbols.lookup_cpu(Cpu::M65sc02, token))
+        {
+            LynxOp::Constant(i64::from(addr))
         } else {
-            return Err(error(if first.is_ascii_alphabetic() {
-                ParseError::UnknownName
-            } else {
-                ParseError::ExpectedOperand
-            }));
+            return Err(error(
+                if first.is_ascii_alphabetic() || matches!(first, b'_' | b'.' | b'@') {
+                    ParseError::UnknownName
+                } else {
+                    ParseError::ExpectedOperand
+                },
+            ));
         };
         self.node(start, op, 1)
     }

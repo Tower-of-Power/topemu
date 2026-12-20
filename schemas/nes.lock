@@ -11,3 +11,7 @@
 
 # NES MMC1 / SxROM latches (#639).
 4e455343 3 5c4f69ac2858481c
+# NES FME-7 / Sunsoft 5B control latches (#667).
+4e455343 4 de137ec01096e846
+# NES MMC2 / MMC4 latches (#656).
+4e455343 5 a010f9c5544222de
