@@ -1457,7 +1457,7 @@ mod tests {
     }
 
     #[test]
-    fn the_shipped_catalogue_parses_and_holds_only_drafts() {
+    fn the_shipped_catalogue_parses_and_enforces_review_and_qual_invariants() {
         let catalogue = builtin().expect("the embedded recipes parse");
         assert!(catalogue.recipes().len() > 300);
         assert!(
@@ -1469,13 +1469,18 @@ mod tests {
         let kof98 = catalogue.resolve_name("kof98").unwrap();
         assert_eq!(kof98.recipe.id, "neogeo.kof98.r1");
         assert!(!kof98.recipe.regions.is_empty());
-        assert!(
-            catalogue
-                .recipes()
-                .iter()
-                .all(|r| r.qual_status == QualStatus::IdentifiedByCatalogue
-                    && r.qual_evidence_sha256.is_none())
-        );
+        for r in catalogue.recipes() {
+            match r.qual_status {
+                QualStatus::Supported => {
+                    assert_eq!(r.support, Support::Runnable);
+                    assert!(r.provenance.starts_with("reviewed:"));
+                    assert!(r.qual_evidence_sha256.is_some());
+                }
+                QualStatus::IdentifiedByCatalogue => {
+                    assert!(r.qual_evidence_sha256.is_none());
+                }
+            }
+        }
     }
 
     #[test]

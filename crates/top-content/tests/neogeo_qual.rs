@@ -80,7 +80,7 @@ fn synthetic_prepared(vb: Option<Vec<u8>>) -> PreparedCartridge {
 }
 
 #[test]
-fn qual_matrix_covers_every_recipe_row_and_stays_identified() {
+fn qual_matrix_covers_every_recipe_row_and_matches_catalogue() {
     let text = qual_matrix_text();
     for line in text.lines() {
         assert!(
@@ -98,16 +98,34 @@ fn qual_matrix_covers_every_recipe_row_and_stays_identified() {
             row.source_rev,
             source_rev_from_provenance(&rec.provenance).expect("pinned source_rev")
         );
-        // Fast mode: nothing was executed, so no row may be marked supported or carry invented hashes.
-        assert_eq!(row.status, QualStatus::IdentifiedByCatalogue);
-        assert_eq!(row.content_check, CheckResult::Unrun);
-        assert_eq!(row.boot_check, CheckResult::Unrun);
-        assert_eq!(row.device_check, CheckResult::Unrun);
-        assert_eq!(row.oracle_rev, "-");
-        assert_eq!(row.evidence_sha256, "-");
-        assert_eq!(row.region_hashes, "-");
-        assert_eq!(rec.qual_status, QualStatus::IdentifiedByCatalogue);
-        assert!(rec.qual_evidence_sha256.is_none());
+        assert_eq!(row.status, rec.qual_status);
+        match row.status {
+            QualStatus::Supported => {
+                assert_eq!(row.content_check, CheckResult::Pass);
+                assert_eq!(row.boot_check, CheckResult::Pass);
+                assert!(matches!(
+                    row.device_check,
+                    CheckResult::Pass | CheckResult::NotApplicable
+                ));
+                assert_ne!(row.oracle_rev, "-");
+                assert_eq!(row.evidence_sha256.len(), 64);
+                let evidence = rec
+                    .qual_evidence_sha256
+                    .as_ref()
+                    .expect("supported recipe has an evidence hash");
+                assert_eq!(hex_lower(evidence), row.evidence_sha256);
+                assert_ne!(row.region_hashes, "-");
+            }
+            QualStatus::IdentifiedByCatalogue => {
+                assert_eq!(row.content_check, CheckResult::Unrun);
+                assert_eq!(row.boot_check, CheckResult::Unrun);
+                assert_eq!(row.device_check, CheckResult::Unrun);
+                assert_eq!(row.oracle_rev, "-");
+                assert_eq!(row.evidence_sha256, "-");
+                assert_eq!(row.region_hashes, "-");
+                assert!(rec.qual_evidence_sha256.is_none());
+            }
+        }
     }
 }
 
