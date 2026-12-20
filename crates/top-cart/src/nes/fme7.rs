@@ -304,6 +304,12 @@ impl Fme7Board {
         Ok(())
     }
 
+    /// Whether the $6000 window selects RAM and enables it.
+    #[must_use]
+    pub const fn ram_window_enabled(&self) -> bool {
+        self.state.prg_window & (RAM_SELECT | RAM_ENABLE) == (RAM_SELECT | RAM_ENABLE)
+    }
+
     fn window_offset(&self, addr: u16) -> usize {
         prg_offset(self.state.prg_window & BANK_MASK, addr)
     }
@@ -360,10 +366,7 @@ fn prg_offset(bank: u8, addr: u16) -> usize {
 impl NesBoardTrait for Fme7Board {
     fn write_cpu(&mut self, addr: u16, value: u8, _m2_cycle: u64) -> Option<AudioStrobe> {
         match addr {
-            0x6000..=0x7fff
-                if self.state.prg_window & (RAM_SELECT | RAM_ENABLE)
-                    == (RAM_SELECT | RAM_ENABLE) =>
-            {
+            0x6000..=0x7fff if self.ram_window_enabled() => {
                 let offset = self.window_offset(addr);
                 if let Some(ram) = &mut self.prg_ram {
                     let written = ram.set(offset % ram.len(), value);

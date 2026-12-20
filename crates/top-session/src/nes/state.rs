@@ -199,6 +199,7 @@ impl NesSession {
     }
 
     fn restored(&mut self) {
+        self.invalidate_nes_faults(true);
         if let Some(debug) = &mut self.debugger {
             debug.timeline_change();
         }

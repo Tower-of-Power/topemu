@@ -16,6 +16,7 @@ use super::{
     Nes, NesBoard, NesBoardTrait,
     debug::NesDebugHook,
     dma::{DmaState, DmcTransfer, ScriptedDmcRequester},
+    fault_probe::NesFaultProbe,
     machine::{NesMachine, NesPowerOnError, NesRasterPosition},
     nrom::NromCart,
     profile::NesConfig,
@@ -486,6 +487,18 @@ impl System<Nes> {
         workspace: &mut NesFrameWorkspace<'_>,
         output: &mut impl av::FrameSink,
     ) -> NesFrameRun<Infallible> {
+        self.nes_run_frame_video_with_faults(exec, horizon, workspace, output, None)
+    }
+
+    /// Advance a retained field with optional passive guest-fault observation.
+    pub fn nes_run_frame_video_with_faults(
+        &mut self,
+        exec: &mut Play,
+        horizon: Time,
+        workspace: &mut NesFrameWorkspace<'_>,
+        output: &mut impl av::FrameSink,
+        faults: Option<&mut NesFaultProbe>,
+    ) -> NesFrameRun<Infallible> {
         let from = self.cut();
         let outcome = if Nes::reference_bounds(&self.machine.sys, from, horizon).is_none() {
             RunOutcome::InvalidTarget
@@ -502,7 +515,7 @@ impl System<Nes> {
             let mut run = Execution::new_reference(exec, horizon, &TABLE);
             self.machine
                 .sys
-                .advance(&mut run, from.edge, true, None, output);
+                .advance_debug(&mut run, from.edge, true, None, output, (None, faults));
             let cut = Time::nes(run.stop_at);
             self.machine.set_cut(cut);
             RunOutcome::Reached(cut)
@@ -532,7 +545,7 @@ impl System<Nes> {
             false,
             (None, None),
             &mut DiscardOutput,
-            None,
+            (None, None),
         )
     }
 
@@ -591,8 +604,24 @@ impl System<Nes> {
     where
         O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
     {
+        self.run_debug_frame_with_faults(exec, horizon, workspace, steps, output, (hook, None))
+    }
+
+    /// Stoppable field execution with optional immutable debug and fault observers.
+    pub fn run_debug_frame_with_faults<O, R>(
+        &mut self,
+        exec: &mut Inspect<O>,
+        horizon: Time,
+        workspace: &mut NesFrameWorkspace<'_>,
+        steps: NesFrameSteps<R>,
+        output: &mut (impl av::FrameSink + Rewind),
+        observers: (Option<NesDebugHook<Inspect<O>>>, Option<&mut NesFaultProbe>),
+    ) -> NesFrameRun<R>
+    where
+        O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
+    {
         let from = self.cut();
-        let outcome = self.run_observed(exec, horizon, workspace, true, steps, output, hook);
+        let outcome = self.run_observed(exec, horizon, workspace, true, steps, output, observers);
         let frame_cut = match &outcome {
             RunOutcome::Reached(cut) | RunOutcome::Stopped { cut, .. } => {
                 cut.edge > from.edge && self.at_vblank_frame_cut(*cut)
@@ -628,7 +657,7 @@ impl System<Nes> {
         stop_on_frame_cut: bool,
         (line_step, frame_step): NesFrameSteps<R>,
         output: &mut (impl av::FrameSink + Rewind),
-        hook: Option<NesDebugHook<Inspect<O>>>,
+        (hook, mut faults): (Option<NesDebugHook<Inspect<O>>>, Option<&mut NesFaultProbe>),
     ) -> RunOutcome<R>
     where
         O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
@@ -665,6 +694,7 @@ impl System<Nes> {
         let table = Nes::table(exec.table);
         let entry = RunMark::take(exec);
         let output_mark = output.mark();
+        let fault_mark = faults.as_deref().map(NesFaultProbe::mark);
         let mut run = Execution::new_reference(exec, horizon, table);
         run.pass = Pass::Armed;
         run.from = from.edge;
@@ -676,7 +706,7 @@ impl System<Nes> {
             stop_on_frame_cut,
             stop_on_line,
             output,
-            hook,
+            (hook, faults.as_deref_mut()),
         );
         let cut = Time::nes(run.stop_at);
         let mut ties = Vec::new();
@@ -685,6 +715,9 @@ impl System<Nes> {
         if run.through.is_some_and(|at| at >= cut.edge) {
             entry.restore(run.exec);
             output.rewind(&output_mark);
+            if let Some((probe, mark)) = faults.as_deref_mut().zip(fault_mark.as_ref()) {
+                probe.rewind(mark);
+            }
             if let Err(err) = top_state::load(&mut self.machine, workspace.recovery) {
                 return RunOutcome::StateError(err);
             }
@@ -699,7 +732,7 @@ impl System<Nes> {
                 stop_on_frame_cut,
                 stop_on_line,
                 output,
-                hook,
+                (hook, faults.as_deref_mut()),
             );
             ties.retain(|hit| hit.at.edge < cut.edge);
         }
@@ -709,6 +742,9 @@ impl System<Nes> {
         if let Err(error) = self.equal_cut(exec, cut, workspace.equality, &mut ties, hook) {
             entry.restore(exec);
             output.rewind(&output_mark);
+            if let Some((probe, mark)) = faults.zip(fault_mark.as_ref()) {
+                probe.rewind(mark);
+            }
             return RunOutcome::StateError(
                 top_state::load(&mut self.machine, workspace.recovery)
                     .err()
@@ -752,7 +788,7 @@ impl System<Nes> {
         self.machine.begin_provisional();
         self.machine
             .sys
-            .advance_debug(&mut instant, cut.edge, false, None, &mut (), hook);
+            .advance_debug(&mut instant, cut.edge, false, None, &mut (), (hook, None));
         take_ties(&mut instant.requests, cut.edge, ties);
         mark.restore(exec);
         top_state::load(&mut self.machine, equality)

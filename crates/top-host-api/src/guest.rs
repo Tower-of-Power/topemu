@@ -4,6 +4,8 @@
 //! "Guest diagnostics"). The wording is shared by every frontend.
 //!
 //! Hardware references are listed with each diagnostic kind.
+mod nes;
+
 use alloc::{format, string::String};
 use core::fmt::Write;
 
@@ -158,6 +160,7 @@ pub fn notice(d: &GuestDiagnostic) -> GuestNotice {
         | Kind::MdTmssVdpLocked
         | Kind::MdVramCopyWithoutCd4 => return md_notice(d, &format!("${at:06X}")),
         kind if kind.is_snes() => return snes_notice(d),
+        kind if kind.is_nes() => return nes::notice(d),
         kind if kind.is_lynx() => return lynx_notice(d),
         kind if kind.is_gb() => return gb_notice(d, &|address| format!("${address:04X}")),
         _ => return a2600_notice(d, &|address| format!("${address:04X}")),
@@ -768,6 +771,9 @@ fn md_notice(d: &GuestDiagnostic, at: &str) -> GuestNotice {
 #[must_use]
 #[allow(clippy::too_many_lines)] // Single Copy-prompt formatter across all supported system families.
 pub fn prompt(d: &GuestDiagnostic, context: &PromptContext<'_>) -> String {
+    if d.kind.is_nes() {
+        return nes::prompt(d, context);
+    }
     if d.kind.is_lynx() {
         let notice = lynx_notice(d);
         let mut text = format!(

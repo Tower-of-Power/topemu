@@ -16,6 +16,7 @@ use top_bus::{
     Apply, Class, CycleKind, CycleStatus, Event, InputKind, ProbeEvent, Reservation, Size,
     SourceId,
     av::{self, AudioSink},
+    guest::GuestAccess,
 };
 use top_cart::nes::loader::LoadError;
 use top_state::{MemBlock, MemClass, MemId, Pod, StateError};
@@ -30,6 +31,7 @@ use super::{
         NES_MASTER_DMC_DMA, NES_MASTER_OAM_DMA, ScriptedDmcRequester, contiguous_controller_oe,
         sample_joy_port_no_shift,
     },
+    fault_probe::{BusAccess, NesFaultProbe},
     joy::JoyPortsState,
     nrom::{NromCart, NromLoadError},
     ppu_regs::PpuRegs,
@@ -637,7 +639,14 @@ impl NesMachine {
         stop_on_line: Option<u16>,
         output: &mut impl av::FrameSink,
     ) {
-        self.advance_debug(exec, from, stop_on_frame_cut, stop_on_line, output, None);
+        self.advance_debug(
+            exec,
+            from,
+            stop_on_frame_cut,
+            stop_on_line,
+            output,
+            (None, None),
+        );
     }
 
     /// Advance the machine along `DomainId::Nes` following ADR-0029 §4's tie order.
@@ -656,7 +665,7 @@ impl NesMachine {
         stop_on_frame_cut: bool,
         stop_on_line: Option<u16>,
         output: &mut impl av::FrameSink,
-        hook: Option<NesDebugHook<X>>,
+        (hook, mut faults): (Option<NesDebugHook<X>>, Option<&mut NesFaultProbe>),
     ) {
         let timing = self.config.profile.timing();
         let tb = self.config.profile.timebase();
@@ -721,7 +730,7 @@ impl NesMachine {
                 self.mixer.advance(at, timing, &mut PcmOutput(output));
             }
             if at == host_at {
-                self.apply_host_events(at);
+                self.apply_host_events(at, faults.as_deref_mut());
                 stems = self.apu.stems();
                 expansion = self.audio.held_sample();
                 let level = self.mixed_audio_level(stems);
@@ -730,6 +739,11 @@ impl NesMachine {
 
             // Phase 2: PPU dot edge.
             if at == ppu_at {
+                if let Some(probe) = faults.as_deref_mut()
+                    && self.ppu.state.dot == 0
+                {
+                    probe.raster(self, at);
+                }
                 let ev = if let Some(hook) = hook {
                     self.debug_dot(exec, hook, at, output, &mut debug_ppu_accesses)
                 } else {
@@ -772,15 +786,25 @@ impl NesMachine {
             // Phase 4b: CPU or DMA bus effect edge.
             if at == effect_at {
                 if let Some((req, grant, _)) = self.cpu.in_flight() {
-                    self.step_cpu_effect(exec, req, grant, at, hook, &mut debug_ppu_accesses);
+                    self.step_cpu_effect(
+                        exec,
+                        req,
+                        grant,
+                        at,
+                        (hook, faults.as_deref_mut()),
+                        &mut debug_ppu_accesses,
+                    );
                 } else if self.board.held_cycle() {
-                    self.step_dma_effect(exec, at, cpu_ticks, hook);
+                    self.step_dma_effect(exec, at, cpu_ticks, hook, faults.as_deref_mut());
                 }
             }
 
             // Phase 3 & Phase 4c: CPU cycle completion, APU/DMA/OUT tick, and next arbitration.
             if at == cpu_at {
                 self.step_cpu_boundary(exec, at, cpu_ticks, phi2_edge, hook);
+                if let Some(probe) = faults.as_deref_mut() {
+                    probe.cpu_boundary(self);
+                }
             }
             if let Some(hook) = hook {
                 let raised = NesDebugView(self).state().signals & !signals;
@@ -804,7 +828,7 @@ impl NesMachine {
             .advance(exec.stop_at, timing, &mut PcmOutput(output));
     }
 
-    fn apply_host_events(&mut self, edge: u64) {
+    fn apply_host_events(&mut self, edge: u64, mut faults: Option<&mut NesFaultProbe>) {
         while let Some(event) = self.host.pop(edge, self.config.profile) {
             match event {
                 NesHostEvent::Pad { port, buttons } => {
@@ -814,7 +838,12 @@ impl NesMachine {
                     }
                 }
                 NesHostEvent::Microphone(active) => self.joy.set_mic(active),
-                NesHostEvent::Reset => self.warm_reset(),
+                NesHostEvent::Reset => {
+                    self.warm_reset();
+                    if let Some(probe) = faults.as_deref_mut() {
+                        probe.reset_pending();
+                    }
+                }
                 NesHostEvent::Attach { port, connected } => {
                     let port = usize::from(port);
                     if self.host.connected[port] != connected {
@@ -867,11 +896,20 @@ impl NesMachine {
         req: Proposal,
         grant: u64,
         at: u64,
-        hook: Option<NesDebugHook<X>>,
+        (hook, mut faults): (Option<NesDebugHook<X>>, Option<&mut NesFaultProbe>),
         journal: &mut alloc::vec::Vec<NesDebugEvent>,
     ) {
+        if let Some(probe) = faults.as_deref_mut()
+            && let Direction::Write(value) = req.direction
+        {
+            let bus = probe.access(req.pin_address, value, GuestAccess::Write, at);
+            probe.cpu_write_before(self, bus);
+        }
         let transfer = self.execute_cpu_effect(req, at, hook.is_some().then_some(&mut *journal));
         self.board.set_flag(BOARD_FLAG_EFFECT_TAKEN, true);
+        if let Some(probe) = faults {
+            probe.cpu_effect_after(self, req, transfer.data, at);
+        }
         if let Some(hook) = hook {
             self.debug_after(
                 exec,
@@ -1171,6 +1209,7 @@ impl NesMachine {
         at: u64,
         cpu_ticks: u64,
         hook: Option<NesDebugHook<X>>,
+        faults: Option<&mut NesFaultProbe>,
     ) {
         let ppu_before = hook.map(|_| {
             let state = &self.ppu.state;
@@ -1238,6 +1277,22 @@ impl NesMachine {
         }
         self.dma.finish_cycle_oe(&mut self.joy, profile, cycle_oe);
         self.board.set_flag(BOARD_FLAG_EFFECT_TAKEN, true);
+        if let Some(probe) = faults {
+            match outcome {
+                DmaStepOutcome::OamRead { src_addr, byte } if src_addr < 0x2000 => {
+                    let bus = BusAccess::new(None, src_addr, byte, GuestAccess::Read, at);
+                    probe.wram_read(self, bus);
+                }
+                DmaStepOutcome::RepeatedRead {
+                    held_addr,
+                    dmc_active: true,
+                    ..
+                } => {
+                    probe.dmc_hold(held_addr);
+                }
+                _ => {}
+            }
+        }
 
         if X::OBSERVED {
             let (master, addr, kind, class, written, sampled) = match outcome {

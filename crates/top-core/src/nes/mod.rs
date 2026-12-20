@@ -525,6 +525,7 @@ mod board;
 mod cheats;
 mod debug;
 mod dma;
+mod fault_probe;
 mod joy;
 mod machine;
 mod nrom;
@@ -589,6 +590,7 @@ pub use dma::{
     NES_MASTER_DMC_DMA, NES_MASTER_OAM_DMA, ScriptedDmcAction, ScriptedDmcEvent,
     ScriptedDmcRequester, contiguous_controller_oe, next_dmc_addr,
 };
+pub use fault_probe::NesFaultProbe;
 pub use joy::{JoyButton, JoyPortsState};
 pub use machine::{NesMachine, NesPowerOnError, NesRasterPosition, RicohCpu};
 pub use nrom::{Mirroring, NromCart, NromLoadError, NromPrgRamPolicy};
