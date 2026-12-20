@@ -41,8 +41,8 @@ use top_host_api::OptionDef;
 use top_i18n::{LanguageSetting, LocaleId, installed, t};
 
 use super::{
-    Direction, Fit, FolderPurpose, ItemKey, LivingRoom, LivingRoomHook, LivingRoomOutput, Screen,
-    Shelf, ShelfKey, Target,
+    Direction, Fit, FolderPurpose, ItemKey, LivingRoom, LivingRoomHook, LivingRoomOutput, NavSound,
+    Screen, Shelf, ShelfKey, Target, cue, cue_select,
     paint::{Drawn, Tv, fit, float, token},
 };
 use crate::{
@@ -584,26 +584,36 @@ impl LivingRoom {
                 } else {
                     Direction::Down
                 };
-                self.focus.step(direction, &shelves);
+                let moved = self.focus.step(direction, &shelves);
+                cue(out, moved);
                 self.settings.remove = None;
                 self.sync_page(&view.pages);
             }
             (PadAction::Left | PadAction::Right, Some(row)) => {
+                out.sounds.push(NavSound::Select);
                 let step = if action == PadAction::Left { -1 } else { 1 };
                 self.change(row, step, settings, tree.as_ref(), out);
             }
             (PadAction::Confirm, Some(row)) => {
+                out.sounds.push(NavSound::Select);
                 self.activate(row, settings, tree.as_ref(), out);
             }
-            (PadAction::Right | PadAction::Confirm, None) => {
-                self.focus.set_target(first_row, &shelves);
+            (PadAction::Right, None) => {
+                let moved = self.focus.set_target(first_row, &shelves);
+                cue(out, moved);
             }
-            (PadAction::Left, None) => {}
+            (PadAction::Confirm, None) => {
+                let moved = self.focus.set_target(first_row, &shelves);
+                cue_select(out, moved);
+            }
+            (PadAction::Left, None) => out.sounds.push(NavSound::Error),
             (PadAction::Back, Some(_)) => {
+                out.sounds.push(NavSound::Back);
                 self.settings.remove = None;
                 self.focus.set_target(page_target, &shelves);
             }
             (PadAction::Back, None) => {
+                out.sounds.push(NavSound::Back);
                 self.focus.pop();
             }
             (PadAction::PrevTab | PadAction::NextTab, _) => {
@@ -615,12 +625,15 @@ impl LivingRoom {
                     )
                     && let Some(&next) = view.tabs.get(next)
                 {
+                    out.sounds.push(NavSound::Move);
                     self.settings.tabs.insert(system, next);
                     if row.is_some() {
                         // The new tab's rows: start from its first.
                         let shelves = self.settings_shelves(settings, fit);
                         self.focus.set_target(first_row, &shelves);
                     }
+                } else {
+                    out.sounds.push(NavSound::Error);
                 }
             }
             _ => return false,

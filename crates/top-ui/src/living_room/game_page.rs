@@ -3,7 +3,8 @@
 //!
 //! The page shows the game's cover, title and facts over its backdrop,
 //! then its actions: Continue (only when the host found a latest save
-//! state), Play, Favourite and Controllers. Below them, one section at a
+//! state), Play, Favourite and Controllers. While the game runs in the
+//! background, Resume replaces Continue and Play (UX-D3). Below them, one section at a
 //! time: Save states, Soundtrack, Pictures and, while this game runs in the
 //! background, Cheats. The section shown is the focused one, or the first
 //! while the actions hold the focus; the others are named beside it.
@@ -45,14 +46,17 @@ pub(super) fn shelves(
     visible: usize,
 ) -> Vec<Shelf> {
     let mut actions = Vec::with_capacity(4);
-    if library.latest_save(id).is_some() {
-        actions.push(PageAction::Continue);
+    if model.running == Some(id) {
+        // The game waits in the background (UX-D3): Resume brings it back,
+        // and nothing here starts it afresh by accident.
+        actions.push(PageAction::Resume);
+    } else {
+        if library.latest_save(id).is_some() {
+            actions.push(PageAction::Continue);
+        }
+        actions.push(PageAction::Play);
     }
-    actions.extend([
-        PageAction::Play,
-        PageAction::Favourite,
-        PageAction::Controllers,
-    ]);
+    actions.extend([PageAction::Favourite, PageAction::Controllers]);
     let mut shelves = vec![Shelf {
         key: ShelfKey::Actions,
         visible: actions.len(),
@@ -120,6 +124,7 @@ pub(super) fn play_track(library: &mut GameList, id: GameId, index: usize) {
 
 fn action_label(action: PageAction, favourite: bool) -> String {
     match action {
+        PageAction::Resume => t!("living-room-action-resume"),
         PageAction::Continue => t!("living-room-action-continue"),
         PageAction::Play => t!("living-room-action-play"),
         PageAction::Favourite if favourite => t!("living-room-action-unfavourite"),
@@ -384,7 +389,12 @@ fn draw_section(
                     }),
                 )
             }
-            ItemKey::Game(_) | ItemKey::Action(_) | ItemKey::Choice(_) => continue,
+            ItemKey::Game(_)
+            | ItemKey::Action(_)
+            | ItemKey::Choice(_)
+            | ItemKey::Quick(_)
+            | ItemKey::Player(_)
+            | ItemKey::Display(_) => continue,
         };
         let drawn = tv.target(
             Id::unique(("living room", Screen::Game(id), target)),

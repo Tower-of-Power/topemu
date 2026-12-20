@@ -118,6 +118,10 @@ pub(super) fn shelf_name(key: ShelfKey) -> String {
         ShelfKey::Cheats => t!("living-room-section-cheats"),
         ShelfKey::Actions
         | ShelfKey::Choices
+        | ShelfKey::Menu
+        | ShelfKey::Assign
+        | ShelfKey::Swap
+        | ShelfKey::Options
         | ShelfKey::Pages
         | ShelfKey::Rows
         | ShelfKey::Players
@@ -165,12 +169,14 @@ pub(super) fn fit_inside(size: Vec2, into: Rect) -> Rect {
 }
 
 /// Draws Home. Returns the pictures it wants and the card the pointer
-/// clicked.
+/// clicked. `running` says a game waits in the background, which Guide
+/// brings back (UX-D3).
 pub(super) fn draw(
     tv: &mut Tv<'_>,
     library: &mut GameList,
     focus: &TvFocus,
     shelves: &[Shelf],
+    running: bool,
 ) -> (TvPictures, Option<Target>) {
     let mut pictures = TvPictures::default();
     let focused = focus.target();
@@ -190,7 +196,7 @@ pub(super) fn draw(
             DARK.text,
             (width, 3),
         );
-        hints(tv);
+        hints(tv, running);
         return (pictures, None);
     };
     backdrop(tv, library, hero, 150);
@@ -217,17 +223,22 @@ pub(super) fn draw(
             tv.safe.width() - tv.px(2. * token::GUTTER),
         );
     }
-    hints(tv);
+    hints(tv, running);
     (pictures, clicked)
 }
 
-fn hints(tv: &mut Tv<'_>) {
-    tv.hint_bar(&[
+fn hints(tv: &mut Tv<'_>, running: bool) {
+    let mut hints = Vec::with_capacity(5);
+    if running {
+        hints.push((PadControl::Guide, t!("living-room-hint-return")));
+    }
+    hints.extend([
         (PadControl::South, t!("living-room-hint-open")),
         (PadControl::RightShoulder, t!("living-room-hint-consoles")),
         (PadControl::North, t!("living-room-hint-search")),
         (PadControl::Start, t!("living-room-hint-menu")),
     ]);
+    tv.hint_bar(&hints);
 }
 
 fn draw_hero(

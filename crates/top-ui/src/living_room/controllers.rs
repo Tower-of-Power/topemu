@@ -33,7 +33,8 @@ use egui::{Align2, Color32, Id, Rect, pos2, vec2};
 use top_i18n::t;
 
 use super::{
-    Direction, Fit, ItemKey, LivingRoom, LivingRoomOutput, Screen, Shelf, ShelfKey, Target,
+    Direction, Fit, ItemKey, LivingRoom, LivingRoomOutput, NavSound, Screen, Shelf, ShelfKey,
+    Target, cue, cue_select,
     paint::{Tv, fit, float, token},
     settings::{ROW_GAP, TvSettings, list_row, list_top},
 };
@@ -376,6 +377,7 @@ impl LivingRoom {
         if waiting || capture.testing() {
             // Every press is the answer; Guide cancels.
             if action == PadAction::QuickMenu {
+                out.sounds.push(NavSound::Back);
                 if capture.testing() {
                     capture.stop_testing();
                 } else {
@@ -388,6 +390,7 @@ impl LivingRoom {
         }
         let Some(page) = page_of(settings, system) else {
             if action == PadAction::Back {
+                out.sounds.push(NavSound::Back);
                 self.close_controllers();
             }
             return true;
@@ -406,12 +409,13 @@ impl LivingRoom {
         };
         match action {
             PadAction::Up => {
-                if !self.focus.step(Direction::Up, &shelves) && row.is_some() {
-                    self.focus.set_target(card_target(card), &shelves);
-                }
+                let moved = self.focus.step(Direction::Up, &shelves)
+                    || (row.is_some() && self.focus.set_target(card_target(card), &shelves));
+                cue(out, moved);
             }
             PadAction::Down => {
-                self.focus.step(Direction::Down, &shelves);
+                let moved = self.focus.step(Direction::Down, &shelves);
+                cue(out, moved);
             }
             PadAction::Left | PadAction::Right => {
                 if row.is_none() {
@@ -420,7 +424,8 @@ impl LivingRoom {
                     } else {
                         Direction::Right
                     };
-                    self.focus.step(direction, &shelves);
+                    let moved = self.focus.step(direction, &shelves);
+                    cue(out, moved);
                     if let Some(Target {
                         item: ItemKey::Choice(index),
                         ..
@@ -428,10 +433,13 @@ impl LivingRoom {
                     {
                         self.show_card(index);
                     }
+                } else {
+                    out.sounds.push(NavSound::Error);
                 }
             }
             PadAction::PrevTab | PadAction::NextTab => {
                 let count = page.players.len();
+                cue(out, count > 1);
                 if count > 1 {
                     let next = if action == PadAction::PrevTab {
                         (card + count - 1) % count
@@ -449,12 +457,17 @@ impl LivingRoom {
                 }
             }
             PadAction::Confirm => match row {
-                Some(row) => self.control_row(row, page, card, out),
+                Some(row) => {
+                    out.sounds.push(NavSound::Select);
+                    self.control_row(row, page, card, out);
+                }
                 None => {
-                    self.focus.set_target(FIRST_ROW, &shelves);
+                    let moved = self.focus.set_target(FIRST_ROW, &shelves);
+                    cue_select(out, moved);
                 }
             },
             PadAction::Back => {
+                out.sounds.push(NavSound::Back);
                 if row.is_some() {
                     self.focus.set_target(card_target(card), &shelves);
                 } else {

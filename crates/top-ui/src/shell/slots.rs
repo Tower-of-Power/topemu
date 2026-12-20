@@ -74,6 +74,18 @@ impl<'a> SlotThumbnail<'a> {
         let len = width.checked_mul(height)?.checked_mul(3)?;
         (len > 0 && rgb.len() == len).then_some(Self { size, rgb })
     }
+
+    /// Width and height, in pixels.
+    #[must_use]
+    pub fn size(&self) -> [usize; 2] {
+        self.size
+    }
+
+    /// The pixels, three bytes each, row by row.
+    #[must_use]
+    pub fn rgb(&self) -> &'a [u8] {
+        self.rgb
+    }
 }
 
 #[derive(Clone, Copy, Debug)]

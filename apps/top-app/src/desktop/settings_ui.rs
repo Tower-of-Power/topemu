@@ -343,6 +343,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 }
             }
             SettingsEdit::Audience(audience) => self.set_audience(audience),
+            SettingsEdit::StartInLivingRoom(enabled) => {
+                self.config.settings.start_in_living_room = enabled;
+                self.save_config();
+            }
+            SettingsEdit::LivingRoomSounds(enabled) => {
+                self.config.settings.living_room_sounds = enabled;
+                self.save_config();
+            }
             SettingsEdit::CartridgeBoard { game, choice } => {
                 if choice == AUTO_BOARD {
                     self.config.settings.game_boards.remove(&game);

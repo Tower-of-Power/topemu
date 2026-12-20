@@ -62,6 +62,30 @@ impl GameList {
         self.entries.get(&id).map(|entry| &entry.game)
     }
 
+    /// Moves whenever what Home's shelves are built from changes (UX-D5):
+    /// the living room keeps its shelves until it does.
+    #[must_use]
+    pub(crate) fn tv_revision(&self) -> u64 {
+        self.tv_revision
+    }
+
+    /// The game selected in the desktop list, if any: the living room
+    /// opens on it (UX-D5, ADR-0024 §10).
+    #[must_use]
+    pub fn selection(&self) -> Option<GameId> {
+        self.selected_game()
+    }
+
+    /// Selects a game listed under the current filters and reveals it on
+    /// its next pass, as the living room hands the selection back (UX-D5).
+    /// A game the filters hide keeps the current selection, as
+    /// [`Self::selection`] would not report it.
+    pub fn select(&mut self, id: GameId) {
+        if self.rows.contains(&id) {
+            self.focus.request(id);
+        }
+    }
+
     /// The latest save state the host found for a game of the Continue
     /// playing shelf, if it has one.
     #[must_use]

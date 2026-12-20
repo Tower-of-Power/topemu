@@ -23,6 +23,7 @@
 //!
 //! References: `docs/adr/0024-living-room.md` §3; `crates/top-ui/src/list_focus.rs`
 //! (the desktop's model, which this does not reuse).
+use super::quick_menu::{DisplayOption, QuickAction, QuickPanel};
 use crate::game_list::{GameId, System};
 use crate::shell::SlotNumber;
 
@@ -39,6 +40,12 @@ pub enum Screen {
     Recovery,
     /// The pad folder browser.
     Folders,
+    /// The quick menu over the running game, or one of its panels
+    /// (UX-D3). It sits over whatever screen launched the game.
+    Quick(QuickPanel),
+    /// The Home menu that Start opens (UX-D5): Return to game, Switch to
+    /// desktop and Quit TopEmu.
+    Menu,
     /// Settings: the pages beside the rows of the chosen one (UX-D4).
     Settings,
     /// A console's controllers: who plays on which port and with which
@@ -69,8 +76,18 @@ pub enum ShelfKey {
     Pictures,
     /// A game page's cheats.
     Cheats,
-    /// A recovery screen's or the folder browser's list.
+    /// A recovery screen's or the folder browser's list, or the quick
+    /// menu's Quit game question.
     Choices,
+    /// The quick menu's actions.
+    Menu,
+    /// The quick menu's Controllers panel: each player's "use this
+    /// controller" button.
+    Assign,
+    /// The quick menu's Controllers panel: each player's swap button.
+    Swap,
+    /// The quick menu's Display panel.
+    Options,
     /// Settings: the pages, read top to bottom.
     Pages,
     /// Settings and Controllers: the rows of the page shown.
@@ -94,6 +111,8 @@ impl ShelfKey {
 /// An action of a game page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PageAction {
+    /// Bring the game running in the background back in front.
+    Resume,
     /// Continue from the latest save state.
     Continue,
     /// Start the game afresh.
@@ -114,6 +133,12 @@ pub enum ItemKey {
     Picture(usize),
     Cheat(usize),
     Choice(usize),
+    /// A quick menu action.
+    Quick(QuickAction),
+    /// A player, by console port index (the Controllers panel).
+    Player(usize),
+    /// A Display panel option.
+    Display(DisplayOption),
 }
 
 /// What focus knows of a shelf on this pass.
@@ -294,6 +319,12 @@ impl TvFocus {
             root: FocusEntry::new(screen),
             above: Vec::new(),
         }
+    }
+
+    /// The root screen's entry: Home's, under any screen opened over it.
+    #[must_use]
+    pub fn root(&self) -> &FocusEntry {
+        &self.root
     }
 
     /// The front screen's entry.

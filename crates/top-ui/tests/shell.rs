@@ -4857,6 +4857,7 @@ fn the_palette_lists_exactly_the_commands_of_the_view() {
         A::ToggleToolbar,
         A::ToggleCheats,
         c(ShellCommand::ToggleFullscreen),
+        c(ShellCommand::EnterLivingRoom),
         A::HideInterface,
         c(ShellCommand::SetIntegerScaling(true)),
         c(ShellCommand::FindHacks(None)),

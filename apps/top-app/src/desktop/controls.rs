@@ -7,7 +7,7 @@ use top_runtime::{
     input::{self, Control, Layout},
 };
 use top_ui::{
-    Modifiers, PadControl, PadGlyphSet,
+    Modifiers, PadControl, PadDeviceId, PadGlyphSet,
     game_list::System,
     settings::{
         AssignedPad, BindingEdit, BindingTarget, Conflict, ConflictChoice, ControlsPage, HotkeyRow,
@@ -527,16 +527,26 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     /// Give controller `slot` to the player on `port`; the player who had
     /// it takes `port`'s old one. Returns the outcome to say.
     pub(super) fn assign_pad(&mut self, port: usize, slot: u8) -> String {
-        let player = player_title(port);
         let layout = self.selected_layout();
         let game = self.controls_game().map(str::to_owned);
-        let before = port_slots(&self.binding_layer(layout, game.as_deref()));
+        self.assign_pad_in(layout, game.as_deref(), port, slot)
+    }
+
+    /// [`assign_pad`](Self::assign_pad) in `layout`'s bindings for `game`
+    /// (`None`: every game).
+    fn assign_pad_in(
+        &mut self,
+        layout: Layout,
+        game: Option<&str>,
+        port: usize,
+        slot: u8,
+    ) -> String {
+        let player = player_title(port);
+        let before = port_slots(&self.binding_layer(layout, game));
         if before.get(port).copied().flatten().is_none() {
             return t!("controls-assign-no-rows", player = player);
         }
-        self.reassign_pads(layout, game.as_deref(), |slots| {
-            assign_slot(slots, port, slot)
-        });
+        self.reassign_pads(layout, game, |slots| assign_slot(slots, port, slot));
         t!(
             "controls-assign-done",
             controller = self.pad_title(slot),
@@ -548,12 +558,25 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     pub(super) fn swap_players(&mut self, a: usize, b: usize) {
         let layout = self.selected_layout();
         let game = self.controls_game().map(str::to_owned);
-        let before = port_slots(&self.binding_layer(layout, game.as_deref()));
+        let note = self.swap_players_in(layout, game.as_deref(), a, b);
+        self.say_controls_note(note);
+    }
+
+    /// [`swap_players`](Self::swap_players) in `layout`'s bindings for
+    /// `game` (`None`: every game). Returns the outcome to say.
+    fn swap_players_in(
+        &mut self,
+        layout: Layout,
+        game: Option<&str>,
+        a: usize,
+        b: usize,
+    ) -> String {
+        let before = port_slots(&self.binding_layer(layout, game));
         let both = [a, b]
             .iter()
             .all(|&port| before.get(port).copied().flatten().is_some());
-        let note = if both {
-            self.reassign_pads(layout, game.as_deref(), |slots| swap_slots(slots, a, b));
+        if both {
+            self.reassign_pads(layout, game, |slots| swap_slots(slots, a, b));
             t!(
                 "controls-swap-done",
                 first = player_title(a),
@@ -561,8 +584,79 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             )
         } else {
             t!("controls-swap-nothing")
+        }
+    }
+
+    /// The running game's input layout, and the binding layer the living
+    /// room's quick menu edits: the game's own when it keeps bindings of
+    /// its own in that layout, else every game's.
+    fn running_bindings(&self) -> Option<(Layout, Option<String>)> {
+        let key = &self.game.as_ref()?.key;
+        let layout = if crate::launch::ngcd::game_key(key) {
+            Layout::NeoGeoCd
+        } else if let Some(system) = self.game_system(key) {
+            self.options.resolve(system).1.layout
+        } else {
+            input_layout_or_default(self.game_family(key))
         };
-        self.say_controls_note(note);
+        let own = self
+            .config
+            .settings
+            .game_bindings(layout)
+            .contains_key(key)
+            .then(|| key.clone());
+        Some((layout, own))
+    }
+
+    /// The running game's players for the living room's quick menu
+    /// (UX-D3): each of the first two ports with pad or key rows, and the
+    /// controller its pad rows name.
+    pub(super) fn living_room_players(&self) -> Vec<PlayerCard> {
+        let Some((layout, game)) = self.running_bindings() else {
+            return Vec::new();
+        };
+        (0..2)
+            .filter_map(|port| {
+                let bindings = self.port_rows(layout, game.as_deref(), port);
+                if !bindings.iter().any(|binding| binding.port as usize == port) {
+                    return None;
+                }
+                let slot = port_slots(&bindings)[port];
+                Some(PlayerCard {
+                    port,
+                    slot,
+                    pad: slot.and_then(|slot| self.known_pads.get(&slot).cloned()),
+                    active: false,
+                })
+            })
+            .collect()
+    }
+
+    /// The living room's "Use this controller": the connected controller
+    /// `device` goes to the running game's player on `port`, at once.
+    pub(super) fn living_room_assign(&mut self, port: usize, device: PadDeviceId) {
+        let Some((layout, game)) = self.running_bindings() else {
+            return;
+        };
+        let Some(slot) = self
+            .known_pads
+            .values()
+            .find(|pad| pad.connected && pad.id == device)
+            .map(|pad| pad.slot)
+        else {
+            return;
+        };
+        let note = self.assign_pad_in(layout, game.as_deref(), port, slot);
+        self.diagnostic(format_args!("Living room: {note}"));
+    }
+
+    /// The living room's "Swap with …" for the running game.
+    pub(super) fn living_room_swap(&mut self, a: usize, b: usize) {
+        let Some((layout, game)) = self.running_bindings() else {
+            return;
+        };
+        let note = self.swap_players_in(layout, game.as_deref(), a, b);
+        self.diagnostic(format_args!("Living room: {note}"));
     }
 
     /// Move the players' pad rows to the controllers `plan` gives them, in

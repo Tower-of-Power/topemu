@@ -31,7 +31,8 @@ use egui::{Align2, Id, Rect, Stroke, StrokeKind, pos2, vec2};
 use top_i18n::t;
 
 use super::{
-    Direction, Fit, ItemKey, LivingRoom, LivingRoomModel, Screen, Shelf, ShelfKey, Target,
+    Direction, Fit, ItemKey, LivingRoom, LivingRoomModel, LivingRoomOutput, NavSound, Screen,
+    Shelf, ShelfKey, Target, cue,
     home::facts,
     paint::{Drawn, Tv, fit, float, token},
     settings::{ROW_GAP, list_row, list_top},
@@ -250,12 +251,14 @@ impl LivingRoom {
     }
 
     /// A pad action on Search. Returns whether Search used it.
+    #[allow(clippy::too_many_lines)] // One arm per pad action, side by side.
     pub(super) fn search_act(
         &mut self,
         action: PadAction,
         library: &GameList,
         model: &LivingRoomModel<'_>,
         fit: Fit,
+        out: &mut LivingRoomOutput,
     ) -> bool {
         let found = results(library, &self.search.query);
         let shelves = shelves(&found, fit);
@@ -270,33 +273,46 @@ impl LivingRoom {
         match action {
             PadAction::Up | PadAction::Down => {
                 let last_row = target.shelf == ShelfKey::Keys(KEY_ROWS - 1);
-                if action == PadAction::Up {
-                    self.focus.step(Direction::Up, &shelves);
-                } else if !last_row {
-                    self.focus.step(Direction::Down, &shelves);
-                }
+                let moved = if action == PadAction::Up {
+                    self.focus.step(Direction::Up, &shelves)
+                } else {
+                    !last_row && self.focus.step(Direction::Down, &shelves)
+                };
+                cue(out, moved);
             }
             PadAction::Left => {
-                if on_results {
-                    self.leave_results(&shelves);
+                let moved = if on_results {
+                    self.leave_results(&shelves)
                 } else {
-                    self.focus.step(Direction::Left, &shelves);
-                }
+                    self.focus.step(Direction::Left, &shelves)
+                };
+                cue(out, moved);
             }
             PadAction::Right => {
-                if !on_results && !self.focus.step(Direction::Right, &shelves) {
-                    self.enter_results(target, &found, &shelves);
-                }
+                let moved = !on_results
+                    && (self.focus.step(Direction::Right, &shelves)
+                        || self.enter_results(target, &found, &shelves));
+                cue(out, moved);
             }
             PadAction::Confirm => match (target.item, key_at(target)) {
-                (ItemKey::Game(id), _) => self.open_page(id, library, model, fit),
-                (_, Some(key)) => self.press_key(key, target, &found, &shelves),
-                _ => {}
+                (ItemKey::Game(id), _) => {
+                    out.sounds.push(NavSound::Select);
+                    self.open_page(id, library, model, fit);
+                }
+                (_, Some(key)) => {
+                    out.sounds.push(NavSound::Select);
+                    self.press_key(key, target, &found, &shelves);
+                }
+                _ => out.sounds.push(NavSound::Error),
             },
             PadAction::Details => {
+                out.sounds.push(NavSound::Select);
                 self.search.query.pop();
             }
-            PadAction::Search => self.type_char(' '),
+            PadAction::Search => {
+                out.sounds.push(NavSound::Select);
+                self.type_char(' ');
+            }
             PadAction::PagePrev | PadAction::PageNext => {
                 let initials: Vec<char> = found.iter().map(|id| initial(library, *id)).collect();
                 let at = match target.item {
@@ -315,9 +331,13 @@ impl LivingRoom {
                     };
                     self.focus.set_target(result, &shelves);
                     self.search.letter = initials.get(next).copied();
+                    out.sounds.push(NavSound::Move);
+                } else {
+                    out.sounds.push(NavSound::Error);
                 }
             }
             PadAction::Back => {
+                out.sounds.push(NavSound::Back);
                 if on_results {
                     self.leave_results(&shelves);
                 } else {
@@ -337,32 +357,36 @@ impl LivingRoom {
                 self.search.query.pop();
             }
             Key::Clear => self.search.query.clear(),
-            Key::Done => self.enter_results(target, found, shelves),
+            Key::Done => {
+                self.enter_results(target, found, shelves);
+            }
         }
     }
 
     /// Moves the focus to the first result shown, remembering the key.
-    fn enter_results(&mut self, from: Target, found: &[GameId], shelves: &[Shelf]) {
+    /// Returns whether it moved: false when nothing matches.
+    fn enter_results(&mut self, from: Target, found: &[GameId], shelves: &[Shelf]) -> bool {
         let start = self.focus.start(ShelfKey::Results);
         let Some(&id) = found.get(start).or_else(|| found.first()) else {
-            return;
+            return false;
         };
         self.search.key = Some(from);
         let result = Target {
             shelf: ShelfKey::Results,
             item: ItemKey::Game(id),
         };
-        self.focus.set_target(result, shelves);
+        self.focus.set_target(result, shelves)
     }
 
-    /// Returns the focus to the key it left the keyboard from.
-    fn leave_results(&mut self, shelves: &[Shelf]) {
+    /// Returns the focus to the key it left the keyboard from. Returns
+    /// whether it moved.
+    fn leave_results(&mut self, shelves: &[Shelf]) -> bool {
         let key = self
             .search
             .key
             .filter(|key| key_at(*key).is_some())
             .unwrap_or(key_target(1, COLUMNS - 1));
-        self.focus.set_target(key, shelves);
+        self.focus.set_target(key, shelves)
     }
 
     /// Draws Search. Returns the key or result the pointer clicked.

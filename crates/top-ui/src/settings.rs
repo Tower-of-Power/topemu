@@ -303,6 +303,20 @@ pub enum SettingsEdit {
     Language(top_i18n::LanguageSetting),
     /// The footer's view selector: Player or Developer (UX-A1).
     Audience(Audience),
+    /// The Library page's "Start in living room" (UX-D5).
+    StartInLivingRoom(bool),
+    /// The Library page's "Navigation sounds" for the living room (UX-D5).
+    LivingRoomSounds(bool),
+}
+
+/// The living room's preferences, shown at the end of the Library page
+/// when the shell gives them ([`SettingsWindow::set_living_room`], UX-D5).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct LivingRoomSettings {
+    /// Open the living room instead of the desktop at start.
+    pub start: bool,
+    /// Play the generated navigation sounds.
+    pub sounds: bool,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -403,6 +417,8 @@ struct OpenSettings {
     library: library::State,
     controls: controls::State,
     achievements: achievements::State,
+    /// The living room's preferences, copied from the window each pass.
+    living_room: Option<LivingRoomSettings>,
 }
 
 /// A modal in the shell's egui surface. Draw it after the screen that opened it.
@@ -414,9 +430,17 @@ pub struct SettingsWindow {
     last_global_page: Option<Page>,
     last_system_tabs: BTreeMap<System, SettingsTab>,
     last_tab: SettingsTab,
+    living_room: Option<LivingRoomSettings>,
 }
 
 impl SettingsWindow {
+    /// Shows the living room's preferences on the Library page, or hides
+    /// them with `None` (the default). The shell sets them before each
+    /// pass from its config (UX-D5).
+    pub fn set_living_room(&mut self, settings: Option<LivingRoomSettings>) {
+        self.living_room = settings;
+    }
+
     #[must_use]
     pub const fn is_open(&self) -> bool {
         self.open.is_some()
@@ -641,6 +665,7 @@ impl SettingsWindow {
             library: library::State::default(),
             controls: controls::State::default(),
             achievements: achievements::State::default(),
+            living_room: None,
         });
     }
 
@@ -664,6 +689,7 @@ impl SettingsWindow {
             }
             return Vec::new();
         };
+        open.living_room = self.living_room;
         let id = ui.make_persistent_id("settings window");
         let edits = &mut self.edits;
         let last_global_page = &mut self.last_global_page;
@@ -1087,7 +1113,12 @@ impl OpenSettings {
             self.achievements.clear_password();
         }
         match (self.page, model.library) {
-            (Page::Library, Some(folders)) => self.library.draw(ui, folders, edits),
+            (Page::Library, Some(folders)) => {
+                self.library.draw(ui, folders, edits);
+                if let Some(living_room) = self.living_room {
+                    living_room_section(ui, living_room, edits);
+                }
+            }
             (Page::Folders, _) => self.draw_folders(ui, model, edits, changes),
             (Page::Hotkeys, _) => self.draw_hotkeys(ui, model, edits),
             (Page::Audio, _) => {
@@ -2929,6 +2960,30 @@ fn video_page(ui: &mut Ui, page: &VideoPage, edits: &mut Vec<SettingsEdit>) {
     }
 }
 
+/// The living room's preferences at the end of the Library page (UX-D5):
+/// two toggles, each with its help line.
+fn living_room_section(ui: &mut Ui, settings: LivingRoomSettings, edits: &mut Vec<SettingsEdit>) {
+    design::divider(ui, space::SM);
+    ui.label(text::label(top_i18n::t!("settings-living-room-title")));
+    let mut start = settings.start;
+    let caption = top_i18n::t!("settings-living-room-start");
+    let toggle = ui.add(design::Toggle::new(&mut start, &caption));
+    focus_ring(ui, &toggle);
+    if toggle.changed() {
+        edits.push(SettingsEdit::StartInLivingRoom(start));
+    }
+    ui.label(text::help(top_i18n::t!("settings-living-room-start-help")));
+    ui.add_space(space::XS);
+    let mut sounds = settings.sounds;
+    let caption = top_i18n::t!("settings-living-room-sounds");
+    let toggle = ui.add(design::Toggle::new(&mut sounds, &caption));
+    focus_ring(ui, &toggle);
+    if toggle.changed() {
+        edits.push(SettingsEdit::LivingRoomSounds(sounds));
+    }
+    ui.label(text::help(top_i18n::t!("settings-living-room-sounds-help")));
+}
+
 /// The footer's "View: Player ▾" selector. Developer adds the debugger,
 /// frame stepping, the viewers and the developer tools to the shell.
 fn audience_selector(ui: &mut Ui, current: Audience, edits: &mut Vec<SettingsEdit>) {
@@ -2989,6 +3044,7 @@ impl<'m, 'a> GlobalTree<'m, 'a> {
                 library: library::State::default(),
                 controls: controls::State::default(),
                 achievements: achievements::State::default(),
+                living_room: None,
             },
         }
     }

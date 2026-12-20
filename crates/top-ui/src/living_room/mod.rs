@@ -28,6 +28,14 @@
 //!   each a list of answers a pad can give.
 //! * Folders: a pad folder browser over an injected [`FolderSource`]. The
 //!   living room never opens the operating system's file picker.
+//! * Quick menu: over a running game, at 10-foot size (UX-D3, `quick_menu`).
+//!   The host's session flow (UX-A4) opens it and holds the pause; it lists
+//!   Resume, the save states, Controllers, Display, Settings, Back home and
+//!   Quit game. Back home leaves the game paused behind Home, whose focus is
+//!   as the player left it; Guide on Home or a game page returns to the
+//!   game.
+//! * Menu: the Home menu Start opens over any screen (UX-D5): Return to
+//!   game while one runs, Switch to desktop, Settings and Quit TopEmu.
 //! * Settings (UX-D4): the desktop's settings tree as large lists, for the
 //!   Player audience (`settings`).
 //! * Controllers (UX-D4): a console's player cards and buttons, assigned
@@ -35,6 +43,16 @@
 //!   action and the Controls tab of a console's settings open it.
 //! * Search (UX-D4): an on-screen keyboard beside the matching games,
 //!   opened with North from Home (`search`).
+//!
+//! Home's shelves are built from the catalogue once per catalogue change
+//! ([`GameList`]'s revision) and screen width, not on every pass or press:
+//! fast movement through a library of thousands of games sorts nothing.
+//! A shelf draws only the cards on screen, and asks for the covers of
+//! those and of one neighbour each side, inside the library's budget of
+//! four texture uploads per pass.
+//!
+//! Each pass also names the navigation cues it caused ([`NavSound`]); the
+//! host plays them only when the player turned navigation sounds on.
 //!
 //! Input is semantic: [`PadAction`]s from the bridge, plus the arrow keys,
 //! Enter, Escape and Backspace. Search also takes typed text. A key event
@@ -50,7 +68,9 @@ mod focus;
 mod folder_browser;
 mod game_page;
 mod home;
+mod home_menu;
 mod paint;
+mod quick_menu;
 mod recovery;
 mod search;
 mod settings;
@@ -64,6 +84,9 @@ pub use focus::{
     scroll_into_view,
 };
 pub use folder_browser::{FolderEntry, FolderPurpose, FolderSource, NoFolders};
+pub use home_menu::MenuItem;
+pub(crate) use quick_menu::QuickGame;
+pub use quick_menu::{DisplayModel, DisplayOption, QuickAction, QuickPanel};
 pub use recovery::{FirstRunStep, Recovery};
 pub use settings::TvSettings;
 
@@ -71,8 +94,8 @@ use crate::{
     game_list::{GameId, GameList, System, TvPictures},
     layout_scale::{SafeArea, UiScale},
     motion::{Motion, MotionPreference},
-    pad::{PadAction, pad_actions, pad_glyphs},
-    settings::{SettingsChange, SettingsEdit},
+    pad::{PadAction, PadDeviceId, pad_actions, pad_glyphs},
+    settings::{PlayerCard, SettingsChange, SettingsEdit},
     shell::{ShellCommand, SlotNumber},
 };
 use folder_browser::{Browser, Row, Up};
@@ -103,6 +126,10 @@ pub struct LivingRoomModel<'a> {
     /// Whether each cheat of the running game is on, in the games
     /// database's order.
     pub cheats: &'a [bool],
+    /// The running game's players, for the quick menu's Controllers panel.
+    pub players: &'a [PlayerCard],
+    /// The display options the quick menu changes while the game plays.
+    pub display: DisplayModel<'a>,
     /// The settings and controls the Settings and Controllers screens
     /// show. The host fills it while [`LivingRoom::settings_shown`].
     pub settings: Option<&'a TvSettings<'a>>,
@@ -117,6 +144,8 @@ impl Default for LivingRoomModel<'_> {
             launching: None,
             running: None,
             cheats: &[],
+            players: &[],
+            display: DisplayModel::default(),
             settings: None,
         }
     }
@@ -125,7 +154,8 @@ impl Default for LivingRoomModel<'_> {
 /// A request a [`ShellCommand`] cannot carry.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LivingRoomHook {
-    /// Start: open the Home menu.
+    /// Start opened the Home menu (UX-D5). The living room draws it; the
+    /// host needs to do nothing.
     Menu,
     /// Settings · Display: the interface scale, in percent.
     SetUiScale(u16),
@@ -154,6 +184,27 @@ pub enum LivingRoomHook {
     FirstRunDone,
     /// A recovery screen closed without another answer.
     RecoveryClosed,
+    /// Give a player of the running game the controller that pressed
+    /// "Use this controller".
+    AssignPad { port: usize, device: PadDeviceId },
+    /// Exchange the controllers of two players of the running game.
+    SwapPlayers(usize, usize),
+    /// Step the running game's shader preset forward or back.
+    CycleShader { forward: bool },
+}
+
+/// A navigation cue (UX-D5, ADR-0024 §10). The host plays a generated
+/// tone for each only when the player turned navigation sounds on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum NavSound {
+    /// The focus moved.
+    Move,
+    /// An item was chosen, or a screen opened.
+    Select,
+    /// A screen closed.
+    Back,
+    /// Nothing happened: the end of a shelf, or Back on Home.
+    Error,
 }
 
 /// What one living-room pass asks of the host.
@@ -161,6 +212,8 @@ pub enum LivingRoomHook {
 pub struct LivingRoomOutput {
     pub commands: Vec<ShellCommand>,
     pub hooks: Vec<LivingRoomHook>,
+    /// The navigation cues of this pass, in order.
+    pub sounds: Vec<NavSound>,
     /// Settings: schema option changes, as the settings window returns
     /// them. The host applies them live.
     pub changes: Vec<SettingsChange>,
@@ -232,6 +285,13 @@ struct Fit {
 /// items.
 const SCROLL_RATE: f32 = 0.25;
 
+/// Home's shelves as last built, with what they were built from.
+struct HomeShelves {
+    revision: u64,
+    cards: usize,
+    shelves: Vec<Shelf>,
+}
+
 /// The living room's state across passes.
 pub struct LivingRoom {
     focus: TvFocus,
@@ -245,10 +305,19 @@ pub struct LivingRoom {
     clicked: Option<(Screen, Target)>,
     /// The right stick's unspent scroll, in items.
     scroll: f32,
+    /// The slot the quick menu last asked to save, while the host says the
+    /// save waits.
+    queued: Option<SlotNumber>,
     settings: settings::State,
     controllers: controllers::State,
     search: search::State,
     report: LayoutReport,
+    /// A game to focus on Home once it is in front (`focus_game`).
+    pending_game: Option<GameId>,
+    /// Home's shelves, kept until the catalogue or the width changes.
+    home_cache: Option<HomeShelves>,
+    /// How many times Home's shelves were built.
+    home_builds: u64,
 }
 
 impl Default for LivingRoom {
@@ -261,10 +330,14 @@ impl Default for LivingRoom {
             slot_textures: HashMap::new(),
             clicked: None,
             scroll: 0.,
+            queued: None,
             settings: settings::State::default(),
             controllers: controllers::State::default(),
             search: search::State::default(),
             report: LayoutReport::default(),
+            pending_game: None,
+            home_cache: None,
+            home_builds: 0,
         }
     }
 }
@@ -310,6 +383,45 @@ impl LivingRoom {
         self.slot_textures.clear();
     }
 
+    /// Focuses `game`'s tile once Home is in front: on its console's
+    /// shelf, else on the first shelf that lists it (UX-D5). Entering the
+    /// living room keeps the desktop's selection this way.
+    pub fn focus_game(&mut self, game: GameId) {
+        self.pending_game = Some(game);
+    }
+
+    /// The game the living room is on: the one about to be focused, else
+    /// the open game page's, else the focused Home tile's. Switching to
+    /// the desktop selects it there (UX-D5).
+    #[must_use]
+    pub fn selected_game(&self) -> Option<GameId> {
+        if let Some(game) = self.pending_game {
+            return Some(game);
+        }
+        self.focus
+            .screens()
+            .iter()
+            .rev()
+            .find_map(|screen| match screen {
+                Screen::Game(id) | Screen::Viewer(id) => Some(*id),
+                _ => None,
+            })
+            .or(match self.focus.root().target {
+                Some(Target {
+                    item: ItemKey::Game(id),
+                    ..
+                }) => Some(id),
+                _ => None,
+            })
+    }
+
+    /// How many times Home's shelves were built from the catalogue. They
+    /// are kept between catalogue changes, so moving never rebuilds them.
+    #[must_use]
+    pub fn home_builds(&self) -> u64 {
+        self.home_builds
+    }
+
     /// Returns to Home, closing every screen above it.
     pub fn go_home(&mut self) {
         self.recovery = None;
@@ -346,13 +458,15 @@ impl LivingRoom {
         }
     }
 
-    /// Draws one pass within the root UI of a `UiBridge::run` pass.
+    /// Draws one pass within the root UI of a `UiBridge::run` pass. A
+    /// quick menu left open is put away: the library is in front.
     pub fn show(
         &mut self,
         ui: &mut Ui,
         library: &mut GameList,
         model: &LivingRoomModel<'_>,
     ) -> LivingRoomOutput {
+        self.close_quick_menu();
         let ctx = ui.ctx().clone();
         library.tv_begin(&ctx);
         let mut tv = Tv::new(ui, model.scale, model.safe, model.motion, pad_glyphs(&ctx));
@@ -376,6 +490,12 @@ impl LivingRoom {
             results: search::fit_results(&tv),
         };
         self.close_missing(library);
+        if self.focus.screen() == Screen::Home
+            && let Some(game) = self.pending_game.take()
+        {
+            let shelves = self.shelves(library, model, fit);
+            self.focus_on(game, &shelves);
+        }
         let mut out = LivingRoomOutput::default();
         let mut actions = Vec::new();
         if let Some((screen, target)) = self.clicked.take()
@@ -410,7 +530,13 @@ impl LivingRoom {
             library.tv_request_soundtrack(id);
         }
         let (pictures, clicked) = match screen {
-            Screen::Home => home::draw(&mut tv, library, &self.focus, &shelves),
+            Screen::Home => home::draw(
+                &mut tv,
+                library,
+                &self.focus,
+                &shelves,
+                model.running.is_some(),
+            ),
             Screen::Game(id) => {
                 let page = game_page::Page {
                     id,
@@ -422,6 +548,14 @@ impl LivingRoom {
             }
             Screen::Viewer(id) => game_page::viewer(&mut tv, library, &self.focus, id),
             Screen::Recovery | Screen::Folders => self.draw_list(&mut tv, &shelves),
+            Screen::Quick(_) => (TvPictures::default(), None),
+            Screen::Menu => {
+                let items = MenuItem::all(model.running.is_some());
+                (
+                    TvPictures::default(),
+                    home_menu::draw(&mut tv, &self.focus, &items),
+                )
+            }
             Screen::Settings => (
                 TvPictures::default(),
                 self.draw_settings(&mut tv, model.settings, &shelves),
@@ -444,6 +578,39 @@ impl LivingRoom {
         // pass; the living room has already moved it.
         ctx.memory_mut(|memory| memory.move_focus(egui::FocusDirection::None));
         out
+    }
+
+    /// Focuses `game` on Home: its console's shelf first.
+    fn focus_on(&mut self, game: GameId, shelves: &[Shelf]) {
+        let item = ItemKey::Game(game);
+        let shelf = shelves
+            .iter()
+            .filter(|shelf| shelf.items.contains(&item))
+            .min_by_key(|shelf| !shelf.key.is_system())
+            .map(|shelf| shelf.key);
+        if let Some(shelf) = shelf {
+            self.focus.set_target(Target { shelf, item }, shelves);
+        }
+    }
+
+    /// Home's shelves, built again only when the catalogue or the number
+    /// of cards across changed since the last build.
+    fn home_shelves(&mut self, library: &GameList, cards: usize) -> Vec<Shelf> {
+        let revision = library.tv_revision();
+        if let Some(cache) = &self.home_cache
+            && cache.revision == revision
+            && cache.cards == cards
+        {
+            return cache.shelves.clone();
+        }
+        let shelves = home::shelves(library, cards);
+        self.home_builds += 1;
+        self.home_cache = Some(HomeShelves {
+            revision,
+            cards,
+            shelves: shelves.clone(),
+        });
+        shelves
     }
 
     /// Closes the pages of games that left the library (`focus` rule 4 for
@@ -495,9 +662,9 @@ impl LivingRoom {
         )
     }
 
-    fn shelves(&self, library: &GameList, model: &LivingRoomModel<'_>, fit: Fit) -> Vec<Shelf> {
+    fn shelves(&mut self, library: &GameList, model: &LivingRoomModel<'_>, fit: Fit) -> Vec<Shelf> {
         match self.focus.screen() {
-            Screen::Home => home::shelves(library, fit.cards),
+            Screen::Home => self.home_shelves(library, fit.cards),
             Screen::Game(id) => game_page::shelves(library, model, id, fit.cards),
             Screen::Viewer(id) => vec![Shelf {
                 key: ShelfKey::Pictures,
@@ -515,6 +682,10 @@ impl LivingRoom {
                 vec![recovery::shelf(count, fit.rows)]
             }
             Screen::Folders => vec![recovery::shelf(self.browser.rows().len(), fit.rows)],
+            Screen::Quick(_) => Vec::new(),
+            Screen::Menu => vec![home_menu::shelf(
+                MenuItem::all(model.running.is_some()).len(),
+            )],
             Screen::Settings => self.settings_shelves(model.settings, fit),
             Screen::Controllers(system) => self.controllers_shelves(system, model.settings, fit),
             Screen::Search => self.search_shelves(library, fit),
@@ -534,7 +705,7 @@ impl LivingRoom {
             Screen::Controllers(system) => {
                 self.controllers_act(action, system, model.settings, fit, out)
             }
-            Screen::Search => self.search_act(action, library, model, fit),
+            Screen::Search => self.search_act(action, library, model, fit, out),
             _ => false,
         };
         if handled {
@@ -544,35 +715,56 @@ impl LivingRoom {
         self.focus.validate(&shelves);
         let screen = self.focus.screen();
         match action {
-            PadAction::Up => {
-                self.focus.step(Direction::Up, &shelves);
+            PadAction::Up | PadAction::Down | PadAction::Left | PadAction::Right => {
+                let direction = match action {
+                    PadAction::Up => Direction::Up,
+                    PadAction::Down => Direction::Down,
+                    PadAction::Left => Direction::Left,
+                    _ => Direction::Right,
+                };
+                let moved = self.focus.step(direction, &shelves);
+                cue(out, moved);
             }
-            PadAction::Down => {
-                self.focus.step(Direction::Down, &shelves);
+            PadAction::Confirm => {
+                cue_select(out, self.focus.target().is_some());
+                self.confirm(library, model, fit, out);
             }
-            PadAction::Left => {
-                self.focus.step(Direction::Left, &shelves);
-            }
-            PadAction::Right => {
-                self.focus.step(Direction::Right, &shelves);
-            }
-            PadAction::Confirm => self.confirm(library, model, fit, out),
             PadAction::Details => {
                 if screen == Screen::Home {
+                    cue_select(out, self.focus.target().is_some());
                     self.confirm(library, model, fit, out);
                 }
             }
-            PadAction::Back => self.back(library, model, fit, out),
+            PadAction::Back => {
+                let closes = screen != Screen::Home || self.focus.depth() > 0;
+                out.sounds.push(if closes {
+                    NavSound::Back
+                } else {
+                    NavSound::Error
+                });
+                self.back(library, model, fit, out);
+            }
             PadAction::Search => {
                 if screen == Screen::Home {
+                    out.sounds.push(NavSound::Select);
                     self.open_search();
                 }
             }
-            PadAction::Menu => out.hooks.push(LivingRoomHook::Menu),
+            PadAction::Menu => {
+                if screen == Screen::Menu {
+                    self.focus.pop();
+                    out.sounds.push(NavSound::Back);
+                } else {
+                    self.focus.push(Screen::Menu);
+                    out.hooks.push(LivingRoomHook::Menu);
+                    out.sounds.push(NavSound::Select);
+                }
+            }
             PadAction::PrevTab | PadAction::NextTab => {
                 if screen == Screen::Home {
                     let forward = action == PadAction::NextTab;
-                    self.focus.jump(forward, &shelves, ShelfKey::is_system);
+                    let moved = self.focus.jump(forward, &shelves, ShelfKey::is_system);
+                    cue(out, moved);
                 }
             }
             PadAction::PagePrev | PadAction::PageNext => {
@@ -589,11 +781,14 @@ impl LivingRoom {
                     (false, true) => Direction::Right,
                     (false, false) => Direction::Left,
                 };
+                let mut moved = false;
                 for _ in 0..shelf.visible.max(1) {
                     if !self.focus.step(direction, &shelves) {
                         break;
                     }
+                    moved = true;
                 }
+                cue(out, moved);
             }
             PadAction::Scroll(x, y) => {
                 let vertical = self
@@ -608,7 +803,15 @@ impl LivingRoom {
                     self.focus.scroll(&shelves, whole(steps));
                 }
             }
-            PadAction::QuickMenu | PadAction::QuickMenuHold => {}
+            // Guide over the library returns to the game running behind
+            // it (ADR-0024 §6.1).
+            PadAction::QuickMenu => {
+                if model.running.is_some() {
+                    out.sounds.push(NavSound::Select);
+                    out.commands.push(ShellCommand::ReturnToGame);
+                }
+            }
+            PadAction::QuickMenuHold => {}
         }
     }
 
@@ -625,6 +828,7 @@ impl LivingRoom {
         match (self.focus.screen(), target.item) {
             (Screen::Home, ItemKey::Game(id)) => self.open_page(id, library, model, fit),
             (Screen::Game(game), ItemKey::Action(action)) => match action {
+                PageAction::Resume => out.commands.push(ShellCommand::ReturnToGame),
                 PageAction::Continue => {
                     out.commands
                         .push(ShellCommand::ResumeFromState { game, slot: None });
@@ -669,6 +873,15 @@ impl LivingRoom {
             }
             (Screen::Recovery, ItemKey::Choice(index)) => self.answer(index, out),
             (Screen::Folders, ItemKey::Choice(index)) => self.browse(index, out),
+            (Screen::Menu, ItemKey::Choice(index)) => {
+                if let Some(item) = MenuItem::all(model.running.is_some()).get(index) {
+                    self.focus.pop();
+                    match item.command() {
+                        Some(command) => out.commands.push(command),
+                        None => self.open_settings(),
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -717,6 +930,8 @@ impl LivingRoom {
             },
             Screen::Game(_)
             | Screen::Viewer(_)
+            | Screen::Menu
+            | Screen::Quick(_)
             | Screen::Settings
             | Screen::Controllers(_)
             | Screen::Search => {
@@ -725,12 +940,15 @@ impl LivingRoom {
         }
     }
 
-    /// Opens a game's page with its first action focused: Continue when
-    /// the game has a latest save state, else Play.
+    /// Opens a game's page with its first action focused: Resume when the
+    /// game runs behind the living room, Continue when it has a latest
+    /// save state, else Play.
     fn open_page(&mut self, id: GameId, library: &GameList, model: &LivingRoomModel<'_>, fit: Fit) {
         self.focus.push(Screen::Game(id));
         let shelves = self.shelves(library, model, fit);
-        let first = if library.latest_save(id).is_some() {
+        let first = if model.running == Some(id) {
+            PageAction::Resume
+        } else if library.latest_save(id).is_some() {
             PageAction::Continue
         } else {
             PageAction::Play
@@ -838,6 +1056,24 @@ impl LivingRoom {
         }
         self.focus.push(screen);
     }
+}
+
+/// A move's cue: Move when the focus moved, Error at an end.
+fn cue(out: &mut LivingRoomOutput, moved: bool) {
+    out.sounds.push(if moved {
+        NavSound::Move
+    } else {
+        NavSound::Error
+    });
+}
+
+/// A choice's cue: Select when something is focused, Error otherwise.
+fn cue_select(out: &mut LivingRoomOutput, focused: bool) {
+    out.sounds.push(if focused {
+        NavSound::Select
+    } else {
+        NavSound::Error
+    });
 }
 
 /// This pass's actions, the pad's then the keyboard's, and, while

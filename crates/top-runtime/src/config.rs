@@ -5,6 +5,8 @@
 mod async_tests;
 mod games;
 mod layout;
+#[cfg(test)]
+mod living_room_tests;
 
 use crate::{
     input::{
@@ -115,6 +117,7 @@ impl std::fmt::Debug for RetroAchievementsConfig {
     }
 }
 
+#[allow(clippy::struct_excessive_bools)] // Independent user preferences.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct Config {
     #[serde(default = "current_version")]
@@ -143,6 +146,15 @@ pub struct Config {
     /// stores the text and never interprets it (ADR-0023).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub language: String,
+    /// Open the living room instead of the desktop at start (UX-D5,
+    /// ADR-0024 §10). Only the desktop host reads it. Omitted while off,
+    /// so configs written before it stay byte-identical.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub start_in_living_room: bool,
+    /// Play the living room's generated navigation sounds (UX-D5). Off by
+    /// default and omitted while off.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub living_room_sounds: bool,
     #[serde(default = "default_bindings")]
     pub bindings: Vec<Binding>,
     #[serde(default = "default_sms_bindings")]
@@ -213,6 +225,8 @@ impl Default for Config {
             audio_latency_ms: 0,
             vsync: true,
             language: String::new(),
+            start_in_living_room: false,
+            living_room_sounds: false,
             bindings: default_bindings(),
             sms_bindings: default_sms_bindings(),
             ngcd_bindings: default_ngcd_bindings(),

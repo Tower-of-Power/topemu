@@ -15,8 +15,8 @@ use top_ui::{
     game_list::{CartridgeDetails, Game, GameId, System},
     layout_scale::{MIN_BODY, MIN_TARGET, SafeArea, UiScale},
     living_room::{
-        ItemKey, LivingRoomHook, LivingRoomModel, LivingRoomOutput, PageAction, Screen, ShelfKey,
-        Target, TvSettings,
+        ItemKey, LivingRoomHook, LivingRoomModel, LivingRoomOutput, MenuItem, NavSound, PageAction,
+        Screen, ShelfKey, Target, TvSettings,
     },
     motion::MotionPreference,
     settings::{
@@ -303,6 +303,7 @@ impl Room {
             all.hooks.extend(out.hooks);
             all.changes.extend(out.changes);
             all.edits.extend(out.edits);
+            all.sounds.extend(out.sounds);
         }
         all
     }
@@ -419,6 +420,35 @@ fn open_controllers(room: &mut Room) {
     // The host fills the controls for the console on the next pass.
     room.pass(&[]);
     assert_eq!(room.target(), at(ShelfKey::Players, 0));
+}
+
+#[test]
+fn the_home_menu_opens_settings() {
+    assert_eq!(
+        MenuItem::all(false),
+        [
+            MenuItem::SwitchToDesktop,
+            MenuItem::Settings,
+            MenuItem::Quit
+        ]
+    );
+    assert_eq!(MenuItem::Settings.command(), None);
+    let mut room = Room::new();
+    room.pass(&[]);
+    room.press(&[PadAction::Menu]);
+    assert_eq!(room.screen(), Screen::Menu);
+    let out = room.press(&[PadAction::Down]);
+    assert_eq!(out.sounds, [NavSound::Move]);
+    assert_eq!(room.target(), at(ShelfKey::Choices, 1), "Settings second");
+    let out = room.press(&[PadAction::Confirm]);
+    assert!(out.commands.is_empty(), "{:?}", out.commands);
+    assert_eq!(out.sounds, [NavSound::Select]);
+    assert_eq!(room.screen(), Screen::Settings);
+    let out = room.press(&[PadAction::Down]);
+    assert_eq!(out.sounds, [NavSound::Move]);
+    let out = room.press(&[PadAction::Back]);
+    assert_eq!(out.sounds, [NavSound::Back]);
+    assert_eq!(room.screen(), Screen::Home, "Back closes Settings");
 }
 
 #[test]
