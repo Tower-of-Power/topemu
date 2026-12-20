@@ -68,6 +68,9 @@ pub enum WorkspaceCommand {
     /// Pocket BIOS system-call log.
     NgpBios(bool),
     ClearNgpBios,
+    /// Game Boy / Game Boy Color 456 × 154 event viewer and PPU mode timeline (`#828`).
+    GbEvents(bool),
+    ClearGbEvents,
     /// Configure opt-in Game Boy homebrew debug console hooks (`ld b,b` / `ld d,d`).
     GbConsole(super::GbConsoleConfig),
 }
@@ -130,6 +133,8 @@ impl WorkspaceCommand {
             Self::ClearNeoEvents => probe.clear_neo_events(),
             Self::A2600Events(on) => probe.set_a2600_events(on),
             Self::ClearA2600Events => probe.clear_a2600_events(),
+            Self::GbEvents(on) => probe.set_gb_events(on),
+            Self::ClearGbEvents => probe.clear_gb_events(),
             Self::A2600Faults(on) => probe.set_a2600_faults(on),
             Self::ClearA2600Faults => probe.clear_a2600_faults(),
             Self::GbFaults(on) => probe.set_gb_faults(on),

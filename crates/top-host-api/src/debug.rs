@@ -13,6 +13,7 @@ mod a2600_events;
 mod a2600_render;
 mod audio;
 mod gb_apu;
+mod gb_events;
 mod gb_ppu;
 mod lspc;
 mod memory_search;
@@ -29,6 +30,7 @@ pub use a2600_events::*;
 pub use a2600_render::*;
 pub use audio::*;
 pub use gb_apu::*;
+pub use gb_events::*;
 pub use gb_ppu::*;
 pub use lspc::*;
 pub use memory_search::*;
@@ -2121,6 +2123,33 @@ pub trait Probe {
     /// Returns `Unsupported` on other probes, `Refused` in integrity mode or
     /// `Unavailable` when capture is disabled.
     fn clear_a2600_events(&mut self) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    /// Whether this probe supports the Game Boy / Game Boy Color 456 × 154
+    /// event viewer and per-line PPU mode timeline (`#828`), and whether
+    /// capture is enabled.
+    fn gb_events_tracking(&self) -> Option<bool> {
+        None
+    }
+    /// Enable or disable the opt-in Game Boy event and Mode-3 timeline capture.
+    /// Disabling releases retained history and restores zero-overhead execution.
+    /// # Errors
+    /// Returns `Unsupported` on other probes or `Refused` when detached or in integrity mode.
+    fn set_gb_events(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    /// Owned snapshot of the retained Game Boy event frames and per-line PPU mode timelines.
+    /// # Errors
+    /// Returns `Unsupported` on other probes, `Refused` when detached or in integrity mode,
+    /// or `Unavailable` when capture is disabled.
+    fn gb_events_view(&self) -> Result<GbEventsView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    /// Clear captured Game Boy event frames and bump the capture epoch without disabling.
+    /// # Errors
+    /// Returns `Unsupported` on other probes, `Refused` when detached or in integrity mode,
+    /// or `Unavailable` when capture is disabled.
+    fn clear_gb_events(&mut self) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
     }
     /// Whether this probe supports the Atari 2600 guest-fault detectors and whether
