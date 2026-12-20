@@ -359,6 +359,13 @@ impl System<Lynx> {
         self.machine.sys.bus.cart.payload()
     }
 
+    /// BLL load address and immutable program bytes, before guest DRAM writes.
+    #[must_use]
+    pub fn lynx_bll_program(&self) -> Option<(u16, &[u8])> {
+        let program = self.machine.sys.bus.bll.as_ref()?;
+        Some((program.load_addr, &program.payload))
+    }
+
     /// Byte offsets into [`Self::lynx_cart_rom_bytes`] for each cartridge bank
     /// (`Bank0`, `Bank0A`, `Bank1`, `Bank1A`).
     #[must_use]
