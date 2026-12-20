@@ -3,6 +3,7 @@
 mod a2600;
 mod beam;
 mod faults;
+mod gb_ppu;
 mod inspection;
 mod neo_bus;
 mod neo_events;
@@ -58,6 +59,8 @@ pub(super) enum Panel {
     Render,
     /// The Neo Geo Pocket graphics chip, peripherals, sound and flash.
     Hardware,
+    /// Game Boy PPU memory and registers.
+    GbPpu,
     /// The Neo Geo Pocket BIOS system-call log.
     Bios,
 }
@@ -91,6 +94,7 @@ pub(super) enum Data {
     GenericProfile(Option<Box<top_host_api::ProfilerView>>, ProfileSymbols),
     A2600Profile(Option<Box<top_host_api::A2600ProfilerView>>),
     NgpProfile(Option<Box<top_host_api::NgpProfilerView>>),
+    GbPpu(Result<Box<top_host_api::GbPpuView>, DebugError>),
     NgpHardware(Result<Box<top_host_api::NgpHardwareView>, DebugError>),
     NgpBios {
         on: bool,
@@ -169,6 +173,9 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
         || probe.ngp_profiler_enabled().is_some()
     {
         panels.push(Panel::Profile);
+    }
+    if probe.gb_ppu_supported() {
+        panels.push(Panel::GbPpu);
     }
     if probe.ngp_hardware() {
         panels.push(Panel::Hardware);
@@ -301,6 +308,7 @@ impl Request {
                 Data::A2600Profile(probe.a2600_profiler_view().ok().map(Box::new))
             }
             Panel::Profile => Data::Profile(probe.md_profiler_view().ok().map(Box::new)),
+            Panel::GbPpu => Data::GbPpu(probe.gb_ppu_view().map(Box::new)),
             Panel::Hardware => Data::NgpHardware(probe.ngp_view().map(Box::new)),
             Panel::Bios => {
                 let on = probe.ngp_bios_log_tracking()?;
@@ -386,6 +394,7 @@ pub(super) struct Tools {
     render: render::Render,
     hot_pcs: bool,
     hardware_page: ngp::Page,
+    gb_ppu: gb_ppu::Viewer,
     k2ge: crate::k2ge::Viewer,
     mix: top_host_api::NgpMixControl,
     search: search::Search,
@@ -411,6 +420,7 @@ fn preset_layout(preset: DebuggerPreset, offered: &[Panel]) -> (Panel, Option<ng
         DebuggerPreset::Graphics => &[
             (Panel::Raster, None),
             (Panel::Lspc, None),
+            (Panel::GbPpu, None),
             (Panel::Hardware, Some(ngp::Page::Graphics)),
             (Panel::Render, None),
             (Panel::Objects, None),
@@ -533,6 +543,7 @@ impl Tools {
                 (Panel::Audio, "Audio"),
                 (Panel::Profile, "Profiler"),
                 (Panel::Hardware, "Hardware"),
+                (Panel::GbPpu, "PPU"),
                 (Panel::Bios, "BIOS calls"),
                 (Panel::Gdb, "GDB"),
             ] {
@@ -622,6 +633,15 @@ impl Tools {
                     profile::show_ngp(ui, probe, cpu, view, &mut self.hot_pcs);
                 }
                 cmd
+            }
+            (Panel::GbPpu, Data::GbPpu(view)) => {
+                match view {
+                    Ok(view) => self.gb_ppu.show(ui, view),
+                    Err(_) => {
+                        ui.label("The PPU viewers are unavailable at this cut.");
+                    }
+                }
+                None
             }
             (Panel::Hardware, Data::NgpHardware(view)) => {
                 if let Ok(view) = view {
