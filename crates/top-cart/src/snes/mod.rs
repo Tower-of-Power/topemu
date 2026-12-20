@@ -384,6 +384,15 @@
 //!   DSP revisions requires role evidence. Removing its data role fails
 //!   before construction. Bare `.bs` and `.st` require the named host.
 
+mod resolve;
+pub use resolve::{
+    BANK_64K, BLOCK_32K, BoardProfile, BoardTier, COPIER_HEADER_LEN, CopierHeaderKind,
+    ExplicitLayout, HashBoardEntry, HeaderLocation, Interleave, InternalHeader,
+    LayoutCandidateDiagnostic, MAX_EXHIROM, MAX_PLAIN_ROM, ManifestBoard, NormalizedLayout,
+    SlotMediaRole, SnesResolveError, SramKind, deinterleave, inspect_copier_prefix,
+    normalize_layout, resolve_board, resolve_header_fallback, score_headers, slot_media_role,
+};
+
 /// Plain cartridge wiring resolved before construction of the SNES board.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Mapper {

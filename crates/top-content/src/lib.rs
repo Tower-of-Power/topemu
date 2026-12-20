@@ -18,6 +18,7 @@ mod identify;
 pub mod mmi;
 pub mod neogeo;
 pub mod patch;
+pub mod snes;
 
 pub use archive::{
     ArchiveError, ArchiveFormat, ArchiveScan, CartridgeKind, MAX_ARCHIVE_ENTRIES,

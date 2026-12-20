@@ -135,8 +135,17 @@ mod observe;
 mod persistence;
 mod rewind;
 mod sms;
+mod snes;
 mod state;
 pub use sms::{SmsSession, SmsStaging};
+pub use snes::{
+    SNES_BOARD_KEY, SNES_IPL_KEY, SNES_JOYPAD, SNES_MULTITAP, SNES_PORT2_KEY, SNES_RUN_AHEAD_KEY,
+    SnesBoot, SnesBootError, SnesCheatError, SnesFirmwareClass, SnesInputEvent, SnesMovie,
+    SnesMovieEntry, SnesMovieError, SnesNetplayError, SnesNetplayInput, SnesNetplayMismatch,
+    SnesNetplayOutcome, SnesNetplayPolicy, SnesNetplaySession, SnesPeerIdentity, SnesPort2Input,
+    SnesReplayIdentity, SnesResyncReason, SnesSaveKey, SnesSession, snes_option_schema,
+    snes_pad_from_host_buttons,
+};
 pub use top_core::cartridge::sms::{
     BatterySave as SmsBatterySave, BoardChoice as SmsBoardChoice,
     PayloadIdentity as SmsPayloadIdentity, SaveKey as SmsSaveKey,

@@ -92,6 +92,7 @@ const ACH_CATEGORY_UNOFFICIAL: u8 = 1 << 1;
 const fn console_memory_len(console: AchievementConsole) -> usize {
     match console {
         AchievementConsole::MegaDrive => 0x02_0000,
+        AchievementConsole::Snes => 0x0A_0800,
         AchievementConsole::SegaCd => 0x0B_0000,
         AchievementConsole::Sega32x => 0x06_0000,
         AchievementConsole::MasterSystem | AchievementConsole::GameGear => 0x00_A000,

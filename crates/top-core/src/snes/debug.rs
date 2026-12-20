@@ -620,6 +620,54 @@ impl System<Snes> {
         self.debug_epoch = self.debug_epoch.wrapping_add(1);
         true
     }
+
+    /// Inspect the live standard controller state on port `0` or `1`.
+    #[must_use]
+    pub fn snes_pad_state(&self, port: usize) -> Option<Option<u16>> {
+        self.machine.sys.state.io.pad.get(port).copied()
+    }
+
+    /// Attach or detach the Port-2 Super Multitap (4 sub-ports, Players 2–5).
+    pub fn snes_set_multitap(&mut self, enabled: bool) {
+        self.machine.sys.state.io.multitap = enabled;
+        self.debug_epoch = self.debug_epoch.wrapping_add(1);
+    }
+
+    /// Whether the Port-2 Super Multitap is currently attached.
+    #[must_use]
+    pub const fn snes_multitap_enabled(&self) -> bool {
+        self.machine.sys.state.io.multitap
+    }
+
+    /// Set the live data on one of the four Port-2 Super Multitap sub-ports
+    /// (`0..4` for Players 2–5). `None` disconnects that sub-port.
+    #[must_use]
+    pub fn snes_multitap_pad(&mut self, subport: usize, buttons: Option<u16>) -> bool {
+        let Some(pad) = self.machine.sys.state.io.tap_pad.get_mut(subport) else {
+            return false;
+        };
+        *pad = buttons;
+        self.debug_epoch = self.debug_epoch.wrapping_add(1);
+        true
+    }
+
+    /// Inspect the live state of one Port-2 Super Multitap sub-port (`0..4`).
+    #[must_use]
+    pub fn snes_multitap_pad_state(&self, subport: usize) -> Option<Option<u16>> {
+        self.machine.sys.state.io.tap_pad.get(subport).copied()
+    }
+
+    /// Install session-side ROM cheat patches (Game Genie) on the cartridge
+    /// read path. Never serialized into savestates.
+    pub fn snes_set_cheats(&mut self, patches: top_cheats::Patches) {
+        self.machine.sys.cart.cheats = patches;
+    }
+
+    /// Currently installed session-side cartridge ROM cheat patches.
+    #[must_use]
+    pub fn snes_cheats(&self) -> &top_cheats::Patches {
+        &self.machine.sys.cart.cheats
+    }
 }
 
 /// Convert a physical S-CPU beat to the host's logical access event. A DMA
