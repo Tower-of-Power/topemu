@@ -5,6 +5,7 @@ use top_core::{
     observe::{self, Detail, ObservationFact, RasterPosition},
 };
 
+use super::nes::{NesExpressionContext, NesOperand};
 use super::snes::{SnesCpu, SnesSpace};
 use top_core::snes::Snes;
 
@@ -71,6 +72,7 @@ pub enum Context<'a> {
         system: &'a System<Md>,
         cpu: Cpu,
     },
+    Nes(NesExpressionContext<'a>),
     SnesStop {
         system: &'a System<Snes>,
         cpu: SnesCpu,
@@ -173,7 +175,7 @@ impl Context<'_> {
 
     pub(super) fn byte(&self, space: Cpu, addr: u32) -> Result<u8, Unavailable> {
         match self {
-            Self::SnesStop { .. } => Err(Unavailable::WrongCpu),
+            Self::SnesStop { .. } | Self::Nes(_) => Err(Unavailable::WrongCpu),
             Self::Stop { system, .. } => system
                 .debug_storage_byte(master(space), addr)
                 .map_err(Unavailable::Storage),
@@ -223,7 +225,7 @@ impl Context<'_> {
                 }
                 reg.read(operands.registers.ok_or(Unavailable::NotCaptured)?)
             }
-            Self::SnesStop { .. } => Err(Unavailable::WrongCpu),
+            Self::SnesStop { .. } | Self::Nes(_) => Err(Unavailable::WrongCpu),
             Self::Stop { system, cpu } => {
                 if let Register::Vdp(n) = reg {
                     return Ok(system.debug_vdp().registers[usize::from(n)].into());
@@ -245,6 +247,27 @@ impl Context<'_> {
         }
     }
 
+    pub(super) fn nes_operand(&self, operand: NesOperand) -> Result<i64, Unavailable> {
+        let Self::Nes(ctx) = self else {
+            return Err(Unavailable::WrongCpu);
+        };
+        operand.read(*ctx).ok_or(Unavailable::NotCaptured)
+    }
+
+    pub(super) fn nes_byte(
+        &self,
+        space: top_core::nes::NesMemory,
+        address: u32,
+    ) -> Result<u8, Unavailable> {
+        let Self::Nes(ctx) = self else {
+            return Err(Unavailable::WrongCpu);
+        };
+        let offset = usize::try_from(address).map_err(|_| Unavailable::NotCaptured)?;
+        ctx.view
+            .peek(space, offset)
+            .ok_or(Unavailable::Storage(top_core::PeekError::Unmapped))
+    }
+
     pub(super) fn field(&self, key: Field) -> Option<i64> {
         let (fact, field, operands) = match self {
             Self::Event {
@@ -252,6 +275,7 @@ impl Context<'_> {
                 field,
                 operands,
             } => (*fact, *field, operands),
+            Self::Nes(_) => return None,
             Self::SnesStop { system, cpu } => {
                 return match key {
                     Field::Cpu | Field::Source => Some(match cpu {

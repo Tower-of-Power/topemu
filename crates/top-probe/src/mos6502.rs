@@ -97,6 +97,18 @@ pub struct Row<'a> {
     pub documented: bool,
 }
 
+impl Row<'_> {
+    /// Format the instruction with a leading asterisk on undocumented encodings.
+    #[must_use]
+    pub fn marked_text(&self) -> String {
+        if self.documented {
+            self.text.clone()
+        } else {
+            format!("*{}", self.text)
+        }
+    }
+}
+
 /// The opcode index, row by row (`top-6502` §3). The suffix after the three-letter
 /// mnemonic selects the mode: none implied, `A` accumulator, `#` immediate,
 /// `r` relative, `z`/`zx`/`zy` zero page, `a`/`ax`/`ay` absolute, `i` `(zp,X)`,
@@ -376,5 +388,29 @@ mod tests {
         }
         // 151 documented opcodes, the rest are undocumented.
         assert_eq!(undocumented, 256 - 151);
+    }
+}
+
+#[cfg(test)]
+mod ricoh_tests {
+    use super::*;
+
+    #[test]
+    fn marks_nmos_aliases_without_changing_shared_text() {
+        let nop = decode(0xc000, &[0xea]).unwrap();
+        let alias = decode(0xc000, &[0x1a]).unwrap();
+        let compound = decode(0xc000, &[0x07, 0x10]).unwrap();
+        assert_eq!(nop.marked_text(), "NOP");
+        assert_eq!(alias.text, "NOP");
+        assert_eq!(alias.marked_text(), "*NOP");
+        assert_eq!(compound.marked_text(), "*SLO $10");
+        assert_eq!(
+            decode(0xc000, &[0xe9, 1]).unwrap().marked_text(),
+            "SBC #$01"
+        );
+        assert_eq!(
+            decode(0xc000, &[0xeb, 1]).unwrap().marked_text(),
+            "*SBC #$01"
+        );
     }
 }

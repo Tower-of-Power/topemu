@@ -24,7 +24,7 @@ pub struct NesPeerIdentity {
 
 pub(super) struct States {
     recovery: Slot<NesMachine>,
-    at_ceiling: Slot<NesMachine>,
+    pub(super) at_ceiling: Slot<NesMachine>,
     scratch: Scratch<NesMachine>,
     hash: HashCache,
     file: Option<NesFileTools>,
@@ -199,6 +199,9 @@ impl NesSession {
     }
 
     fn restored(&mut self) {
+        if let Some(debug) = &mut self.debugger {
+            debug.timeline_change();
+        }
         self.prefix.clear();
         self.retained.clear();
         self.invalidate_prediction();

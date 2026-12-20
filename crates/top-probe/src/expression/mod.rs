@@ -4,6 +4,7 @@
 mod context;
 pub mod gb;
 pub mod lynx;
+pub mod nes;
 mod parser;
 mod register;
 mod snes;
@@ -13,8 +14,10 @@ mod tests;
 use crate::{listing::Cpu, symbols::Symbols};
 use alloc::vec::Vec;
 pub use context::{CapturedAddress, CapturedStorage, Context, CpuRegisters, EventOperands};
+use nes::NesOperand;
 pub use snes::SnesCpu;
 use snes::SnesSpace;
+use top_core::nes::NesMemory;
 
 /// A Z80 register name of the condition language, for a debugger facet that evaluates
 /// conditions against its own machine state instead of an MD observation.
@@ -48,6 +51,7 @@ pub enum Selector {
     Cpu(Cpu),
     Device,
     Snes(SnesCpu),
+    Nes,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -96,6 +100,7 @@ enum Op {
     Field(context::Field),
     Register(register::Register),
     SnesRegister(SnesCpu, &'static str),
+    NesOperand(NesOperand),
     Unary(Unary, u8),
     Binary(Binary, u8, u8),
     Peek {
@@ -110,6 +115,7 @@ enum Op {
 enum PeekSpace {
     Md(Cpu),
     Snes(SnesSpace),
+    Nes(NesMemory),
 }
 
 impl PeekSpace {
@@ -117,6 +123,7 @@ impl PeekSpace {
         match self {
             Self::Md(cpu) => cpu.mask(),
             Self::Snes(space) => space.mask(),
+            Self::Nes(_) => u32::MAX,
         }
     }
 }
@@ -240,6 +247,7 @@ impl Expression {
                 .ok_or_else(|| error(Unavailable::NotCaptured)),
             Op::Register(reg) => ctx.register(reg).map_err(error),
             Op::SnesRegister(source, name) => ctx.snes_register(source, name).map_err(error),
+            Op::NesOperand(operand) => ctx.nes_operand(operand).map_err(error),
             Op::Unary(op, inner) => Ok(op.apply(child(inner)?)),
             Op::Binary(op, lhs, rhs) => {
                 let left = child(lhs)?;
@@ -270,6 +278,7 @@ impl Expression {
                     let byte = match space {
                         PeekSpace::Md(cpu) => ctx.byte(cpu, address),
                         PeekSpace::Snes(space) => ctx.snes_byte(space, address),
+                        PeekSpace::Nes(space) => ctx.nes_byte(space, address),
                     }
                     .map_err(error)?;
                     let shift = if little { i } else { width - 1 - i };

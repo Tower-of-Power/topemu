@@ -522,6 +522,7 @@
 
 mod apu_stub;
 mod board;
+mod debug;
 mod dma;
 mod joy;
 mod machine;
@@ -567,6 +568,10 @@ pub use top_ppu::{
 
 pub use apu_stub::ApuFrameState;
 pub use board::NesBoard;
+pub use debug::{
+    NesDebugEvent, NesDebugHook, NesDebugState, NesDebugView, NesEditError, NesMemory,
+    NesMemoryChange,
+};
 pub use dma::{
     DmaArbiter, DmaState, DmaStepOutcome, DmcRequestKind, DmcTransfer, NES_MASTER_CPU,
     NES_MASTER_DMC_DMA, NES_MASTER_OAM_DMA, ScriptedDmcAction, ScriptedDmcEvent,
@@ -582,6 +587,7 @@ pub use state::{
     Core1Snapshot, Core1SnapshotError, NesBootMedia, NesContinuation, NesFileTools, NesHostEvent,
     NesHostEventError,
 };
+pub use top_6502::{AccessKind as NesCpuAccess, Registers as NesCpuRegisters};
 
 /// Native NES / Famicom / Dendy family marker for [`crate::System`].
 pub struct Nes;

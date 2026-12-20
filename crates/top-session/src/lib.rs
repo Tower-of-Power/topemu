@@ -88,7 +88,7 @@ mod mdcd;
 pub mod mld;
 pub use mld::MldSession;
 pub mod nes;
-pub use nes::NesSession;
+pub use nes::{NesBreak, NesMemory, NesSession, NesStep, NesStop};
 mod neogeo;
 pub mod neogeo_persist;
 mod neogeo_saves;
