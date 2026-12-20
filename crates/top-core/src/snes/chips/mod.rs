@@ -1,4 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
-//! SNES cartridge enhancement chip implementations.
+//! Attached SNES cartridge devices.
 
-pub mod nec_dsp;
+pub(super) mod nec_dsp;
+pub(super) mod sa1;
+pub(super) mod superfx;
+
+#[cfg(test)]
+mod superfx_tests;

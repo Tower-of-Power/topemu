@@ -13,11 +13,11 @@
 
 pub mod board;
 pub mod cart;
-pub mod chips;
 pub mod sys;
 
 mod apu;
 mod audio;
+mod chips;
 mod debug;
 mod dma;
 mod fault_probe;
@@ -31,6 +31,7 @@ mod state;
 mod video;
 
 pub mod witness;
+pub use chips::sa1::Sa1Cycle;
 pub use dma::DmaChannel;
 pub use fault_probe::{FaultCell, FaultEvent, FaultProbe};
 
@@ -68,6 +69,7 @@ pub use top_cart::snes::{
     NecRoleExpectation, NecRoleKind, PAIR_DSP1, PAIR_DSP1B, PAIR_DSP2, PAIR_DSP3, PAIR_DSP4,
     PAIR_ST010, PAIR_ST011, VerifiedNecFirmware, resolve_nec_revision,
 };
+pub use top_gsu::GsuScalars;
 pub use top_sdsp::SampleStems;
 pub use top_spc700::{
     Cycle as SpcCycle, CycleRole as SpcCycleRole, Halt as SpcHalt, Registers as SpcRegisters,

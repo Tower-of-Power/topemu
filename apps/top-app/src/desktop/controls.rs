@@ -201,11 +201,10 @@ pub(super) fn input_layout_or_default(family: Option<top_content::Family>) -> La
 
 const fn input_layout(family: top_content::Family) -> Layout {
     match family {
-        top_content::Family::S32x
-        | top_content::Family::MegaDrive
-        | top_content::Family::GameBoy
-        | top_content::Family::GameBoyColor
-        | top_content::Family::Lynx => Layout::MegaDrive,
+        top_content::Family::S32x | top_content::Family::MegaDrive | top_content::Family::Lynx => {
+            Layout::MegaDrive
+        }
+        top_content::Family::GameBoy | top_content::Family::GameBoyColor => Layout::GameBoy,
         top_content::Family::MasterSystem
         | top_content::Family::Sg1000
         | top_content::Family::Sc3000 => Layout::MasterSystem,
@@ -216,10 +215,16 @@ const fn input_layout(family: top_content::Family) -> Layout {
         top_content::Family::NeoGeoPocket | top_content::Family::NeoGeoPocketColor => {
             Layout::NeoGeoPocket
         }
+        top_content::Family::Snes => Layout::Snes,
     }
 }
 
 impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
+    /// Logical host gamepad slot currently bound to player 1 (used for rumble).
+    pub(super) fn port_zero_pad_slot(&self) -> u8 {
+        port_slots(&self.live_bindings())[0].unwrap_or(0)
+    }
+
     /// A pad drives the window with no game, and whenever the UI owns the
     /// input: a dialog or the settings over the game, an open menu, the
     /// slot picker or a focused text field (Q97).
@@ -907,6 +912,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 .filter(|option| top_session::SMS_PORT_KEYS.contains(&option.key.as_str()))
                 .cloned()
                 .collect()
+            } else if layout == Layout::Snes {
+                top_session::snes_option_schema()
+                    .1
+                    .into_iter()
+                    .filter(|option| option.key == top_session::SNES_PORT2_KEY)
+                    .collect()
             } else {
                 Vec::new()
             },
@@ -1372,6 +1383,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 }
                 top_content::Family::MasterSystem => &top_session::SMS_PORT_KEYS[..],
                 top_content::Family::Atari2600 => &top_session::A2600_PORT_KEYS[..],
+                top_content::Family::Snes => &[top_session::SNES_PORT2_KEY],
                 _ => &[],
             };
             for &key in keys {
@@ -1383,7 +1395,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     .is_some_and(|opts| opts.contains_key(key))
                 {
                     let default = match layout {
-                        Layout::MasterSystem => "pad",
+                        Layout::MasterSystem | Layout::Snes => "pad",
                         Layout::Atari2600 => "joystick",
                         _ => "3",
                     };
@@ -1421,13 +1433,16 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         } else {
             let config = &mut self.config.settings;
             let mut changed = config.game_bindings_mut(layout).remove(game).is_some();
-            if matches!(layout, Layout::MasterSystem | Layout::Atari2600)
-                && let Some(options) = config.game_options.get_mut(game)
+            if matches!(
+                layout,
+                Layout::MasterSystem | Layout::Atari2600 | Layout::Snes
+            ) && let Some(options) = config.game_options.get_mut(game)
             {
-                let keys = if layout == Layout::MasterSystem {
-                    &top_session::SMS_PORT_KEYS
-                } else {
-                    &top_session::A2600_PORT_KEYS
+                let keys: &[&str] = match layout {
+                    Layout::MasterSystem => &top_session::SMS_PORT_KEYS,
+                    Layout::Atari2600 => &top_session::A2600_PORT_KEYS,
+                    Layout::Snes => &[top_session::SNES_PORT2_KEY],
+                    _ => &[],
                 };
                 for key in keys {
                     changed |= options.remove(*key).is_some();

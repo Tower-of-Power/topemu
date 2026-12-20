@@ -16,7 +16,7 @@ use top_runtime::{
 use top_session::{MdSettings, SmsBios, SmsBoard, TMSS_KEY};
 use top_ui::settings::{AlternativeBoot, BiosEdit, BiosPage, BiosRow};
 
-use crate::launch::{a2600, neogeo, ngcd, ngp};
+use crate::launch::{a2600, gb, neogeo, ngcd, ngp};
 
 pub(crate) const FOLDER: &str = "folder";
 const OPEN_BOOT: &str = "Built-in open boot ROM";
@@ -103,6 +103,39 @@ pub(crate) fn sms_firmware(
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         result => result.map(Some),
     }
+}
+
+/// Resolve and read the verified 64-byte SNES stock S-SMP IPL dump when
+/// present in the BIOS folder or chosen explicitly in Settings → BIOS.
+pub(crate) fn snes_stock_ipl(
+    config: &Config,
+    default_folder: Option<&Path>,
+) -> io::Result<Option<[u8; 64]>> {
+    if let Some(selected) = path(config, Slot::SnesIpl.key()) {
+        let bytes = Slot::SnesIpl.read(selected)?;
+        let ipl = <[u8; 64]>::try_from(bytes).map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "SNES stock S-SMP IPL ROM must be exactly 64 bytes.",
+            )
+        })?;
+        return Ok(Some(ipl));
+    }
+    let Some(dir) = path(config, FOLDER).or(default_folder) else {
+        return Ok(None);
+    };
+    let folder = Folder::scan(dir).unwrap_or_default();
+    let Some(found) = folder.resolve(Slot::SnesIpl, None, None) else {
+        return Ok(None);
+    };
+    let bytes = Slot::SnesIpl.read(&found)?;
+    let ipl = <[u8; 64]>::try_from(bytes).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "SNES stock S-SMP IPL ROM must be exactly 64 bytes.",
+        )
+    })?;
+    Ok(Some(ipl))
 }
 
 /// Firmware for one launch. Both the preflight and the runtime use these paths.
@@ -203,6 +236,7 @@ enum Picker {
     Ngcd(ngcd::Slot),
     Pac(PacSlot),
     Supercharger,
+    GameBoy(top_content::firmware::gb::Role),
     Pocket(top_content::firmware::ngp::Role),
     NeoGeo(top_content::firmware::neogeo::Role),
 }
@@ -211,6 +245,7 @@ type Choice = (Picker, io::Result<Option<PathBuf>>);
 
 struct NgcdStatus {
     options: [Option<String>; 3],
+    save_dir: PathBuf,
     status: ngcd::ProfileStatus,
 }
 
@@ -243,17 +278,27 @@ impl Settings {
         self.page = snapshot(config, &self.default_folder);
     }
 
-    pub fn ngcd_status(&mut self, config: &Config, game: &str) -> &ngcd::ProfileStatus {
+    pub fn invalidate_ngcd_status(&mut self) {
+        self.ngcd_status = None;
+    }
+
+    pub fn ngcd_status(
+        &mut self,
+        config: &Config,
+        game: &str,
+        save_dir: &Path,
+    ) -> &ngcd::ProfileStatus {
         let options = ngcd::profile_options(config, game);
         if self
             .ngcd_status
             .as_ref()
-            .is_none_or(|status| status.options != options)
+            .is_none_or(|status| status.options != options || status.save_dir != save_dir)
         {
             let directory = path(config, FOLDER).unwrap_or(&self.default_folder);
             self.ngcd_status = Some(NgcdStatus {
                 options,
-                status: ngcd::profile_status(config, game, directory),
+                save_dir: save_dir.to_path_buf(),
+                status: ngcd::profile_status(config, game, directory, save_dir),
             });
         }
         &self
@@ -287,10 +332,15 @@ impl Settings {
                     .or_else(|| ngcd::Slot::from_key(key).map(Picker::Ngcd))
                     .or_else(|| PacSlot::from_key(key).map(Picker::Pac))
                     .or_else(|| (key == a2600::BIOS_KEY).then_some(Picker::Supercharger))
+                    .or_else(|| gb::bios_role(key).map(Picker::GameBoy))
                     .or_else(|| ngp::bios_role(key).map(Picker::Pocket))
                     .or_else(|| neogeo::bios_role(key).map(Picker::NeoGeo));
             }
             BiosEdit::DirectBoot(key) => self.store(config, key, Some(false.into()))?,
+            BiosEdit::UseOpenGb(key) => {
+                let choice = toml::Table::from_iter([("open".into(), true.into())]);
+                self.store(config, key, Some(choice.into()))?;
+            }
             BiosEdit::UseFolder(key) => self.store(config, key, None)?,
             BiosEdit::ChooseCandidate(key, path) => {
                 if let Some(slot) = slot(key) {
@@ -318,6 +368,7 @@ impl Settings {
             | Picker::Ngcd(_)
             | Picker::Pac(_)
             | Picker::Supercharger
+            | Picker::GameBoy(_)
             | Picker::Pocket(_)
             | Picker::NeoGeo(_) => {
                 choose_firmware(window, finished)?;
@@ -344,6 +395,7 @@ impl Settings {
             Picker::Ngcd(slot) => slot.key(),
             Picker::Pac(slot) => slot.key(),
             Picker::Supercharger => a2600::BIOS_KEY,
+            Picker::GameBoy(role) => role.id(),
             Picker::Pocket(role) => ngp::bios_key(role),
             Picker::NeoGeo(role) => neogeo::bios_key(role),
         };
@@ -356,6 +408,7 @@ impl Settings {
             Picker::Ngcd(slot) => slot.inspect(path).map(|_| ()),
             Picker::Pac(slot) => top_runtime::firmware::sega_pac_bios(path, slot.0).map(|_| ()),
             Picker::Supercharger => a2600::inspect_bios(path),
+            Picker::GameBoy(role) => gb::inspect_bios(role, path),
             Picker::Pocket(role) => ngp::inspect_bios(role, path),
             Picker::NeoGeo(role) => neogeo::inspect_bios(role, path),
         };
@@ -389,6 +442,7 @@ impl Settings {
             config.settings.bios = previous;
         } else if key == FOLDER
             || key == a2600::BIOS_KEY
+            || gb::bios_role(key).is_some()
             || ngp::bios_role(key).is_some()
             || neogeo::bios_role(key).is_some()
             || ngcd::Slot::from_key(key).is_some()
@@ -534,16 +588,30 @@ pub(crate) fn bios_row_belongs_to(system: top_ui::game_list::System, key: &str) 
         .iter()
         .any(|board| board.bios_filename() == Some(key)),
         System::GameGear => SmsBoard::GameGear3155378Ntsc.bios_filename() == Some(key),
-        System::Sc3000
-        | System::Sg1000
-        | System::GameBoy
-        | System::GameBoyColor
-        | System::All
-        | System::Unidentified => false,
+        System::Sc3000 | System::Sg1000 | System::All | System::Unidentified => false,
+        System::GameBoy => matches!(
+            gb::bios_role(key),
+            Some(
+                top_content::firmware::gb::Role::Dmg
+                    | top_content::firmware::gb::Role::Mgb
+                    | top_content::firmware::gb::Role::Dmg0
+                    | top_content::firmware::gb::Role::Sgb
+                    | top_content::firmware::gb::Role::Sgb2
+            )
+        ),
+        System::GameBoyColor => matches!(
+            gb::bios_role(key),
+            Some(
+                top_content::firmware::gb::Role::Cgb
+                    | top_content::firmware::gb::Role::Agb
+                    | top_content::firmware::gb::Role::Cgb0
+            )
+        ),
         System::NeoGeo => neogeo::bios_role(key).is_some(),
         System::NeoGeoCd => ngcd::Slot::from_key(key).is_some(),
         System::Atari2600 => key == a2600::BIOS_KEY,
         System::Lynx => key == Slot::LynxBoot.key(),
+        System::Snes => key == Slot::SnesIpl.key(),
         System::NeoGeoPocket => ngp::bios_role(key) == Some(top_content::firmware::ngp::Role::Ngp),
         System::NeoGeoPocketColor => {
             ngp::bios_role(key) == Some(top_content::firmware::ngp::Role::Ngpc)
@@ -597,6 +665,10 @@ pub(crate) fn slot_label(slot: Slot) -> (&'static str, &'static str) {
             "Atari Lynx boot ROM",
             "Required for stock Atari Lynx cartridges.",
         ),
+        Slot::SnesIpl => (
+            "SNES stock S-SMP IPL ROM",
+            "Optional 64-byte Sony S-SMP IPL dump (snes-smp-ipl). Built-in open IPL is used by default; Stock IPL is required for Hardcore, Ranked, and Verify.",
+        ),
     }
 }
 
@@ -628,6 +700,7 @@ fn snapshot(config: &Config, default_folder: &Path) -> BiosPage {
     page.rows
         .extend(ngcd::Inventory::scan(directory).rows(config));
     page.rows.push(a2600::bios_row(config, directory));
+    page.rows.extend(gb::bios_rows(config, directory));
     page.rows.extend(ngp::bios_rows(config, directory));
     page.rows.extend(neogeo::bios_rows(config, directory));
     page
@@ -707,6 +780,8 @@ fn page_with_sms_rows(
             if inspected.is_none() {
                 if slot == Slot::Tmss && dump.is_none() {
                     row.status = OPEN_BOOT.into();
+                } else if slot == Slot::SnesIpl && dump.is_none() {
+                    row.status = "Built-in open IPL (default) · Stock IPL absent".into();
                 } else if dump.is_none() && !row.candidates.is_empty() {
                     row.status = if folder
                         .candidates(slot)

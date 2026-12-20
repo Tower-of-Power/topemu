@@ -5,7 +5,8 @@ use sha2::{Digest as _, Sha256};
 
 use top_arm::armv3::{Arm60, Arm60State};
 use top_clio::{self, ClioState};
-use top_madam::{self, MadamState};
+use top_dspp::{self, DsppState};
+use top_madam::{self, AUDIO_INTER_BURST_B_TICKS, MadamState};
 use top_state::{
     Form, MemBlock, Pod, Put, Scratch, StateError, Stateful,
     file::{
@@ -16,6 +17,7 @@ use top_state::{
 use top_time::{TdoStandard, TdoTimebase, Time};
 
 use super::{
+    audio::{AUDIO_CHUNK, AUDIO_VERSION, TdoAudioState},
     bus::TdoBoardState,
     config::{ROM_LEN, TdoConfig, TdoFirmware},
     machine::{BEHAVIOUR_EPOCH, POLICY, Tdo, TdoMachine},
@@ -40,10 +42,11 @@ const BOARD_PATH: [u8; 4] = [0, 0, 0, 0];
 const ARM_PATH: [u8; 4] = [1, 0, 0, 0];
 const MADAM_PATH: [u8; 4] = [2, 0, 0, 0];
 const CLIO_PATH: [u8; 4] = [3, 0, 0, 0];
-// Path [4, 0, 0, 0] is reserved for DSPP (#665).
+const DSPP_PATH: [u8; 4] = [4, 0, 0, 0];
 const XBUS_PATH: [u8; 4] = [5, 0, 0, 0];
 const DRIVE_PATH: [u8; 4] = [5, 1, 0, 0];
 const PBUS_PATH: [u8; 4] = [6, 0, 0, 0];
+const AUDIO_PATH: [u8; 4] = [7, 0, 0, 0];
 const MAX_CPU_B_TICKS: u64 = 4 * (0x1F + 2);
 
 /// Construction-bound machine identity parameters for `TdoMachine`.
@@ -158,8 +161,8 @@ impl TdoParameters {
     }
 }
 
-/// Complete scalar snapshot of a [`TdoMachine`], covering all seven
-/// ADR-0026 chunks (`TDOB`, `ARM6`, `MADA`, `CLIO`, `TXBS`, `TDRV`, `TPBS`).
+/// Complete scalar snapshot of a [`TdoMachine`], covering all nine
+/// ADR-0026 chunks (`TDOB`, `ARM6`, `MADA`, `CLIO`, `DSPP`, `TXBS`, `TDRV`, `TPBS`, `TAUD`).
 ///
 /// Deliberately does NOT implement `Default` (ADR-0007 C6).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
@@ -179,6 +182,12 @@ pub struct TdoScalars {
     /// Control-port link and joypad latches.
     #[id(7)]
     pub pbus: TdoPbusState,
+    /// Embedded DSPP state, memories, FIFOs, and DAC latches.
+    #[id(8)]
+    pub dspp: DsppState,
+    /// Exact `147/160` 48 kHz audio resampler and audio-clock frontiers.
+    #[id(9)]
+    pub audio: TdoAudioState,
 }
 
 impl TdoMachine {
@@ -192,6 +201,8 @@ impl TdoMachine {
             xbus: *self.bus.xbus.state(),
             drive: *self.bus.drive.state(),
             pbus: self.bus.pbus,
+            dspp: *self.bus.dspp.state(),
+            audio: self.bus.audio,
         }
     }
 }
@@ -213,6 +224,8 @@ impl Stateful for TdoMachine {
     fn load_scalars(&mut self, src: &TdoScalars) {
         self.bus.board = src.board;
         self.bus.pbus = src.pbus;
+        self.bus.audio = src.audio;
+        self.bus.pcm.sync_index(src.audio.output_index);
         self.arm.load_scalars(&src.arm);
         self.bus
             .madam
@@ -222,6 +235,10 @@ impl Stateful for TdoMachine {
             .clio
             .load_state(src.clio)
             .expect("validated CLIO state");
+        self.bus
+            .dspp
+            .load_state(&src.dspp)
+            .expect("validated DSPP state");
         self.bus
             .xbus
             .load_state(src.xbus)
@@ -237,9 +254,11 @@ impl Stateful for TdoMachine {
         describe::<Arm60State>(w, ARM_PATH, ARM_CHUNK, ARM_VERSION);
         describe::<MadamState>(w, MADAM_PATH, top_madam::CHUNK, top_madam::VERSION);
         describe::<ClioState>(w, CLIO_PATH, top_clio::CHUNK, top_clio::VERSION);
+        describe::<DsppState>(w, DSPP_PATH, top_dspp::CHUNK, top_dspp::VERSION);
         describe::<XbusFabricState>(w, XBUS_PATH, XBUS_CHUNK, XBUS_VERSION);
         describe::<MeiDriveState>(w, DRIVE_PATH, DRIVE_CHUNK, DRIVE_VERSION);
         describe::<TdoPbusState>(w, PBUS_PATH, PBUS_CHUNK, PBUS_VERSION);
+        describe::<TdoAudioState>(w, AUDIO_PATH, AUDIO_CHUNK, AUDIO_VERSION);
     }
 
     fn scalar_instances<F: FnMut([u8; 4], [u8; 4], u64)>(s: &TdoScalars, mut f: F) {
@@ -247,9 +266,11 @@ impl Stateful for TdoMachine {
         hash(&mut f, ARM_PATH, ARM_CHUNK, &s.arm);
         hash(&mut f, MADAM_PATH, top_madam::CHUNK, &s.madam);
         hash(&mut f, CLIO_PATH, top_clio::CHUNK, &s.clio);
+        hash(&mut f, DSPP_PATH, top_dspp::CHUNK, &s.dspp);
         hash(&mut f, XBUS_PATH, XBUS_CHUNK, &s.xbus);
         hash(&mut f, DRIVE_PATH, DRIVE_CHUNK, &s.drive);
         hash(&mut f, PBUS_PATH, PBUS_CHUNK, &s.pbus);
+        hash(&mut f, AUDIO_PATH, AUDIO_CHUNK, &s.audio);
     }
 
     fn validate(s: &TdoScalars, config: &TdoParameters) -> Result<(), StateError> {
@@ -257,16 +278,17 @@ impl Stateful for TdoMachine {
         Arm60::validate(&s.arm, &Self::arm_config())?;
         s.madam.validate()?;
         s.clio.validate()?;
+        s.dspp.validate()?;
         s.xbus.validate()?;
         s.drive
             .validate_with_disc(config.has_disc, config.disc_lead_out)?;
-        s.pbus.validate()?;
-        let grant = s.madam.pbus_effect();
+        s.pbus
+            .validate(TdoTimebase::new(config.config.profile.standard()))?;
+        s.audio.validate()?;
+        let grant = s.madam.active_dma_effect();
         if (s.pbus.frame_open() && !s.madam.pbus_requested())
-            || (grant.is_some()
-                && (s.board.in_flight_active
-                    || s.board.arm_swap_locked
-                    || s.pbus.next_edge().is_some()))
+            || (s.madam.pbus_effect().is_some() && s.pbus.next_edge().is_some())
+            || (grant.is_some() && (s.board.in_flight_active || s.board.arm_swap_locked))
             || (s.board.arm_retry_at.is_some() && s.board.arm_retry_at != grant)
             || ((s.board.in_flight_active || s.board.arm_swap_locked)
                 && s.board.arm_swap_locked != matches!(s.board.in_flight_kind, 6 | 7))
@@ -287,28 +309,32 @@ impl Stateful for TdoMachine {
         }
         let (_, bus_period) = config.config.multiplier.arm_bus_periods(timebase);
         let dma_duration = 2 * u64::from(bus_period);
-        if s.madam.pbus_effect().is_some_and(|effect| {
+        let gap_duration = AUDIO_INTER_BURST_B_TICKS.saturating_mul(u64::from(bus_period));
+        if s.madam.active_dma_effect().is_some_and(|effect| {
             effect < cut.edge
                 || effect - cut.edge > dma_duration
                 || effect
                     .checked_sub(dma_duration)
                     .is_none_or(|grant| grant < s.board.in_flight_end)
-        }) || s.board.in_flight_end
-            > cut
-                .edge
-                .saturating_add(MAX_CPU_B_TICKS * u64::from(bus_period))
+        }) || s.madam.audio_gap_until() > cut.edge.saturating_add(gap_duration)
+            || s.board.in_flight_end
+                > cut
+                    .edge
+                    .saturating_add(MAX_CPU_B_TICKS * u64::from(bus_period))
         {
             return Err(StateError::InvalidScalar);
         }
         s.board.validate_cut(cut.edge)?;
-        s.pbus.validate_cut(cut.edge, u64::from(timebase.dspp()))
+        s.pbus.validate_cut(cut.edge, u64::from(timebase.dspp()))?;
+        s.audio.validate_cut(cut.edge, timebase)
     }
 
     fn blocks<F: FnMut(&MemBlock)>(&self, mut f: F) {
-        // Strictly ascending (path, key): ([0,0,0,0], 16..=18), ([5,1,0,0], 1).
+        // Strictly ascending (path, key): ([0,0,0,0], 16..=18), ([2,0,0,0], 1), ([5,1,0,0], 1).
         f(&self.bus.dram);
         f(&self.bus.vram);
         f(&self.bus.nvram);
+        f(&self.bus.sam);
         f(&self.bus.drive_buf);
     }
 
@@ -316,6 +342,7 @@ impl Stateful for TdoMachine {
         f(&mut self.bus.dram);
         f(&mut self.bus.vram);
         f(&mut self.bus.nvram);
+        f(&mut self.bus.sam);
         f(&mut self.bus.drive_buf);
     }
 }
@@ -338,9 +365,17 @@ impl FileMachine for TdoMachine {
             top_clio::VERSION,
             &mut s.clio,
         )?;
+        visit(
+            v,
+            DSPP_PATH,
+            top_dspp::CHUNK,
+            top_dspp::VERSION,
+            &mut s.dspp,
+        )?;
         visit(v, XBUS_PATH, XBUS_CHUNK, XBUS_VERSION, &mut s.xbus)?;
         visit(v, DRIVE_PATH, DRIVE_CHUNK, DRIVE_VERSION, &mut s.drive)?;
-        visit(v, PBUS_PATH, PBUS_CHUNK, PBUS_VERSION, &mut s.pbus)
+        visit(v, PBUS_PATH, PBUS_CHUNK, PBUS_VERSION, &mut s.pbus)?;
+        visit(v, AUDIO_PATH, AUDIO_CHUNK, AUDIO_VERSION, &mut s.audio)
     }
 }
 

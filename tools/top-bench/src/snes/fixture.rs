@@ -207,6 +207,32 @@ fn hdma(code: &mut Vec<u8>, rom: &mut [u8]) {
 }
 
 pub(super) fn cartridge(heavy: bool) -> Vec<u8> {
+    cartridge_with_setup(heavy, |_| {}, false)
+}
+
+pub(super) fn super_fx_cartridge() -> Vec<u8> {
+    cartridge_with_setup(
+        false,
+        |code| {
+            // COLOR 1. Plot a full sliver, flush/read pixel zero, then repeat.
+            let mut gsu = [0x01; 32];
+            let routine = [
+                0xa0, 1, 0x4e, 0xa1, 0, 0x4c, 0x4c, 0x4c, 0x4c, 0x4c, 0x4c, 0x4c, 0x4c, 0xa1, 0,
+                0x3d, 0x4c, 0x05, 0xf0, 0x01,
+            ];
+            gsu[..routine.len()].copy_from_slice(&routine);
+            for (reg, value) in (0x3100..).zip(gsu) {
+                write(code, reg, value);
+            }
+            write(code, 0x303a, 8); // GSU owns RAM. S-CPU keeps ROM.
+            write(code, 0x301e, 0);
+            write(code, 0x301f, 0);
+        },
+        true,
+    )
+}
+
+fn cartridge_with_setup(heavy: bool, setup: impl FnOnce(&mut Vec<u8>), super_fx: bool) -> Vec<u8> {
     let mut rom = vec![0; 0x8000];
     let mut code = vec![0x78, 0xd8, 0xe2, 0x30]; // SEI / CLD / SEP #$30
     for (register, value) in [
@@ -223,18 +249,25 @@ pub(super) fn cartridge(heavy: bool) -> Vec<u8> {
     if heavy {
         hdma(&mut code, &mut rom);
     }
+    setup(&mut code);
     write(&mut code, 0x2100, 0x0f);
     write(&mut code, 0x0100, 0xa5); // Both setups finished.
     code.extend([0xee, 0x01, 0x01, 0x80, 0xfb]); // INC $0101 / BRA -5
     assert!(code.len() < HDMA_BASE);
     rom[..code.len()].copy_from_slice(&code);
 
-    rom[0x7fc0..0x7fd5].copy_from_slice(if heavy {
+    rom[0x7fc0..0x7fd5].copy_from_slice(if super_fx {
+        b"TOP BENCH SUPER FX   "
+    } else if heavy {
         b"TOP BENCH HDMA       "
     } else {
         b"TOP BENCH LOROM      "
     });
     rom[0x7fd5..0x7fda].copy_from_slice(&[0x20, 0, 5, 0, 1]); // Slow LoROM, ROM only, 32 KiB, NTSC.
+    if super_fx {
+        rom[0x7fd6] = 0x14; // Super FX with volatile RAM.
+        rom[0x7fd8] = 5; // 32 KiB Game Pak RAM.
+    }
     rom[0x7ffc..0x7ffe].copy_from_slice(&ROM_BASE.to_le_bytes());
     // Complement + checksum contribute 510 to the otherwise zero-filled header.
     let checksum = rom

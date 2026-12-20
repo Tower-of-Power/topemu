@@ -347,10 +347,30 @@ impl top_core::snes::DebugObserver for SharedObserver<'_> {
         }
     }
 
+    fn sa1_execute(&self, pc: u32) -> bool {
+        match &self.0 {
+            Target::Md(_) => false,
+            Target::Snes(obs) => obs.sa1_execute(pc),
+        }
+    }
+
+    fn sa1_cycle(&mut self, at: Time, cycle: top_core::snes::Sa1Cycle) {
+        if let Target::Snes(obs) = &mut self.0 {
+            obs.sa1_cycle(at, cycle);
+        }
+    }
+
     fn apu_execute(&self, pc: u16) -> bool {
         match &self.0 {
             Target::Md(_) => false,
             Target::Snes(obs) => obs.apu_execute(pc),
+        }
+    }
+
+    fn gsu_execute(&self, pc: u32) -> bool {
+        match &self.0 {
+            Target::Md(_) => false,
+            Target::Snes(obs) => obs.gsu_execute(pc),
         }
     }
 

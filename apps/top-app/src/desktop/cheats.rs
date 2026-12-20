@@ -28,14 +28,14 @@ fn cheat_system(family: Family) -> Option<System> {
         Family::MasterSystem | Family::GameGear | Family::Sg1000 | Family::Sc3000 => {
             Some(System::MasterSystem)
         }
+        Family::GameBoy | Family::GameBoyColor => Some(System::GameBoy),
+        Family::Snes => Some(System::Snes),
         // Neo Geo cartridge cheats arrive with F-NG-CHEATS (#954); Pocket with #341.
         Family::NeoGeo
         | Family::NeoGeoCd
         | Family::Atari2600
         | Family::NeoGeoPocket
         | Family::NeoGeoPocketColor
-        | Family::GameBoy
-        | Family::GameBoyColor
         | Family::Lynx => None,
     }
 }
@@ -539,5 +539,10 @@ mod tests {
         state.index_enabled[0] = false;
         state.user[0].enabled = false;
         assert!(state.patches().is_empty());
+    }
+
+    #[test]
+    fn snes_maps_to_snes_cheat_system() {
+        assert_eq!(cheat_system(Family::Snes), Some(System::Snes));
     }
 }

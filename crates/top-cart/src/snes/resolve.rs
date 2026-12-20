@@ -74,7 +74,7 @@ impl SramKind {
         }
     }
 
-    /// Whether the RAM is battery-backed and persists across power cycles.
+    /// Whether external RAM is battery-backed and persists across power cycles.
     #[must_use]
     pub const fn is_battery(self) -> bool {
         matches!(self, Self::Battery(len) if len > 0)
@@ -108,12 +108,37 @@ pub struct BoardProfile {
 }
 
 impl BoardProfile {
+    fn accepts(self, rom_len: usize) -> bool {
+        self.mapper.accepts(rom_len, self.sram.bytes())
+            && match self.mapper {
+                Mapper::SuperFx { battery, .. } => battery == self.sram.is_battery(),
+                Mapper::LoRom { .. } | Mapper::HiRom | Mapper::ExHiRom | Mapper::Sa1 { .. } => true,
+            }
+    }
+
+    /// On-disk battery extent, including boards that persist internal SA-1 RAM.
+    #[must_use]
+    pub const fn battery_bytes(self) -> usize {
+        match (self.mapper, self.sram) {
+            (Mapper::Sa1 { battery: true }, ram) => {
+                if ram.bytes() == 0 {
+                    0x800
+                } else {
+                    ram.bytes()
+                }
+            }
+            (Mapper::Sa1 { battery: false }, _) => 0,
+            (_, SramKind::Battery(len)) => len,
+            _ => 0,
+        }
+    }
+
     /// Whether two profiles agree on the complete machine-visible hardware wiring.
     #[must_use]
     pub const fn same_hardware(self, other: Self) -> bool {
         self.mapper.identity() == other.mapper.identity()
             && self.sram.bytes() == other.sram.bytes()
-            && self.sram.is_battery() == other.sram.is_battery()
+            && self.battery_bytes() == other.battery_bytes()
             && self.fast_rom == other.fast_rom
     }
 }
@@ -404,13 +429,14 @@ fn score_header_at(canonical: &[u8], location: HeaderLocation) -> Option<Interna
     let mode_base = map_mode & !0x10;
     let mut score: i32 = 0;
     let mode_matches = match location {
-        HeaderLocation::LoRom | HeaderLocation::ExLoRom => matches!(mode_base, 0x20 | 0x22),
+        HeaderLocation::LoRom => matches!(mode_base, 0x20 | 0x22 | 0x23),
+        HeaderLocation::ExLoRom => matches!(mode_base, 0x20 | 0x22),
         HeaderLocation::HiRom | HeaderLocation::ExHiRom => matches!(mode_base, 0x21 | 0x25),
     };
     if mode_matches {
         score += 1;
     }
-    if cart_type < 0x08 {
+    if cart_type < 0x08 || (mode_base == 0x23 && matches!(cart_type, 0x34 | 0x35)) {
         score += 1;
     }
     if rom_exp < 0x10 {
@@ -450,12 +476,12 @@ fn score_header_at(canonical: &[u8], location: HeaderLocation) -> Option<Interna
     })
 }
 
-/// Resolve a plain board profile from canonical PRG bytes using internal header
+/// Resolve a supported board profile from canonical PRG bytes using internal header
 /// fallback scoring (§4).
 ///
 /// # Errors
 /// Rejects tied or non-positive scores (`AmbiguousBoard`), `ExLoROM` or chip
-/// headers (`UnsupportedMapper`), and inconsistent RAM/extent declarations
+/// headers for unsupported chips (`UnsupportedMapper`), and inconsistent RAM/extent declarations
 /// (`InconsistentHeader`).
 pub fn resolve_header_fallback(
     canonical: &[u8],
@@ -477,7 +503,7 @@ pub fn resolve_header_fallback(
     let sram = sram_from_header(winner)?;
     if !mapper.accepts(canonical.len(), sram.bytes()) {
         return Err(SnesResolveError::InconsistentHeader(
-            "Resolved plain mapper rejects cartridge ROM/SRAM extents",
+            "Resolved mapper rejects cartridge ROM/SRAM extents",
         ));
     }
 
@@ -498,6 +524,14 @@ fn mapper_from_header(winner: InternalHeader, len: usize) -> Result<Mapper, Snes
         return Err(SnesResolveError::UnsupportedMapper(
             "ExLoROM is excluded from Milestone 1",
         ));
+    }
+    if winner.location == HeaderLocation::LoRom
+        && winner.mode_base() == 0x23
+        && matches!(winner.cart_type, 0x34 | 0x35)
+    {
+        return Ok(Mapper::Sa1 {
+            battery: winner.cart_type == 0x35,
+        });
     }
     if winner.cart_type >= 0x03 {
         return Err(SnesResolveError::UnsupportedMapper(
@@ -548,6 +582,24 @@ fn sram_from_header(winner: InternalHeader) -> Result<SramKind, SnesResolveError
             }
             Ok(SramKind::None)
         }
+        0x34 | 0x35 if winner.mode_base() == 0x23 => {
+            let bytes = match winner.sram_exp {
+                0 => 0,
+                1..=8 => 1024usize << winner.sram_exp,
+                _ => {
+                    return Err(SnesResolveError::InconsistentHeader(
+                        "Invalid SA-1 BW-RAM size",
+                    ));
+                }
+            };
+            Ok(if winner.cart_type == 0x35 {
+                SramKind::Battery(bytes)
+            } else if bytes != 0 {
+                SramKind::Volatile(bytes)
+            } else {
+                SramKind::None
+            })
+        }
         0x01 | 0x02 => {
             if winner.sram_exp == 0 || winner.sram_exp >= 0x08 {
                 return Err(SnesResolveError::InconsistentHeader(
@@ -588,10 +640,7 @@ pub fn resolve_board(
 
     // Tier 1: Explicit board choice.
     if let Some(mut profile) = explicit_board {
-        if !profile
-            .mapper
-            .accepts(canonical.len(), profile.sram.bytes())
-        {
+        if !profile.accepts(canonical.len()) {
             return Err(SnesResolveError::InvalidExplicitBoard(
                 "Explicit board mapper rejects cartridge ROM or SRAM extent",
             ));
@@ -613,11 +662,7 @@ pub fn resolve_board(
                 "Manifest digest or length does not match canonical PRG",
             ));
         }
-        if !manifest
-            .profile
-            .mapper
-            .accepts(canonical.len(), manifest.profile.sram.bytes())
-        {
+        if !manifest.profile.accepts(canonical.len()) {
             return Err(SnesResolveError::ManifestMismatch(
                 "Manifest board rejects canonical PRG or SRAM extent",
             ));
@@ -642,11 +687,7 @@ pub fn resolve_board(
         {
             return Err(SnesResolveError::AmbiguousBoard);
         }
-        if !first
-            .profile
-            .mapper
-            .accepts(canonical.len(), first.profile.sram.bytes())
-        {
+        if !first.profile.accepts(canonical.len()) {
             return Err(SnesResolveError::InvalidExtent);
         }
         let mut profile = first.profile;

@@ -405,7 +405,44 @@ pub use resolve::{
     normalize_layout, resolve_board, resolve_header_fallback, score_headers, slot_media_role,
 };
 
-/// Plain cartridge wiring resolved before construction of the SNES board.
+/// Super FX package selected by the resolved cartridge profile (Super FX §8).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GsuRevision {
+    MarioChip1,
+    Gsu1,
+    Gsu1A,
+    Gsu2,
+    Gsu2Sp1,
+}
+
+impl GsuRevision {
+    /// The observed version byte, with the Stage 1 provisional values where
+    /// individual packages have no measurement (U-3020).
+    #[must_use]
+    pub const fn version(self) -> u8 {
+        match self {
+            Self::MarioChip1 => 1,
+            Self::Gsu1 | Self::Gsu1A | Self::Gsu2 | Self::Gsu2Sp1 => 4,
+        }
+    }
+
+    /// Whether the board admits the CFGR fast multiplier bit.
+    #[must_use]
+    pub const fn fast_multiplier(self) -> bool {
+        !matches!(self, Self::MarioChip1)
+    }
+
+    const fn tag(self) -> u8 {
+        match self {
+            Self::MarioChip1 => 0,
+            Self::Gsu1 => 1,
+            Self::Gsu1A => 2,
+            Self::Gsu2 => 3,
+            Self::Gsu2Sp1 => 4,
+        }
+    }
+}
+/// Cartridge wiring resolved before construction of the SNES board.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Mapper {
     /// LoROM with explicitly selected lower ROM mirrors and SRAM aperture.
@@ -415,24 +452,65 @@ pub enum Mapper {
     },
     HiRom,
     ExHiRom,
+    /// SA-1 Super MMC wiring. A battery with no BW-RAM backs the 2 KiB I-RAM.
+    Sa1 {
+        battery: bool,
+    },
+    /// Explicit or verified Super FX board with shared Game Pak RAM.
+    SuperFx {
+        revision: GsuRevision,
+        battery: bool,
+    },
 }
 
 impl Mapper {
-    /// Extents accepted by the plain maps. This accepts normalized bytes only.
+    /// Extents accepted by the board wiring. This accepts normalized bytes only.
     #[must_use]
     pub const fn accepts(self, rom: usize, sram: usize) -> bool {
+        if let Self::SuperFx { revision, battery } = self {
+            return rom > 0
+                && match revision {
+                    GsuRevision::MarioChip1 => !battery && rom <= 0x10_0000 && sram == 0x8000,
+                    GsuRevision::Gsu1 | GsuRevision::Gsu1A => {
+                        rom <= 0x10_0000 && matches!(sram, 0x8000 | 0x1_0000)
+                    }
+                    GsuRevision::Gsu2 | GsuRevision::Gsu2Sp1 => {
+                        rom <= 0x20_0000 && matches!(sram, 0x8000 | 0x1_0000 | 0x2_0000)
+                    }
+                };
+        }
         let rom_ok = match self {
             Self::LoRom { .. } | Self::HiRom => rom > 0 && rom <= 0x40_0000,
+            Self::Sa1 { .. } => rom > 0 && rom <= 0x80_0000,
             Self::ExHiRom => rom > 0x40_0000 && rom <= 0x80_0000,
+            Self::SuperFx { .. } => false,
         };
         let maximum_sram = match self {
             Self::LoRom {
                 full_sram: true, ..
             } => 0x10_0000,
             Self::LoRom { .. } | Self::ExHiRom => 0x8_0000,
-            Self::HiRom => 0x4_0000,
+            Self::HiRom | Self::Sa1 { .. } => 0x4_0000,
+            Self::SuperFx { .. } => 0,
         };
         rom_ok && (sram == 0 || sram.is_power_of_two() && sram <= maximum_sram)
+    }
+
+    /// Decode Super FX wiring identifiers used by movie and state identities.
+    #[must_use]
+    pub const fn from_super_fx_identity(tag: u8) -> Option<Self> {
+        let revision = match tag {
+            0x40 => GsuRevision::MarioChip1,
+            0x42 | 0x43 => GsuRevision::Gsu1,
+            0x44 | 0x45 => GsuRevision::Gsu1A,
+            0x46 | 0x47 => GsuRevision::Gsu2,
+            0x48 | 0x49 => GsuRevision::Gsu2Sp1,
+            _ => return None,
+        };
+        Some(Self::SuperFx {
+            revision,
+            battery: tag & 1 != 0,
+        })
     }
 
     /// Stable wiring descriptor for machine identity.
@@ -450,6 +528,11 @@ impl Mapper {
             },
             Self::HiRom => 4,
             Self::ExHiRom => 5,
+            Self::Sa1 { battery: false } => 0x20,
+            Self::Sa1 { battery: true } => 0x21,
+            Self::SuperFx { revision, battery } => {
+                0x40 + 2 * revision.tag() + if battery { 1 } else { 0 }
+            }
         }
     }
 }

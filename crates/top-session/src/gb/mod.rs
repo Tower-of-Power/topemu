@@ -3,6 +3,7 @@
 //! Canonical pixels and PCM are retained across exact stops. The presenter
 //! and confirmed battery writer consume independent copies of retained output.
 
+mod debug;
 mod host;
 mod movie;
 mod saves;
@@ -12,6 +13,11 @@ mod video;
 #[cfg(test)]
 mod tests;
 
+pub use crate::debug::gb::{
+    BUS as GB_BUS, GbBankedRule, HRAM as GB_HRAM, IE as GB_IE, IO as GB_IO, OAM as GB_OAM,
+    PPU as GB_PPU, ROM as GB_ROM, SM83 as GB_SM83, SRAM as GB_SRAM, VRAM as GB_VRAM,
+    WRAM as GB_WRAM, format_gb_banked_address,
+};
 pub use movie::{GB_FRAME_CONVENTION, GbMovie, GbMovieEntry};
 pub use saves::{
     GbEepromOrder, GbSaveWrite, gb_eeprom_decode, gb_eeprom_encode, gb_eeprom_interchange,
@@ -33,7 +39,7 @@ use top_host_api::{
     Time,
 };
 
-use crate::{FrameDigests, IntegrityClaim, IntegrityGate};
+use crate::{FrameDigests, IntegrityClaim, IntegrityGate, debug::gb_apu::ApuTap};
 use video::{Capture, Display, Picture};
 
 /// Standalone Game Boy family execution, including canonical A/V prefix.
@@ -57,6 +63,7 @@ pub struct GbSession {
     save_key: Option<alloc::string::String>,
     cheats: top_cheats::Patches,
     gate: IntegrityGate,
+    debug: crate::debug::gb::GbDebugger,
     levels: Vec<Level>,
     info: CoreInfo,
     options: Vec<top_host_api::OptionDef>,
@@ -130,6 +137,7 @@ impl GbSession {
             save_key,
             cheats: top_cheats::Patches::new(),
             gate: IntegrityGate::default(),
+            debug: crate::debug::gb::GbDebugger::new(),
             levels: Vec::new(),
             info: CoreInfo {
                 name: "TopEmu Game Boy".into(),
@@ -264,6 +272,9 @@ impl GbSession {
     /// Refuses unsupported claim authority, unqualified firmware, active
     /// cheats, run-ahead, or a tainted launch.
     pub fn enter_integrity_claim(&mut self, claim: IntegrityClaim) -> Result<(), DebugError> {
+        if self.debug.attached() {
+            return Err(DebugError::IntegrityRequiresColdBoot);
+        }
         self.gate.check_entry(self.cut().edge)?;
         let (_, class, _) = self.system.gb_firmware();
         if class != BootClass::Official || claim != IntegrityClaim::Hardcore {
@@ -277,6 +288,7 @@ impl GbSession {
             ));
         }
         self.movie = None;
+        self.debug.apu = crate::debug::gb_apu::ApuMonitor::default();
         self.gate.enter(claim);
         Ok(())
     }
@@ -284,6 +296,7 @@ impl GbSession {
     /// Close the mutation gate in the runtime even when a claim cannot be issued.
     pub fn set_integrity_mode(&mut self, enabled: bool) {
         if enabled && !self.gate.forced {
+            self.debug.detach();
             if self
                 .enter_integrity_claim(IntegrityClaim::Hardcore)
                 .is_err()
@@ -389,14 +402,19 @@ impl GbSession {
             }
             if horizon.domain == self.cut().domain && horizon.edge > self.cut().edge {
                 apply_cheats(&mut self.system, &self.cheats);
+                self.reassert_debug_freezes();
             }
         }
+        let apu = &mut self.debug.apu;
+        let sample_start = apu.pending_len();
         let result = run_to(
             &mut self.system,
             &mut self.states,
             &mut self.capture,
             horizon,
+            apu.capture(phase != ExecutionPhase::Speculative),
         )?;
+        apu.retain_scope(sample_start);
         if let Some(boundary) = result {
             self.digests = self.capture.seal(
                 &self.system,
@@ -428,10 +446,21 @@ impl GbSession {
     pub fn advance_to(&mut self, horizon: Time) -> Result<Option<GbFrameBoundary>, StateError> {
         let boundary = self.advance(horizon, ExecutionPhase::Retained, false)?;
         if boundary.is_some() {
+            self.debug.apu.frame_done();
             self.capture.reset(self.system.gb_video_start());
             self.display.invalidate();
         }
         Ok(boundary)
+    }
+
+    const fn apu_debug_allowed(&self) -> bool {
+        !self.gate.forced && self.gate.active_claim().is_none()
+    }
+
+    fn deliver_audio(&mut self, out: &mut dyn top_host_api::AudioSink) {
+        self.capture
+            .pcm
+            .deliver(&mut self.debug.apu.audio_sink(out));
     }
 
     fn predict(&mut self, depth: NonZeroU8) -> Result<bool, StateError> {
@@ -486,6 +515,7 @@ impl GbSession {
     fn restored(&mut self) {
         self.cadence = None;
         self.unconfirmed = false;
+        self.debug.timeline_changed();
         self.states.opening_x = panel_x(&self.system);
         self.capture.reset(self.system.gb_video_start());
         self.digests = None;
@@ -532,13 +562,20 @@ fn run_to(
     state: &mut state::States,
     capture: &mut Capture,
     horizon: Time,
+    samples: Option<&mut Vec<top_core::av::GbApuSample>>,
 ) -> Result<Option<GbFrameBoundary>, StateError> {
     let mut workspace = GbFrameWorkspace {
         recovery: &mut state.recovery,
         equality: &mut state.equality,
     };
-    let run = capture
-        .with_sink(|sink| system.gb_run_frame_video(&mut Play, horizon, &mut workspace, sink));
+    let run = capture.with_sink(|sink| {
+        system.gb_run_frame_video(
+            &mut Play,
+            horizon,
+            &mut workspace,
+            &mut ApuTap::new(sink, samples),
+        )
+    });
     match run.outcome {
         top_core::RunOutcome::Reached(_) => Ok(run.boundary),
         top_core::RunOutcome::StateError(error) => Err(crate::state::positional_error(error)),
@@ -562,6 +599,7 @@ fn simulate(
             states,
             &mut predict.capture,
             state::horizon(system.cut()),
+            None,
         )?
         else {
             return Ok(false);

@@ -35,6 +35,7 @@ pub use debug::snes_stack::{SnesCallFrame, SnesCallKind};
 mod palette;
 pub use debug::cdl::{PhysicalCdl, PhysicalCdlSpace};
 pub use debug::lspc::cartridge_lspc_view;
+pub use debug::lynx::{LynxCollectorFlags, LynxObservedEvent, LynxSharedObserver};
 pub use debug::memory_search::Search as PhysicalMemorySearch;
 pub use debug::neo::{
     NEO_M68K, NEO_M68K_SPACE, NEO_Z80, NEO_Z80_SPACE, NeoMapAccess, NeoMapRegion,
@@ -53,10 +54,16 @@ pub use debug::ym2610::{cartridge_ym2610_vgm_capture, cartridge_ym2610_view};
 pub use debug::{DebugSession, M68K, M68K_SPACE, PaletteEdit, PauseHandle, VDP, Z80, Z80_SPACE};
 mod effects;
 pub mod gb;
+pub mod gb_pair;
 pub use gb::GbSession;
 mod gg_pair;
 pub use gg_pair::{GG_AUDIO_FOCUS_KEY, GgPairSession, GgSeatDigests};
 pub use top_core::sms::{GgLinkOptions, GgPairBoard, GgPairSessionIdentity, GgSeat};
+pub mod lynx;
+pub use lynx::{
+    LynxCheckpoint, LynxInitialSaves, LynxLaunchError, LynxMovie, LynxPresentation, LynxSession,
+};
+pub use persistence::LynxSaveStore;
 mod mars;
 mod mars_debug;
 mod sh_listing;
@@ -67,9 +74,12 @@ mod md;
 mod mdcd;
 pub mod mld;
 pub use mld::MldSession;
+pub mod nes;
+pub use nes::NesSession;
 mod neogeo;
 pub mod neogeo_persist;
 mod neogeo_saves;
+pub mod nes_video;
 mod ngcd;
 mod ngcd_video;
 mod ngp;
@@ -91,10 +101,20 @@ pub use neogeo_saves::{
     RtcChoice as NeoGeoRtcChoice, RtcSeed as NeoGeoRtcSeed, cart_ram_boot as neogeo_cart_ram_boot,
     open as neogeo_open_saves,
 };
+pub use nes_video::{
+    NES_ACTIVE_HEIGHT, NES_ACTIVE_WIDTH, NES_DEFAULT_CROP_NTSC, NES_FULL_APERTURE, NES_PAR_NTSC,
+    NES_PAR_PAL, NES_PAR_PAL_APPROX, NES_PAR_SQUARE, NTSC_V1_SHA256, NesAspectMode,
+    NesCustomPalette, NesOverscanCrop, NesPalError, NesPalette, NesPaletteStandard,
+    NesPaletteVersion, NesPresentationSettings, NesPresentedFrame, NesPresenter, NtscFilter,
+    PAL_BASE_BYTES, PAL_BASE_ENTRIES, PAL_EXPANDED_BYTES, PAL_EXPANDED_ENTRIES, PAL_V1_SHA256,
+    display_aspect_ratio as nes_display_aspect_ratio, pixel_aspect_ratio as nes_pixel_aspect_ratio,
+};
 pub use ngcd::{
     NGCD_FAST_CD_WARNING, NGCD_PROTECTION_OPTION_KEY, NGCD_RUN_AHEAD_KEY, NGCD_SPEED_OPTION_KEY,
-    NgcdFirmwareClass, NgcdReplayIdentity, NgcdSession, ResolvedNgcdSettings, ngcd_card_filename,
-    ngcd_default_hypotheses, ngcd_protection_option, ngcd_speed_option,
+    NgcdFirmwareClass, NgcdReplayIdentity, NgcdSession, ResolvedNgcdSettings,
+    UNIVERSE_CDZ_CARD_PREP_FIELDS, UNIVERSE_CDZ_CARD_PREP_INPUTS, UniverseCardPrepError,
+    is_blank_card, ngcd_card_filename, ngcd_default_hypotheses, ngcd_protection_option,
+    ngcd_speed_option, prepare_universe_cdz_card,
 };
 pub use ngcd_video::{NGCD_RGB_REVISION, NgcdPresentation};
 pub use ngp::{
@@ -142,12 +162,12 @@ mod snes;
 mod state;
 pub use sms::{SmsSession, SmsStaging};
 pub use snes::{
-    SNES_BOARD_KEY, SNES_IPL_KEY, SNES_JOYPAD, SNES_MULTITAP, SNES_PORT2_KEY, SNES_RUN_AHEAD_KEY,
-    SnesBoot, SnesBootError, SnesCheatError, SnesFirmwareClass, SnesInputEvent, SnesMovie,
-    SnesMovieEntry, SnesMovieError, SnesNetplayError, SnesNetplayInput, SnesNetplayMismatch,
-    SnesNetplayOutcome, SnesNetplayPolicy, SnesNetplaySession, SnesPeerIdentity, SnesPort2Input,
-    SnesReplayIdentity, SnesResyncReason, SnesSaveKey, SnesSession, snes_option_schema,
-    snes_pad_from_host_buttons,
+    SNES_BOARD_KEY, SNES_IPL_KEY, SNES_JOYPAD, SNES_MULTITAP, SNES_PORT2_KEY, SNES_REGION_KEY,
+    SNES_RUN_AHEAD_KEY, SnesBoot, SnesBootError, SnesCheatError, SnesFirmwareClass, SnesInputEvent,
+    SnesMovie, SnesMovieEntry, SnesMovieError, SnesNetplayError, SnesNetplayInput,
+    SnesNetplayMismatch, SnesNetplayOutcome, SnesNetplayPolicy, SnesNetplaySession,
+    SnesPeerIdentity, SnesPort2Input, SnesReplayIdentity, SnesResyncReason, SnesSaveKey,
+    SnesSession, snes_option_schema, snes_pad_from_host_buttons,
 };
 pub use top_core::cartridge::sms::{
     BatterySave as SmsBatterySave, BoardChoice as SmsBoardChoice,

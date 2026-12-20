@@ -52,6 +52,7 @@ pub(crate) const fn shader_key(system: System) -> &'static str {
         System::Atari2600 => "shader.atari.2600",
         System::GameBoy => "shader.nintendo.gb",
         System::GameBoyColor => "shader.nintendo.gbc",
+        System::Snes => "shader.nintendo.snes",
         System::Lynx => "shader.atari.lynx",
         System::S32x => "shader.sega.32x",
         System::X32Cd => "shader.sega.32xcd",
@@ -254,6 +255,7 @@ pub(crate) const fn system_for_family(family: top_content::Family) -> System {
         Family::NeoGeoPocketColor => System::NeoGeoPocketColor,
         Family::GameBoy => System::GameBoy,
         Family::GameBoyColor => System::GameBoyColor,
+        Family::Snes => System::Snes,
         Family::Lynx => System::Lynx,
     }
 }
@@ -271,8 +273,10 @@ pub(crate) struct DesktopOptions {
     sg1000: VideoOptions,
     sc3000: VideoOptions,
     a2600: VideoOptions,
+    gb: VideoOptions,
     ngp: VideoOptions,
     neogeo: VideoOptions,
+    snes: VideoOptions,
     guest_diagnostics: OptionDef,
 }
 
@@ -351,8 +355,10 @@ impl Default for DesktopOptions {
         let sg1000 = eight_bit(top_session::SmsBoard::Sg1000Ntsc);
         let sc_computer = eight_bit(top_session::SmsBoard::Sc3000Ntsc);
         let a2600 = a2600_options(&shader);
+        let gb = gb_options(&shader);
         let ngp = ngp_options(&shader);
         let neogeo = neogeo_options(&shader);
+        let snes = snes_options(&shader, video_category.clone());
         let mut mars = MdSettings::default();
         mars.add_s32x_hacks();
         let mut mars_schema = mars.schema().to_vec();
@@ -390,8 +396,10 @@ impl Default for DesktopOptions {
             sc3000: sc_computer,
             ngcd,
             a2600,
+            gb,
             ngp,
             neogeo,
+            snes,
             guest_diagnostics,
         }
     }
@@ -412,6 +420,24 @@ fn a2600_options(shader: &OptionDef) -> VideoOptions {
         rows,
         categories,
         shader_context: None,
+    }
+}
+
+/// Game Boy and Game Boy Color settings: model, prefer-CGB, boot ROM mode,
+/// developer power-on randomisation, run-ahead, DMG palette, LCD colour
+/// correction, integer frame blending, and LCD presentation shader.
+fn gb_options(shader: &OptionDef) -> VideoOptions {
+    let (categories, mut rows) = top_runtime::launch::gb::gb_option_schema();
+    let mut shader = shader.clone();
+    shader.category = Some("video".into());
+    "LCD presentation".clone_into(&mut shader.label);
+    "A preset drawn over the screen, never over the menus. It needs OpenGL; without it the picture is drawn plain. DMG palette, colour correction and frame blending are separate options on this page."
+        .clone_into(&mut shader.description);
+    rows.push(shader);
+    VideoOptions {
+        rows,
+        categories,
+        shader_context: Some(GB_SHADER_CONTEXT),
     }
 }
 
@@ -443,6 +469,21 @@ fn ngp_options(shader: &OptionDef) -> VideoOptions {
 /// run-ahead, presentation-only 304-px crop (ADR-0005), and shader preset.
 fn neogeo_options(shader: &OptionDef) -> VideoOptions {
     let (categories, mut rows) = top_session::neogeo_option_schema();
+    rows.push(shader.clone());
+    VideoOptions {
+        rows,
+        categories,
+        shader_context: None,
+    }
+}
+
+/// Super Nintendo / Super Famicom settings: region, console board row,
+/// S-SMP IPL firmware, Port-2 device, run-ahead, and shader preset.
+fn snes_options(shader: &OptionDef, video_category: OptionCategory) -> VideoOptions {
+    let (mut categories, mut rows) = top_session::snes_option_schema();
+    if !categories.iter().any(|category| category.key == "video") {
+        categories.push(video_category);
+    }
     rows.push(shader.clone());
     VideoOptions {
         rows,
@@ -500,6 +541,7 @@ impl DesktopOptions {
         const MD_SHARED: &str = "Shared with Mega Drive, Mega CD, 32X, 32X CD and Mega LD.";
         const SMS_SHARED_CONTROLS: &str = "Shared with Master System, SG-1000 and SC-3000.";
         const NGP_SHARED: &str = "Shared with Neo Geo Pocket and Pocket Color.";
+        const GB_SHARED: &str = "Shared with Game Boy and Game Boy Color.";
 
         let (options, layout, shared_console, shared_controls, supports_enhanced_psg): (
             &dyn OptionSet,
@@ -553,6 +595,7 @@ impl DesktopOptions {
                 false,
             ),
             System::NeoGeo => (&self.neogeo, Layout::NeoGeo, None, None, false),
+            System::Snes => (&self.snes, Layout::Snes, None, None, false),
             System::NeoGeoCd => (&self.ngcd, Layout::NeoGeoCd, None, None, false),
             System::NeoGeoPocket | System::NeoGeoPocketColor => (
                 &self.ngp,
@@ -561,11 +604,16 @@ impl DesktopOptions {
                 Some(NGP_SHARED),
                 false,
             ),
-            System::GameBoy
-            | System::GameBoyColor
-            | System::Lynx
-            | System::All
-            | System::Unidentified => (&self.md, Layout::MegaDrive, None, None, false),
+            System::GameBoy | System::GameBoyColor => (
+                &self.gb,
+                Layout::GameBoy,
+                Some(GB_SHARED),
+                Some(GB_SHARED),
+                false,
+            ),
+            System::Lynx | System::All | System::Unidentified => {
+                (&self.md, Layout::MegaDrive, None, None, false)
+            }
         };
         (
             options,
@@ -591,6 +639,8 @@ struct VideoOptions {
 
 /// The label context of the Pocket's `shader` row, "LCD presentation".
 pub(crate) const NGP_SHADER_CONTEXT: &str = "ngp";
+/// The label context of the Game Boy's `shader` row, "LCD presentation".
+pub(crate) const GB_SHADER_CONTEXT: &str = "gb";
 
 impl OptionSet for VideoOptions {
     fn label_context(&self, key: &str, value: Option<&str>) -> Option<&str> {
@@ -874,6 +924,68 @@ mod tests {
                     .iter()
                     .any(|category| category.key == "video")
             );
+        }
+    }
+
+    #[test]
+    fn both_game_boy_rows_share_one_settings_page_with_boot_and_live_rows() {
+        use top_runtime::launch::gb::{
+            GB_BLEND_KEY, GB_BOOT_MODE_KEY, GB_CORRECTION_KEY, GB_MODEL_KEY, GB_PALETTE_KEY,
+            GB_POWER_ON_RANDOM_KEY, GB_PREFER_CGB_KEY, GB_RUN_AHEAD_KEY,
+        };
+
+        let desktop = DesktopOptions::default();
+        for system in [System::GameBoy, System::GameBoyColor] {
+            let options = desktop.for_system(system);
+            let row = |key: &str| {
+                options
+                    .schema()
+                    .iter()
+                    .find(|option| option.key == key)
+                    .unwrap_or_else(|| panic!("{key} is on the Game Boy page"))
+            };
+            for key in [
+                GB_MODEL_KEY,
+                GB_PREFER_CGB_KEY,
+                GB_BOOT_MODE_KEY,
+                GB_POWER_ON_RANDOM_KEY,
+            ] {
+                assert!(row(key).takes_effect_on_load, "{key}");
+                assert_eq!(row(key).category.as_deref(), Some("general"), "{key}");
+            }
+            let run_ahead = row(GB_RUN_AHEAD_KEY);
+            assert!(!run_ahead.takes_effect_on_load);
+            assert_eq!(run_ahead.category.as_deref(), Some("general"));
+            assert_eq!(
+                run_ahead.enhancement,
+                Some(EnhancementClass::MachineAltering)
+            );
+            assert!(!run_ahead.allowed_in_integrity_mode());
+
+            for key in [GB_PALETTE_KEY, GB_CORRECTION_KEY, GB_BLEND_KEY] {
+                let lcd = row(key);
+                assert!(!lcd.takes_effect_on_load, "{key}");
+                assert_eq!(lcd.category.as_deref(), Some("video"), "{key}");
+                assert_eq!(lcd.enhancement, Some(EnhancementClass::FinalPresentation));
+            }
+            let picture = row(SHADER_KEY);
+            assert_eq!(picture.label, "LCD presentation");
+            assert_eq!(picture.category.as_deref(), Some("video"));
+            assert_eq!(
+                picture.enhancement,
+                Some(EnhancementClass::FinalPresentation)
+            );
+            assert_eq!(
+                options.label_context(SHADER_KEY, None),
+                Some(GB_SHADER_CONTEXT)
+            );
+            assert_eq!(row(GB_MODEL_KEY).default, "auto");
+            assert_eq!(row(GB_PREFER_CGB_KEY).default, "off");
+            assert_eq!(row(GB_BOOT_MODE_KEY).default, "auto");
+            assert_eq!(row(GB_POWER_ON_RANDOM_KEY).default, "off");
+            assert_eq!(row(GB_PALETTE_KEY).default, "auto");
+            assert_eq!(row(GB_CORRECTION_KEY).default, "off");
+            assert_eq!(row(GB_BLEND_KEY).default, "off");
         }
     }
 

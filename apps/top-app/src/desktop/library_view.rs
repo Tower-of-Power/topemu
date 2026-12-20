@@ -45,6 +45,8 @@ fn system_label(disc: Option<ListedDisc>, game: &Listed, paired: bool) -> Option
         _ if game.family == Some(top_content::Family::NeoGeo) => "Neo Geo",
         _ if game.family == Some(top_content::Family::NeoGeoPocket) => "Pocket",
         _ if game.family == Some(top_content::Family::NeoGeoPocketColor) => "Pocket Color",
+        _ if game.family == Some(top_content::Family::GameBoy) => "GB",
+        _ if game.family == Some(top_content::Family::GameBoyColor) => "GBC",
         _ => top_runtime::content::family_label(game.family?),
     };
     Some(label.into())
@@ -236,6 +238,7 @@ fn catalogue_system(family: Option<top_content::Family>, pbc: bool) -> System {
         (Some(Family::NeoGeoPocketColor), false) => System::NeoGeoPocketColor,
         (Some(Family::GameBoy), false) => System::GameBoy,
         (Some(Family::GameBoyColor), false) => System::GameBoyColor,
+        (Some(Family::Snes), false) => System::Snes,
         (Some(Family::Lynx), false) => System::Lynx,
         (None, false) => System::Unidentified,
     }

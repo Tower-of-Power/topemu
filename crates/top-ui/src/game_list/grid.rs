@@ -272,12 +272,18 @@ pub(super) fn paint_tile(
             pos2(rect.right() - PAD, rect.bottom()),
         );
         if chip.is_positive() {
-            Chip::new(game.catalogue_system.info().short, Tone::Neutral)
+            let clipped = painter.with_clip_rect(chip.intersect(painter.clip_rect()));
+            let sys_chip = Chip::new(game.catalogue_system.info().short, Tone::Neutral)
                 .small()
-                .paint(
-                    &painter.with_clip_rect(chip.intersect(painter.clip_rect())),
-                    pos2(chip.left(), line),
-                );
+                .layout(&clipped);
+            sys_chip.paint(&clipped, pos2(chip.left(), line));
+            if game.details.sgb_enhanced {
+                let sgb_left = chip.left() + sys_chip.size().x + space::XS;
+                let sgb_chip = Chip::new("SGB", Tone::Accent).small().layout(&clipped);
+                if sgb_left + sgb_chip.size().x <= chip.right() {
+                    sgb_chip.paint(&clipped, pos2(sgb_left, line));
+                }
+            }
         }
     }
     design::focus_ring_at_if(ui, response, rect, radius::LG);

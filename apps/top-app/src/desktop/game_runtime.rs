@@ -458,6 +458,24 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             Event::HardwareFrameUnsupported => {
                 self.report("The presenter cannot draw the core's hardware frame.");
             }
+            Event::Levels(levels) => {
+                let mut low = 0u16;
+                let mut high = 0u16;
+                for level in levels {
+                    if let top_host_api::Level::Rumble {
+                        port: 0,
+                        motor,
+                        strength,
+                    } = level
+                    {
+                        match motor {
+                            top_host_api::RumbleMotor::Strong => low = low.max(strength),
+                            top_host_api::RumbleMotor::Weak => high = high.max(strength),
+                        }
+                    }
+                }
+                self.rumble = (low, high);
+            }
             Event::Effect(effect) => match effect.kind {
                 EffectKind::Message(message) => {
                     if message.target != MessageTarget::Osd {
@@ -535,7 +553,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 return self.debug(debugger::Command::Continue);
             }
             ShellCommand::AdvanceFrame
-                if game.cd.is_some() || game.linked || game.family == top_content::Family::S32x =>
+                if game.cd.is_some()
+                    || game.linked
+                    || matches!(
+                        game.family,
+                        top_content::Family::S32x | top_content::Family::Snes
+                    ) =>
             {
                 (Command::RunField, None)
             }

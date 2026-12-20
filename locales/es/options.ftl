@@ -297,3 +297,59 @@ option-guest-diagnostics = Diagnóstico de homebrew
 
 # Context: Audio tab, the Enhanced PSG sound enhancement; "Enhanced PSG" is a feature name. Room: ~28 characters.
 option-sms-enhanced-psg = Enhanced PSG (mejora)
+
+## Game Boy / Game Boy Color settings.
+
+option-gb-model = Modelo de hardware
+    .help = Automático ejecuta juegos de Game Boy Color y duales en CGB, y los monocromos en DMG.
+option-gb-model-auto = Automático
+option-gb-model-dmg = Game Boy (DMG-B)
+option-gb-model-mgb = Game Boy Pocket (MGB)
+option-gb-model-cgb = Game Boy Color (CGB-E)
+option-gb-model-agb = Game Boy Advance (AGB)
+option-gb-model-dmg0 = Game Boy (DMG-0, inicial)
+option-gb-model-cgb0 = Game Boy Color (CGB-0, inicial)
+
+option-gb-prefer-cgb = Preferir Game Boy Color
+    .help = Cuando Modelo de hardware es Automático, ejecuta juegos monocromos en Game Boy Color con colorización DMG.
+
+option-gb-boot-mode = ROM de arranque
+    .help = Automático usa una ROM oficial verificada si existe; si no, juega con la ROM abierta o el traspaso inicial.
+option-gb-boot-mode-auto = Automático (oficial si existe, si no abierta)
+option-gb-boot-mode-official = ROM de arranque oficial obligatoria
+option-gb-boot-mode-open = ROM de arranque abierta
+option-gb-boot-mode-fast = Arranque rápido (saltar intro)
+
+option-gb-power-on-random = Aleatorización al encender
+    .help = Opción de desarrollo: usa una semilla aleatoria nueva para la RAM sin inicializar en cada arranque en frío en lugar del valor determinista.
+
+option-gb-run-ahead = Run-ahead
+    .help = Reduce la latencia de entrada adelantando uno o dos fotogramas de forma especulativa. Desactivado en modo Hardcore.
+option-gb-run-ahead-0 = Desactivado
+option-gb-run-ahead-1 = Un fotograma
+option-gb-run-ahead-2 = Dos fotogramas
+
+option-gb-palette = Paleta DMG
+    .help = Paleta de colores usada para la salida monocroma de Game Boy.
+option-gb-palette-auto = Automática (según consola)
+option-gb-palette-green = Verde DMG clásico
+option-gb-palette-pocket = Gris Pocket
+option-gb-palette-amber = Ámbar cálido
+option-gb-palette-classic = Oliva clásico
+option-gb-palette-custom = Paleta de usuario
+
+option-gb-lcd-correction = Corrección de color LCD
+    .help = Matriz entera de color que imita las pantallas reflectivas de Game Boy Color o Game Boy Advance.
+option-gb-lcd-correction-off = Desactivada
+option-gb-lcd-correction-cgb = Game Boy Color
+option-gb-lcd-correction-agb = Game Boy Advance
+
+option-gb-lcd-blend = Mezcla de fotogramas
+    .help = Mezcla entera de punto fijo en LCD para suavizar parpadeos sin flotantes en el host.
+option-gb-lcd-blend-off = Desactivada
+option-gb-lcd-blend-quarter = 25%
+option-gb-lcd-blend-half = 50%
+option-gb-lcd-blend-three-quarters = 75%
+
+option-shader-for-gb = Presentación LCD
+    .help = Un preajuste dibujado sobre la pantalla, nunca sobre los menús. Necesita OpenGL; sin él, la imagen se dibuja simple. La paleta DMG, la corrección de color y la mezcla están aparte en esta página.

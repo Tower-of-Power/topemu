@@ -8,6 +8,7 @@
 pub mod board;
 pub mod boot;
 pub mod cart;
+pub mod debug;
 pub mod gbs;
 pub mod joypad;
 pub mod pair;
@@ -63,6 +64,15 @@ pub use cart::{
         FRAME_WIDTH as GB_CAMERA_WIDTH,
     },
 };
+pub use debug::{
+    GbAccessKind, GbArmedStep, GbBankedAddress, GbBeam, GbCollectorFlags, GbDebugOutcome,
+    GbDebugRun, GbHomebrewHooks, GbMemoryRegion, GbMutationError, GbObservedEvent, GbObserverMark,
+    GbSharedObserver, GbStepGoal, GbStopHit, GbStopReason, GbStopSite, GbWatchRule,
+    HOMEBREW_RULE_ID, MAX_OBSERVED_EVENTS, Sm83CycleKind, Sm83CycleRole, Sm83Dormant,
+    Sm83Registers,
+};
+pub use top_gb_apu::ApuInspection;
+
 pub use joypad::{GbJoypadState, gb_buttons};
 pub use ppu_shell::{
     GB_PIXEL_BLANK, GbPpu, GbPpuShellState, OamCorruptionKind, PpuBus, PpuModel, cgb_rgb555_pixel,
@@ -471,6 +481,13 @@ impl System<Gb> {
         self.machine.sys.dma
     }
 
+    /// Read live APU state without accessing the CPU bus.
+    #[must_use]
+    pub fn gb_apu_inspect(&self) -> ApuInspection {
+        self.machine.sys.apu.inspect()
+    }
+
+    /// The pixel processing unit at the current cut.
     #[must_use]
     pub const fn gb_ppu(&self) -> GbPpu {
         self.machine.sys.ppu
@@ -1331,6 +1348,14 @@ impl<S: FrameSink> FrameSink for StandaloneOutput<'_, S> {
     fn pcm(&mut self, batch: PcmBatch<'_>) {
         self.0.pcm(batch);
     }
+
+    fn wants_gb_apu_samples(&self) -> bool {
+        self.0.wants_gb_apu_samples()
+    }
+
+    fn gb_apu_sample(&mut self, sample: top_bus::av::GbApuSample) {
+        self.0.gb_apu_sample(sample);
+    }
 }
 
 impl<S: FrameSink> GbOutput for StandaloneOutput<'_, S> {}
@@ -1608,6 +1633,18 @@ impl Machine {
         joyp_pending: bool,
         output: &mut O,
     ) {
+        self.advance_observed::<X, O, false>(exec, from, bounded, joyp_pending, output, None);
+    }
+
+    pub(super) fn advance_observed<X: Exec, O: GbOutput, const DEBUG: bool>(
+        &mut self,
+        exec: &mut Execution<'_, X>,
+        from: u64,
+        bounded: bool,
+        joyp_pending: bool,
+        output: &mut O,
+        mut observer: Option<&mut GbSharedObserver>,
+    ) {
         // An external pin change is due on the first GB edge of this interval.
         let mut input_at = if joyp_pending { from } else { u64::MAX };
         let mut at_previous = from;
@@ -1615,19 +1652,30 @@ impl Machine {
         loop {
             let at = self.next_event_tick().min(input_at);
             input_at = u64::MAX;
-            let elapsed_at = at.min(exec.stop_at);
+            let limit = if DEBUG {
+                observer
+                    .as_deref()
+                    .map_or(exec.stop_at, |obs| exec.stop_at.min(obs.stop_at()))
+            } else {
+                exec.stop_at
+            };
+            let elapsed_at = at.min(limit);
             self.cart
                 .tick_rumble(elapsed_at.saturating_sub(at_previous));
             at_previous = elapsed_at;
-            if at >= exec.stop_at {
-                // Recognize an exact-target boundary at `stop_at` without executing `stop_at`.
-                let _ = self.check_frame_boundary(exec.stop_at);
+            if at >= limit {
+                // Recognize an exact-target boundary at `limit` without executing `limit`.
+                let _ = self.check_frame_boundary(limit);
+                exec.stop_at = limit;
                 break;
             }
             // Step 0a: Frame cut check strictly before any effects at `at` (ADR-0025 §4).
             if self.check_frame_boundary(at) && bounded {
                 exec.stop_at = at;
                 break;
+            }
+            if DEBUG && let Some(obs) = observer.as_deref_mut() {
+                obs.mark_executed(at);
             }
             exec.verify_cut(at);
             self.cart.tick_rtc(at.saturating_sub(rtc_at));
@@ -1641,10 +1689,10 @@ impl Machine {
             self.check_stop_wake(at);
 
             // Step 1: Physical gates, PPU dot, joypad settling.
-            self.step_devices_phase1(at, output);
+            self.step_devices_phase1::<O, DEBUG>(at, output, observer.as_deref_mut());
 
             // Step 2: Granted CPU strobe if due at `at`.
-            self.step_cpu_strobe(exec, at, output);
+            self.step_cpu_strobe::<X, O, DEBUG>(exec, at, output, observer.as_deref_mut());
 
             // Step 3: PPU compare, STAT OR-gate and VBlank IRQ publication.
             let (vblank_irq, stat_irq) = self.ppu.flush_irqs();
@@ -1666,7 +1714,7 @@ impl Machine {
             // Step 7: CPU boundary — sample IRQ & commit M-cycle after device steps 1–6
             // (ADR-0025 §3.2 step 7), release ended DMA slot, handle mid-cycle HALT sample,
             // and grant the next M-cycle (initiating its DMA byte copy if active).
-            self.step_cpu_boundary_and_grant(exec, at);
+            self.step_cpu_boundary_and_grant::<X, DEBUG>(exec, at, observer.as_deref_mut());
             if O::EMBEDDED {
                 output.stems(at, self.apu.current_stems([0; 2]));
             }
@@ -1696,6 +1744,9 @@ impl Machine {
             }
             self.hold_audio(edge, clock_held);
             if pcm_at == edge {
+                if output.wants_gb_apu_samples() {
+                    output.gb_apu_sample(self.mixer.inspect_sample(self.apu.digital_outputs()));
+                }
                 let first = self.mixer.index;
                 let frame = self.mixer.sample();
                 output.pcm(PcmBatch {
@@ -1863,7 +1914,12 @@ impl Machine {
         }
     }
 
-    fn step_cpu_boundary_and_grant<X: Exec>(&mut self, exec: &mut Execution<'_, X>, at: u64) {
+    fn step_cpu_boundary_and_grant<X: Exec, const DEBUG: bool>(
+        &mut self,
+        exec: &mut Execution<'_, X>,
+        at: u64,
+        mut observer: Option<&mut GbSharedObserver>,
+    ) {
         // Mid-cycle HALT sample on DMG/MGB after device steps 1–6 (ADR-0025 §3.2 step 7).
         if matches!(self.cpu.dormant(), Some(Dormant::Halted)) && self.board.halt_sample_at == at {
             let _ = self.cpu.sample_dormant(self.cpu_inputs());
@@ -1886,6 +1942,13 @@ impl Machine {
                 .complete(seq, at, self.cpu_inputs())
                 .expect("complete granted SM83 M-cycle");
             self.apply_cpu_completion(completion, at);
+            if DEBUG
+                && let Completion::Acknowledge(irq_bit) = completion
+                && let Some(obs) = observer.as_deref_mut()
+            {
+                // SM83 `dispatch_low` already updated `registers().pc` to `0x40 + 8 * irq_bit` during `complete()`.
+                obs.on_interrupt(at, irq_bit, self.cpu.registers().pc);
+            }
             if !was_halted && matches!(self.cpu.dormant(), Some(Dormant::Halted)) {
                 self.dma.vram.halt_entered_in_mode0 = self.ppu.in_hdma_hblank();
             }
@@ -1946,7 +2009,7 @@ impl Machine {
         let Some(proposal) = self.cpu.proposal() else {
             return;
         };
-        self.grant_cpu_cycle(exec, proposal, at, completed_at);
+        self.grant_cpu_cycle::<X, DEBUG>(exec, proposal, at, completed_at, observer);
     }
 
     fn check_hdma_halt_wake(&mut self) {
@@ -1962,13 +2025,15 @@ impl Machine {
         }
     }
 
-    fn grant_cpu_cycle<X: Exec>(
+    fn grant_cpu_cycle<X: Exec, const DEBUG: bool>(
         &mut self,
         exec: &mut Execution<'_, X>,
         proposal: Proposal,
         at: u64,
         completed_at: Option<u64>,
+        observer: Option<&mut GbSharedObserver>,
     ) {
+        let at_insn_start = DEBUG && self.cpu.instruction_boundary();
         let t_ticks = self.board.cpu_t_ticks();
         let end = at.saturating_add(t_ticks * 4);
         let effect = (proposal.kind != Kind::Internal).then_some(at.saturating_add(t_ticks * 3));
@@ -1989,6 +2054,25 @@ impl Machine {
         if proposal.kind == Kind::Internal {
             let strobe = self.arbitration_strobe();
             self.apply_proposal_oam_corruption(&strobe, proposal);
+        }
+
+        if DEBUG
+            && at_insn_start
+            && proposal.kind == Kind::Fetch
+            && proposal.role == top_sm83::Role::Opcode
+            && let Some(obs) = observer
+        {
+            let banked = self.banked_address(proposal.addr);
+            obs.on_insn_start(at, banked, self.cpu.registers(), completed_at);
+            if obs.wants_homebrew_hooks() {
+                match self.peek(proposal.addr, at) {
+                    0x40 => obs.on_homebrew_hook(at, banked, completed_at, false),
+                    0x52 if self.has_ld_dd_message_header(proposal.addr, at) => {
+                        obs.on_homebrew_hook(at, banked, completed_at, true);
+                    }
+                    _ => {}
+                }
+            }
         }
 
         if X::OBSERVED {
@@ -2076,7 +2160,12 @@ impl Machine {
         }
     }
 
-    fn step_devices_phase1(&mut self, at: u64, output: &mut impl GbOutput) {
+    fn step_devices_phase1<O: GbOutput, const DEBUG: bool>(
+        &mut self,
+        at: u64,
+        output: &mut O,
+        observer: Option<&mut GbSharedObserver>,
+    ) {
         // Emit canonical blank marker once at the start of an LCD-off frame.
         if !self.ppu.lcd_enabled() && self.ppu.blank_span_pending() {
             self.ppu.emit_pending_blank_span(at, output);
@@ -2084,6 +2173,19 @@ impl Machine {
 
         // Advance pixel-FIFO PPU dot if due at `at`, routing VRAM/OAM reads through `ppu_access`.
         if self.ppu.lcd_enabled() && self.ppu.next_dot_at == at {
+            if DEBUG
+                && let Some(obs) = observer
+                && obs.wants_beam_events()
+            {
+                let banked_pc = self.banked_address(self.cpu.registers().pc);
+                obs.on_ppu_dot(
+                    at,
+                    self.ppu.line,
+                    self.ppu.dot,
+                    self.ppu.physical_mode(),
+                    banked_pc,
+                );
+            }
             if self.ppu.line < 144 && self.ppu.dot == 0 {
                 self.dma.vram.hblank_used_on_line = false;
             }
@@ -2209,11 +2311,12 @@ impl Machine {
         let _ = self.dma.vram.advance_byte();
     }
 
-    fn step_cpu_strobe<X: Exec>(
+    fn step_cpu_strobe<X: Exec, O: GbOutput, const DEBUG: bool>(
         &mut self,
         exec: &mut Execution<'_, X>,
         at: u64,
-        output: &mut impl GbOutput,
+        output: &mut O,
+        observer: Option<&mut GbSharedObserver>,
     ) {
         let Some((timing, effect_taken)) = self.cpu.granted() else {
             return;
@@ -2222,6 +2325,11 @@ impl Machine {
             return;
         }
         let proposal = self.cpu.proposal().expect("granted proposal");
+        let is_base_fetch = DEBUG
+            && observer
+                .as_deref()
+                .is_some_and(GbSharedObserver::wants_opcode)
+            && self.is_granted_base_fetch();
         let if_before_write = self.board.if_reg;
         let data = self.execute_bus_access(proposal, at, output);
 
@@ -2235,6 +2343,14 @@ impl Machine {
                 },
             )
             .expect("apply SM83 bus effect");
+
+        if DEBUG && let Some(obs) = observer {
+            if is_base_fetch {
+                obs.on_opcode_fetched(data);
+            }
+            let banked = self.banked_address(proposal.addr);
+            obs.on_bus_access(at, banked, proposal.kind, proposal.role, data);
+        }
 
         if X::OBSERVED {
             let kind = sm83_cycle_kind(proposal.kind);
@@ -2608,6 +2724,44 @@ impl Machine {
             0xff74 if color => self.board.ff74 = value,
             0xff75 if color => self.board.ff75 = value & 0x70,
             _ => {}
+        }
+    }
+
+    /// Side-effect-free pre-check for a structured `ld d,d` (`$52`) homebrew
+    /// debug-message header (`jr +N`, `$64 $64`, `$0000`/`$0001`).
+    fn has_ld_dd_message_header(&self, addr: u16, at: u64) -> bool {
+        let Some(a1) = addr.checked_add(1) else {
+            return false;
+        };
+        let Some(a2) = addr.checked_add(2) else {
+            return false;
+        };
+        let Some(a3) = addr.checked_add(3) else {
+            return false;
+        };
+        let Some(a4) = addr.checked_add(4) else {
+            return false;
+        };
+        let Some(a5) = addr.checked_add(5) else {
+            return false;
+        };
+        let Some(a6) = addr.checked_add(6) else {
+            return false;
+        };
+        if self.peek(a1, at) != 0x18 {
+            return false;
+        }
+        let disp = self.peek(a2, at);
+        if !(0x04..=0x7f).contains(&disp) || addr.checked_add(3 + u16::from(disp)).is_none() {
+            return false;
+        }
+        if self.peek(a3, at) != 0x64 || self.peek(a4, at) != 0x64 {
+            return false;
+        }
+        match u16::from_le_bytes([self.peek(a5, at), self.peek(a6, at)]) {
+            0x0000 => true,
+            0x0001 => disp >= 0x08 && addr.checked_add(10).is_some(),
+            _ => false,
         }
     }
 

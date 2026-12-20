@@ -36,6 +36,26 @@ impl System<Lynx> {
         self.lynx_field().target
     }
 
+    /// Index of the next 48 kHz sample on the machine's grid.
+    #[must_use]
+    pub const fn lynx_pcm_index(&self) -> u64 {
+        self.machine.sys.bus.mixer.index()
+    }
+
+    /// Period of the steady, reloading Timer 0 -> Timer 2 field chain.
+    #[must_use]
+    pub fn lynx_steady_field_ticks(&self) -> Option<u64> {
+        let mikey = &self.machine.sys.bus.mikey;
+        let read = |reg| mikey.read(reg, false, false);
+        let horizontal = read(1) & 0x1f;
+        let vertical = read(9) & 0x1f;
+        if !(0x18..0x1f).contains(&horizontal) || vertical != 0x1f {
+            return None;
+        }
+        let ticks = (u64::from(read(0)) + 1) * (16 << (horizontal & 7)) * (u64::from(read(8)) + 1);
+        (ticks <= FIELD_MAX).then_some(ticks)
+    }
+
     /// Predict once, assuming no additional guest register writes.
     #[must_use]
     pub fn lynx_field(&self) -> LynxField {

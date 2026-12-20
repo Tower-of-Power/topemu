@@ -72,10 +72,14 @@ pub enum Layout {
     NeoGeoPocket,
     /// Neo Geo AES / MVS cartridges: stick, A, B, C, D, Start and Select.
     NeoGeo,
+    /// Game Boy and Game Boy Color: D-pad, B, A, Select and Start.
+    GameBoy,
+    /// Super Nintendo / Super Famicom: D-pad, B, Y, A, X, L, R, Start, Select.
+    Snes,
 }
 
 impl Layout {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 9] = [
         Self::MegaDrive,
         Self::MasterSystem,
         Self::GameGear,
@@ -83,12 +87,14 @@ impl Layout {
         Self::Atari2600,
         Self::NeoGeoPocket,
         Self::NeoGeo,
+        Self::GameBoy,
+        Self::Snes,
     ];
 
     #[must_use]
     pub const fn ports(self) -> usize {
         match self {
-            Self::GameGear | Self::NeoGeoPocket => 1,
+            Self::GameGear | Self::NeoGeoPocket | Self::GameBoy => 1,
             _ => 2,
         }
     }
@@ -102,6 +108,8 @@ impl Layout {
             Self::Atari2600 => ("a26_bindings", "game_a26_bindings"),
             Self::NeoGeoPocket => ("ngp_bindings", "game_ngp_bindings"),
             Self::NeoGeo => ("neogeo_bindings", "game_neogeo_bindings"),
+            Self::GameBoy => ("gb_bindings", "game_gb_bindings"),
+            Self::Snes => ("snes_bindings", "game_snes_bindings"),
         }
     }
 
@@ -109,6 +117,9 @@ impl Layout {
     pub fn defaults(self) -> Vec<Binding> {
         if self == Self::MegaDrive {
             return default_bindings();
+        }
+        if self == Self::Snes {
+            return default_snes_bindings();
         }
         if self == Self::NeoGeoCd {
             return default_ngcd_bindings();
@@ -121,6 +132,9 @@ impl Layout {
         }
         if self == Self::NeoGeoPocket {
             return default_ngp_bindings();
+        }
+        if self == Self::GameBoy {
+            return default_gb_bindings();
         }
         let mut bindings = vec![Binding::new(
             Control::Gamepad(0, Button::Start),
@@ -193,6 +207,13 @@ pub(crate) fn default_neogeo_bindings() -> Vec<Binding> {
     default_ngcd_bindings()
 }
 
+pub(crate) fn default_snes_bindings() -> Vec<Binding> {
+    let mut bindings = default_bindings();
+    // Bind Select to R (USB HID 0x15) on Port 1 so all 12 SNES buttons have keyboard defaults.
+    bindings.push(Binding::new(Control::Key(0x15), Port::One, Button::Select));
+    bindings
+}
+
 pub(crate) fn default_ngcd_bindings() -> Vec<Binding> {
     let buttons = [
         Button::Up,
@@ -244,6 +265,28 @@ pub(crate) fn default_ngp_bindings() -> Vec<Binding> {
         Button::Start,
     ];
     let keys = [0x52, 0x51, 0x50, 0x4f, 0x04, 0x16, 0x28];
+    let mut bindings = Vec::new();
+    for (button, key) in buttons.into_iter().zip(keys) {
+        bindings.push(Binding::new(Control::Gamepad(0, button), Port::One, button));
+        bindings.push(Binding::new(Control::Key(key), Port::One, button));
+    }
+    bindings
+}
+
+/// Game Boy and Game Boy Color rows: D-pad, `B` and `A` on the pad's south and
+/// east buttons, `Select` on Back, and `Start` on Start.
+pub(crate) fn default_gb_bindings() -> Vec<Binding> {
+    let buttons = [
+        Button::Up,
+        Button::Down,
+        Button::Left,
+        Button::Right,
+        Button::B,
+        Button::A,
+        Button::Select,
+        Button::Start,
+    ];
+    let keys = [0x52, 0x51, 0x50, 0x4f, 0x04, 0x16, 0x15, 0x28];
     let mut bindings = Vec::new();
     for (button, key) in buttons.into_iter().zip(keys) {
         bindings.push(Binding::new(Control::Gamepad(0, button), Port::One, button));
@@ -1228,6 +1271,32 @@ impl Input {
                         },
                     })?;
                 }
+            }
+        }
+        if self.layout == Layout::Snes && devices[1] == Some(top_session::SNES_MULTITAP) {
+            let map = self.profiles.devices.get(&(1, Profile::SnesMultitap));
+            for socket in 0..4u8 {
+                let slot = socket + 1;
+                let mut buttons = 0u16;
+                for button in BUTTONS {
+                    let action = 16 * u16::from(socket) + button as u16;
+                    let control = map
+                        .and_then(|rows| rows.get(&action))
+                        .copied()
+                        .unwrap_or(Some(Control::Gamepad(slot, button)));
+                    if control.is_some_and(|c| self.pressed.contains(&c)) {
+                        buttons |= 1 << (button as u16);
+                    }
+                }
+                push(HostEvent {
+                    at: Some(cut),
+                    kind: HostEventKind::TapPad {
+                        ea: false,
+                        port: 1,
+                        socket,
+                        buttons,
+                    },
+                })?;
             }
         }
         Ok(())
