@@ -416,7 +416,10 @@ mod tests {
         bare.write_strobe(0, false, false);
         assert_eq!((bare.led1(), bare.led2(), bare.el_marquee()), (0, 0, 0));
         assert!(bare.valid(1, false, false));
+        assert!(d.select_slot(4, 3));
         assert!(d.valid(4, true, true));
         assert!(!d.valid(3, true, true));
+        assert!(!d.valid(4, false, true));
+        assert!(!d.valid(4, true, false));
     }
 }

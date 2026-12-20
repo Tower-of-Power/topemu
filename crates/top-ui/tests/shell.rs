@@ -3326,6 +3326,40 @@ fn game_only_capture_keeps_aspect_and_restores_library() {
     assert!(!script.frame(model, []).output.game_only);
 }
 
+/// UX-A5: the details lead with player facts; codes, paths and hashes sit
+/// under "Technical", folded for players and open for developers.
+#[test]
+fn game_details_fold_technical_facts_by_audience() {
+    for audience in Audience::ALL {
+        let mut script = UiScript {
+            surface: Some(([1152, 820], 1.)),
+            ..UiScript::default()
+        };
+        populate_library(&mut script.shell.library);
+        let model = ShellModel {
+            audience,
+            ..Default::default()
+        };
+        script.frame(model, []);
+        let state = script.frame(model, []);
+        assert!(
+            state.find(Role::Button, "Technical").is_some(),
+            "{audience:?}"
+        );
+        assert!(
+            state.find(Role::Label, "Last played").is_some(),
+            "{audience:?}"
+        );
+        for technical in ["Code", "File", "CRC32", "SHA-1", "Board"] {
+            assert_eq!(
+                state.find(Role::Label, technical).is_some(),
+                audience.is_developer(),
+                "{audience:?}: {technical}"
+            );
+        }
+    }
+}
+
 #[test]
 fn game_music_tab_controls_the_selected_disc_only() {
     use top_ui::game_list::{AudioTrack, Soundtrack, Transport};
@@ -3336,7 +3370,8 @@ fn game_music_tab_controls_the_selected_disc_only() {
     populate_library(&mut script.shell.library);
     let model = ShellModel::default();
     let first = script.frame(model, []);
-    let tabs = ["Details", "Music", "ROM hacks", "Cheats", "Saves"]
+    // Player-first order (UX-A5).
+    let tabs = ["Details", "Soundtrack", "Saves", "Cheats", "ROM hacks"]
         .map(|name| first.node(Role::Tab, name).1.bounds().unwrap());
     assert!(tabs.windows(2).all(|pair| pair[0].x1 <= pair[1].x0));
     let tab = |frame: &State, name: &str| {
@@ -3347,7 +3382,7 @@ fn game_music_tab_controls_the_selected_disc_only() {
             data: None,
         })
     };
-    script.frame(model, [tab(&first, "Music")]);
+    script.frame(model, [tab(&first, "Soundtrack")]);
     let game = script.shell.library.soundtrack_request().0.unwrap();
     script.shell.library.set_soundtrack(Some((
         game,
@@ -3388,7 +3423,7 @@ fn game_music_tab_shows_neogeo_track_names_and_commands() {
     let first = script.frame(model, []);
     let music_tab = UiEvent::Accessibility(ActionRequest {
         action: Action::Click,
-        target_node: first.node(Role::Tab, "Music").0,
+        target_node: first.node(Role::Tab, "Soundtrack").0,
         target_tree: TreeId::ROOT,
         data: None,
     });

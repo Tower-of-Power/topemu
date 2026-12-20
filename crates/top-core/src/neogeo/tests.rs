@@ -426,10 +426,7 @@ fn a_breakpoint_splits_restores_and_reaches_the_same_digest_on_both_cpus() {
     }
 }
 
-// TODO(M-NG cleanup pass): remove `#[ignore]` once `4e474352 4 <digest>` is
-// appended to `schema.lock`.
 #[test]
-#[ignore = "M-NG cleanup pass: refill goldens"]
 fn a_file_round_trip_resumes_to_the_same_digest() {
     for board in BOARDS {
         let mut sys = boot(board);
@@ -968,10 +965,7 @@ fn the_calendar_pins_reach_the_68000_on_bits_6_and_7_of_the_coin_byte() {
     assert_eq!(work[0x401] & 0x3f, 0x3f);
 }
 
-// TODO(M-NG cleanup pass): remove `#[ignore]` once `4e474352 4 <digest>` is
-// appended to `schema.lock`.
 #[test]
-#[ignore = "M-NG cleanup pass: refill goldens"]
 fn a_save_in_the_middle_of_an_rtc_serial_transfer_restores_to_the_same_future() {
     let board = Board::Mvs;
     let boot = || boot_program(board, &seeded(), &rtc_program()).unwrap();
@@ -2371,10 +2365,7 @@ fn card_rw_program() -> Vec<u16> {
     code.0
 }
 
-// TODO(M-NG cleanup pass): remove this `#[ignore]` once `4e474352 4 <digest>`
-// is appended to `schema.lock`.
 #[test]
-#[ignore = "M-NG cleanup pass: refill goldens"]
 fn restore_with_a_card_operation_in_flight_reproduces_the_same_future() {
     let code = card_rw_program();
     let inserted = CardBoot {
@@ -2466,10 +2457,7 @@ fn restore_with_a_card_operation_in_flight_reproduces_the_same_future() {
     }
 }
 
-// TODO(M-NG cleanup pass): remove this `#[ignore]` once `4e474352 4 <digest>`
-// is appended to `schema.lock`.
 #[test]
-#[ignore = "M-NG cleanup pass: refill goldens"]
 fn restore_mid_card_write_with_queued_write_protect_reproduces_block() {
     let code = card_rw_program();
     let inserted = CardBoot {
@@ -2773,10 +2761,7 @@ fn link_window_is_absent_for_non_linkable_cartridges() {
 /// bit 3 is latched high), round-trips both Positional and File states, and
 /// confirms the resumed poll sequence continues with `0x00` then `0x08` to an
 /// identical final state hash.
-// TODO(M-NG cleanup pass): remove this `#[ignore]` once `4e474352 4 <digest>`
-// is appended to `schema.lock`.
 #[test]
-#[ignore = "M-NG cleanup pass: refill goldens"]
 fn link_window_savestate_round_trip_in_the_middle_of_a_poll_sequence() {
     let z80 = z80_program();
     let mut code = Code::default();

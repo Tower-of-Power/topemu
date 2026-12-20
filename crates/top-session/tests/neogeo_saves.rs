@@ -96,9 +96,9 @@ fn firmware(board: Board, bios_tag: u8) -> Firmware {
 fn cart(backup_off: u32, backup_val: u8, card_off: u32, card_val: u8) -> Cartridge {
     let mut p = vec![0u8; 0x10_0000];
     let mut code = Vec::new();
-    // Unlock backup RAM (Q6 clear at $3A000D) and card locks (Q2 clear at $3A0005, Q3 set at $3A0017).
+    // Unlock backup RAM (Q6 set at $3A001D) and card locks (Q2 clear at $3A0005, Q3 set at $3A0017).
     code.extend([
-        0x13fc, 0x0000, 0x003a, 0x000d, // MOVE.B #0,$3A000D
+        0x13fc, 0x0000, 0x003a, 0x001d, // MOVE.B #0,$3A001D
         0x13fc, 0x0000, 0x003a, 0x0005, // MOVE.B #0,$3A0005
         0x13fc, 0x0000, 0x003a, 0x0017, // MOVE.B #0,$3A0017
     ]);
@@ -182,9 +182,12 @@ fn open_session(
 }
 
 fn run_to(system: &mut System<NeoGeo>, edge: u64) {
+    let board = system.neogeo_board();
+    // Callers supply MVS ticks (128 per 68000 clock). Preserve that clock budget on AES.
+    let scale = u64::from(board.grid().m68000().get()) / 128;
     let target = Time {
-        domain: system.neogeo_board().domain(),
-        edge,
+        domain: board.domain(),
+        edge: edge.saturating_mul(scale),
     };
     let mut slot = system.slot();
     assert_eq!(
@@ -519,7 +522,7 @@ fn bios_change_policies_keep_fresh_generation_and_new_cabinet() {
     let mut new_cab = open_session(
         &mut store,
         Board::Mvs,
-        2,
+        3,
         Some(CAB_1),
         None,
         NeoGeoRtcChoice::Fixed(BASE_CAL),

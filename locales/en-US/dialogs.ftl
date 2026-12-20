@@ -7,3 +7,10 @@ dialog-about-title = About { -product-name }
 dialog-ok = OK
 # Context: Button that dismisses a dialog without acting. Room: ~10 characters.
 dialog-cancel = Cancel
+
+## Launch-failure dialog for a file that is gone. Added in UX-A5.
+
+# Context: Launch-failure dialog, primary button when the game's file is missing: opens a file picker to find where it is now. Room: ~20 characters.
+dialog-locate-file = Locate file…
+# Context: Launch-failure dialog, secondary button when the game's file is missing: drops the entry from the library or Recently played. Room: ~24 characters.
+dialog-remove-from-library = Remove from library

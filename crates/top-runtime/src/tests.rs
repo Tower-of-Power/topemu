@@ -956,6 +956,55 @@ fn config_ignores_a_legacy_mute_threshold_and_preserves_surrounding_entries() {
 }
 
 #[test]
+fn config_round_trips_audio_output_and_vsync_with_defaults_unwritten() {
+    use config::{Config, ConfigFile};
+    let scratch = Scratch::new();
+    let path = scratch.0.join("config.toml");
+    // A file from before these settings existed keeps its defaults.
+    let source = "version = 1\ncontent_paths = []\nbindings = []\n\n\
+                  [audio] # legacy settings\nmute_threshold = 0.90 # ignored\n";
+    std::fs::write(&path, source).unwrap();
+    let mut file = ConfigFile::open(path.clone()).unwrap();
+    assert!(file.settings.audio_driver.is_empty());
+    assert!(file.settings.audio_device.is_empty());
+    assert_eq!(file.settings.audio_latency_ms, 0);
+    assert!(file.settings.vsync);
+    file.save().unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), source);
+
+    file.settings.audio_driver = "pulseaudio".into();
+    file.settings.audio_device = "USB Headset".into();
+    file.settings.audio_latency_ms = 40;
+    file.settings.vsync = false;
+    file.save().unwrap();
+    let reopened = ConfigFile::open(path.clone()).unwrap();
+    assert_eq!(reopened.settings, file.settings);
+    let raw: toml::Table = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(raw["audio_driver"].as_str(), Some("pulseaudio"));
+    assert_eq!(raw["audio_device"].as_str(), Some("USB Headset"));
+    assert_eq!(raw["audio_latency_ms"].as_integer(), Some(40));
+    assert_eq!(raw["vsync"].as_bool(), Some(false));
+    assert_eq!(raw["audio"]["mute_threshold"].as_float(), Some(0.90));
+    drop(reopened);
+
+    // Back to the defaults: the keys leave the file again.
+    let defaults = Config::default();
+    file.settings
+        .audio_driver
+        .clone_from(&defaults.audio_driver);
+    file.settings
+        .audio_device
+        .clone_from(&defaults.audio_device);
+    file.settings.audio_latency_ms = defaults.audio_latency_ms;
+    file.settings.vsync = defaults.vsync;
+    file.save().unwrap();
+    let raw: toml::Table = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    for key in ["audio_driver", "audio_device", "audio_latency_ms", "vsync"] {
+        assert!(!raw.contains_key(key), "{key}");
+    }
+}
+
+#[test]
 fn config_keeps_a_future_binding_and_game_overrides() {
     use config::{ConfigFile, ConfigWarning};
     let scratch = Scratch::new();

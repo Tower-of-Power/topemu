@@ -25,6 +25,16 @@ const fn default_true() -> bool {
     true
 }
 
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde skip predicate signature
+const fn is_true(value: &bool) -> bool {
+    *value
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde skip predicate signature
+const fn is_zero(value: &u16) -> bool {
+    *value == 0
+}
+
 /// Persistent `RetroAchievements` settings stored under `[retroachievements]`.
 ///
 /// Only `username` and the session API `token` are stored (ADR-0022 §3.2).
@@ -113,6 +123,21 @@ pub struct Config {
     pub master_volume: crate::MasterVolume,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub save_diagnostic_logs: bool,
+    /// SDL audio driver by its SDL name, such as "pulseaudio", or empty for
+    /// SDL's automatic choice. Only the desktop host reads it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub audio_driver: String,
+    /// Output device by the name SDL reports, or empty for the system
+    /// default. A missing device falls back to the default for the session.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub audio_device: String,
+    /// Requested output buffer length in milliseconds, or 0 for SDL's
+    /// automatic size.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub audio_latency_ms: u16,
+    /// Lock the picture to the display's refresh when the presenter can.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub vsync: bool,
     /// Interface language: a BCP 47 tag such as "pt-BR", or empty for Auto
     /// (follow the system). Only the desktop host reads it; the runtime
     /// stores the text and never interprets it (ADR-0023).
@@ -183,6 +208,10 @@ impl Default for Config {
             version: current_version(),
             master_volume: crate::MasterVolume::default(),
             save_diagnostic_logs: false,
+            audio_driver: String::new(),
+            audio_device: String::new(),
+            audio_latency_ms: 0,
+            vsync: true,
             language: String::new(),
             bindings: default_bindings(),
             sms_bindings: default_sms_bindings(),

@@ -417,6 +417,12 @@ impl Player {
         Ok(())
     }
 
+    /// Stop library playback, keeping the album, before the output it
+    /// plays on is reopened (UX-A9).
+    pub(super) fn stop_playback(&mut self) {
+        self.stop();
+    }
+
     fn stop(&mut self) {
         self.preparing = None;
         self.playback = None;

@@ -17,6 +17,10 @@ use top_session::{CartError, ImageError, MdLoadError, ProfileReason};
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) enum ProblemKind {
     General,
+    /// The file is not where the library or the request says (UX-A5): the
+    /// dialog offers to locate it or to remove its entry. Recognised by
+    /// `io::ErrorKind::NotFound`, never by the message's words.
+    MissingFile,
     UnsupportedFamily,
     X32CdBoot,
     X32CdFirmware(X32CdFirmwareProblem),
@@ -43,6 +47,27 @@ pub(crate) enum X32CdFirmwareProblem {
         expected: top_session::CdRegion,
         actual: top_session::CdRegion,
     },
+}
+
+/// What the launch-failure dialog offers for a missing file (UX-A5).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum MissingFileAction {
+    /// Choose where the file is now, and open it from there.
+    Locate,
+    /// Drop the entry from the library or from Recently played.
+    Remove,
+}
+
+impl MissingFileAction {
+    pub(crate) const ALL: [Self; 2] = [Self::Locate, Self::Remove];
+
+    /// The button label, in the interface language.
+    pub(crate) fn label(self) -> String {
+        match self {
+            Self::Locate => top_i18n::t!("dialog-locate-file"),
+            Self::Remove => top_i18n::t!("dialog-remove-from-library"),
+        }
+    }
 }
 
 /// What the error dialog shows.
@@ -215,7 +240,18 @@ impl Problem {
         match &self.kind {
             ProblemKind::UnsupportedFamily => "unsupported_family".into(),
             ProblemKind::General => "general".into(),
+            ProblemKind::MissingFile => "missing_file".into(),
             kind => format!("{kind:?}"),
+        }
+    }
+
+    /// The recovery the dialog can offer: for a missing file, locating it
+    /// or removing its entry; nothing for any other problem.
+    pub(crate) fn missing_file_actions(&self) -> &'static [MissingFileAction] {
+        if self.kind == ProblemKind::MissingFile {
+            &MissingFileAction::ALL
+        } else {
+            &[]
         }
     }
 }
@@ -376,7 +412,15 @@ pub(crate) fn unreadable(error: &io::Error) -> Problem {
         }
         _ => "The file could not be read.",
     };
-    Problem::new(summary, error.to_string())
+    let kind = if error.kind() == io::ErrorKind::NotFound {
+        ProblemKind::MissingFile
+    } else {
+        ProblemKind::General
+    };
+    Problem {
+        kind,
+        ..Problem::new(summary, error.to_string())
+    }
 }
 
 /// The runtime failed to start the game. `save` is the save-RAM file the
@@ -952,6 +996,34 @@ pub(crate) mod tests {
         assert!(problem.summary.contains(&path.display().to_string()));
         assert_eq!(problem.detail, "MdLoadError::SvpIromMissing");
         assert!(!problem.choose_board);
+    }
+
+    /// UX-A5: a file that is gone is its own kind, found by the error kind
+    /// whatever the message says, and offers Locate file… and Remove from
+    /// library.
+    #[test]
+    fn missing_files_are_typed_and_offer_recovery() {
+        for error in [
+            io::Error::from(io::ErrorKind::NotFound),
+            io::Error::new(io::ErrorKind::NotFound, "anything at all"),
+        ] {
+            let problem = unreadable(&error);
+            assert_eq!(problem.kind, ProblemKind::MissingFile);
+            assert_eq!(problem.log_kind(), "missing_file");
+            assert_eq!(
+                problem.missing_file_actions(),
+                [MissingFileAction::Locate, MissingFileAction::Remove]
+            );
+        }
+        assert_eq!(MissingFileAction::Locate.label(), "Locate file…");
+        assert_eq!(MissingFileAction::Remove.label(), "Remove from library");
+        // Words alone do not make a missing file.
+        let worded = unreadable(&io::Error::other("No such file or directory"));
+        assert_eq!(worded.kind, ProblemKind::General);
+        assert!(worded.missing_file_actions().is_empty());
+        let denied = unreadable(&io::Error::from(io::ErrorKind::PermissionDenied));
+        assert_eq!(denied.kind, ProblemKind::General);
+        assert!(denied.missing_file_actions().is_empty());
     }
 
     #[test]

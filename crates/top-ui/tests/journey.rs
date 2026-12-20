@@ -671,9 +671,10 @@ fn game_list_journey_composes_filters_and_launches() {
     assert_eq!(filtered.list_size(), 40);
     assert_eq!(filtered.item("Café 000").position_in_set(), Some(0));
 
-    // The toggle, view switch and five headers lead to the collection (Refresh is disabled).
+    // Filters, the view switch and five headers lead to the collection
+    // (Refresh is disabled; Recently played is in the systems sidebar, UX-A5).
     let mut row = filtered;
-    for _ in 0..9 {
+    for _ in 0..8 {
         row = s.frame(key(Key::Tab, Modifiers::NONE));
     }
     assert_eq!(row.tree.focus, row.node(Role::Button, "Café 000").0);
@@ -722,7 +723,7 @@ fn game_list_journey_composes_filters_and_launches() {
     let refined = s.frame([UiEvent::Paste(" 11".into())]);
     assert_eq!(refined.list_size(), 3);
     let mut row = refined;
-    for _ in 0..9 {
+    for _ in 0..8 {
         row = s.frame(key(Key::Tab, Modifiers::NONE));
     }
     assert_eq!(row.tree.focus, row.node(Role::Button, "Café 114").0);
@@ -1281,10 +1282,10 @@ fn game_list_tab_reaches_a_remembered_row_scrolled_away() {
     assert_eq!(first.1.position_in_set(), Some(0));
     assert_eq!(away.item("Café 000").position_in_set(), Some(0));
 
-    // Tab from the filter reaches it past Recently played, the view switch and the sort headers, and scrolls it
-    // back into view.
+    // Tab from the filter reaches it past Filters, the view switch and the sort headers, and scrolls it
+    // back into view (Recently played is in the systems sidebar, UX-A5).
     let mut row = away;
-    for _ in 0..9 {
+    for _ in 0..8 {
         row = s.frame(key(Key::Tab, Modifiers::NONE));
     }
     assert_eq!(row.tree.focus, row.node(Role::Button, "Café 000").0);
@@ -1354,6 +1355,8 @@ mod settings {
         hotkeys: Option<Vec<HotkeyRow>>,
         master_volume: Option<top_ui::settings::MasterVolumePage>,
         edits: Vec<SettingsEdit>,
+        /// The interface's view; Player unless a test says otherwise.
+        audience: top_ui::shell::Audience,
     }
 
     impl SettingsScript {
@@ -1445,9 +1448,10 @@ mod settings {
                         running_options: None,
                         systems: &[top_ui::game_list::System::MegaDrive],
                         game_system: Some(top_ui::game_list::System::MegaDrive),
-                        video_renderer: None,
+                        video: None,
+                        audio_output: None,
                         guest_diagnostics: None,
-                        audience: top_ui::shell::Audience::Player,
+                        audience: self.audience,
                         show_enhanced_psg: false,
                         shared_console_note: None,
                         shared_controls_note: None,
@@ -1633,6 +1637,16 @@ mod settings {
         let options = s.schema.options.clone();
         for tab in top_ui::settings::SettingsTab::ALL {
             page = s.click(&page, Role::Tab, tab.label());
+            // The Player view folds purist and developer options (UX-A5).
+            if let Some((id, _)) = page.find(Role::Button, "Show advanced options") {
+                s.frame([UiEvent::Accessibility(ActionRequest {
+                    action: Action::Click,
+                    target_node: id,
+                    target_tree: TreeId::ROOT,
+                    data: None,
+                })]);
+                page = s.frame([]);
+            }
             if tab == top_ui::settings::SettingsTab::General
                 && let Some((id, _)) = page.find(Role::Button, "Accuracy workarounds")
             {
@@ -1735,6 +1749,47 @@ mod settings {
         );
     }
 
+    /// UX-A5: purist and developer options sit under "Show advanced
+    /// options" in their tab, folded in the Player view and open in the
+    /// Developer view; both views reach every option.
+    #[test]
+    fn settings_advanced_options_fold_by_audience() {
+        use top_ui::shell::Audience;
+        for audience in Audience::ALL {
+            let mut s = SettingsScript::new();
+            s.audience = audience;
+            let base = s.frame([]);
+            let page = s.click(&base, Role::Button, "Global settings");
+            let general = s.click(&page, Role::Button, "Mega Drive");
+            let video = s.click(&general, Role::Tab, "Video");
+            let audio = s.click(&video, Role::Tab, "Audio");
+            for (state, everyday, advanced) in [
+                (&general, "Video standard", "Console board"),
+                (&video, "Video area", "DAC profile"),
+                (&audio, "Mix profile", "FM channel 1"),
+            ] {
+                assert!(state.shows(everyday), "{audience:?}: {everyday}");
+                assert!(
+                    state.find(Role::Button, "Show advanced options").is_some(),
+                    "{audience:?}: no fold beside {everyday}"
+                );
+                assert_eq!(
+                    state.shows(advanced),
+                    audience.is_developer(),
+                    "{audience:?}: {advanced}"
+                );
+            }
+            // The fold opens on demand, so the Player view still reaches
+            // every option.
+            if !audience.is_developer() {
+                let general = s.click(&audio, Role::Tab, "General");
+                let opened = s.click(&general, Role::Button, "Show advanced options");
+                assert!(opened.shows("Console board"));
+                assert!(opened.shows("TMSS firmware"));
+            }
+        }
+    }
+
     #[test]
     fn settings_custom_mix_starts_at_the_selected_board_levels() {
         let mut s = SettingsScript::new();
@@ -1817,6 +1872,8 @@ mod settings {
         );
         assert!(s.changes.is_empty());
         let video = s.click(&locked, Role::Tab, "Video");
+        // DAC profile sits in the Player view's advanced fold (UX-A5).
+        let video = s.click(&video, Role::Button, "Show advanced options");
         assert!(video.shows("Saved value “future” is not available, so Active area is used."));
         assert_eq!(
             video.node(Role::ComboBox, "DAC profile").1.value(),
@@ -1865,6 +1922,7 @@ mod settings {
         let base = s.frame([]);
         let game = s.click(&base, Role::Button, "Game settings");
         let video = s.click(&game, Role::Tab, "Video");
+        let video = s.click(&video, Role::Button, "Show advanced options");
         s.select(&video, "Interlace presentation", "Weave");
         assert_eq!(
             s.changes,
@@ -3192,6 +3250,55 @@ fn library_shortcuts_keep_the_empty_collection_focused() {
     }
 }
 
+/// UX-A5: the System column steps aside while one system is shown and
+/// comes back for Recently played; the stored preference is kept.
+#[test]
+fn library_hides_the_system_column_for_a_single_system() {
+    let mut shelf = Shelf::japanese();
+    let all = shelf.frame(vec![]).0;
+    assert!(all.find(Role::Button, "System").is_some());
+    shelf.list.view.system = System::MegaDrive;
+    shelf.frame(vec![]);
+    let one = shelf.frame(vec![]).0;
+    assert!(one.find(Role::Button, "System").is_none());
+    assert!(one.find(Role::Button, "Title").is_some());
+    assert!(
+        shelf.list.view.columns[top_ui::game_list::Column::System as usize].visible,
+        "the preference itself is unchanged"
+    );
+    let recent = shelf.click(Role::Button, "Recently played");
+    assert!(recent.find(Role::Button, "System").is_some());
+}
+
+/// UX-A5: Recently played is a systems-sidebar entry right under All
+/// Games, and Refresh is a compact icon button with a spoken name.
+#[test]
+fn recently_played_sits_under_all_games_and_refresh_is_an_icon() {
+    let mut shelf = Shelf::japanese();
+    shelf.list.set_status(LibraryStatus {
+        folders: 1,
+        scanning: false,
+    });
+    shelf.frame(vec![]);
+    let state = shelf.frame(vec![]).0;
+    let all = state
+        .node(Role::Button, "All Games, 4 games")
+        .1
+        .bounds()
+        .unwrap();
+    let (_, recent) = state.node(Role::Button, "Recently played");
+    assert_eq!(recent.toggled(), Some(egui::accesskit::Toggled::False));
+    let recent = recent.bounds().unwrap();
+    let filter = state.node(Role::TextInput, "Filter").1.bounds().unwrap();
+    assert!(recent.y0 >= all.y1 - 0.5, "{recent:?} under {all:?}");
+    assert!(recent.x1 <= filter.x0, "in the systems sidebar");
+    let refresh = state.node(Role::Button, "Refresh library").1;
+    assert!(!refresh.is_disabled());
+    let bounds = refresh.bounds().unwrap();
+    assert!(bounds.x1 - bounds.x0 < 40., "an icon button: {bounds:?}");
+    assert!(!state.shows("Refresh"));
+}
+
 #[test]
 fn library_shortcuts_keep_shared_toolbar_controls_focused() {
     let mut shelf = Shelf::japanese();
@@ -3532,10 +3639,14 @@ fn game_sidebar_is_the_next_zone_in_every_view() {
         frame(vec![]);
         frame(key(Key::ArrowRight, Modifiers::NONE).into());
         let panel = frame(vec![]).0;
-        assert_eq!(panel.tree.focus, panel.node(Role::Tab, "Music").0);
-        frame(key(Key::ArrowRight, Modifiers::NONE).into());
+        assert_eq!(panel.tree.focus, panel.node(Role::Tab, "Soundtrack").0);
+        // Player-first order (UX-A5): Soundtrack, Saves, Cheats, ROM hacks.
+        for name in ["Saves", "Cheats", "ROM hacks"] {
+            frame(key(Key::ArrowRight, Modifiers::NONE).into());
+            let panel = frame(vec![]).0;
+            assert_eq!(panel.tree.focus, panel.node(Role::Tab, name).0, "{name}");
+        }
         let panel = frame(vec![]).0;
-        assert_eq!(panel.tree.focus, panel.node(Role::Tab, "ROM hacks").0);
         assert!(panel.shows("No ROM hacks listed."));
         frame(key(Key::Tab, Modifiers::SHIFT).into());
         frame(vec![]);

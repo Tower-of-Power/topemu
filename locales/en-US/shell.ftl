@@ -69,3 +69,16 @@ shell-chip-accuracy-workarounds = Accuracy workarounds
 
 # Context: Help menu item that opens the About dialog. Room: ~24 characters.
 shell-menu-about = About { -product-name }
+
+## Audio output notices (UX-A9).
+
+# Context: Notice when the chosen audio output device cannot be opened; $device is its name; $error is the system's reason. Room: one line.
+shell-audio-device-fallback = { $device } is not available ({ $error }). Sound plays on the system default.
+# Context: Notice when the chosen audio output device is unplugged while playing; $device is its name. Room: one line.
+shell-audio-device-unplugged = { $device } was disconnected. Sound moved to the system default.
+# Context: Notice when the chosen audio driver does not start; $driver is its name; $error is SDL's reason. Room: one line.
+shell-audio-driver-failed = The { $driver } audio driver did not start ({ $error }). The automatic driver is used.
+# Context: Notice when an audio output change is made while the Music editor owns the output. Room: one line.
+shell-audio-change-after-music = The audio output changes when you close Music.
+# Context: Notice when the audio output cannot be reopened after a change; $error is the system's reason. Room: one line.
+shell-audio-reopen-failed = The audio output could not be reopened: { $error }
