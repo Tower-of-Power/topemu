@@ -964,13 +964,35 @@ fn neogeo_card_boot_inputs_are_continuous_across_a_file() {
 
 #[test]
 fn game_boy_cartridge_chunk_layout() {
-    use top_core::gb::{GbCart, GbCartScalars};
+    use top_core::gb::{
+        GbBoardState, GbCart, GbCartScalars, GbDmaState, GbJoypadState, GbMixer, GbPpu,
+        GbSerialState, GbTimerState, sgb::SgbCoreDevice, sgb::SgbScalars,
+    };
+    use top_gb_apu::Apu;
+    use top_sm83::{Sm83, Snapshot};
     use top_state::{Stateful, file::layout};
 
     assert_eq!(GbCart::CHUNK, *b"GBCT");
     assert_eq!(GbCart::VERSION, 2);
-    // Pin the v2 digest in the Wave 11 consolidated check.
-    assert_ne!(layout::<GbCartScalars>(), 0xa22c_6530_6d62_473f);
+    assert_eq!(layout::<GbBoardState>(), 0x5f2f_81da_e2b4_a44c);
+    assert_eq!(Sm83::VERSION, 1);
+    assert_eq!(layout::<Snapshot>(), 0xcccc_6bc0_c62c_8088);
+    assert_eq!(GbPpu::VERSION, 2);
+    assert_eq!(layout::<GbPpu>(), 0xfe20_364a_d275_11d5);
+    assert_eq!(GbTimerState::VERSION, 1);
+    assert_eq!(layout::<GbTimerState>(), 0xf3f0_781b_bd40_5b46);
+    assert_eq!(GbJoypadState::VERSION, 1);
+    assert_eq!(layout::<GbJoypadState>(), 0x824e_9558_aa06_ac4e);
+    assert_eq!(GbSerialState::VERSION, 1);
+    assert_eq!(layout::<GbSerialState>(), 0xc234_801d_bf1b_0795);
+    assert_eq!(GbDmaState::VERSION, 2);
+    assert_eq!(layout::<GbDmaState>(), 0x2d52_5a46_3c93_c5b1);
+    assert_eq!(layout::<GbCartScalars>(), 0x4c03_8f7d_fc90_4484);
+    assert_eq!(Apu::VERSION, 1);
+    assert_eq!(layout::<Apu>(), 0x1346_50d4_fd30_ae88);
+    assert_eq!(layout::<GbMixer>(), 0xcc53_72d1_ba2d_aa51);
+    assert_eq!(SgbCoreDevice::VERSION, 1);
+    assert_eq!(layout::<SgbScalars>(), 0x5350_d8a5_5065_8ae2);
 }
 
 #[test]
