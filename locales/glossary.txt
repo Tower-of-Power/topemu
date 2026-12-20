@@ -88,3 +88,36 @@ shader = shader
 slot = slot
 frame = quadro
 run-ahead = run-ahead
+
+[es]
+save state = estado guardado | estados guardados | estado
+settings = ajustes | ajuste | configuración | configurar
+library = biblioteca
+controller = mando | mandos | controlador
+rewind = rebobinar | rebobina | rebobinado
+fast-forward = avance rápido | avanzar rápido | avance
+cheat = truco | trucos
+soundtrack = banda sonora | bandas sonoras
+living room = sala de estar
+
+[ja]
+save state = ステート
+settings = 設定
+library = ライブラリ
+controller = コントローラー | コントローラ
+rewind = 巻き戻し | 巻き戻す | 巻き戻
+fast-forward = 早送り
+cheat = チート
+soundtrack = サウンドトラック
+living room = リビング
+
+[de]
+save state = Speicherstand | Speicherstände | Zustand | Zustände | Stand
+settings = Einstellungen | Einstellung | einstellen
+library = Bibliothek
+controller = Controller
+rewind = Zurückspulen | zurückspul
+fast-forward = Vorspulen | vorspul
+cheat = Cheat
+soundtrack = Soundtrack
+living room = Wohnzimmer

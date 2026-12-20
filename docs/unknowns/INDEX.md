@@ -38,6 +38,8 @@ U-3110 through U-3124 were filed from the ELF cartridge and Cortex-M core specif
 
 U-3200..U-3219 are reserved for E10.1 RetroAchievements (epic #159, 2026-12-18). U-3200 and U-3201 were filed by E10.1-R1 (#1230, [ADR-0022](../adr/0022-retroachievements.md)) per [ADR-0005](../adr/0005-presentation-enhancement-integrity.md) §15. U-3202..U-3219 have no files and stay reserved.
 
+U-3220 was filed by UX-B5 (#1043, epic #1031) on 2026-12-20: right-to-left and bidirectional layout in egui 0.37 ([ADR-0023](../adr/0023-i18n-fluent.md) §7).
+
 U-1460 through U-1462, U-1469, U-1470 through U-1475, U-1480 through U-1483 and U-1486 through U-1494 were filed from the ARM specification ([`top-arm`](../../crates/top-arm/src/lib.rs), issue #416) on 2026-12-17. U-1463 through U-1467 were filed by the ARM core implementation (issue #418) the same day. U-1496 through U-1498 were filed by the ARM cartridge implementation (issue #420).
 
 U-2000..U-2079 are reserved for M-GB (Game Boy / Game Boy Color, epic #742, 2026-12-17): SM83 CPU U-2000..2009, PPU U-2010..2029, APU U-2030..2039, system U-2040..2049, cartridges U-2050..2064, peripherals and link U-2065..2071, Super Game Boy U-2072..2075, tools U-2076..2079.
@@ -685,6 +687,7 @@ U-2450 through U-2464 were filed from the Neo Geo MVS specification ([`mvs.rs`](
 | [U-3133](U-3133-tia-secam-music-profile.md) | a2600 | TIA music profiles | Should the editor offer SECAM and PAL-60 profiles? | low — editor profiles |
 | [U-3200](U-3200-ra-hardcore-turbo-and-remap-policy.md) | all | achievements / integrity policy | Partially settled (2026-12-18, #1230): single-button turbo explicitly allowed in Hardcore; 1-to-1 remap unstated in RA docs — confirm with RAdmin during approval. | low — governs Hardcore input rules |
 | [U-3201](U-3201-ra-hardcore-run-ahead-policy.md) | all | achievements / integrity policy | Does RetroAchievements permit run-ahead or preemptive frames in Hardcore mode? Kept OFF under Hardcore until written RAdmin confirmation. | medium — gates latency-reduction drivers in Hardcore |
+| [U-3220](U-3220-rtl-bidi-layout-egui-0-37.md) | all | interface / translation | Can egui 0.37 lay out right-to-left and mixed-direction text (UAX #9 reordering, Arabic shaping, mirrored containers)? Right-to-left locales stay out of scope until it can. | low today, high for any right-to-left locale |
 
 ## Reading notes
 

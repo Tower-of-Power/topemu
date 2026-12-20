@@ -72,6 +72,84 @@ pub(crate) const PT_BR: &[(&str, &str)] = &[
     ),
 ];
 
+/// The Spanish catalogue (a `Preview` translation, UX-B5).
+pub(crate) const ES: &[(&str, &str)] = &[
+    ("shell.ftl", include_str!("../../../locales/es/shell.ftl")),
+    (
+        "library.ftl",
+        include_str!("../../../locales/es/library.ftl"),
+    ),
+    (
+        "settings.ftl",
+        include_str!("../../../locales/es/settings.ftl"),
+    ),
+    (
+        "dialogs.ftl",
+        include_str!("../../../locales/es/dialogs.ftl"),
+    ),
+    (
+        "options.ftl",
+        include_str!("../../../locales/es/options.ftl"),
+    ),
+    ("errors.ftl", include_str!("../../../locales/es/errors.ftl")),
+    (
+        "living_room.ftl",
+        include_str!("../../../locales/es/living_room.ftl"),
+    ),
+];
+
+/// The Japanese catalogue (a `Preview` translation, UX-B5).
+pub(crate) const JA: &[(&str, &str)] = &[
+    ("shell.ftl", include_str!("../../../locales/ja/shell.ftl")),
+    (
+        "library.ftl",
+        include_str!("../../../locales/ja/library.ftl"),
+    ),
+    (
+        "settings.ftl",
+        include_str!("../../../locales/ja/settings.ftl"),
+    ),
+    (
+        "dialogs.ftl",
+        include_str!("../../../locales/ja/dialogs.ftl"),
+    ),
+    (
+        "options.ftl",
+        include_str!("../../../locales/ja/options.ftl"),
+    ),
+    ("errors.ftl", include_str!("../../../locales/ja/errors.ftl")),
+    (
+        "living_room.ftl",
+        include_str!("../../../locales/ja/living_room.ftl"),
+    ),
+];
+
+/// The German catalogue (a `Preview` translation, UX-B5).
+pub(crate) const DE: &[(&str, &str)] = &[
+    ("shell.ftl", include_str!("../../../locales/de/shell.ftl")),
+    (
+        "library.ftl",
+        include_str!("../../../locales/de/library.ftl"),
+    ),
+    (
+        "settings.ftl",
+        include_str!("../../../locales/de/settings.ftl"),
+    ),
+    (
+        "dialogs.ftl",
+        include_str!("../../../locales/de/dialogs.ftl"),
+    ),
+    (
+        "options.ftl",
+        include_str!("../../../locales/de/options.ftl"),
+    ),
+    ("errors.ftl", include_str!("../../../locales/de/errors.ftl")),
+    (
+        "living_room.ftl",
+        include_str!("../../../locales/de/living_room.ftl"),
+    ),
+];
+
 /// Problems in one catalogue: parse errors, junk, ids defined twice, and
 /// messages without a `# Context:` comment (ADR-0023 §4).
 fn problems(locale: &InstalledLocale, out: &mut Vec<String>) {

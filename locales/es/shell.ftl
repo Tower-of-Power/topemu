@@ -1,0 +1,954 @@
+# SPDX-License-Identifier: MPL-2.0
+### Spanish (es) translation of locales/en-US/shell.ftl.
+### Review status: Preview (machine-assisted, not yet reviewed by a fluent
+### speaker). Ids, attributes, $variables and selector keys match en-US; the
+### comments are the source catalogue's and stay in English (ADR-0023).
+
+# The product name. A term: never translated, referenced as { -product-name }.
+-product-name = TopEmu
+
+## Game menu (UX-A2): opening, the session, states and Quit.
+
+# Context: Menu bar title of the Game menu. Room: ~10 characters.
+shell-menu-game = Juego
+# Context: Game menu item that opens the game file picker. The toolbar button says the same without the ellipsis. Room: ~24 characters.
+shell-menu-open-game = Abrir juego…
+# Context: Game menu submenu that lists the consoles that start on their BIOS alone, without a game. Also heads the library systems list's context menu. Room: ~32 characters.
+shell-menu-start-console = Iniciar consola sin juego
+# Context: Item of Start console without a game: a Mega LD (LaserActive) set to the USA, with an empty tray. Room: ~24 characters.
+shell-menu-console-mega-ld-usa = Mega LD (EE. UU.)
+# Context: Item of Start console without a game: a Mega LD (LaserActive) set to Japan, with an empty tray. Room: ~24 characters.
+shell-menu-console-mega-ld-japan = Mega LD (Japón)
+# Context: Item of Start console without a game: a Neo Geo CD with no disc. Room: ~24 characters.
+shell-menu-console-neo-geo-cd = Neo Geo CD
+# Context: Game menu submenu, shown only with a disc drive: the tray and the discs. Room: ~16 characters.
+shell-menu-disc = Disco
+# Context: Game menu item that steps the game back, as the toolbar's Rewind button does. Same text as that button. Room: ~16 characters.
+shell-menu-rewind = Rebobinar
+# Context: Game menu item that turns fast-forward on or off. Same text as the toolbar button. Room: ~16 characters.
+shell-menu-fast-forward = Avance rápido
+# Context: Game menu item that saves the state to the selected slot. Same text as the toolbar button. Room: ~16 characters.
+shell-menu-save-state = Guardar estado
+# Context: Game menu item that loads the state of the selected slot. Same text as the toolbar button. Room: ~16 characters.
+shell-menu-load-state = Cargar estado
+# Context: Accessible description of Save state and Load state: the slot they act on. Read by screen readers only.
+shell-menu-state-slot = Ranura { $slot }
+# Context: Game menu item that opens the state slots dialog. Room: ~24 characters.
+shell-menu-state-slots = Ranuras de estado…
+# Context: Title of the dialog that lists the state slots, with their pictures. Room: ~24 characters.
+shell-slots-title = Ranuras de estado
+# Context: Game menu item that saves a screenshot. Same text as the toolbar button. Room: ~16 characters.
+shell-menu-screenshot = Captura
+# Context: Game menu item that quits the application. Room: ~24 characters.
+shell-menu-quit = Salir
+
+## Settings menu. Migrated in UX-B1.
+
+# Context: Settings menu item that opens the global Settings window. Room: ~24 characters.
+shell-menu-open-settings = Abrir ajustes…
+# Context: Settings menu item that opens Settings on the Controls page. Same name as the page. Room: ~24 characters.
+shell-menu-controls = Controles
+
+## View menu (UX-A2).
+
+# Context: View menu item that hides every part of the interface but the game, for screen capture (OBS and the like). Escape brings it back. Room: ~32 characters.
+shell-menu-hide-interface = Ocultar interfaz (para capturar)
+# Context: View menu item and command palette entry that switches to the living room, the full-screen interface for a TV and a controller (UX-D5). Room: ~24 characters.
+shell-menu-living-room = Sala de estar
+
+## Tools menu (UX-A2).
+
+# Context: Tools menu item that looks up fan-made ROM hacks of the running game. Never the emulator's Accuracy workarounds. Room: ~24 characters.
+shell-menu-rom-hacks = Hacks de ROM…
+
+## Status line chips (UX-A2).
+
+# Context: Status line chip shown when one emulator approximation (HACK-00xx) was used. Not fan ROM hacks. Room: ~24 characters.
+shell-chip-accuracy-workaround = Aproximación
+# Context: Status line chip shown when several emulator approximations (HACK-00xx) were used. Not fan ROM hacks. Room: ~24 characters.
+shell-chip-accuracy-workarounds = Aproximaciones
+
+## Quiet play (UX-A3).
+
+# Context: Status line chip of the Player view with no game running, in place of "Ready": how many games the library lists. Room: ~16 characters.
+shell-chip-game-count = { $count ->
+        [0] Sin juegos
+        [one] { $count } juego
+       *[other] { $count } juegos
+    }
+# Context: Notice over the paused game after the player asked to save the state while no completed picture exists (just after loading a state). The save is written by itself as soon as the game runs again. Room: ~60 characters.
+shell-notice-save-queued = La ranura { $slot } se guarda al reanudar el juego.
+
+## Quick menu and background session (UX-A4).
+
+# Context: Game menu item that keeps the running game alive and paused and shows the library in front of it. Also the quick menu's last item. Room: ~24 characters.
+shell-menu-back-to-library = Volver a la biblioteca
+# Context: Game menu item, in place of Back to library while a game waits behind the library: brings it back in front. Room: ~24 characters.
+shell-menu-return-to-game = Volver al juego
+# Context: Title of the quick menu that Escape or the controller's Guide button opens over the paused game. Room: ~24 characters.
+shell-quick-menu-title = Menú rápido
+# Context: Quick menu item that closes the menu and lets the game run again. Room: ~24 characters.
+shell-quick-menu-resume = Reanudar
+# Context: Quick menu item that restarts the game, as the console's reset button does. Room: ~24 characters.
+shell-quick-menu-reset = Reiniciar
+# Context: Quick menu item that opens the Settings window over the game. Room: ~24 characters.
+shell-quick-menu-settings = Ajustes
+# Context: Line in the quick menu while the game finishes its picture and pauses, before the items appear (a fraction of a second). Room: ~32 characters.
+shell-quick-menu-pausing = Pausando el juego…
+# Context: Line in the quick menu after Save state was chosen when no completed picture existed: the save is written as soon as the game runs again. Room: ~40 characters.
+shell-quick-menu-save-queued = Se guardará al reanudar
+# Context: Controller hint at the foot of the quick menu, after the D-pad's name or glyph: moving between items. Room: ~10 characters.
+shell-quick-menu-hint-move = Mover
+# Context: Controller hint at the foot of the quick menu, after the South button's glyph: choosing the selected item. Room: ~10 characters.
+shell-quick-menu-hint-select = Elegir
+# Context: Controller hint at the foot of the quick menu, after the East button's glyph: closing the menu and playing on. Room: ~10 characters.
+shell-quick-menu-hint-resume = Reanudar
+# Context: What a screen reader says for one controller hint of the quick menu; $control is the control named by its position ("South button"), $action one of the hint words above. Read by screen readers only.
+shell-quick-menu-hint = { $control }: { $action }
+# Context: Label at the start of the strip on top of the library while a game waits behind it, before the game's title. Room: ~16 characters.
+shell-now-playing = Jugando ahora
+# Context: Button of the Now playing strip that brings the waiting game back in front. Room: ~12 characters.
+shell-now-playing-resume = Reanudar
+# Context: Button of the Now playing strip that ends the waiting game, as Game > Stop does. Room: ~12 characters.
+shell-now-playing-stop = Detener
+# Context: What a screen reader says for the Now playing strip; $title is the waiting game's title. Read by screen readers only.
+shell-now-playing-region = Jugando ahora: { $title }
+
+## Help menu. Migrated in UX-B1.
+
+# Context: Help menu item that opens the About dialog. Room: ~24 characters.
+shell-menu-about = Acerca de { -product-name }
+
+## Audio output notices (UX-A9).
+
+# Context: Notice when the chosen audio output device cannot be opened; $device is its name; $error is the system's reason. Room: one line.
+shell-audio-device-fallback = { $device } no está disponible ({ $error }). El sonido se reproduce en el dispositivo predeterminado del sistema.
+# Context: Notice when the chosen audio output device is unplugged while playing; $device is its name. Room: one line.
+shell-audio-device-unplugged = Se desconectó { $device }. El sonido pasó al dispositivo predeterminado del sistema.
+# Context: Notice when the chosen audio driver does not start; $driver is its name; $error is SDL's reason. Room: one line.
+shell-audio-driver-failed = El controlador de audio { $driver } no se inició ({ $error }). Se usa el controlador automático.
+# Context: Notice when an audio output change is made while the Music editor owns the output. Room: one line.
+shell-audio-change-after-music = La salida de audio cambiará cuando cierres Música.
+# Context: Notice when the audio output cannot be reopened after a change; $error is the system's reason. Room: one line.
+shell-audio-reopen-failed = No se pudo volver a abrir la salida de audio: { $error }
+
+## Command palette (UX-A6).
+
+# Context: Title of the command palette, the searchable list of commands that Ctrl+K (⌘K on macOS) opens over the window. Room: ~24 characters.
+shell-palette-title = Paleta de comandos
+# Context: Accessible name of the command palette's search box. Read by screen readers only.
+shell-palette-search = Buscar comandos
+# Context: Placeholder text in the empty search box of the command palette. Room: ~40 characters.
+shell-palette-search-hint = Escribe para filtrar comandos
+# Context: Line in the command palette when no command matches the search text. Room: ~32 characters.
+shell-palette-empty = Ningún comando coincide
+# Context: Keyboard hint at the foot of the command palette. Room: one line.
+shell-palette-hint = Arriba y Abajo mueven, Intro ejecuta, Escape cierra
+# Context: Section name at the right of a command palette row, and searched with it: the Game menu's commands. Same as the menu title. Room: ~10 characters.
+shell-palette-section-game = Juego
+# Context: Section name at the right of a command palette row: the Settings menu's commands. Same as the menu title. Room: ~10 characters.
+shell-palette-section-settings = Ajustes
+# Context: Section name at the right of a command palette row: the View menu's commands. Same as the menu title. Room: ~10 characters.
+shell-palette-section-view = Ver
+# Context: Section name at the right of a command palette row: the Tools menu's commands. Same as the menu title. Room: ~10 characters.
+shell-palette-section-tools = Herramientas
+# Context: Section name at the right of a command palette row: the Debug menu's commands (Developer view only). Same as the menu title. Room: ~10 characters.
+shell-palette-section-debug = Depurar
+# Context: Section name at the right of a command palette row: the Help menu's commands. Same as the menu title. Room: ~10 characters.
+shell-palette-section-help = Ayuda
+# Context: Command palette row that chooses a cassette recording for the Atari 2600 Supercharger. Same as the Game menu item. Room: ~32 characters.
+shell-palette-open-tape = Abrir cinta…
+# Context: Command palette row that opens the Neo Geo memory card and cabinet manager. Same as the Game menu item. Room: ~32 characters.
+shell-palette-neo-geo-manager = Tarjeta de memoria y mueble…
+# Context: Command palette row that opens the RetroAchievements drawer. Same as the Game menu item. Room: ~32 characters.
+shell-palette-achievements = Logros
+# Context: Command palette row that ends the running game, as Game > Stop does. Room: ~32 characters.
+shell-palette-stop = Detener
+# Context: Command palette row that opens Settings on the BIOS page. Same as the Settings menu item. Room: ~32 characters.
+shell-palette-bios = BIOS…
+# Context: Command palette row that opens the settings of the running or selected game. Same as the Settings menu item. Room: ~32 characters.
+shell-palette-game-settings = Ajustes del juego…
+# Context: Command palette row that scans the library folders again. Same as the View menu item. Room: ~32 characters.
+shell-palette-refresh-library = Actualizar biblioteca
+# Context: Command palette row that shows or hides the toolbar, as the View menu's Toolbar check box does. Room: ~32 characters.
+shell-palette-toolbar = Mostrar u ocultar la barra de herramientas
+# Context: Command palette row that shows or hides the cheats panel, as the View menu's Cheats check box does. Room: ~32 characters.
+shell-palette-cheats = Mostrar u ocultar trucos
+# Context: Command palette row, Developer view only, that shows or hides the performance panel, as the View menu's Performance check box does. Room: ~40 characters.
+shell-palette-performance-panel = Mostrar u ocultar el panel de rendimiento
+# Context: Command palette row that enters or leaves fullscreen. Same as the View menu item. Room: ~32 characters.
+shell-palette-fullscreen = Pantalla completa
+# Context: Command palette row that turns integer scaling of the picture on or off. Same as the View menu item. Room: ~32 characters.
+shell-palette-integer-scaling = Escala entera
+# Context: Command palette row, shown only while the shader is off after a failure, that tries the chosen shader again. Room: ~32 characters.
+shell-palette-retry-shader = Volver a activar el shader
+# Context: Command palette row, Developer view only, that opens the Music editor. Same as the Tools menu item. Room: ~32 characters.
+shell-palette-music = Música
+# Context: Command palette row, Developer view only, that chooses a second game to run beside the current one. Same as the Tools menu item. Room: ~40 characters.
+shell-palette-compare = Comparar con otro juego…
+# Context: Command palette row, shown while two games are compared, that ends the comparison. Same as the Tools menu item. Room: ~32 characters.
+shell-palette-leave-compare = Salir de la comparación
+# Context: Command palette row, Developer view only, that records 120 seconds of performance data. Same as the Debug menu item. Room: ~40 characters.
+shell-palette-record-performance = Grabar rendimiento (120 s)
+# Context: Command palette row, Developer view only, shown while a performance recording runs: it stops the recording. Room: ~40 characters.
+shell-palette-stop-recording = Detener grabación de rendimiento
+# Context: Command palette row, Developer view only, that opens the debugger workspace beside the game. Same as the Debug menu item. Room: ~32 characters.
+shell-palette-open-debugger = Abrir depurador
+# Context: Command palette row, Developer view only, shown while the debugger workspace is open: it closes it. Room: ~32 characters.
+shell-palette-close-debugger = Cerrar depurador
+# Context: Command palette row, Developer view only, that opens the debugger with one layout preset; $preset is the preset's name (Debug, Graphics or Audio, below). Room: ~40 characters.
+shell-palette-debugger-preset = Diseño del depurador: { $preset }
+# Context: Command palette row, Developer view only, that opens a memory window. Same as the Debug menu item. Room: ~32 characters.
+shell-palette-memory = Memoria
+# Context: Command palette row, Developer view only, that opens the event viewer. Same as the Debug menu item. Room: ~32 characters.
+shell-palette-event-viewer = Visor de eventos
+# Context: Command palette row, Developer view only, shown while the event viewer is open: it closes it. Room: ~32 characters.
+shell-palette-close-event-viewer = Cerrar visor de eventos
+# Context: Command palette row, Developer view only, that turns integrity mode on (no debugger, no state edits). Same as the Debug menu item. Room: ~32 characters.
+shell-palette-integrity-on = Activar modo de integridad
+# Context: Command palette row, Developer view only, shown while integrity mode is on: it turns it off. Room: ~32 characters.
+shell-palette-integrity-off = Desactivar modo de integridad
+# Context: Command palette row in the Player view that switches to the Developer view, as Help > Developer tools does. Room: ~32 characters.
+shell-palette-developer-tools-on = Mostrar herramientas de desarrollo
+# Context: Command palette row in the Developer view that switches back to the Player view, as Help > Developer tools does. Room: ~32 characters.
+shell-palette-developer-tools-off = Ocultar herramientas de desarrollo
+
+## Debugger layout presets (UX-A6).
+
+# Context: Label before the three layout preset buttons at the top of the debugger workspace, and the accessible name of the group. Room: ~12 characters.
+shell-debugger-layout = Diseño
+# Context: Debugger layout preset button: the CPU workspace (registers, memory, listing, breakpoints). Also the $preset of "Debugger layout: { $preset }". Room: ~10 characters.
+shell-debugger-preset-debug = Depurar
+# Context: Debugger layout preset button: the graphics viewers (raster, sprite chip, video hardware). Also the $preset of "Debugger layout: { $preset }". Room: ~10 characters.
+shell-debugger-preset-graphics = Gráficos
+# Context: Debugger layout preset button: the sound chip viewers. Also the $preset of "Debugger layout: { $preset }". Room: ~10 characters.
+shell-debugger-preset-audio = Audio
+# Context: Tooltip of the Debug layout preset button, also read by screen readers. Room: one line.
+shell-debugger-preset-debug-description = Registros, memoria, el listado y los puntos de interrupción, siguiendo el contador de programa
+# Context: Tooltip of the Graphics layout preset button, also read by screen readers. Room: one line.
+shell-debugger-preset-graphics-description = El visor del chip de vídeo de este sistema: trama, sprites o tiles
+# Context: Tooltip of the Audio layout preset button, also read by screen readers. Room: one line.
+shell-debugger-preset-audio-description = El visor del chip de sonido de este sistema
+
+## Menu bar titles and the remaining menu items (UX-B1).
+
+# Context: Menu bar title of the Settings menu. Room: ~10 characters.
+shell-menu-settings = Ajustes
+# Context: Menu bar title of the View menu. Room: ~10 characters.
+shell-menu-view = Ver
+# Context: Menu bar title of the Tools menu. Room: ~10 characters.
+shell-menu-tools = Herramientas
+# Context: Menu bar title of the Debug menu, Developer view only. Room: ~10 characters.
+shell-menu-debug = Depurar
+# Context: Menu bar title of the Help menu. Room: ~10 characters.
+shell-menu-help = Ayuda
+# Context: Menu bar title of the Console menu, shown while an Atari 2600 runs: its console switches. Room: ~10 characters.
+shell-menu-console = Consola
+# Context: Game menu item and toolbar button that pauses the running game. Same text in both. Room: ~12 characters.
+shell-menu-pause = Pausa
+# Context: Game menu item and toolbar button that lets the paused game run again. Same text in both. Room: ~12 characters.
+shell-menu-resume = Reanudar
+# Context: Game menu item and toolbar button, in place of Reset while an Atari 2600 runs: turns the console off and on. Also the first button of the console switches bar. Room: ~12 characters.
+shell-menu-power = Encender
+# Context: Game menu submenu, shown for a 32X cartridge or a game paired with a Mega CD disc: the disc that plays with it. Room: ~24 characters.
+shell-menu-mega-cd-pairing = Asociación con Mega CD
+# Context: Game menu submenu for a cartridge that can play with a companion disc. Room: ~24 characters.
+shell-menu-companion-disc = Disco complementario
+# Context: Game menu item, Mega CD only: reads the console's backup RAM from a file. Room: ~24 characters.
+shell-menu-import-backup-ram = Importar RAM de respaldo…
+# Context: Game menu item, Mega CD only: writes the console's backup RAM to a file. Room: ~24 characters.
+shell-menu-export-backup-ram = Exportar RAM de respaldo…
+# Context: Help menu check item that switches between the Player and the Developer view. Room: ~24 characters.
+shell-menu-developer-tools = Herramientas de desarrollo
+# Context: What a screen reader says about the Developer tools check item. Read by screen readers only.
+shell-menu-developer-tools-description = Muestra el depurador, el avance por fotogramas, los visores y las herramientas de desarrollo.
+# Context: Shortcut column of the View menu's Hide interface item: Escape brings the interface back. Room: ~12 characters.
+shell-menu-hide-interface-shortcut = Esc para salir
+# Context: What a screen reader says about the Hide interface item. Read by screen readers only.
+shell-menu-hide-interface-description = Oculta la interfaz para capturar. Pulsa Escape para restaurarla.
+# Context: View menu check item that shows or hides the toolbar. Room: ~16 characters.
+shell-menu-toolbar = Barra de herramientas
+# Context: View menu check item that shows or hides the cheats panel. Room: ~16 characters.
+shell-menu-cheats = Trucos
+# Context: View menu check item, Developer view only, that shows or hides the performance panel. Room: ~16 characters.
+shell-menu-performance = Rendimiento
+# Context: Game menu item that links two Game Gears by their link cable, each with a cartridge. Room: ~24 characters.
+shell-menu-link-game-gears = Conectar dos Game Gear
+# Context: Game menu submenu while two Game Gears are linked: which one's sound plays. Room: ~16 characters.
+shell-menu-audio-focus = Foco de audio
+# Context: Radio item of Audio focus: the sound of the left Game Gear. Room: ~24 characters.
+shell-menu-game-gear-a-left = Game Gear A (izquierda)
+# Context: Radio item of Audio focus: the sound of the right Game Gear. Room: ~24 characters.
+shell-menu-game-gear-b-right = Game Gear B (derecha)
+# Context: View menu submenu while two Game Gears are linked: which screens are shown. Room: ~24 characters.
+shell-menu-game-gear-screens = Pantallas de Game Gear
+# Context: Radio item of Game Gear screens: both screens next to each other. Room: ~24 characters.
+shell-menu-side-by-side = Lado a lado
+# Context: Radio item of Game Gear screens: the left Game Gear's screen alone. Room: ~24 characters.
+shell-menu-game-gear-a-only = Solo Game Gear A
+# Context: Radio item of Game Gear screens: the right Game Gear's screen alone. Room: ~24 characters.
+shell-menu-game-gear-b-only = Solo Game Gear B
+# Context: View menu submenu, enabled while a 32X game runs: which pictures the window shows. Room: ~24 characters.
+shell-menu-mars-view = Vista de vídeo de 32X
+# Context: Radio item of 32X video view: the mixed picture, as a TV shows it. Room: ~24 characters.
+shell-mars-view-composite = Compuesta
+# Context: Radio item of 32X video view: the Mega Drive's own layer alone. Room: ~24 characters.
+shell-mars-view-mega-drive = Solo Mega Drive
+# Context: Radio item of 32X video view: the 32X's own layer alone. Room: ~24 characters.
+shell-mars-view-mars = Solo 32X
+# Context: Radio item of 32X video view: the Mega Drive and 32X layers next to each other. Room: ~24 characters.
+shell-mars-view-side-by-side = Lado a lado
+# Context: Check item of 32X video view, shown with the side-by-side view: adds the mixed picture as a third pane. Room: ~32 characters.
+shell-mars-view-composite-pane = Lado a lado + compuesta
+# Context: Caption painted over the third pane of the 32X side-by-side view: the mixed picture. The other panes say Mega Drive and 32X, never translated. Room: ~12 characters.
+shell-mars-pane-composite = Compuesta
+# Context: Line in the middle of the game area until the game draws its first picture. Room: one line.
+shell-waiting-first-frame = Esperando el primer fotograma…
+# Context: Line under Record performance in the Debug menu and in the performance panel while recording; $seconds is the time recorded so far, of 120. Room: ~16 characters.
+shell-recording-progress = ● { $seconds } s / 120 s
+
+## Mouse and keyboard capture (UX-B1).
+
+# Context: Menu bar title while the emulated mouse holds the pointer. Room: ~16 characters.
+shell-menu-mouse-captured = Ratón capturado
+# Context: Menu bar title of the mouse menu while a game with a mouse runs and the pointer is free. Room: ~16 characters.
+shell-menu-mouse-input = Entrada de ratón
+# Context: Help line in the mouse menu while the pointer is captured. Ctrl+Shift+M is a key name and stays as it is. Room: one line.
+shell-mouse-release-help = Ctrl+Shift+M libera el ratón.
+# Context: Help line in the mouse menu while the pointer is free. Ctrl+Shift+M is a key name and stays as it is. Room: one line.
+shell-mouse-capture-help = Ctrl+Shift+M captura el ratón en esta ventana.
+# Context: Help line in the mouse menu: how the emulated mouse's buttons map. Mega Mouse is a product name. Room: a short paragraph.
+shell-mouse-buttons-help = Los clics izquierdo y derecho son los botones del ratón. Mega Mouse también usa el clic central. Intro pulsa Start cuando ningún mando usa esa tecla.
+# Context: Mouse menu item that gives the pointer back to the desktop. Room: ~24 characters.
+shell-menu-release-mouse = Liberar ratón
+# Context: Mouse menu item that gives the pointer to the emulated mouse. Room: ~24 characters.
+shell-menu-capture-mouse = Capturar ratón
+# Context: Menu bar title while the emulated Mega Drive keyboard holds the keyboard. Room: ~20 characters.
+shell-menu-keyboard-captured = Teclado capturado
+# Context: Menu bar title of the keyboard menu while a game with an emulated keyboard runs and the keyboard is free. Room: ~20 characters.
+shell-menu-keyboard-input = Entrada de teclado
+# Context: Menu bar title of the SC-3000 keyboard menu. SC-3000 is a computer's name, never translated. Room: ~20 characters.
+shell-menu-sc3000-input = Entrada de SC-3000
+# Context: Keyboard menu item that gives the keyboard back to the interface, Mega Drive keyboard; the key names stay as they are. Room: ~32 characters.
+shell-menu-release-keyboard-md = Liberar teclado (Ctrl+Alt+Esc)
+# Context: Keyboard menu item that gives the keyboard back to the interface, SC-3000; the key name stays as it is. Room: ~32 characters.
+shell-menu-release-keyboard = Liberar teclado (Esc)
+# Context: Keyboard menu item that gives the keyboard to the emulated computer. Room: ~24 characters.
+shell-menu-capture-keyboard = Capturar teclado
+# Context: Chip over the bottom of the picture while the emulated mouse holds the pointer. Room: ~16 characters.
+shell-capture-mouse-captured = Ratón capturado
+# Context: Chip over the bottom of the picture for a few seconds after a game with a mouse starts. Room: ~16 characters.
+shell-capture-mouse-available = Ratón disponible
+# Context: Hint above the Mouse captured chip. Ctrl+Shift+M is a key name and stays as it is. Room: one line.
+shell-capture-mouse-release-hint = Ctrl+Shift+M libera el ratón
+# Context: Hint above the Mouse available chip. Ctrl+Shift+M is a key name and stays as it is. Room: one line.
+shell-capture-mouse-capture-hint = Ctrl+Shift+M captura el ratón
+# Context: Chip over the bottom of the picture while the emulated keyboard holds the keyboard. Room: ~20 characters.
+shell-capture-keyboard-captured = Teclado capturado
+# Context: Hint above the Keyboard captured chip. Ctrl+Alt+Esc is a key name and stays as it is. Room: one line.
+shell-capture-keyboard-release-hint = Ctrl+Alt+Esc libera el teclado
+
+## Disc menu and Achievements item (UX-B1).
+
+# Context: Disc submenu item that opens the console's disc tray. Room: ~16 characters.
+shell-menu-open-tray = Abrir bandeja
+# Context: Disc submenu item that closes the console's disc tray. Room: ~16 characters.
+shell-menu-close-tray = Cerrar bandeja
+# Context: Disc submenu, Mega LD only: the LaserDisc sides to turn to. Room: ~16 characters.
+shell-menu-flip-side = Dar la vuelta
+# Context: Tooltip of the disabled Flip side submenu while the tray is closed. Room: one line.
+shell-menu-flip-side-closed = Abre la bandeja para cambiar de cara.
+# Context: Disc submenu item for the disc or side now in the tray; $title is its name from the disc set. Room: ~32 characters.
+shell-menu-disc-selected = { $title } ✓
+# Context: Disc submenu item, and status line chip, for an empty tray. Room: ~16 characters.
+shell-menu-no-disc = Sin disco
+# Context: Disabled Disc submenu item while no disc set is open. Room: ~16 characters.
+shell-menu-disc-placeholder = Disco…
+# Context: Tooltip of the disabled Disc… item on a Mega LD. MMI is a file type, never translated. Room: one line.
+shell-menu-disc-mega-ld-hint = Abre un archivo MMI para reproducir un LaserDisc.
+# Context: Tooltip of the disabled Disc… item on a Mega CD. M3U is a file type, never translated. Room: one line.
+shell-menu-disc-mega-cd-hint = Abre una imagen de disco o una lista M3U para iniciar una nueva sesión de Mega CD con ese juego de discos.
+# Context: Disc submenu item and status line chip for a disc of a set without its own name; $number counts from 1. Room: ~16 characters.
+shell-menu-disc-number = Disco { $number }
+# Context: Disabled Game menu item when RetroAchievements cannot run in this session. Room: ~32 characters.
+shell-menu-achievements-unavailable = Logros (no disponibles)
+# Context: Tooltip and screen reader description of Achievements (Unavailable). Room: one line.
+shell-menu-achievements-unavailable-reason = RetroAchievements no está disponible en esta sesión.
+# Context: Game menu item while signed out of RetroAchievements. Room: ~32 characters.
+shell-menu-achievements-signed-out = Logros (sesión cerrada)
+# Context: Tooltip and screen reader description of Achievements (Signed out). Room: one line.
+shell-menu-achievements-signed-out-reason = Inicia sesión en Ajustes → RetroAchievements.
+
+## Debug menu (UX-B1).
+
+# Context: Quiet line in the Debug menu while a Mega CD game runs: what that session cannot do. Room: one line.
+shell-debugger-notice-mega-cd = Rebobinar, run-ahead y depurador no disponibles.
+# Context: Quiet line in the Debug menu while a 32X CD game runs with the Exact core. Room: one line.
+shell-debugger-notice-32x-cd = Rebobinar y run-ahead no disponibles.
+# Context: Quiet line in the Debug menu while a 32X CD game runs without the Exact core. Exact is the name of an accuracy setting. Room: one line.
+shell-debugger-notice-32x-cd-exact = El depurador de 32X CD requiere Exacto.
+# Context: Quiet line in the Debug menu while a Mega LD game runs. Room: one line.
+shell-debugger-notice-mega-ld = Depurador de Mega LD no disponible.
+# Context: Debug menu item and command palette row that opens the video chip's colour palette viewer. VDP is a chip name, never translated. Room: ~32 characters.
+shell-viewer-palette = Paleta del VDP
+# Context: Debug menu item and command palette row: the Mega Drive VDP's tile viewer. VDP and VRAM are chip names. Room: ~32 characters.
+shell-viewer-tiles = Tiles de VRAM del VDP
+# Context: Debug menu item and command palette row: the Mega Drive VDP's background plane viewer. Room: ~32 characters.
+shell-viewer-planes = Planos del VDP
+# Context: Debug menu item and command palette row: the VDP's sprite viewer. Room: ~32 characters.
+shell-viewer-sprites = Sprites del VDP
+# Context: Debug menu item and command palette row: the Mega Drive VDP's register viewer. VSRAM is a memory's name. Room: ~32 characters.
+shell-viewer-registers = Registros del VDP y VSRAM
+# Context: Debug menu item and command palette row: the Master System VDP's pattern viewer. Room: ~32 characters.
+shell-viewer-sms-tiles = Patrones de VRAM del VDP
+# Context: Debug menu item and command palette row: the Master System VDP's name table viewer. Room: ~32 characters.
+shell-viewer-sms-planes = Tabla de nombres del VDP
+# Context: Debug menu item and command palette row: the Master System VDP's register viewer. Room: ~32 characters.
+shell-viewer-sms-registers = Registros del VDP
+
+## Hotkey actions: menu items, the command palette and the Hotkeys page (UX-B1).
+
+# Context: Hotkey action and menu item that restarts the game, as the console's reset button does. Room: ~32 characters.
+shell-hotkey-reset = Reiniciar
+# Context: Hotkey action that pauses or resumes the game. Room: ~32 characters.
+shell-hotkey-toggle-pause = Pausa / Reanudar
+# Context: Hotkey action and Debug menu item that runs the paused game for one frame. Room: ~32 characters.
+shell-hotkey-advance-frame = Avanzar fotograma
+# Context: Hotkey action and Debug menu item that steps the game back by one field (half a frame). Room: ~32 characters.
+shell-hotkey-rewind-field = Rebobinar un campo
+# Context: Hotkey action that loads the selected state slot. Room: ~32 characters.
+shell-hotkey-load-slot = Cargar ranura elegida
+# Context: Hotkey action that saves to the selected state slot. Room: ~32 characters.
+shell-hotkey-save-slot = Guardar en ranura elegida
+# Context: Hotkey action that selects the previous state slot. Room: ~32 characters.
+shell-hotkey-previous-slot = Ranura anterior
+# Context: Hotkey action that selects the next state slot. Room: ~32 characters.
+shell-hotkey-next-slot = Ranura siguiente
+# Context: Hotkey action and Debug menu item that lets the game run on from a debugger stop. Room: ~32 characters.
+shell-hotkey-continue = Continuar
+# Context: Hotkey action and Debug menu item that runs one CPU instruction. Room: ~32 characters.
+shell-hotkey-step-instruction = Ejecutar una instrucción
+# Context: Hotkey action that saves a screenshot. Room: ~32 characters.
+shell-hotkey-screenshot = Hacer captura
+# Context: Hotkey action: rewinds while the key is held. Room: ~32 characters.
+shell-hotkey-rewind-hold = Rebobinar (mantener)
+# Context: Hotkey action: fast-forwards while the key is held. Room: ~32 characters.
+shell-hotkey-fast-forward-hold = Avance rápido (mantener)
+# Context: Hotkey action: turns fast-forward on or off. Room: ~32 characters.
+shell-hotkey-fast-forward-toggle = Avance rápido (alternar)
+# Context: Hotkey action: reloads the Justifier light gun. Justifier is a product name. Room: ~32 characters.
+shell-hotkey-justifier-reload = Recargar Justifier
+# Context: Hotkey action that raises the volume. Room: ~32 characters.
+shell-hotkey-volume-up = Subir volumen
+# Context: Hotkey action that lowers the volume. Room: ~32 characters.
+shell-hotkey-volume-down = Bajar volumen
+# Context: Hotkey action that steps through the 32X video views. Room: ~32 characters.
+shell-hotkey-cycle-32x-view = Cambiar vista de vídeo de 32X
+# Context: Hotkey action and Console menu item: the Atari 2600's Game Reset switch. Room: ~40 characters.
+shell-hotkey-console-game-reset = Atari 2600 Game Reset
+# Context: Hotkey action and Console menu item: the Atari 2600's Select switch. Room: ~40 characters.
+shell-hotkey-console-select = Atari 2600 Select
+# Context: Hotkey action: flips the Atari 2600's TV type switch between Color and black and white. Room: ~40 characters.
+shell-hotkey-console-tv-type = Atari 2600 tipo de TV (Color / B/N)
+# Context: Hotkey action: flips the Atari 2600's left difficulty switch. Room: ~40 characters.
+shell-hotkey-console-left-difficulty = Atari 2600 dificultad izquierda (A / B)
+# Context: Hotkey action: flips the Atari 2600's right difficulty switch. Room: ~40 characters.
+shell-hotkey-console-right-difficulty = Atari 2600 dificultad derecha (A / B)
+# Context: Hotkey action and Game menu item: the Neo Geo Pocket's Power switch, which ends the game. Room: ~32 characters.
+shell-hotkey-pocket-power = Encendido de Neo Geo Pocket
+# Context: Hotkey action and Game menu item: the Neo Geo arcade cabinet's first coin slot. Room: ~32 characters.
+shell-hotkey-neogeo-coin1 = Neo Geo moneda 1
+# Context: Hotkey action and Game menu item: the Neo Geo arcade cabinet's second coin slot. Room: ~32 characters.
+shell-hotkey-neogeo-coin2 = Neo Geo moneda 2
+# Context: Hotkey action and Game menu item: the Neo Geo arcade board's Test switch. Room: ~32 characters.
+shell-hotkey-neogeo-test = Interruptor Test de Neo Geo
+# Context: Hotkey action and Game menu item: the Neo Geo arcade cabinet's Service button. Room: ~32 characters.
+shell-hotkey-neogeo-service = Botón Service de Neo Geo
+# Context: Hotkey action: enters or leaves fullscreen. Room: ~32 characters.
+shell-hotkey-fullscreen = Pantalla completa
+
+## Toolbar (UX-B1).
+
+# Context: What a screen reader says for the toolbar. Read by screen readers only.
+shell-toolbar-region = Comandos del emulador
+# Context: Toolbar button that opens the game file picker. The Game menu item says the same with an ellipsis. Room: ~12 characters under the icon.
+shell-toolbar-open-game = Abrir juego
+# Context: Toolbar button that opens the settings of the running or selected game. Room: ~14 characters under the icon.
+shell-toolbar-game-settings = Ajustes juego
+# Context: Toolbar button that opens the global Settings window. Room: ~12 characters under the icon.
+shell-toolbar-settings = Ajustes
+# Context: What a screen reader says for the toolbar's Settings button. Read by screen readers only.
+shell-toolbar-open-settings-name = Abrir ajustes
+# Context: What a screen reader says for the toolbar's Game settings button. Read by screen readers only.
+shell-toolbar-open-game-settings-name = Abrir ajustes del juego
+# Context: Tooltip of the disabled Game settings button with no game running and none selected. Room: one line.
+shell-toolbar-game-settings-needs-game = Inicia un juego o elige uno en la biblioteca para cambiar sus ajustes.
+# Context: Tooltip of the disabled Game settings button while a disc player runs with no disc. Room: one line.
+shell-toolbar-game-settings-no-disc = Un reproductor sin disco no tiene ajustes de juego.
+# Context: Tooltip of the disabled Rewind button while a companion disc plays. Room: one line.
+shell-toolbar-rewind-unavailable = Rebobinar no está disponible con un disco complementario.
+# Context: Tooltip of a toolbar button held down to act; $title is the button's name, $key the key that does the same, never translated. Room: one line.
+shell-toolbar-hint-hold = { $title } (mantén { $key })
+# Context: Tooltip of a toolbar button; $title is the button's name, $key the key that does the same, never translated. Room: one line.
+shell-toolbar-hint-key = { $title } ({ $key })
+# Context: What a screen reader says about the Rewind buttons of the toolbar and the compare view. Read by screen readers only.
+shell-rewind-hold-description = Mantén pulsado para rebobinar. Actívalo con Intro para retroceder un campo.
+# Context: Tooltip and screen reader description of the disabled Save state command while the game is stopped inside a frame in the debugger. Advance frame names the Debug menu item. Room: one line.
+shell-save-needs-picture = Guardar necesita una imagen completa. Elige primero Avanzar fotograma.
+# Context: The same reason inside the State slots dialog, under its buttons. Room: two lines.
+shell-save-needs-picture-in-picker = Guardar necesita una imagen completa. Cierra este diálogo y elige Avanzar fotograma.
+
+## Status line chips (UX-B1). A chip is a few words; its description is the tooltip and what a screen reader says.
+
+# Context: Status line chip while a game loads; $title is the game's title. Room: ~40 characters with the title.
+shell-chip-loading = Cargando { $title }…
+# Context: Status line chip while a game takes more than a second to load; $title is the game's title, $seconds whole seconds. Room: ~40 characters with the title.
+shell-chip-loading-seconds = Cargando { $title }… { $seconds } s
+# Context: Description of the Loading chip; $title is the game's title. Room: a sentence or two.
+shell-chip-loading-description = { -product-name } está preparando { $title }. Empezará en cuanto esté listo, o un diálogo explicará por qué no pudo.
+# Context: Status line chip after writes of the game's save memory failed; $count is how many. Room: ~32 characters.
+shell-chip-save-failures = { $count ->
+        [one] RAM de guardado: 1 escritura fallida
+       *[other] RAM de guardado: { $count } escrituras fallidas
+    }
+# Context: Description of the Save RAM chip; $count is how many writes failed. Room: a sentence or two.
+shell-chip-save-failures-description = { $count ->
+        [one] Falló la última escritura de la RAM de guardado. Se reintentará.
+       *[other] Fallaron las últimas { $count } escrituras de la RAM de guardado. Se reintentarán.
+    }
+# Context: Status line chip when the chosen shader was turned off after a failure. Room: ~16 characters.
+shell-chip-shader-off = Shader apagado
+# Context: Description of the Shader off chip; $reason is a sentence saying why, View and Turn the shader back on name the menu and its item. Room: a sentence or two.
+shell-chip-shader-off-description = { $reason } Ver, Volver a activar el shader, lo intenta de nuevo.
+# Context: Status line chip while a different sound mix or a muted sound source is chosen. Room: ~16 characters.
+shell-chip-audio-mix = Mezcla de audio
+# Context: Description of the Audio mix chip. Room: one sentence.
+shell-chip-audio-mix-description = Hay activa una mezcla alternativa o una fuente silenciada.
+# Context: Status line chip while integrity mode is on (no debugger, no state edits). Room: ~16 characters.
+shell-chip-integrity = Modo de integridad
+# Context: Description of the Integrity mode chip. Room: one sentence.
+shell-chip-integrity-description = Se rechazan las cargas, el rebobinado y los cambios de hacks.
+# Context: Status line chip, Developer view: the selected state slot; $slot is its number. Also the notice when the slot changes. Room: ~10 characters.
+shell-chip-slot = Ranura { $slot }
+# Context: Description of the Slot chip. Room: one sentence.
+shell-chip-slot-description = La ranura de guardado elegida.
+# Context: Status line chip when the preferred video backend failed and another draws; $backend is its name (Vulkan, Metal…), never translated. Room: ~24 characters.
+shell-chip-video-fallback = Vídeo { $backend } (alternativo)
+# Context: Description of the video fallback chip; $backend is the backend's name. Room: a sentence or two.
+shell-chip-video-fallback-description = Falló el backend de vídeo preferido. Se dibuja con { $backend }.
+# Context: Status line chip, Developer view: the video backend; $backend is its name, never translated. Room: ~20 characters.
+shell-chip-video = Vídeo { $backend }
+# Context: Description of the video chip; $backend is the backend's name. Room: one sentence.
+shell-chip-video-description = Se dibuja con { $backend }.
+# Context: Status line chip for a cartridge's bank-switching scheme (Atari 2600); $short is the scheme's name, never translated, $source where it came from (below). Room: ~32 characters.
+shell-chip-scheme = Esquema { $short } · { $source }
+# Context: Status line chip for a cartridge's board; $short names its chips (SRAM, EEPROM), never translated, $source where the reading came from (below). Room: ~32 characters.
+shell-chip-board = Placa { $short } · { $source }
+# Context: Description of the board chip; $board names the whole board, $source says how it was identified (below, lowercase). Room: a sentence.
+shell-chip-board-description = Placa del cartucho: { $board }, { $source }.
+# Context: Status line chip after external debug edits changed the running session. Room: ~16 characters.
+shell-chip-debug-modified = Modificado
+# Context: Description of the Debug-modified chip. Room: one sentence.
+shell-chip-debug-modified-description = Ediciones de depuración externas han cambiado esta sesión.
+# Context: Status line chip, a short abbreviation for "debugger", while the debugger can stop the game. Room: ~4 characters.
+shell-chip-debugger-armed = DBG
+# Context: Description of the DBG chip. Room: one sentence.
+shell-chip-debugger-armed-description = El depurador está armado: un punto de interrupción o un paso pueden detener el juego.
+# Context: Status line chip: how much rewind history is kept; $seconds has one decimal. Room: ~20 characters.
+shell-chip-rewind = Rebobinado { $seconds } s
+# Context: Status line chip while rewinding: the history left; $seconds has one decimal. Room: ~20 characters.
+shell-chip-rewinding = Rebobinando { $seconds } s
+# Context: Status line chip when the rewind memory budget shortened the history; $seconds has one decimal. Room: ~28 characters.
+shell-chip-rewind-limited = Rebobinado { $seconds } s · límite RAM
+# Context: Status line chip while rewinding a history the memory budget shortened; $seconds has one decimal. Room: ~28 characters.
+shell-chip-rewinding-limited = Rebobinando { $seconds } s · límite RAM
+# Context: Description of the rewind chip. Room: one sentence.
+shell-chip-rewind-description = Tiempo de rebobinado restante.
+# Context: Description of the rewind chip when the memory budget shortened the history. Room: one sentence.
+shell-chip-rewind-limited-description = El presupuesto de RAM del rebobinado ha acortado el historial disponible.
+# Context: Status line chip while fast-forward runs with no speed cap and no measurement yet. FF abbreviates fast-forward. Room: ~16 characters.
+shell-chip-fast-forward-unlimited = FF ilimitado
+# Context: Status line chip while fast-forward runs; $speed is the speed multiple (2.5). FF abbreviates fast-forward. Room: ~10 characters.
+shell-chip-fast-forward = FF ×{ $speed }
+# Context: Description of the fast-forward chip. Room: one sentence.
+shell-chip-fast-forward-description = El avance rápido está activado.
+# Context: Description of the Accuracy workaround chips; $names lists the workarounds by id and title, never translated. Room: a paragraph.
+shell-chip-accuracy-workarounds-description = El emulador usó aproximaciones para comportamientos que aún deben medirse en hardware real. { $names }.
+# Context: Description of the idle chips (Ready, the game count). Room: one sentence.
+shell-chip-idle-description = No hay ningún juego en marcha.
+# Context: Status line chip, Developer view, with no game running. Room: ~10 characters.
+shell-chip-ready = Listo
+# Context: Status line chip while the game is paused. Room: ~10 characters.
+shell-chip-paused = En pausa
+# Context: Description of the Paused chip. Room: one sentence.
+shell-chip-paused-description = El juego está en pausa.
+# Context: Status line chip: the emulation speed; $percent is a whole percentage with its sign ("98 %"). Room: ~12 characters.
+shell-chip-speed = Velocidad { $percent }
+# Context: Description of the speed chip at full speed; $percent as in the chip. Room: one sentence.
+shell-chip-speed-full-description = Funciona al { $percent }, a velocidad completa.
+# Context: Description of the speed chip below full speed; $percent as in the chip. Room: one sentence.
+shell-chip-speed-slow-description = Funciona al { $percent }, por debajo de la velocidad completa.
+# Context: Status line chip, Developer view, while the speed is not measured yet. Room: ~10 characters.
+shell-chip-speed-measuring = Velocidad …
+# Context: Description of the Speed … chip. Room: one sentence.
+shell-chip-speed-measuring-description = Midiendo la velocidad.
+# Context: Status line chip while no sound plays. Room: ~16 characters.
+shell-chip-audio-muted = Audio silenciado
+# Context: Description of Audio muted when sound playback is off. Room: one sentence.
+shell-chip-audio-off-description = La reproducción de audio está desactivada.
+# Context: Description of Audio muted while rewinding. Room: one sentence.
+shell-chip-audio-rewind-description = El audio se silencia durante el rebobinado.
+# Context: Description of Audio muted while paused or starting. Room: one sentence.
+shell-chip-audio-paused-description = El audio se silencia en pausa o al iniciar.
+# Context: Status line chip while the sound is slowed to follow a slow game. Room: ~16 characters.
+shell-chip-audio-slowed = Audio ralentizado
+# Context: Description of Audio slowed. Room: one sentence.
+shell-chip-audio-slowed-description = El audio se ralentiza para acompasarse, por lo que suena más grave.
+# Context: Status line chip while the sound settles after the game is back to speed. Room: ~16 characters.
+shell-chip-audio-recovering = Audio estabilizándose
+# Context: Description of Audio recovering. Room: one sentence.
+shell-chip-audio-recovering-description = La velocidad del juego vuelve a estar en rango. El audio se está estabilizando.
+# Context: Status line chip while the sound runs faster with a fast game. Room: ~16 characters.
+shell-chip-audio-sped-up = Audio acelerado
+# Context: Description of Audio sped up. Room: one sentence.
+shell-chip-audio-sped-up-description = El audio va más rápido con el juego, por lo que suena más agudo.
+# Context: Status line chip, Developer view, while sound plays normally. Room: ~16 characters.
+shell-chip-audio-on = Audio activo
+# Context: Description of Audio on. Room: one sentence.
+shell-chip-audio-on-description = Se está reproduciendo audio.
+# Context: Status line chip while the disc tray is open. Room: ~12 characters.
+shell-chip-tray-open = Bandeja abierta
+# Context: Status line chip when the LaserDisc picture cannot be decoded. Room: ~32 characters.
+shell-chip-laserdisc-video = Vídeo de LaserDisc no disponible
+# Context: Description of the LaserDisc video chip. Room: one sentence.
+shell-chip-laserdisc-video-description = No se pudo decodificar la imagen de LaserDisc solicitada.
+
+## Where a cartridge board reading came from: the board chip's $source (UX-B1).
+
+# Context: $source of the board chip: read from the cartridge's configuration files. Room: ~20 characters.
+shell-board-source-cartridge-files = Archivos del cartucho
+# Context: $source of the board chip: a board with no mapper. Room: ~20 characters.
+shell-board-source-linear = Lineal simple
+# Context: $source of the board chip: guessed from the cartridge's header. Room: ~20 characters.
+shell-board-source-header = Deducida de la cabecera
+# Context: $source of the board chip: an unverified board. Room: ~20 characters.
+shell-board-source-unverified = Sin verificar
+# Context: $source of the board chip: the save hardware is unknown, so saves are off. Room: ~20 characters.
+shell-board-source-save-disabled = Guardado desactivado
+# Context: $source of the board chip: a known exception in the catalogue. Room: ~20 characters.
+shell-board-source-exception = Excepción conocida
+# Context: $source of the board chip: a verified board revision. Room: ~20 characters.
+shell-board-source-revision = Revisión verificada
+# Context: $source of the board chip: chosen by the player in the game's settings. Room: ~20 characters.
+shell-board-source-explicit = Explícita
+# Context: $source of the scheme chip: named by the cartridge catalogue. Room: ~20 characters.
+shell-board-source-catalogue = Catálogo
+# Context: $source of the scheme chip: named by the file's name. Room: ~20 characters.
+shell-board-source-file-name = Nombre de archivo
+# Context: $source of the scheme chip: read from the cartridge image. Room: ~20 characters.
+shell-board-source-detected = Detectada
+# Context: $source of the board chip's description, lowercase, after "Cartridge board: <board>,". Room: one clause.
+shell-board-source-cartridge-files-description = identificada por los archivos de configuración del cartucho
+# Context: $source of the board chip's description, lowercase. Room: one clause.
+shell-board-source-linear-description = placa lineal simple
+# Context: $source of the board chip's description, lowercase. Room: one clause.
+shell-board-source-header-description = deducida de la cabecera del cartucho
+# Context: $source of the board chip's description, lowercase. Room: one clause.
+shell-board-source-unverified-description = placa sin verificar, con las reglas normales de cabecera
+# Context: $source of the board chip's description, lowercase. Room: one clause.
+shell-board-source-save-disabled-description = hardware de guardado desconocido — guardado desactivado
+# Context: $source of the board chip's description, lowercase. Room: one clause.
+shell-board-source-exception-description = coincide con una excepción de placa conocida
+# Context: $source of the board chip's description, lowercase. Room: one clause.
+shell-board-source-revision-description = coincide con una revisión de placa verificada
+# Context: $source of the board chip's description, lowercase. Room: one clause.
+shell-board-source-explicit-description = elegida en los ajustes de este juego
+# Context: $source of the board chip's description, lowercase. Room: one clause.
+shell-board-source-catalogue-description = indicada por el catálogo de cartuchos
+# Context: $source of the board chip's description, lowercase. Room: one clause.
+shell-board-source-file-name-description = indicada por el nombre del archivo
+# Context: $source of the board chip's description, lowercase. Room: one clause.
+shell-board-source-detected-description = leída de la imagen del cartucho
+
+## RetroAchievements status line pill (UX-B1). RA abbreviates RetroAchievements, a service's name.
+
+# Context: Status line pill while signed out of RetroAchievements. Room: ~20 characters.
+shell-ra-pill-signed-out = RA: sin sesión
+# Context: Status line pill while connecting to RetroAchievements. Room: ~20 characters.
+shell-ra-pill-connecting = RA: conectando
+# Context: Status line pill in Softcore mode (achievements with save states allowed). Room: ~20 characters.
+shell-ra-pill-softcore = RA: Softcore
+# Context: Status line pill in Hardcore mode (no save states or rewind). Room: ~20 characters.
+shell-ra-pill-hardcore = RA: Hardcore
+# Context: Status line pill when this session cannot earn Hardcore achievements. Room: ~20 characters.
+shell-ra-pill-ineligible = RA: no apto
+# Context: Status line pill while RetroAchievements cannot be reached. Room: ~20 characters.
+shell-ra-pill-offline = RA: sin conexión
+# Context: Status line pill with the game's Rich Presence line; $pill is one of the pills above, $presence the game's own text, never translated. Room: ~60 characters.
+shell-ra-pill-presence = { $pill } · { $presence }
+# Context: Tooltip of the RA: Signed out pill. Room: one line.
+shell-ra-signed-out-description = Sesión de RetroAchievements cerrada. Haz clic para abrir Logros.
+# Context: Tooltip of the RA: Connecting pill. Room: one line.
+shell-ra-connecting-description = Conectando con RetroAchievements. Haz clic para abrir Logros.
+# Context: Tooltip of the RA: Softcore pill. Room: one line.
+shell-ra-softcore-description = El modo Softcore de RetroAchievements está activo. Haz clic para abrir Logros.
+# Context: Tooltip of the RA: Hardcore pill. Room: one line.
+shell-ra-hardcore-description = El modo Hardcore de RetroAchievements está activo. Haz clic para abrir Logros.
+# Context: Tooltip of the RA: Ineligible pill. Room: one line.
+shell-ra-ineligible-description = Esta sesión no es apta para el modo Hardcore de RetroAchievements. Haz clic para abrir Logros.
+# Context: Tooltip of the RA: Offline pill. Room: one line.
+shell-ra-offline-description = RetroAchievements no tiene conexión. Haz clic para abrir Logros.
+# Context: Line of the RetroAchievements pill's tooltip; $presence is the game's own Rich Presence text, never translated. Room: one line.
+shell-ra-rich-presence = Rich Presence: { $presence }
+
+## Notices over the picture and the guest diagnostic toast (UX-B1).
+
+# Context: Button of the notice after a screenshot: opens its folder. Room: ~16 characters.
+shell-notice-show-in-folder = Mostrar en carpeta
+# Context: Line of the Developer view's guest diagnostic toast, before Copy prompt. The prompt itself stays in English on purpose. Room: one line.
+shell-guest-prompt-offer = { -product-name } puede escribir un prompt que pida a tu asistente de IA que lo arregle.
+# Context: Button of the guest diagnostic toast: copies an English prompt for an AI assistant. Room: ~16 characters.
+shell-guest-copy-prompt = Copiar prompt
+# Context: Button of the guest diagnostic toast that hides it; the note stays in the game's Details. Room: ~10 characters.
+shell-guest-close = Cerrar
+# Context: Chip of the guest diagnostic toast for two seconds after Copy prompt. Room: ~10 characters.
+shell-guest-copied = Copiado
+
+## State slots dialog (UX-B1).
+
+# Context: State slots dialog line when no slot holds a save. Room: one line.
+shell-slots-empty = Aún no hay estados guardados.
+# Context: State slots dialog, quiet line under "No saved states yet.". Room: one line.
+shell-slots-empty-help = Elige una ranura y guarda el estado actual.
+# Context: Row of the state slot list for a slot with a save; $slot is its number. Room: ~18 characters.
+shell-slots-row-saved = Ranura { $slot } · Usada
+# Context: Row of the state slot list for an empty slot; $slot is its number. Room: ~18 characters.
+shell-slots-row-empty = Ranura { $slot } · Vacía
+# Context: State slots dialog button that loads the selected slot. Room: ~10 characters.
+shell-slots-load = Cargar
+# Context: State slots dialog button that saves to the selected slot. Room: ~10 characters.
+shell-slots-save = Guardar
+# Context: State slots dialog button that closes it. Room: ~10 characters.
+shell-slots-close = Cerrar
+# Context: State slots dialog question before replacing a save; $slot is the slot's number. Room: one line.
+shell-slots-replace-question = La ranura { $slot } ya tiene un guardado. ¿Reemplazarlo?
+# Context: State slots dialog button that replaces the save after the question. Room: ~10 characters.
+shell-slots-replace = Reemplazar
+# Context: What a screen reader says for the picture of a saved state. Read by screen readers only.
+shell-slots-thumbnail = Miniatura de la partida guardada
+# Context: Placeholder in the picture frame of the State slots dialog for a slot without a picture. Room: ~16 characters.
+shell-slots-no-preview = Sin vista previa
+# Context: State slots dialog: when the selected slot was saved; $saved is a date or "2 hours ago", already formatted. Room: one line.
+shell-slots-saved-at = Guardado { $saved }
+# Context: State slots dialog, quiet line: the frame the save was made at; $field is a count of fields (half frames). Room: one line.
+shell-slots-field = Campo { $field }
+
+## Compare view (UX-B1). Screen 1 is the running game, screen 2 the second game beside it.
+
+# Context: What a screen reader says for the compare view's middle column. Read by screen readers only.
+shell-compare-region = Comandos de comparación
+# Context: Name and tooltip of the screen button of the screen that has the controllers and audio; $screen is 1 or 2. Room: one line.
+shell-compare-activate-active = Pantalla { $screen }: tiene los mandos y el audio
+# Context: Name and tooltip of the screen button that gives that screen the controllers and audio; $screen is 1 or 2. Room: one line.
+shell-compare-activate = Pantalla { $screen }: darle los mandos y el audio
+# Context: Name and tooltip of a compare button; $screen is 1 or 2, $slot the selected slot's number. Room: one line.
+shell-compare-load = Pantalla { $screen }: cargar estado de la ranura { $slot }
+# Context: Name and tooltip of a compare button; $screen is 1 or 2, $slot the selected slot's number. Room: one line.
+shell-compare-save = Pantalla { $screen }: guardar estado en la ranura { $slot }
+# Context: Name and tooltip of a compare button held to rewind; $screen is 1 or 2. Room: one line.
+shell-compare-rewind = Pantalla { $screen }: rebobinar (mantener)
+# Context: Name and tooltip of a compare button that runs one frame; $screen is 1 or 2. Room: one line.
+shell-compare-step = Pantalla { $screen }: avanzar un fotograma
+# Context: Name and tooltip of a compare button that lets a paused screen run; $screen is 1 or 2. Room: one line.
+shell-compare-resume = Pantalla { $screen }: reanudar
+# Context: Name and tooltip of a compare button that pauses a screen; $screen is 1 or 2. Room: one line.
+shell-compare-pause = Pantalla { $screen }: pausa
+# Context: Name and tooltip of the Sync controllers button while it is on. Room: one line.
+shell-compare-sync-on = Sincronizar mandos: ambas pantallas reciben los mandos
+# Context: Name and tooltip of the Sync controllers button while it is off. Room: one line.
+shell-compare-sync-off = Sincronizar mandos: solo la pantalla elegida recibe los mandos
+# Context: Name and tooltip of the compare button that chooses another second game. Room: one line.
+shell-compare-change-game = Elegir otro juego para la pantalla 2…
+# Context: Name and tooltip of the compare button that ends the comparison. Room: one line.
+shell-compare-leave = Salir de la comparación: cerrar la pantalla 2
+# Context: Tooltip of a disabled compare Rewind button. Room: one line.
+shell-compare-no-rewind = Esta sesión aún no tiene historial de rebobinado.
+
+## Performance panel, Developer view (UX-B1). Numbers arrive formatted.
+
+# Context: Heading of the performance panel. Room: ~20 characters.
+shell-performance-title = Rendimiento
+# Context: Performance panel: the emulation speed; $percent is a whole number. Room: ~16 characters.
+shell-performance-speed = { $percent }% de velocidad
+# Context: Performance panel: the time one field may take; $ms has two decimals. Room: ~20 characters.
+shell-performance-budget = { $ms } ms de presupuesto
+# Context: Performance panel: audio buffer use; $queued and $capacity are sample counts, $underruns a count. Room: one line.
+shell-performance-audio = Audio   { $queued } / { $capacity } muestras · { $underruns } vacíos
+# Context: Performance panel, quiet line: CPU instructions per field from the Linux performance counters; $thousands is in thousands. Linux PMU is a technical name. Room: one line.
+shell-performance-host-instructions = Linux PMU · { $thousands }k instr / campo simple
+# Context: Performance panel, quiet line: timings are measured by the host's clock. Room: one line.
+shell-performance-wall-time = Tiempo real del anfitrión
+# Context: Performance panel, Mega LD: core time per field. Room: ~16 characters.
+shell-performance-mld-core = Núcleo / campo
+# Context: Performance panel, Mega LD: the 95th percentile of the compositor's time. Room: ~16 characters.
+shell-performance-mld-compositor = Compositor p95
+# Context: Performance panel, Mega LD: video frames not decoded in time; $count is a count. Room: one line.
+shell-performance-mld-decode-misses = Fallos de decodificación   { $count }
+# Context: Performance panel, Mega LD: video frames ready ahead of time; $count is a count. Room: one line.
+shell-performance-mld-prefetch-hits = Aciertos de precarga   { $count }
+# Context: Performance panel section heading: time per emulated chip. Room: one line.
+shell-performance-components = Presupuesto por componente
+# Context: Performance panel line before the first measured field. Room: one line.
+shell-performance-waiting = Esperando un campo…
+# Context: Performance panel, quiet line; $fields is how many fields were sampled. Room: one line.
+shell-performance-mean = Media de { $fields } campos muestreados · hilo del núcleo
+# Context: Performance panel, quiet line: what the percentages are of. Room: one line.
+shell-performance-percent-note = Porcentaje del campo medido + espera del núcleo
+# Context: Performance panel, one chip's time; $ms has two decimals, $percent is padded to three places. Room: ~16 characters, monospaced.
+shell-performance-row = { $ms } ms  { $percent }%
+# Context: Performance panel, collapsible section: work counts per field. Room: one line.
+shell-performance-work = Trabajo por campo muestreado
+# Context: Performance panel section heading: the presenter thread's timings. Room: one line.
+shell-performance-presenter = Hilo de presentación (solapa la espera del núcleo)
+# Context: Performance panel button that records 120 seconds of performance data. Room: ~16 characters.
+shell-performance-record = Grabar
+# Context: Performance panel button that stops the recording. Room: ~16 characters.
+shell-performance-stop-recording = Detener grabación
+# Context: Performance panel, quiet line: the latest frame interval; $ms has one decimal. Room: one line.
+shell-performance-frame-interval = Intervalo de fotograma   { $ms } ms
+# Context: Performance panel reading; $name is a measurement's name, $ms has two decimals. Room: one line.
+shell-performance-reading = { $name }   { $ms } ms
+# Context: Performance panel reading without a measurement; $name is the measurement's name. n/a means not available. Room: one line.
+shell-performance-reading-na = { $name }   n/d
+
+## Cheats panel (UX-B1).
+
+# Context: Heading of the cheats panel. Room: ~20 characters.
+shell-cheats-title = Trucos
+# Context: Cheats panel line for a system without a cheat engine. Room: two lines.
+shell-cheats-unsupported = Los trucos aún no están disponibles para este sistema.
+# Context: Cheats panel line for a session without a cartridge. ROM and RAM codes are the two kinds of codes. Room: two lines.
+shell-cheats-no-rom = Los códigos ROM no están disponibles en esta sesión (sin cartucho). Los códigos RAM siguen funcionando.
+# Context: Cheats panel heading of the form that adds a code. Room: ~20 characters.
+shell-cheats-add-title = Añadir código
+# Context: Placeholder of the cheat name field. "Infinite rings" is an example cheat name. Room: ~36 characters.
+shell-cheats-name-hint = Nombre, por ejemplo Anillos infinitos
+# Context: Placeholder of the cheat code field. SCRA-BJX0 is an example code, never translated. Room: ~36 characters.
+shell-cheats-code-hint = Código, por ejemplo SCRA-BJX0
+# Context: Cheat code format: Game Genie, a product name, normally kept. Room: ~20 characters.
+shell-cheats-kind-game-genie = Game Genie
+# Context: Cheat code format: Pro Action Replay, a product name, normally kept. Room: ~20 characters.
+shell-cheats-kind-par = Pro Action Replay
+# Context: Cheat code format: a code that writes the console's RAM. Room: ~20 characters.
+shell-cheats-kind-ram = Código RAM
+# Context: Cheats panel button that adds the code typed above. Room: ~16 characters.
+shell-cheats-add = Añadir código
+# Context: Cheats panel, quiet line at the bottom. SHA-1 is a checksum's name. Room: two lines.
+shell-cheats-footer = Los trucos activados se aplican desde el siguiente campo. Tus códigos se guardan con este juego, por el SHA-1 de su ROM.
+# Context: Cheats panel line when no cheat is listed. Room: one line.
+shell-cheats-empty = Aún no se conocen trucos para este juego.
+# Context: Cheats panel, quiet line under "No cheats are known for this game yet.". Room: two lines.
+shell-cheats-empty-help = Aquí aparecen los códigos de la base de datos de juegos. También puedes añadir los tuyos abajo.
+# Context: Button beside a code the player added: deletes it. Room: ~10 characters.
+shell-cheats-remove = Quitar
+# Context: Tooltip of Remove. Room: one line.
+shell-cheats-remove-hint = Borrar este código de este juego
+# Context: Error under the add form when the name is empty. Room: one line.
+shell-cheats-error-no-name = Ponle un nombre al código.
+# Context: Error under the add form for a ROM code in a session without a cartridge. Room: one line.
+shell-cheats-error-no-rom = Los códigos ROM no están disponibles en esta sesión.
+# Context: Error under the add form for a RAM code in a session that cannot apply one. Room: one line.
+shell-cheats-error-no-ram = Los códigos RAM no están disponibles en esta sesión.
+
+## Supercharger cassette deck (Atari 2600) (UX-B1).
+
+# Context: What a screen reader says for the tape deck bar under the picture. Read by screen readers only.
+shell-tape-region = Pletina
+# Context: Label at the start of the tape deck bar. Room: ~8 characters.
+shell-tape-label = Cinta
+# Context: Tape deck button and Tape menu item: starts reading the tape. Room: ~10 characters.
+shell-tape-play = Reproducir
+# Context: Tape deck button and Tape menu item: stops the tape. Room: ~10 characters.
+shell-tape-stop = Detener
+# Context: Tape deck button and Tape menu item: goes back to the tape's start. Room: ~10 characters.
+shell-tape-rewind = Rebobinar
+# Context: What a screen reader says for the tape deck's Play button, told apart from the toolbar's. Read by screen readers only.
+shell-tape-play-name = Reproducir cinta
+# Context: What a screen reader says for the tape deck's Stop button. Read by screen readers only.
+shell-tape-stop-name = Detener cinta
+# Context: What a screen reader says for the tape deck's Rewind button. Read by screen readers only.
+shell-tape-rewind-name = Rebobinar cinta
+# Context: Tooltip of the tape deck's Play button. Room: one line.
+shell-tape-play-hint = Empieza a leer la cinta.
+# Context: Tooltip of the tape deck's Stop button. Room: one line.
+shell-tape-stop-hint = Detiene la cinta donde está.
+# Context: Tooltip of the tape deck's Rewind button. Room: one line.
+shell-tape-rewind-hint = Detiene la cinta y vuelve a su inicio.
+# Context: Label before the numbered load buttons of a tape that holds several loads. Room: ~8 characters.
+shell-tape-load-label = Carga
+# Context: What a screen reader says for a numbered load button; $load is its number, $loads how many there are. Read by screen readers only.
+shell-tape-load-name = Carga { $load } de { $loads }
+# Context: Tooltip of a numbered load button; $load is its number, $loads how many there are. Room: one line.
+shell-tape-load-hint = Carga { $load } de { $loads }. Ir al inicio de esta carga.
+# Context: Tape deck: the head's position; $position and $length are minutes:seconds. Room: ~16 characters.
+shell-tape-progress = { $position } de { $length }
+# Context: Tape deck line while the game waits for any load. Room: one line.
+shell-tape-waiting = El juego espera una carga. Elige una y pulsa Reproducir.
+# Context: Tape deck line while the game waits for one load; $id is the load's number on the tape. Room: one line.
+shell-tape-waiting-id = El juego pidió la carga con ID { $id }. Elígela y pulsa Reproducir.
+# Context: Console menu submenu with the tape deck's controls. Room: ~10 characters.
+shell-menu-tape = Cinta
+# Context: Radio item of the Tape submenu; $load is the load's number. Room: ~10 characters.
+shell-menu-tape-load = Carga { $load }
+
+## Atari 2600 console switches (UX-B1). Game Reset and Select are printed on the console; keep them as the console's own words where a translation exists.
+
+# Context: What a screen reader says for the console switches bar under the picture. Read by screen readers only.
+shell-console-region = Interruptores de la consola
+# Context: Label at the start of the console switches bar. Room: ~10 characters.
+shell-console-label = Consola
+# Context: Tooltip of the console bar's Power button. Room: one line.
+shell-console-power-hint = Apaga y vuelve a encender la consola.
+# Context: Tooltip of the momentary Game Reset and Select buttons. Room: one line.
+shell-console-press-hint = Pulsa y suelta.
+# Context: Tooltip of a switch the SECAM console does not wire. Room: one line.
+shell-console-secam = Una consola SECAM ignora este interruptor.
+# Context: Console switch name: the momentary Game Reset switch. Room: ~12 characters.
+shell-console-game-reset = Game Reset
+# Context: Console switch name: the momentary Select switch. Room: ~12 characters.
+shell-console-select = Select
+# Context: Console switch name: TV type, Color or black and white. Room: ~16 characters.
+shell-console-tv-type = Tipo de TV
+# Context: Console switch name: the left player's difficulty. Room: ~16 characters.
+shell-console-left-difficulty = Dificultad izq.
+# Context: Console switch name: the right player's difficulty. Room: ~16 characters.
+shell-console-right-difficulty = Dificultad der.
+# Context: Position of the TV type switch: colour picture. Room: ~6 characters on a button.
+shell-console-color = Color
+# Context: Position of the TV type switch: black and white picture. Room: ~6 characters on a button.
+shell-console-bw = B/N
+# Context: Position A of a difficulty switch, as printed on the console. Room: ~3 characters on a button.
+shell-console-a = A
+# Context: Position B of a difficulty switch, as printed on the console. Room: ~3 characters on a button.
+shell-console-b = B
+# Context: Position A of a difficulty switch in a tooltip or menu: the harder setting. Room: ~16 characters.
+shell-console-a-pro = A (Pro)
+# Context: Position B of a difficulty switch in a tooltip or menu: the easier setting. Room: ~16 characters.
+shell-console-b-amateur = B (Amateur)
+# Context: What a screen reader says for one position button; $switch is the switch's name, $position the position. Read by screen readers only.
+shell-console-switch-position = { $switch } { $position }
+# Context: Tooltip of a position button; $switch is the switch's name, $position the position's name. Room: one line.
+shell-console-flip-hint = { $switch } { $position }. Cambia el interruptor.
+# Context: A console tooltip followed by its key; $what is the tooltip's sentence, $key the key, never translated. Room: one line.
+shell-console-shortcut-hint = { $what } Atajo: { $key }.
+
+## Who the interface is for (UX-B1).
+
+# Context: Name of the Player view in the view selectors. Room: ~12 characters.
+shell-audience-player = Jugador
+# Context: Name of the Developer view in the view selectors. Room: ~12 characters.
+shell-audience-developer = Desarrollador
+# Context: First-run answer to "How will you use TopEmu?": the Player view. Room: ~24 characters.
+shell-audience-play-games = Jugar
+# Context: First-run answer to "How will you use TopEmu?": the Developer view. Room: ~24 characters.
+shell-audience-make-games = Crear o depurar juegos

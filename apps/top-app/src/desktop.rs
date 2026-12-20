@@ -288,7 +288,7 @@ pub(crate) fn run(launch: crate::DesktopArgs) -> io::Result<()> {
     app.frame_wake = Some(waker);
     app.gdb = launch.gdb;
     app.shell.hotkeys = hotkeys;
-    app.bridge.set_font_fallbacks(fonts::system_cjk());
+    app.refresh_font_fallbacks();
     // `--living-room` or "Start in living room" (UX-D5): full screen from
     // the first pass.
     if living_room::starts_in_living_room(launch.living_room, &app.config.settings) {

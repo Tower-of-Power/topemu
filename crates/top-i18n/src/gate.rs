@@ -943,6 +943,12 @@ mod tests {
         let portuguese = plural_categories("pt-BR");
         assert!(portuguese.contains("one") && portuguese.contains("other"));
         assert!(!portuguese.contains("few"));
+        let japanese: BTreeSet<String> = ["other"].map(str::to_owned).into_iter().collect();
+        assert_eq!(plural_categories("ja"), japanese);
+        assert_eq!(plural_categories("de"), expected);
+        let spanish = plural_categories("es");
+        assert!(spanish.contains("one") && spanish.contains("other"));
+        assert!(!spanish.contains("few"));
     }
 
     #[test]
@@ -979,5 +985,18 @@ mod tests {
             assert!(regular.contains(&u32::from(character)), "{character}");
         }
         assert!(cmap(&[0; 8]).is_none());
+    }
+
+    #[test]
+    fn bundled_fonts_cover_spanish_german_and_japanese() {
+        let regular = font(TEXT_FACES[0]);
+        for character in ['ñ', 'Ñ', '¿', '¡', 'á', 'ü', 'Ü', 'ö', 'ä', 'ß', '„', '“']
+        {
+            assert!(regular.contains(&u32::from(character)), "{character}");
+        }
+        let japanese = font(FALLBACK_FACE);
+        for character in ['あ', 'ア', 'ー', '設', '定', '。', '、', '（', '）'] {
+            assert!(japanese.contains(&u32::from(character)), "{character}");
+        }
     }
 }
