@@ -1137,3 +1137,135 @@ fn lynx_scb_inspection_and_steps_preserve_canonical_digests() {
     assert_eq!(inspected.state_hash().unwrap(), play.state_hash().unwrap());
     assert_eq!(inspected_pcm.count, play_pcm.count);
 }
+
+fn lynx_audio_program() -> Vec<u8> {
+    let mut code = Vec::new();
+    for (address, value) in [
+        (0xfd20, 48), // A: alternating LFSR output, ±48.
+        (0xfd21, 1),
+        (0xfd24, 99),
+        (0xfd26, 99),
+        (0xfd25, 0x19), // 32 master ticks per count, 100 counts per shift.
+        (0xfd2a, 32),   // B: held DAC level 32, full gain on both ears.
+        (0xfd40, 0x57), // A: gain 5 on the left, right disabled.
+        (0xfd44, 0x10),
+        (0xfd50, 0x01),
+    ] {
+        store(&mut code, address, value);
+    }
+    code.extend_from_slice(&[0xa5, 0x80, 0x80, 0xfc]); // LDA $80; BRA back.
+    code
+}
+
+#[test]
+fn lynx_audio_monitor_mute_solo_preserves_pcm_digest_and_state() {
+    use top_host_api::{LynxAudioMix, WorkspaceCommand};
+
+    #[derive(Default)]
+    struct Playback(Vec<[i16; 2]>);
+    impl top_host_api::AudioSink for Playback {
+        fn push(&mut self, batch: PcmBatch<'_>) {
+            assert_eq!(batch.rate, PCM_RATE);
+            self.0.extend_from_slice(batch.frames);
+        }
+    }
+
+    fn playback(session: &mut LynxSession, audio: &mut Playback) -> RunOutcome {
+        audio.0.clear();
+        session.run_frame(
+            CONTROL,
+            &mut FrameOutputs {
+                video: VideoOut::None,
+                audio,
+                effects: &mut Effects,
+            },
+        )
+    }
+
+    let code = lynx_audio_program();
+    let (mut plain, mut monitored) = (session(&code), session(&code));
+    let (mut canonical, mut presented) = (Playback::default(), Playback::default());
+    monitored.gate.enter(IntegrityClaim::Hardcore);
+    assert_eq!(monitored.lynx_audio_panel(), Err(DebugError::Refused));
+    assert_eq!(monitored.lynx_collectors(), crate::LynxCollectorFlags::NONE);
+    monitored.open_lynx_audio_panel().unwrap();
+    assert_eq!(monitored.active_integrity_claim(), None);
+    assert!(
+        monitored
+            .integrity()
+            .enhancements
+            .contains(&EnhancementClass::InformedPresentation)
+    );
+
+    for mix in [
+        LynxAudioMix::default(),
+        LynxAudioMix {
+            muted: [true, false, false, false],
+            ..LynxAudioMix::default()
+        },
+        LynxAudioMix {
+            muted: [true, false, false, false],
+            solo: [true, false, false, false],
+        },
+    ] {
+        WorkspaceCommand::LynxAudioMix(mix)
+            .apply(&mut monitored)
+            .unwrap();
+        assert_eq!(playback(&mut plain, &mut canonical), RunOutcome::FrameDone);
+        if mix.solo[0] {
+            monitored.attach_debugger(0x80).unwrap();
+            let edge = monitored.cut().edge;
+            monitored.debugger.as_mut().unwrap().obs.after = edge + 16_000;
+            assert!(matches!(
+                playback(&mut monitored, &mut presented),
+                RunOutcome::Stopped(_)
+            ));
+            assert!(presented.0.is_empty());
+            monitored
+                .debugger
+                .as_mut()
+                .unwrap()
+                .obs
+                .set_watch_before(None);
+        }
+        assert_eq!(
+            playback(&mut monitored, &mut presented),
+            RunOutcome::FrameDone
+        );
+        assert!(plain.digests().is_some());
+        assert_eq!(plain.digests(), monitored.digests());
+        assert_eq!(plain.state_hash().unwrap(), monitored.state_hash().unwrap());
+        assert_eq!(plain.states.pcm.frames, monitored.states.pcm.frames);
+        assert_eq!(canonical.0.len(), presented.0.len());
+
+        if mix.solo[0] {
+            assert_ne!(presented.0, canonical.0);
+            assert!(presented.0.iter().all(|sample| sample[1] == 0));
+            assert!(presented.0.contains(&[960, 0]));
+            assert!(presented.0.contains(&[-960, 0]));
+        } else if mix.muted[0] {
+            assert_ne!(presented.0, canonical.0);
+            assert!(presented.0.iter().all(|&sample| sample == [1_920; 2]));
+        } else {
+            assert_eq!(presented.0, canonical.0);
+        }
+    }
+
+    let panel = monitored.lynx_audio_panel().unwrap();
+    assert_eq!(panel.voices[0].tap_mask, 1);
+    assert_eq!(panel.voices[0].shift_millihz, Some(5_000_000));
+    assert_eq!(panel.voices[0].pattern_millihz, Some(2_500_000));
+    assert_eq!(panel.weights[0], [5, 15, 15, 15]);
+    assert_eq!(panel.weights[1], [0, 15, 15, 15]);
+    let scope = panel.scope.unwrap();
+    assert_eq!(scope.samples.len(), 1_536);
+    assert_eq!(scope.first + 1_536, monitored.system.lynx_pcm_index());
+    assert!(scope.samples.contains(&[48, 32, 0, 0]));
+    assert!(scope.samples.contains(&[-48, 32, 0, 0]));
+
+    WorkspaceCommand::LynxAudioPanel(false)
+        .apply(&mut monitored)
+        .unwrap();
+    assert!(!monitored.debugger_armed());
+    assert!(monitored.lynx_audio_panel().unwrap().scope.is_none());
+}

@@ -55,6 +55,10 @@ pub mod lynx_event_trace {
     pub const TARGET_MIKEY: u16 = super::super::board::Target::Mikey as u16;
     pub const TARGET_SUZY: u16 = super::super::board::Target::Suzy as u16;
 }
+/// Post-tick audio levels for the Lynx monitor, held starting at the event edge.
+/// Written packs four signed stem bytes. Sampled packs four left then four
+/// right weight nibbles, least significant nibble first.
+pub const LYNX_APPLY_AUDIO_MONITOR: u16 = 0x4c26;
 
 /// Apply resource and record tags for passive Suzy SCB inspection.
 #[doc(hidden)]

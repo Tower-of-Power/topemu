@@ -34,15 +34,16 @@
 //! - `docs/adr/0005-presentation-enhancement-integrity.md` §§8–10.
 //! - `crates/top-core/src/snes/video.rs` (`SnesAvStage`, `SnesPresentBuffer`).
 
-use alloc::{boxed::Box, string::String, vec, vec::Vec};
+use alloc::{boxed::Box, string::String, sync::Arc, vec, vec::Vec};
 use core::num::{NonZeroU8, NonZeroU64};
 use sha2::{Digest, Sha256};
 use top_core::{
     Slot, System,
     snes::{
         Board, BootError, BootMode, DebugRequest, IplIdentity, IplRequest, Machine, Memory,
-        SNES_MAX_INTERLACED_HEIGHT, SNES_PRESENT_WIDTH, Snes, SnesAvPrefix, SnesAvStage, SnesField,
-        SnesLogicalTarget, SnesMemoryWrite, SnesPresentBuffer, SnesPresentationInfo, StopOutcome,
+        Msu1Source, RtcBootPolicy, RtcDirtyState, RtcPersistRecord, SNES_MAX_INTERLACED_HEIGHT,
+        SNES_PRESENT_WIDTH, Snes, SnesAvPrefix, SnesAvStage, SnesField, SnesLogicalTarget,
+        SnesMemoryWrite, SnesPresentBuffer, SnesPresentationInfo, StopOutcome,
         board::PowerOnPolicy, cart::Mapper,
     },
 };
@@ -147,6 +148,7 @@ pub struct SnesReplayIdentity {
     pub power_profile: u8,
     pub normalized_media_sha256: [u8; 32],
     pub initial_sram_sha256: [u8; 32],
+    pub rtc_boot: Option<RtcBootPolicy>,
     pub multitap_port2: bool,
     pub cheats_active: bool,
     pub machine_altering_active: bool,
@@ -271,6 +273,8 @@ pub struct SnesSession {
     last_audio_complete: bool,
     pub(crate) next_index: u64,
     saves: Option<saves::SnesSaves>,
+    confirmed_rtc: Option<(RtcPersistRecord, RtcDirtyState)>,
+    pending_rtc: Option<(RtcPersistRecord, u64)>,
     initial_sram_sha256: [u8; 32],
     identity: SnesReplayIdentity,
     movie: Option<SnesMovie>,
@@ -298,7 +302,15 @@ impl SnesSession {
     /// Refuses missing/invalid stock IPL, ineligible `OpenIpl` for strict boot
     /// modes, invalid cartridge extents, or wrong-length initial SRAM.
     pub fn boot(boot: SnesBoot<'_>) -> Result<Self, SnesBootError> {
-        let mut system = System::snes_boot_with_ipl(
+        Self::boot_with_rtc(boot, RtcBootPolicy::FactoryCold)
+    }
+
+    /// Construct a session from an explicit cold or persisted RTC seed.
+    ///
+    /// # Errors
+    /// Refuses invalid firmware, cartridge extents, initial SRAM or clock seed.
+    pub fn boot_with_rtc(boot: SnesBoot<'_>, rtc: RtcBootPolicy) -> Result<Self, SnesBootError> {
+        let system = System::snes_boot_with_rtc(
             boot.board,
             boot.mapper,
             boot.rom,
@@ -307,8 +319,38 @@ impl SnesSession {
             boot.instance,
             boot.ipl,
             boot.mode,
+            rtc,
         )
         .map_err(SnesBootError::Machine)?;
+        Self::finish_boot(system, boot)
+    }
+
+    /// Construct and boot a native SNES session with an attached FXPAK MSU-1
+    /// cartridge device bound to immutable host media (`cart.rs` §§4–8).
+    ///
+    /// # Errors
+    /// Refuses incompatible board combinations, invalid MSU-1 manifests,
+    /// missing/invalid IPL, invalid cartridge extents, or wrong-length initial SRAM.
+    pub fn boot_with_msu1(
+        boot: SnesBoot<'_>,
+        msu1: Arc<dyn Msu1Source>,
+    ) -> Result<Self, SnesBootError> {
+        let system = System::snes_boot_with_msu1(
+            boot.board,
+            boot.mapper,
+            boot.rom,
+            boot.sram_len,
+            msu1,
+            boot.power,
+            boot.instance,
+            boot.ipl,
+            boot.mode,
+        )
+        .map_err(SnesBootError::Machine)?;
+        Self::finish_boot(system, boot)
+    }
+
+    fn finish_boot(mut system: System<Snes>, boot: SnesBoot<'_>) -> Result<Self, SnesBootError> {
         if let Some(sram) = boot.initial_sram {
             system
                 .snes_import_initial_sram(sram)
@@ -321,6 +363,45 @@ impl SnesSession {
         session.machine_altering_options = boot.machine_altering_options;
         session.refresh_identity();
         Ok(session)
+    }
+
+    /// Capture the last retained RTC image for an asynchronous write.
+    /// A forced capture also keeps elapsed fractional time at shutdown.
+    #[must_use]
+    pub fn rtc_write(&mut self, force: bool) -> Option<(RtcPersistRecord, u64)> {
+        let (record, dirty) = self.confirmed_rtc?;
+        if !dirty.dirty && !force {
+            return None;
+        }
+        let write = (record, dirty.generation);
+        self.pending_rtc = Some(write);
+        Some(write)
+    }
+
+    /// Acknowledge a successful durable write of the captured generation.
+    pub fn confirm_rtc_flushed(&mut self, generation: u64) {
+        let Some((written, pending)) = self.pending_rtc else {
+            return;
+        };
+        if generation != pending {
+            return;
+        }
+        self.pending_rtc = None;
+        if let Some((record, dirty)) = &mut self.confirmed_rtc
+            && record.nibbles == written.nibbles
+            && dirty.generation == generation
+        {
+            dirty.dirty = false;
+        }
+        // State loading and rewind can restore an older generation on a new
+        // timeline. Only acknowledge the live clock if its registers agree.
+        if self
+            .system
+            .snes_rtc_persistence()
+            .is_some_and(|(record, _)| record.nibbles == written.nibbles)
+        {
+            self.system.snes_confirm_rtc_flushed(generation);
+        }
     }
 
     /// Wrap an already constructed `System<Snes>` in a native session.
@@ -336,6 +417,7 @@ impl SnesSession {
             saves::SnesSaves::new(key, system.snes_sram())
         });
         let identity = build_identity(&system, initial_sram_sha256, false, false);
+        let confirmed_rtc = system.snes_rtc_persistence();
         let (option_categories, option_defs) = snes_option_schema();
         let states = Box::new(state::States::new(&system));
         Self {
@@ -350,6 +432,8 @@ impl SnesSession {
             last_audio_complete: false,
             next_index: 0,
             saves,
+            confirmed_rtc,
+            pending_rtc: None,
             initial_sram_sha256,
             identity,
             movie: None,
@@ -1037,6 +1121,9 @@ impl SnesSession {
             StopOutcome::Stopped(stop) => {
                 return RunOutcome::Stopped(stopped(stop.cut, target));
             }
+            StopOutcome::MediaFault { cut, .. } => {
+                return RunOutcome::Stopped(stopped(cut, target));
+            }
             StopOutcome::InvalidTarget
             | StopOutcome::InvalidResume
             | StopOutcome::StateError(_) => {
@@ -1084,6 +1171,7 @@ impl SnesSession {
 
         if ctl.phase == ExecutionPhase::Retained && self.digests.is_some() {
             self.confirm_retained_sram();
+            self.confirmed_rtc = self.system.snes_rtc_persistence();
         }
         RunOutcome::FrameDone
     }
@@ -1223,6 +1311,7 @@ fn build_identity(
         },
         normalized_media_sha256: system.snes_media_digest(),
         initial_sram_sha256,
+        rtc_boot: system.snes_rtc_boot_policy(),
         multitap_port2: system.snes_multitap_enabled(),
         cheats_active,
         machine_altering_active,

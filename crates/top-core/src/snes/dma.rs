@@ -215,6 +215,45 @@ impl Dma {
         };
     }
 
+    /// If the active DMA/HDMA phase will issue an A-bus read on this master
+    /// edge, return the 24-bit A-bus address before executing the strobe.
+    #[must_use]
+    pub(super) fn pending_a_bus_read(&self) -> Option<u32> {
+        if self.clocks != 1 {
+            return None;
+        }
+        match self.phase {
+            Phase::Read => {
+                let ch = self.channels.get(self.channel())?;
+                if ch[0] & 0x80 != 0 {
+                    return None;
+                }
+                let addr = bank_address(ch, 2, 4);
+                (!blocked(addr)).then_some(addr)
+            }
+            Phase::Hdma => {
+                self.hdma.active?;
+                let ch = self.channels.get(channel(self.hdma.todo))?;
+                match self.hdma.phase {
+                    HdmaPhase::ReadData => {
+                        if ch[0] & 0x80 != 0 {
+                            return None;
+                        }
+                        let (low, bank) = if ch[0] & 0x40 != 0 { (5, 7) } else { (8, 4) };
+                        let addr = bank_address(ch, low, bank);
+                        (!blocked(addr)).then_some(addr)
+                    }
+                    HdmaPhase::ReadCounter | HdmaPhase::ReadLow | HdmaPhase::ReadHigh => {
+                        let addr = bank_address(ch, 8, 4);
+                        (!blocked(addr)).then_some(addr)
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
     fn register(address: u16) -> Option<(usize, usize)> {
         let reg = address & 0x0f;
         let channel = usize::from((address >> 4) & 7);

@@ -222,6 +222,12 @@ impl Shell {
         );
         list.player(
             Game,
+            t!("shell-menu-open-with-libretro"),
+            true,
+            ShellCommand::OpenWithLibretroCore,
+        );
+        list.player(
+            Game,
             t!("shell-palette-open-tape"),
             true,
             ShellCommand::OpenTape,
@@ -351,6 +357,12 @@ impl Shell {
             t!("shell-palette-bios"),
             true,
             ShellCommand::OpenBios,
+        );
+        list.player(
+            Settings,
+            t!("shell-menu-libretro-cores"),
+            true,
+            ShellCommand::OpenLibretroSettings,
         );
         if !model.status.no_disc {
             // A running game decides: the library selection is not looked up.

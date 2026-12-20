@@ -65,6 +65,7 @@
 pub mod badge;
 pub mod error;
 pub mod events;
+pub mod hosted;
 pub mod media;
 pub mod policy;
 mod secret;
@@ -78,6 +79,10 @@ pub use badge::{
 pub use error::AchievementsError;
 pub use events::{
     AccountSnapshot, AchievementEvent, AchievementsSnapshot, ConnectionState, SnapshotHandle,
+};
+pub use hosted::{
+    HostedAchievementMemory, HostedMemoryRegion, evaluate_hosted_eligibility,
+    hosted_console_for_core,
 };
 pub use media::{
     CartridgeMedia, ContentIdentity, DiscCdReader, hash_cartridge, hash_disc_path,

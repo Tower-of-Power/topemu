@@ -57,3 +57,13 @@ dialog-choose-system-title = { $title } のシステムを選択
 
 dialog-lynx-geometry-title = { $title } のカートリッジ構成を選択
 dialog-lynx-geometry-body = この { $bytes } バイトの生 .lyx イメージは複数のカートリッジ構成に一致します。起動する構成を選んでください。
+
+## Hosted libretro core picker dialog (E3.8-2).
+
+dialog-libretro-picker-title = { $title } に使う libretro コアを選択
+dialog-libretro-picker-subtitle = この .{ $extension } ファイルを開く libretro コアを選んでください。
+dialog-libretro-picker-subtitle-generic = このファイルを開く libretro コアを選んでください。
+dialog-libretro-picker-empty = 一致する libretro コアが見つかりません。「コアを参照…」からコアファイルを選んでください。
+dialog-libretro-picker-remember = .{ $extension } ファイルでこのコアを記憶する
+dialog-libretro-picker-browse = コアを参照…
+dialog-libretro-picker-launch = 起動

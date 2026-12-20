@@ -4,7 +4,7 @@
 use top_state::{Pod, StateError};
 
 use crate::audio_dma::AUDIO_DMA_IDLE;
-use crate::cel::CelPhase;
+use crate::cel::{CelPacketMode, CelPhase};
 
 /// Cold retail `MSYSBits` value: 1 MiB VRAM (`[2:0] = 1`), 1 MiB DRAM set 0
 /// (`[4:3] = 1`), and 1 MiB DRAM set 1 (`[6:5] = 1`).
@@ -104,8 +104,8 @@ impl MadamRevision {
     }
 }
 
-/// Scalar block for the `MADA` chunk (`v5`, adding PBUS DMA, SPORT, VDL DMA, audio DMA,
-/// and resumable CEL1 engine state).
+/// Scalar block for the `MADA` chunk (`v6`, adding PBUS DMA, SPORT, VDL DMA, audio DMA,
+/// and resumable CEL1/CEL2 coded and packed engine state).
 /// Decode into a copy, then validate before replacing the running state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub struct MadamState {
@@ -231,6 +231,20 @@ pub struct MadamState {
     pub(crate) cel_burst_count: u8,
     #[id(61)]
     pub(crate) cel_seq: u32,
+    #[id(62)]
+    pub(crate) cel_pkt_mode: CelPacketMode,
+    #[id(63)]
+    pub(crate) cel_pkt_row_addr: u32,
+    #[id(64)]
+    pub(crate) cel_pkt_bit_pos: u16,
+    #[id(65)]
+    pub(crate) cel_pkt_row_bits: u16,
+    #[id(66)]
+    pub(crate) cel_pkt_rem: u8,
+    #[id(67)]
+    pub(crate) cel_pkt_skip_rem: u8,
+    #[id(68)]
+    pub(crate) cel_pkt_sample: u16,
 }
 
 impl MadamState {
@@ -301,6 +315,13 @@ impl MadamState {
             cel_pending_pixel: 0,
             cel_burst_count: 0,
             cel_seq: 0,
+            cel_pkt_mode: CelPacketMode::Inactive,
+            cel_pkt_row_addr: 0,
+            cel_pkt_bit_pos: 0,
+            cel_pkt_row_bits: 0,
+            cel_pkt_rem: 0,
+            cel_pkt_skip_rem: 0,
+            cel_pkt_sample: 0,
         }
     }
 

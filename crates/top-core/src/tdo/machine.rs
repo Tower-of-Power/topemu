@@ -38,8 +38,8 @@ use crate::{
     exec::{Composition, Exec, Execution, Resource, ResourceTable, TableKind},
 };
 
-pub(super) const POLICY: &[u8] = b"tdo/epoch-7/tie-7";
-pub(super) const BEHAVIOUR_EPOCH: u32 = 7;
+pub(super) const POLICY: &[u8] = b"tdo/epoch-8/tie-8";
+pub(super) const BEHAVIOUR_EPOCH: u32 = 8;
 /// CLIO `INT0` bit 9: MADAM CEL engine completion / pause (`SPR`).
 const CLIO_INT0_SPR: u32 = 1 << 9;
 crate::exec::register_masters!(Slot {

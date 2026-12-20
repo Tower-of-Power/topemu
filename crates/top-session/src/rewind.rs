@@ -8,7 +8,7 @@ use top_state::{Cursor, Put, Scratch, ack};
 use crate::{NativeSession, state::positional_error};
 
 const DEFAULT_FIELDS: usize = 600;
-const KEY_INTERVAL: usize = 60;
+pub(crate) const KEY_INTERVAL: usize = 60;
 
 struct Tag {
     branch: Arc<()>,
@@ -23,6 +23,13 @@ pub struct RewindCapture {
 }
 
 impl RewindCapture {
+    pub(crate) fn for_cut(branch: Arc<()>, cut: Time, raw: Arc<Box<[u8]>>) -> Self {
+        Self {
+            tag: Tag { branch, cut },
+            raw,
+        }
+    }
+
     #[must_use]
     pub fn bytes(&self) -> &[u8] {
         &self.raw
@@ -44,20 +51,26 @@ pub struct RewindResult {
     packed: Box<[u8]>,
 }
 
-enum Payload {
+impl RewindResult {
+    pub(crate) fn into_parts_for(self, branch: &Arc<()>) -> Option<(Time, Box<[u8]>)> {
+        Arc::ptr_eq(&self.tag.branch, branch).then_some((self.tag.cut, self.packed))
+    }
+}
+
+pub(crate) enum Payload {
     Raw(Arc<Box<[u8]>>),
     Packed(Box<[u8]>, usize),
 }
 
 impl Payload {
-    fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         match self {
             Self::Raw(bytes) => bytes.len(),
             Self::Packed(bytes, _) => bytes.len(),
         }
     }
 
-    fn unpack(&self) -> Result<Cow<'_, [u8]>, StateError> {
+    pub(crate) fn unpack(&self) -> Result<Cow<'_, [u8]>, StateError> {
         match self {
             Self::Raw(bytes) => Ok(Cow::Borrowed(bytes)),
             Self::Packed(bytes, len) => unpack(bytes, *len).map(Cow::Owned),

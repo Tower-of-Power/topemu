@@ -296,13 +296,13 @@ impl LynxEventKind {
 
     /// Horizontal span in 16 MHz master ticks for grid rendering (`1` for point events).
     #[must_use]
-    pub const fn span_ticks(self) -> u32 {
+    pub fn span_ticks(self) -> u32 {
         match self {
             Self::LcdDma { duration_ticks, .. } | Self::DramRefresh { duration_ticks, .. } => {
                 if duration_ticks == 0 {
                     1
                 } else {
-                    duration_ticks as u32
+                    u32::from(duration_ticks)
                 }
             }
             Self::SuzyRun { duration_ticks, .. } | Self::CpuSleep { duration_ticks, .. } => {

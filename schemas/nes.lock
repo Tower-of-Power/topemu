@@ -6,3 +6,8 @@
 4e45534d 1 f93697400a65a6f5
 # NES cartridge latches (#632).
 4e455343 1 d1c8a9bf8c81235b
+# NES mapper 4 and 206 latches (#647).
+4e455343 2 7576afd6df538149
+
+# NES MMC1 / SxROM latches (#639).
+4e455343 3 5c4f69ac2858481c

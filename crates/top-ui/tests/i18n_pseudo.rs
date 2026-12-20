@@ -102,6 +102,7 @@ fn model<'a>(
         enhanced_psg_running: None,
         ngcd_card_prep: None,
         achievements: None,
+        libretro: None,
         audience: top_ui::shell::Audience::default(),
     }
 }
@@ -1187,6 +1188,7 @@ impl SettingsFixture {
             enhanced_psg_running: None,
             ngcd_card_prep: None,
             achievements: Some(&self.achievements),
+            libretro: None,
             audience: top_ui::shell::Audience::Player,
         }
     }

@@ -278,7 +278,7 @@ ALLOWED_WORKSPACE_DEPS: dict[str, set[str]] = {
     # Desktop Music mode wiring (ADR-0018 D1) sits in the app shell.
     "top-app": {"top-content", "top-host-api", "top-session", "top-runtime", "top-ui",
                 "top-gfx", "top-gfx-sdl", "top-gfx-gl", "top-platform-sdl", "top-cheats", "top-music",
-                "top-achievements", "top-i18n"},
+                "top-achievements", "top-i18n", "top-libretro-host"},
     # Presentation-only enhancements: never a mutable system (no top-core).
     "top-enhance": FOUNDATION | {"top-probe"},
     # Runtime and above. The runtime driver imports media through
@@ -286,7 +286,7 @@ ALLOWED_WORKSPACE_DEPS: dict[str, set[str]] = {
     # top-runtime owns the worker and the run driver above the session).
     "top-runtime": FOUNDATION | {
         "top-host-api", "top-gfx", "top-media", "top-probe", "top-session", "top-enhance",
-        "top-sound-rig", "top-content", "top-core",
+        "top-sound-rig", "top-content", "top-core", "top-libretro-host",
     },
     # Debugger panels (ADR-0013/0014) read probe listings/symbols; the
     # Music mode module edits the top-music model (ADR-0018 D1).

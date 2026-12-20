@@ -328,17 +328,18 @@ mod frame;
 mod state;
 mod video;
 
-pub use audio::MIXER_REV;
+pub use audio::{MIXER_REV, boundary as lynx_pcm_boundary};
 pub use board::{
     Lynx, LynxBoot, LynxClaim, LynxConfig, LynxError, LynxInput, LynxModel, Machine,
     check_lynx_claim,
 };
 pub use cart::{LynxDurableSnapshot, LynxSaveError};
 pub use debug::{
-    LYNX_APPLY_AUDIO_STEMS, LYNX_APPLY_EVENT_BUS, LYNX_APPLY_EVENT_IRQ, LYNX_APPLY_FIELD_EDGE,
-    LYNX_APPLY_IRQ_WAKE, LYNX_APPLY_LCD_DMA, LYNX_APPLY_MIKEY_TIMER, LYNX_APPLY_PALETTE_WRITE,
-    LYNX_APPLY_SUZY_DONE, LYNX_APPLY_UART_TICK, LynxCartDebugView, LynxCpuDebugView,
-    LynxMapDebugView, LynxMappedTarget, LynxMixerDebugView, lynx_event_trace, lynx_scb_trace,
+    LYNX_APPLY_AUDIO_MONITOR, LYNX_APPLY_AUDIO_STEMS, LYNX_APPLY_EVENT_BUS, LYNX_APPLY_EVENT_IRQ,
+    LYNX_APPLY_FIELD_EDGE, LYNX_APPLY_IRQ_WAKE, LYNX_APPLY_LCD_DMA, LYNX_APPLY_MIKEY_TIMER,
+    LYNX_APPLY_PALETTE_WRITE, LYNX_APPLY_SUZY_DONE, LYNX_APPLY_UART_TICK, LynxCartDebugView,
+    LynxCpuDebugView, LynxMapDebugView, LynxMappedTarget, LynxMixerDebugView, lynx_event_trace,
+    lynx_scb_trace,
 };
 pub use frame::{FIELD_MAX, LynxField};
 pub use state::LynxFileTools;
