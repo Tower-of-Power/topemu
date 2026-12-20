@@ -228,4 +228,34 @@ impl Raster {
     pub const fn obj_interlace(self) -> bool {
         self.setini & 0x02 != 0
     }
+
+    /// Whether live screen interlace (`SETINI.0`) is enabled.
+    #[must_use]
+    pub const fn screen_interlace(self) -> bool {
+        self.setini & 0x01 != 0
+    }
+
+    /// Whether 239-line overscan is latched for the active field (`SETINI.2`).
+    #[must_use]
+    pub const fn overscan(self) -> bool {
+        self.display_end == 240
+    }
+
+    /// Whether pseudo-hires (`SETINI.3`) is enabled.
+    #[must_use]
+    pub const fn pseudo_hires(self) -> bool {
+        self.setini & 0x08 != 0
+    }
+
+    /// Whether Mode 7 EXTBG (`SETINI.6`) is enabled.
+    #[must_use]
+    pub const fn extbg(self) -> bool {
+        self.setini & 0x40 != 0
+    }
+
+    /// Whether the active dot emits sub/main 512-sample pairs (Modes 5/6 or pseudo-hires).
+    #[must_use]
+    pub const fn is_hires_output(self, bg_mode: u8) -> bool {
+        bg_mode == 5 || bg_mode == 6 || self.pseudo_hires()
+    }
 }

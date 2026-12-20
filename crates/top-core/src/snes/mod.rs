@@ -26,6 +26,7 @@ mod math;
 mod ppu;
 mod scheduler;
 mod state;
+mod video;
 
 pub mod witness;
 pub use dma::DmaChannel;
@@ -48,7 +49,15 @@ pub use sys::Board;
 pub use top_audio::SnesSample;
 pub use top_sdsp::SampleStems;
 pub use top_spc700::Cycle as SpcCycle;
-pub use top_sppu::{BgLayerView, EvaluatedSpritesView, SpriteEntryView, TileBpp, TilemapEntry};
+pub use top_sppu::{
+    BgLayerView, EvaluatedSpritesView, PixelAspectRatio, SNES_HIRES_PIXEL_ASPECT_RATIO,
+    SNES_MAX_INTERLACED_HEIGHT, SNES_MAX_PROGRESSIVE_HEIGHT, SNES_PIXEL_ASPECT_RATIO,
+    SNES_PRESENT_WIDTH, SpriteEntryView, TileBpp, TilemapEntry,
+};
+pub use video::{
+    SNES_VIDEO_CODES_CAP, SNES_VIDEO_LINES_CAP, SNES_VIDEO_SPANS_CAP, SnesAvPrefix, SnesAvStage,
+    SnesField, SnesPresentBuffer, SnesPresentationInfo, SnesPublishedField,
+};
 
 /// Native SNES family marker for [`crate::System`].
 pub struct Snes;

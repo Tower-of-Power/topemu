@@ -128,6 +128,18 @@ impl System<Snes> {
         top_sppu::decode_tile_4bpp(self.machine.sys.ppu_ram.vram(), word_base, tile)
     }
 
+    /// Side-effect-free 8×8 8bpp tile decode from VRAM.
+    #[must_use]
+    pub fn snes_tile_8bpp(&self, word_base: u16, tile: u16) -> [[u8; 8]; 8] {
+        top_sppu::decode_tile_8bpp(self.machine.sys.ppu_ram.vram(), word_base, tile)
+    }
+
+    /// Side-effect-free 8×8 Mode 7 tile decode from VRAM.
+    #[must_use]
+    pub fn snes_mode7_tile(&self, tile: u8) -> [[u8; 8]; 8] {
+        top_sppu::decode_mode7_tile(self.machine.sys.ppu_ram.vram(), tile)
+    }
+
     /// Side-effect-free BG layer configuration view (`bg` in `0..4`).
     #[must_use]
     pub fn snes_bg_layer(&self, bg: usize) -> Option<BgLayerView> {

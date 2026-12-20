@@ -6,21 +6,29 @@ use top_state::Pod;
 use crate::{
     BgLayerView, Ppu, PpuCore, PpuProfile, PpuRam, Raster, TimedWrite,
     color::{
-        PRESENTATION_LUT_VERSION, SNES_PPU_SOURCE_ID, canonical_pixel_code, pixel_bgr555,
-        pixel_brightness, pixel_is_blank, pixel_to_rgb8, scale_bgr555,
+        PRESENTATION_LUT_VERSION, SNES_PPU_SOURCE_ID, canonical_pixel_code, direct_color_bgr555,
+        expand_span_to_row_512, pixel_bgr555, pixel_brightness, pixel_is_blank, pixel_to_rgb8,
+        scale_bgr555,
     },
     ppu::PixelSink,
-    view::{decode_tile_2bpp, decode_tile_4bpp, palette_bgr555, palette_rgb8, palette_scaled_5bit},
+    view::{
+        decode_mode7_tile, decode_tile_2bpp, decode_tile_4bpp, decode_tile_8bpp, palette_bgr555,
+        palette_rgb8, palette_scaled_5bit,
+    },
 };
 
 #[derive(Default, Debug, Eq, PartialEq)]
 struct PixelLog {
-    pixels: Vec<(u16, u64, u32)>,
+    pixels: Vec<(u16, u64, u32, u32)>,
 }
 
 impl PixelSink for PixelLog {
     fn pixel(&mut self, raster: u16, master: u64, code: u32) {
-        self.pixels.push((raster, master, code));
+        self.pixels.push((raster, master, 4, code));
+    }
+
+    fn pixel_with_period(&mut self, raster: u16, master: u64, period: u32, code: u32) {
+        self.pixels.push((raster, master, period, code));
     }
 }
 
@@ -28,8 +36,16 @@ impl PixelLog {
     fn line_codes(&self, v: u16) -> Vec<u32> {
         self.pixels
             .iter()
-            .filter(|&&(line, _, _)| line == v)
-            .map(|&(_, _, code)| code)
+            .filter(|&&(line, _, _, _)| line == v)
+            .map(|&(_, _, _, code)| code)
+            .collect()
+    }
+
+    fn line_samples(&self, v: u16) -> Vec<(u64, u32, u32)> {
+        self.pixels
+            .iter()
+            .filter(|&&(line, _, _, _)| line == v)
+            .map(|&(_, master, period, code)| (master, period, code))
             .collect()
     }
 }
@@ -756,6 +772,888 @@ fn catch_up_matches_exact_bit_for_bit() {
         assert_eq!(exact.core, catchup.core);
         assert_eq!(exact.master, catchup.master);
         assert_eq!(exact.line_start, catchup.line_start);
+    }
+    assert_eq!(exact_log, catchup_log);
+}
+
+fn fill_solid_8bpp_tile(ppu: &mut Ppu, char_base: u16, tile: u16, color: u8) {
+    let base = char_base + tile * 32;
+    for pair in 0..4_u16 {
+        let shift = pair * 2;
+        let p0 = if (color >> shift) & 1 != 0 {
+            0xff
+        } else {
+            0x00
+        };
+        let p1 = if (color >> (shift + 1)) & 1 != 0 {
+            0xff
+        } else {
+            0x00
+        };
+        let word = u16::from_le_bytes([p0, p1]);
+        for row in 0..8_u16 {
+            write_vram_word(ppu, base + pair * 8 + row, word);
+        }
+    }
+}
+
+fn write_m7_pair(ppu: &mut Ppu, reg: u16, value: i16) {
+    let [lo, hi] = value.to_le_bytes();
+    write_reg(ppu, reg, lo);
+    write_reg(ppu, reg, hi);
+}
+
+#[test]
+fn modes_2_3_4_direct_color_and_offset_per_tile() {
+    // 1. Mode 2: 4bpp BG1/BG2 + BG3 H and V offset-per-tile.
+    let mut m2 = Ppu::new(PpuProfile::ntsc_baseline());
+    fill_solid_4bpp_tile(&mut m2, 0x2000, 1, 1); // Red
+    fill_solid_4bpp_tile(&mut m2, 0x2000, 2, 2); // Green
+    fill_solid_4bpp_tile(&mut m2, 0x2000, 3, 3); // Blue
+    fill_solid_4bpp_tile(&mut m2, 0x2000, 4, 4); // Yellow
+    m2.ram.write_cgram_word(1, 0x001f);
+    m2.ram.write_cgram_word(2, 0x03e0);
+    m2.ram.write_cgram_word(3, 0x7c00);
+    m2.ram.write_cgram_word(4, 0x03ff);
+
+    // BG1 map at 0x0000: row 0 has tile 1 at cols 0..3, tile 2 at col 5; row 2 col 1 has tile 3.
+    write_vram_word(&mut m2, 0x0000, 1);
+    write_vram_word(&mut m2, 0x0001, 1);
+    write_vram_word(&mut m2, 0x0005, 2);
+    write_vram_word(&mut m2, 0x0041, 3); // map_y=2, map_x=1
+    // BG2 map at 0x0400: row 0 col 0 = tile 4 (low prio).
+    write_vram_word(&mut m2, 0x0400, 4);
+    // BG3 OPT map at 0x0800:
+    // Group 0 fetches OH/OV for group 1 (x=8..15):
+    //   OH (row 0, col 0) = 0x2020 (bit 13 = BG1 enable, H offset = 32 -> col 1+4 = 5 -> tile 2).
+    //   OV (row 1, col 0 = 0x0820) = 0x0000 (disabled).
+    // Group 1 fetches OH/OV for group 2 (x=16..23):
+    //   OH (row 0, col 1) = 0x0000 (disabled).
+    //   OV (row 1, col 1 = 0x0821) = 0x2010 (bit 13 = BG1 enable, V offset = 16 -> map_y=2).
+    // Put tile 3 at map_y=2, map_x=2 as well (0x0042).
+    write_vram_word(&mut m2, 0x0042, 3);
+    write_vram_word(&mut m2, 0x0800, 0x2020);
+    write_vram_word(&mut m2, 0x0820, 0x0000);
+    write_vram_word(&mut m2, 0x0801, 0x0000);
+    write_vram_word(&mut m2, 0x0821, 0x200f); // V=1 + 15 = 16 -> map_y=2
+
+    write_reg(&mut m2, 0x2105, 0x02); // Mode 2
+    write_reg(&mut m2, 0x2107, 0x00); // BG1 map 0x0000
+    write_reg(&mut m2, 0x2108, 0x04); // BG2 map 0x0400
+    write_reg(&mut m2, 0x2109, 0x08); // BG3 OPT map 0x0800
+    write_reg(&mut m2, 0x210b, 0x22); // BG1/BG2 char base 0x2000
+    write_reg(&mut m2, 0x210e, 0xff); // BG1 VOFS = -1 (row 0 at V=1)
+    write_reg(&mut m2, 0x210e, 0x03);
+    write_reg(&mut m2, 0x212c, 0x01); // BG1 main
+    write_reg(&mut m2, 0x2100, 0x0f);
+
+    let mut log2 = PixelLog::default();
+    m2.advance_catch_up_to(1364 * 2, &mut log2);
+    let line2 = log2.line_codes(1);
+    assert!(line2[0..8].iter().all(|&c| pixel_bgr555(c) == 0x001f)); // Group 0: normal scroll
+    assert!(line2[8..16].iter().all(|&c| pixel_bgr555(c) == 0x03e0)); // Group 1: H OPT -> tile 2
+    assert!(line2[16..24].iter().all(|&c| pixel_bgr555(c) == 0x7c00)); // Group 2: V OPT -> tile 3
+
+    // 2. Mode 3: 8bpp BG1 indexed + 8bpp direct color (CGWSEL.0) + transparency before conversion.
+    let mut m3 = Ppu::new(PpuProfile::ntsc_baseline());
+    let dc_idx = 0b11_101_011_u8; // BB=3, GGG=5, RRR=3
+    fill_solid_8bpp_tile(&mut m3, 0x2000, 1, dc_idx);
+    fill_solid_8bpp_tile(&mut m3, 0x2000, 2, 0); // Transparent index 0
+    assert_eq!(decode_tile_8bpp(m3.ram.vram(), 0x2000, 1), [[dc_idx; 8]; 8]);
+    // Palette 5 (bgr = 101) at col 0 (tile 1) and col 1 (transparent tile 2).
+    write_vram_word(&mut m3, 0x0000, (5 << 10) | 1);
+    write_vram_word(&mut m3, 0x0001, (5 << 10) | 2);
+    m3.ram.write_cgram_word(0, 0x0007); // Backdrop
+    m3.ram.write_cgram_word(dc_idx, 0x1234); // Indexed CGRAM entry
+
+    write_reg(&mut m3, 0x2105, 0x03); // Mode 3
+    write_reg(&mut m3, 0x2107, 0x00);
+    write_reg(&mut m3, 0x210b, 0x02);
+    write_reg(&mut m3, 0x210e, 0xff);
+    write_reg(&mut m3, 0x210e, 0x03);
+    write_reg(&mut m3, 0x212c, 0x01);
+    write_reg(&mut m3, 0x2130, 0x00); // Direct color OFF
+    write_reg(&mut m3, 0x2100, 0x0f);
+
+    let mut log3 = PixelLog::default();
+    m3.advance_catch_up_to(1364 * 2, &mut log3);
+    assert_eq!(pixel_bgr555(log3.line_codes(1)[0]), 0x1234);
+    assert_eq!(pixel_bgr555(log3.line_codes(1)[8]), 0x0007);
+
+    // Enable direct color (CGWSEL.0 = 1) for V=2.
+    write_reg(&mut m3, 0x2130, 0x01);
+    m3.advance_catch_up_to(1364 * 3, &mut log3);
+    let expected_dc = direct_color_bgr555(dc_idx, 5);
+    assert_eq!(expected_dc, 0x728e);
+    assert_eq!(pixel_bgr555(log3.line_codes(2)[0]), expected_dc);
+    // Index 0 remains transparent even with nonzero palette bits.
+    assert_eq!(pixel_bgr555(log3.line_codes(2)[8]), 0x0007);
+
+    // 3. Mode 4: single-word OPT (bit 15 = 0 -> H, bit 15 = 1 -> V).
+    let mut m4 = Ppu::new(PpuProfile::ntsc_baseline());
+    fill_solid_8bpp_tile(&mut m4, 0x2000, 1, 1);
+    fill_solid_8bpp_tile(&mut m4, 0x2000, 2, 2);
+    fill_solid_8bpp_tile(&mut m4, 0x2000, 3, 3);
+    m4.ram.write_cgram_word(1, 0x001f);
+    m4.ram.write_cgram_word(2, 0x03e0);
+    m4.ram.write_cgram_word(3, 0x7c00);
+    write_vram_word(&mut m4, 0x0000, 1);
+    write_vram_word(&mut m4, 0x0003, 2); // H OPT target for group 1 (col 1 + 2 = 3)
+    write_vram_word(&mut m4, 0x0022, 3); // V OPT target for group 2 (row 1, col 2)
+    // BG3 OPT at 0x0800:
+    // col 0 (for group 1): bit 15 = 0 (H), bit 13 = BG1, offset 16 (2 tiles) -> 0x2010.
+    // col 1 (for group 2): bit 15 = 1 (V), bit 13 = BG1, offset 7 (V=1+7=8 -> row 1) -> 0xA007.
+    write_vram_word(&mut m4, 0x0800, 0x2010);
+    write_vram_word(&mut m4, 0x0801, 0xa007);
+
+    write_reg(&mut m4, 0x2105, 0x04); // Mode 4
+    write_reg(&mut m4, 0x2107, 0x00);
+    write_reg(&mut m4, 0x2109, 0x08);
+    write_reg(&mut m4, 0x210b, 0x02);
+    write_reg(&mut m4, 0x210e, 0xff);
+    write_reg(&mut m4, 0x210e, 0x03);
+    write_reg(&mut m4, 0x212c, 0x01);
+    write_reg(&mut m4, 0x2100, 0x0f);
+
+    let mut log4 = PixelLog::default();
+    m4.advance_catch_up_to(1364 * 2, &mut log4);
+    let line4 = log4.line_codes(1);
+    assert!(line4[0..8].iter().all(|&c| pixel_bgr555(c) == 0x001f));
+    assert!(line4[8..16].iter().all(|&c| pixel_bgr555(c) == 0x03e0));
+    assert!(line4[16..24].iter().all(|&c| pixel_bgr555(c) == 0x7c00));
+}
+
+#[test]
+fn modes_5_6_hires_opt_and_interlace() {
+    // 1. Mode 5: 16px-wide hires tiles with even (sub) / odd (main) interleaving + H-flip + interlace.
+    let mut m5 = Ppu::new(PpuProfile::ntsc_baseline());
+    // Tile 0 (left 8 hires px): even bits (7,5,3,1 -> 0xAA) = color 1 (red), odd bits (0x55) = color 2 (blue).
+    // Tile 1 (right 8 hires px): solid color 3 (green) on row 0, color 4 (yellow) on row 1.
+    for row in 0..8_u16 {
+        let p0 = if row & 1 == 0 { 0xaa } else { 0x55 };
+        let p1 = if row & 1 == 0 { 0x55 } else { 0xaa };
+        write_vram_word(&mut m5, 0x2000 + row, u16::from_le_bytes([p0, p1]));
+        write_vram_word(&mut m5, 0x2000 + 8 + row, 0x0000);
+    }
+    // Tile 1: row 0 = color 3, row 1 = color 4.
+    write_vram_word(&mut m5, 0x2010, 0xffff); // row 0 planes 0-1 -> color 3
+    write_vram_word(&mut m5, 0x2018, 0x0000);
+    write_vram_word(&mut m5, 0x2011, 0x0000);
+    write_vram_word(&mut m5, 0x2019, 0x00ff); // row 1 plane 2 -> color 4
+
+    m5.ram.write_cgram_word(1, 0x001f); // Red
+    m5.ram.write_cgram_word(2, 0x7c00); // Blue
+    m5.ram.write_cgram_word(3, 0x03e0); // Green
+    m5.ram.write_cgram_word(4, 0x03ff); // Yellow
+
+    // Map col 0 = tile 0 (normal), col 1 = tile 0 with H-flip (0x4000).
+    write_vram_word(&mut m5, 0x0000, 0x0000);
+    write_vram_word(&mut m5, 0x0001, 0x4000);
+
+    write_reg(&mut m5, 0x2105, 0x05); // Mode 5
+    write_reg(&mut m5, 0x2107, 0x00);
+    write_reg(&mut m5, 0x210b, 0x02);
+    write_reg(&mut m5, 0x210e, 0xfe); // VOFS = -2 -> with interlace 2*V+field: V=1 F0 -> row 0, F1 -> row 1
+    write_reg(&mut m5, 0x210e, 0x03);
+    write_reg(&mut m5, 0x212c, 0x01); // BG1 main
+    write_reg(&mut m5, 0x212d, 0x01); // BG1 sub
+    write_reg(&mut m5, 0x2133, 0x01); // Screen interlace ON
+    write_reg(&mut m5, 0x2100, 0x0f);
+
+    // Run through Field 0 V=1 (263 lines in Field 0 = 358_732 clocks) + Field 1 V=1.
+    let mut log5 = PixelLog::default();
+    m5.advance_catch_up_to(1364 * 2, &mut log5);
+    let f0_samples = log5.line_samples(1);
+    assert_eq!(f0_samples.len(), 512);
+    // Exact sub/main timestamps and period=2 for x=0: t=1364+92 and t=1364+94.
+    assert_eq!(f0_samples[0].0, 1364 + 92);
+    assert_eq!(f0_samples[0].1, 2);
+    assert_eq!(f0_samples[1].0, 1364 + 94);
+    assert_eq!(f0_samples[1].1, 2);
+    // First 8 hires px (tile 0 row 0): alternating Red (even/sub), Blue (odd/main).
+    assert_eq!(pixel_bgr555(f0_samples[0].2), 0x001f);
+    assert_eq!(pixel_bgr555(f0_samples[1].2), 0x7c00);
+    // Next 8 hires px (tile 1 row 0): Green (Field 0 reads even row 0!).
+    assert_eq!(pixel_bgr555(f0_samples[8].2), 0x03e0);
+    // Col 1 (hires px 16..32) has H-flip: first half is tile 1 (Green), second half is flipped tile 0 (Blue/Red).
+    assert_eq!(pixel_bgr555(f0_samples[16].2), 0x03e0);
+    assert_eq!(pixel_bgr555(f0_samples[24].2), 0x7c00);
+    assert_eq!(pixel_bgr555(f0_samples[25].2), 0x001f);
+
+    // Advance into Field 1 V=1 (Field 0 = 358_732 clocks).
+    let mut log5_f1 = PixelLog::default();
+    m5.advance_catch_up_to(358_732, &mut ());
+    m5.advance_catch_up_to(358_732 + 1364 * 2, &mut log5_f1);
+    let f1_samples = log5_f1.line_samples(1);
+    assert_eq!(f1_samples.len(), 512);
+    // Field 1 addresses 2*1 + 1 + (-2) = row 1 -> tile 0 swapped (Blue/Red), tile 1 is Yellow!
+    assert_eq!(pixel_bgr555(f1_samples[0].2), 0x7c00);
+    assert_eq!(pixel_bgr555(f1_samples[1].2), 0x001f);
+    assert_eq!(pixel_bgr555(f1_samples[8].2), 0x03ff);
+
+    // 2. Mode 6: 4bpp hires BG1 + OPT (doubled-coordinate H replacement per spec §5, BG2 ignored).
+    let mut m6 = Ppu::new(PpuProfile::ntsc_baseline());
+    fill_solid_4bpp_tile(&mut m6, 0x2000, 0, 1); // Tile 0/1 = Red
+    fill_solid_4bpp_tile(&mut m6, 0x2000, 1, 1);
+    fill_solid_4bpp_tile(&mut m6, 0x2000, 2, 2); // Tile 2/3 = Green
+    fill_solid_4bpp_tile(&mut m6, 0x2000, 3, 2);
+    m6.ram.write_cgram_word(1, 0x001f);
+    m6.ram.write_cgram_word(2, 0x03e0);
+    write_vram_word(&mut m6, 0x0000, 0);
+    write_vram_word(&mut m6, 0x0001, 0);
+    write_vram_word(&mut m6, 0x0002, 2); // Map col 2 = Green
+    // BG3 OPT at 0x0800 col 0 (for group 1): 0x2010 -> doubled (16 + 16) >> 1 = 16 -> map col 2!
+    write_vram_word(&mut m6, 0x0800, 0x2010);
+
+    write_reg(&mut m6, 0x2105, 0x06); // Mode 6
+    write_reg(&mut m6, 0x2107, 0x00);
+    write_reg(&mut m6, 0x2109, 0x08);
+    write_reg(&mut m6, 0x210b, 0x02);
+    write_reg(&mut m6, 0x210e, 0xff);
+    write_reg(&mut m6, 0x210e, 0x03);
+    write_reg(&mut m6, 0x212c, 0x03); // Enable BG1 + BG2 (BG2 must not render in Mode 6)
+    write_reg(&mut m6, 0x212d, 0x03);
+    write_reg(&mut m6, 0x2100, 0x0f);
+
+    let mut log6 = PixelLog::default();
+    m6.advance_catch_up_to(1364 * 2, &mut log6);
+    let line6 = log6.line_codes(1);
+    assert_eq!(line6.len(), 512);
+    assert!(line6[0..16].iter().all(|&c| pixel_bgr555(c) == 0x001f)); // Group 0: col 0 (Red)
+    assert!(line6[16..32].iter().all(|&c| pixel_bgr555(c) == 0x03e0)); // Group 1: Mode 6 H OPT -> col 2 (Green)
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn mode7_fixture6_precision_clipping_extbg_and_flip_cut_invariance() {
+    // Part A: Fixture 6 precision boundary: V=1, A=85, B=1, C=D=0, H=1024 -> x=3 is X=0, x=4 is X=1.
+    let mut m7 = Ppu::new(PpuProfile::ntsc_baseline());
+    // Mode 7 map entry (0, 0) = tile 1; tile 1 row 0 pixels: x=0 -> color 1, x=1 -> color 2.
+    m7.ram.write_vram_low(0, 1);
+    m7.ram.write_vram_high(64, 1); // Tile 1, (0, 0) = index 1
+    m7.ram.write_vram_high(65, 2); // Tile 1, (1, 0) = index 2
+    assert_eq!(decode_mode7_tile(m7.ram.vram(), 1)[0][0], 1);
+    assert_eq!(decode_mode7_tile(m7.ram.vram(), 1)[0][1], 2);
+    // Tile 0 (for M7SEL=$C0 outside fill): (7, 1) = index 3.
+    m7.ram.write_vram_high(8 + 7, 3);
+    // Map entry (127, 0) (wrapped X=1023, Y=1 -> map_x=127, map_y=0): tile 2, (7, 1) = index 4.
+    m7.ram.write_vram_low(127, 2);
+    m7.ram.write_vram_high(2 * 64 + 8 + 7, 4);
+    m7.ram.write_cgram_word(0, 0x0001); // Backdrop
+    m7.ram.write_cgram_word(1, 0x001f); // Red
+    m7.ram.write_cgram_word(2, 0x03e0); // Green
+    m7.ram.write_cgram_word(3, 0x7c00); // Blue
+    m7.ram.write_cgram_word(4, 0x03ff); // Yellow
+
+    write_reg(&mut m7, 0x2105, 0x07); // Mode 7
+    write_reg(&mut m7, 0x211a, 0x00); // Wrap
+    write_m7_pair(&mut m7, 0x211b, 85); // M7A = 85
+    write_m7_pair(&mut m7, 0x211c, 1); // M7B = 1 (1 * y rounds down to 0 mod 64)
+    write_m7_pair(&mut m7, 0x211d, 0);
+    write_m7_pair(&mut m7, 0x211e, 0);
+    write_m7_pair(&mut m7, 0x211f, 0);
+    write_m7_pair(&mut m7, 0x2120, 0);
+    write_m7_pair(&mut m7, 0x210d, 1024); // H offset = 1024 -> clipped dx = 0
+    write_m7_pair(&mut m7, 0x210e, 0);
+    write_reg(&mut m7, 0x212c, 0x01);
+    write_reg(&mut m7, 0x2100, 0x0f);
+
+    let mut log = PixelLog::default();
+    m7.advance_catch_up_to(1364 * 2, &mut log);
+    let line1 = log.line_codes(1);
+    assert_eq!(pixel_bgr555(line1[3]), 0x001f, "x=3 samples source X=0");
+    assert_eq!(pixel_bgr555(line1[4]), 0x03e0, "x=4 samples source X=1");
+
+    // Part B: A=256, B=0, H=-1 -> x=0 samples source -1, x=1 samples source 0.
+    // Test all three M7SEL[7:6] outside-map behaviors.
+    for (m7sel, expect_x0) in [
+        (0x00_u8, 0x03ff_u16), // Wrap: X=-1 -> 1023 -> tile 2 (7,1) = Yellow
+        (0x80_u8, 0x0001_u16), // Transparent outside -> Backdrop
+        (0xc0_u8, 0x7c00_u16), // Tile 0 fill: (7,1) = Blue
+    ] {
+        let mut clip_ppu = Ppu::new(PpuProfile::ntsc_baseline());
+        clip_ppu.ram.write_vram_low(0, 1);
+        clip_ppu.ram.write_vram_high(64 + 8, 1); // Tile 1 (0, 1) = Red
+        clip_ppu.ram.write_vram_high(8 + 7, 3); // Tile 0 (7, 1) = Blue
+        clip_ppu.ram.write_vram_low(127, 2);
+        clip_ppu.ram.write_vram_high(2 * 64 + 8 + 7, 4); // Tile 2 (7, 1) = Yellow
+        clip_ppu.ram.write_cgram_word(0, 0x0001);
+        clip_ppu.ram.write_cgram_word(1, 0x001f);
+        clip_ppu.ram.write_cgram_word(3, 0x7c00);
+        clip_ppu.ram.write_cgram_word(4, 0x03ff);
+
+        write_reg(&mut clip_ppu, 0x2105, 0x07);
+        write_reg(&mut clip_ppu, 0x211a, m7sel);
+        write_m7_pair(&mut clip_ppu, 0x211b, 256); // M7A = 1.0
+        write_m7_pair(&mut clip_ppu, 0x211c, 0);
+        write_m7_pair(&mut clip_ppu, 0x211d, 0);
+        write_m7_pair(&mut clip_ppu, 0x211e, 256); // M7D = 1.0 (so V=1 -> Y=1)
+        write_m7_pair(&mut clip_ppu, 0x211f, 0);
+        write_m7_pair(&mut clip_ppu, 0x2120, 0);
+        write_m7_pair(&mut clip_ppu, 0x210d, -1); // H=-1
+        write_m7_pair(&mut clip_ppu, 0x210e, 0);
+        write_reg(&mut clip_ppu, 0x212c, 0x01);
+        write_reg(&mut clip_ppu, 0x2100, 0x0f);
+
+        let mut clog = PixelLog::default();
+        clip_ppu.advance_catch_up_to(1364 * 2, &mut clog);
+        let l = clog.line_codes(1);
+        assert_eq!(pixel_bgr555(l[0]), expect_x0, "M7SEL={m7sel:#04x} x=0");
+        assert_eq!(pixel_bgr555(l[1]), 0x001f, "M7SEL={m7sel:#04x} x=1");
+    }
+
+    // Part C: EXTBG ($81 -> BG2 index $01 high priority beats BG1 $81; $01 -> BG1 beats BG2 low prio)
+    // plus full-line H/V flip cut invariance across a mid-line serialized cut!
+    let make_extbg = || {
+        let mut p = Ppu::new(PpuProfile::ntsc_baseline());
+        // Tile 0: pixel (0, 0) = 0x81, pixel (1, 0) = 0x01, pixel (2, 0) = 0x80 (BG2 transparent, BG1 opaque).
+        for i in 0..16_384_u16 {
+            p.ram.write_vram_low(i, 0);
+        }
+        p.ram.write_vram_high(0, 0x81);
+        p.ram.write_vram_high(1, 0x01);
+        p.ram.write_vram_high(2, 0x80);
+        // Also populate (7, 7) for flipped checks.
+        p.ram.write_vram_high(7 * 8 + 7, 0x81);
+        p.ram.write_cgram_word(0x01, 0x03e0); // Green (BG2 index $01)
+        p.ram.write_cgram_word(0x80, 0x7c1f); // Magenta (BG1 index $80)
+        p.ram.write_cgram_word(0x81, 0x001f); // Red (BG1 index $81)
+
+        write_reg(&mut p, 0x2105, 0x07);
+        write_reg(&mut p, 0x211a, 0x03); // Both H-flip and V-flip ON
+        write_m7_pair(&mut p, 0x211b, 256);
+        write_m7_pair(&mut p, 0x211c, 0);
+        write_m7_pair(&mut p, 0x211d, 0);
+        write_m7_pair(&mut p, 0x211e, 256);
+        write_m7_pair(&mut p, 0x211f, 0);
+        write_m7_pair(&mut p, 0x2120, 0);
+        write_m7_pair(&mut p, 0x210d, 0);
+        write_m7_pair(&mut p, 0x210e, -254); // With V=1 -> y_eff = 254; dy = -254 -> Y = 0!
+        write_reg(&mut p, 0x2133, 0x40); // EXTBG ON
+        write_reg(&mut p, 0x212c, 0x03); // BG1 + BG2
+        write_reg(&mut p, 0x2100, 0x0f);
+        p
+    };
+
+    let mut full = make_extbg();
+    let mut full_log = PixelLog::default();
+    full.advance_catch_up_to(1364 * 2, &mut full_log);
+
+    // Cut mid-line at H=100 (t=1364+400), restore via Pod serialization, finish line.
+    let mut split = make_extbg();
+    let mut split_log = PixelLog::default();
+    split.advance_catch_up_to(1364 + 400, &mut split_log);
+    let mut restored = clone_ppu(&split);
+    restored.advance_catch_up_to(1364 * 2, &mut split_log);
+
+    assert_eq!(restored.core, full.core);
+    assert_eq!(split_log, full_log);
+
+    // With H-flip, x=255 maps to x_eff=0 (src_x=0 -> byte 0x81 -> BG2 high prio Green beats BG1 Red!),
+    // x=254 maps to x_eff=1 (src_x=1 -> byte 0x01 -> BG1 beats BG2 low prio, both index $01 -> Green),
+    // x=253 maps to x_eff=2 (src_x=2 -> byte 0x80 -> BG2 transparent, BG1 $80 -> Magenta!).
+    let ext_line = full_log.line_codes(1);
+    assert_eq!(pixel_bgr555(ext_line[255]), 0x03e0);
+    assert_eq!(pixel_bgr555(ext_line[253]), 0x7c1f);
+
+    // Verify Mode 7 direct color (CGWSEL.0 = 1) uses palette 0.
+    let mut dc7 = Ppu::new(PpuProfile::ntsc_baseline());
+    dc7.ram.write_vram_high(0, 0b11_101_011);
+    write_reg(&mut dc7, 0x2105, 0x07);
+    write_m7_pair(&mut dc7, 0x211b, 256);
+    write_m7_pair(&mut dc7, 0x211e, 256);
+    write_m7_pair(&mut dc7, 0x210e, -1);
+    write_reg(&mut dc7, 0x2130, 0x01); // Direct color ON
+    write_reg(&mut dc7, 0x212c, 0x01);
+    write_reg(&mut dc7, 0x2100, 0x0f);
+    let mut dc7_log = PixelLog::default();
+    dc7.advance_catch_up_to(1364 * 2, &mut dc7_log);
+    assert_eq!(
+        pixel_bgr555(dc7_log.line_codes(1)[0]),
+        direct_color_bgr555(0b11_101_011, 0)
+    );
+}
+
+#[test]
+fn mosaic_horizontal_vertical_reload_and_hires() {
+    // 1. Horizontal & vertical 2x2 mosaic + mid-frame off->on counter reload on V=3.
+    let mut ppu = Ppu::new(PpuProfile::ntsc_baseline());
+    // Tile 1: row 0 pixels alternating colors 1,2,1,2...; row 1 solid color 3; row 2 solid color 1; row 3 solid color 2.
+    write_vram_word(&mut ppu, 0x2008, 0x55aa); // row 0: alternating 1 (Red), 2 (Green)
+    write_vram_word(&mut ppu, 0x2009, 0xffff); // row 1: color 3 (Blue)
+    write_vram_word(&mut ppu, 0x200a, 0x55aa); // row 2: alternating 1 (Red), 2 (Green)
+    write_vram_word(&mut ppu, 0x200b, 0xff00); // row 3: color 2 (Green)
+    write_vram_word(&mut ppu, 0x200c, 0xffff); // row 4: color 3 (Blue)
+    for col in 0..32_u16 {
+        write_vram_word(&mut ppu, col, 1);
+    }
+    ppu.ram.write_cgram_word(1, 0x001f); // Red
+    ppu.ram.write_cgram_word(2, 0x03e0); // Green
+    ppu.ram.write_cgram_word(3, 0x7c00); // Blue
+
+    write_reg(&mut ppu, 0x2105, 0x00); // Mode 0
+    write_reg(&mut ppu, 0x2107, 0x00);
+    write_reg(&mut ppu, 0x210b, 0x02);
+    write_reg(&mut ppu, 0x210e, 0xff); // VOFS = -1 so V=1..5 read tile rows 0..4
+    write_reg(&mut ppu, 0x210e, 0x03);
+    write_reg(&mut ppu, 0x212c, 0x01);
+    write_reg(&mut ppu, 0x2106, 0x00); // Mosaic initially OFF
+    write_reg(&mut ppu, 0x2100, 0x0f);
+
+    let mut log = PixelLog::default();
+    // V=1 (row 0, unmosaicked) and V=2 (row 1, unmosaicked).
+    ppu.advance_catch_up_to(1364 * 3, &mut log);
+    assert_eq!(pixel_bgr555(log.line_codes(1)[0]), 0x001f);
+    assert_eq!(pixel_bgr555(log.line_codes(1)[1]), 0x03e0);
+    assert_eq!(pixel_bgr555(log.line_codes(2)[0]), 0x7c00);
+
+    // At V=3 H=0 (after begin_line V=3), turn mosaic ON ($11 = size 2, BG1 enabled) -> restarts at V=3!
+    ppu.apply_timed_write(
+        TimedWrite {
+            master: 1364 * 3 + 1,
+            register: 0x2106,
+            value: 0x11,
+        },
+        &mut log,
+    );
+    ppu.advance_catch_up_to(1364 * 6, &mut log);
+    // V=3 uses row 2 with 2x2 mosaic (x=0,1 both Red!), V=4 repeats row 2 (Red!), V=5 advances to row 4 (Blue!).
+    assert_eq!(pixel_bgr555(log.line_codes(3)[0]), 0x001f);
+    assert_eq!(pixel_bgr555(log.line_codes(3)[1]), 0x001f);
+    assert_eq!(pixel_bgr555(log.line_codes(4)[0]), 0x001f);
+    assert_eq!(pixel_bgr555(log.line_codes(4)[1]), 0x001f);
+    assert_eq!(pixel_bgr555(log.line_codes(5)[0]), 0x7c00);
+
+    // 2. Hires Mode 5 mosaic repeats the even (sub) sample across both sub and main!
+    let mut hm = Ppu::new(PpuProfile::ntsc_baseline());
+    for row in 0..8_u16 {
+        write_vram_word(&mut hm, 0x2000 + row, 0x55aa); // Even px = 1 (Red), odd px = 2 (Blue)
+    }
+    hm.ram.write_cgram_word(1, 0x001f);
+    hm.ram.write_cgram_word(2, 0x7c00);
+    write_reg(&mut hm, 0x2105, 0x05); // Mode 5
+    write_reg(&mut hm, 0x210b, 0x02);
+    write_reg(&mut hm, 0x210e, 0xff);
+    write_reg(&mut hm, 0x210e, 0x03);
+    write_reg(&mut hm, 0x2106, 0x11); // Size 2, BG1 mosaic ON
+    write_reg(&mut hm, 0x212c, 0x01);
+    write_reg(&mut hm, 0x212d, 0x01);
+    write_reg(&mut hm, 0x2100, 0x0f);
+    let mut hlog = PixelLog::default();
+    hm.advance_catch_up_to(1364 * 2, &mut hlog);
+    let hline = hlog.line_codes(1);
+    assert_eq!(hline.len(), 512);
+    // First 4 hires samples (2 logical dots) all repeat the even sample (Red)!
+    assert!(hline[0..4].iter().all(|&c| pixel_bgr555(c) == 0x001f));
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn windows_and_color_math_matrix() {
+    // 1. Dual windows W1/W2, invert, OR/AND/XOR/XNOR, and TMW layer masking.
+    // W1 = [10, 30], W2 = [20, 40]:
+    //   x=5 (0,0), x=15 (1,0), x=25 (1,1), x=35 (0,1), x=45 (0,0).
+    let expected_mask = [
+        (0u8, [false, true, true, true, false]),   // OR
+        (1u8, [false, false, true, false, false]), // AND
+        (2u8, [false, true, false, true, false]),  // XOR
+        (3u8, [true, false, true, false, true]),   // XNOR
+    ];
+    for (logic, masked) in expected_mask {
+        let mut p = Ppu::new(PpuProfile::ntsc_baseline());
+        fill_solid_2bpp_tile(&mut p, 0x2000, 1, 1);
+        for col in 0..32_u16 {
+            write_vram_word(&mut p, col, 1);
+        }
+        p.ram.write_cgram_word(0, 0x0000); // Backdrop = Black
+        p.ram.write_cgram_word(1, 0x001f); // BG1 = Red
+        write_reg(&mut p, 0x2105, 0x00);
+        write_reg(&mut p, 0x210b, 0x02);
+        write_reg(&mut p, 0x210e, 0xff);
+        write_reg(&mut p, 0x210e, 0x03);
+        write_reg(&mut p, 0x2123, 0x0a); // BG1: W1 enable (bit 1) + W2 enable (bit 3)
+        write_reg(&mut p, 0x2126, 10);
+        write_reg(&mut p, 0x2127, 30);
+        write_reg(&mut p, 0x2128, 20);
+        write_reg(&mut p, 0x2129, 40);
+        write_reg(&mut p, 0x212a, logic); // BG1 logic
+        write_reg(&mut p, 0x212c, 0x01); // TM = BG1
+        write_reg(&mut p, 0x212e, 0x01); // TMW = BG1
+        write_reg(&mut p, 0x2100, 0x0f);
+
+        let mut log = PixelLog::default();
+        p.advance_catch_up_to(1364 * 2, &mut log);
+        let line = log.line_codes(1);
+        for (&x, &is_masked) in [5usize, 15, 25, 35, 45].iter().zip(&masked) {
+            let expected = if is_masked { 0x0000 } else { 0x001f };
+            assert_eq!(pixel_bgr555(line[x]), expected, "logic={logic} x={x}");
+        }
+    }
+
+    // 2. Color math: add/sub, saturation, half-add unbounded sum, sub-to-fixed fallback half
+    //    suppression, clip-to-black modes 2 vs 3 half rules, and OBJ palette 0-3 vs 4-7 eligibility.
+    let run_math = |cgwsel: u8, cgadsub: u8, ts: u8, obj_pal: u8| -> u16 {
+        let mut p = Ppu::new(PpuProfile::ntsc_baseline());
+        fill_solid_4bpp_tile(&mut p, 0x0000, 1, 1); // Sprite tile 1 = color 1
+        fill_solid_2bpp_tile(&mut p, 0x2000, 1, 1); // BG2 sub tile 1 = color 1
+        for col in 0..32_u16 {
+            write_vram_word(&mut p, 0x0400 + col, 1);
+        }
+        // Main OBJ color: R=20, G=10, B=31 -> (31<<10)|(10<<5)|20 = 0x7d54.
+        let main_c = (31u16 << 10) | (10u16 << 5) | 20;
+        // Sub BG2 color: R=10, G=30, B=31 -> (31<<10)|(30<<5)|10 = 0x7fca.
+        let sub_c = (31u16 << 10) | (30u16 << 5) | 10;
+        p.ram.write_cgram_word(0x80 | (obj_pal << 4) | 1, main_c);
+        p.ram.write_cgram_word(32 + 1, sub_c); // Mode 0 BG2 pal 0 color 1
+
+        for i in 0..128_u8 {
+            set_oam_sprite(&mut p, i, 0, 240, 0, 0, false);
+        }
+        set_oam_sprite(&mut p, 0, 0, 0, 1, 0x30 | (obj_pal << 1), false);
+
+        write_reg(&mut p, 0x2101, 0x00);
+        write_reg(&mut p, 0x2105, 0x00); // Mode 0
+        write_reg(&mut p, 0x2108, 0x04); // BG2 map 0x0400
+        write_reg(&mut p, 0x210b, 0x20); // BG2 char 0x2000
+        write_reg(&mut p, 0x2110, 0xff);
+        write_reg(&mut p, 0x2110, 0x03);
+        // Color window: W1 = [0, 10] enabled on color window (high nibble of $2125 = 0x20).
+        write_reg(&mut p, 0x2125, 0x20);
+        write_reg(&mut p, 0x2126, 0);
+        write_reg(&mut p, 0x2127, 10);
+        // Fixed color = (R=6, G=8, B=10) written independently via $2132.
+        write_reg(&mut p, 0x2132, 0x20 | 6);
+        write_reg(&mut p, 0x2132, 0x40 | 8);
+        write_reg(&mut p, 0x2132, 0x80 | 10);
+        write_reg(&mut p, 0x212c, 0x10); // TM = OBJ
+        write_reg(&mut p, 0x212d, ts); // TS = BG2 (0x02) or empty (0x00)
+        write_reg(&mut p, 0x2130, cgwsel);
+        write_reg(&mut p, 0x2131, cgadsub);
+        write_reg(&mut p, 0x2100, 0x0f);
+
+        let mut log = PixelLog::default();
+        p.advance_catch_up_to(1364 * 2, &mut log);
+        pixel_bgr555(log.line_codes(1)[0])
+    };
+
+    let bgr = |r: u16, g: u16, b: u16| (b << 10) | (g << 5) | r;
+
+    // OBJ palette 3 is EXEMPT from color math even with CGADSUB.4 = 1!
+    assert_eq!(run_math(0x02, 0x10, 0x02, 3), bgr(20, 10, 31));
+    // OBJ palette 4 IS eligible: sub-screen add -> (30, 31, 31).
+    assert_eq!(run_math(0x02, 0x10, 0x02, 4), bgr(30, 31, 31));
+    // Half add divides unbounded sum before clamp -> ((20+10)/2=15, (10+30)/2=20, (31+31)/2=31).
+    assert_eq!(run_math(0x02, 0x50, 0x02, 4), bgr(15, 20, 31));
+    // Sub without half -> (20-10=10, 0, 0); half sub -> (5, 0, 0).
+    assert_eq!(run_math(0x02, 0x90, 0x02, 4), bgr(10, 0, 0));
+    assert_eq!(run_math(0x02, 0xd0, 0x02, 4), bgr(5, 0, 0));
+    // Sub-to-fixed fallback (CGWSEL.1=1, TS=0) SUPPRESSES half: (20+6=26, 10+8=18, 31+10->31).
+    assert_eq!(run_math(0x02, 0x50, 0x00, 4), bgr(26, 18, 31));
+    // Direct fixed color (CGWSEL.1=0) KEEPS half: ((20+6)/2=13, (10+8)/2=9, (31+10)/2=20).
+    assert_eq!(run_math(0x00, 0x50, 0x00, 4), bgr(13, 9, 20));
+    // Clip-to-black mode 2 (inside W1) SUPPRESSES half: (0+10=10, 0+30=30, 0+31=31).
+    assert_eq!(run_math(0x82, 0x50, 0x02, 4), bgr(10, 30, 31));
+    // Clip-to-black mode 3 (unconditional, Mesen2 baseline) PRESERVES half: (5, 15, 15).
+    assert_eq!(run_math(0xc2, 0x50, 0x02, 4), bgr(5, 15, 15));
+    // Prevent math mode 2 (inside W1): returns unmodified main (20, 10, 31).
+    assert_eq!(run_math(0x22, 0x10, 0x02, 4), bgr(20, 10, 31));
+
+    // 3. Pseudo-hires color math (sub pairs with prev_main, preserved across a mid-line cut).
+    let make_ph = || {
+        let mut p = Ppu::new(PpuProfile::ntsc_baseline());
+        fill_solid_2bpp_tile(&mut p, 0x2000, 1, 1);
+        for col in 0..32_u16 {
+            write_vram_word(&mut p, col, 1);
+            write_vram_word(&mut p, 0x0400 + col, 1);
+        }
+        p.ram.write_cgram_word(1, bgr(20, 0, 0)); // BG1 main = Red(20)
+        p.ram.write_cgram_word(33, bgr(0, 0, 20)); // BG2 sub = Blue(20)
+        write_reg(&mut p, 0x2105, 0x00);
+        write_reg(&mut p, 0x2107, 0x00);
+        write_reg(&mut p, 0x2108, 0x04);
+        write_reg(&mut p, 0x210b, 0x22);
+        write_reg(&mut p, 0x210e, 0xff);
+        write_reg(&mut p, 0x210e, 0x03);
+        write_reg(&mut p, 0x2110, 0xff);
+        write_reg(&mut p, 0x2110, 0x03);
+        write_reg(&mut p, 0x212c, 0x01); // TM = BG1
+        write_reg(&mut p, 0x212d, 0x02); // TS = BG2
+        write_reg(&mut p, 0x2130, 0x02); // Sub-screen math
+        write_reg(&mut p, 0x2131, 0x41); // Half add on BG1
+        write_reg(&mut p, 0x2133, 0x08); // Pseudo-hires ON
+        write_reg(&mut p, 0x2100, 0x0f);
+        p
+    };
+    let mut ph_full = make_ph();
+    let mut ph_full_log = PixelLog::default();
+    ph_full.advance_catch_up_to(1364 * 2, &mut ph_full_log);
+    let ph_line = ph_full_log.line_codes(1);
+    assert_eq!(ph_line.len(), 512);
+    // x=0: sub has prev_main_eligible=false -> raw Blue(20); main mixes Red(20)+Blue(20)/2 = (10,0,10).
+    assert_eq!(pixel_bgr555(ph_line[0]), bgr(0, 0, 20));
+    assert_eq!(pixel_bgr555(ph_line[1]), bgr(10, 0, 10));
+    // x=1: sub mixes Blue(20)+prev_main Red(20)/2 = (10,0,10); main = (10,0,10).
+    assert_eq!(pixel_bgr555(ph_line[2]), bgr(10, 0, 10));
+    assert_eq!(pixel_bgr555(ph_line[3]), bgr(10, 0, 10));
+
+    // Cut mid-dot between sub(1) at t=1364+96 and main(1) at t=1364+98 -> identical output!
+    let mut ph_split = make_ph();
+    let mut ph_split_log = PixelLog::default();
+    ph_split.advance_catch_up_to(1364 + 97, &mut ph_split_log);
+    let mut ph_restored = clone_ppu(&ph_split);
+    ph_restored.advance_catch_up_to(1364 * 2, &mut ph_split_log);
+    assert_eq!(ph_restored.core, ph_full.core);
+    assert_eq!(ph_split_log, ph_full_log);
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn fixture7_mixed_256_512_obj_interlace_overscan_and_fixture8_counters() {
+    // 1. Fixture 7: mixed low-res, Mode 5, pseudo-hires, and mid-line pseudo-hires switch at H=100.
+    let mut ppu = Ppu::new(PpuProfile::ntsc_baseline());
+    // Mode 0 BG1 tile 1 (at 0x2000): solid color 1.
+    fill_solid_2bpp_tile(&mut ppu, 0x2000, 1, 1);
+    // Mode 5 BG1 tile 2 (at 0x3000): even px = color 1 (Red), odd px = color 2 (Blue) in 4bpp.
+    for t in 2..=3_u16 {
+        for row in 0..8_u16 {
+            write_vram_word(&mut ppu, 0x3000 + t * 16 + row, 0x55aa);
+            write_vram_word(&mut ppu, 0x3000 + t * 16 + 8 + row, 0x0000);
+        }
+    }
+    for col in 0..32_u16 {
+        write_vram_word(&mut ppu, col, 1); // Map A: tile 1
+        write_vram_word(&mut ppu, 0x0400 + col, 2); // Map B: tile 2
+    }
+    // CGRAM: 1=Red, 2=Blue, 3=Green (use pal 0 color 1 = Green on line 1, Red on line 2, etc.)
+    ppu.ram.write_cgram_word(1, 0x001f); // Red (Mode 5 even, BG1)
+    ppu.ram.write_cgram_word(2, 0x7c00); // Blue (Mode 5 odd)
+    ppu.ram.write_cgram_word(33, 0x001f); // Mode 0 BG2 color 1 = Red (sub)
+    ppu.ram.write_cgram_word(5, 0x03e0); // Mode 0 BG1 pal 1 color 1 = Green
+    ppu.ram.write_cgram_word(9, 0x7c00); // Mode 0 BG1 pal 2 color 1 = Blue
+    // Map C (0x0800): pal 1 tile 1 (Green); Map D (0x0C00): pal 2 tile 1 (Blue).
+    for col in 0..32_u16 {
+        write_vram_word(&mut ppu, 0x0800 + col, (1 << 10) | 1);
+        write_vram_word(&mut ppu, 0x0c00 + col, (2 << 10) | 1);
+    }
+
+    // Line 1: Mode 0 solid Green (low-res 256).
+    write_reg(&mut ppu, 0x2105, 0x00);
+    write_reg(&mut ppu, 0x2107, 0x08); // BG1 = Map C (Green)
+    write_reg(&mut ppu, 0x2108, 0x00); // BG2 = Map A (Red on Mode 0 BG2)
+    write_reg(&mut ppu, 0x210b, 0x22);
+    write_reg(&mut ppu, 0x210e, 0xff);
+    write_reg(&mut ppu, 0x210e, 0x03);
+    write_reg(&mut ppu, 0x2110, 0xff);
+    write_reg(&mut ppu, 0x2110, 0x03);
+    write_reg(&mut ppu, 0x212c, 0x01);
+    write_reg(&mut ppu, 0x212d, 0x00);
+    write_reg(&mut ppu, 0x2100, 0x0f);
+
+    let mut log = PixelLog::default();
+    ppu.advance_catch_up_to(1364 * 2, &mut log);
+
+    // Line 2: Mode 5 (Red even / Blue odd).
+    write_reg(&mut ppu, 0x2105, 0x05);
+    write_reg(&mut ppu, 0x2107, 0x04); // Map B (tile 2)
+    write_reg(&mut ppu, 0x210b, 0x03); // BG1 char 0x3000
+    write_reg(&mut ppu, 0x212c, 0x01);
+    write_reg(&mut ppu, 0x212d, 0x01);
+    ppu.advance_catch_up_to(1364 * 3, &mut log);
+
+    // Line 3: Pseudo-hires (Red on sub BG2, Blue on main BG1).
+    write_reg(&mut ppu, 0x2105, 0x00);
+    write_reg(&mut ppu, 0x2107, 0x0c); // Map D (Blue)
+    write_reg(&mut ppu, 0x210b, 0x22);
+    write_reg(&mut ppu, 0x212c, 0x01); // Main = BG1 (Blue)
+    write_reg(&mut ppu, 0x212d, 0x02); // Sub = BG2 (Red)
+    write_reg(&mut ppu, 0x2133, 0x08); // Pseudo-hires ON
+    ppu.advance_catch_up_to(1364 * 4, &mut log);
+
+    // Line 4: Start low-res, switch pseudo-hires ON at H=100!
+    write_reg(&mut ppu, 0x2133, 0x00);
+    ppu.apply_timed_write(
+        TimedWrite {
+            master: 1364 * 4 + 100 * 4,
+            register: 0x2133,
+            value: 0x08,
+        },
+        &mut log,
+    );
+    ppu.advance_catch_up_to(1364 * 5, &mut log);
+
+    // Verify all 4 lines and 512-wide expansion!
+    let l1 = log.line_samples(1);
+    assert_eq!(l1.len(), 256);
+    assert!(
+        l1.iter()
+            .all(|&(_, per, c)| per == 4 && pixel_bgr555(c) == 0x03e0)
+    );
+
+    let l2 = log.line_samples(2);
+    assert_eq!(l2.len(), 512);
+    assert_eq!(pixel_bgr555(l2[0].2), 0x001f);
+    assert_eq!(pixel_bgr555(l2[1].2), 0x7c00);
+
+    let l3 = log.line_samples(3);
+    assert_eq!(l3.len(), 512);
+    assert_eq!(pixel_bgr555(l3[0].2), 0x001f);
+    assert_eq!(pixel_bgr555(l3[1].2), 0x7c00);
+
+    // Line 4: 79 low-res samples (x=0..=78, Blue) + 177*2=354 hires samples (Red/Blue).
+    let l4 = log.line_samples(4);
+    assert_eq!(l4.len(), 79 + 354);
+    let mut row512 = [[0u8; 3]; 512];
+    let lo_codes: Vec<u32> = l4[..79].iter().map(|&(_, _, c)| c).collect();
+    let hi_codes: Vec<u32> = l4[79..].iter().map(|&(_, _, c)| c).collect();
+    expand_span_to_row_512(&mut row512, 92, 4, &lo_codes);
+    expand_span_to_row_512(&mut row512, 408, 2, &hi_codes);
+    // First 79 dots duplicated -> 158 Blue pixels; then 354 alternating Red/Blue pixels!
+    assert!(row512[..158].iter().all(|&rgb| rgb == [0, 0, 255]));
+    assert_eq!(row512[158], [255, 0, 0]);
+    assert_eq!(row512[159], [0, 0, 255]);
+    assert_eq!(row512[510], [255, 0, 0]);
+    assert_eq!(row512[511], [0, 0, 255]);
+
+    // 2. OBJ interlace (SETINI.1): 8x8 sprite evaluates as 4 lines tall and reads row 2*dy + field.
+    let mut oi = Ppu::new(PpuProfile::ntsc_baseline());
+    // Tile 0: row 0 = color 1 (Red), row 1 = color 2 (Green).
+    write_vram_word(&mut oi, 0, 0x00ff);
+    write_vram_word(&mut oi, 1, 0xff00);
+    oi.ram.write_cgram_word(129, 0x001f);
+    oi.ram.write_cgram_word(130, 0x03e0);
+    for i in 0..128_u8 {
+        set_oam_sprite(&mut oi, i, 0, 240, 0, 0, false);
+    }
+    set_oam_sprite(&mut oi, 0, 0, 0, 0, 0x30, false);
+    write_reg(&mut oi, 0x2101, 0x00);
+    write_reg(&mut oi, 0x212c, 0x10);
+    write_reg(&mut oi, 0x2133, 0x03); // Screen + OBJ interlace ON
+    write_reg(&mut oi, 0x2100, 0x0f);
+    let mut oi_f0 = PixelLog::default();
+    oi.advance_catch_up_to(1364 * 2, &mut oi_f0);
+    assert_eq!(pixel_bgr555(oi_f0.line_codes(1)[0]), 0x001f); // Field 0 -> row 0 (Red)
+    oi.advance_catch_up_to(358_732, &mut ());
+    let mut oi_f1 = PixelLog::default();
+    oi.advance_catch_up_to(358_732 + 1364 * 2, &mut oi_f1);
+    assert_eq!(pixel_bgr555(oi_f1.line_codes(1)[0]), 0x03e0); // Field 1 -> row 1 (Green)
+
+    // 3. Overscan (SETINI.2): 239 visible lines (V=1..=239) when latched at end of V=0.
+    let mut ov = Ppu::new(PpuProfile::ntsc_baseline());
+    ov.ram.write_cgram_word(0, 0x03e0);
+    write_reg(&mut ov, 0x2133, 0x04); // Overscan ON
+    write_reg(&mut ov, 0x2100, 0x0f);
+    let mut ov_log = PixelLog::default();
+    ov.advance_catch_up_to(357_368, &mut ov_log);
+    assert_eq!(ov_log.line_codes(225).len(), 256);
+    assert_eq!(ov_log.line_codes(239).len(), 256);
+    assert_eq!(ov_log.line_codes(240).len(), 0);
+
+    // 4. Fixture 8: NTSC short line (1360 clocks on Field 1 V=240 -> 357_364 field clocks),
+    //    PAL interlace long line (H=340), H read phase preserved across re-latch, STAT78 resets both phases.
+    let mut ntsc = Ppu::new(PpuProfile::ntsc_baseline());
+    ntsc.advance_catch_up_to(357_368 + 240 * 1364 + 1360, &mut ());
+    assert_eq!(
+        (
+            ntsc.raster.v,
+            ntsc.raster.h,
+            ntsc.raster.short_line,
+            ntsc.raster.dot()
+        ),
+        (240, 1359, true, 339)
+    );
+    ntsc.advance_catch_up_to(357_368 + 357_364, &mut ());
+    assert_eq!(
+        (ntsc.raster.v, ntsc.raster.h, ntsc.raster.field),
+        (261, 1363, true)
+    );
+    // Re-latch after reading H low keeps H read phase at high; STAT78 resets both to low.
+    let _ = ntsc.read_at(357_368 + 357_364, 0x2137, 0, true, &mut ());
+    let _ = ntsc.read_at(357_368 + 357_364, 0x213c, 0, true, &mut ()); // H low -> phase=high
+    let _ = ntsc.read_at(357_368 + 357_364, 0x2137, 0, true, &mut ()); // Re-latch preserves phase
+    assert!(ntsc.raster.h_high);
+    let _ = ntsc.read_at(357_368 + 357_364, 0x213f, 0, true, &mut ()); // STAT78 resets both
+    assert!(!ntsc.raster.h_high && !ntsc.raster.v_high);
+
+    let mut pal = Ppu::new(PpuProfile::pal_baseline());
+    write_reg(&mut pal, 0x2133, 0x01); // PAL interlace
+    // Field 0 = 426_932; Field 1 V=311 starts at 426_932 + 311 * 1364, H=340 is at clock 1364..1367.
+    let pal_h340 = 426_932 + 311 * 1364 + 1365;
+    pal.advance_catch_up_to(pal_h340 + 1, &mut ());
+    assert_eq!(pal.raster.v, 311);
+    assert_eq!(pal.raster.dot(), 340);
+    pal.advance_catch_up_to(426_932 + 425_572, &mut ());
+    assert_eq!(
+        (pal.raster.v, pal.raster.h, pal.raster.field),
+        (311, 1367, true)
+    );
+}
+
+#[test]
+fn catch_up_matches_exact_across_ppu2_modes_hires_math_and_interlace() {
+    let build = || {
+        let mut ppu = Ppu::new(PpuProfile::ntsc_baseline());
+        // Mode 5 hires tile + Mode 7 VRAM + windows + color math + mosaic.
+        for row in 0..8_u16 {
+            write_vram_word(&mut ppu, 0x2000 + row, 0x55aa);
+            write_vram_word(&mut ppu, 0x2008 + row, 0x33cc);
+        }
+        for i in 0..256_u16 {
+            ppu.ram.write_vram_low(i, 0);
+            ppu.ram.write_vram_high(i, (i & 0xff).to_le_bytes()[0]);
+        }
+        for i in 0..=255_u8 {
+            ppu.ram
+                .write_cgram_word(i, (u16::from(i).wrapping_mul(193)) & 0x7fff);
+        }
+        write_reg(&mut ppu, 0x2105, 0x05); // Start in Mode 5 hires
+        write_reg(&mut ppu, 0x210b, 0x22);
+        write_reg(&mut ppu, 0x2123, 0x22);
+        write_reg(&mut ppu, 0x2125, 0x20);
+        write_reg(&mut ppu, 0x2126, 20);
+        write_reg(&mut ppu, 0x2127, 120);
+        write_reg(&mut ppu, 0x212c, 0x03);
+        write_reg(&mut ppu, 0x212d, 0x03);
+        write_reg(&mut ppu, 0x212e, 0x01);
+        write_reg(&mut ppu, 0x2130, 0x82);
+        write_reg(&mut ppu, 0x2131, 0x43);
+        write_reg(&mut ppu, 0x2132, 0xe0 | 12);
+        write_reg(&mut ppu, 0x2133, 0x09); // Interlace + pseudo-hires
+        write_reg(&mut ppu, 0x2100, 0x0f);
+        ppu
+    };
+
+    let mut exact = build();
+    let mut catchup = build();
+    let mut exact_log = PixelLog::default();
+    let mut catchup_log = PixelLog::default();
+
+    // Irregular cuts including mid-dot hires clocks (93, 95, 409) and mid-line mode switch to Mode 7 EXTBG.
+    let cuts = [91, 1364 + 93, 1364 + 95, 1364 + 409, 1364 * 2 + 50];
+    for cut in cuts {
+        exact.advance_exact_to(cut, &mut exact_log);
+        catchup.advance_catch_up_to(cut, &mut catchup_log);
+        assert_eq!(exact.raster, catchup.raster);
+        assert_eq!(exact.core, catchup.core);
+        assert_eq!(exact.master, catchup.master);
+        assert_eq!(exact.line_start, catchup.line_start);
+    }
+
+    // Switch to Mode 7 + EXTBG + mosaic + flips for line 3.
+    for ppu in [&mut exact, &mut catchup] {
+        write_reg(ppu, 0x2105, 0x07);
+        write_reg(ppu, 0x211a, 0xc3);
+        write_m7_pair(ppu, 0x211b, 200);
+        write_m7_pair(ppu, 0x211c, 30);
+        write_m7_pair(ppu, 0x211d, -30);
+        write_m7_pair(ppu, 0x211e, 200);
+        write_reg(ppu, 0x2106, 0x11);
+        write_reg(ppu, 0x2133, 0x41); // EXTBG + interlace
+    }
+    for cut in [1364 * 3 + 100, 1364 * 4] {
+        exact.advance_exact_to(cut, &mut exact_log);
+        catchup.advance_catch_up_to(cut, &mut catchup_log);
+        assert_eq!(exact.raster, catchup.raster);
+        assert_eq!(exact.core, catchup.core);
     }
     assert_eq!(exact_log, catchup_log);
 }
