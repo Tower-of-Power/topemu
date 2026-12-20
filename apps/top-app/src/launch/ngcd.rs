@@ -7,8 +7,8 @@ use std::{
 
 use sha2::{Digest, Sha256};
 use top_content::{
-    DiscEvidence, DiscFamily, DiscIdentification, ImportOptions, IsoDiagnostic, ResidentDisc,
-    Source, StreamOptions,
+    DiscEvidence, DiscFamily, DiscIdentification, ImportOptions, IsoDiagnostic, OperaDiagnostic,
+    ResidentDisc, Source, StreamOptions,
     firmware::ngcd::{
         self, Board, Cause, Diagnostic, Entry, Region, Request, Resolved, Revision, Role,
         Selection, Strap,
@@ -585,7 +585,7 @@ fn firmware_problem(error: &Diagnostic, bios: Slot, path: Option<&Path>) -> Prob
 }
 
 pub(super) fn disc_details(evidence: &DiscEvidence) -> String {
-    evidence
+    let mut lines: Vec<String> = evidence
         .diagnostics
         .iter()
         .map(|diagnostic| match diagnostic {
@@ -599,8 +599,95 @@ pub(super) fn disc_details(evidence: &DiscEvidence) -> String {
                 format!("The disc filesystem has no reference to {name}.")
             }
         })
-        .collect::<Vec<_>>()
-        .join("\n")
+        .collect();
+    lines.extend(
+        evidence
+            .opera
+            .diagnostics
+            .iter()
+            .copied()
+            .map(opera_diagnostic_line),
+    );
+    lines.join("\n")
+}
+
+fn opera_diagnostic_line(diagnostic: OperaDiagnostic) -> String {
+    match diagnostic {
+        OperaDiagnostic::InvalidRecordType { lba, found } => {
+            format!("3DO Opera label at LBA {lba} has unsupported record type 0x{found:02x}.")
+        }
+        OperaDiagnostic::InvalidSync { lba } => {
+            format!("3DO Opera label at LBA {lba} has an invalid sync sequence.")
+        }
+        OperaDiagnostic::UnsupportedVersion { lba, found } => {
+            format!("3DO Opera label at LBA {lba} uses unsupported version {found}.")
+        }
+        OperaDiagnostic::InvalidVolumeBlockSize { lba, block_size } => {
+            format!("3DO Opera label at LBA {lba} declares unsupported block size {block_size}.")
+        }
+        OperaDiagnostic::VolumeOutOfBounds {
+            lba,
+            volume_blocks,
+            track_blocks,
+        } => format!(
+            "3DO Opera label at LBA {lba} declares {volume_blocks} blocks for a {track_blocks}-block track."
+        ),
+        OperaDiagnostic::InvalidRootGeometry { lba, .. } => {
+            format!("3DO Opera label at LBA {lba} has invalid root directory geometry.")
+        }
+        OperaDiagnostic::InvalidRootAvatarCount { lba, last_index } => format!(
+            "3DO Opera label at LBA {lba} declares out-of-range root avatar index {last_index}."
+        ),
+        OperaDiagnostic::RootAvatarOutOfBounds {
+            lba,
+            avatar_index,
+            block,
+        } => format!(
+            "3DO Opera label at LBA {lba} has out-of-bounds root avatar {avatar_index} at block {block}."
+        ),
+        OperaDiagnostic::MalformedDirectoryBlock { block } => {
+            format!("3DO Opera directory block {block} has a malformed header.")
+        }
+        OperaDiagnostic::InvalidDirectoryLink { block, target } => {
+            format!("3DO Opera directory block {block} has an invalid link ({target}).")
+        }
+        OperaDiagnostic::DirectoryCycle { block } => {
+            format!("3DO Opera directory chain loops at block {block}.")
+        }
+        OperaDiagnostic::UnterminatedDirectoryBlock { block } => {
+            format!("3DO Opera directory block {block} is missing its end marker.")
+        }
+        OperaDiagnostic::EntryOutOfBounds { block, offset } => format!(
+            "3DO Opera directory entry at block {block} offset 0x{offset:x} exceeds block bounds."
+        ),
+        OperaDiagnostic::EmptyEntryName { block, offset } => format!(
+            "3DO Opera directory entry at block {block} offset 0x{offset:x} has an empty name."
+        ),
+        OperaDiagnostic::InvalidEntryAvatarCount {
+            block,
+            offset,
+            last_index,
+        } => format!(
+            "3DO Opera directory entry at block {block} offset 0x{offset:x} has invalid avatar index {last_index}."
+        ),
+        OperaDiagnostic::InvalidEntryGeometry { block, offset } => format!(
+            "3DO Opera directory entry at block {block} offset 0x{offset:x} has invalid block or byte geometry."
+        ),
+        OperaDiagnostic::EntryAvatarOutOfBounds {
+            block,
+            offset,
+            avatar_block,
+            ..
+        } => format!(
+            "3DO Opera directory entry at block {block} offset 0x{offset:x} references out-of-bounds block {avatar_block}."
+        ),
+        OperaDiagnostic::ConflictingLabels {
+            primary_lba,
+            backup_lba,
+        } => format!(
+            "3DO Opera labels at LBA {primary_lba} and LBA {backup_lba} disagree on volume geometry."
+        ),
+    }
 }
 
 pub(crate) fn disc_extension(path: &Path) -> bool {

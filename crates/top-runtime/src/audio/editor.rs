@@ -24,6 +24,10 @@ use std::{
 
 pub use top_sound_rig::a2600::TiaWrite;
 use top_sound_rig::a2600::{BOOT_LINES, TiaRig};
+use top_sound_rig::gb::GbRig;
+pub use top_sound_rig::gb::{GbVariant, GbWrite};
+use top_sound_rig::lynx::LynxRig;
+pub use top_sound_rig::lynx::{Board as LynxAudioBoard, LynxWrite};
 use top_sound_rig::neogeo::NeoGeoRig;
 pub use top_sound_rig::neogeo::{Board as NeoGeoAudioBoard, NeoGeoWrite};
 use top_sound_rig::ngcd::NgcdRig;
@@ -62,6 +66,10 @@ pub enum EditorEvents {
     Tia(Arc<EventLog<TiaWrite>>, bool),
     /// Neo Geo Pocket T6W28 and DAC writes.
     Ngp(Arc<EventLog<NgpWrite>>),
+    /// Atari Lynx Mikey audio writes and board model (Lynx I mono / Lynx II stereo).
+    Lynx(Arc<EventLog<LynxWrite>>, LynxAudioBoard),
+    /// Game Boy / Game Boy Color APU register writes and silicon revision.
+    Gb(Arc<EventLog<GbWrite>>, GbVariant),
 }
 
 impl EditorEvents {
@@ -74,6 +82,8 @@ impl EditorEvents {
             Self::NeoGeo(_, board, _, _) => board.ticks_per_second(),
             Self::Tia(_, pal) => top_sound_rig::a2600::ticks_per_second(*pal),
             Self::Ngp(_) => top_sound_rig::ngp::TICKS_PER_SECOND,
+            Self::Lynx(_, board) => board.ticks_per_second(),
+            Self::Gb(_, _) => top_sound_rig::gb::TICKS_PER_SECOND,
         }
     }
 
@@ -96,6 +106,8 @@ impl EditorEvents {
                 BoardRig::A2600(Box::new(TiaRig::with_boot(log.clone(), *pal, BOOT_LINES)))
             }
             Self::Ngp(log) => BoardRig::Ngp(Box::new(NgpRig::new(log.clone()))),
+            Self::Lynx(log, board) => BoardRig::Lynx(Box::new(LynxRig::new(log.clone(), *board))),
+            Self::Gb(log, variant) => BoardRig::Gb(Box::new(GbRig::new(log.clone(), *variant))),
         }
     }
 }
@@ -107,6 +119,8 @@ type EditorRig = BoardRig<
     Arc<EventLog<TiaWrite>>,
     Arc<EventLog<NgpWrite>>,
     Arc<EventLog<NeoGeoWrite>>,
+    Arc<EventLog<LynxWrite>>,
+    Arc<EventLog<GbWrite>>,
 >;
 
 /// An immutable playback generation and its exclusive end on the sample grid.

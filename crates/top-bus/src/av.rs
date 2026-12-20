@@ -2,8 +2,10 @@
 //! Native video-source observations (ADR-0005 §§3, 7).
 pub mod md_raster;
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
-/// Read the source ID in bits 24–27 before interpreting bit 19. MD uses
-/// [`Self::MD_TRANSPARENT`] and the 32X VDP uses [`Self::MARS_THROUGH`].
+/// Read the source ID in bits 24–27 before interpreting bits 19–20. MD uses
+/// [`Self::MD_TRANSPARENT`], the 32X VDP uses [`Self::MARS_THROUGH`] and
+/// [`Self::MARS_PRIORITY`], and the NES PPU uses [`Self::NES_BACKDROP`] and
+/// [`Self::NES_BORDER_GRAY`].
 pub struct PixelCode(pub u32);
 
 impl PixelCode {
@@ -15,6 +17,11 @@ impl PixelCode {
     pub const MARS_THROUGH: u32 = 1 << 19;
     /// Line-latched 32X screen priority.
     pub const MARS_PRIORITY: u32 = 1 << 20;
+    /// Driven NES backdrop, border, or forced-blank palette sample
+    /// (`SourceId::NesPpu`; `SOURCE_BLANK` is clear).
+    pub const NES_BACKDROP: u32 = 1 << 19;
+    /// RP2C02 dot-326 one-dot grayscale backdrop pulse (`SourceId::NesPpu`).
+    pub const NES_BORDER_GRAY: u32 = 1 << 20;
 
     /// MD Mode 4 DAC select in the source colour code. The RGB222 components
     /// occupy the low two bits of each MD CRAM component field.
@@ -166,6 +173,14 @@ pub enum SourceId {
     Tia = 6,
     GbPpu = 7,
     GbApu = 8,
+    /// Atari Lynx LCD scanout.
+    LynxLcd = 9,
+    SnesPpu = 10,
+    SnesApu = 11,
+    NesPpu = 12,
+    NesApu = 13,
+    /// 3DO CLIO digital encoder-input video scanout.
+    TdoClio = 14,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum VideoStandard {
@@ -518,9 +533,15 @@ mod tests {
                 SourceId::Tia,
                 SourceId::GbPpu,
                 SourceId::GbApu,
+                SourceId::LynxLcd,
+                SourceId::SnesPpu,
+                SourceId::SnesApu,
+                SourceId::NesPpu,
+                SourceId::NesApu,
+                SourceId::TdoClio,
             ]
             .map(|source| source as u8),
-            [0, 1, 2, 3, 4, 5, 6, 7, 8]
+            [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
         );
     }
 }

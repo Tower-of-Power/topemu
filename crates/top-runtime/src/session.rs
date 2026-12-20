@@ -72,6 +72,10 @@ runtime_rewind!(
     top_session::NeoGeoSession,
     top_session::NeoGeoSession::integrity_mode
 );
+runtime_rewind!(
+    top_session::SnesSession,
+    top_session::SnesSession::integrity_mode
+);
 
 impl RuntimeRewind for top_session::mld::MldSession {
     fn integrity_mode(&self) -> bool {
@@ -231,6 +235,15 @@ pub trait RuntimeSession {
 
     fn cut(&self) -> Time;
     fn ticks_per_second(&self) -> NonZeroU64;
+
+    /// Exact rational tick rate in Hz for families whose tick grid is a
+    /// non-integer rational (such as NTSC NES at `472,500,000 / 11` Hz).
+    fn ticks_per_second_ratio(&self) -> top_host_api::Ratio {
+        top_host_api::Ratio {
+            numerator: self.ticks_per_second().get(),
+            denominator: NonZeroU64::MIN,
+        }
+    }
 
     /// Whether [`Self::save_user`] can encode at this cut. A native session
     /// saves only at the end of a complete field.
@@ -430,6 +443,93 @@ pub trait RuntimeSession {
         if seat == GgSeat::A {
             self.acknowledge_save_ram(id, ack);
         }
+    }
+}
+
+impl RuntimeSession for top_session::SnesSession {
+    fn set_cheats(&mut self, patches: top_cheats::Patches) -> top_cheats::Support {
+        top_session::SnesSession::set_cheats(self, patches)
+    }
+
+    fn diagnostic_epoch(&self) -> Option<u32> {
+        Some(self.replay_identity().behaviour_epoch)
+    }
+
+    fn core(&mut self) -> &mut dyn CoreSession {
+        self
+    }
+
+    fn achievement_memory(&self) -> Option<&dyn top_host_api::AchievementMemory> {
+        Some(self)
+    }
+
+    fn rewind_session(&mut self) -> Option<&mut dyn RuntimeRewind> {
+        Some(self)
+    }
+
+    fn restored_picture(&self) -> Option<top_host_api::FrameRef<'_>> {
+        self.retained_picture()
+    }
+
+    fn frame_digests(&mut self) -> Option<top_session::FrameDigests> {
+        self.digests()
+    }
+
+    fn cut(&self) -> Time {
+        self.cut()
+    }
+
+    fn ticks_per_second(&self) -> NonZeroU64 {
+        self.ticks_per_second()
+    }
+
+    fn ticks_per_second_ratio(&self) -> top_host_api::Ratio {
+        self.ticks_per_second_ratio()
+    }
+
+    fn slot_ready(&self) -> bool {
+        self.slot_ready()
+    }
+
+    fn set_integrity_mode(&mut self, enabled: bool) -> Result<(), top_host_api::DebugError> {
+        top_session::SnesSession::set_integrity_mode(self, enabled)
+    }
+
+    fn debugger_status(&mut self) -> (bool, bool) {
+        (self.integrity_mode(), self.outside_writes() != 0)
+    }
+
+    fn port_one_device(&self) -> Option<u32> {
+        top_host_api::PortSet::device(self, 0)
+    }
+
+    fn port_two_device(&self) -> Option<u32> {
+        top_host_api::PortSet::device(self, 1)
+    }
+
+    fn active_lines(&self) -> Option<u32> {
+        Some(self.av_info().height)
+    }
+
+    fn save_user(&mut self, label: &str) -> Result<Vec<u8>, StateError> {
+        self.save_named_slot(label)
+    }
+
+    fn load_user(&mut self, bytes: &[u8]) -> Result<(), GuardError> {
+        self.load_named_slot(bytes).map_err(GuardError::Load)
+    }
+
+    fn undo_user_load(&mut self) -> Result<(), StateError> {
+        self.undo_load()
+    }
+
+    fn save_ram_write(&mut self) -> Option<(u64, Vec<u8>)> {
+        let write = self.save_write()?.clone();
+        Some(save_image(&write, self.persisted_save()))
+    }
+
+    fn acknowledge_save_ram(&mut self, id: u64, ack: WriteAck) {
+        self.acknowledge_save(id, ack);
     }
 }
 
@@ -1319,5 +1419,70 @@ mod tests {
             Some(top_session::MD_SATURN_KEYBOARD)
         );
         assert_eq!(session.ports().keyboard_capacity(0), 16);
+    }
+}
+
+runtime_rewind!(
+    top_session::GbSession,
+    top_session::GbSession::integrity_mode
+);
+
+impl RuntimeSession for top_session::GbSession {
+    fn core(&mut self) -> &mut dyn CoreSession {
+        self
+    }
+
+    fn cut(&self) -> Time {
+        top_session::GbSession::cut(self)
+    }
+
+    fn ticks_per_second(&self) -> NonZeroU64 {
+        top_session::GbSession::ticks_per_second()
+    }
+
+    fn fixed_vsync_field(&self) -> Option<FixedVsyncField> {
+        Some(FixedVsyncField {
+            ticks: 280_896,
+            tolerance: 1,
+        })
+    }
+
+    fn take_field_cadence(&mut self) -> Option<FieldCadence> {
+        let (ticks, aligned) = top_session::GbSession::take_field_cadence(self)?;
+        Some(FieldCadence { ticks, aligned })
+    }
+
+    fn restored_picture(&self) -> Option<top_host_api::FrameRef<'_>> {
+        self.retained_picture()
+    }
+
+    fn rewind_session(&mut self) -> Option<&mut dyn RuntimeRewind> {
+        Some(self)
+    }
+
+    fn frame_digests(&mut self) -> Option<top_session::FrameDigests> {
+        self.digests()
+    }
+
+    fn set_cheats(&mut self, patches: top_cheats::Patches) -> top_cheats::Support {
+        if self.set_patches(patches).is_ok() {
+            top_cheats::Support::FULL
+        } else {
+            top_cheats::Support::NONE
+        }
+    }
+
+    fn save_ram_write(&mut self) -> Option<(u64, Vec<u8>)> {
+        let write = self.take_save_write()?;
+        Some((write.id(), write.into_bytes()))
+    }
+
+    fn acknowledge_save_ram(&mut self, id: u64, ack: WriteAck) {
+        self.acknowledge_save(id, ack);
+    }
+
+    fn set_integrity_mode(&mut self, enabled: bool) -> Result<(), top_host_api::DebugError> {
+        top_session::GbSession::set_integrity_mode(self, enabled);
+        Ok(())
     }
 }

@@ -780,3 +780,6 @@
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
+
+mod suzy;
+pub use suzy::{CHUNK, CartAccess, RamAccess, Suzy, VERSION};

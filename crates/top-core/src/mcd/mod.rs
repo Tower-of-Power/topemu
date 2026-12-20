@@ -678,6 +678,17 @@ impl CdConfig {
     pub(crate) fn timebase(&self) -> DomainTimebase {
         DomainTimebase::with_drive(self.epoch, self.drive)
     }
+
+    fn epoch_at(&self, at: Time) -> Option<Epoch> {
+        let epoch = match at.domain {
+            DomainId::Md => MD_EPOCH,
+            DomainId::Cd => self.epoch,
+            DomainId::Drive => self.drive.0,
+            _ => return None,
+        };
+        (at.edge >= epoch.edge_origin()).then_some(epoch)
+    }
+
     pub(crate) fn reference_bounds(&self, from: Time, target: Time) -> Option<(u64, u64)> {
         let t = self.timebase();
         (t.is_live(from) && t.is_live(target) && t.cmp(from, target) != Ordering::Greater)
@@ -722,14 +733,7 @@ fn reset_tray_audio(
     cd.stream.next = None;
     if cd.stream.held != [0; 2] {
         // A tray event changes the held sample at the current cut.
-        let epoch = match at.domain {
-            DomainId::Md => MD_EPOCH,
-            DomainId::Cd => config.epoch,
-            DomainId::Drive => config.drive.0,
-            DomainId::Ngcd | DomainId::Ngp | DomainId::NgMvs | DomainId::NgAes | DomainId::Gb => {
-                unreachable!("CD composition cut")
-            }
-        };
+        let epoch = config.epoch_at(at).expect("live CD composition cut");
         md.change_cdda(at.edge, epoch, [0; 2]);
         cd.stream.held = [0; 2];
         *pending_mute = Some(at);
@@ -2468,6 +2472,11 @@ impl Stateful for CdMachine {
     }
     #[allow(clippy::too_many_lines)] // Validate every device and in-flight transaction before restore.
     fn validate(s: &CdScalars, config: &CdConfig) -> Result<(), StateError> {
+        let time = config.timebase();
+        // IPL may be driven on either CPU grid. Idle receipts also carry
+        // the default MD tag. Drive edges are valid for cuts, outside pin state.
+        let valid_pin_time =
+            |at: Time| matches!(at.domain, DomainId::Md | DomainId::Cd) && time.is_live(at);
         if s.pac.is_some() != (config.board == CdBoard::SegaPac)
             || s.pac.is_some_and(|pac| {
                 !pac.valid(&config.sides, s.board.inserted)
@@ -2532,14 +2541,8 @@ impl Stateful for CdMachine {
             || s.board.next_sub % 4 != 0
             || s.cpu.in_reset() != s.board.lines.awaiting_release
             || !s.board.cycle.is_valid()
-            || matches!(
-                s.board.lines.ipl_time().domain,
-                DomainId::Ngcd | DomainId::Ngp | DomainId::NgMvs | DomainId::NgAes | DomainId::Gb
-            )
-            || matches!(
-                s.board.cycle.req().request.domain,
-                DomainId::Ngcd | DomainId::Ngp | DomainId::NgMvs | DomainId::NgAes | DomainId::Gb
-            )
+            || !valid_pin_time(s.board.lines.ipl_time())
+            || !valid_pin_time(s.board.cycle.req().request)
         {
             return Err(StateError::InvalidScalar);
         }
@@ -2565,7 +2568,6 @@ impl Stateful for CdMachine {
         MdMachine::validate(&s.md, &config.md)?;
         M68000::validate(&s.cpu, &CONFIG)?;
         M68000::validate_transaction(&s.cpu, CONFIG, &s.board.cycle, s.board.lines.decided)?;
-        let time = DomainTimebase::with_drive(config.epoch, config.drive);
         for (i, cross) in s.board.crossings.iter().enumerate() {
             let edges = if cross.cycle.phase() == top_bus::RecordPhase::Idle {
                 (0, 0)
@@ -2605,8 +2607,10 @@ impl Stateful for CdMachine {
     fn validate_cut(s: &CdScalars, config: &CdConfig, cut: Time) -> Result<(), StateError> {
         if config.board == CdBoard::SegaPac {
             <Self as top_state::file::FileMachine>::validate_image(s, config, cut)
-        } else {
+        } else if config.timebase().is_live(cut) {
             Self::validate(s, config)
+        } else {
+            Err(StateError::InvalidScalar)
         }
     }
 
@@ -3344,6 +3348,12 @@ impl System<MdCd> {
         if at != self.cut() {
             return Err(SubmitError::Invalid);
         }
+        let epoch = self
+            .machine
+            .sys
+            .config
+            .epoch_at(at)
+            .ok_or(SubmitError::Invalid)?;
         if open == self.cd_tray_open() {
             return if self.cd_board() == CdBoard::SegaPac {
                 Err(SubmitError::Invalid)
@@ -3354,18 +3364,6 @@ impl System<MdCd> {
         let m = &mut self.machine.sys;
         if let Some(pac) = &mut m.c.pac {
             pac.host_tray(open);
-            let epoch = match at.domain {
-                DomainId::Md => MD_EPOCH,
-                DomainId::Cd => m.config.epoch,
-                DomainId::Drive => m.config.drive.0,
-                DomainId::Ngcd
-                | DomainId::Ngp
-                | DomainId::NgMvs
-                | DomainId::NgAes
-                | DomainId::Gb => {
-                    return Err(SubmitError::Invalid);
-                }
-            };
             for input in &mut pac.sound.inputs {
                 if input.held() != [0; 2] {
                     input.change(at.edge, epoch, [0; 2]);
@@ -3664,6 +3662,67 @@ impl System<MdCd> {
 #[cfg(test)]
 #[path = "../../tests/support/mcd.rs"]
 mod tests;
+
+#[cfg(test)]
+#[test]
+fn tdo_tags_are_rejected_in_cd_scalars_and_cuts() {
+    use top_state::file::FileMachine;
+
+    let system = System::power_on_cd(
+        Board::EARLY_NTSC,
+        tests::loop_rom().into_boxed_slice(),
+        0,
+        false,
+        NonZeroU64::MIN,
+    )
+    .unwrap();
+    let machine = &system.machine.sys;
+    let config = &machine.config;
+    let scalars = MdCd::scalar_seed(machine);
+    CdMachine::validate(&scalars, config).unwrap();
+    CdMachine::validate_image(&scalars, config, Time::md(0)).unwrap();
+
+    let foreign = Time::tdo(0);
+    assert_eq!(
+        CdMachine::validate_cut(&scalars, config, foreign),
+        Err(StateError::InvalidScalar)
+    );
+    assert_eq!(
+        CdMachine::validate_image(&scalars, config, foreign),
+        Err(StateError::InvalidScalar)
+    );
+    assert_eq!(config.reference_bounds(Time::md(0), foreign), None);
+    assert_eq!(config.reference_bounds(foreign, Time::md(0)), None);
+
+    let mut bad_pin = scalars;
+    bad_pin.board.lines.ipl.changed_at = foreign;
+    assert_eq!(
+        CdMachine::validate(&bad_pin, config),
+        Err(StateError::InvalidScalar)
+    );
+
+    // Abandoned receipts retain occupancy without a matching CPU request.
+    for (request, expected) in [(cd(0), Ok(())), (foreign, Err(StateError::InvalidScalar))] {
+        let mut image = scalars;
+        image.board.cycle = Transaction::posted(CycleReq {
+            request,
+            ..*scalars.board.cycle.req()
+        });
+        assert!(image.board.cycle.grant(
+            0,
+            Timing {
+                grant: 0,
+                sample: top_bus::SampleAt::None,
+                effect: Some(1),
+                end: Some(4),
+            },
+            4,
+        ));
+        assert_eq!(image.board.cycle.abandon(), Some(4));
+        assert!(image.board.cycle.is_valid());
+        assert_eq!(CdMachine::validate(&image, config), expected);
+    }
+}
 
 #[cfg(test)]
 #[path = "../../tests/support/mcd_mode1.rs"]

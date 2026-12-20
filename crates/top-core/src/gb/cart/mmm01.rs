@@ -134,3 +134,99 @@
 //! 4. ares contributors, [ares at `f14ca4059b`](https://github.com/ares-emulator/ares/tree/f14ca4059b788e1f8e57ccafa98d70b0bdfcb558),
 //!    `ares/gb/cartridge/board/mmm01.cpp:1-106`, `mia/medium/game-boy.cpp:69-81`.
 //! 5. MAME 0.289 software list (`gameboy.xml`, CC0-1.0), `varpack`, `momocol2`, `4in1_602..605`.
+
+use top_state::Pod;
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Pod)]
+pub(super) struct Registers {
+    #[id(1)]
+    enable: u8,
+    #[id(2)]
+    rom: u8,
+    #[id(3)]
+    ram: u8,
+    #[id(4)]
+    mode: u8,
+}
+
+impl Registers {
+    pub fn valid(self) -> bool {
+        (self.enable | self.rom | self.ram | self.mode) < 128 && self.mode & 2 == 0
+    }
+
+    pub const fn locked(self) -> bool {
+        self.enable & 0x40 != 0
+    }
+
+    pub const fn ram_enabled(self) -> bool {
+        self.locked() && self.enable & 15 == 10
+    }
+
+    fn rom_mask(self) -> u8 {
+        (self.mode >> 1) & 0x1e
+    }
+
+    fn ram_mask(self) -> u8 {
+        (self.enable >> 4) & 3
+    }
+
+    fn multiplex(self) -> bool {
+        self.mode & 0x40 != 0
+    }
+
+    pub fn rom_bank(self, upper: bool, banks: u16) -> u16 {
+        if !self.locked() {
+            return banks - 2 + u16::from(upper);
+        }
+        let low = self.rom & 31;
+        let mask = self.rom_mask();
+        let low = if upper {
+            low | u8::from(low & !mask == 0)
+        } else {
+            low & mask
+        };
+        let middle = if self.multiplex() {
+            let mask = if upper || self.mode & 1 != 0 {
+                3
+            } else {
+                self.ram_mask()
+            };
+            self.ram & mask
+        } else {
+            self.rom >> 5
+        };
+        (u16::from(self.ram & 0x30) << 3) | (u16::from(middle) << 5) | u16::from(low)
+    }
+
+    pub fn ram_bank(self) -> u8 {
+        let low = if self.multiplex() {
+            self.rom >> 5
+        } else if self.mode & 1 == 0 {
+            self.ram & self.ram_mask()
+        } else {
+            self.ram & 3
+        };
+        (self.ram & 12) | low
+    }
+
+    pub fn write(&mut self, addr: u16, value: u8) {
+        let extended = if self.locked() { 0 } else { 0x7f };
+        let (reg, writable) = match addr {
+            0..=0x1fff => (&mut self.enable, 15 | extended),
+            0x2000..=0x3fff => {
+                let mask = (31 & !self.rom_mask()) | (extended & 0x60);
+                (&mut self.rom, mask)
+            }
+            0x4000..=0x5fff => {
+                let mask = (3 & !self.ram_mask()) | (extended & 0x7c);
+                (&mut self.ram, mask)
+            }
+            0x6000..=0x7fff => {
+                let mask = u8::from(self.ram & 0x40 == 0) | (extended & 0x7c);
+                (&mut self.mode, mask)
+            }
+            _ => return,
+        };
+        *reg = (*reg & !writable) | (value & writable);
+    }
+}

@@ -104,9 +104,14 @@ impl NeoGeoEntry {
     }
 }
 
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent cartridge metadata flags"
+)]
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct CartridgeDetails {
     pub xband: bool,
+    pub sgb_enhanced: bool,
     pub recent_only: bool,
     pub missing: bool,
     pub disc: Option<DiscBadge>,
@@ -2831,6 +2836,10 @@ fn describe_row(
             description.push(' ');
             description.push_str(&t!("library-row-xband"));
         }
+        if game.details.sgb_enhanced {
+            description.push(' ');
+            description.push_str(&t!("library-row-sgb-enhanced"));
+        }
         for (label, value) in [
             ("library-field-header-name", distinct_header_name(game)),
             ("library-field-archive", game.details.archive.as_deref()),
@@ -2913,13 +2922,16 @@ fn paint_cells(
             _ => {}
         }
         let mut cell = cell;
+        let sgb_badge = game
+            .details
+            .sgb_enhanced
+            .then(|| t!("library-badge-sgb-enhanced"));
         let badge = if game.details.xband {
             Some(("XBAND", Tone::Neutral))
+        } else if let Some(disc) = &game.details.disc {
+            Some((disc.label, Tone::Accent))
         } else {
-            game.details
-                .disc
-                .as_ref()
-                .map(|disc| (disc.label, Tone::Accent))
+            sgb_badge.as_deref().map(|label| (label, Tone::Accent))
         };
         if column == Column::Title
             && let Some((label, tone)) = badge

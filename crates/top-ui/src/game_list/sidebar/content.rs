@@ -123,6 +123,10 @@ impl Panel<'_> {
                 ui.label(text::HEADING.paragraph(&game.title));
                 ui.horizontal_wrapped(|ui| {
                     Chip::new(short, Tone::Neutral).small().show(ui);
+                    if game.details.sgb_enhanced {
+                        let sgb = t!("library-badge-sgb-enhanced");
+                        Chip::new(&sgb, Tone::Accent).small().show(ui);
+                    }
                     if let Some(year) = game.details.year {
                         ui.label(text::help(year.to_string()));
                     }
@@ -938,6 +942,7 @@ fn report_system(system: System) -> (&'static str, &'static str) {
         System::Atari2600 => ("2600", ""),
         System::GameBoy => ("GB", "sys:gb"),
         System::GameBoyColor => ("GBC", "sys:gbc"),
+        System::Lynx => ("LYNX", "sys:lynx"),
         System::NeoGeo => ("NEO", "sys:neogeo"),
         System::NeoGeoCd => ("NGCD", "sys:ngcd"),
         System::NeoGeoPocket => ("NGP", "sys:ngp"),

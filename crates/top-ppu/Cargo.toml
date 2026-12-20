@@ -7,5 +7,10 @@ license.workspace = true
 rust-version.workspace = true
 description = "Ricoh 2C02 family picture processing units (NES / Famicom) for TopEmu"
 
+[dependencies]
+top-bus = { path = "../top-bus" }
+top-state = { path = "../top-state" }
+top-time = { path = "../top-time" }
+
 [lints]
 workspace = true

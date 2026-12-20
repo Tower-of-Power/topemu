@@ -131,7 +131,7 @@ CHIP_CRATES = {
     # decoder differ (see its header).
     "top-cortexm",
     # NES / Famicom chips (M-NES): foundation deps only.
-    "top-ppu", "top-apu",
+    "top-ppu", "top-apu", "top-ay",
     # Game Boy / Game Boy Color chips (M-GB): foundation deps only.
     "top-sm83", "top-gb-ppu", "top-gb-apu",
     # Atari Lynx chips (M-LYNX): foundation deps only.
@@ -212,8 +212,8 @@ ALLOWED_WORKSPACE_DEPS: dict[str, set[str]] = {
     # MD mixer feed extraction (ADR-0018 D4) plus the SMS FM chip, beside
     # the OPN2/PSG chips whose pins the mixer likewise accumulates.
     "top-audio": FOUNDATION | {"top-opn2", "top-psg", "top-ym2413"},
-    "top-sound-rig": {"top-audio", "top-ngp", "top-opn2", "top-opnb", "top-psg", "top-state", "top-tia", "top-time"},
-    "top-music": {"top-ngp", "top-sound-rig"},
+    "top-sound-rig": {"top-audio", "top-gb-apu", "top-mikey", "top-ngp", "top-opn2", "top-opnb", "top-psg", "top-state", "top-tia", "top-time"},
+    "top-music": {"top-gb-apu", "top-ngp", "top-sound-rig"},
     "top-music-cli": {"top-music"},
     "top-neogeo": FOUNDATION | {"top-cart", "top-lspc", "top-opnb"},
     "top-ngcd": FOUNDATION,

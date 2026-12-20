@@ -1,0 +1,842 @@
+// SPDX-License-Identifier: MPL-2.0
+//! ADR-0028 exclusive cuts and ordered board edges.
+
+use super::{
+    BusBeat, FaultEvent, FaultProbe, Machine, Scalars, Snes, SnesSample, audio::AudioClock,
+    fault_probe::BoardBus,
+};
+use crate::{
+    System,
+    exec::{
+        Composition, Exec, Execution, Resource, ResourceTable, RunFault, TableKind, static_table,
+    },
+};
+use core::cmp::Ordering;
+use top_bus::av::{
+    Aperture, FieldInfo, FrameSink, Parity, PixelCode, SourceId, Span, VideoStandard,
+};
+use top_sdsp::SampleStems;
+use top_spc700::Cycle as SpcCycle;
+use top_sppu::PixelSink;
+use top_state::StateError;
+use top_time::{DomainId, SnesTimebase, Time};
+use top_w65c816::CycleKind;
+
+/// Canonical video source tag for SNES PPU publication (`SourceId::SnesPpu`).
+pub const SNES_VIDEO_SOURCE: SourceId = SourceId::SnesPpu;
+
+/// Observes committed edges and physical bus strobes. Logical CPU accesses are
+/// reported separately and never include DMA strobes.
+pub trait DebugObserver {
+    fn edge(&mut self, _at: Time) {}
+    fn bus(&mut self, _beat: BusBeat) {}
+    /// A physical guest-fault fact from an explicitly instrumented run.
+    fn fault(&mut self, _event: FaultEvent) {}
+    fn apu_cycle(&mut self, _at: Time, _cycle: SpcCycle) {}
+    fn wants_echo_writes(&self) -> bool {
+        false
+    }
+    fn echo_write(&mut self, _at: Time, _address: u16, _value: u8) {}
+    fn apu_sample(&mut self, _at: Time, _stems: SampleStems) {}
+    fn pcm(&mut self, _sample: SnesSample) {}
+    fn video(&mut self, _span: Span, _codes: &[PixelCode]) {}
+    fn cpu_access(&mut self, _beat: BusBeat) -> bool {
+        false
+    }
+    /// Whether this observer tracks instruction, CDL, call-stack, or extended
+    /// step events. Returns `false` by default so unobserved runs pay nothing.
+    fn wants_trace(&self) -> bool {
+        false
+    }
+    /// Pure pre-effect execute-range check for the S-CPU (24-bit PC).
+    fn cpu_execute(&self, _pc: u32) -> bool {
+        false
+    }
+    /// Pure pre-effect execute-range check for the SPC700 (16-bit PC).
+    fn apu_execute(&self, _pc: u16) -> bool {
+        false
+    }
+    /// Fired on an S-CPU `ValidProgramFetch` strobe with live pins and pre-instruction registers.
+    fn cpu_fetch(
+        &mut self,
+        _at: Time,
+        _pc: u32,
+        _opcode: u8,
+        _pins: top_w65c816::CycleProposal,
+        _pre_regs: top_w65c816::Registers,
+    ) {
+    }
+    /// Fired when a hardware interrupt sequence begins on the S-CPU.
+    fn cpu_interrupt_start(&mut self, _pre_pc: u32, _pre_s: u16) {}
+    /// Fired when an S-CPU instruction retires. Returning `true` stops at this cut.
+    fn cpu_retired(
+        &mut self,
+        _at: Time,
+        _next_pc: u32,
+        _regs: top_w65c816::Registers,
+        _dormant: top_w65c816::Dormant,
+    ) -> bool {
+        false
+    }
+    /// Fired when a hardware interrupt vector pull completes on the S-CPU.
+    /// Returning `true` stops at handler entry before its first instruction executes.
+    fn cpu_interrupt(
+        &mut self,
+        _at: Time,
+        _vector: u16,
+        _handler_pc: u32,
+        _regs: top_w65c816::Registers,
+    ) -> bool {
+        false
+    }
+    /// Fired when `WAI` wakes without taking an interrupt (`IRQ` with `I = 1`).
+    /// Returning `true` stops at the instruction following `WAI`.
+    fn cpu_wake(&mut self, _at: Time, _next_pc: u32, _regs: top_w65c816::Registers) -> bool {
+        false
+    }
+    /// Fired on each completed SPC700 bus cycle with its semantic role and
+    /// pre-cycle registers. Returning `true` stops after this cycle's effect.
+    fn apu_access(
+        &mut self,
+        _at: Time,
+        _cycle: SpcCycle,
+        _role: top_spc700::CycleRole,
+        _ipl_enabled: bool,
+        _aram_writable: bool,
+        _pre_regs: top_spc700::Registers,
+    ) -> bool {
+        false
+    }
+    /// Fired when an SPC700 instruction retires. Returning `true` stops at this cut.
+    fn apu_retired(
+        &mut self,
+        _at: Time,
+        _regs: top_spc700::Registers,
+        _halted: Option<top_spc700::Halt>,
+    ) -> bool {
+        false
+    }
+    /// Fired when the APU resets on a warm master reset edge.
+    fn apu_reset(&mut self, _at: Time) {}
+}
+impl DebugObserver for () {}
+
+#[derive(Default)]
+struct EdgePixels {
+    items: [(u16, u64, u32, u32); 2],
+    len: usize,
+}
+
+impl PixelSink for EdgePixels {
+    fn pixel(&mut self, raster: u16, master: u64, code: u32) {
+        self.pixel_with_period(raster, master, 4, code);
+    }
+
+    fn pixel_with_period(&mut self, raster: u16, master: u64, period: u32, code: u32) {
+        if let Some(slot) = self.items.get_mut(self.len) {
+            *slot = (raster, master, period, code);
+            self.len += 1;
+        }
+    }
+}
+
+struct VideoObserver<'a> {
+    inner: &'a mut dyn DebugObserver,
+    video: &'a mut dyn FrameSink,
+}
+
+impl DebugObserver for VideoObserver<'_> {
+    fn edge(&mut self, at: Time) {
+        self.inner.edge(at);
+    }
+    fn bus(&mut self, beat: BusBeat) {
+        self.inner.bus(beat);
+    }
+    fn fault(&mut self, event: FaultEvent) {
+        self.inner.fault(event);
+    }
+    fn apu_cycle(&mut self, at: Time, cycle: SpcCycle) {
+        self.inner.apu_cycle(at, cycle);
+    }
+
+    fn wants_echo_writes(&self) -> bool {
+        self.inner.wants_echo_writes()
+    }
+
+    fn echo_write(&mut self, at: Time, address: u16, value: u8) {
+        self.inner.echo_write(at, address, value);
+    }
+    fn apu_sample(&mut self, at: Time, stems: SampleStems) {
+        self.inner.apu_sample(at, stems);
+    }
+    fn pcm(&mut self, sample: SnesSample) {
+        self.inner.pcm(sample);
+    }
+    fn video(&mut self, span: Span, codes: &[PixelCode]) {
+        self.inner.video(span, codes);
+        self.video.span(span, codes);
+    }
+    fn cpu_access(&mut self, beat: BusBeat) -> bool {
+        self.inner.cpu_access(beat)
+    }
+    fn wants_trace(&self) -> bool {
+        self.inner.wants_trace()
+    }
+    fn cpu_execute(&self, pc: u32) -> bool {
+        self.inner.cpu_execute(pc)
+    }
+    fn apu_execute(&self, pc: u16) -> bool {
+        self.inner.apu_execute(pc)
+    }
+    fn cpu_fetch(
+        &mut self,
+        at: Time,
+        pc: u32,
+        opcode: u8,
+        pins: top_w65c816::CycleProposal,
+        pre_regs: top_w65c816::Registers,
+    ) {
+        self.inner.cpu_fetch(at, pc, opcode, pins, pre_regs);
+    }
+    fn cpu_interrupt_start(&mut self, pre_pc: u32, pre_s: u16) {
+        self.inner.cpu_interrupt_start(pre_pc, pre_s);
+    }
+    fn cpu_retired(
+        &mut self,
+        at: Time,
+        next_pc: u32,
+        regs: top_w65c816::Registers,
+        dormant: top_w65c816::Dormant,
+    ) -> bool {
+        self.inner.cpu_retired(at, next_pc, regs, dormant)
+    }
+    fn cpu_interrupt(
+        &mut self,
+        at: Time,
+        vector: u16,
+        handler_pc: u32,
+        regs: top_w65c816::Registers,
+    ) -> bool {
+        self.inner.cpu_interrupt(at, vector, handler_pc, regs)
+    }
+    fn cpu_wake(&mut self, at: Time, next_pc: u32, regs: top_w65c816::Registers) -> bool {
+        self.inner.cpu_wake(at, next_pc, regs)
+    }
+    fn apu_access(
+        &mut self,
+        at: Time,
+        cycle: SpcCycle,
+        role: top_spc700::CycleRole,
+        ipl_enabled: bool,
+        aram_writable: bool,
+        pre_regs: top_spc700::Registers,
+    ) -> bool {
+        self.inner
+            .apu_access(at, cycle, role, ipl_enabled, aram_writable, pre_regs)
+    }
+    fn apu_retired(
+        &mut self,
+        at: Time,
+        regs: top_spc700::Registers,
+        halted: Option<top_spc700::Halt>,
+    ) -> bool {
+        self.inner.apu_retired(at, regs, halted)
+    }
+    fn apu_reset(&mut self, at: Time) {
+        self.inner.apu_reset(at);
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct DebugRequest<'a> {
+    /// Synthetic pre-effect stop coordinates. A shared instant can request
+    /// either or both semantic domains.
+    pub edges: &'a [Time],
+    pub pcs: &'a [u32],
+    pub step: bool,
+    pub apu_pcs: &'a [u16],
+    pub apu_step: bool,
+    pub resume: Option<Resume>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct StopReasons {
+    pub pc: Option<u32>,
+    pub apu_pc: Option<u16>,
+    pub apu_instruction_retired: Option<Time>,
+    pub master: Option<Time>,
+    pub apu: Option<Time>,
+    pub instruction_retired: Option<Time>,
+    pub access: Option<BusBeat>,
+    pub apu_access: Option<(Time, SpcCycle)>,
+    pub cpu_interrupt: Option<(Time, u16, u32)>,
+    pub cpu_wake: Option<Time>,
+}
+
+/// Opaque, one-use suppression of pending reasons at the returned cut.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Resume {
+    instance: u64,
+    epoch: u64,
+    admission: u64,
+    cut: Time,
+    reasons: StopReasons,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DebugStop {
+    pub cut: Time,
+    pub reasons: StopReasons,
+    pub pending: bool,
+    pub resume: Option<Resume>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StopOutcome {
+    Reached(Time),
+    Stopped(DebugStop),
+    InvalidTarget,
+    InvalidResume,
+    StateError(StateError),
+}
+
+impl Composition for Snes {
+    type Machine = Machine;
+    const REFERENCE_DOMAIN: DomainId = DomainId::SnesMaster;
+
+    fn table(_: TableKind) -> &'static ResourceTable {
+        static_table!(ResourceTable::exact::<2, { Resource::COUNT }>(|seed| seed))
+    }
+
+    fn scalar_seed(machine: &Machine) -> Scalars {
+        machine.canonical_scalars()
+    }
+
+    fn normalize_target(machine: &Machine, target: Time) -> Option<Time> {
+        machine.board.clocks().normalize(target)
+    }
+
+    fn reference_bounds(machine: &Machine, from: Time, target: Time) -> Option<(u64, u64)> {
+        let grid = machine.board.clocks();
+        if grid.compare(from, target)?.is_gt() {
+            return None;
+        }
+        Some((grid.frontiers(from)?.0, grid.frontiers(target)?.0))
+    }
+
+    fn run<X: Exec>(machine: &mut Machine, exec: &mut Execution<'_, X>, _: u64) {
+        machine.run(
+            Time::snes_master(exec.target),
+            DebugRequest::default(),
+            &mut ExecObserver(exec),
+            None,
+            None,
+        );
+    }
+
+    fn run_interval<X: Exec>(
+        machine: &mut Machine,
+        exec: &mut Execution<'_, X>,
+        _: u64,
+        target: Time,
+    ) -> Result<(), (Time, RunFault)> {
+        machine.run(
+            target,
+            DebugRequest::default(),
+            &mut ExecObserver(exec),
+            None,
+            None,
+        );
+        Ok(())
+    }
+}
+
+struct ExecObserver<'a, 'b, X>(&'a mut Execution<'b, X>);
+
+impl<X: Exec> DebugObserver for ExecObserver<'_, '_, X> {
+    fn cpu_access(&mut self, beat: BusBeat) -> bool {
+        if let Some(event) = super::logical_access(beat) {
+            self.0.probe(&event);
+        }
+        false
+    }
+}
+
+impl Machine {
+    fn deadline(&self, grid: SnesTimebase) -> (Time, bool, bool) {
+        let apu = Time::snes_apu(self.state.apu);
+        let master = Time::snes_master(self.state.master);
+        match grid.compare(master, apu) {
+            Some(Ordering::Less) => (master, true, false),
+            Some(Ordering::Equal) => (master, true, true),
+            _ => (apu, false, apu != SnesTimebase::TERMINAL),
+        }
+    }
+
+    fn pending_pc(&self, now: u64) -> Option<u32> {
+        let state = &self.state;
+        let cycle = state.cycle?;
+        (cycle.pins.kind == CycleKind::ValidProgramFetch
+            && cycle.clocks_to_strobe() == 1
+            && state.reset != Some(now)
+            && !self.refresh_at(now))
+        .then_some(cycle.pins.addr)
+    }
+
+    fn pending_reasons(
+        &self,
+        master: bool,
+        apu: bool,
+        request: DebugRequest<'_>,
+        obs: &(impl DebugObserver + ?Sized),
+    ) -> StopReasons {
+        let mut reasons = StopReasons::default();
+        if master {
+            let edge = Time::snes_master(self.state.master);
+            reasons.master = request.edges.contains(&edge).then_some(edge);
+            reasons.pc = self
+                .pending_pc(edge.edge)
+                .filter(|pc| request.pcs.contains(pc) || obs.cpu_execute(*pc));
+        }
+        if apu {
+            let edge = Time::snes_apu(self.state.apu);
+            reasons.apu = request.edges.contains(&edge).then_some(edge);
+            if !master || self.state.reset != Some(self.state.master) {
+                reasons.apu_pc = self
+                    .apu
+                    .pending_pc(self.state.apu_phase, edge.edge)
+                    .filter(|pc| request.apu_pcs.contains(pc) || obs.apu_execute(*pc));
+            }
+        }
+        reasons
+    }
+
+    fn next_master_starts_field(&self) -> bool {
+        let state = &self.state;
+        let mut next = state.raster.inner();
+        next.advance(self.board.pal());
+        state.reset != Some(state.master)
+            && state.master != state.line_start
+            && next.v == 0
+            && next.h == 0
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn run(
+        &mut self,
+        target: Time,
+        request: DebugRequest<'_>,
+        obs: &mut dyn DebugObserver,
+        mut faults: Option<&mut FaultProbe>,
+        stop_at_field_end: Option<Time>,
+    ) -> (Time, StopReasons, bool) {
+        let grid = self.board.clocks();
+        let audio = AudioClock::new(self.board);
+        let trace = obs.wants_trace();
+        let echo_writes = obs.wants_echo_writes();
+        loop {
+            let (at, master, apu) = self.deadline(grid);
+            let order = grid.compare(at, target);
+            if order == Some(Ordering::Greater) || at == SnesTimebase::TERMINAL {
+                break;
+            }
+            audio.publish(&mut self.state.mixer, at, false, &mut |sample| {
+                obs.pcm(sample)
+            });
+            let mut reasons = self.pending_reasons(master, apu, request, &*obs);
+            if let Some(resume) = request.resume.filter(|resume| resume.cut == at) {
+                if reasons.master == resume.reasons.master {
+                    reasons.master = None;
+                }
+                if reasons.apu == resume.reasons.apu {
+                    reasons.apu = None;
+                }
+                if reasons.pc == resume.reasons.pc {
+                    reasons.pc = None;
+                }
+                if reasons.apu_pc == resume.reasons.apu_pc {
+                    reasons.apu_pc = None;
+                }
+            }
+            if reasons != StopReasons::default() {
+                return (at, reasons, true);
+            }
+            if let Some(from) = stop_at_field_end
+                && from != at
+                && master
+                && self.next_master_starts_field()
+            {
+                return (at, StopReasons::default(), false);
+            }
+            if order != Some(Ordering::Less) {
+                break;
+            }
+            audio.publish(&mut self.state.mixer, at, true, &mut |sample| {
+                obs.pcm(sample)
+            });
+            if master && self.state.reset == Some(self.state.master) {
+                self.apu.reset(&mut self.state.apu_phase, self.state.apu);
+                audio.change(&mut self.state.mixer, at, [0; 2]);
+                if trace {
+                    obs.apu_reset(Time::snes_apu(self.state.apu));
+                }
+            }
+            let apu_at = Time::snes_apu(self.state.apu);
+            let mut apu_instruction_retired = None;
+            let mut apu_access = None;
+            if apu {
+                obs.edge(apu_at);
+                let apu_role = if trace {
+                    self.apu.smp.cpu().next_cycle_role()
+                } else {
+                    None
+                };
+                let apu_pre_regs = if trace {
+                    self.apu.smp.cpu().registers()
+                } else {
+                    top_spc700::Registers::default()
+                };
+                let apu_ipl = trace && self.apu.smp.ipl_enabled();
+                let aram_writable = trace && self.apu.smp.aram_writable();
+                let wants_echo = echo_writes || faults.is_some();
+                let (sample, cycle, retired) = {
+                    let mut echo = |address, value| {
+                        if echo_writes {
+                            obs.echo_write(apu_at, address, value);
+                        }
+                        if let Some(probe) = faults.as_deref_mut() {
+                            probe.events.push(FaultEvent::EchoWrite {
+                                at: apu_at,
+                                address,
+                            });
+                        }
+                    };
+                    let tap = wants_echo.then_some(&mut echo as &mut dyn FnMut(u16, u8));
+                    self.apu.tick(&mut self.state.apu_phase, apu_at.edge, tap)
+                };
+                forward_faults(&mut faults, obs);
+                if let Some(sample) = sample {
+                    audio.change(&mut self.state.mixer, apu_at, sample.output);
+                    obs.apu_sample(apu_at, sample);
+                }
+                if let Some(cycle) = cycle {
+                    obs.apu_cycle(apu_at, cycle);
+                    if let Some(role) = apu_role
+                        && obs.apu_access(apu_at, cycle, role, apu_ipl, aram_writable, apu_pre_regs)
+                    {
+                        apu_access = Some((apu_at, cycle));
+                    }
+                }
+                let stop_apu_retire = retired
+                    && trace
+                    && obs.apu_retired(
+                        apu_at,
+                        self.apu.smp.cpu().registers(),
+                        self.apu.smp.cpu().halted(),
+                    );
+                apu_instruction_retired =
+                    ((request.apu_step || stop_apu_retire) && retired).then_some(apu_at);
+                self.state.apu += 1;
+            }
+            let mut access = None;
+            let mut instruction_retired = None;
+            let mut cpu_interrupt = None;
+            let mut cpu_wake = None;
+            if master {
+                let edge = self.state.master;
+                let master_at = Time::snes_master(edge);
+                let prev_retired = self.state.retired;
+                let prev_cycle = self.state.cycle;
+                let prev_reset = self.state.reset == Some(edge);
+                let prev_waking = trace && self.state.cpu.waking();
+                let prev_in_interrupt = trace && self.state.cpu.in_interrupt();
+                let prev_regs = self.state.cpu.registers();
+                let finishing_vector_hi = prev_cycle.filter(|cycle| {
+                    trace
+                        && cycle.pins.kind == CycleKind::VectorPull
+                        && cycle.pins.addr & 1 == 1
+                        && cycle.finishing()
+                });
+                obs.edge(master_at);
+                let mut pixels = EdgePixels::default();
+                self.tick_master_video(
+                    edge,
+                    &mut BoardBus {
+                        faults: faults.as_deref_mut(),
+                        strobe: &mut |beat| {
+                            obs.bus(beat);
+                            if trace
+                                && !beat.dma
+                                && beat.kind == Some(CycleKind::ValidProgramFetch)
+                                && let Some(cycle) = prev_cycle
+                            {
+                                obs.cpu_fetch(
+                                    beat.at,
+                                    beat.address,
+                                    beat.data,
+                                    cycle.pins,
+                                    prev_regs,
+                                );
+                            }
+                            if super::logical_access(beat).is_some() && obs.cpu_access(beat) {
+                                access = Some(beat);
+                            }
+                        },
+                    },
+                    &mut pixels,
+                );
+                forward_faults(&mut faults, obs);
+                for &(raster, master, period, code) in &pixels.items[..pixels.len] {
+                    obs.video(
+                        Span {
+                            raster,
+                            start: master,
+                            period,
+                        },
+                        &[PixelCode(code)],
+                    );
+                }
+                self.state.master += 1;
+                let cpu_retired_now = self.state.retired != prev_retired;
+                if trace {
+                    let post_regs = self.state.cpu.registers();
+                    let next_pc = super::debug::program_address(post_regs.k, post_regs.pc);
+                    if !prev_in_interrupt
+                        && self.state.cpu.in_interrupt()
+                        && !self.state.instruction_active
+                    {
+                        obs.cpu_interrupt_start(next_pc, post_regs.s);
+                    }
+                    if cpu_retired_now {
+                        if obs.cpu_retired(master_at, next_pc, post_regs, self.state.cpu.dormant())
+                        {
+                            instruction_retired = Some(master_at);
+                        }
+                    } else if !prev_reset
+                        && !self.state.cpu.in_interrupt()
+                        && let Some(cycle) = finishing_vector_hi
+                    {
+                        let [lo, hi, ..] = cycle.pins.addr.to_le_bytes();
+                        let vector = u16::from_le_bytes([lo & 0xfe, hi]);
+                        if obs.cpu_interrupt(master_at, vector, next_pc, post_regs) {
+                            cpu_interrupt = Some((master_at, vector, next_pc));
+                        }
+                    } else if prev_waking
+                        && !self.state.cpu.waking()
+                        && !self.state.cpu.in_interrupt()
+                        && obs.cpu_wake(master_at, next_pc, post_regs)
+                    {
+                        cpu_wake = Some(master_at);
+                    }
+                }
+                if request.step && cpu_retired_now {
+                    instruction_retired = Some(master_at);
+                }
+            }
+            if apu {
+                self.apu.sample_port(&mut self.state.apu_phase, apu_at.edge);
+            }
+            if access.is_some()
+                || apu_access.is_some()
+                || instruction_retired.is_some()
+                || apu_instruction_retired.is_some()
+                || cpu_interrupt.is_some()
+                || cpu_wake.is_some()
+            {
+                let (cut, master, apu) = self.deadline(grid);
+                audio.publish(&mut self.state.mixer, cut, false, &mut |sample| {
+                    obs.pcm(sample)
+                });
+                let mut reasons = self.pending_reasons(master, apu, request, &*obs);
+                let pending = reasons != StopReasons::default();
+                reasons.instruction_retired = instruction_retired;
+                reasons.apu_instruction_retired = apu_instruction_retired;
+                reasons.access = access;
+                reasons.apu_access = apu_access;
+                reasons.cpu_interrupt = cpu_interrupt;
+                reasons.cpu_wake = cpu_wake;
+                return (cut, reasons, pending);
+            }
+        }
+        audio.publish(&mut self.state.mixer, target, false, &mut |sample| {
+            obs.pcm(sample)
+        });
+        (target, StopReasons::default(), false)
+    }
+}
+
+fn forward_faults(probe: &mut Option<&mut FaultProbe>, observer: &mut dyn DebugObserver) {
+    if let Some(probe) = probe {
+        for event in probe.events.drain(..) {
+            observer.fault(event);
+        }
+    }
+}
+
+impl System<Snes> {
+    /// Run to an exact exclusive cut or to the earliest matching SNES stop.
+    /// Pending stop discovery includes the host target and both domains at a tie.
+    #[must_use]
+    pub fn run_snes(
+        &mut self,
+        target: Time,
+        request: DebugRequest<'_>,
+        observer: &mut dyn DebugObserver,
+    ) -> StopOutcome {
+        self.run_snes_inner(target, request, observer, None, false)
+    }
+
+    /// Run to the same exclusive cut with optional physical guest-fault instrumentation.
+    #[must_use]
+    pub fn run_snes_with_fault_probe(
+        &mut self,
+        target: Time,
+        request: DebugRequest<'_>,
+        observer: &mut dyn DebugObserver,
+        probe: Option<&mut FaultProbe>,
+    ) -> StopOutcome {
+        self.run_snes_inner(target, request, observer, probe, false)
+    }
+
+    /// Like [Self::run_snes], with an additional exclusive cut at field completion.
+    /// A reached cut can precede the requested target when a field completes.
+    #[must_use]
+    pub fn run_snes_to_field_end(
+        &mut self,
+        target: Time,
+        request: DebugRequest<'_>,
+        observer: &mut dyn DebugObserver,
+    ) -> StopOutcome {
+        self.run_snes_inner(target, request, observer, None, true)
+    }
+
+    /// Like [Self::run_snes_to_field_end], with optional physical guest-fault instrumentation.
+    #[must_use]
+    pub fn run_snes_to_field_end_with_fault_probe(
+        &mut self,
+        target: Time,
+        request: DebugRequest<'_>,
+        observer: &mut dyn DebugObserver,
+        probe: Option<&mut FaultProbe>,
+    ) -> StopOutcome {
+        self.run_snes_inner(target, request, observer, probe, true)
+    }
+
+    /// Compare live SNES cuts across the two supported clock domains.
+    #[must_use]
+    pub fn snes_compare_cuts(&self, left: Time, right: Time) -> Option<Ordering> {
+        self.machine.sys.board.clocks().compare(left, right)
+    }
+
+    fn run_snes_inner(
+        &mut self,
+        target: Time,
+        request: DebugRequest<'_>,
+        observer: &mut dyn DebugObserver,
+        probe: Option<&mut FaultProbe>,
+        stop_at_field_end: bool,
+    ) -> StopOutcome {
+        let from = self.cut();
+        let grid = self.machine.sys.board.clocks();
+        let Some(target) = grid.normalize(target) else {
+            return StopOutcome::InvalidTarget;
+        };
+        if !grid.compare(from, target).is_some_and(Ordering::is_le)
+            || request.edges.iter().any(|edge| !grid.is_live(*edge))
+            || request.pcs.iter().any(|&pc| pc > 0xff_ffff)
+        {
+            return StopOutcome::InvalidTarget;
+        }
+        if let Err(error) = self.machine.canonical() {
+            return StopOutcome::StateError(error);
+        }
+        if request.resume.is_some_and(|resume| {
+            resume.instance != self.machine.instance()
+                || resume.epoch != self.debug_epoch
+                || resume.admission != self.debug_admissions
+                || resume.cut != from
+        }) {
+            return StopOutcome::InvalidResume;
+        }
+        let (cut, reasons, pending) = self.machine.sys.run(
+            target,
+            request,
+            observer,
+            probe,
+            stop_at_field_end.then_some(from),
+        );
+        if cut != from || reasons != StopReasons::default() {
+            self.debug_admissions = self.debug_admissions.wrapping_add(1);
+        }
+        self.machine.set_cut(cut);
+        if reasons == StopReasons::default() {
+            StopOutcome::Reached(cut)
+        } else {
+            let resume = pending.then(|| Resume {
+                instance: self.machine.instance(),
+                epoch: self.debug_epoch,
+                admission: self.debug_admissions,
+                cut,
+                reasons,
+            });
+            StopOutcome::Stopped(DebugStop {
+                cut,
+                reasons,
+                pending,
+                resume,
+            })
+        }
+    }
+
+    /// Run to an exact exclusive cut while forwarding canonical S-PPU spans to
+    /// `video` (`FrameSink`, tagged with [`SourceId::SnesPpu`]).
+    #[must_use]
+    pub fn run_snes_video(
+        &mut self,
+        target: Time,
+        request: DebugRequest<'_>,
+        observer: &mut dyn DebugObserver,
+        video: &mut dyn FrameSink,
+    ) -> StopOutcome {
+        let mut combined = VideoObserver {
+            inner: observer,
+            video,
+        };
+        self.run_snes(target, request, &mut combined)
+    }
+
+    /// Build [`FieldInfo`] metadata for a published SNES video interval whose
+    /// `FieldWriter::finish_source` source tag is [`SourceId::SnesPpu`].
+    #[must_use]
+    pub fn snes_field_info(
+        &self,
+        start: u64,
+        end: u64,
+        complete: bool,
+        aligned: bool,
+    ) -> FieldInfo {
+        let raster = self.machine.sys.state.raster;
+        let parity = if !raster.interlace {
+            Parity::Progressive
+        } else if raster.field {
+            Parity::Odd
+        } else {
+            Parity::Even
+        };
+        FieldInfo {
+            index: raster.frame,
+            complete,
+            aperture: Aperture::FullRaster,
+            standard: if self.machine.sys.board.pal() {
+                VideoStandard::Pal
+            } else {
+                VideoStandard::Ntsc
+            },
+            start,
+            end,
+            parity,
+            aligned,
+            start_cut: None,
+        }
+    }
+}

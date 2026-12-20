@@ -679,6 +679,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     }
                     if resolution.family == Family::Atari2600 {
                         a2600_scheme(&mut page, config, &key, &bytes, &source);
+                    } else if resolution.family.is_game_boy() {
+                        (page.in_use, page.problem) =
+                            launch::gb::cartridge_status(config, &key, &bytes, &source);
                     } else if pbc
                         .as_ref()
                         .is_none_or(|pbc| pbc.as_ref().is_ok_and(|pbc| !pbc.card()))
@@ -811,6 +814,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let turns_off = desktop_only && change.value.as_deref() == Some("off");
         let sms_aperture = change.key == top_session::SMS_APERTURE_KEY;
         let a2600_key = change.key.starts_with("a2600_");
+        let gb_key = change.key.starts_with("gb.");
         let ngp_key = change.key.starts_with("ngp.");
         let md_port = top_session::PAD_KEYS.contains(&change.key.as_str());
         let sms_port = top_session::SMS_PORT_KEYS.contains(&change.key.as_str());
@@ -874,6 +878,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 .iter()
                 .any(|def| def.key == changed_key)
             && (a2600_key == (game.family == Family::Atari2600))
+            && (gb_key == game.family.is_game_boy())
             && (ngp_key == game.family.is_pocket())
             && (!ngcd_run_ahead || game.ngcd)
             && (!game.ngcd || ngcd_run_ahead)

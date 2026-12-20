@@ -98,9 +98,9 @@
 //!   (song model, pitch and volume ranges).
 
 use crate::{
-    ENGINE, Effect, Expansion, FmInstrument, Id, Instrument, Layout, Note, Operator, PsgInstrument,
-    RenderProfile, RhythmInstrument, Row, SCHEMA, Song, System, TiaInstrument, Ym2413Instrument,
-    format,
+    ENGINE, Effect, Expansion, FmInstrument, GB_DEFAULT_WAVE, GbInstrument, Id, Instrument, Layout,
+    LynxInstrument, Note, Operator, PsgInstrument, RenderProfile, RhythmInstrument, Row, SCHEMA,
+    Song, System, TiaInstrument, Ym2413Instrument, format,
 };
 use std::collections::BTreeMap;
 use std::fmt;
@@ -269,7 +269,8 @@ fn is_percussion_channel(target: System, channel: usize) -> bool {
         System::Sms | System::Gg | System::Sg1000 | System::SmsFm => channel == 3,
         System::SmsFmRhythm => channel == 3 || channel >= 10,
         System::Ngcd | System::NeoGeo => channel >= 7,
-        System::A2600 | System::Ngp => false,
+        System::A2600 | System::Ngp | System::Lynx => false,
+        System::Gb => channel == 3,
     }
 }
 
@@ -347,6 +348,8 @@ fn instrument_default_volume(instrument: &Instrument, vol_max: u8) -> u8 {
         Instrument::Ym2413(opll) => opll.volume.min(vol_max),
         Instrument::Rhythm(rhythm) => rhythm.volume.min(vol_max),
         Instrument::Tia(tia) => tia.volume.min(vol_max),
+        Instrument::Lynx(lynx) => lynx.volume.min(vol_max),
+        Instrument::Gb(gb) => gb.volume.min(vol_max),
     }
 }
 
@@ -1072,8 +1075,19 @@ pub fn import_smf(bytes: &[u8], options: ImportOptions) -> Result<ImportResult, 
     Ok(ImportResult { song, report })
 }
 
+fn default_psg() -> (u8, Instrument) {
+    (
+        1,
+        Instrument::Psg(PsgInstrument {
+            volume: 15,
+            macros: BTreeMap::new(),
+        }),
+    )
+}
+
 fn default_instrument(target: System, channel: usize) -> (u8, Instrument) {
-    // Kind tags: 0 = FM, 1 = PSG, 2 = YM2413, 3 = rhythm, 4 = TIA.
+    // Kind tags: 0 = FM, 1 = PSG, 2 = YM2413, 3 = rhythm, 4 = TIA, 5 = Lynx,
+    // 6 = GB pulse, 7 = GB wave, 8 = GB noise.
     match target {
         System::A2600 => (
             4,
@@ -1083,35 +1097,29 @@ fn default_instrument(target: System, channel: usize) -> (u8, Instrument) {
                 macros: BTreeMap::new(),
             }),
         ),
+        System::Lynx => (
+            5,
+            Instrument::Lynx(LynxInstrument {
+                feedback: 0x001,
+                shift_init: 0x000,
+                integrate: false,
+                volume: 96,
+                pan: 0xff,
+                macros: BTreeMap::new(),
+            }),
+        ),
+        System::Gb => default_gb(channel),
         System::Md => {
             if channel < 6 {
                 (0, Instrument::Fm(default_fm()))
             } else {
-                (
-                    1,
-                    Instrument::Psg(PsgInstrument {
-                        volume: 15,
-                        macros: BTreeMap::new(),
-                    }),
-                )
+                default_psg()
             }
         }
-        System::Sms | System::Gg | System::Sg1000 | System::Ngp => (
-            1,
-            Instrument::Psg(PsgInstrument {
-                volume: 15,
-                macros: BTreeMap::new(),
-            }),
-        ),
+        System::Sms | System::Gg | System::Sg1000 | System::Ngp => default_psg(),
         System::SmsFm => {
             if channel < 4 {
-                (
-                    1,
-                    Instrument::Psg(PsgInstrument {
-                        volume: 15,
-                        macros: BTreeMap::new(),
-                    }),
-                )
+                default_psg()
             } else {
                 (
                     2,
@@ -1129,24 +1137,12 @@ fn default_instrument(target: System, channel: usize) -> (u8, Instrument) {
             } else {
                 // SSG channels and the unused ADPCM-A channels share the
                 // PSG default; imported notes never land on ADPCM-A.
-                (
-                    1,
-                    Instrument::Psg(PsgInstrument {
-                        volume: 15,
-                        macros: BTreeMap::new(),
-                    }),
-                )
+                default_psg()
             }
         }
         System::SmsFmRhythm => {
             if channel < 4 {
-                (
-                    1,
-                    Instrument::Psg(PsgInstrument {
-                        volume: 15,
-                        macros: BTreeMap::new(),
-                    }),
-                )
+                default_psg()
             } else if channel < 10 {
                 (
                     2,
@@ -1161,6 +1157,28 @@ fn default_instrument(target: System, channel: usize) -> (u8, Instrument) {
             }
         }
     }
+}
+
+fn default_gb(channel: usize) -> (u8, Instrument) {
+    let (tag, duty, env_pace, wave) = match channel {
+        2 => (7, 0, 0, Some(GB_DEFAULT_WAVE)),
+        3 => (8, 0, 2, None),
+        _ => (6, 2, 0, None),
+    };
+    (
+        tag,
+        Instrument::Gb(GbInstrument {
+            duty,
+            volume: 15,
+            env_pace,
+            env_up: false,
+            length: None,
+            sweep: 0,
+            noise_short: false,
+            wave,
+            macros: BTreeMap::new(),
+        }),
+    )
 }
 
 fn default_fm() -> FmInstrument {

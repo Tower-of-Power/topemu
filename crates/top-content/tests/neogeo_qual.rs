@@ -80,7 +80,7 @@ fn synthetic_prepared(vb: Option<Vec<u8>>) -> PreparedCartridge {
 }
 
 #[test]
-fn qual_matrix_covers_every_recipe_row_and_stays_identified() {
+fn qual_matrix_covers_every_recipe_row_and_matches_catalogue() {
     let text = qual_matrix_text();
     for line in text.lines() {
         assert!(
@@ -98,16 +98,34 @@ fn qual_matrix_covers_every_recipe_row_and_stays_identified() {
             row.source_rev,
             source_rev_from_provenance(&rec.provenance).expect("pinned source_rev")
         );
-        // Fast mode: nothing was executed, so no row may be marked supported or carry invented hashes.
-        assert_eq!(row.status, QualStatus::IdentifiedByCatalogue);
-        assert_eq!(row.content_check, CheckResult::Unrun);
-        assert_eq!(row.boot_check, CheckResult::Unrun);
-        assert_eq!(row.device_check, CheckResult::Unrun);
-        assert_eq!(row.oracle_rev, "-");
-        assert_eq!(row.evidence_sha256, "-");
-        assert_eq!(row.region_hashes, "-");
-        assert_eq!(rec.qual_status, QualStatus::IdentifiedByCatalogue);
-        assert!(rec.qual_evidence_sha256.is_none());
+        assert_eq!(row.status, rec.qual_status);
+        match row.status {
+            QualStatus::Supported => {
+                assert_eq!(row.content_check, CheckResult::Pass);
+                assert_eq!(row.boot_check, CheckResult::Pass);
+                assert!(matches!(
+                    row.device_check,
+                    CheckResult::Pass | CheckResult::NotApplicable
+                ));
+                assert_ne!(row.oracle_rev, "-");
+                assert_eq!(row.evidence_sha256.len(), 64);
+                let evidence = rec
+                    .qual_evidence_sha256
+                    .as_ref()
+                    .expect("supported recipe has an evidence hash");
+                assert_eq!(hex_lower(evidence), row.evidence_sha256);
+                assert_ne!(row.region_hashes, "-");
+            }
+            QualStatus::IdentifiedByCatalogue => {
+                assert_eq!(row.content_check, CheckResult::Unrun);
+                assert_eq!(row.boot_check, CheckResult::Unrun);
+                assert_eq!(row.device_check, CheckResult::Unrun);
+                assert_eq!(row.oracle_rev, "-");
+                assert_eq!(row.evidence_sha256, "-");
+                assert_eq!(row.region_hashes, "-");
+                assert!(rec.qual_evidence_sha256.is_none());
+            }
+        }
     }
 }
 
@@ -220,6 +238,49 @@ fn content_check_matches_oracle_manifest_and_detects_mismatches() {
     let (res, _, detail) = check_content_hashes(&cart, &missing);
     assert_eq!(res, CheckResult::Fail);
     assert!(detail.contains("missing-in-oracle"), "{detail}");
+}
+
+#[test]
+fn content_check_accepts_only_zero_padding_after_a_matching_prefix() {
+    let cart = synthetic_prepared(None);
+    let s = cart.s().to_vec();
+    let manifest = format!(
+        "region syn S length={} sha256={}",
+        s.len(),
+        hex_lower(&sha256_bytes(&s))
+    );
+    let mut oracle = OracleRegionHashes::parse(&manifest).expect("parse oracle manifest");
+    oracle.regions.extend(
+        [
+            (Region::P, cart.p()),
+            (Region::M1, cart.m1()),
+            (Region::VA, cart.va()),
+            (Region::C, cart.c()),
+        ]
+        .map(|(region, bytes)| (region, sha256_bytes(bytes))),
+    );
+
+    let mut image = cart.into_image();
+    let mut padded_s = s;
+    padded_s.resize(padded_s.len() * 2, 0);
+    image.set_region(Region::S, padded_s.clone()).unwrap();
+    let cart = PreparedCartridge::from_image(image).unwrap();
+    let (result, _, detail) = check_content_hashes(&cart, &oracle);
+    assert_eq!(result, CheckResult::Pass, "{detail}");
+
+    *padded_s.last_mut().unwrap() = 1;
+    let mut image = cart.into_image();
+    image.set_region(Region::S, padded_s).unwrap();
+    let cart = PreparedCartridge::from_image(image).unwrap();
+    let (result, _, detail) = check_content_hashes(&cart, &oracle);
+    assert_eq!(result, CheckResult::Fail);
+    assert!(detail.contains("S:hash-mismatch"), "{detail}");
+}
+
+#[test]
+fn oracle_manifest_rejects_malformed_region_lengths() {
+    let err = OracleRegionHashes::parse("region syn S length=invalid").unwrap_err();
+    assert!(err.contains("bad length"), "{err}");
 }
 
 #[test]

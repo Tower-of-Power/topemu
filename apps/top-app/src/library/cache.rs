@@ -220,6 +220,7 @@ pub(super) mod family {
             Family::NeoGeo,
             Family::GameBoy,
             Family::GameBoyColor,
+            Family::Lynx,
         ]
         .into_iter()
         .find(|&family| top_runtime::content::family_key(family) == key)
@@ -228,10 +229,16 @@ pub(super) mod family {
     }
 }
 
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "mirrors CartridgeDetails serde layout"
+)]
 #[derive(Deserialize, Serialize)]
 #[serde(remote = "CartridgeDetails")]
 pub(super) struct Details {
     xband: bool,
+    #[serde(default)]
+    sgb_enhanced: bool,
     recent_only: bool,
     missing: bool,
     #[serde(with = "badge")]

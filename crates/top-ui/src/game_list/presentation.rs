@@ -276,9 +276,14 @@ pub(super) fn paint_list_row(
         return !game.title.is_empty();
     }
     let year = game.details.year.map(|year| year.to_string());
+    let sgb = game
+        .details
+        .sgb_enhanced
+        .then(|| top_i18n::t!("library-badge-sgb-enhanced"));
     let meta = [
         game.system.as_deref(),
         game.details.xband.then_some("XBAND"),
+        sgb.as_deref(),
         year.as_deref(),
         game.details.publisher.as_deref(),
     ]

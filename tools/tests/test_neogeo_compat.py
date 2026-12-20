@@ -60,7 +60,7 @@ def sample_inventory():
 
 
 class NeoGeoCompatTest(unittest.TestCase):
-    def test_committed_outputs_are_up_to_date_and_all_unqualified(self):
+    def test_committed_outputs_are_up_to_date_and_consistent(self):
         rc = COMPAT.main(["check"])
         self.assertEqual(rc, 0)
         labels = json.loads((ROOT / "docs/compatibility/neo-geo-labels.json").read_text(encoding="utf-8"))
@@ -68,19 +68,29 @@ class NeoGeoCompatTest(unittest.TestCase):
         self.assertEqual(labels["app_system_id"], "snk.neogeo")
         self.assertEqual(labels["games_label"], "sys:neogeo")
         self.assertEqual(labels["issue_title_prefix"], "NEO")
-        self.assertEqual(labels["summary"]["supported"], 0)
-        self.assertEqual(labels["summary"]["identified_by_catalogue"], labels["summary"]["total_rows"])
+        sup = labels["summary"]["supported"]
+        ident = labels["summary"]["identified_by_catalogue"]
+        total = labels["summary"]["total_rows"]
+        self.assertEqual(sup + ident, total)
+        self.assertEqual(total, len(labels["rows"]))
         self.assertTrue(labels["rows"])
         for row in labels["rows"]:
-            self.assertEqual(row["qual_status"], "identified-by-catalogue")
-            self.assertEqual(row["qual_label"], "identified by catalogue")
-            self.assertEqual(row["games_state_ceiling"], "state:untested")
             self.assertEqual(row["games_label"], "sys:neogeo")
-            self.assertIsNone(row["evidence_sha256"])
+            if row["qual_status"] == "supported":
+                self.assertEqual(row["qual_label"], "supported")
+                self.assertEqual(row["games_state_ceiling"], "state:loads")
+                self.assertIsInstance(row["evidence_sha256"], str)
+                self.assertIsNotNone(COMPAT.HEX_SHA256.fullmatch(row["evidence_sha256"]))
+            else:
+                self.assertEqual(row["qual_status"], "identified-by-catalogue")
+                self.assertEqual(row["qual_label"], "identified by catalogue")
+                self.assertEqual(row["games_state_ceiling"], "state:untested")
+                self.assertIsNone(row["evidence_sha256"])
+        self.assertEqual(sum(1 for r in labels["rows"] if r["qual_status"] == "supported"), sup)
 
         md = (ROOT / "docs/compatibility/neo-geo.md").read_text(encoding="utf-8")
         self.assertIn("| `neogeo.bbb2_dm1.r1` | `bbb2_dm1` |", md)
-        self.assertIn("**0 / 307 supported** (307 identified by catalogue)", md)
+        self.assertIn(f"**{sup} / {total} supported** ({ident} identified by catalogue)", md)
         self.assertIn("`sys:neogeo`", md)
 
     def test_generate_and_check_mixed_statuses_and_determinism(self):

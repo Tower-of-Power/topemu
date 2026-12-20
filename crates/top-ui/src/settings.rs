@@ -1443,10 +1443,11 @@ impl OpenSettings {
                     n.set_selected(selected);
                 });
                 focus_ring(ui, &response);
-                if response.clicked() {
+                let clicked = response.clicked();
+                if clicked {
                     response.request_focus();
                 }
-                if response.clicked() && self.tab != *tab {
+                if clicked && self.tab != *tab {
                     self.controls.leave();
                     self.tab = *tab;
                     self.focus_bios = false;
@@ -1691,12 +1692,7 @@ impl OpenSettings {
     ) {
         let Some(page) = model.controls else {
             // Hosts without controller-binding state still configure port devices.
-            let rows: Vec<_> = model
-                .options
-                .schema()
-                .iter()
-                .filter(|option| option_tab(option) == SettingsTab::Controls)
-                .collect();
+            let rows = self.visible_options(model, SettingsTab::Controls);
             for (index, option) in rows.iter().enumerate() {
                 if index > 0 {
                     design::divider(ui, space::SM);
@@ -2671,6 +2667,7 @@ fn is_advanced_option(key: &str) -> bool {
             | "a2600_power_on"
             | "a2600_fast_load"
             | "a2600_elf_fast"
+            | "gb.power_on_random"
             // Video: the colour table and frame presentation.
             | "dac_profile"
             | "md_interlace"
@@ -2693,7 +2690,7 @@ fn is_advanced_option(key: &str) -> bool {
 fn is_run_ahead_key(key: &str) -> bool {
     matches!(
         key,
-        "run_ahead" | "ngcd_run_ahead" | "ngp.run_ahead" | "a2600_run_ahead"
+        "run_ahead" | "ngcd_run_ahead" | "ngp.run_ahead" | "a2600_run_ahead" | "gb.run_ahead"
     )
 }
 

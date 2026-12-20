@@ -11,6 +11,8 @@ pub mod listing;
 pub mod mos6502;
 pub mod ngp;
 pub mod rules;
+pub mod snes;
+pub mod snes_symbols;
 pub mod stack;
 pub mod symbols;
 pub mod trace;

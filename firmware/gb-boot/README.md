@@ -20,13 +20,13 @@ image for that role. Never substitute firmware from another role.
 | Role | Official revision | User-supplied official SHA-1 | Open SHA-1 |
 | --- | --- | --- | --- |
 | `gb-dmg0` | Early DMG | `8bd501e31921e9601788316dbd3ce9833a97bcbc` | Pending build |
-| `gb-dmg` | Mainline DMG | `4ed31ec6b0b175bb109c0eb5fd3d193da823339f` | Pending #793 |
-| `gb-mgb` | Game Boy Pocket | `4e68f9da03c310e84c523654b9026e51f26ce7f0` | Pending #793 |
+| `gb-dmg` | Mainline DMG | `4ed31ec6b0b175bb109c0eb5fd3d193da823339f` | `a2e1be3adea245c9164ddc60faf26fa3f8f8a97b` |
+| `gb-mgb` | Game Boy Pocket | `4e68f9da03c310e84c523654b9026e51f26ce7f0` | `df981097b8dcbb3ded4aaedeefd99ddbbb1e5010` |
 | `gb-sgb` | Super Game Boy | `aa2f50a77dfb4823da96ba99309085a3c6278515` | Pending build |
 | `gb-sgb2` | Super Game Boy 2 | `93407ea10d2f30ab96a314d8eca44fe160aea734` | Pending build |
 | `gb-cgb0` | Early CGB | `df5a0d2d49de38fbd31cc2aab8e62c8550e655c0` | Pending build |
-| `gb-cgb` | Mainline CGB | `1293d68bf9643bc4f36954c1e80e38f39864528d` | Pending #804 |
-| `gb-agb` | Later AGB, running in GB mode | `fa5287e24b0fa533b3b5ef2b28a81245346c1a0f` | Pending #804 |
+| `gb-cgb` | Mainline CGB | `1293d68bf9643bc4f36954c1e80e38f39864528d` | `89aab3e8fc7dced10685e5b7cc32972738d89a6d` |
+| `gb-agb` | Later AGB, running in GB mode | `fa5287e24b0fa533b3b5ef2b28a81245346c1a0f` | `27deaba0b17127731b36090e7233f708257bf322` |
 
 The public [GB-CTR] and [GBDev hash catalogue] agree on the monochrome hashes.
 The GBDev catalogue supplies the colour hashes. AGB0 and CGB-E are separately
@@ -438,6 +438,139 @@ Open firmware remains ineligible for Hardcore, Ranked and Verify claims until
 the gate qualifies the specific firmware hash and policy. Fast boot is a
 separate machine-altering path and is refused for claims. A failure to qualify
 any firmware must not silently switch boot identity during a claim.
+
+## Open DMG and MGB firmware (#793)
+
+The project-authored monochrome open boot ROMs live in this directory:
+
+- `dmg.asm` (`gb-dmg`, `BOOT_A = $01`) and `mgb.asm` (`gb-mgb`, `BOOT_A = $FF`),
+  both including the shared clean-room body `mono.inc`.
+- `build.sh` assembles deterministic 256-byte images with pinned RGBDS 1.0.4
+  (`TOP_RGBDS` or `~/.local/opt/top-rgbds-1.0.4`, falling back to `PATH`).
+- `sha1` and `sha256` record the reproducible image manifests. Generated `.bin`
+  files are never committed, matching [open TMSS].
+
+### Rebuilding
+
+```sh
+firmware/gb-boot/build.sh dmg /path/to/dmg.bin
+firmware/gb-boot/build.sh mgb /path/to/mgb.bin
+# Or assemble both images into one directory:
+firmware/gb-boot/build.sh all /path/to/out-dir
+```
+
+Hosts without RGBDS can supply pre-built images via `TOP_OPEN_GB_DMG_BUILD`
+and `TOP_OPEN_GB_MGB_BUILD`, verified against [sha256](sha256) and [sha1](sha1).
+
+### Manifest and identity
+
+Both images are 256 bytes, differ solely in the final `A` immediate (`$01` vs
+`$FF`), carry zero Nintendo logo or vendor bytes, and stay **ineligible for
+ADR-0005 claims** until separately qualified by the gate:
+
+| Role | Size | SHA-1 | SHA-256 | Claim status |
+| --- | --- | --- | --- | --- |
+| `gb-dmg` | 256 B | `a2e1be3adea245c9164ddc60faf26fa3f8f8a97b` | `714a84ad03bcd47aad0a2c392e7697df09ad9e7c8f752694697744b1cc6f59d3` | Open (ineligible) |
+| `gb-mgb` | 256 B | `df981097b8dcbb3ded4aaedeefd99ddbbb1e5010` | `ef458889365b1fd540debef0c1d7e49c87df9a4663c5cc96e268e46c10f2426d` | Open (ineligible) |
+
+### Handover state and remaining intentional differences
+
+Both `gb-dmg` and `gb-mgb` clear VRAM (`$8000–$9FFF`) while the LCD is off,
+expand cartridge `$0104–$0133` live in a constant-time loop into 24 doubled
+2bpp tiles at `$8010–$818F`, install a project-original open-boot mark glyph
+at tile `$19` (`$8190–$819F`), populate the centered two-row tilemap
+(`$9904–$9910`, `$9924–$992F`), initialize APU registers (`$FF26=$80`,
+`$FF11=$80`, `$FF24=$77`, `$FF25=$F3`, `$FF12=$F3`), scroll `SCY` from `$60`
+to `$00` over 16 VBlanks while triggering the two-note CH1 chime (`$783` on
+step 15, `$7C1` on step 16), hold 4 VBlanks, synchronize into line 153 (`LY=0`,
+`STAT=$85`, `IF=$E1`), derive `F` (`$80` when `[$014D]==0`, else `$B0`) in
+constant time without locking up, load `BC=$0013`, `DE=$00D8`, `HL=$014D`,
+and execute `ldh [$ff50], a` at `$00FE–$00FF` to hand off at `PC=$0100`.
+
+| Aspect | Official DMG / MGB target | Open `gb-dmg` / `gb-mgb` (`#793`) | Status |
+| --- | --- | --- | --- |
+| CPU registers & flags (`AF`, `BC`, `DE`, `HL`, `SP`, `PC`, `IME`) | `A=$01/$FF`, `F=$80` (`[$014D]==0`) or `$B0`, `BC=$0013`, `DE=$00D8`, `HL=$014D`, `SP=$FFFE`, `PC=$0100`, `IME=0` | Exact match on all valid and malformed headers | Matched |
+| Overlay & `$FF50` unmap | `$FF50` written `$01`/`$FF` at `$00FE`, reads `$FF`, one-way unmap to `$0100` | Exact match | Matched |
+| PPU, IRQ, Timer/Serial/Joypad I/O | `LCDC=$91`, `STAT=$85`, `SCY=SCX=LY=LYC=WY=WX=$00`, `BGP=$FC`, `OBP0/1/DMA=$FF`, `IF=$E1`, `IE=$00`, `TIMA=TMA=SB=$00`, `TAC=$F8`, `SC=$7E`, `P1=$CF` | Exact match (handover lands on line 153 inside the `LY=0`, `STAT=$85` window) | Matched |
+| APU registers (`$FF10–$FF26`) | `NR10–NR51` per R-SYS table, `NR52=$F1` (CH1 active) | Exact match on `$FF10–$FF25`; `NR52` reads `$F1` with full APU (`#788`) and `$F0` under CORE1's provisional APU latches | Matched (APU1 updates `NR52.0`) |
+| VRAM logo tiles & tilemap | `$8010–$818F` expanded from `$0104–$0133`, mark tile `$19` at `$8190–$819F`, centered two-row map at `$9904–$9910` and `$9924–$992F` | Header logo tiles & map layout match; tile `$19` is an original TopEmu hollow-circle mark glyph rather than `®` | Intentional (original artwork) |
+| Malformed logo or `$014D` checksum | Official DMG/MGB freeze inside boot with overlay mapped | No comparison or lock-up; identical constant-time boot to `$0100` with live-decoded header pixels and `F` derived from `[$014D]` | Intentional (R-BOOT contract) |
+| Animation, chime cadence & elapsed time | 100 scroll steps + 32 hold steps (~330 frames, ~23.2 M T-cycles), CH1 on steps 98 & 100 | 16 scroll steps (6 px/frame from `SCY=$60` to `$00`) + 4 hold frames (20 VBlanks, `1,670,472` T-cycles / `417,618` M-cycles on CORE1 provisional PPU), CH1 `$783`/`$7C1` on VBlanks 15 & 16 | Intentional (measured shorter splash) |
+| `DIV` counter phase at handover | `AB.34` (`$ABD0`) | `7D.12` (`$7D48` on CORE1 provisional PPU; identical across DMG, MGB, zero/nonzero `$014D`, and malformed logos; final exact dot/DIV re-verified once `#786` PPU1 integrates) | Intentional (shorter elapsed time; U-2046) |
+
+### License
+
+The open boot ROM sources (`dmg.asm`, `mgb.asm`, `mono.inc`, `cgb.asm`,
+`agb.asm`, `color.inc`, `color_tables.inc`), mark and wordmark glyphs,
+manifests, and `build.sh` are licensed under [MPL-2.0](../../LICENSE).
+
+## Open CGB and AGB firmware (#804)
+
+The project-authored colour open boot ROMs live in this directory:
+
+- `cgb.asm` (`gb-cgb`, `IS_AGB = 0`) and `agb.asm` (`gb-agb`, `IS_AGB = 1`),
+  including the shared clean-room body `color.inc` and the DMG colourisation
+  fact tables in `color_tables.inc`.
+- `build.sh` assembles deterministic 2,304-byte conventional colour images
+  (`$0000–$00FF` lower overlay, `$0100–$01FF` zero-filled header hole,
+  `$0200–$08FF` upper overlay) with pinned RGBDS 1.0.4.
+- `sha1` and `sha256` record the reproducible image manifests. Generated `.bin`
+  files are never committed, matching [open TMSS].
+
+### Rebuilding CGB and AGB images
+
+```sh
+firmware/gb-boot/build.sh cgb /path/to/cgb.bin
+firmware/gb-boot/build.sh agb /path/to/agb.bin
+# Or assemble all four open images into one directory:
+firmware/gb-boot/build.sh all /path/to/out-dir
+```
+
+Hosts without RGBDS can supply pre-built images via `TOP_OPEN_GB_CGB_BUILD`
+and `TOP_OPEN_GB_AGB_BUILD`, verified against [sha256](sha256) and [sha1](sha1).
+
+### Colour manifest and identity
+
+Both images are 2,304 bytes, carry zero Nintendo logo or vendor bytes, and stay
+**ineligible for ADR-0005 claims** until separately qualified by the gate:
+
+| Role | Size | SHA-1 | SHA-256 | Claim status |
+| --- | --- | --- | --- | --- |
+| `gb-cgb` | 2,304 B | `89aab3e8fc7dced10685e5b7cc32972738d89a6d` | `815dbc8870978c4f826a982b05e62c8fc1311000cb3641822d64839ef430dac9` | Open (ineligible) |
+| `gb-agb` | 2,304 B | `27deaba0b17127731b36090e7233f708257bf322` | `1b9b580f05a0da4e98319253526bf609ae0e322a125e239c600baf797eab6a29` | Open (ineligible) |
+
+### Colour handover state and intentional differences
+
+Both `gb-cgb` and `gb-agb` clear VRAM bank 0, VRAM bank 1, WRAM bank 2, and OAM
+while the LCD is off, initialize APU registers and alternating `$00`/`$FF` Wave
+RAM (`$FF30–$FF3F`), buffer cartridge `$0104–$0133` into HRAM `$FF80–$FFAF`,
+expand the 2× doubled cartridge logo tiles (`$01–$18`) and project-original
+hollow-circle mark glyph (`$19`) into VRAM bank 0 (`$8010–$819F`), and render
+an unscaled 1× cartridge logo (reread from `$0104–$0133` on `gb-cgb`, read from
+HRAM `$FF80–$FFAF` on `gb-agb`) alongside a project-original `TOPEMU` wordmark
+in VRAM bank 1. They evaluate `$0143.7`, the licensee-gated 16-byte title sum
+`s`, all 94 automatic colourisation selectors (65 unambiguous + 29 fourth-byte
+`$0137` collisions), and during DMG-mode animation poll `P1` once per
+two-VBlank iteration for the 12 exact manual button combinations (updating BG0
+preview colours, extending holdoff by 4 two-VBlank iterations on a new valid
+selection, ignoring invalid combinations, and retaining the last choice on
+release). After 6 nominal two-VBlank animation iterations with the two-note CH1
+chime (`$783` then `$7C1`), they fade all 8 BG palettes smoothly to white
+(`$7FFF`) over 4 VBlanks, clear the splash tiles/maps via CGB GDMA from zeroed
+WRAM bank 2, restore `VBK = 0`, `SVBK = 0`, and `P1 = $00`, wait for VBlank,
+configure `KEY0`/`OPRI`/palettes (plus the DMG logo tilemap for gated sum `$43`
+or `$58`), and execute `ldh [$ff50], a` (`A = $11`) at `$00FE–$00FF`.
+
+| Aspect | Official CGB / AGB target | Open `gb-cgb` / `gb-agb` (`#804`) | Status |
+| --- | --- | --- | --- |
+| Native CPU handover (`[$0143].7 = 1`) | CGB: `AF=$1180`, `BC=$0000`, `DE=$FF56`, `HL=$000D`, `SP=$FFFE`, `PC=$0100`; AGB: `AF=$1100`, `BC=$0100` | Exact match on valid and malformed headers (`LY=$90`, `IF=$E1`, `SC=$7F`) | Matched |
+| DMG compat CPU handover (`[$0143].7 = 0`) | CGB: `AF=$1180`, `BC=s:00`; AGB: `AF=11:g`, `BC=(s+1):00`; both `DE=$0008`, `HL=$991A` (`s=$43/$58`) or `$007C`, `SP=$FFFE`, `PC=$0100` | Exact match across all valid, gated-out, unlisted, collision, override, and malformed headers | Matched |
+| `KEY0`, `OPRI`, palettes, and `$FF50` order | Native: raw `[$0143]` -> `KEY0`, `OPRI` untouched (`$FE`), BG palettes white (`$7FFF`), OBJ0.0 low byte `$00`; Compat: `KEY0=$04` -> `OPRI=$01` -> BG0/OBJ0/OBJ1 (`BCPS=$C8`, `OCPS=$D0`) -> `$43`/`$58` DMG map; `$FF50=$11` at `$00FE` | Exact match on order, registers, latches, and all 94 automatic + 12 manual + 51 RGB555 configurations | Matched |
+| APU & Wave RAM (`$FF10–$FF3F`) | CH1 chime (`$783`/`$7C1`), `NR10–NR52` per R-SYS (`NR52=$F1`), alternating `$00`/`$FF` Wave RAM | Exact match | Matched |
+| Memory footprint (VRAM0/1, OAM, WRAM2, HRAM) | VRAM0 retains expanded logo `$8010–$818F` (and DMG map for `$43`/`$58`), VRAM1 cleared via GDMA, OAM cleared, WRAM2 cleared, HRAM retains `$0104–$0133` at `$FF80–$FFAF` | Exact match; mark tile `$19` is the project-original hollow-circle glyph | Matched / intentional artwork |
+| Malformed logo or `$014D` checksum | Official CGB/AGB lock up before fade/handover | No logo or header-checksum lock-up; reaches normal handover with live-decoded header pixels and identical `$0143`/title-sum rules | Intentional (R-BOOT contract) |
+| Splash artwork, animation & holdoff cadence | Official wordmark, 68 two-VBlank iterations, 30-iteration override holdoff, 38 fade steps | Project-original `TOPEMU` rainbow wordmark + unscaled cart logo; 6 two-VBlank iterations (chime on steps 4 & 6), 4-iteration override holdoff, 4 fade steps, 2 GDMA VBlanks + 1 handover VBlank (19 VBlanks nominal / 25 VBlanks with late override) | Intentional (measured shorter splash; U-2048) |
+| `DIV` counter phase at handover | `1E.28` (CGB native), `1E.29` (AGB native), fixture-dependent compat | Deterministic open-splash phase (~1.96 M T-cycles nominal); final exact `DIV` phase tracked under U-2048 | Intentional (shorter elapsed time; U-2048) |
 
 ## Divergences and limits of evidence
 

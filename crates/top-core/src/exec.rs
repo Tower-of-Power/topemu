@@ -281,6 +281,12 @@ pub trait Composition: 'static {
         Self::REFERENCE_DOMAIN
     }
 
+    /// Normalize a host target before any execution or recovery state changes.
+    #[doc(hidden)]
+    fn normalize_target(_machine: &Self::Machine, target: Time) -> Option<Time> {
+        Some(target)
+    }
+
     /// Local reference bounds for a domain-qualified exclusive interval.
     #[doc(hidden)]
     fn reference_bounds(machine: &Self::Machine, from: Time, target: Time) -> Option<(u64, u64)> {
@@ -1024,7 +1030,7 @@ pub enum StopSite {
         event: Apply,
     },
     LineStart {
-        raster: u8,
+        raster: u16,
     },
     HandlerEntry {
         master: u8,
@@ -2364,6 +2370,9 @@ impl<C: Composition> System<C> {
         X::Obs: Rewind,
     {
         let from = self.cut();
+        let Some(target) = C::normalize_target(&self.machine.sys, target) else {
+            return RunOutcome::InvalidTarget;
+        };
         let Some((md_from, md_target)) = C::reference_bounds(&self.machine.sys, from, target)
         else {
             return RunOutcome::InvalidTarget;

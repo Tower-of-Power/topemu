@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+mod arm60;
 mod emit;
 mod graph;
 mod group0;
@@ -203,13 +204,14 @@ fn run() -> Result<()> {
     let cont_file = root.join("continuations.lock");
     let old_actions = previous(&actions_file, update)?;
     let old_cont = previous(&cont_file, update)?;
-    let (legacy, sh_actions) = sh7604::split(&old_actions);
+    let (legacy, arm60_actions) = arm60::split(&old_actions);
+    let (legacy, sh_actions) = sh7604::split(legacy);
     let (legacy, tlcs_actions) = tlcs900::split(legacy);
     let (old_cont_legacy, tlcs_cont) = tlcs900::split(&old_cont);
     let (m68k_actions, z80_actions) = locks::split_cpu_sections(legacy);
     let (m68k_cont, z80_cont) = locks::split_cpu_sections(old_cont_legacy);
     let (base_m68k, base_z80, base_tlcs) = trusted.as_deref().map_or((None, None, None), |lock| {
-        let (legacy, tlcs) = tlcs900::split(sh7604::split(lock).0);
+        let (legacy, tlcs) = tlcs900::split(sh7604::split(arm60::split(lock).0).0);
         let (m68k, z80) = locks::split_cpu_sections(legacy);
         (Some(m68k), Some(z80), (!tlcs.is_empty()).then_some(tlcs))
     });
@@ -226,9 +228,14 @@ fn run() -> Result<()> {
         .collect();
     let base = trusted
         .as_deref()
-        .map(|lock| sh7604::split(lock).1)
+        .map(|lock| sh7604::split(arm60::split(lock).0).1)
         .filter(|part| !part.is_empty());
     new_actions += &sh7604::generate(&root, sh_actions, base, check)?;
+    let base_arm60 = trusted.as_deref().and_then(|lock| {
+        let (_, part) = arm60::split(lock);
+        (!part.is_empty()).then_some(part)
+    });
+    new_actions += &arm60::generate(&root, arm60_actions, base_arm60, check)?;
     let new_cont: String = outputs
         .iter()
         .map(|output| output.continuations.as_str())

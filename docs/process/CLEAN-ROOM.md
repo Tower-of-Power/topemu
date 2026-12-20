@@ -68,7 +68,7 @@ When manuals are silent or incomplete:
   that a hardware test should confirm later. It never blocks implementation
   when an emulator already models the behaviour.
 
-Reference emulators (owner, 2026-12-09; Neo Geo CD row added by the orchestrator under the owner's delegation, 2026-12-11; Neo Geo Pocket and NES / Famicom / Famicom Disk System rows added the same way, 2026-12-17; Atari 2600 row added the same way, 2026-12-17; Neo Geo AES / MVS cartridge row added the same way, 2026-12-17; Game Boy row added the same way, 2026-12-17; 3DO row added the same way, 2026-12-20, #423; Atari Lynx row added the same way, 2026-12-20, #375):
+Reference emulators (owner, 2026-12-09; Neo Geo CD row added by the orchestrator under the owner's delegation, 2026-12-11; Neo Geo Pocket and NES / Famicom / Famicom Disk System rows added the same way, 2026-12-17; Atari 2600 row added the same way, 2026-12-17; Neo Geo AES / MVS cartridge row added the same way, 2026-12-17; Game Boy row added the same way, 2026-12-17; 3DO row added the same way, 2026-12-20, #423; Atari Lynx row added the same way, 2026-12-20, #375; SNES / Super Famicom row added the same way, 2026-12-20, #677):
 
 | Scope | Reference | Then compare with |
 |---|---|---|
@@ -79,6 +79,7 @@ Reference emulators (owner, 2026-12-09; Neo Geo CD row added by the orchestrator
 | Neo Geo CD / CDZ (and the shared Neo Geo chips: LSPC2, YM2610) | Geolith (https://github.com/libretro/geolith-libretro) | neocd_libretro, MAME (`neocd`/`neocdz`), FBNeo |
 | Neo Geo Pocket / Pocket Color (TLCS-900/H, K1GE/K2GE, T6W28) | ares (https://github.com/ares-emulator/ares) | Mednafen (`ngp`), MAME (`ngp`/`ngpc`), RACE |
 | NES / Famicom / Famicom Disk System | [Mesen2](https://github.com/SourMesen/Mesen2) ([`b9fa69ddc6d0a331fb103fdb5eef6904305703c2`](https://github.com/SourMesen/Mesen2/commit/b9fa69ddc6d0a331fb103fdb5eef6904305703c2)) | puNES, Nestopia UE, ares, MAME |
+| SNES / Super Famicom | [Mesen2](https://github.com/SourMesen/Mesen2) ([`20ba206cef5ba207c21203176d02cb9f43dda9fb`](https://github.com/SourMesen/Mesen2/commit/20ba206cef5ba207c21203176d02cb9f43dda9fb)) | ares, bsnes v115, MAME, and snes9x (black box only, with its compatibility tweaks excluded from the contract) |
 | Atari 2600 (6507, TIA, RIOT and cartridge schemes) | Stella (https://github.com/stella-emu/stella) | Gopher2600, MAME (`a2600`). CPU vectors: SingleStepTests `6502` (NMOS, decimal mode). Supercharger with its real BIOS and tape signal: MAME and hardware documentation, because Stella loads Supercharger images at a high level. |
 | Neo Geo AES / MVS cartridge (cartridge board, protection, encryption, MVS-only parts) | MAME ([`7713cf7196a5f412c206117ce2c0d01320e5379f`](https://github.com/mamedev/mame/commit/7713cf7196a5f412c206117ce2c0d01320e5379f): `src/mame/snk/neogeo.cpp`, `neopcb.cpp`, the `neogeo` software list). Shared Neo Geo chips (68000, Z80, LSPC2, YM2610) follow the Neo Geo CD row: Geolith ([`b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43`](https://github.com/libretro/geolith-libretro/commit/b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43)). | FBNeo as the third voice ([`c6e0c6995e71524e90757740645c857257cefd44`](https://github.com/finalburnneo/FBNeo/commit/c6e0c6995e71524e90757740645c857257cefd44)), with named revisions. Runnable oracle: MAME-for-ai ([`38d342ae00aeed50494d00697b8ca14d56c7bdc1`](https://github.com/paulomanrique/mame-for-ai/commit/38d342ae00aeed50494d00697b8ca14d56c7bdc1)). The MAME build it runs, its command line and the machine options are fixed per trace by ORACLE0 (M-NG plan, phase 0). Geolith runs only `.neo` files we export, so it confirms reproduction and never decryption. |
 | Game Boy / Game Boy Color (SM83, DMG/CGB PPU and APU, cartridges). Super Game Boy is a later phase. | [SameBoy](https://github.com/LIJI32/SameBoy) | Gambatte, mGBA, Mesen2, ares. CPU vectors: SingleStepTests `sm83`. Super Game Boy: Mesen2 and ares (LLE with the SNES side). BGB and Emulicious count only as public feature documentation for the debugger, never as behaviour authority. |
@@ -161,6 +162,25 @@ research agents may read Holani as a comparison voice, and Stage 2 implementers
 never open Holani, Felix, or Gearlynx source or run the Gearlynx oracle. See
 [docs/tools/LYNX-ORACLE.md](../tools/LYNX-ORACLE.md) for the pinned oracle
 build and run recipe.
+
+### SNES / Super Famicom reference settings and sources
+
+Pin the emulator builds and record the options for every comparison. Use
+deterministic RAM power-on settings (zero-filled RAM where configurable),
+record the console region (NTSC or PAL), controller configuration and initial
+save data, and disable overclocking, cheats and run-ahead.
+
+Record emulator agreement as `consensus` and cite hardware measurements
+separately. When the emulators diverge, follow the pinned Mesen2 build and
+record the discrepancy as `single-source (Mesen2)`. Use snes9x only for
+black-box observations and exclude its compatibility tweaks from the contract.
+
+The Nintendo source folder in the owner's corpus and the Catapult XBAND source
+follow the [original vendor source rule](#original-vendor-source-owner-2026-12-11).
+Only research agents may read them. Record the exposure in the spec provenance,
+keep vendor material out of project artifacts, and assign implementation of the
+component to someone who has never read its vendor source. Use `snes` as the
+knowledge desk platform tag.
 
 ## Original vendor source (owner, 2026-12-11)
 

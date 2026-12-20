@@ -1,0 +1,781 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Side-effect-free S-CPU, SPC700 and board views plus admitted mutation primitives.
+
+use alloc::vec::Vec;
+
+use super::{DmaChannel, Snes, cart::Mapper, machine::BusBeat, witness::RasterWrite};
+use crate::System;
+use top_spc700::{Halt as SpcHalt, Registers as SpcRegisters};
+use top_sppu::{BgLayerView, EvaluatedSpritesView, SpriteEntryView, TilemapEntry};
+use top_w65c816::{CycleKind, Dormant, Registers, disassemble};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Memory {
+    Wram,
+    Sram,
+    Rom,
+    Aram,
+    Vram,
+    Cgram,
+    Oam,
+}
+
+/// Side-effect-free classification of a 24-bit S-CPU logical address.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SnesLogicalTarget {
+    Wram(usize),
+    Sram(usize),
+    Rom(usize),
+    DevicePort,
+    Unmapped,
+}
+
+/// Copyable address-map snapshot for side-effect-free logical-to-physical
+/// resolution during an observed run without borrowing [`System`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SnesAddressMap {
+    mapper: Mapper,
+    rom_len: usize,
+    sram_len: usize,
+}
+
+impl SnesAddressMap {
+    /// Classify a 24-bit S-CPU logical address without side effects.
+    #[must_use]
+    pub fn logical_target(self, address: u32) -> Option<SnesLogicalTarget> {
+        if address > 0xff_ffff {
+            return None;
+        }
+        if let Some(offset) = wram_offset(address) {
+            return Some(SnesLogicalTarget::Wram(offset));
+        }
+        if system_bank(address) && (0x2000..=0x5fff).contains(&offset16(address)) {
+            return Some(SnesLogicalTarget::DevicePort);
+        }
+        let [lo, hi, bank, _] = address.to_le_bytes();
+        let offset = usize::from(u16::from_le_bytes([lo, hi]));
+        let upper = offset >= 0x8000;
+        let bank = usize::from(bank);
+        let full = bank & 0x40 != 0;
+        let sram = match self.mapper {
+            Mapper::LoRom { full_sram, .. } if bank & 0x7f >= 0x70 && (!upper || full_sram) => {
+                let stride = if full_sram { 0x10000 } else { 0x8000 };
+                Some((bank & 0x0f) * stride + offset)
+            }
+            Mapper::HiRom if bank & 0x60 == 0x20 && (0x6000..0x8000).contains(&offset) => {
+                Some((bank & 0x1f) * 0x2000 + (offset & 0x1fff))
+            }
+            Mapper::ExHiRom
+                if (0x80..0xc0).contains(&bank) && (0x6000..0x8000).contains(&offset) =>
+            {
+                Some((bank & 0x3f) * 0x2000 + (offset & 0x1fff))
+            }
+            _ => None,
+        };
+        if let Some(raw) = sram.filter(|_| self.sram_len != 0) {
+            return Some(SnesLogicalTarget::Sram(raw & (self.sram_len - 1)));
+        }
+        if self.rom_len == 0 {
+            return Some(SnesLogicalTarget::Unmapped);
+        }
+        let raw = match self.mapper {
+            Mapper::LoRom { lower_rom, .. } if upper || full && lower_rom => {
+                (bank & 0x7f) * 0x8000 + (offset & 0x7fff)
+            }
+            Mapper::HiRom if full || upper => (bank & 0x3f) * 0x10000 + offset,
+            Mapper::ExHiRom if full || upper => {
+                (bank & 0x3f) * 0x10000 + offset + if bank < 0x80 { 0x40_0000 } else { 0 }
+            }
+            _ => return Some(SnesLogicalTarget::Unmapped),
+        };
+        Some(SnesLogicalTarget::Rom(mirror_rom(raw, self.rom_len)))
+    }
+
+    /// Resolve a 24-bit S-CPU logical address to its physical backing region and offset.
+    #[must_use]
+    pub fn backing(self, address: u32) -> Option<(Memory, usize)> {
+        match self.logical_target(address)? {
+            SnesLogicalTarget::Wram(offset) => Some((Memory::Wram, offset)),
+            SnesLogicalTarget::Sram(offset) => Some((Memory::Sram, offset)),
+            SnesLogicalTarget::Rom(offset) => Some((Memory::Rom, offset)),
+            SnesLogicalTarget::DevicePort | SnesLogicalTarget::Unmapped => None,
+        }
+    }
+}
+/// One validated physical write submitted to [`System::snes_debug_write_memory`].
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SnesMemoryWrite {
+    pub region: Memory,
+    pub offset: usize,
+    pub bytes: Vec<u8>,
+}
+
+/// One actually-changed physical byte range applied by [`System::snes_debug_write_memory`].
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SnesMemoryChange {
+    pub region: Memory,
+    pub offset: usize,
+    pub before: Vec<u8>,
+    pub after: Vec<u8>,
+}
+
+/// Error returned by SNES debug mutation primitives.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SnesMutationError {
+    Provisional,
+    Unavailable,
+    Refused,
+    InvalidTarget,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Beam {
+    pub frame: u64,
+    pub v: u16,
+    pub h: u16,
+    pub master_clock: u16,
+    pub field: bool,
+}
+
+impl System<Snes> {
+    /// Inspect a channel at the current cut without touching either bus.
+    #[must_use]
+    pub fn snes_dma_channel(&self, channel: usize) -> Option<DmaChannel> {
+        self.machine.sys.state.dma.channel_view(channel)
+    }
+
+    /// The last applied byte strobe at a PPU write port, if any.
+    #[must_use]
+    pub fn snes_last_ppu_write(&self, register: u16) -> Option<RasterWrite> {
+        self.machine.sys.state.witness.last(register)
+    }
+
+    /// Whether a Rev 1 collision has latched a CPU halt.
+    #[must_use]
+    pub fn snes_dma_halted(&self) -> bool {
+        self.machine.sys.state.dma.phase == super::dma::Phase::Halt
+    }
+
+    /// Monotonic debug epoch bumped on admitted mutations and state replacements.
+    #[must_use]
+    pub const fn snes_debug_epoch(&self) -> u64 {
+        self.debug_epoch
+    }
+
+    #[must_use]
+    pub const fn snes_registers(&self) -> Registers {
+        self.machine.sys.state.cpu.registers()
+    }
+
+    #[must_use]
+    pub const fn snes_dormant(&self) -> Dormant {
+        self.machine.sys.state.cpu.dormant()
+    }
+
+    /// Whether the S-CPU stands at an instruction boundary or pre-strobe opcode fetch.
+    #[must_use]
+    pub fn snes_at_instruction_start(&self) -> bool {
+        let state = &self.machine.sys.state;
+        if state.cpu.at_instruction_boundary() {
+            return true;
+        }
+        state.cycle.is_some_and(|cycle| {
+            cycle.pins.kind == CycleKind::ValidProgramFetch && cycle.clocks_to_strobe() > 0
+        })
+    }
+
+    #[must_use]
+    pub const fn snes_pc(&self) -> u32 {
+        let state = &self.machine.sys.state;
+        if state.instruction_active {
+            state.cpu.instruction_address()
+        } else {
+            let regs = state.cpu.registers();
+            program_address(regs.k, regs.pc)
+        }
+    }
+
+    /// Disassemble bytes from a captured row with the current register widths.
+    #[must_use]
+    pub fn snes_disassemble_bytes(
+        &self,
+        address: u32,
+        bytes: &[u8],
+    ) -> Option<disassemble::Instruction> {
+        self.snes_disassemble_bytes_with_flags(
+            address,
+            bytes,
+            disassemble::WidthFlags::from_registers(self.snes_registers()),
+        )
+    }
+
+    /// Disassemble bytes at a 24-bit address using explicit [`disassemble::WidthFlags`].
+    #[must_use]
+    pub fn snes_disassemble_bytes_with_flags(
+        &self,
+        address: u32,
+        bytes: &[u8],
+        flags: disassemble::WidthFlags,
+    ) -> Option<disassemble::Instruction> {
+        if bytes.is_empty() || address > 0xff_ffff {
+            return None;
+        }
+        let [lo, hi, bank, _] = address.to_le_bytes();
+        let mut op = [0; 4];
+        for (target, byte) in op.iter_mut().zip(bytes) {
+            *target = *byte;
+        }
+        let instruction =
+            disassemble::decode_with_flags(op, u16::from_le_bytes([lo, hi]), bank, flags);
+        (bytes.len() >= usize::from(instruction.byte_len())).then_some(instruction)
+    }
+
+    /// Peek the S-CPU's logical address space, including side-effect-free MMIO.
+    #[must_use]
+    pub fn snes_peek(&self, address: u32) -> Option<u8> {
+        (address <= 0xff_ffff).then(|| self.machine.sys.peek(address))
+    }
+
+    /// Snapshot the static cartridge/board address map for lock-free backing resolution.
+    #[must_use]
+    pub fn snes_address_map(&self) -> SnesAddressMap {
+        let cart = &self.machine.sys.cart;
+        SnesAddressMap {
+            mapper: cart.mapper,
+            rom_len: cart.rom.len(),
+            sram_len: cart.sram.len(),
+        }
+    }
+
+    /// Classify a 24-bit S-CPU logical address without side effects.
+    #[must_use]
+    pub fn snes_logical_target(&self, address: u32) -> Option<SnesLogicalTarget> {
+        self.snes_address_map().logical_target(address)
+    }
+
+    /// Resolve a 24-bit S-CPU logical address to its physical backing region and offset.
+    #[must_use]
+    pub fn snes_backing(&self, address: u32) -> Option<(Memory, usize)> {
+        self.snes_address_map().backing(address)
+    }
+
+    #[must_use]
+    pub fn snes_memory(&self, region: Memory) -> &[u8] {
+        let m = &self.machine.sys;
+        match region {
+            Memory::Wram => m.wram.bytes(),
+            Memory::Sram => m.cart.sram.bytes(),
+            Memory::Rom => &m.cart.rom,
+            Memory::Aram => m.apu.smp.aram(),
+            Memory::Vram => m.ppu_ram.vram(),
+            Memory::Cgram => m.ppu_ram.cgram(),
+            Memory::Oam => m.ppu_ram.oam(),
+        }
+    }
+
+    /// Side-effect-free snapshot of all 256 CGRAM entries as 15-bit BGR555 words.
+    #[must_use]
+    pub fn snes_palette_bgr555(&self) -> [u16; 256] {
+        top_sppu::palette_bgr555(self.machine.sys.ppu_ram.cgram())
+    }
+
+    /// Side-effect-free host RGB8 palette using the versioned integer LUT at `brightness`.
+    #[must_use]
+    pub fn snes_palette_rgb8(&self, brightness: u8) -> [[u8; 3]; 256] {
+        top_sppu::palette_rgb8(self.machine.sys.ppu_ram.cgram(), brightness)
+    }
+
+    /// Side-effect-free 8×8 2bpp tile decode from VRAM.
+    #[must_use]
+    pub fn snes_tile_2bpp(&self, word_base: u16, tile: u16) -> [[u8; 8]; 8] {
+        top_sppu::decode_tile_2bpp(self.machine.sys.ppu_ram.vram(), word_base, tile)
+    }
+
+    /// Side-effect-free 8×8 4bpp tile decode from VRAM.
+    #[must_use]
+    pub fn snes_tile_4bpp(&self, word_base: u16, tile: u16) -> [[u8; 8]; 8] {
+        top_sppu::decode_tile_4bpp(self.machine.sys.ppu_ram.vram(), word_base, tile)
+    }
+
+    /// Side-effect-free 8×8 8bpp tile decode from VRAM.
+    #[must_use]
+    pub fn snes_tile_8bpp(&self, word_base: u16, tile: u16) -> [[u8; 8]; 8] {
+        top_sppu::decode_tile_8bpp(self.machine.sys.ppu_ram.vram(), word_base, tile)
+    }
+
+    /// Side-effect-free 8×8 Mode 7 tile decode from VRAM.
+    #[must_use]
+    pub fn snes_mode7_tile(&self, tile: u8) -> [[u8; 8]; 8] {
+        top_sppu::decode_mode7_tile(self.machine.sys.ppu_ram.vram(), tile)
+    }
+
+    /// Side-effect-free BG layer configuration view (`bg` in `0..4`).
+    #[must_use]
+    pub fn snes_bg_layer(&self, bg: usize) -> Option<BgLayerView> {
+        self.machine.sys.state.ppu.bg_layer(bg)
+    }
+
+    /// Side-effect-free BG tilemap entry view at `(tile_x, tile_y)`.
+    #[must_use]
+    pub fn snes_tilemap_entry(&self, bg: usize, tile_x: u8, tile_y: u8) -> Option<TilemapEntry> {
+        self.machine
+            .sys
+            .state
+            .ppu
+            .tilemap_entry(&self.machine.sys.ppu_ram, bg, tile_x, tile_y)
+    }
+
+    /// Side-effect-free OAM sprite entry view (`index` in `0..128`).
+    #[must_use]
+    pub fn snes_sprite_entry(&self, index: u8) -> Option<SpriteEntryView> {
+        self.machine
+            .sys
+            .state
+            .ppu
+            .sprite_entry(&self.machine.sys.ppu_ram, index)
+    }
+
+    /// Side-effect-free snapshot of evaluated OBJ indices and overflow flags.
+    #[must_use]
+    pub const fn snes_evaluated_sprites(&self) -> EvaluatedSpritesView {
+        self.machine.sys.state.ppu.evaluated_sprites()
+    }
+
+    /// Schedule an autonomous external beam latch at scanline `v`, master clock `h_clock`.
+    #[must_use]
+    pub fn snes_schedule_external_latch(&mut self, v: u16, h_clock: u16) -> bool {
+        let ok = self
+            .machine
+            .sys
+            .state
+            .ppu
+            .schedule_external_latch(v, h_clock);
+        if ok {
+            self.debug_epoch = self.debug_epoch.wrapping_add(1);
+        }
+        ok
+    }
+
+    #[must_use]
+    pub const fn snes_spc_registers(&self) -> SpcRegisters {
+        self.machine.sys.apu.smp.cpu().registers()
+    }
+
+    #[must_use]
+    pub const fn snes_spc_pc(&self) -> u16 {
+        self.machine.sys.apu.smp.cpu().instruction_address()
+    }
+
+    #[must_use]
+    pub const fn snes_spc_halted(&self) -> Option<SpcHalt> {
+        self.machine.sys.apu.smp.cpu().halted()
+    }
+
+    #[must_use]
+    pub const fn snes_spc_at_instruction_start(&self) -> bool {
+        self.machine.sys.apu.smp.cpu().instruction_boundary()
+    }
+
+    #[must_use]
+    pub const fn snes_spc_ipl_enabled(&self) -> bool {
+        self.machine.sys.apu.smp.ipl_enabled()
+    }
+
+    /// Peek the SPC700 logical bus, including the active IPL overlay.
+    #[must_use]
+    pub fn snes_spc_peek(&self, address: u16) -> u8 {
+        self.machine.sys.apu.peek(address)
+    }
+
+    /// Side-effect-free register view. The hardware mirrors the low 128 bytes.
+    #[must_use]
+    pub fn snes_dsp_peek(&self, address: u8) -> u8 {
+        self.machine.sys.apu.dsp.peek_register(address)
+    }
+
+    /// Latest native voice, echo and stereo taps captured together at T27.
+    #[must_use]
+    pub const fn snes_apu_stems(&self) -> top_sdsp::SampleStems {
+        self.machine.sys.state.apu_phase.stems()
+    }
+
+    #[must_use]
+    pub fn snes_spc_disassemble_bytes(
+        &self,
+        address: u16,
+        bytes: &[u8],
+    ) -> Option<(u8, alloc::string::String)> {
+        top_spc700::disassemble::decode(address, bytes)
+    }
+
+    #[must_use]
+    pub fn snes_beam(&self) -> Beam {
+        let raster = self.machine.sys.state.raster;
+        Beam {
+            frame: raster.frame,
+            v: raster.v,
+            h: raster.dot(),
+            master_clock: raster.h,
+            field: raster.field,
+        }
+    }
+
+    /// Decode from this cut using the live E/M/X widths. Instruction bytes
+    /// wrap within the program bank, even for an off-PC listing.
+    #[must_use]
+    pub fn snes_disassemble(&self, address: u32) -> Option<(disassemble::Instruction, [u8; 4])> {
+        self.snes_disassemble_with_flags(
+            address,
+            disassemble::WidthFlags::from_registers(self.snes_registers()),
+        )
+    }
+
+    /// Decode at a 24-bit address using explicit [`disassemble::WidthFlags`].
+    /// Instruction bytes wrap within the program bank without side effects.
+    #[must_use]
+    pub fn snes_disassemble_with_flags(
+        &self,
+        address: u32,
+        flags: disassemble::WidthFlags,
+    ) -> Option<(disassemble::Instruction, [u8; 4])> {
+        if address > 0xff_ffff {
+            return None;
+        }
+        let [lo, hi, bank, _] = address.to_le_bytes();
+        let pc = u16::from_le_bytes([lo, hi]);
+        let bytes = [0, 1, 2, 3].map(|i| {
+            self.machine
+                .sys
+                .peek(program_address(bank, pc.wrapping_add(i)))
+        });
+        Some((
+            disassemble::decode_with_flags(bytes, pc, bank, flags),
+            bytes,
+        ))
+    }
+
+    /// Atomically apply validated physical memory writes through the `MemBlock`
+    /// write barrier, bumping `debug_epoch` once when at least one byte changes.
+    ///
+    /// # Errors
+    /// Refuses provisional cuts, ROM writes, absent SRAM, or out-of-range offsets
+    /// before modifying any storage.
+    pub fn snes_debug_write_memory(
+        &mut self,
+        writes: &[SnesMemoryWrite],
+    ) -> Result<Vec<SnesMemoryChange>, SnesMutationError> {
+        self.machine
+            .canonical()
+            .map_err(|_| SnesMutationError::Provisional)?;
+        for write in writes {
+            let len = match write.region {
+                Memory::Rom => return Err(SnesMutationError::Refused),
+                Memory::Wram => self.machine.sys.wram.len(),
+                Memory::Sram => {
+                    let len = self.machine.sys.cart.sram.len();
+                    if len == 0 {
+                        return Err(SnesMutationError::Unavailable);
+                    }
+                    len
+                }
+                Memory::Aram => self.machine.sys.apu.smp.storage().len(),
+                Memory::Vram => self.machine.sys.ppu_ram.vram_block().len(),
+                Memory::Cgram => self.machine.sys.ppu_ram.cgram_block().len(),
+                Memory::Oam => self.machine.sys.ppu_ram.oam_block().len(),
+            };
+            let end = write
+                .offset
+                .checked_add(write.bytes.len())
+                .ok_or(SnesMutationError::InvalidTarget)?;
+            if end > len {
+                return Err(SnesMutationError::InvalidTarget);
+            }
+        }
+        let mut changes = Vec::new();
+        for write in writes {
+            if write.bytes.is_empty() {
+                continue;
+            }
+            let end = write.offset + write.bytes.len();
+            let block = match write.region {
+                Memory::Wram => &mut self.machine.sys.wram,
+                Memory::Sram => &mut self.machine.sys.cart.sram,
+                Memory::Aram => self.machine.sys.apu.smp.storage_mut(),
+                Memory::Vram => self.machine.sys.ppu_ram.vram_block_mut(),
+                Memory::Cgram => self.machine.sys.ppu_ram.cgram_block_mut(),
+                Memory::Oam => self.machine.sys.ppu_ram.oam_block_mut(),
+                Memory::Rom => unreachable!("ROM writes refused in validation"),
+            };
+            let Some(current) = block.bytes().get(write.offset..end) else {
+                return Err(SnesMutationError::InvalidTarget);
+            };
+            if current == write.bytes.as_slice() {
+                continue;
+            }
+            let before = current.to_vec();
+            let wrote = block.write(write.offset, &write.bytes);
+            debug_assert!(wrote);
+            changes.push(SnesMemoryChange {
+                region: write.region,
+                offset: write.offset,
+                before,
+                after: write.bytes.clone(),
+            });
+        }
+        if !changes.is_empty() {
+            self.debug_epoch = self.debug_epoch.wrapping_add(1);
+        }
+        Ok(changes)
+    }
+
+    /// Atomically replace S-CPU architectural registers at an instruction start.
+    /// Returns `Ok(true)` when state changed (bumping `debug_epoch` once) or
+    /// `Ok(false)` for a post-normalization no-op.
+    ///
+    /// # Errors
+    /// Refuses provisional cuts, mid-instruction positions, reset-pending cuts,
+    /// or `PC` changes while `STP`-dormant.
+    pub fn snes_debug_set_cpu_registers(
+        &mut self,
+        regs: Registers,
+    ) -> Result<bool, SnesMutationError> {
+        self.machine
+            .canonical()
+            .map_err(|_| SnesMutationError::Provisional)?;
+        let state = &self.machine.sys.state;
+        if state.cpu.reset_pending()
+            || state.master < state.startup
+            || !self.snes_at_instruction_start()
+        {
+            return Err(SnesMutationError::Unavailable);
+        }
+        let cur = state.cpu.registers();
+        let next = regs.normalized();
+        if state.cpu.dormant() == Dormant::Stopped && (next.k != cur.k || next.pc != cur.pc) {
+            return Err(SnesMutationError::Unavailable);
+        }
+        if next == cur {
+            return Ok(false);
+        }
+        let state = &mut self.machine.sys.state;
+        let has_pending_fetch = state.cycle.is_some();
+        if let Some(proposal) = state.cpu.debug_set_registers(next, has_pending_fetch)
+            && let Some(cycle) = &mut state.cycle
+        {
+            cycle.retarget(proposal, state.fastrom);
+        }
+        self.debug_epoch = self.debug_epoch.wrapping_add(1);
+        Ok(true)
+    }
+
+    /// Atomically replace SPC700 architectural registers at an instruction boundary.
+    /// Returns `Ok(true)` when state changed (bumping `debug_epoch` once) or
+    /// `Ok(false)` for a no-op.
+    ///
+    /// # Errors
+    /// Refuses provisional cuts, mid-instruction positions, `PC` changes while
+    /// halted (`SLEEP`/`STOP`), or cuts whose wait-state phase would become invalid.
+    pub fn snes_debug_set_spc_registers(
+        &mut self,
+        regs: SpcRegisters,
+    ) -> Result<bool, SnesMutationError> {
+        self.machine
+            .canonical()
+            .map_err(|_| SnesMutationError::Provisional)?;
+        if !self.snes_spc_at_instruction_start() {
+            return Err(SnesMutationError::Unavailable);
+        }
+        let cur = self.snes_spc_registers();
+        if self.snes_spc_halted().is_some() && regs.pc != cur.pc {
+            return Err(SnesMutationError::Unavailable);
+        }
+        if regs == cur {
+            return Ok(false);
+        }
+        let prev_smp = self.machine.sys.apu.smp.state();
+        if !self.machine.sys.apu.smp.cpu_mut().debug_set_registers(regs) {
+            return Err(SnesMutationError::Unavailable);
+        }
+        let candidate = self.machine.sys.apu.smp.state();
+        if !self.machine.sys.state.apu_phase.valid(
+            candidate,
+            self.machine.sys.apu.dsp,
+            self.machine.sys.state.apu,
+        ) {
+            self.machine.sys.apu.smp.load_state(prev_smp);
+            return Err(SnesMutationError::Unavailable);
+        }
+        self.debug_epoch = self.debug_epoch.wrapping_add(1);
+        Ok(true)
+    }
+
+    /// Apply one debugger register transaction spanning either or both CPUs.
+    ///
+    /// # Errors
+    /// Refuses the transaction if either register replacement cannot be applied
+    /// at this cut. Successful changes share a single debug epoch.
+    pub fn snes_debug_set_registers(
+        &mut self,
+        cpu: Option<Registers>,
+        spc: Option<SpcRegisters>,
+    ) -> Result<bool, SnesMutationError> {
+        let epoch = self.debug_epoch;
+        let old_smp = spc.map(|_| self.machine.sys.apu.smp.state());
+        let spc_changed = match spc {
+            Some(regs) => self.snes_debug_set_spc_registers(regs)?,
+            None => false,
+        };
+        let cpu_changed = match cpu
+            .map(|regs| self.snes_debug_set_cpu_registers(regs))
+            .transpose()
+        {
+            Ok(changed) => changed.unwrap_or(false),
+            Err(error) => {
+                if spc_changed && let Some(old_smp) = old_smp {
+                    self.machine.sys.apu.smp.load_state(old_smp);
+                }
+                self.debug_epoch = epoch;
+                return Err(error);
+            }
+        };
+        let changed = cpu_changed || spc_changed;
+        self.debug_epoch = epoch.wrapping_add(u64::from(changed));
+        Ok(changed)
+    }
+
+    /// Physical WRAM byte selected by the $2180 data port at this cut.
+    #[must_use]
+    pub const fn snes_wram_port_offset(&self) -> u32 {
+        self.machine.sys.state.wram_addr
+    }
+
+    /// Set the live data on either standard controller port. Bits 15 to 0
+    /// are in serial order. `None` disconnects the port.
+    #[must_use]
+    pub fn snes_pad(&mut self, port: usize, buttons: Option<u16>) -> bool {
+        let Some(pad) = self.machine.sys.state.io.pad.get_mut(port) else {
+            return false;
+        };
+        *pad = buttons;
+        self.debug_epoch = self.debug_epoch.wrapping_add(1);
+        true
+    }
+
+    /// Inspect the live standard controller state on port `0` or `1`.
+    #[must_use]
+    pub fn snes_pad_state(&self, port: usize) -> Option<Option<u16>> {
+        self.machine.sys.state.io.pad.get(port).copied()
+    }
+
+    /// Attach or detach the Port-2 Super Multitap (4 sub-ports, Players 2–5).
+    pub fn snes_set_multitap(&mut self, enabled: bool) {
+        self.machine.sys.state.io.multitap = enabled;
+        self.debug_epoch = self.debug_epoch.wrapping_add(1);
+    }
+
+    /// Whether the Port-2 Super Multitap is currently attached.
+    #[must_use]
+    pub const fn snes_multitap_enabled(&self) -> bool {
+        self.machine.sys.state.io.multitap
+    }
+
+    /// Set the live data on one of the four Port-2 Super Multitap sub-ports
+    /// (`0..4` for Players 2–5). `None` disconnects that sub-port.
+    #[must_use]
+    pub fn snes_multitap_pad(&mut self, subport: usize, buttons: Option<u16>) -> bool {
+        let Some(pad) = self.machine.sys.state.io.tap_pad.get_mut(subport) else {
+            return false;
+        };
+        *pad = buttons;
+        self.debug_epoch = self.debug_epoch.wrapping_add(1);
+        true
+    }
+
+    /// Inspect the live state of one Port-2 Super Multitap sub-port (`0..4`).
+    #[must_use]
+    pub fn snes_multitap_pad_state(&self, subport: usize) -> Option<Option<u16>> {
+        self.machine.sys.state.io.tap_pad.get(subport).copied()
+    }
+
+    /// Install session-side ROM cheat patches (Game Genie) on the cartridge
+    /// read path. Never serialized into savestates.
+    pub fn snes_set_cheats(&mut self, patches: top_cheats::Patches) {
+        self.machine.sys.cart.cheats = patches;
+    }
+
+    /// Currently installed session-side cartridge ROM cheat patches.
+    #[must_use]
+    pub fn snes_cheats(&self) -> &top_cheats::Patches {
+        &self.machine.sys.cart.cheats
+    }
+}
+
+/// Convert a physical S-CPU beat to the host's logical access event. A DMA
+/// beat and a discarded CPU dummy cycle do not produce logical watches.
+#[must_use]
+pub fn logical_access(beat: BusBeat) -> Option<top_bus::ProbeEvent> {
+    use top_bus::{CycleKind as Kind, ProbeEvent, Size};
+    if beat.dma {
+        return None;
+    }
+    let kind = match beat.kind? {
+        CycleKind::ValidDataRead => Kind::Read,
+        CycleKind::ValidDataWrite => Kind::Write,
+        CycleKind::ValidProgramFetch => Kind::Fetch,
+        _ => return None,
+    };
+    Some(ProbeEvent::After {
+        master: 0,
+        addr: beat.address,
+        size: Size::Byte,
+        pc: None,
+        data: u32::from(beat.data),
+        kind,
+        at: beat.at.edge,
+    })
+}
+
+pub(super) const fn program_address(bank: u8, offset: u16) -> u32 {
+    let [lo, hi] = offset.to_le_bytes();
+    u32::from_le_bytes([lo, hi, bank, 0])
+}
+
+const fn system_bank(address: u32) -> bool {
+    address & 0x40_0000 == 0
+}
+
+const fn offset16(address: u32) -> u16 {
+    let [lo, hi, ..] = address.to_le_bytes();
+    u16::from_le_bytes([lo, hi])
+}
+
+fn wram_index(address: u32) -> usize {
+    let [lo, hi, top, _] = address.to_le_bytes();
+    (usize::from(top & 1) << 16) | usize::from(u16::from_le_bytes([lo, hi]))
+}
+
+fn wram_offset(address: u32) -> Option<usize> {
+    (matches!(address >> 16, 0x7e | 0x7f) || system_bank(address) && offset16(address) < 0x2000)
+        .then(|| {
+            wram_index(
+                address
+                    & if system_bank(address) {
+                        0xffff
+                    } else {
+                        0x1ffff
+                    },
+            )
+        })
+}
+
+fn mirror_rom(mut address: usize, mut len: usize) -> usize {
+    address &= len.next_power_of_two() - 1;
+    let mut base = 0;
+    while address >= len {
+        let half = len.next_power_of_two() / 2;
+        base += half;
+        len -= half;
+        address = (address - half) & (len.next_power_of_two() - 1);
+    }
+    base + address
+}

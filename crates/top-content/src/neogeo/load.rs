@@ -58,6 +58,7 @@ use std::io::Read;
 use std::path::Path;
 use top_cart::neogeo::{
     CART_RAM_8K_BYTES, CartRamProfile, Cartridge as CoreCartridge, FixBank, LinkProfile,
+    ProtectionKind,
 };
 
 /// The largest prepared image the loader accepts, in bytes (512 MiB).
@@ -348,6 +349,28 @@ impl Cartridge {
         }
     }
 
+    /// Select the runtime protection device from this cartridge's catalogue recipe.
+    #[must_use]
+    pub fn protection_kind(&self, catalogue: Option<&Catalogue>) -> ProtectionKind {
+        catalogue
+            .and_then(|catalogue| {
+                let recipe = catalogue.recipe(self.recipe())?;
+                Some(catalogue.protection_kind(recipe))
+            })
+            .unwrap_or(ProtectionKind::None)
+    }
+
+    /// Select the fix-layer banking mode from this cartridge's catalogue recipe.
+    #[must_use]
+    pub fn fix_bank(&self, catalogue: Option<&Catalogue>) -> FixBank {
+        catalogue
+            .and_then(|catalogue| {
+                let recipe = catalogue.recipe(self.recipe())?;
+                Some(catalogue.fix_bank(recipe))
+            })
+            .unwrap_or(FixBank::None)
+    }
+
     /// Materialize the normalized regions and selected cartridge profile for
     /// `top-core`.
     #[must_use]
@@ -359,7 +382,8 @@ impl Cartridge {
             va: Box::from(self.va()),
             vb: self.vb().map(Box::from),
             c: Box::from(self.c()),
-            fix_bank: FixBank::None,
+            fix_bank: self.fix_bank(catalogue),
+            protection: self.protection_kind(catalogue),
             link: self.link_profile(catalogue),
             cart_ram: self.cart_ram_profile(catalogue),
             ..CoreCartridge::default()
@@ -648,6 +672,23 @@ mod tests {
         img.set_region(Region::C, vec![0x66; 256]).unwrap();
         let cart = Cartridge::from_image(img).unwrap();
         assert_eq!(cart.link_profile(Some(catalogue)), LinkProfile::None);
+    }
+
+    #[test]
+    fn core_cartridge_uses_catalogue_protection_and_fix_bank() {
+        let text = "R\tsynthetic-prep1-v1\tsynthetic\t\t\trunnable\tfix-bank-2\t0\t\t\t\tpvc\t\treviewed:test";
+        let catalogue = Catalogue::parse(text).unwrap();
+        let cart = Cartridge::from_image(image()).unwrap();
+        let core = cart.to_core_cartridge(Some(&catalogue));
+        assert_eq!(core.protection, ProtectionKind::Pvc);
+        assert_eq!(core.fix_bank, FixBank::PerTile);
+
+        let unrelated = Catalogue::parse(&text.replace(cart.recipe(), "other-prep1-v1")).unwrap();
+        for catalogue in [None, Some(&unrelated)] {
+            let core = cart.to_core_cartridge(catalogue);
+            assert_eq!(core.protection, ProtectionKind::None);
+            assert_eq!(core.fix_bank, FixBank::None);
+        }
     }
 
     #[test]

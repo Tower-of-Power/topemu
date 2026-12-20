@@ -1,0 +1,5 @@
+behaviour_rev 1
+Bus 1 Next
+Core 1 Next
+Decode 1 Next
+Execute 1 Next

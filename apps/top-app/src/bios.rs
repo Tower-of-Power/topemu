@@ -16,7 +16,7 @@ use top_runtime::{
 use top_session::{MdSettings, SmsBios, SmsBoard, TMSS_KEY};
 use top_ui::settings::{AlternativeBoot, BiosEdit, BiosPage, BiosRow};
 
-use crate::launch::{a2600, neogeo, ngcd, ngp};
+use crate::launch::{a2600, gb, neogeo, ngcd, ngp};
 
 pub(crate) const FOLDER: &str = "folder";
 const OPEN_BOOT: &str = "Built-in open boot ROM";
@@ -203,6 +203,7 @@ enum Picker {
     Ngcd(ngcd::Slot),
     Pac(PacSlot),
     Supercharger,
+    GameBoy(top_content::firmware::gb::Role),
     Pocket(top_content::firmware::ngp::Role),
     NeoGeo(top_content::firmware::neogeo::Role),
 }
@@ -298,10 +299,15 @@ impl Settings {
                     .or_else(|| ngcd::Slot::from_key(key).map(Picker::Ngcd))
                     .or_else(|| PacSlot::from_key(key).map(Picker::Pac))
                     .or_else(|| (key == a2600::BIOS_KEY).then_some(Picker::Supercharger))
+                    .or_else(|| gb::bios_role(key).map(Picker::GameBoy))
                     .or_else(|| ngp::bios_role(key).map(Picker::Pocket))
                     .or_else(|| neogeo::bios_role(key).map(Picker::NeoGeo));
             }
             BiosEdit::DirectBoot(key) => self.store(config, key, Some(false.into()))?,
+            BiosEdit::UseOpenGb(key) => {
+                let choice = toml::Table::from_iter([("open".into(), true.into())]);
+                self.store(config, key, Some(choice.into()))?;
+            }
             BiosEdit::UseFolder(key) => self.store(config, key, None)?,
             BiosEdit::ChooseCandidate(key, path) => {
                 if let Some(slot) = slot(key) {
@@ -329,6 +335,7 @@ impl Settings {
             | Picker::Ngcd(_)
             | Picker::Pac(_)
             | Picker::Supercharger
+            | Picker::GameBoy(_)
             | Picker::Pocket(_)
             | Picker::NeoGeo(_) => {
                 choose_firmware(window, finished)?;
@@ -355,6 +362,7 @@ impl Settings {
             Picker::Ngcd(slot) => slot.key(),
             Picker::Pac(slot) => slot.key(),
             Picker::Supercharger => a2600::BIOS_KEY,
+            Picker::GameBoy(role) => role.id(),
             Picker::Pocket(role) => ngp::bios_key(role),
             Picker::NeoGeo(role) => neogeo::bios_key(role),
         };
@@ -367,6 +375,7 @@ impl Settings {
             Picker::Ngcd(slot) => slot.inspect(path).map(|_| ()),
             Picker::Pac(slot) => top_runtime::firmware::sega_pac_bios(path, slot.0).map(|_| ()),
             Picker::Supercharger => a2600::inspect_bios(path),
+            Picker::GameBoy(role) => gb::inspect_bios(role, path),
             Picker::Pocket(role) => ngp::inspect_bios(role, path),
             Picker::NeoGeo(role) => neogeo::inspect_bios(role, path),
         };
@@ -400,6 +409,7 @@ impl Settings {
             config.settings.bios = previous;
         } else if key == FOLDER
             || key == a2600::BIOS_KEY
+            || gb::bios_role(key).is_some()
             || ngp::bios_role(key).is_some()
             || neogeo::bios_role(key).is_some()
             || ngcd::Slot::from_key(key).is_some()
@@ -545,15 +555,29 @@ pub(crate) fn bios_row_belongs_to(system: top_ui::game_list::System, key: &str) 
         .iter()
         .any(|board| board.bios_filename() == Some(key)),
         System::GameGear => SmsBoard::GameGear3155378Ntsc.bios_filename() == Some(key),
-        System::Sc3000
-        | System::Sg1000
-        | System::GameBoy
-        | System::GameBoyColor
-        | System::All
-        | System::Unidentified => false,
+        System::Sc3000 | System::Sg1000 | System::All | System::Unidentified => false,
+        System::GameBoy => matches!(
+            gb::bios_role(key),
+            Some(
+                top_content::firmware::gb::Role::Dmg
+                    | top_content::firmware::gb::Role::Mgb
+                    | top_content::firmware::gb::Role::Dmg0
+                    | top_content::firmware::gb::Role::Sgb
+                    | top_content::firmware::gb::Role::Sgb2
+            )
+        ),
+        System::GameBoyColor => matches!(
+            gb::bios_role(key),
+            Some(
+                top_content::firmware::gb::Role::Cgb
+                    | top_content::firmware::gb::Role::Agb
+                    | top_content::firmware::gb::Role::Cgb0
+            )
+        ),
         System::NeoGeo => neogeo::bios_role(key).is_some(),
         System::NeoGeoCd => ngcd::Slot::from_key(key).is_some(),
         System::Atari2600 => key == a2600::BIOS_KEY,
+        System::Lynx => key == Slot::LynxBoot.key(),
         System::NeoGeoPocket => ngp::bios_role(key) == Some(top_content::firmware::ngp::Role::Ngp),
         System::NeoGeoPocketColor => {
             ngp::bios_role(key) == Some(top_content::firmware::ngp::Role::Ngpc)
@@ -603,6 +627,10 @@ pub(crate) fn slot_label(slot: Slot) -> (&'static str, &'static str) {
             "Needed to run Japanese Mega CD games.",
         ),
         Slot::Svp => ("SVP internal ROM", "Virtua Racing can run without it."),
+        Slot::LynxBoot => (
+            "Atari Lynx boot ROM",
+            "Required for stock Atari Lynx cartridges.",
+        ),
     }
 }
 
@@ -634,6 +662,7 @@ fn snapshot(config: &Config, default_folder: &Path) -> BiosPage {
     page.rows
         .extend(ngcd::Inventory::scan(directory).rows(config));
     page.rows.push(a2600::bios_row(config, directory));
+    page.rows.extend(gb::bios_rows(config, directory));
     page.rows.extend(ngp::bios_rows(config, directory));
     page.rows.extend(neogeo::bios_rows(config, directory));
     page

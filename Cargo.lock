@@ -3178,12 +3178,19 @@ dependencies = [
 [[package]]
 name = "top-apu"
 version = "0.1.0"
+dependencies = [
+ "top-bus",
+ "top-state",
+ "top-time",
+]
 
 [[package]]
 name = "top-arm"
 version = "0.1.0"
 dependencies = [
+ "top-bus",
  "top-state",
+ "top-time",
 ]
 
 [[package]]
@@ -3196,6 +3203,13 @@ dependencies = [
  "top-state",
  "top-time",
  "top-ym2413",
+]
+
+[[package]]
+name = "top-ay"
+version = "0.1.0"
+dependencies = [
+ "top-state",
 ]
 
 [[package]]
@@ -3227,6 +3241,7 @@ name = "top-cart"
 version = "0.1.0"
 dependencies = [
  "sha1",
+ "sha2 0.10.9",
  "top-bus",
  "top-cheats",
  "top-state",
@@ -3240,6 +3255,11 @@ version = "0.1.0"
 [[package]]
 name = "top-clio"
 version = "0.1.0"
+dependencies = [
+ "top-bus",
+ "top-state",
+ "top-time",
+]
 
 [[package]]
 name = "top-content"
@@ -3271,17 +3291,23 @@ dependencies = [
  "tempfile",
  "top-6502",
  "top-a2600",
+ "top-apu",
  "top-arm",
  "top-audio",
  "top-bus",
  "top-cart",
  "top-cheats",
+ "top-clio",
+ "top-gb-apu",
+ "top-gb-ppu",
  "top-io",
  "top-k2ge",
  "top-lspc",
  "top-m68000",
  "top-m92",
+ "top-madam",
  "top-md",
+ "top-mikey",
  "top-mmi-synth",
  "top-music",
  "top-neogeo",
@@ -3289,12 +3315,15 @@ dependencies = [
  "top-ngp",
  "top-opn2",
  "top-opnb",
+ "top-ppu",
  "top-psg",
  "top-riot",
  "top-sh7604",
+ "top-sm83",
  "top-sms",
  "top-sound-rig",
  "top-state",
+ "top-suzy",
  "top-svp",
  "top-tia",
  "top-time",
@@ -3314,14 +3343,27 @@ dependencies = [
 [[package]]
 name = "top-dspp"
 version = "0.1.0"
+dependencies = [
+ "top-bus",
+ "top-state",
+ "top-time",
+]
 
 [[package]]
 name = "top-gb-apu"
 version = "0.1.0"
+dependencies = [
+ "top-state",
+]
 
 [[package]]
 name = "top-gb-ppu"
 version = "0.1.0"
+dependencies = [
+ "top-bus",
+ "top-state",
+ "top-time",
+]
 
 [[package]]
 name = "top-gfx"
@@ -3448,6 +3490,11 @@ version = "0.1.0"
 [[package]]
 name = "top-madam"
 version = "0.1.0"
+dependencies = [
+ "top-bus",
+ "top-state",
+ "top-time",
+]
 
 [[package]]
 name = "top-md"
@@ -3460,6 +3507,9 @@ dependencies = [
 [[package]]
 name = "top-mikey"
 version = "0.1.0"
+dependencies = [
+ "top-state",
+]
 
 [[package]]
 name = "top-mmi-synth"
@@ -3483,6 +3533,7 @@ dependencies = [
  "sha2 0.10.9",
  "tempfile",
  "toml 0.9.12+spec-1.1.0",
+ "top-gb-apu",
  "top-ngp",
  "top-sound-rig",
 ]
@@ -3565,6 +3616,11 @@ dependencies = [
 [[package]]
 name = "top-ppu"
 version = "0.1.0"
+dependencies = [
+ "top-bus",
+ "top-state",
+ "top-time",
+]
 
 [[package]]
 name = "top-probe"
@@ -3654,6 +3710,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-sdsp"
+version = "0.1.0"
+
+[[package]]
 name = "top-session"
 version = "0.1.0"
 dependencies = [
@@ -3718,6 +3778,8 @@ name = "top-sound-rig"
 version = "0.1.0"
 dependencies = [
  "top-audio",
+ "top-gb-apu",
+ "top-mikey",
  "top-ngp",
  "top-opn2",
  "top-opnb",
@@ -3726,6 +3788,14 @@ dependencies = [
  "top-tia",
  "top-time",
 ]
+
+[[package]]
+name = "top-spc700"
+version = "0.1.0"
+
+[[package]]
+name = "top-sppu"
+version = "0.1.0"
 
 [[package]]
 name = "top-state"
@@ -3747,6 +3817,9 @@ dependencies = [
 [[package]]
 name = "top-suzy"
 version = "0.1.0"
+dependencies = [
+ "top-state",
+]
 
 [[package]]
 name = "top-svp"
@@ -3834,6 +3907,10 @@ dependencies = [
  "top-ym2413",
  "top-z80",
 ]
+
+[[package]]
+name = "top-w65c816"
+version = "0.1.0"
 
 [[package]]
 name = "top-ym2413"

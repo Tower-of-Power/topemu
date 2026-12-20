@@ -24,3 +24,11 @@ Decapping and dumping the internal 4-bit MCU program ROM of a `HuC-3` IC, or exh
 ## Current implementation choice
 
 Implement the 256-nibble MCU register file with mode `$D` semaphore commit (Pan Docs + mGBA), immediate ready after commit, minute-of-day scheduler advancement, deterministic IR transceiver in mode `$E`, and tone-trigger effect events on extended command `$6E`.
+
+## CART2 implementation findings
+
+The command table gives three live day nibbles, while the staging and legacy
+save layouts allow four. The core uses `$13–$16` as a four-nibble day field
+to preserve the full legacy day value and give all seven staging nibbles a
+live counterpart. The ready semaphore completes synchronously. An enabled
+event crossing produces a tone only when the tone generator is enabled.

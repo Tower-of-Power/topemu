@@ -671,7 +671,36 @@ pub(crate) struct SavedCabinet {
     pub name: String,
     pub variant: String,
     /// Ordered game paths for slots `0..slot_count` (`None` = empty slot).
+    #[serde(with = "optional_slot_paths")]
     pub slots: Vec<Option<String>>,
+}
+
+/// TOML has no `null` value, so encode empty cabinet slots as `""` and map
+/// empty strings back to `None` on load.
+mod optional_slot_paths {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub(super) fn serialize<S>(slots: &[Option<String>], serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let encoded: Vec<&str> = slots
+            .iter()
+            .map(|slot| slot.as_deref().unwrap_or(""))
+            .collect();
+        encoded.serialize(serializer)
+    }
+
+    pub(super) fn deserialize<'de, D>(deserializer: D) -> Result<Vec<Option<String>>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let raw = Vec::<String>::deserialize(deserializer)?;
+        Ok(raw
+            .into_iter()
+            .map(|slot| (!slot.is_empty()).then_some(slot))
+            .collect())
+    }
 }
 
 #[derive(Default, serde::Deserialize, serde::Serialize)]
@@ -915,7 +944,7 @@ pub(crate) fn scan_file(path: &Path) -> Option<ScanInfo> {
     let store = ZipStore::open(path).ok()?;
     let name = path.file_name()?.to_string_lossy();
     let collection = Collection::new(&name, &store);
-    let mut loader = Importer::new(cat);
+    let mut loader = Importer::new(cat).with_devices(ng_content::SUPPORTED_DEVICES);
     if let Some(inv) = inv {
         loader = loader.with_inventory(inv);
     }
@@ -979,7 +1008,7 @@ fn load_cartridge(
         )
     })?;
     let inv = inventory::builtin().ok();
-    let mut loader = Importer::new(cat);
+    let mut loader = Importer::new(cat).with_devices(ng_content::SUPPORTED_DEVICES);
     if let Some(inv) = inv {
         loader = loader.with_inventory(inv);
     }
@@ -1572,6 +1601,21 @@ mod tests {
         assert_eq!(loaded, vec![cab1]);
         let id2 = next_cabinet_id(&store_path, &loaded);
         assert_eq!(u128::from_be_bytes(id2.0), 3);
+        let cab_full = SavedCabinet {
+            id: id2.0,
+            name: "2-slot full".into(),
+            variant: "mv-2f".into(),
+            slots: vec![Some("/games/a.zip".into()), Some("/games/b.zip".into())],
+        };
+        let cab_empty = SavedCabinet {
+            id: next_cabinet_id(&store_path, &[loaded[0].clone(), cab_full.clone()]).0,
+            name: "4-slot empty".into(),
+            variant: "mv-4f".into(),
+            slots: vec![None, None, None, None],
+        };
+        let all = vec![loaded[0].clone(), cab_full, cab_empty];
+        save_cabinets(&store_path, &all).unwrap();
+        assert_eq!(load_cabinets(&store_path), all);
     }
 
     #[test]

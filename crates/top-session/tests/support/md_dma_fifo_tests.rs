@@ -559,7 +559,8 @@ fn entries_predating_tracking_shadow_as_unknown() {
                 match write.origin {
                     WriterOrigin::Unknown => saw_unknown = true,
                     WriterOrigin::Instruction { .. } => saw_instruction = true,
-                    WriterOrigin::Dma { .. } => {}
+                    WriterOrigin::Dma { .. } | WriterOrigin::DebugMutation | WriterOrigin::Echo => {
+                    }
                 }
             }
         }

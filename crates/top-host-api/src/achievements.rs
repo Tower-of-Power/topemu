@@ -13,6 +13,8 @@
 pub enum AchievementConsole {
     /// Sega Mega Drive / Genesis (`RC_CONSOLE_MEGA_DRIVE`).
     MegaDrive = 1,
+    /// Super Nintendo / Super Famicom (`RC_CONSOLE_SUPER_NINTENDO`).
+    Snes = 3,
     /// Sega CD / Mega-CD and 32X CD (`RC_CONSOLE_SEGA_CD`, `U-0084`).
     SegaCd = 9,
     /// Sega 32X (`RC_CONSOLE_SEGA_32X`).
@@ -74,6 +76,7 @@ mod tests {
     #[test]
     fn console_ids_match_rcheevos_v12_5_0() {
         assert_eq!(AchievementConsole::MegaDrive.console_id(), 1);
+        assert_eq!(AchievementConsole::Snes.console_id(), 3);
         assert_eq!(AchievementConsole::SegaCd.console_id(), 9);
         assert_eq!(AchievementConsole::Sega32x.console_id(), 10);
         assert_eq!(AchievementConsole::MasterSystem.console_id(), 11);

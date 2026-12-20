@@ -96,8 +96,13 @@ use top_host_api::{AchievementConsole, AchievementMemory};
 
 use crate::{
     A2600Session, GgPairSession, MldSession, NGP_ACHIEVEMENT_LEN, NativeSession, NgcdSession,
-    NgpSession, SmsSession,
+    NgpSession, SmsSession, SnesSession,
 };
+
+const SNES_WRAM_LEN: u32 = 0x2_0000;
+const SNES_SRAM_BASE: u32 = 0x2_0000;
+const SNES_SRAM_LEN: u32 = 0x8_0000;
+const SNES_END: u32 = 0xA_0000;
 
 const MD_WORK_RAM_LEN: u32 = 0x1_0000;
 const MD_SAVE_RAM_BASE: u32 = 0x1_0000;
@@ -253,6 +258,16 @@ fn read_ngcd_byte(program_ram: &[u8], address: u32) -> Option<u8> {
     let work =
         program_ram.get(NGCD_WORK_RAM_GUEST_BASE..NGCD_WORK_RAM_GUEST_BASE + NGCD_WORK_RAM_LEN)?;
     read_linear_slice(work, address, NGCD_WORK_RAM_LEN_U32)
+}
+
+fn read_snes_byte(wram: &[u8], sram: &[u8], address: u32) -> Option<u8> {
+    match address {
+        0..SNES_SRAM_BASE => read_linear_slice(wram, address, SNES_WRAM_LEN),
+        SNES_SRAM_BASE..SNES_END => {
+            read_linear_slice(sram, address - SNES_SRAM_BASE, SNES_SRAM_LEN)
+        }
+        _ => None,
+    }
 }
 
 fn sg_cart_ram(session: &SmsSession) -> (u16, &[u8]) {
@@ -425,6 +440,18 @@ impl AchievementMemory for NgpSession {
             return 0;
         }
         NgpSession::read_achievement_memory(self, address, &mut out[..count]).map_or(0, |()| count)
+    }
+}
+
+impl AchievementMemory for SnesSession {
+    fn achievement_console(&self) -> Option<AchievementConsole> {
+        Some(AchievementConsole::Snes)
+    }
+
+    fn read_achievement_memory(&self, address: u32, out: &mut [u8]) -> usize {
+        let wram = self.system.snes_memory(top_core::snes::Memory::Wram);
+        let sram = self.system.snes_sram();
+        read_with(address, out, |cur| read_snes_byte(wram, sram, cur))
     }
 }
 

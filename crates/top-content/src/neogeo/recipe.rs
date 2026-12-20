@@ -89,7 +89,9 @@ use super::prepared::{PreparedImage, Region};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::sync::OnceLock;
-use top_cart::neogeo::{CART_RAM_8K_BYTES, CartRamProfile, LinkProfile, is_linkable_ngh};
+use top_cart::neogeo::{
+    CART_RAM_8K_BYTES, CartRamProfile, FixBank, LinkProfile, ProtectionKind, is_linkable_ngh,
+};
 
 /// The four MAME software-list set names of the three linkable Neo Geo titles
 /// (S-NG-MVS quirk 21): Riding Hero (`ridhero`, `ridheroh`), League Bowling
@@ -432,6 +434,39 @@ impl Recipe {
         self.regions.iter().find(|plan| plan.region == region)
     }
 
+    /// The runtime protection device named by this recipe row.
+    #[must_use]
+    pub fn protection_kind(&self) -> ProtectionKind {
+        self.devices
+            .iter()
+            .find_map(|device| {
+                Some(match device.as_str() {
+                    "pro-ct0" => ProtectionKind::ProCt0,
+                    "kof98-overlay" => ProtectionKind::Kof98Overlay,
+                    "mslugx-serial" => ProtectionKind::MslugxSerial,
+                    "pvc" => ProtectionKind::Pvc,
+                    "sma-kof99" => ProtectionKind::SmaKof99,
+                    "sma-garou" => ProtectionKind::SmaGarou,
+                    "sma-garouh" => ProtectionKind::SmaGarouh,
+                    "sma-mslug3" => ProtectionKind::SmaMslug3,
+                    "sma-mslug3a" => ProtectionKind::SmaMslug3a,
+                    "sma-kof2000" => ProtectionKind::SmaKof2000,
+                    _ => return None,
+                })
+            })
+            .unwrap_or(ProtectionKind::None)
+    }
+
+    /// The fix-layer banking mode named by this recipe row's board token.
+    #[must_use]
+    pub fn fix_bank(&self) -> FixBank {
+        match self.board.as_str() {
+            "fix-bank-1" | "cmc-fix-1" => FixBank::PerLine,
+            "fix-bank-2" | "cmc-fix-2" => FixBank::PerTile,
+            _ => FixBank::None,
+        }
+    }
+
     /// The multi-play link profile implied by this recipe row (S-NG-MVS
     /// quirks 21 and 28).
     ///
@@ -771,6 +806,18 @@ impl Catalogue {
             chain.push(walker);
         }
         chain
+    }
+
+    /// The runtime protection device of `recipe`.
+    #[must_use]
+    pub fn protection_kind(&self, recipe: &Recipe) -> ProtectionKind {
+        recipe.protection_kind()
+    }
+
+    /// The fix-layer banking mode of `recipe`.
+    #[must_use]
+    pub fn fix_bank(&self, recipe: &Recipe) -> FixBank {
+        recipe.fix_bank()
     }
 
     /// The multi-play link profile of `recipe`, following `alias_of` and its
@@ -1410,7 +1457,7 @@ mod tests {
     }
 
     #[test]
-    fn the_shipped_catalogue_parses_and_holds_only_drafts() {
+    fn the_shipped_catalogue_parses_and_enforces_review_and_qual_invariants() {
         let catalogue = builtin().expect("the embedded recipes parse");
         assert!(catalogue.recipes().len() > 300);
         assert!(
@@ -1422,13 +1469,18 @@ mod tests {
         let kof98 = catalogue.resolve_name("kof98").unwrap();
         assert_eq!(kof98.recipe.id, "neogeo.kof98.r1");
         assert!(!kof98.recipe.regions.is_empty());
-        assert!(
-            catalogue
-                .recipes()
-                .iter()
-                .all(|r| r.qual_status == QualStatus::IdentifiedByCatalogue
-                    && r.qual_evidence_sha256.is_none())
-        );
+        for r in catalogue.recipes() {
+            match r.qual_status {
+                QualStatus::Supported => {
+                    assert_eq!(r.support, Support::Runnable);
+                    assert!(r.provenance.starts_with("reviewed:"));
+                    assert!(r.qual_evidence_sha256.is_some());
+                }
+                QualStatus::IdentifiedByCatalogue => {
+                    assert!(r.qual_evidence_sha256.is_none());
+                }
+            }
+        }
     }
 
     #[test]
@@ -1456,6 +1508,48 @@ mod tests {
 
         let bad_count = "R\tneogeo.s.r1\ts\t\t\tlisted-only\tstandard\t0\t\t\t\t\t\tdraft\tidentified-by-catalogue";
         assert!(Catalogue::parse(bad_count).is_err());
+    }
+
+    #[test]
+    fn protection_kind_selects_from_device_tokens() {
+        let catalogue = Catalogue::parse(&sample()).unwrap();
+        let mut recipe = catalogue.by_set("game").unwrap().clone();
+        assert_eq!(recipe.protection_kind(), ProtectionKind::None);
+
+        recipe.devices.push("link".to_owned());
+        assert_eq!(recipe.protection_kind(), ProtectionKind::None);
+
+        for (token, expected) in [
+            ("pro-ct0", ProtectionKind::ProCt0),
+            ("kof98-overlay", ProtectionKind::Kof98Overlay),
+            ("mslugx-serial", ProtectionKind::MslugxSerial),
+            ("pvc", ProtectionKind::Pvc),
+            ("sma-kof99", ProtectionKind::SmaKof99),
+            ("sma-garou", ProtectionKind::SmaGarou),
+            ("sma-garouh", ProtectionKind::SmaGarouh),
+            ("sma-mslug3", ProtectionKind::SmaMslug3),
+            ("sma-mslug3a", ProtectionKind::SmaMslug3a),
+            ("sma-kof2000", ProtectionKind::SmaKof2000),
+        ] {
+            recipe.devices = vec!["link".to_owned(), token.to_owned()];
+            assert_eq!(recipe.protection_kind(), expected, "{token}");
+        }
+    }
+
+    #[test]
+    fn fix_bank_selects_from_board_tokens() {
+        let catalogue = Catalogue::parse(&sample()).unwrap();
+        let mut recipe = catalogue.by_set("game").unwrap().clone();
+        for (token, expected) in [
+            ("fix-bank-1", FixBank::PerLine),
+            ("cmc-fix-1", FixBank::PerLine),
+            ("fix-bank-2", FixBank::PerTile),
+            ("cmc-fix-2", FixBank::PerTile),
+            ("standard", FixBank::None),
+        ] {
+            recipe.board = token.to_owned();
+            assert_eq!(recipe.fix_bank(), expected, "{token}");
+        }
     }
 
     #[test]

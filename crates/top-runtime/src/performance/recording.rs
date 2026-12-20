@@ -89,6 +89,33 @@ impl Sink {
         }
         self.shared.sending.fetch_sub(1, SeqCst);
     }
+    /// Advance a native SNES debugger interval and record its host emulation
+    /// time. A stopped partial field counts as forward work if its cut advanced.
+    ///
+    /// # Errors
+    /// Forwards the debugger's execution errors.
+    pub fn run_snes_debug(
+        &self,
+        session: &mut top_session::SnesDebugSession,
+        target: top_host_api::Time,
+    ) -> Result<Option<top_host_api::StopReason>, top_host_api::DebugError> {
+        if !self.active() {
+            return session.run_until(target);
+        }
+        let from = session.system().cut();
+        let start = Instant::now();
+        let stop = session.run_until(target)?;
+        if session.system().cut() != from {
+            self.push(Row::Frame(Frame {
+                host_ns: u64::try_from(self.shared.started.elapsed().as_nanos())
+                    .unwrap_or(u64::MAX),
+                emulation_ms: Some(start.elapsed().as_secs_f64() * 1000.0),
+                ..Frame::default()
+            }));
+        }
+        Ok(stop)
+    }
+
     #[must_use]
     pub fn active(&self) -> bool {
         self.shared.enabled.load(SeqCst) && self.shared.started.elapsed() < self.shared.limit
@@ -445,5 +472,67 @@ mod tests {
         assert!(!sink.active());
         sink.push(Row::Frame(Frame::default()));
         assert!(rx.try_recv().is_err());
+    }
+}
+
+#[cfg(test)]
+mod snes_tests {
+    use super::{Recorder, Row};
+    use core::num::NonZeroU64;
+    use top_core::{
+        System, Time,
+        snes::{Board, Snes, board::PowerOnPolicy, cart::Mapper},
+    };
+
+    #[test]
+    fn native_debug_execution_produces_a_standard_recording_frame() {
+        let folder = tempfile::tempdir().unwrap();
+        let recording = Recorder::start(
+            folder.path().join("snes.jsonl"),
+            || serde_json::json!({"system": "SNES"}),
+        )
+        .unwrap();
+        let mut image = vec![0xdb; 0x8000];
+        image[0x7ffc..0x7ffe].copy_from_slice(&0x8000u16.to_le_bytes());
+        let system = System::<Snes>::snes_boot(
+            Board::default(),
+            Mapper::LoRom {
+                lower_rom: false,
+                full_sram: false,
+            },
+            image.into_boxed_slice(),
+            0,
+            PowerOnPolicy::Zeroed,
+            NonZeroU64::MIN,
+        )
+        .unwrap();
+        let mut session = top_session::SnesDebugSession::new(system);
+        let target = Time::snes_master(2_000);
+        assert!(
+            recording
+                .sink
+                .run_snes_debug(&mut session, target)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            recording
+                .sink
+                .run_snes_debug(&mut session, target)
+                .unwrap()
+                .is_none()
+        );
+        assert!(!session.is_observing());
+
+        let path = recording.finish().unwrap();
+        let contents = std::fs::read_to_string(path).unwrap();
+        let rows: Vec<Row> = contents
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert!(
+            matches!(rows.as_slice(), [Row::Header { .. }, Row::Frame(frame), Row::End { .. }]
+            if frame.emulation_ms.is_some())
+        );
     }
 }

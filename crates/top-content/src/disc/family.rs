@@ -1,16 +1,18 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Neo Geo CD disc-family identification — the one post-import resolver shared by library scan, desktop launch, headless and libretro paths.
+//! Shared disc-family identification — the one post-import resolver shared by library scan, desktop launch, headless and libretro paths.
 //!
 //! # Used in
 //!
-//! Host disc import for Neo Geo CD and Sega CD family selection. The drive-side
-//! media contract is in `crates/top-core/src/ngcd/drive.rs`.
+//! Host disc import for Sega CD, Neo Geo CD, and 3DO family selection. The
+//! Neo Geo CD drive contract is in `crates/top-core/src/ngcd/drive.rs`; the
+//! 3DO Opera filesystem validator is in `crates/top-content/src/disc/operafs.rs`.
 //!
 //! # Overview
 //!
 //! A valid ISO 9660 volume and root `IPL.TXT` are the Neo Geo CD signal;
-//! `SEGADISCSYSTEM` marks a Sega CD disc. The resolver classifies media and
-//! does not execute either BIOS.
+//! `SEGADISCSYSTEM` marks a Sega CD disc; a validated version-1 Opera volume
+//! label and coherent root directory chain mark a 3DO disc (ADR-0026 / #674).
+//! The resolver classifies media and does not execute any console BIOS.
 //!
 //! # Behaviour and quirks
 //!
@@ -64,6 +66,7 @@
 //!    [ECMA-119](https://ecma-international.org/publications-and-standards/standards/ecma-119/)
 //!
 //! [U-0716]: archived source
+use super::operafs::{self, OperaProbe};
 use super::{DiscError, ErrorKind, ResidentDisc};
 use top_core::{
     Frame, SectorKind,
@@ -76,6 +79,172 @@ const ANCILLARY: [(&[u8], usize); 3] = [(b"ABS.TXT", 739), (b"BIB.TXT", 776), (b
 pub enum DiscFamily {
     Sega,
     NeoGeoCd,
+    Tdo,
+}
+
+impl DiscFamily {
+    /// Human-readable disc family label for host diagnostics and prompts.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Sega => "Mega CD",
+            Self::NeoGeoCd => "Neo Geo CD",
+            Self::Tdo => "3DO",
+        }
+    }
+}
+
+/// Canonical deterministic set of competing disc families.
+///
+/// Entries are always stored in canonical order:
+/// `[DiscFamily::Sega, DiscFamily::NeoGeoCd, DiscFamily::Tdo]`, without duplicates.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DiscCandidates {
+    items: [DiscFamily; 3],
+    len: u8,
+}
+
+impl DiscCandidates {
+    /// Construct a canonical candidate set from any slice of disc families.
+    ///
+    /// Canonicalizes order to `[Sega, NeoGeoCd, Tdo]` and removes duplicates.
+    ///
+    /// # Panics
+    /// Never panics: internal indexing is bounded by `i < families.len()`.
+    #[must_use]
+    pub const fn from_slice(families: &[DiscFamily]) -> Self {
+        let mut sega = false;
+        let mut ngcd = false;
+        let mut tdo = false;
+        let mut i = 0;
+        while i < families.len() {
+            match families[i] {
+                DiscFamily::Sega => sega = true,
+                DiscFamily::NeoGeoCd => ngcd = true,
+                DiscFamily::Tdo => tdo = true,
+            }
+            i += 1;
+        }
+        Self::from_flags(sega, ngcd, tdo)
+    }
+
+    /// Construct a canonical candidate set from two disc families.
+    ///
+    /// Duplicate families are deduplicated and ordered canonically
+    /// (`[Sega, NeoGeoCd, Tdo]`), matching [`Self::from_slice`].
+    #[must_use]
+    pub const fn pair(a: DiscFamily, b: DiscFamily) -> Self {
+        Self::from_flags(
+            matches!(a, DiscFamily::Sega) || matches!(b, DiscFamily::Sega),
+            matches!(a, DiscFamily::NeoGeoCd) || matches!(b, DiscFamily::NeoGeoCd),
+            matches!(a, DiscFamily::Tdo) || matches!(b, DiscFamily::Tdo),
+        )
+    }
+
+    /// Construct the canonical three-way candidate set `[Sega, NeoGeoCd, Tdo]`.
+    #[must_use]
+    pub const fn all() -> Self {
+        Self {
+            items: [DiscFamily::Sega, DiscFamily::NeoGeoCd, DiscFamily::Tdo],
+            len: 3,
+        }
+    }
+
+    #[must_use]
+    pub(crate) const fn from_flags(sega: bool, ngcd: bool, tdo: bool) -> Self {
+        match (sega, ngcd, tdo) {
+            (false, false, false) => Self {
+                items: [DiscFamily::Sega; 3],
+                len: 0,
+            },
+            (true, false, false) => Self {
+                items: [DiscFamily::Sega, DiscFamily::Sega, DiscFamily::Sega],
+                len: 1,
+            },
+            (false, true, false) => Self {
+                items: [DiscFamily::NeoGeoCd, DiscFamily::Sega, DiscFamily::Sega],
+                len: 1,
+            },
+            (false, false, true) => Self {
+                items: [DiscFamily::Tdo, DiscFamily::Sega, DiscFamily::Sega],
+                len: 1,
+            },
+            (true, true, false) => Self {
+                items: [DiscFamily::Sega, DiscFamily::NeoGeoCd, DiscFamily::Sega],
+                len: 2,
+            },
+            (true, false, true) => Self {
+                items: [DiscFamily::Sega, DiscFamily::Tdo, DiscFamily::Sega],
+                len: 2,
+            },
+            (false, true, true) => Self {
+                items: [DiscFamily::NeoGeoCd, DiscFamily::Tdo, DiscFamily::Sega],
+                len: 2,
+            },
+            (true, true, true) => Self {
+                items: [DiscFamily::Sega, DiscFamily::NeoGeoCd, DiscFamily::Tdo],
+                len: 3,
+            },
+        }
+    }
+
+    /// Active candidates in canonical order (`[Sega, NeoGeoCd, Tdo]`).
+    ///
+    /// # Panics
+    /// Never panics: internal slice bounds are invariant-bounded by `len <= 3`.
+    #[must_use]
+    pub fn as_slice(&self) -> &[DiscFamily] {
+        match self.len {
+            0 => &[],
+            1 => &self.items[..1],
+            2 => &self.items[..2],
+            _ => &self.items[..3],
+        }
+    }
+
+    /// Number of candidate families in this set (`0..=3`).
+    #[must_use]
+    pub const fn len(self) -> usize {
+        match self.len {
+            0 => 0,
+            1 => 1,
+            2 => 2,
+            _ => 3,
+        }
+    }
+
+    /// Returns `true` when this candidate set is empty.
+    #[must_use]
+    pub const fn is_empty(self) -> bool {
+        self.len == 0
+    }
+
+    /// Returns `true` when `family` is present in this candidate set.
+    ///
+    /// # Panics
+    /// Never panics: internal indexing is bounded by `i < self.len <= 3`.
+    #[must_use]
+    pub const fn contains(self, family: DiscFamily) -> bool {
+        let mut i = 0;
+        let count = self.len();
+        while i < count {
+            if matches!(
+                (self.items[i], family),
+                (DiscFamily::Sega, DiscFamily::Sega)
+                    | (DiscFamily::NeoGeoCd, DiscFamily::NeoGeoCd)
+                    | (DiscFamily::Tdo, DiscFamily::Tdo)
+            ) {
+                return true;
+            }
+            i += 1;
+        }
+        false
+    }
+
+    /// Iterate over candidate families in canonical order.
+    pub fn iter(&self) -> std::iter::Copied<std::slice::Iter<'_, DiscFamily>> {
+        self.as_slice().iter().copied()
+    }
 }
 
 /// Positive Sega hardware designation evidence from 32X CD system §9.
@@ -89,9 +258,9 @@ pub enum SegaDiscTargetHint {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DiscIdentification {
     Identified(DiscFamily),
-    /// Both Sega and Neo Geo CD signatures are present.
+    /// Two or three competing console disc-family signatures are present.
     Ambiguous {
-        candidates: [DiscFamily; 2],
+        candidates: DiscCandidates,
     },
     Unidentified,
     AudioOnly,
@@ -124,6 +293,7 @@ pub struct DiscEvidence {
     pub identification: DiscIdentification,
     pub diagnostics: Vec<IsoDiagnostic>,
     pub sega_target_hint: Option<SegaDiscTargetHint>,
+    pub opera: OperaProbe,
 }
 
 /// Probe only normalized data track 1 program sectors, relative to INDEX 01.
@@ -169,6 +339,7 @@ pub(super) fn no_data(identification: DiscIdentification) -> DiscEvidence {
         identification,
         diagnostics: Vec::new(),
         sega_target_hint: None,
+        opera: OperaProbe::default(),
     }
 }
 
@@ -214,18 +385,19 @@ pub(super) fn identify_blocks(
         }
         Err(ProbeError::Read(error)) => return Err(error),
     };
-    let identification = match (sega, ngcd) {
-        (true, true) => DiscIdentification::Ambiguous {
-            candidates: [DiscFamily::Sega, DiscFamily::NeoGeoCd],
-        },
-        (true, false) => DiscIdentification::Identified(DiscFamily::Sega),
-        (false, true) => DiscIdentification::Identified(DiscFamily::NeoGeoCd),
-        (false, false) => DiscIdentification::Unidentified,
+    let opera = operafs::probe_with_sector0(blocks, &sector, &mut read)?;
+    let tdo = opera.is_valid();
+    let candidates = DiscCandidates::from_flags(sega, ngcd, tdo);
+    let identification = match candidates.as_slice() {
+        [] => DiscIdentification::Unidentified,
+        [only] => DiscIdentification::Identified(*only),
+        _ => DiscIdentification::Ambiguous { candidates },
     };
     Ok(DiscEvidence {
         identification,
         diagnostics,
         sega_target_hint,
+        opera,
     })
 }
 

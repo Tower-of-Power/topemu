@@ -402,3 +402,715 @@
 //! 8. TopEmu cc65 toolchain and bootstrap documentation:
 //!    `docs/tools/CC65-LYNX.md`, `docs/tools/LYNX-ORACLE.md`, and
 //!    `testroms/lynx/README.md`.
+
+use alloc::{boxed::Box, vec::Vec};
+use core::fmt;
+
+use top_cart::lynx::{
+    Bank, BankKind, Eeprom, EepromChip, EepromOrg, Format, Resolved, SaveError, SaveWarning,
+    import_e2p, import_save_bytes,
+};
+use top_mikey::CartPins;
+use top_state::{MemBlock, MemClass, MemId, Pod};
+use top_suzy::CartAccess;
+
+pub(super) const CHUNK: [u8; 4] = *b"LXCT";
+pub(super) const VERSION: u16 = 2;
+pub(super) const CART_PATH: [u8; 4] = [4, 0, 0, 0];
+pub(super) const EEPROM_BUSY_POLLS: u8 = 100;
+
+/// Detached durable save payload for Lynx Microwire EEPROM (`.e2p`) and
+/// Bank-1 NVRAM / `LNX2` persistent RAM, paired with a writer confirmation token.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LynxDurableSnapshot {
+    pub generation: u64,
+    /// Raw `.e2p` bytes (contiguous LE `u16` words for `x16`, linear bytes for `x8`).
+    pub eeprom: Option<Box<[u8]>>,
+    /// Raw Bank-1 NVRAM / `LNX2` persistent RAM bytes concatenated in bank order `0..4`.
+    pub nvram: Option<Box<[u8]>>,
+}
+
+/// Error returned when importing durable save data into a mounted Lynx cartridge.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LynxSaveError {
+    NoEeprom,
+    NoNvram,
+    Format(SaveError),
+}
+
+impl fmt::Display for LynxSaveError {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoEeprom => out.write_str("Mounted Lynx cartridge has no serial EEPROM"),
+            Self::NoNvram => out.write_str("Mounted Lynx cartridge has no persistent RAM"),
+            Self::Format(error) => write!(out, "{error}"),
+        }
+    }
+}
+
+impl core::error::Error for LynxSaveError {}
+
+impl From<SaveError> for LynxSaveError {
+    fn from(error: SaveError) -> Self {
+        Self::Format(error)
+    }
+}
+
+pub(super) struct Cart {
+    payload: Box<[u8]>,
+    banks: [Bank; 4],
+    offsets: [usize; 4],
+    eeprom_kind: Eeprom,
+    nvram_blank_fill: u8,
+    bank_rams: [Option<MemBlock>; 4],
+    eeprom_mem: Option<MemBlock>,
+    pub(super) counter: Counter,
+    pub(super) eeprom: EepromState,
+    // Host-side confirmed-write bookkeeping (excluded from savestate `Pod`).
+    generation: u64,
+    confirmed: u64,
+    saved_eeprom: Box<[u8]>,
+    saved_nvram: Box<[u8]>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
+pub(super) struct Counter {
+    #[id(1)]
+    pub(super) block: u8,
+    #[id(2)]
+    pub(super) offset: u16,
+    #[id(3)]
+    pub(super) strobe: bool,
+    #[id(4)]
+    pub(super) audin: bool,
+}
+
+impl Counter {
+    pub(super) const COLD: Self = Self {
+        block: 0,
+        offset: 0,
+        strobe: false,
+        audin: false,
+    };
+
+    pub(super) fn valid(self, pins: CartPins) -> bool {
+        self.strobe == pins.strobe
+            && self.offset < 2048
+            && (!self.strobe || self.offset == 0)
+            && self.audin == pins.audin.unwrap_or(false)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
+#[repr(u8)]
+pub(super) enum EepromPhase {
+    Idle = 0,
+    Command = 1,
+    ReadData = 2,
+    WriteData = 3,
+    WaitCsLow = 4,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
+#[allow(clippy::struct_excessive_bools)] // Independent Microwire pin and write-protect latches.
+pub(super) struct EepromState {
+    #[id(1)]
+    pub(super) phase: EepromPhase,
+    #[id(2)]
+    pub(super) readonly: bool,
+    #[id(3)]
+    pub(super) output_high: bool,
+    #[id(4)]
+    pub(super) busy_polls: u8,
+    #[id(5)]
+    pub(super) bits_remaining: u8,
+    #[id(6)]
+    pub(super) shift_reg: u16,
+    #[id(7)]
+    pub(super) address: u16,
+    #[id(8)]
+    pub(super) prev_cs: bool,
+    #[id(9)]
+    pub(super) prev_clk: bool,
+}
+
+impl EepromState {
+    pub(super) const COLD: Self = Self {
+        phase: EepromPhase::Idle,
+        readonly: true,
+        output_high: true,
+        busy_polls: 0,
+        bits_remaining: 0,
+        shift_reg: 0,
+        address: 0,
+        prev_cs: false,
+        prev_clk: false,
+    };
+
+    pub(super) fn valid(self, kind: Eeprom, offset: u16) -> bool {
+        let Eeprom::Microwire(chip, org) = kind else {
+            return self == Self::COLD;
+        };
+        let max_cmd = 2 + chip.address_bits(org);
+        let data_bits: u8 = match org {
+            EepromOrg::X16 => 16,
+            EepromOrg::X8 => 8,
+        };
+        if self.busy_polls > EEPROM_BUSY_POLLS
+            || self.prev_cs != (offset & 0x80 != 0)
+            || self.prev_clk != (offset & 0x02 != 0)
+            || usize::from(self.address) >= chip.word_count(org)
+            || (self.busy_polls > 0 && self.output_high)
+        {
+            return false;
+        }
+        match self.phase {
+            EepromPhase::Idle => {
+                self.bits_remaining == 0
+                    && self.shift_reg == 0
+                    && (self.busy_polls > 0 || self.output_high)
+            }
+            EepromPhase::Command => {
+                self.prev_cs && (1..=max_cmd).contains(&self.bits_remaining) && self.busy_polls == 0
+            }
+            EepromPhase::ReadData | EepromPhase::WriteData => {
+                self.prev_cs
+                    && (1..=data_bits).contains(&self.bits_remaining)
+                    && self.busy_polls == 0
+            }
+            EepromPhase::WaitCsLow => self.prev_cs && self.bits_remaining == 0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
+pub(super) struct CartState {
+    #[id(1)]
+    pub(super) counter: Counter,
+    #[id(2)]
+    pub(super) eeprom: EepromState,
+}
+
+impl CartState {
+    pub(super) fn valid(self, pins: CartPins, eeprom: Eeprom) -> bool {
+        self.counter.valid(pins) && self.eeprom.valid(eeprom, self.counter.offset)
+    }
+}
+
+impl Cart {
+    pub(super) fn from_resolved(image: &Resolved<'_>) -> Self {
+        let profile = image.board();
+        let banks = profile.geometry.banks;
+        let nvram_blank_fill = image.nvram_blank_fill();
+        let bank_rams = core::array::from_fn(|index| {
+            let bank = banks[index];
+            let class = match bank.kind {
+                BankKind::Ram => MemClass::Volatile,
+                BankKind::PersistentRam => MemClass::Durable,
+                BankKind::Unused | BankKind::Rom => return None,
+            };
+            let mut mem = MemBlock::new(
+                MemId {
+                    path: CART_PATH,
+                    key: u16::try_from(index + 1).expect("bank key fits u16"),
+                },
+                class,
+                bank.capacity(),
+            );
+            assert!(mem.fill(0, bank.capacity(), nvram_blank_fill));
+            Some(mem)
+        });
+        let eeprom_mem = match profile.eeprom {
+            Eeprom::None => None,
+            Eeprom::Microwire(chip, _) => {
+                let len = chip.byte_len();
+                let mut mem = MemBlock::new(
+                    MemId {
+                        path: CART_PATH,
+                        key: 5,
+                    },
+                    MemClass::Durable,
+                    len,
+                );
+                assert!(mem.fill(0, len, 0xff));
+                Some(mem)
+            }
+        };
+        let mut cart = Self {
+            payload: if image.format() == Format::Bll {
+                Box::default()
+            } else {
+                image.payload().into()
+            },
+            banks,
+            offsets: image.rom_offsets(),
+            eeprom_kind: profile.eeprom,
+            nvram_blank_fill,
+            bank_rams,
+            eeprom_mem,
+            counter: Counter::COLD,
+            eeprom: EepromState::COLD,
+            generation: 0,
+            confirmed: 0,
+            saved_eeprom: Box::default(),
+            saved_nvram: Box::default(),
+        };
+        cart.saved_eeprom = cart.export_eeprom_raw();
+        cart.saved_nvram = cart.export_nvram_raw();
+        cart
+    }
+
+    pub(super) const fn state(&self) -> CartState {
+        CartState {
+            counter: self.counter,
+            eeprom: self.eeprom,
+        }
+    }
+
+    pub(super) fn load_state(&mut self, state: CartState) {
+        self.counter = state.counter;
+        self.eeprom = state.eeprom;
+        self.invalidate_writer();
+    }
+
+    pub(super) fn reset_power_on(&mut self) {
+        self.counter = Counter::COLD;
+        self.eeprom = EepromState::COLD;
+        for (bank, slot) in self.banks.iter().zip(self.bank_rams.iter_mut()) {
+            if bank.kind == BankKind::Ram
+                && let Some(mem) = slot
+            {
+                assert!(mem.fill(0, mem.len(), self.nvram_blank_fill));
+            }
+        }
+    }
+
+    pub(super) fn blocks(&self, mut f: impl FnMut(&MemBlock)) {
+        for ram in self.bank_rams.iter().flatten() {
+            f(ram);
+        }
+        if let Some(eeprom) = &self.eeprom_mem {
+            f(eeprom);
+        }
+    }
+
+    pub(super) fn blocks_mut(&mut self, mut f: impl FnMut(&mut MemBlock)) {
+        for ram in self.bank_rams.iter_mut().flatten() {
+            f(ram);
+        }
+        if let Some(eeprom) = &mut self.eeprom_mem {
+            f(eeprom);
+        }
+    }
+
+    /// Side-effect-free `AUDIN` (`IODAT.4`) output level driven by the cartridge.
+    /// Defaults high (`true`) when no EEPROM is fitted or the EEPROM is idle/ready.
+    #[must_use]
+    pub(super) const fn audin_out(&self) -> bool {
+        match self.eeprom_kind {
+            Eeprom::None => true,
+            Eeprom::Microwire(_, _) => self.eeprom.busy_polls == 0 && self.eeprom.output_high,
+        }
+    }
+
+    /// Live CPU read of `IODAT` (`$FD8B`) with `IODIR.4 == 0`: returns the
+    /// current `DO` level and decrements the 100-poll self-timed busy counter
+    /// (`U-2255`). Never call from `peek`.
+    pub(super) fn poll_audin(&mut self) -> bool {
+        let out = self.audin_out();
+        if self.eeprom_kind != Eeprom::None && self.eeprom.busy_polls > 0 {
+            self.eeprom.busy_polls -= 1;
+            if self.eeprom.busy_polls == 0 {
+                self.eeprom.output_high = true;
+            }
+        }
+        out
+    }
+
+    pub(super) fn pins(&mut self, pins: CartPins) {
+        if pins.strobe {
+            self.counter.offset = 0;
+            if !self.counter.strobe {
+                self.counter.block = (self.counter.block << 1) | u8::from(pins.serial_data);
+            }
+        }
+        self.counter.strobe = pins.strobe;
+        self.counter.audin = pins.audin.unwrap_or(false);
+        self.update_eeprom_pins();
+    }
+
+    fn select_bank(&self, port: u8) -> usize {
+        let primary = usize::from(port) * 2;
+        let alternate = primary + 1;
+        let alt_available = match self.banks[alternate].kind {
+            BankKind::Unused => false,
+            BankKind::Rom => self.offsets[alternate] < self.payload.len(),
+            BankKind::Ram | BankKind::PersistentRam => self.bank_rams[alternate].is_some(),
+        };
+        if self.counter.audin && alt_available {
+            alternate
+        } else {
+            primary
+        }
+    }
+
+    fn bank_address(&self, index: usize) -> usize {
+        let bank = self.banks[index];
+        let block = u16::from(self.counter.block) & (bank.blocks - 1);
+        let offset = self.counter.offset & (bank.page_size - 1);
+        usize::from(block) * usize::from(bank.page_size) + usize::from(offset)
+    }
+
+    pub(super) fn peek(&self, port: u8) -> u8 {
+        let index = self.select_bank(port);
+        match self.banks[index].kind {
+            BankKind::Unused => 0xff,
+            BankKind::Rom => {
+                let address = self.offsets[index] + self.bank_address(index);
+                self.payload.get(address).copied().unwrap_or(0xff)
+            }
+            BankKind::Ram | BankKind::PersistentRam => {
+                let address = self.bank_address(index);
+                self.bank_rams[index]
+                    .as_ref()
+                    .and_then(|mem| mem.bytes().get(address))
+                    .copied()
+                    .unwrap_or(0xff)
+            }
+        }
+    }
+
+    pub(super) fn access(&mut self, port: u8, access: CartAccess) -> u8 {
+        let data = match access {
+            CartAccess::Read => self.peek(port),
+            CartAccess::Write(byte) => {
+                let index = self.select_bank(port);
+                let kind = self.banks[index].kind;
+                if matches!(kind, BankKind::Ram | BankKind::PersistentRam) {
+                    let address = self.bank_address(index);
+                    if let Some(mem) = &mut self.bank_rams[index] {
+                        assert!(mem.set(address, byte));
+                    }
+                    if kind == BankKind::PersistentRam {
+                        self.mark_dirty();
+                    }
+                }
+                0xff
+            }
+        };
+        if !self.counter.strobe {
+            self.counter.offset = (self.counter.offset + 1) & 2047;
+            self.update_eeprom_pins();
+        }
+        data
+    }
+
+    fn update_eeprom_pins(&mut self) {
+        let Eeprom::Microwire(chip, org) = self.eeprom_kind else {
+            return;
+        };
+        let cs = self.counter.offset & 0x80 != 0;
+        let clk = self.counter.offset & 0x02 != 0;
+        if !cs {
+            self.eeprom.phase = EepromPhase::Idle;
+            self.eeprom.bits_remaining = 0;
+            self.eeprom.shift_reg = 0;
+            if self.eeprom.busy_polls == 0 {
+                self.eeprom.output_high = true;
+            }
+            self.eeprom.prev_cs = false;
+            self.eeprom.prev_clk = clk;
+            return;
+        }
+        let rising_clk = !self.eeprom.prev_clk && clk;
+        self.eeprom.prev_cs = true;
+        self.eeprom.prev_clk = clk;
+        if rising_clk {
+            self.clock_eeprom(chip, org);
+        }
+    }
+
+    fn clock_eeprom(&mut self, chip: EepromChip, org: EepromOrg) {
+        let di = self.counter.audin;
+        let addr_bits = chip.address_bits(org);
+        let data_bits: u8 = match org {
+            EepromOrg::X16 => 16,
+            EepromOrg::X8 => 8,
+        };
+        match self.eeprom.phase {
+            EepromPhase::Idle => {
+                if self.eeprom.busy_polls == 0 && di {
+                    self.eeprom.phase = EepromPhase::Command;
+                    self.eeprom.shift_reg = 0;
+                    self.eeprom.bits_remaining = 2 + addr_bits;
+                    self.eeprom.output_high = true;
+                }
+            }
+            EepromPhase::Command => {
+                self.eeprom.shift_reg = (self.eeprom.shift_reg << 1) | u16::from(di);
+                self.eeprom.bits_remaining -= 1;
+                if self.eeprom.bits_remaining == 0 {
+                    self.execute_eeprom_command(addr_bits, data_bits, org);
+                }
+            }
+            EepromPhase::ReadData => {
+                let msb_mask: u16 = match org {
+                    EepromOrg::X16 => 0x8000,
+                    EepromOrg::X8 => 0x0080,
+                };
+                self.eeprom.output_high = self.eeprom.shift_reg & msb_mask != 0;
+                self.eeprom.shift_reg = match org {
+                    EepromOrg::X16 => self.eeprom.shift_reg << 1,
+                    EepromOrg::X8 => (self.eeprom.shift_reg << 1) & 0x00ff,
+                };
+                self.eeprom.bits_remaining -= 1;
+                if self.eeprom.bits_remaining == 0 {
+                    self.eeprom.phase = EepromPhase::WaitCsLow;
+                }
+            }
+            EepromPhase::WriteData => {
+                self.eeprom.shift_reg = (self.eeprom.shift_reg << 1) | u16::from(di);
+                self.eeprom.bits_remaining -= 1;
+                if self.eeprom.bits_remaining == 0 {
+                    if self.eeprom.readonly {
+                        self.eeprom.output_high = true;
+                    } else {
+                        let value = match org {
+                            EepromOrg::X16 => self.eeprom.shift_reg,
+                            EepromOrg::X8 => self.eeprom.shift_reg & 0x00ff,
+                        };
+                        self.write_eeprom_cell(org, self.eeprom.address, value);
+                        self.eeprom.busy_polls = EEPROM_BUSY_POLLS;
+                        self.eeprom.output_high = false;
+                    }
+                    self.eeprom.shift_reg = 0;
+                    self.eeprom.phase = EepromPhase::WaitCsLow;
+                }
+            }
+            EepromPhase::WaitCsLow => {
+                if self.eeprom.busy_polls == 0 {
+                    self.eeprom.output_high = true;
+                }
+            }
+        }
+    }
+
+    fn execute_eeprom_command(&mut self, addr_bits: u8, data_bits: u8, org: EepromOrg) {
+        let cmd = self.eeprom.shift_reg;
+        let opcode = (cmd >> addr_bits) & 0x03;
+        let addr_mask = (1u16 << addr_bits) - 1;
+        let addr = cmd & addr_mask;
+        self.eeprom.address = addr;
+        match opcode {
+            0b10 => {
+                // READ: drive dummy 0 bit on the A0 rising CLK edge.
+                self.eeprom.shift_reg = self.read_eeprom_cell(org, addr);
+                self.eeprom.bits_remaining = data_bits;
+                self.eeprom.output_high = false;
+                self.eeprom.phase = EepromPhase::ReadData;
+            }
+            0b01 => {
+                // WRITE: receive 16- or 8-bit word MSB-first on DI.
+                self.eeprom.shift_reg = 0;
+                self.eeprom.bits_remaining = data_bits;
+                self.eeprom.output_high = true;
+                self.eeprom.phase = EepromPhase::WriteData;
+            }
+            0b11 => {
+                // ERASE: fill cell with $FFFF/$FF if write-enabled.
+                if self.eeprom.readonly {
+                    self.eeprom.output_high = true;
+                } else {
+                    let blank = match org {
+                        EepromOrg::X16 => 0xffff,
+                        EepromOrg::X8 => 0x00ff,
+                    };
+                    self.write_eeprom_cell(org, addr, blank);
+                    self.eeprom.busy_polls = EEPROM_BUSY_POLLS;
+                    self.eeprom.output_high = false;
+                }
+                self.eeprom.shift_reg = 0;
+                self.eeprom.phase = EepromPhase::WaitCsLow;
+            }
+            _ => {
+                // 0b00: EWEN (11), EWDS (00); ERAL (10) / WRAL (01) no-op per U-2254.
+                let sub = (addr >> (addr_bits - 2)) & 0x03;
+                match sub {
+                    0b11 => self.eeprom.readonly = false,
+                    0b00 => self.eeprom.readonly = true,
+                    _ => {}
+                }
+                self.eeprom.shift_reg = 0;
+                self.eeprom.output_high = true;
+                self.eeprom.phase = EepromPhase::WaitCsLow;
+            }
+        }
+    }
+
+    fn read_eeprom_cell(&self, org: EepromOrg, addr: u16) -> u16 {
+        let Some(mem) = &self.eeprom_mem else {
+            return 0xffff;
+        };
+        let bytes = mem.bytes();
+        match org {
+            EepromOrg::X16 => {
+                let offset = usize::from(addr) * 2;
+                u16::from_le_bytes([bytes[offset], bytes[offset + 1]])
+            }
+            EepromOrg::X8 => u16::from(bytes[usize::from(addr)]),
+        }
+    }
+
+    fn write_eeprom_cell(&mut self, org: EepromOrg, addr: u16, value: u16) {
+        if let Some(mem) = &mut self.eeprom_mem {
+            match org {
+                EepromOrg::X16 => {
+                    let offset = usize::from(addr) * 2;
+                    let [lo, hi] = value.to_le_bytes();
+                    assert!(mem.set(offset, lo));
+                    assert!(mem.set(offset + 1, hi));
+                }
+                EepromOrg::X8 => {
+                    assert!(mem.set(usize::from(addr), value.to_le_bytes()[0]));
+                }
+            }
+            self.mark_dirty();
+        }
+    }
+
+    #[must_use]
+    pub(super) const fn battery_dirty(&self) -> bool {
+        self.generation != self.confirmed
+    }
+
+    #[must_use]
+    pub(super) const fn dirty_generation(&self) -> Option<u64> {
+        if self.battery_dirty() {
+            Some(self.generation)
+        } else {
+            None
+        }
+    }
+
+    #[must_use]
+    pub(super) fn eeprom_bytes(&self) -> Option<&[u8]> {
+        self.eeprom_mem.as_ref().map(MemBlock::bytes)
+    }
+
+    #[must_use]
+    pub(super) fn nvram_len(&self) -> usize {
+        self.banks
+            .iter()
+            .zip(self.bank_rams.iter())
+            .filter_map(|(bank, mem)| {
+                (bank.kind == BankKind::PersistentRam).then_some(mem.as_ref()?.len())
+            })
+            .sum()
+    }
+
+    fn export_eeprom_raw(&self) -> Box<[u8]> {
+        self.eeprom_mem
+            .as_ref()
+            .map_or_else(Box::default, |mem| Box::from(mem.bytes()))
+    }
+
+    fn export_nvram_raw(&self) -> Box<[u8]> {
+        let len = self.nvram_len();
+        if len == 0 {
+            return Box::default();
+        }
+        let mut out = Vec::with_capacity(len);
+        for (bank, slot) in self.banks.iter().zip(self.bank_rams.iter()) {
+            if bank.kind == BankKind::PersistentRam
+                && let Some(mem) = slot
+            {
+                out.extend_from_slice(mem.bytes());
+            }
+        }
+        out.into_boxed_slice()
+    }
+
+    #[must_use]
+    pub(super) fn durable_snapshot(&self) -> Option<LynxDurableSnapshot> {
+        let generation = self.dirty_generation()?;
+        let eeprom = self.eeprom_mem.as_ref().map(|mem| Box::from(mem.bytes()));
+        let nvram = (self.nvram_len() > 0).then(|| self.export_nvram_raw());
+        Some(LynxDurableSnapshot {
+            generation,
+            eeprom,
+            nvram,
+        })
+    }
+
+    pub(super) fn confirm_saved(&mut self, generation: u64) -> bool {
+        if self.dirty_generation() == Some(generation) {
+            self.saved_eeprom = self.export_eeprom_raw();
+            self.saved_nvram = self.export_nvram_raw();
+            self.confirmed = self.generation;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(super) fn import_eeprom(
+        &mut self,
+        data: Option<&[u8]>,
+    ) -> Result<Option<SaveWarning>, LynxSaveError> {
+        let Eeprom::Microwire(chip, org) = self.eeprom_kind else {
+            return Err(LynxSaveError::NoEeprom);
+        };
+        let imported = import_e2p(chip, org, data)?;
+        if let Some(mem) = &mut self.eeprom_mem {
+            assert!(mem.write(0, &imported.bytes));
+        }
+        self.saved_eeprom = imported.bytes.into_boxed_slice();
+        self.invalidate_writer();
+        Ok(imported.warning)
+    }
+
+    pub(super) fn import_nvram(
+        &mut self,
+        data: Option<&[u8]>,
+    ) -> Result<Option<SaveWarning>, LynxSaveError> {
+        let expected = self.nvram_len();
+        if expected == 0 {
+            return Err(LynxSaveError::NoNvram);
+        }
+        let imported = import_save_bytes(data, expected, self.nvram_blank_fill)?;
+        let mut offset = 0;
+        for (bank, slot) in self.banks.iter().zip(self.bank_rams.iter_mut()) {
+            if bank.kind == BankKind::PersistentRam
+                && let Some(mem) = slot
+            {
+                let len = mem.len();
+                assert!(mem.write(0, &imported.bytes[offset..offset + len]));
+                offset += len;
+            }
+        }
+        self.saved_nvram = imported.bytes.into_boxed_slice();
+        self.invalidate_writer();
+        Ok(imported.warning)
+    }
+
+    fn mark_dirty(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+    }
+
+    fn invalidate_writer(&mut self) {
+        self.mark_dirty();
+        let same_eeprom = self
+            .eeprom_mem
+            .as_ref()
+            .is_none_or(|mem| self.saved_eeprom.as_ref() == mem.bytes());
+        let same_nvram =
+            self.nvram_len() == 0 || self.saved_nvram.as_ref() == self.export_nvram_raw().as_ref();
+        if same_eeprom && same_nvram {
+            self.confirmed = self.generation;
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "cart_tests.rs"]
+mod tests;

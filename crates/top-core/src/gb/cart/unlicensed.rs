@@ -170,3 +170,303 @@
 //! 4. Jeffrey Pfau and contributors, [mGBA at `568c431e0d`](https://github.com/mgba-emu/mgba/tree/568c431e0dbd32c1a1ef24230a423d6414178195),
 //!    `src/gb/mbc.c:109-242,438-510`, `src/gb/mbc/mbc.c:564-576`, `src/gb/mbc/unlicensed.c:1-601`.
 //! 5. MAME 0.289 software lists (`gameboy.xml`, `gbcolor.xml`, CC0-1.0), unlicensed board entries.
+
+use top_state::Pod;
+
+use super::{MapperKind as M, mbc5};
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Pod)]
+pub(super) struct Registers {
+    #[id(1)]
+    bank: u8,
+    #[id(2)]
+    base: u8,
+    #[id(3)]
+    mask: u8,
+    #[id(4)]
+    locked: bool,
+    #[id(5)]
+    logo_stage: u8,
+    #[id(6)]
+    logo_reads: u8,
+    #[id(7)]
+    data_mode: u8,
+    #[id(8)]
+    bank_mode: u8,
+    #[id(9)]
+    split: Option<[u16; 2]>,
+    #[id(10)]
+    xor: [u8; 4],
+    #[id(11)]
+    rumble_enabled: bool,
+    #[id(12)]
+    swapped: bool,
+}
+
+impl Registers {
+    pub fn cold(mapper: M) -> Self {
+        Self {
+            bank: u8::from(matches!(
+                mapper,
+                M::SachenMmc1 | M::SachenMmc2 | M::NtOld1 | M::NtOld2 | M::Sintax
+            )),
+            logo_stage: match mapper {
+                M::SachenMmc1 => 1,
+                M::SachenMmc2 => 2,
+                _ => 0,
+            },
+            data_mode: if mapper == M::Hitek { 7 } else { 0 },
+            bank_mode: match mapper {
+                M::Hitek => 7,
+                M::Sintax => 15,
+                _ => 0,
+            },
+            ..Self::default()
+        }
+    }
+
+    pub fn valid(self, mapper: M) -> bool {
+        let cold = Self::cold(mapper);
+        match mapper {
+            M::WisdomTree => {
+                self == Self {
+                    bank: self.bank,
+                    ..cold
+                }
+            }
+            M::M161 => {
+                self.bank < 8
+                    && (self.locked || self.bank == 0)
+                    && self
+                        == Self {
+                            bank: self.bank,
+                            locked: self.locked,
+                            ..cold
+                        }
+            }
+            M::SachenMmc1 | M::SachenMmc2 => self.valid_sachen(cold),
+            M::Bbd | M::Hitek => {
+                self.bank_mode < 8
+                    && self.data_mode < 8
+                    && self
+                        == Self {
+                            data_mode: self.data_mode,
+                            bank_mode: self.bank_mode,
+                            ..cold
+                        }
+            }
+            M::NtOld1 | M::NtOld2 => {
+                self.base < 128
+                    && self.base & 1 == 0
+                    && self.bank != 0
+                    && (mapper == M::NtOld2 || (self.bank < 32 && !self.rumble_enabled))
+                    && self
+                        == Self {
+                            bank: self.bank,
+                            base: self.base,
+                            swapped: self.swapped,
+                            rumble_enabled: self.rumble_enabled,
+                            ..cold
+                        }
+            }
+            M::NtNew => {
+                self.split
+                    .is_none_or(|banks| banks.iter().all(|&b| (2..1024).contains(&b)))
+                    && self
+                        == Self {
+                            split: self.split,
+                            ..cold
+                        }
+            }
+            M::Sintax => {
+                self.bank_mode < 16
+                    && self
+                        == Self {
+                            bank: self.bank,
+                            bank_mode: self.bank_mode,
+                            xor: self.xor,
+                            ..cold
+                        }
+            }
+            _ => self == cold,
+        }
+    }
+
+    fn valid_sachen(self, cold: Self) -> bool {
+        self.bank != 0
+            && self.logo_stage <= cold.logo_stage
+            && self.logo_reads < 49
+            && (self.logo_stage != 0 || self.logo_reads == 0)
+            && self
+                == Self {
+                    bank: self.bank,
+                    base: self.base,
+                    mask: self.mask,
+                    logo_stage: self.logo_stage,
+                    logo_reads: self.logo_reads,
+                    ..cold
+                }
+    }
+
+    pub fn observe(&mut self, addr: u16, read: bool) {
+        if self.logo_stage == 2 && addr >= 0xc000 {
+            self.logo_stage = 1;
+            self.logo_reads = 0;
+        } else if self.logo_stage != 0 && read && addr & 0x8700 == 0x0100 {
+            self.logo_reads += 1;
+            if self.logo_reads == 49 {
+                self.logo_stage -= 1;
+                self.logo_reads = 0;
+            }
+        }
+    }
+
+    pub fn rom_bank(self, mapper: M, upper: bool, mbc5: mbc5::Registers) -> u16 {
+        match mapper {
+            M::WisdomTree | M::M161 => u16::from(self.bank) * 2 + u16::from(upper),
+            M::SachenMmc1 | M::SachenMmc2 => {
+                let base = self.base & self.mask;
+                u16::from(if upper {
+                    base | (self.bank & !self.mask)
+                } else {
+                    base
+                })
+            }
+            M::NtOld1 | M::NtOld2 => {
+                u16::from(self.base) + if upper { u16::from(self.bank) } else { 0 }
+            }
+            _ if upper => mbc5.rom_bank,
+            _ => 0,
+        }
+    }
+
+    pub fn rom_offset(self, mapper: M, addr: u16, bank: usize, rom_banks: usize) -> usize {
+        if let Some(banks) = self.split.filter(|_| addr >= 0x4000) {
+            let bank = usize::from(banks[usize::from(addr >= 0x6000)]) & (rom_banks * 2 - 1);
+            return bank * 0x2000 + usize::from(addr & 0x1fff);
+        }
+        let offset = if matches!(mapper, M::SachenMmc1 | M::SachenMmc2) && addr & 0xff00 == 0x0100 {
+            let addr = if self.logo_stage != 0 {
+                addr | 0x80
+            } else {
+                addr
+            };
+            (addr & !0x53)
+                | ((addr >> 6) & 1)
+                | ((addr >> 3) & 2)
+                | ((addr << 3) & 0x10)
+                | ((addr << 6) & 0x40)
+        } else {
+            addr & 0x3fff
+        };
+        bank * 0x4000 + usize::from(offset)
+    }
+
+    pub fn read(self, mapper: M, addr: u16, value: u8) -> u8 {
+        if mapper == M::Sintax && addr >= 0x4000 {
+            value ^ self.xor[usize::from(self.bank & 3)]
+        } else {
+            // U-2063: BBD/Hitek data permutations are absent from the implementation spec.
+            value
+        }
+    }
+
+    pub fn write(&mut self, mbc5: &mut mbc5::Registers, mapper: M, addr: u16, value: u8) {
+        if addr > 0x7fff {
+            return;
+        }
+        match mapper {
+            M::WisdomTree => self.bank = addr.to_le_bytes()[0],
+            M::M161 if !self.locked => {
+                self.bank = value & 7;
+                self.locked = true;
+            }
+            M::SachenMmc1 | M::SachenMmc2 => match addr {
+                0..=0x1fff if self.bank & 0x30 == 0x30 => self.base = value,
+                0x2000..=0x3fff => self.bank = value.max(1),
+                0x4000..=0x5fff if self.bank & 0x30 == 0x30 => self.mask = value,
+                _ => {}
+            },
+            M::LiCheng if !(0x2101..0x3000).contains(&addr) => mbc5.write(addr, value, false),
+            M::Bbd | M::Hitek => self.write_bbd(mbc5, mapper, addr, value),
+            M::NtOld1 | M::NtOld2 => self.write_nt_old(mbc5, mapper, addr, value),
+            M::NtNew => self.write_nt_new(mbc5, addr, value),
+            M::Sintax => self.write_sintax(mbc5, addr, value),
+            _ => {}
+        }
+    }
+
+    fn write_bbd(&mut self, mbc5: &mut mbc5::Registers, mapper: M, addr: u16, value: u8) {
+        match addr & 0xf0ff {
+            0x0300 if mapper == M::Hitek => {}
+            0x2001 => self.data_mode = value & 7,
+            0x2080 => self.bank_mode = value & 7,
+            0x2000 => mbc5.write(0x2000, value, false), // U-2063: missing bank permutations.
+            _ => mbc5.write(addr, value, false),
+        }
+    }
+
+    fn write_nt_old(&mut self, mbc5: &mut mbc5::Registers, mapper: M, addr: u16, value: u8) {
+        match addr {
+            0..=0x1fff => mbc5.ram_enable = value & 15 == 10,
+            0x2000..=0x3fff => {
+                self.bank = (value & if mapper == M::NtOld1 { 31 } else { 255 }).max(1);
+            }
+            0x5000..=0x5003 => match addr & 3 {
+                1 => {
+                    self.base = (value & 63) * 2;
+                    self.rumble_enabled = mapper == M::NtOld2 && value & 0x80 != 0;
+                    if !self.rumble_enabled {
+                        mbc5.set_rumble(false);
+                    }
+                }
+                // U-2063: register 2 decoding and swapped bank permutation are unspecified.
+                3 => self.swapped = value & 16 != 0,
+                _ => {}
+            },
+            0x4000..=0x5fff if mapper == M::NtOld2 => {
+                let bit = if self.swapped { 8 } else { 2 };
+                mbc5.set_rumble(self.rumble_enabled && value & bit != 0);
+            }
+            _ => {}
+        }
+    }
+
+    fn write_nt_new(&mut self, mbc5: &mut mbc5::Registers, addr: u16, value: u8) {
+        match addr {
+            0x1400..=0x14ff => {
+                let bank = (mbc5.rom_bank * 2).max(2);
+                let _ = self.split.get_or_insert([bank, bank + 1]);
+            }
+            0x2000..=0x27ff if self.split.is_some() => {
+                if let Some(banks) = &mut self.split {
+                    banks[usize::from(addr >= 0x2400)] = u16::from(value.max(2));
+                }
+            }
+            0x2800..=0x3fff if self.split.is_some() => {}
+            _ => mbc5.write(addr, value, false),
+        }
+    }
+
+    fn write_sintax(&mut self, mbc5: &mut mbc5::Registers, addr: u16, value: u8) {
+        match addr {
+            0x5000..=0x5fff if addr & 0xf0f0 == 0x5010 => {
+                self.bank_mode = value & 15;
+                mbc5.write(0x2000, self.bank, false); // U-2063: only identity is specified.
+            }
+            0x7000..=0x7fff => {
+                if let Some(key) = self
+                    .xor
+                    .get_mut(usize::from((addr >> 4) & 15).wrapping_sub(2))
+                {
+                    *key = value;
+                }
+            }
+            0x2000..=0x2fff => {
+                self.bank = value;
+                mbc5.write(addr, value, false);
+            }
+            _ => mbc5.write(addr, value, false),
+        }
+    }
+}

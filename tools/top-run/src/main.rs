@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 mod a2600;
+mod gb;
 mod gdb;
 #[cfg(feature = "serial-measurement")]
 mod measurement;
@@ -9,9 +10,9 @@ mod ngcd;
 mod ngcd_qualify;
 mod x32cd;
 
-use std::{env, ffi::OsString, fs, num::NonZeroU64, path::PathBuf, process::ExitCode};
+use std::{env, ffi::OsString, fs, io, num::NonZeroU64, path::PathBuf, process::ExitCode};
 
-use top_content::{CartridgeKind, Source};
+use top_content::{CartridgeKind, Family, FamilyChoice, Source, identify_family};
 use top_core::av::{
     AudioSink, FieldWriter, PcmBatch, PixelCode, SourceLine, SourceSpan, audio_digest,
 };
@@ -112,11 +113,36 @@ fn read(path: &std::path::Path) -> Result<Vec<u8>, String> {
     fs::read(path).map_err(|err| format!("{}: {err}", path.display()))
 }
 
-fn read_image(path: &std::path::Path, kind: CartridgeKind) -> Result<Vec<u8>, String> {
-    Source::file(path)
-        .read(kind)
-        .map(|(bytes, _)| bytes)
-        .map_err(|error| format!("{}: {error}", path.display()))
+fn read_image(path: &std::path::Path, kind: CartridgeKind) -> io::Result<Vec<u8>> {
+    let source = Source::file(path);
+    let (bytes, selected) = match source.read(kind) {
+        Ok(content) => content,
+        Err(error) => {
+            if error
+                .get_ref()
+                .is_some_and(|inner| inner.is::<top_content::ArchiveError>())
+                && let Ok((_, _, resolution)) = source.read_family(FamilyChoice::Auto, None)
+                && resolution.family == Family::Lynx
+            {
+                return Err(unsupported_lynx());
+            }
+            return Err(error);
+        }
+    };
+    if identify_family(Some(selected.game_path()), &bytes, bytes.len() as u64, None)
+        .and_then(|candidates| candidates.resolve(FamilyChoice::Auto))
+        .is_ok_and(|resolution| resolution.family == Family::Lynx)
+    {
+        return Err(unsupported_lynx());
+    }
+    Ok(bytes)
+}
+
+fn unsupported_lynx() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::Unsupported,
+        top_session::UnsupportedCartridgeFamily(Family::Lynx.label()),
+    )
 }
 
 fn firmware(slot: Slot, path: &std::path::Path) -> Result<Vec<u8>, String> {
@@ -231,7 +257,8 @@ fn load_cartridge(opts: &Options) -> Result<System<Md>, String> {
         return System::load_xband(board, modem, game, tmss, machine, NonZeroU64::MIN)
             .map_err(cartridge_load_error);
     }
-    let image = read_image(&opts.image, CartridgeKind::MegaDrive)?;
+    let image = read_image(&opts.image, CartridgeKind::MegaDrive)
+        .map_err(|error| format!("{}: {error}", opts.image.display()))?;
     let irom = if let Some(path) = &opts.irom {
         let ticks_per_ms = if opts.pal { 159_610 } else { 161_079 };
         machine.cartridge_board = Some(cartridge::Board {
@@ -489,6 +516,9 @@ fn dispatch(args: impl Iterator<Item = OsString>) -> Result<(), String> {
     if args.next_if(|arg| arg == "--32xcd").is_some() {
         return x32cd::dispatch(args).map_err(|error| error.to_string());
     }
+    if args.next_if(|arg| arg == "--gb").is_some() {
+        return gb::dispatch(args);
+    }
     if args.next_if(|arg| arg == "--a2600").is_some() {
         return a2600::dispatch(args);
     }
@@ -538,7 +568,8 @@ fn dispatch(args: impl Iterator<Item = OsString>) -> Result<(), String> {
         return Err(USAGE.into());
     }
     run_serial(
-        &read_image(&path, CartridgeKind::S32x)?,
+        &read_image(&path, CartridgeKind::S32x)
+            .map_err(|error| format!("{}: {error}", path.display()))?,
         ticks,
         pal,
         fixture,
@@ -550,12 +581,13 @@ fn dispatch(args: impl Iterator<Item = OsString>) -> Result<(), String> {
 fn main() -> ExitCode {
     if env::args_os().nth(1).is_some_and(|arg| arg == "--help") {
         println!(
-            "{USAGE}\n       {}\n       {}\n       {}\n       {}\n       {}",
+            "{USAGE}\n       {}\n       {}\n       {}\n       {}\n       {}\n       {}",
             ngcd::USAGE,
             neogeo::USAGE,
             neogeo_qualify::USAGE,
             x32cd::USAGE,
-            a2600::USAGE
+            a2600::USAGE,
+            gb::USAGE
         );
         return ExitCode::SUCCESS;
     }

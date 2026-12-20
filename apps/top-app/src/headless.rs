@@ -469,6 +469,12 @@ impl<B: GfxBackend> Runner<'_, B> {
             .map_err(|error| {
             io::Error::other(crate::load_error::family_problem(error).summary)
         })?;
+        if resolution.payload.family == top_content::Family::Lynx {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                top_session::UnsupportedCartridgeFamily(resolution.payload.family.label()),
+            ));
+        }
         if (adapter.is_some() || m92.is_some())
             && resolution.payload.family != top_content::Family::S32x
         {
@@ -511,6 +517,11 @@ impl<B: GfxBackend> Runner<'_, B> {
             let config = config.unwrap_or(&defaults);
             let explicit = resolution.provenance != top_content::FamilyProvenance::Header;
             return self.open_pocket(config, &key, rom, explicit);
+        }
+        if resolution.family.is_game_boy() {
+            let config = config.unwrap_or(&defaults);
+            let explicit = resolution.provenance != top_content::FamilyProvenance::Header;
+            return self.open_gb(config, &key, rom, explicit);
         }
         if resolution.family != top_content::Family::MegaDrive {
             let config = config.unwrap_or(&defaults);
@@ -570,6 +581,24 @@ impl<B: GfxBackend> Runner<'_, B> {
         explicit: bool,
     ) -> io::Result<()> {
         let desktop = crate::launch::ngp::headless(config, key, rom, explicit)?;
+        self.game = Some(GameRuntime::new(Runtime::spawn_with(
+            MonotonicClock::default(),
+            None,
+            RuntimeOptions::default(),
+            move |_| Ok(desktop),
+        )?));
+        self.field_step_only = true;
+        Ok(())
+    }
+
+    fn open_gb(
+        &mut self,
+        config: &top_runtime::config::Config,
+        key: &str,
+        rom: Vec<u8>,
+        explicit: bool,
+    ) -> io::Result<()> {
+        let desktop = crate::launch::gb::headless(config, key, rom, explicit)?;
         self.game = Some(GameRuntime::new(Runtime::spawn_with(
             MonotonicClock::default(),
             None,
@@ -803,6 +832,7 @@ impl<B: GfxBackend> Runner<'_, B> {
 
     /// Build a Mode 1 session first; only on success replace the running
     /// game. A failed media/BIOS launch leaves the existing session intact.
+    #[allow(clippy::too_many_lines)]
     fn open_cd(
         &mut self,
         rom_path: &Path,

@@ -801,3 +801,1406 @@
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
+
+pub mod fifo;
+pub mod oam;
+pub mod regs;
+
+#[cfg(test)]
+mod tests;
+
+use top_bus::av::{FrameSink, Span};
+use top_state::{MemBlock, Pod, StateError, Stateful};
+use top_time::GbTimebase;
+
+pub use fifo::{
+    BgFetchPhase, BgFifo, BgPixel, Mode3Inputs, Mode3State, Mode3Step, ObjFifo, ObjPixel,
+    ObjServicePhase,
+};
+pub use oam::{
+    MAX_LINE_OBJS, OAM_BYTES, OAM_ENTRY_COUNT, OAM_ROWS, OamCorruptionKind, OamLineBuffer,
+    OamScanEdge, SelectedObj,
+};
+pub use regs::{
+    CgbSeam, GB_PIXEL_BLANK, LCDC_BG_ENABLE, LCDC_BG_MAP, LCDC_ENABLE, LCDC_OBJ_ENABLE,
+    LCDC_OBJ_TALL, LCDC_TILE_UNSIGNED, LCDC_WIN_ENABLE, LCDC_WIN_MAP, PpuBus, PpuModel,
+    STAT_ENABLE_MASK, STAT_HBLANK_INT, STAT_LYC_INT, STAT_OAM_INT, STAT_VBLANK_INT, SlicePpuBus,
+    TransientGlitches, cgb_rgb555_pixel, dmg_shade_pixel,
+};
+
+/// Active STAT interrupt source bits stored in `GbPpu::stat_sources`.
+const STAT_SRC_HBLANK: u8 = 1 << 0;
+const STAT_SRC_VBLANK: u8 = 1 << 1;
+const STAT_SRC_OAM: u8 = 1 << 2;
+const STAT_SRC_VBLANK_OAM_PULSE: u8 = 1 << 3;
+const STAT_SRC_VALID_MASK: u8 = 0x0f;
+
+/// Internal PPU latch flags stored in `GbPpu::flags`.
+const FLAG_SUPPRESSED_FIRST_FRAME: u8 = 1 << 0;
+const FLAG_FIRST_LINE_AFTER_ENABLE: u8 = 1 << 1;
+const FLAG_PENDING_VBLANK_IRQ: u8 = 1 << 2;
+const FLAG_PENDING_STAT_EVAL: u8 = 1 << 3;
+const FLAG_BLANK_SPAN_PENDING: u8 = 1 << 4;
+const FLAG_WY_TRIGGERED: u8 = 1 << 5;
+const FLAG_WY_COMPARE_PENDING: u8 = 1 << 6;
+const FLAG_VRAM_RELEASE_ALIAS: u8 = 1 << 7;
+
+/// Sentinel value for `GbPpu::comparator_ly` while the `LY == LYC` comparator is unavailable.
+const COMPARATOR_UNAVAILABLE: u8 = 0xff;
+
+/// Complete serializable Game Boy PPU state serialized under chunk `GBPP` v2 (ADR-0025 §6).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+pub struct GbPpu {
+    #[id(1)]
+    pub model: PpuModel,
+    #[id(2)]
+    pub lcdc: u8,
+    #[id(3)]
+    pub stat_enable: u8,
+    #[id(4)]
+    pub scy: u8,
+    #[id(5)]
+    pub scx: u8,
+    /// Physical scanline (`0..154`) of the next dot to execute.
+    #[id(6)]
+    pub line: u8,
+    /// Physical dot (`0..456`, or `0..449` on DMG first startup line) of the next dot.
+    #[id(7)]
+    pub dot: u16,
+    #[id(8)]
+    pub lyc: u8,
+    #[id(9)]
+    pub bgp: u8,
+    #[id(10)]
+    pub obp0: u8,
+    #[id(11)]
+    pub obp1: u8,
+    #[id(12)]
+    pub wy: u8,
+    #[id(13)]
+    pub wx: u8,
+    /// Absolute `DomainId::Gb` tick when `(line, dot)` runs, or `u64::MAX` when LCD is off.
+    #[id(14)]
+    pub next_dot_at: u64,
+    /// CPU-visible `$FF44` (`LY`) including `+2`/`+3` and line-153 wrap delays (R-PPU §5).
+    #[id(15)]
+    pub exposed_ly: u8,
+    /// Live comparator line (`0..=153`), or `0xff` while comparator is unavailable (R-PPU §5).
+    #[id(16)]
+    pub comparator_ly: u8,
+    /// Reported `STAT` mode bits `1:0` before OAM-DMA mode-2 masking (R-PPU §5).
+    #[id(17)]
+    pub reported_mode: u8,
+    /// Readable `STAT.2` coincidence flag (clears while unavailable on DMG; frozen when LCD off).
+    #[id(18)]
+    pub lyc_eq: bool,
+    /// Coincidence level feeding the `STAT` OR-gate (holds across unavailable intervals).
+    #[id(19)]
+    pub lyc_irq_level: bool,
+    /// Combined `STAT` OR-gate interrupt wire for rising-edge `IF.1` detection.
+    #[id(20)]
+    pub stat_wire: bool,
+    /// Effective `STAT` mode source levels (`HBlank`, `VBlank`, `OAM`, line-144 OAM pulse).
+    #[id(21)]
+    pub stat_sources: u8,
+    /// Internal PPU latches (suppression, startup line, pending IRQs, WY latch, VRAM alias).
+    #[id(22)]
+    pub flags: u8,
+    /// Internal window row counter (`-1` before first window trigger on a frame, `0..=144`).
+    #[id(23)]
+    pub win_line: i16,
+    /// Line dot where Mode 3 finished on the current visible line (`0` while pending).
+    #[id(24)]
+    pub mode3_end_dot: u16,
+    /// Exact duration in dots of the most recently completed Mode 3 transfer.
+    #[id(25)]
+    pub last_mode3_len: u16,
+    /// CGB/AGB seam fields ready for `#795` CGB1.
+    #[id(26)]
+    pub cgb: CgbSeam,
+    /// 1-dot transient write latches for DMG live mid-mode-3 writes and STAT bug.
+    #[id(27)]
+    pub glitches: TransientGlitches,
+    /// Mode-2 selected objects (up to 10) for the current visible scanline.
+    #[id(28)]
+    pub oam_line: OamLineBuffer,
+    /// Active Mode-3 pixel FIFO and fetcher state.
+    #[id(29)]
+    pub mode3: Mode3State,
+}
+
+impl GbPpu {
+    /// Cold power-on PPU state (LCD disabled, seeded `OBP0`/`OBP1`, blank span pending).
+    #[must_use]
+    pub const fn cold(model: PpuModel, obp0: u8, obp1: u8) -> Self {
+        Self {
+            model,
+            lcdc: 0x00,
+            stat_enable: 0x00,
+            scy: 0x00,
+            scx: 0x00,
+            line: 0,
+            dot: 0,
+            lyc: 0x00,
+            bgp: 0x00,
+            obp0,
+            obp1,
+            wy: 0x00,
+            wx: 0x00,
+            next_dot_at: u64::MAX,
+            exposed_ly: 0,
+            comparator_ly: COMPARATOR_UNAVAILABLE,
+            reported_mode: 0,
+            lyc_eq: false,
+            lyc_irq_level: false,
+            stat_wire: false,
+            stat_sources: 0,
+            flags: FLAG_BLANK_SPAN_PENDING,
+            win_line: -1,
+            mode3_end_dot: 0,
+            last_mode3_len: 0,
+            cgb: CgbSeam::for_model(model),
+            glitches: TransientGlitches::clear(),
+            oam_line: OamLineBuffer::empty(),
+            mode3: Mode3State::idle(),
+        }
+    }
+
+    /// Deterministic post-boot handover PPU state (R-SYS §5).
+    #[must_use]
+    #[allow(clippy::too_many_arguments, reason = "handover snapshot fields")]
+    pub const fn handover(
+        model: PpuModel,
+        lcdc: u8,
+        stat_enable: u8,
+        line: u8,
+        dot: u16,
+        lyc: u8,
+        bgp: u8,
+        obp: [u8; 2],
+    ) -> Self {
+        let lcd_on = (lcdc & LCDC_ENABLE) != 0;
+        let exposed_ly = if !lcd_on {
+            0
+        } else if line == 153 && dot >= 6 {
+            0
+        } else {
+            line
+        };
+        let reported_mode = if !lcd_on {
+            0
+        } else if line >= 144 {
+            1
+        } else if dot < 84 {
+            2
+        } else if dot < 256 {
+            3
+        } else {
+            0
+        };
+        let comparator_ly = if lcd_on {
+            exposed_ly
+        } else {
+            COMPARATOR_UNAVAILABLE
+        };
+        let lyc_eq = lcd_on && comparator_ly == lyc;
+        let stat_sources = if !lcd_on {
+            0
+        } else if reported_mode == 1 {
+            STAT_SRC_VBLANK
+        } else if reported_mode == 2 {
+            STAT_SRC_OAM
+        } else if reported_mode == 0 {
+            STAT_SRC_HBLANK
+        } else {
+            0
+        };
+        Self {
+            model,
+            lcdc,
+            stat_enable: stat_enable & STAT_ENABLE_MASK,
+            scy: 0x00,
+            scx: 0x00,
+            line,
+            dot,
+            lyc,
+            bgp,
+            obp0: obp[0],
+            obp1: obp[1],
+            wy: 0x00,
+            wx: 0x00,
+            next_dot_at: if lcd_on { 0 } else { u64::MAX },
+            exposed_ly,
+            comparator_ly,
+            reported_mode,
+            lyc_eq,
+            lyc_irq_level: lyc_eq,
+            stat_wire: false,
+            stat_sources,
+            flags: 0,
+            win_line: -1,
+            mode3_end_dot: if lcd_on && line < 144 && dot >= 256 {
+                255
+            } else {
+                0
+            },
+            last_mode3_len: 172,
+            cgb: CgbSeam::for_model(model),
+            glitches: TransientGlitches::clear(),
+            oam_line: OamLineBuffer::empty(),
+            mode3: Mode3State::idle(),
+        }
+    }
+
+    #[must_use]
+    pub const fn lcd_enabled(&self) -> bool {
+        (self.lcdc & LCDC_ENABLE) != 0
+    }
+
+    #[must_use]
+    pub const fn suppressed_first_frame(&self) -> bool {
+        (self.flags & FLAG_SUPPRESSED_FIRST_FRAME) != 0
+    }
+
+    #[must_use]
+    pub const fn first_line_after_enable(&self) -> bool {
+        (self.flags & FLAG_FIRST_LINE_AFTER_ENABLE) != 0
+    }
+
+    #[must_use]
+    pub const fn blank_span_pending(&self) -> bool {
+        (self.flags & FLAG_BLANK_SPAN_PENDING) != 0
+    }
+
+    pub const fn mark_blank_span_pending(&mut self) {
+        self.flags |= FLAG_BLANK_SPAN_PENDING;
+    }
+
+    pub fn emit_pending_blank_span(&mut self, at: u64, output: &mut impl FrameSink) {
+        if self.blank_span_pending() {
+            self.flags &= !FLAG_BLANK_SPAN_PENDING;
+            output.span(
+                Span {
+                    raster: 0,
+                    start: at,
+                    period: 4,
+                },
+                &[GB_PIXEL_BLANK],
+            );
+        }
+    }
+
+    /// Total dots on the current physical scanline (449 on DMG first startup line, 448 on CGB, 456 otherwise).
+    #[must_use]
+    pub const fn line_dots(&self) -> u16 {
+        if self.line == 0 && self.first_line_after_enable() {
+            if self.model.has_dmg_startup_dot() {
+                449
+            } else {
+                448
+            }
+        } else {
+            456
+        }
+    }
+
+    /// Current physical PPU mode (`0` HBlank/off, `1` VBlank, `2` OAM search, `3` Draw).
+    #[must_use]
+    pub const fn physical_mode(&self) -> u8 {
+        if !self.lcd_enabled() {
+            return 0;
+        }
+        if self.line >= 144 {
+            return 1;
+        }
+        if self.mode3.active {
+            return 3;
+        }
+        if self.line == 0 && self.first_line_after_enable() {
+            let sdot = self.startup_dot();
+            if sdot >= 78 && self.mode3_end_dot == 0 {
+                3
+            } else {
+                0
+            }
+        } else if self.dot >= 4 && self.dot < 84 {
+            2
+        } else if self.dot >= 84 && self.mode3_end_dot == 0 {
+            3
+        } else {
+            0
+        }
+    }
+
+    /// CPU-visible `LY` (`$FF44`), including `+2`/`+3` and line-153 wrap delays (R-PPU §5).
+    #[must_use]
+    pub const fn read_ly(&self) -> u8 {
+        if self.lcd_enabled() {
+            self.exposed_ly
+        } else {
+            0
+        }
+    }
+
+    /// CPU-visible `STAT` (`$FF41`). Reports mode 0 instead of mode 2 during OAM DMA (R-PPU §5).
+    #[must_use]
+    pub const fn read_stat(&self, oam_dma_active: bool) -> u8 {
+        let mut mode = if self.lcd_enabled() {
+            self.reported_mode & 0x03
+        } else {
+            0
+        };
+        if oam_dma_active && mode == 2 {
+            mode = 0;
+        }
+        let lyc_bit = if self.lyc_eq { 0x04 } else { 0x00 };
+        0x80 | (self.stat_enable & STAT_ENABLE_MASK) | lyc_bit | mode
+    }
+
+    /// Whether CPU VRAM reads are permitted by the PPU access gate (R-PPU §§6, 8).
+    #[must_use]
+    pub const fn vram_read_open(&self) -> bool {
+        if !self.lcd_enabled() || self.line >= 144 {
+            return true;
+        }
+        let release = if self.cgb.double_speed { 2 } else { 1 };
+        if self.line == 0 && self.first_line_after_enable() {
+            let sdot = self.startup_dot();
+            let close_at = if self.model.is_dmg_family() || self.cgb.double_speed {
+                78
+            } else {
+                83
+            };
+            return sdot < close_at
+                || (self.mode3_end_dot != 0 && self.dot >= self.mode3_end_dot + release);
+        }
+        if self.model.is_dmg_family() && self.dot >= 80 && self.dot < 84 {
+            return false;
+        }
+        self.dot < 84 || (self.mode3_end_dot != 0 && self.dot >= self.mode3_end_dot + release)
+    }
+
+    /// Whether CPU VRAM writes are permitted by the PPU access gate (R-PPU §§6, 8).
+    #[must_use]
+    pub const fn vram_write_open(&self) -> bool {
+        if !self.lcd_enabled() || self.line >= 144 {
+            return true;
+        }
+        let release = if self.cgb.double_speed { 2 } else { 1 };
+        if self.line == 0 && self.first_line_after_enable() {
+            let sdot = self.startup_dot();
+            let close_at = if self.model.is_dmg_family() || self.cgb.double_speed {
+                78
+            } else {
+                83
+            };
+            return sdot < close_at
+                || (self.mode3_end_dot != 0 && self.dot >= self.mode3_end_dot + release);
+        }
+        self.dot < 84 || (self.mode3_end_dot != 0 && self.dot >= self.mode3_end_dot + release)
+    }
+
+    /// Whether CPU OAM reads are permitted by the PPU access gate (R-PPU §§6, 8).
+    #[must_use]
+    pub const fn oam_read_open(&self) -> bool {
+        if !self.lcd_enabled() || self.line >= 144 {
+            return true;
+        }
+        let release = if self.cgb.double_speed || self.model.is_late_color() {
+            2
+        } else {
+            1
+        };
+        if self.line == 0 && self.first_line_after_enable() {
+            let sdot = self.startup_dot();
+            return sdot < 78
+                || (self.mode3_end_dot != 0 && self.dot >= self.mode3_end_dot + release);
+        }
+        let close_at =
+            if self.model.is_color_family() && !self.model.is_late_color() && self.cgb.double_speed
+            {
+                4
+            } else {
+                3
+            };
+        self.dot < close_at || (self.mode3_end_dot != 0 && self.dot >= self.mode3_end_dot + release)
+    }
+
+    /// Whether CPU OAM writes are permitted by the PPU access gate (R-PPU §§6, 8).
+    #[must_use]
+    pub const fn oam_write_open(&self) -> bool {
+        if !self.lcd_enabled() || self.line >= 144 {
+            return true;
+        }
+        let release = if self.cgb.double_speed { 2 } else { 1 };
+        if self.line == 0 && self.first_line_after_enable() {
+            let sdot = self.startup_dot();
+            return sdot < 76
+                || (self.mode3_end_dot != 0 && self.dot >= self.mode3_end_dot + release);
+        }
+        if self.model.is_dmg_family() && self.dot >= 80 && self.dot < 84 {
+            return true;
+        }
+        let close_at = if self.model.is_dmg_family() {
+            4
+        } else if self.cgb.double_speed {
+            2
+        } else {
+            0
+        };
+        self.dot < close_at || (self.mode3_end_dot != 0 && self.dot >= self.mode3_end_dot + release)
+    }
+
+    /// Whether CPU colour palette data (`$FF69`/`$FF6B`) access is permitted by the PPU gate (R-PPU §§6, 8).
+    #[must_use]
+    pub const fn cram_open(&self) -> bool {
+        if !self.lcd_enabled() || self.line >= 144 {
+            return true;
+        }
+        if self.mode3_end_dot != 0 {
+            let open_delay = if self.cgb.double_speed { 3 } else { 5 };
+            return self.dot >= self.mode3_end_dot + open_delay;
+        }
+        if self.line == 0 && self.first_line_after_enable() {
+            self.startup_dot() < 80
+        } else {
+            self.dot < 87
+        }
+    }
+
+    /// True on the exact visible-line dot (`mode3_end + 3`) that grants an armed HDMA block (R-PPU §9).
+    #[must_use]
+    pub const fn at_hdma_hblank_edge(&self) -> bool {
+        self.lcd_enabled()
+            && self.line < 144
+            && self.mode3_end_dot != 0
+            && self.dot == self.mode3_end_dot + 3
+    }
+
+    /// True while the PPU is in an eligible visible HBlank window for an immediate `FF55` HDMA block (R-PPU §9).
+    #[must_use]
+    pub const fn in_hdma_hblank(&self) -> bool {
+        self.lcd_enabled()
+            && self.line < 144
+            && self.reported_mode == 0
+            && !(self.dot == 3 && self.mode3_end_dot == 0)
+            && !(self.line == 0 && self.first_line_after_enable() && self.mode3_end_dot == 0)
+    }
+
+    /// Write `$FF4C` (`KEY0`): selects CGB native vs DMG compatibility mode while boot overlay is active (R-PPU §7).
+    pub const fn write_key0(&mut self, value: u8) {
+        if self.model.is_color_family() && !self.cgb.boot_locked {
+            self.cgb.key0 = value;
+            self.cgb.cgb_native = (value & 0x0c) == 0;
+        }
+    }
+
+    /// Lock boot-only CGB registers (`KEY0`, compat `CRAM`, `OPRI` effect) when `$FF50` bit 0 is written (R-PPU §7).
+    pub const fn lock_boot(&mut self) {
+        if self.model.is_color_family() {
+            self.cgb.boot_locked = true;
+        }
+    }
+
+    /// Read `$FF4F` (`VBK`): `$FE | bank` on colour silicon (including compatibility), `$FF` on DMG (R-PPU §7).
+    #[must_use]
+    pub const fn read_vbk(&self) -> u8 {
+        if self.model.is_color_family() {
+            0xfe | (self.cgb.vbk & 1)
+        } else {
+            0xff
+        }
+    }
+
+    /// Write `$FF4F` (`VBK`): gated by native CGB software mode (R-PPU §7).
+    pub const fn write_vbk(&mut self, value: u8) {
+        if self.model.is_color_family() && self.cgb.cgb_native {
+            self.cgb.vbk = value & 1;
+        }
+    }
+
+    /// Read `$FF6C` (`OPRI`): `$FE | latch` on colour silicon, `$FF` on DMG (R-PPU §7).
+    #[must_use]
+    pub const fn read_opri(&self) -> u8 {
+        if !self.model.is_color_family() {
+            0xff
+        } else if self.cgb.opri_reg {
+            0xff
+        } else {
+            0xfe
+        }
+    }
+
+    /// Write `$FF6C` (`OPRI`): boot or `KEY0.3` updates both latch and effective order;
+    /// post-boot native updates latch only; post-boot compat discards writes (R-PPU §7).
+    pub const fn write_opri(&mut self, value: u8) {
+        if !self.model.is_color_family() {
+            return;
+        }
+        let coord = (value & 1) != 0;
+        let key0_bit3 = (self.cgb.key0 & 0x08) != 0;
+        if !self.cgb.boot_locked || key0_bit3 {
+            self.cgb.opri_reg = coord;
+            self.cgb.opri_coord = coord;
+        } else if self.cgb.cgb_native {
+            self.cgb.opri_reg = coord;
+        }
+    }
+
+    /// Read `$FF68` (`BCPS`/`BGPI`): bit 6 forced high on colour silicon, `$FF` on DMG (R-PPU §7).
+    #[must_use]
+    pub const fn read_bcps(&self) -> u8 {
+        if self.model.is_color_family() {
+            0x40 | (self.cgb.bcps & 0xbf)
+        } else {
+            0xff
+        }
+    }
+
+    /// Write `$FF68` (`BCPS`/`BGPI`).
+    pub const fn write_bcps(&mut self, value: u8) {
+        if self.model.is_color_family() {
+            self.cgb.bcps = value & 0xbf;
+        }
+    }
+
+    /// Read `$FF6A` (`OCPS`/`OBPI`): bit 6 forced high on colour silicon, `$FF` on DMG (R-PPU §7).
+    #[must_use]
+    pub const fn read_ocps(&self) -> u8 {
+        if self.model.is_color_family() {
+            0x40 | (self.cgb.ocps & 0xbf)
+        } else {
+            0xff
+        }
+    }
+
+    /// Write `$FF6A` (`OCPS`/`OBPI`).
+    pub const fn write_ocps(&mut self, value: u8) {
+        if self.model.is_color_family() {
+            self.cgb.ocps = value & 0xbf;
+        }
+    }
+
+    const fn cram_visible(&self) -> bool {
+        self.model.is_color_family() && (self.cgb.cgb_native || !self.cgb.boot_locked)
+    }
+
+    /// Read `$FF69` (`BCPD`/`BGPD`), gated by visibility and Mode 3 CRAM lock (R-PPU §§7–8).
+    #[must_use]
+    #[allow(clippy::cast_lossless, reason = "const fn integer widening")]
+    pub const fn read_bcpd(&self) -> u8 {
+        if !self.cram_visible() || !self.cram_open() {
+            return 0xff;
+        }
+        self.cgb.bg_cram[(self.cgb.bcps & 0x3f) as usize]
+    }
+
+    /// Write `$FF69` (`BCPD`/`BGPD`). Always auto-increments when visible and bit 7 is set,
+    /// even when Mode 3 blocks the CRAM byte write (R-PPU §7).
+    #[allow(clippy::cast_lossless, reason = "const fn integer widening")]
+    pub const fn write_bcpd(&mut self, value: u8) {
+        if !self.cram_visible() {
+            return;
+        }
+        let idx = (self.cgb.bcps & 0x3f) as usize;
+        if self.cram_open() {
+            self.cgb.bg_cram[idx] = value;
+        }
+        if (self.cgb.bcps & 0x80) != 0 {
+            self.cgb.bcps = 0x80 | ((self.cgb.bcps + 1) & 0x3f);
+        }
+    }
+
+    /// Read `$FF6B` (`OCPD`/`OBPD`), gated by visibility and Mode 3 CRAM lock (R-PPU §§7–8).
+    #[must_use]
+    #[allow(clippy::cast_lossless, reason = "const fn integer widening")]
+    pub const fn read_ocpd(&self) -> u8 {
+        if !self.cram_visible() || !self.cram_open() {
+            return 0xff;
+        }
+        self.cgb.obj_cram[(self.cgb.ocps & 0x3f) as usize]
+    }
+
+    /// Write `$FF6B` (`OCPD`/`OBPD`). Always auto-increments when visible and bit 7 is set,
+    /// even when Mode 3 blocks the CRAM byte write (R-PPU §7).
+    #[allow(clippy::cast_lossless, reason = "const fn integer widening")]
+    pub const fn write_ocpd(&mut self, value: u8) {
+        if !self.cram_visible() {
+            return;
+        }
+        let idx = (self.cgb.ocps & 0x3f) as usize;
+        if self.cram_open() {
+            self.cgb.obj_cram[idx] = value;
+        }
+        if (self.cgb.ocps & 0x80) != 0 {
+            self.cgb.ocps = 0x80 | ((self.cgb.ocps + 1) & 0x3f);
+        }
+    }
+
+    /// Apply the DMG first-released-VRAM-dot bit-12 read alias when active (R-PPU §8).
+    #[must_use]
+    pub const fn alias_cpu_vram_read(&self, addr: u16) -> u16 {
+        if (self.flags & FLAG_VRAM_RELEASE_ALIAS) != 0
+            && self.model.is_dmg_family()
+            && (self.mode3.last_pattern_addr & 0x1000) == 0
+        {
+            addr & !0x1000
+        } else {
+            addr
+        }
+    }
+
+    /// Current DMG mode-2 OAM scan row (`0..20`), or `None` outside mode 2 (R-PPU §8).
+    #[must_use]
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "dot in 4..84 implies (dot - 4) / 4 < 20"
+    )]
+    pub const fn oam_scan_row(&self) -> Option<u8> {
+        if self.lcd_enabled()
+            && self.line < 144
+            && !(self.line == 0 && self.first_line_after_enable())
+            && self.dot >= 4
+            && self.dot < 84
+        {
+            Some(((self.dot - 4) / 4) as u8)
+        } else {
+            None
+        }
+    }
+
+    /// Classify the current OAM scan position into edge vs interior corruption phase (R-PPU §8).
+    #[must_use]
+    pub const fn oam_scan_edge(&self) -> OamScanEdge {
+        if !self.lcd_enabled()
+            || self.line >= 144
+            || (self.line == 0 && self.first_line_after_enable())
+        {
+            return OamScanEdge::None;
+        }
+        if self.dot == 4 {
+            OamScanEdge::Initial
+        } else if self.dot == 83 {
+            OamScanEdge::Terminal
+        } else if let Some(row) = self.oam_scan_row() {
+            if row == 0 {
+                OamScanEdge::Initial
+            } else {
+                OamScanEdge::Interior(row)
+            }
+        } else {
+            OamScanEdge::None
+        }
+    }
+
+    /// True strictly before executing dot 0 of physical line 144 at `at` (ADR-0025 §4).
+    #[must_use]
+    pub const fn is_real_vblank_cut(&self, at: u64) -> bool {
+        self.lcd_enabled() && self.line == 144 && self.dot == 0 && self.next_dot_at == at
+    }
+
+    /// Predict the next physical `(line 144, dot 0)` tick strictly greater than `frame_start`,
+    /// assuming no future `LCDC` writes (pure query for `next_frame_cut`).
+    #[must_use]
+    pub fn predict_real_vblank_tick(&self, frame_start: u64) -> Option<u64> {
+        if !self.lcd_enabled() || self.next_dot_at == u64::MAX {
+            return None;
+        }
+        let dots_to_144: u64 =
+            if self.line == 144 && self.dot == 0 && self.next_dot_at > frame_start {
+                0
+            } else if self.line < 144 {
+                let cur_rem = u64::from(self.line_dots() - self.dot);
+                let full_lines = u64::from(143 - self.line);
+                cur_rem + full_lines * 456
+            } else {
+                let cur_rem = u64::from(456 - self.dot);
+                let vblank_rem = u64::from(153 - self.line);
+                cur_rem + (vblank_rem + 144) * 456
+            };
+        Some(
+            self.next_dot_at
+                .saturating_add(dots_to_144.saturating_mul(GbTimebase::DOT)),
+        )
+    }
+
+    /// Exact duration in dots of the most recently completed Mode-3 transfer.
+    #[must_use]
+    pub const fn last_mode3_length(&self) -> u16 {
+        self.last_mode3_len
+    }
+
+    /// Current internal window line counter (`-1` before first window trigger on a frame).
+    #[must_use]
+    pub const fn window_line(&self) -> i16 {
+        self.win_line
+    }
+
+    const fn startup_dot(&self) -> u16 {
+        if self.model.has_dmg_startup_dot() {
+            self.dot.saturating_sub(1)
+        } else {
+            self.dot
+        }
+    }
+
+    /// Step one physical PPU dot at `at` (ADR-0025 §3.2 step 1).
+    pub fn step_dot(&mut self, at: u64, bus: &impl PpuBus, output: &mut impl FrameSink) {
+        if !self.lcd_enabled() || self.next_dot_at != at {
+            return;
+        }
+        self.flags &= !FLAG_VRAM_RELEASE_ALIAS;
+
+        if self.line == 144 && self.dot == 0 {
+            self.flags &=
+                !(FLAG_SUPPRESSED_FIRST_FRAME | FLAG_WY_TRIGGERED | FLAG_WY_COMPARE_PENDING);
+            self.win_line = -1;
+            self.mode3.wx166_armed_next_line = false;
+        }
+
+        if self.line < 144 {
+            if self.line == 0 && self.first_line_after_enable() {
+                self.step_first_line_dot(at, bus, output);
+            } else {
+                self.step_visible_line_dot(at, bus, output);
+            }
+        } else if self.line < 153 {
+            self.step_vblank_line_dot();
+        } else {
+            self.step_line_153_dot();
+        }
+
+        if self.glitches.tick_dot() {
+            self.flags |= FLAG_PENDING_STAT_EVAL;
+        }
+
+        let line_len = self.line_dots();
+        self.dot += 1;
+        if self.dot >= line_len {
+            if self.mode3.active {
+                // Overlong transfer reaches the line boundary: abort cleanly and preserve OAM selection (R-PPU §2).
+                self.mode3.active = false;
+                self.oam_line.reset_served();
+                self.reported_mode = 0;
+            }
+            self.dot = 0;
+            if self.line == 0 {
+                self.flags &= !FLAG_FIRST_LINE_AFTER_ENABLE;
+            }
+            self.line += 1;
+            if self.line >= 154 {
+                self.line = 0;
+            }
+        }
+
+        self.next_dot_at = at.saturating_add(GbTimebase::DOT);
+    }
+
+    fn step_first_line_dot(&mut self, at: u64, bus: &impl PpuBus, output: &mut impl FrameSink) {
+        let offset = u16::from(self.model.has_dmg_startup_dot());
+        if self.dot < offset {
+            return;
+        }
+        let sdot = self.dot - offset;
+        if sdot == 0 {
+            self.oam_line.clear();
+            self.mode3_end_dot = 0;
+            if (self.lcdc & LCDC_WIN_ENABLE) != 0 && self.wy == 0 {
+                self.flags |= FLAG_WY_TRIGGERED;
+            }
+        } else if sdot == 78 {
+            self.reported_mode = 3;
+            let wy_hit = (self.flags & FLAG_WY_TRIGGERED) != 0;
+            self.mode3.begin(self.lcdc, wy_hit, &mut self.win_line);
+            self.flags |= FLAG_PENDING_STAT_EVAL;
+        }
+
+        if sdot >= 78 && self.mode3.active {
+            self.maybe_eval_pending_wy();
+            self.step_mode3(at, sdot, 78, bus, output);
+        } else if self.mode3_end_dot != 0 && self.dot == self.mode3_end_dot + 1 {
+            self.reported_mode = 0;
+            self.stat_sources |= STAT_SRC_HBLANK;
+            self.flags |= FLAG_PENDING_STAT_EVAL;
+        }
+    }
+
+    fn step_visible_line_dot(&mut self, at: u64, bus: &impl PpuBus, output: &mut impl FrameSink) {
+        match self.dot {
+            0 => {
+                self.mode3_end_dot = 0;
+                if self.line == 0 {
+                    self.flags &= !FLAG_WY_TRIGGERED;
+                    self.win_line = -1;
+                }
+            }
+            3 => {
+                self.exposed_ly = self.line;
+                self.set_comparator_unavailable();
+                if self.line == 0 {
+                    self.stat_sources &= !STAT_SRC_VBLANK;
+                } else {
+                    self.stat_sources &= !STAT_SRC_HBLANK;
+                    self.stat_sources |= STAT_SRC_OAM;
+                }
+                self.flags |= FLAG_PENDING_STAT_EVAL;
+            }
+            4 => {
+                self.reported_mode = 2;
+                self.stat_sources = STAT_SRC_OAM;
+                self.set_comparator_line(self.line);
+                if (self.lcdc & LCDC_WIN_ENABLE) != 0 && self.line == self.wy {
+                    self.flags |= FLAG_WY_TRIGGERED;
+                }
+                self.oam_line.clear();
+                self.flags |= FLAG_PENDING_STAT_EVAL;
+            }
+            84 => {
+                self.reported_mode = 3;
+                self.stat_sources &= !STAT_SRC_OAM;
+                let wy_hit = (self.flags & FLAG_WY_TRIGGERED) != 0;
+                self.mode3.begin(self.lcdc, wy_hit, &mut self.win_line);
+                self.flags |= FLAG_PENDING_STAT_EVAL;
+            }
+            _ => {}
+        }
+
+        if self.dot >= 4 && self.dot < 84 {
+            self.step_oam_scan_dot(bus);
+        } else if self.dot >= 84 && self.mode3.active {
+            self.maybe_eval_pending_wy();
+            self.step_mode3(at, self.dot, 84, bus, output);
+        } else if self.mode3_end_dot != 0 && self.dot == self.mode3_end_dot + 1 {
+            self.reported_mode = 0;
+            self.stat_sources |= STAT_SRC_HBLANK;
+            self.flags |= FLAG_PENDING_STAT_EVAL;
+        }
+    }
+
+    fn step_oam_scan_dot(&mut self, bus: &impl PpuBus) {
+        let scan_dot = self.dot - 4;
+        let sample = if self.model.samples_oam_at_slot_end() {
+            (scan_dot & 1) == 1
+        } else {
+            (scan_dot & 1) == 0
+        };
+        if !sample {
+            return;
+        }
+        let idx = u8::try_from(scan_dot / 2).unwrap_or(0);
+        let y = bus.read_oam(idx * 4);
+        let x = bus.read_oam(idx * 4 + 1);
+        let height: u16 = if (self.lcdc & LCDC_OBJ_TALL) != 0 {
+            16
+        } else {
+            8
+        };
+        let sy = u16::from(self.line) + 16;
+        let oy = u16::from(y);
+        if sy >= oy && sy < oy + height {
+            self.oam_line.insert_sorted(y, x, idx);
+        }
+    }
+
+    fn step_mode3(
+        &mut self,
+        at: u64,
+        phase_dot: u16,
+        start_dot: u16,
+        bus: &impl PpuBus,
+        output: &mut impl FrameSink,
+    ) {
+        let inp = Mode3Inputs {
+            model: self.model,
+            cgb: self.cgb,
+            glitches: self.glitches,
+            line: self.line,
+            lcdc: self.lcdc,
+            scy: self.scy,
+            scx: self.scx,
+            bgp: self.bgp,
+            obp0: self.obp0,
+            obp1: self.obp1,
+            wx: self.wx,
+            wy_triggered: (self.flags & FLAG_WY_TRIGGERED) != 0,
+            suppressed_first_frame: self.suppressed_first_frame(),
+        };
+        let step = self
+            .mode3
+            .step_dot(&inp, &mut self.win_line, &mut self.oam_line, bus);
+        let raster = u16::from(self.line);
+        match step {
+            Mode3Step::Running(maybe_px) => {
+                if let Some(px) = maybe_px {
+                    output.span(
+                        Span {
+                            raster,
+                            start: at,
+                            period: 4,
+                        },
+                        &[px],
+                    );
+                }
+            }
+            Mode3Step::Finished(maybe_px) => {
+                if let Some(px) = maybe_px {
+                    output.span(
+                        Span {
+                            raster,
+                            start: at,
+                            period: 4,
+                        },
+                        &[px],
+                    );
+                }
+                self.mode3_end_dot = self.dot;
+                self.last_mode3_len = phase_dot.saturating_sub(start_dot);
+                if !self.cgb.double_speed {
+                    self.reported_mode = 0;
+                }
+                self.flags |= FLAG_VRAM_RELEASE_ALIAS | FLAG_PENDING_STAT_EVAL;
+            }
+        }
+    }
+
+    fn maybe_eval_pending_wy(&mut self) {
+        if (self.flags & FLAG_WY_COMPARE_PENDING) == 0 {
+            return;
+        }
+        // R-PPU §3: repeating 8-half-dot phase; DMG normal speed compares on phase 6 (`dot & 3 == 3`).
+        let eligible = if self.cgb.double_speed {
+            (self.dot & 3) == 1
+        } else if self.model.is_color_family() {
+            (self.dot & 3) == 0
+        } else {
+            (self.dot & 3) == 3
+        };
+        if !eligible {
+            return;
+        }
+        self.flags &= !FLAG_WY_COMPARE_PENDING;
+        if (self.lcdc & LCDC_WIN_ENABLE) == 0 {
+            return;
+        }
+        let cmp_line = if self.model.is_color_family() && !self.cgb.double_speed {
+            Some(self.line)
+        } else if self.comparator_ly == COMPARATOR_UNAVAILABLE {
+            None
+        } else {
+            Some(self.comparator_ly)
+        };
+        if cmp_line == Some(self.wy) {
+            self.flags |= FLAG_WY_TRIGGERED;
+        }
+    }
+
+    fn step_vblank_line_dot(&mut self) {
+        match self.dot {
+            0 => {
+                if self.line == 144 {
+                    self.stat_sources &= !STAT_SRC_HBLANK;
+                }
+                self.set_comparator_unavailable();
+                self.flags |= FLAG_PENDING_STAT_EVAL;
+            }
+            2 => {
+                self.exposed_ly = self.line;
+                if self.line == 144 {
+                    self.stat_sources |= STAT_SRC_VBLANK_OAM_PULSE;
+                    self.flags |= FLAG_PENDING_STAT_EVAL;
+                }
+            }
+            4 => {
+                self.set_comparator_line(self.line);
+                self.flags |= FLAG_PENDING_STAT_EVAL;
+            }
+            5 if self.line == 144 => {
+                self.reported_mode = 1;
+                self.stat_sources |= STAT_SRC_VBLANK;
+                self.flags |= FLAG_PENDING_VBLANK_IRQ | FLAG_PENDING_STAT_EVAL;
+            }
+            6 if self.line == 144 => {
+                self.stat_sources &= !STAT_SRC_VBLANK_OAM_PULSE;
+                self.flags |= FLAG_PENDING_STAT_EVAL;
+            }
+            _ => {}
+        }
+    }
+
+    fn step_line_153_dot(&mut self) {
+        let early_normal = !self.model.is_late_color() && !self.cgb.double_speed;
+        match self.dot {
+            0 => {
+                // Preserve prior LY (152) on dots 0–1 while comparator is unavailable (R-PPU §5).
+                self.set_comparator_unavailable();
+                self.flags |= FLAG_PENDING_STAT_EVAL;
+            }
+            2 => {
+                self.exposed_ly = 153;
+            }
+            4 if self.model.is_late_color() => {
+                self.set_comparator_line(153);
+                self.flags |= FLAG_PENDING_STAT_EVAL;
+            }
+            6 => {
+                if early_normal {
+                    self.exposed_ly = 0;
+                    self.set_comparator_line(153);
+                    self.flags |= FLAG_PENDING_STAT_EVAL;
+                } else if !self.model.is_late_color() {
+                    self.set_comparator_line(153);
+                    self.flags |= FLAG_PENDING_STAT_EVAL;
+                }
+            }
+            8 => {
+                self.exposed_ly = 0;
+                if early_normal {
+                    self.set_comparator_unavailable();
+                    self.flags |= FLAG_PENDING_STAT_EVAL;
+                }
+            }
+            12 => {
+                self.set_comparator_line(0);
+                self.flags |= FLAG_PENDING_STAT_EVAL;
+            }
+            _ => {}
+        }
+    }
+
+    const fn set_comparator_unavailable(&mut self) {
+        self.comparator_ly = COMPARATOR_UNAVAILABLE;
+        if self
+            .model
+            .clears_lyc_when_unavailable(self.cgb.double_speed)
+        {
+            self.lyc_eq = false;
+        }
+    }
+
+    const fn set_comparator_line(&mut self, line: u8) {
+        self.comparator_ly = line;
+        self.lyc_eq = line == self.lyc;
+        self.lyc_irq_level = self.lyc_eq;
+    }
+
+    /// Write `$FF40` (`LCDC`). Returns `Some(true)` on LCD-on, `Some(false)` on LCD-off.
+    pub fn write_lcdc(&mut self, value: u8, at: u64, output: &mut impl FrameSink) -> Option<bool> {
+        let old = self.lcdc;
+        let was_on = (old & LCDC_ENABLE) != 0;
+        let now_on = (value & LCDC_ENABLE) != 0;
+        if was_on && now_on && self.model.is_dmg_family() {
+            self.glitches.lcdc_prev = old;
+            self.glitches.lcdc_ticks = 1;
+        }
+        self.lcdc = value;
+
+        if was_on && !now_on {
+            let raster = u16::from(self.line.min(143));
+            self.line = 0;
+            self.dot = 0;
+            self.next_dot_at = u64::MAX;
+            self.exposed_ly = 0;
+            self.comparator_ly = COMPARATOR_UNAVAILABLE;
+            self.reported_mode = 0;
+            self.stat_wire = false;
+            self.stat_sources = 0;
+            self.flags = 0;
+            self.win_line = -1;
+            self.mode3_end_dot = 0;
+            self.glitches = TransientGlitches::clear();
+            self.oam_line.clear();
+            self.mode3 = Mode3State::idle();
+            output.span(
+                Span {
+                    raster,
+                    start: at,
+                    period: 4,
+                },
+                &[GB_PIXEL_BLANK],
+            );
+            return Some(false);
+        }
+
+        if !was_on && now_on {
+            self.line = 0;
+            self.dot = 0;
+            self.next_dot_at = at.saturating_add(GbTimebase::DOT);
+            self.exposed_ly = 0;
+            self.reported_mode = 0;
+            self.set_comparator_line(0);
+            self.stat_wire = false;
+            self.stat_sources = 0;
+            self.win_line = -1;
+            self.mode3_end_dot = 0;
+            self.glitches = TransientGlitches::clear();
+            self.oam_line.clear();
+            self.mode3 = Mode3State::idle();
+            self.flags =
+                FLAG_SUPPRESSED_FIRST_FRAME | FLAG_FIRST_LINE_AFTER_ENABLE | FLAG_PENDING_STAT_EVAL;
+            return Some(true);
+        }
+
+        if now_on {
+            if (old & LCDC_WIN_ENABLE) != 0 && (value & LCDC_WIN_ENABLE) == 0 {
+                // Clearing LCDC.5 retains queued pixels and returns to BG at next map fetch (R-PPU §3).
+                if self.model.is_dmg_family()
+                    && self.mode3.active
+                    && self.mode3.window_active
+                    && self.mode3.bg_fifo.is_empty()
+                {
+                    self.mode3.inject_zero_bg_pixel();
+                }
+                self.mode3.window_active = false;
+            } else if (value & LCDC_WIN_ENABLE) != 0 {
+                self.flags |= FLAG_WY_COMPARE_PENDING;
+            }
+        }
+        None
+    }
+
+    /// Write `$FF41` (`STAT`). Stages DMG transient all-enabled pulse or CGB retained enable bit (R-PPU §5).
+    pub const fn write_stat(&mut self, value: u8) {
+        let old_enable = self.stat_enable;
+        self.stat_enable = value & STAT_ENABLE_MASK;
+        if self.lcd_enabled() {
+            self.flags |= FLAG_PENDING_STAT_EVAL;
+            if self.model.has_dmg_stat_bug() {
+                self.glitches.dmg_stat_bug_ticks = 1;
+                // R-PPU §5: HBlank-to-OAM edge can suppress the temporary OAM enable if HBlank alone was enabled.
+                self.glitches.stat_suppress_oam_bug =
+                    old_enable == STAT_HBLANK_INT && self.line < 144 && self.dot == 3;
+            } else {
+                self.glitches.cgb_stat_prev = old_enable;
+                self.glitches.cgb_stat_ticks = 1;
+            }
+        }
+    }
+
+    /// Write `$FF42` (`SCY`).
+    pub const fn write_scy(&mut self, value: u8) {
+        self.scy = value;
+    }
+
+    /// Write `$FF43` (`SCX`).
+    pub const fn write_scx(&mut self, value: u8) {
+        self.scx = value;
+    }
+
+    /// Write `$FF45` (`LYC`). Schedules comparator re-evaluation when live (R-PPU §5).
+    pub const fn write_lyc(&mut self, value: u8) {
+        self.lyc = value;
+        if self.lcd_enabled() {
+            self.flags |= FLAG_PENDING_STAT_EVAL;
+        }
+    }
+
+    /// Write `$FF47` (`BGP`) with 1-dot DMG old-OR-new transient glitch (R-PPU §4).
+    pub const fn write_bgp(&mut self, value: u8) {
+        if self.lcd_enabled() && self.model.is_dmg_family() {
+            self.glitches.bgp_prev = self.bgp;
+            self.glitches.bgp_ticks = 1;
+        }
+        self.bgp = value;
+    }
+
+    /// Write `$FF48` (`OBP0`) with 1-dot DMG old-OR-new transient glitch (R-PPU §4).
+    pub const fn write_obp0(&mut self, value: u8) {
+        if self.lcd_enabled() && self.model.is_dmg_family() {
+            self.glitches.obp0_prev = self.obp0;
+            self.glitches.obp0_ticks = 1;
+        }
+        self.obp0 = value;
+    }
+
+    /// Write `$FF49` (`OBP1`) with 1-dot DMG old-OR-new transient glitch (R-PPU §4).
+    pub const fn write_obp1(&mut self, value: u8) {
+        if self.lcd_enabled() && self.model.is_dmg_family() {
+            self.glitches.obp1_prev = self.obp1;
+            self.glitches.obp1_ticks = 1;
+        }
+        self.obp1 = value;
+    }
+
+    /// Write `$FF4A` (`WY`). Schedules a Y compare on the next eligible phase (R-PPU §3).
+    pub const fn write_wy(&mut self, value: u8) {
+        self.wy = value;
+        if self.lcd_enabled() && (self.lcdc & LCDC_WIN_ENABLE) != 0 {
+            self.flags |= FLAG_WY_COMPARE_PENDING;
+        }
+    }
+
+    /// Write `$FF4B` (`WX`). Inhibits DMG late match for 1 dot and handles mid-window boundary glitch (R-PPU §§3–4).
+    pub fn write_wx(&mut self, value: u8) {
+        let changed = self.wx != value;
+        let old_wx = self.wx;
+        self.wx = value;
+        if !self.lcd_enabled() {
+            return;
+        }
+        if self.model.is_dmg_family() {
+            self.glitches.wx_inhibit_ticks = 1;
+            if changed
+                && self.mode3.active
+                && self.mode3.window_active
+                && self.mode3.bg_phase == BgFetchPhase::TileAddr
+            {
+                self.mode3.inject_zero_bg_pixel();
+            }
+        } else if changed
+            && (value == 0 || old_wx == 0)
+            && self.mode3.active
+            && self.mode3.window_active
+            && self.mode3.bg_phase == BgFetchPhase::TileAddr
+        {
+            self.mode3.inject_zero_bg_pixel();
+        }
+    }
+
+    /// Flush pending VBlank (`IF.0`) and `STAT` (`IF.1`) interrupt edges (ADR-0025 §3.2 step 3).
+    pub const fn flush_irqs(&mut self) -> (bool, bool) {
+        let vblank_irq = (self.flags & FLAG_PENDING_VBLANK_IRQ) != 0;
+        let eval_stat = (self.flags & FLAG_PENDING_STAT_EVAL) != 0;
+        let dmg_bug = self.glitches.dmg_stat_bug_ticks > 0;
+        self.flags &= !(FLAG_PENDING_VBLANK_IRQ | FLAG_PENDING_STAT_EVAL);
+
+        if !self.lcd_enabled() {
+            self.glitches.dmg_stat_bug_ticks = 0;
+            self.glitches.stat_suppress_oam_bug = false;
+            self.glitches.cgb_stat_ticks = 0;
+            return (false, false);
+        }
+
+        if eval_stat && self.comparator_ly != COMPARATOR_UNAVAILABLE {
+            self.lyc_eq = self.comparator_ly == self.lyc;
+            self.lyc_irq_level = self.lyc_eq;
+        }
+
+        let mut stat_irq = false;
+        if eval_stat || dmg_bug {
+            let old_wire = self.stat_wire;
+            let hblank = (self.stat_sources & STAT_SRC_HBLANK) != 0;
+            let vblank = (self.stat_sources & STAT_SRC_VBLANK) != 0;
+            let oam = (self.stat_sources & (STAT_SRC_OAM | STAT_SRC_VBLANK_OAM_PULSE)) != 0;
+            let lyc = self.lyc_irq_level;
+
+            if dmg_bug {
+                self.glitches.dmg_stat_bug_ticks = 0;
+                let oam_bug = oam && !self.glitches.stat_suppress_oam_bug;
+                self.glitches.stat_suppress_oam_bug = false;
+                let any_active = hblank || vblank || oam_bug || lyc;
+                if !old_wire && any_active {
+                    stat_irq = true;
+                }
+            }
+
+            let effective_enable =
+                if self.model.is_color_family() && self.glitches.cgb_stat_ticks > 0 {
+                    let retain = if self.cgb.double_speed {
+                        STAT_HBLANK_INT
+                    } else {
+                        STAT_LYC_INT
+                    };
+                    (self.stat_enable & !retain) | (self.glitches.cgb_stat_prev & retain)
+                } else {
+                    self.stat_enable
+                };
+
+            let new_wire = ((effective_enable & STAT_HBLANK_INT) != 0 && hblank)
+                || ((effective_enable & STAT_VBLANK_INT) != 0 && vblank)
+                || ((effective_enable & STAT_OAM_INT) != 0 && oam)
+                || ((effective_enable & STAT_LYC_INT) != 0 && lyc);
+            if !old_wire && new_wire {
+                stat_irq = true;
+            }
+            self.stat_wire = new_wire;
+        }
+        (vblank_irq, stat_irq)
+    }
+
+    /// Apply a qualified DMG/MGB OAM corruption event directly to 160-byte OAM storage (R-PPU §8).
+    pub fn apply_oam_corruption(
+        &self,
+        oam: &mut [u8],
+        kind: OamCorruptionKind,
+        addr: u16,
+        row: u8,
+    ) {
+        if !self.model.is_dmg_family() {
+            return;
+        }
+        let is_mgb = self.model.is_mgb();
+        match self.oam_scan_edge() {
+            OamScanEdge::None => {}
+            OamScanEdge::Initial => match kind {
+                OamCorruptionKind::Write => oam::corrupt_initial_edge_write(oam, addr),
+                OamCorruptionKind::Read | OamCorruptionKind::ReadWrite => {
+                    oam::corrupt_initial_edge_read(oam, addr);
+                }
+            },
+            OamScanEdge::Terminal => match kind {
+                OamCorruptionKind::Write => oam::corrupt_terminal_edge_write(oam, addr),
+                OamCorruptionKind::Read | OamCorruptionKind::ReadWrite => {
+                    oam::corrupt_terminal_edge_read(oam, addr);
+                }
+            },
+            OamScanEdge::Interior(_) => oam::apply_corruption(oam, row, kind, is_mgb),
+        }
+    }
+}
+
+impl Stateful for GbPpu {
+    type Scalars = GbPpu;
+    type Config = PpuModel;
+    const CHUNK: [u8; 4] = *b"GBPP";
+    const VERSION: u16 = 2;
+
+    fn config(&self) -> &PpuModel {
+        &self.model
+    }
+
+    fn save_scalars(&self, out: &mut Self) {
+        *out = *self;
+    }
+
+    fn load_scalars(&mut self, src: &Self) {
+        *self = *src;
+    }
+
+    fn blocks<F: FnMut(&MemBlock)>(&self, _f: F) {}
+    fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, _f: F) {}
+
+    fn validate(s: &Self, model: &PpuModel) -> Result<(), StateError> {
+        if s.model != *model
+            || (s.stat_enable & !STAT_ENABLE_MASK) != 0
+            || (s.stat_sources & !STAT_SRC_VALID_MASK) != 0
+            || s.line >= 154
+            || s.dot >= s.line_dots()
+            || s.reported_mode > 3
+            || s.exposed_ly >= 154
+            || (s.comparator_ly >= 154 && s.comparator_ly != COMPARATOR_UNAVAILABLE)
+            || !(-1..=144).contains(&s.win_line)
+            || s.mode3_end_dot >= 456
+            || s.last_mode3_len > 456
+            || !s.cgb.valid(s.model)
+            || !s.glitches.valid()
+            || !s.oam_line.valid()
+            || !s.mode3.valid()
+        {
+            return Err(StateError::InvalidScalar);
+        }
+        if s.lcd_enabled() {
+            if s.next_dot_at >= GbTimebase::HORIZON {
+                return Err(StateError::InvalidScalar);
+            }
+        } else if s.next_dot_at != u64::MAX
+            || s.line != 0
+            || s.dot != 0
+            || s.stat_wire
+            || s.mode3.active
+            || s.reported_mode != 0
+        {
+            return Err(StateError::InvalidScalar);
+        }
+        Ok(())
+    }
+}

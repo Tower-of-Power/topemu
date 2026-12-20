@@ -10,10 +10,10 @@ use top_host_api::{
     AddressSpace, AppliedWrite, CdlConfig, CdlFlags, CdlSummary, DebugCpu, DebugError, FreezeEntry,
     LastWriter, ListingLine, Location, MAX_TRACE_BYTES, MemorySearchPage, MemorySearchRefinement,
     MemorySearchRequest, MemorySearchRevision, MemorySearchSummary, MutationChange, MutationOrigin,
-    Probe, ProfileAddress, ProfileCost, ProfileCpu, ProfileFunction, ProfilePc, ProfilerView,
-    Register, RegisterPoke, Rule, RuleId, RuleSelector, SourceId, StepUnit, Time, TraceConfig,
-    TraceCpuMask, TraceEntry, TraceLogView, TranscriptEntry, TranscriptView, WorkspaceCommand,
-    WriterOrigin,
+    Probe, ProfileAddress, ProfileCost, ProfileCpu, ProfileFunction, ProfileLoss, ProfilePc,
+    ProfilerView, Register, RegisterPoke, Rule, RuleId, RuleSelector, SourceId, StepUnit, Time,
+    TraceConfig, TraceCpuMask, TraceEntry, TraceLogView, TranscriptEntry, TranscriptView,
+    WorkspaceCommand, WriterOrigin,
 };
 use top_session::{PhysicalCdl, PhysicalCdlSpace, PhysicalMemorySearch, PhysicalWriters};
 use top_ui::{
@@ -710,6 +710,7 @@ impl Probe for SyntheticRiscProbe {
                 let mut bytes = [0u8; MAX_TRACE_BYTES];
                 bytes[..4].copy_from_slice(&[0xe3, 0xa0, 0x00, 0x01]);
                 entries.push(TraceEntry {
+                    snes: None,
                     seq: 1,
                     cut: Time::md(10),
                     source: RISC32,
@@ -724,6 +725,7 @@ impl Probe for SyntheticRiscProbe {
                 let mut bytes = [0u8; MAX_TRACE_BYTES];
                 bytes[..2].copy_from_slice(&[0x00, 0x01]);
                 entries.push(TraceEntry {
+                    snes: None,
                     seq: 2,
                     cut: Time::md(20),
                     source: DSPP,
@@ -874,7 +876,7 @@ impl Probe for SyntheticRiscProbe {
                 approximate_inclusive: ProfileCost::default(),
             }],
             resets: 0,
-            loss: Default::default(),
+            loss: ProfileLoss::default(),
         };
         let dspp_cpu = ProfileCpu {
             total: ProfileCost {
@@ -910,7 +912,7 @@ impl Probe for SyntheticRiscProbe {
                 approximate_inclusive: ProfileCost::default(),
             }],
             resets: 0,
-            loss: Default::default(),
+            loss: ProfileLoss::default(),
         };
         Ok(ProfilerView {
             epoch: self.profiler_epoch,
@@ -955,8 +957,10 @@ impl Tree {
             .nodes
             .iter()
             .find(|(_, n)| n.label() == Some(label) && n.supports_action(Action::Click))
-            .map(|(id, n)| (*id, n))
-            .unwrap_or_else(|| panic!("missing clickable {label:?}: {:#?}", self.texts()))
+            .map_or_else(
+                || panic!("missing clickable {label:?}: {:#?}", self.texts()),
+                |(id, n)| (*id, n),
+            )
     }
 
     fn find_role(&self, role: Role, label: &str) -> (NodeId, &Node) {
@@ -971,8 +975,10 @@ impl Tree {
                                 && (l.value() == Some(label) || l.label() == Some(label))
                         }))
             })
-            .map(|(id, n)| (*id, n))
-            .unwrap_or_else(|| panic!("missing {role:?} {label:?}: {:#?}", self.texts()))
+            .map_or_else(
+                || panic!("missing {role:?} {label:?}: {:#?}", self.texts()),
+                |(id, n)| (*id, n),
+            )
     }
 
     fn click_event(id: NodeId) -> UiEvent {

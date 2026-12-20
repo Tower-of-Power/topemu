@@ -645,3 +645,25 @@
 //! 11. `SingleStepTests`, *arm7tdmi*, `https://github.com/SingleStepTests/arm7tdmi` at
 //!     `e3097d88d428752736b949d94c094d5da50f0db6`, directory `v1` (45 `.json.bin` files pinned
 //!     by SHA-256 in `crates/top-arm/tests/vectors.sha256`).
+
+#[rustfmt::skip]
+mod bus;
+pub mod core;
+pub mod decode;
+mod execute;
+mod revision;
+#[cfg(test)]
+mod tests;
+
+pub use bus::*;
+pub use core::*;
+pub use decode::{Armv3Class, booth_multiply_cycles, class_of};
+
+/// Revisions for the CPU and its hand-written continuation classes.
+pub const CONTINUATION_REVISIONS: [u16; 5] = [
+    revision::BEHAVIOUR_REV,
+    revision::BUS_REV,
+    revision::CORE_REV,
+    revision::DECODE_REV,
+    revision::EXECUTE_REV,
+];

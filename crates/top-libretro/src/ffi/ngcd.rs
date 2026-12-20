@@ -6,7 +6,8 @@ use top_content::firmware::ngcd::{
     self as firmware, Cause, Request, Revision, Role, Selection, Strap,
 };
 use top_content::{
-    DiscError, DiscFamily, DiscIdentification, ImportOptions, ResidentDisc, StreamOptions,
+    DiscCandidates, DiscError, DiscFamily, DiscIdentification, ImportOptions, ResidentDisc,
+    StreamOptions,
 };
 use top_core::ngcd::{
     Board, CdSpeed, Firmware, Input, NgcdOptions, Profile, ProtectionMode, Region, SPEED_ALLOWLIST,
@@ -364,6 +365,9 @@ impl<'a> Content<'a> {
             .map_err(LoadError::Import);
         }
         let cooked_signature = self.bytes.starts_with(b"SEGADISCSYSTEM")
+            || self
+                .bytes
+                .starts_with(&[0x01, 0x5A, 0x5A, 0x5A, 0x5A, 0x5A, 0x01])
             || self.bytes.get(16 * 2048 + 1..16 * 2048 + 6) == Some(b"CD001");
         if format == "iso" && cooked_signature {
             return top_content::import_cooked_iso(self.bytes).map_err(LoadError::Import);
@@ -378,6 +382,7 @@ impl<'a> Content<'a> {
 #[derive(Debug)]
 enum UnsupportedDiscFamily {
     MegaCd,
+    Tdo,
 }
 
 #[derive(Debug)]
@@ -386,15 +391,34 @@ enum LoadError {
     Import(DiscError),
     PathRequired(String, Option<PathBuf>),
     RawBin,
-    AmbiguousDisc,
+    AmbiguousDisc(DiscCandidates),
     UnidentifiedDisc,
     Setup(String),
 }
+
+fn ambiguous_disc_label(candidates: DiscCandidates) -> String {
+    match candidates.as_slice() {
+        [first, second] => format!("Both {} and {}", first.label(), second.label()),
+        [first, second, third] => {
+            format!(
+                "{}, {} and {}",
+                first.label(),
+                second.label(),
+                third.label()
+            )
+        }
+        _ => "Multiple console".to_owned(),
+    }
+}
+
 impl fmt::Display for LoadError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::UnsupportedDiscFamily(UnsupportedDiscFamily::MegaCd) => {
                 f.write_str("Mega CD discs are not supported by this core yet")
+            }
+            Self::UnsupportedDiscFamily(UnsupportedDiscFamily::Tdo) => {
+                f.write_str("3DO discs are not supported by this core yet")
             }
             Self::PathRequired(format, path) => write!(
                 f,
@@ -407,7 +431,11 @@ impl fmt::Display for LoadError {
                 "{error}. Open an extracted CUE with all companion files, a standalone CHD, or a cooked ISO."
             ),
             Self::RawBin => f.write_str("Open the CUE sheet that describes this raw disc image, with the BIN file beside it."),
-            Self::AmbiguousDisc => f.write_str("Both Mega CD and Neo Geo CD signatures found. Set Disc system to Neo Geo CD and retry."),
+            Self::AmbiguousDisc(candidates) => write!(
+                f,
+                "{} signatures found. Set Disc system to Neo Geo CD and retry.",
+                ambiguous_disc_label(*candidates)
+            ),
             Self::UnidentifiedDisc => f.write_str("No Neo Geo CD IPL signature found. Set Disc system to Neo Geo CD to mount this disc in the player."),
             Self::Setup(error) => f.write_str(error),
         }
@@ -517,10 +545,25 @@ impl Core {
             .transpose()?;
         let evidence = top_content::identify_disc(disc.as_ref()).map_err(LoadError::Import)?;
         match evidence.identification {
-            DiscIdentification::Identified(DiscFamily::Sega) => return Err(LoadError::UnsupportedDiscFamily(UnsupportedDiscFamily::MegaCd)),
+            DiscIdentification::Identified(DiscFamily::Sega) => {
+                return Err(LoadError::UnsupportedDiscFamily(
+                    UnsupportedDiscFamily::MegaCd,
+                ));
+            }
+            DiscIdentification::Identified(DiscFamily::Tdo) => {
+                return Err(LoadError::UnsupportedDiscFamily(UnsupportedDiscFamily::Tdo));
+            }
             DiscIdentification::Identified(DiscFamily::NeoGeoCd) => {}
-            DiscIdentification::Ambiguous { .. } if explicit => self.diagnostic(abi::LogLevel::Warn, "Both Mega CD and Neo Geo CD signatures found. Using the selected Neo Geo CD system."),
-            DiscIdentification::Ambiguous { .. } => return Err(LoadError::AmbiguousDisc),
+            DiscIdentification::Ambiguous { candidates } if explicit => self.diagnostic(
+                abi::LogLevel::Warn,
+                &format!(
+                    "{} signatures found. Using the selected Neo Geo CD system.",
+                    ambiguous_disc_label(candidates)
+                ),
+            ),
+            DiscIdentification::Ambiguous { candidates } => {
+                return Err(LoadError::AmbiguousDisc(candidates));
+            }
             _ if explicit => {}
             _ => return Err(LoadError::UnidentifiedDisc),
         }

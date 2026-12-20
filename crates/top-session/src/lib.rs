@@ -24,10 +24,14 @@ pub use top_core::a2600::{PowerOnError as A2600PowerOnError, TapeMedia as A2600T
 pub use top_core::profile;
 pub use top_core::{PRO_SD_IDENTITY_FIELD, ProBattery, ProFpgaModel, ProLoadError, ProMount};
 pub use top_probe::{
-    a2600 as a2600_symbols, listing::Cpu as SymbolCpu, ngp as ngp_symbols, symbols::Symbols,
+    a2600 as a2600_symbols, listing::Cpu as SymbolCpu, ngp as ngp_symbols, snes_symbols,
+    symbols::Symbols,
 };
 mod board_choice;
 mod debug;
+pub use debug::snes::SnesDebugSession;
+pub use debug::snes_cdl::SnesWidthHint;
+pub use debug::snes_stack::{SnesCallFrame, SnesCallKind};
 mod palette;
 pub use debug::cdl::{PhysicalCdl, PhysicalCdlSpace};
 pub use debug::lspc::cartridge_lspc_view;
@@ -48,6 +52,8 @@ pub use debug::writers::PhysicalWriters;
 pub use debug::ym2610::{cartridge_ym2610_vgm_capture, cartridge_ym2610_view};
 pub use debug::{DebugSession, M68K, M68K_SPACE, PaletteEdit, PauseHandle, VDP, Z80, Z80_SPACE};
 mod effects;
+pub mod gb;
+pub use gb::GbSession;
 mod gg_pair;
 pub use gg_pair::{GG_AUDIO_FOCUS_KEY, GgPairSession, GgSeatDigests};
 pub use top_core::sms::{GgLinkOptions, GgPairBoard, GgPairSessionIdentity, GgSeat};
@@ -134,8 +140,17 @@ mod observe;
 mod persistence;
 mod rewind;
 mod sms;
+mod snes;
 mod state;
 pub use sms::{SmsSession, SmsStaging};
+pub use snes::{
+    SNES_BOARD_KEY, SNES_IPL_KEY, SNES_JOYPAD, SNES_MULTITAP, SNES_PORT2_KEY, SNES_RUN_AHEAD_KEY,
+    SnesBoot, SnesBootError, SnesCheatError, SnesFirmwareClass, SnesInputEvent, SnesMovie,
+    SnesMovieEntry, SnesMovieError, SnesNetplayError, SnesNetplayInput, SnesNetplayMismatch,
+    SnesNetplayOutcome, SnesNetplayPolicy, SnesNetplaySession, SnesPeerIdentity, SnesPort2Input,
+    SnesReplayIdentity, SnesResyncReason, SnesSaveKey, SnesSession, snes_option_schema,
+    snes_pad_from_host_buttons,
+};
 pub use top_core::cartridge::sms::{
     BatterySave as SmsBatterySave, BoardChoice as SmsBoardChoice,
     PayloadIdentity as SmsPayloadIdentity, SaveKey as SmsSaveKey,

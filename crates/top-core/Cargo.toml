@@ -27,8 +27,16 @@ span-coverage = ["top-vdp/span-coverage"]
 psg-coverage = ["top-psg/path-coverage"]
 
 [dependencies]
+top-mikey = { path = "../top-mikey" }
+top-suzy = { path = "../top-suzy" }
 top-6502 = { path = "../top-6502" }
+top-w65c816 = { path = "../top-w65c816" }
+top-spc700 = { path = "../top-spc700" }
+top-sdsp = { path = "../top-sdsp" }
+top-sppu = { path = "../top-sppu" }
 top-arm = { path = "../top-arm" }
+top-clio = { path = "../top-clio" }
+top-madam = { path = "../top-madam" }
 top-riot = { path = "../top-riot" }
 top-tia = { path = "../top-tia" }
 top-m92 = { path = "../top-m92" }
@@ -37,7 +45,9 @@ top-k2ge = { path = "../top-k2ge" }
 sha1 = { version = "0.10", default-features = false }
 sha2 = { version = "0.10", default-features = false }
 top-bus = { path = "../top-bus" }
+top-apu = { path = "../top-apu" }
 top-audio = { path = "../top-audio" }
+top-gb-apu = { path = "../top-gb-apu" }
 top-m68000 = { path = "../top-m68000" }
 top-state = { path = "../top-state" }
 top-time = { path = "../top-time" }
@@ -47,9 +57,12 @@ top-cheats = { path = "../top-cheats" }
 top-io = { path = "../top-io" }
 top-opn2 = { path = "../top-opn2" }
 top-opnb = { path = "../top-opnb" }
+top-ppu = { path = "../top-ppu" }
 top-psg = { path = "../top-psg" }
 top-ym2413 = { path = "../top-ym2413" }
 top-sh7604 = { path = "../top-sh7604" }
+top-sm83 = { path = "../top-sm83" }
+top-gb-ppu = { path = "../top-gb-ppu" }
 top-svp = { path = "../top-svp" }
 top-vdp = { path = "../top-vdp" }
 top-lspc = { path = "../top-lspc" }

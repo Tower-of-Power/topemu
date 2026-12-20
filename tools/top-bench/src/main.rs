@@ -15,9 +15,11 @@ use top_session::DebugSession;
 
 #[path = "../../../crates/top-core/tests/support/mod.rs"]
 mod fixture;
+mod gb;
 mod ngp;
+mod snes;
 
-const USAGE: &str = "top-bench [idle|dual|ngp|ngpc|SHA1] [--warmup FIELDS] [--fields FIELDS] [--json FILE] [--compare BASELINE] [--threshold PERCENT] [--wall-only] [--exhaustive]";
+const USAGE: &str = "top-bench [idle|dual|gb|ngp|ngpc|snes-light-lorom|snes-hdma-heavy|snes-sa1|snes-superfx|SHA1] [--warmup FIELDS] [--fields FIELDS] [--json FILE] [--compare BASELINE] [--threshold PERCENT] [--wall-only] [--exhaustive]\nSNES options: --snes-export FILE, --snes-hold";
 struct Options {
     workload: String,
     warmup: u32,
@@ -27,6 +29,8 @@ struct Options {
     threshold: f64,
     wall_only: bool,
     exhaustive: bool,
+    snes_export: Option<PathBuf>,
+    snes_hold: bool,
 }
 impl Options {
     fn parse() -> Result<Self, String> {
@@ -39,6 +43,8 @@ impl Options {
             threshold: 3.0,
             wall_only: false,
             exhaustive: false,
+            snes_export: None,
+            snes_hold: false,
         };
         let mut args = env::args().skip(1).peekable();
         if args.peek().is_some_and(|s| !s.starts_with('-')) {
@@ -53,11 +59,16 @@ impl Options {
                 result.exhaustive = true;
                 continue;
             }
+            if key == "--snes-hold" {
+                result.snes_hold = true;
+                continue;
+            }
             let value = args.next().ok_or(USAGE)?;
             match key.as_str() {
                 "--warmup" => result.warmup = value.parse().map_err(|_| USAGE)?,
                 "--fields" => result.fields = value.parse().map_err(|_| USAGE)?,
                 "--json" => result.json = Some(value.into()),
+                "--snes-export" => result.snes_export = Some(value.into()),
                 "--compare" => result.baseline = Some(value.into()),
                 "--threshold" => result.threshold = value.parse().map_err(|_| USAGE)?,
                 _ => return Err(USAGE.into()),
@@ -318,11 +329,20 @@ fn md_row(stage: Stage) -> bool {
 
 fn run() -> Result<(), String> {
     let opts = Options::parse()?;
+    let snes = snes::Scenario::parse(&opts.workload);
+    if snes.is_none() && (opts.snes_export.is_some() || opts.snes_hold) {
+        return Err(USAGE.into());
+    }
+    if let Some(scenario) = snes {
+        return snes::run(scenario, &opts).map_err(|error| error.to_string());
+    }
     #[cfg(target_os = "linux")]
     let cpu = pin()?;
     #[cfg(not(target_os = "linux"))]
     let cpu = None;
-    if ngp::is_workload(&opts.workload) {
+    if opts.workload == "gb" {
+        gb::run(&opts, cpu)
+    } else if ngp::is_workload(&opts.workload) {
         ngp::run(&opts, cpu)
     } else {
         run_md(&opts, cpu)

@@ -119,6 +119,10 @@ Reserve `top_bus::guest::GuestCpu::Arm60` in `GuestCpu`, whose current
 variants are `M68000`, `Z80`, `VdpDma`, `M6507` and `Sm83`.
 [top-time], [bus], [A/V], [guest].
 
+After Lynx (`9`, `5`), SNES (`10..=11`, `6..=7`), and NES (`12..=13`, `8..=9`)
+landed on `main`, the actual merged 3DO IDs are `SourceId::TdoClio = 14` and
+`GuestCpu::Arm60 = 10` (`DomainId::Tdo` remains `8`).
+
 Use one `TdoTimebase` per powered machine, parameterized by its resolved
 video standard. For reduced clock rate `a/b` Hz the period is
 `(ticks_per_second / a) * b`. Take the LCM of the reduced numerators for
@@ -621,7 +625,7 @@ the foundation ADRs continue to govern their shared boundaries.
 [ADR-0016]: 0016-neo-geo-cd-family.md
 [ADR-0025]: 0025-game-boy-family.md
 [board]: ../../crates/top-core/src/tdo/board.rs
-[ARM60]: ../../crates/top-arm/src/armv3.rs
+[ARM60]: ../../crates/top-arm/src/armv3/mod.rs
 [MADAM]: ../../crates/top-madam/src/lib.rs
 [CLIO]: ../../crates/top-clio/src/lib.rs
 [DSPP]: ../../crates/top-dspp/src/lib.rs

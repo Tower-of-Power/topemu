@@ -24,6 +24,7 @@ enum System {
     Pocket,
     NeoGeo,
     GameBoy,
+    Lynx,
 }
 
 impl System {
@@ -48,6 +49,7 @@ impl System {
                 Family::NeoGeo => Self::NeoGeo,
                 Family::NeoGeoPocket | Family::NeoGeoPocketColor => Self::Pocket,
                 Family::GameBoy | Family::GameBoyColor => Self::GameBoy,
+                Family::Lynx => Self::Lynx,
                 Family::MasterSystem | Family::GameGear | Family::Sg1000 | Family::Sc3000 => {
                     Self::Sega8
                 }
@@ -64,14 +66,19 @@ impl System {
         };
         match stage {
             Presentation | Scheduler | Idle => true,
-            Z80 => !matches!(self, Self::Atari2600 | Self::GameBoy),
+            Z80 => !matches!(self, Self::Atari2600 | Self::GameBoy | Self::Lynx),
             M68000 => matches!(
                 self,
                 Self::MegaDrive | Self::MegaCd | Self::Mars | Self::Ngcd | Self::NeoGeo
             ),
             Video | Vdp | Psg | Mix => !matches!(
                 self,
-                Self::Ngcd | Self::NeoGeo | Self::Atari2600 | Self::Pocket | Self::GameBoy
+                Self::Ngcd
+                    | Self::NeoGeo
+                    | Self::Atari2600
+                    | Self::Pocket
+                    | Self::GameBoy
+                    | Self::Lynx
             ),
             Fm | Svp => matches!(self, Self::MegaDrive | Self::MegaCd | Self::Mars),
             MdContext | MdTail | MdMaterialize => {
@@ -103,6 +110,7 @@ impl System {
             Stage::Scheduler if matches!(self, Self::Ngcd | Self::NeoGeo) => "Scheduler loop",
             Stage::Scheduler if matches!(self, Self::Atari2600) => "Console (6507, TIA, RIOT)",
             Stage::Scheduler if matches!(self, Self::Pocket) => "Console (scheduler, RTC, flash)",
+            Stage::Scheduler if matches!(self, Self::GameBoy) => "Console (SM83, PPU, APU)",
             _ => stage.label(),
         }
     }
@@ -435,6 +443,7 @@ impl<I: top_runtime::input::InputProvider + Clone + 'static> Desktop<I> {
                 (Family::NeoGeo, _) => "neogeo",
                 (Family::GameBoy, _) => "gb",
                 (Family::GameBoyColor, _) => "gbc",
+                (Family::Lynx, _) => "lynx",
             }
         };
         let stamp = std::time::SystemTime::now()

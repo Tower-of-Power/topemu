@@ -1,0 +1,443 @@
+// SPDX-License-Identifier: MPL-2.0
+//! SNES / Super Famicom cartridge content — LoROM (mode $20), HiROM ($21),
+//! ExHiROM ($25), board identity and enhancement parts.
+//!
+//! # Used in
+//!
+//! Super Nintendo and Super Famicom cartridge identification, library scanning
+//! and launch. BS-X memory packs and Sufami Turbo slot cartridges are inputs to
+//! named compositions. Runtime address decoding and the MSU-1 revision 2 ABI
+//! live in `top-core/src/snes/cart.rs`. Milestone 1 admits plain ROM and SRAM
+//! boards. Enhancement parts and slot compositions are later cuts \[1].
+//!
+//! # Overview
+//!
+//! Resolve the file representation before considering board wiring. The resulting
+//! immutable launch description contains the ordered ROM bytes, exact board
+//! decode, persistent memory geometry, and any verified device inputs. PCB
+//! identity, ROM speed grade, market metadata and save identity are separate
+//! facts. A filename aids routing and display. Decisions D6 and D8 govern
+//! resolution and firmware binding \[1].
+//!
+//! # Register / port map
+//!
+//! Internal header offsets are relative to the 21-byte title at normalized
+//! offset $007FC0 (LoROM), $00FFC0 (HiROM), or $40FFC0 (ExHiROM).
+//! The extended header occupies the preceding 16 bytes. All words are LE.
+//! Confidence: consensus \[2]\[3]\[4]\[5].
+//!
+//! ```text
+//! Offset     Width   Meaning
+//! -$10       2       Maker code
+//! -$0E       4       Game code
+//! -$0A       6       Reserved in the common extended header
+//! -$04       1       Expansion flash size exponent, when defined
+//! -$03       1       Expansion RAM size exponent
+//! -$02       1       Special version
+//! -$01       1       Cartridge subtype
+//! +$00       21      Internal title, fixed length
+//! +$15       1       Map/speed byte (bit 4 indicates FastROM capability)
+//! +$16       1       Cartridge type (hardware and memory flags)
+//! +$17       1       ROM size indication, 2^n KiB
+//! +$18       1       SRAM size indication, 0 absent, otherwise 2^n KiB
+//! +$19       1       Destination/market
+//! +$1A       1       Old licensee code ($33 signals the extended header)
+//! +$1B       1       Mask-ROM revision
+//! +$1C       2       Checksum complement
+//! +$1E       2       Checksum
+//! +$20..3F   32      Native and emulation vector area (reset at +$3C)
+//! ```
+//!
+//! # Behaviour and quirks
+//!
+//! 1. **Representation admission.** `.sfc`, `.smc`, `.swc` and `.fig`
+//!    are cartridge import suffixes. The resolver accepts an explicit named
+//!    layout or a source-hash-bound layout declaration first. Otherwise, apply
+//!    the signatures below. Linear raw candidates start at byte 0 and have a
+//!    positive multiple of 32 KiB. A bare 512-byte prefix is recognized only
+//!    when all 512 bytes are zero, the remainder is a positive multiple of
+//!    32 KiB and there is a valid board identification on that remainder.
+//!    Size residue alone gives `AmbiguousLayout`. A nonstandard length can
+//!    be admitted by explicit layout or verified source metadata with exact
+//!    extent. For an inferred layout require one admissible interpretation
+//!    (by the rules below and board evidence), or return `AmbiguousLayout`
+//!    with the remaining candidates and why each passed or failed. Check
+//!    bounds before reading and use checked arithmetic throughout.
+//!    These are TopEmu D8 rules \[1]. Mesen2 considers both prefix lengths in
+//!    its scoring and allows ties. ares and bsnes strip on length residue.
+//!    MAME also uses a matching size field alone (single-source comparisons
+//!    \[2]\[4]\[5]\[6]).
+//!
+//! 2. **Signed and structured 512-byte prefixes.** Apply these rules to
+//!    single-file dumps. A recognized descriptor with invalid lengths,
+//!    a multipart flag or conflicting map evidence requires a typed
+//!    layout diagnostic. Discard the prefix only after identification.
+//!    These descriptor fields are single-source (uCON64 format notes) except
+//!    the FFE ID (consensus \[6]\[7]).
+//!
+//!    - Super Wild Card / Super Magicom (FFE): bytes 8–10 are `AA BB 04`,
+//!      byte 2 bit 6 is clear, and LE bytes 0–1 times 8192 equals the
+//!      nonzero payload length. Bit 4 declares the copier's low/high ROM
+//!      mapping. The payload is linear. Other FFE file types are ineligible.
+//!    - Super Pro Fighter (FIG): byte 2 is zero, LE bytes 0–1 times 8192
+//!      equals the nonzero payload length, and bytes 6–511 are zero for
+//!      automatic recognition. Byte 3 is $00 with a byte-4/5 pair from
+//!      `77 83, 00 80, 00 00, 47 83, 11 02`, or $80 with a pair from
+//!      `77 83, DD 82, DD 02, F7 83, FD 82`. Since FIG has no magic,
+//!      require independent matching low/high map evidence on the linear
+//!      payload and a unique representation. Other FIG descriptors, such
+//!      as ones with ancillary metadata, need explicit verified layout.
+//!    - Game Doctor and Super UFO: recognize `GAME DOCTOR SF 3` at byte 0
+//!      or `SUPERUFO` at byte 8 as copier envelopes. For automatic
+//!      deinterleave require a positive integral number of 64 KiB banks
+//!      and uniquely valid HiROM/ExHiROM after a supported permutation.
+//!      Also consider linear order for these envelopes. A putative raw
+//!      or copier interpretation with conflicting strong evidence is
+//!      ambiguous. No copier descriptor sets durable SRAM geometry.
+//!
+//! 3. **Interleave permutations.** A block below is 32 KiB, and order refers
+//!    to the payload after the declared prefix. Single-source (uCON64
+//!    \[7]) for transforms, D8 \[1] for admission.
+//!
+//!    - Split halves (ordinary Game Doctor/Super UFO HiROM): for N 64 KiB
+//!      banks, the file has N upper blocks then N lower blocks. Canonical
+//!      bank i is file block N+i followed by block i. Supports whole-bank
+//!      lengths. For an automatically detected Game Doctor 24 Mbit image,
+//!      evaluate the next layout as well.
+//!    - Game Doctor 24 Mbit: apply split halves independently to the
+//!      first 2 MiB and the last 1 MiB. Require exactly 3 MiB.
+//!    - Game Doctor extended: file stores the interleaved upper ROM part
+//!      first and the interleaved first 4 MiB last. Require more than
+//!      4 MiB and complete 64 KiB banks in both parts. Restore the first
+//!      4 MiB followed by the excess, undoing split halves within each.
+//!      Consider this layout for Game Doctor payloads larger than 4 MiB.
+//!    - Super FX type 2: swap the two pairs of block-index bits [4:3]
+//!      and [2:1], preserving all other index bits. This is its own
+//!      inverse. Require whole 64 KiB banks and an in-bounds permutation
+//!      of every block. Admit only by explicit layout or a verified
+//!      source-hash declaration. The same declaration requirement
+//!      applies to interleaved data with no recognized copier envelope.
+//!    - Every inferred permutation must have an independently valid
+//!      canonical board match or a unique positive header result with
+//!      compatible map byte and valid nonzero checksum/complement pair.
+//!      A map byte in a pre-transform position is insufficient. Support
+//!      for alternate copier markers or splitting/reassembling file sets
+//!      awaits evidence (U-1570, U-1571).
+//!
+//! 4. **Internal header fallback.** After layout is fixed, inspect each
+//!    candidate whose full title, metadata and vector area fit. Read the
+//!    reset word at +$3C. Disqualify values below $8000 and a target outside
+//!    the image. Fetch the first opcode at the reset target as mapped in
+//!    bank $00 by the candidate (file origins $000000, $008000, $408000
+//!    for target $8000). Also score an ExLoROM diagnostic candidate at
+//!    $407FC0 with origin $400000 whenever its extended header fits.
+//!    Score from zero. Add 1 for matching mode ($20/$22
+//!    low, $21/$25 high after clearing bit 4), 1 each for type <$08, ROM
+//!    exponent <$10, SRAM exponent <$08, and 8 for nonzero checksum and
+//!    complement summing to $FFFF. Add 8 for opcode $18, $78, $4C, $5C,
+//!    $20, $22 or $9C, 4 for $C2, $E2, $A9, $A2 or $A0, and subtract 8
+//!    for $00, $FF or $CC. Clamp the signed sum to zero. This uses Mesen2
+//!    evidence with a signed penalty (single-source Mesen2 weighting
+//!    \[2], consensus on plausibility criteria \[3]\[4]\[5]\[6]).
+//!    D8 requires a unique positive winner with a consistent map and
+//!    supported geometry, else `AmbiguousBoard`. Plain fallback profiles
+//!    accept modes $20/$21/$25 (and their bit-4 forms), with $25 requiring
+//!    the extended header location and payload larger than 4 MiB. A
+//!    plain LoROM or HiROM fallback is limited to 4 MiB. $22
+//!    and a plausible header at $407FC0 are evidence of possible ExLoROM
+//!    and return an unsupported mapper diagnostic if that is the winning
+//!    interpretation. Resolve chip-dependent or otherwise unsupported
+//!    wiring by a stronger source. For standard type $00/$01/$02, treat
+//!    $00 as ROM, $01 as ROM with volatile RAM, and $02 as ROM with
+//!    battery RAM. Reject inconsistent RAM presence/geometry in fallback.
+//!    Take actual ROM extent from canonical bytes. An exponent is evidence
+//!    about capacity, and it does not truncate or extend those bytes.
+//!
+//! 5. **Hash catalogue and precedence.** The versioned board record uses
+//!    whole canonical PRG SHA-256 and exact length, with an optional
+//!    algorithm-tagged source hash for cross-checking published media facts.
+//!    A verified SHA-1 may index MAME facts when the member spans the
+//!    complete PRG. Split-member digests never match a joined stream.
+//!
+//!    ```text
+//!    canonical digest + byte count | board profile / PCB | mapper / selects
+//!    ROM extents / speed | SRAM bytes / decode / persistence | chip / RTC
+//!    allowed firmware roles / formats / sizes / verified digests | provenance
+//!    ```
+//!
+//!    Provenance names the fact source, pinned revision and member or
+//!    physical board evidence, plus the reviewed TopEmu wiring recipe.
+//!    Seed permitted media facts from MAME's CC0 software list. Compare
+//!    ares/bsnes preservation inventories and PCB surveys as evidence,
+//!    with bulk data of unstated licence kept local \[4]\[5]\[8]\[9]\[10].
+//!    Resolve wiring in order: explicit board, verified manifest, verified
+//!    canonical hash, header fallback. An invalid higher-priority choice
+//!    is a diagnostic. Check digest and byte count before honoring a
+//!    manifest or hash row. Conflicting rows at the winning tier produce
+//!    `AmbiguousBoard`, unless they agree on the complete applicable
+//!    profile. A modified final image gets its own hash lookup. A verified
+//!    manifest can explicitly retain the base board for a patch. An
+//!    independent and short-lived library scan result converges at launch
+//!    on the same resolver and carries its provisional status \[1].
+//!
+//! 6. **Patch representation and identities.** Each ordered IPS, BPS, or
+//!    UPS step declares the exact input representation and resulting
+//!    representation (raw canonical, original copier-prefixed, or a
+//!    named interleave with its original prefix if present). The manifest
+//!    or explicit choice binds the representation. Apply offsets, sizes
+//!    and format integrity checks to those exact bytes. BPS verifies
+//!    source/target sizes and CRCs, plus patch CRC. UPS verifies both
+//!    endpoints and patch CRC, with direction declared. IPS lacks source
+//!    identity, so bind the authorized input before even a fitting write.
+//!    A representation conflict is `PatchRepresentationMismatch`,
+//!    with zero automatic $200 offset changes, prefix insertion/removal
+//!    or retry of other layouts. Normalize at explicit boundaries and
+//!    check the transformed representation before the next step.
+//!    Source digest covers import bytes, base digest covers unpatched
+//!    canonical PRG, patch-chain digest covers a versioned encoding of
+//!    ordered patch hashes, formats, directions and representations, and
+//!    final digest covers patched canonical PRG. Runtime identity also
+//!    binds composition and firmware/MSU media. Battery-save key is a
+//!    separate namespace qualified by durable device/layout, with sharing
+//!    only through a compatible explicit save association. A failed
+//!    step publishes neither a launch result nor a save change \[1]\[11].
+//!
+//! 7. **Slot media.** `.bs` requests a BS-X composition with an explicitly
+//!    selected host cartridge/BIOS and a memory pack. `.st` requests the
+//!    Sufami Turbo adapter and its ordered A/B slots (including explicit
+//!    empty slots). Resolve the media role and identity of each member,
+//!    including the required user-supplied adapter/host firmware. A bare
+//!    slot file returns `CompositionRequired` with its role. These launch
+//!    rules are project policy \[1]. Reference recognition is consensus
+//!    \[2]\[4]\[5].
+//!
+//! 8. **Enhancement inventory.** PCB examples identify wiring families;
+//!    they do not prove the silicon revision of every specimen. Counts
+//!    are deduplicated retail titles from MAME 0.289 parent/clone groups,
+//!    checked against the ares inventory and board survey. Regional
+//!    aliases and revisions count once per part, but a title with
+//!    multiple confirmed parts can count in each. Competition carts,
+//!    prototypes, later digital releases and unlicensed hacks are
+//!    excluded. DSP-1 family counts are documented lower bounds
+//!    (U-1575). Firmware sizes below describe canonical, unpadded byte
+//!    roles (P = program, D = data). All others have zero user firmware
+//!    roles. Game program and external game data are separate media
+//!    from internal firmware \[1]\[2]\[4]\[8]\[9]\[12].
+//!
+//!    ```text
+//!    Part         Retail  Example PCB families             Host attachment / clock                 P / D bytes
+//!    SA-1             34  1L0N3S, 1L3B, 1L5B              $2200–23FF, IRAM/BW-RAM, ROM MMC          —
+//!                                                           Console master / 2
+//!    MARIO CHIP 1      1  1C0N, 1C0N5S (Star Fox/Starwing) $3000–32FF class, shared ROM/RAM         —
+//!                                                           Nominal 21.477 MHz input / 2
+//!    GSU-1             4  1CA0N5S/6S, 1CA6B               Same bus class, 21.477 MHz input         —
+//!    GSU-2             3  1CB0N7S, 1CB5B, 1CB7B           Same bus class, 21.477 MHz input         —
+//!    DSP-1           ≥10  1B0N, 1K0N, 1K1B, 2B3B          Lo/Hi data/status pair, 7.6 MHz           $1800 / $0800
+//!    DSP-1A           ≥5  1K0N, 1K1B, 1B3B                Same bus class, 7.6 MHz                  $1800 / $0800
+//!    DSP-1B           ≥6  1B0N, 1K1X, 2K3X, 2K0N          Same bus class, 7.6 MHz                  $1800 / $0800
+//!    DSP-2             1  1B5B-02                         Lo data/status pair, 7.6 MHz            $1800 / $0800
+//!    DSP-3             1  1B3B-01                         Lo data/status pair, 7.6 MHz            $1800 / $0800
+//!    DSP-4             1  1B0N-03                         Lo data/status pair, 7.6 MHz            $1800 / $0800
+//!    ST010             1  1DS0B-01/-20                    $60/$E0:0000 pair + shared RAM, 11 MHz  $C000 / $1000
+//!    ST011             1  1DS0B-10                        Same bus class, Mesen2 22 MHz           $C000 / $1000
+//!    ST018             1  1DE3B-01                        $3800/$3802/$3804 mailbox, ARM6 class    $20000 / $8000
+//!                                                           Mesen2 master, PCB oscillator 21.44 MHz
+//!    Cx4               2  1DC0N-01, 2DC0N-01              $6000–7FFF RAM/register area, 20 MHz    — / $0C00
+//!    S-DD1             2  1N0N, LN3B                      $4800–4807 MMC + DMA data path          —
+//!                                                           Master-clock input / bus paced
+//!    SPC7110       3 (1)  BDH3D-01, LDH3C-01 (+RTC)        $4800–483F and data banks, master input  —
+//!    RTC-4513          1  LDH3C-01                        $4840–4842 via SPC7110, 32.768 kHz      —
+//!    OBC1              1  2E3M-01                         $6000–7FFF object-RAM window, bus paced —
+//!    S-RTC             1  LJ3R-01                         $2800/$2801, nominal 32.768 kHz         —
+//!                                                           calendar seconds at 1 Hz
+//!    ```
+//!
+//!    Host registers in unqualified CPU banks are in $00–3F/$80–BF; the
+//!    chip-specific cuts own narrower selects and arbitration. Super FX
+//!    divides its source in low-speed mode and the GSU revisions can
+//!    select full speed. Shared ROM/RAM windows and bus ownership
+//!    differ from plain LoROM. DSP Lo windows include $30–3F/$B0–BF:
+//!    $8000–FFFF (A14 selects port), and boards with the $60–6F/$E0–EF:
+//!    $0000–7FFF variant. Hi DSP boards use $00–1F/$80–9F:$6000–7FFF
+//!    (A12 selects port). SA-1 uses $3000–37FF IRAM, $6000–7FFF banked
+//!    BW-RAM, $40–4F linear CPU BW-RAM, and selectable ROM windows.
+//!    SPC7110 has separate game program/data extents at board-defined
+//!    offsets and $50/$58 data paths, plus mapped data in upper banks.
+//!    ST01x uses $68–6F/$E8–EF shared RAM. RTC attachment is a separate
+//!    option. There is no host wall-clock input inside the core.
+//!    Bus inventory is consensus where Mesen2 and ares agree
+//!    \[2]\[4]. Clock disagreements and exceptions follow below.
+//!
+//! 9. **Clocks and firmware divergences.** The primary baseline is
+//!    single-source (Mesen2) when it differs \[2]. ST011 runs at 22 MHz
+//!    there, while ares selects 15 MHz. Physical ST01x boards have
+//!    separately reported oscillator markings (U-1576).
+//!    ST018 uses console time in Mesen2, while ares and the PCB survey
+//!    use 21.44 MHz. For Super FX, Mesen2 uses master-time gating and a
+//!    software-selectable 1:2 cadence without distinguishing all PCB
+//!    silicon revisions. Nominal oscillator/clock survey values and
+//!    hardware ceilings are separate from that baseline (U-1577).
+//!    SPC7110 and S-DD1 bus-visible operation timing comes from #915,
+//!    with board-level clock evidence from \[12]. Mesen2 identifies
+//!    S-RTC cartridges in its resolver, and ares supplies the device map.
+//!    The S-RTC 32.768 kHz oscillator is a provisional board-survey
+//!    identification (U-1578) \[12]. Use a user-supplied RTC seed as
+//!    required by the RTC spec. Firmware bindings obey D6 even where Mesen2
+//!    guesses a DSP from the title, accepts embedded firmware by length,
+//!    or supplies Cx4 constants internally. Verify role, canonical size,
+//!    digest and silicon compatibility before constructing the device.
+//!    A DSP-family match by PRG hash alone still requires independent
+//!    revision evidence (verified component digests or explicit PCB
+//!    revision evidence with matching firmware). Combined or padded
+//!    files need an explicit, verified segmentation/encoding recipe,
+//!    including verification of each extracted role. Report missing,
+//!    mismatched or ambiguous roles with typed diagnostics. No silent
+//!    HLE. DSP-1A needs the same separate-role sizes as the rest of the
+//!    DSP-1 family, with its own verified identities (U-1574).
+//!
+//! # Known unknowns
+//!
+//! - U-1570 — copier metadata and split-file variants beyond the admitted subset.
+//! - U-1571 — headerless interleave provenance and collision corpus.
+//! - U-1574 — DSP-1A canonical split-role identities.
+//! - U-1575 — completeness of part-specific retail PCB attribution.
+//! - U-1576 — ST011 and ST018 clock measurements.
+//! - U-1577 — Super FX clock selection by silicon and region.
+//! - U-1578 — Sharp S-RTC oscillator identification.
+//!
+//! # References
+//!
+//! 1. TopEmu M-SNES decisions and Stage 1 brief,
+//!    <https://github.com/Tower-of-Power/topemu/issues/651> (D1–D12),
+//!    <https://github.com/Tower-of-Power/topemu/issues/859>.
+//! 2. SourMesen, Mesen2 `20ba206cef5ba207c21203176d02cb9f43dda9fb`,
+//!    <https://github.com/SourMesen/Mesen2/tree/20ba206cef5ba207c21203176d02cb9f43dda9fb>.
+//!    `Core/SNES/CartTypes.h:5–27`, `Core/SNES/BaseCartridge.cpp:60–99,125–340,450–525`,
+//!    `Core/Shared/FirmwareHelper.h:130–149`. Under `Core/SNES/Coprocessors/`:
+//!    `DSP/NecDsp.cpp:26–68,98–114`, `SA1/Sa1.cpp:40–69,576–582,675–708`,
+//!    `GSU/Gsu.cpp:45–91,310–330,570`, `ST018/St018.cpp:13–46,58–85`,
+//!    `ST018/St018.h:16–17`, `CX4/Cx4.cpp:17–50`, `CX4/Cx4.Instructions.cpp:550–555,652–653`,
+//!    `SDD1/Sdd1.cpp:20–39,56–74`, `SPC7110/Spc7110.cpp:27–54,98–121,299–313`,
+//!    `SPC7110/Rtc4513.cpp:138–188`, `OBC1/Obc1.cpp:7–55`.
+//! 3. SNESdev, [ROM header](https://snes.nesdev.org/wiki/ROM_header).
+//! 4. ares `f14ca4059b788e1f8e57ccafa98d70b0bdfcb558`,
+//!    <https://github.com/ares-emulator/ares/tree/f14ca4059b788e1f8e57ccafa98d70b0bdfcb558>.
+//!    `mia/medium/super-famicom.cpp:220–245,305–421,552–586,763–917`,
+//!    `mia/Database/Super Famicom Boards.bml:115–272,283–399,440–470,532–565,604–969`.
+//! 5. Near, bsnes v115 `8e80d2f8a43e34a82931e25143b279e5fbcfaedc`,
+//!    <https://github.com/bsnes-emu/bsnes/tree/v115>.
+//!    `bsnes/heuristics/super-famicom.cpp:38–58,515–571`,
+//!    `bsnes/target-bsnes/program/game.cpp:121–143,208–288`.
+//! 6. MAME 0.289, `src/devices/bus/snes/snes_slot.cpp:364–394,398–535,925–951,1268–1279`,
+//!    <https://github.com/mamedev/mame/blob/mame0289/src/devices/bus/snes/snes_slot.cpp>.
+//!    The local `mame-for-ai` checkout `38d342ae00aeed50494d00697b8ca14d56c7bdc1`
+//!    is automation. Its installed MAME reports 0.289. Source comparisons use the upstream tag.
+//! 7. uCON64 format documentation and interoperability evidence,
+//!    [FAQ](https://ucon64.sourceforge.io/ucon64/faq.html),
+//!    [FFE](https://sourceforge.net/p/ucon64/svn/HEAD/tree/trunk/ucon64/src/backup/ffe.h) `ffe.h:30–66`,
+//!    [FIG](https://sourceforge.net/p/ucon64/svn/HEAD/tree/trunk/ucon64/src/backup/fig.h) `fig.h:34–74`,
+//!    [SNES](https://sourceforge.net/p/ucon64/svn/HEAD/tree/trunk/ucon64/src/console/snes.c)
+//!    `snes.c:1347–1442,3858–3936,4385–4413`.
+//! 8. MAME 0.289 CC0 [SNES software list](https://github.com/mamedev/mame/blob/mame0289/hash/snes.xml)
+//!    `hash/snes.xml:1–361,3154–3611,11236–11247,13254–13279,15351–15407,18370–18384,19480–19510,25055–25810,29018–29045,30810–30837,35016–35037,36135–36154,62600–62607,63412–63422`.
+//! 9. Snes Central [PCB survey](https://snescentral.com/pcblisting.php),
+//!    [DSP packages](https://snescentral.com/chips.php?chiptype=DSPx),
+//!    [Super FX packages](https://snescentral.com/chips.php?chiptype=SuperFX).
+//! 10. ares preservation database at revision in \[4],
+//!     `mia/Database/Super Famicom.bml:1–53` (schema and prototype separation).
+//! 11. TopEmu `crates/top-content/src/patch.rs:26–79`, patch format descriptions.
+//! 12. nocash, [board oscillator survey](https://forums.nesdev.org/viewtopic.php?p=120320),
+//!     Fabien Sanglard, [Inside the Super Nintendo cartridges](https://fabiensanglard.net/snes_carts/),
+//!     qwertymodo, [S-RTC oscillator identification](https://forums.nesdev.org/viewtopic.php?p=120364),
+//!     Epson, [RTC-4513 product catalogue](https://download.epson-europe.com/pub/electronics-de/quartz/crystalmaster.pdf#page=17).
+//!
+//! Stage 1 author: gpt-6.2-sol. Source inspection only, using the published
+//! accuracy models and stock clocks, with no runtime options changed or
+//! runtime traces collected. snes9x was reserved for black-box comparison;
+//! no authorized observation was available in this pass. No vendor source
+//! or firmware bytes were opened. The Stage 1 author is excluded from
+//! implementing #932 and the corresponding cartridge loader cuts.
+//!
+//! ## Fixture list
+//!
+//! - Encode one project-authored LoROM in linear `.sfc` and `.smc`, zero-prefix
+//!   `.smc`, signed FFE `.swc`/`.smc`, and FIG LoROM. Normalize to the
+//!   same PRG bytes. Copier forms retain different source digests.
+//! - Encode synthetic HiROM with a FIG HiROM prefix and with Game Doctor
+//!   and Super UFO envelopes. Recover the exact bank order in linear,
+//!   split-halves and Game Doctor 24 Mbit inputs. Use distinct bytes in
+//!   every block and check the whole payload, including split boundaries.
+//! - Encode synthetic ExHiROM in Game Doctor extended order. Recover its
+//!   first 4 MiB followed by the upper part, with header at $40FFC0.
+//! - Admit the declared Super FX permutation and declared headerless
+//!   split halves. Check block pairs, full payload, and that removing
+//!   the declaration from the synthetic ambiguous case blocks admission.
+//! - A 512-byte residue without recognized metadata, indistinguishable
+//!   layout candidates, a multipart FIG, a tied board score and an
+//!   ExLoROM candidate each give their specified typed diagnostic.
+//! - With raw and prefix-retained IPS, BPS and UPS fixtures, reject the
+//!   crossed declarations before writes. An IPS record whose offset fits
+//!   both representations still requires the declared input. A corrupted
+//!   BPS/UPS endpoint or patch CRC fails without publishing a result.
+//! - Compose mock board candidates at all four tiers. Remove each higher
+//!   tier in turn and observe the next board. Same PRG with two valid
+//!   DSP revisions requires role evidence. Removing its data role fails
+//!   before construction. Bare `.bs` and `.st` require the named host.
+
+mod resolve;
+pub use resolve::{
+    BANK_64K, BLOCK_32K, BoardProfile, BoardTier, COPIER_HEADER_LEN, CopierHeaderKind,
+    ExplicitLayout, HashBoardEntry, HeaderLocation, Interleave, InternalHeader,
+    LayoutCandidateDiagnostic, MAX_EXHIROM, MAX_PLAIN_ROM, ManifestBoard, NormalizedLayout,
+    SlotMediaRole, SnesResolveError, SramKind, deinterleave, inspect_copier_prefix,
+    normalize_layout, resolve_board, resolve_header_fallback, score_headers, slot_media_role,
+};
+
+/// Plain cartridge wiring resolved before construction of the SNES board.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Mapper {
+    /// LoROM with explicitly selected lower ROM mirrors and SRAM aperture.
+    LoRom {
+        lower_rom: bool,
+        full_sram: bool,
+    },
+    HiRom,
+    ExHiRom,
+}
+
+impl Mapper {
+    /// Extents accepted by the plain maps. This accepts normalized bytes only.
+    #[must_use]
+    pub const fn accepts(self, rom: usize, sram: usize) -> bool {
+        let rom_ok = match self {
+            Self::LoRom { .. } | Self::HiRom => rom > 0 && rom <= 0x40_0000,
+            Self::ExHiRom => rom > 0x40_0000 && rom <= 0x80_0000,
+        };
+        let maximum_sram = match self {
+            Self::LoRom {
+                full_sram: true, ..
+            } => 0x10_0000,
+            Self::LoRom { .. } | Self::ExHiRom => 0x8_0000,
+            Self::HiRom => 0x4_0000,
+        };
+        rom_ok && (sram == 0 || sram.is_power_of_two() && sram <= maximum_sram)
+    }
+
+    /// Stable wiring descriptor for machine identity.
+    #[must_use]
+    pub const fn identity(self) -> u8 {
+        match self {
+            Self::LoRom {
+                lower_rom,
+                full_sram,
+            } => match (lower_rom, full_sram) {
+                (false, false) => 0,
+                (true, false) => 1,
+                (false, true) => 2,
+                (true, true) => 3,
+            },
+            Self::HiRom => 4,
+            Self::ExHiRom => 5,
+        }
+    }
+}

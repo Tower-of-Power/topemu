@@ -407,3 +407,42 @@
 //! 8. TopEmu project-authored mailbox fixtures and cc65 bootstrap notes:
 //!    `testroms/lynx/mailbox.s`, `testroms/lynx/bll.cfg`,
 //!    `testroms/lynx/cart.cfg`, and `docs/tools/CC65-LYNX.md`.
+
+/// Stored byte length of each stock boot ROM.
+pub const BOOT_ROM_LEN: u64 = 512;
+
+/// Stock boot ROM digests from ADR-0027 §9.1, with the primary dump first.
+pub const BOOT_ROM_SHA1: [&str; 2] = [
+    "e4ed47fae31693e016b081c6bda48da5b70d7ccb",
+    "de60f2263851bbe10e5801ef8f6c357a4bc077e6",
+];
+
+/// Check the two fixed fields of a BLL signature and require a payload byte.
+#[must_use]
+pub fn has_bll_signature(prefix: &[u8], len: u64) -> bool {
+    len > 10 && prefix.starts_with(&[0x80, 0x08]) && prefix.get(6..10) == Some(b"BS93")
+}
+
+#[cfg(any(feature = "board-exceptions", feature = "identify"))]
+mod catalogue;
+#[cfg(any(feature = "board-exceptions", feature = "identify"))]
+mod resolver;
+#[cfg(any(feature = "board-exceptions", feature = "identify"))]
+mod save;
+
+#[cfg(any(feature = "board-exceptions", feature = "identify"))]
+pub use catalogue::{CatalogueEntry, CatalogueStatus, classify_sha1, lookup_sha1};
+#[cfg(any(feature = "board-exceptions", feature = "identify"))]
+pub use resolver::{
+    Bank, BankKind, BoardProfile, BootMode, Eeprom, EepromChip, EepromOrg, Foreign, Format,
+    Geometry, HeaderError, Model, RawBootProbe, ResolveError, ResolveOptions, Resolved, Rotation,
+    SdApi, Warning, probe_raw_boot, resolve, verify_rsa_boot_frame,
+};
+#[cfg(any(feature = "board-exceptions", feature = "identify"))]
+pub use save::{
+    SaveError, SaveImport, SaveWarning, e2p_read_word_le, e2p_write_word_le, export_e2p,
+    import_bank1_nvram, import_e2p, import_lnx2_ram, import_save_bytes,
+};
+
+#[cfg(all(test, any(feature = "board-exceptions", feature = "identify")))]
+mod tests;

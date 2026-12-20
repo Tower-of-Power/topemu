@@ -3,7 +3,7 @@
 
 use sha1::{Digest, Sha1};
 
-use crate::{Image, ImageError, a2600, ngp, sms};
+use crate::{Image, ImageError, a2600, lynx, ngp, sms};
 
 /// A file this build recognises and does not run, named by its contents
 /// (or, for a disc's text files, its extension).
@@ -25,7 +25,23 @@ pub enum Foreign {
 /// Ordinary identification prefix, covering the Master System check at
 /// `$7ff0` and an SMD image's first `$4200` bytes. Known headerless boards
 /// require the entire image to verify their digest.
-pub const HEAD: usize = 0x8000;
+pub const HEAD: usize = crate::gb::HEAD;
+
+/// Conventional cartridge extensions used when selecting archive members.
+/// This list selects candidates for inspection. BLL objects require a signature.
+pub const ROM_EXTENSIONS: &[&str] = &[
+    "md", "bin", "gen", "smd", "32x", "68k", "sgd", "rom", "mgd", "sms", "gg", "sg", "sg1000",
+    "sc", "sc3000", "a26", "ngp", "ngc", "npc", "gb", "gbc", "cgb", "sgb", "lnx", "lyx", "o",
+];
+
+/// Whether an extension warrants inspecting an archive member.
+#[must_use]
+pub fn has_rom_extension(extension: &str) -> bool {
+    ROM_EXTENSIONS
+        .iter()
+        .any(|known| extension.eq_ignore_ascii_case(known))
+        || a2600::mapper_extension(extension).is_some()
+}
 
 /// A candidate for the full-image board-table lookup. The erased header and
 /// length only limit I/O. They cannot establish a cartridge's identity.
@@ -154,6 +170,7 @@ fn identify_md(
     {
         return Err(foreign(Foreign::NotCartridge));
     }
+    reject_lynx_media_for_md(head, len)?;
     if is_text(head, len) {
         return Err(foreign(if name.has_extension("cue") {
             Foreign::DiscFile("cue")
@@ -204,6 +221,23 @@ fn identify_md(
     }
 }
 
+fn reject_lynx_media_for_md(head: &[u8], len: u64) -> Result<(), MdEvidenceError> {
+    if len == lynx::BOOT_ROM_LEN
+        && head.len() as u64 == len
+        && lynx::BOOT_ROM_SHA1.contains(&alloc::format!("{:x}", Sha1::digest(head)).as_str())
+    {
+        return Err(MdEvidenceError::Foreign(Foreign::Firmware));
+    }
+    if (len > 64 && (head.starts_with(b"LYNX") || head.starts_with(b"LNX2")))
+        || lynx::has_bll_signature(head, len)
+    {
+        return Err(MdEvidenceError::Foreign(Foreign::OtherSystem(
+            Family::Lynx.label(),
+        )));
+    }
+    Ok(())
+}
+
 /// Supported content families. Cartridge probing only produces cartridge families.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Family {
@@ -227,6 +261,7 @@ pub enum Family {
     GameBoy,
     /// Game Boy Color (and dual-mode) software.
     GameBoyColor,
+    Lynx,
 }
 
 impl From<sms::System> for Family {
@@ -241,7 +276,7 @@ impl From<sms::System> for Family {
 }
 
 impl Family {
-    /// ADR-0005 frame-cut convention as amended by ADR-0020 and ADR-0025.
+    /// ADR-0005 frame-cut convention as amended by ADR-0020, ADR-0025 and ADR-0027.
     #[must_use]
     pub const fn frame_cut(self) -> u8 {
         match self {
@@ -267,6 +302,7 @@ impl Family {
             Self::NeoGeo => "Neo Geo",
             Self::GameBoy => "Game Boy",
             Self::GameBoyColor => "Game Boy Color",
+            Self::Lynx => "Atari Lynx",
         }
     }
 
@@ -418,6 +454,11 @@ impl FamilyCandidates {
         pbc: bool,
     ) -> Result<CartridgeLaunch, FamilyError> {
         let payload = if pbc {
+            if self.has_lynx_header() {
+                return Err(FamilyError::Foreign(Foreign::OtherSystem(
+                    Family::Lynx.label(),
+                )));
+            }
             if self.atari == AtariEvidence::Catalogue {
                 return Err(FamilyError::Foreign(Foreign::OtherSystem(
                     Family::Atari2600.label(),
@@ -462,6 +503,7 @@ impl FamilyCandidates {
                                 | Family::NeoGeo
                                 | Family::GameBoy
                                 | Family::GameBoyColor
+                                | Family::Lynx
                         )
                     })
                     .map(Family::label)
@@ -552,6 +594,9 @@ impl FamilyCandidates {
     /// # Errors
     /// Returns typed disagreement or an unidentified/foreign cartridge.
     pub fn resolve(self, choice: FamilyChoice) -> Result<FamilyResolution, FamilyError> {
+        if let Some(resolution) = self.resolve_lynx(choice) {
+            return Ok(resolution);
+        }
         if let Some(resolution) = self.resolve_pocket(choice)? {
             return Ok(resolution);
         }
@@ -563,6 +608,41 @@ impl FamilyCandidates {
             return Ok(resolution);
         }
         self.resolve_sega(choice, adapter_header)
+    }
+
+    fn has_lynx_header(self) -> bool {
+        self.md_error
+            == Some(MdEvidenceError::Foreign(Foreign::OtherSystem(
+                Family::Lynx.label(),
+            )))
+    }
+
+    /// Identify Lynx for routing. The Lynx media loader owns container validity
+    /// and raw geometry. A filename hint cannot supersede positive evidence.
+    fn resolve_lynx(self, choice: FamilyChoice) -> Option<FamilyResolution> {
+        let header = self.has_lynx_header();
+        if !header && matches!(self.md_error, Some(MdEvidenceError::Foreign(_))) {
+            return None;
+        }
+        let provenance = match choice {
+            FamilyChoice::Explicit(Family::Lynx) => FamilyProvenance::Explicit,
+            FamilyChoice::Auto if header => FamilyProvenance::Header,
+            FamilyChoice::Auto if self.extension == Some(Family::Lynx) => {
+                FamilyProvenance::Extension
+            }
+            FamilyChoice::Auto if self.declaration == Some(Family::Lynx) => {
+                FamilyProvenance::Declaration
+            }
+            _ => return None,
+        };
+        Some(FamilyResolution {
+            family: Family::Lynx,
+            provenance,
+            conflicting_hints: self.extension.is_some_and(|family| family != Family::Lynx)
+                || self
+                    .declaration
+                    .is_some_and(|family| family != Family::Lynx),
+        })
     }
 
     /// Game Boy and Game Boy Color library rows over one native family
@@ -826,7 +906,10 @@ pub fn identify_family(
     declared: Option<DeclaredSystem>,
 ) -> Result<FamilyCandidates, FamilyError> {
     let declaration = declared.map(|DeclaredSystem::Supported(family)| family);
-    let extension = sg_family(name).or_else(|| {
+    if name.has_extension("o") && !lynx::has_bll_signature(head, len) {
+        return Err(FamilyError::Foreign(Foreign::NotCartridge));
+    }
+    let mut extension = sg_family(name).or_else(|| {
         name.extension.and_then(|ext| {
             if ext.eq_ignore_ascii_case("a26") {
                 Some(Family::Atari2600)
@@ -860,7 +943,7 @@ pub fn identify_family(
     let count = usize::try_from(len).unwrap_or(usize::MAX).min(HEAD);
     let head = &head[..head.len().min(count)];
     let legacy = identify_md(name, head, len);
-    let gb_header = gb_header_family(head, len);
+    let gb_header = gb_header_family(head, len, name.extension);
     // Keep the existing MD recognition of verified copier formats. Sega
     // 8-bit metadata is parsed only from the extracted payload itself.
     let normalized = legacy
@@ -879,6 +962,17 @@ pub fn identify_family(
         && (legacy.is_ok()
             || matches!(extension, Some(Family::MasterSystem | Family::GameGear))
             || eight_bit.is_some());
+    let foreign = matches!(legacy, Err(MdEvidenceError::Foreign(_)));
+    if (name.has_extension("lnx") || name.has_extension("lyx"))
+        && !foreign
+        && !known_md_board
+        && !md_header
+        && sega_header.is_none()
+        && pocket.is_none()
+        && !atari_catalogue
+    {
+        extension = Some(Family::Lynx);
+    }
     Ok(FamilyCandidates {
         extension,
         sega_header,
@@ -906,21 +1000,22 @@ pub fn identify_family(
     })
 }
 
-fn gb_header_family(head: &[u8], len: u64) -> Option<Family> {
-    if len < 0x150 || head.len() < 0x150 {
-        return None;
-    }
-    if head.get(0x104..0x10a) != Some(&[0xce, 0xed, 0x66, 0x66, 0xcc, 0x0d]) {
-        return None;
-    }
-    let cgb = head[0x143];
-    // Per R-CART quirk 2 and ADR-0025 §7: Dual ($80), CgbOnly ($C0), and
-    // non-standard bit-7 CGB-mode flags ((raw & $0C) == 0) take the Color row;
-    // DMG-only and DMG-compat/PGB non-standard flags take the Game Boy row.
-    Some(if cgb & 0x80 != 0 && cgb & 0x0c == 0 {
-        Family::GameBoyColor
-    } else {
-        Family::GameBoy
+fn gb_header_family(head: &[u8], len: u64, extension: Option<&str>) -> Option<Family> {
+    // Keep the CORE1 short signature for legacy callers. The native resolver
+    // verifies a logo checksum before using that evidence for board selection.
+    let label = crate::gb::prefix_label(head, len, extension).or_else(|| {
+        if head.len() < 0x150
+            || len < 0x150
+            || matches!(len, 1008 | 2304)
+            || head.get(0x104..0x10a) != Some(&[0xce, 0xed, 0x66, 0x66, 0xcc, 0x0d])
+        {
+            return None;
+        }
+        Some(crate::gb::CgbSupport::from_flag(head[0x143]).label())
+    })?;
+    Some(match label {
+        crate::gb::LibraryLabel::GameBoy => Family::GameBoy,
+        crate::gb::LibraryLabel::GameBoyColor => Family::GameBoyColor,
     })
 }
 

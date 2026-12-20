@@ -681,6 +681,19 @@ controls-hotkey-description-none = Kürzel: keines.
 # Context: Hotkeys page, note while a shortcut row waits. $action is the hotkey's name. Room: one line.
 controls-hotkey-prompt = Drücke das neue Kürzel für { $action }. Escape bricht ab, Entf löscht.
 
+## Game Boy / Game Boy Color boot ROM roles.
+
+settings-bios-open-gb = Offenes Boot-ROM nutzen
+settings-bios-open-gb-for = Offenes Boot-ROM für { $slot } nutzen
+settings-bios-slot-gb-dmg0 = Game Boy (DMG-0) Boot-ROM
+settings-bios-slot-gb-dmg = Game Boy (DMG) Boot-ROM
+settings-bios-slot-gb-mgb = Game Boy Pocket (MGB) Boot-ROM
+settings-bios-slot-gb-sgb = Super Game Boy (SGB) Boot-ROM
+settings-bios-slot-gb-sgb2 = Super Game Boy 2 (SGB2) Boot-ROM
+settings-bios-slot-gb-cgb0 = Game Boy Color (CGB-0) Boot-ROM
+settings-bios-slot-gb-cgb = Game Boy Color (CGB) Boot-ROM
+settings-bios-slot-gb-agb = Game Boy Advance (AGB) Boot-ROM
+
 ## Audio buffer target (M-NGCD / #1018).
 
 # Context: Audio settings page, caption of the ring buffer target selector. Room: ~20 characters.

@@ -103,3 +103,33 @@
 //!    `ares/gb/cartridge/board/mbc2.cpp:1-75`.
 //! 7. `c-sp`, [gameboy-test-roms v7.0 (`8e1f6d7f3a`)](https://github.com/c-sp/gameboy-test-roms/releases/tag/v7.0),
 //!    `mooneye-test-suite/emulator-only/mbc2/*.gb` in `corpus/testroms/gb.sha1`.
+
+use top_state::Pod;
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Pod)]
+pub(super) struct Registers {
+    #[id(1)]
+    pub ram_enable: bool,
+    #[id(2)]
+    bank: u8,
+}
+
+impl Registers {
+    pub fn write(&mut self, addr: u16, value: u8) {
+        if addr < 0x4000 {
+            if addr & 0x100 == 0 {
+                self.ram_enable = value & 0x0f == 0x0a;
+            } else {
+                self.bank = value & 0x0f;
+            }
+        }
+    }
+
+    pub fn bank(self) -> u16 {
+        u16::from(self.bank.max(1))
+    }
+
+    pub const fn valid(self) -> bool {
+        self.bank < 16
+    }
+}

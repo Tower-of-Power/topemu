@@ -6,18 +6,12 @@ use top_state::file::{
     Schema, SessionChunk, Visitor,
 };
 use top_state::{Scratch, StateError, Stateful};
-use top_time::{DomainId, DomainTimebase, Time, Timebase};
+use top_time::{Time, Timebase};
 
 impl FileMachine for CdMachine {
     fn validate_image(s: &CdScalars, config: &CdConfig, cut: Time) -> Result<(), StateError> {
         // Mega CD also admits live sub-CPU and drive cuts on the Sega grid.
-        if matches!(
-            cut.domain,
-            DomainId::Ngcd | DomainId::Ngp | DomainId::NgMvs | DomainId::NgAes | DomainId::Gb
-        ) {
-            return Err(StateError::InvalidScalar);
-        }
-        let t = DomainTimebase::with_drive(config.epoch, config.drive);
+        let t = config.timebase();
         if !t.is_live(cut)
             || if let Some(pac) = &s.pac {
                 pac.deadline()

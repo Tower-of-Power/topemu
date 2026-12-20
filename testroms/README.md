@@ -320,3 +320,84 @@ for tool in ca65 ld65 cc65; do
     ln -s "$prefix/bin/$tool" "$HOME/.local/bin/$tool"
 done
 ```
+
+## SNES (ca65 + wla-spc700)
+
+SNES fixtures in `testroms/snes/` use two pinned assemblers:
+
+- **65C816 (`ca65` + `ld65`)**: reuses the [cc65 V2.19](#nes-ca65) toolchain
+  (tag `V2.19`, commit `555282497c3ecf8b313d87d5973093af19c35bd5`, version banner
+  `V2.18 - Git 5552824`) installed in `$HOME/.local/opt/cc65-2.19` and linked
+  into `$HOME/.local/bin`.
+- **SPC700 (`wla-spc700` + `wlalink`)**: pinned to
+  [vhelin/wla-dx](https://github.com/vhelin/wla-dx) commit
+  `a8880e7427b7ca5e58f1c780d9fce209dc8edc72` (GPL-2.0-or-later; source tarball
+  SHA-256 `fdf5eedfcd61d2e8f67d96c0c69439efc3d82ce2a4d03063612c333515f81795`,
+  banners `wla-spc700 v10.9a` and `wlalink v5.25a`). It is a build-time tool
+  for fixtures and is never linked into TopEmu.
+
+Install the pinned SPC700 tools with [`tools/build-wla-dx.sh`](../tools/build-wla-dx.sh):
+
+```sh
+tools/build-wla-dx.sh
+ln -sfn "$HOME/.local/opt/top-wla-dx-a8880e7/bin/wla-spc700" "$HOME/.local/bin/wla-spc700"
+```
+
+### `wlalink` coexistence and precedence
+
+`wla-spc700` v10.9a emits `"WLAo"` object files that require its matching
+`wlalink` v5.25a. Older WLA-DX installs on `PATH` (for example `wla-z80` v10.1
+paired with `$HOME/.local/bin/wlalink` v5.16) cannot link `"WLAo"` objects and
+must not be overwritten.
+
+Accordingly, do **not** symlink `wlalink` into `$HOME/.local/bin/wlalink` if an
+older `wla-z80`/`wlalink` pair is already installed there. `testroms/snes/Makefile`
+resolves `WLA_DX_PREFIX` (`$TOP_SNES_WLA_DX`, defaulting to
+`$HOME/.local/opt/top-wla-dx-a8880e7`) and automatically picks both
+`$WLA_DX_PREFIX/bin/wla-spc700` and `$WLA_DX_PREFIX/bin/wlalink` when present,
+falling back to `wla-spc700` and `wlalink` on `PATH` otherwise. Explicit Make
+overrides (`CA65=...`, `LD65=...`, `WLA_SPC700=...`, `WLALINK=...`) always take
+precedence, and a missing tool exits non-zero with a clear diagnostic rather
+than silently skipping the build.
+
+### Templates and WRAM result mailbox
+
+Build both LoROM and HiROM templates (and their embedded SPC700 payload) into an
+out-of-tree scratch directory:
+
+```sh
+make -C testroms snes OUT="$HOME/.cache/topemu-scratch/snes-out"
+# or directly:
+make -C testroms/snes OUT="$HOME/.cache/topemu-scratch/snes-out"
+```
+
+- `lorom_template.sfc` (`lorom.cfg`, `lorom_template.s`): 32 KiB SlowROM LoROM
+  (map mode `$20`, ROM size `$05`, extended header at `$7FB0`–`$7FDF`, vectors
+  at `$7FE0`–`$7FFF`).
+- `hirom_template.sfc` (`hirom.cfg`, `hirom_template.s`): 64 KiB SlowROM HiROM
+  (map mode `$21`, ROM size `$06`, Bank `$C0` probe sentinel at `$C0:0000`,
+  extended header at `$FFB0`–`$FFDF`, vectors at `$FFE0`–`$FFFF`).
+- `spc_echo.bin` (`spc_echo.s`): flat SPC700 binary linked with `wlalink -b`,
+  embedded via `.incbin`, uploaded to ARAM `$0200` over the standard S-SMP IPL
+  protocol (`$2140`–`$2143`), and executed from `$0200`.
+- `fix_checksum.py`: deterministically patches the 16-bit SNES header checksum
+  and complement after linking.
+
+Both templates write their results to a 16-byte WRAM mailbox at `$7E:0100`
+(mirrored at `$00:0100`) so headless tests can inspect pass/fail results without
+the PPU. Byte 0 of the magic signature (`'T'`) is written last after every
+payload field is populated.
+
+| Offset | Size | Field | Expected value |
+|---|---|---|---|
+| `+$00` | 4 B | ASCII magic | `"TOPS"` (`$54 $4F $50 $53`, `'T'` written last) |
+| `+$04` | 1 B | Mailbox schema version | `$01` |
+| `+$05` | 1 B | Cartridge map mode | `$20` (LoROM) or `$21` (HiROM) |
+| `+$06` | 1 B | Status code | `$00` (pass) |
+| `+$07` | 1 B | Reserved | `$00` |
+| `+$08` | 1 B | 65C816 arithmetic check (`$17 + $2B`) | `$42` |
+| `+$09` | 1 B | SPC700 handshake echo (`APUIO0` / `$2140`) | `$A5` |
+| `+$0A` | 1 B | SPC700 computed payload (`APUIO1` / `$2141`, `$17 + $43`) | `$5A` |
+| `+$0B` | 1 B | Map-specific probe | `$00` (LoROM) or `$C0` (HiROM `$C0:0000`) |
+| `+$0C` | 2 B | Uploaded SPC700 blob length (LE) | `sizeof(spc_echo.bin)` (`$0011`) |
+| `+$0E` | 2 B | SPC700 ARAM load/entry address (LE) | `$0200` |

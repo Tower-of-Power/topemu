@@ -1,0 +1,605 @@
+// SPDX-License-Identifier: MPL-2.0
+use super::*;
+use top_cheats::{Kind, Patch, decode};
+use top_core::gb::{CartInspect, GbCutReason, RtcSnapshot, cart::RtcWarning};
+use top_host_api::{
+    CoreSession, FrameOutputs, GB_CAMERA_PIXELS, HostEvent, RunControl, RunOutcome, StateContext,
+    VideoOut,
+};
+
+const EPOCH: u64 = 1_700_000_000;
+
+fn boot(mapper: u8, ram_code: u8, lcd_off: bool) -> GbSession {
+    let program: &[u8] = if lcd_off {
+        // XOR A, LDH ($40),A, JR to itself.
+        &[0xaf, 0xe0, 0x40, 0x18, 0xfe]
+    } else {
+        &[0x18, 0xfe] // JR to itself
+    };
+    boot_program(mapper, ram_code, program)
+}
+
+fn boot_program(mapper: u8, ram_code: u8, program: &[u8]) -> GbSession {
+    let mut rom = vec![0; 0x8000];
+    rom[0x147] = mapper;
+    rom[0x149] = ram_code;
+    rom[0x100..0x103].copy_from_slice(&[0xc3, 0x50, 0x01]); // JP $0150
+    rom[0x150..0x150 + program.len()].copy_from_slice(program);
+    rom[0x14d] = rom[0x134..0x14d]
+        .iter()
+        .fold(0u8, |sum, &byte| sum.wrapping_sub(byte).wrapping_sub(1));
+    GbSession::boot(
+        GbConfig::dmg_handover(),
+        rom.into_boxed_slice(),
+        NonZeroU64::MIN,
+    )
+    .unwrap()
+}
+
+struct Sink;
+
+impl top_host_api::AudioSink for Sink {
+    fn push(&mut self, _: top_host_api::PcmBatch<'_>) {}
+}
+
+impl top_host_api::EffectSink for Sink {
+    fn stage(&mut self, _: top_host_api::Effect) {}
+}
+
+fn run(session: &mut GbSession, phase: ExecutionPhase) {
+    let mut out = FrameOutputs {
+        video: VideoOut::None,
+        audio: &mut Sink,
+        effects: &mut Sink,
+    };
+    assert_eq!(
+        session.run_frame(
+            RunControl {
+                video: true,
+                audio: true,
+                audio_never_needed: false,
+                phase,
+            },
+            &mut out
+        ),
+        RunOutcome::FrameDone
+    );
+    assert!(matches!(out.video, VideoOut::Software(_)));
+}
+
+fn evidence(session: &mut GbSession) -> (Time, u64, Option<FrameDigests>) {
+    (
+        session.cut(),
+        session.state_hash().unwrap(),
+        session.digests(),
+    )
+}
+
+#[test]
+fn same_rtc_seed_split_runs_and_private_prefixes_match() {
+    let mut plain = boot(0x10, 2, false);
+    let mut split = boot(0x10, 2, false);
+    let start = RtcSnapshot {
+        live: [51, 59, 23, 255, 1],
+        phase: 7,
+        ..RtcSnapshot::default()
+    };
+    for session in [&mut plain, &mut split] {
+        session.set_rtc_start(start, Some(EPOCH)).unwrap();
+    }
+    run(&mut plain, ExecutionPhase::Retained);
+    assert_eq!(split.advance_to(Time::gb(12_022)).unwrap(), None);
+    let mut checkpoint = split.checkpoint().unwrap();
+    run(&mut split, ExecutionPhase::Retained);
+    assert_eq!(evidence(&mut split), evidence(&mut plain));
+    split.restore_checkpoint(&mut checkpoint).unwrap();
+    run(&mut split, ExecutionPhase::Retained);
+    assert_eq!(evidence(&mut split), evidence(&mut plain));
+}
+
+#[test]
+fn run_ahead_and_rewind_leave_retained_evidence_unchanged() {
+    let mut reference = boot(0, 0, false);
+    let mut ahead = boot(0, 0, false);
+    let mut digests = Vec::new();
+    assert!(ahead.configure_rewind(2_000_000, 10));
+    ahead.set_run_ahead(2).unwrap();
+    for _ in 0..4 {
+        run(&mut reference, ExecutionPhase::Retained);
+        run(&mut ahead, ExecutionPhase::Retained);
+        let sample = evidence(&mut reference);
+        assert_eq!(evidence(&mut ahead), sample);
+        digests.push(sample);
+    }
+    ahead.rewind(2).unwrap();
+    run(&mut ahead, ExecutionPhase::Retained);
+    assert_eq!(evidence(&mut ahead), digests[2]);
+    run(&mut ahead, ExecutionPhase::Retained);
+    assert_eq!(evidence(&mut ahead), digests[3]);
+}
+
+#[test]
+fn lcd_off_keeps_synthetic_blank_intervals_and_file_load_marks_missing_prefix() {
+    let mut session = boot(0, 0, true);
+    assert_eq!(session.advance_to(Time::gb(20_000)).unwrap(), None);
+    let bytes = session.save_bytes(StateContext::File).unwrap();
+    let mut restored = boot(0, 0, true);
+    restored.load_bytes(StateContext::File, &bytes).unwrap();
+    run(&mut restored, ExecutionPhase::Retained);
+    assert!(restored.digests().is_none());
+    run(&mut restored, ExecutionPhase::Retained);
+    let boundary = restored.system().gb_last_frame_boundary().unwrap();
+    assert_eq!(boundary.reason, GbCutReason::SyntheticBlank);
+    assert!(boundary.blanked);
+    let frame = restored.retained_picture().unwrap();
+    assert!(
+        frame
+            .pixels
+            .chunks_exact(4)
+            .all(|p| p == 0x00ff_ffff_u32.to_ne_bytes())
+    );
+    assert!(restored.digests().is_some());
+}
+
+#[test]
+fn movie_replays_camera_pad_and_one_consumed_rtc_reopen() {
+    let mut record = boot(0x10, 2, false);
+    let mut bytes = vec![0xff; 0x2000];
+    bytes.extend(mbc3_footer(48, EPOCH));
+    record.import_save(&bytes, Some(EPOCH + 70)).unwrap();
+    record.begin_movie().unwrap();
+    let camera = HostEventKind::GbCameraFrame {
+        seat: 0,
+        pixels: Box::new([37; GB_CAMERA_PIXELS]),
+    };
+    record
+        .push_event(HostEvent {
+            at: None,
+            kind: camera.clone(),
+        })
+        .unwrap();
+    record
+        .push_event(HostEvent {
+            at: Some(Time::gb(19_999)),
+            kind: HostEventKind::Pad {
+                port: 0,
+                buttons: 1 << 8,
+            },
+        })
+        .unwrap();
+    run(&mut record, ExecutionPhase::Retained);
+    let mut movie = record.finish_movie().unwrap();
+    assert_eq!(movie.entries[0].kind, camera);
+    assert_eq!(
+        movie.initial_rtc_events[1],
+        HostEventKind::GbRtcAdvance {
+            seat: 0,
+            elapsed_seconds: 70,
+            anchor_seconds: EPOCH + 70,
+        }
+    );
+    let mut replay = boot(0x10, 2, false);
+    movie.frame_convention = 2;
+    assert_eq!(
+        movie.restore_start(&mut replay),
+        Err(StateError::Incompatible)
+    );
+    movie.frame_convention = GB_FRAME_CONVENTION;
+    movie.restore_start(&mut replay).unwrap();
+    let mut cursor = 0;
+    movie.replay_due(&mut replay, &mut cursor).unwrap();
+    assert_eq!(cursor, 2);
+    run(&mut replay, ExecutionPhase::Replay);
+    assert_eq!(evidence(&mut replay), evidence(&mut record));
+    assert!(replay.take_save_write().is_none());
+}
+
+#[test]
+fn compares_game_genie_and_applies_banked_game_shark_at_frame_open() {
+    let mut session = boot(3, 3, false);
+    let code = decode(top_cheats::System::GameBoy, Kind::GameGenie, "AA1-00F-4FA").unwrap();
+    assert_eq!(
+        code,
+        Patch::RomByte {
+            address: 0x0100,
+            value: 0xaa,
+            compare: Some(0x28)
+        }
+    );
+    let game_shark = decode(top_cheats::System::GameBoy, Kind::Par, "825A00A0").unwrap();
+    session.set_cheats(&[code, game_shark]).unwrap();
+    assert_eq!(session.system().gb_peek(0x100), 0xc3);
+    session
+        .set_cheats(&[
+            Patch::RomByte {
+                address: 0x0200,
+                value: 0x12,
+                compare: Some(0),
+            },
+            game_shark,
+        ])
+        .unwrap();
+    assert_eq!(session.system().gb_peek(0x200), 0x12);
+    run(&mut session, ExecutionPhase::Retained);
+    let cart = session.system().gb_cart();
+    assert_eq!(cart.ram_bytes()[0x4000], 0x5a);
+    assert_eq!(cart.ram_bytes()[0], 0xff);
+    session.set_integrity_mode(true);
+    assert_eq!(session.set_cheats(&[game_shark]), Err(EventError::Refused));
+    assert_eq!(session.set_run_ahead(1), Err(EventError::Refused));
+}
+
+fn mbc3_footer(size: usize, epoch: u64) -> Vec<u8> {
+    let mut footer = vec![0; size];
+    match size {
+        44 | 48 => {
+            footer[0] = 50;
+            footer[20] = 12;
+            footer[40..].copy_from_slice(&epoch.to_le_bytes()[..size - 40]);
+        }
+        9 | 13 => {
+            footer[0] = 50;
+            footer[5..].copy_from_slice(&epoch.to_le_bytes()[..size - 5]);
+        }
+        _ => {}
+    }
+    footer
+}
+
+#[test]
+fn mbc3_imports_all_footer_widths_and_clamps_regressed_or_malformed_epochs() {
+    for size in [9, 13, 44, 48] {
+        let mut session = boot(0x0f, 0, false);
+        assert!(
+            session
+                .import_save(&mbc3_footer(size, EPOCH), Some(EPOCH + 15))
+                .unwrap()
+                .warning
+                .is_none()
+        );
+        let rtc = session.system().gb_cart().rtc_snapshot().unwrap();
+        assert_eq!(&rtc.live[..2], &[5, 1]);
+        assert_eq!(rtc.latched[0], if size <= 13 { 50 } else { 12 });
+        let saved = session.export_save(EPOCH + 15).unwrap().unwrap();
+        assert_eq!(saved.len(), 48);
+        assert_eq!(&saved[40..48], &(EPOCH + 15).to_le_bytes());
+        let mut reopened = boot(0x0f, 0, false);
+        let report = reopened.import_save(&saved, Some(EPOCH)).unwrap();
+        assert_eq!(report.warning, Some(RtcWarning::ClockRegression));
+        assert_eq!(reopened.system().gb_cart().rtc_snapshot(), Some(rtc));
+    }
+    let mut damaged = boot(0x10, 2, false);
+    let mut malformed = vec![0x71; 8192];
+    malformed.extend(mbc3_footer(48, 1));
+    let report = damaged.import_save(&malformed, Some(EPOCH)).unwrap();
+    assert_eq!(report.warning, Some(RtcWarning::MalformedRtcFooter));
+    let cart = damaged.system().gb_cart();
+    assert_eq!(cart.ram_bytes()[8191], 0x71);
+    assert_eq!(cart.rtc_snapshot().unwrap().live[4], 0x80);
+}
+
+#[test]
+fn confirmed_writer_retries_and_blocks_speculation_for_each_mounted_medium() {
+    for (mapper, ram, rtc, offset) in [
+        (3, 2, false, 0),
+        (0x10, 2, true, 0),
+        (0xfe, 2, true, 0),
+        (0xfd, 0, true, 0),
+        (0x20, 3, false, 0x8000),
+    ] {
+        let new = || boot(mapper, ram, false);
+        let mut seed = new();
+        let initial = seed.export_save(EPOCH).unwrap().unwrap();
+        seed.import_save(&initial, Some(EPOCH)).unwrap();
+        assert_eq!(seed.export_save(EPOCH).unwrap().unwrap(), initial);
+        let mut speculative = new();
+        speculative.import_save(&initial, Some(EPOCH)).unwrap();
+        let mut candidate = new();
+        candidate.import_save(&initial, Some(EPOCH)).unwrap();
+        if !rtc {
+            let code = Patch::RamByte {
+                address: 0xa000,
+                value: 42,
+            };
+            speculative.set_cheats(&[code]).unwrap();
+            candidate.set_cheats(&[code]).unwrap();
+            assert!(offset < initial.len());
+        }
+        run(&mut speculative, ExecutionPhase::Speculative);
+        run(&mut speculative, ExecutionPhase::Retained);
+        assert!(speculative.take_save_write().is_none());
+        candidate.set_run_ahead(1).unwrap();
+        run(&mut candidate, ExecutionPhase::Retained);
+        let interrupted = candidate.take_save_write().unwrap();
+        assert!(candidate.take_save_write().is_none());
+        assert!(
+            !candidate
+                .acknowledge_save(interrupted.id().wrapping_add(1), crate::WriteAck::Complete)
+        );
+        assert!(candidate.acknowledge_save(interrupted.id(), crate::WriteAck::Incomplete));
+        let retry = candidate.take_save_write().unwrap();
+        assert_eq!(retry.bytes(), interrupted.bytes());
+        assert!(candidate.acknowledge_save(retry.id(), crate::WriteAck::Complete));
+        let mut reopened = new();
+        reopened.import_save(retry.bytes(), None).unwrap();
+        assert_eq!(reopened.export_save(EPOCH).unwrap().unwrap(), retry.bytes());
+    }
+}
+
+#[test]
+fn eeprom_round_trips_native_and_raw_byte_orders() {
+    for capacity in [256, 512] {
+        let mut raw = vec![0xff; capacity];
+        raw[..2].copy_from_slice(&[0x12, 0x34]);
+        let packed = gb_eeprom_encode(&raw, GbEepromOrder::Big).unwrap();
+        let canonical = gb_eeprom_decode(&packed, GbEepromOrder::Little).unwrap();
+        assert_eq!(&canonical[..2], &[0x34, 0x12]);
+        assert_eq!(
+            gb_eeprom_decode(&raw, GbEepromOrder::Big).unwrap(),
+            canonical
+        );
+        assert_eq!(
+            gb_eeprom_interchange(&canonical, GbEepromOrder::Big).unwrap(),
+            raw
+        );
+    }
+    assert!(gb_eeprom_decode(&[0; 255], GbEepromOrder::Little).is_err());
+}
+
+#[test]
+fn presentation_changes_pixels_without_changing_machine_or_digests() {
+    let mut plain = boot(0, 0, false);
+    let mut styled = boot(0, 0, false);
+    styled
+        .set_presentation(GbPresentation {
+            palette: GbPalette::Custom([[22, 33, 44]; 4]),
+            blend: 96,
+            crop: [2, 3, 4, 5],
+            ..GbPresentation::default()
+        })
+        .unwrap();
+    run(&mut plain, ExecutionPhase::Retained);
+    run(&mut styled, ExecutionPhase::Retained);
+    assert_eq!(evidence(&mut styled), evidence(&mut plain));
+    let frame = styled.retained_picture().unwrap();
+    assert_eq!((frame.width, frame.height), (154, 136));
+}
+
+#[test]
+fn split_flash_import_preserves_both_arrays_in_the_confirmed_format() {
+    let mut session = boot(0x20, 3, false);
+    let sram = vec![0x33; 0x8000];
+    let flash = vec![0x44; top_core::gb::MBC6_FLASH_BYTES];
+    assert!(session.import_mbc6_split(&sram, &flash[..100]).is_err());
+    session.import_mbc6_split(&sram, &flash).unwrap();
+    let output = session.export_save(EPOCH).unwrap().unwrap();
+    let save = top_core::gb::decode_mbc6_save(&output).unwrap();
+    assert_eq!(save.sram, sram);
+    assert_eq!(save.flash, flash);
+    assert!(!save.sector_zero_protected);
+}
+
+fn boot_camera_rom() -> GbSession {
+    let mut rom = vec![0; 0x8000];
+    rom[0x147] = 0xfc;
+    rom[0x149] = 4; // 128 KiB battery SRAM
+    rom[0x100..0x103].copy_from_slice(&[0xc3, 0x50, 0x01]); // JP $0150
+    let program: &[u8] = &[
+        0x3e, 0x10, 0xea, 0x00, 0x40, // LD A,$10; LD ($4000),A (map CAM regs)
+        0x3e, 0x1f, 0xea, 0x01, 0xa0, // LD A,$1F; LD ($A001),A (gain=31, N=0)
+        0x3e, 0x08, 0xea, 0x02, 0xa0, // LD A,$08; LD ($A002),A (exp_hi=$08)
+        0xaf, 0xea, 0x03, 0xa0, // XOR A; LD ($A003),A (exp_lo=$00)
+        0xea, 0x04, 0xa0, // LD ($A004),A (no invert/edge)
+        0x21, 0x06, 0xa0, // LD HL,$A006
+        0x06, 0x10, // LD B,16
+        0x3e, 0x40, 0x22, // LD A,64; LD (HL+),A
+        0x3e, 0x80, 0x22, // LD A,128; LD (HL+),A
+        0x3e, 0xc0, 0x22, // LD A,192; LD (HL+),A
+        0x05, 0x20, 0xf4, // DEC B; JR NZ,-12
+        0x3e, 0x01, 0xea, 0x00, 0xa0, // LD A,1; LD ($A000),A (start capture)
+        0xfa, 0x00, 0xa0, // LD A,($A000)
+        0xe6, 0x01, // AND 1
+        0x20, 0xf9, // JR NZ,-7
+        0xaf, 0xea, 0x00, 0x40, // XOR A; LD ($4000),A (SRAM bank 0)
+        0x18, 0xfe, // JR -2
+    ];
+    rom[0x150..0x150 + program.len()].copy_from_slice(program);
+    rom[0x14d] = rom[0x134..0x14d]
+        .iter()
+        .fold(0u8, |sum, &byte| sum.wrapping_sub(byte).wrapping_sub(1));
+    GbSession::boot(
+        GbConfig::dmg_handover(),
+        rom.into_boxed_slice(),
+        NonZeroU64::MIN,
+    )
+    .unwrap()
+}
+
+fn camera_test_frame(bias: u8) -> Box<[u8; GB_CAMERA_PIXELS]> {
+    let mut pixels = Box::new([0u8; GB_CAMERA_PIXELS]);
+    for y in 0..112usize {
+        for x in 0..128usize {
+            let band = [20u8, 100, 180, 255][(x / 32) & 3];
+            pixels[y * 128 + x] = band.saturating_add(bias);
+        }
+    }
+    pixels
+}
+
+#[test]
+fn pocket_camera_capture_is_deterministic_across_split_and_movie_replay() {
+    let frame_a = camera_test_frame(0);
+    let frame_b = camera_test_frame(60);
+
+    let mut record = boot_camera_rom();
+    record.begin_movie().unwrap();
+    record.push_camera_frame(frame_a.clone()).unwrap();
+    for _ in 0..5 {
+        run(&mut record, ExecutionPhase::Retained);
+    }
+    let movie = record.finish_movie().unwrap();
+    assert!(!record.system().gb_cart().camera_capturing());
+    let tiles_a = record.system().gb_cart().ram_bytes()[0x0100..0x0f00].to_vec();
+    assert!(tiles_a.iter().any(|&b| b != 0xff));
+    assert!(tiles_a.iter().any(|&b| b != 0x00));
+    let save_write = record.take_save_write().unwrap();
+    assert_eq!(save_write.bytes().len(), 131_072);
+    assert_eq!(&save_write.bytes()[0x0100..0x0f00], tiles_a.as_slice());
+
+    // Split run with checkpoint/restore matches unbroken run identically.
+    let mut split = boot_camera_rom();
+    split.push_camera_frame(frame_a).unwrap();
+    assert_eq!(split.advance_to(Time::gb(12_022)).unwrap(), None);
+    let mut checkpoint = split.checkpoint().unwrap();
+    for _ in 0..5 {
+        run(&mut split, ExecutionPhase::Retained);
+    }
+    assert_eq!(evidence(&mut split), evidence(&mut record));
+    assert_eq!(
+        &split.system().gb_cart().ram_bytes()[0x0100..0x0f00],
+        tiles_a.as_slice()
+    );
+    split.restore_checkpoint(&mut checkpoint).unwrap();
+    for _ in 0..5 {
+        run(&mut split, ExecutionPhase::Retained);
+    }
+    assert_eq!(evidence(&mut split), evidence(&mut record));
+
+    // Movie replay reproduces the exact state, digests, and captured SRAM tiles.
+    let mut replay = boot_camera_rom();
+    movie.restore_start(&mut replay).unwrap();
+    let mut cursor = 0;
+    movie.replay_due(&mut replay, &mut cursor).unwrap();
+    assert_eq!(cursor, 1);
+    for _ in 0..5 {
+        run(&mut replay, ExecutionPhase::Replay);
+    }
+    assert_eq!(evidence(&mut replay), evidence(&mut record));
+    assert_eq!(
+        &replay.system().gb_cart().ram_bytes()[0x0100..0x0f00],
+        tiles_a.as_slice()
+    );
+
+    // Distinct host input frame produces distinct captured SRAM output.
+    let mut other = boot_camera_rom();
+    other.push_camera_frame(frame_b).unwrap();
+    for _ in 0..5 {
+        run(&mut other, ExecutionPhase::Retained);
+    }
+    assert_ne!(
+        &other.system().gb_cart().ram_bytes()[0x0100..0x0f00],
+        tiles_a.as_slice()
+    );
+}
+
+fn guest_write(program: &mut Vec<u8>, addr: u16, value: u8) {
+    let [lo, hi] = addr.to_le_bytes();
+    program.extend([0x3e, value, 0xea, lo, hi]); // LD A,d8 / LD (a16),A
+}
+
+fn guest_microwire(program: &mut Vec<u8>, value: u16, count: u8) {
+    for shift in (0..count).rev() {
+        let pins = 0x80 | if (value >> shift) & 1 != 0 { 2 } else { 0 };
+        guest_write(program, 0xa080, pins);
+        guest_write(program, 0xa080, pins | 0x40);
+    }
+}
+
+#[test]
+fn mbc7_eeprom_writer_ignores_speculative_programming() {
+    // Wait for the first VBlank before programming, so one frame of
+    // run-ahead reaches the write while the first retained frame has not.
+    let mut program = vec![0xf0, 0x44, 0xfe, 144, 0x38, 0xfa]; // LDH A,(LY) / CP / JR C
+    guest_write(&mut program, 0, 0x0a);
+    guest_write(&mut program, 0x4000, 0x40);
+    guest_microwire(&mut program, 0x4c0, 11); // EWEN
+    guest_write(&mut program, 0xa080, 0);
+    guest_microwire(&mut program, 0x5ff, 11); // WRITE final word
+    guest_microwire(&mut program, 0x1234, 16);
+    program.extend([0x18, 0xfe]);
+    let new = || boot_program(0x22, 0, &program);
+    let mut session = new();
+    session.set_run_ahead(1).unwrap();
+    run(&mut session, ExecutionPhase::Retained);
+    assert!(session.take_save_write().is_none());
+    assert_eq!(&session.system().gb_cart().ram_bytes()[254..], &[0xff; 2]);
+    run(&mut session, ExecutionPhase::Retained);
+    let write = session.take_save_write().unwrap();
+    assert!(write.bytes().starts_with(b"GBEE\x01\x00"));
+    assert_eq!(&write.bytes()[260..], &[0x34, 0x12]);
+    assert!(session.acknowledge_save(write.id(), crate::WriteAck::Incomplete));
+    let retry = session.take_save_write().unwrap();
+    assert_eq!(retry.bytes(), write.bytes());
+    assert!(session.acknowledge_save(retry.id(), crate::WriteAck::Complete));
+
+    let mut reopened = new();
+    assert!(reopened.import_save(&[0xff; 512], None).is_err());
+    reopened.import_save(retry.bytes(), None).unwrap();
+    assert_eq!(reopened.export_save(EPOCH).unwrap().unwrap(), retry.bytes());
+    let big = reopened.export_eeprom_raw(GbEepromOrder::Big).unwrap();
+    assert_eq!(&big[254..], &[0x12, 0x34]);
+    let mut raw = new();
+    raw.import_eeprom_save(&big, GbEepromOrder::Big).unwrap();
+    assert_eq!(raw.export_save(EPOCH).unwrap().unwrap(), retry.bytes());
+
+    let mut speculative = new();
+    run(&mut speculative, ExecutionPhase::Retained);
+    run(&mut speculative, ExecutionPhase::Speculative);
+    assert_eq!(
+        &speculative.system().gb_cart().ram_bytes()[254..],
+        &[0x34, 0x12]
+    );
+    run(&mut speculative, ExecutionPhase::Retained);
+    assert!(speculative.take_save_write().is_none());
+}
+
+#[test]
+fn mbc7_tilt_movie_replays_the_guest_latch_and_state() {
+    let mut program = Vec::new();
+    guest_write(&mut program, 0, 0x0a);
+    guest_write(&mut program, 0x4000, 0x40);
+    guest_write(&mut program, 0xa000, 0x55);
+    guest_write(&mut program, 0xa010, 0xaa);
+    program.extend([0x18, 0xfe]);
+    let new = || boot_program(0x22, 0, &program);
+    let mut record = new();
+    record.begin_movie().unwrap();
+    assert_eq!(
+        record.push_event(HostEvent {
+            at: Some(Time::gb(1)),
+            kind: HostEventKind::GbTilt {
+                seat: 0,
+                x: 1,
+                y: 1
+            },
+        }),
+        Err(EventError::Unsupported)
+    );
+    let tilt = HostEventKind::GbTilt {
+        seat: 0,
+        x: -8192,
+        y: 8192,
+    };
+    record
+        .push_event(HostEvent {
+            at: None,
+            kind: tilt.clone(),
+        })
+        .unwrap();
+    run(&mut record, ExecutionPhase::Retained);
+    assert_eq!(record.system().gb_peek(0xa020), 0x60);
+    assert_eq!(record.system().gb_peek(0xa030), 0x81);
+    assert_eq!(record.system().gb_peek(0xa040), 0x40);
+    assert_eq!(record.system().gb_peek(0xa050), 0x82);
+    let movie = record.finish_movie().unwrap();
+    assert_eq!(movie.entries.len(), 1);
+    assert_eq!(movie.entries[0].kind, tilt);
+
+    let mut replay = new();
+    movie.restore_start(&mut replay).unwrap();
+    let mut cursor = 0;
+    movie.replay_due(&mut replay, &mut cursor).unwrap();
+    assert_eq!(cursor, 1);
+    run(&mut replay, ExecutionPhase::Replay);
+    assert_eq!(evidence(&mut replay), evidence(&mut record));
+}

@@ -60,6 +60,81 @@ fn library_and_open_share_disc_evidence_and_explicit_retry() {
     assert!(app.dialog.as_ref().unwrap().lines[0].contains("TOP-SP1"));
 }
 
+fn write_opera_test_label(sector: &mut [u8; 2048], total_blocks: u32, root_block: u32) {
+    use top_content::operafs;
+
+    sector.fill(0);
+    sector[0x00] = operafs::LABEL_RECORD_TYPE;
+    sector[0x01..0x06].copy_from_slice(&operafs::LABEL_SYNC);
+    sector[0x06] = operafs::LABEL_VERSION;
+    sector[0x28..0x2E].copy_from_slice(b"APP3DO");
+    sector[0x48..0x4C].copy_from_slice(&0x003D_0003_u32.to_be_bytes());
+    sector[0x4C..0x50].copy_from_slice(&operafs::VOLUME_BLOCK_BYTES.to_be_bytes());
+    sector[0x50..0x54].copy_from_slice(&total_blocks.to_be_bytes());
+    sector[0x54..0x58].copy_from_slice(&1_u32.to_be_bytes());
+    sector[0x58..0x5C].copy_from_slice(&1_u32.to_be_bytes());
+    sector[0x5C..0x60].copy_from_slice(&operafs::VOLUME_BLOCK_BYTES.to_be_bytes());
+    sector[0x60..0x64].copy_from_slice(&0_u32.to_be_bytes());
+    sector[0x64..0x68].copy_from_slice(&root_block.to_be_bytes());
+}
+
+fn write_opera_empty_root(sector: &mut [u8; 2048]) {
+    let header_len = u32::try_from(top_content::operafs::DIR_HEADER_BYTES).unwrap();
+    sector.fill(0);
+    sector[0x00..0x04].copy_from_slice(&(-1_i32).to_be_bytes());
+    sector[0x04..0x08].copy_from_slice(&(-1_i32).to_be_bytes());
+    sector[0x0C..0x10].copy_from_slice(&header_len.to_be_bytes());
+    sector[0x10..0x14].copy_from_slice(&header_len.to_be_bytes());
+}
+
+#[test]
+fn tdo_and_three_way_ambiguity_surface_cleanly_in_library_and_open() {
+    let scratch = Scratch::new("tdo-three-way-ambiguity");
+
+    let mut tdo_sectors = vec![[0u8; 2048]; 16];
+    write_opera_test_label(&mut tdo_sectors[0], 16, 1);
+    write_opera_empty_root(&mut tdo_sectors[1]);
+    let tdo_iso = write(&scratch.0, "Opera.iso", tdo_sectors.as_flattened());
+
+    let mut triple_sectors = boot_volume::boot_volume();
+    triple_sectors.resize(240, [0u8; 2048]);
+    triple_sectors[0][..14].copy_from_slice(b"SEGADISCSYSTEM");
+    write_opera_test_label(&mut triple_sectors[225], 240, 226);
+    write_opera_empty_root(&mut triple_sectors[226]);
+    let triple_iso = write(&scratch.0, "Triple.iso", triple_sectors.as_flattened());
+
+    let scan =
+        crate::library::scan(std::slice::from_ref(&scratch.0), &AtomicBool::new(false)).unwrap();
+    assert!(
+        scan.games
+            .iter()
+            .any(|row| row.source.path == tdo_iso && row.disc == Some(ListedDisc::Tdo))
+    );
+    assert!(
+        scan.games
+            .iter()
+            .any(|row| row.source.path == triple_iso && row.disc == Some(ListedDisc::Ambiguous))
+    );
+
+    let mut app = desktop(&scratch.0.join("config"));
+    let tdo_refusal = app
+        .stage(&top_content::Source::file(&tdo_iso))
+        .err()
+        .unwrap();
+    assert!(tdo_refusal.problem.summary.contains("3DO disc launch"));
+
+    app.open(&triple_iso).unwrap();
+    let (source, imported, problem) = app.disc_prompt.take().unwrap();
+    assert!(problem.summary.contains("Sega, Neo Geo CD, and 3DO"));
+    app.request_ngcd(Some((source, imported, DiscFamily::Tdo)));
+    wait_for("explicit 3DO selection refusal", || {
+        app.poll_load();
+        app.loading.is_none()
+    });
+    assert!(app.disc_prompt.is_none());
+    assert!(app.dialog.as_ref().unwrap().lines[0].contains("3DO disc launch"));
+}
+
 #[test]
 fn x32cd_refusal_retries_an_ambiguous_disc_as_mega_cd_and_saves_the_choice() {
     use crate::disc_target::Member;
