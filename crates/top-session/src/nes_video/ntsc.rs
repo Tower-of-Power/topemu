@@ -23,7 +23,7 @@ use top_core::{
 
 use super::palette_data::{
     ATTEN_Q15, BLACK_RAW_Q14, HIGH_RAW_Q14, LOW_RAW_Q14, NTSC_DEMOD_I_Q14, NTSC_DEMOD_Q_Q14,
-    PAL_DEMOD_U_Q14, PAL_DEMOD_V_Q_14,
+    PAL_DEMOD_U_Q14, PAL_DEMOD_V_Q14,
 };
 
 /// Active NES picture width in PPU dots (`1..=256`).
@@ -252,7 +252,7 @@ fn demodulate_pal_pixel(
         let p = usize::from(phases[k]);
         y_sum += s;
         u_sum += (s * i32::from(PAL_DEMOD_U_Q14[p])) >> 14;
-        let v_weight = i32::from(PAL_DEMOD_V_Q_14[p]);
+        let v_weight = i32::from(PAL_DEMOD_V_Q14[p]);
         let signed_v = if pal_v { -v_weight } else { v_weight };
         v_sum += (s * signed_v) >> 14;
     }

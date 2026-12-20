@@ -40,10 +40,10 @@
 //!
 //! # References
 //!
-//! 1. `crates/top-ppu/src/lib.rs:286-380`, `S-NES-PPU` §§8, 10 (palette,
+//! 1. `crates/top-ppu/src/lib.rs:361-390,446-501`, `S-NES-PPU` §§8, 10 (palette,
 //!    regional emphasis normalization, encoder geometry, and zero-array
 //!    carrier-phase reconstruction).
-//! 2. `docs/adr/0029-nes-family.md:211-265`, ADR-0029 §5.1 (canonical `NESV`
+//! 2. `docs/adr/0029-nes-family.md:238-273`, ADR-0029 §5.1 (canonical `NESV`
 //!    v1 evidence, overscan crop, PAR ratios, and presentation transforms).
 //! 3. `docs/adr/0005-presentation-enhancement-integrity.md:1-85`, ADR-0005
 //!    (final presentation classification and canonical digest invariance).
@@ -77,7 +77,6 @@ pub const NES_ACTIVE_WIDTH: u32 = 256;
 /// Logical active NES PPU picture height in scanlines (`lines 0..=239`).
 pub const NES_ACTIVE_HEIGHT: u32 = 240;
 
-const ACTIVE_WIDTH_USIZE: usize = 256;
 const ACTIVE_HEIGHT_USIZE: usize = 240;
 const DOTS_PER_LINE: usize = 341;
 const BLANK_CODE: PixelCode = PixelCode(PixelCode::SOURCE_BLANK);
@@ -411,7 +410,7 @@ impl NesPresenter {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            full_rgb: vec![[0u8; 3]; ACTIVE_WIDTH_USIZE * ACTIVE_HEIGHT_USIZE].into_boxed_slice(),
+            full_rgb: vec![[0u8; 3]; ACTIVE_WIDTH * ACTIVE_HEIGHT_USIZE].into_boxed_slice(),
             rgb: Vec::new(),
             xrgb: Vec::new(),
             scratch: CompositeScratch::new(),
@@ -454,8 +453,7 @@ impl NesPresenter {
 
             if usize::from(line.raster) < ACTIVE_HEIGHT_USIZE {
                 let y = usize::from(line.raster);
-                let dst_row =
-                    &mut self.full_rgb[y * ACTIVE_WIDTH_USIZE..(y + 1) * ACTIVE_WIDTH_USIZE];
+                let dst_row = &mut self.full_rgb[y * ACTIVE_WIDTH..(y + 1) * ACTIVE_WIDTH];
                 match settings.filter {
                     NtscFilter::Off => {
                         render_palette_row(&line_dots, &settings.palette, dst_row);
@@ -526,7 +524,7 @@ impl NesPresenter {
         self.xrgb.reserve(count);
 
         for row in top..top + h {
-            let start = row * ACTIVE_WIDTH_USIZE + left;
+            let start = row * ACTIVE_WIDTH + left;
             let slice = &self.full_rgb[start..start + w];
             self.rgb.extend_from_slice(slice);
             for &[r, g, b] in slice {
@@ -600,7 +598,7 @@ fn render_palette_row(
     dst: &mut [[u8; 3]],
 ) {
     let table = palette.table();
-    for (out, &code) in dst.iter_mut().zip(&line_dots[1..=ACTIVE_WIDTH_USIZE]) {
+    for (out, &code) in dst.iter_mut().zip(&line_dots[1..=ACTIVE_WIDTH]) {
         if (code.0 & PixelCode::SOURCE_BLANK) != 0 {
             *out = [0, 0, 0];
         } else {

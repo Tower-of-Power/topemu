@@ -18,8 +18,8 @@ use top_core::{
 };
 use top_host_api::PixelFormat;
 
+use super::palette_data::{NTSC_V1, PAL_V1};
 use super::*;
-use palette_data::{NTSC_V1, PAL_V1};
 
 const NES_SOURCE_BITS: u32 = (SourceId::NesPpu as u32) << 24;
 
