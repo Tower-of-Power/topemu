@@ -119,7 +119,60 @@ pub struct Audio {
     lynx_ii: bool,
 }
 
+/// Side-effect-free snapshot of one Mikey LFSR audio channel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AudioChannelView {
+    pub volume: i8,
+    pub feedback: u8,
+    pub output: i8,
+    pub lfsr: u16,
+    pub backup: u8,
+    pub control: u8,
+    pub count: u8,
+    pub status: u8,
+    pub linked: u32,
+}
+
+/// Side-effect-free snapshot of Mikey's four audio channels and Lynx II stereo mixer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AudioDebugView {
+    pub channels: [AudioChannelView; 4],
+    pub atten: [u8; 4],
+    pub mpan: u8,
+    pub mstereo: u8,
+    pub ultrasonic_mute: u8,
+    pub active_weights: [[u8; 4]; 2],
+    pub lynx_ii: bool,
+}
+
 impl Audio {
+    /// Side-effect-free debug snapshot of all four audio channels and stereo mixer.
+    #[must_use]
+    pub fn debug_view(&self) -> AudioDebugView {
+        AudioDebugView {
+            channels: core::array::from_fn(|idx| {
+                let ch = self.channels[idx];
+                AudioChannelView {
+                    volume: ch.volume,
+                    feedback: ch.feedback,
+                    output: ch.output,
+                    lfsr: ch.lfsr,
+                    backup: ch.backup,
+                    control: ch.control,
+                    count: ch.count,
+                    status: ch.status,
+                    linked: ch.linked,
+                }
+            }),
+            atten: self.atten,
+            mpan: self.mpan,
+            mstereo: self.mstereo,
+            ultrasonic_mute: self.muted,
+            active_weights: self.active_weights(),
+            lynx_ii: self.lynx_ii,
+        }
+    }
+
     #[must_use]
     pub const fn power_on(lynx_ii: bool) -> Self {
         Self {

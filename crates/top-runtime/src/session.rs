@@ -1506,6 +1506,14 @@ impl RuntimeSession for top_session::LynxSession {
         top_session::LynxSession::ticks_per_second()
     }
 
+    fn slot_ready(&self) -> bool {
+        top_session::LynxSession::slot_ready(self)
+    }
+
+    fn pause_handle(&mut self) -> Option<PauseHandle> {
+        Some(top_session::LynxSession::pause_handle(self))
+    }
+
     fn fixed_vsync_field(&self) -> Option<FixedVsyncField> {
         Some(FixedVsyncField {
             ticks: self.fixed_field_ticks(),

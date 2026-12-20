@@ -1031,6 +1031,26 @@ impl Cart {
     }
 
     #[must_use]
+    pub(super) const fn eeprom_kind(&self) -> Eeprom {
+        self.eeprom_kind
+    }
+
+    #[must_use]
+    pub(super) const fn banks(&self) -> [Bank; 4] {
+        self.banks
+    }
+
+    #[must_use]
+    pub(super) fn payload(&self) -> &[u8] {
+        &self.payload
+    }
+
+    #[must_use]
+    pub(super) fn bank_ram_bytes(&self, bank: usize) -> Option<&[u8]> {
+        self.bank_rams.get(bank)?.as_ref().map(MemBlock::bytes)
+    }
+
+    #[must_use]
     pub(super) fn eeprom_bytes(&self) -> Option<&[u8]> {
         self.eeprom_mem.as_ref().map(MemBlock::bytes)
     }

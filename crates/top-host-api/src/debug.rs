@@ -2520,3 +2520,35 @@ pub mod snes {
     pub const SMP_MASK: TraceCpuMask = TraceCpuMask::from_bits(1 << 5);
     pub const SA1_MASK: TraceCpuMask = TraceCpuMask::from_bits(1 << 6);
 }
+
+/// 65SC02, Suzy, and Mikey sources, address spaces, and CPU masks of the native Atari Lynx probe (`#414`).
+pub mod lynx {
+    use super::{AddressSpace, SourceId, TraceCpuMask};
+
+    /// 65SC02 CPU inside Mikey (`master == 0`).
+    pub const CPU: SourceId = SourceId(0);
+    /// Suzy sprite blitter and math coprocessor (`master == 1`).
+    pub const SUZY: SourceId = SourceId(1);
+    /// Mikey timers, LCD DMA, audio, and ComLynx UART.
+    pub const MIKEY: SourceId = SourceId(2);
+
+    /// Logical 16-bit 65SC02 bus mapped through `MAPCTL` (side-effect-free).
+    pub const BUS: AddressSpace = AddressSpace(0);
+    /// Physical 64 KiB DRAM (`$0000..=$FFFF`), bypassing `MAPCTL` overlays.
+    pub const DRAM: AddressSpace = AddressSpace(1);
+    /// Direct Mikey MMIO register space (`$FD00..=$FDFF`, side-effect-free).
+    pub const MIKEY_REGS: AddressSpace = AddressSpace(2);
+    /// Direct Suzy MMIO register space (`$FC00..=$FCFF`, side-effect-free).
+    pub const SUZY_REGS: AddressSpace = AddressSpace(3);
+    /// 512-byte boot ROM image (`$FE00..=$FFFF`), when mounted.
+    pub const BOOT_ROM: AddressSpace = AddressSpace(4);
+    /// Raw cartridge ROM payload bytes (side-effect-free).
+    pub const CART_ROM: AddressSpace = AddressSpace(5);
+    /// Cartridge Bank-1 NVRAM / `LNX2` persistent RAM bytes.
+    pub const CART_NVRAM: AddressSpace = AddressSpace(6);
+    /// Serial Microwire `93Cxx` EEPROM bytes (side-effect-free).
+    pub const EEPROM: AddressSpace = AddressSpace(7);
+
+    /// Trace CPU mask selecting the Lynx 65SC02 CPU.
+    pub const CPU_MASK: TraceCpuMask = TraceCpuMask::from_bits(1 << 4);
+}
