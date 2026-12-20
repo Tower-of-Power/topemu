@@ -11,7 +11,7 @@ use egui::{Color32, Context, Painter, Rect, TextureId, Vec2};
 
 use super::{
     Game, GameId, GameList, MediaEffect, MediaGame, MediaKey, MediaPlan, MediaSlot, SidebarData,
-    SidebarSlot, Soundtrack, Transport, media,
+    SidebarSlot, Soundtrack, SoundtrackCommand, Transport, media,
 };
 use crate::save_thumbnails::LatestSave;
 
@@ -248,9 +248,9 @@ impl GameList {
             .map(|(_, soundtrack)| soundtrack)
     }
 
-    /// A soundtrack command for the host's player.
-    pub(crate) fn tv_transport(&mut self, transport: Transport) {
-        self.details.transport = Some(transport);
+    /// A player command for the game's album.
+    pub(crate) fn tv_transport(&mut self, game: GameId, transport: Transport) {
+        self.details.transport = Some(SoundtrackCommand { game, transport });
     }
 
     /// Asks the host for the game's save slots this pass, as the details'

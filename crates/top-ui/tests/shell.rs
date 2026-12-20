@@ -3383,7 +3383,7 @@ fn game_details_fold_technical_facts_by_audience() {
 
 #[test]
 fn game_music_tab_controls_the_selected_disc_only() {
-    use top_ui::game_list::{AudioTrack, Soundtrack, Transport};
+    use top_ui::game_list::{AudioTrack, Soundtrack, SoundtrackCommand, Transport};
     let mut script = UiScript {
         surface: Some(([1152, 820], 1.)),
         ..UiScript::default()
@@ -3423,10 +3423,47 @@ fn game_music_tab_controls_the_selected_disc_only() {
         },
     )));
     let player = script.frame(model, []);
-    script.frame(model, [player.click("Next")]);
+    // Player v2 (UX-C4): the album header, the icon transport and the
+    // track rows; every command names the album it is for.
+    player.node(Role::Label, "2 tracks · 3:40");
+    player.node(Role::Label, "CD audio");
+    for name in [
+        "Shuffle",
+        "Previous track",
+        "Play track",
+        "Next track",
+        "Repeat track",
+    ] {
+        player.node(Role::Button, name);
+    }
+    player.node(Role::Button, "02. Track 02, 1:40");
+    player.node(Role::Button, "03. Track 03, 2:00");
+    script.frame(model, [player.click("Next track")]);
     assert_eq!(
         script.shell.library.soundtrack_request(),
-        (Some(game), Some(Transport::Play(1)))
+        (
+            Some(game),
+            Some(SoundtrackCommand {
+                game,
+                transport: Transport::Next
+            })
+        )
+    );
+    script.frame(model, [player.click("03. Track 03, 2:00")]);
+    assert_eq!(
+        script.shell.library.soundtrack_request().1,
+        Some(SoundtrackCommand {
+            game,
+            transport: Transport::Play(1)
+        })
+    );
+    script.frame(model, [player.click("Shuffle")]);
+    assert_eq!(
+        script.shell.library.soundtrack_request().1,
+        Some(SoundtrackCommand {
+            game,
+            transport: Transport::Shuffle
+        })
     );
     script.frame(model, [tab(&player, "Details")]);
     assert_eq!(script.shell.library.soundtrack_request(), (None, None));
@@ -3475,9 +3512,249 @@ fn game_music_tab_shows_neogeo_track_names_and_commands() {
     )));
     let shown = script.frame(model, []);
     shown.node(Role::Label, "Preparing track…");
-    shown.node(Role::Label, "Title Theme   ·   $02 · YM2610");
-    shown.node(Role::Button, "01. Title Theme     1:00");
-    shown.node(Role::Button, "Track 02 ($05)     1:00");
+    shown.node(Role::Label, "YM2610");
+    shown.node(Role::Label, "Title Theme");
+    // The track being prepared is the current one.
+    shown.node(Role::Button, "01. Title Theme, now playing, 1:00 left");
+    shown.node(Role::Button, "02. Track 02 ($05), 1:00");
+}
+
+/// UX-C4 (#1048): Shuffle and Repeat are icon toggles whose state screen
+/// readers hear, and the album header names the game.
+#[test]
+fn soundtrack_player_toggles_report_their_state() {
+    use egui::accesskit::Toggled;
+    use top_ui::game_list::{AudioTrack, Soundtrack};
+    let mut script = UiScript {
+        surface: Some(([1152, 820], 1.)),
+        ..UiScript::default()
+    };
+    populate_library(&mut script.shell.library);
+    let model = ShellModel::default();
+    let first = script.frame(model, []);
+    let tab = UiEvent::Accessibility(ActionRequest {
+        action: Action::Click,
+        target_node: first.node(Role::Tab, "Soundtrack").0,
+        target_tree: TreeId::ROOT,
+        data: None,
+    });
+    script.frame(model, [tab]);
+    let game = script.shell.library.soundtrack_request().0.unwrap();
+    let album = |shuffle, repeat| Soundtrack {
+        tracks: [AudioTrack {
+            number: 1,
+            sectors: 4500,
+        }]
+        .into(),
+        shuffle,
+        repeat,
+        ..Soundtrack::default()
+    };
+    script
+        .shell
+        .library
+        .set_soundtrack(Some((game, album(true, false))));
+    let shown = script.frame(model, []);
+    shown.node(Role::Label, "1 track · 1:00");
+    assert_eq!(
+        shown.node(Role::Button, "Shuffle").1.toggled(),
+        Some(Toggled::True)
+    );
+    assert_eq!(
+        shown.node(Role::Button, "Repeat track").1.toggled(),
+        Some(Toggled::False)
+    );
+    // Play and the track buttons are plain buttons.
+    assert_eq!(shown.node(Role::Button, "Play track").1.toggled(), None);
+    shown.node(Role::Slider, "Track position");
+    script
+        .shell
+        .library
+        .set_soundtrack(Some((game, album(false, true))));
+    let flipped = script.frame(model, []);
+    assert_eq!(
+        flipped.node(Role::Button, "Shuffle").1.toggled(),
+        Some(Toggled::False)
+    );
+    assert_eq!(
+        flipped.node(Role::Button, "Repeat track").1.toggled(),
+        Some(Toggled::True)
+    );
+}
+
+/// UX-C4 (#1048): the Now playing bar shows the active album at the bottom
+/// of the library whatever the player browses, sends its commands for that
+/// album, and shows the album's game when its titles are clicked. It never
+/// collides with the session's "Now playing" strip (UX-A4).
+#[test]
+fn soundtrack_now_playing_bar_survives_browsing() {
+    use top_ui::game_list::{AudioTrack, Soundtrack, SoundtrackCommand, Transport};
+    let mut script = UiScript {
+        surface: Some(([1152, 820], 1.)),
+        ..UiScript::default()
+    };
+    populate_library(&mut script.shell.library);
+    let model = ShellModel::default();
+    let first = script.frame(model, []);
+    assert!(
+        first
+            .find(Role::Group, "Soundtrack: Copperline Rally")
+            .is_none()
+    );
+    let album = GameId(2);
+    let player = Soundtrack {
+        tracks: [
+            AudioTrack {
+                number: 1,
+                sectors: 7500,
+            },
+            AudioTrack {
+                number: 2,
+                sectors: 7500,
+            },
+        ]
+        .into(),
+        track_names: [Some("Opening".into()), None].into(),
+        playing: true,
+        position: 750,
+        ..Soundtrack::default()
+    };
+    assert!(
+        script
+            .shell
+            .library
+            .set_now_playing(Some((album, player.clone())))
+    );
+    assert!(
+        !script
+            .shell
+            .library
+            .set_now_playing(Some((album, player.clone())))
+    );
+    assert_eq!(script.shell.library.now_playing(), Some(album));
+    let shown = script.frame(model, []);
+    let bar = |state: &State| {
+        state.node(Role::Group, "Soundtrack: Copperline Rally");
+        state.node(
+            Role::Button,
+            "Opening, from Copperline Rally. Show the soundtrack",
+        );
+        state.node(Role::Button, "Pause soundtrack");
+        state.node(Role::Button, "Next soundtrack track");
+        state.node(Role::Button, "Stop and close the player");
+        assert!(
+            state
+                .find(Role::Group, "Now playing: Copperline Rally")
+                .is_none()
+        );
+    };
+    bar(&shown);
+    // Browsing to another game keeps the bar and its album.
+    let focus = UiEvent::Accessibility(ActionRequest {
+        action: Action::Focus,
+        target_node: shown.node(Role::Button, "Field Notes").0,
+        target_tree: TreeId::ROOT,
+        data: None,
+    });
+    script.frame(model, [focus]);
+    let browsing = script.frame(model, []);
+    bar(&browsing);
+    assert_eq!(script.shell.library.now_playing(), Some(album));
+    // Its commands name the active album, not the selected game.
+    script.frame(model, [browsing.click("Next soundtrack track")]);
+    assert_eq!(
+        script.shell.library.soundtrack_request().1,
+        Some(SoundtrackCommand {
+            game: album,
+            transport: Transport::Next
+        })
+    );
+    script.frame(model, [browsing.click("Pause soundtrack")]);
+    assert_eq!(
+        script.shell.library.soundtrack_request().1,
+        Some(SoundtrackCommand {
+            game: album,
+            transport: Transport::Toggle
+        })
+    );
+    script.frame(model, [browsing.click("Stop and close the player")]);
+    assert_eq!(
+        script.shell.library.soundtrack_request().1,
+        Some(SoundtrackCommand {
+            game: album,
+            transport: Transport::Close
+        })
+    );
+    // The album's titles show its game, on its Soundtrack tab.
+    script.frame(
+        model,
+        [browsing.click("Opening, from Copperline Rally. Show the soundtrack")],
+    );
+    script.frame(model, []);
+    assert_eq!(script.shell.library.soundtrack_request().0, Some(album));
+    // Paused, the bar stays with Play; the host hides it once stopped.
+    let paused = Soundtrack {
+        playing: false,
+        paused: true,
+        ..player
+    };
+    assert!(script.shell.library.set_now_playing(Some((album, paused))));
+    script
+        .frame(model, [])
+        .node(Role::Button, "Play soundtrack");
+    assert!(script.shell.library.set_now_playing(None));
+    let gone = script.frame(model, []);
+    assert!(
+        gone.find(Role::Group, "Soundtrack: Copperline Rally")
+            .is_none()
+    );
+}
+
+/// UX-C4 and UX-C0: the playing track's equaliser moves only with full
+/// motion; reduced motion and a paused album ask for no frames.
+#[test]
+fn soundtrack_equaliser_follows_the_motion_preference() {
+    use top_ui::game_list::{AudioTrack, Soundtrack};
+    let player = |playing: bool| Soundtrack {
+        tracks: [AudioTrack {
+            number: 1,
+            sectors: 7500,
+        }]
+        .into(),
+        playing,
+        paused: !playing,
+        position: 750,
+        ..Soundtrack::default()
+    };
+    let settle = |motion, playing: bool| {
+        let mut script = UiScript {
+            surface: Some(([1152, 820], 1.)),
+            ..UiScript::default()
+        };
+        populate_library(&mut script.shell.library);
+        script
+            .shell
+            .library
+            .set_now_playing(Some((GameId(2), player(playing))));
+        let model = ShellModel {
+            motion,
+            ..ShellModel::default()
+        };
+        for _ in 0..3 {
+            script.frame(model, []);
+        }
+        script.frame(model, []).repaint_after
+    };
+    let reduced = top_ui::motion::Motion::REDUCED;
+    let full = top_ui::motion::Motion::FULL;
+    assert!(
+        settle(full, true) <= Duration::from_millis(50),
+        "a playing equaliser moves"
+    );
+    let still = settle(reduced, true);
+    assert!(still >= Duration::from_secs(1), "reduced motion: {still:?}");
+    let paused = settle(full, false);
+    assert!(paused >= Duration::from_secs(1), "paused: {paused:?}");
 }
 
 #[test]
@@ -4519,4 +4796,251 @@ fn fullscreen_keys_still_work_with_the_game_behind_the_library() {
     );
     // The session's own keys stay with the game.
     assert!(script.press(model, Key::P).output.commands.is_empty());
+}
+
+/// Ctrl+K, or ⌘K on macOS, as the platform reports it.
+fn palette_key() -> UiEvent {
+    UiEvent::Key {
+        key: Key::K,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::COMMAND,
+    }
+}
+
+fn palette_actions(shell: &Shell, model: &ShellModel<'_>) -> Vec<top_ui::shell::PaletteAction> {
+    shell
+        .palette_entries(model, false)
+        .into_iter()
+        .map(|entry| entry.action)
+        .collect()
+}
+
+/// The palette's catalogue follows the one Audience gate (UX-A6): the
+/// Player view lists exactly its commands, the Developer view every one
+/// of them and the developer commands besides.
+#[test]
+fn the_palette_lists_exactly_the_commands_of_the_view() {
+    use top_ui::{
+        debugger::DebuggerPreset,
+        shell::{PaletteAction as A, PaletteSection},
+        vdp::Viewer,
+    };
+    let shell = Shell::default();
+    let player = ShellModel {
+        audience: Audience::Player,
+        ..running(&EMPTY)
+    };
+    let developer = running(&EMPTY);
+    let slot = SlotNumber::default();
+    let c = A::Command;
+    let player_list = vec![
+        c(ShellCommand::OpenGame),
+        c(ShellCommand::OpenTape),
+        c(ShellCommand::TogglePause),
+        c(ShellCommand::Reset),
+        c(ShellCommand::RewindField),
+        c(ShellCommand::ToggleFastForward),
+        c(ShellCommand::SaveSlot(slot)),
+        c(ShellCommand::LoadSlot(slot)),
+        c(ShellCommand::OpenAchievements),
+        c(ShellCommand::Screenshot),
+        c(ShellCommand::BackToLibrary),
+        c(ShellCommand::CloseGame),
+        c(ShellCommand::Quit),
+        c(ShellCommand::OpenSettings),
+        c(ShellCommand::OpenControls),
+        c(ShellCommand::OpenBios),
+        c(ShellCommand::OpenGameSettings),
+        c(ShellCommand::RefreshLibrary),
+        A::ToggleToolbar,
+        A::ToggleCheats,
+        c(ShellCommand::ToggleFullscreen),
+        A::HideInterface,
+        c(ShellCommand::SetIntegerScaling(true)),
+        c(ShellCommand::FindHacks(None)),
+        c(ShellCommand::About),
+        c(ShellCommand::SetAudience(Audience::Developer)),
+    ];
+    assert_eq!(palette_actions(&shell, &player), player_list);
+    let developer_only = [
+        c(ShellCommand::OpenMusic),
+        c(ShellCommand::CompareWithGame),
+        A::TogglePerformance,
+        c(ShellCommand::TogglePerformanceRecording),
+        c(ShellCommand::OpenDebugger),
+        c(ShellCommand::DebuggerPreset(DebuggerPreset::Debug)),
+        c(ShellCommand::DebuggerPreset(DebuggerPreset::Graphics)),
+        c(ShellCommand::DebuggerPreset(DebuggerPreset::Audio)),
+        c(ShellCommand::OpenEvents),
+        c(ShellCommand::OpenVdpViewer(Viewer::Palette)),
+        c(ShellCommand::OpenVdpViewer(Viewer::Tiles)),
+        c(ShellCommand::OpenVdpViewer(Viewer::Planes)),
+        c(ShellCommand::OpenVdpViewer(Viewer::Sprites)),
+        c(ShellCommand::OpenVdpViewer(Viewer::Registers)),
+        c(ShellCommand::SetIntegrityMode(true)),
+        c(ShellCommand::AdvanceFrame),
+        c(ShellCommand::Continue),
+        c(ShellCommand::StepInstruction),
+    ];
+    let developer_entries = shell.palette_entries(&developer, false);
+    let developer_list: Vec<_> = developer_entries.iter().map(|entry| entry.action).collect();
+    for action in &developer_only {
+        assert!(!player_list.contains(action), "{action:?}");
+        assert!(developer_list.contains(action), "{action:?}");
+    }
+    // A strict superset: every Player command but the view switch, which
+    // turns the other way.
+    for action in &player_list {
+        let action = match action {
+            A::Command(ShellCommand::SetAudience(_)) => {
+                c(ShellCommand::SetAudience(Audience::Player))
+            }
+            other => *other,
+        };
+        assert!(developer_list.contains(&action), "{action:?}");
+    }
+    // Nothing else: the Player list, the developer commands, and Debug's
+    // Rewind one field beside Game's Rewind.
+    assert_eq!(
+        developer_list.len(),
+        player_list.len() + developer_only.len() + 1
+    );
+    let rewind = developer_entries
+        .iter()
+        .filter(|entry| entry.action == c(ShellCommand::RewindField))
+        .map(|entry| (entry.section, entry.audience))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        rewind,
+        [
+            (PaletteSection::Game, Audience::Player),
+            (PaletteSection::Debug, Audience::Developer),
+        ]
+    );
+    assert!(
+        shell
+            .palette_entries(&player, false)
+            .iter()
+            .all(|entry| entry.audience == Audience::Player
+                && entry.section != PaletteSection::Debug)
+    );
+}
+
+/// Ctrl+K opens the palette over the game; typing filters it, the arrows
+/// move over the matches and Enter runs the selected one and closes it.
+#[test]
+fn the_palette_filters_moves_and_runs_from_the_keyboard() {
+    let mut script = UiScript::default();
+    let model = ShellModel {
+        audience: Audience::Player,
+        ..running(&EMPTY)
+    };
+    script.frame(model, []);
+    let opened = script.frame(model, [palette_key()]);
+    assert!(script.shell.palette_open());
+    assert!(
+        opened.output.commands.is_empty(),
+        "{:?}",
+        opened.output.commands
+    );
+    let (_, dialog) = opened.node(Role::Dialog, "Command palette");
+    assert!(dialog.is_modal());
+    opened.node(Role::TextInput, "Search commands");
+    opened.node(Role::Button, "Save state");
+    // The Player view lists no developer command.
+    assert!(opened.find(Role::Button, "Open debugger").is_none());
+    assert!(opened.find(Role::Button, "Music").is_none());
+
+    // "screen": Screenshot (Game), then Fullscreen (View).
+    let filtered = script.frame(model, [UiEvent::Text("screen".into())]);
+    assert!(script.shell.palette_open());
+    let screenshot = filtered.node(Role::Button, "Screenshot").1;
+    assert!(screenshot.is_selected().unwrap_or(false));
+    filtered.node(Role::Button, "Fullscreen");
+    assert!(filtered.find(Role::Button, "Save state").is_none());
+    let moved = script.press(model, Key::ArrowDown);
+    assert!(moved.output.commands.is_empty());
+    assert!(
+        moved
+            .node(Role::Button, "Fullscreen")
+            .1
+            .is_selected()
+            .unwrap_or(false)
+    );
+    let ran = script.press(model, Key::Enter);
+    assert_eq!(ran.output.commands, [ShellCommand::ToggleFullscreen]);
+    assert!(!script.shell.palette_open());
+
+    // A search that matches nothing says so, and Enter runs nothing.
+    script.frame(model, []);
+    script.frame(model, [palette_key()]);
+    let none = script.frame(model, [UiEvent::Text("debug".into())]);
+    none.text("No commands match");
+    let enter = script.press(model, Key::Enter);
+    assert!(enter.output.commands.is_empty());
+    assert!(script.shell.palette_open());
+}
+
+/// Escape closes the palette before anything else: it does not open the
+/// quick menu (UX-A4) while the palette is open, and does once it is gone.
+#[test]
+fn escape_closes_the_palette_before_the_quick_menu() {
+    let mut script = UiScript::default();
+    let model = ShellModel {
+        audience: Audience::Player,
+        ..running(&EMPTY)
+    };
+    script.frame(model, []);
+    script.frame(model, [palette_key()]);
+    assert!(script.shell.palette_open());
+    let closed = script.press(model, Key::Escape);
+    assert!(
+        closed.output.commands.is_empty(),
+        "{:?}",
+        closed.output.commands
+    );
+    assert!(!script.shell.palette_open());
+    script.frame(model, []);
+    let quick = script.press(model, Key::Escape);
+    assert_eq!(quick.output.commands, [ShellCommand::OpenQuickMenu]);
+}
+
+/// The palette never opens over the quick menu or a host window, and in
+/// the Developer view Enter runs a debugger layout preset.
+#[test]
+fn the_palette_respects_modal_precedence_and_runs_presets() {
+    use top_ui::{debugger::DebuggerPreset, shell::QuickMenuModel};
+    let mut script = UiScript::default();
+    let developer = running(&EMPTY);
+    for model in [
+        ShellModel {
+            quick_menu: Some(QuickMenuModel {
+                ready: true,
+                save_queued: false,
+            }),
+            ..developer
+        },
+        ShellModel {
+            host_overlay: true,
+            ..developer
+        },
+    ] {
+        script.frame(model, []);
+        script.frame(model, [palette_key()]);
+        assert!(!script.shell.palette_open());
+    }
+    script.frame(developer, []);
+    script.frame(developer, []);
+    script.frame(developer, [palette_key()]);
+    assert!(script.shell.palette_open());
+    let audio = script.frame(developer, [UiEvent::Text("layout audio".into())]);
+    audio.node(Role::Button, "Debugger layout: Audio");
+    let ran = script.press(developer, Key::Enter);
+    assert_eq!(
+        ran.output.commands,
+        [ShellCommand::DebuggerPreset(DebuggerPreset::Audio)]
+    );
+    assert!(!script.shell.palette_open());
 }

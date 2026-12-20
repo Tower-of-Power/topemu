@@ -4873,6 +4873,8 @@ fn neogeo_music_tab_gallery() {
         message: None,
         loading: false,
         seekable: true,
+        shuffle: true,
+        paused: false,
     });
     let mut gallery = gallery();
     let first = gallery.see().page([], |ui| {
@@ -4883,9 +4885,11 @@ fn neogeo_music_tab_gallery() {
         .page([first.click(Role::Tab, "Soundtrack")], |ui| {
             list.show(ui);
         });
-    state.node(Role::Label, "Title Theme   ·   $02 · YM2610");
-    state.node(Role::Button, "01. Title Theme     1:30");
-    state.node(Role::Button, "Track 02 ($05)     1:00");
-    state.node(Role::Button, "03. Stage 1     2:00");
+    state.node(Role::Label, "YM2610");
+    state.node(Role::Label, "3 tracks · 4:30");
+    state.node(Role::Button, "01. Title Theme, now playing, 1:12 left");
+    state.node(Role::Button, "02. Track 02 ($05), 1:00");
+    state.node(Role::Button, "03. Stage 1, 2:00");
+    state.node(Role::Button, "Pause track");
     state.dump("neogeo-music-tab");
 }

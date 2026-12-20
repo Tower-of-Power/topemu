@@ -495,6 +495,15 @@ pub trait OptionSet {
     fn dependent_edits(&self, _key: &str, _from: &str, _to: &str) -> Vec<(&str, String)> {
         Vec::new()
     }
+    /// A stable, language-independent qualifier for a label whose English
+    /// text depends on more than its keys: the option's label when `value`
+    /// is `None`, else the label of that choice. A host that translates
+    /// labels by key adds it to the lookup, so two wordings of one key
+    /// translate apart (for example the supplied board of an export or a
+    /// Japanese console). Never part of saved settings.
+    fn label_context(&self, _key: &str, _value: Option<&str>) -> Option<&str> {
+        None
+    }
     fn categories(&self) -> &[OptionCategory];
     fn schema(&self) -> &[OptionDef];
     fn value(&self, key: &str) -> Option<&str>;

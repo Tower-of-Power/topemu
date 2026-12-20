@@ -105,14 +105,17 @@ pub(super) fn shelves(
 
 /// Plays a soundtrack track, or pauses and resumes the one selected.
 pub(super) fn play_track(library: &mut GameList, id: GameId, index: usize) {
-    let selected = library
-        .tv_soundtrack(id)
-        .is_some_and(|soundtrack| soundtrack.selected == index);
-    library.tv_transport(if selected {
-        Transport::Toggle
-    } else {
-        Transport::Play(index)
+    let under_way = library.tv_soundtrack(id).is_some_and(|soundtrack| {
+        soundtrack.selected == index && (soundtrack.playing || soundtrack.paused)
     });
+    library.tv_transport(
+        id,
+        if under_way {
+            Transport::Toggle
+        } else {
+            Transport::Play(index)
+        },
+    );
 }
 
 fn action_label(action: PageAction, favourite: bool) -> String {
@@ -347,15 +350,18 @@ fn draw_section(
             ItemKey::Track(index) => {
                 let soundtrack = soundtrack.as_ref();
                 let name = soundtrack
-                    .and_then(|soundtrack| soundtrack.track_names.get(index).cloned().flatten())
+                    .map(|soundtrack| soundtrack.track_title(index))
+                    .filter(|title| !title.is_empty())
                     .unwrap_or_else(|| t!("living-room-track", number = index + 1));
                 let state = soundtrack
                     .filter(|soundtrack| soundtrack.selected == index)
-                    .map(|soundtrack| {
+                    .and_then(|soundtrack| {
                         if soundtrack.playing {
-                            t!("living-room-track-playing")
+                            Some(t!("living-room-track-playing"))
+                        } else if soundtrack.paused {
+                            Some(t!("living-room-track-paused"))
                         } else {
-                            t!("living-room-track-paused")
+                            None
                         }
                     });
                 (name, state)

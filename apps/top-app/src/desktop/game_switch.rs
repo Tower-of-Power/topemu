@@ -49,19 +49,17 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 source: source.clone(),
                 in_library: self.lists_source(source),
             });
-        let mut lines = vec![problem.summary];
-        if mega_cd_retry.is_some() {
-            lines.push(
-                "Starting as Mega CD also saves it as the system for this disc or playlist.".into(),
-            );
-        }
+        let mega_cd_note = mega_cd_retry.is_some();
+        // The dialog words the typed problem on every pass (UX-B3).
         self.dialog = Some(Dialog {
-            title: format!("\u{201c}{name}\u{201d} did not start"),
-            lines,
-            detail: Some(problem.detail),
             cartridge_action: action,
             mega_cd_retry,
             missing_file,
+            ..Dialog::launch_failure(super::LaunchFailure {
+                game: Some(name),
+                problem,
+                mega_cd_note,
+            })
         });
     }
 

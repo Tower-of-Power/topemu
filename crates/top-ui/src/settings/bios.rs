@@ -79,13 +79,15 @@ pub(super) fn draw_rows(
     if focus_first {
         heading.scroll_to_me(Some(Align::TOP));
     }
-    ui.weak("Changes apply at the next start.");
+    ui.weak(top_i18n::t!("settings-bios-applies"));
     if let Some(note) = &model.note {
         let response = ui.label(note);
         ui.ctx()
             .accesskit_node_builder(response.id, |node| node.set_live(Live::Polite));
     }
     for (index, row) in model.rows.iter().enumerate() {
+        // The slot's name by its stable key (UX-B3), else the row's English.
+        let label = super::option_text::keyed("settings-bios-slot", row.key, row.label);
         ui.push_id(row.key, |ui| {
             ui.horizontal_top(|ui| {
                 let text_width = (ui.available_width() - 180.).max(0.);
@@ -93,7 +95,7 @@ pub(super) fn draw_rows(
                     egui::vec2(text_width, 0.),
                     Layout::top_down(Align::Min),
                     |ui| {
-                        ui.strong(row.label);
+                        ui.strong(label.as_str());
                         let status = RichText::new(&row.status);
                         let status = if row.warning {
                             status.color(ui.visuals().warn_fg_color)
@@ -110,14 +112,14 @@ pub(super) fn draw_rows(
                     button(
                         ui,
                         "Use folder",
-                        &format!("Use BIOS folder for {}", row.label),
+                        &format!("Use BIOS folder for {label}"),
                         row.overridden,
                         || edit(BiosEdit::UseFolder(row.key)),
                     );
                     let choose = button_response(
                         ui,
                         "Choose file…",
-                        &format!("Choose file for {}", row.label),
+                        &format!("Choose file for {label}"),
                         true,
                         || edit(BiosEdit::BrowseFile(row.key)),
                     );
@@ -141,7 +143,7 @@ pub(super) fn draw_rows(
                     })
                     .response;
                 ui.ctx().accesskit_node_builder(response.id, |node| {
-                    node.set_label(format!("Choose BIOS candidate for {}", row.label));
+                    node.set_label(format!("Choose BIOS candidate for {label}"));
                 });
                 focus_ring(ui, &response);
             }

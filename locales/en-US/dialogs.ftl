@@ -14,3 +14,7 @@ dialog-cancel = Cancel
 dialog-locate-file = Locate file…
 # Context: Launch-failure dialog, secondary button when the game's file is missing: drops the entry from the library or Recently played. Room: ~24 characters.
 dialog-remove-from-library = Remove from library
+# Context: Default button that closes a notice or error dialog. Room: ~10 characters.
+dialog-done = Done
+# Context: Error dialogs, quiet line under the reason; $detail is the error as the program reports it, never translated. Room: a paragraph.
+dialog-technical-detail = Technical detail: { $detail }

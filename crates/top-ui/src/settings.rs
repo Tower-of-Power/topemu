@@ -9,6 +9,7 @@ mod bios;
 mod controls;
 pub mod controls_model;
 mod library;
+pub mod option_text;
 
 use std::collections::BTreeMap;
 
@@ -25,6 +26,7 @@ pub use controls_model::{
     PeripheralChoice, PlayerCard,
 };
 pub use library::{Folder, FolderEdit, LibraryFolders, LibraryPictures, PictureCacheLimit};
+pub use option_text::ApplyTiming;
 
 use crate::design::{self, Tone, size, space, text};
 use crate::game_list::System;
@@ -342,6 +344,7 @@ pub enum SettingsTab {
 impl SettingsTab {
     pub const ALL: [Self; 4] = [Self::General, Self::Controls, Self::Video, Self::Audio];
 
+    /// The tab's English label, also its stable test name.
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
@@ -350,6 +353,23 @@ impl SettingsTab {
             Self::Video => "Video",
             Self::Audio => "Audio",
         }
+    }
+
+    /// The option category the tab shows, as the schemas key it.
+    #[must_use]
+    pub const fn category(self) -> &'static str {
+        match self {
+            Self::General => "general",
+            Self::Controls => "controls",
+            Self::Video => "video",
+            Self::Audio => "audio",
+        }
+    }
+
+    /// The tab's label in the interface language (UX-B3).
+    #[must_use]
+    pub fn display_label(self) -> String {
+        option_text::category_label(self.category(), self.label())
     }
 }
 
@@ -1320,7 +1340,7 @@ impl OpenSettings {
             for tab in &tabs {
                 let selected = self.tab == *tab;
                 let response = ui.add(
-                    Button::new(tab.label())
+                    Button::new(tab.display_label())
                         .min_size(vec2(72., size::CONTROL))
                         .frame_when_inactive(selected)
                         .selected(selected),
@@ -1474,7 +1494,7 @@ impl OpenSettings {
             }
             // Folded in the Player view, open in the Developer view. The
             // view is part of the id, so switching it applies the default.
-            CollapsingHeader::new("Accuracy workarounds")
+            CollapsingHeader::new(option_text::category_label("hacks", "Accuracy workarounds"))
                 .id_salt(("accuracy workarounds", system, model.audience))
                 .default_open(model.audience.is_developer())
                 .show(ui, |ui| {
@@ -1811,16 +1831,14 @@ impl OpenSettings {
         if option.key == top_host_api::X32_FAST_CARTRIDGE_ROM_KEY {
             let mut checked = custom == Some("on");
             let locked = model.integrity_mode && !option.allowed_in_integrity_mode();
-            let response = ui.add_enabled(!locked, Checkbox::new(&mut checked, &option.label));
+            let label = option_text::option_label(Some(model.options), option);
+            let help = option_text::option_help(Some(model.options), option).unwrap_or_default();
+            let response = ui.add_enabled(!locked, Checkbox::new(&mut checked, label));
             ui.ctx().accesskit_node_builder(response.id, |node| {
-                node.set_description(if locked {
-                    LOCKED_WHY
-                } else {
-                    &option.description
-                });
+                node.set_description(if locked { LOCKED_WHY } else { help.as_str() });
             });
             focus_ring(ui, &response);
-            ui.label(text::help(&option.description));
+            ui.label(text::help(help));
             if response.changed() {
                 changes.push(self.change(
                     model,
@@ -1874,6 +1892,7 @@ impl OpenSettings {
             None
         };
         let help = help_line(model, option, custom.is_some());
+        let label = option_text::option_label(Some(model.options), option);
         let description = if locked {
             LOCKED_WHY
         } else {
@@ -1902,7 +1921,7 @@ impl OpenSettings {
                             // centre line.
                             ui.add_space(space::SM);
                         }
-                        ui.label(text::label(&option.label))
+                        ui.label(text::label(&label))
                     },
                 )
                 .inner;
@@ -1910,6 +1929,7 @@ impl OpenSettings {
                 .add_enabled_ui(reason.is_none(), |ui| {
                     value_picker(
                         ui,
+                        Some(model.options),
                         option,
                         current,
                         value_width,
@@ -1928,7 +1948,7 @@ impl OpenSettings {
                     reason.filter(|_| locked || (custom.is_none() && current.is_none()));
                 if let Some(inherit) = use_global(
                     ui,
-                    &option.label,
+                    &label,
                     custom.is_none(),
                     inherit_reason.map(|_| description),
                 ) {
@@ -1954,11 +1974,12 @@ impl OpenSettings {
             .filter(|v| choice(option, Some(v)).is_none())
         {
             ui.label(match current {
-                Some(used) => format!(
-                    "Saved value “{saved}” is not available, so {} is used.",
-                    used.label
+                Some(used) => top_i18n::t!(
+                    "settings-saved-value-unavailable-used",
+                    saved = saved,
+                    used = option_text::value_label(Some(model.options), option, used)
                 ),
-                None => format!("Saved value “{saved}” is not available."),
+                None => top_i18n::t!("settings-saved-value-unavailable", saved = saved),
             });
         }
         edit
@@ -2079,7 +2100,7 @@ fn mdplus_section(
             });
         });
     }
-    ui.label(RichText::new("Applies at next start.").weak());
+    ui.label(RichText::new(ApplyTiming::NextStart.sentence()).weak());
     ui.separator();
 }
 
@@ -2101,11 +2122,11 @@ fn cartridge_page(
             let current =
                 choice(option, value.as_deref()).or_else(|| choice(option, Some(&option.default)));
             ui.horizontal(|ui| {
-                let label = ui.label(&option.label);
+                let label = ui.label(option_text::option_label(None, option));
                 let width = (ui.available_width() - 8.).clamp(0., 320.);
                 let (response, picked) = ui
                     .push_id(&option.key, |ui| {
-                        value_picker(ui, option, current, width, false)
+                        value_picker(ui, None, option, current, width, false)
                     })
                     .inner;
                 focus_ring(ui, &response.labelled_by(label.id));
@@ -2120,7 +2141,7 @@ fn cartridge_page(
             });
         }
         if page.choices.is_empty() {
-            ui.label(RichText::new("Applies at next start.").weak());
+            ui.label(RichText::new(ApplyTiming::NextStart.sentence()).weak());
             return;
         }
         ui.separator();
@@ -2175,19 +2196,22 @@ fn cartridge_page(
     let current = choice(&option, Some(&page.selected)).or_else(|| option.values.first());
     ui.horizontal(|ui| {
         let label = ui.label(
-            RichText::new(if page.neogeo_board {
-                "Board"
-            } else if page.a2600_scheme {
-                "Cartridge scheme"
-            } else {
-                "Cartridge board"
-            })
+            RichText::new(top_i18n::t!(
+                "settings-cartridge-board-heading",
+                kind = if page.neogeo_board {
+                    "neogeo"
+                } else if page.a2600_scheme {
+                    "a2600"
+                } else {
+                    "cartridge"
+                }
+            ))
             .strong(),
         );
         let width = (ui.available_width() - 8.).clamp(0., 320.);
         let (response, picked) = ui
             .push_id("cartridge board", |ui| {
-                value_picker(ui, &option, current, width, false)
+                value_picker(ui, None, &option, current, width, false)
             })
             .inner;
         let response = response.labelled_by(label.id);
@@ -2202,7 +2226,7 @@ fn cartridge_page(
             });
         }
     });
-    ui.label(RichText::new("Applies at next start.").weak());
+    ui.label(RichText::new(ApplyTiming::NextStart.sentence()).weak());
 }
 
 fn xband_pair(ui: &mut Ui, modem: &str, inserted: &str, edits: &mut Vec<SettingsEdit>) {
@@ -2331,11 +2355,11 @@ fn cartridge_system(
     };
     let current = choice(&option, Some(&system.selected)).or_else(|| option.values.first());
     ui.horizontal(|ui| {
-        let label = ui.label(RichText::new("Cartridge system").strong());
+        let label = ui.label(RichText::new(top_i18n::t!("settings-cartridge-system")).strong());
         let width = (ui.available_width() - 8.).clamp(0., 320.);
         let (response, picked) = ui
             .push_id("cartridge system", |ui| {
-                value_picker(ui, &option, current, width, false)
+                value_picker(ui, None, &option, current, width, false)
             })
             .inner;
         focus_ring(ui, &response.labelled_by(label.id));
@@ -2363,19 +2387,29 @@ fn use_global(ui: &mut Ui, label: &str, mut inherit: bool, reason: Option<&str>)
     control.changed().then_some(inherit)
 }
 
+/// The menu (or switch) of one option's choices. `options` is the schema
+/// the option comes from, for its label contexts; `None` for a row the
+/// desktop builds itself.
 fn value_picker(
     ui: &mut Ui,
+    options: Option<&dyn OptionSet>,
     option: &OptionDef,
     current: Option<&OptionValue>,
     width: f32,
     inherited: bool,
 ) -> (Response, Option<String>) {
     let enabled = ui.is_enabled();
+    let shown = |value: Option<&OptionValue>| {
+        value.map_or_else(
+            || top_i18n::t!("settings-value-unavailable"),
+            |value| option_text::value_label(options, option, value),
+        )
+    };
     if let Some((off, on)) = toggle(option) {
         // An off/on choice is a switch, and a check box to a screen
         // reader: one Space, no menu.
         let mut checked = current == Some(on);
-        let text = current.map_or("Unavailable", |v| v.label.as_str());
+        let text = shown(current);
         let response = ui
             .allocate_ui_with_layout(
                 vec2(width, 0.),
@@ -2386,8 +2420,9 @@ fn value_picker(
                 },
             )
             .inner;
+        let name = option_text::option_label(options, option);
         ui.ctx().accesskit_node_builder(response.id, |node| {
-            node.set_label(option.label.as_str());
+            node.set_label(name);
         });
         let picked = response
             .changed()
@@ -2403,7 +2438,7 @@ fn value_picker(
     let response = ComboBox::from_id_salt("value")
         .width(width)
         .truncate()
-        .selected_text(current.map_or("Unavailable", |v| v.label.as_str()))
+        .selected_text(shown(current))
         .show_ui(ui, |ui| {
             // The popup has its own layer. Close it if this setting became
             // unavailable while the menu was open.
@@ -2425,11 +2460,11 @@ fn value_picker(
                 .chain(option.values.iter().filter(adapter))
             {
                 if !in_adapters && adapter(&value) {
-                    ui.label(RichText::new("Homebrew / adapters").strong());
+                    ui.label(RichText::new(top_i18n::t!("settings-value-adapters")).strong());
                     in_adapters = true;
                 }
                 let selected = current == Some(value);
-                let item = ui.selectable_label(selected, &value.label);
+                let item = ui.selectable_label(selected, shown(Some(value)));
                 focus_ring(ui, &item);
                 if item.clicked() {
                     chosen = true;
@@ -2456,34 +2491,11 @@ fn port_option(key: &str) -> bool {
 }
 
 /// One quiet line under a control: what it does, when it applies, and,
-/// for a game override, the value it replaces.
+/// for a game override, the value it replaces. When it applies comes from
+/// the option's typed fields ([`ApplyTiming`]), never from its help text.
 fn help_line(model: &SettingsModel<'_>, option: &OptionDef, overridden: bool) -> String {
-    let mut help = String::new();
-    if !option.description.is_empty() && option.description != option.label {
-        help.push_str(option.description.trim_end());
-        if !help.ends_with('.') {
-            help.push('.');
-        }
-        help.push(' ');
-    }
-    if !option
-        .description
-        .contains("Changes apply at the next start.")
-    {
-        help.push_str(if option.takes_effect_on_load {
-            "Applies at next start."
-        } else if option.enhancement == Some(EnhancementClass::FinalPresentation) {
-            "Updates video output."
-        } else {
-            "Applies immediately."
-        });
-    }
-    if overridden && let Some(global) = global_choice(model, option) {
-        help.push_str(" Global: ");
-        help.push_str(&global.label);
-        help.push('.');
-    }
-    help
+    let global = overridden.then(|| global_choice(model, option)).flatten();
+    option_text::help_line(Some(model.options), option, global)
 }
 
 /// The values of an off/on option, off first, in libretro's three spellings.
@@ -2666,7 +2678,10 @@ impl OpenSettings {
             ENHANCED_PSG_HELP, ENHANCED_PSG_KEY, ENHANCED_PSG_LABEL, EnhancedPsgOverride,
         };
 
-        ui.label(text::label("Enhancements"));
+        ui.label(text::label(top_i18n::t!("settings-enhancements-heading")));
+        // Not a schema option: looked up by its key like one (UX-B3).
+        let id = option_text::label_id(ENHANCED_PSG_KEY, None);
+        let label = option_text::lookup(&id).unwrap_or_else(|| ENHANCED_PSG_LABEL.to_owned());
         let global =
             EnhancedPsgOverride::from_key(model.global.get(ENHANCED_PSG_KEY).map(String::as_str));
         let next = if let Some((game, _)) = &self.game {
@@ -2675,30 +2690,35 @@ impl OpenSettings {
                 .get(game)
                 .and_then(|options| options.get(ENHANCED_PSG_KEY));
             let mut enabled = saved.is_some_and(|value| value == "on");
-            let check = ui.checkbox(&mut enabled, ENHANCED_PSG_LABEL);
+            let check = ui.checkbox(&mut enabled, label);
             focus_ring(ui, &check);
             if global != EnhancedPsgOverride::Game {
-                ui.label(if global.resolve(enabled) {
-                    "Global override: On"
-                } else {
-                    "Global override: Off"
-                });
+                ui.label(top_i18n::t!(
+                    "settings-enhanced-psg-global-override",
+                    state = if global.resolve(enabled) { "on" } else { "off" }
+                ));
             }
             check
                 .changed()
                 .then_some(if enabled { "on" } else { "off" })
         } else {
-            ui.label(ENHANCED_PSG_LABEL);
+            ui.label(label);
             let mut selected = global;
-            let (_, _, caption) = EnhancedPsgOverride::OPTIONS
+            // The global override's choices, by their stable keys. Their
+            // own ids: the schema's `sms_enhanced_psg` off/on are plain
+            // Off and On.
+            let caption = |key: &str, english: &str| {
+                option_text::keyed("settings-enhanced-psg-choice", key, english)
+            };
+            let &(_, key, english) = EnhancedPsgOverride::OPTIONS
                 .iter()
                 .find(|(choice, _, _)| *choice == global)
                 .unwrap();
             egui::ComboBox::from_id_salt(ENHANCED_PSG_KEY)
-                .selected_text(*caption)
+                .selected_text(caption(key, english))
                 .show_ui(ui, |ui| {
-                    for (choice, _, label) in EnhancedPsgOverride::OPTIONS {
-                        ui.selectable_value(&mut selected, choice, label);
+                    for (choice, key, english) in EnhancedPsgOverride::OPTIONS {
+                        ui.selectable_value(&mut selected, choice, caption(key, english));
                     }
                 });
             EnhancedPsgOverride::OPTIONS
@@ -2707,16 +2727,18 @@ impl OpenSettings {
                     (selected != global && choice == selected).then_some(key)
                 })
         };
-        ui.label(text::help(ENHANCED_PSG_HELP));
+        // One whole message, its timing included (S-SMS Enhanced PSG).
+        let help = option_text::lookup("settings-enhanced-psg-help")
+            .unwrap_or_else(|| ENHANCED_PSG_HELP.to_owned());
+        ui.label(text::help(help));
         if (self.game.is_none()
             || self.game.as_ref().map(|(key, _)| key.as_str()) == model.running_game)
             && let Some(enabled) = model.enhanced_psg_running
         {
-            ui.label(if enabled {
-                "Running game: On"
-            } else {
-                "Running game: Off"
-            });
+            ui.label(top_i18n::t!(
+                "settings-enhanced-psg-running",
+                state = if enabled { "on" } else { "off" }
+            ));
         }
         if let Some(value) = next {
             changes.push(SettingsChange {

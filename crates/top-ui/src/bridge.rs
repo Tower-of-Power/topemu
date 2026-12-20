@@ -20,6 +20,19 @@ pub enum ScrollUnit {
     Page,
 }
 
+/// An OS media key (UX-C4). The host routes it to the library's soundtrack
+/// player; it never reaches egui or the emulated controllers' bindings as
+/// a UI key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MediaKey {
+    Play,
+    Pause,
+    PlayPause,
+    Stop,
+    Next,
+    Previous,
+}
+
 /// Ordered input from the shell.
 #[derive(Clone, Debug)]
 pub enum UiEvent {
@@ -34,6 +47,9 @@ pub enum UiEvent {
     },
     /// Physical keypad divide or multiply, for the tracker octave.
     MusicOctave(i8),
+    /// An OS media key press, for the host's soundtrack player. Host-only:
+    /// the bridge drops it.
+    MediaKey(MediaKey),
     /// A controller button already translated to a UI key by the platform.
     PadKey {
         key: Key,
@@ -107,7 +123,7 @@ impl UiEvent {
                 repeat: false,
                 modifiers,
             },
-            Self::MusicOctave(_) | Self::PadAction(_) => {
+            Self::MusicOctave(_) | Self::MediaKey(_) | Self::PadAction(_) => {
                 unreachable!("host-only and semantic pad events are filtered")
             }
             Self::ModifiersChanged(m) => Event::ModifiersChanged(m),
@@ -425,7 +441,7 @@ impl UiBridge {
         let mut actions = Vec::new();
         raw.events.extend(events.into_iter().filter_map(|event| {
             match &event {
-                UiEvent::MusicOctave(_) => return None,
+                UiEvent::MusicOctave(_) | UiEvent::MediaKey(_) => return None,
                 UiEvent::PadAction(action) => {
                     pad |= action.pressed;
                     actions.push(*action);

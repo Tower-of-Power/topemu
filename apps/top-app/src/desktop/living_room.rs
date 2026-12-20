@@ -217,23 +217,41 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
     }
 
-    /// Shows a launch-failure dialog as a recovery screen.
+    /// Shows a launch-failure dialog as a recovery screen, worded in the
+    /// interface language of this pass (`Dialog::text`). Other dialogs are
+    /// not launch failures and stay for the desktop.
     fn dialog_to_recovery(&mut self) {
         let Some(dialog) = &self.dialog else {
             return;
         };
-        if self.shell.living_room.recovery().is_some() {
+        if self.shell.living_room.recovery().is_some()
+            || (dialog.failure.is_none() && dialog.missing_file.is_none())
+        {
             return;
         }
-        let detail = dialog.lines.join(" ");
-        let recovery = match &dialog.cartridge_action {
-            Some((_, _, CartridgeChoice::Bios(system))) => Recovery::MissingBios {
-                system: system.info().label.to_owned(),
-                detail,
+        let (_, lines) = dialog.text();
+        let message = lines.join(" ");
+        let firmware = dialog
+            .failure
+            .as_ref()
+            .filter(|failure| failure.problem.firmware)
+            .map(|failure| failure.problem.firmware_system)
+            .or(match &dialog.cartridge_action {
+                Some((_, _, CartridgeChoice::Bios(system))) => Some(Some(*system)),
+                _ => None,
+            });
+        let recovery = match firmware {
+            Some(system) => Recovery::MissingBios {
+                system: system
+                    .unwrap_or(top_ui::game_list::System::MegaDrive)
+                    .info()
+                    .label
+                    .to_owned(),
+                detail: message,
             },
-            _ => Recovery::LaunchError {
+            None => Recovery::LaunchError {
                 game: self.living_room_launch,
-                message: detail,
+                message,
             },
         };
         self.shell.living_room.open_recovery(recovery);

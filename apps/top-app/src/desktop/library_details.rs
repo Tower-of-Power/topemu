@@ -36,7 +36,9 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
     pub(super) fn invalidate_library_details(&mut self) {
         self.library_data.details = Details::default();
         self.shell.library.clear_sidebar_facts();
-        self.soundtrack.reset();
+        // The selected game's track list is read again; the active album
+        // keeps playing (UX-C4).
+        self.soundtrack.forget_browse();
         self.shell.library.set_soundtrack(None);
     }
 
