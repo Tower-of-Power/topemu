@@ -1300,6 +1300,11 @@ impl Probe for GbSession {
         self.debug.tools.clear_cdl()
     }
 
+    fn cdl_export_source(&self) -> Result<String, DebugError> {
+        self.admit_probe()?;
+        crate::debug::gb_export::export_source(&self.system, &self.debug.tools, &self.debug.symbols)
+    }
+
     fn profiler_enabled(&self) -> Option<bool> {
         self.admit_probe()
             .ok()
