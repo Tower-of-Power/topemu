@@ -37,6 +37,7 @@ pub struct PbusBeat {
 }
 
 impl MadamState {
+    #[must_use]
     pub(crate) const fn valid_pbus(&self) -> bool {
         let stack = &self.dma_stack;
         let aligned =

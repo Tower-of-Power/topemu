@@ -653,7 +653,7 @@ impl System<Tdo> {
     ///
     /// Slots are zero-indexed; slot zero starts with a neutral standard pad.
     /// Pass `None` to disconnect a pad. The new state is visible at the next
-    /// PBUS Load edge. Returns false if the slot index is out of range.
+    /// PBUS `Load` edge. Returns false if the slot index is out of range.
     /// Host bits are B, Y, Select, Start, Up, Down, Left, Right, A, X, L, R
     /// from bit zero up. Y/B/A map to 3DO A/B/C, Select to Stop and Start
     /// to Play/Pause. Host X is unused.

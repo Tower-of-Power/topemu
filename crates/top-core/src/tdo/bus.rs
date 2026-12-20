@@ -689,6 +689,7 @@ impl TdoBus {
 }
 
 // Unfitted addresses do not select RAM. Channel 8 fault details are U-1037.
+#[must_use]
 pub(super) const fn pbus_ram(addr: u32) -> Option<(TdoTarget, usize)> {
     match addr {
         0x0000_0000..=0x001F_FFFF => Some((TdoTarget::Dram, addr as usize)),

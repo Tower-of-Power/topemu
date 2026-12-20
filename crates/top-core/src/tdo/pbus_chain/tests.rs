@@ -190,11 +190,11 @@ fn completion_and_final_wire_edges_survive_each_state_format() {
         for cut in [edge - 1, edge, edge + 1] {
             let mut split = chain_dma();
             run_to(&mut split, cut);
-            let completed = cut > complete;
-            assert_eq!(split.tdo_peek_word(INT1) & 1, u32::from(completed));
+            let done = cut > complete;
+            assert_eq!(split.tdo_peek_word(INT1) & 1, u32::from(done));
             assert_eq!(
                 dram_word(&split, DST + 4),
-                if completed { 0x9000_8008 } else { 0 }
+                if done { 0x9000_8008 } else { 0 }
             );
             assert_eq!(
                 split.tdo_pbus().bits_shifted(),
@@ -206,7 +206,7 @@ fn completion_and_final_wire_edges_survive_each_state_format() {
             );
             assert_eq!(
                 split.tdo_pbus().next_edge().is_some(),
-                completed && cut <= last_bit
+                done && cut <= last_bit
             );
 
             let mut slot = split.slot();

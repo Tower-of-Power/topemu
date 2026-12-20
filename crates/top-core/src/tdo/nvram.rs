@@ -14,6 +14,7 @@ use top_state::MemBlock;
 use super::{NVRAM_LEN, Tdo, TdoBootError, TdoConfig, TdoFirmware, TdoProfile};
 use crate::System;
 
+// TdoProfile skips discriminant 6, leaving slot 6 unused.
 const PROFILE_COUNT: usize = TdoProfile::SanyoTryJapan as usize + 1;
 
 /// Disposition of a frame's NVRAM effects at the session boundary.

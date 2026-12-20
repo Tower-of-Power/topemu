@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Control Port link and the standard 16-bit pad (PBUS spec §§1–5).
 //!
-//! 1. A slow Load pulse latches pad buttons and the preceding outgoing audio
+//! 1. A slow `Load` pulse latches pad buttons and the preceding outgoing audio
 //!    command. Connected pads shift in slot order, most significant bit
 //!    first, followed by pull-up bits. Empty host slots have no wire length.
 //! 2. A MADAM beat unloads the old word and starts shifting the next one.
@@ -102,7 +102,7 @@ impl TdoPbusState {
         true
     }
 
-    /// Next Load or serial bit edge, if the link is active.
+    /// Next `Load` or serial bit edge, if the link is active.
     #[must_use]
     pub const fn next_edge(&self) -> Option<u64> {
         self.next_edge
@@ -130,7 +130,7 @@ impl TdoPbusState {
         self.buttons = buttons;
     }
 
-    /// Unload the previous wire word and start Load or the next fast shift.
+    /// Unload the previous wire word and start `Load` or the next fast shift.
     pub(super) fn exchange_word(&mut self, at: u64, clock: u64, send: u32, complete: bool) -> u32 {
         let first = !self.frame_open;
         let receive = if first { u32::MAX } else { self.shift_word };
@@ -222,14 +222,14 @@ impl TdoPbusState {
     }
 
     pub(super) fn validate_cut(&self, cut: u64, clock: u64) -> Result<(), StateError> {
-        let clocks = if self.phase == Phase::Load {
+        let window = if self.phase == Phase::Load {
             LOAD_CLOCKS
         } else {
             BIT_CLOCKS
         };
         if self
             .next_edge
-            .is_some_and(|edge| edge < cut || edge - cut > clock * clocks)
+            .is_some_and(|edge| edge < cut || edge - cut > clock * window)
         {
             return Err(StateError::InvalidScalar);
         }
