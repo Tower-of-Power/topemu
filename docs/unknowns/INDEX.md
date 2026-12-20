@@ -38,6 +38,10 @@ U-1400..U-1459 are reserved for M-A26, the Atari 2600 (epic #317): 6502/6507 U-1
 
 U-1460..U-1499 are reserved for M-A26 phase 6, the ARM-assisted cartridges (R-ARM #416, 2026-12-17): ARM7TDMI instruction set and exceptions U-1460..1469, LPC2103 flash/MAM/RAM/peripherals U-1470..1479, ARM time against the 6507 timeline U-1480..1485, DPC+ U-1486..1489, CDF/CDFJ/CDFJ+ U-1490..1495, board implementation U-1496..1498 (I-ARMCART #420, 2026-12-17), spare U-1499.
 
+U-1500..U-1599 are reserved for M-SNES (SNES / Super Famicom base console, epic #651, 2026-12-20): S-CPU/5A22 U-1500..U-1519, S-PPU1/S-PPU2 U-1520..U-1549, S-SMP/S-DSP U-1550..U-1569, cartridges/MSU-1 U-1570..U-1584, system/board/peripherals U-1585..U-1599.
+
+U-3000..U-3079 are reserved for M-SNES (epic #651, 2026-12-20): cartridge chips, MSU-1, BS-X/Sufami, XBAND, Super Game Boy (SGB), and tools. M-SNES uses this block because M-GB already reserved U-2000..U-2079. See [the numbering update in #677](https://github.com/Tower-of-Power/topemu/issues/677#issuecomment-7799333032).
+
 U-3100..U-3139 are reserved for M-A26 phase 7, the optional Atari 2600 work (epic #317, 2026-12-18): Supercharger fast load U-3100..3109 (#1098), ELF cartridges and the Cortex-M core U-3110..3129 (#425), TIA as a music editor target U-3130..3135 (#428), spare U-3136..3139.
 
 U-3100 through U-3105 were filed from the Supercharger finished-load contract ([`top-a2600` cartridge specification](../../crates/top-a2600/src/cart/mod.rs), note 20, issue #1145) on 2026-12-18. U-3106 was filed by the fast-load implementation (issue #1098) the same day.
