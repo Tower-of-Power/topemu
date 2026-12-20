@@ -1,8 +1,41 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Master, transaction, line and observation contracts (ADR-0002 and ADR-0004).
+//!
+//! ## Shared ARM bus contract
+//!
+//! M-GBA (#480) defines the shared [ARM bus extension](arm) for little-endian
+//! GBA and big-endian M-3DO (#573).
+//!
+//! 1. ARM requests encode their pins in the existing [`CycleReq::fc`] byte.
+//!    Bit 0 is `SEQ`, bit 1 is `nTRANS` (set for privileged access), and bit 2
+//!    is `nMREQ` (set for internal work). The encoding covers non-sequential,
+//!    sequential and internal cycles (N/S/I). Encodings 6 and 7 are reserved
+//!    by the ARM extension. The request's wire validator still accepts 0–7.
+//! 2. The little- and big-endian lane helpers return active-high nibbles
+//!    ordered `[D31:24, D23:16, D15:8, D7:0]`. Requests preserve the unmasked
+//!    address and carry right-justified data. The [beat-routing helpers](arm)
+//!    replicate narrow writes, extract reads from an aligned 32-bit beat,
+//!    and mask or merge the enabled lanes. The CPU handles unaligned rotation
+//!    and sign extension.
+//! 3. [`arm::ArmInternalWork`] retains the remaining nominal I cycles, the
+//!    broadcast next address and privilege across a cut. Each legal phase
+//!    charges one nominal clock through [`Bus::charge`]. Memory cycles keep
+//!    the usual posted retry and grant/sample/effect/end contracts, including
+//!    [`CycleStatus::BusError`] for faults.
+//! 4. [`CycleReq::strobes`] retains its 16-bit bus behavior. Neither existing
+//!    wire layout ([`CycleReq`] or [`Transaction`]) nor any existing standalone
+//!    identity changes. The ARM helpers interpret the fields for ARM masters.
+//!
+//! ### References
+//!
+//! - `docs/adr/0026-3do-family.md:223`, Shared ARM bus contract.
+//! - `crates/top-arm/src/armv3.rs:506`, note 13, lane decoding and payloads.
+//! - `crates/top-arm/src/armv4t.rs:144` and `crates/top-arm/src/bus.rs:59`,
+//!   cycle timing and the CPU-facing transfer contract.
 #![no_std]
 #![forbid(unsafe_code)]
 
+pub mod arm;
 pub mod av;
 pub mod diagnostic;
 pub mod guest;
@@ -200,6 +233,56 @@ impl CycleReq {
         match self.size {
             Size::Byte => (self.addr & 1 == 0, self.addr & 1 != 0),
             Size::Word | Size::Long => (true, true),
+        }
+    }
+
+    /// Active-high byte lanes on a little-endian 32-bit bus.
+    #[must_use]
+    pub const fn lanes_le(&self) -> u8 {
+        if matches!(self.kind, CycleKind::Pin) {
+            return 0;
+        }
+        match self.size {
+            Size::Byte => 0x1 << (self.addr & 3),
+            Size::Word => 0x3 << (self.addr & 2),
+            Size::Long => 0xF,
+        }
+    }
+
+    /// Active-high byte lanes on a big-endian 32-bit bus.
+    #[must_use]
+    pub const fn lanes_be(&self) -> u8 {
+        if matches!(self.kind, CycleKind::Pin) {
+            return 0;
+        }
+        match self.size {
+            Size::Byte => 0x8 >> (self.addr & 3),
+            Size::Word => 0xC >> (self.addr & 2),
+            Size::Long => 0xF,
+        }
+    }
+
+    /// Active-high byte lanes in the board's byte order.
+    #[must_use]
+    pub const fn lanes(&self, endian: arm::ArmEndian) -> u8 {
+        match endian {
+            arm::ArmEndian::Little => self.lanes_le(),
+            arm::ArmEndian::Big => self.lanes_be(),
+        }
+    }
+
+    /// Interpret `fc` as ARM metadata. The caller must know the master is ARM.
+    #[must_use]
+    pub const fn arm_meta(&self) -> Option<arm::ArmMeta> {
+        arm::ArmMeta::from_fc(self.fc)
+    }
+
+    /// Set the ARM metadata in `fc`.
+    #[must_use]
+    pub const fn with_arm_meta(self, meta: arm::ArmMeta) -> Self {
+        Self {
+            fc: meta.to_fc(),
+            ..self
         }
     }
 }
