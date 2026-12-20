@@ -22,8 +22,8 @@ use super::{
 };
 use crate::System;
 
-const EPOCH: u32 = 1;
-const CONTRACT: [u8; 3] = [1, 1, 1]; // Tie policy, raster timing, board phases.
+const EPOCH: u32 = 2;
+const CONTRACT: [u8; 3] = [1, 1, 2]; // Tie policy, raster timing, board phases.
 pub(super) const WRAM_LEN: usize = 0x2_0000;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -36,7 +36,7 @@ impl Stateful for Machine {
     type Scalars = Scalars;
     type Config = Board;
     const CHUNK: [u8; 4] = *b"SNES";
-    const VERSION: u16 = 1;
+    const VERSION: u16 = 2;
 
     fn config(&self) -> &Board {
         &self.board
@@ -57,7 +57,8 @@ impl Stateful for Machine {
             || !s.raster.valid(*board)
             || !s.io.valid(s.master)
             || !s.math.valid()
-            || !s.dma.valid()
+            || !s.dma.valid(s.master)
+            || !s.witness.valid(s.master)
             || s.reset
                 .is_some_and(|at| at < s.master || !board.clocks().is_live(Time::snes_master(at)))
             || s.cycle

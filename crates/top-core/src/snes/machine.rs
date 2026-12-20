@@ -4,11 +4,12 @@
 use super::{
     board::{BusSpeed, CpuStepping},
     cart::{Cartridge, Select},
-    dma::{Dma, Phase},
+    dma::{Dma, DmaChannel, Phase},
     io::Io,
     math::Math,
     ppu::Raster,
     sys::Board,
+    witness::{BusSource, RasterWrite, Witness},
 };
 use top_state::{MemBlock, pod_struct};
 use top_time::Time;
@@ -56,6 +57,7 @@ pub struct Scalars {
     pub(super) refresh_remaining: u8,
     pub(super) startup: u64,
     pub(super) reset: Option<u64>,
+    pub(super) witness: Witness,
 }
 
 pod_struct!(Scalars {
@@ -63,7 +65,7 @@ pod_struct!(Scalars {
     5 => retired: u64, 6 => raster: Raster, 7 => line_start: u64, 8 => wram_addr: u32,
     9 => mdr: u8, 10 => fastrom: bool, 11 => io: Io, 12 => math: Math, 13 => dma: Dma,
     14 => irq_lock: bool, 15 => refresh_remaining: u8, 16 => startup: u64,
-    17 => reset: Option<u64>, 18 => instruction_active: bool,
+    17 => reset: Option<u64>, 18 => instruction_active: bool, 19 => witness: Witness,
 });
 
 impl Default for Scalars {
@@ -87,6 +89,7 @@ impl Default for Scalars {
             refresh_remaining: 0,
             startup: RESET_WAIT,
             reset: None,
+            witness: Witness::default(),
         }
     }
 }
@@ -100,6 +103,9 @@ pub struct BusBeat {
     pub write: bool,
     pub dma: bool,
     pub kind: Option<CycleKind>,
+    pub source: BusSource,
+    pub raster_write: Option<RasterWrite>,
+    pub dma_channel: Option<DmaChannel>,
 }
 
 pub struct Machine {
@@ -207,15 +213,35 @@ impl Machine {
         value
     }
 
+    #[cfg(test)]
     pub(super) fn write(&mut self, address: u32, data: u8, now: u64, math_finished: bool) {
+        let _ = self.write_from(address, data, now, math_finished, BusSource::Cpu);
+    }
+
+    pub(super) fn write_from(
+        &mut self,
+        address: u32,
+        data: u8,
+        now: u64,
+        math_finished: bool,
+        source: BusSource,
+    ) -> Option<RasterWrite> {
         self.state.mdr = data;
         if let Some(offset) = wram_offset(address) {
             let _ = self.wram.write(offset, &[data]);
         } else if system_bank(address) && (0x2000..=0x5fff).contains(&offset(address)) {
-            self.write_io(offset(address), data, now, math_finished);
+            let register = offset(address);
+            self.write_io(register, data, now, math_finished);
+            if (0x2100..=0x2133).contains(&register) {
+                return self
+                    .state
+                    .witness
+                    .record(self.state.raster, now, register, data, source);
+            }
         } else if let Some(Select::Sram(offset)) = self.cart.select(address) {
             let _ = self.cart.sram.write(offset, &[data]);
         }
+        None
     }
 
     fn write_io(&mut self, reg: u16, data: u8, now: u64, math_finished: bool) {
@@ -261,6 +287,7 @@ impl Machine {
                 s.io.compare(s.raster.h, now);
             }
             0x420b => s.dma.arm(data),
+            0x420c => s.dma.enable_hdma(data),
             0x420d => s.fastrom = data & 1 != 0,
             0x4300..=0x437f => s.dma.write(reg, data),
             _ => {}
@@ -278,6 +305,12 @@ impl Machine {
         self.tick_devices(now);
         if self.state.refresh_remaining != 0 {
             self.state.refresh_remaining -= 1;
+            return;
+        }
+        if self.state.dma.phase == Phase::Idle
+            && self.state.cycle.is_none()
+            && self.state.dma.grant_hdma(now, u8::from(BusSpeed::Fast))
+        {
             return;
         }
         if self.state.dma.phase != Phase::Idle {
@@ -300,6 +333,9 @@ impl Machine {
                     write: false,
                     dma: false,
                     kind: Some(pins.kind),
+                    source: BusSource::Cpu,
+                    raster_write: None,
+                    dma_channel: None,
                 });
             }
             if pending.clocks != 0 {
@@ -310,7 +346,8 @@ impl Machine {
             let start_dma = self.state.dma.mask != 0;
             self.state.irq_lock = false;
             if pins.is_write() {
-                self.write(pins.addr, pins.data, now, finished);
+                let raster_write =
+                    self.write_from(pins.addr, pins.data, now, finished, BusSource::Cpu);
                 bus(BusBeat {
                     at: Time::snes_master(now),
                     address: pins.addr,
@@ -318,6 +355,9 @@ impl Machine {
                     write: true,
                     dma: false,
                     kind: Some(pins.kind),
+                    source: BusSource::Cpu,
+                    raster_write,
+                    dma_channel: None,
                 });
             }
             self.sample_nmi(lines);
@@ -331,6 +371,9 @@ impl Machine {
             }
             if start_dma && self.state.dma.mask != 0 {
                 self.state.dma.start(now, pending.speed);
+                return;
+            }
+            if self.state.dma.grant_hdma(now, pending.speed) {
                 return;
             }
         }
@@ -359,6 +402,8 @@ impl Machine {
             }
         }
         s.io.tick(s.raster, now);
+        s.dma
+            .sample_hdma(now, s.line_start, s.raster, self.board.cpu());
         if s.raster.h == refresh_offset(self.board, s.line_start) {
             s.refresh_remaining = 40;
         }
@@ -402,63 +447,6 @@ impl Machine {
         s.irq_lock = false;
         s.startup = now + RESET_WAIT;
         s.reset = None;
-    }
-
-    fn tick_dma(&mut self, now: u64, bus: &mut dyn FnMut(BusBeat)) {
-        if !self.state.dma.advance() {
-            return;
-        }
-        match self.state.dma.phase {
-            Phase::Idle => {}
-            Phase::Align => self.state.dma.schedule(Phase::Global, 8),
-            Phase::Global => self.state.dma.schedule(Phase::Channel, 8),
-            Phase::Channel => self.state.dma.schedule(Phase::Read, 4),
-            Phase::Read => {
-                let (a, b, reverse) = self.state.dma.addresses();
-                let conflict = b == 0x2180 && wram_offset(a).is_some();
-                let address = if reverse { b } else { a };
-                let value = if conflict && reverse {
-                    0xff
-                } else if !reverse && blocked(a) {
-                    self.state.mdr
-                } else {
-                    let value = self.read(address);
-                    bus(BusBeat {
-                        at: Time::snes_master(now),
-                        address,
-                        data: value,
-                        write: false,
-                        dma: true,
-                        kind: None,
-                    });
-                    value
-                };
-                self.state.mdr = value;
-                self.state.dma.data = value;
-                self.state.dma.schedule(Phase::Write, 4);
-            }
-            Phase::Write => {
-                let (a, b, reverse) = self.state.dma.addresses();
-                let address = if reverse { a } else { b };
-                let value = self.state.dma.data;
-                if !(reverse && blocked(a) || !reverse && b == 0x2180 && wram_offset(a).is_some()) {
-                    self.write(address, value, now, false);
-                    bus(BusBeat {
-                        at: Time::snes_master(now),
-                        address,
-                        data: value,
-                        write: true,
-                        dma: true,
-                        kind: None,
-                    });
-                }
-                self.state.dma.finish_byte();
-            }
-            Phase::Release => {
-                self.state.dma.phase = Phase::Idle;
-                self.state.irq_lock = true;
-            }
-        }
     }
 }
 
@@ -504,7 +492,7 @@ fn wram_index(address: u32) -> usize {
     (usize::from(top & 1) << 16) | usize::from(u16::from_le_bytes([lo, hi]))
 }
 
-fn wram_offset(address: u32) -> Option<usize> {
+pub(super) fn wram_offset(address: u32) -> Option<usize> {
     (matches!(address >> 16, 0x7e | 0x7f) || system_bank(address) && offset(address) < 0x2000).then(
         || {
             wram_index(
@@ -519,7 +507,7 @@ fn wram_offset(address: u32) -> Option<usize> {
     )
 }
 
-fn blocked(address: u32) -> bool {
+pub(super) fn blocked(address: u32) -> bool {
     system_bank(address)
         && matches!(offset(address), 0x2100..=0x21ff | 0x420b | 0x420c | 0x4300..=0x437f)
 }

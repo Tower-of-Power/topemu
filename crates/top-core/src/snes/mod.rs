@@ -24,6 +24,9 @@ mod ppu;
 mod scheduler;
 mod state;
 
+pub mod witness;
+pub use dma::DmaChannel;
+
 #[cfg(test)]
 mod tests;
 

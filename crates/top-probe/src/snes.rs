@@ -3,7 +3,10 @@
 
 use alloc::{string::ToString, vec::Vec};
 use core::ops::RangeInclusive;
-use top_core::{ProbeEvent, System, snes::Snes};
+use top_core::{
+    ProbeEvent, System, Time,
+    snes::{BusBeat, DebugObserver, Snes},
+};
 
 pub struct Decoded {
     pub pc: u32,
@@ -46,4 +49,25 @@ pub fn matches_access(
         kind == top_core::CycleKind::Read
     }) && range.contains(&u64::from(addr))
         && value.is_none_or(|value| value == u64::from(data))
+}
+
+/// Tap physical strobes while the shared debugger handles logical CPU watches.
+pub struct BusObserver<'debugger, 'strobe> {
+    pub debugger: &'debugger mut dyn DebugObserver,
+    pub strobe: &'strobe mut dyn FnMut(BusBeat),
+}
+
+impl DebugObserver for BusObserver<'_, '_> {
+    fn edge(&mut self, edge: Time) {
+        self.debugger.edge(edge);
+    }
+
+    fn bus(&mut self, beat: BusBeat) {
+        self.debugger.bus(beat);
+        (self.strobe)(beat);
+    }
+
+    fn cpu_access(&mut self, beat: BusBeat) -> bool {
+        self.debugger.cpu_access(beat)
+    }
 }
