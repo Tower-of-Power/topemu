@@ -3292,6 +3292,7 @@ dependencies = [
  "top-psg",
  "top-riot",
  "top-sh7604",
+ "top-sm83",
  "top-sms",
  "top-sound-rig",
  "top-state",
