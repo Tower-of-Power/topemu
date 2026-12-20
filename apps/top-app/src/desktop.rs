@@ -724,6 +724,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             &config.settings.retroachievements,
             ra_cache_dir,
         );
+        let audio_config = AudioConfig {
+            buffer_target: config.settings.audio_buffer_target,
+            ..AudioConfig::default()
+        };
         let mut app = Self {
             database_online: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
                 config
@@ -823,7 +827,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             bram_choices: mpsc::channel(),
             integer_scaling: false,
             audio: audio::DesktopAudio::new(audio),
-            audio_config: AudioConfig::default(),
+            audio_config,
             rewind_controller,
             input,
             gun_presses: gun::PointerState::default(),

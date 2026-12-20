@@ -3,7 +3,7 @@ use std::{fmt::Write as _, io, path::PathBuf, time::Duration};
 use top_content::{Family, FamilyProvenance, HEAD};
 use top_host_api::OptionSet;
 use top_runtime::{
-    Clock, Command,
+    AudioBufferTarget, Clock, Command,
     content::{CARTRIDGE_SYSTEM, CARTRIDGE_SYSTEM_PREFIX, CARTRIDGE_SYSTEMS},
     input,
 };
@@ -151,6 +151,25 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         );
     }
 
+    fn set_audio_buffer_target(&mut self, target: AudioBufferTarget) {
+        self.config.settings.audio_buffer_target = target;
+        self.audio_config.buffer_target = target;
+        let mut error = None;
+        for game in self.game.iter_mut().chain(
+            self.compare
+                .iter_mut()
+                .map(super::compare::Compare::running_mut),
+        ) {
+            if let Err(failed) = game.core.send(Command::SetAudioBufferTarget(target)) {
+                error = Some(failed);
+            }
+        }
+        if let Some(error) = error {
+            self.report(error);
+        }
+        self.defer_config_save();
+    }
+
     pub(super) fn defer_config_save(&mut self) {
         self.config_save_after = Some(self.clock.now() + Duration::from_millis(500));
     }
@@ -251,6 +270,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     self.config.settings.master_volume.percent(),
                     muted,
                 ));
+            }
+            SettingsEdit::AudioBufferTarget(ms) => {
+                if let Some(target) = AudioBufferTarget::from_ms(ms) {
+                    self.set_audio_buffer_target(target);
+                }
             }
             SettingsEdit::ChangeXbandGame => self.change_xband_game(),
             SettingsEdit::RewindEnabled(enabled) => {

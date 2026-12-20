@@ -79,6 +79,7 @@ pub struct SettingsModel<'a> {
     pub cartridge: Option<&'a CartridgePage>,
     pub playback: Option<PlaybackPage<'a>>,
     pub master_volume: Option<MasterVolumePage>,
+    pub audio_latency: Option<AudioLatencyPage>,
     pub save_diagnostic_logs: Option<bool>,
     pub enhanced_psg_running: Option<bool>,
     /// Opt-in Universe BIOS on CDZ blank-card preparation state, when applicable.
@@ -100,6 +101,14 @@ pub struct MasterVolumePage {
     pub percent: u16,
     pub muted: bool,
     pub readout: String,
+}
+
+/// Host audio buffer target controls shown on the Audio page.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AudioLatencyPage {
+    pub requested_ms: u32,
+    pub effective_ms: Option<u32>,
+    pub fallback_note: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -225,6 +234,7 @@ pub enum SettingsEdit {
     },
     MasterVolume(u16),
     AudioMuted(bool),
+    AudioBufferTarget(u32),
     SaveDiagnosticLogs(bool),
     RewindEnabled(bool),
     RewindSeconds(u32),
@@ -719,7 +729,7 @@ impl OpenSettings {
         if model.hotkeys.is_some() || model.playback.is_some() {
             pages.push((Page::Hotkeys, "Hotkeys"));
         }
-        if model.master_volume.is_some() {
+        if model.master_volume.is_some() || model.audio_latency.is_some() {
             pages.push((Page::Audio, "Audio"));
         }
         if model.video_renderer.is_some() {
@@ -949,6 +959,9 @@ impl OpenSettings {
                 ui.label(text::title("Audio"));
                 if let Some(volume) = &model.master_volume {
                     master_volume_page(ui, volume, edits);
+                }
+                if let Some(latency) = &model.audio_latency {
+                    audio_latency_page(ui, latency, edits);
                 }
             }
             (Page::Video, _) => {
@@ -2515,6 +2528,37 @@ fn master_volume_page(ui: &mut Ui, volume: &MasterVolumePage, edits: &mut Vec<Se
     }
     ui.label(text::help(
         "100% uses the default level for each system. Loud peaks are softened to reduce distortion.",
+    ));
+}
+
+fn audio_latency_page(ui: &mut Ui, latency: &AudioLatencyPage, edits: &mut Vec<SettingsEdit>) {
+    const CHOICES: [(u32, &str); 3] = [(60, "60 ms (default)"), (40, "40 ms"), (30, "30 ms")];
+    let mut target = latency.requested_ms;
+    let selected = CHOICES
+        .iter()
+        .find_map(|&(ms, label)| (ms == target).then_some(label))
+        .unwrap_or(CHOICES[0].1);
+    ui.add_space(12.);
+    ui.label(text::label("Buffer target"));
+    let choice = ComboBox::from_id_salt("audio buffer target")
+        .selected_text(selected)
+        .show_ui(ui, |ui| {
+            for (ms, label) in CHOICES {
+                ui.selectable_value(&mut target, ms, label);
+            }
+        });
+    focus_ring(ui, &choice.response);
+    if target != latency.requested_ms {
+        edits.push(SettingsEdit::AudioBufferTarget(target));
+    }
+    if let Some(effective) = latency.effective_ms {
+        ui.label(format!("Active target: {effective} ms"));
+        if let Some(note) = &latency.fallback_note {
+            ui.colored_label(ui.visuals().warn_fg_color, note);
+        }
+    }
+    ui.label(text::help(
+        "Lower ring buffer targets reduce queued audio latency. Your operating system and audio device add their own buffering. The active target rises automatically if the device needs more frames or playback repeatedly runs short.",
     ));
 }
 

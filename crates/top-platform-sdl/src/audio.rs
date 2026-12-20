@@ -78,6 +78,7 @@ impl SdlAudioOutput {
         let device = SdlAudioDevice {
             playback: owner.playback.clone(),
             rate,
+            buffer_frames: owner.buffer_samples,
         };
         Ok((owner, device))
     }
@@ -153,6 +154,7 @@ pub struct SdlAudio {
 pub struct SdlAudioDevice {
     playback: Shared,
     rate: NonZeroU32,
+    buffer_frames: Option<u32>,
 }
 
 /// Editor transport and its callback stream. The stream is retired before
@@ -406,6 +408,10 @@ impl SdlAudio {
 impl AudioDevice for SdlAudioDevice {
     fn sample_rate(&self) -> NonZeroU32 {
         self.rate
+    }
+
+    fn buffer_frames(&self) -> Option<u32> {
+        self.buffer_frames
     }
 
     fn start(&mut self, output: AudioOutput) {

@@ -815,6 +815,34 @@ fn master_volume_edits_are_global_persisted_and_announced() {
 }
 
 #[test]
+fn editing_audio_buffer_target_changes_only_its_toml_value() {
+    use top_runtime::AudioBufferTarget::{Ms30, Ms40};
+
+    let source = edited(&[(
+        "version = 1\n",
+        "version = 1\n# Playback latency\naudio_buffer_target = \"40\" # milliseconds\n",
+    )]);
+    let (_scratch, mut app, path) = open_text("audio-buffer-target", &source);
+    assert_eq!(app.audio_config.buffer_target, Ms40);
+    app.settings_edit(SettingsEdit::AudioBufferTarget(99), &[]);
+    assert!(app.config_save_after.is_none());
+    app.settings_edit(SettingsEdit::AudioBufferTarget(30), &[]);
+    assert_eq!(app.config.settings.audio_buffer_target, Ms30);
+    assert_eq!(app.audio_config.buffer_target, Ms30);
+    assert_eq!(saved(&path), source);
+    app.poll_config_save(app.config_save_after.unwrap());
+    app.config.save().unwrap();
+    assert_eq!(
+        saved(&path),
+        source.replace("audio_buffer_target = \"40\"", "audio_buffer_target = \"30\"")
+    );
+    assert_eq!(
+        ConfigFile::open(path).unwrap().settings.audio_buffer_target,
+        Ms30
+    );
+}
+
+#[test]
 fn svp_clock_roundtrips_all_values_as_one_game_option() {
     use top_host_api::OptionSet;
     let (_scratch, mut app, path) = open("svp-clock");

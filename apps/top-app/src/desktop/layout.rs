@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
 use std::time::Duration;
 use top_platform_sdl::key_label;
-use top_runtime::{AudioConfig, Clock as _, input};
+use top_runtime::{AudioConfig, AudioTargetFallback, Clock as _, input};
 use top_ui::{
     game_list::System,
     notice::{self, Answer, Message},
-    settings::{DataFolder, NgcdCardPrepPage, SettingsChange, SettingsModel, SettingsWindow},
+    settings::{
+        AudioLatencyPage, DataFolder, NgcdCardPrepPage, SettingsChange, SettingsModel,
+        SettingsWindow,
+    },
     shell::{BoardReading, Notice, RunningGame, SLOT_COUNT, ShellCommand, ShellModel},
 };
 
@@ -410,6 +413,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 busy: self.ngcd_card_prep.is_some(),
                 blocked_by_running_game: self.game.as_ref().is_some_and(|game| game.ngcd),
             });
+            let audio = screen_two.or(status).map(|status| status.audio);
             changes = self.settings_window.show(
                 ui,
                 &SettingsModel {
@@ -420,6 +424,21 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         percent: config.master_volume.percent(),
                         muted: config.master_volume.muted,
                         readout: config.master_volume.readout(),
+                    }),
+                    audio_latency: Some(AudioLatencyPage {
+                        requested_ms: config.audio_buffer_target.ms(),
+                        effective_ms: audio.map(|audio| audio.effective_target_ms),
+                        fallback_note: audio.and_then(|audio| audio.fallback).map(|reason| {
+                            match reason {
+                                AudioTargetFallback::DeviceBufferTooLarge => {
+                                    "The audio device needs a larger buffer."
+                                }
+                                AudioTargetFallback::RecurrentUnderruns => {
+                                    "The target increased after repeated underruns."
+                                }
+                            }
+                            .to_owned()
+                        }),
                     }),
                     options: active_options,
                     running_options,

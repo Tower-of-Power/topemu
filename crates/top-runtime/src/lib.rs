@@ -36,8 +36,8 @@ pub mod x32cd;
 
 pub use achievements::AchievementHook;
 pub use audio::{
-    AudioBand, AudioConfig, AudioDevice, AudioFamily, AudioMonitor, AudioOutput, AudioStatus,
-    MasterVolume, NullAudioDevice, StereoFrame,
+    AudioBand, AudioBufferTarget, AudioConfig, AudioDevice, AudioFamily, AudioMonitor, AudioOutput,
+    AudioStatus, AudioTargetFallback, MasterVolume, NullAudioDevice, StereoFrame,
 };
 pub use clock::{Clock, MonotonicClock};
 pub use events::EventReceiver;
@@ -106,6 +106,8 @@ pub enum Command {
     SetPlayback(PlaybackConfig),
     /// Change final device output gain, including audio already queued.
     SetMasterVolume(MasterVolume),
+    /// Change the requested host ring target without restarting playback.
+    SetAudioBufferTarget(AudioBufferTarget),
     RewindHold(bool),
     Input(HostEvent),
     /// Press or flip an Atari 2600 console switch from the next field cut.

@@ -7,6 +7,7 @@ mod games;
 mod layout;
 
 use crate::{
+    AudioBufferTarget,
     input::{
         Binding, Layout, RowOverride, ScKeyBinding, default_a26_bindings, default_bindings,
         default_gg_bindings, default_neogeo_bindings, default_ngcd_bindings, default_ngp_bindings,
@@ -16,6 +17,8 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, io, path::PathBuf};
+
+const AUDIO_BUFFER_TARGET_KEY: &str = "audio_buffer_target";
 
 const fn current_version() -> u64 {
     1
@@ -111,6 +114,8 @@ pub struct Config {
     pub version: u64,
     #[serde(default, skip_serializing_if = "crate::MasterVolume::is_default")]
     pub master_volume: crate::MasterVolume,
+    #[serde(default, skip_serializing_if = "AudioBufferTarget::is_default")]
+    pub audio_buffer_target: AudioBufferTarget,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub save_diagnostic_logs: bool,
     #[serde(default = "default_bindings")]
@@ -177,6 +182,7 @@ impl Default for Config {
         Self {
             version: current_version(),
             master_volume: crate::MasterVolume::default(),
+            audio_buffer_target: AudioBufferTarget::default(),
             save_diagnostic_logs: false,
             bindings: default_bindings(),
             sms_bindings: default_sms_bindings(),
@@ -286,8 +292,8 @@ pub struct ConfigFile {
     unknown_bindings: Vec<(Layout, usize, toml::Value)>,
     /// A game's override rows this build cannot read: game, index, row.
     unknown_game_bindings: Vec<(Layout, String, usize, toml::Value)>,
-    /// Values in string tables (`options`, `game_options`, `hotkeys`,
-    /// `game_boards`) that are not strings.
+    /// An explicit default or invalid audio target, and non-string values
+    /// in `options`, `game_options`, `hotkeys` and `game_boards`.
     unknown_values: Vec<Kept>,
     /// Library folders this build cannot read: index and value.
     unknown_paths: Vec<(usize, toml::Value)>,
@@ -308,9 +314,8 @@ struct PendingSave {
     superseded: Vec<usize>,
 }
 
-/// A value this build cannot read in a table of strings, kept for the
-/// next save until its key is set: the table's path from the top of the
-/// file, the key and the value.
+/// A value kept outside typed settings for the next save until its key is set.
+/// The table's path is relative to the top of the file.
 #[derive(Debug)]
 struct Kept {
     table: Vec<String>,
@@ -321,6 +326,8 @@ struct Kept {
 #[derive(Debug)]
 pub enum ConfigWarning {
     NewerVersion(u64),
+    /// The host audio target was invalid and the default is in use.
+    AudioBufferTarget,
     /// A one-based row number and the reason it could not be used.
     Binding {
         row: usize,
@@ -358,6 +365,9 @@ impl std::fmt::Display for ConfigWarning {
                 f,
                 "Config version {version} is newer than supported version {}.",
                 current_version()
+            ),
+            Self::AudioBufferTarget => f.write_str(
+                "The audio buffer target must be \"60\", \"40\" or \"30\". Using 60 ms.",
             ),
             Self::Binding { row, reason } => {
                 write!(f, "Binding {row} was kept but could not be used: {reason}")
@@ -730,12 +740,25 @@ impl ConfigFile {
     }
 }
 
-/// Takes the values that are not strings out of each table of strings:
-/// `options`, each table in `game_options`, `hotkeys` and `game_boards`.
-/// One of them does not fail the whole file, and each is kept for the
-/// next save.
+/// Keep an explicit default or invalid audio target and non-string values
+/// in string tables so they survive unrelated saves.
 fn set_aside_values(fields: &mut toml::Table, warnings: &mut Vec<ConfigWarning>) -> Vec<Kept> {
     let mut kept = Vec::new();
+    let key = AUDIO_BUFFER_TARGET_KEY;
+    let target = fields
+        .get(key)
+        .and_then(toml::Value::as_str)
+        .and_then(AudioBufferTarget::from_key);
+    if target.is_none_or(|target| target.is_default()) && let Some(value) = fields.remove(key) {
+        if target.is_none() {
+            warnings.push(ConfigWarning::AudioBufferTarget);
+        }
+        kept.push(Kept {
+            table: Vec::new(),
+            key: key.to_owned(),
+            value,
+        });
+    }
     let mut take =
         |table: &mut toml::Table, path: &[&str], warn: &dyn Fn(String) -> ConfigWarning| {
             let keys: Vec<String> = table
