@@ -17,8 +17,9 @@
 //!    not modeled by clocking frames on guest `$4016` strobes.
 //! 2. **Accepted syntax:** Both LF (`\n`) and CRLF (`\r\n`) line endings are accepted,
 //!    and an optional leading UTF-8 BOM is stripped. Blank lines (empty or whitespace
-//!    only) and `#`-prefixed comment lines are ignored. Non-input lines appearing after
-//!    the first `|` input row are rejected.
+//!    only) and column-0 `#`-prefixed comment lines are ignored; trailing whitespace
+//!    in header values (such as `palFlag 0 `) and indented `#` comments are rejected.
+//!    Non-input lines appearing after the first `|` input row are rejected.
 //! 3. **Controller bit order (`RLDUTSBA`):** Standard gamepad columns must be 8
 //!    characters wide in FM2 order `R, L, D, U, T (Start), S (Select), B, A`, mapped
 //!    onto [`JoyButton`] serial bits (`0x80` down to `0x01`). Any character other than
@@ -42,7 +43,7 @@
 //!
 //! # References
 //!
-//! 1. `docs/adr/0029-nes-family.md:327–331`, ADR-0029 §7.3 timestamped movie policy.
+//! 1. `docs/adr/0029-nes-family.md:355–357`, ADR-0029 §7.3 timestamped movie policy.
 //! 2. `crates/top-core/src/nes/joy.rs:10–21`, `JoyButton` bit assignments.
 //! 3. `crates/top-core/src/nes/profile.rs:11–110`, `NesConsoleProfile` timing and I/O
 //!    capabilities (`has_pad2_mic`, `FamicomRf` hardwired pads, `timebase`).
@@ -82,6 +83,11 @@ const FM2_BUTTON_ORDER: [JoyButton; 8] = [
 ];
 
 /// Parsed FM2 v3 header metadata.
+///
+/// Fields and flag getters for features refused by [`parse_fm2`] (`port2`,
+/// `savestate`, [`Self::fourscore`], [`Self::fds`], and [`Self::binary`]) are
+/// retained as format-faithful header metadata and always remain at their
+/// default values (`0`, `None`, `false`) on validated headers.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Fm2Header {
     pub version: u32,
@@ -92,7 +98,9 @@ pub struct Fm2Header {
     pub guid: Option<String>,
     pub port0: u8,
     pub port1: u8,
+    /// Expansion port device id; format-faithful metadata, always `0` after [`parse_fm2`] validation.
     pub port2: u8,
+    /// Savestate header payload; format-faithful metadata, always `None` after [`parse_fm2`] validation.
     pub savestate: Option<String>,
     pub subtitles: Vec<(u64, String)>,
     pub comments: Vec<String>,
@@ -106,7 +114,8 @@ impl Fm2Header {
         (self.flags & FLAG_PAL) != 0
     }
 
-    /// Whether `fourscore 1` was declared in the header.
+    /// Whether `fourscore 1` was declared in the header (format-faithful metadata;
+    /// always `false` after [`parse_fm2`] validation).
     #[must_use]
     pub const fn fourscore(&self) -> bool {
         (self.flags & FLAG_FOURSCORE) != 0
@@ -118,7 +127,8 @@ impl Fm2Header {
         (self.flags & FLAG_MICROPHONE) != 0
     }
 
-    /// Whether `FDS 1` was declared in the header.
+    /// Whether `FDS 1` was declared in the header (format-faithful metadata;
+    /// always `false` after [`parse_fm2`] validation).
     #[must_use]
     pub const fn fds(&self) -> bool {
         (self.flags & FLAG_FDS) != 0
@@ -130,7 +140,8 @@ impl Fm2Header {
         (self.flags & FLAG_NEW_PPU) != 0
     }
 
-    /// Whether `binary 1` was declared in the header.
+    /// Whether `binary 1` was declared in the header (format-faithful metadata;
+    /// always `false` after [`parse_fm2`] validation).
     #[must_use]
     pub const fn binary(&self) -> bool {
         (self.flags & FLAG_BINARY) != 0
@@ -319,9 +330,10 @@ impl fmt::Display for Fm2Error {
 
 impl core::error::Error for Fm2Error {
     fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
-        match self {
-            Self::Unsupported(reason) => Some(reason),
-            _ => None,
+        if let Self::Unsupported(reason) = self {
+            Some(reason)
+        } else {
+            None
         }
     }
 }
@@ -478,9 +490,9 @@ impl HeaderBuilder {
             return Err(Fm2Error::UnsupportedVersion(version));
         }
         let pal_flag = self.pal_flag.ok_or(Fm2Error::MissingHeader("palFlag"))?;
-        let port0 = self.port0.ok_or(Fm2Error::MissingHeader("port0"))?;
-        let port1 = self.port1.ok_or(Fm2Error::MissingHeader("port1"))?;
-        let port2 = self.port2.unwrap_or(0);
+        let pad_zero_dev = self.port0.ok_or(Fm2Error::MissingHeader("port0"))?;
+        let pad_one_dev = self.port1.ok_or(Fm2Error::MissingHeader("port1"))?;
+        let expansion_dev = self.port2.unwrap_or(0);
         let fourscore = self.fourscore.unwrap_or(false);
         let microphone = self.microphone.unwrap_or(false);
         let fds = self.fds.unwrap_or(false);
@@ -499,20 +511,22 @@ impl HeaderBuilder {
         if fourscore {
             return Err(Fm2Error::Unsupported(Fm2Unsupported::FourScore));
         }
-        if port0 > 1 {
+        if pad_zero_dev > 1 {
             return Err(Fm2Error::Unsupported(Fm2Unsupported::PortDevice {
                 port: 0,
-                device: port0,
+                device: pad_zero_dev,
             }));
         }
-        if port1 > 1 {
+        if pad_one_dev > 1 {
             return Err(Fm2Error::Unsupported(Fm2Unsupported::PortDevice {
                 port: 1,
-                device: port1,
+                device: pad_one_dev,
             }));
         }
-        if port2 != 0 {
-            return Err(Fm2Error::Unsupported(Fm2Unsupported::ExpansionPort(port2)));
+        if expansion_dev != 0 {
+            return Err(Fm2Error::Unsupported(Fm2Unsupported::ExpansionPort(
+                expansion_dev,
+            )));
         }
 
         let mut flags = 0u8;
@@ -533,9 +547,9 @@ impl HeaderBuilder {
             rom_filename: self.rom_filename,
             rom_checksum: self.rom_checksum,
             guid: self.guid,
-            port0,
-            port1,
-            port2,
+            port0: pad_zero_dev,
+            port1: pad_one_dev,
+            port2: expansion_dev,
             savestate: self.savestate,
             subtitles: self.subtitles,
             comments: self.comments,
@@ -591,25 +605,25 @@ fn parse_input_row(line: usize, raw: &str, header: &Fm2Header) -> Result<Fm2Fram
         });
     };
     let mut fields = body.split('|');
-    let Some(cmd_str) = fields.next() else {
+    let Some(cmd_field) = fields.next() else {
         return Err(Fm2Error::MalformedInput {
             line,
             detail: "missing command field",
         });
     };
-    let Some(p0_str) = fields.next() else {
+    let Some(pad_zero_field) = fields.next() else {
         return Err(Fm2Error::MalformedInput {
             line,
             detail: "missing port0 field",
         });
     };
-    let Some(p1_str) = fields.next() else {
+    let Some(pad_one_field) = fields.next() else {
         return Err(Fm2Error::MalformedInput {
             line,
             detail: "missing port1 field",
         });
     };
-    let Some(p2_str) = fields.next() else {
+    let Some(expansion_field) = fields.next() else {
         return Err(Fm2Error::MalformedInput {
             line,
             detail: "missing port2 field",
@@ -622,7 +636,7 @@ fn parse_input_row(line: usize, raw: &str, header: &Fm2Header) -> Result<Fm2Fram
         });
     }
 
-    let cmd = cmd_str
+    let cmd = cmd_field
         .parse::<u8>()
         .map_err(|_| Fm2Error::MalformedInput {
             line,
@@ -647,9 +661,9 @@ fn parse_input_row(line: usize, raw: &str, header: &Fm2Header) -> Result<Fm2Fram
         }));
     }
 
-    let port0 = parse_pad_field(line, 0, header.port0, p0_str)?;
-    let port1 = parse_pad_field(line, 1, header.port1, p1_str)?;
-    if !p2_str.is_empty() {
+    let pad_zero_buttons = parse_pad_field(line, 0, header.port0, pad_zero_field)?;
+    let pad_one_buttons = parse_pad_field(line, 1, header.port1, pad_one_field)?;
+    if !expansion_field.is_empty() {
         return Err(Fm2Error::MalformedInput {
             line,
             detail: "non-empty port2 field when port2 is 0",
@@ -658,8 +672,8 @@ fn parse_input_row(line: usize, raw: &str, header: &Fm2Header) -> Result<Fm2Fram
 
     Ok(Fm2Frame {
         soft_reset: (cmd & CMD_SOFT_RESET) != 0,
-        port0,
-        port1,
+        port0: pad_zero_buttons,
+        port1: pad_one_buttons,
     })
 }
 
@@ -754,8 +768,7 @@ fn build_movie_entries(
         });
     }
 
-    let mut last_pad0: Option<u8> = None;
-    let mut last_pad1: Option<u8> = None;
+    let mut last_pads: [Option<u8>; 2] = [None, None];
     for (index, frame) in movie.frames.iter().enumerate() {
         let frame_index =
             u64::try_from(index).map_err(|_| Fm2Error::TimestampOverflow { frame: index })?;
@@ -772,7 +785,7 @@ fn build_movie_entries(
                 event: NesHostEvent::Reset,
             });
         }
-        if movie.header.port0 == 1 && last_pad0 != Some(frame.port0) {
+        if movie.header.port0 == 1 && last_pads[0] != Some(frame.port0) {
             entries.push(NesMovieEntry {
                 accepted_at: at,
                 at,
@@ -781,9 +794,9 @@ fn build_movie_entries(
                     buttons: frame.port0,
                 },
             });
-            last_pad0 = Some(frame.port0);
+            last_pads[0] = Some(frame.port0);
         }
-        if movie.header.port1 == 1 && last_pad1 != Some(frame.port1) {
+        if movie.header.port1 == 1 && last_pads[1] != Some(frame.port1) {
             entries.push(NesMovieEntry {
                 accepted_at: at,
                 at,
@@ -792,7 +805,7 @@ fn build_movie_entries(
                     buttons: frame.port1,
                 },
             });
-            last_pad1 = Some(frame.port1);
+            last_pads[1] = Some(frame.port1);
         }
     }
 
@@ -822,10 +835,9 @@ pub fn parse_fm2(text: &str) -> Result<Fm2Movie, Fm2Error> {
             if header.is_none() {
                 header = Some(core::mem::take(&mut builder).finish()?);
             }
-            let Some(parsed_header) = header.as_ref() else {
-                continue;
-            };
-            frames.push(parse_input_row(line_no, line, parsed_header)?);
+            if let Some(parsed_header) = header.as_ref() {
+                frames.push(parse_input_row(line_no, line, parsed_header)?);
+            }
         } else if header.is_some() {
             return Err(Fm2Error::MalformedInput {
                 line: line_no,

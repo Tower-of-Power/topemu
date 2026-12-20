@@ -375,13 +375,13 @@ fn famicom_rf_accepts_microphone_header_and_refuses_non_mic_profiles() {
 
 #[test]
 fn detached_ports_work_on_nes001_and_are_refused_on_famicom_rf() {
-    let detach_p0 = "version 3\npalFlag 0\nport0 0\nport1 1\n|0||.......A||\n";
-    let detach_p1 = "version 3\npalFlag 0\nport0 1\nport1 0\n|0|.......A|||\n";
+    let detach_first = "version 3\npalFlag 0\nport0 0\nport1 1\n|0||.......A||\n";
+    let detach_second = "version 3\npalFlag 0\nport0 1\nport1 0\n|0|.......A|||\n";
 
     let mut nes001 = boot_profile(NesConsoleProfile::Nes001);
-    let movie0 = nes001.import_fm2(detach_p0).unwrap();
+    let first_movie = nes001.import_fm2(detach_first).unwrap();
     assert_eq!(
-        movie0.entries,
+        first_movie.entries,
         vec![
             movie_entry(
                 0,
@@ -400,9 +400,9 @@ fn detached_ports_work_on_nes001_and_are_refused_on_famicom_rf() {
         ]
     );
 
-    let movie1 = nes001.import_fm2(detach_p1).unwrap();
+    let second_movie = nes001.import_fm2(detach_second).unwrap();
     assert_eq!(
-        movie1.entries[0].event,
+        second_movie.entries[0].event,
         NesHostEvent::Attach {
             port: 1,
             connected: false,
@@ -411,11 +411,11 @@ fn detached_ports_work_on_nes001_and_are_refused_on_famicom_rf() {
 
     let mut famicom = boot_profile(NesConsoleProfile::FamicomRf);
     assert_eq!(
-        famicom.import_fm2(detach_p0).unwrap_err(),
+        famicom.import_fm2(detach_first).unwrap_err(),
         Fm2Error::Unsupported(Fm2Unsupported::DetachedHardwiredPad { port: 0 })
     );
     assert_eq!(
-        famicom.import_fm2(detach_p1).unwrap_err(),
+        famicom.import_fm2(detach_second).unwrap_err(),
         Fm2Error::Unsupported(Fm2Unsupported::DetachedHardwiredPad { port: 1 })
     );
 }
@@ -522,7 +522,7 @@ fn rejects_unsupported_header_features() {
 }
 
 #[test]
-fn rejects_unsupported_command_bits_and_malformed_input_rows() {
+fn rejects_unsupported_command_bits() {
     let base = "version 3\npalFlag 0\nport0 1\nport1 1\n";
 
     assert_eq!(
@@ -556,6 +556,12 @@ fn rejects_unsupported_command_bits_and_malformed_input_rows() {
             command: 32,
         }))
     );
+}
+
+#[test]
+fn rejects_malformed_input_rows() {
+    let base = "version 3\npalFlag 0\nport0 1\nport1 1\n";
+
     assert_eq!(
         parse_fm2(&format!("{base}|0|.......|........||\n")),
         Err(Fm2Error::InvalidPadField { line: 5, port: 0 })
@@ -576,10 +582,31 @@ fn rejects_unsupported_command_bits_and_malformed_input_rows() {
         })
     );
     assert_eq!(
+        parse_fm2(&format!("{base}|0|\n")),
+        Err(Fm2Error::MalformedInput {
+            line: 5,
+            detail: "missing port0 field",
+        })
+    );
+    assert_eq!(
+        parse_fm2(&format!("{base}|0|........|\n")),
+        Err(Fm2Error::MalformedInput {
+            line: 5,
+            detail: "missing port1 field",
+        })
+    );
+    assert_eq!(
         parse_fm2(&format!("{base}|0|........|........|\n")),
         Err(Fm2Error::MalformedInput {
             line: 5,
             detail: "missing port2 field",
+        })
+    );
+    assert_eq!(
+        parse_fm2(&format!("{base}|0|a|b|c|d|\n")),
+        Err(Fm2Error::MalformedInput {
+            line: 5,
+            detail: "unexpected extra pipe-delimited field",
         })
     );
     assert_eq!(
