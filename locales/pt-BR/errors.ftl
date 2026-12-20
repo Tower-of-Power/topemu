@@ -177,7 +177,11 @@ error-lynx-firmware-unreadable = { -product-name } não conseguiu ler { $slot }.
 
 ## Hosted libretro cores (E3.8-2).
 
+# Context: Error dialog when a hosted libretro core binary could not be loaded; $detail is the technical error text. Room: a paragraph.
 error-libretro-load-core = { -product-name } não pôde carregar o núcleo libretro. { $detail }
+# Context: Error dialog when a hosted libretro core rejected a ROM file; $detail is the technical error text. Room: a paragraph.
 error-libretro-load-game = O núcleo libretro não pôde carregar este arquivo. { $detail }
+# Context: Error dialog when no installed libretro core supports a file's extension; $extension is without leading dot. Room: a paragraph.
 error-libretro-no-core = Nenhum núcleo libretro instalado suporta arquivos .{ $extension }. Adicione um núcleo em Configurações → Núcleos Libretro.
+# Context: Error dialog when a hosted libretro core fails ABI or capability checks; $detail is the technical error text. Room: a paragraph.
 error-libretro-core-incompatible = Este núcleo libretro não é compatível com { -product-name }. { $detail }

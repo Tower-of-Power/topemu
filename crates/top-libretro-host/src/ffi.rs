@@ -811,7 +811,8 @@ unsafe fn dispatch(ctx: &mut Callbacks, command: u32, data: *mut c_void) -> bool
         RETRO_ENVIRONMENT_GET_GAME_INFO_EXT => {
             !ctx.extended_game.is_null() && write(data, ctx.extended_game)
         }
-        RETRO_ENVIRONMENT_GET_DISK_CONTROL_INTERFACE_VERSION => write(data, 1u32),
+        RETRO_ENVIRONMENT_GET_DISK_CONTROL_INTERFACE_VERSION
+        | RETRO_ENVIRONMENT_GET_MESSAGE_INTERFACE_VERSION => write(data, 1u32),
         RETRO_ENVIRONMENT_SET_DISK_CONTROL_INTERFACE => {
             // SAFETY: the core lends a readable v0 callback table.
             let disk = unsafe { data.cast::<DiskControlCallback>().read() };
@@ -869,7 +870,6 @@ unsafe fn dispatch(ctx: &mut Callbacks, command: u32, data: *mut c_void) -> bool
                 .as_mut()
                 .is_some_and(|av| geometry(request, av).is_some())
         }
-        RETRO_ENVIRONMENT_GET_MESSAGE_INTERFACE_VERSION => write(data, 1u32),
         RETRO_ENVIRONMENT_SET_MESSAGE => {
             // SAFETY: the core lends a legacy message and its text.
             let raw = unsafe { data.cast::<LegacyMessage>().read() };

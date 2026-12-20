@@ -959,10 +959,17 @@ shell-audience-make-games = Criar ou depurar jogos
 
 ## Hosted libretro cores: menu, command palette and status bar (E3.8-2).
 
+# Context: Game menu item and command palette row: pick a ROM and open it with a hosted libretro core. Room: ~32 characters.
 shell-menu-open-with-libretro = Abrir com núcleo libretro…
+# Context: Settings menu item and command palette row: open Settings on the Libretro cores page. Room: ~24 characters.
 shell-menu-libretro-cores = Núcleos Libretro…
+# Context: Status line chip while a hosted libretro core is running without a version string; $name is the core's name. Room: ~28 characters.
 shell-chip-hosted-core = Núcleo: { $name }
+# Context: Status line chip while a hosted libretro core is running; $name is the core's name, $version its version. Room: ~36 characters.
 shell-chip-hosted-core-version = Núcleo: { $name } { $version }
+# Context: Tooltip and screen reader description of the hosted core chip without a version; $name is the core's name. Room: one sentence.
 shell-chip-hosted-core-description = Executando no núcleo libretro { $name }.
+# Context: Tooltip and screen reader description of the hosted core chip; $name is the core's name, $version its version. Room: one sentence.
 shell-chip-hosted-core-version-description = Executando no núcleo libretro { $name } { $version }.
+# Context: Hosted core chip tooltip appending a serialization note; $base is the description sentence above, $note is the host note. Room: two sentences.
 shell-chip-hosted-core-serialization = { $base } { $note }

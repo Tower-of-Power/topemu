@@ -60,10 +60,17 @@ dialog-lynx-geometry-body = この { $bytes } バイトの生 .lyx イメージ�
 
 ## Hosted libretro core picker dialog (E3.8-2).
 
+# Context: Title of the modal dialog asking which libretro core to launch a ROM with; $title is the ROM title. Room: one line.
 dialog-libretro-picker-title = { $title } に使う libretro コアを選択
+# Context: Subtitle under the picker title when the file has an extension; $extension is without leading dot (e.g. "nes"). Room: one line.
 dialog-libretro-picker-subtitle = この .{ $extension } ファイルを開く libretro コアを選んでください。
+# Context: Subtitle under the picker title when the file has no extension. Room: one line.
 dialog-libretro-picker-subtitle-generic = このファイルを開く libretro コアを選んでください。
+# Context: Empty state in the core picker when no installed core matches the file. Room: two lines.
 dialog-libretro-picker-empty = 一致する libretro コアが見つかりません。「コアを参照…」からコアファイルを選んでください。
+# Context: Checkbox in the core picker to save the selected core as default for this extension; $extension is without leading dot. Room: one line.
 dialog-libretro-picker-remember = .{ $extension } ファイルでこのコアを記憶する
+# Context: Secondary button in the core picker that opens a file dialog for a core binary. Room: ~20 characters.
 dialog-libretro-picker-browse = コアを参照…
+# Context: Primary button in the core picker that starts the ROM with the chosen core. Room: ~12 characters.
 dialog-libretro-picker-launch = 起動

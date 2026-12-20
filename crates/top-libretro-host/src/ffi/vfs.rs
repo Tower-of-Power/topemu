@@ -164,7 +164,7 @@ unsafe extern "C" fn seek(file: *mut abi::VfsFileHandle, offset: i64, origin: c_
 
 fn buffer_len(buffer: *const c_void, len: u64) -> Option<usize> {
     let len = usize::try_from(len).ok()?;
-    (len <= isize::MAX as usize && (len == 0 || !buffer.is_null())).then_some(len)
+    (isize::try_from(len).is_ok() && (len == 0 || !buffer.is_null())).then_some(len)
 }
 
 unsafe extern "C" fn read(file: *mut abi::VfsFileHandle, buf: *mut c_void, len: u64) -> i64 {
@@ -187,8 +187,8 @@ unsafe extern "C" fn read(file: *mut abi::VfsFileHandle, buf: *mut c_void, len: 
                 };
                 // SAFETY: the core lends len output bytes, and count <= len - copied.
                 unsafe {
-                    ptr::copy_nonoverlapping(chunk.as_ptr(), buf.cast::<u8>().add(copied), count)
-                };
+                    ptr::copy_nonoverlapping(chunk.as_ptr(), buf.cast::<u8>().add(copied), count);
+                }
                 copied += count;
                 if count < want {
                     break;
