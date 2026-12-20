@@ -20,9 +20,10 @@
 //!   equal-cut tie probe as `gb_run_frame_stoppable`, rewinding observer state
 //!   and collector logs whenever a tentative pass is rolled back.
 
-use alloc::vec::Vec;
+use alloc::{boxed::Box, vec::Vec};
 use core::fmt;
 
+use top_bus::guest::GuestDiagnostic;
 use top_state::StateError;
 use top_time::{GbTimebase, Time};
 
@@ -31,15 +32,51 @@ pub use top_sm83::{
     Role as Sm83CycleRole,
 };
 
+use super::fault_probe::{FaultProbe, Mark as FaultMark};
 use super::{
-    BootRom, CGB_VRAM_LEN, CGB_WRAM_LEN, CartInspect, DMG_VRAM_LEN, DMG_WRAM_LEN, Gb,
-    GbFrameBoundary, GbFrameWorkspace, GbRetain, HRAM_LEN, Machine, MapperKind, OAM_LEN,
-    StandaloneOutput,
+    ArbitrationStrobe, BootRom, CGB_VRAM_LEN, CGB_WRAM_LEN, CartInspect, CpuAccessDecision,
+    DMG_VRAM_LEN, DMG_WRAM_LEN, Gb, GbDmaState, GbDrainedFrameEvents, GbFrameBoundary,
+    GbFrameWorkspace, GbPpu, GbRetain, HRAM_LEN, Machine, MapperKind, OAM_LEN, StandaloneOutput,
+    debug_events::{
+        GbBeamSample, GbEventCollector, GbEventCollectorMark, GbOamDmaPre, GbPpuDotPre, GbStatPre,
+        GbVramDmaBurstInfo,
+    },
 };
 use crate::{Composition, Execution, Play, Rewind, System};
 
 /// Maximum number of retained events in [`GbSharedObserver`]'s bounded log.
 pub const MAX_OBSERVED_EVENTS: usize = 16_384;
+
+/// Reserved rule ID reported by built-in Game Boy homebrew debug hooks (`ld b,b` / `ld d,d`).
+pub const HOMEBREW_RULE_ID: u64 = 0;
+
+/// Opt-in Game Boy homebrew debug hooks on [`GbSharedObserver`].
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash)]
+pub struct GbHomebrewHooks(u8);
+
+impl GbHomebrewHooks {
+    /// Both `ld b,b` breakpoints and `ld d,d` debug messages disabled.
+    pub const NONE: Self = Self(0);
+    /// Stop execution on SM83 `ld b,b` (`$40`) source breakpoints.
+    pub const LD_BB_BREAK: Self = Self(1 << 0);
+    /// Trigger structured `ld d,d` (`$52`) homebrew debug-message capture.
+    pub const LD_DD_MESSAGE: Self = Self(1 << 1);
+
+    #[must_use]
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    #[must_use]
+    pub const fn contains(self, other: Self) -> bool {
+        (self.0 & other.0) == other.0
+    }
+
+    #[must_use]
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+}
 
 /// Architectural memory region resolved for a Game Boy 16-bit bus address.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
@@ -120,6 +157,7 @@ impl GbCollectorFlags {
     pub const BUS_ACCESSES: Self = Self(1 << 1);
     pub const INTERRUPTS: Self = Self(1 << 2);
     pub const PPU_LINES: Self = Self(1 << 3);
+    pub const FRAME_EVENTS: Self = Self(1 << 4);
 
     #[must_use]
     pub const fn from_bits(bits: u32) -> Self {
@@ -270,6 +308,14 @@ pub enum GbStopReason {
     FieldEnd {
         sequence: u64,
     },
+    /// Opt-in SM83 `ld b,b` (`$40`) source breakpoint.
+    HomebrewBreak {
+        banked: GbBankedAddress,
+    },
+    /// Opt-in SM83 `ld d,d` (`$52`) structured debug-message trigger.
+    HomebrewMessage {
+        banked: GbBankedAddress,
+    },
 }
 
 /// Exact site of a Game Boy debugger stop.
@@ -377,6 +423,7 @@ struct PendingHit {
 /// Rewind snapshot for [`GbSharedObserver`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct GbObserverMark {
+    faults: Option<FaultMark>,
     events_len: usize,
     dropped_events: u64,
     last_opcode: Option<u8>,
@@ -385,12 +432,16 @@ pub struct GbObserverMark {
     access_occ: u64,
     irq_occ: u64,
     line_occ: u64,
+    frame_events: GbEventCollectorMark,
 }
 
 /// Non-generic concrete observer multiplexer for Game Boy / Game Boy Color.
 #[derive(Debug, Default)]
 pub struct GbSharedObserver {
+    faults: Option<Box<FaultProbe>>,
+    faults_suspended: bool,
     collectors: GbCollectorFlags,
+    homebrew_hooks: GbHomebrewHooks,
     exec_rules: Vec<GbWatchRule>,
     read_rules: Vec<GbWatchRule>,
     write_rules: Vec<GbWatchRule>,
@@ -398,6 +449,7 @@ pub struct GbSharedObserver {
     frame_step: Option<u64>,
     events: Vec<GbObservedEvent>,
     dropped_events: u64,
+    frame_events: GbEventCollector,
     last_opcode: Option<u8>,
     saw_return: bool,
     pass: Option<GbPass>,
@@ -424,11 +476,91 @@ impl GbSharedObserver {
     #[must_use]
     pub const fn is_active(&self) -> bool {
         !self.collectors.is_empty()
+            || !self.homebrew_hooks.is_empty()
             || !self.exec_rules.is_empty()
             || !self.read_rules.is_empty()
             || !self.write_rules.is_empty()
             || self.step.is_some()
             || self.frame_step.is_some()
+            || (self.faults.is_some() && !self.faults_suspended)
+    }
+
+    /// Turn on passive guest-fault observation.
+    pub fn start_faults(&mut self, system: &System<Gb>) {
+        if self.faults.is_none() {
+            let cold = system.cut().edge == 0 && system.gb_debug_epoch() == 0;
+            self.faults = Some(Box::new(FaultProbe::new(&system.machine.sys, cold)));
+        }
+    }
+
+    /// Stop observing and discard the debugger-side findings.
+    pub fn stop_faults(&mut self) {
+        self.faults = None;
+    }
+
+    /// Whether passive guest-fault observation is enabled.
+    #[must_use]
+    pub const fn faults_enabled(&self) -> bool {
+        self.faults.is_some()
+    }
+
+    /// Skip diagnostics for a host-side speculative run.
+    pub const fn suspend_faults(&mut self, suspended: bool) {
+        self.faults_suspended = suspended;
+    }
+
+    /// Retained findings and whether the read-before-write rule is armed.
+    #[must_use]
+    pub fn faults(&self) -> Option<(&[GuestDiagnostic], bool)> {
+        let probe = self.faults.as_deref()?;
+        Some((probe.found(), probe.ram_armed()))
+    }
+
+    /// Clear the findings and release the report-once mask.
+    pub fn clear_faults(&mut self) {
+        if let Some(probe) = &mut self.faults {
+            probe.rearm();
+        }
+    }
+
+    /// Forget the prior timeline after a load or debugger mutation.
+    pub fn invalidate_faults(&mut self) {
+        if let Some(probe) = &mut self.faults {
+            probe.reset();
+            probe.rearm();
+        }
+    }
+
+    /// Take new findings without clearing the debugger history.
+    #[must_use]
+    pub fn take_faults(&mut self) -> Vec<GuestDiagnostic> {
+        self.faults
+            .as_deref_mut()
+            .map_or_else(Vec::new, FaultProbe::take)
+    }
+
+    pub(super) fn fault_probe(&mut self) -> Option<&mut FaultProbe> {
+        if self.faults_suspended || self.pass == Some(GbPass::Ties) {
+            None
+        } else {
+            self.faults.as_deref_mut()
+        }
+    }
+
+    #[must_use]
+    pub const fn homebrew_hooks(&self) -> GbHomebrewHooks {
+        self.homebrew_hooks
+    }
+
+    pub fn set_homebrew_hooks(&mut self, hooks: GbHomebrewHooks) {
+        if self.homebrew_hooks != hooks {
+            self.homebrew_hooks = hooks;
+            self.resume.retain(|key| key.rule_id != HOMEBREW_RULE_ID);
+        }
+    }
+
+    pub(super) const fn wants_homebrew_hooks(&self) -> bool {
+        !self.homebrew_hooks.is_empty()
     }
 
     #[must_use]
@@ -453,6 +585,121 @@ impl GbSharedObserver {
     pub fn clear_events(&mut self) {
         self.events.clear();
         self.dropped_events = 0;
+    }
+
+    /// Drain retained frame events and completed scanline timelines accumulated
+    /// since the previous drain, keeping in-progress scanline and DMA spans alive.
+    pub fn take_frame_events(&mut self) -> GbDrainedFrameEvents {
+        self.frame_events.take_drained()
+    }
+
+    /// Discard all buffered frame events, scanlines, and in-progress DMA state.
+    pub fn clear_frame_events(&mut self) {
+        self.frame_events.clear_all();
+    }
+
+    #[must_use]
+    pub(super) const fn wants_frame_events(&self) -> bool {
+        self.collectors.contains(GbCollectorFlags::FRAME_EVENTS)
+    }
+
+    const fn recording_frame_events(&self) -> bool {
+        self.wants_frame_events() && !matches!(self.pass, Some(GbPass::Ties))
+    }
+
+    pub(super) fn on_frame_ppu_dot(&mut self, at: u64, pre: GbPpuDotPre, ppu: &GbPpu) {
+        if self.recording_frame_events() {
+            self.frame_events.on_ppu_dot(at, pre, ppu);
+        }
+    }
+
+    pub(super) fn on_frame_lcd_off(&mut self) {
+        if self.recording_frame_events() {
+            self.frame_events.on_lcd_off();
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn on_frame_bus_access(
+        &mut self,
+        at: u64,
+        beam: GbBeamSample,
+        proposal: top_sm83::Proposal,
+        data: u8,
+        decision: CpuAccessDecision,
+        strobe: ArbitrationStrobe,
+        fallback_pc: GbBankedAddress,
+    ) {
+        if self.recording_frame_events() {
+            self.frame_events.on_bus_access(
+                at,
+                beam,
+                proposal,
+                data,
+                decision,
+                strobe,
+                fallback_pc,
+            );
+        }
+    }
+
+    pub(super) fn on_frame_stat_flush(
+        &mut self,
+        at: u64,
+        pre: GbStatPre,
+        ppu: &GbPpu,
+        vblank_irq: bool,
+        stat_irq: bool,
+        fallback_pc: GbBankedAddress,
+    ) {
+        if self.recording_frame_events() {
+            self.frame_events
+                .on_stat_flush(at, pre, ppu, vblank_irq, stat_irq, fallback_pc);
+        }
+    }
+
+    pub(super) fn on_frame_oam_dma_end_m_cycle(
+        &mut self,
+        at: u64,
+        beam: GbBeamSample,
+        pre: GbOamDmaPre,
+        dma: &GbDmaState,
+        fallback_pc: GbBankedAddress,
+    ) {
+        if self.recording_frame_events() {
+            self.frame_events
+                .on_oam_dma_end_m_cycle(at, beam, pre, dma, fallback_pc);
+        }
+    }
+
+    pub(super) const fn on_frame_oam_dma_byte(&mut self) {
+        if self.recording_frame_events() {
+            self.frame_events.on_oam_dma_byte();
+        }
+    }
+
+    pub(super) fn on_frame_oam_dma_finish(&mut self, at: u64, completed: bool) {
+        if self.recording_frame_events() {
+            self.frame_events.finish_oam_dma(at, completed);
+        }
+    }
+
+    pub(super) fn on_frame_vram_dma_start(&mut self, info: GbVramDmaBurstInfo) {
+        if self.recording_frame_events() {
+            self.frame_events.on_vram_dma_start(info);
+        }
+    }
+
+    pub(super) const fn on_frame_vram_dma_byte(&mut self) {
+        if self.recording_frame_events() {
+            self.frame_events.on_vram_dma_byte();
+        }
+    }
+
+    pub(super) fn on_frame_vram_dma_end(&mut self, at: u64) {
+        if self.recording_frame_events() {
+            self.frame_events.on_vram_dma_end(at);
+        }
     }
 
     pub fn add_rule(&mut self, rule: GbWatchRule) {
@@ -676,6 +923,12 @@ impl GbSharedObserver {
         regs: Sm83Registers,
         completed_at: Option<u64>,
     ) {
+        if self.recording_frame_events() {
+            self.frame_events.on_insn_start(banked);
+        }
+        if let Some(faults) = self.fault_probe() {
+            faults.instruction(regs.pc);
+        }
         if self.collectors.contains(GbCollectorFlags::INSTRUCTIONS) {
             self.push_event(GbObservedEvent::Insn {
                 at,
@@ -742,6 +995,30 @@ impl GbSharedObserver {
                 },
             );
         }
+    }
+
+    pub(super) fn on_homebrew_hook(
+        &mut self,
+        at: u64,
+        banked: GbBankedAddress,
+        completed_at: Option<u64>,
+        is_message: bool,
+    ) {
+        let reason = if is_message {
+            if !self.homebrew_hooks.contains(GbHomebrewHooks::LD_DD_MESSAGE) {
+                return;
+            }
+            GbStopReason::HomebrewMessage { banked }
+        } else {
+            if !self.homebrew_hooks.contains(GbHomebrewHooks::LD_BB_BREAK) {
+                return;
+            }
+            GbStopReason::HomebrewBreak { banked }
+        };
+        let occ = self.insn_occ.wrapping_sub(1);
+        let cut = completed_at.map_or(at, |edge| edge.saturating_add(1).max(at));
+        let site = GbStopSite::Exec { banked };
+        self.record_hit(site, at, cut, occ, HOMEBREW_RULE_ID, reason);
     }
 
     pub(super) fn on_opcode_fetched(&mut self, opcode: u8) {
@@ -848,6 +1125,7 @@ impl Rewind for GbSharedObserver {
 
     fn mark(&mut self) -> Self::Mark {
         GbObserverMark {
+            faults: self.faults.as_deref().map(FaultProbe::mark),
             events_len: self.events.len(),
             dropped_events: self.dropped_events,
             last_opcode: self.last_opcode,
@@ -856,10 +1134,14 @@ impl Rewind for GbSharedObserver {
             access_occ: self.access_occ,
             irq_occ: self.irq_occ,
             line_occ: self.line_occ,
+            frame_events: self.frame_events.mark(),
         }
     }
 
     fn rewind(&mut self, to: &Self::Mark) {
+        if let Some((faults, mark)) = self.faults.as_deref_mut().zip(to.faults) {
+            faults.rewind(mark);
+        }
         self.events.truncate(to.events_len);
         self.dropped_events = to.dropped_events;
         self.last_opcode = to.last_opcode;
@@ -868,6 +1150,7 @@ impl Rewind for GbSharedObserver {
         self.access_occ = to.access_occ;
         self.irq_occ = to.irq_occ;
         self.line_occ = to.line_occ;
+        self.frame_events.rewind(&to.frame_events);
     }
 }
 
@@ -1296,6 +1579,21 @@ impl System<Gb> {
                 .filter(|b| b.at > from.edge && b.at == cut.edge),
             GbDebugOutcome::InvalidTarget | GbDebugOutcome::StateError(_) => None,
         };
+        if !observer.faults_suspended
+            && let Some(faults) = &mut observer.faults
+            && matches!(
+                outcome,
+                GbDebugOutcome::Reached(_) | GbDebugOutcome::Stopped { .. }
+            )
+            && self.cut() != from
+        {
+            let cut = self.cut();
+            faults.header(cut.edge);
+            if boundary.is_some() {
+                faults.frame_end(cut.edge);
+            }
+            faults.commit();
+        }
         GbDebugRun { outcome, boundary }
     }
 
@@ -1329,6 +1627,9 @@ impl System<Gb> {
                 || history.cut != from
             {
                 observer.invalidate_history();
+                if !observer.faults_suspended {
+                    observer.invalidate_faults();
+                }
             } else if history.admissions != self.debug_admissions {
                 observer.clear_resume();
             }

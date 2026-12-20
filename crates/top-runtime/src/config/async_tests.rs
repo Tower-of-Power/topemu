@@ -30,6 +30,59 @@ impl Drop for Scratch {
 }
 
 #[test]
+fn audio_buffer_targets_round_trip_and_default_is_omitted() {
+    let scratch = Scratch::new();
+    let path = scratch.0.join("config.toml");
+    for target in AudioBufferTarget::ALL {
+        let source = format!(
+            "version = 1\naudio_buffer_target = \"{}\" # keep\n",
+            target.key()
+        );
+        fs::write(&path, &source).unwrap();
+        let mut config = ConfigFile::open(path.clone()).unwrap();
+        assert!(config.warnings().is_empty());
+        assert_eq!(config.settings.audio_buffer_target, target);
+        let encoded = toml::to_string(&config.settings).unwrap();
+        assert_eq!(
+            encoded.contains("audio_buffer_target"),
+            !target.is_default()
+        );
+        let decoded: Config = toml::from_str(&encoded).unwrap();
+        assert_eq!(decoded.audio_buffer_target, target);
+        config.settings.save_diagnostic_logs = true;
+        config.save_preserving_defaults().unwrap();
+        assert!(fs::read_to_string(&path).unwrap().starts_with(&source));
+    }
+}
+
+#[test]
+fn malformed_audio_buffer_targets_warn_and_survive_unrelated_edits() {
+    let scratch = Scratch::new();
+    let path = scratch.0.join("config.toml");
+    for value in ["99", "\"bogus\"", "{ bad = true }"] {
+        let source = format!("version = 1\naudio_buffer_target = {value} # keep\n");
+        fs::write(&path, &source).unwrap();
+        let mut config = ConfigFile::open(path.clone()).unwrap();
+        assert!(matches!(
+            config.warnings(),
+            [ConfigWarning::AudioBufferTarget]
+        ));
+        assert_eq!(config.settings.audio_buffer_target, AudioBufferTarget::Ms60);
+        config.settings.save_diagnostic_logs = true;
+        config.save().unwrap();
+        assert!(fs::read_to_string(&path).unwrap().starts_with(&source));
+        config.settings.audio_buffer_target = AudioBufferTarget::Ms40;
+        config.save().unwrap();
+        let reopened = ConfigFile::open(path.clone()).unwrap();
+        assert!(reopened.warnings().is_empty());
+        assert_eq!(
+            reopened.settings.audio_buffer_target,
+            AudioBufferTarget::Ms40
+        );
+    }
+}
+
+#[test]
 fn async_save_never_waits_for_io_and_quit_flushes_the_latest_snapshot() {
     let scratch = Scratch::new();
     let path = scratch.0.join("config.toml");

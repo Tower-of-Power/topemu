@@ -158,6 +158,11 @@ impl SnesPresentBuffer {
             // start (`92` for a full line); subsequent lines start at active clock 92.
             let line_clock_bias: u32 = if line_idx == 0 { 0 } else { 92 };
             for span in spans {
+                let (Ok(start), Ok(period)) =
+                    (u32::try_from(span.start), u32::try_from(span.period))
+                else {
+                    continue;
+                };
                 let Some(first_code) = usize::try_from(span.first).ok() else {
                     continue;
                 };
@@ -172,8 +177,8 @@ impl SnesPresentBuffer {
                 }
                 expand_span_to_row_512(
                     &mut row,
-                    span.start.saturating_add(line_clock_bias),
-                    span.period,
+                    start.saturating_add(line_clock_bias),
+                    period,
                     &scratch[..copy_len],
                 );
             }
@@ -350,6 +355,19 @@ impl SnesAvStage {
         request: DebugRequest<'_>,
         observer: &mut dyn DebugObserver,
     ) -> StopOutcome {
+        self.run_to_with_hooks(sys, target, request, observer, ())
+    }
+
+    /// Advance `sys` toward `target` with host-supplied profiling hooks.
+    #[must_use]
+    pub fn run_to_with_hooks<H: crate::profile::Hooks>(
+        &mut self,
+        sys: &mut System<Snes>,
+        target: Time,
+        request: DebugRequest<'_>,
+        observer: &mut dyn DebugObserver,
+        hooks: H,
+    ) -> StopOutcome {
         let field = match self.field {
             Some(field) => field,
             None => self.begin_field(sys),
@@ -362,12 +380,9 @@ impl SnesAvStage {
             .clocks()
             .frontiers(field.start)
             .map_or(field.start.edge, |(m, _)| m);
-        let cut_line_origin = field.start_cut.map(|cut| {
-            (
-                cut.raster,
-                field_start_master.saturating_sub(u64::from(cut.offset)),
-            )
-        });
+        let cut_line_origin = field
+            .start_cut
+            .map(|cut| (cut.raster, field_start_master.saturating_sub(cut.offset)));
 
         let mut writer = FieldWriter::new(&mut self.lines, &mut self.spans, &mut self.codes);
         writer.resume(self.video_prefix);
@@ -381,7 +396,7 @@ impl SnesAvStage {
                 first_line_origin: &mut first_line_origin,
                 cut_line_origin,
             };
-            sys.run_snes(target, request, &mut stage_obs)
+            sys.run_snes_with_hooks(target, request, &mut stage_obs, hooks)
         };
         self.video_prefix = writer.prefix();
         self.first_line_origin = first_line_origin;
@@ -400,11 +415,23 @@ impl SnesAvStage {
         request: DebugRequest<'_>,
         observer: &mut dyn DebugObserver,
     ) -> StopOutcome {
+        self.run_field_with_hooks(sys, request, observer, ())
+    }
+
+    /// Advance `sys` to the active field's predicted target with profiling hooks.
+    #[must_use]
+    pub fn run_field_with_hooks<H: crate::profile::Hooks>(
+        &mut self,
+        sys: &mut System<Snes>,
+        request: DebugRequest<'_>,
+        observer: &mut dyn DebugObserver,
+        hooks: H,
+    ) -> StopOutcome {
         let target = match self.field {
             Some(field) => field.target,
             None => self.begin_field(sys).target,
         };
-        self.run_to(sys, target, request, observer)
+        self.run_to_with_hooks(sys, target, request, observer, hooks)
     }
 
     /// Finalize the staged A/V arenas into a [`SnesPublishedField`].
@@ -503,6 +530,26 @@ impl DebugObserver for StageObserver<'_, '_> {
         self.inner.fault(event);
     }
 
+    fn sa1_execute(&self, pc: u32) -> bool {
+        self.inner.sa1_execute(pc)
+    }
+
+    fn sa1_cycle(&mut self, at: Time, cycle: super::Sa1Cycle) {
+        self.inner.sa1_cycle(at, cycle);
+    }
+
+    fn gsu_execute(&self, pc: u32) -> bool {
+        self.inner.gsu_execute(pc)
+    }
+
+    fn nec_execute(&self, pc: u16) -> bool {
+        self.inner.nec_execute(pc)
+    }
+
+    fn nec_retired(&mut self, at: Time, pc: u16, regs: top_upd77c25::Registers) -> bool {
+        self.inner.nec_retired(at, pc, regs)
+    }
+
     fn apu_cycle(&mut self, at: Time, cycle: SpcCycle) {
         self.inner.apu_cycle(at, cycle);
     }
@@ -588,8 +635,8 @@ impl System<Snes> {
         } else {
             Some(FieldCut {
                 raster: r.v,
-                offset: u32::from(r.h),
-                line_ticks: u32::from(r.line_clocks(pal)),
+                offset: u64::from(r.h),
+                line_ticks: u64::from(r.line_clocks(pal)),
             })
         };
 

@@ -327,24 +327,38 @@ pub(crate) fn profile_options(config: &Config, key: &str) -> [Option<String>; 3]
     [MODEL, BIOS, REGION].map(|name| option(config, key, name).map(str::to_owned))
 }
 
+fn is_universe_cdz(resolved: &Resolved) -> bool {
+    resolved.profile.board == Board::Cdz
+        && matches!(
+            resolved.system.revision,
+            Some(Revision::Universe32 | Revision::Universe33)
+        )
+}
+
 pub(crate) struct ProfileStatus {
     pub text: String,
     pub speed: OptionDef,
+    pub universe_cdz_blank_card: bool,
 }
 
-pub(crate) fn profile_status(config: &Config, key: &str, directory: &Path) -> ProfileStatus {
+pub(crate) fn profile_status(
+    config: &Config,
+    key: &str,
+    directory: &Path,
+    save_dir: &Path,
+) -> ProfileStatus {
     let inventory = Inventory::scan(directory);
     let resolved = resolve(config, key, &inventory);
+    let universe_cdz_blank_card = resolved.as_ref().is_ok_and(|resolved| {
+        is_universe_cdz(resolved)
+            && top_runtime::ngcd_card_is_blank(save_dir, resolved.profile).unwrap_or(false)
+    });
     let text = match &resolved {
         Ok(resolved) => {
             let bios = resolved.system.revision.map_or("System ROM", revision_name);
             let model = model_name(resolved.profile.board);
             let region = region_name(resolved.profile.region);
-            let setup = if resolved.profile.board == Board::Cdz
-                && matches!(
-                    resolved.system.revision,
-                    Some(Revision::Universe32 | Revision::Universe33)
-                ) {
+            let setup = if universe_cdz_blank_card {
                 " Once per card, in the CD player press Select, set SYSTEM to CDZ and press C to save."
             } else {
                 ""
@@ -356,7 +370,73 @@ pub(crate) fn profile_status(config: &Config, key: &str, directory: &Path) -> Pr
     ProfileStatus {
         text,
         speed: speed_option(resolved.as_ref().ok()),
+        universe_cdz_blank_card,
     }
+}
+
+pub(crate) struct PreparedUniverseCardJob {
+    resolved: Resolved,
+    save_dir: PathBuf,
+}
+
+pub(crate) fn stage_universe_card_prep(
+    config: &Config,
+    key: &str,
+    bios_dir: &Path,
+    save_dir: PathBuf,
+) -> Result<PreparedUniverseCardJob, Problem> {
+    let inventory = Inventory::scan(bios_dir);
+    let resolved = resolve(config, key, &inventory)?;
+    if !is_universe_cdz(&resolved) {
+        return Err(Problem::new(
+            "Select CDZ and Universe BIOS in Neo Geo CD settings before preparing a card.",
+            format!(
+                "Current profile: {} · {}.",
+                model_name(resolved.profile.board),
+                resolved.system.revision.map_or("System ROM", revision_name),
+            ),
+        ));
+    }
+    let card_path = save_dir.join(top_session::ngcd_card_filename(resolved.profile));
+    match top_runtime::ngcd_card_is_blank(&save_dir, resolved.profile) {
+        Ok(true) => Ok(PreparedUniverseCardJob { resolved, save_dir }),
+        Ok(false) => Err(Problem::new(
+            "The Neo Geo CD memory card for this profile is not blank, so it was left untouched.",
+            card_path.display().to_string(),
+        )),
+        Err(error) => Err(Problem::new(
+            format!("Could not inspect the Neo Geo CD memory card: {error}"),
+            card_path.display().to_string(),
+        )),
+    }
+}
+
+pub(crate) fn run_universe_card_prep(job: PreparedUniverseCardJob) -> Result<PathBuf, String> {
+    let profile = job.resolved.profile;
+    match top_runtime::ngcd_card_is_blank(&job.save_dir, profile) {
+        Ok(true) => {}
+        Ok(false) => {
+            return Err(
+                "The Neo Geo CD memory card for this profile is no longer blank, so it was left untouched."
+                    .into(),
+            );
+        }
+        Err(error) => {
+            return Err(format!(
+                "Could not inspect the Neo Geo CD memory card: {error}"
+            ));
+        }
+    }
+    let card = top_session::prepare_universe_cdz_card(profile, job.resolved.firmware)
+        .map_err(|error| format!("Could not prepare the Neo Geo CD memory card: {error}."))?;
+    top_runtime::save_prepared_ngcd_card_if_blank(&job.save_dir, profile, &card).map_err(|error| {
+        if error.kind() == io::ErrorKind::AlreadyExists {
+            "The Neo Geo CD memory card for this profile is no longer blank, so it was left untouched."
+                .into()
+        } else {
+            format!("Could not save the prepared Neo Geo CD memory card: {error}")
+        }
+    })
 }
 
 fn speed_option(resolved: Option<&Resolved>) -> OptionDef {
@@ -808,6 +888,7 @@ pub(crate) fn stage(
         key: Some(key.clone()),
         choose_system: false,
         disc_choice: None,
+        lynx_geometry: None,
         problem: Box::new(problem),
     };
     let folder = folders.default_bios();

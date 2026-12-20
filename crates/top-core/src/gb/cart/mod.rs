@@ -1388,19 +1388,23 @@ impl GbCart {
     }
 
     fn rom_bank(&self, upper: bool) -> u16 {
-        let banks = self.config.rom_banks;
+        self.selected_rom_bank(upper) & (self.config.rom_banks - 1)
+    }
+
+    fn selected_rom_bank(&self, upper: bool) -> u16 {
         let mapper = self.config.mapper;
         let mbc1m = mapper == MapperKind::Mbc1m;
-        let raw = match mapper {
+        match mapper {
             MapperKind::RomOnly | MapperKind::RomRam => u16::from(upper),
             MapperKind::Mbc1 | MapperKind::Mbc1m => {
+                // Decode with all seven mapper bank bits before board mirroring.
                 if upper {
-                    self.scalars.mbc1.rom1_bank(mbc1m, banks)
+                    self.scalars.mbc1.rom1_bank(mbc1m, 128)
                 } else {
-                    self.scalars.mbc1.rom0_bank(mbc1m, banks)
+                    self.scalars.mbc1.rom0_bank(mbc1m, 128)
                 }
             }
-            MapperKind::Mmm01 => self.scalars.mmm01.rom_bank(upper, banks),
+            MapperKind::Mmm01 => self.scalars.mmm01.rom_bank(upper, self.config.rom_banks),
             mapper if mapper.is_unlicensed_tier2() => {
                 self.scalars
                     .unlicensed
@@ -1418,8 +1422,92 @@ impl GbCart {
             MapperKind::Mbc5 | MapperKind::Mbc5Rumble => self.scalars.mbc5.rom_bank,
             MapperKind::Camera => u16::from(self.scalars.camera.rom_bank),
             _ => 0,
+        }
+    }
+
+    pub(super) fn selected_rom_offset(&self, addr: u16) -> Option<usize> {
+        let mapper = self.config.mapper;
+        if mapper == MapperKind::Mbc6 && addr >= 0x4000 {
+            let (window, offset) = self.scalars.mbc6.window(addr);
+            let flash = self
+                .ram
+                .as_ref()
+                .and_then(|ram| self.scalars.mbc6.flash_read(ram, window, offset));
+            return flash.is_none().then_some(offset);
+        }
+        let bank = usize::from(self.selected_rom_bank(addr >= 0x4000));
+        if mapper.is_unlicensed_tier2() {
+            return Some(self.scalars.unlicensed.rom_offset(mapper, addr, bank, 1024));
+        }
+        let offset = bank * 0x4000 + usize::from(addr & 0x3fff);
+        Some(
+            if mapper == MapperKind::Mmm01 && self.config.menu_at_start {
+                (offset + 0x8000) & (usize::from(self.config.rom_banks) * 0x4000 - 1)
+            } else if mapper == MapperKind::Mmm01 && !self.scalars.mmm01.locked() {
+                self.rom.len().saturating_sub(0x8000) + usize::from(addr)
+            } else {
+                offset
+            },
+        )
+    }
+
+    pub(super) fn selected_sram_bank(&self, addr: u16) -> Option<(u8, usize)> {
+        let mapper = self.config.mapper;
+        // The HuC command and IR windows are peripheral ports, outside SRAM.
+        if (mapper == MapperKind::Huc1 && self.scalars.huc.mode == 0xe)
+            || (mapper == MapperKind::Huc3 && matches!(self.scalars.huc.mode, 0xb..=0xe))
+        {
+            return None;
+        }
+        if mapper == MapperKind::Mbc6 && self.config.ram_bytes != 0 {
+            Some((
+                self.scalars.mbc6.ram_banks[usize::from(addr >= 0xb000)],
+                0x1000,
+            ))
+        } else {
+            Some((self.selected_ram_bank()?, 0x2000))
+        }
+    }
+
+    fn selected_ram_bank(&self) -> Option<u8> {
+        if self.config.ram_bytes == 0 {
+            return None;
+        }
+        let bank = match self.config.mapper {
+            MapperKind::Mbc1 if self.scalars.mbc1.mode => self.scalars.mbc1.bank2,
+            MapperKind::RomRam
+            | MapperKind::Mbc2
+            | MapperKind::Mbc1
+            | MapperKind::Mbc1m
+            | MapperKind::SachenMmc2 => 0,
+            MapperKind::Mbc3 | MapperKind::Mbc3Rtc | MapperKind::Mbc30 | MapperKind::Mbc30Rtc => {
+                self.scalars.mbc3.ram_bank(self.config.mapper.is_mbc30())?
+            }
+            MapperKind::Huc1 | MapperKind::Huc3 => self.scalars.huc.ram_bank,
+            MapperKind::Mmm01 => self.scalars.mmm01.ram_bank(),
+            MapperKind::Mbc6 => self.scalars.mbc6.ram_banks[0],
+            MapperKind::Camera => {
+                (!self.scalars.camera.regs_mapped).then_some(self.scalars.camera.ram_bank)?
+            }
+            mapper if uses_mbc5_registers(mapper) => self.scalars.mbc5.ram_bank,
+            _ => return None,
         };
-        raw & (banks - 1)
+        Some(bank)
+    }
+
+    pub(super) fn sram_gate_blocks(&self, addr: u16, read: bool) -> bool {
+        self.selected_sram_bank(addr).is_some() && self.ram_offset(addr, read).is_none()
+    }
+
+    pub(super) fn sram_needs_disabling(&self) -> bool {
+        self.config.battery
+            && self.config.ram_bytes != 0
+            && !matches!(
+                self.config.mapper,
+                MapperKind::RomRam | MapperKind::SachenMmc2
+            )
+            && self.ram_enabled()
+            && self.selected_sram_bank(0xa000).is_some()
     }
 
     /// Write to the mapper's ROM-window control registers.
@@ -1667,34 +1755,11 @@ impl CartInspect for GbCart {
     }
 
     fn active_ram_bank(&self) -> Option<u8> {
-        let bytes = self.config.ram_bytes;
-        if bytes == 0 {
-            return None;
+        let bank = self.selected_ram_bank()?;
+        if self.config.mapper == MapperKind::Mbc6 {
+            return Some(bank);
         }
-        let bank = match self.config.mapper {
-            MapperKind::RomRam | MapperKind::Mbc2 => 0,
-            MapperKind::Mbc1 => {
-                if self.scalars.mbc1.mode {
-                    self.scalars.mbc1.bank2
-                } else {
-                    0
-                }
-            }
-            MapperKind::Mbc1m => 0,
-            MapperKind::Mbc3 | MapperKind::Mbc3Rtc | MapperKind::Mbc30 | MapperKind::Mbc30Rtc => {
-                self.scalars.mbc3.ram_bank(self.config.mapper.is_mbc30())?
-            }
-            MapperKind::Huc1 | MapperKind::Huc3 => self.scalars.huc.ram_bank,
-            MapperKind::Mmm01 => self.scalars.mmm01.ram_bank(),
-            MapperKind::Mbc6 => return Some(self.scalars.mbc6.ram_banks[0]),
-            MapperKind::Camera => {
-                (!self.scalars.camera.regs_mapped).then_some(self.scalars.camera.ram_bank)?
-            }
-            MapperKind::SachenMmc2 => 0,
-            mapper if uses_mbc5_registers(mapper) => self.scalars.mbc5.ram_bank,
-            _ => return None,
-        };
-        Some(bank & ((bytes / 0x2000).max(1) - 1).to_le_bytes()[0])
+        Some(bank & ((self.config.ram_bytes / 0x2000).max(1) - 1).to_le_bytes()[0])
     }
 
     fn ram_enabled(&self) -> bool {

@@ -61,31 +61,26 @@ impl LynxMixer {
         self.index
     }
 
-    #[cfg(test)]
     #[must_use]
     pub(super) const fn at(&self) -> u64 {
         self.at
     }
 
-    #[cfg(test)]
     #[must_use]
     pub(super) const fn phase_rem(&self) -> u16 {
         self.phase_rem
     }
 
-    #[cfg(test)]
     #[must_use]
     pub(super) const fn partial_area(&self) -> [i64; 2] {
         self.partial_area
     }
 
-    #[cfg(test)]
     #[must_use]
     pub(super) const fn stems(&self) -> [i8; 4] {
         self.stems
     }
 
-    #[cfg(test)]
     #[must_use]
     pub(super) const fn weights(&self) -> [[u8; 4]; 2] {
         self.weights

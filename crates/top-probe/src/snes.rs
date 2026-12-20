@@ -7,8 +7,8 @@ use top_core::{
     ProbeEvent, System, Time,
     snes::{
         BusBeat, CpuCycleProposal, CpuDormant, CpuRegisters, CpuWidthFlags, DebugObserver,
-        PixelCode, SampleStems, Snes, SnesSample, Span, SpcCycle, SpcCycleRole, SpcHalt,
-        SpcRegisters,
+        NecRegisters, PixelCode, SampleStems, Snes, SnesSample, Span, SpcCycle, SpcCycleRole,
+        SpcHalt, SpcRegisters, nec_pack_program_word,
     },
 };
 
@@ -32,7 +32,19 @@ pub fn decode(system: &System<Snes>, pc: u32) -> Option<Decoded> {
 /// (for example from a Code/Data Logger width hint on an off-PC address).
 #[must_use]
 pub fn decode_with_flags(system: &System<Snes>, pc: u32, flags: CpuWidthFlags) -> Option<Decoded> {
-    let (instruction, bytes) = system.snes_disassemble_with_flags(pc, flags)?;
+    decode_816(pc, system.snes_disassemble_with_flags(pc, flags)?)
+}
+
+/// Decode one SA-1 row from the coprocessor bus.
+#[must_use]
+pub fn decode_sa1(system: &System<Snes>, pc: u32) -> Option<Decoded> {
+    decode_816(pc, system.snes_sa1_disassemble(pc)?)
+}
+
+fn decode_816(
+    pc: u32,
+    (instruction, bytes): (top_core::snes::CpuInstruction, [u8; 4]),
+) -> Option<Decoded> {
     let len = instruction.byte_len();
     let next = (pc & 0xff_0000) | (pc.wrapping_add(u32::from(len)) & 0xffff);
     Some(Decoded {
@@ -54,6 +66,26 @@ pub fn decode_spc(system: &System<Snes>, pc: u32) -> Option<Decoded> {
         pc: u32::from(pc),
         next: u32::from(pc.wrapping_add(u16::from(len))),
         bytes: bytes.get(..usize::from(len))?.to_vec(),
+        text,
+        target: None,
+    })
+}
+
+/// Decode one NEC DSP 24-bit instruction word at `pc`, wrapping by part width.
+#[must_use]
+pub fn decode_nec(system: &System<Snes>, pc: u32) -> Option<Decoded> {
+    let variant = system.snes_nec_variant()?;
+    let mask = variant.prog_mask();
+    let word_pc = u16::try_from(pc).ok()?;
+    if word_pc > mask {
+        return None;
+    }
+    let (word, text) = system.snes_nec_disassemble(word_pc)?;
+    let next = u32::from(word_pc.wrapping_add(1) & mask);
+    Some(Decoded {
+        pc: u32::from(word_pc),
+        next,
+        bytes: nec_pack_program_word(word).to_vec(),
         text,
         target: None,
     })
@@ -162,8 +194,20 @@ impl DebugObserver for BusObserver<'_, '_> {
         self.debugger.cpu_execute(pc)
     }
 
+    fn sa1_execute(&self, pc: u32) -> bool {
+        self.debugger.sa1_execute(pc)
+    }
+
+    fn sa1_cycle(&mut self, at: Time, cycle: top_core::snes::Sa1Cycle) {
+        self.debugger.sa1_cycle(at, cycle);
+    }
+
     fn apu_execute(&self, pc: u16) -> bool {
         self.debugger.apu_execute(pc)
+    }
+
+    fn gsu_execute(&self, pc: u32) -> bool {
+        self.debugger.gsu_execute(pc)
     }
 
     fn cpu_fetch(
@@ -224,5 +268,13 @@ impl DebugObserver for BusObserver<'_, '_> {
 
     fn apu_reset(&mut self, at: Time) {
         self.debugger.apu_reset(at);
+    }
+
+    fn nec_execute(&self, pc: u16) -> bool {
+        self.debugger.nec_execute(pc)
+    }
+
+    fn nec_retired(&mut self, at: Time, pc: u16, regs: NecRegisters) -> bool {
+        self.debugger.nec_retired(at, pc, regs)
     }
 }

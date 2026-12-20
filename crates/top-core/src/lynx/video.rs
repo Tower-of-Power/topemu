@@ -21,7 +21,7 @@ pub const LYNX_WIDTH: usize = 160;
 /// Canonical Atari Lynx LCD height in visible lines.
 pub const LYNX_HEIGHT: usize = 102;
 /// Master ticks (16 MHz) per canonical LCD pixel transfer.
-pub const LYNX_PIXEL_PERIOD: u32 = PIXEL_TICKS;
+pub const LYNX_PIXEL_PERIOD: u64 = PIXEL_TICKS as u64;
 /// Preallocated `SourceLine` capacity per logical frame (ADR-0027 §1.4).
 pub const LYNX_VIDEO_LINES_CAP: usize = 256;
 /// Preallocated `SourceSpan` capacity per logical frame (ADR-0027 §1.4).
@@ -31,14 +31,14 @@ pub const LYNX_VIDEO_CODES_CAP: usize = 32_768;
 
 /// Canonical blank pixel code on `SourceId::LynxLcd` for Lynx I forced-low `REST`.
 pub const LYNX_PIXEL_BLANK: PixelCode =
-    PixelCode(((SourceId::LynxLcd as u32) << 24) | PixelCode::SOURCE_BLANK);
+    PixelCode(SourceId::LynxLcd.pixel_tag() | PixelCode::SOURCE_BLANK);
 
 /// Encode a resolved 12-bit `$GBR` colour (`bits 11..8 = G`, `7..4 = B`,
 /// `3..0 = R`) on `SourceId::LynxLcd`.
 #[must_use]
 #[allow(clippy::cast_lossless, reason = "const fn integer widening")]
 pub const fn lynx_gbr_pixel(gbr: u16) -> PixelCode {
-    PixelCode(((SourceId::LynxLcd as u32) << 24) | ((gbr & 0x0fff) as u32))
+    PixelCode(SourceId::LynxLcd.pixel_tag() | ((gbr & 0x0fff) as u32))
 }
 
 pub(super) fn emit_pixel(pixel: LcdPixel, at: u64, sink: &mut impl FrameSink) {
@@ -85,6 +85,7 @@ impl LynxRetain for () {
 }
 
 /// Preallocated canonical video arenas sized to ADR-0027 §1.4 bounds.
+#[derive(Clone)]
 pub struct LynxVideoArena {
     lines: Box<[SourceLine]>,
     spans: Box<[SourceSpan]>,

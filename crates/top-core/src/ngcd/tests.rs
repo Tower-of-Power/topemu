@@ -1469,5 +1469,30 @@ fn irq_reset_clears_all_latches_on_all_four_profiles() {
     }
 }
 
+#[test]
+fn is_blank_card_checks_exact_length_and_zero_bytes() {
+    assert!(!is_blank_card(&[]));
+    assert!(!is_blank_card(&[0; CARD_LEN - 1]));
+    assert!(!is_blank_card(&[0; CARD_LEN + 1]));
+    let mut card = [0u8; CARD_LEN];
+    assert!(is_blank_card(&card));
+    card[2] = 0x02;
+    assert!(!is_blank_card(&card));
+}
+
+#[test]
+fn prepare_universe_cdz_card_rejects_non_cdz_boards() {
+    for board in [Board::Front, Board::EarlyTop, Board::LateTop] {
+        let profile = Profile {
+            board,
+            region: Region::Japan,
+        };
+        assert_eq!(
+            prepare_universe_cdz_card(profile, firmware(&[0x60fe])),
+            Err(UniverseCardPrepError::NotCdzBoard)
+        );
+    }
+}
+
 #[path = "audio_tests.rs"]
 mod audio_tests;

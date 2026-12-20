@@ -318,9 +318,11 @@
 //! refer to the aftermarket panels.
 
 pub mod cart;
+pub mod link;
 
 mod audio;
 mod board;
+mod debug;
 mod debugger;
 mod frame;
 mod state;
@@ -332,8 +334,17 @@ pub use board::{
     check_lynx_claim,
 };
 pub use cart::{LynxDurableSnapshot, LynxSaveError};
+pub use debug::{
+    LYNX_APPLY_AUDIO_STEMS, LYNX_APPLY_FIELD_EDGE, LYNX_APPLY_IRQ_WAKE, LYNX_APPLY_LCD_DMA,
+    LYNX_APPLY_SUZY_DONE, LYNX_APPLY_UART_TICK, LynxCartDebugView, LynxCpuDebugView,
+    LynxMapDebugView, LynxMappedTarget, LynxMixerDebugView,
+};
 pub use frame::{FIELD_MAX, LynxField};
 pub use state::LynxFileTools;
+pub use top_mikey::{
+    AudioChannelView, AudioDebugView, MikeyDebugView, MikeyTimerView, UartDebugView,
+};
+pub use top_suzy::SuzyDebugView;
 pub use video::{
     LYNX_HEIGHT, LYNX_PIXEL_BLANK, LYNX_PIXEL_PERIOD, LYNX_VIDEO_CODES_CAP, LYNX_VIDEO_LINES_CAP,
     LYNX_VIDEO_SPANS_CAP, LYNX_WIDTH, LynxRetain, LynxVideoArena, lynx_gbr_pixel,

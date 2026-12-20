@@ -39,7 +39,7 @@ use top_host_api::{
     Time,
 };
 
-use crate::{FrameDigests, IntegrityClaim, IntegrityGate};
+use crate::{FrameDigests, IntegrityClaim, IntegrityGate, debug::gb_apu::ApuTap};
 use video::{Capture, Display, Picture};
 
 /// Standalone Game Boy family execution, including canonical A/V prefix.
@@ -288,6 +288,7 @@ impl GbSession {
             ));
         }
         self.movie = None;
+        self.debug.apu = crate::debug::gb_apu::ApuMonitor::default();
         self.gate.enter(claim);
         Ok(())
     }
@@ -404,12 +405,16 @@ impl GbSession {
                 self.reassert_debug_freezes();
             }
         }
+        let apu = &mut self.debug.apu;
+        let sample_start = apu.pending_len();
         let result = run_to(
             &mut self.system,
             &mut self.states,
             &mut self.capture,
             horizon,
+            apu.capture(phase != ExecutionPhase::Speculative),
         )?;
+        apu.retain_scope(sample_start);
         if let Some(boundary) = result {
             self.digests = self.capture.seal(
                 &self.system,
@@ -441,10 +446,21 @@ impl GbSession {
     pub fn advance_to(&mut self, horizon: Time) -> Result<Option<GbFrameBoundary>, StateError> {
         let boundary = self.advance(horizon, ExecutionPhase::Retained, false)?;
         if boundary.is_some() {
+            self.debug.apu.frame_done();
             self.capture.reset(self.system.gb_video_start());
             self.display.invalidate();
         }
         Ok(boundary)
+    }
+
+    const fn apu_debug_allowed(&self) -> bool {
+        !self.gate.forced && self.gate.active_claim().is_none()
+    }
+
+    fn deliver_audio(&mut self, out: &mut dyn top_host_api::AudioSink) {
+        self.capture
+            .pcm
+            .deliver(&mut self.debug.apu.audio_sink(out));
     }
 
     fn predict(&mut self, depth: NonZeroU8) -> Result<bool, StateError> {
@@ -546,13 +562,20 @@ fn run_to(
     state: &mut state::States,
     capture: &mut Capture,
     horizon: Time,
+    samples: Option<&mut Vec<top_core::av::GbApuSample>>,
 ) -> Result<Option<GbFrameBoundary>, StateError> {
     let mut workspace = GbFrameWorkspace {
         recovery: &mut state.recovery,
         equality: &mut state.equality,
     };
-    let run = capture
-        .with_sink(|sink| system.gb_run_frame_video(&mut Play, horizon, &mut workspace, sink));
+    let run = capture.with_sink(|sink| {
+        system.gb_run_frame_video(
+            &mut Play,
+            horizon,
+            &mut workspace,
+            &mut ApuTap::new(sink, samples),
+        )
+    });
     match run.outcome {
         top_core::RunOutcome::Reached(_) => Ok(run.boundary),
         top_core::RunOutcome::StateError(error) => Err(crate::state::positional_error(error)),
@@ -576,6 +599,7 @@ fn simulate(
             states,
             &mut predict.capture,
             state::horizon(system.cut()),
+            None,
         )?
         else {
             return Ok(false);

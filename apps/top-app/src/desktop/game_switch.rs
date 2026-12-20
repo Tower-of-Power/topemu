@@ -611,6 +611,16 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             self.disc_prompt = Some((*refusal.source, *choice, *refusal.problem));
             return;
         }
+        if let Some(choice) = refusal.lynx_geometry.take() {
+            self.log_launch(format_args!(
+                "Launch waiting for a Lynx geometry choice: {} kind={}: {}",
+                refusal.source.path.display(),
+                refusal.problem.log_kind(),
+                refusal.problem.summary
+            ));
+            self.lynx_geometry_prompt = Some((*refusal.source, *choice, *refusal.problem));
+            return;
+        }
         let bios = refusal.problem.firmware;
         let bios_system = refusal
             .problem
@@ -664,6 +674,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         // end with the game (UX-A4).
         self.session.reset();
         self.disc_prompt = None;
+        self.lynx_geometry_prompt = None;
         self.import = None;
         self.mdplus_failure = None;
         self.mdplus_prompt = None;
@@ -684,6 +695,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.xband_file_picker = None;
         self.tape_picker = None;
         self.game.take().map_or(Ok(()), |mut game| {
+            let was_ngcd = game.ngcd;
             let closed = if let Some(log) = game.core.diagnostic_log.take() {
                 let (mut status, closed) = game.core.runtime.shutdown_with_status();
                 status.dropped_frames = game.core.frames.dropped();
@@ -700,6 +712,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             } else {
                 game.core.runtime.shutdown()
             };
+            if was_ngcd {
+                self.bios.invalidate_ngcd_status();
+            }
             self.library_data.check_saves();
             self.invalidate_library_details();
             closed

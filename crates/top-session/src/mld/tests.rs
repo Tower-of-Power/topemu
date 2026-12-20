@@ -315,3 +315,18 @@ fn equally_numbered_passes_from_different_sessions_do_not_match() {
     assert_eq!(req.pass(), b.packet.as_ref().unwrap().pass());
     assert!(!b.accept(req.failed()));
 }
+
+#[test]
+fn mld1_rejects_wide_video_evidence() {
+    let narrow = field();
+    let spans = [SourceSpan {
+        start: 1 << 32,
+        ..narrow.spans[0]
+    }];
+    let wide = Field {
+        spans: &spans,
+        ..narrow
+    };
+    assert!(wide.digest().is_some());
+    assert_eq!(digest(&wide, tracks()), None);
+}

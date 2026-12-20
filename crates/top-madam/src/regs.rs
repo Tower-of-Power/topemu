@@ -2,6 +2,7 @@
 //! MADAM `0x0000..=0x07FC` register decode, abort latching, fences and wait states.
 
 use crate::Madam;
+use crate::audio_dma::AUDIO_DMA_IDLE;
 use crate::state::{
     ABORT_MASK, DMA_PBUS_LEN_INDEX, DMA_VDL_HEAD_INDEX, HCNT_MASK, MATRIX_CTRL_MASK,
     MATRIX_STATUS_MASK, STATUS_MASK,
@@ -54,11 +55,6 @@ pub mod mctl {
     /// Bit 21: Horizontal counter (`HCNT`) write enable.
     pub const HCNT_WRITE_EN: u32 = 1 << 21;
 }
-
-const STATUS_CEL_ON: u32 = 1 << 4;
-const STATUS_CEL_PAUSED: u32 = 1 << 5;
-const STATUS_CEL_END: u32 = 1 << 6;
-const STATUS_PAUSE_REQ: u32 = 1 << 7;
 
 const PRIV_SYSRAM_BITS: u32 = 0x0000_0007;
 
@@ -160,26 +156,10 @@ impl Madam {
                 }
             }
             0x0044 => self.state.anvil_feature = value,
-            0x0100 => {
-                // CORE1 stub (full CEL execution lands in #614): complete cleanly
-                // so firmware polling CEL-on does not spin indefinitely.
-                self.state.status &= !(STATUS_CEL_ON | STATUS_CEL_PAUSED | STATUS_PAUSE_REQ);
-                self.state.status |= STATUS_CEL_END;
-            }
-            0x0104 => {
-                // SPRSTOP discards in-flight CEL work and clears busy/pause flags.
-                self.state.status &= !(STATUS_CEL_ON | STATUS_CEL_PAUSED | STATUS_PAUSE_REQ);
-            }
-            0x0108 => {
-                // SPRCNTU clears pause flags and resumes.
-                self.state.status &= !(STATUS_CEL_PAUSED | STATUS_PAUSE_REQ);
-            }
-            0x010C => {
-                // SPRPAUS latches pause request when CEL is active.
-                if self.state.status & STATUS_CEL_ON != 0 {
-                    self.state.status |= STATUS_PAUSE_REQ | STATUS_CEL_PAUSED;
-                }
-            }
+            0x0100 => self.write_sprstrt(),
+            0x0104 => self.write_sprstop(),
+            0x0108 => self.write_sprcntu(),
+            0x010C => self.write_sprpaus(),
             0x0110 => self.state.cel_ctl0 = value,
             0x0120 => self.state.ppmpc = value,
             0x0130..=0x013C => self.state.regctl[((offset - 0x0130) / 4) as usize] = value,
@@ -195,8 +175,11 @@ impl Madam {
             0x0238 => self.state.fence[2] = value,
             0x023C => self.state.fence[3] = value,
             0x0300..=0x03FC => self.state.mmu_slots[((offset - 0x0300) / 4) as usize] = value,
+            0x0400..=0x04CC | 0x0500..=0x053C => self.write_audio_dma_word(offset, value),
             0x0570..=0x057C => self.write_pbus_word(offset, value),
-            0x0400..=0x05FC => self.state.dma_stack[((offset - 0x0400) / 4) as usize] = value,
+            0x04D0..=0x04FC | 0x0540..=0x056C | 0x0580..=0x05FC => {
+                self.state.dma_stack[((offset - 0x0400) / 4) as usize] = value;
+            }
             0x0600..=0x069C => self.state.matrix_stack[((offset - 0x0600) / 4) as usize] = value,
             0x07F0 => self.state.matrix_ctrl |= value & MATRIX_CTRL_MASK,
             0x07F4 => self.state.matrix_ctrl &= !(value & MATRIX_CTRL_MASK),
@@ -216,6 +199,11 @@ impl Madam {
         if self.state.abort == 0 && masked != 0 {
             self.state.abort = masked;
         }
+    }
+
+    /// Latches DMA / SPORT privilege fault bits in `0x0024` until cleared by software.
+    pub fn record_priv_fault(&mut self, bit: u32) {
+        self.state.priv_fault |= bit & crate::state::PRIV_MASK;
     }
 
     /// Resynchronizes MADAM's horizontal counter to `1` on CLIO's `PCSC` pulse
@@ -345,9 +333,13 @@ impl Madam {
     /// Stops CEL and player-port work on software reset while preserving RAM configuration,
     /// fences, DMA descriptors and other registers (`board.rs` note 8).
     pub fn soft_reset(&mut self) {
-        self.state.status &= !(STATUS_CEL_ON | STATUS_CEL_PAUSED | STATUS_PAUSE_REQ);
+        self.reset_cel_for_soft_reset();
         self.state.mctl &= !mctl::PBUS_DMA;
         self.state.pbus_effect = None;
+        self.state.audio_channel = AUDIO_DMA_IDLE;
+        self.state.audio_beats_left = 0;
+        self.state.audio_effect = None;
+        self.state.audio_gap_until = 0;
     }
 }
 

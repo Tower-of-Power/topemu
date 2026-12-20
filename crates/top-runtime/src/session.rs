@@ -342,6 +342,12 @@ pub trait RuntimeSession {
         None
     }
 
+    fn lynx_nvram_write(&mut self) -> Option<(u64, Vec<u8>)> {
+        None
+    }
+
+    fn acknowledge_lynx_nvram(&mut self, _id: u64, _ack: WriteAck) {}
+
     fn pcb_battery_pending(&self) -> bool {
         false
     }
@@ -449,6 +455,10 @@ pub trait RuntimeSession {
 impl RuntimeSession for top_session::SnesSession {
     fn set_cheats(&mut self, patches: top_cheats::Patches) -> top_cheats::Support {
         top_session::SnesSession::set_cheats(self, patches)
+    }
+
+    fn set_profiling(&mut self, hooks: Option<crate::performance::Callbacks>) {
+        top_session::SnesSession::set_profiling(self, hooks);
     }
 
     fn diagnostic_epoch(&self) -> Option<u32> {
@@ -1484,6 +1494,142 @@ impl RuntimeSession for top_session::GbSession {
     fn set_integrity_mode(&mut self, enabled: bool) -> Result<(), top_host_api::DebugError> {
         top_session::GbSession::set_integrity_mode(self, enabled);
         Ok(())
+    }
+}
+
+impl RuntimeSession for top_session::LynxSession {
+    fn core(&mut self) -> &mut dyn CoreSession {
+        self
+    }
+
+    fn achievement_memory(&self) -> Option<&dyn top_host_api::AchievementMemory> {
+        Some(self)
+    }
+
+    fn cut(&self) -> Time {
+        top_session::LynxSession::cut(self)
+    }
+
+    fn ticks_per_second(&self) -> NonZeroU64 {
+        top_session::LynxSession::ticks_per_second()
+    }
+
+    fn slot_ready(&self) -> bool {
+        top_session::LynxSession::slot_ready(self)
+    }
+
+    fn pause_handle(&mut self) -> Option<PauseHandle> {
+        Some(top_session::LynxSession::pause_handle(self))
+    }
+
+    fn fixed_vsync_field(&self) -> Option<FixedVsyncField> {
+        Some(FixedVsyncField {
+            ticks: self.fixed_field_ticks(),
+            tolerance: 1,
+        })
+    }
+
+    fn take_field_cadence(&mut self) -> Option<FieldCadence> {
+        let (ticks, aligned) = top_session::LynxSession::take_field_cadence(self)?;
+        Some(FieldCadence { ticks, aligned })
+    }
+
+    fn active_lines(&self) -> Option<u32> {
+        Some(self.av_info().height)
+    }
+
+    fn port_one_device(&self) -> Option<u32> {
+        Some(1)
+    }
+
+    fn restored_picture(&self) -> Option<top_host_api::FrameRef<'_>> {
+        self.retained_picture()
+    }
+
+    fn rewind_session(&mut self) -> Option<&mut dyn RuntimeRewind> {
+        Some(self)
+    }
+
+    fn frame_digests(&mut self) -> Option<top_session::FrameDigests> {
+        self.digests()
+    }
+
+    fn set_cheats(&mut self, patches: top_cheats::Patches) -> top_cheats::Support {
+        if self.set_patches(patches).is_ok() {
+            top_cheats::Support::FULL
+        } else {
+            top_cheats::Support::NONE
+        }
+    }
+
+    fn set_integrity_mode(&mut self, enabled: bool) -> Result<(), top_host_api::DebugError> {
+        if enabled {
+            self.enter_integrity_claim(top_session::IntegrityClaim::Hardcore)
+        } else {
+            self.leave_integrity_claim();
+            Ok(())
+        }
+    }
+
+    fn debugger_status(&mut self) -> (bool, bool) {
+        (
+            self.active_integrity_claim().is_some(),
+            self.outside_writes() != 0,
+        )
+    }
+
+    fn save_ram_write(&mut self) -> Option<(u64, Vec<u8>)> {
+        let store = top_session::LynxSaveStore::Eeprom;
+        let write = self.save_write(store)?.clone();
+        Some(save_image(&write, self.persisted_save(store)))
+    }
+
+    fn acknowledge_save_ram(&mut self, id: u64, ack: WriteAck) {
+        self.acknowledge_save(top_session::LynxSaveStore::Eeprom, id, ack);
+    }
+
+    fn lynx_nvram_write(&mut self) -> Option<(u64, Vec<u8>)> {
+        let store = top_session::LynxSaveStore::Nvram;
+        let write = self.save_write(store)?.clone();
+        Some(save_image(&write, self.persisted_save(store)))
+    }
+
+    fn acknowledge_lynx_nvram(&mut self, id: u64, ack: WriteAck) {
+        self.acknowledge_save(top_session::LynxSaveStore::Nvram, id, ack);
+    }
+}
+
+impl RuntimeRewind for top_session::LynxSession {
+    fn integrity_mode(&self) -> bool {
+        self.active_integrity_claim().is_some()
+    }
+
+    fn configure_rewind(&mut self, bytes: usize, fields: usize) -> bool {
+        top_session::LynxSession::configure_rewind(self, bytes, fields)
+    }
+
+    fn disable_rewind(&mut self) {
+        top_session::LynxSession::disable_rewind(self);
+    }
+
+    fn rewind_available(&self) -> usize {
+        top_session::LynxSession::rewind_available(self)
+    }
+
+    fn rewind_storage(&self) -> (usize, usize, bool) {
+        top_session::LynxSession::rewind_storage(self)
+    }
+
+    fn capture_rewind(&mut self) -> Result<Option<top_session::RewindCapture>, StateError> {
+        top_session::LynxSession::capture_rewind(self)
+    }
+
+    fn accept_rewind(&mut self, result: top_session::RewindResult) -> bool {
+        top_session::LynxSession::accept_rewind(self, result)
+    }
+
+    fn rewind(&mut self, fields: usize) -> Result<(), StateError> {
+        top_session::LynxSession::rewind(self, fields)
     }
 }
 

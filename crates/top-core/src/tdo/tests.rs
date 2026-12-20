@@ -709,3 +709,81 @@ fn nvram_power_cycle_uses_only_the_confirmed_profile_image() {
     }
     assert_eq!(reboot(TdoProfile::Fz1Europe).tdo_nvram()[5], b'Z');
 }
+
+#[test]
+fn memory_visitors_preserve_positional_order() {
+    use top_state::Stateful;
+
+    let mut system = boot_synthetic(TdoProfile::Fz1Usa, ROM_MEMORY_MAP);
+    let mut ids = Vec::new();
+    system
+        .machine
+        .sys
+        .blocks(|b| ids.push((b.id().path, b.id().key)));
+    assert_eq!(
+        ids,
+        [
+            ([0; 4], 16),
+            ([0; 4], 17),
+            ([0; 4], 18),
+            ([2, 0, 0, 0], 1),
+            ([5, 1, 0, 0], 1)
+        ]
+    );
+    let mut writable = Vec::new();
+    system
+        .machine
+        .sys
+        .blocks_mut(|b| writable.push((b.id().path, b.id().key)));
+    assert_eq!(writable, ids);
+}
+
+#[test]
+fn pal_eleven_tenths_grid_preserves_a_clipped_line() {
+    use top_bus::av::{
+        Aperture, FieldCut, FieldInfo, FieldWriter, FrameSink, Parity, PixelCode, SourceId,
+        SourceLine, SourceSpan, Span, VideoStandard,
+    };
+    use top_time::{TdoStandard, TdoTimebase};
+    // Capacity witness only. ADR-0026 profiles still use the stock grid.
+    let pal = TdoTimebase::new(TdoStandard::Pal);
+    let dot = 11 * u64::from(pal.dot());
+    let cut = FieldCut {
+        raster: 0,
+        offset: 11 * u64::from(pal.half_line()),
+        line_ticks: 11 * u64::from(pal.line()),
+    };
+    assert_eq!(cut.line_ticks, 10_990_425_600);
+    assert_eq!(cut.offset, 5_495_212_800);
+    let mut lines = [SourceLine::default(); 1];
+    let mut spans = [SourceSpan::default(); 1];
+    let mut codes = [PixelCode(0); 472];
+    let mut writer = FieldWriter::new(&mut lines, &mut spans, &mut codes);
+    writer.span(
+        Span {
+            raster: 0,
+            start: cut.offset,
+            period: dot,
+        },
+        &[PixelCode(1); 472],
+    );
+    let info = FieldInfo {
+        index: 0,
+        complete: true,
+        aperture: Aperture::FullRaster,
+        standard: VideoStandard::Pal,
+        start: cut.offset,
+        end: cut.line_ticks,
+        parity: Parity::Even,
+        aligned: false,
+        start_cut: Some(cut),
+    };
+    let field = writer.finish_source(info, SourceId::TdoClio, 0);
+    let span = field.spans[0];
+    assert_eq!(span.start, cut.offset);
+    assert_eq!(
+        span.start + u64::from(span.count) * span.period,
+        cut.line_ticks
+    );
+    assert!(field.digest().is_some());
+}

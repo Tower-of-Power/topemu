@@ -942,6 +942,7 @@ fn report_system(system: System) -> (&'static str, &'static str) {
         System::Atari2600 => ("2600", ""),
         System::GameBoy => ("GB", "sys:gb"),
         System::GameBoyColor => ("GBC", "sys:gbc"),
+        System::Snes => ("SNES", "sys:snes"),
         System::Lynx => ("LYNX", "sys:lynx"),
         System::NeoGeo => ("NEO", "sys:neogeo"),
         System::NeoGeoCd => ("NGCD", "sys:ngcd"),
@@ -1010,6 +1011,11 @@ mod tests {
     }
 
     #[test]
+    fn lynx_reports_use_the_lynx_system_label() {
+        assert_eq!(report_system(System::Lynx), ("LYNX", "sys:lynx"));
+    }
+
+    #[test]
     fn pocket_reports_use_the_games_repository_labels() {
         assert_eq!(report_system(System::NeoGeoPocket), ("NGP", "sys:ngp"));
         assert_eq!(
@@ -1021,6 +1027,11 @@ mod tests {
     #[test]
     fn neogeo_reports_use_the_games_repository_label() {
         assert_eq!(report_system(System::NeoGeo), ("NEO", "sys:neogeo"));
+    }
+
+    #[test]
+    fn snes_reports_use_the_games_repository_label() {
+        assert_eq!(report_system(System::Snes), ("SNES", "sys:snes"));
     }
 
     #[test]

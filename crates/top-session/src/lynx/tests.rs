@@ -1,0 +1,936 @@
+// SPDX-License-Identifier: MPL-2.0
+use super::*;
+use crate::{LynxSaveStore, WriteAck};
+use top_core::cartridge::lynx::{
+    Bank, BankKind, Eeprom, EepromChip, EepromOrg, Geometry, ResolveOptions, resolve,
+};
+
+const TIMER_PROGRAM: &[u8] = &[
+    0xa5, 0x80, // LDA $80
+    0xf0, 0xfc, // BEQ $0200
+    0xcd, 0x00, 0xfd, // CMP TIM0BKUP
+    0xf0, 0xf7, // BEQ $0200
+    0x8d, 0x00, 0xfd, // STA TIM0BKUP
+    0x80, 0xf2, // BRA $0200
+];
+
+fn bll(code: &[u8]) -> Vec<u8> {
+    let len = u16::try_from(10 + code.len()).unwrap().to_be_bytes();
+    let mut image = vec![0x80, 8, 2, 0, len[0], len[1], b'B', b'S', b'9', b'3'];
+    image.extend_from_slice(code);
+    image
+}
+
+fn session(code: &[u8]) -> LynxSession {
+    let image = bll(code);
+    let cart = resolve(&image, ResolveOptions::default()).unwrap();
+    LynxSession::boot(
+        &cart,
+        LynxConfig::default(),
+        None,
+        LynxInitialSaves::default(),
+        None,
+        NonZeroU64::MIN,
+    )
+    .unwrap()
+}
+
+#[derive(Default)]
+struct Output {
+    first: Option<u64>,
+    next: u64,
+    count: u64,
+}
+
+impl top_host_api::AudioSink for Output {
+    fn push(&mut self, batch: PcmBatch<'_>) {
+        assert_eq!(batch.rate, PCM_RATE);
+        if self.first.is_none() {
+            self.first = Some(batch.first);
+            self.next = batch.first;
+        }
+        assert_eq!(batch.first, self.next);
+        let len = batch.frames.len() as u64;
+        self.next += len;
+        self.count += len;
+    }
+}
+
+struct Effects;
+
+impl top_host_api::EffectSink for Effects {
+    fn stage(&mut self, _: top_host_api::Effect) {}
+}
+
+const CONTROL: RunControl = RunControl {
+    video: true,
+    audio: true,
+    audio_never_needed: false,
+    phase: ExecutionPhase::Retained,
+};
+
+fn run(session: &mut LynxSession, audio: &mut Output, ctl: RunControl) -> RunOutcome {
+    let mut out = FrameOutputs {
+        video: VideoOut::None,
+        audio,
+        effects: &mut Effects,
+    };
+    session.run_frame(ctl, &mut out)
+}
+
+fn field(session: &mut LynxSession, audio: &mut Output) {
+    assert_eq!(run(session, audio, CONTROL), RunOutcome::FrameDone);
+}
+
+fn pad(session: &mut LynxSession, buttons: u16) {
+    session
+        .push_event(HostEvent {
+            at: None,
+            kind: HostEventKind::Pad { port: 0, buttons },
+        })
+        .unwrap();
+}
+
+#[test]
+fn lynx_cut_debugger_stop_retains_target_and_prefix() {
+    let mut straight = session(TIMER_PROGRAM);
+    let mut split = session(TIMER_PROGRAM);
+    let (mut pcm_a, mut pcm_b) = (Output::default(), Output::default());
+    field(&mut straight, &mut pcm_a);
+    field(&mut split, &mut pcm_b);
+    let opening = split.cut().edge;
+    let target = split.system.next_frame_cut();
+    split.attach_debugger(0x80).unwrap();
+    split.debugger.as_mut().unwrap().obs.after = opening + 16_000;
+    let RunOutcome::Stopped(reason) = run(&mut split, &mut pcm_b, CONTROL) else {
+        panic!("watchpoint did not stop");
+    };
+    assert_eq!(reason.field_target, target);
+    assert!((opening + 16_000..target.edge).contains(&reason.cut.edge));
+    let prefix = split.capture.as_ref().unwrap();
+    assert!(prefix.prefix.unwrap().codes() > 0);
+    assert!(!prefix.pcm.frames.is_empty());
+    let mut slot = split.checkpoint().unwrap();
+    split.detach_debugger();
+    field(&mut split, &mut pcm_b);
+    field(&mut straight, &mut pcm_a);
+    assert_eq!(split.cut(), target);
+    assert_eq!(split.digests(), straight.digests());
+    assert_eq!(split.state_hash().unwrap(), straight.state_hash().unwrap());
+    assert_eq!(pcm_a.next, pcm_b.next);
+    split.restore_checkpoint(&mut slot).unwrap();
+    field(&mut split, &mut Output::default());
+    assert_eq!(split.digests(), straight.digests());
+}
+
+#[test]
+fn lynx_pacing_50_60_75hz_and_midrun_rate_change() {
+    let mut session = session(TIMER_PROGRAM);
+    let mut pcm = Output::default();
+    let mut expected = ratio(200_000, 3_339);
+    assert_eq!(session.av_info().fps, expected);
+    for (backup, period, rate) in [
+        (158, 267_120, ratio(200_000, 3_339)),
+        (126, 213_360, ratio(200_000, 2_667)),
+        (189, 319_200, ratio(20_000, 399)),
+    ] {
+        session.debug_write_dram(0x80, backup).unwrap();
+        field(&mut session, &mut pcm);
+        assert_eq!(session.av_info().fps, expected);
+        field(&mut session, &mut pcm);
+        if expected != rate {
+            assert_eq!(session.av_info().fps, expected);
+        }
+        // A write can change the next prediction's distance until both ends
+        // land on real VBlank edges. Wait for two complete aligned periods.
+        for _ in 0..4 {
+            field(&mut session, &mut pcm);
+        }
+        assert_eq!(session.av_info().fps, rate);
+        assert_eq!(session.fixed_field_ticks(), period);
+        expected = rate;
+    }
+    assert!(pcm.count.abs_diff(session.cut().edge * 3 / 1000) <= 1);
+    let positional = session.save_bytes(StateContext::SameBinary).unwrap();
+    session.reset(ResetKind::PowerOn).unwrap();
+    assert_eq!(session.av_info().fps, ratio(200_000, 3_339));
+    session
+        .load_bytes(StateContext::SameBinary, &positional)
+        .unwrap();
+    assert_eq!(session.av_info().fps, expected);
+}
+
+#[test]
+fn lynx_cut_replay_identity_rejects_mismatch() {
+    let mut writer = session(TIMER_PROGRAM);
+    writer.begin_movie().unwrap();
+    let mut movie = writer.finish_movie().unwrap();
+    let mut reader = session(TIMER_PROGRAM);
+    let before = reader.state_hash().unwrap();
+    let mut encoded = movie.encode().unwrap();
+    encoded[9] = 2;
+    assert!(matches!(
+        LynxMovie::decode(&encoded),
+        Err(StateError::Incompatible)
+    ));
+    movie.frame_cut = 2;
+    assert_eq!(
+        movie.restore_start(&mut reader),
+        Err(StateError::Incompatible)
+    );
+    assert_eq!(
+        movie.replay_due(&mut reader, &mut 0),
+        Err(EventError::Refused)
+    );
+    assert_eq!(reader.state_hash().unwrap(), before);
+    let mut state = reader.save_bytes(StateContext::File).unwrap();
+    state[5] = 2;
+    assert_eq!(
+        reader.load_bytes(StateContext::File, &state),
+        Err(StateError::Incompatible)
+    );
+    assert_eq!(reader.state_hash().unwrap(), before);
+}
+
+#[test]
+fn lynx_movie_production_codec_roundtrip() {
+    let mut original = session(TIMER_PROGRAM);
+    original.begin_movie().unwrap();
+    let mut hashes = Vec::new();
+    for input in [1, 0x100, 8, 0x80] {
+        pad(&mut original, input);
+        field(&mut original, &mut Output::default());
+        hashes.push((original.state_hash().unwrap(), original.digests()));
+    }
+    let bytes = original.finish_movie().unwrap().encode().unwrap();
+    let movie = LynxMovie::decode(&bytes).unwrap();
+    assert_eq!(movie.family(), top_core::cartridge::identify::Family::Lynx);
+    let mut playback = session(TIMER_PROGRAM);
+    playback.set_presentation(LynxPresentation {
+        rotation: Rotation::Ccw90,
+        ..LynxPresentation::default()
+    });
+    movie.restore_start(&mut playback).unwrap();
+    let mut cursor = 0;
+    for (state, digests) in hashes {
+        movie.replay_due(&mut playback, &mut cursor).unwrap();
+        field(&mut playback, &mut Output::default());
+        assert_eq!(playback.state_hash().unwrap(), state);
+        assert_eq!(playback.digests(), digests);
+    }
+    assert_eq!(cursor, movie.entries().len());
+}
+
+#[test]
+fn lynx_claim_refuses_bll_direct_load() {
+    let bytes = bll(TIMER_PROGRAM);
+    let image = resolve(&bytes, ResolveOptions::default()).unwrap();
+    for claim in [
+        IntegrityClaim::Hardcore,
+        IntegrityClaim::Ranked,
+        IntegrityClaim::Verify,
+    ] {
+        assert!(matches!(
+            LynxSession::boot(
+                &image,
+                LynxConfig::default(),
+                None,
+                LynxInitialSaves::default(),
+                Some(claim),
+                NonZeroU64::MIN
+            ),
+            Err(LynxLaunchError::Machine(LynxError::ClaimRefused { .. }))
+        ));
+    }
+}
+
+// Exercise dispatch with the same gate that a qualified stock launch enters.
+// Synthetic firmware is separately refused by the production preflight.
+fn claimed() -> LynxSession {
+    let mut session = session(TIMER_PROGRAM);
+    assert_eq!(
+        session.enter_integrity_claim(IntegrityClaim::Hardcore),
+        Err(DebugError::Refused)
+    );
+    session.gate.enter(IntegrityClaim::Hardcore);
+    session
+}
+
+#[test]
+fn lynx_claim_refuses_cheats_and_debug_write() {
+    let mut session = claimed();
+    let patches = top_cheats::Patches::from_patches([top_cheats::Patch::RamByte {
+        address: 0xfe00,
+        value: 1,
+    }]);
+    let before = session.state_hash().unwrap();
+    assert_eq!(session.set_patches(patches), Err(DebugError::Refused));
+    assert_eq!(
+        session.debug_write_dram(0xfe00, 1),
+        Err(DebugError::Refused)
+    );
+    assert_eq!(session.state_hash().unwrap(), before);
+}
+
+#[test]
+fn lynx_claim_refuses_user_load_and_rewind() {
+    let mut session = claimed();
+    let saved = session.save_bytes(StateContext::File).unwrap();
+    assert_eq!(
+        session.load_state(StateContext::File, StateSource::Bytes(&saved)),
+        Err(StateError::Refused)
+    );
+    assert_eq!(session.rewind(1), Err(StateError::Refused));
+    assert_eq!(
+        session.set_run_ahead(NonZeroU8::new(1)),
+        Err(DebugError::Refused)
+    );
+}
+
+#[test]
+fn lynx_claim_refuses_informed_overlays_and_debugger_attach() {
+    for claim in [
+        IntegrityClaim::Hardcore,
+        IntegrityClaim::Ranked,
+        IntegrityClaim::Verify,
+    ] {
+        let mut session = session(TIMER_PROGRAM);
+        session.gate.enter(claim);
+        assert_eq!(
+            session.set_informed_overlays(true),
+            Err(DebugError::Refused)
+        );
+        assert_eq!(session.attach_debugger(0xfe00), Err(DebugError::Refused));
+        assert_eq!(
+            session.set_lynx_collectors(crate::LynxCollectorFlags::ALL),
+            Err(DebugError::Refused)
+        );
+        assert!(session.probe().is_none());
+        assert_eq!(session.active_integrity_claim(), Some(claim));
+
+        // Opening the debugger explicitly leaves claims mode (ADR-0027 §11.3)
+        // and invalidates cold boot so claims cannot be re-entered without reset.
+        session.open_debugger_leaving_claim().unwrap();
+        assert_eq!(session.active_integrity_claim(), None);
+        assert!(session.debugger_attached());
+        assert!(session.probe().is_some());
+        assert_eq!(
+            session.enter_integrity_claim(claim),
+            Err(DebugError::IntegrityRequiresColdBoot)
+        );
+    }
+}
+
+#[test]
+fn lynx_claim_admits_rotation_ghosting_and_follow_flip() {
+    let mut session = claimed();
+    for (key, value) in [
+        ("lynx.rotation", "cw90"),
+        ("lynx.lcd.ghosting", "on"),
+        ("lynx.lcd.follow_flip", "on"),
+        ("lynx.lcd.backlight", "off"),
+    ] {
+        session
+            .push_event(HostEvent {
+                at: None,
+                kind: HostEventKind::Option {
+                    key: key.into(),
+                    value: value.into(),
+                },
+            })
+            .unwrap();
+    }
+    assert_eq!(
+        session.active_integrity_claim(),
+        Some(IntegrityClaim::Hardcore)
+    );
+    let av = session.av_info();
+    assert_eq!((av.width, av.height, av.aspect), (102, 160, ratio(51, 80)));
+    assert!(session.presentation().ghosting && session.presentation().follow_flip);
+    assert!(!session.presentation().backlight);
+}
+
+fn store(code: &mut Vec<u8>, address: u16, value: u8) {
+    let [lo, hi] = address.to_le_bytes();
+    code.extend_from_slice(&[0xa9, value, 0x8d, lo, hi]);
+}
+
+#[test]
+fn lynx_rotation_and_follow_flip_no_double_invert() {
+    for flipped in [false, true] {
+        for left in [false, true] {
+            let mut code = Vec::new();
+            store(&mut code, 0xfc92, if left { 8 } else { 0 });
+            store(&mut code, 0xfd92, if flipped { 11 } else { 9 });
+            store(&mut code, 0xfda0, 10);
+            code.extend_from_slice(&[0x80, 0xfe]);
+            let mut native = session(&code);
+            let mut rotated = session(&code);
+            // Complete setup before stamping a pad edge.
+            for seat in [&mut native, &mut rotated] {
+                field(seat, &mut Output::default());
+                assert_eq!(seat.system.lynx_left_hand(), left);
+                assert_eq!(seat.system.lynx_lcd().flipped(), flipped);
+            }
+            rotated.set_presentation(LynxPresentation {
+                rotation: Rotation::Cw90,
+                ghosting: true,
+                follow_flip: true,
+                backlight: false,
+            });
+            pad(&mut rotated, 1 << 4); // Up maps to Left before inversion.
+            field(&mut native, &mut Output::default());
+            field(&mut rotated, &mut Output::default());
+            assert_eq!(native.digests(), rotated.digests());
+            let expected = if flipped || left { 0x10 } else { 0x20 };
+            assert_eq!(rotated.system.lynx_peek(0xfcb0), expected);
+            assert!(
+                rotated
+                    .retained_picture()
+                    .unwrap()
+                    .pixels
+                    .iter()
+                    .all(|&b| b == 0)
+            );
+        }
+    }
+}
+
+#[test]
+fn lynx_rewind_and_run_ahead_match_the_retained_timeline() {
+    let mut straight = session(TIMER_PROGRAM);
+    let mut predicted = session(TIMER_PROGRAM);
+    predicted.set_run_ahead(NonZeroU8::new(2)).unwrap();
+    assert!(predicted.configure_rewind(4 * 1024 * 1024, 8));
+    let mut trace = Vec::new();
+    for _ in 0..4 {
+        field(&mut straight, &mut Output::default());
+        field(&mut predicted, &mut Output::default());
+        let hash = predicted.state_hash().unwrap();
+        assert_eq!(hash, straight.state_hash().unwrap());
+        assert_eq!(predicted.digests(), straight.digests());
+        assert!(predicted.capture_rewind().unwrap().is_some());
+        trace.push(hash);
+    }
+    predicted.rewind(2).unwrap();
+    assert_eq!(predicted.state_hash().unwrap(), trace[1]);
+    for expected in &trace[2..] {
+        field(&mut predicted, &mut Output::default());
+        assert_eq!(predicted.state_hash().unwrap(), *expected);
+    }
+}
+
+fn battery_program() -> Vec<u8> {
+    let mut code = vec![
+        0xad, 0xb0, 0xfc, // LDA JOYSTICK
+        0x29, 1, // AND #A
+        0xf0, 0xf9, // BEQ wait
+    ];
+    store(&mut code, 0xfcb3, 0x5a);
+    store(&mut code, 0xfd8a, 0x10);
+    // C46 x16 EWEN: start/opcode/address = 100110000.
+    // WRITE cell 0: 101000000, followed by 16 data bits.
+    for (number, bits) in [(0b100_110000, 9), (0b101_000000_1010010100111100, 25)] {
+        store(&mut code, 0xfd87, 3);
+        store(&mut code, 0xfd87, 2);
+        // 128 clocks on RCART0 raise chip select.
+        code.extend_from_slice(&[0xa2, 128, 0x9c, 0xb2, 0xfc, 0xca, 0xd0, 0xfa]);
+        for bit in (0..bits).rev() {
+            store(
+                &mut code,
+                0xfd8b,
+                if number & (1 << bit) != 0 { 0x10 } else { 0 },
+            );
+            code.extend_from_slice(&[0x9c, 0xb2, 0xfc].repeat(4));
+        }
+    }
+    store(&mut code, 0xfd87, 3);
+    store(&mut code, 0xfd87, 2);
+    code.extend_from_slice(&[0x80, 0xfe]);
+    code
+}
+
+#[test]
+fn lynx_eeprom_and_nvram_confirmed_persistence_roundtrip() {
+    let image = bll(&battery_program());
+    let mut geometry = Geometry::EMPTY;
+    geometry.banks[2] = Bank {
+        kind: BankKind::PersistentRam,
+        blocks: 256,
+        page_size: 32,
+    };
+    let options = ResolveOptions {
+        geometry: Some(geometry),
+        eeprom: Some(Eeprom::Microwire(EepromChip::C46, EepromOrg::X16)),
+        ..ResolveOptions::default()
+    };
+    let cart = resolve(&image, options).unwrap();
+    let boot = |initial| {
+        LynxSession::boot(
+            &cart,
+            LynxConfig::default(),
+            None,
+            initial,
+            None,
+            NonZeroU64::MIN,
+        )
+        .unwrap()
+    };
+    let mut session = boot(LynxInitialSaves {
+        eeprom: Some(&[0x22]),
+        nvram: Some(&[0x33]),
+    });
+    let (e2p, nvram) = (LynxSaveStore::Eeprom, LynxSaveStore::Nvram);
+    assert!(
+        session
+            .save_warnings()
+            .into_iter()
+            .all(|warning| warning.is_some())
+    );
+    assert!(session.configure_rewind(4 * 1024 * 1024, 8));
+    field(&mut session, &mut Output::default());
+    assert!(session.capture_rewind().unwrap().is_some());
+    let mut clean = session.checkpoint().unwrap();
+    pad(&mut session, 1 << 8);
+    let predicted = RunControl {
+        phase: ExecutionPhase::Speculative,
+        ..CONTROL
+    };
+    assert_eq!(
+        run(&mut session, &mut Output::default(), predicted),
+        RunOutcome::FrameDone
+    );
+    assert_eq!(
+        session.system.lynx_eeprom_bytes().unwrap()[..2],
+        [0x3c, 0xa5]
+    );
+    assert_eq!(session.system.lynx_nvram_bytes()[0], 0x5a);
+    assert!(session.save_write(e2p).is_none());
+    assert!(session.save_write(nvram).is_none());
+    session.restore_checkpoint(&mut clean).unwrap();
+    assert_eq!(session.system.lynx_eeprom_bytes().unwrap()[0], 0x22);
+    assert_eq!(session.system.lynx_nvram_bytes()[0], 0x33);
+    assert!(session.capture_rewind().unwrap().is_some());
+
+    pad(&mut session, 1 << 8);
+    field(&mut session, &mut Output::default());
+    assert!(session.capture_rewind().unwrap().is_some());
+    for store in [e2p, nvram] {
+        let first = session.save_write(store).unwrap().clone();
+        assert!(session.acknowledge_save(store, first.id(), WriteAck::Incomplete));
+        let retry = session.save_write(store).unwrap().clone();
+        assert_eq!(retry.pages(), first.pages());
+        assert_ne!(retry.id(), first.id());
+        assert!(session.acknowledge_save(store, retry.id(), WriteAck::Complete));
+    }
+    assert!(!session.system.lynx_battery_dirty());
+    assert_eq!(session.persisted_save(e2p)[..2], [0x3c, 0xa5]);
+    assert_eq!(session.persisted_save(nvram)[0], 0x5a);
+    session.rewind(1).unwrap();
+    assert_eq!(session.system.lynx_nvram_bytes()[0], 0x33);
+    let old = session.save_bytes(StateContext::File).unwrap();
+    session.load_bytes(StateContext::File, &old).unwrap();
+    field(&mut session, &mut Output::default());
+    assert!(session.save_write(e2p).is_none());
+    assert!(session.save_write(nvram).is_none());
+    let reopened = boot(LynxInitialSaves {
+        eeprom: Some(session.persisted_save(e2p)),
+        nvram: Some(session.persisted_save(nvram)),
+    });
+    assert_eq!(
+        reopened.system.lynx_eeprom_bytes().unwrap()[..2],
+        [0x3c, 0xa5]
+    );
+    assert_eq!(reopened.system.lynx_nvram_bytes()[0], 0x5a);
+}
+
+#[test]
+fn lynx_cheats_patch_ram_and_physical_rom_and_validate_the_index() {
+    let bytes = vec![0x11; 65_536];
+    let cart = resolve(&bytes, ResolveOptions::default()).unwrap();
+    let mut bios = [0xea; 512];
+    bios[..3].copy_from_slice(&[0x4c, 0, 0xfe]);
+    bios[0x1fc..0x1fe].copy_from_slice(&0xfe00_u16.to_le_bytes());
+    let mut session = LynxSession::boot(
+        &cart,
+        LynxConfig::default(),
+        Some(LynxBoot::synthetic(bios)),
+        LynxInitialSaves::default(),
+        None,
+        NonZeroU64::MIN,
+    )
+    .unwrap();
+    let mut entry = top_cheats::IndexEntry {
+        served_for: cart.image_sha1(),
+        validated: Some(cart.image_sha1()),
+        kind: "rom",
+        codes: &["0:0:0:5A"],
+    };
+    assert_eq!(session.system.lynx_peek(0xfcb2), 0x11);
+    let mut foreign = entry;
+    foreign.served_for[0] ^= 1;
+    assert_eq!(
+        session.set_index_cheats(&foreign),
+        Err(DebugError::InvalidTarget)
+    );
+    session.set_index_cheats(&entry).unwrap();
+    assert_eq!(session.system.lynx_peek(0xfcb2), 0x5a);
+    entry.codes = &["0:0:100:23"];
+    assert_eq!(
+        session.set_index_cheats(&entry),
+        Err(DebugError::InvalidTarget)
+    );
+    assert_eq!(session.system.lynx_peek(0xfcb2), 0x5a);
+    let ram =
+        top_cheats::decode(top_cheats::System::Lynx, top_cheats::Kind::Ram, "FFFE:1234").unwrap();
+    session
+        .set_patches(top_cheats::Patches::from_patches([ram]))
+        .unwrap();
+    assert_eq!(session.system.lynx_peek(0xfcb2), 0x11);
+    field(&mut session, &mut Output::default());
+    assert_eq!(session.system.lynx_ram()[0xfffe..], [0x34, 0x12]);
+}
+
+#[test]
+fn lynx_cut_debugger_stop_mid_scb_keeps_the_same_pcm_and_state() {
+    const SCB: u16 = 0x1000;
+    const SOURCE: u16 = 0x1200;
+    const STRIDE: u16 = 17;
+    const WATCH: u16 = SOURCE + 30 * STRIDE;
+
+    let mut code = vec![0xad, 0xb0, 0xfc, 0x29, 1, 0xf0, 0xf9]; // Wait for A.
+    for (address, value) in [
+        (0xfc08, 0),
+        (0xfc09, 0x40),
+        (0xfc10, 0),
+        (0xfc11, 0x10),
+        (0xfc90, 1),
+        (0xfd90, 0),
+        (0xfc91, 1),
+        (0xfd91, 0),
+    ] {
+        store(&mut code, address, value);
+    }
+    code.extend_from_slice(&[0x80, 0xfe]);
+    code.resize(usize::from(SOURCE + 40 * STRIDE + 1 - 0x0200), 0);
+    let scb = [0xc4, 0x98, 0x20, 0, 0, 0, 0x12, 0, 0, 0, 0, 0, 1, 0, 1];
+    let start = usize::from(SCB - 0x0200);
+    code[start..start + scb.len()].copy_from_slice(&scb);
+    for line in 0..40 {
+        let start = usize::from(SOURCE + line * STRIDE - 0x0200);
+        code[start] = 17;
+        code[start + 1..start + usize::from(STRIDE)].fill(0x99);
+    }
+
+    let mut debug = session(&code);
+    let mut straight = session(&code);
+    field(&mut straight, &mut Output::default());
+    field(&mut debug, &mut Output::default());
+    pad(&mut straight, 1 << 8);
+    pad(&mut debug, 1 << 8);
+    let target = debug.system.next_frame_cut();
+    debug.attach_debugger(WATCH).unwrap();
+    let RunOutcome::Stopped(reason) = run(&mut debug, &mut Output::default(), CONTROL) else {
+        panic!("sprite source watcher did not stop");
+    };
+    assert_eq!(reason.field_target, target);
+    assert_eq!(reason.stops[0].source, top_host_api::SourceId(1));
+    assert_ne!(debug.system.lynx_peek(0xfc92) & 1, 0);
+    assert!(!debug.capture.as_ref().unwrap().pcm.frames.is_empty());
+    debug.detach_debugger();
+    field(&mut debug, &mut Output::default());
+    field(&mut straight, &mut Output::default());
+    assert_eq!(debug.cut(), target);
+    assert_eq!(debug.digests(), straight.digests());
+    assert_eq!(debug.state_hash().unwrap(), straight.state_hash().unwrap());
+}
+
+#[test]
+fn lynx_verify_consumes_a_sealed_log_from_its_own_cold_cut() {
+    let mut recording = session(TIMER_PROGRAM);
+    recording.begin_movie().unwrap();
+    pad(&mut recording, 1 << 8);
+    field(&mut recording, &mut Output::default());
+    let movie = recording.finish_movie().unwrap();
+    let mut verify = session(TIMER_PROGRAM);
+    verify.gate.enter(IntegrityClaim::Verify);
+    assert_eq!(movie.restore_start(&mut verify), Err(StateError::Refused));
+    let sealed = LynxMovie::decode(&movie.encode().unwrap()).unwrap();
+    sealed.restore_start(&mut verify).unwrap();
+    assert_eq!(
+        verify.load_bytes(
+            StateContext::File,
+            &recording.save_bytes(StateContext::File).unwrap()
+        ),
+        Err(StateError::Refused)
+    );
+    field(&mut verify, &mut Output::default());
+    assert_eq!(
+        verify.state_hash().unwrap(),
+        recording.state_hash().unwrap()
+    );
+    assert_eq!(verify.digests(), recording.digests());
+}
+
+#[test]
+fn lynx_play_zero_cost_vs_observer_off() {
+    use top_core::{Exec, Observer, Play, Silent};
+
+    // Static compile-time guarantees that Play compiles out all observation hooks.
+    const _: () = {
+        assert!(!<Play as Exec>::OBSERVED);
+        assert!(!<<Play as Exec>::Obs as Observer>::ENABLED);
+        assert!(core::mem::size_of::<Play>() == 0);
+        assert!(core::mem::size_of::<Silent>() == 0);
+    };
+
+    let mut plain = session(TIMER_PROGRAM);
+    let mut attached_idle = session(TIMER_PROGRAM);
+    attached_idle.open_debugger_leaving_claim().unwrap();
+    assert!(attached_idle.debugger_attached());
+    assert!(!attached_idle.debugger_armed());
+
+    let mut pcm_plain = Output::default();
+    let mut pcm_idle = Output::default();
+    for _ in 0..3 {
+        field(&mut plain, &mut pcm_plain);
+        field(&mut attached_idle, &mut pcm_idle);
+        assert_eq!(plain.cut(), attached_idle.cut());
+        assert_eq!(plain.digests(), attached_idle.digests());
+        assert_eq!(
+            plain.state_hash().unwrap(),
+            attached_idle.state_hash().unwrap()
+        );
+    }
+    assert_eq!(pcm_plain.count, pcm_idle.count);
+    assert!(
+        attached_idle
+            .lynx_observed_events()
+            .is_some_and(alloc::collections::VecDeque::is_empty)
+    );
+}
+
+fn observer_fixture_code() -> Vec<u8> {
+    const SCB: u16 = 0x1000;
+    const SOURCE: u16 = 0x1200;
+    let mut code = Vec::new();
+    for (address, value) in [
+        (0xfda0, 0x05),
+        (0xfdb0, 0x39),
+        (0xfd20, 0x20),
+        (0xfd21, 0x01),
+        (0xfd24, 0x10),
+        (0xfd25, 0x18),
+        (0xfd9c, 0x10),
+        (0xfd8c, 0x04),
+        (0xfd8d, 0xa5),
+        (0xfc08, 0x00),
+        (0xfc09, 0x40),
+        (0xfc10, 0x00),
+        (0xfc11, 0x10),
+        (0xfc90, 0x01),
+        (0xfd90, 0x00),
+        (0xfc91, 0x01),
+        (0xfd91, 0x00),
+    ] {
+        store(&mut code, address, value);
+    }
+    code.extend_from_slice(&[0x80, 0xfe]);
+    code.resize(usize::from(SOURCE + 32 - 0x0200), 0);
+    let scb = [0xc4, 0x98, 0x20, 0, 0, 0, 0x12, 0, 0, 0, 0, 0, 1, 0, 1];
+    let scb_off = usize::from(SCB - 0x0200);
+    code[scb_off..scb_off + scb.len()].copy_from_slice(&scb);
+    let src_off = usize::from(SOURCE - 0x0200);
+    code[src_off] = 5;
+    code[src_off + 1..src_off + 5].fill(0x11);
+    code
+}
+
+#[test]
+fn lynx_observer_on_preserves_canonical_digests() {
+    use crate::{LynxCollectorFlags, LynxObservedEvent};
+    use top_host_api::{TraceConfig, lynx as api};
+
+    let code = observer_fixture_code();
+
+    let mut baseline = session(&code);
+    let mut observed = session(&code);
+    observed
+        .set_lynx_collectors(LynxCollectorFlags::ALL)
+        .unwrap();
+    observed
+        .probe()
+        .unwrap()
+        .set_trace_logging(Some(TraceConfig {
+            capacity: 512,
+            cpus: api::CPU_MASK,
+            capture_registers: true,
+        }))
+        .unwrap();
+
+    let (mut pcm_base, mut pcm_obs) = (Output::default(), Output::default());
+    for _ in 0..2 {
+        field(&mut baseline, &mut pcm_base);
+        field(&mut observed, &mut pcm_obs);
+        assert_eq!(observed.cut(), baseline.cut());
+        assert_eq!(observed.digests(), baseline.digests());
+        assert_eq!(
+            observed.state_hash().unwrap(),
+            baseline.state_hash().unwrap()
+        );
+    }
+    assert_eq!(pcm_base.count, pcm_obs.count);
+
+    let events = observed.lynx_observed_events().unwrap();
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, LynxObservedEvent::CpuInsn { .. }))
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, LynxObservedEvent::BusCycle { .. }))
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, LynxObservedEvent::LcdDma { .. }))
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, LynxObservedEvent::FieldEdge { .. }))
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, LynxObservedEvent::SuzyAccess { .. }))
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, LynxObservedEvent::SuzyDone { .. }))
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, LynxObservedEvent::MikeyAudioStems { .. }))
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, LynxObservedEvent::MmioWrite { .. }))
+    );
+    let trace = observed.probe().unwrap().trace_log().unwrap();
+    assert!(!trace.entries.is_empty());
+    assert!(trace.entries.iter().all(|e| e.registers.is_some()));
+}
+
+#[test]
+fn lynx_scheduler_instantiation_budget_guard() {
+    use crate::{LynxCollectorFlags, LynxSharedObserver};
+    use core::any::TypeId;
+    use top_core::{Exec, Inspect, Observer, Play, Silent};
+
+    // Play uses Silent with OBSERVED == false and adds zero generic observer instantiations.
+    assert_eq!(TypeId::of::<<Play as Exec>::Obs>(), TypeId::of::<Silent>());
+    assert!(!<Play as Exec>::OBSERVED);
+    assert!(!Silent::ENABLED);
+
+    // Every Lynx debugger run routes through the single concrete non-generic LynxSharedObserver.
+    assert_eq!(
+        TypeId::of::<Inspect<LynxSharedObserver>>(),
+        TypeId::of::<Inspect<debug::Mux>>()
+    );
+
+    // Switching across collector combinations reuses the exact same Inspect<Mux> instance.
+    let mut s = session(TIMER_PROGRAM);
+    let combos = [
+        LynxCollectorFlags::CPU_TRACE,
+        LynxCollectorFlags::BUS_TRACE,
+        LynxCollectorFlags::RASTER_LCD_DMA,
+        LynxCollectorFlags::SUZY_SPRITE,
+        LynxCollectorFlags::MIKEY_AUDIO_UART,
+        LynxCollectorFlags::CPU_TRACE.union(LynxCollectorFlags::SUZY_SPRITE),
+        LynxCollectorFlags::ALL,
+        LynxCollectorFlags::NONE,
+    ];
+    for flags in combos {
+        s.set_lynx_collectors(flags).unwrap();
+        assert_eq!(s.lynx_collectors(), flags);
+        assert_eq!(s.debugger_armed(), !flags.is_empty());
+        field(&mut s, &mut Output::default());
+    }
+}
+
+#[test]
+fn lynx_probe_peek_side_effect_free_and_commands() {
+    use top_host_api::{Rule, RuleSelector, StepUnit, lynx as api};
+
+    let mut s = session(TIMER_PROGRAM);
+    let before = s.state_hash().unwrap();
+    {
+        let probe = s.probe().unwrap();
+        assert_eq!(probe.cpus().len(), 1);
+        assert_eq!(probe.cpus()[0].name, "65SC02");
+        assert_eq!(probe.sources().len(), 3);
+        assert_eq!(probe.address_spaces().len(), 8);
+        assert_eq!(probe.memory_len(api::BUS), Some(65_536));
+        assert_eq!(probe.memory_len(api::DRAM), Some(65_536));
+        assert_eq!(probe.memory_len(api::MIKEY_REGS), Some(256));
+        assert_eq!(probe.memory_len(api::SUZY_REGS), Some(256));
+        assert_eq!(probe.editable_spaces(), vec![api::DRAM]);
+
+        let mut buf = [0u8; 4];
+        probe.peek(api::BUS, 0x0200, &mut buf).unwrap();
+        assert_eq!(&buf, &TIMER_PROGRAM[..4]);
+        probe.peek(api::DRAM, 0x0200, &mut buf).unwrap();
+        assert_eq!(&buf, &TIMER_PROGRAM[..4]);
+        let mut reg = [0u8; 1];
+        probe.peek(api::MIKEY_REGS, 0x8d, &mut reg).unwrap();
+        probe.peek(api::SUZY_REGS, 0x92, &mut reg).unwrap();
+        probe.peek(api::SUZY_REGS, 0xb2, &mut reg).unwrap();
+        assert!(probe.registers(api::CPU).unwrap().len() >= 6);
+        assert!(!probe.registers(api::SUZY).unwrap().is_empty());
+        assert!(!probe.registers(api::MIKEY).unwrap().is_empty());
+        assert!(probe.beam().is_some());
+        let loc = probe.location(api::CPU).unwrap();
+        assert_eq!(loc.pc, 0x0200);
+        let rows = probe.listing(api::CPU, 0x0200, 3).unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].text, "LDA $80");
+        assert_eq!(
+            probe
+                .disassemble(api::CPU, 0x0200, &[0x80, 0xfe])
+                .as_deref(),
+            Some("BRA $0200")
+        );
+    }
+    assert_eq!(s.state_hash().unwrap(), before);
+
+    // Verify Probe breakpoint + instruction step + field step.
+    let bp = s
+        .probe()
+        .unwrap()
+        .set_rule(Rule {
+            source: api::CPU,
+            selector: RuleSelector::Instruction { pc: 0x0202 },
+        })
+        .unwrap();
+    let RunOutcome::Stopped(stop) = run(&mut s, &mut Output::default(), CONTROL) else {
+        panic!("breakpoint at $0202 did not fire");
+    };
+    assert_eq!(stop.stops[0].rule_id, bp);
+    s.probe().unwrap().clear_rule(bp).unwrap();
+
+    let step_id = s
+        .probe()
+        .unwrap()
+        .step(StepUnit::Instruction { master: api::CPU })
+        .unwrap();
+    let RunOutcome::Stopped(step_stop) = run(&mut s, &mut Output::default(), CONTROL) else {
+        panic!("instruction step did not stop");
+    };
+    assert_eq!(step_stop.stops[0].rule_id, step_id);
+}

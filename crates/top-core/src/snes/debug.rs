@@ -1,12 +1,23 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Side-effect-free S-CPU, SPC700 and board views plus admitted mutation primitives.
 
-use alloc::vec::Vec;
+use alloc::{string::String, vec::Vec};
 
-use super::{DmaChannel, Snes, cart::Mapper, machine::BusBeat, witness::RasterWrite};
+use super::{
+    DmaChannel, Snes,
+    cart::{self, Mapper, NecBusMap, NecBusTarget, Select, mirror},
+    chips::{
+        nec_dsp::{NecBootIdentity, NecDsp},
+        sa1::{HostMap, Sa1Scalars, Target},
+    },
+    machine::BusBeat,
+    witness::RasterWrite,
+};
 use crate::System;
+use top_cart::snes::NecChip;
 use top_spc700::{Halt as SpcHalt, Registers as SpcRegisters};
 use top_sppu::{BgLayerView, EvaluatedSpritesView, SpriteEntryView, TilemapEntry};
+use top_upd77c25::{Registers as NecRegisters, Variant as NecVariant};
 use top_w65c816::{CycleKind, Dormant, Registers, disassemble};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -35,8 +46,10 @@ pub enum SnesLogicalTarget {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SnesAddressMap {
     mapper: Mapper,
+    nec_bus: Option<NecBusMap>,
     rom_len: usize,
     sram_len: usize,
+    sa1: Option<HostMap>,
 }
 
 impl SnesAddressMap {
@@ -52,43 +65,46 @@ impl SnesAddressMap {
         if system_bank(address) && (0x2000..=0x5fff).contains(&offset16(address)) {
             return Some(SnesLogicalTarget::DevicePort);
         }
-        let [lo, hi, bank, _] = address.to_le_bytes();
-        let offset = usize::from(u16::from_le_bytes([lo, hi]));
-        let upper = offset >= 0x8000;
-        let bank = usize::from(bank);
-        let full = bank & 0x40 != 0;
-        let sram = match self.mapper {
-            Mapper::LoRom { full_sram, .. } if bank & 0x7f >= 0x70 && (!upper || full_sram) => {
-                let stride = if full_sram { 0x10000 } else { 0x8000 };
-                Some((bank & 0x0f) * stride + offset)
-            }
-            Mapper::HiRom if bank & 0x60 == 0x20 && (0x6000..0x8000).contains(&offset) => {
-                Some((bank & 0x1f) * 0x2000 + (offset & 0x1fff))
-            }
-            Mapper::ExHiRom
-                if (0x80..0xc0).contains(&bank) && (0x6000..0x8000).contains(&offset) =>
-            {
-                Some((bank & 0x3f) * 0x2000 + (offset & 0x1fff))
-            }
-            _ => None,
-        };
-        if let Some(raw) = sram.filter(|_| self.sram_len != 0) {
-            return Some(SnesLogicalTarget::Sram(raw & (self.sram_len - 1)));
+        if let Some(map) = self.sa1 {
+            return Some(match map.target(address) {
+                Target::Rom(_) if map.vector_register(address).is_some() => {
+                    SnesLogicalTarget::DevicePort
+                }
+                Target::Rom(raw) => SnesLogicalTarget::Rom(mirror(raw, self.rom_len)),
+                Target::Bwram(_) if map.cc1 && self.sram_len != 0 => SnesLogicalTarget::DevicePort,
+                Target::Bwram(raw) if self.sram_len != 0 => {
+                    SnesLogicalTarget::Sram(raw & (self.sram_len - 1))
+                }
+                Target::Register(_) | Target::Iram(_) => SnesLogicalTarget::DevicePort,
+                Target::Bwram(_) | Target::Bitmap(_) | Target::Zero | Target::Open => {
+                    SnesLogicalTarget::Unmapped
+                }
+            });
         }
-        if self.rom_len == 0 {
-            return Some(SnesLogicalTarget::Unmapped);
+        if let Some(target) = self.nec_bus.and_then(|bus| bus.decode(address)) {
+            return Some(match target {
+                NecBusTarget::Dr | NecBusTarget::Sr => SnesLogicalTarget::DevicePort,
+                NecBusTarget::SetaRam(offset) => {
+                    if offset < self.sram_len {
+                        SnesLogicalTarget::Sram(offset)
+                    } else {
+                        SnesLogicalTarget::Unmapped
+                    }
+                }
+            });
         }
-        let raw = match self.mapper {
-            Mapper::LoRom { lower_rom, .. } if upper || full && lower_rom => {
-                (bank & 0x7f) * 0x8000 + (offset & 0x7fff)
-            }
-            Mapper::HiRom if full || upper => (bank & 0x3f) * 0x10000 + offset,
-            Mapper::ExHiRom if full || upper => {
-                (bank & 0x3f) * 0x10000 + offset + if bank < 0x80 { 0x40_0000 } else { 0 }
-            }
-            _ => return Some(SnesLogicalTarget::Unmapped),
+        let ram_len = if matches!(self.nec_bus, Some(NecBusMap::Seta)) {
+            0
+        } else {
+            self.sram_len
         };
-        Some(SnesLogicalTarget::Rom(mirror_rom(raw, self.rom_len)))
+        Some(
+            match cart::select(self.mapper, self.rom_len, ram_len, address) {
+                Some(Select::Rom(offset)) => SnesLogicalTarget::Rom(offset),
+                Some(Select::Sram(offset)) => SnesLogicalTarget::Sram(offset),
+                None => SnesLogicalTarget::Unmapped,
+            },
+        )
     }
 
     /// Resolve a 24-bit S-CPU logical address to its physical backing region and offset.
@@ -236,15 +252,76 @@ impl System<Snes> {
         (address <= 0xff_ffff).then(|| self.machine.sys.peek(address))
     }
 
-    /// Snapshot the static cartridge/board address map for lock-free backing resolution.
+    /// Snapshot the current cartridge/board address map for lock-free backing resolution.
     #[must_use]
     pub fn snes_address_map(&self) -> SnesAddressMap {
         let cart = &self.machine.sys.cart;
         SnesAddressMap {
             mapper: cart.mapper,
+            nec_bus: cart.nec_bus,
             rom_len: cart.rom.len(),
             sram_len: cart.sram.len(),
+            sa1: self
+                .machine
+                .sys
+                .state
+                .sa1
+                .as_ref()
+                .map(Sa1Scalars::host_map),
         }
+    }
+
+    /// Architectural registers for the installed SA-1.
+    #[must_use]
+    pub fn snes_sa1_registers(&self) -> Option<Registers> {
+        self.machine
+            .sys
+            .state
+            .sa1
+            .as_ref()
+            .map(Sa1Scalars::registers)
+    }
+
+    /// Side-effect-free read of the SA-1 CPU's address bus.
+    #[must_use]
+    pub fn snes_sa1_peek(&self, address: u32) -> Option<u8> {
+        let m = &self.machine.sys;
+        let sa1 = m.state.sa1.as_ref()?;
+        let iram = m.sa1_iram.as_ref()?;
+        (address <= 0xff_ffff).then(|| sa1.peek(&m.cart, iram, address))
+    }
+
+    /// Installed internal RAM of the SA-1 cartridge.
+    #[must_use]
+    pub fn snes_sa1_iram(&self) -> Option<&[u8]> {
+        self.machine
+            .sys
+            .sa1_iram
+            .as_ref()
+            .map(top_state::MemBlock::bytes)
+    }
+
+    /// Decode from the SA-1 bus at the live E/M/X widths.
+    #[must_use]
+    pub fn snes_sa1_disassemble(
+        &self,
+        address: u32,
+    ) -> Option<(disassemble::Instruction, [u8; 4])> {
+        if address > 0xff_ffff {
+            return None;
+        }
+        let m = &self.machine.sys;
+        let sa1 = m.state.sa1.as_ref()?;
+        let iram = m.sa1_iram.as_ref()?;
+        let [lo, hi, bank, _] = address.to_le_bytes();
+        let pc = u16::from_le_bytes([lo, hi]);
+        let bytes = [0, 1, 2, 3]
+            .map(|i| sa1.peek(&m.cart, iram, program_address(bank, pc.wrapping_add(i))));
+        let flags = disassemble::WidthFlags::from_registers(sa1.registers());
+        Some((
+            disassemble::decode_with_flags(bytes, pc, bank, flags),
+            bytes,
+        ))
     }
 
     /// Classify a 24-bit S-CPU logical address without side effects.
@@ -271,6 +348,53 @@ impl System<Snes> {
             Memory::Cgram => m.ppu_ram.cgram(),
             Memory::Oam => m.ppu_ram.oam(),
         }
+    }
+
+    /// Snapshot the attached Super FX execution state, if present.
+    #[must_use]
+    pub const fn snes_gsu(&self) -> Option<&super::GsuScalars> {
+        self.machine.sys.state.gsu.as_ref()
+    }
+
+    /// Physical Super FX instruction cache.
+    #[must_use]
+    pub fn snes_gsu_cache(&self) -> Option<&[u8]> {
+        Some(self.machine.sys.cart.gsu.as_ref()?.cache.bytes())
+    }
+
+    /// Peek the GSU's logical address space without acquiring the Game Pak bus.
+    #[must_use]
+    pub fn snes_gsu_peek(&self, address: u32) -> Option<u8> {
+        if address > 0x7f_ffff {
+            return None;
+        }
+        Some(
+            self.snes_gsu()?
+                .logical_byte(&self.machine.sys.cart.gsu_bus()?, address),
+        )
+    }
+
+    /// Disassemble bytes using live prefixes at the executing PC.
+    #[must_use]
+    pub fn snes_gsu_disassemble_bytes(&self, pc: u32, bytes: &[u8]) -> Option<(u8, String)> {
+        let gsu = self.snes_gsu()?;
+        let mut text = String::new();
+        let status = if pc == gsu.pc() { gsu.status() } else { 0 };
+        let len = top_gsu::disassemble(&mut text, bytes, status).ok()??;
+        Some((len, text))
+    }
+
+    /// Disassemble a GSU address with the cache and prefetched instruction visible.
+    #[must_use]
+    pub fn snes_gsu_disassemble(&self, pc: u32) -> Option<(u8, [u8; 3], String)> {
+        if pc > 0x7f_ffff {
+            return None;
+        }
+        let gsu = self.snes_gsu()?;
+        let bus = self.machine.sys.cart.gsu_bus()?;
+        let bytes = [0, 1, 2].map(|index| gsu.instruction_byte(&bus, pc, index));
+        let (len, text) = self.snes_gsu_disassemble_bytes(pc, &bytes)?;
+        Some((len, bytes, text))
     }
 
     /// Side-effect-free snapshot of all 256 CGRAM entries as 15-bit BGR555 words.
@@ -708,6 +832,89 @@ impl System<Snes> {
     pub fn snes_cheats(&self) -> &top_cheats::Patches {
         &self.machine.sys.cart.cheats
     }
+
+    /// Whether an LLE NEC DSP (`uPD7725` / `uPD96050`) is attached to the cartridge.
+    #[must_use]
+    pub const fn snes_has_nec_dsp(&self) -> bool {
+        self.machine.sys.nec_dsp.is_some()
+    }
+
+    /// Resolved boot identity of the attached NEC DSP, if present.
+    #[must_use]
+    pub fn snes_nec_boot_identity(&self) -> Option<NecBootIdentity> {
+        self.machine.sys.nec_dsp.as_ref().map(NecDsp::identity)
+    }
+
+    /// Attached NEC DSP silicon revision, if present.
+    #[must_use]
+    pub fn snes_nec_chip(&self) -> Option<NecChip> {
+        self.snes_nec_boot_identity().map(|id| id.chip)
+    }
+
+    /// Attached NEC DSP core geometry (`Upd7725` or `Upd96050`), if present.
+    #[must_use]
+    pub fn snes_nec_variant(&self) -> Option<NecVariant> {
+        self.machine.sys.nec_dsp.as_ref().map(NecDsp::variant)
+    }
+
+    /// Architectural register snapshot of the attached NEC DSP, if present.
+    #[must_use]
+    pub fn snes_nec_registers(&self) -> Option<NecRegisters> {
+        self.machine
+            .sys
+            .state
+            .nec_dsp
+            .map(|nec| nec.core.registers())
+    }
+
+    /// Current word PC of the attached NEC DSP, if present.
+    #[must_use]
+    pub fn snes_nec_pc(&self) -> Option<u16> {
+        self.machine.sys.state.nec_dsp.map(|nec| nec.core.pc)
+    }
+
+    /// Retired instruction count in the current timing epoch for the attached NEC DSP.
+    #[must_use]
+    pub fn snes_nec_retired(&self) -> Option<u64> {
+        self.machine.sys.state.nec_dsp.map(|nec| nec.retired)
+    }
+
+    /// Canonical packed little-endian program ROM bytes (`3` bytes/word) of the NEC DSP.
+    #[must_use]
+    pub fn snes_nec_prog_rom(&self) -> Option<&[u8]> {
+        self.machine.sys.nec_dsp.as_ref().map(NecDsp::prog_bytes)
+    }
+
+    /// Canonical packed little-endian data ROM bytes (`2` bytes/word) of the NEC DSP.
+    #[must_use]
+    pub fn snes_nec_data_rom(&self) -> Option<&[u8]> {
+        self.machine.sys.nec_dsp.as_ref().map(NecDsp::data_bytes)
+    }
+
+    /// Data RAM bytes (`2` bytes/word LE) of the NEC DSP (volatile DRAM for DSP-n,
+    /// shared battery RAM for SETA ST010/ST011).
+    #[must_use]
+    pub fn snes_nec_dram(&self) -> Option<&[u8]> {
+        let m = &self.machine.sys;
+        m.nec_dsp.as_ref().map(|nec| nec.dram_bytes(&m.cart.sram))
+    }
+
+    /// Disassemble the 24-bit instruction word at `pc` in the attached NEC DSP program ROM.
+    #[must_use]
+    pub fn snes_nec_disassemble(&self, pc: u16) -> Option<(u32, String)> {
+        let nec = self.machine.sys.nec_dsp.as_ref()?;
+        let variant = nec.variant();
+        let masked_pc = pc & variant.prog_mask();
+        let word = nec.prog_word(masked_pc);
+        Some((word, top_upd77c25::disassemble(variant, masked_pc, word)))
+    }
+
+    /// Disassemble 3 canonical little-endian instruction bytes for the attached NEC DSP.
+    #[must_use]
+    pub fn snes_nec_disassemble_bytes(&self, pc: u16, bytes: &[u8]) -> Option<String> {
+        let variant = self.snes_nec_variant()?;
+        top_upd77c25::disassemble_bytes(variant, pc, bytes)
+    }
 }
 
 /// Convert a physical S-CPU beat to the host's logical access event. A DMA
@@ -766,16 +973,4 @@ fn wram_offset(address: u32) -> Option<usize> {
                     },
             )
         })
-}
-
-fn mirror_rom(mut address: usize, mut len: usize) -> usize {
-    address &= len.next_power_of_two() - 1;
-    let mut base = 0;
-    while address >= len {
-        let half = len.next_power_of_two() / 2;
-        base += half;
-        len -= half;
-        address = (address - half) & (len.next_power_of_two() - 1);
-    }
-    base + address
 }

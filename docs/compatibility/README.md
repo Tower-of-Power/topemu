@@ -14,6 +14,7 @@ No ROM data, captures, private indexes or local library paths are published.
 | NES / Famicom / Famicom Disk System | [No sweep yet](nes.md) |
 | Super Nintendo / Super Famicom | [No sweep yet](snes.md) |
 | Atari 2600 | [No sweep yet](atari-2600.md) |
+| Atari Lynx | [No sweep yet](atari-lynx.md) |
 | Neo Geo Pocket / Pocket Color | [No sweep yet](neo-geo-pocket.md) |
 | Neo Geo (AES / MVS) | [No sweep yet; per-revision qualification](neo-geo.md) |
 

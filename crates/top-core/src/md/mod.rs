@@ -33,8 +33,8 @@ mod scheduler;
 
 #[cfg(any(test, feature = "md-bench"))]
 use alloc::boxed::Box;
+#[cfg(test)]
 use core::num::NonZeroU32;
-#[cfg(any(test, feature = "md-bench"))]
 use core::num::NonZeroU64;
 
 use top_bus::{EdgeRule, Filter, Receiver, Receiving};
@@ -65,7 +65,7 @@ const TIMEBASE: DomainTimebase = DomainTimebase::new(Epoch::NTSC_CD);
 const fn clock(period: u32) -> ClockDef {
     ClockDef {
         domain: DomainId::Md,
-        period: NonZeroU32::new(period).expect("nonzero CPU clock"),
+        period: NonZeroU64::new(period as u64).expect("nonzero CPU clock"),
         phase: 0, // placeholder, U-0059
         cost: Ratio::IDENTITY,
     }
@@ -78,7 +78,7 @@ const MAIN_CONFIG: top_m68000::Config = top_m68000::Config {
 const SOUND_CONFIG: Z80Config = Z80Config {
     master: SOUND,
     domain: DomainId::Md,
-    period: SOUND_CLOCK.period,
+    period: core::num::NonZeroU32::new(Z80_TICKS).unwrap(),
     silicon: Silicon::Nmos,
     private_ram_halt: true,
 };

@@ -310,7 +310,7 @@ const Z80_CONFIG: Z80Config = Z80Config {
 const IRQ_RECEIVER: Receiver = Receiver {
     clock: ClockDef {
         domain: DomainId::Md,
-        period: Z80_CONFIG.period,
+        period: NonZeroU64::new(Z80_TICKS as u64).unwrap(),
         phase: 0,
         cost: Ratio::IDENTITY,
     },
@@ -483,7 +483,7 @@ impl SmsBoard {
     const fn irq_receiver(self) -> Receiver {
         Receiver {
             clock: ClockDef {
-                period: self.cpu_config().period,
+                period: NonZeroU64::new(self.cpu_period()).unwrap(),
                 ..IRQ_RECEIVER.clock
             },
             ..IRQ_RECEIVER
@@ -819,7 +819,7 @@ impl SmsOutput {
                 Span {
                     raster: line[0].line,
                     start: origin + line[0].tick,
-                    period,
+                    period: u64::from(period),
                 },
                 &codes[..line.len()],
             );

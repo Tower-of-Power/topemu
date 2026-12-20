@@ -1074,12 +1074,8 @@ impl IoState {
 fn xband_file_layouts_are_registered() {
     assert_eq!(file::layout::<IoStateV1>(), 0xcad6_54e7_ac7e_aa5a);
     let digest = file::layout::<IoState>();
-    let rows = include_str!("../../../schema.lock");
     assert!(
-        rows.lines().any(|line| {
-            line.strip_prefix("4d44494f 2 ")
-                .is_some_and(|value| u64::from_str_radix(value, 16) == Ok(digest))
-        }),
+        file::locked_layout(*b"MDIO", 2) == Some(digest),
         "append schema: 4d44494f 2 {digest:016x}"
     );
 }

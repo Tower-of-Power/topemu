@@ -4,7 +4,7 @@ use top_state::Pod;
 use crate::{
     audio::Audio,
     lcd::{BusClaim, Lcd, LcdPixel},
-    uart::{IRQ_BIT, Uart},
+    uart::{IRQ_BIT, Uart, UartDebugView},
 };
 
 const TAPS: [u16; 7] = [1, 17, 56, 120, 120, 376, 897];
@@ -143,7 +143,79 @@ pub struct Mikey {
     uart: Uart,
 }
 
+/// Side-effect-free snapshot of one Mikey hardware timer (`0..=7`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MikeyTimerView {
+    pub backup: u8,
+    pub control: u8,
+    pub count: u8,
+    pub status: u8,
+    pub linked: u32,
+}
+
+/// Side-effect-free snapshot of Mikey's timers, prescaler, IRQs, GPIO, LCD, and UART.
+#[derive(Clone, Copy)]
+#[allow(clippy::struct_excessive_bools)] // Independent Mikey status latches.
+pub struct MikeyDebugView {
+    pub timers: [MikeyTimerView; 8],
+    pub prescaler_phase: u16,
+    pub irq_pending: u8,
+    pub irq_mask: u8,
+    pub irq_asserted: bool,
+    pub iodir: u8,
+    pub iodat: u8,
+    pub sysctl: u8,
+    pub sleeping: bool,
+    pub suzy_done_pending: bool,
+    pub refresh: u8,
+    pub lynx_ii: bool,
+    pub lcd: Lcd,
+    pub uart: UartDebugView,
+}
+
 impl Mikey {
+    /// Current 10-bit shared prescaler phase (`0..1024`), without side effects.
+    #[must_use]
+    pub const fn prescaler_phase(&self) -> u16 {
+        self.state.phase
+    }
+
+    /// Side-effect-free debug snapshot of ComLynx UART state.
+    #[must_use]
+    pub fn uart_debug_view(&self) -> UartDebugView {
+        self.uart.debug_view()
+    }
+
+    /// Side-effect-free debug snapshot of Mikey's complete internal state.
+    #[must_use]
+    pub fn debug_view(&self) -> MikeyDebugView {
+        MikeyDebugView {
+            timers: core::array::from_fn(|slot| {
+                let timer = self.state.timers[slot];
+                MikeyTimerView {
+                    backup: timer.backup,
+                    control: timer.control,
+                    count: timer.count,
+                    status: timer.status,
+                    linked: timer.linked,
+                }
+            }),
+            prescaler_phase: self.state.phase,
+            irq_pending: self.state.irq_pending,
+            irq_mask: self.state.irq_mask,
+            irq_asserted: self.irq(),
+            iodir: self.state.iodir,
+            iodat: self.state.iodat,
+            sysctl: self.state.sysctl,
+            sleeping: self.state.sleeping,
+            suzy_done_pending: self.state.done,
+            refresh: self.state.refresh,
+            lynx_ii: self.state.lynx_ii,
+            lcd: self.lcd,
+            uart: self.uart.debug_view(),
+        }
+    }
+
     #[must_use]
     pub fn power_on(lynx_ii: bool, seed: u8) -> Self {
         Self {
@@ -183,6 +255,50 @@ impl Mikey {
         self.uart.pin_drive()
     }
 
+    /// Local TX level, including TTL mode.
+    #[must_use]
+    pub const fn local_tx_high(&self) -> bool {
+        self.uart.local_tx_high()
+    }
+
+    /// Earliest possible hardware UART bit edge, measured in ticks from the
+    /// next unexecuted tick. CPU writes and power inputs require a new prediction.
+    #[must_use]
+    pub fn uart_deadline(&self) -> Option<u64> {
+        if !self.powered() {
+            return None;
+        }
+        let phase = self.state.phase + 1;
+        if self.uart.turbo() {
+            return Some(u64::from(TAPS[0].wrapping_sub(phase) & 15));
+        }
+        let timer = self.state.timers[4];
+        if timer.control & COUNT == 0
+            || (timer.control & (RELOAD | RESET_DONE) == 0 && timer.status & DONE != 0)
+        {
+            return None;
+        }
+        let selector = timer.control & SELECTOR;
+        if selector == SELECTOR {
+            // T2 can enqueue new borrows. Slot 4 is the earliest one
+            // can be consumed, regardless of T0/T2's current settings.
+            return Some(u64::from(4u16.wrapping_sub(phase) & 15));
+        }
+        let period = 16u16 << selector;
+        let tap = TAPS[usize::from(selector)];
+        let extra = self.uart.borrows_until_bit() - 1;
+        if extra != 0 && timer.control & (RELOAD | RESET_DONE) == 0 {
+            return None;
+        }
+        let reload = if timer.control & RELOAD == 0 {
+            0
+        } else {
+            timer.backup
+        };
+        let clocks = u64::from(timer.count) + u64::from(extra) * (u64::from(reload) + 1);
+        Some(u64::from(tap.wrapping_sub(phase) & (period - 1)) + u64::from(period) * clocks)
+    }
+
     /// Phase 4. Sample the Phase-0 wire before staging the next transmit level.
     pub fn tick_uart(&mut self, resolved_wire_high: bool, timer4_borrow: bool) {
         self.uart.tick(
@@ -196,6 +312,13 @@ impl Mikey {
     /// Apply a Timer 4 terminal borrow caused by a Phase-7 software timer write.
     pub fn software_uart_borrow(&mut self, resolved_wire_high: bool) {
         self.uart.timer4_borrow(resolved_wire_high);
+        self.latch_uart_irq();
+    }
+
+    /// Apply a software borrow using both linked Phase-0 pin levels, even if a
+    /// hardware borrow earlier on the tick advanced TX.
+    pub fn software_link_uart_borrow(&mut self, wire_high: bool, local_high: bool) {
+        self.uart.timer4_borrow_with_local(wire_high, local_high);
         self.latch_uart_irq();
     }
 

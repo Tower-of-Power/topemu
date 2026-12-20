@@ -52,6 +52,26 @@ pub struct Parameters {
     geometry: [u8; 45],
 }
 
+impl Clone for Parameters {
+    fn clone(&self) -> Self {
+        Self {
+            config: self.config,
+            eeprom: self.eeprom,
+            bll_active: self.bll_active,
+            media: self.media(),
+            geometry: self.geometry,
+        }
+    }
+}
+
+pub(super) const fn seat_path(path: [u8; 4], seat: u8) -> [u8; 4] {
+    if seat == 0 {
+        path
+    } else {
+        [seat, path[0], path[1], path[2]]
+    }
+}
+
 impl Parameters {
     pub(super) fn new(config: LynxConfig, boot: Option<&LynxBoot>, cart: &Resolved<'_>) -> Self {
         let profile = cart.board();
@@ -135,6 +155,13 @@ impl Parameters {
         fingerprint
     }
 
+    pub(super) fn media(&self) -> [Medium; 2] {
+        self.media.each_ref().map(|medium| Medium {
+            hash: medium.hash,
+            len: medium.len,
+        })
+    }
+
     fn with_identity<T>(&self, f: impl FnOnce(&Identity<'_>) -> T) -> T {
         f(&Identity {
             major: 0,
@@ -159,7 +186,7 @@ impl Parameters {
 }
 
 #[derive(Clone, Copy, Pod)]
-pub struct Scalars {
+pub struct LynxScalars {
     #[id(1)]
     board: LynxBoard,
     #[id(2)]
@@ -181,9 +208,9 @@ pub struct Scalars {
 }
 
 impl Machine {
-    pub(super) fn scalars(&self) -> Scalars {
+    pub(super) fn scalars(&self) -> LynxScalars {
         let (mikey, lcd, uart) = self.bus.mikey.scalars();
-        Scalars {
+        LynxScalars {
             board: self.bus.board,
             cpu: match &self.cpu {
                 MainCpu::I(cpu) => cpu.snapshot(),
@@ -201,7 +228,7 @@ impl Machine {
 }
 
 impl Stateful for Machine {
-    type Scalars = Scalars;
+    type Scalars = LynxScalars;
     type Config = Parameters;
     const CHUNK: [u8; 4] = BOARD;
     const VERSION: u16 = 1;
@@ -210,11 +237,11 @@ impl Stateful for Machine {
         &self.parameters
     }
 
-    fn save_scalars(&self, out: &mut Scalars) {
+    fn save_scalars(&self, out: &mut LynxScalars) {
         *out = self.scalars();
     }
 
-    fn load_scalars(&mut self, s: &Scalars) {
+    fn load_scalars(&mut self, s: &LynxScalars) {
         match &mut self.cpu {
             MainCpu::I(cpu) => cpu.load_scalars(&s.cpu),
             MainCpu::II(cpu) => cpu.load_scalars(&s.cpu),
@@ -229,35 +256,14 @@ impl Stateful for Machine {
     }
 
     fn describe_instances<W: Put>(w: &mut W) {
-        describe::<LynxBoard>(w, BOARD_PATH, BOARD, Self::VERSION);
-        describe::<Snapshot>(w, CPU_PATH, CPU, 1);
-        describe::<MikeyState>(w, MIKEY_PATH, top_mikey::CHUNK, top_mikey::VERSION);
-        describe::<Suzy>(w, SUZY_PATH, top_suzy::CHUNK, top_suzy::VERSION);
-        describe::<CartState>(w, CART_PATH, cart::CHUNK, cart::VERSION);
-        describe::<Lcd>(w, LCD_PATH, LCD_CHUNK, LCD_VERSION);
-        describe::<Audio>(
-            w,
-            AUDIO_PATH,
-            top_mikey::AUDIO_CHUNK,
-            top_mikey::AUDIO_VERSION,
-        );
-        describe::<LynxMixer>(w, MIXER_PATH, audio::MIXER_CHUNK, audio::MIXER_VERSION);
-        describe::<Uart>(w, UART_PATH, UART_CHUNK, UART_VERSION);
+        LynxScalars::describe_scoped(w, 0);
     }
 
-    fn scalar_instances<F: FnMut([u8; 4], [u8; 4], u64)>(s: &Scalars, mut f: F) {
-        hash(&mut f, BOARD_PATH, BOARD, &s.board);
-        hash(&mut f, CPU_PATH, CPU, &s.cpu);
-        hash(&mut f, MIKEY_PATH, top_mikey::CHUNK, &s.mikey);
-        hash(&mut f, SUZY_PATH, top_suzy::CHUNK, &s.suzy);
-        hash(&mut f, CART_PATH, cart::CHUNK, &s.cart);
-        hash(&mut f, LCD_PATH, LCD_CHUNK, &s.lcd);
-        hash(&mut f, AUDIO_PATH, top_mikey::AUDIO_CHUNK, &s.audio);
-        hash(&mut f, MIXER_PATH, audio::MIXER_CHUNK, &s.mixer);
-        hash(&mut f, UART_PATH, UART_CHUNK, &s.uart);
+    fn scalar_instances<F: FnMut([u8; 4], [u8; 4], u64)>(s: &LynxScalars, f: F) {
+        s.hash_scoped(0, f);
     }
 
-    fn validate(s: &Scalars, parameters: &Parameters) -> Result<(), StateError> {
+    fn validate(s: &LynxScalars, parameters: &Parameters) -> Result<(), StateError> {
         match parameters.config.model {
             LynxModel::LynxI => Cpu::<M65sc02>::validate(&s.cpu, &())?,
             LynxModel::LynxII => Cpu::<M65sc02BitOps>::validate(&s.cpu, &())?,
@@ -278,7 +284,7 @@ impl Stateful for Machine {
         Ok(())
     }
 
-    fn validate_cut(s: &Scalars, parameters: &Parameters, cut: Time) -> Result<(), StateError> {
+    fn validate_cut(s: &LynxScalars, parameters: &Parameters, cut: Time) -> Result<(), StateError> {
         Self::validate(s, parameters)?;
         if cut.domain != DomainId::Lynx || cut.edge == u64::MAX || !s.mixer.valid_cut(cut.edge) {
             return Err(StateError::InvalidScalar);
@@ -311,7 +317,81 @@ impl Stateful for Machine {
     }
 }
 
-fn validate_cpu_cut<P: Profile>(s: &Scalars, cut: u64) -> Result<(), StateError> {
+impl LynxScalars {
+    pub(super) const fn tx_drive(&self) -> bool {
+        Mikey::from_scalars(self.mikey, self.lcd, self.uart).tx_pin_drive()
+    }
+
+    pub(super) const fn pcm_index(&self) -> u64 {
+        self.mixer.index()
+    }
+
+    pub(super) fn describe_scoped(w: &mut impl Put, seat: u8) {
+        describe::<LynxBoard>(w, seat_path(BOARD_PATH, seat), BOARD, Machine::VERSION);
+        describe::<Snapshot>(w, seat_path(CPU_PATH, seat), CPU, 1);
+        describe::<MikeyState>(
+            w,
+            seat_path(MIKEY_PATH, seat),
+            top_mikey::CHUNK,
+            top_mikey::VERSION,
+        );
+        describe::<Suzy>(
+            w,
+            seat_path(SUZY_PATH, seat),
+            top_suzy::CHUNK,
+            top_suzy::VERSION,
+        );
+        describe::<CartState>(w, seat_path(CART_PATH, seat), cart::CHUNK, cart::VERSION);
+        describe::<Lcd>(w, seat_path(LCD_PATH, seat), LCD_CHUNK, LCD_VERSION);
+        describe::<Audio>(
+            w,
+            seat_path(AUDIO_PATH, seat),
+            top_mikey::AUDIO_CHUNK,
+            top_mikey::AUDIO_VERSION,
+        );
+        describe::<LynxMixer>(
+            w,
+            seat_path(MIXER_PATH, seat),
+            audio::MIXER_CHUNK,
+            audio::MIXER_VERSION,
+        );
+        describe::<Uart>(w, seat_path(UART_PATH, seat), UART_CHUNK, UART_VERSION);
+    }
+
+    pub(super) fn hash_scoped(&self, seat: u8, mut f: impl FnMut([u8; 4], [u8; 4], u64)) {
+        hash(&mut f, seat_path(BOARD_PATH, seat), BOARD, &self.board);
+        hash(&mut f, seat_path(CPU_PATH, seat), CPU, &self.cpu);
+        hash(
+            &mut f,
+            seat_path(MIKEY_PATH, seat),
+            top_mikey::CHUNK,
+            &self.mikey,
+        );
+        hash(
+            &mut f,
+            seat_path(SUZY_PATH, seat),
+            top_suzy::CHUNK,
+            &self.suzy,
+        );
+        hash(&mut f, seat_path(CART_PATH, seat), cart::CHUNK, &self.cart);
+        hash(&mut f, seat_path(LCD_PATH, seat), LCD_CHUNK, &self.lcd);
+        hash(
+            &mut f,
+            seat_path(AUDIO_PATH, seat),
+            top_mikey::AUDIO_CHUNK,
+            &self.audio,
+        );
+        hash(
+            &mut f,
+            seat_path(MIXER_PATH, seat),
+            audio::MIXER_CHUNK,
+            &self.mixer,
+        );
+        hash(&mut f, seat_path(UART_PATH, seat), UART_CHUNK, &self.uart);
+    }
+}
+
+fn validate_cpu_cut<P: Profile>(s: &LynxScalars, cut: u64) -> Result<(), StateError> {
     let bad = StateError::InvalidScalar;
     let mikey = Mikey::from_scalars(s.mikey, s.lcd, s.uart);
     let mut cpu = Cpu::<P>::new(Registers::ZERO);
@@ -358,40 +438,70 @@ fn validate_cpu_cut<P: Profile>(s: &Scalars, cut: u64) -> Result<(), StateError>
 }
 
 impl FileMachine for Machine {
-    fn visit<V: Visitor>(s: &mut Scalars, v: &mut V) -> Result<(), Error> {
-        visit(v, BOARD_PATH, BOARD, Self::VERSION, &mut s.board)?;
-        visit(v, CPU_PATH, CPU, 1, &mut s.cpu)?;
+    fn visit<V: Visitor>(s: &mut LynxScalars, v: &mut V) -> Result<(), Error> {
+        s.visit_scoped(v, 0)
+    }
+}
+
+impl LynxScalars {
+    pub(super) fn visit_scoped(&mut self, v: &mut impl Visitor, seat: u8) -> Result<(), Error> {
         visit(
             v,
-            MIKEY_PATH,
+            seat_path(BOARD_PATH, seat),
+            BOARD,
+            Machine::VERSION,
+            &mut self.board,
+        )?;
+        visit(v, seat_path(CPU_PATH, seat), CPU, 1, &mut self.cpu)?;
+        visit(
+            v,
+            seat_path(MIKEY_PATH, seat),
             top_mikey::CHUNK,
             top_mikey::VERSION,
-            &mut s.mikey,
+            &mut self.mikey,
         )?;
         visit(
             v,
-            SUZY_PATH,
+            seat_path(SUZY_PATH, seat),
             top_suzy::CHUNK,
             top_suzy::VERSION,
-            &mut s.suzy,
+            &mut self.suzy,
         )?;
-        visit(v, CART_PATH, cart::CHUNK, cart::VERSION, &mut s.cart)?;
-        visit(v, LCD_PATH, LCD_CHUNK, LCD_VERSION, &mut s.lcd)?;
         visit(
             v,
-            AUDIO_PATH,
+            seat_path(CART_PATH, seat),
+            cart::CHUNK,
+            cart::VERSION,
+            &mut self.cart,
+        )?;
+        visit(
+            v,
+            seat_path(LCD_PATH, seat),
+            LCD_CHUNK,
+            LCD_VERSION,
+            &mut self.lcd,
+        )?;
+        visit(
+            v,
+            seat_path(AUDIO_PATH, seat),
             top_mikey::AUDIO_CHUNK,
             top_mikey::AUDIO_VERSION,
-            &mut s.audio,
+            &mut self.audio,
         )?;
         visit(
             v,
-            MIXER_PATH,
+            seat_path(MIXER_PATH, seat),
             audio::MIXER_CHUNK,
             audio::MIXER_VERSION,
-            &mut s.mixer,
+            &mut self.mixer,
         )?;
-        visit(v, UART_PATH, UART_CHUNK, UART_VERSION, &mut s.uart)
+        visit(
+            v,
+            seat_path(UART_PATH, seat),
+            UART_CHUNK,
+            UART_VERSION,
+            &mut self.uart,
+        )
     }
 }
 
@@ -435,6 +545,12 @@ impl System<Lynx> {
     #[must_use]
     pub const fn lynx_positional_len(&self) -> usize {
         top_state::size_bound(&self.machine)
+    }
+
+    /// Compatibility fingerprint including model, boot and physical media.
+    #[must_use]
+    pub fn lynx_replay_fingerprint(&self) -> [u8; 16] {
+        self.machine.sys.parameters.fingerprint()
     }
 
     /// # Errors
@@ -496,17 +612,7 @@ impl System<Lynx> {
         input: &[u8],
         tools: &mut LynxFileTools,
     ) -> Result<LoadReport, Error> {
-        let parameters = &self.machine.sys.parameters;
-        let identity_copy = Parameters {
-            config: parameters.config,
-            eeprom: parameters.eeprom,
-            bll_active: parameters.bll_active,
-            media: parameters.media.each_ref().map(|medium| Medium {
-                hash: medium.hash,
-                len: medium.len,
-            }),
-            geometry: parameters.geometry,
-        };
+        let identity_copy = self.machine.sys.parameters.clone();
         let report = identity_copy.with_identity(|id| {
             file::decode(
                 &mut self.machine,

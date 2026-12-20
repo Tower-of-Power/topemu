@@ -457,11 +457,16 @@ impl Arm60 {
         let live_fiq = self.mode().bank_slot() == 1;
         let slot = mode.bank_slot();
         match reg {
-            8..=12 if live_fiq != (slot == 1) => self.s.fiq_hi.get(reg - 8).copied(),
-            13..=14 if slot != self.mode().bank_slot() => {
-                self.s.bank.get(slot)?.get(reg - 13).copied()
-            }
-            _ => self.s.r.get(reg).copied(),
+            8..=12 if live_fiq != (slot == 1) => self.s.fiq_hi.as_slice().get(reg - 8).copied(),
+            13..=14 if slot != self.mode().bank_slot() => self
+                .s
+                .bank
+                .as_slice()
+                .get(slot)?
+                .as_slice()
+                .get(reg - 13)
+                .copied(),
+            _ => self.s.r.as_slice().get(reg).copied(),
         }
     }
 

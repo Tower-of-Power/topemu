@@ -692,7 +692,11 @@ class LockFileTests(FixtureCase):
         self.assertTrue(self.errors_of(arch_lint.check_locks))
         for name in arch_lint.LOCK_FILES:
             write(self.root, name, "# lock\n")
+        self.assertTrue(self.errors_of(arch_lint.check_locks))
+        write(self.root, "schemas/shared.lock", "4d36384b 3 df5c05ab9d7055fe\n")
         self.assertEqual(self.errors_of(arch_lint.check_locks), [])
+        write(self.root, "schema.lock", "# obsolete\n")
+        self.assertTrue(self.errors_of(arch_lint.check_locks))
 
     def test_locks_vacuous_without_chip_or_tablegen(self) -> None:
         self.add_crate("top-time")

@@ -458,6 +458,7 @@ impl From<SaveError> for LynxSaveError {
 
 pub(super) struct Cart {
     payload: Box<[u8]>,
+    unpatched: Option<Box<[u8]>>,
     banks: [Bank; 4],
     offsets: [usize; 4],
     eeprom_kind: Eeprom,
@@ -642,6 +643,7 @@ impl Cart {
             } else {
                 image.payload().into()
             },
+            unpatched: None,
             banks,
             offsets: image.rom_offsets(),
             eeprom_kind: profile.eeprom,
@@ -737,6 +739,42 @@ impl Cart {
         self.counter.strobe = pins.strobe;
         self.counter.audin = pins.audin.unwrap_or(false);
         self.update_eeprom_pins();
+    }
+
+    // Prepare a complete replacement off the cartridge read path. Retain the
+    // immutable original only while a replacement is installed.
+    pub(super) fn patch_rom(&mut self, writes: &[(u8, u8, u16, u8)]) -> bool {
+        if writes.is_empty() {
+            if let Some(original) = self.unpatched.take() {
+                self.payload = original;
+            }
+            return true;
+        }
+        let mut next = self.unpatched.as_ref().unwrap_or(&self.payload).clone();
+        for &(index, page, offset, value) in writes {
+            let index = usize::from(index);
+            let Some(bank) = self.banks.get(index) else {
+                return false;
+            };
+            if bank.kind != BankKind::Rom
+                || u16::from(page) >= bank.blocks
+                || offset >= bank.page_size
+            {
+                return false;
+            }
+            let address = self.offsets[index]
+                + usize::from(page) * usize::from(bank.page_size)
+                + usize::from(offset);
+            let Some(byte) = next.get_mut(address) else {
+                return false;
+            };
+            *byte = value;
+        }
+        let old = core::mem::replace(&mut self.payload, next);
+        if self.unpatched.is_none() {
+            self.unpatched = Some(old);
+        }
+        true
     }
 
     fn select_bank(&self, port: u8) -> usize {
@@ -993,6 +1031,26 @@ impl Cart {
     }
 
     #[must_use]
+    pub(super) const fn eeprom_kind(&self) -> Eeprom {
+        self.eeprom_kind
+    }
+
+    #[must_use]
+    pub(super) const fn banks(&self) -> [Bank; 4] {
+        self.banks
+    }
+
+    #[must_use]
+    pub(super) fn payload(&self) -> &[u8] {
+        &self.payload
+    }
+
+    #[must_use]
+    pub(super) fn bank_ram_bytes(&self, bank: usize) -> Option<&[u8]> {
+        self.bank_rams.get(bank)?.as_ref().map(MemBlock::bytes)
+    }
+
+    #[must_use]
     pub(super) fn eeprom_bytes(&self) -> Option<&[u8]> {
         self.eeprom_mem.as_ref().map(MemBlock::bytes)
     }
@@ -1014,7 +1072,7 @@ impl Cart {
             .map_or_else(Box::default, |mem| Box::from(mem.bytes()))
     }
 
-    fn export_nvram_raw(&self) -> Box<[u8]> {
+    pub(super) fn export_nvram_raw(&self) -> Box<[u8]> {
         let len = self.nvram_len();
         if len == 0 {
             return Box::default();

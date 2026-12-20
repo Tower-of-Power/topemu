@@ -54,3 +54,6 @@ dialog-mdplus-no = 使わずに遊ぶ
 dialog-mdplus-choose = 別のパックを選ぶ…
 # Context: Title of the dialog asking which console a disc belongs to; $title is the disc's title. Room: one line.
 dialog-choose-system-title = { $title } のシステムを選択
+
+dialog-lynx-geometry-title = { $title } のカートリッジ構成を選択
+dialog-lynx-geometry-body = この { $bytes } バイトの生 .lyx イメージは複数のカートリッジ構成に一致します。起動する構成を選んでください。

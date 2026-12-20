@@ -1,7 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Closed cartridge dispatch for the NES console (ADR-0029 §6.1).
 
-use super::{AudioStrobe, CpuBusOp, CpuReadResult, Mirroring, NesBoardTrait, NromCart};
+use alloc::boxed::Box;
+use top_cart::nes::loader::{LoadError, ResolvedCartridge};
+use top_state::{MemBlock, StateError};
+
+use super::{
+    AudioStrobe, CpuBusOp, CpuReadResult, DiscreteBoard, Mirroring, NesBoardTrait, NesCartState,
+    NromCart,
+};
 
 #[cfg(test)]
 use super::seam_tests::{StandInFds, StandInMmc3, StandInMmc5};
@@ -9,6 +16,7 @@ use super::seam_tests::{StandInFds, StandInMmc3, StandInMmc5};
 /// Concrete board wired to the CPU and PPU pins.
 pub enum NesBoard {
     Nrom(NromCart),
+    Discrete(DiscreteBoard),
     #[cfg(test)]
     StandInMmc3(StandInMmc3),
     #[cfg(test)]
@@ -17,31 +25,165 @@ pub enum NesBoard {
     StandInFds(StandInFds),
 }
 
-impl NesBoard {
-    /// NROM image backing Core1 snapshots and configuration identity.
-    #[must_use]
-    #[allow(
-        clippy::single_match_else,
-        reason = "the wildcard exists only when test stand-ins are compiled"
-    )]
-    pub(crate) const fn nrom(&self) -> Option<&NromCart> {
-        match self {
-            Self::Nrom(board) => Some(board),
+macro_rules! board_value {
+    ($board:ident, $getter:ident, $fallback:expr) => {
+        match $board {
+            Self::Nrom(board) => board.$getter(),
+            Self::Discrete(board) => board.$getter(),
             #[cfg(test)]
-            _ => None,
+            _ => $fallback,
+        }
+    };
+}
+
+const NROM_IDENTITY: &[u8] = b"NROM/mapper-0/submapper-0/no-bus-conflicts/no-board-audio/pads-1-2";
+
+impl NesBoard {
+    /// Mount the cartridge implementation selected by the staged loader.
+    ///
+    /// # Errors
+    /// Refuses unimplemented boards and incompatible cartridge geometry.
+    pub fn from_resolved(resolved: &ResolvedCartridge<'_>) -> Result<Self, LoadError> {
+        match resolved.board.mapper.value {
+            0 => resolved.to_nrom().map(Self::Nrom),
+            2 | 3 | 7 | 11 | 34 | 66 | 71 => resolved.to_discrete().map(Self::Discrete),
+            mapper => Err(LoadError::UnsupportedBoard {
+                mapper,
+                submapper: resolved.board.submapper.value,
+            }),
         }
     }
 
-    #[allow(
-        clippy::single_match_else,
-        reason = "the wildcard exists only when test stand-ins are compiled"
-    )]
-    pub(crate) const fn nrom_mut(&mut self) -> Option<&mut NromCart> {
-        match self {
-            Self::Nrom(board) => Some(board),
-            #[cfg(test)]
-            _ => None,
+    /// NROM image backing Core1 fixture snapshots.
+    #[must_use]
+    pub(crate) const fn nrom(&self) -> Option<&NromCart> {
+        if let Self::Nrom(board) = self {
+            Some(board)
+        } else {
+            None
         }
+    }
+
+    pub(crate) const fn nrom_mut(&mut self) -> Option<&mut NromCart> {
+        if let Self::Nrom(board) = self {
+            Some(board)
+        } else {
+            None
+        }
+    }
+
+    #[must_use]
+    pub fn payload_sha256(&self) -> [u8; 32] {
+        board_value!(self, payload_sha256, [0; 32])
+    }
+
+    #[must_use]
+    pub fn prg_len(&self) -> usize {
+        board_value!(self, prg_len, 0)
+    }
+
+    #[must_use]
+    pub fn chr_len(&self) -> usize {
+        match self {
+            Self::Nrom(board) => 8192 - board.chr_ram_block().map_or(0, MemBlock::len),
+            Self::Discrete(board) => board.chr_len(),
+            #[cfg(test)]
+            _ => 0,
+        }
+    }
+
+    #[must_use]
+    pub fn prg_ram_len(&self) -> usize {
+        board_value!(self, prg_ram_len, 0)
+    }
+
+    #[must_use]
+    pub fn chr_ram_len(&self) -> usize {
+        self.chr_ram_block().map_or(0, MemBlock::len)
+    }
+
+    #[must_use]
+    pub fn battery(&self) -> bool {
+        board_value!(self, battery, false)
+    }
+
+    #[must_use]
+    pub fn prg_ram_block(&self) -> Option<&MemBlock> {
+        board_value!(self, prg_ram_block, None)
+    }
+
+    pub fn prg_ram_block_mut(&mut self) -> Option<&mut MemBlock> {
+        board_value!(self, prg_ram_block_mut, None)
+    }
+
+    #[must_use]
+    pub fn chr_ram_block(&self) -> Option<&MemBlock> {
+        board_value!(self, chr_ram_block, None)
+    }
+
+    pub fn chr_ram_block_mut(&mut self) -> Option<&mut MemBlock> {
+        board_value!(self, chr_ram_block_mut, None)
+    }
+
+    /// Immutable board wiring for the boot identity.
+    #[must_use]
+    pub fn board_identity_bytes(&self) -> Box<[u8]> {
+        match self {
+            Self::Nrom(_) => Box::from(NROM_IDENTITY),
+            Self::Discrete(board) => Box::from(board.board_identity_bytes().as_slice()),
+            #[cfg(test)]
+            _ => Box::from(&b"test board"[..]),
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) const fn nrom_identity_bytes() -> &'static [u8] {
+        NROM_IDENTITY
+    }
+
+    pub(super) fn cold_mirroring(&self) -> Mirroring {
+        if let Self::Discrete(board) = self {
+            board.cold_mirroring()
+        } else {
+            self.mirroring()
+        }
+    }
+
+    #[must_use]
+    pub fn save_state(&self) -> NesCartState {
+        if let Self::Discrete(board) = self {
+            NesCartState {
+                kind: 1,
+                discrete: board.save_state(),
+            }
+        } else {
+            NesCartState::cold_nrom()
+        }
+    }
+
+    /// Validate cartridge latches against the mounted variant and its chips.
+    ///
+    /// # Errors
+    /// Refuses malformed state and incompatible cartridge tags or latches.
+    pub fn validate_state(&self, state: &NesCartState) -> Result<(), StateError> {
+        state.validate_structural()?;
+        match (self, state.kind) {
+            (Self::Discrete(board), 1) => board.validate_state(&state.discrete),
+            (Self::Discrete(_), _) | (_, 1) => Err(StateError::InvalidScalar),
+            _ => Ok(()),
+        }
+    }
+
+    /// Restore the cartridge latches.
+    ///
+    /// # Errors
+    /// Refuses malformed state and incompatible cartridge tags or latches.
+    pub fn load_state(&mut self, state: &NesCartState) -> Result<(), StateError> {
+        self.validate_state(state)?;
+        if let Self::Discrete(board) = self {
+            board.load_state(&state.discrete)?;
+        }
+        Ok(())
     }
 }
 
@@ -49,6 +191,7 @@ macro_rules! dispatch_board {
     ($self:ident, $method:ident($($arg:ident),*)) => {
         match $self {
             Self::Nrom(board) => NesBoardTrait::$method(board, $($arg),*),
+            Self::Discrete(board) => NesBoardTrait::$method(board, $($arg),*),
             #[cfg(test)]
             Self::StandInMmc3(board) => NesBoardTrait::$method(board, $($arg),*),
             #[cfg(test)]

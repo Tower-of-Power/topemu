@@ -492,7 +492,7 @@ Validate versions, layout, lengths, checksums, required/duplicate chunks,
 block geometry, domain, phase ranges and continuation invariants in
 staging before commit. Reject atomically including live durable bytes,
 events and output. Test malformed images and fresh-session continuation.
-Append schema entries to `schema.lock`, version layout changes and bump
+Append schema entries to `schemas/*.lock`, version layout changes and bump
 the behaviour epoch for changed semantics. Extend [standalone_ids] with
 Fast/Exact/Audit table, trace and File goldens. Require byte-identical
 pre-existing identities.

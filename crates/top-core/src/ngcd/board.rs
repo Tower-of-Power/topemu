@@ -462,7 +462,11 @@
 //! occur at fields 702 and 1307 for 3.2, 832 and 1506 for 3.3. The front and
 //! stock CDZ controls first publish LBA 13 at 233 and 191 respectively with the
 //! original input. The packet values above predate the optional protection
-//! policy in cd.md.
+//! policy in cd.md. The shared `UNIVERSE_CDZ_CARD_PREP_INPUTS` schedule and
+//! `prepare_universe_cdz_card` helper in `ngcd` replay this player menu
+//! sequence for both the qualification harness
+//! (`tools/top-run/src/ngcd_qualify.rs`) and the desktop opt-in
+//! card-preparation action.
 //!
 //! **Card reopen check.** In a separate headless run with the reference 746
 //! drive changes, the desktop's default P1 bindings and `NgcdSession` saved CDZ

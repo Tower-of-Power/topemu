@@ -41,6 +41,7 @@ mod performance;
 mod playback;
 mod presentation;
 mod recent_saves;
+mod redraw;
 mod screenshots;
 mod session_flow;
 mod settings_ui;
@@ -383,7 +384,8 @@ fn event_loop(
     let mut previous_input = None;
     let mut previous_mouse_capture = false;
     let mut previous_overlay = false;
-    let mut dirty = false;
+    let mut redraw_state = redraw::RedrawCoalescer::new();
+    redraw_state.request_immediate();
     let mut ui_events = Vec::new();
     loop {
         let captures_keys = app.ui_owns_input();
@@ -441,7 +443,9 @@ fn event_loop(
             0,
             "the core waited for an undrained event queue"
         );
-        dirty |= previous_mouse_capture != batch.mouse_captured;
+        if previous_mouse_capture != batch.mouse_captured {
+            redraw_state.request_immediate();
+        }
         previous_mouse_capture = batch.mouse_captured;
         app.shell
             .set_mouse_capture(app.md_mouse().then_some(batch.mouse_captured));
@@ -449,27 +453,31 @@ fn event_loop(
             if app.music_can_close() {
                 break;
             }
-            dirty = true;
+            redraw_state.request_immediate();
         }
         if batch.sc_capture_exited {
             app.set_sc_capture(false);
             if !captures_keys {
                 app.shell.show_sc_input_menu();
             }
-            dirty = true;
+            redraw_state.request_immediate();
         }
+        let mut immediate = false;
         if app.settings_window.is_open() || app.living_room_controls() {
             // Hot-plug reaches the player cards at once; nothing restarts.
-            dirty |= app.set_connected_pads(platform.connected_pads());
+            immediate |= app.set_connected_pads(platform.connected_pads());
         }
-        dirty |= app.take_capture(&batch.pressed);
-        dirty |= app.poll_audio(&batch.audio_removed);
-        dirty |= app.soundtrack_media_keys(&batch.ui);
-        dirty |= !batch.ui.is_empty()
+        immediate |= app.take_capture(&batch.pressed);
+        immediate |= app.poll_audio(&batch.audio_removed);
+        immediate |= app.soundtrack_media_keys(&batch.ui);
+        if immediate
             || !batch.runtime.is_empty()
             || !batch.errors.is_empty()
-            || !batch.render.is_empty();
-        ui_events.extend(batch.ui);
+            || !batch.render.is_empty()
+        {
+            redraw_state.request_immediate();
+        }
+        redraw_state.push_ui_events(&mut ui_events, batch.ui);
         for error in batch.errors {
             app.report(error);
         }
@@ -489,8 +497,11 @@ fn event_loop(
             recovered?;
         }
         let files = batch.dropped_files;
-        dirty |= app.poll_choices();
-        dirty |= app.gb_pair.pump(window);
+        let mut choice_dirty = app.poll_choices();
+        choice_dirty |= app.gb_pair.pump(window);
+        if choice_dirty {
+            redraw_state.request_immediate();
+        }
         if let Some(tool) = &mut editor {
             if let Err(error) = tool.frame(app, music_events) {
                 app.report(error);
@@ -503,12 +514,13 @@ fn event_loop(
             }
             if !app.music.active {
                 editor = None;
-                dirty = true;
+                redraw_state.request_immediate();
             }
         }
         if let Some(path) = files.first().filter(|_| !app.gb_pair.open) {
             app.request_open(path);
             // The new runtime did not exist during this iteration's pump.
+            redraw_state.request_immediate();
             redraw = Instant::now();
             ui_events.clear();
             continue;
@@ -522,13 +534,21 @@ fn event_loop(
         let (changed, ticket) = app.refresh_game();
         let changed = app.refresh_compare() || changed;
         app.sync_presenter(window);
+        app.sync_window_orientation(window, fullscreen);
         app.select_pacing(window, drawable)?;
         let (synced, awaiting_field) = app.vsync_state();
         let identity = (input.size, input.scale, input.focused, fullscreen);
-        dirty |= previous_input.replace(identity) != Some(identity) || changed;
-        if drawable && (ticket.is_some() || !awaiting_field && (dirty || Instant::now() >= redraw))
-        {
-            dirty = false;
+        if previous_input.replace(identity) != Some(identity) || changed {
+            redraw_state.request_immediate();
+        }
+        let now = app.clock.now();
+        let now_instant = Instant::now();
+        let deadline_due = now_instant >= redraw;
+        let should_paint =
+            redraw_state.should_paint(now, synced, awaiting_field, ticket.is_some(), deadline_due);
+        let painted = drawable && should_paint;
+        if painted {
+            redraw_state.mark_painted(now);
             let (output, settings, recovered) = app.measure_paint(|app| {
                 let layout_span = app.presenter.load_trace.repeated("ui_layout");
                 let (mut frame, output, settings) =
@@ -556,13 +576,24 @@ fn event_loop(
             }
             let media_changed = app.poll_library_media();
             if needs_redraw || media_changed {
+                redraw_state.request_immediate();
                 redraw = Instant::now();
             }
         }
         // The synchronized swap already waited. Wait on SDL events instead of
         // sleeping blindly so OS input and newly posted frames wake at once.
         if !synced || ticket.is_none() {
-            app.pacing_sleep(synced, |timeout| platform.wait_event(timeout));
+            let wait_instant = if painted { Instant::now() } else { now_instant };
+            let max_wait = if drawable && !awaiting_field {
+                redraw_state.wait_cap(
+                    app.clock.now(),
+                    synced,
+                    redraw.saturating_duration_since(wait_instant),
+                )
+            } else {
+                None
+            };
+            app.pacing_wait(synced, max_wait, |timeout| platform.wait_event(timeout));
         }
     }
     platform.stop_all_rumble();
@@ -752,6 +783,7 @@ struct Desktop<I = SdlInput> {
     config: ConfigFile,
     config_save_after: Option<Duration>,
     bios: crate::bios::Settings,
+    ngcd_card_prep: Option<Receiver<Result<PathBuf, String>>>,
     saved_view: LibraryView,
     folders: Folders,
     location_choice: (Sender<LocationChoice>, Receiver<LocationChoice>),
@@ -792,6 +824,14 @@ struct Desktop<I = SdlInput> {
         launch::ngcd::Choice,
         crate::load_error::Problem,
     )>,
+    lynx_geometry_prompt: Option<(
+        top_content::Source,
+        launch::lynx::GeometryChoice,
+        crate::load_error::Problem,
+    )>,
+    /// Landscape window size remembered before rotating to portrait `av_info`
+    /// (for example Atari Lynx `102×160`), restored when returning to landscape.
+    saved_landscape_window: Option<[u32; 2]>,
     /// The Cartridge page of the game whose settings are open, and the
     /// choice it was built for.
     cartridge_sms_board: Option<top_session::SmsBoard>,
@@ -901,6 +941,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             &config.settings.retroachievements,
             ra_cache_dir,
         );
+        let audio_config = AudioConfig {
+            buffer_target: config.settings.audio_buffer_target,
+            ..AudioConfig::default()
+        };
         let (library_meta, library_meta_error) = library_meta::LibraryMeta::load(
             folders
                 .path(DataFolder::Root, &config.settings)
@@ -970,6 +1014,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             builds: gl::Builds::default(),
             bios: crate::bios::Settings::new(&config.settings, folders.default_bios()),
+            ngcd_card_prep: None,
             config,
             config_save_after: None,
             folders,
@@ -1000,6 +1045,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             folders_chosen,
             known: HashMap::new(),
             disc_prompt: None,
+            lynx_geometry_prompt: None,
+            saved_landscape_window: None,
             cartridge_sms_board: None,
             cartridge_page: None,
             chooser,
@@ -1025,7 +1072,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             tv_window: living_room::TvWindow::default(),
             nav_sounds: nav_sounds::NavSounds::default(),
             audio: audio::DesktopAudio::new(audio),
-            audio_config: AudioConfig::default(),
+            audio_config,
             rewind_controller,
             rumble: (0, 0),
             rumble_applied: None,
@@ -1046,6 +1093,52 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
         app
     }
+
+    /// Persist a chosen Atari Lynx raw `.lyx` geometry and retry opening the
+    /// image cleanly without disturbing any running session until launch succeeds.
+    pub(super) fn apply_lynx_geometry_choice(
+        &mut self,
+        source: &top_content::Source,
+        key: &str,
+        geometry: top_content::lynx::Geometry,
+    ) {
+        self.config
+            .settings
+            .game_options
+            .entry(key.to_owned())
+            .or_default()
+            .insert(
+                top_runtime::launch::lynx::LYNX_GEOMETRY_KEY.into(),
+                top_runtime::launch::lynx::encode_geometry(geometry),
+            );
+        self.save_config();
+        self.request_open_source(source);
+    }
+
+    /// Keep desktop window orientation aligned with `CoreSession::av_info()`
+    /// (ADR-0027 §10.4): rotates windowed dimensions for portrait sessions
+    /// (`102×160`) and restores the previous landscape size when returning to
+    /// landscape (`160×102`) or closing the game.
+    fn sync_window_orientation(&mut self, window: &Window, fullscreen: bool) {
+        if fullscreen {
+            return;
+        }
+        let av_info = self
+            .game
+            .as_ref()
+            .and_then(|game| game.core.runtime.status().av_info);
+        let (width, height) = window.size();
+        if let Some(target) =
+            target_window_size([width, height], av_info, &mut self.saved_landscape_window)
+            && let Err(error) = top_platform_sdl::set_window_size(window, target)
+        {
+            self.diagnostic(format_args!(
+                "Could not rotate desktop window to {}x{}: {error}",
+                target[0], target[1]
+            ));
+        }
+    }
+
     /// Synchronize host gamepad rumble with the running session's latest
     /// `Level::Rumble` report. Silences motors whenever paused, unfocused, or
     /// when a UI overlay owns input.
@@ -1130,6 +1223,38 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             Err(error) => {
                 self.report(error);
                 changed = true;
+            }
+        }
+        if let Some(receiver) = &self.ngcd_card_prep {
+            match receiver.try_recv() {
+                Ok(Ok(path)) => {
+                    self.ngcd_card_prep = None;
+                    self.bios.invalidate_ngcd_status();
+                    let name = path
+                        .file_name()
+                        .unwrap_or(path.as_os_str())
+                        .to_string_lossy();
+                    self.notify(
+                        format!(
+                            "Prepared Neo Geo CD memory card ({name}) for Universe BIOS on CDZ."
+                        ),
+                        6.,
+                    );
+                    changed = true;
+                }
+                Ok(Err(error)) => {
+                    self.ngcd_card_prep = None;
+                    self.bios.invalidate_ngcd_status();
+                    self.report(error);
+                    changed = true;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.ngcd_card_prep = None;
+                    self.bios.invalidate_ngcd_status();
+                    self.report("Neo Geo CD memory card preparation stopped unexpectedly.");
+                    changed = true;
+                }
+                Err(mpsc::TryRecvError::Empty) => (),
             }
         }
         if let Some((_, receiver)) = &self.link_picker {
@@ -1565,6 +1690,30 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
 #[cfg(test)]
 fn title(path: &Path) -> String {
     top_content::Source::file(path).title()
+}
+
+/// Pure orientation decision driven strictly from `CoreSession::av_info()`.
+/// Returns `Some([width, height])` only when the window must flip between
+/// landscape and portrait.
+pub(super) fn target_window_size(
+    current: [u32; 2],
+    av_info: Option<top_host_api::AvInfo>,
+    saved_landscape: &mut Option<[u32; 2]>,
+) -> Option<[u32; 2]> {
+    let portrait = av_info.is_some_and(|info| info.height > info.width);
+    if portrait {
+        if current[0] > current[1] {
+            let previous = *saved_landscape.get_or_insert(current);
+            let width = previous[1].max(480);
+            let height = previous[0].max(640);
+            return Some([width, height]);
+        }
+        None
+    } else if let Some(previous) = saved_landscape.take() {
+        (previous != current).then_some(previous)
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]

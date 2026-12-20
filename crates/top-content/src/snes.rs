@@ -537,9 +537,9 @@ fn resolve_snes_inner(
     )?;
 
     // 6. Derive durable-storage-qualified save key (separate from machine identity).
-    let save_key = board.sram.is_battery().then_some(SnesSaveKey {
+    let save_key = (board.battery_bytes() != 0).then_some(SnesSaveKey {
         normalized_prg_sha256: final_canonical_sha256,
-        sram_bytes: board.sram.bytes(),
+        sram_bytes: board.battery_bytes(),
         mapper_family: board.mapper.identity(),
     });
 

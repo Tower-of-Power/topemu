@@ -112,7 +112,54 @@ pub struct Uart {
     overrun: bool,
 }
 
+/// Side-effect-free ComLynx UART debug snapshot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)] // Independent UART debug latches.
+pub struct UartDebugView {
+    pub control: u8,
+    pub status: u8,
+    pub turbo: bool,
+    pub divider: u8,
+    pub tx_busy: bool,
+    pub tx_hold: Option<u8>,
+    pub tx_ready_delay: u8,
+    pub staged_tx_high: bool,
+    pub rx_next: u8,
+    pub rx_len: u8,
+    pub rx_head_data: u8,
+    pub rx_head_flags: u8,
+    pub rx_head_echo_hold: u16,
+    pub rx_hold_data: u8,
+    pub rx_hold_flags: u8,
+    pub overrun: bool,
+    pub irq_level: bool,
+}
+
 impl Uart {
+    /// Read-only snapshot of ComLynx UART state without popping `SERDAT`.
+    #[must_use]
+    pub fn debug_view(&self) -> UartDebugView {
+        UartDebugView {
+            control: self.control,
+            status: self.status(),
+            turbo: self.turbo,
+            divider: self.divider,
+            tx_busy: self.tx.is_some(),
+            tx_hold: self.tx_hold,
+            tx_ready_delay: self.tx_ready_delay,
+            staged_tx_high: self.staged_tx_high,
+            rx_next: self.rx_next,
+            rx_len: self.rx_len,
+            rx_head_data: self.rx_head.data,
+            rx_head_flags: self.rx_head.flags,
+            rx_head_echo_hold: self.rx_head.echo_hold,
+            rx_hold_data: self.rx_hold.data,
+            rx_hold_flags: self.rx_hold.flags,
+            overrun: self.overrun,
+            irq_level: self.irq_level(),
+        }
+    }
+
     pub(crate) const COLD: Self = Self {
         control: 0,
         turbo: false,
@@ -234,6 +281,18 @@ impl Uart {
         self.control & TXOPEN == 0 || self.staged_tx_high
     }
 
+    pub(crate) const fn local_tx_high(&self) -> bool {
+        self.staged_tx_high
+    }
+
+    pub(crate) const fn turbo(&self) -> bool {
+        self.turbo
+    }
+
+    pub(crate) const fn borrows_until_bit(&self) -> u8 {
+        8 - self.divider
+    }
+
     pub(crate) fn tick(&mut self, wire_high: bool, timer4_borrow: bool, us_tap: bool) {
         self.rx_head.echo_hold = self.rx_head.echo_hold.saturating_sub(1);
         self.rx_hold.echo_hold = self.rx_hold.echo_hold.saturating_sub(1);
@@ -251,25 +310,33 @@ impl Uart {
 
     // Software borrow-in can also produce a Timer 4 terminal edge in Phase 7.
     pub(crate) fn timer4_borrow(&mut self, wire_high: bool) {
+        self.timer4_borrow_with_local(wire_high, self.staged_tx_high);
+    }
+
+    pub(crate) fn timer4_borrow_with_local(&mut self, wire_high: bool, local_high: bool) {
         if !self.turbo {
             self.divider = (self.divider + 1) & 7;
             if self.divider == 0 {
-                self.clock_bit(wire_high);
+                self.clock_bit_with_local(wire_high, local_high);
             }
         }
     }
 
     fn clock_bit(&mut self, wire_high: bool) {
+        self.clock_bit_with_local(wire_high, self.staged_tx_high);
+    }
+
+    fn clock_bit_with_local(&mut self, wire_high: bool, local_high: bool) {
         // TTL mode still feeds the local receiver even though it releases the cable.
-        self.sample_rx(wire_high && self.staged_tx_high);
+        self.sample_rx(wire_high && local_high, local_high);
         self.advance_tx();
     }
 
-    fn sample_rx(&mut self, high: bool) {
+    fn sample_rx(&mut self, high: bool, local_high: bool) {
         match self.rx_next {
             0 if !high => {
                 self.rx_next = 1;
-                self.rx_local_echo = !self.staged_tx_high;
+                self.rx_local_echo = !local_high;
             }
             0 => {}
             STOP_BIT => {
@@ -282,7 +349,7 @@ impl Uart {
                 self.receive(RxByte {
                     data,
                     flags,
-                    echo_hold: ECHO_HOLD,
+                    echo_hold: if self.rx_local_echo { ECHO_HOLD } else { 0 },
                 });
                 self.rx_next = 0;
                 self.rx_bits = 0;

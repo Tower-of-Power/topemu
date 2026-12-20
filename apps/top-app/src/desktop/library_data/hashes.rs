@@ -86,7 +86,10 @@ fn lookup(job: &Job, prev: Option<&CachedHash>) -> io::Result<CachedHash> {
         Media::Saved(stamp) => stamp,
     }
     .ok_or(io::ErrorKind::NotFound)?;
-    let normalize_md = matches!(job.family, Some(Family::MegaDrive | Family::S32x));
+    let normalize_md = matches!(
+        job.family,
+        Some(Family::MegaDrive | Family::S32x | Family::Snes)
+    );
     if let Some(prev) =
         prev.filter(|entry| entry.stamp == stamp && entry.normalize_md == normalize_md)
     {
@@ -98,12 +101,26 @@ fn lookup(job: &Job, prev: Option<&CachedHash>) -> io::Result<CachedHash> {
     #[cfg(test)]
     PAYLOAD_READS.set(PAYLOAD_READS.get() + 1);
     let (bytes, _) = job.source.read_library_payload_bounded()?;
-    let payload: Cow<'_, [u8]> = if normalize_md {
+    let payload: Cow<'_, [u8]> = if matches!(job.family, Some(Family::MegaDrive | Family::S32x)) {
         Cow::Owned(
             top_session::Image::load(&bytes, top_session::Format::Auto)
                 .map_err(|error| io::Error::other(format!("Invalid cartridge image: {error:?}")))?
                 .into_bytes(),
         )
+    } else if job.family == Some(Family::Snes) {
+        let opts = top_content::snes::SnesLoadOptions {
+            file_name: job
+                .source
+                .game_path()
+                .file_name()
+                .and_then(|name| name.to_str())
+                .map(ToOwned::to_owned),
+            ..top_content::snes::SnesLoadOptions::default()
+        };
+        match top_content::snes::resolve_snes_desktop(&bytes, &opts) {
+            Ok(resolved) => Cow::Owned(resolved.rom.into_vec()),
+            Err(_) => Cow::Borrowed(&bytes),
+        }
     } else {
         Cow::Borrowed(&bytes)
     };
@@ -128,6 +145,7 @@ struct Saves<'a> {
     named: HashMap<String, String>,
     battery: HashSet<(String, String)>,
     gb_battery: HashSet<String>,
+    lynx_saves: HashSet<String>,
     states: HashSet<(String, String)>,
 }
 
@@ -161,6 +179,24 @@ fn gb_battery_saves(dir: &Path) -> HashSet<String> {
         .collect()
 }
 
+fn lynx_durable_saves(dir: &Path) -> HashSet<String> {
+    fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let name = name.to_str()?;
+            let stem = name
+                .strip_suffix(".e2p")
+                .or_else(|| name.strip_suffix(".nvram"))?;
+            let key = stem.strip_prefix("lynx-")?;
+            (key.len() == 64).then(|| key.to_owned())
+        })
+        .collect()
+}
+
 impl<'a> Saves<'a> {
     fn read(folders: &'a Folders, config: &'a Config) -> Self {
         let saves_dir = folders.path(DataFolder::Saves, config);
@@ -170,6 +206,7 @@ impl<'a> Saves<'a> {
             named: folders.library_save_names(config),
             battery: hashed_saves(&saves_dir, ".srm", '-'),
             gb_battery: gb_battery_saves(&saves_dir),
+            lynx_saves: lynx_durable_saves(&saves_dir),
             states: hashed_saves(&folders.path(DataFolder::States, config), ".state", '.'),
         }
     }
@@ -190,6 +227,14 @@ impl<'a> Saves<'a> {
             Some(Family::GameBoy | Family::GameBoyColor) => {
                 self.gb_battery.contains(key)
                     || self.states.contains(&("gb".to_owned(), key.to_owned()))
+            }
+            Some(Family::Lynx) => {
+                self.lynx_saves.contains(key)
+                    || self.states.contains(&("lynx".to_owned(), key.to_owned()))
+            }
+            Some(Family::Snes) => {
+                let identity = ("snes".to_owned(), key.to_owned());
+                self.battery.contains(&identity) || self.states.contains(&identity)
             }
             _ => self.folders.library_has_save(
                 self.config,

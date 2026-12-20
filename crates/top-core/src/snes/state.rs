@@ -20,10 +20,15 @@ use super::{
     audio::AudioClock,
     board::PowerOnPolicy,
     cart::{Cartridge, Mapper},
+    chips::{
+        nec_dsp::{NecDsp, NecDspScalars, admit_canonical, admit_firmware},
+        sa1::{IRAM_LEN, Sa1Scalars},
+    },
     dma::Phase,
     ipl,
 };
 use crate::System;
+use top_cart::snes::{NecBoardSpec, NecFirmwareError, NecFirmwareInput, NecFirmwarePair};
 
 const EPOCH: u32 = 2;
 const CONTRACT: [u8; 3] = [1, 1, 2]; // Tie policy, raster timing, board phases.
@@ -33,17 +38,18 @@ pub(super) const WRAM_LEN: usize = 0x2_0000;
 pub enum BootError {
     CartridgeExtent,
     Ipl(IplError),
+    NecFirmware(NecFirmwareError),
     State(StateError),
 }
 
 impl Stateful for Machine {
     type Scalars = Scalars;
-    type Config = Board;
+    type Config = (Board, Mapper);
     const CHUNK: [u8; 4] = *b"SNES";
     const VERSION: u16 = 2;
 
-    fn config(&self) -> &Board {
-        &self.board
+    fn config(&self) -> &Self::Config {
+        &self.state_config
     }
 
     fn save_scalars(&self, out: &mut Scalars) {
@@ -56,11 +62,22 @@ impl Stateful for Machine {
         self.apu.dsp = src.dsp;
     }
 
-    fn validate(s: &Scalars, board: &Board) -> Result<(), StateError> {
-        if s.wram_addr >= 0x2_0000
+    fn validate(s: &Scalars, config: &Self::Config) -> Result<(), StateError> {
+        let (board, mapper) = *config;
+        let gsu_revision = match mapper {
+            Mapper::SuperFx { revision, .. } => Some(revision),
+            _ => None,
+        };
+        let gsu_valid = match (&s.gsu, gsu_revision) {
+            (Some(gsu), Some(revision)) => gsu.valid_for(revision.fast_multiplier()),
+            (None, None) => true,
+            _ => false,
+        };
+        if !gsu_valid
+            || s.wram_addr >= 0x2_0000
             || s.refresh_remaining >= 40
             || s.line_start > s.master
-            || !s.raster.valid(*board)
+            || !s.raster.valid(board)
             || !s.ppu.valid()
             || !s.io.valid(s.master)
             || !s.apu_phase.valid(s.smp, s.dsp, s.apu)
@@ -71,18 +88,25 @@ impl Stateful for Machine {
                 .is_some_and(|at| at < s.master || !board.clocks().is_live(Time::snes_master(at)))
             || s.cycle
                 .is_some_and(|cycle| !cycle.valid() || s.dma.phase != Phase::Idle)
+            || s.sa1.is_some() != matches!(mapper, Mapper::Sa1 { .. })
+            || s.sa1.as_ref().is_some_and(|sa1| !sa1.valid())
             || !s.cpu.valid_continuation(s.cycle.map(|cycle| cycle.pins))
+            || s.nec_dsp
+                .is_some_and(|nec| !nec.valid(board, s.master, None))
         {
             return Err(StateError::InvalidScalar);
         }
         Ok(())
     }
 
-    fn validate_cut(s: &Scalars, board: &Board, cut: Time) -> Result<(), StateError> {
-        Self::validate(s, board)?;
-        if !AudioClock::new(*board).valid(s.mixer, cut)
+    fn validate_cut(s: &Scalars, config: &Self::Config, cut: Time) -> Result<(), StateError> {
+        Self::validate(s, config)?;
+        let board = config.0;
+        if !AudioClock::new(board).valid(s.mixer, cut)
             || board.clocks().frontiers(cut) != Some((s.master, s.apu))
             || s.master.saturating_sub(1).saturating_sub(s.line_start) != u64::from(s.raster.h)
+            || s.nec_dsp
+                .is_some_and(|nec| !nec.valid(board, s.master, Some(cut)))
         {
             return Err(StateError::InvalidScalar);
         }
@@ -98,6 +122,15 @@ impl Stateful for Machine {
         f(self.ppu_ram.vram_block());
         f(self.ppu_ram.cgram_block());
         f(self.ppu_ram.oam_block());
+        if let Some(iram) = &self.sa1_iram {
+            f(iram);
+        }
+        if let Some(gsu) = &self.cart.gsu {
+            f(&gsu.cache);
+        }
+        if let Some(nec) = self.nec_dsp.as_ref().filter(|nec| !nec.dram.is_empty()) {
+            f(&nec.dram);
+        }
     }
 
     fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
@@ -109,6 +142,15 @@ impl Stateful for Machine {
         f(self.ppu_ram.vram_block_mut());
         f(self.ppu_ram.cgram_block_mut());
         f(self.ppu_ram.oam_block_mut());
+        if let Some(iram) = &mut self.sa1_iram {
+            f(iram);
+        }
+        if let Some(gsu) = &mut self.cart.gsu {
+            f(&mut gsu.cache);
+        }
+        if let Some(nec) = self.nec_dsp.as_mut().filter(|nec| !nec.dram.is_empty()) {
+            f(&mut nec.dram);
+        }
     }
 }
 
@@ -125,7 +167,7 @@ impl FileMachine for Machine {
 }
 
 impl System<Snes> {
-    /// Boot a named board with a normalized plain cartridge and zero-filled SRAM.
+    /// Boot a named board with a normalized cartridge.
     ///
     /// # Errors
     /// Rejects invalid cartridge extents or state layout.
@@ -154,7 +196,8 @@ impl System<Snes> {
     /// # Errors
     /// Refuses missing or invalid stock firmware, an ineligible open IPL,
     /// invalid cartridge extents or state layout.
-    #[allow(clippy::too_many_arguments)]
+    // Power-on fills, cartridge extents and the resulting machine identity are assembled together.
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     pub fn snes_boot_with_ipl(
         board: Board,
         mapper: Mapper,
@@ -170,7 +213,7 @@ impl System<Snes> {
             return Err(BootError::CartridgeExtent);
         }
         let media_digest = Sha256::digest(&rom).into();
-        let cart = Cartridge::new(mapper, rom, sram_len);
+        let mut cart = Cartridge::new(mapper, rom, sram_len);
         let mut wram = MemBlock::new(
             MemId {
                 path: [0; 4],
@@ -179,7 +222,180 @@ impl System<Snes> {
             MemClass::Volatile,
             WRAM_LEN,
         );
-        let mut state = Scalars::default();
+        let mut state = Scalars {
+            sa1: matches!(mapper, Mapper::Sa1 { .. }).then(Sa1Scalars::default),
+            gsu: cart.gsu.as_ref().map(|_| super::GsuScalars::default()),
+            ..Scalars::default()
+        };
+        let mut sa1_iram = state.sa1.is_some().then(|| {
+            MemBlock::new(
+                MemId {
+                    path: [0; 4],
+                    key: 10,
+                },
+                MemClass::Volatile,
+                IRAM_LEN,
+            )
+        });
+        let power = match power {
+            PowerOnPolicy::Zeroed => PowerOn {
+                seed: 0,
+                profile: file::FillProfile::Zeros,
+            },
+            PowerOnPolicy::Seeded(seed) => {
+                seed_power(seed, &mut wram, &mut state);
+                if let Some(iram) = &mut sa1_iram {
+                    if !cart.iram_is_battery() {
+                        fill_seeded(iram, &mut (seed ^ 0x4952_414d));
+                    }
+                    if matches!(mapper, Mapper::Sa1 { battery: false }) {
+                        fill_seeded(&mut cart.sram, &mut (seed ^ 0x4257_524d));
+                    }
+                }
+                PowerOn {
+                    seed,
+                    profile: file::FillProfile::Seeded,
+                }
+            }
+        };
+        let ppu_ram = top_sppu::PpuRam::new(
+            MemId {
+                path: [0; 4],
+                key: 4,
+            },
+            MemId {
+                path: [0; 4],
+                key: 5,
+            },
+            MemId {
+                path: [0; 4],
+                key: 6,
+            },
+        );
+        let machine = Machine {
+            board,
+            state_config: (board, mapper),
+            apu: Apu::new(image),
+            ipl,
+            state,
+            wram,
+            ppu_ram,
+            cart,
+            sa1_iram,
+            nec_dsp: None,
+            media_digest,
+            power,
+        };
+        let digest = machine.fingerprint();
+        let mut synced = Synced::new(
+            machine,
+            instance,
+            &MachineIdentity {
+                fingerprint: digest,
+                behaviour_epoch: EPOCH,
+                tables: u64::from_le_bytes([CONTRACT[0], CONTRACT[1], CONTRACT[2], 0, 0, 0, 0, 0]),
+                continuations: &[file::layout::<Cpu>()],
+                host_event_capacity: 1,
+            },
+        )
+        .map_err(BootError::State)?;
+        synced.set_cut(Time::snes_master(0));
+        Ok(Self::new(synced))
+    }
+
+    /// Boot a SNES board with an LLE-verified NEC DSP (`DSP-1/1A/1B/2/3/4` or
+    /// `ST010/ST011`) using the canonical firmware inventory pair for `spec.chip`.
+    ///
+    /// # Errors
+    /// Refuses missing, mismatched, or invalid NEC firmware, incompatible board
+    /// geometry, invalid IPL, or state layout errors before constructing the machine.
+    #[allow(clippy::too_many_arguments)] // Mirrors `snes_boot_with_ipl` plus NEC board and firmware inputs.
+    pub fn snes_boot_with_nec(
+        board: Board,
+        spec: NecBoardSpec,
+        rom: Box<[u8]>,
+        firmware: NecFirmwareInput<'_>,
+        power: PowerOnPolicy,
+        instance: NonZeroU64,
+        request: IplRequest<'_>,
+        mode: BootMode,
+    ) -> Result<Self, BootError> {
+        let verified = admit_canonical(spec.chip, firmware).map_err(BootError::NecFirmware)?;
+        Self::snes_boot_with_verified_nec(
+            board, spec, rom, verified, power, instance, request, mode,
+        )
+    }
+
+    /// Boot a SNES board with a NEC DSP verified against an explicit firmware pair
+    /// specification (used for synthetic test role digests without retail firmware).
+    ///
+    /// # Errors
+    /// Refuses missing, mismatched, or invalid NEC firmware, incompatible board
+    /// geometry, invalid IPL, or state layout errors before constructing the machine.
+    #[allow(clippy::too_many_arguments)] // Mirrors `snes_boot_with_nec` with explicit expected pair.
+    pub fn snes_boot_with_nec_pair(
+        board: Board,
+        spec: NecBoardSpec,
+        rom: Box<[u8]>,
+        expected: &NecFirmwarePair,
+        firmware: NecFirmwareInput<'_>,
+        power: PowerOnPolicy,
+        instance: NonZeroU64,
+        request: IplRequest<'_>,
+        mode: BootMode,
+    ) -> Result<Self, BootError> {
+        let verified = admit_firmware(expected, firmware).map_err(BootError::NecFirmware)?;
+        Self::snes_boot_with_verified_nec(
+            board, spec, rom, verified, power, instance, request, mode,
+        )
+    }
+
+    // Power-on fills, verified NEC firmware, cartridge extents and identity are assembled together.
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    fn snes_boot_with_verified_nec(
+        board: Board,
+        spec: NecBoardSpec,
+        rom: Box<[u8]>,
+        verified: top_cart::snes::VerifiedNecFirmware,
+        power: PowerOnPolicy,
+        instance: NonZeroU64,
+        request: IplRequest<'_>,
+        mode: BootMode,
+    ) -> Result<Self, BootError> {
+        let (ipl, image) = ipl::resolve(request, mode).map_err(BootError::Ipl)?;
+        if !spec.bus_map.compatible_with(spec.chip, spec.mapper) {
+            return Err(BootError::NecFirmware(NecFirmwareError::GeometryMismatch {
+                chip: spec.chip,
+                bus_map: spec.bus_map,
+            }));
+        }
+        let main_rom: Box<[u8]> = if let Some(main_len) = verified.stripped_main_rom_len {
+            let Some(stripped) = rom.get(..main_len) else {
+                return Err(BootError::CartridgeExtent);
+            };
+            stripped.to_vec().into_boxed_slice()
+        } else {
+            rom
+        };
+        if !spec.valid_geometry(main_rom.len()) {
+            return Err(BootError::CartridgeExtent);
+        }
+        let media_digest = Sha256::digest(&main_rom).into();
+        let cart =
+            Cartridge::new_with_nec(spec.mapper, main_rom, spec.sram_bytes, Some(spec.bus_map));
+        let nec_dsp = NecDsp::from_verified(spec, verified);
+        let mut wram = MemBlock::new(
+            MemId {
+                path: [0; 4],
+                key: 1,
+            },
+            MemClass::Volatile,
+            WRAM_LEN,
+        );
+        let mut state = Scalars {
+            nec_dsp: Some(NecDspScalars::cold(spec.chip, spec.bus_map)),
+            ..Scalars::default()
+        };
         let power = match power {
             PowerOnPolicy::Zeroed => PowerOn {
                 seed: 0,
@@ -209,12 +425,15 @@ impl System<Snes> {
         );
         let machine = Machine {
             board,
+            state_config: (board, spec.mapper),
             apu: Apu::new(image),
             ipl,
             state,
             wram,
             ppu_ram,
             cart,
+            sa1_iram: None,
+            nec_dsp: Some(nec_dsp),
             media_digest,
             power,
         };
@@ -262,7 +481,12 @@ impl System<Snes> {
 
     #[must_use]
     pub fn snes_sram(&self) -> &[u8] {
-        self.machine.sys.cart.sram.bytes()
+        let m = &self.machine.sys;
+        if m.cart.iram_is_battery() {
+            m.sa1_iram.as_ref().map_or(&[], MemBlock::bytes)
+        } else {
+            m.cart.sram.bytes()
+        }
     }
 
     #[must_use]
@@ -281,10 +505,15 @@ impl System<Snes> {
     /// Refuses a non-power-on cut or a mismatched byte length.
     pub fn snes_import_initial_sram(&mut self, bytes: &[u8]) -> Result<(), StateError> {
         let m = &mut self.machine.sys;
-        if m.state.master != 0 || m.state.apu != 0 || bytes.len() != m.cart.sram.len() {
+        let ram = if m.cart.iram_is_battery() {
+            m.sa1_iram.as_mut().ok_or(StateError::InvalidScalar)?
+        } else {
+            &mut m.cart.sram
+        };
+        if m.state.master != 0 || m.state.apu != 0 || bytes.len() != ram.len() {
             return Err(StateError::InvalidScalar);
         }
-        if !bytes.is_empty() && !m.cart.sram.write(0, bytes) {
+        if !bytes.is_empty() && !ram.write(0, bytes) {
             return Err(StateError::InvalidScalar);
         }
         Ok(())
@@ -409,18 +638,24 @@ impl System<Snes> {
     }
 }
 
-fn seed_power(seed: u64, wram: &mut MemBlock, state: &mut Scalars) {
-    let mut next = seed;
-    let mut word = || {
-        next = next.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mixed = (next ^ (next >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        let mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        (mixed ^ (mixed >> 31)).to_le_bytes()
-    };
-    for offset in (0..WRAM_LEN).step_by(8) {
-        let written = wram.write(offset, &word());
+fn seed_word(next: &mut u64) -> [u8; 8] {
+    *next = next.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    let mixed = (*next ^ (*next >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    let mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    (mixed ^ (mixed >> 31)).to_le_bytes()
+}
+
+fn fill_seeded(ram: &mut MemBlock, seed: &mut u64) {
+    for offset in (0..ram.len()).step_by(8) {
+        let bytes = seed_word(seed);
+        let written = ram.write(offset, &bytes[..(ram.len() - offset).min(bytes.len())]);
         debug_assert!(written);
     }
+}
+
+fn seed_power(mut seed: u64, wram: &mut MemBlock, state: &mut Scalars) {
+    fill_seeded(wram, &mut seed);
+    let mut word = || seed_word(&mut seed);
     let [al, ah, x, y, sl, p, ..] = word();
     state.cpu = Cpu::power_on(Registers {
         a: u16::from_le_bytes([al, ah]),
@@ -457,7 +692,7 @@ impl Machine {
 
     fn fingerprint(&self) -> [u8; 16] {
         let (kind, ipl_hash) = self.ipl.wire();
-        let digest = Sha256::new()
+        let mut hasher = Sha256::new()
             .chain_update(b"TopEmu SNES board")
             .chain_update(CONTRACT)
             .chain_update(self.wiring())
@@ -470,8 +705,17 @@ impl Machine {
             .chain_update([self.power.profile as u8])
             .chain_update(self.media_digest)
             .chain_update([kind])
-            .chain_update(ipl_hash)
-            .finalize();
+            .chain_update(ipl_hash);
+        if let Some(nec) = &self.nec_dsp {
+            let id = nec.identity();
+            hasher = hasher
+                .chain_update(b"NEC-DSP")
+                .chain_update([id.chip.identity(), id.bus_map.identity()])
+                .chain_update(id.pcb.unwrap_or("").as_bytes())
+                .chain_update(id.program_sha256)
+                .chain_update(id.data_sha256);
+        }
+        let digest = hasher.finalize();
         let mut identity = [0; 16];
         identity.copy_from_slice(&digest[..16]);
         identity
@@ -481,47 +725,100 @@ impl Machine {
 struct FileConfig {
     wiring: [u8; 2],
     power: PowerOn,
-    media: [Medium; 2],
+    media: [Medium; 4],
+    media_len: usize,
     ipl_kind: [u8; 1],
+    nec_wire: Option<[u8; 2]>,
 }
 
 impl FileConfig {
     fn new(machine: &Machine) -> Self {
         let (kind, hash) = machine.ipl.wire();
+        let empty = Medium {
+            hash: [0; 32],
+            len: 0,
+        };
+        let mut media = [
+            Medium {
+                hash: machine.media_digest,
+                len: u64::try_from(machine.cart.rom.len()).unwrap_or_default(),
+            },
+            Medium { hash, len: 64 },
+            empty,
+            empty,
+        ];
+        let mut media_len = 2;
+        let mut nec_wire = None;
+        if let Some(nec) = &machine.nec_dsp {
+            let id = nec.identity();
+            nec_wire = Some([id.chip.identity(), id.bus_map.identity()]);
+            media[2] = Medium {
+                hash: id.program_sha256,
+                len: u64::try_from(nec.prog_bytes().len()).unwrap_or_default(),
+            };
+            media[3] = Medium {
+                hash: id.data_sha256,
+                len: u64::try_from(nec.data_bytes().len()).unwrap_or_default(),
+            };
+            media_len = 4;
+        }
         Self {
             wiring: machine.wiring(),
             power: machine.power,
             ipl_kind: [kind],
-            media: [
-                Medium {
-                    hash: machine.media_digest,
-                    len: u64::try_from(machine.cart.rom.len()).unwrap_or_default(),
-                },
-                Medium { hash, len: 64 },
-            ],
+            media,
+            media_len,
+            nec_wire,
         }
     }
 
     fn with_identity<T>(&self, f: impl FnOnce(&Identity<'_>) -> T) -> T {
-        f(&Identity {
-            major: 1,
-            release: EPOCH,
-            power: self.power,
-            fields: &[
-                IdentityField {
-                    name: "SNES timing contract",
-                    bytes: &CONTRACT,
-                },
-                IdentityField {
-                    name: "SNES board and mapper",
-                    bytes: &self.wiring,
-                },
-                IdentityField {
-                    name: "SNES IPL kind",
-                    bytes: &self.ipl_kind,
-                },
-            ],
-            manifest: &self.media,
-        })
+        if let Some(nec_bytes) = self.nec_wire.as_ref() {
+            f(&Identity {
+                major: 1,
+                release: EPOCH,
+                power: self.power,
+                fields: &[
+                    IdentityField {
+                        name: "SNES timing contract",
+                        bytes: &CONTRACT,
+                    },
+                    IdentityField {
+                        name: "SNES board and mapper",
+                        bytes: &self.wiring,
+                    },
+                    IdentityField {
+                        name: "SNES IPL kind",
+                        bytes: &self.ipl_kind,
+                    },
+                    IdentityField {
+                        name: "SNES NEC DSP wiring",
+                        bytes: nec_bytes,
+                    },
+                ],
+                manifest: &self.media[..self.media_len],
+            })
+        } else {
+            f(&Identity {
+                major: 1,
+                release: EPOCH,
+                power: self.power,
+                fields: &[
+                    IdentityField {
+                        name: "SNES timing contract",
+                        bytes: &CONTRACT,
+                    },
+                    IdentityField {
+                        name: "SNES board and mapper",
+                        bytes: &self.wiring,
+                    },
+                    IdentityField {
+                        name: "SNES IPL kind",
+                        bytes: &self.ipl_kind,
+                    },
+                ],
+                manifest: &self.media[..self.media_len],
+            })
+        }
     }
 }

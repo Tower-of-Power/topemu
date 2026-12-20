@@ -76,7 +76,10 @@ impl Madam {
     /// Returns whether a grant was accepted.
     #[must_use]
     pub fn grant_pbus(&mut self, effect: u64) -> bool {
-        if self.state.pbus_requested() && self.state.pbus_effect.is_none() && effect != u64::MAX {
+        if self.state.pbus_requested()
+            && self.state.active_dma_effect().is_none()
+            && effect != u64::MAX
+        {
             self.state.pbus_effect = Some(effect);
             true
         } else {

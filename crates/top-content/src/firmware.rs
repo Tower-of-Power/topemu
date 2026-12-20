@@ -316,6 +316,7 @@ pub mod lynx;
 pub mod neogeo;
 pub mod ngcd;
 pub mod ngp;
+pub mod snes;
 pub mod tdo;
 
 use sha1::{Digest, Sha1};
@@ -338,6 +339,7 @@ pub enum Slot {
     CdJapan,
     Svp,
     LynxBoot,
+    SnesIpl,
 }
 
 impl Slot {
@@ -350,7 +352,7 @@ impl Slot {
         }
     }
 
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Tmss,
         Self::Mars68k,
         Self::MarsMaster,
@@ -360,6 +362,7 @@ impl Slot {
         Self::CdJapan,
         Self::Svp,
         Self::LynxBoot,
+        Self::SnesIpl,
     ];
 
     #[must_use]
@@ -374,12 +377,14 @@ impl Slot {
             Self::CdJapan => "mega_cd_japan",
             Self::Svp => "svp",
             Self::LynxBoot => "lynx-boot",
+            Self::SnesIpl => snes::STOCK_IPL_ID,
         }
     }
 
     #[must_use]
     pub const fn size(self) -> u64 {
         match self {
+            Self::SnesIpl => snes::STOCK_IPL_LEN,
             Self::Mars68k => 256,
             Self::MarsSlave => 1024,
             Self::LynxBoot => lynx::BOOT_ROM_LEN,
@@ -803,14 +808,22 @@ impl Dump {
     fn identify(path: PathBuf, bytes: &[u8], catalog: &[Known]) -> Self {
         let size = bytes.len() as u64;
         let hash = format!("{:x}", Sha1::digest(bytes));
+        let sha256_digest = Sha256::digest(bytes);
+        let sha256_hex = (size == snes::STOCK_IPL_LEN).then(|| format!("{sha256_digest:x}"));
+        let sha256_bytes: [u8; 32] = sha256_digest.into();
         let known = catalog
             .iter()
             .find(|entry| entry.slot.size() == size && entry.sha1 == hash)
             .copied()
-            .or_else(|| lynx::identify(size, &hash));
+            .or_else(|| lynx::identify(size, &hash))
+            .or_else(|| {
+                sha256_hex
+                    .as_deref()
+                    .and_then(|sha256| snes::identify(size, &hash, sha256))
+            });
         let pac = known
             .filter(|row| row.cd.is_some_and(|cd| cd.model == CdClass::LaserActive))
-            .and_then(|_| SegaPacBios::identify(Sha256::digest(bytes).into()));
+            .and_then(|_| SegaPacBios::identify(sha256_bytes));
         Self {
             path,
             size,
@@ -825,6 +838,16 @@ impl Dump {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!("Unknown Atari Lynx boot ROM SHA-1 {}.", self.sha1),
+            ));
+        }
+        if slot == Slot::SnesIpl && self.known.is_none() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "Unverified SNES S-SMP IPL ROM (SHA-1 {}). Expected the 64-byte Sony S-SMP IPL dump (SHA-256 {}).",
+                    self.sha1,
+                    snes::STOCK_IPL_SHA256
+                ),
             ));
         }
         if let Some(known) = self.known.filter(|known| known.slot != slot) {
@@ -900,12 +923,14 @@ impl Folder {
     pub fn candidates(&self, slot: Slot) -> impl Iterator<Item = &Dump> {
         self.dumps.iter().filter(move |dump| {
             dump.size == slot.size()
-                && dump.known.map_or(slot != Slot::LynxBoot, |known| {
-                    known.slot == slot
-                        && known
-                            .cd
-                            .is_none_or(|cd| cd.selection != CdSelection::Refused)
-                })
+                && dump
+                    .known
+                    .map_or(!matches!(slot, Slot::LynxBoot | Slot::SnesIpl), |known| {
+                        known.slot == slot
+                            && known
+                                .cd
+                                .is_none_or(|cd| cd.selection != CdSelection::Refused)
+                    })
         })
     }
 

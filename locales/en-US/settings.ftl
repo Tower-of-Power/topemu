@@ -700,3 +700,34 @@ settings-bios-slot-gb-cgb0 = Game Boy Color (CGB-0) boot ROM
 settings-bios-slot-gb-cgb = Game Boy Color (CGB) boot ROM
 # Context: BIOS settings row and launch-failure text: Game Boy Advance compatibility boot ROM. Room: ~32 characters.
 settings-bios-slot-gb-agb = Game Boy Advance (AGB) boot ROM
+
+## Audio buffer target (M-NGCD / #1018).
+
+# Context: Audio settings page, caption of the ring buffer target selector. Room: ~20 characters.
+settings-audio-buffer-target = Buffer target
+# Context: Audio settings page, default ring buffer target choice; $ms is a number of milliseconds. Room: ~22 characters.
+settings-audio-buffer-target-default = { $ms } ms (default)
+# Context: Audio settings page, status line showing the active target; $ms is a number of milliseconds. Room: ~28 characters.
+settings-audio-buffer-target-active = Active target: { $ms } ms
+# Context: Audio settings page, warning when the audio device buffer forces a larger target. Room: one line.
+settings-audio-buffer-target-fallback-device = The audio device needs a larger buffer.
+# Context: Audio settings page, warning after repeated underruns raise the active target. Room: one line.
+settings-audio-buffer-target-fallback-underruns = The target increased after repeated underruns.
+# Context: Audio settings page, help text under the buffer target selector. Room: two lines.
+settings-audio-buffer-target-help = Lower ring buffer targets reduce queued audio latency. Your operating system and audio device add their own buffering. The active target rises automatically if the device needs more frames or playback repeatedly runs short.
+
+## Neo Geo CD Universe BIOS card preparation (#272).
+
+# Context: Neo Geo CD settings page, button label for the opt-in card setup action. Room: ~44 characters.
+settings-ngcd-prepare-card = Prepare card for Universe BIOS on CDZ
+# Context: Neo Geo CD settings page, help text while card preparation is running. Room: one line.
+settings-ngcd-prepare-card-busy = Preparing memory card…
+# Context: Neo Geo CD settings page, help text when disabled because a Neo Geo CD game is running. Room: one line.
+settings-ngcd-prepare-card-blocked = Close the running Neo Geo CD game before preparing this card.
+# Context: Neo Geo CD settings page, help text under the opt-in card setup button. Room: two lines.
+settings-ngcd-prepare-card-help = Starts Universe BIOS in the background to select CDZ and save the blank card. Existing card data is never overwritten.
+
+## Atari Lynx boot ROM (Settings → BIOS).
+
+# Context: BIOS settings row and launch-failure text: 512-byte stock Atari Lynx boot ROM. Room: ~28 characters.
+settings-bios-slot-lynx-boot = Atari Lynx boot ROM

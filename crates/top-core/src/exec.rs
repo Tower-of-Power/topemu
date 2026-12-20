@@ -74,6 +74,23 @@ macro_rules! static_table {
 }
 pub(crate) use static_table;
 
+/// Declare dense master IDs in stable identity order. Append only. Changing
+/// COUNT changes Exact masks and the table fingerprint, requiring an epoch,
+/// schema.lock and standalone identity review. Adding channels under an
+/// existing master leaves these masks alone. ResourceTable::exact asserts
+/// at const evaluation that the count fits the eight-bit master mask.
+macro_rules! register_masters {
+    ($name:ident { $($slot:ident),+ $(,)? }) => {
+        #[repr(u8)]
+        enum $name { $($slot),+ }
+
+        impl $name {
+            const COUNT: usize = [$(Self::$slot),+].len();
+        }
+    };
+}
+pub(crate) use register_masters;
+
 /// Static touch and influence sets for a composition (ADR-0002 §3).
 /// Rows are indexed by stable resource and master IDs. Resources beyond the
 /// supplied rows are absent from this composition.

@@ -3,7 +3,11 @@
 mod a2600;
 mod beam;
 mod faults;
+mod gb_apu;
+mod gb_events;
+mod gb_faults;
 mod gb_mapper;
+mod gb_ppu;
 mod inspection;
 mod neo_bus;
 mod neo_events;
@@ -12,15 +16,16 @@ mod ngp;
 mod profile;
 mod render;
 mod search;
+pub(super) mod tdo_audio;
 pub(super) mod ym2610;
 use super::{Command, Debugger, DebuggerPreset, View, hardware::Hardware};
 use egui::Ui;
 use top_host_api::{
     A2600Debug, A2600EventsView, A2600FaultsView, A2600RenderFrame, A2600RenderOptions,
     AddressSpace, BusIrqView, CdlFlags, CdlSummary, DebugCpu, DebugError, DmaFifoView, FreezeEntry,
-    GbMapperDebug, LspcView, MdAudioDebug, NeoBusView, NeoEventsView, NeoSystemDebug, Probe,
-    TraceLogView, TranscriptView, VdpRasterView, WorkspaceCommand as Action, Ym2610Debug,
-    Ym2610VgmCapture,
+    GbApuView, GbEventsView, GbFaultsView, GbMapperDebug, LspcView, MdAudioDebug, NeoBusView,
+    NeoEventsView, NeoSystemDebug, Probe, TraceLogView, TranscriptView, VdpRasterView,
+    WorkspaceCommand as Action, Ym2610Debug, Ym2610VgmCapture,
 };
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,6 +49,8 @@ pub(super) enum Panel {
     Riot,
     /// The Atari 2600 event viewer.
     Events,
+    /// The Game Boy / Game Boy Color 456 × 154 event viewer and PPU mode timeline.
+    GbEvents,
     /// The Neo Geo family bus and interrupt telemetry.
     NeoBus,
     /// The Neo Geo family line × dot event viewer.
@@ -52,14 +59,17 @@ pub(super) enum Panel {
     Lspc,
     /// The Neo Geo family YM2610 audio panel, sound-command player and VGM capture.
     Ym2610,
+    GbApu,
     /// The Neo Geo cartridge system panel (DIPs, backup RAM, RTC, card, banks/protection, debug DIPs).
     NeoSystem,
-    /// The Atari 2600 guest-fault detectors.
+    /// Guest-fault detectors for Atari 2600 and Game Boy.
     Faults,
     /// The Atari 2600 debug render.
     Render,
     /// The Neo Geo Pocket graphics chip, peripherals, sound and flash.
     Hardware,
+    /// Game Boy PPU memory and registers.
+    GbPpu,
     /// The Neo Geo Pocket BIOS system-call log.
     Bios,
     /// The Game Boy / Game Boy Color cartridge mapper panel (`#832`).
@@ -75,6 +85,7 @@ pub(super) struct Request {
     lspc_fix: u16,
     lspc_fix_bank: u8,
     ym2610_export_vgm: bool,
+    gb_events_selected: Option<(u16, u16)>,
 }
 
 pub(super) type TraceMeta = Vec<(Option<String>, Option<(String, u32)>)>;
@@ -95,6 +106,7 @@ pub(super) enum Data {
     GenericProfile(Option<Box<top_host_api::ProfilerView>>, ProfileSymbols),
     A2600Profile(Option<Box<top_host_api::A2600ProfilerView>>),
     NgpProfile(Option<Box<top_host_api::NgpProfilerView>>),
+    GbPpu(Result<Box<top_host_api::GbPpuView>, DebugError>),
     NgpHardware(Result<Box<top_host_api::NgpHardwareView>, DebugError>),
     NgpBios {
         on: bool,
@@ -120,14 +132,24 @@ pub(super) enum Data {
         view: Option<Box<Ym2610Debug>>,
         vgm: Option<Box<Ym2610VgmCapture>>,
     },
+    GbApu(Option<Box<GbApuView>>),
     NeoSystem(Option<Box<NeoSystemDebug>>),
     A2600Events {
         tracking: bool,
         view: Option<Box<A2600EventsView>>,
     },
+    GbEvents {
+        on: bool,
+        view: Option<Box<GbEventsView>>,
+        selected: Option<Box<gb_events::SelectedSource>>,
+    },
     A2600Faults {
         on: bool,
         view: Option<Box<A2600FaultsView>>,
+    },
+    GbFaults {
+        on: bool,
+        view: Option<Box<GbFaultsView>>,
     },
     /// An Atari 2600 probe on the debug render panel: its options and the frame.
     A2600Render(A2600RenderOptions, Option<Box<A2600RenderFrame>>),
@@ -176,6 +198,9 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
     {
         panels.push(Panel::Profile);
     }
+    if probe.gb_ppu_supported() {
+        panels.push(Panel::GbPpu);
+    }
     if probe.ngp_hardware() {
         panels.push(Panel::Hardware);
     }
@@ -188,6 +213,9 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
     if probe.a2600_events_tracking().is_some() {
         panels.push(Panel::Events);
     }
+    if probe.gb_events_tracking().is_some() {
+        panels.push(Panel::GbEvents);
+    }
     if probe.neo_bus_tracking().is_some() {
         panels.push(Panel::NeoBus);
     }
@@ -197,13 +225,16 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
     if probe.lspc_supported() {
         panels.push(Panel::Lspc);
     }
+    if probe.gb_apu_supported() {
+        panels.push(Panel::GbApu);
+    }
     if probe.ym2610_supported() {
         panels.push(Panel::Ym2610);
     }
     if probe.neogeo_system_supported() {
         panels.push(Panel::NeoSystem);
     }
-    if probe.a2600_faults_tracking().is_some() {
+    if probe.a2600_faults_tracking().is_some() || probe.gb_faults_tracking().is_some() {
         panels.push(Panel::Faults);
     }
     if probe.a2600_render().is_some() {
@@ -310,6 +341,7 @@ impl Request {
                 Data::A2600Profile(probe.a2600_profiler_view().ok().map(Box::new))
             }
             Panel::Profile => Data::Profile(probe.md_profiler_view().ok().map(Box::new)),
+            Panel::GbPpu => Data::GbPpu(probe.gb_ppu_view().map(Box::new)),
             Panel::Hardware => Data::NgpHardware(probe.ngp_view().map(Box::new)),
             Panel::Bios => {
                 let on = probe.ngp_bios_log_tracking()?;
@@ -354,6 +386,7 @@ impl Request {
                     fix,
                 }
             }
+            Panel::GbApu => Data::GbApu(probe.gb_apu_view().ok().map(Box::new)),
             Panel::Ym2610 => {
                 let view = probe.ym2610_view().ok().map(Box::new);
                 let vgm = self
@@ -372,12 +405,28 @@ impl Request {
                     .flatten();
                 Data::A2600Events { tracking, view }
             }
-            Panel::Faults => {
-                let on = probe.a2600_faults_tracking()?;
+            Panel::GbEvents => {
+                let on = probe.gb_events_tracking()?;
                 let view = on
-                    .then(|| probe.a2600_faults_view().ok().map(Box::new))
+                    .then(|| probe.gb_events_view().ok().map(Box::new))
                     .flatten();
-                Data::A2600Faults { on, view }
+                let selected = self
+                    .gb_events_selected
+                    .and_then(|(bank, pc)| gb_events::capture_selected(probe, bank, pc))
+                    .map(Box::new);
+                Data::GbEvents { on, view, selected }
+            }
+            Panel::Faults => {
+                if let Some(on) = probe.gb_faults_tracking() {
+                    let view = probe.gb_faults_view().ok().map(Box::new);
+                    Data::GbFaults { on, view }
+                } else {
+                    let on = probe.a2600_faults_tracking()?;
+                    let view = on
+                        .then(|| probe.a2600_faults_view().ok().map(Box::new))
+                        .flatten();
+                    Data::A2600Faults { on, view }
+                }
             }
             Panel::Objects | Panel::Collisions | Panel::Sound | Panel::Riot => return None,
         })
@@ -392,10 +441,12 @@ pub(super) struct Tools {
     data: Option<Data>,
     hardware: Hardware,
     beam: beam::Beam,
+    gb_events: gb_events::GbEvents,
     neo_events: neo_events::NeoEvents,
     render: render::Render,
     hot_pcs: bool,
     hardware_page: ngp::Page,
+    gb_ppu: gb_ppu::Viewer,
     k2ge: crate::k2ge::Viewer,
     mix: top_host_api::NgpMixControl,
     search: search::Search,
@@ -421,6 +472,7 @@ fn preset_layout(preset: DebuggerPreset, offered: &[Panel]) -> (Panel, Option<ng
         DebuggerPreset::Graphics => &[
             (Panel::Raster, None),
             (Panel::Lspc, None),
+            (Panel::GbPpu, None),
             (Panel::Hardware, Some(ngp::Page::Graphics)),
             (Panel::Render, None),
             (Panel::Objects, None),
@@ -428,6 +480,7 @@ fn preset_layout(preset: DebuggerPreset, offered: &[Panel]) -> (Panel, Option<ng
         ],
         DebuggerPreset::Audio => &[
             (Panel::Audio, None),
+            (Panel::GbApu, None),
             (Panel::Ym2610, None),
             (Panel::Hardware, Some(ngp::Page::Sound)),
             (Panel::Sound, None),
@@ -507,6 +560,9 @@ impl Tools {
             lspc_fix,
             lspc_fix_bank,
             ym2610_export_vgm: self.panel == Panel::Ym2610 && self.ym2610.wants_vgm_export(),
+            gb_events_selected: (self.panel == Panel::GbEvents)
+                .then(|| self.gb_events.selected_pc())
+                .flatten(),
         }
     }
 
@@ -536,13 +592,16 @@ impl Tools {
                 (Panel::NeoEvents, "Events"),
                 (Panel::Lspc, "LSPC"),
                 (Panel::Ym2610, "YM2610"),
+                (Panel::GbApu, "APU"),
                 (Panel::NeoSystem, "System"),
                 (Panel::Events, "Events"),
+                (Panel::GbEvents, "GB events"),
                 (Panel::Faults, "Guest faults"),
                 (Panel::Render, "Debug render"),
                 (Panel::Audio, "Audio"),
                 (Panel::Profile, "Profiler"),
                 (Panel::Hardware, "Hardware"),
+                (Panel::GbPpu, "PPU"),
                 (Panel::Bios, "BIOS calls"),
                 (Panel::GbMapper, "Mapper"),
                 (Panel::Gdb, "GDB"),
@@ -563,7 +622,10 @@ impl Tools {
     /// The instruction the event viewer asked to open in the listing. Leaves the
     /// tool panel so that the listing shows.
     pub(super) fn take_jump(&mut self) -> Option<u32> {
-        let pc = self.beam.take_jump()?;
+        let pc = self
+            .beam
+            .take_jump()
+            .or_else(|| self.gb_events.take_jump())?;
         self.panel = Panel::Cpu;
         Some(pc)
     }
@@ -634,6 +696,15 @@ impl Tools {
                 }
                 cmd
             }
+            (Panel::GbPpu, Data::GbPpu(view)) => {
+                match view {
+                    Ok(view) => self.gb_ppu.show(ui, view),
+                    Err(_) => {
+                        ui.label("The PPU viewers are unavailable at this cut.");
+                    }
+                }
+                None
+            }
             (Panel::Hardware, Data::NgpHardware(view)) => {
                 if let Ok(view) = view {
                     return ngp::hardware(
@@ -680,6 +751,15 @@ impl Tools {
                 }
                 cmd
             }
+            (Panel::GbEvents, Data::GbEvents { on, view, selected }) => {
+                let cmd = tracking(ui, *on, Action::GbEvents, Action::ClearGbEvents);
+                if let Some(view) = view {
+                    self.gb_events.show(ui, view, selected.as_deref());
+                } else if *on {
+                    ui.label("Reading session…");
+                }
+                cmd
+            }
             (Panel::NeoBus, Data::NeoBus { on, view }) => neo_bus::panel(ui, *on, view.as_deref()),
             (Panel::NeoEvents, Data::NeoEvents { on, view }) => {
                 self.neo_events.show(ui, *on, view.as_deref())
@@ -693,6 +773,7 @@ impl Tools {
                     fix.as_deref(),
                 );
             }
+            (Panel::GbApu, Data::GbApu(view)) => gb_apu::show(ui, view.as_deref()),
             (Panel::Ym2610, Data::Ym2610 { view, vgm }) => {
                 let Some(view) = view else {
                     ui.label("YM2610 is unavailable at this cut.");
@@ -714,6 +795,9 @@ impl Tools {
                     ui.label("Mapper view is unavailable at this cut.");
                 }
                 None
+            }
+            (Panel::Faults, Data::GbFaults { on, view }) => {
+                gb_faults::show(ui, *on, view.as_deref())
             }
             (Panel::Faults, Data::A2600Faults { on, view }) => {
                 faults::show(ui, *on, view.as_deref())

@@ -392,7 +392,9 @@ fn visible_colour(field: &Field<'_>, aperture: Option<VideoAperture>, discrete: 
                 && field.spans[line.first_span as usize..][..line.span_count as usize]
                     .iter()
                     .any(|span| {
-                        let x = span.start / span.period;
+                        let Ok(x) = u32::try_from(span.start / span.period) else {
+                            return false;
+                        };
                         let first = u32::from(area.x).saturating_sub(x);
                         let end = u32::from(area.x + area.width)
                             .saturating_sub(x)

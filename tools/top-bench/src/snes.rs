@@ -14,7 +14,8 @@ use top_core::{
     System,
     snes::{
         Board, BootMode, DebugRequest, IplRequest, Snes, SnesAvStage, StopOutcome,
-        board::PowerOnPolicy, cart::Mapper,
+        board::PowerOnPolicy,
+        cart::{GsuRevision, Mapper},
     },
 };
 
@@ -48,8 +49,8 @@ impl Scenario {
         match self {
             Self::LightLoRom => Ok(false),
             Self::HdmaHeavy => Ok(true),
-            Self::Sa1 => Err(Error::NotImplemented { issue: 922 }),
-            Self::SuperFx => Err(Error::NotImplemented { issue: 926 }),
+            Self::Sa1 => Ok(false),
+            Self::SuperFx => Ok(false),
         }
     }
 }
@@ -152,6 +153,32 @@ fn board() -> Result<Board, Error> {
     }
 }
 
+fn sa1_workload(rom: &mut [u8]) {
+    // Program CRV = $D100, release SA-1, and enter the ordinary field fixture.
+    let boot = [
+        0x78, 0xa9, 0x00, 0x8d, 0x03, 0x22, 0xa9, 0xd1, 0x8d, 0x04, 0x22, 0xa9, 0x00, 0x8d, 0x00,
+        0x22, 0x4c, 0x00, 0x80,
+    ];
+    rom[0x5000..0x5000 + boot.len()].copy_from_slice(&boot);
+    // Enable I-RAM and BW-RAM, then run a ROM loop updating both shared memories.
+    let worker = [
+        0xa9, 1, 0x8d, 0x2a, 0x22, 0xa9, 0x80, 0x8d, 0x27, 0x22, 0xe6, 0, 0xa5, 0, 0x8f, 0x00,
+        0x00, 0x40, 0x80, 0xf6,
+    ];
+    rom[0x5100..0x5100 + worker.len()].copy_from_slice(&worker);
+    rom[0x7fc0..0x7fd5].copy_from_slice(b"TOP BENCH SA-1       ");
+    rom[0x7fd5..0x7fda].copy_from_slice(&[0x23, 0x34, 5, 3, 1]);
+    rom[0x7ffc..0x7ffe].copy_from_slice(&0xd000u16.to_le_bytes());
+    rom[0x7fdc..0x7fe0].fill(0);
+    let sum = rom
+        .iter()
+        .copied()
+        .map(u16::from)
+        .fold(510, u16::wrapping_add);
+    rom[0x7fdc..0x7fde].copy_from_slice(&(!sum).to_le_bytes());
+    rom[0x7fde..0x7fe0].copy_from_slice(&sum.to_le_bytes());
+}
+
 pub(super) fn run(scenario: Scenario, opts: &Options) -> Result<(), Error> {
     let heavy = scenario.heavy()?;
     if opts.wall_only || opts.exhaustive || opts.baseline.is_some() {
@@ -159,7 +186,29 @@ pub(super) fn run(scenario: Scenario, opts: &Options) -> Result<(), Error> {
             "SNES instruction counts and comparisons use tools/snes-bench-gate.py and docs/tools/SNES-PERF.md".into(),
         ));
     }
-    let rom = fixture::cartridge(heavy);
+    let (rom, mapper, sram_len) = match scenario {
+        Scenario::SuperFx => (
+            fixture::super_fx_cartridge(),
+            Mapper::SuperFx {
+                revision: GsuRevision::Gsu2,
+                battery: false,
+            },
+            0x8000,
+        ),
+        Scenario::Sa1 => {
+            let mut rom = fixture::cartridge(heavy);
+            sa1_workload(&mut rom);
+            (rom, Mapper::Sa1 { battery: false }, 0x2000)
+        }
+        Scenario::LightLoRom | Scenario::HdmaHeavy => (
+            fixture::cartridge(heavy),
+            Mapper::LoRom {
+                lower_rom: true,
+                full_sram: false,
+            },
+            0,
+        ),
+    };
     let cartridge_sha256 = format!("{:x}", Sha256::digest(&rom));
     if let Some(path) = &opts.snes_export {
         fs::write(path, &rom)?;
@@ -176,12 +225,9 @@ pub(super) fn run(scenario: Scenario, opts: &Options) -> Result<(), Error> {
     let board = board()?;
     let mut system = System::snes_boot_with_ipl(
         board,
-        Mapper::LoRom {
-            lower_rom: true,
-            full_sram: false,
-        },
+        mapper,
         rom.into_boxed_slice(),
-        0,
+        sram_len,
         PowerOnPolicy::Zeroed,
         NonZeroU64::MIN,
         request,
@@ -197,6 +243,12 @@ pub(super) fn run(scenario: Scenario, opts: &Options) -> Result<(), Error> {
     if system.snes_peek(0x0100) != Some(0xa5) {
         return Err(Error::Replay(
             "SNES fixture setup did not finish during warmup".into(),
+        ));
+    }
+
+    if matches!(scenario, Scenario::SuperFx) && system.snes_sram().first() != Some(&0xff) {
+        return Err(Error::Replay(
+            "Super FX fixture did not flush its first sliver during warmup".into(),
         ));
     }
 

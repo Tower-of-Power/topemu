@@ -25,6 +25,10 @@ pub type StereoFrame = [i16; 2];
 /// `poll` is for devices driven by runtime time and must return promptly.
 pub trait AudioDevice {
     fn sample_rate(&self) -> NonZeroU32;
+    /// The device's playback buffer size in frames, when known.
+    fn buffer_frames(&self) -> Option<u32> {
+        None
+    }
     fn start(&mut self, output: AudioOutput);
     fn poll(&mut self, _now: Duration) {}
 }
@@ -32,6 +36,7 @@ pub trait AudioDevice {
 /// Virtual device with a nominal stereo rate and optional signed clock error.
 pub struct NullAudioDevice {
     rate: NonZeroU32,
+    buffer_frames: Option<u32>,
     clock_scale: u32,
     output: Option<AudioOutput>,
     last: Option<Duration>,
@@ -46,6 +51,8 @@ impl Default for NullAudioDevice {
 }
 
 impl NullAudioDevice {
+    const QUANTUM: u32 = 256;
+
     /// Clock error in parts per million. The physical clock must be positive.
     ///
     /// # Panics
@@ -58,12 +65,20 @@ impl NullAudioDevice {
             .expect("positive device clock");
         Self {
             rate,
+            buffer_frames: Some(Self::QUANTUM),
             clock_scale,
             output: None,
             last: None,
             remainder: 0,
             pending_frames: 0,
         }
+    }
+
+    /// Override the buffer size reported to the runtime for validation.
+    #[must_use]
+    pub const fn with_buffer_frames(mut self, frames: u32) -> Self {
+        self.buffer_frames = Some(frames);
+        self
     }
 
     pub(crate) fn advance(&mut self, now: Duration, mut observe: impl FnMut(&[StereoFrame])) {
@@ -84,8 +99,8 @@ impl NullAudioDevice {
             + self.remainder;
         self.remainder = ticks % TICKS_PER_FRAME;
         let frames = whole / 1_000_000 + ticks / TICKS_PER_FRAME + self.pending_frames;
-        let mut buffer = [[0; 2]; 256];
-        let quantum = buffer.len() as u128;
+        let mut buffer = [[0; 2]; Self::QUANTUM as usize];
+        let quantum = u128::from(Self::QUANTUM);
         self.pending_frames = frames % quantum;
         let mut callbacks = frames / quantum;
         while callbacks > 0 {
@@ -99,6 +114,10 @@ impl NullAudioDevice {
 impl AudioDevice for NullAudioDevice {
     fn sample_rate(&self) -> NonZeroU32 {
         self.rate
+    }
+
+    fn buffer_frames(&self) -> Option<u32> {
+        self.buffer_frames
     }
 
     fn start(&mut self, output: AudioOutput) {
@@ -176,7 +195,10 @@ impl AudioOutput {
             self.last = last;
             self.fade_left = self.fade_frames;
         }
-        if Ring::mode(self.ring.gate()) == PLAYING && count < output.len() {
+        if Ring::mode(gate) == PLAYING
+            && Ring::mode(self.ring.gate()) == PLAYING
+            && count < output.len()
+        {
             self.ring.underruns.fetch_add(1, Relaxed);
             // Fade the last real sample across a device shortage. Keep
             // pulling on the next callback so playback can recover.
@@ -222,12 +244,78 @@ pub enum AudioBand {
     Muted,
 }
 
+/// Nominal average fill of the host playback ring.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+pub enum AudioBufferTarget {
+    #[default]
+    #[serde(rename = "60")]
+    Ms60,
+    #[serde(rename = "40")]
+    Ms40,
+    #[serde(rename = "30")]
+    Ms30,
+}
+
+impl AudioBufferTarget {
+    pub const ALL: [Self; 3] = [Self::Ms60, Self::Ms40, Self::Ms30];
+
+    #[must_use]
+    pub const fn ms(self) -> u32 {
+        match self {
+            Self::Ms60 => 60,
+            Self::Ms40 => 40,
+            Self::Ms30 => 30,
+        }
+    }
+
+    #[must_use]
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Ms60 => "60",
+            Self::Ms40 => "40",
+            Self::Ms30 => "30",
+        }
+    }
+
+    #[must_use]
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|target| target.key() == key)
+    }
+
+    #[must_use]
+    pub fn from_ms(ms: u32) -> Option<Self> {
+        Self::ALL.into_iter().find(|target| target.ms() == ms)
+    }
+
+    #[must_use]
+    pub const fn next_safer(self) -> Option<Self> {
+        match self {
+            Self::Ms60 => None,
+            Self::Ms40 => Some(Self::Ms60),
+            Self::Ms30 => Some(Self::Ms40),
+        }
+    }
+
+    #[must_use]
+    pub const fn is_default(&self) -> bool {
+        matches!(self, Self::Ms60)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AudioTargetFallback {
+    DeviceBufferTooLarge,
+    RecurrentUnderruns,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct AudioConfig {
     /// Lowest speed admitted to dynamic rate control.
     pub dynamic_threshold: f64,
     /// Initial host output gain; never submitted to the core or state writer.
     pub output: MasterVolume,
+    /// Requested host ring target, subject to device validation and recovery.
+    pub buffer_target: AudioBufferTarget,
     /// Time at or above the threshold before returning to dynamic rate control.
     pub hold: Duration,
 }
@@ -237,6 +325,7 @@ impl Default for AudioConfig {
         Self {
             dynamic_threshold: 0.995,
             output: MasterVolume::default(),
+            buffer_target: AudioBufferTarget::default(),
             hold: Duration::from_millis(250),
         }
     }
@@ -255,16 +344,78 @@ impl AudioConfig {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct AudioStatus {
     pub device_rate: u32,
     pub band: AudioBand,
     pub fill: usize,
+    /// Nominal average ring fill setpoint across field batches, in frames.
     pub target: usize,
     pub capacity: usize,
     pub primed: bool,
     /// Device pulls that were short while playback was enabled.
     pub underruns: u64,
+    pub requested_target_ms: u32,
+    pub effective_target_ms: u32,
+    pub fallback: Option<AudioTargetFallback>,
+    pub device_buffer_frames: Option<u32>,
+}
+
+impl Default for AudioStatus {
+    fn default() -> Self {
+        let default_ms = AudioBufferTarget::default().ms();
+        Self {
+            device_rate: 0,
+            band: AudioBand::default(),
+            fill: 0,
+            target: 0,
+            capacity: 0,
+            primed: false,
+            underruns: 0,
+            requested_target_ms: default_ms,
+            effective_target_ms: default_ms,
+            fallback: None,
+            device_buffer_frames: None,
+        }
+    }
+}
+
+const UNDERRUN_WINDOW: Duration = Duration::from_secs(2);
+const CLEAN_STEP_DOWN: Duration = Duration::from_secs(30);
+
+fn target_frames(rate: NonZeroU32, target: AudioBufferTarget) -> usize {
+    usize::try_from((u64::from(rate.get()) * u64::from(target.ms())).div_ceil(1000)).unwrap()
+}
+
+fn min_safe_target_frames(rate: NonZeroU32, pull_frames: u32) -> u64 {
+    let rate = u64::from(rate.get());
+    // Reserve half a 60 Hz field and 2 ms of scheduling headroom.
+    u64::from(pull_frames) + rate.div_ceil(120) + rate.div_ceil(500)
+}
+
+fn validate_target(
+    rate: NonZeroU32,
+    buffer_frames: Option<u32>,
+    requested: AudioBufferTarget,
+) -> AudioBufferTarget {
+    let mut target = requested;
+    if let Some(frames) = buffer_frames {
+        let minimum = min_safe_target_frames(rate, frames);
+        while (target_frames(rate, target) as u64) < minimum {
+            let Some(safer) = target.next_safer() else {
+                break;
+            };
+            target = safer;
+        }
+    }
+    target
+}
+
+fn device_fallback(
+    requested: AudioBufferTarget,
+    validated: AudioBufferTarget,
+) -> Option<AudioTargetFallback> {
+    (validated != requested).then_some(AudioTargetFallback::DeviceBufferTooLarge)
 }
 
 /// Atomic observation at presentation time, including pulls while the core
@@ -290,7 +441,17 @@ pub(crate) struct Audio {
     resume_band: Option<AudioBand>,
     full_speed_since: Option<Duration>,
     target: usize,
+    priming: usize,
     capacity: usize,
+    requested_target: AudioBufferTarget,
+    validated_target: AudioBufferTarget,
+    effective_target: AudioBufferTarget,
+    fallback: Option<AudioTargetFallback>,
+    device_buffer_frames: Option<u32>,
+    last_underruns: u64,
+    underrun_window_start: Option<Duration>,
+    underrun_window_count: u64,
+    clean_since: Option<Duration>,
     resampler: Resampler,
     correction: f64,
 }
@@ -302,8 +463,11 @@ impl Audio {
         family: AudioFamily,
     ) -> Self {
         let rate = device.sample_rate();
-        let target = usize::try_from((u64::from(rate.get()) * 60).div_ceil(1000)).unwrap();
-        let capacity = target * 2;
+        let requested_target = config.buffer_target;
+        let device_buffer_frames = device.buffer_frames();
+        let validated_target = validate_target(rate, device_buffer_frames, requested_target);
+        let target = target_frames(rate, validated_target);
+        let capacity = target_frames(rate, AudioBufferTarget::Ms60) * 2;
         let ring = Arc::new(Ring::new(capacity));
         device.start(AudioOutput::new(ring.clone(), rate, config.output, family));
         Self {
@@ -315,7 +479,17 @@ impl Audio {
             resume_band: None,
             full_speed_since: None,
             target,
+            priming: target,
             capacity,
+            requested_target,
+            validated_target,
+            effective_target: validated_target,
+            fallback: device_fallback(requested_target, validated_target),
+            device_buffer_frames,
+            last_underruns: 0,
+            underrun_window_start: None,
+            underrun_window_count: 0,
+            clean_since: None,
             resampler: Resampler::default(),
             correction: 0.0,
         }
@@ -323,6 +497,70 @@ impl Audio {
 
     pub(crate) fn set_volume(&self, volume: MasterVolume) {
         self.ring.volume.store(volume.packed(), Relaxed);
+    }
+
+    pub(crate) fn set_buffer_target(&mut self, target: AudioBufferTarget) {
+        self.requested_target = target;
+        self.validated_target = validate_target(self.rate, self.device_buffer_frames, target);
+        self.fallback = device_fallback(target, self.validated_target);
+        self.apply_effective_target(self.validated_target);
+        self.reset_target_recovery();
+    }
+
+    fn apply_effective_target(&mut self, target: AudioBufferTarget) {
+        self.effective_target = target;
+        self.target = target_frames(self.rate, target);
+        self.priming = self.target;
+    }
+
+    fn reset_target_recovery(&mut self) {
+        self.last_underruns = self.ring.underruns.load(Relaxed);
+        self.underrun_window_start = None;
+        self.underrun_window_count = 0;
+        self.clean_since = None;
+    }
+
+    fn update_target_recovery(&mut self, now: Duration) {
+        let underruns = self.ring.underruns.load(Relaxed);
+        let delta = underruns.wrapping_sub(std::mem::replace(&mut self.last_underruns, underruns));
+        if Ring::mode(self.ring.gate()) != PLAYING || self.band != AudioBand::Dynamic {
+            self.clean_since = None;
+            return;
+        }
+        if delta != 0 {
+            self.clean_since = None;
+            if self
+                .underrun_window_start
+                .is_none_or(|start| now.saturating_sub(start) > UNDERRUN_WINDOW)
+            {
+                self.underrun_window_start = Some(now);
+                self.underrun_window_count = 0;
+            }
+            self.underrun_window_count = self.underrun_window_count.saturating_add(delta);
+            if self.underrun_window_count >= 3
+                && let Some(safer) = self.effective_target.next_safer()
+            {
+                self.apply_effective_target(safer);
+                self.fallback = Some(AudioTargetFallback::RecurrentUnderruns);
+                self.underrun_window_start = None;
+                self.underrun_window_count = 0;
+            }
+        } else if self.effective_target != self.validated_target {
+            let clean = *self.clean_since.get_or_insert(now);
+            if now.saturating_sub(clean) >= CLEAN_STEP_DOWN {
+                // Every temporary increase is at least one tier above validation.
+                let next = if self.effective_target == AudioBufferTarget::Ms60 {
+                    AudioBufferTarget::Ms40
+                } else {
+                    AudioBufferTarget::Ms30
+                };
+                self.apply_effective_target(next);
+                self.clean_since = Some(now);
+                if next == self.validated_target {
+                    self.fallback = device_fallback(self.requested_target, self.validated_target);
+                }
+            }
+        }
     }
 
     pub(crate) fn poll(&mut self, now: Duration) {
@@ -341,6 +579,10 @@ impl Audio {
             capacity: self.capacity,
             primed: Ring::mode(self.ring.gate()) == PLAYING,
             underruns: self.ring.underruns.load(Relaxed),
+            requested_target_ms: self.requested_target.ms(),
+            effective_target_ms: self.effective_target.ms(),
+            fallback: self.fallback,
+            device_buffer_frames: self.device_buffer_frames,
         }
     }
 
@@ -351,6 +593,7 @@ impl Audio {
             self.resume_band = Some(self.band);
             self.band = AudioBand::Muted;
             self.ring.set_mode(DRAINING);
+            self.reset_target_recovery();
         }
     }
 
@@ -367,6 +610,7 @@ impl Audio {
             } else {
                 PLAYING
             });
+            self.reset_target_recovery();
         }
         true
     }
@@ -382,9 +626,21 @@ impl Audio {
         self.ring.flush(if suspended { QUIET } else { PRIMING });
         self.resampler = Resampler::default();
         self.correction = 0.0;
+        // Keep the safer effective target across a discontinuity.
+        self.reset_target_recovery();
     }
 
     pub(crate) fn observe_speed(&mut self, now: Duration, speed: Option<f64>, fast_forward: bool) {
+        let previous = self.band;
+        self.update_band(now, speed, fast_forward);
+        if previous != AudioBand::Dynamic && self.band == AudioBand::Dynamic {
+            // Pulls before this transition belonged to the previous band.
+            self.last_underruns = self.ring.underruns.load(Relaxed);
+        }
+        self.update_target_recovery(now);
+    }
+
+    fn update_band(&mut self, now: Duration, speed: Option<f64>, fast_forward: bool) {
         let Some(speed) = speed.filter(|_| self.band != AudioBand::Muted) else {
             return;
         };
@@ -408,45 +664,44 @@ impl Audio {
         }
     }
 
+    /// Queue host output while centering the nominal average fill across
+    /// the submitted field batches on the current ring target.
     pub(crate) fn submit(&mut self, speed: Option<f64>, pcm: &PcmQueue) {
         if self.band == AudioBand::Muted {
             return;
         }
-        let fill = self.ring.fill();
-        let fill = f64::from(u32::try_from(fill).unwrap());
-        let target = f64::from(u32::try_from(self.target).unwrap());
-        let desired = (0.012 * (1.0 - fill / target)).clamp(-0.005, 0.005);
-        self.correction += (desired - self.correction) * 0.125;
         let base = match self.band {
             AudioBand::SpeedingUp => speed.unwrap_or(1.0).max(1.0),
             AudioBand::PitchChanging | AudioBand::Recovering => speed.unwrap_or(1.0).min(1.0),
             _ => 1.0,
         };
+        let priming = Ring::mode(self.ring.gate()) == PRIMING;
+        let pre_fill = frames_as_f64(self.ring.fill().min(self.capacity));
+        let expected_out = pcm.expected_output(self.rate, base);
+        let projected_post = (pre_fill + expected_out).min(frames_as_f64(self.capacity));
+        let avg_fill = f64::midpoint(pre_fill, projected_post);
+        let target = frames_as_f64(self.target);
+        let desired = (0.012 * (1.0 - avg_fill / target)).clamp(-0.005, 0.005);
+        self.correction += (desired - self.correction) * 0.125;
         // This is the source step per output sample. Increasing the output
         // rate when the ring runs low therefore means a smaller step.
         let adjustment = (base / (1.0 + self.correction)).max(1.0 / f64::from(1 << 24));
         {
             let mut writer = self.ring.writer();
-            for ((rate, start), end) in pcm.batches.iter().zip(
-                pcm.batches
-                    .iter()
-                    .skip(1)
-                    .map(|&(_, start)| start)
-                    .chain(std::iter::once(pcm.frames.len())),
-            ) {
-                self.resampler.write(
-                    *rate,
-                    &pcm.frames[*start..end],
-                    self.rate,
-                    adjustment,
-                    &mut writer,
-                );
+            for (rate, frames) in pcm.batches() {
+                self.resampler
+                    .write(rate, frames, self.rate, adjustment, &mut writer);
             }
         }
-        if Ring::mode(self.ring.gate()) == PRIMING && self.ring.fill() >= self.target {
+        if priming && self.ring.fill() >= self.priming {
             self.ring.unmute();
         }
     }
+}
+
+fn frames_as_f64(frames: usize) -> f64 {
+    // Ring sizes are bounded by 120 ms at a u32 sample rate.
+    f64::from(u32::try_from(frames).unwrap())
 }
 
 /// A run's canonical batches, staged until its playback rate is known.
@@ -461,6 +716,35 @@ impl PcmQueue {
     pub(crate) fn clear(&mut self) {
         self.batches.clear();
         self.frames.clear();
+    }
+
+    fn batches(&self) -> impl Iterator<Item = (Ratio, &[StereoFrame])> {
+        let ends = self
+            .batches
+            .iter()
+            .skip(1)
+            .map(|&(_, start)| start)
+            .chain(std::iter::once(self.frames.len()));
+        self.batches
+            .iter()
+            .zip(ends)
+            .map(move |(&(rate, start), end)| (rate, &self.frames[start..end]))
+    }
+
+    #[allow(clippy::cast_precision_loss)] // Host estimate only. Resampler phase remains exact.
+    fn expected_output(&self, device_rate: NonZeroU32, base: f64) -> f64 {
+        // Excludes the live ±0.5% rate correction intentionally; it is second-order.
+        if base <= 0.0 {
+            return 0.0;
+        }
+        self.batches()
+            .filter(|(rate, frames)| rate.numerator != 0 && !frames.is_empty())
+            .map(|(rate, frames)| {
+                frames.len() as f64 * f64::from(device_rate.get()) * rate.denominator.get() as f64
+                    / rate.numerator as f64
+                    / base
+            })
+            .sum()
     }
 }
 

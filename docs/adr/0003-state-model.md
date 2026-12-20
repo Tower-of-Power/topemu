@@ -708,7 +708,7 @@ chunks swapped whole are routed to the right instances, and two payloads
 swapped under each other's headers fail their checksums.
 
 `SchemaDrift` is a build defect: a struct changed and its version did not.
-A checked-in `schema.lock` lists the layout digest of every
+The registry in `schemas/*.lock` lists the layout digest of every
 `(chunk type, version)` ever written; CI fails when a digest changes under
 an existing version (§17).
 
@@ -1251,7 +1251,7 @@ tests (Fable review §3).
    published vectors. The end-to-end golden of §7.
 8. **Schema.** Ids, keys and paths unique and never reused; a changed
    schema changes the digest; a rename does not; positional decode
-   refuses a foreign schema; `schema.lock` catches a layout change under
+   refuses a foreign schema; the schema registry catches a layout change under
    an unchanged version.
 9. **Wire fixtures.** Golden positional and file bytes of a synthetic
    machine, checked in, encoded and decoded byte-identically on x86-64,
@@ -1405,7 +1405,7 @@ This ADR edits no other file. For the orchestrator:
   that `top-state` may depend on, outside `CORE_LAYER`; reject the
   `bench-nostamp` feature in any manifest but the benchmark's; reject a
   `*mut u8` or `as_mut_ptr` taken from a `MemBlock` anywhere; check
-  `schema.lock`, `actions.lock` and `continuations.lock` are present and
+  `schemas/*.lock`, `actions.lock` and `continuations.lock` are present and
   unchanged by a rebuild.
 - `crates/top-state/Cargo.toml`: note that `alloc` is used at construction.
 - ADR-0002: done in its revision 4. It says that the map-epoch counter
