@@ -35,6 +35,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+pub mod arbitration;
 pub mod arm;
 pub mod av;
 pub mod diagnostic;
