@@ -9,7 +9,7 @@
 //! reserved as the terminal exclusive horizon: live external cuts and events
 //! lie in `0..HORIZON`, while internal clock alignment saturates to `u64::MAX`.
 
-use core::{cmp::Ordering, num::NonZeroU32};
+use core::{cmp::Ordering, num::NonZeroU64};
 
 use crate::{ClockDef, DomainId, Time, Timebase, align_local};
 
@@ -111,11 +111,11 @@ impl NesTimebase {
     /// Convenience constant for the Dendy grid.
     pub const DENDY: Self = Self::new(NesTimingProfile::Dendy);
 
-    const NTSC_CPU_PERIOD: NonZeroU32 = NonZeroU32::new(24).unwrap();
-    const PAL_CPU_PERIOD: NonZeroU32 = NonZeroU32::new(32).unwrap();
-    const DENDY_CPU_PERIOD: NonZeroU32 = NonZeroU32::new(30).unwrap();
-    const NTSC_DOT_PERIOD: NonZeroU32 = NonZeroU32::new(8).unwrap();
-    const PAL_DOT_PERIOD: NonZeroU32 = NonZeroU32::new(10).unwrap();
+    const NTSC_CPU_PERIOD: NonZeroU64 = NonZeroU64::new(24).unwrap();
+    const PAL_CPU_PERIOD: NonZeroU64 = NonZeroU64::new(32).unwrap();
+    const DENDY_CPU_PERIOD: NonZeroU64 = NonZeroU64::new(30).unwrap();
+    const NTSC_DOT_PERIOD: NonZeroU64 = NonZeroU64::new(8).unwrap();
+    const PAL_DOT_PERIOD: NonZeroU64 = NonZeroU64::new(10).unwrap();
 
     /// Construct a timebase bound to `profile`.
     #[must_use]
@@ -149,9 +149,9 @@ impl NesTimebase {
         }
     }
 
-    /// CPU cycle period as a `NonZeroU32` for [`ClockDef`].
+    /// CPU cycle period as a `NonZeroU64` for [`ClockDef`].
     #[must_use]
-    pub const fn cpu_period(self) -> NonZeroU32 {
+    pub const fn cpu_period(self) -> NonZeroU64 {
         match self.profile {
             NesTimingProfile::Ntsc => Self::NTSC_CPU_PERIOD,
             NesTimingProfile::Pal => Self::PAL_CPU_PERIOD,
@@ -168,9 +168,9 @@ impl NesTimebase {
         }
     }
 
-    /// PPU dot period as a `NonZeroU32` for [`ClockDef`].
+    /// PPU dot period as a `NonZeroU64` for [`ClockDef`].
     #[must_use]
-    pub const fn ppu_dot_period(self) -> NonZeroU32 {
+    pub const fn ppu_dot_period(self) -> NonZeroU64 {
         match self.profile {
             NesTimingProfile::Ntsc => Self::NTSC_DOT_PERIOD,
             NesTimingProfile::Pal | NesTimingProfile::Dendy => Self::PAL_DOT_PERIOD,
@@ -456,7 +456,7 @@ mod tests {
 
     const CLOCK: ClockDef = ClockDef {
         domain: DomainId::Nes,
-        period: NonZeroU32::new(24).unwrap(),
+        period: NonZeroU64::new(24).unwrap(),
         phase: 0,
         cost: Ratio::IDENTITY,
     };

@@ -14,7 +14,7 @@ struct TestBus {
     ram: [u8; RAM_BYTES],
     cache: [u8; PRAM_BYTES],
     data_rom: [u32; DATA_ROM_WORDS],
-    bus_reads: Vec<u32>,
+    cache_writes: Vec<u32>,
 }
 
 impl TestBus {
@@ -24,7 +24,7 @@ impl TestBus {
             ram: [0; RAM_BYTES],
             cache: [0; PRAM_BYTES],
             data_rom: [0; DATA_ROM_WORDS],
-            bus_reads: Vec::new(),
+            cache_writes: Vec::new(),
         }
     }
 
@@ -136,7 +136,9 @@ impl Bus for RecordingBus {
         let page = offset / CACHE_PAGE_BYTES;
         let idx = offset % CACHE_PAGE_BYTES;
         let _ = page;
-        self.inner.bus_reads.push(u32::try_from(idx).unwrap_or(0));
+        self.inner
+            .cache_writes
+            .push(u32::try_from(idx).unwrap_or(0));
         self.inner.write_cache(offset, value);
     }
 }
@@ -237,25 +239,164 @@ fn alu_flags_multiply_and_shifts() {
     assert_eq!(hi, 0xFF_FFFF);
     assert_eq!(lo, 0xFF_FFFA);
 
-    // Shifts of $800001 by 0, 1, 23, 24, 25, 32 (SHR).
-    let expected = [
-        (0u8, 0x80_0001u32),
-        (1, 0x40_0000),
-        (23, 0x00_0001),
-        (24, 0x80_0001),
-        (25, 0x80_0001),
-        (32, 0x80_0001),
+    // Shifts of $800001 by 0, 1, 23, 24, 25, 32 (SHR, ASR, ROR, SHL).
+    let shift_suites: [(&str, u16, [(u8, u32); 6]); 4] = [
+        (
+            "SHR",
+            0xC400,
+            [
+                (0, 0x80_0001),
+                (1, 0x40_0000),
+                (23, 0x00_0001),
+                (24, 0x80_0001),
+                (25, 0x80_0001),
+                (32, 0x80_0001),
+            ],
+        ),
+        (
+            "ASR",
+            0xCC00,
+            [
+                (0, 0x80_0001),
+                (1, 0xC0_0000),
+                (23, 0xFF_FFFF),
+                (24, 0x80_0001),
+                (25, 0x80_0001),
+                (32, 0x80_0001),
+            ],
+        ),
+        (
+            "ROR",
+            0xD400,
+            [
+                (0, 0x80_0001),
+                (1, 0xC0_0000),
+                (23, 0x00_0003),
+                (24, 0x80_0001),
+                (25, 0x80_0001),
+                (32, 0x80_0001),
+            ],
+        ),
+        (
+            "SHL",
+            0xDC00,
+            [
+                (0, 0x80_0001),
+                (1, 0x00_0002),
+                (23, 0x80_0000),
+                (24, 0x80_0001),
+                (25, 0x80_0001),
+                (32, 0x80_0001),
+            ],
+        ),
     ];
-    for (idx, (count, want)) in expected.into_iter().enumerate() {
-        let mut c = Core::power_on();
-        c.r[1] = 0x80_0001;
-        let mut b = TestBus::new(0x8000);
-        b.put_words(0, &[0x6061, 0xC400 | u16::from(count), 0xFC00]);
-        start_at(&mut c, &mut b, 0x00_8000, 0, 0);
-        let _ = run_until_halted(&mut c, &mut b, 3000);
-        assert_eq!(c.a, want, "SHR case {idx} count={count}");
+    for (name, op, cases) in shift_suites {
+        for (idx, (count, want)) in cases.into_iter().enumerate() {
+            let mut c = Core::power_on();
+            c.r[1] = 0x80_0001;
+            let mut b = TestBus::new(0x8000);
+            b.put_words(0, &[0x6061, op | u16::from(count), 0xFC00]);
+            start_at(&mut c, &mut b, 0x00_8000, 0, 0);
+            let _ = run_until_halted(&mut c, &mut b, 3000);
+            assert_eq!(c.a, want, "{name} case {idx} count={count}");
+        }
     }
     assert_eq!(CONSTANTS[6], 0x80_0000);
+}
+
+#[test]
+fn preshift_ld_p_selector_f800_inert_and_stack_wrap() {
+    // Preshift subform 1 (<<1): $800001<<1 + 1 = $01000003 -> A=$000003, C=1, Z=0, N=0.
+    let mut c1 = Core::power_on();
+    c1.r[1] = 0x80_0001;
+    let mut b1 = TestBus::new(0x8000);
+    b1.put_words(0, &[0x6061, 0x8501, 0xFC00]);
+    start_at(&mut c1, &mut b1, 0x00_8000, 0, 0);
+    let _ = run_until_halted(&mut c1, &mut b1, 3000);
+    assert_eq!(c1.a, 0x00_0003);
+    let f1 = Flags::from_bits(c1.flags);
+    assert!(f1.carry() && !f1.zero() && !f1.negative());
+
+    // Preshift subform 2 (<<8): $010000<<8 + 0 = $01000000 -> A=$000000, C=1, Z=1, N=0.
+    let mut c2 = Core::power_on();
+    c2.r[2] = 0x01_0000;
+    let mut b2 = TestBus::new(0x8000);
+    b2.put_words(0, &[0x6062, 0x8600, 0xFC00]);
+    start_at(&mut c2, &mut b2, 0x00_8000, 0, 0);
+    let _ = run_until_halted(&mut c2, &mut b2, 3000);
+    assert_eq!(c2.a, 0x00_0000);
+    let f2 = Flags::from_bits(c2.flags);
+    assert!(f2.carry() && f2.zero() && !f2.negative());
+
+    // Preshift subform 3 (<<16): $000100<<16 - 0 = $01000000 -> A=$000000, C=1, Z=0, N=0.
+    let mut c3 = Core::power_on();
+    c3.r[3] = 0x00_0100;
+    let mut b3 = TestBus::new(0x8000);
+    b3.put_words(0, &[0x6063, 0x9700, 0xFC00]);
+    start_at(&mut c3, &mut b3, 0x00_8000, 0, 0);
+    let _ = run_until_halted(&mut c3, &mut b3, 3000);
+    assert_eq!(c3.a, 0x00_0000);
+    let f3 = Flags::from_bits(c3.flags);
+    assert!(f3.carry() && !f3.zero() && !f3.negative());
+
+    // LD P, reg uses the full 7-bit selector ($61=R1, not 4-bit $01=MULH) with 15-bit P mask.
+    let mut cp = Core::power_on();
+    cp.r[1] = 0x00_A55A;
+    cp.mul_hi = 0;
+    let mut bp = TestBus::new(0x8000);
+    bp.put_words(0, &[0x6361, 0xFC00]);
+    start_at(&mut cp, &mut bp, 0x00_8000, 0, 0);
+    let _ = run_until_halted(&mut cp, &mut bp, 3000);
+    assert_eq!(cp.p, 0x255A);
+
+    // Reserved $F800 leaves A, P, DPR, and RAM latch unchanged.
+    let mut ci = Core::power_on();
+    let mut bi = TestBus::new(0x8000);
+    bi.ram[0x12] = 0xAB;
+    bi.put_words(
+        0,
+        &[
+            0x6412, 0xE01C, 0x6C00, 0x7C34, 0x7D12, 0x645A, 0xF800, 0xFC00,
+        ],
+    );
+    start_at(&mut ci, &mut bi, 0x00_8000, 0, 0);
+    let _ = run_until_halted(&mut ci, &mut bi, 3000);
+    assert_eq!(ci.a, 0x5A);
+    assert_eq!(ci.p, 0x1234);
+    assert_eq!(ci.ram_dp, 0x12);
+    assert_eq!(ci.ram_latch, 0x00_00AB);
+
+    // 9 nested near calls overwrite stack[0] ($02 -> $26) in the 8-slot Mesen2 ring stack.
+    let mut page0 = vec![0u16; 256];
+    page0[0x00] = 0x6400; // LD A, #$00
+    page0[0x01] = 0x2810; // CALL $10 (pushes $02 to stack[0])
+    page0[0x02] = 0x64EE; // unreachable sentinel if $02 is overwritten
+    page0[0x03] = 0xFC00; // HALT
+    for level in 0usize..7 {
+        let base = 0x10 + level * 3;
+        let next = u16::try_from(base + 3).unwrap_or(0);
+        page0[base] = 0x2800 | next; // CALL next level
+        page0[base + 1] = 0x8401; // ADD A, #$01
+        page0[base + 2] = 0x3C00; // RET
+    }
+    page0[0x25] = 0x282C; // Level 8 CALL $2C (overwrites stack[0] with $26)
+    page0[0x26] = 0x5409; // CMP A, #$09
+    page0[0x27] = 0x2600; // SKIP Z=0 (first pass at A=1 skips HALT; wrapped pass at A=9 halts)
+    page0[0x28] = 0xFC00; // HALT
+    page0[0x29] = 0x8401; // ADD A, #$01
+    page0[0x2A] = 0x3C00; // RET
+    page0[0x2C] = 0x8401; // Level 9: ADD A, #$01
+    page0[0x2D] = 0x3C00; // RET -> $26
+
+    let mut cs = Core::power_on();
+    let mut bs = TestBus::new(0x8000);
+    bs.put_words(0, &page0);
+    start_at(&mut cs, &mut bs, 0x00_8000, 0, 0);
+    let _ = run_until_halted(&mut cs, &mut bs, 4000);
+    assert_eq!(cs.a, 9);
+    assert_eq!(cs.pc, 0x29);
+    assert_eq!(cs.sp, 0);
+    assert_eq!(cs.stack_pc[0], 0x26);
 }
 
 #[test]
@@ -275,16 +416,16 @@ fn cache_fill_timing_locks_and_forced_preload() {
     start_at(&mut core, &mut bus, 0x00_8000, 0, 0);
     let cycles = run_until_halted(&mut core, &mut bus, 4000);
     assert_eq!(cycles, 2049);
-    assert_eq!(bus.inner.bus_reads.len(), 512);
-    assert_eq!(bus.inner.bus_reads[0], 0);
-    assert_eq!(bus.inner.bus_reads[511], 511);
+    assert_eq!(bus.inner.cache_writes.len(), 512);
+    assert_eq!(bus.inner.cache_writes[0], 0);
+    assert_eq!(bus.inner.cache_writes[511], 511);
 
     // Warm tag hit on page 0 transfers zero bytes and takes 1 cycle.
-    bus.inner.bus_reads.clear();
+    bus.inner.cache_writes.clear();
     start_at(&mut core, &mut bus, 0x00_8000, 0, 0);
     let hit_cycles = run_until_halted(&mut core, &mut bus, 100);
     assert_eq!(hit_cycles, 1);
-    assert!(bus.inner.bus_reads.is_empty());
+    assert!(bus.inner.cache_writes.is_empty());
 
     // Lock both pages, then force preload page 1 from start_page = 1 via $7F48.
     core.write_host(&mut bus, 0x7F4C, 0x03);
@@ -294,14 +435,14 @@ fn cache_fill_timing_locks_and_forced_preload() {
     assert!(core.cache_filling());
     let preload_cycles = run_until_halted(&mut core, &mut bus, 4000);
     assert_eq!(preload_cycles, 2048);
-    assert_eq!(bus.inner.bus_reads.len(), 512);
+    assert_eq!(bus.inner.cache_writes.len(), 512);
 
     // Miss to page 2 with both pages locked halts immediately with 0 reads.
-    bus.inner.bus_reads.clear();
+    bus.inner.cache_writes.clear();
     start_at(&mut core, &mut bus, 0x00_8000, 2, 0);
     assert!(core.halted());
     assert!(!core.cache_filling());
-    assert!(bus.inner.bus_reads.is_empty());
+    assert!(bus.inner.cache_writes.is_empty());
 }
 
 #[test]

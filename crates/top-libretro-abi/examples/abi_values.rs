@@ -36,7 +36,7 @@ names!(
     CoreOptionsV2 => "struct retro_core_options_v2",
     LogCallback => "struct retro_log_callback",
     bool => "_Bool",
-    std::ffi::c_char => "char",
+    std::ffi::c_char => "char", // i8 or u8, depending on the target.
     std::ffi::c_void => "void",
     u32 => "unsigned int",
     i16 => "int16_t",
@@ -62,7 +62,15 @@ names!(
     TopHacksV1 => "struct top_hacks_v1",
     u64 => "uint64_t",
     u16 => "uint16_t",
-    i32 => "int32_t",
+    i32 => "int32_t", // Also C int on the fixture targets.
+    i64 => "int64_t",
+    CoreOptionDefinition => "struct retro_core_option_definition",
+    RumbleEffect => "enum retro_rumble_effect",
+    HwContextType => "enum retro_hw_context_type",
+    PerfCounter => "struct retro_perf_counter",
+    VfsFileHandle => "struct retro_vfs_file_handle",
+    VfsDirHandle => "struct retro_vfs_dir_handle",
+    VfsInterface => "struct retro_vfs_interface",
 );
 
 impl<T: Spelling, const N: usize> Spelling for [T; N] {
@@ -165,6 +173,10 @@ fn main() {
         RETRO_DEVICE_ID_JOYPAD_X,
         RETRO_DEVICE_ID_JOYPAD_L,
         RETRO_DEVICE_ID_JOYPAD_R,
+        RETRO_DEVICE_ID_JOYPAD_L2,
+        RETRO_DEVICE_ID_JOYPAD_R2,
+        RETRO_DEVICE_ID_JOYPAD_L3,
+        RETRO_DEVICE_ID_JOYPAD_R3,
         RETRO_ENVIRONMENT_EXPERIMENTAL,
         RETRO_ENVIRONMENT_PRIVATE,
         RETRO_DEVICE_NONE,
@@ -181,6 +193,13 @@ fn main() {
         RETRO_DEVICE_ID_JOYPAD_MASK,
         RETRO_DEVICE_MOUSE,
         RETRO_DEVICE_KEYBOARD,
+        RETRO_DEVICE_INDEX_ANALOG_RIGHT,
+        RETRO_DEVICE_ID_ANALOG_Y,
+        RETRO_DEVICE_POINTER,
+        RETRO_DEVICE_ID_POINTER_X,
+        RETRO_DEVICE_ID_POINTER_Y,
+        RETRO_DEVICE_ID_POINTER_PRESSED,
+        RETRO_DEVICE_ID_POINTER_COUNT,
         RETRO_DEVICE_ID_MOUSE_X,
         RETRO_DEVICE_ID_MOUSE_Y,
         RETRO_DEVICE_ID_MOUSE_LEFT,
@@ -195,7 +214,20 @@ fn main() {
         RETRO_AV_ENABLE_AUDIO,
         RETRO_AV_ENABLE_FAST_SAVESTATES,
         RETRO_AV_ENABLE_HARD_DISABLE_AUDIO,
+        RETRO_SERIALIZATION_QUIRK_INCOMPLETE,
+        RETRO_SERIALIZATION_QUIRK_MUST_INITIALIZE,
+        RETRO_SERIALIZATION_QUIRK_CORE_VARIABLE_SIZE,
+        RETRO_SERIALIZATION_QUIRK_FRONT_VARIABLE_SIZE,
+        RETRO_SERIALIZATION_QUIRK_SINGLE_SESSION,
+        RETRO_SERIALIZATION_QUIRK_ENDIAN_DEPENDENT,
+        RETRO_SERIALIZATION_QUIRK_PLATFORM_DEPENDENT,
+        RETRO_THROTTLE_NONE,
+        RETRO_THROTTLE_FRAME_STEPPING,
+        RETRO_THROTTLE_FAST_FORWARD,
+        RETRO_THROTTLE_SLOW_MOTION,
         RETRO_THROTTLE_REWINDING,
+        RETRO_THROTTLE_VSYNC,
+        RETRO_THROTTLE_UNBLOCKED,
         RETRO_SAVESTATE_CONTEXT_NORMAL,
         RETRO_SAVESTATE_CONTEXT_RUNAHEAD_SAME_INSTANCE,
         RETRO_SAVESTATE_CONTEXT_RUNAHEAD_SAME_BINARY,
@@ -213,6 +245,31 @@ fn main() {
         RETRO_MESSAGE_TYPE_NOTIFICATION_ALT,
         RETRO_MESSAGE_TYPE_STATUS,
         RETRO_MESSAGE_TYPE_PROGRESS,
+        RETRO_RUMBLE_STRONG,
+        RETRO_RUMBLE_WEAK,
+        RETRO_VFS_FILE_ACCESS_READ,
+        RETRO_VFS_FILE_ACCESS_WRITE,
+        RETRO_VFS_FILE_ACCESS_READ_WRITE,
+        RETRO_VFS_FILE_ACCESS_UPDATE_EXISTING,
+        RETRO_VFS_FILE_ACCESS_HINT_NONE,
+        RETRO_VFS_FILE_ACCESS_HINT_FREQUENT_ACCESS,
+        RETRO_VFS_SEEK_POSITION_START,
+        RETRO_VFS_SEEK_POSITION_CURRENT,
+        RETRO_VFS_SEEK_POSITION_END,
+        RETRO_VFS_STAT_IS_VALID,
+        RETRO_VFS_STAT_IS_DIRECTORY,
+        RETRO_VFS_STAT_IS_CHARACTER_SPECIAL,
+        RETRO_HW_CONTEXT_NONE,
+        RETRO_HW_CONTEXT_OPENGL,
+        RETRO_HW_CONTEXT_OPENGLES2,
+        RETRO_HW_CONTEXT_OPENGL_CORE,
+        RETRO_HW_CONTEXT_OPENGLES3,
+        RETRO_HW_CONTEXT_OPENGLES_VERSION,
+        RETRO_HW_CONTEXT_VULKAN,
+        RETRO_HW_CONTEXT_D3D11,
+        RETRO_HW_CONTEXT_D3D10,
+        RETRO_HW_CONTEXT_D3D12,
+        RETRO_HW_CONTEXT_D3D9,
         TOP_EXT_ABI_MAJOR,
         TOP_EXT_OK,
         TOP_EXT_ERR_NO_SESSION,
@@ -236,6 +293,8 @@ fn main() {
         retro_savestate_context: std::ffi::c_int,
         retro_message_target: MessageTarget,
         retro_message_type: MessageType,
+        retro_rumble_effect: RumbleEffect,
+        retro_hw_context_type: HwContextType,
     );
     structure!(retro_system_info: SystemInfo, library_name, library_version, valid_extensions, need_fullpath, block_extract);
     structure!(retro_game_info: GameInfo, path, data, size, meta);
@@ -263,6 +322,20 @@ fn main() {
     structure!(retro_core_option_v2_category: CoreOptionV2Category, key, desc, info);
     structure!(retro_core_option_v2_definition: CoreOptionV2Definition, key, desc, desc_categorized, info, info_categorized, category_key, values, default_value);
     structure!(retro_core_options_v2: CoreOptionsV2, categories, definitions);
+    structure!(retro_core_option_definition: CoreOptionDefinition, key, desc, info, values, default_value);
+    structure!(retro_core_options_intl: CoreOptionsIntl, us, local);
+    structure!(retro_core_options_v2_intl: CoreOptionsV2Intl, us, local);
+    structure!(retro_disk_control_ext_callback: DiskControlExtCallback, set_eject_state, get_eject_state, get_image_index, set_image_index, get_num_images, replace_image_index, add_image_index, set_initial_image, get_image_path, get_image_label);
+    structure!(retro_rumble_interface: RumbleInterface, set_rumble_state);
+    structure!(retro_led_interface: LedInterface, set_led_state);
+    structure!(retro_frame_time_callback: FrameTimeCallback, callback, reference);
+    structure!(retro_perf_counter: PerfCounter, ident, start, total, call_cnt, registered);
+    structure!(retro_perf_callback: PerfCallback, get_time_usec, get_cpu_features, get_perf_counter, perf_register, perf_start, perf_stop, perf_log);
+    structure!(retro_audio_buffer_status_callback: AudioBufferStatusCallback, callback);
+    structure!(retro_fastforwarding_override: FastForwardingOverride, ratio, fastforward, notification, inhibit_toggle);
+    structure!(retro_vfs_interface: VfsInterface, get_path, open, close, size, tell, seek, read, write, flush, remove, rename, truncate, stat, mkdir, opendir, readdir, dirent_get_name, dirent_is_dir, closedir);
+    structure!(retro_vfs_interface_info: VfsInterfaceInfo, required_interface_version, iface);
+    structure!(retro_hw_render_callback: HwRenderCallback, context_type, context_reset, get_current_framebuffer, get_proc_address, depth, stencil, bottom_left_origin, version_major, version_minor, cache_context, context_destroy, debug_context);
     structure!(retro_log_callback: LogCallback, log);
     structure!(retro_memory_descriptor: MemoryDescriptor, flags, ptr, offset, start, select, disconnect, len, addrspace);
     structure!(retro_memory_map: MemoryMap, descriptors, num_descriptors);

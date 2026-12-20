@@ -782,4 +782,7 @@
 #![deny(clippy::float_arithmetic)]
 
 mod suzy;
-pub use suzy::{CHUNK, CartAccess, RamAccess, Suzy, SuzyDebugView, VERSION};
+pub use suzy::{
+    CHUNK, CartAccess, RamAccess, SpriteBusEvent, SpriteTrace, SpriteWork, Suzy, SuzyDebugView,
+    VERSION,
+};

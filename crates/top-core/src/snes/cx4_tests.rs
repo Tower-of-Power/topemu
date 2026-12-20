@@ -106,7 +106,7 @@ fn shared_ram_mirrors_register_lanes_and_internal_fold() {
         0x6401, // LD A, #$01
         0x6900, // RDRAM M, (A)     -> $22
         0x640F, // LD A, #$0F
-        0xD808, // SHL A, #$08? Wait: $DC08 = SHL imm 8!
+        0xDC08, // SHL A, #$08      -> A = $000F00
         0xBCFF, // OR A, #$FF       -> A = $000FFF
         0x6A00, // RDRAM H, (A)     -> ($FFF -> $BFF) = $33
         0x600C, // LD A, RAM        -> A = $332211
@@ -120,11 +120,7 @@ fn shared_ram_mirrors_register_lanes_and_internal_fold() {
         0xEE04, // WRRAM (DPR+#$04), H -> $C04 -> $804 = $33
         0xFC00, // HALT
     ];
-    // Fix word 5 above: use immediate SHL ($DC08), not register SHL ($D808).
-    let mut dsp_fixed = dsp.to_vec();
-    dsp_fixed[5] = 0xDC08;
-
-    let rom = make_rom_with_cpu_and_cx4(&cpu, &[(0x8000, &dsp_fixed)]);
+    let rom = make_rom_with_cpu_and_cx4(&cpu, &[(0x8000, dsp)]);
     let mut sys = boot_cx4(Board::default(), Cx4BoardSpec::SINGLE_ROM, rom, &[]);
     let _ = sys.run_snes(Time::snes_master(40_000), DebugRequest::default(), &mut ());
 
@@ -207,9 +203,8 @@ fn control_flow_loop_calls_page_wrap_stack_wrap_and_reserved_f800() {
     // Page 0:
     // - Counted loop (3 iterations): R0 counts iterations (should be 3), skipped write to R1 never runs.
     // - Near call -> sub at index $20, which does far call -> page 1 index $10, returns back.
-    // - Reserved $F800 leaves A, P, RAM latch, and DPR unchanged (Mesen2 inert $F800).
-    // - Stack wrap test: 9 nested near calls overwrite oldest slot; returning 8 times wraps cleanly.
-    // - Jump to $FE, execute NOP at $FE, and wrap at $FF into page 1 index $00!
+    // - Reserved $F800 leaves A unchanged (Mesen2 inert $F800; DPR/RAM latch/P tested in top-hg51b).
+    // - Jump to $FE, execute NOP/word at $FE, and wrap at $FF into page 1 index $00!
     let mut page0 = vec![0u16; 256];
     // Loop: R0 = 0, R2 = 3; loop: R0 += 1, R2 -= 1, SKIP Z=1, JMP loop
     page0[0] = 0x6400; // LD A, #$00
@@ -511,6 +506,7 @@ fn retail_board_decode_x2_vs_x3_and_7f52_latch() {
     assert_eq!(x2.snes_peek(0x2F_FFFF), Some(0x2F));
     assert_eq!(x2.snes_peek(0xAF_FFFF), Some(0x2F));
     assert_eq!(x2.snes_peek(0x30_8000), Some(0x2A));
+    assert_eq!(x2.snes_peek(0xB0_8000), Some(0x2A));
     assert_eq!(x2.snes_peek(0x30_9000), Some(0x2A));
     assert_eq!(x2.snes_peek(0xB0_9000), Some(0x2A));
     let _ = x2.run_snes(Time::snes_master(5_000), DebugRequest::default(), &mut ());
@@ -528,6 +524,7 @@ fn retail_board_decode_x2_vs_x3_and_7f52_latch() {
     assert_eq!(x3.snes_peek(0x20_8000), Some(0x2A));
     assert_eq!(x3.snes_peek(0x2F_FFFF), Some(0x2F));
     assert_eq!(x3.snes_peek(0x30_8000), Some(0x30));
+    assert_eq!(x3.snes_peek(0xB0_8000), Some(0x30));
     assert_eq!(x3.snes_peek(0x30_9000), Some(0x39));
     assert_eq!(x3.snes_peek(0xB0_9000), Some(0x39));
     let _ = x3.run_snes(Time::snes_master(5_000), DebugRequest::default(), &mut ());

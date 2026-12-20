@@ -1021,7 +1021,7 @@
 //!     recorded deck operations (cue, play, stop) and the seed, without a
 //!     second record. Any extra state the implementation adds to the cartridge
 //!     chunk follows the append-only rule (bump the `A26C` version, update
-//!     `schema.lock` and `standalone_ids.rs`).
+//!     `schemas/a2600.lock` and `standalone_ids.rs`).
 //!
 //!     **Tests.** (1) A media-gated differential test (`#[ignore]`, real BIOS
 //!     fetched per task, nothing committed): for synthesised loads of 24

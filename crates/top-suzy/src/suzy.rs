@@ -4,7 +4,7 @@ use top_state::Pod;
 #[path = "sprite.rs"]
 mod sprite;
 use sprite::Engine;
-pub use sprite::RamAccess;
+pub use sprite::{RamAccess, SpriteBusEvent, SpriteTrace, SpriteWork};
 
 pub const CHUNK: [u8; 4] = *b"SUZY";
 pub const VERSION: u16 = 2;

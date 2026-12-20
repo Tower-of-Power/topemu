@@ -47,6 +47,10 @@ pub enum WorkspaceCommand {
     GbApuMix(super::GbApuMix),
     /// Enable or disable the Game Boy oscilloscope.
     GbApuScope(bool),
+    /// Enable or disable Mikey audio capture and host monitoring.
+    LynxAudioPanel(bool),
+    /// Change the Lynx host playback mix.
+    LynxAudioMix(super::LynxAudioMix),
     /// Send a sound command byte directly to the Z80 driver through the session gate.
     Ym2610SendCommand(u8),
     /// Park or release the 68000 for Z80-only sound-command auditioning.
@@ -68,6 +72,9 @@ pub enum WorkspaceCommand {
     /// Pocket BIOS system-call log.
     NgpBios(bool),
     ClearNgpBios,
+    /// Game Boy / Game Boy Color 456 × 154 event viewer and PPU mode timeline (`#828`).
+    GbEvents(bool),
+    ClearGbEvents,
     /// Configure opt-in Game Boy homebrew debug console hooks (`ld b,b` / `ld d,d`).
     GbConsole(super::GbConsoleConfig),
 }
@@ -130,6 +137,8 @@ impl WorkspaceCommand {
             Self::ClearNeoEvents => probe.clear_neo_events(),
             Self::A2600Events(on) => probe.set_a2600_events(on),
             Self::ClearA2600Events => probe.clear_a2600_events(),
+            Self::GbEvents(on) => probe.set_gb_events(on),
+            Self::ClearGbEvents => probe.clear_gb_events(),
             Self::A2600Faults(on) => probe.set_a2600_faults(on),
             Self::ClearA2600Faults => probe.clear_a2600_faults(),
             Self::GbFaults(on) => probe.set_gb_faults(on),
@@ -154,6 +163,8 @@ impl WorkspaceCommand {
             Self::Ym2610Mix(mix) => probe.set_ym2610_mix(mix),
             Self::GbApuMix(mix) => probe.set_gb_apu_mix(mix),
             Self::GbApuScope(enabled) => probe.set_gb_apu_scope(enabled),
+            Self::LynxAudioPanel(enabled) => probe.set_lynx_audio_panel(enabled),
+            Self::LynxAudioMix(mix) => probe.set_lynx_audio_mix(mix),
             Self::Ym2610SendCommand(cmd) => probe.ym2610_send_sound_command(cmd),
             Self::Ym2610Hold68000(held) => probe.ym2610_set_hold_68000(held),
             Self::Ym2610ResetSound => probe.ym2610_reset_sound(),

@@ -629,6 +629,7 @@ impl Core {
     /// Priority order: fault lock, suspend, active cache fill, active DMA,
     /// halted idle, instruction execution. Pending external bus waits drain
     /// across cycles even while suspended or halted.
+    #[must_use]
     pub fn step_cycle(&mut self, bus: &mut impl Bus) -> CycleResult {
         let mut result = CycleResult::default();
         if self.fault_lock() {

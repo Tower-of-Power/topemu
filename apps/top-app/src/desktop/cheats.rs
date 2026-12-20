@@ -29,14 +29,14 @@ fn cheat_system(family: Family) -> Option<System> {
             Some(System::MasterSystem)
         }
         Family::GameBoy | Family::GameBoyColor => Some(System::GameBoy),
+        Family::Lynx => Some(System::Lynx),
         Family::Snes => Some(System::Snes),
         // Neo Geo cartridge cheats arrive with F-NG-CHEATS (#954); Pocket with #341.
         Family::NeoGeo
         | Family::NeoGeoCd
         | Family::Atari2600
         | Family::NeoGeoPocket
-        | Family::NeoGeoPocketColor
-        | Family::Lynx => None,
+        | Family::NeoGeoPocketColor => None,
     }
 }
 

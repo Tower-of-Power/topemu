@@ -100,6 +100,7 @@ pub struct LynxSession {
     incomplete: bool,
     picture: present::Picture,
     presentation: LynxPresentation,
+    default_rotation: Rotation,
     info: CoreInfo,
     gate: IntegrityGate,
     verified_cart: bool,
@@ -186,6 +187,7 @@ impl LynxSession {
                 rotation: resolved.rotation(),
                 ..LynxPresentation::default()
             },
+            default_rotation: resolved.rotation(),
             info: CoreInfo {
                 name: "TopEmu Atari Lynx".into(),
                 version: env!("CARGO_PKG_VERSION").into(),
@@ -644,11 +646,20 @@ impl CoreSession for LynxSession {
                 let mut options = self.presentation;
                 match key.as_str() {
                     "lynx.rotation" => {
-                        options.rotation = parse_rotation(&value).ok_or(EventError::Unsupported)?
+                        options.rotation = if value == "auto" {
+                            self.default_rotation
+                        } else {
+                            parse_rotation(&value).ok_or(EventError::Unsupported)?
+                        };
                     }
                     "lynx.lcd.ghosting" => options.ghosting = parse_toggle(&value)?,
                     "lynx.lcd.follow_flip" => options.follow_flip = parse_toggle(&value)?,
                     "lynx.lcd.backlight" => options.backlight = parse_toggle(&value)?,
+                    "lynx.lcd.dac_profile" => {
+                        if value != "linear" {
+                            return Err(EventError::Unsupported);
+                        }
+                    }
                     _ => return Err(EventError::Unsupported),
                 }
                 self.set_presentation(options);
@@ -699,12 +710,23 @@ impl CoreSession for LynxSession {
         {
             self.saves.stage(&mut self.system);
         }
+        let monitor = self
+            .debugger
+            .as_mut()
+            .and_then(|debugger| debugger.obs.audio.as_deref_mut());
         if ctl.audio && !self.states.pcm.frames.is_empty() {
+            let pcm = &self.states.pcm;
+            let remix = monitor
+                .as_deref()
+                .and_then(|audio| audio.remix(pcm.first, pcm.frames.len()));
             out.audio.push(PcmBatch {
-                first: self.states.pcm.first,
+                first: pcm.first,
                 rate: PCM_RATE,
-                frames: &self.states.pcm.frames,
+                frames: remix.as_deref().unwrap_or(&pcm.frames),
             });
+        }
+        if let Some(monitor) = monitor {
+            monitor.frame_done();
         }
         if ctl.video {
             if ctl.phase == ExecutionPhase::Retained
@@ -767,7 +789,11 @@ impl CoreSession for LynxSession {
         if self.system.lynx_bll_active() || !self.patches.is_empty() || self.outside_writes() != 0 {
             enhancements.push(EnhancementClass::MachineAltering);
         }
-        if self.informed {
+        if self.informed
+            || self
+                .lynx_collectors()
+                .contains(crate::LynxCollectorFlags::AUDIO_PANEL)
+        {
             enhancements.push(EnhancementClass::InformedPresentation);
         }
         let mut options: Vec<_> = OPTION_KEYS

@@ -77,7 +77,7 @@ impl FileMachine for M68000 {
 
 #[cfg(test)]
 mod tests {
-    use core::num::NonZeroU32;
+    use core::num::NonZeroU64;
 
     use top_state::{Stateful, file::CpuFile};
     use top_time::{ClockDef, DomainId, Ratio};
@@ -95,7 +95,7 @@ mod tests {
             master: 0,
             clock: ClockDef {
                 domain: DomainId::Md,
-                period: NonZeroU32::MIN,
+                period: NonZeroU64::MIN,
                 phase: 0,
                 cost: Ratio::IDENTITY,
             },

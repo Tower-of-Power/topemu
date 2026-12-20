@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::gate::{Gate, Port, Unknown};
 use crate::{Exec, Execution, Observer};
-use core::num::NonZeroU32;
+use core::num::NonZeroU64;
 use top_bus::{
     Access, AsyncIn, Bus, CycleKind, CycleReq, CycleStatus, EdgeRule, Filter, Finish, Limit,
     Master, Receiver, Receiving, RecordPhase, SampleAt, Size, Stop, Timing, Transaction,
@@ -13,7 +13,7 @@ use top_time::{ClockDef, DomainId, DomainTimebase, Ratio, Time};
 pub(super) const SUB: u8 = 3;
 pub(super) const CLOCK: ClockDef = ClockDef {
     domain: DomainId::Cd,
-    period: NonZeroU32::new(4).unwrap(),
+    period: NonZeroU64::new(super::SUB_PERIOD as u64).unwrap(),
     phase: 0,
     cost: Ratio::IDENTITY,
 };

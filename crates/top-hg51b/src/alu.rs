@@ -217,7 +217,7 @@ pub const fn rotate_right(a: u32, operand: u32, flags: &mut Flags) -> u32 {
     let res = if count == 0 || count >= 24 {
         val
     } else {
-        ((val >> count) | (val << (24 - count))) & MASK_24
+        ((val >> count) | val.wrapping_shl(24 - count)) & MASK_24
     };
     flags.set_zn(res);
     res
@@ -229,7 +229,7 @@ pub const fn rotate_right(a: u32, operand: u32, flags: &mut Flags) -> u32 {
 pub const fn shift_left_logical(a: u32, operand: u32, flags: &mut Flags) -> u32 {
     let count = operand & 0x1F;
     let res = if count < 24 {
-        (a << count) & MASK_24
+        a.wrapping_shl(count) & MASK_24
     } else {
         a & MASK_24
     };

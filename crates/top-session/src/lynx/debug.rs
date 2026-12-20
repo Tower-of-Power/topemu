@@ -12,18 +12,26 @@ use top_core::{
     },
 };
 use top_host_api::{
-    AccessKind, AccessSpace, AddressSpace, BeamPosition, DebugCpu, DebugError, DebugStop,
-    LastWriter, ListingLine, Location, Probe, Register, Rule, RuleId, RuleSelector, RuleTrigger,
-    SourceId, StepUnit, StopDetail, StopReason, Time, TraceConfig, TraceCpuMask, TraceLogView,
-    lynx as api,
+    AddressSpace, BeamPosition, DebugCpu, DebugError, DebugStop, LastWriter, ListingLine, Location,
+    LynxBufferFlipLog, LynxBufferFollowMode, LynxBufferView, LynxMikeyView, LynxScbLaunch, Probe,
+    Register, Rule, RuleHit, RuleId, RuleSelector, RuleStatus, SourceId, StepUnit, StopDetail,
+    StopReason, Time, TraceConfig, TraceCpuMask, TraceLogView, lynx as api,
 };
 
+use top_host_api::{LynxAudioMix, LynxAudioView};
+
 use super::{LynxSession, Pcm, state::States};
+use crate::debug::lynx_audio;
 use crate::{
     PauseHandle,
-    debug::lynx::{
-        self as lynx_dbg, ArmedStep, LynxCollectorFlags, LynxObservedEvent, StepGoal,
-        disassemble_65sc02, instruction_len_65sc02,
+    debug::{
+        STEP_FIELDS,
+        lynx::{
+            self as lynx_dbg, ArmedStep, LynxCollectorFlags, LynxObservedEvent, StepGoal,
+            disassemble_65sc02,
+        },
+        lynx_cpu::{self, INTERNAL_TIMER0_RETIME_ID, LynxCpuDebugger, LynxCpuRule},
+        lynx_mikey,
     },
     system::stopped,
 };
@@ -40,8 +48,16 @@ impl LynxSession {
 
     fn allocate_rule_id(&mut self) -> Result<RuleId, DebugError> {
         let id = self.next_rule_id;
+        if id >= INTERNAL_TIMER0_RETIME_ID {
+            return Err(DebugError::QueueFull);
+        }
         self.next_rule_id = id.checked_add(1).ok_or(DebugError::QueueFull)?;
         Ok(id)
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn enter_test_claim(&mut self, claim: crate::IntegrityClaim) {
+        self.gate.enter(claim);
     }
 
     fn ensure_debugger(&mut self) -> Result<&mut Inspect<Mux>, DebugError> {
@@ -135,9 +151,42 @@ impl LynxSession {
             }
             return Ok(());
         }
+        let cut = self.cut();
         let debugger = self.ensure_debugger()?;
         debugger.obs.set_collectors(flags);
+        debugger.obs.prepare_scb(cut);
         Ok(())
+    }
+
+    /// Open SCB inspection, leaving any active integrity claim.
+    ///
+    /// # Errors
+    /// Refuses an active movie recording or speculative lane.
+    pub fn open_lynx_scb_inspector(&mut self) -> Result<(), DebugError> {
+        self.open_debugger_leaving_claim()?;
+        self.set_lynx_collectors(
+            self.lynx_collectors()
+                .union(LynxCollectorFlags::SCB_INSPECTOR),
+        )
+    }
+
+    /// Retained SPRGO launches in execution order, up to 16 launches and 64
+    /// SCBs per launch. An active SCB's preview is published at completion.
+    #[must_use]
+    pub fn lynx_scb_launches(&self) -> Option<&VecDeque<LynxScbLaunch>> {
+        self.debugger.as_ref()?.obs.scb_launches()
+    }
+
+    /// Stop at the first master-edge cut retaining an SCB completion. The
+    /// next prefix byte may share that tick with the link.
+    ///
+    /// # Errors
+    /// Refuses an active movie recording or speculative lane, or exhausted rule IDs.
+    pub fn step_lynx_scb(&mut self) -> Result<RuleId, DebugError> {
+        self.open_lynx_scb_inspector()?;
+        let id = self.allocate_rule_id()?;
+        self.ensure_debugger()?.obs.set_scb_step(id);
+        Ok(id)
     }
 
     /// Active opt-in telemetry collector flags.
@@ -163,6 +212,59 @@ impl LynxSession {
         if let Some(debugger) = &mut self.debugger {
             debugger.obs.clear_observed_events();
         }
+    }
+
+    /// Open the Mikey panels, leave any active integrity claim, and opt into
+    /// timer and palette history on the shared Lynx observer.
+    ///
+    /// # Errors
+    /// Refuses an active movie recording or speculative lane.
+    pub fn open_lynx_mikey_panels(&mut self) -> Result<(), DebugError> {
+        self.open_debugger_leaving_claim()?;
+        self.set_lynx_collectors(
+            self.lynx_collectors()
+                .union(LynxCollectorFlags::MIKEY_PANELS),
+        )
+    }
+
+    /// Start audio capture and leave any active integrity claim.
+    ///
+    /// # Errors
+    /// Refuses recording or a speculative lane.
+    pub fn open_lynx_audio_panel(&mut self) -> Result<(), DebugError> {
+        self.open_debugger_leaving_claim()?;
+        self.set_lynx_collectors(
+            self.lynx_collectors()
+                .union(LynxCollectorFlags::AUDIO_PANEL),
+        )
+    }
+
+    /// Read the audio monitor and channel registers at the current cut.
+    ///
+    /// # Errors
+    /// Refuses an active integrity claim.
+    pub fn lynx_audio_panel(&self) -> Result<LynxAudioView, DebugError> {
+        self.gate.check()?;
+        let monitor = self
+            .debugger
+            .as_ref()
+            .and_then(|debugger| debugger.obs.audio.as_deref());
+        Ok(lynx_audio::snapshot(&self.system, monitor))
+    }
+
+    /// Read all Mikey panel values and retained history at the current cut.
+    ///
+    /// # Errors
+    /// Requires an attached debugger outside integrity claims.
+    pub fn lynx_mikey_panels(&self) -> Result<LynxMikeyView, DebugError> {
+        self.allow_mutation()?;
+        let debugger = self.debugger.as_ref().ok_or(DebugError::Refused)?;
+        let history = debugger
+            .obs
+            .collectors()
+            .contains(LynxCollectorFlags::MIKEY_PANELS)
+            .then(|| debugger.obs.mikey.history());
+        Ok(lynx_mikey::snapshot(&self.system, history))
     }
 
     /// Side-effect-free 65SC02 CPU debug snapshot.
@@ -211,6 +313,119 @@ impl LynxSession {
     #[must_use]
     pub fn lynx_cart_debug(&self) -> LynxCartDebugView {
         self.system.lynx_cart_debug()
+    }
+
+    /// Capture a side-effect-free `160 × 102` 4-bpp buffer snapshot (`#419`).
+    ///
+    /// Strictly `&self` and gated on `IntegrityGate` (refused under any
+    /// integrity claim, ADR-0027 §11.3).
+    ///
+    /// # Errors
+    /// Returns [`DebugError::Refused`] while an integrity claim is active.
+    pub fn lynx_buffer_view(
+        &self,
+        mode: LynxBufferFollowMode,
+    ) -> Result<LynxBufferView, DebugError> {
+        self.allow_mutation()?;
+        let tracker = self
+            .debugger
+            .as_ref()
+            .and_then(|debugger| debugger.obs.buffer_tracker());
+        Ok(crate::debug::lynx_buffers::snapshot(
+            &self.system,
+            mode,
+            tracker,
+        ))
+    }
+
+    /// True when opt-in frame-by-frame double-buffer flip tracking is active.
+    #[must_use]
+    pub fn lynx_buffer_flip_tracking(&self) -> bool {
+        self.debugger
+            .as_ref()
+            .is_some_and(|debugger| debugger.obs.buffer_tracking_enabled())
+    }
+
+    /// Enable or disable opt-in frame-by-frame double-buffer flip tracking
+    /// (`DISPADR`, `VIDBAS`, `COLLBAS`) inside [`crate::LynxSharedObserver`].
+    ///
+    /// # Errors
+    /// Refuses enabling tracking under any integrity claim, active movie, or speculative lane.
+    pub fn set_lynx_buffer_flip_tracking(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.allow_mutation()?;
+        if !enabled {
+            if let Some(debugger) = &mut self.debugger {
+                debugger.obs.set_buffer_tracking(false, None);
+            }
+            return Ok(());
+        }
+        if self.movie.is_some() || self.speculative {
+            return Err(DebugError::Refused);
+        }
+        let initial = crate::debug::lynx_buffers::read_addresses(&self.system);
+        self.set_informed_overlays(true)?;
+        let debugger = self.ensure_debugger()?;
+        debugger.obs.set_buffer_tracking(true, Some(initial));
+        Ok(())
+    }
+
+    /// Open the Atari Lynx buffer viewer, leaving any active integrity claim
+    /// (`Hardcore`, `Ranked`, `Verify`) cleanly and recording informed
+    /// presentation (ADR-0027 §11.3).
+    ///
+    /// # Errors
+    /// Refuses an active movie recording or speculative lane.
+    pub fn open_lynx_buffer_viewer_leaving_claim(
+        &mut self,
+        enable_flip_tracking: bool,
+    ) -> Result<(), DebugError> {
+        if self.movie.is_some() || self.speculative {
+            return Err(DebugError::Refused);
+        }
+        self.leave_integrity_claim();
+        self.set_informed_overlays(true)?;
+        let initial =
+            enable_flip_tracking.then(|| crate::debug::lynx_buffers::read_addresses(&self.system));
+        let debugger = self.ensure_debugger()?;
+        if let Some(initial) = initial {
+            debugger.obs.set_buffer_tracking(true, Some(initial));
+        }
+        Ok(())
+    }
+
+    /// Owned snapshot of the bounded frame-by-frame buffer flip history.
+    ///
+    /// # Errors
+    /// Returns [`DebugError::Refused`] under an integrity claim or
+    /// [`DebugError::Unavailable`] when flip tracking is disabled.
+    pub fn lynx_buffer_flips(&self) -> Result<LynxBufferFlipLog, DebugError> {
+        self.allow_mutation()?;
+        self.debugger
+            .as_ref()
+            .and_then(|debugger| debugger.obs.buffer_flip_log())
+            .ok_or(DebugError::Unavailable)
+    }
+
+    /// Clear retained buffer-flip events and bump the discontinuity epoch
+    /// without disabling tracking.
+    ///
+    /// # Errors
+    /// Returns [`DebugError::Refused`] under an integrity claim or
+    /// [`DebugError::Unavailable`] when flip tracking is disabled.
+    pub fn clear_lynx_buffer_flips(&mut self) -> Result<(), DebugError> {
+        self.allow_mutation()?;
+        let Some(debugger) = &mut self.debugger else {
+            return Err(DebugError::Unavailable);
+        };
+        if !debugger.obs.clear_buffer_flips() {
+            return Err(DebugError::Unavailable);
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn enter_claim_for_test(&mut self, claim: crate::IntegrityClaim) {
+        self.gate.enter(claim);
     }
 
     fn cpu_registers(&self) -> Vec<Register> {
@@ -354,6 +569,77 @@ impl LynxSession {
         ]
     }
 
+    /// Install a Lynx 65SC02/bus breakpoint or watchpoint with optional
+    /// `top-probe` conditional expression, `every`, `once`, or `Mark` action.
+    ///
+    /// # Errors
+    /// Refuses active integrity claims, movie recording, speculative lanes,
+    /// invalid address/space targets, or malformed condition syntax.
+    pub fn set_lynx_cpu_rule(&mut self, rule: LynxCpuRule) -> Result<RuleId, DebugError> {
+        self.allow_mutation()?;
+        let (host_rule, entry) = LynxCpuDebugger::compile_cpu_rule(rule)?;
+        let id = self.allocate_rule_id()?;
+        let debugger = self.ensure_debugger()?;
+        debugger.obs.insert_rule(id, host_rule);
+        debugger.obs.cpu.insert_rule(id, entry);
+        Ok(id)
+    }
+
+    /// Arm a step that runs until Suzy completes its active sprite list and
+    /// returns bus control to the 65SC02 (exact first post-Suzy instruction).
+    ///
+    /// # Errors
+    /// Refuses active integrity claims, movie recording, speculative lanes, or
+    /// exhausted rule IDs.
+    pub fn step_until_suzy_done(&mut self) -> Result<RuleId, DebugError> {
+        self.allow_mutation()?;
+        let id = self.allocate_rule_id()?;
+        let start_edge = self.cut().edge;
+        let debugger = self.ensure_debugger()?;
+        debugger.obs.set_step(Some(ArmedStep {
+            id,
+            unit: StepUnit::Instruction { master: api::CPU },
+            goal: StepGoal::SuzyDone,
+            start_edge,
+        }));
+        debugger.obs.cpu.arm_step_limit(true);
+        Ok(id)
+    }
+
+    /// Arm a step that runs until Mikey Timer `timer` (`0..=7`) triggers an IRQ
+    /// and the 65SC02 enters the IRQ handler at `*($FFFE..=$FFFF)`.
+    ///
+    /// # Errors
+    /// Refuses active integrity claims, movie recording, speculative lanes,
+    /// `timer > 7`, or exhausted rule IDs.
+    pub fn step_until_timer_irq(&mut self, timer: u8) -> Result<RuleId, DebugError> {
+        self.allow_mutation()?;
+        if timer > 7 {
+            return Err(DebugError::InvalidTarget);
+        }
+        let id = self.allocate_rule_id()?;
+        let start_edge = self.cut().edge;
+        let debugger = self.ensure_debugger()?;
+        debugger.obs.set_step(Some(ArmedStep {
+            id,
+            unit: StepUnit::Instruction { master: api::CPU },
+            goal: StepGoal::TimerIrq { timer },
+            start_edge,
+        }));
+        debugger.obs.cpu.arm_step_limit(true);
+        Ok(id)
+    }
+
+    /// Evaluate a side-effect-free `top-probe` expression against live 65SC02,
+    /// Mikey, Suzy, and frame variables.
+    ///
+    /// # Errors
+    /// Refuses active integrity claims and propagates syntax or evaluation errors.
+    pub fn evaluate_lynx_expression(&self, text: &str) -> Result<i64, DebugError> {
+        self.allow_mutation()?;
+        lynx_cpu::evaluate_expression(&self.system, text)
+    }
+
     /// # Errors
     /// Refuses claims and writes while a movie is recording.
     pub fn debug_write_dram(&mut self, address: u16, value: u8) -> Result<(), DebugError> {
@@ -362,8 +648,10 @@ impl LynxSession {
             return Err(DebugError::Refused);
         }
         self.system.lynx_write_dram(address, value);
+        let cut = self.cut();
         if let Some(debugger) = &mut self.debugger {
             debugger.invalidate_history();
+            debugger.obs.scb_external_write(address, value, cut);
         }
         self.gate.record_outside_write();
         Ok(())
@@ -372,32 +660,55 @@ impl LynxSession {
     pub(super) fn finish_field_stops(&mut self, index: u64, cut: Time) -> Option<StopReason> {
         let field_pause = self.pause.take_field_pause();
         let mut stops = Vec::new();
+        let buffer_addresses = self
+            .debugger
+            .as_ref()
+            .is_some_and(|debugger| debugger.obs.buffer_tracking_enabled())
+            .then(|| crate::debug::lynx_buffers::read_addresses(&self.system));
         if let Some(debugger) = &mut self.debugger {
+            if let Some(addresses) = buffer_addresses {
+                debugger.obs.record_buffer_frame(cut, addresses);
+            }
             for (&id, rule) in debugger.obs.rules() {
                 if rule.selector == (RuleSelector::Field { index }) {
                     stops.push(field_stop(id, cut));
                 }
             }
-            if let Some(step) = debugger.obs.step()
-                && step.goal == StepGoal::Field
-            {
-                stops.push(DebugStop {
-                    source: api::MIKEY,
-                    at: cut,
-                    occurrence: 0,
-                    rule_id: step.id,
-                    pending: false,
-                    detail: StopDetail::Step(StepUnit::Field),
-                    location: None,
-                    activity: None,
-                });
-                debugger.obs.clear_step();
+            if let Some(step) = debugger.obs.step() {
+                if step.goal == StepGoal::Field {
+                    stops.push(DebugStop {
+                        source: api::MIKEY,
+                        at: cut,
+                        occurrence: 0,
+                        rule_id: step.id,
+                        pending: false,
+                        detail: StopDetail::Step(StepUnit::Field),
+                        location: None,
+                        activity: None,
+                    });
+                    debugger.obs.clear_step();
+                } else if debugger.obs.cpu.tick_step_limit() {
+                    stops.push(DebugStop {
+                        source: api::CPU,
+                        at: cut,
+                        occurrence: 0,
+                        rule_id: step.id,
+                        pending: false,
+                        detail: StopDetail::StepLimit {
+                            unit: step.unit,
+                            fields: STEP_FIELDS,
+                        },
+                        location: Some(lynx_cpu::cpu_location(&self.system)),
+                        activity: None,
+                    });
+                    debugger.obs.clear_step();
+                }
             }
             if !stops.is_empty() || field_pause {
                 stops.sort_unstable_by_key(|stop| stop.rule_id);
                 let mut reason = stopped(cut, cut);
                 reason.stops = stops;
-                reason.step_pending = debugger.obs.step().is_some();
+                reason.step_pending = debugger.obs.step_pending();
                 reason.field_finalized = true;
                 return Some(reason);
             }
@@ -423,66 +734,20 @@ fn field_stop(rule_id: RuleId, cut: Time) -> DebugStop {
     }
 }
 
-fn validate_rule(rule: &Rule) -> Result<(), DebugError> {
-    if !matches!(rule.source, api::CPU | api::SUZY | api::MIKEY) {
-        return Err(DebugError::InvalidTarget);
-    }
-    match &rule.selector {
-        RuleSelector::Instruction { pc } => {
-            if rule.source != api::CPU || *pc > 0xffff {
-                return Err(DebugError::InvalidTarget);
-            }
-        }
-        RuleSelector::Conditional { trigger, options } => {
-            if rule.source != api::CPU || options.condition.is_some() {
-                return Err(DebugError::Unsupported);
-            }
-            match trigger {
-                RuleTrigger::Pc(pc) if *pc <= 0xffff => {}
-                _ => return Err(DebugError::InvalidTarget),
-            }
-        }
-        RuleSelector::Access {
-            space,
-            addresses,
-            kind,
-            lanes,
-            value,
-            status,
-            ..
-        } => {
-            if addresses.is_empty()
-                || *addresses.end() > 0xffff
-                || status.is_some()
-                || value.is_some_and(|v| v > 0xff)
-            {
-                return Err(DebugError::InvalidTarget);
-            }
-            match space {
-                AccessSpace::Architectural(
-                    api::BUS | api::DRAM | api::MIKEY_REGS | api::SUZY_REGS,
-                ) => {}
-                _ => return Err(DebugError::Unsupported),
-            }
-            if *kind == AccessKind::Execute {
-                if rule.source != api::CPU || *lanes != 0 || value.is_some() {
-                    return Err(DebugError::InvalidTarget);
-                }
-            } else if *lanes > 1 {
-                return Err(DebugError::InvalidTarget);
-            }
-        }
-        RuleSelector::Field { .. } => {
-            if rule.source != api::MIKEY {
-                return Err(DebugError::InvalidTarget);
-            }
-        }
-        RuleSelector::SourceLine { .. } => return Err(DebugError::Unsupported),
-    }
-    Ok(())
-}
-
 impl Probe for LynxSession {
+    fn evaluate_address(&self, space: AddressSpace, text: &str) -> Result<u64, DebugError> {
+        self.allow_mutation()?;
+        lynx_cpu::evaluate_address(&self.system, space, text)
+    }
+
+    fn evaluate_expression(&self, master: SourceId, text: &str) -> Result<i64, DebugError> {
+        self.allow_mutation()?;
+        if !matches!(master, api::CPU | api::SUZY | api::MIKEY) {
+            return Err(DebugError::InvalidTarget);
+        }
+        lynx_cpu::evaluate_expression(&self.system, text)
+    }
+
     fn beam(&self) -> Option<BeamPosition> {
         let lcd = self.system.lynx_lcd();
         let map = self.system.lynx_map_debug();
@@ -527,21 +792,7 @@ impl Probe for LynxSession {
         if master != api::CPU {
             return Err(DebugError::InvalidTarget);
         }
-        let pc = self.system.lynx_registers().pc;
-        let opcode = self.system.lynx_peek(pc);
-        let len = usize::from(instruction_len_65sc02(opcode, self.lynx_ii()));
-        let mut bytes = Vec::with_capacity(len);
-        let mut addr = pc;
-        for _ in 0..len {
-            bytes.push(self.system.lynx_peek(addr));
-            addr = addr.wrapping_add(1);
-        }
-        Ok(Location {
-            pc: u32::from(pc),
-            bytes,
-            complete: true,
-            label: None,
-        })
+        Ok(lynx_cpu::cpu_location(&self.system))
     }
 
     fn listing(
@@ -588,23 +839,31 @@ impl Probe for LynxSession {
         self.debugger_armed()
     }
 
+    fn rule_status(&self, id: RuleId) -> Option<RuleStatus> {
+        self.debugger
+            .as_ref()
+            .and_then(|debugger| debugger.obs.cpu.rule_status(id))
+    }
+
+    fn rule_hits(&self) -> Vec<RuleHit> {
+        self.debugger
+            .as_ref()
+            .map_or_else(Vec::new, |debugger| debugger.obs.cpu.rule_hits())
+    }
+
     fn rules(&self) -> Vec<(RuleId, Rule)> {
-        self.debugger.as_ref().map_or_else(Vec::new, |debugger| {
-            debugger
-                .obs
-                .rules()
-                .iter()
-                .map(|(&id, rule)| (id, rule.clone()))
-                .collect()
-        })
+        self.debugger
+            .as_ref()
+            .map_or_else(Vec::new, |debugger| debugger.obs.cpu.rules())
     }
 
     fn set_rule(&mut self, rule: Rule) -> Result<RuleId, DebugError> {
         self.allow_mutation()?;
-        validate_rule(&rule)?;
+        let entry = LynxCpuDebugger::compile_host_rule(&rule)?;
         let id = self.allocate_rule_id()?;
         let debugger = self.ensure_debugger()?;
         debugger.obs.insert_rule(id, rule);
+        debugger.obs.cpu.insert_rule(id, entry);
         Ok(id)
     }
 
@@ -613,16 +872,17 @@ impl Probe for LynxSession {
         if !self
             .debugger
             .as_ref()
-            .is_some_and(|debugger| debugger.obs.rules().contains_key(&id))
+            .is_some_and(|debugger| debugger.obs.cpu.contains_rule(id))
         {
             return Err(DebugError::UnknownRule);
         }
-        validate_rule(&rule)?;
+        let entry = LynxCpuDebugger::compile_host_rule(&rule)?;
         let next_id = self.allocate_rule_id()?;
         let debugger = self.ensure_debugger()?;
         let _ = debugger.obs.remove_rule(id);
         debugger.invalidate_rule(id);
         debugger.obs.insert_rule(next_id, rule);
+        debugger.obs.cpu.insert_rule(next_id, entry);
         Ok(next_id)
     }
 
@@ -641,41 +901,44 @@ impl Probe for LynxSession {
     fn step(&mut self, unit: StepUnit) -> Result<RuleId, DebugError> {
         self.allow_mutation()?;
         let regs = self.system.lynx_registers();
-        let goal = match unit {
+        let (goal, bounded) = match unit {
             StepUnit::Instruction { master } => {
                 if master != api::CPU {
                     return Err(DebugError::InvalidTarget);
                 }
-                StepGoal::Instruction
+                (StepGoal::Instruction, false)
             }
             StepUnit::Over { master } => {
                 if master != api::CPU {
                     return Err(DebugError::InvalidTarget);
                 }
                 if self.system.lynx_peek(regs.pc) == 0x20 {
-                    StepGoal::Over {
-                        return_pc: regs.pc.wrapping_add(3),
-                        caller_sp: regs.s,
-                    }
+                    (
+                        StepGoal::Over {
+                            return_pc: regs.pc.wrapping_add(3),
+                            caller_sp: regs.s,
+                        },
+                        true,
+                    )
                 } else {
-                    StepGoal::Instruction
+                    (StepGoal::Instruction, false)
                 }
             }
             StepUnit::Out { master } => {
                 if master != api::CPU {
                     return Err(DebugError::InvalidTarget);
                 }
-                StepGoal::Out { caller_sp: regs.s }
+                (StepGoal::Out { caller_sp: regs.s }, true)
             }
             StepUnit::RunTo { master, pc } => {
                 if master != api::CPU {
                     return Err(DebugError::InvalidTarget);
                 }
                 let target = u16::try_from(pc).map_err(|_| DebugError::InvalidTarget)?;
-                StepGoal::RunTo { pc: target }
+                (StepGoal::RunTo { pc: target }, true)
             }
-            StepUnit::Line => StepGoal::Line,
-            StepUnit::Field => StepGoal::Field,
+            StepUnit::Line => (StepGoal::Line, true),
+            StepUnit::Field => (StepGoal::Field, false),
             StepUnit::Beam(_) | StepUnit::Source { .. } => return Err(DebugError::Unsupported),
         };
         let id = self.allocate_rule_id()?;
@@ -687,6 +950,7 @@ impl Probe for LynxSession {
             goal,
             start_edge,
         }));
+        debugger.obs.cpu.arm_step_limit(bounded);
         Ok(id)
     }
 
@@ -777,8 +1041,15 @@ impl Probe for LynxSession {
         }
     }
 
-    fn last_writer(&self, _storage: AddressSpace, _offset: u64) -> Result<LastWriter, DebugError> {
-        Err(DebugError::Unsupported)
+    fn last_writer(&self, storage: AddressSpace, offset: u64) -> Result<LastWriter, DebugError> {
+        if storage != api::DRAM {
+            return Err(DebugError::Unsupported);
+        }
+        let address = u16::try_from(offset).map_err(|_| DebugError::InvalidTarget)?;
+        self.debugger
+            .as_ref()
+            .and_then(|debugger| debugger.obs.scb_last_writer(address))
+            .ok_or(DebugError::Unsupported)
     }
 
     fn write(
@@ -837,9 +1108,13 @@ impl Probe for LynxSession {
         }
         let mut addr = u16::try_from(address).map_err(|_| DebugError::InvalidTarget)?;
         let mut changed = false;
+        let cut = self.cut();
         for &byte in bytes {
             if self.system.lynx_peek_dram(addr) != byte {
                 self.system.lynx_write_dram(addr, byte);
+                if let Some(debugger) = &mut self.debugger {
+                    debugger.obs.scb_external_write(addr, byte, cut);
+                }
                 changed = true;
             }
             addr = addr.wrapping_add(1);
@@ -896,6 +1171,58 @@ impl Probe for LynxSession {
         debugger.obs.clear_trace_log();
         Ok(())
     }
+
+    fn lynx_audio_supported(&self) -> bool {
+        true
+    }
+
+    fn lynx_audio_view(&self) -> Result<LynxAudioView, DebugError> {
+        self.lynx_audio_panel()
+    }
+
+    fn set_lynx_audio_panel(&mut self, enabled: bool) -> Result<(), DebugError> {
+        if enabled {
+            return self.open_lynx_audio_panel();
+        }
+        let mut flags = self.lynx_collectors();
+        flags.remove(LynxCollectorFlags::AUDIO_PANEL);
+        self.set_lynx_collectors(flags)
+    }
+
+    fn set_lynx_audio_mix(&mut self, mix: LynxAudioMix) -> Result<(), DebugError> {
+        self.gate.check()?;
+        let monitor = self
+            .debugger
+            .as_mut()
+            .and_then(|debugger| debugger.obs.audio.as_mut())
+            .ok_or(DebugError::Refused)?;
+        monitor.mix = mix;
+        Ok(())
+    }
+
+    fn lynx_buffers_supported(&self) -> bool {
+        true
+    }
+
+    fn lynx_buffer_view(&self, mode: LynxBufferFollowMode) -> Result<LynxBufferView, DebugError> {
+        Self::lynx_buffer_view(self, mode)
+    }
+
+    fn lynx_buffer_flip_tracking(&self) -> Option<bool> {
+        Some(Self::lynx_buffer_flip_tracking(self))
+    }
+
+    fn set_lynx_buffer_flip_tracking(&mut self, enabled: bool) -> Result<(), DebugError> {
+        Self::set_lynx_buffer_flip_tracking(self, enabled)
+    }
+
+    fn lynx_buffer_flips(&self) -> Result<LynxBufferFlipLog, DebugError> {
+        Self::lynx_buffer_flips(self)
+    }
+
+    fn clear_lynx_buffer_flips(&mut self) -> Result<(), DebugError> {
+        Self::clear_lynx_buffer_flips(self)
+    }
 }
 
 pub(super) fn run(
@@ -906,54 +1233,376 @@ pub(super) fn run(
     writer: &mut FieldWriter<'_>,
     pcm: &mut Pcm,
 ) -> Option<StopReason> {
+    inspect.obs.prepare_scb(system.cut());
+    if let Some(audio) = &mut inspect.obs.audio {
+        audio.prepare(system.cut().edge, system.lynx_pcm_index());
+    }
     let endpoint = states
         .endpoint
         .as_mut()
         .expect("attached Lynx debugger has an endpoint slot");
-    match system.run_lynx_stoppable_with_av(
-        inspect,
-        target,
-        &mut states.recovery,
-        endpoint,
-        writer,
-        pcm,
-    ) {
-        top_core::RunOutcome::Reached(cut) if cut == target => {
-            inspect.obs.commit_pending();
-            None
-        }
-        top_core::RunOutcome::Stopped { cut, stops } => {
-            inspect.obs.commit_pending();
-            if stops
-                .iter()
-                .any(|stop| matches!(stop.reason, StopDetail::Step(_)))
-            {
-                inspect.obs.clear_step();
+    let observe_mikey = inspect
+        .obs
+        .collectors()
+        .contains(LynxCollectorFlags::MIKEY_PANELS);
+    loop {
+        let line_goal = inspect.obs.step().and_then(|step| {
+            (step.goal == StepGoal::Line)
+                .then(|| lynx_cpu::predict_next_line_edge(system).map(|edge| (step, edge)))
+                .flatten()
+        });
+        let run_target = match line_goal {
+            Some((_, line_cut)) if line_cut.edge <= target.edge => line_cut,
+            _ => target,
+        };
+        match system.run_lynx_stoppable_with_mikey(
+            inspect,
+            run_target,
+            &mut states.recovery,
+            endpoint,
+            writer,
+            pcm,
+            observe_mikey,
+        ) {
+            top_core::RunOutcome::Reached(cut) => {
+                inspect.obs.commit_pending(cut);
+                if let Some((step, line_cut)) = line_goal
+                    && cut == line_cut
+                    && cut.edge > step.start_edge
+                {
+                    inspect.obs.clear_step();
+                    let mut reason = stopped(cut, target);
+                    reason.step_pending = false;
+                    reason.stops.push(lynx_cpu::line_stop(step.id, cut, system));
+                    return Some(reason);
+                }
+                if cut == target {
+                    return None;
+                }
             }
-            inspect.resume.replace(&stops);
-            let mut reason = stopped(cut, target);
-            reason.step_pending = inspect.obs.step().is_some();
-            reason.stops = stops
-                .into_iter()
-                .map(|request| DebugStop {
-                    source: match request.source {
-                        top_core::SourceId::Master(id) => SourceId(u32::from(id)),
-                        _ => api::MIKEY,
-                    },
-                    at: request.at,
-                    occurrence: request.occurrence,
-                    rule_id: request.rule_id,
-                    pending: request.pending,
-                    detail: request.reason,
-                    location: None,
-                    activity: None,
-                })
-                .collect();
-            Some(reason)
+            top_core::RunOutcome::Stopped { cut, stops } => {
+                inspect.obs.commit_pending(cut);
+                inspect.resume.replace(&stops);
+                let mut outcome = lynx_cpu::project_stops(system, &mut inspect.obs, stops, cut);
+                for disabled_id in outcome.disable_rules {
+                    inspect.invalidate_rule(disabled_id);
+                }
+                if let Some((step, line_cut)) = line_goal
+                    && cut == line_cut
+                    && cut.edge > step.start_edge
+                    && inspect.obs.step().is_some_and(|s| s.id == step.id)
+                {
+                    inspect.obs.clear_step();
+                    outcome
+                        .stops
+                        .push(lynx_cpu::line_stop(step.id, cut, system));
+                }
+                if !outcome.stops.is_empty() {
+                    outcome.stops.sort_unstable_by_key(|stop| stop.rule_id);
+                    let mut reason = stopped(cut, target);
+                    reason.step_pending = inspect.obs.step_pending();
+                    reason.stops = outcome.stops;
+                    return Some(reason);
+                }
+                if cut == target {
+                    return None;
+                }
+            }
+            _ => {
+                inspect.obs.discard_pending();
+                return Some(stopped(system.cut(), target));
+            }
         }
-        _ => {
-            inspect.obs.discard_pending();
-            Some(stopped(system.cut(), target))
+    }
+}
+
+#[cfg(test)]
+mod mikey_tests {
+    use core::num::NonZeroU64;
+
+    use top_core::{
+        cartridge::lynx::{ResolveOptions, resolve},
+        lynx::LynxConfig,
+    };
+    use top_host_api::{LynxPaletteChange, StateContext};
+    use top_state::Get;
+
+    use super::*;
+    use crate::{IntegrityClaim, lynx::LynxInitialSaves};
+
+    const PALETTE: u16 = 0xfda3;
+    const MARKER: u16 = 0x0081;
+    // Five seven-byte field headers, four bytes, and one u32 per timer.
+    const TIMER_LEN: usize = 5 * 7 + 4 + 4;
+
+    fn fixture() -> LynxSession {
+        let code = [
+            0x78, // Keep the CPU on the fixture while Mikey asserts UART IRQ.
+            0xa9, 0x10, 0x8d, 0x9c, 0xfd, // Turbo UART.
+            0xa9, 0xc4, 0x8d, 0x8c, 0xfd, // RX and TX IRQ enables, TXOPEN.
+            0xa9, 0xa5, 0x8d, 0x8d, 0xfd, // Queue a byte via local loopback.
+            0xa9, 0x0a, 0x8d, 0x8a, 0xfd, // CAD and REST outputs.
+            0x8d, 0x8b, 0xfd, // Both output latches high.
+            0xad, 0x0a, 0xfd, 0xc9, 0x50, 0xd0, 0xf9, // Wait for a visible line.
+            0xad, 0x02, 0xfd, 0xc9, 0x31, 0xb0, 0xf9, // Wait until mid-line.
+            0xa9, 0x5a, 0x8d, 0x8d, 0xfd, // Start a second TX byte.
+            0xea, 0xea, 0xea, // Allow the shifters to start before the palette write.
+            0xa9, 0xc7, 0x8d, 0xa3, 0xfd, // Green nibble changes from 0 to 7.
+            0xa9, 0xd7, 0x8d, 0xa3, 0xfd, // Same effective color.
+            0xa9, 0x02, 0x8d, 0x1a, 0xfd, // TIM6CNT = 2.
+            0x8d, 0x1b, 0xfd, // Clock Timer 6 once through CTLB.
+            0x85, 0x81, // Stop before this marker to inspect the retained writes.
+            0x80, 0xfe,
+        ];
+        let len = u16::try_from(10 + code.len()).unwrap().to_be_bytes();
+        let mut bll = vec![0x80, 8, 2, 0, len[0], len[1], b'B', b'S', b'9', b'3'];
+        bll.extend_from_slice(&code);
+        let cart = resolve(&bll, ResolveOptions::default()).unwrap();
+        LynxSession::boot(
+            &cart,
+            LynxConfig::default(),
+            None,
+            LynxInitialSaves::default(),
+            None,
+            NonZeroU64::MIN,
+        )
+        .unwrap()
+    }
+
+    fn chunk<'a>(file: &'a [u8], tag: &[u8; 4]) -> &'a [u8] {
+        // Skip the 9-byte session prefix and the 22-byte TOPS envelope.
+        let mut rest = &file[31..];
+        loop {
+            let frame = Get::get::<23>(&mut rest).unwrap();
+            let version = u16::from_be_bytes(frame[9..11].try_into().unwrap());
+            let len = u32::from_be_bytes(frame[19..23].try_into().unwrap()) as usize;
+            if &frame[..4] == tag {
+                assert_eq!(version, 1);
+                return &rest[..len];
+            }
+            rest = &rest[len + 8..];
         }
+    }
+
+    fn scalar(fields: &[u8], id: u16) -> &[u8] {
+        let mut rest = fields;
+        loop {
+            let header = Get::get::<7>(&mut rest).unwrap();
+            let len = u32::from_be_bytes(header[3..7].try_into().unwrap()) as usize;
+            if u16::from_be_bytes([header[0], header[1]]) == id {
+                return &rest[..len];
+            }
+            rest = &rest[len..];
+        }
+    }
+
+    #[allow(clippy::too_many_lines)] // Compare each exposed raw field against its persisted bytes.
+    fn assert_chunks(file: &[u8], panel: &LynxMikeyView) {
+        let miky = chunk(file, b"MIKY");
+        let timers = scalar(miky, 1);
+        assert_eq!(timers.len(), panel.timers.len() * TIMER_LEN);
+        for (row, fields) in panel.timers.iter().zip(timers.chunks_exact(TIMER_LEN)) {
+            assert_eq!(scalar(fields, 1), [row.bkup]);
+            assert_eq!(scalar(fields, 2), [row.ctla]);
+            assert_eq!(scalar(fields, 3), [row.cnt]);
+            assert_eq!(scalar(fields, 4), [row.ctlb]);
+            assert_eq!(scalar(fields, 5), row.queued_links.to_be_bytes());
+        }
+        assert_eq!(scalar(miky, 2), panel.prescaler_phase.to_be_bytes());
+        assert_eq!(scalar(miky, 3), [panel.interrupts.intrst]);
+        assert_eq!(scalar(miky, 3), [panel.interrupts.intset]);
+        assert_eq!(scalar(miky, 4), [panel.interrupts.timer_mask]);
+        assert_eq!(scalar(miky, 5), [panel.gpio.iodir]);
+        assert_eq!(scalar(miky, 6), [panel.gpio.iodat]);
+
+        let lxlc = chunk(file, b"LXLC");
+        let lcd = panel.lcd;
+        for (id, value) in [
+            (1, lcd.dispctl),
+            (2, lcd.pbkup),
+            (12, u8::from(lcd.visible)),
+            (13, lcd.line),
+            (14, lcd.visible_lines),
+            (16, lcd.burst_group),
+            (17, lcd.pixel),
+            (18, u8::from(lcd.rest)),
+            (20, u8::from(lcd.blanked)),
+        ] {
+            assert_eq!(scalar(lxlc, id), [value]);
+        }
+        for (id, value) in [
+            (3, lcd.dispadr),
+            (4, lcd.latched_dispadr),
+            (5, lcd.dma_address),
+        ] {
+            assert_eq!(scalar(lxlc, id), value.to_be_bytes());
+        }
+        assert_eq!(scalar(lxlc, 11), lcd.line_ticks_elapsed.to_be_bytes());
+        for (i, color) in panel.palette.iter().enumerate() {
+            assert_eq!(
+                color.gbr,
+                u16::from_be_bytes([scalar(lxlc, 6)[i], scalar(lxlc, 7)[i]])
+            );
+        }
+
+        let lxua = chunk(file, b"LXUA");
+        let uart = panel.uart;
+        for (id, value) in [
+            (1, uart.control),
+            (2, u8::from(uart.turbo)),
+            (3, uart.divider),
+            (6, uart.tx_ready_delay),
+            (8, u8::from(uart.staged_tx_high)),
+            (9, uart.rx_next),
+            (12, uart.rx_len),
+            (15, u8::from(uart.overrun)),
+        ] {
+            assert_eq!(scalar(lxua, id), [value]);
+        }
+        assert_eq!(scalar(lxua, 4)[0], u8::from(uart.tx_busy));
+        assert_eq!(
+            scalar(lxua, 5),
+            [u8::from(uart.tx_hold.is_some()), uart.tx_hold.unwrap_or(0)]
+        );
+        let head = scalar(lxua, 13);
+        assert_eq!(scalar(head, 1), [uart.serdat]);
+        assert_eq!(scalar(head, 2), [uart.rx_head_flags]);
+        assert_eq!(scalar(head, 3), uart.rx_head_echo_hold.to_be_bytes());
+        let hold = scalar(lxua, 14);
+        assert_eq!(scalar(hold, 1), [uart.rx_hold_data]);
+        assert_eq!(scalar(hold, 2), [uart.rx_hold_flags]);
+    }
+
+    #[test]
+    fn lynx_mikey_panels_match_chunks_and_observe_palette_without_mutation() {
+        let mut plain = fixture();
+        let mut observed = fixture();
+        observed.open_lynx_mikey_panels().unwrap();
+        observed.attach_debugger(PALETTE).unwrap();
+
+        // Advance the reference through the same complete fields before the stop.
+        let stop = (0..3)
+            .find_map(|_| match observed.run_interval() {
+                Ok(_) => {
+                    plain.run_interval().unwrap();
+                    None
+                }
+                Err(stop) => Some(stop),
+            })
+            .expect("fixture reached its timed palette write");
+        assert!(!stop.stops.is_empty());
+
+        let before_state = observed.save_bytes(StateContext::File).unwrap();
+        let before_hash = observed.state_hash().unwrap();
+        let before = observed.lynx_mikey_panels().unwrap();
+        assert_chunks(&before_state, &before);
+        assert!(before.lcd.visible && before.lcd.line > 0);
+        assert!((1..160).contains(&before.lcd.pixel));
+        assert!(before.uart.tx_busy && before.uart.rx_next > 0);
+        assert_eq!(before.uart.serdat, 0xa5);
+        assert_eq!(before.uart.rx_len, 1);
+        assert!(before.history.as_ref().unwrap().palette_changes.is_empty());
+        assert_eq!(observed.lynx_mikey_panels().unwrap(), before);
+        assert_eq!(observed.state_hash().unwrap(), before_hash);
+        assert_eq!(
+            observed.save_bytes(StateContext::File).unwrap(),
+            before_state
+        );
+
+        // Default BLL timing is 159 * 16 ticks per line. Phase 2 executes
+        // before this Phase 7 palette write, including a same-tick pixel.
+        let next_pixel_due = (159 * 16 - 1920) + u32::from(before.lcd.pixel) * 12;
+        let expected = LynxPaletteChange {
+            tick: before.cut.edge,
+            line: before.lcd.line,
+            pixel: before.lcd.pixel + u8::from(before.lcd.line_ticks_elapsed >= next_pixel_due),
+            index: 3,
+            old_gbr: 0,
+            new_gbr: 0x700,
+        };
+        let mut checkpoint = observed.checkpoint().unwrap();
+        observed.attach_debugger(MARKER).unwrap();
+        let stop = observed.run_interval().unwrap_err();
+        assert!(stop.cut.edge > expected.tick);
+        let after = observed.lynx_mikey_panels().unwrap();
+        assert_chunks(&observed.save_bytes(StateContext::File).unwrap(), &after);
+        let history = after.history.unwrap();
+        assert_eq!(history.palette_changes, [expected]);
+        assert_eq!(after.palette[3].rgb888, [0, 119, 0]);
+        assert!(!history.timer_ticks.is_empty());
+        assert!(
+            history
+                .timer_ticks
+                .iter()
+                .all(|sample| sample.tick < after.cut.edge)
+        );
+        assert!(
+            history
+                .timer_ticks
+                .iter()
+                .any(|sample| sample.borrowed & 1 != 0)
+        );
+
+        assert_eq!(after.timers[6].cnt, 1);
+        assert!(
+            history.timer_ticks.iter().any(|sample| {
+                sample.software && sample.clocked == 1 << 6 && sample.borrowed == 0
+            })
+        );
+
+        observed.restore_checkpoint(&mut checkpoint).unwrap();
+        assert!(
+            observed
+                .lynx_mikey_panels()
+                .unwrap()
+                .history
+                .unwrap()
+                .palette_changes
+                .is_empty()
+        );
+        observed.attach_debugger(MARKER).unwrap();
+        let _ = observed.run_interval().unwrap_err();
+        assert_eq!(
+            observed
+                .lynx_mikey_panels()
+                .unwrap()
+                .history
+                .unwrap()
+                .palette_changes,
+            [expected]
+        );
+
+        observed.detach_debugger();
+        observed.open_lynx_mikey_panels().unwrap();
+        plain.run_interval().unwrap();
+        observed.run_interval().unwrap();
+        assert_eq!(observed.cut(), plain.cut());
+        assert!(observed.digests().is_some());
+        assert_eq!(observed.digests(), plain.digests());
+        assert_eq!(observed.state_hash().unwrap(), plain.state_hash().unwrap());
+    }
+
+    #[test]
+    fn lynx_open_mikey_panels_leaves_claim_and_preserves_other_collectors() {
+        let mut session = fixture();
+        session.gate.enter(IntegrityClaim::Hardcore);
+        assert_eq!(session.lynx_mikey_panels(), Err(DebugError::Refused));
+        assert_eq!(
+            session.set_lynx_collectors(LynxCollectorFlags::MIKEY_PANELS),
+            Err(DebugError::Refused)
+        );
+        session.open_lynx_mikey_panels().unwrap();
+        assert!(session.allow_mutation().is_ok());
+        session
+            .set_lynx_collectors(LynxCollectorFlags::BUS_TRACE)
+            .unwrap();
+        assert!(session.lynx_mikey_panels().unwrap().history.is_none());
+        session.open_lynx_mikey_panels().unwrap();
+        assert!(
+            session
+                .lynx_collectors()
+                .contains(LynxCollectorFlags::BUS_TRACE)
+        );
+        assert!(session.lynx_mikey_panels().unwrap().history.is_some());
     }
 }

@@ -167,3 +167,17 @@ error-gb-firmware-unknown = O arquivo escolhido para { $role } não corresponde 
 error-gb-firmware-wrong-role = Este arquivo é { $found }, não { $role }. Escolha a imagem correspondente em Configurações → BIOS.
 error-gb-firmware-open-not-official = O arquivo escolhido para { $role } é a ROM de boot aberta, mas o modo oficial está ativo. Escolha um dump oficial em Configurações → BIOS ou mude para Automático.
 error-gb-firmware-unreadable = { -product-name } não pôde ler { $role }. Verifique o arquivo em Configurações → BIOS. { $detail }
+
+## Atari Lynx boot ROM firmware.
+
+error-lynx-firmware-missing = { $slot } não foi encontrada. Escolha a imagem verificada de 512 bytes em Configurações → BIOS.
+error-lynx-firmware-wrong-length = O arquivo selecionado para { $slot } tem { $found } bytes, mas são necessários { $expected } bytes. Escolha a imagem correspondente em Configurações → BIOS.
+error-lynx-firmware-unknown = O arquivo selecionado para { $slot } não corresponde a um resumo SHA-1 conhecido. Escolha uma imagem verificada em Configurações → BIOS.
+error-lynx-firmware-unreadable = { -product-name } não conseguiu ler { $slot }. Verifique o arquivo em Configurações → BIOS. { $detail }
+
+## Hosted libretro cores (E3.8-2).
+
+error-libretro-load-core = { -product-name } não pôde carregar o núcleo libretro. { $detail }
+error-libretro-load-game = O núcleo libretro não pôde carregar este arquivo. { $detail }
+error-libretro-no-core = Nenhum núcleo libretro instalado suporta arquivos .{ $extension }. Adicione um núcleo em Configurações → Núcleos Libretro.
+error-libretro-core-incompatible = Este núcleo libretro não é compatível com { -product-name }. { $detail }

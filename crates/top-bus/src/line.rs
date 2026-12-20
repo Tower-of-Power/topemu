@@ -167,7 +167,7 @@ impl<const N: usize> Receiving<N> {
             return;
         };
         let clock = &receiver.clock;
-        let period = u64::from(clock.period.get());
+        let period = clock.period.get();
         let mut edge = timebase.align_after(
             clock,
             Time {
@@ -313,7 +313,7 @@ impl<const N: usize> Receiving<N> {
             if ahead.seen_at == edge && ahead.seen != self.seen {
                 return Some(edge);
             }
-            edge = edge.checked_add(u64::from(clock.period.get()))?;
+            edge = edge.checked_add(clock.period.get())?;
         }
         None
     }
@@ -365,16 +365,16 @@ impl<const N: usize> Receiving<N> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use core::num::NonZeroU32;
+    use core::num::NonZeroU64;
     use top_time::{DomainId, DomainTimebase, Epoch, Ratio};
 
     const TIME: DomainTimebase = DomainTimebase::new(Epoch::NTSC_CD);
 
-    fn clocked(period: u32, filter: Filter, edge_rule: EdgeRule) -> Receiver {
+    fn clocked(period: u64, filter: Filter, edge_rule: EdgeRule) -> Receiver {
         Receiver {
             clock: ClockDef {
                 domain: DomainId::Md,
-                period: NonZeroU32::new(period).unwrap(),
+                period: NonZeroU64::new(period).unwrap(),
                 phase: 0,
                 cost: Ratio::IDENTITY,
             },

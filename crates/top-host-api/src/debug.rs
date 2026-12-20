@@ -13,8 +13,14 @@ mod a2600_events;
 mod a2600_render;
 mod audio;
 mod gb_apu;
+mod gb_events;
+mod gb_mapper;
 mod gb_ppu;
 mod lspc;
+mod lynx_audio;
+mod lynx_buffers;
+mod lynx_mikey;
+mod lynx_scb;
 mod memory_search;
 mod neo_bus;
 mod neo_events;
@@ -22,14 +28,21 @@ mod neo_faults;
 mod neo_system;
 mod ngp;
 mod profiler;
+mod tdo_audio;
 mod ym2610;
 pub use a2600::*;
 pub use a2600_events::*;
 pub use a2600_render::*;
 pub use audio::*;
 pub use gb_apu::*;
+pub use gb_events::*;
+pub use gb_mapper::*;
 pub use gb_ppu::*;
 pub use lspc::*;
+pub use lynx_audio::*;
+pub use lynx_buffers::*;
+pub use lynx_mikey::*;
+pub use lynx_scb::*;
 pub use memory_search::*;
 pub use neo_bus::*;
 pub use neo_events::*;
@@ -37,6 +50,7 @@ pub use neo_faults::*;
 pub use neo_system::*;
 pub use ngp::*;
 pub use profiler::*;
+pub use tdo_audio::*;
 pub use ym2610::*;
 
 pub type RuleId = u64;
@@ -844,8 +858,9 @@ pub struct TraceEntry {
     pub source: SourceId,
     /// Architectural PC in the logical address space of the source.
     pub pc: u32,
-    /// The cartridge ROM bank the instruction was fetched from, on boards that report one
-    /// (the Atari 2600). Bank-qualified names need it, since one `PC` is several bytes.
+    /// The memory bank the instruction was fetched from, on boards that report one
+    /// (such as the Atari 2600 and Game Boy / Game Boy Color). Bank-qualified names
+    /// need it, since one `PC` can address multiple banks.
     pub bank: Option<u16>,
     /// Side-effect-free captured instruction bytes (`bytes[..usize::from(len)]`).
     pub bytes: [u8; MAX_TRACE_BYTES],
@@ -1390,7 +1405,48 @@ pub struct VdpRasterView {
     pub gaps: u64,
 }
 
+/// Instruction-history navigation for a single master.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReverseAction {
+    /// Restore the preceding instruction boundary.
+    Step,
+    /// Find the preceding stop under the current rules.
+    Continue,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ReverseStop {
+    /// The restored cut, with no pending step. A plain step has no rule hits.
+    Stopped(StopReason),
+    /// No earlier match or boundary. The machine is at the oldest retained cut.
+    HistoryStart,
+}
+
 pub trait Probe {
+    /// Stable for a debugger connection, even when history is exhausted.
+    /// Field rewind alone cannot provide instruction history (#605).
+    fn supports_reverse(&self, _master: SourceId, _action: ReverseAction) -> bool {
+        false
+    }
+
+    /// Synchronously navigate retained history at a stopped cut. Implementors
+    /// must bound the work, restore matching debugger receipts and output
+    /// prefix, preserve current rule IDs and discard stale history on divergence.
+    /// Continue without a match restores the oldest cut. Stepping back there
+    /// leaves it unchanged. Both return [`ReverseStop::HistoryStart`].
+    ///
+    /// # Errors
+    /// Leave state unchanged on error. Return [`DebugError::Unsupported`] for an
+    /// unadvertised action, [`DebugError::Refused`] if running or integrity forbids
+    /// navigation, and [`DebugError::Unavailable`] for a provisional cut.
+    fn reverse(
+        &mut self,
+        _master: SourceId,
+        _action: ReverseAction,
+    ) -> Result<ReverseStop, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
     /// Available on CPUs supporting `Over`, `Out` and `RunTo`. The accompanying
     /// bank is meaningful only on the Z80.
     fn call_history(&self, _master: SourceId) -> Option<CallHistory> {
@@ -1440,6 +1496,35 @@ pub trait Probe {
     /// `Unsupported` outside an Atari 2600 session. `Refused` when debugger
     /// access is disallowed by integrity mode.
     fn a2600_view(&self) -> Result<A2600Debug, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Whether this probe supports the Lynx audio monitor.
+    fn lynx_audio_supported(&self) -> bool {
+        false
+    }
+
+    /// Read the Lynx audio snapshot and optional scope.
+    ///
+    /// # Errors
+    /// Refuses restricted sessions or unsupported families.
+    fn lynx_audio_view(&self) -> Result<LynxAudioView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Enable or disable Lynx audio capture and monitoring.
+    ///
+    /// # Errors
+    /// Refuses restricted sessions or unsupported families.
+    fn set_lynx_audio_panel(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Change which channels are heard in Lynx host playback.
+    ///
+    /// # Errors
+    /// Refuses when monitoring is unavailable.
+    fn set_lynx_audio_mix(&mut self, _mix: LynxAudioMix) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
     }
 
@@ -2080,6 +2165,33 @@ pub trait Probe {
     fn clear_a2600_events(&mut self) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
     }
+    /// Whether this probe supports the Game Boy / Game Boy Color 456 × 154
+    /// event viewer and per-line PPU mode timeline (`#828`), and whether
+    /// capture is enabled.
+    fn gb_events_tracking(&self) -> Option<bool> {
+        None
+    }
+    /// Enable or disable the opt-in Game Boy event and Mode-3 timeline capture.
+    /// Disabling releases retained history and restores zero-overhead execution.
+    /// # Errors
+    /// Returns `Unsupported` on other probes or `Refused` when detached or in integrity mode.
+    fn set_gb_events(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    /// Owned snapshot of the retained Game Boy event frames and per-line PPU mode timelines.
+    /// # Errors
+    /// Returns `Unsupported` on other probes, `Refused` when detached or in integrity mode,
+    /// or `Unavailable` when capture is disabled.
+    fn gb_events_view(&self) -> Result<GbEventsView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    /// Clear captured Game Boy event frames and bump the capture epoch without disabling.
+    /// # Errors
+    /// Returns `Unsupported` on other probes, `Refused` when detached or in integrity mode,
+    /// or `Unavailable` when capture is disabled.
+    fn clear_gb_events(&mut self) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
     /// Whether this probe supports the Atari 2600 guest-fault detectors and whether
     /// they are on.
     fn a2600_faults_tracking(&self) -> Option<bool> {
@@ -2255,6 +2367,53 @@ pub trait Probe {
     /// # Errors
     /// Returns `Unsupported` on other probes or `Refused` when debugging is unavailable.
     fn gb_ppu_view(&self) -> Result<GbPpuView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Whether this probe provides the Atari Lynx `160 × 102` 4-bpp buffer viewers (`#419`).
+    fn lynx_buffers_supported(&self) -> bool {
+        false
+    }
+
+    /// Read a side-effect-free `160 × 102` 4-bpp Atari Lynx buffer snapshot at the current cut.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` on other probes or `Refused` in integrity mode.
+    fn lynx_buffer_view(&self, _mode: LynxBufferFollowMode) -> Result<LynxBufferView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Whether this probe supports Atari Lynx frame-by-frame double-buffer flip tracking
+    /// (`DISPADR`, `VIDBAS`, `COLLBAS`) and whether tracking is currently enabled.
+    fn lynx_buffer_flip_tracking(&self) -> Option<bool> {
+        None
+    }
+
+    /// Enable or disable opt-in Atari Lynx frame-by-frame double-buffer flip tracking.
+    /// Disabling clears retained flip history and restores zero-cost execution.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` on other probes or `Refused` in integrity mode.
+    fn set_lynx_buffer_flip_tracking(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Owned snapshot of the retained Atari Lynx buffer-flip history and per-register state.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` on other probes, `Refused` in integrity mode, or
+    /// `Unavailable` when flip tracking is disabled.
+    fn lynx_buffer_flips(&self) -> Result<LynxBufferFlipLog, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Clear retained Atari Lynx buffer-flip events and bump the discontinuity epoch
+    /// without disabling tracking.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` on other probes, `Refused` in integrity mode, or
+    /// `Unavailable` when flip tracking is disabled.
+    fn clear_lynx_buffer_flips(&mut self) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
     }
 
@@ -2586,6 +2745,19 @@ pub trait Probe {
         Err(DebugError::Unsupported)
     }
 
+    /// Whether this probe has a Game Boy cartridge mapper panel (`#832`).
+    fn gb_mapper_supported(&self) -> bool {
+        false
+    }
+
+    /// Read-only snapshot of the Game Boy cartridge mapper panel via `CartInspect` (`#832`).
+    ///
+    /// # Errors
+    /// Returns `Unsupported` on other probes or `Refused` when detached or under an integrity claim.
+    fn gb_mapper_view(&self) -> Result<GbMapperDebug, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
     /// The program as assembler source, guided by the retained Code/Data Logger
     /// coverage: executed bytes are instructions, the rest is data. A system
     /// that supports it names the dialect in its documentation (the Atari 2600
@@ -2656,6 +2828,8 @@ pub mod snes {
     pub const CX4_PRAM: AddressSpace = AddressSpace(20);
     pub const CX4_RAM: AddressSpace = AddressSpace(21);
     pub const CX4_DATA_ROM: AddressSpace = AddressSpace(22);
+    pub const BSX_PSRAM: AddressSpace = AddressSpace(26);
+    pub const BSX_FLASH: AddressSpace = AddressSpace(27);
     pub const CPU_MASK: TraceCpuMask = TraceCpuMask::from_bits(1 << 4);
     pub const SMP_MASK: TraceCpuMask = TraceCpuMask::from_bits(1 << 5);
     pub const SA1_MASK: TraceCpuMask = TraceCpuMask::from_bits(1 << 6);

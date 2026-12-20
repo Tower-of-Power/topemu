@@ -234,15 +234,15 @@ impl Request {
                 let image = self.picture(decoder, mix)?;
                 let source_y = (y + usize::from(mix.second) * 263).min(524);
                 while x < left + width {
-                    let tick = origin + 6 * u32::try_from(x).unwrap() + 3;
-                    if tick >= offset + run.start + run.len {
+                    let tick = origin + 6 * u64::try_from(x).unwrap() + 3;
+                    if tick >= offset + u64::from(run.start) + u64::from(run.len) {
                         break;
                     }
-                    if tick >= offset + run.start {
+                    if tick >= offset + u64::from(run.start) {
                         let local = tick - offset;
                         while span_index < spans.len()
                             && spans[span_index].start
-                                + spans[span_index].period * u32::from(spans[span_index].count)
+                                + spans[span_index].period * u64::from(spans[span_index].count)
                                 <= local
                         {
                             span_index += 1;
@@ -251,7 +251,8 @@ impl Request {
                             .get(span_index)
                             .filter(|span| local >= span.start && x >= border)
                         {
-                            let index = (span.first + (local - span.start) / span.period) as usize;
+                            let index = span.first as usize
+                                + usize::try_from((local - span.start) / span.period).unwrap();
                             let [_, red, green, blue] =
                                 u32::from_ne_bytes(colour(table, self.field.codes[index]))
                                     .to_be_bytes();
@@ -289,13 +290,13 @@ impl Request {
     }
 }
 
-fn alignment(spans: &[SourceSpan], offset: u32, h40: bool) -> (usize, u32) {
+fn alignment(spans: &[SourceSpan], offset: u64, h40: bool) -> (usize, u64) {
     // The nominal mode covers a tail with no active dots. Otherwise
     // use the actual dot period near the middle of this row.
     let wide = spans
         .iter()
         .find(|s| {
-            s.start + offset <= 5000 && s.start + offset + s.period * u32::from(s.count) > 5000
+            s.start + offset <= 5000 && s.start + offset + s.period * u64::from(s.count) > 5000
         })
         .map_or(h40, |s| s.period == 24);
     if wide {

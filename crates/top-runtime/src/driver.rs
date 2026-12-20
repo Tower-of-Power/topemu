@@ -47,6 +47,7 @@ pub(crate) enum AuxiliarySave {
     CdBram,
     XbandGame,
     LynxNvram,
+    SnesRtc,
 }
 
 pub(crate) enum SavePath {
@@ -1956,7 +1957,7 @@ impl SaveRam {
         if self.deadline().is_none_or(|due| now >= due) {
             self.retry_at = None;
             self.pcb_due = None;
-            self.offer(session)?;
+            self.offer(session, false)?;
         }
         Ok(())
     }
@@ -1981,7 +1982,7 @@ impl SaveRam {
         }
     }
 
-    fn offer(&mut self, session: &mut dyn RuntimeSession) -> io::Result<()> {
+    fn offer(&mut self, session: &mut dyn RuntimeSession, force: bool) -> io::Result<()> {
         if self.worker.pcb {
             if let Some(write) = session.pcb_battery_write() {
                 self.worker.write_pcb(write)?;
@@ -1993,6 +1994,9 @@ impl SaveRam {
             Some(AuxiliarySave::CdBram) => session.cd_bram_write(),
             Some(AuxiliarySave::XbandGame) => session
                 .xband_game_write()
+                .map(|(id, bytes)| (id, bytes, false)),
+            Some(AuxiliarySave::SnesRtc) => session
+                .snes_rtc_write(force)
                 .map(|(id, bytes)| (id, bytes, false)),
             Some(AuxiliarySave::LynxNvram) => session
                 .lynx_nvram_write()
@@ -2029,6 +2033,7 @@ impl SaveRam {
                 Some(AuxiliarySave::CdBram) => session.acknowledge_cd_bram(id, ack),
                 Some(AuxiliarySave::XbandGame) => session.acknowledge_xband_game(id, ack),
                 Some(AuxiliarySave::LynxNvram) => session.acknowledge_lynx_nvram(id, ack),
+                Some(AuxiliarySave::SnesRtc) => session.acknowledge_snes_rtc(id, ack),
                 None => session.acknowledge_save_ram_at(self.seat, id, ack),
             }
         }
@@ -2057,7 +2062,7 @@ impl SaveRam {
         // this attempt. Wait for it before forming the image.
         let _ = self.wait_pending(session);
         let result = self
-            .offer(session)
+            .offer(session, true)
             .and_then(|()| self.wait_pending(session));
         if result.is_ok() {
             self.failures = 0;

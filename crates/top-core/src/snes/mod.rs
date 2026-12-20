@@ -31,6 +31,10 @@ mod state;
 mod video;
 
 pub mod witness;
+pub use chips::misc::{
+    MiscChipKind, Obc1, Rtc4513, RtcBootPolicy, RtcChipKind, RtcDirtyState, RtcPersistRecord, Sdd1,
+    SharpRtc, Spc7110,
+};
 pub use chips::sa1::Sa1Cycle;
 pub use dma::DmaChannel;
 pub use fault_probe::{FaultCell, FaultEvent, FaultProbe};
@@ -38,7 +42,11 @@ pub use fault_probe::{FaultCell, FaultEvent, FaultProbe};
 #[cfg(test)]
 mod apu_tests;
 #[cfg(test)]
+mod bsx_tests;
+#[cfg(test)]
 mod cx4_tests;
+#[cfg(test)]
+mod msu1_tests;
 #[cfg(test)]
 mod nec_dsp_tests;
 #[cfg(test)]
@@ -46,12 +54,23 @@ mod ppu_tests;
 #[cfg(test)]
 mod tests;
 
+pub use chips::bsx_st::{
+    BSX_FLASH_MEM_ID, BSX_PSRAM_MEM_ID, BsxBootError, BsxBootIdentity, BsxComposition,
+    BsxFlashScalars, BsxMccScalars, BsxReceiverScalars, BsxScalars, BsxStreamScalars,
+    admit_base_rom as snes_bsx_admit_base_rom,
+    admit_stock_base_rom as snes_bsx_admit_stock_base_rom,
+    digest_base_rom as snes_bsx_digest_base_rom,
+    format_clock_packet as snes_bsx_format_clock_packet,
+    receiver_tick_cycles as snes_bsx_receiver_tick_cycles,
+    synthetic_base_rom as snes_bsx_synthetic_base_rom,
+};
 pub use chips::cx4::{
     CX4_PRAM_MEM_ID, CX4_RAM_MEM_ID, Cx4BootIdentity, Cx4Scalars,
     admit_canonical as snes_cx4_admit_canonical, admit_firmware as snes_cx4_admit_firmware,
     clock_ratio as snes_cx4_clock_ratio, cycle_budget as snes_cx4_cycle_budget,
     digest_data_rom as snes_cx4_digest_data_rom, synthetic_data_rom as snes_cx4_synthetic_data_rom,
 };
+pub use chips::msu1::{Msu1Resume, Msu1Scalars};
 pub use chips::nec_dsp::{
     NEC_DRAM_MEM_ID, NecBootIdentity, NecDspScalars, admit_canonical as snes_nec_admit_canonical,
     admit_firmware as snes_nec_admit_firmware, chip_variant as snes_nec_chip_variant,
@@ -72,14 +91,26 @@ pub use sys::Board;
 pub use top_audio::SnesSample;
 pub use top_bus::av::{PixelCode, Span};
 pub use top_cart::snes::{
-    CANONICAL_CX4_DATA, CANONICAL_NEC_PAIRS, CX4_DATA_ROM_BYTES, CX4_DATA_ROM_WORDS,
-    CX4_DUAL_ROM_BYTES, CX4_PRAM_BYTES, CX4_RAM_BYTES, CX4_SINGLE_ROM_MAX_BYTES, Cx4BoardSpec,
-    Cx4FirmwareError, Cx4FirmwareInput, Cx4FirmwareSpec, NecBoardSpec, NecBusMap, NecBusTarget,
-    NecChip, NecContainerEncoding, NecDataEncoding, NecFirmwareError, NecFirmwareInput,
-    NecFirmwarePair, NecProgramEncoding, NecRoleExpectation, NecRoleKind, PAIR_DSP1, PAIR_DSP1B,
-    PAIR_DSP2, PAIR_DSP3, PAIR_DSP4, PAIR_ST010, PAIR_ST011, VerifiedCx4Firmware,
-    VerifiedNecFirmware, pack_data_rom_word as cx4_pack_data_rom_word, resolve_nec_revision,
-    unpack_data_rom_word as cx4_unpack_data_rom_word,
+    BSX_BASE_JP_REV1, BSX_BASE_JP_REV1_ROLE_ID, BSX_BASE_ROM_BYTES, BSX_FLASH_BLOCK_BYTES,
+    BSX_FLASH_BYTES, BSX_PSRAM_BYTES, BSX_REQ_DRAGON_QUEST, BSX_REQ_EXCITEBIKE,
+    BSX_REQ_FIRE_EMBLEM, BSX_REQ_FZERO_GP, BSX_REQ_FZERO_GP2, BSX_REQ_MARIO_COLLECTION,
+    BSX_REQ_MARIO_USA, BSX_REQ_MARVELOUS, BSX_REQ_WAIWAI_DE_Q, BSX_REQ_ZELDA_AST,
+    BSX_REQ_ZELDA_MAPS, BSX_TOWN_SRAM_BYTES, BsxBaseRomError, BsxBaseRomInput, BsxBaseRomSpec,
+    BsxBootProfile, BsxBroadcastRequirement, BsxBroadcastStatus, BsxCatalogEntry, BsxClockSeed,
+    BsxDirectEntry, BsxDurableFlash, BsxExecutionTarget, BsxPackHeader, BsxPackInput, BsxPackKind,
+    BsxPackMapMode, BsxUtcDateTime, CANONICAL_CX4_DATA, CANONICAL_NEC_PAIRS, CX4_DATA_ROM_BYTES,
+    CX4_DATA_ROM_WORDS, CX4_DUAL_ROM_BYTES, CX4_PRAM_BYTES, CX4_RAM_BYTES,
+    CX4_SINGLE_ROM_MAX_BYTES, Cx4BoardSpec, Cx4FirmwareError, Cx4FirmwareInput, Cx4FirmwareSpec,
+    MSU1_BYTES_PER_FRAME, MSU1_EMPTY_SHA256, MSU1_MAX_DATA_LEN, MSU1_PCM_HEADER_LEN,
+    MSU1_PCM_MAGIC, MSU1_REVISION, MSU1_SAMPLE_RATE, MSU1_SIGNATURE, Msu1DataDescriptor,
+    Msu1Manifest, Msu1ManifestError, Msu1PcmError, Msu1PcmHeader, Msu1ReadError, Msu1Source,
+    Msu1TrackDescriptor, NecBoardSpec, NecBusMap, NecBusTarget, NecChip, NecContainerEncoding,
+    NecDataEncoding, NecFirmwareError, NecFirmwareInput, NecFirmwarePair, NecProgramEncoding,
+    NecRoleExpectation, NecRoleKind, PAIR_DSP1, PAIR_DSP1B, PAIR_DSP2, PAIR_DSP3, PAIR_DSP4,
+    PAIR_ST010, PAIR_ST011, ResidentMsu1Source, STOCK_BROADCAST_TITLES, VerifiedBsxBaseRom,
+    VerifiedCx4Firmware, VerifiedNecFirmware, classify_bsx_broadcast, msu1_compatible_mapper,
+    msu1_compatible_nec, pack_data_rom_word as cx4_pack_data_rom_word, parse_bsx_pack_header,
+    parse_msu1_pcm_header, resolve_nec_revision, unpack_data_rom_word as cx4_unpack_data_rom_word,
 };
 pub use top_gsu::GsuScalars;
 pub use top_hg51b::{

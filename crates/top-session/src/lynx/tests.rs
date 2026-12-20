@@ -934,3 +934,338 @@ fn lynx_probe_peek_side_effect_free_and_commands() {
     };
     assert_eq!(step_stop.stops[0].rule_id, step_id);
 }
+
+fn scb_inspector_program() -> (Vec<u8>, u16) {
+    // All SCB, source, and collision bytes are built by synthetic 65SC02 code.
+    let mut code = Vec::new();
+    let mut building_pc = 0;
+    for (address, next, source) in [
+        (0x1000_u16, 0x00fe_u16, 0x1200_u16),
+        (0x1100, 0x1140, 0x1210),
+    ] {
+        let [next_lo, next_hi] = next.to_le_bytes();
+        let [source_lo, source_hi] = source.to_le_bytes();
+        let scb = [
+            0xc4, 0x90, 0x03, next_lo, next_hi, source_lo, source_hi, 158, 0, 101, 0, 0, 1, 0, 1,
+            0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef,
+        ];
+        for (offset, value) in (0_u16..).zip(scb) {
+            building_pc = 0x0202 + u16::try_from(code.len()).unwrap();
+            store(&mut code, address + offset, value);
+        }
+    }
+    for (addr, value) in [
+        (0x1140, 0x05),
+        (0x1141, 0x04),
+        (0x1142, 0x20),
+        (0x1143, 0xff),
+        (0x1144, 0),
+        (0x1200, 0),
+        (0x1210, 3),
+        (0x1211, 0x12),
+        (0x1212, 0),
+        (0x1213, 0),
+        (0x7fdf, 0xa3),
+        (0xfda1, 0x05),
+        (0xfdb1, 0x39),
+        (0xfd95, 0x40),
+        (0xfd20, 0x20),
+        (0xfd21, 0x01),
+        (0xfd24, 0x10),
+        (0xfd25, 0x18),
+        (0xfc09, 0x40),
+        (0xfc0b, 0x60),
+        (0xfc24, 0x20),
+        (0xfc90, 1),
+    ] {
+        store(&mut code, addr, value);
+    }
+    for hi in [0x10, 0x11] {
+        for (addr, value) in [
+            (0xfc10, 0),
+            (0xfc11, hi),
+            (0xfd90, 0),
+            (0xfc91, 5),
+            (0xfd91, 0),
+        ] {
+            store(&mut code, addr, value);
+        }
+    }
+    code.extend_from_slice(&[0x80, 0xfe]);
+    (code, building_pc)
+}
+
+#[test]
+#[allow(clippy::too_many_lines)] // Exercise the chain and all retained outputs in one run.
+fn lynx_scb_inspection_and_steps_preserve_canonical_digests() {
+    use top_host_api::{
+        LYNX_SCB_STEP_EVENT, LynxScbCollision, LynxScbDisposition, LynxScbRect, LynxScbStop,
+        LynxScbTicks, StopDetail, lynx as api,
+    };
+
+    let (code, building_pc) = scb_inspector_program();
+    let mut play = session(&code);
+    let mut inspected = session(&code);
+    let (mut play_pcm, mut inspected_pcm) = (Output::default(), Output::default());
+    field(&mut play, &mut play_pcm);
+
+    let mut cuts = Vec::new();
+    for index in 0..3 {
+        let id = inspected.step_lynx_scb().unwrap();
+        let RunOutcome::Stopped(reason) = run(&mut inspected, &mut inspected_pcm, CONTROL) else {
+            panic!("expected SCB completion {index}");
+        };
+        assert!(!reason.step_pending);
+        assert!(reason.stops.iter().any(|stop| {
+            stop.rule_id == id
+                && stop.source == api::SUZY
+                && !stop.pending
+                && matches!(
+                    stop.detail,
+                    StopDetail::Event {
+                        kind: LYNX_SCB_STEP_EVENT,
+                        ..
+                    }
+                )
+        }));
+        let launches = inspected.lynx_scb_launches().unwrap();
+        assert_eq!(
+            launches
+                .iter()
+                .flat_map(|launch| &launch.entries)
+                .filter(|entry| entry.completed_at.is_some())
+                .count(),
+            index + 1
+        );
+        cuts.push(inspected.cut().edge);
+    }
+    assert!(cuts.windows(2).all(|pair| pair[0] < pair[1]));
+
+    let launches = inspected.lynx_scb_launches().unwrap();
+    assert_eq!(launches.len(), 2);
+    let blank = &launches[0].entries[0];
+    assert_eq!(blank.address, 0x1000);
+    assert_eq!(blank.next, Some(0x00fe));
+    assert_eq!(blank.completed_at.unwrap().edge + 1, cuts[0]);
+    assert_eq!(
+        blank.ticks,
+        LynxScbTicks {
+            setup: 38,
+            offset: 56,
+            data: 0,
+            total: 94
+        }
+    );
+    assert!(blank.preview.is_none());
+    assert_eq!(
+        blank.collision,
+        Some(LynxScbCollision {
+            max_id: Some(0),
+            everon_flag: Some(true)
+        })
+    );
+
+    let drawn = &launches[1].entries[0];
+    assert_eq!(drawn.completed_at.unwrap().edge + 1, cuts[1]);
+    let control = drawn.control.unwrap();
+    assert_eq!(
+        (control.sprctl0, control.sprctl1, control.sprcoll),
+        (0xc4, 0x90, 3)
+    );
+    assert_eq!(
+        (
+            control.sprite_type,
+            control.bits_per_pen,
+            control.reload_depth
+        ),
+        (4, 4, 1)
+    );
+    let setup = drawn.setup.unwrap();
+    assert_eq!((setup.data, setup.hpos, setup.vpos), (0x1210, 158, 101));
+    assert_eq!(
+        (setup.hsize, setup.vsize, setup.stretch, setup.tilt),
+        (0x100, 0x100, 0, 0)
+    );
+    assert_eq!(
+        setup.pens,
+        core::array::from_fn(|i| u8::try_from(i).unwrap())
+    );
+    assert_eq!(drawn.next, Some(0x1140));
+    assert_eq!(drawn.building_pc.unwrap().pc, building_pc);
+    assert_eq!(drawn.writers.len(), 23);
+    let preview = drawn.preview.as_ref().unwrap();
+    assert_eq!(
+        preview.bounds,
+        LynxScbRect {
+            x: 158,
+            y: 101,
+            width: 2,
+            height: 1
+        }
+    );
+    assert_eq!(preview.pixels, [0x12]);
+    assert_eq!(preview.coverage, [0xc0]);
+    assert_eq!(
+        drawn.collision,
+        Some(LynxScbCollision {
+            max_id: Some(10),
+            everon_flag: Some(false)
+        })
+    );
+    assert_eq!(drawn.ticks.offset, 58); // Drawable record plus full terminal control charge.
+    assert!(drawn.ticks.data > 0);
+
+    let skipped = &launches[1].entries[1];
+    assert_eq!(skipped.address, 0x1140);
+    assert_eq!(skipped.disposition, LynxScbDisposition::Skipped);
+    assert_eq!(skipped.next, Some(0x00ff));
+    assert!(skipped.setup.is_none() && skipped.preview.is_none() && skipped.collision.is_none());
+    assert_eq!(
+        skipped.ticks,
+        LynxScbTicks {
+            setup: 10,
+            offset: 0,
+            data: 0,
+            total: 10
+        }
+    );
+    assert_eq!(launches[1].stop, Some(LynxScbStop::TerminalLink));
+
+    field(&mut inspected, &mut inspected_pcm);
+    assert_eq!(inspected.cut(), play.cut());
+    assert_eq!(inspected.digests(), play.digests());
+    assert_eq!(inspected.state_hash().unwrap(), play.state_hash().unwrap());
+    assert_eq!(inspected_pcm.count, play_pcm.count);
+}
+
+fn lynx_audio_program() -> Vec<u8> {
+    let mut code = Vec::new();
+    for (address, value) in [
+        (0xfd20, 48), // A: alternating LFSR output, ±48.
+        (0xfd21, 1),
+        (0xfd24, 99),
+        (0xfd26, 99),
+        (0xfd25, 0x19), // 32 master ticks per count, 100 counts per shift.
+        (0xfd2a, 32),   // B: held DAC level 32, full gain on both ears.
+        (0xfd40, 0x57), // A: gain 5 on the left, right disabled.
+        (0xfd44, 0x10),
+        (0xfd50, 0x01),
+    ] {
+        store(&mut code, address, value);
+    }
+    code.extend_from_slice(&[0xa5, 0x80, 0x80, 0xfc]); // LDA $80; BRA back.
+    code
+}
+
+#[test]
+fn lynx_audio_monitor_mute_solo_preserves_pcm_digest_and_state() {
+    use top_host_api::{LynxAudioMix, WorkspaceCommand};
+
+    #[derive(Default)]
+    struct Playback(Vec<[i16; 2]>);
+    impl top_host_api::AudioSink for Playback {
+        fn push(&mut self, batch: PcmBatch<'_>) {
+            assert_eq!(batch.rate, PCM_RATE);
+            self.0.extend_from_slice(batch.frames);
+        }
+    }
+
+    fn playback(session: &mut LynxSession, audio: &mut Playback) -> RunOutcome {
+        audio.0.clear();
+        session.run_frame(
+            CONTROL,
+            &mut FrameOutputs {
+                video: VideoOut::None,
+                audio,
+                effects: &mut Effects,
+            },
+        )
+    }
+
+    let code = lynx_audio_program();
+    let (mut plain, mut monitored) = (session(&code), session(&code));
+    let (mut canonical, mut presented) = (Playback::default(), Playback::default());
+    monitored.gate.enter(IntegrityClaim::Hardcore);
+    assert_eq!(monitored.lynx_audio_panel(), Err(DebugError::Refused));
+    assert_eq!(monitored.lynx_collectors(), crate::LynxCollectorFlags::NONE);
+    monitored.open_lynx_audio_panel().unwrap();
+    assert_eq!(monitored.active_integrity_claim(), None);
+    assert!(
+        monitored
+            .integrity()
+            .enhancements
+            .contains(&EnhancementClass::InformedPresentation)
+    );
+
+    for mix in [
+        LynxAudioMix::default(),
+        LynxAudioMix {
+            muted: [true, false, false, false],
+            ..LynxAudioMix::default()
+        },
+        LynxAudioMix {
+            muted: [true, false, false, false],
+            solo: [true, false, false, false],
+        },
+    ] {
+        WorkspaceCommand::LynxAudioMix(mix)
+            .apply(&mut monitored)
+            .unwrap();
+        assert_eq!(playback(&mut plain, &mut canonical), RunOutcome::FrameDone);
+        if mix.solo[0] {
+            monitored.attach_debugger(0x80).unwrap();
+            let edge = monitored.cut().edge;
+            monitored.debugger.as_mut().unwrap().obs.after = edge + 16_000;
+            assert!(matches!(
+                playback(&mut monitored, &mut presented),
+                RunOutcome::Stopped(_)
+            ));
+            assert!(presented.0.is_empty());
+            monitored
+                .debugger
+                .as_mut()
+                .unwrap()
+                .obs
+                .set_watch_before(None);
+        }
+        assert_eq!(
+            playback(&mut monitored, &mut presented),
+            RunOutcome::FrameDone
+        );
+        assert!(plain.digests().is_some());
+        assert_eq!(plain.digests(), monitored.digests());
+        assert_eq!(plain.state_hash().unwrap(), monitored.state_hash().unwrap());
+        assert_eq!(plain.states.pcm.frames, monitored.states.pcm.frames);
+        assert_eq!(canonical.0.len(), presented.0.len());
+
+        if mix.solo[0] {
+            assert_ne!(presented.0, canonical.0);
+            assert!(presented.0.iter().all(|sample| sample[1] == 0));
+            assert!(presented.0.contains(&[960, 0]));
+            assert!(presented.0.contains(&[-960, 0]));
+        } else if mix.muted[0] {
+            assert_ne!(presented.0, canonical.0);
+            assert!(presented.0.iter().all(|&sample| sample == [1_920; 2]));
+        } else {
+            assert_eq!(presented.0, canonical.0);
+        }
+    }
+
+    let panel = monitored.lynx_audio_panel().unwrap();
+    assert_eq!(panel.voices[0].tap_mask, 1);
+    assert_eq!(panel.voices[0].shift_millihz, Some(5_000_000));
+    assert_eq!(panel.voices[0].pattern_millihz, Some(2_500_000));
+    assert_eq!(panel.weights[0], [5, 15, 15, 15]);
+    assert_eq!(panel.weights[1], [0, 15, 15, 15]);
+    let scope = panel.scope.unwrap();
+    assert_eq!(scope.samples.len(), 1_536);
+    assert_eq!(scope.first + 1_536, monitored.system.lynx_pcm_index());
+    assert!(scope.samples.contains(&[48, 32, 0, 0]));
+    assert!(scope.samples.contains(&[-48, 32, 0, 0]));
+
+    WorkspaceCommand::LynxAudioPanel(false)
+        .apply(&mut monitored)
+        .unwrap();
+    assert!(!monitored.debugger_armed());
+    assert!(monitored.lynx_audio_panel().unwrap().scope.is_none());
+}

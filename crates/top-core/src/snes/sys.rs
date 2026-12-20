@@ -836,4 +836,11 @@ impl Board {
             _ => 3,
         }
     }
+
+    /// Whether this motherboard exposes the 28-pin underside expansion port
+    /// required by the Satellaview receiver (`sys.rs` note 11).
+    #[must_use]
+    pub const fn has_expansion_port(self) -> bool {
+        !matches!(self, Self::NtscJr213)
+    }
 }

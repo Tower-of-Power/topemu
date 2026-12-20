@@ -46,6 +46,53 @@ pub enum RamAccess {
     Write(u16, u8),
 }
 
+/// Passive facts from the sprite engine, emitted in execution order.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SpriteTrace {
+    Begin(u16),
+    Setup {
+        sizes: [u16; 4],
+        pens: [u8; 16],
+    },
+    Pixel {
+        x: u8,
+        y: u8,
+        pen: u8,
+        paints: bool,
+    },
+    /// A serial debt was opened. A skipped link can also restore 48
+    /// control ticks to the preceding sprite, after its own prefix byte.
+    Charge {
+        work: SpriteWork,
+        previous_offset: bool,
+    },
+    Spent {
+        ticks: u32,
+        pipeline: bool,
+    },
+    End {
+        next: u16,
+        stop_on_current: bool,
+        collision: Option<u8>,
+        everon_flag: Option<bool>,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum SpriteWork {
+    Setup,
+    Offset,
+    Data,
+}
+
+/// A sprite strobe requiring a DRAM response, or an observation with no response.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SpriteBusEvent {
+    Ram(RamAccess),
+    Trace(SpriteTrace),
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 #[repr(u8)]
 enum Phase {
@@ -467,10 +514,26 @@ impl Suzy {
 
     /// Advance while Suzy owns the bus. The caller must bound the interval
     /// by the next competing event or observation. Returns true on completion.
-    pub fn advance_sprites(
+    pub fn advance_sprites(&mut self, ticks: u32, mut ram: impl FnMut(RamAccess) -> u8) -> bool {
+        self.advance_sprite_bus::<false>(ticks, |event| match event {
+            SpriteBusEvent::Ram(access) => ram(access),
+            SpriteBusEvent::Trace(_) => 0,
+        })
+    }
+
+    /// Advance with the same timing and RAM transactions, emitting passive SCB facts.
+    pub fn advance_sprites_observed(
+        &mut self,
+        ticks: u32,
+        bus: impl FnMut(SpriteBusEvent) -> u8,
+    ) -> bool {
+        self.advance_sprite_bus::<true>(ticks, bus)
+    }
+
+    fn advance_sprite_bus<const TRACE: bool>(
         &mut self,
         mut ticks: u32,
-        mut ram: impl FnMut(RamAccess) -> u8,
+        mut bus: impl FnMut(SpriteBusEvent) -> u8,
     ) -> bool {
         if !self.eligible() {
             return false;
@@ -486,19 +549,102 @@ impl Suzy {
                 let elapsed = ticks.min(e.debt);
                 ticks -= elapsed;
                 e.debt -= elapsed;
+                if TRACE {
+                    bus(SpriteBusEvent::Trace(SpriteTrace::Spent {
+                        ticks: elapsed,
+                        pipeline: false,
+                    }));
+                }
             } else if e.pipeline_debt != 0 {
                 let elapsed = ticks.min(e.pipeline_debt);
                 ticks -= elapsed;
                 e.pipeline_debt -= elapsed;
-            } else if self.sprite_step(&mut ram) {
-                self.sprite.go &= EVERON;
-                self.sprite.busy = false;
-                self.sprite.lcd_debt = 0;
-                self.sprite.engine = Engine::COLD;
-                return true;
+                if TRACE {
+                    bus(SpriteBusEvent::Trace(SpriteTrace::Spent {
+                        ticks: elapsed,
+                        pipeline: true,
+                    }));
+                }
+            } else {
+                let phase = if TRACE { e.phase } else { Phase::Header };
+                let previous_offset = TRACE
+                    && phase == Phase::Header
+                    && e.field == 4
+                    && e.short_control
+                    && e.ctl[1] & SKIP != 0;
+                if TRACE && let Some(trace) = self.sprite_trace_before_step(phase) {
+                    bus(SpriteBusEvent::Trace(trace));
+                }
+                let done = self.sprite_step(&mut |access| bus(SpriteBusEvent::Ram(access)));
+                if TRACE && self.sprite.engine.debt != 0 {
+                    let work = match phase {
+                        Phase::Header | Phase::Setup | Phase::Palette => SpriteWork::Setup,
+                        Phase::Offset | Phase::Deposit => SpriteWork::Offset,
+                        Phase::Quadrant
+                        | Phase::Row
+                        | Phase::Decode
+                        | Phase::Output
+                        | Phase::Transform
+                        | Phase::Link => SpriteWork::Data,
+                    };
+                    bus(SpriteBusEvent::Trace(SpriteTrace::Charge {
+                        work,
+                        previous_offset,
+                    }));
+                }
+                if done {
+                    self.sprite.go &= EVERON;
+                    self.sprite.busy = false;
+                    self.sprite.lcd_debt = 0;
+                    self.sprite.engine = Engine::COLD;
+                    return true;
+                }
             }
         }
         false
+    }
+
+    fn sprite_trace_before_step(&self, phase: Phase) -> Option<SpriteTrace> {
+        let e = &self.sprite.engine;
+        match phase {
+            Phase::Header if e.field == 0 => Some(SpriteTrace::Begin(self.sprite.scb)),
+            Phase::Quadrant if e.quadrant == 0 => Some(SpriteTrace::Setup {
+                sizes: [HSIZ, VSIZ, STRETCH, TILT].map(|reg| self.word(reg)),
+                pens: self.sprite.pens,
+            }),
+            Phase::Output
+                if !e.row.clipped
+                    && (0..WIDTH).contains(&e.row.x)
+                    && (0..HEIGHT).contains(&e.row.y) =>
+            {
+                Some(SpriteTrace::Pixel {
+                    x: u8::try_from(e.row.x).expect("visible x"),
+                    y: u8::try_from(e.row.y).expect("visible y"),
+                    pen: e.row.pen,
+                    paints: e.kind().paints(e.row.pen),
+                })
+            }
+            Phase::Link => {
+                let active = e.ctl[1] & SKIP == 0;
+                Some(SpriteTrace::End {
+                    next: self.word(SCBNEXT),
+                    stop_on_current: self.system & STOP != 0,
+                    collision: (active && e.kind().detects() && self.collision_enabled())
+                        .then_some(e.max_id),
+                    everon_flag: (active && self.sprite.go & EVERON != 0).then_some(!e.everon),
+                })
+            }
+            Phase::Header
+            | Phase::Setup
+            | Phase::Palette
+            | Phase::Quadrant
+            | Phase::Offset
+            | Phase::Row
+            | Phase::Decode
+            | Phase::Output
+            | Phase::Transform
+            | Phase::Deposit => None,
+        }
     }
 
     fn sprite_step(&mut self, ram: &mut impl FnMut(RamAccess) -> u8) -> bool {

@@ -276,6 +276,12 @@ impl Dsp {
         self.second.is_some()
     }
 
+    /// Whether the internal `FLG.6` global DAC mute gate is asserted.
+    #[must_use]
+    pub const fn muted(&self) -> bool {
+        self.flags & MUTE != 0
+    }
+
     /// Consume the most recent unread sample, if T27 has emitted one.
     ///
     /// Each new sample replaces any unread sample. Drain after each tick when

@@ -35,6 +35,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+pub mod arbitration;
 pub mod arm;
 pub mod av;
 pub mod diagnostic;
@@ -42,6 +43,7 @@ pub mod guest;
 mod line;
 pub mod observe;
 mod record;
+pub mod sync;
 
 pub use line::{EdgeRule, Filter, Received, Receiver, Receiving};
 pub use record::{Cost, RecordPhase, Transaction};
@@ -1475,6 +1477,11 @@ pub trait Observer {
         _stop: impl FnMut(u16, Time, u64, u16, Self::Reason),
     ) -> Time {
         until
+    }
+
+    /// Whether this observer captures the standalone Lynx monitor's held audio levels.
+    fn wants_lynx_audio(&self) -> bool {
+        false
     }
 
     /// Held source level at an exact domain edge. Rewindable observers roll

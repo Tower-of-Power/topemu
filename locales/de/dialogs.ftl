@@ -54,3 +54,16 @@ dialog-mdplus-no = Ohne spielen
 dialog-mdplus-choose = Anderes Paket wählen…
 # Context: Title of the dialog asking which console a disc belongs to; $title is the disc's title. Room: one line.
 dialog-choose-system-title = System für { $title } wählen
+
+dialog-lynx-geometry-title = Modulgeometrie für { $title } wählen
+dialog-lynx-geometry-body = Dieses { $bytes } Byte große rohe .lyx-Abbild passt zu mehr als einem Modullayout. Wählen Sie sein Layout zum Starten.
+
+## Hosted libretro core picker dialog (E3.8-2).
+
+dialog-libretro-picker-title = libretro-Kern für { $title } wählen
+dialog-libretro-picker-subtitle = Wähle einen libretro-Kern für diese .{ $extension }-Datei.
+dialog-libretro-picker-subtitle-generic = Wähle einen libretro-Kern für diese Datei.
+dialog-libretro-picker-empty = Keine passenden libretro-Kerne gefunden. Wähle Kern suchen…, um eine Kerndatei auszuwählen.
+dialog-libretro-picker-remember = Diesen Kern für .{ $extension }-Dateien merken
+dialog-libretro-picker-browse = Kern suchen…
+dialog-libretro-picker-launch = Starten

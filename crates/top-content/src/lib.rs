@@ -13,6 +13,17 @@ pub mod a2600 {
     pub use top_cart::a2600::{CatalogueEntry, MapperSource, ResolveError, classify};
     pub use top_cart::{A2600MapperError as MapperError, A2600Scheme as Scheme};
 }
+/// The Atari Lynx cartridge resolver, for hosts that may not depend on
+/// `top-cart` directly (ADR-0027 §6.2, "Single shared resolver").
+pub mod lynx {
+    pub use top_cart::lynx::{
+        BOOT_ROM_LEN, BOOT_ROM_SHA1, Bank, BankKind, BoardProfile, BootMode, CatalogueEntry,
+        CatalogueStatus, Eeprom, EepromChip, EepromOrg, Foreign, Format, Geometry, HeaderError,
+        Model, RawBootProbe, ResolveError, ResolveOptions, Resolved, Rotation, SaveError,
+        SaveImport, SaveWarning, SdApi, Warning, classify_sha1, has_bll_signature, lookup_sha1,
+        probe_raw_boot, resolve,
+    };
+}
 pub mod firmware;
 mod identify;
 pub mod mmi;
@@ -20,6 +31,7 @@ pub mod neogeo;
 pub mod nes;
 pub mod patch;
 pub mod snes;
+mod snes_msu1;
 
 pub use archive::{
     ArchiveError, ArchiveFormat, ArchiveScan, CartridgeKind, MAX_ARCHIVE_ENTRIES,

@@ -1062,6 +1062,6 @@ pub use lcd::{
     PBKUP_STEP_TICKS, PIXEL_TICKS, REFRESH_TICKS,
 };
 pub use mikey::{
-    CHUNK, CartPins, Edges, Mikey, MikeyDebugView, MikeyState, MikeyTimerView, VERSION,
+    CHUNK, CartPins, Edges, Mikey, MikeyDebugView, MikeyState, MikeyTimerView, TimerClocks, VERSION,
 };
 pub use uart::{UART_CHUNK, UART_VERSION, Uart, UartDebugView};

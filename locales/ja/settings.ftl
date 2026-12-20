@@ -719,3 +719,41 @@ settings-ngcd-prepare-card-busy = メモリーカードを準備中…
 settings-ngcd-prepare-card-blocked = 準備する前に実行中の Neo Geo CD ゲームを閉じてください。
 # Context: Neo Geo CD settings page, help text under the opt-in card setup button. Room: two lines.
 settings-ngcd-prepare-card-help = 裏で Universe BIOS を起動し、CDZ を選んで空カードを保存します。既存データは上書きしません。
+
+## Atari Lynx boot ROM (Settings → BIOS).
+
+settings-bios-slot-lynx-boot = Atari Lynx ブート ROM
+
+## Libretro cores page and hosted core options (E3.8-2).
+
+settings-page-libretro = Libretro コア
+settings-libretro-intro = 外部 libretro コア、コアフォルダ、拡張子の関連付けを管理します。
+settings-libretro-folders-heading = コアフォルダ
+settings-libretro-default-dir = 標準フォルダ: { $path }
+settings-libretro-no-folders = 追加のコアフォルダはありません。
+settings-libretro-remove-folder = 削除
+settings-libretro-remove-folder-for = { $path } を削除
+settings-libretro-add-folder = フォルダを追加…
+settings-libretro-rescan = 再スキャン
+settings-libretro-scanning = スキャン中…
+settings-libretro-rescan-scanning = 再スキャン、スキャン中
+settings-libretro-cores-heading = インストール済みコア
+settings-libretro-no-cores = libretro コアが見つかりません。フォルダを追加するか標準フォルダに配置して、再スキャンを選んでください。
+settings-libretro-info-badge = Info
+settings-libretro-no-info-badge = .info なし
+settings-libretro-extensions = 拡張子: { $extensions }
+settings-libretro-firmware = ファームウェア: { $summary }
+settings-libretro-launch = 起動
+settings-libretro-launch-for = ゲームなしで { $core } を起動
+settings-libretro-open-rom = ROM を開く…
+settings-libretro-open-rom-for = { $core } で ROM を開く
+settings-libretro-assoc-heading = 拡張子の関連付け
+settings-libretro-assoc-help = 各拡張子で使う標準の libretro コアを選ぶか、自動 / 毎回確認のままにします。
+settings-libretro-no-assoc = 拡張子の関連付けはありません。
+settings-libretro-assoc-auto = 自動 / 毎回確認
+settings-libretro-assoc-for = { $extension } ファイルの標準 libretro コア
+settings-libretro-options-heading = コアオプション
+settings-libretro-options-general = 一般
+settings-libretro-option-default = 標準: { $value }
+settings-libretro-option-reset = リセット
+settings-libretro-option-reset-for = { $option } を標準に戻す

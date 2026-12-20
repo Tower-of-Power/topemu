@@ -37,7 +37,7 @@
 //! The host drains the transmit queue and fills the receive queue between
 //! fields. All state, including both queues, lives in one volatile
 //! cartridge `MemBlock` (key 7), so snapshots, rewind and run-ahead carry
-//! them. The CART scalar layout and `schema.lock` do not change.
+//! them. The CART scalar layout and `schemas/md.lock` do not change.
 //!
 //! # Register / port map
 //!

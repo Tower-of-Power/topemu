@@ -185,6 +185,7 @@ pub(super) fn save_files(
         Some(Family::GameBoy | Family::GameBoyColor) => {
             Some(crate::launch::gb::save_files(folders, config, key))
         }
+        Some(Family::Lynx) => Some(crate::launch::lynx::save_files(folders, config, key)),
         _ => folders.library_save_files(config, key),
     }
 }
@@ -205,6 +206,7 @@ fn read_board(config: &Config, key: &str, family: Family, source: &Source) -> Op
         Family::GameBoy | Family::GameBoyColor => {
             Some(crate::launch::gb::cartridge_status(config, key, &bytes, source).0)
         }
+        Family::Lynx => Some(crate::launch::lynx::cartridge_status(config, key, &bytes).0),
         Family::Snes => crate::launch::snes::describe_board_short(source, &bytes),
         _ => Some(
             crate::launch::sms_settings(family, config, key, &bytes)

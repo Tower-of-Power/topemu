@@ -684,3 +684,18 @@ pub use state::{DsppState, PipelineState};
 pub const CHUNK: [u8; 4] = *b"DSPP";
 /// Savestate chunk version.
 pub const VERSION: u16 = 1;
+
+/// Optional pipeline observations. The ordinary tick specializes this away.
+pub trait DsppObserver {
+    const ENABLED: bool = true;
+
+    fn instruction(&mut self, _pc: u16, _word: u16, _delay_slot: bool, _subr: u16) {}
+    fn program_read(&mut self, _address: u16, _word: u16) {}
+    fn data_read(&mut self, _address: u16, _word: u16) {}
+    fn data_write(&mut self, _address: u16, _word: u16) {}
+    fn frame(&mut self, _overrun: bool) {}
+}
+
+impl DsppObserver for () {
+    const ENABLED: bool = false;
+}

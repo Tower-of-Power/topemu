@@ -231,6 +231,18 @@ impl Window {
             ui.label("Memory space unavailable.");
             return None;
         };
+        if bank_selector(
+            ui,
+            view,
+            request.space,
+            region.end.saturating_add(1),
+            &mut request.start,
+        ) {
+            request.expression = None;
+            request.selected = None;
+            self.input.clear();
+            self.error = None;
+        }
         if let Some(text) = &request.expression
             && let Some(result) = view.address_result(request.space, text)
         {
@@ -448,6 +460,70 @@ fn space_name(view: &View, space: AddressSpace) -> Option<&'static str> {
                 .iter()
                 .find_map(|&(id, name)| (id == space).then_some(name))
         })
+}
+
+fn gb_bank_width(view: &View, space: AddressSpace) -> Option<u64> {
+    if !view.cpus().iter().any(|cpu| cpu.name == "SM83") {
+        return None;
+    }
+    match space_name(view, space)? {
+        "Cartridge ROM" => Some(0x4000),
+        "VRAM" | "Cartridge SRAM" => Some(0x2000),
+        "WRAM" => Some(0x1000),
+        _ => None,
+    }
+}
+
+fn bank_selector(
+    ui: &mut Ui,
+    view: &View,
+    space: AddressSpace,
+    space_len: u64,
+    start: &mut u64,
+) -> bool {
+    let Some(bank_width) = gb_bank_width(view, space) else {
+        return false;
+    };
+    let bank_count = space_len / bank_width;
+    if bank_count <= 1 {
+        return false;
+    }
+    let current_bank = (*start / bank_width).min(bank_count - 1);
+    let mut selected_bank = current_bank;
+    ui.horizontal_wrapped(|ui| {
+        let label = ui.label("Bank");
+        let fmt_bank = |bank: u64| {
+            if bank > 0xff {
+                format!("${bank:03X}")
+            } else {
+                format!("${bank:02X}")
+            }
+        };
+        egui::ComboBox::from_id_salt(("memory bank", space))
+            .selected_text(fmt_bank(selected_bank))
+            .show_ui(ui, |ui| {
+                for bank in 0..bank_count {
+                    if ui
+                        .selectable_value(&mut selected_bank, bank, fmt_bank(bank))
+                        .clicked()
+                    {
+                        ui.close();
+                    }
+                }
+            })
+            .response
+            .labelled_by(label.id);
+        let in_bank = *start % bank_width;
+        ui.weak(format!(
+            "of {bank_count} · bank offset +${in_bank:04X} ({} KiB/bank)",
+            bank_width / 1024
+        ));
+    });
+    if selected_bank != current_bank {
+        *start = selected_bank * bank_width;
+        return true;
+    }
+    false
 }
 
 pub(super) fn page_navigation(ui: &mut Ui, start: u64, end: u64, size: u64) -> Option<u64> {

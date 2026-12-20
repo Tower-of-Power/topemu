@@ -8,23 +8,25 @@ use top_bus::{
     Access, Apply, AsyncIn, Bus, Class, Cycle, CycleKind, CycleReq, CycleStatus, Event, Finish,
     Limit, Master, MasterId, Observer, ProbeEvent, Received, Rewind, SampleAt, Size, SourceId,
     Timing,
+    arbitration::{Deadline, DmaChannel, SharedBus},
     arm::{ArmCycleKind, ArmMeta},
     av::{AudioSink, FrameSink, PixelCode, Span},
 };
 use top_clio::{Clio, VdlpDot};
 use top_dspp::{Dspp, FIFO_DEPTH};
 use top_madam::{
-    AUDIO_BURST_WORDS, AUDIO_INTER_BURST_B_TICKS, AudioDmaDirection, EO_CRC_BASE,
-    MAX_VDL_ENTRY_WORDS, Madam, SAM_LINE_BYTES, SAM_PAGE_BYTES, SAM_PAGE_WORDS, SAM_SPORT_OFFSET,
-    SAM_VDL_CURR_OFFSET, SAM_VDL_PREV_OFFSET, SportOutcome, VdlDmaSnapshot, VdlFetchRecord,
-    VdlRowCapture, read_sam_row_pixel,
+    AUDIO_BURST_WORDS, AUDIO_INTER_BURST_B_TICKS, AudioDmaDirection, CEL_BURST_MAX,
+    CelCommitOutcome, CelEndRecord, CelFetchRecord, CelFetchWord, CelPhase, CelPixelCommit,
+    CelSnapshot, EO_CRC_BASE, MAX_CEL_FETCH_WORDS, MAX_VDL_ENTRY_WORDS, Madam, SAM_LINE_BYTES,
+    SAM_PAGE_BYTES, SAM_PAGE_WORDS, SAM_SPORT_OFFSET, SAM_VDL_CURR_OFFSET, SAM_VDL_PREV_OFFSET,
+    SportOutcome, VdlDmaSnapshot, VdlFetchRecord, VdlRowCapture, read_sam_row_pixel,
 };
 use top_state::{MachineIdentity, Slot, Synced};
 use top_time::{DomainId, TdoTimebase, Time};
 
 use super::{
     audio::TdoAudioState,
-    bus::{CpuTransfer, TdoBus, TdoTarget, pbus_ram},
+    bus::{CpuTransfer, TdoBoardState, TdoBus, TdoTarget, pbus_ram},
     config::{TdoBootError, TdoConfig, TdoFirmware},
     pbus_chain::{TdoController, TdoPbusState},
     state::{TdoParameters, TdoScalars},
@@ -36,25 +38,81 @@ use crate::{
     exec::{Composition, Exec, Execution, Resource, ResourceTable, TableKind},
 };
 
-pub(super) const POLICY: &[u8] = b"tdo/epoch-6/tie-6";
-pub(super) const BEHAVIOUR_EPOCH: u32 = 6;
+pub(super) const POLICY: &[u8] = b"tdo/epoch-8/tie-8";
+pub(super) const BEHAVIOUR_EPOCH: u32 = 8;
+/// CLIO `INT0` bit 9: MADAM CEL engine completion / pause (`SPR`).
+const CLIO_INT0_SPR: u32 = 1 << 9;
+crate::exec::register_masters!(Slot {
+    Arm,
+    Pbus,
+    XbusDma,
+    MadamSport,
+    MadamVdl,
+    AudioDma,
+    MadamCel,
+});
 /// Observation master ID for the ARM60 CPU.
-pub const ARM_MASTER_ID: MasterId = 0;
+pub const ARM_MASTER_ID: MasterId = Slot::Arm as MasterId;
 /// Physical bus master for MADAM's player-port DMA channel.
-pub const PBUS_MASTER_ID: MasterId = 1;
+pub const PBUS_MASTER_ID: MasterId = Slot::Pbus as MasterId;
 /// Bus master ID attributed to MADAM/CLIO XBUS DMA physical RAM accesses.
-pub const XBUS_DMA_MASTER_ID: MasterId = 2;
+pub const XBUS_DMA_MASTER_ID: MasterId = Slot::XbusDma as MasterId;
 /// Observation master ID for MADAM SPORT VRAM transfers.
-pub const MADAM_SPORT_MASTER_ID: MasterId = 3;
+pub const MADAM_SPORT_MASTER_ID: MasterId = Slot::MadamSport as MasterId;
 /// Observation master ID for MADAM VDL / SAM video DMA reads.
-pub const MADAM_VDL_MASTER_ID: MasterId = 4;
+pub const MADAM_VDL_MASTER_ID: MasterId = Slot::MadamVdl as MasterId;
 /// Physical bus master for MADAM's CLIO audio DMA channels (EI 0..=12, EO 0..=3).
-pub const AUDIO_DMA_MASTER_ID: MasterId = 5;
+pub const AUDIO_DMA_MASTER_ID: MasterId = Slot::AudioDma as MasterId;
+/// Physical bus master for MADAM's CEL engine (CCB fetches and pixel VRAM writes).
+pub const MADAM_CEL_MASTER_ID: MasterId = Slot::MadamCel as MasterId;
 
-pub(super) static TABLE: ResourceTable =
-    ResourceTable::exact::<6, { Resource::Global as usize + 1 }>(|seed| {
-        top_state::xxh64(seed, POLICY)
-    });
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Dma {
+    Pbus,
+    Audio,
+    Cel,
+    Xbus,
+}
+
+// ADR-0026 step 4 service order, independent of master numbering.
+const CHANNELS: [DmaChannel<Dma>; 4] = [
+    DmaChannel {
+        key: Dma::Pbus,
+        master: PBUS_MASTER_ID,
+    },
+    DmaChannel {
+        key: Dma::Audio,
+        master: AUDIO_DMA_MASTER_ID,
+    },
+    DmaChannel {
+        key: Dma::Cel,
+        master: MADAM_CEL_MASTER_ID,
+    },
+    DmaChannel {
+        key: Dma::Xbus,
+        master: XBUS_DMA_MASTER_ID,
+    },
+];
+
+fn pbus_eligible(requested: bool, serial: Option<u64>) -> bool {
+    requested && serial.is_none()
+}
+
+impl TdoBoardState {
+    fn shared_bus(&self, dma_effect: Option<u64>) -> SharedBus {
+        SharedBus {
+            cpu_end: self.in_flight_end,
+            cpu_active: self.in_flight_active,
+            cpu_locked: self.arm_swap_locked,
+            dma_effect,
+        }
+    }
+}
+
+pub(super) static TABLE: ResourceTable = ResourceTable::exact::<
+    { Slot::COUNT },
+    { Resource::Global as usize + 1 },
+>(|seed| top_state::xxh64(seed, POLICY));
 static AUDIT_TABLE: ResourceTable = ResourceTable {
     audit: true,
     ..TABLE
@@ -105,64 +163,44 @@ impl TdoMachine {
 
     /// Computes the next strictly-or-equal non-dot event tick `<= horizon` where
     /// any device (48 kHz audio output, reset, CLIO timer visit, drive
-    /// publication, DSPP/`AUDWS`, PBUS, audio DMA, XBUS DMA, or ARM60 phase)
+    /// publication, DSPP/`AUDWS`, PBUS, audio DMA, CEL, XBUS DMA, or ARM60 phase)
     /// needs service.
     fn next_non_dot_tick(&self, cursor: u64, horizon: u64) -> u64 {
         let board = &self.bus.board;
-        let mut next = horizon;
-
-        next = next.min(self.bus.audio.next_output_tick(self.bus.output_pair));
-        next = next.min(self.bus.audio.next_dac_tick);
-
-        if board.pending_soft_reset {
-            next = next.min(board.soft_reset_at);
-        }
-
-        if let Some(tray_at) = self.bus.drive.next_tray_event() {
-            next = next.min(tray_at);
-        }
+        let mut next = Deadline::new(horizon);
+        next.include(Some(self.bus.audio.next_output_tick(self.bus.output_pair)));
+        next.include(Some(self.bus.audio.next_dac_tick));
+        next.include(board.pending_soft_reset.then_some(board.soft_reset_at));
+        next.include(self.bus.drive.next_tray_event());
 
         let timer_b = self.bus.clio.ticks_until_next_timer_step();
         let next_timer = board
             .b_tick_epoch
             .saturating_add(timer_b.saturating_mul(self.bus.bus_period));
-        next = next.min(next_timer);
+        next.include(Some(next_timer));
 
-        if let Some(pub_at) = self.bus.drive.next_publication() {
-            next = next.min(pub_at);
+        next.include(self.bus.drive.next_publication());
+        next.include(self.bus.pbus.next_beam_edge(
+            &self.bus.clio,
+            board.dot_epoch,
+            self.bus.timebase,
+        ));
+        next.include(self.next_dspp_wakeup());
+        let serial = self.bus.pbus.next_edge();
+        next.include(serial);
+        for channel in CHANNELS {
+            next.include(match channel.key {
+                Dma::Pbus => self.next_pbus_dma_tick(cursor, serial),
+                Dma::Audio => self.next_audio_dma_tick(cursor),
+                Dma::Cel => self.next_cel_tick(cursor),
+                Dma::Xbus => {
+                    let dipir_ok = self.bus.clio.dipir_allows_dma(self.bus.clio.xbus_dev_sel());
+                    self.bus.xbus.next_dma_beat(&self.bus.drive, dipir_ok)
+                }
+            });
         }
-
-        if let Some(edge) =
-            self.bus
-                .pbus
-                .next_beam_edge(&self.bus.clio, board.dot_epoch, self.bus.timebase)
-        {
-            next = next.min(edge);
-        }
-        if let Some(edge) = self.next_dspp_wakeup() {
-            next = next.min(edge);
-        }
-
-        if let Some(edge) = self.bus.pbus.next_edge() {
-            next = next.min(edge);
-        }
-        if let Some(edge) = self.next_pbus_dma_tick(cursor) {
-            next = next.min(edge);
-        }
-        if let Some(edge) = self.next_audio_dma_tick(cursor) {
-            next = next.min(edge);
-        }
-
-        let dipir_ok = self.bus.clio.dipir_allows_dma(self.bus.clio.xbus_dev_sel());
-        if let Some(dma_at) = self.bus.xbus.next_dma_beat(&self.bus.drive, dipir_ok) {
-            next = next.min(dma_at);
-        }
-
-        if let Some(arm_edge) = self.next_arm_tick() {
-            next = next.min(arm_edge);
-        }
-
-        next
+        next.include(self.next_arm_tick());
+        next.next_at(cursor).unwrap_or(horizon)
     }
 
     fn next_dot_tick(&self) -> u64 {
@@ -205,22 +243,22 @@ impl TdoMachine {
                 .reset_released
                 .map(|released| released.max(self.arm.now()));
         }
-        Some(self.arm.now().max(board.arm_retry_at.unwrap_or(0)))
+        Some(SharedBus::cpu_wakeup(self.arm.now(), board.arm_retry_at))
     }
 
-    fn next_pbus_dma_tick(&self, cursor: u64) -> Option<u64> {
+    fn pbus_request(&self, serial: Option<u64>) -> (SharedBus, bool) {
         let madam = self.bus.madam.state();
-        if let Some(effect) = madam.pbus_effect() {
-            return Some(effect);
-        }
-        (madam.pbus_requested()
-            && self.bus.pbus.next_edge().is_none()
-            && !self.bus.board.arm_swap_locked)
-            .then_some(
-                cursor
-                    .max(self.bus.board.in_flight_end)
-                    .max(madam.audio_effect().unwrap_or(0)),
-            )
+        let mut bus = self.bus.board.shared_bus(madam.pbus_effect());
+        bus.cpu_end = bus
+            .cpu_end
+            .max(madam.audio_effect().unwrap_or(0))
+            .max(madam.cel_effect().unwrap_or(0));
+        (bus, pbus_eligible(madam.pbus_requested(), serial))
+    }
+
+    fn next_pbus_dma_tick(&self, cursor: u64, serial: Option<u64>) -> Option<u64> {
+        let (bus, eligible) = self.pbus_request(serial);
+        bus.dma_wakeup(cursor, eligible)
     }
 
     fn next_audio_dma_tick(&self, cursor: u64) -> Option<u64> {
@@ -233,7 +271,8 @@ impl TdoMachine {
         }
         let slot_free = cursor
             .max(self.bus.board.in_flight_end)
-            .max(madam.pbus_effect().unwrap_or(0));
+            .max(madam.pbus_effect().unwrap_or(0))
+            .max(madam.cel_effect().unwrap_or(0));
         if madam.audio_beats_left() > 0 {
             return Some(slot_free);
         }
@@ -241,14 +280,46 @@ impl TdoMachine {
         (eligible != 0).then_some(slot_free.max(madam.audio_gap_until()))
     }
 
-    fn step_dspp_tick(&mut self, audws_falling: bool) {
+    fn next_cel_tick(&self, cursor: u64) -> Option<u64> {
+        let madam = self.bus.madam.state();
+        if madam.cel_phase() == CelPhase::Idle {
+            return None;
+        }
+        if let Some(effect) = madam.cel_effect() {
+            return Some(effect);
+        }
+        match madam.cel_phase() {
+            CelPhase::SetupWait | CelPhase::EndCcb => Some(cursor.max(madam.cel_ready_at())),
+            CelPhase::FetchCcb if self.bus.madam.peek_cel_state().ccb_addr == 0 => {
+                Some(cursor.max(madam.cel_ready_at()))
+            }
+            CelPhase::FetchCcb | CelPhase::ScanPixel => {
+                if self.bus.board.arm_swap_locked {
+                    return None;
+                }
+                Some(
+                    cursor
+                        .max(self.bus.board.in_flight_end)
+                        .max(madam.cel_ready_at())
+                        .max(madam.pbus_effect().unwrap_or(0))
+                        .max(madam.audio_effect().unwrap_or(0)),
+                )
+            }
+            CelPhase::Idle => None,
+        }
+    }
+
+    fn step_dspp_tick<D: super::debug::Tap>(&mut self, audws_falling: bool, debug: &mut D) {
+        if D::ENABLED {
+            debug.dspp_tick(self.bus.audio.dspp_next_tick);
+        }
         let pre_counts: [u8; 13] = core::array::from_fn(|ch| {
             self.bus
                 .dspp
                 .peek_ei_status(ch)
                 .map_or(0, |status| (status & 0x0F).to_le_bytes()[0])
         });
-        let events = self.bus.dspp.tick(audws_falling);
+        let events = self.bus.dspp.tick_observed(audws_falling, debug);
         if events.frame.is_some_and(|frame| frame.overrun) {
             self.bus.clio.latch_dspp_error();
         }
@@ -269,10 +340,10 @@ impl TdoMachine {
             .saturating_add(self.bus.dspp_period);
     }
 
-    fn catch_up_dspp_before(&mut self, limit: u64) {
+    fn catch_up_dspp_before<D: super::debug::Tap>(&mut self, limit: u64, debug: &mut D) {
         let mut stepped = false;
         while self.bus.audio.dspp_next_tick < limit {
-            self.step_dspp_tick(false);
+            self.step_dspp_tick(false, debug);
             stepped = true;
         }
         if stepped {
@@ -280,13 +351,13 @@ impl TdoMachine {
         }
     }
 
-    fn advance_dspp_and_audws(&mut self, at: u64) {
-        self.catch_up_dspp_before(at);
+    fn advance_dspp_and_audws<D: super::debug::Tap>(&mut self, at: u64, debug: &mut D) {
+        self.catch_up_dspp_before(at, debug);
         let audws_due = at == self.bus.audio.next_dac_tick;
         let x25m_due = at == self.bus.audio.dspp_next_tick;
         if x25m_due {
             let audws_edge = audws_due && self.bus.clio.audout_enabled();
-            self.step_dspp_tick(audws_edge);
+            self.step_dspp_tick(audws_edge, debug);
             if audws_due {
                 let sample = if self.bus.clio.audout_enabled() {
                     self.bus.dspp.peek_pcm()
@@ -298,14 +369,16 @@ impl TdoMachine {
             }
             self.bus.sync_dspp_to_clio();
         } else if audws_due {
-            if self.bus.clio.audout_enabled()
-                && self
-                    .bus
-                    .dspp
-                    .audws_falling_edge()
-                    .is_some_and(|frame| frame.overrun)
-            {
-                self.bus.clio.latch_dspp_error();
+            if self.bus.clio.audout_enabled() {
+                if let Some(frame) = self.bus.dspp.audws_falling_edge() {
+                    if D::ENABLED {
+                        debug.dspp_tick(at);
+                        debug.frame(frame.overrun);
+                    }
+                    if frame.overrun {
+                        self.bus.clio.latch_dspp_error();
+                    }
+                }
             }
             let sample = if self.bus.clio.audout_enabled() {
                 self.bus.dspp.peek_pcm()
@@ -398,8 +471,8 @@ impl TdoMachine {
         }
     }
 
-    /// Advance the PBUS wire, commit held PBUS or CLIO audio DMA beats, and
-    /// arbitrate a free RAM slot (PBUS channel 8 > CLIO audio > fresh ARM60).
+    /// Advance the PBUS wire, commit held PBUS, CLIO audio, or MADAM CEL DMA beats, and
+    /// arbitrate a free RAM slot (PBUS channel 8 > CLIO audio > MADAM CEL > fresh ARM60).
     fn service_dma<B: Exec>(&mut self, run: &mut Execution<'_, B>, at: u64) {
         self.bus
             .pbus
@@ -460,21 +533,93 @@ impl TdoMachine {
                     at,
                 });
             }
+        } else {
+            self.commit_cel_beat(run, at);
         }
-        if self.bus.board.in_flight_active
-            || at < self.bus.board.in_flight_end
-            || self.bus.board.arm_swap_locked
-            || self.bus.madam.state().active_dma_effect().is_some()
-        {
+        self.service_cel_internal(run, at);
+        let madam = self.bus.madam.state();
+        let active_dma = madam.active_dma_effect();
+        let mut bus = self.bus.board.shared_bus(active_dma);
+        bus.cpu_end = bus
+            .cpu_end
+            .max(madam.audio_effect().unwrap_or(0))
+            .max(madam.cel_effect().unwrap_or(0));
+        if bus.cpu_active || at < bus.cpu_end || bus.cpu_locked || bus.dma_effect.is_some() {
             return;
         }
-        if self.next_pbus_dma_tick(at) == Some(at) {
+        let eligible = pbus_eligible(madam.pbus_requested(), self.bus.pbus.next_edge());
+        if bus.can_grant(at, eligible) {
             let effect = at + 2 * self.bus.bus_period;
             let granted = self.bus.madam.grant_pbus(effect);
             debug_assert!(granted);
             return;
         }
         self.arbitrate_audio_dma(at);
+        if self.bus.madam.state().active_dma_effect().is_some() {
+            return;
+        }
+        self.arbitrate_cel(run, at);
+    }
+
+    fn commit_cel_beat<B: Exec>(&mut self, run: &mut Execution<'_, B>, at: u64) {
+        if self.bus.madam.state().cel_effect() != Some(at) {
+            return;
+        }
+        let mut fetch_words = [CelFetchWord { addr: 0, data: 0 }; MAX_CEL_FETCH_WORDS];
+        let log = B::OBSERVED.then_some(&mut fetch_words);
+        let outcome = self.bus.madam.commit_cel(
+            at,
+            self.bus.bus_period,
+            &mut self.bus.dram,
+            &mut self.bus.vram,
+            log,
+        );
+        match outcome {
+            CelCommitOutcome::None => {}
+            CelCommitOutcome::FetchedCcb(rec) => {
+                run.count(|c| c.masters[usize::from(MADAM_CEL_MASTER_ID)].cycles += 1);
+                if B::OBSERVED {
+                    emit_cel_fetch_obs(run, rec, &fetch_words[..rec.word_count], at);
+                }
+            }
+            CelCommitOutcome::WrotePixel(px) => {
+                run.count(|c| c.masters[usize::from(MADAM_CEL_MASTER_ID)].cycles += 1);
+                if B::OBSERVED {
+                    emit_cel_pixel_obs(run, px, at);
+                }
+            }
+        }
+    }
+
+    fn service_cel_internal<B: Exec>(&mut self, run: &mut Execution<'_, B>, at: u64) {
+        if let Some(end) = self.bus.madam.advance_cel_internal(at) {
+            if end.raise_spr_irq {
+                self.bus.clio.raise_int0(CLIO_INT0_SPR);
+            }
+            if B::OBSERVED {
+                emit_cel_end_obs(run, end, at);
+            }
+        }
+    }
+
+    fn arbitrate_cel<B: Exec>(&mut self, run: &mut Execution<'_, B>, at: u64) {
+        if !self.bus.madam.cel_active() {
+            return;
+        }
+        let burst = self.bus.madam.state().cel_burst_count();
+        let cpu_waiting = self.bus.board.arm_retry_at == Some(at);
+        let fiq_yield = self.bus.clio.fiq_asserted() && burst > 0;
+        let yield_to_cpu = (cpu_waiting && burst >= CEL_BURST_MAX) || fiq_yield;
+        let _ = self.bus.madam.grant_cel(
+            at,
+            self.bus.bus_period,
+            &self.bus.dram,
+            &self.bus.vram,
+            yield_to_cpu,
+        );
+        if self.bus.madam.state().cel_phase() == CelPhase::EndCcb {
+            self.service_cel_internal(run, at);
+        }
     }
 
     /// Advances CLIO B-clock timers up to `at` (inclusive when `inclusive` is
@@ -549,9 +694,10 @@ impl TdoMachine {
         }
 
         if V::EMIT {
-            const ZERO_CHUNK: [PixelCode; 64] = [PixelCode(0); 64];
+            const ZERO_CHUNK: [PixelCode; 64] =
+                [PixelCode::rgb888(top_bus::av::SourceId::TdoClio, None); 64];
             let raster = self.bus.clio.vcnt();
-            let period = self.bus.timebase.dot();
+            let period = self.bus.dot_period;
             let mut emitted = 0u16;
             while emitted < count {
                 let chunk = (count - emitted).min(64);
@@ -625,11 +771,12 @@ impl TdoMachine {
 
     /// Advances one video dot at `at` (updating `HCNT`/`VCNT`/`PCSC`/`VINT`,
     /// running MADAM VDL/SAM capture at line start, and emitting one dot).
-    fn step_video_dot<X: Exec, V: VideoOut>(
+    fn step_video_dot<X: Exec, V: VideoOut, D: super::debug::Tap>(
         &mut self,
         run: &mut Execution<'_, X>,
         at: u64,
         video: &mut V,
+        debug: &mut D,
     ) {
         if self.bus.clio.dot_emitted() {
             let events = self.bus.clio.advance_dots(1);
@@ -637,7 +784,7 @@ impl TdoMachine {
             if events.pcsc {
                 self.bus.madam.on_pcsc();
                 if events.watchdog_reset {
-                    self.catch_up_dspp_before(at);
+                    self.catch_up_dspp_before(at, debug);
                     self.apply_reset_at(at, true);
                 } else {
                     if events.field_end {
@@ -676,7 +823,7 @@ impl TdoMachine {
                 Span {
                     raster: self.bus.clio.vcnt(),
                     start: at,
-                    period: self.bus.timebase.dot(),
+                    period: self.bus.dot_period,
                 },
                 &[code],
             );
@@ -740,34 +887,37 @@ impl TdoMachine {
         video: &mut impl FrameSink,
     ) {
         let mut sink = SinkOut(video);
-        self.run_loop(run, from, &mut sink);
+        self.run_loop(run, from, &mut sink, &mut ());
     }
 
     /// Runs the machine over the half-open interval `[from, run.stop_at)` in
     /// strict ADR-0026 tie order (steps 1–6).
-    fn run_loop<X: Exec, V: VideoOut>(
+    pub(super) fn run_loop<X: Exec, V: VideoOut, D: super::debug::Tap>(
         &mut self,
         run: &mut Execution<'_, X>,
         from: u64,
         video: &mut V,
-    ) {
+        debug: &mut D,
+    ) -> u64 {
         let mut cursor = from;
         while cursor < run.stop_at {
-            let next_other = self.next_non_dot_tick(cursor, run.stop_at);
+            let horizon = if D::ENABLED {
+                debug.ceiling(run.stop_at)
+            } else {
+                run.stop_at
+            };
+            let next_other = self.next_non_dot_tick(cursor, horizon);
             let next_dot = self.next_dot_tick();
-            if next_dot < next_other
-                && self.skip_blank_dot_run(run, next_other.min(run.stop_at), video)
-            {
+            if next_dot < next_other && self.skip_blank_dot_run(run, next_other, video) {
                 cursor = self.bus.board.dot_epoch.saturating_add(1).max(cursor);
                 continue;
             }
             let next = next_other.min(next_dot);
-            if next >= run.stop_at {
-                // No further discrete event inside [cursor, run.stop_at):
-                // sync partial B-clock timer and DSPP counts strictly before stop_at.
-                self.advance_clio_timers_to(run.stop_at, false);
-                self.catch_up_dspp_before(run.stop_at);
-                break;
+            if next >= horizon {
+                // Sync partial B-clock timer and DSPP counts strictly before the horizon.
+                self.advance_clio_timers_to(horizon, false);
+                self.catch_up_dspp_before(horizon, debug);
+                return horizon;
             }
             let at = next.max(cursor);
 
@@ -779,7 +929,7 @@ impl TdoMachine {
                 self.bus.pcm.record(frame);
             }
             if self.bus.board.pending_soft_reset && self.bus.board.soft_reset_at <= at {
-                self.catch_up_dspp_before(at);
+                self.catch_up_dspp_before(at, debug);
                 self.apply_reset_at(at, false);
             }
             if self.bus.drive.apply_due_tray(at) {
@@ -793,7 +943,7 @@ impl TdoMachine {
             // VDL/SAM capture (before tied SPORT/RAM stores), dot scanout, and watchdog expiry.
             self.advance_clio_timers_to(at, true);
             if self.next_dot_tick() <= at {
-                self.step_video_dot(run, at, video);
+                self.step_video_dot(run, at, video, debug);
             }
 
             // Sample the settled raster before a PBUS Load at this edge.
@@ -812,30 +962,16 @@ impl TdoMachine {
             self.bus
                 .clio
                 .set_exint(self.bus.xbus.exint_asserted(&self.bus.drive));
-            self.advance_dspp_and_audws(at);
+            self.advance_dspp_and_audws(at, debug);
 
-            // Step 4: commit granted MADAM DMA (PBUS ch 8 and CLIO audio channels),
+            // Step 4: commit granted MADAM DMA (PBUS ch 8, CLIO audio, and CEL engine),
             // arbitrate free RAM slots, and step XBUS DMA beats ahead of ARM60.
             self.service_dma(run, at);
-            self.step_xbus_dma(run, at);
+            self.step_xbus_dma(run, at, XBUS_DMA_MASTER_ID);
 
             // Step 5: run ARM60 phases due at `at` (granted strobe, in-cycle sample,
             // internal step, reset transition, or fresh cycle grant) using pre-`at` `nFIQ` history.
-            let inputs = self.arm_inputs();
-            let arm_due = self.next_arm_tick().is_some_and(|edge| edge <= at);
-            if arm_due {
-                let mut port = TdoArmBus {
-                    bus: &mut self.bus,
-                    run,
-                    now: at,
-                    horizon: at.saturating_add(1),
-                };
-                let limit = Limit {
-                    until: at.saturating_add(1),
-                    steps: 64,
-                };
-                let _ = self.arm.run(&mut port, &inputs, limit);
-            }
+            self.run_arm_edge(run, at, debug);
 
             // Step 6: recompute `nFIQ` from settled state; visible on next legal edge.
             self.settle_fiq(at);
@@ -845,15 +981,49 @@ impl TdoMachine {
             }
 
             cursor = at.saturating_add(1);
+            if D::ENABLED && cursor >= debug.ceiling(run.stop_at) {
+                return cursor;
+            }
+        }
+        run.stop_at
+    }
+
+    pub(super) fn debug_edge_due(&self, edge: u64) -> bool {
+        self.next_dot_tick() <= edge || self.next_non_dot_tick(edge, edge.saturating_add(1)) <= edge
+    }
+
+    fn run_arm_edge<X: Exec, D: super::debug::Tap>(
+        &mut self,
+        run: &mut Execution<'_, X>,
+        at: u64,
+        debug: &mut D,
+    ) {
+        let inputs = self.arm_inputs();
+        if self.next_arm_tick().is_some_and(|edge| edge <= at) {
+            if D::ENABLED {
+                debug.arm_context(self.arm.state());
+            }
+            let mut port = TdoArmBus {
+                bus: &mut self.bus,
+                run,
+                now: at,
+                horizon: at.saturating_add(1),
+                debug,
+            };
+            let limit = Limit {
+                until: at.saturating_add(1),
+                steps: 64,
+            };
+            let _ = self.arm.run(&mut port, &inputs, limit);
         }
     }
 
-    fn step_xbus_dma<X: Exec>(&mut self, run: &mut Execution<'_, X>, at: u64) {
+    fn step_xbus_dma<X: Exec>(&mut self, run: &mut Execution<'_, X>, at: u64, master: MasterId) {
         if let Some(beat) = self.bus.step_xbus_dma(at) {
-            run.count(|c| c.masters[usize::from(XBUS_DMA_MASTER_ID)].cycles += 1);
+            run.count(|c| c.masters[usize::from(master)].cycles += 1);
             if X::OBSERVED {
                 run.event(
-                    XBUS_DMA_MASTER_ID,
+                    master,
                     &Event::Cycle {
                         seq: beat.seq,
                         target: beat.target as u16,
@@ -868,7 +1038,7 @@ impl TdoMachine {
                     },
                 );
                 run.probe(&ProbeEvent::After {
-                    master: XBUS_DMA_MASTER_ID,
+                    master,
                     addr: beat.addr,
                     size: Size::Long,
                     pc: None,
@@ -881,15 +1051,16 @@ impl TdoMachine {
     }
 }
 
-struct TdoArmBus<'a, 'b, X: Exec> {
+struct TdoArmBus<'a, 'b, X: Exec, D> {
     bus: &'a mut TdoBus,
     run: &'a mut Execution<'b, X>,
+    debug: &'a mut D,
     now: u64,
     horizon: u64,
 }
 
-impl<X: Exec> Bus for TdoArmBus<'_, '_, X> {
-    const OBSERVED: bool = X::OBSERVED;
+impl<X: Exec, D: super::debug::Tap> Bus for TdoArmBus<'_, '_, X, D> {
+    const OBSERVED: bool = X::OBSERVED || D::ENABLED;
     const ACCESS_PROBES: bool = X::OBSERVED;
 
     fn cycle(&mut self, req: &CycleReq) -> Access {
@@ -902,7 +1073,10 @@ impl<X: Exec> Bus for TdoArmBus<'_, '_, X> {
                 end: Some(board.in_flight_end),
             });
         }
-        if let Some(effect) = self.bus.madam.state().active_dma_effect() {
+        if let Some(effect) = board
+            .shared_bus(self.bus.madam.state().active_dma_effect())
+            .cpu_retry()
+        {
             self.bus.board.arm_retry_at = Some(effect);
             return Access::Posted;
         }
@@ -939,7 +1113,8 @@ impl<X: Exec> Bus for TdoArmBus<'_, '_, X> {
         self.bus.board.in_flight_effect = effect;
         self.bus.board.in_flight_end = end;
 
-        self.run.count(|c| c.masters[0].cycles += 1);
+        self.run
+            .count(|c| c.masters[usize::from(ARM_MASTER_ID)].cycles += 1);
 
         Access::Granted(Timing {
             grant,
@@ -974,7 +1149,23 @@ impl<X: Exec> Bus for TdoArmBus<'_, '_, X> {
             self.bus.board.arm_swap_locked = false;
         }
 
-        if Self::OBSERVED {
+        if D::ENABLED {
+            let value = if kind.is_write() {
+                b.in_flight_data
+            } else {
+                data
+            };
+            self.debug.arm_transfer(
+                kind,
+                size,
+                b.in_flight_addr,
+                value,
+                b.in_flight_effect,
+                status,
+            );
+        }
+
+        if X::OBSERVED {
             let observed_data = if kind.is_write() {
                 b.in_flight_data
             } else {
@@ -1000,7 +1191,7 @@ impl<X: Exec> Bus for TdoArmBus<'_, '_, X> {
             }
         }
 
-        if Self::ACCESS_PROBES {
+        if X::OBSERVED {
             if let Some(sport_outcome) = sport {
                 emit_sport_probe_obs(self.run, sport_outcome, b.in_flight_effect, self.bus);
             }
@@ -1049,7 +1240,10 @@ impl<X: Exec> Bus for TdoArmBus<'_, '_, X> {
     }
 
     fn boundary(&mut self, master: MasterId, at: u64, handler: Option<u32>, commit: u64) {
-        if Self::OBSERVED {
+        if D::ENABLED {
+            self.debug.arm_boundary(at, handler, commit);
+        }
+        if X::OBSERVED {
             let event = match handler {
                 Some(pc) => ProbeEvent::HandlerEntry { master, pc, at },
                 None => ProbeEvent::InsnEnd { master, at },
@@ -1059,13 +1253,16 @@ impl<X: Exec> Bus for TdoArmBus<'_, '_, X> {
     }
 
     fn probe(&mut self, event: &ProbeEvent) {
-        if Self::OBSERVED {
+        if D::ENABLED {
+            self.debug.arm_probe(*event);
+        }
+        if X::OBSERVED {
             self.run.probe(event);
         }
     }
 
     fn completed_probe(&mut self, event: ProbeEvent, _status: CycleStatus) {
-        if Self::ACCESS_PROBES {
+        if X::OBSERVED {
             self.run.probe(&event);
         }
     }
@@ -1108,7 +1305,7 @@ impl Composition for Tdo {
     }
 
     fn run<X: Exec>(machine: &mut TdoMachine, run: &mut Execution<'_, X>, from: u64) {
-        machine.run_loop(run, from, &mut NoVideo);
+        machine.run_loop(run, from, &mut NoVideo, &mut ());
     }
 }
 
@@ -1211,6 +1408,137 @@ fn emit_vdl_row_obs<X: Exec>(
                 at,
             });
         }
+    }
+}
+
+fn emit_cel_fetch_obs<X: Exec>(
+    run: &mut Execution<'_, X>,
+    rec: CelFetchRecord,
+    words: &[CelFetchWord],
+    at: u64,
+) {
+    if X::OBSERVED {
+        let target = if rec.ccb_addr < 0x0020_0000 {
+            TdoTarget::Dram
+        } else {
+            TdoTarget::Vram
+        };
+        run.apply(
+            Resource::Board as u16,
+            &Apply {
+                source: SourceId::Master(MADAM_CEL_MASTER_ID),
+                class: Class::Start,
+                at: Time::tdo(at),
+                order: 4,
+                addr: rec.ccb_addr,
+                written: rec.flags,
+                sampled: rec.next_ccb,
+                status: CycleStatus::Ok,
+            },
+        );
+        run.event(
+            MADAM_CEL_MASTER_ID,
+            &Event::Cycle {
+                seq: rec.seq,
+                target: target as u16,
+                kind: CycleKind::Read,
+                addr: rec.ccb_addr,
+                data: rec.flags,
+                status: CycleStatus::Ok,
+                request: rec.grant,
+                grant: rec.grant,
+                effect: at,
+                end: at,
+            },
+        );
+        for &word in words {
+            run.probe(&ProbeEvent::Before {
+                master: MADAM_CEL_MASTER_ID,
+                addr: word.addr,
+                kind: CycleKind::Read,
+                at,
+            });
+            run.probe(&ProbeEvent::After {
+                master: MADAM_CEL_MASTER_ID,
+                addr: word.addr,
+                size: Size::Long,
+                pc: None,
+                data: word.data,
+                kind: CycleKind::Read,
+                at,
+            });
+        }
+    }
+}
+
+fn emit_cel_pixel_obs<X: Exec>(run: &mut Execution<'_, X>, px: CelPixelCommit, at: u64) {
+    if X::OBSERVED {
+        let target = if px.addr < 0x0020_0000 {
+            TdoTarget::Dram
+        } else {
+            TdoTarget::Vram
+        };
+        run.event(
+            MADAM_CEL_MASTER_ID,
+            &Event::Cycle {
+                seq: px.seq,
+                target: target as u16,
+                kind: CycleKind::Write,
+                addr: px.addr,
+                data: u32::from(px.pixel),
+                status: CycleStatus::Ok,
+                request: px.grant,
+                grant: px.grant,
+                effect: at,
+                end: at,
+            },
+        );
+        run.apply(
+            Resource::Board as u16,
+            &Apply {
+                source: SourceId::Master(MADAM_CEL_MASTER_ID),
+                class: Class::Change,
+                at: Time::tdo(at),
+                order: 4,
+                addr: px.addr,
+                written: u32::from(px.pixel),
+                sampled: 0,
+                status: CycleStatus::Ok,
+            },
+        );
+        run.probe(&ProbeEvent::Before {
+            master: MADAM_CEL_MASTER_ID,
+            addr: px.addr,
+            kind: CycleKind::Write,
+            at,
+        });
+        run.probe(&ProbeEvent::After {
+            master: MADAM_CEL_MASTER_ID,
+            addr: px.addr,
+            size: Size::Word,
+            pc: None,
+            data: u32::from(px.pixel),
+            kind: CycleKind::Write,
+            at,
+        });
+    }
+}
+
+fn emit_cel_end_obs<X: Exec>(run: &mut Execution<'_, X>, end: CelEndRecord, at: u64) {
+    if X::OBSERVED {
+        run.apply(
+            Resource::Board as u16,
+            &Apply {
+                source: SourceId::Master(MADAM_CEL_MASTER_ID),
+                class: Class::Sample,
+                at: Time::tdo(at),
+                order: 4,
+                addr: end.ccb_addr,
+                written: end.status,
+                sampled: end.next_ccb,
+                status: CycleStatus::Ok,
+            },
+        );
     }
 }
 
@@ -1620,5 +1948,116 @@ impl System<Tdo> {
     #[must_use]
     pub const fn tdo_peek_sport_flash_color(&self) -> u32 {
         self.machine.sys.bus.madam.peek_sport_flash_color()
+    }
+
+    /// Passive read-only view of MADAM's live CEL engine state.
+    #[must_use]
+    pub const fn tdo_peek_cel_state(&self) -> CelSnapshot {
+        self.machine.sys.bus.madam.peek_cel_state()
+    }
+
+    /// Reports whether MADAM's CEL engine is currently running (`Status.SPRON`).
+    #[must_use]
+    pub const fn tdo_cel_busy(&self) -> bool {
+        self.machine.sys.bus.madam.cel_busy()
+    }
+
+    /// Reports whether MADAM's CEL engine is paused at a CCB boundary (`Status.SPRPAU`).
+    #[must_use]
+    pub const fn tdo_cel_paused(&self) -> bool {
+        self.machine.sys.bus.madam.cel_paused()
+    }
+
+    /// Passive read-only view of MADAM's 32-entry 16-bit PLUT / PIP palette.
+    #[must_use]
+    pub const fn tdo_peek_plut(&self) -> &[u16; 32] {
+        self.machine.sys.bus.madam.plut()
+    }
+}
+
+#[cfg(test)]
+mod arbitration_tests {
+    use super::*;
+    use crate::tdo::{TdoProfile, tests::boot_synthetic};
+
+    #[test]
+    fn registration_preserves_identity_and_service_order() {
+        let legacy = ResourceTable::exact::<7, { Resource::Global as usize + 1 }>(|seed| {
+            top_state::xxh64(seed, b"tdo/epoch-7/tie-7")
+        });
+        assert_eq!(TABLE.fingerprint(), legacy.fingerprint());
+        assert_eq!(
+            AUDIT_TABLE.fingerprint(),
+            ResourceTable {
+                audit: true,
+                ..legacy
+            }
+            .fingerprint()
+        );
+        assert!(TABLE.closed(7));
+        assert_eq!(ARM_MASTER_ID, 0);
+        assert_eq!(MADAM_SPORT_MASTER_ID, 3);
+        assert_eq!(MADAM_VDL_MASTER_ID, 4);
+        assert_eq!(
+            CHANNELS.map(|c| (c.key, c.master)),
+            [
+                (Dma::Pbus, 1),
+                (Dma::Audio, 5),
+                (Dma::Cel, 6),
+                (Dma::Xbus, 2),
+            ]
+        );
+    }
+
+    #[test]
+    fn pbus_matches_legacy_wakeup_and_post_commit_grant() {
+        let mut board = TdoBoardState::power_on();
+        board.in_flight_end = 10;
+        for flags in 0..16 {
+            let requested = flags & 1 != 0;
+            let serial = (flags & 2 != 0).then_some(14);
+            board.arm_swap_locked = flags & 4 != 0;
+            board.in_flight_active = flags & 8 != 0;
+            let eligible = pbus_eligible(requested, serial);
+            for cursor in [9, 10, 11] {
+                for effect in [None, Some(8), Some(10), Some(12)] {
+                    // Freeze the pre-refactor truth table independently of SharedBus.
+                    let legacy = effect.or_else(|| {
+                        (requested && serial.is_none() && !board.arm_swap_locked)
+                            .then_some(cursor.max(board.in_flight_end))
+                    });
+                    let bus = board.shared_bus(effect);
+                    assert_eq!(bus.dma_wakeup(cursor, eligible), legacy);
+                    assert_eq!(bus.cpu_retry(), effect);
+                    // An effect at cursor is cleared before the grant check.
+                    if effect != Some(cursor) {
+                        assert_eq!(
+                            bus.can_grant(cursor, eligible),
+                            legacy == Some(cursor) && !board.in_flight_active
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn reset_overrides_stored_retry_after_dma_retires() {
+        let mut system = boot_synthetic(TdoProfile::Fz1Usa, &[]);
+        let machine = &mut system.machine.sys;
+        let now = machine.arm.now();
+        assert_eq!(machine.bus.madam.state().pbus_effect(), None);
+        machine.bus.board.reset_pending_arm = false;
+        machine.bus.board.arm_reset_held = false;
+        machine.bus.board.arm_retry_at = Some(now + 7);
+        assert_eq!(machine.next_arm_tick(), Some(now + 7));
+        machine.bus.board.arm_reset_held = true;
+        machine.bus.board.reset_released = None;
+        assert_eq!(machine.next_arm_tick(), None);
+        machine.bus.board.reset_released = Some(now + 3);
+        assert_eq!(machine.next_arm_tick(), Some(now + 3));
+        machine.bus.board.reset_pending_arm = true;
+        machine.bus.board.reset_since = now + 1;
+        assert_eq!(machine.next_arm_tick(), Some(now + 1));
     }
 }

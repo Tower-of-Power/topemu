@@ -56,8 +56,7 @@ struct Capture(Vec<(u64, u16, u32)>);
 impl FrameSink for Capture {
     fn span(&mut self, s: Span, codes: &[PixelCode]) {
         for (i, c) in codes.iter().enumerate() {
-            self.0
-                .push((s.start + i as u64 * u64::from(s.period), s.raster, c.0));
+            self.0.push((s.start + i as u64 * s.period, s.raster, c.0));
         }
     }
 }

@@ -145,6 +145,7 @@ struct Saves<'a> {
     named: HashMap<String, String>,
     battery: HashSet<(String, String)>,
     gb_battery: HashSet<String>,
+    lynx_saves: HashSet<String>,
     states: HashSet<(String, String)>,
 }
 
@@ -178,6 +179,24 @@ fn gb_battery_saves(dir: &Path) -> HashSet<String> {
         .collect()
 }
 
+fn lynx_durable_saves(dir: &Path) -> HashSet<String> {
+    fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let name = name.to_str()?;
+            let stem = name
+                .strip_suffix(".e2p")
+                .or_else(|| name.strip_suffix(".nvram"))?;
+            let key = stem.strip_prefix("lynx-")?;
+            (key.len() == 64).then(|| key.to_owned())
+        })
+        .collect()
+}
+
 impl<'a> Saves<'a> {
     fn read(folders: &'a Folders, config: &'a Config) -> Self {
         let saves_dir = folders.path(DataFolder::Saves, config);
@@ -187,6 +206,7 @@ impl<'a> Saves<'a> {
             named: folders.library_save_names(config),
             battery: hashed_saves(&saves_dir, ".srm", '-'),
             gb_battery: gb_battery_saves(&saves_dir),
+            lynx_saves: lynx_durable_saves(&saves_dir),
             states: hashed_saves(&folders.path(DataFolder::States, config), ".state", '.'),
         }
     }
@@ -207,6 +227,10 @@ impl<'a> Saves<'a> {
             Some(Family::GameBoy | Family::GameBoyColor) => {
                 self.gb_battery.contains(key)
                     || self.states.contains(&("gb".to_owned(), key.to_owned()))
+            }
+            Some(Family::Lynx) => {
+                self.lynx_saves.contains(key)
+                    || self.states.contains(&("lynx".to_owned(), key.to_owned()))
             }
             Some(Family::Snes) => {
                 let identity = ("snes".to_owned(), key.to_owned());

@@ -318,7 +318,7 @@
 //!   a supported chip combination.
 
 use super::chips::{
-    cx4,
+    cx4, misc,
     superfx::{self, Attachment, GsuBus},
 };
 use alloc::boxed::Box;
@@ -375,11 +375,7 @@ impl Cartridge {
             nec_bus,
             gsu: match mapper {
                 Mapper::SuperFx { revision, .. } => Some(Attachment::new(revision)),
-                Mapper::LoRom { .. }
-                | Mapper::HiRom
-                | Mapper::ExHiRom
-                | Mapper::Sa1 { .. }
-                | Mapper::Cx4 { .. } => None,
+                _ => None,
             },
             cheats: top_cheats::Patches::new(),
         }
@@ -435,6 +431,15 @@ impl Cartridge {
         })
     }
 
+    pub(super) fn write_sram(&mut self, offset: usize, data: u8) {
+        if matches!(self.mapper, Mapper::Obc1 { .. }) {
+            misc::obc1_write(&mut self.sram, offset, data);
+        } else {
+            let wrote = self.sram.set(offset, data);
+            debug_assert!(wrote);
+        }
+    }
+
     pub(super) fn read(&self, address: u32, gsu: Option<&GsuScalars>) -> Option<u8> {
         match self.select(address)? {
             Select::Rom(offset) => {
@@ -443,6 +448,9 @@ impl Cartridge {
                     return Some(superfx::ROM_CONFLICT[usize::from(lo & 15)]);
                 }
                 self.read_rom(address, offset)
+            }
+            Select::Sram(offset) if matches!(self.mapper, Mapper::Obc1 { .. }) => {
+                misc::obc1_read(&self.sram, offset)
             }
             Select::Sram(offset) => {
                 if gsu.is_some_and(GsuScalars::ram_conflict) {
@@ -475,6 +483,9 @@ pub(super) fn select(
     if let Mapper::Cx4 { two_rom } = mapper {
         return cx4::rom_offset(two_rom, rom_len, address).map(Select::Rom);
     }
+    if let Some(raw) = misc::static_sram(mapper, address) {
+        return (ram_len != 0).then(|| Select::Sram(raw % ram_len));
+    }
     let sram = match mapper {
         Mapper::LoRom { full_sram, .. } if bank & 0x7f >= 0x70 && (!upper || full_sram) => {
             let stride = if full_sram { 0x10000 } else { 0x8000 };
@@ -483,7 +494,9 @@ pub(super) fn select(
         Mapper::HiRom if bank & 0x60 == 0x20 && (0x6000..0x8000).contains(&offset) => {
             Some((bank & 0x1f) * 0x2000 + (offset & 0x1fff))
         }
-        Mapper::ExHiRom if (0x80..0xc0).contains(&bank) && (0x6000..0x8000).contains(&offset) => {
+        Mapper::ExHiRom | Mapper::SharpRtc
+            if (0x80..0xc0).contains(&bank) && (0x6000..0x8000).contains(&offset) =>
+        {
             Some((bank & 0x3f) * 0x2000 + (offset & 0x1fff))
         }
         _ => None,
@@ -492,11 +505,21 @@ pub(super) fn select(
         return Some(Select::Sram(raw & (ram_len - 1)));
     }
     let raw = match mapper {
-        Mapper::LoRom { lower_rom, .. } if upper || full && lower_rom => {
+        Mapper::LoRom { .. } | Mapper::Obc1 { .. }
+            if upper
+                || full
+                    && matches!(
+                        mapper,
+                        Mapper::LoRom {
+                            lower_rom: true,
+                            ..
+                        }
+                    ) =>
+        {
             (bank & 0x7f) * 0x8000 + (offset & 0x7fff)
         }
         Mapper::HiRom if full || upper => (bank & 0x3f) * 0x10000 + offset,
-        Mapper::ExHiRom if full || upper => {
+        Mapper::ExHiRom | Mapper::SharpRtc if full || upper => {
             (bank & 0x3f) * 0x10000 + offset + if bank < 0x80 { 0x40_0000 } else { 0 }
         }
         _ => return None,
