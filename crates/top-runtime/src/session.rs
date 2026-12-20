@@ -1395,3 +1395,81 @@ impl RuntimeSession for top_session::GbSession {
         Ok(())
     }
 }
+
+struct LinkedGbSession {
+    pair: top_session::gb_pair::GbPairSession,
+    saves: [Option<PathBuf>; 2],
+}
+
+impl crate::Runtime {
+    /// Start a paused pair with an independent durable worker for each battery slot.
+    ///
+    /// # Errors
+    /// Returns runtime startup or battery-slot errors.
+    pub fn spawn_gb_pair(
+        clock: impl crate::Clock + Send + 'static,
+        pair: top_session::gb_pair::GbPairSession,
+        folder: &Path,
+        options: crate::RuntimeOptions,
+    ) -> io::Result<(Self, crate::FrameReceiver)> {
+        use top_core::gb::pair::GbSeat;
+        let saves = GbSeat::ALL.map(|seat| {
+            pair.battery_save_filename(seat)
+                .map(|name| folder.join(name))
+        });
+        Self::spawn_with(clock, None, options, move |_| {
+            Ok(LinkedGbSession { pair, saves })
+        })
+    }
+}
+
+impl RuntimeSession for LinkedGbSession {
+    fn core(&mut self) -> &mut dyn CoreSession {
+        &mut self.pair
+    }
+
+    fn cut(&self) -> Time {
+        self.pair.cut()
+    }
+
+    fn ticks_per_second(&self) -> NonZeroU64 {
+        self.pair.ticks_per_second()
+    }
+
+    fn port_one_device(&self) -> Option<u32> {
+        Some(1)
+    }
+
+    fn port_two_device(&self) -> Option<u32> {
+        Some(1)
+    }
+
+    fn diagnostic_epoch(&self) -> Option<u32> {
+        Some(self.pair.session_identity().behaviour_epoch)
+    }
+
+    fn restored_picture(&self) -> Option<top_host_api::FrameRef<'_>> {
+        Some(self.pair.picture())
+    }
+
+    fn linked_save_path(&self, seat: GgSeat) -> Option<&Path> {
+        self.saves[seat as usize].as_deref()
+    }
+
+    fn save_ram_write_at(&mut self, seat: GgSeat) -> Option<(u64, Vec<u8>)> {
+        let write = self.pair.take_save_write(gb_seat(seat))?;
+        Some((write.id, write.bytes))
+    }
+
+    fn acknowledge_save_ram_at(&mut self, seat: GgSeat, id: u64, ack: WriteAck) {
+        self.pair.acknowledge_save(gb_seat(seat), id, ack);
+    }
+}
+
+const fn gb_seat(seat: GgSeat) -> top_core::gb::pair::GbSeat {
+    use top_core::gb::pair::GbSeat;
+    match seat {
+        GgSeat::A => GbSeat::A,
+        GgSeat::B => GbSeat::B,
+    }
+}

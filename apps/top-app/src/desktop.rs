@@ -15,6 +15,7 @@ mod events;
 mod fonts;
 mod game_runtime;
 mod game_switch;
+mod gb_pair;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) mod gl;
 mod guest;
@@ -338,6 +339,7 @@ impl shutdown::Shutdown for Desktop {
         });
         self.close_music_scene();
         let compare = self.leave_compare();
+        let gb_pair = self.gb_pair.stop();
         self.audio.shutdown();
         let close = Desktop::close(self);
         let library_meta = self.library_meta.flush();
@@ -346,7 +348,15 @@ impl shutdown::Shutdown for Desktop {
             .recording
             .take()
             .map_or(Ok(()), |r| r.finish().map(|_| ()));
-        shutdown::combine_results([config, recovery, compare, close, recording, library_meta])
+        shutdown::combine_results([
+            config,
+            recovery,
+            compare,
+            gb_pair,
+            close,
+            recording,
+            library_meta,
+        ])
     }
     fn settle_builds(&mut self, limit: Duration) -> bool {
         self.finish_shader_builds(limit)
@@ -376,7 +386,9 @@ fn event_loop(
     let mut ui_events = Vec::new();
     loop {
         let captures_keys = app.ui_owns_input();
-        platform.set_pad_navigation(app.pad_drives_ui() && app.sc_capture() != Some(true));
+        platform.set_pad_navigation(
+            !app.gb_pair.running() && app.pad_drives_ui() && app.sc_capture() != Some(true),
+        );
         // The quick menu opening or closing returns every pad to neutral
         // (ADR-0024 §5.1).
         let overlay = app.session.quick_menu_open();
@@ -476,6 +488,7 @@ fn event_loop(
         }
         let files = batch.dropped_files;
         dirty |= app.poll_choices();
+        dirty |= app.gb_pair.pump(window);
         if let Some(tool) = &mut editor {
             if let Err(error) = tool.frame(app, music_events) {
                 app.report(error);
@@ -491,7 +504,7 @@ fn event_loop(
                 dirty = true;
             }
         }
-        if let Some(path) = files.first() {
+        if let Some(path) = files.first().filter(|_| !app.gb_pair.open) {
             app.request_open(path);
             // The new runtime did not exist during this iteration's pump.
             redraw = Instant::now();
@@ -675,6 +688,7 @@ struct Desktop<I = SdlInput> {
     database_online: std::sync::Arc<std::sync::atomic::AtomicBool>,
     hack_browser: Option<hack_browser::Browser>,
     game: Option<Running>,
+    gb_pair: gb_pair::LinkDesk,
     /// The compare view's screen 2, beside `game` (issue #291).
     compare: Option<compare::Compare>,
     compare_picker: Option<Receiver<FileChoice>>,
@@ -897,6 +911,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             )),
             hack_browser: None,
             game: None,
+            gb_pair: gb_pair::LinkDesk::default(),
             compare: None,
             compare_picker: None,
             gates: compare::Gates::default(),
