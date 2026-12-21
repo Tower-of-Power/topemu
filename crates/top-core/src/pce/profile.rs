@@ -1,13 +1,22 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Resolved, synthetic CORE1 compositions (ADR-0033 §1).
 
-/// The admitted base part includes its physical region strap.
+/// Base parts admitted to the synthetic profile.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(u8)]
 pub enum PceBase {
     #[default]
     PcEngine = 0,
     TurboGrafx16 = 1,
+}
+
+/// Fitted controller-port region strap.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum PceRegion {
+    #[default]
+    Japan = 1,
+    UnitedStates = 0,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -32,6 +41,7 @@ pub enum PceLinear {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PceProfile {
     pub base: PceBase,
+    pub region: PceRegion,
     pub revision: PceRevision,
     pub linear: PceLinear,
     pub boot_seed: u64,
@@ -39,14 +49,14 @@ pub struct PceProfile {
 
 impl PceProfile {
     pub(super) const fn japanese(self) -> bool {
-        matches!(self.base, PceBase::PcEngine)
+        matches!(self.region, PceRegion::Japan)
     }
 
     pub(super) const fn identity(self) -> [u8; 9] {
         // Base/strap, CPU/PSG, decode, controller, expansion, firmware, fill.
         [
             self.base as u8,
-            self.japanese() as u8,
+            self.region as u8,
             self.revision as u8,
             self.revision as u8,
             self.linear as u8,

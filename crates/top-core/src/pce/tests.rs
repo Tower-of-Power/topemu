@@ -11,7 +11,9 @@ use top_huc6280::Read;
 use top_state::{StateError, StateHash};
 use top_time::{PceTimebase as Grid, Time};
 
-use super::{PCE_BLANK, Pce, PceBase, PceButtons, PceError, PceHostInput, PceProfile, PceRevision};
+use super::{
+    PCE_BLANK, Pce, PceBase, PceButtons, PceError, PceHostInput, PceProfile, PceRegion, PceRevision,
+};
 use crate::{Inspect, Play, Rewind, RuleMatch, RunOutcome, System, TableKind};
 
 const END: Time = Time::pce(4096 * Grid::MASTER);
@@ -245,6 +247,7 @@ fn pce_breakpoint_resume_is_local_to_occurrence() {
 fn pce_ingress_pad_reset_and_field() {
     let mut sys = machine(PceProfile {
         base: PceBase::TurboGrafx16,
+        region: PceRegion::UnitedStates,
         revision: PceRevision::Huc6280A,
         ..PceProfile::default()
     });

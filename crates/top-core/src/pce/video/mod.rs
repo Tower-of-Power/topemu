@@ -19,7 +19,10 @@ pub(super) const CHUNK: [u8; 4] = *b"PCVT";
 pub(super) const LINES: u16 = 262;
 const DOT: u64 = Grid::DOT[0];
 const DOTS: u16 = 341;
-const _: () = assert!(DOTS as u64 == Grid::LINE / DOT);
+const _: () = {
+    assert!(DOTS as u64 == Grid::LINE / DOT);
+    assert!(LINES as u64 * Grid::LINE == Grid::FIELD);
+};
 
 pub const PCE_BLANK: PixelCode = PixelCode(SourceId::PceVce.pixel_tag() | PixelCode::SOURCE_BLANK);
 
