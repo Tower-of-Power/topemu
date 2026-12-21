@@ -88,3 +88,834 @@ transform mslug5 cmc50-c-19
 transform mslug5 cmc-s
 device mslug5 pvc
 qual mslug5 supported 6ba10700de068f42ef435526cf974574538512115d19278c33929013aa4edab9
+
+# Official protected sets (51/51 total with the 9 representative sets above; I-NG-QUAL, #1263).
+support bangbead runnable mng-check 2026-12-21
+board bangbead fix-bank-1
+transform bangbead cmc42-c-f8
+transform bangbead cmc-s
+qual bangbead supported d66993a780efe64a769b211709385a0de1202176f8384a7445c525cab26ffe81
+
+support ganryu runnable mng-check 2026-12-21
+board ganryu fix-bank-1
+transform ganryu cmc42-c-07
+transform ganryu cmc-s
+qual ganryu supported e25313d42521666310ecf250a751aeb328492679d2679ed54c31de91cbca8ef7
+
+support garou runnable mng-check 2026-12-21
+board garou fix-bank-1
+transform garou sma-p-garou
+transform garou cmc42-c-06
+transform garou cmc-s
+device garou sma-garou
+qual garou supported 8d6382c643959a2fa2a54f0c325d1d07c26e0fdfb8bd40db33c4905c8fe7d096
+
+support garouh runnable mng-check 2026-12-21
+board garouh fix-bank-1
+transform garouh sma-p-garouh
+transform garouh cmc42-c-06
+transform garouh cmc-s
+device garouh sma-garouh
+qual garouh supported b64de23484561c9d548c91dc981ace548da741628797f98dc6ea500e57bba85a
+
+support garouha runnable mng-check 2026-12-21
+board garouha fix-bank-1
+transform garouha sma-p-garou
+transform garouha cmc42-c-06
+transform garouha cmc-s
+device garouha sma-garou
+qual garouha supported e9b4fe3a3eed18c5b5397c49cba610fc3bb9042945936403dccada47c2d0870b
+
+support jockeygpa runnable mng-check 2026-12-21
+board jockeygpa fix-bank-1
+cartram jockeygpa 8192
+transform jockeygpa cmc50-m1
+transform jockeygpa cmc50-c-ac
+transform jockeygpa cmc-s
+device jockeygpa cart-ram-8k
+qual jockeygpa supported 0c0ef73f7fbad5f4a8f9d5fc81406338004187d23c834fb806aeadb767fe12f0
+
+support kof2000n runnable mng-check 2026-12-21
+board kof2000n fix-bank-2
+transform kof2000n cmc50-m1
+transform kof2000n cmc50-c-00
+transform kof2000n cmc-s
+qual kof2000n supported 55638683138e15c3cdacc9a251c9fdfee843e54aac5b356533faf7418b9ea330
+
+support kof2001 runnable mng-check 2026-12-21
+board kof2001 fix-bank-1
+transform kof2001 cmc50-m1
+transform kof2001 cmc50-c-1e
+transform kof2001 cmc-s
+qual kof2001 supported c635a0dc36f055d12e53a73ceaa87d8de2515c1d831539d6f4a0bb039818e583
+
+support kof2001h runnable mng-check 2026-12-21
+board kof2001h fix-bank-1
+transform kof2001h cmc50-m1
+transform kof2001h cmc50-c-1e
+transform kof2001h cmc-s
+qual kof2001h supported ee24e6f987f2fa17bdf5f13374df108c94c85eecbbddd53683ec3cc2796bb615
+
+support kof2002 runnable mng-check 2026-12-21
+transform kof2002 k2k2-p-a
+transform kof2002 cmc50-m1
+transform kof2002 cmc50-c-ec
+transform kof2002 cmc-s
+transform kof2002 pcm2-v2-0
+qual kof2002 supported 607d48a22c8ba5beb30926e40b36879362d75a5c9da15b7a5cfbf7c2f8a1db94
+
+support kof2003 runnable mng-check 2026-12-21
+board kof2003 fix-bank-2
+transform kof2003 pvc-p-kof2003
+transform kof2003 pcm2-v2-5
+transform kof2003 cmc50-m1
+transform kof2003 cmc50-c-9d
+transform kof2003 cmc-s
+device kof2003 pvc
+qual kof2003 supported 1370c8863b1497e792507f14649251b78376110e88f774e0ef6c3a7b7eedf121
+
+support kof2003h runnable mng-check 2026-12-21
+board kof2003h fix-bank-2
+transform kof2003h pvc-p-kof2003h
+transform kof2003h pcm2-v2-5
+transform kof2003h cmc50-m1
+transform kof2003h cmc50-c-9d
+transform kof2003h cmc-s
+device kof2003h pvc
+qual kof2003h supported 4236a5bfc7e3e585da6a057758044c1558f6d350eee5b228f241c3b041574d27
+
+support kof98a runnable mng-check 2026-12-21
+transform kof98a kof98-p
+device kof98a kof98-overlay
+qual kof98a supported 5e81d05cd18b4ecdb1b92633e25ab554c48534c673fa74fd2952b2c3a48b334d
+
+support kof98k runnable mng-check 2026-12-21
+transform kof98k kof98-p
+device kof98k kof98-overlay
+qual kof98k supported 98f6637baa73d8912caed089919f1e8a576d67c0b855d7a671c2aae7fac92bb9
+
+support kof98ka runnable mng-check 2026-12-21
+transform kof98ka kof98-p
+device kof98ka kof98-overlay
+qual kof98ka supported 995a041c369783f165375e00de0659798b40134cdf5ac1abfe176845ecbba5d6
+
+support kof99 runnable mng-check 2026-12-21
+board kof99 fix-bank-1
+transform kof99 sma-p-kof99
+transform kof99 cmc42-c-00
+transform kof99 cmc-s
+device kof99 sma-kof99
+qual kof99 supported 5fe3d67f0eb974dd5ee3139ec3c40864b9ea7168e499aa481ad7b3f447db6aca
+
+support kof99e runnable mng-check 2026-12-21
+board kof99e fix-bank-1
+transform kof99e sma-p-kof99
+transform kof99e cmc42-c-00
+transform kof99e cmc-s
+device kof99e sma-kof99
+qual kof99e supported 6ba209bb5b4acf53f49a5d5e58b7eb3e62dd3ca0d4a542c1595c1bcd4e1aa638
+
+support kof99h runnable mng-check 2026-12-21
+board kof99h fix-bank-1
+transform kof99h sma-p-kof99
+transform kof99h cmc42-c-00
+transform kof99h cmc-s
+device kof99h sma-kof99
+qual kof99h supported 2049298bb9332571e243fa8ce782ed9c7ba18aaded72c73d2e9f31b152978d09
+
+support kof99k runnable mng-check 2026-12-21
+board kof99k fix-bank-1
+transform kof99k sma-p-kof99
+transform kof99k cmc42-c-00
+transform kof99k cmc-s
+device kof99k sma-kof99
+qual kof99k supported 17f144a62e1018a8c9820d9e14ee90d66ebe006cf7e49013ab3dbbbbd5007f65
+
+support kof99ka runnable mng-check 2026-12-21
+board kof99ka fix-bank-1
+transform kof99ka cmc42-c-00
+transform kof99ka cmc-s
+qual kof99ka supported 3c389cd74bd6985ce95a98473ca79253331d6e2eb579ada63e8d3237ea59d7bd
+
+support matrim runnable mng-check 2026-12-21
+board matrim fix-bank-2
+transform matrim k2k2-p-a
+transform matrim cmc50-m1
+transform matrim cmc50-c-6a
+transform matrim cmc-s
+transform matrim pcm2-v2-1
+qual matrim supported 764a465b4c29c7aa44b499a99ca5ac8a7871354c796015a04b510aa23b0a13cb
+
+support mslug3 runnable mng-check 2026-12-21
+board mslug3 fix-bank-1
+transform mslug3 sma-p-mslug3
+transform mslug3 cmc42-c-ad
+transform mslug3 cmc-s
+device mslug3 sma-mslug3
+qual mslug3 supported c1a947bc36d1a10143906150803eb3d148e365d416400c1487c568439602e8cd
+
+support mslug3a runnable mng-check 2026-12-21
+board mslug3a fix-bank-1
+transform mslug3a sma-p-mslug3a
+transform mslug3a cmc42-c-ad
+transform mslug3a cmc-s
+device mslug3a sma-mslug3a
+qual mslug3a supported 8eb9cf1f1b8266e5c144fe33bba76545bdf0d885642ab03379914c5117bfe58f
+
+support mslug3h runnable mng-check 2026-12-21
+board mslug3h fix-bank-1
+transform mslug3h cmc42-c-ad
+transform mslug3h cmc-s
+qual mslug3h supported 440443bafbe266aa362a7a7d422e1aa1118ea06e93853dfbe8f1b3431da46222
+
+support mslug4 runnable mng-check 2026-12-21
+board mslug4 fix-bank-1
+transform mslug4 cmc50-m1
+transform mslug4 cmc50-c-31
+transform mslug4 cmc-s
+transform mslug4 pcm2-v1-8
+qual mslug4 supported 03111f17866cbc7f0195507ca4451f02cd0b34e7fe0e51ecabeabbce40956958
+
+support mslug4h runnable mng-check 2026-12-21
+board mslug4h fix-bank-1
+transform mslug4h cmc50-m1
+transform mslug4h cmc50-c-31
+transform mslug4h cmc-s
+transform mslug4h pcm2-v1-8
+qual mslug4h supported ba49b0b3f0ef321ef33332b7d02dde646b14b1cf526dc8dcaf9603fa51fd061d
+
+support mslug5h runnable mng-check 2026-12-21
+board mslug5h fix-bank-1
+transform mslug5h pvc-p-mslug5
+transform mslug5h pcm2-v2-2
+transform mslug5h cmc50-m1
+transform mslug5h cmc50-c-19
+transform mslug5h cmc-s
+device mslug5h pvc
+qual mslug5h supported 7dde9424b797a532177ff176367ee7cb30b914b001b61dfdf8c59557e439da50
+
+support nitd runnable mng-check 2026-12-21
+board nitd fix-bank-1
+transform nitd cmc42-c-ff
+transform nitd cmc-s
+qual nitd supported e1872ebaa686aa2bcf008f0c6e1bbfa9cd6606355c640e1d0bdecfd508a59ef0
+
+support pnyaaa runnable mng-check 2026-12-21
+board pnyaaa fix-bank-1
+transform pnyaaa cmc50-m1
+transform pnyaaa cmc50-c-2e
+transform pnyaaa cmc-s
+transform pnyaaa pcm2-v1-4
+qual pnyaaa supported 929e1ed0cbe8873d565e5dae43c681b4dbf8241485df22c3f2c339ce4755db47
+
+support preisle2 runnable mng-check 2026-12-21
+board preisle2 fix-bank-1
+transform preisle2 cmc42-c-9f
+transform preisle2 cmc-s
+qual preisle2 supported 76979b9ceae5cf736af0fa55d8f2ea00dac466d4841e41fc7dd68d659daf5889
+
+support rotd runnable mng-check 2026-12-21
+board rotd fix-bank-1
+transform rotd cmc50-m1
+transform rotd cmc50-c-3f
+transform rotd cmc-s
+transform rotd pcm2-v1-16
+qual rotd supported 3d1d12bf8ac4d20ea38229f4b6510ae00cbd93bb4d1567edb8f60242fd9e145d
+
+support rotdh runnable mng-check 2026-12-21
+board rotdh fix-bank-1
+transform rotdh cmc50-m1
+transform rotdh cmc50-c-3f
+transform rotdh cmc-s
+transform rotdh pcm2-v1-16
+qual rotdh supported 38137ea878a22f3f9a76c3a58b16f66332b32075b976af15ba18ca4e1d02bba6
+
+support s1945p runnable mng-check 2026-12-21
+board s1945p fix-bank-1
+transform s1945p cmc42-c-05
+transform s1945p cmc-s
+qual s1945p supported 8fbc141fd18f64a8786b09fce6014639f814cb4afdec9140d7a1f7ee54ef4a6c
+
+support samsh5sph runnable mng-check 2026-12-21
+board samsh5sph fix-bank-1
+transform samsh5sph k2k2-p-c
+transform samsh5sph cmc50-m1
+transform samsh5sph cmc50-c-0d
+transform samsh5sph cmc-s
+transform samsh5sph pcm2-v2-6
+qual samsh5sph supported 6cbbe71fa22931548edab256d0db758155aa42effb3e38d0d54196c8b8dc9713
+
+support samsh5spho runnable mng-check 2026-12-21
+board samsh5spho fix-bank-1
+transform samsh5spho k2k2-p-c
+transform samsh5spho cmc50-m1
+transform samsh5spho cmc50-c-0d
+transform samsh5spho cmc-s
+transform samsh5spho pcm2-v2-6
+qual samsh5spho supported 5bdde0dcf63c2af81e57e150065ed67fee40c6b0581589e717bae037fb3da55d
+
+support samsho5 runnable mng-check 2026-12-21
+board samsho5 fix-bank-1
+transform samsho5 k2k2-p-b
+transform samsho5 cmc50-m1
+transform samsho5 cmc50-c-0f
+transform samsho5 cmc-s
+transform samsho5 pcm2-v2-4
+qual samsho5 supported df574e591ac63468e938def91f82ef9e2271e9690ac2bfefa306ce83b090863a
+
+support samsho5a runnable mng-check 2026-12-21
+board samsho5a fix-bank-1
+transform samsho5a k2k2-p-b
+transform samsho5a cmc50-m1
+transform samsho5a cmc50-c-0f
+transform samsho5a cmc-s
+transform samsho5a pcm2-v2-4
+qual samsho5a supported d72e3abd8211983ef93ed276b2ea9ddd70183466f98c0a8ce9608745e8068b18
+
+support samsho5h runnable mng-check 2026-12-21
+board samsho5h fix-bank-1
+transform samsho5h k2k2-p-b
+transform samsho5h cmc50-m1
+transform samsho5h cmc50-c-0f
+transform samsho5h cmc-s
+transform samsho5h pcm2-v2-4
+qual samsho5h supported 23c570cb7c275238845042b60c691ac0c631a14c4bdc2dc7895aa2e7c46efbab
+
+support sengoku3 runnable mng-check 2026-12-21
+board sengoku3 fix-bank-1
+transform sengoku3 cmc42-c-fe
+transform sengoku3 cmc-s
+qual sengoku3 supported efdf5cdc74276c220c9fb3e6e97945961db9d6eeb790d1345c643e6827522b3f
+
+support sengoku3a runnable mng-check 2026-12-21
+board sengoku3a fix-bank-1
+transform sengoku3a cmc42-c-fe
+transform sengoku3a cmc-s
+qual sengoku3a supported 972796e3a9ec9fef948be5cfa7a7faf4fe804f99181972bb50d9c5166a93f95b
+
+support ssideki runnable mng-check 2026-12-21
+device ssideki pro-ct0
+qual ssideki supported 92f342095fd6e31f05f9c5417180b8f44301c149bebd901e979da6096aeef8f3
+
+support svc runnable mng-check 2026-12-21
+board svc fix-bank-2
+transform svc pvc-p-svc
+transform svc pcm2-v2-3
+transform svc cmc50-m1
+transform svc cmc50-c-57
+transform svc cmc-s
+device svc pvc
+qual svc supported e9e7d4372cb8610df46e1dd3d943212574268ea1929ca16947b7f17b27631151
+
+# Official and prototype plain rom sets (172 total with joyjoy and lbowling above; I-NG-QUAL, #1263).
+support 2020bb runnable mng-check 2026-12-21
+qual 2020bb supported 80376b47ac8d40a9a8dccb6f26ab90a4c9761ce77e1a3173e186b974af7c3839
+
+support 2020bba runnable mng-check 2026-12-21
+qual 2020bba supported 33eeacf22df7be94954f404bf75c5059915e3de7b803e2dbfa279d9cd0c8549e
+
+support 2020bbh runnable mng-check 2026-12-21
+qual 2020bbh supported 9be5714b16c8a60371efeb8b2d0a14ac4d64ea01aa35b3455a73a1a20107881f
+
+support 3countb runnable mng-check 2026-12-21
+qual 3countb supported ce632552be76913499ef9e2f9ba24b4a9658143af185c1aab1ecd624198a248d
+
+support alpham2 runnable mng-check 2026-12-21
+qual alpham2 supported 8a089faa6ebf047944677c57bc47045ee0f146c045e5d978d1d52bdde768ece7
+
+support androdun runnable mng-check 2026-12-21
+qual androdun supported b317b95cc5eb87cf4df080e27e96eb6cd2bd7f3d71d6560f5911dfaddb9c66f3
+
+support aodk runnable mng-check 2026-12-21
+qual aodk supported 19e6d6167222442f9f00f8c28606e15f28ea1ea143a4bca0d75dc0750c15b007
+
+support aof runnable mng-check 2026-12-21
+qual aof supported ea31b56631ae5ed2e8be3390a5d6dd65e80ee382bc2f7f75437554f5cd28f7aa
+
+support aof2 runnable mng-check 2026-12-21
+qual aof2 supported 011955477e2f6c7c2c63d9f3f7913fdd24eac3b9c2f979fbed57798d4fcfcdf5
+
+support aof3 runnable mng-check 2026-12-21
+qual aof3 supported 6762f7e908fb4b78b97f687046fd7bfdf386f157444d9f31252716098eb51a09
+
+support aof3k runnable mng-check 2026-12-21
+qual aof3k supported 30f2c7721ad5ee70c85e293c66aa88b68a511dd0fc5f25411e1805f170eafd38
+
+support b2b runnable mng-check 2026-12-21
+qual b2b supported 35e352c2a6b97918882385fe61f6e5b7c87970654c160641e884daef3876264d
+
+support bakatono runnable mng-check 2026-12-21
+qual bakatono supported 4dbe7ebd153eaa7199f9c3b4a35b6a2878f50b991ccb6cd527a78012386df317
+
+support bjourney runnable mng-check 2026-12-21
+qual bjourney supported d4bca2c22999a529013cf33e033b004fbc29502ef39b94b61d346aaeab9d9210
+
+support bjourneyh runnable mng-check 2026-12-21
+qual bjourneyh supported 129745575a3b5aa05f7a97f208cd2573f3a0f42e04c47b909d2555950070dd70
+
+support blazstar runnable mng-check 2026-12-21
+qual blazstar supported 5d4ec2b50e19d7299cbc382beabd653341a2a0b62db7db653f8c96fac51908e8
+
+support breakers runnable mng-check 2026-12-21
+qual breakers supported 6a424be69bd2bfc66e4ee11d47776bde77cc49a8799d86b432642a97a92f2ffb
+
+support breakrev runnable mng-check 2026-12-21
+qual breakrev supported 67649932eb0aef7e70acdd4b557454e3ee2ccc10696c1497785ca68bab70e37d
+
+support bstars runnable mng-check 2026-12-21
+qual bstars supported f65ee3bc00d733aa84a0e5659a7f7f879453a3196bdf98b426cfdc5190549005
+
+support bstars2 runnable mng-check 2026-12-21
+qual bstars2 supported 13a3899ec5fabb19db0d05661280961fc0600e112068765f303a4159ca3cebce
+
+support bstarsh runnable mng-check 2026-12-21
+qual bstarsh supported 757efbaa09d5686ba7b856480271b3659bd58d664e3593961873faa4ff7a492c
+
+support burningf runnable mng-check 2026-12-21
+qual burningf supported 09f7de7989544e3f45a0b6e0635d7a169924327b17d08e7ac937bc27ff61e3eb
+
+support burningfh runnable mng-check 2026-12-21
+qual burningfh supported 607001225315199883ef9d991d78869a09f6b1e69e81e36d988a12e460b390ff
+
+support burningfpa runnable mng-check 2026-12-21
+qual burningfpa supported f9b8a1db9f51d8b61d5ef561f95f868a848388982505c99bcfebb3072612ef83
+
+support crsword runnable mng-check 2026-12-21
+qual crsword supported 124656ff1b21d7618e94cd636e50a9230438226608b280c44681506d045abbf4
+
+support ctomaday runnable mng-check 2026-12-21
+qual ctomaday supported 283e1f013df83aea3290a23fda668a50ec050d79fbb282a457b7e351fd9b4e01
+
+support cyberlip runnable mng-check 2026-12-21
+qual cyberlip supported f9c0b5790989f46a1cea334466404494e22dea45743461b3206d6a82eef83478
+
+support diggerma runnable mng-check 2026-12-21
+qual diggerma supported 6792b8b6363d09eace61395fcd305be67b0ffa4f4fa655ad0de79a39e1153883
+
+support doubledr runnable mng-check 2026-12-21
+qual doubledr supported 2e40d476dc7179be6fb4fdf96cd39e36bb949ad3bc9c356ddae15148f0d1794f
+
+support eightman runnable mng-check 2026-12-21
+qual eightman supported 770f3dcc487f1674ab5d3caf727438bf3512bd5c5a974a07b04d155719f86d2f
+
+support fatfursp runnable mng-check 2026-12-21
+qual fatfursp supported 2315c81bda63f708517586a213ae70191d50d3397ff0bff682195bf02df7b576
+
+support fatfury1 runnable mng-check 2026-12-21
+qual fatfury1 supported 7b435b37b8eea0e41674c1cc4bbed35762ffa64e61aa0a6a3588aafacf0b0a17
+
+support fatfury3 runnable mng-check 2026-12-21
+qual fatfury3 supported f78fdb12bec6a883e8ea3bae83136669290fad1b237a6eac4cc6f9179433e155
+
+support fbfrenzy runnable mng-check 2026-12-21
+qual fbfrenzy supported 40dc6f19d8e7f84fdec0203026e0412800fed658992d8f2f6eb71758dbf4e895
+
+support fightfev runnable mng-check 2026-12-21
+qual fightfev supported 6166b5e84d1b0334b68ac58d115bf84794a8f1238db5fcf4c8d6318047e30150
+
+support fightfeva runnable mng-check 2026-12-21
+qual fightfeva supported 07d97a94400d31563cb338df46678f1c020c48a4abf90f9fd68d42424698aa95
+
+support flipshot runnable mng-check 2026-12-21
+qual flipshot supported da2b2cfef9c03288ad25085776d4149c5059f78a18261aaddee531f2a6651324
+
+support fswords runnable mng-check 2026-12-21
+qual fswords supported 0ab66ea4ac866695955aae384d5cf27bc1f26746fcafdb2b0931cb55bf2458d9
+
+support galaxyfg runnable mng-check 2026-12-21
+qual galaxyfg supported c5ae4cd690be341f2a614feef3b53dd9d5c02d4071bc1c981d3af06edd763ebb
+
+support garoup runnable mng-check 2026-12-21
+qual garoup supported 6f115e2a793fa260c4600dda246321795012d608759966a15b9998ec59a186e0
+
+support ghostlop runnable mng-check 2026-12-21
+qual ghostlop supported a87f048afc39971d3b51e402fe2496cf9c5228d4863e02a7e8e1d9603a71010b
+
+support goalx3 runnable mng-check 2026-12-21
+qual goalx3 supported 424b186f33516df81b4bbeb64faaeccdb1145212834fa5cc913574206fe46cd9
+
+support gowcaizr runnable mng-check 2026-12-21
+qual gowcaizr supported e7cedcdf3db5bb92b152734258fe612c7a1ee5a8e108874c2b07945fc21a4efe
+
+support gpilots runnable mng-check 2026-12-21
+qual gpilots supported c324ad54fd9936197c8a036ea2909798f3b2c1ab869eec22df55da964ecf48af
+
+support gpilotsh runnable mng-check 2026-12-21
+qual gpilotsh supported d14999804d4fe4c95dc4928f11c18d41debe547953c8abb37d7ceca1f4c23381
+
+support gpilotsp runnable mng-check 2026-12-21
+qual gpilotsp supported 235e74c2676edd9a0efd933e747a4c3f1d86048a92e087ef0391b58e5f429d1c
+
+support gururin runnable mng-check 2026-12-21
+qual gururin supported b328180ef22714bb815b4853c3e27ad61a448be35420cab13c8c5d752d546ab8
+
+support ironclad runnable mng-check 2026-12-21
+qual ironclad supported ae15f7145b5ed1962978a4dfa8ca03043d6b0af9641c3d3952ae5143dd3e2f29
+
+support irrmaze runnable mng-check 2026-12-21
+qual irrmaze supported a46b8a3ae5b9896256f56654c2836336a80cdf4b4549170d5df6ba202c5c268b
+
+support janshin runnable mng-check 2026-12-21
+qual janshin supported a0aad708286acfda3deb3e3ee988326514beb818dd95e502ab516d51f58f7ecb
+
+support kabukikl runnable mng-check 2026-12-21
+qual kabukikl supported ccf5b224f51e78b3b51f4139c198217e200e8776bb4f24e15108937a202d9f39
+
+support karnovr runnable mng-check 2026-12-21
+qual karnovr supported be9dbfe4bb8280d03d91cd78139e697c4b92070110e74bcee2c8689a3fdd2dec
+
+support kizuna runnable mng-check 2026-12-21
+qual kizuna supported c20139b486a6542523b7663bb93cf7cd93e2b6e5613ba7149339962f02a887df
+
+support kof94 runnable mng-check 2026-12-21
+qual kof94 supported be786312142c5f636d6b2f627f2a54aa3bc4eef494d0d9650de13883a11888d3
+
+support kof95 runnable mng-check 2026-12-21
+qual kof95 supported 4c6e04a98d0db5728b1828052e591b31c6c58f76d71decea47a15c00156cf80b
+
+support kof95a runnable mng-check 2026-12-21
+qual kof95a supported 875f6e7a29efa5104291afb130d22104cdcce3e4ccc9e695f1466908839c36e2
+
+support kof95h runnable mng-check 2026-12-21
+qual kof95h supported c367baf8571f88444cf8aec5ddc8d35abd580c6aa9c1ad49371efdae2f40c9ac
+
+support kof96 runnable mng-check 2026-12-21
+qual kof96 supported 6349c2af77cb23fae6bff7aca1142dcdb8e036323148e12574a6728f656b6851
+
+support kof96a runnable mng-check 2026-12-21
+qual kof96a supported 57260e923633e17b54b4003ca96bf106a0d9139ff5e00210c9c9b8cc88b229e8
+
+support kof96h runnable mng-check 2026-12-21
+qual kof96h supported 4e76278ca64f8b218b7dcd0a949258dc1ab86c3eabe99de71a7943bd88d4725f
+
+support kof97 runnable mng-check 2026-12-21
+qual kof97 supported 719c60efde20a9175e593f475fc124a3a435fe25aef4f0b584b34776b8007084
+
+support kof97h runnable mng-check 2026-12-21
+qual kof97h supported 5fec0caa2306598f58d24df12a414b3134007913b4eb4b5b2eb9061cec2ff274
+
+support kof97k runnable mng-check 2026-12-21
+qual kof97k supported fb555119c76d3f37a2b12b7b5125232d35af55f2e96b3bd8d6efc4d433419521
+
+support kof98h runnable mng-check 2026-12-21
+qual kof98h supported 7213505176650c04eed91ac5cc358cb8bb6555ff27ddfcd2c11d4ec24cfc1f33
+
+support kof99p runnable mng-check 2026-12-21
+qual kof99p supported ead9f7469337def07efb736d8bea4e5803494d875cc5e58a4f3f40d115ebe670
+
+support kotm runnable mng-check 2026-12-21
+qual kotm supported 35985541d7a10a2f947896b5e85318c4076c0e5aaa2de2587728cf452fc45cf7
+
+support kotm2 runnable mng-check 2026-12-21
+qual kotm2 supported c2e0cfe66edf98320aacdbffa05b06e5af44bbe5f2d89fccf2e9c2a705f4da46
+
+support kotm2a runnable mng-check 2026-12-21
+qual kotm2a supported 8a170a25ea442918b11621e7562627a2a9ab4ae1852f3c9a971f3f8fcc8a27b5
+
+support kotm2p runnable mng-check 2026-12-21
+qual kotm2p supported 802b4adf97a8ac7f5484ae28dcb09128d705b31d1d41522dfb62e537f2d33532
+
+support kotmh runnable mng-check 2026-12-21
+qual kotmh supported 73791f5197871ea998158bf6f1240a0af17953fbf01b3add569314e2dc846318
+
+support lastblad runnable mng-check 2026-12-21
+qual lastblad supported 814d57858a7be7844004a2ca04be3a998f0ef1cb573acd3f33993b5cacfb20c9
+
+support lastbladh runnable mng-check 2026-12-21
+qual lastbladh supported 988f13d2ff86c7dfd4b2b8a880948d443218181e6673bdbe8c0e96a3a2bb8cac
+
+support lastbld2 runnable mng-check 2026-12-21
+qual lastbld2 supported ea38f99b373f38b0d895e4c123fb0bdbf4da3a072e6aa82d0a2abb6b7899e031
+
+support lasthope runnable mng-check 2026-12-21
+qual lasthope supported 659514a97cd827eb498998a404fb632eacc37d51b99906e9ad8b248a2a57918a
+
+support lastsold runnable mng-check 2026-12-21
+qual lastsold supported e583ce511df1a30e0c91a1b6cf3e1a93a5301da72e43b4c2c8fc82126f2d8a0e
+
+support legendos runnable mng-check 2026-12-21
+qual legendos supported 44dad163791d4f1c7a8dca497536de2a3b13f11e0c7d294354dfa4c707d12681
+
+support lresort runnable mng-check 2026-12-21
+qual lresort supported be626ed6978e387ed17b6805d0e6bd090743299cff70957f20958294a3abb64f
+
+support lresortp runnable mng-check 2026-12-21
+qual lresortp supported 98e21484740c6dca81724ea11cba841e9a82cf19b6c242d910ca8396ef4a9571
+
+support magdrop2 runnable mng-check 2026-12-21
+qual magdrop2 supported 6519b30fe97ce66393c7500806447ad1bd54803527248dd3449a0f79eac20bc8
+
+support magdrop3 runnable mng-check 2026-12-21
+qual magdrop3 supported 4561d0eda011d52770ee1708779b15b3357e72be33d5080681cb329e20a8db27
+
+support maglord runnable mng-check 2026-12-21
+qual maglord supported 84c58481041c930f2f9b26ca1327130249ab312b03186338a9f708072e1b3da8
+
+support maglordh runnable mng-check 2026-12-21
+qual maglordh supported ae7ca18961e7263eacd02dfcd7df640d1a54e4788034d07da76d729dca9e12d0
+
+support mahretsu runnable mng-check 2026-12-21
+qual mahretsu supported eef51f21c223323cce1c6dba287a0551863d2fb31513a7bca684f7f955368c34
+
+support marukodq runnable mng-check 2026-12-21
+qual marukodq supported 1520dc15539735d270a383a9ea1364cf9791fa2230fb0eaa22054a6559224768
+
+support miexchng runnable mng-check 2026-12-21
+qual miexchng supported 84083acad9f0db1188a3718b1c7499860080f7fa921edebe9364fae85b615823
+
+support minasan runnable mng-check 2026-12-21
+qual minasan supported f5c608b1d2f1c05c1c8a2829d831d030d6221768a1de99df4113062965bfe006
+
+support moshougi runnable mng-check 2026-12-21
+qual moshougi supported a6e9d580f9d13219fa118bd97e79565c42b537b8d6f4214301a9b87dc93edf5e
+
+support mslug runnable mng-check 2026-12-21
+qual mslug supported 14d0d4a2892f95a27b7477e4d0ebc9e5a5fcc45f2324465b81e332a859a68d0e
+
+support mslug2 runnable mng-check 2026-12-21
+qual mslug2 supported ef5f03b4b4cde9f0e0ab633cb5e3e7521e8de73d3f6416b619c92f348ab54895
+
+support mutnat runnable mng-check 2026-12-21
+qual mutnat supported 9ee43f0cc0dd2ae1a802655dc93387955ec0fd56f996206ce3d18019034a0e49
+
+support nam1975 runnable mng-check 2026-12-21
+qual nam1975 supported ccb693801dc6395ac24624ec9c84c28418da0cbd7f9396762ee10c8230c668f6
+
+support ncombat runnable mng-check 2026-12-21
+qual ncombat supported 8a55ce6fa00eff43566784620922be07b10f92ac3584e5e5ba8a2cc45cad2b49
+
+support ncombath runnable mng-check 2026-12-21
+qual ncombath supported 8228a3f0c992210d5b098b307b5258044238837cb0181643659a853e958ad6f7
+
+support ncommand runnable mng-check 2026-12-21
+qual ncommand supported 4145fee3bcb8b98bb04f6b7a11a226c4ab6a0481aa1179dd6a4c6c35a8e96464
+
+support neobombe runnable mng-check 2026-12-21
+qual neobombe supported f528cbeaaf636ae2871cae8fefdaba10cb3b79b48d527810b06326d204182100
+
+support neocup98 runnable mng-check 2026-12-21
+qual neocup98 supported dfb144c4d8a09dc3e85b1abad08234fe2e96d2e8cfe439783ca82c20d6218133
+
+support neodrift runnable mng-check 2026-12-21
+qual neodrift supported 2aa0b2593987836bd67ea78e4b7a9c3010ef76fb2530301e2b9a2bb86a0a3f4e
+
+support neomrdo runnable mng-check 2026-12-21
+qual neomrdo supported efad9e487e7f0503282dc5d39e5e53212b6f6d2c0494c047491049d44b58c9af
+
+support ninjamas runnable mng-check 2026-12-21
+qual ninjamas supported ac88c0ffa590405225e39b389e702b9e2ce9887358f1e1cd80355ccc899b484d
+
+support overtop runnable mng-check 2026-12-21
+qual overtop supported 5dd5ce9b21306143bd8047bd603b66438e309c6d98aa546dc8d86d9dde06cf84
+
+support panicbom runnable mng-check 2026-12-21
+qual panicbom supported db2f76f403f2e05ac8ab2a9fdd2de66efa011885fe0f9bbb5fadf99d031962a5
+
+support pbobbl2n runnable mng-check 2026-12-21
+qual pbobbl2n supported bcd2abc13f42769d170bd9416b1488c40961d7af0c62fd9343631441251fe9cd
+
+support pbobblen runnable mng-check 2026-12-21
+qual pbobblen supported d668b4f278ab8973fbb2df1a522ec7f1ef1803e29facaa6ac3816a7526ef7421
+
+support pgoal runnable mng-check 2026-12-21
+qual pgoal supported 11a7c321f0c88054041d201da588e21b4e0465137885503956cbe3bfd03181f5
+
+support popbounc runnable mng-check 2026-12-21
+qual popbounc supported 43d862b9648e342fe270b6b04bd4640e3bd4aa0ab143a0b5c98db0a07aa11ce1
+
+support pspikes2 runnable mng-check 2026-12-21
+qual pspikes2 supported 16fdd02aadfd6fbc3590c0bd9fbb1904de17792cb1abd0d32363c636a81a662d
+
+support pulstar runnable mng-check 2026-12-21
+qual pulstar supported 1e9de81798a0999644712059f75b8e938913131405a32d3986c4f9087b460598
+
+support puzzldpr runnable mng-check 2026-12-21
+qual puzzldpr supported 46084c9ba96f701ea8acbcfdd981bacd26bfae5f386128f29fbd3f15560424ce
+
+support puzzledp runnable mng-check 2026-12-21
+qual puzzledp supported 92e74f529b79d7c97d1bccd8d59aae8d1c39dd07f03818be31b6040208b63c8a
+
+support quizdai2 runnable mng-check 2026-12-21
+qual quizdai2 supported 521addf51fc04b5b7b97bceeadec03707162d10e711ea024fda8fa89e1c84d5f
+
+support quizdais runnable mng-check 2026-12-21
+qual quizdais supported 113c14821687234b26e65838c63189ed7fc6f91771062f1429d38df91bcd8614
+
+support quizdaisk runnable mng-check 2026-12-21
+qual quizdaisk supported 0455ca7b3d6cc356a653b8d7b688eabd88c35552512ba27f23f69c91ff12bcbc
+
+support quizkof runnable mng-check 2026-12-21
+qual quizkof supported 928db6f6276a61c1ccfc2996bb2a89246754516bea2e794beff400e32af940ee
+
+support quizkofk runnable mng-check 2026-12-21
+qual quizkofk supported 32b0568db418611952540ea61bd7f43d25f703745a146fa1d71878078de4f52c
+
+support ragnagrd runnable mng-check 2026-12-21
+qual ragnagrd supported 7ce3e49292257bf8368005fecc80bcda737f7f147c639d6d10ed0f19eab419ec
+
+support rbff1 runnable mng-check 2026-12-21
+qual rbff1 supported c6bd2820c8581442221f5b73960cfc46647497872e2a5ccc087968563696fad5
+
+support rbff1k runnable mng-check 2026-12-21
+qual rbff1k supported 93976a4214b8f891e595c285ad3499c56957389b98d5f069eeb3ced1c85db9cd
+
+support rbff2 runnable mng-check 2026-12-21
+qual rbff2 supported d95c6690e181547bcba545df0f130770c5265e455370f9139eac66f982aab385
+
+support rbff2h runnable mng-check 2026-12-21
+qual rbff2h supported c9c71b758db4afce9db1480440c372876712318a46b079294b8d5d11c727fb6a
+
+support rbff2k runnable mng-check 2026-12-21
+qual rbff2k supported 8ca8de1d2926aa5bf1f1e8e240800bb95b2667f2618ed888e9dcf77e83bdc38a
+
+support rbffspec runnable mng-check 2026-12-21
+qual rbffspec supported 7f564295579711efcd52e9e322924d09a4393a1863aadd048073915647733f0c
+
+support rbffspeck runnable mng-check 2026-12-21
+qual rbffspeck supported a14dc0a6e8a12b3100550ab28dc68b4a5eb11cb4264533351e34fada0be6484a
+
+support roboarmy runnable mng-check 2026-12-21
+qual roboarmy supported f50abfbf302a9956f09d0a2b10f07c4d0693481c54a611d8c4eb2c4a9fa651b2
+
+support samsho runnable mng-check 2026-12-21
+qual samsho supported 61477dc9ef30aa97207f859dd1b8726ab7fe584e42462b81446f63d3c834ee57
+
+support samsho2 runnable mng-check 2026-12-21
+qual samsho2 supported c2a526ee7311313eb66dbcae89c1a337e4783a5abc6bd8f748e5192b20537e01
+
+support samsho2ka runnable mng-check 2026-12-21
+qual samsho2ka supported 03e9bc50cce450626998abb62b6a25ae13414a7f80b0859dda5c4b3422e9a0fe
+
+support samsho3 runnable mng-check 2026-12-21
+qual samsho3 supported ea6ec11cfed90bcd269e6bde4418be79e61297bf036a6d575d147e62f73a7d6a
+
+support samsho3h runnable mng-check 2026-12-21
+qual samsho3h supported c610fc5d8957b4dc6ba43b578a5ba6a17df6d9eb22c2670aa9c8c3d53d2f62cf
+
+support samsho4 runnable mng-check 2026-12-21
+qual samsho4 supported 96418d4b69f2f0294b8133a039afea1b010f9acbd4624b1365dbc9c1443a9eb2
+
+support samsho4k runnable mng-check 2026-12-21
+qual samsho4k supported 9340de5dce12bfb5c685d9f90dabc6769c7892c37c50cedac435c0f614a24238
+
+support samshoh runnable mng-check 2026-12-21
+qual samshoh supported 509111330f8207b4cde42f71b278637df40b987034eec7bd11f31c78c1cd37c0
+
+support savagere runnable mng-check 2026-12-21
+qual savagere supported eea1082f0522dea426ecc6a722f49ff6722dbb994e350121a26d53ceb3f0f23d
+
+support sdodgeb runnable mng-check 2026-12-21
+qual sdodgeb supported 9c712113de9190a6e033c1231d644922bd3e40820ef2f8164dbb932d83ca0b25
+
+support sengoku runnable mng-check 2026-12-21
+qual sengoku supported 6cfb6ab7449a87b648d379525ba63f8118b6ae04d9c096557deec9155a6d1b36
+
+support sengoku2 runnable mng-check 2026-12-21
+qual sengoku2 supported e572c3b60c0bee928077d379231841db02b2d4b70defbcb513af8d2f904649e5
+
+support sengokuh runnable mng-check 2026-12-21
+qual sengokuh supported f1b71e36f1771436858fd7adf4483a7f573f83c77b35b4f8559242d6fb7b7e6d
+
+support shocktr2 runnable mng-check 2026-12-21
+qual shocktr2 supported 22cf800e31aac50f0f54ce86198a7f80aac1a09f561843a4f2e663b4f6d84430
+
+support shocktro runnable mng-check 2026-12-21
+qual shocktro supported 89d5e1901984634a839fac5046dff741d527545a0ed061bfcd4cb275e094ac7d
+
+support shocktroa runnable mng-check 2026-12-21
+qual shocktroa supported b99b3ef5117465675edd5ff361c022971b5ee49e549d497364acdc6838cd7a22
+
+support socbrawl runnable mng-check 2026-12-21
+qual socbrawl supported 38600dab58066281d565042465860003a4ade01aaa78ad73e41a7dbb8501e93f
+
+support socbrawlh runnable mng-check 2026-12-21
+qual socbrawlh supported ffe4883f777f669693463b62943a0a5ce329bf8337b69d38d9eb68b989dc4a45
+
+support sonicwi2 runnable mng-check 2026-12-21
+qual sonicwi2 supported ee2479d3ce16dbcb08c3b0d501b7fd2f92ed73c3901f461c2862fcbcdfa16be4
+
+support sonicwi3 runnable mng-check 2026-12-21
+qual sonicwi3 supported 34f8056a316ff056beff1753546cec5f4c83bc4afdc9453f680601f2b73a859a
+
+support spinmast runnable mng-check 2026-12-21
+qual spinmast supported 06b266447cb7ee2bf3ef59c45595fb0568e753ec94eae503e67d6f5830d8aba8
+
+support ssideki2 runnable mng-check 2026-12-21
+qual ssideki2 supported 3eba0fcc37bdcc7122c69edff944eac84694a34152ec5cfd1857bbbebd2778b7
+
+support ssideki3 runnable mng-check 2026-12-21
+qual ssideki3 supported c627ce78ee434b08815a9260e55b8287c0c24483bc50928c61cb8efa4fbc6c33
+
+support ssideki4 runnable mng-check 2026-12-21
+qual ssideki4 supported 5d22bc109f3d4c148decf8fe07bf42cd133b7871d944d446d1d376fb8b3f3725
+
+support stakwin runnable mng-check 2026-12-21
+qual stakwin supported 7296d055b61bd1c4c71e727cbea0115eb5a1ca5085e63e807e4b679133d8bfcb
+
+support stakwin2 runnable mng-check 2026-12-21
+qual stakwin2 supported f49a3959b86bf7625f71e937ea219e997a02d79d6bcc3ab4b8c01180472157b3
+
+support strhoop runnable mng-check 2026-12-21
+qual strhoop supported 74aa052a89e76c4c5b13ac5116566dd692dc4ac57a85740999fde5ffbc1b9642
+
+support superspy runnable mng-check 2026-12-21
+qual superspy supported e2dcf0748c2d722accdfd8611d4fc44dbbbcecb21e91dacc5f7c0d1cf808f128
+
+support tophuntr runnable mng-check 2026-12-21
+qual tophuntr supported 9c11bc1b29a6d311a6b8f656705fa118be4ab5c0103fe96fb8046f2f6a01289e
+
+support tophuntrh runnable mng-check 2026-12-21
+qual tophuntrh supported 14205a5cea60ad2ae2f00b8b86b3ad601080103bd6361813a9c3d5d73ea1359c
+
+support tpgolf runnable mng-check 2026-12-21
+qual tpgolf supported a558cac17cffafefd64fb4ad46653e119b387d9cfafcc7f6f16b6afd4401f118
+
+support trally runnable mng-check 2026-12-21
+board trally linkable
+device trally link
+qual trally supported 063b6089d5023ac0509840ba23458349c9e728ca28ec4938d8bf71e97e1b168c
+
+support turfmast runnable mng-check 2026-12-21
+qual turfmast supported 3e751a2d43671294d2fc14393a0fc471b8190f1232117bce829e1842dcb73c24
+
+support twinspri runnable mng-check 2026-12-21
+qual twinspri supported 50c3ff9751b4f9c705bd1863f4087d7e9409ed2ded5096beceac79c014af2f27
+
+support twsoc96 runnable mng-check 2026-12-21
+qual twsoc96 supported 72e3d71c946443c78b8825f807a179ddfd32ed5442277b2d10b3cce4fccf7883
+
+support viewpoin runnable mng-check 2026-12-21
+qual viewpoin supported e14fc865b9b320109189af14806c5b36ae4ca5000b1256f0a5a6bd0959e4bb1d
+
+support viewpoinp runnable mng-check 2026-12-21
+qual viewpoinp supported 0f49651e79c4db282e7a6a7f5ec6b3b6331397223da72efd8a97a7f6f5469c2d
+
+support wakuwak7 runnable mng-check 2026-12-21
+qual wakuwak7 supported 45dca553607575bb5c85648a64d8c9d24677689c7ebe165ea452c12c62397eef
+
+support wh1 runnable mng-check 2026-12-21
+qual wh1 supported d59edc9f9214da4a696d9c881ba319c364d40b4056f953673662f9c1c44ad153
+
+support wh1h runnable mng-check 2026-12-21
+qual wh1h supported 16ffc142e27ed03886af0a8234c6d7c0ed60a46b04999099ee747e603de6b24b
+
+support wh1ha runnable mng-check 2026-12-21
+qual wh1ha supported 47d44af30ae4371e987627d4f9fb9a402309a5d5d9ebda364bab4042ee463707
+
+support wh2 runnable mng-check 2026-12-21
+qual wh2 supported 9c8562c0da066a4edef720f9273ac5114e2489abd5c7d4552336952943d89993
+
+support wh2h runnable mng-check 2026-12-21
+qual wh2h supported 268faedacd19108209b6005c7e8582744d0b060cd6503d2ee533b997e2e65751
+
+support wh2j runnable mng-check 2026-12-21
+qual wh2j supported 44b6543eaeadd304afa7fbd6ae88363386a59f6d62d08b41f4848110c255b441
+
+support whp runnable mng-check 2026-12-21
+qual whp supported 08c91f8f0c982c696c055cf031dddb13b54ae4973b027b3ab8ce75ae21d0731b
+
+support wjammers runnable mng-check 2026-12-21
+qual wjammers supported dc0b9fa13856d23cdc91b714f7ede2053bc3af1baf166b23d734e92606b51f81
+
+support zedblade runnable mng-check 2026-12-21
+qual zedblade supported f1473723ae5edc4fc0ff5c700767d5e41644d0ac3165e8d520b8188e0a94d2a8
