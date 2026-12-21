@@ -3212,6 +3212,7 @@ name = "top-audio"
 version = "0.1.0"
 dependencies = [
  "top-bus",
+ "top-hucpsg",
  "top-opn2",
  "top-psg",
  "top-state",
@@ -3460,6 +3461,10 @@ version = "0.1.0"
 [[package]]
 name = "top-hucpsg"
 version = "0.1.0"
+dependencies = [
+ "top-state",
+ "top-time",
+]
 
 [[package]]
 name = "top-i18n"
