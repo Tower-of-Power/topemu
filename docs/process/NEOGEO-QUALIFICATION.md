@@ -227,7 +227,9 @@ family. This pipeline reuses BOOT1 (`top-content::neogeo::qualify`), ORACLE0/1
 > The remaining **84 rows** stay honestly `identified-by-catalogue` with
 > `unrun` checks and `-` hashes:
 >
-> - `31` homebrew/aftermarket sets absent from the MAME merged corpus;
+> - `30` homebrew/aftermarket sets absent from the MAME merged corpus;
+> - `1` official SNK clone (`roboarmya`, which omits `cloneof="roboarmy"` in
+>   `neogeo.xml` so it has no standalone archive in a merged set);
 > - `31` bootlegs on custom or reused protection slots (tracked by `#972`);
 > - `9` plain bootleg/no-dump/demo sets (`crswd2bl`, `dragonsh`, `froman2b`,
 >   `inthunt`, `ironclado`, `kof97pls`, `nitdbl`, `pbobblenb`, `zintrckb`);

@@ -604,9 +604,10 @@ pub fn load_cartridge_prepared_for_set(
         FileKind::Other => {
             let set_store = ZipStore::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
             let parent_store = parent_zip
-                .map(ZipStore::open)
-                .transpose()
-                .map_err(|e| format!("parent archive: {e}"))?;
+                .map(|p| {
+                    ZipStore::open(p).map_err(|e| format!("parent archive {}: {e}", p.display()))
+                })
+                .transpose()?;
             let set_name = path
                 .file_name()
                 .and_then(|n| n.to_str())

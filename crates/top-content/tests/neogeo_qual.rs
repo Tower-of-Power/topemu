@@ -349,6 +349,13 @@ fn content_check_accepts_declared_tail_fill_only_when_exact() {
         assert_eq!(result, CheckResult::Fail);
         assert_eq!(detail, "content_mismatch=P:hash-mismatch");
     };
+    let mut zero_tail_p = prefix.to_vec();
+    zero_tail_p.resize(256, 0x00);
+    let mut image = cart.clone().into_image();
+    image.set_region(Region::P, zero_tail_p).unwrap();
+    let zero_tail_cart = PreparedCartridge::from_image(image).unwrap();
+    assert_mismatch(&zero_tail_cart, &recipe);
+
     padded_p[128] = 0xfe;
     let mut image = cart.clone().into_image();
     image.set_region(Region::P, padded_p).unwrap();

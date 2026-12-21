@@ -526,8 +526,8 @@ fn declared_tail_fill(recipe: &Recipe, region: Region, start: usize, total: usiz
     fill_value
 }
 
-/// Compare post-transform region hashes, allowing trailing zero padding after
-/// a matching loaded prefix.
+/// Compare post-transform region hashes with no recipe (`check_content_hashes_for_recipe`
+/// with `None`), allowing only trailing zero padding after a matching loaded prefix.
 #[must_use]
 pub fn check_content_hashes(
     cart: &PreparedCartridge,
@@ -571,10 +571,10 @@ pub fn check_content_hashes_for_recipe(
                     len < bytes.len()
                         && {
                             let tail = &bytes[len..];
-                            tail.iter().all(|&b| b == 0)
-                                || recipe
-                                    .and_then(|r| declared_tail_fill(r, region, len, bytes.len()))
-                                    .is_some_and(|fill| tail.iter().all(|&b| b == fill))
+                            let expected_fill = recipe
+                                .and_then(|r| declared_tail_fill(r, region, len, bytes.len()))
+                                .unwrap_or(0);
+                            tail.iter().all(|&b| b == expected_fill)
                         }
                         && &sha256_bytes(&bytes[..len]) == expected
                 }) => {}
