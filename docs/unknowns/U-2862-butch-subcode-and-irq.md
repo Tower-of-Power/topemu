@@ -1,0 +1,8 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+# U-2862 — Subcode and Butch interrupts
+
+- **Question** — How are full subcode channels packed, which bits arm/ack frame-time and time-match, and when do CIRC errors and cleared interrupt sources reassert?
+- **Why it matters** — VLM needs Q position and track type. CD+G and guest interrupt handlers can depend on the remaining latches.
+- **What the references say** — Virtual Jaguar supplies the Q byte latch that VLM uses. MiSTer also models other subcode channels and IRQs, with discrepant bit assignments. See notes 1, 5 and 12. [Butch specification](../../crates/top-butch/src/lib.rs).
+- **How it could be settled** — Capture both SUBDATA registers, SBCNTRL, SB_TIME and Jerry external IRQ around known audio and CD+G subcode, time matches and a recoverable read error.
+- **Current implementation choice** — Serve the VLM Q format at stream cadence and use the BIOS-facing FIFO/DSA service behavior. Leave the unresolved status bits unqualified.
