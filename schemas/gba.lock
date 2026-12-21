@@ -1,3 +1,4 @@
 # GBA File schema layouts (ADR-0034).
 # Layout rows are registered when their state chunks are introduced.
 47424156 1 3cd9b053d2ac6b84
+47424156 2 6df0390e5212ddb1

@@ -607,3 +607,5 @@ fn priority_resolves_oam_then_obj_bg_and_bg_number_ties() {
         [RED, RED, RED, RED, RED, RED, RED, RED, GREEN, GREEN]
     );
 }
+
+mod ppu2;

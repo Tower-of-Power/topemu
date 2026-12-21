@@ -3,7 +3,7 @@
 
 use top_state::pod_struct;
 
-use crate::{AgbPpu, WIDTH, memory::halfword};
+use crate::{AgbPpu, WIDTH, affine::is_text, memory::halfword};
 
 #[derive(Clone, Copy)]
 pub(super) struct TextBg {
@@ -57,29 +57,36 @@ impl TextBg {
 impl AgbPpu {
     pub(super) fn text_slot(&mut self, cycle: u16) {
         let bg = usize::from(cycle & 3);
-        if cycle == 0 || !self.enabled(0x100 << bg) {
+        if cycle == 0 || !is_text(self.video_mode(), bg) || !self.enabled(0x100 << bg) {
             return;
         }
 
         let q = cycle / 4;
         let mut index = 0;
-        if let Some(mut packet) = self.state.text[bg].packet {
+        if let Some(mut packet) = self.state.base.text[bg].packet {
             index = packet.shift(self);
-            self.state.text[bg].packet = (packet.consumed < 8).then_some(packet);
+            self.state.base.text[bg].packet = (packet.consumed < 8).then_some(packet);
         }
         if let Some(x) = q.checked_sub(9).filter(|x| usize::from(*x) < WIDTH) {
-            self.state.text[bg].pixels[usize::from(x)] = index;
+            self.state.base.text[bg].pixels[usize::from(x)] = index;
         }
 
-        let hofs = self.state.regs[8 + 2 * bg];
+        let hofs = self.state.base.regs[8 + 2 * bg];
         let tile_phase = q + (hofs & 7);
         if cycle < 1007 && tile_phase != 0 && tile_phase % 8 == 0 {
-            let control = self.state.regs[4 + bg];
+            let control = self.state.base.regs[4 + bg];
             let tx = hofs / 8 + tile_phase / 8 - 1;
-            let source_y = u16::from(self.state.line) + self.state.regs[9 + 2 * bg];
+            let phase = if control & 0x40 != 0 {
+                self.state.compose.bg_y
+            } else {
+                0
+            };
+            let source_y = (u16::from(self.state.base.line) + self.state.base.regs[9 + 2 * bg])
+                .wrapping_sub(u16::from(phase));
             let entry = self.sample_bg_halfword(map_address(control, tx, source_y / 8));
             if cycle <= 1003 {
-                self.state.text[bg].packet = Some(TextPacket::new(control, entry, source_y & 7));
+                self.state.base.text[bg].packet =
+                    Some(TextPacket::new(control, entry, source_y & 7));
             }
         }
     }
@@ -88,7 +95,7 @@ impl AgbPpu {
     /// This reads physical VRAM without touching the simulated BG data latch.
     #[must_use]
     pub fn tilemap_entry(&self, bg: u8, tx: u16, ty: u16) -> Option<u16> {
-        let control = *self.state.regs[4..8].get(usize::from(bg))?;
+        let control = *self.state.base.regs[4..8].get(usize::from(bg))?;
         Some(halfword(&self.vram, map_address(control, tx, ty)))
     }
 

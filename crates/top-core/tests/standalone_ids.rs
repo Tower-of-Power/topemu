@@ -1554,9 +1554,10 @@ fn gba_video_pipeline_identity() {
     use top_agb_ppu::{AgbPpu, AgbPpuState};
     use top_state::{Stateful, file};
 
-    assert_eq!((AgbPpu::CHUNK, AgbPpu::VERSION), (*b"GBAV", 1));
+    assert_eq!((AgbPpu::CHUNK, AgbPpu::VERSION), (*b"GBAV", 2));
+    file::assert_locked_layout(AgbPpu::CHUNK, 1, 0x3cd9_b053_d2ac_6b84);
     let layout = file::layout::<AgbPpuState>();
-    assert_eq!(layout, 0x3cd9_b053_d2ac_6b84);
+    assert_eq!(layout, 0x6df0_390e_5212_ddb1);
     file::assert_locked_layout(AgbPpu::CHUNK, AgbPpu::VERSION, layout);
 }
 

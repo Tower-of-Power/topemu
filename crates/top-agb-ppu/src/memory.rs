@@ -31,7 +31,7 @@ pod_struct!(VideoReadMapping {
 
 impl AgbPpu {
     pub(super) const fn video_mode(&self) -> u8 {
-        self.state.regs[0].to_le_bytes()[0] & 7
+        self.state.base.regs[0].to_le_bytes()[0] & 7
     }
 
     /// Check a beat against the slots already settled at `at` (note 2).
@@ -61,9 +61,9 @@ impl AgbPpu {
     }
 
     fn try_mapped_port(&self, at: MasterCycle, beat: VideoBeat, mode: u8) -> PortGrant {
-        debug_assert_eq!(at.0, self.state.at);
+        debug_assert_eq!(at.0, self.state.base.at);
         let busy = location(beat, mode).map_or(0, |(_, bank)| bank);
-        if self.state.busy & busy == 0 {
+        if self.state.base.busy & busy == 0 {
             PortGrant::Ready
         } else {
             PortGrant::Retry
@@ -73,7 +73,7 @@ impl AgbPpu {
     /// Apply a granted write or immediate read after the same-edge samples.
     /// This is the live-mapping counterpart to `try_port`.
     pub fn apply_port(&mut self, at: MasterCycle, beat: VideoBeat, op: PortOp) -> u32 {
-        debug_assert_eq!(at.0, self.state.at);
+        debug_assert_eq!(at.0, self.state.base.at);
         let mode = self.video_mode();
         match op {
             PortOp::Read => self.read_port(beat, mode),
@@ -88,7 +88,7 @@ impl AgbPpu {
     /// passed to `try_read_port`. For a split read, pass the whole word.
     #[must_use]
     pub fn finish_read(&self, at: MasterCycle, beat: VideoBeat, mapping: VideoReadMapping) -> u32 {
-        debug_assert_eq!(at.0, self.state.at);
+        debug_assert_eq!(at.0, self.state.base.at);
         self.read_port(beat, mapping.mode)
     }
 
@@ -144,7 +144,7 @@ impl AgbPpu {
     /// Apply a register transaction after settling `at`. Undecoded read
     /// lanes are left for the board's open bus value.
     pub fn mmio(&mut self, at: MasterCycle, op: Mmio) -> MmioReply {
-        debug_assert_eq!(at.0, self.state.at);
+        debug_assert_eq!(at.0, self.state.base.at);
         match op {
             Mmio::Read { offset, size } => self.peek_mmio(offset, size),
             Mmio::Write {
@@ -167,8 +167,8 @@ impl AgbPpu {
             let addr = base + lane;
             let reg = addr & !1;
             let value = match reg {
-                6 => u16::from(self.state.line),
-                0..=0xE | 0x48 | 0x4A | 0x50 | 0x52 => self.state.regs[usize::from(reg / 2)],
+                6 => u16::from(self.state.base.line),
+                0..=0xE | 0x48 | 0x4A | 0x50 | 0x52 => self.state.base.regs[usize::from(reg / 2)],
                 _ => continue,
             };
             let byte = value.to_le_bytes()[usize::from(addr & 1)];
@@ -207,9 +207,10 @@ impl AgbPpu {
             };
             let shift = (addr & 1) * 8;
             let write_mask = mask & (0xff << shift);
-            let reg_value = &mut self.state.regs[usize::from(reg / 2)];
+            let reg_value = &mut self.state.base.regs[usize::from(reg / 2)];
             *reg_value = (*reg_value & !write_mask) | ((u16::from(byte) << shift) & write_mask);
             compare |= reg == 4;
+            self.mark_reference_write(reg);
         }
         if compare {
             self.compare_line();
@@ -219,17 +220,21 @@ impl AgbPpu {
     pub(super) fn sample_bg_halfword(&mut self, addr: u32) -> u16 {
         let addr = addr & !1;
         if addr < obj_boundary(self.video_mode()) {
-            self.state.busy |= BG_BUSY;
-            self.state.bg_data = halfword(&self.vram, addr);
+            self.state.base.busy |= BG_BUSY;
+            self.state.base.bg_data = halfword(&self.vram, addr);
         }
-        self.state.bg_data
+        self.state.base.bg_data
+    }
+
+    pub(super) fn sample_bg_byte(&mut self, addr: u32) -> u8 {
+        self.sample_bg_halfword(addr).to_le_bytes()[(addr & 1) as usize]
     }
 
     pub(super) fn sample_obj_pattern(&mut self, addr: u32, pair8: bool) -> u16 {
         if addr < obj_boundary(self.video_mode()) {
             return 0;
         }
-        self.state.busy |= OBJ_BUSY;
+        self.state.base.busy |= OBJ_BUSY;
         if pair8 {
             halfword(&self.vram, addr)
         } else {
@@ -238,7 +243,7 @@ impl AgbPpu {
     }
 
     pub(super) fn sample_palette(&mut self, index: u16) -> u16 {
-        self.state.busy |= PALETTE_BUSY;
+        self.state.base.busy |= PALETTE_BUSY;
         halfword(&self.palette, 2 * u32::from(index))
     }
 
