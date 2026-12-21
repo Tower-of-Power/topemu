@@ -302,6 +302,15 @@ fn nmos_6502_chunk_identity() {
 }
 
 #[test]
+fn huc6280_chunk_identity() {
+    use top_huc6280::{Cpu, Snapshot};
+    use top_state::{Stateful, file};
+
+    assert_eq!((Cpu::CHUNK, Cpu::VERSION), (*b"6280", 1));
+    assert_eq!(file::layout::<Snapshot>(), 0x42bd_d9d4_2399_9c11);
+}
+
+#[test]
 fn ngp_mcu_and_tlcs_chunk_identity() {
     use top_core::ngp::Rtc;
     use top_core::ngp::mcu::Mcu;

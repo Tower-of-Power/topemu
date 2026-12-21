@@ -635,10 +635,12 @@ fn cuts_round_trip_with_in_flight_cycles_and_pending_tray() {
         sys.run_until(&mut Play, Time::md(0), &mut slot),
         RunOutcome::InvalidTarget
     ));
-    assert_eq!(
-        sys.submit_ngcd(Time::drive(0), Input::Reset),
-        Err(SubmitError::Invalid)
-    );
+    for foreign in [Time::drive(0), Time::jag(0)] {
+        assert_eq!(
+            sys.submit_ngcd(foreign, Input::Reset),
+            Err(SubmitError::Invalid)
+        );
+    }
     sys.submit_ngcd(Time::ngcd(Grid::FIELD), Input::TrayOpen(true))
         .unwrap();
     let first = 4000; // Between the first vector grant and its effect.
@@ -652,7 +654,7 @@ fn cuts_round_trip_with_in_flight_cycles_and_pending_tray() {
     audio_run(&mut sys, &mut slot, &mut pcm, first);
     let mut image = vec![0; sys.ngcd_positional_size()];
     sys.positional_checkpoint(&mut image, &mut scratch).unwrap();
-    for tag in [0, 1, 2, 4, 255] {
+    for tag in [0, 1, 2, 4, DomainId::Jag as u8, 255] {
         image[38] = tag;
         assert_eq!(
             sys.load_ngcd_positional(&image, &mut scratch),
@@ -1103,7 +1105,7 @@ fn reset_at_idle_communication_tick_restarts_the_period() {
 }
 
 #[test]
-fn sega_positional_images_refuse_ngcd_cut_tags() {
+fn sega_positional_images_refuse_foreign_cut_tags() {
     // Preserve each image's actual profile, identity and continuation.
     const CUT_DOMAIN: usize = 38;
     let mut rom = vec![0; 0x200];
@@ -1142,20 +1144,24 @@ fn sega_positional_images_refuse_ngcd_cut_tags() {
     mars.encode(&mut mars_image, &mut mars_scratch).unwrap();
     for image in [&mut md_image, &mut cd_image, &mut mars_image] {
         assert_eq!(image[CUT_DOMAIN], DomainId::Md as u8);
-        image[CUT_DOMAIN] = DomainId::Ngcd as u8;
     }
-    assert_eq!(
-        md.decode(&md_image, &mut md_scratch),
-        Err(StateError::InvalidScalar)
-    );
-    assert_eq!(
-        cd.decode_cd(&cd_image, &mut cd_scratch),
-        Err(StateError::InvalidScalar)
-    );
-    assert_eq!(
-        mars.decode(&mars_image, &mut mars_scratch),
-        Err(StateError::InvalidScalar)
-    );
+    for tag in [DomainId::Ngcd as u8, DomainId::Jag as u8, u8::MAX] {
+        for image in [&mut md_image, &mut cd_image, &mut mars_image] {
+            image[CUT_DOMAIN] = tag;
+        }
+        assert_eq!(
+            md.decode(&md_image, &mut md_scratch),
+            Err(StateError::InvalidScalar)
+        );
+        assert_eq!(
+            cd.decode_cd(&cd_image, &mut cd_scratch),
+            Err(StateError::InvalidScalar)
+        );
+        assert_eq!(
+            mars.decode(&mars_image, &mut mars_scratch),
+            Err(StateError::InvalidScalar)
+        );
+    }
     assert_eq!([md.cut(), cd.cut(), mars.cut()], [Time::md(0); 3]);
 }
 

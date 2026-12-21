@@ -3664,10 +3664,10 @@ mod tests;
 
 #[cfg(test)]
 #[test]
-fn tdo_tags_are_rejected_in_cd_scalars_and_cuts() {
+fn foreign_tags_are_rejected_in_cd_scalars_cuts_and_events() {
     use top_state::file::FileMachine;
 
-    let system = System::power_on_cd(
+    let mut system = System::power_on_cd(
         Board::EARLY_NTSC,
         tests::loop_rom().into_boxed_slice(),
         0,
@@ -3675,33 +3675,42 @@ fn tdo_tags_are_rejected_in_cd_scalars_and_cuts() {
         NonZeroU64::MIN,
     )
     .unwrap();
+    for foreign in [Time::tdo(0), Time::jag(0)] {
+        assert_eq!(system.submit_soft_reset(foreign), Err(SubmitError::Invalid));
+    }
+
     let machine = &system.machine.sys;
     let config = &machine.config;
     let scalars = MdCd::scalar_seed(machine);
     CdMachine::validate(&scalars, config).unwrap();
     CdMachine::validate_image(&scalars, config, Time::md(0)).unwrap();
 
-    let foreign = Time::tdo(0);
-    assert_eq!(
-        CdMachine::validate_cut(&scalars, config, foreign),
-        Err(StateError::InvalidScalar)
-    );
-    assert_eq!(
-        CdMachine::validate_image(&scalars, config, foreign),
-        Err(StateError::InvalidScalar)
-    );
-    assert_eq!(config.reference_bounds(Time::md(0), foreign), None);
-    assert_eq!(config.reference_bounds(foreign, Time::md(0)), None);
+    for foreign in [Time::tdo(0), Time::jag(0)] {
+        assert_eq!(
+            CdMachine::validate_cut(&scalars, config, foreign),
+            Err(StateError::InvalidScalar)
+        );
+        assert_eq!(
+            CdMachine::validate_image(&scalars, config, foreign),
+            Err(StateError::InvalidScalar)
+        );
+        assert_eq!(config.reference_bounds(Time::md(0), foreign), None);
+        assert_eq!(config.reference_bounds(foreign, Time::md(0)), None);
 
-    let mut bad_pin = scalars;
-    bad_pin.board.lines.ipl.changed_at = foreign;
-    assert_eq!(
-        CdMachine::validate(&bad_pin, config),
-        Err(StateError::InvalidScalar)
-    );
+        let mut bad_pin = scalars;
+        bad_pin.board.lines.ipl.changed_at = foreign;
+        assert_eq!(
+            CdMachine::validate(&bad_pin, config),
+            Err(StateError::InvalidScalar)
+        );
+    }
 
     // Abandoned receipts retain occupancy without a matching CPU request.
-    for (request, expected) in [(cd(0), Ok(())), (foreign, Err(StateError::InvalidScalar))] {
+    for (request, expected) in [
+        (cd(0), Ok(())),
+        (Time::tdo(0), Err(StateError::InvalidScalar)),
+        (Time::jag(0), Err(StateError::InvalidScalar)),
+    ] {
         let mut image = scalars;
         image.board.cycle = Transaction::posted(CycleReq {
             request,

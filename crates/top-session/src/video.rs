@@ -138,6 +138,9 @@ pub(crate) fn opening_cut_line<'a>(field: &Field<'a>) -> Option<(&'a Line, Field
     (first.raster == cut.raster && first.origin == field.info.start).then_some((first, cut))
 }
 
+/// Indexed (legacy) sources only: bit 18 is their blank flag. RGB888 sources
+/// (ADR-0030) carry colour data there and must be dispatched on the field
+/// source before this lookup. No profile holds a table for them.
 pub(crate) fn colour(table: Option<&DacTable>, code: PixelCode) -> [u8; 4] {
     if code.0 & (1 << 18) != 0 {
         return [0; 4];

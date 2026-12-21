@@ -216,7 +216,7 @@ fn paired_reset_to_hello_across_grants_and_cuts() {
 fn foreign_cuts_events_and_models_fail_atomically() {
     let mut s = fixture(Model::Ngp);
     let before = hash(&mut s);
-    for foreign in [Time::md(0), Time::ngcd(0)] {
+    for foreign in [Time::md(0), Time::ngcd(0), Time::jag(0)] {
         assert_eq!(
             s.submit_ngp(foreign, Input::Pad(3)),
             Err(SubmitError::Invalid)

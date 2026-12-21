@@ -80,6 +80,8 @@ pub enum DomainId {
     SnesApu = 11,
     /// NES / Famicom / Dendy profile-local half-master grid (ADR-0029).
     Nes = 12,
+    /// Atari Jaguar and Jaguar CD region-local grid (ADR-0035).
+    Jag = 15,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -88,12 +90,22 @@ pub struct Time {
     pub edge: u64,
 }
 
+mod jag;
 mod nes;
 mod snes;
+pub use jag::{JagStandard, JagTimebase};
 pub use nes::{NesTimebase, NesTimingProfile};
 pub use snes::SnesTimebase;
 
 impl Time {
+    #[must_use]
+    pub const fn jag(edge: u64) -> Self {
+        Self {
+            domain: DomainId::Jag,
+            edge,
+        }
+    }
+
     #[must_use]
     pub const fn nes(edge: u64) -> Self {
         Self {

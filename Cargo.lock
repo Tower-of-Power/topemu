@@ -3324,6 +3324,7 @@ dependencies = [
  "top-gsu",
  "top-hg51b",
  "top-huc6272",
+ "top-huc6280",
  "top-io",
  "top-k2ge",
  "top-lspc",
@@ -3473,6 +3474,9 @@ dependencies = [
 [[package]]
 name = "top-huc6280"
 version = "0.1.0"
+dependencies = [
+ "top-state",
+]
 
 [[package]]
 name = "top-hucpsg"
@@ -3725,6 +3729,7 @@ dependencies = [
  "serde_json",
  "top-bus",
  "top-core",
+ "top-v810",
 ]
 
 [[package]]
@@ -3995,6 +4000,9 @@ dependencies = [
 [[package]]
 name = "top-v810"
 version = "0.1.0"
+dependencies = [
+ "top-state",
+]
 
 [[package]]
 name = "top-vdp"
