@@ -19,7 +19,7 @@ use crate::{RunOutcome, System};
 
 const PROFILE: TdoProfile = TdoProfile::Fz1Usa;
 const RACE_CHECKPOINT: u32 = 2880;
-const RACE_VID2: u64 = 0x43cd_4c70_e4fd_bd6d;
+const RACE_VID2: u64 = 0x6218_b0c9_efba_861a;
 const RACE_FIELDS: u32 = 90;
 
 // Host RetroPad bits, mapped onto the retail 3DO pad.
@@ -100,7 +100,7 @@ fn fz1_usa_stock_bios_roadrash_milestone_d() {
         let raw = profiles.image(PROFILE).unwrap();
         assert_eq!(raw, system.tdo_nvram());
         let nvram = xxh64(0, raw);
-        assert_eq!(nvram, 0xf997_4309_7774_fc4d, "epoch 15 NVRAM, held={held}");
+        assert_eq!(nvram, 0xf997_4309_7774_fc4d, "epoch 16 NVRAM, held={held}");
         let restored = profiles
             .power_on(
                 TdoConfig::stock(PROFILE),
@@ -117,24 +117,24 @@ fn fz1_usa_stock_bios_roadrash_milestone_d() {
     };
     let neutral = run(false);
     let controlled = run(true);
-    // ADR-0026 GAME1 fixed points at field 2970, measured in epoch 15.
+    // ADR-0026 GAME1 fixed points at field 2970, measured in epoch 16.
     assert_eq!(
         (neutral.vid2, neutral.aud1, neutral.file),
         (
-            0x4625_df11_0d77_de2b,
-            0xe35a_dec7_67d9_b976,
-            0xa6f7_8fbf_6ab0_f01a
+            0x78c8_c806_86c7_2e34,
+            0xf9df_216c_18df_5db2,
+            0x1578_9755_842c_aa72
         ),
-        "epoch 15 neutral race"
+        "epoch 16 neutral race"
     );
     assert_eq!(
         (controlled.vid2, controlled.aud1, controlled.file),
         (
-            0x16c4_a090_0864_de83,
-            0xf75c_58d2_7c1a_619c,
-            0xdd4c_f206_6cb2_943b
+            0xcc65_5273_b14a_b404,
+            0x42af_cd50_5d37_7c2c,
+            0x4006_909b_6a01_bc2a
         ),
-        "epoch 15 controlled race"
+        "epoch 16 controlled race"
     );
     assert_ne!(controlled.vid2, neutral.vid2);
     assert_ne!(controlled.aud1, neutral.aud1);
