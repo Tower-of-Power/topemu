@@ -39,6 +39,7 @@ pub struct SharedBus {
 
 impl SharedBus {
     #[must_use]
+    #[inline]
     pub fn dma_wakeup(self, cursor: u64, eligible: bool) -> Option<u64> {
         self.dma_effect
             .or_else(|| (eligible && !self.cpu_locked).then_some(cursor.max(self.cpu_end)))
@@ -46,18 +47,21 @@ impl SharedBus {
 
     /// Check again after retiring any grant due on this edge.
     #[must_use]
+    #[inline]
     pub fn can_grant(self, at: u64, eligible: bool) -> bool {
         !self.cpu_active && self.dma_effect.is_none() && self.dma_wakeup(at, eligible) == Some(at)
     }
 
     /// Only fresh CPU issues wait. Replay an existing grant first.
     #[must_use]
+    #[inline]
     pub fn cpu_retry(self) -> Option<u64> {
         self.dma_effect
     }
 
     /// Use the stored retry tick even if the DMA effect just committed.
     #[must_use]
+    #[inline]
     pub fn cpu_wakeup(now: u64, retry: Option<u64>) -> u64 {
         now.max(retry.unwrap_or(0))
     }
@@ -72,6 +76,7 @@ pub struct Deadline {
 
 impl Deadline {
     #[must_use]
+    #[inline]
     pub fn new(horizon: u64) -> Self {
         Self {
             horizon,
@@ -79,6 +84,7 @@ impl Deadline {
         }
     }
 
+    #[inline]
     pub fn include(&mut self, tick: Option<u64>) {
         if let Some(tick) = tick {
             self.next = self.next.min(tick);
@@ -86,6 +92,7 @@ impl Deadline {
     }
 
     #[must_use]
+    #[inline]
     pub fn next_at(self, cursor: u64) -> Option<u64> {
         let at = cursor.max(self.next);
         (at < self.horizon).then_some(at)

@@ -27,10 +27,10 @@ impl Madam {
     /// Decodes the RAM windows from the currently committed sizing register.
     #[must_use]
     pub fn ram_layout(&self) -> RamLayout {
+        const SET_SIZES: [u32; 4] = [0, MIB, 4 * MIB, 16 * MIB];
         let bits = self.state.msysbits;
-        let set_size = |code: u32| -> u32 { ((1 << (code * 2)) >> 2) * MIB };
-        let set0 = set_size((bits >> 5) & 3);
-        let set1 = set_size((bits >> 3) & 3);
+        let set0 = SET_SIZES[((bits >> 5) & 3) as usize];
+        let set1 = SET_SIZES[((bits >> 3) & 3) as usize];
         let vram_declared = (bits & 7) * MIB;
         let dram_cap = RAM_CEILING - vram_declared;
         RamLayout {

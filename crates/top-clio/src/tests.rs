@@ -872,6 +872,66 @@ fn integrated_vdlp_scanline_hdelay_serial_window_and_v2_validation() {
 }
 
 #[test]
+fn batched_scanout_preserves_pixels_and_discarded_dot_state() {
+    use crate::{TDO_CLIO_SOURCE_ID, VdlDmaControl, VdlpDot};
+    use top_bus::av::PixelCode;
+
+    for standard in [ClioStandard::Ntsc, ClioStandard::Pal] {
+        let mut exact = Clio::power_on(ClioRevision::Green, standard);
+        while !exact.is_vdl_start_line() {
+            let _ = exact.advance_dots(u32::from(exact.line_dots()));
+        }
+        let entry = [
+            VdlDmaControl::BITMAP | (1 << 9) | 1,
+            0x0020_0000,
+            0x0020_0000,
+            0,
+            0xc200_0020,
+        ];
+        let _ = exact.begin_vdl_scanline(Some(&entry), true, false);
+        let blank = PixelCode::rgb888(TDO_CLIO_SOURCE_ID, None);
+        let _ = exact.render_blank_dot();
+        assert!(!exact.vint_sampled());
+        for dot in 1..=4 {
+            let _ = exact.advance_dots(1);
+            assert_eq!(exact.vint_sampled(), dot == 4);
+            let _ = exact.render_blank_dot();
+        }
+        let state = *exact.state();
+        let mut batched = Clio::from_state(state).unwrap();
+        let mut discarded = Clio::from_state(state).unwrap();
+        let input = |col: u16| VdlpDot {
+            current: [0x8000 | col; 3],
+            previous: [0x8000 | (col ^ 0x03e0); 3],
+            overlay: None,
+        };
+        let mut pixels = [blank; 944];
+        let last = exact.line_dots() - 1;
+        for end in [35, 198, 499, last] {
+            let dots = end - exact.hcnt();
+            let output = &mut pixels[..usize::from(dots)];
+            batched.render_scanline_dots(output, |col, previous, tap| {
+                let dot = input(col);
+                let row = if previous { dot.previous } else { dot.current };
+                row[tap]
+            });
+            discarded.discard_scanline_dots(dots);
+            for &pixel in output.iter() {
+                let _ = exact.advance_dots(1);
+                let expected = if let Some(col) = exact.vdlp_source_column() {
+                    exact.render_current_dot(input(col))
+                } else {
+                    exact.render_blank_dot()
+                };
+                assert_eq!(pixel, expected);
+            }
+            assert_eq!(batched.state(), exact.state());
+            assert_eq!(discarded.state(), exact.state());
+        }
+    }
+}
+
+#[test]
 fn dspp_host_helpers_sync_latches_irqs_and_audout_divider() {
     use super::{DSPPGW_ERROR, DSPPGW_RUN, DSPPGW_SLEEP, DsppHostMirror, STOCK_AUDOUT_DIVIDER};
 

@@ -353,28 +353,19 @@ impl TdoBus {
     /// Synchronizes CLIO's host-visible DSPP status registers and FIFO flags from `Dspp`.
     pub(super) fn sync_dspp_to_clio(&mut self) {
         let pipeline = self.dspp.peek_pipeline();
-        let input_fifo_status = core::array::from_fn(|ch| {
-            self.dspp
-                .peek_ei_status(ch)
-                .map_or(0, |status| status.to_le_bytes()[0])
-        });
-        let output_fifo_status = core::array::from_fn(|ch| {
-            self.dspp
-                .peek_eo_status(ch)
-                .map_or(0, |status| status.to_le_bytes()[0])
-        });
+        let (input_status, output_status, fifo_errors) = self.dspp.host_fifo_status();
         let mirror = DsppHostMirror {
             semaphore: self.dspp.peek_semaphore(),
-            noise: self.dspp.peek_data(0xEA),
+            noise: self.dspp.noise(),
             pc: pipeline.pc(),
             nr: pipeline.nr(),
             sleeping: pipeline.sleeping(),
             running: self.dspp.running(),
             interrupt_word: self.dspp.peek_eo(0x3EE),
             reload: self.dspp.peek_eo(0x3EF),
-            fifo_errors: self.dspp.fifo_errors(),
-            ei_fifo_stat: input_fifo_status,
-            eo_fifo_stat: output_fifo_status,
+            fifo_errors,
+            ei_fifo_stat: input_status,
+            eo_fifo_stat: output_status,
         };
         self.clio.sync_dspp_host(&mirror);
     }
@@ -487,10 +478,11 @@ impl TdoBus {
 
     /// Commits one granted 32-bit XBUS DMA beat due at `at` (ADR-0026 step 4).
     pub(crate) fn step_xbus_dma(&mut self, at: u64) -> Option<XbusDmaBeat> {
-        let state = *self.xbus.state();
+        let state = self.xbus.state();
         if !state.dma_armed || !state.dma_active {
             return None;
         }
+        let state = *state;
         let dev_sel = self.clio.xbus_dev_sel();
         if !self.clio.xbus_dma_allowed() {
             return None;

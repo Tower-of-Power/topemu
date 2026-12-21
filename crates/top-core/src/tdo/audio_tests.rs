@@ -39,7 +39,7 @@ const DSPP_EO_FLUSH: &[u16] = &[0x9BF0, 0xC333, 0x9BF0, 0xC444, 0x9BFD, 0xC001, 
 // loop: nop; jump loop
 const DSPP_OVERRUN: &[u16] = &[0x8000, 0x8400];
 // movd 0x3fe; imm_hi 512; movd 0x3ff; imm_hi -512; sleep
-const DSPP_CONST_DAC: &[u16] = &[0x9BFE, 0xE200, 0x9BFF, 0xFE00, 0x8380];
+pub(super) const DSPP_CONST_DAC: &[u16] = &[0x9BFE, 0xE200, 0x9BFF, 0xFE00, 0x8380];
 
 // Big-endian ARMv3 ROM assembled with `/usr/bin/llvm-mc --triple=armeb-none-eabi`.
 // Uploads a 13-word DSPP program plus sleep padding (14 words total) (assembled via `tools/dspp_asm.py`) to DSPPN32,
@@ -196,7 +196,7 @@ fn run_audio_to(sys: &mut System<Tdo>, edge: u64, sink: &mut PcmCollector) {
     );
 }
 
-fn load_dspp_program(sys: &mut System<Tdo>, words: &[u16]) {
+pub(super) fn load_dspp_program(sys: &mut System<Tdo>, words: &[u16]) {
     for (idx, &word) in words.iter().enumerate() {
         let addr = u16::try_from(idx).unwrap();
         sys.machine.sys.bus.dspp.write_n(addr, word);

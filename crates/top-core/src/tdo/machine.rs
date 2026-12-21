@@ -282,6 +282,18 @@ impl TdoMachine {
     /// publication, DSPP/`AUDWS`, PBUS, audio DMA, CEL, XBUS DMA, or ARM60 phase)
     /// needs service.
     fn next_non_dot_tick(&self, cursor: u64, horizon: u64) -> u64 {
+        let next = self.next_device_tick(cursor, horizon, true, true);
+        let arm = self.next_arm_tick().unwrap_or(horizon).max(cursor);
+        next.min(arm)
+    }
+
+    fn next_device_tick(
+        &self,
+        cursor: u64,
+        horizon: u64,
+        schedule_timers: bool,
+        reference_raster: bool,
+    ) -> u64 {
         let board = &self.bus.board;
         let mut next = Deadline::new(horizon);
         next.include(Some(self.bus.audio.next_output_tick(self.bus.output_pair)));
@@ -289,19 +301,23 @@ impl TdoMachine {
         next.include(board.pending_soft_reset.then_some(board.soft_reset_at));
         next.include(self.bus.drive.next_tray_event());
 
-        let timer_b = self.bus.clio.ticks_until_next_timer_step();
-        let next_timer = board
-            .b_tick_epoch
-            .saturating_add(timer_b.saturating_mul(self.bus.bus_period));
-        next.include(Some(next_timer));
+        if schedule_timers {
+            let timer_b = self.bus.clio.ticks_until_next_timer_step();
+            let next_timer = board
+                .b_tick_epoch
+                .saturating_add(timer_b.saturating_mul(self.bus.bus_period));
+            next.include(Some(next_timer));
+        }
 
         next.include(self.bus.drive.next_publication());
-        next.include(self.bus.pbus.next_beam_edge(
-            &self.bus.clio,
-            board.dot_epoch,
-            self.bus.timebase,
-        ));
-        next.include(self.next_dspp_wakeup());
+        if reference_raster {
+            next.include(self.bus.pbus.next_beam_edge(
+                &self.bus.clio,
+                board.dot_epoch,
+                self.bus.timebase,
+            ));
+            next.include(self.next_dspp_wakeup());
+        }
         next.include(self.bus.madam.next_matrix_edge());
         let serial = self.bus.pbus.next_edge();
         next.include(serial);
@@ -310,13 +326,13 @@ impl TdoMachine {
                 Dma::Pbus => self.next_pbus_dma_tick(cursor, serial),
                 Dma::Audio => self.next_audio_dma_tick(cursor),
                 Dma::Cel => self.next_cel_tick(cursor),
-                Dma::Xbus => self
+                Dma::Xbus if reference_raster => self
                     .bus
                     .xbus
                     .next_dma_beat(&self.bus.drive, self.bus.clio.xbus_dma_allowed()),
+                Dma::Xbus => None,
             });
         }
-        next.include(self.next_arm_tick());
         next.next_at(cursor).unwrap_or(horizon)
     }
 
@@ -363,19 +379,20 @@ impl TdoMachine {
         Some(SharedBus::cpu_wakeup(self.arm.now(), board.arm_retry_at))
     }
 
-    fn pbus_request(&self, serial: Option<u64>) -> (SharedBus, bool) {
+    fn next_pbus_dma_tick(&self, cursor: u64, serial: Option<u64>) -> Option<u64> {
         let madam = self.bus.madam.state();
-        let mut bus = self.bus.board.shared_bus(madam.pbus_effect());
+        if let Some(effect) = madam.pbus_effect() {
+            return Some(effect);
+        }
+        if !pbus_eligible(madam.pbus_requested(), serial) {
+            return None;
+        }
+        let mut bus = self.bus.board.shared_bus(None);
         bus.cpu_end = bus
             .cpu_end
             .max(madam.audio_effect().unwrap_or(0))
             .max(madam.cel_effect().unwrap_or(0));
-        (bus, pbus_eligible(madam.pbus_requested(), serial))
-    }
-
-    fn next_pbus_dma_tick(&self, cursor: u64, serial: Option<u64>) -> Option<u64> {
-        let (bus, eligible) = self.pbus_request(serial);
-        bus.dma_wakeup(cursor, eligible)
+        bus.dma_wakeup(cursor, true)
     }
 
     fn next_audio_dma_tick(&self, cursor: u64) -> Option<u64> {
@@ -393,7 +410,10 @@ impl TdoMachine {
         if madam.audio_beats_left() > 0 {
             return Some(slot_free);
         }
-        let eligible = self.bus.dspp.fifo_dma_requests() & self.bus.clio.audio_dma_enables();
+        let eligible = self
+            .bus
+            .dspp
+            .enabled_fifo_dma_requests(self.bus.clio.audio_dma_enables());
         (eligible != 0).then_some(slot_free.max(madam.audio_gap_until()))
     }
 
@@ -430,12 +450,6 @@ impl TdoMachine {
         if D::ENABLED {
             debug.dspp_tick(self.bus.audio.dspp_next_tick);
         }
-        let pre_counts: [u8; 13] = core::array::from_fn(|ch| {
-            self.bus
-                .dspp
-                .peek_ei_status(ch)
-                .map_or(0, |status| (status & 0x0F).to_le_bytes()[0])
-        });
         let previous_errors = if D::FAULTS {
             self.bus.dspp.fifo_errors()
         } else {
@@ -446,24 +460,29 @@ impl TdoMachine {
             let rising = self.bus.dspp.fifo_errors() & !previous_errors;
             faults::fifo_faults(debug, self.bus.audio.dspp_next_tick, rising);
         }
+        self.apply_dspp_events(events);
+        self.bus.audio.dspp_next_tick = self
+            .bus
+            .audio
+            .dspp_next_tick
+            .saturating_add(self.bus.dspp_period);
+    }
+
+    fn apply_dspp_events(&mut self, events: top_dspp::TickEvents) {
         if events.frame.is_some_and(|frame| frame.overrun) {
             self.bus.clio.latch_dspp_error();
         }
         if events.interrupt.is_some() {
             self.bus.clio.raise_dspp_irq();
         }
-        for (ch, &pre) in pre_counts.iter().enumerate() {
-            let status = self.bus.dspp.peek_ei_status(ch).unwrap_or(0);
-            let channel = u8::try_from(ch).unwrap_or(0);
-            if pre != 0 && (status & 0x2F) == 0x20 && !self.bus.clio.ei_dma_eol_mode(channel) {
+        let mut drained = events.ei_drained;
+        while drained != 0 {
+            let channel = u8::try_from(drained.trailing_zeros()).unwrap_or(0);
+            drained &= drained - 1;
+            if !self.bus.clio.ei_dma_eol_mode(channel) {
                 self.bus.clio.raise_ei_dma_irq(channel);
             }
         }
-        self.bus.audio.dspp_next_tick = self
-            .bus
-            .audio
-            .dspp_next_tick
-            .saturating_add(self.bus.dspp_period);
     }
 
     fn catch_up_dspp_before<D: super::debug::Tap>(&mut self, limit: u64, debug: &mut D) {
@@ -574,7 +593,10 @@ impl TdoMachine {
             return;
         }
 
-        let mut eligible = self.bus.dspp.fifo_dma_requests() & self.bus.clio.audio_dma_enables();
+        let mut eligible = self
+            .bus
+            .dspp
+            .enabled_fifo_dma_requests(self.bus.clio.audio_dma_enables());
         while eligible != 0 {
             let bit = eligible.trailing_zeros();
             let crc = u8::try_from(bit).unwrap_or(0);
@@ -1010,25 +1032,15 @@ impl TdoMachine {
             }
         }
 
+        if !V::EMIT {
+            self.bus.clio.discard_current_dot();
+            return;
+        }
         let code = if let Some(col) = self.bus.clio.vdlp_source_column() {
-            let sam = self.bus.sam.bytes();
             let width = self.bus.madam.peek_vdl_state().row_pixels.max(1);
-            let left = col.saturating_sub(1);
-            let right = (col + 1).min(width.saturating_sub(1));
-            let input = VdlpDot {
-                current: [
-                    read_sam_row_pixel(sam, SAM_VDL_CURR_OFFSET, left),
-                    read_sam_row_pixel(sam, SAM_VDL_CURR_OFFSET, col),
-                    read_sam_row_pixel(sam, SAM_VDL_CURR_OFFSET, right),
-                ],
-                previous: [
-                    read_sam_row_pixel(sam, SAM_VDL_PREV_OFFSET, left),
-                    read_sam_row_pixel(sam, SAM_VDL_PREV_OFFSET, col),
-                    read_sam_row_pixel(sam, SAM_VDL_PREV_OFFSET, right),
-                ],
-                overlay: None,
-            };
-            self.bus.clio.render_current_dot(input)
+            self.bus
+                .clio
+                .render_current_dot(vdlp_dot(self.bus.sam.bytes(), width, col))
         } else {
             self.bus.clio.render_blank_dot()
         };
@@ -1192,8 +1204,11 @@ impl TdoMachine {
         from: u64,
         video: &mut impl FrameSink,
     ) {
-        let mut sink = SinkOut(video);
-        self.run_loop(run, from, &mut sink, &mut ());
+        if video.wants_pixels() {
+            self.run_loop(run, from, &mut SinkOut(video), &mut ());
+        } else {
+            self.run_loop(run, from, &mut NoVideo, &mut ());
+        }
     }
 
     /// Runs the machine over the half-open interval `[from, run.stop_at)` in
@@ -1205,6 +1220,9 @@ impl TdoMachine {
         video: &mut V,
         debug: &mut D,
     ) -> u64 {
+        if !X::OBSERVED && !D::ENABLED {
+            return self.run_play_loop(run, from, video, debug);
+        }
         let mut cursor = from;
         while cursor < run.stop_at {
             let horizon = if D::ENABLED {
@@ -1226,7 +1244,7 @@ impl TdoMachine {
                 return horizon;
             }
             let at = next.max(cursor);
-            self.service_scheduled_edge(run, at, video, debug);
+            self.service_scheduled_edge(run, at, video, debug, true);
             cursor = at.saturating_add(1);
             if D::ENABLED && cursor >= debug.ceiling(run.stop_at) {
                 return cursor;
@@ -1235,12 +1253,240 @@ impl TdoMachine {
         run.stop_at
     }
 
+    // A Play window ends at the next device deadline or at an earlier bus
+    // strobe that can touch MMIO. Ordinary ARM phases and DSPP issue between
+    // these edges cannot observe the pending raster or its captured SAM.
+    fn run_play_loop<X: Exec, V: VideoOut, D: super::debug::Tap>(
+        &mut self,
+        run: &mut Execution<'_, X>,
+        from: u64,
+        video: &mut V,
+        debug: &mut D,
+    ) -> u64 {
+        let horizon = run.stop_at;
+        let mut cursor = from;
+        let mut codes = [PixelCode::rgb888(top_bus::av::SourceId::TdoClio, None); 944];
+        while cursor < horizon {
+            if !self.can_defer_raster() || self.cut_follows_blank_dot(horizon) {
+                let other = self.next_non_dot_tick(cursor, horizon);
+                let dot = self.next_dot_tick();
+                if dot < other && self.skip_blank_dot_run(run, other, video) {
+                    cursor = self.bus.board.dot_epoch.saturating_add(1).max(cursor);
+                    if cursor >= horizon {
+                        return horizon;
+                    }
+                    continue;
+                }
+                let at = dot.min(other).max(cursor);
+                if at >= horizon {
+                    break;
+                }
+                self.service_scheduled_edge(run, at, video, debug, true);
+                cursor = at.saturating_add(1);
+                continue;
+            }
+
+            let clio = &self.bus.clio;
+            let raster =
+                self.bus.board.dot_epoch.saturating_add(
+                    u64::from(clio.line_dots() - clio.hcnt()) * self.bus.dot_period,
+                );
+            let batch_arm = !self.bus.board.arm_swap_locked
+                && !self.bus.board.reset_pending_arm
+                && !self.bus.board.arm_reset_held
+                && !self.bus.board.overlay_active
+                && self.bus.board.arm_retry_at.is_none()
+                && self.arm.now() >= cursor
+                && self.bus.madam.state().active_dma_effect().is_none();
+            let end =
+                self.next_device_tick(cursor, raster.min(horizon), clio.timers_enabled(), false);
+            let at = if batch_arm {
+                self.run_play_window(run, debug, end)
+            } else {
+                let end = end.min(self.next_arm_tick().unwrap_or(end).max(cursor));
+                self.run_dspp_window(end).unwrap_or(end)
+            };
+            if at >= horizon {
+                break;
+            }
+
+            let at = at.max(cursor);
+            let sync_raster = at == raster
+                || self.bus.board.pending_soft_reset && self.bus.board.soft_reset_at <= at
+                || self.bus.pbus.next_edge() == Some(at)
+                || self.bus.madam.state().pbus_effect() == Some(at)
+                || self.next_arm_tick().is_some_and(|edge| edge <= at);
+            if sync_raster {
+                self.flush_scanline_before(at, video, &mut codes);
+            }
+            self.service_scheduled_edge(run, at, video, debug, sync_raster);
+            cursor = at.saturating_add(1);
+        }
+        if self.can_defer_raster() {
+            self.flush_scanline_before(horizon, video, &mut codes);
+        }
+        self.advance_clio_timers_to(horizon, false);
+        self.catch_up_dspp_before(horizon, debug);
+        horizon
+    }
+
+    fn can_defer_raster(&self) -> bool {
+        let board = &self.bus.board;
+        let xbus = self.bus.xbus.state();
+        // XBUS descriptor preparation can happen on a dot even when the
+        // optical FIFO cannot supply a beat. Keep its original wakeups.
+        self.bus.clio.dot_emitted()
+            && self.bus.clio.vint_sampled()
+            && !(xbus.dma_armed && xbus.dma_active)
+            && !self.bus.pbus.armed_guns()
+            && self.bus.clio.badbits() & top_clio::AUDIO_DMA_MASK == self.bus.dspp.fifo_errors()
+            && board.fiq_line == self.bus.clio.fiq_asserted()
+            && (self.bus.clio.int0_pending_effective() & 4 != 0)
+                == self.bus.xbus.exint_asserted(&self.bus.drive)
+    }
+
+    // A cut one tick after a skipped blank dot exits the reference loop
+    // directly, before its usual partial timer/DSPP synchronization.
+    fn cut_follows_blank_dot(&self, cut: u64) -> bool {
+        let clio = &self.bus.clio;
+        let delta = cut
+            .saturating_sub(1)
+            .saturating_sub(self.bus.board.dot_epoch);
+        let period = self.bus.dot_period;
+        if delta == 0
+            || delta >= u64::from(clio.line_dots() - clio.hcnt()) * period
+            || delta % period != 0
+        {
+            return false;
+        }
+        let h = u64::from(clio.hcnt()) + delta / period;
+        let active = u64::from(clio.vdlp_h_start());
+        h < active || h >= active + u64::from(clio.vdlp_active_dots())
+    }
+
+    fn flush_scanline_before<V: VideoOut>(
+        &mut self,
+        cut: u64,
+        video: &mut V,
+        codes: &mut [PixelCode; 944],
+    ) {
+        let first = self.bus.board.dot_epoch.saturating_add(self.bus.dot_period);
+        if first >= cut {
+            return;
+        }
+        let period = self.bus.dot_period;
+        let count = 1 + (cut - 1 - first) / period;
+        let remaining = self.bus.clio.line_dots() - 1 - self.bus.clio.hcnt();
+        let count = u16::try_from(count.min(u64::from(remaining))).unwrap_or(remaining);
+        if count == 0 {
+            return;
+        }
+        if V::EMIT {
+            let sam = self.bus.sam.bytes();
+            let width = self.bus.madam.peek_vdl_state().row_pixels.max(1);
+            let pixels = &mut codes[..usize::from(count)];
+            self.bus
+                .clio
+                .render_scanline_dots(pixels, |col, previous, tap| {
+                    let row = if previous {
+                        SAM_VDL_PREV_OFFSET
+                    } else {
+                        SAM_VDL_CURR_OFFSET
+                    };
+                    let column = match tap {
+                        0 => col.saturating_sub(1),
+                        2 => (col + 1).min(width - 1),
+                        _ => col,
+                    };
+                    read_sam_row_pixel(sam, row, column)
+                });
+            video.span(
+                Span {
+                    raster: self.bus.clio.vcnt(),
+                    start: first,
+                    period,
+                },
+                pixels,
+            );
+        } else {
+            self.bus.clio.discard_scanline_dots(count);
+        }
+        self.bus.board.dot_epoch = first + u64::from(count - 1) * period;
+    }
+
+    fn run_play_window<X: Exec, D: super::debug::Tap>(
+        &mut self,
+        run: &mut Execution<'_, X>,
+        debug: &mut D,
+        end: u64,
+    ) -> u64 {
+        let inputs = self.arm_inputs();
+        let dspp_start = self.bus.audio.dspp_next_tick;
+        let mut issued = false;
+        let mut at = end;
+        let mut arm_at = self.arm.now();
+        loop {
+            // The DSPP issue phase precedes a tied CPU phase. The next
+            // device deadline itself is reserved for the full edge path.
+            let limit = arm_at.saturating_add(1).min(end);
+            if let Some(event_at) = self.advance_play_dspp(limit, &mut issued) {
+                at = event_at;
+                break;
+            }
+            if arm_at >= end {
+                break;
+            }
+            let deferred = self.arm_phase::<X, D, true>(run, arm_at, debug, &inputs);
+            let next_arm = self.arm.now();
+            if deferred || next_arm <= arm_at {
+                at = arm_at;
+                break;
+            }
+            arm_at = next_arm;
+        }
+        self.sync_dspp_window(dspp_start, issued);
+        at
+    }
+
+    fn run_dspp_window(&mut self, limit: u64) -> Option<u64> {
+        let start = self.bus.audio.dspp_next_tick;
+        let mut issued = false;
+        let event = self.advance_play_dspp(limit, &mut issued);
+        self.sync_dspp_window(start, issued);
+        event
+    }
+
+    fn sync_dspp_window(&mut self, start: u64, issued: bool) {
+        if issued {
+            self.bus.sync_dspp_to_clio();
+        } else if self.bus.audio.dspp_next_tick != start {
+            self.bus.clio.sync_dspp_noise(self.bus.dspp.noise());
+        }
+    }
+
+    fn advance_play_dspp(&mut self, limit: u64, issued: &mut bool) -> Option<u64> {
+        let start = self.bus.audio.dspp_next_tick;
+        if start >= limit {
+            return None;
+        }
+        let period = self.bus.dspp_period;
+        let ticks = 1 + (limit - 1 - start) / period;
+        let result = self.bus.dspp.run_ticks(ticks);
+        *issued |= result.issued;
+        self.bus.audio.dspp_next_tick = start.saturating_add(result.ticks.saturating_mul(period));
+        result.event.map(|events| {
+            self.apply_dspp_events(events);
+            start + (result.ticks - 1) * period
+        })
+    }
+
     fn service_scheduled_edge<X: Exec, V: VideoOut, D: super::debug::Tap>(
         &mut self,
         run: &mut Execution<'_, X>,
         at: u64,
         video: &mut V,
         debug: &mut D,
+        sync_raster: bool,
     ) {
         let mut debug_signals =
             (X::OBSERVED && X::Obs::TDO_SYSTEM).then(|| DebugSignals::read(&self.bus));
@@ -1267,7 +1513,7 @@ impl TdoMachine {
         if X::OBSERVED && X::Obs::TDO_SYSTEM {
             DebugSignals::emit_changes(&mut debug_signals, &self.bus, run, at);
         }
-        if self.next_dot_tick() <= at {
+        if sync_raster && self.next_dot_tick() <= at {
             self.step_video_dot(run, at, video, debug);
         }
         if X::OBSERVED && X::Obs::TDO_SYSTEM {
@@ -1340,24 +1586,37 @@ impl TdoMachine {
         at: u64,
         debug: &mut D,
     ) {
-        let inputs = self.arm_inputs();
         if self.next_arm_tick().is_some_and(|edge| edge <= at) {
-            if D::ENABLED {
-                debug.arm_context(self.arm.state());
-            }
-            let mut port = TdoArmBus {
-                bus: &mut self.bus,
-                run,
-                now: at,
-                horizon: at.saturating_add(1),
-                debug,
-            };
-            let limit = Limit {
-                until: at.saturating_add(1),
-                steps: 64,
-            };
-            let _ = self.arm.run(&mut port, &inputs, limit);
+            let inputs = self.arm_inputs();
+            let _ = self.arm_phase::<X, D, false>(run, at, debug, &inputs);
         }
+    }
+
+    fn arm_phase<X: Exec, D: super::debug::Tap, const MEMORY_ONLY: bool>(
+        &mut self,
+        run: &mut Execution<'_, X>,
+        at: u64,
+        debug: &mut D,
+        inputs: &Arm60Inputs,
+    ) -> bool {
+        if D::ENABLED {
+            debug.arm_context(self.arm.state());
+        }
+        let horizon = at.saturating_add(1);
+        let mut port = TdoArmBus::<X, D, MEMORY_ONLY> {
+            bus: &mut self.bus,
+            run,
+            now: at,
+            horizon,
+            debug,
+            deferred: false,
+        };
+        let limit = Limit {
+            until: horizon,
+            steps: 64,
+        };
+        let _ = self.arm.run(&mut port, inputs, limit);
+        port.deferred || port.bus.board.arm_retry_at.is_some()
     }
 
     fn step_xbus_dma<X: Exec>(&mut self, run: &mut Execution<'_, X>, at: u64, master: MasterId) {
@@ -1403,20 +1662,50 @@ impl TdoMachine {
     }
 }
 
-struct TdoArmBus<'a, 'b, X: Exec, D> {
+fn vdlp_dot(sam: &[u8], width: u16, col: u16) -> VdlpDot {
+    let columns = [col.saturating_sub(1), col, (col + 1).min(width - 1)];
+    VdlpDot {
+        current: columns.map(|x| read_sam_row_pixel(sam, SAM_VDL_CURR_OFFSET, x)),
+        previous: columns.map(|x| read_sam_row_pixel(sam, SAM_VDL_PREV_OFFSET, x)),
+        overlay: None,
+    }
+}
+
+struct TdoArmBus<'a, 'b, X: Exec, D, const MEMORY_ONLY: bool> {
     bus: &'a mut TdoBus,
     run: &'a mut Execution<'b, X>,
     debug: &'a mut D,
     now: u64,
     horizon: u64,
+    deferred: bool,
 }
 
-impl<X: Exec, D: super::debug::Tap> Bus for TdoArmBus<'_, '_, X, D> {
+impl<X: Exec, D: super::debug::Tap, const MEMORY_ONLY: bool> TdoArmBus<'_, '_, X, D, MEMORY_ONLY> {
+    fn defer_cycle(&mut self, kind: CycleKind, size: Size, addr: u32) -> bool {
+        if !MEMORY_ONLY {
+            return false;
+        }
+        let ram = addr < 0x0030_0000 && self.bus.ram_target(addr).is_some();
+        let rom = matches!(addr, 0x0300_0000..=0x030f_ffff | 0x0600_0000..=0x060f_ffff);
+        self.deferred = addr & 3 != 0
+            || size != Size::Long
+            || matches!(kind, CycleKind::RmwRead | CycleKind::RmwWrite)
+            || !(ram || rom && !kind.is_write());
+        self.deferred
+    }
+}
+
+impl<X: Exec, D: super::debug::Tap, const MEMORY_ONLY: bool> Bus
+    for TdoArmBus<'_, '_, X, D, MEMORY_ONLY>
+{
     const OBSERVED: bool = X::OBSERVED || D::ENABLED;
     const ACCESS_PROBES: bool = X::OBSERVED;
     const ARM60_ROTATION: bool = D::FAULTS;
 
     fn cycle(&mut self, req: &CycleReq) -> Access {
+        if self.defer_cycle(req.kind, req.size, req.addr) {
+            return Access::Posted;
+        }
         let board = &self.bus.board;
         if board.in_flight_active && board.in_flight_seq == req.seq {
             return Access::Granted(Timing {
@@ -1484,8 +1773,15 @@ impl<X: Exec, D: super::debug::Tap> Bus for TdoArmBus<'_, '_, X, D> {
         }
         let kind = decode_cycle_kind(b.in_flight_kind);
         let size = decode_size(b.in_flight_size);
+        if self.defer_cycle(kind, size, b.in_flight_addr) {
+            return Finish::Pending;
+        }
         let privileged = ArmMeta::from_fc(b.in_flight_fc).is_none_or(|meta| meta.privileged);
-        let target = self.bus.classify_target(b.in_flight_addr, kind.is_write());
+        let target = if X::OBSERVED || D::FAULTS {
+            self.bus.classify_target(b.in_flight_addr, kind.is_write())
+        } else {
+            TdoTarget::Unclaimed
+        };
         let mei = if X::OBSERVED && X::Obs::TDO_SYSTEM {
             debug_mei_command(self.bus, kind, b.in_flight_addr, b.in_flight_data)
         } else {
@@ -1563,11 +1859,6 @@ impl<X: Exec, D: super::debug::Tap> Bus for TdoArmBus<'_, '_, X, D> {
             );
             if let Some(sport_outcome) = sport {
                 emit_sport_cycle_obs(self.run, sport_outcome, seq, &b, self.bus);
-            }
-        }
-
-        if X::OBSERVED {
-            if let Some(sport_outcome) = sport {
                 emit_sport_probe_obs(self.run, sport_outcome, b.in_flight_effect, self.bus);
             }
         }

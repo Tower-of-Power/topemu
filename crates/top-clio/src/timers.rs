@@ -50,6 +50,15 @@ impl Clio {
         u64::from(self.state.slot_b_rem + slack)
     }
 
+    /// Whether a timer visit can decrement a programmed count.
+    #[must_use]
+    pub fn timers_enabled(&self) -> bool {
+        self.state
+            .timer_ctrl
+            .iter()
+            .any(|ctrl| ctrl & DECREMENT != 0)
+    }
+
     pub(crate) fn timer_controls(&self, high: bool) -> u32 {
         let start = if high { 8 } else { 0 };
         self.state.timer_ctrl[start..start + 8]
