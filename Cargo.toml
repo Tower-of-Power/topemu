@@ -51,6 +51,7 @@ members = [
     "crates/top-vectors",
     "crates/top-w65c816",
     "crates/top-gsu",
+    "crates/top-huc6272",
     "crates/top-hg51b",
     "crates/top-z80",
     "crates/top-tlcs900",
