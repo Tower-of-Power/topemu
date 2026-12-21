@@ -16,7 +16,8 @@ use top_mmi_synth::{
 };
 
 use super::{
-    DiscFormat, ErrorKind, MmiSet, SideManifest, VbiEntry, VbiField, decode, manifest, qoi2,
+    DiscFormat, ErrorKind, MediaInfo, MmiSet, SideManifest, VbiEntry, VbiField, decode, manifest,
+    qoi2,
 };
 use crate::disc::{self, ImportOptions, ResidentDisc};
 
@@ -119,7 +120,10 @@ fn compact_cav_has_streaming_digital_and_aligned_analog() {
         &ImportOptions::new(),
     )
     .unwrap();
+    assert_eq!(MediaInfo::probe(&path).unwrap().name, mmi.name);
+    assert_eq!(side.digital.layout(), ordinary.toc().layout());
     assert_eq!(side.digital.fingerprint(), Some(ordinary.fingerprint()));
+    assert_eq!(ordinary.manifest().provenance.schema, disc::CANON_SCHEMA);
     assert_eq!(side.digital.media_digest(), ordinary.toc().media_digest());
     let embedded_evidence = side.digital.evidence().unwrap();
     let ordinary_evidence = ordinary.toc().evidence().unwrap();

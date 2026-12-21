@@ -11,6 +11,16 @@ pub mod recording;
 
 pub const STAGES: usize = Stage::ALL.len();
 
+/// Exclusive PC Engine stages exposed through the shared performance facets.
+pub const PCE_STAGES: [Stage; 6] = [
+    Stage::PceBoard,
+    Stage::PceCpu,
+    Stage::PceVideo,
+    Stage::PceSound,
+    Stage::PceInput,
+    Stage::PceExpansion,
+];
+
 /// Exclusive groups shared by the 32X CD panel and the headless runner.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum X32CdGroup {

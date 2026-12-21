@@ -37,3 +37,5 @@
 504f4b59 1 a94ed6508a1a27b8
 # Hudson HuC6271 standalone RAINBOW decoder (PC-FX).
 52424f57 1 729d200d5427cb48
+# Atari ANTIC standalone raster and DMA continuation (ADR-0036)
+414e5443 1 f112b374a10893fc
