@@ -143,6 +143,35 @@
 //!    overlays. (TopEmu policy, with evidence in the table \[6\]\[7\],
 //!    U-1954.)
 //!
+//! ## Board-facing interface
+//!
+//! [`resolve`] (feature `identify`) turns one input member into a scheme and
+//! its payload. [`Cartridge::new`] mounts them. From then on the board sees
+//! only [`Cartridge`] and never branches on [`Scheme`]:
+//!
+//! - [`Cartridge::read`]: a real CPU or ANTIC bus read of `$4000–$BFFF`,
+//!   including hotspot side effects. `None` means the cart drives nothing.
+//! - [`Cartridge::peek`]: the same byte without side effects, for debuggers.
+//! - [`Cartridge::write`]: a real CPU write into the window.
+//! - [`Cartridge::power_on`]: cold bank state.
+//! - [`Cartridge::state`] and [`Cartridge::restore`]: the mapper state as one
+//!   fixed-layout [`CartState`], embedded by the board in its savestate
+//!   chunk. New schemes reuse its two bank registers, so neither the board
+//!   nor its chunk layout changes when a scheme is added.
+//! - [`Introspect`]: the bank behind an address and the hotspot list.
+//!
+//! A scheme known to the resolver and not yet mounted is refused by
+//! [`Cartridge::new`] with [`CartridgeError::UnsupportedScheme`].
+//!
+//! ## Heuristic definitions
+//!
+//! Quirk 6 leaves three terms to the implementation. The stores counted are
+//! `STA`, `STX` and `STY` absolute and `STA` absolute indexed. The boot
+//! trailer is the last 24 bytes of the fixed extent. At 40 KiB a title and
+//! year are plausible when all 20 mode 7 glyphs (the low six bits) are at
+//! most `$3A`, at least four are letters or digits and both year glyphs are
+//! digits. The diagnostic marker is `$FF` at `$BFFD`.
+//!
 //! ## Known unknowns
 //!
 //! - U-1952 — lower mirrors on physical fixed-cart variants.
@@ -179,6 +208,21 @@
 //!    `fact_table.tsv`.
 //! 8. Bryan Edewaard, SuperCart 32 KiB bank mode, May 2005, designer account.
 //!    <https://atariage.com/forums/topic/69649-5200-game-announcement-now-shipping/?do=findComment&comment=856153>
+
+mod cart;
+#[cfg(feature = "identify")]
+mod facts;
+#[cfg(feature = "identify")]
+mod resolve;
+
+pub use cart::{CartState, Cartridge, CartridgeError, Hotspot, Introspect, Window};
+#[cfg(feature = "identify")]
+pub use facts::{CATALOGUE_SCHEMA, Fact, facts, lookup_sha1};
+#[cfg(feature = "identify")]
+pub use resolve::{
+    HeaderEvidence, HeaderRejection, Provenance, Resolution, ResolveError, needs_full_digest,
+    resolve,
+};
 
 /// Atari 5200 cartridge wiring and, for Bounty Bob, the payload order.
 /// Discriminants are the published CART type IDs.
@@ -238,9 +282,10 @@ impl Scheme {
     }
 
     /// The byte driven by a fixed ROM at this CPU address, expressed as
-    /// a payload offset. Banked schemes require mapper state.
+    /// a payload offset. Banked schemes require mapper state. Boards use
+    /// [`Cartridge`] instead.
     #[must_use]
-    pub const fn linear_offset(self, address: u16) -> Option<usize> {
+    pub(crate) const fn linear_offset(self, address: u16) -> Option<usize> {
         if address < 0x4000 || address >= 0xc000 {
             return None;
         }
