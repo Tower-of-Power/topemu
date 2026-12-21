@@ -48,8 +48,9 @@
 //!    tags using the play/fade byte fields (`$A9..$B1`), date separators, the
 //!    7-byte binary-zero gap (`$A2..$A9`), and emulator ID bytes (`$D1`/`$D2`).
 //! 4. **Extended `xid6` chunk.** Valid `xid6` sub-chunks enrich title, game,
-//!    artist, dumper, comments, and 64 kHz timing ticks; unknown or truncated
-//!    trailing chunks are skipped gracefully without failing valid `.spc` data.
+//!    artist, dumper, comments, and 64 kHz timing ticks; unknown IDs with known
+//!    types are skipped, while truncated chunks or unknown sub-chunk types stop
+//!    `xid6` parsing cleanly without failing valid `.spc` data.
 //! 5. **Fade-out and repeat.** When `repeat` is disabled, playback renders at
 //!    unity gain for `play_frames`, applies an integer linear ramp to zero over
 //!    `fade_frames`, and marks the stream finished. When `repeat` is enabled,
@@ -276,6 +277,11 @@ impl SpcFile {
     /// # Errors
     /// Returns [`SpcError::Truncated`], [`SpcError::InvalidMagic`], or
     /// [`SpcError::InvalidHeaderMarker`] if the header or fixed image is malformed.
+    ///
+    /// # Panics
+    /// Never panics by construction: `validate_header` guarantees
+    /// `bytes.len() >= SPC_MIN_LEN`, so all fixed header, ARAM, DSP, and extra
+    /// RAM slices are in bounds.
     pub fn parse(bytes: &[u8]) -> Result<Self, SpcError> {
         validate_header(bytes)?;
         let pc = u16::from_le_bytes([bytes[0x25], bytes[0x26]]);
@@ -796,6 +802,11 @@ impl SpcPlayer {
     ///
     /// Returns the number of active frames rendered before pausing, stopping,
     /// or finishing. Any remaining elements of `output` are filled with silence.
+    ///
+    /// # Panics
+    /// Never panics by construction: `written` counts iterations over `output`,
+    /// so `written <= output.len()` always holds.
+    #[must_use]
     pub fn render(&mut self, output: &mut [StereoFrame]) -> usize {
         if !self.playing || self.paused || self.finished {
             output.fill([0, 0]);

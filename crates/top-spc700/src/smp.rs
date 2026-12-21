@@ -273,6 +273,10 @@ impl<R: Aram> Smp<R> {
     /// Keeps `TEST` at its hardware default (`$0A`: RAM writable, timers
     /// enabled, normal wait states) and restores inbound `$F4..=$F7` CPU port
     /// latches without applying `CONTROL` port-clear strobes.
+    ///
+    /// # Panics
+    /// Never panics by construction: every index and sub-slice falls within
+    /// the fixed 16-byte `regs` array (`timers` has length `3`, so `0x0d + 2 < 16`).
     pub fn load_spc_io(&mut self, regs: &[u8; 16]) {
         self.state.test = TEST_RESET;
         let control = regs[1];
