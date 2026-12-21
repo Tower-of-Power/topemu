@@ -64,11 +64,13 @@
 //! playfield pixel with both bits clear is still code 4, and only the border
 //! is code 0.
 //!
-//! The two codes of a machine cycle arrive together. Modes 9 and 11 (note
-//! 21) colour clock `2k` from the code at `2k + 1`, and the mode 9 entry
-//! transition (note 24) reads the code of the next cycle. A model therefore
-//! resolves colour at least one colour clock behind its input. Collisions
-//! never need a later code.
+//! The two codes of a machine cycle arrive together. In modes 9 and 11 the
+//! pixel at clock `2k` also depends on the code of the later clock `2k + 1`
+//! (note 21), and the mode 9 entry transition (note 24) depends on the first
+//! code of the next cycle. This is a data dependency, not a display delay:
+//! each pixel still appears at its own clock, so a model must hold a clock
+//! until the codes it needs have arrived. Collisions never need a later
+//! code.
 //!
 //! **Player/missile DMA**, at most one per machine cycle: a slot (all four
 //! missiles, or player 0..3), the byte that was on the data bus, and the
@@ -145,8 +147,9 @@
 //!    `$F`, and `P0PL`..`P3PL` read `$E`, `$D`, `$B`, `$7` (consensus \[1],
 //!    p. 135; \[2]; \[9]). The chip has no reset input, so a console reset
 //!    changes nothing. The console latch is reported to the board only when
-//!    a write changes it, so the board starts with controller port 0 and
-//!    pots off (single-source \[2], U-1927).
+//!    a write changes it, so until then the board behaves as if the port
+//!    bits were 0 and bit 2 were clear (port 0, pots off), although the
+//!    latch itself holds `$F` (single-source \[2], U-1927).
 //!
 //! ## Players and missiles
 //!
@@ -316,7 +319,7 @@
 //!
 //!     ```text
 //!     Change       Clocks         Colour output
-//!     off -> 9     p              priority without playfield; left half takes
+//!     off -> 9     p              priority with PF0..PF2 off; left half takes
 //!                                 COLPF1 luminance if W bit 3 is set, right
 //!                                 half if bit 2; then OR W (gated as note 20)
 //!                  p+1, p+2       mode 9 with V = 5·a(x)
@@ -334,13 +337,20 @@
 //!                  p+2 on         off
 //!     ```
 //!
+//!     At `p` in the off -> 9 row, `PF3` still counts, whether it comes from
+//!     the fifth player or from a low-resolution `PF3` code.
+//!
 //!     After leaving a GTIA mode on a line that ANTIC drives in high
 //!     resolution, the latch of note 15 stays clear, so data pairs 00..11
 //!     show as `PF0..PF3` and collide as such, with the border still
-//!     background (pseudo mode E). On leaving, if the collision logic sees a
-//!     playfield signal at clock `p + 1`, it takes that playfield from the
-//!     data of the clock before (`PFn` with `n = a(p)`). The manual observes
-//!     the same outline with machine- and temperature-dependent detail
+//!     background (pseudo mode E).
+//!
+//!     One clock is special for collisions on every exit from a GTIA mode.
+//!     Clock `p + 1` is the first one decoded as off. If that decoding gives
+//!     it a playfield signal, the signal is replaced by `PFn` with
+//!     `n = a(p)`, the data of the clock before. If it gives none, nothing is
+//!     added. Later clocks decode normally. The manual observes the same
+//!     outline of transitions with machine- and temperature-dependent detail
 //!     (\[1], p. 157; \[2]\[7], U-1929).
 //!
 //! ## Write timing
@@ -389,11 +399,13 @@
 //! 28. **5200 use of the lines** (board wiring, listed so the outputs are
 //!     understood). Latch bits 1–0 select which controller port feeds the
 //!     keypad and top-button circuits (official \[10], PDF p. 14; \[1],
-//!     p. 411). Bit 2 powers the pots (`+CAV`); with it clear, stick `POT`
-//!     reads saturate at 228 (official name \[10]; value single-source \[1]).
-//!     The Trak-Ball also uses it as its calibration clear line, held low at
-//!     start-up so that no ball clocks reach the console (official \[10], PDF
-//!     p. 128). No input line is connected. For bit 3, the service manual pin
+//!     p. 411). Writing bit 2 as 1 powers the pots (`+CAV`); while it is 0,
+//!     stick `POT` reads saturate at 228 (official name \[10]; value
+//!     single-source \[1]). "Set" and "clear" here mean the written latch
+//!     bit, not the pin level. The same control is the Trak-Ball's
+//!     calibration clear line (single-source \[1], p. 411): the console
+//!     holds that line low during initialisation so that no ball clocks
+//!     arrive (official \[10], PDF p. 128). No input line is connected. For bit 3, the service manual pin
 //!     list says "Not Used" and the console has no speaker (official \[10]),
 //!     MAME wires no sound to it (\[9]), but Altirra mixes it in every mode
 //!     (\[6]). The chip reports bit 3 like the others; the 5200 contract
