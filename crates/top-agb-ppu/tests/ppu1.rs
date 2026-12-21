@@ -246,7 +246,7 @@ fn native_port_widths_aliases_lane_masks_and_open_mmio() {
             lanes: 2,
             ..beat(Oam, 0x401, Size::Long)
         },
-        0x12345678,
+        0x1234_5678,
     );
     assert_eq!(ppu.sprite(0).unwrap().attr0, 0x5600);
     assert_eq!(ppu.peek_mmio(0x10, Size::Long).decoded_lanes, 0);
@@ -320,14 +320,14 @@ fn bg_old_data_for_cpu_and_dma_and_cuts_through_retry() {
     ] {
         let mut ppu = flat_bg();
         step(&mut ppu, edge(1, 35));
-        let before_fetch = checkpoint(&ppu);
+        let mut before_fetch = checkpoint(&ppu);
         step(&mut ppu, edge(1, 36));
         assert_eq!(ppu.try_port(edge(1, 36), port), PortGrant::Retry);
         assert_eq!(ppu.peek_port(port), 0x1111);
-        let at_fetch = checkpoint(&ppu);
+        let mut at_fetch = checkpoint(&ppu);
         assert_eq!(at_fetch.try_port(edge(1, 36), port), PortGrant::Retry);
-        for mut ppu in [ppu, before_fetch, at_fetch] {
-            step(&mut ppu, edge(1, 37));
+        for ppu in [&mut ppu, &mut before_fetch, &mut at_fetch] {
+            step(ppu, edge(1, 37));
             assert_eq!(ppu.try_port(edge(1, 37), port), PortGrant::Ready);
             if op == PortOp::Read {
                 assert_eq!(ppu.apply_port(edge(1, 37), port, op), 0x1111);
@@ -395,7 +395,7 @@ fn word_write_splits_at_contended_high_half() {
     step(&mut ppu, edge(1, 36));
     assert_eq!(ppu.try_port(edge(1, 36), high), PortGrant::Retry);
     let whole = beat(Vram, 4, Size::Long);
-    assert_eq!(ppu.peek_port(whole), 0x11113333);
+    assert_eq!(ppu.peek_port(whole), 0x1111_3333);
     step(&mut ppu, edge(1, 37));
     write(&mut ppu, edge(1, 37), high, 0x2222);
     let mut out = Pixels::default();
