@@ -29,11 +29,17 @@
 //!
 //! ```text
 //! Offset       R/W   Purpose
-//! 000          R/W   Revision read (Green 0102_0000), diagnostic write
-//! 004          R/W   MSYSBits: VRAM size [2:0] (1/2 = 1/2 MiB), DRAM
-//!                    sets [6:5] and [4:3] (0/1/2 = absent/1/4 MiB,
-//!                    3 = 16 MiB for second set), BIST [11:9],
-//!                    PBUS test \[12], software revision [31:16]
+//! 000          R     MADAMREV: ASIC ID (Green 0102_0000). Supervisor writes
+//!                    are allowed diagnostic/logic-analyzer strobes and MUST
+//!                    NOT modify MADAMREV (official \[3] pp. 6, 8; consensus
+//!                    \[7]\[8]).
+//! 004          R/W   MSYSBits: VRAM size [2:0] (1/2 = 1/2 MiB, 0 = illegal),
+//!                    second DRAM set [4:3] (set3/SET1: 0/1/2/3 = 0/1/4/16 MiB),
+//!                    first DRAM set [6:5] (set2/SET0: 0/1/2 = 0/1/4 MiB,
+//!                    3 disallowed on Green), BIST [11:9], PBUS test \[12],
+//!                    Anvil DRAM x8 \[13], software revision [31:16].
+//!                    Full 32-bit R/W; preserved across soft/DIPIR reset;
+//!                    [6:0] dynamically drives board RAM decode (see note 1).
 //! 008          R/W   MCTL: CLUT DMA gate \[13], video transfer gate \[14],
 //!                    PBUS DMA gate \[15], fence enable \[16], SlipStream
 //!                    gate \[17], fence layout \[19], video standard \[20]
@@ -52,9 +58,10 @@
 //! 024          R/W   DMA privilege fault latch, clear by write.
 //!                    \[3] DMA range, \[4] SPORT range, \[5] CEL range,
 //!                    \[6] CEL address arithmetic. [2:0] legacy SYSRAM.
-//! 028          R/W   Status: \[0] reset diagnostic, [3:2] BIST,
-//!                    \[4] CEL on, \[5] paused, \[6] end of CEL,
-//!                    \[7] pause request latched
+//! 028          R/W   Status: \[0] DIAGRESBIT (write-0-to-clear, cleared by
+//!                    hard/soft reset, set by diag restart), [3:2] BIST (R),
+//!                    \[4] CEL on (R), \[5] paused (R), \[6] end of CEL (R),
+//!                    \[7] pause request latched (R)
 //! 02C           -    Proposed priority encoder omitted in vendor map
 //! 040          R/W   MADAM H count [12:0], diagnostic view
 //! 044           ?    Anvil-specific according to MAME
@@ -199,7 +206,9 @@
 //! ```
 //!
 //! SPORT/SVF uses `0x0320_0000` + (function << 13) + (set << 11)
-//! + (page << 2), with 9 page bits within each 1 MiB set. \[3]
+//! + (page << 2), with 3 function bits `[15:13]`, 1 VRAM set bit `[11]`
+//! (`bit 12` and `[19:16]` are zero/unused), and 9 page bits `[10:2]`
+//! within each 1 MiB set. \[2]\[3]
 //!
 //! ```text
 //! Function    Access    Effect
@@ -207,7 +216,8 @@
 //! 0           W         Copy serial register to selected page with data mask
 //! 1           W         Set 32-bit flash color, use page 0
 //! 2           W         Fill selected page with latched color and data mask
-//! 3           W         CAS-before-RAS reset of VRAM feature state
+//! 3           R/W       CAS-before-RAS reset of VRAM feature state (no fault
+//!                       on either VRAM set; boot ROM issues reads/writes)
 //! 4..7        ?         Outside the documented transfer functions
 //! ```
 //!
@@ -255,22 +265,50 @@
 //!
 //! # Behaviour and quirks
 //!
-//! 1. **Memory topology (official).** Retail 3 MiB Green decodes
-//!    `0x0000_0000..0x001F_FFFF` as two 1 MiB DRAM sets and
-//!    `0x0020_0000..0x002F_FFFF` as one VRAM set. The size fields describe
-//!    the contiguous set decode. The two 16-bit halves within a VRAM
+//! 1. **Memory topology and `MSYSBits` / register-decode contract
+//!    (official baseline, MAME transient decode).** Retail 3 MiB Green
+//!    fits two 1 MiB DRAM sets and one 1 MiB VRAM set (VRAM set 1 is
+//!    unpopulated). At stock `MSYSBits = 0x29`, MADAM decodes
+//!    `0x0000_0000..0x001F_FFFF` as the two 1 MiB DRAM sets and
+//!    `0x0020_0000..0x002F_FFFF` as VRAM set 0. During cold-boot memory
+//!    discovery, firmware writes candidate `MSYSBits[6:0]` values to
+//!    reconfigure the contiguous DRAM-set-0 (`[6:5]`), DRAM-set-1
+//!    (`[4:3]`), and VRAM (`[2:0]`) decode within the 16 MiB Green RAM
+//!    ceiling, mirroring oversized DRAM sets onto each fitted 1 MiB set
+//!    and leaving unpopulated VRAM set 1 unclaimed (see `board.rs` note 1
+//!    and U-1001 for the full address-mapping table and why Opera's
+//!    read-only `MSYSBits` shortcut differs from hardware/MAME).
+//!    The two 16-bit halves within a VRAM
 //!    set have separate address/control wiring. Both RAM types accept
 //!    CPU code and data and CEL reads/writes. The display serial port is
-//!    wired only to VRAM. A word at framebuffer base + 4*(x + width*
-//!    floor(y/2)) has even Y in the high half and odd Y in the low half.
+//!    wired only to VRAM (reading the live `MSYSBits` fitted VRAM window
+//!    `[dram_end .. dram_end + min(vram_declared, 1 MiB))`, empty when
+//!    `vram_declared == 0`). A word at framebuffer base +
+//!    4*(x + width*floor(y/2)) has even Y in the high half and odd Y in
+//!    the low half.
 //!    Logical halfword byte addresses add 0 for even Y and 2 for odd Y.
 //!    CPU byte lanes 0..3 select bus bits 31..24, 23..16, 15..8, 7..0.
 //!    The ARM60 has native byte and word cycles. Software halfword
 //!    accesses decompose into supported CPU operations. CEL/DMA internal
-//!    lanes do support halfword data. Green fence bits protect CPU user
-//!    writes when clear, with 64 bits for each RAM type. On a stock
-//!    retail set this is 16 KiB per VRAM bit and 32 KiB per DRAM bit.
-//!    DMA address faults are a separate layer. \[1]\[2]\[3]\[12]
+//!    lanes do support halfword data. Green fence bits (`MCTL` bit 16 +
+//!    fence words `0..3`) protect CPU user writes when clear, with 64 bits
+//!    each for DRAM (words `0..1`) and VRAM (words `2..3`), scaled by the
+//!    live `MSYSBits` `DRAMSIZE`/`VRAMSIZE` split (official \[3] pp. 14–15):
+//!    power-of-two DRAM totals 1/2/4/8 MiB map linearly to `dram_end / 64`
+//!    per bit (16/32/64/128 KiB), whereas 5 MiB selects via `MCTL` bit 19
+//!    (`FENCOP`) between 40×128 KiB and 1 MiB sys + 64×64 KiB, and
+//!    14/15/16 MiB use 256 KiB per bit; VRAM maps linearly to
+//!    `vram_declared / 64` per bit (16 KiB for 1 MiB, 32 KiB for 2 MiB;
+//!    stock `0x29` gives 32 KiB/DRAM bit and 16 KiB/VRAM bit). DMA address
+//!    faults are a separate layer.
+//!    Supervisor writes to `MADAMREV` (`0x0000`) are diagnostic strobes
+//!    that MUST leave the ASIC revision word unchanged (stock BIOS writes
+//!    `CSTATBITS` to `0x0330_0000` immediately at cold boot; official
+//!    \[2] p. 113, \[3] pp. 6, 8, consensus \[7]\[8]). Writes to `STATUS`
+//!    (`0x0028`) clear bit 0 (`DIAGRESBIT`) only when bit 0 is written as
+//!    `0` and do not overwrite live read-only CEL status bits `[7:4]`
+//!    (official \[3] pp. 11–12, Opera \[7] `opera_madam.c:884–896`).
+//!    \[1]\[2]\[3]\[7]\[8]\[12]\[18]
 //!
 //! 2. **CPU waits (official baseline).** In 40 ns system ticks without
 //!    contention, a nonsequential RAM fetch, load or store is 5, and
@@ -515,23 +553,49 @@
 //!     schedules PBUS words from RAM and stages controller input
 //!     separately. Neither is evidence for serial bit timing. \[1]\[2]\[7]\[8]
 //!
-//! 14. **SPORT windows (official).** CPU SPORT access takes the VRAM
-//!     transfer port. Read captures a source page in the SAM, and the
-//!     write applies its 32-bit mask to every destination word
-//!     (one bit enables replacement, zero preserves the old value).
-//!     A fill uses the same mask with the flash color. Clearing is a
-//!     fill with zero and an all-ones mask. Copy/clone can reuse the
-//!     captured page for several writes. The technical spec calls for
-//!     a read transfer after copies to re-enable safe serial clocking.
+//! 14. **SPORT windows and address decode (official, settled Stage 2
+//!     contract).** CPU SPORT access takes the VRAM transfer port across
+//!     `0x0320_0000..=0x032F_FFFF`. Decode `function = (offset >> 13) & 7`,
+//!     1-bit `set = (offset >> 11) & 1` (ignoring unused bit 12 and bits
+//!     `[19:16]`), and 9-bit `page = (offset >> 2) & 0x1FF` (official \[2]
+//!     p. 21, \[3] p. 21). Read (`Function 0`) captures a 2 KiB source page
+//!     in the SAM, and write (`Function 0`) applies its 32-bit mask to
+//!     every destination word (one bit enables replacement, zero preserves
+//!     the old value). `Function 1` latches the 32-bit flash color;
+//!     `Function 2` fills with that color under the write mask; `Function 3`
+//!     issues CAS-before-RAS reset on either VRAM set for both reads and
+//!     writes without faulting (stock BIOS resets both banks at cold boot,
+//!     official \[2] pp. 113–114, MAME \[8] `3do_m.cpp:169–171,211–212`). Clearing
+//!     is a fill with zero and an all-ones mask. Copy/clone can reuse the
+//!     captured page for several writes. The technical spec calls for a
+//!     read transfer after copies to re-enable safe serial clocking.
+//!     **VRAM coherence & `set = 1` contract:** `set = 0` always targets
+//!     physical VRAM set 0 at byte offset `page * 2048` (`page << 11`),
+//!     matching CPU VRAM accesses at `dram_end + page * 2048` under every
+//!     `MSYSBits` configuration (for example, FZ-1 USA BIOS SPORT
+//!     diagnostic offsets `0x2b4` and `0x598` decode to `function = 0`,
+//!     `set = 0`, pages `0xAD` and `0x166`, physical VRAM offsets
+//!     `0x05_6800` and `0x0B_3000`). On a retail 1 MiB fitted VRAM board,
+//!     `Function 0` or `Function 2` targeting `set = 1` behaves as follows:
+//!     when `MSYSBits[2:0] >= 2` (2 MiB VRAM declared on 1 MiB fitted
+//!     hardware), `set = 1` addresses the unpopulated second VRAM bank and
+//!     completes without faulting or touching VRAM set 0 (`Done`); when
+//!     `MSYSBits[2:0] <= 1` (or `0` for `set = 0`), the access exceeds
+//!     declared `VRAMSIZE`, suppresses the transfer, and latches
+//!     `PRIV_SPORT_RANGE` (`PRIV` bit 4; `TopEmu` retains `AbortedRange`
+//!     for this declared-range fault while tracking official `PRIVINT`-only
+//!     versus Opera/MAME silent 1 MiB wrapping in U-1039).
 //!     The SDK queues SPORT in `VBlank`. Even in `VBlank`, avoid forced
 //!     VDL and bitmap fetches and `SlipStream` captures. `HBlank` alone
 //!     grants no general CPU transfer window. CPU SPORT while serial
-//!     clocks run aborts. The timing table gives 7/6 ticks for copy read
-//!     and write, and the fill example uses 7 ticks per page with a
-//!     forced page break. Opera stores a source address and reads its
-//!     live contents during copy, makes immediate masked writes and
-//!     treats unknown write functions as copy. Exact gate edges, SAM
-//!     isolation and bank selection are U-1039. \[2]\[3]\[10]\[11]
+//!     clocks run aborts (`ABORT` bit 8). The timing table gives 7/6 ticks
+//!     for copy read and write, and the fill example uses 7 ticks per page
+//!     with a forced page break. Opera stores a source address and reads
+//!     its live contents during copy, masks page offsets to fitted
+//!     `VRAM_SIZE_MASK`, makes immediate masked writes and treats unknown
+//!     write functions as copy; MAME also masks out bit 11 so `set = 1`
+//!     wraps onto set 0. Exact gate edges, SAM isolation and bank
+//!     selection are U-1039. \[2]\[3]\[8]\[10]\[11]
 //!
 //! 15. **VDL sequencing (official plus reference fallback).** The
 //!     MADAM transfer side fetches a CLUT/bitmap control header and
@@ -694,17 +758,19 @@
 //!    and [NTSC vs PAL](https://www.3dodev.com/documentation/hardware/opera/ntsc_vs_pal).
 //!    Crosswalk of patent, SDK and community observations.
 //! 7. [Opera libretro at ad9d717a44076282f059830ddf52f716bbd844d2](https://github.com/libretro/opera-libretro/tree/ad9d717a44076282f059830ddf52f716bbd844d2),
+//!    `libopera/opera_mem.c:98–159` (`MSYSBits` stock encoding),
 //!    `libopera/opera_madam.c:61–247` (CEL fields),
 //!    `libopera/opera_madam.c:399–563` (registers, busy estimate),
-//!    `libopera/opera_madam.c:821–1140` (layout and matrix),
+//!    `libopera/opera_madam.c:821–1140` (layout, `STATBITS` 884–896, read-only `MADAMREV`/`MSYSBits` 1047–1053, matrix),
 //!    `libopera/opera_madam.c:1189–1486` (list and PBUS),
-//!    `libopera/opera_madam.c:1507–2006` (decoder and PIXC),
-//!    `libopera/opera_madam.c:2016–2869` (rows, LRFORM),
+//!    `libopera/opera_madam.c:1489–2006` (init including `MSYSBits` 1506, decoder and PIXC),
+//!    `libopera/opera_madam.c:2016–2887` (rows, LRFORM, soft reset 2881–2887),
 //!    and `libopera/opera_madam.c:2892–3687` (projection paths).
 //! 8. [MAME at 043dda967f580d5d926124c2f866b9e5ce46f663](https://github.com/mamedev/mame/tree/043dda967f580d5d926124c2f866b9e5ce46f663/src/mame/misc),
-//!    `src/mame/misc/3do.cpp:149–166,428–475,538–540,577–607`,
-//!    `src/mame/misc/3do_madam.h:110–145`,
-//!    `src/mame/misc/3do_madam.cpp:142–456,468–595,605–733,744–785,2359–2477`,
+//!    `src/mame/misc/3do.cpp:154–167,364–405,428–475,538–540,577–607`,
+//!    `src/mame/misc/3do_m.cpp:144–214` (SVF/SPORT, CBR 169–171,211–212),
+//!    `src/mame/misc/3do_madam.h:40–42,110–145`,
+//!    `src/mame/misc/3do_madam.cpp:62–63,123–456,468–595,605–733,744–785,2359–2477`,
 //!    and `src/mame/misc/3do_amy.cpp:39–167`.
 //! 9. Opera at the same pin, `libopera/opera_vdlp.c:27–201,254–400,646–795,826–895`,
 //!    `libopera/opera_region.c:6–68`, `libopera/opera_timing.h:4–8`,
@@ -712,7 +778,7 @@
 //! 10. The 3DO Company, Portfolio 2.5,
 //!     [SPORT transfer scheduling](https://3dodev.com/documentation/development/opera/pf25/ppgfldr/ggsfldr/gpgfldr/sport_transfers_to_the_frame_buffer)
 //!     and [copy, clone and fill](https://3dodev.com/documentation/development/opera/pf25/ppgfldr/ggsfldr/gpgfldr/refreshing_backgrounds_with_sport_transfers).
-//! 11. Opera at the same pin, `libopera/opera_sport.c:39–208`,
+//! 11. Opera at the same pin, `libopera/opera_sport.c:39–66,176–206`,
 //!     `libopera/opera_arm.c:2034–2105`.
 //! 12. 3DO Development Repo, [MADAM](https://3dodev.com/documentation/hardware/opera/madam),
 //!     [memory mappings](https://www.3dodev.com/documentation/hardware/opera/memory_mappings),
@@ -734,14 +800,21 @@
 //!     §§3.1, 6, and `crates/top-bus/src/av.rs:7`.
 //! 17. Panasonic, [FZ-10 European Service Manual](https://3dodev.com/_media/documentation/manuals/panasonic_fz-10_-_service_manual_eu.pdf),
 //!     IMD9504003C2, system block description and Anvil pinout.
+//! 18. The 3DO Company, [Portfolio source, public mirror](https://github.com/trapexit/portfolio_os/tree/bee7b0c8e4287083c73cb5497b658880c9e7af8e),
+//!     at `bee7b0c8e4287083c73cb5497b658880c9e7af8e`,
+//!     `src/includes/madam.h:216–306`, `src/kernel/mem.c:314–386`,
+//!     and `src/dipir/dipirutils.c:43–83`. Official vendor source.
 //!
 //! **Provenance and separation.** Research consulted public copies of
-//! vendor manuals, SDK documentation, patents, and the pinned Opera and
-//! MAME source listed above. Source inspection only, with no emulator
-//! runs or console measurements. FreeDO/4DO and Phoenix were not used as
-//! independent evidence. The author of this spec will not implement
-//! MADAM or the VDLP behaviour covered here. Implementation proceeds
-//! from this spec and project tests under the clean-room policy.
+//! vendor manuals, SDK documentation, patents, Portfolio vendor headers,
+//! and the pinned Opera and MAME source listed above. Source inspection
+//! only, with no emulator runs or console measurements. FreeDO/4DO and
+//! Phoenix were not used as independent evidence. The Stage 1 researchers
+//! who authored and updated this specification (including the `U-1001` /
+//! cold-boot POST update) read pinned Opera, MAME, and Portfolio source
+//! and will **not implement** MADAM, board memory decode, or the VDLP
+//! behaviour covered here. Implementation proceeds from this spec and
+//! project tests under the clean-room policy.
 
 #![no_std]
 #![forbid(unsafe_code)]
