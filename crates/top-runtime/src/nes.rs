@@ -299,7 +299,7 @@ pub fn detect_ambiguity(
         return None;
     }
     match (cart.board.mapper.value, cart.board.submapper.value) {
-        (34, 0) => {
+        (34, _) => {
             let chr_len = cart.chips.chr_len();
             let candidates = if chr_len == 0 {
                 [NesBoardChoice::Bnrom, NesBoardChoice::Nina001]

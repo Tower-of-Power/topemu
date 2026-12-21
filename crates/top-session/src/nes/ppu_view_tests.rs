@@ -69,7 +69,7 @@ fn sample_chr_8k() -> [u8; 8192] {
     chr
 }
 
-/// Waits two VBlanks, populates palette RAM, NT0/NT1 tiles & attributes, sets
+/// Waits two `VBlanks`, populates palette RAM, NT0/NT1 tiles & attributes, sets
 /// `PPUCTRL = $01`, `PPUSCROLL = ($1D, $2B)`, `PPUMASK = $0A`, then loops.
 const PROG_NAMETABLE: &[u8] = &[
     0x2c, 0x02, 0x20, 0x10, 0xfb, 0x2c, 0x02, 0x20, 0x10, 0xfb, 0x2c, 0x02, 0x20, 0xa9, 0x3f, 0x8d,
@@ -102,7 +102,7 @@ const PROG_EVENTS: &[u8] = &[
 ];
 const PROG_EVENTS_RTI: u16 = 0xc083;
 
-/// Arms APU 4-step Frame IRQ, waits two VBlanks, populates `$2007` read buffer
+/// Arms APU 4-step Frame IRQ, waits two `VBlanks`, populates `$2007` read buffer
 /// with `$5A`, leaves `w = 1` via a single `$2005` write, then loops.
 const PROG_HASH_GUARD: &[u8] = &[
     0xa9, 0x00, 0x8d, 0x17, 0x40, 0x2c, 0x02, 0x20, 0x10, 0xfb, 0x2c, 0x02, 0x20, 0x10, 0xfb, 0x2c,
@@ -119,19 +119,19 @@ const PROG_MMC3: &[u8] = &[
     0x8d, 0x01, 0xe0, 0x4c, 0x23, 0xe0,
 ];
 
-/// Waits two VBlanks, sets `PPUMASK = $21` (grayscale + emphasis bit 5), loops.
+/// Waits two `VBlanks`, sets `PPUMASK = $21` (grayscale + emphasis bit 5), loops.
 const PROG_PALETTE_MASK: &[u8] = &[
     0x2c, 0x02, 0x20, 0x10, 0xfb, 0x2c, 0x02, 0x20, 0x10, 0xfb, 0xa9, 0x21, 0x8d, 0x01, 0x20, 0x4c,
     0x0f, 0xc0,
 ];
 
-/// Waits two VBlanks, sets `PPUCTRL = $00` (8×8 sprites, table 0), loops.
+/// Waits two `VBlanks`, sets `PPUCTRL = $00` (8×8 sprites, table 0), loops.
 const PROG_CTRL_8X8: &[u8] = &[
     0x2c, 0x02, 0x20, 0x10, 0xfb, 0x2c, 0x02, 0x20, 0x10, 0xfb, 0xa9, 0x00, 0x8d, 0x00, 0x20, 0x4c,
     0x0f, 0xc0,
 ];
 
-/// Waits two VBlanks, sets `PPUCTRL = $20` (8×16 sprites), loops.
+/// Waits two `VBlanks`, sets `PPUCTRL = $20` (8×16 sprites), loops.
 const PROG_CTRL_8X16: &[u8] = &[
     0x2c, 0x02, 0x20, 0x10, 0xfb, 0x2c, 0x02, 0x20, 0x10, 0xfb, 0xa9, 0x20, 0x8d, 0x00, 0x20, 0x4c,
     0x0f, 0xc0,
@@ -644,7 +644,7 @@ fn event_viewer_records_ppu_apu_mapper_dma_nmi_irq_and_sprite0_on_ntsc_grid() {
     assert!(session.nes_events_active());
 
     let mut saw_ppu_write = false;
-    let mut saw_apu_write = false;
+    let mut saw_audio_write = false;
     let mut saw_mapper_write = false;
     let mut oam_dma_indices = [false; 256];
     let mut saw_dmc_dma = false;
@@ -676,7 +676,7 @@ fn event_viewer_records_ppu_apu_mapper_dma_nmi_irq_and_sprite0_on_ntsc_grid() {
                 }
                 NesEventKind::ApuWrite { address, .. } => {
                     assert!((0x4000..=0x4017).contains(&address));
-                    saw_apu_write = true;
+                    saw_audio_write = true;
                 }
                 NesEventKind::MapperWrite { address, value } => {
                     assert_eq!(address, 0x8000);
@@ -703,7 +703,7 @@ fn event_viewer_records_ppu_apu_mapper_dma_nmi_irq_and_sprite0_on_ntsc_grid() {
     }
 
     assert!(saw_ppu_write);
-    assert!(saw_apu_write);
+    assert!(saw_audio_write);
     assert!(saw_mapper_write);
     assert!(oam_dma_indices.iter().all(|&seen| seen));
     assert!(saw_dmc_dma);
@@ -815,7 +815,7 @@ fn all_viewers_preserve_state_hash_and_never_clear_vblank_or_irq() {
     let chr = sample_chr_8k();
     let rom = nrom_rom(PROG_HASH_GUARD, 0xc000, 0x00, Some(&chr));
     let mut session = NesSession::boot(NesConfig::ntsc(), &rom, INSTANCE).unwrap();
-    for _ in 0..3 {
+    for _ in 0..4 {
         session.run_frame().unwrap();
     }
     // Step 4 PPU dots (32 half-master ticks) past the exclusive (241, 1) VBlank

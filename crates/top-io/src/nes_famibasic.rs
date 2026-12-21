@@ -15,7 +15,7 @@
 //! (`#849`, unknowns `U-1170`–`U-1174`); console `$4016`/`$4017` bus decode,
 //! open-bus masks, `/OE` clocking, and get-to-put `OUT0`–`OUT2` pin latching
 //! are owned by `S-NES-SYS` (`#508`, `crates/top-core/src/nes/mod.rs`).
-//! \[1]\[3]\[7] (consensus for DA-15 topology, TopEmu policy for profile
+//! \[1]\[3]\[7] (consensus for DA-15 topology, `TopEmu` policy for profile
 //! gating).
 //!
 //! # Overview
@@ -114,7 +114,7 @@
 //! Per `S-NES-SYS` (`crates/top-core/src/nes/mod.rs`) and `ADR-0029`, commit
 //! attachment changes only on exposed physical connectors at timestamped host
 //! events. These three peripherals require the Famicom DA-15 expansion port.
-//! \[1]\[7] (documented hardware topology, TopEmu policy for hot-plug).
+//! \[1]\[7] (documented hardware topology, `TopEmu` policy for hot-plug).
 //!
 //! ```text
 //! NesConsoleProfile   DA-15 port  HVC-007 / HVC-008   HVC-031 / HVC-032
@@ -234,7 +234,7 @@
 //! digital baseline; hardware characterization is tracked in `U-1175`, compare
 //! SC-3000 `U-0522`). All 72 keys are independent contacts in the digital
 //! model (full N-key rollover for held chords such as `L-SHIFT`, `R-SHIFT`,
-//! `CTR`, `GRPH`, `KANA`, and `STOP`), matching TopEmu's SC-3000 contact
+//! `CTR`, `GRPH`, `KANA`, and `STOP`), matching `TopEmu`'s SC-3000 contact
 //! contract (`crates/top-core/src/sms/io.rs`, `ADR-0015` Q-14). \[1]\[5]\[6]\[8]
 //! (consensus for digital model, single-source for RC/ghosting notes).
 //!
@@ -276,7 +276,7 @@
 //!   high-pass filter, and `CD4069` inverter/comparator stage onto DA-15 pin
 //!   13 (`/P1 D1`), which the console inverts into `$4016` bit 1. Both Mesen2
 //!   and ares gate `$4016` D1 playback on `OUT2 == 1`: when `OUT2 == 0`,
-//!   `$4016` D1 reads `0` regardless of the tape waveform (matching the NESdev
+//!   `$4016` D1 reads `0` regardless of the tape waveform (matching the `NESdev`
 //!   hardware note that clearing `OUT2` forces the ADC readback line to +5 V,
 //!   inverted to logical `0` at the CPU). When no tape is playing (stopped or
 //!   past end-of-tape), `$4016` D1 reads `0`. \[2]\[5]\[6] (consensus; analog
@@ -316,7 +316,7 @@
 //!
 //! ### Deterministic tape boundary and `#863` save/load round-trip contract
 //!
-//! Follow TopEmu's SC-3000 cassette boundary (`crates/top-core/src/sms/io.rs:107,1199-1215`,
+//! Follow `TopEmu`'s SC-3000 cassette boundary (`crates/top-core/src/sms/io.rs:107,1199-1215`,
 //! `docs/adr/0015-sms-gg-family.md:542-552`) and the deterministic comparator-bitstream
 //! implementation already proven for the Atari 2600 Supercharger
 //! (`crates/top-a2600/src/cart/tape.rs:1-17,140-150,397-419` and
@@ -365,15 +365,15 @@
 //!    and rewinds, plays back through `$4016` D1 with `OUT2 = 1`, verifies
 //!    `$4016` D1 reads `0` whenever `OUT2 = 0`, and recovers every encoded
 //!    pulse/bit identically across straight, split, and savestate-restored
-//!    execution. \[7]\[8] (TopEmu contract).
+//!    execution. \[7]\[8] (`TopEmu` contract).
 //!
 //! ## 6. Famicom 3D System (`HVC-031` / `HVC-032`) shutter line and `#864` presentation
 //!
 //! Neither Mesen2 (`Core/NES/NesTypes.h:414`, `Famicom3dSystem = 0x1D`, marked
 //! not supported yet) nor ares (`ares/fc/expansion/port.cpp:13`) implements
-//! the Famicom 3D System. The hardware rules below derive from public NESdev
-//! hardware documentation (`single-source`) paired with TopEmu's proven SMS
-//! SegaScope 3-D pipeline. \[3]\[5]\[6]\[9].
+//! the Famicom 3D System. The hardware rules below derive from public `NESdev`
+//! hardware documentation (`single-source`) paired with `TopEmu`'s proven SMS
+//! `SegaScope` 3-D pipeline. \[3]\[5]\[6]\[9].
 //!
 //! - **Shutter output bit and exact eye polarity (`$4016` `OUT1`):**
 //!   `HVC-032` monitors DA-15 pin 11 (`OUT1`, `$4016` write bit 1, committed
@@ -382,17 +382,17 @@
 //!     The upcoming video field is rendered for the **left eye**.
 //!   - **`OUT1 = 1` -> Right eye transparent (open), left eye opaque (closed).**
 //!     The upcoming video field is rendered for the **right eye**.
-//!   - **Critical polarity inversion vs SMS SegaScope 3-D:** On Master System
+//!   - **Critical polarity inversion vs SMS `SegaScope` 3-D:** On Master System
 //!     (`crates/top-core/src/sms/bus.rs:657-661`, `crates/top-core/src/sms/io.rs:66,156-162`),
 //!     `$FFF8–$FFFB` bit 0 `= 0` selects `ShutterEye::Right` and `1` selects
 //!     `ShutterEye::Left`. Famicom `OUT1` is the **exact logical inverse**
 //!     (`0 => Left`, `1 => Right`). Stage 2 (`#864`) must map `OUT1` through
 //!     this inverted polarity before handing frames to the shared stereo
-//!     compositor. \[3]\[9] (single-source for NES polarity, TopEmu repo fact
+//!     compositor. \[3]\[9] (single-source for NES polarity, `TopEmu` repo fact
 //!     for SMS polarity).
 //! - **Electrical drive and headset connector (informational context):**
 //!   `HVC-032` drives two 3.5 mm TRS headset jacks using the same pinout as
-//!   SegaScope 3-D glasses (tip = left eye, ring = right eye, sleeve = ground)
+//!   `SegaScope` 3-D glasses (tip = left eye, ring = right eye, sleeve = ground)
 //!   with ±10 V peak zero-DC AC waveforms (sustained DC damages liquid
 //!   crystals). Optical liquid-crystal transition latency, static-`OUT1` DC
 //!   shutoff, and mid-frame toggle artifacts are tracked in `U-1179` (compare
@@ -400,12 +400,12 @@
 //!   concurrent attachment of another `OUT1`-consuming device (such as
 //!   `HVC-007`) is rejected in single-device DA-15 mode until pass-through
 //!   arbitration is explicitly modeled (`U-1179`). \[3] (single-source).
-//! - **Frame-boundary latching cadence vs VBlank:** Compatible titles (all
+//! - **Frame-boundary latching cadence vs `VBlank:`** Compatible titles (all
 //!   eight official releases: *Tobidase Daisakusen*, *Highway Star*,
 //!   *Falsion*, *JJ: Tobidase Daisakusen Part II*, *Attack Animal Gakuen*,
 //!   *Famicom Grand Prix II: 3D Hot Rally*, *Fuuun Shourin Ken: Ankoku no
 //!   Maou*, and *Cosmic Epsilon*) toggle `$4016` `OUT1` once per frame during
-//!   VBlank (typically inside NMI or before scanline 0 rendering begins) to
+//!   `VBlank` (typically inside NMI or before scanline 0 rendering begins) to
 //!   alternate left and right fields at 60.0988 Hz (~30.05 Hz per eye).
 //!   - Core records live `shutter_eye: Option<ShutterEye>` whenever `OUT1` is
 //!     committed while the Famicom 3D System is attached (initialized `None`
@@ -419,8 +419,8 @@
 //!     produces an opposite-eye field; `EyeHistory` therefore naturally falls
 //!     back to raw 2D presentation during title screens, menus, or non-3D
 //!     software without freezing or ghosting (`U-1179`). \[3]\[9] (single-source
-//!     for VBlank cadence, TopEmu contract for `(0, 0)` latch).
-//! - **Mapping to TopEmu's SMS 3D presentation pipeline (`#864`):**
+//!     for `VBlank` cadence, `TopEmu` contract for `(0, 0)` latch).
+//! - **Mapping to `TopEmu`'s SMS 3D presentation pipeline (`#864`):**
 //!   All stereo compositing lives strictly in `top-session` downstream of
 //!   canonical `NESV` v1 video digests (`EnhancementClass::FinalPresentation`),
 //!   so core determinism, movie replay, and `NESV` hashes are unaffected by
@@ -452,7 +452,7 @@
 //!     `EyeOrder::{Normal, Swapped}` and `MAX_EYE_AGE_FIELDS = 4`, outputting
 //!     left and right eye pictures side by side into a double-width or
 //!     aspect-tagged stereo surface), keeping `NESV` v1 unchanged. \[7]\[9]
-//!     (verified against TopEmu repository).
+//!     (verified against `TopEmu` repository).
 //!
 //! # Known unknowns
 //!
@@ -471,14 +471,14 @@
 //!
 //! # References
 //!
-//! 1. NESdev community, [Family BASIC Keyboard](https://www.nesdev.org/wiki/Family_BASIC_Keyboard),
+//! 1. `NESdev` community, [Family BASIC Keyboard](https://www.nesdev.org/wiki/Family_BASIC_Keyboard),
 //!    [Expansion port](https://www.nesdev.org/wiki/Expansion_port), and
 //!    [Controller reading](https://www.nesdev.org/wiki/Controller_reading).
-//! 2. NESdev community, [Family BASIC Data Recorder](https://www.nesdev.org/wiki/Family_BASIC_Data_Recorder).
-//! 3. NESdev community, [Famicom 3D System](https://www.nesdev.org/wiki/Famicom_3D_System)
+//! 2. `NESdev` community, [Family BASIC Data Recorder](https://www.nesdev.org/wiki/Family_BASIC_Data_Recorder).
+//! 3. `NESdev` community, [Famicom 3D System](https://www.nesdev.org/wiki/Famicom_3D_System)
 //!    and [NES 2.0](https://www.nesdev.org/wiki/NES_2.0) (default expansion
 //!    device byte 15).
-//! 4. NESdev community, [Subor Keyboard](https://www.nesdev.org/wiki/Subor_Keyboard).
+//! 4. `NESdev` community, [Subor Keyboard](https://www.nesdev.org/wiki/Subor_Keyboard).
 //! 5. Sour, [Mesen2 NES input peripherals](https://github.com/SourMesen/Mesen2/tree/b9fa69ddc6d0a331fb103fdb5eef6904305703c2/Core/NES),
 //!    `b9fa69ddc6d0a331fb103fdb5eef6904305703c2`:
 //!    `Core/NES/Input/FamilyBasicKeyboard.h:6-118`,
@@ -496,16 +496,16 @@
 //!    `ares/fc/expansion/port.cpp:8-27`,
 //!    `ares/fc/cpu/memory.cpp:36-78`, and
 //!    `ares/fc/system/system.cpp:50-73`.
-//! 7. TopEmu contributors, NES system and architecture specifications:
+//! 7. `TopEmu` contributors, NES system and architecture specifications:
 //!    `crates/top-core/src/nes/mod.rs:1-425` (`S-NES-SYS`, `#508`),
 //!    `docs/adr/0029-nes-family.md:50-75,115-165` (`ADR-0029`), and
 //!    `crates/top-io/src/keyboard.rs:1-85`.
-//! 8. TopEmu contributors, SC-3000 and deterministic cassette boundaries:
+//! 8. `TopEmu` contributors, SC-3000 and deterministic cassette boundaries:
 //!    `crates/top-core/src/sms/io.rs:107,1132-1236`,
 //!    `docs/adr/0015-sms-gg-family.md:542-552`,
 //!    `crates/top-a2600/src/cart/tape.rs:1-17,101-150,397-419`, and
 //!    `crates/top-host-api/src/lib.rs:592-637`.
-//! 9. TopEmu contributors, SMS SegaScope 3-D shutter and presentation
+//! 9. `TopEmu` contributors, SMS `SegaScope` 3-D shutter and presentation
 //!    pipeline:
 //!    `crates/top-core/src/sms/io.rs:66,156-162,345-346,571-574`,
 //!    `crates/top-core/src/sms/bus.rs:657-661`,
@@ -519,9 +519,9 @@
 //! Stage 1 researcher `gemini-4-neon`, issue `#862` (`S-NES-FAMIBASIC`),
 //! M-NES epic `#353`. Researched Family BASIC Keyboard (`HVC-007`), Family
 //! BASIC Data Recorder (`HVC-008`), Subor Keyboard out-of-scope distinction,
-//! and Famicom 3D System (`HVC-031` / `HVC-032`) from public NESdev
+//! and Famicom 3D System (`HVC-031` / `HVC-032`) from public `NESdev`
 //! documentation, pinned emulator sources (`Mesen2@b9fa69dd`,
-//! `ares@f14ca405`), and TopEmu repository boundaries. Zero original or leaked
+//! `ares@f14ca405`), and `TopEmu` repository boundaries. Zero original or leaked
 //! vendor source exposure. This Stage 1 researcher must hand implementation of
 //! `#863` and `#864` to an independent Stage 2 implementer working strictly
 //! from this specification and tests.

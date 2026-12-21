@@ -112,13 +112,13 @@ impl Sunsoft5bAudio {
         self.chip.on_console_soft_reset();
     }
 
-    /// Capture canonical `NESC` v7 Sunsoft `5B` scalar state.
+    /// Capture canonical `NESC` (v8+) Sunsoft `5B` scalar state.
     #[must_use]
     pub const fn save_state(&self) -> Sunsoft5bState {
         ay_to_sunsoft5b(self.chip.snapshot())
     }
 
-    /// Validate a serialized `NESC` v7 Sunsoft `5B` snapshot before committing.
+    /// Validate a serialized `NESC` (v8+) Sunsoft `5B` snapshot before committing.
     ///
     /// # Errors
     /// Returns [`StateError::InvalidScalar`] if the variant tag, register widths,

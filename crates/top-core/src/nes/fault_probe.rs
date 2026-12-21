@@ -6,7 +6,7 @@
 //! | Address | Witness |
 //! |---|---|
 //! | $0000–$1FFF | First write and consumed reads of mirrored 2 KiB WRAM |
-//! | $2000–$3FFF | Mirrored PPU ports, raster, warm-up, VBlank and sprite-0 |
+//! | $2000–$3FFF | Mirrored PPU ports, raster, warm-up, `VBlank` and sprite-0 |
 //! | $4015–$4017 | DMC sample activity, OUT0 and controller D0 |
 //! | $6000–$7FFF | Mapper PRG-RAM write gate on battery-backed cartridges |
 //! | $8000–$FFFF | MMC3 IRQ enable (also samples PPUCTRL pattern selection) |
@@ -17,7 +17,7 @@
 //! 1. Observe $2006/$2007 writes during visible or pre-render scanlines with
 //!    BG or sprite rendering enabled. For reset warm-up, only writes ignored
 //!    by the PPU's gate ($2000/$2001/$2005/$2006) count. The NMI rule observes
-//!    an accepted $2000 bit-7 rising edge with VBlank already set. \[1]
+//!    an accepted $2000 bit-7 rising edge with `VBlank` already set. \[1]
 //! 2. Arm WRAM tracking only on a fresh timeline through the exclusive cut
 //!    before the first possible opcode grant. Opcode, operand, data, stack
 //!    pull and OAM DMA reads consume bytes. CPU writes through any
@@ -42,7 +42,7 @@
 //! 6. Sprite-0 miss requires at least two iterations of the same visible-line
 //!    BIT of mirrored PPUSTATUS followed by BVC back to the BIT, with bit 6
 //!    clear. Report at the first post-render dot if the hit latch is still
-//!    clear. Ordinary VBlank polling, a single status test and a completed
+//!    clear. Ordinary `VBlank` polling, a single status test and a completed
 //!    wait do not qualify. Alternate sprite-0 wait idioms are outside this
 //!    heuristic. \[1]
 //! 7. A write to battery-backed PRG-RAM is checked against the board's live

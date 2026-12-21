@@ -178,14 +178,14 @@ impl Mmc1Board {
     ) -> Result<Self, Mmc1LoadError> {
         let variant = config.variant;
         let banks = prg_rom.len() / PRG_BANK;
-        if !prg_rom.len().is_multiple_of(PRG_BANK)
+        if prg_rom.len() % (PRG_BANK) != 0
             || banks == 0
             || banks > if variant.has_outer_prg() { 32 } else { 16 }
             || (variant == Mmc1Variant::Serom && banks != 2)
         {
             return Err(Mmc1LoadError::PrgRom);
         }
-        if chr_rom.len() > 32 * CHR_BANK || !chr_rom.len().is_multiple_of(CHR_BANK) {
+        if chr_rom.len() > 32 * CHR_BANK || chr_rom.len() % (CHR_BANK) != 0 {
             return Err(Mmc1LoadError::ChrRom);
         }
         let valid_chr_ram = if chr_rom.is_empty() {
@@ -202,7 +202,7 @@ impl Mmc1Board {
         if ram.saturating_add(nvram) > variant.ram_banks() * RAM_BANK {
             return Err(Mmc1LoadError::PrgRam);
         }
-        let (prg_ram, extra_prg_ram) = if nvram == 0 {
+        let (wram, extra_prg_ram) = if nvram == 0 {
             (ram_block(1, MemClass::Volatile, ram), None)
         } else {
             (
@@ -215,7 +215,7 @@ impl Mmc1Board {
             state: Mmc1State::cold(),
             prg_rom,
             chr_rom,
-            prg_ram,
+            prg_ram: wram,
             chr_ram: ram_block(2, MemClass::Volatile, config.chr_ram_len),
             extra_prg_ram,
             confirmed_prg_ram: None,

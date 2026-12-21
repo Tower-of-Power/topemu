@@ -94,7 +94,7 @@ pub struct UnifHeader<'a> {
     pub chunks: Vec<UnifChunk>,
 }
 
-/// A chunk's FourCC, offset of its framing, and declared data length.
+/// A chunk's `FourCC`, offset of its framing, and declared data length.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct UnifChunk {
     pub id: [u8; 4],
@@ -531,8 +531,8 @@ fn disk(bytes: &[u8]) -> Result<OtherMedia, ImageError> {
             sides,
         });
     }
-    let fw = bytes.len().is_multiple_of(FWNES_SIDE) && bytes.get(FW_BLOCK2_OFFSET) == Some(&2);
-    let qd = bytes.len().is_multiple_of(QD_SIDE) && bytes.get(QD_BLOCK2_OFFSET) == Some(&2);
+    let fw = bytes.len() % (FWNES_SIDE) == 0 && bytes.get(FW_BLOCK2_OFFSET) == Some(&2);
+    let qd = bytes.len() % (QD_SIDE) == 0 && bytes.get(QD_BLOCK2_OFFSET) == Some(&2);
     let (kind, side_len) = match (fw, qd) {
         (true, false) => (DiskKind::FwNesHeaderless, FWNES_SIDE),
         (false, true) => (DiskKind::Qd, QD_SIDE),

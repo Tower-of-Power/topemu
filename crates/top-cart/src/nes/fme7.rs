@@ -70,7 +70,7 @@ const TRAINER_OFFSET: usize = 0x1000;
 const SUNSOFT_5B_VARIANT_TAG: u8 = 3;
 const SUNSOFT_5B_LFSR_SEED: u32 = 1;
 
-/// Canonical Sunsoft `5B` PSG scalar snapshot persisted in `NESC` v7.
+/// Canonical Sunsoft `5B` PSG scalar snapshot persisted in `NESC` (v8+).
 ///
 /// Mirrors `top_ay::AySnapshot` field-for-field so `top-cart` stays independent
 /// of `top-ay` under crate-layering rules (`tools/arch_lint.py`). Deliberately
@@ -234,11 +234,11 @@ impl Fme7Board {
         trainer: Option<&[u8; 512]>,
     ) -> Result<Self, Fme7LoadError> {
         if !(4 * PRG_BANK_BYTES..=64 * PRG_BANK_BYTES).contains(&prg_rom.len())
-            || !prg_rom.len().is_multiple_of(PRG_BANK_BYTES)
+            || prg_rom.len() % (PRG_BANK_BYTES) != 0
         {
             return Err(Fme7LoadError::PrgRom);
         }
-        if chr_rom.len() > 256 * CHR_BANK_BYTES || !chr_rom.len().is_multiple_of(CHR_BANK_BYTES) {
+        if chr_rom.len() > 256 * CHR_BANK_BYTES || chr_rom.len() % (CHR_BANK_BYTES) != 0 {
             return Err(Fme7LoadError::ChrRom);
         }
         if (chr_rom.is_empty()
@@ -420,7 +420,8 @@ impl Fme7Board {
             }
             14 => self.state.irq_counter = (self.state.irq_counter & 0xff00) | u16::from(value),
             15 => {
-                self.state.irq_counter = (self.state.irq_counter & 0x00ff) | (u16::from(value) << 8)
+                self.state.irq_counter =
+                    (self.state.irq_counter & 0x00ff) | (u16::from(value) << 8);
             }
             _ => unreachable!("command latch has four bits"),
         }

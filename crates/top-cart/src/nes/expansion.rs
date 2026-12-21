@@ -4,7 +4,7 @@
 //! # Used in
 //!
 //! Konami VRC6a/b (24/26), Konami VRC7a/b (85), Namco 163/129 (19),
-//! Sunsoft FME-7/5A/5B (69), and Nintendo MMC5 ExROM (5) boards. Sound
+//! Sunsoft FME-7/5A/5B (69), and Nintendo MMC5 `ExROM` (5) boards. Sound
 //! requires both an audible board and a console audio return path. The
 //! mapper and its IRQ remain active independently of that path (hardware
 //! documentation \[1]\[5]\[10]\[14]\[16], project contract \[20]).
@@ -14,7 +14,7 @@
 //! VRC6 and MMC5 add pulse channels, N163 holds one multiplexed wavetable
 //! output, 5B supplies three PSG stems, and VRC7 uses an independent OPLL
 //! oscillator. MMC5 also interposes on PPU reads for rendering features
-//! and scanline IRQ detection. TopEmu routes mapper-side strobes to sibling
+//! and scanline IRQ detection. `TopEmu` routes mapper-side strobes to sibling
 //! audio units via ADR-0029. CPU/PPU peeks have no side effects (project
 //! contract \[20]). M2 is the CPU-cycle timebase except for the VRC7 OPLL.
 //!
@@ -170,9 +170,9 @@
 //! 1. **Board variants** (hardware documentation \[5], comparison
 //!    \[6]\[7], project contract \[20]). An 8 KiB final PRG window
 //!    at `$E000` is fixed and WRAM at `$6000` is gated by `$E000.7`.
-//!    Submapper 1 (VRC7b) uses A3 and offset `$008`. The known
+//!    Submapper 1 (`VRC7b`) uses A3 and offset `$008`. The known
 //!    Tiny Toon Adventures 2 board lacks the oscillator and audio
-//!    mixing circuit. Submapper 2 (VRC7a) uses A4 and offset `$010`.
+//!    mixing circuit. Submapper 2 (`VRC7a`) uses A4 and offset `$010`.
 //!    The known Lagrange Point board populates both. Use the resolved
 //!    board's oscillator/routing metadata for sound. For unresolved
 //!    85.0, use the reference combined A3/A4 aliases outside the
@@ -281,11 +281,11 @@
 //! 1. **Board gate** (single-source hardware documentation \[14],
 //!    project contract \[13]\[20], U-1151). Keep the FME-7 PRG/CHR,
 //!    mirroring, WRAM and IRQ command behavior in S-NES-BOARD.
-//!    Use TopEmu's `69.0` silent fallback and `69.2` silent board
+//!    Use `TopEmu`'s `69.0` silent fallback and `69.2` silent board
 //!    selection. `69.1` or verified full PRG+CHR SHA-256 board
 //!    evidence selects the audible 5B. The board must route sound
 //!    to the return pin even when the chip is marked 5B. These
-//!    numeric gates are a TopEmu metadata contract. Resolve
+//!    numeric gates are a `TopEmu` metadata contract. Resolve
 //!    capability before applying the console profile.
 //! 2. **Audio port dispatch** (hardware documentation \[14],
 //!    project contract \[15]\[20]). Hand qualified PSG select
@@ -355,12 +355,12 @@
 //!    Changing `$5130` or the mode leaves the stored latch
 //!    intact. Mesen2 reinterprets an unshifted latch on a mode
 //!    change (U-1156).
-//! 3. **Nametables and ExRAM** (consensus \[16]\[17]\[19]).
+//! 3. **Nametables and `ExRAM`** (consensus \[16]\[17]\[19]).
 //!    Each source field in `$5105` chooses CIRAM A, CIRAM B,
-//!    ExRAM or fill, by values 0–3. Fill drives `$5106` for
+//!    `ExRAM` or fill, by values 0–3. Fill drives `$5106` for
 //!    tile bytes and the two-bit `$5107` palette repeated across
 //!    all four quadrants of each attribute byte (`palette * $55`).
-//!    Fill ignores PPU writes. ExRAM source reads return zero in
+//!    Fill ignores PPU writes. `ExRAM` source reads return zero in
 //!    modes 2/3. CPU-side access to the same 1 KiB follows this map:
 //!
 //!    | `$5104` | CPU read | CPU write | Rendering use |
@@ -371,19 +371,19 @@
 //!    | 3 | data | ignored | none |
 //!
 //!    Mode 1 reads the background tile through the ordinary source
-//!    map. For each fetched 8x8 tile, the same offset within ExRAM
+//!    map. For each fetched 8x8 tile, the same offset within `ExRAM`
 //!    across all four nametables selects a palette in bits 7:6.
 //!    Return that palette repeated on the attribute fetch; use
-//!    ExRAM bits 5:0 with the live `$5130` as bits 7:6 to select a
+//!    `ExRAM` bits 5:0 with the live `$5130` as bits 7:6 to select a
 //!    4 KiB page for the following low/high pattern reads. The
 //!    background tile index, fine row and plane select within that
 //!    page. Sprite banking continues normally.
 //! 4. **Vertical split** (hardware documentation \[16], reference
 //!    fetch sequencing \[17], U-1157). During background rendering
-//!    in ExRAM mode 0/1, count fetches to obtain the screen column
+//!    in `ExRAM` mode 0/1, count fetches to obtain the screen column
 //!    (including the two prefetch columns for the following line).
 //!    With `$5200.7` set, left split applies before the threshold,
-//!    right split at and after it. Use ExRAM for the split tiles
+//!    right split at and after it. Use `ExRAM` for the split tiles
 //!    and ordinary attribute quadrants. Use the independent
 //!    `$5201` vertical start/counter, rolling through 0–239;
 //!    initial values 240–255 can address attribute bytes as tile
@@ -460,7 +460,7 @@
 //!    the hardware description for both modes.
 //! 3. **Reset and state** (project contract \[20], data compared
 //!    with \[17]\[18]\[19], U-1156/U-1158). Save PRG/CHR latches,
-//!    WRAM protection, ExRAM and fill, split coordinates, fetch
+//!    WRAM protection, `ExRAM` and fill, split coordinates, fetch
 //!    histories, counters and IRQs in board state. Save both
 //!    pulse timers, duties, lengths, envelope state and the
 //!    independent clock phase in expansion state, alongside
@@ -492,7 +492,7 @@
 //!   DAC on the commercial A/B boards, with a 2 kΩ series
 //!   resistor between native input and the return node.
 //!   A full single expansion pulse is roughly
-//!   the level of one full native pulse. NESdev documents opposite
+//!   the level of one full native pulse. `NESdev` documents opposite
 //!   displayed pulse polarity for equivalent duty settings; the
 //!   separately reported pin-mix sign is disputed (U-1159).
 //! - **VRC7** uses cartridge amplification. Its
@@ -522,7 +522,7 @@
 //!   level at an equal code is comparable to DMC, with an extra
 //!   bit of headroom. The published HVC-ETROM-02 schematic
 //!   shows 15 kΩ inputs with 10 kΩ feedback, giving nominal
-//!   gain magnitude 2/3 on each illustrated path. The ExROM
+//!   gain magnitude 2/3 on each illustrated path. The `ExROM`
 //!   board notes document a 6.8 kΩ pulse-path population on
 //!   other boards (10/6.8 nominal), with the other inputs
 //!   separately loaded. Select the board revision plus its
@@ -568,30 +568,30 @@
 //!
 //! # References
 //!
-//! - \[1] NESdev, *VRC6*. <https://www.nesdev.org/wiki/VRC6>
-//! - \[2] NESdev, *VRC6 audio* and *VRC6 pinout*. <https://www.nesdev.org/wiki/VRC6_audio> and <https://www.nesdev.org/wiki/VRC6_pinout>
-//! - \[3] SourMesen, Mesen2 at `b9fa69ddc6d0a331fb103fdb5eef6904305703c2` (all Mesen2 paths below), `Core/NES/Mappers/Konami/VRC6.h:19-38`, `Core/NES/Mappers/Konami/VRC6.h:54-275`, `Core/NES/Mappers/Konami/VrcIrq.h:35-95`, `Core/NES/Mappers/Audio/Vrc6Audio.h:28-74`, `Core/NES/Mappers/Audio/Vrc6Pulse.h:24-71` and `Core/NES/Mappers/Audio/Vrc6Saw.h:23-77`. <https://github.com/SourMesen/Mesen2/tree/b9fa69ddc6d0a331fb103fdb5eef6904305703c2>
+//! - \[1] `NESdev`, *VRC6*. <https://www.nesdev.org/wiki/VRC6>
+//! - \[2] `NESdev`, *VRC6 audio* and *VRC6 pinout*. <https://www.nesdev.org/wiki/VRC6_audio> and <https://www.nesdev.org/wiki/VRC6_pinout>
+//! - \[3] `SourMesen`, Mesen2 at `b9fa69ddc6d0a331fb103fdb5eef6904305703c2` (all Mesen2 paths below), `Core/NES/Mappers/Konami/VRC6.h:19-38`, `Core/NES/Mappers/Konami/VRC6.h:54-275`, `Core/NES/Mappers/Konami/VrcIrq.h:35-95`, `Core/NES/Mappers/Audio/Vrc6Audio.h:28-74`, `Core/NES/Mappers/Audio/Vrc6Pulse.h:24-71` and `Core/NES/Mappers/Audio/Vrc6Saw.h:23-77`. <https://github.com/SourMesen/Mesen2/tree/b9fa69ddc6d0a331fb103fdb5eef6904305703c2>
 //! - \[4] ares contributors, ares at `f14ca4059b788e1f8e57ccafa98d70b0bdfcb558` (all ares paths below), `ares/fc/cartridge/board/konami-vrc6.cpp:14-59` and `ares/fc/cartridge/board/konami-vrc6.cpp:106-242`. <https://github.com/ares-emulator/ares/tree/f14ca4059b788e1f8e57ccafa98d70b0bdfcb558>
-//! - \[5] NESdev, *VRC7* and the hardware decode discussion. <https://www.nesdev.org/wiki/VRC7> and <https://forums.nesdev.org/viewtopic.php?p=265455>
+//! - \[5] `NESdev`, *VRC7* and the hardware decode discussion. <https://www.nesdev.org/wiki/VRC7> and <https://forums.nesdev.org/viewtopic.php?p=265455>
 //! - \[6] Mesen2, `Core/NES/Mappers/Konami/VRC7.h:15-110`, `Core/NES/Mappers/Konami/VrcIrq.h:45-94` and `Core/NES/Mappers/Audio/Vrc7Audio.h:28-90`.
 //! - \[7] ares, `ares/fc/cartridge/board/konami-vrc7.cpp:62-154`.
-//! - \[8] NESdev, *VRC7 audio*, silicon patch extraction and associated board/reset measurements. <https://www.nesdev.org/wiki/VRC7_audio>
-//! - \[9] TopEmu YM2413, `crates/top-ym2413/src/lib.rs:775-784`, `crates/top-ym2413/src/rom.rs:4-4`, `crates/top-ym2413/src/bus.rs:13-20` and `crates/top-ym2413/src/bus.rs:28-42`.
-//! - \[10] NESdev, *iNES Mapper 019*, *Namco 163 audio*, and *Namcot 163 family pinout*. <https://www.nesdev.org/wiki/INES_Mapper_019>, <https://www.nesdev.org/wiki/Namco_163_audio> and <https://www.nesdev.org/wiki/Namcot_163_family_pinout>
+//! - \[8] `NESdev`, *VRC7 audio*, silicon patch extraction and associated board/reset measurements. <https://www.nesdev.org/wiki/VRC7_audio>
+//! - \[9] `TopEmu` YM2413, `crates/top-ym2413/src/lib.rs:775-784`, `crates/top-ym2413/src/rom.rs:4-4`, `crates/top-ym2413/src/bus.rs:13-20` and `crates/top-ym2413/src/bus.rs:28-42`.
+//! - \[10] `NESdev`, *iNES Mapper 019*, *Namco 163 audio*, and *Namcot 163 family pinout*. <https://www.nesdev.org/wiki/INES_Mapper_019>, <https://www.nesdev.org/wiki/Namco_163_audio> and <https://www.nesdev.org/wiki/Namcot_163_family_pinout>
 //! - \[11] Mesen2, `Core/NES/Mappers/Namco/Namco163.h:36-49`, `Core/NES/Mappers/Namco/Namco163.h:88-278` and `Core/NES/Mappers/Audio/Namco163Audio.h:24-191`.
 //! - \[12] ares, `ares/fc/cartridge/board/namco-163.cpp:33-175`.
-//! - \[13] TopEmu S-NES-BOARD and reference mapper, `crates/top-cart/src/nes/mod.rs:538-567`, `crates/top-cart/src/nes/mod.rs:899-933` and `Core/NES/Mappers/Sunsoft/SunsoftFme7.h:55-131`.
-//! - \[14] NESdev, *Sunsoft FME-7*, *Sunsoft 5B audio* and *Sunsoft 5 pinout*. <https://www.nesdev.org/wiki/Sunsoft_FME-7>, <https://www.nesdev.org/wiki/Sunsoft_5B_audio> and <https://www.nesdev.org/wiki/Sunsoft_5_pinout>
-//! - \[15] TopEmu AY-family specification, `crates/top-ay/src/lib.rs:21-126`.
-//! - \[16] NESdev, *MMC5*, *MMC5 pinout* and *ExROM*. <https://www.nesdev.org/wiki/MMC5>, <https://www.nesdev.org/wiki/MMC5_pinout> and <https://www.nesdev.org/wiki/ExROM>
+//! - \[13] `TopEmu` S-NES-BOARD and reference mapper, `crates/top-cart/src/nes/mod.rs:538-567`, `crates/top-cart/src/nes/mod.rs:899-933` and `Core/NES/Mappers/Sunsoft/SunsoftFme7.h:55-131`.
+//! - \[14] `NESdev`, *Sunsoft FME-7*, *Sunsoft 5B audio* and *Sunsoft 5 pinout*. <https://www.nesdev.org/wiki/Sunsoft_FME-7>, <https://www.nesdev.org/wiki/Sunsoft_5B_audio> and <https://www.nesdev.org/wiki/Sunsoft_5_pinout>
+//! - \[15] `TopEmu` AY-family specification, `crates/top-ay/src/lib.rs:21-126`.
+//! - \[16] `NESdev`, *MMC5*, *MMC5 pinout* and *`ExROM`*. <https://www.nesdev.org/wiki/MMC5>, <https://www.nesdev.org/wiki/MMC5_pinout> and <https://www.nesdev.org/wiki/ExROM>
 //! - \[17] Mesen2, `Core/NES/Mappers/Nintendo/MMC5.h:70-287`, `Core/NES/Mappers/Nintendo/MMC5.h:305-369`, `Core/NES/Mappers/Nintendo/MMC5.h:420-628` and `Core/NES/Mappers/Audio/Mmc5Audio.h:14-149`.
-//! - \[18] NESdev, *MMC5 audio*, including HVC-ETROM-02 schematic and DAC measurements, and *MMC5 PCM — $5010*. <https://www.nesdev.org/wiki/MMC5_audio> and <https://forums.nesdev.org/viewtopic.php?t=5196>
+//! - \[18] `NESdev`, *MMC5 audio*, including HVC-ETROM-02 schematic and DAC measurements, and *MMC5 PCM — $5010*. <https://www.nesdev.org/wiki/MMC5_audio> and <https://forums.nesdev.org/viewtopic.php?t=5196>
 //! - \[19] ares, `ares/fc/cartridge/board/hvc-exrom.cpp:55-118`, `ares/fc/cartridge/board/hvc-exrom.cpp:155-279`, `ares/fc/cartridge/board/hvc-exrom.cpp:299-393` and `ares/fc/cartridge/board/hvc-exrom.cpp:514-699`.
-//! - \[20] TopEmu ADR-0029 and S-NES-APU, `docs/adr/0029-nes-family.md:173-196`, `docs/adr/0029-nes-family.md:287-292`, `docs/adr/0029-nes-family.md:303-329`, `docs/adr/0029-nes-family.md:347-350` and `crates/top-apu/src/lib.rs:799-820`.
-//! - \[21] Great Hierophant, *Famicom & NES audio balance*, Tim Worthington, *Early Twin AN-500B mixer trace*, and NESdev, *Expansion port pinout*. <https://nerdlypleasures.blogspot.com/2018/01/famicom-nes-simple-tweaks-to-restore.html>, <https://mail.etim.net.au/nesrgb/installation-famicomtwin/famicom_twin_audio.pdf> and <https://www.nesdev.org/wiki/Expansion_port_pinout>
-//! - \[22] NESdev forum, *VRC7 and 5B amplifier investigation*, *Unpotted the VRC7 Hybrid*, *Namcot 163/MMC5/Konami VRC6 Audio Level test*, cartridge mixer circuit discussion, and reported phase comparisons. <https://forums.nesdev.org/viewtopic.php?t=17745>, <https://forums.nesdev.org/viewtopic.php?t=4709>, <https://forums.nesdev.org/viewtopic.php?t=16910>, <https://www.nesdev.org/wiki/Talk:NES_2.0_submappers> and <https://forums.nesdev.org/viewtopic.php?p=248109>
+//! - \[20] `TopEmu` ADR-0029 and S-NES-APU, `docs/adr/0029-nes-family.md:173-196`, `docs/adr/0029-nes-family.md:287-292`, `docs/adr/0029-nes-family.md:303-329`, `docs/adr/0029-nes-family.md:347-350` and `crates/top-apu/src/lib.rs:799-820`.
+//! - \[21] Great Hierophant, *Famicom & NES audio balance*, Tim Worthington, *Early Twin AN-500B mixer trace*, and `NESdev`, *Expansion port pinout*. <https://nerdlypleasures.blogspot.com/2018/01/famicom-nes-simple-tweaks-to-restore.html>, <https://mail.etim.net.au/nesrgb/installation-famicomtwin/famicom_twin_audio.pdf> and <https://www.nesdev.org/wiki/Expansion_port_pinout>
+//! - \[22] `NESdev` forum, *VRC7 and 5B amplifier investigation*, *Unpotted the VRC7 Hybrid*, *Namcot 163/MMC5/Konami VRC6 Audio Level test*, cartridge mixer circuit discussion, and reported phase comparisons. <https://forums.nesdev.org/viewtopic.php?t=17745>, <https://forums.nesdev.org/viewtopic.php?t=4709>, <https://forums.nesdev.org/viewtopic.php?t=16910>, <https://www.nesdev.org/wiki/Talk:NES_2.0_submappers> and <https://forums.nesdev.org/viewtopic.php?p=248109>
 //! - \[23] Mesen2, `Core/NES/NesSoundMixer.cpp:177-191` (relative mixer weights and native units).
-//! - \[24] TopEmu NES test corpus manifest, `corpus/testroms/nes.sha256:42-42`.
+//! - \[24] `TopEmu` NES test corpus manifest, `corpus/testroms/nes.sha256:42-42`.
 //!
 //! # Provenance
 //!

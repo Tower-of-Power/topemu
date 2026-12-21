@@ -23,16 +23,24 @@ pub(super) const MIN_WARMUP_FRAMES: u32 = 6;
 #[cfg(test)]
 pub(super) const SCROLL_X_ADDR: u16 = 0x0000;
 
+/// Zero-page IRQ counter incremented by the scanline IRQ handler in
+/// `nes-mmc3-a12` and `nes-mmc3-a12-exp-audio`.
+#[cfg(test)]
+pub(super) const IRQ_COUNT_ADDR: u16 = 0x0005;
+
 const INES_HEADER_LEN: usize = 16;
 const PRG_ROM_LEN: usize = 32 * 1024;
 const CHR_ROM_LEN: usize = 8 * 1024;
 const ORIGIN: u16 = 0x8000;
+const TRAMPOLINE_ADDR: u16 = 0xfe00;
+const TRAMPOLINE_OFFSET: usize = 0x7e00;
 
 // Fixed ROM table addresses in the upper half of bank 0 ($B000–$BFFF) and
 // looping DPCM sample data in $C000–$CFFF.
 const PALETTE_TABLE_ADDR: u16 = 0xb000;
 const BG_TILE_TABLE_ADDR: u16 = 0xb100;
 const OAM_INIT_TABLE_ADDR: u16 = 0xb200;
+const VRC7_INIT_TABLE_ADDR: u16 = 0xb300;
 const DMC_SAMPLE_OFFSET: usize = 0x4000; // $C000 - $8000
 const DMC_SAMPLE_LEN: usize = 4096;
 
@@ -42,6 +50,7 @@ const ZP_NMI_FLAG: u8 = 0x01;
 const ZP_SPLIT_X: u8 = 0x02;
 const ZP_PAD1_BITS: u8 = 0x03;
 const ZP_PAD2_BITS: u8 = 0x04;
+const ZP_IRQ_COUNT: u8 = 0x05;
 const ZP_READY: u8 = 0xfe;
 
 // Hardware register addresses (S-NES-SYS, S-NES-PPU, S-NES-APU).
@@ -53,6 +62,13 @@ const PPUSCROLL: u16 = 0x2005;
 const PPUADDR: u16 = 0x2006;
 const PPUDATA: u16 = 0x2007;
 
+const PULSE1_VOL: u16 = 0x4000;
+const PULSE1_SWEEP: u16 = 0x4001;
+const PULSE1_LO: u16 = 0x4002;
+const PULSE1_HI: u16 = 0x4003;
+const TRI_LINEAR: u16 = 0x4008;
+const TRI_LO: u16 = 0x400a;
+const TRI_HI: u16 = 0x400b;
 const DMC_CTRL: u16 = 0x4010;
 const DMC_DAC: u16 = 0x4011;
 const DMC_ADDR: u16 = 0x4012;
@@ -62,7 +78,35 @@ const APU_STATUS: u16 = 0x4015;
 const JOY1: u16 = 0x4016;
 const JOY2_APU_FC: u16 = 0x4017;
 
-/// Implemented NROM-256 benchmark scenes matching ADR-0029 §10.1.
+// MMC3 registers (mapper 4, submapper 0).
+const MMC3_BANK_SELECT: u16 = 0x8000;
+const MMC3_BANK_DATA: u16 = 0x8001;
+const MMC3_MIRRORING: u16 = 0xa000;
+const MMC3_IRQ_LATCH: u16 = 0xc000;
+const MMC3_IRQ_RELOAD: u16 = 0xc001;
+const MMC3_IRQ_DISABLE: u16 = 0xe000;
+const MMC3_IRQ_ENABLE: u16 = 0xe001;
+
+// VRC7a registers (mapper 85, submapper 2, A4 select).
+const VRC7_PRG0: u16 = 0x8000;
+const VRC7_PRG1: u16 = 0x8010;
+const VRC7_PRG2: u16 = 0x9000;
+const VRC7_AUDIO_ADDR: u16 = 0x9010;
+const VRC7_AUDIO_DATA: u16 = 0x9030;
+const VRC7_CHR0: u16 = 0xa000;
+const VRC7_CTRL: u16 = 0xe000;
+const VRC7_IRQ_RELOAD: u16 = 0xe010;
+const VRC7_IRQ_CTRL: u16 = 0xf000;
+const VRC7_IRQ_ACK: u16 = 0xf010;
+
+// 6 VRC7 OPLL channels: instrument 1..=6 at max vol, F-number $1AC, key-on.
+const VRC7_INIT_PAIRS: [u8; 36] = [
+    0x30, 0x10, 0x10, 0xac, 0x20, 0x14, 0x31, 0x20, 0x11, 0xac, 0x21, 0x14, 0x32, 0x30, 0x12, 0xac,
+    0x22, 0x14, 0x33, 0x40, 0x13, 0xac, 0x23, 0x14, 0x34, 0x50, 0x14, 0xac, 0x24, 0x14, 0x35, 0x60,
+    0x15, 0xac, 0x25, 0x14,
+];
+
+/// Implemented NES benchmark scenes matching ADR-0029 §10.1.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Scene {
     /// NROM idle loop with rendering enabled and quiet APU.
@@ -71,6 +115,10 @@ pub(super) enum Scene {
     ScrollSpritesMidframe,
     /// Per-frame `$4014` OAM DMA overlapping rate-`$F` (54-cycle) DMC DMA + `$4016` polls.
     HeavyOamDmcDma,
+    /// MMC3 `A12`-filtered scanline IRQs + active 2A03 Pulse 1 / Triangle audio.
+    Mmc3A12,
+    /// `VRC7a` (`FamicomRf`) scanline IRQs + active 2A03 + 6-channel OPLL expansion audio.
+    Mmc3A12ExpAudio,
 }
 
 /// Minimal two-pass 6502 assembler for self-contained NROM-256 fixtures.
@@ -552,6 +600,237 @@ fn assemble_heavy_oam_dmc_dma() -> (Vec<u8>, u16, u16) {
     (code, find_label(&labels, "nmi"), find_label(&labels, "irq"))
 }
 
+/// Enable steady 2A03 Pulse 1 (~440 Hz) and Triangle (~130 Hz) tones so
+/// canonical 48 kHz `AUD1` output is active and non-silent.
+fn emit_active_apu(asm: &mut Asm) {
+    asm.lda_imm(0x05)
+        .sta_abs(APU_STATUS) // Enable Pulse 1 + Triangle
+        .lda_imm(0xbf) // 50% duty, constant vol 15, halt length
+        .sta_abs(PULSE1_VOL)
+        .lda_imm(0x08) // Sweep disabled (negate so low period stays unmuted)
+        .sta_abs(PULSE1_SWEEP)
+        .lda_imm(0xfd)
+        .sta_abs(PULSE1_LO)
+        .lda_imm(0x00)
+        .sta_abs(PULSE1_HI)
+        .lda_imm(0xff) // Triangle linear halt + max load
+        .sta_abs(TRI_LINEAR)
+        .lda_imm(0xab)
+        .sta_abs(TRI_LO)
+        .lda_imm(0x01)
+        .sta_abs(TRI_HI);
+}
+
+/// Build the small fixed-bank reset trampoline at `$FE00` for MMC3 so all
+/// shared initialization code can remain mapped at `$8000–$BFFF`.
+fn mmc3_reset_trampoline() -> Vec<u8> {
+    let mut code = Vec::with_capacity(64);
+    let pairs: [(u8, u8); 8] = [
+        (0, 0),
+        (1, 2),
+        (2, 4),
+        (3, 5),
+        (4, 6),
+        (5, 7),
+        (6, 0),
+        (7, 1),
+    ];
+    for (sel, bank) in pairs {
+        code.extend_from_slice(&[0xa9, sel, 0x8d]);
+        code.extend_from_slice(&MMC3_BANK_SELECT.to_le_bytes());
+        code.extend_from_slice(&[0xa9, bank, 0x8d]);
+        code.extend_from_slice(&MMC3_BANK_DATA.to_le_bytes());
+    }
+    code.extend_from_slice(&[0xa9, 0x00, 0x8d]);
+    code.extend_from_slice(&MMC3_MIRRORING.to_le_bytes());
+    code.extend_from_slice(&[0x8d]);
+    code.extend_from_slice(&MMC3_IRQ_DISABLE.to_le_bytes());
+    code.push(0x4c); // JMP $8000
+    code.extend_from_slice(&ORIGIN.to_le_bytes());
+    code
+}
+
+/// Build the small fixed-bank reset trampoline at `$FE00` for `VRC7a`.
+fn vrc7_reset_trampoline() -> Vec<u8> {
+    let mut code = Vec::with_capacity(80);
+    let writes: [(u16, u8); 12] = [
+        (VRC7_PRG0, 0),
+        (VRC7_PRG1, 1),
+        (VRC7_PRG2, 2),
+        (VRC7_CHR0, 0),
+        (VRC7_CHR0 + 0x0010, 1),
+        (VRC7_CHR0 + 0x1000, 2),
+        (VRC7_CHR0 + 0x1010, 3),
+        (VRC7_CHR0 + 0x2000, 4),
+        (VRC7_CHR0 + 0x2010, 5),
+        (VRC7_CHR0 + 0x3000, 6),
+        (VRC7_CHR0 + 0x3010, 7),
+        (VRC7_CTRL, 0x00), // Vertical mirroring, expansion audio enabled, WRAM off
+    ];
+    for (reg, val) in writes {
+        code.extend_from_slice(&[0xa9, val, 0x8d]);
+        code.extend_from_slice(&reg.to_le_bytes());
+    }
+    code.push(0x4c); // JMP $8000
+    code.extend_from_slice(&ORIGIN.to_le_bytes());
+    code
+}
+
+/// Assemble `nes-mmc3-a12`: MMC3 `A12`-filtered scanline IRQs (every 64 lines),
+/// 64 active sprites, and active 2A03 Pulse 1 + Triangle audio.
+fn assemble_mmc3_a12() -> (Vec<u8>, u16, u16) {
+    let mut asm = Asm::default();
+    emit_boot_preamble(&mut asm);
+    emit_load_palette(&mut asm);
+    emit_load_nametables(&mut asm, true);
+    emit_load_oam_shadow(&mut asm);
+    asm.lda_imm(0x00).sta_zp(ZP_NMI_FLAG).sta_zp(ZP_IRQ_COUNT);
+    emit_wait_vblank(&mut asm, "wait_vbl3");
+    emit_oam_dma(&mut asm);
+    emit_active_apu(&mut asm);
+    asm.bit_abs(PPUSTATUS)
+        .lda_imm(0x00)
+        .sta_abs(PPUSCROLL)
+        .sta_abs(PPUSCROLL)
+        .lda_imm(0x1e) // Enable BG + Sprites + left-8
+        .sta_abs(PPUMASK)
+        .lda_imm(0x88) // NMI on, BG $0000, Sprites $1000 (A12 edges each line)
+        .sta_abs(PPUCTRL)
+        .lda_imm(READY_MARKER_VALUE)
+        .sta_zp(ZP_READY)
+        .op(0x58); // CLI
+
+    asm.label("wait_nmi");
+    asm.lda_zp(ZP_NMI_FLAG)
+        .branch(0xf0, "wait_nmi")
+        .lda_imm(0x00)
+        .sta_zp(ZP_NMI_FLAG);
+    for sprite in 1..=8u16 {
+        asm.abs(0xee, 0x0200 + sprite * 4 + 3);
+    }
+    asm.jmp("wait_nmi");
+
+    asm.label("nmi");
+    asm.op(0x48).op(0x8a).op(0x48);
+    emit_oam_dma(&mut asm);
+    asm.bit_abs(PPUSTATUS)
+        .lda_imm(0x00)
+        .sta_abs(PPUSCROLL)
+        .sta_abs(PPUSCROLL)
+        .sta_abs(MMC3_IRQ_DISABLE)
+        .lda_imm(63)
+        .sta_abs(MMC3_IRQ_LATCH)
+        .lda_imm(0x00)
+        .sta_abs(MMC3_IRQ_RELOAD)
+        .sta_abs(MMC3_IRQ_ENABLE)
+        .lda_imm(0x01)
+        .sta_zp(ZP_NMI_FLAG)
+        .op(0x68)
+        .op(0xaa)
+        .op(0x68)
+        .op(0x40);
+
+    asm.label("irq");
+    asm.op(0x48)
+        .lda_imm(0x00)
+        .sta_abs(MMC3_IRQ_DISABLE)
+        .zp(0xe6, ZP_IRQ_COUNT)
+        .sta_abs(MMC3_IRQ_ENABLE)
+        .op(0x68)
+        .op(0x40);
+
+    let (code, labels) = asm.finish();
+    (code, find_label(&labels, "nmi"), find_label(&labels, "irq"))
+}
+
+/// Emit the 6-channel VRC7 OPLL register-init loop respecting 6/42 M2 waits.
+fn emit_vrc7_audio_init(asm: &mut Asm) {
+    let table_len = u8::try_from(VRC7_INIT_PAIRS.len()).expect("VRC7 init table fits in u8");
+    asm.ldy_imm(0x00);
+    asm.label("vrc7_init");
+    asm.abs(0xb9, VRC7_INIT_TABLE_ADDR) // LDA table,Y
+        .sta_abs(VRC7_AUDIO_ADDR)
+        .op(0xea) // 4x NOP (18 M2 cycles before $9030 write >= 6)
+        .op(0xea)
+        .op(0xea)
+        .op(0xea)
+        .op(0xc8) // INY
+        .abs(0xb9, VRC7_INIT_TABLE_ADDR) // LDA table,Y
+        .sta_abs(VRC7_AUDIO_DATA)
+        .ldx_imm(10); // >= 42 M2 cycles before next $9010 write
+    asm.label("vrc7_wait");
+    asm.op(0xca) // DEX
+        .branch(0xd0, "vrc7_wait")
+        .op(0xc8) // INY
+        .imm(0xc0, table_len) // CPY #table_len
+        .branch(0xd0, "vrc7_init");
+}
+
+/// Assemble `nes-mmc3-a12-exp-audio`: `VRC7a` (`FamicomRf`) scanline IRQs,
+/// active 2A03 Pulse 1 + Triangle, and 6-channel OPLL expansion audio.
+fn assemble_vrc7a_exp_audio() -> (Vec<u8>, u16, u16) {
+    let mut asm = Asm::default();
+    emit_boot_preamble(&mut asm);
+    emit_load_palette(&mut asm);
+    emit_load_nametables(&mut asm, true);
+    emit_load_oam_shadow(&mut asm);
+    asm.lda_imm(0x00).sta_zp(ZP_NMI_FLAG).sta_zp(ZP_IRQ_COUNT);
+    emit_vrc7_audio_init(&mut asm);
+    emit_wait_vblank(&mut asm, "wait_vbl3");
+    emit_oam_dma(&mut asm);
+    emit_active_apu(&mut asm);
+    asm.bit_abs(PPUSTATUS)
+        .lda_imm(0x00)
+        .sta_abs(PPUSCROLL)
+        .sta_abs(PPUSCROLL)
+        .lda_imm(0x1e)
+        .sta_abs(PPUMASK)
+        .lda_imm(0x88)
+        .sta_abs(PPUCTRL)
+        .lda_imm(0xc0) // 64-scanline IRQ interval (counts $C0..=$FF)
+        .sta_abs(VRC7_IRQ_RELOAD)
+        .lda_imm(0x03) // IRQ_ENABLE | IRQ_AFTER_ACK (scanline mode)
+        .sta_abs(VRC7_IRQ_CTRL)
+        .lda_imm(READY_MARKER_VALUE)
+        .sta_zp(ZP_READY)
+        .op(0x58); // CLI
+
+    asm.label("wait_nmi");
+    asm.lda_zp(ZP_NMI_FLAG)
+        .branch(0xf0, "wait_nmi")
+        .lda_imm(0x00)
+        .sta_zp(ZP_NMI_FLAG);
+    for sprite in 1..=8u16 {
+        asm.abs(0xee, 0x0200 + sprite * 4 + 3);
+    }
+    asm.jmp("wait_nmi");
+
+    asm.label("nmi");
+    asm.op(0x48).op(0x8a).op(0x48);
+    emit_oam_dma(&mut asm);
+    asm.bit_abs(PPUSTATUS)
+        .lda_imm(0x00)
+        .sta_abs(PPUSCROLL)
+        .sta_abs(PPUSCROLL)
+        .lda_imm(0x01)
+        .sta_zp(ZP_NMI_FLAG)
+        .op(0x68)
+        .op(0xaa)
+        .op(0x68)
+        .op(0x40);
+
+    asm.label("irq");
+    asm.op(0x48)
+        .lda_imm(0x00)
+        .sta_abs(VRC7_IRQ_ACK)
+        .zp(0xe6, ZP_IRQ_COUNT)
+        .op(0x68)
+        .op(0x40);
+
+    let (code, labels) = asm.finish();
+    (code, find_label(&labels, "nmi"), find_label(&labels, "irq"))
+}
+
 fn fill_tables(prg: &mut [u8], scene: Scene) {
     // 32-byte palette table at $B000.
     let pal_off = usize::from(PALETTE_TABLE_ADDR - ORIGIN);
@@ -571,9 +850,10 @@ fn fill_tables(prg: &mut [u8], scene: Scene) {
     for i in 0..256usize {
         prg[bg_off + i] = match scene {
             Scene::IdleNrom => 1,
-            Scene::ScrollSpritesMidframe | Scene::HeavyOamDmcDma => {
-                u8::try_from((i % 3) + 1).expect("tile index fits in u8")
-            }
+            Scene::ScrollSpritesMidframe
+            | Scene::HeavyOamDmcDma
+            | Scene::Mmc3A12
+            | Scene::Mmc3A12ExpAudio => u8::try_from((i % 3) + 1).expect("tile index fits in u8"),
         };
     }
 
@@ -583,7 +863,10 @@ fn fill_tables(prg: &mut [u8], scene: Scene) {
         Scene::IdleNrom => {
             prg[oam_off..oam_off + 256].fill(0xff);
         }
-        Scene::ScrollSpritesMidframe | Scene::HeavyOamDmcDma => {
+        Scene::ScrollSpritesMidframe
+        | Scene::HeavyOamDmcDma
+        | Scene::Mmc3A12
+        | Scene::Mmc3A12ExpAudio => {
             // Sprite 0: opaque 8x8 tile 1 at (x=16, y=40) -> rendered on lines 41..=48.
             prg[oam_off..oam_off + 4].copy_from_slice(&[40, 1, 0x00, 16]);
             // Sprites 1..=63: 8 sprites across 7 bands + 7 sprites on band 8 = 64 active sprites.
@@ -597,6 +880,11 @@ fn fill_tables(prg: &mut [u8], scene: Scene) {
                 prg[base..base + 4].copy_from_slice(&[y, 2, attr, x]);
             }
         }
+    }
+
+    if scene == Scene::Mmc3A12ExpAudio {
+        let vrc7_off = usize::from(VRC7_INIT_TABLE_ADDR - ORIGIN);
+        prg[vrc7_off..vrc7_off + VRC7_INIT_PAIRS.len()].copy_from_slice(&VRC7_INIT_PAIRS);
     }
 
     // Looping 4 KiB DPCM waveform at $C000–$CFFF. Alternating bit runs oscillate
@@ -645,13 +933,15 @@ fn build_chr_rom() -> Vec<u8> {
     chr
 }
 
-/// Build the complete 40,976-byte `iNES` 1.0 NROM-256 cartridge for `scene`.
+/// Build the complete 40,976-byte `iNES` / NES 2.0 cartridge for `scene`.
 #[must_use]
 pub(super) fn cartridge(scene: Scene) -> Vec<u8> {
     let (code, nmi_vec, irq_vec) = match scene {
         Scene::IdleNrom => assemble_idle_nrom(),
         Scene::ScrollSpritesMidframe => assemble_scroll_sprites_midframe(),
         Scene::HeavyOamDmcDma => assemble_heavy_oam_dmc_dma(),
+        Scene::Mmc3A12 => assemble_mmc3_a12(),
+        Scene::Mmc3A12ExpAudio => assemble_vrc7a_exp_audio(),
     };
     assert!(
         code.len() <= usize::from(PALETTE_TABLE_ADDR - ORIGIN),
@@ -663,18 +953,45 @@ pub(super) fn cartridge(scene: Scene) -> Vec<u8> {
     prg[..code.len()].copy_from_slice(&code);
     fill_tables(&mut prg, scene);
 
+    let reset_vec = match scene {
+        Scene::Mmc3A12 => {
+            let boot = mmc3_reset_trampoline();
+            prg[TRAMPOLINE_OFFSET..TRAMPOLINE_OFFSET + boot.len()].copy_from_slice(&boot);
+            TRAMPOLINE_ADDR
+        }
+        Scene::Mmc3A12ExpAudio => {
+            let boot = vrc7_reset_trampoline();
+            prg[TRAMPOLINE_OFFSET..TRAMPOLINE_OFFSET + boot.len()].copy_from_slice(&boot);
+            TRAMPOLINE_ADDR
+        }
+        Scene::IdleNrom | Scene::ScrollSpritesMidframe | Scene::HeavyOamDmcDma => ORIGIN,
+    };
+
     // 6502 hardware vectors at $FFFA (NMI), $FFFC (RESET), $FFFE (IRQ/BRK).
     prg[0x7ffa..0x7ffc].copy_from_slice(&nmi_vec.to_le_bytes());
-    prg[0x7ffc..0x7ffe].copy_from_slice(&ORIGIN.to_le_bytes());
+    prg[0x7ffc..0x7ffe].copy_from_slice(&reset_vec.to_le_bytes());
     prg[0x7ffe..0x8000].copy_from_slice(&irq_vec.to_le_bytes());
 
     let chr = build_chr_rom();
 
     let mut header = [0u8; INES_HEADER_LEN];
     header[..4].copy_from_slice(b"NES\x1a");
-    header[4] = 2; // 2 x 16 KiB = 32 KiB PRG-ROM (NROM-256)
+    header[4] = 2; // 2 x 16 KiB = 32 KiB PRG-ROM
     header[5] = 1; // 1 x 8 KiB = 8 KiB CHR-ROM
-    header[6] = 0x01; // Vertical mirroring, mapper 0 (NROM)
+    match scene {
+        Scene::IdleNrom | Scene::ScrollSpritesMidframe | Scene::HeavyOamDmcDma => {
+            header[6] = 0x01; // Vertical mirroring, mapper 0 (NROM)
+        }
+        Scene::Mmc3A12 => {
+            header[6] = 0x41; // Vertical mirroring, mapper 4 (MMC3)
+            header[7] = 0x08; // NES 2.0, submapper 0
+        }
+        Scene::Mmc3A12ExpAudio => {
+            header[6] = 0x51; // Vertical mirroring, mapper 85 (VRC7) low nibble
+            header[7] = 0x58; // NES 2.0, mapper 85 high nibble
+            header[8] = 0x20; // Submapper 2 (VRC7a, audio populated)
+        }
+    }
 
     let mut image = Vec::with_capacity(INES_HEADER_LEN + PRG_ROM_LEN + CHR_ROM_LEN);
     image.extend_from_slice(&header);
@@ -688,25 +1005,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn nrom256_fixtures_have_valid_headers_and_vectors() {
-        for scene in [
-            Scene::IdleNrom,
-            Scene::ScrollSpritesMidframe,
-            Scene::HeavyOamDmcDma,
+    fn nes_fixtures_have_valid_headers_and_vectors() {
+        for (scene, byte6, byte7, byte8, expected_reset) in [
+            (Scene::IdleNrom, 0x01, 0x00, 0x00, ORIGIN),
+            (Scene::ScrollSpritesMidframe, 0x01, 0x00, 0x00, ORIGIN),
+            (Scene::HeavyOamDmcDma, 0x01, 0x00, 0x00, ORIGIN),
+            (Scene::Mmc3A12, 0x41, 0x08, 0x00, TRAMPOLINE_ADDR),
+            (Scene::Mmc3A12ExpAudio, 0x51, 0x58, 0x20, TRAMPOLINE_ADDR),
         ] {
             let rom = cartridge(scene);
             assert_eq!(rom.len(), INES_HEADER_LEN + PRG_ROM_LEN + CHR_ROM_LEN);
             assert_eq!(&rom[..4], b"NES\x1a");
             assert_eq!(rom[4], 2);
             assert_eq!(rom[5], 1);
-            assert_eq!(rom[6], 0x01);
-            assert_eq!(rom[7], 0x00);
+            assert_eq!(rom[6], byte6);
+            assert_eq!(rom[7], byte7);
+            assert_eq!(rom[8], byte8);
 
             let prg = &rom[INES_HEADER_LEN..INES_HEADER_LEN + PRG_ROM_LEN];
             let nmi = u16::from_le_bytes([prg[0x7ffa], prg[0x7ffb]]);
             let reset = u16::from_le_bytes([prg[0x7ffc], prg[0x7ffd]]);
             let irq = u16::from_le_bytes([prg[0x7ffe], prg[0x7fff]]);
-            assert_eq!(reset, ORIGIN);
+            assert_eq!(reset, expected_reset);
             assert!((ORIGIN..PALETTE_TABLE_ADDR).contains(&nmi));
             assert!((ORIGIN..PALETTE_TABLE_ADDR).contains(&irq));
         }

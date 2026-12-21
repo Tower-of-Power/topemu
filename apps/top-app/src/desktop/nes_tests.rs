@@ -641,6 +641,7 @@ fn fds_disk_side_selection_eject_swap_and_insert_update_desktop_state() {
     }
 
     // Advance one frame and confirm Side B stays inserted and base .fds file stays immutable.
+    let _ = send_command_result(&mut game(&mut app).core, Command::Pause).unwrap();
     let _ = send_command_result(&mut game(&mut app).core, Command::RunField).unwrap();
     assert_eq!(
         game(&mut app)

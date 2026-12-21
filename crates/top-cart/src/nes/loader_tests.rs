@@ -467,7 +467,7 @@ fn unif_rejects_invalid_mapr_dinf_and_duplicate_chips() {
 fn unif_expansion_audio_selects_famicom_without_a_region_hint() {
     let mut image = unif();
     chunk(&mut image, *b"MAPR", b"SUNSOFT-5B\0");
-    chunk(&mut image, *b"PRG0", &[0; 32 * KIB]);
+    chunk(&mut image, *b"PRG0", &vec![0; 32 * KIB]);
     chunk(&mut image, *b"CHR0", &[0; 8 * KIB]);
     let resolved = cart(loader::load(&image, &EMPTY));
     assert_eq!(resolved.board.mapper.value, 69);
@@ -830,7 +830,7 @@ fn legacy_battery_requires_declared_size_or_board_evidence() {
     let mut image = unif();
     chunk(&mut image, *b"MAPR", b"NES-SOROM\0");
     chunk(&mut image, *b"BATR", &[1]);
-    chunk(&mut image, *b"PRG0", &[0; 32 * KIB]);
+    chunk(&mut image, *b"PRG0", &vec![0; 32 * KIB]);
     let sorom = cart(loader::load(&image, &EMPTY));
     assert_eq!(sorom.battery_ram().unwrap().key().bytes, 8 * KIB);
     assert_eq!(sorom.board.prg_ram_bytes.value, 8 * KIB);
@@ -872,7 +872,7 @@ fn mapper_5_mmc5_resolves_exrom_layouts_and_refuses_bad_submapper() {
     let mut unif_etrom = unif();
     chunk(&mut unif_etrom, *b"MAPR", b"HVC-ETROM\0");
     chunk(&mut unif_etrom, *b"BATR", &[1]);
-    chunk(&mut unif_etrom, *b"PRG0", &[0; 32 * KIB]);
+    chunk(&mut unif_etrom, *b"PRG0", &vec![0; 32 * KIB]);
     chunk(&mut unif_etrom, *b"CHR0", &[0; 8 * KIB]);
     let etrom = cart(loader::load(&unif_etrom, &EMPTY));
     assert_eq!(etrom.board.mapper.value, 5);

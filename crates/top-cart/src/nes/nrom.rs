@@ -187,7 +187,7 @@ impl NromBoard {
             )
         });
 
-        let (chr_rom, chr_ram) = if chr_bytes == 0 {
+        let (chr_rom, chr_cram) = if chr_bytes == 0 {
             (
                 None,
                 Some(MemBlock::new(
@@ -211,7 +211,7 @@ impl NromBoard {
         Ok(Self {
             prg_rom: Box::<[u8]>::from(prg_slice),
             chr_rom,
-            chr_ram,
+            chr_ram: chr_cram,
             prg_ram,
             mirroring: header.mirroring,
             battery: header.battery,

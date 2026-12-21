@@ -369,7 +369,7 @@ fn resolve_dot_output(
     line: u16,
     dot: u16,
     rendering: bool,
-    bus: &impl PpuBus,
+    bus: &mut impl PpuBus,
 ) -> PixelCode {
     let grey_mask: u8 = if (state.mask & 0x01) != 0 { 0x30 } else { 0x3f };
     let emphasis = normalize_emphasis(state.mask, revision);
@@ -380,7 +380,7 @@ fn resolve_dot_output(
         let screen_x = dot - 1;
         if rendering {
             let pal_idx = resolve_picture_pixel(state, screen_x);
-            let color = bus.read_palette(pal_idx) & grey_mask;
+            let color = bus.read_palette_mut(pal_idx) & grey_mask;
             Some((color, DotClass::ActiveDriven))
         } else {
             // Forced blank within picture aperture: drive palette[v] if v in $3F00-$3FFF,
@@ -391,7 +391,7 @@ fn resolve_dot_output(
             } else {
                 0
             };
-            let color = bus.read_palette(pal_idx) & grey_mask;
+            let color = bus.read_palette_mut(pal_idx) & grey_mask;
             Some((color, DotClass::BackdropDriven))
         }
     } else {
@@ -419,7 +419,7 @@ fn resolve_dot_output(
         return encode_pixel_code(color, emphasis, class);
     }
 
-    let backdrop = bus.read_palette(0) & grey_mask;
+    let backdrop = bus.read_palette_mut(0) & grey_mask;
     if line <= 241 {
         if dot == 326 {
             encode_pixel_code(backdrop, emphasis, DotClass::GrayscaleBorderPulse)

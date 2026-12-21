@@ -416,6 +416,10 @@ pub enum FamilyProvenance {
 
 /// Evidence shared by scan, Open and callers with only a memory buffer.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "Independent evidence flags shared across content scanning and open paths"
+)]
 pub struct FamilyCandidates {
     pub extension: Option<Family>,
     pub sega_header: Option<sms::Header>,

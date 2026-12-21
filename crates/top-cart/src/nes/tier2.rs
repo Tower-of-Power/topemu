@@ -257,7 +257,7 @@
 //!        (`BandaiFcg.h:229-236`) and ares (`bandai-lz93d50.cpp:82-88`) ignore
 //!        bit 7 and pass `(bit 5, bit 6)` directly to an open-drain I²C line
 //!        model (where Bandai games set bit 6 = `1` while reading, releasing
-//!        SDA). TopEmu feeds `scl = bit 5` and `sda = if bit 7 != 0 { true }
+//!        SDA). `TopEmu` feeds `scl = bit 5` and `sda = if bit 7 != 0 { true }
 //!        else { bit 6 != 0 }` into `eeprom::Serial::lines` so both open-drain
 //!        bit-6-high reads and explicit bit-7 Hi-Z reads work cleanly (`U-1148`).
 //!    - **`$6000–$7FFF` readback (`consensus` \[1]\[2]\[4], `U-1148`):** On
@@ -278,7 +278,7 @@
 //!      shifts `X24C01` **LSB-first** because Bandai's Famicom software routines
 //!      clock single-byte accesses LSB-first (which on real MSB-first silicon
 //!      simply permutes the 128 addresses and reverses bits within each stored
-//!      byte transparently for single-byte operations) \[1]\[4]. TopEmu reuses
+//!      byte transparently for single-byte operations) \[1]\[4]. `TopEmu` reuses
 //!      `eeprom.rs`'s real-silicon MSB-first `Part::X24c01` (`U-1148` records
 //!      the `.eeprom128` file-layout interoperability difference vs Mesen2).
 //!    - **Durable EEPROM persistence key (`TopEmu policy` \[10]\[12]):**
@@ -321,7 +321,7 @@
 //!      keeping `irq_enabled == true` (so the counter wraps to `$FFFF` and
 //!      continues counting, `BandaiFcg.h:129-139`). Compare ares
 //!      (`bandai-fcg.cpp:15-21`, `bandai-lz93d50.cpp:33-40`), which checks
-//!      `--irqCounter == 0xFFFF` and clears `irqEnable = false`. TopEmu adopts
+//!      `--irqCounter == 0xFFFF` and clears `irqEnable = false`. `TopEmu` adopts
 //!      Mesen2 as baseline and tracks continuous-wrap vs auto-stop in `U-1148`.
 //!
 //! 3. **Mapper 159 (`LZ93D50` + `X24C01`, `consensus` \[1]\[2]\[4]).**
@@ -344,7 +344,7 @@
 //!      `$8000–$BFFF` (`(outer << 4) | prg_page`) and `$C000–$FFFF`
 //!      (`(outer << 4) | $0F`) \[2]\[4]. Notice ares (`bandai-lz93d50.cpp:52,63-66`)
 //!      ORs bit 0 of `$8000–$8003`, whereas Mesen2 (`BandaiFcg.h:165-171`) ORs
-//!      bit 0 of all eight `$8000–$8007`. TopEmu adopts Mesen2's `$8000–$8007`
+//!      bit 0 of all eight `$8000–$8007`. `TopEmu` adopts Mesen2's `$8000–$8007`
 //!      OR baseline for retail compatibility and records the exact PPU-muxed
 //!      pin behaviour in `U-1148`.
 //!    - Latched `M2` IRQ identical to Mapper `16.5`; no bus conflicts.
@@ -463,7 +463,7 @@
 //!        (`Action53.h:50-76`, `action53.cpp:24-37`) \[1]\[2]\[6].
 //!    - **Power-on (`U-1181`):** `$C000–$FFFF` MUST map the very last 16 KiB
 //!      bank (`-1`) on power-on so the multicart menu boots (`Action53.h:24`,
-//!      `action53.cpp:92-101`). TopEmu initializes `regs[3] = $FF`, `regs[2] = 0`
+//!      `action53.cpp:92-101`). `TopEmu` initializes `regs[3] = $FF`, `regs[2] = 0`
 //!      (mapping `$8000 = -2, $C000 = -1`, matching real Action 53 CPLD power-on
 //!      and ares `action53.cpp:96`, while noting Mesen2 initializes `_regs = 0`
 //!      and calls `SelectPrgPage(1, -1)`).
@@ -500,7 +500,7 @@
 //!      `(irq_counter & !mask) | (sub & mask)` without reloading from
 //!      `irq_reload` (preserving upper bits). Compare ares
 //!      (`jaleco-jf23.cpp:33-42`), which triggers on `0 -> FFFF` and reloads
-//!      `irq_reload & mask`. TopEmu adopts Mesen2 as baseline (`U-1180`).
+//!      `irq_reload & mask`. `TopEmu` adopts Mesen2 as baseline (`U-1180`).
 //!    - **`$F003` speech:** Optional `uPD7756` ADPCM speech trigger is ignored
 //!      (silent) in tier-2 (`JalecoSs88006.h:151-153`, `jaleco-jf23.cpp:104`).
 //!
@@ -546,7 +546,7 @@
 //!        asserting `/IRQ`: `6` M2 cycles for submapper `1` (*The Jetsons*) vs
 //!        `22` M2 cycles for submapper `0` (*The Flintstones* / *Captain Saver*)
 //!        in Mesen2 (`TaitoTc0690.h:30-42`; compare ares `taito-tc0690.cpp:29`
-//!        fixed `6` M2 cycles and missing `observe_ppu_addr`). TopEmu adopts
+//!        fixed `6` M2 cycles and missing `observe_ppu_addr`). `TopEmu` adopts
 //!        Mesen2 as baseline and tracks silicon capture of `TC0690` /
 //!        `TC0190+PAL16R4` delay in `U-1149`. No PRG-RAM, no bus conflicts.
 //!
@@ -587,7 +587,7 @@
 //!        Decrement `irq_counter`; when `irq_counter == 0 && irq_enabled`, arm
 //!        `irq_delay = 2` M2 cycles (A12 mode) or `1` M2 cycle (CPU÷4 mode)
 //!        before asserting `/IRQ`. `$E000` disables and clears `/IRQ`; `$E001`
-//!        enables IRQ. TopEmu adopts Mesen2 as baseline and tracks silicon
+//!        enables IRQ. `TopEmu` adopts Mesen2 as baseline and tracks silicon
 //!        prescaler-17 / `| 1` findings in `U-1149`.
 //!
 //! 5. **Mapper 65 — Irem `H3001` (`single-source (Mesen2)` \[1], compare \[2]\[6], `U-1180`).**
@@ -634,7 +634,7 @@
 //!      Writing `$6000–$7FFF` reloads `licensing_timer = 107_520` (`1024 * 105`)
 //!      `M2` cycles, which decrements by `1` per `M2` cycle (`Sunsoft4.h:76-104,132-144`,
 //!      `sunsoft-4.cpp:25-65`) \[1]\[2]. Note Mesen2 (`Sunsoft4.h:59-68`) omits
-//!      `_licensingTimer` from savestates; TopEmu MUST persist `licensing_timer`
+//!      `_licensingTimer` from savestates; `TopEmu` MUST persist `licensing_timer`
 //!      in `NESC`.
 //!
 //! 7. **Mappers 70 & 152 — Bandai `74x161/161/32` (`consensus` \[2]\[6], Mesen2 hack rejected).**
@@ -645,7 +645,7 @@
 //!      - Bits `3..0`: 8 KiB CHR-ROM bank at `$0000–$1FFF` (max `128 KiB`).
 //!    - **Mirroring:**
 //!      - **Mapper `70` (`BANDAI-74161`):** Hardwired H/V solder pads from
-//!        header/correction; bit `7` is ignored. (TopEmu explicitly **rejects**
+//!        header/correction; bit `7` is ignored. (`TopEmu` explicitly **rejects**
 //!        Mesen2 `Bandai74161_7432.h:20,26-34`'s forced-Vertical and dynamic
 //!        bit-7 heuristic hack; bad headers are handled via ADR-0015 hash
 //!        corrections.)
@@ -727,7 +727,7 @@
 //!     - **PPU `A12 -> CHR A16` split (`128 KiB` CHR-ROM):** Pattern table
 //!       `$0000–$0FFF` (`PPU A12 == 0`) forces CHR bank bit `6` = `0` (`R0`/`R1`
 //!       masked `& $3F`); pattern table `$1000–$1FFF` (`PPU A12 == 1`) forces
-//!       CHR bank bit `6` = `1` (`R2–R5` ORed `| $40`) \[1]\[2].
+//!       CHR bank bit `6` = `1` (`R2–R5` `ORed` `| $40`) \[1]\[2].
 //!     - **Mirroring:**
 //!       - **Mapper `88` (`NAMCOT-3433`/`3443`):** Hardwired H/V solder pads.
 //!       - **Mapper `154` (`NAMCOT-3453`, *Devil Man*):** Any write to
@@ -755,7 +755,7 @@
 //!       Writes to `$6000–$7FFF` (no PRG-RAM, no bus conflicts) bank two 4 KiB
 //!       CHR-ROM slots: `$0000–$0FFF = val & $07` (`L`), `$1000–$1FFF = ((val >> 4) & $03) | $04`
 //!       (`H`, with bit `2` forced high on hardware, matching ares
-//!       `sunsoft-1.cpp:28-32,57-60` and NESdev \[2]\[6]; note Mesen2
+//!       `sunsoft-1.cpp:28-32,57-60` and `NESdev` \[2]\[6]; note Mesen2
 //!       `Sunsoft184.h:22` has a typo `0x80 | ((value >> 4) & 0x07)` that wraps
 //!       bit 7 away on 32 KiB CHR-ROMs — tracked in `U-1181`). Fixed `32 KiB`
 //!       PRG-ROM (or `16 KiB` mirrored), hardwired H/V mirroring, no IRQ.
@@ -774,12 +774,12 @@
 //!       ares (`namco-340.cpp:31-35,50-53`) — adopt Mesen2 baseline (`U-1181`).
 //!     - **Submapper `2` (`NAMCOT-340`):** **No** PRG-RAM (`$6000–$7FFF` returns
 //!       `OpenBus`); `$E000` bits `7..6` select mirroring:
-//!       - **Hardware / NESdev / ares (`namco-340.cpp:74-79`):** `0` = 1-screen A,
+//!       - **Hardware / `NESdev` / ares (`namco-340.cpp:74-79`):** `0` = 1-screen A,
 //!         `1` = Vertical, `2` = 1-screen B, `3` = Horizontal \[2]\[6].
 //!       - **Mesen2 (`Namco163.h:254-259`):** `0` = 1-screen A, `1` = Vertical,
 //!         `2` = Horizontal, `3` = 1-screen B (swaps codes `2` and `3`!).
-//!       - TopEmu adopts the hardware/NESdev/ares table (`0=1A, 1=V, 2=1B, 3=H`)
-//!         because two independent hardware-backed sources (NESdev + ares)
+//!       - `TopEmu` adopts the hardware/NESdev/ares table (`0=1A, 1=V, 2=1B, 3=H`)
+//!         because two independent hardware-backed sources (`NESdev` + ares)
 //!         corroborate it against Mesen2's apparent swap, and records hardware
 //!         confirmation in `U-1181`.
 //!     - **Submapper `0` (legacy iNES 1.0, `Inferred`):** Select `175` if
@@ -965,7 +965,7 @@
 //!
 //! # References
 //!
-//! 1. **Mesen2** (SourMesen), <https://github.com/SourMesen/Mesen2>, pinned commit `b9fa69ddc6d0a331fb103fdb5eef6904305703c2` (M-NES behavioural reference):
+//! 1. **Mesen2** (`SourMesen`), <https://github.com/SourMesen/Mesen2>, pinned commit `b9fa69ddc6d0a331fb103fdb5eef6904305703c2` (M-NES behavioural reference):
 //!    - `Core/NES/MapperFactory.cpp:303-504` (tier-2 mapper dispatch table)
 //!    - `Core/NES/Mappers/Bandai/BandaiFcg.h:12-240`, `BaseEeprom24C0X.h:8-69`, `Eeprom24C01.h:9-128`, `Eeprom24C02.h:9-145`, `Bandai74161_7432.h:6-54`
 //!    - `Core/NES/Mappers/Nintendo/TxSRom.h:6-42`, `UnRom_94.h:5-24`, `UnRom_180.h:5-22`, `MMC3.h:250-336`, `Core/NES/Mappers/Mmc3Variants/MMC3_ChrRam.h:5-38`, `Core/NES/Mappers/A12Watcher.h:15-55`
@@ -983,17 +983,17 @@
 //!    - `ares/fc/cartridge/board/irem-g101.cpp:1-89`, `irem-h3001.cpp:1-104`, `taito-tc0190.cpp:1-80`, `taito-tc0690.cpp:1-130`, `taito-x1-005.cpp:1-110`
 //!    - `ares/fc/cartridge/board/tengen-80003x.cpp:1-204`, `sunsoft-4.cpp:1-144`, `sunsoft-2.cpp:1-74`, `sunsoft-1.cpp:1-74`
 //!    - `ares/fc/cartridge/board/konami-vrc1.cpp:1-93`, `ave-nina-06.cpp:1-64`, `namco-118.cpp:1-132`, `namco-340.cpp:1-108`, `camerica-bf909x.cpp:1-99`
-//! 3. **NESdev Wiki — NES 2.0 Specification & Submappers**, <https://www.nesdev.org/wiki/NES_2.0> and <https://www.nesdev.org/wiki/NES_2.0_submappers> (submapper definitions for Mappers `016`, `032`, `048`, `068`, `078`, `094`, `180`, `210`, `232`).
-//! 4. **NESdev Wiki — Bandai FCG Boards**, <https://www.nesdev.org/wiki/Bandai_FCG_board>, <https://www.nesdev.org/wiki/INES_Mapper_016>, <https://www.nesdev.org/wiki/INES_Mapper_153>, and <https://www.nesdev.org/wiki/INES_Mapper_159> (`FCG-1`/`FCG-2` vs `LZ93D50`, `$800D` SCL/SDA/OE wiring, `X24C01`/`X24C02` bit-order note, Mapper `153` outer `PRG A18`).
-//! 5. **NESdev Wiki — Corpus-Pinned Tier-2 Mappers**, <https://www.nesdev.org/wiki/TxSROM>, <https://www.nesdev.org/wiki/TQROM>, <https://www.nesdev.org/wiki/INES_Mapper_180>, <https://www.nesdev.org/wiki/INES_Mapper_078>, and <https://www.nesdev.org/wiki/Action_53_mapper>.
-//! 6. **NESdev Wiki — Commercial Licensed Tier-2 Mappers**, <https://www.nesdev.org/wiki/INES_Mapper_018>, <https://www.nesdev.org/wiki/INES_Mapper_032>, <https://www.nesdev.org/wiki/INES_Mapper_033>, <https://www.nesdev.org/wiki/INES_Mapper_048>, <https://www.nesdev.org/wiki/RAMBO-1>, <https://www.nesdev.org/wiki/INES_Mapper_065>, <https://www.nesdev.org/wiki/Sunsoft_4>, <https://www.nesdev.org/wiki/INES_Mapper_070>, <https://www.nesdev.org/wiki/VRC1>, <https://www.nesdev.org/wiki/NINA-03_and_NINA-06>, <https://www.nesdev.org/wiki/INES_Mapper_080>, <https://www.nesdev.org/wiki/INES_Mapper_087>, <https://www.nesdev.org/wiki/INES_Mapper_088>, <https://www.nesdev.org/wiki/INES_Mapper_093>, <https://www.nesdev.org/wiki/INES_Mapper_094>, <https://www.nesdev.org/wiki/INES_Mapper_113>, <https://www.nesdev.org/wiki/INES_Mapper_140>, <https://www.nesdev.org/wiki/INES_Mapper_152>, <https://www.nesdev.org/wiki/INES_Mapper_154>, <https://www.nesdev.org/wiki/INES_Mapper_184>, <https://www.nesdev.org/wiki/INES_Mapper_207>, <https://www.nesdev.org/wiki/INES_Mapper_210>, and <https://www.nesdev.org/wiki/INES_Mapper_232>.
-//! 7. **NESdev Forums — `TC0690` and `RAMBO-1` Hardware Investigations**, <https://forums.nesdev.org/viewtopic.php?t=12465> (Taito `TC0690` scanline IRQ delay) and `RAMBO-1` decapping/logic-analyzer prescaler studies linked from <https://www.nesdev.org/wiki/RAMBO-1>.
-//! 8. **TopEmu Clean-Room Policy**, `docs/process/CLEAN-ROOM.md:1-130` (two-stage pipeline, Mesen2 NES reference baseline, confidence levels).
+//! 3. **`NESdev` Wiki — NES 2.0 Specification & Submappers**, <https://www.nesdev.org/wiki/NES_2.0> and <https://www.nesdev.org/wiki/NES_2.0_submappers> (submapper definitions for Mappers `016`, `032`, `048`, `068`, `078`, `094`, `180`, `210`, `232`).
+//! 4. **`NESdev` Wiki — Bandai FCG Boards**, <https://www.nesdev.org/wiki/Bandai_FCG_board>, <https://www.nesdev.org/wiki/INES_Mapper_016>, <https://www.nesdev.org/wiki/INES_Mapper_153>, and <https://www.nesdev.org/wiki/INES_Mapper_159> (`FCG-1`/`FCG-2` vs `LZ93D50`, `$800D` SCL/SDA/OE wiring, `X24C01`/`X24C02` bit-order note, Mapper `153` outer `PRG A18`).
+//! 5. **`NESdev` Wiki — Corpus-Pinned Tier-2 Mappers**, <https://www.nesdev.org/wiki/TxSROM>, <https://www.nesdev.org/wiki/TQROM>, <https://www.nesdev.org/wiki/INES_Mapper_180>, <https://www.nesdev.org/wiki/INES_Mapper_078>, and <https://www.nesdev.org/wiki/Action_53_mapper>.
+//! 6. **`NESdev` Wiki — Commercial Licensed Tier-2 Mappers**, <https://www.nesdev.org/wiki/INES_Mapper_018>, <https://www.nesdev.org/wiki/INES_Mapper_032>, <https://www.nesdev.org/wiki/INES_Mapper_033>, <https://www.nesdev.org/wiki/INES_Mapper_048>, <https://www.nesdev.org/wiki/RAMBO-1>, <https://www.nesdev.org/wiki/INES_Mapper_065>, <https://www.nesdev.org/wiki/Sunsoft_4>, <https://www.nesdev.org/wiki/INES_Mapper_070>, <https://www.nesdev.org/wiki/VRC1>, <https://www.nesdev.org/wiki/NINA-03_and_NINA-06>, <https://www.nesdev.org/wiki/INES_Mapper_080>, <https://www.nesdev.org/wiki/INES_Mapper_087>, <https://www.nesdev.org/wiki/INES_Mapper_088>, <https://www.nesdev.org/wiki/INES_Mapper_093>, <https://www.nesdev.org/wiki/INES_Mapper_094>, <https://www.nesdev.org/wiki/INES_Mapper_113>, <https://www.nesdev.org/wiki/INES_Mapper_140>, <https://www.nesdev.org/wiki/INES_Mapper_152>, <https://www.nesdev.org/wiki/INES_Mapper_154>, <https://www.nesdev.org/wiki/INES_Mapper_184>, <https://www.nesdev.org/wiki/INES_Mapper_207>, <https://www.nesdev.org/wiki/INES_Mapper_210>, and <https://www.nesdev.org/wiki/INES_Mapper_232>.
+//! 7. **`NESdev` Forums — `TC0690` and `RAMBO-1` Hardware Investigations**, <https://forums.nesdev.org/viewtopic.php?t=12465> (Taito `TC0690` scanline IRQ delay) and `RAMBO-1` decapping/logic-analyzer prescaler studies linked from <https://www.nesdev.org/wiki/RAMBO-1>.
+//! 8. **`TopEmu` Clean-Room Policy**, `docs/process/CLEAN-ROOM.md:1-130` (two-stage pipeline, Mesen2 NES reference baseline, confidence levels).
 //! 9. **Holy Mapperel v0.02** (Damian Yerrick / pinobatch), <https://github.com/pinobatch/holy-mapperel/releases/tag/v0.02>, pinned digests in `corpus/testroms/nes.sha256:4-46`.
-//! 10. **TopEmu NES Tier-1 Board Contract & Staged Loader (`S-NES-BOARD`, `#513`)**, `crates/top-cart/src/nes/mod.rs:113-132,317-489,870-965` and `crates/top-cart/src/nes/loader.rs:650-867`.
-//! 11. **TopEmu NES Compatibility & Static Board Census (`#672`)**, `docs/compatibility/nes.md:11-70`.
-//! 12. **TopEmu ADR-0029 (NES / Famicom family)**, `docs/adr/0029-nes-family.md:295-360` (closed-enum board seam, staged loader, `NESC` savestate chunk, confirmed-only durable saves).
-//! 13. **TopEmu Serial I²C EEPROM Specification & Implementation**, `crates/top-cart/src/eeprom.rs:50-95,99-139,176-467` (`Part::X24c01`, `Part::X24c02`, `Serial` I²C state machine and timing model).
+//! 10. **`TopEmu` NES Tier-1 Board Contract & Staged Loader (`S-NES-BOARD`, `#513`)**, `crates/top-cart/src/nes/mod.rs:113-132,317-489,870-965` and `crates/top-cart/src/nes/loader.rs:650-867`.
+//! 11. **`TopEmu` NES Compatibility & Static Board Census (`#672`)**, `docs/compatibility/nes.md:11-70`.
+//! 12. **`TopEmu` ADR-0029 (NES / Famicom family)**, `docs/adr/0029-nes-family.md:295-360` (closed-enum board seam, staged loader, `NESC` savestate chunk, confirmed-only durable saves).
+//! 13. **`TopEmu` Serial I²C EEPROM Specification & Implementation**, `crates/top-cart/src/eeprom.rs:50-95,99-139,176-467` (`Part::X24c01`, `Part::X24c02`, `Serial` I²C state machine and timing model).
 //! 14. **Xicor 1990 Data Book**, <https://bitsavers.trailing-edge.com/components/xicor/1990_Xicor_Data_Book.pdf>, `X24C01` and `X24C02` data sheets (MSB-first serial protocol, 4-byte page writes, 5 ms typical write cycle).
 //!
 //! # Provenance
@@ -1001,7 +1001,7 @@
 //! - **Stage 1 researcher:** `gemini-4-neon` (issue `#805`, epic `#353` M-NES).
 //! - **Clean-room boundary:** This specification was authored from pinned
 //!   external reference emulators (Mesen2 `b9fa69ddc6d0a331fb103fdb5eef6904305703c2`,
-//!   ares `f14ca4059b788e1f8e57ccafa98d70b0bdfcb558`), public NESdev Wiki
+//!   ares `f14ca4059b788e1f8e57ccafa98d70b0bdfcb558`), public `NESdev` Wiki
 //!   hardware documentation, and Xicor `X24C01`/`X24C02` datasheets. Per
 //!   `docs/process/CLEAN-ROOM.md`, whoever authored this Stage 1 specification
 //!   (`gemini-4-neon`) must not implement Stage 2 (`I-NES-BOARD2`, `#848`);
@@ -1382,14 +1382,19 @@ impl Tier2Board {
     #[must_use]
     pub const fn board_identity_bytes(&self) -> [u8; 7] {
         let [lo, hi] = self.config.mapper.to_le_bytes();
+        #[allow(
+            clippy::cast_lossless,
+            reason = "From<bool> for u8 is not const on stable Rust"
+        )]
+        let (conflicts, prg_battery) = (self.config.conflicts as u8, self.config.prg_battery as u8);
         [
             b'T',
             lo,
             hi,
             self.config.submapper,
             self.config.mirroring as u8,
-            self.config.conflicts as u8,
-            self.config.prg_battery as u8,
+            conflicts,
+            prg_battery,
         ]
     }
 
@@ -1592,11 +1597,11 @@ impl Tier2Board {
         let bank = match self.config.mapper {
             16 | 159 | 18 | 32 | 65 | 210 => usize::from(regs.chr[slot]),
             33 | 48 => self.tc_chr_bank(slot),
-            80 | 207 => paired_chr_bank(&regs.chr, slot),
+            80 | 207 => paired_chr_bank(regs.chr, slot),
             64 => self.rambo_chr_bank(slot),
             68 => usize::from(regs.chr[slot / 2]) * 2 + slot % 2,
             75 | 184 => usize::from(regs.chr[slot / 4]) * 4 + slot % 4,
-            88 | 154 => paired_chr_bank(&regs.chr, slot) | if slot >= 4 { 64 } else { 0 },
+            88 | 154 => paired_chr_bank(regs.chr, slot) | if slot >= 4 { 64 } else { 0 },
             118 | 119 => usize::from(self.state.mmc3.chr_bank(slot)),
             93 if regs.ram_control == 0 => return None,
             _ => usize::from(regs.chr[0]) * 8 + slot,
@@ -1820,7 +1825,7 @@ fn ram_block(key: u8, battery: bool, len: usize) -> Option<MemBlock> {
     })
 }
 
-fn paired_chr_bank(regs: &[u8; 8], slot: usize) -> usize {
+fn paired_chr_bank(regs: [u8; 8], slot: usize) -> usize {
     if slot < 4 {
         usize::from(regs[slot / 2]) + slot % 2
     } else {

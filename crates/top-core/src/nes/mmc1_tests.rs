@@ -245,18 +245,18 @@ fn sxrom_selects_four_ram_banks_independently_of_the_prg_half() {
 }
 
 fn unif(name: &str, prg_banks: u8, battery: bool) -> Vec<u8> {
-    fn chunk(image: &mut Vec<u8>, id: &[u8; 4], bytes: &[u8]) {
-        image.extend_from_slice(id);
+    fn chunk(image: &mut Vec<u8>, id: [u8; 4], bytes: &[u8]) {
+        image.extend_from_slice(&id);
         image.extend_from_slice(&u32::try_from(bytes.len()).unwrap().to_le_bytes());
         image.extend_from_slice(bytes);
     }
     let mut image = vec![0; 32];
     image[..4].copy_from_slice(b"UNIF");
-    chunk(&mut image, b"MAPR", name.as_bytes());
+    chunk(&mut image, *b"MAPR", name.as_bytes());
     if battery {
-        chunk(&mut image, b"BATR", &[1]);
+        chunk(&mut image, *b"BATR", &[1]);
     }
-    chunk(&mut image, b"PRG0", &tagged_chips(prg_banks, PRG));
+    chunk(&mut image, *b"PRG0", &tagged_chips(prg_banks, PRG));
     image
 }
 

@@ -99,7 +99,7 @@ const PROG_TWO_PULSES: &[u8] = &[
     0x4c, 0x33, 0xc0, // JMP $C033
 ];
 
-/// Runs at `$E000` on an `MMC3` board: waits two VBlanks, sets PRG swap + CHR
+/// Runs at `$E000` on an `MMC3` board: waits two `VBlanks`, sets PRG swap + CHR
 /// invert + WRAM enable, arms IRQ latch=2 + reload + enable, performs three
 /// manual `$2006` `A12` pulses (`$0000 -> $1000`) to fire `MMC3` IRQ, then
 /// enables BG=$0000 + Spr=$1000 rendering and loops.
@@ -631,9 +631,9 @@ fn apu_panel_inspects_all_channels_frame_counter_dmc_fetches_and_preserves_pendi
     ntsc.nes_step(NesStep::Scanline).unwrap();
     let before_hash = ntsc.state_hash().unwrap();
     let before_ppu = ntsc.system().peek_cpu(0x2002);
-    let before_apu = ntsc.system().peek_cpu(0x4015);
+    let apu_status_initial = ntsc.system().peek_cpu(0x4015);
     assert_ne!(before_ppu & 0x80, 0);
-    assert_eq!(before_apu & 0xc0, 0xc0);
+    assert_eq!(apu_status_initial & 0xc0, 0xc0);
 
     let view = ntsc.nes_apu_view().unwrap();
     assert_eq!(view.snapshot.apu.revision, NesApuRevision::Rp2a03G);
@@ -681,7 +681,7 @@ fn apu_panel_inspects_all_channels_frame_counter_dmc_fetches_and_preserves_pendi
     // Strictly peek-only: VBlank, APU Frame IRQ, DMC IRQ, and StateHash are unchanged.
     assert_eq!(ntsc.state_hash().unwrap(), before_hash);
     assert_eq!(ntsc.system().peek_cpu(0x2002), before_ppu);
-    assert_eq!(ntsc.system().peek_cpu(0x4015), before_apu);
+    assert_eq!(ntsc.system().peek_cpu(0x4015), apu_status_initial);
 
     // PAL RP2A07 reports PAL silicon revision and PAL noise/DMC period tables.
     let mut pal = NesSession::boot(NesConfig::pal(), &rom, INSTANCE).unwrap();

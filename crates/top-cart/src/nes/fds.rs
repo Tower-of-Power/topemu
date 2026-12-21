@@ -168,8 +168,8 @@
 //!      bus for reads of `$4030–$4033` (`Fds.cpp:394,409,469,528`) \[1]. ares
 //!      ignores writes to `$4022`, `$4024`, `$4025` while keeping `$4030–$4033`
 //!      readable (`timer.cpp:40`, `drive.cpp:103-132,145,154`) \[2]. Real
-//!      `RP2C33` hardware testing on NESdev confirms `$4030–$4033` stay
-//!      readable when `$4023.0 == 0` \[3]. TopEmu adopts Mesen2's write gating
+//!      `RP2C33` hardware testing on `NESdev` confirms `$4030–$4033` stay
+//!      readable when `$4023.0 == 0` \[3]. `TopEmu` adopts Mesen2's write gating
 //!      and `$4023.0` IRQ clearing as baseline while keeping `$4030–$4033`
 //!      open-bus vs live-read confirmation tracked in `U-1161`.
 //!
@@ -177,7 +177,7 @@
 //!    - **Mesen2 baseline (`Fds.cpp:471-485`):** Preserves open bus on bits 5
 //!      and 2 (`open_bus & $24`), drives bit 0 = Timer IRQ pending, bit 1 =
 //!      `_transferComplete` (byte-transfer flag), bit 3 = mirroring (`$4025.3`),
-//!      and bit 4 = CRC error (note TopEmu exposes live `_badCrc` uniformly for
+//!      and bit 4 = CRC error (note `TopEmu` exposes live `_badCrc` uniformly for
 //!      both `.fds` and `.qd`, see §3.4 & §6.3, rather than gating bit 4 on
 //!      `_useQdFormat`). Bits 6 and 7 read `0` in Mesen2 (commented out at
 //!      `Fds.cpp:479-480`). Reading `$4030` clears `_transferComplete`, Timer
@@ -185,11 +185,11 @@
 //!    - **Divergences:** ares (`drive.cpp:106-114`, `timer.cpp:17-22`) drives
 //!      bit 0 (timer), bit 1 (byte-transfer pending), bit 4 (live `crc16 != 0`),
 //!      bit 6 (`completed` / end-of-head), and bit 7 (`available` / write-ready),
-//!      while leaving bit 3 open bus \[2]. Hardware measurements on NESdev
+//!      while leaving bit 3 open bus \[2]. Hardware measurements on `NESdev`
 //!      report bit 7 as the byte-transfer flag cleared solely by servicing
 //!      `$4024`/`$4031` (not by reading `$4030`) and bit 6 as end-of-head, with
 //!      early `RP2C33` boards exposing a DRAM-refresh watchdog on `$4030` \[3].
-//!      TopEmu adopts Mesen2's `$4030` contract for `behaviour_epoch = 1` and
+//!      `TopEmu` adopts Mesen2's `$4030` contract for `behaviour_epoch = 1` and
 //!      tracks silicon confirmation in `U-1160`.
 //!    - **Data register IRQ clears:** Reading `$4031` returns `_readDataReg`,
 //!      clears `_transferComplete`, and acknowledges Disk IRQ (`Fds.cpp:487-490`,
@@ -208,7 +208,7 @@
 //!        `drive.cpp:124`) \[1]\[2].
 //!      - bit 2 (`W`): `0` when writable, `1` when ejected or write-protected
 //!        (note Mesen2 `Fds.cpp:498` ignores its own `_diskWriteProtected` field
-//!        on `$4032`; TopEmu exposes an explicit per-disk read-only /
+//!        on `$4032`; `TopEmu` exposes an explicit per-disk read-only /
 //!        write-protect tab option driving `$4032.2 = 1` and suppressing writes
 //!        when protected) \[1]\[3].
 //!    - **`$4026` and `$4033` battery status:** On hardware, `$4033` bit 7 is
@@ -218,7 +218,7 @@
 //!      522-524`) stores all 8 bits of `$4026` and returns `_extConWriteReg`
 //!      directly on `$4033` (relying on the BIOS writing `$80` to `$4026` to
 //!      read bit 7 = `1`), whereas ares (`drive.cpp:129-131`) ignores `$4026`
-//!      and sets only `$4033.7 = 1` over open bus \[1]\[2]. TopEmu returns
+//!      and sets only `$4033.7 = 1` over open bus \[1]\[2]. `TopEmu` returns
 //!      `($4026 & $7F) | (battery_good << 7)` (with `battery_good = 1` by
 //!      default) so both `$4026` lower-7-bit loopback and the hardware battery
 //!      comparator work even if software does not pre-write `$4026.7 = 1`
@@ -302,7 +302,7 @@
 //!    - Physical gaps on Quick Disk consist of continuous `0` bits terminated
 //!      by a single `1` bit. In LSB-first byte framing, a gap reads as `$00`
 //!      bytes followed by the **`$80` block-start mark** (bit 7 = `1`) \[1]\[2]\[3].
-//!    - Nominal gap lengths (`consensus` NESdev & Mesen2 `FdsLoader.cpp:28-29,
+//!    - Nominal gap lengths (`consensus` `NESdev` & Mesen2 `FdsLoader.cpp:28-29,
 //!      86-87`) \[1]\[3]:
 //!      - **Pre-gap (before Block 1):** **`28,300` bits** (`3,537` `$00` bytes
 //!        in byte-aligned streams; compare ares `famicom-disk-system.cpp:110`
@@ -364,20 +364,20 @@
 //!      which leave the `$0000` accumulator at `$0000`) \[1]\[2]\[3].
 //!    - **Equivalence of software update vs 16-bit hardware LFSR:**
 //!      - Direct software step (Mesen2 `Fds.cpp:380-390`): XOR `byte` into the
-//!        low 8 bits of `crc`, then shift right 8 times XORing `$8408` whenever
+//!        low 8 bits of `crc`, then shift right 8 times `XORing` `$8408` whenever
 //!        the shifted-out bit 0 is `1` \[1].
 //!      - Hardware 16-bit LFSR shift register (ares `drive.cpp:60-66`,
 //!        `famicom-disk-system.cpp:90-107`): shift each input bit (LSB to MSB)
-//!        into bit 15 while XORing `$8408` whenever the shifted-out bit 0 is
+//!        into bit 15 while `XORing` `$8408` whenever the shifted-out bit 0 is
 //!        `1`, requiring two trailing `$00` flush bytes to shift the 16-bit
 //!        remainder out \[2].
 //!      - **Mathematical identity:** For every byte sequence `S = [$80, payload...]`,
 //!        `crc_direct(S) == crc_lfsr(S || [$00, $00])`, and storing the 2-byte
 //!        trailer `[crc & $FF, crc >> 8]` immediately after `payload` satisfies
 //!        `crc_direct(S || [lo, hi]) == $0000 == crc_lfsr(S || [lo, hi])`.
-//!    - **No fake-CRC bypass in TopEmu:** Mesen2's `.fds` loader injects dummy
+//!    - **No fake-CRC bypass in `TopEmu:`** Mesen2's `.fds` loader injects dummy
 //!      CRC bytes `$4D $62` (`FdsLoader.cpp:80-84`) and therefore masks `$4030.4`
-//!      with `_useQdFormat && _badCrc` (`Fds.cpp:478`) \[1]. TopEmu instead
+//!      with `_useQdFormat && _badCrc` (`Fds.cpp:478`) \[1]. `TopEmu` instead
 //!      synthesizes **valid** CRC-16/KERMIT trailers during `.fds` normalization
 //!      (§6.1) while preserving `.qd` CRCs verbatim (§6.2), so `$4030.4` always
 //!      reflects the real `bad_crc` state uniformly for every disk image \[6].
@@ -406,7 +406,7 @@
 //!      Mesen2 keeps advancing `wave_overflow` and `wave_position` while holding
 //!      the DAC output frozen at `_lastOutput` (`FdsAudio.cpp:39-44,49-51`),
 //!      whereas ares halts phase advancement while updating DAC output
-//!      (`audio.cpp:95-100`). TopEmu adopts Mesen2's DAC-hold baseline and
+//!      (`audio.cpp:95-100`). `TopEmu` adopts Mesen2's DAC-hold baseline and
 //!      tracks silicon confirmation in `U-1165`.
 //!    - **`$4082`/`$4083` carrier control:** 12-bit unsigned `wave_freq`
 //!      (`$4082` low 8 bits, `$4083[3:0]` high 4 bits). `$4083.6` disables both
@@ -604,7 +604,7 @@
 //! 2. **Structural container detection — never sniff filenames (`project contract` \[6]\[7], contrast \[1]).**
 //!    - Mesen2 (`Fds.cpp:51-52`) classifies `.qd` solely from filename suffix
 //!      `.qd` \[1], and ares (`famicom-disk-system.cpp:3,34`) supports `.fds`
-//!      only \[2]. Per Plan D6 (`ADR-0029` §6.2), TopEmu classifies FDS
+//!      only \[2]. Per Plan D6 (`ADR-0029` §6.2), `TopEmu` classifies FDS
 //!      containers strictly from content bytes and geometry:
 //!      - **`FdsContainerKind::FwNesHeadered`:** Starts with 4-byte magic
 //!        `"FDS\x1A"` (`$46 $44 $53 $1A`), byte 4 = side count `N >= 1`, bytes
@@ -759,7 +759,7 @@
 //!
 //! # References
 //!
-//! 1. **Mesen2** (SourMesen), <https://github.com/SourMesen/Mesen2>, pinned commit `b9fa69ddc6d0a331fb103fdb5eef6904305703c2` (M-NES behavioural reference):
+//! 1. **Mesen2** (`SourMesen`), <https://github.com/SourMesen/Mesen2>, pinned commit `b9fa69ddc6d0a331fb103fdb5eef6904305703c2` (M-NES behavioural reference):
 //!    - `Core/NES/Mappers/FDS/Fds.h:1-130`, `Core/NES/Mappers/FDS/Fds.cpp:20-622` (RAM adapter mapping, timer IRQ, drive state machine, CRC-16/KERMIT, `$4020–$4033`, serialization, IPS saves, auto-swap hacks)
 //!    - `Core/NES/Mappers/FDS/FdsAudio.h:1-49`, `Core/NES/Mappers/FDS/FdsAudio.cpp:12-187`, `Core/NES/Mappers/FDS/BaseFdsChannel.h:1-110`, `Core/NES/Mappers/FDS/ModChannel.h:1-141` (wavetable, envelopes, modulator table & pitch formula, `$4040–$4092`)
 //!    - `Core/NES/APU/BaseExpansionAudio.cpp:1-20`, `Core/NES/NesSoundMixer.cpp:176-191` (expansion-audio clocking and linear FDS mixer weight)
@@ -769,22 +769,22 @@
 //!    - `ares/fc/fds/fds.cpp:1-161`, `ares/fc/fds/drive.hpp:1-35`, `ares/fc/fds/drive.cpp:1-174`, `ares/fc/fds/timer.hpp:1-15`, `ares/fc/fds/timer.cpp:1-60` (Quick Disk drive, LFSR CRC, timer IRQ, `$4020–$4033`)
 //!    - `ares/fc/fds/audio.hpp:1-61`, `ares/fc/fds/audio.cpp:1-223` (FDS wavetable & modulation audio)
 //!    - `mia/medium/famicom-disk-system.cpp:1-143` (`.fds` loader and real CRC-16/KERMIT synthesis)
-//! 3. **NESdev Wiki — FDS Hardware & Disk Format References**, <https://www.nesdev.org/wiki/Family_Computer_Disk_System>, <https://www.nesdev.org/wiki/FDS_disk_format>, <https://www.nesdev.org/wiki/FDS_file_format>, <https://www.nesdev.org/wiki/QD_file_format> (`RP2C33` registers `$4020–$4033`, 96.4 kbit/s Quick Disk timing, 28,300/976-bit gaps, `$80` start mark, CRC-16/KERMIT `$1021`/`$8408`, fwNES `.fds` vs `.qd` layouts).
-//! 4. **NESdev Wiki — FDS Audio**, <https://www.nesdev.org/wiki/FDS_audio> (64×6-bit wavetable, envelopes, 32×3-bit modulator step table, modulator-to-pitch formula, `$4087.6` force-carry, `$4094–$4097` debug registers, `~2 kHz` analog LPF, `~2.4×` pulse output level).
-//! 5. **NESdev Wiki — FDS BIOS**, <https://www.nesdev.org/wiki/FDS_BIOS> (retail `RP2C33-01` / `RP2C33A-01A` / `RP2C33A-02` revisions, boot logo & string differences, API vectors, DRAM refresh notes).
-//! 6. **TopEmu ADR-0029 (NES / Famicom family)**, `docs/adr/0029-nes-family.md:71-89,115-147,202-220,332-390` (`Family::Fds`, `Slot::FdsBios`, `.fds`/`.qd` normalization contract, `NFDS` v1 chunk, confirmed-only delta sidecar, old-state detach/replace guard, no-auto-swap policy, `DomainId::Nes` half-master grid, Phase 3/4 tie order).
-//! 7. **TopEmu Cartridge & Board Contract (`S-NES-BOARD`, `#513`)**, `crates/top-cart/src/nes/mod.rs:113-132,317-489` (board-to-console seam, side-effect-free `peek`, `audio_strobe()`, D6 staged loader).
-//! 8. **TopEmu NES APU Spec (`S-NES-APU`, `#504`)**, `crates/top-apu/src/lib.rs:774-821` (Famicom pins 45/46 expansion-audio routing, Q16 integer filter conventions, console profile mixing policy).
-//! 9. **TopEmu Clean-Room & Hacks Policies**, `docs/process/CLEAN-ROOM.md` (two-stage research/implementation pipeline, Mesen2 baseline) and `docs/process/HACKS.md` (hack registration requirement for any future auto-swap or fast-load option).
-//! 10. **TopEmu Host Firmware Contract**, `crates/top-content/src/firmware.rs:44-139` (digest-only BIOS catalogue, `Verified` vs `Candidate` selection, transactional preflight).
-//! 11. **MAME & No-Intro FDS BIOS Digest Records**, MAME `src/mame/nintendo/nes.cpp` (`rp2c33-01.bin` CRC32 `1c7ae5d5` / SHA-1 `af5af53f66982e749643fdf8b2acbb7d4d3ed229`; `rp2c33a-02.bin` CRC32 `4df24a6c` / SHA-1 `e4e41472c454f928e53eb10e0509bf7d1146ecc1`) and No-Intro / RetroArch `disksys.rom` (`RP2C33A-01A` CRC32 `5e607dcf` / SHA-1 `57fe1bdee955bb48d357e463ccbf129496930b62` / SHA-256 `99c18490ed9002d9c6d999b9d8d15be5c051bdfa7cc7e73318053c9a994b0178`).
+//! 3. **`NESdev` Wiki — FDS Hardware & Disk Format References**, <https://www.nesdev.org/wiki/Family_Computer_Disk_System>, <https://www.nesdev.org/wiki/FDS_disk_format>, <https://www.nesdev.org/wiki/FDS_file_format>, <https://www.nesdev.org/wiki/QD_file_format> (`RP2C33` registers `$4020–$4033`, 96.4 kbit/s Quick Disk timing, 28,300/976-bit gaps, `$80` start mark, CRC-16/KERMIT `$1021`/`$8408`, fwNES `.fds` vs `.qd` layouts).
+//! 4. **`NESdev` Wiki — FDS Audio**, <https://www.nesdev.org/wiki/FDS_audio> (64×6-bit wavetable, envelopes, 32×3-bit modulator step table, modulator-to-pitch formula, `$4087.6` force-carry, `$4094–$4097` debug registers, `~2 kHz` analog LPF, `~2.4×` pulse output level).
+//! 5. **`NESdev` Wiki — FDS BIOS**, <https://www.nesdev.org/wiki/FDS_BIOS> (retail `RP2C33-01` / `RP2C33A-01A` / `RP2C33A-02` revisions, boot logo & string differences, API vectors, DRAM refresh notes).
+//! 6. **`TopEmu` ADR-0029 (NES / Famicom family)**, `docs/adr/0029-nes-family.md:71-89,115-147,202-220,332-390` (`Family::Fds`, `Slot::FdsBios`, `.fds`/`.qd` normalization contract, `NFDS` v1 chunk, confirmed-only delta sidecar, old-state detach/replace guard, no-auto-swap policy, `DomainId::Nes` half-master grid, Phase 3/4 tie order).
+//! 7. **`TopEmu` Cartridge & Board Contract (`S-NES-BOARD`, `#513`)**, `crates/top-cart/src/nes/mod.rs:113-132,317-489` (board-to-console seam, side-effect-free `peek`, `audio_strobe()`, D6 staged loader).
+//! 8. **`TopEmu` NES APU Spec (`S-NES-APU`, `#504`)**, `crates/top-apu/src/lib.rs:774-821` (Famicom pins 45/46 expansion-audio routing, Q16 integer filter conventions, console profile mixing policy).
+//! 9. **`TopEmu` Clean-Room & Hacks Policies**, `docs/process/CLEAN-ROOM.md` (two-stage research/implementation pipeline, Mesen2 baseline) and `docs/process/HACKS.md` (hack registration requirement for any future auto-swap or fast-load option).
+//! 10. **`TopEmu` Host Firmware Contract**, `crates/top-content/src/firmware.rs:44-139` (digest-only BIOS catalogue, `Verified` vs `Candidate` selection, transactional preflight).
+//! 11. **MAME & No-Intro FDS BIOS Digest Records**, MAME `src/mame/nintendo/nes.cpp` (`rp2c33-01.bin` CRC32 `1c7ae5d5` / SHA-1 `af5af53f66982e749643fdf8b2acbb7d4d3ed229`; `rp2c33a-02.bin` CRC32 `4df24a6c` / SHA-1 `e4e41472c454f928e53eb10e0509bf7d1146ecc1`) and No-Intro / `RetroArch` `disksys.rom` (`RP2C33A-01A` CRC32 `5e607dcf` / SHA-1 `57fe1bdee955bb48d357e463ccbf129496930b62` / SHA-256 `99c18490ed9002d9c6d999b9d8d15be5c051bdfa7cc7e73318053c9a994b0178`).
 //!
 //! # Provenance
 //!
 //! - **Stage 1 researcher:** `gemini-4-neon` (issue `#853`, epic `#353` M-NES).
 //! - **Clean-room boundary:** This specification was authored from external
 //!   reference emulators (Mesen2 `b9fa69ddc6d0a331fb103fdb5eef6904305703c2`,
-//!   ares `f14ca4059b788e1f8e57ccafa98d70b0bdfcb558`), public NESdev Wiki
+//!   ares `f14ca4059b788e1f8e57ccafa98d70b0bdfcb558`), public `NESdev` Wiki
 //!   hardware documentation, and public MAME/No-Intro BIOS digest metadata.
 //!   Per `docs/process/CLEAN-ROOM.md`, the Stage 1 researcher (`gemini-4-neon`)
 //!   must not implement this component; an independent Stage 2 implementer
@@ -1099,7 +1099,7 @@ impl FdsBoard {
     }
 
     /// Mount with a SHA-256 explicitly selected by the firmware owner.
-    /// Automatic selection uses the retail digest in [Self::mount].
+    /// Automatic selection uses the retail digest in [`Self::mount`].
     ///
     /// # Errors
     /// Refuses missing firmware, hash mismatches, malformed disks and invalid patches.

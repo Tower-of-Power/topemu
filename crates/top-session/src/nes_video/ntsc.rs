@@ -248,24 +248,28 @@ fn demodulate_pal_pixel(
     let mut u_sum = 0i32;
     let mut v_sum = 0i32;
     for k in (center - 6)..(center + 6) {
-        let s = i32::from(samples[k]);
-        let p = usize::from(phases[k]);
-        y_sum += s;
-        u_sum += (s * i32::from(PAL_DEMOD_U_Q14[p])) >> 14;
-        let v_weight = i32::from(PAL_DEMOD_V_Q14[p]);
+        let sample = i32::from(samples[k]);
+        let phase = usize::from(phases[k]);
+        y_sum += sample;
+        u_sum += (sample * i32::from(PAL_DEMOD_U_Q14[phase])) >> 14;
+        let v_weight = i32::from(PAL_DEMOD_V_Q14[phase]);
         let signed_v = if pal_v { -v_weight } else { v_weight };
-        v_sum += (s * signed_v) >> 14;
+        v_sum += (sample * signed_v) >> 14;
     }
 
     let y = i64::from(round_div(y_sum, 12));
     let u = i64::from(round_div(u_sum, 12));
     let v = i64::from(round_div(v_sum, 12));
 
-    let r = y + ((YUV_R_V_Q14 * v + i64::from(Q14_HALF)) >> 14);
-    let g = y + ((YUV_G_U_Q14 * u + YUV_G_V_Q14 * v + i64::from(Q14_HALF)) >> 14);
-    let b = y + ((YUV_B_U_Q14 * u + i64::from(Q14_HALF)) >> 14);
+    let red = y + ((YUV_R_V_Q14 * v + i64::from(Q14_HALF)) >> 14);
+    let green = y + ((YUV_G_U_Q14 * u + YUV_G_V_Q14 * v + i64::from(Q14_HALF)) >> 14);
+    let blue = y + ((YUV_B_U_Q14 * u + i64::from(Q14_HALF)) >> 14);
 
-    [clamp_q14_to_u8(r), clamp_q14_to_u8(g), clamp_q14_to_u8(b)]
+    [
+        clamp_q14_to_u8(red),
+        clamp_q14_to_u8(green),
+        clamp_q14_to_u8(blue),
+    ]
 }
 
 #[must_use]

@@ -21,7 +21,7 @@ mod nes;
 mod ngp;
 mod snes;
 
-const USAGE: &str = "top-bench [idle|dual|gb|lynx|ngp|ngpc|nes-idle-nrom|nes-scroll-sprites-midframe|nes-heavy-oam-dmc-dma|nes-mmc3-a12-exp-audio|snes-light-lorom|snes-hdma-heavy|snes-sa1|snes-superfx|SHA1] [--warmup FIELDS] [--fields FIELDS] [--json FILE] [--compare BASELINE] [--threshold PERCENT] [--wall-only] [--exhaustive]\nSNES options: --snes-export FILE, --snes-hold";
+const USAGE: &str = "top-bench [idle|dual|gb|lynx|ngp|ngpc|nes-idle-nrom|nes-scroll-sprites-midframe|nes-heavy-oam-dmc-dma|nes-mmc3-a12|nes-mmc3-a12-exp-audio|snes-light-lorom|snes-hdma-heavy|snes-sa1|snes-superfx|SHA1] [--warmup FIELDS] [--fields FIELDS] [--json FILE] [--compare BASELINE] [--threshold PERCENT] [--wall-only] [--exhaustive]\nSNES options: --snes-export FILE, --snes-hold";
 struct Options {
     workload: String,
     warmup: u32,

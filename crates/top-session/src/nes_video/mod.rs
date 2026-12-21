@@ -546,7 +546,7 @@ fn first_line_start_dot(field: &Field<'_>, dot_ticks: u64) -> u8 {
     else {
         return 0;
     };
-    let dot = u64::from(first_span.start) / dot_ticks;
+    let dot = first_span.start / dot_ticks;
     u8::try_from(dot).unwrap_or(0)
 }
 
@@ -581,7 +581,7 @@ fn unpack_line_dots(
         };
         for (k, &code) in codes.iter().enumerate() {
             let offset = u64::try_from(k).unwrap_or(0);
-            let tick = u64::from(span.start) + offset * u64::from(span.period);
+            let tick = span.start + offset * span.period;
             let Ok(dot) = usize::try_from(tick / dot_ticks) else {
                 continue;
             };

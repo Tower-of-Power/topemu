@@ -42,9 +42,7 @@ pub(crate) const fn increment_coarse_x(state: &mut PpuState) {
 /// Increment fine Y / coarse Y in `v` (`29 -> 0` toggles bit 11, `31 -> 0` without toggling;
 /// `S-NES-PPU` §5).
 pub(crate) const fn increment_y(state: &mut PpuState) {
-    if (state.v & 0x7000) != 0x7000 {
-        state.v += 0x1000;
-    } else {
+    if (state.v & 0x7000) == 0x7000 {
         state.v &= !0x7000;
         let mut coarse_y = (state.v & 0x03e0) >> 5;
         if coarse_y == 29 {
@@ -56,6 +54,8 @@ pub(crate) const fn increment_y(state: &mut PpuState) {
             coarse_y += 1;
         }
         state.v = (state.v & !0x03e0) | (coarse_y << 5);
+    } else {
+        state.v += 0x1000;
     }
 }
 
@@ -178,13 +178,13 @@ fn read_status(state: &mut PpuState, timing: NesTimingProfile, latch: u8) -> u8 
     value
 }
 
-fn read_oamdata(state: &mut PpuState, revision: PpuRevision, bus: &impl PpuBus) -> u8 {
+fn read_oamdata(state: &mut PpuState, revision: PpuRevision, bus: &mut impl PpuBus) -> u8 {
     let timing = revision.timing();
     let in_active_oam = state.rendering_line(timing) || state.has_frame_flag(FFLAG_IN_PAL_REFRESH);
     let value = if in_active_oam {
         state.oam_read_latch
     } else {
-        let raw = bus.read_oam(state.oam_addr);
+        let raw = bus.read_oam_mut(state.oam_addr);
         if (state.oam_addr & 3) == 2 {
             raw & 0xe3
         } else {
@@ -210,7 +210,7 @@ fn read_ppudata(
     let external = bus.read_vram(vaddr);
     let result = if vaddr >= 0x3f00 {
         let pal_idx = palette_index(vaddr);
-        let raw_pal = bus.read_palette(pal_idx) & 0x3f;
+        let raw_pal = bus.read_palette_mut(pal_idx) & 0x3f;
         let masked = if (state.mask & 0x01) != 0 {
             raw_pal & 0x30
         } else {

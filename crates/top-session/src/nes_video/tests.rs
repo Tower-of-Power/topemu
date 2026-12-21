@@ -73,12 +73,12 @@ impl TestFieldArenas {
 /// Emit a full `262`-line or `312`-line field starting at `(0, 0)` where
 /// `pixel_fn(line, x)` supplies `(color6, emphasis_rgb)` for active picture
 /// pixels (`line < 240`, `x = 0..256`).
-fn build_full_field<'a>(
-    arenas: &'a mut TestFieldArenas,
+fn build_full_field(
+    arenas: &mut TestFieldArenas,
     rev: PpuRevision,
     backdrop: u8,
     mut pixel_fn: impl FnMut(u16, u16) -> (u8, u8),
-) -> top_core::av::Field<'a> {
+) -> top_core::av::Field<'_> {
     let total_lines = rev.lines_per_frame();
     let dot_ticks = rev.dot_ticks();
     let period = u32::try_from(dot_ticks).unwrap();
@@ -130,11 +130,11 @@ fn build_full_field<'a>(
 
 /// Emit a VBlank-cut NTSC field opening at `(241, 1)` through `(261, 340)` (or `339`
 /// when `short_frame` is true), then `(0, 0)..=(240, 340)` and `(241, 0)`.
-fn build_vblank_cut_ntsc_field<'a>(
-    arenas: &'a mut TestFieldArenas,
+fn build_vblank_cut_ntsc_field(
+    arenas: &mut TestFieldArenas,
     short_frame: bool,
     mut pixel_fn: impl FnMut(u16, u16) -> (u8, u8),
-) -> top_core::av::Field<'a> {
+) -> top_core::av::Field<'_> {
     let rev = PpuRevision::Rp2c02g;
     let dot_ticks = rev.dot_ticks();
     let period = u32::try_from(dot_ticks).unwrap();
@@ -418,13 +418,13 @@ fn ntsc_composite_filter_flat_color_and_pal_v_symmetry() {
                 phase_origin_mod12: phase,
                 pal_v_polarity: false,
             };
-            let presented = presenter.present(&field, meta, &settings).unwrap();
-            let px = presented.rgb_pixels()[120 * 256 + 128];
+            let frame = presenter.present(&field, meta, &settings).unwrap();
+            let px = frame.rgb_pixels()[120 * 256 + 128];
             samples.push(px);
-            for (ch, (&got, &exp)) in px.iter().zip(&expected).enumerate() {
+            for (ch, (&got, &want)) in px.iter().zip(&expected).enumerate() {
                 assert!(
-                    got.abs_diff(exp) <= 1,
-                    "flat colour ${color6:02x} channel {ch}: got {got}, expected {exp}"
+                    got.abs_diff(want) <= 1,
+                    "flat colour ${color6:02x} channel {ch}: got {got}, expected {want}"
                 );
             }
         }

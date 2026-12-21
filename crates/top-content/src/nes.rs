@@ -582,11 +582,11 @@ mod tests {
     }
 
     fn headered_trainer_fixture() -> Vec<u8> {
-        // Mapper 2 (UxROM) NES 2.0 with 32 KiB PRG, 8 KiB CHR-RAM, 8 KiB PRG-RAM, and 512-byte trainer.
+        // Mapper 4 (MMC3) NES 2.0 with 32 KiB PRG, 8 KiB CHR-RAM, 8 KiB PRG-RAM, and 512-byte trainer.
         let mut bytes = vec![0; 16 + 512 + 32 * 1024];
         bytes[..4].copy_from_slice(b"NES\x1a");
         bytes[4] = 2; // 32 KiB PRG
-        bytes[6] = (2 << 4) | 0x04; // Mapper 2 + trainer flag
+        bytes[6] = (4 << 4) | 0x04; // Mapper 4 + trainer flag
         bytes[7] = 0x08; // NES 2.0
         bytes[10] = 0x07; // 8 KiB volatile PRG-RAM (required for trainer)
         bytes[11] = 0x07; // 8 KiB CHR-RAM
@@ -714,7 +714,7 @@ mod tests {
 
         let patched = apply_catalogue_patch(&base, &entry, &HardwareFields::default()).unwrap();
         assert!(patched.has_trainer);
-        assert_eq!(patched.mapper, 2);
+        assert_eq!(patched.mapper, 4);
         let Load::Cartridge(cart) = patched.resolve(&HardwareFields::default()).unwrap().media
         else {
             panic!("expected resolved trainer cartridge");

@@ -26,11 +26,11 @@ impl Profile {
         trainer: &[u8],
     ) -> Result<(), LoadError> {
         let (min, unit, max) = self.prg;
-        if !(min * KIB..=max * KIB).contains(&prg) || !prg.is_multiple_of(unit * KIB) {
+        if !(min * KIB..=max * KIB).contains(&prg) || prg % (unit * KIB) != 0 {
             return Err(LoadError::Geometry(GeometryError::PrgRom { bytes: prg }));
         }
         let (unit, max, required) = self.chr;
-        if chr > max * KIB || !chr.is_multiple_of(unit * KIB) || (required && chr == 0) {
+        if chr > max * KIB || chr % (unit * KIB) != 0 || (required && chr == 0) {
             return Err(LoadError::Geometry(GeometryError::ChrRom { bytes: chr }));
         }
         validate_chr_memory(board, chr)?;

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! TxSROM, TQROM, RAMBO-1 and Namco controllers. See the parent module
+//! `TxSROM`, TQROM, RAMBO-1 and Namco controllers. See the parent module
 //! §§2.1–2.2, 3.4, 3.12 and 3.14 for register and PCB wiring.
 
 use super::{Mirroring, Tier2Board, hv, one_screen, paired_chr_bank};
@@ -47,7 +47,7 @@ impl Tier2Board {
         } else if mapped < 4 {
             usize::from(regs.chr[mapped / 2] & 0xfe) | (mapped & 1)
         } else {
-            paired_chr_bank(&regs.chr, mapped)
+            paired_chr_bank(regs.chr, mapped)
         }
     }
 

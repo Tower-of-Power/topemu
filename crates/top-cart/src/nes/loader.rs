@@ -267,7 +267,9 @@ impl ResolvedCartridge<'_> {
             Nametables::Fixed(Mirroring::Horizontal) => 0,
             Nametables::Fixed(Mirroring::Vertical) => 1,
             Nametables::Fixed(Mirroring::FourScreen) => 8,
-            other => return Err(LoadError::Geometry(GeometryError::Mirroring(other))),
+            other => {
+                return Err(LoadError::Geometry(GeometryError::Mirroring(other)));
+            }
         } | (u8::from(self.board.prg_nvram_bytes.value != 0) << 1);
         header[7] = 8;
         header[10] = nrom_ram_shift(self.board.prg_ram_bytes.value)
@@ -372,7 +374,9 @@ impl ResolvedCartridge<'_> {
         let mirroring = match board.mirroring.value {
             _ if variant.controls_mirroring() => Mirroring::OneScreenLow,
             Nametables::Fixed(mirroring) => mirroring,
-            other => return Err(LoadError::Geometry(GeometryError::Mirroring(other))),
+            other @ Nametables::MapperControlled => {
+                return Err(LoadError::Geometry(GeometryError::Mirroring(other)));
+            }
         };
         let ram = board.prg_ram_bytes.value;
         let nvram = board.prg_nvram_bytes.value;
@@ -1741,16 +1745,26 @@ fn unif_board(name: &str, fields: &mut HardwareFields) {
         fields.mirroring = Some(Nametables::Fixed(Mirroring::FourScreen));
     }
     // Only MAPR variants with positively specified memory layouts imply save RAM.
-    let board = match unif_board_suffix(name) {
-        variant @ ("SNROM" | "SOROM" | "SUROM" | "SXROM" | "EKROM" | "ETROM" | "EWROM") => variant,
-        _ => board,
+    let suffix = unif_board_suffix(name);
+    let board = if matches!(
+        suffix,
+        "SNROM" | "SOROM" | "SUROM" | "SXROM" | "EKROM" | "ETROM" | "EWROM"
+    ) {
+        suffix
+    } else {
+        board
     };
-    let prg_ram = match board {
-        "TKSROM" => 8 * KIB,
-        "SNROM" | "SUROM" | "PEEOROM" | "FJROM" | "FKROM" | "EKROM" => 8 * KIB,
-        "SXROM" | "EWROM" => 32 * KIB,
-        "SOROM" | "ETROM" => 16 * KIB,
-        _ => return,
+    let prg_ram = if matches!(
+        board,
+        "TKSROM" | "SNROM" | "SUROM" | "PEEOROM" | "FJROM" | "FKROM" | "EKROM"
+    ) {
+        8 * KIB
+    } else if matches!(board, "SXROM" | "EWROM") {
+        32 * KIB
+    } else if matches!(board, "SOROM" | "ETROM") {
+        16 * KIB
+    } else {
+        return;
     };
     match (board, fields.battery) {
         ("SOROM" | "ETROM", Some(true)) => {
@@ -1984,18 +1998,15 @@ fn validate_geometry(
         3 => (16, 16, 32),
         4 | 19 | 69 | 85 => (32, 8, 512),
         5 => (32, 8, 1024),
-        7 => (32, 32, 512),
+        7 | 11 => (32, 32, 512),
         34 => (32, 32, if submapper == 1 { 64 } else { 8192 }),
-        9 => (32, 8, 128),
+        9 | 206 => (32, 8, 128),
         21 | 22 | 23 | 25 => (32, 8, 256),
-        24 | 26 => (32, 16, 256),
-        10 => (32, 16, 256),
-        11 => (32, 32, 512),
+        10 | 24 | 26 => (32, 16, 256),
         66 => (32, 32, 128),
-        206 => (32, 8, 128),
         _ => return Err(LoadError::UnsupportedBoard { mapper, submapper }),
     };
-    if !(prg_min * KIB..=prg_max * KIB).contains(&prg) || !prg.is_multiple_of(prg_unit * KIB) {
+    if !(prg_min * KIB..=prg_max * KIB).contains(&prg) || prg % (prg_unit * KIB) != 0 {
         return Err(LoadError::Geometry(GeometryError::PrgRom { bytes: prg }));
     }
     validate_chr(board, chips.chr_len())
@@ -2096,7 +2107,7 @@ fn validate_chr(board: &BoardProfile, chr: usize) -> Result<(), LoadError> {
         (21 | 22 | 23 | 25, _) => (1, vrc24.map_or(0, Vrc24Variant::chr_rom_limit) / KIB, false),
         _ => (1, 256, false),
     };
-    if chr > limit * KIB || !chr.is_multiple_of(unit * KIB) || (required_rom && chr == 0) {
+    if chr > limit * KIB || chr % (unit * KIB) != 0 || (required_rom && chr == 0) {
         return Err(LoadError::Geometry(GeometryError::ChrRom { bytes: chr }));
     }
     if (nvram != 0
@@ -2106,8 +2117,8 @@ fn validate_chr(board: &BoardProfile, chr: usize) -> Result<(), LoadError> {
         ))
         || (chr == 0 && memory < 8 * KIB)
         || (chr != 0 && memory != 0)
-        || (mapper == 11 && (memory > 128 * KIB || !memory.is_multiple_of(8 * KIB)))
-        || (matches!(mapper, 24 | 26) && !memory.is_multiple_of(KIB))
+        || (mapper == 11 && (memory > 128 * KIB || memory % (8 * KIB) != 0))
+        || (matches!(mapper, 24 | 26) && memory % (KIB) != 0)
         || (limit <= 8 && memory > 8 * KIB)
         || memory > 256 * KIB
     {

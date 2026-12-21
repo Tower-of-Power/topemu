@@ -577,7 +577,7 @@ impl NesSharedObserver {
     }
 
     pub(crate) fn observe(
-        inspect: &mut Inspect<Self>,
+        inspect: &mut Inspect<NesSharedObserver>,
         view: NesDebugView<'_>,
         event: NesDebugEvent,
         at: u64,

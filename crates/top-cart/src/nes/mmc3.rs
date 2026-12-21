@@ -329,26 +329,26 @@ impl Mmc3Board {
         trainer: Option<&[u8; 512]>,
     ) -> Result<Self, Mmc3LoadError> {
         Self::validate_geometry(config, prg_rom.len(), chr_rom.len())?;
-        let mut prg_ram = ram_block(1, config.prg_battery, config.prg_ram_len);
+        let mut wram = ram_block(1, config.prg_battery, config.prg_ram_len);
         if let Some(trainer) = trainer {
             let mmc6 = config.revision == Mmc3Revision::Mmc6;
-            if !prg_ram.as_mut().is_some_and(|ram| {
+            if !wram.as_mut().is_some_and(|ram| {
                 let offset = if mmc6 { 0 } else { 0x1000 % ram.len() };
                 ram.write(offset, trainer)
             }) {
                 return Err(Mmc3LoadError::Trainer);
             }
         }
-        let chr_ram = ram_block(2, config.chr_battery, config.chr_ram_len);
-        let confirmed_prg_ram = confirmed(prg_ram.as_ref(), config.prg_battery);
-        let confirmed_chr_ram = confirmed(chr_ram.as_ref(), config.chr_battery);
+        let cram = ram_block(2, config.chr_battery, config.chr_ram_len);
+        let confirmed_prg_ram = confirmed(wram.as_ref(), config.prg_battery);
+        let confirmed_chr_ram = confirmed(cram.as_ref(), config.chr_battery);
         Ok(Self {
             config,
             state: Mmc3State::cold(config.mirroring),
             prg_rom,
             chr_rom,
-            prg_ram,
-            chr_ram,
+            prg_ram: wram,
+            chr_ram: cram,
             confirmed_prg_ram,
             confirmed_chr_ram,
         })
@@ -358,14 +358,11 @@ impl Mmc3Board {
         let dxrom = config.revision == Mmc3Revision::DxRom;
         let (prg_limit, chr_limit) = if dxrom { (16, 64) } else { (64, 256) };
         if !(4 * PRG_BANK_BYTES..=prg_limit * PRG_BANK_BYTES).contains(&prg)
-            || !prg.is_multiple_of(PRG_BANK_BYTES)
+            || prg % (PRG_BANK_BYTES) != 0
         {
             return Err(Mmc3LoadError::PrgRom);
         }
-        if chr > chr_limit * CHR_BANK_BYTES
-            || !chr.is_multiple_of(CHR_BANK_BYTES)
-            || (dxrom && chr == 0)
-        {
+        if chr > chr_limit * CHR_BANK_BYTES || chr % (CHR_BANK_BYTES) != 0 || (dxrom && chr == 0) {
             return Err(Mmc3LoadError::ChrRom);
         }
         let prg_ram = config.prg_ram_len;

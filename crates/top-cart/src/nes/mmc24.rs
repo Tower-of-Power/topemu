@@ -150,16 +150,11 @@ impl Mmc24Board {
     ) -> Result<Self, Mmc24LoadError> {
         let prg_bank_len = config.variant.prg_bank_len();
         let prg_limit = (usize::from(PRG_MASK) + 1) * prg_bank_len;
-        if !(0x8000..=prg_limit).contains(&prg_rom.len())
-            || !prg_rom.len().is_multiple_of(prg_bank_len)
-        {
+        if !(0x8000..=prg_limit).contains(&prg_rom.len()) || prg_rom.len() % (prg_bank_len) != 0 {
             return Err(Mmc24LoadError::PrgRom);
         }
         let chr_limit = (usize::from(CHR_MASK) + 1) * CHR_BANK_LEN;
-        if chr_rom.is_empty()
-            || chr_rom.len() > chr_limit
-            || !chr_rom.len().is_multiple_of(CHR_BANK_LEN)
-        {
+        if chr_rom.is_empty() || chr_rom.len() > chr_limit || chr_rom.len() % (CHR_BANK_LEN) != 0 {
             return Err(Mmc24LoadError::ChrRom);
         }
         if !config.variant.valid_prg_ram_len(config.prg_ram_len)
@@ -174,7 +169,7 @@ impl Mmc24Board {
             return Err(Mmc24LoadError::Mirroring);
         }
 
-        let mut prg_ram = (config.prg_ram_len != 0).then(|| {
+        let mut wram = (config.prg_ram_len != 0).then(|| {
             let class = if config.battery {
                 MemClass::Durable
             } else {
@@ -190,13 +185,11 @@ impl Mmc24Board {
             )
         });
         if let Some(trainer) = trainer
-            && !prg_ram
-                .as_mut()
-                .is_some_and(|ram| ram.write(0x1000, trainer))
+            && !wram.as_mut().is_some_and(|ram| ram.write(0x1000, trainer))
         {
             return Err(Mmc24LoadError::Trainer);
         }
-        let confirmed_prg_ram = prg_ram
+        let confirmed_prg_ram = wram
             .as_ref()
             .filter(|_| config.battery)
             .map(|ram| Box::from(ram.bytes()));
@@ -205,7 +198,7 @@ impl Mmc24Board {
             state: Mmc24State::cold(config.mirroring),
             prg_rom,
             chr_rom,
-            prg_ram,
+            prg_ram: wram,
             confirmed_prg_ram,
         })
     }

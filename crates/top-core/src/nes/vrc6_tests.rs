@@ -35,11 +35,11 @@ fn image(mapper: u8, prg_16k_units: u8, chr_8k_units: u8) -> Vec<u8> {
     rom[6] = mapper << 4;
     rom[7] = (mapper & 0xf0) | 8;
     rom[11] = if chr_8k_units == 0 { 7 } else { 0 };
-    for (bank, bytes) in (0u8..).zip(rom[HEADER..chr_start].chunks_exact_mut(PRG_8K)) {
-        bytes.fill(bank);
+    for (bank, bytes) in rom[HEADER..chr_start].chunks_exact_mut(PRG_8K).enumerate() {
+        bytes.fill(u8::try_from(bank).unwrap());
     }
-    for (bank, bytes) in (0u8..).zip(rom[chr_start..].chunks_exact_mut(CHR_1K)) {
-        bytes.fill(bank);
+    for (bank, bytes) in rom[chr_start..].chunks_exact_mut(CHR_1K).enumerate() {
+        bytes.fill(u8::try_from(bank).unwrap());
     }
     rom
 }
@@ -241,7 +241,8 @@ fn chr_pattern_modes_and_pair_low_bit_policy() {
 }
 
 // Every row of S-NES-EXP §1.2 table (R4=11, R5=14, R6=17 -> even 16/odd 17, R7=20 -> even 20/odd 21).
-const NAMETABLE_CASES: [(u8, [u8; 4], [u8; 4], Option<Mirroring>); 17] = [
+type NametableCase = (u8, [u8; 4], [u8; 4], Option<Mirroring>);
+const NAMETABLE_CASES: [NametableCase; 17] = [
     (
         0x20,
         [16, 17, 20, 21],
@@ -666,12 +667,12 @@ fn vrc6_expansion_routing_gates_mixed_pcm_and_irq_fires_on_both_variants() {
 
 fn assert_restored_audio_and_state(
     machine: &mut System<Nes>,
-    mut prefix: Pcm,
+    prefix: &mut Pcm,
     end: u64,
     expected_pcm: &Pcm,
     expected_hash: StateHash,
 ) {
-    run_audio(machine, end, &mut prefix);
+    run_audio(machine, end, prefix);
     assert_eq!(prefix.frames, expected_pcm.frames);
     assert_eq!(
         audio_digest(prefix.first, &prefix.frames),
@@ -716,7 +717,7 @@ fn split_and_restored_vrc6_runs_produce_equal_audio_and_machine_digests() {
         assert_eq!(from_file.machine.sys.cart.save_state(), saved_cart);
         assert_restored_audio_and_state(
             &mut from_file,
-            Pcm {
+            &mut Pcm {
                 first: prefix.first,
                 frames: prefix.frames.clone(),
             },
@@ -734,7 +735,7 @@ fn split_and_restored_vrc6_runs_produce_equal_audio_and_machine_digests() {
         assert_eq!(from_pos.machine.sys.cart.save_state(), saved_cart);
         assert_restored_audio_and_state(
             &mut from_pos,
-            Pcm {
+            &mut Pcm {
                 first: prefix.first,
                 frames: prefix.frames.clone(),
             },
@@ -749,7 +750,7 @@ fn split_and_restored_vrc6_runs_produce_equal_audio_and_machine_digests() {
         run_video(&mut source, edge + 80 * M2);
         source.load(&mut slot).unwrap();
         assert_eq!(source.machine.sys.cart.save_state(), saved_cart);
-        assert_restored_audio_and_state(&mut source, prefix, end, &whole_pcm, expected_hash);
+        assert_restored_audio_and_state(&mut source, &mut prefix, end, &whole_pcm, expected_hash);
     }
 }
 
@@ -761,23 +762,23 @@ impl Put for Bytes {
     }
 }
 
-fn invalid_vrc6_states(valid: NesCartState) -> [NesCartState; 8] {
+fn invalid_vrc6_states(valid: &NesCartState) -> [NesCartState; 8] {
     let mut wrong_board = NesCartState::cold_nrom();
     wrong_board.kind = 7;
-    let mut bad_ppu_mode = valid;
+    let mut bad_ppu_mode = *valid;
     bad_ppu_mode.vrc6.ppu_mode |= 0x40;
-    let mut bad_prescaler = valid;
+    let mut bad_prescaler = *valid;
     bad_prescaler.vrc6.irq_prescaler = 342;
-    let mut bad_scaling = valid;
+    let mut bad_scaling = *valid;
     bad_scaling.vrc6.audio_scaling = 8;
-    let mut zero_pulse_timer = valid;
+    let mut zero_pulse_timer = *valid;
     zero_pulse_timer.vrc6.pulses[0].timer = 0;
-    let mut disabled_pulse_phase = valid;
+    let mut disabled_pulse_phase = *valid;
     disabled_pulse_phase.vrc6.pulses[1].enabled = false;
     disabled_pulse_phase.vrc6.pulses[1].phase = 3;
-    let mut bad_saw_step = valid;
+    let mut bad_saw_step = *valid;
     bad_saw_step.vrc6.saw.step = 14;
-    let mut disabled_saw_acc = valid;
+    let mut disabled_saw_acc = *valid;
     disabled_saw_acc.vrc6.saw.enabled = false;
     disabled_saw_acc.vrc6.saw.step = 0;
     disabled_saw_acc.vrc6.saw.accumulator = 8;
@@ -821,7 +822,7 @@ fn invalid_vrc6_file_and_positional_snapshots_are_refused_atomically() {
     let (mut hash_scratch, mut cache) = target.hash_tools();
     let before = target.state_hash(&mut hash_scratch, &mut cache).unwrap();
 
-    for bad in invalid_vrc6_states(source.machine.sys.cart.save_state()) {
+    for bad in invalid_vrc6_states(&source.machine.sys.cart.save_state()) {
         let mut raw = Bytes(Vec::new());
         bad.put_file(&mut raw);
         portable[start..end].copy_from_slice(&raw.0);

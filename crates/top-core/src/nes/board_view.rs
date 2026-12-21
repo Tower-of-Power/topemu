@@ -764,14 +764,14 @@ pub(super) fn capture(machine: &NesMachine) -> NesBoardSnapshot {
     let chr_map = super::ppu_view::chr_bank_map(machine);
     let mirroring = machine.cart.mirroring();
     let prg_rom_bytes = machine.cart.prg_len();
-    let prg_ram_bytes = machine.cart.prg_ram_len();
+    let prg_ram_len = machine.cart.prg_ram_len();
     let chr_rom_bytes = machine.cart.chr_len();
-    let chr_ram_bytes = machine.cart.chr_ram_len();
+    let chr_ram_len = machine.cart.chr_ram_len();
     let battery = machine.cart.battery();
 
     let (kind, prg_windows, nametable_map, irq, registers) = match &machine.cart {
         NesBoard::Nrom(board) => {
-            let w6000 = if prg_ram_bytes != 0 {
+            let w6000 = if prg_ram_len != 0 {
                 ram_window(0x6000, 0, 0, true, false)
             } else {
                 open_window(0x6000, true)
@@ -827,9 +827,9 @@ pub(super) fn capture(machine: &NesMachine) -> NesBoardSnapshot {
         mapper: kind.mapper_number(),
         mirroring,
         prg_rom_bytes,
-        prg_ram_bytes,
+        prg_ram_bytes: prg_ram_len,
         chr_rom_bytes,
-        chr_ram_bytes,
+        chr_ram_bytes: chr_ram_len,
         battery,
         prg_windows,
         chr_map,

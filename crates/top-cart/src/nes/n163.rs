@@ -176,6 +176,7 @@ pub enum N163LoadError {
 
 /// Complete scalar and internal-RAM continuation for a Namco 163 board.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
+#[allow(clippy::struct_excessive_bools, reason = "Frozen NESC Pod wire layout")]
 pub struct N163State {
     #[id(1)]
     pub prg_banks: [u8; 3],
@@ -370,16 +371,16 @@ impl N163Board {
         trainer: Option<&[u8; 512]>,
     ) -> Result<Self, N163LoadError> {
         if !(4 * PRG_BANK_BYTES..=64 * PRG_BANK_BYTES).contains(&prg_rom.len())
-            || !prg_rom.len().is_multiple_of(PRG_BANK_BYTES)
+            || prg_rom.len() % (PRG_BANK_BYTES) != 0
         {
             return Err(N163LoadError::PrgRom);
         }
-        if chr_rom.len() > 256 * CHR_BANK_BYTES || !chr_rom.len().is_multiple_of(CHR_BANK_BYTES) {
+        if chr_rom.len() > 256 * CHR_BANK_BYTES || chr_rom.len() % (CHR_BANK_BYTES) != 0 {
             return Err(N163LoadError::ChrRom);
         }
         let valid_chr_ram = if chr_rom.is_empty() {
             (8 * CHR_BANK_BYTES..=256 * CHR_BANK_BYTES).contains(&config.chr_ram_len)
-                && config.chr_ram_len.is_multiple_of(CHR_BANK_BYTES)
+                && config.chr_ram_len % (CHR_BANK_BYTES) == 0
         } else {
             config.chr_ram_len == 0
         };
@@ -398,9 +399,9 @@ impl N163Board {
         } else {
             MemClass::Volatile
         };
-        let mut prg_ram = ram_block(1, prg_class, config.prg_ram_len);
+        let mut wram = ram_block(1, prg_class, config.prg_ram_len);
         if let Some(trainer) = trainer {
-            let Some(ram) = prg_ram.as_mut().filter(|ram| ram.len() >= trainer.len()) else {
+            let Some(ram) = wram.as_mut().filter(|ram| ram.len() >= trainer.len()) else {
                 return Err(N163LoadError::Trainer);
             };
             for (index, &byte) in trainer.iter().enumerate() {
@@ -408,7 +409,7 @@ impl N163Board {
                 debug_assert!(written);
             }
         }
-        let confirmed_prg_ram = prg_ram
+        let confirmed_prg_ram = wram
             .as_ref()
             .filter(|_| config.prg_battery)
             .map(|ram| Box::from(ram.bytes()));
@@ -420,7 +421,7 @@ impl N163Board {
             state,
             prg_rom,
             chr_rom,
-            prg_ram,
+            prg_ram: wram,
             chr_ram: ram_block(2, MemClass::Volatile, config.chr_ram_len),
             confirmed_prg_ram,
             confirmed_sound_ram,

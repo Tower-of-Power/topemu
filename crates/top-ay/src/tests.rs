@@ -548,11 +548,11 @@ fn snapshot_validation_and_atomic_rejection() {
     ay_bad_hold.env_holding = true;
     assert_eq!(ay_bad_hold.validate(), Err(StateError::InvalidScalar));
 
-    let mut ay_bad_dir = AySnapshot::cold(AyVariant::Ay38910);
-    ay_bad_dir.regs[13] = 0x08; // Non-alternating decay must have env_rising == false.
-    ay_bad_dir.env_holding = false;
-    ay_bad_dir.env_rising = true;
-    assert_eq!(ay_bad_dir.validate(), Err(StateError::InvalidScalar));
+    let mut ay_bad_env_dir = AySnapshot::cold(AyVariant::Ay38910);
+    ay_bad_env_dir.regs[13] = 0x08; // Non-alternating decay must have env_rising == false.
+    ay_bad_env_dir.env_holding = false;
+    ay_bad_env_dir.env_rising = true;
+    assert_eq!(ay_bad_env_dir.validate(), Err(StateError::InvalidScalar));
 
     let mut ay_bad_held_level = AySnapshot::cold(AyVariant::Ay38910);
     ay_bad_held_level.regs[13] = 0x0b; // Single decay then hold max (15), not 0.

@@ -2112,6 +2112,11 @@ def check_inspect_mux(root: Path, errors: list[str]) -> None:
                         "crates/top-session/src/debug/a2600.rs"
                     ):
                         continue  # The bounded Atari 2600 debugger observer (ADR-0013, ADR-0020).
+                    if observer == "NesSharedObserver" and rel in {
+                        Path("crates/top-session/src/nes/debug.rs"),
+                        Path("crates/top-session/src/debug/nes.rs"),
+                    }:
+                        continue  # The bounded NES debugger observer (ADR-0013, ADR-0029 §8).
                     if observer != "Mux":
                         errors.append(
                             f"{rel}:{lineno}: 'Inspect<{observer}>' outside "

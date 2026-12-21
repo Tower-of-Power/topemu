@@ -144,7 +144,7 @@ impl Vrc7AudioState {
             && lhs == rhs
             && step_matches
             && self.write_busy_clocks <= DATA_BUSY_CLOCKS
-            && self.write_busy_clocks.is_multiple_of(CLOCKS_PER_STEP)
+            && self.write_busy_clocks % CLOCKS_PER_STEP == 0
             && (-MAX_PARTIAL..=MAX_PARTIAL).contains(&self.partial_sum)
             && (-MAX_STEM..=MAX_STEM).contains(&self.held_stem)
             && muted_consistent
@@ -174,7 +174,7 @@ impl Vrc7AudioState {
         }
         let (p_step, q_step) = step_ratio(timing);
         let prev_exact = u128::from(self.resonator_step - 1) * u128::from(p_step);
-        let prev_due = (prev_exact + u128::from(q_step) - 1) / u128::from(q_step);
+        let prev_due = prev_exact.div_ceil(u128::from(q_step));
         if prev_due >= u128::from(cut) {
             return Err(StateError::InvalidScalar);
         }
@@ -220,8 +220,8 @@ impl Vrc7Audio {
         self.state
     }
 
-    pub(crate) fn load_state(&mut self, state: Vrc7AudioState) {
-        self.state = state;
+    pub(crate) fn load_state(&mut self, state: &Vrc7AudioState) {
+        self.state = *state;
         self.obs_step = u64::MAX;
         self.obs_partial = [0; 6];
         self.obs_held = [0; 6];
@@ -341,11 +341,11 @@ impl Vrc7Audio {
                         self.state.write_busy_clocks = ADDR_BUSY_CLOCKS;
                     }
                 }
-                VRC7_AUDIO_DATA_PORT => {
-                    if !self.state.sound_disable && self.state.write_busy_clocks == 0 {
-                        self.state.opll.write_data(value);
-                        self.state.write_busy_clocks = DATA_BUSY_CLOCKS;
-                    }
+                VRC7_AUDIO_DATA_PORT
+                    if !self.state.sound_disable && self.state.write_busy_clocks == 0 =>
+                {
+                    self.state.opll.write_data(value);
+                    self.state.write_busy_clocks = DATA_BUSY_CLOCKS;
                 }
                 _ => {}
             }

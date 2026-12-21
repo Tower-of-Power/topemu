@@ -266,7 +266,7 @@ fn layout(header: &[u8], prg_len: u32) -> (NesSymbolLayout, Option<PrgRam>) {
         let ram = if header[7] & 0x0c == 0x08 {
             match header[10] {
                 size if size & 0xf0 == 0 => Some(PrgRam::Work),
-                size if size & 0x0f == 0 => Some(PrgRam::Save),
+                size if size.trailing_zeros() >= 4 => Some(PrgRam::Save),
                 _ => None,
             }
         } else if flags & 2 == 0 {

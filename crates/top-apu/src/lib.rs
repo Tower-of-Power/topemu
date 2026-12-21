@@ -284,10 +284,10 @@
 //! 3. **Output gating polarity.** The noise channel outputs `0` whenever
 //!    **bit `0` of the LFSR is `1`** or `length_counter == 0`; otherwise it
 //!    outputs the current envelope volume (`0..=15`) (`single-source (Mesen2)`
-//!    + NESdev \[1] `NoiseChannel.h:27-30,47-51`, \[3]). *Divergence:* ares
-//!    inverts the LFSR polarity and outputs volume when `(lfsr & 1) == 1`
-//!    \[2] (`noise.cpp:4`). Contract follows hardware / Mesen2 (bit `0` = `1`
-//!    mutes).
+//!    + `NESdev` \[1] `NoiseChannel.h:27-30,47-51`, \[3]). *Divergence:* ares
+//!      inverts the LFSR polarity and outputs volume when `(lfsr & 1) == 1`
+//!      \[2] (`noise.cpp:4`). Contract follows hardware / Mesen2 (bit `0` = `1`
+//!      mutes).
 //! 4. **Noise period tables (NTSC / Dendy vs PAL).** Hardware clocks the noise
 //!    period timer every APU cycle (2 CPU cycles); all table entries are exact
 //!    multiples of 2 CPU cycles (`consensus` \[1] `NoiseChannel.h:14-15`,
@@ -324,7 +324,7 @@
 //!    if `loop == 1` is written to `$4010` \[2] (`apu.cpp:229`), whereas
 //!    hardware and Mesen2 clear DMC IRQ on `$4010` **only** when bit `7`
 //!    (`irq_enable`) is `0` \[1] (`DeltaModulationChannel.cpp:193-195`, \[3]).
-//!    Contract follows Mesen2 (`single-source (Mesen2)` + NESdev). At power-on
+//!    Contract follows Mesen2 (`single-source (Mesen2)` + `NESdev`). At power-on
 //!    and reset, the DMC timer loads period index `0` (`428` NTSC / `398` PAL
 //!    CPU cycles) and starts counting down from that full period so it does
 //!    not tick on cycle 0 (`consensus` \[1] `DeltaModulationChannel.cpp:43-46`,
@@ -388,7 +388,7 @@
 //!      `bytes_remaining = sample_length`, and arms `transfer_start_delay`:
 //!      **3 CPU cycles** after a **GET** write or **2** after a **PUT** write,
 //!      so the next-read halt attempt is at **+4 GET / +3 PUT** (S-NES-SYS §3)
-//!      (`single-source (Mesen2)` + AccuracyCoin \[1]
+//!      (`single-source (Mesen2)` + `AccuracyCoin` \[1]
 //!      `DeltaModulationChannel.cpp:253-264`, \[4]). (ares computes the 2/3
 //!      delay from `periodCounter & 1` rather than APU GET/PUT phase \[2]
 //!      `dmc.cpp:6-7`.) When `transfer_start_delay` decrements to `0`, if
@@ -396,7 +396,7 @@
 //!      `DmcDmaRequest::Start` to `S-NES-SYS`. While `transfer_start_delay > 0`,
 //!      if the output unit happens to empty `read_buffer`, it does **not**
 //!      issue an early reload start; the pending load DMA serves the fetch
-//!      (\[1] `DeltaModulationChannel.cpp:144-149`, AccuracyCoin \[4]).
+//!      (\[1] `DeltaModulationChannel.cpp:144-149`, `AccuracyCoin` \[4]).
 //!    - **Reload DMA (buffer emptied during playback at `bits_remaining == 0`):**
 //!      If `bytes_remaining > 0` and `transfer_start_delay == 0`, `top-apu`
 //!      signals `DmcDmaRequest::Start` immediately on that APU tick
@@ -416,7 +416,7 @@
 //!      immediately; if no disable delay is already running, it arms
 //!      `disable_delay` = **2 CPU cycles** on a **GET** (even) cycle or
 //!      **3 CPU cycles** on a **PUT** (odd) cycle (`single-source (Mesen2)` +
-//!      NESdev \[1] `DeltaModulationChannel.cpp:240-252,268-275`, \[3]). When
+//!      `NESdev` \[1] `DeltaModulationChannel.cpp:240-252,268-275`, \[3]). When
 //!      `disable_delay` reaches `0`, `bytes_remaining` is cleared to `0` and
 //!      `top-apu` signals `DmcDmaRequest::Abort` to `S-NES-SYS`:
 //!      - If the DMA has not yet begun its halt cycle (e.g., held off by CPU
@@ -429,7 +429,7 @@
 //!    - **1-byte sample implicit abort & RP2A03G/H duplication glitch:** When
 //!      `sample_length == 1` and `loop == 0`, and a DMA completes near the
 //!      output unit's `bits_remaining` wrap (`single-source (Mesen2)` +
-//!      AccuracyCoin \[1] `DeltaModulationChannel.cpp:90-110`, \[3], [U-1132]):
+//!      `AccuracyCoin` \[1] `DeltaModulationChannel.cpp:90-110`, \[3], [U-1132]):
 //!      1. *Same-cycle wrap (`bits_remaining == 8 && timer == period`):* on
 //!         late `RP2A03G` (~1990+) and all `RP2A03H` silicon (profile flag
 //!         `dmc_sample_duplication_glitch`), the output unit immediately grabs
@@ -533,7 +533,7 @@
 //!    Cumulative CPU cycles (and APU cycles) elapsed after sequence reset
 //!    takes effect (`consensus` for NTSC/Dendy and PAL 4-step \[1]
 //!    `ApuFrameCounter.h:18-23`, `NesApu.cpp:271-279`, \[2]
-//!    `apu.hpp:204-211`, \[3]; `single-source (Mesen2)` + NESdev for PAL
+//!    `apu.hpp:204-211`, \[3]; `single-source (Mesen2)` + `NESdev` for PAL
 //!    5-step, [U-1134]):
 //!
 //!    ```text
@@ -564,7 +564,7 @@
 //!    - *Divergence (PAL 5-step):* ares's PAL 5-step deltas
 //!      `{8313, 8314, 8312, 8320, 8312, 1}` \[2] (`apu.hpp:208-211`) place
 //!      step 3 at `33,259`, step 4 at `41,571`, and wrap at `41,572` (+6 CPU
-//!      cycles). Contract follows Mesen2 and NESdev (`41,565` / `41,566`,
+//!      cycles). Contract follows Mesen2 and `NESdev` (`41,565` / `41,566`,
 //!      [U-1134]).
 //! 2. **`$4017` write delay (3-or-4 CPU cycle jitter) and immediate 5-step clock.**
 //!    - Writing `$4017` schedules the mode update (`bit 7`) and sequencer
@@ -600,14 +600,14 @@
 //!        `29,829` NTSC) without asserting CPU `/IRQ`, and clears it back to
 //!        `0` on step 5 (`29,830` NTSC) (`consensus` \[1]
 //!        `ApuFrameCounter.h:100-108`, \[2] `framecounter.cpp:36-57`,
-//!        AccuracyCoin \[4]).
+//!        `AccuracyCoin` \[4]).
 //! 4. **`$4015` read-clear vs simultaneous set race.** Reading `$4015` returns
 //!    the current Frame IRQ flag in bit `6`, **immediately** releases the CPU
 //!    `/IRQ` line (`S-NES-SYS`), and schedules the `$4015` bit-6 status latch
 //!    to clear at the start of the **next APU cycle** (`+1` CPU cycle if the
 //!    read landed on an even/GET cycle, `+2` CPU cycles if on an odd/PUT
 //!    cycle; `consensus` \[1] `NesApu.cpp:95-100`, `ApuFrameCounter.h:207-220`,
-//!    \[2] `apu.cpp:100`, `framecounter.cpp:6-11`, AccuracyCoin \[4]):
+//!    \[2] `apu.cpp:100`, `framecounter.cpp:6-11`, `AccuracyCoin` \[4]):
 //!    - **Read on cycle `29,828` (step 3):** returns bit `6` = `1`, releases
 //!      `/IRQ`, and schedules latch clear — **but** cycle `29,829` (step 4)
 //!      immediately re-sets bit `6` and re-asserts `/IRQ` (so reading on
@@ -850,7 +850,7 @@
 //! Built-in expectations are `single-source (test author)` until backed by a
 //! published hardware log; ROM bytes are never committed.
 //!
-//! - **AccuracyCoin** (`100thCoin/AccuracyCoin @ 1de8bbcc`):
+//! - **`AccuracyCoin`** (`100thCoin/AccuracyCoin @ 1de8bbcc`):
 //!   `a4af6a36a575df33e0c7e5f8e96c271b90b1e495bdf5368013748a779c08a4d8`
 //!   (`testroms/nes/AccuracyCoin/AccuracyCoin.nes`) — covers APU length
 //!   counters, `$4015` read-clear next-APU-cycle timing, inhibited frame-IRQ
@@ -943,7 +943,7 @@
 //! Stage 1 clean-room research for `S-NES-APU` (issue `#504`, epic `#353`
 //! M-NES) was performed by `gemini-4-neon` on 2026-12-20. The researcher
 //! inspected Mesen2 (`b9fa69ddc6d0a331fb103fdb5eef6904305703c2`), ares
-//! (`f14ca4059b788e1f8e57ccafa98d70b0bdfcb558`), and public NESdev / Visual
+//! (`f14ca4059b788e1f8e57ccafa98d70b0bdfcb558`), and public `NESdev` / Visual
 //! 2A03 documentation, with **zero original vendor source exposure**. Under
 //! `docs/process/CLEAN-ROOM.md`, the Stage 1 researcher (`gemini-4-neon`) must
 //! not implement `top-apu`; a separate Stage 2 agent implements `top-apu`

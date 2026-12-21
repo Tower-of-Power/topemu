@@ -39,8 +39,8 @@ fn image(
     rom[..4].copy_from_slice(b"NES\x1a");
     rom[4] = u8::try_from(prg_banks_8k / 2).unwrap();
     rom[5] = u8::try_from(chr_banks_1k / 8).unwrap();
-    rom[6] = ((19 & 0x0f) << 4) | (u8::from(battery) << 1);
-    rom[7] = (19 & 0xf0) | 0x08;
+    rom[6] = ((0x13 & 0x0f) << 4) | (u8::from(battery) << 1);
+    rom[7] = (0x13 & 0xf0) | 0x08;
     rom[8] = submapper << 4;
     rom[10] = prg_mem_byte;
     rom[11] = if chr_banks_1k == 0 { 7 } else { 0 };

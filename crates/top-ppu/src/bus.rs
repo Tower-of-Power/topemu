@@ -175,11 +175,21 @@ pub trait PpuBus {
     /// Read one byte from primary OAM (`0..=255`).
     fn read_oam(&self, index: u8) -> u8;
 
+    /// Read one byte from primary OAM during a mutable bus step (e.g. debugger capture).
+    fn read_oam_mut(&mut self, index: u8) -> u8 {
+        self.read_oam(index)
+    }
+
     /// Write one byte to primary OAM (`0..=255`).
     fn write_oam(&mut self, index: u8, value: u8);
 
     /// Read one 6-bit entry from internal palette RAM (`index` in `0..32`, aliases resolved).
     fn read_palette(&self, index: usize) -> u8;
+
+    /// Read one 6-bit palette entry during a mutable bus step (e.g. debugger capture).
+    fn read_palette_mut(&mut self, index: usize) -> u8 {
+        self.read_palette(index)
+    }
 
     /// Write one 6-bit entry to internal palette RAM (`index` in `0..32`, aliases resolved).
     fn write_palette(&mut self, index: usize, value: u8);

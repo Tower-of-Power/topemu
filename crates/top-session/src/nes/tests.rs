@@ -575,8 +575,8 @@ fn famicom_3d_maps_each_eye_to_anaglyph_channels_and_side_by_side_rows() {
             .zip(left.chunks_exact(4))
             .zip(right.chunks_exact(4))
         {
-            let l = u32::from_ne_bytes(l.try_into().unwrap());
-            let r = u32::from_ne_bytes(r.try_into().unwrap());
+            let l = u32::from_le_bytes(l.try_into().unwrap());
+            let r = u32::from_le_bytes(r.try_into().unwrap());
             assert_eq!(
                 target,
                 ((l & 0x00ff_0000) | (r & 0x0000_ffff)).to_ne_bytes()

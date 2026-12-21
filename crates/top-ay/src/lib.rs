@@ -134,10 +134,10 @@
 //!
 //! - \[1] General Instrument, *AY-3-8910/8912 Programmable Sound Generator Data Manual*, register, envelope and pin sections. <https://www.manuallib.com/download/2023-10-31/AY-3-8910%208912%20PROGRAMMABLE%20SOUND%20GENERATOR%20DATA%20MANUAL.pdf>
 //! - \[2] Yamaha, *YM2149 Software-Controlled Sound Generator*, pin description and tone/noise/envelope register tables. <https://dtech.lv/files_ym/ym2149.pdf>
-//! - \[3] NESdev, *Sunsoft 5B audio* and *Sunsoft FME-7*, including hardware experiment links. <https://www.nesdev.org/wiki/Sunsoft_5B_audio> and <https://www.nesdev.org/wiki/Sunsoft_FME-7>
-//! - \[4] SourMesen, Mesen2 at `b9fa69ddc6d0a331fb103fdb5eef6904305703c2`, `Core/NES/Mappers/Audio/Sunsoft5bAudio.h:19-74` and `Core/NES/Mappers/Audio/Sunsoft5bAudio.h:87-132`. <https://github.com/SourMesen/Mesen2/tree/b9fa69ddc6d0a331fb103fdb5eef6904305703c2>
+//! - \[3] `NESdev`, *Sunsoft 5B audio* and *Sunsoft FME-7*, including hardware experiment links. <https://www.nesdev.org/wiki/Sunsoft_5B_audio> and <https://www.nesdev.org/wiki/Sunsoft_FME-7>
+//! - \[4] `SourMesen`, Mesen2 at `b9fa69ddc6d0a331fb103fdb5eef6904305703c2`, `Core/NES/Mappers/Audio/Sunsoft5bAudio.h:19-74` and `Core/NES/Mappers/Audio/Sunsoft5bAudio.h:87-132`. <https://github.com/SourMesen/Mesen2/tree/b9fa69ddc6d0a331fb103fdb5eef6904305703c2>
 //! - \[5] ares contributors, ares at `f14ca4059b788e1f8e57ccafa98d70b0bdfcb558`, `ares/fc/cartridge/board/sunsoft-5b.cpp:35-49`, `ares/fc/cartridge/board/sunsoft-5b.cpp:111-117` and `ares/fc/cartridge/board/sunsoft-5b.cpp:147-165`. <https://github.com/ares-emulator/ares/tree/f14ca4059b788e1f8e57ccafa98d70b0bdfcb558>
-//! - \[6] TopEmu, ADR-0029 `docs/adr/0029-nes-family.md:303-304`, `docs/adr/0029-nes-family.md:321-329`, `docs/adr/0029-nes-family.md:347-350` and [AGENTS.md](../../../AGENTS.md).
+//! - \[6] `TopEmu`, ADR-0029 `docs/adr/0029-nes-family.md:303-304`, `docs/adr/0029-nes-family.md:321-329`, `docs/adr/0029-nes-family.md:347-350` and [AGENTS.md](../../../AGENTS.md).
 //!
 //! # Provenance
 //!

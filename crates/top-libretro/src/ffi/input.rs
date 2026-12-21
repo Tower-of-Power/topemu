@@ -190,6 +190,7 @@ const fn nes_descriptors() -> [abi::InputDescriptor; 18] {
     let mut button = 0;
     while button < NES_BUTTONS.len() {
         let (id, label) = NES_BUTTONS[button];
+        // Port 1 carries the RF Famicom microphone as button 9; port 0 has 8 buttons only.
         if button < NES_BUTTONS.len() - 1 {
             table[button] = pad_descriptor(0, id, label);
         }
