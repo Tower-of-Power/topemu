@@ -56,6 +56,8 @@ U-1700..U-1759 are reserved for M-PCFX (NEC PC-FX, epic #856, 2026-12-21): V810 
 
 U-1800..U-1859 are reserved for M-A78 (Atari 7800, epic #535): SALLY U-1800..U-1803, MARIA U-1804..U-1819, bus and BIOS U-1820..U-1827, cartridges U-1828..U-1835, POKEY U-1836..U-1841, controllers U-1842..U-1847, XM and HSC U-1848..U-1853, YM2151 U-1854..U-1859.
 
+U-1848 through U-1853 were filed from the [HSC and XM specification](../../crates/top-core/src/a7800/expansion.rs) (issue #594) on 2026-12-21.
+
 U-1900..U-1959 are reserved for M-A52 (Atari 5200, epic #438): SALLY U-1900..U-1904, ANTIC U-1905..U-1924, GTIA U-1925..U-1934, POKEY U-1935..U-1944, board, cartridges, controllers and BIOS API U-1945..U-1959.
 
 U-2600..U-2679 are reserved for M-GBA (Game Boy Advance, epic #458, 2026-12-21): CPU U-2600..2609, bus, DMA and timers U-2610..2624, PPU U-2625..2644, sound U-2645..2654, cartridge and e-Reader U-2655..2669, system, BIOS and SIO U-2670..2679.
@@ -858,6 +860,12 @@ U-2800..U-2879 are reserved for M-JAG (Atari Jaguar / Jaguar CD, epic #523, 2026
 | [U-1749](U-1749-soundbox-adpcm-dac.md) | pcfx | ADPCM DAC quantization | How many retained predictor bits reach the converter, and where does the analog transfer saturate? | low — Low-level sample steps can reveal a different resolution and bias from an otherwise identical decoder. |
 | [U-1750](U-1750-soundbox-line-volume-and-mix.md) | pcfx | CD-DA line gain and mixer headroom | What are the measured gain, slew, mute and headroom of the line input and the complete analog mix? | medium — The relative level of disc music and generated sounds is audible. Large simultaneous signals expose clipping and fade differences. |
 | [U-1751](U-1751-soundbox-psg-profile.md) | pcfx | HuC6230 PSG revision and noise/LFO edges | Which A-profile PSG quirks carry over to HuC6230, including noise setting 31, LFO hold and zero periods? | medium — DDA bias, noise percussion and frequency modulation depend on these revision choices. |
+| [U-1848](U-1848-a78-xm-revision-and-clocks.md) | a7800 | XM registers and clocks | Which register map and sound clocks does a real XM have? | high — read the XM schematic or CPLD equations from the maker. |
+| [U-1849](U-1849-a78-hsc-bankset-conflict.md) | a7800 | HSC and XM at $3000 | Who drives `$3000` when a 52 KiB BankSet cart is behind a HSC or XM? | low — read the expansion's address decode, or boot a 52 KiB BankSet test ROM through a real HSC and XM. |
+| [U-1850](U-1850-a78-xm-undocumented-bits.md) | a7800 | XM control registers | What do the XM control bits that no reference models do? | low — obtain the maker's register document. |
+| [U-1851](U-1851-a78-xm-write-protect-and-pal-hsc.md) | a7800 | XM write protect, HSC region | How far does XM write protect reach, and does the HSC work on PAL? | low — write cart and XM RAM with the bit set on hardware. |
+| [U-1852](U-1852-a78-xm-ram-power-on.md) | a7800 | XM 128 KiB RAM | What does XM RAM hold at power-on, and is any of it retained? | low — inspect the board for a backup cell. |
+| [U-1853](U-1853-a78-xm-audio-and-irq.md) | a7800 | XM audio and IRQ | How loud are the XM chips, and is any interrupt connected? | medium — record a level test ROM on hardware. |
 | [U-2000](U-2000-sm83-stop-modes.md) | gb | Game Boy STOP | What does STOP do when IME is 1 and a joypad interrupt arrives during wake-up, how long after the second-byte read does the clock stop, and what do the PPU, APU, HDMA... | medium — Homebrew that uses STOP for a low-power wait and the unused-input corner cases of the CGB speed switch... |
 | [U-2001](U-2001-sm83-cgb-speed-switch.md) | gb | CGB speed switch | How long does the CPU pause after STOP with KEY1 armed, in which cycle does the speed bit flip, what are the PPU and APU alignment modes after the switch (including... | medium — Every CGB game that changes speed pauses; titles that switch with the LCD on or time the pause with DIV or... |
 | [U-2002](U-2002-sm83-illegal-opcode-lockup.md) | gb | Illegal opcodes | What do the address, data and control pins do while the SM83 is locked after an illegal opcode, do IF bits and interrupts keep changing, and is there anything other... | low — Only crash behaviour of broken ROMs and test ROMs that deliberately execute an illegal opcode depend on it |
