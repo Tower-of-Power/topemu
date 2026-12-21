@@ -1,2 +1,4 @@
 # SPDX-License-Identifier: MPL-2.0
 # selector<TAB>reason
+v1/ef.json	SLEEP: top-spc700 models 3-cycle entry to Halt::Sleep dormancy (step_cycle returns None while S-DSP keeps running); jsmoo-generated SST vectors emit 2 extra repeating (read(PC), wait) pairs after entry (U-1553).
+v1/ff.json	STOP: top-spc700 models 3-cycle entry to Halt::Stop dormancy (step_cycle returns None while S-DSP keeps running); jsmoo-generated SST vectors emit 2 extra repeating (read(PC), wait) pairs after entry (U-1553).

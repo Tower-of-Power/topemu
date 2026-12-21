@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Catapult XBAND for SNES — FredIIH / FRED5S ASIC and Rockwell RC2324DPL / RC2424DPL data pump.
+//! Catapult XBAND for SNES — `FredIIH` / FRED5S ASIC and Rockwell RC2324DPL / RC2424DPL data pump.
 //!
 //! # Used in
 //!
 //! NTSC-U Super NES and NTSC-J Super Famicom. The USA Cyclone Rev 9
-//! (123-0002-16) board survey identifies FredIIH and RC2324DPL. The USA
+//! (123-0002-16) board survey identifies `FredIIH` and RC2324DPL. The USA
 //! 123-0002-17 survey identifies RC2424DPL. The Japanese Tornado
 //! (123-0003-04) survey identifies FRED5S and RC2424DPL
 //! (single-source, nocash \[1]). Board and firmware are separate profile facts.
@@ -101,7 +101,7 @@
 //!    qualification, save forwarding and image identity in the MD adapter.
 //!    The comparator, exception, serial bridge and DMA range machinery in the
 //!    MD header describe future behavior and are outside extraction parity
-//!    (TopEmu contract \[5]). Keep the MD three states (initial, explicit
+//!    (`TopEmu` contract \[5]). Keep the MD three states (initial, explicit
 //!    game-selected and XBAND-selected), D2-controlled 512 KiB ROM/64 KiB
 //!    SRAM exchange, reset-only game header at `$000100–$0001FF`, low-lane
 //!    selector write at `$3BFE03`, and the selected game's access including
@@ -146,7 +146,7 @@
 //!    own NEC DSP-1 family hardware and its own 2 KiB battery SRAM. USA
 //!    SHVC-1K1B-01 has DSP-1. The MAME catalogue identifies both DSP-1 and
 //!    DSP-1B Japanese boards (consensus for the original DSP-1 board
-//!    \[1]\[9]\[11]). On the USA DSP-1 HiROM example, banks `$00–$1F` and
+//!    \[1]\[9]\[11]). On the USA DSP-1 `HiROM` example, banks `$00–$1F` and
 //!    `$80–$9F` expose data at `$6000–$6FFF` and status at `$7000–$7FFF`
 //!    (consensus, nocash and Mesen2's standalone map \[1]\[8]). When the
 //!    game owns a cycle, route both reads and writes to that child device
@@ -206,8 +206,8 @@
 //!    fingerprints pair the stored little-endian 16-bit header checksum
 //!    with a CRC-16/CCITT of the 44 header bytes at CPU offsets
 //!    `$FFB0–$FFDB` in the mapped header bank. For ordinary headerless
-//!    image layouts these are file offsets `$7FB0–$7FDB` (LoROM) or
-//!    `$FFB0–$FFDB` (HiROM), with the stored checksum at `$7FDE–$7FDF`
+//!    image layouts these are file offsets `$7FB0–$7FDB` (`LoROM`) or
+//!    `$FFB0–$FFDB` (`HiROM`), with the stored checksum at `$7FDE–$7FDF`
 //!    or `$FFDE–$FFDF`. The two fields distinguish revisions even when
 //!    names or stored checksums repeat. There is no full-ROM recomputation
 //!    in the reported fingerprint. The reported USA patch lookup at
@@ -244,7 +244,7 @@
 //!     \[1]\[7]). The patent specifies battery-backed SRAM and allows flash
 //!     as a design option (official \[3]). Flash programming and which
 //!     SRAM devices are battery-retained on each retail board are U-3069.
-//!     The TopEmu contract is one XBAND save namespace keyed by resolved
+//!     The `TopEmu` contract is one XBAND save namespace keyed by resolved
 //!     XBAND firmware digest and board/save profile and a separate child
 //!     save under the game's ordinary resolved battery-save key (D8 \[12]).
 //!     Swapping games leaves the same XBAND store available. Removing XBAND
@@ -253,12 +253,12 @@
 //!     only the store whose write completed. File savestates bind both
 //!     media/board identities, required DSP firmware, and the offline policy
 //!     and restore transient banking, patch and input state at guest time
-//!     (TopEmu contract \[5]\[12]).
+//!     (`TopEmu` contract \[5]\[12]).
 //! 11. **Reference coverage.** Static review of pinned Mesen2, ares and
 //!     bsnes v115 found ordinary cartridge, DSP and controller facilities
 //!     but no SNES XBAND stack or keyboard device in their loaders and
 //!     controller selection. MAME mame0289 catalogs the USA BIOS as
-//!     HiROM with 64 KiB NVRAM, catalogs the Japan BIOS as HiROM, and
+//!     `HiROM` with 64 KiB NVRAM, catalogs the Japan BIOS as `HiROM`, and
 //!     supplies standalone DSP cartridge support. Neither catalogue entry
 //!     models the stacked hardware. Thus there
 //!     is no emulator consensus about the XBAND decode or keyboard protocol
@@ -319,7 +319,7 @@
 //! \[7] Martin Korth and skaman, [NESdev, “X-Band Game Titles – Need Help on Checksums”](https://forums.nesdev.org/viewtopic.php?t=11458),
 //! July 2014, header checksum experiment and USA patch-lookup analysis.
 //!
-//! \[8] SourMesen, [Mesen2 at `20ba206cef5ba207c21203176d02cb9f43dda9fb`](https://github.com/SourMesen/Mesen2/tree/20ba206cef5ba207c21203176d02cb9f43dda9fb),
+//! \[8] `SourMesen`, [Mesen2 at `20ba206cef5ba207c21203176d02cb9f43dda9fb`](https://github.com/SourMesen/Mesen2/tree/20ba206cef5ba207c21203176d02cb9f43dda9fb),
 //! `Core/SNES/BaseCartridge.cpp:40–100,500–589`,
 //! `Core/SNES/SnesControlManager.cpp:39–84`,
 //! `Core/SNES/Coprocessors/DSP/NecDsp.cpp:39–55,95–116`.
@@ -333,7 +333,7 @@
 //! `bsnes/sfc/cartridge/cartridge.cpp:51–90`, `bsnes/sfc/cartridge/load.cpp:16–59,500–520`,
 //! `bsnes/sfc/controller/controller.cpp:19–48`.
 //!
-//! \[11] MAMEdev, [MAME mame0289 at `f34f02505e32c1993c6a782b6814232cbfc74e36`](https://github.com/mamedev/mame/tree/f34f02505e32c1993c6a782b6814232cbfc74e36),
+//! \[11] `MAMEdev`, [MAME mame0289 at `f34f02505e32c1993c6a782b6814232cbfc74e36`](https://github.com/mamedev/mame/tree/f34f02505e32c1993c6a782b6814232cbfc74e36),
 //! `hash/snes.xml:28035–28125,67841–67867`,
 //! `src/devices/bus/snes/snes_slot.cpp:303–346,1040–1069`,
 //! `src/devices/bus/snes_ctrl/ctrl.cpp` and controller device directory.
@@ -390,7 +390,7 @@
 //!   activity follows the qualified exception path and the transition
 //!   restores game reads. Confirm the game image digest is unchanged and
 //!   each completed cycle drives a single selected response.
-//! - **Coprocessor pass-through (#947).** Use a synthetic HiROM child using
+//! - **Coprocessor pass-through (#947).** Use a synthetic `HiROM` child using
 //!   the Super Mario Kart DSP board decode. Drive DSP data/status at the
 //!   expected bank mirrors with an independently authored diagnostic
 //!   program and verified external DSP firmware. Compare ordered status
@@ -1407,6 +1407,7 @@ const fn set_hi16(word: u16, hi: u8) -> u16 {
 ///
 /// # Errors
 /// Returns [`XbandFirmwareError`] if missing, mismatched, or unrecognized.
+#[allow(clippy::result_large_err)]
 pub fn admit_stock_firmware(
     input: XbandFirmwareInput<'_>,
 ) -> Result<VerifiedXbandFirmware, XbandFirmwareError> {
@@ -1421,6 +1422,7 @@ pub fn admit_stock_firmware(
 /// # Errors
 /// Returns [`XbandFirmwareError`] on missing, wrong-role, wrong-length, or
 /// digest-mismatched inputs.
+#[allow(clippy::result_large_err)]
 pub fn admit_firmware(
     expected: &XbandFirmwareSpec,
     stock: bool,
@@ -1449,7 +1451,7 @@ pub fn digest_firmware(
 }
 
 /// Build a synthetic project-authored SNES XBAND ROM for unit/integration
-/// fixtures with `code` placed at `$00:8000` (and HiROM bank tags at offset
+/// fixtures with `code` placed at `$00:8000` (and `HiROM` bank tags at offset
 /// `$0000` of every 64 KiB bank) and `reset_vector` at `$00:FFFC..=$00:FFFD`.
 #[must_use]
 pub fn synthetic_xband_rom(

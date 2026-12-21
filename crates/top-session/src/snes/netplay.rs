@@ -230,7 +230,7 @@ impl SnesNetplayInput {
             }
             SnesPort2Input::Mouse(input) => encode_mouse(input, &mut out),
             SnesPort2Input::SuperScope(input) | SnesPort2Input::Justifier(input) => {
-                encode_gun(input, &mut out)
+                encode_gun(input, &mut out);
             }
             SnesPort2Input::DualJustifier(guns) => {
                 for input in guns {

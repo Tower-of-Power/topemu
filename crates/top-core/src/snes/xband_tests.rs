@@ -116,6 +116,7 @@ fn synthetic_dsp1_firmware(word: u16) -> (Vec<u8>, Vec<u8>, NecFirmwarePair) {
     (prog, data, pair)
 }
 
+#[allow(clippy::result_large_err)]
 fn boot_synth_xband(
     profile: XbandFirmwareProfile,
     xband_rom: &[u8],
@@ -675,6 +676,7 @@ fn xband_port2_keyboard_id_only_multibyte_port1_and_mid_packet_restore() {
 
 #[test]
 #[allow(clippy::too_many_lines)] // Exercises dual-cart SRAM separation and all four File identity rejection vectors.
+#[allow(clippy::similar_names)]
 fn xband_independent_sram_and_dual_cart_file_identity_rejection() {
     let xband_a =
         snes_xband_synthetic_rom(XbandFirmwareProfile::UsaV101, &[0x78, 0xdb], 0x8000, 0x10);

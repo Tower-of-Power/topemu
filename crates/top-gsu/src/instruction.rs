@@ -107,7 +107,7 @@ impl GsuScalars {
             0x4e => self.load_color(src.to_le_bytes()[0]),
             0x4f => jumped = self.result(!src),
             0x50..=0x6f => {
-                jumped = self.add_sub(src, if alt3 && self.opcode >= 0x60 { rn } else { rhs })
+                jumped = self.add_sub(src, if alt3 && self.opcode >= 0x60 { rn } else { rhs });
             }
             0x70 => {
                 let val = (self.r[7] & 0xff00) | (self.r[8] >> 8);

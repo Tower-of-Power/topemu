@@ -825,12 +825,12 @@ fn describe_tilemap_cell(view: &SnesPpuView, bg: usize, tx: usize, ty: usize) ->
         let tile = view.vram_word(addr).to_le_bytes()[0];
         return format!("Mode 7 ({tx}, {ty}) · Map word ${addr:04X} · Tile ${tile:02X} ({tile})");
     }
-    let tx16 = u16::try_from(tx).unwrap_or(0);
-    let ty16 = u16::try_from(ty).unwrap_or(0);
-    let sx = tx16 >> 5;
-    let sy = ty16 >> 5;
+    let tile_x = u16::try_from(tx).unwrap_or(0);
+    let tile_y = u16::try_from(ty).unwrap_or(0);
+    let sx = tile_x >> 5;
+    let sy = tile_y >> 5;
     let screen_offset = (sx + if layer.wide { sy * 2 } else { sy }) * 0x0400;
-    let entry_offset = ((ty16 & 31) << 5) | (tx16 & 31);
+    let entry_offset = ((tile_y & 31) << 5) | (tile_x & 31);
     let addr = layer
         .map_base_word
         .wrapping_add(screen_offset)

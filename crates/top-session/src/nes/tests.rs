@@ -790,7 +790,6 @@ fn desktop_core_session_defaults_to_8_line_crop_and_live_presentation() {
         &mut outputs,
     );
     assert_eq!(outcome, top_host_api::RunOutcome::FrameDone);
-    assert!(!audio.0.is_empty());
     match outputs.video {
         VideoOut::Software(frame) => {
             assert_eq!((frame.width, frame.height), (256, 224));
@@ -798,6 +797,7 @@ fn desktop_core_session_defaults_to_8_line_crop_and_live_presentation() {
         }
         _ => panic!("expected software video output"),
     }
+    assert!(!audio.0.is_empty());
 
     // Live overscan crop toggle (no restart): full 256x240 and 8 px all sides 240x224.
     push_opt(&mut session, super::NES_OVERSCAN_CROP_KEY, "off").unwrap();

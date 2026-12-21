@@ -486,7 +486,7 @@ pub(crate) fn stage(
         power: PowerOnPolicy::Zeroed,
         instance: NonZeroU64::MIN,
         ipl: match settings.stock_ipl.as_ref() {
-            Some(rom) => IplRequest::StockIpl(rom),
+            Some(rom) => IplRequest::StockIpl(Some(rom)),
             None => IplRequest::OpenIpl,
         },
         mode: BootMode::Play,
@@ -620,7 +620,7 @@ impl SnesStart {
                 power: PowerOnPolicy::Zeroed,
                 instance: NonZeroU64::MIN,
                 ipl: match settings.stock_ipl.as_ref() {
-                    Some(rom) => IplRequest::StockIpl(rom),
+                    Some(rom) => IplRequest::StockIpl(Some(rom)),
                     None => IplRequest::OpenIpl,
                 },
                 mode: BootMode::Play,
@@ -692,7 +692,7 @@ impl SnesStart {
             self.rtc_path.clone(),
             options,
             move |save, rtc| {
-                if let Some(save) = save.as_deref()
+                if let Some(save) = save
                     && save.len() != resolved.board.sram.bytes()
                 {
                     return Err(io::Error::other(
@@ -704,12 +704,12 @@ impl SnesStart {
                     power: PowerOnPolicy::Zeroed,
                     instance: NonZeroU64::MIN,
                     ipl: match stock_ipl.as_ref() {
-                        Some(rom) => IplRequest::StockIpl(rom),
+                        Some(rom) => IplRequest::StockIpl(Some(rom)),
                         None => IplRequest::OpenIpl,
                     },
                     mode: BootMode::Play,
                     peripherals,
-                    initial_sram: save.as_deref(),
+                    initial_sram: save,
                     machine_altering_options: Vec::new(),
                 };
                 let rtc_policy = match cartridge_rtc(resolved.board.mapper) {
@@ -776,7 +776,7 @@ impl SnesStart {
                         power: PowerOnPolicy::Zeroed,
                         instance: NonZeroU64::MIN,
                         ipl: match stock_ipl.as_ref() {
-                            Some(rom) => IplRequest::StockIpl(rom),
+                            Some(rom) => IplRequest::StockIpl(Some(rom)),
                             None => IplRequest::OpenIpl,
                         },
                         mode: BootMode::Play,
@@ -853,7 +853,7 @@ pub(crate) fn headless_session(
         power: PowerOnPolicy::Zeroed,
         instance: NonZeroU64::MIN,
         ipl: match settings.stock_ipl.as_ref() {
-            Some(rom) => IplRequest::StockIpl(rom),
+            Some(rom) => IplRequest::StockIpl(Some(rom)),
             None => IplRequest::OpenIpl,
         },
         mode: BootMode::Play,
@@ -869,6 +869,7 @@ pub(crate) fn headless_session(
 
 /// Build a headless SNES XBAND + game pass-through session, mirroring MD's
 /// `--xband-game` flow through the shared D8 SNES game resolver.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn headless_xband_session(
     config: &Config,
     xband_path: &Path,
@@ -904,7 +905,7 @@ pub(crate) fn headless_xband_session(
             power: PowerOnPolicy::Zeroed,
             instance: NonZeroU64::MIN,
             ipl: match settings.stock_ipl.as_ref() {
-                Some(rom) => IplRequest::StockIpl(rom),
+                Some(rom) => IplRequest::StockIpl(Some(rom)),
                 None => IplRequest::OpenIpl,
             },
             mode: BootMode::Play,

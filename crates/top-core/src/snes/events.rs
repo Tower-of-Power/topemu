@@ -170,6 +170,7 @@ impl Machine {
         })
     }
 
+    #[allow(clippy::similar_names)]
     pub(super) fn emit_bus_events(
         &self,
         beat: BusBeat,

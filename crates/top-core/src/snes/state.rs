@@ -295,6 +295,7 @@ impl System<Snes> {
     ///
     /// # Errors
     /// Rejects invalid cartridge extents or state layout.
+    #[allow(clippy::result_large_err)]
     pub fn snes_boot(
         board: Board,
         mapper: Mapper,
@@ -321,6 +322,7 @@ impl System<Snes> {
     /// Refuses missing or invalid stock firmware, an ineligible open IPL,
     /// invalid cartridge extents or state layout.
     #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::result_large_err)]
     pub fn snes_boot_with_ipl(
         board: Board,
         mapper: Mapper,
@@ -350,6 +352,7 @@ impl System<Snes> {
     /// # Errors
     /// Rejects invalid cartridge extents, IPL, RTC seed or state layout.
     #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::result_large_err)]
     pub fn snes_boot_with_rtc(
         board: Board,
         mapper: Mapper,
@@ -373,6 +376,7 @@ impl System<Snes> {
     /// Refuses incompatible board combinations, invalid MSU-1 manifests,
     /// missing/invalid IPL, invalid cartridge extents, or state layout errors.
     #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::result_large_err)]
     pub fn snes_boot_with_msu1(
         board: Board,
         mapper: Mapper,
@@ -401,6 +405,7 @@ impl System<Snes> {
 
     // Power-on fills, cartridge extents, optional RTC/MSU-1 device and identity are assembled together.
     #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    #[allow(clippy::result_large_err)]
     fn snes_boot_inner(
         board: Board,
         mapper: Mapper,
@@ -587,6 +592,7 @@ impl System<Snes> {
     /// Refuses missing, mismatched, or invalid NEC firmware, incompatible board
     /// geometry, invalid IPL, or state layout errors before constructing the machine.
     #[allow(clippy::too_many_arguments)] // Mirrors `snes_boot_with_ipl` plus NEC board and firmware inputs.
+    #[allow(clippy::result_large_err)]
     pub fn snes_boot_with_nec(
         board: Board,
         spec: NecBoardSpec,
@@ -610,6 +616,7 @@ impl System<Snes> {
     /// Refuses unverified combinations (such as `ST010`/`ST011` + MSU-1),
     /// invalid NEC firmware, invalid MSU-1 manifests, or invalid IPL/extents.
     #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::result_large_err)]
     pub fn snes_boot_with_nec_and_msu1(
         board: Board,
         spec: NecBoardSpec,
@@ -642,6 +649,7 @@ impl System<Snes> {
     /// Refuses missing, mismatched, or invalid NEC firmware, incompatible board
     /// geometry, invalid IPL, or state layout errors before constructing the machine.
     #[allow(clippy::too_many_arguments)] // Mirrors `snes_boot_with_nec` with explicit expected pair.
+    #[allow(clippy::result_large_err)]
     pub fn snes_boot_with_nec_pair(
         board: Board,
         spec: NecBoardSpec,
@@ -666,6 +674,7 @@ impl System<Snes> {
     /// Refuses unverified NEC+MSU-1 combinations, invalid NEC firmware, invalid
     /// MSU-1 manifests, or invalid IPL/extents.
     #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::result_large_err)]
     pub fn snes_boot_with_nec_pair_and_msu1(
         board: Board,
         spec: NecBoardSpec,
@@ -694,6 +703,7 @@ impl System<Snes> {
 
     // Power-on fills, verified NEC firmware, optional MSU-1 device and identity are assembled together.
     #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    #[allow(clippy::result_large_err)]
     fn snes_boot_with_verified_nec(
         board: Board,
         spec: NecBoardSpec,
@@ -826,6 +836,7 @@ impl System<Snes> {
     /// Refuses missing, ambiguous, wrong-sized, or digest-mismatched data ROMs,
     /// invalid cartridge extents, invalid IPL, or state layout errors.
     #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::result_large_err)]
     pub fn snes_boot_with_cx4(
         board: Board,
         spec: Cx4BoardSpec,
@@ -850,6 +861,7 @@ impl System<Snes> {
     /// Refuses missing, ambiguous, wrong-sized, or digest-mismatched data ROMs,
     /// invalid cartridge extents, invalid IPL, or state layout errors.
     #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::result_large_err)]
     pub fn snes_boot_with_cx4_spec(
         board: Board,
         spec: Cx4BoardSpec,
@@ -868,6 +880,7 @@ impl System<Snes> {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::result_large_err)]
     fn snes_boot_with_verified_cx4(
         board: Board,
         spec: Cx4BoardSpec,
@@ -969,6 +982,7 @@ impl System<Snes> {
     /// # Errors
     /// Returns firmware, cartridge extent, IPL or state layout diagnostics.
     #[must_use = "boot returns the constructed system"]
+    #[allow(clippy::result_large_err)]
     pub fn snes_boot_with_st018(
         board: Board,
         rom: Box<[u8]>,
@@ -996,6 +1010,7 @@ impl System<Snes> {
     /// Returns firmware, cartridge extent, IPL or state layout diagnostics.
     #[allow(clippy::too_many_arguments)] // The firmware spec accompanies the normal board boot inputs.
     #[must_use = "boot returns the constructed system"]
+    #[allow(clippy::result_large_err)]
     pub fn snes_boot_with_st018_spec(
         board: Board,
         rom: Box<[u8]>,
@@ -1030,6 +1045,7 @@ impl System<Snes> {
     /// Refuses missing, wrong-role, or mismatched BS-X base ROMs, boards without
     /// the 28-pin expansion port when the receiver is enabled, invalid pack or
     /// direct-boot declarations, invalid clock seeds, IPL errors, or state errors.
+    #[allow(clippy::result_large_err)]
     pub fn snes_boot_with_bsx(
         board: Board,
         composition: BsxComposition<'_>,
@@ -1057,6 +1073,7 @@ impl System<Snes> {
     /// # Errors
     /// See [`Self::snes_boot_with_bsx`].
     #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::result_large_err)]
     pub fn snes_boot_with_bsx_spec(
         board: Board,
         expected_base: &BsxBaseRomSpec,
@@ -1082,6 +1099,7 @@ impl System<Snes> {
 
     // Power-on fills, BS-X composition media, and resulting identity are assembled together.
     #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    #[allow(clippy::result_large_err)]
     fn snes_boot_with_verified_bsx(
         board: Board,
         base_rom: VerifiedBsxBaseRom,
@@ -1185,6 +1203,7 @@ impl System<Snes> {
     /// # Errors
     /// Refuses missing, wrong-role, or digest-mismatched BIOS images, invalid Slot A/B
     /// ROM or SRAM extents, duplicate durable save keys, IPL errors, or state errors.
+    #[allow(clippy::result_large_err)]
     pub fn snes_boot_with_sufami_turbo(
         board: Board,
         composition: SufamiComposition<'_>,
@@ -1212,6 +1231,7 @@ impl System<Snes> {
     /// # Errors
     /// See [`Self::snes_boot_with_sufami_turbo`].
     #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::result_large_err)]
     pub fn snes_boot_with_sufami_turbo_spec(
         board: Board,
         expected_bios: &SufamiBiosSpec,
@@ -1236,6 +1256,7 @@ impl System<Snes> {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::result_large_err)]
     fn snes_boot_with_verified_sufami_turbo(
         board: Board,
         bios: VerifiedSufamiBios,
@@ -1338,6 +1359,7 @@ impl System<Snes> {
     /// Refuses missing/unrecognized XBAND firmware, incompatible game boards or
     /// extents, invalid IPL, or state layout errors.
     #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::result_large_err)]
     pub fn snes_boot_with_xband(
         board: Board,
         xband_firmware: XbandFirmwareInput<'_>,
@@ -1373,6 +1395,7 @@ impl System<Snes> {
     /// # Errors
     /// See [`Self::snes_boot_with_xband`].
     #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::result_large_err)]
     pub fn snes_boot_with_xband_spec(
         board: Board,
         expected_xband: &XbandFirmwareSpec,
@@ -1405,12 +1428,13 @@ impl System<Snes> {
     }
 
     /// Boot a stock SNES XBAND cartridge over a verified LLE NEC DSP game
-    /// (for example Super Mario Kart on HiROM + DSP-1/DSP-1B; `xband.rs` note 4).
+    /// (for example Super Mario Kart on `HiROM` + DSP-1/DSP-1B; `xband.rs` note 4).
     ///
     /// # Errors
     /// Refuses missing/invalid XBAND or NEC DSP firmware, unsupported board
     /// combinations, invalid extents, or IPL/state errors.
     #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::result_large_err)]
     pub fn snes_boot_with_xband_and_nec(
         board: Board,
         xband_firmware: XbandFirmwareInput<'_>,
@@ -1449,6 +1473,7 @@ impl System<Snes> {
     /// # Errors
     /// See [`Self::snes_boot_with_xband_and_nec`].
     #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::result_large_err)]
     pub fn snes_boot_with_xband_spec_and_nec_pair(
         board: Board,
         expected_xband: &XbandFirmwareSpec,
@@ -1485,6 +1510,7 @@ impl System<Snes> {
 
     // Power-on fills, dual-cart XBAND + game/NEC assembly, and identity are built together.
     #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    #[allow(clippy::result_large_err)]
     fn snes_boot_with_verified_xband(
         board: Board,
         verified_xband: VerifiedXbandFirmware,
@@ -1619,6 +1645,7 @@ impl System<Snes> {
     /// Refuses missing, unknown-role, wrong-length, or digest-mismatched SNES BIOS,
     /// fixture-only GB test stubs, wrong-role GB boot ROMs, invalid GB cartridges,
     /// IPL errors, or state layout errors before either side powers on.
+    #[allow(clippy::result_large_err)]
     pub fn snes_boot_with_sgb(
         board: Board,
         composition: SgbComposition<'_>,
@@ -1650,6 +1677,7 @@ impl System<Snes> {
     /// # Errors
     /// See [`Self::snes_boot_with_sgb`].
     #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::result_large_err)]
     pub fn snes_boot_with_sgb_spec(
         board: Board,
         expected_bios: &SgbBiosSpec,
@@ -1674,6 +1702,7 @@ impl System<Snes> {
     }
 
     #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    #[allow(clippy::result_large_err)]
     fn snes_boot_with_verified_sgb(
         board: Board,
         bios: VerifiedSgbBios,
@@ -2057,6 +2086,7 @@ fn fill_seeded(ram: &mut MemBlock, seed: &mut u64) {
     }
 }
 
+#[allow(clippy::many_single_char_names)]
 fn seed_power(mut seed: u64, wram: &mut MemBlock, state: &mut Scalars) {
     fill_seeded(wram, &mut seed);
     let mut word = || seed_word(&mut seed);
@@ -2252,11 +2282,11 @@ impl FileConfig {
     // Assembles media manifest entries and per-chip wire headers across all SNES cartridge families.
     #[allow(clippy::too_many_lines)]
     fn new(machine: &Machine) -> Self {
-        let (kind, hash) = machine.ipl.wire();
         const EMPTY: Medium = Medium {
             hash: [0; 32],
             len: 0,
         };
+        let (kind, hash) = machine.ipl.wire();
         let mut media = [
             Medium {
                 hash: machine.media_digest,
@@ -2449,9 +2479,13 @@ impl FileConfig {
             name: "SNES IPL kind",
             bytes: &self.ipl_kind,
         };
-        let mut fields = [
-            timing, wiring, ipl, timing, timing, timing, timing, timing, timing, timing, timing,
-        ];
+        let mut fields = core::array::from_fn::<_, 11, _>(|_| IdentityField {
+            name: "",
+            bytes: &[],
+        });
+        fields[0] = timing;
+        fields[1] = wiring;
+        fields[2] = ipl;
         let mut len = 3;
         if let Some(nec_bytes) = self.nec_wire.as_ref() {
             fields[len] = IdentityField {

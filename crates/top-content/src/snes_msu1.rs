@@ -273,10 +273,8 @@ pub fn parse_msu1_track_filename(stem: &str, file_name: &str) -> Option<(u16, bo
     let rest = file_name.strip_prefix(stem)?.strip_prefix('-')?;
     let (digits, lowercase) = if let Some(d) = rest.strip_suffix(".pcm") {
         (d, true)
-    } else if let Some(d) = rest.strip_suffix(".PCM") {
-        (d, false)
     } else {
-        return None;
+        (rest.strip_suffix(".PCM")?, false)
     };
     if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return None;
@@ -493,7 +491,7 @@ impl CachedMsu1Source {
         file.read_exact(&mut raw)
             .map_err(|_| Msu1ReadError::AudioIoError { track, frame })?;
         let mut decoded = Vec::with_capacity(frames_usize);
-        for chunk in raw.chunks_exact(4) {
+        for chunk in raw.as_chunks::<4>().0 {
             decoded.push([
                 i16::from_le_bytes([chunk[0], chunk[1]]),
                 i16::from_le_bytes([chunk[2], chunk[3]]),
@@ -701,7 +699,7 @@ fn inspect_pcm_file(
     let mut hasher = Sha256::new();
     hasher.update(&header_buf[..header_read]);
     let mut total_read = u64::try_from(header_read).unwrap_or(0);
-    let mut chunk = [0u8; HASH_CHUNK_BYTES];
+    let mut chunk = vec![0u8; HASH_CHUNK_BYTES];
     loop {
         let n = file.read(&mut chunk).map_err(|err| io_err(path, &err))?;
         if n == 0 {
@@ -726,7 +724,7 @@ fn inspect_pcm_file(
 fn hash_file_streaming(path: &Path) -> Result<([u8; 32], u64), Msu1ContentError> {
     let mut file = File::open(path).map_err(|err| io_err(path, &err))?;
     let mut hasher = Sha256::new();
-    let mut buf = [0u8; HASH_CHUNK_BYTES];
+    let mut buf = vec![0u8; HASH_CHUNK_BYTES];
     let mut total = 0u64;
     loop {
         let n = file.read(&mut buf).map_err(|err| io_err(path, &err))?;

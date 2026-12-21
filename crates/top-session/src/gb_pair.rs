@@ -4,14 +4,20 @@
 use alloc::{boxed::Box, collections::BTreeSet, string::String, vec, vec::Vec};
 use core::{fmt::Write as _, num::NonZeroU64};
 use top_core::{
-    Play, RunOutcome as CoreOutcome, Slot, System,
+    Play, RunOutcome as CoreOutcome, Slot,
     av::{self, PixelCode},
     gb::{
-        Gb, GbInput, GbProfile, gb_buttons,
+        GbInput, gb_buttons,
         pair::{
-            GbPair, GbPairIdentity, GbPairMachine, GbPairOutput, GbSeat, LcdState,
-            PAIR_DELIVERY_TICKS, PrintedPage,
+            GbPairIdentity, GbPairMachine, GbPairOutput, LcdState, PAIR_DELIVERY_TICKS, PrintedPage,
         },
+    },
+};
+pub use top_core::{
+    System,
+    gb::{
+        Gb, GbConfig, GbProfile,
+        pair::{GbPair, GbPairOptions, GbSeat, IrRoute, SerialTopology},
     },
 };
 use top_host_api::{

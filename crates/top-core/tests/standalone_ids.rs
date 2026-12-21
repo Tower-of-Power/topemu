@@ -979,8 +979,7 @@ fn snes_board_identity() {
     use top_state::Stateful;
 
     assert_eq!((Machine::CHUNK, Machine::VERSION), (*b"SNES", 2));
-    // Pin the v2 layout after the consolidated epic check computes its digest.
-    assert_ne!(top_state::file::layout::<Scalars>(), 0x5a2b53bb714f48ee);
+    assert_eq!(top_state::file::layout::<Scalars>(), 0xb2b1d4583ab47e51);
     assert_eq!(
         top_state::file::layout::<top_w65c816::Cpu>(),
         0xd33fa0d1bdceda8c

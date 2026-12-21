@@ -531,7 +531,7 @@ pub fn bg_pixel_bgr555(
             if color == 0 {
                 None
             } else {
-                let bg_bank = if (mode & 0x07) == 0 {
+                let bg_bank = if mode.trailing_zeros() >= 3 {
                     u8::try_from(bg & 3).unwrap_or(0) * 32
                 } else {
                     0
@@ -906,8 +906,8 @@ pub fn render_presentation_line_rgb8(
     }
 
     let eff_mask = mask.normalized();
-    let eff_tm = core.tm & eff_mask.main;
-    let eff_ts = core.ts & eff_mask.sub;
+    let main_en = core.tm & eff_mask.main;
+    let sub_en = core.ts & eff_mask.sub;
     let mode = core.bg_mode();
     let extbg = mode == 7 && raster.extbg();
     let hires_bg = matches!(mode, 5 | 6);
@@ -915,7 +915,7 @@ pub fn render_presentation_line_rgb8(
     let bright = usize::from(core.brightness());
     let lut = &PRESENTATION_RGB8_LUT_V1[bright];
 
-    let obj_line = if (eff_tm | eff_ts) & LayerMask::OBJ != 0 {
+    let obj_line = if (main_en | sub_en) & LayerMask::OBJ != 0 {
         eval_presentation_obj_line(core, raster, ram, line_y)
     } else {
         [0u16; 256]
@@ -938,40 +938,40 @@ pub fn render_presentation_line_rgb8(
             apply_mosaic_bgs(core.mosaic, hires_bg, mosaic_bg, raw_sub, raw_main);
         let obj_raw = ObjPixel(obj_line[usize::from(x)]);
         let main_hit = resolve_presentation_screen(
-            core, ram, x, mode, extbg, eff_tm, core.tmw, main_bgs, obj_raw, true,
+            core, ram, x, mode, extbg, main_en, core.tmw, main_bgs, obj_raw, true,
         );
         let main_eligible = core.layer_math_eligible(main_hit.kind);
         let sub_hit = resolve_presentation_screen(
-            core, ram, x, mode, extbg, eff_ts, core.tsw, sub_bgs, obj_raw, false,
+            core, ram, x, mode, extbg, sub_en, core.tsw, sub_bgs, obj_raw, false,
         );
         let sub_covered = !matches!(sub_hit.kind, WinnerKind::Backdrop);
         let half = usize::from(x) * 2;
         if is_hires_out {
-            let sub_bgr = core.apply_color_math(
+            let sub_out = core.apply_color_math(
                 sub_hit.bgr555,
                 prev_main_bgr,
                 prev_main_eligible,
                 prev_sub_covered,
                 x,
             );
-            let main_bgr = core.apply_color_math(
+            let main_out = core.apply_color_math(
                 main_hit.bgr555,
                 sub_hit.bgr555,
                 main_eligible,
                 sub_covered,
                 x,
             );
-            out_row[half] = bgr555_lut_rgb8(sub_bgr, lut);
-            out_row[half + 1] = bgr555_lut_rgb8(main_bgr, lut);
+            out_row[half] = bgr555_lut_rgb8(sub_out, lut);
+            out_row[half + 1] = bgr555_lut_rgb8(main_out, lut);
         } else {
-            let main_bgr = core.apply_color_math(
+            let main_out = core.apply_color_math(
                 main_hit.bgr555,
                 sub_hit.bgr555,
                 main_eligible,
                 sub_covered,
                 x,
             );
-            let rgb = bgr555_lut_rgb8(main_bgr, lut);
+            let rgb = bgr555_lut_rgb8(main_out, lut);
             out_row[half] = rgb;
             out_row[half + 1] = rgb;
         }
@@ -1265,10 +1265,10 @@ fn sample_presentation_tiled_bg(
     };
     let total_x = screen_x.wrapping_add(h_scroll);
     let total_y = base_y.wrapping_add(layer.vofs);
-    let max_tx: u16 = if layer.wide { 64 } else { 32 };
-    let max_ty: u16 = if layer.tall { 64 } else { 32 };
-    let tile_x = ((total_x / tile_w) & (max_tx - 1)).to_le_bytes()[0];
-    let tile_y = ((total_y / tile_h) & (max_ty - 1)).to_le_bytes()[0];
+    let map_w: u16 = if layer.wide { 64 } else { 32 };
+    let map_h: u16 = if layer.tall { 64 } else { 32 };
+    let tile_x = ((total_x / tile_w) & (map_w - 1)).to_le_bytes()[0];
+    let tile_y = ((total_y / tile_h) & (map_h - 1)).to_le_bytes()[0];
     let Some(entry) = core.tilemap_entry(ram, bg, tile_x, tile_y) else {
         return MosaicBgSample::TRANSPARENT;
     };

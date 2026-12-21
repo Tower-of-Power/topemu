@@ -108,7 +108,7 @@ pub fn decode_cx4(system: &System<Snes>, pc: u32) -> Option<Decoded> {
     })
 }
 
-/// Decode one ST018 ARMv3 instruction at an aligned logical byte address.
+/// Decode one ST018 `ARMv3` instruction at an aligned logical byte address.
 #[must_use]
 pub fn decode_st018(system: &System<Snes>, pc: u32) -> Option<Decoded> {
     let instruction = system.snes_st018_disassemble(pc)?;
@@ -160,10 +160,10 @@ pub fn matches_spc_access(
     write: bool,
     value: Option<u64>,
 ) -> bool {
-    let (addr, data) = match (write, role, cycle) {
-        (true, SpcCycleRole::DataWrite, SpcCycle::Write(addr, data))
-        | (false, SpcCycleRole::DataRead, SpcCycle::Read(addr, data)) => (addr, data),
-        _ => return false,
+    let ((true, SpcCycleRole::DataWrite, SpcCycle::Write(addr, data))
+    | (false, SpcCycleRole::DataRead, SpcCycle::Read(addr, data))) = (write, role, cycle)
+    else {
+        return false;
     };
     range.contains(&u64::from(addr)) && value.is_none_or(|expected| expected == u64::from(data))
 }

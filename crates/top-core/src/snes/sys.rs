@@ -66,7 +66,7 @@
 //! # Register / port map
 //!
 //! System-facing registers in banks `$00–$3F` and `$80–$BF` (access speed in
-//! master clocks: Fast = 6, Slow = 8, XSlow = 12) \[1]\[2]\[5]\[6]:
+//! master clocks: Fast = 6, Slow = 8, `XSlow` = 12) \[1]\[2]\[5]\[6]:
 //!
 //! ```text
 //! Address       Name       R/W  Speed  Fields relevant to system / region / ports
@@ -155,7 +155,7 @@
 //!    ares (`ares.hpp:67`, `system.hpp:39-40`, `system.cpp:74-81`) \[2] and
 //!    bsnes v115 \[3] use exact rational `945/44 MHz` (`21,477,272 8/11 Hz`)
 //!    NTSC master clock and `24,606,720 Hz` (`32,040 Hz × 768`) warm ceramic
-//!    resonator APU clock. TopEmu models the exact rational master clock on
+//!    resonator APU clock. `TopEmu` models the exact rational master clock on
 //!    NTSC (`945/44 MHz`) and PAL (`21,281,370 Hz`, exact `17,734,475 × 6/5`,
 //!    `consensus` \[1]\[2]\[3]\[6]), assigns `24,576,000 Hz` to the default
 //!    nominal rows (`ntsc-3chip-213`, `pal-3chip-213`), and provides explicit
@@ -204,7 +204,7 @@
 //!      on while CPU, PPU1/2, S-SMP, and S-DSP remain permanently held in
 //!      reset, producing a blank screen, no audio, and zero guest execution
 //!      (`hw-measured` \[5]\[6]; see U-1587). Software region checks (which
-//!      read `$213F.4` or time VBlank against the APU) are guest code and run
+//!      read `$213F.4` or time `VBlank` against the APU) are guest code and run
 //!      normally under a matched-CIC profile when the board region differs from
 //!      the software's target region.
 //!
@@ -254,7 +254,7 @@
 //!    `OUT0 = cpu_latch | auto_joypad_latch` (`hw-measured` / `consensus`
 //!    \[1] `SnesControlManager.cpp:128-151`, \[2] `cpu/io.cpp:123-137`,
 //!    \[7]). Manual reads and writes to `$4016`/`$4017` occur in the `$4000–
-//!    $41FF` XSlow zone at **12 master clocks** per access (`consensus` \[1]
+//!    $41FF` `XSlow` zone at **12 master clocks** per access (`consensus` \[1]
 //!    `SnesMemoryManager.cpp:105-107`, \[2]\[6]). A read of `$4016` pulses
 //!    Port 1 `/CLK` low and samples `D1:D0`; a read of `$4017` pulses Port 2
 //!    `/CLK` low and samples `D1:D0`. Standard shift-register peripherals
@@ -267,7 +267,7 @@
 //!      clocks per half-step; `256` master clocks = `64` dots per serial bit)
 //!      (`hw-measured` / `consensus` \[1] `InternalRegisters.cpp:54-140`, \[2]
 //!      `cpu/timing.cpp:144-194`, \[7]).
-//!    - Starts on the first VBlank scanline (`V = 225` in 224-line mode,
+//!    - Starts on the first `VBlank` scanline (`V = 225` in 224-line mode,
 //!      `V = 240` in 239-line overscan mode) aligned to the first multiple of
 //!      `256` master clocks at or after `H = 130` master clocks (dot `32.5`)
 //!      (`hw-measured` \[7], `consensus` \[1]\[2]).
@@ -335,7 +335,7 @@
 //!      *Divergence:* Mesen2 (`SnesController.cpp:43-54`) \[1] clears both
 //!      opposing bits in its default configuration (unless opposing-direction
 //!      input is explicitly permitted) and passes raw bits through otherwise; ares (`gamepad.cpp:69-79`) \[2] keeps
-//!      the newly pressed direction (last-held swap). Contract for TopEmu:
+//!      the newly pressed direction (last-held swap). Contract for `TopEmu`:
 //!      follow Mesen2's default suppression of simultaneous opposites at the
 //!      input policy boundary while allowing raw bit injection in synthetic
 //!      test fixtures (see U-1589).
@@ -508,12 +508,12 @@
 //!      single Blue Justifier is connected** (`consensus` \[2]
 //!      `justifier.cpp:102-108`, `justifiers.cpp:124-131`, \[5]\[6]). Thus:
 //!      - During a frame with `active == 0`, Gun 1's sensor pulses `IOBit` if
-//!        onscreen (`$213F.6` becomes `1`); at VBlank latch (`1 → 0`), `active`
+//!        onscreen (`$213F.6` becomes `1`); at `VBlank` latch (`1 → 0`), `active`
 //!        flips to `1`, so bit `28` of the ensuing report reads **`1`** (naming
 //!        Gun 1 as the gun just latched) while arming Gun 2 for the next frame.
 //!      - During the next frame with `active == 1`, Gun 2's sensor pulses
 //!        `IOBit` if connected and onscreen (if only Gun 1 is present, no H/V
-//!        latch occurs and `$213F.6` stays `0`); at VBlank latch (`1 → 0`),
+//!        latch occurs and `$213F.6` stays `0`); at `VBlank` latch (`1 → 0`),
 //!        `active` flips back to `0`, and bit `28` reads **`0`** (naming Gun 2
 //!        as the gun just latched) while re-arming Gun 1.
 //!    - **Latch dot offset:** ares (`justifiers.cpp:40-47`) \[2] latches at
@@ -622,7 +622,7 @@
 //! |---|---|---|
 //! | `sys-board-region` | Boot on `ntsc-3chip-213`, `ntsc-shvc-111`, `ntsc-3chip-212`, `pal-3chip-213`. Read `$4210`, `$213E`, `$213F`; measure VBlank-to-VBlank master cycles and APU timer ticks per field. | Version nibbles match `2/1/3`, `1/1/1`, `2/1/2`, `2/1/3`; `$213F.4` is `0` on NTSC rows and `1` on PAL rows; NTSC counts `262` lines/field (with odd non-interlace line `240` = `1360` clocks) and PAL counts `312` lines/field. |
 //! | `sys-disconnected-openbus` | Both ports disconnected; load known MDR values before reading `$4016` and `$4017` (both with `OUT0 = 0` and `OUT0 = 1`). | `$4016` returns `(mdr & 0xFC) \| 0x00`; `$4017` returns `(mdr & 0xE0) \| 0x1C`. All 16+ manual reads return `0` in bits `1:0`. |
-//! | `sys-manual-vs-autoread` | Standard pad in Port 1 with known 12-button mask; enable `$4200.0 = 1`. Poll `$4212.0` rise/fall edges relative to VBlank dot `32.5`; run sub-tests for: (a) clean auto-read vs manual 16-bit + 17th-bit read, (b) reading `$4016` mid-auto-read, (c) holding `$4016.0 = 1` across auto-read, (d) toggling `$4200.0` during strobe vs mid-shift. | (a) `$4212.0` stays `1` for `4224` master clocks; `JOY1` equals manual 16-bit word with ID nibble `0x0`, and 17th+ manual read returns `1`. (b) Mid-auto-read `$4016` shifts `JOY1` left by one extra bit per manual read. (c) `$4016.0 = 1` forces all 16 `JOY1` bits to equal button `B`. (d) Clearing `$4200.0` mid-shift aborts remaining shifts and drops `$4212.0`. |
+//! | `sys-manual-vs-autoread` | Standard pad in Port 1 with known 12-button mask; enable `$4200.0 = 1`. Poll `$4212.0` rise/fall edges relative to `VBlank` dot `32.5`; run sub-tests for: (a) clean auto-read vs manual 16-bit + 17th-bit read, (b) reading `$4016` mid-auto-read, (c) holding `$4016.0 = 1` across auto-read, (d) toggling `$4200.0` during strobe vs mid-shift. | (a) `$4212.0` stays `1` for `4224` master clocks; `JOY1` equals manual 16-bit word with ID nibble `0x0`, and 17th+ manual read returns `1`. (b) Mid-auto-read `$4016` shifts `JOY1` left by one extra bit per manual read. (c) `$4016.0 = 1` forces all 16 `JOY1` bits to equal button `B`. (d) Clearing `$4200.0` mid-shift aborts remaining shifts and drops `$4212.0`. |
 //! | `sys-multitap-5p` | Standard pad in Port 1; Super Multitap in Port 2 with pads on sub-ports 1, 2, 3 (distinct button masks) and sub-port 4 empty. Probe strobe-high `$4017`, run auto-read with `$4201.7 = 1`, then switch `$4201.7 = 0` and manually clock 17 bits from `$4017`. | With `OUT0 = 1`, `$4017 & 0x03 == 0x02`. Auto-read populates `JOY1` (P1), `JOY2` (P2), `JOY4` (P3). Switching `$4201.7` `1 → 0` sets `$213F.6 = 1` (latch side effect); manual 16-bit read yields P4 on bit 0 (`bit 16 = 1`) and empty P5 on bit 1 (`all 17 bits = 0`). |
 //! | `sys-mouse-sensitivity` | SNES Mouse in Port 1. Inject fixed raw deltas `(dx, dy)` including `(0, 0)` after negative motion and `(±4, ±7)`. Cycle sensitivity 3 times via `$4016` reads while `OUT0 = 1`, latching and reading 32 bits after each step. | Device ID bits `12..15` = `0x1`; sensitivity bits `10..11` cycle `00 → 01 → 10 → 00`; strobe-high reads return `0`; deltas match linear (sens 0), LUT `[0,1,2,3,8,10,12,21]` (sens 1), and LUT `[0,1,4,9,12,20,24,28]` (sens 2); `(0, 0)` after negative motion retains sign bit `1`. |
 //! | `sys-lightgun-latch` | (a) Super Scope in Port 2 aimed at known onscreen coordinate `(X, Y)` with `$4201.7 = 1`, Fire pressed (Turbo off then Turbo on), Cursor pressed, Pause pressed, and offscreen aim. (b) Single and Dual Justifier in Port 2 aimed at `(X1, Y1)` and `(X2, Y2)` across two consecutive frames. | (a) `$213F.6 = 1`, `OPHCT` (`$213C`) and `OPVCT` (`$213D`) match expected latched `(H, V)` at the known dot; 16-bit report shows ID `0xF` (`$FF` low byte), one-shot Fire when Turbo=0 vs held when Turbo=1, level Cursor, one-shot Pause, bit 6 offscreen. (b) 32-bit report shows ID `0xE`, byte `$55`, Gun 1/2 Trigger and Start in bits `24..27`, bit `28` alternating `1`/`0` on consecutive latches, and `OPHCT`/`OPVCT` matching Gun 1 then Gun 2 (or unlatched `$213F.6 = 0` on Gun 2 frame when single Justifier). |
@@ -648,7 +648,7 @@
 //!
 //! # References
 //!
-//! \[1] SourMesen, [Mesen2](https://github.com/SourMesen/Mesen2/tree/20ba206cef5ba207c21203176d02cb9f43dda9fb)
+//! \[1] `SourMesen`, [Mesen2](https://github.com/SourMesen/Mesen2/tree/20ba206cef5ba207c21203176d02cb9f43dda9fb)
 //! (primary SNES reference, pinned commit `20ba206cef5ba207c21203176d02cb9f43dda9fb`).
 //! `Core/SNES/SnesConsole.cpp:83-190`,
 //! `Core/SNES/SnesControlManager.cpp:32-151`,
@@ -700,7 +700,7 @@
 //! `32,040 × 768 Hz` APU, PPU2 rev `{1,2,3}`, linear mouse multipliers,
 //! Justifier and Super Scope models).
 //!
-//! \[4] MAMEdev, [MAME](https://github.com/mamedev/mame) (`src/devices/bus/snes_ctrl/`,
+//! \[4] `MAMEdev`, [MAME](https://github.com/mamedev/mame) (`src/devices/bus/snes_ctrl/`,
 //! comparison reference for SNES controller slot devices: standard pad,
 //! Super Multitap, Mouse, Super Scope, and Konami Justifier).
 //!
@@ -723,13 +723,13 @@
 //! dot 32.5 window, manual read/write conflicts) and `rgalland`,
 //! [SNES_S-CPU_Schematics](https://github.com/rgalland/SNES_S-CPU_Schematics/).
 //!
-//! \[8] Console5 / RetroSix / community motherboard surveys: retail PCB
+//! \[8] Console5 / `RetroSix` / community motherboard surveys: retail PCB
 //! population for `SHVC-CPU-01` (`1/1/1`, `2/1/1`, `2/1/2`, `2/1/3`),
 //! `SNS-CPU-GPM-01/02`, `SNS-CPU-APU-01`, `SNS-CPU-RGB-01/02`,
 //! `SNS-CPU-1CHIP-01/02/03`, `SNSP-CPU-01/02`, `SNSP-CPU-1CHIP-01/02`, and
 //! `SNN-CPU-01`.
 //!
-//! \[9] TopEmu, [M-SNES epic #651](https://github.com/Tower-of-Power/topemu/issues/651)
+//! \[9] `TopEmu`, [M-SNES epic #651](https://github.com/Tower-of-Power/topemu/issues/651)
 //! (binding decisions D1–D12), [S-SNES-SYS #865](https://github.com/Tower-of-Power/topemu/issues/865),
 //! sibling specs `#778`, `#808`, `#852`, `#859`, `#918`, `#943`, family ADR
 //! `#869`, and implementation cuts `#876`, `#941`.
@@ -738,7 +738,7 @@
 //!
 //! Authored in Stage 1 by `gemini-4-neon` from pinned Mesen2 (`20ba206`) and
 //! ares (`f14ca40`) source inspection plus public hardware documentation
-//! (bsnes v115, MAME, Fullsnes, SNESdev Wiki, undisbeliever test ROMs). No
+//! (bsnes v115, MAME, Fullsnes, `SNESdev` Wiki, undisbeliever test ROMs). No
 //! Nintendo or Catapult XBAND vendor source was opened in this session, and no
 //! snes9x source code was inspected (snes9x compatibility tweaks are excluded
 //! per D1). Per `docs/process/CLEAN-ROOM.md` and `#865`, the Stage 1 author

@@ -251,6 +251,8 @@ impl Machine {
             return s.peek_host(reg, self.state.mdr);
         }
         if system_bank(address) {
+            // Intentional open-bus catch-all 0x2000..=0x5fff for unmapped system-bank I/O.
+            #[allow(clippy::match_overlapping_arm)]
             match reg {
                 0x2000..=0x2007 => {
                     if let Some(msu1) = &self.state.msu1 {

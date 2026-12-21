@@ -19,15 +19,15 @@ use top_content::{
         loader::{Load, LoadError, Provenance, ResolvedCartridge, UnsupportedConsole},
     },
 };
-use top_core::nes::{ExpansionAudioRouting, NromPrgRamPolicy};
 use top_runtime::{
     Clock, Runtime, RuntimeOptions,
     config::Config,
     nes::{
-        FDS_BIOS_LEN, FdsLoadError, NesBoardAmbiguity, NesBoardChoice, NesLaunch, NesLaunchError,
-        build_nes_session_from_bytes, collect_non_stock_options, console_badge, detect_ambiguity,
-        explicit_hardware_fields, fds_container_label, fds_side_labels, load_pal_file,
-        mapper_label, region_badge, resolve_fds_bios, resolve_fds_bios_with_expected,
+        ExpansionAudioRouting, FDS_BIOS_LEN, FdsLoadError, NesBoardAmbiguity, NesBoardChoice,
+        NesLaunch, NesLaunchError, NromPrgRamPolicy, build_nes_session_from_bytes,
+        collect_non_stock_options, console_badge, detect_ambiguity, explicit_hardware_fields,
+        fds_container_label, fds_side_labels, load_pal_file, mapper_label, region_badge,
+        resolve_fds_bios, resolve_fds_bios_with_expected,
     },
 };
 use top_session::{

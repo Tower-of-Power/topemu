@@ -246,8 +246,8 @@ mod tests {
         ] {
             for (addr, (le, be)) in (0x1234_5670..).zip(little.into_iter().zip(big)) {
                 let mut req = CycleReq {
-                    size,
                     addr,
+                    size,
                     ..CycleReq::default()
                 };
                 assert_eq!(req.lanes_le(), le);

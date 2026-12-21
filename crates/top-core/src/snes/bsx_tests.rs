@@ -99,6 +99,7 @@ fn make_synth_pack(
     pack
 }
 
+#[allow(clippy::result_large_err, clippy::needless_pass_by_value)]
 fn boot_synth(base_bytes: &[u8], opts: SynthOpts<'_>) -> Result<System<Snes>, BootError> {
     let spec = snes_bsx_digest_base_rom(SYNTH_ROLE, base_bytes);
     System::snes_boot_with_bsx_spec(
@@ -799,7 +800,7 @@ fn bsx_firmware_admission_and_composition_guards() {
     assert_eq!(
         snes_bsx_admit_stock_base_rom(BsxBaseRomInput::Image {
             role_id: BSX_BASE_JP_REV1_ROLE_ID,
-            bytes: &[0; 0x8000],
+            bytes: &vec![0; 0x8000],
         }),
         Err(BsxBaseRomError::LengthMismatch {
             role_id: BSX_BASE_JP_REV1_ROLE_ID,

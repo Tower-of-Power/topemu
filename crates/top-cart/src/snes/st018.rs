@@ -14,7 +14,7 @@ pub const ST018_DATA_ROM_BYTES: usize = 0x8000;
 pub const ST018_COMBINED_ROM_BYTES: usize = ST018_PROGRAM_ROM_BYTES + ST018_DATA_ROM_BYTES;
 /// Size of the battery-backed cartridge SRAM.
 pub const ST018_SRAM_BYTES: usize = 0x2000;
-/// Size of the cartridge LoROM.
+/// Size of the cartridge `LoROM`.
 pub const ST018_CART_ROM_BYTES: usize = 0x8_0000;
 
 /// Wiring of the `SHVC-1DE3B-01` board.

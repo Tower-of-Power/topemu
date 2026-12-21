@@ -8,11 +8,11 @@
 //!
 //! References:
 //! - Mesen-S public release notes (register viewer):
-//!   https://github.com/SourMesen/Mesen-S/releases
+//!   <https://github.com/SourMesen/Mesen-S/releases>
 //! - Mesen public release notes (SPC dumper):
-//!   https://github.com/nesdev-org/MesenCE/releases/tag/2.2.0
+//!   <https://github.com/nesdev-org/MesenCE/releases/tag/2.2.0>
 //! - SPC v0.30 layout and text ID666:
-//!   https://wiki.superfamicom.org/spc-and-rsn-file-format
+//!   <https://wiki.superfamicom.org/spc-and-rsn-file-format>
 
 use alloc::{format, vec, vec::Vec};
 
@@ -257,6 +257,7 @@ fn tag(field: &mut [u8], text: &str) {
     }
 }
 
+#[allow(clippy::needless_pass_by_value)]
 pub(crate) fn encode_spc(snapshot: SpcSnapshot<'_>, tags: &SnesSpcTags) -> Vec<u8> {
     let mut bytes = vec![0; 0x10200];
     bytes[..33].copy_from_slice(b"SNES-SPC700 Sound File Data v0.30");

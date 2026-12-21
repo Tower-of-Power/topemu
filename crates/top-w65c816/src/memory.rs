@@ -12,13 +12,25 @@ impl Cpu {
             self.decode_implied();
             return;
         }
+        if self.op == Op::Wdm {
+            self.begin(Stage::Operands);
+            self.enqueue(Transfer {
+                program_dummy: true,
+                ..Transfer::new(
+                    CycleKind::Internal,
+                    self.program_address(),
+                    Effect::Program(0),
+                )
+            });
+            return;
+        }
 
         self.begin(Stage::Operands);
         let count = match (self.op, self.mode) {
             (Op::Jsr, Mode::AbsIndX) => 1,
-            (Op::Jsl, _) => 2,
             (_, Mode::Imm) => self.width().bytes(),
-            (
+            (Op::Jsl, _)
+            | (
                 _,
                 Mode::Abs
                 | Mode::AbsX
@@ -85,7 +97,7 @@ impl Cpu {
                     _ => 0,
                 };
                 if self.mode != Mode::Abs {
-                    self.index_penalty(base, index);
+                    self.index_penalty(self.regs.dbr, base, index);
                 }
                 self.data_address(Self::bank(self.regs.dbr, base) + u32::from(index), false);
             }
@@ -137,7 +149,7 @@ impl Cpu {
             self.data_address(u32::from(base), true);
         } else {
             let next = base.wrapping_add(1);
-            let high = if page_wrap || (self.regs.e && self.mode == Mode::IndX) {
+            let high = if page_wrap {
                 (base & 0xff00) | (next & 0xff)
             } else {
                 next
@@ -184,7 +196,7 @@ impl Cpu {
                 self.begin(Stage::Data);
                 let (bank, index) = match self.mode {
                     Mode::IndY => {
-                        self.index_penalty(offset, self.regs.y);
+                        self.index_penalty(self.regs.dbr, offset, self.regs.y);
                         (self.regs.dbr, self.regs.y)
                     }
                     Mode::StackY => {
@@ -200,13 +212,14 @@ impl Cpu {
         }
     }
 
-    fn index_penalty(&mut self, base: u16, index: u16) {
+    fn index_penalty(&mut self, bank: u8, base: u16, index: u16) {
         if self.op.store()
             || self.op.modify()
             || !self.regs.flag(X)
             || (base ^ base.wrapping_add(index)) & 0xff00 != 0
         {
-            self.idle();
+            let partial = (base & 0xff00) | (base.wrapping_add(index) & 0xff);
+            self.idle_at(Self::bank(bank, partial));
         }
     }
 

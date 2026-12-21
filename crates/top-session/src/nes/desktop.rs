@@ -1094,7 +1094,10 @@ impl NesSession {
         Some(top_host_api::GunGeometry {
             source: [frame.width, frame.height],
             active: [0, 0, frame.width, frame.height],
-            beam: [frame.width, frame.height],
+            beam: [
+                u16::try_from(frame.width).unwrap_or(u16::MAX),
+                u16::try_from(frame.height).unwrap_or(u16::MAX),
+            ],
         })
     }
 

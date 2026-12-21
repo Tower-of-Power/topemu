@@ -893,7 +893,7 @@ impl NsfContainer {
     /// Resolve the `PLAY` cadence for `region` (`S-NES-NSF` §5).
     #[must_use]
     pub const fn resolve_cadence(&self, region: NsfRegion) -> NsfPlayCadence {
-        if self.format == NsfFormat::Nsfe && !self.rates.from_rate_chunk {
+        if matches!(self.format, NsfFormat::Nsfe) && !self.rates.from_rate_chunk {
             return NsfPlayCadence::NominalFrame;
         }
         match region {
@@ -918,7 +918,7 @@ impl NsfContainer {
         };
         if self.rates.from_rate_chunk {
             if raw == 0 {
-                if self.format == NsfFormat::Nsfe {
+                if matches!(self.format, NsfFormat::Nsfe) {
                     NsfPlayCadence::NominalFrame
                 } else {
                     NsfPlayCadence::Microseconds(DEFAULT_NTSC_SPEED_US)
@@ -926,7 +926,7 @@ impl NsfContainer {
             } else {
                 NsfPlayCadence::Microseconds(raw)
             }
-        } else if self.format == NsfFormat::Nsf1 {
+        } else if matches!(self.format, NsfFormat::Nsf1) {
             let normalized = match raw {
                 0 | 16_666 | 16_667 => DEFAULT_NTSC_SPEED_US,
                 custom => custom,
@@ -945,7 +945,7 @@ impl NsfContainer {
         };
         if self.rates.from_rate_chunk {
             if raw == 0 {
-                if self.format == NsfFormat::Nsfe {
+                if matches!(self.format, NsfFormat::Nsfe) {
                     NsfPlayCadence::NominalFrame
                 } else {
                     NsfPlayCadence::Microseconds(DEFAULT_PAL_SPEED_US)
@@ -953,7 +953,7 @@ impl NsfContainer {
             } else {
                 NsfPlayCadence::Microseconds(raw)
             }
-        } else if self.format == NsfFormat::Nsf1 {
+        } else if matches!(self.format, NsfFormat::Nsf1) {
             let normalized = match raw {
                 0 | 20_000 => DEFAULT_PAL_SPEED_US,
                 custom => custom,

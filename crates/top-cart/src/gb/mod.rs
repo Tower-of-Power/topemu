@@ -762,7 +762,7 @@ pub fn resolve(image: Image<'_>, options: Options<'_>) -> Result<Resolution, Res
         .filter(|fact| fact.rom_bytes == len);
     let tail = bytes
         .map_or(tail, tail_header)
-        .filter(|tail| header::mmm01(tail) && (len > HEAD || tail[0x47] != 0x11));
+        .filter(|tail| header::mmm01(*tail) && (len > HEAD || tail[0x47] != 0x11));
     let head = &head[..head.len().min(len)];
     let header = header::Header::parse(head, tail);
     let trusted =

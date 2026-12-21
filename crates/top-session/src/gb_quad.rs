@@ -4,14 +4,13 @@
 use alloc::{boxed::Box, string::String, vec, vec::Vec};
 use core::{fmt::Write as _, num::NonZeroU64};
 
+pub use top_core::gb::dmg07::{Dmg07Options, GbQuad, GbQuadSeat};
 use top_core::{
     Play, RunOutcome as CoreOutcome, System,
     av::{self, PixelCode},
     gb::{
         Gb, GbInput, GbProfile,
-        dmg07::{
-            GbQuad, GbQuadIdentity, GbQuadMachine, GbQuadOutput, GbQuadSeat, QUAD_DELIVERY_TICKS,
-        },
+        dmg07::{GbQuadIdentity, GbQuadMachine, GbQuadOutput, QUAD_DELIVERY_TICKS},
         gb_buttons,
         pair::{GbSeat, LcdState},
     },

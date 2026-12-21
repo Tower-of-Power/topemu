@@ -80,7 +80,7 @@ fn snes_library_scan_identifies_all_extensions_and_canonical_hashes() {
     wait_for("SNES library scan", || app.library.poll());
     app.publish_library();
 
-    let listed: Vec<_> = app.library.listed().collect();
+    let listed = app.library.listed();
     assert_eq!(listed.len(), 4);
     for (_, entry) in &listed {
         assert_eq!(entry.family, Some(Family::Snes));

@@ -4,8 +4,8 @@
 
 use alloc::{boxed::Box, vec, vec::Vec};
 use top_bus::av::{
-    Aperture, Field, FieldCut, FieldInfo, FieldPrefix, FieldWriter, Parity, PixelCode, SourceLine,
-    SourceSpan, Span, VideoStandard, audio_digest,
+    Aperture, Field, FieldCut, FieldInfo, FieldPrefix, FieldWriter, FrameSink, Parity, PixelCode,
+    SourceLine, SourceSpan, Span, VideoStandard, audio_digest,
 };
 use top_sppu::{
     LayerMask, PixelAspectRatio, SNES_HIRES_PIXEL_ASPECT_RATIO, SNES_MAX_INTERLACED_HEIGHT,
@@ -759,9 +759,6 @@ impl System<Snes> {
             }
             r.v += 1;
             if r.v == r.lines(pal) {
-                r.v = 0;
-                r.field = !r.field;
-                r.frame = r.frame.wrapping_add(1);
                 predicted = true;
                 break;
             }

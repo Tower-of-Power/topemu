@@ -309,7 +309,7 @@ impl NesBoardScalars {
     #[must_use]
     pub const fn cold(config: NesConfig) -> Self {
         Self {
-            next_ppu_dot_at: u64::from(config.initial_ppu_alignment),
+            next_ppu_dot_at: config.initial_ppu_alignment as u64,
             next_cpu_cycle_at: 0,
             m2_cycle: 0,
             open_bus: 0,

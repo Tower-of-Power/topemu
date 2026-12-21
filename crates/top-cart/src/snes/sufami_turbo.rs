@@ -390,10 +390,10 @@ pub struct ValidatedSufamiSlot<'a> {
 /// # Errors
 /// Rejects invalid ROM lengths, invalid header/explicit SRAM extents, save bindings on
 /// battery-less cartridges, and mismatched initial SRAM lengths.
-pub fn validate_sufami_slot<'a>(
+pub fn validate_sufami_slot(
     slot: SufamiSlotId,
-    input: SufamiSlotInput<'a>,
-) -> Result<Option<ValidatedSufamiSlot<'a>>, SufamiSlotError> {
+    input: SufamiSlotInput<'_>,
+) -> Result<Option<ValidatedSufamiSlot<'_>>, SufamiSlotError> {
     let SufamiSlotInput::Cartridge { rom, sram, save } = input else {
         return Ok(None);
     };

@@ -136,6 +136,16 @@ fn all_devices_lorom() -> Box<[u8]> {
     for idx in 0u8..8u8 {
         p.extend_from_slice(&[0xAD, 0x18 + idx, 0x42, 0x8D, idx, 0x01]);
     }
+    // Accumulate Port 2 / Multitap history into WRAM $0112 so a mispredicted earlier field
+    // leaves a durable state difference even after a subsequent identical-input field.
+    p.extend_from_slice(&[
+        0xAD, 0x12, 0x01, // LDA $0112
+        0x4D, 0x02, 0x01, // EOR $0102
+        0x4D, 0x03, 0x01, // EOR $0103
+        0x4D, 0x06, 0x01, // EOR $0106
+        0x4D, 0x07, 0x01, // EOR $0107
+        0x8D, 0x12, 0x01, // STA $0112
+    ]);
     // Capture APUIO0 ($2140) -> WRAM $0111
     p.extend_from_slice(&[0xAD, 0x40, 0x21, 0x8D, 0x11, 0x01]);
     // Increment WRAM $0110 and mirror to SRAM $70:0000
@@ -572,6 +582,7 @@ fn movie_binary_round_trip_with_multitap_and_identity_rejection() {
 }
 
 #[test]
+#[allow(clippy::similar_names)]
 fn netplay_loopback_with_multitap_forced_rollback_and_resync() {
     let rom = all_devices_lorom();
 
@@ -621,6 +632,7 @@ fn netplay_loopback_with_multitap_forced_rollback_and_resync() {
 }
 
 #[test]
+#[allow(clippy::similar_names)]
 fn netplay_loopback_forced_rollback_and_resync_converge() {
     let rom = all_devices_lorom();
     let peer_a_sess = boot_session(Board::Ntsc3Chip213, LOROM, rom.clone(), 0x2000, true, true);
@@ -708,6 +720,7 @@ fn netplay_loopback_forced_rollback_and_resync_converge() {
 }
 
 #[test]
+#[allow(clippy::similar_names)]
 fn game_genie_mirrors_dma_and_par_wram_sram_and_unsupported_target_rejection() {
     let rom = cheat_mirror_dma_lorom();
     let mut session = boot_session(Board::Ntsc3Chip213, LOROM, rom.clone(), 0x2000, true, false);
@@ -909,6 +922,7 @@ fn claim_gates_refuse_open_ipl_machine_altering_options_and_enforce_cold_boot() 
 }
 
 #[test]
+#[allow(clippy::similar_names)]
 fn verify_hardcore_and_ranked_claim_gates_from_cold_boot() {
     let rom = all_devices_lorom();
 

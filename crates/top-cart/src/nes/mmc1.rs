@@ -146,6 +146,7 @@ impl Mmc1State {
 
     fn chr_pins(self) -> u8 {
         self.chr
+            .as_slice()
             .get(usize::from(self.last_chr) * usize::from(self.chr_4k()))
             .copied()
             .unwrap_or(0)

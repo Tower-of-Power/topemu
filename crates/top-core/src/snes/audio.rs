@@ -102,15 +102,15 @@ mod tests {
         let mut output = alloc::vec::Vec::new();
         clock.change(&mut mixer, Time::snes_apu(128), [7, -7]);
         clock.publish(&mut mixer, Time::snes_apu(512), false, &mut |sample| {
-            output.push(sample)
+            output.push(sample);
         });
         assert!(output.is_empty());
         clock.publish(&mut mixer, Time::snes_apu(512), true, &mut |sample| {
-            output.push(sample)
+            output.push(sample);
         });
         clock.change(&mut mixer, Time::snes_apu(512), [3, -3]);
         clock.publish(&mut mixer, Time::snes_apu(1025), false, &mut |sample| {
-            output.push(sample)
+            output.push(sample);
         });
         assert_eq!(
             output

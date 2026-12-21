@@ -297,7 +297,7 @@ fn open_ipl_boot_upload_overlay_restart_and_reset() {
     port(&mut sys, 0x2141, 0);
     port(&mut sys, 0x2140, 16);
     let StopOutcome::Stopped(entry) = sys.run_snes(
-        Time::snes_master(150_000),
+        Time::snes_master(sys.machine.sys.state.master + 50_000),
         DebugRequest {
             apu_pcs: &[0x0500, 0x0503],
             ..DEFAULT
@@ -319,7 +319,7 @@ fn open_ipl_boot_upload_overlay_restart_and_reset() {
         }
     );
     let StopOutcome::Stopped(unmapped) = sys.run_snes(
-        Time::snes_master(150_000),
+        Time::snes_master(sys.machine.sys.state.master + 50_000),
         DebugRequest {
             apu_pcs: &[0x0500, 0x0503],
             resume: entry.resume,
@@ -346,6 +346,7 @@ fn open_ipl_boot_upload_overlay_restart_and_reset() {
     send_header(&mut sys, 0x0500, 0, 0xcc);
 }
 
+#[allow(clippy::result_large_err)]
 fn with_ipl(request: IplRequest<'_>, mode: BootMode) -> Result<System<Snes>, BootError> {
     let mut rom = vec![0; 0x8000];
     rom[0] = 0xdb;
@@ -481,6 +482,7 @@ fn port_after_half_window_stages_until_rollover() {
 }
 
 #[test]
+#[allow(clippy::similar_names)]
 fn apu_step_and_listing_use_the_live_ipl() {
     let mut sys = fixture(LOROM);
     let StopOutcome::Stopped(stop) = sys.run_snes(

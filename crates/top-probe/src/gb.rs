@@ -368,7 +368,9 @@ fn decode_cb(cb: u8) -> (&'static str, String, Option<u16>, bool) {
 
 const fn rel_target(pc: u16, raw: u8) -> u16 {
     let disp = i8::from_ne_bytes([raw]);
-    pc.wrapping_add(2).wrapping_add_signed(i16::from(disp))
+    #[allow(clippy::cast_lossless)]
+    let offset = disp as i16;
+    pc.wrapping_add(2).wrapping_add_signed(offset)
 }
 
 fn format_signed_offset(raw: u8) -> String {

@@ -259,12 +259,12 @@ impl Prompt {
         index
     }
 
-    fn select(&mut self, source: Source, compatible: bool) {
+    fn select(&mut self, source: &Source, compatible: bool) {
         let index = self.record_choice(source, compatible);
         self.picker.select(index);
     }
 
-    fn record_choice(&mut self, source: Source, compatible: bool) -> usize {
+    fn record_choice(&mut self, source: &Source, compatible: bool) -> usize {
         let row = Row {
             source: source.clone(),
             compatible,
@@ -274,7 +274,7 @@ impl Prompt {
         let index = self
             .sources
             .iter()
-            .position(|existing| *existing == source)
+            .position(|existing| existing == source)
             .unwrap_or_else(|| self.push(row));
         self.candidates[index].compatible = compatible;
         self.candidates[index].incompatible_board = None;
@@ -344,7 +344,7 @@ impl Prompt {
             Ok((source, compatible)) => {
                 let keep_selection =
                     !work.explicit && self.selected_source() != work.selection.as_ref();
-                let index = self.record_choice(source, compatible);
+                let index = self.record_choice(&source, compatible);
                 if !keep_selection {
                     if work.explicit {
                         self.picker.select(index);
@@ -408,10 +408,10 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             } else if let Some(index) = prompt.sources.iter().position(|row| row == &source) {
                 if prompt.candidates[index].incompatible_board.is_none() {
                     let compatible = prompt.candidates[index].compatible;
-                    prompt.select(source, compatible);
+                    prompt.select(&source, compatible);
                 }
             } else {
-                prompt.select(source, false);
+                prompt.select(&source, false);
             }
         }
         self.xband_prompt = Some(prompt);

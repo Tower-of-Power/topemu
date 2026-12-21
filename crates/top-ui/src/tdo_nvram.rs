@@ -31,7 +31,7 @@ pub fn draw(
 ) -> Option<Action> {
     let mut action = None;
     Window::new(t!("tdo-nvram"))
-        .id(Id::new("3do profile NVRAM"))
+        .id(Id::unique("3do profile NVRAM"))
         .open(open)
         .vscroll(true)
         .show(ui.ctx(), |ui| {

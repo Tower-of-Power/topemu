@@ -26,7 +26,7 @@ pub(super) fn fixture(map: Mapper) -> System<Snes> {
     let (len, base, mode): (_, _, u8) = match map {
         Mapper::LoRom { .. } => (0x8000, 0, 0x20),
         Mapper::HiRom => (0x10000, 0x8000, 0x21),
-        Mapper::ExHiRom => (0x410000, 0x408000, 0x25),
+        Mapper::ExHiRom => (0x0041_0000, 0x0040_8000, 0x25),
         _ => unreachable!("plain mapper fixture"),
     };
     let mut rom = vec![0; len];
@@ -146,6 +146,7 @@ fn clock_rows_compare_both_directions_and_reject_foreign_targets() {
     );
 }
 
+#[allow(clippy::too_many_lines)]
 #[test]
 fn apu_only_and_shared_stops_restore_exact_suffix() {
     for edge in [Time::snes_apu(2), Time::snes_apu(45_056)] {
@@ -698,7 +699,7 @@ fn mdma_alignment_priority_and_zero_count() {
     }
 
     let mut sys = dma_fixture(Board::default(), false);
-    for channel in 0..8 {
+    for channel in 0u16..8 {
         let m = &mut sys.machine.sys;
         let byte = channel.to_le_bytes()[0];
         let address = 0x7e_1000 + u32::from(channel);
@@ -1253,6 +1254,8 @@ fn justifiers_alternate_gun_at_out0_falling_edge_and_obey_wrio() {
 
         run_to_gun_dot(&mut sys, 10 * 1364 + 56 * 4 + 1);
         assert_gun_counters(&mut sys, 56, 10);
+        // Advance into VBlank before toggling active gun so Pink does not latch in Field 0.
+        run_to_gun_dot(&mut sys, 230 * 1364);
         let flags = if dual { 0x98 } else { 0x88 };
         assert_eq!(peripheral_report(&mut sys, 0x4017, 32), 0x000e_5500 | flags);
         assert_eq!(sys.machine.sys.read(0x4017) & 3, 1);

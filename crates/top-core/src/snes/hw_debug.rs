@@ -8,7 +8,7 @@
 //! targets the quiet setup phase before a self-contained sound driver starts
 //! playback. Later S-CPU dependencies cannot be inferred at the capture cut.
 //! Legacy SPC players reconstruct hidden counters and DSP state on load.
-//! Layout reference: https://wiki.superfamicom.org/spc-and-rsn-file-format
+//! Layout reference: <https://wiki.superfamicom.org/spc-and-rsn-file-format>
 
 use super::{DmaChannel, Machine, Snes, SpcRegisters};
 use crate::System;

@@ -443,9 +443,9 @@ fn classify(
         };
         let size = fs::metadata(path).map_or(0, |m| m.len());
         let mut game = listed(Source::file(path), size, Some(Family::Nes), None);
+        game.details.console_badge = Some(meta.badge_label().into());
         game.details.header_name = meta.title;
         game.details.publisher = meta.artist;
-        game.details.console_badge = Some(meta.badge_label().into());
         game.details.file = path.file_name().map(|n| n.to_string_lossy().into_owned());
         game.region = Some(meta.region.label().into());
         return Ok(Some(Classified::Game(Box::new(game), false)));

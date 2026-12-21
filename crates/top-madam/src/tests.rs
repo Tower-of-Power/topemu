@@ -12,12 +12,12 @@ use crate::{
     CEL_PACKED_TRANSPARENT_PKT_B_TICKS, CEL_PIXEL_READ_B_TICKS, CEL_PIXEL_WRITE_B_TICKS,
     CEL_TRANSPARENT_B_TICKS, CHUNK, COLD_MSYSBITS, COLD_PBUS_LEN, CelCommitOutcome,
     CelCornerEngineMode, CelEndRecord, CelFetchWord, CelPacketMode, CelPhase, CelRmwState,
-    MATRIX_BIGNUM_NEG, MATRIX_BIGNUM_POS, MAX_CEL_FETCH_WORDS, MAX_VDL_ENTRY_WORDS, Madam,
-    MadamBusRegion, MadamRevision, MadamState, MatrixPhase, PRIV_CEL_RANGE, PRIV_SPORT_RANGE,
-    SAM_KEY, SAM_MEM_LEN, SAM_PAGE_BYTES, SAM_VDL_CURR_OFFSET, SAM_VDL_PREV_OFFSET, SportFunction,
-    SportOutcome, SportRequest, VERSION, WINDOW_SIZE, abort, ccb_flags, cel_corner_engine_mode,
-    cel_ctl0, cel_status, decode_regctl0_width, matrix_ctrl, matrix_op, matrix_status, mctl,
-    read_sam_row_pixel,
+    CelTimingPolicy, MATRIX_BIGNUM_NEG, MATRIX_BIGNUM_POS, MAX_CEL_FETCH_WORDS,
+    MAX_VDL_ENTRY_WORDS, Madam, MadamBusRegion, MadamRevision, MadamState, MatrixPhase,
+    PRIV_CEL_RANGE, PRIV_SPORT_RANGE, SAM_KEY, SAM_MEM_LEN, SAM_PAGE_BYTES, SAM_VDL_CURR_OFFSET,
+    SAM_VDL_PREV_OFFSET, SportFunction, SportOutcome, SportRequest, VERSION, WINDOW_SIZE, abort,
+    ccb_flags, cel_corner_engine_mode, cel_ctl0, cel_status, decode_regctl0_width, matrix_ctrl,
+    matrix_op, matrix_status, mctl, read_sam_row_pixel,
 };
 
 struct ByteSink(Vec<u8>);
@@ -1829,8 +1829,9 @@ fn cel_lrform_coded_16bpp_sub16bpp_and_stale_pre1_isolation() {
     rp.push(0, 6);
     rp.push(1, 4);
     rp.push(0, 2);
-    write_words(&mut dram, 0x1080, &rp.finish_words(2));
-    write_words(&mut dram, 0x1088, &rp.finish_words(2)); // would draw row 5 if LRFORM leaked
+    let words = rp.finish_words(2);
+    write_words(&mut dram, 0x1080, &words);
+    write_words(&mut dram, 0x1088, &words); // would draw row 5 if LRFORM leaked
     let ccb_p = build_unit_ccb(ccb_flags::ACW | ccb_flags::PACKED, 0x1080, 0, 0, 4, 3, None);
     let _ = run_single_ccb(&mut madam, &mut dram, &mut vram, 0x0280, &ccb_p, 20_000);
     assert_eq!(read_fb_pixel(&vram, 0, 320, 0, 4), colors[1]);
@@ -3718,7 +3719,7 @@ fn fast_cel_reduces_setup_rmw_and_write_latency_with_identical_pixels() {
             assert!(ends[0].raise_spr_irq);
             out_times[idx] = end_at;
             out_pixels[idx] = (0..4u16)
-                .map(|col| read_fb_pixel(&vram, 0, 320, col, 0))
+                .map(|col| read_fb_pixel(&vram, 0, 320, usize::from(col), 0))
                 .collect();
         }
         (

@@ -85,6 +85,7 @@ pub struct SufamiBootIdentity {
 /// # Errors
 /// Returns a typed [`SufamiBiosError`] when missing, bound to the wrong role,
 /// wrong length, or failing SHA-1 / SHA-256 checks.
+#[allow(clippy::result_large_err)]
 pub fn admit_stock_bios(input: SufamiBiosInput<'_>) -> Result<VerifiedSufamiBios, SufamiBiosError> {
     admit_bios(&SUFAMI_BIOS_JP, true, input)
 }
@@ -94,6 +95,7 @@ pub fn admit_stock_bios(input: SufamiBiosInput<'_>) -> Result<VerifiedSufamiBios
 ///
 /// # Errors
 /// See [`admit_stock_bios`].
+#[allow(clippy::result_large_err)]
 pub fn admit_bios(
     expected: &SufamiBiosSpec,
     stock: bool,
@@ -187,6 +189,7 @@ pod_struct!(SufamiTurboScalars {
 impl SufamiTurboScalars {
     /// Construct Sufami Turbo scalar state from resolved slot presence and SRAM sizes.
     #[must_use]
+    #[allow(clippy::similar_names)]
     pub const fn new(
         slot_a_present: bool,
         slot_b_present: bool,
@@ -248,6 +251,7 @@ pub(in crate::snes) enum SufamiTarget {
 /// - `$60–$63 / $E0–$E3`: Slot A SRAM (open bus when empty or battery-less)
 /// - `$70–$73 / $F0–$F3`: Slot B SRAM (open bus when empty or battery-less)
 #[must_use]
+#[allow(clippy::similar_names)]
 pub(in crate::snes) fn decode_target(
     address: u32,
     bios_rom_len: usize,
@@ -308,6 +312,7 @@ pub(in crate::snes) fn decode_target(
 
 /// Copyable snapshot of Sufami Turbo mapping geometry for side-effect-free
 /// debugger address classification (`SnesAddressMap`).
+#[allow(clippy::struct_field_names)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in crate::snes) struct SufamiAddressMap {
     pub(in crate::snes) bios_rom_len: usize,
@@ -332,6 +337,7 @@ pub(in crate::snes) struct SufamiTurboCartridge {
 
 impl SufamiTurboCartridge {
     /// Validate and construct a Sufami Turbo composition before mutating machine state.
+    #[allow(clippy::result_large_err)]
     pub(in crate::snes) fn build(
         bios: &VerifiedSufamiBios,
         composition: SufamiComposition<'_>,

@@ -9,7 +9,7 @@ use alloc::{
     vec::Vec,
 };
 use core::{fmt::Display, ops::Range};
-use gimli::{Dwarf, EndianSlice, FileEntry, LineProgramHeader, RunTimeEndian, Section, Unit};
+use gimli::{Dwarf, EndianSlice, FileEntry, LineProgramHeader, RunTimeEndian, Unit};
 
 use super::{
     ADDRESS_LIMIT, MAX_NAME, MAX_RECORDS, ParseResult, Parsed, SourceLine, map, normalize_path,

@@ -7,14 +7,6 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use top_core::{
-    System,
-    gb::{
-        Gb, GbConfig, GbProfile,
-        dmg07::{Dmg07Options, GbQuad, GbQuadSeat},
-        pair::{GbPair, GbPairOptions, GbSeat, IrRoute, SerialTopology},
-    },
-};
 use top_host_api::{EffectKind, GbPrintedPage, HostEvent, HostEventKind, ResetKind};
 use top_platform_sdl::{SdlAudio, Window};
 use top_runtime::{
@@ -23,9 +15,10 @@ use top_runtime::{
     input::{Binding, Button, Control, Input, InputProvider, Port},
 };
 use top_session::gb_pair::{
-    GB_AUDIO_FOCUS_KEY, GbPairSession, gb_seat_save_filename, printed_page_png, printer_paper,
+    GB_AUDIO_FOCUS_KEY, Gb, GbConfig, GbPair, GbPairOptions, GbPairSession, GbProfile, GbSeat,
+    IrRoute, SerialTopology, System, gb_seat_save_filename, printed_page_png, printer_paper,
 };
-use top_session::gb_quad::{GB_QUAD_CABLE_KEYS, GbQuadSession};
+use top_session::gb_quad::{Dmg07Options, GB_QUAD_CABLE_KEYS, GbQuad, GbQuadSeat, GbQuadSession};
 use top_ui::{ColorImage, Ui, game_list::ImageVariant, settings::DataFolder};
 
 use super::{Desktop, FileChoice};

@@ -1481,7 +1481,7 @@ const fn sm83_cycle_kind(kind: Kind) -> CycleKind {
 
 // The shared board scheduler uses this seam for devices wired to an external
 // display, matrix and mixer. Standalone keeps its canonical FrameSink path.
-trait GbOutput: FrameSink {
+pub(super) trait GbOutput: FrameSink {
     const EMBEDDED: bool = false;
 
     fn joyp(&mut self, _at: u64, _old: u8, _select: u8) -> Option<(u8, u8)> {

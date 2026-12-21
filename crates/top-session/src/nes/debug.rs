@@ -452,7 +452,7 @@ impl NesSession {
         self.debug_admit()?;
         let from = self.cut();
         let debug = self.debugger.as_mut().ok_or(DebugError::Unavailable)?;
-        let anchor = debug.anchor.as_ref().ok_or(DebugError::Unavailable)?;
+        let anchor = debug.anchor.as_mut().ok_or(DebugError::Unavailable)?;
         let target = debug
             .inspect
             .obs
@@ -466,7 +466,7 @@ impl NesSession {
             .save(&mut self.states.at_ceiling)
             .map_err(|_| DebugError::Unavailable)?;
         self.system
-            .load(&anchor.slot)
+            .load(&mut anchor.slot)
             .map_err(|_| DebugError::Unavailable)?;
         let mut prefix = anchor.prefix.clone();
         let replay = self
@@ -474,7 +474,7 @@ impl NesSession {
             .nes_run_until_video(&mut Play, target, &mut prefix);
         if !matches!(replay, RunOutcome::Reached(at) if at == target) {
             self.system
-                .load(&self.states.at_ceiling)
+                .load(&mut self.states.at_ceiling)
                 .map_err(|_| DebugError::Unavailable)?;
             return Err(DebugError::Unavailable);
         }

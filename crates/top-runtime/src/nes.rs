@@ -20,11 +20,8 @@ use top_content::nes::{
     container::{Console, DiskKind, HardwareFields, NesContainer, OtherMedia, Timing},
     loader::{Load, LoadError, Provenance, ResolvedCartridge},
 };
-pub use top_core::nes::FdsLoadError;
-use top_core::nes::{
-    ExpansionAudioRouting, FdsBoard, NesBoard, NesBootMedia, NesConfig, NesConsoleProfile,
-    NromPrgRamPolicy,
-};
+pub use top_core::nes::{ExpansionAudioRouting, FdsLoadError, NromPrgRamPolicy};
+use top_core::nes::{FdsBoard, NesBoard, NesBootMedia, NesConfig, NesConsoleProfile};
 use top_host_api::DebugError;
 use top_session::{
     IntegrityClaim, NES_EXPANSION_AUDIO_MOD_KEY, NES_JOYPAD, NES_OVERCLOCK_KEY,
@@ -878,7 +875,7 @@ mod tests {
         runtime.send(tag, cmd).unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         loop {
-            for event in runtime.events().drain() {
+            for event in runtime.events().try_iter() {
                 if let Event::Command { tag: got, result } = event
                     && got == tag
                 {
@@ -1074,7 +1071,7 @@ mod tests {
             assert!(
                 matches!(
                     send_and_wait(&rt, tag, Command::Input(ev)),
-                    Err(CommandError::Event(top_host_api::EventError::Refused))
+                    Err(CommandError::Input(top_host_api::EventError::Refused))
                 ),
                 "runtime must refuse {key}={value} under integrity mode"
             );

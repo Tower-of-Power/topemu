@@ -47,7 +47,7 @@ const MODE3_SPR_FILL: Color32 = Color32::from_rgb(209, 98, 72);
 const MODE3_GROWTH_GRID_FILL: Color32 = Color32::from_rgb(84, 54, 24);
 
 /// Source and symbol context captured on the core thread for the selected event PC.
-pub(super) struct SelectedSource {
+pub(in crate::debugger) struct SelectedSource {
     pub bank: u16,
     pub pc: u16,
     pub symbol: Option<(String, u32)>,

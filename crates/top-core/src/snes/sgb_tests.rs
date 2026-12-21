@@ -615,9 +615,12 @@ fn fixture2_packets_pads_and_multipacket_witness() {
     gb_emit_packet(&mut gb, &mlt_packet, 0x20); // valid stop
     // Busy-wait briefly (~100 M-cycles) so SNES switches to 2P and sets pads $FE/$DF.
     gb.extend([0x06, 0x40, 0x05, 0x20, 0xfd]); // LD B,$40; DEC B; JR NZ,-3
-    // Sample JOYP sequence: $30 (ID 0 -> $F), $20 (pad 1 dir -> $E), $30 (rise P15 -> ID 1 -> $E),
-    // $10 (pad 2 action -> $D), $30 (rise P15 -> wrap ID 0 -> $F).
-    for (i, sel) in [0x30u8, 0x20, 0x30, 0x10, 0x30].into_iter().enumerate() {
+    // Sample JOYP sequence: $30 (ID 0 -> $F), $20 (pad 1 dir -> $E), $10 (pad 1 btns, drop P15),
+    // $30 (rise P15 -> ID 1 -> $E), $10 (pad 2 action -> $D, drop P15), $30 (rise P15 -> wrap ID 0 -> $F).
+    for (i, sel) in [0x30u8, 0x20, 0x10, 0x30, 0x10, 0x30]
+        .into_iter()
+        .enumerate()
+    {
         gb_ldh(&mut gb, 0x00, sel);
         gb.extend([0xf0, 0x00, 0xea, u8::try_from(i).unwrap(), 0xc0]); // LDH A,($00); LD ($C000+i),A
     }
@@ -723,9 +726,10 @@ fn fixture2_packets_pads_and_multipacket_witness() {
     let gb_wram = sys.snes_sgb_wram().unwrap();
     assert_eq!(gb_wram[0] & 0x0f, 0x0f); // ID 0
     assert_eq!(gb_wram[1] & 0x0f, 0x0e); // pad 1 Right pressed ($FE)
-    assert_eq!(gb_wram[2] & 0x0f, 0x0e); // ID 1
-    assert_eq!(gb_wram[3] & 0x0f, 0x0d); // pad 2 B pressed ($DF -> high nibble $D)
-    assert_eq!(gb_wram[4] & 0x0f, 0x0f); // wrapped back to ID 0
+    assert_eq!(gb_wram[2] & 0x0f, 0x0f); // pad 1 buttons (drops P15)
+    assert_eq!(gb_wram[3] & 0x0f, 0x0e); // ID 1 (after P15 rising edge)
+    assert_eq!(gb_wram[4] & 0x0f, 0x0d); // pad 2 B pressed ($DF -> high nibble $D)
+    assert_eq!(gb_wram[5] & 0x0f, 0x0f); // wrapped back to ID 0
 
     // Verify assembled 15 + 16 = 31 ATTR_BLK bytes including straddling record 3.
     assert_eq!(&wram[0x0200..0x020f], &attr_p1[1..16]);
@@ -733,6 +737,7 @@ fn fixture2_packets_pads_and_multipacket_witness() {
 
     // 2b. Verify 4-pad cycling to $C and 1-pad clamp.
     let mut gb_mlt = Vec::new();
+    gb_ldh(&mut gb_mlt, 0x00, 0x30);
     // Wait (~2,560 master cycles) for SNES to set 4P mode ($B1).
     gb_mlt.extend([0x06, 0x20, 0x05, 0x20, 0xfd]);
     for i in 0u8..5 {
@@ -750,6 +755,11 @@ fn fixture2_packets_pads_and_multipacket_witness() {
     gb_mlt.push(0x76);
 
     let mut snes_mlt = Asm65816::new();
+    snes_mlt.store8(0x6003, 0x81); // 1P mode + run so GB sets JOYP=$30 before 4P
+    snes_mlt.ldx_imm(0xe0);
+    let d0 = snes_mlt.pc();
+    snes_mlt.inx();
+    snes_mlt.bne_back(d0);
     snes_mlt.store8(0x6003, 0xb1); // 4P mode + run
     // Delay (~33k master cycles) before switching to 1P mode.
     snes_mlt.ldy_imm(0x04);
@@ -1062,12 +1072,54 @@ fn fixture4_palettes_attributes_border_and_mask_witnesses() {
         [0xb9, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], // cancel mask
     ];
 
-    let mut gb = Vec::new();
+    // Compact SM83 loop emitting all 16 packets stored at ROM $0200..$0300.
+    let mut gb = Vec::with_capacity(0x01b0);
+    gb.extend([0x21, 0x00, 0x02]); // LD HL,$0200
+    gb.extend([0x16, 0x10]); // LD D,$10 (16 packets)
+    let pkt_loop = gb.len();
+    gb.push(0xaf); // XOR A ($00 reset pulse)
+    gb.extend([0xe0, 0x00]); // LDH ($00),A
+    gb.extend([0x00; 5]);
+    gb.extend([0x1e, 0x10]); // LD E,$10 (16 bytes/packet)
+    let byte_loop = gb.len();
+    gb.extend([0x4e, 0x23]); // LD C,(HL); INC HL
+    gb.extend([0x06, 0x08]); // LD B,$08 (8 bits/byte)
+    let bit_loop = gb.len();
+    gb.extend([0x3e, 0x30, 0xe0, 0x00]); // idle separator
+    gb.extend([0x00; 15]);
+    gb.extend([0xcb, 0x09]); // RRC C (LSB -> carry)
+    gb.extend([0x38, 0x04]); // JR C,+4 -> LD A,$10
+    gb.extend([0x3e, 0x20, 0x18, 0x02]); // bit 0: LD A,$20; JR +2
+    gb.extend([0x3e, 0x10]); // bit 1: LD A,$10
+    gb.extend([0xe0, 0x00]); // LDH ($00),A
+    gb.extend([0x00; 5]);
+    gb.push(0x05); // DEC B
+    let bit_rel =
+        i8::try_from(isize::try_from(bit_loop).unwrap() - isize::try_from(gb.len() + 2).unwrap())
+            .unwrap();
+    gb.extend([0x20, bit_rel.to_le_bytes()[0]]); // JR NZ,bit_loop
+    gb.push(0x1d); // DEC E
+    let byte_rel =
+        i8::try_from(isize::try_from(byte_loop).unwrap() - isize::try_from(gb.len() + 2).unwrap())
+            .unwrap();
+    gb.extend([0x20, byte_rel.to_le_bytes()[0]]); // JR NZ,byte_loop
+    gb.extend([0x3e, 0x30, 0xe0, 0x00]); // stop idle
+    gb.extend([0x00; 15]);
+    gb.extend([0x3e, 0x20, 0xe0, 0x00]); // stop pulse ($20)
+    gb.extend([0x00; 5]);
+    gb.extend([0x3e, 0x30, 0xe0, 0x00]); // final idle
+    gb.extend([0x06, 0x20, 0x05, 0x20, 0xfd]); // inter-packet wait
+    gb.push(0x15); // DEC D
+    let pkt_rel =
+        i8::try_from(isize::try_from(pkt_loop).unwrap() - isize::try_from(gb.len() + 2).unwrap())
+            .unwrap();
+    gb.extend([0x20, pkt_rel.to_le_bytes()[0]]); // JR NZ,pkt_loop
+    gb.push(0x76); // HALT
+    assert!(gb.len() <= 0x0200 - 0x0150);
+    gb.resize(0x0200 - 0x0150, 0);
     for pkt in packets.iter().chain(masks.iter()) {
-        gb_emit_packet(&mut gb, pkt, 0x20);
-        gb.extend([0x06, 0x20, 0x05, 0x20, 0xfd]);
+        gb.extend_from_slice(pkt);
     }
-    gb.push(0x76);
 
     // SNES witness receives all 16 packets sequentially into WRAM $0400..$0500, applies
     // PAL01 CGRAM entries (color 0 = $001F, colors 1..3 = $0111/$0222/$0333),
@@ -1324,10 +1376,11 @@ fn fixture5_timing_dividers_apu_cut_reset_and_restoration() {
     snes_run.store8(0x6003, 0x81);
     snes_run.stp();
 
+    let snes_prog = snes_run.finish();
     let mut straight = boot_synth(
         Board::Ntsc3Chip213,
         SgbModel::Sgb2,
-        &snes_run.finish(),
+        &snes_prog,
         &gb_prog,
         true,
         None,
@@ -1335,7 +1388,7 @@ fn fixture5_timing_dividers_apu_cut_reset_and_restoration() {
     let mut split = boot_synth(
         Board::Ntsc3Chip213,
         SgbModel::Sgb2,
-        &snes_run.finish(),
+        &snes_prog,
         &gb_prog,
         true,
         None,
@@ -1378,14 +1431,18 @@ fn fixture5_timing_dividers_apu_cut_reset_and_restoration() {
     );
 
     // Run from restored fractional cut to `end` in Play mode and compare with Exact!
-    assert_eq!(split.run_until(&mut Play, end), RunOutcome::Reached(end));
+    let mut slot = split.slot();
+    assert_eq!(
+        split.run_until(&mut Play, end, &mut slot),
+        RunOutcome::Reached(end)
+    );
     assert_eq!(split.snes_sgb_gb_cut(), straight.snes_sgb_gb_cut());
     assert_eq!(split.snes_sgb_wram(), straight.snes_sgb_wram());
     assert_eq!(split.snes_sgb_cart_ram(), straight.snes_sgb_cart_ram());
 
     // Restore from File snapshot too.
     let mut scratch = Scratch::new(super::Scalars::default());
-    let mut dir = Directory::new();
+    let mut dir = Directory::new(16);
     split
         .load_snes_file(&file_snap, &mut scratch, &mut dir)
         .unwrap();
@@ -1536,10 +1593,11 @@ fn fixture6_audio_projection_mixing_mute_and_saturation() {
     snes.store8(0x6003, 0x81);
     snes.stp();
 
+    let snes_prog = snes.finish();
     let mut full = boot_synth(
         Board::Ntsc3Chip213,
         SgbModel::Sgb1,
-        &snes.finish(),
+        &snes_prog,
         &gb_snd,
         false,
         None,
@@ -1547,7 +1605,7 @@ fn fixture6_audio_projection_mixing_mute_and_saturation() {
     let mut resumed = boot_synth(
         Board::Ntsc3Chip213,
         SgbModel::Sgb1,
-        &snes.finish(),
+        &snes_prog,
         &gb_snd,
         false,
         None,
@@ -1602,10 +1660,10 @@ fn fixture7_stock_inventory_and_acceptance_smoke() {
         assert_eq!(spec.bytes, expected_len);
     }
     // Verify distinct digests across all four stock BIOS revisions.
-    for i in 0..STOCK_SGB_BIOSES.len() {
-        for j in (i + 1)..STOCK_SGB_BIOSES.len() {
-            assert_ne!(STOCK_SGB_BIOSES[i].sha1, STOCK_SGB_BIOSES[j].sha1);
-            assert_ne!(STOCK_SGB_BIOSES[i].sha256, STOCK_SGB_BIOSES[j].sha256);
+    for (i, left) in STOCK_SGB_BIOSES.iter().enumerate() {
+        for right in &STOCK_SGB_BIOSES[(i + 1)..] {
+            assert_ne!(left.sha1, right.sha1);
+            assert_ne!(left.sha256, right.sha256);
         }
     }
 }

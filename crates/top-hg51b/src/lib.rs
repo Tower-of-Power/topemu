@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Hitachi `HG51B169` (Capcom `Cx4`) 24-bit RISC DSP core for TopEmu.
+//! Hitachi `HG51B169` (Capcom `Cx4`) 24-bit RISC DSP core for `TopEmu`.
 //!
 //! Implements the clean-room hardware contract specified in
 //! `crates/top-core/src/snes/chips/cx4.rs`:
@@ -26,7 +26,6 @@ mod tests;
 use alu::{
     CONSTANTS, Flags, MASK_24, add, multiply_signed_24, preshift_a, rotate_right,
     shift_left_logical, shift_right_arith, shift_right_logical, sign_extend_byte, sign_extend_word,
-    sub,
 };
 use top_state::pod_struct;
 
@@ -972,12 +971,12 @@ impl Core {
             0x4800 | 0x4C00 => {
                 let rhs = preshift_a(self.a, sub);
                 let lhs = self.operand(family == 0x4C00, imm8, reg);
-                let _ = sub(lhs, rhs, &mut flags);
+                let _ = alu::sub(lhs, rhs, &mut flags);
             }
             0x5000 | 0x5400 => {
                 let lhs = preshift_a(self.a, sub);
                 let rhs = self.operand(family == 0x5400, imm8, reg);
-                let _ = sub(lhs, rhs, &mut flags);
+                let _ = alu::sub(lhs, rhs, &mut flags);
             }
             0x5800 => match sub {
                 1 => {
@@ -1054,10 +1053,10 @@ impl Core {
                 self.a = add(preshift_a(self.a, sub), op, &mut flags);
             }
             0x8800 => {
-                self.a = sub(op, preshift_a(self.a, sub), &mut flags);
+                self.a = alu::sub(op, preshift_a(self.a, sub), &mut flags);
             }
             0x9000 => {
-                self.a = sub(preshift_a(self.a, sub), op, &mut flags);
+                self.a = alu::sub(preshift_a(self.a, sub), op, &mut flags);
             }
             0x9800 => {
                 let (hi, lo) = multiply_signed_24(self.a, op);

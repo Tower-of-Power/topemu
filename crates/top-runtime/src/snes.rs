@@ -90,6 +90,7 @@ pub fn resolve_snes_for_loader(
 /// # Errors
 /// Reports I/O, D8 content resolution, IPL verification, or boot failures
 /// without mutating durable saves.
+#[allow(clippy::result_large_err)]
 pub fn build_snes_session_from_path(
     path: &Path,
     options: &SnesLoadOptions,
@@ -105,6 +106,7 @@ pub fn build_snes_session_from_path(
 ///
 /// # Errors
 /// Reports D8 content resolution, IPL verification, or boot failures.
+#[allow(clippy::result_large_err)]
 pub fn build_snes_session_from_bytes(
     bytes: &[u8],
     options: &SnesLoadOptions,
@@ -119,6 +121,7 @@ pub fn build_snes_session_from_bytes(
 ///
 /// # Errors
 /// Reports IPL verification, cartridge extent, or initial SRAM errors.
+#[allow(clippy::result_large_err)]
 pub fn build_snes_session(
     resolved: &SnesResolvedContent,
     launch: &SnesLaunch<'_>,
@@ -130,6 +133,7 @@ pub fn build_snes_session(
 ///
 /// # Errors
 /// Reports boot and seed validation errors.
+#[allow(clippy::result_large_err)]
 pub fn build_snes_session_with_rtc(
     resolved: &SnesResolvedContent,
     launch: &SnesLaunch<'_>,
@@ -183,6 +187,7 @@ impl Default for SnesXbandLaunch<'_> {
 /// # Errors
 /// Reports XBAND firmware verification, incompatible game board/extent, IPL,
 /// or initial SRAM errors.
+#[allow(clippy::result_large_err)]
 pub fn build_snes_xband_session(
     xband_rom: &[u8],
     game: &SnesResolvedContent,
@@ -213,6 +218,7 @@ pub fn build_snes_xband_session(
 ///
 /// # Errors
 /// See [`build_snes_xband_session`].
+#[allow(clippy::result_large_err)]
 pub fn build_snes_xband_session_with_spec(
     expected: &XbandFirmwareSpec,
     stock: bool,
@@ -253,6 +259,7 @@ pub fn build_snes_xband_session_with_spec(
 /// # Errors
 /// Reports SNES SGB BIOS verification, GB boot/cartridge admission, IPL, or
 /// peripheral setup errors.
+#[allow(clippy::result_large_err)]
 pub fn build_snes_sgb_session(
     bios: SgbBiosInput<'_>,
     gb_boot: BootSource,
@@ -280,6 +287,7 @@ pub fn build_snes_sgb_session(
 ///
 /// # Errors
 /// See [`build_snes_sgb_session`].
+#[allow(clippy::result_large_err)]
 pub fn build_snes_sgb_session_with_spec(
     expected: &SgbBiosSpec,
     stock: bool,

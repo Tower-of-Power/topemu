@@ -59,7 +59,7 @@
 //! # References
 //!
 //! 1. Public SPC700 v0.30 & ID666 / `xid6` file format specification
-//!    (SNESdev Wiki / SnesLab).
+//!    (`SNESdev` Wiki / `SnesLab`).
 //! 2. `crates/top-spc700/src/smp.rs` — standalone `Smp` and `load_spc_io`.
 //! 3. `crates/top-sdsp/src/dsp.rs` — 32-step `Dsp` sequencer.
 //! 4. `crates/top-core/src/snes/audio.rs` and `crates/top-audio/src/snes.rs` —
@@ -293,8 +293,11 @@ impl SpcFile {
             psw: bytes[0x2a],
             sp: bytes[0x2b],
         };
-        let mut aram = Box::new([0_u8; ARAM_LEN]);
+        let mut aram = vec![0_u8; ARAM_LEN].into_boxed_slice();
         aram.copy_from_slice(&bytes[HEADER_LEN..DSP_OFFSET]);
+        let aram: Box<[u8; ARAM_LEN]> = aram
+            .try_into()
+            .unwrap_or_else(|_| unreachable!("ARAM_LEN fixed allocation"));
         let mut dsp_regs = [0_u8; DSP_LEN];
         dsp_regs.copy_from_slice(&bytes[DSP_OFFSET..DSP_OFFSET + DSP_LEN]);
         let mut extra_ram = [0_u8; EXTRA_RAM_LEN];
@@ -1310,7 +1313,7 @@ mod tests {
         let extra_spc = SpcFile::parse(&extra_bytes).unwrap();
         let mut extra_player = SpcPlayer::new(extra_spc);
         let mut extra_pcm = vec![[0_i16; 2]; 512];
-        let _ = extra_player.render(&mut extra_pcm);
+        assert_eq!(extra_player.render(&mut extra_pcm), 512);
         let (extra_l, _) = peak_abs(&extra_pcm);
         assert!(
             extra_l > 4_000,

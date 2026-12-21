@@ -507,10 +507,12 @@ impl NesBoardTrait for Vrc7Board {
     fn write_ppu(&mut self, addr14: u16, value: u8, ciram: &mut [u8; 2048], _m2_cycle: u64) {
         if addr14 >= 0x2000 {
             ciram[ciram_index(addr14, self.mirroring())] = value;
-        } else if let Some(ram) = &mut self.chr_ram {
+        } else {
             let offset = self.chr_offset(addr14);
-            let written = ram.set(offset, value);
-            debug_assert!(written);
+            if let Some(ram) = &mut self.chr_ram {
+                let written = ram.set(offset, value);
+                debug_assert!(written);
+            }
         }
     }
 
