@@ -1643,3 +1643,44 @@ fn pce_core1_identity() {
         );
     }
 }
+
+#[test]
+fn pce_cd1_identity() {
+    use top_core::pce::{
+        PceProfile,
+        cd::{CdBoard, CdBoot, CdUnit, FirmwareRole},
+    };
+
+    let rom = [0; 8192];
+    let boot = CdBoot {
+        board: CdBoard {
+            unit: CdUnit::Ifu30,
+            firmware: FirmwareRole::HuCard,
+        },
+        firmware: &rom,
+        discs: Box::default(),
+        bram: None,
+    };
+    let sys = System::new_pce_cd(PceProfile::default(), boot, INSTANCE).unwrap();
+    assert_eq!(
+        sys.pce_fingerprint(),
+        [
+            0xfc, 0x15, 0xac, 0xfd, 0x61, 0x7c, 0xb5, 0x66, 0xd7, 0x4f, 0x9e, 0xfe, 0xfa, 0x16,
+            0x54, 0x05
+        ]
+    );
+    let mut tools = sys.pce_file_tools().unwrap();
+    let mut file = vec![0; tools.bound];
+    let len = sys.pce_save_file(&mut file, &mut tools).unwrap();
+    let chunks = file_chunks(&file[..len]);
+    for expected in [
+        (*b"PCBR", 1, 0x8f70_4395_17c2_91a3),
+        (*b"PCCD", 1, 0xa851_d7bc_9c32_5434),
+        (*b"PCMX", 2, 0x7d59_5a3f_dbfa_26f4),
+    ] {
+        assert!(
+            chunks.contains(&expected),
+            "missing PCE CD instance {expected:?}"
+        );
+    }
+}

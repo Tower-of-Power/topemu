@@ -1,77 +1,265 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Expansion routing. The blank profile has no installed expansion.
+//! Expansion routing for the installed CD interface and its RAM.
+
+use alloc::boxed::Box;
 
 use top_bus::arbitration::DmaChannel;
+use top_state::{MemBlock, MemClass, Pod};
 
-use super::decode::{PortRead, PortWrite};
+use super::{
+    board::QUEUE,
+    cd::{self, CdBoard, CdBoot, CdView, Drive, DriveState, TrayEvent, board::*},
+    decode::{PortRead, PortWrite},
+};
+use crate::pce::board::Machine;
 
-/// Expansion-owned page and I/O claims arrive here, including when absent.
+const WORK_START: u32 = 0x10_0000;
+const BRAM_START: u32 = 0x1e_e000;
+const PORT_START: u32 = 0x1f_f800;
+pub(super) const FADER_PORT: u32 = PORT_START + 15;
+
 pub(super) enum Expansion {
     Absent,
+    Cd(Box<CdExpansion>),
 }
 
-impl Expansion {
-    pub const fn present(&self) -> bool {
-        match self {
-            Self::Absent => false,
+#[derive(Clone, Copy, Pod)]
+pub(super) struct CdState {
+    #[id(1)]
+    pub drive: DriveState,
+    #[id(2)]
+    tray_queue_len: u8,
+    #[id(3)]
+    tray_queue: [TrayEvent; QUEUE as usize],
+}
+
+impl Default for CdState {
+    fn default() -> Self {
+        Self {
+            drive: DriveState::default(),
+            tray_queue_len: 0,
+            tray_queue: [TrayEvent::default(); QUEUE as usize],
+        }
+    }
+}
+
+impl CdState {
+    pub fn valid(&self, cut: u64, discs: usize, ordinal: u64) -> bool {
+        let Some((live, padding)) = self
+            .tray_queue
+            .split_at_checked(self.tray_queue_len as usize)
+        else {
+            return false;
+        };
+        self.drive.valid(cut, discs)
+            && padding.iter().all(|e| *e == TrayEvent::default())
+            && live.iter().enumerate().all(|(i, e)| {
+                e.at >= cut
+                    && Machine::live_cut(e.at)
+                    && Machine::live_cut(e.at + 1)
+                    && e.ordinal < ordinal
+                    && e.disc.is_none_or(|slot| usize::from(slot) < discs)
+                    && live[..i].iter().all(|old| old.ordinal != e.ordinal)
+            })
+            && live
+                .windows(2)
+                .all(|pair| (pair[0].at, pair[0].ordinal) < (pair[1].at, pair[1].ordinal))
+    }
+
+    pub fn queued(&self) -> &[TrayEvent] {
+        &self.tray_queue[..usize::from(self.tray_queue_len)]
+    }
+}
+
+pub(super) struct CdExpansion {
+    pub(super) board: CdBoard,
+    pub(super) drive: Drive,
+    pub(super) work: MemBlock,
+    pub(super) bram: MemBlock,
+    pub(super) gate: BramState,
+    tray_queue_len: u8,
+    tray_queue: [TrayEvent; QUEUE as usize],
+}
+
+impl CdExpansion {
+    pub(super) fn save(&self) -> CdState {
+        CdState {
+            drive: self.drive.state,
+            tray_queue_len: self.tray_queue_len,
+            tray_queue: self.tray_queue,
         }
     }
 
-    pub const fn irq_level(&self) -> bool {
-        match self {
-            Self::Absent => false,
+    pub(super) fn restore(&mut self, state: CdState, gate: BramState) {
+        self.drive.restore(state.drive);
+        self.tray_queue_len = state.tray_queue_len;
+        self.tray_queue = state.tray_queue;
+        self.gate = gate;
+    }
+
+    pub(super) fn enqueue(&mut self, e: TrayEvent) {
+        let len = self.queued();
+        let index = self.tray_queue[..len].partition_point(|pending| pending.at <= e.at);
+        self.tray_queue.copy_within(index..len, index + 1);
+        self.tray_queue[index] = e;
+        self.tray_queue_len += 1;
+    }
+
+    pub(super) const fn queued(&self) -> usize {
+        self.tray_queue_len as usize
+    }
+
+    pub(super) fn next_tray(&self) -> Option<TrayEvent> {
+        (self.tray_queue_len != 0).then_some(self.tray_queue[0])
+    }
+
+    pub(super) fn apply_tray(&mut self) -> bool {
+        let len = self.queued();
+        let changed = self.drive.change_tray(self.tray_queue[0]);
+        self.tray_queue.copy_within(1..len, 0);
+        self.tray_queue[len - 1] = TrayEvent::default();
+        self.tray_queue_len -= 1;
+        changed
+    }
+
+    pub(super) fn view(&self) -> CdView {
+        self.drive.view(self.gate.locked)
+    }
+
+    fn peek(&self, address: u32) -> PortRead {
+        match address {
+            WORK_START..=0x10_ffff => peek_ram(&self.work, address - WORK_START),
+            BRAM_START..=0x1e_e7ff if !self.gate.locked => {
+                peek_ram(&self.bram, address - BRAM_START)
+            }
+            PORT_START..=FADER_PORT => {
+                PortRead::driven(self.drive.peek((address - PORT_START) as u8))
+            }
+            _ => PortRead::OPEN,
         }
     }
 
-    pub const fn next_edge(&self) -> Option<u64> {
-        match self {
-            Self::Absent => None,
+    fn read(&mut self, address: u32, at: u64) -> PortRead {
+        if (PORT_START..=FADER_PORT).contains(&address) {
+            let port = (address - PORT_START) as u8;
+            if port == 3 {
+                self.gate.locked = true;
+            }
+            return PortRead::driven(self.drive.read(port, at));
         }
-    }
-
-    pub fn service(&mut self, _at: u64) {
-        match self {
-            Self::Absent => {}
-        }
-    }
-
-    pub const fn dma_edge(&self, _channel: DmaChannel<super::cd::Channel>) -> Option<u64> {
-        match self {
-            Self::Absent => None,
-        }
-    }
-
-    pub const fn claims_slot_page(&self, _address: u32) -> bool {
-        match self {
-            Self::Absent => false,
-        }
-    }
-
-    pub fn service_dma(&mut self, _channel: DmaChannel<super::cd::Channel>, _at: u64) {
-        match self {
-            Self::Absent => {}
-        }
-    }
-
-    pub const fn peek(&self, _address: u32) -> PortRead {
-        match self {
-            Self::Absent => PortRead::OPEN,
-        }
-    }
-
-    pub fn read(&mut self, address: u32) -> PortRead {
         self.peek(address)
     }
 
-    pub fn write(&mut self, _address: u32, _data: u8) -> PortWrite {
+    fn write(&mut self, address: u32, data: u8, at: u64) -> PortWrite {
+        match address {
+            WORK_START..=0x10_ffff => write_ram(&mut self.work, address - WORK_START, data),
+            BRAM_START..=0x1e_e7ff if !self.gate.locked => {
+                write_ram(&mut self.bram, address - BRAM_START, data)
+            }
+            PORT_START..=FADER_PORT => {
+                let port = (address - PORT_START) as u8;
+                if port == 7 {
+                    self.gate.locked = data & 0x80 == 0;
+                }
+                self.drive.write(port, data, at);
+                PortWrite::IGNORED
+            }
+            _ => PortWrite::IGNORED,
+        }
+    }
+}
+
+impl Expansion {
+    pub fn installed_cd(&self) -> Option<&CdExpansion> {
         match self {
-            Self::Absent => PortWrite::IGNORED,
+            Self::Absent => None,
+            Self::Cd(cd) => Some(cd),
         }
     }
 
-    pub fn reset(&mut self, _at: u64) {
+    pub fn queued_tray(&self) -> usize {
+        self.installed_cd().map_or(0, CdExpansion::queued)
+    }
+
+    pub fn next_tray(&self) -> Option<TrayEvent> {
+        self.installed_cd().and_then(CdExpansion::next_tray)
+    }
+
+    pub fn cd(boot: CdBoot<'_>) -> Self {
+        Self::Cd(Box::new(CdExpansion {
+            board: boot.board,
+            drive: Drive::new(boot.discs, MemBlock::new(STAGED, MemClass::Volatile, 2048)),
+            work: MemBlock::new(WORK, MemClass::Volatile, 0x1_0000),
+            bram: new_bram(boot.bram),
+            gate: BramState::default(),
+            tray_queue_len: 0,
+            tray_queue: [TrayEvent::default(); QUEUE as usize],
+        }))
+    }
+
+    pub const fn present(&self) -> bool {
+        matches!(self, Self::Cd(_))
+    }
+
+    pub fn irq_level(&self) -> bool {
         match self {
-            Self::Absent => {}
+            Self::Absent => false,
+            Self::Cd(cd) => cd.drive.state.irq_level(),
+        }
+    }
+
+    pub fn next_edge(&self) -> Option<u64> {
+        match self {
+            Self::Absent => None,
+            Self::Cd(cd) => cd.drive.next_edge(),
+        }
+    }
+
+    pub fn service(&mut self, at: u64) -> Option<[i16; 2]> {
+        match self {
+            Self::Absent => None,
+            Self::Cd(cd) => cd.drive.service(at).then(|| cd.drive.state.sample()),
+        }
+    }
+
+    pub const fn dma_edge(&self, _channel: DmaChannel<cd::Channel>) -> Option<u64> {
+        // The ADPCM transfer channel is connected by #560.
+        None
+    }
+
+    pub fn claims_slot_page(&self, address: u32) -> bool {
+        match self {
+            Self::Absent => false,
+            Self::Cd(cd) => cd.board.claims_slot_page(address),
+        }
+    }
+
+    pub fn service_dma(&mut self, _channel: DmaChannel<cd::Channel>, _at: u64) {}
+
+    pub fn peek(&self, address: u32) -> PortRead {
+        match self {
+            Self::Absent => PortRead::OPEN,
+            Self::Cd(cd) => cd.peek(address),
+        }
+    }
+
+    pub fn read(&mut self, address: u32, at: u64) -> PortRead {
+        match self {
+            Self::Absent => PortRead::OPEN,
+            Self::Cd(cd) => cd.read(address, at),
+        }
+    }
+
+    pub fn write(&mut self, address: u32, data: u8, at: u64) -> PortWrite {
+        match self {
+            Self::Absent => PortWrite::IGNORED,
+            Self::Cd(cd) => cd.write(address, data, at),
+        }
+    }
+
+    pub fn reset(&mut self, at: u64) {
+        if let Self::Cd(cd) = self {
+            cd.drive.reset(at);
         }
     }
 }

@@ -462,6 +462,7 @@ use top_state::{MemBlock, MemClass, MemId, StateError, Synced};
 use top_time::{PceTimeError, PceTimebase as Grid, Time};
 
 use super::{
+    cd::{self, CdBoot, CdView, CommandRecord, TrayEvent},
     expansion::Expansion,
     input::{Input, PadState, PceButtons},
     mapper::{self, SlotCard},
@@ -518,6 +519,8 @@ pub enum PceError {
     Past,
     QueueFull,
     OrdinalExhausted,
+    CdMedia,
+    CdUnavailable,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -576,8 +579,39 @@ impl System<Pce> {
         rom: &[u8],
         instance: NonZeroU64,
     ) -> Result<Self, PceError> {
+        Self::new_pce_board(profile, rom, instance, None)
+    }
+
+    /// Build a CD-capable board with normalized firmware and a fixed disc manifest.
+    ///
+    /// # Errors
+    /// Rejects incompatible firmware sizes, invalid disc descriptors or state layout.
+    pub fn new_pce_cd(
+        profile: PceProfile,
+        boot: CdBoot<'_>,
+        instance: NonZeroU64,
+    ) -> Result<Self, PceError> {
+        Self::new_pce_board(profile, boot.firmware, instance, Some(boot))
+    }
+
+    fn new_pce_board(
+        profile: PceProfile,
+        rom: &[u8],
+        instance: NonZeroU64,
+        boot: Option<CdBoot<'_>>,
+    ) -> Result<Self, PceError> {
         let card = SlotCard::linear(rom, profile.linear).ok_or(PceError::RomSize)?;
-        let params = Parameters::new(profile, card.bytes());
+        let mut params = Parameters::new(profile, card.bytes());
+        let (expansion, sound) = if let Some(boot) = boot {
+            if !boot.board.accepts_firmware(rom.len()) {
+                return Err(PceError::RomSize);
+            }
+            params.install_cd(boot.board, &boot.discs)?;
+            let sound = Sound::Cd(params.cd_mixer().expect("installed CD has a mixer"));
+            (Expansion::cd(boot), sound)
+        } else {
+            (Expansion::Absent, Sound::Silent(MixState::default()))
+        };
         let fingerprint = params.machine_identity();
         let sys = Machine {
             params,
@@ -588,9 +622,9 @@ impl System<Pce> {
                 wram: MemBlock::new(WRAM, MemClass::Volatile, mapper::PAGE),
                 card,
                 input: Input::Pad(PadState::default()),
-                expansion: Expansion::Absent,
+                expansion,
                 video: Video::Blank(Raster::default()),
-                sound: Sound::Silent(MixState::default()),
+                sound,
             },
         };
         let mut machine = Synced::new(sys, instance, &fingerprint).map_err(PceError::State)?;
@@ -612,11 +646,12 @@ impl System<Pce> {
         if !Machine::live_cut(tick) || !Machine::live_cut(tick + 1) {
             return Err(PceError::Time(PceTimeError::Horizon));
         }
+        let tray_queued = self.machine.sys.devices.expansion.queued_tray();
         let board = &mut self.machine.sys.board;
         let ordinal = board.ordinal;
         let next = ordinal.checked_add(1).ok_or(PceError::OrdinalExhausted)?;
         let len = board.queued();
-        if len == usize::from(QUEUE) {
+        if len + tray_queued == usize::from(QUEUE) {
             return Err(PceError::QueueFull);
         }
         let index = board.queue[..len].partition_point(|event| event.tick <= tick);
@@ -626,6 +661,117 @@ impl System<Pce> {
         board.ordinal = next;
         self.debug_admissions = self.debug_admissions.wrapping_add(1);
         Ok(ordinal)
+    }
+
+    /// Queue a tray transition using a slot from the immutable boot manifest.
+    /// An omitted time means the current exclusive cut. `None` selects an empty tray.
+    ///
+    /// # Errors
+    /// Rejects absent CD hardware, invalid slots, inadmissible times and a full queue.
+    pub fn pce_set_cd_tray(
+        &mut self,
+        at: Option<Time>,
+        open: bool,
+        disc: Option<u8>,
+    ) -> Result<u64, PceError> {
+        let cut = self.cut();
+        let tick = Grid::edge(at.unwrap_or(cut)).map_err(PceError::Time)?;
+        if tick < cut.edge {
+            return Err(PceError::Past);
+        }
+        if !Machine::live_cut(tick) || !Machine::live_cut(tick + 1) {
+            return Err(PceError::Time(PceTimeError::Horizon));
+        }
+        let machine = &mut self.machine.sys;
+        let Expansion::Cd(cd) = &mut machine.devices.expansion else {
+            return Err(PceError::CdUnavailable);
+        };
+        if disc.is_some_and(|slot| usize::from(slot) >= machine.params.disc_count()) {
+            return Err(PceError::CdMedia);
+        }
+        let board = &mut machine.board;
+        if board.queued() + cd.queued() == usize::from(QUEUE) {
+            return Err(PceError::QueueFull);
+        }
+        let ordinal = board.ordinal;
+        board.ordinal = ordinal.checked_add(1).ok_or(PceError::OrdinalExhausted)?;
+        cd.enqueue(TrayEvent {
+            at: tick,
+            ordinal,
+            open,
+            disc,
+        });
+        self.debug_admissions = self.debug_admissions.wrapping_add(1);
+        Ok(ordinal)
+    }
+
+    #[must_use]
+    pub fn pce_cd_view(&self) -> Option<CdView> {
+        self.machine
+            .sys
+            .devices
+            .expansion
+            .installed_cd()
+            .map(|cd| cd.view())
+    }
+
+    #[must_use]
+    pub fn pce_cd_board(&self) -> Option<cd::CdBoard> {
+        self.machine.sys.params.cd
+    }
+
+    /// Oldest first, up to 16 accepted commands. Restoring a cut clears the log.
+    pub fn pce_cd_commands(&self) -> impl Iterator<Item = &CommandRecord> {
+        self.machine
+            .sys
+            .devices
+            .expansion
+            .installed_cd()
+            .into_iter()
+            .flat_map(|cd| cd.drive.commands())
+    }
+
+    /// Queued response bytes after the current bus latch.
+    #[must_use]
+    pub fn pce_cd_fifo(&self) -> Option<&[u8]> {
+        self.machine
+            .sys
+            .devices
+            .expansion
+            .installed_cd()
+            .map(|cd| cd.drive.pending_data())
+    }
+
+    /// Inspect a normalized disc frame by zero-based LBA without touching the bus.
+    pub fn pce_cd_peek_sector(&self, lba: u32, frame: &mut crate::Frame) -> bool {
+        self.machine
+            .sys
+            .devices
+            .expansion
+            .installed_cd()
+            .is_some_and(|cd| cd.drive.frame(lba, frame))
+    }
+
+    /// Working backup image, independent of the guest's BRAM gate.
+    #[must_use]
+    pub fn pce_bram(&self) -> Option<&[u8]> {
+        self.machine
+            .sys
+            .devices
+            .expansion
+            .installed_cd()
+            .map(|cd| cd.bram.bytes())
+    }
+
+    /// Inspect the installed CD work RAM by linear offset.
+    #[must_use]
+    pub fn pce_cd_work_ram(&self) -> Option<&[u8]> {
+        self.machine
+            .sys
+            .devices
+            .expansion
+            .installed_cd()
+            .map(|cd| cd.work.bytes())
     }
 
     #[must_use]

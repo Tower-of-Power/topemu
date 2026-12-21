@@ -164,3 +164,193 @@
 //! verification for firmware, single-source (Mednafen) for the strong
 //! disc signals. Unknown pressing coverage and hardware boot witnesses
 //! are in U-1673. \[7]\[8]\[12]\[18]
+
+use alloc::boxed::Box;
+
+use sha2::{Digest, Sha256};
+use top_audio::pce::OutputPath;
+use top_bus::pce_observe::StorageByte;
+use top_state::{MemBlock, MemClass, MemId, Pod, file::Medium};
+
+use crate::CdMedia;
+use crate::pce::decode::{PortRead, PortWrite};
+
+pub(in crate::pce) const BRAM_PATH: [u8; 4] = *b"BRAM";
+pub(in crate::pce) const BRAM_CHUNK: [u8; 4] = *b"PCBR";
+pub(in crate::pce) const BRAM: MemId = MemId {
+    path: BRAM_PATH,
+    key: 1,
+};
+pub(in crate::pce) const WORK: MemId = MemId {
+    path: super::transport::PATH,
+    key: 1,
+};
+pub(in crate::pce) const STAGED: MemId = MemId {
+    path: super::transport::PATH,
+    key: 2,
+};
+pub const BRAM_LEN: usize = 0x800;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum CdUnit {
+    Ifu30 = 1,
+    TurboGrafxCd = 2,
+    SuperCd = 3,
+    Duo = 4,
+}
+
+impl CdUnit {
+    pub(in crate::pce) const fn output(self) -> OutputPath {
+        match self {
+            Self::Ifu30 => OutputPath::Ifu30,
+            Self::TurboGrafxCd => OutputPath::TurboGrafxCd,
+            Self::SuperCd => OutputPath::SuperCd,
+            Self::Duo => OutputPath::Duo,
+        }
+    }
+}
+
+/// Role resolved by the host from the board and normalized boot image.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum FirmwareRole {
+    HuCard = 1,
+    System10Jp = 2,
+    System20Jp = 3,
+    System21Jp = 4,
+    System20Us = 5,
+    System30Jp = 6,
+    System30Us = 7,
+    IntegratedSystem3 = 8,
+    ArcadePro = 9,
+    GamesExpressBlue = 10,
+    GamesExpressGreen = 11,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SuperProvider {
+    Onboard,
+    SystemCard,
+    ArcadePro,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CdBoard {
+    pub unit: CdUnit,
+    pub firmware: FirmwareRole,
+}
+
+impl CdBoard {
+    #[must_use]
+    pub const fn super_provider(self) -> Option<SuperProvider> {
+        match (self.firmware, self.unit) {
+            (FirmwareRole::ArcadePro, _) => Some(SuperProvider::ArcadePro),
+            (FirmwareRole::System30Jp | FirmwareRole::System30Us, _) => {
+                Some(SuperProvider::SystemCard)
+            }
+            (_, CdUnit::SuperCd | CdUnit::Duo) => Some(SuperProvider::Onboard),
+            _ => None,
+        }
+    }
+
+    pub(in crate::pce) const fn accepts_firmware(self, len: usize) -> bool {
+        match self.firmware {
+            FirmwareRole::HuCard => true,
+            FirmwareRole::GamesExpressBlue => len == 0x8000,
+            FirmwareRole::GamesExpressGreen => len == 0x4000,
+            FirmwareRole::IntegratedSystem3 => {
+                matches!(self.unit, CdUnit::SuperCd | CdUnit::Duo) && len == 0x40000
+            }
+            _ => len == 0x40000,
+        }
+    }
+
+    pub(in crate::pce) const fn claims_slot_page(self, address: u32) -> bool {
+        // #560 installs the selected Super RAM provider at $68..$7F.
+        matches!(
+            self.firmware,
+            FirmwareRole::GamesExpressBlue | FirmwareRole::GamesExpressGreen
+        ) && address >= 0x0d_0000
+            && address <= 0x0f_ffff
+    }
+}
+
+/// Boot inputs for an installed CD unit. The immutable disc manifest is in
+/// tray-slot order. Slot zero is initially inserted when the list is nonempty.
+pub struct CdBoot<'a> {
+    pub board: CdBoard,
+    pub firmware: &'a [u8],
+    pub discs: Box<[CdMedia]>,
+    pub bram: Option<&'a [u8; BRAM_LEN]>,
+}
+
+pub(in crate::pce) fn medium(media: &CdMedia) -> Option<Medium> {
+    let lead_out = media.lead_out();
+    if media.tracks().is_empty()
+        || lead_out <= super::playback::BIAS
+        || !media.contains_frame(super::playback::BIAS)
+    {
+        return None;
+    }
+    let hash = media.fingerprint().unwrap_or_else(|| {
+        // Unfingerprinted resident fixtures still bind the track geometry
+        // as well as the raw and subcode digest.
+        let mut h = Sha256::new();
+        h.update(b"PCE CD resident v1");
+        h.update(media.media_digest());
+        h.update(lead_out.to_be_bytes());
+        for track in media.tracks() {
+            h.update(track.start.to_be_bytes());
+            h.update(track.index_one.to_be_bytes());
+            h.update([u8::from(track.data)]);
+        }
+        if let Some(layout) = media.layout() {
+            for session in layout.sessions() {
+                h.update([session.first_track, session.last_track]);
+                h.update(session.start.to_be_bytes());
+                h.update(session.lead_out.to_be_bytes());
+            }
+        }
+        h.finalize().into()
+    });
+    Some(Medium {
+        hash,
+        len: u64::from(lead_out) * (2352 + 96),
+    })
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+pub(in crate::pce) struct BramState {
+    #[id(1)]
+    pub locked: bool,
+}
+
+pub(in crate::pce) fn new_bram(image: Option<&[u8; BRAM_LEN]>) -> MemBlock {
+    let mut ram = MemBlock::new(BRAM, MemClass::Durable, BRAM_LEN);
+    let initial: &[u8] = image.map_or(&[0x48, 0x55, 0x42, 0x4d, 0, 0x88, 0x10, 0x80], |bytes| {
+        bytes
+    });
+    assert!(ram.write(0, initial));
+    ram
+}
+
+pub(in crate::pce) fn peek_ram(ram: &MemBlock, offset: u32) -> PortRead {
+    PortRead::stored(ram.bytes()[offset as usize], storage(ram, offset))
+}
+
+pub(in crate::pce) fn write_ram(ram: &mut MemBlock, offset: u32, data: u8) -> PortWrite {
+    assert!(ram.write(offset as usize, &[data]));
+    PortWrite {
+        storage: Some(storage(ram, offset)),
+        pins: None,
+    }
+}
+
+fn storage(ram: &MemBlock, offset: u32) -> StorageByte {
+    StorageByte {
+        id: ram.id(),
+        offset,
+        lane: 0,
+    }
+}
