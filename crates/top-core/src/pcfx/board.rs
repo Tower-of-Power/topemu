@@ -141,6 +141,7 @@
 //! ```text
 //! Port  Name  R/W  Fields                                                        Reset
 //! F00   TCR   R/W  b0 TIEN interrupt enable, b1 TCE count enable, b2 TIREQ       0
+//! F40   -     -    no register: reads 0, writes ignored                            -
 //! F80   TMR   R/W  16-bit reload value                                           0
 //! FC0   DWC   R    16-bit down counter                                           0
 //! ```
