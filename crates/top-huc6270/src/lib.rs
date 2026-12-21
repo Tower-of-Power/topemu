@@ -469,6 +469,7 @@
 //! [TurboGrafx-16 Hardware Notes]: https://github.com/asterick/TurboSharp/blob/master/Text/pcetech.txt
 
 #![no_std]
+#![forbid(unsafe_code)]
 
 pub mod vce;
 pub mod vpc;
