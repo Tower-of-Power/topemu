@@ -135,6 +135,35 @@ repository under `$TOP_CORPUS_DIR/oracles/lynx/` and
 for the reproducible Linux build recipe, headless flags, stock settings,
 determinism caveat, and clean-room boundary.
 
+## Game Boy Advance test ROMs
+
+The [GBA manifest](testroms/gba.sha256) lists the built ROMs of five public
+suites by SHA-256. They are never committed. Its comment lines give the pinned
+upstream revision and licence of each suite. Fetch them from a shell whose
+`REPO` is the TopEmu checkout.
+
+```sh
+mkdir -p "$TOP_CORPUS_DIR/testroms/gba" && cd "$TOP_CORPUS_DIR/testroms/gba"
+fetch() { # directory repository commit
+  mkdir -p "$1" && curl --fail --location --retry 3 "https://codeload.github.com/$2/tar.gz/$3" \
+    | tar -xz -C "$1" --strip-components=1
+}
+fetch jsmolka jsmolka/gba-tests a7113b67e63f83a9b321696ddd7042ccfad6c881
+fetch armwrestler destoer/armwrestler-gba-fixed 802e55ad61b421f4bbbc6f74f96aa4e5df4d630f
+fetch fuzzarm DenSinH/FuzzARM a675329cd57da48e3e406216ba2d79dd7e09ee20
+fetch nba-hw-test nba-emu/hw-test 3932a0e54dbb5d94b84798d2d5e462e080b95599
+# The mGBA suite repository holds source only. This is its official build.
+curl --fail --location --retry 3 https://s3.amazonaws.com/mgba/suite-latest.zip -o mgba-suite.zip
+echo 'b802bb1a08566456f1820d09f8c5362ede30c838297fd05acdf862f1b1e790a5  mgba-suite.zip' | sha256sum --strict -c -
+unzip -q mgba-suite.zip -d mgba-suite
+sha256sum --strict -c --quiet - < "$REPO/corpus/testroms/gba.sha256"
+```
+
+`suite-latest.zip` moves with upstream. If its hash no longer matches, take the
+copy of that hash from your local corpus or build commit
+`e6942030d25ffe3ba76c72b73a86da073ec857cc` with devkitARM, and update the
+manifest in a reviewed change.
+
 ## SNES SingleStepTests (`w65c816` and `spc700`)
 
 M-SNES pins two SingleStepTests vector repositories (both MIT-licensed). Vector
