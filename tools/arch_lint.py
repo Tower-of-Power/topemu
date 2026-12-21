@@ -139,6 +139,8 @@ CHIP_CRATES = {
     "top-sm83", "top-gb-ppu", "top-gb-apu", "top-agb-ppu",
     # Atari Lynx chips (M-LYNX): foundation deps only.
     "top-mikey", "top-suzy",
+    # Atari Jaguar GPU / DSP RISC (M-JAG): foundation deps only.
+    "top-jrisc",
     # Atari Jaguar Tom ASIC (M-JAG): foundation deps only.
     "top-tom",
     # Atari Jaguar CD (M-JAG): foundation deps only.
