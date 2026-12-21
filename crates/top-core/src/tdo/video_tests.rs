@@ -11,7 +11,7 @@ use core::convert::Infallible;
 use core::num::NonZeroU64;
 
 use top_bus::{
-    Apply, CycleKind, Event, Flow, Observer, ProbeEvent,
+    Apply, CycleKind, CycleStatus, Event, Flow, Observer, ProbeEvent,
     av::{
         Aperture, Field, FieldCut, FieldInfo, FrameSink, Parity, PixelCode, SourceId, Span,
         VideoStandard,
@@ -21,7 +21,7 @@ use top_clio::{
     Clio, VdlDmaControl,
     present::{PRESENTATION_LUT_VERSION, PRESENTATION_RGB8_LUT_V1, pixel_to_rgb8},
 };
-use top_madam::{Madam, abort, mctl};
+use top_madam::{Madam, PRIV_SPORT_RANGE, abort, mctl};
 use top_state::xxh64;
 use top_time::Time;
 
@@ -371,8 +371,18 @@ impl FrameSink for DotLog {
     }
 }
 
-fn setup_sport_tie_machine() -> System<Tdo> {
-    let mut sys = boot_synthetic(TdoProfile::Fz1Usa, ROM_SPORT_TIE);
+const SPORT_FLASH: u32 = 0x0320_4000;
+
+fn setup_sport_tie_machine(addr: u32, kind: CycleKind) -> System<Tdo> {
+    let mut rom = ROM_SPORT_TIE.to_vec();
+    for (offset, word) in &mut rom {
+        match *offset {
+            0x0074 if kind == CycleKind::Read => *word = 0xE593_0000, // ldr r0, [r3]
+            0x009C => *word = addr,
+            _ => {}
+        }
+    }
+    let mut sys = boot_synthetic(TdoProfile::Fz1Usa, &rom);
     for word in 0..512usize {
         write_vram_word(&mut sys, word * 4, 0x0421_0421);
     }
@@ -412,8 +422,8 @@ fn align_to_line4_end(sys: &mut System<Tdo>, t_capture: u64) {
     sys.machine.sys.bus.board.dot_epoch = t_align;
 }
 
-fn discover_sport_flash_effect() -> u64 {
-    let mut probe = setup_sport_tie_machine();
+fn discover_sport_effect(addr: u32, kind: CycleKind) -> u64 {
+    let mut probe = setup_sport_tie_machine(addr, kind);
     let line = u64::from(probe.tdo_timebase().line());
     let mut inspect = Inspect::trace(DmaTrace::default(), TableKind::Exact);
     let mut slot = probe.slot();
@@ -428,23 +438,24 @@ fn discover_sport_flash_effect() -> u64 {
         .iter()
         .find_map(|&(master, event)| {
             if let Event::Cycle {
-                addr: 0x0320_4000,
-                kind: CycleKind::Write,
+                addr: cycle_addr,
+                kind: cycle_kind,
                 effect,
                 ..
             } = event
             {
-                (master == ARM_MASTER_ID).then_some(effect)
+                (master == ARM_MASTER_ID && cycle_addr == addr && cycle_kind == kind)
+                    .then_some(effect)
             } else {
                 None
             }
         })
-        .expect("ARM60 SPORT FlashFill cycle recorded")
+        .expect("ARM60 SPORT cycle recorded")
 }
 
 #[test]
 fn sport_effect_vs_vdl_sam_capture_and_pcsc_tie_witnesses() {
-    let t_sport = discover_sport_flash_effect();
+    let t_sport = discover_sport_effect(SPORT_FLASH, CycleKind::Write);
     let tb = boot_synthetic(TdoProfile::Fz1Usa, ROM_SPORT_TIE).tdo_timebase();
     let dot = u64::from(tb.dot());
     let line = u64::from(tb.line());
@@ -456,7 +467,7 @@ fn sport_effect_vs_vdl_sam_capture_and_pcsc_tie_witnesses() {
         (0i64, red, green),
         (1i64, red, green),
     ] {
-        let mut sys = setup_sport_tie_machine();
+        let mut sys = setup_sport_tie_machine(SPORT_FLASH, CycleKind::Write);
         let t_capture = if delta < 0 {
             t_sport + 1
         } else {
@@ -489,19 +500,174 @@ fn sport_effect_vs_vdl_sam_capture_and_pcsc_tie_witnesses() {
         assert_eq!(line5.2, expect_line5, "tie delta={delta} line 5");
         assert_eq!(line6.2, expect_line6, "tie delta={delta} line 6");
     }
+}
 
-    // Active serial clocks abort: SPORT at hcnt == 125 triggers ABORT::SPORT_SERIAL.
-    let mut sys = setup_sport_tie_machine();
-    align_to_line4_end(&mut sys, t_sport - 125 * dot);
+#[test]
+fn arm_sport_function_gates_at_first_active_serial_dot() {
+    const SPORT: u32 = 0x0320_0000;
+    for (addr, kind) in [
+        (SPORT, CycleKind::Read),
+        (SPORT, CycleKind::Write),
+        (SPORT | 0x2800, CycleKind::Write),
+        (SPORT_FLASH, CycleKind::Write),
+        (SPORT | 0x6800, CycleKind::Read),
+        (SPORT | 0x6800, CycleKind::Write),
+    ] {
+        let effect = discover_sport_effect(addr, kind);
+        for delta in [-1, 0, 1] {
+            let mut sys = setup_sport_tie_machine(addr, kind);
+            let dot = u64::from(sys.tdo_timebase().dot());
+            let first_active = effect.checked_add_signed(-delta).unwrap();
+            align_to_line4_end(&mut sys, first_active - 120 * dot);
+            let aborts = addr == SPORT && delta >= 0;
+            let (status, data) = observe_sport_cycle(&mut sys, addr, kind, effect);
+            assert_eq!(
+                status,
+                if aborts {
+                    CycleStatus::BusError
+                } else {
+                    CycleStatus::Ok
+                }
+            );
+            assert_eq!(
+                sys.tdo_madam().abort(),
+                if aborts { abort::SPORT_SERIAL } else { 0 }
+            );
+            assert_eq!(
+                sys.tdo_registers().cpsr & 0x1F,
+                if aborts { 0x17 } else { 0x13 }
+            );
+            assert_eq!(sys.tdo_madam().peek_word(0x24), 0);
+            match (addr, kind) {
+                (SPORT, CycleKind::Read) => {
+                    assert_eq!(sys.tdo_madam().peek_sport_sam_valid(), !aborts);
+                    assert_eq!(data, 0);
+                }
+                (SPORT, CycleKind::Write) => {
+                    let pixel = if aborts { 0x0421_0421u32 } else { 0 };
+                    assert_eq!(sys.tdo_vram()[..4], pixel.to_be_bytes());
+                }
+                (0x0320_2800, _) => assert_eq!(sys.tdo_peek_sport_flash_color(), u32::MAX),
+                (SPORT_FLASH, _) => {
+                    assert_eq!(sys.tdo_vram()[..4], 0x0842_0842u32.to_be_bytes());
+                }
+                (0x0320_6800, _) => assert_eq!(sys.tdo_peek_sport_flash_color(), 0),
+                _ => unreachable!(),
+            }
+        }
+    }
+}
+
+#[test]
+fn arm_sport_priv_routes_to_fiq_and_serial_abort_has_precedence() {
+    for (addr, kind, active) in [
+        (0x0320_0800, CycleKind::Read, false),
+        (0x0320_0800, CycleKind::Write, false),
+        (0x0320_4800, CycleKind::Write, true),
+        (0x0320_0800, CycleKind::Read, true),
+        (0x0320_0800, CycleKind::Write, true),
+    ] {
+        let effect = discover_sport_effect(addr, kind);
+        let mut sys = setup_sport_tie_machine(addr, kind);
+        let dot = u64::from(sys.tdo_timebase().dot());
+        let first_active = effect + u64::from(!active);
+        align_to_line4_end(&mut sys, first_active - 120 * dot);
+        let _ = sys.machine.sys.bus.clio.write_word(0x0068, 1 << 8);
+        let (status, data) = observe_sport_cycle(&mut sys, addr, kind, effect);
+        let aborts = active && addr == 0x0320_0800;
+        assert_eq!(
+            status,
+            if aborts {
+                CycleStatus::BusError
+            } else {
+                CycleStatus::Ok
+            }
+        );
+        assert_eq!(
+            sys.tdo_registers().cpsr & 0x1F,
+            if aborts { 0x17 } else { 0x13 }
+        );
+        assert_eq!(
+            sys.tdo_madam().abort(),
+            if aborts { abort::SPORT_SERIAL } else { 0 }
+        );
+        assert_eq!(
+            sys.tdo_madam().peek_word(0x24),
+            if aborts { 0 } else { PRIV_SPORT_RANGE }
+        );
+        assert_eq!(sys.tdo_clio().badbits(), if aborts { 0 } else { 1 << 20 });
+        assert_eq!(
+            sys.tdo_clio().int1_pending_effective() & (1 << 8),
+            u32::from(!aborts) << 8
+        );
+        assert_eq!(sys.tdo_clio().fiq_asserted(), !aborts);
+        assert_eq!(sys.machine.sys.bus.board.fiq_line, !aborts);
+        assert!(!sys.tdo_madam().peek_sport_sam_valid());
+        assert_eq!(sys.tdo_vram()[..4], 0x0421_0421u32.to_be_bytes());
+        if kind == CycleKind::Read && !aborts {
+            assert_eq!(data, 0);
+            assert_eq!(sys.tdo_registers().r[0], 0);
+        }
+    }
+}
+
+fn observe_sport_cycle(
+    sys: &mut System<Tdo>,
+    addr: u32,
+    kind: CycleKind,
+    effect: u64,
+) -> (CycleStatus, u32) {
+    let mut inspect = Inspect::trace(DmaTrace::default(), TableKind::Exact);
     let mut slot = sys.slot();
-    let end = Time::tdo(t_sport + line);
+    let sport_state = |sys: &System<Tdo>| {
+        (
+            sys.tdo_madam().abort(),
+            sys.tdo_madam().peek_word(0x24),
+            sys.tdo_clio().badbits(),
+            sys.tdo_peek_sport_flash_color(),
+            sys.tdo_madam().peek_sport_sam_valid(),
+            <[u8; 4]>::try_from(&sys.tdo_vram()[..4]).unwrap(),
+        )
+    };
+    for at in [effect - 1, effect, effect + 1] {
+        let target = Time::tdo(at);
+        assert_eq!(
+            sys.run_until(&mut inspect, target, &mut slot),
+            RunOutcome::Reached(target)
+        );
+        if at <= effect {
+            assert_eq!(
+                sport_state(sys),
+                (0, 0, 0, 0x0842_0842, false, 0x0421_0421u32.to_be_bytes())
+            );
+        }
+    }
+    let at_effect = sport_state(sys);
+    // CPU cycle observations and register retirement can follow the effect.
+    let target = Time::tdo(effect + u64::from(sys.tdo_timebase().line()));
     assert_eq!(
-        sys.run_tdo_until_video(end, &mut slot, &mut ()),
-        RunOutcome::Reached(end)
+        sys.run_until(&mut inspect, target, &mut slot),
+        RunOutcome::Reached(target)
     );
-    assert_eq!(sys.tdo_registers().cpsr & 0x1F, 0x17);
-    assert_eq!(sys.tdo_registers().r[8], abort::SPORT_SERIAL);
-    assert_eq!(sys.tdo_vram()[..4], 0x0421_0421u32.to_be_bytes());
+    assert_eq!(sport_state(sys), at_effect);
+    inspect
+        .obs
+        .cycles
+        .iter()
+        .find_map(|&(master, event)| match event {
+            Event::Cycle {
+                addr: a,
+                kind: k,
+                effect: t,
+                status,
+                data,
+                ..
+            } if master == ARM_MASTER_ID && (a, k, t) == (addr, kind, effect) => {
+                Some((status, data))
+            }
+            _ => None,
+        })
+        .expect("ARM60 SPORT cycle recorded")
 }
 
 fn verify_slot_mid_line(
@@ -734,7 +900,7 @@ fn finish_window_field(
 
 #[test]
 fn dma_writer_attribution_and_zero_cost_play_inspect_parity() {
-    let t_sport = discover_sport_flash_effect();
+    let t_sport = discover_sport_effect(SPORT_FLASH, CycleKind::Write);
     let tb = boot_synthetic(TdoProfile::Fz1Usa, ROM_SPORT_TIE).tdo_timebase();
     let dot = u64::from(tb.dot());
     let line = u64::from(tb.line());
@@ -742,7 +908,7 @@ fn dma_writer_attribution_and_zero_cost_play_inspect_parity() {
     let t_align = t_capture - dot;
     let end = Time::tdo(t_capture + line);
 
-    let mut obs_sys = setup_sport_tie_machine();
+    let mut obs_sys = setup_sport_tie_machine(SPORT_FLASH, CycleKind::Write);
     align_to_line4_end(&mut obs_sys, t_capture);
     let mut inspect = Inspect::trace(DmaTrace::default(), TableKind::Exact);
     let mut obs_arena = TdoVideoArena::new();
@@ -792,7 +958,7 @@ fn dma_writer_attribution_and_zero_cost_play_inspect_parity() {
         }
     )));
 
-    let mut play_sys = setup_sport_tie_machine();
+    let mut play_sys = setup_sport_tie_machine(SPORT_FLASH, CycleKind::Write);
     align_to_line4_end(&mut play_sys, t_capture);
     let mut play_arena = TdoVideoArena::new();
     let mut play_slot = play_sys.slot();

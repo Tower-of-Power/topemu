@@ -15,4 +15,10 @@
   2. Gate **only `Function 0` (`Transfer` R/W)** at `effect_tick` on `bitmap_sc || clut_sc || slipstream_sc` (`ABORT` bit 8 `SPSC` + ARM60 Data Abort, checked before `PRIV`); keep `Function 1` (`SetColor`), `Function 2` (`FlashFill`), and `Function 3` (`CbrReset` R/W) unconditionally exempt from `SPSC` (`official (vendor source)`), and `4..=7` non-faulting `Done`.
   3. For declared-`VRAMSIZE` `PRIV` bit 4 checks: `Function 1` and `Function 3` ignore `set`, `Functions 4..=7` return `Done`, and `Function 0`/`2` with `set >= (MSYSBits & 7)` suppress the transfer, latch `PRIV` bit 4 (`PRIV_SPORT_RANGE`), assert CLIO `BADBITS[20]` (`PRIVINT` -> `INT1[8]` `nFIQ`), and complete with `CycleStatus::Ok` (`0` on a suppressed `Function 0` read, without mutating SAM) and without latching `ABORT::ADDR_RANGE` (`R26E`) or asserting ARM60 Data Abort; treat `set = 1` on 1 MiB fitted VRAM when `MSYSBits[2:0] >= 2` as `Done` without touching set 0.
   4. Across `ROD` watchdog reset (`Clio::watchdog_reset`), stop overwriting preserved fields via a full `ClioState::power_on`: preserve live raster phase (`hcnt`, `vcnt`, `f0_odd`, `field_index`, `dot_emitted`, `vint_sampled`), `VINT0`/`VINT1` (`0x0008`/`0x000C`), and timer count/backup registers (`0x0100..=0x017C`), while clearing `INT0`/`INT1` pending & enables (`0x0040..=0x006C`), `SetMode`/`ClrMode`, `BADBITS` (`0x0058`), `AUDIN`/`AUDOUT`, `ADBIO` DDR, timer control words (`0x0200..=0x020C`), XBUS host, and `WDOG`, and setting `CSTATBITS = RODBIT`.
+  Stage 2 implements these contracts in the MADAM SPORT decoder, the board bus,
+  and CLIO watchdog reset. The board samples the modeled bitmap serial clocks at
+  the CPU bus effect tick. CLUT and slipstream clock windows remain unmodeled.
+  Synthetic ARM60 tests exercise the serial gate around the first active bitmap
+  dot, the separate `PRIVINT` route, and the precedence of `SPSC` on function 0.
+
   Sub-cycle `SPSC` grant-vs-strobe edges, HBlank CLUT/SC-arming & errata #3 stuck-FF behaviour, §2.4.1 wording confirmation for `Function 1`/`2`/`3` on Green silicon, undocumented `4..=7`, and SAM retention across commands remain open for hardware lab verification.

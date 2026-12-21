@@ -445,19 +445,19 @@
 //!       VDL-driven region (`5..261` NTSC / `8..312` PAL) with a loaded VDL
 //!       entry and is not force-blanked, and `line_blank` is the VDLP
 //!       per-line blank latch. Zero-persistence terminator entries (`persist_len = 0`,
-//!       `VDL_ENVIDDMA = 0`) and VBlank `forced` entries (`VDL_ENVIDDMA = 0`)
+//!       `VDL_ENVIDDMA = 0`) and `VBlank` `forced` entries (`VDL_ENVIDDMA = 0`)
 //!       clear `VDL_ENVIDDMA` and keep `bitmap_sc = false`.
 //!     - **CLUT SC (`clut_sc`):** `MCTL[13]` (`CLUTXEN`) during an active
-//!       HBlank CLUT/VDL transfer beat/window, **independent of `VSCTXEN`**.
+//!       `HBlank` CLUT/VDL transfer beat/window, **independent of `VSCTXEN`**.
 //!       Under `TopEmu`'s atomic line-start (`hcnt == 0`) VDL/CLUT capture
-//!       model (Step 2 before tied CPU cycles), no sub-line HBlank CLUT
+//!       model (Step 2 before tied CPU cycles), no sub-line `HBlank` CLUT
 //!       transfer beat overlaps a CPU `effect_tick`, so `clut_sc` evaluates
-//!       `false` in Stage 2 (guaranteeing `Function 0` inside VBlank
+//!       `false` in Stage 2 (guaranteeing `Function 0` inside `VBlank`
 //!       `sportlines = [7, 17)` when `VDL_ENVIDDMA = 0` never spuriously
-//!       faults; exact HBlank CLUT-beat collision timing remains `U-1039`).
-//!     - **SlipStream SC (`slipstream_sc`):** `MCTL[17]` (`SLIPXEN`) `&&` VDL
-//!       bit 22 during an active SlipStream capture (independent of `VSCTXEN`;
-//!       evaluates `false` while SlipStream capture is unmodeled).
+//!       faults; exact `HBlank` CLUT-beat collision timing remains `U-1039`).
+//!     - **`SlipStream` SC (`slipstream_sc`):** `MCTL[17]` (`SLIPXEN`) `&&` VDL
+//!       bit 22 during an active `SlipStream` capture (independent of `VSCTXEN`;
+//!       evaluates `false` while `SlipStream` capture is unmodeled).
 //!
 //!     *Divergence:* Opera updates `VCNT` across `0..262` (NTSC) or `0..311`
 //!     (PAL), triggers both `VINT0` and `VINT1` on every field
@@ -1000,9 +1000,23 @@ impl Clio {
         self.state.dspp_gw &= !1;
     }
 
-    /// Applies a cold-like watchdog reset, retaining the board straps.
+    /// Applies a watchdog reset, retaining the raster phase, VINT compares,
+    /// and timer count and reload registers.
     pub fn watchdog_reset(&mut self) {
-        self.state = ClioState::power_on(self.state.revision, self.state.standard);
-        self.state.cstatbits = regs::RODBIT;
+        self.state = ClioState {
+            cstatbits: regs::RODBIT,
+            hcnt: self.state.hcnt,
+            vcnt: self.state.vcnt,
+            f0_odd: self.state.f0_odd,
+            field_index: self.state.field_index,
+            dot_emitted: self.state.dot_emitted,
+            vint_sampled: self.state.vint_sampled,
+            raster_retime: self.state.raster_retime,
+            vint0: self.state.vint0,
+            vint1: self.state.vint1,
+            timer_count: self.state.timer_count,
+            timer_reload: self.state.timer_reload,
+            ..ClioState::power_on(self.state.revision, self.state.standard)
+        };
     }
 }
