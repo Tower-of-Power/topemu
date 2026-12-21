@@ -58,6 +58,8 @@ U-1700..U-1759 are reserved for M-PCFX (NEC PC-FX, epic #856, 2026-12-21): V810 
 
 U-1700 through U-1711 were filed from the [V810 CPU specification](../../crates/top-v810/src/lib.rs) (S-FX-CPU #643).
 
+U-1712 through U-1720 were filed from the [PC-FX board specification](../../crates/top-core/src/pcfx/board.rs) (S-FX-SYS #649) on 2026-12-21; U-1721..U-1723 stay free for board implementation questions.
+
 U-1752 through U-1759 were filed from the [PC-FXGA feasibility](../research/pcfx-fxga-feasibility.md) report (S-FX-GA #668) on 2026-12-21.
 
 U-1800..U-1859 are reserved for M-A78 (Atari 7800, epic #535): SALLY U-1800..U-1803, MARIA U-1804..U-1819, bus and BIOS U-1820..U-1827, cartridges U-1828..U-1835, POKEY U-1836..U-1841, controllers U-1842..U-1847, XM and HSC U-1848..U-1853, YM2151 U-1854..U-1859.
@@ -943,6 +945,15 @@ U-2820 through U-2831 were filed from the [GPU/DSP RISC core spec](../../crates/
 | [U-1709](U-1709-v810-caxi-bus-lock.md) | pcfx | CAXI bus lock and mixed widths | When can another bus master observe or acquire the bus around a CAXI, and how are clocks allocated when read and write widths differ? | medium |
 | [U-1710](U-1710-v810-reserved-register-io.md) | pcfx | Reserved register 30 and misaligned port reads | Is ID 30 readback 6 invariant over reset, writes and V810 revisions, and which misaligned I/O accesses produce all ones without a port strobe? | medium |
 | [U-1711](U-1711-v810-reserved-encodings.md) | pcfx | Ignored operand bits and illegal instruction fetch length | Do PC-FX silicon revisions ignore every unused field in the same way, and do reserved primary holes consume an extension bus read before trapping? | medium |
+| [U-1712](U-1712-pcfx-bus-wait-states.md) | pcfx | bus timing | What does a bus access really cost on a PC-FX? | medium |
+| [U-1713](U-1713-pcfx-timer-request-and-zero-reload.md) | pcfx | timer | When do the timer request bit and line assert? | low |
+| [U-1714](U-1714-pcfx-interrupt-controller-reset-and-nmi.md) | pcfx | interrupt controller | What are the interrupt controller reset values, and how does the address-error NMI behave? | low |
+| [U-1715](U-1715-pcfx-kport-status-timing-and-mouse.md) | pcfx | K-port | How do the K-port status bits, END, transfer time and mouse buttons behave? | medium |
+| [U-1716](U-1716-pcfx-gate-array-version-and-ar-hold.md) | pcfx | gate array | What do the gate-array version register and the AR hold latches return? | low |
+| [U-1717](U-1717-pcfx-fxbmp-capacity-and-window.md) | pcfx | FX-BMP | What are the FX-BMP aperture, capacities, speed and battery window? | low |
+| [U-1718](U-1718-pcfx-bus-access-corner-cases.md) | pcfx | bus and backup | What do gated, odd, byte-wide and unmapped accesses return? | low |
+| [U-1719](U-1719-pcfx-reset-scope.md) | pcfx | reset | What does a reset clear? | low |
+| [U-1720](U-1720-pcfx-fx-scsi-expansion-boot.md) | pcfx | expansion boot | What is the FX-SCSI adapter ROM and how does the firmware use it? | low |
 | [U-1746](U-1746-soundbox-divider-and-control-timing.md) | pcfx | ADPCM divider and R10 timing | Which divider wins when KING and SoundBox disagree, and which edge applies an R10 write near HSYNC? | medium — Rate transitions can move nibbles between frames and change the last interpolated sample. |
 | [U-1747](U-1747-soundbox-decoder-reset.md) | pcfx | ADPCM reset with a buffered word | Which pending increments, nibble positions and captured bytes survive a reset between two output ticks? | medium — The first samples after reset can expose stale deltas and affect clicks and gapless looping. |
 | [U-1748](U-1748-soundbox-king-transfer-timing.md) | pcfx | KING to SoundBox transfer timing | Which KRAM requests and byte strobes are serviced at the capture boundary under contention, and when does the IRQ become visible? | medium — The end IRQ can precede audible completion and can race KRAM access or a late stream refill. |
