@@ -140,8 +140,6 @@ impl System<Jag> {
     }
 }
 
-pub use top_tom::colour::{PROFILE as JAG_COLOUR_PROFILE, rgb as jag_rgb};
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -164,7 +164,7 @@ fn resolve_colour(colour: Colour<'_>, code: PixelCode) -> [u8; 4] {
     let Colour::Indexed(table) = colour else {
         let [red, green, blue] =
             top_core::av::jag::JagSample::decode(top_core::av::PixelCode(code.0))
-                .map_or([0; 3], top_core::jag::jag_rgb);
+                .map_or([0; 3], top_core::jag::present::rgb8);
         return u32::from_be_bytes([0, red, green, blue]).to_ne_bytes();
     };
     // Indexed sources use bit 18 for blanking. Jaguar dispatch precedes it.
@@ -470,7 +470,7 @@ impl Surface {
             .first()
             .is_some_and(|line| line.source == JAG_VIDEO);
         let id = if jaguar {
-            top_core::jag::JAG_COLOUR_PROFILE
+            top_core::jag::present::PROFILE
         } else {
             profile.id
         };
@@ -1271,7 +1271,7 @@ mod tests {
         };
         surface.resolve(&field, PLACEHOLDER);
         assert_eq!(row(&surface, 0), [0x0004_0000, 0x00fe_0000, 0x0000_0400, 0]);
-        assert_eq!(surface.digest().profile, top_core::jag::JAG_COLOUR_PROFILE);
+        assert_eq!(surface.digest().profile, top_core::jag::present::PROFILE);
     }
 
     #[test]

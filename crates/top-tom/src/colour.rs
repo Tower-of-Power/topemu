@@ -14,7 +14,7 @@ pub const PROFILE: &str = "jag-cry-rgb/1";
 
 /// Convert a Jaguar sample to digital RGB under [`PROFILE`].
 #[must_use]
-pub fn rgb(sample: JagSample) -> [u8; 3] {
+pub fn rgb8(sample: JagSample) -> [u8; 3] {
     match sample {
         JagSample::Blank => [0; 3],
         JagSample::Rgb(rgb) => rgb,
