@@ -40,7 +40,7 @@
 //! |---|---|---|---|---|---|
 //! | `XBoarD` \[5] | one at `$0470–$047F` | 16 KiB at `$4000` | POKEY | no | not implemented |
 //! | XM, older model (MAME) \[5] | same register, `$84` latches FM | 16 KiB at `$4000` | POKEY, YM2151 | ROM + SRAM | divergence only |
-//! | XM (A7800) \[1] | five: `$0470/1/2/8/C` | two 8 KiB or 48 KiB flat | POKEY, YM2151 | gated ROM + SRAM | **implemented profile** |
+//! | XM (A7800) \[1] | five: `$0470/1/2/8/C` | two 8 KiB or 48 KiB flat | POKEY, YM2151 | gated ROM, ungated SRAM | **implemented profile** |
 //!
 //! `XBoarD` is a board fitted in place of MARIA, which MAME models as a
 //! pass-through cartridge \[5] (`xboard.cpp:7–13`). js7800 also ships an
@@ -76,6 +76,7 @@
 //! $047C         W    CNTRL3 (MARIA RAM pages)                   always
 //! $1000–$17FF   RW   embedded HSC SRAM                          always
 //! $3000–$3FFF   R    embedded HSC ROM, else $FF                 CNTRL1 d3
+//! $3000–$3FFF   W    ignored                                    -
 //! $4000–$5FFF   RW   RAM page window 0, else game cart          CNTRL1 d5
 //! $6000–$7FFF   RW   RAM page window 1, else game cart          CNTRL1 d6
 //! $4000–$FFFF   RW   48 KiB flat RAM                            CNTRL5 d0
@@ -142,9 +143,9 @@
 //!    reading `$FF` (`medium inference`).
 //! 3. **HSC pass-through.** Every range the HSC does not decode, including
 //!    `$0400–$047F` and `$4000–$FFFF`, reaches the game cartridge unchanged
-//!    (`high consensus` \[1]\[5] `hiscore.cpp`). The profile also passes
-//!    `$0800–$0FFF` and cartridge `$4000+` writes (`medium inference`: A7800
-//!    installs handlers by the outer cartridge type only, so it loses them).
+//!    (`high consensus` \[1]\[5] `hiscore.cpp`), `$4000+` writes included. The
+//!    profile also passes `$0800–$0FFF` (`medium inference`: A7800 installs
+//!    that handler by the outer cartridge type only \[2], so it loses it).
 //! 4. **HSC and PAL.** js7800 loads the HSC for NTSC only \[12]; A7800 and MAME
 //!    attach it in either region. The profile allows it in either region and
 //!    keeps one store (`low A7800`, U-1851).
@@ -156,7 +157,8 @@
 //! 6. **XM shadows `$0400–$047F`.** The game cart sees nothing there, so a cart
 //!    POKEY at `$0450` is hidden even while the XM POKEY is off
 //!    (`low A7800` \[1] `xm.cpp:185–212`). MAME forwards `$0460–$046F` to the
-//!    cart's `$0450` POKEY as a second chip \[5]; see U-1848.
+//!    cart's `$0450` POKEY as a second chip \[5], and js7800 lets a cart
+//!    POKEY answer while the XM POKEY is off \[7]; see U-1848.
 //! 7. **XM and `$3000–$3FFF`.** The XM owns the range whether or not its HSC
 //!    ROM is on: with CNTRL1 d3 clear it reads `$FF`, not the game cart. So a
 //!    52 KiB `BankSet` cart does not work under an XM (`low A7800`, U-1849).
@@ -178,7 +180,7 @@
 //! 11. **Write protect.** CNTRL5 d1 drops every write to `$4000–$FFFF`,
 //!     including game-cart bankswitch and cart RAM writes, even in windows the
 //!     XM has not enabled (`low A7800` \[1] `xm.cpp:144–160`). js7800 instead
-//!     stops **reading** XM RAM when the bit is set and ignores it for writes
+//!     stops **reading** XM RAM when the bit is set (those reads return 0) and ignores it for writes
 //!     \[7]. The profile follows A7800 (U-1851).
 //! 12. **Flat mode.** RAM offset is `address - $4000` (0–`$BFFF`), so it
 //!     aliases pages 0–5 and the game cart is invisible at `$4000–$FFFF`
