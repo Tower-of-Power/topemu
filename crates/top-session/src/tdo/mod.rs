@@ -19,6 +19,7 @@ use top_core::{
     tdo::{
         DRAM_LEN, NVRAM_LEN, PBUS_SLOTS, Tdo, TdoConfig, TdoDisc, TdoFaultProbe, TdoFirmware,
         TdoFirmwareClass, TdoFrameDisposition, TdoMachine, TdoProfile, VRAM_LEN,
+        debug::{SwiResolver, SwiTrace},
     },
 };
 use top_host_api::{
@@ -106,6 +107,8 @@ pub struct TdoSession {
     nvram: Nvram,
     profiling: Option<Callbacks>,
     faults: Option<Box<TdoFaultProbe>>,
+    portfolio_swi_resolver: Option<SwiResolver>,
+    portfolio_swi: SwiTrace,
 }
 
 struct Predictor {
@@ -173,6 +176,8 @@ impl TdoSession {
             option_defs,
             profiling: None,
             faults: None,
+            portfolio_swi_resolver: None,
+            portfolio_swi: SwiTrace::default(),
         })
     }
 
@@ -190,6 +195,7 @@ impl TdoSession {
         self.replay_identity =
             TdoReplayIdentity::from_parts(&self.system, &self.firmware, self.disc.as_ref());
         self.states = state::Tools::new(&self.system);
+        self.portfolio_swi = SwiTrace::default();
         self.slots.clear();
         self.pending.clear();
         self.history.clear();
@@ -269,6 +275,46 @@ impl TdoSession {
         self.gate.forced
     }
 
+    /// Capture the current passive Portfolio OS view.
+    ///
+    /// # Errors
+    /// Refuses integrity sessions.
+    pub fn portfolio_view(&self) -> Result<top_host_api::TdoPortfolioView, DebugError> {
+        if self.integrity_mode() {
+            return Err(DebugError::Refused);
+        }
+        Ok(crate::tdo_portfolio_view(&self.system))
+    }
+
+    /// Enable SWI recording on the retained timeline.
+    ///
+    /// # Errors
+    /// Refuses integrity sessions.
+    pub fn record_portfolio_swi(&mut self, enabled: bool) -> Result<(), DebugError> {
+        if self.integrity_mode() {
+            return Err(DebugError::Refused);
+        }
+        self.portfolio_swi_resolver = enabled.then_some(top_probe::tdo_portfolio::resolve_swi);
+        Ok(())
+    }
+
+    /// Recent committed calls, including any calls captured before pausing recording.
+    ///
+    /// Loading a saved state image or rewinding to a field starts a fresh
+    /// capture. Restoring a typed `TdoCheckpoint` restores its saved ring.
+    /// The standalone debugger rewinds its speculative passes separately.
+    ///
+    /// # Errors
+    /// Refuses integrity sessions.
+    pub fn portfolio_trace(&self) -> Result<top_host_api::TdoPortfolioTrace, DebugError> {
+        if self.integrity_mode() {
+            return Err(DebugError::Refused);
+        }
+        Ok(crate::debug::tdo_portfolio::portfolio_trace(
+            &self.portfolio_swi,
+        ))
+    }
+
     #[must_use]
     pub const fn has_disc(&self) -> bool {
         self.disc.is_some()
@@ -338,6 +384,8 @@ impl TdoSession {
             DebugError::IntegrityOption("3DO stock firmware must match the console profile.")
         })?;
         self.history.clear();
+        self.portfolio_swi_resolver = None;
+        self.portfolio_swi = SwiTrace::default();
         self.gate.enter(claim);
         Ok(())
     }
@@ -411,17 +459,41 @@ impl TdoSession {
             }
             if stop != cut {
                 let (mut video, pcm) = self.capture.sinks();
-                let result = if let Some(faults) = self.faults.as_deref_mut().filter(|_| record) {
-                    self.system.run_tdo_until_av_with_faults(
+                let result = match (
+                    self.faults.as_deref_mut().filter(|_| record),
+                    self.portfolio_swi_resolver.filter(|_| record),
+                ) {
+                    (Some(faults), Some(resolve)) => {
+                        self.system.run_tdo_until_av_with_faults_and_swi(
+                            stop,
+                            &mut self.states.recovery,
+                            &mut video,
+                            pcm,
+                            faults,
+                            (&mut self.portfolio_swi, resolve),
+                        )
+                    }
+                    (Some(faults), None) => self.system.run_tdo_until_av_with_faults(
                         stop,
                         &mut self.states.recovery,
                         &mut video,
                         pcm,
                         faults,
-                    )
-                } else {
-                    self.system
-                        .run_tdo_until_av(stop, &mut self.states.recovery, &mut video, pcm)
+                    ),
+                    (None, Some(resolve)) => self.system.run_tdo_until_av_with_swi(
+                        stop,
+                        &mut self.states.recovery,
+                        &mut video,
+                        pcm,
+                        &mut self.portfolio_swi,
+                        resolve,
+                    ),
+                    (None, None) => self.system.run_tdo_until_av(
+                        stop,
+                        &mut self.states.recovery,
+                        &mut video,
+                        pcm,
+                    ),
                 };
                 if !matches!(result, top_core::RunOutcome::Reached(reached) if reached == stop) {
                     return Err(StateError::Invalid);

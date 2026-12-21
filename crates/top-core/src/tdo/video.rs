@@ -373,7 +373,7 @@ impl System<Tdo> {
         self.run_tdo_av_with_tap(target, recovery, video, audio, faults)
     }
 
-    fn run_tdo_av_with_tap(
+    pub(super) fn run_tdo_av_with_tap(
         &mut self,
         target: Time,
         recovery: &mut Slot<TdoMachine>,

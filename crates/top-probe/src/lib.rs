@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Shipping debugger observer and rule subscriptions.
 #![no_std]
+#![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
 
 extern crate alloc;
@@ -22,6 +23,7 @@ pub mod snes_symbols;
 pub mod stack;
 pub mod symbols;
 pub mod tdo;
+pub mod tdo_portfolio;
 pub mod tdo_symbols;
 pub mod trace;
 pub mod writes;

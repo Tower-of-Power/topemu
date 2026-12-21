@@ -85,7 +85,13 @@ impl Arm60 {
                 let offset = ((op << 8) as i32 >> 6) as u32;
                 self.refill(self.pc_at(8).wrapping_add(offset), Refill::Instruction);
             }
-            Class::Swi => self.enter_exception(Arm60Exception::Swi, self.pc_at(4)),
+            Class::Swi => {
+                if B::OBSERVED && bus.wants_arm_swi() {
+                    let [r0, r1, r2, r3, ..] = self.s.r;
+                    bus.arm_swi(commit, self.s.insn_pc, op, [r0, r1, r2, r3], self.s.r[12]);
+                }
+                self.enter_exception(Arm60Exception::Swi, self.pc_at(4));
+            }
             Class::Coprocessor | Class::Undefined => self.undefined(),
         }
     }

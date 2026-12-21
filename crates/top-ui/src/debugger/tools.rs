@@ -22,6 +22,7 @@ mod snes_events;
 mod snes_hw;
 mod snes_ppu;
 pub(super) mod tdo_audio;
+pub(super) mod tdo_portfolio;
 pub(super) mod tdo_system;
 pub(super) mod tdo_video;
 pub(super) mod ym2610;

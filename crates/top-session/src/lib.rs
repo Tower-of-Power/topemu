@@ -62,6 +62,7 @@ pub use debug::ngp::{
     TLCS900H_SPACE, VIDEO as NGP_VIDEO, WORK_RAM as NGP_WORK_RAM,
 };
 pub use debug::tdo_audio::tdo_audio_view;
+pub use debug::tdo_portfolio::{TdoPortfolioDebugger, tdo_portfolio_view};
 pub use debug::tdo_system::{
     TdoOperaIndex, TdoSystemCapture, TdoSystemCaptureMark, parse_tdo_nvram, tdo_nvram_view,
     tdo_pbus_view,

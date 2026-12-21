@@ -56,6 +56,7 @@ pub struct TdoCheckpoint {
     digests: Option<FrameDigests>,
     playback: Option<Playback>,
     private: bool,
+    portfolio_swi: top_core::tdo::debug::SwiTrace,
 }
 
 impl TdoSession {
@@ -89,6 +90,7 @@ impl TdoSession {
             digests: self.digests,
             playback: self.playback.clone(),
             private: self.private,
+            portfolio_swi: self.portfolio_swi.clone(),
         })
     }
 
@@ -104,6 +106,7 @@ impl TdoSession {
             .load(&mut checkpoint.slot)
             .map_err(positional_error)?;
         self.restored();
+        self.portfolio_swi.clone_from(&checkpoint.portfolio_swi);
         self.history.clear();
         self.pending.clone_from(&checkpoint.pending);
         self.attached = checkpoint.attached;
@@ -216,7 +219,10 @@ impl TdoSession {
     }
 
     fn restored(&mut self) {
+        // State images and field rewind restart both captures. A typed
+        // checkpoint restores its SWI ring after this common reset.
         self.reset_faults();
+        self.portfolio_swi = top_core::tdo::debug::SwiTrace::default();
         self.nvram.restore(&self.system);
         self.gate.invalidate_cold_boot();
         self.recording = None;
