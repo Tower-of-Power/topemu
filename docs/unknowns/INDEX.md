@@ -68,6 +68,8 @@ U-1900..U-1959 are reserved for M-A52 (Atari 5200, epic #438): SALLY U-1900..U-1
 
 U-2600..U-2679 are reserved for M-GBA (Game Boy Advance, epic #458, 2026-12-21): CPU U-2600..2609, bus, DMA and timers U-2610..2624, PPU U-2625..2644, sound U-2645..2654, cartridge and e-Reader U-2655..2669, system, BIOS and SIO U-2670..2679.
 
+U-2607 through U-2609 were filed from the [GBA cheat format spec](../../crates/top-cheats/src/gba.rs) (#633); they use the CPU spares because the other sub-ranges are full.
+
 S-GBA-PPU (#468) filed the following hardware questions.
 
 | ID | Question |
@@ -1185,6 +1187,9 @@ U-2820 through U-2831 were filed from the [GPU/DSP RISC core spec](../../crates/
 | [U-2604](U-2604-gba-thumb-empty-load.md) | gba | block loads | Does empty Thumb POP/LDMIA have a load I clock, when is base write-back visible, and do the loaded PC low bits remain visible during refill? | The rare empty-list forms are a direct bus and pipeline conformance check. |
 | [U-2605](U-2605-gba-cpu-address-pins.md) | gba | bus trace | Which address bits and transfer-size signals are visible on AGB during internal cycles, unaligned data requests, and an odd LDRSH? | A byte versus a halfword can affect I/O behaviour and external timing, even if the architectural value matches. |
 | [U-2606](U-2606-gba-reset-fetch-edge.md) | gba | reset timing | How many clocks elapse from reset release to the first observable BIOS fetch on AGB, and what clock origin is visible to the board timers? | This changes the timestamp of initial bus activity and timing probes taken around reset. |
+| [U-2607](U-2607-gba-cheat-reseed-tables.md) | gba | cheat encryption | Can `DEADFACE` reseeding be decoded without the device firmware tables? | low — lists that change seeds are rejected. |
+| [U-2608](U-2608-gba-cheat-gameshark-ar-edges.md) | gba | GameShark / Action Replay | Condition operand order, block nesting, slide step sign and `D` sub-forms on real devices? | low — bounded to unusual code lists. |
+| [U-2609](U-2609-gba-codebreaker-list-and-signed.md) | gba | CodeBreaker | Is the type `5` count in bytes or halfwords, and are `B`/`C` signed? | low — type `5` lists are rejected. |
 | [U-2610](U-2610-gba-vram-hole.md) | gba | Video memory | Which value and port contention does the bitmap VRAM hole expose, and what changes in reserved display modes 6/7? | medium — Deliberate VRAM probes and unusual raster code can observe both outcomes. |
 | [U-2611](U-2611-gba-open-bus-lanes.md) | gba | Open bus | Which prior beats drive the two Thumb halfword lanes, and which partial MMIO holes drive zero? | medium — Thumb loads from write-only and mixed-width registers can expose different values. |
 | [U-2612](U-2612-gba-bios-latch.md) | gba | BIOS protection | Does a legal BIOS data read replace the protected BIOS opcode residue? | medium — Guest code can distinguish BIOS service exit paths or test a custom synthetic firmware. |
