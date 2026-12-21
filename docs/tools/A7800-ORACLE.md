@@ -43,9 +43,11 @@ the executable directly to avoid the distribution wrapper's home config.
 
 ```bash
 # From an empty scratch directory, after staging the BIOS paths under roms/.
-# Set exe to the absolute path and machine to a7800 or a7800p.
-# A7800: export LD_LIBRARY_PATH to the extracted Qt 5 lib directory if needed.
-# Set driver=offscreen for A7800 or driver=dummy for MAME.
+# A7800:
+exe="$PWD/a7800-linux/a7800" driver=offscreen machine=a7800
+export LD_LIBRARY_PATH="$PWD/qt/usr/lib" # If using Qt 5 extracted into scratch.
+# For MAME instead: exe=/usr/lib/mame/mame driver=dummy machine=a7800
+# Set machine=a7800p for PAL.
 mkdir -p cfg nvram snap
 env -u DISPLAY -u WAYLAND_DISPLAY SDL_VIDEODRIVER="$driver" SDL_AUDIODRIVER=dummy \
   "$exe" "$machine" -noreadconfig -noplugins -rompath "$PWD/roms" \
@@ -60,8 +62,9 @@ ffprobe -v error -show_streams capture.wav
 Record binary identity, machine, firmware and cartridge hashes, slot and
 controller assignments, initial inputs, capture interval, and pixel crop
 and palette for any digest. Use stock machine variants. Keep overall frame
-indices and the original WAV channels. A7800 labels both AVI streams 60 fps,
-so use emulated timing for scanline or frame cadence. The developer variants'
+indices and the original WAV channels. The PAL AVI files have different capture
+cadences. A7800 records at 60 fps and MAME records at about 49.92 fps.
+Use emulated timing for scanline or frame cadence. The developer variants'
 DMA bars are a per-line visual summary. [MAME command-line options](https://docs.mamedev.org/commandline/commandline-all.html),
 [A7800 `src/mame/video/maria.cpp:295–326`](https://github.com/7800-devtools/a7800/blob/4dbf85ea90fb79dbf76cb1e8184f2ac8cd205dd2/src/mame/video/maria.cpp#L295-L326)
 
