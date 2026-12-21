@@ -41,18 +41,21 @@ struct GbaCut(/* private u64 reference edge */);
 impl TryFrom<Time> for GbaCut { type Error = CutError; /* checked tag */ }
 impl From<GbaCut> for Time { /* Gba tag */ }
 
-fn run_to(&mut self, target: GbaCut, out: &mut FrameSinks<'_>)
+fn new_gba(config: GbaConfig) -> Result<System<Gba>, GbaConfigError>;
+fn queue_input(&mut self, event: GbaInputEvent) -> Result<(), InputError>;
+fn run_to(&mut self, target: GbaCut, out: &mut dyn FrameSink)
     -> Result<GbaCut, RunError>;
-fn run_stoppable(&mut self, target: GbaCut, out: &mut FrameSinks<'_>,
+fn run_stoppable(&mut self, target: GbaCut, workspace: &mut GbaRunWorkspace,
     probes: &mut dyn GbaProbeSink) -> Result<GbaStop, RunError>;
 ```
 
-These are the family entry points on `System<Gba>`; `GbaStop` returns the
-accepted cut and tied reasons. Run and restore use half-open `[from,T)`;
-a phase at T remains pending. Arbitrary reference edges are legal cuts,
-including between oscillator edges. Validate the target, ordering,
-composition and every external time tag before any mutation or sink
-publication. A bad GBA or foreign receipt must leave the pending record
+These are family entry points on `System<Gba>`. `GbaRunWorkspace` holds
+the private recovery slot and rewindable sink prefix. `GbaStop` returns
+the accepted cut and tied reasons. Run and restore use half-open
+`[from,T)`. A phase at T remains pending. Arbitrary reference edges are
+legal cuts, including between oscillator edges. Validate the target,
+ordering, composition and every external time tag before any mutation
+or sink publication. A bad GBA or foreign receipt must leave the pending record
 intact. Check master, sequence, grant/effect/end and owner against the
 saved record. A cut at the current frontier is empty. Follow [ADR-0002],
 [ADR-0004], [ADR-0013] and [ADR-0032]. See [ADR-0015] for link,
@@ -63,8 +66,12 @@ saved record. A cut at the current frontier is empty. Follow [ADR-0002],
 The signatures specify Rust types and ownership. #484 owns the adapters
 and registration points. A device without its implementation cut uses only
 its declared board baseline, with the corresponding feature capability off.
-Use static concrete fields and bounded return values, with no board callback
-from a device. Each device owns its continuation and next deadline.
+Use static concrete fields and bounded return values. Each device owns
+its continuation and next deadline. #484 defines `MasterCycle` in
+`top_time::gba` and the video seam types in `top_agb_ppu::ports`, which
+the counter shell and real PPU both use. Publish `Mmio` and `MmioReply`
+there and reuse them for sound and SIO in `top-core`. The PPU returns
+signals without borrowing the board.
 
 ### ARM and DMA
 
@@ -80,16 +87,19 @@ costs and result lanes. `charge(1)` consumes one oscillator clock on the
 CPU timeline and may overlap DMA. SWP holds the CPU bus lock across the
 read/write pair. Retry an existing `(master,seq)` before arbitrating new work.
 The board keeps it posted until ownership can be granted. A grant at g for
-an ordinary c-clock beat applies at `g + c * 375`; ARM bus effect and end
+an ordinary c-clock beat applies at `g + c * 375`. ARM bus effect and end
 share the final beat edge. An intermediate physical beat can already have
 applied at a cut while the logical transaction remains pending.
 
-`Cpu::gba_bus_context(&self) -> GbaBusContext` in `top-arm` exposes visible
-R15, ARM/Thumb state, execute region address and the two pipeline entries
-as a copyable, side-effect-free view. Capture it with a CPU request and
-refresh the board's live view after CPU progress, including for DMA access
-to cartridge timing. Pass the board's timestamped IRQ level through the
-ARM sampled input, with FIQ inactive. ARM supplies pipeline words and
+`Cpu::gba_bus_context(&self) -> ArmBusContext` in `top-arm` exposes visible
+R15, ARM/Thumb state, execute address and the two pipeline entries
+as a copyable snapshot. #482 exports the plain `ArmBusContext` in
+`top_bus::arm` and uses a default-no-op `Bus::arm_context(&mut self,
+at: u64, context: ArmBusContext)` before first issue and after context-changing
+CPU progress. The callback hands the board the context during `Master::run`
+without borrowing the CPU. Copy it into the request record on first issue
+and use the live value for DMA timing. Pass the board's timestamped
+IRQ level through the ARM sampled input, with FIQ inactive. ARM supplies pipeline words and
 samples IRQ at its specified instruction phase. The board owns byte-lane
 selection, last bus owner, DMA residue and the distinct protected BIOS
 word. DMA owns each channel's data latch. Use the [board] and [DMA] rules
@@ -117,7 +127,7 @@ PPU and sound deliver request edges, without reading or borrowing DMA
 state. The controller checks channel eligibility at request time, retains
 activation through `at + 2` and arbitrates when due. Enable-driven immediate
 requests originate inside DMA. Capture control samples DMA3's own enable
-and mode at the PPU-specified times; `EndField` is the line-162 disable
+and mode at the PPU-specified times. `EndField` is the line-162 disable
 event and `SampleArm` is the outgoing line-162 boundary. Burst count,
 coalescing, completion IRQ and working addresses remain DMA state. No
 external DRQ is connected in this revision.
@@ -141,12 +151,12 @@ The PPU resolves the bank and alias using live display state.
 strobes. `AgbPixelSink` receives ordered `(at, x: u16, y: u16, bgr555: u16)`
 with emission at a master-cycle edge. The board converts to reference
 time and canonical spans. #484 implements a board-local counter shell on
-this seam, including line edges; #489 replaces it with the real device.
+this seam, including line edges. #489 replaces it with the real device.
 
 Advance to the candidate grant edge and settle all PPU fetches effective
 there before `try_port`. Denied beats retry one cycle later. A successful
 video beat applies there, after the scheduled PPU sample. The next half
-of a word starts from that grant. BG sample f blocks at f; other ports'
+of a word starts from that grant. BG sample f blocks at f. Other ports'
 f-labelled accesses settle at f+1 per [PPU] §2. An intervening bus write
 can therefore affect the latter sample. The same renderer runs in Play
 and Exact, including when pixels are discarded. A computed wait may skip
@@ -172,10 +182,10 @@ fn latch_pwm(&mut self, at: MasterCycle) -> [i16; 2];
 fn mmio(&mut self, at: MasterCycle, op: Mmio) -> MmioReply;
 
 fn next_deadline(&self) -> Option<GbaCut>; // Cartridge
-fn advance(&mut self, at: GbaCut, out: &mut CartSignals);
-fn rom_beat(&mut self, at: GbaCut, beat: PakBeat, op: RomOp) -> u16;
-fn backup_byte(&mut self, at: GbaCut, raw_addr: u32, op: ByteOp) -> u8;
-fn apply_input(&mut self, at: GbaCut, input: &CartInput, out: &mut CartSignals);
+fn advance(&mut self, at: GbaCut) -> CartSignals;
+fn rom_beat(&mut self, at: GbaCut, beat: PakBeat, op: RomOp) -> CartAccess<u16>;
+fn backup_byte(&mut self, at: GbaCut, raw_addr: u32, op: ByteOp) -> CartAccess<u8>;
+fn apply_input(&mut self, at: GbaCut, input: &CartInput) -> CartSignals;
 
 fn next_deadline(&self) -> Option<MasterCycle>; // Sio
 fn drive(&self) -> SioDrive;
@@ -200,60 +210,61 @@ working destination at their bus effect times. Apply the specified
 pre-pop watermark and coalescing. Clock PSG and process timer pops before
 latching PWM and applying bus writes. Sound owns the output area, sample
 index and pending completed sample. The reference-grid sample event n
-(one-based) is at `n * 131_072`; preserve [sound] §7's integration on
+(one-based) is at `n * 131_072`. Preserve [sound] §7's integration on
 `B(n) = floor(n * 131_072 / 375)` in master-cycle units. Complete the
 integer area at `375 * B(n)` and queue it for emission at the exact
 reference edge. This refines §7's emission timestamp without changing its
 rounded integration windows or PCM values. The first area closes at
 130,875 and emits at 131,072. In STOP the host sample grid continues with
-silence for stopped intervals; PWM and PSG state and remaining deadlines
+silence for stopped intervals. PWM and PSG state and remaining deadlines
 freeze. Integration windows stay anchored to the reference origin,
-including across STOP.
+including across STOP. #484 runs the sample boundary with silence
+until #495 supplies the mixer.
 
 `PakBeat` carries raw byte address/window, latched halfword address,
 effective N/S and initiator (`Arm`, `Dma(channel)`, `Prefetch`). Also carry
 logical access address, original width and right-justified payload for
 writes, plus beat index/count and DMA burst count with first/last-unit
-flags. `RomOp` is read or a u16 write; `ByteOp` is read or a u8 write. The board
-supplies beat timing, alignment and address-latch progression; the cart
+flags. `RomOp` is read or a u16 write. `ByteOp` is read or a u8 write. The board
+supplies beat timing, alignment and address-latch progression. The cart
 owns decoded ROM, mirrors, overlays, GPIO and backup. A linear ROM-only
 endpoint uses the same seam from #484. Time in the cartridge includes
 STOP for battery RTC and already-running backup operations. The board
-only clocks cartridge bus pins at committed beats. `CartSignals` carries
-Game Pak IRQ requests and timestamped rumble level changes, drained both
-after cartridge deadlines and after a bus effect. Cartridge-internal
+only clocks cartridge bus pins at committed beats. `CartAccess<T>` pairs
+data with `CartSignals` (Game Pak IRQ requests and timestamped rumble
+transitions). Drain signals after cartridge deadlines and bus effects. Cartridge-internal
 simultaneous edges precede the bus beat. DMA framing cannot change save
 geometry during play. The Video Pak decodes aligned native halfword and word
 commands from the logical write once, at its final beat, so its
-width-sensitive aliases survive bus splitting. ROM overlays translate after mirroring and before data is
-placed in prefetch. A live overlay change invalidates affected buffered
-opcodes and the in-flight fill before its next read; it leaves already
+width-sensitive aliases survive bus splitting. ROM overlays translate
+after mirroring and before data is placed in prefetch. A live overlay change invalidates affected buffered
+opcodes and the in-flight fill before its next read. It leaves already
 issued CPU pipeline words intact.
 
 `SioDrive` gives driven pin mask and levels. `SioPins` is the resolved
 SC/SD/SI/SO view for that seat. `SioSignals` carries serial IRQ and a distinct
-GPIO SI wake request. `clock_edge` stages drive changes; `receive` samples
+GPIO SI wake request. `clock_edge` stages drive changes. `receive` samples
 the common resolved levels, shifts only when `shift` is true, and commits
 status before requesting IRQ. Use disconnected pull levels for a standalone
 seat. Baseline #484 uses the board header's partial serial behavior.
-#518 replaces it with Normal, Multiplayer and GPIO; UART and JOY Bus
+#518 replaces it with Normal, Multiplayer and GPIO. UART and JOY Bus
 remain out of scope. Use the cable barriers below for clock and MMIO edges.
 
 ## Same-edge policy (revision 1)
 
-The first six rows settle an edge already in flight; new work starts only
+The first six rows settle an edge already in flight. New work starts only
 in the last row. Rows with no event at that edge do no work. Device-local
 latencies are added once to the generating edge using oscillator clocks.
 
 | Order | Work at reference edge t |
 | --- | --- |
 | 1 | Close elapsed audio area, publish any due indexed sample, apply ordered session inputs and reset, then evaluate asynchronous wake. The returned prefix still excludes t at cut t. |
-| 2 | Advance PPU samples, flags and request strobes; settle cartridge deadlines and scheduled SIO wire edges. Capture arm and DMA request acceptance use the DMA controls before bus writes at this edge. |
+| 2 | Advance PPU samples, flags and request strobes. Settle cartridge deadlines and scheduled SIO wire edges. Capture arm and DMA request acceptance use the DMA controls before bus writes at this edge. |
 | 3 | Clock PSG, process timer overflows in channel/cascade order (reload, request IRQ, pop FIFO, post DMA, cascade), apply due timer reload/control in that order, then latch PWM. Advance eligible prefetch through the elapsed clock before the bus effect can inspect its queue. |
-| 4 | Publish already scheduled IE/IF/IME, wake and IRQ pin transitions at their individual due edges. Fold new IRQ requests over pending register state in dispatch order; already scheduled publications are immutable. |
-| 5 | Retry or apply the held CPU/DMA beat after device samples. Fold writes in lane order, then process bus-generated DMA, keypad and IRQ changes. Resolve SIO pin changes caused by those writes. A W1C at the same t follows a device request and wins for that bit in the publication scheduled for t+375 (U-2622). |
+| 4 | Publish already scheduled IE/IF/IME, wake and IRQ pin transitions at their individual due edges. Fold new IRQ requests over pending register state in dispatch order. Already scheduled publications are immutable. |
+| 5 | Retry or apply the held CPU/DMA beat after device samples. Fold writes in lane order, then process bus-generated DMA, keypad and IRQ changes. Resolve SIO pin changes caused by those writes. Evaluate any asynchronous wake as soon as its generating input, cartridge or wire phase settles. A W1C at the same t follows a device request and wins for that bit in the publication scheduled for t+375 (U-2622). |
 | 6 | Feed ARM's due samples and retirements using the published pin and committed data. Finalize the DMA unit and release ownership where due. A post-effect probe can see these commits. |
-| 7 | Recompute ready channels and new grants. Held ownership and CPU lock take precedence; after DMA priority, start eligible CPU work. |
+| 7 | Recompute ready channels and new grants. Held ownership and CPU lock take precedence. After DMA priority, start eligible CPU work. |
 
 IRQ delay is that of [IRQ] (publish t+1, wake t+2, pin t+3 in cycles),
 including deassertions. Snapshot ordered publications and pulse history.
@@ -266,8 +277,8 @@ device scheduler.
 Require t-1/t/t+1 exclusive-cut witnesses, in reference ticks, around a
 joint video fetch/CPU write, blanking DMA request vs. enable, timer
 overflow/FIFO reset or timer reload, and IF request/W1C vs. IRQ sample.
-Cuts t-1 and t omit t; t+1 includes t without advancing a further board
-cycle. Also compare accesses one **board cycle** before and after the
+Cuts t-1 and t omit the event at t. The cut at t+1 includes it without
+advancing a further board cycle. Also compare accesses one **board cycle** before and after the
 conflict, including DMA eligibility at t+750 and the old/new fetched
 data. Check a cut before, on and after the first exact audio edge and
 the earlier integration edge. For each, split and restore in both
@@ -275,9 +286,10 @@ execution modes and compare to an independently specified trace.
 
 ## Frame and STOP
 
-A physical publication edge is entry to PPU line 160, c=0. Physical
-capture of the next visible picture begins at line 0; the normal host
-interval runs between successive line-160 boundaries. Use
+For GBA, amend [ADR-0005] §2.1 rules 1–3 to use a bounded detector.
+A physical publication edge is entry to PPU line 160, c=0. The next
+visible picture begins at line 0. The normal host interval runs
+between successive line-160 boundaries. Use
 `frame_cut_rev = 1` for GBA. The first interval starts at power-on and,
 with the specified reset phase and an uninterrupted oscillator, ends at
 cycle 199,810 (74,928,750 reference edges). It is a startup interval.
@@ -290,13 +302,15 @@ common canonical spans with an append-only GBA LCD source ID. Panel
 transfer, blending, shaders and scaling are live presentation under
 [ADR-0005] and [ADR-0006].
 
-The board detects live publication edges under a ceiling of one nominal
-field after the accepted host start. STOP can invalidate a predicted
+The pure `next_frame_cut(&self) -> Time` query returns the earlier of the
+predicted live edge and the saved ceiling (one nominal field after
+the host interval's start). The frame runner re-evaluates this bound
+when the oscillator state changes. STOP can invalidate a predicted
 edge. A ceiling without a real edge emits only the available prefix,
 marked incomplete/unaligned, without producing guest raster/IRQ events.
 Resume retains the physical picture frontier and accepts the next real
 edge. Emit a complete field digest only for a complete captured picture
-with a matching prefix; a File load without that prefix marks the
+with a matching prefix. A File load without that prefix marks the
 affected picture incomplete. Output at the exclusive edge belongs to
 the next interval. Stoppable replay restores the machine and the
 matching sink marks, partial line, PCM index and effect journals before
@@ -310,9 +324,9 @@ input port, cartridge's battery clock and cable delivery continue.
 Check keypad qualification, Game Pak IRQ and GPIO SI wake against the
 published IE mask, independently of IME and CPSR.I. On a qualified
 asynchronous edge, latch its wake source for IRQ delivery, restore the
-oscillator mapping and resume on the first 375-edge boundary strictly after the wake timestamp on
-the pre-STOP phase grid. The first resumed boundary advances one
-oscillator cycle past the entry boundary; an event frozen one cycle
+oscillator mapping and resume on the first 375-edge boundary on
+the pre-STOP phase grid strictly after the wake timestamp. The first resumed boundary advances one
+oscillator cycle past the entry boundary. An event frozen one cycle
 ahead is due there.
 Route the wake's IRQ request on that edge through normal delayed IF/pin
 publication. Non-waking edges update the corresponding input/pin state
@@ -337,9 +351,11 @@ struct SensorSample { solar: u8, gyro_z: U12, tilt_x: U12, tilt_y: U12 }
 struct GbaInputEvent { at: GbaCut, seat: SeatId, seq: u64, input: GbaInput }
 ```
 
-`MediaId` is effective byte length plus SHA-256, `FlashId` holds
-manufacturer and device bytes, `KeyMask` is the active-high ten-switch
-mask, `U12` is a checked 12-bit code. `SeatId` is zero-based (0 for
+`GbaConfig` carries a validated `GbaIdentity`, immutable media handles
+and cold inputs. `GbaIdentity` binds the fields below. `MediaId` is
+effective byte length plus SHA-256. `FlashId` holds manufacturer and
+device bytes. `KeyMask` is the active-high ten-switch mask and `U12` is a
+checked 12-bit code. `SeatId` is zero-based (0 for
 standalone). State/config identity includes console electrical row, boot
 image digest and entry preset, effective media, resolved board wiring
 (including mirroring, sensor and mapper choices), resolved save hardware,
@@ -356,11 +372,11 @@ Resolve D6 once: explicit choice > effective-payload hash catalog > SDK
 marker heuristic > no save. This overrides [backup]'s reference SRAM
 fallback and provisional geometry inference. Only catalog or explicit
 configuration resolves EEPROM size. File geometry and DMA frame length
-can report corroboration/conflict; EEPROM-unresolved has no writable
+can report corroboration/conflict. EEPROM-unresolved has no writable
 backing. Persist using a separate durable key of media, resolved chip
-and geometry plus seat namespace; no BIOS hash in the save path. Validate
-declared import layout and geometry before opening backing for writes;
-back up the user's file before conversion. Canonical payload and RTC
+and geometry plus seat namespace. No BIOS hash in the save path. Validate
+declared import layout and geometry before opening backing for writes.
+Back up the user's file before conversion. Canonical payload and RTC
 persistence are separate. Flush only confirmed durable changes.
 
 A cold reset starts a new session origin. An in-run reset is a timed
@@ -372,10 +388,10 @@ handshake. Runtime events are ordered by (edge, seat, seq) with stable
 per-seat sequence, rejecting late/foreign inputs before queue mutation
 (out-of-order netplay uses rollback and replay). Sample sensors at the
 accepted session slice start, then latch them in guest hardware at its
-specified edge. Quantize at the host boundary; defaults are dark, gyro
+specified edge. Quantize at the host boundary. Defaults are dark, gyro
 0x6C0 and tilt 0x392/0x3A0. Quantized values, key changes and card scans
-are data in the input log. A card scan uses the hash and length of validated
-one canonical swipe raster in an immutable attachment set, with
+are data in the input log. A card scan identifies one validated canonical swipe raster by its
+hash and length in an immutable attachment set, with
 width, format revision and [e-Reader] §4 packing validated at load.
 Apply at an oscillator edge before same-edge scan-start writes, using
 the recorded FIFO order, and admit only at the scanner's defined scan
@@ -386,17 +402,17 @@ log messages go to confirmed effect sinks, with rollback suppression.
 
 | Mode | Admission and failure |
 | --- | --- |
-| Open play / Inspect | All implemented identities, including open/direct and linked machines; Inspect marks tool use under ADR-0005. |
-| Hardcore | Qualified standalone stock + intro only; look up the effective submitted image. Refuse admission with developer ports, linked topology, live cheats/mutation or unqualified firmware/peripheral/content. |
+| Open play / Inspect | All implemented identities, including open/direct and linked machines. Inspect marks tool use under ADR-0005. |
+| Hardcore | Qualified standalone stock + intro only. Look up the effective submitted image. Refuse admission with developer ports, linked topology, live cheats/mutation or unqualified firmware/peripheral/content. |
 | Ranked | Qualified standalone stock + intro and agreed cold evidence only, with the same exclusions. Terminate the claim before any desync resync. |
 | Verify | Replay a sealed standalone stock + intro run from cold evidence and recorded input, with the same exclusions. Reject a mismatch. |
 
 Claims use ADR-0005's single gate. Offer ordinary play when admission
-fails; a disqualifying change during a claim first needs an explicit
+fails. A disqualifying change during a claim first needs an explicit
 transition out of it. Imported patches define a new effective image and
-need their own eligibility; live cheat definitions/enables use a timestamped
-mutation path. User states and debugger writes are subject to the gate;
-private speculative slots follow the existing authorized drivers.
+need their own eligibility. Live cheat definitions/enables use a timestamped
+mutation path. User states and debugger writes are subject to the gate.
+Private speculative slots follow the existing authorized drivers.
 Emulator log ports are explicit developer devices outside the retail
 memory map and admission. No claim becomes public merely because the
 synthetic admission tests pass.
@@ -420,10 +436,10 @@ another seat's potential wire effect absent [ADR-0008] proof.
 
 One cut, frame slice, recovery slot and committed output prefix cover all
 seats. Seat 0 anchors the slice, including its STOP ceiling. Carry the
-other seat outputs with their own timestamps; a non-anchor picture
+other seat outputs with their own timestamps. A non-anchor picture
 closing at the slice edge belongs to the next slice. Publish only
-confirmed slices, and keep per-seat video/audio and durable keys. Focus and mosaic
-are host choices. Netplay replicates the whole composition on each peer,
+confirmed slices with per-seat video/audio and durable keys. Focus and
+mosaic are host choices. Netplay replicates the whole composition on each peer,
 with recorded seat inputs and agreed topology, seat order, boot/media,
 RTC and save evidence. Rollback and install a resync snapshot atomically.
 A single remote GBA connected to a local simulated SIO endpoint is
@@ -453,30 +469,29 @@ before commit. Failure preserves machine, sinks and durable storage.
 Media paths, transient renderer caches and debugger session history
 are outside the machine image.
 
-All titles below are ownership assignments; paths without a crate prefix
-are under `crates/top-core/src/gba/`. Layouts introduced at v1 unless
-specified. Each cut owns the tests for its part of the seam. #484 owns
-the shared registration/storage glue; later cuts add their own payload
+Paths without a crate prefix are under `crates/top-core/src/gba/`. Layouts
+start at v1 unless specified. Each cut owns the tests for its part of the seam. #484 owns
+the shared registration/storage glue. Later cuts add their own payload
 and narrow wiring at the existing adapter. Workers can exercise device
 contracts with synthetic fixtures before integration.
 
 | Cut | Modules/files and deliverable | State allocation |
 | --- | --- | --- |
-| #482 CPU | `crates/top-arm/src/{cpu,bus,armv4t}.rs` and decoder/continuation work from [ARM] | Shared ARMv4T CPU layout owned by #482 in `schemas/shared.lock`; embed by its published key/version |
-| #484 Board | `{mod,board,dma,timers,irq,state,debug,ports}.rs`, `ppu_shell.rs`, baseline `sio.rs`; typed frontiers, board adapter and ARM registration; extend shared domain codecs | `GBAB` bus/RAM/prefetch/IRQ/keypad/input frontier/field, `GBAD` DMA and `GBAT` timers. Baseline video counters and partial serial belong in `GBAB` v1 |
-| #489 PPU1 | `crates/top-agb-ppu/src/{lib,timing,memory,text,obj,state}.rs`; real PPU and immutable tile/sprite/palette views | `GBAV` raster, memory and Mode 0 pipeline; `GBAB` v2 removes counter shell |
-| #492 PPU2 | `crates/top-agb-ppu/src/{affine,bitmap,compose}.rs`; extend PPU pipeline/state, board capture hook and `frame.rs` canonical spans | `GBAV` v2 adds affine/mosaic/capture and partial span state |
-| #495 Sound | `sound.rs`, native profile in `crates/top-gb-apu`; connect timer seam and special DMA1/2 | `GBAS` board audio, FIFO/PWM and PCM integrator; native shared PSG layout in `schemas/shared.lock` |
-| #501 Cart | `cart/{mod,backup,flash,eeprom,gpio,rtc}.rs`; typed resolver in `crates/top-cart/src/gba.rs`, confirmed import/export in `top-session/src/gba/saves.rs` under `crates/` | `GBAC` backup/RTC/GPIO parser, backing and deadlines |
-| #498 Firmware | `firmware.rs`, `power.rs` and integration of `firmware/gba-openbios/` image from the firmware cut | `GBAF` boot latches and STOP/resume clock mapping; move the protected BIOS word and POSTFLG from `GBAB` in its next version |
+| #482 CPU | `crates/top-arm/src/{cpu,bus,armv4t}.rs` and decoder/continuation work from [ARM] | Shared ARMv4T CPU layout owned by #482 in `schemas/shared.lock`. Embed by its published key/version |
+| #484 Board | `{mod,board,dma,timers,irq,state,debug,ports}.rs`, `ppu_shell.rs` and baseline `sio.rs`. Owns typed frontiers, board adapter, ARM registration, shared domain codecs and PPU port types | `GBAB` bus/RAM/prefetch/IRQ/keypad/input frontier/field, `GBAD` DMA and `GBAT` timers. Baseline video counters and partial serial belong in `GBAB` v1 |
+| #489 PPU1 | `crates/top-agb-ppu/src/{lib,timing,memory,text,obj,state}.rs`. Real PPU and immutable tile/sprite/palette views | `GBAV` raster, memory and Mode 0 pipeline. `GBAB` v2 removes counter shell |
+| #492 PPU2 | `crates/top-agb-ppu/src/{affine,bitmap,compose}.rs`. Extend PPU pipeline/state, board capture hook and `frame.rs` canonical spans | `GBAV` v2 adds affine/mosaic/capture and partial span state |
+| #495 Sound | `sound.rs`, native profile in `crates/top-gb-apu`. Connect timer seam and special DMA1/2 | `GBAS` board audio, FIFO/PWM and PCM integrator. Native shared PSG layout in `schemas/shared.lock` |
+| #501 Cart | `cart/{mod,backup,flash,eeprom,gpio,rtc}.rs`. Typed resolver in `crates/top-cart/src/gba.rs`, confirmed import/export in `top-session/src/gba/saves.rs` under `crates/` | `GBAC` backup/RTC/GPIO parser, backing and deadlines |
+| #498 Firmware | `firmware.rs`, `power.rs` and integration of `firmware/gba-openbios/` image from the firmware cut | `GBAF` boot latches and STOP/resume clock mapping. Move the protected BIOS word and POSTFLG from `GBAB` in its next version |
 | #503 Session | `crates/top-session/src/gba/{mod,state,movie,netplay}.rs`, resolver registration in `top-content`, aligned byte/half/word raw cheats in `top-cheats` and board overlay/mutation adapters | Host movie/peer manifest v1. Core File/Slot contract from #484 |
-| #506 Claims | `crates/top-session/src/gba/integrity.rs`; wire rules through existing gate | Cold evidence and eligibility revision in claim manifest |
+| #506 Claims | `crates/top-session/src/gba/integrity.rs`. Wire rules through existing gate | Cold evidence and eligibility revision in claim manifest |
 | #509 Desktop | `apps/top-app/src/launch/gba.rs`, `desktop/gba.rs` there and `crates/top-ui` library, firmware, debugger and settings registration | Host settings only |
 | #515 Sensors | `cart/sensors.rs`, `top-session/src/gba/peripherals.rs` under `crates/` and desktop input/haptics wiring | `GBAN` sensor latches, GPIO progress and motor level |
-| #518 Local link | `sio.rs`, `link.rs` and `crates/top-session/src/gba/link.rs`, desktop seat views | `GBAI` serial state replaces the partial serial subrecord in next `GBAB`; `GBLK` wire/topology plus ordered nested seat images |
-| #521 Linked netplay | `crates/top-session/src/gba/link/netplay.rs`; reuse standalone rollback transport | Linked peer/movie manifest revision; same atomic core slot |
-| #524 Multiboot | `multiboot.rs`, extend firmware packaging and add .mb in shared resolver/desktop | `GBAM` launch mode, payload reference and immutable entry config; guest transfer state in CPU, RAM and SIO |
-| #527 e-Reader | `cart/ereader.rs`, `crates/top-session/src/gba/cards.rs`; storage and card attachment loader | `GBAE` reader state, scan progress and mutable storage |
+| #518 Local link | `sio.rs`, `link.rs` and `crates/top-session/src/gba/link.rs`, desktop seat views | `GBAI` serial state replaces the partial serial subrecord in next `GBAB`. `GBLK` wire/topology plus ordered nested seat images |
+| #521 Linked netplay | `crates/top-session/src/gba/link/netplay.rs`. Reuse standalone rollback transport | Linked peer/movie manifest revision. Same atomic core slot |
+| #524 Multiboot | `multiboot.rs`, extend firmware packaging and add .mb in shared resolver/desktop | `GBAM` launch mode, payload reference and immutable entry config. Guest transfer state in CPU, RAM and SIO |
+| #527 e-Reader | `cart/ereader.rs`, `crates/top-session/src/gba/cards.rs`. Storage and card attachment loader | `GBAE` reader state, scan progress and mutable storage |
 | #532 Video Pak | `cart/video_pak.rs`, cart catalog/resolver row and library badge | `GBAX` mapper registers and remap state |
 
 Append layout digests to `schemas/gba.lock` at each core introduction or
@@ -497,10 +512,11 @@ region reads explicitly distinguished from CPU-effective mapped reads.
 They do not consume FIFO/serial bits, modify BIOS/open bus, advance a
 device or trigger a watch. `debug_write(&mut self, at: GbaCut, write:
 GbaDebugWrite) -> Result<(), MutationError>` uses an admitted Exact
-mutation at a stopped cut with the same lane/write barriers and an
-explicit debugger writer ID. Keep ARM instruction and bus context for
+mutation at a stopped cut, queued as a host effect at that edge with
+the same lane/write barriers and an explicit debugger writer ID. It
+becomes visible only after the effect edge belongs to the accepted prefix. Keep ARM instruction and bus context for
 disassembly, GDB, PC/step and register views. CPU watches see logical
-fetch/read/write and completion; physical beat records carry master,
+fetch/read/write and completion. Physical beat records carry master,
 sequence, seat, requested/effective N/S, address/lanes, grant/effect and
 wait cause. DMA, PPU, prefetch and device writes are attributed to their
 source in the device event and last-writer streams. Each exposure cut
@@ -515,8 +531,8 @@ the same-master commit rule to retirements and new fetches. Keep all
 equal-cut reasons in stable seat, master/source and semantic order.
 Deliver the master receipt at grant and retain it across cuts. An observer
 attaching during the transaction may read that saved grant as context
-without publishing a second grant. Replay from the private entry slot and sink marks whenever
-discovery crossed the accepted cut; suppress discovery effects. User
+without publishing a second grant. Replay from the private entry slot
+and sink marks whenever discovery crossed the accepted cut. Suppress discovery effects. User
 loads begin a new observation history. Gates cover a stop during split
 video/ROM accesses, prefetch, FIFO burst, STOP, and a pending SIO wire edge.
 Record expected traces, cut edges and finite budgets in synthetic fixtures.
