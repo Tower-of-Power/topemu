@@ -165,6 +165,9 @@ impl Stateful for NesMachine {
         if let Some(board) = self.cart.fds() {
             f(board.disk_block());
         }
+        if let Some(exram) = self.cart.exram_block() {
+            f(exram);
+        }
     }
 
     fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
@@ -183,6 +186,9 @@ impl Stateful for NesMachine {
         }
         if let Some(board) = self.cart.fds_mut() {
             f(board.disk_block_mut());
+        }
+        if let Some(exram) = self.cart.exram_block_mut() {
+            f(exram);
         }
     }
 }
@@ -892,7 +898,7 @@ pub struct NesBootMedia<'a> {
     pub battery_ram: Option<&'a [u8]>,
 }
 
-pub(super) const BEHAVIOUR_EPOCH: u32 = 14;
+pub(super) const BEHAVIOUR_EPOCH: u32 = 15;
 const POLICY: &[u8] = b"NES/RP2A03-RP2A07/tie-v1/frame-cut-1/expmix-1/pcm48000";
 
 #[derive(Clone)]

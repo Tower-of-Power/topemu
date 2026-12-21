@@ -390,6 +390,7 @@ pub const fn mapper_label(mapper: u16, submapper: u8) -> &'static str {
         (4, 3) => "MC-ACC",
         (4, 4) => "MMC3A / NEC",
         (4, _) => "MMC3",
+        (5, _) => "Nintendo MMC5",
         (7, _) => "AxROM",
         (9, _) => "MMC2",
         (10, _) => "MMC4",

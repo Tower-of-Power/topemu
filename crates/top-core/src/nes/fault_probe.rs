@@ -503,6 +503,7 @@ fn blocked_battery_mapper(cart: &NesBoard, address: u16) -> Option<&'static str>
         NesBoard::Vrc24(board) => (!board.wram_enabled()).then_some("VRC2/4"),
         NesBoard::Vrc6(board) => (!board.wram_enabled()).then_some("VRC6"),
         NesBoard::Vrc7(board) => (!board.wram_enabled()).then_some("VRC7"),
+        NesBoard::Mmc5(board) => (!board.prg_ram_write_enabled()).then_some("MMC5"),
         NesBoard::Nrom(_)
         | NesBoard::Discrete(_)
         | NesBoard::Mmc24(_)

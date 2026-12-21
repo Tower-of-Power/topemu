@@ -554,6 +554,8 @@ mod mmc24_tests;
 #[cfg(test)]
 mod mmc3_tests;
 #[cfg(test)]
+mod mmc5_tests;
+#[cfg(test)]
 mod n163_tests;
 #[cfg(test)]
 mod pal_tests;
@@ -582,6 +584,10 @@ pub use top_cart::nes::{
     loader::{LoadError, ResolvedCartridge},
     mmc1::{Mmc1Board, Mmc1Config, Mmc1State, Mmc1Variant},
     mmc3::{Mmc3Board, Mmc3Config, Mmc3Revision, Mmc3State},
+    mmc5::{
+        Mmc5AudioState, Mmc5Board, Mmc5Config, Mmc5LoadError, Mmc5PulseState, Mmc5Revision,
+        Mmc5State,
+    },
     mmc24::{Mmc24Board, Mmc24Config, Mmc24State, Mmc24Variant},
     n163::{N163AudioLevel, N163Board, N163Config, N163LoadError, N163State},
     vrc6::{

@@ -1086,6 +1086,7 @@ pub mod discrete;
 pub mod mmc1;
 pub mod mmc24;
 pub mod mmc3;
+pub mod mmc5;
 
 pub use board::{NESC_CHUNK, NESC_VERSION, NesCartState};
 pub mod expansion;

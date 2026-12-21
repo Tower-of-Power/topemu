@@ -39,7 +39,8 @@
 //!    `crates/top-cart/src/nes/vrc24.rs:313-325,379-384`,
 //!    `crates/top-cart/src/nes/n163.rs:747-766`,
 //!    `crates/top-cart/src/nes/vrc6.rs:637-659`,
-//!    `crates/top-cart/src/nes/vrc7.rs:344-349`.
+//!    `crates/top-cart/src/nes/vrc7.rs:344-349`,
+//!    `crates/top-cart/src/nes/mmc5.rs:815-820,983-996`.
 
 use alloc::{boxed::Box, vec, vec::Vec};
 use top_ppu::{
@@ -333,6 +334,7 @@ pub(super) fn chr_bank_map(machine: &NesMachine) -> NesChrBankMap {
         NesBoard::N163(board) => (CHR_1K, n163_chr_map(board, total_1k)),
         NesBoard::Vrc6(board) => (CHR_1K, vrc6_chr_map(board, total_1k)),
         NesBoard::Vrc7(board) => (CHR_1K, vrc7_chr_map(board, total_1k)),
+        NesBoard::Mmc5(board) => mmc5_chr_map(board, total_1k),
         #[cfg(test)]
         NesBoard::StandInMmc3(_) | NesBoard::StandInMmc5(_) | NesBoard::StandInFds(_) => {
             return NesChrBankMap::STAND_IN;
@@ -460,6 +462,13 @@ fn vrc7_chr_map(board: &super::Vrc7Board, total_1k: usize) -> [u16; 8] {
     core::array::from_fn(|slot| wrap_1k_bank(usize::from(state.chr_banks[slot]), total_1k))
 }
 
+fn mmc5_chr_map(board: &super::Mmc5Board, total_1k: usize) -> (usize, [u16; 8]) {
+    let state = board.save_state();
+    let bank_size = CHR_8K >> (state.chr_mode & 3);
+    let banks = core::array::from_fn(|slot| wrap_1k_bank(board.peek_chr_1k_bank(slot), total_1k));
+    (bank_size, banks)
+}
+
 /// Peek raw CHR pattern bytes (`4096` for 4 KiB selections, `1024` for 1 KiB
 /// selections) without touching any mapper latches or filters.
 #[must_use]
@@ -556,9 +565,10 @@ fn map_two_4k(bank_lo: usize, bank_hi: usize, total_1k: usize) -> [u16; 8] {
 #[cfg(test)]
 mod tests {
     use super::super::{
-        Mmc3Board, Mmc3Config, Mmc3Revision, Mmc24Board, Mmc24Config, Mmc24Variant, N163AudioLevel,
-        N163Board, N163Config, Nes, NesBootMedia, NesConfig, Vrc6Board, Vrc6Config, Vrc6Variant,
-        Vrc7Board, Vrc7Config, Vrc7Variant, Vrc24Board, Vrc24Config, Vrc24Variant,
+        Mmc3Board, Mmc3Config, Mmc3Revision, Mmc5Board, Mmc5Config, Mmc5Revision, Mmc24Board,
+        Mmc24Config, Mmc24Variant, N163AudioLevel, N163Board, N163Config, Nes, NesBootMedia,
+        NesConfig, Vrc6Board, Vrc6Config, Vrc6Variant, Vrc7Board, Vrc7Config, Vrc7Variant,
+        Vrc24Board, Vrc24Config, Vrc24Variant,
     };
     use super::*;
     use crate::System;
@@ -1173,6 +1183,79 @@ mod tests {
                 .is_none()
         );
         assert_eq!(system.machine.sys.cart.save_state().vrc7, before_vrc7);
+        assert_eq!(
+            system.state_hash(&mut scratch, &mut cache).unwrap(),
+            before_hash
+        );
+    }
+
+    #[test]
+    fn mmc5_ppu_snapshot_tracks_chr_modes_and_preserves_state_hash() {
+        let mut prg = vec![0xeau8; 0x8000];
+        prg[..3].copy_from_slice(&[0x4c, 0x00, 0xe0]);
+        prg[0x7ffc..0x7ffe].copy_from_slice(&[0x00, 0xe0]);
+        let mut chr = vec![0u8; 32 * CHR_1K];
+        for bank in 0..32usize {
+            chr[bank * CHR_1K] = u8::try_from(0x60 + bank).unwrap_or(0);
+        }
+        let board = Mmc5Board::new(
+            prg.into_boxed_slice(),
+            chr.into_boxed_slice(),
+            Mmc5Config {
+                revision: Mmc5Revision::Mmc5,
+                mirroring: Mirroring::Vertical,
+                prg_ram_len: 0,
+                prg_nvram_len: 0,
+                chr_ram_len: 0,
+                split_sl_wiring: true,
+                expansion_audio: true,
+                payload_sha256: [0x55; 32],
+            },
+            None,
+        )
+        .unwrap();
+        let mut system = System::<Nes>::nes_power_on_board_media(
+            NesConfig::ntsc(),
+            NesBoard::Mmc5(board),
+            NesBootMedia {
+                patch_digests: &[],
+                battery_ram: None,
+            },
+            NonZeroU64::MIN,
+        )
+        .unwrap();
+        {
+            let cart = &mut system.machine.sys.cart;
+            cart.write_cpu(0x5101, 1, 0); // 4 KiB CHR mode
+            cart.write_cpu(0x5123, 2, 1); // $0000-$0FFF -> 1 KiB banks 8..11
+            cart.write_cpu(0x5127, 5, 2); // $1000-$1FFF -> 1 KiB banks 20..23
+            cart.write_cpu(0x5105, 0b11_01_00_00, 3); // Q3 = fill mode
+            cart.write_cpu(0x5106, 0x7a, 4);
+            cart.write_cpu(0x5107, 0x03, 5);
+        }
+        let (mut scratch, mut cache) = system.hash_tools();
+        let before_hash = system.state_hash(&mut scratch, &mut cache).unwrap();
+        let before_mmc5 = system.machine.sys.cart.save_state().mmc5;
+
+        let view = system.nes_debug_view();
+        let snap = view.ppu_snapshot();
+        assert_eq!(snap.chr_map.bank_size_bytes, CHR_4K);
+        assert_eq!(snap.chr_map.total_1k_banks, 32);
+        assert_eq!(snap.chr_map.mapped_1k_banks, [8, 9, 10, 11, 20, 21, 22, 23]);
+        assert_eq!(snap.pattern_tables[0], 0x68);
+        assert_eq!(snap.pattern_tables[CHR_4K], 0x74);
+        assert_eq!(snap.nametables[0x0c00], 0x7a);
+        assert_eq!(snap.nametables[0x0fc0], 0xff);
+        assert_eq!(
+            view.peek_chr_bank(NesChrBankSelect::PhysicalBank4k(5))
+                .unwrap()[0],
+            0x74
+        );
+        assert!(
+            view.peek_chr_bank(NesChrBankSelect::PhysicalBank4k(0))
+                .is_none()
+        );
+        assert_eq!(system.machine.sys.cart.save_state().mmc5, before_mmc5);
         assert_eq!(
             system.state_hash(&mut scratch, &mut cache).unwrap(),
             before_hash
