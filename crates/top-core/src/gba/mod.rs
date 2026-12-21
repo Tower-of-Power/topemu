@@ -1,19 +1,23 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Game Boy Advance family (M-GBA, epic #458).
 //!
-//! The submodule headers are the hardware specification. `System<Gba>` lands with
-//! C-BOARD1 (issue #484). The PPU is `top-agb-ppu`, the CPU is `top-arm` and the PSG is
-//! the AGB variant of `top-gb-apu`.
+//! The submodule headers are the hardware specification. The board owns bus
+//! arbitration, the reference grid and the attachment points in `devices`.
 
 pub mod board;
 pub mod cart;
+pub mod debug;
+mod devices;
 pub mod dma;
 pub mod firmware;
 pub mod identity;
 pub mod irq;
 pub mod ports;
+mod ppu_shell;
+mod prefetch;
 pub mod sio;
 pub mod sound;
+pub mod state;
 pub mod timers;
 
 pub use identity::{
@@ -31,3 +35,364 @@ pub use top_time::gba::{CutError, GbaCut, GbaTimebase, MasterCycle};
 /// Canonical native LCD and PCM source tags.
 pub const GBA_VIDEO_SOURCE: top_bus::av::SourceId = top_bus::av::SourceId::GbaLcd;
 pub const GBA_AUDIO_SOURCE: top_bus::av::SourceId = top_bus::av::SourceId::GbaSound;
+
+use alloc::vec::Vec;
+use top_bus::ProbeEvent;
+use top_bus::av::FrameSink;
+use top_state::{MachineIdentity, StateError, Synced};
+use top_time::{DomainId, Time};
+
+use crate::{
+    System,
+    exec::{Composition, Exec, Execution, ResourceTable, TableKind, static_table},
+};
+
+pub use board::{GbaConfig, GbaConfigError};
+pub use debug::{
+    GbaBeat, GbaDebugView, GbaDebugWrite, GbaEvent, GbaGrant, GbaIoView, GbaProbeSink, GbaRegion,
+    GbaStop, GbaWait, GbaWriter, MutationError, PeekError,
+};
+pub use state::{
+    GBA_BEHAVIOR_EPOCH, GBA_MACHINE_TAG, GbaSlot, GbaStateScratch, gba_file_layouts,
+    layout_identity,
+};
+
+static TABLE: &ResourceTable = static_table!(ResourceTable::exact::<
+    { board::MASTER_COUNT },
+    { crate::exec::Resource::Global as usize + 1 },
+>(|seed| seed ^ 0x4742_4131_0001_0001));
+
+/// One standalone AGB system.
+pub struct Gba;
+
+impl Composition for Gba {
+    type Machine = board::Machine;
+    const REFERENCE_DOMAIN: DomainId = DomainId::Gba;
+
+    fn table(_: TableKind) -> &'static ResourceTable {
+        TABLE
+    }
+
+    fn scalar_seed(m: &Self::Machine) -> state::Scalars {
+        m.scalars()
+    }
+
+    fn run<X: Exec>(m: &mut Self::Machine, exec: &mut Execution<'_, X>, _: u64) {
+        loop {
+            let at = m.next();
+            exec.check_frontier(at.min(exec.target));
+            if at >= exec.target {
+                break;
+            }
+            exec.verify_cut(at);
+            if X::OBSERVED {
+                let mut trace = |event| match event {
+                    GbaEvent::Arm {
+                        event,
+                        committed: false,
+                        ..
+                    } => exec.probe(&event),
+                    GbaEvent::Arm {
+                        event,
+                        at,
+                        committed: true,
+                    } => exec.probe_committed(&event, Some(at.edge())),
+                    GbaEvent::Retired { at } => exec.probe_committed(
+                        &ProbeEvent::InsnEnd {
+                            master: 0,
+                            at: at.edge(),
+                        },
+                        Some(at.edge()),
+                    ),
+                    _ => {}
+                };
+                m.step(at, &mut (), Some(&mut trace));
+            } else {
+                m.step(at, &mut (), None);
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InputError {
+    WrongSeat,
+    OutsideTimeline,
+    OutOfOrder,
+    QueueFull,
+    UnsupportedInput,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RunError {
+    ForeignTime(CutError),
+    PastCut,
+    State(StateError),
+}
+
+/// Reusable private recovery image and the sink receiving the accepted prefix.
+pub struct GbaRunWorkspace<'a> {
+    recovery: GbaSlot,
+    output: &'a mut dyn FrameSink,
+    reasons: Vec<GbaEvent>,
+    resume: Option<Resume>,
+}
+
+struct Resume {
+    instance: u64,
+    cut: GbaCut,
+    history: u64,
+    inputs: u64,
+    revision: u64,
+    events: Vec<GbaEvent>,
+}
+
+/// # Errors
+/// Rejects invalid media, identities and unsupported attachments.
+pub fn new_gba(config: GbaConfig) -> Result<System<Gba>, GbaConfigError> {
+    let fingerprint = config.validate()?;
+    let instance = config.instance;
+    let machine = board::Machine::mount(config, fingerprint);
+    let mut synced = Synced::new(
+        machine,
+        instance,
+        &MachineIdentity {
+            fingerprint,
+            behaviour_epoch: GBA_BEHAVIOR_EPOCH,
+            tables: TABLE.fingerprint(),
+            continuations: &[gba_file_layouts()[0].2],
+            host_event_capacity: board::INPUT_CAPACITY as u16,
+        },
+    )
+    .map_err(GbaConfigError::State)?;
+    synced.set_cut(Time::gba(0));
+    Ok(System::new(synced))
+}
+
+impl System<Gba> {
+    /// # Errors
+    /// The firmware and media must match the configured standalone identity.
+    pub fn new_gba(config: GbaConfig) -> Result<Self, GbaConfigError> {
+        new_gba(config)
+    }
+
+    #[must_use]
+    pub const fn gba_cut(&self) -> GbaCut {
+        GbaCut::new(self.cut().edge)
+    }
+
+    #[must_use]
+    pub const fn gba_identity(&self) -> GbaIdentity {
+        self.machine.sys.identity
+    }
+
+    #[must_use]
+    pub fn next_frame_cut(&self) -> Time {
+        Time::gba(self.machine.sys.next_frame())
+    }
+
+    #[must_use]
+    pub fn gba_workspace<'a>(&self, output: &'a mut dyn FrameSink) -> GbaRunWorkspace<'a> {
+        GbaRunWorkspace {
+            recovery: self.gba_slot(),
+            output,
+            reasons: Vec::new(),
+            resume: None,
+        }
+    }
+
+    /// # Errors
+    /// Rejects past, unordered, unsupported and non-standalone input before
+    /// changing the bounded queue.
+    pub fn queue_input(&mut self, input: GbaInputEvent) -> Result<(), InputError> {
+        if input.seat != SeatId(0) {
+            return Err(InputError::WrongSeat);
+        }
+        let edge = input.at.edge();
+        if input.at < self.gba_cut() || edge == u64::MAX {
+            return Err(InputError::OutsideTimeline);
+        }
+        let b = &mut self.machine.sys.board;
+        if b.last_input
+            .is_some_and(|last| (edge, input.seq) <= (last.edge, last.seq))
+        {
+            return Err(InputError::OutOfOrder);
+        }
+        let keys = match input.input {
+            GbaInput::Keys(keys) => Some(keys.bits()),
+            GbaInput::Reset => None,
+            _ => return Err(InputError::UnsupportedInput),
+        };
+        let next = b
+            .inputs
+            .iter_mut()
+            .find(|entry| entry.is_none())
+            .ok_or(InputError::QueueFull)?;
+        let event = board::Input {
+            edge,
+            seq: input.seq,
+            keys,
+        };
+        *next = Some(event);
+        b.last_input = Some(event);
+        self.debug_admissions = self.debug_admissions.wrapping_add(1);
+        Ok(())
+    }
+
+    /// # Errors
+    /// A target must be on the GBA grid and at or after the current cut.
+    pub fn run_to_time(
+        &mut self,
+        target: Time,
+        out: &mut dyn FrameSink,
+    ) -> Result<GbaCut, RunError> {
+        self.run_to(
+            GbaCut::try_from(target).map_err(RunError::ForeignTime)?,
+            out,
+        )
+    }
+
+    /// Advance the common scheduler and publish the half-open output prefix.
+    ///
+    /// # Errors
+    /// A target preceding the current cut is rejected without side effects.
+    pub fn run_to(&mut self, target: GbaCut, out: &mut dyn FrameSink) -> Result<GbaCut, RunError> {
+        self.check_target(target)?;
+        if target != self.gba_cut() {
+            self.machine.sys.mutation_admitted = false;
+            self.replay_prefix(target, out, None);
+        }
+        Ok(target)
+    }
+
+    /// Discover a stop using silent outputs, restore the entry slot, and
+    /// publish the accepted prefix on one replay through the same scheduler.
+    ///
+    /// # Errors
+    /// Invalid cuts and incompatible recovery slots leave the machine intact.
+    pub fn run_stoppable(
+        &mut self,
+        target: GbaCut,
+        workspace: &mut GbaRunWorkspace<'_>,
+        probes: &mut dyn GbaProbeSink,
+    ) -> Result<GbaStop, RunError> {
+        self.check_target(target)?;
+        if target == self.gba_cut() {
+            return Ok(GbaStop {
+                cut: target,
+                reasons: Vec::new(),
+                access: self.gba_pending_grant(),
+            });
+        }
+        top_state::save(&mut self.machine, &mut workspace.recovery)?;
+        workspace.reasons.clear();
+        let revision = probes.rules_revision();
+        let mut pending = workspace
+            .resume
+            .take()
+            .filter(|resume| {
+                resume.instance == self.machine.instance()
+                    && resume.cut == self.gba_cut()
+                    && resume.history == self.debug_epoch
+                    && resume.inputs == self.debug_admissions
+                    && resume.revision == revision
+            })
+            .map_or_else(Vec::new, |resume| resume.events);
+        let mut resumed = Vec::new();
+        let mut accepted = target;
+        loop {
+            let edge = self.machine.sys.next();
+            // Probe the accepted edge on disposable state for equal-cut
+            // pre-phase reasons. Replay still excludes that entire edge.
+            if edge == u64::MAX || edge > accepted.edge() {
+                break;
+            }
+            let mut discover = |event: GbaEvent| {
+                let cut = GbaCut::new(event.at().edge() + u64::from(event.committed()));
+                if cut > accepted {
+                    return;
+                }
+                if let Some(index) = pending.iter().position(|key| *key == event) {
+                    resumed.push(pending.remove(index));
+                    return;
+                }
+                if !probes.should_stop(event) {
+                    return;
+                }
+                if cut < accepted {
+                    accepted = cut;
+                    workspace.reasons.clear();
+                }
+                workspace.reasons.push(event);
+            };
+            self.machine.sys.step(edge, &mut (), Some(&mut discover));
+        }
+        top_state::load(&mut self.machine, &mut workspace.recovery)?;
+        let mut publish = |event| {
+            if let Some(index) = resumed.iter().position(|key| *key == event) {
+                resumed.remove(index);
+                probes.resumed(event);
+            } else {
+                probes.committed(event);
+            }
+        };
+        self.replay_prefix(accepted, workspace.output, Some(&mut publish));
+        self.machine.sys.mutation_admitted = !workspace.reasons.is_empty();
+        workspace.reasons.sort_by_key(|event| event.rank());
+        resumed.retain(|event| event.at() == accepted);
+        resumed.extend(
+            workspace
+                .reasons
+                .iter()
+                .copied()
+                .filter(|event| !event.committed()),
+        );
+        if !resumed.is_empty() {
+            workspace.resume = Some(Resume {
+                instance: self.machine.instance(),
+                cut: accepted,
+                history: self.debug_epoch,
+                inputs: self.debug_admissions,
+                revision,
+                events: resumed,
+            });
+        }
+        Ok(GbaStop {
+            cut: accepted,
+            reasons: core::mem::take(&mut workspace.reasons),
+            access: self.gba_pending_grant(),
+        })
+    }
+
+    fn check_target(&self, target: GbaCut) -> Result<(), RunError> {
+        self.machine.canonical()?;
+        if target < self.gba_cut() {
+            Err(RunError::PastCut)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn replay_prefix(
+        &mut self,
+        target: GbaCut,
+        out: &mut dyn FrameSink,
+        mut trace: Option<&mut dyn FnMut(GbaEvent)>,
+    ) {
+        loop {
+            let at = self.machine.sys.next();
+            if at >= target.edge() {
+                break;
+            }
+            if let Some(trace) = &mut trace {
+                self.machine.sys.step(at, out, Some(&mut **trace));
+            } else {
+                self.machine.sys.step(at, out, None);
+            }
+        }
+        self.machine.set_cut(target.into());
+    }
+}
+
+#[cfg(test)]
+mod tests;
