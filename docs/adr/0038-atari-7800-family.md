@@ -1,8 +1,8 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
-# ADR-0036 — Atari 7800 family
+# ADR-0038 — Atari 7800 family
 
 - Status: Accepted
-- Date: 2026-12-21
+- Date: 2026-12-22
 - Scope: Atari 7800 NTSC and PAL, including the board's Atari 2600 compatibility mode ([M-A78 #535], [#612])
 - Inputs: [SALLY], [MARIA], [Board], [Cart] and [A78], [POKEY wiring] and [POKEY], [I/O], [Expansion], [YM2151], [ORACLE0]
 
@@ -42,8 +42,8 @@ logic integer-only and free of serde and host I/O.
 
 ## Timebase
 
-Use the new append-only `DomainId::A7800 = 16` for both board profiles.
-The reservation follows [PCE] 13, [GBA] 14 and [Jaguar] 15.
+Use the new append-only `DomainId::A7800 = 17` for both board profiles.
+The reservation follows [PCE] 13, [GBA] 14, [Jaguar] 15 and [PC-FX] 16.
 When #626 implements the tag, verify the reservation against main and
 every codec, preserving all allocated tags. Use an immutable
 `A7800TimingProfile::{Ntsc, Pal}` and `A7800Timebase` in `top-time`.
@@ -53,7 +53,7 @@ bare tag and edge cannot distinguish two rates.
 
 The PAL SC-3000 precedent uses a private meaning of `Md` within one
 composition. The shared MD rate and constructor continue to mean
-different things ([top-time] lines 30–63 and 186–205). The 7800 tag keeps
+different things ([top-time] lines 30–55 and 198–217). The 7800 tag keeps
 those edges out of 7800 stops, observation streams, saved receipts and
 input queues by construction. Follow [ADR-0016] for the boundary checks.
 No conversion uses the nominal 11.25 MD ticks per master clock.
@@ -105,7 +105,7 @@ precede its addressed register transfer ([Expansion] lines 199–215,
 
 | Seam | Required update in #626 |
 |---|---|
-| Time, state and observations | Extend the discriminant and constructor in [top-time] (lines 60–89 and 186–205), the `Pod<DomainId>` and snapshot decoders in [state codec] (line 363) and [snapshot] (line 453), and the observation decoder in [observe] (line 537). Audit timestamp and source routing in `top-host-api`, state manifests, trace labels and movie/peer decoders. Keep the legacy `PinDomain` descriptor byte-identical. Existing tags and old versions keep their meanings. Check bounds at machine/session ingress even on paths that used `Time::md` for another family. |
+| Time, state and observations | Extend the discriminant and constructor in [top-time] (lines 60–89 and 186–205), the `Pod<DomainId>` and snapshot decoders in [state codec] (line 363) and [snapshot] (line 453), and the observation decoder in [observe] (lines 523–542). Audit timestamp and source routing in `top-host-api`, state manifests, trace labels and movie/peer decoders. Keep the legacy `PinDomain` descriptor byte-identical. Existing tags and old versions keep their meanings. Check bounds at machine/session ingress even on paths that used `Time::md` for another family. |
 | Source and family | Append `Family::Atari7800` (label **Atari 7800**), `SourceId::Maria` and any parallel host-visible source registration. Append `GuestCpu::Sally` and `GuestCpu::MariaDma`. Append firmware slots and the Pause event defined below. Unwired launch and debug paths return typed unsupported results. |
 | Debug and runtime | Add optional, read-only Sally, MARIA, TIA, RIOT, POKEY and cart/expansion probes and expression names `sally`, `maria`, `tia`, `riot`, `pokey`, `beam_x`, `beam_y`, `zone`. Append `StepUnit::MariaZone` and `StepUnit::MariaDli` for next zone entry and delivered DLI. Register A7800 dispatch for `RuntimeSession` and `RuntimeRewind`, and stage counters for Sally, MARIA DMA, raster, audio and board I/O. The A2600 runtime adapters are in [runtime] lines 967–1088. |
 
@@ -158,8 +158,10 @@ controller pins. On the 7800, the connector clock continues over slow
 accesses, DMA and RDY waits, with nominal fast periods during DMA, and
 cart POKEY has the idle/open pins in [POKEY wiring] quirk 16. In locked
 2600 mode every cycle or wait uses the slow cadence and cart POKEY is
-absent from the selected slot. Reuse #673's whole/half-clock native
-events, pin IRQ and four DAC stems as specified in [Atari 5200] §5.
+absent from the selected slot. Use the shared POKEY native half-clock API from #673, as specified in
+[Atari 5200] §5. Call `clock_half` at each scheduled edge with idle KR1
+and KR2, then apply any addressed read or write and inspect
+`irq_asserted()` and `audio()` ([POKEY API] lines 659–839).
 Give each connector POKEY one full-clock visit at the modeled late-Φ2
 strobe of each slot (real or held), with native half-clock edges at
 its phase midpoint. Tag a POKEY write to the same full-clock visit, after
@@ -313,7 +315,7 @@ witness needs the fallback write, latch and backing-map selection.
 
 For `.a78`, route to Atari 7800 even when parsing returns a typed error.
 For a raw BIN or anonymous archive member use the single family resolver
-in [identify] (lines 28 and 1228). Explicit compatible choice wins.
+in [identify] (lines 33 and 1241). Explicit compatible choice wins.
 Recognize firmware roles before treating known firmware as a game,
 including the HSC ROM as `Foreign::Firmware`. Recognize the Monitor
 Cart as development cartridge media using the catalogue. Use the
@@ -336,7 +338,8 @@ ticks. Ports are 0 and 1. Use `Pad` for ProLine and SNES2Atari, with
 libretro B for the left ProLine button and A for the right. Reuse the
 SNES wire order in [I/O] quirk 27, and the shared `Trackball`,
 `AtariPaddles`, `AtariDriving` and keypad events for compatible
-controllers. Use `AtariSwitches` for Reset, Select and Difficulty,
+controllers. Use `Mouse` with the shared 2600 axis and button convention
+for an explicitly resolved ST or Amiga mouse. Use `AtariSwitches` for Reset, Select and Difficulty,
 ignoring its Colour field on a 7800, and add `AtariPause { pressed: bool }`
 for the active-low momentary SWCHB D3 input in both regimes.
 `Reset(PowerOn)` is the only machine reset. Retain effective power-on
@@ -507,6 +510,7 @@ LTO and scheduler-instantiation thresholds.
 [A78]: ../../crates/top-cart/src/a7800/mod.rs#L69
 [POKEY wiring]: ../../crates/top-core/src/a7800/sound.rs
 [POKEY]: ../../crates/top-pokey/src/lib.rs#L238
+[POKEY API]: ../../crates/top-pokey/src/lib.rs#L659
 [I/O]: ../../crates/top-core/src/a7800/io.rs#L120
 [Expansion]: ../../crates/top-core/src/a7800/expansion.rs#L129
 [YM2151]: ../../crates/top-ym2151/src/lib.rs#L92
@@ -520,6 +524,7 @@ LTO and scheduler-instantiation thresholds.
 [PCE]: 0033-pc-engine-family.md
 [GBA]: 0034-gba-family.md
 [Jaguar]: 0035-atari-jaguar-family.md
+[PC-FX]: 0037-pc-fx-family.md#31-domain-and-grid
 [top-a2600]: ../../crates/top-a2600/Cargo.toml
 [top-neogeo]: ../../crates/top-neogeo/Cargo.toml
 [top-ngp]: ../../crates/top-ngp/Cargo.toml
@@ -530,7 +535,7 @@ LTO and scheduler-instantiation thresholds.
 [video ABI]: ../../crates/top-bus/src/av.rs#L125
 [TIA timing]: ../../crates/top-tia/src/lib.rs#L853
 [TIA mixer]: ../../crates/top-audio/src/a2600.rs#L12
-[identify]: ../../crates/top-cart/src/identify.rs#L1228
+[identify]: ../../crates/top-cart/src/identify.rs#L1241
 [host events]: ../../crates/top-host-api/src/lib.rs#L311
 [GuestLatch]: ../../crates/top-bus/src/guest.rs#L617
 [A2600 session]: ../../crates/top-session/src/a2600/mod.rs#L861
