@@ -254,8 +254,15 @@ impl CdDrive {
     /// # Errors
     /// A normalized media provider failure leaves this clock unconsumed.
     pub fn clock<D: CdDisc>(&mut self, disc: Option<&D>) -> Result<DriveOutput, D::Fault> {
+        // An invalid READ HEADER may coincide with an audio frame fetch.
+        // Preserve the pending header if that fetch hits a host fault.
+        let prior = self.state.header_pending.then(|| self.state);
         self.clock_read(disc)?;
-        let output = self.clock_audio(disc)?;
+        let output = self.clock_audio(disc).inspect_err(|_| {
+            if let Some(prior) = prior {
+                self.state = prior;
+            }
+        })?;
         // Resume an idle bus phase, but leave an outstanding handshake alone.
         self.offer();
         Ok(output)

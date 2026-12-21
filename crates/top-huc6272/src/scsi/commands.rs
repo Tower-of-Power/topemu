@@ -130,12 +130,12 @@ impl CdDrive {
             0x42 | 0x43 | 0xdd | 0xde => self.toc_command(disc, cdb, alloc)?,
             0x44 => {
                 if alloc == 0 {
+                    self.stop_audio();
                     self.finish(GOOD);
                 } else {
                     if lba < first_lba(disc) || lba >= disc.lead_out() {
                         return Err(INVALID);
                     }
-                    self.stop_audio();
                     self.state.read_lba = lba;
                     self.state.header_pending = true;
                 }
@@ -250,10 +250,16 @@ impl CdDrive {
         let mut pw = [0; PW];
         let data = disc.read(lba, &mut raw, &mut pw)?;
         self.state.header_pending = false;
-        if data && valid_sector(&raw, 2048) {
+        let header_lba = super::toc::bcd_frames([raw[12], raw[13], raw[14]])
+            .and_then(|frame| frame.checked_sub(150));
+        if let Some(header_lba) = header_lba.filter(|_| data && valid_sector(&raw, 2048)) {
+            self.stop_audio();
             let mut reply = [0; 8];
             reply[0] = raw[15];
-            reply[4..].copy_from_slice(&super::toc::position(lba, self.state.cdb[1] & 2 != 0));
+            reply[4..].copy_from_slice(&super::toc::position(
+                header_lba,
+                self.state.cdb[1] & 2 != 0,
+            ));
             self.reply(&reply, 8);
         } else {
             self.fail(HEADER);
