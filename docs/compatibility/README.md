@@ -17,6 +17,7 @@ No ROM data, captures, private indexes or local library paths are published.
 | Atari 5200 | [No sweep yet](atari-5200.md) |
 | Atari 7800 | [No sweep yet](atari-7800.md) |
 | Atari Lynx | [No sweep yet](atari-lynx.md) |
+| Game Boy Advance | [No sweep yet](gba.md) |
 | Neo Geo Pocket / Pocket Color | [No sweep yet](neo-geo-pocket.md) |
 | Neo Geo (AES / MVS) | [No sweep yet; per-revision qualification](neo-geo.md) |
 

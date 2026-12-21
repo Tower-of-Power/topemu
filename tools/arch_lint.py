@@ -139,6 +139,8 @@ CHIP_CRATES = {
     "top-sm83", "top-gb-ppu", "top-gb-apu", "top-agb-ppu",
     # Atari Lynx chips (M-LYNX): foundation deps only.
     "top-mikey", "top-suzy",
+    # Atari Jaguar GPU / DSP RISC (M-JAG): foundation deps only.
+    "top-jrisc",
     # Atari Jaguar Tom ASIC (M-JAG): foundation deps only.
     "top-tom",
     # Atari Jaguar CD (M-JAG): foundation deps only.
@@ -149,6 +151,8 @@ CHIP_CRATES = {
     "top-huc6280",
     # SNES / Super Famicom chips (M-SNES): foundation deps only.
     "top-w65c816", "top-spc700", "top-sdsp", "top-sppu", "top-gsu", "top-upd77c25", "top-hg51b",
+    # NEC PC-FX CPU (M-PCFX): foundation deps only.
+    "top-v810",
 }
 
 # Crates at or below top-core: no_std, no unsafe, no std-only dependencies.
