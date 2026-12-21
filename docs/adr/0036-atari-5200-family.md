@@ -22,7 +22,7 @@ so it stays with the merged board spec in `top-core`.
 | `top-6502` | SALLY profile on the frozen cycle bus. NMOS decimal and illegal ops, independent RDY and /HALT, interrupt detection and entry. |
 | `top-antic` | Beam, display list, DMA slots, playfield and P/M data, RDY, DLI/VBI and refresh requests. |
 | `top-gtia` | Code decoding, object latches, priority, collisions, trigger inputs and CONSOL latch. |
-| `top-pokey` | Registers, timers, IRQ, scan counter and comparators, pot charge and count, serial, DAC and native edge times. [M-A78 #673] supplies the implementation. |
+| `top-pokey` | Registers, timers, IRQ, scan counter and comparators, pot charge and count, serial, DAC and native edge times. Implementation is assigned to [M-A78 #673]. |
 | `top-core::a5200` | Sole bus arbiter, routes ANTIC to GTIA and ANTIC/POKEY pins to SALLY, owns mapper devices and turns controller input and CONSOL into board signals. |
 | `top-cart::a5200`, `top-content`, `top-session` | Pure cartridge resolution, firmware/media loading and a native session adapter. Host I/O and product policy resolve outside the board. |
 
@@ -199,8 +199,9 @@ beam timing. U-1913 and U-1930 track the physical sync disturbance.
 The logical stream is compared in beam order. A physical AN capture
 may use a different encoding or origin.
 
-Append an `A5200Gtia` native source at the next free `SourceId` in
-#476. Send one `PixelCode` per colour clock, at period **45** in
+The PLUMB cut (#476) registers machine and A/V identities after this
+ADR. Allocate `A5200Gtia` at the next free `SourceId` in that cut.
+Send one `PixelCode` per colour clock, at period **45** in
 `FrameSink`. Layout under this source is bits 0–3 left luma, 4–7
 right luma, 8–11 shared hue, bit 18 blank, bit 19 vertical sync, bits
 24–30 source, with the remaining bits zero. Blank has zero colour and
@@ -314,8 +315,9 @@ the POKEY scan. Supply KR1 from the duplicate codes and KR2 from upper
 fire at modifier/BREAK taps. Lower fire is the active-low GTIA trigger
 for its own jack. CONSOL[2] powers CX52 pots and gates CX53 calibration
 as in [board] notes 8–9. Disconnected pots use zero rate and POKEY's
-228 slow / 229 fast timeout. GTIA starts with a readable latch of
-`$F`. The board starts with jack 1 selected, pots off and bit-3 mix
+228 slow / 229 fast timeout. GTIA's internal latch starts at `$F`,
+so the four undriven CONSOL input bits read zero. The board starts
+with jack 1 selected, pots off and bit-3 mix
 zero until GTIA reports a changed latch (U-1927). Reset on the keypad
 is a key input. The apparent repeat of a held keypad key with
 debounce off comes from duplicate matrix codes reaching the scanner
