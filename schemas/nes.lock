@@ -17,3 +17,5 @@
 4e455343 5 a010f9c5544222de
 # NES Konami VRC2 / VRC4 latches (#661).
 4e455343 6 2b260694095f73f0
+# NES Namco 163 board and wavetable audio latches (#775).
+4e455343 7 d9a03dc20254af88

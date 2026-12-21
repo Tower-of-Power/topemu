@@ -438,12 +438,16 @@ impl NesMachine {
         self.cpu.reset(true);
         self.cpu.reset(false);
         self.apu.reset_warm();
-        self.audio.reset();
-        let level = self.mixed_audio_level(self.apu.stems());
-        self.mixer.hold(level);
         self.dma.reset_warm();
         self.joy.reset_warm();
         self.cart.reset_m2_only();
+        if let Some(sample) = self.cart.audio_sample() {
+            self.audio.set_sample(sample);
+        } else {
+            self.audio.reset();
+        }
+        let level = self.mixed_audio_level(self.apu.stems());
+        self.mixer.hold(level);
         if self.board.held_cycle() {
             self.board.set_flag(BOARD_FLAG_HELD_CYCLE, false);
             self.board.set_flag(BOARD_FLAG_SAMPLE_TAKEN, false);
@@ -508,14 +512,16 @@ impl NesMachine {
             self.config.mixer_revision,
             self.config.expansion_routing,
             stems,
-            self.audio.held_sample(),
+            self.expansion_sample(),
         )
     }
 
     /// Current held pre-routing expansion-audio stem (signed Q15).
     #[must_use]
-    pub const fn expansion_sample(&self) -> i16 {
-        self.audio.held_sample()
+    pub fn expansion_sample(&self) -> i16 {
+        self.cart
+            .audio_sample()
+            .unwrap_or_else(|| self.audio.held_sample())
     }
 
     /// Update the held expansion-audio stem routed through the active console
@@ -664,8 +670,11 @@ impl NesMachine {
         let ppu_dot_ticks = tb.ppu_dot_ticks();
         let phi2_edge = tb.phi2_edge();
         let vbl_line = tb.vblank_start_line();
+        if let Some(sample) = self.cart.audio_sample() {
+            self.audio.set_sample(sample);
+        }
         let mut stems = self.apu.stems();
-        let mut expansion = self.audio.held_sample();
+        let mut expansion = self.expansion_sample();
         let level = self.mixed_audio_level(stems);
         self.mixer.hold(level);
 
@@ -723,7 +732,7 @@ impl NesMachine {
             if at == host_at {
                 self.apply_host_events(at);
                 stems = self.apu.stems();
-                expansion = self.audio.held_sample();
+                expansion = self.expansion_sample();
                 let level = self.mixed_audio_level(stems);
                 self.mixer.hold(level);
             }
@@ -790,7 +799,7 @@ impl NesMachine {
             }
             if apu_edge {
                 let next = self.apu.stems();
-                let next_expansion = self.audio.held_sample();
+                let next_expansion = self.expansion_sample();
                 if next != stems || next_expansion != expansion {
                     let level = self.mixed_audio_level(next);
                     self.mixer.hold(level);
@@ -1103,7 +1112,8 @@ impl NesMachine {
         apu_stub::clock(&mut self.apu, &mut self.dma, self.board.is_put());
         self.board.m2_cycle = self.board.m2_cycle.wrapping_add(1);
         self.cart.tick_m2(self.board.m2_cycle);
-        self.audio.forward(self.cart.audio_strobe());
+        let strobe = self.cart.audio_strobe();
+        self.audio.forward(strobe, self.cart.audio_sample());
         let next_put = !self.board.is_put();
         self.board.set_flag(BOARD_FLAG_IS_PUT, next_put);
         if next_put {
@@ -1194,7 +1204,8 @@ impl NesMachine {
             last_audio_strobe: None,
         };
         let (mut outcome, mut bus_byte, cycle_oe) = self.dma.step_effect(&mut ctx);
-        self.audio.forward(ctx.last_audio_strobe);
+        self.audio
+            .forward(ctx.last_audio_strobe, self.cart.audio_sample());
         // DMA may read the same controller input buffer through split decode.
         // Apply the disconnected D0 level to the bus and the destination latch.
         if self.host.connected != [true; 2] {
@@ -1372,10 +1383,12 @@ impl ExpansionAudio {
         self.held_sample = 0;
     }
 
-    fn forward(&mut self, strobe: Option<AudioStrobe>) {
-        // Core1 ships with NROM. Sibling expansion audio units land in Wave 7.
+    fn forward(&mut self, strobe: Option<AudioStrobe>, sample: Option<i16>) {
+        if let Some(sample) = sample {
+            self.held_sample = sample;
+        }
         #[cfg(not(test))]
-        let _ = (self, strobe);
+        let _ = strobe;
         #[cfg(test)]
         if strobe.is_some() {
             self.last = strobe;
@@ -1428,7 +1441,8 @@ impl NesCpuBus<'_> {
             0x4000..=0x401f => *self.open_bus,
             0x4020..=0xffff => {
                 let read = self.cart.read_cpu(addr, *self.open_bus, self.m2_cycle);
-                self.audio.forward(self.cart.audio_strobe());
+                let strobe = self.cart.audio_strobe();
+                self.audio.forward(strobe, self.cart.audio_sample());
                 super::cheats::intercept_cpu_read(self.cheats, addr, read, *self.open_bus)
             }
         };
@@ -1462,9 +1476,10 @@ impl NesCpuBus<'_> {
             0x4016 => self.joy.write_4016(value),
             0x4000..=0x4013 | 0x4017 => self.apu.write_reg(addr, value, self.is_put),
             0x4018..=0x401f => {}
-            0x4020..=0xffff => self
-                .audio
-                .forward(self.cart.write_cpu(addr, value, self.m2_cycle)),
+            0x4020..=0xffff => {
+                let strobe = self.cart.write_cpu(addr, value, self.m2_cycle);
+                self.audio.forward(strobe, self.cart.audio_sample());
+            }
         }
         self.dma.finish_cycle_oe(self.joy, self.profile, 0);
     }

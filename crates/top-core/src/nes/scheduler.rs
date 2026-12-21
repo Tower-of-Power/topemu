@@ -149,13 +149,35 @@ impl System<Nes> {
         instance: NonZeroU64,
     ) -> Result<Self, NesPowerOnError> {
         if let Some(bytes) = media.battery_ram {
-            let battery = cart.battery();
-            let ram = cart
-                .prg_ram_block_mut()
-                .filter(|ram| battery && ram.len() == bytes.len())
-                .ok_or(NesPowerOnError::State(StateError::Layout))?;
-            let written = ram.write(0, bytes);
-            debug_assert!(written);
+            let prg_battery = cart.battery();
+            let prg_len = cart
+                .prg_ram_block()
+                .filter(|_| prg_battery)
+                .map_or(0, top_state::MemBlock::len);
+            let internal_len = cart.internal_battery_ram().map_or(0, <[u8]>::len);
+            let loaded = if prg_len != 0 && bytes.len() == prg_len {
+                let ram = cart
+                    .prg_ram_block_mut()
+                    .ok_or(NesPowerOnError::State(StateError::Layout))?;
+                let written = ram.write(0, bytes);
+                debug_assert!(written);
+                true
+            } else if prg_len == 0 && internal_len != 0 && bytes.len() == internal_len {
+                cart.load_internal_battery_ram(bytes)
+            } else if prg_len != 0 && internal_len != 0 && bytes.len() == prg_len + internal_len {
+                let (prg_bytes, internal_bytes) = bytes.split_at(prg_len);
+                let ram = cart
+                    .prg_ram_block_mut()
+                    .ok_or(NesPowerOnError::State(StateError::Layout))?;
+                let written = ram.write(0, prg_bytes);
+                debug_assert!(written);
+                cart.load_internal_battery_ram(internal_bytes)
+            } else {
+                false
+            };
+            if !loaded {
+                return Err(NesPowerOnError::State(StateError::Layout));
+            }
             cart.clear_nvram_dirty();
         }
         let identity = BootIdentity::new(config, &cart, media.patch_digests)?;
@@ -281,6 +303,12 @@ impl System<Nes> {
             .map(top_state::MemBlock::bytes)
     }
 
+    /// Working battery-backed internal chip RAM (such as Namco 163 128-byte sound RAM).
+    #[must_use]
+    pub fn nes_internal_battery_ram(&self) -> Option<&[u8]> {
+        self.machine.sys.cart.internal_battery_ram()
+    }
+
     /// Apply a console warm reset (`S-NES-SYS` §6).
     ///
     /// `Nes001` and `PalNes` reset CPU, APU, and PPU; `Nes101`, `FamicomRf`,
@@ -314,7 +342,7 @@ impl System<Nes> {
 
     /// Current held pre-routing expansion-audio stem (signed Q15).
     #[must_use]
-    pub const fn nes_expansion_sample(&self) -> i16 {
+    pub fn nes_expansion_sample(&self) -> i16 {
         self.machine.sys.expansion_sample()
     }
 
