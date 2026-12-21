@@ -5,6 +5,7 @@ use top_core::{
     observe::{self, Detail, ObservationFact, RasterPosition},
 };
 
+use super::A7800Position;
 use super::nes::{NesExpressionContext, NesOperand};
 use super::snes::{SnesCpu, SnesSpace};
 use top_core::snes::Snes;
@@ -252,14 +253,10 @@ impl Context<'_> {
         }
     }
 
-    pub(super) fn a7800_position(
-        &self,
-        position: super::A7800Position,
-    ) -> Result<i64, Unavailable> {
+    pub(super) fn a7800_position(&self, position: A7800Position) -> Result<i64, Unavailable> {
         let Self::A7800(probe) = self else {
             return Err(Unavailable::WrongCpu);
         };
-        use super::A7800Position;
         let value = match position {
             A7800Position::BeamX => probe.beam().map(|(x, _)| x),
             A7800Position::BeamY => probe.beam().map(|(_, y)| y),
