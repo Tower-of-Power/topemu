@@ -2066,3 +2066,258 @@ fn viewer_oam_eval_range_over_and_time_over() {
     assert!(eval2.time_overflow);
     assert_eq!(eval2.fetched_tiles, 34);
 }
+
+fn line_rgb8(log: &PixelLog, v: u16, line_start: u64) -> [[u8; 3]; SNES_PRESENT_WIDTH] {
+    let mut row = [[0u8; 3]; SNES_PRESENT_WIDTH];
+    for (master, period, code) in log.line_samples(v) {
+        let start_clock = u32::try_from(master - line_start).unwrap();
+        expand_span_to_row_512(&mut row, start_clock, period, &[code]);
+    }
+    row
+}
+
+#[test]
+fn viewer_presentation_mode2_opt_and_layer_mask_match_ppu() {
+    let mut m2 = Ppu::new(PpuProfile::ntsc_baseline());
+    fill_solid_4bpp_tile(&mut m2, 0x2000, 1, 1); // Red
+    fill_solid_4bpp_tile(&mut m2, 0x2000, 2, 2); // Green
+    fill_solid_4bpp_tile(&mut m2, 0x2000, 3, 3); // Blue
+    fill_solid_4bpp_tile(&mut m2, 0x2000, 4, 4); // Yellow
+    fill_solid_4bpp_tile(&mut m2, 0x2000, 5, 5); // Cyan
+    m2.ram.write_cgram_word(0, 0x7c1f); // Backdrop magenta
+    m2.ram.write_cgram_word(1, 0x001f); // Red
+    m2.ram.write_cgram_word(2, 0x03e0); // Green
+    m2.ram.write_cgram_word(3, 0x7c00); // Blue
+    m2.ram.write_cgram_word(4, 0x03ff); // Yellow
+    m2.ram.write_cgram_word(5, 0x7fe0); // Cyan
+
+    for col in 0..4_u16 {
+        write_vram_word(&mut m2, col, 1);
+    }
+    write_vram_word(&mut m2, 0x0005, 2); // Group 1 H OPT target: col 1 + 4 = 5
+    write_vram_word(&mut m2, 0x0042, 3); // Group 2 V OPT target: row 2, col 2
+    for col in 0..4_u16 {
+        write_vram_word(&mut m2, 0x0400 + col, 4);
+    }
+    write_vram_word(&mut m2, 0x0404, 5); // BG2 group 2 H OPT target: col 2 + 2 = 4
+
+    // BG3 OPT table at $0800:
+    // opt_group 0 (for group 1): BG1 H offset = +32 ($2020), V disabled.
+    // opt_group 1 (for group 2): BG2 H offset = +16 ($4010), BG1 V offset = 15 -> row 2 ($200F).
+    write_vram_word(&mut m2, 0x0800, 0x2020);
+    write_vram_word(&mut m2, 0x0820, 0x0000);
+    write_vram_word(&mut m2, 0x0801, 0x4010);
+    write_vram_word(&mut m2, 0x0821, 0x200f);
+
+    write_reg(&mut m2, 0x2105, 0x02); // Mode 2
+    write_reg(&mut m2, 0x2107, 0x00); // BG1 map $0000
+    write_reg(&mut m2, 0x2108, 0x04); // BG2 map $0400
+    write_reg(&mut m2, 0x2109, 0x08); // BG3 OPT map $0800
+    write_reg(&mut m2, 0x210b, 0x22); // BG1/BG2 char base $2000
+    write_reg(&mut m2, 0x210d, 0x03); // BG1 HOFS = 3
+    write_reg(&mut m2, 0x210d, 0x00);
+    write_reg(&mut m2, 0x210e, 0xff); // BG1 VOFS = -1
+    write_reg(&mut m2, 0x210e, 0x03);
+    write_reg(&mut m2, 0x210f, 0x05); // BG2 HOFS = 5
+    write_reg(&mut m2, 0x210f, 0x00);
+    write_reg(&mut m2, 0x2110, 0xff); // BG2 VOFS = -1
+    write_reg(&mut m2, 0x2110, 0x03);
+    write_reg(&mut m2, 0x212c, 0x03); // BG1 + BG2 main
+    write_reg(&mut m2, 0x2100, 0x0f);
+
+    let mut log = PixelLog::default();
+    m2.advance_catch_up_to(1364 * 2, &mut log);
+    let expected = line_rgb8(&log, 1, 1364);
+
+    let mut actual = [[0u8; 3]; SNES_PRESENT_WIDTH];
+    render_presentation_line_rgb8(&m2.core, m2.raster, &m2.ram, 1, LayerMask::ALL, &mut actual);
+    assert_eq!(actual, expected);
+    // Group 0 (x=0..4) normal red, group 1 (x=5..12) H-OPT green, group 2 (x=13..20) V-OPT blue.
+    assert_eq!(actual[0], [255, 0, 0]);
+    assert_eq!(actual[10], [0, 255, 0]);
+    assert_eq!(actual[26], [0, 0, 255]);
+
+    // Hide BG1 -> BG2 revealed, including BG2's own H-OPT shift on group 2 (x=11..18 -> half 22..37).
+    let hide_bg1 = LayerMask::ALL.with_layer(LayerMask::BG1, false, false);
+    render_presentation_line_rgb8(&m2.core, m2.raster, &m2.ram, 1, hide_bg1, &mut actual);
+    assert_eq!(actual[0], [255, 255, 0]); // Yellow
+    assert_eq!(actual[22], [0, 255, 255]); // Cyan
+
+    let hide_both = hide_bg1.with_layer(LayerMask::BG2, false, false);
+    render_presentation_line_rgb8(&m2.core, m2.raster, &m2.ram, 1, hide_both, &mut actual);
+    assert!(actual.iter().all(|&px| px == [255, 0, 255]));
+}
+
+#[test]
+fn viewer_presentation_mode4_single_word_opt_matches_ppu() {
+    let mut m4 = Ppu::new(PpuProfile::ntsc_baseline());
+    fill_solid_8bpp_tile(&mut m4, 0x2000, 1, 1);
+    fill_solid_8bpp_tile(&mut m4, 0x2000, 2, 2);
+    fill_solid_8bpp_tile(&mut m4, 0x2000, 3, 3);
+    m4.ram.write_cgram_word(0, 0x7c1f);
+    m4.ram.write_cgram_word(1, 0x001f);
+    m4.ram.write_cgram_word(2, 0x03e0);
+    m4.ram.write_cgram_word(3, 0x7c00);
+    write_vram_word(&mut m4, 0x0000, 1);
+    write_vram_word(&mut m4, 0x0003, 2); // H OPT target for group 1 (col 1 + 2 = 3)
+    write_vram_word(&mut m4, 0x0022, 3); // V OPT target for group 2 (row 1, col 2)
+    // Mode 4 single-word OPT: bit 15 = 0 -> H, bit 15 = 1 -> V.
+    write_vram_word(&mut m4, 0x0800, 0x2010);
+    write_vram_word(&mut m4, 0x0801, 0xa007);
+
+    write_reg(&mut m4, 0x2105, 0x04); // Mode 4
+    write_reg(&mut m4, 0x2107, 0x00);
+    write_reg(&mut m4, 0x2109, 0x08);
+    write_reg(&mut m4, 0x210b, 0x02);
+    write_reg(&mut m4, 0x210d, 0x03); // BG1 HOFS = 3
+    write_reg(&mut m4, 0x210d, 0x00);
+    write_reg(&mut m4, 0x210e, 0xff); // BG1 VOFS = -1
+    write_reg(&mut m4, 0x210e, 0x03);
+    write_reg(&mut m4, 0x212c, 0x01);
+    write_reg(&mut m4, 0x2100, 0x0f);
+
+    let mut log = PixelLog::default();
+    m4.advance_catch_up_to(1364 * 2, &mut log);
+    let expected = line_rgb8(&log, 1, 1364);
+
+    let mut actual = [[0u8; 3]; SNES_PRESENT_WIDTH];
+    render_presentation_line_rgb8(&m4.core, m4.raster, &m4.ram, 1, LayerMask::ALL, &mut actual);
+    assert_eq!(actual, expected);
+    assert_eq!(actual[0], [255, 0, 0]);
+    assert_eq!(actual[10], [0, 255, 0]);
+    assert_eq!(actual[26], [0, 0, 255]);
+
+    let hide_bg1 = LayerMask::ALL.with_layer(LayerMask::BG1, false, false);
+    render_presentation_line_rgb8(&m4.core, m4.raster, &m4.ram, 1, hide_bg1, &mut actual);
+    assert!(actual.iter().all(|&px| px == [255, 0, 255]));
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn viewer_presentation_modes_5_6_hires_scroll_phase_and_opt_match_ppu() {
+    // 1. Mode 5 hires: BG1 (4bpp) + BG2 (2bpp) with non-zero fine scroll phases (HOFS 3 and 5).
+    let mut m5 = Ppu::new(PpuProfile::ntsc_baseline());
+    for row in 0..8_u16 {
+        let p0 = if row & 1 == 0 { 0xaa } else { 0x55 };
+        let p1 = if row & 1 == 0 { 0x55 } else { 0xaa };
+        write_vram_word(&mut m5, 0x2000 + row, u16::from_le_bytes([p0, p1]));
+        write_vram_word(&mut m5, 0x2008 + row, 0x0000);
+        write_vram_word(&mut m5, 0x3000 + row, u16::from_le_bytes([p0, p1]));
+    }
+    fill_solid_4bpp_tile(&mut m5, 0x2000, 1, 3); // BG1 right half green
+    fill_solid_2bpp_tile(&mut m5, 0x3000, 1, 3); // BG2 right half white
+    m5.ram.write_cgram_word(0, 0x0007); // Backdrop
+    m5.ram.write_cgram_word(1, 0x001f); // Red
+    m5.ram.write_cgram_word(2, 0x7c00); // Blue
+    m5.ram.write_cgram_word(3, 0x03e0); // Green
+    m5.ram.write_cgram_word(5, 0x03ff); // BG2 pal 1 color 1 yellow
+    m5.ram.write_cgram_word(6, 0x7fe0); // BG2 pal 1 color 2 cyan
+    m5.ram.write_cgram_word(7, 0x7fff); // BG2 pal 1 color 3 white
+    write_vram_word(&mut m5, 0x0000, 0x0000);
+    write_vram_word(&mut m5, 0x0001, 0x4000); // H-flip
+    write_vram_word(&mut m5, 0x0400, 1 << 10); // BG2 pal 1
+    write_vram_word(&mut m5, 0x0401, (1 << 10) | 0x4000);
+
+    write_reg(&mut m5, 0x2105, 0x05); // Mode 5
+    write_reg(&mut m5, 0x2107, 0x00); // BG1 map $0000
+    write_reg(&mut m5, 0x2108, 0x04); // BG2 map $0400
+    write_reg(&mut m5, 0x210b, 0x32); // BG1 char $2000, BG2 char $3000
+    write_reg(&mut m5, 0x210d, 0x03); // BG1 HOFS = 3
+    write_reg(&mut m5, 0x210d, 0x00);
+    write_reg(&mut m5, 0x210e, 0xff); // BG1 VOFS = -1
+    write_reg(&mut m5, 0x210e, 0x03);
+    write_reg(&mut m5, 0x210f, 0x05); // BG2 HOFS = 5
+    write_reg(&mut m5, 0x210f, 0x00);
+    write_reg(&mut m5, 0x2110, 0xff); // BG2 VOFS = -1
+    write_reg(&mut m5, 0x2110, 0x03);
+    write_reg(&mut m5, 0x212c, 0x03); // BG1 + BG2 main
+    write_reg(&mut m5, 0x212d, 0x03); // BG1 + BG2 sub
+    write_reg(&mut m5, 0x2100, 0x0f);
+
+    let mut m5_bg2 = clone_ppu(&m5);
+    write_reg(&mut m5_bg2, 0x212c, 0x02);
+    write_reg(&mut m5_bg2, 0x212d, 0x02);
+
+    let mut log5 = PixelLog::default();
+    m5.advance_catch_up_to(1364 * 2, &mut log5);
+    let expected5 = line_rgb8(&log5, 1, 1364);
+    let mut actual5 = [[0u8; 3]; SNES_PRESENT_WIDTH];
+    render_presentation_line_rgb8(
+        &m5.core,
+        m5.raster,
+        &m5.ram,
+        1,
+        LayerMask::ALL,
+        &mut actual5,
+    );
+    assert_eq!(actual5, expected5);
+
+    let mut log5_bg2 = PixelLog::default();
+    m5_bg2.advance_catch_up_to(1364 * 2, &mut log5_bg2);
+    let expected5_bg2 = line_rgb8(&log5_bg2, 1, 1364);
+    let hide_bg1 = LayerMask::ALL.with_layer(LayerMask::BG1, false, false);
+    render_presentation_line_rgb8(&m5.core, m5.raster, &m5.ram, 1, hide_bg1, &mut actual5);
+    assert_eq!(actual5, expected5_bg2);
+
+    // 2. Mode 6 hires + H/V OPT + non-zero fine scroll (BG1 HOFS = 5, BG2 ignored).
+    let mut m6 = Ppu::new(PpuProfile::ntsc_baseline());
+    // Tile 0: alternating red/blue on left half so scroll phase is exercised; tile 1: red.
+    for row in 0..8_u16 {
+        write_vram_word(&mut m6, 0x2000 + row, u16::from_le_bytes([0xaa, 0x55]));
+        write_vram_word(&mut m6, 0x2008 + row, 0x0000);
+    }
+    fill_solid_4bpp_tile(&mut m6, 0x2000, 1, 1); // Red
+    fill_solid_4bpp_tile(&mut m6, 0x2000, 2, 3); // Green
+    fill_solid_4bpp_tile(&mut m6, 0x2000, 3, 3);
+    fill_solid_4bpp_tile(&mut m6, 0x2000, 4, 2); // Blue
+    fill_solid_4bpp_tile(&mut m6, 0x2000, 5, 2);
+    m6.ram.write_cgram_word(0, 0x7c1f); // Backdrop magenta
+    m6.ram.write_cgram_word(1, 0x001f); // Red
+    m6.ram.write_cgram_word(2, 0x7c00); // Blue
+    m6.ram.write_cgram_word(3, 0x03e0); // Green
+    write_vram_word(&mut m6, 0x0000, 0);
+    write_vram_word(&mut m6, 0x0001, 0);
+    write_vram_word(&mut m6, 0x0002, 2); // Map col 2 = Green
+    write_vram_word(&mut m6, 0x0042, 4); // Map row 2, col 2 = Blue
+    // opt_group 0 (group 1): H OPT 0x2010 -> ((16 + 16) >> 1) = 16 -> col 2 (Green).
+    // opt_group 1 (group 2): V OPT 0x200f -> 1 + 15 = 16 -> row 2 (Blue).
+    write_vram_word(&mut m6, 0x0800, 0x2010);
+    write_vram_word(&mut m6, 0x0821, 0x200f);
+
+    write_reg(&mut m6, 0x2105, 0x06); // Mode 6
+    write_reg(&mut m6, 0x2107, 0x00);
+    write_reg(&mut m6, 0x2109, 0x08);
+    write_reg(&mut m6, 0x210b, 0x02);
+    write_reg(&mut m6, 0x210d, 0x05); // BG1 HOFS = 5
+    write_reg(&mut m6, 0x210d, 0x00);
+    write_reg(&mut m6, 0x210e, 0xff); // BG1 VOFS = -1
+    write_reg(&mut m6, 0x210e, 0x03);
+    write_reg(&mut m6, 0x212c, 0x03); // Enable BG1 + BG2 (BG2 ignored in Mode 6)
+    write_reg(&mut m6, 0x212d, 0x03);
+    write_reg(&mut m6, 0x2100, 0x0f);
+
+    let mut log6 = PixelLog::default();
+    m6.advance_catch_up_to(1364 * 2, &mut log6);
+    let expected6 = line_rgb8(&log6, 1, 1364);
+    let mut actual6 = [[0u8; 3]; SNES_PRESENT_WIDTH];
+    render_presentation_line_rgb8(
+        &m6.core,
+        m6.raster,
+        &m6.ram,
+        1,
+        LayerMask::ALL,
+        &mut actual6,
+    );
+    assert_eq!(actual6, expected6);
+
+    // Group 1 (x=3..10, half 6..21) -> Green; group 2 (x=11..18, half 22..37) -> Blue.
+    assert_eq!(actual6[6], [0, 255, 0]);
+    assert_eq!(actual6[22], [0, 0, 255]);
+
+    render_presentation_line_rgb8(&m6.core, m6.raster, &m6.ram, 1, hide_bg1, &mut actual6);
+    assert!(
+        actual6
+            .chunks_exact(2)
+            .all(|pair| pair[0] == [0, 0, 0] && pair[1] == [255, 0, 255])
+    );
+}

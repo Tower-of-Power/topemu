@@ -7,20 +7,21 @@
 //! - presentation-only layer toggles with strict `VID2` digest invariance;
 //! - RGBA and PNG image export headers and bounds.
 
-use core::num::NonZeroU64;
+use core::num::{NonZeroU8, NonZeroU64};
 use top_core::{
     System, Time,
     snes::{
-        Board, DebugRequest, Snes, SnesAvStage, SnesPresentBuffer, board::PowerOnPolicy,
-        cart::Mapper,
+        Board, BootMode, DebugRequest, IplRequest, Snes, SnesAvStage, SnesPeripheral,
+        SnesPresentBuffer, board::PowerOnPolicy, cart::Mapper,
     },
 };
 use top_host_api::{
-    MutationOrigin, Probe, SnesPpuBgFormat, SnesPpuLayerMask, SnesPpuRgbaImage, SnesPpuTileFormat,
-    SnesPpuWindowLogic, WorkspaceCommand,
+    AudioSink, CoreSession, Effect, EffectSink, ExecutionPhase, FrameOutputs, MutationOrigin,
+    PcmBatch, Probe, RunControl, RunOutcome, SnesPpuBgFormat, SnesPpuLayerMask, SnesPpuRgbaImage,
+    SnesPpuTileFormat, SnesPpuWindowLogic, VideoOut, WorkspaceCommand,
 };
 use top_session::{
-    SnesDebugSession, snes_ppu_encode_png, snes_ppu_export_oam_sheet_png,
+    SnesBoot, SnesDebugSession, SnesSession, snes_ppu_encode_png, snes_ppu_export_oam_sheet_png,
     snes_ppu_export_palette_png, snes_ppu_export_tilemap_png, snes_ppu_export_tiles_png,
     snes_ppu_oam_sheet_rgba, snes_ppu_palette_rgba, snes_ppu_sprite_rgba, snes_ppu_tilemap_rgba,
     snes_ppu_tiles_rgba,
@@ -460,4 +461,148 @@ fn snes_ppu_image_export_bounds_and_png_headers() {
         })
         .is_none()
     );
+}
+
+#[derive(Default)]
+struct NullAudio;
+
+impl AudioSink for NullAudio {
+    fn push(&mut self, _batch: PcmBatch<'_>) {}
+}
+
+#[derive(Default)]
+struct NullEffects;
+
+impl EffectSink for NullEffects {
+    fn stage(&mut self, _effect: Effect) {}
+}
+
+fn boot_session(program: &[u8]) -> SnesSession {
+    SnesSession::boot(SnesBoot {
+        board: Board::default(),
+        mapper: MAPPER,
+        rom: build_rom(program),
+        sram_len: 0x2000,
+        battery_backed: false,
+        initial_sram: None,
+        power: PowerOnPolicy::Zeroed,
+        instance: NonZeroU64::MIN,
+        ipl: IplRequest::OpenIpl,
+        mode: BootMode::Play,
+        peripherals: [SnesPeripheral::Pad; 2],
+        machine_altering_options: Vec::new(),
+    })
+    .unwrap()
+}
+
+fn run_session_pixel(session: &mut SnesSession, x: usize, y: usize) -> u32 {
+    let mut audio = NullAudio;
+    let mut effects = NullEffects;
+    let mut out = FrameOutputs {
+        video: VideoOut::None,
+        audio: &mut audio,
+        effects: &mut effects,
+    };
+    let ctl = RunControl {
+        video: true,
+        audio: true,
+        audio_never_needed: false,
+        phase: ExecutionPhase::Retained,
+    };
+    assert_eq!(session.run_frame(ctl, &mut out), RunOutcome::FrameDone);
+    let VideoOut::Software(frame) = out.video else {
+        panic!("expected software frame output");
+    };
+    let start = y * usize::try_from(frame.pitch).unwrap() + x * 4;
+    u32::from_ne_bytes(frame.pixels[start..start + 4].try_into().unwrap())
+}
+
+#[test]
+fn snes_session_live_ppu_layer_mask_and_run_ahead() {
+    // Solid BG1 tile (red) over backdrop (blue).
+    let writes = [
+        (0x2100, 0x80),
+        (0x2115, 0x80),
+        (0x2116, 0x08),
+        (0x2117, 0x10),
+        (0x2118, 0xff),
+        (0x2119, 0x00),
+        (0x2118, 0xff),
+        (0x2119, 0x00),
+        (0x2118, 0xff),
+        (0x2119, 0x00),
+        (0x2118, 0xff),
+        (0x2119, 0x00),
+        (0x2118, 0xff),
+        (0x2119, 0x00),
+        (0x2118, 0xff),
+        (0x2119, 0x00),
+        (0x2118, 0xff),
+        (0x2119, 0x00),
+        (0x2118, 0xff),
+        (0x2119, 0x00),
+        (0x2116, 0x00),
+        (0x2117, 0x00),
+        (0x2118, 0x01),
+        (0x2119, 0x00),
+        (0x2121, 0x00),
+        (0x2122, 0x00),
+        (0x2122, 0x7c),
+        (0x2122, 0x1f),
+        (0x2122, 0x00),
+        (0x2105, 0x00),
+        (0x2107, 0x00),
+        (0x210b, 0x01),
+        (0x212c, 0x01),
+        (0x2100, 0x0f),
+    ];
+    let rom_program = make_ppu_program(&writes, true);
+    let mut sess_a = boot_session(&rom_program);
+    let mut sess_b = boot_session(&rom_program);
+
+    assert!(sess_a.snes_ppu_supported());
+    assert_eq!(sess_a.snes_ppu_layer_mask(), Some(SnesPpuLayerMask::ALL));
+    assert!(sess_a.snes_ppu_view().is_ok());
+
+    let hide_bg1 = SnesPpuLayerMask::ALL.with_layer(SnesPpuLayerMask::BG1, false, false);
+    WorkspaceCommand::SnesPpuLayerMask(hide_bg1)
+        .apply(&mut sess_b)
+        .unwrap();
+    assert_eq!(sess_b.snes_ppu_layer_mask(), Some(hide_bg1));
+
+    // Field 0 executes setup; field 1 is active display.
+    let _ = run_session_pixel(&mut sess_a, 0, 0);
+    let _ = run_session_pixel(&mut sess_b, 0, 0);
+    let px_a = run_session_pixel(&mut sess_a, 0, 0);
+    let px_b = run_session_pixel(&mut sess_b, 0, 0);
+    assert!(sess_a.digests().is_some());
+    assert_eq!(sess_a.digests(), sess_b.digests());
+
+    let view_a = sess_a.snes_ppu_view().unwrap();
+    let view_b = sess_b.snes_ppu_view().unwrap();
+    assert_eq!(view_a.registers, view_b.registers);
+    assert_eq!(view_a.cgram, view_b.cgram);
+    assert_eq!(view_a.vram, view_b.vram);
+    assert_eq!(view_b.layer_mask, hide_bg1);
+    assert_eq!(px_a, 0x00ff_0000); // Red (BG1 visible)
+    assert_eq!(px_b, 0x0000_00ff); // Blue (backdrop revealed)
+
+    // Run-ahead prediction applies the active layer mask without altering canonical digests.
+    sess_b.set_run_ahead(Some(NonZeroU8::MIN));
+    let visible_ra = run_session_pixel(&mut sess_a, 0, 0);
+    let masked_ra = run_session_pixel(&mut sess_b, 0, 0);
+    assert_eq!(sess_a.digests(), sess_b.digests());
+    assert_eq!(visible_ra, 0x00ff_0000);
+    assert_eq!(masked_ra, 0x0000_00ff);
+
+    // Restoring ALL returns to the unmodified red fast path.
+    sess_b.set_run_ahead(None);
+    sess_b
+        .set_snes_ppu_layer_mask(SnesPpuLayerMask::ALL)
+        .unwrap();
+    let visible_restored = run_session_pixel(&mut sess_a, 0, 0);
+    let masked_restored = run_session_pixel(&mut sess_b, 0, 0);
+    assert_eq!(sess_a.digests(), sess_b.digests());
+    assert_eq!(visible_restored, 0x00ff_0000);
+    assert_eq!(masked_restored, 0x00ff_0000);
 }

@@ -373,8 +373,20 @@ impl Picture {
         self.pres = None;
     }
 
-    fn render(&mut self, field: &top_core::av::Field<'_>, overscan: bool, host_info: FieldInfo) {
-        let pres = self.present.present_field(field, overscan);
+    fn render(
+        &mut self,
+        field: &top_core::av::Field<'_>,
+        overscan: bool,
+        host_info: FieldInfo,
+        mask: top_host_api::SnesPpuLayerMask,
+        system: &System<Snes>,
+    ) {
+        let pres = self.present.present_field_with_layer_mask(
+            field,
+            overscan,
+            crate::debug::snes_ppu::to_core_layer_mask(mask),
+            system,
+        );
         let h = usize::from(pres.height).min(SNES_MAX_INTERLACED_HEIGHT);
         for y in 0..h {
             if let Some(row) = self.present.row(y) {
@@ -1726,8 +1738,13 @@ impl SnesSession {
             });
         }
         if ctl.video {
-            self.picture
-                .render(&published.video, published.overscan, host_info);
+            self.picture.render(
+                &published.video,
+                published.overscan,
+                host_info,
+                self.hardware.ppu_layer_mask,
+                &self.system,
+            );
         }
 
         if ctl.phase == ExecutionPhase::Retained && self.digests.is_some() {
@@ -1785,8 +1802,13 @@ impl SnesSession {
                         standard: published.video.info.standard,
                         aperture: published.video.info.aperture,
                     };
-                    pred.picture
-                        .render(&published.video, published.overscan, host_info);
+                    pred.picture.render(
+                        &published.video,
+                        published.overscan,
+                        host_info,
+                        self.hardware.ppu_layer_mask,
+                        &self.system,
+                    );
                 }
             } else {
                 ok = false;
