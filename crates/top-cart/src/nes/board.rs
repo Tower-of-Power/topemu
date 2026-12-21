@@ -16,6 +16,7 @@ use super::{
     mmc5::Mmc5State,
     mmc24::Mmc24State,
     n163::N163State,
+    tier2::Tier2State,
     vrc6::Vrc6State,
     vrc7::Vrc7State,
     vrc24::Vrc24State,
@@ -177,15 +178,15 @@ pub const fn ciram_index(addr14: u16, mirroring: Mirroring) -> usize {
 
 /// File chunk holding board-specific latch state.
 pub const NESC_CHUNK: [u8; 4] = *b"NESC";
-/// Cartridge layout including the Nintendo `MMC5` / `ExROM` continuation.
-pub const NESC_VERSION: u16 = 12;
+/// Cartridge layout including the tier-2 board continuation.
+pub const NESC_VERSION: u16 = 13;
 
 /// Cartridge continuation, tagged independently of the console's bus state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub struct NesCartState {
     /// 0 = NROM, 1 = discrete, 2 = mapper 4 or 206, 3 = mapper 1, 4 = mapper 69,
     /// 5 = mapper 9 or 10, 6 = `VRC2` or `VRC4`, 7 = Namco 163, 8 = `VRC6`, 9 = FDS,
-    /// 10 = Konami `VRC7`, 11 = `MMC5`.
+    /// 10 = Konami `VRC7`, 11 = `MMC5`, 12 = tier-2.
     #[id(1)]
     pub kind: u8,
     #[id(2)]
@@ -212,6 +213,8 @@ pub struct NesCartState {
     pub vrc7: Vrc7State,
     #[id(13)]
     pub mmc5: Mmc5State,
+    #[id(14)]
+    pub tier2: Tier2State,
 }
 
 impl NesCartState {
@@ -232,6 +235,7 @@ impl NesCartState {
             fds: FdsState::cold(),
             vrc7: Vrc7State::cold(Mirroring::Vertical),
             mmc5: Mmc5State::cold(Mirroring::Vertical),
+            tier2: Tier2State::cold(),
         }
     }
 
@@ -289,6 +293,10 @@ impl NesCartState {
             11 => {
                 inactive.mmc5 = cold.mmc5;
                 self.mmc5.valid_shape()
+            }
+            12 => {
+                inactive.tier2 = cold.tier2;
+                self.tier2.valid_shape()
             }
             _ => false,
         };

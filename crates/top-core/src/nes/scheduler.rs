@@ -150,6 +150,7 @@ impl System<Nes> {
         media: NesBootMedia<'_>,
         instance: NonZeroU64,
     ) -> Result<Self, NesPowerOnError> {
+        cart.configure_m2(config.profile.timebase());
         if let Some(bytes) = media.battery_ram {
             let prg_battery = cart.battery();
             let prg_len = cart

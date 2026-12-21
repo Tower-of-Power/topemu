@@ -166,6 +166,143 @@ impl Mmc3State {
             && self.a12_low_edges <= A12_LOW_EDGES
             && self.prescaler < 8
     }
+    pub(super) fn prg_bank(self, slot: usize, count: usize) -> usize {
+        let swap = self.select & 0x40 != 0;
+        match (slot, swap) {
+            (0, false) | (2, true) => usize::from(self.banks[6]) % count,
+            (1, _) => usize::from(self.banks[7]) % count,
+            (0, true) | (2, false) => count - 2,
+            _ => count - 1,
+        }
+    }
+
+    pub(super) fn chr_bank(self, slot: usize) -> u8 {
+        let slot = slot ^ usize::from((self.select & 0x80) >> 5);
+        if slot < 4 {
+            self.banks[slot / 2] | u8::from(slot & 1 != 0)
+        } else {
+            self.banks[slot - 2]
+        }
+    }
+
+    pub(super) fn write_tier2(&mut self, fixed_mirroring: bool, addr: u16, value: u8) {
+        self.write_register(Mmc3Revision::Standard, fixed_mirroring, addr, value);
+    }
+
+    pub(super) fn valid_tier2(self) -> bool {
+        let revision = Mmc3Revision::Standard;
+        self.valid_shape()
+            && self.prescaler == 0
+            && self.select & !revision.select_mask() == 0
+            && self.ram_protect & !revision.protect_mask() == 0
+            && self
+                .banks
+                .iter()
+                .enumerate()
+                .all(|(index, bank)| bank & !revision.bank_mask(index) == 0)
+    }
+
+    pub(super) const fn tier2_ram_enabled(self, write: bool) -> bool {
+        self.ram_protect & 0x80 != 0 && (!write || self.ram_protect & 0x40 == 0)
+    }
+
+    pub(super) const fn pending(self) -> bool {
+        self.has(IRQ_PENDING)
+    }
+
+    pub(super) fn reset_irq(&mut self) {
+        self.irq_latch = 0;
+        self.irq_counter = 0;
+        self.signals = 0;
+        self.a12_low_edges = 0;
+        self.prescaler = 0;
+    }
+
+    pub(super) fn tick_a12_low(&mut self) {
+        if !self.has(A12_HIGH) {
+            self.a12_low_edges = (self.a12_low_edges + 1).min(A12_LOW_EDGES);
+        }
+    }
+
+    fn write_register(
+        &mut self,
+        revision: Mmc3Revision,
+        fixed_mirroring: bool,
+        addr: u16,
+        value: u8,
+    ) {
+        let register = addr & 0xe001;
+        if revision == Mmc3Revision::DxRom && register >= 0xa000 {
+            return;
+        }
+        match register {
+            0x8000 => self.select = value & revision.select_mask(),
+            0x8001 => {
+                let selected = usize::from(self.select & 7);
+                self.banks[selected] = value & revision.bank_mask(selected);
+            }
+            0xa000 if !fixed_mirroring => {
+                self.mirroring = if value & 1 == 0 {
+                    Mirroring::Vertical as u8
+                } else {
+                    Mirroring::Horizontal as u8
+                };
+            }
+            0xa001 => self.ram_protect = value & revision.protect_mask(),
+            0xc000 => self.irq_latch = value,
+            0xc001 => {
+                self.irq_counter = 0;
+                self.signals |= IRQ_RELOAD;
+                self.prescaler = 0;
+            }
+            0xe000 => self.signals &= !(IRQ_ENABLED | IRQ_PENDING),
+            0xe001 => self.signals |= IRQ_ENABLED,
+            _ => {}
+        }
+    }
+
+    fn clock_irq(&mut self, revision: Mmc3Revision) {
+        let counter = self.irq_counter;
+        let reload_requested = self.has(IRQ_RELOAD);
+        self.irq_counter = if reload_requested || counter == 0 {
+            self.irq_latch
+        } else {
+            counter - 1
+        };
+        if self.irq_counter == 0
+            && self.has(IRQ_ENABLED)
+            && (revision != Mmc3Revision::Alternate || counter == 1 || reload_requested)
+        {
+            self.signals |= IRQ_PENDING;
+        }
+        self.signals &= !IRQ_RELOAD;
+    }
+
+    pub(super) fn observe_a12(&mut self, revision: Mmc3Revision, addr14: u16) {
+        if revision == Mmc3Revision::DxRom {
+            return;
+        }
+        let high = addr14 & 0x1000 != 0;
+        let was_high = self.has(A12_HIGH);
+        if high == was_high {
+            return;
+        }
+        if high {
+            self.signals |= A12_HIGH;
+            if self.a12_low_edges == A12_LOW_EDGES {
+                self.clock_irq(revision);
+            }
+            self.a12_low_edges = 0;
+        } else {
+            self.signals &= !A12_HIGH;
+            if revision == Mmc3Revision::McAcc {
+                if self.prescaler == 0 {
+                    self.clock_irq(revision);
+                }
+                self.prescaler = (self.prescaler + 1) & 7;
+            }
+        }
+    }
 }
 
 /// Mounted mapper 4 or 206 and its banked memory.
@@ -366,25 +503,13 @@ impl Mmc3Board {
 
     fn prg_offset(&self, addr: u16) -> usize {
         let count = self.prg_rom.len() / PRG_BANK_BYTES;
-        let slot = (addr >> 13) & 3;
-        let swap = self.state.select & 0x40 != 0;
-        let bank = match (slot, swap) {
-            (0, false) | (2, true) => usize::from(self.state.banks[6]) % count,
-            (1, _) => usize::from(self.state.banks[7]) % count,
-            (0, true) | (2, false) => count - 2,
-            _ => count - 1,
-        };
+        let bank = self.state.prg_bank(usize::from((addr >> 13) & 3), count);
         bank * PRG_BANK_BYTES + (usize::from(addr) & (PRG_BANK_BYTES - 1))
     }
 
     fn chr_offset(&self, addr: u16) -> usize {
-        let slot = usize::from((addr >> 10) ^ (u16::from(self.state.select & 0x80) >> 5));
-        let bank = if slot < 4 {
-            usize::from(self.state.banks[slot / 2]) + (slot & 1)
-        } else {
-            usize::from(self.state.banks[slot - 2])
-        };
-        bank * CHR_BANK_BYTES + (usize::from(addr) & (CHR_BANK_BYTES - 1))
+        let bank = self.state.chr_bank(usize::from(addr >> 10));
+        usize::from(bank) * CHR_BANK_BYTES + (usize::from(addr) & (CHR_BANK_BYTES - 1))
     }
 
     /// Whether the current RAM protection pins accept a CPU WRAM write.
@@ -415,55 +540,6 @@ impl Mmc3Board {
         let enabled = protect & 0x80 != 0 && (!write || protect & 0x40 == 0);
         enabled.then_some(usize::from(addr - 0x6000) % self.config.prg_ram_len)
     }
-
-    fn write_register(&mut self, addr: u16, value: u8) {
-        let revision = self.config.revision;
-        let register = addr & 0xe001;
-        if revision == Mmc3Revision::DxRom && register >= 0xa000 {
-            return;
-        }
-        match register {
-            0x8000 => self.state.select = value & revision.select_mask(),
-            0x8001 => {
-                let selected = usize::from(self.state.select & 7);
-                self.state.banks[selected] = value & revision.bank_mask(selected);
-            }
-            0xa000 if !self.fixed_mirroring() => {
-                self.state.mirroring = if value & 1 == 0 {
-                    Mirroring::Vertical as u8
-                } else {
-                    Mirroring::Horizontal as u8
-                };
-            }
-            0xa001 => self.state.ram_protect = value & revision.protect_mask(),
-            0xc000 => self.state.irq_latch = value,
-            0xc001 => {
-                self.state.irq_counter = 0;
-                self.state.signals |= IRQ_RELOAD;
-                self.state.prescaler = 0;
-            }
-            0xe000 => self.state.signals &= !(IRQ_ENABLED | IRQ_PENDING),
-            0xe001 => self.state.signals |= IRQ_ENABLED,
-            _ => {}
-        }
-    }
-
-    fn clock_irq(&mut self) {
-        let counter = self.state.irq_counter;
-        let reload_requested = self.state.has(IRQ_RELOAD);
-        self.state.irq_counter = if reload_requested || counter == 0 {
-            self.state.irq_latch
-        } else {
-            counter - 1
-        };
-        if self.state.irq_counter == 0
-            && self.state.has(IRQ_ENABLED)
-            && (self.config.revision != Mmc3Revision::Alternate || counter == 1 || reload_requested)
-        {
-            self.state.signals |= IRQ_PENDING;
-        }
-        self.state.signals &= !IRQ_RELOAD;
-    }
 }
 
 fn ram_block(key: u8, durable: bool, len: usize) -> Option<MemBlock> {
@@ -484,15 +560,15 @@ fn ram_block(key: u8, durable: bool, len: usize) -> Option<MemBlock> {
     })
 }
 
-fn confirmed(ram: Option<&MemBlock>, durable: bool) -> Option<Box<[u8]>> {
+pub(super) fn confirmed(ram: Option<&MemBlock>, durable: bool) -> Option<Box<[u8]>> {
     ram.filter(|_| durable).map(|ram| Box::from(ram.bytes()))
 }
 
-fn nvram_changed(ram: Option<&MemBlock>, baseline: Option<&[u8]>) -> bool {
+pub(super) fn nvram_changed(ram: Option<&MemBlock>, baseline: Option<&[u8]>) -> bool {
     baseline.is_some_and(|bytes| ram.is_some_and(|ram| ram.bytes() != bytes))
 }
 
-fn acknowledge(ram: Option<&MemBlock>, baseline: Option<&mut [u8]>) {
+pub(super) fn acknowledge(ram: Option<&MemBlock>, baseline: Option<&mut [u8]>) {
     if let Some((ram, bytes)) = ram.zip(baseline) {
         bytes.copy_from_slice(ram.bytes());
     }
@@ -501,7 +577,9 @@ fn acknowledge(ram: Option<&MemBlock>, baseline: Option<&mut [u8]>) {
 impl NesBoardTrait for Mmc3Board {
     fn write_cpu(&mut self, addr: u16, value: u8, _m2_cycle: u64) -> Option<AudioStrobe> {
         if addr >= 0x8000 {
-            self.write_register(addr, value);
+            let fixed = self.fixed_mirroring();
+            self.state
+                .write_register(self.config.revision, fixed, addr, value);
         } else if let Some((offset, ram)) =
             self.prg_ram_access(addr, true).zip(self.prg_ram.as_mut())
         {
@@ -537,44 +615,20 @@ impl NesBoardTrait for Mmc3Board {
     }
 
     fn observe_ppu_addr(&mut self, addr14: u16, _m2_cycle: u64) {
-        let revision = self.config.revision;
-        if revision == Mmc3Revision::DxRom {
-            return;
-        }
-        let high = addr14 & 0x1000 != 0;
-        let was_high = self.state.has(A12_HIGH);
-        if high == was_high {
-            return;
-        }
-        if high {
-            self.state.signals |= A12_HIGH;
-            if self.state.a12_low_edges == A12_LOW_EDGES {
-                self.clock_irq();
-            }
-            self.state.a12_low_edges = 0;
-        } else {
-            self.state.signals &= !A12_HIGH;
-            if revision == Mmc3Revision::McAcc {
-                if self.state.prescaler == 0 {
-                    self.clock_irq();
-                }
-                self.state.prescaler = (self.state.prescaler + 1) & 7;
-            }
-        }
+        self.state.observe_a12(self.config.revision, addr14);
     }
 
     fn tick_m2(&mut self, _m2_cycle: u64) {
         if !matches!(
             self.config.revision,
             Mmc3Revision::DxRom | Mmc3Revision::McAcc
-        ) && !self.state.has(A12_HIGH)
-        {
-            self.state.a12_low_edges = (self.state.a12_low_edges + 1).min(A12_LOW_EDGES);
+        ) {
+            self.state.tick_a12_low();
         }
     }
 
     fn irq_asserted(&self) -> bool {
-        self.state.has(IRQ_PENDING)
+        self.state.pending()
     }
 
     fn peek_ppu(&self, addr14: u16, ciram: &[u8; 2048]) -> u8 {

@@ -335,6 +335,7 @@ pub(super) fn chr_bank_map(machine: &NesMachine) -> NesChrBankMap {
         NesBoard::Vrc6(board) => (CHR_1K, vrc6_chr_map(board, total_1k)),
         NesBoard::Vrc7(board) => (CHR_1K, vrc7_chr_map(board, total_1k)),
         NesBoard::Mmc5(board) => mmc5_chr_map(board, total_1k),
+        NesBoard::Tier2(board) => return tier2_chr_map(board),
         #[cfg(test)]
         NesBoard::StandInMmc3(_) | NesBoard::StandInMmc5(_) | NesBoard::StandInFds(_) => {
             return NesChrBankMap::STAND_IN;
@@ -348,6 +349,22 @@ pub(super) fn chr_bank_map(machine: &NesMachine) -> NesChrBankMap {
         total_1k_banks: total_1k_u16,
         mapped_1k_banks,
         all_physical_banks_readable: all_readable,
+    }
+}
+
+fn tier2_chr_map(board: &top_cart::nes::tier2::Tier2Board) -> NesChrBankMap {
+    let rom = board.chr_len();
+    let total_bytes = rom + board.chr_ram_block().map_or(0, top_state::MemBlock::len);
+    NesChrBankMap {
+        is_ram: rom == 0,
+        total_bytes,
+        bank_size_bytes: board.chr_bank_size(),
+        total_1k_banks: u16::try_from(total_bytes / CHR_1K).unwrap_or(u16::MAX),
+        mapped_1k_banks: core::array::from_fn(|slot| {
+            let addr = u16::try_from(slot * CHR_1K).unwrap_or(0);
+            board.mapped_chr_page(addr).unwrap_or(u16::MAX)
+        }),
+        all_physical_banks_readable: true,
     }
 }
 
@@ -493,6 +510,12 @@ fn peek_physical_1k(machine: &NesMachine, bank: u16) -> Option<Vec<u8>> {
     if bank >= map.total_1k_banks {
         return None;
     }
+    if let NesBoard::Tier2(board) = &machine.cart {
+        let start = usize::from(bank) * CHR_1K;
+        return (start..start + CHR_1K)
+            .map(|offset| board.physical_chr_byte(offset))
+            .collect();
+    }
     if let Some(ram) = machine.cart.chr_ram_block() {
         let start = usize::from(bank) * CHR_1K;
         return ram.bytes().get(start..start + CHR_1K).map(Vec::from);
@@ -509,6 +532,12 @@ fn peek_physical_4k(machine: &NesMachine, bank: u16) -> Option<Vec<u8>> {
     let map = chr_bank_map(machine);
     if bank >= map.total_4k_banks() {
         return None;
+    }
+    if let NesBoard::Tier2(board) = &machine.cart {
+        let start = usize::from(bank) * CHR_4K;
+        return (start..start + CHR_4K)
+            .map(|offset| board.physical_chr_byte(offset))
+            .collect();
     }
     if let Some(ram) = machine.cart.chr_ram_block() {
         let start = usize::from(bank) * CHR_4K;

@@ -1,0 +1,160 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Tier-2 discrete latches and Action 53. See the parent module §§2.3–2.5,
+//! 3.7, 3.9, 3.11, 3.13 and 3.15 for pin maps and references.
+
+use super::{KIB, Mirroring, Tier2Board, hv, one_screen};
+
+impl Tier2Board {
+    pub(super) fn write_discrete(&mut self, addr: u16, value: u8) {
+        let mapper = self.config.mapper;
+        let regs = &mut self.state.regs;
+        match mapper {
+            28 => self.write_action53(addr, value),
+            79 | 113 if addr & 0xe100 == 0x4100 => {
+                regs.prg[0] = (value >> 3) & if mapper == 79 { 1 } else { 7 };
+                regs.chr[0] = value & 7;
+                if mapper == 113 {
+                    regs.chr[0] |= (value >> 3) & 8;
+                    self.set_mirroring(hv(value & 0x80 == 0));
+                }
+            }
+            87 | 140 | 184 if (0x6000..0x8000).contains(&addr) => match mapper {
+                87 => regs.chr[0] = ((value & 1) << 1) | ((value & 2) >> 1),
+                140 => {
+                    regs.prg[0] = (value >> 4) & 3;
+                    regs.chr[0] = value & 15;
+                }
+                _ => {
+                    regs.chr[0] = value & 7;
+                    regs.chr[1] = ((value >> 4) & 3) | 4;
+                }
+            },
+            70 | 152 if addr >= 0x8000 => {
+                regs.prg[0] = (value >> 4) & 7;
+                regs.chr[0] = value & 15;
+                if mapper == 152 {
+                    self.set_mirroring(one_screen(value & 0x80 != 0));
+                }
+            }
+            78 if addr >= 0x8000 => {
+                regs.prg[0] = value & 7;
+                regs.chr[0] = value >> 4;
+                let bit = value & 8 != 0;
+                let mirroring = if self.config.submapper == 3 {
+                    hv(!bit)
+                } else {
+                    one_screen(bit)
+                };
+                self.set_mirroring(mirroring);
+            }
+            93 if addr >= 0x8000 => {
+                regs.prg[0] = (value >> 4) & 7;
+                regs.ram_control = value & 1;
+            }
+            94 if addr >= 0x8000 => regs.prg[0] = (value >> 2) & 7,
+            180 if addr >= 0x8000 => {
+                // Retail UNROMA decodes three bits. Allow the full latch
+                // byte on oversize images, then wrap to the populated ROM.
+                regs.prg[0] = if self.prg.len() <= 128 * KIB {
+                    value & 7
+                } else {
+                    value
+                };
+            }
+            232 if (0x8000..0xc000).contains(&addr) => {
+                let outer = (value >> 3) & 3;
+                regs.outer = if self.config.submapper == 1 {
+                    (outer >> 1) | ((outer & 1) << 1)
+                } else {
+                    outer
+                };
+            }
+            232 if addr >= 0xc000 => regs.prg[0] = value & 3,
+            _ => {}
+        }
+    }
+
+    fn write_action53(&mut self, addr: u16, value: u8) {
+        let regs = &mut self.state.regs;
+        if (0x5000..0x6000).contains(&addr) {
+            regs.select = ((value >> 6) & 2) | (value & 1);
+        } else if addr >= 0x8000 {
+            if regs.select != 0 {
+                regs.ram_control = 0;
+            }
+            match regs.select {
+                0 => regs.chr[0] = value & 3,
+                1 => regs.prg[0] = value & 15,
+                2 => regs.mode = value & 0x3f,
+                _ => regs.outer = value,
+            }
+            let mirroring = match regs.mode & 3 {
+                0 | 1 if regs.select < 2 => one_screen(value & 0x10 != 0),
+                0 | 1 if regs.select == 2 => one_screen(value & 1 != 0),
+                0 | 1 => return,
+                2 => Mirroring::Vertical,
+                _ => Mirroring::Horizontal,
+            };
+            self.set_mirroring(mirroring);
+        }
+    }
+
+    fn action53_bank(&self, upper: bool) -> usize {
+        let regs = &self.state.regs;
+        if regs.ram_control != 0 {
+            return self.prg.len() / (16 * KIB) - 2 + usize::from(upper);
+        }
+        let outer = usize::from(regs.outer) << 1;
+        let mode = (regs.mode >> 2) & 3;
+        let mask = (2 << ((regs.mode >> 4) & 3)) - 1;
+        let inner = usize::from(regs.prg[0]);
+        if mode < 2 {
+            (outer & !mask) | (((inner << 1) | usize::from(upper)) & mask)
+        } else if upper == (mode & 1 != 0) {
+            outer | usize::from(upper)
+        } else {
+            (outer & !mask) | (inner & mask)
+        }
+    }
+
+    pub(super) fn prg_offset(&self, addr: u16) -> Option<usize> {
+        let regs = &self.state.regs;
+        let upper = addr >= 0xc000;
+        let bank = usize::from(regs.prg[0]);
+        let len = self.prg.len();
+        let prg16 = 16 * KIB;
+        let (bank, bytes) = match self.config.mapper {
+            16 | 70 | 78 | 93 | 94 | 152 | 159 => {
+                (if upper { len / prg16 - 1 } else { bank }, prg16)
+            }
+            153 => (
+                usize::from(regs.outer) * 16 + if upper { 15 } else { bank },
+                prg16,
+            ),
+            28 => (self.action53_bank(upper), prg16),
+            68 => (self.sunsoft_prg_bank(upper)?, prg16),
+            180 => (if upper { bank } else { 0 }, prg16),
+            232 => (
+                usize::from(regs.outer) * 4 + if upper { 3 } else { bank },
+                prg16,
+            ),
+            79 | 87 | 113 | 140 | 184 => (bank, 32 * KIB),
+            _ => (self.prg_8k_bank(usize::from((addr >> 13) & 3)), 8 * KIB),
+        };
+        Some((bank * bytes + (usize::from(addr) & (bytes - 1))) % len)
+    }
+
+    fn prg_8k_bank(&self, slot: usize) -> usize {
+        let count = self.prg.len() / (8 * KIB);
+        let regs = &self.state.regs;
+        match self.config.mapper {
+            118 | 119 => self.state.mmc3.prg_bank(slot, count),
+            32 if regs.mode != 0 && slot == 2 => usize::from(regs.prg[0]),
+            32 if regs.mode != 0 && slot == 0 => count - 2,
+            32 | 33 | 48 | 88 | 154 if slot == 2 => count - 2,
+            _ if slot == 3 => count - 1,
+            64 if regs.select & 0x40 != 0 => usize::from(regs.prg[(slot + 2) % 3]),
+            _ => usize::from(regs.prg[slot]),
+        }
+    }
+}

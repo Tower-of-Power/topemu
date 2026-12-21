@@ -17,6 +17,10 @@ EXTENSIONS = {".nes", ".unf", ".unif", ".fds", ".qd", ".nsf", ".nsfe"}
 TIMINGS = ("NTSC", "PAL", "Multi-region", "Dendy")
 CORE = {0, 1, 2, 3, 4, 7, 9, 10, 11, 21, 22, 23, 25, 34, 66, 69, 71, 206}
 EXPANSION_AUDIO = {5, 19, 24, 26, 85}
+IMPLEMENTED_TIER_2 = {
+    16, 18, 28, 32, 33, 48, 64, 65, 68, 70, 75, 78, 79, 80, 87, 88, 93, 94,
+    113, 118, 119, 140, 152, 153, 154, 159, 180, 184, 207, 210, 232,
+}
 TIERS = (
     "Tier 1 Core",
     "Tier 1 Expansion Audio",
@@ -55,6 +59,64 @@ UNIF_BOARDS = {
     for name in names.split()
 }
 UNIF_EXACT_BOARDS = {
+    "BANDAI-FCG-1": (16, 4),
+    "BANDAI-FCG-2": (16, 4),
+    "BANDAI-LZ93D50": (16, 5),
+    "BANDAI-FCG-3": (153, 0),
+    "BANDAI-74*161/161/32": (70, 0),
+    "BANDAI-74*161/161/32A": (152, 0),
+    "IREM-G101": (32, 0),
+    "IREM-G101A": (32, 1),
+    "IREM-H3001": (65, 0),
+    "IREM-IF-12": (78, 3),
+    "JALECO-JF-05": (87, 0),
+    "JALECO-JF-06": (87, 0),
+    "JALECO-JF-07": (87, 0),
+    "JALECO-JF-08": (87, 0),
+    "JALECO-JF-09": (87, 0),
+    "JALECO-JF-10": (87, 0),
+    "JALECO-JF-11": (140, 0),
+    "JALECO-JF-14": (140, 0),
+    "JALECO-JF-16": (78, 1),
+    "JALECO-JF-23": (18, 0),
+    "JALECO-JF-24": (18, 0),
+    "JALECO-JF-25": (18, 0),
+    "JALECO-JF-26": (18, 0),
+    "JALECO-JF-27": (18, 0),
+    "JALECO-JF-28": (18, 0),
+    "JALECO-JF-29": (18, 0),
+    "JALECO-JF-30": (18, 0),
+    "JALECO-JF-31": (18, 0),
+    "JALECO-JF-32": (18, 0),
+    "JALECO-JF-33": (18, 0),
+    "JALECO-JF-34": (18, 0),
+    "JALECO-JF-35": (18, 0),
+    "JALECO-JF-36": (18, 0),
+    "JALECO-JF-37": (18, 0),
+    "JALECO-JF-38": (18, 0),
+    "JALECO-JF-39": (18, 0),
+    "JALECO-JF-40": (18, 0),
+    "TAITO-TC0190": (33, 0),
+    "TAITO-TC0690": (48, 0),
+    "TAITO-X1-005": (80, 0),
+    "TAITO-X1-005A": (207, 0),
+    "TENGEN-800032": (64, 0),
+    "SUNSOFT-1": (184, 0),
+    "SUNSOFT-2": (93, 0),
+    "SUNSOFT-4": (68, 0),
+    "KONAMI-VRC-1": (75, 0),
+    "AVE-NINA-03": (79, 0),
+    "AVE-NINA-06": (79, 0),
+    "NAMCO-3433": (88, 0),
+    "NAMCO-3443": (88, 0),
+    "NAMCO-3453": (154, 0),
+    "NAMCO-175": (210, 1),
+    "NAMCO-340": (210, 2),
+    "HVC-UN1ROM": (94, 0),
+    "HVC-UNROMA": (180, 0),
+    "CAMERICA-BF9096": (232, 0),
+    "CAMERICA-BF9096A": (232, 1),
+    "ACTION53": (28, 0),
     "NES-HKROM": (4, 1),
     "CAMERICA-BF9097": (71, 1),
     "AVE-NINA-001": (34, 1),
@@ -324,7 +386,7 @@ def report(media):
         "tiers": Counter(dict.fromkeys(TIERS, 0)),
         "mapper_69_audio": Counter(),
     }
-    total = dirty = 0
+    total = dirty = implemented_tier_2 = 0
     for item in media:
         total += 1
         dirty += item.dirty
@@ -332,6 +394,7 @@ def report(media):
         counts["timings"][item.timing] += 1
         counts["consoles"][item.console] += 1
         counts["tiers"][item.tier] += 1
+        implemented_tier_2 += item.tier == "Tier 2" and item.mapper in IMPLEMENTED_TIER_2
         if item.mapper is not None:
             counts["mappers"][str(item.mapper)] += 1
             submapper = item.submapper if item.submapper is not None else UNSPECIFIED
@@ -345,6 +408,7 @@ def report(media):
     return {
         "total": total,
         "dirty_ines": coverage(dirty),
+        "implemented_tier_2": coverage(implemented_tier_2),
         "tier_1_total": coverage(sum(counts["tiers"][tier] for tier in TIERS[:2])),
         **{
             section: {label: coverage(count) for label, count in sorted(buckets.items())}
@@ -380,7 +444,7 @@ def main(argv=None):
             if label == "total":
                 continue
             print(label.replace("_", " ").capitalize())
-            if label in {"dirty_ines", "tier_1_total"}:
+            if label in {"dirty_ines", "tier_1_total", "implemented_tier_2"}:
                 print(f"  {values['count']} ({values['percent']:.2f}%)")
             else:
                 for category, row in values.items():

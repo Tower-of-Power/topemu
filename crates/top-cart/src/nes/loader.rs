@@ -952,6 +952,53 @@ impl ResolvedCartridge<'_> {
     }
 }
 
+impl ResolvedCartridge<'_> {
+    /// Mount a tier-2 board from the resolved chips and immutable wiring.
+    ///
+    /// # Errors
+    /// Refuses unsupported mappers, submappers and invalid chip geometry.
+    pub fn to_tier2(&self) -> Result<super::tier2::Tier2Board, LoadError> {
+        let board = &self.board;
+        let mapper = board.mapper.value;
+        let submapper = board.submapper.value;
+        let profile = super::tier2::geometry::profile(mapper)
+            .ok_or(LoadError::UnsupportedBoard { mapper, submapper })?;
+        validate_mapper(mapper, submapper)?;
+        profile.validate(
+            board,
+            self.chips.prg_len(),
+            self.chips.chr_len(),
+            self.trainer,
+        )?;
+        let mirroring = tier2_cold_mirroring(mapper, submapper, board.mirroring.value);
+        super::tier2::Tier2Board::new(
+            self.chips.prg.concat().into_boxed_slice(),
+            self.chips.chr.concat().into_boxed_slice(),
+            super::tier2::WiringProfile {
+                mapper,
+                submapper,
+                mirroring,
+                conflicts: board.bus_conflicts.value,
+                prg_ram: board.prg_ram_bytes.value.max(board.prg_nvram_bytes.value),
+                prg_battery: board.prg_nvram_bytes.value != 0,
+                chr_ram: board.chr_ram_bytes.value,
+                payload_sha256: self.payload_sha256,
+            },
+            self.trainer,
+        )
+    }
+}
+
+fn tier2_cold_mirroring(mapper: u16, submapper: u8, hint: Nametables) -> Mirroring {
+    match (mapper, submapper, hint) {
+        (28 | 152 | 154, _, _) | (32, 1, _) | (78, 0 | 1, _) | (210, 2, _) => {
+            Mirroring::OneScreenLow
+        }
+        (_, _, Nametables::Fixed(mirroring)) => mirroring,
+        (_, _, Nametables::MapperControlled) => Mirroring::Vertical,
+    }
+}
+
 fn mmc1_variant(submapper: u8, board: &str, prg: usize, ram: usize) -> Mmc1Variant {
     if submapper == 5 {
         return Mmc1Variant::Serom;
@@ -1282,7 +1329,7 @@ fn resolve_board(inputs: &Inputs<'_>, input: &Parsed<'_>) -> Result<BoardProfile
     let (prg_ram_bytes, prg_nvram_bytes) =
         resolve_prg_memory(inputs, input, mapper.value, submapper.value, battery.value);
     let legacy_chr = if matches!(input.container, NesContainer::Ines1 | NesContainer::Unif)
-        && input.chips.chr_len() == 0
+        && (input.chips.chr_len() == 0 || mapper.value == 119)
     {
         8 * KIB
     } else {
@@ -1293,10 +1340,7 @@ fn resolve_board(inputs: &Inputs<'_>, input: &Parsed<'_>) -> Result<BoardProfile
         submapper,
         battery,
         prg_nvram_bytes,
-        mirroring: inputs.field(
-            |f| f.mirroring,
-            default_mirroring(mapper.value, submapper.value),
-        ),
+        mirroring: resolve_mirroring(inputs, input, mapper.value, submapper.value),
         prg_ram_bytes,
         chr_ram_bytes: inputs.pick(|f| f.chr_ram_bytes, inferred_ram(legacy_chr), inputs.source),
         chr_nvram_bytes: inputs.field(|f| f.chr_nvram_bytes, 0),
@@ -1315,6 +1359,27 @@ fn resolve_board(inputs: &Inputs<'_>, input: &Parsed<'_>) -> Result<BoardProfile
     resolve_vrc_legacy_battery(&mut board, input.container);
     validate_geometry(&board, &input.chips, input.trainer, cap)?;
     Ok(board)
+}
+
+fn resolve_mirroring(
+    inputs: &Inputs<'_>,
+    input: &Parsed<'_>,
+    mapper: u16,
+    submapper: u8,
+) -> Resolved<Nametables> {
+    let mut resolved = inputs.field(|f| f.mirroring, default_mirroring(mapper, submapper));
+    if mapper == 78
+        && input.container == NesContainer::Ines1
+        && resolved.provenance == Provenance::Ines1Header
+        && resolved.value == Nametables::Fixed(Mirroring::FourScreen)
+    {
+        resolved.value = Nametables::MapperControlled;
+        resolved.provenance = Provenance::Inferred(Inference::LegacyBoard);
+    }
+    if (mapper, submapper) == (32, 1) {
+        resolved.value = Nametables::Fixed(Mirroring::OneScreenLow);
+    }
+    resolved
 }
 
 fn resolve_submapper(inputs: &Inputs<'_>, input: &Parsed<'_>, mapper: u16) -> Resolved<u8> {
@@ -1340,6 +1405,30 @@ fn resolve_submapper(inputs: &Inputs<'_>, input: &Parsed<'_>, mapper: u16) -> Re
     {
         submapper.provenance = Provenance::Inferred(Inference::SubmapperZero);
     }
+    if submapper.value == 0 {
+        let inferred = Provenance::Inferred(Inference::SubmapperZero);
+        match mapper {
+            16 | 94 | 180 => submapper.provenance = inferred,
+            78 => {
+                let holy_diver = input.container == NesContainer::Ines1
+                    && inputs.header.mirroring == Some(Nametables::Fixed(Mirroring::FourScreen));
+                submapper.value = if holy_diver { 3 } else { 1 };
+                submapper.provenance = inferred;
+            }
+            210 => {
+                let battery = inputs.field(|f| f.battery, false).value;
+                let ram = inputs.field(|f| f.prg_ram_bytes, 0).value;
+                let nvram = inputs.field(|f| f.prg_nvram_bytes, 0).value;
+                submapper.value = if battery || ram != 0 || nvram != 0 {
+                    1
+                } else {
+                    2
+                };
+                submapper.provenance = inferred;
+            }
+            _ => {}
+        }
+    }
     submapper
 }
 
@@ -1350,6 +1439,9 @@ fn resolve_prg_memory(
     submapper: u8,
     battery: bool,
 ) -> (Resolved<usize>, Resolved<usize>) {
+    if let Some(memory) = tier2_legacy_memory(inputs, input, mapper, submapper, battery) {
+        return memory;
+    }
     let cap = memory_aperture(mapper, submapper);
     let nina = (mapper, submapper) == (34, 1);
     let mmc6 = (mapper, submapper) == (4, 1);
@@ -1421,6 +1513,51 @@ fn resolve_prg_memory(
     (prg_ram_bytes, prg_nvram_bytes)
 }
 
+fn tier2_legacy_memory(
+    inputs: &Inputs<'_>,
+    input: &Parsed<'_>,
+    mapper: u16,
+    submapper: u8,
+    battery: bool,
+) -> Option<(Resolved<usize>, Resolved<usize>)> {
+    let legacy = matches!(input.container, NesContainer::Ines1 | NesContainer::Unif);
+    let (ram, nvram) = match (mapper, submapper) {
+        (16, 0) => (0, 256),
+        (159, _) => (0, 128),
+        (16, 5) if legacy => (0, usize::from(battery) * 256),
+        (80 | 207, _) if legacy => split_memory(128, battery),
+        (153, _) if legacy => (0, 8 * KIB),
+        (210, 1) if legacy => split_memory(2 * KIB, battery),
+        (118, _) if input.container == NesContainer::Ines1 => split_memory(8 * KIB, battery),
+        (18 | 32 | 68, _) if legacy && battery => (0, 8 * KIB),
+        _ => return None,
+    };
+    // These boards use specific chip capacities. iNES 1.0 units cannot
+    // represent the sub-8 KiB chips.
+    let mut hints = *inputs.header;
+    if input.container == NesContainer::Ines1 && matches!(mapper, 16 | 80 | 153 | 159 | 207 | 210) {
+        hints.prg_ram_bytes = None;
+        hints.prg_nvram_bytes = None;
+    }
+    if (mapper, submapper) == (16, 0) && hints.prg_nvram_bytes == Some(0) {
+        hints.prg_nvram_bytes = None;
+    }
+    let inputs = Inputs {
+        explicit: inputs.explicit,
+        matches: inputs.matches,
+        header: &hints,
+        source: inputs.source,
+    };
+    Some((
+        inputs.pick(|f| f.prg_ram_bytes, inferred_ram(ram), inputs.source),
+        inputs.pick(|f| f.prg_nvram_bytes, inferred_ram(nvram), inputs.source),
+    ))
+}
+
+const fn split_memory(size: usize, battery: bool) -> (usize, usize) {
+    if battery { (0, size) } else { (size, 0) }
+}
+
 fn inferred_ram(bytes: usize) -> Resolved<usize> {
     Resolved::new(
         bytes,
@@ -1441,7 +1578,12 @@ const fn infer_submapper(mapper: u16, submapper: u8, chr_len: usize) -> u8 {
 }
 
 fn default_bus_conflicts(mapper: u16, submapper: Resolved<u8>) -> Resolved<bool> {
-    if !matches!(mapper, 2 | 3 | 7 | 11 | 34 | 66) || (mapper == 34 && submapper.value == 1) {
+    if matches!(mapper, 70 | 78 | 93 | 152) {
+        return Resolved::new(true, Provenance::Default);
+    }
+    if !matches!(mapper, 2 | 3 | 7 | 11 | 34 | 66 | 94 | 180)
+        || (mapper == 34 && submapper.value == 1)
+    {
         return Resolved::new(false, Provenance::Default);
     }
     match submapper.value {
@@ -1469,6 +1611,12 @@ const fn default_expansion_audio(mapper: u16, submapper: Resolved<u8>) -> Resolv
 }
 
 const fn default_mirroring(mapper: u16, submapper: u8) -> Nametables {
+    if mapper == 32 && submapper == 1 {
+        return Nametables::Fixed(Mirroring::OneScreenLow);
+    }
+    if super::tier2::geometry::mapper_mirroring(mapper, submapper) {
+        return Nametables::MapperControlled;
+    }
     if matches!(
         (mapper, submapper),
         (
@@ -1491,7 +1639,9 @@ fn validate_mapper(mapper: u16, submapper: u8) -> Result<(), LoadError> {
         19 => matches!(submapper, 0 | 3 | 4 | 5),
         23 | 25 => submapper <= 3,
         71 => submapper <= 1,
-        _ => return Err(LoadError::UnsupportedBoard { mapper, submapper }),
+        _ => super::tier2::geometry::profile(mapper)
+            .ok_or(LoadError::UnsupportedBoard { mapper, submapper })?
+            .supports(submapper),
     };
     if !supported {
         return Err(LoadError::UnsupportedSubmapper { mapper, submapper });
@@ -1504,6 +1654,52 @@ fn unif_board_suffix(name: &str) -> &str {
         .into_iter()
         .find_map(|prefix| name.strip_prefix(prefix))
         .unwrap_or(name)
+}
+
+fn tier2_unif_board(name: &str) -> Option<(u16, u8)> {
+    if let Some(number) = name.strip_prefix("JALECO-JF-")
+        && number.len() == 2
+        && number
+            .parse::<u8>()
+            .is_ok_and(|number| (23..=40).contains(&number))
+    {
+        return Some((18, 0));
+    }
+    Some(match name {
+        "BANDAI-FCG-1" | "BANDAI-FCG-2" => (16, 4),
+        "BANDAI-LZ93D50" => (16, 5),
+        "BANDAI-FCG-3" => (153, 0),
+        "BANDAI-74*161/161/32" => (70, 0),
+        "BANDAI-74*161/161/32A" => (152, 0),
+        "IREM-G101" => (32, 0),
+        "IREM-G101A" => (32, 1),
+        "IREM-H3001" => (65, 0),
+        "IREM-IF-12" => (78, 3),
+        "JALECO-JF-05" | "JALECO-JF-06" | "JALECO-JF-07" | "JALECO-JF-08" | "JALECO-JF-09"
+        | "JALECO-JF-10" => (87, 0),
+        "JALECO-JF-11" | "JALECO-JF-14" => (140, 0),
+        "JALECO-JF-16" => (78, 1),
+        "TAITO-TC0190" => (33, 0),
+        "TAITO-TC0690" => (48, 0),
+        "TAITO-X1-005" => (80, 0),
+        "TAITO-X1-005A" => (207, 0),
+        "TENGEN-800032" => (64, 0),
+        "SUNSOFT-1" => (184, 0),
+        "SUNSOFT-2" => (93, 0),
+        "SUNSOFT-4" => (68, 0),
+        "KONAMI-VRC-1" => (75, 0),
+        "AVE-NINA-03" | "AVE-NINA-06" => (79, 0),
+        "NAMCO-3433" | "NAMCO-3443" => (88, 0),
+        "NAMCO-3453" => (154, 0),
+        "NAMCO-175" => (210, 1),
+        "NAMCO-340" => (210, 2),
+        "HVC-UN1ROM" => (94, 0),
+        "HVC-UNROMA" => (180, 0),
+        "CAMERICA-BF9096" => (232, 0),
+        "CAMERICA-BF9096A" => (232, 1),
+        "ACTION53" => (28, 0),
+        _ => return None,
+    })
 }
 
 fn unif_board(name: &str, fields: &mut HardwareFields) {
@@ -1520,7 +1716,9 @@ fn unif_board(name: &str, fields: &mut HardwareFields) {
         "KONAMI-VRC-7" | "KONAMI-VRC-7A" => (85, 2, Some(true)),
         "KONAMI-VRC-7B" => (85, 1, Some(false)),
         _ => {
-            let Some((mapper, submapper)) = canonical_unif_board(unif_board_suffix(name)) else {
+            let Some((mapper, submapper)) =
+                tier2_unif_board(name).or_else(|| canonical_unif_board(unif_board_suffix(name)))
+            else {
                 return;
             };
             (mapper, submapper, None)
@@ -1545,6 +1743,7 @@ fn unif_board(name: &str, fields: &mut HardwareFields) {
         _ => board,
     };
     let prg_ram = match board {
+        "TKSROM" => 8 * KIB,
         "SNROM" | "SUROM" | "PEEOROM" | "FJROM" | "FKROM" | "EKROM" => 8 * KIB,
         "SXROM" | "EWROM" => 32 * KIB,
         "SOROM" | "ETROM" => 16 * KIB,
@@ -1589,6 +1788,9 @@ fn canonical_unif_board(board: &str) -> Option<(u16, u8)> {
 // The decoded PRG-memory window and maximum populated bytes. MMC6 decodes its
 // own 1 KiB chip at $7000 with mirrors and separate protection halves.
 const fn memory_aperture(mapper: u16, submapper: u8) -> Option<(u16, u16, usize)> {
+    if super::tier2::geometry::profile(mapper).is_some() {
+        return super::tier2::geometry::memory_aperture(mapper, submapper);
+    }
     let capacity = match (mapper, submapper) {
         (4, 1) => return Some((0x7000, 0x1000, KIB)),
         (1, 0) => 32 * KIB,
@@ -1706,6 +1908,9 @@ fn validate_geometry(
     trainer: &[u8],
     aperture: Option<(u16, u16, usize)>,
 ) -> Result<(), LoadError> {
+    if let Some(profile) = super::tier2::geometry::profile(board.mapper.value) {
+        return profile.validate(board, chips.prg_len(), chips.chr_len(), trainer);
+    }
     let ram = board.prg_ram_bytes.value;
     let nvram = board.prg_nvram_bytes.value;
     if ram.saturating_add(nvram) > aperture.map_or(0, |(_, _, capacity)| capacity) {

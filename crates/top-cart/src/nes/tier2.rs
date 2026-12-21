@@ -1009,3 +1009,703 @@
 //!   and tests without opening reference emulator source.
 //! - **Vendor source exposure:** Zero original vendor source code was read,
 //!   referenced, or quoted.
+
+use alloc::boxed::Box;
+use top_state::{MemBlock, MemClass, MemId, Pod, StateError};
+
+use super::{
+    board::{AudioStrobe, CpuReadResult, Mirroring, NesBoardTrait, ciram_index},
+    mmc3::{Mmc3State, acknowledge, confirmed, nvram_changed},
+};
+use crate::eeprom::{Eeprom, Part, Serial, Wiring};
+
+mod bandai;
+mod discrete;
+pub(super) mod geometry;
+mod irq;
+mod licensed;
+mod namco;
+
+use irq::Irq;
+
+const KIB: usize = 1024;
+const CART_MEM_PATH: [u8; 4] = [3, 0, 0, 0];
+
+/// Shared register storage. Each group decodes its own register select and
+/// bank outputs from these latches.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+struct Registers {
+    #[id(1)]
+    prg: [u8; 3],
+    #[id(2)]
+    chr: [u8; 8],
+    #[id(3)]
+    select: u8,
+    #[id(4)]
+    outer: u8,
+    #[id(5)]
+    mode: u8,
+    #[id(6)]
+    ram_control: u8,
+    #[id(7)]
+    nametables: [u8; 2],
+    #[id(8)]
+    mirroring: u8,
+    #[id(9)]
+    rom_timer: u32,
+}
+
+impl Registers {
+    const fn cold(mirroring: Mirroring) -> Self {
+        Self {
+            prg: [0; 3],
+            chr: [0; 8],
+            select: 0,
+            outer: 0,
+            mode: 0,
+            ram_control: 0,
+            nametables: [0; 2],
+            mirroring: mirroring as u8,
+            rom_timer: 0,
+        }
+    }
+    fn valid(self, mapper: u16, submapper: u8) -> bool {
+        let bank = self.prg[0];
+        let simple = self.rom_timer == 0 && self.nametables == [0; 2];
+        match mapper {
+            16 | 159 => simple && bank <= 15 && self.outer == 0 && self.ram_control == 0,
+            153 => {
+                simple
+                    && bank <= 15
+                    && self.ram_control <= 1
+                    && self.outer == u8::from(self.chr.iter().any(|bank| bank & 1 != 0))
+            }
+            28 => {
+                simple
+                    && bank <= 15
+                    && self.chr[0] <= 3
+                    && self.select <= 3
+                    && self.mode <= 0x3f
+                    && self.ram_control <= 1
+            }
+            32 => {
+                simple
+                    && self.prg[..2].iter().all(|&bank| bank <= 31)
+                    && matches!(self.mode, 0 | 2)
+                    && (submapper == 0 || self.mode == 0)
+            }
+            33 | 48 => simple && self.prg[..2].iter().all(|&bank| bank <= 63),
+            64 => simple && self.select & 0x10 == 0,
+            65 => simple && self.mode == 0,
+            68 => {
+                bank <= 7
+                    && self.outer <= submapper
+                    && self.mode <= 1
+                    && self.ram_control <= 1
+                    && self.nametables.iter().all(|&bank| bank <= 127)
+                    && (submapper == 1 || self.rom_timer == 0)
+            }
+            70 | 78 | 113 | 152 => simple && bank <= 7 && self.chr[0] <= 15,
+            75 => simple && self.chr[..2].iter().all(|&bank| bank <= 31),
+            79 => simple && bank <= 1 && self.chr[0] <= 7,
+            80 | 207 => {
+                self.rom_timer == 0
+                    && self
+                        .nametables
+                        .iter()
+                        .all(|&bank| bank <= u8::from(mapper == 207))
+                    && self.prg.iter().all(|&bank| bank <= 63)
+                    && self.chr[..2].iter().all(|bank| bank & 1 == 0)
+            }
+            87 => simple && bank == 0 && self.chr[0] <= 3,
+            88 | 154 => {
+                simple
+                    && self.select <= 7
+                    && self.prg[..2].iter().all(|&bank| bank <= 15)
+                    && self.chr[..6].iter().all(|&bank| bank <= 63)
+                    && self.chr[..2].iter().all(|bank| bank & 1 == 0)
+            }
+            93 => simple && bank <= 7 && self.chr[0] == 0 && self.ram_control <= 1,
+            94 => simple && bank <= 7 && self.chr[0] == 0,
+            140 => simple && bank <= 3 && self.chr[0] <= 15,
+            184 => simple && bank == 0 && self.chr[0] <= 7 && (4..=7).contains(&self.chr[1]),
+            210 => {
+                simple
+                    && self.prg.iter().all(|&bank| bank <= 63)
+                    && self.ram_control <= u8::from(submapper == 1)
+            }
+            232 => simple && bank <= 3 && self.outer <= 3 && self.chr[0] == 0,
+            _ => simple,
+        }
+    }
+}
+
+/// Tagged tier-2 cartridge continuation. ROM geometry and EEPROM population
+/// are fixed by the mounted cartridge.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+pub struct Tier2State {
+    #[id(1)]
+    mapper: u16,
+    #[id(2)]
+    submapper: u8,
+    #[id(3)]
+    regs: Registers,
+    #[id(4)]
+    irq: Irq,
+    #[id(5)]
+    mmc3: Mmc3State,
+    #[id(6)]
+    serial: Serial,
+}
+
+impl Tier2State {
+    pub(super) const fn cold() -> Self {
+        Self {
+            mapper: 0,
+            submapper: 0,
+            regs: Registers::cold(Mirroring::Horizontal),
+            irq: Irq::cold(),
+            mmc3: Mmc3State::cold(Mirroring::Horizontal),
+            serial: Serial::cold(),
+        }
+    }
+
+    pub(super) fn valid_shape(&self) -> bool {
+        geometry::profile(self.mapper).is_some_and(|profile| profile.supports(self.submapper))
+            && Mirroring::from_u8(self.regs.mirroring).is_some()
+            && self.regs.valid(self.mapper, self.submapper)
+            && self.regs.rom_timer <= licensed::LICENSING_TICKS
+            && self.irq.valid(self.mapper, self.submapper)
+            && if matches!(self.mapper, 118 | 119) {
+                self.mmc3.valid_tier2() && self.regs == Self::cold().regs
+            } else {
+                self.mmc3 == Self::cold().mmc3
+            }
+    }
+}
+
+pub(super) struct WiringProfile {
+    pub mapper: u16,
+    pub submapper: u8,
+    pub mirroring: Mirroring,
+    pub conflicts: bool,
+    pub prg_ram: usize,
+    pub prg_battery: bool,
+    pub chr_ram: usize,
+    pub payload_sha256: [u8; 32],
+}
+
+/// Mounted tier-2 cartridge, including parallel and serial memory chips.
+pub struct Tier2Board {
+    config: WiringProfile,
+    state: Tier2State,
+    prg: Box<[u8]>,
+    chr: Box<[u8]>,
+    prg_ram: Option<MemBlock>,
+    chr_ram: Option<MemBlock>,
+    confirmed_prg: Option<Box<[u8]>>,
+    eeprom: Option<Eeprom>,
+}
+
+impl Tier2Board {
+    pub(super) fn new(
+        prg: Box<[u8]>,
+        chr: Box<[u8]>,
+        config: WiringProfile,
+        trainer: &[u8],
+    ) -> Result<Self, super::loader::LoadError> {
+        let mut state = Tier2State::cold();
+        state.mapper = config.mapper;
+        state.submapper = config.submapper;
+        let mut regs = Registers::cold(config.mirroring);
+        match config.mapper {
+            28 => {
+                regs.outer = 0xff;
+                // Keep the menu at the physical end even for uneven ROM geometry.
+                regs.ram_control = 1;
+            }
+            65 => regs.prg = [0, 1, 0xfe],
+            184 => regs.chr[1] = 4,
+            118 | 119 => {
+                state.mmc3 = Mmc3State::cold(config.mirroring);
+                regs = Tier2State::cold().regs;
+            }
+            _ => {}
+        }
+        state.regs = regs;
+        let eeprom = match (config.mapper, config.prg_ram) {
+            (16, 256) => Some(Part::X24c02),
+            (159, 128) => Some(Part::X24c01),
+            _ => None,
+        }
+        // The wiring selector belongs to the MD address decoder. Bandai
+        // drives the shared serial device's SCL and SDA pins directly.
+        .map(|part| Eeprom::new(part, Wiring::Sega, 0, 1790));
+        let mut prg_ram = ram_block(1, config.prg_battery, config.prg_ram);
+        if eeprom.is_some()
+            && let Some(chip) = &mut prg_ram
+        {
+            let _ = chip.fill(0, chip.len(), 0xff);
+        }
+        if !trainer.is_empty()
+            && !prg_ram
+                .as_mut()
+                .is_some_and(|ram| ram.write(0x1000 % ram.len(), trainer))
+        {
+            return Err(super::loader::LoadError::Geometry(
+                super::loader::GeometryError::Trainer,
+            ));
+        }
+        let chr_ram = ram_block(2, false, config.chr_ram);
+        let confirmed_prg = confirmed(prg_ram.as_ref(), config.prg_battery);
+        Ok(Self {
+            config,
+            state,
+            prg,
+            chr,
+            prg_ram,
+            chr_ram,
+            confirmed_prg,
+            eeprom,
+        })
+    }
+
+    /// Set EEPROM programming duration from the mounted console's M2 rate.
+    pub fn configure_m2(&mut self, ticks_per_ms: u32) {
+        if let Some(chip) = &mut self.eeprom {
+            *chip = Eeprom::new(chip.part, chip.wiring, chip.straps, ticks_per_ms);
+        }
+    }
+
+    #[must_use]
+    pub const fn payload_sha256(&self) -> [u8; 32] {
+        self.config.payload_sha256
+    }
+
+    #[must_use]
+    pub fn prg_len(&self) -> usize {
+        self.prg.len()
+    }
+
+    #[must_use]
+    pub fn chr_len(&self) -> usize {
+        self.chr.len()
+    }
+
+    #[must_use]
+    pub const fn prg_ram_len(&self) -> usize {
+        self.config.prg_ram
+    }
+
+    #[must_use]
+    pub const fn battery(&self) -> bool {
+        self.config.prg_battery
+    }
+
+    #[must_use]
+    pub const fn prg_ram_block(&self) -> Option<&MemBlock> {
+        self.prg_ram.as_ref()
+    }
+
+    pub const fn prg_ram_block_mut(&mut self) -> Option<&mut MemBlock> {
+        self.prg_ram.as_mut()
+    }
+
+    #[must_use]
+    pub const fn chr_ram_block(&self) -> Option<&MemBlock> {
+        self.chr_ram.as_ref()
+    }
+
+    pub const fn chr_ram_block_mut(&mut self) -> Option<&mut MemBlock> {
+        self.chr_ram.as_mut()
+    }
+
+    /// Whether a raw RAM write would bypass mapper address decoding or protection.
+    #[must_use]
+    pub const fn protected_prg_ram(&self) -> bool {
+        matches!(
+            self.config.mapper,
+            16 | 68 | 80 | 118 | 153 | 159 | 207 | 210
+        )
+    }
+
+    /// Whether a write to populated parallel RAM is blocked by a protection latch.
+    #[must_use]
+    pub fn prg_ram_write_blocked(&self, addr: u16) -> bool {
+        let start = match self.config.mapper {
+            80 | 207 => 0x7f00,
+            68 | 118 | 153 | 210 => 0x6000,
+            _ => return false,
+        };
+        (start..0x8000).contains(&addr)
+            && self.prg_ram.is_some()
+            && self.ram_offset(addr, true).is_none()
+    }
+
+    #[must_use]
+    pub const fn board_identity_bytes(&self) -> [u8; 7] {
+        let [lo, hi] = self.config.mapper.to_le_bytes();
+        [
+            b'T',
+            lo,
+            hi,
+            self.config.submapper,
+            self.config.mirroring as u8,
+            self.config.conflicts as u8,
+            self.config.prg_battery as u8,
+        ]
+    }
+
+    #[must_use]
+    pub const fn cold_mirroring(&self) -> Mirroring {
+        self.config.mirroring
+    }
+
+    #[must_use]
+    pub const fn save_state(&self) -> Tier2State {
+        self.state
+    }
+
+    /// Validate the state for the mounted mapper and populated chips.
+    ///
+    /// # Errors
+    /// Refuses incompatible mapper tags, register values and EEPROM state.
+    pub fn validate_state(&self, state: &Tier2State) -> Result<(), StateError> {
+        let serial_valid = self.eeprom.map_or_else(
+            || state.serial == Serial::cold(),
+            |chip| state.serial.valid(chip.part),
+        );
+        let fixed_mirror = !geometry::mapper_mirroring(self.config.mapper, self.config.submapper)
+            || self.config.mirroring == Mirroring::FourScreen;
+        if !state.valid_shape()
+            || state.mapper != self.config.mapper
+            || state.submapper != self.config.submapper
+            || !serial_valid
+            || (fixed_mirror && state.regs.mirroring != self.config.mirroring as u8)
+            || (state.regs.mirroring == Mirroring::FourScreen as u8
+                && self.config.mirroring != Mirroring::FourScreen)
+            || (state.mapper == 118 && state.mmc3.mirroring != self.config.mirroring as u8)
+            || (state.mapper == 119 && state.mmc3.mirroring == Mirroring::FourScreen as u8)
+            || (state.mapper == 68 && state.regs.outer != 0 && self.prg.len() <= 128 * KIB)
+        {
+            return Err(StateError::InvalidScalar);
+        }
+        Ok(())
+    }
+
+    /// Restore the continuation without changing the durable save baseline.
+    ///
+    /// # Errors
+    /// Refuses invalid state before changing any latches.
+    pub fn load_state(&mut self, state: &Tier2State) -> Result<(), StateError> {
+        self.validate_state(state)?;
+        self.state = *state;
+        Ok(())
+    }
+
+    fn set_mirroring(&mut self, mirroring: Mirroring) {
+        if self.config.mirroring != Mirroring::FourScreen {
+            self.state.regs.mirroring = mirroring as u8;
+        }
+    }
+
+    fn ram_offset(&self, addr: u16, write: bool) -> Option<usize> {
+        if self.prg_ram.is_none() || !(0x6000..0x8000).contains(&addr) {
+            return None;
+        }
+        let control = self.state.regs.ram_control;
+        let enabled = match self.config.mapper {
+            18 | 32 => true,
+            68 | 153 => control != 0,
+            80 | 207 => addr >= 0x7f00 && control == 0xa3,
+            118 => self.state.mmc3.tier2_ram_enabled(write),
+            210 => !write || control != 0,
+            _ => false,
+        };
+        enabled.then(|| usize::from(addr - 0x6000) % self.config.prg_ram)
+    }
+
+    fn nametable_offset(&self, addr: u16) -> usize {
+        let page = usize::from((addr >> 10) & 3);
+        let bank = match self.config.mapper {
+            118 => self.state.mmc3.chr_bank(page) >> 7,
+            207 => self.state.regs.nametables[page / 2],
+            _ => return ciram_index(addr, self.mirroring()) & 0x07ff,
+        };
+        usize::from(bank) * KIB + usize::from(addr & 0x03ff)
+    }
+
+    fn nametable_chr_offset(&self, addr: u16) -> Option<usize> {
+        if self.config.mapper != 68 || self.state.regs.mode == 0 {
+            return None;
+        }
+        let page = self.nametable_offset(addr) / KIB;
+        let bank = self.state.regs.nametables[page] | 0x80;
+        let len = self.chr.len().max(self.config.chr_ram);
+        Some((usize::from(bank) * KIB + usize::from(addr & 0x03ff)) % len)
+    }
+
+    fn chr_location(&self, slot: usize) -> Option<(bool, usize)> {
+        let regs = &self.state.regs;
+        let bank = match self.config.mapper {
+            16 | 159 | 18 | 32 | 65 | 210 => usize::from(regs.chr[slot]),
+            33 | 48 => self.tc_chr_bank(slot),
+            80 | 207 => paired_chr_bank(&regs.chr, slot),
+            64 => self.rambo_chr_bank(slot),
+            68 => usize::from(regs.chr[slot / 2]) * 2 + slot % 2,
+            75 | 184 => usize::from(regs.chr[slot / 4]) * 4 + slot % 4,
+            88 | 154 => paired_chr_bank(&regs.chr, slot) | if slot >= 4 { 64 } else { 0 },
+            118 | 119 => usize::from(self.state.mmc3.chr_bank(slot)),
+            93 if regs.ram_control == 0 => return None,
+            _ => usize::from(regs.chr[0]) * 8 + slot,
+        };
+        let ram = self.chr.is_empty() || (self.config.mapper == 119 && bank & 0x40 != 0);
+        let len = if ram {
+            self.config.chr_ram
+        } else {
+            self.chr.len()
+        };
+        let bank = match self.config.mapper {
+            118 => bank & 0x7f,
+            119 if ram => bank & 7,
+            119 => bank & 0x3f,
+            _ => bank,
+        };
+        (len != 0).then(|| (ram, (bank * KIB) % len))
+    }
+
+    fn read_chr(&self, ram: bool, offset: usize) -> u8 {
+        if ram {
+            self.chr_ram
+                .as_ref()
+                .and_then(|chip| chip.get(offset))
+                .unwrap_or(0)
+        } else {
+            self.chr.get(offset).copied().unwrap_or(0)
+        }
+    }
+
+    /// Smallest pattern-table bank controlled by a single register.
+    #[must_use]
+    pub const fn chr_bank_size(&self) -> usize {
+        match self.config.mapper {
+            16 | 18 | 32 | 33 | 48 | 64 | 65 | 80 | 88 | 118 | 119 | 154 | 159 | 207 | 210 => KIB,
+            68 => 2 * KIB,
+            75 | 184 => 4 * KIB,
+            _ => 8 * KIB,
+        }
+    }
+
+    /// Physical CHR page selected by a pattern-table address. RAM pages in
+    /// mixed TQROM space follow the ROM pages.
+    #[must_use]
+    pub fn mapped_chr_page(&self, addr: u16) -> Option<u16> {
+        let (ram, offset) = self.chr_location(usize::from((addr >> 10) & 7))?;
+        let base = if ram { self.chr.len() } else { 0 };
+        u16::try_from((base + offset) / KIB).ok()
+    }
+
+    /// Read either physical CHR chip using the debugger's combined address space.
+    #[must_use]
+    pub fn physical_chr_byte(&self, offset: usize) -> Option<u8> {
+        if offset < self.chr.len() {
+            return self.chr.get(offset).copied();
+        }
+        self.chr_ram
+            .as_ref()?
+            .bytes()
+            .get(offset - self.chr.len())
+            .copied()
+    }
+
+    /// Advance the RAMBO-1 A12 filter by one actual PPU dot.
+    pub fn tick_ppu_dot(&mut self) {
+        if self.config.mapper == 64 {
+            self.state.irq.tick_dot();
+        }
+    }
+}
+
+impl NesBoardTrait for Tier2Board {
+    fn write_cpu(&mut self, addr: u16, mut value: u8, m2_cycle: u64) -> Option<AudioStrobe> {
+        if let Some(offset) = self.ram_offset(addr, true)
+            && let Some(ram) = &mut self.prg_ram
+        {
+            let _ = ram.set(offset, value);
+        }
+        if self.config.conflicts
+            && let Some(offset) = self.prg_rom_offset(addr)
+        {
+            value &= self.prg[offset];
+        }
+        match self.config.mapper {
+            16 | 153 | 159 => self.write_bandai(addr, value, m2_cycle),
+            18 | 32 | 33 | 48 | 65 | 68 | 75 | 80 | 207 => self.write_licensed(addr, value),
+            64 | 88 | 118 | 119 | 154 | 210 => self.write_namco_tengen(addr, value),
+            _ => self.write_discrete(addr, value),
+        }
+        None
+    }
+
+    fn observe_ppu_addr(&mut self, addr14: u16, _m2_cycle: u64) {
+        match self.config.mapper {
+            48 | 64 => self
+                .state
+                .irq
+                .observe(self.config.mapper, self.config.submapper, addr14),
+            118 | 119 => self
+                .state
+                .mmc3
+                .observe_a12(super::mmc3::Mmc3Revision::Standard, addr14),
+            _ => {}
+        }
+    }
+
+    fn tick_m2(&mut self, m2_cycle: u64) {
+        self.state.irq.tick(self.config.mapper);
+        match self.config.mapper {
+            16 | 159 => self.advance_eeprom(m2_cycle),
+            68 => self.state.regs.rom_timer = self.state.regs.rom_timer.saturating_sub(1),
+            118 | 119 => self.state.mmc3.tick_a12_low(),
+            _ => {}
+        }
+    }
+
+    fn irq_asserted(&self) -> bool {
+        self.state.irq.pending() || self.state.mmc3.pending()
+    }
+
+    fn reset_m2_only(&mut self) {
+        // The console's M2-only reset clears the IRQ and licensing clocks.
+        // Banking latches and the EEPROM retain their state.
+        self.state.irq = Irq::cold();
+        self.state.mmc3.reset_irq();
+        self.state.regs.rom_timer = 0;
+    }
+
+    fn prg_rom_len(&self) -> usize {
+        self.prg.len()
+    }
+
+    fn prg_rom_byte(&self, offset: usize) -> Option<u8> {
+        self.prg.get(offset).copied()
+    }
+
+    fn prg_rom_offset(&self, addr: u16) -> Option<usize> {
+        (addr >= 0x8000).then(|| self.prg_offset(addr)).flatten()
+    }
+
+    fn peek_cpu(&self, addr: u16, _open_bus: u8) -> CpuReadResult {
+        if let Some(offset) = self.prg_rom_offset(addr) {
+            return CpuReadResult::Driven(self.prg[offset]);
+        }
+        if (0x6000..0x8000).contains(&addr) && self.eeprom.is_some() {
+            return CpuReadResult::Partial {
+                value: u8::from(self.state.serial.line()) << 4,
+                mask: 0x10,
+            };
+        }
+        let byte = self
+            .ram_offset(addr, false)
+            .and_then(|offset| self.prg_ram.as_ref()?.bytes().get(offset));
+        byte.map_or(CpuReadResult::OpenBus, |&value| {
+            CpuReadResult::Driven(value)
+        })
+    }
+
+    fn peek_ppu(&self, addr14: u16, ciram: &[u8; 2048]) -> u8 {
+        if addr14 >= 0x2000 {
+            return self.nametable_chr_offset(addr14).map_or_else(
+                || ciram[self.nametable_offset(addr14)],
+                |offset| self.read_chr(self.chr.is_empty(), offset),
+            );
+        }
+        let Some((ram, base)) = self.chr_location(usize::from(addr14 >> 10)) else {
+            return 0;
+        };
+        self.read_chr(ram, base + usize::from(addr14 & 0x03ff))
+    }
+
+    fn write_ppu(&mut self, addr14: u16, value: u8, ciram: &mut [u8; 2048], _m2_cycle: u64) {
+        let offset = if addr14 >= 0x2000 {
+            if let Some(offset) = self.nametable_chr_offset(addr14) {
+                Some(offset)
+            } else {
+                ciram[self.nametable_offset(addr14)] = value;
+                None
+            }
+        } else {
+            self.chr_location(usize::from(addr14 >> 10))
+                .and_then(|(ram, base)| ram.then_some(base + usize::from(addr14 & 0x03ff)))
+        };
+        if let Some((offset, ram)) = offset.zip(self.chr_ram.as_mut()) {
+            let _ = ram.set(offset, value);
+        }
+    }
+
+    fn mirroring(&self) -> Mirroring {
+        let raw = if self.config.mapper == 119 {
+            self.state.mmc3.mirroring
+        } else {
+            self.state.regs.mirroring
+        };
+        Mirroring::from_u8(raw).unwrap_or(self.config.mirroring)
+    }
+
+    fn nvram_dirty(&self) -> bool {
+        nvram_changed(self.prg_ram.as_ref(), self.confirmed_prg.as_deref())
+    }
+
+    fn clear_nvram_dirty(&mut self) {
+        acknowledge(self.prg_ram.as_ref(), self.confirmed_prg.as_deref_mut());
+    }
+}
+
+fn ram_block(key: u8, battery: bool, len: usize) -> Option<MemBlock> {
+    (len != 0).then(|| {
+        MemBlock::new(
+            MemId {
+                path: CART_MEM_PATH,
+                key,
+            },
+            if battery {
+                MemClass::Durable
+            } else {
+                MemClass::Volatile
+            },
+            len,
+        )
+    })
+}
+
+fn paired_chr_bank(regs: &[u8; 8], slot: usize) -> usize {
+    if slot < 4 {
+        usize::from(regs[slot / 2]) + slot % 2
+    } else {
+        usize::from(regs[slot - 2])
+    }
+}
+
+const fn hv(horizontal: bool) -> Mirroring {
+    if horizontal {
+        Mirroring::Horizontal
+    } else {
+        Mirroring::Vertical
+    }
+}
+
+const fn one_screen(high: bool) -> Mirroring {
+    if high {
+        Mirroring::OneScreenHigh
+    } else {
+        Mirroring::OneScreenLow
+    }
+}
+
+const fn vh_screen(value: u8) -> Mirroring {
+    if value & 2 == 0 {
+        hv(value & 1 != 0)
+    } else {
+        one_screen(value & 1 != 0)
+    }
+}
