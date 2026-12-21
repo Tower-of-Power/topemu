@@ -535,6 +535,7 @@ pub const fn domain_from_u8(raw: u8) -> Option<DomainId> {
         10 => Some(DomainId::SnesMaster),
         11 => Some(DomainId::SnesApu),
         12 => Some(DomainId::Nes),
+        15 => Some(DomainId::Jag),
         _ => None,
     }
 }
@@ -630,12 +631,13 @@ mod domain_tests {
         ]
         .into_iter()
         .enumerate()
+        .chain([(15, DomainId::Jag)])
         {
             key.domain = domain_tag(domain);
             assert_eq!(usize::from(key.domain), tag);
             assert_eq!(key.at(), Some(Time { domain, edge: 81 }));
         }
-        for tag in 13..=255 {
+        for tag in (13..15).chain(16..=255) {
             key.domain = tag;
             assert_eq!(key.at(), None);
         }
