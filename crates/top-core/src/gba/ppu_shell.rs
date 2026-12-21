@@ -109,17 +109,29 @@ impl PpuShell {
         PortGrant::Ready
     }
 
-    pub(super) fn peek_port(&self, beat: VideoBeat) -> u32 {
-        self.port(beat).map_or(0, |(space, address, _)| {
+    pub(super) const fn begin_read(&self) -> u8 {
+        (self.raster.regs[0] & 7) as u8
+    }
+
+    pub(super) const fn try_read_port(&self, at: MasterCycle, beat: VideoBeat, _: u8) -> PortGrant {
+        self.try_port(at, beat)
+    }
+
+    pub(super) fn finish_read(&self, _: MasterCycle, beat: VideoBeat, mode: u8) -> u32 {
+        Self::port(beat, mode).map_or(0, |(space, address, _)| {
             super::board::read_bytes(self.memory(space).bytes(), address, beat.size)
         })
+    }
+
+    pub(super) fn peek_port(&self, beat: VideoBeat) -> u32 {
+        self.finish_read(MasterCycle(0), beat, self.begin_read())
     }
 
     pub(super) fn apply_port(&mut self, _: MasterCycle, beat: VideoBeat, op: PortOp) -> u32 {
         let PortOp::Write(mut value) = op else {
             return self.peek_port(beat);
         };
-        let Some((space, mut address, byte_write)) = self.port(beat) else {
+        let Some((space, mut address, byte_write)) = Self::port(beat, self.begin_read()) else {
             return 0;
         };
         let mut size = beat.size;
@@ -147,8 +159,7 @@ impl PpuShell {
         }
     }
 
-    fn port(&self, beat: VideoBeat) -> Option<(VideoSpace, usize, bool)> {
-        let mode = self.raster.regs[0] & 7;
+    fn port(beat: VideoBeat, mode: u8) -> Option<(VideoSpace, usize, bool)> {
         let address = beat.addr as usize;
         let (index, byte_write) = match beat.space {
             VideoSpace::Palette => (address & 0x3ff, true),
@@ -262,5 +273,36 @@ impl Raster {
             && self.irq_at.is_none_or(|at| at == next)
             && self.irq <= 7
             && (self.irq == 0) == self.irq_at.is_none()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MasterCycle, Mmio, PortOp, PpuShell, Size, VideoBeat, VideoSpace};
+
+    #[test]
+    fn held_read_keeps_its_original_vram_mapping() {
+        let mut ppu = PpuShell::new();
+        let beat = VideoBeat {
+            addr: 0x0601_8000,
+            space: VideoSpace::Vram,
+            lanes: 15,
+            size: Size::Long,
+        };
+        ppu.apply_port(MasterCycle(0), beat, PortOp::Write(0x89ab_cdef));
+        let mapping = ppu.begin_read();
+        ppu.mmio(
+            MasterCycle(1),
+            Mmio::Write {
+                offset: 0,
+                size: Size::Word,
+                value: 3,
+            },
+        );
+
+        // The tile-mode mirror resolves at issue. A live mode-3 read
+        // instead addresses the bitmap-mode hole and returns zero.
+        assert_eq!(ppu.finish_read(MasterCycle(2), beat, mapping), 0x89ab_cdef);
+        assert_eq!(ppu.peek_port(beat), 0);
     }
 }

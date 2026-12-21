@@ -251,7 +251,8 @@ pub enum SourceId {
     NesApu = 13,
     /// 3DO CLIO digital encoder-input video scanout.
     TdoClio = 14,
-    // Tag 15 is reserved for PceVce (ADR-0033 and ADR-0035).
+    /// PC Engine colour encoder at the digital output tap.
+    PceVce = 15,
     /// Atari Jaguar Tom video: the field source, and the tag of RGB888
     /// samples and blanking (ADR-0035). Decode with [`jag::JagSample`].
     JagTom = 16,
@@ -259,9 +260,11 @@ pub enum SourceId {
     JagTomNative = 17,
     GbaLcd = 18,
     GbaSound = 19,
+    /// Atari 5200 GTIA packed colour-clock pairs (ADR-0036 §4).
+    A5200Gtia = 20,
 }
 
-const _: () = assert!(SourceId::GbaSound as u8 <= 0x7f);
+const _: () = assert!(SourceId::A5200Gtia as u8 <= 0x7f);
 
 impl SourceId {
     /// Source bits for a tagged pixel. Bit 31 is reserved for RGB blanking.
@@ -291,9 +294,11 @@ impl SourceId {
             | Self::SnesApu
             | Self::NesPpu
             | Self::NesApu
+            | Self::PceVce
             | Self::JagTomNative
             | Self::GbaLcd
-            | Self::GbaSound => false,
+            | Self::GbaSound
+            | Self::A5200Gtia => false,
         }
     }
 }
@@ -863,7 +868,7 @@ mod tests {
 
     #[test]
     fn native_video_source_ids_are_stable_in_recordings() {
-        const SOURCES: [SourceId; 19] = [
+        const SOURCES: [SourceId; 21] = [
             SourceId::MegaDrive,
             SourceId::MasterSystem,
             SourceId::GameGear,
@@ -879,10 +884,12 @@ mod tests {
             SourceId::NesPpu,
             SourceId::NesApu,
             SourceId::TdoClio,
+            SourceId::PceVce,
             SourceId::JagTom,
             SourceId::JagTomNative,
             SourceId::GbaLcd,
             SourceId::GbaSound,
+            SourceId::A5200Gtia,
         ];
         const {
             let mut i = 0;
@@ -894,7 +901,7 @@ mod tests {
         assert_eq!(
             SOURCES.map(|source| source as u8),
             [
-                0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 18, 19
+                0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20
             ]
         );
     }

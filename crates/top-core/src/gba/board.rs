@@ -594,6 +594,8 @@ struct Transfer {
     wram: u32,
     #[id(16)]
     end: Option<u64>,
+    #[id(17)]
+    video_mapping: Option<u8>,
 }
 
 #[derive(Clone, Copy, Pod)]
@@ -882,6 +884,7 @@ impl Board {
         at: u64,
         dma: Option<(u8, bool)>,
         console: GbaConsole,
+        video_mapping: u8,
     ) -> Transfer {
         let region = if dma.is_some() && req.addr < 0x0200_0000 && !req.kind.is_write() {
             Region::Open
@@ -966,6 +969,8 @@ impl Board {
             dma_channel: dma.map(|(ch, _)| ch),
             wram: self.wram,
             end,
+            video_mapping: (matches!(region, Region::Video(_)) && !req.kind.is_write())
+                .then_some(video_mapping),
         }
     }
 
@@ -1214,6 +1219,7 @@ impl Machine {
             dma_channel: None,
             wram: self.board.wram,
             end: Some(at),
+            video_mapping: None,
         };
         for index in 0..count {
             tx.index = index;
@@ -1330,16 +1336,18 @@ impl Machine {
     ) -> Option<(Transfer, u32)> {
         let mut tx = self.board.held.filter(|tx| tx.due == at)?;
         if let Region::Video(space) = tx.region() {
-            if self.devices.ppu.try_port(
-                MasterCycle(at),
-                video(tx.beat_addr(), tx.beat_size(), space),
-            ) == PortGrant::Retry
-            {
+            let at = MasterCycle(at);
+            let beat = video(tx.beat_addr(), tx.beat_size(), space);
+            let grant = tx.video_mapping.map_or_else(
+                || self.devices.ppu.try_port(at, beat),
+                |mapping| self.devices.ppu.try_read_port(at, beat, mapping),
+            );
+            if grant == PortGrant::Retry {
                 tx.due += 1;
                 self.board.held = Some(tx);
                 return None;
             }
-            tx.beat_grant = at;
+            tx.beat_grant = at.0;
         }
         let driven = tx.req.data >> (tx.index * 16);
         let physical = !tx.prefetch;
@@ -1356,13 +1364,19 @@ impl Machine {
                     at,
                     if tx.req.kind.is_write() {
                         driven & mask(tx.beat_size())
+                    } else if tx.video_mapping.is_some() {
+                        (data >> (tx.index * 16)) & mask(tx.beat_size())
                     } else {
                         data
                     },
                 ))
             });
         }
-        tx.data |= data << (tx.index * 16);
+        if tx.video_mapping.is_some() {
+            tx.data = data;
+        } else {
+            tx.data |= data << (tx.index * 16);
+        }
         if tx.index + 1 < tx.count {
             tx.index += 1;
             tx.beat_grant = at;
@@ -1437,6 +1451,13 @@ impl Machine {
                 combine(access, open)
             }
             Region::Video(space) => {
+                if let Some(mapping) = tx.video_mapping {
+                    if tx.index + 1 < tx.count {
+                        return 0;
+                    }
+                    let beat = video(aligned(tx.req.addr, tx.req.size), tx.req.size, space);
+                    return self.devices.ppu.finish_read(cycle, beat, mapping);
+                }
                 let beat = video(addr, size, space);
                 self.devices
                     .ppu
@@ -1798,6 +1819,7 @@ impl Machine {
             at,
             Some((ch, self.dma.pak_sequential)),
             self.identity.console,
+            self.devices.ppu.begin_read(),
         );
         self.board.held = Some(tx);
         emit(trace, || GbaEvent::Grant(tx.grant_receipt()));
@@ -1870,6 +1892,7 @@ impl Machine {
             result,
             blocked,
             console: self.identity.console,
+            video_mapping: self.devices.ppu.begin_read(),
             committed_here,
             trace,
         };
@@ -1962,6 +1985,9 @@ impl Machine {
                     && tx.due >= next
                     && tx.end.is_none_or(|end| (tx.due..=next + 18).contains(&end))
                     && tx.wram & !WRAM_MASK == 0
+                    && tx.video_mapping.is_some()
+                        == (matches!(tx.region(), Region::Video(_)) && !tx.req.kind.is_write())
+                    && tx.video_mapping.is_none_or(|mode| mode < 8)
                     && valid_request(tx.req, next)
                     && tx
                         .dma_channel
@@ -2014,6 +2040,7 @@ struct ArmPort<'b, 't, 'p> {
     result: Option<(u32, Cycle)>,
     blocked: bool,
     console: GbaConsole,
+    video_mapping: u8,
     committed_here: bool,
     trace: &'t mut Option<&'p mut dyn FnMut(GbaEvent)>,
 }
@@ -2040,7 +2067,14 @@ impl Bus for ArmPort<'_, '_, '_> {
             .posted
             .take()
             .map_or(self.board.context, |posted| posted.context);
-        let tx = self.board.begin(*req, context, self.at, None, self.console);
+        let tx = self.board.begin(
+            *req,
+            context,
+            self.at,
+            None,
+            self.console,
+            self.video_mapping,
+        );
         self.board.held = Some(tx);
         emit(self.trace, || GbaEvent::Grant(tx.grant_receipt()));
         Access::Granted(Timing {
