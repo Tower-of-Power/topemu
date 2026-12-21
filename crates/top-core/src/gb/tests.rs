@@ -447,12 +447,12 @@ fn gb_cut_split_prefix_debugger_stop() {
         TableKind::Exact,
     );
     trace.stopping = true;
-    let mut d_rec = dbg.slot();
-    let mut d_eq = dbg.slot();
+    let mut recovery_slot = dbg.slot();
+    let mut equality_slot = dbg.slot();
     {
         let mut ws = GbFrameWorkspace {
-            recovery: &mut d_rec,
-            equality: &mut d_eq,
+            recovery: &mut recovery_slot,
+            equality: &mut equality_slot,
         };
         let stopped = dbg.gb_run_frame_stoppable(
             &mut trace,
@@ -472,8 +472,8 @@ fn gb_cut_split_prefix_debugger_stop() {
     trace.obs.stop_at = None;
     {
         let mut ws = GbFrameWorkspace {
-            recovery: &mut d_rec,
-            equality: &mut d_eq,
+            recovery: &mut recovery_slot,
+            equality: &mut equality_slot,
         };
         let step_end = dbg.gb_run_frame_stoppable(
             &mut trace,
@@ -1312,10 +1312,12 @@ fn savestate_mid_line_and_mid_dma_roundtrip_and_hostile_rejection() {
     assert_eq!(hash_state(&mut check), before_hash);
 
     // Foreign-domain inputs are rejected without mutating machine state.
-    assert_eq!(
-        check.gb_submit_input(Time::md(100), GbInput::Buttons(gb_buttons::A)),
-        Err(SubmitError::Invalid)
-    );
+    for foreign in [Time::md(100), Time::jag(100)] {
+        assert_eq!(
+            check.gb_submit_input(foreign, GbInput::Buttons(gb_buttons::A)),
+            Err(SubmitError::Invalid)
+        );
+    }
     assert_eq!(
         check.gb_submit_input(Time::gb(0), GbInput::Buttons(gb_buttons::A)),
         Err(SubmitError::Past)

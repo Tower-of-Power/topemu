@@ -10,7 +10,7 @@
 //! | Original IFU or TurboGrafx-CD with System Card 1.x/2.x | Card boots the drive. Interface supplies 64 KiB at banks `$80..$87`. |
 //! | Original interface with Super System Card | Card supplies v3 firmware and 192 KiB at `$68..$7F`, in addition to the interface's 64 KiB. |
 //! | Super CD-ROM² add-on | Integrated System 3 and both RAM windows, 256 KiB total. |
-//! | Duo / Duo-R / Duo-RX / TurboDuo | Integrated System 3 and both RAM windows, 256 KiB total. |
+//! | Duo / Duo-R / Duo-RX / `TurboDuo` | Integrated System 3 and both RAM windows, 256 KiB total. |
 //! | Arcade Card Pro on original interface | Pro supplies JP System 3 firmware, the 192 KiB bank window and a distinct 2 MiB Arcade store. |
 //! | Arcade Card Duo on Super or Duo hardware | Hardware supplies System 3 and the 192 KiB window. The card adds the 2 MiB Arcade store. |
 //!
@@ -105,7 +105,7 @@
 //! Arcade offsets leave the underlying CD or open-bus handling in charge.
 //! With no Arcade Card present the ports, ALU and IDs are unavailable.
 //! Confidence: consensus for common arithmetic and version high/ID.
-//! The HuC notes also attribute zero readbacks to `$1AEC/$1AED` and
+//! The `HuC` notes also attribute zero readbacks to `$1AEC/$1AED` and
 //! describe an ALU commit on access to `$1AE3`. Both are unverified and
 //! absent in the primary ALU model. The same notes claim two’s-complement
 //! extension for D2/D3. Keep the primary arithmetic and immediate ALU

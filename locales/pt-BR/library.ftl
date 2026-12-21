@@ -477,5 +477,7 @@ library-cheats-help = Ative trapaças durante o jogo em Exibir, depois Trapaças
 
 ## Game Boy capability badges.
 
+# Context: Library table, list and details badge for a Game Boy cartridge with Super Game Boy enhancements. Room: ~16 characters.
 library-badge-sgb-enhanced = SGB Enhanced
+# Context: Library row accessible description appended for an SGB Enhanced cartridge. Read by screen readers only.
 library-row-sgb-enhanced = Compatível com Super Game Boy.

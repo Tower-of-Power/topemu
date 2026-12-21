@@ -3,7 +3,7 @@
 //!
 //! ## Used in
 //!
-//! | Board | ROM code at ACh | Retail ROM | Parallel backup | Card region |
+//! | Board | ROM code at `ACh` | Retail ROM | Parallel backup | Card region |
 //! |---|---|---:|---:|---|
 //! | Original Japanese Card e-Reader | PEAJ | 4 MiB | 64 KiB Flash | 0 |
 //! | North American e-Reader | PSAE | 8 MiB | 128 KiB Flash | 1 |
@@ -91,7 +91,7 @@
 //!    layout and app CRC as opaque to the backup backend.
 //!
 //!    The later boards have a physical link pass-through. Link and
-//!    GameCube communication use ordinary console SIO. The cartridge
+//!    `GameCube` communication use ordinary console SIO. The cartridge
 //!    camera does not participate in link traffic. The original lacks
 //!    that connector and is reported to support Z80 applications only.
 //!    Later firmware supports NES or native GBA apps as well, and handles
@@ -154,7 +154,7 @@
 //!    bytes with host ACK except NACK on the last, then STOP. Increment
 //!    the byte index after each transferred data byte, including the last
 //!    one. Data writes to RO/unused indices are ignored but still count
-//!    as transfers. Use the ordinary byte-addressed index and wrap at FFh.
+//!    as transfers. Use the ordinary byte-addressed index and wrap at `FFh`.
 //!    Firmware delays are about 2.5 µs between phases. mGBA approximates
 //!    the protocol with falling-edge handling and partial direction/ACK
 //!    logic. Use the observed firmware transaction framing above.
@@ -312,7 +312,7 @@
 //!    (64,48) code for each fragment. Data byte 0 is the coefficient
 //!    of the highest degree. Divide `D(x)*x^16` by the generator in
 //!    GF(256). Append the remainder coefficients in descending degree
-//!    (x^15 first), complemented with FFh on the wire. For decoding,
+//!    (x^15 first), complemented with `FFh` on the wire. For decoding,
 //!    uncomplement the parity bytes and evaluate the complete codeword
 //!    at the 16 roots. For a conventional RS decoder, shortening
 //!    prepends implicit zero data symbols to the full 255-symbol
@@ -457,9 +457,9 @@
 //!    bytes with ACK then NACK and STOP. Expect 03 01 from indices
 //!    53h and 54h. Read of 80h returns the same 12h as 00h.
 //! 2. **Scanline and IRQ.** An input line of white except black at
-//!    x=0, 7, 8, 319 produces bytes 7Fh at offset 00h, FEh at
-//!    26h and 7Eh at 27h, with other bytes FFh. First and final DMA
-//!    halfwords are FF7Fh and 7EFEh. Ready is 82h with other control
+//!    x=0, 7, 8, 319 produces bytes 7Fh at offset 00h, `FEh` at
+//!    26h and 7Eh at 27h, with other bytes `FFh`. First and final DMA
+//!    halfwords are `FF7Fh` and 7EFEh. Ready is 82h with other control
 //!    1 bits clear and IF bit 13 is set. Reading the 20 halfwords
 //!    leaves ready and the cursor unchanged. Clearing IF while ready
 //!    stays high does not reassert IF. Acknowledge via control 1 and
@@ -474,7 +474,7 @@
 //!    and inverting only the image bits yields the same optical mask.
 //! 4. **Reed–Solomon and interleave.** For data 00h through 2Fh in
 //!    ascending order, parity is `68 B9 51 63 E4 DF 20 E0 06 08 25 AE
-//!    46 B5 04 D8`. For all-zero data parity is 16 bytes FFh.
+//!    46 B5 04 D8`. For all-zero data parity is 16 bytes `FFh`.
 //!    XOR 01h at byte 0 and erase parity bytes 48 through 61 inclusive.
 //!    The bound is exact and decoding recovers both data and parity.
 //!    With 17 marked erasures, reject the codeword under the contract.
@@ -526,7 +526,7 @@
 //! 4. [NanoBoyAdvance], `src/platform/core/src/game_db.cc:58,97`,
 //!    `src/nba/src/bus/bus.cc:126–171,233–271`. [Mesen2],
 //!    `Core/GBA/Cart/GbaCart.cpp:76–107,160–181`. Cart routing comparison.
-//! 5. CaitSith2, [US e-Reader save format](https://www.caitsith2.com/ereader/ereader%20save%20format.txt),
+//! 5. `CaitSith2`, [US e-Reader save format](https://www.caitsith2.com/ereader/ereader%20save%20format.txt),
 //!    lines 2–36. S-GBA-CART [TopEmu #1606](https://github.com/Tower-of-Power/topemu/pull/1606),
 //!    `crates/top-core/src/gba/cart/{mod.rs:11–30,49–58,backup.rs:24–33,59–69,flash.rs:26–51}`
 //!    at `a33662d8845356784360485c91c68f36d1bb01f7`.
@@ -534,9 +534,9 @@
 //!    local `gbatek.htm:5039–5259,5302–5327,5944–6058,6081–6135`.
 //!    Pinned HTML SHA-256 `d22096bb7a35d5ada5f345c9d8e38d011d6e39d7e9292b76d09509579865ac4d`.
 //! 7. [mGBA], `src/gba/cart/ereader.c:32–56,124–137,286–566,1539–1645`.
-//! 8. CaitSith2, [Nintendo eReader Dotcode encoder/decoder](https://github.com/lambda-larry/nedclib#nintendo-ereader-dotcode-encoderdecoder),
+//! 8. `CaitSith2`, [Nintendo eReader Dotcode encoder/decoder](https://github.com/lambda-larry/nedclib#nintendo-ereader-dotcode-encoderdecoder),
 //!    README sections Usage and E-Reader card info.
-//! 9. CaitSith2, [e-Reader card BIN information](https://www.caitsith2.com/ereader/ereader%20card%20info.txt),
+//! 9. `CaitSith2`, [e-Reader card BIN information](https://www.caitsith2.com/ereader/ereader%20card%20info.txt),
 //!    lines 3–39,59–78.
 //! 10. Microsoft, [BITMAPINFOHEADER](https://learn.microsoft.com/windows/win32/api/wingdi/ns-wingdi-bitmapinfoheader)
 //!     and [device-independent bitmap layout](https://learn.microsoft.com/windows/win32/gdi/device-independent-bitmaps).

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Atari 5200 SuperSystem board, controllers and power-on.
+//! Atari 5200 `SuperSystem` board, controllers and power-on.
 //!
 //! ## Used in
 //!
@@ -160,7 +160,7 @@
 //!    ```
 //!
 //! 8. **Analog stick.** CX52 has two non-centering potentiometers. X is
-//!    even POTn, lower toward left. Y is odd POTn, lower toward up. The
+//!    even `POTn`, lower toward left. Y is odd `POTn`, lower toward up. The
 //!    documented minimum usable sweep is 160 slow-mode counts. A practical
 //!    reference input maps full deflection to 1–227 and center to 114,
 //!    reserving the timeout endpoint. CONSOL bit 2 high feeds the pots.

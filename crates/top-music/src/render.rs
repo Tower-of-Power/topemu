@@ -109,6 +109,18 @@ pub enum Channel {
     Gb(GbChannel),
 }
 
+/// The board rig over one compiled event stream.
+type EventRig<'a> = BoardRig<
+    &'a EventLog,
+    &'a EventLog<SmsWrite>,
+    &'a EventLog<NgcdWrite>,
+    &'a EventLog<TiaWrite>,
+    &'a EventLog<NgpWrite>,
+    &'a EventLog<NeoGeoWrite>,
+    &'a EventLog<LynxWrite>,
+    &'a EventLog<GbWrite>,
+>;
+
 impl Renderer {
     /// Prepare a zero-based subsong using the song's render profile.
     ///
@@ -229,22 +241,7 @@ impl Renderer {
         Ok(frames)
     }
 
-    fn build_rig(
-        &self,
-        channel: Option<Channel>,
-    ) -> Result<
-        BoardRig<
-            &EventLog,
-            &EventLog<SmsWrite>,
-            &EventLog<NgcdWrite>,
-            &EventLog<TiaWrite>,
-            &EventLog<NgpWrite>,
-            &EventLog<NeoGeoWrite>,
-            &EventLog<LynxWrite>,
-            &EventLog<GbWrite>,
-        >,
-        Error,
-    > {
+    fn build_rig(&self, channel: Option<Channel>) -> Result<EventRig<'_>, Error> {
         Ok(match &self.events {
             Events::Md(events) => {
                 let mut rig =
