@@ -50,6 +50,10 @@ U-1550 through U-1559 were filed from the [S-SMP (SPC700)](../../crates/top-spc7
 
 U-1600..U-1694 are reserved for M-PCE (PC Engine / TurboGrafx-16 family, epic #854, 2026-12-21): HuC6280 CPU U-1600..U-1614, PSG U-1615..U-1624, video U-1625..U-1644, system U-1645..U-1659, CD U-1660..U-1679, LD-ROM² U-1680..U-1694. The ADR number and the `top-time` `DomainId` tag are not reserved here: each takes the next free value when the family ADR merges.
 
+U-1700..U-1759 are reserved for M-PCFX (NEC PC-FX, epic #856, 2026-12-21): V810 CPU U-1700..U-1711, board/system U-1712..U-1723, KING U-1724..U-1735, Rainbow/HuC6261 video U-1736..U-1745, SoundBox audio U-1746..U-1751, PC-FXGA U-1752..U-1759. The ADR number and the `top-time` `DomainId` tag are not reserved here: each takes the next free value when the family ADR merges.
+
+U-2600..U-2679 are reserved for M-GBA (Game Boy Advance, epic #458, 2026-12-21): CPU U-2600..2609, bus, DMA and timers U-2610..2624, PPU U-2625..2644, sound U-2645..2654, cartridge and e-Reader U-2655..2669, system, BIOS and SIO U-2670..2679.
+
 U-3000..U-3079 are reserved for M-SNES (epic #651, 2026-12-20): cartridge chips, MSU-1, BS-X/Sufami, XBAND, Super Game Boy (SGB), and tools. M-SNES uses this block because M-GB already reserved U-2000..U-2079. See [the numbering update in #677](https://github.com/Tower-of-Power/topemu/issues/677#issuecomment-7799333032).
 
 U-3035 through U-3044 were filed from the [SNES miscellaneous chips specification](../../crates/top-core/src/snes/chips/misc.rs) (S-SNES-MISC #915: S-DD1, SPC7110 + RTC-4513, OBC1, S-RTC) on 2026-12-20.
@@ -116,6 +120,8 @@ U-2447 was filed from the Darksoft and MiSTer content-format evaluation ([catalo
 U-2449 was filed from the oracle qualification ([`neogeo_oracle.rs`](../../crates/top-content/tests/neogeo_oracle.rs), issue #831) on 2026-12-17; it uses a free number of the protection range.
 
 U-2450 through U-2464 were filed from the Neo Geo MVS specification ([`mvs.rs`](../../crates/top-neogeo/src/mvs.rs), [`rtc.rs`](../../crates/top-neogeo/src/rtc.rs), [`card.rs`](../../crates/top-neogeo/src/card.rs), [`slots.rs`](../../crates/top-neogeo/src/slots.rs); issue #845) on 2026-12-17.
+
+U-2800..U-2879 are reserved for M-JAG (Atari Jaguar / Jaguar CD, epic #523, 2026-12-21): system U-2800..2809, bus U-2810..2819, GPU/DSP RISC core U-2820..2834, Object Processor and video U-2835..2841, blitter U-2842..2849, Jerry U-2850..2859, CD unit U-2860..2867, disc media U-2868..2871, controllers and cartridges U-2872..2879.
 
 | id | system | component | one-line question | impact |
 |---|---|---|---|---|

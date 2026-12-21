@@ -321,6 +321,13 @@ for tool in ca65 ld65 cc65; do
 done
 ```
 
+## PC Engine (ca65 + ld65)
+
+The [PC Engine fixtures](pce/README.md) reuse the
+[pinned cc65 installation](../docs/tools/CC65-LYNX.md) shared with Atari
+Lynx. The fixture directory documents the HuCard mailbox, the CD boot record
+skeleton, and the build and verification commands.
+
 ## SNES (ca65 + wla-spc700)
 
 SNES fixtures in `testroms/snes/` use two pinned assemblers:
