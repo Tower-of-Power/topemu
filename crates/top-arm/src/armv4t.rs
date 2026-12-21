@@ -391,3 +391,379 @@
 //! 10. `SingleStepTests`, *arm7tdmi*, `https://github.com/SingleStepTests/arm7tdmi` at
 //!     `e3097d88d428752736b949d94c094d5da50f0db6`, directory `v1` (binary `.json.bin` files,
 //!     generated from `NanoBoyAdvance`). SHA-256 of each file in `tests/vectors.sha256`.
+//!
+//! # Game Boy Advance (S-GBA-CPU, #464)
+//!
+//! The AGB runs a little-endian ARM7TDMI at 16,777,216 Hz, with ARM and Thumb on
+//! the same fetch/decode/execute pipeline and the same CPU bus. The ARM classes
+//! and 19 Thumb formats above apply, with the decode exceptions in GBA-6 below.
+//! The CPU register map above applies in full. R0–R7 and PC are shared, FIQ
+//! banks R8–R14, IRQ/SVC/ABT/UND bank R13–R14, and USR/SYS share all their
+//! registers. Each of the five exception modes owns an SPSR. In USR/SYS, MRS
+//! of SPSR reads CPSR and MSR to SPSR has no effect in the pinned model. Reset starts in ARM at
+//! vector 0 with SVC selected and I/F set. The GBA board owns IE, IF, IME,
+//! WAITCNT, HALT/STOP, Game Pak prefetch, DMA, BIOS protection and open bus
+//! (#465 and #474). A retail GBA supplies IRQ and leaves FIQ inactive. ABT
+//! and FIQ banks remain software-accessible. An unmapped GBA memory read has
+//! a board-defined open-bus result, so it does not enter ABT. \[G1]\[G2]\[G3]
+//! (official for the architectural map and reset; single-source GBATEK for
+//! the retail FIQ connection; consensus for the GBA register and bus model).
+//! Begin the cycle trace at reset release with the N/S refill at 0/4 in
+//! the NanoBoyAdvance model. Mesen2 charges two initial I clocks first
+//! \[G2\]. U-2606 tracks the offset between silicon reset release, board
+//! clock zero and the first BIOS fetch.
+//!
+//! ## Numbered GBA behaviours
+//!
+//! **GBA-1. Fetch history, pipeline, and PC.** \[G1]\[G2]\[G3]\[G8] (consensus for
+//! the scheduled transfers; official for architectural PC and nominal counts).
+//! For a live instruction at A, its leading bus operation fetches A+8 (ARM
+//! word) or A+4 (Thumb halfword), using the N/S class left by the preceding
+//! instruction. Execute the previously latched opcode. A taken PC change
+//! discards the queued opcodes, including the leading fetch, which still
+//! occurs and can affect timing and bus latches. Fetch the destination as N
+//! and its successor as S, using the destination state's width. The next
+//! leading fetch after refill is S. Clearing the pipeline neither rewinds nor
+//! replaces a completed bus access.
+//!
+//! The architectural PC reads as A+8/A+4; ARM register-specified shifts read
+//! the shift amount before the extra cycle (PC=A+8 for Rs), but use A+12 for
+//! PC as Rn or Rm. ARM stores of PC use A+12. Thumb literal loads and
+//! PC-relative address generation use (A+4) rounded down to a word boundary.
+//! BX selects T from target bit 0 and keeps bit 1 in an ARM target in the
+//! NanoBoyAdvance model. Instruction memory uses width-aligned fetches even
+//! when the internal PC has low bits. Ordinary Thumb branches and POP with
+//! explicit PC clear bit 0; empty-list Thumb loads have a separate rule.
+//! The two Thumb BL halves retire independently and can have IRQ entry
+//! between them. Privileged MSR writing T changes the decode state without
+//! refilling under the pinned model. \[G1]\[G2] (single-source for raw PC and
+//! MSR-to-T details; U-2603).
+//!
+//! **GBA-2. Ordered cycles.** \[G1]\[G2]\[G3]\[G8] (consensus for normal access
+//! order; single-source for the empty Thumb load schedule). F is the leading
+//! fetch with inherited N/S. N/S in the middle column are data accesses
+//! except for the explicitly labelled refill. I is a nominal internal core
+//! clock with no read or write. The right column is the class for the *next*
+//! leading fetch. This ordering supplements the incremental counts above,
+//! which can attribute a trailing fetch cost to the instruction that caused
+//! it. In particular the 2N store count does not mean the leading fetch of
+//! every store is N.
+//!
+//! ```text
+//! Class (ARM and Thumb unless specified)          In order after F               Next F
+//! ALU, immediate shift, PSR, address, SP adjust  none                           S
+//! Failed condition (ARM incl. NV, Thumb branch)  none                           S
+//! Register shift (ARM DP or Thumb ALU)            I                              N
+//! Multiply / accumulate                         I repeated (GBA-3)            N
+//! Single load                                    N read, I                      N
+//! Single store                                   N write                        N
+//! LDM / POP, n transfers                         N read, (n-1) S reads, I      N
+//! STM / PUSH, n transfers                        N write, (n-1) S writes        N
+//! SWP / SWPB                                     N read, N write, I             N
+//! B / BL / BX, or SWI / ARM UND / IRQ             N fetch, S fetch (refill)      S
+//! Thumb BL first half                            none                           S
+//! Other PC writes that branch                    normal body then N,S refill   S
+//! Thumb empty POP / LDMIA                        N word read, N,S refill        S
+//! ```
+//!
+//! Every fetch is read-only and carries its address, fetch role and width.
+//! LD/ST supply effective address (including low bits), byte/halfword/word
+//! width, direction, privilege, and store payload when applicable. Block
+//! beats are words and go in ascending address order. ARM T-form single
+//! transfers use unprivileged data access even in privileged modes; fetch
+//! privilege stays tied to the CPU mode \[G8] (official). I has no memory or
+//! lane side effect and presents the next address for trace purposes
+//! (U-2605). A branch target starts a new stream. The board may split one
+//! CPU request into physical beats, stretch it, apply an N penalty, or
+//! satisfy a Game Pak fetch from its prefetch buffer. GBATEK describes the
+//! N fetch cost after internal cycles with prefetch disabled; the core
+//! preserves the class and the board implements WAITCNT and prefetch policy.
+//!
+//! **GBA-3. Multiply.** \[G1]\[G2]\[G4]\[G5]\[G8] (consensus for the GBA timing
+//! operand, official for ARM iteration counts and N/Z/V, hardware-tested
+//! model for C). ARM uses Rs, Thumb uses the *old destination*, with the
+//! source as multiplicand. Use the first matching iteration count m from
+//! the shared table (all-zero or all-one upper bits, and only all-zero for
+//! unsigned long). After F, short MUL takes m I clocks, MLA and long
+//! non-accumulate m+1, and long accumulate m+2. N/Z describe the entire
+//! 32- or 64-bit result. V is preserved. ARM with S clear preserves all
+//! flags. Thumb MUL and ARM with S set replace C with the output of the
+//! multiplier's last carry-path shift. Compute it from the *original*
+//! operands and accumulator, including short/long and signed/unsigned
+//! selection, using the carry-save datapath described in \[G4]. It is not
+//! the carry-out of adding the product to the accumulator. Equivalences
+//! useful for gates: after four iterations in a short multiply, C is one
+//! exactly when Rs[31:30] is binary 10; after early termination, C is the
+//! top bit of the final low-word carry contribution (accumulator low word
+//! participates). In the full-length long case it is bit 63 of the
+//! normalized partial carry, affected by signedness and the accumulator
+//! high word. For example, ARM MULS with Rm=1 and Rs=0x80000000 produces
+//! 0x80000000, N=1, Z=0, C=1, and four I clocks, with V preserved. Treat
+//! the public vectors above as NanoBoyAdvance-derived and add hardware
+//! research or separately sourced expectations for carry coverage.
+//!
+//! **GBA-4. Misalignment and SWP.** \[G1]\[G2]\[G3]\[G7]\[G8] (consensus for
+//! the values and aligned storage; single-source GBA model for the odd
+//! LDRSH request width and unresolved pin-level cases). Round the physical
+//! word address down and rotate a single word load or word SWP right by
+//! 8*(address & 3). LDRH at an odd address rotates the zero-extended
+//! aligned halfword right by 8 in 32 bits (0x1234 becomes 0x34000012).
+//! Odd LDRSH makes an **8-bit read at the odd address** and sign-extends
+//! that byte (0x80 becomes 0xFFFFFF80). Even LDRSH reads and sign-extends
+//! a halfword. LDM/POP use aligned word data without rotation. STR/STRH
+//! and the write of SWP use aligned physical lanes and unrotated payload.
+//! Narrow writes are right-justified at the request seam; the ARM bus lane
+//! helpers replicate them on the 32-bit bus. An individual GBA region may
+//! impose further byte-lane rules under #465.
+//!
+//! SWP's data read and write are one atomic pair for the arbiter. The
+//! hardware signal is documented over the pair [G8 §6.7]; NanoBoyAdvance
+//! tags only the write to prevent DMA starting after the read, permitting
+//! DMA before the first beat \[G1]. Represent the first beat as a lock
+//! acquisition and the second as its release, including across a save or
+//! debugger cut. The I clock after the pair is outside the lock. U-2602
+//! tracks pin-level timing and the exact boundary on GBA silicon.
+//!
+//! **GBA-5. Register lists and bank effects.** \[G1]\[G2]\[G3]\[G6] (consensus
+//! on normal results and one PC transfer for empty lists; single-source
+//! for the empty Thumb timing and divergence defaults). IA starts at B,
+//! IB at B+4, DA at B-4*n+4, DB at B-4*n. The old base B is used for
+//! addressing, the span is 4*n, and enabled write-back is B +/- span.
+//! With an empty list n=16 for addressing and write-back but the only bus
+//! beat transfers PC. Thumb LDMIA/STMIA/POP add 0x40; empty PUSH subtracts
+//! 0x40 and stores there. A Thumb PC store through an empty list writes
+//! A+6. ARM LDM with write-back updates the base after the first beat and
+//! before writing that beat's destination, so a loaded base wins. Thumb
+//! LDMIA skips normal write-back if the base is listed, while ordinary
+//! POP updates SP after its load I clock (before I if PC is loaded).
+//! STM writes old base when it is first, then writes back before subsequent
+//! beats, so a listed base later supplies the new value. PUSH sets SP to the
+//! final base before its writes. An empty Thumb POP/LDMIA uses the raw
+//! loaded PC for the refill, has no load I cycle, and writes back after
+//! refill under NanoBoyAdvance. An ordinary explicit PC POP keeps its I
+//! and clears bit 0. Mesen2 retains the load I clock and aligns the fetched
+//! PC for the empty cases. U-2604 tracks timing and raw PC visibility.
+//!
+//! For STM with S, and LDM with S without PC, the privileged bank supplies
+//! the starting address and the user bank supplies transfer registers and
+//! receives enabled write-back under the pinned model. Thus a banked base
+//! stored as the first register can be the old *user* register, distinct
+//! from the address base. If LDM with S loads PC, use the active bank for
+//! the transfer and restore CPSR from SPSR before fetching the target,
+//! including its width. After privileged LDM of the user bank without PC,
+//! NanoBoyAdvance models two clocks in which reads of R8–R14 OR the user
+//! and current values and writes reach both banks. Mesen2 models a similar
+//! conflict with a bus-cycle countdown. Use NanoBoyAdvance elapsed timing
+//! pending U-2601. Architectural USR/SYS and ordinary banked accesses
+//! follow the shared map.
+//!
+//! **GBA-6. Exceptions, PSR and reserved decode.** \[G1]\[G2]\[G3]\[G6]\[G8]
+//! (official for architectural exception semantics; NanoBoyAdvance defaults
+//! for disputed encodings and sampling). Keep separate the peripheral
+//! source, the controller line and the CPU I-mask latch. In the pinned
+//! scheduler an IRQ source or IE/IF/IME write schedules register commit
+//! after one clock, then the CPU line transition after two more clocks from
+//! commit if IME && (IE & IF != 0) changes. The HALT wake availability
+//! path uses IE & IF with a one-clock delay from commit and ignores IME.
+//! #465 owns those events, including source-specific timing. At instruction
+//! start, decide IRQ using the line and saved I from the preceding
+//! instruction start (before its fetch). Capture live I for the next
+//! boundary. Refill instead refreshes the I latch from the resulting CPSR,
+//! including after an exception return. Thus an MSR enabling IRQ with an
+//! already asserted line can allow one more instruction, while a refill
+//! establishes the new mask before the target instruction. No mid-instruction
+//! vectoring during a wait, multiply or block transfer. At an eligible
+//! boundary, the discarded fetch uses inherited N/S and old state width,
+//! then IRQ entry saves live CPSR, banks LR to next-to-execute+4, selects
+//! IRQ/ARM, masks I, and fetches word N at 0x18 and word S at 0x1C. There is
+//! no separate acknowledge cycle or automatic IF clear. SUBS PC,LR,#4
+//! restores CPSR and refills the return pipeline. Mesen2 separately tracks
+//! line history at transfer and DMA edges, whereas ares moves the sampled
+//! mask along its pipeline. Neither model warrants collapsing the CPU
+//! mask latch and controller propagation into a single delay. SWI and trapping UND save
+//! the next sequential instruction address, mask I, enter ARM SVC/UND at
+//! 0x08/0x04, respectively, and can return with MOVS PC,LR. Priority and
+//! abort return offsets for the shared CPU are in note 13. U-2600 covers
+//! exact line-edge races with wait, DMA, and CPSR writes.
+//!
+//! Condition failure precedes ARM decode, including cond=0xF. With no
+//! coprocessor the ARM coprocessor classes, and the defined ARM undefined
+//! space such as register-offset single-transfer class with bit 4 set,
+//! trap to UND. Thumb 0xDE00–0xDEFF branches as AL and 0xDF00–0xDFFF
+//! is SWI. In other reserved Thumb classes the NanoBoyAdvance fallback
+//! consumes the leading fetch and shifts the pipeline, without a trap,
+//! further cycles, or PC increment. Keep this explicit as a provisional
+//! reference behaviour: the ARM data sheet describes a Thumb UND trap
+//! and Mesen2 has a distinct invalid-op path. Likewise the ARMv5 doubleword
+//! encodings in the signed-store slots are I-only in NanoBoyAdvance
+//! (two I for the byte-signed slot, one for the halfword-signed slot,
+//! with addressed base write-back between/post I); these touch no data
+//! memory. The coarse decoder also recognizes aliases for BX, multiply,
+//! SWP and PSR transfers that the current core sends to UND. Use the
+//! pinned decode behaviour on those aliases and track silicon coverage
+//! under U-2603. Invalid CPSR modes in that reference select a distinct
+//! bank, clear R8–R14 and invalid SPSR on entry, and suppress subsequent
+//! banked writes. Mode bit 4 is forced on control-field writes. This
+//! replaces shared note 18's old-bank policy for the GBA profile only.
+//!
+//! **GBA-7. Unified bus and DMA.** \[G1]\[G2]\[G3] (consensus on arbitration
+//! between accesses and overlap of internal clocks). A DMA request can win
+//! between CPU cycles of one instruction, including adjacent LDM/STM beats
+//! or the two fetches of a refill. A started beat completes under the
+//! board's wait and arbitration rules; the CPU's next bus operation waits
+//! for grant. CPU I clocks can advance during DMA occupancy. Their overlap
+//! consumes one timeline interval and does not issue another memory beat.
+//! Keep CPU-requested N/S distinct from the board's effective burst and
+//! wait decision after ownership changes, Game Pak boundaries or prefetch
+//! activity. Keep the CPU fetch context and DMA owner distinct for open
+//! bus, debugging and trace attribution. #465 owns board rules and
+//! arbitration edges, including how DMA changes effective burst timing.
+//!
+//! ## Implementation work order for #482
+//!
+//! 1. **`cpu.rs`: expose resumable execution.** Replace the synchronous GBA
+//!    path through `Cpu::step`, `advance`, `refill`, `read`, `write` and
+//!    `internal` with a bounded cycle state machine on the C-BUS0
+//!    `top_bus::Master` contract (`now`, `run` with `Limit` and sampled
+//!    inputs). Separate start, grant, finish and retire. A resumed wait
+//!    must reuse the master/sequence identity and never repeat a bus
+//!    effect or instruction retire event. Persist nominal I work, pending
+//!    transaction and completion phase, opcode, execute/fetch addresses,
+//!    both queued opcodes, next fetch class, decoded instruction
+//!    continuation, partial destination and write-back, IRQ latch, bank
+//!    conflict expiry and pending refill/exception. Validate each cut at
+//!    post, grant, finish, I, within a block list and between refill
+//!    fetches. Keep the existing Harmony/LPC2103 instruction entry usable
+//!    and its behaviour selectable independently. Version new positional
+//!    state identities and test resumed vs uninterrupted traces and state.
+//!
+//! 2. **`bus.rs` and C-BUS0 (#480).** Drive `top_bus::arm::arm_cycle_req`
+//!    with absolute request edge, stable sequence/master, N/S and
+//!    privilege via `ArmMeta`, and `CycleKind::Fetch/Read/Write`. Sizes
+//!    `Byte/Half/Word` map to `top_bus::Size::Byte/Word/Long`, respectively.
+//!    Pass the raw computed data address and low-width write payload.
+//!    Align and select read lanes once at the board boundary using the
+//!    ARM helpers, then rotate/sign-extend in the core. Map the SWP pair
+//!    to `RmwRead/RmwWrite` and preserve lock ownership through suspension.
+//!    Use `ArmInternalWork` / `Bus::charge` for one I clock at a time,
+//!    with next address and privilege available for tracing. Use
+//!    `Access::{Done,Granted,Posted}` and `Finish::{Done,Pending}` with
+//!    `Bus::until` and both `Limit` bounds. No fake memory request for I or
+//!    IRQ. Expose side-effect-free CPU/pipeline snapshots and logical CPU
+//!    bus observations. Board DMA traffic has a separate master ID.
+//!
+//! 3. **`cpu.rs`: fix fetch and IRQ ordering.** `step` currently checks
+//!    live I and `enter` always wastes an S fetch. Save I at the start,
+//!    use the preceding sample for the decision, and reset it at completed
+//!    refill (GBA-6). Move the leading fetch before instruction-specific
+//!    I/data cycles for both ISAs, preserve inherited N/S, and update it
+//!    when the body or a refill ends. Preserve execute PC for debug/BIOS
+//!    context separately from predicted next fetch PC. Normal execution
+//!    clears bit 0 in the PC before fetch/operand use as in \[G1]; keep
+//!    the different raw target handling at refill. Emit IRQ/SWI/UND
+//!    entry and all branch/return refills as schedulable phases. Share
+//!    bank architecture; add GBA invalid-mode state and user-bank
+//!    conflict handling to `switch_mode`, register access and SPSR reads.
+//!
+//! 4. **`arm.rs`: migrate handlers and decode.** `arm_dp` currently
+//!    charges the register-shift I before `advance`; issue F first and
+//!    read Rs with the earlier PC, then Rn/Rm with the later PC. Defer
+//!    write-back and destination commits to their transfer/idle phases.
+//!    For `arm_single`/`arm_half`, commit enabled load write-back after
+//!    the data beat before I (including base/destination alias), then
+//!    commit the loaded value after I, and use user privilege for T forms.
+//!    Replace odd LDRSH's read-half-and-select with a byte request.
+//!    `arm_swp` holds its loaded value through the locked write and I.
+//!    Convert `block_transfer` to an ascending, resumable per-register
+//!    cursor. Move ARM load write-back from before the first transfer to
+//!    after it and before its destination commit. Cover PC/list/base
+//!    and S-bit ordering in GBA-5, including restoring CPSR before
+//!    return refill and starting the user-bank overlap window after I.
+//!    Keep table-generated dispatch and add GBA decode choices for the
+//!    disputed aliases and I-only slots in GBA-6. Preserve condition
+//!    filtering, ordinary status transfers, signed branch offsets and
+//!    exception LR/vector rules. Exercise unusual PC operands separately
+//!    from the normal instruction cases (U-2603).
+//!
+//! 5. **`thumb.rs` and `alu.rs`: apply GBA-specific operand and cycle
+//!    rules.** Move register-shift I after F, use GBA-4 byte requests for
+//!    odd signed halfword loads, and give Thumb block/PUSH/POP the
+//!    separate write-back and empty-list phases of GBA-5. Keep the
+//!    halfword BL phases interruptible at their instruction boundary.
+//!    Keep 0xDE conditional-AL and 0xDF SWI, apply the reserved fallback
+//!    explicitly, and refill BX at the selected state's width. Have
+//!    `thumb_alu` time MUL from old Rd instead of Rm. Keep
+//!    `alu::multiply_cycles`' signed/unsigned cutoffs, add carry behaviour
+//!    from GBA-3, and replace forced C=0 in `thumb_alu`, `arm_mul`
+//!    and `arm_mul_long` for GBA. Take operand/accumulator snapshots before
+//!    starting the multiply's I work and commit flags/result once.
+//!
+//! 6. **Synthetic acceptance.** With no wait, an ARM STR following a
+//!    simple ALU starts with S fetch then N write and leaves N for the
+//!    following ALU fetch. A Thumb odd LDRSH must trace a byte at the odd
+//!    address. A Thumb MUL with old Rd=1 and Rm=0x80000000 takes one I,
+//!    while swapping initial values takes four. A three-beat block can
+//!    be cut after beat one and DMA interposed before beat two. Assert
+//!    that each write commits once, only DMA owns its writes, CPU I work
+//!    can overlap DMA, and lock excludes DMA between SWP data beats.
+//!    For IRQ, exercise entry from both widths, an N inherited from a
+//!    load, line changes during wait/DMA, MSR masking/unmasking and
+//!    refill after SUBS return. Verify architectural state, bus trace
+//!    (nominal and board-resolved), continuation and observation parity.
+//!    #482 owns the existing ARM7TDMI vectors, jsmolka ARM/Thumb and
+//!    hashed ARMWrestler/FuzzARM gates, plus the throughput bench.
+//!
+//! ## ARMv3 section boundary
+//!
+//! ARM60 (3DO) and ST018 (SNES) use the sibling `armv3` variant. Their
+//! instruction decode, PSR/26-bit modes, exception, endian and bus
+//! integrations belong to the respective family specs and plans.
+//!
+//! ## GBA known unknowns
+//!
+//! - U-2600 — IRQ assertion, deassertion and mask-latch ordering on wait/DMA edges.
+//! - U-2601 — user-bank LDM conflict with banked write-back and SPSR access.
+//! - U-2602 — SWP/SWPB lock pin timing relative to DMA grant.
+//! - U-2603 — reserved decode, invalid modes, and unpredictable PC/PSR operands.
+//! - U-2604 — empty Thumb POP/LDMIA refill timing and low PC bits.
+//! - U-2605 — internal and unaligned logical address pins on AGB.
+//! - U-2606 — reset release to first BIOS fetch.
+//!
+//! ## GBA references
+//!
+//! - G1. NanoBoyAdvance `55b5cf0ae3d929582ac5bfd486558173502b8354`
+//!   (tie-breaker), prefix `src/nba/src/`: `arm/arm7tdmi.hh:36–134,147–185,188–244`
+//!   (dispatch, bank, exception and refill), `arm/handlers/handler32.inl:23–66,180–455,471–694`,
+//!   `arm/handlers/handler16.inl:110–192,209–252,255–614`,
+//!   `arm/handlers/arithmetic.inl:23–132`, `arm/handlers/memory.inl:4–70`,
+//!   `arm/tablegen/gen_arm.hh:30–114`, `arm/tablegen/gen_thumb.hh:125–149`,
+//!   `bus/bus.cc:87–108,184–205,300–311`, `bus/timing.cc:9–31,33–112,134–160`,
+//!   and `hw/irq/irq.cc:62–159`.
+//! - G2. Mesen2 `b9fa69ddc6d0a331fb103fdb5eef6904305703c2`
+//!   (differential oracle), prefix `Core/GBA/`: `GbaCpu.cpp:100–209,323–332`,
+//!   `GbaCpu.Arm.cpp:16–32,193–276,417–518`, `GbaCpu.Thumb.cpp:109–144,176–211,285–397,502–521`,
+//!   `GbaCpuMultiply.h:87–149,186–292`, `GbaMemoryManager.cpp:68–149,667–711`.
+//! - G3. GBATEK, local `gbatek.htm`, SHA-256
+//!   `d22096bb7a35d5ada5f345c9d8e38d011d6e39d7e9292b76d09509579865ac4d`,
+//!   lines 3389–3518 (IRQ and BIOS dispatch), 3529–3668 (WAITCNT and prefetch),
+//!   [GBA reference](https://problemkaputt.de/gbatek.htm).
+//! - G4. zayd and calc84maniac, [ARM7TDMI multiply carry hardware research](https://bmchtech.github.io/post/multiply/),
+//!   2024-10-22, article sections on the Booth carry-save array, early
+//!   termination, and the final barrel-shifter carry (web lines 213–386,
+//!   390–528). G1 and G2 draw on this same research for carry.
+//! - G5. mGBA `c63a312f61a6e48ba3d10b63aa6e9344f0f7801c`,
+//!   `src/arm/isa-thumb.c:235,293–375`, `src/arm/isa-arm.c:323–346,521–551`.
+//!   SkyEmu `c40cef7797143a37ae57dc771cd32899e02191f9`,
+//!   `src/arm7.h:1127–1158` agrees on short ARM timing and preserves C.
+//!   The GBA carry default follows G1/G2 and the common hardware research.
+//! - G6. ares `99a40a48677075c4b6b120ef69c656fe48fbed98`,
+//!   `ares/component/processor/arm7tdmi/instruction.cpp:7–32` and
+//!   `ares/component/processor/arm7tdmi/instructions-thumb.cpp:131–151,203–225`.
+//! - G7. jsmolka `a7113b67e63f83a9b321696ddd7042ccfad6c881`,
+//!   `arm/single_transfer.asm:67–95` (alignment expectations). mGBA suite
+//!   `e6942030d25ffe3ba76c72b73a86da073ec857cc`, `src/timing.c:349–419`
+//!   (test expectations for block load timing and region crossings).
+//!   Test source was inspected without a hardware run.
+//! - G8. ARM, [ARM7TDMI Data Sheet, DDI 0029E](https://blogs.igalia.com/aboya/files/2025/08/ARM7TDMI-Manual-1995.pdf),
+//!   (Igalia blog mirror), §§3.8, 4.7–4.12, chapter 5, §§6.2–6.9, 7.6 and chapter 10
+//!   (first-hand check for architecture, nominal timing and bus signalling).
