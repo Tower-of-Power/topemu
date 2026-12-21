@@ -298,7 +298,16 @@ fn run_case(case: &Case) -> Result<(), String> {
         cycles: 0,
     };
     cpu.step(&mut rig, Lines::default());
-    let got = dump(&cpu);
+    check_case(case, &dump(&cpu), &rig.log, &case.tx, true)
+}
+
+fn check_case(
+    case: &Case,
+    got: &VState,
+    log: &[Tx],
+    expected: &[Tx],
+    legacy: bool,
+) -> Result<(), String> {
     let mut why = String::new();
     let exp = &case.fin;
     for i in 0..16 {
@@ -306,7 +315,7 @@ fn run_case(case: &Case) -> Result<(), String> {
             let _ = write!(why, " r{i}:{:08x}!={:08x}", got.r[i], exp.r[i]);
         }
     }
-    let c_mask = if is_multiply(case.initial.pipe[0], case.initial.cpsr & 0x20 != 0) {
+    let c_mask = if legacy && is_multiply(case.initial.pipe[0], case.initial.cpsr & 0x20 != 0) {
         !FLAG_C
     } else {
         u32::MAX
@@ -335,32 +344,19 @@ fn run_case(case: &Case) -> Result<(), String> {
     if got.fiq != exp.fiq {
         let _ = write!(why, " fiq:{:08x?}!={:08x?}", got.fiq, exp.fiq);
     }
-    if rig.log
-        != case
-            .tx
+    if log != expected {
+        let first = log
             .iter()
-            .map(|t| Tx {
-                kind: t.kind,
-                size: t.size,
-                addr: t.addr,
-                data: t.data,
-                access: t.access,
-            })
-            .collect::<Vec<_>>()
-    {
-        let first = rig
-            .log
-            .iter()
-            .zip(&case.tx)
+            .zip(expected)
             .position(|(a, b)| a != b)
-            .unwrap_or(rig.log.len().min(case.tx.len()));
+            .unwrap_or(log.len().min(expected.len()));
         let _ = write!(
             why,
             "\n   tx differ at {first}: got {:x?} exp {:x?} (lens {} {})",
-            rig.log.get(first),
-            case.tx.get(first),
-            rig.log.len(),
-            case.tx.len()
+            log.get(first),
+            expected.get(first),
+            log.len(),
+            expected.len()
         );
     }
     if why.is_empty() { Ok(()) } else { Err(why) }
@@ -432,4 +428,188 @@ fn single_step_vectors() {
     }
     assert!(failed_files.is_empty(), "failing files: {failed_files:?}");
     let _ = (Mode::User, Size::Byte);
+}
+
+mod gba {
+    use super::{Case, Cpu, PathBuf, Tx, check_case, dump, load, parse};
+    use std::process::Command;
+
+    use top_arm::gba::{GbaConfig, GbaCpu, GbaInputs};
+    use top_bus::arm::ArmCycleKind;
+    use top_bus::{
+        Access, Bus, Cycle, CycleKind, CycleReq, CycleStatus, Finish, Limit, Master, SampleAt,
+    };
+    use top_time::DomainId;
+
+    struct VectorBus<'a> {
+        case: &'a Case,
+        reads: std::vec::IntoIter<Tx>,
+        log: Vec<Tx>,
+        retired: bool,
+    }
+
+    impl Bus for VectorBus<'_> {
+        fn cycle(&mut self, req: &CycleReq) -> Access {
+            let fetch = req.kind == CycleKind::Fetch;
+            let write = req.kind.is_write();
+            let kind = if fetch {
+                0
+            } else if write {
+                2
+            } else {
+                1
+            };
+            let size = req.size as u32;
+            let data = match kind {
+                0 if req.addr == self.case.base => self.case.opcode,
+                0 => req.addr,
+                2 => req.data,
+                _ => self.reads.next().map_or(0, |tx| tx.data),
+            };
+            let data = data & (u32::MAX >> (32 - size * 8));
+            let sequential = req.arm_meta().unwrap().cycle == ArmCycleKind::Sequential;
+            self.log.push(Tx {
+                kind,
+                size,
+                addr: req.addr,
+                data,
+                access: u32::from(sequential)
+                    | (u32::from(fetch) << 1)
+                    | (u32::from(req.kind == CycleKind::RmwWrite) << 3),
+            });
+            let edge = req.request.edge;
+            Access::Done(Cycle {
+                grant: edge,
+                sample: SampleAt::None,
+                effect: edge,
+                end: edge + 1,
+                data,
+                status: CycleStatus::Ok,
+            })
+        }
+
+        fn finish(&mut self, _: u8, _: u32) -> Finish {
+            unreachable!("inline vector bus")
+        }
+        fn abandon(&mut self, _: u8, at: u64) -> u64 {
+            at
+        }
+        fn dismiss(&mut self, _: u8, _: u64) {}
+        fn granted(&self, _: u8, _: u32) -> bool {
+            false
+        }
+        fn until(&self) -> u64 {
+            if self.retired { 0 } else { 32 }
+        }
+        fn charge(&mut self, clocks: u16) -> u32 {
+            u32::from(clocks)
+        }
+        fn instruction_retired(&mut self, _: u64) {
+            self.retired = true;
+        }
+    }
+
+    fn expected_transactions(case: &Case) -> Vec<Tx> {
+        let thumb = case.initial.cpsr & 0x20 != 0;
+        let op = case.initial.pipe[0];
+        let ldrsh = if thumb {
+            op & 0xfe00 == 0x5e00
+        } else {
+            op & 0x0e10_00f0 == 0x0010_00f0
+        };
+        case.tx
+            .iter()
+            .map(|&tx| {
+                // GBA-4 reports the requested byte where the old vector adapter
+                // represented an aligned halfword result with a logical odd address.
+                if ldrsh && tx.kind == 1 && tx.addr & 1 != 0 && tx.size == 2 {
+                    Tx {
+                        size: 1,
+                        data: (tx.data >> 8) & 0xff,
+                        ..tx
+                    }
+                } else {
+                    tx
+                }
+            })
+            .collect()
+    }
+
+    fn run_case(case: &Case) -> Result<(), String> {
+        let mut regs = load(&case.initial).state;
+        if top_arm::Mode::from_bits(regs.cpsr).is_none() {
+            regs.slot = 6;
+        }
+        let config = GbaConfig {
+            master: 0,
+            domain: DomainId::Gb,
+        };
+        let mut cpu = GbaCpu::from_prefetched(config, 0, regs, case.initial.access & 1 != 0);
+        let expected = expected_transactions(case);
+        let mut bus = VectorBus {
+            case,
+            reads: expected
+                .iter()
+                .copied()
+                .filter(|tx| tx.kind == 1)
+                .collect::<Vec<_>>()
+                .into_iter(),
+            log: Vec::new(),
+            retired: false,
+        };
+        cpu.run(
+            &mut bus,
+            &GbaInputs::default(),
+            Limit {
+                until: 32,
+                steps: 64,
+            },
+        );
+        if !bus.retired {
+            return Err("instruction did not retire within 32 clocks".into());
+        }
+        let actual = dump(&Cpu {
+            state: cpu.snapshot().architecture,
+        });
+        check_case(case, &actual, &bus.log, &expected, false)
+    }
+
+    #[test]
+    fn gba_single_step_vectors() {
+        let Some(dir) = std::env::var_os("TOP_ARM_VECTORS").map(PathBuf::from) else {
+            eprintln!("skipping GBA vectors: TOP_ARM_VECTORS is unset");
+            return;
+        };
+        let only = std::env::var("TOP_ARM_VECTOR_ONLY").ok();
+        let limit = match std::env::var("TOP_ARM_VECTOR_LIMIT")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+        {
+            Some(0) => usize::MAX,
+            Some(n) => n,
+            None => 2000,
+        };
+        let mut count = 0;
+        for line in include_str!("vectors.sha256").lines() {
+            let (hash, name) = line.split_once("  ").unwrap();
+            let path = dir.join(name);
+            if !path.is_file() || only.as_ref().is_some_and(|o| !name.contains(o)) {
+                continue;
+            }
+            let digest = Command::new("sha256sum").arg(&path).output().unwrap();
+            assert!(digest.status.success(), "could not hash {name}");
+            let digest = String::from_utf8(digest.stdout).unwrap();
+            assert_eq!(digest.split_whitespace().next(), Some(hash), "{name}");
+            let cases = parse(&std::fs::read(path).unwrap(), limit).unwrap();
+            for (index, case) in cases.iter().enumerate() {
+                if let Err(why) = run_case(case) {
+                    panic!("{name} [{index}] {:08x}: {why}", case.initial.pipe[0]);
+                }
+            }
+            count += cases.len();
+        }
+        if count == 0 {
+            eprintln!("skipping GBA vectors: no matching pinned files");
+        }
+    }
 }

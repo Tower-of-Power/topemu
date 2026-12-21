@@ -221,6 +221,45 @@ impl ResidentDisc {
         &self.manifest
     }
 
+    /// Compute the PC Engine CD catalogue SHA-1 over normalized program data.
+    ///
+    /// The input begins with `TOP-PCECD-PROGRAM-v1\0` (including the NUL)
+    /// and the one-byte track count. In disc order, append each track's
+    /// one-byte number, one-byte kind (0 audio, 1 data), and little-endian
+    /// u32 program sector count, followed by its sectors starting at INDEX 01.
+    /// Each Mode 1 sector contributes 2,048 user bytes and each audio sector
+    /// contributes 2,352 bytes of interleaved little-endian stereo PCM.
+    /// Gaps, subcode, raw data framing and container metadata are excluded.
+    /// This is a catalogue key. The canonical fingerprint covers the complete
+    /// admitted timeline for deterministic media identity.
+    ///
+    /// # Errors
+    /// Reports an invalid track count or a host failure reading admitted media.
+    pub fn pce_cd_sha1(&self) -> Result<[u8; 20], DiscError> {
+        use sha1::{Digest, Sha1};
+
+        let mut hash = Sha1::new();
+        hash.update(b"TOP-PCECD-PROGRAM-v1\0");
+        let tracks = &self.manifest.tracks;
+        hash.update([u8::try_from(tracks.len()).map_err(|_| overflow("track count"))?]);
+        let mut frame = top_core::Frame::default();
+        for track in tracks {
+            hash.update([track.number, u8::from(track.data)]);
+            hash.update(track.program.to_le_bytes());
+            for at in track.index_one..track.index_one + track.program {
+                self.toc
+                    .read_normalized(at, &mut frame)
+                    .map_err(|error| super::family::read_error(&error))?;
+                if track.data {
+                    hash.update(&frame.raw[16..2064]);
+                } else {
+                    hash.update(frame.raw);
+                }
+            }
+        }
+        Ok(hash.finalize().into())
+    }
+
     /// Versioned SHA-256 of the NGCD sector-evidence view, when available.
     #[must_use]
     pub fn ngcd_evidence_digest(&self) -> Option<[u8; 32]> {
@@ -1004,16 +1043,17 @@ impl PcmSink for DecodedSectors<'_> {
     }
 }
 
+fn plan_member(file: &Prepared) -> PlannedFile {
+    PlannedFile {
+        token: file.token.clone(),
+        line: file.line,
+        frames: file.frames,
+        tracks: file.tracks.clone(),
+    }
+}
+
 fn assemble(cue: &Path, prepared: &[Prepared]) -> Result<BuiltDisc, DiscError> {
-    let files = prepared
-        .iter()
-        .map(|file| PlannedFile {
-            token: file.token.clone(),
-            line: file.line,
-            frames: file.frames,
-            tracks: file.tracks.clone(),
-        })
-        .collect::<Vec<_>>();
+    let files = prepared.iter().map(plan_member).collect::<Vec<_>>();
     timeline::assemble(cue, &files)
 }
 
