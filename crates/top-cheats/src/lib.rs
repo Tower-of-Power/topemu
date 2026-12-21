@@ -245,6 +245,8 @@
 
 extern crate alloc;
 
+pub mod gba;
+
 use alloc::vec::Vec;
 use core::fmt;
 

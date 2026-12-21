@@ -1,0 +1,8 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+# U-1743 — VDC to KING horizontal phase and half-dot shift
+
+- **Question** — What is the horizontal phase of the VDC picture against the KING and RAINBOW pictures at each dot clock, and how does the half-dot shift of DCC 3 move and mask the picture?
+- **Why it matters** — It decides alignment of overlaid layers and the look of the half-dot mode.
+- **What the references say** — The reference aligns all three at the start of the display period and does not model the half-dot shift (ref). The second emulator reports from a console that alternate lines move by half a dot, the pattern alternating by field, with the leftmost half dot masked (console, reported). Pinned citations are in the [HuC6261 specification](../../crates/top-core/src/pcfx/huc6261.rs).
+- **How it could be settled** — Capture fine vertical patterns from all three sources at both dot clocks, and in DCC 3.
+- **Current implementation choice** — All sources aligned at clock 0; no half-dot shift.

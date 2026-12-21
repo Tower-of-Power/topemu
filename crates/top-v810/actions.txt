@@ -1,0 +1,7 @@
+behaviour_rev 1
+Decode 1 Short,Long,Illegal
+Execute 1 Clock,Commit,Exception,Abort,Bus,String,Maintenance
+Transfer 1 Clock,Request,Grant,Complete,NextBeat
+String 1 Clock,Read,Write,Progress,Commit,Abort
+Cache 1 Hit,Refill,Bypass,Clear,Dump,Restore
+Exception 1 Regular,Duplex,Fatal,Interrupt,Nmi,Reset
