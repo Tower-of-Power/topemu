@@ -93,8 +93,9 @@
 //!
 //! ### 2. IRQ, reset and the sample latch
 //!
-//! Assert the CPU's IRQ2 while any enabled source in `$7C` is active. The
-//! mask changes the line immediately and leaves source flags intact. In the
+//! Assert CPU IRQ2 when the bitwise AND of the `$1802` enable latch,
+//! the active sources in `$1803` and the bitmask `$7C` is nonzero. An
+//! enable write updates the line immediately and preserves source flags. In the
 //! Mesen2 model, bus-phase IRQ flags refresh on phase transition and drive
 //! reset. BSY+REQ+I/O sets D5 for C/D high or D6 for C/D low. A refresh
 //! without that combination clears both. A same-phase byte handshake leaves
