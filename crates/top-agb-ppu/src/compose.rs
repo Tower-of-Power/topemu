@@ -400,8 +400,8 @@ fn coefficient(value: u8) -> u16 {
 fn mix_components(color: u16, second: u16, f: impl Fn(u16, u16, u16) -> u16) -> u16 {
     let red = f(color & 31, second & 31, 31);
     let green = f(
-        ((color >> 4) & 62) | (color >> 15),
-        ((second >> 4) & 62) | (second >> 15),
+        ((color >> 4) & 0x3e) | (color >> 15),
+        ((second >> 4) & 0x3e) | (second >> 15),
         63,
     );
     let blue = f((color >> 10) & 31, (second >> 10) & 31, 31);

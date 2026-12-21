@@ -183,7 +183,7 @@ impl AgbPpu {
         let Some(packet) = self.state.affine[layer].packet.take() else {
             return Color::default();
         };
-        let character = u32::from(self.state.base.regs[6 + layer] & 12) * 0x1000;
+        let character = u32::from(self.state.base.regs[6 + layer] & 0x0c) * 0x1000;
         let index =
             self.sample_bg_byte(character + u32::from(packet.tile) * 64 + u32::from(packet.texel));
         Color::bg(if packet.in_bounds { index } else { 0 })

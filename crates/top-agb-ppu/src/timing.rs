@@ -4,8 +4,9 @@
 use top_time::gba::MasterCycle;
 
 use crate::{
-    AgbPpu, HEIGHT,
+    AgbPpu, AgbPpuState, HEIGHT,
     ports::{AgbPixelSink, CaptureControl, PpuSignals},
+    text::TextBg,
 };
 
 pub(super) const LINE_CYCLES: u16 = 1232;
@@ -30,7 +31,7 @@ impl AgbPpu {
     /// Restart the raster and registers at this oscillator edge, retaining
     /// video memories as on the board reset path.
     pub fn reset_raster(&mut self, at: MasterCycle) {
-        self.state = Default::default();
+        self.state = AgbPpuState::default();
         self.state.base.at = at.0;
         self.state.reset_at = at.0;
     }
@@ -86,7 +87,7 @@ impl AgbPpu {
                 self.state.base.regs[2] &= !2;
                 self.begin_window_line(line);
                 if line < HEIGHT {
-                    self.state.base.text.fill(Default::default());
+                    self.state.base.text.fill(TextBg::default());
                     self.begin_affine_line();
                 }
                 if line == 162 && self.state.capture_armed {
@@ -106,7 +107,7 @@ impl AgbPpu {
             1 => self.compare_line(),
             3 => signals.capture_line |= (2..=161).contains(&line) && self.state.capture_armed,
             40 => {
-                if line < HEIGHT || line >= LINES - 3 {
+                if !(HEIGHT..LINES - 3).contains(&line) {
                     self.state.base.display_samples.rotate_left(1);
                     self.state.base.display_samples[2] = self.state.base.regs[0];
                 }

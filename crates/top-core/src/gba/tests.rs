@@ -460,3 +460,63 @@ fn system_reset_retimes_the_field_and_ceiling_publishes_only_the_prefix() {
     assert!(frame.digest().is_none());
     assert_eq!(system.gba_field_target(system.gba_field()), cut(349_810));
 }
+
+#[test]
+fn dma_video_retry_is_visible_and_restorable_before_the_effect() {
+    use top_agb_ppu::ports::{Mmio, PortOp, VideoBeat, VideoSpace};
+
+    let mut system = synthetic(&[0x46c0; 16]);
+    let ppu = &mut system.machine.sys.devices.ppu;
+    let at = super::MasterCycle(0);
+    for (offset, value) in [(0, 0x0100), (8, 0x0800)] {
+        ppu.mmio(
+            at,
+            Mmio::Write {
+                offset,
+                size: Size::Word,
+                value,
+            },
+        );
+    }
+    ppu.apply_port(
+        at,
+        VideoBeat {
+            addr: 4,
+            space: VideoSpace::Vram,
+            lanes: 3,
+            size: Size::Word,
+        },
+        PortOp::Write(0x1111),
+    );
+
+    let line = 2690 + 1232;
+    system.run_to(cut(line + 33), &mut ()).unwrap();
+    // Enable at c=32. The two-clock request and the one-clock DMA startup
+    // place the first video attempt at c=36, on the BG0 pattern fetch.
+    system
+        .machine
+        .sys
+        .seed_dma_fixture(line + 32, 0x0600_0004, 1);
+    let at_retry = GbaCut::new(cut(line + 36).edge() + 1);
+    let trace = traced(&mut system, at_retry);
+    assert!(trace.events.iter().any(|event| matches!(event,
+        GbaEvent::VideoRetry(beat) if beat.writer == GbaWriter::Dma(3)
+            && beat.at == cut(line + 36) && beat.address == 0x0600_0004)));
+    assert!(trace.physical(GbaWriter::Dma(3)).is_empty());
+
+    let mut slot = system.gba_slot();
+    system.save_gba_slot(&mut slot).unwrap();
+    let expected = [
+        (0x0600_0004, line + 37, 0x1111),
+        (0x0300_0100, line + 38, 0x1111),
+    ];
+    assert_eq!(
+        traced(&mut system, cut(line + 39)).physical(GbaWriter::Dma(3)),
+        expected
+    );
+    system.load_gba_slot(&mut slot).unwrap();
+    assert_eq!(
+        traced(&mut system, cut(line + 39)).physical(GbaWriter::Dma(3)),
+        expected
+    );
+}

@@ -49,7 +49,7 @@ impl TextBg {
         // The largest row is char block 3, 8bpp tile 1023, row 7.
         // BG addresses past the bank boundary read the latch (note 2).
         self.packet.is_none_or(|packet| {
-            packet.consumed < 8 && packet.row <= 0x1bff8 && packet.row & 3 == 0
+            packet.consumed < 8 && packet.row <= 0x1bff8 && packet.row.trailing_zeros() >= 2
         })
     }
 }
@@ -132,7 +132,7 @@ impl TextPacket {
         let stride = if depth8 { 8 } else { 4 };
         let ty = if entry & 0x800 != 0 { 7 - y } else { y };
         Self {
-            row: u32::from(control & 12) * 0x1000
+            row: u32::from(control & 0x0c) * 0x1000
                 + u32::from(entry & 0x3ff) * 8 * stride
                 + u32::from(ty) * stride,
             banks: if depth8 {
