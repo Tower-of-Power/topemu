@@ -139,7 +139,7 @@ binutils prefix from [V810-GCC.md](V810-GCC.md). Use one shell for the steps.
    git clone https://github.com/gameblabla/pcfxemu.git "$SCRATCH/pcfxemu"
    git -C "$SCRATCH/pcfxemu" checkout --detach 46e09734a9204c0bee09736bc54c68ba358abf55
    CFLAGS='-O0 -g3 -fno-common -fno-inline -fno-optimize-sibling-calls' \
-     make -C "$SCRATCH/pcfxemu" -f Makefile.headless CC=gcc CSTD=gnu11 \
+     make -C "$SCRATCH/pcfxemu" -f Makefile.headless CC=gcc CSTD=-std=gnu11 \
      CHD=NO FAST_VIDEO=NO VIDEO_FORMAT=RGBA8888 PROFILE=0 CD_XFER_DEBUG=0
    gcc --version
    make --version
