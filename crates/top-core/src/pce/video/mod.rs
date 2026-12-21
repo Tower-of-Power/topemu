@@ -123,17 +123,10 @@ impl Video {
         }
     }
 
-    pub const fn save(&self) -> Raster {
+    pub fn save(&self) -> Raster {
         match self {
             Self::Blank(raster) => *raster,
-            Self::Single(_) => Raster {
-                field: 0,
-                field_start: 0,
-                line_start: 0,
-                line: 0,
-                dot: 0,
-                next_dot: 0,
-            },
+            Self::Single(_) => Raster::default(),
         }
     }
 

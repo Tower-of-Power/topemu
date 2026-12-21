@@ -296,10 +296,10 @@ impl Vdc {
         let pattern = (bg.word << 4) | u16::from(bg.pattern_row);
         match bg.slot {
             1 if mode != 3 => {
-                self.s.render.bg.word = self.fetch_vram(bg.bat_row + bg.column, BusOwner::Display)
+                self.s.render.bg.word = self.fetch_vram(bg.bat_row + bg.column, BusOwner::Display);
             }
             3 if mode == 3 => {
-                self.s.render.bg.word = self.fetch_vram(bg.bat_row + bg.column, BusOwner::Display)
+                self.s.render.bg.word = self.fetch_vram(bg.bat_row + bg.column, BusOwner::Display);
             }
             5 if mode != 3 => self.s.render.bg.pair = self.fetch_vram(pattern, BusOwner::Display),
             7 => {

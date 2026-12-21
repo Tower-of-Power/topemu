@@ -15,6 +15,9 @@ use top_time::PceTimebase as Grid;
 use super::Port;
 use crate::pce::decode::{PortRead, PortWrite};
 
+const LINE_CLOCKS: u64 = Grid::LINE / Grid::MASTER;
+const _: () = assert!(LINE_CLOCKS == top_huc6270::vce::MASTER_CLOCKS_PER_LINE as u64);
+
 pub(in crate::pce) const VDC_PATH: [u8; 4] = *b"VDC0";
 pub(in crate::pce) const VCE_PATH: [u8; 4] = *b"VCE0";
 pub(in crate::pce) const VRAM: MemId = MemId {
@@ -104,12 +107,13 @@ impl Saved {
         let (beam, level) = Vdc::inspect_scalar(VramGeometry::Pce, &self.vdc.0).map_err(invalid)?;
         let pos = Vce::inspect_scalar(&self.vce.0).map_err(invalid)?;
         let last = pos.next_master.saturating_sub(1);
-        let external_line = last / 1365;
+        let external_line = last / LINE_CLOCKS;
         let preceding = external_line.checked_sub(u64::from(pos.line));
-        if last % 1365 != u64::from(pos.h)
+        if last % LINE_CLOCKS != u64::from(pos.h)
             || preceding.is_none_or(|lines| {
                 !(pos.field.saturating_mul(262)..=pos.field.saturating_mul(263)).contains(&lines)
             })
+            || (next_master == 0) != (pos.next_master == 0)
             || self.clock.epoch % Grid::MASTER != 0
             || self
                 .clock
@@ -183,7 +187,8 @@ impl Single {
         let pos = self.vce.position();
         let line = u64::from(pos.line);
         let last = pos.next_master.saturating_sub(1);
-        let start = self.clock.epoch + (last - u64::from(pos.h) - line * 1365) * Grid::MASTER;
+        let start =
+            self.clock.epoch + (last - u64::from(pos.h) - line * LINE_CLOCKS) * Grid::MASTER;
         let end = start + u64::from(pos.frame_lines.max(pos.line + 1)) * Grid::LINE;
         (self.clock.field_base + pos.field, start, end)
     }
@@ -260,7 +265,7 @@ impl Single {
         observe: bool,
     ) -> (Option<(u64, u16)>, u8) {
         let edge = self.vce.advance();
-        let old_status = vdc_status(&self.vdc);
+        let old_status = if observe { vdc_status(&self.vdc) } else { 0 };
         let pixel = self.vdc.clock_bus(edge.raster, observe);
         for &transfer in self.vdc.bus_transfers() {
             if transfer.write && transfer.populated {
@@ -289,7 +294,12 @@ impl Single {
         }
         let line =
             (edge.raster.h == 0).then_some((self.clock.field_base + edge.field, edge.raster.line));
-        (line, vdc_status(&self.vdc) & !old_status)
+        let status = if observe {
+            vdc_status(&self.vdc) & !old_status
+        } else {
+            0
+        };
+        (line, status)
     }
 
     pub fn transfers(&self) -> &[BusTransfer] {

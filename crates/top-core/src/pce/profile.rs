@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Resolved, synthetic CORE1 compositions (ADR-0033 §1).
+//! Resolved linear HuCard compositions (ADR-0033 §1).
 
-/// Base parts admitted to the synthetic profile.
+/// Base parts admitted to the linear HuCard profile.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(u8)]
 pub enum PceBase {
@@ -36,8 +36,9 @@ pub enum PceLinear {
     Flat512K = 1,
 }
 
-/// A synthetic HuCard fixture with a single VDC/VCE, one digital pad and no
-/// expansion or firmware. Input bytes are already normalized to CPU order.
+/// A base console with one digital pad and a linear HuCard. CORE1 fixtures
+/// and single-chip video share this wiring and select their video topology
+/// at construction. Cartridge bytes are already normalized to CPU order.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PceProfile {
     pub base: PceBase,

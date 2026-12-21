@@ -89,10 +89,6 @@ impl Machine {
                     let (current, _, end) = self.field_bounds(cursor);
                     if current >= target {
                         limit = limit.min(end);
-                        if cursor >= limit {
-                            run.stop_at = limit;
-                            break;
-                        }
                     }
                 }
                 let at = self.deadline(cursor, limit);

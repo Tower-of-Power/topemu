@@ -509,7 +509,7 @@ impl Stateful for Machine {
                 };
             }
             instances!(get);
-            video_instances!(get, Some(s.single.get_or_insert_with(Saved::default)));
+            video_instances!(get, Some(s.single.get_or_insert_default()));
         } else {
             s.single = None;
             s.core.get(r)?;
@@ -587,10 +587,19 @@ impl PceScalars {
                         wait != 0 && clocks == nominal + wait
                     }
                     Phase::Contention => {
+                        let wait = u64::from(access.video_wait(cpu.speed()));
+                        let initial = nominal
+                            + if matches!(access.direction, top_huc6280::Direction::Read) {
+                                wait
+                            } else {
+                                0
+                            };
                         self.single.is_some()
+                            && wait != 0
                             && (1..=3).contains(&remaining)
-                            && elapsed >= nominal
-                            && access.video_wait(cpu.speed()) != 0
+                            && clocks
+                                .checked_sub(initial)
+                                .is_some_and(|retry| retry != 0 && retry % 3 == 0)
                     }
                     _ => false,
                 }
@@ -598,14 +607,16 @@ impl PceScalars {
             (None, None) => true,
             _ => false,
         };
+        let deferred_wait = cpu
+            .pending_access()
+            .filter(|access| {
+                cpu.phase() == Phase::Contention
+                    && matches!(access.direction, top_huc6280::Direction::Write(_))
+            })
+            .map_or(0, |access| access.video_wait(cpu.speed()));
         request_ok
             && remaining <= u32::from(cpu.speed().ticks())
-            && (post_wait == 0
-                || (cpu.phase() == Phase::Contention
-                    && cpu.pending_access().is_some_and(|access| {
-                        matches!(access.direction, top_huc6280::Direction::Write(_))
-                            && post_wait == access.video_wait(cpu.speed())
-                    })))
+            && post_wait == deferred_wait
             && board.accepted_irq.is_some() == interrupt
             && board
                 .accepted_irq

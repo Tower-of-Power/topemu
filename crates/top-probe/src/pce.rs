@@ -74,7 +74,10 @@ mod tests {
     #[test]
     fn video_bus_write_reports_both_lanes_at_the_native_word() {
         let at = Time::pce(1024);
-        let id = top_state_id();
+        let id = top_core::MemId {
+            path: *b"VDC0",
+            key: 2,
+        };
         let event = Event::Pce(PceObservation {
             at,
             fact: PceFact::VideoBus {
@@ -95,12 +98,5 @@ mod tests {
             }
         );
         assert_eq!((write.at, write.bytes, write.value), (at, 2, 0x1234));
-    }
-
-    fn top_state_id() -> top_core::MemId {
-        top_core::MemId {
-            path: *b"VDC0",
-            key: 2,
-        }
     }
 }
