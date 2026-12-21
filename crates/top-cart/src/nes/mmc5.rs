@@ -245,7 +245,9 @@ impl Mmc5PulseState {
             && self.env_decay <= 15
     }
 
-    const fn volume(self) -> u8 {
+    /// Current 4-bit pulse volume (`0..=15`), constant or envelope decay.
+    #[must_use]
+    pub const fn volume(self) -> u8 {
         if (self.control & 0x10) != 0 {
             self.control & 0x0f
         } else {
@@ -253,7 +255,9 @@ impl Mmc5PulseState {
         }
     }
 
-    fn output(self) -> u8 {
+    /// Current 4-bit digital pulse output (`0..=15`).
+    #[must_use]
+    pub fn output(self) -> u8 {
         if self.length == 0 {
             return 0;
         }
@@ -464,12 +468,23 @@ impl Mmc5AudioState {
     /// Signed Q15 expansion-audio sample (inverted relative to native Ricoh APU).
     #[must_use]
     pub fn audio_sample_q15(&self) -> i16 {
-        let pulse_sum = usize::from(self.pulses[0].output() + self.pulses[1].output());
-        let pulse_q15 = i32::from(MMC5_PULSE_LUT[pulse_sum]);
-        let pcm_q15 = i32::from(self.pcm_dac) * PCM_STEP_GAIN;
-        let inverted = -(pulse_q15 + pcm_q15);
-        i16::try_from(inverted).unwrap_or(i16::MIN)
+        mix_mmc5_audio(
+            self.pulses[0].output(),
+            self.pulses[1].output(),
+            self.pcm_dac,
+        )
     }
+}
+
+/// Combine `MMC5` pulse 1/2 DAC codes (`0..=15`) and 8-bit PCM DAC (`0..=255`)
+/// into the inverted signed Q15 cartridge expansion stem.
+#[must_use]
+pub fn mix_mmc5_audio(pulse1: u8, pulse2: u8, pcm_dac: u8) -> i16 {
+    let pulse_sum = usize::from(pulse1.min(15) + pulse2.min(15));
+    let pulse_q15 = i32::from(MMC5_PULSE_LUT[pulse_sum]);
+    let pcm_q15 = i32::from(pcm_dac) * PCM_STEP_GAIN;
+    let inverted = -(pulse_q15 + pcm_q15);
+    i16::try_from(inverted).unwrap_or(i16::MIN)
 }
 
 /// Complete scalar continuation for an `MMC5` board (`ExRAM` lives in its `MemBlock`).
@@ -776,6 +791,11 @@ impl Mmc5Board {
     }
 
     #[must_use]
+    pub const fn config(&self) -> Mmc5Config {
+        self.config
+    }
+
+    #[must_use]
     pub const fn payload_sha256(&self) -> [u8; 32] {
         self.config.payload_sha256
     }
@@ -925,6 +945,35 @@ impl Mmc5Board {
     pub fn peek_chr_1k_bank(&self, slot: usize) -> usize {
         let use_set_b = self.state.sprite_8x16() && self.state.chr_last_set_b();
         self.resolve_chr_1k_page(slot & 7, use_set_b)
+    }
+
+    /// Side-effect-free 8 KiB CPU window resolution for `$6000..=$E000`.
+    ///
+    /// Returns `Some((false, bank_8k, offset))` for PRG-ROM,
+    /// `Some((true, bank_8k, offset))` for populated PRG-RAM, or `None` for open bus.
+    #[must_use]
+    pub fn peek_prg_slot(&self, cpu_start: u16) -> Option<(bool, u16, usize)> {
+        match self.resolve_prg_window(cpu_start)? {
+            PrgWindow::Rom(offset) => Some((
+                false,
+                u16::try_from(offset / PRG_BANK_BYTES).unwrap_or(u16::MAX),
+                offset,
+            )),
+            PrgWindow::Ram { bank, offset } => {
+                let (chip1, resolved) = self.resolve_ram_target(bank, offset)?;
+                let chip_base = if chip1 {
+                    self.prg_ram.as_ref().map_or(0, MemBlock::len)
+                } else {
+                    0
+                };
+                let full_offset = chip_base + resolved;
+                Some((
+                    true,
+                    u16::try_from(full_offset / PRG_BANK_BYTES).unwrap_or(u16::MAX),
+                    full_offset,
+                ))
+            }
+        }
     }
 
     fn resolve_prg_window(&self, addr: u16) -> Option<PrgWindow> {

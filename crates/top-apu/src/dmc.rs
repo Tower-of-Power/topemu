@@ -12,11 +12,20 @@ const PAL_PERIODS: [u16; 16] = [
     398, 354, 316, 298, 276, 236, 210, 198, 176, 148, 132, 118, 98, 78, 66, 50,
 ];
 
-const BUFFER_FULL: u8 = 1;
-const SILENT: u8 = 2;
-const IRQ: u8 = 4;
-const REQUESTED: u8 = 8;
-const IMPLICIT_STOP: u8 = 16;
+pub(crate) const BUFFER_FULL: u8 = 1;
+pub(crate) const SILENT: u8 = 2;
+pub(crate) const IRQ: u8 = 4;
+pub(crate) const REQUESTED: u8 = 8;
+pub(crate) const IMPLICIT_STOP: u8 = 16;
+
+pub(crate) fn rate_period(revision: NesApuRevision, control: u8) -> u16 {
+    let index = usize::from(control & 0x0f);
+    if revision.pal() {
+        PAL_PERIODS[index]
+    } else {
+        NTSC_PERIODS[index]
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DmcDmaKind {
@@ -37,31 +46,31 @@ pub enum DmcDmaAction {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub(crate) struct Dmc {
     #[id(1)]
-    control: u8,
+    pub(crate) control: u8,
     #[id(2)]
-    address_latch: u8,
+    pub(crate) address_latch: u8,
     #[id(3)]
-    length_latch: u8,
+    pub(crate) length_latch: u8,
     #[id(4)]
-    address: u16,
+    pub(crate) address: u16,
     #[id(5)]
-    remaining: u16,
+    pub(crate) remaining: u16,
     #[id(6)]
-    timer: u16,
+    pub(crate) timer: u16,
     #[id(7)]
     pub(crate) level: u8,
     #[id(8)]
-    buffer: u8,
+    pub(crate) buffer: u8,
     #[id(9)]
-    shifter: u8,
+    pub(crate) shifter: u8,
     #[id(10)]
-    bits: u8,
+    pub(crate) bits: u8,
     #[id(11)]
-    flags: u8,
+    pub(crate) flags: u8,
     #[id(12)]
-    load_delay: u8,
+    pub(crate) load_delay: u8,
     #[id(13)]
-    disable_delay: u8,
+    pub(crate) disable_delay: u8,
 }
 
 impl Dmc {

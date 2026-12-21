@@ -805,9 +805,33 @@ use top_state::{MemBlock, Pod, StateError};
 use top_state::{MemClass, MemId};
 
 use super::board::{AudioStrobe, CpuReadResult, Mirroring, NesBoardTrait, ciram_index};
-pub use audio::FdsAudio;
+pub use audio::{FdsAudio, FdsAudioDebug, FdsEnvelopeDebug};
 use media::{Disk, VerifiedBios};
 pub use media::{FDS_BIOS_LEN, FDS_BIOS_SHA256, FdsLoadError};
+
+/// Side-effect-free peek snapshot of `RP2C33` FDS timer, drive, and CRC state.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FdsDriveDebug {
+    pub irq_reload: u16,
+    pub irq_counter: u16,
+    pub irq_control: u8,
+    pub io_enable: u8,
+    pub control: u8,
+    pub write_data: u8,
+    pub read_data: u8,
+    pub external: u8,
+    pub side_count: u8,
+    pub side: u8,
+    pub head_position: u32,
+    pub head_delay: u16,
+    pub crc_accum: u16,
+    /// `bit 0 = timer IRQ pending`, `bit 1 = disk IRQ pending`,
+    /// `bit 2 = disk IRQ enabled`, `bit 3 = byte transferred`.
+    pub irq_flags: u8,
+    /// `bit 0 = inserted`, `bit 1 = scanning`, `bit 2 = synchronized`,
+    /// `bit 3 = write protected`, `bit 4 = bad CRC`.
+    pub drive_flags: u8,
+}
 
 #[cfg(any(feature = "identify", feature = "board-exceptions"))]
 const PRG_RAM_LEN: usize = 0x8000;
@@ -1210,6 +1234,44 @@ impl FdsBoard {
     #[must_use]
     pub const fn save_state(&self) -> FdsState {
         self.state
+    }
+
+    /// Side-effect-free snapshot of `RP2C33` timer, drive, and CRC state.
+    #[must_use]
+    pub fn debug_drive(&self) -> FdsDriveDebug {
+        let state = &self.state;
+        let irq_flags = u8::from(state.irq.timer_pending)
+            | (u8::from(state.irq.disk_pending) << 1)
+            | (u8::from(state.control & TRANSFER_IRQ != 0 && state.disk_enabled()) << 2)
+            | (u8::from(state.irq.transferred) << 3);
+        let drive_flags = u8::from(state.head.inserted)
+            | (u8::from(state.head.scanning) << 1)
+            | (u8::from(state.head.synchronized) << 2)
+            | (u8::from(self.disk.write_protected) << 3)
+            | (u8::from(state.crc.bad_crc) << 4);
+        FdsDriveDebug {
+            irq_reload: state.irq_reload,
+            irq_counter: state.irq_counter,
+            irq_control: state.irq_control,
+            io_enable: state.io_enable,
+            control: state.control,
+            write_data: state.write_data,
+            read_data: state.read_data,
+            external: state.external,
+            side_count: u8::try_from(self.disk.side_count()).unwrap_or(u8::MAX),
+            side: state.head.side,
+            head_position: state.head.position,
+            head_delay: state.head.delay,
+            crc_accum: state.crc.accum,
+            irq_flags,
+            drive_flags,
+        }
+    }
+
+    /// Side-effect-free snapshot of `RP2C33` wavetable and modulator audio state.
+    #[must_use]
+    pub fn debug_audio(&self) -> FdsAudioDebug {
+        self.state.audio.debug_snapshot()
     }
 
     /// # Errors

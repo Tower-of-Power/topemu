@@ -1027,6 +1027,43 @@ mod licensed;
 mod namco;
 
 use irq::Irq;
+pub use irq::Tier2IrqDebug;
+
+/// Side-effect-free `$6000–$7FFF` aperture status for a Tier-2 cartridge.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Tier2WramStatus {
+    OpenBus,
+    Ram { offset: usize, writable: bool },
+    Eeprom { sda_high: bool },
+}
+
+/// Side-effect-free logical nametable quadrant target for a Tier-2 cartridge.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Tier2NametableTarget {
+    CiramPage(u8),
+    ChrBank1k(u16),
+}
+
+/// Side-effect-free board register, IRQ, and mapping snapshot for a Tier-2 cartridge.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Tier2DebugSnapshot {
+    pub mapper: u16,
+    pub submapper: u8,
+    pub bus_conflicts: bool,
+    pub prg_regs: [u8; 3],
+    pub chr_regs: [u8; 8],
+    pub select: u8,
+    pub outer: u8,
+    pub mode: u8,
+    pub ram_control: u8,
+    pub nametables: [u8; 2],
+    pub rom_timer: u32,
+    pub wram: Tier2WramStatus,
+    pub prg_fixed: [bool; 4],
+    pub nametable_targets: [Tier2NametableTarget; 4],
+    pub mmc3: Option<Mmc3State>,
+    pub irq: Option<Tier2IrqDebug>,
+}
 
 const KIB: usize = 1024;
 const CART_MEM_PATH: [u8; 4] = [3, 0, 0, 0];
@@ -1364,6 +1401,111 @@ impl Tier2Board {
     #[must_use]
     pub const fn save_state(&self) -> Tier2State {
         self.state
+    }
+
+    /// Side-effect-free mapper, register, IRQ, and window snapshot for debugger panels.
+    #[must_use]
+    pub fn debug_snapshot(&self) -> Tier2DebugSnapshot {
+        let regs = &self.state.regs;
+        let mapper = self.config.mapper;
+        let wram = if self.eeprom.is_some() {
+            Tier2WramStatus::Eeprom {
+                sda_high: self.state.serial.line(),
+            }
+        } else {
+            let probe_addr = if matches!(mapper, 80 | 207) {
+                0x7f00
+            } else {
+                0x6000
+            };
+            self.ram_offset(probe_addr, false)
+                .map_or(Tier2WramStatus::OpenBus, |offset| Tier2WramStatus::Ram {
+                    offset,
+                    writable: self.ram_offset(probe_addr, true).is_some(),
+                })
+        };
+        let prg_fixed = self.debug_prg_fixed();
+        let nametable_targets = core::array::from_fn(|quad| {
+            let addr = 0x2000 + u16::try_from(quad * KIB).unwrap_or(0);
+            if let Some(offset) = self.nametable_chr_offset(addr) {
+                let bank = u16::try_from(offset / KIB).unwrap_or(u16::MAX);
+                Tier2NametableTarget::ChrBank1k(bank)
+            } else {
+                let page = u8::try_from(self.nametable_offset(addr) / KIB).unwrap_or(0);
+                Tier2NametableTarget::CiramPage(page)
+            }
+        });
+        let mmc3 = matches!(mapper, 118 | 119).then_some(self.state.mmc3);
+        let irq =
+            matches!(mapper, 16 | 18 | 48 | 64 | 65 | 153 | 159).then_some(self.state.irq.debug());
+        Tier2DebugSnapshot {
+            mapper,
+            submapper: self.config.submapper,
+            bus_conflicts: self.config.conflicts,
+            prg_regs: regs.prg,
+            chr_regs: regs.chr,
+            select: regs.select,
+            outer: regs.outer,
+            mode: regs.mode,
+            ram_control: regs.ram_control,
+            nametables: regs.nametables,
+            rom_timer: regs.rom_timer,
+            wram,
+            prg_fixed,
+            nametable_targets,
+            mmc3,
+            irq,
+        }
+    }
+
+    /// Side-effect-free `A12` filter state `(a12_high, low_edges, clocks_on_rising)`
+    /// for `A12`-clocked Tier-2 boards (`48`, `64`, `118`, `119`).
+    #[must_use]
+    pub const fn peek_a12_filter(&self) -> Option<(bool, u8, bool)> {
+        match self.config.mapper {
+            48 | 64 => self.state.irq.a12_filter(self.config.mapper),
+            118 | 119 => Some((
+                (self.state.mmc3.signals & 1) != 0,
+                self.state.mmc3.a12_low_edges,
+                self.state.mmc3.a12_low_edges == 3,
+            )),
+            _ => None,
+        }
+    }
+
+    const fn debug_prg_fixed(&self) -> [bool; 4] {
+        let regs = &self.state.regs;
+        match self.config.mapper {
+            16 | 33 | 48 | 68 | 70 | 78 | 88 | 93 | 94 | 152 | 153 | 154 | 159 | 232 => {
+                [false, false, true, true]
+            }
+            28 => {
+                if regs.ram_control != 0 {
+                    [true, true, true, true]
+                } else {
+                    match (regs.mode >> 2) & 3 {
+                        2 => [true, true, false, false],
+                        3 => [false, false, true, true],
+                        _ => [false, false, false, false],
+                    }
+                }
+            }
+            32 => {
+                if regs.mode != 0 {
+                    [true, false, false, true]
+                } else {
+                    [false, false, true, true]
+                }
+            }
+            79 | 113 | 140 => [false, false, false, false],
+            87 | 184 => [true, true, true, true],
+            118 | 119 => {
+                let swap = (self.state.mmc3.select & 0x40) != 0;
+                [swap, false, !swap, true]
+            }
+            180 => [true, true, false, false],
+            _ => [false, false, false, true],
+        }
     }
 
     /// Validate the state for the mounted mapper and populated chips.

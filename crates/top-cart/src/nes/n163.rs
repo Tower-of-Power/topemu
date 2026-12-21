@@ -429,6 +429,21 @@ impl N163Board {
     }
 
     #[must_use]
+    pub const fn config(&self) -> N163Config {
+        self.config
+    }
+
+    /// Channel index (`0..=7`) that produced [`N163State::held_dac`] on the
+    /// most recent 15-`M2` wavetable slot.
+    #[must_use]
+    pub const fn last_audio_channel(&self) -> u8 {
+        let extra = (self.state.sound_ram[0x7f] >> 4) & 0x07;
+        let min_ch = 7 - extra;
+        let next = self.state.audio_channel & 7;
+        if next == 7 { min_ch } else { next + 1 }
+    }
+
+    #[must_use]
     pub const fn payload_sha256(&self) -> [u8; 32] {
         self.config.payload_sha256
     }

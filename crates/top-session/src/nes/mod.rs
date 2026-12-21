@@ -11,6 +11,8 @@ mod saves;
 mod state;
 
 #[cfg(test)]
+mod board_apu_view_tests;
+#[cfg(test)]
 mod fm2_tests;
 #[cfg(test)]
 mod ppu_view_tests;
@@ -21,6 +23,13 @@ pub use crate::debug::{
     nes::{
         NesAccess, NesBreak, NesCdl, NesProfileEntry, NesProfileKey, NesStep, NesStop,
         NesTraceEntry,
+    },
+    nes_apu::{
+        MAX_NES_DMC_FETCH_LOG, NesApuMix, NesApuView, NesAudioChannel, NesDmcFetchEntry,
+        NesDmcFetchLogView,
+    },
+    nes_board::{
+        MAX_NES_A12_LOG, NesA12EdgeDirection, NesA12EdgeEntry, NesA12LogView, NesBoardView,
     },
     nes_cpu::{NesCpuView, NesListingRow},
     nes_events::{
@@ -51,7 +60,15 @@ pub use movie::{NES_FRAME_CONVENTION, NesMovie, NesMovieEntry};
 pub use saves::NesSaveWrite;
 pub use state::NesPeerIdentity;
 pub use top_core::nes::{
-    NesChrBankMap, NesChrBankSelect, NesDebugEvent, NesMemory, NesMemoryChange, NesPpuSnapshot,
+    ApuDebugSnapshot, ApuDmcView, ApuEnvelopeView, ApuFrameCounterView, ApuNoiseView, ApuPulseView,
+    ApuStems, ApuTriangleView, NesApuRevision, NesApuSnapshot, NesBoardIrqState, NesBoardKind,
+    NesBoardRegisters, NesBoardSnapshot, NesChrBankMap, NesChrBankSelect, NesDebugEvent,
+    NesDmcDmaSnapshot, NesExpansionAudioSample, NesExpansionAudioSnapshot, NesFdsAudioSnapshot,
+    NesFdsEnvelopeView, NesMemory, NesMemoryChange, NesMmc5AudioSnapshot, NesMmc5PcmView,
+    NesMmc5PulseView, NesN163AudioSnapshot, NesN163ChannelView, NesNametableSlot, NesPpuSnapshot,
+    NesPrgBacking, NesPrgWindow, NesSunsoft5bAudioSnapshot, NesSunsoft5bChannelView,
+    NesVrc6AudioSnapshot, NesVrc6PulseView, NesVrc6SawView, NesVrc7AudioSnapshot,
+    NesVrc7ChannelView,
 };
 
 use alloc::{boxed::Box, vec::Vec};

@@ -534,6 +534,11 @@ impl Vrc6Board {
     }
 
     #[must_use]
+    pub const fn config(&self) -> Vrc6Config {
+        self.config
+    }
+
+    #[must_use]
     pub const fn payload_sha256(&self) -> [u8; 32] {
         self.config.payload_sha256
     }
@@ -687,7 +692,9 @@ impl Vrc6Board {
         }
     }
 
-    fn nametable_pages(&self) -> [u8; 4] {
+    /// Resolved 1 KiB nametable page selectors for quadrants `$2000`–`$2C00`.
+    #[must_use]
+    pub fn nametable_pages(&self) -> [u8; 4] {
         let regs = &self.state.chr_banks;
         let mode = self.state.ppu_mode;
         match mode & 0x2f {

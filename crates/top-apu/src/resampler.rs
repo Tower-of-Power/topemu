@@ -64,6 +64,22 @@ impl Resampler {
         self.at
     }
 
+    /// Clone the exact rational 48 kHz sample-grid phase with zeroed integrator
+    /// and HPF history, for tool-only monitor remixing outside machine state.
+    #[must_use]
+    pub const fn align_silence(&self) -> Self {
+        Self {
+            index: self.index,
+            at: self.at,
+            phase: self.phase,
+            elapsed: self.elapsed,
+            area: 0,
+            held: 0,
+            old_x: 0,
+            old_y: 0,
+        }
+    }
+
     /// Sets the input level for subsequent half-master ticks.
     pub fn hold(&mut self, level: i32) {
         self.held = level.clamp(MIN_LEVEL, MAX_LEVEL);
