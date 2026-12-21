@@ -679,7 +679,7 @@ delete the foreground.
 |---|---|---|---|---|
 | **Content** | what the machine boots: a read-only base image plus an ordered chain of patches or byte and sector overlays, resolved by `top-media` into a virtual image with its own identity | a translation; a game hack as a library entry; a disc overlay that replaces a file or a movie *the guest reads* | states, movies, netplay | yes: the resulting content identity |
 | **Configuration** | accuracy-preserving machine identity | region, model, board, chip variant, tie policy, peripherals, seed policy, audio board profile; registered hacks at their registry default | states, movies, netplay | yes |
-| **Machine-altering** | changes what the model computes | per-CPU overclock; Game Genie, Action Replay and RAM cheats; a hack switched away from its default | states, movies, netplay | yes |
+| **Machine-altering** | changes what the model computes | per-CPU overclock; Game Genie, Action Replay and RAM cheats; optional HLE BIOS / boot-ROM alternatives; a hack switched away from its default | states, movies, netplay | yes |
 | **Final presentation** | a function of the resolved surface and the canonical mix, and their history, alone | scalers, slang presets, built-in filters, DAC profile, deinterlace, crop, aspect; volume and device DSP | states, movies, netplay (listed) | no |
 | **Informed presentation** | reads layers, stems, probes or media position | tile and sprite packs, HD ASIC rendering, FMV overlay, replacement music and voices, layer and plane toggles, per-title 3D recognition | states, movies, netplay (listed) | no |
 
@@ -721,12 +721,21 @@ picture. It cannot show anything the native picture does not contain.
 - **Cheats.** ROM codes are copy-on-write patches of the ROM view,
   toggled by host event. RAM codes are host events at a defined time.
   Mapping, parameters, enable events and order are recorded.
-- **Hacks.** A workaround in the model has a `HackId`, a scope, a runtime
-  log, UI and MCP visibility and a removal issue (HACKS.md). The registry
-  gives each a default per content. At its default a hack is
-  configuration: it is part of what this build is for that content.
-  Switched away from the default it is machine-altering. A user's
-  patched game entry is content and never installs a model workaround.
+- **Hacks.** A workaround for a hardware mechanism we do not yet understand
+  (or a shortcut strictly vital for playability while the real mechanism is
+  unresolved) has a `HackId`, a scope, a runtime log, UI and MCP visibility
+  and a removal issue (HACKS.md). The registry gives each a default per
+  content. At its default a hack is configuration: it is part of what this
+  build is for that content. Switched away from the default it is
+  machine-altering. A user's patched game entry is content and never installs
+  a model workaround.
+- **HLE BIOS / boot-ROM alternatives.** Our own HLE BIOS and boot-ROM
+  implementations are explicit alternatives to original firmware dumps, not
+  registered hacks under `HACKS.md`. They are boot-time `MachineAltering`
+  options: off by default whenever verified original firmware is present,
+  bound into machine, state, movie and netplay compatibility identity, listed
+  in the UI, logs and `IntegrityReport`, and refused under `Hardcore`,
+  `Ranked` and `Verify` claims (following the `ngp.hle_bios` precedent).
 - **Tile and sprite packs** consume the layer tap.
 - **HD graphics ASIC.** The native operation, its Word RAM writes, timing
   and interrupts stay authoritative. A `Mux` observer captures the stamp

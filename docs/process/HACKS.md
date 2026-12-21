@@ -1,8 +1,28 @@
 # Hacks are debt with an owner
 
-We are not purists. When a title or a homebrew needs behaviour we cannot yet
-derive from evidence, we may implement a hack. A hack is a signal that our
-model of the hardware has a hole, so each one is tracked until it disappears.
+We are not purists. A **hack** is a shortcut or workaround we use when we **do
+not yet understand a hardware mechanism** — for example, a per-game or
+per-instruction workaround that supplies the answer a title expects without
+modeling how the chip produces it — or when a workaround is **strictly vital to
+make something playable** while the real mechanism remains unresolved. A hack is
+a signal that our model of the hardware has a hole, so each one is tracked as
+technical debt until it disappears.
+
+## What is not a hack
+
+Our own **HLE BIOS and HLE boot-ROM implementations** (such as `ngp.hle_bios`
+on Neo Geo Pocket or optional Atari Lynx HLE boot in `#446`) are **not hacks**
+and do **not** receive `HACK-NNNN` / `HackId` entries in
+`docs/hacks/REGISTRY.toml`. They are explicit alternatives offered when a user
+does not have an original BIOS or boot-ROM dump.
+
+Under [ADR-0005](../adr/0005-presentation-enhancement-integrity.md), an HLE
+BIOS or boot-ROM alternative is a boot-time **Machine-altering** option:
+
+- off by default whenever a verified original firmware image is present;
+- bound into machine, savestate, movie, and netplay compatibility identity;
+- listed visibly in the UI, logs, and `IntegrityReport`; and
+- refused under `Hardcore`, `Ranked`, and `Verify` integrity claims.
 
 ## Rules
 
