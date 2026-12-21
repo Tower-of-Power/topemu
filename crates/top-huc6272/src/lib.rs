@@ -936,6 +936,8 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+extern crate alloc;
+
 /// Number of separately addressed 16-bit KRAM banks in console 4M mode.
 pub const KRAM_BANKS: usize = 2;
 
@@ -956,6 +958,7 @@ pub mod bus;
 mod bg;
 mod king;
 mod rainbow;
+pub mod scsi;
 mod scsi_dma;
 mod scsi_pio;
 mod sound;
