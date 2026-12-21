@@ -200,6 +200,7 @@ struct Window {
 }
 
 impl Window {
+    #[allow(clippy::too_many_lines)]
     fn show(
         &mut self,
         ui: &mut Ui,
