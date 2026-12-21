@@ -13,7 +13,7 @@ use top_state::{MachineIdentity, Slot, StateError, Synced};
 use top_time::{DomainId, NesTimebase, Time};
 
 use super::{
-    Nes, NesBoard, NesBoardTrait,
+    FdsBoard, Nes, NesBoard, NesBoardTrait,
     debug::NesDebugHook,
     dma::{DmaState, DmcTransfer, ScriptedDmcRequester},
     fault_probe::NesFaultProbe,
@@ -248,6 +248,9 @@ impl System<Nes> {
     ) -> Result<(), NesHostEventError> {
         let cut = self.cut();
         let m = &mut self.machine.sys;
+        if !event.supported_by(m.cart.fds()) {
+            return Err(NesHostEventError::Unsupported);
+        }
         m.host.admit(at, cut, event, m.config.profile)?;
         self.debug_admissions = self.debug_admissions.wrapping_add(1);
         Ok(())
@@ -293,6 +296,12 @@ impl System<Nes> {
             },
             instance,
         )
+    }
+
+    /// The FDS board at the retained cut, including its drive and disk delta.
+    #[must_use]
+    pub const fn nes_fds(&self) -> Option<&FdsBoard> {
+        self.machine.sys.cart.fds()
     }
 
     /// Working battery RAM at this cut. A session confirms it only after

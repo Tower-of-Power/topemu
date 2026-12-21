@@ -210,6 +210,7 @@ impl NesSession {
         self.movie = None;
         self.observed_field = false;
         self.saves.reset_field(self.system.nes_battery_ram());
+        self.saves.reset_disk(self.system.nes_fds());
         self.desktop.clear_picture();
         self.desktop.sync_wram_mirror(&self.system);
     }

@@ -748,7 +748,14 @@ impl NesSession {
         let config = system.nes_config();
         let mut desktop = Box::new(NesDesktop::new(config, opts));
         desktop.sync_wram_mirror(&system);
-        let mut saves = super::saves::Saves::new(system.nes_initial_battery_ram());
+        let mut saves = system.nes_fds().map_or_else(
+            || super::saves::Saves::new(system.nes_initial_battery_ram()),
+            |board| super::saves::Saves::with_disk(board, system.cut().edge == 0),
+        );
+        if system.nes_fds().is_some() {
+            desktop.info.systems = vec!["Famicom Disk System".into()];
+            desktop.info.content_types = vec!["fds".into(), "qd".into()];
+        }
         saves.reset_field(system.nes_battery_ram());
         Self {
             states: Box::new(super::state::States::new(&system)),
@@ -1184,7 +1191,8 @@ impl CoreSession for NesSession {
     }
 
     fn media(&mut self) -> Option<&mut dyn MediaControl> {
-        None
+        self.system.nes_fds()?;
+        Some(self)
     }
 
     fn memory(&self) -> &dyn MemoryMap {
@@ -1215,7 +1223,9 @@ impl CoreSession for NesSession {
                     },
                 )
             }
-            HostEventKind::Reset(ResetKind::Soft) => {
+            HostEventKind::Reset(ResetKind::Soft)
+            | HostEventKind::DiscEjected(_)
+            | HostEventKind::DiscIndex(_) => {
                 if self.gate.active_claim() == Some(IntegrityClaim::Verify) {
                     return Err(EventError::Refused);
                 }
@@ -1235,6 +1245,8 @@ impl CoreSession for NesSession {
             Ok(target) => target,
             Err(_) => return RunOutcome::Stopped(stopped(start, start)),
         };
+        let observed_field = self.observed_field;
+        self.observed_field |= ctl.phase != ExecutionPhase::Retained;
         let m2_before = self.system.m2_cycle();
         let core_scope = self
             .desktop
@@ -1255,7 +1267,13 @@ impl CoreSession for NesSession {
 
         let aligned = match advanced {
             Ok(aligned) => aligned,
-            Err(_) => return RunOutcome::Stopped(stopped(self.cut(), target)),
+            Err(_) => {
+                let cut = self.cut();
+                if cut == start {
+                    self.observed_field = observed_field;
+                }
+                return RunOutcome::Stopped(stopped(cut, target));
+            }
         };
         let end = self.cut();
         self.desktop.field_index = self.desktop.field_index.wrapping_add(1);
@@ -1484,6 +1502,57 @@ impl PortSet for NesSession {
         } else {
             Err(ControlError::Unsupported)
         }
+    }
+}
+
+impl MediaControl for NesSession {
+    fn ejected(&self) -> bool {
+        self.system
+            .nes_fds()
+            .is_some_and(|board| !board.disk_status().2)
+    }
+
+    fn image_count(&self) -> u32 {
+        self.system
+            .nes_fds()
+            .map_or(0, |board| board.disk_status().0)
+    }
+
+    fn image_index(&self) -> u32 {
+        self.system
+            .nes_fds()
+            .map_or(0, |board| u32::from(board.disk_status().1))
+    }
+
+    fn set_ejected(&mut self, ejected: bool) -> Result<(), ControlError> {
+        if self.image_count() == 0 {
+            return Err(ControlError::Unsupported);
+        }
+        CoreSession::push_event(
+            self,
+            HostEvent {
+                at: None,
+                kind: HostEventKind::DiscEjected(ejected),
+            },
+        )
+        .map_err(|_| ControlError::Refused)
+    }
+
+    fn set_image_index(&mut self, index: u32) -> Result<(), ControlError> {
+        if self.image_count() == 0 {
+            return Err(ControlError::Unsupported);
+        }
+        if index >= self.image_count() {
+            return Err(ControlError::Invalid);
+        }
+        CoreSession::push_event(
+            self,
+            HostEvent {
+                at: None,
+                kind: HostEventKind::DiscIndex(index),
+            },
+        )
+        .map_err(|_| ControlError::Refused)
     }
 }
 

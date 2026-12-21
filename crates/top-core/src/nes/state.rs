@@ -21,7 +21,8 @@ use top_time::{DomainId, NesTimebase, Time};
 use crate::System;
 
 use super::{
-    NESC_CHUNK, NESC_VERSION, Nes, NesBoard, NesBoardTrait, NesCartState, apu_stub,
+    FdsBoard, FdsDiskEvent, NESC_CHUNK, NESC_VERSION, Nes, NesBoard, NesBoardTrait, NesCartState,
+    apu_stub,
     dma::DmaState,
     joy::JoyPortsState,
     machine::{NesBoardScalars, NesMachine, NesPowerOnError, RicohCpu},
@@ -118,12 +119,12 @@ impl Stateful for NesMachine {
         r: &mut R,
     ) -> Result<(), StateError> {
         scalars.get(r)?;
-        self.validate_cart_and_audio(&scalars.core)
+        self.validate_mounted(scalars)
     }
 
     fn blocks<F: FnMut(&MemBlock)>(&self, mut f: F) {
         // Strictly ascending `(path, key)` order:
-        // ([0,0,0,0], 1) < ([2,0,0,0], 1..=3) < ([3,0,0,0], 1..=3).
+        // ([0,0,0,0], 1) < ([2,0,0,0], 1..=3) < ([3,0,0,0], 1..=4).
         f(&self.wram);
         f(&self.ppu.ciram);
         f(&self.ppu.oam);
@@ -136,6 +137,9 @@ impl Stateful for NesMachine {
         }
         if let Some(extra_prg_ram) = self.cart.extra_prg_ram_block() {
             f(extra_prg_ram);
+        }
+        if let Some(board) = self.cart.fds() {
+            f(board.disk_block());
         }
     }
 
@@ -153,10 +157,25 @@ impl Stateful for NesMachine {
         if let Some(extra_prg_ram) = self.cart.extra_prg_ram_block_mut() {
             f(extra_prg_ram);
         }
+        if let Some(board) = self.cart.fds_mut() {
+            f(board.disk_block_mut());
+        }
     }
 }
 
 impl NesMachine {
+    fn validate_mounted(&self, scalars: &NesContinuation) -> Result<(), StateError> {
+        self.validate_cart_and_audio(&scalars.core)?;
+        if scalars.host.events.iter().any(|event| {
+            event
+                .event(self.config.profile)
+                .is_some_and(|event| !event.supported_by(self.cart.fds()))
+        }) {
+            return Err(StateError::InvalidScalar);
+        }
+        Ok(())
+    }
+
     fn load_core_scalars(&mut self, src: &NesScalars) {
         self.cpu
             .restore(&src.cpu)
@@ -527,6 +546,26 @@ pub enum NesHostEvent {
     Reset,
     /// Connect or disconnect a standard pad on an exposed port.
     Attach { port: u8, connected: bool },
+    /// Eject, insert or select a side of the mounted FDS image.
+    Disk(FdsDiskEvent),
+}
+
+impl NesHostEvent {
+    pub(super) fn supported_by(self, fds: Option<&FdsBoard>) -> bool {
+        if let Self::Disk(event) = self {
+            let Some(board) = fds else {
+                return false;
+            };
+            match event {
+                FdsDiskEvent::Eject | FdsDiskEvent::InsertSelected => true,
+                FdsDiskEvent::Select(side) | FdsDiskEvent::Insert(side) => {
+                    u32::from(side) < board.disk_status().0
+                }
+            }
+        } else {
+            true
+        }
+    }
 }
 
 /// Host input admission failure.
@@ -563,6 +602,12 @@ impl QueuedEvent {
             NesHostEvent::Microphone(active) => (2, 0, u8::from(active)),
             NesHostEvent::Reset => (3, 0, 0),
             NesHostEvent::Attach { port, connected } => (4, port, u8::from(connected)),
+            NesHostEvent::Disk(event) => match event {
+                FdsDiskEvent::Eject => (5, 0, 0),
+                FdsDiskEvent::InsertSelected => (5, 0, 1),
+                FdsDiskEvent::Insert(side) => (5, side, 2),
+                FdsDiskEvent::Select(side) => (5, side, 3),
+            },
         };
         Self {
             edge,
@@ -585,6 +630,10 @@ impl QueuedEvent {
                     connected: value != 0,
                 })
             }
+            (5, 0, 0) => Some(NesHostEvent::Disk(FdsDiskEvent::Eject)),
+            (5, 0, 1) => Some(NesHostEvent::Disk(FdsDiskEvent::InsertSelected)),
+            (5, side, 2) => Some(NesHostEvent::Disk(FdsDiskEvent::Insert(side))),
+            (5, side, 3) => Some(NesHostEvent::Disk(FdsDiskEvent::Select(side))),
             _ => None,
         }
     }
@@ -740,7 +789,7 @@ impl FileMachine for NesMachine {
         v: &mut V,
     ) -> Result<(), Error> {
         Self::visit(s, v)?;
-        self.validate_cart_and_audio(&s.core)?;
+        self.validate_mounted(s)?;
         Ok(())
     }
 }
@@ -772,7 +821,7 @@ pub struct NesBootMedia<'a> {
     pub battery_ram: Option<&'a [u8]>,
 }
 
-pub(super) const BEHAVIOUR_EPOCH: u32 = 12;
+pub(super) const BEHAVIOUR_EPOCH: u32 = 13;
 const POLICY: &[u8] = b"NES/RP2A03-RP2A07/tie-v1/frame-cut-1/expmix-1/pcm48000";
 
 #[derive(Clone)]
@@ -793,6 +842,7 @@ struct BootCart<'a> {
     mirroring: u8,
     battery: bool,
     payload: [u8; 32],
+    media_len: u64,
     durable: &'a [u8],
     internal_durable: &'a [u8],
 }
@@ -812,6 +862,9 @@ impl BootIdentity {
             cart.prg_ram_len(),
             cart.chr_ram_len(),
         ];
+        let media_len = cart
+            .fds()
+            .map_or_else(|| (geometry[0] + geometry[1]) as u64, FdsBoard::image_len);
         Self::from_geometry(
             config,
             BootCart {
@@ -820,6 +873,7 @@ impl BootIdentity {
                 mirroring: cart.cold_mirroring() as u8,
                 battery,
                 payload: cart.payload_sha256(),
+                media_len,
                 durable: cart
                     .prg_ram_block()
                     .filter(|_| prg_battery)
@@ -845,6 +899,7 @@ impl BootIdentity {
                 mirroring: cart.mirroring() as u8,
                 battery,
                 payload: cart.payload_sha256(),
+                media_len: (cart.prg_len() + 8192 - chr_ram) as u64,
                 durable: cart
                     .prg_ram_block()
                     .filter(|_| battery)
@@ -901,7 +956,7 @@ impl BootIdentity {
             board: cart.board,
             power,
             media_hash: cart.payload,
-            media_len: u64::from(prg) + u64::from(chr),
+            media_len: cart.media_len,
             patches: Box::from(patch_digests),
             durable: Sha256::new()
                 .chain_update(cart.durable)

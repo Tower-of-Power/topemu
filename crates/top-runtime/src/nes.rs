@@ -13,11 +13,12 @@ use std::{
 
 use top_content::nes::{
     self as content_nes,
-    container::{Console, HardwareFields, NesContainer, Timing},
+    container::{Console, HardwareFields, NesContainer, OtherMedia, Timing},
     loader::{Load, LoadError, Provenance, ResolvedCartridge},
 };
 use top_core::nes::{
-    ExpansionAudioRouting, NesBootMedia, NesConfig, NesConsoleProfile, NromPrgRamPolicy,
+    ExpansionAudioRouting, FdsBoard, FdsLoadError, NesBoard, NesBootMedia, NesConfig,
+    NesConsoleProfile, NromPrgRamPolicy,
 };
 use top_host_api::DebugError;
 use top_session::{
@@ -424,6 +425,13 @@ pub struct NesLaunch<'a> {
     pub aspect: NesAspectMode,
     pub run_ahead: Option<NonZeroU8>,
     pub initial_battery: Option<&'a [u8]>,
+    /// Firmware bytes for the verified FDS BIOS slot.
+    pub fds_bios: Option<&'a [u8]>,
+    /// Expected SHA-256 for explicitly selected owner firmware.
+    pub fds_bios_sha256: Option<[u8; 32]>,
+    /// Base-bound disk delta from the FDS save file.
+    pub fds_delta: Option<&'a [u8]>,
+    pub fds_write_protected: bool,
     pub patch_digests: &'a [[u8; 32]],
     pub machine_altering_options: Vec<String>,
     pub claim: Option<IntegrityClaim>,
@@ -450,6 +458,10 @@ impl Default for NesLaunch<'_> {
             aspect: NesAspectMode::NativePar,
             run_ahead: None,
             initial_battery: None,
+            fds_bios: None,
+            fds_bios_sha256: None,
+            fds_delta: None,
+            fds_write_protected: false,
             patch_digests: &[],
             machine_altering_options: Vec::new(),
             claim: None,
@@ -468,6 +480,7 @@ pub enum NesLaunchError {
     IncompatibleConsoleTiming,
     Integrity(DebugError),
     Boot(NesBootError),
+    Fds(FdsLoadError),
 }
 
 impl fmt::Display for NesLaunchError {
@@ -484,6 +497,7 @@ impl fmt::Display for NesLaunchError {
             ),
             Self::Integrity(error) => write!(f, "NES integrity gate refused launch: {error:?}"),
             Self::Boot(error) => fmt::Display::fmt(error, f),
+            Self::Fds(error) => fmt::Display::fmt(error, f),
         }
     }
 }
@@ -622,6 +636,7 @@ pub fn build_nes_session_from_bytes(
     let resolution = content_nes::resolve(bytes, &explicit).map_err(NesLaunchError::Load)?;
     let cart = match resolution.media {
         Load::Cartridge(cart) => cart,
+        Load::Other(OtherMedia::Disk { .. }) => return build_fds_session(bytes, launch),
         Load::Other(other) => return Err(NesLaunchError::OtherMedia(other)),
     };
     if launch.require_ambiguity_resolution
@@ -631,12 +646,7 @@ pub fn build_nes_session_from_bytes(
     }
     let profile = resolve_console_profile(&cart, launch.region, launch.console)
         .ok_or(NesLaunchError::IncompatibleConsoleTiming)?;
-    let mut config = NesConfig::new(profile);
-    config.ram_pattern = launch.power_on_ram.to_pattern(launch.power_on_ram_seed);
-    config.nrom_prg_ram = launch.nrom_prg_ram;
-    if let Some(routing) = launch.expansion_routing {
-        config.expansion_routing = routing;
-    }
+    let config = launch_config(profile, launch);
     let conflicting_board_override = !matches!(launch.board_choice, NesBoardChoice::Auto)
         && (cart.board.mapper.conflicting_hints
             || cart.board.submapper.conflicting_hints
@@ -645,7 +655,34 @@ pub fn build_nes_session_from_bytes(
     check_runtime_integrity(config, conflicting_board_override, launch)
         .map_err(NesLaunchError::Integrity)?;
 
-    let boot_opts = NesBootOptions {
+    NesSession::boot_resolved(
+        config,
+        &cart,
+        Box::from(bytes),
+        explicit,
+        NesBootMedia {
+            patch_digests: launch.patch_digests,
+            battery_ram: launch.initial_battery,
+        },
+        boot_options(launch, conflicting_board_override),
+        launch.claim,
+        launch.instance,
+    )
+    .map_err(NesLaunchError::Boot)
+}
+
+fn launch_config(profile: NesConsoleProfile, launch: &NesLaunch<'_>) -> NesConfig {
+    let mut config = NesConfig::new(profile);
+    config.ram_pattern = launch.power_on_ram.to_pattern(launch.power_on_ram_seed);
+    config.nrom_prg_ram = launch.nrom_prg_ram;
+    if let Some(routing) = launch.expansion_routing {
+        config.expansion_routing = routing;
+    }
+    config
+}
+
+fn boot_options(launch: &NesLaunch<'_>, conflicting_board_override: bool) -> NesBootOptions {
+    NesBootOptions {
         palette_mode: launch.palette_mode,
         custom_palette: launch.custom_palette.clone(),
         crop: launch.crop,
@@ -657,21 +694,71 @@ pub fn build_nes_session_from_bytes(
         run_ahead: launch.run_ahead,
         conflicting_board_override,
         machine_altering_options: launch.machine_altering_options.clone(),
+    }
+}
+
+fn build_fds_session(bytes: &[u8], launch: &NesLaunch<'_>) -> Result<NesSession, NesLaunchError> {
+    let board = if let Some(expected) = launch.fds_bios_sha256 {
+        FdsBoard::mount_verified(
+            launch.fds_bios,
+            expected,
+            bytes,
+            launch.fds_delta,
+            launch.fds_write_protected,
+        )
+    } else {
+        FdsBoard::mount(
+            launch.fds_bios,
+            bytes,
+            launch.fds_delta,
+            launch.fds_write_protected,
+        )
+    }
+    .map_err(NesLaunchError::Fds)?;
+    let console = launch
+        .console
+        .profile()
+        .unwrap_or(NesConsoleProfile::FamicomRf);
+    // The Famicom default uses NTSC. An explicit timing override changes the
+    // CPU clock while the drive retains its 150-M2 byte period (S-NES-FDS §3).
+    let profile = match launch.region {
+        NesRegionChoice::Auto => console,
+        NesRegionChoice::Pal => NesConsoleProfile::PalNes,
+        NesRegionChoice::Dendy => NesConsoleProfile::Dendy,
+        NesRegionChoice::Ntsc
+            if matches!(
+                console,
+                NesConsoleProfile::PalNes | NesConsoleProfile::Dendy
+            ) =>
+        {
+            NesConsoleProfile::FamicomRf
+        }
+        NesRegionChoice::Ntsc => console,
     };
-    NesSession::boot_resolved(
+    let config = launch_config(profile, launch);
+    check_runtime_integrity(config, false, launch).map_err(NesLaunchError::Integrity)?;
+    let system = top_core::System::nes_power_on_board_media(
         config,
-        &cart,
-        Box::from(bytes),
-        explicit,
+        NesBoard::Fds(board),
         NesBootMedia {
             patch_digests: launch.patch_digests,
             battery_ram: launch.initial_battery,
         },
-        boot_opts,
-        launch.claim,
         launch.instance,
     )
-    .map_err(NesLaunchError::Boot)
+    .map_err(|error| NesLaunchError::Boot(NesBootError::PowerOn(error)))?;
+    let mut session = NesSession::from_system_with_options(system, boot_options(launch, false));
+    if let Some(depth) = launch.run_ahead {
+        session.set_run_ahead(depth.get()).map_err(|_| {
+            NesLaunchError::Integrity(DebugError::IntegrityOption("FDS run-ahead was refused."))
+        })?;
+    }
+    if let Some(claim) = launch.claim {
+        session
+            .enter_integrity_claim(claim)
+            .map_err(NesLaunchError::Integrity)?;
+    }
+    Ok(session)
 }
 
 #[cfg(test)]
@@ -931,3 +1018,6 @@ mod tests {
         rt.shutdown().unwrap();
     }
 }
+
+#[cfg(test)]
+mod fds_tests;

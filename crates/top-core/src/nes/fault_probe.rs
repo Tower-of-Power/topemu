@@ -496,17 +496,23 @@ impl NesFaultProbe {
 }
 
 fn blocked_battery_mapper(cart: &NesBoard, address: u16) -> Option<&'static str> {
-    if !cart.battery() || cart.prg_ram_len() == 0 {
-        return None;
-    }
-    match cart {
-        NesBoard::Mmc3(board) if !board.prg_ram_write_enabled(address) => Some("MMC3/MMC6"),
-        NesBoard::Mmc1(board) if !board.prg_ram_write_enabled(address) => Some("MMC1"),
-        NesBoard::Fme7(board) if !board.ram_window_enabled() => Some("FME-7"),
-        NesBoard::Vrc24(board) if !board.wram_enabled() => Some("VRC2/4"),
-        NesBoard::Vrc6(board) if !board.wram_enabled() => Some("VRC6"),
-        _ => None,
-    }
+    let blocked = match cart {
+        NesBoard::Mmc3(board) => (!board.prg_ram_write_enabled(address)).then_some("MMC3/MMC6"),
+        NesBoard::Mmc1(board) => (!board.prg_ram_write_enabled(address)).then_some("MMC1"),
+        NesBoard::Fme7(board) => (!board.ram_window_enabled()).then_some("FME-7"),
+        NesBoard::Vrc24(board) => (!board.wram_enabled()).then_some("VRC2/4"),
+        NesBoard::Vrc6(board) => (!board.wram_enabled()).then_some("VRC6"),
+        NesBoard::Nrom(_)
+        | NesBoard::Discrete(_)
+        | NesBoard::Mmc24(_)
+        | NesBoard::N163(_)
+        | NesBoard::Fds(_) => None,
+        #[cfg(test)]
+        NesBoard::StandInMmc3(_) | NesBoard::StandInMmc5(_) | NesBoard::StandInFds(_) => {
+            return None;
+        }
+    };
+    blocked.filter(|_| cart.battery() && cart.prg_ram_len() != 0)
 }
 
 #[derive(Clone, Copy)]

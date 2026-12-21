@@ -322,6 +322,7 @@ pub(super) fn chr_bank_map(machine: &NesMachine) -> NesChrBankMap {
 
     let (bank_size_bytes, mapped_1k_banks) = match &machine.cart {
         NesBoard::Nrom(board) => return NesChrBankMap::fixed_8k(board.has_chr_ram()),
+        NesBoard::Fds(_) => return NesChrBankMap::fixed_8k(true),
         NesBoard::Discrete(board) => discrete_chr_map(board, total_1k),
         NesBoard::Mmc1(board) => mmc1_chr_map(board, total_1k),
         NesBoard::Mmc3(board) => (CHR_1K, mmc3_chr_map(board, total_1k)),
