@@ -206,7 +206,7 @@ impl Eeprom {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]
 enum Phase {
     Idle,
@@ -223,7 +223,7 @@ enum Phase {
 pod_enum!(Phase: u8 { Idle = 0, Control = 1, High = 2, Low = 3, Receive = 4,
     AckWait = 5, Ack = 6, Send = 7, HostAck = 8, HostAckDone = 9 });
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[allow(clippy::struct_excessive_bools)] // Independent pin drives and latches.
 pub(crate) struct Serial {
     pub scl: bool,

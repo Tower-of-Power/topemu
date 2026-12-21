@@ -64,6 +64,7 @@ pub(super) fn has_banked_prg_ram(cart: &NesBoard) -> bool {
     cart.extra_prg_ram_block().is_some()
         || cart.prg_ram_block().is_some_and(|block| block.len() > 8192)
         || matches!(cart, NesBoard::Fme7(_) | NesBoard::Mmc5(_))
+        || matches!(cart, NesBoard::Tier2(board) if board.protected_prg_ram())
 }
 
 /// Active cartridge PRG-RAM CPU aperture `(start, end, physical_len)` if the

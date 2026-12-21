@@ -568,6 +568,8 @@ mod state_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod tier2_tests;
+#[cfg(test)]
 mod vrc24_tests;
 #[cfg(test)]
 mod vrc6_tests;

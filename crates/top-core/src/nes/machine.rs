@@ -783,6 +783,7 @@ impl NesMachine {
                 {
                     probe.raster(self, at);
                 }
+                self.cart.tick_ppu_dot();
                 let ev = if let Some(hook) = hook {
                     self.debug_dot(exec, hook, at, output, &mut debug_ppu_accesses)
                 } else {
