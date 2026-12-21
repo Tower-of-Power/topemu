@@ -9,6 +9,7 @@ mod neogeo;
 mod neogeo_qualify;
 mod ngcd;
 mod ngcd_qualify;
+mod pce;
 mod x32cd;
 
 use std::{env, ffi::OsString, fs, io, num::NonZeroU64, path::PathBuf, process::ExitCode};
@@ -521,6 +522,9 @@ fn dispatch(args: impl Iterator<Item = OsString>) -> Result<(), String> {
     if args.next_if(|arg| arg == "--gb").is_some() {
         return gb::dispatch(args);
     }
+    if args.next_if(|arg| arg == "--pce").is_some() {
+        return pce::dispatch(args);
+    }
     if args.next_if(|arg| arg == "--lynx").is_some() {
         return lynx::dispatch(args);
     }
@@ -586,14 +590,15 @@ fn dispatch(args: impl Iterator<Item = OsString>) -> Result<(), String> {
 fn main() -> ExitCode {
     if env::args_os().nth(1).is_some_and(|arg| arg == "--help") {
         println!(
-            "{USAGE}\n       {}\n       {}\n       {}\n       {}\n       {}\n       {}\n       {}",
+            "{USAGE}\n       {}\n       {}\n       {}\n       {}\n       {}\n       {}\n       {}\n       {}",
             ngcd::USAGE,
             neogeo::USAGE,
             neogeo_qualify::USAGE,
             x32cd::USAGE,
             a2600::USAGE,
             gb::USAGE,
-            lynx::USAGE
+            lynx::USAGE,
+            pce::USAGE
         );
         return ExitCode::SUCCESS;
     }

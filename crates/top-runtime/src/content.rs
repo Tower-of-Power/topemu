@@ -404,7 +404,7 @@ fn is_media(path: &Path) -> bool {
         "md", "gen", "bin", "smd", "sms", "gg", "sg", "sg1000", "sc", "sc3000", "32x", "a26",
         "lnx", "lyx", "o", "ngp", "ngc", "npc", "gb", "gbc", "cgb", "sgb", "sfc", "smc", "swc",
         "fig", "nes", "unf", "unif", "fds", "qd", "neo", "iso", "cue", "chd", "zip", "7z", "wav",
-        "flac", "ogg", "mp3", "m3u",
+        "flac", "ogg", "mp3", "m3u", "pce",
     ];
     path.extension()
         .and_then(|ext| ext.to_str())
@@ -431,4 +431,112 @@ pub fn load_neogeo_prepared(
     path: &Path,
 ) -> Result<top_content::neogeo::Cartridge, top_content::neogeo::LoadError> {
     top_content::neogeo::Cartridge::from_path(path)
+}
+
+pub use top_content::pce::{
+    Encoding as PceEncoding, MapperChoice as PceMapperChoice, Region as PceCardRegion,
+    is_hucard as is_pce_hucard,
+};
+
+/// The `HuCard` choices a host resolves before it constructs the machine.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PceLaunchOptions {
+    pub card: top_content::pce::Options,
+    /// A physical console strap, independent of the stored dump's bit order.
+    /// Auto uses catalogue metadata and defaults to the Japanese PC Engine.
+    pub region: Option<top_core::pce::PceRegion>,
+}
+
+/// Normalized `HuCard` media and the physical profile selected for launch.
+#[derive(Debug)]
+pub struct PreparedPce {
+    card: top_content::pce::Prepared,
+    profile: top_core::pce::PceProfile,
+}
+
+impl PreparedPce {
+    /// Strip the copier header, normalize bit order, apply ordered patches
+    /// and resolve the mapper and console strap, once, before launch.
+    ///
+    /// # Errors
+    /// Refuses invalid media and mappers outside the currently fitted profiles.
+    pub fn from_bytes(
+        bytes: &[u8],
+        options: PceLaunchOptions,
+        patches: &[&[u8]],
+    ) -> io::Result<Self> {
+        use top_content::pce::{Mapper, Region};
+        use top_core::pce::{PceBase, PceLinear, PceProfile, PceRegion};
+        let card = top_content::pce::prepare_hucard(bytes, options.card, patches)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let linear = match card.mapper() {
+            Mapper::Linear => PceLinear::Split,
+            Mapper::LinearFlat512 => PceLinear::Flat512K,
+            mapper => {
+                return Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    format!(
+                        "HuCard mapper {mapper:?} is unavailable on the current PC Engine profile"
+                    ),
+                ));
+            }
+        };
+        let region = options.region.unwrap_or_else(|| match card.region() {
+            Some(Region::Us) => PceRegion::UnitedStates,
+            Some(Region::Japan) | None => PceRegion::Japan,
+        });
+        let base = match region {
+            PceRegion::UnitedStates => PceBase::TurboGrafx16,
+            PceRegion::Japan => PceBase::PcEngine,
+        };
+        let profile = PceProfile {
+            base,
+            region,
+            linear,
+            ..PceProfile::default()
+        };
+        Ok(Self { card, profile })
+    }
+
+    /// Load a loose `.pce` file using the shared `HuCard` recognizer.
+    ///
+    /// # Errors
+    /// Refuses unreadable files, invalid images, and unresolved mapper choices.
+    pub fn from_path(
+        path: &Path,
+        options: PceLaunchOptions,
+        patches: &[&[u8]],
+    ) -> io::Result<Self> {
+        use io::Read;
+        // Largest recognized HuCard (SF2) plus the optional copier header.
+        const MAX_BYTES: u64 = 5 * 0x8_0000 + 512;
+        let mut bytes = Vec::new();
+        fs::File::open(path)?
+            .take(MAX_BYTES + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > MAX_BYTES || !is_pce_hucard(path, &bytes, bytes.len() as u64) {
+            return Err(invalid("Expected a PC Engine .pce HuCard image"));
+        }
+        Self::from_bytes(&bytes, options, patches)
+    }
+
+    /// Library metadata, including source and normalized content digests.
+    #[must_use]
+    pub const fn card(&self) -> &top_content::pce::Prepared {
+        &self.card
+    }
+
+    #[must_use]
+    pub const fn profile(&self) -> top_core::pce::PceProfile {
+        self.profile
+    }
+
+    /// # Errors
+    /// Refuses an image whose resolved profile cannot construct the machine.
+    pub fn boot(
+        &self,
+        instance: std::num::NonZeroU64,
+    ) -> Result<top_session::PceSession, top_core::pce::PceError> {
+        top_session::PceSession::boot(self.profile, &self.card.rom, instance)
+    }
 }
