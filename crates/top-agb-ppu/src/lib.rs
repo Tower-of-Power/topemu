@@ -195,7 +195,8 @@
 //! select black and remains opaque. RGB555 stores R in 0..4, G in 5..9,
 //! and B in 10..14. Bit 15 participates in color math (note 8).
 //!
-//! Sample DISPCNT at cycle 40 of lines 0..159 and 225..227. BG fetch enables
+//! Sample DISPCNT at cycle 40 of lines 0..159 and 225..227. The first
+//! late-blank sample follows the boundary out of VCOUNT 224. BG fetch enables
 //! and BG/OBJ composition enables require their bit both live and in the
 //! sample two latches older than the newest sample. For example, an enable
 //! first sampled at line n cycle 40 makes the layer eligible at line n+2
@@ -522,10 +523,13 @@
 //! data movement, single-source (NanoBoyAdvance) for latch and request
 //! phases. \[1]\[2]\[5]\[6]
 //!
-//! At the transition from line 162 to 163 sample DMA3 enable and start
-//! timing 3 (DMA3CNT_H bit 15 and bits 12..13). An armed frame requests
-//! DMA3 once per line on lines 2..161 at c=3. At line 162 c=0 clear
-//! DMA3 enable if still enabled. Actual arbitration and the first DMA
+//! At line 162 c=0 stop the outgoing capture, clearing DMA3 enable
+//! if that frame was armed and the channel is still enabled. At the
+//! following boundary, the reference checks the outgoing VCOUNT of 162
+//! before advancing it to 163. At this edge, latch DMA3 enable and
+//! start timing 3 (DMA3CNT_H bit 15 and bits 12..13) for the next frame.
+//! An armed frame requests DMA3 once per line on lines 2..161 at c=3.
+//! Actual arbitration and the first DMA
 //! beat follow the DMA controller. Use normal source, destination,
 //! width, count and repeat rules, with unit count specifying the line
 //! transfer. There is no implicit read of the final pixel stream.
@@ -691,11 +695,14 @@
 //!     disable mosaic, let a final pair be (0x003F,0x07E0). A bit-0
 //!     write taking effect at c=51 swaps the greens at c=52, so the
 //!     pair becomes (0x03FF,0x0420). Derivation: \[2]\[3]\[4].
-//! 20. **Video DMA3.** Enable repeating special DMA3 with count one
-//!     and ordinary valid source/destination through line 163 c=0
-//!     of the previous frame. Expect 160 request timestamps from
-//!     (2,3) to (161,3), no request at (162,3), and its enable bit
-//!     clearing at (162,0). First data beat is scheduled by DMA.
+//! 20. **Video DMA3.** Start with capture unarmed. At line 162 c=1
+//!     enable repeating special DMA3 with count one and ordinary valid
+//!     source/destination. Keep it enabled through the 162-to-163 edge.
+//!     On the next frame expect 160 request timestamps from (2,3) to
+//!     (161,3), no request at (162,3), and DMA3 enable clearing at
+//!     (162,0). If still disabled at the following 162-to-163 edge,
+//!     expect zero requests during the frame after that. First data
+//!     beat is scheduled by DMA.
 //!     Derivation: \[2]\[5].
 //!
 //! ## Known unknowns

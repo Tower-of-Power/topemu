@@ -13,7 +13,7 @@ Video capture transfer count and ordering versus ordinary HBlank/VBlank DMA.
 
 ## What the references say
 
-NanoBoyAdvance hw/ppu/ppu.cc:149-190,236-246 latches around entry to line 163 and requests at c=3. Mesen2 Core/GBA/GbaPpu.cpp:115-120 checks one line earlier and marks line 161 final. Confidence: single-source for each model's behavior, unknown for the hardware question. Reference pins are in the [PPU header](../../crates/top-agb-ppu/src/lib.rs).
+NanoBoyAdvance `hw/ppu/ppu.cc:149-190,236-246` checks the outgoing VCOUNT for the arming latch before incrementing it. It latches at the 162-to-163 boundary for the next frame and requests at c=3. Its stop check runs after incrementing VCOUNT, so it stops the outgoing capture at entry to line 162. Mesen2 `Core/GBA/GbaPpu.cpp:103-120` checks the incremented scanline, arming at entry to line 162. It marks the line 161 request as final. Confidence is single-source for each model's behavior and unknown for hardware. Reference pins are in the [PPU header](../../crates/top-agb-ppu/src/lib.rs).
 
 ## How it could be settled
 
