@@ -3150,6 +3150,9 @@ dependencies = [
 [[package]]
 name = "top-antic"
 version = "0.1.0"
+dependencies = [
+ "top-state",
+]
 
 [[package]]
 name = "top-app"
@@ -3212,6 +3215,7 @@ name = "top-audio"
 version = "0.1.0"
 dependencies = [
  "top-bus",
+ "top-hucpsg",
  "top-opn2",
  "top-psg",
  "top-state",
@@ -3323,8 +3327,10 @@ dependencies = [
  "top-gb-ppu",
  "top-gsu",
  "top-hg51b",
+ "top-huc6272",
  "top-huc6280",
  "top-io",
+ "top-jrisc",
  "top-k2ge",
  "top-lspc",
  "top-m68000",
@@ -3470,6 +3476,9 @@ dependencies = [
 [[package]]
 name = "top-huc6272"
 version = "0.1.0"
+dependencies = [
+ "top-state",
+]
 
 [[package]]
 name = "top-huc6280"
@@ -3481,6 +3490,10 @@ dependencies = [
 [[package]]
 name = "top-hucpsg"
 version = "0.1.0"
+dependencies = [
+ "top-state",
+ "top-time",
+]
 
 [[package]]
 name = "top-i18n"
@@ -3589,6 +3602,9 @@ dependencies = [
 [[package]]
 name = "top-maria"
 version = "0.1.0"
+dependencies = [
+ "top-state",
+]
 
 [[package]]
 name = "top-md"

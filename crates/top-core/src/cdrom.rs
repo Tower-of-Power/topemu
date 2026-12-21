@@ -28,6 +28,8 @@ pub enum SubcodeEvidence {
     SuppliedValidQ([u8; 12]),
     /// Supplied subcode whose 12-byte Q channel failed CRC-16, preserved before replacement.
     SuppliedInvalidQ([u8; 12]),
+    /// No position subcode exists for this synthesized inter-session address.
+    Unavailable,
 }
 
 /// Provenance of a sector's track index for position reports (ADR-0016).
@@ -39,12 +41,15 @@ pub enum IndexEvidence {
     AuthoredLayout(u8),
     /// Synthesized default (0 before INDEX 01, 1 at or after INDEX 01).
     Synthesized(u8),
+    /// Address outside any track extent.
+    Unavailable,
 }
 
 impl IndexEvidence {
     #[must_use]
     pub const fn value(self) -> u8 {
         match self {
+            Self::Unavailable => 0,
             Self::SuppliedValidQ(v) | Self::AuthoredLayout(v) | Self::Synthesized(v) => v,
         }
     }
@@ -120,6 +125,7 @@ impl EvidenceHasher {
                 self.hasher.update([1]);
                 self.hasher.update(q);
             }
+            SubcodeEvidence::Unavailable => self.hasher.update([3]),
             SubcodeEvidence::SuppliedInvalidQ(q) => {
                 self.hasher.update([2]);
                 self.hasher.update(q);
@@ -129,6 +135,7 @@ impl EvidenceHasher {
             IndexEvidence::SuppliedValidQ(v) => self.hasher.update([1, v]),
             IndexEvidence::AuthoredLayout(v) => self.hasher.update([2, v]),
             IndexEvidence::Synthesized(v) => self.hasher.update([3, v]),
+            IndexEvidence::Unavailable => self.hasher.update([4]),
         }
     }
 
@@ -216,4 +223,40 @@ pub(crate) fn edc(bytes: &[u8]) -> u32 {
         }
     }
     crc
+}
+
+// PC-FX sees logical block addresses; the shared media timeline includes the
+// 150-frame lead-in bias. The normalized frame supplies PCM/raw and P–W together.
+impl top_huc6272::scsi::CdDisc for crate::CdMedia {
+    type Fault = MediaFault;
+
+    fn last_track(&self) -> u8 {
+        u8::try_from(self.tracks().len()).unwrap_or_default()
+    }
+
+    fn track(&self, number: u8) -> Option<top_huc6272::scsi::Track> {
+        let track = self.tracks().get(usize::from(number.checked_sub(1)?))?;
+        Some(top_huc6272::scsi::Track {
+            lba: track.index_one - 150,
+            adr: 1,
+            control: if track.data { 4 } else { 0 },
+        })
+    }
+
+    fn lead_out(&self) -> u32 {
+        self.lead_out().saturating_sub(150)
+    }
+
+    fn read(
+        &self,
+        lba: u32,
+        raw: &mut [u8; 2352],
+        subcode: &mut [u8; 96],
+    ) -> Result<bool, MediaFault> {
+        let mut frame = crate::Frame::default();
+        self.read_normalized(lba.saturating_add(150), &mut frame)?;
+        *raw = frame.raw;
+        *subcode = frame.subcode;
+        Ok(frame.kind == crate::SectorKind::Mode1)
+    }
 }

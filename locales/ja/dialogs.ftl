@@ -55,7 +55,9 @@ dialog-mdplus-choose = 別のパックを選ぶ…
 # Context: Title of the dialog asking which console a disc belongs to; $title is the disc's title. Room: one line.
 dialog-choose-system-title = { $title } のシステムを選択
 
+# Context: Title of the dialog asking which bank layout an unlisted raw Atari Lynx .lyx file uses; $title is the game's title. Room: one line.
 dialog-lynx-geometry-title = { $title } のカートリッジ構成を選択
+# Context: Body of the Atari Lynx raw geometry dialog; $bytes is the file size in bytes as plain digits. Room: two lines.
 dialog-lynx-geometry-body = この { $bytes } バイトの生 .lyx イメージは複数のカートリッジ構成に一致します。起動する構成を選んでください。
 
 ## Hosted libretro core picker dialog (E3.8-2).
@@ -77,5 +79,7 @@ dialog-libretro-picker-launch = 起動
 
 ## NES / Famicom board ambiguity dialog (#690).
 
+# Context: Title of the dialog asking which board wiring an ambiguous legacy iNES 1.0 cartridge uses; $title is the game's title. Room: one line.
 dialog-nes-board-title = { $title } のカートリッジ基板を選択
+# Context: Body of the NES / Famicom board ambiguity dialog; $reason explains why the header is ambiguous. Room: two lines.
 dialog-nes-board-body = この旧形式のカートリッジイメージは複数の基板配線に一致します（{ $reason }）。起動する基板を選んでください。

@@ -2,8 +2,16 @@
 # `clippy::doc_markdown` must not ask for backticks around them.
 doc-valid-idents = [
     "..",
+    "AtariAge",
     "BankSet",
+    "CodeBreaker",
+    "ComLynx",
+    "GameShark",
+    "HBlank",
+    "HDraw",
+    "HuC6260",
     "HuCard",
+    "MegaCart",
     "MiSTer",
     "NanoBoyAdvance",
     "PCFXemu",
@@ -16,4 +24,6 @@ doc-valid-idents = [
     "SuperGrafx",
     "TopEmu",
     "TurboGrafx",
+    "VBlank",
+    "VDraw",
 ]

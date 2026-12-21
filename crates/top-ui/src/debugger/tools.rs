@@ -184,8 +184,8 @@ pub(super) enum Data {
     GuestFaults {
         on: bool,
         view: Option<Box<GuestFaultsView>>,
-        toggle: top_host_api::WorkspaceCommand,
-        clear: top_host_api::WorkspaceCommand,
+        toggle: Box<top_host_api::WorkspaceCommand>,
+        clear: Box<top_host_api::WorkspaceCommand>,
     },
     /// An Atari 2600 probe on the debug render panel: its options and the frame.
     A2600Render(A2600RenderOptions, Option<Box<A2600RenderFrame>>),
@@ -196,6 +196,7 @@ pub(super) enum Data {
 /// The panels a session offers. The Mega Drive family has all of them. Another machine
 /// offers the panels its probe answers for, which is what keeps a panel without data off
 /// the selector.
+#[allow(clippy::too_many_lines)]
 pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
     if probe.dma_fifo_tracking().is_some() {
         return vec![
@@ -505,16 +506,16 @@ impl Request {
                     Data::GuestFaults {
                         on,
                         view,
-                        toggle: Action::GbFaults(!on),
-                        clear: Action::ClearGbFaults,
+                        toggle: Box::new(Action::GbFaults(!on)),
+                        clear: Box::new(Action::ClearGbFaults),
                     }
                 } else if let Some(on) = probe.lynx_faults_tracking() {
                     let view = probe.lynx_faults_view().ok().map(Box::new);
                     Data::GuestFaults {
                         on,
                         view,
-                        toggle: Action::LynxFaults(!on),
-                        clear: Action::ClearLynxFaults,
+                        toggle: Box::new(Action::LynxFaults(!on)),
+                        clear: Box::new(Action::ClearLynxFaults),
                     }
                 } else {
                     let on = probe.a2600_faults_tracking()?;
@@ -834,12 +835,11 @@ impl Tools {
             }
             (Panel::SnesAudio, Data::SnesAudio(data)) => return self.snes_audio.show(ui, data),
             (Panel::SnesPpu, Data::SnesPpu(view)) => {
-                return match view {
-                    Ok(view) => self.snes_ppu.show(ui, view, running),
-                    Err(_) => {
-                        ui.label("The SNES PPU viewers are unavailable at this cut.");
-                        None
-                    }
+                return if let Ok(view) = view {
+                    self.snes_ppu.show(ui, view, running)
+                } else {
+                    ui.label("The SNES PPU viewers are unavailable at this cut.");
+                    None
                 };
             }
             (Panel::Hardware, Data::NgpHardware(view)) => {
@@ -962,7 +962,13 @@ impl Tools {
                     toggle,
                     clear,
                 },
-            ) => guest_faults::show(ui, *on, view.as_deref(), toggle.clone(), clear.clone()),
+            ) => guest_faults::show(
+                ui,
+                *on,
+                view.as_deref(),
+                toggle.as_ref().clone(),
+                clear.as_ref().clone(),
+            ),
             (Panel::Faults, Data::A2600Faults { on, view }) => {
                 faults::show(ui, *on, view.as_deref())
             }

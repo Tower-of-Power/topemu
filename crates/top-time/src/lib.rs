@@ -80,6 +80,8 @@ pub enum DomainId {
     SnesApu = 11,
     /// NES / Famicom / Dendy profile-local half-master grid (ADR-0029).
     Nes = 12,
+    /// PC Engine family board grid (ADR-0033).
+    Pce = 13,
     /// Game Boy Advance reference edge grid (ADR-0034).
     Gba = 14,
     /// Atari Jaguar and Jaguar CD region-local grid (ADR-0035).
@@ -95,13 +97,23 @@ pub struct Time {
 pub mod gba;
 mod jag;
 mod nes;
+mod pce;
 mod snes;
 pub use gba::{GbaCut, GbaTimebase};
 pub use jag::{JagStandard, JagTimebase};
 pub use nes::{NesTimebase, NesTimingProfile};
+pub use pce::{PceTimeError, PceTimebase};
 pub use snes::SnesTimebase;
 
 impl Time {
+    #[must_use]
+    pub const fn pce(edge: u64) -> Self {
+        Self {
+            domain: DomainId::Pce,
+            edge,
+        }
+    }
+
     #[must_use]
     pub const fn gba(edge: u64) -> Self {
         Self {
@@ -2011,6 +2023,7 @@ mod ngcd_tests {
             DomainId::SnesMaster,
             DomainId::SnesApu,
             DomainId::Nes,
+            DomainId::Pce,
             DomainId::Gba,
             DomainId::Jag,
         ];

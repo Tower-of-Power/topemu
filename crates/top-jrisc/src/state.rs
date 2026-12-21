@@ -166,76 +166,100 @@ pub(crate) struct Redirect {
 /// Encode with `top_state::Pod`. The board must save its matching bus
 /// records alongside this state. Inspect or change architectural registers
 /// through the accessors on the core.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
-pub struct State {
-    #[id(1)]
-    pub(crate) variant: Variant,
-    #[id(2)]
-    pub(crate) now: u64,
-    #[id(3)]
-    pub(crate) regs: [[u32; 32]; 2],
-    #[id(4)]
-    pub(crate) sram: [u32; 2048],
-    #[id(5)]
-    pub(crate) pc: u32,
-    #[id(6)]
-    pub(crate) flags: u32,
-    #[id(7)]
-    pub(crate) ctrl: u32,
-    #[id(8)]
-    pub(crate) irq: u8,
-    #[id(9)]
-    pub(crate) mtxc: u32,
-    #[id(10)]
-    pub(crate) mtxa: u32,
-    #[id(11)]
-    pub(crate) endian: u32,
-    #[id(12)]
-    pub(crate) hidata: u32,
-    #[id(13)]
-    pub(crate) modulo: u32,
-    #[id(14)]
-    pub(crate) divctrl: DivideMode,
-    #[id(15)]
-    pub(crate) remain: u32,
-    #[id(16)]
-    pub(crate) acc: i64,
-    #[id(17)]
-    pub(crate) mac_chain: bool,
-    #[id(18)]
-    pub(crate) io_read: u16,
-    #[id(19)]
-    pub(crate) io_write: u16,
-    #[id(20)]
-    pub(crate) cpu_irq: bool,
-    #[id(21)]
-    pub(crate) step_go: bool,
-    #[id(22)]
-    pub(crate) old_bank: Option<u8>,
-    #[id(23)]
-    pub(crate) words: [u16; 4],
-    #[id(24)]
-    pub(crate) words_ready: u8,
-    #[id(25)]
-    pub(crate) refill: u8,
-    #[id(26)]
-    pub(crate) redirect: Option<Redirect>,
-    #[id(27)]
-    pub(crate) immediate: Option<Immediate>,
-    #[id(28)]
-    pub(crate) results: [Option<ResultLatch>; 8],
-    #[id(29)]
-    pub(crate) divider: Option<Divide>,
-    #[id(30)]
-    pub(crate) matrix: Option<Matrix>,
-    #[id(31)]
-    pub(crate) local: Option<Memory>,
-    #[id(32)]
-    pub(crate) external: [Option<Memory>; 2],
-    #[id(33)]
-    pub(crate) gateway: Option<Gateway>,
-    #[id(34)]
-    pub(crate) seq: u32,
+// Keep the full standalone chip image and the board's scalar-only
+// continuation in sync, with the original field IDs in both descriptions.
+macro_rules! risc_state {
+    ($($hi:literal => $head:ident: $head_ty:ty;)* @sram
+     $($id:literal => $name:ident: $ty:ty;)*) => {
+        #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+        pub struct State {
+            $(#[id($hi)] pub(crate) $head: $head_ty,)*
+            #[id(4)]
+            pub(crate) sram: [u32; 2048],
+            $(#[id($id)] pub(crate) $name: $ty,)*
+        }
+
+        /// Chip continuation used with independently stamped local SRAM.
+        #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+        pub struct Continuation {
+            $(#[id($hi)] $head: $head_ty,)*
+            $(#[id($id)] $name: $ty,)*
+        }
+
+        impl State {
+            #[must_use]
+            pub const fn continuation(&self) -> Continuation {
+                Continuation { $($head: self.$head,)* $($name: self.$name,)* }
+            }
+
+            #[must_use]
+            pub const fn with_sram(c: Continuation, sram: [u32; 2048]) -> Self {
+                Self { $($head: c.$head,)* sram, $($name: c.$name,)* }
+            }
+        }
+    };
+}
+
+risc_state! {
+    1 => variant: Variant;
+    2 => now: u64;
+    3 => regs: [[u32; 32]; 2];
+    @sram
+    5 => pc: u32;
+    6 => flags: u32;
+    7 => ctrl: u32;
+    8 => irq: u8;
+    9 => mtxc: u32;
+    10 => mtxa: u32;
+    11 => endian: u32;
+    12 => hidata: u32;
+    13 => modulo: u32;
+    14 => divctrl: DivideMode;
+    15 => remain: u32;
+    16 => acc: i64;
+    17 => mac_chain: bool;
+    18 => io_read: u16;
+    19 => io_write: u16;
+    20 => cpu_irq: bool;
+    21 => step_go: bool;
+    22 => old_bank: Option<u8>;
+    23 => words: [u16; 4];
+    24 => words_ready: u8;
+    25 => refill: u8;
+    26 => redirect: Option<Redirect>;
+    27 => immediate: Option<Immediate>;
+    28 => results: [Option<ResultLatch>; 8];
+    29 => divider: Option<Divide>;
+    30 => matrix: Option<Matrix>;
+    31 => local: Option<Memory>;
+    32 => external: [Option<Memory>; 2];
+    33 => gateway: Option<Gateway>;
+    34 => seq: u32;
+}
+
+impl Continuation {
+    #[must_use]
+    pub const fn variant(&self) -> Variant {
+        self.variant
+    }
+    #[must_use]
+    pub const fn now(&self) -> u64 {
+        self.now
+    }
+
+    /// The external request for which the chip still needs a result.
+    #[must_use]
+    pub fn pending(&self) -> Option<Request> {
+        self.gateway
+            .filter(|gateway| gateway.response.is_none())
+            .map(|g| g.request)
+    }
+
+    /// # Errors
+    /// Rejects inconsistent RISC scalar state before local RAM is installed.
+    pub fn validate(&self) -> Result<(), top_state::StateError> {
+        State::with_sram(*self, [0; 2048]).validate()
+    }
 }
 
 impl State {

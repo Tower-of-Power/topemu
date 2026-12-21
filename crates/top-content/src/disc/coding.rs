@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 use top_core::{CdSector, CdToc};
 
 use super::error::{DiscError, ErrorKind};
-use super::model::BuiltTrack;
+use super::model::{BuiltDisc, BuiltTrack};
 
 pub(crate) const SECTOR: usize = 2352;
 pub(crate) const PAYLOAD: usize = 2048;
@@ -254,15 +254,14 @@ fn last_index(track: &BuiltTrack) -> u8 {
         .unwrap_or(1)
 }
 
-pub(crate) fn write_subcode(
-    sectors: &mut [CdSector],
-    tracks: &[BuiltTrack],
-) -> Result<(), DiscError> {
+pub(crate) fn write_subcode(sectors: &mut [CdSector], built: &BuiltDisc) -> Result<(), DiscError> {
     for (offset, sector) in sectors.iter_mut().enumerate() {
         let absolute = u32::try_from(offset).map_err(|_| {
             DiscError::new(ErrorKind::ArithmeticOverflow, "sector index exceeded u32")
         })?;
-        sector.subcode = subcode(tracks, absolute)?;
+        if !built.gap_at(absolute) {
+            sector.subcode = subcode(&built.tracks, absolute)?;
+        }
     }
     Ok(())
 }
@@ -328,32 +327,23 @@ fn pack_subcode(pause: bool, q: &[u8; 12]) -> [u8; 96] {
 }
 
 pub(crate) fn fingerprint(
-    tracks: &[BuiltTrack],
+    built: &BuiltDisc,
+    toc: &CdToc,
     sectors: &[CdSector],
-    lead_out: u32,
 ) -> Result<[u8; 32], DiscError> {
-    let mut hash = fingerprint_prefix(tracks, lead_out)?;
-    let mut cursor = 0usize;
-    for track in tracks {
-        let kind = u8::from(track.data);
-        let len = usize::try_from(track.sectors()).map_err(|_| {
-            DiscError::new(ErrorKind::ArithmeticOverflow, "track length exceeded usize")
-        })?;
-        for _ in 0..len {
-            let sector = sectors.get(cursor).ok_or_else(|| {
-                DiscError::new(ErrorKind::InvalidTimeline, "fingerprint ran out of sectors")
-            })?;
-            hash.update([kind]);
-            hash.update(sector.raw);
-            hash.update(sector.subcode);
-            cursor += 1;
-        }
-    }
-    if cursor != sectors.len() {
+    if u32_len(sectors.len())? != built.lead_out {
         return Err(DiscError::new(
             ErrorKind::InvalidTimeline,
-            "fingerprint sector count did not match the timeline",
+            "fingerprint sector count disagrees with lead-out",
         ));
+    }
+    let mut hash = fingerprint_prefix(built, toc)?;
+    for (absolute, sector) in (0..built.lead_out).zip(sectors) {
+        hash.update([u8::from(
+            built.track_at(absolute).is_some_and(|track| track.data),
+        )]);
+        hash.update(sector.raw);
+        hash.update(sector.subcode);
     }
     Ok(hash.finalize().into())
 }
@@ -364,9 +354,9 @@ pub(super) struct TimelineHasher {
 }
 
 impl TimelineHasher {
-    pub fn new(tracks: &[BuiltTrack], lead_out: u32) -> Result<Self, DiscError> {
+    pub fn new(built: &BuiltDisc, toc: &CdToc) -> Result<Self, DiscError> {
         Ok(Self {
-            canonical: fingerprint_prefix(tracks, lead_out)?,
+            canonical: fingerprint_prefix(built, toc)?,
             media: Sha256::new(),
         })
     }
@@ -388,13 +378,17 @@ impl TimelineHasher {
     }
 }
 
-pub(crate) fn fingerprint_prefix(
-    tracks: &[BuiltTrack],
-    lead_out: u32,
-) -> Result<Sha256, DiscError> {
+pub(crate) fn fingerprint_prefix(built: &BuiltDisc, toc: &CdToc) -> Result<Sha256, DiscError> {
     let mut hash = Sha256::new();
     hash.update(b"TOP-CD-CANON\0");
-    hash.update(1u32.to_le_bytes());
+    let version = if built.sessions.is_empty() {
+        1u32
+    } else {
+        2u32
+    };
+    hash.update(version.to_le_bytes());
+    let tracks = &built.tracks;
+    let lead_out = built.lead_out;
     hash.update(0u32.to_le_bytes());
     hash.update(lead_out.to_le_bytes());
     hash.update(u32_len(tracks.len())?.to_le_bytes());
@@ -407,6 +401,33 @@ pub(crate) fn fingerprint_prefix(
         for point in &track.indices {
             hash.update([point.number]);
             hash.update(point.absolute.to_le_bytes());
+        }
+    }
+    if version == 2 {
+        let layout = toc.layout().ok_or_else(|| {
+            DiscError::new(
+                ErrorKind::InvalidTimeline,
+                "session identity requires a CD layout",
+            )
+        })?;
+        hash.update(u32_len(layout.sessions().len())?.to_le_bytes());
+        for session in layout.sessions() {
+            hash.update([session.first_track, session.last_track]);
+            hash.update(session.start.to_le_bytes());
+            hash.update(session.lead_out.to_le_bytes());
+        }
+        for track in layout.tracks() {
+            hash.update(track.stored_start.to_le_bytes());
+            hash.update(track.program_end.to_le_bytes());
+            hash.update(track.raw_program_end.to_le_bytes());
+            hash.update(track.end.to_le_bytes());
+            for status in [track.virtual_pregap, track.stored_pregap] {
+                hash.update([match status {
+                    top_core::CdRawStatus::Stored => 1,
+                    top_core::CdRawStatus::Synthesized => 2,
+                    top_core::CdRawStatus::Unavailable => 3,
+                }]);
+            }
         }
     }
     hash.update(lead_out.to_le_bytes());
@@ -423,26 +444,10 @@ fn u32_len(len: usize) -> Result<u32, DiscError> {
 }
 
 pub(crate) fn toc_from(
-    tracks: &[BuiltTrack],
+    toc: CdToc,
     sectors: Vec<CdSector>,
-    lead_out: u32,
     fingerprint: [u8; 32],
 ) -> Result<CdToc, DiscError> {
-    let cd_tracks = tracks
-        .iter()
-        .map(|track| top_core::CdTrack {
-            start: track.start,
-            index_one: track.index_one,
-            data: track.data,
-        })
-        .collect::<Vec<_>>()
-        .into_boxed_slice();
-    let toc = CdToc::new(cd_tracks, lead_out).ok_or_else(|| {
-        DiscError::new(
-            ErrorKind::InvalidTimeline,
-            "CdToc rejected the assembled timeline",
-        )
-    })?;
     Ok(toc
         .with_sectors(sectors.into_boxed_slice())
         .ok_or_else(|| {

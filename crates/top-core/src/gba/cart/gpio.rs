@@ -3,7 +3,7 @@
 //!
 //! ## Used in
 //!
-//! GPIO-capable mask-ROM boards, including Boktai (RTC/solar) and WarioWare:
+//! GPIO-capable mask-ROM boards, including Boktai (RTC/solar) and `WarioWare`:
 //! Twisted! (gyro/rumble). Population and wiring are board metadata. \[1]
 //!
 //! ## Overview
