@@ -353,6 +353,17 @@ All items below are **blocked** until real 3DO hardware (FZ-1 Green, FZ-10 Anvil
 - [U-1076 — Control Port `HC4066` audio passthrough truth table and attenuation](U-1076-tdo-pbus-audio-passthrough.md) (**blocked**; Control Port audio; impact low — send outgoing codes `00`..`11` to `FZ-JP1X` and GoldStar pads with distinct L/R tones and measure headphone jack routing across 1..8 chained pads)
 - [U-1077 — FMV cartridge absent-slot timeout, variant IDs, and DMA thresholds](U-1077-tdo-fmv-cartridge-survey.md) (**blocked**; post-demo #903; impact low — capture `CREADY-` / `ABT_CLIOT` timing on an empty slot, then record `FMVID`, `LFSRREG` ROM reads, and CL450/AV110 DMA bursts on `FZ-FV1`, `FZ-FV10`, and GoldStar DVM)
 
+## Atari Jaguar
+
+- **Blocked** — [U-2842, Active register writes and undocumented reads](U-2842-jag-blitter-active-register-writes.md). Trace byte, word and long writes to each register group in an active blit. Record the next address, inner count, status and post-blit readback.
+- **Blocked** — [U-2843, Address masks, depth offsets and step edges](U-2843-jag-blitter-address-step-edges.md). Sweep A2 wrap, Z offsets 0–7, UPDA1F/UPDA1 combinations and A1 DDA Y sign. Capture the transferred addresses and pointer readback.
+- **Blocked** — [U-2844, Collision stop timing and bus ownership](U-2844-jag-blitter-collision-stop-phase.md). Trigger each comparator on the first, middle and last pixel with and without Z writes. Record bus grant, status, pointers, count and the transfer after each strobe.
+- **Blocked** — [U-2845, Packed alignment and comparator modes](U-2845-jag-blitter-packed-colour-alignment.md). Sweep every source/destination offset at 1/2/4bpp, then expand walking bits into each phrase format using distinct source, pattern and destination bytes.
+- **Blocked** — [U-2846, Carry gates, arithmetic conflicts and pixel depth inhibit](U-2846-jag-blitter-adder-and-z-conflicts.md). Sweep carry boundaries and signed extremes with TOPBEN and TOPNEN independent, then vary Z controls and BKGWREN while recording lane data and write strobes.
+- **Blocked** — [U-2847, DMA cadence and Object Processor preemption](U-2847-jag-blitter-dma-cadence.md). Capture request, grant and write signals for each transfer port, alignment and page condition, including disabled DSTEN and BUSHI during an OP header.
+- **Blocked** — [U-2848, A1 clip timing and destination masks](U-2848-jag-blitter-clip-timing.md). Sweep both sides of each clip boundary with DSTA2, unaligned clip widths, CLIP_A1 clear, DDA jumps and DSTWRZ. Record colour and Z separately.
+- **Blocked** — [U-2849, Counter sign transitions and hung transfers](U-2849-jag-blitter-counter-hang.md). Capture counts zero, 1, $7FFF, $8000 and $FFFF with even and odd starts in sub-byte phrase mode. Trace continued writes, active count writes and reset.
+
 ## All compositions
 
 - [U-0059 — Same-edge grant winners, tie priority, and reset clock phase per board](U-0059-all-same-edge-grants-reset-phase.md) (Bus arbitration (all systems); impact high — determinism claims rest on unmeasured ties; E-clock phase shares the U-0085 ROM)
