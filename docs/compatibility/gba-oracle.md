@@ -68,8 +68,8 @@ all zeros).
    runner saw its one write (`DISPCNT`, at cycle 91).
 4. **Callback values are cut to 8 bits for `exec`.** Read the opcode from
    `pipeline.execute.opCode` or from memory.
-5. **MCP watch and breakpoint events have no PC.** The bridge reads `state.pc`,
-   which the GBA CPU state does not have. Events give address, value and cycle
+5. **MCP watch and breakpoint events have no PC.** The bridge looks for a
+   `pc` key in the CPU state, and the GBA state has only `r15`. Events give address, value and cycle
    only.
 6. **`r15` is the prefetch address.** Use `pipeline.execute.address` for the
    instruction that made an access.
@@ -83,7 +83,7 @@ all zeros).
 | DMA transfers | Data and timing, Lua | Reads and writes appear as ordinary callbacks | No channel or DMA flag. Attribute by address against `dmaController.ch[n].source`, `.destination` and `.control`, the only DMA fields in the state |
 | IRQ taken | Yes, Lua | `emu.eventType.irq` | Fires after exception entry, at the handler |
 | IRQ raised | Indirect | Poll `memoryManager.if`, `ie`, `ime` in the `exec` callback | Resolution is one instruction |
-| CDL per ROM byte | Yes, MCP and Lua | `cdl.export` with `gbaPrgRom`, or `emu.getCdlData` | ROM only, not code run from RAM. Code `0x01`, data `0x02`, jump target `0x04`, sub entry `0x08`; the Thumb bit `0x20` shows only in `raw`. Opcode fetches do not mark data; DMA reads do |
+| CDL per ROM byte | Yes, MCP and Lua | `cdl.export` with `gbaPrgRom`, or `emu.getCdlData` | ROM only, not code run from RAM. Code `0x01`, data `0x02`, jump target `0x04`, sub entry `0x08`; the Thumb bit `0x20` shows only in `raw`. Opcode fetches do not mark data; DMA reads do (the probe's four-word table, read only by DMA3, is marked data) |
 | Screen, state, registers | Yes, MCP | `video.export_frame`, `console.state`, `cpu.registers` | |
 | Full-run counters | Yes, MCP | `trace.start` / `trace.stop` | Frames and cycles only, not an instruction log |
 
