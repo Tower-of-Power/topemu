@@ -544,7 +544,20 @@ impl Suzy {
     /// Advance while Suzy owns the bus. The caller must bound the interval
     /// by the next competing event or observation. Returns true on completion.
     pub fn advance_sprites(&mut self, ticks: u32, mut ram: impl FnMut(RamAccess) -> u8) -> bool {
-        self.advance_sprite_bus::<false>(ticks, |event| match event {
+        self.advance_sprite_bus_counted::<false>(ticks, |event| match event {
+            SpriteBusEvent::Ram(access) => ram(access),
+            SpriteBusEvent::Trace(_) => 0,
+        })
+        .0
+    }
+
+    /// Play-mode sprite advance returning `(completed, ticks_consumed)`.
+    pub fn advance_sprites_play(
+        &mut self,
+        ticks: u32,
+        mut ram: impl FnMut(RamAccess) -> u8,
+    ) -> (bool, u32) {
+        self.advance_sprite_bus_counted::<false>(ticks, |event| match event {
             SpriteBusEvent::Ram(access) => ram(access),
             SpriteBusEvent::Trace(_) => 0,
         })
@@ -556,19 +569,22 @@ impl Suzy {
         ticks: u32,
         bus: impl FnMut(SpriteBusEvent) -> u8,
     ) -> bool {
-        self.advance_sprite_bus::<true>(ticks, bus)
+        self.advance_sprite_bus_counted::<true>(ticks, bus).0
     }
 
-    fn advance_sprite_bus<const TRACE: bool>(
+    fn advance_sprite_bus_counted<const TRACE: bool>(
         &mut self,
         mut ticks: u32,
         mut bus: impl FnMut(SpriteBusEvent) -> u8,
-    ) -> bool {
+    ) -> (bool, u32) {
+        let start = ticks;
         if !self.eligible() {
-            return false;
+            return (false, 0);
         }
         while ticks != 0 {
-            self.grant_lcd();
+            if self.sprite.lcd_debt != 0 {
+                self.grant_lcd();
+            }
             let e = &mut self.sprite.engine;
             if e.stolen != 0 {
                 let elapsed = ticks.min(u32::from(e.stolen));
@@ -626,11 +642,11 @@ impl Suzy {
                     self.sprite.busy = false;
                     self.sprite.lcd_debt = 0;
                     self.sprite.engine = Engine::COLD;
-                    return true;
+                    return (true, start - ticks + 1);
                 }
             }
         }
-        false
+        (false, start)
     }
 
     fn sprite_trace_before_step(&self, phase: Phase) -> Option<SpriteTrace> {

@@ -297,7 +297,31 @@ impl Uart {
         8 - self.divider
     }
 
+    pub(crate) const fn has_tick_tail(&self) -> bool {
+        matches!(self.tx_tail, TxTail::Tick)
+    }
+
+    pub(crate) const fn tx_active(&self) -> bool {
+        self.tx.is_some() || self.tx_hold.is_some() || !matches!(self.tx_tail, TxTail::Empty)
+    }
+
+    pub(crate) fn fast_forward(&mut self, ticks: u64) {
+        if self.rx_head.echo_hold != 0 || self.rx_hold.echo_hold != 0 {
+            let sub = u16::try_from(ticks.min(u64::from(u16::MAX))).unwrap_or(u16::MAX);
+            self.rx_head.echo_hold = self.rx_head.echo_hold.saturating_sub(sub);
+            self.rx_hold.echo_hold = self.rx_hold.echo_hold.saturating_sub(sub);
+        }
+    }
+
     pub(crate) fn tick(&mut self, wire_high: bool, timer4_borrow: bool, us_tap: bool) {
+        if self.rx_head.echo_hold == 0
+            && self.rx_hold.echo_hold == 0
+            && matches!(self.tx_tail, TxTail::Empty)
+            && !(self.turbo && us_tap)
+            && (self.turbo || !timer4_borrow)
+        {
+            return;
+        }
         self.rx_head.echo_hold = self.rx_head.echo_hold.saturating_sub(1);
         self.rx_hold.echo_hold = self.rx_hold.echo_hold.saturating_sub(1);
         if matches!(self.tx_tail, TxTail::Tick) {
