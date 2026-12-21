@@ -206,6 +206,7 @@ impl GbaCpu {
         let clocks = match code {
             2..=4 | 7 => 1,
             13 => {
+                // GBA-3 uses the old destination as the Booth multiplier.
                 let m = multiply_cycles(a, true);
                 c = gba_multiply_carry(b, a, 0, true, false, m);
                 m

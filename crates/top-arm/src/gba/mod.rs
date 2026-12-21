@@ -128,6 +128,7 @@ struct Writeback {
 /// Positional CPU and continuation state. Capture it and the matching bus
 /// checkpoint at the same scheduler cut.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
+#[retired(8)] // The provisional before-probe flag became implicit in the receipt.
 pub struct GbaState {
     #[id(1)]
     regs: State,
@@ -704,16 +705,6 @@ impl GbaCpu {
         if self.s.now >= horizon && !recovering_grant {
             return Err(Stop::Bound);
         }
-        if self.s.receipt == Receipt::Start
-            && matches!(self.s.phase, Phase::RefillFirst | Phase::RefillSecond)
-        {
-            bus.arm_execute(
-                self.config.master,
-                self.s.now,
-                self.s.insn_pc,
-                self.s.regs.r[15],
-            );
-        }
         if B::ACCESS_PROBES && self.s.receipt == Receipt::Start {
             bus.probe(&ProbeEvent::Before {
                 master: req.master,
@@ -724,6 +715,16 @@ impl GbaCpu {
             if self.s.now >= limit.until.min(bus.until()) {
                 return Err(Stop::Bound);
             }
+        }
+        if self.s.receipt == Receipt::Start
+            && matches!(self.s.phase, Phase::RefillFirst | Phase::RefillSecond)
+        {
+            bus.arm_execute(
+                self.config.master,
+                self.s.now,
+                self.s.insn_pc,
+                self.s.regs.r[15],
+            );
         }
         match bus.cycle(&req) {
             Access::Done(result) => {
