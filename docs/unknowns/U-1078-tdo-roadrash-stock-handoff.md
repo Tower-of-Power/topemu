@@ -2,7 +2,7 @@
 # U-1078 — Stock FZ-1 BIOS / Portfolio XBUS `ExpCtl` arbitration, DIPIR handoff, and MEI cold-boot contracts
 
 - **System** — `tdo`
-- **Impact** — the Stage 2 contracts unblock the stock FZ-1 CD2 data-read smoke and the *Road Rash* handoff. The U-1039 Stage 2 SPORT fix also advances boot through the opening movie to the title. U-1079 tracks the controller-input blocker found there.
+- **Impact** — the Stage 2 contracts unblock the stock FZ-1 CD2 data-read smoke and the *Road Rash* handoff. The U-1039 Stage 2 SPORT fix also advances boot through the opening movie to the title. [U-1079] records the epoch 15 Milestone D pass after the PBUS timing fix.
 - **Source keys and contract** — CLIO specification (`crates/top-clio/src/lib.rs` §4 notes 12–15), CD drive specification (`crates/top-core/src/tdo/drive.rs` notes 1, 2, 3, 5, 9), board specification (`crates/top-core/src/tdo/board.rs` notes 4, 8), Epic #422 / Issue #715
 
 ## Question
@@ -70,9 +70,9 @@ and `AUD1=5e455d139b6d2c02` with 799 non-silent samples. The stock 300-field
 boot checkpoint retains uninterrupted, split, and File-restored parity
 (`File=d3774eccd9b31396`).
 
-The title and credits follow the opening movie. [U-1079] records the
-channel 8 DMA rearm trace and the missing controller response blocking
-Milestone D.
+The title and credits follow the opening movie. [U-1079] records the epoch 14
+channel 8 DMA rearm trace and the epoch 15 Milestone D pass through the
+menus into a pad-controlled race.
 
 [U-1039]: U-1039-madam-sport.md
 [U-1079]: U-1079-tdo-roadrash-pbus-rearm.md

@@ -100,6 +100,30 @@ fn retail_fighting_stick_and_arcade_pod_have_distinct_framing() {
 }
 
 #[test]
+fn pad_headphone_route_and_gun_leds_latch_from_the_final_word() {
+    let mut link = TdoPbusState::power_on();
+    assert!(link.set_controller(2, Some(NTSC_GUN), NTSC));
+    let mut wire = 0;
+    transfer(&mut link, &mut wire, &[0; 2]);
+    for route in 0..4 {
+        let command = 0xC0; // Both gun LEDs, immediately upstream of the pad bits.
+        transfer(&mut link, &mut wire, &[u32::MAX, (command << 2) | route]);
+        let previous = link.output_command(0);
+        let _ = link.exchange_word(wire, 1, 0, true);
+        let load = wire + super::LOAD_CLOCKS;
+        link.advance(load - 1, 1);
+        assert_eq!(link.output_command(0), previous);
+        link.advance(load, 1);
+        assert_eq!(link.output_command(0), Some(route));
+        assert_eq!(link.output_command(2), Some(command));
+        while let Some(edge) = link.next_edge() {
+            link.advance(edge, 1);
+            wire = edge;
+        }
+    }
+}
+
+#[test]
 fn eight_mixed_slots_shift_without_padding_between_devices() {
     let mut link = TdoPbusState::power_on();
     for (slot, host) in (0..).zip([
@@ -150,7 +174,7 @@ fn eight_mixed_slots_shift_without_padding_between_devices() {
     });
     assert_eq!(
         commands,
-        [1, 0, 0x59, 0xFF_7B3D, 0xB7, 0xE1_95D3, 2, 0x21_30A9]
+        [3, 3, 0xDE, 0x88_9ABC, 0xA9, 0x0F_EDCB, 1, 0xD9_50C8]
     );
     assert!(link.validate(NTSC).is_ok());
 }
@@ -176,7 +200,7 @@ fn eight_flightsticks_fill_the_wire_and_latch_all_192_output_bits() {
             .all(|p| p == [1, 0x7B, 8, 0x55, 0x6A, 0xAF, 0xFE, 0x8A, 0xA0])
     );
     transfer(&mut link, &mut wire, &[0]);
-    for (slot, command) in (0..).zip([0x6A_2C48, 0x2C_481E, 0x48_1E6A, 0x1E_6A2C].repeat(2)) {
+    for (slot, command) in (0..).zip([0x34_5678, 0x56_7812, 0x78_1234, 0x12_3456].repeat(2)) {
         assert_eq!(link.output_command(slot), Some(command));
     }
 }
@@ -187,7 +211,10 @@ fn live_swap_replaces_the_chain_at_the_next_dma_load() {
     assert!(system.tdo_set_pad(7, Some(1 << 11)));
     arm_dma(&mut system, 8);
     let clock = u64::from(system.tdo_timebase().dspp());
-    run_to(&mut system, 27_000 * clock);
+    run_to(
+        &mut system,
+        (super::LOAD_CLOCKS + 6 * super::BIT_CLOCKS) * clock,
+    );
     assert!(system.tdo_pbus().bits_shifted() > 0);
     assert!(system.tdo_set_controller(0, Some(STICK)));
     assert!(system.tdo_set_controller(7, None));
@@ -218,7 +245,7 @@ const PAL_BEAM: u64 = 45_784 * 1_058_400;
 fn gun_dma(profile: TdoProfile, gun: Host) -> System<Tdo> {
     let mut system = boot_synthetic(profile, LOOP);
     assert!(system.tdo_set_controller(0, Some(gun)));
-    arm_dma(&mut system, 8);
+    arm_dma(&mut system, 12);
     system
 }
 

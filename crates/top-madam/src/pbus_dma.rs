@@ -10,10 +10,11 @@
 //! 2. The final beat clears the gate and reports completion to CLIO INT1 bit
 //!    0. Serial shifting of the last word can continue after that edge.
 //! 3. Receive and send use aligned physical RAM addresses. The guest can
-//!    rewrite the descriptors between grants.
+//!    rewrite the aligned descriptors for subsequent effects. A negative
+//!    count or a cleared gate cancels a held grant.
 //!
-//! References: MADAM notes 12–13 (`lib.rs:481–517`), PBUS §2
-//! (`top-core/src/tdo/pbus.rs:336–383`), ADR-0026 tie order. Exact silicon
+//! References: MADAM notes 12–13 (`lib.rs:532–597`), PBUS §2
+//! (`top-core/src/tdo/pbus.rs:380–487`), ADR-0026 tie order. Exact silicon
 //! arbitration and serial timing remain under U-1038 and U-1070.
 
 use crate::{
@@ -68,7 +69,7 @@ impl Madam {
     pub(crate) fn write_pbus_word(&mut self, offset: u32, value: u32) {
         let index = ((offset - 0x0400) / 4) as usize;
         self.state.dma_stack[index] = if offset == 0x057C { value } else { value & !3 };
-        if !self.state.pbus_requested() {
+        if offset == 0x0574 && value & SIGN != 0 {
             self.state.pbus_effect = None;
         }
     }

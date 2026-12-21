@@ -5,11 +5,10 @@
   source, and length words while a PBUS packet is still shifting? Which
   edges start a new serial `Load` or signal completion when the guest writes
   a fresh count once per NTSC field?
-- **Why it matters** — *Road Rash (USA)* reaches the title and scrolling
-  credits after the [U-1039] fix. The game programs channel 8 each field in
-  the trace below. The emulated link keeps the previously latched neutral
-  packet despite held controller buttons. The bounded run did not reach
-  the race menus or gameplay required by Milestone D (#715).
+- **Why it matters** — After the [U-1039] fix, *Road Rash (USA)* reached the
+  title and scrolling credits in behavior epoch 14. While the game programmed
+  channel 8 each field, PBUS kept the previously latched neutral packet
+  despite held controller buttons. This prevented entry to the race menus.
 - **What the references say** — The [MADAM spec] note 13 assigns PBUS DMA and
   completion to MADAM and records the vendor's statement that completion may
   precede the final serial word by four scanlines. The exact timing of
@@ -24,10 +23,48 @@
   held non-neutral standard pad. A vendor timing reference or a synthetic
   ARM program replaying the two consecutive field schedules can establish
   a Stage 2 contract.
-- **Current implementation choice** — Retain the existing PBUS timing and
-  descriptor behavior while those details are open.
+- **Current implementation** — Behavior epoch 15 implements the
+  [U-1070 Stage 2 contract]. The 200-byte packet finishes within a field,
+  giving each new descriptor a fresh Load. Cancellation closes the frame,
+  live nonnegative rewrites preserve it, and a re-arm waits for any remaining
+  serial bits. Physical timing and illegal rewrites still need a console trace.
 
-## TopEmu trace
+## Milestone D trace (epoch 15)
+
+The hash-pinned BIOS and disc below reach these screens from a cold boot.
+Field counts are completed NTSC fields.
+
+| Field | Screen | VID2 |
+| ---: | --- | --- |
+| 840 | Electronic Arts splash | `4aa74bee0feaf83b` |
+| 1320 | Road Rash title | `6fa5456e35f1b6f0` |
+| 1680 | Thrash Mode selection | `8227ddcc389f34f4` |
+| 1920 | The City selection | `f5e26a02a83675f4` |
+
+The input script in `gameplay_tests.rs` holds 20-field A or Play/Pause
+pulses through field 2299, then leaves the pad neutral until The City race
+checkpoint at field 2880 (tick `12713500800000`, 48.048 emulated seconds).
+The first field emitted from that checkpoint has `VID2=43cd4c70e4fdbd6d`.
+
+Two 90-field runs start from the same File checkpoint. In the controlled
+run, B accelerates, left then right steers, and C pulses send the attack
+input. At field 2970, the bike has moved down the course and the
+speedometer reads 18. The neutral bike remains at 0.
+
+| Input | VID2 | AUD1 | File |
+| --- | --- | --- | --- |
+| Neutral | `4625df110d77de2b` | `e35adec767d9b976` | `a6f78fbf6ab0f01a` |
+| Controlled | `16c4a0900864de83` | `f75c58d27c1a619c` | `dd4cf2066cb2943b` |
+
+Both fields have 154,043 visible dots and 799 non-silent PCM samples.
+Uninterrupted, split, and mid-field File-restored execution agree for each
+input. Field-boundary NVRAM changes occurred at BIOS fields 9 and 10.
+The menus and race left NVRAM at the initial digest `f99743097774fc4d`,
+and both confirmed images reloaded byte for byte on a cold boot.
+
+Milestone D passed with the stock FZ-1 USA profile.
+
+## TopEmu trace (epoch 14)
 
 Stock FZ-1 USA BIOS SHA-1 `34bf189111295f74d7b7dfc1f304d98b8d36325a` with
 *Road Rash (USA)* normalized disc SHA-256
@@ -83,5 +120,6 @@ has `VID2=fcc7c44657d1c7d2`, `AUD1=1a36925057fb5d75` (799 non-silent
 samples), and `File=5a397771ca4c8f35`. The drive is Ready at disc frame
 44,423, and NVRAM still hashes to `f99743097774fc4d`.
 
+[U-1070 Stage 2 contract]: U-1070-tdo-pbus-dma-timing-and-outgoing.md
 [U-1039]: U-1039-madam-sport.md
 [MADAM spec]: ../../crates/top-madam/src/lib.rs
