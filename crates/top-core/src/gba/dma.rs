@@ -53,7 +53,8 @@
 //!    exit cycle per contiguous DMA drain, including multiple pending channels;
 //!    no second entry/exit pair per preemption. CPU bus requests wait, except
 //!    a locked CPU transaction completes before DMA takes the bus. CPU
-//!    internal cycles can overlap DMA ownership. \[2\]\[3\]\[4\]
+//!    internal cycles can overlap DMA ownership. This is the GBA board's
+//!    arbitration policy under ADR-0032. \[2\]\[3\]\[4\]
 //! 3. **Endpoint timing (single-source, NanoBoyAdvance).** Each channel run
 //!    segment starts with a fresh cartridge burst. The first Game Pak beat
 //!    of either endpoint is N (source before destination); subsequent beats

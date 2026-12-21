@@ -80,17 +80,17 @@
 //! 0A0,0A4      FIFO_A,B (words)       —         FFFFFFFF   empty
 //! 0B0–0DF      DMA0–3                 see dma.rs for every register
 //! 100–10F      Timer 0–3              see timers.rs for every register
-//! 120          SIODATA32 (word)      FFFFFFFF  FFFFFFFF   see serial note
-//! 120–127      SIOMULTI0–3           FFFF      FFFF       see serial note
+//! 120          SIODATA32 (word)      FFFFFFFF  FFFFFFFF   hardware only
+//! 120–127      SIOMULTI0–3           FFFF      FFFF       hardware only
 //! 128          SIOCNT                by mode  by mode    0000
-//! 12A          SIOMLT_SEND/SIODATA8  FFFF/00FF FFFF/00FF  see serial note
+//! 12A          SIOMLT_SEND/SIODATA8  FFFF/00FF FFFF/00FF  hardware only
 //! 130          KEYINPUT              03FF      0000       03FF
 //! 132          KEYCNT                C3FF      C3FF       0000
 //! 134          RCNT                  C1FF      C1FF (*)   0000
-//! 136          IR (prototype only)   —         —          —
-//! 140          JOYCNT                0047      0047       see serial note
-//! 150,154      JOY_RECV/TRANS (word)  FFFFFFFF  FFFFFFFF   see serial note
-//! 158          JOYSTAT               003A      0030       see serial note
+//! 136          IR (prototype only)   zero      ignored    0000 (baseline)
+//! 140          JOYCNT                0047      0047       hardware only
+//! 150,154      JOY_RECV/TRANS (word)  FFFFFFFF  FFFFFFFF   hardware only
+//! 158          JOYSTAT               003A      0030       hardware only
 //! 200          IE                    3FFF      3FFF       0000
 //! 202          IF                    3FFF      3FFF       0000 (W1C)
 //! 204          WAITCNT               DFFF      5FFF       0000
@@ -119,12 +119,14 @@
 //! RCNT low nibble reads pin states and writes drive outputs in GPIO mode
 //! when the corresponding direction is output (*) and bits 9–13 read zero.
 //! JOYCNT flags 0–2 are W1C. JOYSTAT bits 1 and 3 are status and bits 4–5
-//! are scratch. The board reference serial stub stores SIOCNT and RCNT
+//! are scratch. The pinned NanoBoyAdvance partial serial model stores SIOCNT and RCNT
 //! with masks FFFF/FFFF and reset 0000. In that stub, SIOCNT bit 7 starts a
-//! timed transfer (writing 0 while busy does not clear it) and clears on
-//! completion; other serial registers above read open bus and discard
-//! writes. Thus there is no driven reset value for the stub's data and JOY
-//! rows. Link and pin details belong to `sio.rs`. \[2\]\[8\]
+//! timed transfer and stays set until completion. The four delays for
+//! SIOCNT bits (12,1) = (0,0), (0,1), (1,0), (1,1) are 512, 64, 2048,
+//! 256 clocks. The hardware-only rows have open-bus reads and ignored
+//! writes in this reference model. The prototype IR slot reads zero
+//! because the serial decoder supplies a zero upper halfword with RCNT.
+//! The serial specification belongs to `sio.rs` (#474). \[2\]\[8\]
 //!
 //! ## Behaviour and quirks
 //!
@@ -329,6 +331,10 @@
 //!     first WS1 S halfword miss → 5 (WS0 N at reset fields). Set WS0 first
 //!     selection 2 before this test to distinguish it: miss → 3; next
 //!     WS1 S halfword → 5. \[2\]\[6\]
+//! 11. In ARM state with newest fetched word `AABBCCDD`, read halfwords
+//!     at `04000136` and `04000138` → `0000` and `CCDD`, respectively.
+//!     The RCNT upper half is decoded zero; the neighboring word is open
+//!     bus. \[2\]\[3\]
 //!
 //! ## Known unknowns
 //!
@@ -345,7 +351,8 @@
 //!
 //! 1. Martin Korth, [GBATEK](https://problemkaputt.de/gbatek.htm), local
 //!    snapshot `gbatek.htm:490–735,3525–3662,6787–6892`.
-//! 2. NanoBoyAdvance \[NBA\], `src/nba/src/bus/io.cc:12–230,233–398,437–562,573–682`.
+//! 2. NanoBoyAdvance \[NBA\], `src/nba/src/bus/io.cc:12–230,233–398,437–562,573–682`
+//!    and `src/nba/src/bus/io.hh:98`. Issue #465 designates this reference.
 //! 3. \[NBA\], `src/nba/src/bus/bus.cc:26–43,81–351`,
 //!    `src/nba/src/arm/arm7tdmi.hh:49–70` and `src/nba/src/arm/handlers/memory.inl:26–58`.
 //! 4. \[NBA\], `src/nba/src/bus/bus.hh:128–239`, `src/nba/src/hw/ppu/ppu.hh:45–138`.
