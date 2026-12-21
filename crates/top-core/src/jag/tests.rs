@@ -469,3 +469,95 @@ fn cpu_accepts_tom_vector_and_faults_on_unclaimed_cpu_space() {
         assert_eq!(&sys.jag_dram()[MAILBOX..MAILBOX + 2], &expected);
     }
 }
+
+#[derive(Default, Debug, PartialEq, Eq)]
+struct JerryPcm(Vec<(u64, [i16; 2])>);
+
+impl top_bus::av::AudioSink for JerryPcm {
+    fn push(&mut self, batch: top_bus::av::PcmBatch<'_>) {
+        assert_eq!(batch.rate, 48_000);
+        self.0.extend((batch.first..).zip(batch.frames.iter().copied()));
+    }
+}
+
+fn jerry_program() -> System<Jag> {
+    let mut firmware = firmware(Profile::default());
+    let mut wave = [0; 0x1000];
+    wave[..4].copy_from_slice(&(-4660i32).to_be_bytes());
+    firmware.wave = Image::new(&wave);
+    let mut sys = System::jag_power_on(firmware, None, 0, NonZeroU64::MIN).unwrap();
+    let machine = &mut sys.machine.sys;
+    // Authored DSP code reads a synthetic wave coefficient, writes distinct
+    // values to the two TX registers, and stops through its own D_CTRL.
+    let words = [
+        38 << 10, 0xd000, 0x00f1,       // MOVEI wave,r0
+        41 << 10 | 1,                   // LOAD (r0),r1
+        38 << 10 | 2, 0xa148, 0x00f1,  // MOVEI LTXD,r2
+        47 << 10 | 2 << 5 | 1,         // STORE r1,(r2)
+        38 << 10 | 1, 0x1234, 0,       // MOVEI #4660,r1
+        38 << 10 | 2, 0xa14c, 0x00f1,  // MOVEI RTXD,r2
+        47 << 10 | 2 << 5 | 1,         // STORE r1,(r2)
+        38 << 10 | 2, 0xa114, 0x00f1,  // MOVEI D_CTRL,r2
+        47 << 10 | 2 << 5 | 3,         // STORE r3,(r2)
+    ];
+    for (n, word) in (0..).zip(words) {
+        mmio(&mut machine.board, &mut machine.bus, 0xf1_b000 + 2 * n, word, CycleKind::Write, 0);
+    }
+    for (addr, word) in [(0xf1_a114, 0), (0xf1_a116, 1), (0xf1_a156, 0x15)] {
+        mmio(&mut machine.board, &mut machine.bus, addr, word, CycleKind::Write, 0);
+    }
+    sys
+}
+
+fn jerry_audio<X: Exec>(sys: &mut System<Jag>, exec: &mut X, at: u64, pcm: &mut JerryPcm)
+where
+    X::Obs: Rewind,
+{
+    let mut recovery = sys.slot();
+    let cut = Time::jag(at);
+    assert!(matches!(
+        sys.jag_run_until_av(exec, cut, &mut recovery, &mut (), pcm),
+        RunOutcome::Reached(t) if t == cut
+    ));
+}
+
+#[test]
+fn jerry_dsp_wave_audio_exact_play_and_mid_word_restore() {
+    let mut reference = jerry_program();
+    let grid = reference.jag_timebase();
+    let system = grid.system_period().get();
+    let period = grid.audio_48k_period();
+    let end = 5 * period + 1;
+    let mut exact = Inspect::trace(Trace::default(), TableKind::Exact);
+    let mut expected = JerryPcm::default();
+    jerry_audio(&mut reference, &mut exact, end, &mut expected);
+
+    let frame = 64 * 9 * system;
+    let mean = i16::try_from(4660 * (2 * period - frame) / period).unwrap();
+    assert_eq!(expected.0, [(0, [0; 2]), (1, [mean, -mean]), (2, [4660, -4660]),
+        (3, [4660, -4660]), (4, [4660, -4660])]);
+    assert!(exact.obs.0.iter().any(|&(master, event)| master == DSP
+        && matches!(event, Event::Cycle { addr: 0xf1_d000, .. })));
+
+    for split in [period, frame, frame + 13 * 9 * system + 1] {
+        let mut play = jerry_program();
+        let mut pcm = JerryPcm::default();
+        jerry_audio(&mut play, &mut Play, split, &mut pcm);
+        let prefix = pcm.0.len();
+        let saved = position(&play);
+        let mut tools = play.jag_file_tools().unwrap();
+        let mut file = vec![0; tools.bound];
+        let len = play.jag_save_file(&mut file, &mut tools).unwrap();
+        jerry_audio(&mut play, &mut Play, end, &mut pcm);
+        assert_eq!(pcm, expected);
+        assert_eq!(position(&play), position(&reference));
+
+        let mut restored = jerry_program();
+        restored.jag_load_file(&file[..len], &mut tools).unwrap();
+        assert_eq!(position(&restored), saved);
+        pcm.0.truncate(prefix);
+        jerry_audio(&mut restored, &mut Play, end, &mut pcm);
+        assert_eq!(pcm, expected);
+        assert_eq!(position(&restored), position(&reference));
+    }
+}

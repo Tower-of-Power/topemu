@@ -144,11 +144,12 @@ fn run<C: Composition>(system: &mut System<C>, kind: TableKind, expected_sources
 
 #[test]
 fn jaguar_core_state_identity() {
-    use top_core::jag::{AUDIO_CHUNK, DEVICE_CHUNKS, Jag, JagMachine};
+    use top_core::jag::{AUDIO_CHUNK, BEHAVIOUR_EPOCH, DEVICE_CHUNKS, Jag, JagMachine};
     use top_state::{Stateful, file::locked_layout};
     use top_time::DomainId;
 
     assert_eq!(Jag::REFERENCE_DOMAIN, DomainId::Jag);
+    assert_eq!(BEHAVIOUR_EPOCH, 2);
     assert_eq!((JagMachine::CHUNK, JagMachine::VERSION), (*b"JAGB", 1));
     assert_eq!(
         DEVICE_CHUNKS,
@@ -177,6 +178,8 @@ fn jaguar_core_state_identity() {
         (*b"JTOM", 0x4315_4564_94f6_ace5),
         (*b"JRIS", 0x3fb5_7584_32a6_0a16),
         (*b"JPRT", 0x2d68_ac50_cbae_e2df),
+        (*b"JJRY", 0x715f_0f85_994c_ce93),
+        (*b"JAUD", 0x6a2b_3297_a6ad_7c95),
     ] {
         assert_eq!(locked_layout(tag, 1), Some(digest));
     }

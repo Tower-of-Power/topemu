@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Atari Jaguar **Jerry**: DSP host window, timers, interrupt controller,
 //! synchronous (I²S) and asynchronous serial ports, joystick and GPIO
-//! decodes, and the wave ROM. This crate holds the specification only.
+//! decodes, and the wave ROM aperture. The board attaches the DSP and the
+//! immutable ROM.
 //!
 //! # Used in
 //!
@@ -99,6 +100,7 @@
 //!    6-clock setting (JERRY bug 2) \[1] p.141 (official). Whether a wrong
 //!    setting returns bad data in the model is the bus spec's decision; the
 //!    reference always returns valid data (single-source (Virtual Jaguar)).
+//!    This cut ignores host byte writes to DSP control and RAM (U-2859).
 //! 3. `D_CTRL` carries the host handshake: bit 0 starts the DSP; writing bit
 //!    1 makes the DSP raise Jerry source 1 (`DSP`); writing bit 2 raises DSP
 //!    interrupt 0 (`CPU`). Bits 1 and 2 are strobes and read back as 0
@@ -340,6 +342,8 @@
 //! - U-2855: origin of `NTRI`, `NOISE` and the chirp outlier; ROM revisions.
 //! - U-2856: timer zero values, restart and readback phase.
 //! - U-2857: UART transmit-interrupt condition and the start-bit bug phase.
+//! - U-2858: Idle UART launch timing and baud stores during transmission.
+//! - U-2859: DSP host byte writes to the halfword latch and SRAM.
 //!
 //! # References
 //!
@@ -367,3 +371,12 @@
 
 #![no_std]
 #![forbid(unsafe_code)]
+
+mod peripheral;
+mod serial;
+
+pub use peripheral::{ChipSelect, DspIrqs, Jerry, Sample, chip_select};
+pub use serial::{SerialInput, SerialOutput};
+
+#[cfg(test)]
+mod tests;

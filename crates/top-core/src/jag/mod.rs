@@ -266,6 +266,7 @@ mod device;
 mod firmware;
 mod gpu;
 mod jerry;
+pub use machine::EPOCH as BEHAVIOUR_EPOCH;
 mod machine;
 mod op;
 mod state;

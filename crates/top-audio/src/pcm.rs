@@ -71,9 +71,7 @@ impl PcmInput {
 
     fn integrate(&mut self, elapsed: u64) {
         let duration = i64::try_from(elapsed - self.elapsed).expect("bounded grid interval");
-        for (sum, held) in self.sum.iter_mut().zip(self.held) {
-            *sum += i64::from(held) * duration;
-        }
+        integrate(&mut self.sum, self.held, duration);
         self.elapsed = elapsed;
     }
 
@@ -160,6 +158,77 @@ impl PcmInput {
                 .sum
                 .iter()
                 .all(|s| s.unsigned_abs() <= self.elapsed * 32768)
+    }
+}
+
+fn integrate(sum: &mut [i64; 2], held: [i16; 2], duration: i64) {
+    for (area, level) in sum.iter_mut().zip(held) {
+        *area += i64::from(level) * duration;
+    }
+}
+
+/// Exact integer box projection of a stereo hold on a shared reference grid.
+/// The caller supplies the number of grid ticks in a canonical interval.
+#[derive(Clone, Copy, Default)]
+pub struct StereoBox {
+    index: u64,
+    at: u64,
+    sum: [i64; 2],
+    held: [i16; 2],
+}
+
+pod_struct!(StereoBox {1=>index:u64,2=>at:u64,3=>sum:[i64;2],4=>held:[i16;2]});
+
+impl StereoBox {
+    #[must_use]
+    pub fn deadline(self, period: u64) -> u64 {
+        self.index.saturating_add(1).saturating_mul(period)
+    }
+
+    /// Account for an open interval up to an exclusive cut or source edge.
+    ///
+    /// # Panics
+    /// The caller must pass ordered ticks within the current interval.
+    /// Durations and accumulated signed areas must fit in an `i64`.
+    pub fn advance(&mut self, at: u64) {
+        let duration = i64::try_from(at - self.at).expect("bounded stereo interval");
+        integrate(&mut self.sum, self.held, duration);
+        self.at = at;
+    }
+
+    /// Change the held pair after advancing coverage to this edge.
+    pub fn hold(&mut self, pair: [i16; 2]) {
+        self.held = pair;
+    }
+
+    /// Close an interval after advancing to its deadline. Divide toward
+    /// zero with one final saturation.
+    ///
+    /// # Panics
+    /// The period must be positive and fit in an `i64`.
+    #[must_use]
+    pub fn close(&mut self, period: u64) -> (u64, [i16; 2]) {
+        debug_assert_eq!(self.at, self.deadline(period));
+        let period = i64::try_from(period).expect("bounded stereo interval");
+        let sample = self.sum.map(|sum| {
+            let mean = sum / period;
+            i16::try_from(mean).unwrap_or(if mean < 0 { i16::MIN } else { i16::MAX })
+        });
+        let index = self.index;
+        self.index += 1;
+        self.sum = [0; 2];
+        (index, sample)
+    }
+
+    #[must_use]
+    pub fn valid_at(self, cut: u64, period: u64) -> bool {
+        self.at == cut
+            && self.index == cut.saturating_sub(1) / period
+            && self.sum.iter().all(|sum| {
+                let elapsed = cut - self.index * period;
+                let bound = if *sum < 0 { 32768 } else { 32767 };
+                sum.unsigned_abs() <= elapsed.saturating_mul(bound)
+            })
     }
 }
 
