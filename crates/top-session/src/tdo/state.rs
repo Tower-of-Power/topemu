@@ -216,6 +216,7 @@ impl TdoSession {
     }
 
     fn restored(&mut self) {
+        self.reset_faults();
         self.nvram.restore(&self.system);
         self.gate.invalidate_cold_boot();
         self.recording = None;

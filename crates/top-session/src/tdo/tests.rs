@@ -671,3 +671,73 @@ fn state_and_movie_identity_separate_when_any_option_flips() {
         );
     }
 }
+
+#[test]
+fn guest_faults_keep_retained_state_and_av_identical_to_play() {
+    use top_host_api::guest::{GuestDetail, GuestDiagnosticKind};
+
+    // Write to the permanent ROM aperture and loop on the abort vector.
+    let words = [
+        0xe59f_1010_u32, // ldr r1, [pc, #16]
+        0xe581_0000,     // str r0, [r1]
+        0xeaff_fffe,     // b .
+        0xeaff_fffe,     // prefetch abort
+        0xeaff_fffe,     // data abort
+        0xeaff_fffe,
+        0x0300_0000,
+    ];
+    let mut rom = vec![0; ROM_LEN].into_boxed_slice();
+    for (bytes, word) in rom.chunks_exact_mut(4).zip(words) {
+        bytes.copy_from_slice(&word.to_be_bytes());
+    }
+    let firmware = TdoFirmware::synthetic(rom, None).unwrap();
+    let boot = || {
+        TdoSession::boot(
+            TdoConfig::default(),
+            firmware.clone(),
+            None,
+            NonZeroU64::MIN,
+            None,
+        )
+        .unwrap()
+    };
+    let mut play = boot();
+    let mut watched = boot();
+    let mut private = boot();
+    assert!(!play.tdo_faults_enabled());
+    watched.set_tdo_faults(true).unwrap();
+    private.set_tdo_faults(true).unwrap();
+    let mut checkpoint = watched.checkpoint().unwrap();
+
+    let (play_digests, play_audio) = run(&mut play, ExecutionPhase::Retained);
+    let (watched_digests, watched_audio) = run(&mut watched, ExecutionPhase::Retained);
+    assert!(play_digests.is_some());
+    assert_eq!(watched_digests, play_digests);
+    assert_eq!(watched_audio.pcm, play_audio.pcm);
+    assert_eq!(
+        watched.save_bytes(StateContext::File).unwrap(),
+        play.save_bytes(StateContext::File).unwrap()
+    );
+
+    assert!(play.take_guest_diagnostics().is_empty());
+    let found = watched.take_guest_diagnostics();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].kind, GuestDiagnosticKind::TdoRomWrite);
+    assert_eq!(
+        found[0].detail,
+        GuestDetail::TdoArm {
+            pc: Some(4),
+            value: 0
+        }
+    );
+    assert!(watched.take_guest_diagnostics().is_empty());
+    assert_eq!(watched.tdo_faults_view().unwrap().found, found);
+
+    // Prediction and replay have no developer-facing findings.
+    run(&mut private, ExecutionPhase::Speculative);
+    assert!(private.take_guest_diagnostics().is_empty());
+    watched.restore_checkpoint(&mut checkpoint).unwrap();
+    assert!(watched.tdo_faults_view().unwrap().found.is_empty());
+    run(&mut watched, ExecutionPhase::Retained);
+    assert_eq!(watched.take_guest_diagnostics(), found);
+}

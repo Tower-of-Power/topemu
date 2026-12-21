@@ -6,6 +6,7 @@
 //! independent confirmed `LinkedMem` writer.
 
 use alloc::{
+    boxed::Box,
     collections::{BTreeMap, VecDeque},
     vec,
     vec::Vec,
@@ -16,8 +17,8 @@ use top_core::{
     av::VideoStandard,
     profile::{Callbacks, Hooks, Stage},
     tdo::{
-        DRAM_LEN, NVRAM_LEN, PBUS_SLOTS, Tdo, TdoConfig, TdoDisc, TdoFirmware, TdoFirmwareClass,
-        TdoFrameDisposition, TdoMachine, TdoProfile, VRAM_LEN,
+        DRAM_LEN, NVRAM_LEN, PBUS_SLOTS, Tdo, TdoConfig, TdoDisc, TdoFaultProbe, TdoFirmware,
+        TdoFirmwareClass, TdoFrameDisposition, TdoMachine, TdoProfile, VRAM_LEN,
     },
 };
 use top_host_api::{
@@ -33,6 +34,7 @@ use crate::{
 };
 
 mod cheats;
+mod faults;
 mod input;
 mod movie;
 mod nvram;
@@ -103,6 +105,7 @@ pub struct TdoSession {
     option_defs: Vec<OptionDef>,
     nvram: Nvram,
     profiling: Option<Callbacks>,
+    faults: Option<Box<TdoFaultProbe>>,
 }
 
 struct Predictor {
@@ -169,6 +172,7 @@ impl TdoSession {
             option_categories,
             option_defs,
             profiling: None,
+            faults: None,
         })
     }
 
@@ -191,6 +195,7 @@ impl TdoSession {
         self.history.clear();
         self.predictor = None;
         self.gate = IntegrityGate::default();
+        self.reset_faults();
         self.taint_for_cheats();
         self.clear_output();
     }
@@ -306,6 +311,11 @@ impl TdoSession {
     /// Fast CD, ARM overclock, Fast CEL, and `PatchedNoRsa`), non-stock firmware,
     /// a private timeline, or a non-cold cut.
     pub fn enter_integrity_claim(&mut self, claim: IntegrityClaim) -> Result<(), DebugError> {
+        if self.tdo_faults_enabled() {
+            return Err(DebugError::IntegrityOption(
+                "3DO guest-fault detectors are enabled.",
+            ));
+        }
         if let Some(reason) = self.settings.claim_refusal_reason(claim) {
             return Err(DebugError::IntegrityOption(reason));
         }
@@ -401,9 +411,18 @@ impl TdoSession {
             }
             if stop != cut {
                 let (mut video, pcm) = self.capture.sinks();
-                let result =
+                let result = if let Some(faults) = self.faults.as_deref_mut().filter(|_| record) {
+                    self.system.run_tdo_until_av_with_faults(
+                        stop,
+                        &mut self.states.recovery,
+                        &mut video,
+                        pcm,
+                        faults,
+                    )
+                } else {
                     self.system
-                        .run_tdo_until_av(stop, &mut self.states.recovery, &mut video, pcm);
+                        .run_tdo_until_av(stop, &mut self.states.recovery, &mut video, pcm)
+                };
                 if !matches!(result, top_core::RunOutcome::Reached(reached) if reached == stop) {
                     return Err(StateError::Invalid);
                 }
@@ -743,6 +762,12 @@ impl CoreSession for TdoSession {
             report.enhancements.push(EnhancementClass::MachineAltering);
         }
         report
+    }
+
+    fn take_guest_diagnostics(&mut self) -> Vec<top_host_api::guest::GuestDiagnostic> {
+        self.faults
+            .as_deref_mut()
+            .map_or_else(Vec::new, TdoFaultProbe::take)
     }
 
     fn probe(&mut self) -> Option<&mut dyn Probe> {

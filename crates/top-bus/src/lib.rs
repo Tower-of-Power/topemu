@@ -358,6 +358,12 @@ pub enum Finish {
 pub trait Bus {
     /// A guest instruction retired normally, at its instruction boundary.
     fn instruction_retired(&mut self, _at: u64) {}
+
+    /// Enable the ARM60 unaligned word-load observation.
+    const ARM60_ROTATION: bool = false;
+
+    /// A successful LDR or word SWP rotated the aligned value.
+    fn arm60_rotation(&mut self, _at: u64, _pc: u32, _address: u32, _value: u32) {}
     /// Whether `probe` does anything. Every hook site in a core is
     /// `if B::OBSERVED { bus.probe(&..) }` (ADR-0004 §9).
     const OBSERVED: bool = false;

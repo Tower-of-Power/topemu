@@ -40,6 +40,7 @@ pub(crate) const PLAYER: &str = "3DO (no disc)";
 pub(crate) const MODEL: &str = "tdo.model";
 const CLOCK: &str = "tdo.clock";
 pub(crate) const FIRMWARE: &str = "tdo.firmware";
+const FAULTS: &str = "tdo.guest_faults";
 pub(crate) const PORTS: [&str; 2] = ["tdo.port1", "tdo.port2"];
 const PAGE: &str = "general";
 const PROFILES: [(&str, TdoModel, TdoProfile); 8] = {
@@ -227,6 +228,14 @@ pub(crate) fn options() -> Vec<OptionDef> {
                 .collect(),
             "1",
             EnhancementClass::MachineAltering,
+        ),
+        row(
+            FAULTS,
+            "Guest-fault detectors".into(),
+            "Report potential 3DO hardware compatibility problems with a copyable prompt.".into(),
+            vec![value("off", "Off".into()), value("on", "On".into())],
+            "off",
+            configuration,
         ),
         row(
             first,
@@ -441,6 +450,7 @@ fn machine(
 pub(super) struct Media {
     launch: TdoLaunch,
     ports: [u32; 2],
+    guest_faults: bool,
     pub titles: Vec<String>,
 }
 
@@ -455,9 +465,14 @@ impl Media {
     ) -> io::Result<GameRuntime> {
         let launch = self.launch.clone();
         let ports = self.ports;
+        let guest_faults = self.guest_faults;
         let directory = save.parent().map(Path::to_owned);
         Runtime::spawn_with(clock, None, options, move |_| {
             let mut runtime = TdoRuntimeSession::open(launch, directory.as_deref())?;
+            runtime
+                .session()
+                .set_tdo_faults(guest_faults)
+                .map_err(|error| io::Error::other(format!("3DO guest faults: {error:?}")))?;
             for (port, device) in [0, 1].into_iter().zip(ports) {
                 runtime
                     .session()
@@ -552,6 +567,7 @@ pub(crate) fn stage(
         notice: None,
     };
     let ports = ports(config, &key);
+    let guest_faults = option(config, &key, FAULTS) == Some("on");
     Ok(Staged {
         trace: trace.clone(),
         discovery: None,
@@ -579,6 +595,7 @@ pub(crate) fn stage(
                 instance: NonZeroU64::MIN,
             },
             ports,
+            guest_faults,
             titles,
         })),
         save_enabled: false,
@@ -676,6 +693,7 @@ mod tests {
                 instance: NonZeroU64::MIN,
             },
             ports: [257, 513],
+            guest_faults: false,
             titles: Vec::new(),
         };
         let core = media

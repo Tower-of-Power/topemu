@@ -10,6 +10,7 @@ use top_bus::{
     arbitration::{Deadline, DmaChannel, SharedBus},
     arm::{ArmCycleKind, ArmMeta},
     av::{AudioSink, FrameSink, PixelCode, Span},
+    guest::{GuestAccess, GuestCpu, GuestDetail, GuestDiagnostic, GuestDiagnosticKind},
     tdo_observe::{TdoMeiPacket, TdoRasterStamp, TdoSystemEvent, TdoTransferSource},
 };
 use top_clio::{Clio, VdlpDot};
@@ -29,6 +30,8 @@ use super::{
     audio::TdoAudioState,
     bus::{CpuTransfer, TdoBoardState, TdoBus, TdoTarget},
     config::{TdoBootError, TdoConfig, TdoFirmware},
+    debug::Tap,
+    faults,
     pbus_chain::{TdoController, TdoPbusState},
     state::{TdoParameters, TdoScalars},
     video::{NoVideo, SinkOut},
@@ -433,7 +436,16 @@ impl TdoMachine {
                 .peek_ei_status(ch)
                 .map_or(0, |status| (status & 0x0F).to_le_bytes()[0])
         });
+        let previous_errors = if D::FAULTS {
+            self.bus.dspp.fifo_errors()
+        } else {
+            0
+        };
         let events = self.bus.dspp.tick_observed(audws_falling, debug);
+        if D::FAULTS {
+            let rising = self.bus.dspp.fifo_errors() & !previous_errors;
+            faults::fifo_faults(debug, self.bus.audio.dspp_next_tick, rising);
+        }
         if events.frame.is_some_and(|frame| frame.overrun) {
             self.bus.clio.latch_dspp_error();
         }
@@ -587,7 +599,7 @@ impl TdoMachine {
 
     /// Advance the PBUS wire, commit held PBUS, CLIO audio, or MADAM CEL DMA beats, and
     /// arbitrate a free RAM slot (PBUS channel 8 > CLIO audio > MADAM CEL > fresh ARM60).
-    fn service_dma<B: Exec>(&mut self, run: &mut Execution<'_, B>, at: u64) {
+    fn service_dma<B: Exec>(&mut self, run: &mut Execution<'_, B>, at: u64, debug: &mut impl Tap) {
         self.bus
             .pbus
             .advance(at, u64::from(self.bus.timebase.dspp()));
@@ -673,7 +685,7 @@ impl TdoMachine {
                 });
             }
         } else {
-            self.commit_cel_beat(run, at);
+            self.commit_cel_beat(run, at, debug);
         }
         self.service_cel_internal(run, at);
         self.arbitrate_dma(run, at);
@@ -704,22 +716,45 @@ impl TdoMachine {
         self.arbitrate_cel(run, at);
     }
 
-    fn commit_cel_beat<B: Exec>(&mut self, run: &mut Execution<'_, B>, at: u64) {
+    fn commit_cel_beat<B: Exec, D: Tap>(
+        &mut self,
+        run: &mut Execution<'_, B>,
+        at: u64,
+        debug: &mut D,
+    ) {
         if self.bus.madam.state().cel_effect() != Some(at) {
             return;
         }
         let mut fetch_words = [CelFetchWord { addr: 0, data: 0 }; MAX_CEL_FETCH_WORDS];
         let log = B::OBSERVED.then_some(&mut fetch_words);
-        let outcome = self.bus.madam.commit_cel(
-            at,
-            self.bus.bus_period,
-            &mut self.bus.dram,
-            &mut self.bus.vram,
-            log,
-        );
+        let (outcome, missing) = if D::FAULTS {
+            self.bus.madam.commit_cel_with_range_check::<true>(
+                at,
+                self.bus.bus_period,
+                &mut self.bus.dram,
+                &mut self.bus.vram,
+                log,
+            )
+        } else {
+            (
+                self.bus.madam.commit_cel(
+                    at,
+                    self.bus.bus_period,
+                    &mut self.bus.dram,
+                    &mut self.bus.vram,
+                    log,
+                ),
+                None,
+            )
+        };
         match outcome {
             CelCommitOutcome::None => {}
             CelCommitOutcome::FetchedCcb(rec) => {
+                if D::FAULTS
+                    && let Some(address) = missing
+                {
+                    debug.guest_fault(faults::cel_fault(at, rec.ccb_addr, address));
+                }
                 run.count(|c| c.masters[usize::from(MADAM_CEL_MASTER_ID)].cycles += 1);
                 if B::OBSERVED {
                     emit_cel_fetch_obs(run, rec, &fetch_words[..rec.word_count], at, &self.bus);
@@ -1261,7 +1296,7 @@ impl TdoMachine {
         // (PBUS ch 8, CLIO audio, and CEL engine), arbitrate free RAM slots,
         // and step XBUS DMA beats ahead of ARM60.
         let _ = self.bus.madam.advance_matrix(at);
-        self.service_dma(run, at);
+        self.service_dma(run, at, debug);
         self.step_xbus_dma(run, at, XBUS_DMA_MASTER_ID);
         if X::OBSERVED && X::Obs::TDO_SYSTEM {
             DebugSignals::emit_changes(&mut debug_signals, &self.bus, run, at);
@@ -1379,6 +1414,7 @@ struct TdoArmBus<'a, 'b, X: Exec, D> {
 impl<X: Exec, D: super::debug::Tap> Bus for TdoArmBus<'_, '_, X, D> {
     const OBSERVED: bool = X::OBSERVED || D::ENABLED;
     const ACCESS_PROBES: bool = X::OBSERVED;
+    const ARM60_ROTATION: bool = D::FAULTS;
 
     fn cycle(&mut self, req: &CycleReq) -> Access {
         let board = &self.bus.board;
@@ -1455,7 +1491,7 @@ impl<X: Exec, D: super::debug::Tap> Bus for TdoArmBus<'_, '_, X, D> {
         } else {
             None
         };
-        let (data, status, sport) = self.bus.apply_cpu_transfer(CpuTransfer {
+        let transfer = CpuTransfer {
             kind,
             size,
             addr: b.in_flight_addr,
@@ -1463,7 +1499,15 @@ impl<X: Exec, D: super::debug::Tap> Bus for TdoArmBus<'_, '_, X, D> {
             privileged,
             effect_tick: b.in_flight_effect,
             cycle_end: b.in_flight_end,
-        });
+        };
+        let active_pbus_write = D::FAULTS && faults::pbus_active_write(self.bus, transfer);
+        let (data, status, sport) = self.bus.apply_cpu_transfer(transfer);
+        if D::FAULTS
+            && let Some(diagnostic) =
+                faults::bus_fault(transfer, target, status, sport, active_pbus_write, data)
+        {
+            self.debug.guest_fault(diagnostic);
+        }
         self.bus.board.in_flight_active = false;
         if kind == CycleKind::RmwWrite
             || (kind == CycleKind::RmwRead && status == CycleStatus::BusError)
@@ -1589,6 +1633,23 @@ impl<X: Exec, D: super::debug::Tap> Bus for TdoArmBus<'_, '_, X, D> {
         }
         if X::OBSERVED {
             self.run.probe(event);
+        }
+    }
+
+    fn arm60_rotation(&mut self, at: u64, pc: u32, address: u32, value: u32) {
+        if D::FAULTS {
+            self.debug.guest_fault(GuestDiagnostic {
+                kind: GuestDiagnosticKind::TdoUnalignedWord,
+                cpu: GuestCpu::Arm60,
+                access: GuestAccess::Read,
+                address,
+                at,
+                cause: None,
+                detail: GuestDetail::TdoArm {
+                    pc: Some(pc),
+                    value,
+                },
+            });
         }
     }
 

@@ -981,3 +981,31 @@ fn dma_writer_attribution_and_zero_cost_play_inspect_parity() {
         play_sys.tdo_peek_vdl_previous_row()
     );
 }
+
+#[test]
+fn guest_faults_distinguish_sport_serial_and_declared_range() {
+    use top_bus::guest::GuestDiagnosticKind as Kind;
+
+    use CycleKind::{Read, Write};
+
+    for (address, access, active, expected) in [
+        (0x0320_0000, Read, true, Some(Kind::TdoSportSerial)),
+        (0x0320_0000, Read, false, None),
+        (0x0320_0800, Read, false, Some(Kind::TdoSportRange)),
+        (0x0320_0800, Read, true, Some(Kind::TdoSportSerial)),
+        (0x0320_2800, Write, true, None), // Function 1 (set color)
+        (0x0320_4000, Write, true, None), // Function 2 (flash fill)
+        (0x0320_6800, Write, true, None), // Function 3 (CBR reset)
+        (0x0320_4800, Write, true, Some(Kind::TdoSportRange)),
+    ] {
+        let effect = discover_sport_effect(address, access);
+        let mut sys = setup_sport_tie_machine(address, access);
+        let dot = u64::from(sys.tdo_timebase().dot());
+        align_to_line4_end(&mut sys, effect + u64::from(!active) - 120 * dot);
+        let mut faults = super::TdoFaultProbe::default();
+        super::tests::run_faults_to(&mut sys, effect + 1, &mut faults);
+        let mut found = faults.found().iter().map(|d| d.kind);
+        assert_eq!(found.next(), expected, "{access:?} {address:08X}");
+        assert_eq!(found.next(), None, "{access:?} {address:08X}");
+    }
+}

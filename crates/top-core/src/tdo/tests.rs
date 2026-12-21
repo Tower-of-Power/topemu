@@ -339,6 +339,15 @@ pub(super) fn run_to(sys: &mut System<Tdo>, edge: u64) {
     );
 }
 
+pub(super) fn run_faults_to(sys: &mut System<Tdo>, edge: u64, probe: &mut super::TdoFaultProbe) {
+    let mut slot = sys.slot();
+    let target = Time::tdo(edge);
+    assert_eq!(
+        sys.run_tdo_until_av_with_faults(target, &mut slot, &mut (), &mut (), probe),
+        RunOutcome::Reached(target)
+    );
+}
+
 pub(super) fn positional_bytes(sys: &System<Tdo>) -> Vec<u8> {
     let mut out = vec![0u8; sys.tdo_positional_len()];
     let mut scratch = sys.state_scratch();
@@ -919,5 +928,146 @@ fn post_audout_read_leaves_dac_phase_around_sample_edge() {
         });
         assert_eq!((word, status), (audout, CycleStatus::Ok));
         assert_eq!(bus.audio.next_dac_tick, dac);
+    }
+}
+
+#[test]
+fn guest_faults_observe_arm_strobes_without_using_sticky_abort_bits() {
+    use top_bus::guest::GuestDiagnosticKind as Kind;
+
+    for (rom, key, replacement, expected) in [
+        (ROM_ABORT_ROM_WRITE, 0x0050, 0x0000_0100, Kind::TdoRomWrite),
+        (ROM_ABORT_MMIO_BITE, 0x0048, 0xE581_0000, Kind::TdoByteMmio),
+        (ROM_ABORT_USER_MMIO, 0x0044, 0xE1A0_0000, Kind::TdoUserMmio),
+        (ROM_MEMORY_MAP, 0x00A4, 0x0000_0100, Kind::TdoBadDecode),
+    ] {
+        for warns in [true, false] {
+            let mut rom = rom.to_vec();
+            if !warns {
+                rom.iter_mut().find(|(offset, _)| *offset == key).unwrap().1 = replacement;
+            }
+            let mut sys = boot_synthetic(TdoProfile::Fz1Usa, &rom);
+            let budget = 2 * u64::from(sys.tdo_timebase().line());
+            let mut faults = super::TdoFaultProbe::default();
+            run_faults_to(&mut sys, budget, &mut faults);
+            let found = faults.take();
+            if warns {
+                assert_eq!(found.len(), 1, "{expected:?}");
+                assert_eq!(found[0].kind, expected);
+                assert!(faults.take().is_empty());
+                assert_eq!(faults.found(), found);
+            } else {
+                assert!(found.is_empty(), "{expected:?}: {found:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn guest_faults_allow_slowbus_post_accesses() {
+    for (address, readback) in [(0x0310_0000, UNCLAIMED_WORD), (0x0318_0000, 0)] {
+        let mut sys = boot_synthetic(
+            TdoProfile::Fz1Usa,
+            &[
+                (0x00, 0xE59F_0010), // ldr r0, [pc, #16]
+                (0x04, 0xE3A0_107F), // mov r1, #0x7f
+                (0x08, 0xE580_1000), // str r1, [r0]
+                (0x0C, 0xE590_2000), // ldr r2, [r0]
+                (0x10, 0xE3A0_3001), // mov r3, #1
+                (0x14, 0xEAFF_FFFE), // b .
+                (0x18, address),
+            ],
+        );
+        let budget = 2 * u64::from(sys.tdo_timebase().line());
+        let mut faults = super::TdoFaultProbe::default();
+        run_faults_to(&mut sys, budget, &mut faults);
+        assert_eq!(sys.tdo_registers().r[3], 1, "{address:08X}");
+        assert_eq!(sys.tdo_registers().r[2], readback, "{address:08X}");
+        assert!(
+            faults.found().is_empty(),
+            "{address:08X}: {:?}",
+            faults.found()
+        );
+    }
+}
+
+#[test]
+fn guest_faults_report_word_ldr_and_swp_rotation_only() {
+    use top_bus::guest::{GuestDetail, GuestDiagnosticKind as Kind};
+
+    for (instruction, address, value) in [
+        (0xE591_2000, 0xF1, Some(0x7812_3456)), // ldr r2, [r1], unaligned
+        (0xE101_2090, 0xF1, Some(0x7812_3456)), // swp r2, r0, [r1], unaligned
+        (0xE591_2000, 0xF0, None),              // aligned ldr
+        (0xE101_2090, 0xF0, None),              // aligned swp
+        (0xE5D1_2000, 0xF1, None),              // ldrb
+        (0xE891_0004, 0xF1, None),              // ldmia r1, {r2}
+    ] {
+        let mut sys = boot_synthetic(
+            TdoProfile::Fz1Usa,
+            &[
+                (0, 0xE3A0_1000 | address), // mov r1, #address
+                (4, instruction),
+                (8, 0xEAFF_FFFE), // b .
+                (0xF0, 0x1234_5678),
+            ],
+        );
+        let mut faults = super::TdoFaultProbe::default();
+        let budget = 2 * u64::from(sys.tdo_timebase().line());
+        run_faults_to(&mut sys, budget, &mut faults);
+        if let Some(value) = value {
+            let [observed] = faults.found() else {
+                panic!("{instruction:08X}: {:?}", faults.found());
+            };
+            assert_eq!(observed.kind, Kind::TdoUnalignedWord);
+            assert_eq!(observed.address, address);
+            assert_eq!(observed.detail, GuestDetail::TdoArm { pc: Some(4), value });
+        } else {
+            assert!(
+                faults.found().is_empty(),
+                "{instruction:08X}: {:?}",
+                faults.found()
+            );
+        }
+    }
+}
+
+#[test]
+fn guest_faults_report_only_new_dspp_fifo_errors() {
+    use top_bus::guest::GuestDiagnosticKind as Kind;
+
+    const EI_POP: &[u16] = &[0x9b01, 0x80f0, 0x8380]; // move EI pop to EO RAM, sleep
+    const EO_ONCE: &[u16] = &[0x9bf0, 0xc009, 0x8380]; // push one sample, sleep
+    const EO_REPEAT: &[u16] = &[0x9bf0, 0xc009, 0x8400, 0x8000]; // push in a loop
+
+    for (program, feed_ei, expected) in [
+        (EI_POP, false, Some((Kind::TdoDsppUnderrun, 0x0f0))),
+        (EI_POP, true, None),
+        (EO_REPEAT, false, Some((Kind::TdoDsppOverrun, 0x3f0))),
+        (EO_ONCE, false, None),
+    ] {
+        let mut sys = boot_synthetic(TdoProfile::Fz1Usa, &[(0, 0xEAFF_FFFE)]);
+        let bus = &mut sys.machine.sys.bus;
+        for (addr, &word) in (0u16..).zip(program) {
+            bus.dspp.write_n(addr, word);
+        }
+        if feed_ei {
+            assert!(bus.dspp.push_ei(0, 0x1234));
+        }
+        bus.dspp.set_running(true);
+        let mut faults = super::TdoFaultProbe::default();
+        let budget = 100 * u64::from(sys.tdo_timebase().dspp());
+        run_faults_to(&mut sys, budget, &mut faults);
+        assert_eq!(
+            faults
+                .found()
+                .iter()
+                .map(|d| (d.kind, d.address))
+                .collect::<Vec<_>>(),
+            expected.into_iter().collect::<Vec<_>>()
+        );
+        let mut late = super::TdoFaultProbe::default();
+        run_faults_to(&mut sys, budget * 2, &mut late);
+        assert!(late.found().is_empty());
     }
 }

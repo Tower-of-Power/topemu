@@ -36,6 +36,9 @@ use crate::{
 };
 
 pub(super) trait Tap: DsppObserver {
+    const FAULTS: bool = false;
+
+    fn guest_fault(&mut self, _diagnostic: top_bus::guest::GuestDiagnostic) {}
     fn dspp_tick(&mut self, _at: u64) {}
     fn arm_context(&mut self, _arm: &Arm60State) {}
     fn arm_probe(&mut self, _event: ProbeEvent) {}
