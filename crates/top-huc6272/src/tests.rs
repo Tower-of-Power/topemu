@@ -250,7 +250,8 @@ fn microprogram_wrap_nop_bit_and_load_while_stopped() {
 
 #[test]
 fn all_bitmap_and_block_modes_decode_hand_selected_words() {
-    let cases: &[(u16, &[u16], [BgPixel; 2], [BgPixel; 2])] = &[
+    type ModeCase = (u16, &'static [u16], [BgPixel; 2], [BgPixel; 2]);
+    let cases: &[ModeCase] = &[
         (
             1,
             &[0x6000],

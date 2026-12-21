@@ -13,7 +13,7 @@ const FETCH_START: u16 = ACTIVE_START - 12 * CLOCKS_PER_DOT;
 const FIRST_FETCH_DOT: i16 = -2;
 const LAST_FETCH_DOT: i16 = WIDTH + DOTS_PER_GROUP + 1;
 
-/// KING supplies pen indices and direct colors to the HuC6261 mixer.
+/// KING supplies pen indices and direct colors to the `HuC6261` mixer.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BgPixel {
     Transparent,
@@ -40,11 +40,11 @@ pub struct Affine {
 }
 
 impl Affine {
-    fn transform(self, x: i16, y: i16) -> (i16, i16) {
+    fn transform(self, scrolled_x: i16, scrolled_y: i16) -> (i16, i16) {
         let [a, b, c, d] = self.matrix.map(i32::from);
         let [cx, cy] = self.center.map(i32::from);
-        let dx = i32::from(x) - cx;
-        let dy = i32::from(y) - cy;
+        let dx = i32::from(scrolled_x) - cx;
+        let dy = i32::from(scrolled_y) - cy;
         let coordinate =
             |raw: i32| signed(half(u32::from_ne_bytes((raw >> 8).to_ne_bytes()), false));
         (

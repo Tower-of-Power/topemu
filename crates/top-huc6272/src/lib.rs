@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0
-//! # Hudson HuC6272 KING
+//! # Hudson `HuC6272` KING
 //!
-//! **Used in** the retail NEC PC-FX. The PC-FXGA also uses the HuC6272, with
+//! **Used in** the retail NEC PC-FX. The PC-FXGA also uses the `HuC6272`, with
 //! a different KRAM population and board decode. This contract targets the
 //! console. \[1]\[6]\[12]
 //!
 //! ## Overview
 //!
 //! KING arbitrates two 16-bit KRAM banks. It fetches and prioritizes four
-//! background planes for the HuC6261, sends compressed video to the HuC6271
-//! (Rainbow) and ADPCM words to the HuC6230 (SoundBox), and acts as the host
+//! background planes for the `HuC6261`, sends compressed video to the `HuC6271`
+//! (Rainbow) and ADPCM words to the `HuC6230` (SoundBox), and acts as the host
 //! controller for the internal CD drive. The drive is the SCSI target. CD-DA
 //! samples come from the drive, through the audio path, independently of the
 //! transfer of compressed ADPCM from KRAM. KING's BG sequencer takes OSC,
@@ -121,7 +121,7 @@
 //! reports KRAM BUSY. Register readback details and actual power-up contents
 //! are in U-1724. \[6]\[7]\[13]
 //!
-//! **Hardware observation.** The FE_game page-7 console photos report
+//! **Hardware observation.** The `FE_game` page-7 console photos report
 //! that selected 10–15 (including raw 90–95 aliases) read BG mode in
 //! either halfword, and 0F high reads zero. These observations refine
 //! the reference readback for those ports. The same test distinguishes
@@ -153,8 +153,8 @@
 //! an asserted SCSI RST, even with repeated R07 reads in the handler. R07
 //! can clear the latched reset cause after RST release. Mednafen 1.32.1
 //! omits the reset IRQ. See U-1725 for ACK/IRQ edge verification and the
-//! subcode and raster acknowledgement divergences. The FE_game lab
-//! places raster IRQ near the HuC6261 counter change, about 255 V810
+//! subcode and raster acknowledgement divergences. The `FE_game` lab
+//! places raster IRQ near the `HuC6261` counter change, about 255 V810
 //! clocks before active picture in the tested mode. Keep console source
 //! 5 distinct from its board-programmable delivery level. \[6]\[7]\[10]\[16]
 //!
@@ -178,9 +178,9 @@
 //! once after reset and before accessing KRAM. \[1]\[2]\[6]
 //!
 //! **Official arbitration.** During display, requests rank BG, Rainbow,
-//! SCSI, CPU. During HBlank, they rank refresh, SoundBox, Rainbow, SCSI, CPU.
+//! SCSI, CPU. During `HBlank`, they rank refresh, SoundBox, Rainbow, SCSI, CPU.
 //! Each bank can fetch one BG word independently on a dot. Five refresh
-//! operations take place each HBlank. A CPU read waits for service. A write
+//! operations take place each `HBlank`. A CPU read waits for service. A write
 //! can be posted and becomes visible on grant, with BUSY while outstanding.
 //! A following R0D access waits for the earlier write. Keep bank, page,
 //! captured address and data stable in a pending transfer. \[1]\[2]
@@ -192,7 +192,7 @@
 //! establish grant duration or edge placement. U-1726 tracks the wait and
 //! retirement schedule. The arbitration order is the official one. \[6]\[9]
 //!
-//! **Hardware measurements reported in the FE_game lab.** Dense writes in
+//! **Hardware measurements reported in the `FE_game` lab.** Dense writes in
 //! blanking measure about 566 ns (approximately 12 V810 clocks at the
 //! console frequency), backed by several DIAG runs. One DIAG12 setup got
 //! about 378 ns. Selected register writes behind a posted KRAM write
@@ -267,9 +267,9 @@
 //!
 //! **Pixel format.** Within each CG word, palette indices go from most to
 //! least significant. A zero raw index is transparent regardless of its
-//! bank or the palette register. The palette index handed to HuC6261 is
+//! bank or the palette register. The palette index handed to `HuC6261` is
 //! the raw index plus four or sixteen times the BAT palette bank in 2 or
-//! 4 bpp, respectively, and the raw byte in 8 bpp. The HuC6261 adds twice
+//! 4 bpp, respectively, and the raw byte in 8 bpp. The `HuC6261` adds twice
 //! the per-layer palette offset modulo 512. YUV844 places Y in 15:8, U
 //! in 7:4 and V in 3:0. Expand U/V by shifting left four. YUV888 uses two
 //! words per pair: `Y_left:Y_right` followed by `U:V`, high byte first
@@ -286,7 +286,7 @@
 //! absent BAT supplies code and palette bank zero. The reference assigns
 //! priority 1–7 back-to-front, with larger BG number in front on equal
 //! priorities. The manual reserves 5–7 and gives no tie rule. U-1727/1728
-//! track nonstandard programs and external-dot addressing. The FE_game
+//! track nonstandard programs and external-dot addressing. The `FE_game`
 //! bank-contention test observed the BAT/CG base register's bank being
 //! held on a slot even when its program half was the other bank. This
 //! measures the contender bank, leaving pixel behavior on misprogrammed
@@ -343,7 +343,7 @@
 //!
 //! **SoundBox (official).** R50 independently starts two KRAM readers.
 //! Page is R0F bit 8. On start, load `R58/R5C << 8` (including bank).
-//! The first transfer happens in the next HBlank, playback starts in the
+//! The first transfer happens in the next `HBlank`, playback starts in the
 //! following blank, and clearing enable takes effect immediately. Per
 //! enabled channel, transfer one word every `2 << divider` lines. The
 //! base ADPCM rate is about 31.47 kHz and each word supplies four samples,
@@ -351,7 +351,7 @@
 //! On encountering half/end, latch the matching flag regardless of that
 //! flag's IRQ enable. At end reload the start in ring mode, or clear that
 //! channel enable and cease fetching in linear mode. Both channels can
-//! transfer in the same HBlank. The SoundBox handles codec state and mixing.
+//! transfer in the same `HBlank`. The SoundBox handles codec state and mixing.
 //! \[1]\[2]
 //!
 //! **SoundBox reference boundary.** Mednafen reloads the start immediately
@@ -839,8 +839,8 @@
 //! as play, maps track zero to 1 and tracks beyond last to lead-out, and
 //! suppresses repeated identical playing starts within ~190 ms. PCE D9
 //! mode 0 stops, 1 loops, 2 plays with a completion IRQ, and other
-//! values play normally. Its DD always sends ten bytes with zero in byte
-//! 1. Its DE types 0/1 send two/three bytes, and type 2 allows AA as
+//! values play normally. Its DD always sends ten bytes, with byte 1 set
+//! to zero. Its DE types 0/1 send two/three bytes, and type 2 allows AA as
 //! lead-out. PC-FX uses the rules above for these opcodes, plus its
 //! expanded standard and NEC command tables, MODE SELECT/SENSE and XA
 //! sector windows. The reference's common data-sector validator accepts
@@ -872,13 +872,13 @@
 //! ROM images and captures were not opened for this spec. Stage 2 can
 //! work from this header and the unknowns ledger.
 //!
-//! 1. Hudson Soft, *HuC6272 Device Description*, chapters 1–2,
+//! 1. Hudson Soft, *`HuC6272` Device Description*, chapters 1–2,
 //!    [original C6272_1.WRI](https://github.com/gameblabla/pcfx_toolchain/blob/0ba9e9814ece14c29206aa9bcad1c74f9432ed19/DOCUMENTATION/ORIGINAL_JPN/C6272_1.WRI).
 //!    Translation `C6272_1/C6272_1.md:82–202,246–1237`.
-//! 2. Hudson Soft, *HuC6272 Device Description*, chapter 3,
+//! 2. Hudson Soft, *`HuC6272` Device Description*, chapter 3,
 //!    [original C6272_2.WRI](https://github.com/gameblabla/pcfx_toolchain/blob/0ba9e9814ece14c29206aa9bcad1c74f9432ed19/DOCUMENTATION/ORIGINAL_JPN/C6272_2.WRI).
 //!    Translation `C6272_2/C6272_2.md:17–303,319–469,471–837,1186–1243`.
-//! 3. Hudson Soft, *HuC6272 Device Description*, reference appendix,
+//! 3. Hudson Soft, *`HuC6272` Device Description*, reference appendix,
 //!    [original C6272_3.WRI](https://github.com/gameblabla/pcfx_toolchain/blob/0ba9e9814ece14c29206aa9bcad1c74f9432ed19/DOCUMENTATION/ORIGINAL_JPN/C6272_3.WRI).
 //!    Translation `C6272_3/C6272_3.md:16–386,387–582,631–950`.
 //! 4. NEC, *Explanation of SCSI Commands*,
