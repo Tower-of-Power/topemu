@@ -7,10 +7,12 @@ use sha1::{Digest, Sha1};
 use top_6502::{Cpu, Registers, Sally};
 use top_antic::{Antic, Timing};
 use top_cart::a5200::Scheme;
+use top_gtia::Gtia;
 use top_pokey::{Pokey, PotInput};
 use top_state::{MemBlock, MemClass, MemId, StateError, Synced, file::PowerOn};
 use top_time::Time;
 
+use super::gtia::NTSC_GTIA;
 use super::state::{BoardState, Parameters, StampedInput};
 use super::{A5200, Controller, DOMAIN, SLOT_TICKS};
 use crate::System;
@@ -95,10 +97,22 @@ pub struct Machine {
     pub(super) cpu: Cpu<Sally>,
     pub(super) antic: Antic,
     pub(super) pokey: Pokey,
+    pub(super) gtia: Gtia,
     pub(super) board: BoardState,
     pub(super) dram: MemBlock,
     cart: Box<[u8]>,
     bios: Box<[u8]>,
+    #[cfg(test)]
+    pub(super) probe: Pins,
+}
+
+/// Test capture of the pins already emitted at the current cut.
+#[cfg(test)]
+#[derive(Default)]
+pub(super) struct Pins {
+    pub(super) slot: Option<top_antic::SlotStart>,
+    pub(super) pm: Option<top_antic::PmDelivery>,
+    pub(super) an: u8,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -136,7 +150,7 @@ impl Machine {
                 .scheme
                 .linear_offset(address)
                 .and_then(|i| self.cart.get(i).copied()),
-            Select::Gtia => self.gtia_read(lo & 0x1f),
+            Select::Gtia => Some(self.gtia.read(address)),
             Select::Antic => Some(self.antic.read(address)),
             Select::Pokey => Some(self.pokey.read(lo & 0x0f)),
             Select::Bios => self
@@ -154,7 +168,7 @@ impl Machine {
                 let written = self.dram.set(usize::from(address), value);
                 debug_assert!(written);
             }
-            Select::Gtia => self.gtia_write(lo & 0x1f, value),
+            Select::Gtia => self.gtia_write(address, value),
             Select::Antic => self.antic.write(address, value),
             Select::Pokey => self.pokey.write(lo & 0x0f, value),
             Select::Cart | Select::Bios | Select::Undriven => (),
@@ -248,7 +262,10 @@ impl System<A5200> {
             cpu,
             antic: Antic::new(Timing::ntsc(NTSC_SYNC)),
             pokey,
+            gtia: Gtia::power_on(NTSC_GTIA),
             board,
+            #[cfg(test)]
+            probe: Pins::default(),
             cart: cart.into(),
             bios: bios.into(),
         };

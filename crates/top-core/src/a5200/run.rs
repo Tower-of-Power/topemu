@@ -51,7 +51,10 @@ impl Composition for A5200 {
             let at = machine.board.next_half.min(machine.board.next_input());
             let mut pot_inputs_changed = false;
             while machine.board.next_input() == at {
-                pot_inputs_changed |= machine.board.pop_input().apply(&mut machine.board);
+                if machine.board.pop_input().apply(&mut machine.board) {
+                    machine.update_triggers();
+                    pot_inputs_changed = true;
+                }
             }
             let clock_due = machine.board.next_half == at;
             if clock_due && at % SLOT_TICKS != 0 {
@@ -109,6 +112,11 @@ impl Machine {
             self.dma_read(address);
         }
         let pre = self.antic.complete_pre_cpu(self.board.shared_bus);
+        #[cfg(test)]
+        {
+            self.probe.slot = Some(start);
+            self.probe.pm = pre.pm;
+        }
         let proposal = self.cpu.proposal();
         if start.halt
             && let Some(request) = proposal
@@ -165,13 +173,10 @@ impl Machine {
                 at,
             });
         }
-        let collision = grant.is_some_and(|request| {
-            let address = request.pin_address;
-            request.direction == Direction::Read
-                && select(address) == Select::Gtia
-                && address & 0x1f < 0x10
+        let gtia_read = grant.is_some_and(|request| {
+            request.direction == Direction::Read && select(request.pin_address) == Select::Gtia
         });
-        if collision {
+        if gtia_read {
             self.odd_clock();
         }
         let transfer = grant.map(|request| {
@@ -180,7 +185,7 @@ impl Machine {
                 .effect(request.id, at, |_| byte)
                 .expect("SALLY effect follows grant once")
         });
-        if !collision {
+        if !gtia_read {
             self.odd_clock();
         }
         if let Some(address) = self.antic.playfield_address() {

@@ -989,6 +989,15 @@ pod_struct!(AnticState {
 });
 
 impl AnticState {
+    /// Physical beam saved by this continuation.
+    #[must_use]
+    pub const fn beam(&self) -> Beam {
+        Beam {
+            line: self.line,
+            cycle: self.cycle,
+        }
+    }
+
     /// Whether this snapshot matches a board cut before the slot's CPU phase,
     /// or between the odd colour clock and the following slot opening.
     #[must_use]
@@ -1096,10 +1105,7 @@ impl Antic {
     /// Current physical raster position.
     #[must_use]
     pub const fn beam(&self) -> Beam {
-        Beam {
-            line: self.s.line,
-            cycle: self.s.cycle,
-        }
+        self.s.beam()
     }
 
     /// Captured name or bitmap bytes in line-buffer order. Entries which the
@@ -1137,7 +1143,7 @@ impl Antic {
     /// read at the odd colour clock can also inspect the remainder of that slot.
     #[must_use]
     pub const fn vcount_at(&self, beam: Beam) -> u8 {
-        let next = beam.line + 1;
+        let next = beam.line.wrapping_add(1);
         let counter_line = match beam.cycle {
             0..=110 => beam.line,
             112.. if next == self.timing.lines => 0,

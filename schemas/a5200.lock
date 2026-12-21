@@ -1,4 +1,4 @@
 # Append only. See docs/specs/STATE-FILE-FORMAT.md §5 for the row format.
 # Atari 5200 machine A520, behaviour epoch 1 (ADR-0036).
-# CORE1 board state. SALLY, ANTIC and POKEY live in shared.lock.
+# CORE1 board state. SALLY, ANTIC, GTIA and POKEY live in shared.lock.
 41354244 1 6f59de84733fc3cd

@@ -1,38 +1,49 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Board-facing GTIA handoff for #491. The fixed NTSC identification, live
-//! triggers and CONSOL pins let firmware see the board wiring while the
-//! GTIA crate is still a specification. Collision and graphics registers
-//! use the shared bus until the chip is connected.
+//! ANTIC's output and the controller pins at the GTIA boundary.
 
-use top_antic::{Beam, PmDelivery};
+use top_antic::{Beam, PmDelivery, PmTarget};
+use top_gtia::{Config, DmaSlot, Standard, Variant};
 
 use super::Machine;
 
-impl Machine {
-    pub(super) fn gtia_read(&self, register: u8) -> Option<u8> {
-        match register {
-            0x10..=0x13 => {
-                let port = usize::from(register & 3);
-                Some(u8::from(
-                    port >= self.params.config.model.ports() || !self.board.pads[port].lower_fire,
-                ))
-            }
-            0x14 => Some(0x0f),
-            0x1f => Some(!self.board.consol.unwrap_or(15) & 15),
-            _ => None,
-        }
-    }
+pub(super) const NTSC_GTIA: Config = Config {
+    variant: Variant::Gtia,
+    standard: Standard::Ntsc,
+};
 
-    pub(super) fn gtia_write(&mut self, register: u8, value: u8) {
-        let latch = value & 15;
-        if register == 0x1f && self.board.consol.unwrap_or(15) != latch {
+impl Machine {
+    pub(super) fn gtia_write(&mut self, address: u16, value: u8) {
+        if let Some(latch) = self.gtia.write(self.antic.beam().cycle, address, value) {
             self.board.consol = Some(latch);
             self.update_pots();
         }
     }
 
-    // Called at the physical colour clock, with P/M delivered only on the
-    // even edge. A collision CPU read calls the odd edge before sampling.
-    pub(super) fn gtia_clock(&mut self, _beam: Beam, _odd: bool, _an: u8, _pm: Option<PmDelivery>) {
+    pub(super) fn update_triggers(&mut self) {
+        let mut levels = 0x0f;
+        for (port, pad) in self.board.pads[..self.params.config.model.ports()]
+            .iter()
+            .enumerate()
+        {
+            levels &= !(u8::from(pad.lower_fire) << port);
+        }
+        self.gtia.set_triggers(levels);
+    }
+
+    pub(super) fn gtia_clock(&mut self, beam: Beam, odd: bool, an: u8, pm: Option<PmDelivery>) {
+        if let Some(pm) = pm {
+            let target = match pm.target {
+                PmTarget::Missiles => DmaSlot::Missiles,
+                PmTarget::Player(player) => DmaSlot::Player(player),
+            };
+            self.gtia.dma(beam.cycle, target, pm.byte, pm.odd_line);
+        }
+        // Both the current result and a resolved earlier clock feed the
+        // retained raster capture in #491. GTIA commits collisions now.
+        let _resolved = self.gtia.clock(2 * beam.cycle + u8::from(odd), an);
+        #[cfg(test)]
+        {
+            self.probe.an = an;
+        }
     }
 }

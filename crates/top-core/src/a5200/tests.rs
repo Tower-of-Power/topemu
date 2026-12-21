@@ -9,7 +9,7 @@ use std::{env, fs, path::PathBuf};
 use sha1::Sha1;
 use sha2::{Digest, Sha256};
 use top_6502::{Cpu, Lines, Registers, Timing};
-use top_antic::Beam;
+use top_antic::{Beam, PmDelivery, PmTarget};
 use top_cart::a5200::Scheme;
 use top_state::{StateError, StateHash};
 use top_time::Time;
@@ -199,13 +199,17 @@ fn a5200_power_seed_and_warm_reset() {
 // that would otherwise obscure the target request. Only the normal board
 // scheduler can strobe the store itself.
 fn arm_store(sys: &mut System<A5200>, address: u16, value: u8) -> u64 {
+    arm_absolute(sys, 0x8d, address, value)
+}
+
+fn arm_absolute(sys: &mut System<A5200>, opcode: u8, address: u16, value: u8) -> u64 {
     let mut cpu = Cpu::new(Registers {
         pc: RAM_CODE,
         a: value,
         ..Registers::ZERO
     });
     let [lo, hi] = address.to_le_bytes();
-    for (cycle, byte) in [0x8d, lo, hi].into_iter().enumerate() {
+    for (cycle, byte) in [opcode, lo, hi].into_iter().enumerate() {
         let at = cycle as u64 * SLOT_TICKS;
         let request = cpu.proposal().unwrap();
         cpu.grant(
@@ -473,6 +477,153 @@ fn a5200_lms_and_playfield_wrap_through_board_dram() {
     run(&mut sys, e(8, 22) + 1);
     assert_eq!(sys.machine.sys.antic.line_buffer()[..2], [0x5a, 0xa5]);
     assert_eq!(sys.machine.sys.board.shared_bus, 0xa5);
+}
+
+#[test]
+fn a5200_antic_worked_line_dma_trace() {
+    let mut sys = boot(Config::default());
+    let m = &mut sys.machine.sys;
+    // ANTIC §7's normal mode 2 line 20 and first continuation. Two
+    // blank instructions lead into its LMS at the $07ff boundary.
+    assert!(m.dram.write(0x07fd, &[0x70, 0x30, 0x42]));
+    assert!(m.dram.write(0x0400, &[0xff, 0x2f]));
+    m.bus_write(0xd402, 0xfd);
+    m.bus_write(0xd403, 0x07);
+    m.bus_write(0xd407, 0x34);
+    m.bus_write(0xd400, 0x3a);
+    for (line, occupied) in [(20, 89), (21, 54)] {
+        let mut claimed = 0;
+        let mut refresh = Vec::new();
+        let mut names = Vec::new();
+        let mut glyphs = Vec::new();
+        let mut special = Vec::new();
+        for c in 0..114 {
+            run(&mut sys, g(line, c) + 1);
+            let m = &sys.machine.sys;
+            let slot = m.probe.slot.unwrap();
+            claimed += u8::from(slot.halt);
+            if slot.refresh {
+                refresh.push(c);
+            }
+            if let Some(address) = slot.special_address {
+                special.push((c, address));
+            }
+            if let Some(address) = m.antic.playfield_address() {
+                if line == 20 && c % 2 == 0 {
+                    names.push((c, address));
+                } else {
+                    glyphs.push(c);
+                }
+            }
+        }
+        assert_eq!(claimed, occupied);
+        assert_eq!(glyphs, (21..=99).step_by(2).collect::<Vec<_>>());
+        if line == 20 {
+            assert_eq!(
+                special,
+                [
+                    (0, 0x3314),
+                    (1, 0x07ff),
+                    (2, 0x3414),
+                    (3, 0x3514),
+                    (4, 0x3614),
+                    (5, 0x3714),
+                    (6, 0x0400),
+                    (7, 0x0401)
+                ]
+            );
+            assert_eq!(names.first(), Some(&(18, 0x2fff)));
+            assert_eq!(names.get(1), Some(&(20, 0x2000)));
+            assert_eq!(names.last(), Some(&(96, 0x2026)));
+            assert_eq!(refresh, [98]);
+        } else {
+            assert_eq!(
+                special,
+                [
+                    (0, 0x3315),
+                    (2, 0x3415),
+                    (3, 0x3515),
+                    (4, 0x3615),
+                    (5, 0x3715)
+                ]
+            );
+            assert!(names.is_empty());
+            assert_eq!(refresh, [26, 30, 34, 38, 42, 46, 50, 54, 58]);
+        }
+    }
+}
+
+fn mode_e(sys: &mut System<A5200>, control: u8) {
+    let m = &mut sys.machine.sys;
+    assert!(m.dram.write(0x1100, &[0x4e, 0x00, 0x10, 0x41, 0x00, 0x11]));
+    assert!(m.dram.fill(0x1000, 40, 0x55));
+    m.bus_write(0xd402, 0x00);
+    m.bus_write(0xd403, 0x11);
+    m.bus_write(0xd400, control);
+}
+
+#[test]
+fn a5200_antic_an_and_phantom_board_samples() {
+    let mut sys = boot(Config::default());
+    // The ORACLE0 probe's mode E data and display list after its eight
+    // blank lines. ANTIC §4 specifies the expected pre-GTIA AN symbols.
+    mode_e(&mut sys, 0x22);
+    for x in 0..228_u8 {
+        if x == 6 {
+            run(&mut sys, g(8, 3));
+            arm_store(&mut sys, 0x0300, 0x80);
+        }
+        run(&mut sys, g(8, 0) + u64::from(x) * COLOUR_TICKS + 1);
+        let probe = &sys.machine.sys.probe;
+        let expected = match x {
+            34..=47 | 208..=221 => 0,
+            48..=207 => 4,
+            _ => 2,
+        };
+        assert_eq!(probe.an, expected, "AN clock {x}");
+        if x == 2 {
+            assert_eq!(
+                probe.pm,
+                Some(PmDelivery {
+                    target: PmTarget::Missiles,
+                    byte: 0x4e,
+                    odd_line: false
+                })
+            );
+        }
+        if x == 8 {
+            assert_eq!(
+                probe.pm,
+                Some(PmDelivery {
+                    target: PmTarget::Player(0),
+                    byte: 0x80,
+                    odd_line: false
+                })
+            );
+            assert!(!probe.slot.unwrap().halt);
+        }
+    }
+}
+
+#[test]
+fn a5200_gtia_odd_clock_collision_read_sees_real_player_dma() {
+    let mut sys = boot(Config::default());
+    mode_e(&mut sys, 0x3a);
+    let m = &mut sys.machine.sys;
+    m.bus_write(0xd407, 0x34);
+    m.bus_write(0x3408, 0x80);
+    m.bus_write(0xc000, 55);
+    m.bus_write(0xc01d, 2);
+    let sample = e(8, 27);
+    run(&mut sys, g(8, 27));
+    arm_absolute(&mut sys, 0xad, 0xc024, 0); // mirrored P0PF read
+    run(&mut sys, sample);
+    assert_eq!(sys.a5200_peek(0xc004), 0);
+    run(&mut sys, sample + 1);
+    assert_eq!(sys.a5200_peek(0xc004), 1);
+    assert_eq!(sys.a5200_peek(0xd500), 1);
+    run(&mut sys, g(8, 28) + 1);
+    assert_eq!(sys.a5200_registers().a, 1);
 }
 
 #[test]

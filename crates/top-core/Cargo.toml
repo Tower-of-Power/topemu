@@ -31,6 +31,7 @@ top-mikey = { path = "../top-mikey" }
 top-suzy = { path = "../top-suzy" }
 top-6502 = { path = "../top-6502" }
 top-antic = { path = "../top-antic" }
+top-gtia = { path = "../top-gtia" }
 top-pokey = { path = "../top-pokey" }
 top-w65c816 = { path = "../top-w65c816" }
 top-gsu = { path = "../top-gsu" }
