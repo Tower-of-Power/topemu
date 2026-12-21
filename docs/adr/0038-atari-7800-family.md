@@ -53,7 +53,7 @@ bare tag and edge cannot distinguish two rates.
 
 The PAL SC-3000 precedent uses a private meaning of `Md` within one
 composition. The shared MD rate and constructor continue to mean
-different things ([top-time] lines 30–55 and 198–217). The 7800 tag keeps
+different things ([top-time] lines 30–55 and 210–229). The 7800 tag keeps
 those edges out of 7800 stops, observation streams, saved receipts and
 input queues by construction. Follow [ADR-0016] for the boundary checks.
 No conversion uses the nominal 11.25 MD ticks per master clock.
@@ -315,7 +315,7 @@ witness needs the fallback write, latch and backing-map selection.
 
 For `.a78`, route to Atari 7800 even when parsing returns a typed error.
 For a raw BIN or anonymous archive member use the single family resolver
-in [identify] (lines 33 and 1241). Explicit compatible choice wins.
+in [identify] (lines 33 and 1245). Explicit compatible choice wins.
 Recognize firmware roles before treating known firmware as a game,
 including the HSC ROM as `Foreign::Firmware`. Recognize the Monitor
 Cart as development cartridge media using the catalogue. Use the
@@ -465,7 +465,7 @@ when their separate rules allow it. Entering debug ends active claims.
 | Informed presentation | Beam, DMA/zone overlays, layer and audio stems. Keep out of compatibility and refuse under claims. |
 | Final presentation | Palette, artifact filter, crop, aspect, output gain and display scaling. Admit under claims and keep out of machine identity. |
 
-Retain the existing `u128` [GuestLatch] (lines 401 and 617–650). The
+Retain the existing `u128` [GuestLatch] (lines 401 and 619–652). The
 highest current rule is 68 (line 198). Append 7800 rules and assert that
 all latch indexes fit. Append diagnostic IDs for a truncated MARIA
 object, admitted list exceeding its bound before termination, DLL/DL
@@ -535,9 +535,9 @@ LTO and scheduler-instantiation thresholds.
 [video ABI]: ../../crates/top-bus/src/av.rs#L125
 [TIA timing]: ../../crates/top-tia/src/lib.rs#L853
 [TIA mixer]: ../../crates/top-audio/src/a2600.rs#L12
-[identify]: ../../crates/top-cart/src/identify.rs#L1241
+[identify]: ../../crates/top-cart/src/identify.rs#L1245
 [host events]: ../../crates/top-host-api/src/lib.rs#L311
-[GuestLatch]: ../../crates/top-bus/src/guest.rs#L617
+[GuestLatch]: ../../crates/top-bus/src/guest.rs#L619
 [A2600 session]: ../../crates/top-session/src/a2600/mod.rs#L861
 [runtime]: ../../crates/top-runtime/src/session.rs#L967
 [pacer]: ../../crates/top-runtime/src/pacing.rs#L222
