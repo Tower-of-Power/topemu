@@ -89,6 +89,7 @@ Reference emulators (owner, 2026-12-09; Neo Geo CD row added by the orchestrator
 | Atari Lynx I / II (65SC02, Mikey, Suzy, ComLynx UART, cartridges and EEPROM) | [Gearlynx](https://github.com/drhelius/Gearlynx) ([`29d44b8045c45575d1b587188a3d3d2b8dc56ea9`](https://github.com/drhelius/Gearlynx/commit/29d44b8045c45575d1b587188a3d3d2b8dc56ea9)), with its accurate sprite-engine FSM (`LegacySpriteRendering=false`) and explicit Lynx I / Lynx II model selection. Because Gearlynx's author also wrote [`lynx-tests`](https://github.com/drhelius/lynx-tests) ([`a920f01164d37edff94939993fbc0551e5b7000b`](https://github.com/drhelius/lynx-tests/commit/a920f01164d37edff94939993fbc0551e5b7000b)), disputed claims need independent corroboration (see below). Headless automation oracle (research-side only): [LYNX-ORACLE.md](../tools/LYNX-ORACLE.md). | [Felix](https://github.com/laoo/Felix) ([`f5a9cda3d056ac5484fc0a3600dae4d574c62dc9`](https://github.com/laoo/Felix/commit/f5a9cda3d056ac5484fc0a3600dae4d574c62dc9), Windows-only; useful second voice on bus-cycle and Suzy coroutine timing, disqualified as primary due to pinned-revision audio/timer/display-flip defects), [Holani](https://github.com/LLeny/holani) ([`7871f5cc6a26cf458f1adaaf54c4ccbd3ab3e338`](https://github.com/LLeny/holani/commit/7871f5cc6a26cf458f1adaaf54c4ccbd3ab3e338), Rust — research-only comparison because transliteration risk is high, and lacks Lynx I/II model separation). Legacy comparison only: Mednafen `lynx` (1.32.1, Handy-derived) and MAME `lynx` ([`043dda967f580d5d926124c2f866b9e5ce46f663`](https://github.com/mamedev/mame/commit/043dda967f580d5d926124c2f866b9e5ce46f663)). CPU vectors: SingleStepTests `65x02` (`wdc65c02`, accounting for Lynx I omitting Rockwell bit instructions). |
 | PC Engine / TurboGrafx-16 / SuperGrafx / CD-ROM² / LD-ROM² (HuC6280, HuC6270, HuC6260, HuC6202, MSM5205) | [Mesen2](https://github.com/SourMesen/Mesen2) ([`20ba206cef5ba207c21203176d02cb9f43dda9fb`](https://github.com/SourMesen/Mesen2/commit/20ba206cef5ba207c21203176d02cb9f43dda9fb)) | Mednafen (`pce`, never `pce_fast`), Geargrafx, ares, MAME. Mednafen `pce` is the named secondary for CD behaviour that the Mesen oracle cannot exercise. |
 | Atari Jaguar / Jaguar CD (68000, Tom, Jerry, Butch, cartridges, Memory Track) | [Virtual Jaguar libretro](https://github.com/libretro/virtualjaguar-libretro) v3.16.0 ([`128e158ea460cdf0ff76b1341b7ff12f1bc6c78e`](https://github.com/libretro/virtualjaguar-libretro/commit/128e158ea460cdf0ff76b1341b7ff12f1bc6c78e)), GPL-3.0, with the settings below. Bus arbitration and timing come first from Atari's period technical documentation, because no reference models them completely. | MAME `jaguar` ([`492ba87b59b1c76884736f05c209c36cf4d59270`](https://github.com/mamedev/mame/commit/492ba87b59b1c76884736f05c209c36cf4d59270), `src/mame/atari/jaguar.cpp`), then BigPEmu as a black box only (closed source: captures, never code). |
+| NEC PC-FX (V810, 2× HuC6270, HuC6272 KING, HuC6271 Rainbow, HuC6261, HuC6230 SoundBox) | [Mednafen](https://mednafen.github.io/) `pcfx`, release 1.32.1 (source archive SHA-256 `de7eb94ab66212ae7758376524368a8ab208234b33796625ca630547dbc83832`), with the settings [below](#nec-pc-fx-reference-settings-and-sources) | [PCFXemu](https://github.com/gameblabla/pcfxemu) ([`46e09734a9204c0bee09736bc54c68ba358abf55`](https://github.com/gameblabla/pcfxemu/commit/46e09734a9204c0bee09736bc54c68ba358abf55)) for behaviour it changed, and for the PC-FXGA. It derives from Mednafen, so agreement between the two is one voice. MAME `pcfx` only for specific points. |
 | Cross-system composition (the "tower": MD + CD + 32X together) | ares | the per-system references above |
 
 The per-system reference decides behaviour inside one system. ares decides how
@@ -185,6 +186,40 @@ Only research agents may read them. Record the exposure in the spec provenance,
 keep vendor material out of project artifacts, and assign implementation of the
 component to someone who has never read its vendor source. Use `snes` as the
 knowledge desk platform tag.
+
+### NEC PC-FX reference settings and sources
+
+Take reference traces from Mednafen 1.32.1 with every value below recorded in
+the trace. Several stock defaults must be changed.
+
+- `pcfx.cpu_emulation=accurate`. The default is `auto`, which falls
+  back to the fast mode for discs outside its database.
+- `pcfx.cdspeed=2`, the speed of the real drive.
+- `pcfx.nospritelimit=0`, `pcfx.rainbow.chromaip=0` and
+  `pcfx.high_dotclock_width=1024`.
+- `pcfx.adpcm.emulate_buggy_codec=0` and
+  `pcfx.adpcm.suppress_channel_reset_clicks=0`. The second is a hack that is
+  **on by default**.
+- `pcfx.disable_bram=0`, `pcfx.fxscsi=0`, and both multitap settings at `0`
+  (the multitap was never released).
+
+Behaviour seen only with a hack or enhancement setting never becomes part of
+the contract. Because the second voice shares the primary's lineage, record a
+claim supported only by Mednafen and PCFXemu as `single-source (Mednafen)`, not
+as `consensus`. Independent support has to come from NEC manuals, homebrew
+documentation with hardware measurements, or an implementation with a separate
+origin.
+
+Firmware is identified by hash and is never part of the repository:
+
+| Image | Size | SHA-1 |
+|---|---|---|
+| PC-FX console BIOS v1.00 | 1 MiB | `1a77fd83e337f906aecab27a1604db064cf10074` |
+| PC-FX console BIOS v1.01 | 1 MiB | `8b662f7548078be52a871565e19511ccca28c5c8` |
+| PC-FXGA BIOS (feasibility study only) | 1 MiB | `a9372202a5db302064c994fcda9b24d29bb1b41c` |
+| `fx-scsi.rom` (role identified by the board specification) | 512 KiB | `65482a23ac5c10a6095aee1db5824cca54ead6e5` |
+
+Use `pcfx` as the knowledge desk platform tag.
 
 ### Atari Jaguar reference settings and sources
 

@@ -50,6 +50,8 @@ U-1550 through U-1559 were filed from the [S-SMP (SPC700)](../../crates/top-spc7
 
 U-1600..U-1694 are reserved for M-PCE (PC Engine / TurboGrafx-16 family, epic #854, 2026-12-21): HuC6280 CPU U-1600..U-1614, PSG U-1615..U-1624, video U-1625..U-1644, system U-1645..U-1659, CD U-1660..U-1679, LD-ROM² U-1680..U-1694. The ADR number and the `top-time` `DomainId` tag are not reserved here: each takes the next free value when the family ADR merges.
 
+U-1700..U-1759 are reserved for M-PCFX (NEC PC-FX, epic #856, 2026-12-21): V810 CPU U-1700..U-1711, board/system U-1712..U-1723, KING U-1724..U-1735, Rainbow/HuC6261 video U-1736..U-1745, SoundBox audio U-1746..U-1751, PC-FXGA U-1752..U-1759. The ADR number and the `top-time` `DomainId` tag are not reserved here: each takes the next free value when the family ADR merges.
+
 U-1800..U-1859 are reserved for M-A78 (Atari 7800, epic #535): SALLY U-1800..U-1803, MARIA U-1804..U-1819, bus and BIOS U-1820..U-1827, cartridges U-1828..U-1835, POKEY U-1836..U-1841, controllers U-1842..U-1847, XM and HSC U-1848..U-1853, YM2151 U-1854..U-1859.
 
 U-1900..U-1959 are reserved for M-A52 (Atari 5200, epic #438): SALLY U-1900..U-1904, ANTIC U-1905..U-1924, GTIA U-1925..U-1934, POKEY U-1935..U-1944, board, cartridges, controllers and BIOS API U-1945..U-1959.
