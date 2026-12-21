@@ -66,6 +66,31 @@ U-1900..U-1959 are reserved for M-A52 (Atari 5200, epic #438): SALLY U-1900..U-1
 
 U-2600..U-2679 are reserved for M-GBA (Game Boy Advance, epic #458, 2026-12-21): CPU U-2600..2609, bus, DMA and timers U-2610..2624, PPU U-2625..2644, sound U-2645..2654, cartridge and e-Reader U-2655..2669, system, BIOS and SIO U-2670..2679.
 
+S-GBA-PPU (#468) filed the following hardware questions.
+
+| ID | Question |
+|---|---|
+| [U-2625](U-2625-gba-dispcnt-compatibility-bit.md) | Which Advance-mode writes to DISPCNT bit 3 can be read back, and when can hardware enter GB compatibility? |
+| [U-2626](U-2626-gba-vram-hole-read.md) | What bus data is returned for bitmap-mode offsets 0x18000..0x1BFFF? |
+| [U-2627](U-2627-gba-forcedblank-obj-fetch.md) | Which OBJ/OAM slots persist during forced blank, and what is the exact assertion and release phase? |
+| [U-2628](U-2628-gba-live-mode-enable.md) | How do live mode changes and enable transitions affect already fetched indices and the enable latch at cycle 40? |
+| [U-2629](U-2629-gba-text-tail-fetch.md) | Which text map and pattern fetches occur in the late visible pipeline, and how do live HOFS changes affect in-flight data? |
+| [U-2630](U-2630-gba-affine-reference-latch.md) | Does a BGxX write reload BGxY or vice versa, and when do the origin and matrix writes take effect? |
+| [U-2631](U-2631-gba-affine-clipped-reservations.md) | Do clipped, non-wrapping affine tile samples reserve both VRAM slots, and what addresses appear? |
+| [U-2632](U-2632-gba-bitmap-clipped-reservations.md) | What bus fetches and address truncation occur for clipped bitmap coordinates, and does BG2CNT wrap affect them? |
+| [U-2633](U-2633-gba-obj-y-overflow.md) | When an overflowing OBJ Y interval intersects both early and late visible lines, is the late part rendered? |
+| [U-2634](U-2634-gba-obj-final-fetch.md) | Which final OBJ fetches reserve OAM/VRAM, and which of their pixels reach the buffer in free and normal modes? |
+| [U-2635](U-2635-gba-prohibited-obj-fields.md) | How do prohibited OBJ mode 3 and shape 3 affect draw and evaluation? |
+| [U-2636](U-2636-gba-transparent-obj-metadata.md) | Can transparent or OBJ-window texels change saved OBJ priority or mosaic metadata, and does that change the horizontal mosaic latch? |
+| [U-2637](U-2637-gba-window-edge-history.md) | How do window edge flags persist when an edge is missed, lies outside visible pixels, or is rewritten on its sample cycle? |
+| [U-2638](U-2638-gba-blend-six-bit-green.md) | Does retail hardware include bit 15 as the low green bit and use the stated rounding for alpha and brightness? |
+| [U-2639](U-2639-gba-greenswap-control-phase.md) | At what boundaries are GREENSWAP, window permissions and effects registers sampled relative to the output pair? |
+| [U-2640](U-2640-gba-obj-mosaic-free-mode.md) | Does the OBJ vertical mosaic phase keep advancing when HBlank-free shortens the evaluator run, including across line 227? |
+| [U-2641](U-2641-gba-mosaic-live-resize.md) | What happens when a midline or midframe MOSAIC write shrinks a dimension below the current counter? |
+| [U-2642](U-2642-gba-dma3-capture-arm.md) | Which cycle latches DMA3 special mode, which writes cancel an armed frame, and does frame parity matter? |
+| [U-2643](U-2643-gba-lcd-panel-response.md) | What measured color transfer and temporal response profiles distinguish AGB, AGS-001, AGS-101 and OXY, and what presentation filter represents Game Boy Player? |
+| [U-2644](U-2644-gba-ppu-cold-reset.md) | What are the first VCOUNT/flag values and palette/VRAM/OAM contents on retail revisions before firmware initialization? |
+
 U-2645 through U-2654 were filed from the [GBA sound specification](../../crates/top-core/src/gba/sound.rs) (S-GBA-SOUND #470).
 
 Game Pak entries from #471. U-2665..U-2669 are reserved for the e-Reader spec (#475).
