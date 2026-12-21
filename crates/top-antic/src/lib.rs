@@ -989,6 +989,16 @@ pod_struct!(AnticState {
 });
 
 impl AnticState {
+    /// Whether this snapshot matches a board cut before the slot's CPU phase,
+    /// or between the odd colour clock and the following slot opening.
+    #[must_use]
+    pub const fn valid_board_cut(&self, cpu_phase_due: bool) -> bool {
+        matches!(
+            (self.active.phase, cpu_phase_due),
+            (Phase::Transfer, true) | (Phase::Closed, false)
+        )
+    }
+
     /// Cold register and pipeline values, also suitable as a decode destination.
     #[must_use]
     pub const fn cold() -> Self {
@@ -1090,6 +1100,13 @@ impl Antic {
             line: self.s.line,
             cycle: self.s.cycle,
         }
+    }
+
+    /// Captured name or bitmap bytes in line-buffer order. Entries which the
+    /// current line has yet to fetch can still belong to an earlier line.
+    #[must_use]
+    pub const fn line_buffer(&self) -> &[u8; 48] {
+        &self.s.buffer
     }
 
     /// Machine cycles to the next (248,0) edge, strictly after the current slot.

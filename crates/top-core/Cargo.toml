@@ -30,6 +30,8 @@ psg-coverage = ["top-psg/path-coverage"]
 top-mikey = { path = "../top-mikey" }
 top-suzy = { path = "../top-suzy" }
 top-6502 = { path = "../top-6502" }
+top-antic = { path = "../top-antic" }
+top-pokey = { path = "../top-pokey" }
 top-w65c816 = { path = "../top-w65c816" }
 top-gsu = { path = "../top-gsu" }
 top-hg51b = { path = "../top-hg51b" }
@@ -82,7 +84,6 @@ top-sms = { path = "../top-sms" }
 
 [dev-dependencies]
 top-huc6272 = { path = "../top-huc6272" }
-top-pokey = { path = "../top-pokey" }
 top-cart = { path = "../top-cart", features = ["identify"] }
 tempfile = "3"
 top-music = { path = "../top-music" }
