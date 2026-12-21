@@ -135,7 +135,7 @@ CHIP_CRATES = {
     # NES / Famicom chips (M-NES): foundation deps only.
     "top-ppu", "top-apu", "top-ay",
     # Game Boy / Game Boy Color chips (M-GB): foundation deps only.
-    "top-sm83", "top-gb-ppu", "top-gb-apu",
+    "top-sm83", "top-gb-ppu", "top-gb-apu", "top-agb-ppu",
     # Atari Lynx chips (M-LYNX): foundation deps only.
     "top-mikey", "top-suzy",
     # 3DO chips (M-3DO): foundation deps only.
