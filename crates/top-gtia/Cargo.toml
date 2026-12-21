@@ -9,3 +9,6 @@ description = "Atari GTIA graphics chip for TopEmu"
 
 [lints]
 workspace = true
+
+[dependencies]
+top-state = { path = "../top-state" }
