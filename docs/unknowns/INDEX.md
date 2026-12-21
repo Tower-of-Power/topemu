@@ -68,6 +68,8 @@ U-1800..U-1859 are reserved for M-A78 (Atari 7800, epic #535): SALLY U-1800..U-1
 
 U-1804 through U-1818 were filed from the [MARIA specification](../../crates/top-maria/src/lib.rs) (issue #572). U-1819 stays reserved for implementation questions.
 
+U-1828 through U-1835 were filed from the [S-A78-CART board specification](../../crates/top-core/src/a7800/cart/mod.rs) and [S-A78-CART container specification](../../crates/top-cart/src/a7800/mod.rs) (issue #581).
+
 U-1848 through U-1853 were filed from the [HSC and XM specification](../../crates/top-core/src/a7800/expansion.rs) (issue #594) on 2026-12-21.
 
 U-1900..U-1959 are reserved for M-A52 (Atari 5200, epic #438): SALLY U-1900..U-1904, ANTIC U-1905..U-1924, GTIA U-1925..U-1934, POKEY U-1935..U-1944, board, cartridges, controllers and BIOS API U-1945..U-1959.
@@ -998,6 +1000,14 @@ U-2820 through U-2831 were filed from the [GPU/DSP RISC core spec](../../crates/
 | [U-1816](U-1816-maria-reset-and-line-buffers.md) | a7800 | MARIA reset and Line RAM phase | Which latches and Line RAM cells initialize on real hardware, and at which phase do the buffers swap and clear across blanking? | medium — Warm reset, frame boundaries and turning DMA off can expose an extra line of foreground pixels. |
 | [U-1817](U-1817-maria-dma-low-bus-and-terminator.md) | a7800 | MARIA low-address DMA and DL terminators | Which low or mirrored I/O addresses can MARIA read reliably, and which tag bits and bus strobes matter at a terminating or truncated DL header? | low — Mapper and I/O side effects can expose extra reads in pathological display lists. |
 | [U-1818](U-1818-maria-palette-calibration.md) | a7800 | MARIA palette calibration | What are the useful colour phase and luminance measurements across PAL revisions and across calibrated NTSC units? | low — Presentation colours vary even with an identical digital raster. |
+| [U-1828](U-1828-a7800-small-cart-ram-decode.md) | a7800 | Small cartridge RAM decode | Which other PCB revisions mirror or partially decode their 8 KiB SRAM, and does the 2 KiB Rescue on Fractalus circuit decode beyond $4fff? | medium |
+| [U-1829](U-1829-a7800-cart-power-on-and-hotspots.md) | a7800 | Bank latch power-on state and write decode | What state do the period cartridge latches assume before the first hotspot write, and what are the exact Absolute and Activision hotspot response boundaries on the hardware? | medium |
+| [U-1830](U-1830-a7800-bankset-halt-phase.md) | a7800 | BankSet bus handoff at HALT and Φ2 | Does every BankSet hardware revision select the MARIA view on the second falling Φ2 edge after HALT, and which read sees the transition on handoff and release? | medium |
+| [U-1831](U-1831-a7800-cart-irq-and-mix-revisions.md) | a7800 | Dual-POKEY and XM IRQ/audio wiring | Which PAL retail revisions retain the traced NTSC POKEY wiring, and which dual-POKEY or XM revisions connect IRQ, expose separate outputs or change the mono sums and gains? | medium |
+| [U-1832](U-1832-a7800-cart-battery-ram.md) | a7800 | Inline battery RAM metadata and wiring | Which specific 8 KiB and 16 KiB cartridge variants have battery-backed RAM, how are their chips decoded, and is there a producer-defined A78 v3/v4 extension that announces it? | medium |
+| [U-1833](U-1833-a7800-souper-hardware.md) | a7800 | Souper board and BupChip hardware boundaries | What are the measured Souper cold-start and reset values, undocumented register aliases and timing at the independent BupChip interface? | medium |
+| [U-1834](U-1834-a7800-development-monitor-media.md) | a7800 | Development and monitor media revisions | Which exact PCB and monitor revision matches the 8 KiB program dump 1cddbc51c924f38ee7f7587bc608aaa71bb16c24, and which host-link and decode features are required to run the Atari Dev Card dump? | medium |
+| [U-1835](U-1835-a7800-cart-catalogue-and-raw-probe.md) | a7800 | Catalogue gaps and raw BIN collisions | Which unreviewed No-Intro payloads can be matched to evidenced boards, and how often can a plausible 7800 footer and geometry occur in MD and 2600 binaries? | low |
 
 
 | [U-1848](U-1848-a78-xm-revision-and-clocks.md) | a7800 | XM registers and clocks | Which register map and sound clocks does a real XM have? | high — read the XM schematic or CPLD equations from the maker. |
