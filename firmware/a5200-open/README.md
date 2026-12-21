@@ -59,10 +59,11 @@ FFFA–FFFF     NMI, reset and IRQ hardware vectors                yes
 The exit ladder `$FCB2/$FCB4/$FCB6/$FCB7` expects the stack to hold, from the
 top, Y, X, A and the processor's saved P and PC. Entering lower skips the
 registers above that point. `$FCB8` saves A, X and Y in that order and then
-continues at `$FCBD`.
+continues at `$FCBD`. Official \[1\].
 
 The NMI hardware target is free (the original uses `$FCA2`). Other bytes,
 including `$FEC8–$FFF8`, are free for the replacement's code and data.
+Official \[1\].
 
 ### RAM owned by the monitor
 
@@ -107,7 +108,9 @@ BFFE–BFFF   little-endian start address
 
 In a title character, bits 5–0 select glyph codes 0–63 and bits 7–6 select
 COLPF0–COLPF3. These are ordinary bus reads, so cartridge bank hotspots apply
-(see the [cartridge] specification). Official \[1\]\[3\].
+(see the [cartridge] specification). There is no separate flag for skipping
+the title screen: in C019156, `$BFFD` = `$FF` is the only way. Official
+\[1\]\[3\].
 
 ## Behaviour and quirks
 
@@ -159,7 +162,8 @@ this sequence (rule 15).
    matters to the Defender title screen (single-source Altirra \[4\]).
 7. **Hand off.** Wait until the low frame counter `$02` reads `$FF` (255
    vertical blanks, about 4.3 s), then jump indirectly through `$BFFE`. The
-   jump happens during vertical blank, right after that VBI returns.
+   jump happens during vertical blank, right after that VBI returns. Official
+   \[1\].
 
 ### State at handoff
 
@@ -170,7 +174,9 @@ this sequence (rule 15).
    (rule 12), a value in `$10–$FF`. `$11–$18` read the pot timeout value
    (228) because pot supply is off. Every other byte of page zero is zero.
    The six RAM vectors hold their defaults. The title screen is still being
-   displayed, with VBI and DLI running and no IRQ enabled. Official \[1\].
+   displayed, with VBI and DLI running and no IRQ enabled. Official \[1\]; the
+   pot timeout value is chip behaviour from the [board] specification, quirk 8
+   (consensus) \[5\].
 
 ### Interrupts
 
@@ -305,11 +311,11 @@ this sequence (rule 15).
     and Pitfall! are reported to fail on it; all three read the vector table
     at `$FE95`. **The replacement implements C019156**: no PAL check and the
     original addresses. \[2\]\[3\]\[5\]\[8\], U-1955.
-17. **`$FFF9`.** Atari PAM diagnostics read this byte: zero makes them
-    checksum from `$F800`, anything else from `$F000`. Keep it zero. Their
-    checksum comparison will report any replacement ROM as a bad ROM. That is
-    accepted; do not pad the image to imitate Atari's checksum. Official
-    \[1\], measured on dumps \[8\].
+17. **`$FFF9`.** The original holds zero here \[1\]. Atari PAM diagnostics read
+    this byte: zero makes them checksum from `$F800`, anything else from
+    `$F000` (single-source, analysis of the diagnostic cartridge \[8\]). Keep it
+    zero. Their checksum comparison will report any replacement ROM as a bad
+    ROM. That is accepted; do not pad the image to imitate Atari's checksum.
 
 ### Character set
 
@@ -351,7 +357,9 @@ this sequence (rule 15).
 ## Cartridge dependencies
 
 Each row is one checked example. The scan and its limits are described in
-\[8\]. SHA-1 values identify No-Intro payloads.
+\[8\]. SHA-1 values identify No-Intro payloads. Addresses are CPU addresses
+under each cartridge's own board mapping, so two-chip 16 KiB boards show code
+at `$6000` as well as at `$8000` and above.
 
 | Address | Title, SHA-1 | Where in the cartridge |
 |---|---|---|
@@ -401,7 +409,7 @@ Each row is one checked example. The scan and its limits are described in
 4. Altirra 4.40 source release,
    `src/Kernel/source/SuperKernel/main.xasm:23,129,141,194,213,225-230,262-330,341-368`.
    <https://virtualdub.org/altirra.html>
-5. The [board] specification, quirks 4 and 5.
+5. The [board] specification, quirks 4, 5 and 8.
 6. Atari800 at `c85992c782f0ba04133e437e7d676b9f409c9936`, `src/sysrom.c:99-100`
    (revision identities). <https://github.com/atari800/atari800>
 7. MAME at `83e7f7b5b91124bb5ce351468b944e8415277726`,
