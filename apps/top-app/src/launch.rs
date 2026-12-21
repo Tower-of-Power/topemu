@@ -979,10 +979,20 @@ pub(crate) fn stage_disc(
             "This disc identifies as 3DO. Open it again to choose its system.".into(),
         ));
     }
+    let explicit_sega = retry_mega_cd
+        && match probe.evidence.identification {
+            DiscIdentification::Identified(DiscFamily::PceCd) => false,
+            DiscIdentification::Ambiguous { candidates }
+                if candidates.contains(DiscFamily::PceCd) =>
+            {
+                candidates.contains(DiscFamily::Sega)
+            }
+            _ => true,
+        };
     let family = probe
         .evidence
         .identification
-        .select(retry_mega_cd.then_some(DiscFamily::Sega))
+        .select(explicit_sega.then_some(DiscFamily::Sega))
         .or_else(|| {
             // Preserve the legacy direct BIN boot for an audio or unidentified CUE.
             (source
@@ -1033,7 +1043,14 @@ fn ambiguous_disc_summary(candidates: top_content::DiscCandidates) -> String {
         [DiscFamily::Sega, DiscFamily::NeoGeoCd, DiscFamily::Tdo] => {
             "This disc contains Sega, Neo Geo CD, and 3DO boot signatures.".into()
         }
-        _ => "This disc contains multiple console boot signatures.".into(),
+        _ => {
+            let names = candidates
+                .iter()
+                .map(DiscFamily::label)
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("This disc contains competing boot signatures for {names}.")
+        }
     }
 }
 
@@ -1045,12 +1062,37 @@ pub(crate) fn stage_selected_disc(
     family: top_content::DiscFamily,
     trace: &crate::load_trace::Trace,
 ) -> Result<Staged, Refusal> {
+    if family != top_content::DiscFamily::PceCd
+        && let Some(choice) = &imported
+    {
+        choice
+            .probe
+            .evidence
+            .check_track_one_layout()
+            .map_err(|error| {
+                Refusal::new(source, None, Problem::new(error.to_string(), "Disc import"))
+            })?;
+    }
     match family {
         top_content::DiscFamily::NeoGeoCd => ngcd::stage(config, folders, source, imported, trace),
         top_content::DiscFamily::Sega => {
             stage_sega_disc_set(config, folders, source, imported, trace)
         }
         top_content::DiscFamily::Tdo => tdo::stage(config, folders, source, imported, trace),
+        top_content::DiscFamily::PceCd => {
+            let key = imported
+                .map(|choice| choice.probe.disc.pce_cd_sha1())
+                .transpose()
+                .map_err(|error| {
+                    Refusal::new(source, None, Problem::new(error.to_string(), "Disc import"))
+                })?
+                .map(|hash| format!("pcecd-{:x}", sha1::digest::Output::<sha1::Sha1>::from(hash)));
+            Err(Refusal::new(
+                source,
+                key,
+                Problem::new("PC Engine CD is not supported yet.", "Disc launch"),
+            ))
+        }
     }
 }
 
@@ -1084,13 +1126,13 @@ fn stage_sega_disc_set(
             ngcd::probe(&path, &options, &streaming)
                 .map_err(|error| refuse(io::Error::other(format!("{}: {error}", path.display()))))?
         };
-        if !explicit
-            && matches!(
-                probe.evidence.identification,
-                DiscIdentification::Identified(DiscFamily::NeoGeoCd | DiscFamily::Tdo)
-                    | DiscIdentification::Ambiguous { .. }
-            )
-        {
+        if !explicit && !probe.evidence.allows_sega_tray() {
+            if probe.evidence.identification == DiscIdentification::Identified(DiscFamily::PceCd) {
+                return Err(refuse(io::Error::other(format!(
+                    "{}: PC Engine CD is not supported yet.",
+                    path.display(),
+                ))));
+            }
             return Err(refuse(io::Error::other(format!(
                 "{} cannot be selected in a Sega CD tray. Open it separately to choose its system.",
                 path.display(),
