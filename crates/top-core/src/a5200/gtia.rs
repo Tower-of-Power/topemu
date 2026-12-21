@@ -24,8 +24,9 @@ impl Machine {
     }
 
     pub(super) fn gtia_write(&mut self, register: u8, value: u8) {
-        if register == 0x1f {
-            self.board.consol = Some(value & 15);
+        let latch = value & 15;
+        if register == 0x1f && self.board.consol.unwrap_or(15) != latch {
+            self.board.consol = Some(latch);
             self.update_pots();
         }
     }

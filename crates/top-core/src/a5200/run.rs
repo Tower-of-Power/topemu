@@ -270,6 +270,20 @@ pub struct A5200Field {
 }
 
 impl System<A5200> {
+    /// Beam coordinate containing the current exclusive cut.
+    #[must_use]
+    pub fn a5200_beam(&self) -> Beam {
+        let machine = &self.machine.sys;
+        let beam = machine.antic.beam();
+        let next = machine.board.next_half;
+        let opening = next - next % SLOT_TICKS;
+        if self.cut().edge < opening {
+            previous(beam)
+        } else {
+            beam
+        }
+    }
+
     /// Predict the next exclusive (248,0) cut from the current beam.
     #[must_use]
     pub fn a5200_predict_field(&self) -> Option<A5200Field> {
@@ -285,11 +299,7 @@ impl System<A5200> {
             opening.checked_add(u64::from(machine.antic.slots_to_frame_cut()) * SLOT_TICKS)?
         };
         A5200::reference_bounds(machine, start, Time::md(target))?;
-        let raster = if start.edge < opening {
-            previous(beam)
-        } else {
-            beam
-        };
+        let raster = self.a5200_beam();
         let offset = u64::from(raster.cycle) * SLOT_TICKS
             + if start.edge < opening {
                 SLOT_TICKS - (opening - start.edge)

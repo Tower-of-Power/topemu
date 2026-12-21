@@ -449,7 +449,7 @@ impl Scalars {
         {
             return false;
         }
-        if b.reset_held && (in_flight.is_some() || cpu.proposal().is_some()) {
+        if (in_flight.is_none() && cpu.proposal().is_none()) != b.reset_held {
             return false;
         }
         if let Some((request, grant, timing)) = in_flight {

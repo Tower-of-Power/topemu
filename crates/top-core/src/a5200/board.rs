@@ -285,6 +285,9 @@ impl System<A5200> {
     #[must_use]
     pub fn a5200_peek(&self, address: u16) -> u8 {
         let machine = &self.machine.sys;
+        if select(address) == Select::Antic && address & 0x0f == 0x0b {
+            return machine.antic.vcount_at(self.a5200_beam());
+        }
         machine.bus_read(address).unwrap_or(machine.board.cpu_bus)
     }
 

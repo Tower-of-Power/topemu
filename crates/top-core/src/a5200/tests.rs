@@ -541,7 +541,13 @@ fn a5200_exclusive_stop_and_nominal_field_prediction() {
     );
     assert_eq!(sys.a5200_peek(0x80), 0xa5);
     let mut straight = boot(Config::default());
-    run(&mut straight, field.target.edge);
+    let mut straight_trace = Inspect::trace(BusTrace::default(), TableKind::Exact);
+    let mut slot = straight.slot();
+    assert!(matches!(
+        straight.run_until(&mut straight_trace, field.target, &mut slot),
+        RunOutcome::Reached(_)
+    ));
+    assert_eq!(inspect.obs.events, straight_trace.obs.events);
     assert_eq!(hash(&mut sys), hash(&mut straight));
     assert!(!sys.a5200_field_info(field).unwrap().aligned);
     let second = sys.a5200_predict_field().unwrap();

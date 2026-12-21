@@ -1125,21 +1125,25 @@ impl Antic {
     #[must_use]
     pub fn read(&self, address: u16) -> u8 {
         match address & 0x0f {
-            0x0b => {
-                let next = self.s.line + 1;
-                let counter_line = match self.s.cycle {
-                    0..=110 => self.s.line,
-                    112.. if next == self.timing.lines => 0,
-                    _ => next,
-                };
-                let half_line = counter_line >> 1;
-                half_line.to_le_bytes()[0]
-            }
+            0x0b => self.vcount_at(self.beam()),
             0x0c => self.s.penh,
             0x0d => self.s.penv,
             0x0f => self.s.nmist,
             _ => 0xff,
         }
+    }
+
+    /// VCOUNT at a physical beam position. Boards which resolve the last
+    /// read at the odd colour clock can also inspect the remainder of that slot.
+    #[must_use]
+    pub const fn vcount_at(&self, beam: Beam) -> u8 {
+        let next = beam.line + 1;
+        let counter_line = match beam.cycle {
+            0..=110 => beam.line,
+            112.. if next == self.timing.lines => 0,
+            _ => next,
+        };
+        (counter_line >> 1).to_le_bytes()[0]
     }
 
     /// Commit a register write. In a running slot call this after the pre-CPU
