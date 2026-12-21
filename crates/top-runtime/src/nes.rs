@@ -27,10 +27,10 @@ use top_core::nes::{
 };
 use top_host_api::DebugError;
 use top_session::{
-    IntegrityClaim, NES_EXPANSION_AUDIO_MOD_KEY, NES_OVERCLOCK_KEY, NES_SPRITE_LIMIT_KEY,
-    NesAspectMode, NesBootError, NesBootOptions, NesConsoleChoice, NesCropPreset, NesCustomPalette,
-    NesPalError, NesPaletteMode, NesPowerOnRamChoice, NesRegionChoice, NesSession, NtscFilter,
-    PAL_EXPANDED_BYTES,
+    IntegrityClaim, NES_EXPANSION_AUDIO_MOD_KEY, NES_JOYPAD, NES_OVERCLOCK_KEY,
+    NES_SPRITE_LIMIT_KEY, NesAspectMode, NesBootError, NesBootOptions, NesConsoleChoice,
+    NesCropPreset, NesCustomPalette, NesPalError, NesPaletteMode, NesPowerOnRamChoice,
+    NesRegionChoice, NesSession, NtscFilter, PAL_EXPANDED_BYTES,
 };
 
 /// Explicit NES cartridge board/submapper override stored in `config.game_boards`.
@@ -496,6 +496,7 @@ pub struct NesLaunch<'a> {
     pub filter: NtscFilter,
     pub aspect: NesAspectMode,
     pub run_ahead: Option<NonZeroU8>,
+    pub port_devices: [u32; 2],
     pub initial_battery: Option<&'a [u8]>,
     /// Firmware bytes for the verified FDS BIOS slot.
     pub fds_bios: Option<&'a [u8]>,
@@ -529,6 +530,7 @@ impl Default for NesLaunch<'_> {
             filter: NtscFilter::Off,
             aspect: NesAspectMode::NativePar,
             run_ahead: None,
+            port_devices: [NES_JOYPAD, NES_JOYPAD],
             initial_battery: None,
             fds_bios: None,
             fds_bios_sha256: None,
@@ -764,6 +766,7 @@ fn boot_options(launch: &NesLaunch<'_>, conflicting_board_override: bool) -> Nes
         console_choice: launch.console,
         power_on_ram_seed: launch.power_on_ram_seed,
         run_ahead: launch.run_ahead,
+        port_devices: launch.port_devices,
         conflicting_board_override,
         machine_altering_options: launch.machine_altering_options.clone(),
     }

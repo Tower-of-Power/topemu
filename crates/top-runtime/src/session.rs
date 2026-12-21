@@ -1767,12 +1767,16 @@ impl RuntimeSession for top_session::NesSession {
         Some(self.av_info().height)
     }
 
+    fn software_gun_geometry(&self) -> Option<top_host_api::GunGeometry> {
+        self.gun_geometry()
+    }
+
     fn port_one_device(&self) -> Option<u32> {
-        Some(top_session::NES_JOYPAD)
+        top_host_api::PortSet::device(self, 0)
     }
 
     fn port_two_device(&self) -> Option<u32> {
-        Some(top_session::NES_JOYPAD)
+        top_host_api::PortSet::device(self, 1)
     }
 
     fn restored_picture(&self) -> Option<top_host_api::FrameRef<'_>> {

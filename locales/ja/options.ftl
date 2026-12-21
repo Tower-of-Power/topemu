@@ -449,3 +449,13 @@ option-nes-expansion-audio-mod = NES-001 拡張音源改造
 option-nes-expansion-audio-mod-off = 標準本体配線
 option-nes-expansion-audio-mod-nes001-mod = NES-001 EXP6 音声改造
 option-nes-expansion-audio-mod-adapter-passthrough = アダプター音声パススルー
+
+option-nes-port1 = コントローラーポート 1
+    .help = コントローラーポート 1 に接続する周辺機器（NES / Dendy 端子の Zapper）。
+option-nes-port1-pad = NES / Famicom コントローラー
+option-nes-port1-zapper = Zapper
+
+option-nes-port2 = コントローラーポート 2
+    .help = コントローラーポート 2（または Famicom DA-15 拡張ポート）に接続する周辺機器。Zapper：マウスで照準、左クリックで発射。
+option-nes-port2-pad = NES / Famicom コントローラー
+option-nes-port2-zapper = Zapper

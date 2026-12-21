@@ -17,9 +17,10 @@ use top_core::{
         loader::{self, Load, LoadError, ResolvedCartridge},
     },
     nes::{
-        ExpansionAudioRouting, Nes, NesBootMedia, NesConfig, NesConsoleProfile, NesFaultProbe,
-        NesHostEvent, NesPowerOnError, NesVideoMetadata, NromPrgRamPolicy, PowerOnRamPattern,
-        PpuRevision,
+        ExpansionAudioRouting, Nes, NesBootMedia, NesConfig, NesConsoleProfile, NesExpansionDevice,
+        NesFaultProbe, NesHostEvent, NesPortDevice, NesPowerOnError, NesVideoMetadata,
+        NromPrgRamPolicy, PowerOnRamPattern, PpuRevision, ZAPPER_APERTURE_HEIGHT,
+        ZAPPER_APERTURE_WIDTH, ZapperTrigger,
     },
     profile::{Callbacks, Hooks as _, Stage},
 };
@@ -69,9 +70,17 @@ pub const NES_EXPANSION_AUDIO_MOD_KEY: &str = "nes.expansion_audio_mod";
 pub const NES_SPRITE_LIMIT_KEY: &str = "nes.sprite_limit_removal";
 /// Non-stock CPU overclock toggle (`off`, `on`; refused under claims).
 pub const NES_OVERCLOCK_KEY: &str = "nes.cpu_overclock";
+/// Controller port 1 peripheral (`pad`, `zapper`; hot-plugged at frame cut).
+pub const NES_PORT1_KEY: &str = "nes.port1";
+/// Controller port 2 / Famicom DA-15 peripheral (`pad`, `zapper`; hot-plugged at frame cut).
+pub const NES_PORT2_KEY: &str = "nes.port2";
+/// Ordered NES controller port option keys (`[Port 1, Port 2]`).
+pub const NES_PORT_KEYS: [&str; 2] = [NES_PORT1_KEY, NES_PORT2_KEY];
 
 /// Standard NES / Famicom 8-button controller device ID.
 pub const NES_JOYPAD: u32 = 1;
+/// NES / Famicom Zapper optical light gun device ID.
+pub const NES_ZAPPER: u32 = 2;
 
 const NTSC_FPS: Ratio = ratio(39_375_000, 655_171);
 const PAL_FPS: Ratio = ratio(322_445, 6_448);
@@ -344,6 +353,7 @@ pub struct NesBootOptions {
     pub console_choice: NesConsoleChoice,
     pub power_on_ram_seed: u64,
     pub run_ahead: Option<NonZeroU8>,
+    pub port_devices: [u32; 2],
     pub conflicting_board_override: bool,
     pub machine_altering_options: Vec<String>,
 }
@@ -360,6 +370,7 @@ impl Default for NesBootOptions {
             console_choice: NesConsoleChoice::Auto,
             power_on_ram_seed: 0x544f_5045_4d55_0001,
             run_ahead: None,
+            port_devices: [NES_JOYPAD, NES_JOYPAD],
             conflicting_board_override: false,
             machine_altering_options: Vec::new(),
         }
@@ -415,7 +426,9 @@ pub(super) struct NesDesktop {
     pub(super) caps: SessionCaps,
     pub(super) option_categories: Vec<OptionCategory>,
     pub(super) option_defs: Vec<OptionDef>,
-    pub(super) port_devices: [PortDevice; 1],
+    pub(super) port1_devices: Vec<PortDevice>,
+    pub(super) port2_devices: [PortDevice; 2],
+    pub(super) active_ports: [u32; 2],
     pub(super) palette_mode: NesPaletteMode,
     pub(super) custom_palette: Option<NesCustomPalette>,
     pub(super) crop_preset: NesCropPreset,
@@ -474,10 +487,18 @@ impl NesDesktop {
             },
             option_categories,
             option_defs,
-            port_devices: [PortDevice {
-                id: NES_JOYPAD,
-                label: "NES / Famicom Controller".into(),
-            }],
+            port1_devices: port1_device_catalog(config.profile),
+            port2_devices: [
+                PortDevice {
+                    id: NES_JOYPAD,
+                    label: "NES / Famicom Controller".into(),
+                },
+                PortDevice {
+                    id: NES_ZAPPER,
+                    label: "Zapper".into(),
+                },
+            ],
+            active_ports: [NES_JOYPAD, NES_JOYPAD],
             palette_mode: opts.palette_mode,
             custom_palette: opts.custom_palette,
             crop_preset: opts.crop,
@@ -620,6 +641,55 @@ impl NesDesktop {
             }
         }
     }
+
+    pub(super) fn sync_ports(&mut self, system: &System<Nes>) {
+        self.port1_devices = port1_device_catalog(system.nes_config().profile);
+        self.active_ports[0] = if system.nes_port_device(0) == NesPortDevice::Zapper {
+            NES_ZAPPER
+        } else {
+            NES_JOYPAD
+        };
+        self.active_ports[1] = if system.nes_port_device(1) == NesPortDevice::Zapper
+            || system.nes_expansion_device() == NesExpansionDevice::Zapper
+        {
+            NES_ZAPPER
+        } else {
+            NES_JOYPAD
+        };
+    }
+}
+
+fn port1_device_catalog(profile: NesConsoleProfile) -> Vec<PortDevice> {
+    let mut devices = vec![PortDevice {
+        id: NES_JOYPAD,
+        label: "NES / Famicom Controller".into(),
+    }];
+    if !matches!(
+        profile,
+        NesConsoleProfile::FamicomRf | NesConsoleProfile::AvFamicom
+    ) {
+        devices.push(PortDevice {
+            id: NES_ZAPPER,
+            label: "Zapper".into(),
+        });
+    }
+    devices
+}
+
+fn nes_port_device_from_option(value: &str) -> Option<u32> {
+    match value {
+        "pad" => Some(NES_JOYPAD),
+        "zapper" => Some(NES_ZAPPER),
+        _ => None,
+    }
+}
+
+const fn nes_port_device_key(device: u32) -> &'static str {
+    if device == NES_ZAPPER {
+        "zapper"
+    } else {
+        "pad"
+    }
 }
 
 fn resolve_palette(
@@ -745,6 +815,7 @@ impl NesSession {
     /// explicit desktop presentation and integrity metadata.
     #[must_use]
     pub fn from_system_with_options(system: System<Nes>, opts: NesBootOptions) -> Self {
+        let initial_ports = opts.port_devices;
         let config = system.nes_config();
         let mut desktop = Box::new(NesDesktop::new(config, opts));
         desktop.sync_wram_mirror(&system);
@@ -757,7 +828,7 @@ impl NesSession {
             desktop.info.content_types = vec!["fds".into(), "qd".into()];
         }
         saves.reset_field(system.nes_battery_ram());
-        Self {
+        let mut session = Self {
             states: Box::new(super::state::States::new(&system)),
             saves,
             opening: system.cut(),
@@ -776,7 +847,13 @@ impl NesSession {
             faults: None,
             symbols: None,
             desktop,
+        };
+        for (port, device) in initial_ports.into_iter().enumerate() {
+            if device != NES_JOYPAD {
+                let _ = session.set_port_device(port, device, None);
+            }
         }
+        session
     }
 
     /// Verify ADR-0005 claim eligibility for every NES-specific option.
@@ -898,6 +975,109 @@ impl NesSession {
         self.desktop.frame()
     }
 
+    /// Map the presented (overscan-cropped) picture to the active raster grid
+    /// for mouse-driven Zapper aiming; `CoreSession::push_event` adds the crop
+    /// origin to recover canonical `256×240` PPU aperture coordinates.
+    #[must_use]
+    pub fn gun_geometry(&self) -> Option<top_host_api::GunGeometry> {
+        let frame = self.retained_picture()?;
+        Some(top_host_api::GunGeometry {
+            source: [frame.width, frame.height],
+            active: [0, 0, frame.width, frame.height],
+            beam: [frame.width, frame.height],
+        })
+    }
+
+    fn next_topology_cut(&self) -> Time {
+        let cut = self.cut();
+        if cut.edge == 0 || self.system.nes_at_frame_cut() {
+            cut
+        } else {
+            self.system.next_frame_cut()
+        }
+    }
+
+    fn set_port_device(
+        &mut self,
+        port: usize,
+        device: u32,
+        at: Option<Time>,
+    ) -> Result<(), ControlError> {
+        if self.gate.active_claim() == Some(IntegrityClaim::Verify) {
+            return Err(ControlError::Refused);
+        }
+        if port > 1 {
+            return Err(ControlError::Unsupported);
+        }
+        let profile = self.system.nes_config().profile;
+        let is_famicom = matches!(
+            profile,
+            NesConsoleProfile::FamicomRf | NesConsoleProfile::AvFamicom
+        );
+        let port_u8 = u8::try_from(port).map_err(|_| ControlError::Unsupported)?;
+        let target = at.unwrap_or_else(|| self.next_topology_cut());
+        let map_err = |err| match err {
+            EventError::Refused => ControlError::Refused,
+            _ => ControlError::Unsupported,
+        };
+        match device {
+            NES_JOYPAD => {
+                if is_famicom {
+                    if port == 1 {
+                        self.push_port_event(
+                            Some(target),
+                            NesHostEvent::AttachExpansion(NesExpansionDevice::Unplugged),
+                        )
+                        .map_err(map_err)?;
+                    }
+                    if profile == NesConsoleProfile::AvFamicom {
+                        self.push_port_event(
+                            Some(target),
+                            NesHostEvent::AttachPort {
+                                port: port_u8,
+                                device: NesPortDevice::StandardPad,
+                            },
+                        )
+                        .map_err(map_err)?;
+                    }
+                } else {
+                    self.push_port_event(
+                        Some(target),
+                        NesHostEvent::AttachPort {
+                            port: port_u8,
+                            device: NesPortDevice::StandardPad,
+                        },
+                    )
+                    .map_err(map_err)?;
+                }
+            }
+            NES_ZAPPER => {
+                if is_famicom {
+                    if port == 0 {
+                        return Err(ControlError::Unsupported);
+                    }
+                    self.push_port_event(
+                        Some(target),
+                        NesHostEvent::AttachExpansion(NesExpansionDevice::Zapper),
+                    )
+                    .map_err(map_err)?;
+                } else {
+                    self.push_port_event(
+                        Some(target),
+                        NesHostEvent::AttachPort {
+                            port: port_u8,
+                            device: NesPortDevice::Zapper,
+                        },
+                    )
+                    .map_err(map_err)?;
+                }
+            }
+            _ => return Err(ControlError::Unsupported),
+        }
+        self.desktop.active_ports[port] = device;
+        Ok(())
+    }
+
     #[must_use]
     pub fn slot_ready(&self) -> bool {
         self.cut() == self.opening
@@ -1009,6 +1189,15 @@ impl NesSession {
                     _ => return Err(EventError::Unsupported),
                 };
                 self.set_run_ahead(depth)
+            }
+            NES_PORT1_KEY | NES_PORT2_KEY => {
+                let port = usize::from(key == NES_PORT2_KEY);
+                let device = nes_port_device_from_option(value).ok_or(EventError::Unsupported)?;
+                self.set_port_device(port, device, None)
+                    .map_err(|err| match err {
+                        ControlError::Refused => EventError::Refused,
+                        _ => EventError::Unsupported,
+                    })
             }
             _ => self.apply_machine_option(key, value),
         }
@@ -1150,6 +1339,13 @@ impl NesSession {
         self.desktop.sync_palette(config);
         self.desktop.clear_picture();
         self.desktop.sync_wram_mirror(&self.system);
+        let desired_ports = self.desktop.active_ports;
+        self.desktop.sync_ports(&self.system);
+        for (port, device) in desired_ports.into_iter().enumerate() {
+            if device != NES_JOYPAD {
+                let _ = self.set_port_device(port, device, None);
+            }
+        }
         Ok(())
     }
 }
@@ -1220,6 +1416,50 @@ impl CoreSession for NesSession {
                     HostEvent {
                         at: ev.at,
                         kind: HostEventKind::Pad { port, buttons },
+                    },
+                )
+            }
+            HostEventKind::Gun {
+                port,
+                secondary,
+                input,
+            } => {
+                if self.gate.active_claim() == Some(IntegrityClaim::Verify) {
+                    return Err(EventError::Refused);
+                }
+                if secondary || port > 1 {
+                    return Err(EventError::Unsupported);
+                }
+                let crop = self.desktop.presentation.crop;
+                let (x, y, offscreen) = if input.offscreen {
+                    (0, 0, true)
+                } else {
+                    let px = input.x.saturating_add(u16::from(crop.left));
+                    let py = input.y.saturating_add(u16::from(crop.top));
+                    if px < ZAPPER_APERTURE_WIDTH && py < ZAPPER_APERTURE_HEIGHT {
+                        (
+                            u8::try_from(px).unwrap_or(0),
+                            u8::try_from(py).unwrap_or(0),
+                            false,
+                        )
+                    } else {
+                        (0, 0, true)
+                    }
+                };
+                let trigger = if (input.buttons & 1) != 0 {
+                    ZapperTrigger::Half
+                } else {
+                    ZapperTrigger::Released
+                };
+                let port_u8 = u8::try_from(port).map_err(|_| EventError::Unsupported)?;
+                self.push_port_event(
+                    ev.at,
+                    NesHostEvent::Zapper {
+                        port: port_u8,
+                        x,
+                        y,
+                        offscreen,
+                        trigger,
                     },
                 )
             }
@@ -1458,6 +1698,8 @@ impl OptionSet for NesSession {
                 Some(1) => "1",
                 Some(_) => "2",
             }),
+            NES_PORT1_KEY => Some(nes_port_device_key(self.desktop.active_ports[0])),
+            NES_PORT2_KEY => Some(nes_port_device_key(self.desktop.active_ports[1])),
             NES_EXPANSION_AUDIO_MOD_KEY => Some(match cfg.expansion_routing {
                 ExpansionAudioRouting::Nes001ExpAudioMod => "nes001-mod",
                 ExpansionAudioRouting::AdapterPassthrough => "adapter-passthrough",
@@ -1482,26 +1724,22 @@ impl OptionSet for NesSession {
 
 impl PortSet for NesSession {
     fn devices(&self, port: u32) -> &[PortDevice] {
-        if port <= 1 {
-            &self.desktop.port_devices
-        } else {
-            &[]
+        match port {
+            0 => &self.desktop.port1_devices,
+            1 => &self.desktop.port2_devices,
+            _ => &[],
         }
     }
 
     fn device(&self, port: u32) -> Option<u32> {
-        (port <= 1).then_some(NES_JOYPAD)
+        usize::try_from(port)
+            .ok()
+            .and_then(|idx| self.desktop.active_ports.get(idx).copied())
     }
 
     fn set_device(&mut self, port: u32, device: u32) -> Result<(), ControlError> {
-        if self.gate.active_claim() == Some(IntegrityClaim::Verify) {
-            return Err(ControlError::Refused);
-        }
-        if port <= 1 && device == NES_JOYPAD {
-            Ok(())
-        } else {
-            Err(ControlError::Unsupported)
-        }
+        let port = usize::try_from(port).map_err(|_| ControlError::Unsupported)?;
+        self.set_port_device(port, device, None)
     }
 }
 
@@ -1599,6 +1837,11 @@ pub fn nes_option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
             label: "Video".into(),
             description: "Palette, overscan crop, NTSC composite filter, and pixel aspect ratio."
                 .into(),
+        },
+        OptionCategory {
+            key: "controls".into(),
+            label: "Controls".into(),
+            description: "Controller ports and Famicom expansion peripherals.".into(),
         },
         OptionCategory {
             key: "hacks".into(),
@@ -1818,6 +2061,47 @@ pub fn nes_option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
             default: "native".into(),
             takes_effect_on_load: false,
             enhancement: Some(EnhancementClass::FinalPresentation),
+        },
+        OptionDef {
+            key: NES_PORT1_KEY.into(),
+            label: "Controller Port 1".into(),
+            description: "Peripheral attached to controller port 1 (Zapper on NES / Dendy jacks)."
+                .into(),
+            category: Some("controls".into()),
+            values: vec![
+                OptionValue {
+                    key: "pad".into(),
+                    label: "NES / Famicom Controller".into(),
+                },
+                OptionValue {
+                    key: "zapper".into(),
+                    label: "Zapper".into(),
+                },
+            ],
+            default: "pad".into(),
+            takes_effect_on_load: false,
+            enhancement: Some(EnhancementClass::Configuration),
+        },
+        OptionDef {
+            key: NES_PORT2_KEY.into(),
+            label: "Controller Port 2".into(),
+            description:
+                "Peripheral attached to controller port 2 (or Famicom DA-15 expansion port). Zapper: aim with mouse, left-click fires."
+                    .into(),
+            category: Some("controls".into()),
+            values: vec![
+                OptionValue {
+                    key: "pad".into(),
+                    label: "NES / Famicom Controller".into(),
+                },
+                OptionValue {
+                    key: "zapper".into(),
+                    label: "Zapper".into(),
+                },
+            ],
+            default: "pad".into(),
+            takes_effect_on_load: false,
+            enhancement: Some(EnhancementClass::Configuration),
         },
         OptionDef {
             key: NES_EXPANSION_AUDIO_MOD_KEY.into(),

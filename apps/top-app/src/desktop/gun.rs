@@ -212,6 +212,14 @@ impl Presentation {
                         Some(top_session::SNES_DUAL_JUSTIFIER) => Some("dual-justifier".into()),
                         _ => None,
                     }
+                } else if matches!(
+                    game.family,
+                    top_content::Family::Nes | top_content::Family::Fds
+                ) {
+                    let devices = [status.port_one_device, status.port_two_device];
+                    devices
+                        .contains(&Some(top_session::NES_ZAPPER))
+                        .then(|| "zapper".into())
                 } else {
                     match status.port_two_device {
                         Some(260) => Some("menacer".into()),
@@ -1299,11 +1307,91 @@ mod tests {
     }
     #[test]
     fn fixed_buttons_match_the_gun_wire_order() {
-        for (device, expected) in [("menacer", [2, 2, 1, 8, 4]), ("justifier", [1, 2, 0, 2, 0])] {
+        for (device, expected) in [
+            ("menacer", [2, 2, 1, 8, 4]),
+            ("justifier", [1, 2, 0, 2, 0]),
+            ("zapper", [1, 0, 0, 0, 0]),
+        ] {
             for (index, want) in expected.into_iter().enumerate() {
                 let pressed = core::array::from_fn::<_, 5, _>(|i| i == index);
                 assert_eq!(buttons(device, pressed), want);
             }
         }
+    }
+
+    #[test]
+    fn nes_zapper_mouse_aim_trigger_and_offscreen_reload() {
+        const NES_PICTURE: Option<(Rect, GunGeometry)> = Some((
+            Rect {
+                x: 100,
+                y: 80,
+                width: 512,
+                height: 448,
+            },
+            GunGeometry {
+                source: [256, 224],
+                active: [0, 0, 256, 224],
+                beam: [256, 224],
+            },
+        ));
+        let mut bridge = top_ui::UiBridge::default();
+        let mut owners = PointerState::default();
+        let mut pass = |events: Vec<top_ui::UiEvent>, reload| {
+            let mut result = None;
+            let mut frame = bridge.run(
+                top_ui::UiInput {
+                    size: [800, 600],
+                    scale: 1.0,
+                    time: 0.0,
+                    focused: true,
+                },
+                events,
+                |ui| {
+                    result = sample(
+                        ui,
+                        Some("zapper"),
+                        NES_PICTURE,
+                        Some(Rect {
+                            x: 0,
+                            y: 0,
+                            width: 800,
+                            height: 600,
+                        }),
+                        true,
+                        &mut owners,
+                        reload,
+                        [true; 2],
+                        false,
+                    )
+                    .0;
+                },
+            );
+            frame.textures.clear();
+            drop(frame);
+            result.expect("zapper sample")
+        };
+
+        // Aim at (200, 180) inside 2x-scaled 512x448 viewport at (100, 80) -> beam (50, 50).
+        let aim = pass(
+            vec![
+                top_ui::UiEvent::PointerMoved([200.0, 180.0]),
+                top_ui::UiEvent::PointerButton {
+                    pos: [200.0, 180.0],
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: top_ui::Modifiers::NONE,
+                },
+            ],
+            false,
+        );
+        assert_eq!(
+            (aim.x, aim.y, aim.offscreen, aim.buttons),
+            (50, 50, false, 1)
+        );
+
+        // Reload key fires an off-screen trigger shot.
+        let reload = pass(vec![], true);
+        assert!(reload.offscreen);
+        assert_eq!(reload.buttons, 1);
     }
 }

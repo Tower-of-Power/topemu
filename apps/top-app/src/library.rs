@@ -1253,14 +1253,16 @@ where
                 Layout::Snes => top_session::SNES_PORT_KEYS
                     .get(index)
                     .map(|key| (*key).into()),
+                Layout::Nes => top_session::NES_PORT_KEYS
+                    .get(index)
+                    .map(|key| (*key).into()),
                 Layout::GameGear
                 | Layout::NeoGeoCd
                 | Layout::NeoGeo
                 | Layout::NeoGeoPocket
                 | Layout::GameBoy
                 | Layout::Lynx
-                | Layout::Libretro
-                | Layout::Nes => None,
+                | Layout::Libretro => None,
             };
             let mark_six =
                 layout == Layout::MegaDrive && pbc_md_pad.is_none() && !six_button[index];

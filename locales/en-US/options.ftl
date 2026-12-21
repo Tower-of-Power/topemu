@@ -551,3 +551,19 @@ option-nes-expansion-audio-mod-off = Stock console wiring
 option-nes-expansion-audio-mod-nes001-mod = NES-001 EXP6 audio mod
 # Context: NES / Famicom expansion audio mod choice. Room: ~28 characters.
 option-nes-expansion-audio-mod-adapter-passthrough = Adapter audio passthrough
+
+# Context: NES / Famicom Controls tab, controller port 1 device. Room: ~24 characters.
+option-nes-port1 = Controller Port 1
+    .help = Peripheral attached to controller port 1 (Zapper on NES / Dendy jacks).
+# Context: NES / Famicom port 1 choice. Room: ~28 characters.
+option-nes-port1-pad = NES / Famicom Controller
+# Context: NES / Famicom port 1 choice. Room: ~16 characters.
+option-nes-port1-zapper = Zapper
+
+# Context: NES / Famicom Controls tab, controller port 2 / DA-15 device. Room: ~24 characters.
+option-nes-port2 = Controller Port 2
+    .help = Peripheral attached to controller port 2 (or Famicom DA-15 expansion port). Zapper: aim with mouse, left-click fires.
+# Context: NES / Famicom port 2 choice. Room: ~28 characters.
+option-nes-port2-pad = NES / Famicom Controller
+# Context: NES / Famicom port 2 choice. Room: ~16 characters.
+option-nes-port2-zapper = Zapper

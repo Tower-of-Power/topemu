@@ -31,10 +31,10 @@ use top_runtime::{
     },
 };
 use top_session::{
-    NES_ASPECT_KEY, NES_CONSOLE_KEY, NES_NTSC_FILTER_KEY, NES_OVERSCAN_CROP_KEY,
-    NES_PALETTE_FILE_KEY, NES_PALETTE_KEY, NES_POWER_ON_RAM_KEY, NES_REGION_KEY, NES_RUN_AHEAD_KEY,
-    NesAspectMode, NesConsoleChoice, NesCropPreset, NesCustomPalette, NesPaletteMode,
-    NesPowerOnRamChoice, NesRegionChoice, NesSession, NtscFilter,
+    NES_ASPECT_KEY, NES_CONSOLE_KEY, NES_JOYPAD, NES_NTSC_FILTER_KEY, NES_OVERSCAN_CROP_KEY,
+    NES_PALETTE_FILE_KEY, NES_PALETTE_KEY, NES_PORT_KEYS, NES_POWER_ON_RAM_KEY, NES_REGION_KEY,
+    NES_RUN_AHEAD_KEY, NES_ZAPPER, NesAspectMode, NesConsoleChoice, NesCropPreset,
+    NesCustomPalette, NesPaletteMode, NesPowerOnRamChoice, NesRegionChoice, NesSession, NtscFilter,
 };
 use top_ui::{
     settings::{CartridgePage, DataFolder},
@@ -72,6 +72,7 @@ pub(crate) struct NesStart {
     filter: NtscFilter,
     aspect: NesAspectMode,
     run_ahead: Option<NonZeroU8>,
+    port_devices: [u32; 2],
     machine_altering_options: Vec<String>,
     console_badge: &'static str,
     region_badge: &'static str,
@@ -114,6 +115,7 @@ struct ResolvedSettings {
     filter: NtscFilter,
     aspect: NesAspectMode,
     run_ahead: Option<NonZeroU8>,
+    port_devices: [u32; 2],
     machine_altering_options: Vec<String>,
 }
 
@@ -163,6 +165,10 @@ fn resolve_settings(config: &Config, key: &str) -> Result<ResolvedSettings, Prob
         Some("2") => NonZeroU8::new(2),
         _ => None,
     };
+    let port_devices = std::array::from_fn(|port| match option(config, key, NES_PORT_KEYS[port]) {
+        Some("zapper") => NES_ZAPPER,
+        _ => NES_JOYPAD,
+    });
     let (expansion_routing, machine_altering_options) =
         collect_non_stock_options(|name| option(config, key, name));
     Ok(ResolvedSettings {
@@ -177,6 +183,7 @@ fn resolve_settings(config: &Config, key: &str) -> Result<ResolvedSettings, Prob
         filter,
         aspect,
         run_ahead,
+        port_devices,
         machine_altering_options,
     })
 }
@@ -199,6 +206,7 @@ fn build_launch<'a>(
         filter: settings.filter,
         aspect: settings.aspect,
         run_ahead: settings.run_ahead,
+        port_devices: settings.port_devices,
         initial_battery,
         patch_digests: &[],
         machine_altering_options: settings.machine_altering_options.clone(),
@@ -404,6 +412,7 @@ pub(crate) fn stage(
         filter: settings.filter,
         aspect: settings.aspect,
         run_ahead: settings.run_ahead,
+        port_devices: settings.port_devices,
         machine_altering_options: settings.machine_altering_options,
         console_badge,
         region_badge,
@@ -557,6 +566,7 @@ fn stage_fds_with_expected(
         filter: settings.filter,
         aspect: settings.aspect,
         run_ahead: settings.run_ahead,
+        port_devices: settings.port_devices,
         machine_altering_options: settings.machine_altering_options,
         console_badge: "Famicom",
         region_badge: "NTSC",
@@ -614,6 +624,7 @@ impl NesStart {
         let filter = self.filter;
         let aspect = self.aspect;
         let run_ahead = self.run_ahead;
+        let port_devices = self.port_devices;
         let machine_altering_options = self.machine_altering_options.clone();
         let expected_battery_len = self.expected_battery_len;
         let fds_bios = self.fds_bios;
@@ -645,6 +656,7 @@ impl NesStart {
                 filter,
                 aspect,
                 run_ahead,
+                port_devices,
                 initial_battery,
                 fds_bios: fds_bios.as_ref().map(<[u8; FDS_BIOS_LEN]>::as_slice),
                 fds_bios_sha256: fds_bios_expected,

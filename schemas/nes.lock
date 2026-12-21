@@ -32,3 +32,5 @@
 4e455343 12 97ddfc4ba2a11884
 # NES tier-2 board latches and Bandai serial EEPROM continuation (#848).
 4e455343 13 5cd7439022260545
+# NES Zapper light gun, port/expansion topology, and extended host queue (#850).
+4e455342 5 e52d8a6a691b9b53

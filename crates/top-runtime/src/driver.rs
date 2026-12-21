@@ -1064,7 +1064,8 @@ impl Driver<'_> {
             if top_session::PAD_KEYS.contains(&key.as_str())
                 || top_session::SMS_PORT_KEYS.contains(&key.as_str())
                 || top_session::A2600_PORT_KEYS.contains(&key.as_str())
-                || top_session::SNES_PORT_KEYS.contains(&key.as_str()));
+                || top_session::SNES_PORT_KEYS.contains(&key.as_str())
+                || top_session::NES_PORT_KEYS.contains(&key.as_str()));
         let reset = matches!(event.kind, HostEventKind::Reset(_))
             && event.at.is_none_or(|at| at == self.session.cut());
         let disc_index = match event.kind {

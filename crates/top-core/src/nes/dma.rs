@@ -47,14 +47,12 @@
 use alloc::{boxed::Box, vec::Vec};
 
 use top_6502::Proposal;
+use top_io::nes::NesPortDevice;
 use top_state::{MemBlock, Pod, StateError};
 
 use super::{
-    AudioStrobe, CpuBusOp, NesBoard, NesBoardTrait,
-    apu_stub::ApuFrameState,
-    joy::{JoyButton, JoyPortsState},
-    ppu_regs::PpuRegs,
-    profile::NesConsoleProfile,
+    AudioStrobe, CpuBusOp, NesBoard, NesBoardTrait, apu_stub::ApuFrameState, joy::JoyPortsState,
+    ppu_regs::PpuRegs, profile::NesConsoleProfile,
 };
 
 /// Observation master ID for the Ricoh 6502 CPU.
@@ -405,20 +403,17 @@ pub(crate) fn sample_joy_port_no_shift(
     open_bus: u8,
 ) -> u8 {
     if (joy.out_latched & 0x01) != 0 {
-        joy.shift[0] = joy.pad_live[0];
-        joy.shift[1] = if profile.pad2_lacks_select_start() {
-            joy.pad_live[1] & !(JoyButton::Select as u8 | JoyButton::Start as u8)
-        } else {
-            joy.pad_live[1]
-        };
-        joy.shifts_done = [0, 0];
+        joy.reload_shifts(profile);
     }
     joy.peek_port(port, profile, open_bus)
 }
 
 /// Advance controller port `port`'s shift register on a rising `/OE` edge when `OUT0 == 0`.
 pub(crate) fn shift_joy_port(joy: &mut JoyPortsState, port: usize) {
-    if (joy.out_latched & 0x01) == 0 {
+    if joy.clear_oe_hold(port) {
+        return;
+    }
+    if (joy.out_latched & 0x01) == 0 && joy.port_devices[port] == NesPortDevice::StandardPad {
         joy.shift[port] = (joy.shift[port] >> 1) | 0x80;
         joy.shifts_done[port] = joy.shifts_done[port].saturating_add(1);
     }

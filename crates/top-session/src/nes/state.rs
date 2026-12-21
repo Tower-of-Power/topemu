@@ -229,5 +229,6 @@ impl NesSession {
         self.saves.reset_disk(self.system.nes_fds());
         self.desktop.clear_picture();
         self.desktop.sync_wram_mirror(&self.system);
+        self.desktop.sync_ports(&self.system);
     }
 }

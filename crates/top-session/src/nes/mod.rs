@@ -40,9 +40,10 @@ pub use debug::NesEditRecord;
 pub use desktop::{
     NES_ASPECT_KEY, NES_CONSOLE_KEY, NES_EXPANSION_AUDIO_MOD_KEY, NES_JOYPAD, NES_NTSC_FILTER_KEY,
     NES_OVERCLOCK_KEY, NES_OVERSCAN_CROP_KEY, NES_PALETTE_DATA_KEY, NES_PALETTE_FILE_KEY,
-    NES_PALETTE_KEY, NES_POWER_ON_RAM_KEY, NES_REGION_KEY, NES_RUN_AHEAD_KEY, NES_SPRITE_LIMIT_KEY,
-    NesBootError, NesBootOptions, NesConsoleChoice, NesCropPreset, NesPaletteMode,
-    NesPowerOnRamChoice, NesRegionChoice, encode_pal_hex, nes_option_schema,
+    NES_PALETTE_KEY, NES_PORT_KEYS, NES_PORT1_KEY, NES_PORT2_KEY, NES_POWER_ON_RAM_KEY,
+    NES_REGION_KEY, NES_RUN_AHEAD_KEY, NES_SPRITE_LIMIT_KEY, NES_ZAPPER, NesBootError,
+    NesBootOptions, NesConsoleChoice, NesCropPreset, NesPaletteMode, NesPowerOnRamChoice,
+    NesRegionChoice, encode_pal_hex, nes_option_schema,
 };
 pub use fm2::{Fm2Error, Fm2Frame, Fm2Header, Fm2Movie, Fm2Unsupported, import_fm2, parse_fm2};
 pub use host::NesOutput;

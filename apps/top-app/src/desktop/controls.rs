@@ -989,6 +989,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     .into_iter()
                     .filter(|option| top_session::SNES_PORT_KEYS.contains(&option.key.as_str()))
                     .collect()
+            } else if layout == Layout::Nes {
+                top_session::nes_option_schema()
+                    .1
+                    .into_iter()
+                    .filter(|option| top_session::NES_PORT_KEYS.contains(&option.key.as_str()))
+                    .collect()
             } else {
                 Vec::new()
             },
@@ -1514,6 +1520,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 top_content::Family::MasterSystem => &top_session::SMS_PORT_KEYS[..],
                 top_content::Family::Atari2600 => &top_session::A2600_PORT_KEYS[..],
                 top_content::Family::Snes => &top_session::SNES_PORT_KEYS,
+                top_content::Family::Nes | top_content::Family::Fds => &top_session::NES_PORT_KEYS,
                 _ => &[],
             };
             for &key in keys {
@@ -1525,7 +1532,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     .is_some_and(|opts| opts.contains_key(key))
                 {
                     let default = match layout {
-                        Layout::MasterSystem | Layout::Snes => "pad",
+                        Layout::MasterSystem | Layout::Snes | Layout::Nes => "pad",
                         Layout::Atari2600 => "joystick",
                         _ => "3",
                     };
@@ -1565,13 +1572,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             let mut changed = config.game_bindings_mut(layout).remove(game).is_some();
             if matches!(
                 layout,
-                Layout::MasterSystem | Layout::Atari2600 | Layout::Snes
+                Layout::MasterSystem | Layout::Atari2600 | Layout::Snes | Layout::Nes
             ) && let Some(options) = config.game_options.get_mut(game)
             {
                 let keys: &[&str] = match layout {
                     Layout::MasterSystem => &top_session::SMS_PORT_KEYS,
                     Layout::Atari2600 => &top_session::A2600_PORT_KEYS,
                     Layout::Snes => &top_session::SNES_PORT_KEYS,
+                    Layout::Nes => &top_session::NES_PORT_KEYS,
                     _ => &[],
                 };
                 for key in keys {
