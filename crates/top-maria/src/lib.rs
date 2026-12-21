@@ -530,3 +530,11 @@
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
+
+mod chip;
+mod dma;
+mod raster;
+
+pub use chip::{Beam, LINE_DOTS, Maria, Region, Zone};
+pub use dma::{Cutoff, DMA_DOT, DmaAccess, DmaBus, DmaMemory, DmaPass, DmaStep, FetchKind};
+pub use raster::{ColourCode, LINE_CELLS, LineRam, RasterSpan};
