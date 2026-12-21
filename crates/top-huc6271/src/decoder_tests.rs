@@ -266,9 +266,35 @@ fn jpeg_rescale_carries_to_next_strip_and_signed_table_header_is_discarded() {
 }
 
 #[test]
+fn jpeg_nonleading_null_and_zero_runs_finish_the_current_block() {
+    let mut chip = enabled();
+    let mut encoder = Encoder::default();
+    encoder.block(true, 4, None);
+    encoder.null_run(3);
+    // Four sixteen-zero commands exhaust the 63 AC slots without an EOB.
+    for _ in 0..4 {
+        encoder.symbol(&AC_LUMA, 0x10);
+    }
+    encoder.block(true, 0, None);
+    encoder.block(true, 0, None);
+    encoder.block(false, 0, None);
+    encoder.block(false, 0, None);
+    encoder.null_run(15);
+    send(&mut chip, &encoder.finish(Some([[4; 64], [8; 64]])));
+    promote(&mut chip);
+    assert_eq!(chip.peek_decoded_line(8).unwrap()[0], yuv(136, 128, 128));
+    assert_eq!(chip.peek_decoded_line(8).unwrap()[16], yuv(128, 128, 128));
+}
+
+#[test]
 fn malformed_jpeg_drops_partial_pixels_and_underrun_preserves_timing() {
     let mut chip = enabled();
     send(&mut chip, &packet(BLOCK_JPEG, &[0, 0, 0]));
+    assert_eq!(chip.decoder_view().phase, Phase::Malformed);
+    promote(&mut chip);
+    assert_eq!(chip.peek_line(), CLEAR);
+    assert!(chip.begin_strip());
+    send(&mut chip, &packet(BLOCK_JPEG_TABLES, &[17; 127]));
     assert_eq!(chip.decoder_view().phase, Phase::Malformed);
     promote(&mut chip);
     assert_eq!(chip.peek_line(), CLEAR);

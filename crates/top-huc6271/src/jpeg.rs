@@ -74,6 +74,8 @@ impl Jpeg {
             && self.bits < 1 << self.bit_count
             && self.zigzag < 63
             && (self.code != Code::DcValue || self.symbol <= 9)
+            && (self.code != Code::NullValue || self.symbol & 15 <= 9)
+            && (self.code != Code::AcValue || (1..=9).contains(&(self.symbol & 15)))
     }
 
     pub fn complete(&self) -> bool {
