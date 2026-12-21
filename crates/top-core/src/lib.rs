@@ -24,6 +24,7 @@ mod exec;
 pub mod gb;
 pub mod gba;
 pub mod iso9660;
+pub mod jag;
 pub mod lynx;
 mod mcd;
 mod md;
@@ -35,6 +36,8 @@ pub use mld::{
 };
 pub mod ngcd;
 pub mod ngp;
+pub mod pce;
+pub mod pcfx;
 pub mod profile;
 pub mod sms;
 pub mod snes;
