@@ -950,3 +950,19 @@ pub const BG_PROGRAM_SLOTS: usize = 16;
 
 /// Number of rasters in a Rainbow transfer block.
 pub const RAINBOW_BLOCK_LINES: usize = 16;
+
+mod bg;
+mod king;
+mod state;
+
+pub use bg::{Affine, BgPixel, LayerView};
+pub use king::{
+    ACTIVE_START, CLOCK_HZ, CLOCKS_PER_LINE, FIRST_ACTIVE_RASTER, King, KingDebugView, KramAddress,
+    KramBank, KramClient, KramOperation, KramPage, LAST_ACTIVE_RASTER, LINE_PIXELS,
+};
+pub use state::{CHUNK, KRAM_ID, KingState, SCHEMA, VERSION};
+
+#[cfg(test)]
+extern crate std;
+#[cfg(test)]
+mod tests;
