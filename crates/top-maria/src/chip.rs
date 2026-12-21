@@ -275,7 +275,8 @@ impl Maria {
         core::mem::take(&mut self.pins.dli_pending)
     }
 
-    /// Samples one dot after CPU effects, including dot-28 buffer/DMA work.
+    /// Samples one dot after CPU effects. At dot 28 this swaps the buffers
+    /// and requests DMA if eligible. The board grants the walk separately.
     /// Every sample is a one-dot span in the full raster. Returns `None`
     /// while a granted logical DMA transaction still has work at this tick.
     pub fn emit_dot(&mut self, ram: &mut LineRam) -> Option<RasterSpan> {
