@@ -81,6 +81,8 @@ U-1854 through U-1859 were filed from the [YM2151 OPM specification](../../crate
 
 U-1900..U-1959 are reserved for M-A52 (Atari 5200, epic #438): SALLY U-1900..U-1904, ANTIC U-1905..U-1924, GTIA U-1925..U-1934, POKEY U-1935..U-1944, board, cartridges, controllers and BIOS API U-1945..U-1959.
 
+U-1905 through U-1917 were filed from the [ANTIC specification](../../crates/top-antic/src/lib.rs) for #450. U-1918 through U-1924 remain available for ANTIC implementation questions.
+
 U-1945..U-1954 were filed from the [5200 board](../../crates/top-core/src/a5200/mod.rs) and [cartridge](../../crates/top-cart/src/a5200/mod.rs) specifications (#466). U-1955..U-1959 remain available for #469 and later implementation questions.
 
 U-2600..U-2679 are reserved for M-GBA (Game Boy Advance, epic #458, 2026-12-21): CPU U-2600..2609, bus, DMA and timers U-2610..2624, PPU U-2625..2644, sound U-2645..2654, cartridge and e-Reader U-2655..2669, system, BIOS and SIO U-2670..2679.
@@ -1066,6 +1068,19 @@ U-2820 through U-2831 were filed from the [GPU/DSP RISC core spec](../../crates/
 | [U-1901](U-1901-sally-nmi-pulse-inside-halt.md) | a5200, a7800 | NMI pulse inside halted cycles | Is an NMI pulse that starts and ends while SALLY has no clock still taken? | low — the edge is latched |
 | [U-1902](U-1902-sally-nmi-lost-at-status-push.md) | a5200, a7800 | NMI lost at the IRQ/BRK status push | Is the loss unconditional, or does it depend on the source's pulse width? Does MARIA trigger it? | medium — SALLY discards the edge |
 | [U-1903](U-1903-sally-unstable-stores-under-holds.md) | a5200, a7800 | SALLY unstable stores under holds | Does a `/HALT` or RDY hold remove the high-byte mask of SHA, SHX, SHY or TAS? | low — the mask is kept |
+| [U-1905](U-1905-antic-nmi-mask-and-status-ties.md) | a5200 | ANTIC NMI mask and status ties | Resolve pulse width, late mask cutoff and the NMIST write tie. | medium — raster interrupt handlers. |
+| [U-1906](U-1906-antic-playfield-edge-deadlines.md) | a5200 | ANTIC playfield edge deadlines | Measure width/scroll comparator phase and missed-edge fallback. | high — common raster effects. |
+| [U-1907](U-1907-antic-disabled-playfield-buffer.md) | a5200 | ANTIC buffer when playfield DMA is disabled | Identify which mid-line width-zero writes preserve names or their attributes. | medium — raster and buffer tricks. |
+| [U-1908](U-1908-antic-refresh-bus-and-row.md) | a5200 | ANTIC refresh bus and row address | Measure refresh row phase and floating-bus behavior by board. | low — virtual samples and diagnostic traces. |
+| [U-1909](U-1909-antic-phantom-pm-enable-edges.md) | a5200 | ANTIC player/missile enable and phantom sampling | Measure late enables and phantom player sample cycles. | medium — P/M raster edge effects. |
+| [U-1910](U-1910-antic-wsync-held-bus.md) | a5200 | ANTIC WSYNC held read and DMA | Identify WSYNC held-read phase and side effects around DMA. | medium — exact raster and side-effectful reads. |
+| [U-1911](U-1911-antic-halt-write-phase.md) | a5200 | ANTIC HALT and the physical CPU write phase | Resolve subcycle HALT behavior on offered CPU writes. | medium — system arbitration. |
+| [U-1912](U-1912-antic-live-refresh-deferral.md) | a5200 | ANTIC refresh after a live slot-map change | Measure pending refresh retention across live writes. | low — highly contended mid-line writes. |
+| [U-1913](U-1913-antic-last-hires-line-vblank.md) | a5200 | ANTIC hires on line 247 | Measure sync and collision output when line 247 is hires. | low — oversize and deliberately extended lists. |
+| [U-1914](U-1914-antic-abnormal-dma-tail.md) | a5200 | ANTIC residual DMA pulses at mode changes | Measure late ring capture after an already disrupted line. | medium — abnormal DMA kernels. |
+| [U-1915](U-1915-antic-early-abnormal-collisions.md) | a5200 | ANTIC abnormal DMA in special slots | Map early abnormal read collisions and hidden cursor effects. | medium — corrupted list control flow. |
+| [U-1916](U-1916-antic-power-on-reset.md) | a5200 | ANTIC power-on and reset state | Measure cold bias and warm retention for each board reset path. | low — startup phase and diagnostic software. |
+| [U-1917](U-1917-antic-console-lp-rnmi-routing.md) | a5200 | ANTIC light-pen and RNMI inputs on the 5200 | Trace LP/RNMI input paths on the three 5200 boards. | low — optional input and reset paths. |
 | [U-1925](U-1925-midline-write-alignment.md) | a5200 | GTIA write timing | On which colour clock does a CPU write to each GTIA register first change the output? | medium — one or two colour clocks on raster effects and on collision reads near a write |
 | [U-1926](U-1926-5200-consol-bit3-audio.md) | a5200 | 5200 console audio | Does the GTIA speaker pin reach the 5200 audio output? | low — a title that toggles bit 3 is either silent or clicks |
 | [U-1927](U-1927-consol-power-on.md) | a5200 | CONSOL power-on | Which levels do the console output pins drive at power-on, and which controller port and pot power state does that give a 5200? | low — only the time before software writes `CONSOL` |
