@@ -353,6 +353,11 @@ All items below are **blocked** until real 3DO hardware (FZ-1 Green, FZ-10 Anvil
 - [U-1076 — Control Port `HC4066` audio passthrough truth table and attenuation](U-1076-tdo-pbus-audio-passthrough.md) (**blocked**; Control Port audio; impact low — send outgoing codes `00`..`11` to `FZ-JP1X` and GoldStar pads with distinct L/R tones and measure headphone jack routing across 1..8 chained pads)
 - [U-1077 — FMV cartridge absent-slot timeout, variant IDs, and DMA thresholds](U-1077-tdo-fmv-cartridge-survey.md) (**blocked**; post-demo #903; impact low — capture `CREADY-` / `ABT_CLIOT` timing on an empty slot, then record `FMVID`, `LFSRREG` ROM reads, and CL450/AV110 DMA bursts on `FZ-FV1`, `FZ-FV10`, and GoldStar DVM)
 
+## Atari Jaguar CD (`jaguar`)
+
+- [U-2868 — Frog Feast and Robinson's Requiem session-2 addresses](U-2868-jaguar-cd-session-two-start.md) (**blocked**; original pressings and a drive capable of capturing full TOC and sub-Q across the session boundary)
+- [U-2869 — Missing pregap and lead-in bytes during boot](U-2869-jaguar-cd-missing-pregap-boot.md) (**blocked**; complete captures from the identified pressings and unmodified BIOS boot traces on a retail Jaguar CD)
+
 ## All compositions
 
 - [U-0059 — Same-edge grant winners, tie priority, and reset clock phase per board](U-0059-all-same-edge-grants-reset-phase.md) (Bus arbitration (all systems); impact high — determinism claims rest on unmeasured ties; E-clock phase shares the U-0085 ROM)
