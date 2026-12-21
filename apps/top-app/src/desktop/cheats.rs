@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
-//! The running game's cheats: the games-index entries for its ROM
+//! The running game's cheats: the games-index entries for its content
 //! SHA-1, the user's own codes, and the patch set sent to the core
 //! thread. User codes live in the configuration folder at
-//! `cheats/<sha1>.toml`, never beside the ROM.
+//! `cheats/<sha1>.toml`, using the mounted 3DO disc's Redump data-track SHA-1
+//! or the primary cartridge's SHA-1.
 
 use std::{fs, io, path::PathBuf};
 
@@ -152,7 +153,7 @@ fn save_user(path: &std::path::Path, user: &[UserCheat]) -> io::Result<()> {
 pub(super) struct State {
     /// The launch this state was synced for; a change reloads.
     launch: Option<top_ui::game_list::GameId>,
-    /// The ROM SHA-1 this state belongs to.
+    /// The content SHA-1 this state belongs to.
     sha1: Option<String>,
     system: Option<System>,
     index: Vec<GameCheat>,
@@ -165,6 +166,23 @@ pub(super) struct State {
 }
 
 impl State {
+    fn replace_index(&mut self, index: &[GameCheat]) -> bool {
+        if self.index.as_slice() == index {
+            return false;
+        }
+        self.index_enabled = index
+            .iter()
+            .map(|code| {
+                self.index
+                    .iter()
+                    .zip(&self.index_enabled)
+                    .any(|(previous, &enabled)| enabled && code == previous)
+            })
+            .collect();
+        self.index = index.to_vec();
+        true
+    }
+
     /// Whether each games-database cheat is on, in the database's order.
     pub(super) fn index_enabled(&self) -> &[bool] {
         &self.index_enabled
@@ -303,7 +321,11 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         if self.cheats.launch == Some(game.id) {
             return;
         }
-        let sha1 = game.rom_sha1.clone();
+        let tdo = game.is_tdo();
+        let sha1 = game
+            .cheat_sha1
+            .clone()
+            .filter(|hash| !tdo || sha1_key(hash).is_some_and(|key| key != [0; 20]));
         let launch = game.id;
         let family = game.family;
         // A linked Game Gear pair runs in a session without a cheat
@@ -315,11 +337,19 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         self.cheats.sha1.clone_from(&sha1);
         self.cheats.system = if unsupported {
             None
+        } else if tdo {
+            sha1.as_ref().map(|_| System::Tdo)
         } else {
             cheat_system(family)
         };
         if let Some(key) = sha1.as_deref().and_then(sha1_key)
-            && let Some(record) = self.shell.library.database_by_sha1(key)
+            && let Some(record) = if tdo {
+                self.shell
+                    .library
+                    .database_by_system_sha1(crate::games_index::TDO, key)
+            } else {
+                self.shell.library.database_by_sha1(key)
+            }
         {
             self.cheats.index = record.cheats.clone();
         }
@@ -338,6 +368,32 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         }
         self.cheats.refresh_panel();
         self.send_cheats();
+    }
+
+    pub(super) fn refresh_tdo_index_cheats(&mut self) {
+        if self.cheats.system != Some(System::Tdo)
+            || self.game.as_ref().map(|game| game.id) != self.cheats.launch
+        {
+            return;
+        }
+        let index = self
+            .cheats
+            .sha1
+            .as_deref()
+            .and_then(sha1_key)
+            .and_then(|key| {
+                self.shell
+                    .library
+                    .database_by_system_sha1(crate::games_index::TDO, key)
+            })
+            .map_or(&[][..], |record| record.cheats.as_slice());
+        let had_enabled = self.cheats.index_enabled.iter().any(|&enabled| enabled);
+        if self.cheats.replace_index(index) {
+            self.cheats.refresh_panel();
+            if had_enabled {
+                self.send_cheats();
+            }
+        }
     }
 
     fn send_cheats(&mut self) {

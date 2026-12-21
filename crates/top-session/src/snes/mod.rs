@@ -46,7 +46,8 @@ use top_core::{
         SNES_PRESENT_WIDTH, ST018_SRAM_BYTES, SgbBiosInput, SgbBiosSpec, SgbComposition, Snes,
         SnesAvPrefix, SnesAvStage, SnesField, SnesLogicalTarget, SnesMemoryWrite,
         SnesPresentBuffer, SnesPresentationInfo, St018FirmwareInput, StopOutcome,
-        XbandFirmwareInput, XbandFirmwareSpec, board::PowerOnPolicy, cart::Mapper,
+        XBAND_KEYBOARD_QUEUE_CAP, XbandFirmwareInput, XbandFirmwareSpec, board::PowerOnPolicy,
+        cart::Mapper,
     },
 };
 use top_host_api::{
@@ -61,6 +62,7 @@ use top_state::file::{FillProfile, LoadReport};
 
 use crate::{FrameDigests, IntegrityClaim, state::Buffer, system::stopped};
 
+mod hardware;
 mod movie;
 mod netplay;
 mod saves;
@@ -90,11 +92,14 @@ pub const SNES_PORT2_KEY: &str = "snes.port2";
 pub const SNES_PORT_KEYS: [&str; 2] = [SNES_PORT1_KEY, SNES_PORT2_KEY];
 /// S-SMP IPL boot ROM selection (`open-ipl` default or `stock-ipl`; read at boot).
 pub const SNES_IPL_KEY: &str = "snes.ipl";
+/// SNES XBAND disconnected Rockwell modem status (`on` default or `off`; HACK-0022, read at boot).
+pub const SNES_XBAND_OFFLINE_MODEM_KEY: &str = "snes.xband_offline_modem";
 
 /// Libretro-compatible Port device IDs for SNES.
 pub const SNES_JOYPAD: u32 = 1;
 pub const SNES_MULTITAP: u32 = 0x101;
 pub const SNES_MOUSE: u32 = 2;
+pub const SNES_XBAND_KEYBOARD: u32 = 0x103;
 pub const SNES_SUPER_SCOPE: u32 = 0x104;
 pub const SNES_JUSTIFIER: u32 = 0x204;
 pub const SNES_DUAL_JUSTIFIER: u32 = 0x304;
@@ -158,18 +163,30 @@ fn port_devices() -> impl Iterator<Item = PortDevice> {
 }
 
 fn port_option(port2: bool) -> OptionDef {
+    let mut values: Vec<OptionValue> = PERIPHERALS
+        .into_iter()
+        .take(if port2 { 6 } else { 2 })
+        .map(|(_, _, key, label)| OptionValue {
+            key: key.into(),
+            label: label.into(),
+        })
+        .collect();
+    if port2 {
+        values.push(OptionValue {
+            key: "xband-keyboard".into(),
+            label: "XBAND keyboard".into(),
+        });
+    }
     OptionDef {
         key: (if port2 { SNES_PORT2_KEY } else { SNES_PORT1_KEY }).into(),
         label: (if port2 { "Controller Port 2" } else { "Controller Port 1" }).into(),
         description: (if port2 {
-            "Mouse: Ctrl+Shift+M captures or releases the pointer. Super Scope: left fires, right is Cursor, middle toggles Turbo, Enter pauses. Justifier: left fires and Enter starts. With Dual Justifier, right fires Pink and C starts Pink."
+            "Mouse: Ctrl+Shift+M captures or releases the pointer. Super Scope: left fires, right is Cursor, middle toggles Turbo, Enter pauses. Justifier: left fires and Enter starts. With Dual Justifier, right fires Pink and C starts Pink. XBAND keyboard: Port 2 serial keyboard for SNES XBAND; capture keyboard to type."
         } else {
             "Mouse: Ctrl+Shift+M captures or releases the pointer."
         }).into(),
         category: Some("controls".into()),
-        values: PERIPHERALS.into_iter().take(if port2 { 6 } else { 2 })
-            .map(|(_, _, key, label)| OptionValue { key: key.into(), label: label.into() })
-            .collect(),
+        values,
         default: "pad".into(),
         takes_effect_on_load: false,
         enhancement: Some(EnhancementClass::Configuration),
@@ -292,6 +309,8 @@ pub struct SnesXbandBoot<'a> {
     pub instance: NonZeroU64,
     pub ipl: IplRequest<'a>,
     pub mode: BootMode,
+    /// Physical controller attachments in port order at cold boot.
+    pub peripherals: [SnesPeripheral; 2],
     /// Attach the Port 2 XBAND serial keyboard at cold boot.
     pub xband_keyboard_port2: bool,
     /// Any additional machine-altering options active at boot (refused under claims).
@@ -401,6 +420,7 @@ pub struct SnesSession {
     prediction: Option<Box<Prediction>>,
     run_ahead: Option<NonZeroU8>,
     pcm_scratch: Vec<[i16; 2]>,
+    hardware: hardware::Tools,
     digests: Option<FrameDigests>,
     last_audio_complete: bool,
     pub(crate) next_index: u64,
@@ -536,6 +556,7 @@ impl SnesSession {
             boot.initial_xband_sram,
             boot.game_battery_backed,
             boot.initial_game_sram,
+            boot.peripherals,
             boot.xband_keyboard_port2,
             boot.machine_altering_options,
         )
@@ -572,17 +593,20 @@ impl SnesSession {
             boot.initial_xband_sram,
             boot.game_battery_backed,
             boot.initial_game_sram,
+            boot.peripherals,
             boot.xband_keyboard_port2,
             boot.machine_altering_options,
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn finish_xband_boot(
         mut system: System<Snes>,
         offline_modem: bool,
         initial_xband_sram: Option<&[u8]>,
         game_battery_backed: bool,
         initial_game_sram: Option<&[u8]>,
+        peripherals: [SnesPeripheral; 2],
         xband_keyboard_port2: bool,
         mut machine_altering_options: Vec<String>,
     ) -> Result<Self, SnesBootError> {
@@ -595,6 +619,11 @@ impl SnesSession {
             system
                 .snes_import_initial_sram(sram)
                 .map_err(SnesBootError::InitialSram)?;
+        }
+        for (port, kind) in peripherals.into_iter().enumerate() {
+            if !system.snes_set_peripheral(port, kind) {
+                return Err(SnesBootError::InvalidPeripheral);
+            }
         }
         if xband_keyboard_port2 {
             let _ = system.snes_set_xband_keyboard(true);
@@ -758,6 +787,13 @@ impl SnesSession {
         let identity = build_identity(&system, initial_sram_sha256, false, false);
         let confirmed_rtc = system.snes_rtc_persistence();
         let (option_categories, option_defs) = snes_option_schema();
+        let mut devices: Vec<_> = port_devices().collect();
+        if system.snes_has_xband() {
+            devices.push(PortDevice {
+                id: SNES_XBAND_KEYBOARD,
+                label: "XBAND keyboard".into(),
+            });
+        }
         let states = Box::new(state::States::new(&system));
         Self {
             system,
@@ -767,6 +803,7 @@ impl SnesSession {
             prediction: None,
             run_ahead: None,
             pcm_scratch: Vec::with_capacity(1024),
+            hardware: hardware::Tools::default(),
             digests: None,
             last_audio_complete: false,
             next_index: 0,
@@ -793,12 +830,13 @@ impl SnesSession {
                 content_types: vec!["cartridge".into()],
             },
             caps: SessionCaps {
+                probe: true,
                 timestamped_input: true,
                 determinism_claim: true,
                 preserves_state_on_load_failure: true,
                 ..SessionCaps::default()
             },
-            port_devices: port_devices().collect(),
+            port_devices: devices,
             profiling: None,
             #[cfg(test)]
             test_claim_ipl_override: None,
@@ -1475,6 +1513,7 @@ impl SnesSession {
     }
 
     pub(super) fn restored_external_file_timeline(&mut self) {
+        self.hardware.clear_timeline();
         self.digests = None;
         self.last_audio_complete = false;
         self.picture.clear();
@@ -1485,6 +1524,7 @@ impl SnesSession {
     }
 
     pub(super) fn restored_internal_timeline(&mut self) {
+        self.hardware.clear_timeline();
         self.digests = None;
         self.last_audio_complete = false;
         self.picture.clear();
@@ -1511,6 +1551,8 @@ impl SnesSession {
         self.system.snes_ipl_identity()
     }
 
+    // Coordinates field-entry cheats, optional monitor/observer wiring, profiling hooks, and publication.
+    #[allow(clippy::too_many_lines)]
     fn advance_field(
         &mut self,
         ctl: RunControl,
@@ -1527,6 +1569,27 @@ impl SnesSession {
             Some(field) => field.target,
             None => self.stage.begin_field(&self.system).target,
         };
+        let monitor = ctl.audio
+            && ctl.phase == ExecutionPhase::Retained
+            && self.hardware.audio.mix.audible() != u8::MAX;
+        if monitor {
+            self.pcm_scratch.clear();
+        }
+        let mut idle = ();
+        let mut tools = crate::debug::snes_hw::HardwareObserver {
+            tools: &mut self.hardware.audio,
+            events: self.hardware.events.as_deref_mut(),
+            monitor: monitor.then_some(&mut self.pcm_scratch),
+        };
+        use top_core::snes::DebugObserver as _;
+        let observer: &mut dyn top_core::snes::DebugObserver = if ctl.phase
+            == ExecutionPhase::Retained
+            && (monitor || tools.wants_raster_events() || tools.wants_spc_capture())
+        {
+            &mut tools
+        } else {
+            &mut idle
+        };
         let outcome = if let Some(hooks) = self.profiling {
             use top_core::profile::{Hooks as _, SampleState, Stage};
             let _core = hooks.scope(Stage::Scheduler);
@@ -1535,7 +1598,7 @@ impl SnesSession {
                 let outcome = self.stage.run_field_with_hooks(
                     &mut self.system,
                     DebugRequest::default(),
-                    &mut (),
+                    observer,
                     state.hooks(),
                 );
                 state.finish();
@@ -1544,13 +1607,13 @@ impl SnesSession {
                 self.stage.run_field_with_hooks(
                     &mut self.system,
                     DebugRequest::default(),
-                    &mut (),
+                    observer,
                     hooks,
                 )
             }
         } else {
             self.stage
-                .run_field(&mut self.system, DebugRequest::default(), &mut ())
+                .run_field(&mut self.system, DebugRequest::default(), observer)
         };
         match outcome {
             StopOutcome::Reached(_) => {}
@@ -1590,9 +1653,11 @@ impl SnesSession {
 
         if ctl.audio && !published.audio.is_empty() {
             let first = published.audio[0].index;
-            self.pcm_scratch.clear();
-            self.pcm_scratch
-                .extend(published.audio.iter().map(|sample| sample.stereo));
+            if !monitor || self.pcm_scratch.len() != published.audio.len() {
+                self.pcm_scratch.clear();
+                self.pcm_scratch
+                    .extend(published.audio.iter().map(|sample| sample.stereo));
+            }
             audio_sink.push(PcmBatch {
                 first,
                 rate: PCM_RATE,
@@ -1769,6 +1834,39 @@ pub const fn snes_pad_from_host_buttons(mut buttons: u16) -> u16 {
     (buttons & 0x0FFF).reverse_bits()
 }
 
+impl SnesSession {
+    fn attach_xband_keyboard(&mut self) -> Result<(), EventError> {
+        if !self.system.snes_has_xband() {
+            return Err(EventError::Unsupported);
+        }
+        if self.claim == Some(IntegrityClaim::Verify) {
+            return Err(EventError::Refused);
+        }
+        let _ = self.system.snes_set_xband_keyboard(true);
+        self.refresh_identity();
+        self.cold_boot_invalidated = true;
+        Ok(())
+    }
+
+    fn push_xband_key(&mut self, scan: [u8; 8]) -> Result<(), EventError> {
+        if !self.system.snes_xband_keyboard_attached() {
+            return Err(EventError::Unsupported);
+        }
+        if self.claim == Some(IntegrityClaim::Verify) {
+            return Err(EventError::Refused);
+        }
+        let len = scan.iter().position(|&b| b == 0).unwrap_or(scan.len());
+        if self.system.snes_xband_keyboard_queued() + len > XBAND_KEYBOARD_QUEUE_CAP {
+            return Err(EventError::Full);
+        }
+        for &byte in &scan[..len] {
+            let _ = self.system.snes_xband_keyboard_push_scancode(byte);
+        }
+        self.cold_boot_invalidated = true;
+        Ok(())
+    }
+}
+
 impl CoreSession for SnesSession {
     fn info(&self) -> &CoreInfo {
         &self.info
@@ -1858,12 +1956,18 @@ impl CoreSession for SnesSession {
                 self.set_run_ahead(depth);
                 Ok(())
             }
+            HostEventKind::Option { key, value }
+                if key == SNES_PORT2_KEY && value == "xband-keyboard" =>
+            {
+                self.attach_xband_keyboard()
+            }
             HostEventKind::Option { key, value } if SNES_PORT_KEYS.contains(&key.as_str()) => {
                 let port = u8::from(key == SNES_PORT2_KEY);
                 let kind = snes_peripheral_from_option(usize::from(port), &value)
                     .ok_or(EventError::Unsupported)?;
                 self.submit_input(at, SnesInputEvent::Peripheral { port, kind })
             }
+            HostEventKind::XbandKey { port: 1, scan } => self.push_xband_key(scan),
             HostEventKind::Mouse {
                 port,
                 dx,
@@ -1991,7 +2095,7 @@ impl CoreSession for SnesSession {
     }
 
     fn probe(&mut self) -> Option<&mut dyn Probe> {
-        None
+        Some(self)
     }
 
     fn layers(&mut self) -> Option<&mut dyn LayerTap> {
@@ -2022,8 +2126,23 @@ impl OptionSet for SnesSession {
                 Some(_) => "2",
             }),
             SNES_PORT1_KEY => Some(peripheral_key(self.identity.peripherals[0])),
-            SNES_PORT2_KEY => Some(peripheral_key(self.identity.peripherals[1])),
+            SNES_PORT2_KEY => Some(if self.system.snes_xband_keyboard_attached() {
+                "xband-keyboard"
+            } else {
+                peripheral_key(self.identity.peripherals[1])
+            }),
             SNES_IPL_KEY => Some(SnesFirmwareClass::from_ipl(self.effective_ipl()).as_str()),
+            SNES_XBAND_OFFLINE_MODEM_KEY => Some(
+                if self
+                    .system
+                    .snes_xband_boot_identity()
+                    .is_none_or(|id| id.offline_modem)
+                {
+                    "on"
+                } else {
+                    "off"
+                },
+            ),
             _ => None,
         }
     }
@@ -2039,6 +2158,9 @@ impl PortSet for SnesSession {
     }
 
     fn device(&self, port: u32) -> Option<u32> {
+        if port == 1 && self.system.snes_xband_keyboard_attached() {
+            return Some(SNES_XBAND_KEYBOARD);
+        }
         let kind = self.system.snes_peripheral(usize::try_from(port).ok()?)?;
         PERIPHERALS
             .iter()
@@ -2047,6 +2169,18 @@ impl PortSet for SnesSession {
     }
 
     fn set_device(&mut self, port: u32, device: u32) -> Result<(), ControlError> {
+        if port == 1 && device == SNES_XBAND_KEYBOARD {
+            if !self.system.snes_has_xband() {
+                return Err(ControlError::Unsupported);
+            }
+            if self.claim == Some(IntegrityClaim::Verify) {
+                return Err(ControlError::Refused);
+            }
+            let _ = self.system.snes_set_xband_keyboard(true);
+            self.refresh_identity();
+            self.cold_boot_invalidated = true;
+            return Ok(());
+        }
         let port = u8::try_from(port).map_err(|_| ControlError::Unsupported)?;
         let kind = PERIPHERALS
             .iter()
@@ -2061,6 +2195,14 @@ impl PortSet for SnesSession {
                     ControlError::Unsupported
                 }
             })
+    }
+
+    fn keyboard_capacity(&self, port: u32) -> usize {
+        if port == 1 && self.system.snes_xband_keyboard_attached() {
+            XBAND_KEYBOARD_QUEUE_CAP.saturating_sub(self.system.snes_xband_keyboard_queued()) / 3
+        } else {
+            0
+        }
     }
 }
 
@@ -2230,6 +2372,26 @@ pub fn snes_option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
             default: "open-ipl".into(),
             takes_effect_on_load: true,
             enhancement: Some(EnhancementClass::Configuration),
+        },
+        OptionDef {
+            key: SNES_XBAND_OFFLINE_MODEM_KEY.into(),
+            label: "XBAND offline modem".into(),
+            description: "Supply disconnected Rockwell modem status bits so SNES XBAND reaches its offline UI without dial-up hardware (HACK-0022; refused under integrity claims)."
+                .into(),
+            category: Some("general".into()),
+            values: vec![
+                OptionValue {
+                    key: "on".into(),
+                    label: "On (offline mode)".into(),
+                },
+                OptionValue {
+                    key: "off".into(),
+                    label: "Off (hardware idle)".into(),
+                },
+            ],
+            default: "on".into(),
+            takes_effect_on_load: true,
+            enhancement: Some(EnhancementClass::MachineAltering),
         },
         port_option(false),
         port_option(true),

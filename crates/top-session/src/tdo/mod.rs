@@ -32,6 +32,7 @@ use crate::{
     FrameDigests, HostedRewindRing, IntegrityClaim, IntegrityGate, state::positional_error,
 };
 
+mod cheats;
 mod input;
 mod movie;
 mod nvram;
@@ -84,6 +85,7 @@ pub struct TdoSession {
     predicted: Option<TdoPresentation>,
     predictor: Option<Predictor>,
     run_ahead: Option<NonZeroU8>,
+    cheats: top_cheats::Patches,
     digests: Option<FrameDigests>,
     cadence: Option<(u64, bool)>,
     states: state::Tools,
@@ -151,6 +153,7 @@ impl TdoSession {
             predicted: None,
             predictor: None,
             run_ahead: None,
+            cheats: top_cheats::Patches::new(),
             digests: None,
             cadence: None,
             slots: BTreeMap::new(),
@@ -188,6 +191,7 @@ impl TdoSession {
         self.history.clear();
         self.predictor = None;
         self.gate = IntegrityGate::default();
+        self.taint_for_cheats();
         self.clear_output();
     }
 
@@ -345,10 +349,12 @@ impl TdoSession {
 
     fn open_capture(&mut self) {
         if !self.capture_open {
-            self.capture.reset(
-                self.system.tdo_field(),
-                self.system.tdo_audio().output_index,
-            );
+            let field = self.system.tdo_field();
+            if field.start_cut().is_none() {
+                self.apply_field_cheats();
+            }
+            self.capture
+                .reset(field, self.system.tdo_audio().output_index);
             self.capture_open = true;
         }
     }

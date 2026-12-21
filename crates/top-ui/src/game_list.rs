@@ -303,6 +303,9 @@ impl From<Game> for Entry {
 impl Entry {
     fn database<'a>(&self, database: &'a Database) -> Option<&'a DatabaseGame> {
         let hash = self.game.sha1?;
+        if self.game.catalogue_system == System::Tdo {
+            return database.get("tdo")?.get(&hash);
+        }
         database.values().rev().find_map(|system| system.get(&hash))
     }
 
@@ -663,6 +666,12 @@ impl GameList {
             .values()
             .rev()
             .find_map(|system| system.get(&sha1))
+    }
+
+    /// Published metadata keyed by system and SHA-1, including unlisted games.
+    #[must_use]
+    pub fn database_by_system_sha1(&self, system: &str, sha1: [u8; 20]) -> Option<&DatabaseGame> {
+        self.database.get(system)?.get(&sha1)
     }
 
     #[must_use]

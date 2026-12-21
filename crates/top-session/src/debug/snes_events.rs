@@ -17,16 +17,18 @@ use top_host_api::{
 };
 
 #[derive(Default)]
-pub(super) struct SnesEventsLog {
+pub(crate) struct SnesEventsLog {
     epoch: u64,
     seq: u64,
     finished: VecDeque<SnesEventField>,
     open: Option<SnesEventField>,
     aligned: bool,
+    pub(super) port_latest: [Option<SnesEvent>; 16],
+    pub(super) math_start: [Option<u8>; 2],
 }
 
 impl SnesEventsLog {
-    pub(super) fn clear(&mut self) {
+    pub(crate) fn clear(&mut self) {
         *self = Self {
             epoch: self.epoch.wrapping_add(1),
             ..Self::default()
@@ -44,7 +46,7 @@ impl SnesEventsLog {
         self.aligned = false;
     }
 
-    pub(super) fn record(&mut self, raw: RasterEvent) {
+    pub(crate) fn record(&mut self, raw: RasterEvent) {
         match raw.kind {
             RasterEventKind::Reset => {
                 self.clear();
@@ -63,9 +65,13 @@ impl SnesEventsLog {
         {
             self.finish_field();
         }
+        let event = project(self.seq, raw);
+        if let Some(event) = event {
+            self.record_hardware(event);
+        }
         let field = self.open.get_or_insert_with(|| new_field(raw.beam));
         set_geometry(field, raw.beam);
-        if let Some(event) = project(self.seq, raw) {
+        if let Some(event) = event {
             self.seq = self.seq.wrapping_add(1);
             if field.events.len() < MAX_SNES_FIELD_EVENTS {
                 field.events.push(event);
@@ -75,8 +81,26 @@ impl SnesEventsLog {
         }
     }
 
+    fn record_hardware(&mut self, event: SnesEvent) {
+        let Some(access) = event.access else { return };
+        match event.kind {
+            SnesEventKind::ApuPort => {
+                let smp = matches!(event.target, SnesEventTarget::Cpu { source: SMP, .. });
+                let port = usize::from(access.address.to_le_bytes()[0] & 3);
+                let slot = 8 * usize::from(smp) + 4 * usize::from(access.write) + port;
+                self.port_latest[slot] = Some(event);
+            }
+            SnesEventKind::CpuIoWrite => match access.address & 0xffff {
+                0x4203 => self.math_start[0] = Some(access.value),
+                0x4206 => self.math_start[1] = Some(access.value),
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+
     #[must_use]
-    pub(super) fn view(&self, cut: Time, at_boundary: bool) -> SnesEventsView {
+    pub(crate) fn view(&self, cut: Time, at_boundary: bool) -> SnesEventsView {
         let mut fields: Vec<_> = self.finished.iter().cloned().collect();
         if let Some(mut field) = self.open.clone() {
             field.complete = self.aligned && at_boundary;

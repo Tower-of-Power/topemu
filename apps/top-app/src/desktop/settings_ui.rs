@@ -696,7 +696,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         (page.in_use, page.problem) =
                             launch::lynx::cartridge_status(config, &key, &bytes);
                     } else if resolution.family == Family::Snes {
-                        launch::snes::cartridge_page(&mut page, &source, &bytes);
+                        let remembered =
+                            super::xband::remembered(config, &key).map(|source| source.title());
+                        launch::snes::cartridge_page(&mut page, &source, &bytes, remembered);
                     } else if resolution.family == Family::Nes {
                         launch::nes::cartridge_page(&mut page, config, &key, &bytes);
                     } else if pbc
@@ -758,7 +760,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             xband: Some((game.source.title(), pair.game.title())),
             ..CartridgePage::default()
         };
-        self.cartridge_page = Some((key.to_owned(), String::new(), page, Some(Family::MegaDrive)));
+        self.cartridge_page = Some((key.to_owned(), String::new(), page, Some(game.family)));
         true
     }
 

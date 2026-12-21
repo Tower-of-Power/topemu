@@ -1385,3 +1385,60 @@ fn read_cgram_slice_word(cgram: &[u8], index: u8) -> u16 {
     let hi = cgram.get(base + 1).copied().unwrap_or(0);
     u16::from_le_bytes([lo, hi & 0x7f])
 }
+
+/// Live shared scroll latches and the state of the video memory write ports.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PpuPortLatches {
+    pub bg_hofs: [u16; 4],
+    pub bg_vofs: [u16; 4],
+    pub bg_shared: u8,
+    pub bg_horizontal: u8,
+    pub mode7_select: u8,
+    pub mode7: [i16; 8],
+    pub mode7_shared: u8,
+    pub cgram_address: u8,
+    pub cgram_high_next: bool,
+    pub cgram_latch: u8,
+    pub oam_reload: u16,
+    pub oam_address: u16,
+    pub oam_latch: u8,
+    pub oam_priority_rotation: bool,
+    pub vram_address: u16,
+    pub vram_control: u8,
+    pub vram_read_buffer: u16,
+}
+
+impl PpuCore {
+    /// Inspect live latches without strobes or pointer increments.
+    #[must_use]
+    pub const fn port_latches(&self) -> PpuPortLatches {
+        PpuPortLatches {
+            bg_hofs: self.bg_hofs,
+            bg_vofs: self.bg_vofs,
+            bg_shared: self.bg_scroll_latch,
+            bg_horizontal: self.bg_hscroll_latch,
+            mode7_select: self.m7sel,
+            mode7: [
+                self.m7a,
+                self.m7b,
+                self.m7c,
+                self.m7d,
+                self.m7x,
+                self.m7y,
+                self.m7_hofs,
+                self.m7_vofs,
+            ],
+            mode7_shared: self.m7_latch,
+            cgram_address: self.cgadd,
+            cgram_high_next: self.cg_high,
+            cgram_latch: self.cg_latch,
+            oam_reload: self.oam_reload,
+            oam_address: self.oam_addr,
+            oam_latch: self.oam_latch,
+            oam_priority_rotation: self.oam_priority_rotation,
+            vram_address: self.vram_addr,
+            vram_control: self.vmain,
+            vram_read_buffer: self.vram_read_buf,
+        }
+    }
+}

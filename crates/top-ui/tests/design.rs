@@ -4902,6 +4902,7 @@ fn neogeo_music_tab_gallery() {
         ]
         .into(),
         track_names: [Some("Title Theme".into()), None, Some("Stage 1".into())].into(),
+        track_subtitles: std::sync::Arc::default(),
         track_codes: [Some(0x02), Some(0x05), Some(0x08)].into(),
         source_label: Some("YM2610".into()),
         selected: 0,

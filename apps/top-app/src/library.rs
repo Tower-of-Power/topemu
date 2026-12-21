@@ -49,6 +49,10 @@ pub(crate) struct Listed {
     #[serde(default)]
     pub disc_members: Vec<crate::disc_target::Member>,
     pub xband_compatible: bool,
+    #[serde(default)]
+    pub snes_xband_fingerprint: Option<(u16, u16)>,
+    #[serde(default)]
+    pub snes_xband_incompatible_board: Option<String>,
     #[serde(with = "cache::Details")]
     pub details: CartridgeDetails,
     pub region: Option<String>,
@@ -64,9 +68,15 @@ pub(crate) enum ListedDisc {
     Ambiguous,
 }
 
+pub(crate) fn is_spc_path(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("spc"))
+}
+
 impl Listed {
     pub fn title(&self) -> String {
-        if matches!(self.disc, Some(ListedDisc::MegaLd | ListedDisc::Tdo))
+        if (matches!(self.disc, Some(ListedDisc::MegaLd | ListedDisc::Tdo))
+            || is_spc_path(&self.source.path))
             && let Some(title) = &self.details.header_name
         {
             return title.clone();
@@ -406,6 +416,18 @@ fn classify(
     choices: &Overrides,
     systems: &Overrides,
 ) -> io::Result<Option<Classified>> {
+    if is_spc_path(path) {
+        let Ok(meta) = top_runtime::snes_spc::SpcFile::metadata_from_file(path) else {
+            return Ok(None);
+        };
+        let size = fs::metadata(path).map_or(0, |m| m.len());
+        let mut game = listed(Source::file(path), size, Some(Family::Snes), None);
+        game.details.header_name = meta.title.or(meta.game);
+        game.details.publisher = meta.artist;
+        game.details.console_badge = Some("SPC".into());
+        game.details.file = path.file_name().map(|n| n.to_string_lossy().into_owned());
+        return Ok(Some(Classified::Game(Box::new(game), false)));
+    }
     if let Some(info) = crate::launch::neogeo::scan_file(path) {
         let size = fs::metadata(path).map_or(0, |m| m.len());
         let mut game = listed(Source::file(path), size, Some(Family::NeoGeo), None);
@@ -501,10 +523,58 @@ fn cartridge(source: Source, head: &[u8], size: u64, system: Option<&str>) -> Op
     if family == Some(Family::Lynx) && !refine_lynx_entry(&mut game, system) {
         return None;
     }
+    if family == Some(Family::Snes) {
+        refine_snes_entry(&mut game);
+    }
     if family == Some(Family::Nes) && !refine_nes_entry(&mut game, system) {
         return None;
     }
     Some(game)
+}
+
+/// Inspect a Super Nintendo library candidate (loose file or archive member)
+/// to recognize stock SNES XBAND modems, compute the two-field OS header
+/// fingerprint, and flag incompatible coprocessor boards (`xband.rs` notes 4, 8).
+fn refine_snes_entry(game: &mut Listed) {
+    let Ok((bytes, _)) = game.source.read_library_payload_bounded() else {
+        return;
+    };
+    let file_name = game
+        .source
+        .game_path()
+        .file_name()
+        .and_then(std::ffi::OsStr::to_str);
+    let ext = game
+        .source
+        .game_path()
+        .extension()
+        .and_then(std::ffi::OsStr::to_str);
+    if let Some((_, spec)) = top_content::snes::identify_snes_xband(&bytes, ext) {
+        game.details.xband = true;
+        if game.region.is_none() {
+            game.region = Some(match spec.profile {
+                top_content::snes::XbandFirmwareProfile::UsaV101 => "USA".into(),
+                top_content::snes::XbandFirmwareProfile::Japan => "Japan".into(),
+            });
+        }
+        if game.details.header_name.is_none() {
+            game.details.header_name = Some(match spec.profile {
+                top_content::snes::XbandFirmwareProfile::UsaV101 => "XBAND (USA v1.0.1)".into(),
+                top_content::snes::XbandFirmwareProfile::Japan => "XBAND (Japan)".into(),
+            });
+        }
+        return;
+    }
+    if let Some(info) = top_content::snes::inspect_snes_xband_game(&bytes, file_name) {
+        game.snes_xband_fingerprint = info.fingerprint;
+        game.snes_xband_incompatible_board = match info.board {
+            top_content::snes::SnesXbandBoardStatus::IncompatibleBoard(label) => {
+                Some(label.to_owned())
+            }
+            top_content::snes::SnesXbandBoardStatus::Supported
+            | top_content::snes::SnesXbandBoardStatus::SupportedNecDsp => None,
+        };
+    }
 }
 
 /// Validate a NES / Famicom library candidate through the shared staged loader
@@ -609,6 +679,9 @@ fn scan_archive(
         if game.family == Some(Family::Lynx) && !refine_lynx_entry(&mut game, choice) {
             continue;
         }
+        if game.family == Some(Family::Snes) {
+            refine_snes_entry(&mut game);
+        }
         if game.family == Some(Family::Nes) && !refine_nes_entry(&mut game, choice) {
             continue;
         }
@@ -637,6 +710,8 @@ fn listed(source: Source, size: u64, family: Option<Family>, raw: Option<&[u8; 0
         disc_members: Vec::new(),
         xband_compatible: family == Some(Family::MegaDrive)
             && raw.is_some_and(top_content::xband_compatible),
+        snes_xband_fingerprint: None,
+        snes_xband_incompatible_board: None,
         details,
         region,
     }
@@ -2060,6 +2135,8 @@ pub(crate) mod tests {
                     disc: None,
                     disc_members: Vec::new(),
                     xband_compatible: false,
+                    snes_xband_fingerprint: None,
+                    snes_xband_incompatible_board: None,
                     source: Source::file(dir.join("other.32x")),
                     size: 0x200,
                     details: CartridgeDetails::default(),
@@ -2071,6 +2148,8 @@ pub(crate) mod tests {
                     disc: None,
                     disc_members: Vec::new(),
                     xband_compatible: false,
+                    snes_xband_fingerprint: None,
+                    snes_xband_incompatible_board: None,
                     source: Source::file(dir.join("sub/game.md")),
                     size: 0x200,
                     details: CartridgeDetails::default(),
@@ -2426,6 +2505,8 @@ pub(crate) mod tests {
                 disc: None,
                 disc_members: Vec::new(),
                 xband_compatible: false,
+                snes_xband_fingerprint: None,
+                snes_xband_incompatible_board: None,
                 source: Source::file(dir.join(name)),
                 size: image.len() as u64,
                 // The synthetic header declares `J`; one image has none.
@@ -2439,6 +2520,8 @@ pub(crate) mod tests {
             disc: None,
             disc_members: Vec::new(),
             xband_compatible: false,
+            snes_xband_fingerprint: None,
+            snes_xband_incompatible_board: None,
             source: Source::file(dir.join("big.bin")),
             size: 64 << 20,
             details: CartridgeDetails::default(),
@@ -2450,6 +2533,8 @@ pub(crate) mod tests {
             disc: None,
             disc_members: Vec::new(),
             xband_compatible: false,
+            snes_xband_fingerprint: None,
+            snes_xband_incompatible_board: None,
             source: Source::file(dir.join("x32.bin")),
             size: x32.len() as u64,
             details: CartridgeDetails::default(),
@@ -2520,6 +2605,8 @@ pub(crate) mod tests {
                     disc: None,
                     disc_members: Vec::new(),
                     xband_compatible: false,
+                    snes_xband_fingerprint: None,
+                    snes_xband_incompatible_board: None,
                     source: Source::file(dir.join("big.bin")),
                     size: 64 << 20,
                     details: CartridgeDetails::default(),
@@ -2531,6 +2618,8 @@ pub(crate) mod tests {
                     disc: None,
                     disc_members: Vec::new(),
                     xband_compatible: false,
+                    snes_xband_fingerprint: None,
+                    snes_xband_incompatible_board: None,
                     source: Source::file(dir.join("small.bin")),
                     size: 0x400,
                     details: CartridgeDetails::default(),

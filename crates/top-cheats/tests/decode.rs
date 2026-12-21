@@ -10,6 +10,84 @@ use top_cheats::{
 };
 
 #[test]
+fn tdo_ram_codes_use_canonical_addresses_and_big_endian_halfwords() {
+    #[derive(Default)]
+    struct Writes(Vec<(u32, u8)>);
+    impl Memory for Writes {
+        fn write_byte(&mut self, address: u32, value: u8) {
+            self.0.push((address, value));
+        }
+    }
+
+    let system = System::Tdo;
+    assert_eq!(system.key(), "tdo");
+    assert_eq!(System::from_key("tdo"), Some(system));
+    let patches = Patches::from_patches(
+        ["0:A", "0x001ffffe = 1234", "00200000:5678", "002fffff:ff"]
+            .map(|code| decode(system, Kind::Ram, code).unwrap()),
+    );
+    assert_eq!(patches.validate_for(system), Ok(()));
+    let mut writes = Writes::default();
+    apply_ram(system, &patches, &mut writes);
+    assert_eq!(
+        writes.0,
+        [
+            (0, 0x0a),
+            (0x001f_fffe, 0x12),
+            (0x001f_ffff, 0x34),
+            (0x0020_0000, 0x56),
+            (0x0020_0001, 0x78),
+            (0x002f_ffff, 0xff),
+        ]
+    );
+}
+
+#[test]
+fn tdo_ram_rejects_misaligned_crossing_and_non_ram_patches() {
+    let system = System::Tdo;
+    for address in [1, 0x001f_ffff, 0x0020_0001, 0x002f_ffff] {
+        assert_eq!(
+            validate(system, Patch::RamWord { address, value: 0 }),
+            Err(DecodeError::OddAddress),
+        );
+    }
+    for address in [0x0030_0000, 0x0300_0000, 0x0314_0000, 0x0320_0000, u32::MAX] {
+        assert_eq!(
+            validate(system, Patch::RamByte { address, value: 0 }),
+            Err(DecodeError::OutOfRange("RAM")),
+        );
+    }
+    for kind in [Kind::GameGenie, Kind::Par, Kind::Rom] {
+        assert!(decode(system, kind, "00000000:00").is_err());
+    }
+    for patch in [
+        Patch::RomByte {
+            address: 0,
+            value: 0,
+            compare: None,
+        },
+        Patch::RomWord {
+            address: 0,
+            value: 0,
+        },
+        Patch::RamWord {
+            address: 0x0030_0000,
+            value: 0,
+        },
+    ] {
+        assert!(validate(system, patch).is_err());
+    }
+    assert_eq!(
+        decode(system, Kind::Ram, "000000000:12"),
+        Err(DecodeError::AddressTooWide),
+    );
+    assert_eq!(
+        decode(system, Kind::Ram, "00000000:12345678"),
+        Err(DecodeError::ValueTooWide),
+    );
+}
+
+#[test]
 fn lynx_ram_and_physical_rom_codes() {
     let system = System::Lynx;
     let word = decode(system, Kind::Ram, "FFFE:1234").unwrap();

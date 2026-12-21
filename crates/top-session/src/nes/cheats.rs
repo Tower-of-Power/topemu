@@ -270,6 +270,7 @@ impl NesSession {
             return false;
         }
         if self.system.apply_cheat_ram(&self.cheats) {
+            self.invalidate_nes_faults(false);
             self.gate.record_outside_write();
             true
         } else {

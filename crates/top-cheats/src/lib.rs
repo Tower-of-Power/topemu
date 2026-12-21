@@ -139,6 +139,10 @@
 //!     [`validate`]; if constructed directly inside a [`Patches`] set,
 //!     [`Patches::is_empty`] still counts it as non-empty so sessions taint the
 //!     integrity gate identically to SNES.
+//! * 3DO Interactive Multiplayer: raw RAM only, with up to eight hex
+//!   address digits and a byte or aligned big-endian 16-bit halfword.
+//!   The entire write must fit in canonical DRAM (`$00000000..=$001FFFFF`)
+//!   or VRAM (`$00200000..=$002FFFFF`).
 //! * Mega Drive PAR and raw codes on any system: `ADDRESS:VALUE` in hex
 //!   (an `=` separator is also accepted). A two-digit value writes one
 //!   RAM byte; a four-digit value writes one RAM word (big-endian on the
@@ -287,6 +291,8 @@ pub enum System {
     /// `$0800..=$1FFF`) or cartridge PRG-RAM (`$6000..=$7FFF` when present).
     /// Words are little-endian.
     Nes,
+    /// 3DO Interactive Multiplayer. Raw byte and big-endian halfword RAM cheats.
+    Tdo,
 }
 
 impl System {
@@ -303,6 +309,7 @@ impl System {
             Self::GameBoy => "gb",
             Self::Snes => "snes",
             Self::Nes => "nes",
+            Self::Tdo => "tdo",
         }
     }
 
@@ -319,6 +326,7 @@ impl System {
             "gb" => Some(Self::GameBoy),
             "snes" => Some(Self::Snes),
             "nes" => Some(Self::Nes),
+            "tdo" => Some(Self::Tdo),
             _ => None,
         }
     }
@@ -473,7 +481,7 @@ pub fn decode(system: System, kind: Kind, code: &str) -> Result<Patch, DecodeErr
         (System::Atari2600, Kind::Rom) => decode_atari_rom(code),
         (System::Lynx, Kind::Rom) => decode_lynx_rom(code),
         (
-            System::Atari2600 | System::NeoGeo | System::NeoGeoPocket | System::Lynx,
+            System::Atari2600 | System::NeoGeo | System::NeoGeoPocket | System::Lynx | System::Tdo,
             Kind::GameGenie | Kind::Par,
         )
         | (_, Kind::Rom) => Err(DecodeError::OutOfRange("the codes this system uses")),
@@ -622,6 +630,10 @@ pub fn validate(system: System, patch: Patch) -> Result<(), DecodeError> {
             }
             System::Snes => snes_same_ram_window(address, last),
             System::Nes => nes_same_ram_window(address, last),
+            System::Tdo => {
+                address <= last && last <= 0x001F_FFFF
+                    || (0x0020_0000..=last).contains(&address) && last <= 0x002F_FFFF
+            }
         }
     };
     match (system, patch) {
@@ -683,6 +695,9 @@ pub fn validate(system: System, patch: Patch) -> Result<(), DecodeError> {
             }
         }
         (_, Patch::RamWord { address, .. }) => {
+            if system == System::Tdo && address % 2 != 0 {
+                return Err(DecodeError::OddAddress);
+            }
             // Both bytes must land in one RAM region: a word at a
             // region's last byte would otherwise half-apply.
             let last = address
@@ -1168,6 +1183,7 @@ fn decode_raw(system: System, code: &str) -> Result<Patch, DecodeError> {
         System::Atari2600 | System::Lynx | System::Nes => {
             !address_text.is_empty() && address_text.len() <= 4
         }
+        System::Tdo => !address_text.is_empty() && address_text.len() <= 8,
     };
     if !address_ok {
         return Err(
@@ -1366,7 +1382,7 @@ pub fn apply_ram(system: System, patches: &Patches, memory: &mut impl Memory) {
             Patch::RamByte { address, value } => memory.write_byte(address, value),
             Patch::RamWord { address, value } => {
                 let bytes = match system {
-                    System::MegaDrive | System::NeoGeo => value.to_be_bytes(),
+                    System::MegaDrive | System::NeoGeo | System::Tdo => value.to_be_bytes(),
                     System::Lynx
                     | System::MasterSystem
                     | System::Atari2600

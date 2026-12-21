@@ -3,6 +3,7 @@ pub mod editor;
 pub mod neogeo_soundtrack;
 mod resampler;
 mod ring;
+pub mod snes_spc;
 mod volume;
 pub use volume::{AudioFamily, MasterVolume};
 use volume::{GainRamp, output_sample};

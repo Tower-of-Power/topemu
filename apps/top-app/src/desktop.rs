@@ -626,9 +626,8 @@ struct Running {
     diagnostic_run: crate::diagnostic_log::Run,
     diagnostic_media: crate::diagnostic_log::Media,
     diagnostic_sha1: Option<String>,
-    /// SHA-1 of the primary cartridge bytes, for per-game files keyed
-    /// by hash (cheats). None for a disc-only boot.
-    rom_sha1: Option<String>,
+    /// Cartridge or 3DO Redump data-track SHA-1 for per-game cheats.
+    cheat_sha1: Option<String>,
     no_disc: bool,
     linked: bool,
     patched: Option<std::sync::Arc<Vec<u8>>>,
@@ -685,6 +684,10 @@ struct Running {
     hosted: Option<libretro::HostedCoreState>,
 }
 impl Running {
+    fn is_tdo(&self) -> bool {
+        crate::launch::tdo::game_key(&self.key)
+    }
+
     /// Whether the game is paused once every Pause or Resume sent so far has
     /// reached the core: the pending intent, else the published status.
     fn paused(&self) -> bool {
@@ -703,7 +706,7 @@ impl Running {
     fn input_layout(&self) -> top_runtime::input::Layout {
         if self.hosted.is_some() {
             top_runtime::input::Layout::Libretro
-        } else if crate::launch::tdo::game_key(&self.key) {
+        } else if self.is_tdo() {
             top_runtime::input::Layout::Snes
         } else if self.ngcd {
             top_runtime::input::Layout::NeoGeoCd
@@ -921,12 +924,7 @@ struct Desktop<I = SdlInput> {
     gdb: Option<crate::GdbLaunch>,
 }
 fn save_lspc_png(window: &Window, name: &str, bytes: Vec<u8>) -> io::Result<()> {
-    let suggested = format!("{name}.png");
-    top_platform_sdl::choose_export(window, &suggested, "png", move |path| {
-        if let Ok(Some(path)) = path {
-            let _ = top_runtime::atomic_replace(&path, &bytes);
-        }
-    })
+    save_debug_export(window, name, bytes, "png")
 }
 
 fn save_ym2610_vgm(
@@ -935,7 +933,10 @@ fn save_ym2610_vgm(
     bytes: Vec<u8>,
     compressed: bool,
 ) -> io::Result<()> {
-    let ext = if compressed { "vgz" } else { "vgm" };
+    save_debug_export(window, name, bytes, if compressed { "vgz" } else { "vgm" })
+}
+
+fn save_debug_export(window: &Window, name: &str, bytes: Vec<u8>, ext: &str) -> io::Result<()> {
     let suggested = format!("{name}.{ext}");
     top_platform_sdl::choose_export(window, &suggested, ext, move |path| {
         if let Ok(Some(path)) = path {
@@ -1487,6 +1488,20 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     compressed,
                 } => {
                     if let Err(error) = save_ym2610_vgm(window, &name, bytes, compressed) {
+                        self.report(error);
+                    }
+                }
+                top_ui::debugger::Command::SaveSnesAudio {
+                    name,
+                    bytes,
+                    format,
+                } => {
+                    let ext = match format {
+                        top_ui::debugger::SnesAudioFormat::Wav => "wav",
+                        top_ui::debugger::SnesAudioFormat::Pcm => "pcm",
+                        top_ui::debugger::SnesAudioFormat::Spc => "spc",
+                    };
+                    if let Err(error) = save_debug_export(window, &name, bytes, ext) {
                         self.report(error);
                     }
                 }

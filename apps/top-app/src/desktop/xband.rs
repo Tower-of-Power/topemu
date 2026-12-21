@@ -2,17 +2,17 @@
 use std::{
     io,
     path::PathBuf,
-    sync::mpsc,
+    sync::{Arc, mpsc},
     thread,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use serde::{Deserialize, Serialize};
-use top_content::{Family, Source};
+use top_content::{Family, Source, snes::SnesXbandFingerprints};
 use top_runtime::{config::Config, input::InputProvider};
 use top_ui::{
     game_list::{GameId, LastPlayed},
-    xband::{Answer, Candidate, Picker, Validation},
+    xband::{Answer, Candidate, Console, Picker, Validation},
 };
 
 use super::{Desktop, FileChoice, Window, choose_rom};
@@ -50,9 +50,20 @@ struct Remembered {
     game: SavedSource,
     modem: SavedSource,
     last_launch: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    family: Option<String>,
 }
 
-pub(super) fn recent(config: &Config) -> impl Iterator<Item = (Source, LastPlayed)> + '_ {
+impl Remembered {
+    fn family(&self) -> Family {
+        match self.family.as_deref() {
+            Some("snes") => Family::Snes,
+            _ => Family::MegaDrive,
+        }
+    }
+}
+
+pub(super) fn recent(config: &Config) -> impl Iterator<Item = (Source, Family, LastPlayed)> + '_ {
     config
         .extra
         .get(PREFERENCE)
@@ -61,11 +72,13 @@ pub(super) fn recent(config: &Config) -> impl Iterator<Item = (Source, LastPlaye
         .flat_map(|table| table.values())
         .filter_map(|value| {
             let entry: Remembered = value.clone().try_into().ok()?;
+            let family = entry.family();
             let seconds = entry.last_launch?;
             let time = UNIX_EPOCH.checked_add(Duration::from_secs(seconds))?;
             let date = super::slots::timestamp(time);
             Some((
                 entry.modem.source(),
+                family,
                 LastPlayed {
                     unix_seconds: i64::try_from(seconds).ok()?,
                     label: date.split_whitespace().next()?.to_owned(),
@@ -74,14 +87,20 @@ pub(super) fn recent(config: &Config) -> impl Iterator<Item = (Source, LastPlaye
         })
 }
 
-fn remembered(config: &Config, key: &str) -> Option<Source> {
+pub(super) fn remembered(config: &Config, key: &str) -> Option<Source> {
     let entry = config.extra.get(PREFERENCE)?.get(key)?.clone();
     let saved: Remembered = entry.try_into().ok()?;
     // A disconnected or moved file should not displace a usable library row.
     saved.game.path.is_file().then(|| saved.game.source())
 }
 
-fn remember(config: &mut Config, key: &str, modem: &Source, game: &Source) -> io::Result<bool> {
+fn remember(
+    config: &mut Config,
+    key: &str,
+    family: Family,
+    modem: &Source,
+    game: &Source,
+) -> io::Result<bool> {
     let value = toml::Value::try_from(Remembered {
         game: SavedSource::from_source(game),
         modem: SavedSource::from_source(modem),
@@ -91,6 +110,7 @@ fn remember(config: &mut Config, key: &str, modem: &Source, game: &Source) -> io
                 .unwrap_or_default()
                 .as_secs(),
         ),
+        family: (family == Family::Snes).then(|| String::from("snes")),
     })
     .map_err(io::Error::other)?;
     let table = config
@@ -130,6 +150,20 @@ fn forget_recent(config: &mut Config, modem: &Source) -> bool {
     changed
 }
 
+const fn picker_console(family: Family) -> Console {
+    match family {
+        Family::Snes => Console::Snes,
+        _ => Console::MegaDrive,
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct Row {
+    source: Source,
+    compatible: bool,
+    incompatible_board: Option<String>,
+}
+
 struct ValidationWork {
     receive: mpsc::Receiver<io::Result<(Source, bool)>>,
     source: Source,
@@ -138,28 +172,34 @@ struct ValidationWork {
 }
 
 pub(super) struct Prompt {
+    family: Family,
     modem: Source,
+    snes_fingerprints: Option<Arc<SnesXbandFingerprints>>,
     sources: Vec<Source>,
     candidates: Vec<Candidate>,
     picker: Picker,
     mounted: Option<Source>,
-    extra: Option<(Source, bool)>,
+    extra: Option<Row>,
     rejected_archive: Option<Source>,
     validation: Option<ValidationWork>,
 }
 
 impl Prompt {
     fn new(
+        family: Family,
         modem: Source,
+        snes_fingerprints: Option<Arc<SnesXbandFingerprints>>,
         preferred: Option<Source>,
         mounted: Option<Source>,
-        rows: impl IntoIterator<Item = (Source, bool)>,
+        rows: impl IntoIterator<Item = Row>,
     ) -> Self {
         let mut prompt = Self {
+            family,
             modem,
+            snes_fingerprints,
             sources: Vec::new(),
             candidates: Vec::new(),
-            picker: Picker::default(),
+            picker: Picker::for_console(picker_console(family)),
             mounted,
             extra: None,
             rejected_archive: None,
@@ -170,32 +210,36 @@ impl Prompt {
         prompt
     }
 
-    fn replace_rows(
-        &mut self,
-        rows: impl IntoIterator<Item = (Source, bool)>,
-        preferred: Option<&Source>,
-    ) {
+    fn replace_rows(&mut self, rows: impl IntoIterator<Item = Row>, preferred: Option<&Source>) {
         let mut rows: Vec<_> = rows
             .into_iter()
-            .filter(|(source, _)| self.rejected_archive.as_ref() != Some(source))
+            .filter(|row| self.rejected_archive.as_ref() != Some(&row.source))
             .collect();
         if let Some(extra) = &self.extra
-            && !rows.iter().any(|(source, _)| source == &extra.0)
+            && !rows.iter().any(|row| row.source == extra.source)
         {
             rows.push(extra.clone());
         }
-        rows.sort_by_cached_key(|(source, compatible)| {
-            (!compatible, source.title().to_lowercase())
+        rows.sort_by_cached_key(|row| {
+            (
+                row.incompatible_board.is_some(),
+                !row.compatible,
+                row.source.title().to_lowercase(),
+            )
         });
         let previous = std::mem::take(&mut self.sources);
         self.candidates.clear();
-        for (source, compatible) in rows {
-            self.push(source, compatible);
+        for row in rows {
+            self.push(row);
         }
         if let Some(source) = self.mounted.clone()
             && !self.sources.contains(&source)
         {
-            self.push(source, false);
+            self.push(Row {
+                source,
+                compatible: false,
+                incompatible_board: None,
+            });
         }
         let selected =
             preferred.and_then(|source| self.sources.iter().position(|row| row == source));
@@ -204,13 +248,14 @@ impl Prompt {
         }
     }
 
-    fn push(&mut self, source: Source, compatible: bool) -> usize {
+    fn push(&mut self, row: Row) -> usize {
         let index = self.sources.len();
         self.candidates.push(Candidate {
-            title: source.title(),
-            compatible,
+            title: row.source.title(),
+            compatible: row.compatible,
+            incompatible_board: row.incompatible_board,
         });
-        self.sources.push(source);
+        self.sources.push(row.source);
         index
     }
 
@@ -220,13 +265,19 @@ impl Prompt {
     }
 
     fn record_choice(&mut self, source: Source, compatible: bool) -> usize {
-        self.extra = Some((source.clone(), compatible));
+        let row = Row {
+            source: source.clone(),
+            compatible,
+            incompatible_board: None,
+        };
+        self.extra = Some(row.clone());
         let index = self
             .sources
             .iter()
-            .position(|row| *row == source)
-            .unwrap_or_else(|| self.push(source, compatible));
+            .position(|existing| *existing == source)
+            .unwrap_or_else(|| self.push(row));
         self.candidates[index].compatible = compatible;
+        self.candidates[index].incompatible_board = None;
         index
     }
 
@@ -238,15 +289,32 @@ impl Prompt {
     fn validate(&mut self, source: Source, explicit: bool) -> io::Result<()> {
         let (send, receive) = mpsc::channel();
         let input = source.clone();
+        let family = self.family;
+        let snes_fingerprints = self.snes_fingerprints.clone();
         thread::Builder::new()
             .name("XBAND game validation".into())
             .spawn(move || {
-                let result = top_content::read_xband_game(&input).map(|(_, source, image)| {
-                    let compatible = image
-                        .header()
-                        .is_some_and(|header| top_content::xband_compatible(header.bytes()));
-                    (source, compatible)
-                });
+                let result = if family == Family::Snes {
+                    top_content::snes::read_snes_xband_game(&input).map(|(_, source, resolved)| {
+                        let compatible = top_content::snes::snes_xband_fingerprint_for_mapper(
+                            &resolved.rom,
+                            resolved.board.mapper,
+                        )
+                        .is_some_and(|fp| {
+                            snes_fingerprints
+                                .as_ref()
+                                .is_some_and(|table| table.contains(fp))
+                        });
+                        (source, compatible)
+                    })
+                } else {
+                    top_content::read_xband_game(&input).map(|(_, source, image)| {
+                        let compatible = image
+                            .header()
+                            .is_some_and(|header| top_content::xband_compatible(header.bytes()));
+                        (source, compatible)
+                    })
+                };
                 let _ = send.send(result);
             })?;
         self.picker.validation = Some(Validation::Checking);
@@ -317,25 +385,33 @@ impl Prompt {
 }
 
 impl<I: InputProvider + Clone + 'static> Desktop<I> {
-    pub(super) fn open_xband_picker(&mut self, modem: Source, key: &str, mounted: Option<Source>) {
+    pub(super) fn open_xband_picker(
+        &mut self,
+        family: Family,
+        modem: Source,
+        key: &str,
+        snes_fingerprints: Option<Arc<SnesXbandFingerprints>>,
+        mounted: Option<Source>,
+    ) {
         let preferred = if mounted.is_none() {
             remembered(&self.config.settings, key)
         } else {
             None
         };
-        let mut prompt = Prompt::new(modem, None, mounted, self.xband_rows());
+        let rows = self.xband_rows(family, snes_fingerprints.as_deref());
+        let mut prompt = Prompt::new(family, modem, snes_fingerprints, None, mounted, rows);
         if let Some(source) = preferred {
             if source.member.is_some() {
                 if let Err(error) = prompt.validate(source, false) {
                     self.report(error);
                 }
+            } else if let Some(index) = prompt.sources.iter().position(|row| row == &source) {
+                if prompt.candidates[index].incompatible_board.is_none() {
+                    let compatible = prompt.candidates[index].compatible;
+                    prompt.select(source, compatible);
+                }
             } else {
-                let compatible = prompt
-                    .sources
-                    .iter()
-                    .position(|row| row == &source)
-                    .is_some_and(|index| prompt.candidates[index].compatible);
-                prompt.select(source, compatible);
+                prompt.select(source, false);
             }
         }
         self.xband_prompt = Some(prompt);
@@ -348,28 +424,88 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 .selected()
                 .and_then(|index| prompt.sources.get(index))
                 .cloned();
-            prompt.replace_rows(self.xband_rows(), selected.as_ref());
+            let rows = self.xband_rows(prompt.family, prompt.snes_fingerprints.as_deref());
+            prompt.replace_rows(rows, selected.as_ref());
             self.xband_prompt = Some(prompt);
         }
     }
 
-    fn xband_rows(&mut self) -> impl Iterator<Item = (Source, bool)> + '_ {
+    fn xband_rows(
+        &mut self,
+        family: Family,
+        snes_fingerprints: Option<&SnesXbandFingerprints>,
+    ) -> Vec<Row> {
+        if family == Family::Snes {
+            let snes_rows: Vec<_> = self
+                .library
+                .listed()
+                .into_iter()
+                .filter(|(_, row)| row.family == Some(Family::Snes) && !row.details.xband)
+                .map(|(_, row)| {
+                    (
+                        row.source.clone(),
+                        row.snes_xband_fingerprint,
+                        row.snes_xband_incompatible_board.clone(),
+                    )
+                })
+                .collect();
+            let matched = snes_fingerprints.map(|table| {
+                table.match_candidates(
+                    snes_rows
+                        .iter()
+                        .filter(|(_, _, incompatible)| incompatible.is_none())
+                        .filter_map(|(_, fp, _)| *fp),
+                )
+            });
+            return snes_rows
+                .into_iter()
+                .map(|(source, fp, incompatible_board)| {
+                    let compatible = incompatible_board.is_none()
+                        && fp.is_some_and(|fp| {
+                            matched.as_ref().is_some_and(|set| set.contains(&fp))
+                        });
+                    Row {
+                        source,
+                        compatible,
+                        incompatible_board,
+                    }
+                })
+                .collect();
+        }
         self.library
             .listed()
             .into_iter()
             .filter(|(_, row)| {
                 row.family == Some(Family::MegaDrive) && !row.pbc && !row.details.xband
             })
-            .map(|(_, row)| (row.source.clone(), row.xband_compatible))
+            .map(|(_, row)| Row {
+                source: row.source.clone(),
+                compatible: row.xband_compatible,
+                incompatible_board: None,
+            })
+            .collect()
     }
 
     pub(super) fn change_xband_game(&mut self) {
+        let settings_key = self.settings_window.game().map(str::to_owned);
         if let Some(game) = &self.game
             && let Some(mounted) = &game.xband
+            && settings_key.as_deref().is_none_or(|key| key == game.key)
         {
-            let (modem, key, inserted) =
-                (game.source.clone(), game.key.clone(), mounted.game.clone());
-            self.open_xband_picker(modem, &key, Some(inserted));
+            let (family, modem, key, snes_fingerprints, inserted) = (
+                game.family,
+                game.source.clone(),
+                game.key.clone(),
+                mounted.snes_fingerprints.clone(),
+                mounted.game.clone(),
+            );
+            self.open_xband_picker(family, modem, &key, snes_fingerprints, Some(inserted));
+            return;
+        }
+        if let Some(key) = settings_key
+            && let Some(modem) = self.known.get(&key).cloned()
+        {
+            self.request_open_source(&modem);
         }
     }
 
@@ -403,6 +539,10 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
     pub(super) fn start_xband_choice(&mut self, index: usize) {
         if let Some(prompt) = &self.xband_prompt
             && prompt.validation.is_none()
+            && prompt
+                .candidates
+                .get(index)
+                .is_some_and(|candidate| candidate.incompatible_board.is_none())
             && let Some(game) = prompt.sources.get(index)
             && prompt.mounted.as_ref() != Some(game)
         {
@@ -462,8 +602,14 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         }
     }
 
-    pub(super) fn remember_xband(&mut self, key: &str, modem: &Source, game: &Source) {
-        match remember(&mut self.config.settings, key, modem, game) {
+    pub(super) fn remember_xband(
+        &mut self,
+        key: &str,
+        family: Family,
+        modem: &Source,
+        game: &Source,
+    ) {
+        match remember(&mut self.config.settings, key, family, modem, game) {
             Ok(true) => self.defer_config_save(),
             Ok(false) => (),
             Err(error) => self.report(error),

@@ -2199,7 +2199,7 @@ impl Staged {
     pub fn rom_sha1(&self) -> String {
         let bytes = match &self.launch {
             Launch::Linked(linked) => &*linked.seats[0].payload,
-            Launch::Snes(snes) => &*snes.resolved.rom,
+            Launch::Snes(snes) => snes.canonical_rom_bytes(),
             Launch::Libretro(hosted) => hosted.rom_bytes.as_deref().unwrap_or(&[]),
             Launch::Nes(nes) => nes.canonical_payload(),
             _ => self.bytes.as_slice(),
@@ -2303,7 +2303,7 @@ impl Staged {
             }),
             Launch::Snes(snes) => Some(AchievementMedia::Cartridge {
                 console: AchievementConsole::Snes,
-                bytes: &snes.resolved.rom,
+                bytes: snes.canonical_rom_bytes(),
                 path_hint,
                 is_patched,
             }),
@@ -2361,6 +2361,13 @@ impl Staged {
     pub fn a2600_symbol_diagnostics(&self) -> Option<&[String]> {
         match &self.launch {
             Launch::A2600(a2600) => Some(&a2600.symbols.diagnostics),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn snes(&self) -> Option<&snes::SnesStart> {
+        match &self.launch {
+            Launch::Snes(snes) => Some(snes),
             _ => None,
         }
     }

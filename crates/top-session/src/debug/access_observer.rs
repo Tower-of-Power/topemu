@@ -329,6 +329,29 @@ impl top_core::snes::DebugObserver for SharedObserver<'_> {
         }
     }
 
+    fn audio_voice_mask(&self) -> u8 {
+        match &self.0 {
+            Target::Md(_) => u8::MAX,
+            Target::Snes(obs) => obs.audio_voice_mask(),
+        }
+    }
+
+    fn monitor_pcm(&mut self, sample: top_core::snes::SnesSample) {
+        if let Target::Snes(obs) = &mut self.0 {
+            obs.monitor_pcm(sample);
+        }
+    }
+
+    fn wants_spc_capture(&self) -> bool {
+        matches!(&self.0, Target::Snes(obs) if obs.wants_spc_capture())
+    }
+
+    fn spc_capture(&mut self, snapshot: top_core::snes::SpcSnapshot<'_>) {
+        if let Target::Snes(obs) = &mut self.0 {
+            obs.spc_capture(snapshot);
+        }
+    }
+
     fn pcm(&mut self, sample: top_core::snes::SnesSample) {
         if let Target::Snes(obs) = &mut self.0 {
             obs.pcm(sample);

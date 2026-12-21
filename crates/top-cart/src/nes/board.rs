@@ -8,7 +8,12 @@
 use top_state::{Pod, StateError};
 
 use super::{
-    discrete::DiscreteState, fme7::Fme7State, mmc1::Mmc1State, mmc3::Mmc3State, mmc24::Mmc24State,
+    discrete::DiscreteState,
+    fme7::{Fme7State, Sunsoft5bState},
+    mmc1::Mmc1State,
+    mmc3::Mmc3State,
+    mmc24::Mmc24State,
+    n163::N163State,
     vrc24::Vrc24State,
 };
 
@@ -106,6 +111,12 @@ pub trait NesBoardTrait {
         None
     }
 
+    /// Current board-scaled, signed Q15 expansion-audio stem, if the board
+    /// synthesizes expansion audio.
+    fn audio_sample(&self) -> Option<i16> {
+        None
+    }
+
     /// Inspect CPU data pins without changing board state.
     fn peek_cpu(&self, _addr: u16, _open_bus: u8) -> CpuReadResult {
         CpuReadResult::OpenBus
@@ -162,14 +173,14 @@ pub const fn ciram_index(addr14: u16, mirroring: Mirroring) -> usize {
 
 /// File chunk holding board-specific latch state.
 pub const NESC_CHUNK: [u8; 4] = *b"NESC";
-/// Cartridge layout including the Konami ASIC continuation.
-pub const NESC_VERSION: u16 = 6;
+/// Cartridge layout including the Namco 163 and Sunsoft `5B` PSG continuations.
+pub const NESC_VERSION: u16 = 8;
 
 /// Cartridge continuation, tagged independently of the console's bus state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub struct NesCartState {
-    /// 0 = NROM, 1 = discrete, 2 = mapper 4 or 206, 3 = mapper 1, 4 = mapper 69.
-    /// 5 = mapper 9 or 10, 6 = `VRC2` or `VRC4`.
+    /// 0 = NROM, 1 = discrete, 2 = mapper 4 or 206, 3 = mapper 1, 4 = mapper 69,
+    /// 5 = mapper 9 or 10, 6 = `VRC2` or `VRC4`, 7 = Namco 163.
     #[id(1)]
     pub kind: u8,
     #[id(2)]
@@ -184,6 +195,10 @@ pub struct NesCartState {
     pub mmc24: Mmc24State,
     #[id(7)]
     pub vrc24: Vrc24State,
+    #[id(8)]
+    pub n163: N163State,
+    #[id(9)]
+    pub sunsoft5b: Sunsoft5bState,
 }
 
 impl NesCartState {
@@ -198,6 +213,8 @@ impl NesCartState {
             fme7: Fme7State::cold(Mirroring::Vertical),
             mmc24: Mmc24State::cold(Mirroring::Horizontal),
             vrc24: Vrc24State::cold(Mirroring::Horizontal),
+            n163: N163State::cold(Mirroring::Vertical),
+            sunsoft5b: Sunsoft5bState::cold(),
         }
     }
 
@@ -215,6 +232,8 @@ impl NesCartState {
                     && self.fme7 == cold.fme7
                     && self.mmc24 == cold.mmc24
                     && self.vrc24 == cold.vrc24
+                    && self.n163 == cold.n163
+                    && self.sunsoft5b == cold.sunsoft5b
                     && Mirroring::from_u8(self.discrete.mirroring).is_some()
             }
             2 => {
@@ -223,13 +242,17 @@ impl NesCartState {
                     && self.fme7 == cold.fme7
                     && self.mmc24 == cold.mmc24
                     && self.vrc24 == cold.vrc24
+                    && self.n163 == cold.n163
+                    && self.sunsoft5b == cold.sunsoft5b
                     && self.mmc3.valid_shape()
             }
             3 if self.discrete == cold.discrete
                 && self.mmc3 == cold.mmc3
                 && self.fme7 == cold.fme7
                 && self.mmc24 == cold.mmc24
-                && self.vrc24 == cold.vrc24 =>
+                && self.vrc24 == cold.vrc24
+                && self.n163 == cold.n163
+                && self.sunsoft5b == cold.sunsoft5b =>
             {
                 return self.mmc1.validate();
             }
@@ -239,7 +262,9 @@ impl NesCartState {
                     && self.mmc1 == cold.mmc1
                     && self.mmc24 == cold.mmc24
                     && self.vrc24 == cold.vrc24
+                    && self.n163 == cold.n163
                     && self.fme7.is_valid()
+                    && self.sunsoft5b.has_sunsoft_5b_tag()
             }
             5 => {
                 self.discrete == cold.discrete
@@ -247,6 +272,8 @@ impl NesCartState {
                     && self.mmc1 == cold.mmc1
                     && self.fme7 == cold.fme7
                     && self.vrc24 == cold.vrc24
+                    && self.n163 == cold.n163
+                    && self.sunsoft5b == cold.sunsoft5b
                     && self.mmc24.is_structurally_valid()
             }
             6 => {
@@ -255,7 +282,19 @@ impl NesCartState {
                     && self.mmc1 == cold.mmc1
                     && self.fme7 == cold.fme7
                     && self.mmc24 == cold.mmc24
+                    && self.n163 == cold.n163
+                    && self.sunsoft5b == cold.sunsoft5b
                     && self.vrc24.valid_shape()
+            }
+            7 => {
+                self.discrete == cold.discrete
+                    && self.mmc3 == cold.mmc3
+                    && self.mmc1 == cold.mmc1
+                    && self.fme7 == cold.fme7
+                    && self.mmc24 == cold.mmc24
+                    && self.vrc24 == cold.vrc24
+                    && self.sunsoft5b == cold.sunsoft5b
+                    && self.n163.valid_shape()
             }
             _ => false,
         };

@@ -34,6 +34,10 @@ impl Default for Math {
 }
 
 impl Math {
+    pub(super) const fn busy_state(self) -> (bool, u8) {
+        (self.dividing, self.remaining)
+    }
+
     pub(super) const fn valid(self) -> bool {
         self.remaining <= if self.dividing { 16 } else { 8 }
     }

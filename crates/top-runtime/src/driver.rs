@@ -1063,7 +1063,8 @@ impl Driver<'_> {
         let port_change = matches!(&event.kind, HostEventKind::Option { key,.. }
             if top_session::PAD_KEYS.contains(&key.as_str())
                 || top_session::SMS_PORT_KEYS.contains(&key.as_str())
-                || top_session::A2600_PORT_KEYS.contains(&key.as_str()));
+                || top_session::A2600_PORT_KEYS.contains(&key.as_str())
+                || top_session::SNES_PORT_KEYS.contains(&key.as_str()));
         let reset = matches!(event.kind, HostEventKind::Reset(_))
             && event.at.is_none_or(|at| at == self.session.cut());
         let disc_index = match event.kind {
@@ -1384,7 +1385,11 @@ impl Driver<'_> {
             let capacity = [0, 1]
                 .into_iter()
                 .zip(devices)
-                .filter(|(_, device)| device.is_some_and(top_session::md_keyboard_device))
+                .filter(|(_, device)| {
+                    device.is_some_and(|d| {
+                        top_session::md_keyboard_device(d) || d == top_session::SNES_XBAND_KEYBOARD
+                    })
+                })
                 .map(|(port, _)| self.session.core().ports().keyboard_capacity(port))
                 .min()
                 .unwrap_or(0)

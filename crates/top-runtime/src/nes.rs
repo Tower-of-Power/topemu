@@ -357,6 +357,7 @@ pub const fn mapper_label(mapper: u16, submapper: u8) -> &'static str {
         (9, _) => "MMC2",
         (10, _) => "MMC4",
         (11, _) => "Color Dreams",
+        (19, _) => "Namco 163",
         (21 | 22 | 23 | 25, _) => "Konami VRC2/VRC4",
         (34, 1) => "NINA-001",
         (34, 2) => "BNROM",

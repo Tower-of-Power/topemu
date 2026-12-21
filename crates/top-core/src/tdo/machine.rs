@@ -2278,6 +2278,20 @@ impl System<Tdo> {
         self.machine.sys.bus.vram.bytes()
     }
 
+    /// Write to canonical physical DRAM or VRAM at the current cut.
+    ///
+    /// Returns false if the write does not fit in one RAM window. This uses
+    /// the memory write barrier and leaves guest bus state and the ROM overlay alone.
+    #[must_use]
+    pub fn tdo_write_host_ram(&mut self, address: u32, bytes: &[u8]) -> bool {
+        let bus = &mut self.machine.sys.bus;
+        match address {
+            0..=0x001F_FFFF => bus.dram.write(address as usize, bytes),
+            0x0020_0000..=0x002F_FFFF => bus.vram.write((address - 0x0020_0000) as usize, bytes),
+            _ => false,
+        }
+    }
+
     /// Passive read-only view of 32 KiB NVRAM.
     #[must_use]
     pub fn tdo_nvram(&self) -> &[u8] {
