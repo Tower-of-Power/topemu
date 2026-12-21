@@ -966,3 +966,5 @@ pub use state::{CHUNK, KRAM_ID, KingState, SCHEMA, VERSION};
 extern crate std;
 #[cfg(test)]
 mod tests;
+
+pub mod bus;
