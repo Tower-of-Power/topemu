@@ -102,12 +102,13 @@
 //! U-1900).
 //!
 //! In §2 terms the board withholds grant for every proposal whose cycle is
-//! halted and passes the line levels to each `hold` call. A master loses the
-//! CPU every cycle that starts with `/HALT` low, whether or not it drives the
-//! bus in that cycle. How long before its first fetch it asserts the pin, and
-//! how long after its last it releases, belong to the master (S-A52-ANTIC,
-//! #569). MAME instead charges ANTIC's stolen cycles as one lump per line
-//! \[36]. It has no per-cycle ownership and is not followed.
+//! halted and passes the line levels to each `hold` call \[19] (project
+//! contract). The CPU loses every cycle that starts with `/HALT` low, whether
+//! or not the master drives the bus in that cycle. How long before its first
+//! fetch the master asserts the pin, and how long after its last it releases,
+//! belong to that master (S-A52-ANTIC, #569). MAME instead charges ANTIC's
+//! stolen cycles as one lump per line \[36]. It has no per-cycle ownership and
+//! is not followed.
 //!
 //! **2. Writes are deferred.** `/HALT` stops a write as it stops a read.
 //! The address and byte appear once, in the first cycle that runs: never
@@ -140,8 +141,8 @@
 //!   instruction, and an edge before its penultimate cycle is taken when it
 //!   retires (§9 points 2 and 3). A pulse that also ends inside the hold is
 //!   still latched (U-1901). Altirra latches on assertion and counts its two
-//!   cycle recognition delay only in unhalted cycles \[34]
-//!   (single-source (Altirra)).
+//!   cycle recognition delay in cycles not taken by `/HALT`, including RDY
+//!   waits \[34] (single-source (Altirra)).
 //! - **IRQ** is a level. Only the samples of running cycles count. A request
 //!   raised in a hold and still low is sampled in the first running cycle. One
 //!   raised and released inside the hold is never seen. Altirra likewise
@@ -166,14 +167,16 @@
 //! on cycle 8) and Altirra reproduces it with its NMI blocking option
 //! \[33]\[34] (single-source (Altirra)). **Divergence:** Altirra 4.40 ships
 //! that option off and then lets an edge as late as the vector read take the
-//! entry, and the shared rule of §9 would keep a cycle 5 edge pending. The
-//! documented hardware behaviour wins, so oracle captures turn the option on.
+//! entry, and the shared rule of §9 would keep a cycle 5 edge pending
+//! \[34] (single-source (Altirra)). The documented hardware behaviour wins, so
+//! oracle captures turn the option on.
 //! Whether the loss depends on the source's pulse width, and applies to
 //! MARIA, is U-1902.
 //!
 //! **6. Pins.** 16 address bits, IRQ, NMI, RDY, SYNC and `/HALT`. The 5200
 //! ties SO (pin 38) to ground and leaves SYNC unconnected \[32] (official),
-//! so the profile has no SO input and §9 sets no V from it.
+//! so the profile has no SO input and §9 sets no V from it. The 7800's wiring
+//! of these pins belongs to #569.
 //!
 //! **7. Decimal and unstable operations.** Decimal mode is enabled and
 //! follows §7 exactly, including flags and invalid digits \[33]\[34]
@@ -186,8 +189,9 @@
 //!
 //! **8. Mandatory witnesses.** These follow from points 1–7 and are not
 //! hardware captures. M counts board CPU cycles from the first opcode fetch
-//! shown. H is a halted cycle with no CPU transfer. Writes are
-//! `W address=byte`. S=$FF and P=$20 unless stated.
+//! shown. H is a halted cycle with no CPU transfer. R is any read, including
+//! fetches and dummies; F and F! are as in §4. Writes are `W address=byte`.
+//! S=$FF and P=$20 unless stated.
 //!
 //! ```text
 //! Store: STA $1234 at $0200, A=$5A, /HALT on M4–M5
