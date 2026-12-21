@@ -191,13 +191,13 @@
 //!    INDEX 01. If only membership is known, report unresolved session
 //!    geometry. A large PREGAP or a fixed 11,400-frame insertion cannot
 //!    establish the boundary. The reference uses the latter heuristic
-//!    (single-source, [J5]). TopEmu requires explicit geometry for exact
+//!    (single-source, [J5]). `TopEmu` requires explicit geometry for exact
 //!    media identity, including for CHSE-tagged CHDs with no gap addresses.
 //!    Keep legacy unmarked media readable through the existing single-session
 //!    paths. For an explicitly requested Jaguar game whose CHD is suspected
 //!    flattened, surface the missing-layout diagnostic when restoration fails.
 //!
-//! 4. **Flattened CHD restoration (project policy, [J3]).** TopEmu ships
+//! 4. **Flattened CHD restoration (project policy, [J3]).** `TopEmu` ships
 //!    a versioned, reviewed metadata-only layout catalogue in its own schema.
 //!    A row identifies the pressing and contains track order, raw byte counts
 //!    and ordered track SHA-1 values (pinned Redump DAT revision), membership
@@ -244,11 +244,24 @@
 //!    contract. Use an append-only identity version for the new semantics.
 //!    Container, catalogue and hash-match provenance is diagnostic.
 //!
+//!    `disc-canon-v2` uses the v1 prefix and track/index records with schema
+//!    number 2. Before the sector count append the u32 session count and,
+//!    for each session, u8 first and last track followed by u32 start and
+//!    lead-out. Then for each track append u32 stored start, program end,
+//!    raw program end and track end, followed by u8 raw availability for
+//!    virtual and stored pregaps (1 exact, 2 synthesized, 3 unavailable).
+//!    All addresses are absolute and integers little-endian. Frame hashing
+//!    uses the existing kind, main-channel and packed-subcode encoding.
+//!    Frames outside tracks have audio kind and zero main and subcode bytes.
+//!    The importer bypasses the legacy identity cache for restored layouts.
+//!    `SessionCatalogue` v1 is loaded as bounded JSON through `ImportOptions`.
+//!    #723 supplies the reviewed catalogue records.
+//!
 //!    Restoring geometry and qualifying an unmodified BIOS boot are separate
 //!    acceptance checks. The audit reports separate 150-sector pregap dumps
 //!    for Baldies, Highlander, Hover Strike, Iron Soldier 2 and Primal Rage.
 //!    Their exact placement is unconfirmed. Both World Tour Racing pressings
-//!    have separate lead-in notes. BrainDead 13 has an unverified first-track
+//!    have separate lead-in notes. `BrainDead 13` has an unverified first-track
 //!    pregap. The 24 CHDs omit stored first-track pregaps for both sessions.
 //!    Absence of extra notes for the Battle Morph (USA) and Myst (USA)
 //!    pressings selected for the demo
@@ -278,7 +291,7 @@
 //!
 //! ### Session-media references
 //!
-//! - [J1] TopEmu baseline `4690edb6`, `disc/cue.rs:779–789,831–835`,
+//! - [J1] `TopEmu` baseline `4690edb6`, `disc/cue.rs:779–789,831–835`,
 //!   `disc/chd.rs:405–439,463–504,788–802`, `disc/model.rs:299–307`
 //!   (all under `crates/top-content/src/`), and
 //!   `crates/top-core/src/mcd/cdd.rs:418–438`.
@@ -312,8 +325,16 @@
 //! 1. **H1-H3** — 2352-byte audio sectors (588 pairs, 75/s), Mode 1 sync/header/2048/EDC/ECC, and P-W/Q packing: ECMA-130 recording format and the drive contract in `crates/top-core/src/mcd/cdd.rs`; `official` for formats, gate publication timing U-0213 `unknown`.
 //! 2. **CRC** — ECMA-130 CRC-16 (polynomial `0x1021`, initial zero, MSB first, transmitted complemented high byte first), as stated in the subcode note.
 
+use std::sync::Arc;
+
+use top_core::{CdIndex, CdLayout, CdRawStatus, CdSession, CdToc, CdTrack, CdTrackExtent};
+
+use super::{DiscError, ErrorKind, SessionDiagnostic};
+
 /// `disc-canon-v1`.
 pub const CANON_SCHEMA: &str = "disc-canon-v1";
+/// Canonical identity for hash-bound session layouts.
+pub const SESSION_SCHEMA: &str = "disc-canon-v2";
 /// `pq-position-v1`.
 pub const SUBCODE_POLICY: &str = "pq-position-v1";
 /// `pcm-triangle-v1`. Integer FIR, with a 44100 Hz bypass.
@@ -488,6 +509,10 @@ pub struct DiscManifest {
     pub lead_out: u32,
     /// Tracks in number order.
     pub tracks: Vec<ManifestTrack>,
+    /// Absolute session, track, and index extents used by the core.
+    pub layout: Arc<CdLayout>,
+    /// Geometry evidence when a flattened CHD could not be restored.
+    pub session_diagnostic: SessionDiagnostic,
     /// Import record outside the canonical hash.
     pub provenance: Provenance,
 }
@@ -502,6 +527,8 @@ pub(crate) struct BuiltTrack {
     pub index_one: u32,
     pub indices: Vec<IndexPoint>,
     pub pregap: u32,
+    pub declared_pregap: Option<u32>,
+    pub virtual_status: CdRawStatus,
     pub stored_gap: u32,
     pub program: u32,
     pub postgap: u32,
@@ -513,6 +540,18 @@ pub(crate) struct BuiltTrack {
 impl BuiltTrack {
     pub(crate) fn sectors(&self) -> u32 {
         self.pregap + self.stored_gap + self.program + self.postgap
+    }
+
+    pub(crate) fn binary_raw(&self, length: u64, width: u32) -> (bool, u32) {
+        if width != 2352 {
+            return (false, 0);
+        }
+        let complete = u32::try_from(length / 2352).unwrap_or(u32::MAX);
+        let program = self.stored_frame + self.stored_gap;
+        (
+            complete >= program,
+            complete.saturating_sub(program).min(self.program),
+        )
     }
 
     pub(crate) fn to_manifest(&self) -> ManifestTrack {
@@ -531,8 +570,83 @@ impl BuiltTrack {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct BuiltDisc {
     pub tracks: Vec<BuiltTrack>,
     pub lead_out: u32,
+    pub markers: Option<Vec<u8>>,
+    pub sessions: Vec<CdSession>,
+    pub session_diagnostic: SessionDiagnostic,
+    pub layout_notes: Vec<String>,
+}
+
+impl BuiltDisc {
+    pub(crate) fn track_at(&self, absolute: u32) -> Option<&BuiltTrack> {
+        let index = self.tracks.partition_point(|track| track.start <= absolute);
+        self.tracks
+            .get(index.checked_sub(1)?)
+            .filter(|track| absolute < track.start + track.sectors())
+    }
+
+    pub(crate) fn gap_at(&self, absolute: u32) -> bool {
+        !self.sessions.is_empty() && absolute < self.lead_out && self.track_at(absolute).is_none()
+    }
+
+    pub(crate) fn toc(&self, raw: impl Fn(&BuiltTrack) -> (bool, u32)) -> Result<CdToc, DiscError> {
+        let sessions = if self.sessions.is_empty() {
+            vec![CdSession {
+                first_track: 1,
+                last_track: self.tracks.last().map_or(0, |track| track.number),
+                start: 0,
+                lead_out: self.lead_out,
+            }]
+        } else {
+            self.sessions.clone()
+        };
+        let status = |raw| {
+            if raw {
+                CdRawStatus::Stored
+            } else {
+                CdRawStatus::Unavailable
+            }
+        };
+        let tracks = self
+            .tracks
+            .iter()
+            .map(|track| {
+                let (pregap_raw, raw_frames) = raw(track);
+                CdTrackExtent {
+                    start: track.start,
+                    stored_start: track.start + track.pregap,
+                    index_one: track.index_one,
+                    program_end: track.index_one + track.program,
+                    raw_program_end: track.index_one + raw_frames,
+                    end: track.start + track.sectors(),
+                    indices: track
+                        .indices
+                        .iter()
+                        .map(|point| CdIndex {
+                            number: point.number,
+                            absolute: point.absolute,
+                        })
+                        .collect(),
+                    stored_pregap: status(track.stored_gap != 0 && pregap_raw),
+                    virtual_pregap: track.virtual_status,
+                }
+            })
+            .collect();
+        let layout = CdLayout::new(sessions.into_boxed_slice(), tracks)
+            .map_err(|reason| DiscError::new(ErrorKind::InvalidTimeline, reason))?;
+        let tracks = self
+            .tracks
+            .iter()
+            .map(|track| CdTrack {
+                start: track.start,
+                index_one: track.index_one,
+                data: track.data,
+            })
+            .collect();
+        CdToc::with_layout(tracks, Arc::new(layout))
+            .map_err(|reason| DiscError::new(ErrorKind::InvalidTimeline, reason))
+    }
 }

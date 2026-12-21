@@ -128,6 +128,7 @@ pub(super) const PROBE: usize = 8192;
 pub struct ImportOptions<'a> {
     cancelled: &'a (dyn Fn() -> bool + Sync),
     progress: Option<&'a (dyn Fn(u32, u32) + Sync)>,
+    session_catalogue: Option<&'a super::SessionCatalogue>,
 }
 
 impl ImportOptions<'static> {
@@ -137,6 +138,7 @@ impl ImportOptions<'static> {
         Self {
             cancelled: &never_cancelled,
             progress: None,
+            session_catalogue: None,
         }
     }
 }
@@ -154,6 +156,7 @@ impl<'a> ImportOptions<'a> {
         Self {
             cancelled,
             progress: None,
+            session_catalogue: None,
         }
     }
 
@@ -162,6 +165,27 @@ impl<'a> ImportOptions<'a> {
     pub fn with_progress(mut self, progress: &'a (dyn Fn(u32, u32) + Sync)) -> Self {
         self.progress = Some(progress);
         self
+    }
+
+    /// Use a validated local layout catalogue in place of the shipped catalogue.
+    #[must_use]
+    pub fn with_session_catalogue<'b>(
+        self,
+        catalogue: &'b super::SessionCatalogue,
+    ) -> ImportOptions<'b>
+    where
+        'a: 'b,
+    {
+        ImportOptions {
+            cancelled: self.cancelled,
+            progress: self.progress,
+            session_catalogue: Some(catalogue),
+        }
+    }
+
+    fn session_catalogue(&self) -> &super::SessionCatalogue {
+        self.session_catalogue
+            .unwrap_or_else(|| super::SessionCatalogue::shipped())
     }
 
     fn report(&self, completed: u32, total: u32) {
@@ -209,7 +233,7 @@ impl ResidentDisc {
         (self.toc, self.manifest)
     }
 
-    /// `disc-canon-v1` SHA-256. Not the `CdToc` media digest.
+    /// Versioned canonical SHA-256 for the admitted disc.
     #[must_use]
     pub const fn fingerprint(&self) -> [u8; 32] {
         self.fingerprint
@@ -351,6 +375,7 @@ pub fn import_cooked_iso(bytes: &[u8]) -> Result<ResidentDisc, DiscError> {
                 .ok_or_else(|| DiscError::new(ErrorKind::InvalidTimeline, "missing ISO track"))?
                 .tracks,
         }],
+        None,
     )?;
     check_budget(
         built.lead_out,
@@ -370,8 +395,9 @@ pub fn import_cooked_iso(bytes: &[u8]) -> Result<ResidentDisc, DiscError> {
             coding::cook_mode1(&payloads[(absolute - first) as usize], absolute)?
         };
     }
-    coding::write_subcode(&mut sectors, &built.tracks)?;
-    let fingerprint = coding::fingerprint(&built.tracks, &sectors, built.lead_out)?;
+    coding::write_subcode(&mut sectors, &built)?;
+    let toc = built.toc(|_| (false, 0))?;
+    let fingerprint = coding::fingerprint(&built, &toc, &sectors)?;
     let widths = vec![2048];
     let evidence_digest = super::stream::cue_evidence_digest(&built, &widths);
     let evidence = std::sync::Arc::new(ResidentEvidence {
@@ -383,9 +409,8 @@ pub fn import_cooked_iso(bytes: &[u8]) -> Result<ResidentDisc, DiscError> {
             raw_sha1: None,
         },
     });
-    let toc = coding::toc_from(&built.tracks, sectors, built.lead_out, fingerprint)?
-        .with_evidence(evidence);
-    let mut manifest = manifest(&built, &[], Vec::new(), &Anomalies::default());
+    let toc = coding::toc_from(toc, sectors, fingerprint)?.with_evidence(evidence);
+    let mut manifest = manifest(&built, &toc, &[], Vec::new(), &Anomalies::default());
     manifest.provenance.source_status = "Owned cooked ISO";
     manifest.provenance.files.push(FileRecord {
         cue_path: "memory.iso".into(),
@@ -472,7 +497,7 @@ fn import_sheet(
     }
     let mut sectors = Vec::new();
     decode_pending(options, &sheet, &mut prepared, cap, &mut sectors)?;
-    let built = assemble(path, &prepared)?;
+    let built = assemble(path, &mut prepared, sheet.sessions, options)?;
     publish(
         options,
         path,
@@ -1052,9 +1077,71 @@ fn plan_member(file: &Prepared) -> PlannedFile {
     }
 }
 
-fn assemble(cue: &Path, prepared: &[Prepared]) -> Result<BuiltDisc, DiscError> {
+fn assemble(
+    cue: &Path,
+    prepared: &mut [Prepared],
+    markers: Option<Vec<u8>>,
+    options: &ImportOptions<'_>,
+) -> Result<BuiltDisc, DiscError> {
     let files = prepared.iter().map(plan_member).collect::<Vec<_>>();
-    timeline::assemble(cue, &files)
+    let mut built = timeline::assemble(cue, &files, markers)?;
+    if built.markers.is_some() {
+        options
+            .session_catalogue()
+            .restore(cue, &mut built, true, |built| {
+                hash_cue_tracks(built, prepared, options)
+            })?;
+    }
+    Ok(built)
+}
+
+fn hash_cue_tracks(
+    built: &BuiltDisc,
+    prepared: &mut [Prepared],
+    options: &ImportOptions<'_>,
+) -> Result<Vec<[u8; 20]>, DiscError> {
+    use sha1::{Digest, Sha1};
+
+    const HASH_FRAMES: u32 = 6;
+    if built
+        .tracks
+        .iter()
+        .any(|track| cue_raw(track, &prepared[track.file_index]).1 != track.program)
+    {
+        return Ok(Vec::new());
+    }
+    let mut hashes = Vec::with_capacity(built.tracks.len());
+    let mut bytes = [0; 2352 * HASH_FRAMES as usize];
+    for track in &built.tracks {
+        let file = &mut prepared[track.file_index];
+        file.file
+            .seek(std::io::SeekFrom::Start(
+                u64::from(track.stored_frame) * 2352,
+            ))
+            .map_err(|error| io_at(&file.resolved, &error))?;
+        let mut hash = Sha1::new();
+        let mut frames = track.stored_gap + track.program;
+        while frames != 0 {
+            ensure_running(options)?;
+            let count = frames.min(HASH_FRAMES);
+            let block = &mut bytes[..count as usize * 2352];
+            file.file
+                .read_exact(block)
+                .map_err(|error| io_at(&file.resolved, &error))?;
+            hash.update(block);
+            frames -= count;
+        }
+        hashes.push(hash.finalize().into());
+    }
+    Ok(hashes)
+}
+
+fn cue_raw(track: &BuiltTrack, file: &Prepared) -> (bool, u32) {
+    if file.declared == FileKind::Binary {
+        track.binary_raw(file.len, file.width)
+    } else {
+        (false, 0)
+    }
 }
 
 fn publish(
@@ -1075,8 +1162,9 @@ fn publish(
     place_decoded(options, cue, built, prepared, &mut sectors)?;
     let mut anomalies = Anomalies::default();
     fill(options, cue, built, prepared, &mut sectors, &mut anomalies)?;
-    coding::write_subcode(&mut sectors, &built.tracks)?;
-    let fingerprint = coding::fingerprint(&built.tracks, &sectors, built.lead_out)?;
+    coding::write_subcode(&mut sectors, built)?;
+    let toc = built.toc(|track| cue_raw(track, &prepared[track.file_index]))?;
+    let fingerprint = coding::fingerprint(built, &toc, &sectors)?;
     let widths: Vec<u32> = prepared
         .iter()
         .map(|file| {
@@ -1105,9 +1193,8 @@ fn publish(
         evidence_digest,
         data_track,
     });
-    let toc = coding::toc_from(&built.tracks, sectors, built.lead_out, fingerprint)?
-        .with_evidence(evidence);
-    let manifest = manifest(built, prepared, texts, &anomalies);
+    let toc = coding::toc_from(toc, sectors, fingerprint)?.with_evidence(evidence);
+    let manifest = manifest(built, &toc, prepared, texts, &anomalies);
     Ok(ResidentDisc {
         toc,
         fingerprint,
@@ -1627,6 +1714,7 @@ fn descriptor_identity(file: &Prepared) -> Result<(u64, u64, u64), DiscError> {
 
 fn manifest(
     built: &BuiltDisc,
+    toc: &CdToc,
     prepared: &[Prepared],
     texts: Vec<TextRecord>,
     anomalies: &Anomalies,
@@ -1634,8 +1722,14 @@ fn manifest(
     DiscManifest {
         lead_out: built.lead_out,
         tracks: built.tracks.iter().map(BuiltTrack::to_manifest).collect(),
+        layout: toc.layout().expect("imported disc layout").clone(),
+        session_diagnostic: built.session_diagnostic,
         provenance: Provenance {
-            schema: CANON_SCHEMA,
+            schema: if built.sessions.is_empty() {
+                CANON_SCHEMA
+            } else {
+                super::model::SESSION_SCHEMA
+            },
             subcode_policy: SUBCODE_POLICY,
             pcm_policy: PCM_POLICY,
             trim_policy: TRIM_POLICY,
@@ -1655,6 +1749,7 @@ fn manifest(
                         file.token
                     )
                 })
+                .chain(built.layout_notes.iter().cloned())
                 .collect(),
             texts,
             anomalies: anomalies.kept.clone(),

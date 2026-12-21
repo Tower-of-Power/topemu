@@ -108,13 +108,24 @@ pub(crate) struct PlannedFile {
     pub tracks: Vec<CueTrack>,
 }
 
-pub(crate) fn assemble(cue: &Path, files: &[PlannedFile]) -> Result<BuiltDisc, DiscError> {
+pub(crate) fn assemble(
+    cue: &Path,
+    files: &[PlannedFile],
+    markers: Option<Vec<u8>>,
+) -> Result<BuiltDisc, DiscError> {
     let mut tracks = Vec::new();
     let mut cursor = 0u32;
     for (file_index, file) in files.iter().enumerate() {
         let extents = extents(cue, file)?;
         for extent in extents {
-            let pregap = virtual_pregap(cue, &extent)?;
+            let marked = markers.is_some();
+            if marked && extent.explicit_index_00 && extent.stored_gap == 0 {
+                return Err(invalid(
+                    cue,
+                    "session-aware CUE has an empty stored INDEX 00",
+                ));
+            }
+            let pregap = virtual_pregap(cue, &extent, marked)?;
             let postgap = extent.postgap;
             let start = cursor;
             let index_one = checked_add(start, pregap, "index 01")?;
@@ -131,6 +142,8 @@ pub(crate) fn assemble(cue: &Path, files: &[PlannedFile]) -> Result<BuiltDisc, D
                 index_one,
                 indices,
                 pregap,
+                declared_pregap: extent.pregap_directive,
+                virtual_status: top_core::CdRawStatus::Synthesized,
                 stored_gap: extent.stored_gap,
                 program: extent.program,
                 postgap,
@@ -160,6 +173,8 @@ pub(crate) fn assemble(cue: &Path, files: &[PlannedFile]) -> Result<BuiltDisc, D
     Ok(BuiltDisc {
         tracks,
         lead_out: cursor,
+        markers,
+        ..BuiltDisc::default()
     })
 }
 
@@ -340,8 +355,8 @@ fn track_start_frame(track: &CueTrack) -> u32 {
         .map_or(0, |(_, frame)| *frame)
 }
 
-fn virtual_pregap(cue: &Path, extent: &Extent) -> Result<u32, DiscError> {
-    if extent.number != 1 {
+fn virtual_pregap(cue: &Path, extent: &Extent, marked: bool) -> Result<u32, DiscError> {
+    if extent.number != 1 || marked {
         return Ok(extent.pregap_directive.unwrap_or(0));
     }
     if extent.index_one_frame != 0 || extent.stored_gap != 0 {
@@ -375,7 +390,7 @@ fn index_points(
             number: 0,
             absolute: checked_add(start, pregap, "INDEX 00")?,
         });
-    } else if extent.number == 1 || pregap > 0 {
+    } else if pregap > 0 {
         points.push(IndexPoint {
             number: 0,
             absolute: start,

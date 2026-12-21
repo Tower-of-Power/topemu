@@ -409,6 +409,7 @@ fn running_game_shows_toolbar_and_status() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn settings_window_opens_from_the_toolbar() {
     let mut gallery = gallery();
     let mut window = SettingsWindow::default();

@@ -30,7 +30,12 @@ pub fn synthetic(path: &Path, metadata: &[&str], units: u32) {
     let mut at = meta;
     for (i, text) in metadata.iter().enumerate() {
         let end = at + 16 + text.len() + 1;
-        bytes[at..at + 4].copy_from_slice(b"CHT2");
+        let tag = if text.starts_with("SESSION:") {
+            b"CHSE"
+        } else {
+            b"CHT2"
+        };
+        bytes[at..at + 4].copy_from_slice(tag);
         bytes[at + 4..at + 8].copy_from_slice(
             &(0x0100_0000u32 | (u32::try_from(text.len()).unwrap() + 1)).to_be_bytes(),
         );
