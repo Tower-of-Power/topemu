@@ -1486,6 +1486,26 @@ mod tests {
     }
 
     #[test]
+    fn atari_5200_cartridge_is_refused_before_installing_a_session() {
+        let mut core = Core {
+            initialized: true,
+            environment: Environment(Some(missing_firmware)),
+            ..Core::new()
+        };
+        let mut rom = vec![0xff; 4096];
+        rom[..2].copy_from_slice(&[0xa9, 0xa5]);
+        for extension in ["a52", "car"] {
+            let name = FileName {
+                base: None,
+                extension: Some(extension),
+            };
+            assert!(!core.load(name, &rom));
+            assert!(core.loaded.is_none());
+            assert_diagnostic("Atari 5200 cartridge playback is unavailable in this build.");
+        }
+    }
+
+    #[test]
     fn sg_board_notice_reaches_the_libretro_frontend() {
         let mut core = Core {
             initialized: true,

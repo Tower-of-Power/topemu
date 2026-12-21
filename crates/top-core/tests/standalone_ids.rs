@@ -1563,6 +1563,7 @@ fn gba_shared_tags_are_append_only() {
     assert_eq!(GBA_VIDEO_SOURCE as u8, 18);
     assert_eq!(GBA_AUDIO_SOURCE, SourceId::GbaSound);
     assert_eq!(GBA_AUDIO_SOURCE as u8, 19);
+}
 
 #[test]
 fn atari_5200_baseline_registration() {
