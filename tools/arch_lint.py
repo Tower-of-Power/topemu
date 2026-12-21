@@ -136,6 +136,8 @@ CHIP_CRATES = {
     "top-sm83", "top-gb-ppu", "top-gb-apu",
     # Atari Lynx chips (M-LYNX): foundation deps only.
     "top-mikey", "top-suzy",
+    # Atari Jaguar GPU / DSP RISC (M-JAG): foundation deps only.
+    "top-jrisc",
     # 3DO chips (M-3DO): foundation deps only.
     "top-madam", "top-clio", "top-dspp",
     # SNES / Super Famicom chips (M-SNES): foundation deps only.
@@ -656,13 +658,21 @@ def check_crates(root: Path, errors: list[str]) -> dict[str, set[str]]:
                 errors.append(f"{rel}: core-layer crate '{package}' has no src/lib.rs")
             else:
                 text = lib_rs.read_text(encoding="utf-8")
-                if "#![no_std]" not in text:
-                    errors.append(f"{lib_rs.relative_to(root)}: '{package}' must declare #![no_std]")
-                if "#![forbid(unsafe_code)]" not in text:
-                    errors.append(
-                        f"{lib_rs.relative_to(root)}: '{package}' must declare "
-                        "#![forbid(unsafe_code)]"
-                    )
+                # The JRISC spec lands before implementation as module docs alone.
+                # The first non-doc line (or dependency) enables the normal checks.
+                header_only = (
+                    package == "top-jrisc"
+                    and not (workspace or external)
+                    and all(line.startswith("//!") for line in text.splitlines())
+                )
+                if not header_only:
+                    if "#![no_std]" not in text:
+                        errors.append(f"{lib_rs.relative_to(root)}: '{package}' must declare #![no_std]")
+                    if "#![forbid(unsafe_code)]" not in text:
+                        errors.append(
+                            f"{lib_rs.relative_to(root)}: '{package}' must declare "
+                            "#![forbid(unsafe_code)]"
+                        )
         # Only the derive crate may use the proc-macro support crates
         # (ADR-0003 sections 12, 16, 17); they run at build time only.
         for dep in sorted(external & DERIVE_ALLOWED_EXTERNAL):
