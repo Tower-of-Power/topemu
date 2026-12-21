@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! Asynchronous SCSI signals between KING and the CD target. See KING note 7.
 
 /// Target phase, with the three asserted phase lines packed as MSG, C/D, I/O.
@@ -23,6 +24,7 @@ pub enum ScsiPhase {
 
 impl ScsiPhase {
     /// Asserted MSG, C/D and I/O in the layout used by KING R03.
+    #[must_use]
     pub const fn code(self) -> u8 {
         self as u8 & 7
     }

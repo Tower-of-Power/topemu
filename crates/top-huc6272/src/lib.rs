@@ -951,8 +951,14 @@ pub const BG_PROGRAM_SLOTS: usize = 16;
 /// Number of rasters in a Rainbow transfer block.
 pub const RAINBOW_BLOCK_LINES: usize = 16;
 
+pub mod bus;
+
 mod bg;
 mod king;
+mod rainbow;
+mod scsi_dma;
+mod scsi_pio;
+mod sound;
 mod state;
 
 pub use bg::{Affine, BgPixel, LayerView};
@@ -960,11 +966,13 @@ pub use king::{
     ACTIVE_START, CLOCK_HZ, CLOCKS_PER_LINE, FIRST_ACTIVE_RASTER, King, KingDebugView, KramAddress,
     KramBank, KramClient, KramOperation, KramPage, LAST_ACTIVE_RASTER, LINE_PIXELS,
 };
+pub use rainbow::RainbowPort;
+pub use scsi_dma::{DmaEffect, DmaEvent, DmaInitiator, DmaLane};
+pub use scsi_pio::SCSI_PUMP_CLOCKS;
+pub use sound::SoundChannel;
 pub use state::{CHUNK, KRAM_ID, KingState, SCHEMA, VERSION};
 
 #[cfg(test)]
 extern crate std;
 #[cfg(test)]
 mod tests;
-
-pub mod bus;
