@@ -2,7 +2,8 @@
 # U-2603 — Reserved decode, PC and PSR
 
 - System — `gba`
-- Contract and source keys — [S-GBA-CPU #464](../../crates/top-arm/src/armv4t.rs#game-boy-advance-s-gba-cpu-464)
+- Impact — low
+- Source keys and contract — [S-GBA-CPU #464](../../crates/top-arm/src/armv4t.rs#game-boy-advance-s-gba-cpu-464), [GBA references](../../crates/top-arm/src/armv4t.rs#gba-references)
 
 ## Question
 

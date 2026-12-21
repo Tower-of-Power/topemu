@@ -765,5 +765,5 @@
 //!   (test expectations for block load timing and region crossings).
 //!   Test source was inspected without a hardware run.
 //! - G8. ARM, [ARM7TDMI Data Sheet, DDI 0029E](https://blogs.igalia.com/aboya/files/2025/08/ARM7TDMI-Manual-1995.pdf),
-//!   §§3.8, 4.7–4.12, chapter 5, §§6.2–6.9, 7.6 and chapter 10
+//!   (Igalia blog mirror), §§3.8, 4.7–4.12, chapter 5, §§6.2–6.9, 7.6 and chapter 10
 //!   (first-hand check for architecture, nominal timing and bus signalling).
