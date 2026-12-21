@@ -249,6 +249,109 @@
 //! new profile identity inside the §2 interface, unchanged: writes are
 //! hold-eligible, and two profile choices cover points 5 and 7.
 //!
+//! #### Atari 7800 per-access clock (S-A78-SALLY, #569)
+//!
+//! MARIA supplies SALLY's clock. One MARIA dot is two oscillator master
+//! ticks. The board in `top-core/src/a7800/board.rs` owns the address decode.
+//! The 7800 uses the shared SALLY registers and bus signals above.
+//! \[37]\[38]\[41] (period document and independent models, high for
+//! steady-state rates).
+//!
+//! ```text
+//! CPU bus selection, 7800 mode              Cost              Master ticks
+//! MARIA, main RAM, BIOS, cartridge, other   fast (master/8)     8
+//! TIA / unlocked INPTCTRL, RIOT I/O or RAM   slow (master/12)  12
+//! ```
+//!
+//! **1. Select the rate for every access.** Decode the address including
+//! mirrors, for reads, writes and dummy transfers alike. An access may
+//! stretch any instruction cycle, including a fetch. Charge the four
+//! extra master ticks to that access. With MARIA disabled, every CPU
+//! cycle is slow as specified by the board. \[37]\[38]\[41] (high for
+//! the nominal rates and base selects, single-source MiSTer for some
+//! mirrors and the disabled case). js7800 accumulates the extra time at
+//! instruction completion and excludes the RIOT mirror ranges
+//! `$0380–$03FF` and `$0580–$05FF` \[42]. A7800 uses a fixed CPU clock
+//! and approximates TIA timing for light guns only, deferring by a whole
+//! CPU cycle on every second TIA read or write with a gun attached. Upstream MAME
+//! and ProSystem run the CPU at a fixed rate for these accesses.
+//! \[39]\[40]\[43] (high for the respective model behaviour).
+//!
+//! **2. Place the edges on the master grid.** In the profile, a grant at
+//! `g` starts φ1 at a MARIA dot boundary. φ2 rises at `g+4` (fast) or
+//! `g+6` (slow) master ticks and falls at `g+8` or `g+12`, respectively.
+//! Use the end of one cycle as the start of the next. The first and last
+//! slow accesses each get the full 12 ticks, including a run of one. The
+//! first fast access after a run costs 8 ticks. A slow access shifts the
+//! following CPU cycle by two dots relative to an all-fast sequence.
+//! Neither a speed change nor the 908-master-tick line wrap resets the
+//! divider phase. For fast, slow, slow, fast starting at master tick 0,
+//! grants are at 0, 8, 20, 32, φ2 rises at 4, 14, 26, 36, and completions
+//! are at 8, 20, 32, 40. This is the project's phase convention (low
+//! confidence for silicon, U-1800). MiSTer uses the current select for
+//! φ2 high and carries it into the following φ2 low. In falling-edge
+//! coordinates its first slow cycle and its first returning fast cycle
+//! are each 10 ticks, with 12 ticks inside the slow run. Both account
+//! for four extra ticks per slow access over the full sequence.
+//! \[37]\[38]\[41]\[42] (period and model evidence for the total).
+//!
+//! **3. Sample INPT at the end of φ2 high.** For the 7800 board, schedule
+//! TIA INPT0–5 read capture at `e = g+11`, the last master tick before
+//! the slow cycle completes and the second master tick of its final
+//! MARIA dot. Advance the TIA input logic, raster and timestamped
+//! inputs through `e` before reading. The returned byte uses that
+//! sample even if the input changes at `g+12`. The light gun uses the
+//! emitted raster at the sample's MARIA dot per `a7800/io.rs`. For
+//! example, an INPT read granted on dot 100 captures on dot 105, and
+//! retires at the start of dot 106. Use this tick for read capture under
+//! §2 (Core bus interface contract, Grant, effect and completion).
+//! MOS read setup is relative to φ2 falling \[1] (official for NMOS,
+//! inferred for SALLY). The integer tick is a project convention (low
+//! confidence for the analog aperture, U-1801). A7800 queries the beam
+//! inside its TIA read handler with the coarse timing in point 1.
+//! js7800 updates the gun bit around instruction execution, which
+//! leaves the subcycle position undefined in that model. \[39]\[42]
+//! (high for the model difference).
+//!
+//! **4. Finish the granted access before DMA takes the bus.** MARIA
+//! §6 supplies the dot-28 request and the board's INPTCTRL gate applies.
+//! If a CPU access is already in flight, finish its strobe and cycle,
+//! even for a slow write, before the logical DMA pass uses the bus.
+//! With a request on a cycle boundary, arbitrate before the next grant.
+//! A fast overlap can defer the pass by up to 3 MARIA dots, or up to 5
+//! for a slow overlap in the profile. A pending write proposal does not
+//! defer the pass. There is no write-specific wait of one to three CPU
+//! cycles in the profile. The updated guide gives 3/5 MARIA dots for phase
+//! alignment \[37]. The published scope trace shows SALLY still driving past
+//! assertion and through the following φ2 rising edge. It does not
+//! identify a run of writes \[44] (measured for that trace). MiSTer
+//! models a fitted two-stage handoff for both directions and both
+//! access types. js7800 waits for an entire instruction. A7800 does
+//! an atomic pass at its scheduled callback. Use the shared SALLY
+//! boundary for the profile (project contract, high, U-1802 for silicon).
+//! \[19]\[39]\[41]\[42]
+//!
+//! **5. Resume on the continuing clock grid.** MARIA §8 sets the
+//! charged wait deadline from dot 28, even if an access delays bus
+//! ownership. CPU cycles withheld for display DMA have no CPU
+//! address to decode. Advance their nominal fast cadence from the
+//! handoff boundary in the profile. The first CPU cycle eligible at or
+//! after release selects its own rate, subject to WSYNC. MARIA's WSYNC
+//! uses RDY, on the same board net as TIA RDY. MARIA §9 owns its
+//! next-line release in this profile. MARIA delivers a DLI as NMI at
+//! the DMA release deadline, ahead of the first resumed cycle, even
+//! with WSYNC still holding the CPU. Apply the shared SALLY interrupt
+//! rules above for edges and for any board-routed IRQ level. A7800
+//! pulses NMI inside the dot-28 callback after setting the CPU wait,
+//! while the period guide places the pulse one MARIA dot after DMA
+//! shutdown. \[37]\[39]\[41]\[45] (official for the pin wiring,
+//! single-source A7800 for the charged wait, project conventions for
+//! timed delivery and resume, U-1803).
+//! For a slow write granted at dot 24, a request at dot 28 lets the write
+//! finish at dot 30 before the pass uses the bus. If the pass sets a
+//! deadline of dot 64, the held boundaries from dot 30 are four dots
+//! apart. The first grant after release is at dot 66 without WSYNC.
+//!
 //! ### 65SC02 variant (M-LYNX)
 //!
 //! Mikey integrates a CMOS 65C02-family CPU with a full 16-bit address bus,
@@ -1065,6 +1168,10 @@
 //! - U-1402 — Ricoh SHA/TAS variation and DMA overlap. Use §8.
 //! - U-1403 — held-read strobes and pending edges. Use §10.
 //! - U-1404 — pre-entry reset bus activity. Use the §9 boundary.
+//! - U-1800 — 7800 divider edges at speed transitions. Use the per-access profile.
+//! - U-1801 — 7800 INPT aperture. Capture on the final master tick of the slow cycle.
+//! - U-1802 — MARIA bus handoff through a SALLY write. Finish the active cycle.
+//! - U-1803 — 7800 divider phase during DMA and at release. Use the continuing clock grid.
 //! - U-1900 — SALLY `/HALT` sample point. Use the cycle boundary.
 //! - U-1901 — NMI pulse wholly inside halted cycles. Latch it.
 //! - U-1902 — NMI lost at the IRQ/BRK status push. Drop the edge.
@@ -1229,6 +1336,28 @@
 //! 36. [MAME](https://github.com/mamedev/mame/tree/83e7f7b5b91124bb5ce351468b944e8415277726),
 //!     `src/mame/atari/antic.cpp:1242–1245,1957–1963`,
 //!     `src/mame/atari/atari400.cpp:2060,2311`.
+//! 37. Atari, [*7800 Software Guide*](https://www.atarihq.com/danb/files/7800%20Software%20Guide.pdf),
+//!    PDF pp. 1–3, 21, and [community revision 1355](https://7800.8bitdev.org/index.php?title=7800_Software_Guide&oldid=1355),
+//!    Appendix 3 (CPU alignment and DLI).
+//! 38. Eagle, [*MARIA chip summary*](https://www.7800tools.com/maria_chip_summary_en.html),
+//!    verified blocks table, Control (sheets 18–19) and Clock (sheet 50).
+//! 39. [A7800 v5.2](https://github.com/7800-devtools/a7800/tree/4dbf85ea90fb79dbf76cb1e8184f2ac8cd205dd2),
+//!    `src/mame/drivers/a7800.cpp:240–260,275–334,335–399,407–425,459–485,503–509,1200–1208`,
+//!    `src/mame/video/maria.cpp:314–326,401–444,486–488`.
+//! 40. [MAME](https://github.com/mamedev/mame/tree/492ba87b59b1c76884736f05c209c36cf4d59270),
+//!    `src/mame/atari/a7800.cpp:1402–1418` (A7800's shared lineage).
+//! 41. [Atari7800 MiSTer FPGA core](https://github.com/MiSTer-devel/Atari7800_MiSTer/tree/7bd1fde6a0c17afcbff4c6a22536432bd16d7a29),
+//!    `rtl/Maria/control.sv:64–103`, `rtl/Maria/maria.sv:138–150,188–235`,
+//!    `rtl/6502/sally.sv:46–88,99–117,132–179`, `rtl/top.sv:299–301,1319–1325`.
+//! 42. [js7800](https://github.com/raz0red/js7800/tree/2c1b91468a63dc56b6a2350c5dd3e585ed10dffe),
+//!    `src/js/prosystem/Memory.js:134–147,285–316,351–363`,
+//!    `src/js/prosystem/ProSystem.js:158–171,215–238,314–350,369–385`.
+//! 43. [ProSystem libretro](https://github.com/libretro/prosystem-libretro/tree/8a88014287c7a01cd568067e5a557d0a2b2a051f),
+//!    `core/ProSystem.c:79–119`.
+//! 44. TailChao, [SALLY/MARIA bus handoff scope capture](https://forums.atariage.com/topic/285921-bupsystem/#findComment-4201687),
+//!    2019-01-20, and the [7800 development wiki's bankset timing note](https://7800.8bitdev.org/index.php/Bankset_Bankswitching).
+//! 45. Atari, [7800 NTSC board schematic](https://atariage.com/7800/archives/schematics_ntsc/Schematic_7800_NTSC_High.html),
+//!    SALLY and MARIA pin nets.
 
 mod alu;
 mod bus;

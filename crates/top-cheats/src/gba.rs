@@ -372,7 +372,7 @@
 //! * U-2609 `CodeBreaker` list write length unit and signed comparisons.
 //!
 //! # References
-//! NanoBoyAdvance, the GBA reference emulator, has no cheat engine, and
+//! `NanoBoyAdvance`, the GBA reference emulator, has no cheat engine, and
 //! neither Mesen2 nor ares has GBA cheats, so no reference emulator decides
 //! divergences here. Line numbers are for the pinned files.
 //!
