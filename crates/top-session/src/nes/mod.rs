@@ -287,6 +287,7 @@ impl NesSession {
         self.opening = self.cut();
         self.saves
             .finish_field(self.system.nes_battery_ram(), confirmed);
+        self.saves.finish_disk(self.system.nes_fds(), confirmed);
     }
 
     fn invalidate_prediction(&mut self) {

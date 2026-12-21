@@ -483,6 +483,7 @@ impl NesSession {
         self.opening = anchor.opening;
         self.observed_field = true;
         self.saves.reset_field(self.system.nes_battery_ram());
+        self.saves.reset_disk(self.system.nes_fds());
         debug.search = None;
         debug.last_run = None;
         debug.inspect.obs.history.retain(|at| at.edge < target.edge);

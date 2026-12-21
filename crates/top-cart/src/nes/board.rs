@@ -9,6 +9,7 @@ use top_state::{Pod, StateError};
 
 use super::{
     discrete::DiscreteState,
+    fds::FdsState,
     fme7::{Fme7State, Sunsoft5bState},
     mmc1::Mmc1State,
     mmc3::Mmc3State,
@@ -174,14 +175,14 @@ pub const fn ciram_index(addr14: u16, mirroring: Mirroring) -> usize {
 
 /// File chunk holding board-specific latch state.
 pub const NESC_CHUNK: [u8; 4] = *b"NESC";
-/// Cartridge layout including the Namco 163, Sunsoft `5B`, and Konami `VRC6` continuations.
-pub const NESC_VERSION: u16 = 9;
+/// Cartridge layout including the Famicom Disk System continuation.
+pub const NESC_VERSION: u16 = 10;
 
 /// Cartridge continuation, tagged independently of the console's bus state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub struct NesCartState {
     /// 0 = NROM, 1 = discrete, 2 = mapper 4 or 206, 3 = mapper 1, 4 = mapper 69,
-    /// 5 = mapper 9 or 10, 6 = `VRC2` or `VRC4`, 7 = Namco 163, 8 = `VRC6`.
+    /// 5 = mapper 9 or 10, 6 = `VRC2` or `VRC4`, 7 = Namco 163, 8 = `VRC6`, 9 = FDS.
     #[id(1)]
     pub kind: u8,
     #[id(2)]
@@ -202,6 +203,8 @@ pub struct NesCartState {
     pub sunsoft5b: Sunsoft5bState,
     #[id(10)]
     pub vrc6: Vrc6State,
+    #[id(11)]
+    pub fds: FdsState,
 }
 
 impl NesCartState {
@@ -219,6 +222,7 @@ impl NesCartState {
             n163: N163State::cold(Mirroring::Vertical),
             sunsoft5b: Sunsoft5bState::cold(),
             vrc6: Vrc6State::cold(Mirroring::Horizontal),
+            fds: FdsState::cold(),
         }
     }
 
@@ -228,99 +232,50 @@ impl NesCartState {
     /// Refuses unknown kinds, invalid latches and noncanonical inactive boards.
     pub fn validate_structural(&self) -> Result<(), StateError> {
         let cold = Self::cold_nrom();
+        let mut inactive = *self;
+        inactive.kind = 0;
         let valid = match self.kind {
-            0 => *self == cold,
+            0 => true,
             1 => {
-                self.mmc3 == cold.mmc3
-                    && self.mmc1 == cold.mmc1
-                    && self.fme7 == cold.fme7
-                    && self.mmc24 == cold.mmc24
-                    && self.vrc24 == cold.vrc24
-                    && self.n163 == cold.n163
-                    && self.sunsoft5b == cold.sunsoft5b
-                    && self.vrc6 == cold.vrc6
-                    && Mirroring::from_u8(self.discrete.mirroring).is_some()
+                inactive.discrete = cold.discrete;
+                Mirroring::from_u8(self.discrete.mirroring).is_some()
             }
             2 => {
-                self.discrete == cold.discrete
-                    && self.mmc1 == cold.mmc1
-                    && self.fme7 == cold.fme7
-                    && self.mmc24 == cold.mmc24
-                    && self.vrc24 == cold.vrc24
-                    && self.n163 == cold.n163
-                    && self.sunsoft5b == cold.sunsoft5b
-                    && self.vrc6 == cold.vrc6
-                    && self.mmc3.valid_shape()
+                inactive.mmc3 = cold.mmc3;
+                self.mmc3.valid_shape()
             }
-            3 if self.discrete == cold.discrete
-                && self.mmc3 == cold.mmc3
-                && self.fme7 == cold.fme7
-                && self.mmc24 == cold.mmc24
-                && self.vrc24 == cold.vrc24
-                && self.n163 == cold.n163
-                && self.sunsoft5b == cold.sunsoft5b
-                && self.vrc6 == cold.vrc6 =>
-            {
-                return self.mmc1.validate();
+            3 => {
+                inactive.mmc1 = cold.mmc1;
+                self.mmc1.validate().is_ok()
             }
             4 => {
-                self.discrete == cold.discrete
-                    && self.mmc3 == cold.mmc3
-                    && self.mmc1 == cold.mmc1
-                    && self.mmc24 == cold.mmc24
-                    && self.vrc24 == cold.vrc24
-                    && self.n163 == cold.n163
-                    && self.vrc6 == cold.vrc6
-                    && self.fme7.is_valid()
-                    && self.sunsoft5b.has_sunsoft_5b_tag()
+                inactive.fme7 = cold.fme7;
+                inactive.sunsoft5b = cold.sunsoft5b;
+                self.fme7.is_valid() && self.sunsoft5b.has_sunsoft_5b_tag()
             }
             5 => {
-                self.discrete == cold.discrete
-                    && self.mmc3 == cold.mmc3
-                    && self.mmc1 == cold.mmc1
-                    && self.fme7 == cold.fme7
-                    && self.vrc24 == cold.vrc24
-                    && self.n163 == cold.n163
-                    && self.sunsoft5b == cold.sunsoft5b
-                    && self.vrc6 == cold.vrc6
-                    && self.mmc24.is_structurally_valid()
+                inactive.mmc24 = cold.mmc24;
+                self.mmc24.is_structurally_valid()
             }
             6 => {
-                self.discrete == cold.discrete
-                    && self.mmc3 == cold.mmc3
-                    && self.mmc1 == cold.mmc1
-                    && self.fme7 == cold.fme7
-                    && self.mmc24 == cold.mmc24
-                    && self.n163 == cold.n163
-                    && self.sunsoft5b == cold.sunsoft5b
-                    && self.vrc6 == cold.vrc6
-                    && self.vrc24.valid_shape()
+                inactive.vrc24 = cold.vrc24;
+                self.vrc24.valid_shape()
             }
             7 => {
-                self.discrete == cold.discrete
-                    && self.mmc3 == cold.mmc3
-                    && self.mmc1 == cold.mmc1
-                    && self.fme7 == cold.fme7
-                    && self.mmc24 == cold.mmc24
-                    && self.vrc24 == cold.vrc24
-                    && self.sunsoft5b == cold.sunsoft5b
-                    && self.vrc6 == cold.vrc6
-                    && self.n163.valid_shape()
+                inactive.n163 = cold.n163;
+                self.n163.valid_shape()
             }
             8 => {
-                self.discrete == cold.discrete
-                    && self.mmc3 == cold.mmc3
-                    && self.mmc1 == cold.mmc1
-                    && self.fme7 == cold.fme7
-                    && self.mmc24 == cold.mmc24
-                    && self.vrc24 == cold.vrc24
-                    && self.n163 == cold.n163
-                    && self.sunsoft5b == cold.sunsoft5b
-                    && self.vrc6.valid_shape()
+                inactive.vrc6 = cold.vrc6;
+                self.vrc6.valid_shape()
+            }
+            9 => {
+                inactive.fds = cold.fds;
+                self.fds.valid_shape()
             }
             _ => false,
         };
-        if valid {
+        if valid && inactive == cold {
             Ok(())
         } else {
             Err(StateError::InvalidScalar)

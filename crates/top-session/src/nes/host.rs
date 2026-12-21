@@ -3,7 +3,7 @@ use alloc::vec::Vec;
 use top_core::{
     Rewind,
     av::{FrameSink, PcmBatch, PixelCode, Span},
-    nes::{NesHostEvent, NesHostEventError},
+    nes::{FdsDiskEvent, NesHostEvent, NesHostEventError},
 };
 use top_host_api::{EventError, HostEvent, HostEventKind, ResetKind, Time};
 
@@ -111,6 +111,11 @@ impl NesSession {
                 buttons: pad_bits(buttons),
             },
             HostEventKind::Reset(ResetKind::Soft) => NesHostEvent::Reset,
+            HostEventKind::DiscEjected(true) => NesHostEvent::Disk(FdsDiskEvent::Eject),
+            HostEventKind::DiscEjected(false) => NesHostEvent::Disk(FdsDiskEvent::InsertSelected),
+            HostEventKind::DiscIndex(side) => NesHostEvent::Disk(FdsDiskEvent::Select(
+                u8::try_from(side).map_err(|_| EventError::Unsupported)?,
+            )),
             _ => return Err(EventError::Unsupported),
         };
         self.push_port_event(event.at, kind)

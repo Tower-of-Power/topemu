@@ -870,6 +870,12 @@ impl NesMachine {
                         self.joy.shifts_done[port] = 0;
                     }
                 }
+                NesHostEvent::Disk(event) => {
+                    if let Some(board) = self.cart.fds_mut() {
+                        let applied = board.disk_event(event);
+                        debug_assert!(applied);
+                    }
+                }
             }
         }
     }
@@ -1566,7 +1572,18 @@ impl NesCpuBus<'_> {
                 let read = self.cart.read_cpu(addr, *self.open_bus, self.m2_cycle);
                 let strobe = self.cart.audio_strobe();
                 self.audio.forward(strobe, self.cart.audio_sample());
-                super::cheats::intercept_cpu_read(self.cheats, addr, read, *self.open_bus)
+                let rom_start = if self.cart.fds().is_some() {
+                    0xe000
+                } else {
+                    0x8000
+                };
+                super::cheats::intercept_cpu_read(
+                    rom_start,
+                    self.cheats,
+                    addr,
+                    read,
+                    *self.open_bus,
+                )
             }
         };
         *self.open_bus = value;

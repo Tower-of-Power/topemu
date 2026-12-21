@@ -39,16 +39,17 @@ use crate::System;
 /// Intercept a cartridge CPU read on the NES Game Genie bus pass-through.
 ///
 /// Active only on `/ROMSEL` (`$8000..=$FFFF`) when the cartridge drives the
-/// data bus. Open-bus reads and empty patch sets pass straight through.
+/// data bus. FDS adapter RAM and open-bus reads pass straight through.
 #[inline]
 pub(super) fn intercept_cpu_read(
+    rom_start: u16,
     cheats: &top_cheats::Patches,
     addr: u16,
     read: CpuReadResult,
     open_bus: u8,
 ) -> u8 {
     let visible = read.resolve(open_bus);
-    if cheats.rom_is_empty() || addr < 0x8000 || matches!(read, CpuReadResult::OpenBus) {
+    if cheats.rom_is_empty() || addr < rom_start || matches!(read, CpuReadResult::OpenBus) {
         return visible;
     }
     cheats.rom_byte(u32::from(addr), visible).unwrap_or(visible)
@@ -366,12 +367,12 @@ mod tests {
         assert_eq!(system.set_cheats(&patches), top_cheats::Support::FULL);
         // Open-bus / unmapped reads are never patched.
         assert_eq!(
-            intercept_cpu_read(&patches, 0x8100, CpuReadResult::OpenBus, 0x55),
+            intercept_cpu_read(0x8000, &patches, 0x8100, CpuReadResult::OpenBus, 0x55),
             0x55
         );
         // Non-ROMSEL addresses are never patched.
         assert_eq!(
-            intercept_cpu_read(&patches, 0x6000, CpuReadResult::Driven(0x11), 0x55),
+            intercept_cpu_read(0x8000, &patches, 0x6000, CpuReadResult::Driven(0x11), 0x55),
             0x11
         );
 

@@ -23,3 +23,5 @@
 4e455343 8 fd5fa49d47fcc49b
 # NES Konami VRC6 board and audio latches (#757).
 4e455343 9 e3ceb2b0a50d07f3
+# Famicom Disk System drive and audio continuation (#855).
+4e455343 10 3e42e8ff8dc86f2d
