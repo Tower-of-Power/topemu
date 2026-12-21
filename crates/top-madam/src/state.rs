@@ -105,8 +105,9 @@ impl MadamRevision {
     }
 }
 
-/// Scalar block for the `MADA` chunk (`v8`, adding PBUS DMA, SPORT, VDL DMA, audio DMA,
-/// resumable CEL1/CEL2/CEL3/CEL4 geometry/winding state, and the resumable MADAM matrix engine).
+/// Scalar block for the `MADA` chunk (`v9`, adding PBUS DMA, SPORT, VDL DMA, audio DMA,
+/// resumable CEL1/CEL2/CEL3/CEL4 geometry/winding state, the resumable MADAM matrix engine,
+/// and pending matrix CCB input-group words).
 /// Decode into a copy, then validate before replacing the running state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 #[expect(
@@ -140,6 +141,7 @@ pub struct MadamState {
     pub(crate) ppmpc: u32,
     #[id(13)]
     pub(crate) regctl: [u32; 4],
+    /// Regis shape registers, with X and Y packed into the high and low halfwords.
     #[id(14)]
     pub(crate) cel_geom: [u32; 8],
     #[id(15)]
@@ -150,6 +152,7 @@ pub struct MadamState {
     pub(crate) mmu_slots: [u32; 64],
     #[id(18)]
     pub(crate) dma_stack: [u32; 128],
+    /// Shared coefficients followed by the two physical banks in each register group.
     #[id(19)]
     pub(crate) matrix_stack: [u32; 40],
     #[id(20)]
@@ -272,6 +275,9 @@ pub struct MadamState {
     pub(crate) matrix_pending_out: [u32; 4],
     #[id(79)]
     pub(crate) matrix_pending_ext: [u32; 4],
+    /// Pending CCB conversion results for input-group slots 0, 2 and 3.
+    #[id(80)]
+    pub(crate) matrix_pending_ccb_in: [u32; 3],
 }
 
 impl MadamState {
@@ -360,6 +366,7 @@ impl MadamState {
             matrix_pending_ext_mask: 0,
             matrix_pending_out: [0; 4],
             matrix_pending_ext: [0; 4],
+            matrix_pending_ccb_in: [0; 3],
         }
     }
 

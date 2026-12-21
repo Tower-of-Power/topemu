@@ -192,3 +192,21 @@ curl --fail --location --retry 3 \
   | tar -xz -C "$TOP_CORPUS_DIR/singlestep/spc700" --strip-components=1
 (cd "$TOP_CORPUS_DIR/singlestep/spc700" && sha256sum --strict -c --quiet - < "$REPO/corpus/singlestep/spc700.sha256")
 ```
+
+## HuC6280 instruction vectors
+
+Place the MIT-licensed [SingleStepTests/huc6280 corpus at
+`4ce378e04e243437e6f74dfe76c3cb7c70e45bf1`](https://github.com/SingleStepTests/huc6280/tree/4ce378e04e243437e6f74dfe76c3cb7c70e45bf1)
+under `$TOP_CORPUS_DIR/singlestep/huc6280/` with its original
+`v1/NN.json.bin` layout. The `top-huc6280` `singlestep` integration test
+reads the files directly and skips if that corpus is absent. It compares
+ordered stalls, dummy strobes, physical reads and writes, and architectural
+state for complete cases. For block transfers with truncated traces, it
+checks the recorded prefix and the nominal count encoded by the operands.
+
+For the `top-huc6280` `goldens` integration test, place the assembled
+`mailbox.pce`, `cpu-oracle.pce` and `irq-oracle.pce` under
+`$TOP_CORPUS_DIR/testroms/pce/` following the [fixture build
+instructions](../testroms/pce/README.md). The CPU replays those images on
+a fixture bus and compares the committed traces. The test skips if the ROMs'
+directory is absent.

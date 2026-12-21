@@ -409,7 +409,7 @@
 //! (official for the architectural map and reset; single-source GBATEK for
 //! the retail FIQ connection; consensus for the GBA register and bus model).
 //! Begin the cycle trace at reset release with the N/S refill at 0/4 in
-//! the NanoBoyAdvance model. Mesen2 charges two initial I clocks first
+//! the `NanoBoyAdvance` model. Mesen2 charges two initial I clocks first
 //! \[G2\]. U-2606 tracks the offset between silicon reset release, board
 //! clock zero and the first BIOS fetch.
 //!
@@ -431,7 +431,7 @@
 //! PC as Rn or Rm. ARM stores of PC use A+12. Thumb literal loads and
 //! PC-relative address generation use (A+4) rounded down to a word boundary.
 //! BX selects T from target bit 0 and keeps bit 1 in an ARM target in the
-//! NanoBoyAdvance model. Instruction memory uses width-aligned fetches even
+//! `NanoBoyAdvance` model. Instruction memory uses width-aligned fetches even
 //! when the internal PC has low bits. Ordinary Thumb branches and POP with
 //! explicit PC clear bit 0; empty-list Thumb loads have a separate rule.
 //! The two Thumb BL halves retire independently and can have IRQ entry
@@ -499,7 +499,7 @@
 //! normalized partial carry, affected by signedness and the accumulator
 //! high word. For example, ARM MULS with Rm=1 and Rs=0x80000000 produces
 //! 0x80000000, N=1, Z=0, C=1, and four I clocks, with V preserved. Treat
-//! the public vectors above as NanoBoyAdvance-derived and add hardware
+//! the public vectors above as `NanoBoyAdvance`-derived and add hardware
 //! research or separately sourced expectations for carry coverage.
 //!
 //! **GBA-4. Misalignment and SWP.** \[G1]\[G2]\[G3]\[G7]\[G8] (consensus for
@@ -517,7 +517,7 @@
 //! impose further byte-lane rules under #465.
 //!
 //! SWP's data read and write are one atomic pair for the arbiter. The
-//! hardware signal is documented over the pair [G8 §6.7]; NanoBoyAdvance
+//! hardware signal is documented over the pair [G8 §6.7]; `NanoBoyAdvance`
 //! tags only the write to prevent DMA starting after the read, permitting
 //! DMA before the first beat \[G1]. Represent the first beat as a lock
 //! acquisition and the second as its release, including across a save or
@@ -540,7 +540,7 @@
 //! beats, so a listed base later supplies the new value. PUSH sets SP to the
 //! final base before its writes. An empty Thumb POP/LDMIA uses the raw
 //! loaded PC for the refill, has no load I cycle, and writes back after
-//! refill under NanoBoyAdvance. An ordinary explicit PC POP keeps its I
+//! refill under `NanoBoyAdvance`. An ordinary explicit PC POP keeps its I
 //! and clears bit 0. Mesen2 retains the load I clock and aligns the fetched
 //! PC for the empty cases. U-2604 tracks timing and raw PC visibility.
 //!
@@ -551,14 +551,14 @@
 //! from the address base. If LDM with S loads PC, use the active bank for
 //! the transfer and restore CPSR from SPSR before fetching the target,
 //! including its width. After privileged LDM of the user bank without PC,
-//! NanoBoyAdvance models two clocks in which reads of R8–R14 OR the user
+//! `NanoBoyAdvance` models two clocks in which reads of R8–R14 OR the user
 //! and current values and writes reach both banks. Mesen2 models a similar
-//! conflict with a bus-cycle countdown. Use NanoBoyAdvance elapsed timing
+//! conflict with a bus-cycle countdown. Use `NanoBoyAdvance` elapsed timing
 //! pending U-2601. Architectural USR/SYS and ordinary banked accesses
 //! follow the shared map.
 //!
 //! **GBA-6. Exceptions, PSR and reserved decode.** \[G1]\[G2]\[G3]\[G6]\[G8]
-//! (official for architectural exception semantics; NanoBoyAdvance defaults
+//! (official for architectural exception semantics; `NanoBoyAdvance` defaults
 //! for disputed encodings and sampling). Keep separate the peripheral
 //! source, the controller line and the CPU I-mask latch. In the pinned
 //! scheduler an IRQ source or IE/IF/IME write schedules register commit
@@ -590,12 +590,12 @@
 //! coprocessor the ARM coprocessor classes, and the defined ARM undefined
 //! space such as register-offset single-transfer class with bit 4 set,
 //! trap to UND. Thumb 0xDE00–0xDEFF branches as AL and 0xDF00–0xDFFF
-//! is SWI. In other reserved Thumb classes the NanoBoyAdvance fallback
+//! is SWI. In other reserved Thumb classes the `NanoBoyAdvance` fallback
 //! consumes the leading fetch and shifts the pipeline, without a trap,
 //! further cycles, or PC increment. Keep this explicit as a provisional
 //! reference behaviour: the ARM data sheet describes a Thumb UND trap
-//! and Mesen2 has a distinct invalid-op path. Likewise the ARMv5 doubleword
-//! encodings in the signed-store slots are I-only in NanoBoyAdvance
+//! and Mesen2 has a distinct invalid-op path. Likewise the `ARMv5` doubleword
+//! encodings in the signed-store slots are I-only in `NanoBoyAdvance`
 //! (two I for the byte-signed slot, one for the halfword-signed slot,
 //! with addressed base write-back between/post I); these touch no data
 //! memory. The coarse decoder also recognizes aliases for BX, multiply,
@@ -713,7 +713,7 @@
 //!    #482 owns the existing ARM7TDMI vectors, jsmolka ARM/Thumb and
 //!    hashed ARMWrestler/FuzzARM gates, plus the throughput bench.
 //!
-//! ## ARMv3 section boundary
+//! ## `ARMv3` section boundary
 //!
 //! ARM60 (3DO) and ST018 (SNES) use the sibling `armv3` variant. Their
 //! instruction decode, PSR/26-bit modes, exception, endian and bus
@@ -731,7 +731,7 @@
 //!
 //! ## GBA references
 //!
-//! - G1. NanoBoyAdvance `55b5cf0ae3d929582ac5bfd486558173502b8354`
+//! - G1. `NanoBoyAdvance` `55b5cf0ae3d929582ac5bfd486558173502b8354`
 //!   (tie-breaker), prefix `src/nba/src/`: `arm/arm7tdmi.hh:36–134,147–185,188–244`
 //!   (dispatch, bank, exception and refill), `arm/handlers/handler32.inl:23–66,180–455,471–694`,
 //!   `arm/handlers/handler16.inl:110–192,209–252,255–614`,
@@ -753,7 +753,7 @@
 //!   390–528). G1 and G2 draw on this same research for carry.
 //! - G5. mGBA `c63a312f61a6e48ba3d10b63aa6e9344f0f7801c`,
 //!   `src/arm/isa-thumb.c:235,293–375`, `src/arm/isa-arm.c:323–346,521–551`.
-//!   SkyEmu `c40cef7797143a37ae57dc771cd32899e02191f9`,
+//!   `SkyEmu` `c40cef7797143a37ae57dc771cd32899e02191f9`,
 //!   `src/arm7.h:1127–1158` agrees on short ARM timing and preserves C.
 //!   The GBA carry default follows G1/G2 and the common hardware research.
 //! - G6. ares `99a40a48677075c4b6b120ef69c656fe48fbed98`,

@@ -41,7 +41,8 @@
 //! Video dot clock           master / 4 or master / 3        5.369 or 7.159 MHz (selected in #660)
 //! ```
 //!
-//! 263 or 262 lines is selected by `HuC6261` control bit 0 (set = 262; #660). The manuals
+//! Without interlace, `HuC6261` control bit 0 selects 263 or 262 lines (set = 262);
+//! interlaced fields alternate between them ([`super::huc6261`], quirk 3). The manuals
 //! round the system clock to 42.95454 MHz and derive the CPU as half of it \[3]\[4]. The
 //! reference mixes audio at master / 12; that is a host-side choice, not a chip clock.
 //!
