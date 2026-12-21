@@ -21,7 +21,7 @@ use top_cart::{
 
 const USAGE: &str = "usage:
   compat-sweep run --output DIR [--fields N] [--stuck-fields N] [--black-fields N]
-                   [--silent-below N] [--script FILE] [--family auto|md|32x|sms|gg|sg|sc|a26|gb|gbc|lynx]
+                   [--silent-below N] [--script FILE] [--family auto|md|32x|sms|gg|sg|sc|a26|a78|gb|gbc|lynx]
                    [--sg-manifest FILE]
                    [--boot direct|bios] [--pal] [--japan]
                    [--32x-bios M68000 MASTER SLAVE] [--wall-time] [--timeout-seconds N]
@@ -33,7 +33,7 @@ const USAGE: &str = "usage:
 
 const EXTENSIONS: &[&str] = &[
     "bin", "md", "gen", "smd", "mdx", "sms", "gg", "32x", "sg", "sg1000", "sc", "sc3000", "a26",
-    "sf",
+    "a78", "sf",
 ];
 
 struct Options {
@@ -118,6 +118,7 @@ fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Options
                         Some("gg") => FamilyChoice::Explicit(Family::GameGear),
                         Some("sg") => FamilyChoice::Explicit(Family::Sg1000),
                         Some("a26") => FamilyChoice::Explicit(Family::Atari2600),
+                        Some("a78") => FamilyChoice::Explicit(Family::Atari7800),
                         Some("gb") => FamilyChoice::Explicit(Family::GameBoy),
                         Some("gbc") => FamilyChoice::Explicit(Family::GameBoyColor),
                         Some("snes") => FamilyChoice::Explicit(Family::Snes),
@@ -125,7 +126,7 @@ fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Options
                         Some("lynx") => FamilyChoice::Explicit(Family::Lynx),
                         Some("sc") => FamilyChoice::Explicit(Family::Sc3000),
                         _ => return Err(
-                            "expected family auto, md, 32x, sms, gg, sg, sc, a26, gb, gbc, snes, nes or lynx"
+                            "expected family auto, md, 32x, sms, gg, sg, sc, a26, a78, gb, gbc, snes, nes or lynx"
                                 .into(),
                         ),
                     };
@@ -468,6 +469,7 @@ enum Route {
     AmbiguousAtari,
     UnsupportedAtari,
     UnsupportedLynx,
+    UnsupportedA7800,
 }
 
 const fn name(family: Family) -> &'static str {
@@ -489,6 +491,7 @@ const fn name(family: Family) -> &'static str {
         Family::Nes => "nes",
         Family::Fds => "fds",
         Family::GameBoyAdvance => "gba",
+        Family::Atari7800 => "a78",
         Family::Lynx => "lynx",
     }
 }
@@ -525,6 +528,7 @@ fn route(path: &Path, image: &[u8], choice: FamilyChoice, pal: bool) -> (Route, 
                 Family::Sc3000 => Route::Sms(sc),
                 Family::Atari2600 => Route::UnsupportedAtari,
                 Family::Lynx => Route::UnsupportedLynx,
+                Family::Atari7800 => Route::UnsupportedA7800,
                 Family::NeoGeo
                 | Family::NeoGeoCd
                 | Family::NeoGeoPocket
@@ -692,10 +696,14 @@ fn identify_run(
                 )
             }
         }
-        Route::UnsupportedLynx => {
+        Route::UnsupportedLynx | Route::UnsupportedA7800 => {
             sha256 = format!("{:x}", Sha256::digest(bytes));
             (
-                "lynx",
+                if matches!(route, Route::UnsupportedLynx) {
+                    "lynx"
+                } else {
+                    "a78"
+                },
                 FamilyDetails::Unavailable {
                     status: run::Status::UnsupportedFamily,
                 },
@@ -860,7 +868,7 @@ fn sweep(
         Route::Ambiguous(_) | Route::AmbiguousAtari => {
             run::Report::with_status(run::Status::Ambiguous)
         }
-        Route::UnsupportedAtari | Route::UnsupportedLynx => {
+        Route::UnsupportedAtari | Route::UnsupportedLynx | Route::UnsupportedA7800 => {
             run::Report::with_status(run::Status::UnsupportedFamily)
         }
         Route::ScDisk(_) => run::Report::without_peripheral("sf7000"),

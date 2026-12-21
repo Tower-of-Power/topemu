@@ -1,12 +1,26 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::snes::{SnesSpace, register};
 use super::{
-    Binary, Cpu, Diagnostic, Expression, MAX_DEPTH, MAX_NODES, MAX_SOURCE_BYTES, Node, Op,
-    ParseError, PeekSpace, Selector, Symbols, Unary, context::Field, register::Register,
+    A7800Device, A7800Position, Binary, Cpu, Diagnostic, Expression, MAX_DEPTH, MAX_NODES,
+    MAX_SOURCE_BYTES, Node, Op, ParseError, PeekSpace, Selector, Symbols, Unary, context::Field,
+    register::Register,
 };
 use alloc::vec::Vec;
 
 type Error = Diagnostic<ParseError>;
+
+fn a7800_device(name: &str) -> Option<A7800Device> {
+    Some(match name {
+        "sally" => A7800Device::Sally,
+        "maria" => A7800Device::Maria,
+        "tia" => A7800Device::Tia,
+        "riot" => A7800Device::Riot,
+        "pokey" => A7800Device::Pokey,
+        "cart" => A7800Device::Cartridge,
+        "expansion" => A7800Device::Expansion,
+        _ => return None,
+    })
+}
 
 pub(super) fn compile(
     source: &str,
@@ -174,6 +188,11 @@ impl<'a> Parser<'a> {
                     super::nes::space(name)
                         .ok_or_else(|| self.error(ParseError::Expected("NES address space")))?,
                 )
+            } else if self.selector == Selector::A7800 {
+                PeekSpace::A7800(
+                    a7800_device(name)
+                        .ok_or_else(|| self.error(ParseError::Expected("Atari 7800 device")))?,
+                )
             } else {
                 PeekSpace::Md(match name {
                     "m68k" => Cpu::M68k,
@@ -245,6 +264,18 @@ impl<'a> Parser<'a> {
             let n = u64::from_str_radix(digits, radix)
                 .map_err(|_| error(ParseError::InvalidLiteral))?;
             Op::Constant(i64::from_ne_bytes(n.to_ne_bytes()))
+        } else if self.selector == Selector::A7800 {
+            match token {
+                "beam_x" => Op::A7800Position(A7800Position::BeamX),
+                "beam_y" => Op::A7800Position(A7800Position::BeamY),
+                "zone" => Op::A7800Position(A7800Position::Zone),
+                name => Op::Constant(i64::from(
+                    a7800_device(name)
+                        .ok_or_else(|| error(ParseError::UnknownName))?
+                        .source()
+                        .0,
+                )),
+            }
         } else if self.selector == Selector::Nes {
             Op::NesOperand(
                 super::nes::NesOperand::parse(token)

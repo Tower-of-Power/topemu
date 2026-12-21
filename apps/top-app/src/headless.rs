@@ -512,6 +512,12 @@ impl<B: GfxBackend> Runner<'_, B> {
             .map_err(|error| {
             io::Error::other(crate::load_error::family_problem(error).summary)
         })?;
+        if resolution.payload.family == top_content::Family::Atari7800 {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                top_session::UnsupportedCartridgeFamily(resolution.payload.family.label()),
+            ));
+        }
         if resolution.payload.family == top_content::Family::Lynx {
             let config = config.unwrap_or(&defaults);
             return self.open_lynx(config, &key, &rom);

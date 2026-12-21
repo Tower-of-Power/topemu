@@ -196,9 +196,33 @@ pub enum GuestDiagnosticKind {
     TdoPbusRewrite = 67,
     /// An ARM60 transfer reaches an unclaimed board address.
     TdoBadDecode = 68,
+    /// A MARIA object descriptor was truncated.
+    A7800MariaObjectTruncated = 69,
+    /// A MARIA display list exceeded its bound before termination.
+    A7800MariaListOverrun = 70,
+    /// A MARIA display list or list-list fetch reached unfitted RAM or ROM.
+    A7800MariaFetchUnmapped = 71,
+    /// A mode change occurred while MARIA DMA was pending.
+    A7800ModeChangeDuringDma = 72,
+    /// A DLI arrived while an earlier DLI was pending or active.
+    A7800DliOverlap = 73,
+    /// An identifiable write attempted to change locked INPTCTRL.
+    A7800LockedInptctrlWrite = 74,
+    /// The BIOS selected Atari 2600 fallback.
+    A7800BiosFallback = 75,
+    /// Cartridge header fields conflict with verified catalogue evidence.
+    A7800HeaderCatalogueConflict = 76,
+    /// Volatile RAM was read before the first guest write.
+    A7800UninitialisedRam = 77,
+    /// A dummy cartridge access switched banks.
+    A7800DummyBankSwitch = 78,
+    /// Sally executed a JAM opcode.
+    A7800SallyJam = 79,
+    /// A configured POKEY remains in INIT while audio is driven.
+    A7800PokeyHeldInInit = 80,
 }
 
-const _: () = assert!((GuestDiagnosticKind::TdoBadDecode as u32) < u128::BITS);
+const _: () = assert!((GuestDiagnosticKind::A7800PokeyHeldInInit as u32) < u128::BITS);
 
 impl GuestDiagnosticKind {
     /// Whether this rule applies to the Atari Lynx family.
@@ -395,6 +419,18 @@ impl GuestDiagnosticKind {
             Self::TdoUserMmio => "tdo-user-mmio",
             Self::TdoPbusRewrite => "tdo-pbus-rewrite",
             Self::TdoBadDecode => "tdo-bad-decode",
+            Self::A7800MariaObjectTruncated => "a7800-maria-object-truncated",
+            Self::A7800MariaListOverrun => "a7800-maria-list-overrun",
+            Self::A7800MariaFetchUnmapped => "a7800-maria-fetch-unmapped",
+            Self::A7800ModeChangeDuringDma => "a7800-mode-change-during-dma",
+            Self::A7800DliOverlap => "a7800-dli-overlap",
+            Self::A7800LockedInptctrlWrite => "a7800-locked-inptctrl-write",
+            Self::A7800BiosFallback => "a7800-bios-fallback",
+            Self::A7800HeaderCatalogueConflict => "a7800-header-catalogue-conflict",
+            Self::A7800UninitialisedRam => "a7800-uninitialised-ram",
+            Self::A7800DummyBankSwitch => "a7800-dummy-bank-switch",
+            Self::A7800SallyJam => "a7800-sally-jam",
+            Self::A7800PokeyHeldInInit => "a7800-pokey-held-in-init",
         }
     }
 
@@ -422,6 +458,8 @@ pub enum GuestCpu {
     MadamCel = 11,
     Dspp = 12,
     Arm7Tdmi = 13,
+    Sally = 14,
+    MariaDma = 15,
 }
 
 impl GuestCpu {
@@ -442,6 +480,8 @@ impl GuestCpu {
             Self::MadamCel => "MADAM CEL",
             Self::Dspp => "DSPP",
             Self::Arm7Tdmi => "ARM7TDMI",
+            Self::Sally => "Sally",
+            Self::MariaDma => "MARIA DMA",
         }
     }
 }

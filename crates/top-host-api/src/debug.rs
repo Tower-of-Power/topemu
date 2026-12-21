@@ -182,6 +182,10 @@ pub enum StepUnit {
     Source {
         master: SourceId,
     },
+    /// Atari 7800. Stop at the next MARIA zone entry.
+    MariaZone,
+    /// Atari 7800. Stop at the next delivered display list interrupt.
+    MariaDli,
 }
 
 /// Retained guest findings from an opt-in debugger capture.
@@ -1441,7 +1445,45 @@ pub enum ReverseStop {
     HistoryStart,
 }
 
+/// Atari 7800 debugger device sources, local to an Atari 7800 session.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum A7800Device {
+    Sally = 0,
+    Maria = 1,
+    Tia = 2,
+    Riot = 3,
+    Pokey = 4,
+    Cartridge = 5,
+    Expansion = 6,
+}
+
+impl A7800Device {
+    #[must_use]
+    pub const fn source(self) -> SourceId {
+        SourceId(self as u32)
+    }
+}
+
+/// Read-only storage and raster inspection at a captured Atari 7800 cut.
+pub trait A7800Probe {
+    /// Returns a captured device byte in the device's inspection address space.
+    /// A missing device or byte returns `None`. Inspection has no bus effects.
+    fn byte(&self, device: A7800Device, address: u32) -> Option<u8>;
+
+    /// Horizontal and vertical position in native clocks and lines.
+    fn beam(&self) -> Option<(u16, u16)>;
+
+    /// The active MARIA zone, when available.
+    fn zone(&self) -> Option<u16>;
+}
+
 pub trait Probe {
+    /// Optional passive Atari 7800 device inspection at the current cut.
+    fn a7800(&self) -> Option<&dyn A7800Probe> {
+        None
+    }
+
     /// Stable for a debugger connection, even when history is exhausted.
     /// Field rewind alone cannot provide instruction history (#605).
     fn supports_reverse(&self, _master: SourceId, _action: ReverseAction) -> bool {

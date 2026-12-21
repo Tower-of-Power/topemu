@@ -17,13 +17,14 @@ use top_session::{GgPairBootError, GgSeat};
 
 pub const CARTRIDGE_SYSTEM: &str = "cartridge_system";
 pub const CARTRIDGE_SYSTEM_PREFIX: &str = "cartridge_system_prefix";
-pub const CARTRIDGE_SYSTEMS: [(&str, &str); 25] = [
+pub const CARTRIDGE_SYSTEMS: [(&str, &str); 26] = [
     ("auto", "Auto"),
     ("md", "Mega Drive"),
     (PBC_KEY, PBC_LABEL),
     ("sms", "Master System"),
     ("gg", "Game Gear"),
     ("a26", Family::Atari2600.label()),
+    ("a78", Family::Atari7800.label()),
     ("lynx", Family::Lynx.label()),
     ("gb", Family::GameBoy.label()),
     ("gbc", Family::GameBoyColor.label()),
@@ -70,6 +71,7 @@ pub const fn family_key(family: Family) -> &'static str {
         Family::Nes => "nes",
         Family::Fds => "fds",
         Family::GameBoyAdvance => "gba",
+        Family::Atari7800 => "a78",
     }
 }
 
@@ -100,6 +102,7 @@ pub fn family_choice(choice: Option<&str>) -> FamilyChoice {
         Some("gg") => FamilyChoice::Explicit(Family::GameGear),
         Some("sg") => FamilyChoice::Explicit(Family::Sg1000),
         Some("a26") => FamilyChoice::Explicit(Family::Atari2600),
+        Some("a78") => FamilyChoice::Explicit(Family::Atari7800),
         Some("ngp") => FamilyChoice::Explicit(Family::NeoGeoPocket),
         Some("ngpc") => FamilyChoice::Explicit(Family::NeoGeoPocketColor),
         Some("neogeo") => FamilyChoice::Explicit(Family::NeoGeo),

@@ -36,8 +36,8 @@ pub const HEAD: usize = crate::gb::HEAD;
 /// This list selects candidates for inspection. BLL objects require a signature.
 pub const ROM_EXTENSIONS: &[&str] = &[
     "md", "bin", "gen", "smd", "32x", "68k", "sgd", "rom", "mgd", "sms", "gg", "sg", "sg1000",
-    "sc", "sc3000", "a26", "ngp", "ngc", "npc", "gb", "gbc", "cgb", "sgb", "lnx", "lyx", "o",
-    "sfc", "smc", "swc", "fig", "nes", "unf", "unif", "fds", "qd",
+    "sc", "sc3000", "a26", "a78", "ngp", "ngc", "npc", "gb", "gbc", "cgb", "sgb", "lnx", "lyx",
+    "o", "sfc", "smc", "swc", "fig", "nes", "unf", "unif", "fds", "qd",
 ];
 
 /// Whether an extension warrants inspecting an archive member.
@@ -178,6 +178,9 @@ fn identify_md(
         return Err(foreign(Foreign::NotCartridge));
     }
     reject_lynx_media_for_md(head, len)?;
+    if name.has_extension("a78") {
+        return Err(foreign(Foreign::OtherSystem(Family::Atari7800.label())));
+    }
     if is_text(head, len) {
         return Err(foreign(if name.has_extension("cue") {
             Foreign::DiscFile("cue")
@@ -288,6 +291,8 @@ pub enum Family {
     Fds,
     /// Native Game Boy Advance software.
     GameBoyAdvance,
+    /// Atari 7800 cartridge software (ADR-0038).
+    Atari7800,
 }
 
 impl From<sms::System> for Family {
@@ -307,7 +312,7 @@ impl Family {
     pub const fn frame_cut(self) -> u8 {
         match self {
             Self::Atari2600 => 2,
-            Self::GameBoy | Self::GameBoyColor => 3,
+            Self::GameBoy | Self::GameBoyColor | Self::Atari7800 => 3,
             _ => 1,
         }
     }
@@ -333,6 +338,7 @@ impl Family {
             Self::Nes => "NES / Famicom",
             Self::Fds => "Famicom Disk System",
             Self::GameBoyAdvance => "Game Boy Advance",
+            Self::Atari7800 => "Atari 7800",
         }
     }
 
@@ -498,6 +504,11 @@ impl FamilyCandidates {
         pbc: bool,
     ) -> Result<CartridgeLaunch, FamilyError> {
         let payload = if pbc {
+            if self.extension == Some(Family::Atari7800) {
+                return Err(FamilyError::Foreign(Foreign::OtherSystem(
+                    Family::Atari7800.label(),
+                )));
+            }
             if self.has_lynx_header() {
                 return Err(FamilyError::Foreign(Foreign::OtherSystem(
                     Family::Lynx.label(),
@@ -552,6 +563,7 @@ impl FamilyCandidates {
                             Family::Sg1000
                                 | Family::Sc3000
                                 | Family::Atari2600
+                                | Family::Atari7800
                                 | Family::NeoGeoPocket
                                 | Family::NeoGeoPocketColor
                                 | Family::NeoGeo
@@ -652,6 +664,27 @@ impl FamilyCandidates {
     /// # Errors
     /// Returns typed disagreement or an unidentified/foreign cartridge.
     pub fn resolve(self, choice: FamilyChoice) -> Result<FamilyResolution, FamilyError> {
+        // The A78 suffix reserves the route even for malformed envelopes.
+        // Payload, raw BIN evidence and firmware classification belong to #664.
+        let a7800 = match choice {
+            FamilyChoice::Explicit(Family::Atari7800) => Some(FamilyProvenance::Explicit),
+            _ if self.extension == Some(Family::Atari7800) => Some(FamilyProvenance::Extension),
+            FamilyChoice::Auto if self.declaration == Some(Family::Atari7800) => {
+                Some(FamilyProvenance::Declaration)
+            }
+            _ => None,
+        };
+        if let Some(provenance) = a7800 {
+            return Ok(FamilyResolution {
+                family: Family::Atari7800,
+                provenance,
+                conflicting_hints: [self.extension, self.declaration]
+                    .into_iter()
+                    .flatten()
+                    .any(|hint| hint != Family::Atari7800)
+                    || matches!(choice, FamilyChoice::Explicit(family) if family != Family::Atari7800),
+            });
+        }
         if let Some(resolution) = self.resolve_lynx(choice) {
             return Ok(resolution);
         }
@@ -1200,6 +1233,8 @@ fn extension_family(name: FileName<'_>) -> Option<Family> {
         name.extension.and_then(|ext| {
             if ext.eq_ignore_ascii_case("a26") {
                 Some(Family::Atari2600)
+            } else if ext.eq_ignore_ascii_case("a78") {
+                Some(Family::Atari7800)
             } else if ext.eq_ignore_ascii_case("32x") {
                 Some(Family::S32x)
             } else if ext.eq_ignore_ascii_case("sms") {
@@ -1572,6 +1607,20 @@ fn has_68000_vectors(head: &[u8], len: u64) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a78_extension_routes_even_a_malformed_envelope() {
+        let name = FileName {
+            base: Some("example.A78"),
+            extension: Some("A78"),
+        };
+        let candidates = identify_family(name, &[0], 1, None).unwrap();
+        let resolution = candidates.resolve(FamilyChoice::Auto).unwrap();
+        assert_eq!(resolution.family, Family::Atari7800);
+        assert_eq!(resolution.provenance, FamilyProvenance::Extension);
+        assert_eq!(resolution.family.frame_cut(), 3);
+        assert!(has_rom_extension("A78"));
+    }
+
     #[test]
     fn pce_name_is_recognised_without_taking_other_systems_files() {
         use super::{FamilyChoice, FamilyError, FileName, Foreign, HEAD, identify_family};

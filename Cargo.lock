@@ -3729,6 +3729,7 @@ dependencies = [
  "serde_json",
  "top-bus",
  "top-core",
+ "top-host-api",
  "top-v810",
 ]
 

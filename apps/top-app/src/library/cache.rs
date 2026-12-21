@@ -215,6 +215,7 @@ pub(super) mod family {
             Family::Sc3000,
             Family::NeoGeoCd,
             Family::Atari2600,
+            Family::Atari7800,
             Family::NeoGeoPocket,
             Family::NeoGeoPocketColor,
             Family::NeoGeo,

@@ -84,6 +84,8 @@ pub enum DomainId {
     Gba = 14,
     /// Atari Jaguar and Jaguar CD region-local grid (ADR-0035).
     Jag = 15,
+    /// Atari 7800 profile-local board grid (ADR-0038).
+    A7800 = 17,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -92,16 +94,26 @@ pub struct Time {
     pub edge: u64,
 }
 
+mod a7800;
 pub mod gba;
 mod jag;
 mod nes;
 mod snes;
+pub use a7800::{A7800Timebase, A7800TimingProfile};
 pub use gba::{GbaCut, GbaTimebase};
 pub use jag::{JagStandard, JagTimebase};
 pub use nes::{NesTimebase, NesTimingProfile};
 pub use snes::SnesTimebase;
 
 impl Time {
+    #[must_use]
+    pub const fn a7800(edge: u64) -> Self {
+        Self {
+            domain: DomainId::A7800,
+            edge,
+        }
+    }
+
     #[must_use]
     pub const fn gba(edge: u64) -> Self {
         Self {
@@ -2013,6 +2025,7 @@ mod ngcd_tests {
             DomainId::Nes,
             DomainId::Gba,
             DomainId::Jag,
+            DomainId::A7800,
         ];
         for (grid, own) in [
             (NeoGeoTimebase::MVS, DomainId::NgMvs),

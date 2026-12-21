@@ -26,6 +26,7 @@ enum System {
     NeoGeo,
     GameBoy,
     GameBoyAdvance,
+    Atari7800,
     Snes,
     Nes,
     Lynx,
@@ -56,6 +57,7 @@ impl System {
                 Family::NeoGeoPocket | Family::NeoGeoPocketColor => Self::Pocket,
                 Family::GameBoy | Family::GameBoyColor => Self::GameBoy,
                 Family::GameBoyAdvance => Self::GameBoyAdvance,
+                Family::Atari7800 => Self::Atari7800,
                 Family::Snes => Self::Snes,
                 Family::Nes | Family::Fds => Self::Nes,
                 Family::Lynx => Self::Lynx,
@@ -77,7 +79,27 @@ impl System {
         if matches!(self, Self::Tdo | Self::GameBoyAdvance) {
             return matches!(stage, Presentation | Scheduler | Idle | Ui | Panel);
         }
+        if self == Self::Atari7800 {
+            return matches!(
+                stage,
+                Presentation
+                    | Scheduler
+                    | Idle
+                    | Ui
+                    | Panel
+                    | Stage::Sally
+                    | Stage::MariaDma
+                    | Stage::A7800Raster
+                    | Stage::A7800Audio
+                    | Stage::A7800Io
+            );
+        }
         match stage {
+            Stage::Sally
+            | Stage::MariaDma
+            | Stage::A7800Raster
+            | Stage::A7800Audio
+            | Stage::A7800Io => false,
             Presentation | Scheduler | Idle => true,
             Z80 => !matches!(
                 self,
@@ -469,6 +491,7 @@ impl<I: top_runtime::input::InputProvider + Clone + 'static> Desktop<I> {
                 (Family::GameBoy, _) => "gb",
                 (Family::GameBoyColor, _) => "gbc",
                 (Family::GameBoyAdvance, _) => "gba",
+                (Family::Atari7800, _) => "a78",
                 (Family::Snes, _) => "snes",
                 (Family::Nes, _) => "nes",
                 (Family::Fds, _) => "fds",

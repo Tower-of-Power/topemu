@@ -498,6 +498,10 @@ pub enum HostEventKind {
         key: String,
         value: String,
     },
+    /// Atari 7800 momentary Pause switch (active-low SWCHB D3).
+    AtariPause {
+        pressed: bool,
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
