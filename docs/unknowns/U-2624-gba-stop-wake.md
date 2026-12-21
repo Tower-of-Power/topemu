@@ -1,0 +1,17 @@
+# U-2624 — STOP wake
+
+**Question.** Which oscillators and devices stop, which external sources wake, and what
+restart delay applies to each board?
+
+**Why it matters.** Standby software can observe frozen clocks and missed wake sources.
+
+**What the references say.** GBATEK describes oscillator stop and asynchronous wake.
+NanoBoyAdvance ignores STOP; Mesen2 continues PPU/timer and wakes from keypad condition. See
+the [irq header](../../crates/top-core/src/gba/irq.rs) for pinned line citations and the
+confidence of the baseline.
+
+**How it could be settled.** Capture clocks and first post-STOP instruction timing using
+independently timed keypad, Game Pak and serial edges, sweeping IE/IME.
+
+**Current implementation choice.** Keep the NanoBoyAdvance baseline until hardware timing is
+established.
