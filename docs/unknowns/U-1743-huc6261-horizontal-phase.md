@@ -5,4 +5,4 @@
 - **Why it matters** — It decides alignment of overlaid layers and the look of the half-dot mode.
 - **What the references say** — The reference aligns all three at the start of the display period and does not model the half-dot shift (ref). The second emulator reports from a console that alternate lines move by half a dot, the pattern alternating by field, with the leftmost half dot masked (console, reported). Pinned citations are in the [HuC6261 specification](../../crates/top-core/src/pcfx/huc6261.rs).
 - **How it could be settled** — Capture fine vertical patterns from all three sources at both dot clocks, and in DCC 3.
-- **Current implementation choice** — All sources aligned at clock 0; no half-dot shift.
+- **Current implementation choice** — All sources aligned at clock 0; no half-dot shift. The dot divider counts from reset and a dot clock change keeps the clocks left to the next dot. At 7 MHz a last dot that arrives after clock 1024 is replaced by the one before it.
