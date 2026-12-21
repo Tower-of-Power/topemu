@@ -341,6 +341,8 @@ pub enum Slot {
     Svp,
     LynxBoot,
     SnesIpl,
+    SgbBios,
+    Sgb2Bios,
     FdsBios,
 }
 
@@ -354,7 +356,7 @@ impl Slot {
         }
     }
 
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 13] = [
         Self::Tmss,
         Self::Mars68k,
         Self::MarsMaster,
@@ -365,6 +367,8 @@ impl Slot {
         Self::Svp,
         Self::LynxBoot,
         Self::SnesIpl,
+        Self::SgbBios,
+        Self::Sgb2Bios,
         Self::FdsBios,
     ];
 
@@ -381,6 +385,8 @@ impl Slot {
             Self::Svp => "svp",
             Self::LynxBoot => "lynx-boot",
             Self::SnesIpl => snes::STOCK_IPL_ID,
+            Self::SgbBios => snes::SGB1_BIOS_ID,
+            Self::Sgb2Bios => snes::SGB2_BIOS_ID,
             Self::FdsBios => fds::FDS_BIOS_ID,
         }
     }
@@ -389,6 +395,8 @@ impl Slot {
     pub const fn size(self) -> u64 {
         match self {
             Self::SnesIpl => snes::STOCK_IPL_LEN,
+            Self::SgbBios => snes::SGB1_BIOS_LEN,
+            Self::Sgb2Bios => snes::SGB2_BIOS_LEN,
             Self::Mars68k => 256,
             Self::MarsSlave => 1024,
             Self::LynxBoot => lynx::BOOT_ROM_LEN,
@@ -814,7 +822,10 @@ impl Dump {
         let size = bytes.len() as u64;
         let hash = format!("{:x}", Sha1::digest(bytes));
         let sha256_digest = Sha256::digest(bytes);
-        let sha256_hex = (size == snes::STOCK_IPL_LEN).then(|| format!("{sha256_digest:x}"));
+        let sha256_hex = (size == snes::STOCK_IPL_LEN
+            || size == snes::SGB1_BIOS_LEN
+            || size == snes::SGB2_BIOS_LEN)
+            .then(|| format!("{sha256_digest:x}"));
         let sha256_bytes: [u8; 32] = sha256_digest.into();
         let known = catalog
             .iter()
@@ -853,6 +864,24 @@ impl Dump {
                     "Unverified SNES S-SMP IPL ROM (SHA-1 {}). Expected the 64-byte Sony S-SMP IPL dump (SHA-256 {}).",
                     self.sha1,
                     snes::STOCK_IPL_SHA256
+                ),
+            ));
+        }
+        if slot == Slot::SgbBios && self.known.is_none() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "Unverified Super Game Boy (SGB) SNES program BIOS (SHA-1 {}). Expected a verified 262,144-byte SGB1 program ROM (v1.0, v1.1, or v1.2).",
+                    self.sha1,
+                ),
+            ));
+        }
+        if slot == Slot::Sgb2Bios && self.known.is_none() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "Unverified Super Game Boy 2 (SGB2) SNES program BIOS (SHA-1 {}). Expected the verified 524,288-byte SGB2 program ROM (v1.0).",
+                    self.sha1,
                 ),
             ));
         }
@@ -939,7 +968,14 @@ impl Folder {
         self.dumps.iter().filter(move |dump| {
             dump.size == slot.size()
                 && dump.known.map_or(
-                    !matches!(slot, Slot::LynxBoot | Slot::SnesIpl | Slot::FdsBios),
+                    !matches!(
+                        slot,
+                        Slot::LynxBoot
+                            | Slot::SnesIpl
+                            | Slot::SgbBios
+                            | Slot::Sgb2Bios
+                            | Slot::FdsBios
+                    ),
                     |known| {
                         known.slot == slot
                             && known
@@ -965,7 +1001,7 @@ impl Folder {
             })
             .min_by_key(|dump| match dump.cd_revision().map(|cd| cd.selection) {
                 Some(CdSelection::Automatic(rank)) => rank,
-                _ => 0,
+                _ => snes::sgb_program_rank(&dump.sha1),
             })
         {
             return Some(known);

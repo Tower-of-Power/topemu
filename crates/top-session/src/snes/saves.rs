@@ -140,7 +140,11 @@ impl SnesSession {
             return;
         }
         if let Some(saves) = &mut self.saves {
-            saves.confirm(self.system.snes_sram());
+            let live = self
+                .system
+                .snes_sgb_cart_ram()
+                .unwrap_or_else(|| self.system.snes_sram());
+            saves.confirm(live);
         }
         if let (Some(xband_saves), Some(xband_sram)) =
             (&mut self.xband_saves, self.system.snes_xband_sram())

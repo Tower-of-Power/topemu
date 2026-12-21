@@ -305,6 +305,10 @@ option-gb-model = Modelo de hardware
 option-gb-model-auto = Automático
 option-gb-model-dmg = Game Boy (DMG-B)
 option-gb-model-mgb = Game Boy Pocket (MGB)
+# Context: Game Boy hardware model choice. Room: ~32 characters.
+option-gb-model-sgb = Super Game Boy (SGB)
+# Context: Game Boy hardware model choice. Room: ~32 characters.
+option-gb-model-sgb2 = Super Game Boy 2 (SGB2)
 option-gb-model-cgb = Game Boy Color (CGB-E)
 option-gb-model-agb = Game Boy Advance (AGB)
 option-gb-model-dmg0 = Game Boy (DMG-0, inicial)

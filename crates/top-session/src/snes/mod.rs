@@ -727,7 +727,10 @@ impl SnesSession {
                 return Err(SnesBootError::InvalidPeripheral);
             }
         }
-        let mut session = Self::from_system(system, false);
+        let battery_backed = system
+            .snes_sgb_boot_identity()
+            .is_some_and(|id| id.gb_cart_battery);
+        let mut session = Self::from_system(system, battery_backed);
         session.machine_altering_options = machine_altering_options;
         session.refresh_identity();
         Ok(session)
@@ -775,15 +778,31 @@ impl SnesSession {
     /// Wrap an already constructed `System<Snes>` in a native session.
     #[must_use]
     pub fn from_system(system: System<Snes>, battery_backed: bool) -> Self {
-        let initial_sram_sha256: [u8; 32] = Sha256::digest(system.snes_sram()).into();
-        let saves = (battery_backed && !system.snes_sram().is_empty()).then(|| {
-            let key = SnesSaveKey {
-                normalized_prg_sha256: system.snes_media_digest(),
-                sram_bytes: system.snes_sram().len(),
-                mapper_family: system.snes_mapper().identity(),
-            };
-            saves::SnesSaves::new(key, system.snes_sram())
-        });
+        let (initial_sram_sha256, saves) = if let Some(sgb_id) = system.snes_sgb_boot_identity() {
+            let ram = system.snes_sgb_cart_ram().unwrap_or(&[]);
+            let digest: [u8; 32] = Sha256::digest(ram).into();
+            let saves = (battery_backed && !ram.is_empty()).then(|| {
+                let key = SnesSaveKey {
+                    normalized_prg_sha256: sgb_id.gb_rom_sha256,
+                    sram_bytes: ram.len(),
+                    mapper_family: system.snes_mapper().identity(),
+                };
+                saves::SnesSaves::new(key, ram)
+            });
+            (digest, saves)
+        } else {
+            let ram = system.snes_sram();
+            let digest: [u8; 32] = Sha256::digest(ram).into();
+            let saves = (battery_backed && !ram.is_empty()).then(|| {
+                let key = SnesSaveKey {
+                    normalized_prg_sha256: system.snes_media_digest(),
+                    sram_bytes: ram.len(),
+                    mapper_family: system.snes_mapper().identity(),
+                };
+                saves::SnesSaves::new(key, ram)
+            });
+            (digest, saves)
+        };
         let xband_saves = system
             .snes_xband_boot_identity()
             .zip(system.snes_xband_sram())

@@ -2061,7 +2061,7 @@ impl Staged {
             Launch::A2600(a2600) => info.region = Some(a2600.region()),
             Launch::Gb(gb) => {
                 info.region = Some(gb.console().into());
-                info.firmware.push(gb.diagnostic_firmware());
+                info.firmware.extend(gb.diagnostic_firmwares());
             }
             Launch::Lynx(lynx) => {
                 info.region = Some(lynx.model_label().into());

@@ -609,16 +609,20 @@ pub(crate) fn bios_row_belongs_to(system: top_ui::game_list::System, key: &str) 
         .any(|board| board.bios_filename() == Some(key)),
         System::GameGear => SmsBoard::GameGear3155378Ntsc.bios_filename() == Some(key),
         System::Sc3000 | System::Sg1000 | System::All | System::Unidentified | System::Nes => false,
-        System::GameBoy => matches!(
-            gb::bios_role(key),
-            Some(
-                top_content::firmware::gb::Role::Dmg
-                    | top_content::firmware::gb::Role::Mgb
-                    | top_content::firmware::gb::Role::Dmg0
-                    | top_content::firmware::gb::Role::Sgb
-                    | top_content::firmware::gb::Role::Sgb2
-            )
-        ),
+        System::GameBoy => {
+            key == Slot::SgbBios.key()
+                || key == Slot::Sgb2Bios.key()
+                || matches!(
+                    gb::bios_role(key),
+                    Some(
+                        top_content::firmware::gb::Role::Dmg
+                            | top_content::firmware::gb::Role::Mgb
+                            | top_content::firmware::gb::Role::Dmg0
+                            | top_content::firmware::gb::Role::Sgb
+                            | top_content::firmware::gb::Role::Sgb2
+                    )
+                )
+        }
         System::GameBoyColor => matches!(
             gb::bios_role(key),
             Some(
@@ -632,7 +636,9 @@ pub(crate) fn bios_row_belongs_to(system: top_ui::game_list::System, key: &str) 
         System::Tdo => tdo::Slot::from_key(key).is_some(),
         System::Atari2600 => key == a2600::BIOS_KEY,
         System::Lynx => key == Slot::LynxBoot.key(),
-        System::Snes => key == Slot::SnesIpl.key(),
+        System::Snes => {
+            key == Slot::SnesIpl.key() || key == Slot::SgbBios.key() || key == Slot::Sgb2Bios.key()
+        }
         System::Fds => key == Slot::FdsBios.key(),
         System::NeoGeoPocket => ngp::bios_role(key) == Some(top_content::firmware::ngp::Role::Ngp),
         System::NeoGeoPocketColor => {
@@ -690,6 +696,14 @@ pub(crate) fn slot_label(slot: Slot) -> (&'static str, &'static str) {
         Slot::SnesIpl => (
             "SNES stock S-SMP IPL ROM",
             "Optional 64-byte Sony S-SMP IPL dump (snes-smp-ipl). Built-in open IPL is used by default; Stock IPL is required for Hardcore, Ranked, and Verify.",
+        ),
+        Slot::SgbBios => (
+            "Super Game Boy (SGB) SNES program BIOS",
+            "Optional 262,144-byte SGB1 SNES program ROM (snes-sgb-bios, v1.0/v1.1/v1.2). Needed only when launching a Game Boy game on Super Game Boy.",
+        ),
+        Slot::Sgb2Bios => (
+            "Super Game Boy 2 (SGB2) SNES program BIOS",
+            "Optional 524,288-byte SGB2 SNES program ROM (snes-sgb2-bios, v1.0). Needed only when launching a Game Boy game on Super Game Boy 2.",
         ),
         Slot::FdsBios => (
             "Famicom Disk System BIOS",
@@ -809,6 +823,14 @@ fn page_with_sms_rows(
                     row.status = OPEN_BOOT.into();
                 } else if slot == Slot::SnesIpl && dump.is_none() {
                     row.status = "Built-in open IPL (default) · Stock IPL absent".into();
+                } else if slot == Slot::SgbBios && dump.is_none() {
+                    row.status =
+                        "Optional · Needed only when launching a Game Boy game on Super Game Boy"
+                            .into();
+                } else if slot == Slot::Sgb2Bios && dump.is_none() {
+                    row.status =
+                        "Optional · Needed only when launching a Game Boy game on Super Game Boy 2"
+                            .into();
                 } else if dump.is_none() && !row.candidates.is_empty() {
                     row.status = if folder
                         .candidates(slot)
