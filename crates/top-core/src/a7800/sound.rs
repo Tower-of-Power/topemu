@@ -56,6 +56,11 @@
 //! 2              HALT        not connected
 //! ```
 //!
+//! Pin table: high, period document. Every connector and chip pin number and
+//! both resistors are read from the traced board \[2] (edge connector
+//! `A7800-EDGE1`, U3, R1, R2); the console schematic \[1] agrees on
+//! connector pins 2, 18, 31 and 32. It describes that one board.
+//!
 //! Every access to these apertures is a fast CPU cycle in 7800 mode
 //! ([`super::board`], *CPU address map* and quirk 5).
 //!
@@ -89,9 +94,9 @@
 //! 6. **Two chips.** Each POKEY is a complete, independent instance with its
 //!    own registers, dividers, polynomials, IRQ latches and pins; a write
 //!    reaches only the chip whose aperture it addresses. Both see the same
-//!    Φ2. High, consensus \[3]\[6]. The known boards carry one or two, for
-//!    example `$0450` with `$0440`, `$4000` or `$0800`
-//!    (`rom.cpp:561-579`).
+//!    Φ2. High, consensus \[3]\[6]. The known boards carry one or two:
+//!    `$4000` with `$0450` or `$0800` (`rom.cpp:561-579`), and `$0450` with
+//!    `$0440` (medium, consensus \[4]\[6]).
 //! 7. **Unclaimed addresses** of `$0400-$047F` that no configured device
 //!    decodes are open bus ([`super::board`] quirk 6), not the `$FF` of
 //!    A7800's handlers (choice, medium, as in [`super::cart`] quirk 1).
@@ -118,10 +123,11 @@
 //!      pin. Medium, single-source (FPGA \[6], `top.sv:1319-1325`); the
 //!      console net is consistent with it. Cycles during DMA are fast. See
 //!      [U-1837];
-//!    - **PAL** consoles clock it at their own Φ2.
+//!    - **PAL** consoles clock it at their own Φ2 (high, inferred
+//!      \[1]\[2] from the same pin).
 //!
 //!    Nominal values are 1,789,772 Hz (NTSC) and 1,773,447 Hz (PAL) for fast
-//!    cycles only. A7800 instead gives every cartridge POKEY a fixed
+//!    cycles only (high, consensus, [`super::board`] *Clocks*). A7800 instead gives every cartridge POKEY a fixed
 //!    1,789,772 Hz in both regions with no slow cycles
 //!    (`rom.cpp:293-298`, `cpuwiz.cpp:121-128`); it does not model the bus
 //!    clock, so it takes no position. MAME uses the region's nominal rate
@@ -174,8 +180,9 @@
 //!
 //!     One full-volume POKEY channel then stands at about 0.74 of one
 //!     full-volume TIA channel, close to the ratio implied by A7800's own
-//!     scales (about 0.73). `ProSystem` and js7800 give one channel of each
-//!     chip the same weight instead.
+//!     scales (about 0.73). `ProSystem` and js7800 instead add the two chips'
+//!     buffers at equal gain, on the same per-channel scale, so one channel
+//!     of each weighs the same.
 //! 13. **The sum.** For the 48 kHz frame of `T` ticks, on the frame grid of
 //!     `top_audio::a2600`, integrate the held values of all sources over the
 //!     frame, then
@@ -221,7 +228,7 @@
 //!     The 7800 driver therefore supplies, to every cartridge POKEY: `KR1`
 //!     and `KR2` never asserted, all pot inputs open (zero charge rate), SID
 //!     high and no external serial clock. The chip's scans, timers, serial
-//!     machine and `RANDOM` still run as `top-pokey` behaviours 5 and 8-11
+//!     machine and `RANDOM` still run as `top-pokey` behaviours 2-5 and 8-11
 //!     say. High for the wiring on that board, medium for the read values
 //!     (inferred). See [U-1839].
 //!
