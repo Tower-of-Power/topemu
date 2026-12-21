@@ -16,12 +16,15 @@ extern crate self as top_core;
 mod topsound_expansion;
 
 pub mod a2600;
+pub mod a5200;
+pub mod a7800;
 mod cdrom;
 mod diagnostics;
 mod exec;
 pub mod gb;
 pub mod gba;
 pub mod iso9660;
+pub mod jag;
 pub mod lynx;
 mod mcd;
 mod md;
@@ -33,6 +36,7 @@ pub use mld::{
 };
 pub mod ngcd;
 pub mod ngp;
+pub mod pce;
 pub mod profile;
 pub mod sms;
 pub mod snes;
