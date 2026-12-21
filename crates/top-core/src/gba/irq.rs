@@ -68,13 +68,14 @@
 //!    before resuming the CPU. IME and CPSR.I only govern vectoring. An
 //!    already-pending enabled source therefore permits immediate wake after
 //!    the entry cycle. DMA can hold the CPU bus during wake. \[1\]\[2\]\[5\]
-//! 5. **STOP (documented intent, single-source baseline).** Bit 7 set requests
-//!    oscillator stop on hardware. CPU and video/audio timing stop and
-//!    asynchronous keypad, external Game Pak and eligible serial pin IRQs
-//!    are the intended wake sources. NanoBoyAdvance ignores the STOP command;
-//!    adopt that compatibility baseline until U-2624 is measured. Mesen2
-//!    instead stalls the CPU until its keypad condition is true, while
-//!    continuing PPU and timer steps. \[1\]\[5\]\[6\]
+//! 5. **STOP (single-source, GBATEK).** Bit 7 set requests oscillator stop.
+//!    Follow the platform contract in `firmware.rs`: pause CPU, video,
+//!    audio, DMA, timers and the serial shift clock with remaining event
+//!    times preserved. Enabled keypad, Game Pak and GPIO SI events can
+//!    wake through the asynchronous path independently of IF propagation.
+//!    NanoBoyAdvance leaves STOP unimplemented. Mesen2 stalls the CPU until
+//!    its keypad condition is true, while continuing PPU and timer steps.
+//!    Wake and restart latencies are U-2624 and U-2671. \[1\]\[5\]\[6\]
 //! 6. **Key compare (single-source, NanoBoyAdvance).** With bit 14 set,
 //!    evaluate on each key input event and after a KEYCNT write. Define
 //!    P=`~KEYINPUT & 03FF` and M=`KEYCNT & 03FF`. OR mode requests IF bit 12

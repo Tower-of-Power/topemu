@@ -13,5 +13,5 @@ confidence of the baseline.
 **How it could be settled.** Capture clocks and first post-STOP instruction timing using
 independently timed keypad, Game Pak and serial edges, sweeping IE/IME.
 
-**Current implementation choice.** Keep the NanoBoyAdvance baseline until hardware timing is
-established.
+**Current implementation choice.** Pause the native clock domains and use the asynchronous
+wake path specified in [U-2671](U-2671-gba-stop-wake.md).
