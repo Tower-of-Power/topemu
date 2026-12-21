@@ -48,16 +48,24 @@
 //!                    [14:10] short SlowBus, \[15] setup/hold control,
 //!                    [22:16] CLIO ready timeout. Timed fields add 2.
 //! 010..01C      ?    Multi-chip space in vendor map
-//! 020          R/W   ABORT: first fault until clear write. \[0] ROM fault,
-//!                    \[1] ROM write, \[2] CLIO timeout, \[3] user MMIO,
-//!                    \[5] fence, \[6] virtual page, \[7] address range,
-//!                    \[8] SPORT during serial clocks, \[9] MMIO byte
-//!                    write, \[10] bad decode, \[11] live CEL shape/PIP
-//!                    access, \[12] word access at a byte address.
-//!                    The vendor map marks \[4] as obsolete.
-//! 024          R/W   DMA privilege fault latch, clear by write.
-//!                    \[3] DMA range, \[4] SPORT range, \[5] CEL range,
-//!                    \[6] CEL address arithmetic. [2:0] legacy SYSRAM.
+//! 020          R/W   ABORT: first fault until clear write (write-once;
+//!                    official Green asserts ARM60 Data/Prefetch Abort and
+//!                    prevents the cycle; see note 14 for per-bit audit).
+//!                    \[0] ROMF (Video DMA during ROM read), \[1] ROMW (ROM
+//!                    write), \[2] CLIOT (CLIO/XBUS timeout), \[3] HARDU
+//!                    (user MMIO), \[4] SYSRAMU (obsolete), \[5] FENCEV
+//!                    (user write to fenced RAM), \[6] VPR (virtual page,
+//!                    unimplemented on Green), \[7] R26E (out of 26-bit/RAM
+//!                    range), \[8] SPSC (Function 0 SPORT transfer during
+//!                    serial clocks), \[9] BITE (MMIO byte write),
+//!                    \[10] BADDEC (bad decode), \[11] ARPS (live CEL
+//!                    shape/PIP access), \[12] BWACC (word at byte address).
+//! 024          R/W   PRIV: DMA/SVF/REGIS privilege fault latch (write-once,
+//!                    clear by write; raises CLIO BADBITS\[20] PRIVINT ->
+//!                    INT1\[8] nFIQ instead of ARM60 Data Abort; see note 14).
+//!                    \[3] DMA range, \[4] SPORT/SVF range above VRAMSIZE,
+//!                    \[5] CEL range, \[6] CEL address arithmetic.
+//!                    [2:0] legacy SYSRAM (obsolete on Red/Green).
 //! 028          R/W   Status: \[0] DIAGRESBIT (write-0-to-clear, cleared by
 //!                    hard/soft reset, set by diag restart), [3:2] BIST (R),
 //!                    \[4] CEL on (R), \[5] paused (R), \[6] end of CEL (R),
@@ -211,13 +219,13 @@
 //!
 //! ```text
 //! Function    Access    Effect
-//! 0           R         Load selected 2 KiB page into VRAM serial register
-//! 0           W         Copy serial register to selected page with data mask
-//! 1           W         Set 32-bit flash color, use page 0
-//! 2           W         Fill selected page with latched color and data mask
-//! 3           R/W       CAS-before-RAS reset of VRAM feature state (no fault
-//!                       on either VRAM set; boot ROM issues reads/writes)
-//! 4..7        ?         Outside the documented transfer functions
+//! 0           R         Load selected 2 KiB page into VRAM serial register (SC-gated)
+//! 0           W         Copy serial register to selected page with data mask (SC-gated)
+//! 1           W         Set 32-bit flash color, use page 0 (RAM-port, exempt from SC)
+//! 2           W         Fill selected page with latched color and data mask (RAM-port, exempt from SC)
+//! 3           R/W       CAS-before-RAS reset of VRAM feature state (RAM-port, exempt from SC;
+//!                       non-faulting on either VRAM set; boot ROM issues reads/writes)
+//! 4..7        R/W       Outside documented transfer functions (non-faulting Done, U-1039)
 //! ```
 //!
 //! VDL entry, loaded from VRAM in word order. The first four words are
@@ -552,49 +560,162 @@
 //!     schedules PBUS words from RAM and stages controller input
 //!     separately. Neither is evidence for serial bit timing. \[1]\[2]\[7]\[8]
 //!
-//! 14. **SPORT windows and address decode (official, settled Stage 2
-//!     contract).** CPU SPORT access takes the VRAM transfer port across
-//!     `0x0320_0000..=0x032F_FFFF`. Decode `function = (offset >> 13) & 7`,
-//!     1-bit `set = (offset >> 11) & 1` (ignoring unused bit 12 and bits
-//!     `[19:16]`), and 9-bit `page = (offset >> 2) & 0x1FF` (official \[2]
-//!     p. 21, \[3] p. 21). Read (`Function 0`) captures a 2 KiB source page
-//!     in the SAM, and write (`Function 0`) applies its 32-bit mask to
-//!     every destination word (one bit enables replacement, zero preserves
-//!     the old value). `Function 1` latches the 32-bit flash color;
-//!     `Function 2` fills with that color under the write mask; `Function 3`
-//!     issues CAS-before-RAS reset on either VRAM set for both reads and
-//!     writes without faulting (stock BIOS resets both banks at cold boot,
-//!     official \[2] pp. 113–114, MAME \[8] `3do_m.cpp:169–171,211–212`). Clearing
-//!     is a fill with zero and an all-ones mask. Copy/clone can reuse the
-//!     captured page for several writes. The technical spec calls for a
-//!     read transfer after copies to re-enable safe serial clocking.
-//!     **VRAM coherence & `set = 1` contract:** `set = 0` always targets
-//!     physical VRAM set 0 at byte offset `page * 2048` (`page << 11`),
-//!     matching CPU VRAM accesses at `dram_end + page * 2048` under every
-//!     `MSYSBits` configuration (for example, FZ-1 USA BIOS SPORT
-//!     diagnostic offsets `0x2b4` and `0x598` decode to `function = 0`,
-//!     `set = 0`, pages `0xAD` and `0x166`, physical VRAM offsets
-//!     `0x05_6800` and `0x0B_3000`). On a retail 1 MiB fitted VRAM board,
-//!     `Function 0` or `Function 2` targeting `set = 1` behaves as follows:
-//!     when `MSYSBits[2:0] >= 2` (2 MiB VRAM declared on 1 MiB fitted
-//!     hardware), `set = 1` addresses the unpopulated second VRAM bank and
-//!     completes without faulting or touching VRAM set 0 (`Done`); when
-//!     `MSYSBits[2:0] <= 1` (or `0` for `set = 0`), the access exceeds
-//!     declared `VRAMSIZE`, suppresses the transfer, and latches
-//!     `PRIV_SPORT_RANGE` (`PRIV` bit 4; `TopEmu` retains `AbortedRange`
-//!     for this declared-range fault while tracking official `PRIVINT`-only
-//!     versus Opera/MAME silent 1 MiB wrapping in U-1039).
-//!     The SDK queues SPORT in `VBlank`. Even in `VBlank`, avoid forced
-//!     VDL and bitmap fetches and `SlipStream` captures. `HBlank` alone
-//!     grants no general CPU transfer window. CPU SPORT while serial
-//!     clocks run aborts (`ABORT` bit 8). The timing table gives 7/6 ticks
-//!     for copy read and write, and the fill example uses 7 ticks per page
-//!     with a forced page break. Opera stores a source address and reads
-//!     its live contents during copy, masks page offsets to fitted
-//!     `VRAM_SIZE_MASK`, makes immediate masked writes and treats unknown
-//!     write functions as copy; MAME also masks out bit 11 so `set = 1`
-//!     wraps onto set 0. Exact gate edges, SAM isolation and bank
-//!     selection are U-1039. \[2]\[3]\[8]\[10]\[11]
+//! 14. **SPORT / SVF windows, serial-clock gate, `ABORT` and `PRIV` contracts
+//!     (official + vendor source, settled Stage 2 contract, U-1039).**
+//!     CPU SVF (Special VRAM Function) access occupies `0x0320_0000..=0x032F_FFFF`.
+//!     Decode `function = (offset >> 13) & 7`, 1-bit `set = (offset >> 11) & 1`
+//!     (ignoring unused bit 12 and bits `[19:16]`), and 9-bit
+//!     `page = (offset >> 2) & 0x1FF` (official \[2] §2.3.1 p. 21, \[3] §2.3
+//!     p. 21). `Function 0` (`SPORT` read/write transfer) moves a 2 KiB page
+//!     between the VRAM array and the Serial Access Memory (SAM): a read loads
+//!     the SAM, and a write copies the SAM to the target page under the 32-bit
+//!     CPU data mask (one bit enables replacement, zero preserves the old
+//!     value). `Function 1` (`0x0320_2000`, Write Color Register) latches the
+//!     32-bit flash color via a VRAM RAM-port cycle (`DSF = 1` on `CAS\`).
+//!     `Function 2` (`0x0320_4000`, Flash Write) fills the target page from the
+//!     latched flash color under the 32-bit data mask via the VRAM RAM port.
+//!     `Function 3` (`0x0320_6000`, CAS-before-RAS feature reset) resets VRAM
+//!     mode state via the RAM port on either VRAM set for both reads and writes
+//!     without faulting (stock BIOS resets both banks at cold boot, official
+//!     \[2] pp. 113–114, MAME \[8] `3do_m.cpp:169–171,211–212`). Clearing is a
+//!     flash fill with zero and an all-ones mask. Copy/clone can reuse the
+//!     captured SAM page for several writes, followed by a trailing `Function 0`
+//!     read transfer to clear the VRAM write-transfer lock before serial
+//!     clocking resumes (official \[2] §3.1.1 p. 33; official vendor source
+//!     \[18] `sportxfer.s:117,189`).
+//!
+//!     **Serial-clock (`SPSC`, `ABORT` bit 8) gate per function (settled Stage 2
+//!     contract):**
+//!     - **Only `Function 0` (`Transfer`, read and write) is gated by VRAM
+//!       serial clocks (`SC`) (`official` + `official (vendor source)`).**
+//!       Attempting a CPU `Function 0` read or write while any active SC
+//!       condition holds prevents the VRAM/SAM transfer, latches MADAM `ABORT`
+//!       bit 8 (`SPSC`, `0x0100`, write-once until cleared), and asserts ARM60
+//!       Data Abort (`CycleStatus::BusError` -> vector `0x0000_0010`) (official
+//!       \[2] §2.4.1 pp. 26–27, §3.1.1 pp. 32–33, errata ABORT #3 pp. 119–120,
+//!       \[3] pp. 11, 21; official vendor source \[18] `sportdev.c:52–53`
+//!       fallback `[10, 13)`, `114–138` `SPORTFirqC` VBlank bounds, `314–326`
+//!       `Function 0` queueing, `sportxfer.s:108–119,178–192`,
+//!       `exceptions.c:230–231` `dumpbits` `ABT_SPSC` decode, `289–309`
+//!       `cdataabort` supervisor abort entry, `45–73` `SuperHardReboot`).
+//!     - **`Function 1` (`SetColor`), `Function 2` (`FlashFill`), and
+//!       `Function 3` (`CbrReset`) are EXEMPT from the serial-clock (`SPSC`)
+//!       gate (`official (vendor source)`, corroborated by \[2] §3.1.1.1 p. 33)**
+//!       and MUST NOT latch `ABORT::SPORT_SERIAL` or assert ARM60 Data Abort
+//!       when VRAM serial clocks run. All three execute on the VRAM RAM port
+//!       without touching the SAM/serial port (\[2] §§2.3.1, 3.1.1, 3.1.1.1
+//!       pp. 21, 32–33 contrast unrestricted flash write against VBlank-only
+//!       `SPORT` transfers; the broader §2.4.1 pp. 26–27 "any CPU initiated
+//!       SPORT request" wording is tracked as an official ambiguity in U-1039).
+//!       Portfolio's SPORT driver confirms this directly: `FLASHWRITE_CMD`
+//!       writes `SVF_WCR` (`0x0320_2000`, `Function 1`) and loops over `SVF_FW`
+//!       (`0x0320_4000`, `Function 2`) immediately on the calling task's thread
+//!       during active display without queuing for VBlank, whereas
+//!       `SPORTCMD_COPY`/`CLONE` (`Function 0`) queue onto `INT_V1`
+//!       (`SPORTFirqC`) and enforce `VCNT` bounds inside VBlank (official
+//!       vendor source \[18] `sportdev.c:60–61,114–138,288–326`).
+//!     - **`Functions 4..=7` (`Undocumented`):** Return non-faulting `Done`
+//!       without SC gating or `PRIV` checks (unknown on silicon; Opera \[11]
+//!       `opera_sport.c:201–204` aliases unknown writes to `Function 0`, MAME
+//!       \[8] `3do_m.cpp:154–213` ignores them; tracked in U-1039).
+//!     - **Sample timing and unambiguous boolean `SPSC` predicate:** Hardware
+//!       evaluates `ABORT` during the granted bus cycle before committing the
+//!       VRAM strobe and pulses ARM60 `ABORT` ending with `MCLK` (official \[2]
+//!       §2.4.1 p. 26). Under `TopEmu`'s `grant -> effect -> end` model,
+//!       `Function 0` samples the SC gate at `effect_tick` (before mutating
+//!       VRAM/SAM) and faults with `ABORT::SPORT_SERIAL` + ARM60 Data Abort
+//!       **iff** `bitmap_sc || clut_sc || slipstream_sc` holds (see `top-clio`
+//!       §3 note 11 for the exact terms):
+//!       - `bitmap_sc`: `MCTL[14]` (`VSCTXEN`) `&& vdlp_line_active && VDL_ENVIDDMA && !line_blank && hcnt in [vdlp_h_start, vdlp_h_start + active_dots)`.
+//!       - `clut_sc`: `MCTL[13]` (`CLUTXEN`) during an active HBlank CLUT/VDL
+//!         transfer beat (independent of `VSCTXEN`; evaluates `false` at CPU
+//!         `effect_tick` under `TopEmu`'s atomic line-start VDL/CLUT capture so
+//!         VBlank `Function 0` inside `sportlines = [7, 17)` with
+//!         `VDL_ENVIDDMA = 0` never spuriously faults).
+//!       - `slipstream_sc`: `MCTL[17]` (`SLIPXEN`) `&&` VDL bit 22 during an
+//!         active SlipStream capture (`false` while SlipStream is unmodeled).
+//!       Exact sub-cycle grant-vs-strobe edges, HBlank CLUT/SC-arming windows,
+//!       and the errata #3 stuck-FF hazard on mid-window `VSCTXEN`/`CLUTXEN`
+//!       disable remain open in U-1039.
+//!
+//!     **VRAM coherence, `set = 1`, and per-function `PRIV` bit 4 (`PRIVINT`
+//!     vs Data Abort) contract (settled Stage 2 contract):** `set = 0` always
+//!     targets physical VRAM set 0 at byte offset `page * 2048` (`page << 11`),
+//!     coherent with CPU VRAM accesses at `dram_end + page * 2048` under every
+//!     `MSYSBits` configuration (for example, FZ-1 USA BIOS SPORT diagnostic
+//!     offsets `0x2b4` and `0x598` decode to `function = 0`, `set = 0`, pages
+//!     `0xAD` and `0x166`, physical VRAM offsets `0x05_6800` and `0x0B_3000`).
+//!     Per-function `PRIV` bit 4 (`PRIV_SPORT_RANGE`) rules and precedence:
+//!     - **Precedence (`Function 0`):** Evaluate `SPSC` **before**
+//!       `PRIV_SPORT_RANGE`; if both apply on a `Function 0` access, `SPSC`
+//!       aborts the CPU cycle immediately (`ABORT::SPORT_SERIAL` + ARM60 Data
+//!       Abort) without latching `PRIV` bit 4.
+//!     - **`Function 1` (`SetColor`) and `Function 3` (`CbrReset` R/W):**
+//!       Ignore `set` for `PRIV` (never raise `PRIV_SPORT_RANGE`).
+//!     - **`Functions 4..=7` (`Undocumented`):** Return `Done` (`CycleStatus::Ok`,
+//!       read data `0`) without raising `PRIV_SPORT_RANGE`.
+//!     - **`Function 0` (`Transfer` R/W) and `Function 2` (`FlashFill`):**
+//!       On a retail 1 MiB fitted VRAM board, when `set < (MSYSBits & 7)` and
+//!       `set = 1` (`MSYSBits[2:0] >= 2`), the access targets the unpopulated
+//!       second VRAM bank and completes silently as `Done` (`CycleStatus::Ok`,
+//!       read data `0`) without faulting or touching VRAM set 0. When
+//!       `set >= (MSYSBits & 7)` (`set = 1` with `VRAMSIZE <= 1`, or `set = 0`
+//!       with `VRAMSIZE == 0`), the access exceeds declared `VRAMSIZE`: per
+//!       official \[2] §2.4.2 (p. 27), §5.1 (p. 110) and \[3] (pp. 11, 25),
+//!       MADAM suppresses the transfer (no VRAM write and no SAM/`sport_sam_page`/
+//!       `sport_sam_valid` mutation), latches **`PRIV` bit 4
+//!       (`PRIV_SPORT_RANGE`, write-once until cleared by a write to `0x0024`)**,
+//!       signals **`PRIVINT`** (`CLIOCODE` info 4 -> CLIO `BADBITS` bit 20 ->
+//!       `INT1` bit 8 -> `nFIQ` if enabled), and completes the CPU cycle with
+//!       **`CycleStatus::Ok`** (returning **`0`** on a suppressed `Function 0`
+//!       read) — **without** latching `ABORT` bit 7 (`R26E`) or asserting ARM60
+//!       Data Abort (confirmed by Portfolio's `BadBitHandler` FIQ handler in
+//!       \[18] `exceptions.c:412–441`). *Divergence:* Opera \[11]
+//!       (`opera_sport.c:43,187–205`, `opera_arm.c:2048–2054,2094–2100`) and
+//!       MAME \[8] (`3do_m.cpp:144–214`) neither enforce the `SPSC` serial-clock
+//!       gate nor raise `PRIVINT`, silently masking out bit 11 so `set = 1`
+//!       wraps onto set 0; Opera also stores a live source address instead of a
+//!       512-word SAM buffer.
+//!
+//!     **Audit of MADAM `ABORT` (`0x0020`) vs `PRIV` (`0x0024`) fault routing
+//!     (official \[2] §§2.4–2.4.3 pp. 25–28, \[3] p. 11; vendor source \[18]
+//!     `exceptions.c:200–244,289–340,412–441`; Opera \[11], MAME \[8]):**
+//!     On Green silicon, implemented `ABORT` (`0x0020`) bits are write-once
+//!     (first fault latched until cleared by any CPU write to `0x0020`) and
+//!     prevent the offending CPU cycle; in `TopEmu`'s Stage 2 contract below,
+//!     MADAM latches the bit and asserts ARM60 Data Abort (`CycleStatus::BusError`)
+//!     **only** for the bits marked `Latch + ARM Data Abort` (bits 1, 2, 3, 5,
+//!     8 on `Function 0` only, and 9), while leaving bits 0, 7, 10, 11, and 12
+//!     non-aborting per emulator consensus or open unknowns:
+//!
+//!     ```text
+//!     Bit  Name     Official Green (CPU Abort)          Opera / MAME              TopEmu Stage 2 contract
+//!     0    ROMF     Video DMA during ROM read (retry)   Not modeled               Not modeled (consensus)
+//!     1    ROMW     CPU write to ROM aperture           Ignored (no abort)        Latch + ARM Data Abort
+//!     2    CLIOT    CLIO / XBUS CREADY timeout          ARM Data Abort (both)     Latch + ARM Data Abort (consensus)
+//!     3    HARDU    User-mode access to hardware        Not modeled               Latch + ARM Data Abort (MMIO/SVF)
+//!     4    SYSRAMU  Obsolete (Blue only, GONE)          Not modeled               Unused
+//!     5    FENCEV   User write to fenced RAM            Not modeled               Latch + ARM Data Abort
+//!     6    VPR      Virtual page (unimpl. on Green)     Not modeled               Unused on Green
+//!     7    R26E     Out of 26-bit / declared RAM range  0xBADACCE5 (no abort)     No abort on RAM probe (board.rs #1);
+//!                                                                                 NEVER set for SVF PRIV_SPORT_RANGE
+//!     8    SPSC     Function 0 SPORT during active SC   Not modeled               Latch + ARM Data Abort (Func 0 ONLY;
+//!                                                                                 Func 1/2/3 exempt)
+//!     9    BITE     CPU byte write to MADAM/CLIO/SVF    Ignored (no abort)        Latch + ARM Data Abort
+//!     10   BADDEC   Bad hardware decode                 0xBADACCE5 (no abort)     0xBADACCE5 fallback (U-1003)
+//!     11   ARPS     CPU Regis/PIP access while SPRON    Not modeled               Unenforced pending U-1025
+//!     12   BWACC    Word access with A[1:0] != 0        ARM60 rotate (no abort)   ARM60 rotate (U-1002)
+//!     ```
+//!
+//!     Conversely, all `PRIV` (`0x0024`) bits `[6:3]` (`PRIV_DMA_VRAMSIZE`,
+//!     `PRIV_SPORT_VRAMSIZE`, `PRIV_REGIS_VRAMSIZE`, `PRIV_REGIS_MATH`)
+//!     suppress the offending transfer, latch write-once in `PRIV`, and signal
+//!     CLIO `BADBITS[20]` (`PRIVINT` -> `INT1[8]` `nFIQ`) without ever
+//!     asserting ARM60 Data Abort. The timing table gives 7/6 ticks for
+//!     `Function 0` SPORT read/write and 7 ticks per page with forced page
+//!     break for `Function 2` flash fill. Exact SC-gate edges, SAM retention
+//!     across commands, and `set = 1` silicon probing remain U-1039.
+//!     \[2]\[3]\[8]\[10]\[11]\[18]
 //!
 //! 15. **VDL sequencing (official plus reference fallback).** The
 //!     MADAM transfer side fetches a CLUT/bitmap control header and
@@ -725,7 +846,7 @@
 //! - U-1036 — Matrix operation timing and uncommon commands.
 //! - U-1037 — DMA register masks, reload and completion semantics.
 //! - U-1038 — Grant ties and PBUS serial completion.
-//! - U-1039 — SPORT gate timing and SAM semantics.
+//! - U-1039 — SPORT gate timing, `SPSC`/`PRIVINT` routing, and SAM semantics.
 //! - U-1040 — VDL zero persistence, fetch phase and control latches.
 //! - U-1041 — Cornerweight interpolation coefficients and rounding.
 //! - U-1042 — Bypass PRNG and SlipStream/key behavior.
@@ -802,18 +923,25 @@
 //! 18. The 3DO Company, [Portfolio source, public mirror](https://github.com/trapexit/portfolio_os/tree/bee7b0c8e4287083c73cb5497b658880c9e7af8e),
 //!     at `bee7b0c8e4287083c73cb5497b658880c9e7af8e`,
 //!     `src/includes/madam.h:216–306`, `src/kernel/mem.c:314–386`,
+//!     `src/kernel/exceptions.c:45–73,199–244,289–340,412–441`,
+//!     `src/app/oper/sportdev.c:52–61,114–138,288–326`,
+//!     `src/app/oper/sportxfer.s:108–119,178–192`,
+//!     `src/app/oper/ramdevice.c:248–275,417–466,585–599`,
+//!     `src/kernel/main.c:353–383`,
+//!     `src/graphics/intgraf.c:815–900`,
 //!     and `src/dipir/dipirutils.c:43–83`. Official vendor source.
 //!
 //! **Provenance and separation.** Research consulted public copies of
-//! vendor manuals, SDK documentation, patents, Portfolio vendor headers,
+//! vendor manuals, SDK documentation, patents, Portfolio vendor sources,
 //! and the pinned Opera and MAME source listed above. Source inspection
 //! only, with no emulator runs or console measurements. FreeDO/4DO and
 //! Phoenix were not used as independent evidence. The Stage 1 researchers
 //! who authored and updated this specification (including the `U-1001` /
-//! cold-boot POST update) read pinned Opera, MAME, and Portfolio source
-//! and will **not implement** MADAM, board memory decode, or the VDLP
-//! behaviour covered here. Implementation proceeds from this spec and
-//! project tests under the clean-room policy.
+//! cold-boot POST update and the `U-1039` SPORT/SVF/`ABORT`/`PRIV` update)
+//! read pinned Opera, MAME, and Portfolio source and will **not implement**
+//! MADAM, board memory decode, or the VDLP behaviour covered here.
+//! Implementation proceeds from this spec and project tests under the
+//! clean-room policy.
 
 #![no_std]
 #![forbid(unsafe_code)]
