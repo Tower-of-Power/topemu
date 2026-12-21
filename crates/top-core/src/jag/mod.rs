@@ -1,4 +1,256 @@
-// SPDX-License-Identifier: MPL-2.0
-//! Atari Jaguar.
+//! Atari Jaguar system board (Tom, Jerry and MC68000).
+//!
+//! ## Used in
+//!
+//! Retail Atari Jaguar in NTSC and PAL configurations, with or without the
+//! Jaguar CD expansion. An Alpine development system uses a Stubulator ROM
+//! in the console firmware socket. Region and firmware identity are separate
+//! inputs. Official for board roles, single-source for Alpine. \[1\] \[2\] \[8\]
+//!
+//! ## Overview
+//!
+//! Tom decodes the external bus and contains the GPU, Object Processor (OP),
+//! blitter and video timing generator. Jerry contains the DSP, serial audio,
+//! timers and peripheral interface. The MC68000 starts from console ROM and
+//! configures the shared memory map. Jaguar CD attaches on the cartridge bus
+//! and supplies its own expansion ROM and external serial clock. Official.
+//! \[1\] \[2\] \[3\]
+//!
+//! ## Memory and register map
+//!
+//! The addresses below are inclusive and apply after configuration with
+//! ROMHI set. They describe board decode and the pinned reference's exposed
+//! windows. Device-local decode applies inside each Tom and Jerry window.
+//! Bus transfers and arbitration are specified in [#541]. Cartridge mappings,
+//! containers, EEPROM and controller registers are specified in [#571].
+//! Official for chip selects, single-source (Virtual Jaguar) for the exposed
+//! windows where the references differ. \[1\] \[4\] \[6\]
+//!
+//! ```text
+//! Address (hex)       MC68000 program/data         GPU and DSP external bus
+//! 000000–1FFFFF       2 MiB shared DRAM            Same storage
+//! 200000–7FFFFF       Unpopulated expansion        Reference read aliases only
+//! 800000–DFFFFF       Cartridge / expansion       Same chip select
+//!   800000–83FFFF     CD firmware (CD profile)     Same expansion ROM
+//!   DFFF00–DFFFFF     Butch window (CD profile)    Same expansion registers
+//! E00000–E1FFFF       Console ROM, 128 KiB          Same ROM
+//! E20000–E3FFFF       Reference ROM aperture       Same aperture, see U-2801
+//! F00000–F0FFFF       Tom (GPU, OP, video, blitter) Tom, including GPU local space
+//! F10000–F1FFFF       Jerry (DSP, audio, I/O)       Jerry, including DSP local space
+//! ```
+//!
+//! ```text
+//! Address     Register    Access    Board-facing fields
+//! F00000      MEMCON1     R/W       b0 ROMHI, b2:1 ROMWIDTH, first write ends reset map
+//! F00002      MEMCON2     R/W       b1:0/b5:4 COLS0/1, b3:2/b7:6 DWIDTH0/1
+//! F00028      VMODE       W         b11:9 PWIDTH (one less than pixel divisor)
+//! F000E0      INT1        R/W       b4:0 pending (R) / enable (W), b12:8 clear (W)
+//! F000E2      INT2        W         Resume normal bus priorities after IRQ service
+//! F02114      G_CTRL      R/W       b0 GO, only permitted host GPU action while locked
+//! F10020      JINTCTRL    R/W       b5:0 pending (R) / enable (W), b13:8 clear (W)
+//! F1A150      SCLK        W         b7:0 internal serial clock divider
+//! F1A154      SMODE       W         b0 INTERNAL selects Jerry as serial clock source
+//! ```
+//!
+//! ## Behaviour and quirks
+//!
+//! 1. **Address and width decode.** Both external views use the low 24 address
+//!    bits. The 68000 has a 16-bit big-endian bus and a longword uses two word
+//!    transfers in address order. RISC local accesses are distinct from
+//!    external accesses. MEMCON1 ROMWIDTH and MEMCON2 DWIDTHn select 8, 16, 32
+//!    or 64 bits for encodings 0, 1, 2 and 3. COLSn encodes 256, 512, 1024 or
+//!    2048 DRAM columns. These are bus configuration fields. The installed
+//!    device still determines which addresses drive data. With ROMHI set,
+//!    Tom's nominal DRAM0/DRAM1 selects start at `$000000`/`$400000` and
+//!    ROM1/ROM0 at `$800000`/`$E00000`. With ROMHI clear, ROM0/ROM1
+//!    start at `$000000`/`$200000` and DRAM1/DRAM0 at
+//!    `$800000`/`$C00000`. The ASIC window moves with ROM0.
+//!    Official for the select and width rules, consensus for the 24-bit
+//!    external view. \[1\] \[4\] \[6\]
+//!
+//! 2. **Holes and reference differences.** Virtual Jaguar returns all ones in
+//!    its generic unmapped read handlers and drops writes to unpopulated DRAM.
+//!    Its 68000 data path treats `$200000–$7FFFFF` as unmapped, while external
+//!    RISC reads of that range alias the low 2 MiB. MAME mirrors DRAM reads
+//!    and writes across that range on both views. Follow the Virtual Jaguar
+//!    split provisionally. MAME maps only 128 KiB of console ROM, whereas
+//!    Virtual Jaguar exposes a 256 KiB storage aperture. That wider aperture
+//!    is evidence of emulator decode. Physical ROM aliases and undriven
+//!    lane values remain open (U-2800, U-2801). On a CD profile route the
+//!    last 256 bytes of ROM1 through the Butch decoder per Virtual Jaguar.
+//!    MAME explicitly maps only its first 64 bytes. Bare cartridge boards
+//!    use ROM1 as their cartridge select. Single-source (Virtual Jaguar)
+//!    where the views differ. \[1\] \[4\] \[6\]
+//!
+//! 3. **Clock domains.** NTSC PCLK and VCLK run at 26,590,906 Hz and PAL at
+//!    26,593,900 Hz. The GPU and DSP use PCLK directly. The corresponding
+//!    68000 rates are 13,295,453 Hz and 13,296,950 Hz, one CPU tick per two
+//!    system ticks. The PAL CPU cell on p. 6 of the V10 reproduction
+//!    disagrees with its stated divide-by-two and PAL master clock. Tom
+//!    clocks a dot every `1 + VMODE.PWIDTH` VCLK ticks in either region.
+//!    Jerry in internal mode uses `2 × (SCLK + 1)` system ticks per serial
+//!    bit and 32 bit periods per stereo frame in 16-bit mode. Its first
+//!    complete frame takes a full frame period after starting the divider
+//!    (single-source, Virtual Jaguar). With CD supplying the clock, the
+//!    sector cadence is 75/s at 1× and 150/s at 2×, or 588 32-bit transfers
+//!    per sector. This gives external frame cadences of 44,100/s and
+//!    88,200/s at 1× and 2× respectively, with CD audio at 44,100 stereo
+//!    frames/s. The exact scheduler ratios are therefore the selected
+//!    regional PCLK in Hz divided by the external rate in Hz. Retain the
+//!    fractional phase across events. Official for hardware dividers and
+//!    nominal CD rates. \[1\] \[2\] \[3\] \[4\]
+//!
+//! 4. **Cold reset and overlay.** Reset starts with the 2 MiB ROM0 view
+//!    repeated across the 16 MiB address space, including the ASIC register
+//!    carve-out at offsets `$100000–$11FFFF`. The 68000 fetches initial
+//!    supervisor SP and PC from the ROM at addresses 0 and 4. Those
+//!    transactions leave DRAM intact. The first accepted MEMCON1 write
+//!    ends the overlay and makes subsequent fetches use the configured
+//!    selects. Under ROMHI=1 the ROM at `$E00000` remains available while
+//!    low memory becomes DRAM. The reset ROM width comes from board straps.
+//!    Official. Virtual Jaguar's retail cart reset seeds the first eight
+//!    bytes of RAM from ROM to start the CPU and is weaker evidence for
+//!    overlay behavior. \[1\] \[4\]
+//!
+//! 5. **GPU reset lock.** Reset holds the GPU stopped and locked. Host GPU
+//!    access is blocked except for setting GO. With the lock set, GO starts
+//!    the GPU at the fixed ROM bootstrap address `$FF0008`.
+//!    GO leaves the lock set, and the OP and blitter stay disabled while the
+//!    bootstrap runs. The transition to normal host access and eligibility
+//!    to run the OP and blitter occurs when the console ROM's GPU bootstrap
+//!    completes its startup requirements and releases the lock. Treat the
+//!    release and the return to the configured map as separate events.
+//!    Official at this boundary. U-2802 covers the interlock's observable
+//!    timing and blocked-read data. \[1\]
+//!
+//! 6. **Retail firmware and cartridge acceptance.** Start the selected
+//!    console ROM from reset, and let it set memory and clocks, run the GPU
+//!    bootstrap, initialize display and sound, and execute its own cartridge
+//!    boot path. The familiar retail sequence shows the Jaguar mark and the
+//!    Atari letters/cube with startup sound before normal cartridge
+//!    handoff. The encrypted startup block belongs to the cartridge image.
+//!    The running firmware uses the GPU to process and validate that block.
+//!    Preserve the retail ROM's acceptance decision by executing the supplied
+//!    ROM and cartridge on the emulated devices. A successful ordinary
+//!    retail handoff runs the 68000 cartridge program, typically at
+//!    `$802000`, in supervisor mode with SSP `$4000`. Both firmware
+//!    revisions leave USP uninitialized. A failed cartridge check stays in
+//!    firmware without handing control to the game. A red screen after the
+//!    logo is a documented user-visible cart failure, while malformed layouts
+//!    can stop earlier. The loader's file recognition and the guest's
+//!    authentication result are separate. Single-source (Virtual Jaguar)
+//!    for the reference handoff and early stop, single-source (Jaguar FAQ)
+//!    for the red-screen report, project policy for real firmware execution.
+//!   \[5\] \[7\] \[9\]
+//!
+//!    - **Series K.** The original retail image installs a RAM workspace
+//!      and a small 68000 continuation without building a complete software
+//!      exception vector table. Pin this revision for a stock Series K trace.
+//!      Single-source (Virtual Jaguar). \[4\] \[5\]
+//!    - **Model M.** The later retail image follows its own startup
+//!      sequence through the same conventional supervisor-mode handoff.
+//!      Virtual Jaguar documents a different boot workspace layout. Use
+//!      the selected ROM's actual writes and interrupt schedule through the
+//!      animation and into the cartridge. Exact per-revision timing and
+//!      handoff residue are U-2803. Single-source (Virtual Jaguar). \[5\]
+//!    - **Stubulator '93 / '94.** Select the matching development ROM at the
+//!      console ROM position. The startup role is to initialize the console
+//!      and provide the Alpine host debugger's memory-transfer and execution
+//!      control endpoint. The two versions have distinct image identities.
+//!      Revision-specific startup and debugger differences are U-2804.
+//!      Single-source (Alpine description and Virtual Jaguar identity list).
+//!      \[5\] \[8\]
+//!
+//! 7. **Interrupt route.** Tom latches video (VI compare), GPU, OP stop,
+//!    Tom PIT and Jerry in INT1 bits 0–4 respectively. Jerry's external,
+//!    DSP, timer 1, timer 2, UART and synchronous serial sources funnel
+//!    through JINTCTRL to DINT, which Tom observes as a rising edge. Tom
+//!    alone drives the console's level-2 68000 interrupt through IPL1.
+//!    On level-2 acknowledge Tom supplies vector `$40` (vector table
+//!    address `$000100`). INT1 pending bits are cleared by writes to
+//!    their corresponding high-byte bits. End service with a write to INT2
+//!    to restore bus priorities. Virtual Jaguar drops its CPU request on
+//!    acknowledge, independently of the source latches. U-2805 tracks
+//!    whether the pin reasserts when another enabled source is still pending.
+//!    Official for source routing and software clear, consensus for the
+//!    level and vector, single-source (Virtual Jaguar) for request release.
+//!    \[1\] \[4\] \[6\]
+//!
+//! 8. **Firmware roles.** The catalogue identifies 128 KiB console ROM
+//!    images by hash. Reference CRC32 values are `FB731AAA` (Series K),
+//!    `AE25BDF5` (Model M), `E60277BB` (Stubulator '93) and `8D15DBC6`
+//!    (Stubulator '94). Retail and developer Jaguar CD firmware are separate
+//!    expansion ROM roles, in addition to the selected console ROM on a
+//!    cold CD boot. Report an unresolved required role before reset, naming
+//!    the missing console, development or CD firmware as applicable.
+//!    An installed ROM reaching a guest error screen is a running machine
+//!    with a firmware outcome. Project policy for required roles and
+//!    reporting, single-source (Virtual Jaguar) for CRC identities. \[5\] \[9\]
+//!
+//! ## Known unknowns
+//!
+//! - U-2800 — Board open-bus values and absent DRAM selects. Blocked on
+//!   hardware. Probe undriven addresses from both masters after alternating
+//!   known bus values, with byte, word and long reads.
+//! - U-2801 — Physical console ROM mirrors beyond the confirmed 128 KiB
+//!   window. Blocked on hardware. Compare ROM select and address strobes on
+//!   K and M boards during reset and after MEMCON1 configuration.
+//! - U-2802 — Reset-lock readback and first eligible OP/blitter cycle.
+//!   Blocked on hardware. Observe the stock firmware's startup and first
+//!   GPU, OP and blitter bus activity after reset.
+//! - U-2803 — Retail revision timing and final handoff register state.
+//!   Blocked on captures. Compare stock K and M with the same accepted
+//!   cartridge in each region, recording video, audio and first game fetch.
+//! - U-2804 — Stubulator startup and debugger changes. Compare reset-to-ready
+//!   behavior and ordinary Alpine host commands on each stock development ROM.
+//! - U-2805 — IPL1 timing across IACK and multiple pending sources. Blocked
+//!   on hardware. Capture IPL1, FC lines and INT1/INT2 writes with two
+//!   independent pending sources.
+//!
+//! ## References
+//!
+//! \[1\] Atari, [Jaguar Technical Reference Manual, Revision 8][trm], scan
+//! hosted by Hill Software. Pp. 7–11 (bus and memory), 16–17 (INT1/INT2),
+//! 59–62 (GPU control), 83–92 (Jerry), 113–125 (pins) and 133 (reset lock).
+//!
+//! \[2\] Atari, [Jaguar Technical Reference V10.0][v10], SgM Electrosoft
+//! transcription hosted by Device.Report, pp. 6–8 (video and system clocks).
+//!
+//! \[3\] Atari, Jaguar CD-ROM developer manual (1995), via the Atari Jaguar
+//! Developer Reference [hardware][cd] and [sector terminology][sectors]
+//! transcriptions.
+//!
+//! \[4\] [Virtual Jaguar libretro v3.16.0][vj], commit
+//! `128e158ea460cdf0ff76b1341b7ff12f1bc6c78e`.
+//! `src/core/jaguar.h:58–61` (rates), `src/core/jaguar.c:89–97,464–482,
+//! 582–602,626–654,1060–1124,1137–1155,1584–1592` (IRQ, decode and reset),
+//! `src/tom/tom.c:610–647,2320–2357` (pending and enable),
+//! `src/jerry/jerry.c:345–365,382–409` (serial timing).
+//!
+//! \[5\] [Virtual Jaguar libretro v3.16.0][vj], same pin.
+//! `docs/bios.md:13–25,32–55,64–78`, `src/core/biosdb.c:20–23`.
+//!
+//! \[6\] [MAME Jaguar driver][mame], commit
+//! `492ba87b59b1c76884736f05c209c36cf4d59270`.
+//! `src/mame/atari/jaguar.cpp:1074–1086,1129–1141,1272–1297,1317–1330`
+//! (console decode and CPU space).
+//!
+//! \[7\] Robert A. Jung, [Atari Jaguar FAQ][faq], Jaguar red-screen reports.
+//!
+//! \[8\] Glenn Bruner, [Alpine Development System][alpine], Stubulator role.
+//!
+//! \[9\] [M-JAG plan r2][plan], D3, D4 and D11.
+//!
+//! [#541]: https://github.com/Tower-of-Power/topemu/issues/541
+//! [#571]: https://github.com/Tower-of-Power/topemu/issues/571
+//! [trm]: https://www.hillsoftware.com/files/atari/jaguar/jag_v8.pdf
+//! [v10]: https://device.report/m/d954ae688fc4d2361ffae8bcf0c944b0f16674d5ab77460d7c17ba0d67391b53.pdf
+//! [cd]: https://asterick.github.io/jag-docs/cdrom/hardware.html
+//! [sectors]: https://asterick.github.io/jag-docs/cdrom/overview.html
+//! [vj]: https://github.com/libretro/virtualjaguar-libretro/tree/128e158ea460cdf0ff76b1341b7ff12f1bc6c78e
+//! [mame]: https://github.com/mamedev/mame/blob/492ba87b59b1c76884736f05c209c36cf4d59270/src/mame/atari/jaguar.cpp
+//! [faq]: https://www.atariage.com/Jaguar/faq/index.html?SystemID=JAGUAR
+//! [alpine]: https://www.jagware.org/jag_uploads/dev/glenn_bruner_atarishowroom/alpine.htm
+//! [plan]: https://plans.paulo.dev/p/m-jag-atari-jaguar-e-jaguar-cd-2da3dea0
 
 pub mod ports;

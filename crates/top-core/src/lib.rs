@@ -20,6 +20,7 @@ mod cdrom;
 mod diagnostics;
 mod exec;
 pub mod gb;
+pub mod gba;
 pub mod iso9660;
 pub mod jag;
 pub mod lynx;
