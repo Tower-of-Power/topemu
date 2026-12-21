@@ -25,3 +25,6 @@
 4e455343 9 e3ceb2b0a50d07f3
 # Famicom Disk System drive and audio continuation (#855).
 4e455343 10 3e42e8ff8dc86f2d
+# NES Konami VRC7 board latches and independent OPLL resonator audio (#768).
+4e455343 11 017534c7c42a0d5c
+4e565243 1 123f086e6048b62c

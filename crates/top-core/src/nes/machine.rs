@@ -38,6 +38,7 @@ use super::{
     profile::{NesConfig, NesConsoleProfile},
     state::{BootIdentity, HostInputs, NesHostEvent},
     sunsoft5b::{Sunsoft5bAudio, scale_sunsoft5b},
+    vrc7_audio::Vrc7Audio,
 };
 use crate::exec::{Exec, Execution, Resource, Storage};
 
@@ -373,6 +374,7 @@ pub struct NesMachine {
     pub(crate) cart: NesBoard,
     pub(crate) cheats: top_cheats::Patches,
     pub(crate) audio: ExpansionAudio,
+    pub(crate) vrc7_audio: Option<Vrc7Audio>,
     pub(super) boot_identity: Option<BootIdentity>,
     pub(super) initial_battery_ram: Option<Box<[u8]>>,
     pub(super) host: HostInputs,
@@ -412,6 +414,7 @@ impl NesMachine {
 
         let ppu = PpuRegs::cold(cart.mirroring());
         let audio = ExpansionAudio::for_board(&cart);
+        let vrc7_audio = cart.has_vrc7_audio().then(Vrc7Audio::cold);
         Ok(Self {
             config,
             cpu: RicohCpu::cold(config.profile),
@@ -424,6 +427,7 @@ impl NesMachine {
             cart,
             cheats: top_cheats::Patches::new(),
             audio,
+            vrc7_audio,
             boot_identity: None,
             initial_battery_ram: None,
             host: HostInputs::cold(),
@@ -445,7 +449,12 @@ impl NesMachine {
         self.dma.reset_warm();
         self.joy.reset_warm();
         self.cart.reset_m2_only();
-        if let Some(sample) = self.cart.audio_sample() {
+        if let Some(sample) = self
+            .vrc7_audio
+            .as_ref()
+            .map(Vrc7Audio::held_sample)
+            .or_else(|| self.cart.audio_sample())
+        {
             self.audio.set_sample(sample);
         } else {
             self.audio.reset();
@@ -523,6 +532,9 @@ impl NesMachine {
     /// Current held pre-routing expansion-audio stem (signed Q15).
     #[must_use]
     pub fn expansion_sample(&self) -> i16 {
+        if let Some(vrc7) = &self.vrc7_audio {
+            return vrc7.held_sample();
+        }
         self.cart
             .audio_sample()
             .unwrap_or_else(|| self.audio.held_sample())
@@ -687,7 +699,12 @@ impl NesMachine {
         let ppu_dot_ticks = tb.ppu_dot_ticks();
         let phi2_edge = tb.phi2_edge();
         let vbl_line = tb.vblank_start_line();
-        if let Some(sample) = self.cart.audio_sample() {
+        if let Some(sample) = self
+            .vrc7_audio
+            .as_ref()
+            .map(Vrc7Audio::held_sample)
+            .or_else(|| self.cart.audio_sample())
+        {
             self.audio.set_sample(sample);
         }
         let mut stems = self.apu.stems();
@@ -700,13 +717,18 @@ impl NesMachine {
             let ppu_at = self.board.next_ppu_dot_at;
             let cpu_at = self.board.next_cpu_cycle_at;
             let (sample_at, effect_at) = self.pending_receipt_edges(cpu_ticks, phi2_edge);
+            let vrc7_at = self
+                .vrc7_audio
+                .as_ref()
+                .map_or(u64::MAX, Vrc7Audio::due_tick);
 
             let host_at = self.host.next_edge();
             let at = ppu_at
                 .min(cpu_at)
                 .min(sample_at)
                 .min(effect_at)
-                .min(host_at);
+                .min(host_at)
+                .min(vrc7_at);
             // Phase 0: exclusive cut check before any mutation at `at`.
             if at >= exec.stop_at {
                 break;
@@ -741,8 +763,8 @@ impl NesMachine {
                 self.debug_raster(exec, hook, at);
             }
 
-            // Close samples on the old DAC levels before any APU mutation at this edge.
-            let apu_edge = at == effect_at || at == cpu_at || at == host_at;
+            // Close samples on the old DAC levels before any APU or expansion mutation at this edge.
+            let apu_edge = at == effect_at || at == cpu_at || at == host_at || at == vrc7_at;
             if apu_edge {
                 self.mixer.advance(at, timing, &mut PcmOutput(output));
             }
@@ -776,6 +798,15 @@ impl NesMachine {
                 if ev.frame_cut {
                     self.board.frame_cut_seq = self.board.frame_cut_seq.wrapping_add(1);
                 }
+            }
+
+            // Phase 3b: VRC7 independent resonator step due at `at`, strictly
+            // before any Phase 4 CPU `$9010`/`$9030`/`$E000` write at `at`.
+            if at == vrc7_at
+                && let Some(vrc7) = &mut self.vrc7_audio
+            {
+                vrc7.step(timing);
+                self.audio.set_sample(vrc7.held_sample());
             }
 
             // Phase 4a: CPU φ2 line sample edge (active CPU cycle or DMA-held cycle).
@@ -1207,6 +1238,7 @@ impl NesMachine {
                 cart: &mut self.cart,
                 cheats: &self.cheats,
                 audio: &mut self.audio,
+                vrc7_audio: self.vrc7_audio.as_mut(),
                 open_bus: &mut self.board.open_bus,
                 m2_cycle: self.board.m2_cycle,
                 profile: self.config.profile,
@@ -1534,6 +1566,7 @@ pub(super) struct NesCpuBus<'a> {
     cart: &'a mut NesBoard,
     cheats: &'a top_cheats::Patches,
     audio: &'a mut ExpansionAudio,
+    vrc7_audio: Option<&'a mut Vrc7Audio>,
     open_bus: &'a mut u8,
     m2_cycle: u64,
     profile: NesConsoleProfile,
@@ -1618,7 +1651,15 @@ impl NesCpuBus<'_> {
             0x4018..=0x401f => {}
             0x4020..=0xffff => {
                 let strobe = self.cart.write_cpu(addr, value, self.m2_cycle);
-                self.audio.forward(strobe, self.cart.audio_sample());
+                if let (Some(vrc7), Some(strobe)) = (self.vrc7_audio.as_deref_mut(), strobe) {
+                    vrc7.write_strobe(strobe);
+                }
+                let sample = self
+                    .vrc7_audio
+                    .as_deref()
+                    .map(Vrc7Audio::held_sample)
+                    .or_else(|| self.cart.audio_sample());
+                self.audio.forward(strobe, sample);
             }
         }
         self.dma.finish_cycle_oe(self.joy, self.profile, 0);

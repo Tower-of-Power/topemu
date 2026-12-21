@@ -8,7 +8,7 @@ use top_state::{MemBlock, StateError};
 use super::{
     AudioStrobe, CpuBusOp, CpuReadResult, DiscreteBoard, FdsBoard, Fme7Board, Mirroring, Mmc1Board,
     Mmc3Board, Mmc24Board, N163Board, NesBoardTrait, NesCartState, NromCart, Sunsoft5bState,
-    Vrc6Board, Vrc24Board,
+    Vrc6Board, Vrc7Board, Vrc24Board,
 };
 
 #[cfg(test)]
@@ -26,6 +26,7 @@ pub enum NesBoard {
     N163(N163Board),
     Vrc6(Vrc6Board),
     Fds(FdsBoard),
+    Vrc7(Vrc7Board),
     #[cfg(test)]
     StandInMmc3(StandInMmc3),
     #[cfg(test)]
@@ -47,6 +48,7 @@ macro_rules! board_value {
             Self::N163(board) => board.$getter(),
             Self::Vrc6(board) => board.$getter(),
             Self::Fds($fds) => $mapped,
+            Self::Vrc7(board) => board.$getter(),
             #[cfg(test)]
             Self::StandInMmc3(_) | Self::StandInMmc5(_) | Self::StandInFds(_) => $fallback,
         }
@@ -71,6 +73,7 @@ impl NesBoard {
             19 => resolved.to_n163().map(Self::N163),
             21 | 22 | 23 | 25 => resolved.to_vrc24().map(Self::Vrc24),
             24 | 26 => resolved.to_vrc6().map(Self::Vrc6),
+            85 => resolved.to_vrc7().map(Self::Vrc7),
             mapper => Err(LoadError::UnsupportedBoard {
                 mapper,
                 submapper: resolved.board.submapper.value,
@@ -119,6 +122,7 @@ impl NesBoard {
             Self::N163(board) => board.chr_len(),
             Self::Vrc6(board) => board.chr_len(),
             Self::Fds(_) => FdsBoard::CHR_ROM_LEN,
+            Self::Vrc7(board) => board.chr_len(),
             #[cfg(test)]
             Self::StandInMmc3(_) | Self::StandInMmc5(_) | Self::StandInFds(_) => 0,
         }
@@ -161,6 +165,7 @@ impl NesBoard {
             Self::N163(board) => board.chr_ram_block(),
             Self::Vrc6(board) => board.chr_ram_block(),
             Self::Fds(board) => board.chr_ram_block(),
+            Self::Vrc7(board) => board.chr_ram_block(),
             Self::Mmc24(_) => None,
             #[cfg(test)]
             Self::StandInMmc3(_) | Self::StandInMmc5(_) | Self::StandInFds(_) => None,
@@ -179,6 +184,7 @@ impl NesBoard {
             Self::N163(board) => board.chr_ram_block_mut(),
             Self::Vrc6(board) => board.chr_ram_block_mut(),
             Self::Fds(board) => board.chr_ram_block_mut(),
+            Self::Vrc7(board) => board.chr_ram_block_mut(),
             Self::Mmc24(_) => None,
             #[cfg(test)]
             Self::StandInMmc3(_) | Self::StandInMmc5(_) | Self::StandInFds(_) => None,
@@ -200,7 +206,8 @@ impl NesBoard {
             | Self::Vrc24(_)
             | Self::N163(_)
             | Self::Vrc6(_)
-            | Self::Fds(_) => None,
+            | Self::Fds(_)
+            | Self::Vrc7(_) => None,
             #[cfg(test)]
             Self::StandInMmc3(_) | Self::StandInMmc5(_) | Self::StandInFds(_) => None,
         }
@@ -217,6 +224,26 @@ impl NesBoard {
                     false
                 }
             }
+            Self::Nrom(_)
+            | Self::Discrete(_)
+            | Self::Mmc3(_)
+            | Self::Mmc1(_)
+            | Self::Fme7(_)
+            | Self::Mmc24(_)
+            | Self::Vrc24(_)
+            | Self::N163(_)
+            | Self::Vrc6(_)
+            | Self::Fds(_)
+            | Self::Vrc7(_) => false,
+            #[cfg(test)]
+            Self::StandInMmc3(_) | Self::StandInMmc5(_) | Self::StandInFds(_) => false,
+        }
+    }
+
+    #[cfg_attr(test, allow(clippy::match_same_arms))]
+    pub(super) const fn has_vrc7_audio(&self) -> bool {
+        match self {
+            Self::Vrc7(board) => board.has_expansion_audio(),
             Self::Nrom(_)
             | Self::Discrete(_)
             | Self::Mmc3(_)
@@ -278,6 +305,7 @@ impl NesBoard {
             Self::N163(board) => Box::from(board.board_identity_bytes().as_slice()),
             Self::Vrc6(board) => Box::from(board.board_identity_bytes().as_slice()),
             Self::Fds(board) => board.board_identity_bytes(),
+            Self::Vrc7(board) => Box::from(board.board_identity_bytes().as_slice()),
             #[cfg(test)]
             Self::StandInMmc3(_) | Self::StandInMmc5(_) | Self::StandInFds(_) => {
                 Box::from(&b"test board"[..])
@@ -303,6 +331,7 @@ impl NesBoard {
             Self::N163(board) => board.cold_mirroring(),
             Self::Vrc6(board) => board.cold_mirroring(),
             Self::Fds(_) => FdsBoard::COLD_MIRRORING,
+            Self::Vrc7(board) => board.cold_mirroring(),
             #[cfg(test)]
             Self::StandInMmc3(_) | Self::StandInMmc5(_) | Self::StandInFds(_) => self.mirroring(),
         }
@@ -349,6 +378,10 @@ impl NesBoard {
                 state.kind = 9;
                 state.fds = board.save_state();
             }
+            Self::Vrc7(board) => {
+                state.kind = 10;
+                state.vrc7 = board.save_state();
+            }
             Self::Nrom(_) => {}
             #[cfg(test)]
             Self::StandInMmc3(_) | Self::StandInMmc5(_) | Self::StandInFds(_) => {}
@@ -379,6 +412,7 @@ impl NesBoard {
             (Self::N163(board), 7) => board.validate_state(&state.n163),
             (Self::Vrc6(board), 8) => board.validate_state(&state.vrc6),
             (Self::Fds(board), 9) => board.validate_state(&state.fds),
+            (Self::Vrc7(board), 10) => board.validate_state(&state.vrc7),
             (Self::Nrom(_), 0) => Ok(()),
             #[cfg(test)]
             (Self::StandInMmc3(_) | Self::StandInMmc5(_) | Self::StandInFds(_), 0) => Ok(()),
@@ -392,7 +426,8 @@ impl NesBoard {
                 | Self::Vrc24(_)
                 | Self::N163(_)
                 | Self::Vrc6(_)
-                | Self::Fds(_),
+                | Self::Fds(_)
+                | Self::Vrc7(_),
                 _,
             ) => Err(StateError::InvalidScalar),
             #[cfg(test)]
@@ -419,6 +454,7 @@ impl NesBoard {
             Self::N163(board) => board.load_state(&state.n163),
             Self::Vrc6(board) => board.load_state(&state.vrc6),
             Self::Fds(board) => board.load_state(&state.fds),
+            Self::Vrc7(board) => board.load_state(&state.vrc7),
             Self::Nrom(_) => Ok(()),
             #[cfg(test)]
             Self::StandInMmc3(_) | Self::StandInMmc5(_) | Self::StandInFds(_) => Ok(()),
@@ -435,6 +471,7 @@ impl NesBoard {
             Self::Vrc6(board) => sample == board.audio_sample_for_state(&state.vrc6),
             Self::Fds(_) => sample == state.fds.expansion_sample(),
             Self::Fme7(board) => board.has_expansion_audio() || sample == 0,
+            Self::Vrc7(board) => board.has_expansion_audio() || sample == 0,
             Self::Nrom(_) | Self::N163(_) => true,
             Self::Discrete(_) | Self::Mmc3(_) | Self::Mmc1(_) | Self::Mmc24(_) | Self::Vrc24(_) => {
                 sample == 0
@@ -463,6 +500,7 @@ macro_rules! dispatch_board {
             Self::N163(board) => NesBoardTrait::$method(board, $($arg),*),
             Self::Vrc6(board) => NesBoardTrait::$method(board, $($arg),*),
             Self::Fds(board) => NesBoardTrait::$method(board, $($arg),*),
+            Self::Vrc7(board) => NesBoardTrait::$method(board, $($arg),*),
             #[cfg(test)]
             Self::StandInMmc3(board) => NesBoardTrait::$method(board, $($arg),*),
             #[cfg(test)]

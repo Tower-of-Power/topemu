@@ -29,6 +29,7 @@ use super::{
     ppu_regs::PpuRegState,
     profile::{NesConfig, NesConsoleProfile, PowerOnRamPattern},
     sunsoft5b::Sunsoft5bAudio,
+    vrc7_audio::{NVRC_CHUNK, NVRC_VERSION, Vrc7AudioState},
 };
 
 const CORE1_MAGIC: [u8; 4] = *b"NC1S";
@@ -97,11 +98,25 @@ impl Stateful for NesMachine {
     fn load_scalars(&mut self, src: &NesContinuation) {
         self.load_core_scalars(&src.core);
         self.host = src.host;
+        if let (Some(vrc7), Some(state)) = (&mut self.vrc7_audio, &src.vrc7_audio) {
+            vrc7.load_state(*state);
+            self.audio.set_sample(vrc7.held_sample());
+        }
     }
 
     fn validate(s: &NesContinuation, config: &NesConfig) -> Result<(), StateError> {
         Self::validate_core(&s.core, config)?;
-        s.host.validate(config.profile)
+        s.host.validate(config.profile)?;
+        if let Some(vrc7) = &s.vrc7_audio {
+            if s.core.cart.kind != 10
+                || vrc7.sound_disable != s.core.cart.vrc7.sound_disable
+                || s.core.expansion_sample != vrc7.held_stem
+            {
+                return Err(StateError::InvalidScalar);
+            }
+            vrc7.validate_shape(config.profile.timing())?;
+        }
+        Ok(())
     }
 
     fn validate_cut(s: &NesContinuation, config: &NesConfig, cut: Time) -> Result<(), StateError> {
@@ -110,6 +125,15 @@ impl Stateful for NesMachine {
             return Err(StateError::InvalidScalar);
         }
         Self::validate_core_cut(&s.core, config, cut)?;
+        if let Some(vrc7) = &s.vrc7_audio {
+            if s.core.cart.kind != 10
+                || vrc7.sound_disable != s.core.cart.vrc7.sound_disable
+                || s.core.expansion_sample != vrc7.held_stem
+            {
+                return Err(StateError::InvalidScalar);
+            }
+            vrc7.validate_at_cut(config.profile.timing(), cut.edge)?;
+        }
         validate_receipt(&s.core, *config, cut.edge)
     }
 
@@ -165,6 +189,9 @@ impl Stateful for NesMachine {
 
 impl NesMachine {
     fn validate_mounted(&self, scalars: &NesContinuation) -> Result<(), StateError> {
+        if scalars.vrc7_audio.is_some() != self.vrc7_audio.is_some() {
+            return Err(StateError::InvalidScalar);
+        }
         self.validate_cart_and_audio(&scalars.core)?;
         if scalars.host.events.iter().any(|event| {
             event
@@ -729,6 +756,8 @@ pub struct NesContinuation {
     core: NesScalars,
     #[id(2)]
     host: HostInputs,
+    #[id(3)]
+    vrc7_audio: Option<Vrc7AudioState>,
 }
 
 impl NesMachine {
@@ -736,6 +765,10 @@ impl NesMachine {
         NesContinuation {
             core: self.scalars(),
             host: self.host,
+            vrc7_audio: self
+                .vrc7_audio
+                .as_ref()
+                .map(super::vrc7_audio::Vrc7Audio::save_state),
         }
     }
 }
@@ -775,6 +808,9 @@ impl FileMachine for NesMachine {
         visit(v, [3, 0, 0, 0], NESC_CHUNK, NESC_VERSION, &mut s.core.cart)?;
         visit(v, [4, 0, 0, 0], *b"NESA", 1, &mut s.core.apu)?;
         visit(v, [5, 0, 0, 0], *b"NESM", 1, &mut s.core.mixer)?;
+        if let Some(vrc7) = &mut s.vrc7_audio {
+            visit(v, [6, 0, 0, 0], NVRC_CHUNK, NVRC_VERSION, vrc7)?;
+        }
         s.core.board = board.clock;
         s.core.joy = board.joy;
         s.core.dma = board.dma;
@@ -788,6 +824,9 @@ impl FileMachine for NesMachine {
         s: &mut NesContinuation,
         v: &mut V,
     ) -> Result<(), Error> {
+        if s.vrc7_audio.is_some() != self.vrc7_audio.is_some() {
+            return Err(Error::Scalar(StateError::InvalidScalar));
+        }
         Self::visit(s, v)?;
         self.validate_mounted(s)?;
         Ok(())
@@ -821,7 +860,7 @@ pub struct NesBootMedia<'a> {
     pub battery_ram: Option<&'a [u8]>,
 }
 
-pub(super) const BEHAVIOUR_EPOCH: u32 = 13;
+pub(super) const BEHAVIOUR_EPOCH: u32 = 14;
 const POLICY: &[u8] = b"NES/RP2A03-RP2A07/tie-v1/frame-cut-1/expmix-1/pcm48000";
 
 #[derive(Clone)]
