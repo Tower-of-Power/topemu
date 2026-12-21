@@ -97,9 +97,9 @@ fn seeded_expression_trees_round_trip_through_source() {
 fn a7800_inspection_uses_captured_device_and_position_operands() {
     struct View;
 
-    impl top_host_api::A7800Probe for View {
-        fn byte(&self, device: top_host_api::A7800Device, address: u32) -> Option<u8> {
-            (device == top_host_api::A7800Device::Maria && address == 2).then_some(0x35)
+    impl top_bus::a7800::A7800Probe for View {
+        fn byte(&self, device: top_bus::a7800::A7800Device, address: u32) -> Option<u8> {
+            (device == top_bus::a7800::A7800Device::Maria && address == 2).then_some(0x35)
         }
 
         fn beam(&self) -> Option<(u16, u16)> {

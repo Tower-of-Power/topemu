@@ -480,7 +480,7 @@ impl GuestCpu {
             Self::MadamCel => "MADAM CEL",
             Self::Dspp => "DSPP",
             Self::Arm7Tdmi => "ARM7TDMI",
-            Self::Sally => "Sally",
+            Self::Sally => "SALLY",
             Self::MariaDma => "MARIA DMA",
         }
     }

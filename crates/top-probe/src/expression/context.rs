@@ -73,7 +73,7 @@ pub enum Context<'a> {
         cpu: Cpu,
     },
     Nes(NesExpressionContext<'a>),
-    A7800(&'a dyn top_host_api::A7800Probe),
+    A7800(&'a dyn top_bus::a7800::A7800Probe),
     SnesStop {
         system: &'a System<Snes>,
         cpu: SnesCpu,

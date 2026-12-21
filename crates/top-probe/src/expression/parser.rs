@@ -269,12 +269,11 @@ impl<'a> Parser<'a> {
                 "beam_x" => Op::A7800Position(A7800Position::BeamX),
                 "beam_y" => Op::A7800Position(A7800Position::BeamY),
                 "zone" => Op::A7800Position(A7800Position::Zone),
-                name => Op::Constant(i64::from(
-                    a7800_device(name)
-                        .ok_or_else(|| error(ParseError::UnknownName))?
-                        .source()
-                        .0,
-                )),
+                name => {
+                    let device =
+                        a7800_device(name).ok_or_else(|| error(ParseError::UnknownName))?;
+                    Op::Constant(i64::from(device as u8))
+                }
             }
         } else if self.selector == Selector::Nes {
             Op::NesOperand(

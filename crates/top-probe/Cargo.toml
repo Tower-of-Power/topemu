@@ -12,12 +12,9 @@ workspace = true
 [dependencies]
 elf = { version = "=0.8.0", default-features = false }
 gimli = { version = "=0.32.3", default-features = false, features = ["read"] }
-top-core = { path = "../top-core" }
-top-host-api = { path = "../top-host-api" }
-top-v810 = { path = "../top-v810" }
-
-[dev-dependencies]
 top-bus = { path = "../top-bus" }
+top-core = { path = "../top-core" }
+top-v810 = { path = "../top-v810" }
 
 [[test]]
 name = "stoppable"

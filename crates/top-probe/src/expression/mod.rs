@@ -17,8 +17,8 @@ pub use context::{CapturedAddress, CapturedStorage, Context, CpuRegisters, Event
 use nes::NesOperand;
 pub use snes::SnesCpu;
 use snes::SnesSpace;
+use top_bus::a7800::A7800Device;
 use top_core::nes::NesMemory;
-use top_host_api::A7800Device;
 
 /// A Z80 register name of the condition language, for a debugger facet that evaluates
 /// conditions against its own machine state instead of an MD observation.
