@@ -1550,6 +1550,17 @@ fn pokey_identity() {
 }
 
 #[test]
+fn gba_video_pipeline_identity() {
+    use top_agb_ppu::{AgbPpu, AgbPpuState};
+    use top_state::{Stateful, file};
+
+    assert_eq!((AgbPpu::CHUNK, AgbPpu::VERSION), (*b"GBAV", 1));
+    let layout = file::layout::<AgbPpuState>();
+    assert_eq!(layout, 0x3cd9_b053_d2ac_6b84);
+    file::assert_locked_layout(AgbPpu::CHUNK, AgbPpu::VERSION, layout);
+}
+
+#[test]
 fn gba_shared_tags_are_append_only() {
     use top_core::{
         av::SourceId,
