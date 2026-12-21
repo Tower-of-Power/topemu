@@ -50,10 +50,14 @@ pub enum Stage {
     SnesSmp,
     SnesDsp,
     NesVideo,
+    PcfxCpu,
+    PcfxVideo,
+    PcfxKing,
+    PcfxAudio,
 }
 
 impl Stage {
-    pub const ALL: [Self; 45] = [
+    pub const ALL: [Self; 49] = [
         Self::M68000,
         Self::Z80,
         Self::Video,
@@ -99,6 +103,10 @@ impl Stage {
         Self::SnesSmp,
         Self::SnesDsp,
         Self::NesVideo,
+        Self::PcfxCpu,
+        Self::PcfxVideo,
+        Self::PcfxKing,
+        Self::PcfxAudio,
     ];
 
     #[must_use]
@@ -149,6 +157,10 @@ impl Stage {
             Self::SnesSmp => "S-SMP (SPC700)",
             Self::SnesDsp => "S-DSP",
             Self::NesVideo => "NES video (palette, crop, NTSC)",
+            Self::PcfxCpu => "V810",
+            Self::PcfxVideo => "PC-FX video timing",
+            Self::PcfxKing => "KING / drive",
+            Self::PcfxAudio => "PC-FX audio",
         }
     }
 
@@ -162,12 +174,13 @@ impl Stage {
             | Self::ShSlave
             | Self::Tlcs900
             | Self::SnesCpu
-            | Self::SnesSmp => "instructions",
+            | Self::SnesSmp
+            | Self::PcfxCpu => "instructions",
             Self::Video | Self::SnesPpu => "dots",
-            Self::Vdp => "device edges",
+            Self::Vdp | Self::PcfxVideo | Self::PcfxKing => "device edges",
             Self::Fm => "operator slots",
             Self::Psg => "master ticks",
-            Self::Mix | Self::NgcdMix | Self::NgpMix => "PCM frames",
+            Self::Mix | Self::NgcdMix | Self::NgpMix | Self::PcfxAudio => "PCM frames",
             Self::LspcRender | Self::K2geRender | Self::NesVideo => "scanlines",
             Self::T6w28 => "PSG visits",
             Self::NgpMcu => "device updates",

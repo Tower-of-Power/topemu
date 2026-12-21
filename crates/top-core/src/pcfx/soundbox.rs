@@ -290,3 +290,9 @@
 //! source exposure is research-only. An independent Stage 2 author implements
 //! from this spec. Mednafen offers a faulty-encoder compatibility option and
 //! a reset-click suppression option. Both are excluded from this contract.
+
+/// Board-facing slot for the write-only HuC6230. CORE1 publishes timed
+/// silence; #700 mounts the chip here.
+pub(super) struct SoundBox;
+
+impl super::devices::Device for SoundBox {}

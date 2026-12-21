@@ -11,6 +11,25 @@ pub mod recording;
 
 pub const STAGES: usize = Stage::ALL.len();
 
+/// PC-FX panel stages. Chip slots retain these labels when their implementations land.
+pub const PCFX_STAGES: &[Stage] = &[
+    Stage::PcfxCpu,
+    Stage::BusDecode,
+    Stage::PcfxVideo,
+    Stage::PcfxKing,
+    Stage::PcfxAudio,
+    Stage::Scheduler,
+    Stage::Presentation,
+    Stage::Idle,
+];
+
+/// Nominal NTSC field budget for the short or long hardware field.
+#[must_use]
+pub const fn pcfx_field_budget(short: bool) -> Duration {
+    let ticks = top_time::PcfxTimebase::LINE * if short { 262 } else { 263 };
+    Duration::from_nanos(ticks * 1_000_000_000 / top_time::PcfxTimebase::RATE)
+}
+
 /// Exclusive groups shared by the 32X CD panel and the headless runner.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum X32CdGroup {

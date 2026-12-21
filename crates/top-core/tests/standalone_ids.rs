@@ -1538,3 +1538,39 @@ fn gba_arm7_cpu_identity() {
         (*b"ARM7", 1, 0x3d4a_784c_380d_b2c9),
     );
 }
+
+#[path = "../../../testroms/pcfx/v810.rs"]
+mod pcfx_fixture;
+
+#[test]
+fn pcfx_standalone_identity_selects_backup_geometry() {
+    use top_core::pcfx::{Pcfx, PcfxBios, PcfxMachine, PcfxProfile};
+    use top_state::{Stateful, file};
+
+    let boot = |card| {
+        let bios = PcfxBios::synthetic(pcfx_fixture::mailbox_image().into_boxed_slice()).unwrap();
+        System::<Pcfx>::pcfx_power_on(PcfxProfile::console(&bios, card), bios, INSTANCE).unwrap()
+    };
+    let base = boot(false);
+    let fitted = boot(true);
+    assert_eq!(Pcfx::REFERENCE_DOMAIN, top_time::DomainId::Pcfx);
+    assert_eq!((PcfxMachine::CHUNK, PcfxMachine::VERSION), (*b"PCFB", 1));
+    file::assert_locked_layout(*b"V810", 1, file::layout::<top_v810::Snapshot>());
+    assert_eq!(base.behaviour_epoch(), 1);
+    assert_ne!(
+        base.pcfx_replay_fingerprint(),
+        fitted.pcfx_replay_fingerprint()
+    );
+    assert!(fitted.pcfx_positional_len() > base.pcfx_positional_len());
+    let mut tools = base.pcfx_file_tools().unwrap();
+    let mut wire = vec![0; tools.bound];
+    let len = base.pcfx_save_file(&mut wire, &mut tools).unwrap();
+    let mut other = boot(true);
+    let mut other_tools = other.pcfx_file_tools().unwrap();
+    assert!(
+        other
+            .pcfx_load_file(&wire[..len], &mut other_tools)
+            .is_err()
+    );
+    assert_eq!(other.cut(), Time::pcfx(0));
+}

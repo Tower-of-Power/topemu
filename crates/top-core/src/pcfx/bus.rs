@@ -1,0 +1,511 @@
+// SPDX-License-Identifier: MPL-2.0
+//! PC-FX decoder and external bus effects. See [the board map](super::board)
+//! and notes 1–7, 18–20 and 22–23 for access widths, waits and byte lanes.
+
+use alloc::boxed::Box;
+
+use top_state::{MemBlock, Pod};
+use top_time::PcfxTimebase;
+use top_v810::{Beat, Bus, BusResult, BusState, Grant, Lock, Space, Width, WordBus};
+
+use super::{
+    backup::Backup,
+    board::*,
+    cd::Drive,
+    devices::{BoardPart, ConsolePart, Device},
+    huc6261::Timing,
+    input::KPort,
+    interrupt::Interrupt,
+    king::King,
+    rainbow::Rainbow,
+    soundbox::SoundBox,
+    timer::Timer,
+    vdc::Vdc,
+};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Chip {
+    Sound,
+    Rainbow,
+    Encoder,
+    VdcA,
+    VdcB,
+    King,
+}
+
+#[derive(Clone, Copy)]
+enum Target {
+    Dram,
+    DramHole,
+    Bios,
+    IoHole,
+    MemHole,
+    Chip(Chip, u32),
+    Data(Chip, u32),
+    ApertureWriteOnly,
+    KPort(u32),
+    ExpReset(u32),
+    Sys(u32),
+    Irq(u32),
+    Timer(u32),
+    Internal,
+    Card,
+    Part,
+}
+
+#[derive(Clone, Copy, Default, Pod)]
+pub(super) struct Gates {
+    #[id(1)]
+    pub page: u32,
+    #[id(2)]
+    pub irq: Interrupt,
+    #[id(3)]
+    pub timer: Timer,
+    #[id(4)]
+    expanding_reset: bool,
+    #[id(5)]
+    ar: [u16; 2],
+    #[id(6)]
+    backup: u8,
+}
+
+impl Gates {
+    pub fn valid(self, cut: u64) -> bool {
+        self.page <= 0x00ff_f800
+            && self.page.is_multiple_of(PCFX_DRAM_PAGE_SIZE)
+            && self.backup <= 3
+            && self.irq.valid()
+            && self.timer.valid(cut)
+    }
+}
+
+pub(super) struct BoardBus {
+    pub gates: Gates,
+    pub bios: Box<[u8]>,
+    pub dram: MemBlock,
+    pub internal: Backup,
+    pub card: Option<Backup>,
+    pub kport: KPort,
+    pub encoder: Timing,
+    pub vdc_a: Vdc,
+    pub vdc_b: Vdc,
+    pub king: King,
+    pub rainbow: Rainbow,
+    pub sound: SoundBox,
+    pub drive: Drive,
+    pub part: ConsolePart,
+}
+
+impl Bus for BoardBus {
+    fn word_bus(&self, space: Space, address: u32, write: bool) -> WordBus {
+        self.part.claim(space, address, write).unwrap_or_else(|| {
+            match (space, address >> 24, write) {
+                (Space::Io, ..) => WordBus::Split16,
+                (_, 0, _) | (_, 0xa0..=0xaf, true) | (_, 0xb0..=0xbf, false) => WordBus::Native32,
+                _ => WordBus::Split16,
+            }
+        })
+    }
+}
+
+impl BoardBus {
+    fn decode(&self, space: Space, address: u32, width: Width, write: bool) -> Target {
+        if self.part.claim(space, address, write).is_some() {
+            return Target::Part;
+        }
+        Self::decode_console(space, address, width, write, self.card.is_some())
+    }
+
+    fn decode_console(space: Space, address: u32, width: Width, write: bool, card: bool) -> Target {
+        if space == Space::Io {
+            return Self::io(address);
+        }
+        match address {
+            0..=0x001f_ffff => Target::Dram,
+            0x0020_0000..=0x00ff_ffff => Target::DramHole,
+            0x8000_0000..=0x807f_ffff => Self::io(address & 0x7f_ffff),
+            0xa000_0000..=0xbfff_ffff if width == Width::Byte => Target::MemHole,
+            0xa000_0000..=0xafff_ffff if !write => Self::aperture(address),
+            0xb000_0000..=0xbfff_ffff if write => Self::aperture(address),
+            0xb000_0000..=0xbfff_ffff => Target::ApertureWriteOnly,
+            0xe000_0000..=0xe7ff_ffff => Target::Internal,
+            0xe800_0000..=0xe9ff_ffff if card => Target::Card,
+            0xf000_0000..=0xffff_ffff => Target::Bios,
+            _ => Target::MemHole,
+        }
+    }
+
+    const fn io(port: u32) -> Target {
+        let chip = match port {
+            0..=0xff => return Target::KPort(port),
+            0x100..=0x1ff => Chip::Sound,
+            0x200..=0x2ff => Chip::Rainbow,
+            0x300..=0x3ff => Chip::Encoder,
+            0x400..=0x4ff => Chip::VdcA,
+            0x500..=0x5ff => Chip::VdcB,
+            0x600..=0x6ff => Chip::King,
+            0x700..=0x7ff => return Target::ExpReset(port),
+            0xc00..=0xcff => return Target::Sys(port),
+            0xe00..=0xeff => return Target::Irq(port),
+            0xf00..=0xfff => return Target::Timer(port),
+            _ => return Target::IoHole,
+        };
+        Target::Chip(chip, port)
+    }
+
+    const fn aperture(address: u32) -> Target {
+        let (chip, port) = match (address >> 26) & 3 {
+            0 => (Chip::Encoder, 0x304),
+            1 => (Chip::VdcA, 0x404),
+            2 => (Chip::VdcB, 0x504),
+            _ => (Chip::King, 0x604),
+        };
+        Target::Data(chip, port)
+    }
+
+    fn wait(&self, beat: Beat, page: u32) -> u8 {
+        let write = beat.write.is_some();
+        let target = self.decode(beat.space, beat.address, beat.width, write);
+        if matches!(target, Target::Part) {
+            return self.part.wait(beat.space, beat.address, beat.width, write);
+        }
+        Self::console_wait(beat, target, page)
+    }
+
+    fn console_wait(beat: Beat, target: Target, page: u32) -> u8 {
+        let write = beat.write.is_some();
+        let clocks = match target {
+            Target::Dram | Target::DramHole if dram_page(beat.address) != page => {
+                PCFX_DRAM_PAGE_MISS_WAIT
+            }
+            Target::Bios => PCFX_BIOS_WAIT,
+            Target::Chip(..) if write => PCFX_CHIP_IO_WRITE_WAIT,
+            Target::Chip(..) => PCFX_CHIP_IO_READ_WAIT,
+            Target::Data(..) if write => PCFX_APERTURE_WRITE_WAIT,
+            Target::Data(..) => PCFX_APERTURE_READ_WAIT,
+            _ => 0,
+        };
+        clocks.to_le_bytes()[0]
+    }
+
+    pub fn grant(&mut self, beat: Beat, token: u64, at: u64) -> Receipt {
+        let page_before = self.gates.page;
+        let wait = self.wait(beat, page_before);
+        if matches!(
+            self.decode(beat.space, beat.address, beat.width, beat.write.is_some()),
+            Target::Dram | Target::DramHole
+        ) {
+            self.gates.page = dram_page(beat.address);
+        }
+        Receipt {
+            beat,
+            token,
+            grant: at,
+            wait,
+            page_before,
+            effect: at + u64::from(wait) * PcfxTimebase::CLOCK,
+            result: None,
+        }
+    }
+
+    pub fn validate_receipt(receipt: Receipt, gates: Gates, cut: u64, next_token: u64) -> bool {
+        let beat = receipt.beat;
+        let target = Self::decode_console(
+            beat.space,
+            beat.address,
+            beat.width,
+            beat.write.is_some(),
+            false,
+        );
+        let is_dram = matches!(target, Target::Dram | Target::DramHole);
+        let page = if is_dram {
+            dram_page(beat.address)
+        } else {
+            receipt.page_before
+        };
+        receipt.token < next_token
+            && receipt.token.checked_add(1) == Some(next_token)
+            && receipt.grant < cut
+            && receipt.grant.is_multiple_of(PcfxTimebase::CLOCK)
+            && receipt.effect < PcfxTimebase::HORIZON
+            && receipt.page_before <= 0x00ff_f800
+            && receipt.page_before.is_multiple_of(PCFX_DRAM_PAGE_SIZE)
+            && gates.page == page
+            && Self::console_wait(beat, target, receipt.page_before) == receipt.wait
+            && receipt
+                .grant
+                .checked_add(u64::from(receipt.wait) * PcfxTimebase::CLOCK)
+                == Some(receipt.effect)
+            && if receipt.result.is_some() {
+                receipt.effect < cut
+            } else {
+                receipt.effect >= cut
+            }
+    }
+
+    pub fn reset(&mut self, at: u64) {
+        assert!(self.dram.fill(0, self.dram.bytes().len(), 0));
+        self.gates = Gates::default();
+        self.kport.irq = false;
+        self.encoder = Timing::new(at, self.encoder.index);
+        self.vdc_a.reset(at);
+        self.vdc_b.reset(at);
+        self.king.reset(at);
+        self.rainbow.reset(at);
+        self.sound.reset(at);
+        self.drive.reset(at);
+        self.part.reset(at);
+    }
+
+    pub fn lines(&self) -> u8 {
+        (u8::from(self.part.irq()) << PCFX_IRQ_HUC6273)
+            | (u8::from(self.vdc_b.irq()) << PCFX_IRQ_VDC_B)
+            | (u8::from(self.king.irq()) << PCFX_IRQ_KING)
+            | (u8::from(self.vdc_a.irq()) << PCFX_IRQ_VDC_A)
+            | (u8::from(self.kport.irq) << PCFX_IRQ_KPORT)
+            | (u8::from(self.gates.timer.irq()) << PCFX_IRQ_TIMER)
+    }
+
+    fn chip(&self, chip: Chip) -> Option<&dyn Device> {
+        match chip {
+            Chip::Sound => Some(&self.sound),
+            Chip::Rainbow => Some(&self.rainbow),
+            Chip::VdcA => Some(&self.vdc_a),
+            Chip::VdcB => Some(&self.vdc_b),
+            Chip::King => Some(&self.king),
+            Chip::Encoder => None,
+        }
+    }
+
+    fn chip_mut(&mut self, chip: Chip) -> Option<&mut dyn Device> {
+        match chip {
+            Chip::Sound => Some(&mut self.sound),
+            Chip::Rainbow => Some(&mut self.rainbow),
+            Chip::VdcA => Some(&mut self.vdc_a),
+            Chip::VdcB => Some(&mut self.vdc_b),
+            Chip::King => Some(&mut self.king),
+            Chip::Encoder => None,
+        }
+    }
+
+    fn lane(value: u16, address: u32, width: Width) -> u32 {
+        if width == Width::Byte {
+            u32::from(value.to_le_bytes()[(address & 1) as usize])
+        } else {
+            u32::from(value)
+        }
+    }
+
+    fn peek_target(
+        &self,
+        target: Target,
+        space: Space,
+        address: u32,
+        width: Width,
+        at: u64,
+    ) -> Option<u32> {
+        let value = match target {
+            Target::Dram => read_bytes(self.dram.bytes(), address as usize, width),
+            Target::Bios => read_bytes(&self.bios, (address & 0xf_ffff) as usize, width),
+            Target::IoHole | Target::ApertureWriteOnly => 0,
+            Target::DramHole | Target::MemHole => return None,
+            Target::Chip(Chip::Encoder, port) | Target::Data(Chip::Encoder, port) => {
+                u32::from(self.encoder.peek(port, width, at))
+            }
+            Target::Chip(chip, port) | Target::Data(chip, port) => chip_value(
+                chip,
+                port,
+                width,
+                self.chip(chip)?
+                    .peek(chip_port(chip, port, width), width, at),
+            )?,
+            Target::KPort(port) => Self::lane(self.kport.peek(port), port, width),
+            Target::Irq(port) => Self::lane(self.gates.irq.read(port, self.lines()), port, width),
+            Target::Timer(port) => Self::lane(self.gates.timer.read(port, at), port, width),
+            Target::ExpReset(port) => {
+                Self::lane(u16::from(self.gates.expanding_reset), port, width)
+            }
+            Target::Sys(port) => {
+                let value = match port & 0xc0 {
+                    0 => self.gates.ar[0],
+                    0x40 => self.gates.ar[1],
+                    0x80 => u16::from(self.gates.backup),
+                    _ => 0,
+                };
+                Self::lane(value, 0, width)
+            }
+            Target::Internal => u32::from(self.internal.read(address, width)),
+            Target::Card => u32::from(self.card.as_ref()?.read(address, width)),
+            Target::Part => self.part.peek(space, address, width),
+        };
+        Some(value)
+    }
+
+    pub fn peek(&self, space: Space, address: u32, width: Width, at: u64) -> u32 {
+        let address = address & !(width.bytes() - 1);
+        if width == Width::Word && self.word_bus(space, address, false) == WordBus::Split16 {
+            return self.peek(space, address, Width::Half, at)
+                | (self.peek(space, address.wrapping_add(2), Width::Half, at) << 16);
+        }
+        let target = self.decode(space, address, width, false);
+        self.peek_target(target, space, address, width, at)
+            .unwrap_or(mask(width))
+    }
+
+    pub fn access(&mut self, beat: Beat, at: u64) -> (BusResult, bool) {
+        let target = self.decode(beat.space, beat.address, beat.width, beat.write.is_some());
+        if let Some(data) = beat.write {
+            self.write(target, beat, data, at);
+            (
+                BusResult::Written,
+                matches!(target, Target::DramHole | Target::MemHole),
+            )
+        } else {
+            let value = match target {
+                Target::Chip(chip, port) | Target::Data(chip, port) if chip != Chip::Encoder => {
+                    let width = beat.width;
+                    let raw = self
+                        .chip_mut(chip)
+                        .and_then(|device| device.read(chip_port(chip, port, width), width, at));
+                    chip_value(chip, port, width, raw)
+                }
+                Target::Part => Some(self.part.read(beat.space, beat.address, beat.width, at)),
+                _ => self.peek_target(target, beat.space, beat.address, beat.width, at),
+            };
+            if let Target::KPort(port) = target {
+                self.kport.acknowledge(port);
+            }
+            (
+                BusResult::Read(value.unwrap_or(mask(beat.width))),
+                value.is_none(),
+            )
+        }
+    }
+
+    fn write(&mut self, target: Target, beat: Beat, data: u32, at: u64) {
+        let bytes = data.to_le_bytes();
+        let low = u16::from_le_bytes([bytes[0], bytes[1]]);
+        let byte = beat.width == Width::Byte;
+        match target {
+            Target::Dram => assert!(
+                self.dram
+                    .write(beat.address as usize, &bytes[..beat.width.bytes() as usize])
+            ),
+            Target::Chip(Chip::Encoder, port) | Target::Data(Chip::Encoder, port) => {
+                self.encoder.write(port, low)
+            }
+            Target::Chip(chip, port) | Target::Data(chip, port) => {
+                if matches!(chip, Chip::VdcA | Chip::VdcB) && port & 4 == 0 {
+                    self.gates.ar[usize::from(chip == Chip::VdcB)] = low;
+                }
+                if let Some(device) = self.chip_mut(chip) {
+                    let value = if chip == Chip::King && byte && port & 1 != 0 {
+                        low << 8
+                    } else {
+                        low
+                    };
+                    device.write(chip_port(chip, port, beat.width), beat.width, value, at);
+                }
+            }
+            Target::KPort(port) => self.kport.write(port, bytes[0], at),
+            Target::Irq(port) => self.gates.irq.write(port, low),
+            Target::Timer(port) if !byte => self.gates.timer.write(port, low, at),
+            Target::ExpReset(port) if !byte || port & 1 == 0 => {
+                self.gates.expanding_reset = low & 1 != 0
+            }
+            Target::Sys(port) if port & 0xc0 == 0x80 && (!byte || port & 1 == 0) => {
+                self.gates.backup = bytes[0] & 3;
+            }
+            Target::Internal => {
+                self.internal
+                    .write(beat.address, beat.width, bytes[0], self.gates.backup)
+            }
+            Target::Card => {
+                if let Some(card) = &mut self.card {
+                    card.write(beat.address, beat.width, bytes[0], self.gates.backup);
+                }
+            }
+            Target::Part => self
+                .part
+                .write(beat.space, beat.address, beat.width, data, at),
+            _ => {}
+        }
+    }
+}
+
+const fn chip_port(chip: Chip, port: u32, width: Width) -> u32 {
+    if matches!(chip, Chip::King) && matches!(width, Width::Byte) {
+        port & !1
+    } else {
+        port
+    }
+}
+
+fn chip_value(chip: Chip, port: u32, width: Width, raw: Option<u16>) -> Option<u32> {
+    match chip {
+        Chip::Sound | Chip::Rainbow => Some(0),
+        Chip::King => raw.map(|value| BoardBus::lane(value, port, width)),
+        _ => raw.map(|value| BoardBus::lane(value, 0, width)),
+    }
+}
+
+const fn dram_page(address: u32) -> u32 {
+    address & !(PCFX_DRAM_PAGE_SIZE - 1)
+}
+
+const fn mask(width: Width) -> u32 {
+    match width {
+        Width::Byte => 0xff,
+        Width::Half => 0xffff,
+        Width::Word => u32::MAX,
+    }
+}
+
+fn read_bytes(bytes: &[u8], offset: usize, width: Width) -> u32 {
+    let count = width.bytes() as usize;
+    let mut value = [0; 4];
+    value[..count].copy_from_slice(&bytes[offset..offset + count]);
+    u32::from_le_bytes(value)
+}
+
+#[derive(Clone, Copy, Default, Pod)]
+pub(super) struct Receipt {
+    #[id(1)]
+    beat: Beat,
+    #[id(2)]
+    token: u64,
+    #[id(3)]
+    pub grant: u64,
+    #[id(4)]
+    pub wait: u8,
+    #[id(5)]
+    pub effect: u64,
+    #[id(6)]
+    pub result: Option<u32>,
+    #[id(7)]
+    page_before: u32,
+}
+
+impl Receipt {
+    pub fn grant(self) -> Grant {
+        Grant {
+            beat: self.beat,
+            token: self.token,
+        }
+    }
+
+    pub fn state(self) -> BusState {
+        let grant = self.grant();
+        match self.result {
+            None => BusState::Granted(grant),
+            Some(data) => BusState::Applied(
+                grant,
+                if grant.beat.write.is_some() {
+                    BusResult::Written
+                } else {
+                    BusResult::Read(data)
+                },
+            ),
+        }
+    }
+}

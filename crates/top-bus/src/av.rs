@@ -2,6 +2,7 @@
 //! Native video-source observations (ADR-0005 §§3, 7).
 pub mod jag;
 pub mod md_raster;
+pub mod pcfx;
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 /// Native DAC sample (ADR-0030). Bits 24–30 hold the tag when present.
 /// Use the field or line source to select the format. Legacy SMS, GG and
@@ -51,7 +52,7 @@ impl PixelCode {
     /// to validate RGB input first.
     #[must_use]
     pub const fn is_blank(self, source: SourceId) -> bool {
-        let mask = if source.uses_rgb888() {
+        let mask = if source.uses_rgb888() || matches!(source, SourceId::PcfxMixer) {
             Self::RGB_BLANK
         } else {
             Self::SOURCE_BLANK
@@ -256,6 +257,8 @@ pub enum SourceId {
     JagTom = 16,
     /// Sample-only tag for Tom's native 16-bit modes. Never a field source.
     JagTomNative = 17,
+    /// PC-FX encoder-input YUV stream (ADR-0037).
+    PcfxMixer = 20,
 }
 
 const _: () = assert!(SourceId::JagTomNative as u8 <= 0x7f);
@@ -288,7 +291,8 @@ impl SourceId {
             | Self::SnesApu
             | Self::NesPpu
             | Self::NesApu
-            | Self::JagTomNative => false,
+            | Self::JagTomNative
+            | Self::PcfxMixer => false,
         }
     }
 }

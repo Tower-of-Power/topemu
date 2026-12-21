@@ -1,10 +1,44 @@
 // SPDX-License-Identifier: MPL-2.0
 //! NEC PC-FX (`pcfx`) — M-PCFX, epic #856.
 //!
-//! [`board`] holds the board specification: memory map, bus timing, interrupts, timer,
-//! controller ports, backup memory and reset. Each chip's specification lives in its own
-//! module; the RAINBOW decoder is specified in `top-huc6271`.
+//! [Board map](board) and [video timing](huc6261) specify retail wiring.
+//! ADR-0037 specifies the scheduler, compatibility identity and state paths.
 
+mod backup;
 pub mod board;
+mod bus;
+mod cd;
+pub mod debug;
+mod devices;
+mod frame;
+mod host;
 pub mod huc6261;
+mod input;
+mod interrupt;
+mod king;
+mod machine;
+mod rainbow;
 pub mod soundbox;
+mod state;
+mod timer;
+mod vdc;
+
+pub use backup::PcfxSaveStore;
+pub use debug::{PcfxTrace, PcfxTraceItem};
+pub use frame::{PcfxField, PcfxOutput};
+pub use host::PcfxHostEvent;
+pub use input::PcfxPortDevice;
+pub use machine::{Pcfx, PcfxBios, PcfxBiosError, PcfxBiosRevision, PcfxMachine, PcfxProfile};
+pub use state::{PcfxFileTools, PcfxScalars};
+pub use top_v810::{Space as PcfxSpace, Width as PcfxWidth};
+
+use top_time::PcfxTimebase;
+
+const Q: u64 = PcfxTimebase::CLOCK;
+// Reserve the longest possible board deadline past an admitted tick. A run
+// refused here has not admitted inputs, granted a beat or opened a field.
+const RUN_HORIZON: u64 = PcfxTimebase::HORIZON - timer::MAX_PERIOD;
+
+fn valid_clock_deadline(edge: u64, cut: u64, window: u64) -> bool {
+    edge >= cut && edge < PcfxTimebase::HORIZON && edge - cut <= window && edge.is_multiple_of(Q)
+}
