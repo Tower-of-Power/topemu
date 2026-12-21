@@ -114,7 +114,9 @@ impl Madam {
             0x027C => s.fence[3] & 0xFFFF,
             0x0300..=0x03FC => s.mmu_slots[((offset - 0x0300) / 4) as usize],
             0x0400..=0x05FC => s.dma_stack[((offset - 0x0400) / 4) as usize],
-            0x0600..=0x069C => s.matrix_stack[((offset - 0x0600) / 4) as usize],
+            0x0600..=0x069C => {
+                s.matrix_stack[crate::matrix::matrix_stack_index(offset, s.matrix_ctrl)]
+            }
             0x07F0 | 0x07F4 => s.matrix_ctrl,
             0x07F8 => s.matrix_status,
             _ => 0,
@@ -178,7 +180,10 @@ impl Madam {
             0x04D0..=0x04FC | 0x0540..=0x056C | 0x0580..=0x05FC => {
                 self.state.dma_stack[((offset - 0x0400) / 4) as usize] = value;
             }
-            0x0600..=0x069C => self.state.matrix_stack[((offset - 0x0600) / 4) as usize] = value,
+            0x0600..=0x069C => {
+                let index = crate::matrix::matrix_stack_index(offset, self.state.matrix_ctrl);
+                self.state.matrix_stack[index] = value;
+            }
             0x07F0 => {
                 self.state.matrix_ctrl |= value & MATRIX_CTRL_MASK;
                 self.sync_matrix_early_busy();

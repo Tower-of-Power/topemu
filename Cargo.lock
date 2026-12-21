@@ -3323,6 +3323,7 @@ dependencies = [
  "top-gb-ppu",
  "top-gsu",
  "top-hg51b",
+ "top-huc6280",
  "top-io",
  "top-k2ge",
  "top-lspc",
@@ -3338,6 +3339,7 @@ dependencies = [
  "top-ngp",
  "top-opn2",
  "top-opnb",
+ "top-pokey",
  "top-ppu",
  "top-psg",
  "top-riot",
@@ -3469,6 +3471,9 @@ version = "0.1.0"
 [[package]]
 name = "top-huc6280"
 version = "0.1.0"
+dependencies = [
+ "top-state",
+]
 
 [[package]]
 name = "top-hucpsg"
@@ -3702,6 +3707,9 @@ dependencies = [
 [[package]]
 name = "top-pokey"
 version = "0.1.0"
+dependencies = [
+ "top-state",
+]
 
 [[package]]
 name = "top-ppu"
@@ -3721,6 +3729,7 @@ dependencies = [
  "serde_json",
  "top-bus",
  "top-core",
+ "top-v810",
 ]
 
 [[package]]
@@ -3991,6 +4000,9 @@ dependencies = [
 [[package]]
 name = "top-v810"
 version = "0.1.0"
+dependencies = [
+ "top-state",
+]
 
 [[package]]
 name = "top-vdp"
