@@ -198,12 +198,12 @@ pub(crate) fn cue_frame_evidence(
     widths: &[u32],
     absolute: u32,
 ) -> Option<SectorEvidence> {
-    let track = built
-        .tracks
-        .iter()
-        .rfind(|t| t.start <= absolute)
-        .filter(|_| absolute < built.lead_out)?;
-    Some(cue_track_evidence(track, widths, absolute))
+    if built.gap_at(absolute) {
+        return Some(session_gap_evidence());
+    }
+    built
+        .track_at(absolute)
+        .map(|track| cue_track_evidence(track, widths, absolute))
 }
 
 pub(crate) fn cue_track_evidence(
@@ -213,7 +213,11 @@ pub(crate) fn cue_track_evidence(
 ) -> SectorEvidence {
     let stored =
         absolute >= track.start + track.pregap && absolute < track.index_one + track.program;
-    let main = if !stored {
+    let main = if absolute < track.start + track.pregap
+        && track.virtual_status == top_core::CdRawStatus::Unavailable
+    {
+        MainChannelEvidence::Unknown
+    } else if !stored {
         MainChannelEvidence::VirtualGap
     } else if track.data && widths.get(track.file_index).copied() == Some(2048) {
         MainChannelEvidence::ReconstructedCooked
@@ -237,15 +241,23 @@ pub(crate) fn cue_track_evidence(
     }
 }
 
+pub(super) const fn session_gap_evidence() -> SectorEvidence {
+    SectorEvidence {
+        main: MainChannelEvidence::VirtualGap,
+        subcode: SubcodeEvidence::Unavailable,
+        index: IndexEvidence::Unavailable,
+    }
+}
+
 /// Compute the NGCD evidence digest over `0..built.lead_out` for a CUE/BIN/ISO layout.
 pub(crate) fn cue_evidence_digest(built: &BuiltDisc, widths: &[u32]) -> [u8; 32] {
     let mut hasher = EvidenceHasher::new(built.lead_out);
+    let mut end = 0;
     for track in &built.tracks {
-        let end = built
-            .tracks
-            .iter()
-            .find(|other| other.number == track.number + 1)
-            .map_or(built.lead_out, |next| next.start);
+        for _ in end..track.start {
+            hasher.push(session_gap_evidence());
+        }
+        end = track.start + track.sectors();
         for absolute in track.start..end {
             hasher.push(cue_track_evidence(track, widths, absolute));
         }
@@ -439,12 +451,12 @@ impl Storage {
         files: &mut [Option<File>],
         chunk: &mut RawBlock,
     ) -> Result<Frame, MediaFault> {
+        if self.built.gap_at(absolute) {
+            return Ok(Frame::default());
+        }
         let track = self
             .built
-            .tracks
-            .iter()
-            .rfind(|t| t.start <= absolute)
-            .filter(|_| absolute < self.built.lead_out)
+            .track_at(absolute)
             .ok_or_else(|| self.fault(absolute, "frame outside timeline"))?;
         let stored_start = track.start + track.pregap;
         let stored_end = track.index_one + track.program;
@@ -660,6 +672,7 @@ mod tests {
                 BuiltDisc {
                     tracks: Vec::new(),
                     lead_out: 64,
+                    ..BuiltDisc::default()
                 },
                 Vec::new(),
             ),
@@ -710,12 +723,15 @@ mod tests {
                     },
                 ],
                 pregap: 150,
+                declared_pregap: None,
+                virtual_status: top_core::CdRawStatus::Synthesized,
                 stored_gap: 0,
                 program: count,
                 postgap: 0,
                 file_index: 0,
                 stored_frame: 0,
             }],
+            ..BuiltDisc::default()
         };
         let source = StreamSource::new(
             Storage::new(built, vec![Member::Generated]),
