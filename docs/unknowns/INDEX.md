@@ -54,6 +54,19 @@ U-1700..U-1759 are reserved for M-PCFX (NEC PC-FX, epic #856, 2026-12-21): V810 
 
 U-2600..U-2679 are reserved for M-GBA (Game Boy Advance, epic #458, 2026-12-21): CPU U-2600..2609, bus, DMA and timers U-2610..2624, PPU U-2625..2644, sound U-2645..2654, cartridge and e-Reader U-2655..2669, system, BIOS and SIO U-2670..2679.
 
+Game Pak entries from #471
+
+- [U-2655](U-2655-gba-rom-decode.md) — ROM decode and untouched memory
+- [U-2656](U-2656-gba-flash-parser-edges.md) — Flash command recovery and ID aliases
+- [U-2657](U-2657-gba-flash-completion.md) — Flash settling and geometry
+- [U-2658](U-2658-gba-eeprom-framing.md) — EEPROM bus framing and partial writes
+- [U-2659](U-2659-gba-gpio-electrical-edges.md) — GPIO overlay and readback edges
+- [U-2660](U-2660-gba-rtc-register-edges.md) — S-3511A RTC register and serial edges
+- [U-2661](U-2661-gba-solar-gyro-settling.md) — Solar/gyro conversion edges
+- [U-2662](U-2662-gba-tilt-rumble-board.md) — Tilt conversion and rumble board variants
+- [U-2663](U-2663-gba-foreign-saves.md) — Foreign save padding and byte order
+- [U-2664](U-2664-gba-matrix-edges.md) — Matrix mapper edge cases
+
 U-3000..U-3079 are reserved for M-SNES (epic #651, 2026-12-20): cartridge chips, MSU-1, BS-X/Sufami, XBAND, Super Game Boy (SGB), and tools. M-SNES uses this block because M-GB already reserved U-2000..U-2079. See [the numbering update in #677](https://github.com/Tower-of-Power/topemu/issues/677#issuecomment-7799333032).
 
 U-3035 through U-3044 were filed from the [SNES miscellaneous chips specification](../../crates/top-core/src/snes/chips/misc.rs) (S-SNES-MISC #915: S-DD1, SPC7110 + RTC-4513, OBC1, S-RTC) on 2026-12-20.
