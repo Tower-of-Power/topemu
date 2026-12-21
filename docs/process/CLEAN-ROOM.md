@@ -211,6 +211,15 @@ Options that select the real boot path instead of the high-level one:
 - `virtualjaguar_cd_boot_mode=bios` (**HLE by default**) with
   `virtualjaguar_cd_bios_type=retail`, or `dev` when the trace says so.
 
+Options that describe the emulated hardware. Set each one explicitly, never to
+`auto`, and record it per trace:
+
+- `virtualjaguar_pal` (NTSC by default).
+- `virtualjaguar_jgd=disabled` and `virtualjaguar_jgd_sd=disabled` unless the
+  trace is about the GameDrive (**`auto` and enabled by default**).
+- `virtualjaguar_memory_track` (**enabled by default**).
+- `virtualjaguar_p1_device` and `virtualjaguar_p2_device` (**`auto` by default**).
+
 `virtualjaguar_dram_timing`, `virtualjaguar_gpu_pipeline_timing` and
 `virtualjaguar_blitter_timing` are off by default, and the author describes them
 as experimental. Behaviour comparisons keep them off. A timing comparison may
