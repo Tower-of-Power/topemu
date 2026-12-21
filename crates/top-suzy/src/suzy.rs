@@ -273,6 +273,14 @@ impl Suzy {
         }
     }
 
+    /// Advance the math countdown across `ticks` idle ticks.
+    pub fn tick_math_n(&mut self, ticks: u64) {
+        if self.math.remaining != 0 {
+            let sub = u16::try_from(ticks.min(u64::from(u16::MAX))).unwrap_or(u16::MAX);
+            self.math.remaining = self.math.remaining.saturating_sub(sub);
+        }
+    }
+
     #[must_use]
     pub const fn math_ticks(&self) -> u16 {
         self.math.remaining

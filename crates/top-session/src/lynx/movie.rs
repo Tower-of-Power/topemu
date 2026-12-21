@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use alloc::vec::Vec;
-use top_core::{cartridge::identify::Family, lynx::LynxInput};
+use top_core::lynx::LynxInput;
 use top_host_api::{EventError, StateContext, StateError, Time};
 use top_state::{Put, Xxh64};
 
@@ -38,11 +38,6 @@ pub(super) struct Verification {
 }
 
 impl LynxMovie {
-    #[must_use]
-    pub const fn family(&self) -> Family {
-        Family::Lynx
-    }
-
     #[must_use]
     pub fn entries(&self) -> &[LynxMovieEntry] {
         &self.entries
@@ -166,27 +161,22 @@ impl LynxMovie {
         let (checkpoint, entries) = rest
             .split_at_checked(u32::from_le_bytes(*len) as usize)
             .ok_or(StateError::Invalid)?;
-        let entries = entries.as_chunks::<ENTRY_LEN>();
-        if !entries.1.is_empty() {
+        let chunks = entries.chunks_exact(ENTRY_LEN);
+        if !chunks.remainder().is_empty() {
             return Err(StateError::Invalid);
         }
-        let entries = entries
-            .0
-            .iter()
+        let entries = chunks
             .map(|bytes| {
-                let at = |offset| {
-                    Time::lynx(u64::from_le_bytes(
-                        bytes[offset..offset + 8].try_into().unwrap(),
-                    ))
-                };
-                if bytes[17] > 1 {
+                let (accepted, rest) = bytes.split_first_chunk::<8>().ok_or(StateError::Invalid)?;
+                let (at, tail) = rest.split_first_chunk::<8>().ok_or(StateError::Invalid)?;
+                if tail[1] > 1 {
                     return Err(StateError::Invalid);
                 }
                 Ok(LynxMovieEntry {
-                    accepted_at: at(0),
-                    at: at(8),
-                    buttons: bytes[16],
-                    pause: bytes[17] != 0,
+                    accepted_at: Time::lynx(u64::from_le_bytes(*accepted)),
+                    at: Time::lynx(u64::from_le_bytes(*at)),
+                    buttons: tail[0],
+                    pause: tail[1] != 0,
                 })
             })
             .collect::<Result<Vec<_>, _>>()?;

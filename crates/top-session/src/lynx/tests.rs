@@ -203,8 +203,8 @@ fn lynx_movie_production_codec_roundtrip() {
         hashes.push((original.state_hash().unwrap(), original.digests()));
     }
     let bytes = original.finish_movie().unwrap().encode().unwrap();
+    assert!(bytes.starts_with(b"TOPLYNXM"));
     let movie = LynxMovie::decode(&bytes).unwrap();
-    assert_eq!(movie.family(), top_core::cartridge::identify::Family::Lynx);
     let mut playback = session(TIMER_PROGRAM);
     playback.set_presentation(LynxPresentation {
         rotation: Rotation::Ccw90,
@@ -430,7 +430,7 @@ fn battery_program() -> Vec<u8> {
     store(&mut code, 0xfd8a, 0x10);
     // C46 x16 EWEN: start/opcode/address = 100110000.
     // WRITE cell 0: 101000000, followed by 16 data bits.
-    for (number, bits) in [(0b100_110000, 9), (0b101_000000_1010010100111100, 25)] {
+    for (number, bits) in [(0b100_110000, 9), (0b1_0100_0000_1010_0101_0011_1100, 25)] {
         store(&mut code, 0xfd87, 3);
         store(&mut code, 0xfd87, 2);
         // 128 clocks on RCART0 raise chip select.
@@ -769,6 +769,16 @@ fn lynx_observer_on_preserves_canonical_digests() {
         .unwrap();
 
     let (mut pcm_base, mut pcm_obs) = (Output::default(), Output::default());
+    let (
+        mut saw_cpu,
+        mut saw_bus,
+        mut saw_lcd,
+        mut saw_field,
+        mut saw_suzy_access,
+        mut saw_suzy_done,
+        mut saw_audio_stems,
+        mut saw_mmio,
+    ) = (false, false, false, false, false, false, false, false);
     for _ in 0..2 {
         field(&mut baseline, &mut pcm_base);
         field(&mut observed, &mut pcm_obs);
@@ -778,50 +788,30 @@ fn lynx_observer_on_preserves_canonical_digests() {
             observed.state_hash().unwrap(),
             baseline.state_hash().unwrap()
         );
+        for event in observed.lynx_observed_events().unwrap() {
+            match event {
+                LynxObservedEvent::CpuInsn { .. } => saw_cpu = true,
+                LynxObservedEvent::BusCycle { .. } => saw_bus = true,
+                LynxObservedEvent::LcdDma { .. } => saw_lcd = true,
+                LynxObservedEvent::FieldEdge { .. } => saw_field = true,
+                LynxObservedEvent::SuzyAccess { .. } => saw_suzy_access = true,
+                LynxObservedEvent::SuzyDone { .. } => saw_suzy_done = true,
+                LynxObservedEvent::MikeyAudioStems { .. } => saw_audio_stems = true,
+                LynxObservedEvent::MmioWrite { .. } => saw_mmio = true,
+                _ => {}
+            }
+        }
     }
     assert_eq!(pcm_base.count, pcm_obs.count);
 
-    let events = observed.lynx_observed_events().unwrap();
-    assert!(
-        events
-            .iter()
-            .any(|e| matches!(e, LynxObservedEvent::CpuInsn { .. }))
-    );
-    assert!(
-        events
-            .iter()
-            .any(|e| matches!(e, LynxObservedEvent::BusCycle { .. }))
-    );
-    assert!(
-        events
-            .iter()
-            .any(|e| matches!(e, LynxObservedEvent::LcdDma { .. }))
-    );
-    assert!(
-        events
-            .iter()
-            .any(|e| matches!(e, LynxObservedEvent::FieldEdge { .. }))
-    );
-    assert!(
-        events
-            .iter()
-            .any(|e| matches!(e, LynxObservedEvent::SuzyAccess { .. }))
-    );
-    assert!(
-        events
-            .iter()
-            .any(|e| matches!(e, LynxObservedEvent::SuzyDone { .. }))
-    );
-    assert!(
-        events
-            .iter()
-            .any(|e| matches!(e, LynxObservedEvent::MikeyAudioStems { .. }))
-    );
-    assert!(
-        events
-            .iter()
-            .any(|e| matches!(e, LynxObservedEvent::MmioWrite { .. }))
-    );
+    assert!(saw_cpu);
+    assert!(saw_bus);
+    assert!(saw_lcd);
+    assert!(saw_field);
+    assert!(saw_suzy_access);
+    assert!(saw_suzy_done);
+    assert!(saw_audio_stems);
+    assert!(saw_mmio);
     let trace = observed.probe().unwrap().trace_log().unwrap();
     assert!(!trace.entries.is_empty());
     assert!(trace.entries.iter().all(|e| e.registers.is_some()));
@@ -834,9 +824,11 @@ fn lynx_scheduler_instantiation_budget_guard() {
     use top_core::{Exec, Inspect, Observer, Play, Silent};
 
     // Play uses Silent with OBSERVED == false and adds zero generic observer instantiations.
+    const _: () = {
+        assert!(!<Play as Exec>::OBSERVED);
+        assert!(!Silent::ENABLED);
+    };
     assert_eq!(TypeId::of::<<Play as Exec>::Obs>(), TypeId::of::<Silent>());
-    assert!(!<Play as Exec>::OBSERVED);
-    assert!(!Silent::ENABLED);
 
     // Every Lynx debugger run routes through the single concrete non-generic LynxSharedObserver.
     assert_eq!(
@@ -1436,6 +1428,7 @@ fn lynx_audio_program() -> Vec<u8> {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)] // Verifies mute, solo, scope, mid-frame stop, and canonical PCM parity together.
 fn lynx_audio_monitor_mute_solo_preserves_pcm_digest_and_state() {
     use top_host_api::{LynxAudioMix, WorkspaceCommand};
 

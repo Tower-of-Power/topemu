@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Atari Lynx Mikey — system controller, timers, audio, LCD DMA and ComLynx UART (Lynx I / Lynx II "Hayato", C301719).
+//! Atari Lynx Mikey — system controller, timers, audio, LCD DMA and `ComLynx` UART (Lynx I / Lynx II "Hayato", C301719).
 //!
 //! # Used in
 //!
@@ -33,10 +33,10 @@
 //!   (`T0 -> T2 -> T4` and the closed odd ring
 //!   `T1 -> T3 -> T5 -> T7 -> Aud0 -> Aud1 -> Aud2 -> Aud3 -> T1`; `T6` is
 //!   isolated). Timers 0, 2 and 4 have fixed hardware roles (LCD horizontal
-//!   line, LCD vertical frame, and ComLynx UART baud).
+//!   line, LCD vertical frame, and `ComLynx` UART baud).
 //! - **Interrupt controller (`$FD80–$FD81`)**: 8-bit pending latch (`INTRST`
 //!   write-1-to-clear, `INTSET` write-1-to-set) wired to Timers 0–3, 5–7 and
-//!   the level-sensitive ComLynx UART (bit 4).
+//!   the level-sensitive `ComLynx` UART (bit 4).
 //! - **LCD DMA and display controller (`$FD92–$FD95`, `$FDA0–$FDBF`)**:
 //!   `160×102` 4-bpp paletted framebuffer (`16` pens out of `4,096` 12-bit
 //!   RGB444 colours), ten `8`-byte DMA bursts per visible line, preceding-line
@@ -47,7 +47,7 @@
 //!   with 9 selectable taps, direct (`±vol`) or saturating integrate mode,
 //!   direct CPU DAC writes to `AUDnOUTVAL`, and Lynx II per-ear attenuation
 //!   and muting.
-//! - **ComLynx asynchronous UART (`$FD8C–$FD8D`)**: 11-bit frames over a single
+//! - **`ComLynx` asynchronous UART (`$FD8C–$FD8D`)**: 11-bit frames over a single
 //!   open-collector wired-AND line (producing local self-echo), Timer 4 ÷8
 //!   baud clock (plus undocumented `MTEST0.4` 1 MHz turbo clock), parity /
 //!   9th-bit mode, break generation/detection, and level-sensitive IRQ bit 4.
@@ -82,13 +82,13 @@
 //! (before host presentation/rotation); (b) four signed 8-bit (`i8`) audio
 //! channel stems plus Lynx I mono / Lynx II stereo attenuation parameters for
 //! integer resampling and optional board LPF in `top-audio`; (c) resolved
-//! open-collector ComLynx TX/break signals; (d) active-low CPU `/IRQ` and
+//! open-collector `ComLynx` TX/break signals; (d) active-low CPU `/IRQ` and
 //! CPU-sleep/bus-arbitration signals; and (e) cartridge shift/strobe/AUDIN
 //! GPIO pins.
 //!
 //! **Evidence tags and single-author rule.** Confidence labels follow
 //! `docs/process/CLEAN-ROOM.md` \[8]: `hw-measured` (backed by published
-//! 100 MHz DSLogic hardware captures or console measurements), `official`
+//! 100 MHz `DSLogic` hardware captures or console measurements), `official`
 //! (Epyx / Atari Lynx Hardware Specification \[6]), `consensus` (at least two
 //! independent accurate implementations agree — Gearlynx \[1] corroborated by
 //! Felix \[3] and/or Holani \[4]), `single-source (Gearlynx)` (Gearlynx \[1]
@@ -369,9 +369,9 @@
 //!      start of a new display line and clocks linked Timer 2 (`consensus`
 //!      \[1]\[3]\[4]\[5]).
 //!    - **Timer 2 (vertical-frame timer)**: counts lines per frame (linked to Timer 0),
-//!      governs VBlank, `REST`, and `DISPADR` latching, and clocks linked
+//!      governs `VBlank`, `REST`, and `DISPADR` latching, and clocks linked
 //!      Timer 4 (`consensus` \[1]\[3]\[4]\[5]).
-//!    - **Timer 4 (UART baud timer)**: terminal borrow clocks the ComLynx UART
+//!    - **Timer 4 (UART baud timer)**: terminal borrow clocks the `ComLynx` UART
 //!      ÷8 baud prescaler (unless `MTEST0.4` turbo mode is enabled). **`TIM4CTLA`
 //!      bit 7 (`INT_EN`) is NOT wired to the interrupt controller** — IRQ bit 4
 //!      is driven exclusively by the UART (`SERCTL[7:6]`) (`official` \[6],
@@ -423,12 +423,12 @@
 //!    `59.898 Hz`), and `PBKUP = 41` (`official` \[6], `hw-measured` \[1]\[2]
 //!    `lynx-video-timing.md:14–28`). For arbitrary `TIM2BKUP >= 3`:
 //!    `total_lines = TIM2BKUP + 1`, `visible_lines = min(102, TIM2BKUP - 2)`,
-//!    and `vblank_lines = total_lines - visible_lines` (minimum `3` VBlank
-//!    lines; values `> 104` add VBlank lines, values `< 104` reduce visible
+//!    and `vblank_lines = total_lines - visible_lines` (minimum `3` `VBlank`
+//!    lines; values `> 104` add `VBlank` lines, values `< 104` reduce visible
 //!    lines and blank lines `visible_lines..102`; `TIM2BKUP <= 2` yields no
 //!    visible lines) (`hw-measured` \[1]\[2] `lynx-video-timing.md:236–254`,
 //!    `mikey.cpp:838–864`).
-//! 2. **Line-by-line VBlank and `DISPADR` / `REST` state transitions.** At
+//! 2. **Line-by-line `VBlank` and `DISPADR` / `REST` state transitions.** At
 //!    each Timer 0 terminal borrow (after draining remaining pixels
 //!    of the ending line), Mikey inspects `TIM2CNT` (`counter`) and `TIM2BKUP`
 //!    (`backup`), with `first_visible = (backup >= 104) ? 102 : (backup - 2)`
@@ -449,7 +449,7 @@
 //!                                                 all visible lines: reset visible-line scan state.
 //!    ```
 //!
-//!    Because `DISPADR` is latched on the third VBlank line (one line before
+//!    Because `DISPADR` is latched on the third `VBlank` line (one line before
 //!    visible line 0) and masked with `$FFFC`, writes to `DISPADRL`/`DISPADRH`
 //!    during active scan take effect on the **next** frame (`official` \[6],
 //!    `consensus` \[1]\[3]\[4]).
@@ -516,7 +516,7 @@
 //!    `mikey.cpp:835`, `mikey_inline.h:2041–2053`, [U-2216]), the refresh
 //!    counter resets on every Timer 0 borrow; on active visible lines with
 //!    `DISPCTL.0 = 1`, refresh is coalesced with the 192-tick LCD DMA bursts
-//!    (no extra stall), whereas during VBlank or when `DISPCTL.0 = 0`, each
+//!    (no extra stall), whereas during `VBlank` or when `DISPCTL.0 = 0`, each
 //!    `256`-tick expiry injects a `4`-tick bus stall. (Holani \[4] injects `5`
 //!    ticks every `256` ticks on `M6502_SYNC`; Felix \[3] and MAME \[5] omit
 //!    standalone refresh.)
@@ -608,13 +608,14 @@
 //!      - Otherwise (`MSTEREO` bit is `0`), if `MPAN` bit is `1`, the channel
 //!        sample scales by `atten / 15` (`0` = silent .. `15` = full); if
 //!        `MPAN` bit is `0`, attenuation is bypassed (full scale `15/15`).
+//!
 //!      (`official` \[6], `single-source (Gearlynx)` \[1] `audio_inline.h:34–66`,
 //!      corroborated by MAME \[5] `sound/lynx.cpp:504–520`; Felix \[3] swaps
 //!      L/R bits and Holani \[4] inverts `MSTEREO`, [U-2217]).
 //!
-//! ## 6. ComLynx UART (`SERCTL` `$FD8C`, `SERDAT` `$FD8D`)
+//! ## 6. `ComLynx` UART (`SERCTL` `$FD8C`, `SERDAT` `$FD8D`)
 //!
-//! 1. **Frame format and baud rate.** ComLynx transmits asynchronous **11-bit**
+//! 1. **Frame format and baud rate.** `ComLynx` transmits asynchronous **11-bit**
 //!    frames on a single half-duplex wire (`official` \[6], `consensus`
 //!    \[1]\[4]):
 //!    `[Start = 0] [D0..D7 LSB-first] [Parity / 9th bit] [Stop = 1]`.
@@ -644,7 +645,7 @@
 //!      in self-loopback; see [U-2219]). Changes to `PAREN`/`PAREVEN` take
 //!      effect on the next frame loaded into the transmitter (including a byte
 //!      held during `TXBRK` upon break release).
-//! 3. **`TXOPEN`, open-collector wire, and local self-echo.** ComLynx TX and RX
+//! 3. **`TXOPEN`, open-collector wire, and local self-echo.** `ComLynx` TX and RX
 //!    share one **wired-AND open-collector** line (`official` \[6], `consensus`
 //!    \[1]\[3]\[4]). Because the receiver always samples the resolved wire
 //!    (`local_tx_level && peer_wire_level`), a transmitting Lynx **always hears
@@ -739,7 +740,7 @@
 //!      [U-2221]).
 //!    - **`REST` (`IODAT.3`) and Lynx I frame blanking:** Reading `IODAT.3`
 //!      when `IODIR.3 = 1` returns `IODAT.3 && mikey_rest` (active-low during
-//!      VBlank line 1, VBlank line 2, and visible line 0). On **Lynx I**, if
+//!      `VBlank` line 1, `VBlank` line 2, and visible line 0). On **Lynx I**, if
 //!      software holds `IODIR.3 = 1 && IODAT.3 = 0` continuously across an
 //!      entire frame, Mikey blanks the rendered frame (`single-source
 //!      (Gearlynx)` \[1] `mikey.cpp:866–871`, [U-2220]).
@@ -795,15 +796,15 @@
 //!    5. **Lynx II inverted `MAPCTL.7` readback:** Reading `$FFF9` on Lynx II
 //!       inverts bit 7 (`HIGH_SPEED` vs `SEQUENTIAL_DISABLE`), breaking RMW
 //!       instructions on `$FFF9` (`hw-measured` \[1]\[2]).
-//!    6. **ComLynx power-on TTL drive:** `SERCTL.2` (`TXOPEN`) resets to `0`
+//!    6. **`ComLynx` power-on TTL drive:** `SERCTL.2` (`TXOPEN`) resets to `0`
 //!       (active TTL push-pull high) instead of open-collector, risking bus
 //!       contention until software writes `TXOPEN = 1` (`official` \[6]).
 //!
 //! ## 8. Same-tick tie-case table (M-LYNX ADR input)
 //!
-//! All Mikey, CPU, Suzy, LCD DMA, DRAM refresh, timer, audio, and ComLynx
+//! All Mikey, CPU, Suzy, LCD DMA, DRAM refresh, timer, audio, and `ComLynx`
 //! events sit on the common `16 MHz` (`62.5 ns`) master tick grid. When
-//! multiple events fall on the same master tick `T`, TopEmu's M-LYNX scheduler
+//! multiple events fall on the same master tick `T`, `TopEmu`'s M-LYNX scheduler
 //! adopts the deterministic resolution order below (provisional contract from
 //! Gearlynx \[1] `gearlynx_core_inline.h:29–55`, `mikey_inline.h:1005–1140`,
 //! `lcd_screen_inline.h:26–47`, `suzy_inline.h:76–198`; tracked in [U-2222]):
@@ -878,7 +879,7 @@
 //! All `drhelius/lynx-tests` v1.4.9 ROMs (`b583dc43` \[2]) share Gearlynx's
 //! author: per the single-author rule, their built-in pass tables are
 //! `single-source (lynx-tests)` unless explicitly noted as backed by published
-//! 100 MHz DSLogic captures (`hw-measured`).
+//! 100 MHz `DSLogic` captures (`hw-measured`).
 //!
 //! ```text
 //! ROM (SHA-1 in lynx.sha1)          Subsystems / inputs                         Expected observations                  Capture backing
@@ -934,7 +935,7 @@
 //!    level repeat, `CTLB.1` software borrow-in cascade, and full closed odd
 //!    ring (`T1 -> T3 -> T5 -> T7 -> Aud0 -> Aud1 -> Aud2 -> Aud3 -> T1`).
 //! 3. **LCD DMA race, `FLIP`, `REST` blanking, and mid-line palette fixture:**
-//!    verify `DISPADR & $FFFC` latch on VBlank line 2, line-0 one-off fetch vs
+//!    verify `DISPADR & $FFFC` latch on `VBlank` line 2, line-0 one-off fetch vs
 //!    preceding-line `G9 -> next G0` prefetch, mid-line RAM write before vs
 //!    after burst `k`, mid-line `GREENn`/`BLUEREDn` write taking effect on the
 //!    very next 12-tick pixel, `DISPCTL.1` flipped address/nibble scan,
@@ -946,7 +947,7 @@
 //!    clamping, direct `AUDnOUTVAL` writes with `COUNT_EN = 0`, `< 32`-tick
 //!    ultrasonic mix muting, and every `MSTEREO` / `MPAN` / `ATTEN_A–D`
 //!    combination.
-//! 5. **ComLynx UART single- and dual-peer deterministic wire fixture:** verify
+//! 5. **`ComLynx` UART single- and dual-peer deterministic wire fixture:** verify
 //!    `TX_START_BITS = 1`, `TXRDY` / `TXEMPTY` bit delays, `TXBRK` release,
 //!    2-deep RX queue across `< 800 µs` vs `>= 800 µs` self-echo gaps,
 //!    `MTEST0.4` 1 MHz turbo clock (`16` ticks/bit, 12-bit self-echo latency),
@@ -967,7 +968,7 @@
 //! - [U-2216] — DRAM refresh cadence, duration, DMA coalescing, and CPU page-mode invalidation.
 //! - [U-2217] — Audio ultrasonic cutoff, Lynx I/II stereo attenuation curves, and analog output filter.
 //! - [U-2218] — Audio volume `-$80` negation in direct mode and live `AUDnOUTVAL` write races.
-//! - [U-2219] — ComLynx UART pipeline delays, ~800 µs RX hold threshold, `MTEST0` turbo, and parity silicon bug.
+//! - [U-2219] — `ComLynx` UART pipeline delays, ~800 µs RX hold threshold, `MTEST0` turbo, and parity silicon bug.
 //! - [U-2220] — `CPUSLEEP`, `SDONEACK`, IRQ-wake gating, and Lynx I vs II `REST` blanking.
 //! - [U-2221] — `MAPCTL` readback, `MIKEYHREV` revisions, `SYSCTL1` power-off, and cold-reset defaults.
 //! - [U-2222] — Same-tick tie-breaking order across CPU, Suzy, LCD DMA, refresh, timers, audio, and UART.
@@ -984,7 +985,7 @@
 //!    `src/gearlynx_core_inline.h:29–68`, `src/eeprom.cpp:113–365`,
 //!    `src/media_inline.h:287–330`, `src/suzy_inline.h:76–198`,
 //!    `src/m6502_inline.h:33–236`, `tests/uart_turbo_tests.cpp:45–112`, and
-//!    100 MHz DSLogic captures `tests/logic-analyzer/lynx2-mikey-page_mode.dsl`
+//!    100 MHz `DSLogic` captures `tests/logic-analyzer/lynx2-mikey-page_mode.dsl`
 //!    and `tests/logic-analyzer/lynx2-mikey-refresh_rate-*.dsl`.
 //! 2. Ignacio Sanchez (`drhelius`), [lynx-tests at `a920f01164d3`](https://github.com/drhelius/lynx-tests/tree/a920f01164d37edff94939993fbc0551e5b7000b)
 //!    and [release 1.4.9 (`b583dc43d532`)](https://github.com/drhelius/lynx-tests/tree/b583dc43d532d3c41563a6fa35420614fbcead89)
@@ -1017,7 +1018,7 @@
 //!    register map, `MAPCTL` `$FFF9`, timer/audio link chains, `PBKUP` formula,
 //!    40-tick Suzy bus-grant latency, and Mikey silicon errata (`CPUSLEEP`,
 //!    `RESET_DONE`, `TIMER_DONE`, UART parity, `TXOPEN` reset state).
-//! 7. AtariLynx community, [programming-tutorial at `04b6c588370d`](https://github.com/AtariLynx/programming-tutorial/tree/04b6c588370d8bd41a01a1f5379d7c8ea8e8b6e3):
+//! 7. `AtariLynx` community, [programming-tutorial at `04b6c588370d`](https://github.com/AtariLynx/programming-tutorial/tree/04b6c588370d8bd41a01a1f5379d7c8ea8e8b6e3):
 //!    `interrupts/tutorial-interrupts.lnx`, `serial/tutorial-serial.lnx`.
 //! 8. Tower of Power, `corpus/testroms/lynx.sha1`, `testroms/lynx/README.md`,
 //!    [LYNX-ORACLE.md][lynx-oracle], [CLEAN-ROOM.md][clean-room], and

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Transport-neutral rollback for an ordered ComLynx session.
+//! Transport-neutral rollback for an ordered `ComLynx` session.
 
 use alloc::{collections::BTreeMap, vec::Vec};
 

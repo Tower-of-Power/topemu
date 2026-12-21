@@ -764,7 +764,7 @@ pub fn verify_rsa_boot_frame(bytes: &[u8], modulus: &[u8; 51]) -> Option<Vec<u8>
     let blocks = usize::from(encrypted_frame_blocks(bytes)?);
     let mut acc = 0u8;
     let mut plain = Vec::with_capacity(blocks * 50);
-    for chunk in bytes[1..1 + blocks * 51].chunks_exact(51) {
+    for chunk in bytes[1..=(blocks * 51)].chunks_exact(51) {
         let mut block = [0u8; 51];
         block.copy_from_slice(chunk);
         let decrypted = rsa_cube_mod_51(&block, modulus);

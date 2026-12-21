@@ -260,8 +260,8 @@ impl LynxBufferView {
     /// Decoded RGB888 colour `[R, G, B]` at pixel `(x, y)`.
     #[must_use]
     pub fn pixel_rgb(&self, x: usize, y: usize) -> Option<[u8; 3]> {
-        let [r, g, b, _] = self.pixel_rgba(x, y)?;
-        Some([r, g, b])
+        let [red, green, blue, _] = self.pixel_rgba(x, y)?;
+        Some([red, green, blue])
     }
 
     /// Decoded RGBA8888 colour `[R, G, B, A]` at pixel `(x, y)`.

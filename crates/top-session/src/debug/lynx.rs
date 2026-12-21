@@ -98,11 +98,11 @@ impl LynxCollectorFlags {
     pub const CPU_TRACE: Self = Self(1 << 0);
     /// 65SC02 and Suzy bus access & cycle timing trace (`#424`, `#429`, `#437`, `#440`).
     pub const BUS_TRACE: Self = Self(1 << 1);
-    /// LCD DMA bursts, DRAM refresh stalls, VBlank edges, and raster/palette writes (`#419`, `#421`, `#424`).
+    /// LCD DMA bursts, DRAM refresh stalls, `VBlank` edges, and raster/palette writes (`#419`, `#421`, `#424`).
     pub const RASTER_LCD_DMA: Self = Self(1 << 2);
     /// Suzy sprite engine DRAM transfers, control writes, and completion events (`#417`, `#419`, `#424`, `#437`).
     pub const SUZY_SPRITE: Self = Self(1 << 3);
-    /// Mikey audio writes/stem changes and ComLynx UART ticks/register accesses (`#421`, `#426`, `#437`).
+    /// Mikey audio writes/stem changes and `ComLynx` UART ticks/register accesses (`#421`, `#426`, `#437`).
     pub const MIKEY_AUDIO_UART: Self = Self(1 << 4);
     /// SCB launch, preview, timing, and write attribution records.
     pub const SCB_INSPECTOR: Self = Self(1 << 5);
@@ -1091,6 +1091,7 @@ impl Observer for LynxSharedObserver {
         }
     }
 
+    #[allow(clippy::too_many_lines)] // Single-pass Apply event fan-out for all Lynx collectors.
     fn apply(&mut self, resource: u16, event: &Apply) {
         if let Some(guest) = &mut self.guest {
             match resource {
@@ -1251,21 +1252,22 @@ impl Observer for LynxSharedObserver {
                     collector.stage_insn(pc16);
                 }
                 let regs = self.last_regs.unwrap_or([pc16, 0, 0, 0, 0, 0]);
-                let [_, a, x, y, s, p] = regs.map(|v| u8::try_from(v & 0xff).expect("byte reg"));
+                let [_, acc, ix, iy, sp, status] =
+                    regs.map(|v| u8::try_from(v & 0xff).expect("byte reg"));
 
                 if self.collectors.contains(LynxCollectorFlags::CPU_TRACE) {
                     self.stage_event(LynxObservedEvent::CpuInsn {
                         at,
                         pc: pc16,
-                        a,
-                        x,
-                        y,
-                        s,
-                        p,
+                        a: acc,
+                        x: ix,
+                        y: iy,
+                        s: sp,
+                        p: status,
                     });
                 }
 
-                self.trace.on_insn(pc, at, [a, x, y, s, p]);
+                self.trace.on_insn(pc, at, [acc, ix, iy, sp, status]);
                 self.profiler.on_insn(pc, at);
 
                 for (&rule_id, rule) in &self.rules {
@@ -1341,13 +1343,13 @@ impl Observer for LynxSharedObserver {
                         StepGoal::Over {
                             return_pc,
                             caller_sp,
-                        } if pc16 == return_pc && stack_at_or_above(s, caller_sp) => {
+                        } if pc16 == return_pc && stack_at_or_above(sp, caller_sp) => {
                             matches.push(RuleMatch {
                                 rule_id: step.id,
                                 reason: StopDetail::Step(step.unit),
                             });
                         }
-                        StepGoal::Out { caller_sp } if saw_return && stack_above(s, caller_sp) => {
+                        StepGoal::Out { caller_sp } if saw_return && stack_above(sp, caller_sp) => {
                             matches.push(RuleMatch {
                                 rule_id: step.id,
                                 reason: StopDetail::Step(step.unit),

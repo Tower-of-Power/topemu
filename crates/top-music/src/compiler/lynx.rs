@@ -111,7 +111,7 @@ pub fn lfsr_cycle_shifts(feedback: u16, shift_init: u16) -> u16 {
         return 2;
     }
     for period in 2u16..=32 {
-        if ((bits ^ (bits >> period)) & 0xffff_ffff) == 0 {
+        if (bits ^ (bits >> period)).trailing_zeros() >= 32 {
             return period;
         }
     }

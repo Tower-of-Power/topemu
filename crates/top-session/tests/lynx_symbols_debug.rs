@@ -13,7 +13,7 @@ use top_core::{
     lynx::LynxConfig,
 };
 use top_host_api::{
-    CoreSession, DebugError, ExecutionPhase, FrameOutputs, PcmBatch, Probe, Rule, RuleSelector,
+    CoreSession, DebugError, ExecutionPhase, FrameOutputs, PcmBatch, Rule, RuleSelector,
     RunControl, RunOutcome, SourceView, StepUnit, StopDetail, VideoOut, lynx as api,
 };
 use top_session::{IntegrityClaim, LynxCpuRule, LynxInitialSaves, LynxSession, SymbolCpu};

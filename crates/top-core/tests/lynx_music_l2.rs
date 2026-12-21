@@ -306,7 +306,7 @@ fn compare(profile: RenderProfile, model: LynxModel, board: Board, looping: bool
         profile,
         config,
         board,
-        boot,
+        &boot,
         &cartridge,
         end,
         &obs.obs.writes,
@@ -319,7 +319,7 @@ fn verify_pcm_parity(
     profile: RenderProfile,
     config: LynxConfig,
     board: Board,
-    boot: [u8; 512],
+    boot: &[u8; 512],
     cartridge: &[u8],
     end: u64,
     writes: &[(u64, LynxWrite)],
@@ -329,7 +329,7 @@ fn verify_pcm_parity(
     // Independent Play run confirms identical PCM without observer overhead.
     let mut play_machine = System::<Lynx>::lynx_power_on(
         config,
-        LynxBoot::synthetic(boot),
+        LynxBoot::synthetic(*boot),
         cartridge,
         NonZeroU64::MIN,
     )

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Desktop ComLynx desk for 2–8 linked Atari Lynx consoles (ADR-0027 §7, #412).
+//! Desktop `ComLynx` desk for 2–8 linked Atari Lynx consoles (ADR-0027 §7, #412).
 //!
 //! Lets the player choose the console count (`2..=8`), assign host controllers
 //! or keyboard profiles to each seat (`Seat A`..`Seat H`), load cartridge media
@@ -46,9 +46,9 @@ use top_ui::{
 
 use super::{Desktop, FileChoice};
 
-/// Minimum number of consoles in a ComLynx link session.
+/// Minimum number of consoles in a `ComLynx` link session.
 pub(super) const MIN_SEATS: usize = 2;
-/// Maximum number of consoles in a ComLynx link session.
+/// Maximum number of consoles in a `ComLynx` link session.
 pub(super) const MAX_SEATS: usize = LynxSeat::ALL.len();
 
 const LYNX_BUTTONS: [Button; 9] = [
@@ -70,7 +70,7 @@ const KEYBOARD_2_KEYS: [u16; 9] = [0x0c, 0x0e, 0x0d, 0x0f, 0x11, 0x10, 0x18, 0x1
 /// Tertiary keyboard profile (Numpad 8/2/4/6 · 0/. · 7/9 · Enter).
 const KEYBOARD_3_KEYS: [u16; 9] = [0x60, 0x5a, 0x5c, 0x5e, 0x62, 0x63, 0x5f, 0x61, 0x58];
 
-/// Screen arrangement for a live ComLynx session.
+/// Screen arrangement for a live `ComLynx` session.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(super) enum ScreenArrangement {
     /// Tile all seats inside the main window respecting each seat's rotation.
@@ -89,7 +89,7 @@ impl ScreenArrangement {
     }
 }
 
-/// Hardware model override for one ComLynx seat.
+/// Hardware model override for one `ComLynx` seat.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(super) enum SeatModelChoice {
     #[default]
@@ -118,7 +118,7 @@ impl SeatModelChoice {
     }
 }
 
-/// Display orientation override for one ComLynx seat.
+/// Display orientation override for one `ComLynx` seat.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(super) enum SeatRotationChoice {
     #[default]
@@ -150,7 +150,7 @@ impl SeatRotationChoice {
     }
 }
 
-/// Host input assignment driving one ComLynx seat (`Seat A`..`Seat H`).
+/// Host input assignment driving one `ComLynx` seat (`Seat A`..`Seat H`).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum SeatController {
     PadAndKeyboard1(u8),
@@ -250,7 +250,7 @@ impl SeatController {
     }
 }
 
-/// Build multi-seat host control bindings for `seat_count` ComLynx seats.
+/// Build multi-seat host control bindings for `seat_count` `ComLynx` seats.
 #[must_use]
 pub(super) fn seat_bindings(seat_count: usize, assignments: &[SeatController]) -> Vec<SeatBinding> {
     let count = seat_count.clamp(MIN_SEATS, MAX_SEATS);
@@ -298,7 +298,7 @@ pub(super) enum FocusShortcut {
     Seat(LynxSeat),
 }
 
-/// Match ComLynx audio-focus shortcuts: `F6` (next seat), `Shift+F6` (previous
+/// Match `ComLynx` audio-focus shortcuts: `F6` (next seat), `Shift+F6` (previous
 /// seat), and `Alt+1`..`Alt+8` (jump directly to an active seat).
 #[must_use]
 pub(super) fn audio_focus_shortcut(event: &UiEvent, seat_count: usize) -> Option<FocusShortcut> {
@@ -356,7 +356,7 @@ pub(super) fn next_audio_focus(
     }
 }
 
-/// Initial logical window size (`3×` integer scale) for one ComLynx seat
+/// Initial logical window size (`3×` integer scale) for one `ComLynx` seat
 /// respecting its resolved display orientation.
 #[must_use]
 pub(super) const fn seat_window_initial_size(rotation: Rotation) -> [u32; 2] {
@@ -366,7 +366,7 @@ pub(super) const fn seat_window_initial_size(rotation: Rotation) -> [u32; 2] {
     }
 }
 
-/// Window title for one per-seat ComLynx window, flagging the active audio seat.
+/// Window title for one per-seat `ComLynx` window, flagging the active audio seat.
 #[must_use]
 pub(super) fn seat_window_title(seat: LynxSeat, audio_focus: LynxSeat) -> String {
     if seat == audio_focus {
@@ -379,10 +379,10 @@ pub(super) fn seat_window_title(seat: LynxSeat, audio_focus: LynxSeat) -> String
 /// Borrow one seat's sub-rectangle from a composite `Xrgb8888` grid frame
 /// without copying rows.
 #[must_use]
-pub(super) fn slice_seat_frame<'a>(
-    frame: FrameRef<'a>,
+pub(super) fn slice_seat_frame(
+    frame: FrameRef<'_>,
     rect: LynxLinkSeatRect,
-) -> Option<FrameRef<'a>> {
+) -> Option<FrameRef<'_>> {
     if frame.format != PixelFormat::Xrgb8888
         || rect.width == 0
         || rect.height == 0
@@ -420,7 +420,7 @@ fn extract_seat_rgb(frame: FrameRef<'_>, rect: LynxLinkSeatRect) -> Option<Color
     let mut rgb = Vec::with_capacity(width * height * 3);
     for y in 0..height {
         let row = sub.pixels.get(y * pitch..y * pitch + width * 4)?;
-        for bytes in row.chunks_exact(4) {
+        for bytes in row.as_chunks::<4>().0 {
             let [_, r, g, b] =
                 u32::from_ne_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]).to_be_bytes();
             rgb.extend_from_slice(&[r, g, b]);
@@ -547,7 +547,7 @@ impl SeatWindow {
     }
 }
 
-/// Interactive desktop desk for linked ComLynx (`2..=8` Atari Lynx consoles).
+/// Interactive desktop desk for linked `ComLynx` (`2..=8` Atari Lynx consoles).
 pub(super) struct LinkDesk {
     pub(super) open: bool,
     seat_count: usize,
@@ -954,11 +954,10 @@ impl LinkDesk {
                 ui.selectable_value(&mut self.focus, seat, lynx_seat_label(seat));
             }
         });
-        ui.horizontal_wrapped(|ui| match boot_status {
-            Ok(boot) => {
+        ui.horizontal_wrapped(|ui| {
+            if let Ok(boot) = boot_status {
                 ui.label(format!("Boot ROM: Verified ({})", boot.revision));
-            }
-            Err(_) => {
+            } else {
                 ui.label("Boot ROM: Missing (required for stock cartridges; optional for BLL .o)");
                 let response = ui.button("Open BIOS settings");
                 if response.clicked() {

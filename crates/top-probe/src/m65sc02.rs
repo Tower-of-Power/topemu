@@ -373,7 +373,8 @@ mod tests {
     fn cb_db_are_one_byte_nops_and_5c_dc_fc_are_three_byte_nops() {
         for profile in [Profile::LynxI, Profile::LynxII] {
             for op in [0xcbu8, 0xdb, 0xeb] {
-                let row = decode(0x0200, &[op, 0xaa, 0xbb], profile).unwrap();
+                let bytes = [op, 0xaa, 0xbb];
+                let row = decode(0x0200, &bytes, profile).unwrap();
                 assert_eq!(row.mnemonic, "NOP");
                 assert_eq!(row.text, "NOP");
                 assert_eq!(row.bytes, &[op]);
@@ -381,7 +382,8 @@ mod tests {
                 assert!(!row.documented);
             }
             for op in [0x5cu8, 0xdc, 0xfc] {
-                let row = decode(0x0200, &[op, 0x34, 0x12], profile).unwrap();
+                let bytes = [op, 0x34, 0x12];
+                let row = decode(0x0200, &bytes, profile).unwrap();
                 assert_eq!(row.mnemonic, "NOP");
                 assert_eq!(row.text, "NOP $1234");
                 assert_eq!(row.bytes, &[op, 0x34, 0x12]);
@@ -390,7 +392,8 @@ mod tests {
                 assert_eq!(decode(0x0200, &[op, 0x34], profile), None);
             }
             for op in [0x02u8, 0x22, 0x42, 0x62, 0x82, 0xc2, 0xe2] {
-                let row = decode(0x0200, &[op, 0x55], profile).unwrap();
+                let bytes = [op, 0x55];
+                let row = decode(0x0200, &bytes, profile).unwrap();
                 assert_eq!(row.text, "NOP #$55");
                 assert_eq!(row.bytes.len(), 2);
                 assert!(!row.documented);
@@ -413,7 +416,8 @@ mod tests {
 
             // Lynx I treats all $x7/$xF opcodes as 1-byte reserved NOPs.
             for op in [rmb, smb, bbr, bbs] {
-                let row = decode(0x0200, &[op, 0xea, 0x05], Profile::LynxI).unwrap();
+                let bytes = [op, 0xea, 0x05];
+                let row = decode(0x0200, &bytes, Profile::LynxI).unwrap();
                 assert_eq!(row.mnemonic, "NOP");
                 assert_eq!(row.bytes, &[op]);
                 assert_eq!(instruction_len(op, Profile::LynxI), 1);
@@ -422,30 +426,34 @@ mod tests {
             }
 
             // Lynx II decodes RMB/SMB (2-byte ZP) and BBR/BBS (3-byte ZP,rel).
-            let rmb_row = decode(0x0200, &[rmb, 0xea, 0x05], Profile::LynxII).unwrap();
+            let rmb_bytes = [rmb, 0xea, 0x05];
+            let rmb_row = decode(0x0200, &rmb_bytes, Profile::LynxII).unwrap();
             assert_eq!(rmb_row.text, format!("RMB{bit} $EA"));
             assert_eq!(rmb_row.bytes, &[rmb, 0xea]);
             assert_eq!(rmb_row.mode, Mode::ZeroPage);
             assert!(rmb_row.documented);
 
-            let smb_row = decode(0x0200, &[smb, 0xea, 0x05], Profile::LynxII).unwrap();
+            let smb_bytes = [smb, 0xea, 0x05];
+            let smb_row = decode(0x0200, &smb_bytes, Profile::LynxII).unwrap();
             assert_eq!(smb_row.text, format!("SMB{bit} $EA"));
             assert_eq!(smb_row.bytes, &[smb, 0xea]);
             assert_eq!(smb_row.mode, Mode::ZeroPage);
             assert!(smb_row.documented);
 
-            let bbr_row = decode(0x0200, &[bbr, 0xea, 0x05], Profile::LynxII).unwrap();
-            assert_eq!(bbr_row.text, format!("BBR{bit} $EA,$0208"));
-            assert_eq!(bbr_row.bytes, &[bbr, 0xea, 0x05]);
-            assert_eq!(bbr_row.target, Some(0x0208));
-            assert_eq!(bbr_row.flow, Flow::Branch);
-            assert!(bbr_row.documented);
+            let branch_clear_bytes = [bbr, 0xea, 0x05];
+            let branch_clear_row = decode(0x0200, &branch_clear_bytes, Profile::LynxII).unwrap();
+            assert_eq!(branch_clear_row.text, format!("BBR{bit} $EA,$0208"));
+            assert_eq!(branch_clear_row.bytes, &[bbr, 0xea, 0x05]);
+            assert_eq!(branch_clear_row.target, Some(0x0208));
+            assert_eq!(branch_clear_row.flow, Flow::Branch);
+            assert!(branch_clear_row.documented);
 
-            let bbs_row = decode(0xfffe, &[bbs, 0x10, 0x04], Profile::LynxII).unwrap();
-            assert_eq!(bbs_row.text, format!("BBS{bit} $10,$0005"));
-            assert_eq!(bbs_row.target, Some(0x0005));
-            assert_eq!(bbs_row.flow, Flow::Branch);
-            assert!(bbs_row.documented);
+            let branch_set_bytes = [bbs, 0x10, 0x04];
+            let branch_set_row = decode(0xfffe, &branch_set_bytes, Profile::LynxII).unwrap();
+            assert_eq!(branch_set_row.text, format!("BBS{bit} $10,$0005"));
+            assert_eq!(branch_set_row.target, Some(0x0005));
+            assert_eq!(branch_set_row.flow, Flow::Branch);
+            assert!(branch_set_row.documented);
         }
     }
 

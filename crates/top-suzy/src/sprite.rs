@@ -544,7 +544,20 @@ impl Suzy {
     /// Advance while Suzy owns the bus. The caller must bound the interval
     /// by the next competing event or observation. Returns true on completion.
     pub fn advance_sprites(&mut self, ticks: u32, mut ram: impl FnMut(RamAccess) -> u8) -> bool {
-        self.advance_sprite_bus::<false>(ticks, |event| match event {
+        self.advance_sprite_bus_counted::<false>(ticks, |event| match event {
+            SpriteBusEvent::Ram(access) => ram(access),
+            SpriteBusEvent::Trace(_) => 0,
+        })
+        .0
+    }
+
+    /// Play-mode sprite advance returning `(completed, ticks_consumed)`.
+    pub fn advance_sprites_play(
+        &mut self,
+        ticks: u32,
+        mut ram: impl FnMut(RamAccess) -> u8,
+    ) -> (bool, u32) {
+        self.advance_sprite_bus_counted::<false>(ticks, |event| match event {
             SpriteBusEvent::Ram(access) => ram(access),
             SpriteBusEvent::Trace(_) => 0,
         })
@@ -556,19 +569,22 @@ impl Suzy {
         ticks: u32,
         bus: impl FnMut(SpriteBusEvent) -> u8,
     ) -> bool {
-        self.advance_sprite_bus::<true>(ticks, bus)
+        self.advance_sprite_bus_counted::<true>(ticks, bus).0
     }
 
-    fn advance_sprite_bus<const TRACE: bool>(
+    fn advance_sprite_bus_counted<const TRACE: bool>(
         &mut self,
         mut ticks: u32,
         mut bus: impl FnMut(SpriteBusEvent) -> u8,
-    ) -> bool {
+    ) -> (bool, u32) {
+        let start = ticks;
         if !self.eligible() {
-            return false;
+            return (false, 0);
         }
         while ticks != 0 {
-            self.grant_lcd();
+            if self.sprite.lcd_debt != 0 {
+                self.grant_lcd();
+            }
             let e = &mut self.sprite.engine;
             if e.stolen != 0 {
                 let elapsed = ticks.min(u32::from(e.stolen));
@@ -626,11 +642,11 @@ impl Suzy {
                     self.sprite.busy = false;
                     self.sprite.lcd_debt = 0;
                     self.sprite.engine = Engine::COLD;
-                    return true;
+                    return (true, start - ticks + 1);
                 }
             }
         }
-        false
+        (false, start)
     }
 
     fn sprite_trace_before_step(&self, phase: Phase) -> Option<SpriteTrace> {
@@ -1249,38 +1265,38 @@ impl Suzy {
         let painting = e.painting();
         let merger = row.visible != 0 && row.visible % 8 == 0 && e.phase == Phase::Decode;
         let expanded = painting && row.hsiz > 0x100;
-        let overlap;
-        let overhead;
-        if expanded {
+        let (overlap, overhead) = if expanded {
             let window = e.expansion_window();
             if window == 0 && e.phase == Phase::Decode && !merger {
                 return;
             }
-            overlap = window.min(u32::from(granted));
-            overhead = if e.literal() && e.depth() == 4 && row.visible < 8 {
-                10_u32.saturating_sub(window)
-            } else {
-                0
-            };
+            (
+                window.min(u32::from(granted)),
+                if e.literal() && e.depth() == 4 && row.visible < 8 {
+                    10_u32.saturating_sub(window)
+                } else {
+                    0
+                },
+            )
         } else if painting {
             if !e.warm() && e.phase == Phase::Decode && !merger {
                 return;
             }
-            overlap = if e.warm() {
-                u32::from(granted) * 10 / 28
-            } else {
-                0
-            };
-            overhead =
+            (
+                if e.warm() {
+                    u32::from(granted) * 10 / 28
+                } else {
+                    0
+                },
                 if !e.warm() || (!row.lcd && e.literal() && e.depth() == 1 && row.hsiz == 0x100) {
                     10
                 } else {
                     0
-                };
+                },
+            )
         } else {
-            overlap = 0;
-            overhead = if e.warm() { 0 } else { 10 };
-        }
+            (0, if e.warm() { 0 } else { 10 })
+        };
         self.sprite.lcd_debt -= u64::from(granted);
         e.stolen = granted + u8::try_from(overhead).expect("DMA handshake overhead");
         if painting {

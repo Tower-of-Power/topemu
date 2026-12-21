@@ -183,7 +183,7 @@ impl LynxTrace {
         }
         let seq = self.next_seq;
         self.next_seq = self.next_seq.wrapping_add(1);
-        let [a, x, y, s, p] = regs;
+        let [acc, ix, iy, sp, status] = regs;
         self.open = Some(OpenTraceInsn {
             entry: TraceEntry {
                 seq,
@@ -194,11 +194,11 @@ impl LynxTrace {
                 bytes: [0; MAX_TRACE_BYTES],
                 len: 0,
                 registers: config.capture_registers.then_some(TraceRegisters::Mos6502 {
-                    a,
-                    x,
-                    y,
-                    s,
-                    p,
+                    a: acc,
+                    x: ix,
+                    y: iy,
+                    s: sp,
+                    p: status,
                 }),
                 snes: None,
             },
@@ -1626,6 +1626,7 @@ impl LynxEditState {
 
 #[cfg(test)]
 mod tests {
+    use alloc::vec;
     use core::num::NonZeroU64;
 
     use top_core::{
@@ -1640,7 +1641,7 @@ mod tests {
         DebugError, Effect, EffectSink, EnhancementClass, ExecutionPhase, FrameOutputs, LastWriter,
         MemorySearchEndian, MemorySearchFormat, MemorySearchInitial, MemorySearchRefinement,
         MemorySearchRequest, MemorySearchSignedness, MemorySearchWidth, MutationChange,
-        MutationOrigin, PcmBatch, Probe, RegisterPoke, Rule, RuleAction, RuleSelector, RunControl,
+        MutationOrigin, PcmBatch, RegisterPoke, Rule, RuleAction, RuleSelector, RunControl,
         RunOutcome, Time, TraceConfig, VideoOut, WriterOrigin, lynx as api,
     };
 

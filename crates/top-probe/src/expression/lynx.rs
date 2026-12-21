@@ -1051,7 +1051,10 @@ mod tests {
             1
         );
         assert_eq!(eval("TIM0BKUP == $9E && TIM2BKUP == $68", None), 1);
-        assert_eq!(eval("timer0 == 0 && timer7 == 0", None), 1);
+        assert_eq!(
+            eval("timer0 == $9E && timer2 == $68 && timer7 == 0", None),
+            1
+        );
         assert_eq!(eval("peek8(lynx, $0300)", None), 0x34);
         assert_eq!(eval("peek16le(dram, $0300)", None), 0x1234);
         assert_eq!(eval("peek16be($0300)", None), 0x3412);

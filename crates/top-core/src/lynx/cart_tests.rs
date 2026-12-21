@@ -393,7 +393,7 @@ fn check_eeprom_clk_tie(eeprom_lnx: &[u8]) {
         until(&mut locate, next);
     }
     let tick_80_81 = before_access(&mut locate, 0xfcb2);
-    check_tie(&make_clk, tick_80_81, |s, effected| {
+    check_tie(make_clk, tick_80_81, |s, effected| {
         let cart = &s.machine.sys.bus.cart;
         assert_eq!(cart.counter.offset, if effected { 0x81 } else { 0x80 });
         assert_eq!(cart.eeprom.phase, EepromPhase::Idle);
@@ -402,7 +402,7 @@ fn check_eeprom_clk_tie(eeprom_lnx: &[u8]) {
     });
     until(&mut locate, tick_80_81 + 1);
     let tick_81_82 = before_access(&mut locate, 0xfcb2);
-    check_tie(&make_clk, tick_81_82, |s, effected| {
+    check_tie(make_clk, tick_81_82, |s, effected| {
         let cart = &s.machine.sys.bus.cart;
         assert_eq!(cart.counter.offset, if effected { 0x82 } else { 0x81 });
         assert_eq!(
@@ -448,7 +448,7 @@ fn check_eeprom_busy_poll_tie(eeprom_lnx: &[u8]) {
         EEPROM_BUSY_POLLS
     );
     let poll_1 = before_access(&mut locate_busy, 0xfd8b);
-    check_tie(&make_busy, poll_1, |s, effected| {
+    check_tie(make_busy, poll_1, |s, effected| {
         for _ in 0..3 {
             assert_eq!(s.lynx_peek(0xfd8b) & 0x10, 0);
         }
@@ -462,7 +462,7 @@ fn check_eeprom_busy_poll_tie(eeprom_lnx: &[u8]) {
         until(&mut locate_busy, next);
     }
     let poll_100 = before_access(&mut locate_busy, 0xfd8b);
-    check_tie(&make_busy, poll_100, |s, effected| {
+    check_tie(make_busy, poll_100, |s, effected| {
         assert_eq!(
             s.machine.sys.bus.cart.eeprom.busy_polls,
             u8::from(!effected)
@@ -485,6 +485,7 @@ fn lynx_tie_eeprom_iodat_and_microwire_clk() {
     check_eeprom_busy_poll_tie(&eeprom_lnx);
 }
 
+#[allow(clippy::too_many_lines)] // Round-trips every 93Cxx Microwire chip and org variant.
 fn check_eeprom_chip_roundtrip(chip: EepromChip, org: EepromOrg) {
     let image = lnx_image(256, 0, Eeprom::Microwire(chip, org), &[0x11; 64]);
     let mut s = System::<Lynx>::lynx_power_on(

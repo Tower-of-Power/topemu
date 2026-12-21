@@ -16,6 +16,7 @@ use top_host_api::{
 const TIMER_CAPACITY: usize = 4096;
 const PALETTE_CAPACITY: usize = 1024;
 // An armed pass can emit two timer samples per master tick, plus the tie probe.
+#[allow(clippy::cast_possible_truncation)] // FIELD_MAX (400_000) fits in usize on all supported targets.
 const MAX_PENDING: usize = 2 * (FIELD_MAX as usize + 1);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

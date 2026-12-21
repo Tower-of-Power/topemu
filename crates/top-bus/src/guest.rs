@@ -154,7 +154,7 @@ pub enum GuestDiagnosticKind {
     LynxScbChain = 46,
     /// A consumed physical DRAM byte is read before initialisation.
     LynxUninitialisedRam = 47,
-    /// Mikey raises the ComLynx receive overrun latch after losing a byte.
+    /// Mikey raises the `ComLynx` receive overrun latch after losing a byte.
     LynxUartOverrun = 48,
     /// A write to PPUADDR or PPUDATA on an active rendering line.
     NesPpuWriteWhileRendering = 49,

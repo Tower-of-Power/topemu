@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Host-side delivery for the common ComLynx cut (ADR-0027 §7).
+//! Host-side delivery for the common `ComLynx` cut (ADR-0027 §7).
 
 use alloc::{boxed::Box, string::String, vec, vec::Vec};
 use core::{cmp::Ordering, num::NonZeroU64};
@@ -49,10 +49,10 @@ const ENTRY_LEN: usize = 19;
 const SEATS: usize = LynxSeat::ALL.len();
 const GRID_BG: u32 = 0x0010_1418;
 
-/// Option key selecting which ComLynx seat drives stereo audio output.
+/// Option key selecting which `ComLynx` seat drives stereo audio output.
 /// Accepts `"a"`..=`"h"` or `"next"` to cycle to the next active seat.
 pub const LYNX_LINK_AUDIO_FOCUS_KEY: &str = "lynx.link.audio";
-/// Pixel gap between adjacent cells in the composite ComLynx grid picture.
+/// Pixel gap between adjacent cells in the composite `ComLynx` grid picture.
 pub const LYNX_LINK_GRID_GAP: u32 = 8;
 
 const LINK_CAPS: SessionCaps = SessionCaps {
@@ -74,7 +74,7 @@ const fn ratio(numerator: u64, denominator: u64) -> Ratio {
     }
 }
 
-/// Stable option value (`"a"`..=`"h"`) identifying one ComLynx seat.
+/// Stable option value (`"a"`..=`"h"`) identifying one `ComLynx` seat.
 #[must_use]
 pub const fn lynx_seat_key(seat: LynxSeat) -> &'static str {
     match seat {
@@ -89,7 +89,7 @@ pub const fn lynx_seat_key(seat: LynxSeat) -> &'static str {
     }
 }
 
-/// Human-readable label (`"Seat A"`..=`"Seat H"`) for one ComLynx seat.
+/// Human-readable label (`"Seat A"`..=`"Seat H"`) for one `ComLynx` seat.
 #[must_use]
 pub const fn lynx_seat_label(seat: LynxSeat) -> &'static str {
     match seat {
@@ -128,7 +128,7 @@ pub fn parse_lynx_seat_key(value: &str) -> Option<LynxSeat> {
     }
 }
 
-/// Native presented rectangle of one ComLynx seat inside a composite grid picture.
+/// Native presented rectangle of one `ComLynx` seat inside a composite grid picture.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct LynxLinkSeatRect {
     pub seat: LynxSeat,
@@ -138,7 +138,7 @@ pub struct LynxLinkSeatRect {
     pub height: u32,
 }
 
-/// Deterministic grid arrangement for `2..=8` ComLynx seats respecting per-seat orientation.
+/// Deterministic grid arrangement for `2..=8` `ComLynx` seats respecting per-seat orientation.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LynxLinkGridLayout {
     pub columns: u32,
@@ -148,7 +148,7 @@ pub struct LynxLinkGridLayout {
     pub seats: Vec<LynxLinkSeatRect>,
 }
 
-/// Grid column count for `seat_count` ComLynx consoles (`2×1`, `2×2`, `3×2`, `4×2`).
+/// Grid column count for `seat_count` `ComLynx` consoles (`2×1`, `2×2`, `3×2`, `4×2`).
 #[must_use]
 pub const fn lynx_link_grid_columns(seat_count: usize) -> u32 {
     match seat_count {
@@ -372,7 +372,7 @@ pub struct LynxLinkDigests {
     pub aud1: Option<u64>,
 }
 
-/// Seat-qualified effects and presentation for an ordered ComLynx link.
+/// Seat-qualified effects and presentation for an ordered `ComLynx` link.
 pub struct LynxLinkSession {
     system: System<LynxLink>,
     recovery: Box<Slot<LynxLinkMachine>>,
@@ -398,7 +398,7 @@ impl LynxLinkSession {
     ///
     /// # Errors
     /// Refuses invalid topology, invalid media or saves, and unqualified claims.
-    pub fn boot<'a, 'rom>(
+    pub fn boot<'a, 'rom: 'a>(
         seats: impl IntoIterator<Item = LynxLinkSeatBoot<'a, 'rom>>,
         anchor: LynxSeat,
         claim: Option<IntegrityClaim>,
@@ -1256,13 +1256,12 @@ impl LynxLinkMovie {
         let (checkpoint, entries) = rest
             .split_at_checked(u32::from_le_bytes(*len) as usize)
             .ok_or(StateError::Invalid)?;
-        let (entries, spare) = entries.as_chunks::<ENTRY_LEN>();
-        if !spare.is_empty() {
+        let chunks = entries.chunks_exact(ENTRY_LEN);
+        if !chunks.remainder().is_empty() {
             return Err(StateError::Invalid);
         }
         let mut previous = 0;
-        let entries = entries
-            .iter()
+        let entries = chunks
             .map(|bytes| {
                 let (accepted, rest) = bytes.split_first_chunk::<8>().ok_or(StateError::Invalid)?;
                 let (at, tail) = rest.split_first_chunk::<8>().ok_or(StateError::Invalid)?;
@@ -1636,7 +1635,7 @@ mod tests {
         store(&mut code, 0xfcb3, 0x5a);
         store(&mut code, 0xfd8a, 0x10);
         // Enable writes, then send WRITE address 0 and data $A53C (C46 x16).
-        for (command, len) in [(0b100_110000, 9), (0b101_000000_1010010100111100, 25)] {
+        for (command, len) in [(0b100_110000, 9), (0b1_0100_0000_1010_0101_0011_1100, 25)] {
             store(&mut code, 0xfd87, 3);
             store(&mut code, 0xfd87, 2);
             code.extend_from_slice(&[0xa2, 128, 0x9c, 0xb2, 0xfc, 0xca, 0xd0, 0xfa]);

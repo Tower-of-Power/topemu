@@ -1378,7 +1378,7 @@ mod tests {
         let options = DesktopOptions::default();
         let (set, meta) = options.resolve(System::Lynx);
         assert_eq!(meta.id, System::Lynx);
-        assert_eq!(meta.layout, Layout::Lynx);
+        assert_eq!(meta.layout, top_runtime::input::Layout::Lynx);
         assert_eq!(meta.shader_key, "shader.atari.lynx");
         let keys: Vec<&str> = set.schema().iter().map(|opt| opt.key.as_str()).collect();
         assert_eq!(

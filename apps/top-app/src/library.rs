@@ -1568,7 +1568,7 @@ pub(crate) mod tests {
         fs::write(scratch.0.join("loose.lnx"), &lnx).unwrap();
 
         // Ambiguous unlisted 512 KiB raw .lyx stays visible so opening it prompts for geometry.
-        fs::write(scratch.0.join("ambiguous.lyx"), vec![0x42u8; 512 * 1024]).unwrap();
+        fs::write(scratch.0.join("ambiguous.lyx"), vec![0xa5u8; 512 * 1024]).unwrap();
 
         // Corrupt .lnx header (bad version) is filtered out by the shared resolver.
         let mut corrupt = lnx.clone();

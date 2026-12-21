@@ -160,7 +160,7 @@
 //! These concrete extra-cycle addresses come from WDC, with no Lynx trace
 //! of the strobe (U-2203). \[21]\[25]\[27]\[30] (consensus
 //! for valid BCD and the extra cycle with Felix \[23], single-source
-//! (SingleStepTests) for the extra-cycle addresses).
+//! (`SingleStepTests`) for the extra-cycle addresses).
 //!
 //! Memory RMW ends in R(E), D(E), W(E,new), using the first read as the
 //! input. This applies to shifts, rotates, INC, DEC, TSB, TRB and enabled
@@ -304,7 +304,7 @@
 //!   Board wait before grant and an open timed receipt cover the currently
 //!   specified holds and stretches. \[17]\[22]\[26] (interface contract).
 //!
-//! **6. CPU1 vector set and exceptions.** Use SingleStepTests `65x02`
+//! **6. CPU1 vector set and exceptions.** Use `SingleStepTests` `65x02`
 //! `wdc65c02/v1` at \[27] under the §11 flat-memory contract. Pin the 256
 //! files in a separate `corpus/singlestep/m65sc02.sha256`. Treat the
 //! zero-byte `cb.json` and `db.json` as absent test coverage, with zero
@@ -356,10 +356,10 @@
 //! |---|---|---|
 //! | Project `mailbox.lnx` and `mailbox.o` | At $0200 after cart boot or $0400 after RAM load, watch the final write at $0080 and read `54 4F 50 01 42` through $0084. | Project fixture, no hardware capture. |
 //! | `cpu.lnx`, run on both models | Diagnostic bytes `00 00 52 06 01 02 80 02 30 BB 03 00`, then the four model bytes above and `00 00`. Timer 6 IRQ waits through the one-cycle reserved NOP block and enters inside the EA control block. The test emits the BRK flag byte $30 as a constant and uses $EA as the signature. Verify the actual stacked P and PC in a synthetic trace. | \[30], author's expectations, no verified capture for this ROM hash. |
-//! | `page-mode.lnx`, Timer 6 counts with MAPCTL bit 7 toggled | 200 $03 NOPs yield `35/41`, 200 immediate LDX yield `69/81`, 100 absolute LDA yield `74 or 75/81` (enabled/disabled). Check the first and boundary fetches separately. | \[22]\[29]\[30], Lynx II DSLogic corroborates the fetch pattern without a recorded ROM hash. |
+//! | `page-mode.lnx`, Timer 6 counts with MAPCTL bit 7 toggled | 200 $03 NOPs yield `35/41`, 200 immediate LDX yield `69/81`, 100 absolute LDA yield `74 or 75/81` (enabled/disabled). Check the first and boundary fetches separately. | \[22]\[29]\[30], Lynx II `DSLogic` corroborates the fetch pattern without a recorded ROM hash. |
 //! | `refresh-rate.lnx` at default 158/41/104, then fixed CPU stream with DMA off/on | Capture RAS/CAS and the first CPU fetch after a display burst or refresh, with a five-tick row reopen. Check DMA's ten bursts of eight bytes and phase against Timer 0. | \[22]\[29]\[30], published Lynx II timing capture, exact CPU grant phase pending U-2208. |
 //! | `sdoneack.lnx` | Ten diagnostic pairs in display order `0100 0100 0100 0700 0100 0101 0100 0000 0100 0100`. Exercise early IRQ/resleep, pending IRQ with I set, idle sleep, and disabling/re-enabling the Suzy bus. | \[30], author's expectations, no verified capture for this ROM hash. |
-//! | AtariLynx `tutorial-interrupts.lnx` | Observe repeated IRQ-driven palette changes. | Manifest-listed integration probe, no captured cycle baseline. |
+//! | `AtariLynx` `tutorial-interrupts.lnx` | Observe repeated IRQ-driven palette changes. | Manifest-listed integration probe, no captured cycle baseline. |
 //! | Synthetic flat RAM, both CPU profiles | Test each NOP class with sentinel bytes and one read-side-effect counter per address. Run $CB/$DB with IRQ clear, masked and held, and require fall-through then ordinary IRQ recognition. Sweep IRQ through CLI/SEI/PLP/RTI and BRK; compare stacked PC/P, first handler fetch and no extra stack writes outside the specified race. | \[21]\[23]–\[25]\[27], provisional traces as above. |
 //! | Synthetic cycle and board traces | Cover decimal with and without D, invalid digits, changing data on the RMW dummy, JMP ($xxFF), both bit-branch outcomes and a crossing. Sweep page offsets and schedule DMA or refresh immediately before an opcode, operand or write. Retry after hold and restore before/after grant, sample, and effect. | \[17]\[21]–\[27]\[29], CPU and board fixtures with distinct evidence boundaries. |
 //!
@@ -1010,7 +1010,7 @@
 //!     `mikey_inline.h:457–476,1641–1655,2033–2045`,
 //!     `lcd_screen.h:99–101`, `lcd_screen_inline.h:40–49,147–177`,
 //!     `suzy_inline.h:85–143,719–730,1592–1621`.
-//!     Published DSLogic captures at the same pin.
+//!     Published `DSLogic` captures at the same pin.
 //!     [Lynx II page mode](https://github.com/drhelius/Gearlynx/blob/29d44b8045c45575d1b587188a3d3d2b8dc56ea9/tests/logic-analyzer/lynx2-mikey-page_mode.dsl)
 //!     and [Lynx II display 158/41/104](https://github.com/drhelius/Gearlynx/blob/29d44b8045c45575d1b587188a3d3d2b8dc56ea9/tests/logic-analyzer/lynx2-mikey-refresh_rate-158_041_104.dsl).
 //! 30. Ignacio Sanchez, [lynx-tests 1.4.9 source](https://github.com/drhelius/lynx-tests/tree/b583dc43d532d3c41563a6fa35420614fbcead89)

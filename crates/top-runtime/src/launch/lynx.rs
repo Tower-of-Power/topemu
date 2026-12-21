@@ -239,7 +239,7 @@ pub fn boot_session(
     Ok(session)
 }
 
-/// Cold launch bundle for one seat of a linked ComLynx session (`2..=8` seats).
+/// Cold launch bundle for one seat of a linked `ComLynx` session (`2..=8` seats).
 #[derive(Clone)]
 pub struct LynxLinkSeatLaunch {
     pub image: Vec<u8>,
@@ -247,7 +247,7 @@ pub struct LynxLinkSeatLaunch {
     pub params: LynxLaunchParams,
 }
 
-/// Boot a linked Atari Lynx ComLynx session (`2..=8` seats) using each seat's
+/// Boot a linked Atari Lynx `ComLynx` session (`2..=8` seats) using each seat's
 /// resolved cartridge, verified boot ROM, presentation and isolated save files.
 ///
 /// # Errors
@@ -258,6 +258,8 @@ pub fn boot_link_session(
     focus: LynxSeat,
     saves_dir: &Path,
 ) -> io::Result<LynxLinkSession> {
+    type InitialSavesList = Vec<(Option<Vec<u8>>, Option<Vec<u8>>)>;
+
     if !(2..=LynxSeat::ALL.len()).contains(&seats.len())
         || anchor.index() >= seats.len()
         || focus.index() >= seats.len()
@@ -267,10 +269,10 @@ pub fn boot_link_session(
             "ComLynx requires between 2 and 8 seats with valid anchor and audio focus.",
         ));
     }
+
     let mut resolved_carts = Vec::with_capacity(seats.len());
     let mut boots = Vec::with_capacity(seats.len());
-    let mut initial_saves: Vec<(Option<Vec<u8>>, Option<Vec<u8>>)> =
-        Vec::with_capacity(seats.len());
+    let mut initial_saves: InitialSavesList = Vec::with_capacity(seats.len());
     for (seat, launch) in LynxSeat::ALL.into_iter().zip(seats) {
         let label = lynx_seat_label(seat);
         let cart = resolve(
@@ -522,7 +524,7 @@ pub fn describe_geometry(geometry: Geometry) -> String {
 }
 
 fn format_kib(bytes: usize) -> String {
-    if bytes >= 1024 && bytes.is_multiple_of(1024) {
+    if bytes >= 1024 && bytes % 1024 == 0 {
         format!("{} KiB", bytes / 1024)
     } else {
         format!("{bytes} B")
@@ -709,7 +711,7 @@ mod tests {
         header[8..10].copy_from_slice(&1u16.to_le_bytes());
         header[0x3c] = 1; // 93C46 x16 EEPROM
         let mut image = header.to_vec();
-        image.extend_from_slice(&[0xeau8; 64 * 1024]);
+        image.resize(header.len() + 64 * 1024, 0xea);
         let resolved = resolve(&image, ResolveOptions::default()).unwrap();
         let e2p = eeprom_save_filename("deadbeef", &resolved).unwrap();
         let nvram = nvram_save_filename("deadbeef", &resolved).unwrap();

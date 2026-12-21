@@ -13,14 +13,13 @@ use top_core::{
     },
 };
 use top_host_api::{
-    AccessKind, AccessSpace, AddressSpace, BeamPosition, CdlConfig, CdlFlags, CdlSummary, DebugCpu,
-    DebugError, DebugStop, FreezeEntry, LYNX_SCB_STEP_EVENT, LastWriter, ListingLine, Location,
-    LynxAudioMix, LynxAudioView, LynxBufferFlipLog, LynxBufferFollowMode, LynxBufferView,
-    LynxEventsView, LynxMikeyView, LynxScbLaunch, MemorySearchPage, MemorySearchRefinement,
-    MemorySearchRequest, MemorySearchRevision, MemorySearchSummary, MutationOrigin, Probe,
-    ProfilerView, Register, RegisterPoke, Rule, RuleHit, RuleId, RuleSelector, RuleStatus,
-    RuleTrigger, SourceId, SourceView, StepUnit, StopDetail, StopReason, Time, TraceConfig,
-    TraceCpuMask, TraceLogView, TranscriptView, lynx as api,
+    AddressSpace, BeamPosition, CdlConfig, CdlFlags, CdlSummary, DebugCpu, DebugError, DebugStop,
+    FreezeEntry, LastWriter, ListingLine, Location, LynxAudioMix, LynxAudioView, LynxBufferFlipLog,
+    LynxBufferFollowMode, LynxBufferView, LynxEventsView, LynxMikeyView, LynxScbLaunch,
+    MemorySearchPage, MemorySearchRefinement, MemorySearchRequest, MemorySearchRevision,
+    MemorySearchSummary, MutationOrigin, Probe, ProfilerView, Register, RegisterPoke, Rule,
+    RuleHit, RuleId, RuleSelector, RuleStatus, SourceId, SourceView, StepUnit, StopDetail,
+    StopReason, Time, TraceConfig, TraceCpuMask, TraceLogView, TranscriptView, lynx as api,
 };
 use top_probe::{listing::Cpu, m65sc02, symbols::Symbols};
 
@@ -69,7 +68,7 @@ impl LynxSession {
 
     fn allocate_rule_id(&mut self) -> Result<RuleId, DebugError> {
         let id = self.next_rule_id;
-        if id >= INTERNAL_TIMER0_RETIME_ID {
+        if id == INTERNAL_TIMER0_RETIME_ID {
             return Err(DebugError::QueueFull);
         }
         self.next_rule_id = id.checked_add(1).ok_or(DebugError::QueueFull)?;
@@ -289,7 +288,7 @@ impl LynxSession {
     /// # Errors
     /// Refuses an active integrity claim.
     pub fn lynx_audio_panel(&self) -> Result<LynxAudioView, DebugError> {
-        self.gate.check()?;
+        self.gate.check().map_err(|_| DebugError::Refused)?;
         let monitor = self
             .debugger
             .as_ref()
@@ -336,7 +335,7 @@ impl LynxSession {
         self.system.lynx_audio_debug()
     }
 
-    /// Side-effect-free ComLynx UART snapshot (never pops `SERDAT`).
+    /// Side-effect-free `ComLynx` UART snapshot (never pops `SERDAT`).
     #[must_use]
     pub fn lynx_uart_debug(&self) -> UartDebugView {
         self.system.lynx_uart_debug()
@@ -1872,7 +1871,7 @@ impl Probe for LynxSession {
     }
 
     fn set_lynx_audio_mix(&mut self, mix: LynxAudioMix) -> Result<(), DebugError> {
-        self.gate.check()?;
+        self.gate.check().map_err(|_| DebugError::Refused)?;
         let monitor = self
             .debugger
             .as_mut()
@@ -2084,14 +2083,14 @@ mod mikey_tests {
         .unwrap()
     }
 
-    fn chunk<'a>(file: &'a [u8], tag: &[u8; 4]) -> &'a [u8] {
+    fn chunk(file: &[u8], tag: [u8; 4]) -> &[u8] {
         // Skip the 9-byte session prefix and the 22-byte TOPS envelope.
         let mut rest = &file[31..];
         loop {
             let frame = Get::get::<23>(&mut rest).unwrap();
             let version = u16::from_be_bytes(frame[9..11].try_into().unwrap());
             let len = u32::from_be_bytes(frame[19..23].try_into().unwrap()) as usize;
-            if &frame[..4] == tag {
+            if frame[..4] == tag {
                 assert_eq!(version, 1);
                 return &rest[..len];
             }
@@ -2113,7 +2112,7 @@ mod mikey_tests {
 
     #[allow(clippy::too_many_lines)] // Compare each exposed raw field against its persisted bytes.
     fn assert_chunks(file: &[u8], panel: &LynxMikeyView) {
-        let miky = chunk(file, b"MIKY");
+        let miky = chunk(file, *b"MIKY");
         let timers = scalar(miky, 1);
         assert_eq!(timers.len(), panel.timers.len() * TIMER_LEN);
         for (row, fields) in panel.timers.iter().zip(timers.chunks_exact(TIMER_LEN)) {
@@ -2130,7 +2129,7 @@ mod mikey_tests {
         assert_eq!(scalar(miky, 5), [panel.gpio.iodir]);
         assert_eq!(scalar(miky, 6), [panel.gpio.iodat]);
 
-        let lxlc = chunk(file, b"LXLC");
+        let lxlc = chunk(file, *b"LXLC");
         let lcd = panel.lcd;
         for (id, value) in [
             (1, lcd.dispctl),
@@ -2160,7 +2159,7 @@ mod mikey_tests {
             );
         }
 
-        let lxua = chunk(file, b"LXUA");
+        let lxua = chunk(file, *b"LXUA");
         let uart = panel.uart;
         for (id, value) in [
             (1, uart.control),
