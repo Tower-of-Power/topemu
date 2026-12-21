@@ -212,7 +212,7 @@ const fn input_layout(family: top_content::Family) -> Layout {
         top_content::Family::GameGear => Layout::GameGear,
         top_content::Family::NeoGeoCd => Layout::NeoGeoCd,
         top_content::Family::NeoGeo => Layout::NeoGeo,
-        top_content::Family::Atari2600 => Layout::Atari2600,
+        top_content::Family::Atari2600 | top_content::Family::Atari5200 => Layout::Atari2600,
         top_content::Family::NeoGeoPocket | top_content::Family::NeoGeoPocketColor => {
             Layout::NeoGeoPocket
         }

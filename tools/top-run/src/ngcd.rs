@@ -197,9 +197,9 @@ pub(super) fn dispatch(args: impl Iterator<Item = OsString>, explicit: bool) -> 
         Some(DiscFamily::Tdo) => {
             return Err("3DO disc detected. 3DO launch is not wired in this host yet.".into());
         }
-        Some(family @ (DiscFamily::PceCd | DiscFamily::JaguarCd)) => {
+        Some(family @ (DiscFamily::JaguarCd | DiscFamily::PceCd)) => {
             return Err(format!(
-                "{} disc detected. Select a host for this disc family.",
+                "{} disc detected. Select a matching disc host.",
                 family.label()
             ));
         }
