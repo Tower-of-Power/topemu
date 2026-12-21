@@ -45,6 +45,7 @@ members = [
     "crates/top-vdp",
     "crates/top-lspc",
     "crates/top-k2ge",
+    "crates/top-huc6270",
     "crates/top-ppu",
     "crates/top-apu",
     "crates/top-ay",
