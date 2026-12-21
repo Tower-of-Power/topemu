@@ -18,4 +18,4 @@ Supply successive tagged blocks with distinct guard words, vary disable/restart 
 
 **Current implementation choice**
 
-Preserve the documented 16-raster pipeline and continuous address within a run. Keep guard and in-flight request handling independent of the decoder's host execution timing.
+Preserve the documented 16-raster pipeline and continuous address within a run. KING requests KRAM words when the decoder asks for a byte. A run holds the selected page and continues across strips, including any unread high byte of the last word. The next header search consumes any guard words. Clearing enable cancels later strips while the active window finishes. Board dispatch timing is tracked separately in #691 Part B.

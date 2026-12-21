@@ -1603,7 +1603,7 @@ fn king_chip_chunk_identity() {
     let digest = file::layout::<KingState>();
     assert_eq!(
         (CHUNK, VERSION, digest),
-        (*b"KING", 1, 0x4f43_8dda_8be1_2df1)
+        (*b"KING", 2, 0x6539_f832_bd5b_8a43)
     );
     assert_eq!((SCHEMA.tag, SCHEMA.version), (CHUNK, VERSION));
     assert_eq!((KRAM_ID.path, KRAM_ID.key), (CHUNK, 1));
