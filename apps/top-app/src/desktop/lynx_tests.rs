@@ -180,17 +180,23 @@ fn lynx_link_controller_routing_maps_all_eight_seats() {
     assert!(bindings.iter().any(|b| {
         b.seat == 0 && b.button == Button::A && b.control == Control::Gamepad(0, Button::A)
     }));
-    assert!(bindings.iter().any(|b| {
-        b.seat == 0 && b.button == Button::Start && b.control == Control::Key(0x28)
-    }));
+    assert!(
+        bindings.iter().any(|b| {
+            b.seat == 0 && b.button == Button::Start && b.control == Control::Key(0x28)
+        })
+    );
     // Seat B receives Keyboard 2 (I -> Up).
-    assert!(bindings.iter().any(|b| {
-        b.seat == 1 && b.button == Button::Up && b.control == Control::Key(0x0c)
-    }));
+    assert!(
+        bindings
+            .iter()
+            .any(|b| { b.seat == 1 && b.button == Button::Up && b.control == Control::Key(0x0c) })
+    );
     // Seat C receives Keyboard 3 (Numpad 8 -> Up).
-    assert!(bindings.iter().any(|b| {
-        b.seat == 2 && b.button == Button::Up && b.control == Control::Key(0x60)
-    }));
+    assert!(
+        bindings
+            .iter()
+            .any(|b| { b.seat == 2 && b.button == Button::Up && b.control == Control::Key(0x60) })
+    );
     // Seat D has no controller assigned.
     assert!(!bindings.iter().any(|b| b.seat == 3));
     // Seat H receives Gamepad 7.
