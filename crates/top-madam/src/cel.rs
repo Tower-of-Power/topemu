@@ -57,6 +57,7 @@ use crate::state::{
     DMA_CEL_FETCH_B_CNT_INDEX, DMA_CEL_NEXT_INDEX, DMA_CEL_PLUT_INDEX, DMA_CEL_SRC_INDEX,
     MadamState,
 };
+use crate::{RamAddress, RamLayout};
 
 /// `PRIV` (`0x0024`) bit 5: CEL address range fault.
 pub const PRIV_CEL_RANGE: u32 = 1 << 5;
@@ -67,10 +68,6 @@ pub const PRIV_CEL_ARITH: u32 = 1 << 6;
 pub(crate) const CEL_ADDR_MASK: u32 = 0x00FF_FFFC;
 /// Mask for halfword-aligned 24-bit physical framebuffer pixel addresses.
 pub(crate) const CEL_HALFWORD_MASK: u32 = 0x00FF_FFFE;
-/// Upper exclusive bound of fitted retail DRAM + VRAM (`3 MiB`).
-const RAM_END: u32 = 0x0030_0000;
-/// Boundary between 2 MiB DRAM and 1 MiB VRAM.
-const VRAM_BASE: u32 = 0x0020_0000;
 
 /// Bus hold in 25 MHz B-ticks for one CCB header fetch beat.
 pub const CEL_CCB_FETCH_B_TICKS: u64 = 2;
@@ -637,8 +634,7 @@ impl MadamState {
         {
             return false;
         }
-        let valid_pending =
-            (self.cel_pending_addr & !CEL_HALFWORD_MASK) == 0 && self.cel_pending_addr < RAM_END;
+        let valid_pending = (self.cel_pending_addr & !CEL_HALFWORD_MASK) == 0;
         let in_quad =
             self.cel_quad_x < self.cel_quad_x_end && self.cel_quad_y < self.cel_quad_y_end;
         match self.cel_rmw_state {
@@ -891,8 +887,6 @@ impl Madam {
     /// When `fetch_log` is `Some`, every 32-bit word read during a CCB fetch is
     /// recorded for `OBSERVED` probes; `Play` mode passes `None` for zero overhead.
     ///
-    /// # Panics
-    /// Never panics; validated pending pixel addresses always lie inside `dram` or `vram`.
     #[must_use]
     pub fn commit_cel(
         &mut self,
@@ -908,17 +902,25 @@ impl Madam {
         self.state.cel_effect = None;
         match self.state.cel_phase {
             CelPhase::FetchCcb => {
-                let rec =
-                    self.commit_ccb_fetch(at, bus_period, dram.bytes(), vram.bytes(), fetch_log);
+                let rec = self.commit_ccb_fetch(
+                    at,
+                    bus_period,
+                    CelRam::new(self.ram_layout(), dram, vram),
+                    fetch_log,
+                );
                 CelCommitOutcome::FetchedCcb(rec)
             }
             CelPhase::ScanPixel => {
                 if self.state.cel_rmw_state == CelRmwState::ReadingFb {
-                    let rd = self.commit_fb_read(at, bus_period, dram.bytes(), vram.bytes());
+                    let rd = self.commit_fb_read(
+                        at,
+                        bus_period,
+                        CelRam::new(self.ram_layout(), dram, vram),
+                    );
                     CelCommitOutcome::ReadFbPixel(rd)
                 } else {
-                    let px = self.commit_pixel_write(at, bus_period, dram, vram);
-                    CelCommitOutcome::WrotePixel(px)
+                    self.commit_pixel_write(at, bus_period, dram, vram)
+                        .map_or(CelCommitOutcome::None, CelCommitOutcome::WrotePixel)
                 }
             }
             CelPhase::Idle | CelPhase::SetupWait | CelPhase::EndCcb => CelCommitOutcome::None,
@@ -984,7 +986,9 @@ impl Madam {
                 self.state.cel_effect = Some(effect);
                 true
             }
-            CelPhase::ScanPixel => self.step_scan_pixel(at, bus_period, dram.bytes(), vram.bytes()),
+            CelPhase::ScanPixel => {
+                self.step_scan_pixel(at, bus_period, CelRam::new(self.ram_layout(), dram, vram))
+            }
             CelPhase::Idle | CelPhase::SetupWait | CelPhase::EndCcb => false,
         }
     }
@@ -993,13 +997,12 @@ impl Madam {
         &mut self,
         at: u64,
         bus_period: u64,
-        dram: &[u8],
-        vram: &[u8],
+        ram: CelRam<'_>,
         fetch_log: Option<&mut [CelFetchWord; MAX_CEL_FETCH_WORDS]>,
     ) -> CelFetchRecord {
         let ccb_addr = self.state.cel_ccb_addr;
         let grant = at.saturating_sub(self.cel_timing.ccb_fetch_ticks(bus_period));
-        let mut reader = CcbReader::new(dram, vram, fetch_log);
+        let mut reader = CcbReader::new(ram, fetch_log);
 
         let Some(flags) = reader.read(ccb_addr) else {
             self.record_priv_fault(PRIV_CEL_RANGE);
@@ -1204,7 +1207,7 @@ impl Madam {
         None
     }
 
-    fn step_scan_pixel(&mut self, at: u64, bus_period: u64, dram: &[u8], vram: &[u8]) -> bool {
+    fn step_scan_pixel(&mut self, at: u64, bus_period: u64, ram: CelRam<'_>) -> bool {
         if self.state.cel_rmw_state == CelRmwState::WriteReady {
             return self.grant_rmw_write(at, bus_period);
         }
@@ -1234,14 +1237,14 @@ impl Madam {
         }
 
         if (self.state.cel_flags & ccb_flags::PACKED) != 0 {
-            self.step_packed_scan(at, bus_period, dram, vram)
+            self.step_packed_scan(at, bus_period, ram)
         } else {
-            self.step_unpacked_scan(at, bus_period, dram, vram)
+            self.step_unpacked_scan(at, bus_period, ram)
         }
     }
 
-    fn step_unpacked_scan(&mut self, at: u64, bus_period: u64, dram: &[u8], vram: &[u8]) -> bool {
-        let Some(raw) = self.read_unpacked_sample(dram, vram) else {
+    fn step_unpacked_scan(&mut self, at: u64, bus_period: u64, ram: CelRam<'_>) -> bool {
+        let Some(raw) = self.read_unpacked_sample(ram) else {
             self.record_priv_fault(PRIV_CEL_RANGE);
             self.advance_source_sample();
             self.charge_pipeline(at, bus_period, CEL_CLIPPED_B_TICKS);
@@ -1250,12 +1253,12 @@ impl Madam {
         self.process_decoded_sample(raw, at, bus_period)
     }
 
-    fn step_packed_scan(&mut self, at: u64, bus_period: u64, dram: &[u8], vram: &[u8]) -> bool {
+    fn step_packed_scan(&mut self, at: u64, bus_period: u64, ram: CelRam<'_>) -> bool {
         match self.state.cel_pkt_mode {
-            CelPacketMode::NeedRowHeader => self.step_packed_row_header(at, bus_period, dram, vram),
-            CelPacketMode::NeedPacket => self.step_packed_opcode(at, bus_period, dram, vram),
+            CelPacketMode::NeedRowHeader => self.step_packed_row_header(at, bus_period, ram),
+            CelPacketMode::NeedPacket => self.step_packed_opcode(at, bus_period, ram),
             CelPacketMode::Literal | CelPacketMode::Repeat => {
-                self.step_packed_sample(at, bus_period, dram, vram)
+                self.step_packed_sample(at, bus_period, ram)
             }
             CelPacketMode::Inactive => {
                 self.enter_end_ccb(at);
@@ -1264,19 +1267,13 @@ impl Madam {
         }
     }
 
-    fn step_packed_row_header(
-        &mut self,
-        at: u64,
-        bus_period: u64,
-        dram: &[u8],
-        vram: &[u8],
-    ) -> bool {
+    fn step_packed_row_header(&mut self, at: u64, bus_period: u64, ram: CelRam<'_>) -> bool {
         let bpp = self.state.cel_pre0 & PRE0_BPP_MASK;
         let row_addr = self.state.cel_pkt_row_addr;
         let header = if bpp >= BPP_8 {
-            read_ram_halfword(row_addr, dram, vram).map(|h| (u32::from(h & 0x03FF), 16u16))
+            read_ram_halfword(row_addr, ram).map(|h| (u32::from(h & 0x03FF), 16u16))
         } else {
-            read_ram_byte(row_addr, dram, vram).map(|b| (u32::from(b), 8u16))
+            read_ram_byte(row_addr, ram).map(|b| (u32::from(b), 8u16))
         };
         let Some((woffset, start_bit)) = header else {
             self.record_priv_fault(PRIV_CEL_RANGE);
@@ -1296,7 +1293,7 @@ impl Madam {
         false
     }
 
-    fn step_packed_opcode(&mut self, at: u64, bus_period: u64, dram: &[u8], vram: &[u8]) -> bool {
+    fn step_packed_opcode(&mut self, at: u64, bus_period: u64, ram: CelRam<'_>) -> bool {
         if self.state.cel_src_x >= MAX_CEL_EXTENT {
             self.finish_packed_row(at, bus_period);
             return false;
@@ -1308,7 +1305,7 @@ impl Madam {
             self.finish_packed_row(at, bus_period);
             return false;
         }
-        let Some(opcode) = read_ram_bits(row_addr, bit_pos, 2, dram, vram) else {
+        let Some(opcode) = read_ram_bits(row_addr, bit_pos, 2, ram) else {
             self.record_priv_fault(PRIV_CEL_RANGE);
             self.finish_packed_row(at, bus_period);
             return false;
@@ -1322,7 +1319,7 @@ impl Madam {
             self.finish_packed_row(at, bus_period);
             return false;
         }
-        let Some(cnt_m1) = read_ram_bits(row_addr, bit_pos, 6, dram, vram) else {
+        let Some(cnt_m1) = read_ram_bits(row_addr, bit_pos, 6, ram) else {
             self.record_priv_fault(PRIV_CEL_RANGE);
             self.finish_packed_row(at, bus_period);
             return false;
@@ -1361,7 +1358,7 @@ impl Madam {
                     self.finish_packed_row(at, bus_period);
                     return false;
                 }
-                let Some(sample) = read_ram_bits(row_addr, bit_pos, bits, dram, vram) else {
+                let Some(sample) = read_ram_bits(row_addr, bit_pos, bits, ram) else {
                     self.record_priv_fault(PRIV_CEL_RANGE);
                     self.finish_packed_row(at, bus_period);
                     return false;
@@ -1377,7 +1374,7 @@ impl Madam {
         false
     }
 
-    fn step_packed_sample(&mut self, at: u64, bus_period: u64, dram: &[u8], vram: &[u8]) -> bool {
+    fn step_packed_sample(&mut self, at: u64, bus_period: u64, ram: CelRam<'_>) -> bool {
         if self.state.cel_src_x >= MAX_CEL_EXTENT {
             self.finish_packed_row(at, bus_period);
             return false;
@@ -1392,8 +1389,7 @@ impl Madam {
                 self.finish_packed_row(at, bus_period);
                 return false;
             }
-            let Some(sample) =
-                read_ram_bits(self.state.cel_pkt_row_addr, bit_pos, bits, dram, vram)
+            let Some(sample) = read_ram_bits(self.state.cel_pkt_row_addr, bit_pos, bits, ram)
             else {
                 self.record_priv_fault(PRIV_CEL_RANGE);
                 self.finish_packed_row(at, bus_period);
@@ -1734,7 +1730,7 @@ impl Madam {
 
     fn stage_current_quad_pixel(&mut self, at: u64, bus_period: u64) -> bool {
         let write_phys = self.current_fb_write_addr();
-        if write_phys >= RAM_END {
+        if self.ram_layout().decode(write_phys).is_none() {
             self.record_priv_fault(PRIV_CEL_RANGE);
             self.step_after_pixel_commit(at);
             self.charge_pipeline(at, bus_period, CEL_CLIPPED_B_TICKS);
@@ -1744,7 +1740,7 @@ impl Madam {
         let decoded = self.decode_sample_raw(self.state.cel_cur_pixel);
         if pixc_needs_fb(self.state.cel_flags, self.state.ppmpc, decoded.pos_v) {
             let read_phys = self.current_fb_read_addr();
-            if read_phys >= RAM_END {
+            if self.ram_layout().decode(read_phys).is_none() {
                 self.record_priv_fault(PRIV_CEL_RANGE);
                 self.step_after_pixel_commit(at);
                 self.charge_pipeline(at, bus_period, CEL_CLIPPED_B_TICKS);
@@ -1774,9 +1770,10 @@ impl Madam {
         true
     }
 
-    fn commit_fb_read(&mut self, at: u64, bus_period: u64, dram: &[u8], vram: &[u8]) -> CelFbRead {
+    fn commit_fb_read(&mut self, at: u64, bus_period: u64, ram: CelRam<'_>) -> CelFbRead {
         let addr = self.state.cel_pending_addr;
-        let fb_raw = read_ram_halfword(addr, dram, vram).unwrap_or(0);
+        let fb_pixel = read_ram_halfword(addr, ram);
+        let fb_raw = fb_pixel.unwrap_or(0);
         let decoded = self.decode_sample_raw(self.state.cel_cur_pixel);
         let origin = self.sample_corners()[0];
         let out_pixel = self.evaluate_pixc(decoded, Some(fb_raw), origin);
@@ -1788,7 +1785,7 @@ impl Madam {
             .min(CEL_BURST_MAX);
 
         let write_phys = self.current_fb_write_addr();
-        if write_phys >= RAM_END {
+        if fb_pixel.is_none() || self.ram_layout().decode(write_phys).is_none() {
             self.record_priv_fault(PRIV_CEL_RANGE);
             self.state.cel_rmw_state = CelRmwState::None;
             self.state.cel_pending_addr = 0;
@@ -1817,17 +1814,20 @@ impl Madam {
         bus_period: u64,
         dram: &mut MemBlock,
         vram: &mut MemBlock,
-    ) -> CelPixelCommit {
+    ) -> Option<CelPixelCommit> {
         let addr = self.state.cel_pending_addr;
         let pixel = self.state.cel_pending_pixel;
         self.state.cel_pending_addr = 0;
         self.state.cel_pending_pixel = 0;
 
         let bytes = pixel.to_be_bytes();
-        if addr < VRAM_BASE {
-            assert!(dram.write(addr as usize, &bytes));
-        } else {
-            assert!(vram.write((addr - VRAM_BASE) as usize, &bytes));
+        let written = match self.ram_layout().decode(addr) {
+            Some(RamAddress::Dram(offset)) => dram.write(offset, &bytes),
+            Some(RamAddress::Vram(offset)) => vram.write(offset, &bytes),
+            None => false,
+        };
+        if !written {
+            self.record_priv_fault(PRIV_CEL_RANGE);
         }
 
         self.state.cel_burst_count = self
@@ -1839,12 +1839,12 @@ impl Madam {
 
         let grant = at.saturating_sub(self.cel_timing.pixel_write_ticks(bus_period));
         let seq = self.next_cel_seq();
-        CelPixelCommit {
+        written.then_some(CelPixelCommit {
             seq,
             addr,
             pixel,
             grant,
-        }
+        })
     }
 
     fn step_after_pixel_commit(&mut self, at: u64) {
@@ -2002,7 +2002,7 @@ impl Madam {
         [p00, p10, p11, p01]
     }
 
-    fn read_unpacked_sample(&self, dram: &[u8], vram: &[u8]) -> Option<u16> {
+    fn read_unpacked_sample(&self, ram: CelRam<'_>) -> Option<u16> {
         let pre0 = self.state.cel_pre0;
         let pre1 = self.state.cel_pre1;
         let bpp = pre0 & PRE0_BPP_MASK;
@@ -2025,10 +2025,10 @@ impl Madam {
             let pair = row >> 1;
             let lane_off = (row & 1) << 1;
             let pair_base = base.wrapping_add(pair.wrapping_mul(row_stride));
-            read_ram_bits_lrform(pair_base, lane_off, bit_offset, bits, dram, vram)
+            read_ram_bits_lrform(pair_base, lane_off, bit_offset, bits, ram)
         } else {
             let row_base = base.wrapping_add(row.wrapping_mul(row_stride));
-            read_ram_bits(row_base, bit_offset, bits, dram, vram)
+            read_ram_bits(row_base, bit_offset, bits, ram)
         }
     }
 
@@ -2220,28 +2220,18 @@ impl Madam {
 }
 
 struct CcbReader<'a> {
-    dram: &'a [u8],
-    vram: &'a [u8],
+    ram: CelRam<'a>,
     log: Option<&'a mut [CelFetchWord; MAX_CEL_FETCH_WORDS]>,
     count: usize,
 }
 
 impl<'a> CcbReader<'a> {
-    fn new(
-        dram: &'a [u8],
-        vram: &'a [u8],
-        log: Option<&'a mut [CelFetchWord; MAX_CEL_FETCH_WORDS]>,
-    ) -> Self {
-        Self {
-            dram,
-            vram,
-            log,
-            count: 0,
-        }
+    fn new(ram: CelRam<'a>, log: Option<&'a mut [CelFetchWord; MAX_CEL_FETCH_WORDS]>) -> Self {
+        Self { ram, log, count: 0 }
     }
 
     fn read(&mut self, addr: u32) -> Option<u32> {
-        let word = read_ram_word(addr, self.dram, self.vram)?;
+        let word = read_ram_word(addr, self.ram)?;
         if let Some(buf) = self.log.as_deref_mut() {
             if self.count < MAX_CEL_FETCH_WORDS {
                 buf[self.count] = CelFetchWord { addr, data: word };
@@ -2579,9 +2569,9 @@ fn scanline_next_span(
     None
 }
 
-fn read_ram_word(addr: u32, dram: &[u8], vram: &[u8]) -> Option<u32> {
+fn read_ram_word(addr: u32, ram: CelRam<'_>) -> Option<u32> {
     let aligned = addr & CEL_ADDR_MASK;
-    let (slice, offset) = ram_slice(aligned, dram, vram)?;
+    let (slice, offset) = ram.slice(aligned)?;
     let end = offset.checked_add(4)?;
     if end > slice.len() {
         return None;
@@ -2594,9 +2584,9 @@ fn read_ram_word(addr: u32, dram: &[u8], vram: &[u8]) -> Option<u32> {
     ]))
 }
 
-fn read_ram_halfword(addr: u32, dram: &[u8], vram: &[u8]) -> Option<u16> {
+fn read_ram_halfword(addr: u32, ram: CelRam<'_>) -> Option<u16> {
     let aligned = addr & CEL_HALFWORD_MASK;
-    let (slice, offset) = ram_slice(aligned, dram, vram)?;
+    let (slice, offset) = ram.slice(aligned)?;
     let end = offset.checked_add(2)?;
     if end > slice.len() {
         return None;
@@ -2604,20 +2594,20 @@ fn read_ram_halfword(addr: u32, dram: &[u8], vram: &[u8]) -> Option<u16> {
     Some(u16::from_be_bytes([slice[offset], slice[offset + 1]]))
 }
 
-fn read_ram_byte(addr: u32, dram: &[u8], vram: &[u8]) -> Option<u8> {
+fn read_ram_byte(addr: u32, ram: CelRam<'_>) -> Option<u8> {
     let masked = addr & 0x00FF_FFFF;
-    let (slice, offset) = ram_slice(masked, dram, vram)?;
+    let (slice, offset) = ram.slice(masked)?;
     slice.get(offset).copied()
 }
 
-fn read_ram_bits(base: u32, bit_offset: u32, width: u8, dram: &[u8], vram: &[u8]) -> Option<u16> {
+fn read_ram_bits(base: u32, bit_offset: u32, width: u8, ram: CelRam<'_>) -> Option<u16> {
     let byte_off = bit_offset >> 3;
     let bit_in_byte = bit_offset & 7;
     let width_u32 = u32::from(width);
     let needed = (bit_in_byte + width_u32).div_ceil(8);
     let mut acc = 0u32;
     for idx in 0..needed {
-        let byte = read_ram_byte(base.wrapping_add(byte_off).wrapping_add(idx), dram, vram)?;
+        let byte = read_ram_byte(base.wrapping_add(byte_off).wrapping_add(idx), ram)?;
         acc = (acc << 8) | u32::from(byte);
     }
     let shift = needed * 8 - bit_in_byte - width_u32;
@@ -2632,8 +2622,7 @@ fn read_ram_bits_lrform(
     lane_off: u32,
     bit_offset: u32,
     width: u8,
-    dram: &[u8],
-    vram: &[u8],
+    ram: CelRam<'_>,
 ) -> Option<u16> {
     let byte_off = bit_offset >> 3;
     let bit_in_byte = bit_offset & 7;
@@ -2646,7 +2635,7 @@ fn read_ram_bits_lrform(
             .wrapping_add((logical >> 1).wrapping_mul(4))
             .wrapping_add(lane_off)
             .wrapping_add(logical & 1);
-        let byte = read_ram_byte(phys, dram, vram)?;
+        let byte = read_ram_byte(phys, ram)?;
         acc = (acc << 8) | u32::from(byte);
     }
     let shift = needed * 8 - bit_in_byte - width_u32;
@@ -2656,12 +2645,26 @@ fn read_ram_bits_lrform(
     Some(u16::from_le_bytes([lo, hi]))
 }
 
-fn ram_slice<'a>(addr: u32, dram: &'a [u8], vram: &'a [u8]) -> Option<(&'a [u8], usize)> {
-    if addr < VRAM_BASE {
-        Some((dram, addr as usize))
-    } else if addr < RAM_END {
-        Some((vram, (addr - VRAM_BASE) as usize))
-    } else {
-        None
+#[derive(Clone, Copy)]
+struct CelRam<'a> {
+    layout: RamLayout,
+    dram: &'a [u8],
+    vram: &'a [u8],
+}
+
+impl<'a> CelRam<'a> {
+    fn new(layout: RamLayout, dram: &'a MemBlock, vram: &'a MemBlock) -> Self {
+        Self {
+            layout,
+            dram: dram.bytes(),
+            vram: vram.bytes(),
+        }
+    }
+
+    fn slice(self, addr: u32) -> Option<(&'a [u8], usize)> {
+        match self.layout.decode(addr)? {
+            RamAddress::Dram(offset) => Some((self.dram, offset)),
+            RamAddress::Vram(offset) => Some((self.vram, offset)),
+        }
     }
 }

@@ -64,7 +64,7 @@ fn passive_peeks_and_read_side_effects() {
         assert_eq!(clio.peek_word(offset), value);
         assert_eq!(clio.peek_word(offset), value);
         assert_eq!(clio.read_word(offset), ClioReadOutcome::Value(value));
-        assert_eq!(clio.read_word(offset), ClioReadOutcome::Value(0));
+        assert_eq!(clio.read_word(offset), ClioReadOutcome::Value(value));
     }
     assert_ne!(clio.peek_word(0x0038), 0);
     assert_ne!(clio.peek_word(0x003c), 0);
@@ -180,14 +180,14 @@ fn exercise_watchdog_counter(clio: &mut Clio) {
     }
     assert_eq!(clio.peek_word(0x0028), 0x0e00);
     clio.set_vcnt(0);
-    for _ in 0..8 {
-        assert!(!advance_field(clio));
+    for field in 1..crate::sync::WDOG_EXPIRY {
+        assert!(!advance_field(clio), "field {field}");
+        let expected = 0x0e00 | if field == 8 { 8 } else { 0 };
+        assert_eq!(clio.peek_word(0x0028), expected, "field {field}");
     }
-    assert_eq!(clio.peek_word(0x0028), 0x0e08);
-    assert!(!advance_field(clio));
     write(clio, 0x002c, 0x0b);
     assert_eq!(clio.peek_word(0x0028), 0x0e00);
-    for _ in 0..9 {
+    for _ in 1..crate::sync::WDOG_EXPIRY {
         assert!(!advance_field(clio));
     }
     assert!(advance_field(clio));
@@ -834,4 +834,56 @@ fn dspp_host_helpers_sync_latches_irqs_and_audout_divider() {
     assert_eq!(clio.peek_word(0x0380), 0x11);
     assert_eq!(clio.peek_word(0x03c0), 0x12);
     assert_eq!(clio.int1_pending_effective() & 0x0700, 0x0700);
+}
+
+#[test]
+fn post_audio_latches_survive_reads_and_softreset() {
+    let mut clio = ntsc();
+    let values = [(0x0020, 0xF123_4567), (0x0024, 0xE001_1F1F)];
+    for (offset, value) in values {
+        write(&mut clio, offset, value);
+        assert_eq!(clio.read_word(offset), ClioReadOutcome::Value(value));
+        assert_eq!(clio.read_word(offset), ClioReadOutcome::Value(value));
+    }
+    clio.soft_reset(true);
+    for (offset, value) in values {
+        assert_eq!(clio.read_word(offset), ClioReadOutcome::Value(value));
+    }
+    clio.watchdog_reset();
+    for (offset, _) in values {
+        assert_eq!(clio.read_word(offset), ClioReadOutcome::Value(0));
+    }
+}
+
+#[test]
+fn post_watchdog_expiry_is_a_single_vertical_edge() {
+    for forced in [false, true] {
+        let mut clio = ntsc();
+        write(&mut clio, 0x002C, 0x0B);
+        if forced {
+            write(&mut clio, 0x0084, 0x88);
+        } else {
+            for _ in 1..crate::sync::WDOG_EXPIRY {
+                assert!(!advance_field(&mut clio));
+            }
+        }
+
+        clio.set_vcnt(clio.field_lines() - 1);
+        assert!(
+            !clio
+                .advance_dots(u32::from(clio.line_dots()) - 1)
+                .watchdog_reset
+        );
+        assert_eq!(clio.peek_word(0x0028) & 0x0C, if forced { 4 } else { 0 });
+        let expiry = clio.advance_dots(1);
+        assert!(expiry.field_end && expiry.watchdog_reset);
+        assert_eq!(clio.peek_word(0x0028) & 0x0C, 4);
+        assert!(clio.validate().is_ok());
+        assert!(!clio.advance_dots(1).watchdog_reset);
+
+        clio.soft_reset(false);
+        assert_eq!(clio.state.wdog_count, 0);
+        assert!(!clio.state.wdog_armed);
+        assert!(!advance_field(&mut clio));
+    }
 }

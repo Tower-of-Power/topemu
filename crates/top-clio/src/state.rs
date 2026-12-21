@@ -115,6 +115,7 @@ pub struct ClioState {
     pub(crate) f0_odd: bool,
     #[id(14)]
     pub(crate) wdog_armed: bool,
+    /// Elapsed vertical fields since the last watchdog tickle, including RC dwell.
     #[id(15)]
     pub(crate) wdog_count: u8,
     #[id(16)]

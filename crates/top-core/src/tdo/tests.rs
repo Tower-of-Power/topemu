@@ -795,3 +795,122 @@ fn pal_eleven_tenths_grid_preserves_a_clipped_line() {
     );
     assert!(field.digest().is_some());
 }
+
+#[test]
+fn post_overlay_ram_and_slowbus_cpu_cycles() {
+    use top_bus::{CycleKind, CycleStatus, Size};
+    use top_madam::mctl;
+
+    use super::bus::CpuTransfer;
+
+    let mut system = boot_synthetic(TdoProfile::Fz1Usa, ROM_MEMORY_MAP);
+    let bus = &mut system.machine.sys.bus;
+    let transfer = |kind, addr, size, data, privileged| CpuTransfer {
+        kind,
+        addr,
+        size,
+        data,
+        privileged,
+        effect_tick: 10,
+        cycle_end: 20,
+    };
+    let read = |addr, size| transfer(CycleKind::Read, addr, size, 0, true);
+    let write = |addr, size, data| transfer(CycleKind::Write, addr, size, data, true);
+
+    // VRAM at zero was hidden by the overlay. A byte store to it clears the overlay.
+    let _ = bus.apply_cpu_transfer(write(0x0330_0004, Size::Long, 1));
+    let rom_word = bus.peek_word(0);
+    for addr in [0x0010_0000, 0x00F0_0000, 0x02F0_0000] {
+        assert_eq!(bus.apply_cpu_transfer(read(addr, Size::Long)).0, rom_word);
+    }
+    let _ = bus.apply_cpu_transfer(write(0x0100_0000, Size::Long, 1));
+    assert!(bus.board.overlay_active);
+    assert_eq!(
+        bus.apply_cpu_transfer(write(1, Size::Byte, 0xCC)).1,
+        CycleStatus::Ok
+    );
+    assert!(!bus.board.overlay_active);
+    assert_eq!(bus.peek_word(0), 0x00CC_0000);
+
+    // A fenced store drops the overlay while preserving the RAM contents.
+    bus.board.overlay_active = true;
+    bus.madam.write_word(8, mctl::FENCE_EN);
+    assert_eq!(
+        bus.apply_cpu_transfer(transfer(CycleKind::Write, 0, Size::Long, 1, false))
+            .1,
+        CycleStatus::BusError
+    );
+    assert!(!bus.board.overlay_active);
+    assert_eq!(bus.peek_word(0), 0x00CC_0000);
+    assert_eq!(bus.madam.abort(), abort::FENCE);
+    bus.madam.write_word(0x0020, 0);
+
+    // An unmapped write drops the overlay even when fencing is enabled.
+    bus.board.overlay_active = true;
+    let _ = bus.apply_cpu_transfer(write(0x0330_0004, Size::Long, 0x22));
+    assert_eq!(
+        bus.apply_cpu_transfer(transfer(
+            CycleKind::Write,
+            0x00FF_FFFC,
+            Size::Long,
+            0,
+            false
+        ))
+        .1,
+        CycleStatus::Ok
+    );
+    assert!(!bus.board.overlay_active);
+    assert_eq!(bus.peek_word(0x0010_0000), 0x00CC_0000);
+    for addr in [0x0020_0000, 0x0100_0000, 0x02FF_FFFC] {
+        let (word, status, _) = bus.apply_cpu_transfer(read(addr, Size::Long));
+        assert_eq!((word, status), (UNCLAIMED_WORD, CycleStatus::Ok));
+        let (byte, status, _) = bus.apply_cpu_transfer(read(addr + 1, Size::Byte));
+        assert_eq!((byte, status), (0xDA, CycleStatus::Ok));
+        assert_eq!(
+            bus.apply_cpu_transfer(write(addr, Size::Long, 0)).1,
+            CycleStatus::Ok
+        );
+    }
+    for (addr, expected) in [
+        (0x0310_0000, UNCLAIMED_WORD),
+        (0x0318_0000, 0),
+        (0x031F_FFFC, 0),
+    ] {
+        assert_eq!(
+            bus.apply_cpu_transfer(write(addr, Size::Long, 1)).1,
+            CycleStatus::Ok
+        );
+        assert_eq!(
+            bus.apply_cpu_transfer(read(addr, Size::Long)),
+            (expected, CycleStatus::Ok, None)
+        );
+        assert_eq!(bus.peek_word(addr), expected);
+    }
+    assert_eq!(bus.madam.abort(), 0);
+}
+
+#[test]
+fn post_audout_read_leaves_dac_phase_around_sample_edge() {
+    use top_bus::{CycleKind, CycleStatus, Size};
+
+    use super::bus::CpuTransfer;
+
+    let mut system = boot_synthetic(TdoProfile::Fz1Usa, ROM_MEMORY_MAP);
+    let bus = &mut system.machine.sys.bus;
+    let dac = bus.audio.next_dac_tick;
+    let audout = 0xE001_1F1F;
+    let _ = bus.clio.write_word(0x0024, audout);
+    for effect_tick in [dac - 1, dac, dac + 1] {
+        let (word, status, _) = bus.apply_cpu_transfer(CpuTransfer {
+            kind: CycleKind::Read,
+            size: Size::Long,
+            addr: 0x0340_0024,
+            data: 0,
+            privileged: true,
+            effect_tick,
+            cycle_end: effect_tick + bus.bus_period,
+        });
+        assert_eq!((word, status), (audout, CycleStatus::Ok));
+        assert_eq!(bus.audio.next_dac_tick, dac);
+    }
+}

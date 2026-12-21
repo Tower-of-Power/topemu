@@ -4,7 +4,7 @@
 use crate::Madam;
 use crate::audio_dma::AUDIO_DMA_IDLE;
 use crate::state::{
-    ABORT_MASK, DMA_PBUS_LEN_INDEX, DMA_VDL_HEAD_INDEX, HCNT_MASK, MATRIX_CTRL_MASK, STATUS_MASK,
+    ABORT_MASK, DMA_PBUS_LEN_INDEX, DMA_VDL_HEAD_INDEX, HCNT_MASK, MATRIX_CTRL_MASK,
 };
 
 /// MADAM `ABORT` (`0x0020`) cause bit masks (spec register map).
@@ -62,7 +62,7 @@ const PRIV_SYSRAM_BITS: u32 = 0x0000_0007;
 pub enum MadamBusRegion {
     /// ARM60 internal cycle (`nMREQ = 1`).
     Internal,
-    /// Fitted DRAM (`0x0000_0000..=0x001F_FFFF`) or VRAM (`0x0020_0000..=0x002F_FFFF`).
+    /// Fitted DRAM or VRAM decoded by live `MSYSBits`.
     Ram,
     /// MADAM register aperture (`0x0330_0000..=0x0330_07FF`).
     Madam,
@@ -133,7 +133,6 @@ impl Madam {
             return;
         }
         match offset {
-            0x0000 => self.state.rev_reg = value,
             0x0004 => self.state.msysbits = value,
             0x0008 => {
                 self.state.mctl = value;
@@ -148,7 +147,7 @@ impl Madam {
                 // while writing legacy SYSRAM bits [2:0].
                 self.state.priv_fault = value & PRIV_SYSRAM_BITS;
             }
-            0x0028 => self.state.status = value & STATUS_MASK,
+            0x0028 => self.state.status &= value | !1,
             0x0040 => {
                 if self.state.mctl & mctl::HCNT_WRITE_EN != 0 {
                     self.state.hcnt = low_half(value) & HCNT_MASK;
@@ -217,26 +216,21 @@ impl Madam {
     ///
     /// When `MCTL` bit 16 is clear, fences are disabled and every RAM write is
     /// permitted. When enabled, a set fence bit allows user writes to its block
-    /// (32 KiB per bit across 2 MiB DRAM in words 0–1; 16 KiB per bit across
-    /// 1 MiB VRAM in words 2–3) and a clear bit blocks the write.
+    /// (scaled by the live RAM layout, with DRAM in words 0–1 and
+    /// VRAM in words 2–3) and a clear bit blocks the write.
     #[must_use]
-    pub const fn fence_allows_user_write(&self, addr: u32) -> bool {
+    pub fn fence_allows_user_write(&self, addr: u32) -> bool {
         if self.state.mctl & mctl::FENCE_EN == 0 {
             return true;
         }
-        if addr < 0x0020_0000 {
-            let block = (addr >> 15) & 63;
-            let word = (block >> 5) as usize;
-            let bit = block & 31;
-            (self.state.fence[word] >> bit) & 1 != 0
-        } else if addr < 0x0030_0000 {
-            let block = ((addr - 0x0020_0000) >> 14) & 63;
-            let word = 2 + ((block >> 5) as usize);
-            let bit = block & 31;
-            (self.state.fence[word] >> bit) & 1 != 0
-        } else {
-            true
+        let layout = self.ram_layout();
+        if layout.decode(addr).is_none() {
+            return true;
         }
+        let fencop = self.state.mctl & mctl::FENCE_LAYOUT != 0;
+        layout
+            .fence_bit(addr, fencop)
+            .is_some_and(|bit| self.state.fence[(bit >> 5) as usize] & (1 << (bit & 31)) != 0)
     }
 
     /// Returns the CPU cycle duration in 25 MHz B-ticks (40 ns system ticks at

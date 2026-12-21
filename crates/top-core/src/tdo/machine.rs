@@ -27,7 +27,7 @@ use top_time::{DomainId, TdoTimebase, Time};
 
 use super::{
     audio::TdoAudioState,
-    bus::{CpuTransfer, TdoBoardState, TdoBus, TdoTarget, pbus_ram},
+    bus::{CpuTransfer, TdoBoardState, TdoBus, TdoTarget},
     config::{TdoBootError, TdoConfig, TdoFirmware},
     pbus_chain::{TdoController, TdoPbusState},
     state::{TdoParameters, TdoScalars},
@@ -39,8 +39,8 @@ use crate::{
     exec::{Composition, Exec, Execution, Resource, ResourceTable, TableKind},
 };
 
-pub(super) const POLICY: &[u8] = b"tdo/epoch-11/tie-11";
-pub(super) const BEHAVIOUR_EPOCH: u32 = 11;
+pub(super) const POLICY: &[u8] = b"tdo/epoch-12/tie-11";
+pub(super) const BEHAVIOUR_EPOCH: u32 = 12;
 /// CLIO `INT0` bit 9: MADAM CEL engine completion / pause (`SPR`).
 const CLIO_INT0_SPR: u32 = 1 << 9;
 crate::exec::register_masters!(Slot {
@@ -593,7 +593,8 @@ impl TdoMachine {
             .advance(at, u64::from(self.bus.timebase.dspp()));
         if let Some(beat) = self.bus.madam.commit_pbus(at) {
             let data = self.bus.exchange_pbus(at, beat);
-            if B::OBSERVED && B::Obs::TDO_SYSTEM && pbus_ram(beat.destination).is_some() {
+            if B::OBSERVED && B::Obs::TDO_SYSTEM && self.bus.ram_target(beat.destination).is_some()
+            {
                 debug_transfer(
                     run,
                     raster_stamp(&self.bus.clio, at),
@@ -603,7 +604,7 @@ impl TdoMachine {
                     data,
                 );
             }
-            if B::OBSERVED && pbus_ram(beat.destination).is_some() {
+            if B::OBSERVED && self.bus.ram_target(beat.destination).is_some() {
                 run.apply(
                     Resource::Board as u16,
                     &Apply {
@@ -629,7 +630,7 @@ impl TdoMachine {
             }
         } else if let Some(beat) = self.bus.madam.commit_audio_dma(at, self.bus.bus_period) {
             let data = self.bus.apply_audio_dma_beat(beat);
-            if B::OBSERVED && B::Obs::TDO_SYSTEM && pbus_ram(beat.address).is_some() {
+            if B::OBSERVED && B::Obs::TDO_SYSTEM && self.bus.ram_target(beat.address).is_some() {
                 let kind = match beat.direction {
                     AudioDmaDirection::RamToDspp => CycleKind::Read,
                     AudioDmaDirection::DsppToRam => CycleKind::Write,
@@ -643,7 +644,7 @@ impl TdoMachine {
                     data,
                 );
             }
-            if B::OBSERVED && pbus_ram(beat.address).is_some() {
+            if B::OBSERVED && self.bus.ram_target(beat.address).is_some() {
                 let (class, written, sampled, kind) = match beat.direction {
                     AudioDmaDirection::RamToDspp => (Class::Sample, 0, data, CycleKind::Read),
                     AudioDmaDirection::DsppToRam => (Class::Change, data, 0, CycleKind::Write),
@@ -721,19 +722,19 @@ impl TdoMachine {
             CelCommitOutcome::FetchedCcb(rec) => {
                 run.count(|c| c.masters[usize::from(MADAM_CEL_MASTER_ID)].cycles += 1);
                 if B::OBSERVED {
-                    emit_cel_fetch_obs(run, rec, &fetch_words[..rec.word_count], at);
+                    emit_cel_fetch_obs(run, rec, &fetch_words[..rec.word_count], at, &self.bus);
                 }
             }
             CelCommitOutcome::ReadFbPixel(rd) => {
                 run.count(|c| c.masters[usize::from(MADAM_CEL_MASTER_ID)].cycles += 1);
                 if B::OBSERVED {
-                    emit_cel_fb_read_obs(run, rd, at);
+                    emit_cel_fb_read_obs(run, rd, at, &self.bus);
                 }
             }
             CelCommitOutcome::WrotePixel(px) => {
                 run.count(|c| c.masters[usize::from(MADAM_CEL_MASTER_ID)].cycles += 1);
                 if B::OBSERVED {
-                    emit_cel_pixel_obs(run, px, at);
+                    emit_cel_pixel_obs(run, px, at, &self.bus);
                 }
             }
         }
@@ -887,12 +888,10 @@ impl TdoMachine {
 
         let forced = self.bus.clio.is_vdl_start_line();
         let mut entry_buf = [0u32; MAX_VDL_ENTRY_WORDS];
-        let fetch = self.bus.madam.fetch_vdl_entry(
-            forced,
-            self.bus.dram.bytes(),
-            self.bus.vram.bytes(),
-            &mut entry_buf,
-        );
+        let fetch = self
+            .bus
+            .madam
+            .fetch_vdl_entry(forced, self.bus.vram.bytes(), &mut entry_buf);
         if X::OBSERVED {
             if let Some(rec) = fetch {
                 emit_vdl_entry_obs(run, rec, &entry_buf[..rec.word_count], at);
@@ -1652,16 +1651,11 @@ fn emit_vdl_entry_obs<X: Exec>(
     at: u64,
 ) {
     if X::OBSERVED {
-        let target = if rec.addr < 0x0020_0000 {
-            TdoTarget::Dram
-        } else {
-            TdoTarget::Vram
-        };
         run.event(
             MADAM_VDL_MASTER_ID,
             &Event::Cycle {
                 seq: 0,
-                target: target as u16,
+                target: TdoTarget::Vram as u16,
                 kind: CycleKind::Read,
                 addr: rec.addr,
                 data: words[0],
@@ -1744,13 +1738,12 @@ fn emit_cel_fetch_obs<X: Exec>(
     rec: CelFetchRecord,
     words: &[CelFetchWord],
     at: u64,
+    bus: &TdoBus,
 ) {
     if X::OBSERVED {
-        let target = if rec.ccb_addr < 0x0020_0000 {
-            TdoTarget::Dram
-        } else {
-            TdoTarget::Vram
-        };
+        let target = bus
+            .ram_target(rec.ccb_addr)
+            .map_or(TdoTarget::Unclaimed, |(target, _)| target);
         run.apply(
             Resource::Board as u16,
             &Apply {
@@ -1799,13 +1792,11 @@ fn emit_cel_fetch_obs<X: Exec>(
     }
 }
 
-fn emit_cel_fb_read_obs<X: Exec>(run: &mut Execution<'_, X>, rd: CelFbRead, at: u64) {
+fn emit_cel_fb_read_obs<X: Exec>(run: &mut Execution<'_, X>, rd: CelFbRead, at: u64, bus: &TdoBus) {
     if X::OBSERVED {
-        let target = if rd.addr < 0x0020_0000 {
-            TdoTarget::Dram
-        } else {
-            TdoTarget::Vram
-        };
+        let target = bus
+            .ram_target(rd.addr)
+            .map_or(TdoTarget::Unclaimed, |(target, _)| target);
         run.event(
             MADAM_CEL_MASTER_ID,
             &Event::Cycle {
@@ -1852,13 +1843,16 @@ fn emit_cel_fb_read_obs<X: Exec>(run: &mut Execution<'_, X>, rd: CelFbRead, at: 
     }
 }
 
-fn emit_cel_pixel_obs<X: Exec>(run: &mut Execution<'_, X>, px: CelPixelCommit, at: u64) {
+fn emit_cel_pixel_obs<X: Exec>(
+    run: &mut Execution<'_, X>,
+    px: CelPixelCommit,
+    at: u64,
+    bus: &TdoBus,
+) {
     if X::OBSERVED {
-        let target = if px.addr < 0x0020_0000 {
-            TdoTarget::Dram
-        } else {
-            TdoTarget::Vram
-        };
+        let target = bus
+            .ram_target(px.addr)
+            .map_or(TdoTarget::Unclaimed, |(target, _)| target);
         run.event(
             MADAM_CEL_MASTER_ID,
             &Event::Cycle {
@@ -1946,7 +1940,11 @@ fn emit_sport_cycle_obs<X: Exec>(
                 return;
             }
         };
-        let phys_base = 0x0020_0000_u32.wrapping_add(u32::try_from(vram_offset).unwrap_or(0));
+        let phys_base = bus
+            .madam
+            .ram_layout()
+            .vram_base()
+            .wrapping_add(u32::try_from(vram_offset).unwrap_or(0));
         if X::Obs::TDO_SYSTEM {
             debug_transfer(
                 run,
@@ -1996,7 +1994,11 @@ fn emit_sport_probe_obs<X: Exec>(
                 return;
             }
         };
-        let phys_base = 0x0020_0000_u32.wrapping_add(u32::try_from(vram_offset).unwrap_or(0));
+        let phys_base = bus
+            .madam
+            .ram_layout()
+            .vram_base()
+            .wrapping_add(u32::try_from(vram_offset).unwrap_or(0));
         for word_idx in 0..SAM_PAGE_WORDS {
             let off = word_idx * 4;
             let phys = phys_base.wrapping_add(u32::try_from(off).unwrap_or(0));

@@ -400,7 +400,6 @@ fn sport_aborts_on_serial_clocks_and_out_of_range_set() {
 #[test]
 fn vdl_dma_fetches_chains_steps_lrform_and_high_vertical() {
     let mut madam = Madam::power_on(MadamRevision::Green);
-    let dram = alloc::vec![0u8; 2 * 1024 * 1024];
     let mut vram = new_vram();
     let mut sam = new_sam();
 
@@ -440,9 +439,7 @@ fn vdl_dma_fetches_chains_steps_lrform_and_high_vertical() {
 
     let mut buf = [0u32; MAX_VDL_ENTRY_WORDS];
     // Line 0 (forced): loads VDL #1, captures curr=row0, prev=row0, steps curr->row1, prev->row0.
-    let rec1 = madam
-        .fetch_vdl_entry(true, &dram, vram.bytes(), &mut buf)
-        .unwrap();
+    let rec1 = madam.fetch_vdl_entry(true, vram.bytes(), &mut buf).unwrap();
     assert_eq!(rec1.addr, 0x0021_0000);
     assert_eq!(rec1.word_count, 5);
     let cap0 = madam.capture_vdl_rows(4, &vram, &mut sam);
@@ -457,7 +454,7 @@ fn vdl_dma_fetches_chains_steps_lrform_and_high_vertical() {
     // Line 1 (persistence=1 remaining): no VDL fetch, captures curr=row1, prev=row0.
     assert!(
         madam
-            .fetch_vdl_entry(false, &dram, vram.bytes(), &mut buf)
+            .fetch_vdl_entry(false, vram.bytes(), &mut buf)
             .is_none()
     );
     let cap1 = madam.capture_vdl_rows(4, &vram, &mut sam);
@@ -475,7 +472,7 @@ fn vdl_dma_fetches_chains_steps_lrform_and_high_vertical() {
 
     // Line 2: persistence exhausted -> fetches VDL #2 via relative link at 0x0021_0014.
     let rec2 = madam
-        .fetch_vdl_entry(false, &dram, vram.bytes(), &mut buf)
+        .fetch_vdl_entry(false, vram.bytes(), &mut buf)
         .unwrap();
     assert_eq!(rec2.addr, 0x0021_0014);
     assert_eq!(rec2.word_count, 4);
@@ -493,7 +490,7 @@ fn vdl_dma_fetches_chains_steps_lrform_and_high_vertical() {
     // Persistence 0 holds indefinitely.
     assert!(
         madam
-            .fetch_vdl_entry(false, &dram, vram.bytes(), &mut buf)
+            .fetch_vdl_entry(false, vram.bytes(), &mut buf)
             .is_none()
     );
 }
@@ -1055,7 +1052,7 @@ fn cel_state_validation_rejects_malformed_states() {
         |s| {
             s.cel_phase = CelPhase::ScanPixel;
             s.cel_effect = Some(100);
-            s.cel_pending_addr = 0x0030_0000;
+            s.cel_pending_addr = 0x0100_0000;
         },
         |s| {
             s.cel_phase = CelPhase::ScanPixel;
@@ -2756,7 +2753,7 @@ fn cel_rmw_state_validation_rejects_malformed_states() {
             s.cel_phase = CelPhase::ScanPixel;
             s.cel_rmw_state = CelRmwState::ReadingFb;
             s.cel_effect = Some(100);
-            s.cel_pending_addr = 0x0030_0000; // out of RAM range
+            s.cel_pending_addr = 0x0100_0000; // out of RAM range
             s.cel_quad_x_end = 1;
             s.cel_quad_y_end = 1;
         },
@@ -3795,4 +3792,251 @@ fn fast_cel_active_dma_ticks_match_granted_beats() {
         assert_eq!(madam.state().cel_effect(), Some(ready + write_exp));
         assert_eq!(madam.state().active_dma_ticks(10, policy), write_exp);
     }
+}
+
+#[test]
+fn post_madam_revision_and_status_preserve_live_bits() {
+    let mut madam = Madam::power_on(MadamRevision::Green);
+    let revision = madam.peek_word(0);
+    madam.write_word(0, !revision);
+    assert_eq!(madam.peek_word(0), revision);
+
+    madam.state.status = 1;
+    madam.write_word(0x0100, 0);
+    assert_eq!(madam.peek_word(0x0028), cel_status::SPRON | 1);
+    madam.write_word(0x0028, u32::MAX);
+    assert_eq!(madam.peek_word(0x0028), cel_status::SPRON | 1);
+    madam.write_word(0x0028, 0);
+    assert_eq!(madam.peek_word(0x0028), cel_status::SPRON);
+    madam.write_word(0x0028, u32::MAX);
+    assert_eq!(madam.peek_word(0x0028), cel_status::SPRON);
+}
+
+#[test]
+fn post_msysbits_mirrors_caps_and_fences_follow_declarations() {
+    use crate::RamAddress::{Dram, Vram};
+    const MIB: u32 = 1 << 20;
+    let mut madam = Madam::power_on(MadamRevision::Green);
+    assert_eq!(madam.peek_word(4), COLD_MSYSBITS);
+    madam.write_word(4, 0xDEAD_FFC9);
+    assert_eq!(madam.peek_word(4), 0xDEAD_FFC9);
+    madam.soft_reset();
+    assert_eq!(madam.peek_word(4), 0xDEAD_FFC9);
+    let layout = madam.ram_layout();
+    assert_eq!(layout.decode(3 * MIB + 4), Some(Dram(4)));
+    assert_eq!(layout.decode(4 * MIB + 4), Some(Dram(MIB as usize + 4)));
+    assert_eq!(layout.decode(5 * MIB), Some(Vram(0)));
+
+    for (bits, dram_mib, granule_kib) in [
+        (0x21, 1, 16),
+        (0x29, 2, 32),
+        (0x41, 4, 64),
+        (0x49, 5, 128),
+        (0x51, 8, 128),
+        (0x62, 14, 256),
+        (0x61, 15, 256),
+        (0x60, 16, 256),
+    ] {
+        madam.write_word(4, bits);
+        let layout = madam.ram_layout();
+        assert_eq!(layout.vram_base(), dram_mib * MIB);
+        assert!(layout.decode(16 * MIB).is_none());
+        madam.write_word(8, mctl::FENCE_EN);
+        madam.write_word(0x0218, 1 << 1);
+        let boundary = granule_kib * 1024;
+        assert!(!madam.fence_allows_user_write(boundary - 1));
+        assert!(madam.fence_allows_user_write(boundary));
+        assert!(madam.fence_allows_user_write(boundary + 1));
+        if bits & 7 != 0 {
+            madam.write_word(0x0238, 1 << 1);
+            let boundary = dram_mib * MIB + (bits & 7) * (MIB / 64);
+            assert!(!madam.fence_allows_user_write(boundary - 1));
+            assert!(madam.fence_allows_user_write(boundary));
+            assert!(madam.fence_allows_user_write(boundary + 1));
+        }
+    }
+
+    madam.write_word(4, 0x49);
+    madam.write_word(8, mctl::FENCE_EN | mctl::FENCE_LAYOUT);
+    madam.write_word(0x0218, 1);
+    assert!(!madam.fence_allows_user_write(MIB - 1));
+    assert!(madam.fence_allows_user_write(MIB));
+    assert!(madam.fence_allows_user_write(MIB + 1));
+    assert!(!madam.fence_allows_user_write(MIB + 64 * 1024));
+}
+
+#[test]
+fn post_sport_decodes_aliases_and_declared_sets() {
+    let mut madam = Madam::power_on(MadamRevision::Green);
+    let mut vram = new_vram();
+    let mut sam = new_sam();
+    let page = 0x166;
+    let offset = page as usize * SAM_PAGE_BYTES;
+    let addr = 0x032F_1000 | (page << 2);
+    assert!(vram.write(offset, &0x1234_5678_u32.to_be_bytes()));
+    assert_eq!(
+        madam.sport_read(addr, false, &vram, &mut sam),
+        SportOutcome::LoadedSam {
+            vram_offset: offset
+        }
+    );
+    for set in [0, 1 << 11] {
+        assert_eq!(
+            madam.sport_write(addr | set | (1 << 13), u32::MAX, false, &mut vram, &sam),
+            SportOutcome::Done
+        );
+        assert_eq!(
+            madam.sport_read(addr | set | (3 << 13), false, &vram, &mut sam),
+            SportOutcome::Done
+        );
+        assert_eq!(
+            madam.sport_write(addr | set | (3 << 13), 0, false, &mut vram, &sam),
+            SportOutcome::Done
+        );
+        madam.write_word(0x0020, 0);
+        assert_eq!(
+            madam.sport_write(addr | set | (1 << 13), u32::MAX, true, &mut vram, &sam),
+            SportOutcome::AbortedSerialClocks
+        );
+        assert_eq!(madam.abort(), abort::SPORT_SERIAL);
+        madam.write_word(0x0020, 0);
+        assert_eq!(
+            madam.sport_read(addr | set | (3 << 13), true, &vram, &mut sam),
+            SportOutcome::AbortedSerialClocks
+        );
+        assert_eq!(madam.abort(), abort::SPORT_SERIAL);
+    }
+    madam.write_word(0x0020, 0);
+    madam.write_word(4, 0x2A);
+    let other_bank = addr | (1 << 11);
+    assert_eq!(
+        madam.sport_read(other_bank, true, &vram, &mut sam),
+        SportOutcome::AbortedSerialClocks
+    );
+    assert_eq!(madam.abort(), abort::SPORT_SERIAL);
+    for function in [0, 2] {
+        madam.write_word(0x0020, 0);
+        assert_eq!(
+            madam.sport_write(
+                other_bank | (function << 13),
+                u32::MAX,
+                true,
+                &mut vram,
+                &sam,
+            ),
+            SportOutcome::AbortedSerialClocks
+        );
+        assert_eq!(madam.abort(), abort::SPORT_SERIAL);
+    }
+
+    for bits in [0x28, 0x29, 0x2A, 0x2F] {
+        madam.write_word(4, bits);
+        madam.write_word(0x0024, 0);
+        let expected = if bits & 7 >= 2 {
+            SportOutcome::Done
+        } else {
+            SportOutcome::AbortedRange
+        };
+        let other_bank = addr | (1 << 11);
+        assert_eq!(
+            madam.sport_read(other_bank, false, &vram, &mut sam),
+            expected
+        );
+        for function in [0, 2] {
+            assert_eq!(
+                madam.sport_write(
+                    other_bank | (function << 13),
+                    u32::MAX,
+                    false,
+                    &mut vram,
+                    &sam,
+                ),
+                expected
+            );
+        }
+        assert_eq!(
+            madam.peek_word(0x0024) & PRIV_SPORT_RANGE != 0,
+            expected == SportOutcome::AbortedRange
+        );
+        assert_eq!(&vram.bytes()[offset..offset + 4], &[0x12, 0x34, 0x56, 0x78]);
+    }
+}
+
+#[test]
+fn post_vdl_fetch_and_capture_use_live_fitted_vram() {
+    let mut madam = Madam::power_on(MadamRevision::Green);
+    let mut vram = new_vram();
+    let mut sam = new_sam();
+    madam.write_word(8, mctl::CLUT_DMA | mctl::VIDEO_DMA);
+    madam.write_word(4, 0x22);
+    assert!(vram.write(0, &0x1234_5678_u32.to_be_bytes()));
+    let mut buf = [0; MAX_VDL_ENTRY_WORDS];
+    for head in [0x000F_FFF0, 0x001F_FFF4, 0x0020_0000] {
+        madam.write_word(0x0580, head);
+        assert!(
+            madam
+                .fetch_vdl_entry(true, vram.bytes(), &mut buf)
+                .is_none()
+        );
+    }
+    let head = 0x001F_FFF0;
+    for (i, word) in [0x0001_8000_u32, 0x0010_0000, 0x000F_FFFE, 0]
+        .into_iter()
+        .enumerate()
+    {
+        assert!(vram.write(0x000F_FFF0 + i * 4, &word.to_be_bytes()));
+    }
+    madam.write_word(0x0580, head);
+    assert_eq!(
+        madam
+            .fetch_vdl_entry(true, vram.bytes(), &mut buf)
+            .unwrap()
+            .addr,
+        head
+    );
+    let _ = madam.capture_vdl_rows(1, &vram, &mut sam);
+    assert_eq!(
+        read_sam_row_pixel(sam.bytes(), SAM_VDL_CURR_OFFSET, 0),
+        0x1234
+    );
+    assert_eq!(read_sam_row_pixel(sam.bytes(), SAM_VDL_PREV_OFFSET, 0), 0);
+    madam.write_word(4, 0x20);
+    assert!(
+        madam
+            .fetch_vdl_entry(true, vram.bytes(), &mut buf)
+            .is_none()
+    );
+    let _ = madam.capture_vdl_rows(1, &vram, &mut sam);
+    assert_eq!(read_sam_row_pixel(sam.bytes(), SAM_VDL_CURR_OFFSET, 0), 0);
+}
+
+#[test]
+fn post_cel_pending_pixel_commits_through_live_msysbits() {
+    let mut madam = Madam::power_on(MadamRevision::Green);
+    let mut dram = new_dram();
+    let mut vram = new_vram();
+    let effect = 100;
+    madam.state.cel_phase = CelPhase::ScanPixel;
+    madam.state.cel_effect = Some(effect);
+    madam.state.cel_pending_addr = 0x0090_0000;
+    madam.state.cel_pending_pixel = 0x1234;
+    madam.state.cel_quad_x_end = 2;
+    madam.state.cel_quad_y_end = 1;
+    // A clamped oversized set leaves the pending destination in a DRAM mirror.
+    madam.write_word(4, 0x61);
+    assert_eq!(
+        madam.commit_cel(effect - 1, 10, &mut dram, &mut vram, None),
+        CelCommitOutcome::None
+    );
+    assert_eq!(&dram.bytes()[..2], &[0, 0]);
+    assert!(matches!(
+        madam.commit_cel(effect, 10, &mut dram, &mut vram, None),
+        CelCommitOutcome::WrotePixel(_)
+    ));
+    assert_eq!(&dram.bytes()[..2], &[0x12, 0x34]);
+    assert_eq!(
+        madam.commit_cel(effect + 1, 10, &mut dram, &mut vram, None),
+        CelCommitOutcome::None
+    );
+    assert_eq!(&vram.bytes()[..2], &[0, 0]);
 }

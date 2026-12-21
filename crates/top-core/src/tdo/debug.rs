@@ -1056,9 +1056,29 @@ impl Debugger {
         if bus.board.overlay_active {
             return Err(Error::Unavailable);
         }
-        let (block, offset) = match address {
-            0..=0x001f_ffff => (&mut bus.dram, address as usize),
-            0x0020_0000..=0x002f_ffff => (&mut bus.vram, (address - 0x0020_0000) as usize),
+        let Some((target, offset)) = bus.ram_target(address) else {
+            return Err(Error::Unavailable);
+        };
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        let len_u32 = u32::try_from(bytes.len()).map_err(|_| Error::InvalidTarget)?;
+        let last_addr = address
+            .checked_add(len_u32 - 1)
+            .ok_or(Error::InvalidTarget)?;
+        let first_mib = address >> 20;
+        let last_mib = last_addr >> 20;
+        for mib in (first_mib + 1)..=last_mib {
+            let boundary = mib << 20;
+            let delta = usize::try_from(boundary - address).map_err(|_| Error::InvalidTarget)?;
+            let expected = offset.checked_add(delta).ok_or(Error::InvalidTarget)?;
+            if bus.ram_target(boundary) != Some((target, expected)) {
+                return Err(Error::InvalidTarget);
+            }
+        }
+        let block = match target {
+            TdoTarget::Dram => &mut bus.dram,
+            TdoTarget::Vram => &mut bus.vram,
             _ => return Err(Error::Unavailable),
         };
         let end = offset
@@ -1593,5 +1613,61 @@ mod tests {
         assert!(matches!(debug.dspp_registers(), Err(Error::Integrity)));
         assert_eq!(debug.run_until(HORIZON).unwrap(), Outcome::Reached(HORIZON));
         assert!(debug.recovery.is_none() && debug.equality.is_none());
+    }
+
+    #[test]
+    fn write_arm_ram_follows_live_msysbits_and_rejects_window_crossings() {
+        let mut debug = Debugger::new(fixture(), false);
+        debug.system.machine.sys.bus.board.overlay_active = false;
+
+        // MSYSBits = 0x22: 1 MiB DRAM set 0, 2 MiB declared VRAM (1 MiB fitted at 0x0010_0000).
+        debug.system.machine.sys.bus.madam.write_word(0x0004, 0x22);
+        assert!(
+            debug
+                .write_arm_ram(0x0010_0004, &[0x12, 0x34, 0x56, 0x78])
+                .is_ok()
+        );
+        assert_eq!(
+            &debug.system.machine.sys.bus.vram.bytes()[4..8],
+            &[0x12, 0x34, 0x56, 0x78]
+        );
+        assert_eq!(
+            &debug.system.machine.sys.bus.dram.bytes()[0x0010_0004..0x0010_0008],
+            &[0; 4]
+        );
+        assert_eq!(debug.peek(Space::Arm, 0x0010_0004).unwrap(), 0x12);
+        assert!(matches!(
+            debug.write_arm_ram(0x0020_0000, &[0xAA]),
+            Err(Error::Unavailable)
+        ));
+        assert!(matches!(
+            debug.write_arm_ram(0x000F_FFFE, &[1, 2, 3, 4]),
+            Err(Error::InvalidTarget)
+        ));
+
+        // MSYSBits = 0x41: 4 MiB declared DRAM set 0 mirrored every 1 MiB onto physical DRAM set 0.
+        debug.system.machine.sys.bus.madam.write_word(0x0004, 0x41);
+        assert!(debug.write_arm_ram(0x0010_0010, &[0xDE, 0xAD]).is_ok());
+        assert_eq!(
+            &debug.system.machine.sys.bus.dram.bytes()[0x10..0x12],
+            &[0xDE, 0xAD]
+        );
+        assert_eq!(debug.peek(Space::Arm, 0x0000_0010).unwrap(), 0xDE);
+        assert!(matches!(
+            debug.write_arm_ram(0x000F_FFFE, &[1, 2, 3, 4]),
+            Err(Error::InvalidTarget)
+        ));
+
+        // MSYSBits = 0x29: contiguous 2 MiB DRAM allows crossing 1 MiB; DRAM->VRAM fails.
+        debug.system.machine.sys.bus.madam.write_word(0x0004, 0x29);
+        assert!(debug.write_arm_ram(0x000F_FFFE, &[9, 8, 7, 6]).is_ok());
+        assert_eq!(
+            &debug.system.machine.sys.bus.dram.bytes()[0x000F_FFFE..0x0010_0002],
+            &[9, 8, 7, 6]
+        );
+        assert!(matches!(
+            debug.write_arm_ram(0x001F_FFFE, &[1, 2, 3, 4]),
+            Err(Error::InvalidTarget)
+        ));
     }
 }
