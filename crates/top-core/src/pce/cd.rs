@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! # PC Engine CD-ROM² interface (NEC CD controller, OKI MSM5205)
 //!
 //! **Used in:** PC Engine Interface Unit and TurboGrafx-CD dock, Super CD-ROM²
@@ -410,5 +411,5 @@
 //! [arcade]: https://github.com/pce-devel/huc/wiki/Arcade-Card
 //! [disc-id]: https://docs.retroachievements.org/developer-docs/game-identification
 
-mod audio;
-mod board;
+pub mod audio;
+pub mod board;

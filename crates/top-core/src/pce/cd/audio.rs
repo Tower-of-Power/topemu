@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! # CD-DA, ADPCM, DMA, fader and board audio
 //!
 //! The numbered notes and citations continue the parent CD-ROM² specification.

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! # CD board memory, Arcade Card ports and disc identification
 //!
 //! The numbered notes and citations continue the parent CD-ROM² specification.
