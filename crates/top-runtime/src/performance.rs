@@ -11,6 +11,16 @@ pub mod recording;
 
 pub const STAGES: usize = Stage::ALL.len();
 
+/// Exclusive PC Engine stages exposed through the shared performance facets.
+pub const PCE_STAGES: [Stage; 6] = [
+    Stage::PceBoard,
+    Stage::PceCpu,
+    Stage::PceVideo,
+    Stage::PceSound,
+    Stage::PceInput,
+    Stage::PceExpansion,
+];
+
 /// PC-FX panel stages. Chip slots retain these labels when their implementations land.
 pub const PCFX_STAGES: &[Stage] = &[
     Stage::PcfxCpu,

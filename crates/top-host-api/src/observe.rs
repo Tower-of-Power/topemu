@@ -575,14 +575,14 @@ mod domain_tests {
             DomainId::SnesMaster,
             DomainId::SnesApu,
             DomainId::Nes,
+            DomainId::Pce,
+            DomainId::Gba,
+            DomainId::Jag,
+            DomainId::Pcfx,
         ]
         .into_iter()
         .enumerate()
-        .chain([
-            (14, DomainId::Gba),
-            (15, DomainId::Jag),
-            (16, DomainId::Pcfx),
-        ]) {
+        {
             let time = Time { domain, edge: 142 };
             let encoded = domain_tag(time.domain);
             assert_eq!(usize::from(encoded), tag);
@@ -592,7 +592,7 @@ mod domain_tests {
             };
             assert_eq!(restored, time);
         }
-        for tag in core::iter::once(13).chain(17..=255) {
+        for tag in 17..=255 {
             assert_eq!(domain_from_u8(tag), None);
         }
     }
