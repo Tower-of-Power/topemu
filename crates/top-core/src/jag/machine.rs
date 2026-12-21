@@ -154,6 +154,11 @@ impl JagMachine {
             );
         }
         let board = &mut self.board;
+        if let Some(cd) = &mut board.cd {
+            cd.host_cut(at);
+        }
+        board.ports.host_cut(at);
+        board.cart.host_cut(at);
         let inputs = Inputs {
             ipl: board.state.ipl,
             ..Inputs::default()

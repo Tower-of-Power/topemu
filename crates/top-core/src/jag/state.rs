@@ -402,3 +402,19 @@ impl System<Jag> {
         Ok(report)
     }
 }
+
+#[cfg(test)]
+#[test]
+fn registered_file_layouts_match_descriptors() {
+    use file::{CpuImage, assert_locked_layout, layout};
+    for (tag, digest) in [
+        (BOARD.0, layout::<BoardState>()),
+        (BUS.0, layout::<BusState>()),
+        (CPU.0, layout::<CpuImage<top_m68000::Scalars>>()),
+        (super::tom::CHUNK.0, layout::<Tom>()),
+        (gpu::CHUNK.0, layout::<top_jrisc::Continuation>()),
+        (super::ports::CHUNK.0, layout::<Ports>()),
+    ] {
+        assert_locked_layout(tag, 1, digest);
+    }
+}

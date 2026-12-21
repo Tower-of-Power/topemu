@@ -14,6 +14,10 @@ pub(super) struct Signals {
 /// Adapters consume canonical ASIC offsets at their effect edge. Dormant
 /// adapters leave reads undriven unless the reset readback is specified.
 pub(super) trait Device {
+    /// Clear volatile state at phase 1. Retained media and saves stay fitted.
+    fn reset(&mut self) {}
+    fn host_cut(&mut self, _at: u64) {}
+
     fn mmio(&mut self, _beat: Beat, _write: bool, _at: u64) -> Option<u64> {
         None
     }

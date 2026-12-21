@@ -106,8 +106,15 @@ impl Board {
         };
         self.gpu = Cpu::new(Variant::Gpu);
         self.gpu_ram.write(0, &[0; 0x1000]);
-        self.tom = Tom::default();
-        self.ports = Ports::default();
+        self.tom.reset();
+        self.ports.reset();
+        self.cart.reset();
+        self.op.reset();
+        self.blitter.reset();
+        self.jerry.reset();
+        if let Some(cd) = &mut self.cd {
+            cd.reset();
+        }
     }
 
     /// The bootstrap-complete transition is qualified by the GPU-side

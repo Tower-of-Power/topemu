@@ -249,10 +249,11 @@ fn page_and_lane_effects_and_op_gpu_ordering() {
             data: 0xabcd,
             ..request(GPU, ready)
         });
-        bus.post(Request {
+        let op = Request {
             width: 8,
             ..request(OP, 10)
-        });
+        };
+        bus.post(op);
         let boundary = ready.min(10);
         let owner = bus.winner(boundary, false, [false; 2], None).unwrap();
         bus.grant(boundary, owner, &board);
@@ -263,6 +264,12 @@ fn page_and_lane_effects_and_op_gpu_ordering() {
         bus.grant(effect, next, &board);
         assert_eq!(bus.effect_deadline(), Some(effect + 2));
         bus.effect(effect + 2, &mut board, &mut exec);
+        let expected = if ready < 10 {
+            0x0102_abcd_0506_0708
+        } else {
+            0x0102_0304_0506_0708
+        };
+        assert_eq!(bus.dma_access(op), Some(expected));
         assert_eq!(&board.dram.bytes()[..8], &[1, 2, 0xab, 0xcd, 5, 6, 7, 8]);
     }
 

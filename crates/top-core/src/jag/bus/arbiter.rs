@@ -268,6 +268,22 @@ impl Arbiter {
         self.state.pending[i] = Some(req);
     }
 
+    /// Publish or poll an independent initiator's stable token. Use this
+    /// from a device hook to consume a completed result exactly once.
+    pub fn dma_access(&mut self, req: Request) -> Option<u64> {
+        let i = usize::from(req.owner);
+        if let Some(result) = self.state.receipts[i].filter(|r| r.req.seq == req.seq) {
+            self.state.receipts[i] = None;
+            return Some(result.data);
+        }
+        if self.state.pending[i].is_none()
+            && self.state.active.is_none_or(|g| g.req.owner != req.owner)
+        {
+            self.post(req);
+        }
+        None
+    }
+
     pub fn winner(
         &self,
         at: u64,
@@ -565,29 +581,19 @@ impl top_jrisc::Bus for RiscPort<'_> {
             top_jrisc::Variant::Gpu => GPU,
             top_jrisc::Variant::Dsp => DSP,
         };
-        let receipt = &mut self.bus.state.receipts[usize::from(owner)];
-        if let Some(result) = receipt.filter(|result| result.req.seq == r.seq) {
-            *receipt = None;
-            return Some(result.data);
-        }
-        if self.bus.state.pending[usize::from(owner)].is_none()
-            && self.bus.state.active.is_none_or(|g| g.req.owner != owner)
-        {
-            self.bus.post(Request {
-                owner,
-                seq: r.seq,
-                addr: r.address,
-                width: r.width as u8,
-                kind: risc_kind(r.kind),
-                data: r.data,
-                ready: self.at,
-                dma: r.dma,
-                hog: r.bus_hog,
-                cpu: None,
-                byte_enable: u8::MAX,
-            });
-        }
-        None
+        self.bus.dma_access(Request {
+            owner,
+            seq: r.seq,
+            addr: r.address,
+            width: r.width as u8,
+            kind: risc_kind(r.kind),
+            data: r.data,
+            ready: self.at,
+            dma: r.dma,
+            hog: r.bus_hog,
+            cpu: None,
+            byte_enable: u8::MAX,
+        })
     }
 }
 
@@ -693,6 +699,7 @@ impl BusState {
                     && g.offset < g.req.width
                     && g.beat.len != 0
                     && g.beat.len <= g.req.width - g.offset
+                    && (g.beat.addr & 7) + u32::from(g.beat.len) <= 8
                     && g.beat.addr == (g.req.addr + u32::from(g.offset)) & 0xff_ffff
             })
             && self.refresh_at.is_none_or(|at| at >= cut.edge)

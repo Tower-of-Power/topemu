@@ -19,6 +19,10 @@ pub(super) struct Tom {
 }
 
 impl Device for Tom {
+    fn reset(&mut self) {
+        *self = Self::default();
+    }
+
     fn mmio(&mut self, beat: Beat, write: bool, _: u64) -> Option<u64> {
         if write && beat.addr & !1 == 0xf0_0028 {
             self.video_setup_seen = true;

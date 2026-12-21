@@ -194,7 +194,11 @@ pub(super) struct Ports {
     row: u16,
 }
 
-impl Device for Ports {}
+impl Device for Ports {
+    fn reset(&mut self) {
+        *self = Self::default();
+    }
+}
 
 impl Ports {
     pub fn access(
