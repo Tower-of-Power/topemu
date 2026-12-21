@@ -834,6 +834,15 @@ impl Stateful for GbaCpu {
             s.phase,
             Phase::Lead | Phase::Data | Phase::RefillFirst | Phase::RefillSecond
         );
+        let internal_body = matches!(
+            s.cont.body,
+            Body::ArmShift
+                | Body::Result
+                | Body::MultiplyLong
+                | Body::Block
+                | Body::SignedStore
+                | Body::SignedStoreTail
+        );
         if usize::from(s.regs.slot) != slot
             || s.request.is_some() != (s.receipt != Receipt::Start)
             || s.request.is_some_and(|req| {
@@ -844,7 +853,10 @@ impl Stateful for GbaCpu {
                     || req.request.edge > s.now
             })
             || (s.effect.is_some() && s.receipt != Receipt::Granted)
-            || (s.phase == Phase::Internal && s.idle.is_done())
+            || (s.phase == Phase::Internal && (s.idle.is_done() || !internal_body))
+            || (s.phase != Phase::Internal && !s.idle.is_done())
+            || (s.irq_pending && s.phase != Phase::Lead)
+            || s.cont.flags.is_some_and(|flags| flags & !0xf000_0000 != 0)
             || s.idle.remaining() > 6
             || s.cont.rd > 15
             || s.cont.rd_hi > 15
