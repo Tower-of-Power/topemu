@@ -807,45 +807,87 @@ settings-libretro-option-reset = Reset
 settings-libretro-option-reset-for = Reset { $option } to default
 
 # 3DO desktop settings and profile saves.
+# Context: 3DO system settings section heading.
 tdo-console = 3DO console
+# Context: 3DO system settings help text under the console heading.
 tdo-console-help = The selected model determines the region and video standard. The drive runs at native speed (up to 2×).
+# Context: 3DO system settings label for the console model selector.
 tdo-model = Console model
+# Context: 3DO system settings help text for the console model selector.
 tdo-model-help = Choose a model or let the selected System ROM1 identify it. Auto defaults to Panasonic FZ-1 USA.
+# Context: 3DO system settings choice that detects the console model automatically.
 tdo-auto = Auto
+# Context: 3DO system settings label for the ARM CPU clock multiplier selector.
 tdo-clock = ARM clock multiplier
+# Context: 3DO system settings warning under the ARM clock multiplier selector.
 tdo-clock-help = Multipliers above 1× change emulated timing and disable Hardcore, Ranked and Verify.
+# Context: 3DO system settings label for choosing where BIOS firmware is loaded from.
 tdo-firmware-source = Firmware source
+# Context: 3DO system settings help text for the firmware source selector.
 tdo-firmware-source-help = Use the firmware configured in BIOS settings or look for the model’s stock files by name in the BIOS folder.
+# Context: 3DO firmware source option that uses the files chosen in BIOS settings.
 tdo-firmware-configured = BIOS settings
+# Context: 3DO firmware source option that scans the BIOS folder by filename.
 tdo-firmware-folder = BIOS folder
+# Context: 3DO BIOS settings validation error when an unsupported file is chosen; $role is the firmware slot name.
 tdo-firmware-invalid = Choose a supported stock file for { $role }.
+# Context: 3DO BIOS settings status label when a required firmware file has not been provided.
 tdo-firmware-missing = File needed
+# Context: 3DO BIOS settings note for firmware only needed by Japanese models.
 tdo-firmware-optional = Used by Japanese models
+# Context: 3DO refusal message pointing the user to Settings → BIOS.
 tdo-firmware-setup = Review the 3DO firmware in Settings → BIOS.
+# Context: 3DO refusal detail listing accepted filenames; $role is the firmware slot and $files lists matching filenames.
 tdo-firmware-required = Choose { $role } in Settings → BIOS or put a matching file in the BIOS folder: { $files }.
+# Context: 3DO refusal detail when no compatible stock firmware is known; $model is the selected console model.
 tdo-firmware-unqualified = Choose another console model. No compatible stock firmware is catalogued for { $model }.
+# Context: 3DO controls page heading for a physical daisy-chained control port; $number is the port number.
 tdo-port = Control Port { $number }
+# Context: 3DO controls page help text explaining mouse, light gun, Flightstick, and Arcade Pod mappings.
 tdo-port-help = Use Controls to change bindings. The mouse and light gun follow the pointer. On the Flightstick, X fires and Select + X switches from axes to hat and throttle. On the Arcade Pod, X inserts a coin and Select shifts the coin and start controls to player 2.
+# Context: 3DO control port device choice for an empty port.
 tdo-device-none = Disconnected
+# Context: 3DO control port device choice for the standard controller.
 tdo-device-pad = Standard Pad
+# Context: 3DO control port device choice for the 3DO mouse.
 tdo-device-mouse = Mouse
+# Context: 3DO control port device choice for the light gun.
 tdo-device-gun = Light Gun
+# Context: 3DO control port device choice for the Flightstick.
 tdo-device-flightstick = Flightstick
+# Context: 3DO control port device choice for the Arcade Stick.
 tdo-device-arcade-stick = Arcade Stick
+# Context: 3DO control port device choice for the Extended Arcade Pod.
 tdo-device-arcade-pod = Extended Arcade Pod
+# Context: Game menu item that boots a 3DO console without a disc inserted.
 tdo-start-console = 3DO (no disc)
+# Context: Dialog and button title for managing saved files inside a 3DO NVRAM volume.
 tdo-nvram = Manage 3DO saves
+# Context: Button in the 3DO save manager that reloads the NVRAM directory.
 tdo-nvram-reload = Refresh saves
+# Context: Notice in the 3DO save manager when the console profile is running and cannot delete saves.
 tdo-nvram-in-use = Close the game using this console profile before deleting saves.
+# Context: Empty-state text in the 3DO save manager when no NVRAM volume exists yet.
 tdo-nvram-empty = This console profile has no saved volume yet.
+# Context: Error text in the 3DO save manager when the NVRAM volume cannot be parsed.
 tdo-nvram-invalid = The saved volume is unformatted or damaged.
+# Context: Free-space readout in the 3DO save manager; $bytes is the free byte count.
 tdo-nvram-free = { $bytes } bytes free
+# Context: Row label for one file inside 3DO NVRAM; $name is the save name and $bytes is its size in bytes.
 tdo-nvram-file = { $name } · { $bytes } bytes
+# Context: Button in the 3DO save manager to export one save file.
 tdo-nvram-export = Export save
+# Context: Button in the 3DO save manager to delete one save file.
 tdo-nvram-delete = Delete save
+# Context: Confirmation button in the 3DO save manager before permanently deleting a save.
 tdo-nvram-confirm = Confirm deletion
+# Context: Button that exports the running session's working 3DO NVRAM image.
 tdo-nvram-working-export = Export working 3DO NVRAM
+# Context: Confirmation message after exporting 3DO NVRAM.
 tdo-nvram-exported = 3DO NVRAM exported.
+# Context: Validation error when the chosen NVRAM export path overwrites the console profile file.
 tdo-nvram-export-profile = Choose a different destination for the working copy. This path belongs to the console profile.
+# Context: Control binding label for the 3DO Fire action (light gun / Flightstick).
 tdo-control-fire = Fire
+# Context: Control binding label for the 3DO Arcade Pod coin action.
 tdo-control-coin = Coin

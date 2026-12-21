@@ -24,7 +24,7 @@ pub enum GbMapperRtcDebug {
         /// Sub-second phase in `2^24 Hz` ticks (`0..16_777_216`).
         phase: u32,
     },
-    /// HuC3 minute/day MCU clock with live (`$10..$16`) and latched (`$00..$06`) counters.
+    /// `HuC3` minute/day MCU clock with live (`$10..$16`) and latched (`$00..$06`) counters.
     Huc3 {
         live_minutes: u16,
         live_days: u16,
@@ -103,7 +103,7 @@ pub enum GbMapperSensorDebug {
         edge_inv: u8,
         zero_cal: u8,
     },
-    /// HuC1 / HuC3 cartridge IR transceiver (and HuC3 piezo speaker capability).
+    /// `HuC1` / `HuC3` cartridge IR transceiver (and `HuC3` piezo speaker capability).
     Infrared {
         mode: u8,
         ir_out: bool,

@@ -447,12 +447,12 @@ fn gb_cut_split_prefix_debugger_stop() {
         TableKind::Exact,
     );
     trace.stopping = true;
-    let mut d_rec = dbg.slot();
-    let mut d_eq = dbg.slot();
+    let mut recovery_slot = dbg.slot();
+    let mut equality_slot = dbg.slot();
     {
         let mut ws = GbFrameWorkspace {
-            recovery: &mut d_rec,
-            equality: &mut d_eq,
+            recovery: &mut recovery_slot,
+            equality: &mut equality_slot,
         };
         let stopped = dbg.gb_run_frame_stoppable(
             &mut trace,
@@ -472,8 +472,8 @@ fn gb_cut_split_prefix_debugger_stop() {
     trace.obs.stop_at = None;
     {
         let mut ws = GbFrameWorkspace {
-            recovery: &mut d_rec,
-            equality: &mut d_eq,
+            recovery: &mut recovery_slot,
+            equality: &mut equality_slot,
         };
         let step_end = dbg.gb_run_frame_stoppable(
             &mut trace,
