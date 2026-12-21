@@ -61,6 +61,7 @@ members = [
     "crates/top-tia",
     "crates/top-riot",
     "crates/top-arm",
+    "crates/top-v810",
     "crates/top-cortexm",
     "crates/top-sm83",
     "crates/top-gb-ppu",
