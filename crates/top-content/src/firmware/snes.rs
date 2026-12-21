@@ -69,17 +69,83 @@ fn hex_eq(hex: &str, bytes: &[u8]) -> bool {
     })
 }
 
-const fn sgb_spec_revision(spec: &SgbBiosSpec) -> &'static str {
-    if spec.role_id.as_bytes()[spec.role_id.len() - 1] == b'2' {
-        "Super Game Boy (World) (v1.2)"
-    } else if spec.role_id.as_bytes()[spec.role_id.len() - 1] == b'1' {
-        "Super Game Boy (Japan, USA) (v1.1)"
-    } else if spec.model.is_sgb2() {
-        "Super Game Boy 2 (Japan) (v1.0)"
-    } else {
-        "Super Game Boy (Japan) (v1.0)"
+const SGB_CATALOG: [(&SgbBiosSpec, Known, u8); 4] = [
+    (
+        &SGB1_BIOS_V10,
+        Known {
+            slot: Slot::SgbBios,
+            sha1: "6ed55c4368333b57f6a2f8bbd70ccd87ed48058e",
+            revision: "Super Game Boy (Japan) (v1.0)",
+            cd: None,
+        },
+        2,
+    ),
+    (
+        &SGB1_BIOS_V11,
+        Known {
+            slot: Slot::SgbBios,
+            sha1: "6380a5913ace3041a305fbaf822b5a8847fea7ed",
+            revision: "Super Game Boy (Japan, USA) (v1.1)",
+            cd: None,
+        },
+        1,
+    ),
+    (
+        &SGB1_BIOS_V12,
+        Known {
+            slot: Slot::SgbBios,
+            sha1: "973e10840db683cf3faf61bd443090786b3a9f04",
+            revision: "Super Game Boy (World) (v1.2)",
+            cd: None,
+        },
+        0,
+    ),
+    (
+        &SGB2_BIOS_V10,
+        Known {
+            slot: Slot::Sgb2Bios,
+            sha1: "e5b2922ca137051059e4269b236d07a22c07bc84",
+            revision: "Super Game Boy 2 (Japan) (v1.0)",
+            cd: None,
+        },
+        0,
+    ),
+];
+
+const fn sha1_matches_hex(bytes: &[u8; 20], hex: &str) -> bool {
+    let raw = hex.as_bytes();
+    if raw.len() != 40 {
+        return false;
     }
+    let mut idx = 0;
+    while idx < 20 {
+        let hi = match raw[idx * 2] {
+            b'0'..=b'9' => raw[idx * 2] - b'0',
+            b'a'..=b'f' => raw[idx * 2] - b'a' + 10,
+            _ => return false,
+        };
+        let lo = match raw[idx * 2 + 1] {
+            b'0'..=b'9' => raw[idx * 2 + 1] - b'0',
+            b'a'..=b'f' => raw[idx * 2 + 1] - b'a' + 10,
+            _ => return false,
+        };
+        if (hi << 4) | lo != bytes[idx] {
+            return false;
+        }
+        idx += 1;
+    }
+    true
 }
+
+const _: () = {
+    assert!(STOCK_SGB_BIOSES.len() == SGB_CATALOG.len());
+    let mut idx = 0;
+    while idx < SGB_CATALOG.len() {
+        let (spec, known, _) = SGB_CATALOG[idx];
+        assert!(sha1_matches_hex(&spec.sha1, known.sha1));
+        idx += 1;
+    }
+};
 
 const fn sgb_spec_slot(model: SgbModel) -> Slot {
     match model {
@@ -88,18 +154,12 @@ const fn sgb_spec_slot(model: SgbModel) -> Slot {
     }
 }
 
-const fn sgb_spec_rank(spec: &SgbBiosSpec) -> u8 {
-    if spec.model.is_sgb2() || spec.role_id.as_bytes()[spec.role_id.len() - 1] == b'2' {
-        0
-    } else if spec.role_id.as_bytes()[spec.role_id.len() - 1] == b'1' {
-        1
-    } else {
-        2
-    }
-}
-
-fn find_sgb_spec(size: u64, sha1: &str, sha256: &str) -> Option<&'static SgbBiosSpec> {
-    STOCK_SGB_BIOSES.iter().find(|spec| {
+fn find_sgb_entry(
+    size: u64,
+    sha1: &str,
+    sha256: &str,
+) -> Option<&'static (&'static SgbBiosSpec, Known, u8)> {
+    SGB_CATALOG.iter().find(|(spec, _, _)| {
         spec.bytes as u64 == size && hex_eq(sha1, &spec.sha1) && hex_eq(sha256, &spec.sha256)
     })
 }
@@ -108,39 +168,26 @@ fn find_sgb_spec(size: u64, sha1: &str, sha256: &str) -> Option<&'static SgbBios
 /// `v1.2` (`0`) > `v1.1` (`1`) > `v1.0` (`2`), and `v1.0` (`0`) for SGB2.
 #[must_use]
 pub fn sgb_program_rank(sha1: &str) -> u8 {
-    STOCK_SGB_BIOSES
+    SGB_CATALOG
         .iter()
-        .find(|spec| hex_eq(sha1, &spec.sha1))
-        .map_or(u8::MAX, sgb_spec_rank)
+        .find(|(spec, _, _)| hex_eq(sha1, &spec.sha1))
+        .map_or(u8::MAX, |(_, _, rank)| *rank)
 }
 
 /// Look up the `snes-inventory.toml` role ID matching a verified SGB BIOS SHA-1.
 #[must_use]
 pub fn sgb_role_id_for_sha1(sha1: &str) -> Option<&'static str> {
-    STOCK_SGB_BIOSES
+    SGB_CATALOG
         .iter()
-        .find(|spec| hex_eq(sha1, &spec.sha1))
-        .map(|spec| spec.role_id)
+        .find(|(spec, _, _)| hex_eq(sha1, &spec.sha1))
+        .map(|(spec, _, _)| spec.role_id)
 }
 
 pub(super) fn identify(size: u64, sha1: &str, sha256: &str) -> Option<Known> {
     if size == STOCK_IPL_LEN && sha1 == STOCK_IPL_SHA1 && sha256 == STOCK_IPL_SHA256 {
         return Some(STOCK_IPL);
     }
-    let spec = find_sgb_spec(size, sha1, sha256)?;
-    let static_sha1 = match spec.role_id {
-        id if id == SGB1_BIOS_V10.role_id => "6ed55c4368333b57f6a2f8bbd70ccd87ed48058e",
-        id if id == SGB1_BIOS_V11.role_id => "6380a5913ace3041a305fbaf822b5a8847fea7ed",
-        id if id == SGB1_BIOS_V12.role_id => "973e10840db683cf3faf61bd443090786b3a9f04",
-        id if id == SGB2_BIOS_V10.role_id => "e5b2922ca137051059e4269b236d07a22c07bc84",
-        _ => return None,
-    };
-    Some(Known {
-        slot: sgb_spec_slot(spec.model),
-        sha1: static_sha1,
-        revision: sgb_spec_revision(spec),
-        cd: None,
-    })
+    find_sgb_entry(size, sha1, sha256).map(|(_, known, _)| *known)
 }
 
 /// Verified Super Game Boy or Super Game Boy 2 SNES program BIOS loaded from disk.
@@ -286,14 +333,14 @@ pub fn resolve_sgb_program_bios(
     }
     let sha1 = format!("{:x}", Sha1::digest(&bytes));
     let sha256 = format!("{:x}", Sha256::digest(&bytes));
-    match find_sgb_spec(actual_len, &sha1, &sha256) {
-        Some(spec) if spec.model == model => Ok(SgbProgramBios {
+    match find_sgb_entry(actual_len, &sha1, &sha256) {
+        Some((spec, known, _)) if spec.model == model => Ok(SgbProgramBios {
             role_id: spec.role_id,
-            revision: sgb_spec_revision(spec),
+            revision: known.revision,
             path,
             bytes,
         }),
-        Some(spec) => Err(SgbProgramBiosError::WrongModel {
+        Some((spec, _, _)) => Err(SgbProgramBiosError::WrongModel {
             expected: model,
             found: spec.model,
         }),

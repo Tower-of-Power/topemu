@@ -20,6 +20,10 @@ pub struct GbSaveWrite {
 }
 
 impl GbSaveWrite {
+    pub(crate) const fn new(id: u64, image: Vec<u8>) -> Self {
+        Self { id, image }
+    }
+
     #[must_use]
     pub const fn id(&self) -> u64 {
         self.id
@@ -283,9 +287,9 @@ pub(super) fn filename(system: &top_core::System<top_core::gb::Gb>) -> Option<St
     Some(stem)
 }
 
-type NormalizedRtc = (Option<u64>, Option<(u64, u64)>, Option<RtcWarning>);
+pub(crate) type NormalizedRtc = (Option<u64>, Option<(u64, u64)>, Option<RtcWarning>);
 
-fn normalize(mapper: MapperKind, footer: &[u8], epoch: Option<u64>) -> NormalizedRtc {
+pub(crate) fn normalize(mapper: MapperKind, footer: &[u8], epoch: Option<u64>) -> NormalizedRtc {
     let (elapsed, anchor, warning, old) = match mapper {
         MapperKind::Huc3 => {
             let decoded = decode_huc3_rtc(footer, epoch);
@@ -327,7 +331,7 @@ fn tama5_default() -> [u8; 64] {
     pages
 }
 
-fn initial_snapshot(cart: &GbCart, imported: Option<&[u8]>) -> Option<DurableSnapshot> {
+pub(crate) fn initial_snapshot(cart: &GbCart, imported: Option<&[u8]>) -> Option<DurableSnapshot> {
     let config = cart.config();
     if !config.battery {
         return None;

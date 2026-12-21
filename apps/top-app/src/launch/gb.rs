@@ -482,6 +482,7 @@ struct SgbDesktopStart {
     bios_path: PathBuf,
     bios_bytes: Arc<[u8]>,
     board: SnesBoard,
+    power: SnesPowerOnPolicy,
     stock_ipl: Option<[u8; 64]>,
     run_ahead: Option<NonZeroU8>,
 }
@@ -565,7 +566,7 @@ impl GbStart {
             return Runtime::spawn_snes(clock, save_path, None, options, move |save, _| {
                 let launch = SnesLaunch {
                     board: sgb.board,
-                    power: SnesPowerOnPolicy::Zeroed,
+                    power: sgb.power,
                     instance: NonZeroU64::MIN,
                     ipl: match sgb.stock_ipl.as_ref() {
                         Some(ipl) => IplRequest::StockIpl(Some(ipl)),
@@ -583,7 +584,7 @@ impl GbStart {
                     },
                     gb_boot,
                     bytes.into_boxed_slice(),
-                    save,
+                    None,
                     &launch,
                 )
                 .map_err(|error| {
@@ -592,6 +593,18 @@ impl GbStart {
                         format!("Could not boot Super Game Boy session: {error:?}"),
                     )
                 })?;
+                let epoch = top_platform_sdl::local_clock()
+                    .ok()
+                    .map(|clock| clock.unix_seconds);
+                if let Some(save) = save {
+                    session.import_sgb_save(save, epoch).map_err(|error| {
+                        io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            format!("Could not load Super Game Boy save: {error:?}"),
+                        )
+                    })?;
+                }
+                session.set_sgb_save_epoch(epoch);
                 session.set_run_ahead(sgb.run_ahead);
                 Ok(session)
             });
@@ -639,7 +652,7 @@ fn sgb_firmware_problem(error: &rt::SgbFirmwareResolutionError) -> Problem {
     problem
 }
 
-#[allow(clippy::result_large_err)] // Cold launch-error path.
+#[expect(clippy::result_large_err, reason = "Cold launch-error path.")]
 fn resolve_snes_host_for_sgb(
     config: &Config,
     default_bios: Option<&Path>,
@@ -681,7 +694,10 @@ fn resolve_snes_host_for_sgb(
 }
 
 /// Stage a Game Boy or Game Boy Color cartridge before touching any running game.
-#[allow(clippy::too_many_lines)] // Cold launch staging including SGB dual-firmware preflight.
+#[expect(
+    clippy::too_many_lines,
+    reason = "Cold launch staging including SGB dual-firmware preflight."
+)]
 pub(super) fn stage(
     config: &Config,
     folders: &Folders,
@@ -743,9 +759,14 @@ pub(super) fn stage(
             None
         };
         let bios_bytes: Arc<[u8]> = sgb_fw.program.bytes.into();
+        let snes_power = if randomize {
+            SnesPowerOnPolicy::Seeded(seed)
+        } else {
+            SnesPowerOnPolicy::Zeroed
+        };
         let preflight_launch = SnesLaunch {
             board: snes_board,
-            power: SnesPowerOnPolicy::Zeroed,
+            power: snes_power,
             instance: NonZeroU64::MIN,
             ipl: match stock_ipl.as_ref() {
                 Some(ipl) => IplRequest::StockIpl(Some(ipl)),
@@ -756,14 +777,14 @@ pub(super) fn stage(
             initial_sram: None,
             machine_altering_options: Vec::new(),
         };
-        build_snes_sgb_session(
+        let mut preflight = build_snes_sgb_session(
             SgbBiosInput::Image {
                 role_id: sgb_fw.program.role_id,
                 bytes: &bios_bytes,
             },
             sgb_fw.boot_rom.source.clone(),
             bytes.clone().into_boxed_slice(),
-            initial_save.as_deref(),
+            None,
             &preflight_launch,
         )
         .map_err(|error| {
@@ -772,6 +793,14 @@ pub(super) fn stage(
                 format!("{error:?}"),
             ))
         })?;
+        if let Some(save) = initial_save.as_deref() {
+            preflight.import_sgb_save(save, None).map_err(|error| {
+                refuse(Problem::new(
+                    format!("Could not load Super Game Boy save: {error:?}"),
+                    format!("{error:?}"),
+                ))
+            })?;
+        }
         (
             sgb_fw.boot_rom,
             Some(SgbDesktopStart {
@@ -780,6 +809,7 @@ pub(super) fn stage(
                 bios_path: sgb_fw.program.path,
                 bios_bytes,
                 board: snes_board,
+                power: snes_power,
                 stock_ipl,
                 run_ahead: NonZeroU8::new(run_ahead),
             }),
@@ -959,11 +989,23 @@ pub(crate) fn headless(
     GbDesktop::open(params, rom, None, None).map_err(io::Error::other)
 }
 
+/// Return `true` when the configured model for `rom` selects Super Game Boy (`sgb` / `sgb2`).
+pub(crate) fn is_sgb_selection(config: &Config, key: &str, rom: &[u8], explicit: bool) -> bool {
+    let Ok(summary) = rt::inspect_cartridge(rom, None, explicit) else {
+        return false;
+    };
+    let profile = rt::resolve_profile(
+        &summary,
+        option(config, key, GB_MODEL_KEY),
+        prefer_cgb(config, key),
+    );
+    sgb_model_for(profile).is_some()
+}
+
 /// Build a deterministic headless Super Game Boy (SGB1/SGB2) SNES session.
 ///
 /// # Errors
 /// Returns cartridge resolution, dual-firmware verification, or power-on errors.
-#[allow(dead_code)] // Used by headless callers and tests opting into SGB LLE.
 pub(crate) fn headless_sgb(
     config: &Config,
     key: &str,
@@ -983,7 +1025,9 @@ pub(crate) fn headless_sgb(
         option(config, key, GB_MODEL_KEY),
         prefer_cgb(config, key),
     );
-    let model = sgb_model_for(profile).unwrap_or(SgbModel::Sgb1);
+    let model = sgb_model_for(profile).ok_or_else(|| {
+        io::Error::other("Configured Game Boy model is not Super Game Boy (sgb/sgb2).")
+    })?;
     let role = rt::profile_role(profile);
     let bios_dir = crate::bios::path(config, crate::bios::FOLDER).unwrap_or(Path::new(""));
     let explicit_program = crate::bios::path(config, sgb_program_slot(model).key());

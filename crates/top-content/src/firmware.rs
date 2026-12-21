@@ -31,7 +31,8 @@
 //! # Register / port map
 //!
 //! ```text
-//! Slots       Tmss, Mars68k/Master/Slave, CdUsa, CdEurope, CdJapan, Svp
+//! Slots       Tmss, Mars68k/Master/Slave, CdUsa, CdEurope, CdJapan, Svp,
+//!             SnesIpl, SgbBios, Sgb2Bios, FdsBios, LynxBoot
 //! CD BIOS     131072 bytes, SHA-1 catalogued below (28 entries)
 //! BRAM file   <Saves>/mega-cd-<usa|europe|japan>.brm (8192 bytes raw);
 //!             libretro: scd_U.brm / scd_E.brm / scd_J.brm

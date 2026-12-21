@@ -27,6 +27,7 @@ pub use peripherals::{
 pub use saves::{
     GbEepromOrder, GbSaveWrite, gb_eeprom_decode, gb_eeprom_encode, gb_eeprom_interchange,
 };
+pub(crate) use saves::{initial_snapshot, normalize};
 pub use state::GbCheckpoint;
 pub use video::{GbLcdCorrection, GbPalette, GbPresentation};
 

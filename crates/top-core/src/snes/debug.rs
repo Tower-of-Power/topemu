@@ -1688,6 +1688,73 @@ impl System<Snes> {
         self.machine.sys.sgb.as_ref().map(|sgb| sgb.device.oam())
     }
 
+    /// Embedded Game Boy cartridge interface for durable save codecs, if present.
+    #[must_use]
+    pub fn snes_sgb_cart(&self) -> Option<&crate::gb::GbCart> {
+        self.machine.sys.sgb.as_ref().map(|sgb| sgb.device.cart())
+    }
+
+    /// Seed mapper-specific durable Game Boy cartridge storage at the initial cold cut.
+    ///
+    /// # Errors
+    /// Rejects missing SGB hardware, non-initial or provisional cuts, or invalid durable data.
+    pub fn snes_sgb_import_durable(
+        &mut self,
+        data: &[u8],
+        host_epoch: Option<u64>,
+    ) -> Result<crate::gb::DurableImport, crate::gb::CartError> {
+        if self.cut() != Time::snes_master(0) || self.machine.canonical().is_err() {
+            return Err(crate::gb::CartError::InvalidImportCut);
+        }
+        let sgb = self
+            .machine
+            .sys
+            .sgb
+            .as_mut()
+            .ok_or(crate::gb::CartError::InvalidImportCut)?;
+        let report = sgb.device.import_durable(data, host_epoch)?;
+        if let Some(scalars) = &mut self.machine.sys.state.sgb {
+            scalars.device = sgb.device.scalars();
+        }
+        Ok(report)
+    }
+
+    /// Advance the embedded Game Boy cartridge RTC by a normalized offline delta at the initial cut.
+    ///
+    /// # Errors
+    /// Rejects missing SGB hardware, non-initial or provisional cuts, or cartridges without an RTC.
+    pub fn snes_sgb_advance_rtc_offline(
+        &mut self,
+        elapsed_seconds: u64,
+    ) -> Result<(), crate::gb::CartError> {
+        if self.cut() != Time::snes_master(0) || self.machine.canonical().is_err() {
+            return Err(crate::gb::CartError::InvalidRtcCut);
+        }
+        let sgb = self
+            .machine
+            .sys
+            .sgb
+            .as_mut()
+            .ok_or(crate::gb::CartError::InvalidRtcCut)?;
+        sgb.device.advance_rtc_offline(elapsed_seconds)?;
+        if let Some(scalars) = &mut self.machine.sys.state.sgb {
+            scalars.device = sgb.device.scalars();
+        }
+        Ok(())
+    }
+
+    /// Forward confirmation from the durable save writer for the embedded GB cartridge.
+    pub fn snes_sgb_confirm_saved(&mut self, generation: u64) -> bool {
+        let Some(sgb) = self.machine.sys.sgb.as_mut() else {
+            return false;
+        };
+        let confirmed = sgb.device.confirm_saved(generation);
+        if confirmed && let Some(scalars) = &mut self.machine.sys.state.sgb {
+            scalars.device = sgb.device.scalars();
+        }
+        confirmed
+    }
+
     /// Optional child Game Boy cartridge RAM bytes (durable or volatile), if present.
     #[must_use]
     pub fn snes_sgb_cart_ram(&self) -> Option<&[u8]> {

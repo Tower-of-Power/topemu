@@ -12,7 +12,7 @@
 //! 3. Ignored owner-corpus LLE test booting stock SGB1 (`snes-sgb1-v12` +
 //!    `sgb1.boot.rom`) and stock SGB2 (`snes-sgb2-v10` + `sgb2.boot.rom`) from
 //!    `$HOME/corpus/tower-of-power/bios/game-boy/` with a synthetic SGB-enhanced
-//!    GB ROM emitting `PAL01`, `CHR_TRN`, `PCT_TRN`, and `MASK_EN(0)`.
+//!    GB ROM emitting `PAL01`, `MASK_EN(1)`, `CHR_TRN`, `PCT_TRN`, and `MASK_EN(0)`.
 //!
 //! Zero retail ROM, BIOS, boot ROM, or memory-dump bytes are embedded anywhere
 //! in this file.
@@ -473,6 +473,7 @@ fn sgb1_and_sgb2_divider_writes_and_same_instant_events() {
 
     for (board, model) in [
         (Board::Ntsc3Chip213, SgbModel::Sgb1),
+        (Board::Pal3Chip213, SgbModel::Sgb1),
         (Board::Ntsc3Chip213, SgbModel::Sgb2),
         (Board::Pal3Chip213, SgbModel::Sgb2),
     ] {
@@ -632,7 +633,7 @@ fn sgb1_and_sgb2_border_palettes_split_vs_unbroken_digests_and_battery_save() {
         );
         assert!(border_lit > 0, "expected visible non-black border pixels");
 
-        // Battery save key tracks the GB ROM digest and offers confirmed writes.
+        // Battery save key tracks the GB ROM digest and uses GbSession's durable save queue.
         let save_key = unbroken.save_key().expect("GB battery save key");
         assert_eq!(save_key.sram_bytes, 8192);
         assert_eq!(
@@ -643,13 +644,24 @@ fn sgb1_and_sgb2_border_palettes_split_vs_unbroken_digests_and_battery_save() {
                 .unwrap()
                 .gb_rom_sha256
         );
-        let write_id = {
-            let batch = unbroken.save_write().expect("dirty GB battery RAM batch");
-            assert!(batch.pages().iter().any(|p| p.bytes[0] == 0x5c));
-            batch.id()
-        };
-        assert!(unbroken.acknowledge_save(write_id, WriteAck::Complete));
-        assert_eq!(unbroken.persisted_save()[0], 0x5c);
+        let write = unbroken
+            .take_sgb_save_write()
+            .expect("dirty GB battery RAM write");
+        assert_eq!(write.bytes().len(), 8192);
+        assert_eq!(write.bytes()[0], 0x5c);
+        assert!(unbroken.acknowledge_sgb_save(write.id(), WriteAck::Complete));
+        let exported = unbroken
+            .export_sgb_save(0)
+            .expect("export SGB save")
+            .expect("battery-backed export");
+        assert_eq!(exported.len(), 8192);
+        assert_eq!(exported[0], 0x5c);
+        let mut reloaded =
+            boot_synth_session(Board::Ntsc3Chip213, model, &snes_prog, gb_rom.clone());
+        reloaded
+            .import_sgb_save(&exported, None)
+            .expect("re-import exported plain SRAM save");
+        assert_eq!(reloaded.system().snes_sgb_cart_ram().unwrap()[0], 0x5c);
 
         // Split run A: irregular mid-field fractional APU cut pause/resume matches fields 3..8.
         let mut split_pause =
@@ -918,4 +930,173 @@ fn stock_sgb1_and_sgb2_lle_border_and_split_vs_unbroken_digests() {
             assert_eq!(pcm, unbroken_pcm[f]);
         }
     }
+}
+
+// ============================================================================
+// Test 4: Durable SGB save codec round-trip (MBC3+RTC, Pocket Camera, MBC6)
+// ============================================================================
+
+fn gb_cart_custom(program: &[u8], cart_type: u8, rom_size: u8, ram_size: u8) -> Box<[u8]> {
+    let total_len = match rom_size {
+        0 => 0x8000,
+        1 => 0x1_0000,
+        _ => panic!("unsupported test rom_size {rom_size}"),
+    };
+    let mut rom = vec![0u8; total_len];
+    rom[0x100..0x103].copy_from_slice(&[0xc3, 0x50, 0x01]);
+    rom[0x104..0x134].copy_from_slice(&GB_HEADER_LOGO);
+    rom[0x134..0x13b].copy_from_slice(b"SGBSAVE");
+    rom[0x146] = 0x03;
+    rom[0x147] = cart_type;
+    rom[0x148] = rom_size;
+    rom[0x149] = ram_size;
+    rom[0x14b] = 0x33;
+    rom[0x150..0x150 + program.len()].copy_from_slice(program);
+    let mut header_sum = 0u8;
+    for &b in &rom[0x134..0x14d] {
+        header_sum = header_sum.wrapping_sub(b).wrapping_sub(1);
+    }
+    rom[0x14d] = header_sum;
+    let mut global_sum = 0u16;
+    for (i, &b) in rom.iter().enumerate() {
+        if i != 0x14e && i != 0x14f {
+            global_sum = global_sum.wrapping_add(u16::from(b));
+        }
+    }
+    let [hi, lo] = global_sum.to_be_bytes();
+    rom[0x14e] = hi;
+    rom[0x14f] = lo;
+    rom.into_boxed_slice()
+}
+
+#[test]
+fn sgb_durable_save_round_trip_mbc3_rtc_camera_and_mbc6() {
+    use top_core::{
+        cartridge::gb::{decode_mbc3_rtc, decode_mbc6_save, encode_mbc3_rtc},
+        gb::CartInspect,
+    };
+
+    let mut snes_release = Asm65816::new();
+    snes_release.store8(0x6003, 0x81);
+    snes_release.stp();
+    let snes_prog = snes_release.finish();
+
+    // 1. MBC3 + TIMER + RAM + BATTERY (0x10, 8 KiB SRAM + 48-byte RTC footer).
+    let mbc3_prog: [u8; 16] = [
+        0x3e, 0x0a, 0xea, 0x00, 0x00, // LD A,$0A; LD ($0000),A (enable RAM/RTC)
+        0x3e, 0x00, 0xea, 0x00, 0x40, // LD A,$00; LD ($4000),A (RAM bank 0)
+        0x3e, 0xa7, 0xea, 0x00, 0xa0, // LD A,$A7; LD ($A000),A
+        0x76, // HALT
+    ];
+    let mbc3_rom = gb_cart_custom(&mbc3_prog, 0x10, 0x00, 0x02);
+    let mut mbc3_save = vec![0u8; 8192];
+    mbc3_save.extend_from_slice(&encode_mbc3_rtc([0; 5], [0; 5], 1_700_000_000));
+    let mut mbc3 = boot_synth_session(
+        Board::Ntsc3Chip213,
+        SgbModel::Sgb1,
+        &snes_prog,
+        mbc3_rom.clone(),
+    );
+    let report = mbc3
+        .import_sgb_save(&mbc3_save, Some(1_700_003_661))
+        .expect("import MBC3+RTC save");
+    assert_eq!(report.anchor, Some(1_700_003_661));
+    mbc3.set_sgb_save_epoch(Some(1_700_003_700));
+    for _ in 0..4 {
+        let (outcome, _, _) = step_field(&mut mbc3, ExecutionPhase::Retained);
+        assert_eq!(outcome, RunOutcome::FrameDone);
+    }
+    let mbc3_write = mbc3
+        .take_sgb_save_write()
+        .expect("confirmed MBC3+RTC write");
+    assert_eq!(mbc3_write.bytes().len(), 8192 + 48);
+    assert_eq!(mbc3_write.bytes()[0], 0xa7);
+    let rtc = decode_mbc3_rtc(&mbc3_write.bytes()[8192..], None);
+    assert_eq!(rtc.live[2], 1, "expected 1 hour elapsed");
+    assert_eq!(rtc.live[1], 1, "expected 1 minute elapsed");
+    assert!(rtc.live[0] >= 1, "expected at least 1 second elapsed");
+    assert!(mbc3.acknowledge_sgb_save(mbc3_write.id(), WriteAck::Complete));
+    let mut mbc3_reloaded =
+        boot_synth_session(Board::Ntsc3Chip213, SgbModel::Sgb1, &snes_prog, mbc3_rom);
+    mbc3_reloaded
+        .import_sgb_save(mbc3_write.bytes(), Some(1_700_003_700))
+        .expect("reload MBC3+RTC durable save");
+    assert_eq!(mbc3_reloaded.system().snes_sgb_cart_ram().unwrap()[0], 0xa7);
+    let reloaded_rtc = mbc3_reloaded
+        .system()
+        .snes_sgb_cart()
+        .unwrap()
+        .rtc_snapshot()
+        .expect("reloaded MBC3 RTC snapshot");
+    assert_eq!(reloaded_rtc.live[2], 1);
+    assert_eq!(reloaded_rtc.live[1], 1);
+    assert!(reloaded_rtc.live[0] >= 1);
+
+    // 2. Pocket Camera (0xFC, 128 KiB battery SRAM; volatile frames excluded from durable save).
+    let cam_prog: [u8; 16] = [
+        0x3e, 0x0a, 0xea, 0x00, 0x00, // LD A,$0A; LD ($0000),A (enable RAM)
+        0x3e, 0x00, 0xea, 0x00, 0x40, // LD A,$00; LD ($4000),A (RAM bank 0)
+        0x3e, 0x3e, 0xea, 0x00, 0xa0, // LD A,$3E; LD ($A000),A
+        0x76, // HALT
+    ];
+    let cam_rom = gb_cart_custom(&cam_prog, 0xfc, 0x00, 0x04);
+    let mut cam = boot_synth_session(
+        Board::Ntsc3Chip213,
+        SgbModel::Sgb1,
+        &snes_prog,
+        cam_rom.clone(),
+    );
+    assert!(
+        cam.system().snes_sgb_cart_ram().unwrap().len() > 128 * 1024,
+        "Pocket Camera raw ram_block includes volatile frames"
+    );
+    for _ in 0..4 {
+        let (outcome, _, _) = step_field(&mut cam, ExecutionPhase::Retained);
+        assert_eq!(outcome, RunOutcome::FrameDone);
+    }
+    let cam_write = cam
+        .take_sgb_save_write()
+        .expect("confirmed Pocket Camera write");
+    assert_eq!(cam_write.bytes().len(), 128 * 1024);
+    assert_eq!(cam_write.bytes()[0], 0x3e);
+    assert!(cam.acknowledge_sgb_save(cam_write.id(), WriteAck::Complete));
+    let mut cam_reloaded =
+        boot_synth_session(Board::Ntsc3Chip213, SgbModel::Sgb1, &snes_prog, cam_rom);
+    cam_reloaded
+        .import_sgb_save(cam_write.bytes(), None)
+        .expect("reload Pocket Camera durable save");
+    assert_eq!(cam_reloaded.system().snes_sgb_cart_ram().unwrap()[0], 0x3e);
+
+    // 3. MBC6 (0x20, 32 KiB SRAM + flash + hidden encoded in MBC6 container).
+    let mbc6_prog: [u8; 16] = [
+        0x3e, 0x0a, 0xea, 0x00, 0x00, // LD A,$0A; LD ($0000),A (enable RAM)
+        0x3e, 0x00, 0xea, 0x00, 0x04, // LD A,$00; LD ($0400),A (bank 0 at $A000)
+        0x3e, 0x6d, 0xea, 0x00, 0xa0, // LD A,$6D; LD ($A000),A
+        0x76, // HALT
+    ];
+    let mbc6_rom = gb_cart_custom(&mbc6_prog, 0x20, 0x01, 0x03);
+    let mut mbc6 = boot_synth_session(
+        Board::Ntsc3Chip213,
+        SgbModel::Sgb1,
+        &snes_prog,
+        mbc6_rom.clone(),
+    );
+    for _ in 0..4 {
+        let (outcome, _, _) = step_field(&mut mbc6, ExecutionPhase::Retained);
+        assert_eq!(outcome, RunOutcome::FrameDone);
+    }
+    let mbc6_write = mbc6.take_sgb_save_write().expect("confirmed MBC6 write");
+    assert_ne!(
+        mbc6_write.bytes().len(),
+        mbc6.system().snes_sgb_cart_ram().unwrap().len()
+    );
+    let decoded = decode_mbc6_save(mbc6_write.bytes()).expect("valid MBC6 durable container");
+    assert_eq!(decoded.sram[0], 0x6d);
+    assert!(mbc6.acknowledge_sgb_save(mbc6_write.id(), WriteAck::Complete));
+    let mut mbc6_reloaded =
+        boot_synth_session(Board::Ntsc3Chip213, SgbModel::Sgb1, &snes_prog, mbc6_rom);
+    mbc6_reloaded
+        .import_sgb_save(mbc6_write.bytes(), None)
+        .expect("reload MBC6 durable container");
+    assert_eq!(mbc6_reloaded.system().snes_sgb_cart_ram().unwrap()[0], 0x6d);
 }

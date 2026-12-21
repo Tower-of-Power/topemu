@@ -610,8 +610,8 @@ use top_state::{MachineIdentity, MemBlock, MemId, Pod, StateError, Stateful, Syn
 use top_time::{DomainId, GbTimebase, Time};
 
 use super::{
-    BootError, BootRom, BootSource, CART_RAM_ID, Gb, GbCart, GbOutput, GbParameters,
-    GbPowerOnError, GbProfile, GbScalars, Machine, TABLE,
+    BootError, BootRom, BootSource, CART_RAM_ID, CartError, DurableImport, Gb, GbCart, GbOutput,
+    GbParameters, GbPowerOnError, GbProfile, GbScalars, Machine, TABLE,
 };
 use crate::{Execution, Play, System};
 
@@ -1236,6 +1236,47 @@ impl SgbCoreDevice {
     #[must_use]
     pub fn oam(&self) -> &[u8] {
         self.gb.oam.bytes()
+    }
+
+    /// Child Game Boy cartridge interface for durable save codecs.
+    #[must_use]
+    pub const fn cart(&self) -> &GbCart {
+        &self.gb.cart
+    }
+
+    /// Seed mapper-specific durable cartridge storage at the initial cold cut.
+    ///
+    /// # Errors
+    /// Rejects non-initial cuts, running devices, or malformed durable payloads.
+    pub fn import_durable(
+        &mut self,
+        bytes: &[u8],
+        host_epoch: Option<u64>,
+    ) -> Result<DurableImport, CartError> {
+        if self.gb_at != 0 || self.master_at != 0 || self.running {
+            return Err(CartError::InvalidImportCut);
+        }
+        self.gb.cart.import_durable(bytes, host_epoch)
+    }
+
+    /// Advance the child cartridge RTC by a normalized offline delta at the initial cold cut.
+    ///
+    /// # Errors
+    /// Rejects non-initial cuts, running devices, or cartridges without an RTC.
+    pub fn advance_rtc_offline(&mut self, elapsed_seconds: u64) -> Result<(), CartError> {
+        if self.gb_at != 0 || self.master_at != 0 || self.running {
+            return Err(CartError::InvalidRtcCut);
+        }
+        if !self.gb.cart.config().mapper.has_rtc_clock() {
+            return Err(CartError::NoRtc);
+        }
+        self.gb.cart.advance_rtc_offline(elapsed_seconds);
+        Ok(())
+    }
+
+    /// Forward confirmation from the durable save writer for the exact snapshot generation.
+    pub fn confirm_saved(&mut self, generation: u64) -> bool {
+        self.gb.cart.confirm_saved(generation)
     }
 
     /// Optional child Game Boy cartridge RAM bytes (durable or volatile).

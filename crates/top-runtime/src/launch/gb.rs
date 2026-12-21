@@ -581,15 +581,40 @@ impl std::error::Error for SgbFirmwareResolutionError {}
 /// # Errors
 /// Returns [`SgbFirmwareResolutionError`] naming every missing or invalid
 /// component.
-#[allow(clippy::result_large_err)] // Cold firmware-resolution error path.
+#[expect(
+    clippy::result_large_err,
+    reason = "Cold firmware-resolution error path."
+)]
 pub fn resolve_sgb_firmware(
     model: SgbModel,
     explicit_program: Option<&Path>,
     explicit_gb_boot: Option<&Path>,
     folder: &Path,
 ) -> Result<ResolvedSgbFirmware, SgbFirmwareResolutionError> {
-    let scanned = top_content::firmware::Folder::scan(folder).unwrap_or_default();
-    let program = firmware_snes::resolve_sgb_program_bios(model, &scanned, explicit_program);
+    let (scanned, scan_err) = if folder.as_os_str().is_empty() {
+        (top_content::firmware::Folder::default(), None)
+    } else {
+        match top_content::firmware::Folder::scan(folder) {
+            Ok(found) => (found, None),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                (top_content::firmware::Folder::default(), None)
+            }
+            Err(error) => (
+                top_content::firmware::Folder::default(),
+                Some(error.to_string()),
+            ),
+        }
+    };
+    let program = if explicit_program.is_none()
+        && let Some(message) = scan_err
+    {
+        Err(firmware_snes::SgbProgramBiosError::Unreadable {
+            path: folder.to_path_buf(),
+            message,
+        })
+    } else {
+        firmware_snes::resolve_sgb_program_bios(model, &scanned, explicit_program)
+    };
     let profile = match model {
         SgbModel::Sgb1 => GbProfile::Sgb,
         SgbModel::Sgb2 => GbProfile::Sgb2,
@@ -1184,7 +1209,7 @@ impl GbDesktop {
     }
 }
 
-fn now_unix_seconds() -> Option<u64> {
+pub(crate) fn now_unix_seconds() -> Option<u64> {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .ok()
