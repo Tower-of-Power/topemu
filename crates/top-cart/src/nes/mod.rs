@@ -1107,3 +1107,4 @@ pub mod save;
 pub mod tier2;
 pub mod vrc24;
 pub mod vrc6;
+pub mod vrc7;

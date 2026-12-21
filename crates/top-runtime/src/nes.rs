@@ -368,6 +368,7 @@ pub const fn mapper_label(mapper: u16, submapper: u8) -> &'static str {
         (69, _) => "Sunsoft FME-7",
         (71, 1) => "BF9097",
         (71, _) => "BF9093",
+        (85, _) => "Konami VRC7",
         (206, _) => "DxROM",
         _ => "NES Board",
     }

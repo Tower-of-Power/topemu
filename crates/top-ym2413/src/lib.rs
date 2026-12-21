@@ -1370,11 +1370,13 @@
 mod bus;
 mod envelope;
 mod rom;
+mod vrc7;
 
 use bus::Bus;
 use envelope::Envelope;
-use rom::{EXPONENT, INSTRUMENTS, LOG_SINE};
+use rom::{EXPONENT, INSTRUMENTS, LOG_SINE, VRC7_INSTRUMENTS};
 use top_state::pod_struct;
+pub use vrc7::Vrc7Opll;
 
 /// Number of operator steps in a native YM2413 sample.
 pub const STEPS: u8 = 18;
@@ -1804,14 +1806,20 @@ impl Ym2413 {
 
     /// Advance one operator step and return the pin pair latched at entry.
     pub fn clock(&mut self) -> [i16; 2] {
+        self.clock_core::<false>()
+    }
+
+    pub(crate) fn clock_core<const VRC7: bool>(&mut self) -> [i16; 2] {
         let pins = self.pins;
         let step = self.step;
         let next = (step + 1) % STEPS;
         let mode = self.bus.mode_write();
-        self.rhythm.age(
-            mode.filter(|&(addr, _)| addr == 14).map(|(_, value)| value),
-            step,
-        );
+        let rhythm_write = if VRC7 {
+            Some(0x20)
+        } else {
+            mode.filter(|&(addr, _)| addr == 14).map(|(_, value)| value)
+        };
+        self.rhythm.age(rhythm_write, step);
         if let Some((addr, value)) = mode {
             match addr {
                 0..=7 => self.user_patch[usize::from(addr)] = value,
@@ -1823,7 +1831,21 @@ impl Ym2413 {
         let previous = (step + STEPS - 1) % STEPS;
         let linear_slot = (step + STEPS - 2) % STEPS;
         let driver_slot = (step + STEPS - 3) % STEPS;
-        self.pins = self.rhythm.pins(driver_slot, self.drive);
+        self.pins = if VRC7 {
+            let melody = carrier(driver_slot) && driver_slot < 12;
+            let mo = if melody {
+                if self.drive >= 0 {
+                    self.drive + 1
+                } else {
+                    self.drive
+                }
+            } else {
+                0
+            };
+            [mo, 0]
+        } else {
+            self.rhythm.pins(driver_slot, self.drive)
+        };
         let linear_carrier =
             carrier(linear_slot) || (self.rhythm.newest() && matches!(linear_slot, 13 | 14));
         self.linear = self.exponent.linear(linear_carrier);
@@ -1878,27 +1900,32 @@ impl Ym2413 {
             self.test,
             self.bus.byte,
         );
-        self.capture(step, next);
-        self.commit(step);
+        self.capture::<VRC7>(step, next);
+        self.commit::<VRC7>(step);
         self.bus.finish_step();
         self.step = next;
         pins
     }
 
-    fn capture(&mut self, step: u8, next: u8) {
+    fn capture<const VRC7: bool>(&mut self, step: u8, next: u8) {
         const DRUM_KEYS: [u8; 6] = [16, 1, 4, 16, 8, 2];
+        let rom = if VRC7 {
+            &VRC7_INSTRUMENTS
+        } else {
+            &INSTRUMENTS
+        };
         let ch = self.channels[CHANNEL[usize::from(next)]];
         let record = usize::from(self.rhythm.record);
         let instrument = usize::from(ch.instrument_volume >> 4);
         let (bytes, drum_key) = if record < 6 {
             (
-                INSTRUMENTS[15 + record % 3],
+                rom[15 + record % 3],
                 self.rhythm.mode & DRUM_KEYS[record] != 0,
             )
         } else if instrument == 0 {
             (self.user_patch, false)
         } else {
-            (INSTRUMENTS[instrument - 1], false)
+            (rom[instrument - 1], false)
         };
         let voice = if carrier(next) {
             Voice::Carrier
@@ -1917,16 +1944,60 @@ impl Ym2413 {
         );
     }
 
-    fn commit(&mut self, step: u8) {
+    fn commit<const VRC7: bool>(&mut self, step: u8) {
         if let Some((group, value)) = self.bus.channel_write(step) {
-            let ch = &mut self.channels[usize::from(step % 9)];
-            match group {
-                1 => ch.low = value,
-                2 => ch.control = value & 63,
-                3 => ch.instrument_volume = value,
-                _ => (),
+            let channel = usize::from(step % 9);
+            if !VRC7 || channel < 6 {
+                let ch = &mut self.channels[channel];
+                match group {
+                    1 => ch.low = value,
+                    2 => ch.control = value & 63,
+                    3 => ch.instrument_volume = value,
+                    _ => (),
+                }
             }
         }
+    }
+
+    pub(crate) fn cold_vrc7() -> Self {
+        let mut chip = Self::default();
+        chip.rhythm.mode = 0x20;
+        chip.rhythm.delay = 0x80;
+        chip
+    }
+
+    pub(crate) fn apply_vrc7_sound_reset(&mut self) {
+        let step = self.step;
+        let vib_sample = self.lfo.sample;
+        let vib_pos = self.lfo.vibrato;
+        let noise = self.lfo.noise;
+        let rhythm_delay = 0x80 | (self.rhythm.delay & 0x40);
+        let rhythm_record = self.rhythm.record;
+        *self = Self::cold_vrc7();
+        self.step = step;
+        self.lfo.sample = vib_sample;
+        self.lfo.vibrato = vib_pos;
+        self.lfo.noise = noise;
+        self.rhythm.delay = rhythm_delay;
+        self.rhythm.record = rhythm_record;
+    }
+
+    pub(crate) fn clear_vrc7_tremolo(&mut self) {
+        self.lfo.am_word = 0;
+        self.lfo.am_down = false;
+        self.lfo.am_carry = 0;
+        self.lfo.am_step = false;
+        self.lfo.am_level = 0;
+    }
+
+    pub(crate) fn valid_vrc7(&self) -> bool {
+        self.valid()
+            && self.rhythm.mode == 0x20
+            && self.rhythm.newest()
+            && self.pins[1] == 0
+            && self.channels[6..]
+                .iter()
+                .all(|ch| *ch == Channel::default())
     }
 
     /// Check bounds before installing a decoded image.

@@ -38,7 +38,8 @@
 //!    `crates/top-cart/src/nes/mmc24.rs:317-321`,
 //!    `crates/top-cart/src/nes/vrc24.rs:313-325,379-384`,
 //!    `crates/top-cart/src/nes/n163.rs:747-766`,
-//!    `crates/top-cart/src/nes/vrc6.rs:637-659`.
+//!    `crates/top-cart/src/nes/vrc6.rs:637-659`,
+//!    `crates/top-cart/src/nes/vrc7.rs:344-349`.
 
 use alloc::{boxed::Box, vec, vec::Vec};
 use top_ppu::{
@@ -331,6 +332,7 @@ pub(super) fn chr_bank_map(machine: &NesMachine) -> NesChrBankMap {
         NesBoard::Vrc24(board) => (CHR_1K, vrc24_chr_map(board, total_1k)),
         NesBoard::N163(board) => (CHR_1K, n163_chr_map(board, total_1k)),
         NesBoard::Vrc6(board) => (CHR_1K, vrc6_chr_map(board, total_1k)),
+        NesBoard::Vrc7(board) => (CHR_1K, vrc7_chr_map(board, total_1k)),
         #[cfg(test)]
         NesBoard::StandInMmc3(_) | NesBoard::StandInMmc5(_) | NesBoard::StandInFds(_) => {
             return NesChrBankMap::STAND_IN;
@@ -453,6 +455,11 @@ fn vrc6_chr_map(board: &super::Vrc6Board, total_1k: usize) -> [u16; 8] {
     })
 }
 
+fn vrc7_chr_map(board: &super::Vrc7Board, total_1k: usize) -> [u16; 8] {
+    let state = board.save_state();
+    core::array::from_fn(|slot| wrap_1k_bank(usize::from(state.chr_banks[slot]), total_1k))
+}
+
 /// Peek raw CHR pattern bytes (`4096` for 4 KiB selections, `1024` for 1 KiB
 /// selections) without touching any mapper latches or filters.
 #[must_use]
@@ -551,7 +558,7 @@ mod tests {
     use super::super::{
         Mmc3Board, Mmc3Config, Mmc3Revision, Mmc24Board, Mmc24Config, Mmc24Variant, N163AudioLevel,
         N163Board, N163Config, Nes, NesBootMedia, NesConfig, Vrc6Board, Vrc6Config, Vrc6Variant,
-        Vrc24Board, Vrc24Config, Vrc24Variant,
+        Vrc7Board, Vrc7Config, Vrc7Variant, Vrc24Board, Vrc24Config, Vrc24Variant,
     };
     use super::*;
     use crate::System;
@@ -1093,5 +1100,82 @@ mod tests {
                 before_hash
             );
         }
+    }
+
+    fn vrc7_test_system(variant: Vrc7Variant) -> System<Nes> {
+        let mut prg = vec![0xeau8; 0x8000];
+        prg[..3].copy_from_slice(&[0x4c, 0x00, 0x80]);
+        prg[0x7ffc..0x7ffe].copy_from_slice(&[0x00, 0x80]);
+        let mut chr = vec![0u8; 16 * CHR_1K];
+        for bank in 0..16usize {
+            chr[bank * CHR_1K] = u8::try_from(0x60 + bank).unwrap_or(0);
+        }
+        let board = Vrc7Board::new(
+            prg.into_boxed_slice(),
+            chr.into_boxed_slice(),
+            Vrc7Config {
+                variant,
+                mirroring: Mirroring::Vertical,
+                prg_ram_len: 0,
+                chr_ram_len: 0,
+                battery: false,
+                expansion_audio: matches!(variant, Vrc7Variant::Vrc7a),
+                payload_sha256: [0x55; 32],
+            },
+            None,
+        )
+        .unwrap();
+        System::<Nes>::nes_power_on_board_media(
+            NesConfig::ntsc(),
+            NesBoard::Vrc7(board),
+            NesBootMedia {
+                patch_digests: &[],
+                battery_ram: None,
+            },
+            NonZeroU64::MIN,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn vrc7_chr_bank_map_tracks_banks_and_preserves_state_hash() {
+        let mut system = vrc7_test_system(Vrc7Variant::Vrc7a);
+        {
+            let cart = &mut system.machine.sys.cart;
+            cart.write_cpu(0xa000, 0x03, 0); // slot 0 -> bank 3
+            cart.write_cpu(0xa010, 0x07, 1); // slot 1 -> bank 7
+            cart.write_cpu(0xb000, 0x12, 2); // slot 2 -> bank 18 % 16 = 2
+            cart.write_cpu(0xd010, 0x0f, 3); // slot 7 -> bank 15
+            cart.write_cpu(0xe000, 0x01, 4); // Horizontal mirroring
+        }
+        let (mut scratch, mut cache) = system.hash_tools();
+        let before_hash = system.state_hash(&mut scratch, &mut cache).unwrap();
+        let before_vrc7 = system.machine.sys.cart.save_state().vrc7;
+
+        let view = system.nes_debug_view();
+        let snap = view.ppu_snapshot();
+        assert_eq!(snap.mirroring, Mirroring::Horizontal);
+        assert_eq!(snap.physical_nametable_pages(), [0, 0, 1, 1]);
+        assert_eq!(snap.chr_map.bank_size_bytes, CHR_1K);
+        assert_eq!(snap.chr_map.total_1k_banks, 16);
+        assert_eq!(snap.chr_map.mapped_1k_banks, [3, 7, 2, 0, 0, 0, 0, 15]);
+        assert_eq!(snap.pattern_tables[0], 0x63);
+        assert_eq!(snap.pattern_tables[CHR_1K], 0x67);
+        assert_eq!(snap.pattern_tables[2 * CHR_1K], 0x62);
+        assert_eq!(snap.pattern_tables[7 * CHR_1K], 0x6f);
+        assert_eq!(
+            view.peek_chr_bank(NesChrBankSelect::PhysicalBank1k(7))
+                .unwrap()[0],
+            0x67
+        );
+        assert!(
+            view.peek_chr_bank(NesChrBankSelect::PhysicalBank1k(14))
+                .is_none()
+        );
+        assert_eq!(system.machine.sys.cart.save_state().vrc7, before_vrc7);
+        assert_eq!(
+            system.state_hash(&mut scratch, &mut cache).unwrap(),
+            before_hash
+        );
     }
 }

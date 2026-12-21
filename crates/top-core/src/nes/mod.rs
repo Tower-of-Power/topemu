@@ -535,6 +535,7 @@ mod profile;
 mod scheduler;
 mod state;
 mod sunsoft5b;
+mod vrc7_audio;
 
 #[cfg(test)]
 mod apu_tests;
@@ -568,6 +569,8 @@ mod tests;
 mod vrc24_tests;
 #[cfg(test)]
 mod vrc6_tests;
+#[cfg(test)]
+mod vrc7_tests;
 
 pub use top_apu::{ExpansionAudioRouting, NES_APU_SOURCE, NesMixerRevision};
 pub use top_cart::nes::{
@@ -585,6 +588,7 @@ pub use top_cart::nes::{
         VRC6_STEP_Q15, Vrc6Board, Vrc6Config, Vrc6LoadError, Vrc6PulseState, Vrc6SawState,
         Vrc6State, Vrc6Variant,
     },
+    vrc7::{Vrc7Board, Vrc7Config, Vrc7LoadError, Vrc7State, Vrc7Variant},
     vrc24::{Vrc24Board, Vrc24Config, Vrc24State, Vrc24Variant},
 };
 pub use top_ppu::{
@@ -617,6 +621,7 @@ pub use state::{
 };
 pub use sunsoft5b::{Sunsoft5bAudio, scale_sunsoft5b};
 pub use top_6502::{AccessKind as NesCpuAccess, Registers as NesCpuRegisters};
+pub use vrc7_audio::{NVRC_CHUNK, NVRC_VERSION, Vrc7AudioState};
 
 /// Native NES / Famicom / Dendy family marker for [`crate::System`].
 pub struct Nes;
