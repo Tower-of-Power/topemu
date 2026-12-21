@@ -140,12 +140,13 @@
 //!
 //! 10. `JINTCTRL` is split: a write sets the six enables from bits 5:0 and
 //!     clears pending latches where bits 13:8 are 1; a read returns the
-//!     pending latches (official \[1] pp.86-87; consensus). Timer, DSP and
-//!     UART events latch only while their enable is set; the external
-//!     source latches regardless (single-source (Virtual Jaguar)
-//!     \[5] `jerry.c:275`, `src/cd/cdrom.c:1098`; MAME latches every source
-//!     regardless \[6] `jaguar_a.cpp:293`; U-2850). A byte write to
-//!     `$F10020` clears latches, to `$F10021` sets the enables.
+//!     pending latches (official \[1] pp.86-87; consensus). Timer, DSP,
+//!     UART and serial (source 5) events latch only while their enable is
+//!     set; the external source latches regardless (single-source (Virtual
+//!     Jaguar) \[5] `jerry.c:275`, `src/cd/cdrom.c:1098`; the reference
+//!     never raises source 5, so its gating follows the others; MAME latches
+//!     every source regardless \[6] `jaguar_a.cpp:293`; U-2850). A byte
+//!     write to `$F10020` clears latches, to `$F10021` sets the enables.
 //! 11. `DINT` is asserted while any latched source is enabled. It reaches
 //!     two places: Tom's interrupt 4 (`JERRY`) towards the 68000 IPL 2, and
 //!     GPU interrupt 1 (official \[1]; Tom's side is #537 and #545). Each has
@@ -284,9 +285,10 @@
 //!     selection, button bits and devices: #571.
 //! 31. A general-purpose decode asserts for reads and writes of its range;
 //!     Jerry provides no data for it (official \[1] p.96).
-//! 32. Cartridge EEPROM pins: data out is bit 0 of a `$F14000` read; any
-//!     access to GPIO0 clocks the part, and a write also drives data in from
-//!     bit 0; any access to GPIO1 cycles chip select (consensus
+//! 32. Cartridge EEPROM pins: data out is bit 0 of a `$F14000` read; each
+//!     access to GPIO0, read or write, is one serial clock, and a write also
+//!     drives data in from bit 0 for that clock (one write sends one bit; no
+//!     extra read follows); any access to GPIO1 cycles chip select (consensus
 //!     \[5] `src/jerry/eeprom.c:99-160`, \[6] `jaguar.cpp:1087-1120`). The
 //!     93Cxx protocol is #571.
 //! 33. `LP0`/`LP1` share button inputs and latch Tom's light-pen counters
