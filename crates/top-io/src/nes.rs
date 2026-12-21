@@ -475,3 +475,622 @@
 //! Vaus, Power Pad and Family Trainer, the RF Famicom mic and the
 //! SNES Mouse adapter. Zero vendor-source exposure. Hand off this
 //! specification and its unknowns to an independent Stage 2 implementer.
+
+use top_bus::av::PixelCode;
+use top_state::{StateError, pod_enum, pod_struct};
+use top_time::{NesTimebase, NesTimingProfile};
+
+use crate::NEVER;
+
+/// Active horizontal aperture of the NES / Famicom PPU in pixels (`S-NES-IO` note 3).
+pub const ZAPPER_APERTURE_WIDTH: u16 = 256;
+/// Active vertical aperture of the NES / Famicom PPU in scanlines (`S-NES-IO` note 3).
+pub const ZAPPER_APERTURE_HEIGHT: u16 = 240;
+/// Nominal PPU dots per scanline used for persistence anchor scaling (`S-NES-IO` note 3).
+pub const ZAPPER_DOTS_PER_LINE: u32 = 341;
+/// Luminance threshold in whole mV above black at or below which a dot is dark (`S-NES-IO` note 3).
+pub const ZAPPER_DARK_THRESHOLD_MV: u32 = 128;
+
+/// Physical device attached to a 7-pin NES / Famicom controller jack (`S-NES-IO` note 10).
+///
+/// Deliberately does NOT implement `Default` (ADR-0007 C6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum NesPortDevice {
+    /// No controller connected; buffered data lines read zero.
+    Unplugged = 0,
+    /// Standard 8-button NES / Famicom serial gamepad on `D0`.
+    StandardPad = 1,
+    /// NES Zapper optical light gun on `D3` (light, active-low) and `D4` (trigger, active-high).
+    Zapper = 2,
+}
+
+pod_enum!(NesPortDevice: u8 { Unplugged = 0, StandardPad = 1, Zapper = 2 });
+
+impl NesPortDevice {
+    /// Decode a wire discriminant into a port device.
+    #[must_use]
+    pub const fn from_u8(raw: u8) -> Option<Self> {
+        match raw {
+            0 => Some(Self::Unplugged),
+            1 => Some(Self::StandardPad),
+            2 => Some(Self::Zapper),
+            _ => None,
+        }
+    }
+}
+
+/// Physical peripheral attached to the Famicom DA-15 expansion connector (`S-NES-IO` note 10).
+///
+/// Deliberately does NOT implement `Default` (ADR-0007 C6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum NesExpansionDevice {
+    /// No expansion peripheral connected.
+    Unplugged = 0,
+    /// Famicom light gun wired to DA-15 pins 5 (`$4017` D3) and 4 (`$4017` D4).
+    Zapper = 1,
+}
+
+pod_enum!(NesExpansionDevice: u8 { Unplugged = 0, Zapper = 1 });
+
+impl NesExpansionDevice {
+    /// Decode a wire discriminant into an expansion device.
+    #[must_use]
+    pub const fn from_u8(raw: u8) -> Option<Self> {
+        match raw {
+            0 => Some(Self::Unplugged),
+            1 => Some(Self::Zapper),
+            _ => None,
+        }
+    }
+}
+
+/// Physical Zapper trigger switch position (`S-NES-IO` note 2).
+///
+/// Deliberately does NOT implement `Default` (ADR-0007 C6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum ZapperTrigger {
+    /// Trigger at rest (arms the next half pull).
+    Released = 0,
+    /// Switch closed at the half-pull point (asserts `D4` when armed).
+    Half = 1,
+    /// Trigger pulled past the switch to full travel (starts 100 ms RC release tail and disarms until release).
+    Full = 2,
+}
+
+pod_enum!(ZapperTrigger: u8 { Released = 0, Half = 1, Full = 2 });
+
+impl ZapperTrigger {
+    /// Decode a wire discriminant into a trigger switch position.
+    #[must_use]
+    pub const fn from_u8(raw: u8) -> Option<Self> {
+        match raw {
+            0 => Some(Self::Released),
+            1 => Some(Self::Half),
+            2 => Some(Self::Full),
+            _ => None,
+        }
+    }
+}
+
+/// Mean luminance above black (in whole mV, rounded down and clipped at 0)
+/// over one 12-phase carrier period for a resolved 6-bit post-grayscale NES
+/// colour code and 3-bit logical `(R, G, B)` emphasis mask (`S-NES-IO` note 3).
+///
+/// `emphasis_rgb` encodes logical Red in bit 0, Green in bit 1, and Blue in bit 2.
+#[must_use]
+pub const fn zapper_luminance_mv(color6: u8, emphasis_rgb: u8) -> u32 {
+    let hue = color6 & 0x0f;
+    if hue >= 0x0e {
+        // Hues E and F hold 312 mV without attenuation -> 0 mV above black.
+        return 0;
+    }
+    let (normal, attenuated_pair) = match (color6 >> 4) & 0x03 {
+        0 => ((228u32, 616u32), (192u32, 500u32)),
+        1 => ((312, 840), (256, 676)),
+        2 => ((552, 1100), (448, 896)),
+        _ => ((880, 1100), (712, 896)),
+    };
+    let emph_r = (emphasis_rgb & 0x01) != 0;
+    let emph_g = (emphasis_rgb & 0x02) != 0;
+    let emph_b = (emphasis_rgb & 0x04) != 0;
+
+    let mut sum = 0u32;
+    let mut phase = 0u8;
+    while phase < 12 {
+        let high = match hue {
+            0x00 => true,
+            0x0d => false,
+            _ => (phase + hue) % 12 < 6,
+        };
+        let attenuated = (emph_r && (phase + 12) % 12 < 6)
+            || (emph_g && (phase + 4) % 12 < 6)
+            || (emph_b && (phase + 8) % 12 < 6);
+        let pair = if attenuated { attenuated_pair } else { normal };
+        sum += if high { pair.1 } else { pair.0 };
+        phase += 1;
+    }
+    let mean_mv = sum / 12;
+    mean_mv.saturating_sub(312)
+}
+
+/// Optical persistence duration in PPU dots for a pixel luminance above black
+/// in whole mV (`S-NES-IO` note 3).
+///
+/// Linearly interpolates the nominal 341-dot scanline anchors
+/// `(128 mV -> 0, 304 mV -> 19, 528 mV -> 24, 788 mV -> 26)`, rounding down
+/// to an integer dot count, treating `<= 128 mV` as dark and saturating past
+/// `788 mV`.
+#[must_use]
+pub const fn zapper_persistence_dots(luma_mv: u32) -> u32 {
+    const L0: u32 = ZAPPER_DARK_THRESHOLD_MV;
+    const L1: u32 = 304;
+    const L2: u32 = 528;
+    const L3: u32 = 788;
+    const D1: u32 = 19 * ZAPPER_DOTS_PER_LINE;
+    const D2: u32 = 24 * ZAPPER_DOTS_PER_LINE;
+    const D3: u32 = 26 * ZAPPER_DOTS_PER_LINE;
+
+    if luma_mv <= L0 {
+        0
+    } else if luma_mv <= L1 {
+        (luma_mv - L0) * D1 / (L1 - L0)
+    } else if luma_mv <= L2 {
+        D1 + (luma_mv - L1) * (D2 - D1) / (L2 - L1)
+    } else if luma_mv < L3 {
+        D2 + (luma_mv - L2) * (D3 - D2) / (L3 - L2)
+    } else {
+        D3
+    }
+}
+
+/// Optical persistence duration in `DomainId::Nes` half-master ticks for a
+/// canonical `SourceId::NesPpu` dot sample (`S-NES-IO` note 3).
+///
+/// Timed blanking (`PixelCode::SOURCE_BLANK`) always contributes zero light.
+#[must_use]
+#[allow(
+    clippy::cast_lossless,
+    clippy::cast_possible_truncation,
+    reason = "const fn masks to 6-bit colour and 3-bit emphasis and widens u32 to u64"
+)]
+pub const fn zapper_pixel_persistence_ticks(code: PixelCode, timing: NesTimingProfile) -> u64 {
+    let raw = code.0;
+    if (raw & PixelCode::SOURCE_BLANK) != 0 {
+        return 0;
+    }
+    let color6 = (raw & 0x3f) as u8;
+    let emphasis_rgb = ((raw >> 6) & 0x07) as u8;
+    let luma = zapper_luminance_mv(color6, emphasis_rgb);
+    let dots = zapper_persistence_dots(luma);
+    if dots == 0 {
+        return 0;
+    }
+    (dots as u64) * NesTimebase::new(timing).ppu_dot_ticks()
+}
+
+/// Nominal 100 emulated ms Zapper trigger RC release tail rounded up to a
+/// whole `DomainId::Nes` half-master tick (`S-NES-IO` note 2).
+#[must_use]
+#[allow(
+    clippy::cast_lossless,
+    clippy::cast_possible_truncation,
+    reason = "100 ms in NES half-master ticks is ~4.3M–5.3M, well below u64::MAX"
+)]
+pub const fn zapper_trigger_release_ticks(timing: NesTimingProfile) -> u64 {
+    let (num, den) = NesTimebase::new(timing).ticks_per_second_ratio();
+    let denom = (den as u128) * 10;
+    (((num as u128) + denom - 1) / denom) as u64
+}
+
+const fn zapper_deadline(at: u64, delta: u64) -> u64 {
+    let end = at.saturating_add(delta);
+    if end >= NEVER { NEVER - 1 } else { end }
+}
+
+/// Serializable deterministic state of one NES / Famicom Zapper (`S-NES-IO` notes 2–3).
+///
+/// Deliberately does NOT implement `Default` (ADR-0007 C6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ZapperState {
+    /// Aimed X pixel in the `256×240` PPU aperture (`0..=255`; `0` when off-screen).
+    pub aim_x: u8,
+    /// Aimed Y scanline in the `256×240` PPU aperture (`0..=239`; `0` when off-screen).
+    pub aim_y: u8,
+    /// Whether the Zapper is aimed off-screen (always dark; clears optical pulse).
+    pub offscreen: bool,
+    /// Exclusive `DomainId::Nes` tick at which the active optical pulse expires (`0` when dark).
+    pub light_until: u64,
+    /// Most recent physical trigger switch position.
+    pub trigger_pos: ZapperTrigger,
+    /// Whether the trigger mechanism is armed (re-armed upon returning to `Released`).
+    pub trigger_armed: bool,
+    /// Whether `D4` (trigger) is currently asserted.
+    pub trigger_asserted: bool,
+    /// Exclusive `DomainId::Nes` tick at which the RC release tail clears `D4`
+    /// (`u64::MAX` when no release deadline is pending).
+    pub trigger_clear_at: u64,
+}
+
+pod_struct!(ZapperState {
+    1 => aim_x: u8,
+    2 => aim_y: u8,
+    3 => offscreen: bool,
+    4 => light_until: u64,
+    5 => trigger_pos: ZapperTrigger,
+    6 => trigger_armed: bool,
+    7 => trigger_asserted: bool,
+    8 => trigger_clear_at: u64,
+});
+
+impl ZapperState {
+    /// Deterministic cold-attached Zapper state: off-screen, dark, trigger released and armed.
+    #[must_use]
+    pub const fn cold() -> Self {
+        Self {
+            aim_x: 0,
+            aim_y: 0,
+            offscreen: true,
+            light_until: 0,
+            trigger_pos: ZapperTrigger::Released,
+            trigger_armed: true,
+            trigger_asserted: false,
+            trigger_clear_at: NEVER,
+        }
+    }
+
+    /// Validate structural Zapper invariants.
+    ///
+    /// # Errors
+    /// Returns [`StateError::InvalidScalar`] on out-of-range coordinates or inconsistent latches.
+    pub fn validate(&self) -> Result<(), StateError> {
+        if u16::from(self.aim_y) >= ZAPPER_APERTURE_HEIGHT || self.light_until == NEVER {
+            return Err(StateError::InvalidScalar);
+        }
+        if self.offscreen && (self.light_until != 0 || self.aim_x != 0 || self.aim_y != 0) {
+            return Err(StateError::InvalidScalar);
+        }
+        if !self.trigger_asserted && self.trigger_clear_at != NEVER {
+            return Err(StateError::InvalidScalar);
+        }
+        if self.trigger_pos == ZapperTrigger::Half
+            && self.trigger_armed
+            && (!self.trigger_asserted || self.trigger_clear_at != NEVER)
+        {
+            return Err(StateError::InvalidScalar);
+        }
+        if self.trigger_pos == ZapperTrigger::Full && self.trigger_armed {
+            return Err(StateError::InvalidScalar);
+        }
+        Ok(())
+    }
+
+    /// Validate Zapper invariants and pending deadlines against an exclusive cut tick.
+    ///
+    /// # Errors
+    /// Returns [`StateError::InvalidScalar`] on invalid scalars or un-expired past deadlines.
+    pub fn validate_cut(&self, cut: u64) -> Result<(), StateError> {
+        self.validate()?;
+        if self.light_until != 0 && self.light_until <= cut {
+            return Err(StateError::InvalidScalar);
+        }
+        if self.trigger_clear_at != NEVER && self.trigger_clear_at <= cut {
+            return Err(StateError::InvalidScalar);
+        }
+        Ok(())
+    }
+
+    /// Expire any optical or trigger RC deadlines whose exclusive tick has been reached.
+    pub fn expire(&mut self, at: u64) {
+        if self.light_until != 0 && self.light_until <= at {
+            self.light_until = 0;
+        }
+        if self.trigger_clear_at <= at {
+            self.trigger_asserted = false;
+            self.trigger_clear_at = NEVER;
+        }
+    }
+
+    /// Update the Zapper aim coordinate inside the `256×240` PPU aperture (`S-NES-IO` note 3).
+    ///
+    /// Aiming off-screen (or outside `0..240` vertically) immediately clears any active
+    /// optical pulse. On-screen aim changes leave an existing pulse intact and affect
+    /// subsequent beam acquisition.
+    pub fn set_aim(&mut self, x: u8, y: u8, offscreen: bool) {
+        if offscreen || u16::from(y) >= ZAPPER_APERTURE_HEIGHT {
+            self.aim_x = 0;
+            self.aim_y = 0;
+            self.offscreen = true;
+            self.light_until = 0;
+        } else {
+            self.aim_x = x;
+            self.aim_y = y;
+            self.offscreen = false;
+        }
+    }
+
+    /// Apply a timestamped trigger switch position (`S-NES-IO` note 2).
+    pub fn set_trigger(&mut self, pos: ZapperTrigger, at: u64, timing: NesTimingProfile) {
+        self.expire(at);
+        if pos == self.trigger_pos {
+            return;
+        }
+        let prev = self.trigger_pos;
+        let release_ticks = zapper_trigger_release_ticks(timing);
+        match pos {
+            ZapperTrigger::Released => {
+                if prev == ZapperTrigger::Half && self.trigger_armed {
+                    self.trigger_clear_at = zapper_deadline(at, release_ticks);
+                }
+                self.trigger_armed = true;
+            }
+            ZapperTrigger::Half => {
+                if self.trigger_armed {
+                    self.trigger_asserted = true;
+                    self.trigger_clear_at = NEVER;
+                }
+            }
+            ZapperTrigger::Full => {
+                if prev == ZapperTrigger::Half && self.trigger_armed {
+                    self.trigger_clear_at = zapper_deadline(at, release_ticks);
+                } else if prev == ZapperTrigger::Released && self.trigger_armed {
+                    self.trigger_asserted = true;
+                    self.trigger_clear_at = zapper_deadline(at, release_ticks);
+                }
+                self.trigger_armed = false;
+            }
+        }
+        self.trigger_pos = pos;
+    }
+
+    /// Observe one canonical PPU dot emitted at aperture pixel `(x, y)` and tick `at`
+    /// (`S-NES-IO` note 3).
+    pub fn observe_pixel(
+        &mut self,
+        x: u8,
+        y: u8,
+        code: PixelCode,
+        at: u64,
+        timing: NesTimingProfile,
+    ) {
+        if self.offscreen || self.aim_x != x || self.aim_y != y {
+            return;
+        }
+        let duration = zapper_pixel_persistence_ticks(code, timing);
+        if duration == 0 {
+            return;
+        }
+        let end = zapper_deadline(at, duration);
+        if end > self.light_until {
+            self.light_until = end;
+        }
+    }
+
+    /// Whether optical light is currently detected (`D3 == 0`).
+    #[must_use]
+    pub const fn light_detected(&self) -> bool {
+        self.light_until != 0
+    }
+
+    /// Whether the trigger sensor output (`D4`) is currently asserted (`1`).
+    #[must_use]
+    pub const fn trigger_asserted(&self) -> bool {
+        self.trigger_asserted
+    }
+
+    /// CPU-visible `D3` (light, active-low) and `D4` (trigger, active-high) bits.
+    #[must_use]
+    pub const fn d3_d4_bits(&self) -> u8 {
+        let d3 = if self.light_until == 0 { 0x08 } else { 0x00 };
+        let d4 = if self.trigger_asserted { 0x10 } else { 0x00 };
+        d3 | d4
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use top_bus::av::SourceId;
+    use top_state::{Pod, Put};
+
+    fn nes_pixel(color6: u8, emphasis_rgb: u8, blank: bool) -> PixelCode {
+        let base = SourceId::NesPpu.pixel_tag();
+        if blank {
+            PixelCode(base | PixelCode::SOURCE_BLANK)
+        } else {
+            PixelCode(base | (u32::from(emphasis_rgb & 0x07) << 6) | u32::from(color6 & 0x3f))
+        }
+    }
+
+    #[test]
+    fn zapper_luminance_matches_terminated_ntsc_voltage_anchors() {
+        // Hue E/F and black ($0F, $1D, $0D) clip to 0 mV above black.
+        assert_eq!(zapper_luminance_mv(0x0f, 0), 0);
+        assert_eq!(zapper_luminance_mv(0x1f, 0b111), 0);
+        assert_eq!(zapper_luminance_mv(0x0e, 0b101), 0);
+        assert_eq!(zapper_luminance_mv(0x1d, 0), 0);
+        assert_eq!(zapper_luminance_mv(0x0d, 0), 0);
+
+        // Dark gray ($00), light gray ($10), and white ($20 / $30) hit exact anchors.
+        assert_eq!(zapper_luminance_mv(0x00, 0), 304);
+        assert_eq!(zapper_luminance_mv(0x10, 0), 528);
+        assert_eq!(zapper_luminance_mv(0x20, 0), 788);
+        assert_eq!(zapper_luminance_mv(0x30, 0), 788);
+
+        // Dark chromatic row ($01..=$0C) averages (228 + 616) / 2 = 422 -> 110 mV <= 128 mV (dark).
+        for hue in 0x01..=0x0c {
+            assert_eq!(zapper_luminance_mv(hue, 0), 110);
+            assert_eq!(zapper_persistence_dots(zapper_luminance_mv(hue, 0)), 0);
+        }
+
+        // Emphasis attenuates 6/12 phases for a single bit, 12/12 for all three bits.
+        assert_eq!(zapper_luminance_mv(0x00, 0b001), 246);
+        assert_eq!(zapper_luminance_mv(0x00, 0b010), 246);
+        assert_eq!(zapper_luminance_mv(0x00, 0b100), 246);
+        assert_eq!(zapper_luminance_mv(0x00, 0b111), 188);
+        // White ($30) with full emphasis: 896 - 312 = 584 mV (< 788 mV).
+        assert_eq!(zapper_luminance_mv(0x30, 0b111), 584);
+    }
+
+    #[test]
+    fn zapper_persistence_anchors_interpolation_and_profile_scaling() {
+        assert_eq!(zapper_persistence_dots(0), 0);
+        assert_eq!(zapper_persistence_dots(128), 0);
+        assert_eq!(zapper_persistence_dots(304), 19 * 341);
+        assert_eq!(zapper_persistence_dots(528), 24 * 341);
+        assert_eq!(zapper_persistence_dots(788), 26 * 341);
+        assert_eq!(zapper_persistence_dots(1000), 26 * 341);
+
+        // Midpoint between 128 and 304 is 216 -> floor(88 * 6479 / 176) = 3239 dots.
+        assert_eq!(zapper_persistence_dots(216), 3239);
+        // White $30 scales by dot period (8 NTSC, 10 PAL/Dendy).
+        let white = nes_pixel(0x30, 0, false);
+        assert_eq!(
+            zapper_pixel_persistence_ticks(white, NesTimingProfile::Ntsc),
+            26 * 341 * 8
+        );
+        assert_eq!(
+            zapper_pixel_persistence_ticks(white, NesTimingProfile::Pal),
+            26 * 341 * 10
+        );
+        assert_eq!(
+            zapper_pixel_persistence_ticks(white, NesTimingProfile::Dendy),
+            26 * 341 * 10
+        );
+        // Timed blanking always returns 0.
+        assert_eq!(
+            zapper_pixel_persistence_ticks(nes_pixel(0x30, 0, true), NesTimingProfile::Ntsc),
+            0
+        );
+    }
+
+    #[test]
+    fn zapper_trigger_release_ticks_rounds_up_100ms() {
+        // NTSC: ceil(472_500_000 / 110) = 4_295_455.
+        assert_eq!(
+            zapper_trigger_release_ticks(NesTimingProfile::Ntsc),
+            4_295_455
+        );
+        // PAL & Dendy: ceil(53_203_425 / 10) = 5_320_343.
+        assert_eq!(
+            zapper_trigger_release_ticks(NesTimingProfile::Pal),
+            5_320_343
+        );
+        assert_eq!(
+            zapper_trigger_release_ticks(NesTimingProfile::Dendy),
+            5_320_343
+        );
+    }
+
+    #[test]
+    fn zapper_trigger_half_full_disarm_rearm_and_direct_full() {
+        let timing = NesTimingProfile::Ntsc;
+        let tail = zapper_trigger_release_ticks(timing);
+        let mut z = ZapperState::cold();
+        assert_eq!(z.d3_d4_bits(), 0x08); // dark, trigger released
+
+        // Half pull while armed asserts D4 indefinitely.
+        z.set_trigger(ZapperTrigger::Half, 1000, timing);
+        assert!(z.trigger_asserted());
+        assert_eq!(z.trigger_clear_at, NEVER);
+        assert_eq!(z.d3_d4_bits(), 0x18);
+
+        // Full pull starts 100 ms RC release tail and disarms until Released.
+        z.set_trigger(ZapperTrigger::Full, 2000, timing);
+        assert!(z.trigger_asserted());
+        assert_eq!(z.trigger_clear_at, 2000 + tail);
+        z.expire(2000 + tail - 1);
+        assert!(z.trigger_asserted());
+        z.expire(2000 + tail);
+        assert!(!z.trigger_asserted());
+        assert_eq!(z.trigger_clear_at, NEVER);
+
+        // Returning from Full -> Half while disarmed must NOT re-assert.
+        z.set_trigger(ZapperTrigger::Half, 2000 + tail + 10, timing);
+        assert!(!z.trigger_asserted());
+
+        // Returning to Released re-arms; next Half asserts again.
+        z.set_trigger(ZapperTrigger::Released, 2000 + tail + 20, timing);
+        assert!(!z.trigger_asserted());
+        z.set_trigger(ZapperTrigger::Half, 2000 + tail + 30, timing);
+        assert!(z.trigger_asserted());
+
+        // Binary host release starts tail, and a new armed Half replaces the pending clear.
+        z.set_trigger(ZapperTrigger::Released, 2000 + tail + 40, timing);
+        assert_eq!(z.trigger_clear_at, 2000 + tail + 40 + tail);
+        z.set_trigger(ZapperTrigger::Half, 2000 + tail + 50, timing);
+        assert!(z.trigger_asserted());
+        assert_eq!(z.trigger_clear_at, NEVER);
+
+        // Direct Released -> Full asserts and starts release deadline on the same tick.
+        let mut direct = ZapperState::cold();
+        direct.set_trigger(ZapperTrigger::Full, 500, timing);
+        assert!(direct.trigger_asserted());
+        assert_eq!(direct.trigger_clear_at, 500 + tail);
+        assert!(!direct.trigger_armed);
+        direct.expire(500 + tail);
+        assert!(!direct.trigger_asserted());
+    }
+
+    #[test]
+    fn zapper_optical_pulse_extension_expiry_and_offscreen_clear() {
+        let timing = NesTimingProfile::Ntsc;
+        let mut z = ZapperState::cold();
+        z.set_aim(100, 50, false);
+
+        // Bright pixel at aimed coordinate starts optical pulse.
+        z.observe_pixel(100, 50, nes_pixel(0x30, 0, false), 1000, timing);
+        let expected_end = 1000 + 26 * 341 * 8;
+        assert_eq!(z.light_until, expected_end);
+        assert!(z.light_detected());
+        assert_eq!(z.d3_d4_bits(), 0x00);
+
+        // Moving aim on-screen preserves existing pulse; off-screen clears it immediately.
+        z.set_aim(120, 60, false);
+        assert_eq!(z.light_until, expected_end);
+        z.expire(expected_end - 1);
+        assert!(z.light_detected());
+        z.set_aim(0, 0, true);
+        assert!(!z.light_detected());
+        assert_eq!(z.light_until, 0);
+        assert_eq!(z.d3_d4_bits(), 0x08);
+    }
+
+    #[test]
+    fn zapper_state_pod_round_trip_and_validation() {
+        struct Buf([u8; 64], usize);
+        impl Put for Buf {
+            fn put(&mut self, bytes: &[u8]) {
+                self.0[self.1..self.1 + bytes.len()].copy_from_slice(bytes);
+                self.1 += bytes.len();
+            }
+        }
+        let mut z = ZapperState::cold();
+        z.set_aim(80, 120, false);
+        z.observe_pixel(
+            80,
+            120,
+            nes_pixel(0x10, 0, false),
+            500,
+            NesTimingProfile::Ntsc,
+        );
+        z.set_trigger(ZapperTrigger::Full, 600, NesTimingProfile::Ntsc);
+        z.validate_cut(600).unwrap();
+
+        let mut buf = Buf([0; 64], 0);
+        z.put(&mut buf);
+        let mut reader = &buf.0[..buf.1];
+        let mut decoded = ZapperState::cold();
+        decoded.get(&mut reader).unwrap();
+        assert!(reader.is_empty());
+        assert_eq!(decoded, z);
+
+        // Expired deadline at cut is rejected.
+        assert_eq!(
+            z.validate_cut(z.light_until),
+            Err(StateError::InvalidScalar)
+        );
+    }
+}

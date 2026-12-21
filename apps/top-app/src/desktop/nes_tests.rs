@@ -12,8 +12,8 @@ use top_host_api::{HostEvent, HostEventKind, OptionSet};
 use top_runtime::nes::{NesBoardAmbiguity, NesBoardChoice};
 use top_session::{
     NES_ASPECT_KEY, NES_CONSOLE_KEY, NES_EXPANSION_AUDIO_MOD_KEY, NES_JOYPAD, NES_NTSC_FILTER_KEY,
-    NES_OVERSCAN_CROP_KEY, NES_PALETTE_FILE_KEY, NES_PALETTE_KEY, NES_POWER_ON_RAM_KEY,
-    NES_REGION_KEY, NES_RUN_AHEAD_KEY,
+    NES_OVERSCAN_CROP_KEY, NES_PALETTE_FILE_KEY, NES_PALETTE_KEY, NES_PORT1_KEY, NES_PORT2_KEY,
+    NES_POWER_ON_RAM_KEY, NES_REGION_KEY, NES_RUN_AHEAD_KEY, NES_ZAPPER,
 };
 use top_ui::{Key, Modifiers, UiEvent, game_list::System};
 
@@ -195,6 +195,8 @@ fn nes_live_settings_crop_default_pal_import_and_input_mapping() {
         NES_CONSOLE_KEY,
         NES_POWER_ON_RAM_KEY,
         NES_RUN_AHEAD_KEY,
+        NES_PORT1_KEY,
+        NES_PORT2_KEY,
         SHADER_KEY,
     ] {
         let def = schema
@@ -266,6 +268,45 @@ fn nes_live_settings_crop_default_pal_import_and_input_mapping() {
     })
     .unwrap();
     barrier(&mut app);
+    assert_eq!(game(&mut app).key, key);
+    app.close().unwrap();
+}
+
+#[test]
+fn nes_live_zapper_hot_plug_without_restart() {
+    let scratch = Scratch::new("nes-zapper-hot-plug");
+    let nrom = synthetic_nes_rom(0, 1, 1, true, 0, 0);
+    let path = write(&scratch.0, "zapper.nes", &nrom);
+    let key = game_key(&nrom);
+
+    let mut app = desktop(&scratch.0.join("config"));
+    app.open(&path).unwrap();
+    barrier(&mut app);
+    assert_eq!(
+        game(&mut app).core.runtime.status().port_two_device,
+        Some(NES_JOYPAD)
+    );
+
+    for (value, expected) in [("zapper", NES_ZAPPER), ("pad", NES_JOYPAD)] {
+        app.apply(SettingsChange {
+            game: Some(key.clone()),
+            key: NES_PORT2_KEY.into(),
+            value: Some(value.into()),
+            apply: ApplySetting::Live(HostEvent {
+                at: None,
+                kind: HostEventKind::Option {
+                    key: NES_PORT2_KEY.into(),
+                    value: value.into(),
+                },
+            }),
+        })
+        .unwrap();
+        barrier(&mut app);
+        assert_eq!(
+            game(&mut app).core.runtime.status().port_two_device,
+            Some(expected)
+        );
+    }
     assert_eq!(game(&mut app).key, key);
     app.close().unwrap();
 }

@@ -1455,6 +1455,21 @@ impl Input {
         if self.layout == Layout::Snes {
             self.latch_snes_pointer(cut, devices, &mut push)?;
         }
+        if self.layout == Layout::Nes {
+            let input = self.provider.gun().unwrap_or_default();
+            for (port, device) in [0u32, 1].into_iter().zip(devices) {
+                if device == Some(top_session::NES_ZAPPER) {
+                    push(HostEvent {
+                        at: Some(cut),
+                        kind: HostEventKind::Gun {
+                            port,
+                            secondary: false,
+                            input,
+                        },
+                    })?;
+                }
+            }
+        }
         if self.layout == Layout::Snes && devices[1] == Some(top_session::SNES_MULTITAP) {
             let map = self.profiles.devices.get(&(1, Profile::SnesMultitap));
             for socket in 0..4u8 {

@@ -9,6 +9,7 @@ use core::fmt;
 use sha2::{Digest, Sha256};
 use top_6502::{Cpu, Rp2a03, Rp2a07, Snapshot as CpuSnapshot};
 use top_apu::{ApuState, ExpansionAudioRouting, NesMixerRevision, Resampler};
+use top_io::nes::{NesExpansionDevice, NesPortDevice, ZAPPER_APERTURE_HEIGHT, ZapperTrigger};
 use top_state::{
     Form, Get, MemBlock, Pod, Put, Scratch, StateError, Stateful, Xxh64,
     file::{
@@ -33,7 +34,7 @@ use super::{
 };
 
 const CORE1_MAGIC: [u8; 4] = *b"NC1S";
-const CORE1_VERSION: u16 = 3;
+const CORE1_VERSION: u16 = 4;
 
 /// Complete scalar snapshot of a Core1 [`NesMachine`].
 ///
@@ -85,7 +86,7 @@ impl Stateful for NesMachine {
     type Scalars = NesContinuation;
     type Config = NesConfig;
     const CHUNK: [u8; 4] = *b"NESB";
-    const VERSION: u16 = 4;
+    const VERSION: u16 = 5;
 
     fn config(&self) -> &NesConfig {
         &self.config
@@ -247,8 +248,11 @@ impl NesMachine {
         s.ppu.validate(config.profile.timing())?;
         s.apu.validate(apu_stub::revision(config.profile))?;
         s.mixer.validate(config.profile.timing())?;
-        s.joy.validate()?;
+        s.joy.validate(config.profile)?;
         s.dma.validate()?;
+        if (s.joy.oe_hold_mask & !s.dma.oe_active) != 0 {
+            return Err(StateError::InvalidScalar);
+        }
         s.cart.validate_structural()?;
         if s.cart.kind == 4 {
             Sunsoft5bAudio::validate_state(&s.cart.sunsoft5b)?;
@@ -262,6 +266,7 @@ impl NesMachine {
         if !tb.is_live(cut) || s.mixer.at() != cut.edge {
             return Err(StateError::InvalidScalar);
         }
+        s.joy.validate_cut(config.profile, cut.edge)?;
         s.board.validate(cut.edge)?;
         Ok(())
     }
@@ -568,7 +573,7 @@ fn xxh64_slice(bytes: &[u8]) -> u64 {
 pub(super) const HOST_EVENT_CAPACITY: u16 = 32;
 const HOST_QUEUE_LEN: usize = HOST_EVENT_CAPACITY as usize;
 
-/// Timestamped input supported by the stock console ports.
+/// Timestamped input supported by the stock console ports and peripherals.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NesHostEvent {
     /// Complete NES button mask, in serial order.
@@ -581,6 +586,19 @@ pub enum NesHostEvent {
     Attach { port: u8, connected: bool },
     /// Eject, insert or select a side of the mounted FDS image.
     Disk(FdsDiskEvent),
+    /// Attach or detach a device on NES jack 1 (`port == 0`) or jack 2 (`port == 1`).
+    AttachPort { port: u8, device: NesPortDevice },
+    /// Attach or detach a peripheral on the Famicom DA-15 expansion port.
+    AttachExpansion(NesExpansionDevice),
+    /// Timestamped Zapper aim and trigger state on buffer `port`
+    /// (`0` = `$4016` J1, `1` = `$4017` J2 or Famicom DA-15).
+    Zapper {
+        port: u8,
+        x: u8,
+        y: u8,
+        offscreen: bool,
+        trigger: ZapperTrigger,
+    },
 }
 
 impl NesHostEvent {
@@ -619,6 +637,10 @@ struct QueuedEvent {
     port: u8,
     #[id(4)]
     value: u8,
+    #[id(5)]
+    arg1: u8,
+    #[id(6)]
+    arg2: u8,
 }
 
 impl QueuedEvent {
@@ -627,46 +649,101 @@ impl QueuedEvent {
         tag: 0,
         port: 0,
         value: 0,
+        arg1: 0,
+        arg2: 0,
     };
 
     fn new(edge: u64, event: NesHostEvent) -> Self {
-        let (tag, port, value) = match event {
-            NesHostEvent::Pad { port, buttons } => (1, port, buttons),
-            NesHostEvent::Microphone(active) => (2, 0, u8::from(active)),
-            NesHostEvent::Reset => (3, 0, 0),
-            NesHostEvent::Attach { port, connected } => (4, port, u8::from(connected)),
+        let (tag, port, value, arg1, arg2) = match event {
+            NesHostEvent::Pad { port, buttons } => (1, port, buttons, 0, 0),
+            NesHostEvent::Microphone(active) => (2, 0, u8::from(active), 0, 0),
+            NesHostEvent::Reset => (3, 0, 0, 0, 0),
+            NesHostEvent::Attach { port, connected } => (4, port, u8::from(connected), 0, 0),
             NesHostEvent::Disk(event) => match event {
-                FdsDiskEvent::Eject => (5, 0, 0),
-                FdsDiskEvent::InsertSelected => (5, 0, 1),
-                FdsDiskEvent::Insert(side) => (5, side, 2),
-                FdsDiskEvent::Select(side) => (5, side, 3),
+                FdsDiskEvent::Eject => (5, 0, 0, 0, 0),
+                FdsDiskEvent::InsertSelected => (5, 0, 1, 0, 0),
+                FdsDiskEvent::Insert(side) => (5, side, 2, 0, 0),
+                FdsDiskEvent::Select(side) => (5, side, 3, 0, 0),
             },
+            NesHostEvent::AttachPort { port, device } => (6, port, device as u8, 0, 0),
+            NesHostEvent::AttachExpansion(device) => (7, 0, device as u8, 0, 0),
+            NesHostEvent::Zapper {
+                port,
+                x,
+                y,
+                offscreen,
+                trigger,
+            } => {
+                let (x, y) = if offscreen { (0, 0) } else { (x, y) };
+                (8, port, (u8::from(offscreen) << 2) | (trigger as u8), x, y)
+            }
         };
         Self {
             edge,
             tag,
             port,
             value,
+            arg1,
+            arg2,
         }
     }
 
     fn event(self, profile: NesConsoleProfile) -> Option<NesHostEvent> {
-        match (self.tag, self.port, self.value) {
-            (1, port @ 0..=1, buttons) => Some(NesHostEvent::Pad { port, buttons }),
-            (2, 0, value @ 0..=1) if profile.has_pad2_mic() => {
+        match (self.tag, self.port, self.value, self.arg1, self.arg2) {
+            (1, port @ 0..=1, buttons, 0, 0) => Some(NesHostEvent::Pad { port, buttons }),
+            (2, 0, value @ 0..=1, 0, 0) if profile.has_pad2_mic() => {
                 Some(NesHostEvent::Microphone(value != 0))
             }
-            (3, 0, 0) => Some(NesHostEvent::Reset),
-            (4, port @ 0..=1, value @ 0..=1) if profile != NesConsoleProfile::FamicomRf => {
+            (3, 0, 0, 0, 0) => Some(NesHostEvent::Reset),
+            (4, port @ 0..=1, value @ 0..=1, 0, 0) if profile != NesConsoleProfile::FamicomRf => {
                 Some(NesHostEvent::Attach {
                     port,
                     connected: value != 0,
                 })
             }
-            (5, 0, 0) => Some(NesHostEvent::Disk(FdsDiskEvent::Eject)),
-            (5, 0, 1) => Some(NesHostEvent::Disk(FdsDiskEvent::InsertSelected)),
-            (5, side, 2) => Some(NesHostEvent::Disk(FdsDiskEvent::Insert(side))),
-            (5, side, 3) => Some(NesHostEvent::Disk(FdsDiskEvent::Select(side))),
+            (5, 0, 0, 0, 0) => Some(NesHostEvent::Disk(FdsDiskEvent::Eject)),
+            (5, 0, 1, 0, 0) => Some(NesHostEvent::Disk(FdsDiskEvent::InsertSelected)),
+            (5, side, 2, 0, 0) => Some(NesHostEvent::Disk(FdsDiskEvent::Insert(side))),
+            (5, side, 3, 0, 0) => Some(NesHostEvent::Disk(FdsDiskEvent::Select(side))),
+            (6, port @ 0..=1, raw, 0, 0) => {
+                let device = NesPortDevice::from_u8(raw)?;
+                if profile == NesConsoleProfile::FamicomRf
+                    || !JoyPortsState::port_device_supported(profile, usize::from(port), device)
+                {
+                    return None;
+                }
+                Some(NesHostEvent::AttachPort { port, device })
+            }
+            (7, 0, raw, 0, 0) => {
+                let device = NesExpansionDevice::from_u8(raw)?;
+                if !matches!(
+                    profile,
+                    NesConsoleProfile::FamicomRf | NesConsoleProfile::AvFamicom
+                ) {
+                    return None;
+                }
+                Some(NesHostEvent::AttachExpansion(device))
+            }
+            (8, port @ 0..=1, flags, x, y) if (flags & !0x07) == 0 => {
+                if !JoyPortsState::zapper_port_supported(profile, usize::from(port)) {
+                    return None;
+                }
+                let offscreen = (flags & 0x04) != 0;
+                let trigger = ZapperTrigger::from_u8(flags & 0x03)?;
+                if !offscreen && u16::from(y) >= ZAPPER_APERTURE_HEIGHT {
+                    return None;
+                }
+                if offscreen && (x != 0 || y != 0) {
+                    return None;
+                }
+                Some(NesHostEvent::Zapper {
+                    port,
+                    x,
+                    y,
+                    offscreen,
+                    trigger,
+                })
+            }
             _ => None,
         }
     }
@@ -678,8 +755,6 @@ pub(super) struct HostInputs {
     events: [QueuedEvent; HOST_QUEUE_LEN],
     #[id(2)]
     len: u8,
-    #[id(3)]
-    pub(super) connected: [bool; 2],
 }
 
 impl HostInputs {
@@ -687,10 +762,10 @@ impl HostInputs {
         Self {
             events: [QueuedEvent::EMPTY; HOST_QUEUE_LEN],
             len: 0,
-            connected: [true; 2],
         }
     }
 
+    /// Admit a timestamped event; non-cut attach queueing is caller-gated (`NesSession` enforces `next_topology_cut`).
     pub(super) fn admit(
         &mut self,
         at: Time,
@@ -779,7 +854,6 @@ impl HostInputs {
             .any(|e| !timebase.is_live(Time::nes(e.edge)) || e.event(profile).is_none())
             || pending.windows(2).any(|w| w[0].edge > w[1].edge)
             || unused.iter().any(|e| *e != QueuedEvent::EMPTY)
-            || (profile == NesConsoleProfile::FamicomRf && self.connected != [true; 2])
         {
             return Err(StateError::InvalidScalar);
         }
@@ -898,7 +972,7 @@ pub struct NesBootMedia<'a> {
     pub battery_ram: Option<&'a [u8]>,
 }
 
-pub(super) const BEHAVIOUR_EPOCH: u32 = 16;
+pub(super) const BEHAVIOUR_EPOCH: u32 = 17;
 const POLICY: &[u8] = b"NES/RP2A03-RP2A07/tie-v1/frame-cut-1/expmix-1/pcm48000";
 
 #[derive(Clone)]

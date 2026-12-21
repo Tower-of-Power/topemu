@@ -825,3 +825,88 @@ fn integrity_gate_refuses_nes_specific_non_stock_options_and_admits_presentation
         }
     }
 }
+
+#[test]
+fn nes_session_zapper_hot_plug_crop_aiming_and_savestate_sync() {
+    use top_core::nes::{NesPortDevice, ZapperTrigger};
+    use top_host_api::{CoreSession, ExecutionPhase, FrameOutputs, GunInput, PortSet, RunControl};
+
+    let rom = battery_rom();
+    let mut session = boot_desktop_session(
+        &rom,
+        NesConfig::ntsc(),
+        super::NesBootOptions::default(),
+        None,
+    )
+    .unwrap();
+
+    // Run one frame so retained picture & gun_geometry exist under default ntsc-8 crop (256x224).
+    let mut audio = TestAudio(Vec::new());
+    let mut effects = TestEffects;
+    let mut out = FrameOutputs {
+        video: top_host_api::VideoOut::None,
+        audio: &mut audio,
+        effects: &mut effects,
+    };
+    let _ = CoreSession::run_frame(
+        &mut session,
+        RunControl {
+            video: true,
+            audio: false,
+            audio_never_needed: true,
+            phase: ExecutionPhase::Retained,
+        },
+        &mut out,
+    );
+    let geom = session.gun_geometry().expect("retained NES gun_geometry");
+    assert_eq!(geom.source, [256, 224]);
+    assert_eq!(geom.beam, [256, 224]);
+
+    // Hot-plug Zapper onto Port 2 live via option without restarting the session.
+    let cut_before = session.cut();
+    push_opt(&mut session, super::NES_PORT2_KEY, "zapper").unwrap();
+    assert_eq!(PortSet::device(&session, 1), Some(super::NES_ZAPPER));
+    assert_eq!(session.cut(), cut_before);
+
+    // Send a Gun input at presented (40, 100) under ntsc-8 crop (top=8) -> PPU aperture (40, 108).
+    CoreSession::push_event(
+        &mut session,
+        HostEvent {
+            at: None,
+            kind: HostEventKind::Gun {
+                port: 1,
+                secondary: false,
+                input: GunInput {
+                    x: 40,
+                    y: 100,
+                    offscreen: false,
+                    buttons: 1,
+                },
+            },
+        },
+    )
+    .unwrap();
+    session.run_frame().unwrap();
+    assert_eq!(session.system().nes_port_device(1), NesPortDevice::Zapper);
+    let zapper = session.system().nes_zapper_state(1).unwrap();
+    assert_eq!(
+        (zapper.aim_x, zapper.aim_y, zapper.offscreen),
+        (40, 108, false)
+    );
+    assert_eq!(zapper.trigger_pos, ZapperTrigger::Half);
+    assert!(zapper.trigger_asserted());
+
+    // Save with Zapper attached, switch back to Pad, then load snapshot -> port syncs back.
+    let saved = session.save_bytes(StateContext::File).unwrap();
+    PortSet::set_device(&mut session, 1, super::NES_JOYPAD).unwrap();
+    assert_eq!(PortSet::device(&session, 1), Some(super::NES_JOYPAD));
+    session.run_frame().unwrap();
+    assert_eq!(
+        session.system().nes_port_device(1),
+        NesPortDevice::StandardPad
+    );
+
+    session.load_bytes(StateContext::File, &saved).unwrap();
+    assert_eq!(PortSet::device(&session, 1), Some(super::NES_ZAPPER));
+    assert_eq!(session.system().nes_port_device(1), NesPortDevice::Zapper);
+}

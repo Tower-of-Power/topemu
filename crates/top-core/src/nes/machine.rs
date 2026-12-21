@@ -19,6 +19,7 @@ use top_bus::{
     guest::GuestAccess,
 };
 use top_cart::nes::{fme7::Sunsoft5bState, loader::LoadError};
+use top_io::nes::NesPortDevice;
 use top_state::{MemBlock, MemClass, MemId, Pod, StateError};
 use top_time::Time;
 
@@ -596,10 +597,8 @@ impl NesMachine {
             0x4015 => self.apu.peek_status(self.board.open_bus),
             0x4016 | 0x4017 => {
                 let port = usize::from(addr == 0x4017);
-                let value = self
-                    .joy
-                    .peek_port(port, self.config.profile, self.board.open_bus);
-                controller_byte(value, self.host.connected[port])
+                self.joy
+                    .peek_port(port, self.config.profile, self.board.open_bus)
             }
             0x4000..=0x401f => self.board.open_bus,
             0x4020..=0xffff => self
@@ -755,6 +754,7 @@ impl NesMachine {
             }
 
             exec.verify_cut(at);
+            self.joy.expire_zappers(at);
 
             let signals = hook.map_or(0, |_| NesDebugView(self).state().signals);
             if at == ppu_at
@@ -784,17 +784,32 @@ impl NesMachine {
                     probe.raster(self, at);
                 }
                 self.cart.tick_ppu_dot();
+                let dot_line = self.ppu.state.line;
+                let dot_x = self.ppu.state.dot;
+                let mut tap = ZapperBeamTap {
+                    inner: output,
+                    pixel: None,
+                };
                 let ev = if let Some(hook) = hook {
-                    self.debug_dot(exec, hook, at, output, &mut debug_ppu_accesses)
+                    self.debug_dot(exec, hook, at, &mut tap, &mut debug_ppu_accesses)
                 } else {
                     self.ppu.tick_dot_with_sink(
                         timing,
                         at,
                         &mut self.cart,
                         self.board.m2_cycle,
-                        output,
+                        &mut tap,
                     )
                 };
+                if let Some(code) = tap.pixel
+                    && let (Some(x), Some(y)) = (
+                        dot_x.checked_sub(1).and_then(|v| u8::try_from(v).ok()),
+                        u8::try_from(dot_line).ok(),
+                    )
+                    && y < 240
+                {
+                    self.joy.observe_zapper_dot(x, y, code, at, timing);
+                }
                 self.board.next_ppu_dot_at = ppu_at.saturating_add(ppu_dot_ticks);
                 if ev.frame_cut {
                     self.board.frame_cut_seq = self.board.frame_cut_seq.wrapping_add(1);
@@ -875,16 +890,16 @@ impl NesMachine {
         // A cut can fall anywhere inside a held DAC span or at a sample boundary.
         self.mixer
             .advance(exec.stop_at, timing, &mut PcmOutput(output));
+        self.joy.expire_zappers(exec.stop_at);
     }
 
     fn apply_host_events(&mut self, edge: u64, mut faults: Option<&mut NesFaultProbe>) {
-        while let Some(event) = self.host.pop(edge, self.config.profile) {
+        let profile = self.config.profile;
+        let timing = profile.timing();
+        while let Some(event) = self.host.pop(edge, profile) {
             match event {
                 NesHostEvent::Pad { port, buttons } => {
-                    let port = usize::from(port);
-                    if self.host.connected[port] {
-                        self.joy.set_pad(port, buttons);
-                    }
+                    self.joy.set_pad(usize::from(port), buttons);
                 }
                 NesHostEvent::Microphone(active) => self.joy.set_mic(active),
                 NesHostEvent::Reset => {
@@ -894,13 +909,39 @@ impl NesMachine {
                     }
                 }
                 NesHostEvent::Attach { port, connected } => {
-                    let port = usize::from(port);
-                    if self.host.connected[port] != connected {
-                        self.host.connected[port] = connected;
-                        self.joy.pad_live[port] = 0;
-                        self.joy.shift[port] = 0;
-                        self.joy.shifts_done[port] = 0;
-                    }
+                    let device = if connected {
+                        NesPortDevice::StandardPad
+                    } else {
+                        NesPortDevice::Unplugged
+                    };
+                    self.joy.attach_port(
+                        usize::from(port),
+                        device,
+                        self.dma.state.oe_active,
+                        profile,
+                    );
+                }
+                NesHostEvent::AttachPort { port, device } => {
+                    self.joy.attach_port(
+                        usize::from(port),
+                        device,
+                        self.dma.state.oe_active,
+                        profile,
+                    );
+                }
+                NesHostEvent::AttachExpansion(device) => {
+                    self.joy
+                        .attach_expansion(device, self.dma.state.oe_active, profile);
+                }
+                NesHostEvent::Zapper {
+                    port,
+                    x,
+                    y,
+                    offscreen,
+                    trigger,
+                } => {
+                    self.joy
+                        .set_zapper(usize::from(port), x, y, offscreen, trigger, edge, timing);
                 }
                 NesHostEvent::Disk(event) => {
                     if let Some(board) = self.cart.fds_mut() {
@@ -1244,7 +1285,6 @@ impl NesMachine {
                 m2_cycle: self.board.m2_cycle,
                 profile: self.config.profile,
                 is_put,
-                connected: self.host.connected,
                 journal: None,
             },
         )
@@ -1289,45 +1329,9 @@ impl NesMachine {
             open_bus: &mut self.board.open_bus,
             last_audio_strobe: None,
         };
-        let (mut outcome, mut bus_byte, cycle_oe) = self.dma.step_effect(&mut ctx);
+        let (outcome, bus_byte, cycle_oe) = self.dma.step_effect(&mut ctx);
         self.audio
             .forward(ctx.last_audio_strobe, self.cart.audio_sample());
-        // DMA may read the same controller input buffer through split decode.
-        // Apply the disconnected D0 level to the bus and the destination latch.
-        if self.host.connected != [true; 2] {
-            let internal = match outcome {
-                DmaStepOutcome::RepeatedRead { held_addr, .. } => held_addr,
-                DmaStepOutcome::OamRead { src_addr, .. }
-                    if !profile.is_pal_cpu() && (self.dma.state.held_addr & 0xffe0) == 0x4000 =>
-                {
-                    0x4000 | (src_addr & 0x1f)
-                }
-                DmaStepOutcome::DmcRead(transfer)
-                    if !profile.is_pal_cpu() && (self.dma.state.held_addr & 0xffe0) == 0x4000 =>
-                {
-                    0x4000 | (transfer.address & 0x1f)
-                }
-                _ => 0,
-            };
-            if matches!(internal, 0x4016 | 0x4017) {
-                bus_byte = controller_byte(
-                    bus_byte,
-                    self.host.connected[usize::from(internal == 0x4017)],
-                );
-                self.board.open_bus = bus_byte;
-                match &mut outcome {
-                    DmaStepOutcome::OamRead { byte, .. } => {
-                        *byte = bus_byte;
-                        self.dma.state.oam_latch = bus_byte;
-                    }
-                    DmaStepOutcome::DmcRead(transfer) => {
-                        transfer.byte = bus_byte;
-                        self.dma.state.dmc_last_byte = bus_byte;
-                    }
-                    _ => {}
-                }
-            }
-        }
         if let DmaStepOutcome::DmcRead(transfer) = outcome
             && transfer.address == self.apu.read_address()
         {
@@ -1572,7 +1576,6 @@ pub(super) struct NesCpuBus<'a> {
     m2_cycle: u64,
     profile: NesConsoleProfile,
     is_put: bool,
-    connected: [bool; 2],
     journal: Option<&'a mut alloc::vec::Vec<NesDebugEvent>>,
 }
 
@@ -1593,13 +1596,12 @@ impl NesCpuBus<'_> {
             0x2000..=0x3fff => self.ppu_port(addr, Direction::Read),
             0x4016 | 0x4017 if !oam_dma => {
                 let port = usize::from(addr == 0x4017);
-                let byte = if contiguous_controller_oe(self.profile) {
+                if contiguous_controller_oe(self.profile) {
                     cycle_oe = 1u8 << port;
                     sample_joy_port_no_shift(self.joy, port, self.profile, *self.open_bus)
                 } else {
                     self.joy.read_port(port, self.profile, *self.open_bus)
-                };
-                controller_byte(byte, self.connected[port])
+                }
             }
             0x4000..=0x401f => *self.open_bus,
             0x4020..=0xffff => {
@@ -1725,8 +1727,22 @@ const fn cpu_storage(addr: u16) -> Storage {
     }
 }
 
-fn controller_byte(byte: u8, connected: bool) -> u8 {
-    if connected { byte } else { byte & !1 }
+struct ZapperBeamTap<'a, S> {
+    inner: &'a mut S,
+    pixel: Option<av::PixelCode>,
+}
+
+impl<S: av::FrameSink> av::FrameSink for ZapperBeamTap<'_, S> {
+    fn span(&mut self, span: av::Span, codes: &[av::PixelCode]) {
+        if let Some(&code) = codes.first() {
+            self.pixel = Some(code);
+        }
+        self.inner.span(span, codes);
+    }
+
+    fn pcm(&mut self, batch: av::PcmBatch<'_>) {
+        self.inner.pcm(batch);
+    }
 }
 
 struct PcmOutput<'a, V>(&'a mut V);

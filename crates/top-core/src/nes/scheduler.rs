@@ -353,6 +353,39 @@ impl System<Nes> {
         self.machine.sys.joy.set_mic(active);
     }
 
+    /// Currently attached device on controller jack `0` (J1) or `1` (J2).
+    #[must_use]
+    pub const fn nes_port_device(&self, port: usize) -> top_io::nes::NesPortDevice {
+        if port < 2 {
+            self.machine.sys.joy.port_devices[port]
+        } else {
+            top_io::nes::NesPortDevice::Unplugged
+        }
+    }
+
+    /// Currently attached peripheral on the Famicom DA-15 expansion port.
+    #[must_use]
+    pub const fn nes_expansion_device(&self) -> top_io::nes::NesExpansionDevice {
+        self.machine.sys.joy.expansion_device
+    }
+
+    /// Live Zapper state on buffer `port` (`0` = `$4016`, `1` = `$4017`), if attached.
+    #[must_use]
+    pub const fn nes_zapper_state(&self, port: usize) -> Option<top_io::nes::ZapperState> {
+        if self.machine.sys.joy.zapper_attached(port) {
+            Some(self.machine.sys.joy.zappers[port])
+        } else {
+            None
+        }
+    }
+
+    /// Whether the current exclusive cut stands at the unexecuted `VBlank` frame cut
+    /// (`(241, 1)` NTSC/PAL, `(291, 1)` Dendy; `S-NES-IO` note 10).
+    #[must_use]
+    pub fn nes_at_frame_cut(&self) -> bool {
+        self.at_vblank_frame_cut(self.cut())
+    }
+
     /// Predict the exclusive tick of the next `VBlank` frame cut (`frame_cut = 1`).
     #[must_use]
     pub fn next_frame_cut(&self) -> Time {

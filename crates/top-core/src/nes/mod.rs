@@ -575,6 +575,8 @@ mod vrc24_tests;
 mod vrc6_tests;
 #[cfg(test)]
 mod vrc7_tests;
+#[cfg(test)]
+mod zapper_tests;
 
 pub use top_apu::{ExpansionAudioRouting, NES_APU_SOURCE, NesMixerRevision};
 pub use top_cart::nes::{
@@ -598,6 +600,12 @@ pub use top_cart::nes::{
     },
     vrc7::{Vrc7Board, Vrc7Config, Vrc7LoadError, Vrc7State, Vrc7Variant},
     vrc24::{Vrc24Board, Vrc24Config, Vrc24State, Vrc24Variant},
+};
+pub use top_io::nes::{
+    NesExpansionDevice, NesPortDevice, ZAPPER_APERTURE_HEIGHT, ZAPPER_APERTURE_WIDTH,
+    ZAPPER_DARK_THRESHOLD_MV, ZAPPER_DOTS_PER_LINE, ZapperState, ZapperTrigger,
+    zapper_luminance_mv, zapper_persistence_dots, zapper_pixel_persistence_ticks,
+    zapper_trigger_release_ticks,
 };
 pub use top_ppu::{
     DotClass, NesVideoEvidence, NesVideoMetadata, PpuRevision, carrier_phase_at_dot, nesv_digest,

@@ -449,3 +449,13 @@ option-nes-expansion-audio-mod = NES-001 Erweiterungs-Audio-Mod
 option-nes-expansion-audio-mod-off = Originale Konsolenverdrahtung
 option-nes-expansion-audio-mod-nes001-mod = NES-001 EXP6 Audio-Mod
 option-nes-expansion-audio-mod-adapter-passthrough = Adapter-Audio-Durchleitung
+
+option-nes-port1 = Controller-Port 1
+    .help = Peripheriegerät an Controller-Port 1 (Zapper an NES- / Dendy-Buchsen).
+option-nes-port1-pad = NES- / Famicom-Controller
+option-nes-port1-zapper = Zapper
+
+option-nes-port2 = Controller-Port 2
+    .help = Peripheriegerät an Controller-Port 2 (oder Famicom DA-15-Erweiterungsport). Zapper: mit Maus zielen, Linksklick feuert.
+option-nes-port2-pad = NES- / Famicom-Controller
+option-nes-port2-zapper = Zapper
