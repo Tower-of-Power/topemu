@@ -52,6 +52,8 @@ U-1600..U-1694 are reserved for M-PCE (PC Engine / TurboGrafx-16 family, epic #8
 
 U-1600 through U-1609 were filed from the [HuC6280 specification](../../crates/top-huc6280/src/lib.rs) (issue #472). U-1610..U-1614 remain available for HuC6280 implementation questions.
 
+U-1615 through U-1623 were filed from the [HuC6280 PSG specification](../../crates/top-hucpsg/src/lib.rs) (S-PCE-PSG #477) on 2026-12-21; U-1624 stays free.
+
 U-1660 through U-1674 were filed from the [PC Engine CD-ROM² interface specification](../../crates/top-core/src/pce/cd.rs) (#493). U-1675..U-1679 remain available for CD implementation questions.
 
 U-1700..U-1759 are reserved for M-PCFX (NEC PC-FX, epic #856, 2026-12-21): V810 CPU U-1700..U-1711, board/system U-1712..U-1723, KING U-1724..U-1735, Rainbow/HuC6261 video U-1736..U-1745, SoundBox audio U-1746..U-1751, PC-FXGA U-1752..U-1759. The ADR number and the `top-time` `DomainId` tag are not reserved here: each takes the next free value when the family ADR merges.
@@ -904,6 +906,15 @@ U-2820 through U-2831 were filed from the [GPU/DSP RISC core spec](../../crates/
 | [U-1607](U-1607-huc6280-timer-read-window.md) | pce | HuC6280 CPU | What does the timer return just before and after underflow and immediately after stopping it? | high — timer polling and timing diagnostics. |
 | [U-1608](U-1608-huc6280-io-buffer-reset-and-unused-writes.md) | pce | HuC6280 CPU | Which value is held in the I/O buffer immediately after /RESET, and do writes to the two unused IRQ slots charge the latch on all revisions? | low — diagnostics and initial held bits. |
 | [U-1609](U-1609-huc6280-video-wait-phase.md) | pce | HuC6280 CPU | What is the exact master-clock phase and duration of VDC/VCE WAIT, including block transfers and VRAM contention? | high — VDC/VCE streaming and IRQ phase. |
+| [U-1615](U-1615-psg-lfo-trigger.md) | pce | HuC6280 PSG LFO | While `TRG` is set with `CTL` nonzero, does channel 1 entry 0 keep modulating channel 0, or does modulation stop? What is channel 1's counter phase on release, and does `TRG` reset channel 1 when `CTL` = 0? | low — vibrato and effect notes |
+| [U-1616](U-1616-psg-waveform-under-noise.md) | pce | HuC6280 PSG channels 4 and 5 | Do channel 4's and 5's frequency counter and wave address keep running while `NE` is set? | low — phase of a wave after noise |
+| [U-1617](U-1617-psg-enable-phase.md) | pce | HuC6280 PSG channels | When `ON` changes from 0 to 1, does the wave address advance, and is the frequency counter reloaded? Is the counter reloaded when `DDA` is cleared with `ON` still set? | low — sub-period phase |
+| [U-1618](U-1618-psg-dac-revisions.md) | pce | HuC6280 / HuC6280A DAC | What are the DAC levels of the HuC6280 and HuC6280A for each sample value and attenuation, and which consoles carry which? | medium — DC level, pops and sample playback loudness |
+| [U-1619](U-1619-psg-attenuation-curve.md) | pce | HuC6280 PSG attenuation | What is the measured gain for each attenuation sum, where does it fall silent, and how do the 4-bit balance values map to 1.5 dB units? | medium — envelope tails and relative loudness |
+| [U-1620](U-1620-psg-noise-zero-period.md) | pce | HuC6280 PSG noise | What is the LFSR step period when the noise data is `$1F`, and where is the noise counter after reset? | low — one noise pitch |
+| [U-1621](U-1621-psg-volume-latency.md) | pce | HuC6280 PSG mixer | Do writes to `$1`, `$4` volume and `$5` take effect at once, or when an internal sequencer next visits the channel? | low — sub-millisecond envelope timing |
+| [U-1622](U-1622-psg-lfo-source.md) | pce | HuC6280 PSG LFO | With channel 1 in DDA mode, is channel 0 modulated by the DDA latch or by the waveform entry? When both counters expire on one tick, does channel 0 see the old or new value? | low — unusual LFO setups |
+| [U-1623](U-1623-psg-power-on-reset.md) | pce | HuC6280 PSG | What do wave RAM, the wave addresses, the DDA latches and the registers hold at power-on, and which of them does the reset pin clear? | low — only software that reads nothing and assumes state || [U-2000](U-2000-sm83-stop-modes.md) | gb | Game Boy STOP | What does STOP do when IME is 1 and a joypad interrupt arrives during wake-up, how long after the second-byte read does the clock stop, and what do the PPU, APU, HDMA... | medium — Homebrew that uses STOP for a low-power wait and the unused-input corner cases of the CGB speed switch... |
 | [U-1625](U-1625-huc6270-horizontal-and-raster-phase.md) | pce | VDC horizontal and raster phase | What are the exact latch and IRQ phases at each dot speed, including tiny HDW, omitted HDE and internal sync? | high — line splits and raster IRQ placement. |
 | [U-1626](U-1626-huc6270-vertical-latches-and-burst.md) | pce | VDC vertical latches and burst entry | When do VPR, VDW, VCR, MWR and burst settings become effective around frame wrap, VSW, VDW and VCR? | high — mid-frame timing and DMA eligibility. |
 | [U-1627](U-1627-huc6270-sprite-fetch-and-overflow.md) | pce | VDC sprite fetch and overflow | What are the exact SATB search and pattern read strobes and overflow edge when HBlank is too short to fetch all selected cells? | high — sprite visibility, collision and overflow. |
@@ -970,6 +981,8 @@ U-2820 through U-2831 were filed from the [GPU/DSP RISC core spec](../../crates/
 | [U-1757](U-1757-lighting-and-raster-rules.md) | pcfx | HuC6273 lighting and rasteriser rules | What are the lighting and specular curves, intensity rounding, pixel coverage, interpolation and Z compare rules? | medium — picture fidelity in the card composition. |
 | [U-1758](U-1758-card-software-set.md) | pcfx | PC-FXGA software coverage | Which commands do the in-scope titles use, do the uploaded programs need host data, and what does the second N-nyuu disc hold? | low — acceptance set only. |
 | [U-1759](U-1759-register-offsets.md) | pcfx | HuC6273 register offsets and reset values | Are the offsets and reset values taken from PCFXemu the ones in the manual figures? | low — settled by reading the figures during S-HuC6273. |
+
+
 | [U-1848](U-1848-a78-xm-revision-and-clocks.md) | a7800 | XM registers and clocks | Which register map and sound clocks does a real XM have? | high — read the XM schematic or CPLD equations from the maker. |
 | [U-1849](U-1849-a78-hsc-bankset-conflict.md) | a7800 | HSC and XM at $3000 | Who drives `$3000` when a 52 KiB BankSet cart is behind a HSC or XM? | low — read the expansion's address decode, or boot a 52 KiB BankSet test ROM through a real HSC and XM. |
 | [U-1850](U-1850-a78-xm-undocumented-bits.md) | a7800 | XM control registers | What do the XM control bits that no reference models do? | low — obtain the maker's register document. |
