@@ -5,6 +5,7 @@ pub mod achievements;
 mod audio;
 pub use audio::editor as editor_audio;
 pub use audio::neogeo_soundtrack;
+pub use audio::nes_nsf;
 pub use audio::snes_spc;
 mod clock;
 pub mod config;

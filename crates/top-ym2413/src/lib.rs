@@ -1806,10 +1806,19 @@ impl Ym2413 {
 
     /// Advance one operator step and return the pin pair latched at entry.
     pub fn clock(&mut self) -> [i16; 2] {
-        self.clock_core::<false>()
+        self.clock_core_with_patches::<false>(None)
     }
 
-    pub(crate) fn clock_core<const VRC7: bool>(&mut self) -> [i16; 2] {
+    /// Advance one operator step using an optional custom 18-patch ROM table
+    /// (patches 1..=15 melodic followed by 3 rhythm patch records).
+    pub fn clock_with_patches(&mut self, custom_rom: Option<&[[u8; 8]; 18]>) -> [i16; 2] {
+        self.clock_core_with_patches::<false>(custom_rom)
+    }
+
+    pub(crate) fn clock_core_with_patches<const VRC7: bool>(
+        &mut self,
+        custom_rom: Option<&[[u8; 8]; 18]>,
+    ) -> [i16; 2] {
         let pins = self.pins;
         let step = self.step;
         let next = (step + 1) % STEPS;
@@ -1900,20 +1909,25 @@ impl Ym2413 {
             self.test,
             self.bus.byte,
         );
-        self.capture::<VRC7>(step, next);
+        self.capture::<VRC7>(step, next, custom_rom);
         self.commit::<VRC7>(step);
         self.bus.finish_step();
         self.step = next;
         pins
     }
 
-    fn capture<const VRC7: bool>(&mut self, step: u8, next: u8) {
+    fn capture<const VRC7: bool>(
+        &mut self,
+        step: u8,
+        next: u8,
+        custom_rom: Option<&[[u8; 8]; 18]>,
+    ) {
         const DRUM_KEYS: [u8; 6] = [16, 1, 4, 16, 8, 2];
-        let rom = if VRC7 {
+        let rom = custom_rom.unwrap_or(if VRC7 {
             &VRC7_INSTRUMENTS
         } else {
             &INSTRUMENTS
-        };
+        });
         let ch = self.channels[CHANNEL[usize::from(next)]];
         let record = usize::from(self.rhythm.record);
         let instrument = usize::from(ch.instrument_volume >> 4);

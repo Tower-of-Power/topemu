@@ -529,6 +529,7 @@ mod fault_probe;
 mod joy;
 mod machine;
 mod nrom;
+pub mod nsf;
 mod ppu_regs;
 mod ppu_view;
 mod profile;
@@ -617,6 +618,10 @@ pub use fault_probe::NesFaultProbe;
 pub use joy::{JoyButton, JoyPortsState};
 pub use machine::{NesMachine, NesPowerOnError, NesRasterPosition, RicohCpu};
 pub use nrom::{Mirroring, NromCart, NromLoadError, NromPrgRamPolicy};
+pub use nsf::{
+    Nsf2FeatureMask, NsfBoardCadence, NsfBoardConfig, NsfBoardError, NsfExpansionMask,
+    NsfExpansionSamples, NsfMixLevels, NsfPlayerBoard, NsfVrc7Chip, NsfVrc7Config,
+};
 pub use ppu_regs::PpuRegState;
 pub use ppu_view::{NesChrBankMap, NesChrBankSelect, NesPpuSnapshot, physical_nametable_pages};
 pub use profile::{NesConfig, NesConsoleProfile, PowerOnRamPattern};

@@ -805,7 +805,7 @@ use top_state::{MemBlock, Pod, StateError};
 use top_state::{MemClass, MemId};
 
 use super::board::{AudioStrobe, CpuReadResult, Mirroring, NesBoardTrait, ciram_index};
-use audio::FdsAudio;
+pub use audio::FdsAudio;
 use media::{Disk, VerifiedBios};
 pub use media::{FDS_BIOS_LEN, FDS_BIOS_SHA256, FdsLoadError};
 

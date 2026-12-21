@@ -91,12 +91,18 @@ impl Vrc7Opll {
     /// code (`-256..=+256` with `+1` pedestal on active melody slots, `0` on
     /// inactive slots; `RO` is permanently `0`).
     pub fn clock(&mut self) -> i16 {
-        self.chip.clock_core::<true>()[0]
+        self.chip.clock_core_with_patches::<true>(None)[0]
+    }
+
+    /// Advance one operator step using an optional custom 18-patch ROM table
+    /// (e.g. from an `NSFe` `VRC7` chunk).
+    pub fn clock_with_patches(&mut self, custom_rom: Option<&[[u8; 8]; 18]>) -> i16 {
+        self.chip.clock_core_with_patches::<true>(custom_rom)[0]
     }
 
     /// Advance one operator step and return `[MO, RO]` (where `RO` is always `0`).
     pub fn clock_pins(&mut self) -> [i16; 2] {
-        self.chip.clock_core::<true>()
+        self.chip.clock_core_with_patches::<true>(None)
     }
 
     /// Active melody channel (`0..=5`) driving the `MO` code returned by the
