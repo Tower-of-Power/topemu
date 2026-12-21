@@ -46,8 +46,11 @@ pod_struct!(TextPacket {
 
 impl TextBg {
     pub(super) fn valid(&self) -> bool {
-        self.packet
-            .is_none_or(|packet| packet.consumed < 8 && packet.row < 0x1c000)
+        // The largest row is char block 3, 8bpp tile 1023, row 7.
+        // BG addresses past the bank boundary read the latch (note 2).
+        self.packet.is_none_or(|packet| {
+            packet.consumed < 8 && packet.row <= 0x1bff8 && packet.row & 3 == 0
+        })
     }
 }
 

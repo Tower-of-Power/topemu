@@ -5,7 +5,7 @@ use top_state::pod_struct;
 
 use crate::{
     AgbPpu,
-    memory::{OAM_BUSY, halfword},
+    memory::{OAM_BUSY, halfword, halfword_bytes},
 };
 
 /// Raw attributes and matrix cells for an object in physical OAM.
@@ -208,7 +208,7 @@ impl AgbPpu {
             let base = sprite.matrix_addr();
             for j in 0..4_u8 {
                 sprite.matrix[usize::from(j)] =
-                    i16::from_le_bytes(halfword(&self.oam, base + 8 * u32::from(j)).to_le_bytes());
+                    i16::from_le_bytes(halfword_bytes(&self.oam, base + 8 * u32::from(j)));
             }
         }
         Some(sprite)
@@ -265,7 +265,7 @@ impl AgbPpu {
                 let j = 4 - engine.matrix_cells_due;
                 let addr = pending.matrix_addr() + 8 * u32::from(j);
                 pending.matrix[usize::from(j)] =
-                    i16::from_le_bytes(halfword(&self.oam, addr).to_le_bytes());
+                    i16::from_le_bytes(halfword_bytes(&self.oam, addr));
                 engine.matrix_cells_due -= 1;
                 if engine.matrix_cells_due != 0 {
                     engine.pending = Some(pending);
@@ -323,16 +323,13 @@ impl AgbPpu {
             pixel.window |= raw != 0;
             return;
         }
-        let priority = ((sprite.attr2 >> 10) & 3).to_le_bytes()[0];
+        let attr2_hi = sprite.attr2.to_le_bytes()[1];
+        let priority = (attr2_hi >> 2) & 3;
         if priority < pixel.priority || pixel.index == 0 {
             pixel.priority = priority;
             pixel.mosaic = sprite.attr0 & 0x1000 != 0;
             if raw != 0 {
-                let bank = if sprite.depth8() {
-                    0
-                } else {
-                    sprite.attr2.to_le_bytes()[1] & 0xf0
-                };
+                let bank = if sprite.depth8() { 0 } else { attr2_hi & 0xf0 };
                 pixel.index = bank | raw;
                 pixel.alpha = sprite.mode() == 1;
             }
@@ -345,11 +342,13 @@ impl ObjEngine {
         let clipped = u8::try_from((-sprite.x()).max(0)).unwrap_or(u8::MAX);
         let affine = sprite.affine();
         let pos = if affine { clipped } else { clipped & !1 };
-        let remaining = sprite.bounds().0 - pos;
+        let width = sprite.bounds().0;
+        debug_assert!(pos < width);
+        let remaining = width.saturating_sub(pos);
         self.pending = None;
         self.overlap = true;
         self.hold = if affine {
-            remaining - 1
+            remaining.saturating_sub(1)
         } else {
             (remaining / 2).saturating_sub(2)
         };

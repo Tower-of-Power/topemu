@@ -2,7 +2,7 @@
 //! Video address decode, memory sampling and the native-width MMIO seam.
 
 use top_bus::Size;
-use top_state::MemBlock;
+use top_state::{MemBlock, pod_struct};
 use top_time::gba::MasterCycle;
 
 use crate::{
@@ -18,24 +18,49 @@ pub(super) const OBJ_BUSY: u8 = 2;
 pub(super) const OAM_BUSY: u8 = 4;
 pub(super) const PALETTE_BUSY: u8 = 8;
 
+/// VRAM mapping sampled at the beginning of a logical video read.
+/// Keep it with a held CPU or DMA read until its final data sample.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct VideoReadMapping {
+    mode: u8,
+}
+
+pod_struct!(VideoReadMapping {
+    1 => mode: u8 => 0..8,
+});
+
 impl AgbPpu {
-    /// Mode bits for a video read whose address decode must stay fixed from
-    /// operation start through the final grant and data sample.
-    #[must_use]
-    pub const fn video_mode(&self) -> u8 {
+    pub(super) const fn video_mode(&self) -> u8 {
         self.state.regs[0].to_le_bytes()[0] & 7
     }
 
     /// Check a beat against the slots already settled at `at` (note 2).
-    /// The caller retries denied beats and splits palette/VRAM words.
+    /// Uses the live bank mapping for a write or an immediate read.
     #[must_use]
     pub fn try_port(&self, at: MasterCycle, beat: VideoBeat) -> PortGrant {
-        self.try_read_port(at, beat, self.video_mode())
+        self.try_mapped_port(at, beat, self.video_mode())
     }
 
-    /// Check a beat using the mode latched at the start of a logical read.
+    /// Latch the mapping when the board starts a logical video read.
     #[must_use]
-    pub fn try_read_port(&self, at: MasterCycle, beat: VideoBeat, mode: u8) -> PortGrant {
+    pub const fn begin_read(&self) -> VideoReadMapping {
+        VideoReadMapping {
+            mode: self.video_mode(),
+        }
+    }
+
+    /// Check one physical beat using the logical read's original mapping.
+    #[must_use]
+    pub fn try_read_port(
+        &self,
+        at: MasterCycle,
+        beat: VideoBeat,
+        mapping: VideoReadMapping,
+    ) -> PortGrant {
+        self.try_mapped_port(at, beat, mapping.mode)
+    }
+
+    fn try_mapped_port(&self, at: MasterCycle, beat: VideoBeat, mode: u8) -> PortGrant {
         debug_assert_eq!(at.0, self.state.at);
         let busy = location(beat, mode).map_or(0, |(_, bank)| bank);
         if self.state.busy & busy == 0 {
@@ -45,8 +70,8 @@ impl AgbPpu {
         }
     }
 
-    /// Apply a granted beat after the same-edge device samples. For split
-    /// reads the board samples the complete word once its last beat grants.
+    /// Apply a granted write or immediate read after the same-edge samples.
+    /// This is the live-mapping counterpart to `try_port`.
     pub fn apply_port(&mut self, at: MasterCycle, beat: VideoBeat, op: PortOp) -> u32 {
         debug_assert_eq!(at.0, self.state.at);
         let mode = self.video_mode();
@@ -59,10 +84,21 @@ impl AgbPpu {
         }
     }
 
-    /// Sample data with a previously latched decode. This is also the
-    /// side-effect-free video bus peek, using the live mode for debug reads.
+    /// Sample a logical read at its last grant using the same mapping
+    /// passed to `try_read_port`. For a split read, pass the whole word.
     #[must_use]
-    pub fn read_port(&self, beat: VideoBeat, mode: u8) -> u32 {
+    pub fn finish_read(&self, at: MasterCycle, beat: VideoBeat, mapping: VideoReadMapping) -> u32 {
+        debug_assert_eq!(at.0, self.state.at);
+        self.read_port(beat, mapping.mode)
+    }
+
+    /// Side-effect-free video bus peek through the live bank mapping.
+    #[must_use]
+    pub fn peek_port(&self, beat: VideoBeat) -> u32 {
+        self.read_port(beat, self.video_mode())
+    }
+
+    fn read_port(&self, beat: VideoBeat, mode: u8) -> u32 {
         let Some((addr, _)) = location(beat, mode) else {
             return 0;
         };
@@ -214,8 +250,12 @@ impl AgbPpu {
 }
 
 pub(super) fn halfword(mem: &MemBlock, addr: u32) -> u16 {
+    u16::from_le_bytes(halfword_bytes(mem, addr))
+}
+
+pub(super) fn halfword_bytes(mem: &MemBlock, addr: u32) -> [u8; 2] {
     let addr = addr as usize;
-    u16::from_le_bytes([mem.bytes()[addr], mem.bytes()[addr + 1]])
+    [mem.bytes()[addr], mem.bytes()[addr + 1]]
 }
 
 fn location(beat: VideoBeat, mode: u8) -> Option<(usize, u8)> {

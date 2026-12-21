@@ -149,8 +149,8 @@ impl AgbPpu {
                     self.sample_palette(index)
                 };
             }
-            // Effects phase (f+2). Alternate between holding the even
-            // color and emitting a completed pixel pair on the odd phase.
+            // Effects phase, labelled f+2 and settled at f+3.
+            // #492 adds effects and the GREENSWAP sample at pair commit.
             49..=1005 if cycle & 3 == 1 => {
                 let x = (cycle - 49) / 4;
                 let color = self.state.top_color & 0x7fff;

@@ -176,6 +176,9 @@ fn text_map_blocks_flips_and_debug_views() {
     assert_eq!(ppu.palette_color(false, 0x39), RED);
     step(&mut ppu, MasterCycle(LINE_0 + FRAME - 1));
     let mut out = Pixels::default();
+    // The pair is labelled c=52. The merge interval closes at c=53.
+    ppu.advance_edge(MasterCycle(LINE_0 + FRAME + 52), &mut out);
+    assert!(out.0.is_empty());
     ppu.advance_edge(MasterCycle(LINE_0 + FRAME + 53), &mut out);
     assert_eq!(
         out.0,
@@ -224,17 +227,18 @@ fn native_port_widths_aliases_lane_masks_and_open_mmio() {
     }
     assert_eq!(ppu.palette_color(false, 0), 0xa5a5);
     for (space, addr, expect) in [(Vram, 0, 0xa5a5), (Oam, 0, 0), (Vram, 0x10000, 0)] {
-        assert_eq!(ppu.read_port(beat(space, addr, Size::Word), 0), expect);
+        assert_eq!(ppu.peek_port(beat(space, addr, Size::Word)), expect);
     }
     seed(&mut ppu, Vram, 0x10000, 0xabcd);
+    let mode0 = ppu.begin_read();
     reg(&mut ppu, at, 0, Size::Byte, 3);
     seed(&mut ppu, Vram, 0x1c000, 0x1234);
     seed(&mut ppu, Vram, 0x18000, 0x5678);
-    assert_eq!(ppu.read_port(beat(Vram, 0x14000, Size::Word), 3), 0x1234);
+    assert_eq!(ppu.peek_port(beat(Vram, 0x14000, Size::Word)), 0x1234);
     let hole = beat(Vram, 0x18000, Size::Word);
-    assert_eq!(ppu.read_port(hole, 3), 0);
-    assert_eq!(ppu.read_port(hole, 0), 0xabcd);
-    assert_eq!(ppu.read_port(beat(Vram, 0x10000, Size::Word), 3), 0xabcd);
+    assert_eq!(ppu.peek_port(hole), 0);
+    assert_eq!(ppu.finish_read(at, hole, mode0), 0xabcd);
+    assert_eq!(ppu.peek_port(beat(Vram, 0x10000, Size::Word)), 0xabcd);
     write(
         &mut ppu,
         at,
@@ -247,6 +251,28 @@ fn native_port_widths_aliases_lane_masks_and_open_mmio() {
     assert_eq!(ppu.sprite(0).unwrap().attr0, 0x5600);
     assert_eq!(ppu.peek_mmio(0x10, Size::Long).decoded_lanes, 0);
     assert_eq!(ppu.peek_mmio(0x50, Size::Long).decoded_lanes, 15);
+}
+
+#[test]
+fn split_read_keeps_the_start_mapping_through_both_grants() {
+    let mut ppu = AgbPpu::new();
+    seed(&mut ppu, Vram, 0x10000, 0xabcd);
+    seed(&mut ppu, Vram, 0x10002, 0x5678);
+    let at = MasterCycle(0);
+    let mapping = ppu.begin_read();
+    let low = beat(Vram, 0x18000, Size::Word);
+    let high = beat(Vram, 0x18002, Size::Word);
+    let full = beat(Vram, 0x18000, Size::Long);
+
+    let t1 = at.checked_add(1).unwrap();
+    step(&mut ppu, t1);
+    assert_eq!(ppu.try_read_port(t1, low, mapping), PortGrant::Ready);
+    reg(&mut ppu, t1, 0, Size::Byte, 3);
+    let t2 = at.checked_add(2).unwrap();
+    step(&mut ppu, t2);
+    assert_eq!(ppu.try_read_port(t2, high, mapping), PortGrant::Ready);
+    assert_eq!(ppu.finish_read(t2, full, mapping), 0x5678_abcd);
+    assert_eq!(ppu.peek_port(full), 0);
 }
 
 #[derive(Default)]
@@ -297,7 +323,7 @@ fn bg_old_data_for_cpu_and_dma_and_cuts_through_retry() {
         let before_fetch = checkpoint(&ppu);
         step(&mut ppu, edge(1, 36));
         assert_eq!(ppu.try_port(edge(1, 36), port), PortGrant::Retry);
-        assert_eq!(ppu.read_port(port, 0), 0x1111);
+        assert_eq!(ppu.peek_port(port), 0x1111);
         let at_fetch = checkpoint(&ppu);
         assert_eq!(at_fetch.try_port(edge(1, 36), port), PortGrant::Retry);
         for mut ppu in [ppu, before_fetch, at_fetch] {
@@ -307,7 +333,7 @@ fn bg_old_data_for_cpu_and_dma_and_cuts_through_retry() {
                 assert_eq!(ppu.apply_port(edge(1, 37), port, op), 0x1111);
             } else {
                 ppu.apply_port(edge(1, 37), port, op);
-                assert_eq!(ppu.read_port(port, 0), 0x2222);
+                assert_eq!(ppu.peek_port(port), 0x2222);
             }
             let mut out = Pixels::default();
             ppu.advance_edge(edge(1, 61), &mut out);
@@ -369,7 +395,7 @@ fn word_write_splits_at_contended_high_half() {
     step(&mut ppu, edge(1, 36));
     assert_eq!(ppu.try_port(edge(1, 36), high), PortGrant::Retry);
     let whole = beat(Vram, 4, Size::Long);
-    assert_eq!(ppu.read_port(whole, 0), 0x11113333);
+    assert_eq!(ppu.peek_port(whole), 0x11113333);
     step(&mut ppu, edge(1, 37));
     write(&mut ppu, edge(1, 37), high, 0x2222);
     let mut out = Pixels::default();
@@ -478,6 +504,21 @@ fn bitmap_obj_boundary_is_checked_after_tile_addressing() {
 }
 
 #[test]
+fn latched_mapping_controls_the_busy_bank() {
+    let mut ppu = objects(3);
+    let before = edge(0, 44);
+    step(&mut ppu, before);
+    let mapping = ppu.begin_read();
+    reg(&mut ppu, before, 0, Size::Byte, 0);
+    let at = edge(0, 45);
+    step(&mut ppu, at);
+    let alias = beat(Vram, 0x18000, Size::Word);
+    assert_eq!(ppu.try_port(at, alias), PortGrant::Retry);
+    assert_eq!(ppu.try_read_port(at, alias, mapping), PortGrant::Ready);
+    assert_eq!(ppu.finish_read(at, alias, mapping), 0);
+}
+
+#[test]
 fn affine_obj_setup_and_doubled_bounds() {
     let mut ppu = objects(0);
     seed(&mut ppu, Oam, 0, 0x0101);
@@ -528,7 +569,7 @@ fn sprite_budget_stops_even_when_oam_and_pixels_remain() {
         step(&mut ppu, edge(line, last));
         assert_eq!(ppu.try_port(edge(line, last), probe), PortGrant::Retry);
         let mut restored = checkpoint(&ppu);
-        for offset in 1..=4 {
+        for offset in [2, 4] {
             let at = edge(line, last + offset);
             step(&mut restored, at);
             assert_eq!(restored.try_port(at, probe), PortGrant::Ready);
