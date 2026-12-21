@@ -1,0 +1,19 @@
+# Product, emulator and hardware names that are prose, not code, so
+# `clippy::doc_markdown` must not ask for backticks around them.
+doc-valid-idents = [
+    "..",
+    "BankSet",
+    "HuCard",
+    "MiSTer",
+    "NanoBoyAdvance",
+    "PCFXemu",
+    "SNES2Atari",
+    "SameBoy",
+    "SkyEmu",
+    "SoundBox",
+    "SuperCart",
+    "SuperGame",
+    "SuperGrafx",
+    "TopEmu",
+    "TurboGrafx",
+]

@@ -393,6 +393,7 @@
 //!      `HDX`/`HDY` during rendering without storing back to `DXYH`/`DXYL`).
 //!    - `LINEDXYH`/`LINEDXYL` (`0x0148`/`0x014C`, `VDX`/`VDY`) and
 //!      `DDXYH`/`DDXYL` (`0x0158`/`0x015C`, `HDDX`/`HDDY`) remain unchanged.
+//!
 //!    When `SKIP = 1`, `XYPOS` and `DXY` are not stepped. All four Regis shape
 //!    register pairs (`0x0140..=0x015C`) pack `[X_hi16 | Y_hi16]` in the even
 //!    word and `[X_lo16 | Y_lo16]` in the odd word (`official` \[3] p. 13).
@@ -1319,7 +1320,7 @@ use top_state::StateError;
 /// Savestate chunk tag.
 pub const CHUNK: [u8; 4] = *b"MADA";
 /// Savestate chunk version.
-pub const VERSION: u16 = 8;
+pub const VERSION: u16 = 9;
 /// MADAM register window size in bytes (`0x0330_0000..=0x0330_07FF`).
 pub const WINDOW_SIZE: u32 = 0x800;
 
