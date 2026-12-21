@@ -260,6 +260,8 @@ pub enum SourceId {
     JagTomNative = 17,
     GbaLcd = 18,
     GbaSound = 19,
+    /// Atari 5200 GTIA packed colour-clock pairs (ADR-0036 §4).
+    A5200Gtia = 20,
     /// PC-FX encoder-input YUV stream (ADR-0037).
     PcfxMixer = 21,
 }
@@ -297,6 +299,7 @@ impl SourceId {
             | Self::JagTomNative
             | Self::GbaLcd
             | Self::GbaSound
+            | Self::A5200Gtia
             | Self::PcfxMixer => false,
         }
     }
@@ -867,7 +870,7 @@ mod tests {
 
     #[test]
     fn native_video_source_ids_are_stable_in_recordings() {
-        const SOURCES: [SourceId; 20] = [
+        const SOURCES: [SourceId; 21] = [
             SourceId::MegaDrive,
             SourceId::MasterSystem,
             SourceId::GameGear,
@@ -887,6 +890,7 @@ mod tests {
             SourceId::JagTomNative,
             SourceId::GbaLcd,
             SourceId::GbaSound,
+            SourceId::A5200Gtia,
             SourceId::PcfxMixer,
         ];
         const {
@@ -899,7 +903,7 @@ mod tests {
         assert_eq!(
             SOURCES.map(|source| source as u8),
             [
-                0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 18, 19, 20
+                0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 18, 19, 20, 21
             ]
         );
     }

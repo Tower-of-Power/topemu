@@ -1550,6 +1550,17 @@ fn pokey_identity() {
 }
 
 #[test]
+fn gba_video_pipeline_identity() {
+    use top_agb_ppu::{AgbPpu, AgbPpuState};
+    use top_state::{Stateful, file};
+
+    assert_eq!((AgbPpu::CHUNK, AgbPpu::VERSION), (*b"GBAV", 1));
+    let layout = file::layout::<AgbPpuState>();
+    assert_eq!(layout, 0x3cd9_b053_d2ac_6b84);
+    file::assert_locked_layout(AgbPpu::CHUNK, AgbPpu::VERSION, layout);
+}
+
+#[test]
 fn gba_shared_tags_are_append_only() {
     use top_core::{
         av::SourceId,
@@ -1578,6 +1589,24 @@ fn king_chip_chunk_identity() {
     assert_eq!((SCHEMA.tag, SCHEMA.version), (CHUNK, VERSION));
     assert_eq!((KRAM_ID.path, KRAM_ID.key), (CHUNK, 1));
     file::assert_locked_layout(CHUNK, VERSION, digest);
+}
+
+#[test]
+fn atari_5200_baseline_registration() {
+    use top_core::a5200;
+
+    assert_eq!(a5200::MACHINE_TAG, *b"A520");
+    assert_eq!(a5200::BEHAVIOUR_EPOCH, 1);
+    assert_eq!(a5200::TIE_REVISION, 1);
+    assert_eq!(a5200::POSITIONAL_REVISION, 1);
+    assert_eq!(a5200::DOMAIN, top_time::DomainId::Md);
+    assert_eq!(a5200::TICKS_PER_SECOND, 161_079_525);
+    assert_eq!(a5200::COLOUR_TICKS, 45);
+    assert_eq!(a5200::SLOT_TICKS, 90);
+    assert_eq!(a5200::LINE_TICKS, 10_260);
+    assert_eq!(a5200::FIELD_TICKS, 2_688_120);
+    assert_eq!(a5200::FIELD_MAX, 2_698_380);
+    assert_eq!(a5200::FIRST_FIELD_CUT, 2_544_480);
 }
 
 #[path = "../../../testroms/pcfx/v810.rs"]

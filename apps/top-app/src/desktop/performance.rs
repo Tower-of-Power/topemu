@@ -22,6 +22,7 @@ enum System {
     Tdo,
     Mld,
     Atari2600,
+    Atari5200,
     Pocket,
     NeoGeo,
     GameBoy,
@@ -54,6 +55,7 @@ impl System {
                 Family::MegaDrive => Self::MegaDrive,
                 Family::S32x => Self::Mars,
                 Family::Atari2600 => Self::Atari2600,
+                Family::Atari5200 => Self::Atari5200,
                 Family::NeoGeoCd => Self::Ngcd,
                 Family::NeoGeo => Self::NeoGeo,
                 Family::NeoGeoPocket | Family::NeoGeoPocketColor => Self::Pocket,
@@ -80,7 +82,7 @@ impl System {
         if matches!(self, Self::Pcfx) {
             return top_runtime::performance::PCFX_STAGES.contains(&stage);
         }
-        if matches!(self, Self::Tdo | Self::GameBoyAdvance) {
+        if matches!(self, Self::Tdo | Self::GameBoyAdvance | Self::Atari5200) {
             return matches!(stage, Presentation | Scheduler | Idle | Ui | Panel);
         }
         match stage {
@@ -486,6 +488,7 @@ impl<I: top_runtime::input::InputProvider + Clone + 'static> Desktop<I> {
                 (Family::Nes, _) => "nes",
                 (Family::Fds, _) => "fds",
                 (Family::Lynx, _) => "lynx",
+                (Family::Atari5200, _) => "a52",
             }
         };
         let stamp = std::time::SystemTime::now()
