@@ -341,6 +341,10 @@ impl Family {
         }
     }
 
+    const fn is_atari(self) -> bool {
+        matches!(self, Self::Atari2600 | Self::Atari5200)
+    }
+
     /// Either NES / Famicom or Famicom Disk System row (ADR-0029 §1.3).
     #[must_use]
     pub const fn is_nes_family(self) -> bool {
@@ -1133,9 +1137,7 @@ impl FamilyCandidates {
             return Ok(resolution(family, FamilyProvenance::Explicit));
         }
         if self.known_md_board {
-            let atari_extension = self
-                .extension
-                .filter(|&family| matches!(family, Family::Atari2600 | Family::Atari5200));
+            let atari_extension = self.extension.filter(|family| family.is_atari());
             if let Some(other) = atari_extension.or(self.declaration)
                 && other != Family::MegaDrive
             {

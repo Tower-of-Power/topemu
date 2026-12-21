@@ -853,9 +853,7 @@ fn sweep(
         Route::Ambiguous(_) | Route::AmbiguousAtari => {
             run::Report::with_status(run::Status::Ambiguous)
         }
-        Route::Unsupported(_) => {
-            run::Report::with_status(run::Status::UnsupportedFamily)
-        }
+        Route::Unsupported(_) => run::Report::with_status(run::Status::UnsupportedFamily),
         Route::ScDisk(_) => run::Report::without_peripheral("sf7000"),
         Route::Sms(profile) if timeout.is_zero() => {
             run::sms_sweep(bytes.into_boxed_slice(), profile, settings, hints)
@@ -1060,7 +1058,7 @@ mod tests {
         bytes[0] = 0xff;
 
         let (named, _) = route(Path::new("game.a26"), &bytes, FamilyChoice::Auto, false);
-        assert!(matches!(named, Route::UnsupportedAtari));
+        assert!(matches!(named, Route::Unsupported(Family::Atari2600)));
 
         let (undecided, _) = route(Path::new("game.bin"), &bytes, FamilyChoice::Auto, false);
         assert!(matches!(undecided, Route::AmbiguousAtari));
@@ -1071,6 +1069,6 @@ mod tests {
             FamilyChoice::Explicit(Family::Atari2600),
             false,
         );
-        assert!(matches!(forced, Route::UnsupportedAtari));
+        assert!(matches!(forced, Route::Unsupported(Family::Atari2600)));
     }
 }
