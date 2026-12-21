@@ -1547,12 +1547,12 @@ fn pce_core1_identity() {
     assert_eq!(Pce::REFERENCE_DOMAIN, top_time::DomainId::Pce);
     let tables = KINDS.map(|kind| Pce::table(kind).fingerprint());
     assert_eq!(tables, [0x0fd9_03a2_74b6_e875; 3]);
-    assert_eq!(sys.pce_schema_digest(), 0x4605_23a6_3d7c_f1b0);
+    assert_eq!(sys.pce_schema_digest(), 0x1abc_446c_b465_bf85);
     assert_eq!(
         sys.pce_fingerprint(),
         [
-            0xe8, 0xf3, 0xa0, 0x2c, 0x4a, 0x0b, 0xa2, 0x50, 0xe7, 0x42, 0xf0, 0xe0, 0x92, 0x46,
-            0xdf, 0x2e
+            0x61, 0x3e, 0xa0, 0x72, 0xfb, 0xdf, 0x31, 0xe9, 0xc9, 0x5a, 0x0a, 0x72, 0xc2, 0x13,
+            0x4a, 0x85
         ]
     );
     assert_eq!(

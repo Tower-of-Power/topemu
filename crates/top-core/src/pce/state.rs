@@ -27,8 +27,9 @@ const ROOT: [u8; 4] = *b"PCEB";
 const CPU_PATH: [u8; 4] = *b"CPU0";
 const VERSION: u16 = 1;
 const EPOCH: u32 = 1;
-// HuC6280 behaviour identity from the standalone action lock.
-const CPU_CONTRACT: u64 = 0x2ee4_065c_7d3c_04df;
+// HuC6280 action lock and XXH64 of current continuation digests in form order.
+const CPU_BEHAVIOUR: u64 = 0x426c_f053_f184_8316;
+const CPU_CONTRACT: u64 = 0xf7d3_bc49_7674_f6e7;
 
 pub struct Parameters {
     pub(super) profile: PceProfile,
@@ -53,6 +54,7 @@ impl Parameters {
         let mut digest = Sha256::new();
         digest.update(board::POLICY);
         digest.update(self.table);
+        digest.update(CPU_BEHAVIOUR.to_be_bytes());
         digest.update(CPU_CONTRACT.to_be_bytes());
         digest.update(self.profile.identity());
         digest.update(self.profile.boot_seed.to_be_bytes());
@@ -93,6 +95,10 @@ impl Parameters {
                 IdentityField {
                     name: "Exact table",
                     bytes: &self.table,
+                },
+                IdentityField {
+                    name: "HuC6280 behaviour",
+                    bytes: &CPU_BEHAVIOUR.to_be_bytes(),
                 },
                 IdentityField {
                     name: "HuC6280 continuation policy",

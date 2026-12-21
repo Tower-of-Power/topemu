@@ -31,6 +31,10 @@ impl PceTimebase {
     ];
     pub const LINE_MASTER: u64 = 1_365;
     pub const LINE: u64 = Self::LINE_MASTER * Self::MASTER;
+    pub const HSYNC: u64 = 1_128 * Self::MASTER;
+    pub const MILLISECOND: u64 = Self::TICKS_PER_SECOND / 1_000;
+    pub const FIELD_RATE: (u64, u64) = (1_125_000, 18_733);
+    pub const LONG_FIELD_RATE: (u64, u64) = (2_250_000, 37_609);
     pub const FIELD: u64 = 262 * Self::LINE;
     pub const LONG_FIELD: u64 = 263 * Self::LINE;
     pub const PSG: u64 = 6 * Self::MASTER;
@@ -124,6 +128,8 @@ const _: () = {
     assert!(lcm(lcm(lcm(lcm(236_250_000, 44_100), 48_000), 32_000), 75) == P::TICKS_PER_SECOND);
     assert!(P::MASTER * 236_250_000 == P::TICKS_PER_SECOND * 11);
     assert!(P::CDDA_SECTOR * 75 == P::TICKS_PER_SECOND);
+    assert!(P::FIELD_RATE.0 * P::FIELD == P::FIELD_RATE.1 * P::TICKS_PER_SECOND);
+    assert!(P::LONG_FIELD_RATE.0 * P::LONG_FIELD == P::LONG_FIELD_RATE.1 * P::TICKS_PER_SECOND);
     assert!(P::FIELD == 440_600_160 && P::LONG_FIELD == 442_281_840);
     assert!((32768 * (67800 + 50000) + 20480 * 42735) * P::PCM < 1u64 << 53);
 };
