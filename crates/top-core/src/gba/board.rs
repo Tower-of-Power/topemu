@@ -1483,19 +1483,19 @@ impl Machine {
                 combine(access, open)
             }
             Region::Video(space) => {
+                let video_at = self.devices.ppu.settled_cycle();
                 if let Some(mapping) = tx.video_mapping {
                     if tx.index + 1 < tx.count {
                         return 0;
                     }
                     let beat = video(aligned(tx.req.addr, tx.req.size), tx.req.size, space);
                     return self.devices.ppu.finish_read(
-                        cycle,
+                        video_at,
                         beat,
                         VideoReadMapping::from_mode(mapping),
                     );
                 }
                 let beat = video(addr, size, space);
-                let video_at = self.devices.ppu.settled_cycle();
                 self.devices.ppu.apply_port(
                     video_at,
                     beat,
