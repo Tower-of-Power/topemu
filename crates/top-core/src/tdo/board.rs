@@ -295,6 +295,7 @@
 //!      `0x0000_0000` (upper 24 bits zero per official \[3] p. 30, \[14]
 //!      p. 21; idle zero value `single-source (Opera)` \[6]) and writes
 //!      complete without aborting (`CycleStatus::Ok`).
+//!
 //!    SPORT uses the 9-bit page address, 1-bit VRAM set selector (bit 11),
 //!    and 3-bit special function selector (`[15:13]`) to perform VRAM
 //!    transfers, latch a fill word, fill masked pixels, or issue CBR reset

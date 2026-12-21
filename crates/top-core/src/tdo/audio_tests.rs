@@ -749,3 +749,46 @@ fn hex_lower(bytes: &[u8]) -> alloc::string::String {
     }
     out
 }
+
+#[test]
+fn post_msysbits_write_and_audio_dma_commit_ties() {
+    // ldr r1, [pc, #8]; mov r0, #0x22; str r0, [r1]; b .
+    const BIOS: &[(u32, u32)] = &[
+        (0, 0xE59F_1008),
+        (4, 0xE3A0_0022),
+        (8, 0xE581_0000),
+        (12, 0xEAFF_FFFE),
+        (16, 0x0330_0004),
+    ];
+    for delta in [-1, 0, 1] {
+        let mut sys = boot_synthetic(TdoProfile::Fz1Usa, BIOS);
+        let period = u64::from(sys.tdo_timebase().dspp());
+        let effect = (1..=300)
+            .find_map(|step| {
+                run_to(&mut sys, step * period);
+                let board = &sys.machine.sys.bus.board;
+                (board.in_flight_active && board.in_flight_addr == 0x0330_0004)
+                    .then_some(board.in_flight_effect)
+            })
+            .expect("granted MSYSBits store");
+
+        let bus = &mut sys.machine.sys.bus;
+        assert!(bus.dram.write(0x0010_0100, &0x1111_2222_u32.to_be_bytes()));
+        assert!(bus.vram.write(0x0100, &0x3333_4444_u32.to_be_bytes()));
+        bus.madam.write_word(0x0400, 0x0010_0100);
+        bus.madam.write_word(0x0404, 0);
+        let transfer = effect.checked_add_signed(delta).unwrap();
+        assert!(transfer >= sys.cut().edge);
+        assert!(sys.machine.sys.bus.madam.grant_audio_dma(0, 1, transfer));
+        run_to(&mut sys, effect + 2);
+
+        // At the tie the DMA reads the old DRAM target, before the CPU strobe
+        // changes the same address to a VRAM target. The overlay stays active.
+        assert_eq!(
+            sys.tdo_dspp().peek_ei_head(0),
+            Some(if delta <= 0 { 0x1111 } else { 0x3333 })
+        );
+        assert_eq!(sys.tdo_madam().peek_word(4), 0x22);
+        assert!(sys.tdo_overlay_active());
+    }
+}

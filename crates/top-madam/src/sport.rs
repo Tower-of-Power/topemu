@@ -52,7 +52,7 @@ pub enum SportFunction {
 pub struct SportRequest {
     /// Selected special VRAM function (`0..=3` documented, `4..=7` undocumented).
     pub function: SportFunction,
-    /// VRAM set selector (`bits [12:11]`, 0 for retail 1 MiB VRAM).
+    /// VRAM set selector (`bit [11]`, 0 for retail 1 MiB VRAM).
     pub set: u8,
     /// 9-bit page index within the 1 MiB VRAM set (`0..512`, 2 KiB per page).
     pub page: u16,
@@ -71,7 +71,7 @@ impl SportRequest {
             3 => SportFunction::CbrReset,
             _ => SportFunction::Undocumented,
         };
-        let set = ((offset >> 11) & 0x3).to_le_bytes()[0];
+        let set = ((offset >> 11) & 1).to_le_bytes()[0];
         let [lo, hi, ..] = ((offset >> 2) & 0x1FF).to_le_bytes();
         let page = u16::from_le_bytes([lo, hi]);
         Self {
@@ -143,20 +143,17 @@ impl Madam {
             return SportOutcome::AbortedSerialClocks;
         }
         let req = SportRequest::decode(addr);
-        if req.function != SportFunction::Transfer {
-            return SportOutcome::Done;
+        match req.function {
+            SportFunction::CbrReset => return self.sport_cbr_reset(),
+            SportFunction::SetColor => return SportOutcome::Done,
+            _ => {}
         }
-        let vram_offset = req.vram_byte_offset();
-        let Some(end) = vram_offset.checked_add(SAM_PAGE_BYTES) else {
-            self.record_priv_fault(PRIV_SPORT_RANGE);
-            self.record_abort(abort::ADDR_RANGE);
-            return SportOutcome::AbortedRange;
+        let vram_offset = match self.sport_page(req, vram.len()) {
+            Ok(offset) if req.function == SportFunction::Transfer => offset,
+            Ok(_) => return SportOutcome::Done,
+            Err(outcome) => return outcome,
         };
-        if end > vram.len() {
-            self.record_priv_fault(PRIV_SPORT_RANGE);
-            self.record_abort(abort::ADDR_RANGE);
-            return SportOutcome::AbortedRange;
-        }
+        let end = vram_offset + SAM_PAGE_BYTES;
         assert!(sam.write(SAM_SPORT_OFFSET, &vram.bytes()[vram_offset..end]));
         self.state.sport_sam_page = req.page;
         self.state.sport_sam_valid = true;
@@ -187,44 +184,19 @@ impl Madam {
             return SportOutcome::AbortedSerialClocks;
         }
         let req = SportRequest::decode(addr);
-        match req.function {
+        let fill_color = match req.function {
             SportFunction::SetColor => {
                 self.state.sport_flash_color = data;
-                SportOutcome::Done
+                return SportOutcome::Done;
             }
-            SportFunction::CbrReset => {
-                self.state.sport_flash_color = 0;
-                self.state.sport_sam_valid = false;
-                SportOutcome::Done
-            }
-            SportFunction::Transfer => self.sport_masked_page_write(req, data, None, vram, sam),
-            SportFunction::FlashFill => {
-                let color = self.state.sport_flash_color;
-                self.sport_masked_page_write(req, data, Some(color), vram, sam)
-            }
-            SportFunction::Undocumented => SportOutcome::Done,
-        }
-    }
-
-    fn sport_masked_page_write(
-        &mut self,
-        req: SportRequest,
-        mask: u32,
-        fill_color: Option<u32>,
-        vram: &mut MemBlock,
-        sam: &MemBlock,
-    ) -> SportOutcome {
-        let vram_offset = req.vram_byte_offset();
-        let Some(end) = vram_offset.checked_add(SAM_PAGE_BYTES) else {
-            self.record_priv_fault(PRIV_SPORT_RANGE);
-            self.record_abort(abort::ADDR_RANGE);
-            return SportOutcome::AbortedRange;
+            SportFunction::CbrReset => return self.sport_cbr_reset(),
+            SportFunction::Transfer | SportFunction::Undocumented => None,
+            SportFunction::FlashFill => Some(self.state.sport_flash_color),
         };
-        if end > vram.len() {
-            self.record_priv_fault(PRIV_SPORT_RANGE);
-            self.record_abort(abort::ADDR_RANGE);
-            return SportOutcome::AbortedRange;
-        }
+        let vram_offset = match self.sport_page(req, vram.len()) {
+            Ok(offset) => offset,
+            Err(outcome) => return outcome,
+        };
         let mut page_buf = [0u8; SAM_PAGE_BYTES];
         let vram_bytes = vram.bytes();
         let sam_bytes = sam.bytes();
@@ -233,11 +205,35 @@ impl Madam {
             let old_word = read_be_word(vram_bytes, vram_offset + off);
             let src_word =
                 fill_color.unwrap_or_else(|| read_be_word(sam_bytes, SAM_SPORT_OFFSET + off));
-            let merged = (old_word & !mask) | (src_word & mask);
+            let merged = (old_word & !data) | (src_word & data);
             page_buf[off..off + 4].copy_from_slice(&merged.to_be_bytes());
         }
         assert!(vram.write(vram_offset, &page_buf));
         SportOutcome::WroteVram { vram_offset }
+    }
+
+    fn sport_cbr_reset(&mut self) -> SportOutcome {
+        self.state.sport_flash_color = 0;
+        self.state.sport_sam_valid = false;
+        SportOutcome::Done
+    }
+
+    fn sport_page(&mut self, req: SportRequest, vram_len: usize) -> Result<usize, SportOutcome> {
+        let offset = req.vram_byte_offset();
+        if req.function != SportFunction::Undocumented {
+            if u32::from(req.set) >= (self.state.msysbits & 7) {
+                self.record_priv_fault(PRIV_SPORT_RANGE);
+                self.record_abort(abort::ADDR_RANGE);
+                return Err(SportOutcome::AbortedRange);
+            }
+            if offset + SAM_PAGE_BYTES > vram_len {
+                return Err(SportOutcome::Done);
+            }
+        }
+        if req.function == SportFunction::Undocumented {
+            return Err(SportOutcome::Done);
+        }
+        Ok(offset)
     }
 }
 

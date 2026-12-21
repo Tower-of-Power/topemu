@@ -5,21 +5,17 @@
 
 use top_state::MemBlock;
 
-use crate::Madam;
 use crate::regs::mctl;
 use crate::sport::{SAM_LINE_BYTES, SAM_LINE_PIXELS, SAM_VDL_CURR_OFFSET, SAM_VDL_PREV_OFFSET};
 use crate::state::{
     DMA_VDL_CTRL_INDEX, DMA_VDL_CURR_INDEX, DMA_VDL_PREV_INDEX, VDL_ADDR_MASK, VDL_NEXT_ADDR_MASK,
     VDL_PERSISTENCE_MASK,
 };
+use crate::{Madam, RamLayout};
 
 /// Maximum words in a single VDL entry: 4 mandatory header words plus up to
 /// 63 command words (6-bit command count in header word 0 bits `[14:9]`).
 pub const MAX_VDL_ENTRY_WORDS: usize = 67;
-
-const DRAM_END: u32 = 0x0020_0000;
-const VRAM_BASE: u32 = 0x0020_0000;
-const VRAM_END: u32 = 0x0030_0000;
 
 const VDL_HIGH_VERTICAL: u32 = 1 << 19;
 const VDL_RELATIVE_LINK: u32 = 1 << 18;
@@ -106,7 +102,6 @@ impl Madam {
     pub fn fetch_vdl_entry(
         &mut self,
         forced: bool,
-        dram: &[u8],
         vram: &[u8],
         out: &mut [u32; MAX_VDL_ENTRY_WORDS],
     ) -> Option<VdlFetchRecord> {
@@ -134,37 +129,35 @@ impl Madam {
             return None;
         }
 
-        let header = read_ram_words::<4>(target, dram, vram)?;
-        let word0 = header[0];
-        let cmd_count = ((word0 >> 9) & 0x3F) as usize;
-        let total = 4 + cmd_count;
-        if total > MAX_VDL_ENTRY_WORDS {
-            return None;
-        }
-        if !read_ram_slice(target, total, dram, vram, &mut out[..total]) {
+        let Some(entry) = vdl_entry_bytes(self.ram_layout(), target, vram) else {
             if forced {
                 self.state.vdl_active = false;
                 self.state.vdl_hold = false;
                 self.state.vdl_lines_rem = 0;
             }
             return None;
+        };
+        for (word, bytes) in out.iter_mut().zip(entry.chunks_exact(4)) {
+            *word = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
         }
+        let word0 = out[0];
+        let total = entry.len() / 4;
 
         self.state.vdl_dma_ctrl = word0;
         self.state.dma_stack[DMA_VDL_CTRL_INDEX] = word0;
         if (word0 & VDL_LOAD_CURRENT) != 0 {
-            self.state.vdl_curr_addr = header[1] & VDL_ADDR_MASK;
+            self.state.vdl_curr_addr = out[1] & VDL_ADDR_MASK;
         }
         if (word0 & VDL_LOAD_PREVIOUS) != 0 {
-            self.state.vdl_prev_addr = header[2] & VDL_ADDR_MASK;
+            self.state.vdl_prev_addr = out[2] & VDL_ADDR_MASK;
         }
         self.state.dma_stack[DMA_VDL_PREV_INDEX] = self.state.vdl_prev_addr;
         self.state.dma_stack[DMA_VDL_CURR_INDEX] = self.state.vdl_curr_addr;
 
         self.state.vdl_next_addr = if (word0 & VDL_RELATIVE_LINK) != 0 {
-            target.wrapping_add(16).wrapping_add(header[3]) & VDL_NEXT_ADDR_MASK
+            target.wrapping_add(16).wrapping_add(out[3]) & VDL_NEXT_ADDR_MASK
         } else {
-            header[3] & VDL_NEXT_ADDR_MASK
+            out[3] & VDL_NEXT_ADDR_MASK
         };
 
         let [lo, hi, ..] = word0.to_le_bytes();
@@ -203,10 +196,23 @@ impl Madam {
 
         let mut row_buf = [0u8; SAM_LINE_BYTES];
         let byte_len = usize::from(pixels) * 2;
-        capture_vram_row(curr_addr, pixels, vram.bytes(), &mut row_buf[..byte_len]);
+        let layout = self.ram_layout();
+        capture_vram_row(
+            layout,
+            curr_addr,
+            pixels,
+            vram.bytes(),
+            &mut row_buf[..byte_len],
+        );
         assert!(sam.write(SAM_VDL_CURR_OFFSET, &row_buf[..byte_len]));
 
-        capture_vram_row(prev_addr, pixels, vram.bytes(), &mut row_buf[..byte_len]);
+        capture_vram_row(
+            layout,
+            prev_addr,
+            pixels,
+            vram.bytes(),
+            &mut row_buf[..byte_len],
+        );
         assert!(sam.write(SAM_VDL_PREV_OFFSET, &row_buf[..byte_len]));
 
         self.state.vdl_row_pixels = pixels;
@@ -276,13 +282,12 @@ const fn step_row_addr(addr: u32, modulo: u16, high_vertical: bool) -> u32 {
     next & VDL_ADDR_MASK
 }
 
-fn capture_vram_row(line_addr: u32, pixels: u16, vram: &[u8], dst: &mut [u8]) {
+fn capture_vram_row(layout: RamLayout, line_addr: u32, pixels: u16, vram: &[u8], dst: &mut [u8]) {
     let base = line_addr & VDL_ADDR_MASK;
     for col in 0..usize::from(pixels) {
         let phys = base.wrapping_add(u32::try_from(col * 4).unwrap_or(u32::MAX));
         let dst_off = col * 2;
-        if (VRAM_BASE..VRAM_END).contains(&phys) {
-            let vram_off = (phys - VRAM_BASE) as usize;
+        if let Some(vram_off) = layout.vram_offset(phys) {
             if vram_off + 2 <= vram.len() {
                 dst[dst_off] = vram[vram_off];
                 dst[dst_off + 1] = vram[vram_off + 1];
@@ -294,36 +299,11 @@ fn capture_vram_row(line_addr: u32, pixels: u16, vram: &[u8], dst: &mut [u8]) {
     }
 }
 
-fn read_ram_words<const N: usize>(addr: u32, dram: &[u8], vram: &[u8]) -> Option<[u32; N]> {
-    let mut words = [0u32; N];
-    if read_ram_slice(addr, N, dram, vram, &mut words) {
-        Some(words)
-    } else {
-        None
-    }
-}
-
-// Supports both DRAM and VRAM reads for VDL entries; framebuffer row captures stay VRAM-only.
-fn read_ram_slice(addr: u32, count: usize, dram: &[u8], vram: &[u8], out: &mut [u32]) -> bool {
-    let Some(byte_len) = count.checked_mul(4) else {
-        return false;
-    };
-    let (slice, offset) = if addr < DRAM_END {
-        (dram, addr as usize)
-    } else if addr < VRAM_END {
-        (vram, (addr - VRAM_BASE) as usize)
-    } else {
-        return false;
-    };
-    let Some(end) = offset.checked_add(byte_len) else {
-        return false;
-    };
-    if end > slice.len() {
-        return false;
-    }
-    for (idx, word) in out.iter_mut().take(count).enumerate() {
-        let off = offset + idx * 4;
-        *word = u32::from_be_bytes([slice[off], slice[off + 1], slice[off + 2], slice[off + 3]]);
-    }
-    true
+fn vdl_entry_bytes(layout: RamLayout, addr: u32, vram: &[u8]) -> Option<&[u8]> {
+    let offset = layout.vram_offset(addr)?;
+    let hdr = vram.get(offset..offset + 4)?;
+    let ctrl = u32::from_be_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]);
+    let words = 4 + ((ctrl >> 9) & 0x3F);
+    let last = layout.vram_offset(addr + words * 4 - 1)?;
+    vram.get(offset..=last)
 }

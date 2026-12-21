@@ -205,10 +205,9 @@
 //! 5E0 / 5F0         Unused / unassigned
 //! ```
 //!
-//! SPORT/SVF uses `0x0320_0000` + (function << 13) + (set << 11)
-//! + (page << 2), with 3 function bits `[15:13]`, 1 VRAM set bit `[11]`
-//! (`bit 12` and `[19:16]` are zero/unused), and 9 page bits `[10:2]`
-//! within each 1 MiB set. \[2]\[3]
+//! SPORT/SVF uses `0x0320_0000 + (function << 13) + (set << 11) + (page << 2)`.
+//! The decoder ignores bit 12 and bits `[19:16]`. Bits `[10:2]` select a page
+//! within its 1 MiB set. \[2]\[3]
 //!
 //! ```text
 //! Function    Access    Effect
@@ -824,6 +823,7 @@ mod audio_dma;
 pub mod cel;
 pub mod matrix;
 mod pbus_dma;
+mod ram;
 mod regs;
 pub mod sport;
 pub mod state;
@@ -851,6 +851,7 @@ pub use matrix::{
     matrix_ctrl, matrix_op, matrix_status,
 };
 pub use pbus_dma::PbusBeat;
+pub use ram::{RamAddress, RamLayout};
 pub use regs::{MadamBusRegion, abort, mctl};
 pub use sport::{
     PRIV_SPORT_RANGE, SAM_KEY, SAM_LINE_BYTES, SAM_LINE_PIXELS, SAM_MEM_LEN, SAM_PAGE_BYTES,

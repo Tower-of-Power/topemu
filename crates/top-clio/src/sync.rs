@@ -11,7 +11,7 @@ const VINT_FIRST_DOT: u16 = 4;
 const VINT_LAST_DOT: u16 = 6;
 const DISPLAY_PAL_SELECT: u32 = 1 << 27;
 const DISPLAY_SPECIAL_640: u32 = 1 << 26;
-pub(crate) const WDOG_EXPIRY: u8 = 10;
+pub(crate) const WDOG_EXPIRY: u8 = 189;
 
 /// Pulses observed during a raster advance. Batched advances combine pulses
 /// with OR. Advance by one deadline at a time to preserve their order.

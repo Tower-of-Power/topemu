@@ -12,8 +12,8 @@ use top_clio::{
 };
 use top_dspp::Dspp;
 use top_madam::{
-    AudioDmaBeat, AudioDmaDirection, Madam, MadamBusRegion, PbusBeat, SAM_KEY, SAM_MEM_LEN,
-    SportOutcome, abort, mctl,
+    AudioDmaBeat, AudioDmaDirection, Madam, MadamBusRegion, PbusBeat, RamAddress, SAM_KEY,
+    SAM_MEM_LEN, SportOutcome, abort, mctl,
 };
 use top_state::{MemBlock, MemClass, MemId, Pod, StateError};
 use top_time::TdoTimebase;
@@ -386,7 +386,7 @@ impl TdoBus {
         let ch = usize::from(beat.channel);
         let word = match beat.direction {
             AudioDmaDirection::RamToDspp => {
-                let data = match pbus_ram(beat.address) {
+                let data = match self.ram_target(beat.address) {
                     Some((TdoTarget::Dram, offset)) => read_be_word(self.dram.bytes(), offset),
                     Some((TdoTarget::Vram, offset)) => read_be_word(self.vram.bytes(), offset),
                     _ => 0,
@@ -409,7 +409,7 @@ impl TdoBus {
                 let hi = self.dspp.pop_eo(ch).unwrap_or(0);
                 let lo = self.dspp.pop_eo(ch).unwrap_or(0);
                 let data = (u32::from(hi) << 16) | u32::from(lo);
-                match pbus_ram(beat.address) {
+                match self.ram_target(beat.address) {
                     Some((TdoTarget::Dram, offset)) => {
                         write_mem(&mut self.dram, offset, Size::Long, data);
                     }
@@ -521,7 +521,7 @@ impl TdoBus {
             4
         };
         let phys_addr = cur_addr & 0x00FF_FFFC;
-        if phys_addr >= 0x0030_0000 {
+        if self.ram_target(phys_addr).is_none() {
             self.clio.latch_badbits_priv();
             self.xbus.disarm_dma();
             self.clio.finish_xbus_dma();
@@ -648,27 +648,47 @@ impl TdoBus {
         self.clio.raise_int0(CLIO_INT0_DEXINT);
     }
 
-    fn read_physical_ram_word(&self, phys_addr: u32) -> (TdoTarget, u32) {
-        if phys_addr < 0x0020_0000 {
-            (
-                TdoTarget::Dram,
-                read_be_word(self.dram.bytes(), phys_addr as usize),
-            )
-        } else {
-            (
-                TdoTarget::Vram,
-                read_be_word(self.vram.bytes(), (phys_addr - 0x0020_0000) as usize),
-            )
+    pub(super) fn ram_target(&self, addr: u32) -> Option<(TdoTarget, usize)> {
+        self.madam
+            .ram_layout()
+            .decode(addr)
+            .map(|mapped| match mapped {
+                RamAddress::Dram(offset) => (TdoTarget::Dram, offset),
+                RamAddress::Vram(offset) => (TdoTarget::Vram, offset),
+            })
+    }
+
+    fn read_physical_ram_word(&self, addr: u32) -> (TdoTarget, u32) {
+        match self.ram_target(addr) {
+            Some((TdoTarget::Dram, offset)) => {
+                (TdoTarget::Dram, read_be_word(self.dram.bytes(), offset))
+            }
+            Some((TdoTarget::Vram, offset)) => {
+                (TdoTarget::Vram, read_be_word(self.vram.bytes(), offset))
+            }
+            _ => (TdoTarget::Unclaimed, UNCLAIMED_WORD),
         }
     }
 
-    fn write_physical_ram_bytes(&mut self, phys_addr: u32, bytes: &[u8]) -> TdoTarget {
-        if phys_addr < 0x0020_0000 {
-            assert!(self.dram.write(phys_addr as usize, bytes));
-            TdoTarget::Dram
+    fn write_physical_ram_bytes(&mut self, addr: u32, bytes: &[u8]) -> TdoTarget {
+        match self.ram_target(addr) {
+            Some((TdoTarget::Dram, offset)) => {
+                assert!(self.dram.write(offset, bytes));
+                TdoTarget::Dram
+            }
+            Some((TdoTarget::Vram, offset)) => {
+                assert!(self.vram.write(offset, bytes));
+                TdoTarget::Vram
+            }
+            _ => TdoTarget::Unclaimed,
+        }
+    }
+
+    fn read_cpu_ram_word(&self, addr: u32) -> u32 {
+        if self.board.overlay_active {
+            self.read_selected_rom_word(addr)
         } else {
-            assert!(self.vram.write((phys_addr - 0x0020_0000) as usize, bytes));
-            TdoTarget::Vram
+            self.read_physical_ram_word(addr).1
         }
     }
 
@@ -707,21 +727,14 @@ impl TdoBus {
     #[must_use]
     pub(crate) fn classify_target(&self, addr: u32, is_write: bool) -> TdoTarget {
         match addr {
-            0x0000_0000..=0x001F_FFFF => {
+            0x0000_0000..=0x02FF_FFFF => {
                 if !is_write && self.board.overlay_active {
                     TdoTarget::Rom
                 } else {
-                    TdoTarget::Dram
+                    self.ram_target(addr)
+                        .map_or(TdoTarget::Unclaimed, |(target, _)| target)
                 }
             }
-            0x0020_0000..=0x002F_FFFF => {
-                if !is_write && self.board.overlay_active {
-                    TdoTarget::Rom
-                } else {
-                    TdoTarget::Vram
-                }
-            }
-            0x0030_0000..=0x02FF_FFFF if !is_write && self.board.overlay_active => TdoTarget::Rom,
             0x0300_0000..=0x030F_FFFF | 0x0600_0000..=0x060F_FFFF => TdoTarget::Rom,
             0x0314_0000..=0x0317_FFFF => TdoTarget::Nvram,
             0x0320_0000..=0x032F_FFFF => TdoTarget::Sport,
@@ -752,14 +765,14 @@ impl TdoBus {
 
     /// DMA uses the physical RAM port and cannot see the ARM reset overlay.
     pub(super) fn exchange_pbus(&mut self, at: u64, beat: PbusBeat) -> u32 {
-        let send = match pbus_ram(beat.source) {
+        let send = match self.ram_target(beat.source) {
             Some((TdoTarget::Dram, offset)) => read_be_word(self.dram.bytes(), offset),
             Some((TdoTarget::Vram, offset)) => read_be_word(self.vram.bytes(), offset),
             _ => u32::MAX,
         };
         let clock = u64::from(self.timebase.dspp());
         let receive = self.pbus.exchange_word(at, clock, send, beat.complete);
-        match pbus_ram(beat.destination) {
+        match self.ram_target(beat.destination) {
             Some((TdoTarget::Dram, offset)) => {
                 write_mem(&mut self.dram, offset, Size::Long, receive);
             }
@@ -782,27 +795,7 @@ impl TdoBus {
     pub(crate) fn peek_word(&self, addr: u32) -> u32 {
         let aligned = addr & !3;
         match aligned {
-            0x0000_0000..=0x001F_FFFF => {
-                if self.board.overlay_active {
-                    self.read_selected_rom_word(aligned)
-                } else {
-                    read_be_word(self.dram.bytes(), aligned as usize)
-                }
-            }
-            0x0020_0000..=0x002F_FFFF => {
-                if self.board.overlay_active {
-                    self.read_selected_rom_word(aligned)
-                } else {
-                    read_be_word(self.vram.bytes(), (aligned - 0x0020_0000) as usize)
-                }
-            }
-            0x0030_0000..=0x02FF_FFFF => {
-                if self.board.overlay_active {
-                    self.read_selected_rom_word(aligned)
-                } else {
-                    UNCLAIMED_WORD
-                }
-            }
+            0x0000_0000..=0x02FF_FFFF => self.read_cpu_ram_word(aligned),
             0x0300_0000..=0x030F_FFFF | 0x0600_0000..=0x060F_FFFF => {
                 self.read_selected_rom_word(aligned)
             }
@@ -810,7 +803,7 @@ impl TdoBus {
                 let idx = ((aligned >> 2) & 0x7FFF) as usize;
                 u32::from(self.nvram.bytes()[idx])
             }
-            0x0320_0000..=0x032F_FFFF => 0,
+            0x0318_0000..=0x032F_FFFF => 0,
             0x0330_0000..=0x0330_07FF => self.madam.peek_word(aligned & 0x07FC),
             0x0340_0000..=0x0340_3FFF => {
                 let offset = aligned & 0x3FFC;
@@ -865,30 +858,11 @@ impl TdoBus {
     ) -> (u32, CycleStatus, Option<SportOutcome>) {
         let aligned = addr & !3;
         match aligned {
-            0x0000_0000..=0x001F_FFFF => {
-                let word = if self.board.overlay_active {
-                    self.read_selected_rom_word(aligned)
-                } else {
-                    read_be_word(self.dram.bytes(), aligned as usize)
-                };
-                (extract_be(word, size, addr), CycleStatus::Ok, None)
-            }
-            0x0020_0000..=0x002F_FFFF => {
-                let word = if self.board.overlay_active {
-                    self.read_selected_rom_word(aligned)
-                } else {
-                    read_be_word(self.vram.bytes(), (aligned - 0x0020_0000) as usize)
-                };
-                (extract_be(word, size, addr), CycleStatus::Ok, None)
-            }
-            0x0030_0000..=0x02FF_FFFF => {
-                let word = if self.board.overlay_active {
-                    self.read_selected_rom_word(aligned)
-                } else {
-                    UNCLAIMED_WORD
-                };
-                (extract_be(word, size, addr), CycleStatus::Ok, None)
-            }
+            0x0000_0000..=0x02FF_FFFF => (
+                extract_be(self.read_cpu_ram_word(aligned), size, addr),
+                CycleStatus::Ok,
+                None,
+            ),
             0x0300_0000..=0x030F_FFFF | 0x0600_0000..=0x060F_FFFF => {
                 let word = self.read_selected_rom_word(aligned);
                 (extract_be(word, size, addr), CycleStatus::Ok, None)
@@ -898,6 +872,7 @@ impl TdoBus {
                 let word = u32::from(self.nvram.bytes()[idx]);
                 (extract_be(word, size, addr), CycleStatus::Ok, None)
             }
+            0x0318_0000..=0x031F_FFFF => (0, CycleStatus::Ok, None),
             0x0320_0000..=0x032F_FFFF => self.read_sport(aligned, privileged),
             0x0330_0000..=0x0330_07FF => {
                 if !privileged {
@@ -934,22 +909,23 @@ impl TdoBus {
         } = transfer;
         let aligned = addr & !3;
         match aligned {
-            0x0000_0000..=0x001F_FFFF => {
+            0x0000_0000..=0x02FF_FFFF => {
+                if addr < 0x0100_0000 {
+                    self.board.overlay_active = false;
+                }
                 if !privileged && !self.madam.fence_allows_user_write(addr) {
                     self.madam.record_abort(abort::FENCE);
                     return (CycleStatus::BusError, None);
                 }
-                // First DRAM store clears the reset ROM shadow AND writes DRAM (board.rs note 1).
-                self.board.overlay_active = false;
-                write_mem(&mut self.dram, addr as usize, size, data);
-                (CycleStatus::Ok, None)
-            }
-            0x0020_0000..=0x002F_FFFF => {
-                if !privileged && !self.madam.fence_allows_user_write(addr) {
-                    self.madam.record_abort(abort::FENCE);
-                    return (CycleStatus::BusError, None);
+                match self.ram_target(addr) {
+                    Some((TdoTarget::Dram, offset)) => {
+                        write_mem(&mut self.dram, offset, size, data);
+                    }
+                    Some((TdoTarget::Vram, offset)) => {
+                        write_mem(&mut self.vram, offset, size, data);
+                    }
+                    _ => {}
                 }
-                write_mem(&mut self.vram, (addr - 0x0020_0000) as usize, size, data);
                 (CycleStatus::Ok, None)
             }
             0x0300_0000..=0x030F_FFFF | 0x0600_0000..=0x060F_FFFF => {
@@ -1050,13 +1026,7 @@ impl TdoBus {
             return (extract_be(word, size, addr), CycleStatus::Ok, None);
         }
         match self.clio.read_word(offset) {
-            ClioReadOutcome::Value(word) => {
-                if offset == 0x0024 {
-                    let dac_period = self.current_dac_period();
-                    self.audio.resync_dac_schedule(effect_tick, dac_period);
-                }
-                (extract_be(word, size, addr), CycleStatus::Ok, None)
-            }
+            ClioReadOutcome::Value(word) => (extract_be(word, size, addr), CycleStatus::Ok, None),
             ClioReadOutcome::Xbus { op, dev_sel } => {
                 if !self.clio.dipir_allows_read(op, dev_sel) {
                     self.madam.record_abort(abort::CLIOT);
@@ -1295,16 +1265,6 @@ impl TdoBus {
         if vdl_head || video_dma || (vint_set && clut_or_video) {
             self.board.video_setup_reached = true;
         }
-    }
-}
-
-// Unfitted addresses do not select RAM. Channel 8 fault details are U-1037.
-#[must_use]
-pub(super) const fn pbus_ram(addr: u32) -> Option<(TdoTarget, usize)> {
-    match addr {
-        0x0000_0000..=0x001F_FFFF => Some((TdoTarget::Dram, addr as usize)),
-        0x0020_0000..=0x002F_FFFF => Some((TdoTarget::Vram, (addr - 0x0020_0000) as usize)),
-        _ => None,
     }
 }
 

@@ -87,7 +87,7 @@ impl Clio {
         self.local_word(offset).unwrap_or(0)
     }
 
-    /// Reads a word, acknowledging read-clear registers and advancing RAND.
+    /// Reads a word, advancing RAND when selected.
     /// External reads are returned for the board to check with
     /// `dipir_allows_read` and execute or abort.
     #[must_use]
@@ -96,8 +96,6 @@ impl Clio {
             return ClioReadOutcome::Unmapped;
         }
         let op = match offset {
-            0x0020 => return ClioReadOutcome::Value(core::mem::take(&mut self.state.audin)),
-            0x0024 => return ClioReadOutcome::Value(core::mem::take(&mut self.state.audout)),
             0x003c => {
                 let current = self.state.rand;
                 self.state.rand = next_rand(current);
