@@ -50,6 +50,78 @@
 //! — the Mega CD boot spec (`crates/top-core/src/mcd/bios.rs`), \[3] §§8–9, M-NGCD
 //! plan (ADR-0016 scope).
 //!
+//! ## 7. Jaguar CD probe (S-JAG-MEDIA, #566)
+//!
+//! 1. **Boot-track location (official, [JG1]).** The first track of the
+//!    second session carries the boot header in audio-type raw sectors.
+//!    Atari's guide numbers that session 1. The session-aware manifest
+//!    numbers it 2. Find the track through the validated TOC, regardless of
+//!    its disc-wide track number or whether later sessions exist. Two
+//!    audio sessions provide weak evidence ([JG2], single-source audit).
+//!    An extension, filename, gap length, catalogue hit or audio flag alone
+//!    cannot establish a Jaguar candidate.
+//!
+//! 2. **Bounded marker (project policy, [JG1], [JG3]).** On that first
+//!    track of session 2, inspect at most the last stored INDEX 00 sector
+//!    immediately adjacent to INDEX 01 and the first 32 stored program
+//!    sectors, stopping at program end. Match the complete 32 bytes
+//!    `ATARI APPROVED DATA HEADER ATRI ` (the final byte is ASCII space,
+//!    the boot track's sequence value). Compare in Jaguar word order, with
+//!    a reversible adjacent-byte swap from the raw BIN view defined in
+//!    `model.rs`. Match at 16-bit offsets relative to the raw sector stream,
+//!    including a match across consecutive stored sector boundaries. Reset
+//!    the match at any unavailable, synthesized or non-audio-type extent.
+//!    Propagate a provider I/O or integrity fault through the resolver.
+//!    The 33-sector ceiling is a probe budget. The official header includes
+//!    a sync preamble, but the probe uses the full marker alone so a missing
+//!    preamble can still produce evidence when the marker survives. The
+//!    reference reports both pair order and a truncated preamble near
+//!    INDEX 01 (single-source, [JG3]). Neither the probe nor its classifier
+//!    changes media bytes or determines authentication or bootability.
+//!
+//! 3. **Shared decision (project policy, [JG4]).** Scan and open run this
+//!    probe on the same admitted timeline, before an audio-only early
+//!    return. Run applicable family probes independently so a Jaguar match
+//!    can coexist with evidence from a data-track probe. Legacy probes
+//!    retain their own layout requirements. The current candidate set
+//!    already holds Sega CD, Neo Geo CD and 3DO. Add Jaguar CD and retain
+//!    every positive candidate once in stable order, with Jaguar CD after
+//!    3DO. Return Identified for one strong candidate and typed Ambiguous
+//!    for two or more. Preserve AudioOnly, Unidentified and Empty when
+//!    appropriate. A missing marker, exhausted window or unresolved
+//!    session placement yields no automatic Jaguar candidate. Retain the
+//!    relevant diagnostics, including missing per-session geometry.
+//!    Explicit Jaguar CD selection mounts an admitted audio CD in the CD
+//!    player or starts with an empty drive. It resolves family ambiguity
+//!    independently of the probe and cannot bypass media validation.
+//!    Firmware and drive behaviour are specified in
+//!    [S-JAG-CD #562](https://github.com/Tower-of-Power/topemu/issues/562).
+//!
+//! ### Jaguar CD probe known unknown
+//!
+//! - U-2871 (unknown, [JG1], [JG3]) — Coverage of the bounded marker probe
+//!   for unusual masters and damaged dumps. Measure marker offsets and
+//!   representations on verified pressings and compare with known-good
+//!   boot captures. Until then keep explicit family selection available.
+//!
+//! ### Jaguar CD probe references
+//!
+//! - [JG1] Atari Corp., Jaguar CD-ROM developer manual (1995 scanned
+//!   edition, no revision shown in the public transcription), §§1 and 6.
+//!   [Atari Jaguar Developer Reference, Disc & Data Format](https://asterick.github.io/jag-docs/cdrom/data-format.html).
+//! - [JG2] [P0 Jaguar CD media audit, 2026-12-21](https://github.com/Tower-of-Power/topemu/issues/533#issuecomment-7927308833).
+//! - [JG3] Virtual Jaguar libretro v3.16.0, `128e158ea460cdf0ff76b1341b7ff12f1bc6c78e`,
+//!   [`src/cd/cdintf.c:668–690,1148–1159`](https://github.com/libretro/virtualjaguar-libretro/blob/128e158ea460cdf0ff76b1341b7ff12f1bc6c78e/src/cd/cdintf.c),
+//!   [`docs/cd-known-issues.md:142–159`](https://github.com/libretro/virtualjaguar-libretro/blob/128e158ea460cdf0ff76b1341b7ff12f1bc6c78e/docs/cd-known-issues.md#L142-L159).
+//! - [JG4] TopEmu baseline `4690edb6`, `crates/top-content/src/disc/family.rs:78–83,104–218,266–340`,
+//!   `crates/top-content/src/disc/import_stream.rs:90–118` and
+//!   `crates/top-content/src/disc/chd.rs:1111–1158`.
+//!
+//! [JG1]: https://asterick.github.io/jag-docs/cdrom/data-format.html
+//! [JG2]: https://github.com/Tower-of-Power/topemu/issues/533#issuecomment-7927308833
+//! [JG3]: https://github.com/libretro/virtualjaguar-libretro/blob/128e158ea460cdf0ff76b1341b7ff12f1bc6c78e/src/cd/cdintf.c
+//! [JG4]: https://github.com/Tower-of-Power/topemu/blob/4690edb6/crates/top-content/src/disc/family.rs
+//!
 //! # Known unknowns
 //!
 //! - [U-0716] — mechanism states and boot
