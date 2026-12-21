@@ -489,6 +489,7 @@ const fn name(family: Family) -> &'static str {
         Family::Snes => "snes",
         Family::Nes => "nes",
         Family::Fds => "fds",
+        Family::GameBoyAdvance => "gba",
         Family::Lynx => "lynx",
         Family::Atari5200 => "a52",
     }
@@ -535,7 +536,8 @@ fn route(path: &Path, image: &[u8], choice: FamilyChoice, pal: bool) -> (Route, 
                 | Family::Snes
                 | Family::Nes
                 | Family::Fds
-                | Family::Atari5200 => Route::LegacyLoadError,
+                | Family::Atari5200
+                | Family::GameBoyAdvance => Route::LegacyLoadError,
             };
             return (route, result.conflicting_hints);
         }

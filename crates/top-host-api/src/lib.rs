@@ -21,7 +21,6 @@ pub use top_bus::av::{Level, RumbleMotor};
 pub use top_time::{DomainId, Time};
 pub mod a5200;
 
-
 /// Registered SVP clock enhancement, shared by session and host settings.
 pub const SVP_CLOCK_KEY: &str = "HACK-0021";
 pub const X32_FAST_CARTRIDGE_ROM_KEY: &str = "HACK-0027";

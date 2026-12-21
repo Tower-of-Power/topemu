@@ -689,7 +689,8 @@ pub(crate) fn sms_settings(
         | Family::Lynx
         | Family::Snes
         | Family::Nes
-        | Family::Fds => {
+        | Family::Fds
+        | Family::GameBoyAdvance => {
             return Err(top_session::UnsupportedCartridgeFamily(family.label()));
         }
     };

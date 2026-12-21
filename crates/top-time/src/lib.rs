@@ -80,6 +80,10 @@ pub enum DomainId {
     SnesApu = 11,
     /// NES / Famicom / Dendy profile-local half-master grid (ADR-0029).
     Nes = 12,
+    /// Game Boy Advance reference edge grid (ADR-0034).
+    Gba = 14,
+    /// Atari Jaguar and Jaguar CD region-local grid (ADR-0035).
+    Jag = 15,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -88,12 +92,32 @@ pub struct Time {
     pub edge: u64,
 }
 
+pub mod gba;
+mod jag;
 mod nes;
 mod snes;
+pub use gba::{GbaCut, GbaTimebase};
+pub use jag::{JagStandard, JagTimebase};
 pub use nes::{NesTimebase, NesTimingProfile};
 pub use snes::SnesTimebase;
 
 impl Time {
+    #[must_use]
+    pub const fn gba(edge: u64) -> Self {
+        Self {
+            domain: DomainId::Gba,
+            edge,
+        }
+    }
+
+    #[must_use]
+    pub const fn jag(edge: u64) -> Self {
+        Self {
+            domain: DomainId::Jag,
+            edge,
+        }
+    }
+
     #[must_use]
     pub const fn nes(edge: u64) -> Self {
         Self {
@@ -823,8 +847,7 @@ impl Timebase for NeoGeoTimebase {
 /// Reference origin is zero and [`Self::HORIZON`] (`u64::MAX`) is reserved as
 /// the terminal exclusive horizon: live external cuts and events lie in
 /// `0..u64::MAX`, while internal alignment saturates to `u64::MAX` per
-/// [`Timebase`]. The future native `DomainId::Gba` tag and the explicit 1:1
-/// `gb_to_gba` / `gba_to_gb` bridge land under #462.
+/// [`Timebase`]. The native GBA reference grid is separate (ADR-0034).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GbTimebase;
 
@@ -1988,6 +2011,8 @@ mod ngcd_tests {
             DomainId::SnesMaster,
             DomainId::SnesApu,
             DomainId::Nes,
+            DomainId::Gba,
+            DomainId::Jag,
         ];
         for (grid, own) in [
             (NeoGeoTimebase::MVS, DomainId::NgMvs),

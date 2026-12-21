@@ -204,7 +204,9 @@ const fn input_layout(family: top_content::Family) -> Layout {
         top_content::Family::S32x | top_content::Family::MegaDrive => Layout::MegaDrive,
         top_content::Family::Lynx => Layout::Lynx,
         top_content::Family::Atari5200 => Layout::Atari2600,
-        top_content::Family::GameBoy | top_content::Family::GameBoyColor => Layout::GameBoy,
+        top_content::Family::GameBoy
+        | top_content::Family::GameBoyColor
+        | top_content::Family::GameBoyAdvance => Layout::GameBoy,
         top_content::Family::MasterSystem
         | top_content::Family::Sg1000
         | top_content::Family::Sc3000 => Layout::MasterSystem,

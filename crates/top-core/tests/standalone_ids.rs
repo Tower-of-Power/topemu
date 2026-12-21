@@ -1540,6 +1540,31 @@ fn gba_arm7_cpu_identity() {
 }
 
 #[test]
+fn pokey_identity() {
+    use top_pokey::{Pokey, PokeyState};
+    use top_state::{Stateful, file};
+    assert_eq!((Pokey::CHUNK, Pokey::VERSION), (*b"POKY", 1));
+    let layout = file::layout::<PokeyState>();
+    assert_eq!(layout, 0xa94e_d650_8a1a_27b8);
+    file::assert_locked_layout(Pokey::CHUNK, Pokey::VERSION, layout);
+}
+
+#[test]
+fn gba_shared_tags_are_append_only() {
+    use top_core::{
+        av::SourceId,
+        gba::{GBA_AUDIO_SOURCE, GBA_VIDEO_SOURCE, GbaCut},
+    };
+    use top_time::{DomainId, Time};
+
+    assert_eq!(Time::from(GbaCut::new(0)).domain, DomainId::Gba);
+    assert_eq!(DomainId::Gba as u8, 14);
+    assert_eq!(GBA_VIDEO_SOURCE, SourceId::GbaLcd);
+    assert_eq!(GBA_VIDEO_SOURCE as u8, 18);
+    assert_eq!(GBA_AUDIO_SOURCE, SourceId::GbaSound);
+    assert_eq!(GBA_AUDIO_SOURCE as u8, 19);
+
+#[test]
 fn atari_5200_baseline_registration() {
     use top_core::a5200;
 

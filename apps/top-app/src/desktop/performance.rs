@@ -26,6 +26,7 @@ enum System {
     Pocket,
     NeoGeo,
     GameBoy,
+    GameBoyAdvance,
     Snes,
     Nes,
     Lynx,
@@ -56,6 +57,7 @@ impl System {
                 Family::NeoGeo => Self::NeoGeo,
                 Family::NeoGeoPocket | Family::NeoGeoPocketColor => Self::Pocket,
                 Family::GameBoy | Family::GameBoyColor => Self::GameBoy,
+                Family::GameBoyAdvance => Self::GameBoyAdvance,
                 Family::Snes => Self::Snes,
                 Family::Nes | Family::Fds => Self::Nes,
                 Family::Lynx => Self::Lynx,
@@ -74,7 +76,7 @@ impl System {
             SnesDsp, SnesPpu, SnesSmp, Sub68000, Svp, T6w28, Tlcs900, Ui, Vdp, Video, XChip,
             XDevices, XDriver, XPair, XPrefix, XScan, Ym2610, Z80,
         };
-        if matches!(self, Self::Tdo | Self::Atari5200) {
+        if matches!(self, Self::Tdo | Self::GameBoyAdvance | Self::Atari5200) {
             return matches!(stage, Presentation | Scheduler | Idle | Ui | Panel);
         }
         match stage {
@@ -468,6 +470,7 @@ impl<I: top_runtime::input::InputProvider + Clone + 'static> Desktop<I> {
                 (Family::NeoGeo, _) => "neogeo",
                 (Family::GameBoy, _) => "gb",
                 (Family::GameBoyColor, _) => "gbc",
+                (Family::GameBoyAdvance, _) => "gba",
                 (Family::Snes, _) => "snes",
                 (Family::Nes, _) => "nes",
                 (Family::Fds, _) => "fds",

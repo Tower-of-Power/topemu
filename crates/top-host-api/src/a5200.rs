@@ -64,14 +64,44 @@ impl MovieInput {
         let [keys_lo, keys_hi] = self.input.keys.to_le_bytes();
         let fire = self.input.lower_fire as u8 | ((self.input.upper_fire as u8) << 1);
         [
-            t0, t1, t2, t3, t4, t5, t6, t7, 1, self.input.port, x, y, keys_lo, keys_hi, fire,
+            t0,
+            t1,
+            t2,
+            t3,
+            t4,
+            t5,
+            t6,
+            t7,
+            1,
+            self.input.port,
+            x,
+            y,
+            keys_lo,
+            keys_hi,
+            fire,
         ]
     }
 
     /// Rejects unassigned tags, jacks and reserved bits.
     #[must_use]
     pub const fn decode(bytes: [u8; 15]) -> Option<Self> {
-        let [t0, t1, t2, t3, t4, t5, t6, t7, tag, port, x, y, keys_lo, keys_hi, fire] = bytes;
+        let [
+            t0,
+            t1,
+            t2,
+            t3,
+            t4,
+            t5,
+            t6,
+            t7,
+            tag,
+            port,
+            x,
+            y,
+            keys_lo,
+            keys_hi,
+            fire,
+        ] = bytes;
         if tag != 1 || port > 3 || keys_hi & 0x80 != 0 || fire & !3 != 0 {
             return None;
         }

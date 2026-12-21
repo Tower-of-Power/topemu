@@ -30,6 +30,7 @@ pub mod mmi;
 pub mod neogeo;
 pub mod nes;
 pub mod patch;
+pub mod pce;
 pub mod snes;
 mod snes_msu1;
 
