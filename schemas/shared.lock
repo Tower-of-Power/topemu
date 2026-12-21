@@ -31,3 +31,5 @@
 41524d37 1 3d4a784c380db2c9
 # HuC6280 standalone CPU and bus continuation
 36323830 1 42bdd9d423999c11
+# Atari ANTIC standalone raster and DMA continuation (ADR-0036)
+414e5443 1 f112b374a10893fc
