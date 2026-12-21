@@ -286,6 +286,8 @@ pub enum Family {
     Nes,
     /// Famicom Disk System (ADR-0029 §1.3).
     Fds,
+    /// Native Game Boy Advance software.
+    GameBoyAdvance,
 }
 
 impl From<sms::System> for Family {
@@ -330,6 +332,7 @@ impl Family {
             Self::Snes => "Super Nintendo",
             Self::Nes => "NES / Famicom",
             Self::Fds => "Famicom Disk System",
+            Self::GameBoyAdvance => "Game Boy Advance",
         }
     }
 
@@ -554,6 +557,7 @@ impl FamilyCandidates {
                                 | Family::NeoGeo
                                 | Family::GameBoy
                                 | Family::GameBoyColor
+                                | Family::GameBoyAdvance
                                 | Family::Lynx
                                 | Family::Snes
                                 | Family::Nes
