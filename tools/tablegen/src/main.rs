@@ -3,6 +3,7 @@ mod arm60;
 mod emit;
 mod graph;
 mod group0;
+mod huc6280;
 mod locks;
 mod model;
 mod sh7604;
@@ -167,6 +168,24 @@ fn generate(
     }))
 }
 
+fn huc6280_only(root: &Path, check: bool) -> Result<()> {
+    let actions_file = root.join("actions.lock");
+    let cont_file = root.join("continuations.lock");
+    let old_actions = read(&actions_file)?;
+    let old_cont = read(&cont_file)?;
+    let (other_actions, old_cpu_actions) = huc6280::split(&old_actions);
+    let (other_cont, old_cpu_cont) = huc6280::split(&old_cont);
+    let (actions, cont) = huc6280::generate(root, old_cpu_actions, old_cpu_cont, None, check)?;
+    if check {
+        require(actions == old_cpu_actions && cont == old_cpu_cont, || {
+            "HuC6280 lock drift; review revisions before updating locks".into()
+        })
+    } else {
+        write(&actions_file, &format!("{other_actions}{actions}"))?;
+        write(&cont_file, &format!("{other_cont}{cont}"))
+    }
+}
+
 // Keep V810 development possible when an unrelated CPU lock on main is
 // between revisions. The default CI command still validates every section.
 fn v810_only(root: &Path, args: &[String]) -> Result<()> {
@@ -195,11 +214,13 @@ fn v810_only(root: &Path, args: &[String]) -> Result<()> {
     let cont_file = root.join("continuations.lock");
     let actions = read(&actions_file)?;
     let continuations = read(&cont_file)?;
-    let (other_actions, old) = v810::split(&actions);
-    let (other_continuations, previous) = v810::split(&continuations);
+    let (actions, huc_actions) = huc6280::split(&actions);
+    let (other_actions, old) = v810::split(actions);
+    let (continuations, huc_cont) = huc6280::split(&continuations);
+    let (other_continuations, previous) = v810::split(continuations);
     let base = trusted
         .as_deref()
-        .map(|lock| v810::split(lock).1)
+        .map(|lock| v810::split(huc6280::split(lock).0).1)
         .filter(|lock| !lock.is_empty());
     let output = v810::generate(root, old, previous, base)?;
     if check {
@@ -211,10 +232,13 @@ fn v810_only(root: &Path, args: &[String]) -> Result<()> {
             || "stale V810 generated output".into(),
         )?;
     } else {
-        write(&actions_file, &format!("{other_actions}{}", output.actions))?;
+        write(
+            &actions_file,
+            &format!("{other_actions}{}{huc_actions}", output.actions),
+        )?;
         write(
             &cont_file,
-            &format!("{other_continuations}{}", output.continuations),
+            &format!("{other_continuations}{}{huc_cont}", output.continuations),
         )?;
         write(&output.file, &output.generated)?;
     }
@@ -245,6 +269,8 @@ fn run() -> Result<()> {
         .as_slice()
     {
         [] => (false, false, None),
+        ["--check", "huc6280"] => return huc6280_only(&root, true),
+        ["--update-locks", "huc6280"] => return huc6280_only(&root, false),
         ["--check"] => (true, false, None),
         ["--check", "--base-actions"] => {
             let mut trusted = String::new();
@@ -265,19 +291,29 @@ fn run() -> Result<()> {
         }
         _ => {
             return Err(
-                "usage: tablegen [--check [--base-actions] | --update-locks | --jrisc-digest | --list-actions [m68000|z80|tlcs900]]".into(),
+                "usage: tablegen [--check [--base-actions|huc6280] | --update-locks [huc6280] | --jrisc-digest | --list-actions [m68000|z80|tlcs900]]".into(),
             );
         }
     };
 
+    run_tables(&root, check, update, trusted.as_deref())
+}
+
+fn run_tables(root: &Path, check: bool, update: bool, trusted: Option<&str>) -> Result<()> {
     let actions_file = root.join("actions.lock");
     let cont_file = root.join("continuations.lock");
     let old_actions = previous(&actions_file, update)?;
     let old_cont = previous(&cont_file, update)?;
-    let (legacy, v810_actions) = v810::split(&old_actions);
+    let (legacy, huc_actions) = huc6280::split(&old_actions);
+    let (legacy, v810_actions) = v810::split(legacy);
     let (legacy, arm60_actions) = arm60::split(legacy);
-    let (legacy_cont, v810_cont) = v810::split(&old_cont);
-    let (trusted, base_v810) = trusted.as_deref().map_or((None, None), |lock| {
+    let (legacy_cont, huc_cont) = huc6280::split(&old_cont);
+    let (legacy_cont, v810_cont) = v810::split(legacy_cont);
+    let (trusted, base_huc) = trusted.map_or((None, None), |lock| {
+        let (legacy, part) = huc6280::split(lock);
+        (Some(legacy), (!part.is_empty()).then_some(part))
+    });
+    let (trusted, base_v810) = trusted.map_or((None, None), |lock| {
         let (legacy, part) = v810::split(lock);
         (Some(legacy), (!part.is_empty()).then_some(part))
     });
@@ -291,12 +327,12 @@ fn run() -> Result<()> {
         let (m68k, z80) = locks::split_cpu_sections(legacy);
         (Some(m68k), Some(z80), (!tlcs.is_empty()).then_some(tlcs))
     });
-    let v810 = v810::generate(&root, v810_actions, v810_cont, base_v810)?;
+    let v810 = v810::generate(root, v810_actions, v810_cont, base_v810)?;
     let outputs = [
-        generate(&root, "m68000", m68k_actions, m68k_cont, base_m68k, false)?
+        generate(root, "m68000", m68k_actions, m68k_cont, base_m68k, false)?
             .expect("generation mode"),
-        generate(&root, "z80", z80_actions, z80_cont, base_z80, false)?.expect("generation mode"),
-        generate(&root, "tlcs900", tlcs_actions, tlcs_cont, base_tlcs, false)?
+        generate(root, "z80", z80_actions, z80_cont, base_z80, false)?.expect("generation mode"),
+        generate(root, "tlcs900", tlcs_actions, tlcs_cont, base_tlcs, false)?
             .expect("generation mode"),
     ];
     let mut new_actions: String = outputs
@@ -306,18 +342,22 @@ fn run() -> Result<()> {
     let base = trusted
         .map(|lock| sh7604::split(arm60::split(lock).0).1)
         .filter(|part| !part.is_empty());
-    new_actions += &sh7604::generate(&root, sh_actions, base, check)?;
+    new_actions += &sh7604::generate(root, sh_actions, base, check)?;
     let base_arm60 = trusted.and_then(|lock| {
         let (_, part) = arm60::split(lock);
         (!part.is_empty()).then_some(part)
     });
-    new_actions += &arm60::generate(&root, arm60_actions, base_arm60, check)?;
-    new_actions += &v810.actions;
+    new_actions += &arm60::generate(root, arm60_actions, base_arm60, check)?;
     let mut new_cont: String = outputs
         .iter()
         .map(|output| output.continuations.as_str())
         .collect();
+
+    new_actions += &v810.actions;
     new_cont += &v810.continuations;
+    let (actions, continuations) = huc6280::generate(root, huc_actions, huc_cont, base_huc, check)?;
+    new_actions += &actions;
+    new_cont += &continuations;
 
     if update {
         for (file, content) in [(actions_file, new_actions.as_str()), (cont_file, &new_cont)] {

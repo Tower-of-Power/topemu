@@ -452,6 +452,7 @@ fn get_cut(r: &mut impl Get) -> Result<Time, StateError> {
         [11] => DomainId::SnesApu,
         [12] => DomainId::Nes,
         [14] => DomainId::Gba,
+        [15] => DomainId::Jag,
         _ => return Err(StateError::InvalidScalar),
     };
     Ok(Time {
@@ -816,7 +817,7 @@ mod tests {
     #[test]
     fn cuts_round_trip_all_domains_and_refuse_unknown_tags() {
         use top_time::DomainId;
-        for (domain, tag) in [
+        for (tag, domain) in [
             DomainId::Md,
             DomainId::Cd,
             DomainId::Drive,
@@ -830,10 +831,10 @@ mod tests {
             DomainId::SnesMaster,
             DomainId::SnesApu,
             DomainId::Nes,
-            DomainId::Gba,
         ]
         .into_iter()
-        .zip((0..=12).chain([14]))
+        .enumerate()
+        .chain([(14, DomainId::Gba), (15, DomainId::Jag)])
         {
             let cut = Time { domain, edge: 142 };
             let mut wire = [0; 9];
@@ -842,7 +843,7 @@ mod tests {
             assert_eq!(wire[1..], cut.edge.to_be_bytes());
             assert_eq!(get_cut(&mut wire.as_slice()), Ok(cut));
         }
-        for tag in core::iter::once(13).chain(15..=255) {
+        for tag in core::iter::once(13).chain(16..=255) {
             let mut wire = [0; 9];
             wire[0] = tag;
             assert_eq!(

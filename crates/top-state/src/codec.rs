@@ -384,6 +384,7 @@ impl Pod for DomainId {
             11 => Self::SnesApu,
             12 => Self::Nes,
             14 => Self::Gba,
+            15 => Self::Jag,
             _ => return Err(StateError::InvalidScalar),
         };
         Ok(())
@@ -503,6 +504,7 @@ mod domain_tests {
             (11, DomainId::SnesApu),
             (12, DomainId::Nes),
             (14, DomainId::Gba),
+            (15, DomainId::Jag),
         ] {
             let mut out = VecWriter(Vec::new());
             domain.put(&mut out);
@@ -513,8 +515,8 @@ mod domain_tests {
             assert_eq!(decoded, domain);
             assert!(slice.is_empty());
         }
-        // Scalar Drive=2 and unassigned tags stay invalid.
-        for tag in core::iter::once(2u8).chain([13]).chain(15..=255) {
+        // Drive uses the cut encoding only.
+        for tag in core::iter::once(2u8).chain([13]).chain(16..=255) {
             let mut decoded = DomainId::Md;
             let bytes = [tag];
             let mut slice = bytes.as_slice();

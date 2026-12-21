@@ -22,6 +22,11 @@ pub enum Foreign {
     OtherSystem(&'static str),
 }
 
+/// [`Foreign::OtherSystem`] name of a `.pce` `HuCard`, which this module
+/// recognises and no cartridge family runs yet. Archive scans do not select
+/// the extension, and `.sgx` is not recognised.
+pub const PC_ENGINE_LABEL: &str = "PC Engine";
+
 /// Ordinary identification prefix, covering the Master System check at
 /// `$7ff0` and an SMD image's first `$4200` bytes. Known headerless boards
 /// require the entire image to verify their digest.
@@ -208,6 +213,14 @@ fn identify_md(
     }
     if at(4, &[0x24, 0xff, 0xae, 0x51, 0x69, 0x9a]) {
         return Err(foreign(Foreign::OtherSystem("Game Boy Advance")));
+    }
+    // HuCards have no header, so the name is the only evidence. Every positive
+    // signature above outranks it, as do the ones checked here.
+    if name.has_extension("pce")
+        && ![0x7ff0, 0x3ff0, 0x1ff0].iter().any(|&o| at(o, b"TMR SEGA"))
+        && !a2600::catalogue_match(head, len)
+    {
+        return Err(foreign(Foreign::OtherSystem(PC_ENGINE_LABEL)));
     }
     if let Some(family) = sg_family(name) {
         return Err(MdEvidenceError::Headerless(family));
@@ -1559,6 +1572,41 @@ fn has_68000_vectors(head: &[u8], len: u64) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pce_name_is_recognised_without_taking_other_systems_files() {
+        use super::{FamilyChoice, FamilyError, FileName, Foreign, HEAD, identify_family};
+        let resolve = |extension, image: &[u8], choice| {
+            let name = FileName {
+                base: None,
+                extension: Some(extension),
+            };
+            identify_family(name, image, image.len() as u64, None)
+                .and_then(|found| found.resolve(choice))
+        };
+        let pce = Err(FamilyError::Foreign(Foreign::OtherSystem("PC Engine")));
+        // Valid 68000 vectors would otherwise make this a Mega Drive image.
+        let mut image = alloc::vec![0; HEAD];
+        image[..4].copy_from_slice(&0x00ff_fe00_u32.to_be_bytes());
+        image[4..8].copy_from_slice(&0x0200_u32.to_be_bytes());
+        for extension in ["pce", "PCE"] {
+            assert_eq!(resolve(extension, &image, FamilyChoice::Auto), pce);
+        }
+        for extension in ["bin", "sgx"] {
+            assert_ne!(resolve(extension, &image, FamilyChoice::Auto), pce);
+        }
+        let mut md = image.clone();
+        md[0x100..0x104].copy_from_slice(b"SEGA");
+        assert_ne!(resolve("pce", &md, FamilyChoice::Auto), pce);
+        let mut sms = image.clone();
+        sms[0x1ff0..0x1ff8].copy_from_slice(b"TMR SEGA");
+        assert_ne!(resolve("pce", &sms, FamilyChoice::Auto), pce);
+        image[..4].copy_from_slice(b"NES\x1a");
+        assert_eq!(
+            resolve("pce", &image, FamilyChoice::Auto).map(|found| found.family),
+            Ok(super::Family::Nes)
+        );
+    }
+
     fn pocket_image(mode: u8) -> alloc::vec::Vec<u8> {
         let mut image = alloc::vec![0xff; 0x8_0000];
         image[..64].fill(0);

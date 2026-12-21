@@ -561,7 +561,7 @@ mod domain_tests {
 
     #[test]
     fn public_time_preserves_each_wire_domain() {
-        for (domain, tag) in [
+        for (tag, domain) in [
             DomainId::Md,
             DomainId::Cd,
             DomainId::Drive,
@@ -575,10 +575,10 @@ mod domain_tests {
             DomainId::SnesMaster,
             DomainId::SnesApu,
             DomainId::Nes,
-            DomainId::Gba,
         ]
         .into_iter()
-        .zip((0..=12).chain([14]))
+        .enumerate()
+        .chain([(14, DomainId::Gba), (15, DomainId::Jag)])
         {
             let time = Time { domain, edge: 142 };
             let encoded = domain_tag(time.domain);
@@ -589,7 +589,7 @@ mod domain_tests {
             };
             assert_eq!(restored, time);
         }
-        for tag in core::iter::once(13).chain(15..=255) {
+        for tag in core::iter::once(13).chain(16..=255) {
             assert_eq!(domain_from_u8(tag), None);
         }
     }
