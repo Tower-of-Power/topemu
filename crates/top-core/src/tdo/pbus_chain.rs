@@ -216,7 +216,7 @@ impl TdoPbusState {
         self.host = host;
     }
 
-    fn armed_guns(&self) -> bool {
+    pub(super) fn armed_guns(&self) -> bool {
         self.latched.iter().any(|slot| slot.gun.armed.is_some())
     }
 

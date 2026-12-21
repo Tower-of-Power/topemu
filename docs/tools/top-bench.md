@@ -107,3 +107,34 @@ The orchestrator fills this table from the first gate run; the cell values come 
 ### Performance panel
 
 The desktop panel lists the Pocket's rows with the names above: `TLCS-900/H`, `Z80`, `K2GE rendering`, `T6W28 / DACs`, `Pocket mixer` and `MCU peripherals (timers, DMA)`. `Console (scheduler, RTC, flash)` is the remaining time of the scheduler and `Presentation` is shown as frame overhead. The desktop session forwards the panel's hooks to `NgpSession::set_profiling`. Run-ahead predictions are not profiled, so a session with run-ahead enabled shows the retained field only. `private_pocket_performance_panel` in `apps/top-app/src/desktop/performance_tests.rs` captures the panel when `TOP_NGP_PERF_ROM`, `TOP_NGP_PERF_BIOS` (the stock BIOS folder) and optionally `TOP_UI_DUMP` are set; it skips otherwise.
+
+## 3DO
+
+`top-bench tdo-cel` and `top-bench tdo-dspp` run synthetic firmware on the
+stock FZ-1 USA configuration. Both use the native 3DO Play path with timed
+CLIO video and PCM delivery. They require no stock BIOS or disc.
+
+- `tdo-cel` repeatedly draws a 320 × 128 unpacked 16-bit CEL. Its 50/50 PIXC
+  blend exercises framebuffer reads, pixel math and writes while CLIO scans
+  the bitmap through the VDLP. The guest polls MADAM and counts completed
+  lists. The benchmark checks that drawing completes and changes VRAM. The
+  guest fills the source texture during warm-up, so use at least 30 warm-up
+  fields for timing runs.
+- `tdo-dspp` uploads a program through CLIO MMIO. The program performs 96
+  multiply and store operations per DSPP reload, queues a stereo sample and
+  sleeps until the next reload. CLIO outputs audio at 44.1 kHz while the ARM
+  runs a branch loop. The benchmark checks that the output PCM is active.
+
+```sh
+cargo build --locked --release -p top-bench --bin top-bench
+target/release/top-bench tdo-cel --fields 120 --wall-only --json cel.json
+target/release/top-bench tdo-dspp --fields 120 --wall-only --json dspp.json
+```
+
+The measured interval excludes firmware generation, boot, warm-up and the
+final state hash. The console reports total elapsed seconds, milliseconds per
+field and effective fields per second. The JSON uses the standard report
+layout with a single `3do-field` row for the full Play interval. With PMU
+collection enabled, `--compare` checks the compatible final state and the
+instruction budget for that row. For repeated wall-only runs, compare the
+`state` and `ticks` values before comparing timings.

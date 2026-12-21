@@ -569,3 +569,33 @@ fn overrun_transfers_earned_dac_pairs_in_order() {
     assert_eq!(second.pcm, [22, -11]);
     assert_eq!(chip.peek_dac_depth(), [0, 0]);
 }
+
+#[test]
+fn batched_ticks_match_single_ticks_through_idle_restart_and_fifo_reads() {
+    for mut exact in [Dspp::power_on(), program(EI_READS)] {
+        assert!(exact.push_ei(0, 0x1234));
+        exact.set_ei_end_of_dma(0, true);
+        let mut batched = round_trip(exact.state());
+        for width in [1, 7, 8, 23, 1024, 1000] {
+            let mut left = width;
+            while left != 0 {
+                let run = batched.run_ticks(left);
+                assert!(run.ticks > 0 && run.ticks <= left);
+                for i in 1..=run.ticks {
+                    let events = exact.tick(false);
+                    if i == run.ticks && run.event.is_some() {
+                        assert_eq!(Some(events), run.event);
+                    } else {
+                        assert_eq!(events.frame, None);
+                        assert_eq!(events.interrupt, None);
+                        assert_eq!(events.ei_drained, 0);
+                        assert!(!events.fifo_activity);
+                    }
+                }
+                assert_eq!(batched.state(), exact.state());
+                assert_eq!(batched.fifo_errors(), exact.fifo_errors());
+                left -= run.ticks;
+            }
+        }
+    }
+}

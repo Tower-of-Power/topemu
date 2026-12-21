@@ -676,7 +676,7 @@ mod state;
 #[cfg(test)]
 mod tests;
 
-pub use device::{Dspp, Frame, TickEvents};
+pub use device::{Dspp, Frame, TickEvents, TickRun};
 pub use fifo::{DAC_CHANNELS, EI_CHANNELS, EO_CHANNELS, FIFO_DEPTH};
 pub use state::{DsppState, PipelineState};
 

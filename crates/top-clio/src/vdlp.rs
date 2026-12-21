@@ -289,18 +289,46 @@ impl VdlpState {
     }
 
     pub(crate) fn render_dot(&mut self, input: VdlpDot) -> Option<PixelCode> {
+        self.render_dot_from(input.overlay, |_, previous, tap| {
+            let words = if previous {
+                input.previous
+            } else {
+                input.current
+            };
+            words[tap]
+        })
+    }
+
+    pub(crate) fn render_dot_from(
+        &mut self,
+        overlay: Option<Rgb>,
+        mut read: impl FnMut(u16, bool, usize) -> u16,
+    ) -> Option<PixelCode> {
         let x = self.source_column()?;
         let h = u8::from(self.line.double_horizontal && self.dot & 1 != 0);
-        self.dot += 1;
-        self.random = next_rand(self.random);
+        self.advance_dot();
         let rgb = if self.line.blank || self.display & NULL != 0 {
             None
         } else if self.bitmap {
-            Some(self.filter(input, x, h))
+            Some(self.filter(x, h, overlay, &mut read))
         } else {
-            Some(background(&self.current, self.display, input.overlay).rgb)
+            Some(background(&self.current, self.display, overlay).rgb)
         };
         Some(PixelCode::rgb888(TDO_CLIO_SOURCE_ID, rgb))
+    }
+
+    pub(crate) fn advance_dot(&mut self) {
+        self.dot += 1;
+        self.random = next_rand(self.random);
+    }
+
+    pub(crate) fn discard_dots(&mut self, first: u16, last: u16) {
+        let mut random = self.random;
+        for _ in first..last {
+            random = next_rand(random);
+        }
+        self.random = random;
+        self.dot = last;
     }
 }
 
@@ -425,25 +453,30 @@ struct DotContext {
 }
 
 impl VdlpState {
-    fn filter(&self, input: VdlpDot, x: u16, h: u8) -> Rgb {
+    fn filter(
+        &self,
+        x: u16,
+        h: u8,
+        overlay: Option<Rgb>,
+        read: &mut impl FnMut(u16, bool, usize) -> u16,
+    ) -> Rgb {
         let random = self.random;
         let context = DotContext {
             edge: x == 0 || x + 1 == self.line.width,
             h,
-            overlay: input.overlay,
+            overlay,
             noise: core::array::from_fn(|i| (random >> (i * 3)).to_le_bytes()[0] & 7),
         };
-        let current = filter_horizontal(&self.current, self.display, input.current, context);
+        let current = filter_horizontal(&self.current, self.display, context, |tap| {
+            read(x, false, tap)
+        });
         let v = u8::from(self.line.odd);
         if !current.filter_v || current.v == v || self.display & V_INHIBIT != 0 {
             return current.rgb;
         }
-        let previous = filter_horizontal(
-            &self.previous,
-            self.previous_display,
-            input.previous,
-            context,
-        );
+        let previous = filter_horizontal(&self.previous, self.previous_display, context, |tap| {
+            read(x, true, tap)
+        });
         // Place the supplied V neighbor at the next cell on the side of
         // the output slot. Subpositions then determine anchor separation.
         let distance = neighbor_distance(current.v, previous.v, v);
@@ -460,15 +493,20 @@ fn neighbor_distance(center: u8, neighbor: u8, slot: u8) -> u8 {
     }
 }
 
-fn filter_horizontal(clut: &Clut, display: u32, words: [u16; 3], context: DotContext) -> Sample {
-    let center = sample(clut, display, words[1], context);
+fn filter_horizontal(
+    clut: &Clut,
+    display: u32,
+    context: DotContext,
+    mut read: impl FnMut(usize) -> u16,
+) -> Sample {
+    let center = sample(clut, display, read(1), context);
     if context.edge || !center.filter_h || center.h == context.h {
         return center;
     }
     let word = if context.h > center.h {
-        words[2]
+        read(2)
     } else {
-        words[0]
+        read(0)
     };
     let other = sample(clut, display, word, context);
     let distance = neighbor_distance(center.h, other.h, context.h);

@@ -1584,6 +1584,15 @@ impl Madam {
         if (flags & ccb_flags::MARIA) != 0 {
             return WindingResult::Drawable;
         }
+        if clockwise_rectangle(corners) {
+            if flags & ccb_flags::ACW != 0 {
+                return WindingResult::Drawable;
+            }
+            if flags & ccb_flags::TWD != 0 && !self.state.cel_rendered_any {
+                return WindingResult::TerminateCel;
+            }
+            return WindingResult::SkipSample;
+        }
         let crosses = [
             corner_cross(corners[0], corners[1], corners[3]),
             corner_cross(corners[2], corners[3], corners[1]),
@@ -2540,6 +2549,10 @@ struct EdgeCrossing {
     going_down: bool,
 }
 
+fn clockwise_rectangle([a, b, c, d]: [(i64, i64); 4]) -> bool {
+    a.0 == d.0 && b.0 == c.0 && a.1 == b.1 && d.1 == c.1 && a.0 < b.0 && a.1 < d.1
+}
+
 /// Computes the next half-open clipped horizontal pixel run `[x_lo, x_hi)` with
 /// `x_lo >= min_x` on scanline `y` directly in Q16.20 fixed-point precision.
 ///
@@ -2556,6 +2569,19 @@ fn scanline_next_span(
     flags: u32,
 ) -> Option<(u16, u16)> {
     let y_fp = y << 20;
+    if clockwise_rectangle(corners) {
+        // The two vertical crossings have constant X and positive winding.
+        // Use the same half-open membership, clipping and ceiling as below.
+        if flags & ccb_flags::ACW == 0 || y_fp < corners[0].1 || y_fp >= corners[3].1 {
+            return None;
+        }
+        let start = ceil_q20(corners[0].0).max(0);
+        let end = ceil_q20(corners[1].0).min(i64::from(clip_x) + 1);
+        if start >= i64::from(min_x) && start < end {
+            return Some((u16::try_from(start).ok()?, u16::try_from(end).ok()?));
+        }
+        return None;
+    }
     let mut crossings = [EdgeCrossing {
         x_fp: 0,
         going_down: false,
@@ -2573,10 +2599,16 @@ fn scanline_next_span(
         if y_fp < top.1 || y_fp >= bot.1 {
             continue;
         }
-        let dy = i128::from(bot.1 - top.1);
-        let dx = i128::from(bot.0 - top.0);
-        let step = (i128::from(y_fp - top.1) * dx).div_euclid(dy);
-        let x_fp = top.0.saturating_add(i64::try_from(step).unwrap_or(0));
+        // Vertical edges and samples at the top endpoint have zero
+        // displacement under the same half-open crossing rule.
+        let x_fp = if top.0 == bot.0 || y_fp == top.1 {
+            top.0
+        } else {
+            let dy = i128::from(bot.1 - top.1);
+            let dx = i128::from(bot.0 - top.0);
+            let step = (i128::from(y_fp - top.1) * dx).div_euclid(dy);
+            top.0.saturating_add(i64::try_from(step).unwrap_or(0))
+        };
         crossings[count] = EdgeCrossing { x_fp, going_down };
         count += 1;
     }

@@ -118,7 +118,15 @@ impl Dspp {
 
     pub(crate) fn read_data(&mut self, address: u16) -> u16 {
         if (0xf0..=0xfc).contains(&address) {
-            return self.state.ei_fifo[usize::from(address & 15)].pop();
+            let channel = address & 15;
+            let fifo = &mut self.state.ei_fifo[usize::from(channel)];
+            let drained = fifo.end_of_dma && fifo.queue.count == 1;
+            let sample = fifo.pop();
+            self.fifo_activity = true;
+            self.fifo_errors |= u32::from(fifo.underflow) << channel;
+            self.promotion_pending |= fifo.promotion.is_some();
+            self.ei_drained |= u16::from(drained) << channel;
+            return sample;
         }
         self.peek_data(address)
     }
@@ -139,8 +147,15 @@ impl Dspp {
                 return Some(value);
             }
             0x3ef if !destination.indirect => self.set_reload(value),
-            0x3f0..=0x3f3 => self.state.eo_fifo[usize::from(address & 3)].push(value),
+            0x3f0..=0x3f3 => {
+                let channel = address & 3;
+                let fifo = &mut self.state.eo_fifo[usize::from(channel)];
+                fifo.push(value);
+                self.fifo_activity = true;
+                self.fifo_errors |= u32::from(fifo.overflow) << (16 + channel);
+            }
             0x3fd => {
+                self.fifo_activity = true;
                 for (channel, fifo) in self.state.eo_fifo.iter_mut().enumerate() {
                     fifo.flush |= value & (1 << channel) != 0;
                 }

@@ -268,11 +268,77 @@ impl Clio {
         code
     }
 
+    /// Advances the encoder cursor and dither for a dot whose pixels are discarded.
+    pub fn discard_current_dot(&mut self) {
+        if self.vdlp_source_column().is_some() {
+            self.state.vdlp.advance_dot();
+        }
+        self.state.dot_emitted = true;
+    }
+
     /// Marks a blank (`VBlank` or `HBlank`) dot as emitted and returns tagged RGB888 blank.
     #[must_use]
     pub fn render_blank_dot(&mut self) -> PixelCode {
         self.state.dot_emitted = true;
         PixelCode::rgb888(TDO_CLIO_SOURCE_ID, None)
+    }
+
+    /// Renders the next dots within a scanline after VINT, including blanking.
+    /// The sampler receives a source column, a previous-row selector, and
+    /// the left, center or right tap index (0, 1 or 2).
+    ///
+    /// # Panics
+    /// The current dot must be emitted, VINT sampled, and the run bounded
+    /// strictly before PCSC.
+    pub fn render_scanline_dots(
+        &mut self,
+        output: &mut [PixelCode],
+        mut read: impl FnMut(u16, bool, usize) -> u16,
+    ) {
+        let dots = u16::try_from(output.len()).unwrap_or(u16::MAX);
+        let (first, last) = self.scanline_dot_range(dots);
+        let blank = PixelCode::rgb888(TDO_CLIO_SOURCE_ID, None);
+        if first == last {
+            output.fill(blank);
+        } else {
+            self.state.vdlp.resync_dot(first);
+            let start = usize::from(self.state.vdlp_h_start.saturating_sub(self.state.hcnt + 1));
+            let end = start + usize::from(last - first);
+            let (leading, tail) = output.split_at_mut(start);
+            let (active, trailing) = tail.split_at_mut(end - start);
+            leading.fill(blank);
+            trailing.fill(blank);
+            for pixel in active {
+                *pixel = self
+                    .state
+                    .vdlp
+                    .render_dot_from(None, &mut read)
+                    .unwrap_or(blank);
+            }
+        }
+        self.state.hcnt += dots;
+    }
+
+    /// Advances the same scanline interval when the caller discards the pixels.
+    pub fn discard_scanline_dots(&mut self, dots: u16) {
+        let (first, last) = self.scanline_dot_range(dots);
+        if first != last {
+            self.state.vdlp.resync_dot(first);
+            self.state.vdlp.discard_dots(first, last);
+        }
+        self.state.hcnt += dots;
+    }
+
+    fn scanline_dot_range(&self, dots: u16) -> (u16, u16) {
+        debug_assert!(self.state.dot_emitted && self.state.vint_sampled);
+        debug_assert!(dots < self.line_dots() - self.state.hcnt);
+        let passed = self.state.hcnt + 1;
+        let start = self.state.vdlp_h_start;
+        let end = self.vdlp_active_dots();
+        (
+            passed.saturating_sub(start).min(end),
+            (passed + dots).saturating_sub(start).min(end),
+        )
     }
 
     /// Advances `hcnt` across `dots` contiguous already-known blank dots on the
@@ -316,6 +382,15 @@ impl Clio {
     /// before later raster effects.
     #[must_use]
     pub fn advance_dots(&mut self, mut dots: u32) -> ClioSyncEvents {
+        // The steady-state single-dot path neither wraps nor samples VINT.
+        if dots == 1 && self.state.vint_sampled && self.state.hcnt + 1 < self.line_dots() {
+            self.state.hcnt += 1;
+            self.state.dot_emitted = false;
+            if self.state.vdlp_line_active {
+                self.resync_vdlp_cursor();
+            }
+            return ClioSyncEvents::NONE;
+        }
         let mut events = ClioSyncEvents::NONE;
         while dots != 0 {
             let hcnt = self.state.hcnt;

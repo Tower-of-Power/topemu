@@ -952,13 +952,16 @@ impl Arm60 {
         horizon: u64,
     ) -> Option<Result<(), Stop>> {
         let reset = inputs.reset;
-        let waiting = match self.s.pending.receipt {
-            Receipt::Posted => !bus.granted(self.config.master, self.s.seq),
-            Receipt::Granted => self.s.pending.effect.is_none() && self.s.pending.sample.is_none(),
-            _ => false,
-        };
         if reset.edge_id != self.s.reset_id
-            && (reset.since <= self.s.now || waiting || self.s.stage == Stage::ResetHeld)
+            && (reset.since <= self.s.now
+                || self.s.stage == Stage::ResetHeld
+                || match self.s.pending.receipt {
+                    Receipt::Posted => !bus.granted(self.config.master, self.s.seq),
+                    Receipt::Granted => {
+                        self.s.pending.effect.is_none() && self.s.pending.sample.is_none()
+                    }
+                    _ => false,
+                })
         {
             let at = if self.s.stage == Stage::ResetHeld {
                 self.s.now.max(reset.since)
@@ -1015,8 +1018,8 @@ impl Arm60 {
     ) -> Result<(), Stop> {
         let start = self.s.stage;
         self.next_phase(bus, inputs, limit)?;
-        if start != Stage::RefillFirst
-            && self.s.stage == Stage::RefillFirst
+        if self.s.stage == Stage::RefillFirst
+            && start != Stage::RefillFirst
             && self.s.refill == Refill::Handler
             && matches!(
                 self.s.exception,

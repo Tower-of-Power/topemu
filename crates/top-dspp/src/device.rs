@@ -22,12 +22,31 @@ pub struct TickEvents {
     pub frame: Option<Frame>,
     /// Interrupt word written on this tick, if any.
     pub interrupt: Option<u16>,
+    /// EI channels whose final queued sample was consumed with EOD set.
+    pub ei_drained: u16,
+    /// Whether EI was read or EO was written or flushed.
+    pub fifo_activity: bool,
+}
+
+/// Result of a bounded X25M run with no external AUDWS edge.
+pub struct TickRun {
+    /// Number of edges advanced.
+    pub ticks: u64,
+    /// Whether pipeline or frame state could have changed.
+    pub issued: bool,
+    /// The event that ended the run early, if any.
+    pub event: Option<TickEvents>,
 }
 
 /// Standalone DSPP. The board supplies X25M ticks and AUDWS edges and
 /// processes DMA after issue when they share an edge.
 pub struct Dspp {
     pub(crate) state: DsppState,
+    // Derived from the saved promotion latches. Most ticks have no latch to publish.
+    pub(crate) promotion_pending: bool,
+    pub(crate) ei_drained: u16,
+    pub(crate) fifo_activity: bool,
+    pub(crate) fifo_errors: u32,
 }
 
 impl Dspp {
@@ -36,6 +55,10 @@ impl Dspp {
     pub const fn power_on() -> Self {
         Self {
             state: DsppState::power_on(),
+            promotion_pending: false,
+            ei_drained: 0,
+            fifo_activity: false,
+            fifo_errors: 0,
         }
     }
 
@@ -51,7 +74,9 @@ impl Dspp {
     /// Returns `InvalidScalar` if validation of the snapshot fails.
     pub fn from_state(state: &DsppState) -> Result<Self, StateError> {
         state.validate()?;
-        Ok(Self { state: *state })
+        let mut chip = Self::power_on();
+        chip.restore(state);
+        Ok(chip)
     }
 
     /// Replaces the chip state after validation.
@@ -60,8 +85,23 @@ impl Dspp {
     /// Returns `InvalidScalar` if validation fails. The running chip is preserved.
     pub fn load_state(&mut self, state: &DsppState) -> Result<(), StateError> {
         state.validate()?;
-        self.state = *state;
+        self.restore(state);
         Ok(())
+    }
+
+    fn restore(&mut self, state: &DsppState) {
+        self.state = *state;
+        self.promotion_pending = state.ei_fifo.iter().any(|fifo| fifo.promotion.is_some());
+        self.ei_drained = 0;
+        self.fifo_activity = false;
+        self.fifo_errors = state.fifo_error_mask();
+    }
+
+    /// Reads the current deterministic noise word.
+    #[must_use]
+    #[inline]
+    pub const fn noise(&self) -> u16 {
+        self.state.noise
     }
 
     /// Reads PC, instruction, operand and compute pipeline state passively.
@@ -182,15 +222,84 @@ impl Dspp {
         self.state.remaining = self.state.remaining.saturating_sub(1);
         // U-1048: a deterministic provisional 16-bit generator advances on
         // each X25M tick. Reads and debug peeks observe the same latched word.
-        let noise = self.state.noise;
-        self.state.noise = (noise >> 1) ^ if noise & 1 != 0 { 0xb400 } else { 0 };
+        self.state.noise = step_noise(self.state.noise);
 
+        self.ei_drained = 0;
+        self.fifo_activity = false;
+        let interrupt = if self.promotion_pending {
+            self.issue_with_promotions(observer)
+        } else if self.state.running {
+            self.issue(observer)
+        } else {
+            None
+        };
+        TickEvents {
+            frame,
+            interrupt,
+            ei_drained: self.ei_drained,
+            fifo_activity: self.fifo_activity,
+        }
+    }
+
+    /// Runs up to `ticks` X25M edges without an external AUDWS edge.
+    /// Stops after the first frame or FIFO/interrupt event for board service.
+    pub fn run_ticks(&mut self, mut ticks: u64) -> TickRun {
+        let total = ticks;
+        let mut issued = false;
+        while ticks != 0 {
+            let pipeline = &self.state.pipeline;
+            if !self.promotion_pending
+                && (!self.state.running
+                    || (pipeline.sleeping
+                        && pipeline.loader.phase == crate::state::LoadPhase::Idle
+                        && pipeline.cruncher.left == 0
+                        && !pipeline.writeback_pending()))
+            {
+                let skip = if self.state.audlock || self.state.reload == 0 {
+                    ticks
+                } else {
+                    ticks.min(u64::from(self.state.remaining))
+                };
+                if skip != 0 {
+                    self.state.remaining = self
+                        .state
+                        .remaining
+                        .saturating_sub(u32::try_from(skip).unwrap_or(u32::MAX));
+                    self.state.noise = advance_noise(self.state.noise, skip);
+                    ticks -= skip;
+                    continue;
+                }
+            }
+            issued = true;
+            let events = self.tick(false);
+            ticks -= 1;
+            if events.frame.is_some()
+                || events.interrupt.is_some()
+                || events.ei_drained != 0
+                || events.fifo_activity
+            {
+                return TickRun {
+                    ticks: total - ticks,
+                    issued,
+                    event: Some(events),
+                };
+            }
+        }
+        TickRun {
+            ticks: total,
+            issued,
+            event: None,
+        }
+    }
+
+    fn issue_with_promotions<O: crate::DsppObserver>(&mut self, observer: &mut O) -> Option<u16> {
         // A pop strobes EI before the previous tick's refill is visible.
         let promotions = self
             .state
             .ei_fifo
             .each_mut()
             .map(|fifo| fifo.promotion.take());
+        self.promotion_pending = false;
         let interrupt = if self.state.running {
             self.issue(observer)
         } else {
@@ -201,7 +310,7 @@ impl Dspp {
                 fifo.presented = value;
             }
         }
-        TickEvents { frame, interrupt }
+        interrupt
     }
 
     fn reload_counter(&mut self) {
@@ -239,6 +348,38 @@ impl Dspp {
     }
 }
 
+const fn step_noise(value: u16) -> u16 {
+    (value >> 1) ^ if value & 1 != 0 { 0xb400 } else { 0 }
+}
+
+// The low eight bits alone select the feedback for eight successive shifts.
+const NOISE_BYTE: [u16; 256] = {
+    let mut table = [0; 256];
+    let mut i = 0u16;
+    while i < 256 {
+        let mut value = i;
+        let mut bit = 0;
+        while bit < 8 {
+            value = step_noise(value);
+            bit += 1;
+        }
+        table[i as usize] = value;
+        i += 1;
+    }
+    table
+};
+
+fn advance_noise(mut value: u16, mut ticks: u64) -> u16 {
+    while ticks >= 8 {
+        value = (value >> 8) ^ NOISE_BYTE[usize::from(value.to_le_bytes()[0])];
+        ticks -= 8;
+    }
+    for _ in 0..ticks {
+        value = step_noise(value);
+    }
+    value
+}
+
 impl Stateful for Dspp {
     type Scalars = DsppState;
     type Config = ();
@@ -255,7 +396,7 @@ impl Stateful for Dspp {
     }
 
     fn load_scalars(&mut self, src: &Self::Scalars) {
-        self.state = *src;
+        self.restore(src);
     }
 
     fn validate(scalars: &Self::Scalars, _config: &Self::Config) -> Result<(), StateError> {

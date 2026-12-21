@@ -170,6 +170,11 @@ pub struct Span {
 /// Borrowed line segments. Split calls at a common period are contiguous in
 /// time and belong to one canonical span in the consumer.
 pub trait FrameSink {
+    /// Whether a producer needs to compute and deliver pixel codes.
+    fn wants_pixels(&self) -> bool {
+        true
+    }
+
     /// Optional debugger attribution, parallel to the following colour span.
     fn wants_palette(&self) -> bool {
         false
@@ -521,6 +526,10 @@ impl AudioSink for () {
 }
 
 impl FrameSink for () {
+    fn wants_pixels(&self) -> bool {
+        false
+    }
+
     fn span(&mut self, _: Span, _: &[PixelCode]) {}
 }
 

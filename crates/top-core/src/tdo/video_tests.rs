@@ -1009,3 +1009,117 @@ fn guest_faults_distinguish_sport_serial_and_declared_range() {
         assert_eq!(found.next(), None, "{access:?} {address:08X}");
     }
 }
+
+#[test]
+fn play_and_observed_agree_at_cuts_one_tick_after_raster_dots() {
+    let timebase = boot_synthetic(TdoProfile::Fz1Usa, ROM_IDLE).tdo_timebase();
+    let line = u64::from(timebase.line());
+    let dot = u64::from(timebase.dot());
+    for h in [5, 119, 120, 400, 759, 778, 779] {
+        let target = Time::tdo(5 * line + h * dot + 1);
+        let mut play = boot_synthetic(TdoProfile::Fz1Usa, ROM_IDLE);
+        let mut observed = boot_synthetic(TdoProfile::Fz1Usa, ROM_IDLE);
+        install_rich_vdl_fixture(&mut play, false);
+        install_rich_vdl_fixture(&mut observed, false);
+        let mut play_slot = play.slot();
+        let mut obs_slot = observed.slot();
+        let mut inspect = Inspect::trace(DmaTrace::default(), TableKind::Exact);
+        assert_eq!(
+            play.run_tdo_until_video(target, &mut play_slot, &mut ()),
+            RunOutcome::Reached(target)
+        );
+        assert_eq!(
+            observed.run_tdo_observed_with_video(&mut inspect, target, &mut obs_slot, &mut ()),
+            RunOutcome::Reached(target)
+        );
+        assert_eq!(
+            positional_bytes(&play),
+            positional_bytes(&observed),
+            "dot {h}"
+        );
+    }
+}
+
+#[test]
+fn play_and_observed_field_av_agree_across_mid_scanline_restores() {
+    use super::audio_tests::{DSPP_CONST_DAC, PcmCollector, load_dspp_program};
+
+    let make = || {
+        let mut sys = boot_synthetic(TdoProfile::Fz1Usa, ROM_IDLE);
+        install_rich_vdl_fixture(&mut sys, false);
+        load_dspp_program(&mut sys, DSPP_CONST_DAC);
+        let bus = &mut sys.machine.sys.bus;
+        bus.dspp.set_running(true);
+        bus.sync_dspp_to_clio();
+        let _ = bus.clio.write_word(0x0024, 0xC002_0F0F);
+        sys
+    };
+
+    for offset in [-1, 0, 1] {
+        let mut play = make();
+        let mut observed = make();
+        let spec = play.tdo_field();
+        let timebase = play.tdo_timebase();
+        let dot = u64::from(timebase.dot());
+        let edge = 5 * u64::from(timebase.line()) + 400 * dot;
+        let cut = Time::tdo(edge.checked_add_signed(offset).unwrap());
+        let later = Time::tdo(cut.edge + 10 * dot);
+        let mut play_arena = TdoVideoArena::new();
+        let mut obs_arena = TdoVideoArena::new();
+        let mut play_writer = play_arena.writer();
+        let mut obs_writer = obs_arena.writer();
+        let mut play_slot = play.slot();
+        let mut obs_slot = observed.slot();
+        let mut inspect = Inspect::trace(DmaTrace::default(), TableKind::Exact);
+        let mut play_pcm = PcmCollector::default();
+        let mut obs_pcm = PcmCollector::default();
+        for target in [cut, spec.target] {
+            assert_eq!(
+                play.run_tdo_until_av(target, &mut play_slot, &mut play_writer, &mut play_pcm),
+                RunOutcome::Reached(target)
+            );
+            let bus = &mut observed.machine.sys.bus;
+            bus.pcm.arm(bus.audio.output_index);
+            assert_eq!(
+                observed.run_tdo_observed_with_video(
+                    &mut inspect,
+                    target,
+                    &mut obs_slot,
+                    &mut obs_writer
+                ),
+                RunOutcome::Reached(target)
+            );
+            observed.machine.sys.bus.pcm.finish(true, &mut obs_pcm);
+            assert_eq!(positional_bytes(&play), positional_bytes(&observed));
+            if target == cut {
+                assert!(play.tdo_clio().vdlp_line_active());
+                let expected = positional_bytes(&play);
+                let mut saved_slot = play.slot();
+                play.save(&mut saved_slot).unwrap();
+                let saved_file = file_bytes(&play);
+                let mut tools = play.tdo_file_tools().unwrap();
+
+                assert_eq!(
+                    play.run_tdo_until_video(later, &mut play_slot, &mut ()),
+                    RunOutcome::Reached(later)
+                );
+                play.load(&mut saved_slot).unwrap();
+                assert_eq!(positional_bytes(&play), expected);
+                assert_eq!(
+                    play.run_tdo_until_video(later, &mut play_slot, &mut ()),
+                    RunOutcome::Reached(later)
+                );
+                play.tdo_load_file(&saved_file, &mut tools).unwrap();
+                assert_eq!(positional_bytes(&play), expected);
+            }
+        }
+        let play_field = play.finish_tdo_field(spec, play_writer).unwrap();
+        let obs_field = observed.finish_tdo_field(spec, obs_writer).unwrap();
+        assert!(play_field.info.complete && obs_field.info.complete);
+        assert_eq!(play_field.codes, obs_field.codes);
+        assert_eq!(play_field.digest(), obs_field.digest());
+        assert!(play_pcm.frames.iter().any(|&frame| frame != [0, 0]));
+        assert_eq!(play_pcm.first, obs_pcm.first);
+        assert_eq!(play_pcm.frames, obs_pcm.frames);
+    }
+}

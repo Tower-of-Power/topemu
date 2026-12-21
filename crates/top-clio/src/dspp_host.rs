@@ -209,6 +209,11 @@ impl Clio {
         self.state.dspp_gw |= DSPPGW_ERROR;
     }
 
+    /// Mirrors the noise word after X25M edges that did not issue or restart the DSPP.
+    pub fn sync_dspp_noise(&mut self, noise: u16) {
+        self.state.noise = noise;
+    }
+
     /// Synchronizes CLIO's host-visible DSPP latches and FIFO status arrays
     /// from the board-owned DSPP core.
     pub fn sync_dspp_host(&mut self, mirror: &DsppHostMirror) {

@@ -171,6 +171,7 @@ impl Dspp {
     pub fn reset_ei(&mut self, channel: usize) {
         if let Some(fifo) = self.state.ei_fifo.get_mut(channel) {
             *fifo = InputFifo::power_on();
+            self.fifo_errors &= !(1 << channel);
         }
     }
 
@@ -178,6 +179,7 @@ impl Dspp {
     pub fn reset_eo(&mut self, channel: usize) {
         if let Some(fifo) = self.state.eo_fifo.get_mut(channel) {
             *fifo = OutputFifo::power_on();
+            self.fifo_errors &= !(1 << (16 + channel));
         }
     }
 
@@ -247,39 +249,63 @@ impl Dspp {
             .peek(offset)
     }
 
-    /// Sticky EI underflow and EO overflow bits in CLIO `BADBITS` positions.
-    ///
-    /// # Panics
-    /// Never panics; `RETAIL_EI_CHANNELS` (13) is always within `EI_CHANNELS` (16).
+    /// Snapshots the retail FIFO status bytes and their CLIO `BADBITS` flags.
     #[must_use]
-    pub fn fifo_errors(&self) -> u32 {
-        let mut errors = 0;
-        for (channel, fifo) in self.state.ei_fifo[..RETAIL_EI_CHANNELS].iter().enumerate() {
-            errors |= u32::from(fifo.underflow) << channel;
-        }
-        for (channel, fifo) in self.state.eo_fifo.iter().enumerate() {
-            errors |= u32::from(fifo.overflow) << (16 + channel);
-        }
-        errors
+    pub fn host_fifo_status(&self) -> ([u8; 13], [u8; 4], u32) {
+        let input =
+            core::array::from_fn(|channel| self.state.ei_fifo[channel].status().to_le_bytes()[0]);
+        let output =
+            core::array::from_fn(|channel| self.state.eo_fifo[channel].status().to_le_bytes()[0]);
+        (input, output, self.fifo_errors)
+    }
+
+    /// Sticky EI underflow and EO overflow bits in CLIO `BADBITS` positions.
+    #[must_use]
+    pub const fn fifo_errors(&self) -> u32 {
+        self.fifo_errors
     }
 
     /// Audio DMA requests before CLIO enable gating, in CRC bit order.
     /// Uses space/data for a six-sample burst as the provisional U-1055
     /// watermark. A flush also requests a drain of a nonempty EO queue.
-    ///
-    /// # Panics
-    /// Never panics; `RETAIL_EI_CHANNELS` (13) is always within `EI_CHANNELS` (16).
     #[must_use]
     pub fn fifo_dma_requests(&self) -> u32 {
-        let mut requests = 0;
-        for (channel, fifo) in self.state.ei_fifo[..RETAIL_EI_CHANNELS].iter().enumerate() {
-            requests |= u32::from(fifo.queue.count <= FIFO_DEPTH - BURST_SAMPLES) << channel;
+        self.enabled_fifo_dma_requests(0x000f_1fff)
+    }
+
+    /// Audio DMA requests for the enabled channels, in CRC bit order.
+    #[must_use]
+    pub fn enabled_fifo_dma_requests(&self, enables: u32) -> u32 {
+        let mut ready = 0;
+        let mut pending = enables & 0x000f_1fff;
+        while pending != 0 {
+            let channel = usize::try_from(pending.trailing_zeros()).unwrap_or(0);
+            let bit = 1 << channel;
+            pending &= !bit;
+            let request = if channel < RETAIL_EI_CHANNELS {
+                self.state.ei_fifo[channel].queue.count <= FIFO_DEPTH - BURST_SAMPLES
+            } else {
+                let fifo = &self.state.eo_fifo[channel & 3];
+                let count = fifo.queue.count;
+                count >= BURST_SAMPLES || (fifo.flush && count != 0)
+            };
+            if request {
+                ready |= bit;
+            }
         }
-        for (channel, fifo) in self.state.eo_fifo.iter().enumerate() {
-            let count = fifo.queue.count;
-            let ready = count >= BURST_SAMPLES || (fifo.flush && count != 0);
-            requests |= u32::from(ready) << (16 + channel);
+        ready
+    }
+}
+
+impl crate::DsppState {
+    pub(crate) fn fifo_error_mask(&self) -> u32 {
+        let mut errors = 0;
+        for (channel, fifo) in self.ei_fifo[..RETAIL_EI_CHANNELS].iter().enumerate() {
+            errors |= u32::from(fifo.underflow) << channel;
         }
-        requests
+        for (channel, fifo) in self.eo_fifo.iter().enumerate() {
+            errors |= u32::from(fifo.overflow) << (16 + channel);
+        }
+        errors
     }
 }
