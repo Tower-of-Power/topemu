@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Hudson `HuC6271` ("RAINBOW"): the compressed-image decoder of the PC-FX.
 //!
-//! This header is the hardware specification (M-PCFX, issue #660). The decoder itself
-//! lands with I-FX-RAINBOW1 (#696); only the format constants are here.
+//! This header is the hardware specification (M-PCFX, issue #660).
 //!
 //! # Overview
 //!
@@ -245,8 +244,16 @@
 //!
 //! Savestates hold the registers, both quantiser sets (working and base), both strip
 //! buffers with their kind (invalid, palette, YUV), which buffer is front, the read row,
-//! the window counter, the remaining block count, *start pending* and the *no header*
-//! latch. The KRAM read address is KING state.
+//! the window counter, the *no header* latch, the byte/bit decoder continuation, and
+//! the decoded frame capture. The block count, *start pending* and KRAM read address
+//! are KING state.
+//!
+//! The byte sink accepts one stored byte per call whenever a window requests input.
+//! Null colour and decode enable are latched at window start. On underrun the partial
+//! parser is discarded at the next window, which searches from the next supplied byte
+//! (U-1737, U-1739, U-1740). A partially received table never becomes active.
+//! A JPEG marker split across the declared end uses one byte of look-ahead to classify
+//! it. No data bits are supplied by an escape that extends past the declared size.
 //!
 //! # Known unknowns
 //!
@@ -285,6 +292,11 @@
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
+
+mod decoder;
+mod jpeg;
+
+pub use decoder::{DecoderView, Line, Phase, Pixel, Rainbow, RainbowState, Registers, SCHEMA};
 
 /// Pixels per strip line.
 pub const STRIP_WIDTH: usize = 256;
@@ -424,3 +436,8 @@ mod tests {
         assert!(sorted.iter().copied().eq(1..64));
     }
 }
+
+#[cfg(test)]
+extern crate std;
+#[cfg(test)]
+mod decoder_tests;
