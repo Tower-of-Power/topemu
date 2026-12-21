@@ -1588,7 +1588,13 @@ fn gba_standalone_board_identity() {
             .iter()
             .map(|(tag, version, _)| (*tag, *version))
             .collect::<Vec<_>>(),
-        [(*b"GBAB", 1), (*b"GBAD", 1), (*b"GBAT", 1)]
+        [
+            (*b"GBAB", 2),
+            (*b"GBAD", 1),
+            (*b"GBAT", 1),
+            (*b"GBAS", 1),
+            (*b"AGBP", 1)
+        ]
     );
     for (tag, version, layout) in layouts {
         file::assert_locked_layout(tag, version, layout);

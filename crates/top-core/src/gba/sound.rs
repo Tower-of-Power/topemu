@@ -374,7 +374,7 @@ pod_struct!(SoundState {
 });
 
 impl SoundState {
-    const COLD: Self = Self {
+    pub(super) const COLD: Self = Self {
         cnt_h: 0,
         bias: BIAS_RESET,
         fifos: [DirectFifo {
@@ -396,6 +396,18 @@ impl SoundState {
         pending: false,
         frame: [0; 2],
     };
+
+    /// Whether this state can sit at a board cut, where `tick` is the next
+    /// oscillator cycle and `edge` the exclusive reference edge: every earlier
+    /// sample and latch is done and none of the later ones.
+    pub(super) fn valid_at(&self, tick: u64, edge: u64) -> bool {
+        let published = self.index.saturating_sub(u64::from(self.pending));
+        let psg = tick.saturating_sub(1) / APU_TICK..=tick / APU_TICK;
+        published == edge.saturating_sub(1) / GbaTimebase::AUDIO_SAMPLE
+            && psg.contains(&self.psg_ticks)
+            && (tick..=tick.saturating_add(FIRST_LATCH)).contains(&self.next_latch)
+            && self.at <= self.offset.saturating_add(tick)
+    }
 }
 
 /// A canonical 48 kHz pair. `index` is zero-based (ADR-0025).

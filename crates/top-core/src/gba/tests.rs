@@ -12,6 +12,8 @@ use top_bus::{CycleKind, ProbeEvent, Size};
 use top_state::file::Directory;
 use top_time::Time;
 
+mod sound;
+
 use super::{
     Gba, GbaBoot, GbaConfig, GbaConsole, GbaContent, GbaCut, GbaEvent, GbaIdentity, GbaProbeSink,
     GbaRegion, GbaWriter, MediaId, SaveHardware, System, board::reference, debug::GbaDebugView,
