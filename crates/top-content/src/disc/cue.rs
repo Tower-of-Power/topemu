@@ -173,6 +173,7 @@ pub(crate) struct CueFile {
 pub(crate) struct CueSheet {
     pub files: Vec<CueFile>,
     pub texts: Vec<TextRecord>,
+    pub sessions: Option<Vec<u8>>,
 }
 
 pub(crate) fn load_sheet(path: &Path) -> Result<CueSheet, DiscError> {
@@ -329,6 +330,7 @@ pub(super) fn parse_sheet(path: &Path, text: &str) -> Result<CueSheet, DiscError
     let mut files = Vec::new();
     let mut texts = Vec::new();
     let mut lines = 0usize;
+    let mut sessions = super::session::SessionMarkers::default();
     for (index, raw) in split_lines(text).enumerate() {
         lines += 1;
         if lines > MAX_LINES {
@@ -353,8 +355,11 @@ pub(super) fn parse_sheet(path: &Path, text: &str) -> Result<CueSheet, DiscError
         if is_ignorable(raw) {
             continue;
         }
-        dispatch(path, line_no, raw, &mut files, &mut texts)?;
+        dispatch(path, line_no, raw, &mut files, &mut texts, &mut sessions)?;
     }
+    let sessions = sessions
+        .finish()
+        .map_err(|reason| layout(path, u32::try_from(lines).unwrap_or_default(), reason))?;
     finish_open_file(path, &files)?;
     if files.is_empty() {
         return Err(syntax(path, 1, "FILE", "cue has no FILE"));
@@ -364,7 +369,12 @@ pub(super) fn parse_sheet(path: &Path, text: &str) -> Result<CueSheet, DiscError
         return Err(syntax(path, 1, "TRACK", "cue has no TRACK"));
     }
     check_track_numbers(path, &files)?;
-    Ok(CueSheet { files, texts })
+
+    Ok(CueSheet {
+        files,
+        texts,
+        sessions,
+    })
 }
 
 fn split_lines(text: &str) -> impl Iterator<Item = &str> {
@@ -400,18 +410,36 @@ fn dispatch(
     raw: &str,
     files: &mut Vec<CueFile>,
     texts: &mut Vec<TextRecord>,
+    sessions: &mut super::session::SessionMarkers,
 ) -> Result<(), DiscError> {
     let trimmed = raw.trim();
     let (keyword, args) = split_keyword(trimmed);
     let column = column_of(raw, keyword);
     match keyword_kind(keyword) {
         Keyword::File => push_file(path, line, column, args, files)?,
-        Keyword::Track => push_track(path, line, column, args, files)?,
+        Keyword::Track => {
+            push_track(path, line, column, args, files)?;
+            if let Some(track) = files.last().and_then(|file| file.tracks.last()) {
+                sessions.track(track.number);
+            }
+        }
         Keyword::Flags => push_flags(path, line, column, args, files)?,
         Keyword::Pregap => push_pregap(path, line, column, args, files)?,
         Keyword::Index => push_index(path, line, column, args, files)?,
         Keyword::Postgap => push_postgap(path, line, column, args, files)?,
-        Keyword::Text(tag) => push_text(path, line, column, tag, args, files, texts)?,
+        Keyword::Text(tag) => {
+            let (directive, value) = split_keyword(args);
+            if tag == "REM" && directive.eq_ignore_ascii_case("SESSION") {
+                let next_track =
+                    u8::try_from(files.iter().map(|file| file.tracks.len()).sum::<usize>() + 1)
+                        .map_err(|_| layout(path, line, "too many tracks"))?;
+                sessions
+                    .declare(value, next_track)
+                    .map_err(|reason| layout(path, line, reason))?;
+            } else {
+                push_text(path, line, column, tag, args, files, texts)?;
+            }
+        }
         Keyword::CdText => {
             return Err(layout(path, line, "CDTEXTFILE is outside the v1 subset"));
         }
@@ -830,7 +858,7 @@ fn quoted_metadata(tag: &str) -> bool {
 
 fn session_rem(args: &str) -> bool {
     let first = args.split_whitespace().next().unwrap_or("");
-    ["SESSION", "LEAD-OUT", "RUN-OUT", "MSF"]
+    ["LEAD-OUT", "RUN-OUT", "MSF"]
         .iter()
         .any(|word| first.eq_ignore_ascii_case(word))
 }

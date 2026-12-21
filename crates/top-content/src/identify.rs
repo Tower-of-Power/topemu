@@ -91,6 +91,23 @@ mod tests {
     }
 
     #[test]
+    fn atari_5200_extensions_select_only_the_family() {
+        let mut bytes = [0xff; 4096];
+        bytes[..2].copy_from_slice(&[0xa9, 0xa5]);
+        for path in ["test.A52", "test.car"].map(Path::new) {
+            assert!(has_rom_extension(path));
+            let candidates = identify_family(Some(path), &bytes, 4096, None).unwrap();
+            let resolution = candidates.resolve(FamilyChoice::Auto).unwrap();
+            assert_eq!(resolution.family, Family::Atari5200);
+            assert_eq!(resolution.provenance, FamilyProvenance::Extension);
+            assert_eq!(
+                candidates.resolve_launch(FamilyChoice::Auto, true),
+                Err(FamilyError::Foreign(Foreign::OtherSystem("Atari 5200")))
+            );
+        }
+    }
+
+    #[test]
     fn pbc_selection_keeps_the_sms_family_and_refuses_foreign_payloads() {
         let resolve = |payload: &[u8], pbc| {
             identify_family(None, payload, payload.len() as u64, None)?

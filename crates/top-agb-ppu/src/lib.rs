@@ -475,8 +475,10 @@
 //! bit 15, with hardware confirmation tracked by U-2638. At f+2
 //! latch the color for an even x. At f+2 of the following odd x,
 //! sample GREENSWAP and commit the pair, swapping only the final five
-//! green bits when enabled. Red and blue stay in place. The first pair
-//! commits at c=52, last at c=1004 (U-2639).
+//! green bits when enabled. Red and blue stay in place. The first and last
+//! pair have labels c=52 and c=1004. As with the top and alpha-under palette
+//! phases, the merge engine settles at the end of each labelled interval
+//! (note 2), so pairs publish at boundaries c=53 and c=1005 (U-2639).
 //!
 //! ### 9. Mosaic counters and sampling rules
 //!
@@ -708,7 +710,7 @@
 //! ## Known unknowns
 //!
 //! - U-2625 — DISPCNT bit 3 write/readback and transition into GB compatibility.
-//! - U-2626 — CPU/DMA read data from the bitmap-mode VRAM hole.
+//! - U-2626 — Bitmap-mode VRAM hole reads and OBJ pattern address overflow.
 //! - U-2627 — Forced-blank assertions and releases during active OBJ fetching.
 //! - U-2628 — Layer enable latency and pipeline residue when mode changes live.
 //! - U-2629 — End-of-line text fetches across HBlank and live scroll changes.
@@ -769,3 +771,27 @@
 #![forbid(unsafe_code)]
 
 pub mod ports;
+
+mod memory;
+mod obj;
+mod state;
+mod text;
+mod timing;
+
+use top_state::MemBlock;
+
+pub use memory::VideoReadMapping;
+pub use obj::SpriteView;
+pub use state::AgbPpuState;
+
+const WIDTH: usize = 240;
+const HEIGHT: u8 = 160;
+
+/// Cycle-driven Advance video device. The board settles PPU edges before
+/// applying a CPU or DMA beat at the same oscillator cycle.
+pub struct AgbPpu {
+    state: AgbPpuState,
+    palette: MemBlock,
+    vram: MemBlock,
+    oam: MemBlock,
+}

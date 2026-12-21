@@ -19,3 +19,11 @@ Sweep one write or read relative to HSYNC and K-BUS slots, vary bank and BG occu
 **Current implementation choice**
 
 Use the documented arbitration and explicit pending transactions. Treat measured loop costs as bounds for the stated programs, with the precise service phase open.
+
+Part A uses one service opportunity per bank per four V810 clocks. BG
+fetch starts in blanking 48 clocks before active pixels to prime its
+two-slot BAT dependency and an eight-pixel group. The first five dot
+opportunities after active picture are reserved for refresh in both
+banks. HBlank-only SoundBox requests and the other clients use the
+remaining slots in priority order. These phases are deterministic
+implementation choices within the open timing question.
