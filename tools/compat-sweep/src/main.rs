@@ -126,7 +126,7 @@ fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Options
                         Some("a52") => FamilyChoice::Explicit(Family::Atari5200),
                         Some("sc") => FamilyChoice::Explicit(Family::Sc3000),
                         _ => return Err(
-                            "expected family auto, md, 32x, sms, gg, sg, sc, a26, gb, gbc, snes, nes or lynx"
+                            "expected family auto, md, 32x, sms, gg, sg, sc, a26, a52, gb, gbc, snes, nes or lynx"
                                 .into(),
                         ),
                     };
