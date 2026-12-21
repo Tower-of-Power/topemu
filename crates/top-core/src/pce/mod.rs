@@ -6,3 +6,7 @@
 pub mod board;
 pub mod cd;
 pub mod ld;
+
+pub use top_huc6280::{
+    Mode as CpuMode, Opcode as CpuOpcode, opcode as cpu_opcode, translate as cpu_translate,
+};

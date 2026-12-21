@@ -1495,3 +1495,11 @@ Exception 1 1cd0d9751d6da859
 Execute 1 da900dcfe21b0eb7
 String 1 c170ec2d269a48c1
 Transfer 1 946598fbad339965
+# huc6280 action revisions, source-arm digests and CPU behaviour digest (FNV-1a)
+# pending means the action body has yet to be implemented.
+behaviour_rev 1 426cf053f1848316
+Alu 1 2263a1b6f7935142
+Bus 1 4f41dfe94d29d99d
+Core 1 3e6c2db7641f2184
+Io 1 1bf9b8c2bc155cc5
+Micro 1 5834917b1d0d35d7
