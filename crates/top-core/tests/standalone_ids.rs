@@ -1566,6 +1566,21 @@ fn gba_shared_tags_are_append_only() {
 }
 
 #[test]
+fn king_chip_chunk_identity() {
+    use top_huc6272::{CHUNK, KRAM_ID, KingState, SCHEMA, VERSION};
+    use top_state::file;
+
+    let digest = file::layout::<KingState>();
+    assert_eq!(
+        (CHUNK, VERSION, digest),
+        (*b"KING", 1, 0x4f43_8dda_8be1_2df1)
+    );
+    assert_eq!((SCHEMA.tag, SCHEMA.version), (CHUNK, VERSION));
+    assert_eq!((KRAM_ID.path, KRAM_ID.key), (CHUNK, 1));
+    file::assert_locked_layout(CHUNK, VERSION, digest);
+}
+
+#[test]
 fn atari_5200_baseline_registration() {
     use top_core::a5200;
 

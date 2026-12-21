@@ -27,6 +27,8 @@
 # Sharp SM83 standalone CPU and Game Boy PSG APU (ADR-0025 §6, M-GB).
 534d3833 1 cccc6bc0c62c8088
 47424150 1 134650d4fd30ae88
+# HuC6280 PSG (ADR-0033, M-PCE)
+50435053 1 8693b6887efac34a
 # GBA ARM7TDMI standalone CPU and continuation (GBA-1 through GBA-7).
 41524d37 1 3d4a784c380db2c9
 # HuC6280 standalone CPU and bus continuation
