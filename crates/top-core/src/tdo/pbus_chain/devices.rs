@@ -106,7 +106,9 @@ impl Device {
                 bytes[0] == 0x4D && bytes[1] & 6 == 0 && valid
             }
             Self::Flightstick => {
-                bytes[..3] == [0x01, 0x7B, 0x08] && bytes[6] & 3 == 2 && bytes[8] & 15 == 0
+                bytes[..3] == [0x01, 0x7B, 0x08]
+                    && bytes[6] & 3 == 2
+                    && bytes[8].trailing_zeros() >= 4
             }
         };
         header_valid && bytes[self.input_bytes()..].iter().all(|&byte| byte == 0xFF)

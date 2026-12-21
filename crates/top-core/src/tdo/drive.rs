@@ -3,7 +3,7 @@
 //!
 //! # Used in
 //!
-//! Panasonic FZ-1 and FZ-10, GoldStar GDO-101/101M and later revisions, and
+//! Panasonic FZ-1 and FZ-10, `GoldStar` GDO-101/101M and later revisions, and
 //! Sanyo IMP-21J TRY. Anvil is a board/ASIC revision across models. Panasonic
 //! lists the CR-560B assembly for FZ-1. Portfolio separately recognizes the
 //! PC-style CR-563. See note 8 for model attribution. \[3]\[9]\[10]
@@ -330,7 +330,7 @@
 //!    stuck door, focus error, unreadable disc and seek error. The source
 //!    handles stable stopped states differently on drawer and clamshell
 //!    mechanisms and exposes dedicated Anvil CD DMA. \[3]\[8]
-//!    `single-source`. The GoldStar GDO-101M has a drawer and shares a
+//!    `single-source`. The `GoldStar` GDO-101M has a drawer and shares a
 //!    Sanyo mechanism with the TRY according to the repair survey. FZ-10
 //!    uses a top cover per Panasonic. The MAME registrations reuse the
 //!    CR-560B config for multiple models. Opera advertises native MEI.
@@ -355,7 +355,7 @@
 //!    playback from the previous disc. Closing empty must keep disc/spin
 //!    clear and supply no sectors. Leave the guest in charge of the menu
 //!    and error display. An all-audio disc has a usable TOC and PCM, with
-//!    no OperaFS game-data track. The ordering/debounce of edges remains
+//!    no `OperaFS` game-data track. The ordering/debounce of edges remains
 //!    [U-1064]. \[1]\[11]\[12]
 //!
 //! 10. **Media admission and integrity.** **Project policy.** Use the common
@@ -368,12 +368,12 @@
 //!     position Q and empty R–W remain synthetic. \[7]\[13]\[14]
 //!     CHD preserves the tracks and the pregap/postgap metadata represented
 //!     by its source and track record. Per-track type distinguishes cooked
-//!     and raw main bytes, and available RW/RW_RAW data can retain subcode.
+//!     and raw main bytes, and available `RW/RW_RAW` data can retain subcode.
 //!     Subtype NONE provides no captured Q or R–W. CHD made from a capture
 //!     without subcode cannot restore it. CHD metadata alone does not carry
 //!     arbitrary CUE indices or every control flag. Bare ISO is a sequence
 //!     of 2048-byte data payloads, with a synthesized single-track TOC and
-//!     position subcode. The extension supports an OperaFS data track just
+//!     position subcode. The extension supports an `OperaFS` data track just
 //!     as it supports ISO 9660 and does not establish a filesystem. \[7]\[13]\[14]
 //!     Keep evidence per representation. A supplied valid EDC/ECC proves
 //!     internal consistency of those supplied sector bytes. A synthesized
@@ -400,7 +400,7 @@
 //!     support components, then the Portfolio shell opens the disc's
 //!     `LaunchMe` entry for a game. The word “encrypted” in period mastering
 //!     material covers authentication and protected loader handling. RSA
-//!     signatures authenticate their covered bytes, and ordinary OperaFS
+//!     signatures authenticate their covered bytes, and ordinary `OperaFS`
 //!     files remain readable through the sector path. \[12]\[15]\[16]
 //!
 //!     ```text
@@ -419,7 +419,7 @@
 //!     do not establish which exact retail firmware hashes bind each
 //!     optional authentication stage. [U-1067] tracks stock behavior on
 //!     ordinary, known-provenance media. Anvil marks silicon, so Panasonic
-//!     and GoldStar families may also have an Anvil row. \[5]\[8]\[12]\[15]
+//!     and `GoldStar` families may also have an Anvil row. \[5]\[8]\[12]\[15]
 //!     **Project policy.** Supply unchanged sector bytes and let the user's
 //!     stock BIOS make all boot decisions. A readable CD-R can carry either
 //!     authenticated or unauthenticated content. Optical readability is a
@@ -489,12 +489,12 @@
 //!    `src/app/oper/lccddriver.c:533-544,662-674,2448-2496,3019-3045,3191-3234,3460-3573,4029-4089,4371-4412`.
 //! 9. Panasonic, [FZ-1 service manual](https://3dodev.com/_media/documentation/manuals/panasonic_fz-1_-_service_manual.pdf#page=39),
 //!    §3.5. Panasonic, [FZ-10 US operating manual](https://3dodev.com/_media/documentation/manuals/panasonic_fz-10_-_operating_manual_us.pdf),
-//!    CD cover and specifications. GoldStar, [GDO-101M owner's manual](https://www.manualslib.com/manual/4169433/Goldstar-Gdo101m.html?page=29),
+//!    CD cover and specifications. `GoldStar`, [GDO-101M owner's manual](https://www.manualslib.com/manual/4169433/Goldstar-Gdo101m.html?page=29),
 //!    specifications (p. 24).
 //! 10. [3DO Development Repo, console revisions](https://3dodev.com/documentation/hardware_revisions/opera/consoles).
-//!     RetroTechCollection, [GoldStar GDO-101M boards and drive](https://wiki.retrotechcollection.com/Goldstar_GDO-101M_3DO#Boards_and_drive)
+//!     `RetroTechCollection`, [GoldStar GDO-101M boards and drive](https://wiki.retrotechcollection.com/Goldstar_GDO-101M_3DO#Boards_and_drive)
 //!     and [Sanyo IMP-21J TRY drive troubleshooting](https://wiki.retrotechcollection.com/Sanyo_IMP-21J_TRY_Troubleshooting_Guide).
-//! 11. TopEmu, [M-3DO D1, D5, D11 and D13](https://github.com/Tower-of-Power/topemu/issues/422),
+//! 11. `TopEmu`, [M-3DO D1, D5, D11 and D13](https://github.com/Tower-of-Power/topemu/issues/422),
 //!     [A-3DO](https://github.com/Tower-of-Power/topemu/issues/451),
 //!     `docs/adr/0005-presentation-enhancement-integrity.md`,
 //!     `docs/process/CLEAN-ROOM.md` (3DO reference settings).
@@ -505,11 +505,11 @@
 //! 13. GNU, [ccd2cue CUE format](https://www.gnu.org/software/ccd2cue/manual/ccd2cue.html#Cue-Sheet-Format).
 //!     MAME at the revision in \[5], `src/lib/util/cdrom.cpp:263-307,532-565,771-826,980-1070`.
 //!     [CHD index retention discussion](https://github.com/mamedev/mame/issues/10308).
-//! 14. TopEmu, `crates/top-content/src/disc/mod.rs:13-91`,
+//! 14. `TopEmu`, `crates/top-content/src/disc/mod.rs:13-91`,
 //!     `crates/top-content/src/disc/chd.rs:43-65,703-829` and
 //!     `crates/top-content/src/disc/model.rs:27-104`.
 //! 15. The 3DO Company, Portfolio SDK, [Overview of Encryption Requirements](https://3dodev.com/documentation/development/opera/pf25/ppgfldr/smmfldr/cdmfldr/overview_of_encryption_requirements).
-//! 16. ReplayTV, [Cryptographically signed filesystem, US8171285B2](https://patents.justia.com/patent/8171285),
+//! 16. `ReplayTV`, [Cryptographically signed filesystem, US8171285B2](https://patents.justia.com/patent/8171285),
 //!     prior-art discussion of the 3DO disc digest hierarchy.
 //!
 //! [U-1060]: https://github.com/Tower-of-Power/topemu/blob/main/docs/unknowns/U-1060-3do-drive-speed-and-dma.md

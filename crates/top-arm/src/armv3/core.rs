@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! ARM60 architectural banks, pipeline and bus continuation (ARMv3 notes 6–13).
+//! ARM60 architectural banks, pipeline and bus continuation (`ARMv3` notes 6–13).
 //!
 //! A posted transfer keeps its request edge and retry token. A granted transfer
 //! keeps its next sample/result edge. An inline completion may leave a sample
@@ -809,15 +809,13 @@ impl Arm60 {
             return Ok(());
         }
         let edge = self.s.now;
-        if B::ACCESS_PROBES {
-            if !self.s.pending.before {
-                bus.probe(&ProbeEvent::Before {
-                    master: req.master,
-                    addr,
-                    kind,
-                    at: edge,
-                });
-            }
+        if B::ACCESS_PROBES && !self.s.pending.before {
+            bus.probe(&ProbeEvent::Before {
+                master: req.master,
+                addr,
+                kind,
+                at: edge,
+            });
         }
         self.s.pending.before = true;
         if edge >= bus.until().min(limit.until) {

@@ -421,24 +421,28 @@ fn adr0026_ei_dma_beat_vs_dspp_pop_and_head_promotion_ties() {
 
         run_to(&mut sys, tie + 1);
         let status = sys.tdo_dspp().peek_ei_status(0).unwrap();
-        if delta < 0 {
-            assert_eq!(status & 0x1F, 1);
-            assert_eq!(sys.tdo_dspp().peek_ei_head(0), Some(0x3456));
-            run_to(&mut sys, 3 * dspp_p + 1);
-            assert_eq!(sys.tdo_dspp().peek_ei_head(0), Some(0x789A));
-        } else if delta == 0 {
-            assert_eq!(status & 0x1F, 0x12);
-            assert_eq!(sys.tdo_dspp().peek_ei_head(0), Some(0x3456));
-            run_to(&mut sys, 10 * dspp_p);
-            assert_eq!(sys.tdo_peek_word(0x0340_3C00), 0x0AAA);
-        } else {
-            assert_eq!(status & 0x1F, 0x10);
-            run_to(&mut sys, tie + 2);
-            assert_eq!(sys.tdo_dspp().peek_ei_status(0).unwrap() & 0x1F, 0x12);
-            assert_eq!(
-                sys.tdo_madam().state().audio_gap_until(),
-                effect + AUDIO_INTER_BURST_B_TICKS * dspp_p
-            );
+        match delta.cmp(&0) {
+            core::cmp::Ordering::Less => {
+                assert_eq!(status & 0x1F, 1);
+                assert_eq!(sys.tdo_dspp().peek_ei_head(0), Some(0x3456));
+                run_to(&mut sys, 3 * dspp_p + 1);
+                assert_eq!(sys.tdo_dspp().peek_ei_head(0), Some(0x789A));
+            }
+            core::cmp::Ordering::Equal => {
+                assert_eq!(status & 0x1F, 0x12);
+                assert_eq!(sys.tdo_dspp().peek_ei_head(0), Some(0x3456));
+                run_to(&mut sys, 10 * dspp_p);
+                assert_eq!(sys.tdo_peek_word(0x0340_3C00), 0x0AAA);
+            }
+            core::cmp::Ordering::Greater => {
+                assert_eq!(status & 0x1F, 0x10);
+                run_to(&mut sys, tie + 2);
+                assert_eq!(sys.tdo_dspp().peek_ei_status(0).unwrap() & 0x1F, 0x12);
+                assert_eq!(
+                    sys.tdo_madam().state().audio_gap_until(),
+                    effect + AUDIO_INTER_BURST_B_TICKS * dspp_p
+                );
+            }
         }
     }
 }
@@ -471,16 +475,20 @@ fn adr0026_eo_dma_beat_vs_full_fifo_push_and_restart_ties() {
 
         run_to(&mut sys, tie + 1);
         let status = sys.tdo_dspp().peek_eo_status(0).unwrap();
-        if delta < 0 {
-            assert_eq!(status & 0x1F, 7);
-            assert_eq!(read_dram_word(&sys, 0x0600), 0x0001_0002);
-        } else if delta == 0 {
-            assert_eq!(status & 0x1F, 0x16);
-            assert_eq!(read_dram_word(&sys, 0x0600), 0x0001_0002);
-        } else {
-            assert_eq!(status & 0x1F, 0x18);
-            run_to(&mut sys, tie + 2);
-            assert_eq!(sys.tdo_dspp().peek_eo_status(0).unwrap() & 0x1F, 0x16);
+        match delta.cmp(&0) {
+            core::cmp::Ordering::Less => {
+                assert_eq!(status & 0x1F, 7);
+                assert_eq!(read_dram_word(&sys, 0x0600), 0x0001_0002);
+            }
+            core::cmp::Ordering::Equal => {
+                assert_eq!(status & 0x1F, 0x16);
+                assert_eq!(read_dram_word(&sys, 0x0600), 0x0001_0002);
+            }
+            core::cmp::Ordering::Greater => {
+                assert_eq!(status & 0x1F, 0x18);
+                run_to(&mut sys, tie + 2);
+                assert_eq!(sys.tdo_dspp().peek_eo_status(0).unwrap() & 0x1F, 0x16);
+            }
         }
     }
 

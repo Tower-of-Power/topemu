@@ -3,7 +3,7 @@
 //! mid-line partial-line `Slot`/`Positional`/`File` round-trips, malformed
 //! state rejection, and zero-cost DMA writer attribution tests for `System<Tdo>`.
 //!
-//! All inline ARMv3 big-endian instruction words below were assembled with
+//! All inline `ARMv3` big-endian instruction words below were assembled with
 //! `/usr/bin/llvm-mc --triple=armeb-none-eabi --show-encoding`.
 
 use alloc::{boxed::Box, vec, vec::Vec};
@@ -403,6 +403,9 @@ fn align_to_line4_end(sys: &mut System<Tdo>, t_capture: u64) {
         sys.run_tdo_until_video(Time::tdo(t_align), &mut slot, &mut ()),
         RunOutcome::Reached(Time::tdo(t_align))
     );
+    // The natural raster may already have crossed a PCSC edge. Seed the
+    // counter alongside the synthetic pre-capture raster.
+    sys.machine.sys.bus.madam.write_word(0x0040, 0x0123);
     sys.machine.sys.bus.clio.set_vcnt(4);
     sys.machine.sys.bus.clio.set_hcnt(779);
     let _ = sys.machine.sys.bus.clio.render_blank_dot();
@@ -498,7 +501,7 @@ fn sport_effect_vs_vdl_sam_capture_and_pcsc_tie_witnesses() {
     );
     assert_eq!(sys.tdo_registers().cpsr & 0x1F, 0x17);
     assert_eq!(sys.tdo_registers().r[8], abort::SPORT_SERIAL);
-    assert_eq!(sys.tdo_peek_word(0x0020_0000), 0x0421_0421);
+    assert_eq!(sys.tdo_vram()[..4], 0x0421_0421u32.to_be_bytes());
 }
 
 fn verify_slot_mid_line(
@@ -706,12 +709,12 @@ fn malformed_video_state_is_rejected_without_panic_or_mutation() {
     assert!(Clio::from_state(*sys.tdo_clio().state()).is_ok());
 }
 
-fn finish_window_field<'a>(
-    writer: top_bus::av::FieldWriter<'a>,
+fn finish_window_field(
+    writer: top_bus::av::FieldWriter<'_>,
     start: u64,
     end: u64,
     origin: u64,
-) -> Field<'a> {
+) -> Field<'_> {
     writer.finish_source(
         FieldInfo {
             index: 0,

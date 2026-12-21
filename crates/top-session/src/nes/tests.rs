@@ -1113,16 +1113,8 @@ fn desktop_port_catalogs_respect_profile_and_family_basic_da15_exclusion() {
         None,
     )
     .unwrap();
-    let nes_p1: Vec<_> = PortSet::ports(&nes)[0]
-        .devices
-        .iter()
-        .map(|d| d.id)
-        .collect();
-    let nes_p2: Vec<_> = PortSet::ports(&nes)[1]
-        .devices
-        .iter()
-        .map(|d| d.id)
-        .collect();
+    let nes_p1: Vec<_> = PortSet::devices(&nes, 0).iter().map(|d| d.id).collect();
+    let nes_p2: Vec<_> = PortSet::devices(&nes, 1).iter().map(|d| d.id).collect();
     assert!(nes_p1.contains(&super::NES_FOUR_SCORE));
     assert!(nes_p1.contains(&super::NES_VAUS));
     assert!(nes_p1.contains(&super::NES_POWER_PAD_B));
@@ -1138,16 +1130,8 @@ fn desktop_port_catalogs_respect_profile_and_family_basic_da15_exclusion() {
         None,
     )
     .unwrap();
-    let av_p1: Vec<_> = PortSet::ports(&av)[0]
-        .devices
-        .iter()
-        .map(|d| d.id)
-        .collect();
-    let av_p2: Vec<_> = PortSet::ports(&av)[1]
-        .devices
-        .iter()
-        .map(|d| d.id)
-        .collect();
+    let av_p1: Vec<_> = PortSet::devices(&av, 0).iter().map(|d| d.id).collect();
+    let av_p2: Vec<_> = PortSet::devices(&av, 1).iter().map(|d| d.id).collect();
     assert!(av_p1.contains(&super::NES_FOUR_SCORE));
     assert!(av_p1.contains(&super::NES_SNES_MOUSE));
     assert!(!av_p1.contains(&super::NES_VAUS));
@@ -1158,11 +1142,11 @@ fn desktop_port_catalogs_respect_profile_and_family_basic_da15_exclusion() {
     assert!(av_p2.contains(&super::NES_SNES_MOUSE));
 
     // 3. FamicomRf with Family BASIC reserves DA-15: only StandardPad remains on both ports.
-    let mut fb_cfg = NesConfig::famicom();
+    let mut fb_cfg = NesConfig::new(NesConsoleProfile::FamicomRf);
     fb_cfg.family_basic = true;
     let fb = boot_desktop_session(&rom, fb_cfg, super::NesBootOptions::default(), None).unwrap();
-    assert_eq!(PortSet::ports(&fb)[0].devices.len(), 1);
-    assert_eq!(PortSet::ports(&fb)[1].devices.len(), 1);
+    assert_eq!(PortSet::devices(&fb, 0).len(), 1);
+    assert_eq!(PortSet::devices(&fb, 1).len(), 1);
 }
 
 #[test]

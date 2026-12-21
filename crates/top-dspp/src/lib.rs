@@ -6,7 +6,7 @@
 //! # Used in
 //!
 //! All 3DO Interactive Multiplayer retail and development consoles (Panasonic
-//! FZ-1, FZ-10, GoldStar GDO-101M, Sanyo IMP-21J Try, Creative 3DO Blaster).
+//! FZ-1, FZ-10, `GoldStar` GDO-101M, Sanyo IMP-21J Try, Creative 3DO Blaster).
 //! Note: the later 3DO M2 `Bulldog` ASIC uses an expanded, free-running DSPP
 //! variant with a 4-deep PC stack, 32 DMA channels, hardware oscillators, and
 //! relocated I/O space; this specification covers the **Opera / CLIO DSPP**
@@ -20,7 +20,7 @@
 //! sources. Per M-3DO decision D1 (`docs/process/CLEAN-ROOM.md`), where Opera
 //! libretro simplifies DSPP timing, ALU width, or FIFOs, period vendor
 //! documentation takes precedence. Every encoding table and behavioural
-//! contract is written in TopEmu's own words without copying code, comments,
+//! contract is written in `TopEmu`'s own words without copying code, comments,
 //! or emulator-private identifiers. Per `docs/process/CLEAN-ROOM.md`, **the
 //! research author of this specification will NOT implement `top-clio` or
 //! `top-dspp`**.
@@ -253,7 +253,7 @@
 //!    `!((N ^ V) | 0) = !(N ^ V)` (matching MAME `dspp.cpp:1173`), whereas the
 //!    3dodev wiki table \[7] prints `!(N ^ V) | Z` (a transcription typo).
 //!    MAME's `exec_branch()` (`dspp.cpp:1126-1152`) also omits the `MODE = 01`,
-//!    `FLAG_MASK = 00` `Z & X` / `!(Z & X)` special cases. TopEmu adopts the
+//!    `FLAG_MASK = 00` `Z & X` / `!(Z & X)` special cases. `TopEmu` adopts the
 //!    exact patent Appendix I equations (official \[1] pp. 50–51, corroborated
 //!    by Opera \[5]).
 //!
@@ -430,7 +430,7 @@
 //!      `JUST_BRANCHED` is set (official \[1] pp. 30–33, App. I pp. 52–54).
 //!    - *Divergence:* Neither Opera libretro (`opera_dsp.c:1049-1054`, which
 //!      treats `BFM` as an unconditional `JUMP`) nor MAME (`dspp.cpp:1079`,
-//!      which treats `BFM` as a `NOP`) models `JUST_BRANCHED`. TopEmu adopts
+//!      which treats `BFM` as a `NOP`) models `JUST_BRANCHED`. `TopEmu` adopts
 //!      the patent Appendix I state machine.
 //! 10. **Sample-frame cycle budget, `SLEEP`, and watchdog/overrun.**
 //!     - Under `AUDLOCK = 1`, each 44.1 kHz frame lasts `25,000,000 / 44,100`
@@ -527,7 +527,7 @@
 //!       generic `CR560B` PC CD-ROM device's analog stereo outputs directly to
 //!       `speaker` alongside CLIO's DACs (`3do.cpp:562-563`). That extra
 //!       analog path does **not** exist on 3DO hardware and must **not** be
-//!       modeled in TopEmu.
+//!       modeled in `TopEmu`.
 //! 15. **DAC format, gain, and board analog stage.** DSPP writes signed 16-bit
 //!     two's-complement stereo samples to `0x3FE` (Left) and `0x3FF` (Right),
 //!     which feed a **64-bit (2 stereo pairs) double-buffered output stack**
@@ -541,8 +541,8 @@
 //!     controls only the analog output mute transistor (official \[2]
 //!     §3.13.5–3.13.8 pp. 76–77, \[4] §3-1-8 p. 3-5; analog board profiles
 //!     tracked in `U-1057`).
-//! 16. **Resampling contract to TopEmu canonical 48 kHz stream (ADR-0005).**
-//!     Per `docs/adr/0005-presentation-enhancement-integrity.md` §4, TopEmu's
+//! 16. **Resampling contract to `TopEmu` canonical 48 kHz stream (ADR-0005).**
+//!     Per `docs/adr/0005-presentation-enhancement-integrity.md` §4, `TopEmu`'s
 //!     canonical core audio stream is signed 16-bit stereo PCM on a fixed
 //!     **48,000 Hz** grid anchored at power-on, using purely deterministic
 //!     integer arithmetic (no `f32`/`f64`, `#![deny(clippy::float_arithmetic)]`)
@@ -567,7 +567,7 @@
 //!
 //! ## 5. Batching boundaries (exact synchronization contract)
 //!
-//! When TopEmu batches DSPP execution across multiple `X25M` ticks (e.g., to
+//! When `TopEmu` batches DSPP execution across multiple `X25M` ticks (e.g., to
 //! avoid per-tick scheduler overhead between ARM60 and DSPP), execution
 //! **MUST** flush/synchronize at exact cycle boundaries for every one of the
 //! following observable cross-device events:
@@ -660,7 +660,7 @@
 //! 7. 3dodev.com community hardware documentation:
 //!    [Opera DSP](https://3dodev.com/documentation/hardware/opera/dsp),
 //!    [Opera CD-ROM](https://3dodev.com/documentation/hardware/opera/cdrom).
-//! 8. TopEmu `docs/adr/0005-presentation-enhancement-integrity.md` §4
+//! 8. `TopEmu` `docs/adr/0005-presentation-enhancement-integrity.md` §4
 //!    (canonical 48 kHz integer stereo audio stream and resampling contract).
 #![no_std]
 #![forbid(unsafe_code)]

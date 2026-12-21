@@ -268,7 +268,7 @@ impl Clio {
         code
     }
 
-    /// Marks a blank (VBlank or HBlank) dot as emitted and returns tagged RGB888 blank.
+    /// Marks a blank (`VBlank` or `HBlank`) dot as emitted and returns tagged RGB888 blank.
     #[must_use]
     pub fn render_blank_dot(&mut self) -> PixelCode {
         self.state.dot_emitted = true;

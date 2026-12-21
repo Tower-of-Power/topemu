@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Native 3DO runtime and the per-profile 32 KiB LinkedMem writer.
+//! Native 3DO runtime and the per-profile 32 KiB `LinkedMem` writer.
 
 use std::{
     fs::{self, File, OpenOptions},
@@ -38,7 +38,7 @@ pub struct TdoLaunch {
 
 impl Runtime {
     /// Start a paused 3DO runtime. Supplying a save directory opens the
-    /// resolved console profile's shared LinkedMem disk.
+    /// resolved console profile's shared `LinkedMem` disk.
     ///
     /// # Errors
     /// Returns profile save, audio, thread-start or machine boot errors.
@@ -424,7 +424,7 @@ impl std::error::Error for ProfileConflict {}
 fn is_conflict(error: &io::Error) -> bool {
     error
         .get_ref()
-        .is_some_and(|source| source.is::<ProfileConflict>())
+        .is_some_and(<dyn std::error::Error + Send + Sync>::is::<ProfileConflict>)
 }
 
 fn read_optional(path: &Path, size: usize) -> io::Result<Option<Vec<u8>>> {

@@ -354,12 +354,12 @@ impl TdoBus {
     /// Synchronizes CLIO's host-visible DSPP status registers and FIFO flags from `Dspp`.
     pub(super) fn sync_dspp_to_clio(&mut self) {
         let pipeline = self.dspp.peek_pipeline();
-        let ei_fifo_stat = core::array::from_fn(|ch| {
+        let input_fifo_status = core::array::from_fn(|ch| {
             self.dspp
                 .peek_ei_status(ch)
                 .map_or(0, |status| status.to_le_bytes()[0])
         });
-        let eo_fifo_stat = core::array::from_fn(|ch| {
+        let output_fifo_status = core::array::from_fn(|ch| {
             self.dspp
                 .peek_eo_status(ch)
                 .map_or(0, |status| status.to_le_bytes()[0])
@@ -374,8 +374,8 @@ impl TdoBus {
             interrupt_word: self.dspp.peek_eo(0x3EE),
             reload: self.dspp.peek_eo(0x3EF),
             fifo_errors: self.dspp.fifo_errors(),
-            ei_fifo_stat,
-            eo_fifo_stat,
+            ei_fifo_stat: input_fifo_status,
+            eo_fifo_stat: output_fifo_status,
         };
         self.clio.sync_dspp_host(&mirror);
     }
@@ -512,10 +512,7 @@ impl TdoBus {
             return None;
         }
 
-        let Some((cur_addr, cur_len)) = self.prepare_xbus_dma_descriptor(state.dma_use_xfrcnt)
-        else {
-            return None;
-        };
+        let (cur_addr, cur_len) = self.prepare_xbus_dma_descriptor(state.dma_use_xfrcnt)?;
 
         let xfrcnt = self.clio.xbus_xfrcnt();
         let max_bytes = if state.dma_use_xfrcnt {
@@ -764,10 +761,10 @@ impl TdoBus {
         let receive = self.pbus.exchange_word(at, clock, send, beat.complete);
         match pbus_ram(beat.destination) {
             Some((TdoTarget::Dram, offset)) => {
-                write_mem(&mut self.dram, offset, Size::Long, receive)
+                write_mem(&mut self.dram, offset, Size::Long, receive);
             }
             Some((TdoTarget::Vram, offset)) => {
-                write_mem(&mut self.vram, offset, Size::Long, receive)
+                write_mem(&mut self.vram, offset, Size::Long, receive);
             }
             _ => {}
         }
@@ -1218,7 +1215,7 @@ impl TdoBus {
             return CycleStatus::BusError;
         }
         if matches!(op, XbusCpuWriteOp::Poll(_) | XbusCpuWriteOp::CmdStat(_))
-            && (dev_sel & 0x0F) == 0
+            && dev_sel.trailing_zeros() >= 4
             && self.drive.peek_media_access()
         {
             let _ = self.clio.record_dipir(dev_sel);

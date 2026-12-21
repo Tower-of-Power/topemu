@@ -675,6 +675,10 @@ impl TdoMachine {
             self.commit_cel_beat(run, at);
         }
         self.service_cel_internal(run, at);
+        self.arbitrate_dma(run, at);
+    }
+
+    fn arbitrate_dma<B: Exec>(&mut self, run: &mut Execution<'_, B>, at: u64) {
         let madam = self.bus.madam.state();
         let active_dma = madam.active_dma_effect();
         let mut bus = self.bus.board.shared_bus(active_dma);

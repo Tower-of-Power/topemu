@@ -344,21 +344,21 @@ impl VdlStepper {
         if words.len() < 4 {
             return;
         }
-        let word0 = words[0];
+        let control = words[0];
         self.entry_addr = addr;
-        self.dma_ctrl = word0;
-        if (word0 & VDL_LOAD_CURRENT) != 0 {
+        self.dma_ctrl = control;
+        if (control & VDL_LOAD_CURRENT) != 0 {
             self.curr_addr = words[1] & VDL_ADDR_MASK;
         }
-        if (word0 & VDL_LOAD_PREVIOUS) != 0 {
+        if (control & VDL_LOAD_PREVIOUS) != 0 {
             self.prev_addr = words[2] & VDL_ADDR_MASK;
         }
-        self.next_addr = if (word0 & VDL_RELATIVE_LINK) != 0 {
+        self.next_addr = if (control & VDL_RELATIVE_LINK) != 0 {
             addr.wrapping_add(16).wrapping_add(words[3]) & VDL_NEXT_MASK
         } else {
             words[3] & VDL_NEXT_MASK
         };
-        let persistence = low_u16(word0) & 0x01FF;
+        let persistence = low_u16(control) & 0x01FF;
         if persistence == 0 {
             self.hold = true;
             self.lines_rem = 0;
@@ -368,7 +368,7 @@ impl VdlStepper {
         }
         self.active = true;
         self.display_ctrl &= !DISP_V_INHIBIT;
-        self.bitmap_enabled = self.video_dma_enabled && (word0 & VDL_BITMAP) != 0;
+        self.bitmap_enabled = self.video_dma_enabled && (control & VDL_BITMAP) != 0;
 
         for &cmd in &words[4..] {
             self.apply_command(cmd);

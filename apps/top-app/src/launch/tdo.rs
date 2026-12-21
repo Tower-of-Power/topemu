@@ -379,7 +379,7 @@ fn machine(
     config: &Config,
     folder: &Path,
     game: &str,
-) -> Result<(TdoConfig, TdoFirmware, String), Problem> {
+) -> Result<(TdoConfig, TdoFirmware, String), Box<Problem>> {
     let (_, model, profile) = profile(config, game);
     let system = Slot::System.path(config, folder, model, game);
     let kanji = Slot::Kanji.path(config, folder, model, game);
@@ -417,7 +417,7 @@ fn machine(
         let mut problem = Problem::new(summary, format!("{error}\n{}", folder.display()));
         problem.firmware = true;
         problem.firmware_system = Some(System::Tdo);
-        problem
+        Box::new(problem)
     })?;
     let firmware = TdoFirmware::from_stock_bytes(
         profile,
@@ -428,7 +428,7 @@ fn machine(
         let mut problem = Problem::new(t!("tdo-firmware-setup"), error.to_string());
         problem.firmware = true;
         problem.firmware_system = Some(System::Tdo);
-        problem
+        Box::new(problem)
     })?;
     let mut machine = TdoConfig::stock(profile);
     machine.multiplier = CLOCKS
@@ -489,7 +489,7 @@ pub(crate) fn opera_title(evidence: &top_content::DiscEvidence) -> Option<String
         .opera
         .volume
         .as_ref()
-        .map(|label| label.display_name())
+        .map(top_content::OperaVolumeSummary::display_name)
         .filter(|name| !name.trim().is_empty())
 }
 
@@ -512,7 +512,8 @@ pub(crate) fn stage(
     let refuse = |problem| Refusal::new(source, Some(key.clone()), problem);
     let default = folders.default_bios();
     let folder = bios::path(config, bios::FOLDER).unwrap_or(&default);
-    let (machine, firmware, model) = self::machine(config, folder, &key).map_err(refuse)?;
+    let (machine, firmware, model) =
+        self::machine(config, folder, &key).map_err(|problem| refuse(*problem))?;
     let mut titles = Vec::new();
     let mut detail = format!("{NAME} · {model}");
     let disc = if let Some(choice) = mounted {

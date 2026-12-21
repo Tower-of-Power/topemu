@@ -746,7 +746,7 @@ fn cel_regctl0_width_decode_and_unpacked_16bpp_and_8bpp_rendering() {
     // Configure 320-wide LRFORM framebuffer at VRAM 0x0020_0000, clip [0..=319, 0..=239].
     madam.write_word(0x0120, 0x1F00_1F00);
     madam.write_word(0x0130, 0x0000_1414);
-    madam.write_word(0x0134, (239 << 16) | 319);
+    madam.write_word(0x0134, (239 << 16) | 0x13F);
     madam.write_word(0x013C, 0x0020_0000);
     // Select math blue LSB for output bit 0 (`[29:28] = 2`), bit 15 = 0.
     madam.write_word(0x0110, 2 << cel_ctl0::BIT0_SHIFT);
@@ -820,7 +820,7 @@ fn cel_unpacked_8bpp_rep8_bgnd_and_noblk_rendering() {
     let mut vram = new_vram();
     madam.write_word(0x0120, 0x1F00_1F00);
     madam.write_word(0x0130, 0x0000_1414);
-    madam.write_word(0x0134, (239 << 16) | 319);
+    madam.write_word(0x0134, (239 << 16) | 0x13F);
     madam.write_word(0x013C, 0x0020_0000);
     madam.write_word(0x0110, 2 << cel_ctl0::BIT0_SHIFT);
     let bus_p = 10u64;
@@ -891,7 +891,7 @@ fn cel_ccb_list_relative_ptrs_skip_yoxy_ldplut_lrform_clip_winding_and_pause() {
     let mut vram = new_vram();
 
     madam.write_word(0x0130, 0x0000_1414); // width = 320
-    madam.write_word(0x0134, (10 << 16) | 10); // inclusive clip [0..=10, 0..=10]
+    madam.write_word(0x0134, (10 << 16) | 0xA); // inclusive clip [0..=10, 0..=10]
     madam.write_word(0x013C, 0x0020_0000);
     madam.write_word(0x0110, (2 << cel_ctl0::BIT0_SHIFT) | cel_ctl0::ASCALL);
 
@@ -1196,7 +1196,7 @@ impl BitWriter {
 fn setup_cel_fb(madam: &mut Madam) {
     madam.write_word(0x0120, 0x1F00_1F00);
     madam.write_word(0x0130, 0x0000_1414);
-    madam.write_word(0x0134, (239 << 16) | 319);
+    madam.write_word(0x0134, (239 << 16) | 0x13F);
     madam.write_word(0x0138, 0x0020_0000);
     madam.write_word(0x013C, 0x0020_0000);
     // Output bit 0 = math blue LSB, FB_LSB = bit 0, IPNLSB = source bit 0, ASCALL enabled.
@@ -1262,6 +1262,9 @@ fn seed_32_entry_plut(madam: &mut Madam, dram: &mut MemBlock, addr: usize) -> [u
     for (idx, slot) in entries.iter_mut().enumerate() {
         let code = u16::try_from(idx + 1).unwrap();
         *slot = ((code & 0x1F) << 10) | (((code * 3) & 0x1F) << 5) | (code & 0x1F);
+        if *slot == 0 {
+            *slot = 0x7C21;
+        }
     }
     entries[28] = 0x0000;
     let mut words = [0u32; 16];
@@ -1375,7 +1378,7 @@ fn cel_coded_unpacked_6_8_16_bpp_and_cycle_costs() {
         w6.push(v, 6);
     }
     write_words(&mut dram, 0x10C0, &w6.finish_words(2));
-    let ccb6 = build_unit_ccb(
+    let six_bit_ccb = build_unit_ccb(
         ccb_flags::ACW | ccb_flags::LDPLUT | 0x0F,
         0x10C0,
         0x0800,
@@ -1384,9 +1387,10 @@ fn cel_coded_unpacked_6_8_16_bpp_and_cycle_costs() {
         4,
         Some(5),
     );
-    let (end6, _) = run_single_ccb(&mut madam, &mut dram, &mut vram, 0x02C0, &ccb6, 0);
+    let (six_bit_end, _) =
+        run_single_ccb(&mut madam, &mut dram, &mut vram, 0x02C0, &six_bit_ccb, 0);
     assert_eq!(
-        end6,
+        six_bit_end,
         (CEL_CCB_SETUP_B_TICKS + 16 * 2 + 6 * CEL_PIXEL_WRITE_B_TICKS) * 10
     );
     for col in 0..6usize {
@@ -1394,7 +1398,7 @@ fn cel_coded_unpacked_6_8_16_bpp_and_cycle_costs() {
     }
 
     // 8 bpp and 16 bpp coded unpacked (high AMV/P bits ignored for PLUT index [4:0]).
-    write_words(&mut dram, 0x1100, &[0xE7_A9_0000, 0]);
+    write_words(&mut dram, 0x1100, &[0xE7A9_0000, 0]);
     let ccb8 = build_unit_ccb(ccb_flags::ACW | 0x0F, 0x1100, 0, 0, 4, 5, Some(1));
     let (end8, _) = run_single_ccb(&mut madam, &mut dram, &mut vram, 0x0300, &ccb8, 10_000);
     assert_eq!(
@@ -1405,10 +1409,10 @@ fn cel_coded_unpacked_6_8_16_bpp_and_cycle_costs() {
     assert_eq!(read_fb_pixel(&vram, 0, 320, 1, 4), plut_entries[9]);
 
     write_words(&mut dram, 0x1140, &[0x92AB_3F0C, 0]);
-    let ccb16 = build_unit_ccb(ccb_flags::ACW | 0x0F, 0x1140, 0, 0, 5, 6, Some(1));
-    let (end16, _) = run_single_ccb(&mut madam, &mut dram, &mut vram, 0x0340, &ccb16, 20_000);
+    let word_ccb = build_unit_ccb(ccb_flags::ACW | 0x0F, 0x1140, 0, 0, 5, 6, Some(1));
+    let (word_end, _) = run_single_ccb(&mut madam, &mut dram, &mut vram, 0x0340, &word_ccb, 20_000);
     assert_eq!(
-        end16 - 20_000,
+        word_end - 20_000,
         (CEL_CCB_SETUP_B_TICKS + 2 * CEL_PIXEL_WRITE_B_TICKS) * 10
     );
     assert_eq!(read_fb_pixel(&vram, 0, 320, 0, 5), plut_entries[0x0B]);
@@ -1940,7 +1944,7 @@ fn cel_packed_alsc_super_clipping() {
     setup_cel_fb(&mut madam);
 
     // Packed ALSC (source line super-clipping) skips remainder of clipped row 0.
-    madam.write_word(0x0134, (39 << 16) | 20); // clip [0..=20, 0..=39]
+    madam.write_word(0x0134, (39 << 16) | 0x14); // clip [0..=20, 0..=39]
     let mut pr0 = BitWriter::new();
     pr0.push(0, 16);
     pr0.push(3, 2);
@@ -2087,7 +2091,7 @@ fn cel_coded_6_and_16_bpp_plutpos_source_p_and_uncoded_8_pos_h() {
 
     // Coded 6 bpp: sample 0 = 0x21 (src P=1, idx=1 -> 0x8420), sample 1 = 0x02 (src P=0, idx=2 -> 0x0420).
     write_words(&mut dram, 0x1000, &[0x8420_0000, 0]);
-    let ccb6 = build_unit_ccb(
+    let six_bit_ccb = build_unit_ccb(
         ccb_flags::ACW | ccb_flags::PLUTPOS,
         0x1000,
         0,
@@ -2096,13 +2100,13 @@ fn cel_coded_6_and_16_bpp_plutpos_source_p_and_uncoded_8_pos_h() {
         4, // coded 6 bpp
         Some(1),
     );
-    let _ = run_single_ccb(&mut madam, &mut dram, &mut vram, 0x0200, &ccb6, 0);
+    let _ = run_single_ccb(&mut madam, &mut dram, &mut vram, 0x0200, &six_bit_ccb, 0);
     assert_eq!(read_fb_pixel(&vram, 0, 320, 0, 0), 0x8420);
     assert_eq!(read_fb_pixel(&vram, 0, 320, 1, 0), 0x0420);
 
     // Coded 16 bpp: sample 0 = 0x8001 (src P=1, idx=1 -> 0x8420), sample 1 = 0x0002 (src P=0, idx=2 -> 0x0420).
     write_words(&mut dram, 0x1020, &[0x8001_0002, 0]);
-    let ccb16 = build_unit_ccb(
+    let word_ccb = build_unit_ccb(
         ccb_flags::ACW | ccb_flags::PLUTPOS,
         0x1020,
         0,
@@ -2111,7 +2115,7 @@ fn cel_coded_6_and_16_bpp_plutpos_source_p_and_uncoded_8_pos_h() {
         6, // coded 16 bpp
         Some(1),
     );
-    let _ = run_single_ccb(&mut madam, &mut dram, &mut vram, 0x0240, &ccb16, 10_000);
+    let _ = run_single_ccb(&mut madam, &mut dram, &mut vram, 0x0240, &word_ccb, 10_000);
     assert_eq!(read_fb_pixel(&vram, 0, 320, 0, 1), 0x8420);
     assert_eq!(read_fb_pixel(&vram, 0, 320, 1, 1), 0x0420);
 
@@ -3374,9 +3378,10 @@ fn cel_acsc_mid_cel_alsc_four_edges_ascall_gate_and_lrform_bypass() {
         pre0: (1 << 4) | 6,
         pre1: (1 << 12) | 3,
     });
-    let (end_alsc, _) = run_single_ccb(&mut madam, &mut dram, &mut vram, 0x0200, &ccb_alsc, 40_000);
+    let (line_clip_end, _) =
+        run_single_ccb(&mut madam, &mut dram, &mut vram, 0x0200, &ccb_alsc, 40_000);
     assert_eq!(
-        end_alsc - 40_000,
+        line_clip_end - 40_000,
         (CEL_CCB_SETUP_B_TICKS + CEL_PIXEL_WRITE_B_TICKS + CEL_CLIPPED_B_TICKS) * 10
     );
 

@@ -1036,7 +1036,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 if matches!(device, 0 | 2 | 4) {
                     section.rows.clear();
                 } else {
-                    let _ = top_i18n::with_locale(self.bridge.locale(), || {
+                    let () = top_i18n::with_locale(self.bridge.locale(), || {
                         describe_tdo_buttons(section, device);
                     });
                 }

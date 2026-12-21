@@ -22,7 +22,7 @@
 //!
 //! # Register / port map
 //!
-//! The official Green MADAM window starts at 0x0330_0000. All offsets are byte
+//! The official Green MADAM window starts at `0x0330_0000`. All offsets are byte
 //! offsets, and bit ranges are inclusive. CPU register accesses are word
 //! transfers. R/W describes the documented interface. Holes, diagnostic
 //! effects and revision-specific exceptions are tracked in U-1025. \[2]\[3]
@@ -100,7 +100,7 @@
 //! Each blue selector encodes zero, bit 0, bit 4 or bit 5, in that order.
 //! \[2]\[3]\[7]\[8]
 //!
-//! CCB (called CCoB in the hardware manuals) layout. Optional words are
+//! CCB (called `CCoB` in the hardware manuals) layout. Optional words are
 //! densely appended in the order shown. Field names follow the SDK. \[2]\[4]
 //!
 //! ```text
@@ -198,7 +198,7 @@
 //! 5E0 / 5F0         Unused / unassigned
 //! ```
 //!
-//! SPORT/SVF uses 0x0320_0000 + (function << 13) + (set << 11)
+//! SPORT/SVF uses `0x0320_0000` + (function << 13) + (set << 11)
 //! + (page << 2), with 9 page bits within each 1 MiB set. \[3]
 //!
 //! ```text
@@ -256,8 +256,8 @@
 //! # Behaviour and quirks
 //!
 //! 1. **Memory topology (official).** Retail 3 MiB Green decodes
-//!    0x0000_0000..0x001F_FFFF as two 1 MiB DRAM sets and
-//!    0x0020_0000..0x002F_FFFF as one VRAM set. The size fields describe
+//!    `0x0000_0000..0x001F_FFFF` as two 1 MiB DRAM sets and
+//!    `0x0020_0000..0x002F_FFFF` as one VRAM set. The size fields describe
 //!    the contiguous set decode. The two 16-bit halves within a VRAM
 //!    set have separate address/control wiring. Both RAM types accept
 //!    CPU code and data and CEL reads/writes. The display serial port is
@@ -478,7 +478,7 @@
 //!     Opera/MAME compute synchronously and model a result handoff on
 //!     the next trigger or swap. Their math differs on bank detail
 //!     and precision above. The period description proposes positive
-//!     and negative BIGNUM limits of 0x7FFF_FFFF and 0x8000_0001.
+//!     and negative BIGNUM limits of `0x7FFF_FFFF` and `0x8000_0001`.
 //!     Exact flags, effective overflow clamps,
 //!     discarded bits, operand/result slots for less common operations
 //!     and latencies are U-1035/U-1036. \[2]\[3]\[7]\[8]
@@ -489,14 +489,14 @@
 //!     pair. A write to a current member clears its corresponding
 //!     reload member on the following tick in the design. Negative
 //!     length signifies exhaustion and a subsequent request faults.
-//!     SlipStream capture counts scanlines instead of words. CEL fetch,
+//!     `SlipStream` capture counts scanlines instead of words. CEL fetch,
 //!     video and PBUS have dedicated requesters and slot semantics.
 //!     CLIO supplies direction and requests for its channels and owns
 //!     interrupt pending/mask state. CLIO primary bits 12..15 report
 //!     DSPP-to-RAM completions, 16..28 RAM-to-DSPP and 29 XBUS DMA.
 //!     Secondary bit 0 is PBUS completion. DSPP input and expansion
 //!     can select interrupt at DMA end or FIFO empty. XBUS arms via
-//!     CLIO 0x0340_0304 bit 20 with MADAM 0x540/544 supplying the
+//!     CLIO `0x0340_0304` bit 20 with MADAM 0x540/544 supplying the
 //!     address/count. Opera drains inline and MAME schedules a burst
 //!     over multiple callbacks. Extension/FMV channel completion bits
 //!     and per-channel register masks remain U-1037. \[2]\[3]\[8]\[9]\[12]
@@ -523,8 +523,8 @@
 //!     fill with zero and an all-ones mask. Copy/clone can reuse the
 //!     captured page for several writes. The technical spec calls for
 //!     a read transfer after copies to re-enable safe serial clocking.
-//!     The SDK queues SPORT in VBlank. Even in VBlank, avoid forced
-//!     VDL and bitmap fetches and SlipStream captures. HBlank alone
+//!     The SDK queues SPORT in `VBlank`. Even in `VBlank`, avoid forced
+//!     VDL and bitmap fetches and `SlipStream` captures. `HBlank` alone
 //!     grants no general CPU transfer window. CPU SPORT while serial
 //!     clocks run aborts. The timing table gives 7/6 ticks for copy read
 //!     and write, and the fill example uses 7 ticks per page with a
@@ -535,7 +535,7 @@
 //!
 //! 15. **VDL sequencing (official plus reference fallback).** The
 //!     MADAM transfer side fetches a CLUT/bitmap control header and
-//!     delivers ordered commands in HBlank. The forced transfer uses
+//!     delivers ordered commands in `HBlank`. The forced transfer uses
 //!     the head at 0x580. The vendor describes prefetch near the end
 //!     of line 5 (NTSC fields 1/3) or line 4 (fields 2/4), with changed
 //!     output first possible on line 6 in both cases. Opera
@@ -557,7 +557,7 @@
 //!     preprocessing. Keep entries within a physical VRAM set. Vendor
 //!     errata report an empty command section failure and advise two
 //!     E1 no-ops. They give a limit of 50 total words with a lower
-//!     SlipStream capture limit, whereas Portfolio says up to 34
+//!     `SlipStream` capture limit, whereas Portfolio says up to 34
 //!     command words. Opera groups E0 and E1 under background writes
 //!     and omits the high-vertical address step. U-1040 covers revision
 //!     differences and the exact fetch and latch bounds.
@@ -593,7 +593,7 @@
 //! 17. **Overlay and background (official modes).** Separate normal
 //!     and bypass-window control fields allow independent interpolation.
 //!     Background-detect and force-transparent control the video key.
-//!     SlipStream supplies digital RGB888 before the interpolator.
+//!     `SlipStream` supplies digital RGB888 before the interpolator.
 //!     It supplies each current-field output slot to either input
 //!     line when that input is transparent. With external composite
 //!     selected, the encoder handles keying. The CLIO interpolation
@@ -625,7 +625,7 @@
 //!     \[1]\[2]\[8]\[9]\[15]
 //!
 //! 19. **Ownership verdict and native video code (official pins,
-//!     TopEmu representation).** Put VDLP command interpretation,
+//!     `TopEmu` representation).** Put VDLP command interpretation,
 //!     CLUTs, overlay selection, interpolation and pixel emission in
 //!     the CLIO side (`top-clio`, with VDLP as an internal device).
 //!     Keep CCBs, bitmap rendering, DMA stack, memory grants and
@@ -720,17 +720,17 @@
 //! 13. The 3DO Company, [US 5,572,235, Method and apparatus for processing
 //!     image data](https://patents.google.com/patent/US5572235A/en),
 //!     Figs. 3–4 and the CCB load and image area processing descriptions.
-//! 14. TopEmu [M-3DO decision D1](https://plans.paulo.dev/p/m-3do-3do-interactive-multiplayer-cf4ba76b)
+//! 14. `TopEmu` [M-3DO decision D1](https://plans.paulo.dev/p/m-3do-3do-interactive-multiplayer-cf4ba76b)
 //!     and [reference settings](../../../docs/process/CLEAN-ROOM.md).
 //!     At the Opera pin `libretro_core_options.c` exposes no historical
-//!     per-title toggles. Keep Crash 'n Burn, DinoPark Tycoon, Microcosm,
+//!     per-title toggles. Keep Crash 'n Burn, `DinoPark` Tycoon, Microcosm,
 //!     Alone in the Dark and Samurai Shodown overrides off on revisions
 //!     that expose them. Stock CPU/CEL speed, stock matrix and CLUT paths
 //!     and a fixed seed apply to future comparison traces.
 //! 15. Panasonic, [FZ-1 Service Manual, NTSC/PAL clock tree](https://markfixesstuff.com/wp-content/uploads/2026/11/Panasonic-3DO-FZ-1-Service-Manual.pdf#page=7),
 //!     §1-5. PAL dot/line count is derived from the published pixel clock
 //!     and standard line cadence.
-//! 16. TopEmu [ADR-0005](../../../docs/adr/0005-presentation-enhancement-integrity.md),
+//! 16. `TopEmu` [ADR-0005](../../../docs/adr/0005-presentation-enhancement-integrity.md),
 //!     §§3.1, 6, and `crates/top-bus/src/av.rs:7`.
 //! 17. Panasonic, [FZ-10 European Service Manual](https://3dodev.com/_media/documentation/manuals/panasonic_fz-10_-_service_manual_eu.pdf),
 //!     IMD9504003C2, system block description and Anvil pinout.

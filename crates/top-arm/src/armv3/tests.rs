@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Synthetic ARM60 witnesses. Instruction words are assembled from the ARMv3
+//! Synthetic ARM60 witnesses. Instruction words are assembled from the `ARMv3`
 //! formats in the module header. The buses model both inline and split receipts.
 
 extern crate alloc;
@@ -100,7 +100,7 @@ fn decode_and_cycle_shapes() {
         (0xE328_F001, Class::MsrImm, &[Seq]),
         (0xE002_0190, Class::Mul, &[Seq, Internal]),
         (0xE100_1092, Class::Swp, &[Seq, Nonseq, Nonseq, Internal]),
-        (0xE1D0_1000, Class::Undefined, &[Seq, Nonseq, Seq]),
+        (0xE1D0_10B0, Class::Undefined, &[Seq, Nonseq, Seq]),
         (0xE590_1000, Class::Single, &[Seq, Nonseq, Internal]),
         (0xE580_1000, Class::Single, &[Nonseq, Nonseq]),
         (0xE8B0_0006, Class::Block, &[Seq, Nonseq, Seq, Internal]),
@@ -640,7 +640,7 @@ impl Put for Bytes {
     }
 }
 
-fn round_trip(state: Arm60State) -> Arm60State {
+fn round_trip(state: &Arm60State) -> Arm60State {
     let identity = MachineIdentity {
         fingerprint: [0; 16],
         behaviour_epoch: 1,
@@ -650,20 +650,20 @@ fn round_trip(state: Arm60State) -> Arm60State {
     };
     let seed = Arm60::power_on(BE);
     let mut machine =
-        Synced::new(Arm60::from_state(BE, state), NonZeroU64::MIN, &identity).unwrap();
+        Synced::new(Arm60::from_state(BE, *state), NonZeroU64::MIN, &identity).unwrap();
     machine.set_cut(top_time::Time::tdo(machine.sys.now()));
     let mut slot = Slot::new(&machine, seed);
     top_state::save(&mut machine, &mut slot).unwrap();
     machine.sys = Arm60::new(BE);
     top_state::load(&mut machine, &mut slot).unwrap();
-    assert_eq!(*machine.sys.state(), state);
+    assert_eq!(machine.sys.state(), state);
 
     let mut wire = vec![0; top_state::size_bound(&machine)];
     let mut scratch = Scratch::new(seed);
     top_state::encode(&machine, Form::Positional, &mut wire, &mut scratch).unwrap();
     machine.sys = Arm60::new(BE);
     top_state::decode(&mut machine, Form::Positional, &wire, &mut scratch).unwrap();
-    assert_eq!(*machine.sys.state(), state);
+    assert_eq!(machine.sys.state(), state);
 
     let mut wire = Bytes(Vec::new());
     state.put_file(&mut wire);
@@ -671,7 +671,7 @@ fn round_trip(state: Arm60State) -> Arm60State {
     let mut src = wire.0.as_slice();
     restored.get_file(&mut src).unwrap();
     assert!(src.is_empty());
-    assert_eq!(state, restored);
+    assert_eq!(state, &restored);
     restored
 }
 
@@ -718,7 +718,7 @@ fn every_phase_cut_restores_multiply_block_and_swap() {
                         steps: 1,
                     },
                 );
-                split = Arm60::from_state(BE, round_trip(*split.state()));
+                split = Arm60::from_state(BE, round_trip(split.state()));
                 if stop == Stop::Blocked {
                     saw_block = true;
                     if port.poll_ready && *split.state() == prior {
@@ -916,7 +916,7 @@ fn soft_reset_ties_abandon_hold_release_and_dismiss() {
         };
         assert_eq!(cpu.run(&mut port, &inputs, limit), Stop::Dormant);
         assert_eq!(port.resets, [(at, at)]);
-        assert_eq!(port.mem.trace.len(), if at == 4 { 1 } else { 0 });
+        assert_eq!(port.mem.trace.len(), usize::from(at == 4));
         inputs.reset.released = Some(6);
         inputs.reset.level = 0;
         port.delivery = Delivery::Inline;

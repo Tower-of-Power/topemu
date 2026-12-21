@@ -3,7 +3,7 @@
 //!
 //! The machine supplies canonical video, indexed PCM, PBUS and tray edges.
 //! The session owns queued input, output prefixes, movies, rewind, and the
-//! independent confirmed LinkedMem writer.
+//! independent confirmed `LinkedMem` writer.
 
 use alloc::{
     collections::{BTreeMap, VecDeque},
@@ -596,7 +596,7 @@ impl CoreSession for TdoSession {
                 return Ok(());
             }
         }
-        let input = self.host_input(at, event.kind)?;
+        let input = self.host_input(at, &event.kind)?;
         self.submit_input(at, input)
     }
 
@@ -818,7 +818,7 @@ impl MediaControl for TdoSession {
 
     fn set_image_index(&mut self, index: u32) -> Result<(), ControlError> {
         let input = self
-            .host_input(self.cut(), HostEventKind::DiscIndex(index))
+            .host_input(self.cut(), &HostEventKind::DiscIndex(index))
             .map_err(|_| ControlError::Invalid)?;
         self.submit_input(self.cut(), input).map_err(control_error)
     }

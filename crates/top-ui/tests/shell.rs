@@ -132,6 +132,7 @@ impl UiScript {
                 let pass = self.shell.show(ui, model);
                 output.game_only = pass.game_only;
                 output.video_rect = pass.video_rect;
+                output.compare_rect = pass.compare_rect;
                 output.game_rect = pass.game_rect;
                 output.rewind_held = pass.rewind_held;
                 output.fast_forward_held = pass.fast_forward_held;

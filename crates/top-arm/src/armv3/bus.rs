@@ -761,10 +761,9 @@ mod tests {
                 size: TopSize::Word,
                 ..CycleReq::default()
             };
-            let expected_half_be = if offset < 2 { 0xC } else { 0x3 };
-            let expected_half_le = if offset < 2 { 0x3 } else { 0xC };
-            assert_eq!(half_req.lanes_be(), expected_half_be);
-            assert_eq!(half_req.lanes_le(), expected_half_le);
+            let (big_endian, little_endian) = if offset < 2 { (0xC, 0x3) } else { (0x3, 0xC) };
+            assert_eq!(half_req.lanes_be(), big_endian);
+            assert_eq!(half_req.lanes_le(), little_endian);
 
             for size in [TopSize::Byte, TopSize::Word, TopSize::Long] {
                 let pin_req = CycleReq {

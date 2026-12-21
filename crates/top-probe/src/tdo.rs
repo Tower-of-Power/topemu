@@ -14,7 +14,7 @@ pub struct ArmInstruction {
     pub target: Option<u32>,
 }
 
-/// Decode one aligned four-byte ARMv3 instruction in memory order.
+/// Decode one aligned four-byte `ARMv3` instruction in memory order.
 #[must_use]
 pub fn arm(pc: u32, bytes: &[u8]) -> Option<ArmInstruction> {
     let word = u32::from_be_bytes(bytes.get(..4)?.try_into().ok()?);
@@ -251,7 +251,7 @@ pub struct DsppInstruction {
     pub target: Option<u16>,
 }
 
-/// Decode a DSPP instruction word. Use [dspp_operand] on following
+/// Decode a DSPP instruction word. Use [`dspp_operand`] on following
 /// operand words, whose count depends on the active operand mask.
 ///
 /// # Panics

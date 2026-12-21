@@ -2721,7 +2721,7 @@ FILE "b.bin" BINARY
         push(&mut raw, b"plst", &[1, 0]);
         push(&mut raw, b"tlbl", b"Title\0Castle\0");
         push(&mut raw, b"taut", b"Composer 1\0Composer 2\0");
-        push(&mut raw, b"auth", b"Dracula Suite\0Konami\01989\0Test\0");
+        push(&mut raw, b"auth", b"Dracula Suite\0Konami\x001989\0Test\0");
         let mut times = Vec::new();
         times.extend_from_slice(&60_000i32.to_le_bytes());
         times.extend_from_slice(&90_000i32.to_le_bytes());

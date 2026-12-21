@@ -344,7 +344,7 @@ fn resolve_vdl_pixel(line: &TdoVdlLine, word: u16) -> [u8; 3] {
     };
     let r = ((word >> 10) & 31).to_le_bytes()[0];
     let g = ((word >> 5) & 31).to_le_bytes()[0];
-    let b = ((word & 30).to_le_bytes()[0]) | blue_lsb;
+    let b = ((word & 0x1E).to_le_bytes()[0]) | blue_lsb;
 
     if (r | g | b) == 0 {
         return line.background;
@@ -499,7 +499,7 @@ fn mark_fb_pages(pages: &mut [TdoVramPageInfo], fb: &TdoFramebufferView, role: u
 }
 
 fn mark_vram_range(pages: &mut [TdoVramPageInfo], start: u32, len: u32, role: u8) {
-    if len == 0 || start < VRAM_BASE || start >= VRAM_END {
+    if len == 0 || !(VRAM_BASE..VRAM_END).contains(&start) {
         return;
     }
     let rel_start = start - VRAM_BASE;

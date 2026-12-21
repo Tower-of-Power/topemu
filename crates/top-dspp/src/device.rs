@@ -139,7 +139,7 @@ impl Dspp {
     }
 
     /// Reads audio lock in the documented write-bit position. U-1054 tracks
-    /// `AudioOutStatus` bit assignments. Inspect [Self::peek_dac_depth] for
+    /// `AudioOutStatus` bit assignments. Inspect [`Self::peek_dac_depth`] for
     /// per-channel fullness until the guest-visible bits are resolved.
     #[must_use]
     pub fn peek_audio_status(&self) -> u16 {
@@ -147,7 +147,7 @@ impl Dspp {
     }
 
     /// Accepts an AUDWS right-to-left edge without advancing X25M. Call before
-    /// any tied issue tick, or pass the edge directly to [Self::tick].
+    /// any tied issue tick, or pass the edge directly to [`Self::tick`].
     pub fn audws_falling_edge(&mut self) -> Option<Frame> {
         self.state.audlock.then(|| self.restart_frame())
     }

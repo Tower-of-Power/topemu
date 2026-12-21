@@ -17,7 +17,7 @@ use crate::{SaveWrite, WriteAck, persistence::SaveRam, state::positional_error};
 
 pub use top_core::tdo::TdoNvramProfiles;
 
-/// Canonical name of the raw profile-wide LinkedMem disk.
+/// Canonical name of the raw profile-wide `LinkedMem` disk.
 #[must_use]
 pub fn tdo_nvram_filename(profile: TdoProfile) -> String {
     let model = match profile {

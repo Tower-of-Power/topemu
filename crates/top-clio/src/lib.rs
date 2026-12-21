@@ -7,7 +7,7 @@
 //!
 //! 3DO Interactive Multiplayer consoles: Panasonic FZ-1 (`Green` CLIO, IC140),
 //! Panasonic FZ-10 (`Green` and late combined `Anvil` MADAM+CLIO revisions),
-//! GoldStar GDO-101M (`Green` / `Anvil`), Sanyo IMP-21J Try (`Preen` /
+//! `GoldStar` GDO-101M (`Green` / `Anvil`), Sanyo IMP-21J Try (`Preen` /
 //! `Anvil`), and Creative 3DO Blaster (`Green`). Early development hardware
 //! used `Blue` and `Red` silicon; production retail software targets `Green`
 //! and `Anvil` (official \[1]\[2]\[3], consensus \[4]\[5]).
@@ -15,7 +15,7 @@
 //! Provenance and clean-room separation: this specification was authored from
 //! period 3DO hardware documentation \[1]\[2], the Panasonic FZ-1 Technical
 //! Guide \[3], and cross-checked against pinned Opera libretro \[4] and MAME
-//! \[5] sources. Every table and behavioural contract is written in TopEmu's
+//! \[5] sources. Every table and behavioural contract is written in `TopEmu`'s
 //! own words without copying code, comments or emulator-private identifiers.
 //! Per `docs/process/CLEAN-ROOM.md`, **the research author of this
 //! specification will NOT implement `top-clio` or `top-dspp`**.
@@ -358,7 +358,7 @@
 //! 9. **Independence from video counters (`VCNT`/`HCNT`).** The 16 system
 //!    timers run strictly from `X25M` (50 MHz / 2) and are completely decoupled
 //!    from the video `V25M` crystal domain (`HCNT`/`VCNT`/`VINT0`/`VINT1`);
-//!    a GenLock vertical wait or video sync stretch does not pause or correct
+//!    a `GenLock` vertical wait or video sync stretch does not pause or correct
 //!    system timers (official \[1] §2.5 p. 29).
 //!
 //! ## 3. Video sync counters (`HCNT`/`VCNT`/`VINT0`/`VINT1`) and MADAM ownership
@@ -438,7 +438,7 @@
 //!     *Divergence:* Opera ignores `DMAWR` (both branches of `clio_handle_dma`
 //!     at `opera_clio.c:454-490` copy XBUS->DRAM) and executes the entire DMA
 //!     synchronously; MAME delegates XBUS DMA stepping to MADAM via
-//!     `exp_dma_enable_cb` (`3do_clio.cpp:567`). TopEmu follows the bidirectional
+//!     `exp_dma_enable_cb` (`3do_clio.cpp:567`). `TopEmu` follows the bidirectional
 //!     `DMAWR` contract and MADAM-arbitrated burst model (`U-1049`).
 //! 14. **Device absence timeout and Device 15 (`0x8F`).** Selecting an
 //!     unpopulated unit (`0..=14`) and issuing `POLL`/`CMDSTAT`/`DATA` does not
@@ -483,7 +483,7 @@
 //!     `crates/top-dspp/src/lib.rs`). Key host-side rules:
 //!     - `SEMAPHORE` (`0x17D0`) and `SEMAACK` (`0x17D4`): reading `0x17D0`
 //!       returns status in bits `19:16` (`b19` = ARM wrote last, `b18` = DSPP
-//!       wrote last, `b17` = ARM ACKed, `b16` = DSPP ACKed) and the 16-bit
+//!       wrote last, `b17` = ARM `ACKed`, `b16` = DSPP `ACKed`) and the 16-bit
 //!       mailbox word in bits `15:0`. Writing `0x17D0` loads bits `15:0`, sets
 //!       bit 19, and clears bits `18:16`. Writing `0x17D4` sets bit 17
 //!       (official \[2] p. 33, \[6] p. 17; MAME `dspp.cpp:1993-2025`; Opera

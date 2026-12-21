@@ -109,6 +109,10 @@ impl MadamRevision {
 /// resumable CEL1/CEL2/CEL3/CEL4 geometry/winding state, and the resumable MADAM matrix engine).
 /// Decode into a copy, then validate before replacing the running state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "The registered MADA layout stores independent hardware latches as booleans."
+)]
 pub struct MadamState {
     #[id(1)]
     pub(crate) revision: MadamRevision,

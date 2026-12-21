@@ -630,9 +630,14 @@ impl Tap for Pass<'_> {
         self.arm_flags = arm.cpsr;
     }
 
+    #[expect(
+        clippy::single_match,
+        reason = "The hook guard checker recognizes ProbeEvent destructuring in match arms."
+    )]
     fn arm_probe(&mut self, event: ProbeEvent) {
-        if let ProbeEvent::Insn { pc, at, .. } = event {
-            self.execute_arm(pc, at);
+        match event {
+            ProbeEvent::Insn { pc, at, .. } => self.execute_arm(pc, at),
+            _ => {}
         }
     }
 
@@ -1100,7 +1105,9 @@ impl Debugger {
         for &(index, value) in values {
             match index {
                 0..=14 => *next.r.get_mut(index).ok_or(Error::InvalidTarget)? = value,
-                15 if value & 3 == 0 && arm_pc(value, next.cpsr) == value => pc = Some(value),
+                15 if value.trailing_zeros() >= 2 && arm_pc(value, next.cpsr) == value => {
+                    pc = Some(value);
+                }
                 16 if (next.cpsr ^ value) & !0xf000_00c0 == 0 => next.cpsr = value,
                 _ => return Err(Error::InvalidTarget),
             }
@@ -1333,6 +1340,7 @@ impl Debugger {
     }
 }
 
+#[derive(Clone, Copy)]
 enum Capture {
     None,
     ArmPc,

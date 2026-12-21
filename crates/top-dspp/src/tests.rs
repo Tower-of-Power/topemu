@@ -110,12 +110,12 @@ const DYNAMIC_SHIFT: &[u16] = &[
 // asm: movd 0x302
 // asm: addr 0xf0
 // asm: movd 0x3f0
-// asm: addr 0x302
+// asm: addr 0x70
 // asm: movd 0x3fd
 // asm: imm 1
 // asm: sleep
 const EI_READS: &[u16] = &[
-    0x4640, 0x80f0, 0x80f0, 0x2000, 0x8300, 0x9b01, 0x80f0, 0x9b02, 0x80f0, 0x9bf0, 0x8302, 0x9bfd,
+    0x4640, 0x80f0, 0x80f0, 0x2000, 0x8300, 0x9b01, 0x80f0, 0x9b02, 0x80f0, 0x9bf0, 0x8070, 0x9bfd,
     0xc001, 0x8380,
 ];
 
@@ -211,36 +211,36 @@ fn fractional_multiply_and_clipped_add_feed_dac() {
 #[test]
 fn appendix_i_branch_equations_exhaust_all_flags() {
     for flags in 0u8..32 {
-        let n = flags & alu::N != 0;
-        let v = flags & alu::V != 0;
-        let c = flags & alu::C != 0;
-        let z = flags & alu::Z != 0;
-        let x = flags & alu::X != 0;
+        let negative = flags & alu::N != 0;
+        let overflow = flags & alu::V != 0;
+        let carry = flags & alu::C != 0;
+        let zero = flags & alu::Z != 0;
+        let guard_zero = flags & alu::X != 0;
         let expected = [
-            z && x,
-            v,
-            n,
-            n && v,
-            !(z && x),
-            z,
-            c,
-            c && z,
+            zero && guard_zero,
+            overflow,
+            negative,
+            negative && overflow,
+            !(zero && guard_zero),
+            zero,
+            carry,
+            carry && zero,
             false,
-            !v,
-            !n,
-            !n && !v,
+            !overflow,
+            !negative,
+            !negative && !overflow,
             false,
-            !z,
-            !c,
-            !c && !z,
-            n != v,
-            n != v || z,
-            n == v,
-            n == v && !z,
-            c && !z,
-            !c || z,
-            x,
-            !x,
+            !zero,
+            !carry,
+            !carry && !zero,
+            negative != overflow,
+            negative != overflow || zero,
+            negative == overflow,
+            negative == overflow && !zero,
+            carry && !zero,
+            !carry || zero,
+            guard_zero,
+            !guard_zero,
         ];
         for (opcode, taken) in (0x28u16..=0x3f).zip(expected) {
             assert_eq!(

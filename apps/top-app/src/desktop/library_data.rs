@@ -307,7 +307,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 }
             })
             .collect();
-        if self.game.as_ref().is_some_and(|game| game.is_tdo()) {
+        if self.game.as_ref().is_some_and(super::Running::is_tdo) {
             self.library_data.systems.insert(games_index::TDO);
         }
     }

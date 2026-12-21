@@ -778,6 +778,10 @@ fn rgb_to_color_image(image: &TdoRgbImage) -> ColorImage {
     let w = usize::from(image.width);
     let h = usize::from(image.height);
     let mut pixels = Vec::with_capacity(w * h);
+    #[expect(
+        clippy::chunks_exact_to_as_chunks,
+        reason = "Slice as_chunks requires Rust 1.88."
+    )]
     for chunk in image.rgb888.chunks_exact(3).take(w * h) {
         pixels.push(Color32::from_rgb(chunk[0], chunk[1], chunk[2]));
     }

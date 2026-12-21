@@ -230,7 +230,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         requested_hack: Option<String>,
     ) -> io::Result<()> {
         let tdo = id.map_or_else(
-            || self.game.as_ref().is_some_and(|game| game.is_tdo()),
+            || self.game.as_ref().is_some_and(super::Running::is_tdo),
             |id| {
                 self.library
                     .game_of(id)

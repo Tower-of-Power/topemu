@@ -243,6 +243,15 @@ impl DiscCandidates {
 
     /// Iterate over candidate families in canonical order.
     pub fn iter(&self) -> std::iter::Copied<std::slice::Iter<'_, DiscFamily>> {
+        self.into_iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a DiscCandidates {
+    type Item = DiscFamily;
+    type IntoIter = std::iter::Copied<std::slice::Iter<'a, DiscFamily>>;
+
+    fn into_iter(self) -> Self::IntoIter {
         self.as_slice().iter().copied()
     }
 }

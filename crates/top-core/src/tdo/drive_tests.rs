@@ -3,7 +3,7 @@
 //! mid-transfer savestate, debug writer-attribution, and Milestone C BIOS smoke
 //! tests for `System<Tdo>`.
 //!
-//! All inline ARMv3 big-endian instruction words below were assembled with
+//! All inline `ARMv3` big-endian instruction words below were assembled with
 //! `/usr/bin/llvm-mc --triple=armeb-none-eabi --show-encoding`.
 
 use alloc::{boxed::Box, string::String, sync::Arc, vec, vec::Vec};
@@ -1063,11 +1063,11 @@ fn malformed_drive_and_xbus_state_rejected() {
     bad_len.data_len = 32_769;
     assert_eq!(bad_len.validate(), Err(StateError::InvalidScalar));
 
-    let mut bad_gen = MeiDriveState::power_on(true);
-    bad_gen.media_generation = 2;
-    bad_gen.data_len = 16;
-    bad_gen.data_generation = 1;
-    assert_eq!(bad_gen.validate(), Err(StateError::InvalidScalar));
+    let mut stale_buffer = MeiDriveState::power_on(true);
+    stale_buffer.media_generation = 2;
+    stale_buffer.data_len = 16;
+    stale_buffer.data_generation = 1;
+    assert_eq!(stale_buffer.validate(), Err(StateError::InvalidScalar));
 
     let mut bad_read_gen = MeiDriveState::power_on(true);
     bad_read_gen.motion = DriveMotion::Reading;
@@ -2356,33 +2356,57 @@ fn chained_xbus_dma_and_d11_firmware_separation() {
     assert_eq!(raw_frame.raw, expected_s0.raw);
 }
 
+// The CPU takes longer to drain a sector over PIO than the optical drive
+// takes to acquire the next one. Keep sector 1 scheduled until the test
+// explicitly places its publication around the CPU poll.
+pub(super) fn defer_second_pio_sector(sys: &mut System<Tdo>) -> u64 {
+    let timebase = sys.tdo_timebase();
+    run_to(sys, 4 * u64::from(timebase.line()));
+    let first = sys.tdo_drive().state();
+    assert_eq!(first.read_remaining, 2);
+    let first_published = first.next_sector_at + 1;
+    run_to(sys, first_published);
+    let mut drive = *sys.tdo_drive().state();
+    assert_eq!(drive.read_remaining, 1);
+    drive.next_sector_at = first_published + 2 * timebase.field();
+    sys.machine.sys.bus.drive.load_state(drive).unwrap();
+    first_published
+}
+
+pub(super) fn drain_first_pio_sector(sys: &mut System<Tdo>) -> u64 {
+    let mut cut = defer_second_pio_sector(sys);
+    let timebase = sys.tdo_timebase();
+    let deadline = sys.tdo_drive().state().next_sector_at;
+    let mut slot = sys.slot();
+    while sys.tdo_registers().r[5] == 0 && cut < deadline {
+        // Switch to bus edges before the last byte so the tied poll has
+        // yet to execute when the CPU signals that sector 0 is drained.
+        let stride = if sys.tdo_drive().peek_data_len() > 16 {
+            timebase.line()
+        } else {
+            timebase.dspp()
+        };
+        cut += u64::from(stride);
+        let target = Time::tdo(cut);
+        assert_eq!(
+            sys.run_until(&mut Play, target, &mut slot),
+            RunOutcome::Reached(target)
+        );
+    }
+    assert_eq!(sys.tdo_registers().r[5], 1);
+    assert_eq!(sys.tdo_drive().peek_data_len(), 0);
+    assert_eq!(sys.tdo_drive().state().read_remaining, 1);
+    cut
+}
+
 #[test]
 fn adr0026_tie_multi_sector_data_streaming_vs_cpu_pio() {
     let disc = make_mixed_disc(6, 2);
     let expected_s1_b0 = synthetic_mode1_sector(1).raw[16];
     let tb = TdoTimebase::new(TdoStandard::Ntsc);
-    let bus_period = u64::from(tb.dspp());
     let line = u64::from(tb.line());
-
-    // Step to right after sector 0 finishes draining via PIO (`r5 == 1`).
     let mut probe = boot_with_disc(ROM_MULTI_SECTOR_PIO_TIE, disc.clone());
-    let mut s0_done_cut = 0u64;
-    for _ in 0..300 {
-        s0_done_cut += line;
-        run_to(&mut probe, s0_done_cut);
-        let d = probe.tdo_drive();
-        if d.state().read_remaining == 1 && d.peek_data_len() <= 128 {
-            break;
-        }
-    }
-    for _ in 0..10_000 {
-        if probe.tdo_registers().r[5] == 1 {
-            break;
-        }
-        s0_done_cut += bus_period;
-        run_to(&mut probe, s0_done_cut);
-    }
-    assert_eq!(probe.tdo_registers().r[5], 1);
+    let s0_done_cut = drain_first_pio_sector(&mut probe);
 
     // Discover the exact legal ARM60 effect tick `t_poll` of the tied `RD_POL`.
     let mut trace = Inspect::trace(DmaTrace::default(), TableKind::Exact);
@@ -2407,10 +2431,11 @@ fn adr0026_tie_multi_sector_data_streaming_vs_cpu_pio() {
         })
         .expect("tied RD_POL strobe observed after sector 0 drain");
     assert!(s0_done_cut + 2 < t_poll);
-    let final_cut = t_poll + 200_000;
+    let final_cut = t_poll + 2 * line;
 
     for (pub_at, expect_valid) in [(t_poll - 1, true), (t_poll, true), (t_poll + 1, false)] {
         let mut straight = boot_with_disc(ROM_MULTI_SECTOR_PIO_TIE, disc.clone());
+        defer_second_pio_sector(&mut straight);
         run_to(&mut straight, s0_done_cut);
         let mut st = *straight.tdo_drive().state();
         st.next_sector_at = pub_at;
@@ -2601,7 +2626,7 @@ fn adr0026_tie_xbus_dma_completion_vs_cpu_read() {
     }
     assert_eq!(armed_probe.tdo_registers().r[5], 1);
     assert!(armed_cut + 2 < t_cpu);
-    let final_cut = t_cpu + 200_000;
+    let final_cut = t_cpu + 2 * u64::from(tb.line());
 
     for (dma_at, expect_visible) in [(t_cpu - 1, true), (t_cpu, true), (t_cpu + 1, false)] {
         let mut straight = boot_with_disc(ROM_DMA_COMPLETION_VS_CPU_READ_TIE, disc.clone());

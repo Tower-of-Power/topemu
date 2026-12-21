@@ -535,14 +535,14 @@ mod tests {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(
             &path,
-            "[[cheat]]\nname = \"Future\"\nkind = \"game-shark\"\ncode = \"01020304\"\nenabled = true\nnote = \"keep me\"\n",
+            "[[cheat]]\nname = \"Future\"\nkind = \"future-kind\"\ncode = \"01020304\"\nenabled = true\nnote = \"keep me\"\n",
         )
         .unwrap();
         assert!(load_user(&path).unwrap().is_empty());
         save_user(&path, &[]).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(
-            text.contains("game-shark") && text.contains("keep me"),
+            text.contains("future-kind") && text.contains("keep me"),
             "{text}"
         );
     }
@@ -560,7 +560,7 @@ mod tests {
                 },
                 GameCheat {
                     name: "Future kind".into(),
-                    kind: "game-shark".into(),
+                    kind: "future-kind".into(),
                     codes: vec!["01020304".into()],
                 },
             ],
@@ -569,7 +569,7 @@ mod tests {
         };
         let entries = state.entries();
         assert!(entries[0].error.as_deref().unwrap().contains('I'));
-        assert!(entries[1].error.as_deref().unwrap().contains("game-shark"));
+        assert!(entries[1].error.as_deref().unwrap().contains("future-kind"));
         assert!(state.patches().is_empty());
     }
 
