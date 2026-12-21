@@ -9,3 +9,6 @@
 **How to settle it.** Time N=3–15 in both stride modes with and without host I/O, then try N=0–2 and a coefficient list crossing R31. Compare consecutive products, MTXA, RESMAC and DSP D_MACHI. Record the board, CTRL version, clock region and test configuration.
 
 **Implementation choice.** Use the VJ address and normal result baseline and the official matrix window. Keep undocumented register-list overflow unknown.
+
+The initial matrix timing gives two ticks to setup and two per element. A
+coefficient list crossing R31 wraps within bank 1.

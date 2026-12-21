@@ -48,7 +48,7 @@ impl Mode {
 
     /// Index into [`State::bank`]: user and system share slot 0.
     #[must_use]
-    const fn slot(self) -> usize {
+    pub(crate) const fn slot(self) -> usize {
         match self {
             Self::User | Self::System => 0,
             Self::Fiq => 1,
@@ -190,7 +190,7 @@ impl Cpu {
         }
     }
 
-    fn set_reg_in(&mut self, mode: Mode, n: usize, v: u32) {
+    pub(crate) fn set_reg_in(&mut self, mode: Mode, n: usize, v: u32) {
         let cur = usize::from(self.state.slot);
         let s = &mut self.state;
         match n {

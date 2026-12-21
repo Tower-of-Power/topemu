@@ -380,14 +380,8 @@ impl<'a> Content<'a> {
 }
 
 #[derive(Debug)]
-enum UnsupportedDiscFamily {
-    MegaCd,
-    Tdo,
-}
-
-#[derive(Debug)]
 enum LoadError {
-    UnsupportedDiscFamily(UnsupportedDiscFamily),
+    UnsupportedDiscFamily(DiscFamily),
     Import(DiscError),
     PathRequired(String, Option<PathBuf>),
     RawBin,
@@ -399,13 +393,13 @@ enum LoadError {
 fn ambiguous_disc_label(candidates: DiscCandidates) -> String {
     match candidates.as_slice() {
         [first, second] => format!("Both {} and {}", first.label(), second.label()),
-        [first, second, third] => {
-            format!(
-                "{}, {} and {}",
-                first.label(),
-                second.label(),
-                third.label()
-            )
+        [rest @ .., last] => {
+            let names = rest
+                .iter()
+                .map(|family| family.label())
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("{names} and {}", last.label())
         }
         _ => "Multiple console".to_owned(),
     }
@@ -414,11 +408,8 @@ fn ambiguous_disc_label(candidates: DiscCandidates) -> String {
 impl fmt::Display for LoadError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::UnsupportedDiscFamily(UnsupportedDiscFamily::MegaCd) => {
-                f.write_str("Mega CD discs are not supported by this core yet")
-            }
-            Self::UnsupportedDiscFamily(UnsupportedDiscFamily::Tdo) => {
-                f.write_str("3DO discs are not supported by this core yet")
+            Self::UnsupportedDiscFamily(family) => {
+                write!(f, "{} discs are not supported by this core yet", family.label())
             }
             Self::PathRequired(format, path) => write!(
                 f,
@@ -431,6 +422,9 @@ impl fmt::Display for LoadError {
                 "{error}. Open an extracted CUE with all companion files, a standalone CHD, or a cooked ISO."
             ),
             Self::RawBin => f.write_str("Open the CUE sheet that describes this raw disc image, with the BIN file beside it."),
+            Self::AmbiguousDisc(candidates)
+                if candidates.contains(DiscFamily::PceCd) && !candidates.contains(DiscFamily::NeoGeoCd) =>
+                write!(f, "{} signatures found. Choose a core for the intended system.", ambiguous_disc_label(*candidates)),
             Self::AmbiguousDisc(candidates) => write!(
                 f,
                 "{} signatures found. Set Disc system to Neo Geo CD and retry.",
@@ -553,28 +547,32 @@ impl Core {
             .transpose()?;
         let evidence = top_content::identify_disc(disc.as_ref()).map_err(LoadError::Import)?;
         match evidence.identification {
-            DiscIdentification::Identified(DiscFamily::Sega) => {
-                return Err(LoadError::UnsupportedDiscFamily(
-                    UnsupportedDiscFamily::MegaCd,
-                ));
-            }
-            DiscIdentification::Identified(DiscFamily::Tdo) => {
-                return Err(LoadError::UnsupportedDiscFamily(UnsupportedDiscFamily::Tdo));
-            }
             DiscIdentification::Identified(DiscFamily::NeoGeoCd) => {}
-            DiscIdentification::Ambiguous { candidates } if explicit => self.diagnostic(
-                abi::LogLevel::Warn,
-                &format!(
-                    "{} signatures found. Using the selected Neo Geo CD system.",
-                    ambiguous_disc_label(candidates)
-                ),
-            ),
+            DiscIdentification::Identified(family) => {
+                return Err(LoadError::UnsupportedDiscFamily(family));
+            }
+            DiscIdentification::Ambiguous { candidates }
+                if explicit
+                    && (!candidates.contains(DiscFamily::PceCd)
+                        || candidates.contains(DiscFamily::NeoGeoCd)) =>
+            {
+                self.diagnostic(
+                    abi::LogLevel::Warn,
+                    &format!(
+                        "{} signatures found. Using the selected Neo Geo CD system.",
+                        ambiguous_disc_label(candidates)
+                    ),
+                )
+            }
             DiscIdentification::Ambiguous { candidates } => {
                 return Err(LoadError::AmbiguousDisc(candidates));
             }
             _ if explicit => {}
             _ => return Err(LoadError::UnidentifiedDisc),
         }
+        evidence
+            .check_track_one_layout()
+            .map_err(LoadError::Import)?;
         let media = disc
             .as_ref()
             .map(ResidentDisc::ngcd_media)
