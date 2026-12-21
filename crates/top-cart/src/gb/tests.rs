@@ -350,7 +350,7 @@ fn mmm01_tail_header_precedes_the_primary_header() {
     let mut rom = image(4 * HEAD, 0x0b, 0);
     let start = rom.len() - HEAD;
     // Synthetic CRC preimage for the resolver's 24-byte prefix check.
-    rom[start + 0x118..start + 0x11c].copy_from_slice(&0xdc336a2cu32.to_le_bytes());
+    rom[start + 0x118..start + 0x11c].copy_from_slice(&0xdc33_6a2c_u32.to_le_bytes());
     rom[start + 0x143] = 0x80;
     rom[start + 0x147] = 0x0c;
     rom[start + 0x149] = 2;
