@@ -19,6 +19,8 @@ pub use av::*;
 pub use debug::*;
 pub use top_bus::av::{Level, RumbleMotor};
 pub use top_time::{DomainId, Time};
+pub mod a5200;
+
 
 /// Registered SVP clock enhancement, shared by session and host settings.
 pub const SVP_CLOCK_KEY: &str = "HACK-0021";
@@ -309,6 +311,8 @@ pub mod lynx_buttons {
 /// stable, explicit event tags independent of variant order.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum HostEventKind {
+    /// Absolute CX52 controls and guest key and trigger levels.
+    Atari5200(a5200::ControllerInput),
     /// The whole state of one pad. Bit `n` of `buttons` is libretro's
     /// `RETRO_DEVICE_ID_JOYPAD` id `n`, as in its joypad bitmask. The
     /// session maps those ids to the machine's buttons.

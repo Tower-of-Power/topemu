@@ -32,7 +32,7 @@ pub const HEAD: usize = crate::gb::HEAD;
 pub const ROM_EXTENSIONS: &[&str] = &[
     "md", "bin", "gen", "smd", "32x", "68k", "sgd", "rom", "mgd", "sms", "gg", "sg", "sg1000",
     "sc", "sc3000", "a26", "ngp", "ngc", "npc", "gb", "gbc", "cgb", "sgb", "lnx", "lyx", "o",
-    "sfc", "smc", "swc", "fig", "nes", "unf", "unif", "fds", "qd",
+    "sfc", "smc", "swc", "fig", "nes", "unf", "unif", "fds", "qd", "a52", "car",
 ];
 
 /// Whether an extension warrants inspecting an archive member.
@@ -113,6 +113,9 @@ impl From<MdEvidenceError> for Foreign {
 pub fn identify(name: FileName<'_>, head: &[u8], len: u64) -> Result<Option<[u8; 0x200]>, Foreign> {
     if known_board(head, len) {
         return Ok(None);
+    }
+    if a5200_extension(name) {
+        return Err(Foreign::OtherSystem(Family::Atari5200.label()));
     }
     identify_md(name, head, len).map_err(Foreign::from)
 }
@@ -273,6 +276,7 @@ pub enum Family {
     Nes,
     /// Famicom Disk System (ADR-0029 §1.3).
     Fds,
+    Atari5200,
 }
 
 impl From<sms::System> for Family {
@@ -308,6 +312,7 @@ impl Family {
             Self::Sc3000 => "SC-3000",
             Self::NeoGeoCd => "Neo Geo CD",
             Self::Atari2600 => "Atari 2600",
+            Self::Atari5200 => "Atari 5200",
             Self::NeoGeoPocket => "Neo Geo Pocket",
             Self::NeoGeoPocketColor => "Neo Geo Pocket Color",
             Self::NeoGeo => "Neo Geo",
@@ -536,6 +541,7 @@ impl FamilyCandidates {
                             Family::Sg1000
                                 | Family::Sc3000
                                 | Family::Atari2600
+                                | Family::Atari5200
                                 | Family::NeoGeoPocket
                                 | Family::NeoGeoPocketColor
                                 | Family::NeoGeo
@@ -1110,7 +1116,9 @@ impl FamilyCandidates {
             return Ok(resolution(family, FamilyProvenance::Explicit));
         }
         if self.known_md_board {
-            let atari_extension = self.extension.filter(|&family| family == Family::Atari2600);
+            let atari_extension = self.extension.filter(|&family| {
+                matches!(family, Family::Atari2600 | Family::Atari5200)
+            });
             if let Some(other) = atari_extension.or(self.declaration)
                 && other != Family::MegaDrive
             {
@@ -1178,11 +1186,17 @@ impl FamilyCandidates {
     }
 }
 
+fn a5200_extension(name: FileName<'_>) -> bool {
+    name.has_extension("a52") || name.has_extension("car")
+}
+
 fn extension_family(name: FileName<'_>) -> Option<Family> {
     sg_family(name).or_else(|| {
         name.extension.and_then(|ext| {
             if ext.eq_ignore_ascii_case("a26") {
                 Some(Family::Atari2600)
+            } else if a5200_extension(name) {
+                Some(Family::Atari5200)
             } else if ext.eq_ignore_ascii_case("32x") {
                 Some(Family::S32x)
             } else if ext.eq_ignore_ascii_case("sms") {

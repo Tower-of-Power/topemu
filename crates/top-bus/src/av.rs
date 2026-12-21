@@ -256,6 +256,8 @@ pub enum SourceId {
     JagTom = 16,
     /// Sample-only tag for Tom's native 16-bit modes. Never a field source.
     JagTomNative = 17,
+    /// Atari 5200 GTIA packed colour-clock pairs (ADR-0036 §4).
+    A5200Gtia = 18,
 }
 
 const _: () = assert!(SourceId::JagTomNative as u8 <= 0x7f);
@@ -288,7 +290,8 @@ impl SourceId {
             | Self::SnesApu
             | Self::NesPpu
             | Self::NesApu
-            | Self::JagTomNative => false,
+            | Self::JagTomNative
+            | Self::A5200Gtia => false,
         }
     }
 }
@@ -876,6 +879,7 @@ mod tests {
             SourceId::TdoClio,
             SourceId::JagTom,
             SourceId::JagTomNative,
+            SourceId::A5200Gtia,
         ];
         const {
             let mut i = 0;
@@ -886,7 +890,7 @@ mod tests {
         }
         assert_eq!(
             SOURCES.map(|source| source as u8),
-            [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16, 17]
+            [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 18]
         );
     }
 

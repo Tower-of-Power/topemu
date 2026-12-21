@@ -266,3 +266,21 @@
 //!     *Masterplay 5200 Interface*, and *Digital Press Atari 5200 FAQ*, §6.2.
 //!     <https://upload.wikimedia.org/wikipedia/commons/b/be/Computer_Entertainer_2-11.pdf#page=6>
 //!     <https://www.digitpress.com/faq/a5200.htm>
+
+/// Atari 5200 standalone machine tag (ADR-0036 §7).
+pub const MACHINE_TAG: [u8; 4] = *b"A520";
+/// Initial behaviour identity epoch.
+pub const BEHAVIOUR_EPOCH: u16 = 1;
+/// Revision of same-slot ordering.
+pub const TIE_REVISION: u16 = 1;
+/// Initial positional snapshot schema.
+pub const POSITIONAL_REVISION: u16 = 1;
+/// The local NTSC clock grid reuses the MD time domain.
+pub const DOMAIN: top_time::DomainId = top_time::DomainId::Md;
+pub const TICKS_PER_SECOND: u64 = 161_079_525;
+pub const COLOUR_TICKS: u64 = 45;
+pub const SLOT_TICKS: u64 = 2 * COLOUR_TICKS;
+pub const LINE_TICKS: u64 = 114 * SLOT_TICKS;
+pub const FIELD_TICKS: u64 = 262 * LINE_TICKS;
+pub const FIELD_MAX: u64 = FIELD_TICKS + LINE_TICKS;
+pub const FIRST_FIELD_CUT: u64 = 248 * LINE_TICKS;

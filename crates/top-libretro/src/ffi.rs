@@ -285,6 +285,7 @@ impl Core {
             match payload.family {
                 // Pocket, Neo Geo, Game Boy, Lynx, SNES and NES have separate libretro work (#314, #968, #275, #449, #866).
                 Family::Atari2600
+                | Family::Atari5200
                 | Family::NeoGeoPocket
                 | Family::NeoGeoPocketColor
                 | Family::NeoGeo

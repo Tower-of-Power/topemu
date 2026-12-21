@@ -1538,3 +1538,21 @@ fn gba_arm7_cpu_identity() {
         (*b"ARM7", 1, 0x3d4a_784c_380d_b2c9),
     );
 }
+
+#[test]
+fn atari_5200_baseline_registration() {
+    use top_core::a5200;
+
+    assert_eq!(a5200::MACHINE_TAG, *b"A520");
+    assert_eq!(a5200::BEHAVIOUR_EPOCH, 1);
+    assert_eq!(a5200::TIE_REVISION, 1);
+    assert_eq!(a5200::POSITIONAL_REVISION, 1);
+    assert_eq!(a5200::DOMAIN, top_time::DomainId::Md);
+    assert_eq!(a5200::TICKS_PER_SECOND, 161_079_525);
+    assert_eq!(a5200::COLOUR_TICKS, 45);
+    assert_eq!(a5200::SLOT_TICKS, 90);
+    assert_eq!(a5200::LINE_TICKS, 10_260);
+    assert_eq!(a5200::FIELD_TICKS, 2_688_120);
+    assert_eq!(a5200::FIELD_MAX, 2_698_380);
+    assert_eq!(a5200::FIRST_FIELD_CUT, 2_544_480);
+}

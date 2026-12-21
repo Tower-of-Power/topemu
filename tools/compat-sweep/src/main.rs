@@ -123,6 +123,7 @@ fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Options
                         Some("snes") => FamilyChoice::Explicit(Family::Snes),
                         Some("nes") => FamilyChoice::Explicit(Family::Nes),
                         Some("lynx") => FamilyChoice::Explicit(Family::Lynx),
+                        Some("a52") => FamilyChoice::Explicit(Family::Atari5200),
                         Some("sc") => FamilyChoice::Explicit(Family::Sc3000),
                         _ => return Err(
                             "expected family auto, md, 32x, sms, gg, sg, sc, a26, gb, gbc, snes, nes or lynx"
@@ -489,6 +490,7 @@ const fn name(family: Family) -> &'static str {
         Family::Nes => "nes",
         Family::Fds => "fds",
         Family::Lynx => "lynx",
+        Family::Atari5200 => "a52",
     }
 }
 
@@ -532,7 +534,8 @@ fn route(path: &Path, image: &[u8], choice: FamilyChoice, pal: bool) -> (Route, 
                 | Family::GameBoyColor
                 | Family::Snes
                 | Family::Nes
-                | Family::Fds => Route::LegacyLoadError,
+                | Family::Fds
+                | Family::Atari5200 => Route::LegacyLoadError,
             };
             return (route, result.conflicting_hints);
         }

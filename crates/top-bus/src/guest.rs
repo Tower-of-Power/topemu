@@ -421,6 +421,7 @@ pub enum GuestCpu {
     Arm60 = 10,
     MadamCel = 11,
     Dspp = 12,
+    Sally = 13,
 }
 
 impl GuestCpu {
@@ -440,6 +441,7 @@ impl GuestCpu {
             Self::Arm60 => "ARM60",
             Self::MadamCel => "MADAM CEL",
             Self::Dspp => "DSPP",
+            Self::Sally => "SALLY",
         }
     }
 }
