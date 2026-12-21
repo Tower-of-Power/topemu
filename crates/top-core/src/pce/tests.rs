@@ -379,3 +379,35 @@ fn tool0_mailbox_split_and_restored_digest() {
     );
     assert_eq!(root(&mut split), digest);
 }
+
+#[test]
+fn pce_timer_irq_mask_and_acknowledgement_are_cpu_owned() {
+    let asm = [
+        0xa9, 0xf8, 0x53, 0x02, // WRAM in MPR1
+        0xa9, 0xff, 0x53, 0x04, // I/O in MPR2
+        0xa9, 0xf9, 0x8d, 0x02, 0x54, // IRQ mask bit 0, upper bits in the latch
+        0xad, 0x06, 0x54, 0x8d, 0x00, 0x20, // read the mirrored mask
+        0x9c, 0x00, 0x4c, 0xa9, 0x01, 0x8d, 0x01, 0x4c, // reload=0, enable=1
+        0xad, 0x03, 0x54, 0x29, 0x04, 0xf0, 0xf9, // wait for the raw timer bit
+        0x8d, 0x01, 0x20, // record raw IRQ
+        0x9c, 0x07, 0x54, // clear timer through the IRQ mirror
+        0xad, 0x03, 0x54, 0x8d, 0x02, 0x20, // record post-acknowledge request
+        0x80, 0xfe,
+    ];
+    let mut rom = [0xff; 8192];
+    rom[..asm.len()].copy_from_slice(&asm);
+    rom[8190..].copy_from_slice(&0xe000u16.to_le_bytes());
+    let mut sys = System::new_pce(PceProfile::default(), &rom, NonZeroU64::MIN).unwrap();
+    assert_eq!(
+        sys.run_pce(&mut Play, END, &mut ()),
+        RunOutcome::Reached(END)
+    );
+    assert_eq!(sys.pce_peek_physical(0x1f_0000).value, Read::Driven(0xf9));
+    assert_eq!(sys.pce_peek_physical(0x1f_0001).value, Read::Driven(4));
+    assert_eq!(sys.pce_peek_physical(0x1f_0002).value, Read::Driven(0));
+    let cpu = sys.pce_cpu();
+    assert_eq!(
+        (cpu.raw_requests, cpu.mask, cpu.timer_enabled),
+        (0, 1, true)
+    );
+}
