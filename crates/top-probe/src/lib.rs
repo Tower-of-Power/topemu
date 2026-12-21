@@ -12,6 +12,7 @@ pub use expression::nes::{NesExpression, NesExpressionContext};
 pub mod gb;
 pub mod gb_export;
 pub mod gb_symbols;
+pub mod huc6280;
 pub mod listing;
 pub mod lynx_export;
 pub mod m65sc02;

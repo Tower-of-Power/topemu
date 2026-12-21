@@ -50,7 +50,7 @@ U-1550 through U-1559 were filed from the [S-SMP (SPC700)](../../crates/top-spc7
 
 U-1600..U-1694 are reserved for M-PCE (PC Engine / TurboGrafx-16 family, epic #854, 2026-12-21): HuC6280 CPU U-1600..U-1614, PSG U-1615..U-1624, video U-1625..U-1644, system U-1645..U-1659, CD U-1660..U-1679, LD-ROM² U-1680..U-1694. The ADR number and the `top-time` `DomainId` tag are not reserved here: each takes the next free value when the family ADR merges.
 
-U-1600 through U-1609 were filed from the [HuC6280 specification](../../crates/top-huc6280/src/lib.rs) (issue #472). U-1610..U-1614 remain available for HuC6280 implementation questions.
+U-1600 through U-1609 were filed from the [HuC6280 specification](../../crates/top-huc6280/src/lib.rs) (issue #472). U-1610 records the bare-chip NMI sample edge. U-1611..U-1614 remain available for HuC6280 implementation questions.
 
 U-1660 through U-1674 were filed from the [PC Engine CD-ROM² interface specification](../../crates/top-core/src/pce/cd.rs) (#493). U-1675..U-1679 remain available for CD implementation questions.
 
@@ -875,6 +875,7 @@ U-2820 through U-2831 were filed from the [GPU/DSP RISC core spec](../../crates/
 | [U-1607](U-1607-huc6280-timer-read-window.md) | pce | HuC6280 CPU | What does the timer return just before and after underflow and immediately after stopping it? | high — timer polling and timing diagnostics. |
 | [U-1608](U-1608-huc6280-io-buffer-reset-and-unused-writes.md) | pce | HuC6280 CPU | Which value is held in the I/O buffer immediately after /RESET, and do writes to the two unused IRQ slots charge the latch on all revisions? | low — diagnostics and initial held bits. |
 | [U-1609](U-1609-huc6280-video-wait-phase.md) | pce | HuC6280 CPU | What is the exact master-clock phase and duration of VDC/VCE WAIT, including block transfers and VRAM contention? | high — VDC/VCE streaming and IRQ phase. |
+| [U-1610](U-1610-huc6280-nmi-sample-edge.md) | pce | HuC6280 CPU | Which NMI edges qualify during final cycles, waits and interrupt entry? | low — bare-chip designs with NMI wired. |
 | [U-1625](U-1625-huc6270-horizontal-and-raster-phase.md) | pce | VDC horizontal and raster phase | What are the exact latch and IRQ phases at each dot speed, including tiny HDW, omitted HDE and internal sync? | high — line splits and raster IRQ placement. |
 | [U-1626](U-1626-huc6270-vertical-latches-and-burst.md) | pce | VDC vertical latches and burst entry | When do VPR, VDW, VCR, MWR and burst settings become effective around frame wrap, VSW, VDW and VCR? | high — mid-frame timing and DMA eligibility. |
 | [U-1627](U-1627-huc6270-sprite-fetch-and-overflow.md) | pce | VDC sprite fetch and overflow | What are the exact SATB search and pattern read strobes and overflow edge when HBlank is too short to fetch all selected cells? | high — sprite visibility, collision and overflow. |
