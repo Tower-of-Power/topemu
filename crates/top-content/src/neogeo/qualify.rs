@@ -38,9 +38,9 @@ use super::inventory::Inventory;
 use super::load::Cartridge as PreparedCartridge;
 pub use super::qualify_rows::{
     CheckResult, DeviceCheckReport, OracleRegionHashes, QUAL_MATRIX_HEADER, QualEvalInput, QualRow,
-    QualRowJson, check_content_hashes, compute_evidence_sha256, evaluate_device_checks,
-    evaluate_qual_row, format_region_hashes, is_sha256_hex, parse_qual_matrix, qual_rows_to_json,
-    source_rev_from_provenance,
+    QualRowJson, check_content_hashes, check_content_hashes_for_recipe, compute_evidence_sha256,
+    evaluate_device_checks, evaluate_qual_row, format_region_hashes, is_sha256_hex,
+    parse_qual_matrix, qual_rows_to_json, source_rev_from_provenance,
 };
 use super::recipe::Catalogue;
 use crate::firmware::neogeo::{

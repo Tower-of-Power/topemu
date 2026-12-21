@@ -26,10 +26,11 @@ use std::path::{Path, PathBuf};
 use top_content::firmware::neogeo::Row;
 use top_content::neogeo::qualify::{
     CheckResult, DEFAULT_MAX_FIELDS, FirmwarePool, OracleRegionHashes, QualEvalInput, QualRow,
-    check_content_hashes, compute_evidence_sha256, evaluate_device_checks, evaluate_qual_row,
-    hex_lower, load_cartridge_prepared, parse_qual_matrix, qual_rows_to_json, sha256_bytes,
-    source_rev_from_provenance,
+    check_content_hashes, check_content_hashes_for_recipe, compute_evidence_sha256,
+    evaluate_device_checks, evaluate_qual_row, hex_lower, load_cartridge_prepared,
+    parse_qual_matrix, qual_rows_to_json, sha256_bytes, source_rev_from_provenance,
 };
+use top_content::neogeo::recipe::{Chunk, Kind, PlanRegion, RegionPlan, Step};
 use top_content::neogeo::{
     Cartridge as PreparedCartridge, PreparedImage, QualStatus, Recipe, Region, inventory, recipe,
 };
@@ -275,6 +276,100 @@ fn content_check_accepts_only_zero_padding_after_a_matching_prefix() {
     let (result, _, detail) = check_content_hashes(&cart, &oracle);
     assert_eq!(result, CheckResult::Fail);
     assert!(detail.contains("S:hash-mismatch"), "{detail}");
+}
+
+#[test]
+fn content_check_accepts_declared_tail_fill_only_when_exact() {
+    let prefix = [0x11; 128];
+    let mut padded_p = prefix.to_vec();
+    padded_p.resize(256, 0xff);
+    let mut image = synthetic_prepared(None).into_image();
+    image.set_region(Region::P, padded_p.clone()).unwrap();
+    let cart = PreparedCartridge::from_image(image).unwrap();
+
+    let manifest = format!(
+        "region syn P length=128 sha256={}",
+        hex_lower(&sha256_bytes(&prefix))
+    );
+    let mut oracle = OracleRegionHashes::parse(&manifest).expect("parse oracle manifest");
+    oracle.regions.extend(
+        [
+            (Region::S, cart.s()),
+            (Region::M1, cart.m1()),
+            (Region::VA, cart.va()),
+            (Region::C, cart.c()),
+        ]
+        .map(|(region, bytes)| (region, sha256_bytes(bytes))),
+    );
+    let (result, _, detail) = check_content_hashes(&cart, &oracle);
+    assert_eq!(result, CheckResult::Fail);
+    assert_eq!(detail, "content_mismatch=P:hash-mismatch");
+
+    let tail_fill = |value| Chunk::Fill {
+        offset: 128,
+        len: 128,
+        value,
+    };
+    let member = Step {
+        name: "synthetic-p".to_owned(),
+        size: 128,
+        crc32: None,
+        sha1: Some([0; 20]),
+        bad_dump: false,
+        no_dump: false,
+        chunks: vec![Chunk::Load {
+            kind: Kind::WordSwap,
+            offset: 0,
+            len: 128,
+        }],
+    };
+    let mut recipe = synthetic_recipe("synthetic", &[], 0, None);
+    recipe.regions.push(RegionPlan {
+        region: PlanRegion::Cart(Region::P),
+        declared: 256,
+        norm_sha256: None,
+        steps: vec![
+            member.clone(),
+            Step {
+                name: String::new(),
+                size: 128,
+                crc32: None,
+                sha1: None,
+                bad_dump: false,
+                no_dump: false,
+                chunks: vec![tail_fill(0xff)],
+            },
+        ],
+    });
+    let (result, _, detail) = check_content_hashes_for_recipe(&cart, Some(&recipe), &oracle);
+    assert_eq!(result, CheckResult::Pass, "{detail}");
+
+    let assert_mismatch = |cart: &PreparedCartridge, recipe: &Recipe| {
+        let (result, _, detail) = check_content_hashes_for_recipe(cart, Some(recipe), &oracle);
+        assert_eq!(result, CheckResult::Fail);
+        assert_eq!(detail, "content_mismatch=P:hash-mismatch");
+    };
+    padded_p[128] = 0xfe;
+    let mut image = cart.clone().into_image();
+    image.set_region(Region::P, padded_p).unwrap();
+    let altered_cart = PreparedCartridge::from_image(image).unwrap();
+    assert_mismatch(&altered_cart, &recipe);
+
+    let mut wrong_fill_recipe = recipe.clone();
+    wrong_fill_recipe.regions[0].steps[1].chunks[0] = tail_fill(0xaa);
+    assert_mismatch(&cart, &wrong_fill_recipe);
+
+    recipe.regions[0].steps.push(Step {
+        name: "synthetic-overwrite".to_owned(),
+        size: 2,
+        chunks: vec![Chunk::Load {
+            kind: Kind::WordSwap,
+            offset: 128,
+            len: 2,
+        }],
+        ..member
+    });
+    assert_mismatch(&cart, &recipe);
 }
 
 #[test]

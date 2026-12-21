@@ -283,7 +283,7 @@ impl Kind {
     }
 
     /// The highest destination of a chunk of `len` bytes (`len` above zero).
-    fn last_destination(self, offset: u64, len: u64) -> u64 {
+    pub(super) fn last_destination(self, offset: u64, len: u64) -> u64 {
         // A length above the region limit is refused by the caller's comparison anyway.
         let len = len.min(MAX_REGION_BYTES + 1);
         match self {
