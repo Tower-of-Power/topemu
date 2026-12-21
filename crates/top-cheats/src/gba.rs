@@ -35,10 +35,11 @@
 //!
 //! Any other length or a non-hex character is an error. Some codes take
 //! further lines; those continuation lines are encrypted exactly like first
-//! lines and have no type of their own, so decode must be sequential.
+//! lines and have no type of their own, so decode must be sequential. Blank
+//! lines are skipped and do not count as code lines.
 //!
 //! # Telling the formats apart
-//! * The digit count separates `CodeBreaker` from the other two (certain).
+//! * The digit count separates `CodeBreaker` from the other two.
 //! * v1/v2 and v3 lines look identical, and so do raw and encrypted lines.
 //!   The caller must state the format. Automatic detection is safe only on
 //!   the game ID marker: a line whose *second* word is `001DC0DE` as typed
@@ -78,8 +79,8 @@
 //! T2[(yy + y) & 0xFF]`, truncated to 8 bits \[1]\[6] (consensus). `T1` and
 //! `T2` are 256-byte tables held in the device's firmware, different in each
 //! generation. They are device dump data and are **not** part of this
-//! project, so a `DEADFACE` line is reported as unsupported (U-2607). Nothing
-//! after it can be decoded.
+//! project, so a `DEADFACE` line is reported as unsupported (U-2607). Without
+//! the tables nothing after it can be decrypted.
 //!
 //! ## `CodeBreaker`
 //! Lay the 48-bit code out as bytes `c0..c5`: `c0..c3` is the 32-bit word
@@ -93,7 +94,8 @@
 //! text says "set `r` to `next()`", the returned value replaces the state
 //! \[1]\[7].
 //!
-//! Seeding from a type `9` line (`c3` is `0x9n`):
+//! Seeding from a type `9` line (`c3` is `0x9n`; `c2`, the `yy` digits, is
+//! not used and must not be validated \[1]):
 //!
 //! 1. `perm[i] = i` for `i` in 0..48. Set `r = 0x1111 ^ c4`. Eighty times:
 //!    `a = next() % 48`, then `b = next() % 48`, swap `perm[a]`, `perm[b]`.
@@ -128,6 +130,13 @@
 //! Addresses are CPU addresses. `x`, `y` are data digits. Confidence is
 //! consensus unless a note says otherwise.
 //!
+//! In the `CodeBreaker` and v1/v2 tables, a digit printed as `0` must be `0`
+//! after decryption; anything else is reported as unsupported (our choice,
+//! which also catches a wrong key). Digits covered by an address mask given
+//! here are not constrained; in particular bits 27..24 of a v1/v2 ROM patch
+//! word are ignored \[6]. v3 value words are instead truncated to the code's
+//! size \[6]\[8].
+//!
 //! ## `CodeBreaker` \[1]\[2]\[7]
 //! The first digit of `W` is the type and `a = W & 0x0FFFFFFF`.
 //!
@@ -137,7 +146,7 @@
 //! | `1aaaaaaa 000z` | Enable code: hook at ROM offset `W & 0x01FFFFFF`; `z` is device handler placement. |
 //! | `2aaaaaaa yyyy` | 16-bit OR: `[a] = [a] \| yyyy`. |
 //! | `3aaaaaaa 00yy` | 8-bit write. |
-//! | `4aaaaaaa yyyy` + `iiiicccc ssss` | 16-bit slide: for `n` in 0..`cccc`, `[a + n*ssss] = yyyy + n*iiii` (`ssss` in bytes, value wraps). |
+//! | `4aaaaaaa yyyy` + `iiiicccc ssss` | 16-bit slide: `cccc` writes (`n` = 0 to `cccc - 1`; none if 0), `[a + n*ssss] = yyyy + n*iiii` (`ssss` in bytes, value wraps). |
 //! | `5aaaaaaa cccc` + data lines | List ("super") write. **Unsupported**, U-2609. |
 //! | `6aaaaaaa yyyy` | 16-bit AND. |
 //! | `7aaaaaaa yyyy` | If `[a] == yyyy`, run the next code. |
@@ -162,16 +171,20 @@
 //! | `0aaaaaaa 000000xx` | 8-bit write. |
 //! | `1aaaaaaa 0000xxxx` | 16-bit write. |
 //! | `2aaaaaaa xxxxxxxx` | 32-bit write. |
-//! | `3000cccc xxxxxxxx` + address lines | Write the 32-bit value to `cccc - 1` addresses, two per line, last slot zero if unused. Quirk 1. `cccc < 2` is an error. |
+//! | `3000cccc xxxxxxxx` + address lines | Write the 32-bit value to `cccc - 1` addresses, two per line. Quirk 1. `cccc < 2` is an error. |
 //! | `6aaaaaaa y000xxxx` | ROM patch: halfword `xxxx` at `0x08000000 + ((W1 & 0x00FFFFFF) << 1)`. `y` = 0 enabled by the hook, 1 enabled from boot; other `y` unsupported. |
 //! | `8a1aaaaa 000000xx` | 8-bit write while the device button is held. **Unsupported**. |
 //! | `8a2aaaaa 0000xxxx` | 16-bit write while the device button is held. **Unsupported**. |
 //! | `80F00000 0000xxxx` | Slow down while the device button is held. **Unsupported**. |
 //! | `Daaaaaaa 0000xxxx` | If `[a] == xxxx` (16-bit), run the next code. Non-zero upper half of `W2` is **unsupported** (U-2608). |
-//! | `E0zzxxxx 0aaaaaaa` | If `[W2] == xxxx` (16-bit), run the next `zz` code lines. A count that ends inside a multi-line code or past the list is an error. |
+//! | `E0zzxxxx 0aaaaaaa` | If `[W2] == xxxx` (16-bit), run the next `zz` code lines. \[1] says "codes"; counting lines is our choice (U-2608). A count that ends inside a multi-line code or past the list is an error. |
 //! | `Faaaaaaa 00000x0y` | Enable code: hook at `a`; `y` 1..3 selects the hook style, `x` whether the device must be off at boot. |
 //! | `xxxxxxxx 001DC0DE` | Enable code: game ID, the little-endian word at cartridge offset `0xAC`. |
 //! | `DEADFACE 0000xxyy` | Seed change. **Unsupported** (above). |
+//!
+//! When `cccc - 1` is odd, the second word of the last address line is
+//! padding: it must be zero and is skipped, not treated as an address \[1].
+//! No other list slot may be zero.
 //!
 //! All other first digits (`4`, `5`, `7`, `9`, `A`, `B`, `C`) and other `8`
 //! forms are unsupported.
@@ -180,7 +193,9 @@
 //! Classify a first line in this order: `W2 == 001DC0DE` (game ID, as
 //! above); `W1 == 00000000` (special); `W1 == DEADFACE` (seed change,
 //! unsupported); top byte `C4` or `C5` (hook at
-//! `0x08000000 | (W1 & 0x01FFFFFF)`); otherwise a data or condition code with
+//! `0x08000000 | (W1 & 0x01FFFFFF)`; \[1]\[2] list `C4`, and `C5` as its
+//! address bit 24 rests on a field note in \[10] alone, single-source, which
+//! \[6] rejects); otherwise a data or condition code with
 //! these fields:
 //!
 //! ```text
@@ -204,13 +219,17 @@
 //! | `C6` | `0000yyyy` | 16-bit I/O write to `0x04000000 \| (W1 & 0x00FFFFFF)`. |
 //! | `C7` | `yyyyyyyy` | 32-bit I/O write, same address rule. |
 //!
-//! Size 3 elsewhere, extra = 1 outside `C5`/`C7`, and other group-3 bytes are
-//! unsupported.
+//! `C4` to `C7` are whole top bytes: in condition-0, group-3 codes the size
+//! and extra bits select the operation and do not carry their usual meaning.
+//! In groups 0 to 2, size 3 and extra = 1 are unsupported, as are other
+//! group-3 data bytes.
 //!
 //! ### Condition codes (condition != 0)
 //! `[address] <op> W2`, both truncated to the size, sign-extended for the
 //! signed forms. The memory value is on the left \[1]\[6]\[8]; \[2] words
-//! several of them the other way round (U-2608).
+//! several of them the other way round (U-2608). \[6] compares 8 and 16-bit
+//! signed values zero-extended and \[8] treats test 7 as a logical `AND`;
+//! neither is adopted.
 //!
 //! | condition | 1 | 2 | 3 | 4 | 5 | 6 | 7 |
 //! | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -225,7 +244,12 @@
 //! | 0 | skip the next code |
 //! | 1 | skip the next two codes |
 //! | 2 | block: skip up to the matching `ELSE`, `ENDIF`, or end of list |
-//! | 3 | stop: run nothing further in this list on this pass |
+//! | 3 | stop: run nothing further in this list on this pass (single-source \[8]) |
+//!
+//! For group 3, \[1] says "turn off all codes" (and that it loops until the
+//! condition holds), \[2] "disable all codes", and \[6] rejects the form.
+//! Stopping the current pass, re-evaluated on the next, is the adopted
+//! reading (U-2608).
 //!
 //! ### Special codes (`W1 == 00000000`), selected by the top byte of `W2`
 //!
@@ -257,8 +281,9 @@
 //!    value grows by `vv` and the address by `ssss * size_in_bytes` after each
 //!    write. `cc = 0` writes nothing \[1]\[2]\[6]. Whether `vv` is signed is
 //!    U-2608.
-//! 4. 16- and 32-bit targets must be aligned; reject a misaligned direct
-//!    address \[1].
+//! 4. 16- and 32-bit targets must be aligned \[1]. Every static target,
+//!    including each step of a fill, slide or list write, must be aligned and
+//!    admitted RAM, otherwise the list is refused.
 //! 5. A pointer write whose computed target is misaligned or not admitted RAM
 //!    is skipped on that pass; it is not a decode error (our choice).
 //! 6. A ROM patch replaces the halfword at a physical cartridge offset, so it
@@ -269,7 +294,7 @@
 //!    field. Device timing differs when a game's hook runs more or less often
 //!    than that (our choice; report it as a note).
 //! 8. The `001DC0DE` word must match the running ROM's offset `0xAC` word,
-//!    otherwise refuse the list. The `CodeBreaker` CRC line is accepted and
+//!    otherwise refuse the list (our choice; \[6]\[8] ignore the ID). The `CodeBreaker` CRC line is accepted and
 //!    not checked, because ROM identity is already bound by hash (our choice).
 //!
 //! # What the implementation must report
@@ -342,7 +367,8 @@
 //! * U-2607 `DEADFACE` reseeding needs device tables the project does not
 //!   carry.
 //! * U-2608 `GameShark` / Action Replay edge semantics (condition operand
-//!   order, block nesting, slide increment sign, `D` sub-forms).
+//!   order, block nesting, group-3 scope, `E` count unit, slide increment
+//!   sign, `D` sub-forms).
 //! * U-2609 `CodeBreaker` list write length unit and signed comparisons.
 //!
 //! # References
