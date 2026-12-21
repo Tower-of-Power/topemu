@@ -300,179 +300,292 @@ option-sms-enhanced-psg = Enhanced PSG (Verbesserung)
 
 ## Game Boy / Game Boy Color settings.
 
+# Context: Game Boy General tab, hardware model choice. Room: ~24 characters.
 option-gb-model = Hardwaremodell
     .help = Automatisch startet Game-Boy-Color- und Dual-Spiele auf CGB sowie Schwarzweiß-Spiele auf DMG.
+# Context: Game Boy hardware model choice. Room: ~32 characters.
 option-gb-model-auto = Automatisch
+# Context: Game Boy hardware model choice. Room: ~32 characters.
 option-gb-model-dmg = Game Boy (DMG-B)
+# Context: Game Boy hardware model choice. Room: ~32 characters.
 option-gb-model-mgb = Game Boy Pocket (MGB)
 # Context: Game Boy hardware model choice. Room: ~32 characters.
 option-gb-model-sgb = Super Game Boy (SGB)
 # Context: Game Boy hardware model choice. Room: ~32 characters.
 option-gb-model-sgb2 = Super Game Boy 2 (SGB2)
+# Context: Game Boy hardware model choice. Room: ~32 characters.
 option-gb-model-cgb = Game Boy Color (CGB-E)
+# Context: Game Boy hardware model choice. Room: ~32 characters.
 option-gb-model-agb = Game Boy Advance (AGB)
+# Context: Game Boy hardware model choice. Room: ~32 characters.
 option-gb-model-dmg0 = Game Boy (DMG-0, früh)
+# Context: Game Boy hardware model choice. Room: ~32 characters.
 option-gb-model-cgb0 = Game Boy Color (CGB-0, früh)
 
+# Context: Game Boy General tab, global preference to run monochrome games on Game Boy Color. Room: ~28 characters.
 option-gb-prefer-cgb = Game Boy Color bevorzugen
     .help = Startet bei automatischem Hardwaremodell auch Schwarzweiß-Spiele auf dem Game Boy Color mit DMG-Einfärbung.
 
+# Context: Game Boy General tab, boot ROM policy. Room: ~24 characters.
 option-gb-boot-mode = Boot-ROM
     .help = Automatisch nutzt ein geprüftes offizielles Boot-ROM, falls vorhanden, und sonst das offene Boot-ROM oder die Übergabe.
+# Context: Game Boy boot ROM mode choice. Room: ~36 characters.
 option-gb-boot-mode-auto = Automatisch (offiziell falls vorhanden, sonst offen)
+# Context: Game Boy boot ROM mode choice. Room: ~36 characters.
 option-gb-boot-mode-official = Offizielles Boot-ROM erforderlich
+# Context: Game Boy boot ROM mode choice. Room: ~36 characters.
 option-gb-boot-mode-open = Offenes Boot-ROM
+# Context: Game Boy boot ROM mode choice. Room: ~36 characters.
 option-gb-boot-mode-fast = Schnellstart (Intro überspringen)
 
+# Context: Game Boy General tab (advanced), developer cold-boot RAM randomisation. Room: ~28 characters.
 option-gb-power-on-random = Einschalt-Zufallsdaten
     .help = Entwickleroption: nutzt bei jedem Kaltstart einen frischen Zufalls-Seed für uninitialisiertes RAM statt des deterministischen Standards.
 
+# Context: Game Boy General tab, speculative run-ahead depth. Room: ~24 characters.
 option-gb-run-ahead = Run-ahead
     .help = Verringert Eingabeverzögerung durch spekulatives Vorrechnen von ein oder zwei Bildern. Im Hardcore-Modus deaktiviert.
+# Context: Game Boy run-ahead choice. Room: ~24 characters.
 option-gb-run-ahead-0 = Aus
+# Context: Game Boy run-ahead choice. Room: ~24 characters.
 option-gb-run-ahead-1 = Ein Bild
+# Context: Game Boy run-ahead choice. Room: ~24 characters.
 option-gb-run-ahead-2 = Zwei Bilder
 
+# Context: Game Boy Video tab, monochrome DMG shade palette. Room: ~24 characters.
 option-gb-palette = DMG-Palette
     .help = Farbpalette für die monochrome Game-Boy-Ausgabe.
+# Context: Game Boy DMG palette choice. Room: ~32 characters.
 option-gb-palette-auto = Automatisch (nach Konsole)
+# Context: Game Boy DMG palette choice. Room: ~32 characters.
 option-gb-palette-green = Klassisches DMG-Grün
+# Context: Game Boy DMG palette choice. Room: ~32 characters.
 option-gb-palette-pocket = Pocket-Grau
+# Context: Game Boy DMG palette choice. Room: ~32 characters.
 option-gb-palette-amber = Warmes Bernstein
+# Context: Game Boy DMG palette choice. Room: ~32 characters.
 option-gb-palette-classic = Klassisches Oliv
+# Context: Game Boy DMG palette choice. Room: ~32 characters.
 option-gb-palette-custom = Benutzerpalette
 
+# Context: Game Boy Video tab, integer LCD colour correction matrix. Room: ~28 characters.
 option-gb-lcd-correction = LCD-Farbkorrektur
     .help = Ganzzahlige Farbmatrix passend zu reflektiven Game-Boy-Color- oder Game-Boy-Advance-Displays.
+# Context: Game Boy LCD colour correction choice. Room: ~28 characters.
 option-gb-lcd-correction-off = Aus
+# Context: Game Boy LCD colour correction choice. Room: ~28 characters.
 option-gb-lcd-correction-cgb = Game Boy Color
+# Context: Game Boy LCD colour correction choice. Room: ~28 characters.
 option-gb-lcd-correction-agb = Game Boy Advance
 
+# Context: Game Boy Video tab, integer LCD frame blending. Room: ~24 characters.
 option-gb-lcd-blend = Bildüberblendung
     .help = Ganzzahlige Festkomma-Überblendung für LCD-Flackereffekte ohne Host-Fließkommazahlen.
+# Context: Game Boy frame blending choice. Room: ~24 characters.
 option-gb-lcd-blend-off = Aus
+# Context: Game Boy frame blending choice. Room: ~24 characters.
 option-gb-lcd-blend-quarter = 25%
+# Context: Game Boy frame blending choice. Room: ~24 characters.
 option-gb-lcd-blend-half = 50%
+# Context: Game Boy frame blending choice. Room: ~24 characters.
 option-gb-lcd-blend-three-quarters = 75%
 
+# Context: Game Boy Video tab, the shader row named for the handheld's LCD. Room: ~24 characters.
 option-shader-for-gb = LCD-Darstellung
     .help = Eine Vorgabe über dem Spielbild, nie über Menüs. Benötigt OpenGL; sonst wird das Bild direkt gezeichnet. DMG-Palette, Farbkorrektur und Überblendung sind eigene Optionen auf dieser Seite.
 
 ## Atari Lynx settings.
 
+# Context: Atari Lynx General tab, hardware model choice. Room: ~24 characters.
 option-lynx-model = Hardwaremodell
     .help = Automatisch nutzt Lynx II, sofern ein Modul nicht Lynx I angibt.
+# Context: Atari Lynx hardware model choice. Room: ~28 characters.
 option-lynx-model-auto = Automatisch (Lynx II)
+# Context: Atari Lynx hardware model choice. Room: ~28 characters.
 option-lynx-model-lynx1 = Atari Lynx I
+# Context: Atari Lynx hardware model choice. Room: ~28 characters.
 option-lynx-model-lynx2 = Atari Lynx II
 
+# Context: Atari Lynx General tab, toggle for BLL .o direct DRAM load (HACK-0029). Room: ~32 characters.
 option-lynx-bll-direct-load = BLL-Direktladung (HACK-0029)
     .help = Lädt BS93-.o-Programme direkt ins DRAM ohne originales Boot-ROM. Im Integritätsmodus abgelehnt.
 
+# Context: Atari Lynx Video tab, display rotation override. Room: ~24 characters.
 option-lynx-rotation = Bildschirmdrehung
     .help = Automatisch folgt dem Modul-Header oder Katalog.
+# Context: Atari Lynx display rotation choice. Room: ~28 characters.
 option-lynx-rotation-auto = Automatisch
+# Context: Atari Lynx display rotation choice. Room: ~28 characters.
 option-lynx-rotation-none = Querformat
+# Context: Atari Lynx display rotation choice. Room: ~28 characters.
 option-lynx-rotation-cw90 = Im Uhrzeigersinn (90°)
+# Context: Atari Lynx display rotation choice. Room: ~28 characters.
 option-lynx-rotation-ccw90 = Gegen den Uhrzeigersinn (90°)
 
+# Context: Atari Lynx Video tab, integer fixed-point LCD ghosting switch. Room: ~24 characters.
 option-lynx-lcd-ghosting = LCD-Nachleuchten
     .help = Ganzzahlige Festkomma-Bildnachleuchtung passend zur passiven LCD-Matrix.
 
+# Context: Atari Lynx Video tab, colour DAC profile choice. Room: ~28 characters.
 option-lynx-lcd-dac-profile = Palette / DAC-Profil
     .help = Farbumwandlungsprofil für die 12-Bit-Mikey-Palette.
+# Context: Atari Lynx DAC profile choice. Room: ~32 characters.
 option-lynx-lcd-dac-profile-linear = Linear 4-zu-8-Bit (Rev. 1)
 
+# Context: Atari Lynx Video tab, opt-in Follow the flip switch. Room: ~24 characters.
 option-lynx-lcd-follow-flip = Spiegelung folgen
     .help = Dreht Bild und Steuerkreuz automatisch, wenn ein Spiel den Linkshänder-Modus umschaltet.
 
+# Context: Atari Lynx Video tab, Lynx II LCD backlight switch. Room: ~24 characters.
 option-lynx-lcd-backlight = Lynx-II-Hintergrundbeleuchtung
     .help = Schaltet die Hintergrundbeleuchtung des Lynx II um. Ohne Wirkung auf Lynx I.
 
+# Context: Atari Lynx Video tab, the shader row named for the handheld's LCD. Room: ~24 characters.
 option-shader-for-lynx = LCD-Darstellung
     .help = Ein Preset über dem Spielbild, nie über den Menüs. Erfordert OpenGL; ohne wird das Bild schlicht gezeichnet. Drehung, Nachleuchten und Spiegelung folgen sind eigene Optionen auf dieser Seite.
 
 ## NES / Famicom settings (#690).
 
+# Context: NES / Famicom General tab, TV timing region selection. Room: ~24 characters.
 option-nes-region = Region
     .help = Konsolentakt und TV-Norm (NTSC, PAL oder Dendy).
+# Context: NES / Famicom region choice. Room: ~28 characters.
 option-nes-region-auto = Automatisch (vom Modul)
+# Context: NES / Famicom region choice. Room: ~28 characters.
 option-nes-region-ntsc = NTSC (60,1 Hz)
+# Context: NES / Famicom region choice. Room: ~28 characters.
 option-nes-region-pal = PAL (50,0 Hz)
+# Context: NES / Famicom region choice. Room: ~28 characters.
 option-nes-region-dendy = Dendy (50,0 Hz)
 
+# Context: NES / Famicom General tab, physical console profile choice. Room: ~24 characters.
 option-nes-console = Konsolenmodell
     .help = Physische Konsolenverdrahtung, Controller-Anschlüsse und Reset-Verhalten.
+# Context: NES / Famicom console model choice. Room: ~28 characters.
 option-nes-console-auto = Automatisch (vom Modul)
+# Context: NES / Famicom console model choice. Room: ~28 characters.
 option-nes-console-nes-001 = NES-001 (Front-Loader)
+# Context: NES / Famicom console model choice. Room: ~28 characters.
 option-nes-console-nes-101 = NES-101 (Top-Loader)
+# Context: NES / Famicom console model choice. Room: ~28 characters.
 option-nes-console-famicom = Famicom (HVC-001)
+# Context: NES / Famicom console model choice. Room: ~28 characters.
 option-nes-console-av-famicom = AV Famicom (HVC-101)
+# Context: NES / Famicom console model choice. Room: ~28 characters.
 option-nes-console-pal-nes = PAL NES
+# Context: NES / Famicom console model choice. Room: ~28 characters.
 option-nes-console-dendy = Dendy
 
+# Context: NES / Famicom General tab, cold-boot RAM fill policy. Room: ~24 characters.
 option-nes-power-on-ram = Einschalt-RAM
     .help = Deterministisches WRAM-Füllmuster beim Kaltstart.
+# Context: NES / Famicom power-on RAM choice. Room: ~28 characters.
 option-nes-power-on-ram-zero = Alles Null ($00)
+# Context: NES / Famicom power-on RAM choice. Room: ~28 characters.
 option-nes-power-on-ram-all-ff = Alles Eins ($FF)
+# Context: NES / Famicom power-on RAM choice. Room: ~28 characters.
 option-nes-power-on-ram-alternating = Alternierend 4 Byte ($00/$FF)
+# Context: NES / Famicom power-on RAM choice. Room: ~28 characters.
 option-nes-power-on-ram-seeded = Deterministischer Seed
 
+# Context: NES / Famicom General tab, run-ahead depth. Room: ~24 characters.
 option-nes-run-ahead = Run-ahead
     .help = Berechnet Felder voraus, um Eingabelatenz zu senken (im Integritätsmodus ausgesetzt).
+# Context: NES / Famicom run-ahead choice. Room: ~16 characters.
 option-nes-run-ahead-0 = Aus
+# Context: NES / Famicom run-ahead choice. Room: ~16 characters.
 option-nes-run-ahead-1 = 1 Feld
+# Context: NES / Famicom run-ahead choice. Room: ~16 characters.
 option-nes-run-ahead-2 = 2 Felder
 
+# Context: NES / Famicom Video tab, colour palette selection. Room: ~24 characters.
 option-nes-palette = Palette
     .help = Eingebaute Signalsynthese-Palette oder importierte .pal-Datei.
+# Context: NES / Famicom palette choice. Room: ~28 characters.
 option-nes-palette-auto = Automatisch (nach TV-Norm)
+# Context: NES / Famicom palette choice. Room: ~28 characters.
 option-nes-palette-ntsc-v1 = NTSC V1 (RP2C02G)
+# Context: NES / Famicom palette choice. Room: ~28 characters.
 option-nes-palette-pal-v1 = PAL V1 (RP2C07)
+# Context: NES / Famicom palette choice. Room: ~28 characters.
 option-nes-palette-custom = Benutzerdefiniert (.pal-Datei)
 
+# Context: NES / Famicom Video tab, overscan crop setting. Room: ~24 characters.
 option-nes-overscan-crop = Overscan-Beschnitt
     .help = Verdeckte Overscan-Ränder abschneiden (Standard: 8 Zeilen oben und unten).
+# Context: NES / Famicom overscan crop choice. Room: ~32 characters.
 option-nes-overscan-crop-ntsc-8 = 8 Zeilen oben & unten (256x224)
+# Context: NES / Famicom overscan crop choice. Room: ~32 characters.
 option-nes-overscan-crop-off = Volles Aktivbild (256x240)
+# Context: NES / Famicom overscan crop choice. Room: ~32 characters.
 option-nes-overscan-crop-all-8 = 8 px alle Seiten (240x224)
 
+# Context: NES / Famicom Video tab, NTSC composite filter switch. Room: ~24 characters.
 option-nes-ntsc-filter = NTSC-Composite-Filter
     .help = Ganzzahlige Composite-Demodulation mit Dot Crawl und Farbüberlagerung.
+# Context: NES / Famicom NTSC composite filter choice. Room: ~20 characters.
 option-nes-ntsc-filter-off = Aus
+# Context: NES / Famicom NTSC composite filter choice. Room: ~20 characters.
 option-nes-ntsc-filter-composite = Composite
 
+# Context: NES / Famicom Video tab, pixel aspect ratio choice. Room: ~24 characters.
 option-nes-aspect = Pixel-Seitenverhältnis
     .help = Anzeige-Pixelseitenverhältnis (8:7 NTSC, Rec. 601 PAL oder quadratisch).
+# Context: NES / Famicom aspect ratio choice. Room: ~32 characters.
 option-nes-aspect-native = Nativ (8:7 NTSC / Rec. 601 PAL)
+# Context: NES / Famicom aspect ratio choice. Room: ~32 characters.
 option-nes-aspect-pal-11-8 = 11:8 (PAL-Vorgabe)
+# Context: NES / Famicom aspect ratio choice. Room: ~32 characters.
 option-nes-aspect-square = 1:1 (Quadratische Pixel)
 
+# Context: NES / Famicom Hardware mods tab, non-stock expansion audio mod. Room: ~28 characters.
 option-nes-expansion-audio-mod = NES-001 Erweiterungs-Audio-Mod
     .help = Leitet Modul-Erweiterungs-Audio auf einem modifizierten NES-001 durch (im Integritätsmodus abgelehnt).
+# Context: NES / Famicom expansion audio mod choice. Room: ~28 characters.
 option-nes-expansion-audio-mod-off = Originale Konsolenverdrahtung
+# Context: NES / Famicom expansion audio mod choice. Room: ~28 characters.
 option-nes-expansion-audio-mod-nes001-mod = NES-001 EXP6 Audio-Mod
+# Context: NES / Famicom expansion audio mod choice. Room: ~28 characters.
 option-nes-expansion-audio-mod-adapter-passthrough = Adapter-Audio-Durchleitung
 
+# Context: NES / Famicom Controls tab, controller port 1 device. Room: ~24 characters.
 option-nes-port1 = Controller-Port 1
     .help = Peripheriegerät an Controller-Port 1 (Zapper, Vaus, Power Pad, Four Score oder SNES-Maus).
+# Context: NES / Famicom port 1 choice. Room: ~28 characters.
 option-nes-port1-pad = NES- / Famicom-Controller
+# Context: NES / Famicom port 1 choice. Room: ~16 characters.
 option-nes-port1-zapper = Zapper
+# Context: NES / Famicom port 1 choice. Room: ~28 characters.
 option-nes-port1-four-score = Four Score (4P)
+# Context: NES / Famicom port 1 choice. Room: ~28 characters.
 option-nes-port1-vaus = Arkanoid Vaus
+# Context: NES / Famicom port 1 choice. Room: ~28 characters.
 option-nes-port1-power-pad-b = Power Pad (Seite B)
+# Context: NES / Famicom port 1 choice. Room: ~28 characters.
 option-nes-port1-power-pad-a = Power Pad (Seite A)
+# Context: NES / Famicom port 1 choice. Room: ~28 characters.
 option-nes-port1-snes-mouse = SNES-Maus
 
+# Context: NES / Famicom Controls tab, controller port 2 / DA-15 device. Room: ~24 characters.
 option-nes-port2 = Controller-Port 2
     .help = Peripheriegerät an Controller-Port 2 (oder Famicom DA-15-Erweiterungsport).
+# Context: NES / Famicom port 2 choice. Room: ~28 characters.
 option-nes-port2-pad = NES- / Famicom-Controller
+# Context: NES / Famicom port 2 choice. Room: ~16 characters.
 option-nes-port2-zapper = Zapper
+# Context: NES / Famicom port 2 choice. Room: ~28 characters.
 option-nes-port2-four-score = Four Score (4P)
+# Context: NES / Famicom port 2 choice. Room: ~28 characters.
 option-nes-port2-hori-4p = Hori 4-Spieler-Adapter
+# Context: NES / Famicom port 2 choice. Room: ~28 characters.
 option-nes-port2-vaus = Arkanoid Vaus
+# Context: NES / Famicom port 2 choice. Room: ~28 characters.
 option-nes-port2-power-pad-b = Power Pad (Seite B)
+# Context: NES / Famicom port 2 choice. Room: ~28 characters.
 option-nes-port2-power-pad-a = Power Pad (Seite A)
+# Context: NES / Famicom port 2 choice. Room: ~28 characters.
 option-nes-port2-family-trainer-b = Family Trainer (Seite B)
+# Context: NES / Famicom port 2 choice. Room: ~28 characters.
 option-nes-port2-family-trainer-a = Family Trainer (Seite A)
+# Context: NES / Famicom port 2 choice. Room: ~28 characters.
 option-nes-port2-snes-mouse = SNES-Maus

@@ -57,7 +57,7 @@ pub struct PumpEvents {
     pub audio_removed: Vec<u32>,
     pub mouse_captured: bool,
     pub quit: bool,
-    /// Secondary display windows (for example ComLynx per-seat windows) whose
+    /// Secondary display windows (for example `ComLynx` per-seat windows) whose
     /// close button was clicked in this pump.
     pub closed_windows: Vec<u32>,
     /// Secondary display window that gained input focus in this pump.
@@ -161,7 +161,7 @@ impl<A: AccessibilityAdapter> SdlPlatform<A> {
         })
     }
 
-    /// Register secondary display window IDs (such as ComLynx per-seat windows)
+    /// Register secondary display window IDs (such as `ComLynx` per-seat windows)
     /// so their keyboard events, focus changes, close requests and render resets
     /// route back to the main pump.
     pub fn set_aux_windows(&mut self, ids: &[u32]) {

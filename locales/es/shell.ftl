@@ -358,10 +358,15 @@ shell-capture-keyboard-release-hint = Ctrl+Alt+Esc libera el teclado
 shell-menu-open-tray = Abrir bandeja
 # Context: Disc submenu item that closes the console's disc tray. Room: ~16 characters.
 shell-menu-close-tray = Cerrar bandeja
+# Context: Game menu submenu for Famicom Disk System disk-side controls. Room: ~12 characters.
 shell-menu-disk = Disco
+# Context: FDS Disk submenu item that ejects the disk. Room: ~16 characters.
 shell-menu-eject-disk = Expulsar disco
+# Context: FDS Disk submenu item that inserts the selected disk side. Room: ~16 characters.
 shell-menu-insert-disk = Insertar disco
+# Context: FDS Disk submenu item fallback for a disk side without a custom label; $number counts from 1. Room: ~16 characters.
 shell-menu-disk-side = Cara { $number }
+# Context: Tooltip of a disabled FDS disk side while a disk is still inserted. Room: one line.
 shell-menu-fds-side-closed = Expulsa el disco para cambiar de cara.
 # Context: Disc submenu, Mega LD only: the LaserDisc sides to turn to. Room: ~16 characters.
 shell-menu-flip-side = Dar la vuelta
@@ -627,6 +632,7 @@ shell-chip-audio-on = Audio activo
 shell-chip-audio-on-description = Se está reproduciendo audio.
 # Context: Status line chip while the disc tray is open. Room: ~12 characters.
 shell-chip-tray-open = Bandeja abierta
+# Context: Status line chip while the Famicom Disk System disk is ejected. Room: ~16 characters.
 shell-chip-disk-ejected = Disco expulsado
 # Context: Status line chip when the LaserDisc picture cannot be decoded. Room: ~32 characters.
 shell-chip-laserdisc-video = Vídeo de LaserDisc no disponible
