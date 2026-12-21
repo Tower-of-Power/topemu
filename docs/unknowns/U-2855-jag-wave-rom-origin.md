@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2855 — Wave ROM: undefined tables and revisions
 
-- System — `jag`
+- System — `jaguar`
 - Impact — low — the ROM is a user-supplied role
 - Source keys and contract — `crates/top-jerry/src/lib.rs`
 

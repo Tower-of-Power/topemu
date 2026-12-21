@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2856 — Timer zero values, restart and readback phase
 
-- System — `jag`
+- System — `jaguar`
 - Impact — low — programs use nonzero values
 - Source keys and contract — `crates/top-jerry/src/lib.rs`
 

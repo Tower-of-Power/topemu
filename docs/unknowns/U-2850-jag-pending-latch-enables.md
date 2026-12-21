@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2850 — Jerry pending latches for disabled sources
 
-- System — `jag`
+- System — `jaguar`
 - Impact — low — affects only software that polls a disabled source
 - Source keys and contract — `crates/top-jerry/src/lib.rs`
 

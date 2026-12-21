@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2851 — Serial port reset values and word-strobe phase
 
-- System — `jag`
+- System — `jaguar`
 - Impact — low — programs write both registers before use
 - Source keys and contract — `crates/top-jerry/src/lib.rs`
 

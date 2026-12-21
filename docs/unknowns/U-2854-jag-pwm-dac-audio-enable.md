@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2854 — PWM DACs and the joystick audio-enable bit
 
-- System — `jag`
+- System — `jaguar`
 - Impact — low — no known retail software depends on either
 - Source keys and contract — `crates/top-jerry/src/lib.rs`
 

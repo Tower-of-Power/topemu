@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2853 — Which Jerry source the CD BIOS GPU handler takes
 
-- System — `jag`
+- System — `jaguar`
 - Impact — medium — the CD read path depends on it
 - Source keys and contract — `crates/top-jerry/src/lib.rs`
 

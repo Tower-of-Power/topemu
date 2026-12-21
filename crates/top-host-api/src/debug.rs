@@ -558,7 +558,9 @@ pub enum DebugError {
     QueueFull,
 }
 
-/// A CPU source and its logical memory view.
+/// A workspace CPU context and its logical memory view.
+/// The source selects the architecture's registers, disassembly and
+/// instruction rules through the probe, even when CPUs share a decoder.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DebugCpu {
     pub source: SourceId,
@@ -1782,6 +1784,11 @@ pub trait Probe {
     fn sources(&self) -> &[(SourceId, &'static str)] {
         &[]
     }
+    /// Memory views offered to the workspace. A board can declare CPU-local
+    /// physical storage (such as SRAM) alongside shared storage and logical
+    /// views. Give each distinct physical storage its own ID for byte
+    /// offsets in searches, edits, freezes, code/data logs and last-writer
+    /// queries. A CPU source identifies the actor independently of storage.
     fn address_spaces(&self) -> &[(AddressSpace, &'static str)] {
         &[]
     }

@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2857 — DSP interrupt 0 written while the DSP is stopped
 
-- System — `jag`
+- System — `jaguar`
 - Impact — medium — one known title depends on the reference choice
 - Source keys and contract — `crates/top-jerry/src/lib.rs`
 

@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2852 — Which speaker `$F1A148` drives
 
-- System — `jag`
+- System — `jaguar`
 - Impact — high — a wrong choice swaps stereo in every game
 - Source keys and contract — `crates/top-jerry/src/lib.rs`
 
