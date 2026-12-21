@@ -807,6 +807,9 @@ fn swi_13_huffman() {
     let stream = [0x28, 4, 0, 0, 0x01, 0xC0, 0x41, 0x42, 0, 0, 0, 0x50];
     assert_eq!(unpack(&mut m, 0x13, &stream, 4), [0x41, 0x42, 0x41, 0x42]);
     assert_eq!(output_writes(&m), [Size::Word]);
+    // An even tree size byte puts the stream words on a halfword boundary.
+    let even = [0x28, 4, 0, 0, 0x02, 0xC0, 0x41, 0x42, 0, 0, 0, 0, 0, 0x50];
+    assert_eq!(unpack(&mut m, 0x13, &even, 4), [0x41, 0x42, 0x41, 0x42]);
     // Four-bit symbols 1, 2, 1, 2 pack low nibble first.
     let nibbles = [0x24, 2, 0, 0, 0x01, 0xC0, 0x01, 0x02, 0, 0, 0, 0x50];
     assert_eq!(unpack(&mut m, 0x13, &nibbles, 4), [0x21, 0x21, 0, 0]);
@@ -888,6 +891,7 @@ fn silent_sound_services_change_nothing() {
     m.bus.set16(0x0400_00C6, 0x8000);
     let io = m.bus.io.clone();
     let args = [0, 0, 0, 0];
+    // 28 is listed twice on purpose: its vector calls it twice.
     for number in [
         0x1C, 0x1D, 0x1E, 0x20, 0x21, 0x22, 0x23, 0x24, 0x28, 0x28, 0x29,
     ] {

@@ -1163,8 +1163,14 @@ swi_huffman:
     mov     r4, r2
 huffman_bit:
     cmp     r6, #0
+    bne     2f
+    tst     r0, #2                      @ an even N puts the stream there
     ldreq   r5, [r0], #4
-    moveq   r6, #32
+    ldrhne  r5, [r0], #2
+    ldrhne  r12, [r0], #2
+    orrne   r5, r5, r12, lsl #16
+    mov     r6, #32
+2:
     ldrb    r11, [r4]
     and     r12, r11, #0x3F
     add     r12, r12, #1

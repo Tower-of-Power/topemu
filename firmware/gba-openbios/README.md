@@ -392,7 +392,7 @@ rm -r "$out"
 
 The output is exactly 16,384 bytes and is a build artifact, never committed.
 `sha256` records its digest; two builds give the same bytes. GetBiosChecksum
-returns `F59E0515` for this revision. A source change updates both values.
+returns `05D46F1D` for this revision. A source change updates both values.
 
 ### How the application obtains the image
 
@@ -431,6 +431,8 @@ These fill points that the contract above leaves open.
 - CpuSet and CpuFastSet align pointers down to the unit. The halfword-store
   unpacking calls align the destination down. CpuSet, CpuFastSet and SWI 10-18
   reject sources in regions `00` and `01`.
+- HuffUnComp reads a stream word that starts on a halfword boundary (even tree
+  size byte) as two halfwords.
 - SoundBias moves the level in bits 1-9 by one unit per step.
 - Each SWI uses 48 bytes of the caller's System/User stack and 16 bytes of
   the SVC stack. RegisterRamReset steps over its own System/User frame.
