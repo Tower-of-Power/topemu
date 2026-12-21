@@ -274,12 +274,13 @@ impl Dma {
         }
     }
 
-    pub fn capture_control(&mut self, _at: MasterCycle, cmd: CaptureControl) {
+    /// Apply capture control before bus effects and return the new arm latch.
+    pub fn capture_control(&mut self, _at: MasterCycle, cmd: CaptureControl) -> bool {
         let ch = &mut self.channels[3];
         match cmd {
             CaptureControl::SampleArm => self.capture_armed = ch.enabled() && ch.mode() == 3,
             CaptureControl::EndField => {
-                if self.capture_armed && ch.mode() == 3 {
+                if self.capture_armed && ch.enabled() {
                     ch.control &= !0x8000;
                     ch.ready = None;
                     ch.runnable = false;
@@ -287,6 +288,11 @@ impl Dma {
                 self.capture_armed = false;
             }
         }
+        self.capture_armed
+    }
+
+    pub(super) const fn capture_armed(&self) -> bool {
+        self.capture_armed
     }
 
     #[must_use]

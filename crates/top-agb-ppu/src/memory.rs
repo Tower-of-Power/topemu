@@ -29,6 +29,20 @@ pod_struct!(VideoReadMapping {
     1 => mode: u8 => 0..8,
 });
 
+impl VideoReadMapping {
+    /// Saved bits of the original mode, for an enclosing bus continuation.
+    #[must_use]
+    pub const fn mode(self) -> u8 {
+        self.mode
+    }
+
+    /// Restore the original mode captured by `AgbPpu::begin_read`.
+    #[must_use]
+    pub const fn from_mode(mode: u8) -> Self {
+        Self { mode: mode & 7 }
+    }
+}
+
 impl AgbPpu {
     pub(super) const fn video_mode(&self) -> u8 {
         self.state.base.regs[0].to_le_bytes()[0] & 7
@@ -92,6 +106,16 @@ impl AgbPpu {
         self.read_port(beat, mapping.mode)
     }
 
+    /// Raw physical contents of one video memory, without port effects.
+    #[must_use]
+    pub fn video_memory(&self, space: VideoSpace) -> &[u8] {
+        match space {
+            VideoSpace::Palette => self.palette.bytes(),
+            VideoSpace::Vram => self.vram.bytes(),
+            VideoSpace::Oam => self.oam.bytes(),
+        }
+    }
+
     /// Side-effect-free video bus peek through the live bank mapping.
     #[must_use]
     pub fn peek_port(&self, beat: VideoBeat) -> u32 {
@@ -102,15 +126,11 @@ impl AgbPpu {
         let Some((addr, _)) = location(beat, mode) else {
             return 0;
         };
-        let mem = match beat.space {
-            VideoSpace::Palette => &self.palette,
-            VideoSpace::Vram => &self.vram,
-            VideoSpace::Oam => &self.oam,
-        };
+        let mem = self.video_memory(beat.space);
         let mut bytes = [0; 4];
         for (i, byte) in bytes.iter_mut().take(beat.size as usize).enumerate() {
             if beat.lanes & (1 << i) != 0 {
-                *byte = mem.bytes()[addr + i];
+                *byte = mem[addr + i];
             }
         }
         u32::from_le_bytes(bytes)

@@ -20,6 +20,21 @@ impl AgbPpu {
         (self.state.base.line, self.state.base.cycle)
     }
 
+    /// Last settled oscillator edge, also used to timestamp a debug effect
+    /// applied between oscillator cycles.
+    #[must_use]
+    pub const fn settled_cycle(&self) -> MasterCycle {
+        MasterCycle(self.state.base.at)
+    }
+
+    /// Restart the raster and registers at this oscillator edge, retaining
+    /// video memories as on the board reset path.
+    pub fn reset_raster(&mut self, at: MasterCycle) {
+        self.state = Default::default();
+        self.state.base.at = at.0;
+        self.state.reset_at = at.0;
+    }
+
     /// The next cycle at which the board must settle the device.
     #[must_use]
     pub const fn next_deadline(&self) -> Option<MasterCycle> {

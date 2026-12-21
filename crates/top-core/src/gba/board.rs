@@ -379,10 +379,13 @@ use alloc::boxed::Box;
 use core::num::NonZeroU64;
 
 use sha2::{Digest, Sha256};
-use top_agb_ppu::ports::{AgbPixelSink, Mmio, MmioReply, PortGrant, PortOp, VideoBeat, VideoSpace};
+use top_agb_ppu::{
+    VideoReadMapping,
+    ports::{CaptureControl, Mmio, MmioReply, PortGrant, PortOp, VideoBeat, VideoSpace},
+};
 use top_arm::gba::{GbaBusReceipt, GbaConfig as ArmConfig, GbaCpu, GbaInputs, GbaSnapshot};
 use top_bus::arm::{ArmCycleKind, ArmEndian, ArmMeta, arm_cycle_req, extract_read};
-use top_bus::av::{FrameSink, PixelCode, Span};
+use top_bus::av::FrameSink;
 use top_bus::{
     Access, Bus, Cycle, CycleKind, CycleReq, CycleStatus, Finish, Limit, Master, MasterId,
     ProbeEvent, Received, SampleAt, Size, Timing,
@@ -396,9 +399,9 @@ use super::{
     debug::{GbaBeat, GbaEvent, GbaWait, GbaWriter},
     devices::{Devices, LinearRom, SilentSound},
     dma::Dma,
+    frame::PixelOutput,
     irq::Irq,
     ports::{ByteOp, DmaChannel, DmaRequest, PakBeat, PakInitiator, PakSequence, PakWindow, RomOp},
-    ppu_shell::Raster,
     prefetch::Prefetch,
     timers::Timers,
 };
@@ -1041,9 +1044,23 @@ impl Machine {
             .min(self.board.mutation.map_or(u64::MAX, |write| write.edge))
     }
 
+    pub(super) fn resets_at(&self, edge: u64) -> bool {
+        self.board
+            .inputs
+            .iter()
+            .map_while(Option::as_ref)
+            .take_while(|input| input.edge <= edge)
+            .any(|input| input.edge == edge && input.keys.is_none())
+    }
+
     pub(super) fn next_frame(&self) -> u64 {
-        reference(self.devices.ppu.next_field_edge().0)
-            .min(self.board.field_start.saturating_add(reference(FIELD)))
+        let ceiling = self.board.field_start.saturating_add(reference(FIELD));
+        let live = reference(self.devices.ppu.next_field_edge().0);
+        if self.resets_at(live) {
+            ceiling
+        } else {
+            live.min(ceiling)
+        }
     }
 
     fn reset(&mut self) {
@@ -1057,7 +1074,7 @@ impl Machine {
             fields: self.board.fields,
             ..Board::cold(at)
         };
-        self.devices.ppu.raster = Raster::cold(at);
+        self.devices.ppu.reset_raster(MasterCycle(at));
         self.devices.sio = Default::default();
         self.dma = Dma::default();
         self.timers = Timers::default();
@@ -1100,7 +1117,10 @@ impl Machine {
         let mut raises = 0;
         if self.devices.ppu.next_deadline() == Some(cycle) {
             let field = self.devices.ppu.next_field_edge() == cycle;
-            let signals = self.devices.ppu.advance_edge(cycle, &mut PixelOutput(out));
+            let signals = self
+                .devices
+                .ppu
+                .advance_edge(cycle, &mut PixelOutput::new(out));
             if field {
                 self.board.fields += 1;
                 self.board.field_start = edge;
@@ -1116,7 +1136,10 @@ impl Machine {
                 }
             }
             if let Some(cmd) = signals.capture_control {
-                self.dma.capture_control(cycle, cmd);
+                let armed = self.dma.capture_control(cycle, cmd);
+                if cmd == CaptureControl::SampleArm {
+                    self.devices.ppu.latch_capture(cycle, armed);
+                }
             }
         }
         raises |= self.cart_edge(edge);
@@ -1335,21 +1358,30 @@ impl Machine {
         trace: &mut Option<&mut dyn FnMut(GbaEvent)>,
     ) -> Option<(Transfer, u32)> {
         let mut tx = self.board.held.filter(|tx| tx.due == at)?;
+        let driven = tx.req.data >> (tx.index * 16);
         if let Region::Video(space) = tx.region() {
-            let at = MasterCycle(at);
+            let clock = MasterCycle(at);
             let beat = video(tx.beat_addr(), tx.beat_size(), space);
             let grant = tx.video_mapping.map_or_else(
-                || self.devices.ppu.try_port(at, beat),
-                |mapping| self.devices.ppu.try_read_port(at, beat, mapping),
+                || self.devices.ppu.try_port(clock, beat),
+                |mapping| {
+                    self.devices.ppu.try_read_port(
+                        clock,
+                        beat,
+                        VideoReadMapping::from_mode(mapping),
+                    )
+                },
             );
             if grant == PortGrant::Retry {
+                emit(trace, || {
+                    GbaEvent::VideoRetry(self.beat(tx, at, driven & mask(tx.beat_size())))
+                });
                 tx.due += 1;
                 self.board.held = Some(tx);
                 return None;
             }
-            tx.beat_grant = at.0;
+            tx.beat_grant = at;
         }
-        let driven = tx.req.data >> (tx.index * 16);
         let physical = !tx.prefetch;
         if physical {
             emit(trace, || {
@@ -1456,12 +1488,19 @@ impl Machine {
                         return 0;
                     }
                     let beat = video(aligned(tx.req.addr, tx.req.size), tx.req.size, space);
-                    return self.devices.ppu.finish_read(cycle, beat, mapping);
+                    return self.devices.ppu.finish_read(
+                        cycle,
+                        beat,
+                        VideoReadMapping::from_mode(mapping),
+                    );
                 }
                 let beat = video(addr, size, space);
-                self.devices
-                    .ppu
-                    .apply_port(cycle, beat, write.map_or(PortOp::Read, PortOp::Write))
+                let video_at = self.devices.ppu.settled_cycle();
+                self.devices.ppu.apply_port(
+                    video_at,
+                    beat,
+                    write.map_or(PortOp::Read, PortOp::Write),
+                )
             }
             Region::Rom(window) => self.rom(cycle, *tx, addr, window, write),
             Region::Backup => {
@@ -1573,25 +1612,6 @@ fn emit(trace: &mut Option<&mut dyn FnMut(GbaEvent)>, event: impl FnOnce() -> Gb
     }
 }
 
-struct PixelOutput<'a>(&'a mut dyn FrameSink);
-
-impl AgbPixelSink for PixelOutput<'_> {
-    fn pixel(&mut self, at: MasterCycle, _: u16, y: u16, bgr555: u16) {
-        if self.0.wants_pixels() {
-            self.0.span(
-                Span {
-                    raster: y,
-                    start: reference(at.0),
-                    period: CYCLE * 4,
-                },
-                &[PixelCode(
-                    u32::from(bgr555) | ((super::GBA_VIDEO_SOURCE as u32) << 24),
-                )],
-            );
-        }
-    }
-}
-
 impl Machine {
     fn mmio(
         &mut self,
@@ -1625,7 +1645,7 @@ impl Machine {
             value,
         });
         match offset {
-            0..=0x57 => return self.devices.ppu.mmio(at, op),
+            0..=0x57 => return self.devices.ppu.mmio(self.devices.ppu.settled_cycle(), op),
             0x60..=0xa7 => return self.devices.sound.mmio(at, op),
             0x120..=0x12f | 0x134..=0x15b => return self.devices.sio.mmio(at, op),
             _ => {}
@@ -1819,7 +1839,7 @@ impl Machine {
             at,
             Some((ch, self.dma.pak_sequential)),
             self.identity.console,
-            self.devices.ppu.begin_read(),
+            self.devices.ppu.begin_read().mode(),
         );
         self.board.held = Some(tx);
         emit(trace, || GbaEvent::Grant(tx.grant_receipt()));
@@ -1892,7 +1912,7 @@ impl Machine {
             result,
             blocked,
             console: self.identity.console,
-            video_mapping: self.devices.ppu.begin_read(),
+            video_mapping: self.devices.ppu.begin_read().mode(),
             committed_here,
             trace,
         };

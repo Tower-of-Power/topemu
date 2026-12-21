@@ -5,8 +5,8 @@
 //! edge/MMIO paths and state registration. The board owns bus timing throughout.
 
 //! - Video: `Machine::step` advances the raster, `apply_held` negotiates the
-//!   video port, and `effect` / `mmio` deliver committed transactions. Replace
-//!   the shell scalars and video blocks in `gba::state` when adding GBAV.
+//!   video port, and `effect` / `mmio` deliver committed transactions. GBAV
+//!   owns the PPU pipeline and its paged memories.
 //! - Audio: `Machine::step` opens sample boundaries and clocks PSG, timer
 //!   overflows and PWM in order. `Machine::mmio` forwards native FIFO writes.
 //!   The silent sample cursor lives in GBAB until GBAS owns sound.
@@ -15,19 +15,21 @@
 //!   cartridge state. Add GBAC and durable blocks with the actual mapper.
 
 use alloc::boxed::Box;
-use top_agb_ppu::ports::{Mmio, MmioReply};
+use top_agb_ppu::{
+    AgbPpu,
+    ports::{Mmio, MmioReply},
+};
 use top_bus::av::{FrameSink, PcmBatch};
 use top_state::Pod;
 
 use super::{
     GbaCut, GbaTimebase, MasterCycle, TimerId,
     ports::{ByteOp, CartAccess, CartSignals, FifoRequests, PakBeat, RomOp},
-    ppu_shell::PpuShell,
     sio::SerialBaseline,
 };
 
 pub(super) struct Devices {
-    pub(super) ppu: PpuShell,
+    pub(super) ppu: AgbPpu,
     pub(super) sound: SilentSound,
     pub(super) cart: LinearRom,
     pub(super) sio: SerialBaseline,
@@ -36,7 +38,7 @@ pub(super) struct Devices {
 impl Devices {
     pub(super) fn new(rom: Box<[u8]>) -> Self {
         Self {
-            ppu: PpuShell::new(),
+            ppu: AgbPpu::new(),
             sound: SilentSound::default(),
             cart: LinearRom(rom),
             sio: SerialBaseline::default(),

@@ -85,6 +85,7 @@ pub struct AgbPpuState {
     pub(super) affine: [AffineBg; 2],
     pub(super) compose: Composition,
     pub(super) capture_armed: bool,
+    pub(super) reset_at: u64,
 }
 
 pod_struct!(AgbPpuState {
@@ -92,6 +93,7 @@ pod_struct!(AgbPpuState {
     2 => affine: [AffineBg; 2],
     3 => compose: Composition,
     4 => capture_armed: bool,
+    5 => reset_at: u64,
 });
 
 const V1_SCHEMA: Schema<AgbPpuStateV1> = Schema {
@@ -99,6 +101,21 @@ const V1_SCHEMA: Schema<AgbPpuStateV1> = Schema {
     version: 1,
     previous: None,
 };
+
+impl AgbPpuState {
+    /// Verify the last settled video cycle against the board's next cycle.
+    #[must_use]
+    pub fn matches_board_cycle(&self, next: top_time::gba::MasterCycle) -> bool {
+        self.base.at == next.0.saturating_sub(1)
+            || (self.base.at == next.0 && self.reset_at == next.0)
+    }
+
+    /// The field arm sampled from DMA3 before bus effects.
+    #[must_use]
+    pub const fn capture_armed(&self) -> bool {
+        self.capture_armed
+    }
+}
 
 fn migrate_v1(prior: file::Prior<'_>, out: &mut AgbPpuState) -> Result<(), file::Error> {
     let mut base = AgbPpuStateV1::default();
@@ -170,7 +187,11 @@ impl Stateful for AgbPpu {
         let base = &s.base;
         let frame = 228 * u64::from(LINE_CYCLES);
         let reset_phase = 225 * u64::from(LINE_CYCLES) + u64::from(RESET_CYCLE);
-        let phase = (base.at % frame + reset_phase) % frame;
+        let delta = base
+            .at
+            .checked_sub(s.reset_at)
+            .ok_or(StateError::InvalidScalar)?;
+        let phase = (delta % frame + reset_phase) % frame;
         let phase_ok =
             u64::from(base.line) * u64::from(LINE_CYCLES) + u64::from(base.cycle) == phase;
         if phase_ok

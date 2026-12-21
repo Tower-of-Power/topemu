@@ -1557,7 +1557,7 @@ fn gba_video_pipeline_identity() {
     assert_eq!((AgbPpu::CHUNK, AgbPpu::VERSION), (*b"GBAV", 2));
     file::assert_locked_layout(AgbPpu::CHUNK, 1, 0x3cd9_b053_d2ac_6b84);
     let layout = file::layout::<AgbPpuState>();
-    assert_eq!(layout, 0x6df0_390e_5212_ddb1);
+    assert_eq!(layout, 0x53ac_056f_a58a_ca2f);
     file::assert_locked_layout(AgbPpu::CHUNK, AgbPpu::VERSION, layout);
 }
 
@@ -1582,14 +1582,14 @@ fn gba_standalone_board_identity() {
     use top_core::gba::{GBA_BEHAVIOR_EPOCH, GBA_MACHINE_TAG, gba_file_layouts};
     use top_state::file;
 
-    assert_eq!((GBA_MACHINE_TAG, GBA_BEHAVIOR_EPOCH), (*b"GBA1", 1));
+    assert_eq!((GBA_MACHINE_TAG, GBA_BEHAVIOR_EPOCH), (*b"GBA1", 2));
     let layouts = gba_file_layouts();
     assert_eq!(
         layouts[1..]
             .iter()
             .map(|(tag, version, _)| (*tag, *version))
             .collect::<Vec<_>>(),
-        [(*b"GBAB", 1), (*b"GBAD", 1), (*b"GBAT", 1)]
+        [(*b"GBAB", 2), (*b"GBAD", 1), (*b"GBAT", 1), (*b"GBAV", 2)]
     );
     for (tag, version, layout) in layouts {
         file::assert_locked_layout(tag, version, layout);
