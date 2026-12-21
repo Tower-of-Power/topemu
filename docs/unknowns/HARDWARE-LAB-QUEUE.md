@@ -382,6 +382,8 @@ All items below are **blocked** until real 3DO hardware (FZ-1 Green, FZ-10 Anvil
 - **Blocked** — [U-2865, CD EEPROM signaling and defaults](U-2865-butch-cd-eeprom.md). Scope register writes against CS, SK, DI and DO. Collect read-only hashes from untouched units by revision and record ready/busy timing on a sacrificial replacement chip.
 - **Blocked** — [U-2866, Physical Memory Track decode and handoff](U-2866-jaguar-memory-track-board.md). Trace address and byte strobes on original Atmel and AMD cartridges through cold boot, ID entry/exit, the RAM routine handoff, save, soft reset and reload.
 - **Blocked** — [U-2867, External serial clock behavior](U-2867-butch-external-serial-clock.md). Probe the serial bit/word clocks, data and DSP IRQ while toggling CD_jeri and SMODE during 1× audio, 2× data, pause and seek.
+- **Blocked** — [U-2868, Frog Feast and Robinson's Requiem session-2 addresses](U-2868-jaguar-cd-session-two-start.md). Capture full TOC and sub-Q across the session boundary from both original pressings.
+- **Blocked** — [U-2869, Missing pregap and lead-in bytes during boot](U-2869-jaguar-cd-missing-pregap-boot.md). Capture complete media from the identified pressings and unmodified BIOS boot traces on a retail Jaguar CD.
 
 ## All compositions
 
