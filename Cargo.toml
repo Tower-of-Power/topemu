@@ -82,6 +82,7 @@ members = [
     "crates/top-madam",
     "crates/top-clio",
     "crates/top-dspp",
+    "crates/top-jerry",
     "crates/top-sdsp",
     "crates/top-spc700",
     "crates/top-upd77c25",
