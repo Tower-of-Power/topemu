@@ -312,7 +312,15 @@ fn run() -> io::Result<()> {
     match args.as_slice() {
         [option] if option == "--help" || option == "-h" => {
             println!("{USAGE_HELP}");
+            println!("{}", top_i18n::t!("jaguar-launch-usage"));
             Ok(())
+        }
+        [mode, flag] if mode == "--jaguar" && flag == "--help" => {
+            println!("{}", top_i18n::t!("jaguar-launch-usage"));
+            Ok(())
+        }
+        [mode, rest @ ..] if mode == "--jaguar" => {
+            desktop::run_jaguar(launch::jag::Args::parse(rest)?)
         }
         [mode, option, path] if mode == "--headless" && option == "--script" => {
             headless::run(Path::new(path))

@@ -1,0 +1,228 @@
+// SPDX-License-Identifier: MPL-2.0
+use alloc::vec::Vec;
+use core::num::{NonZeroU16, NonZeroU64};
+use top_core::{av, jag::JagStandard};
+use top_host_api::{Field, FieldInfo, FrameRef, Line, PcmBatch, Ratio, SourceId, Time};
+
+use crate::video::{DacProfile, DacTable, Surface};
+
+use super::FieldRun;
+
+pub(super) const MAX: u32 = 2048;
+pub(super) const PCM_RATE: Ratio = ratio(48_000, NonZeroU64::MIN);
+pub(super) const ASPECT: Ratio = ratio(4, NonZeroU64::new(3).unwrap());
+
+pub(super) const fn ratio(numerator: u64, denominator: NonZeroU64) -> Ratio {
+    Ratio {
+        numerator,
+        denominator,
+    }
+}
+
+pub(super) struct Audio<'a>(pub Option<&'a mut dyn top_host_api::AudioSink>);
+
+impl av::AudioSink for Audio<'_> {
+    fn push(&mut self, batch: av::PcmBatch<'_>) {
+        if let Some(sink) = &mut self.0 {
+            sink.push(PcmBatch {
+                first: batch.first,
+                rate: ratio(u64::from(batch.rate), NonZeroU64::MIN),
+                frames: batch.frames,
+            });
+        }
+    }
+}
+
+const SOURCE: SourceId = SourceId(av::SourceId::JagTom as u32);
+// Surface reserves its finest grid at units of six. Scale relative Jaguar
+// pixel offsets and periods to that grid while leaving the canonical codes
+// and reference cut timestamps untouched.
+const UNIT: u64 = 6;
+const PROFILE: DacProfile = DacProfile {
+    id: "jaguar-native/1",
+    tables: &[DacTable {
+        source: SOURCE,
+        colour_bits: 0,
+        rgb: &[0],
+    }],
+};
+
+#[derive(Default)]
+struct Raster {
+    lines: Vec<Line>,
+    spans: Vec<av::SourceSpan>,
+    codes: Vec<av::PixelCode>,
+    ticks: u64,
+    incomplete: bool,
+}
+
+impl Raster {
+    fn push(&mut self, span: av::Span, codes: &[av::PixelCode], clock: u64) -> Option<()> {
+        if span.raster >= u16::try_from(MAX).ok()? || codes.is_empty() || clock == 0 {
+            return None;
+        }
+        let period = (span.period / clock).checked_mul(UNIT)?;
+        if period == 0 || span.period % clock != 0 {
+            return None;
+        }
+        let span_index = u32::try_from(self.spans.len()).ok()?;
+        if self
+            .lines
+            .last()
+            .is_none_or(|line| line.raster != span.raster)
+        {
+            self.lines.push(Line {
+                source: SOURCE,
+                raster: span.raster,
+                origin: Time::jag(span.start),
+                spans: span_index..span_index,
+            });
+        }
+        let line = self.lines.last_mut()?;
+        let relative = span.start.checked_sub(line.origin.edge)?;
+        if relative % clock != 0 {
+            return None;
+        }
+        let start = (relative / clock).checked_mul(UNIT)?;
+        let count = u16::try_from(codes.len()).ok()?;
+        let end = start.checked_add(u64::from(count).checked_mul(period)?)?;
+        if end > u64::from(MAX) * UNIT {
+            return None;
+        }
+        let next = av::SourceSpan {
+            start,
+            period,
+            count,
+            first: u32::try_from(self.codes.len()).ok()?,
+        };
+        self.ticks = self.ticks.max(end);
+        self.codes.extend_from_slice(codes);
+        self.spans.push(next);
+        line.spans.end += 1;
+        Some(())
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Video {
+    enabled: bool,
+    clock: u64,
+    open: Raster,
+    completed: Option<(Raster, u64)>,
+    surface: Option<(NonZeroU16, NonZeroU16, Surface)>,
+    info: Option<FieldInfo>,
+}
+
+impl Video {
+    pub fn enable(&mut self, enabled: bool, clock: NonZeroU64) {
+        self.enabled = enabled;
+        self.clock = clock.get();
+        if !enabled {
+            self.open.incomplete = true;
+        }
+    }
+
+    pub fn invalidate_prefix(&mut self) {
+        *self = Self::default();
+        self.open.incomplete = true;
+    }
+
+    pub fn finish(&mut self, field: FieldRun, cut: Time, complete: bool, region: JagStandard) {
+        let (raster, end) = self
+            .completed
+            .take()
+            .unwrap_or_else(|| (core::mem::take(&mut self.open), cut.edge));
+        self.info = None;
+        let Some(height) = raster
+            .lines
+            .last()
+            .and_then(|line| NonZeroU16::new(line.raster + 1))
+        else {
+            return;
+        };
+        let Some(ticks) = u16::try_from(raster.ticks).ok().and_then(NonZeroU16::new) else {
+            return;
+        };
+        if self
+            .surface
+            .as_ref()
+            .is_none_or(|(w, h, _)| (*w, *h) != (ticks, height))
+        {
+            self.surface = Some((ticks, height, Surface::new(ticks, height, ASPECT)));
+        }
+        let Some((_, _, surface)) = &mut self.surface else {
+            return;
+        };
+        surface.clear();
+        let info = FieldInfo {
+            index: field.count,
+            start: field.start,
+            end: Time::jag(end),
+            parity: av::Parity::Progressive,
+            aligned: complete,
+            start_cut: None,
+            complete: complete && !raster.incomplete,
+            standard: match region {
+                JagStandard::Ntsc => av::VideoStandard::Ntsc,
+                JagStandard::Pal => av::VideoStandard::Pal,
+            },
+            aperture: av::Aperture::FullRaster,
+        };
+        let period = raster
+            .spans
+            .first()
+            .filter(|first| {
+                raster
+                    .spans
+                    .iter()
+                    .all(|span| span.period == first.period && span.start % first.period == 0)
+            })
+            .map_or(UNIT, |first| first.period);
+        surface.resolve_grid(
+            &Field {
+                info,
+                lines: &raster.lines,
+                spans: &raster.spans,
+                codes: &raster.codes,
+                select: &[],
+            },
+            PROFILE,
+            usize::try_from(period).unwrap_or(6),
+        );
+        self.info = Some(info);
+    }
+
+    pub fn size(&self) -> Option<(u32, u32)> {
+        self.frame().map(|frame| (frame.width, frame.height))
+    }
+
+    pub fn frame(&self) -> Option<FrameRef<'_>> {
+        let (_, _, surface) = self.surface.as_ref()?;
+        Some(surface.frame(self.info.as_ref()?))
+    }
+}
+
+impl av::FrameSink for Video {
+    fn wants_pixels(&self) -> bool {
+        self.enabled
+    }
+
+    fn span(&mut self, span: av::Span, codes: &[av::PixelCode]) {
+        if self
+            .open
+            .lines
+            .last()
+            .is_some_and(|line| span.raster < line.raster)
+        {
+            let finished = core::mem::take(&mut self.open);
+            if self.completed.is_none() {
+                self.completed = Some((finished, span.start));
+            } else {
+                self.open.incomplete = true;
+            }
+        }
+        if self.open.push(span, codes, self.clock).is_none() {
+            self.open.incomplete = true;
+        }
+    }
+}
