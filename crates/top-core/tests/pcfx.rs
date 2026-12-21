@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 use std::num::NonZeroU64;
 
-use top_bus::av::{AudioSink, AvSink, FieldWriter, PcmBatch, SourceId};
+use top_bus::av::{AudioSink, AvSink, FieldWriter, PcmBatch, SourceId, SourceLine, SourceSpan};
 use top_core::{
     Apply, Event, Flow, Inspect, Observer, Play, ProbeEvent, Rewind, RuleMatch, RunOutcome,
     SubmitError, System, TableKind, Time,
@@ -96,8 +96,8 @@ fn raster_stop_during_bios_wait_keeps_mailbox_and_field_digest() {
     split.save(&mut endpoint).unwrap();
 
     let digest = |system: &mut System<Pcfx>| {
-        let mut lines = vec![Default::default(); 240];
-        let mut spans = vec![Default::default(); 240];
+        let mut lines = vec![SourceLine::default(); 240];
+        let mut spans = vec![SourceSpan::default(); 240];
         let mut codes = vec![top_bus::av::PixelCode(0); 240 * 256];
         let mut sink = FieldWriter::new(&mut lines, &mut spans, &mut codes);
         let mut audio = Silence::default();
