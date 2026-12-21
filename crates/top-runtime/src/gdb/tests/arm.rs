@@ -17,7 +17,7 @@ use super::{Client, wait_until};
 use crate::gdb::{
     GdbConfig, GdbServer, GdbTarget, LiveGdb,
     live::{LiveEvent, StopOutcome},
-    m68k::M68k,
+    m68k::DEFAULT_M68K,
     server::{Handler, PacketAction},
     target::{ByteOrder, GdbArch, GdbRegister},
 };
@@ -543,7 +543,7 @@ fn arm_xml_annexes_and_register_packets_use_the_descriptor() {
 
 #[test]
 fn m68k_bulk_register_pokes_restore_sp_after_a_supervisor_bit_swap() {
-    let m68k = M68k;
+    let m68k = DEFAULT_M68K;
     let mut values = [None; super::super::m68k::REGISTER_COUNT];
     values[15] = Some(0x0200);
     values[16] = Some(0x2000);
