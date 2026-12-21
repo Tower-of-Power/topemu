@@ -131,7 +131,7 @@
 //!    (A7800). See [U-1820].
 //! 4. **Priority.** RAM, TIA, RIOT and MARIA selects win over everything
 //!    else. The BIOS comes next, for reads only. The cartridge and expansion
-//!    get every other cycle, including its address and `R/W` (high, consensus
+//!    get every other cycle, with its address and `R/W` lines (high, consensus
 //!    \[2]\[6]; `rtl/Maria/control.sv:68-103`, `rtl/top.sv:325`).
 //! 5. **Slow cycles.** A CPU cycle that addresses the TIA or the RIOT, through
 //!    any mirror, lasts 12 master periods; every other cycle lasts 8. The
@@ -180,12 +180,14 @@
 //!     does (low, single-source (A7800), `drivers/a7800.cpp:443-454`). MAME,
 //!     `ProSystem`, js7800 and the FPGA core forward writes without that gate.
 //!     The gate applies to 7800 mode only: it must not block the TIA after
-//!     the `$FD` lock. See [U-1823].
+//!     the `$FD` lock. The profile also gives TIA `WSYNC` no stall in 7800
+//!     mode (low, a project choice). See [U-1823].
 //! 11. **`HALT` gate.** MARIA cannot halt SALLY until the latch has been
 //!     written twice since power-on, whatever the data. No emulator read
 //!     here models it; a correct BIOS writes many times before MARIA DMA is
-//!     on. Medium, consensus \[1]\[6]\[8] (`rtl/top.sv:301,1279-1280`). See
-//!     [U-1825].
+//!     on. Medium, consensus \[1]\[6]\[8] (`rtl/top.sv:301,1279-1280`). The
+//!     profile adds no CPU clock stall when MARIA is first enabled, which the
+//!     FPGA core has (low, a project choice). See [U-1825].
 //! 12. **MARIA enable also gates the map.** With bit 1 clear the board
 //!     decodes like a 2600 (quirk 24): base RAM, its aliases and MARIA's
 //!     registers are absent. Set, the map above applies (medium for the RAM,
@@ -403,8 +405,8 @@
 //! 12. Jim Pragit, [7800 encryption](https://www.atariage.com/7800/archives/encryption.html).
 //! 13. `AllPinouts`,
 //!     [Atari 7800 expansion](https://allpinouts.org/pinouts/connectors/cartridges_expansions/atari-7800-expansion).
-//! 14. Project black-box runs, 2026-12-21: MAME 0.289 headless with the two
-//!     BIOS images above; retail NTSC Centipede (SHA-1
+//! 14. Project black-box runs, 2026-12-21: a distribution build of MAME 0.289
+//!     (not the commit of \[3]) run headless with the two BIOS images above; retail NTSC Centipede (SHA-1
 //!     `c8377ad7fb6afec5c88c14a23a68e2ecebba4e5a`) and Asteroids
 //!     (`d96ec4e043fcdacab367d8a69d29904b3b2896f1`), PAL Centipede
 //!     (`323f9fc4fde9aa6fcbaac8ae300aaa06bafa745a`), and copies of them with
