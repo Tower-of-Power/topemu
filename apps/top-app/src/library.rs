@@ -64,9 +64,15 @@ pub(crate) enum ListedDisc {
     Ambiguous,
 }
 
+pub(crate) fn is_spc_path(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("spc"))
+}
+
 impl Listed {
     pub fn title(&self) -> String {
-        if matches!(self.disc, Some(ListedDisc::MegaLd | ListedDisc::Tdo))
+        if (matches!(self.disc, Some(ListedDisc::MegaLd | ListedDisc::Tdo))
+            || is_spc_path(&self.source.path))
             && let Some(title) = &self.details.header_name
         {
             return title.clone();
@@ -406,6 +412,18 @@ fn classify(
     choices: &Overrides,
     systems: &Overrides,
 ) -> io::Result<Option<Classified>> {
+    if is_spc_path(path) {
+        let Ok(meta) = top_runtime::snes_spc::SpcFile::metadata_from_file(path) else {
+            return Ok(None);
+        };
+        let size = fs::metadata(path).map_or(0, |m| m.len());
+        let mut game = listed(Source::file(path), size, Some(Family::Snes), None);
+        game.details.header_name = meta.title.or(meta.game);
+        game.details.publisher = meta.artist;
+        game.details.console_badge = Some("SPC".into());
+        game.details.file = path.file_name().map(|n| n.to_string_lossy().into_owned());
+        return Ok(Some(Classified::Game(Box::new(game), false)));
+    }
     if let Some(info) = crate::launch::neogeo::scan_file(path) {
         let size = fs::metadata(path).map_or(0, |m| m.len());
         let mut game = listed(Source::file(path), size, Some(Family::NeoGeo), None);
