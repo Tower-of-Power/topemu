@@ -331,8 +331,15 @@
 //!    time out, with device discovery treated separately. Opera aliases
 //!    each 64-byte port group and uses status and read-data enables in
 //!    its poll interrupt logic. MAME also defines write-ready enable
-//!    and explicitly masks the low lane for poll writes. XBUS protocol
-//!    details belong to [#445] (official \[3]\[4], single-source \[6]\[7]).
+//!    and explicitly masks the low lane for poll writes. Board-level XBUS DMA
+//!    stepping MUST gate beats on
+//!    `ARMCTL == 0 && EXPRST == 0 && DMAON == 1 && DMAREQEN[20] == 1 && dipir_allows_dma`,
+//!    pausing cleanly at beat boundaries whenever ARM reclaims `ARMCTL` via
+//!    `WR_SEL` and resuming on `ClrExpCtl` bit 7 (`ARMCTL`); `EXPRST` is
+//!    level-latched (latching drive `MDAFF` on `1 -> 0` release), and `DMARST`
+//!    pulses DMA flush while preserving `DMAWR`. Full `ExpCtl`/DIPIR and drive
+//!    protocol contracts live in `top-clio` §4 and [#445] (`U-1078`) (official
+//!    \[3]\[4]\[14], single-source \[6]\[7]).
 //!
 //! 5. **ROM select.** ROM1 contains the system firmware. Where fitted,
 //!    ROM2 occupies the same CPU aperture when CLIO ADBIO bit 2 is driven
@@ -531,10 +538,15 @@
 //!    writing zeros to their positions. Plain soft reset
 //!    stops CEL and preserves RAM, video sequencing, timer and most
 //!    controller state in Opera. It resets the DSPP and uses the
-//!    interrupted PC and CPSR for the reset banks. Opera models the two
-//!    media-change latches becoming previous-device state on a DIPIR
-//!    reset, with XBUS devices themselves retained. MAME's warm callback
-//!    resets the ARM, reinstalls the overlay and selects ROM1. The
+//!    interrupted PC and CPSR for the reset banks. On a DIPIR reset, both
+//!    emulators shift active media-change latches into previous-device state
+//!    (`DPR == 1` -> `0x4000 | dev`, `DPR == 0` -> `0x0000`, erasing stale
+//!    `OLDDPR`), while the official specification (§3.22.1, \[3] pp. 103–104)
+//!    clears CLIO's XBUS host interface (`exp_ctl = ARMCTL`, `dev_sel = 0`,
+//!    `xfrcnt = 0`, `type0_4 = 0`, `DMAREQEN[20] = 0`) without resetting
+//!    external XBUS devices (`top-clio` §4 note 15, `U-1078`). Opera resets
+//!    its XBUS controller object while retaining external devices; MAME's warm
+//!    callback resets the ARM, reinstalls the overlay and selects ROM1. The
 //!    vendor also describes watchdog rollover (cause bit 1, cold-like
 //!    chip reset) and a diagnostic restart pin with reduced reset scope.
 //!    Timing of those inputs, effects of reset with a grant in flight
@@ -719,6 +731,7 @@
 //! - [U-1012] — Timer slot, cascade and slack-write timing.
 //! - [U-1013] — ASIC revisions, firmware pairings and regional straps.
 //! - [U-1014] — Per-ROM resident modules and disc OS selection.
+//! - [U-1078] — Stock FZ-1 BIOS / Portfolio XBUS `ExpCtl`, DIPIR, and MEI cold-boot handoff.
 //!
 //! # References
 //!
@@ -799,7 +812,7 @@
 //!     supplies D1 (reference hierarchy) and D13 (hardware availability)
 //!     through the [approved plan](https://plans.paulo.dev/p/m-3do-3do-interactive-multiplayer-cf4ba76b).
 //! 14. The 3DO Company, [Opera Hardware Addresses](https://3dodev.com/_media/documentation/hardware/opera/opera_-_hardware_addresses_1993-10-20_.pdf),
-//!     surviving scan with 1993-11-16 footer, §§1.0, 2.0–2.4 (pp. 4–26,
+//!     surviving scan with 1993-11-16 footer, §§1.0, 2.0–2.4 (pp. 4–31,
 //!     36). Official revision-specific register map.
 //!
 //! Research exposure includes the two pinned emulator sources, the
@@ -808,8 +821,9 @@
 //! original media and no real console or emulator trace were used. No
 //! `hw-measured` confidence is claimed. The Stage 1 researchers who
 //! authored and updated this specification (including the `U-1001` /
-//! cold-boot POST update) read pinned Opera, MAME and Portfolio source
-//! and will **not implement this component**.
+//! cold-boot POST update and the `U-1078` XBUS/DIPIR handoff update) read
+//! pinned Opera, MAME and Portfolio source and will **not implement this
+//! component**.
 //!
 //! Pinned Opera comparison profile for future traces (source inspection
 //! only here) is fixed `opera_random_seed=0x00000001`, matched retail
@@ -839,3 +853,4 @@
 //! [U-1012]: https://github.com/Tower-of-Power/topemu/blob/main/docs/unknowns/U-1012-timer-slots.md
 //! [U-1013]: https://github.com/Tower-of-Power/topemu/blob/main/docs/unknowns/U-1013-board-revisions.md
 //! [U-1014]: https://github.com/Tower-of-Power/topemu/blob/main/docs/unknowns/U-1014-firmware-module-inventory.md
+//! [U-1078]: https://github.com/Tower-of-Power/topemu/blob/main/docs/unknowns/U-1078-tdo-roadrash-stock-handoff.md

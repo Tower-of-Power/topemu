@@ -19,8 +19,9 @@
 //! own words without copying code, comments or emulator-private identifiers.
 //! Per `docs/process/CLEAN-ROOM.md`, **the Stage 1 researchers who authored
 //! and updated this specification (including the cold-boot POST `AUDIN`/
-//! `AUDOUT` and `WDOG` update) read pinned Opera, MAME, and vendor sources
-//! and will NOT implement `top-clio` or `top-dspp`**.
+//! `AUDOUT` and `WDOG` update and the `U-1078` XBUS `ExpCtl`/DIPIR update)
+//! read pinned Opera, MAME, and Portfolio vendor sources and will NOT
+//! implement `top-clio`, `top-dspp`, or `top-core`**.
 //!
 //! # Overview
 //!
@@ -160,9 +161,11 @@
 //!
 //! ```text
 //! Offset       Name           Access  Fields / notes
-//! 0x0400       SetExpCtl      R/W     15 EXPRST, 14 DMARST (pulse), 11 DMAON,
-//! 0x0404       ClrExpCtl      R/W     10 DMAACT (R), 9 DMAWR (1=to XBUS, 0=from),
-//!                                     7 ARMCTL (R/clr), 6 ARMCTLRQ (R)
+//! 0x0400       SetExpCtl      R/W     15 EXPRST (R/W level), 14 DMARST (W1 pulse;
+//! 0x0404       ClrExpCtl      R/W     R=EXPRST), 11 DMAON (R/W), 10 DMAACT (R),
+//!                                     9 DMAWR (R/W, 1=to XBUS, 0=from),
+//!                                     7 ARMCTL (R/clr, W1S on SetExpCtl),
+//!                                     6 ARMCTLRQ (R)
 //! 0x0408       TYPE0_4        R/W     31:24 TYPE1 (int WRSEL/WRDAT), 23:16 TYPE2
 //!                                     (int RD), 15:8 TYPE3 (ext WRSEL/WRDAT),
 //!                                     7:0 TYPE4 (ext RD); per byte: 7:5 setup-1,
@@ -171,8 +174,9 @@
 //! 0x0410       DIPIR1         R       Green: 15 DPR1, 14 OLDDPR1, 7:0 dev#
 //!                                     (Red packs DIPIR1 in 31:16, DIPIR2 in 15:0)
 //! 0x0414       DIPIR2         R       Green: 15 DPR2, 14 OLDDPR2, 7:0 dev#
-//! 0x0500..3F   SEL            R/W     W: latch dev#[7:0], start WR_SEL, set ARMCTLRQ;
-//!                                     R: read latch (no bus cycle); 16-word mirror
+//! 0x0500..3F   SEL            R/W     W: latch dev#[7:0], start WR_SEL, request/
+//!                                     grant ARMCTL; R: read latch (no bus cycle);
+//!                                     16-word mirror
 //! 0x0540..7F   POLL           R/W     RD_POL / WR_POL cycle (7:0 byte); 16-word mirror
 //! 0x0580..BF   CMDSTAT        R/W     RD_STAT / WR_COM cycle (7:0 byte); 16-word mirror
 //! 0x05C0..FF   DATA           R/W     RD_DATA / WR_DATA cycle (7:0 byte); 16-word mirror
@@ -421,48 +425,160 @@
 //! 0x05C0..05FF   R    1    1    1    RD_DATA          Pop data byte from device
 //! ```
 //!
-//! 13. **Polling, `EXINT` and XBUS DMA handshake.** Each XBUS device exposes
-//!     an 8-bit poll register: bits `2:0` enable interrupts for status-valid
-//!     (`b0`), read-data-valid (`b1`), and write-data-valid (`b2`); bit `3`
-//!     triggers local device reset; bits `6:4` report latched status-valid
-//!     (`b4`), read-chunk-valid (`b5`), and write-chunk-valid (`b6`), updated
-//!     on the trailing edge of any write transaction strobe; bit `7` reports
-//!     Media Access (`MDAFF`, cleared by writing `1` to bit `7`). When any
-//!     enabled poll status bit is active, the device pulls `INT-` low, raising
-//!     level-sensitive `EXINT` (`INT0` bit 2) (official \[1] §3.22.4 p. 106–107).
+//! 13. **Polling, `EXINT`, `ExpCtl` ownership state machine, and XBUS DMA
+//!     handshake (`U-1078`).** Each XBUS device exposes an 8-bit poll register:
+//!     bits `2:0` enable interrupts for status-valid (`b0`), read-data-valid
+//!     (`b1`), and write-data-valid (`b2`); bit `3` asserts local device reset;
+//!     bits `6:4` report latched status-valid (`b4`), read-chunk-valid (`b5`),
+//!     and write-chunk-valid (`b6`), updated on the trailing edge of any write
+//!     transaction strobe; bit `7` reports Media Access (`MDAFF`, cleared by
+//!     writing `1` to bit `7`). When any enabled poll status bit is active, the
+//!     device pulls `INT-` low, raising level-sensitive `EXINT` (`INT0` bit 2)
+//!     (official \[1] §3.22.4 p. 106–107; official vendor source \[8]
+//!     `clio.h:80-96`; Opera \[4] pairs poll bit 6 `0x40` with enable bit 2
+//!     `0x04` in its FIQ predicate at `opera_xbus.c:90-95`, while its read-only
+//!     CD-ROM device never asserts bit 6).
+//!
 //!     For bulk transfers toward `top-core::tdo::drive` (`#445`), software
 //!     programs MADAM's XBUS DMA channel (`0x0330_0540` address, `0x0330_0544`
-//!     length-4, CRC 20), sets `XFRCNT` (`0x040C`) and `DMAWR`/`DMAON` in
-//!     `SetExpCtl` (`0x0400`), and enables bit `20` in `DMAREQEN` (`0x0304`).
-//!     While DMA owns the bus, `ARMCTL` (`b7`) clears and `DMAACT` (`b10`) is
-//!     high; on completion CLIO raises `DEXINT` (`INT0` bit 29) and restores
-//!     `ARMCTL` (official \[1] §3.18.1, \[2] p. 30–31, consensus \[4]\[5]).
+//!     length-4, CRC 20), writes `XFRCNT` (`0x040C`), configures `ExpCtl`
+//!     (`0x0400`/`0x0404`), and enables bit `20` in `DMAREQEN` (`0x0304`)
+//!     (official \[1] §3.18.1, \[2] p. 30–31; official vendor source \[8]
+//!     `xbusdevice.c:559-572,610-622`). Crucially, Portfolio's XBUS driver
+//!     releases `ARMCTL` when idle (`xbusdevice.c:342-349,1457`), later
+//!     re-acquires the bus via `WR_SEL` followed by spinning on
+//!     `SetExpCtl & ARMCTL` (`xbusdevice.c:201-213,280-282`), and even
+//!     preempts an active XBUS DMA from `cExpInt` via `WR_SEL` (`0x8F`) +
+//!     `WaitXBus()` (`xbusdevice.c:887-899`) before handing the bus back with
+//!     `ClrExpCtl = ARMCTL` (`xbusdevice.c:330-339,1015`).
+//!
+//!     **Settled Stage 2 `SetExpCtl` (`0x0400`) / `ClrExpCtl` (`0x0404`) /
+//!     `WR_SEL` (`0x0500..=0x053F`) ownership contract (`U-1078`):**
+//!     Reading either `0x0400` or `0x0404` returns the same 16-bit live
+//!     `ExpCtl` word (bits `31:16` zero):
+//!     - **Bit 15 (`EXPRST`, R/W level-latched):** Set to `1` by `SetExpCtl`
+//!       bit 15; cleared to `0` by `ClrExpCtl` bit 15 (official \[2] p. 30:
+//!       "Bus is reset when this bit is high. Set on, Clr off"; official vendor
+//!       source \[8] `xbusdevice.c:1752-1755`, `cdipir.c:727`; single-source
+//!       MAME \[5] `3do_clio.cpp:571-574` latches bit 15 via `0xCA80`). By
+//!       official design (\[1] §3.22.1 p. 103, \[2] p. 30), on `0 -> 1` CLIO
+//!       asserts XBUS `RESET-`, disarms XBUS DMA (clearing `DMAON`, `DMAACT`,
+//!       `ARMCTLRQ`, and `DMAREQEN` bit 20), and resets attached XBUS device
+//!       transport state (preserving physical tray/media); while `EXPRST == 1`,
+//!       XBUS DMA cannot run, attached devices remain held in reset, and bit 14
+//!       (`DMARST`) reads `1`; on `1 -> 0` (via `ClrExpCtl` bit 15), CLIO
+//!       releases `RESET-` and attached devices latch `MDAFF` (`POLL` bit 7 =
+//!       `1`). (Neither MAME `571-574` nor Portfolio `1752-1755` specifies
+//!       those internal `DMAREQEN[20]`/`ARMCTLRQ` side effects.) Cleared to `0`
+//!       on `PON`, `ROD`, and `SOFTRES | CLRDIP`.
+//!     - **Bit 14 (`DMARST`, W1 pulse on `SetExpCtl`; reads `EXPRST`):**
+//!       Writing `1` to `SetExpCtl` bit 14 pulses XBUS DMA reset/flush
+//!       (official \[2] p. 30: "Setting this bit pulses DMARST. DMARST also
+//!       high if BusReset"). It disarms any in-flight XBUS DMA transfer and
+//!       clears `DMAACT` (and any active DMA beat continuation) while
+//!       **preserving `DMAWR` (bit 9)** and honoring other writable bits in
+//!       the same `SetExpCtl` write (such as `DMARST | DMAWR` in \[8]
+//!       `xbusdevice.c:613` and `DMARST | ARMCTL` in \[8] `xbusdevice.c:433`).
+//!       Bit 14 does not latch after the pulse; it reads `1` iff `EXPRST == 1`.
+//!       `ClrExpCtl` ignores bit 14. (*Divergence:* MAME \[5]
+//!       `3do_clio.cpp:571-574` latches bit 14 through its `0xCA80` set/clear
+//!       mask instead of pulsing it.)
+//!     - **Bit 11 (`DMAON`, R/W):** Set by `SetExpCtl` bit 11; cleared by
+//!       `ClrExpCtl` bit 11 (and cleared on `EXPRST`, `PON`, `ROD`, and
+//!       `SOFTRES | CLRDIP`). Normal DMA completion (`EOD`) clears `DMAREQEN`
+//!       bit 20, leaving `DMAON` to be cleared explicitly by software's
+//!       `ClrExpCtl(DMAON)` (official vendor source \[8] `xbusdevice.c:1033`).
+//!       (*Divergence:* Opera \[4] `opera_clio.c:636-643` ignores `SetExpCtl`
+//!       writes with bit 11 set and stores other writes raw; MAME \[5]
+//!       `3do_clio.cpp:225-240,571-574` masks bit 11 via `0xCA80` and omits
+//!       auto-clearing `DMAON` on completion.)
+//!     - **Bit 10 (`DMAACT`, R):** Read-only; writes to `SetExpCtl`/`ClrExpCtl`
+//!       ignore bit 10. Per official *Opera Hardware Addresses* (\[2] p. 30),
+//!       `DMAACT` reads `1` whenever `DMAON == 1` **or** a DMA cycle is
+//!       running, clears to `0` once `DMAON == 0` and no DMA cycle is active,
+//!       and is held `0` during `EXPRST` / reset. (*Divergence:* Opera \[4]
+//!       does not model bit 10; MAME \[5] `3do_clio.cpp:225-229,245` clears
+//!       bit 10 on `dexp_w` and sets bit 10 whenever ARM releases the bus via
+//!       `arm_ctl_w(0)`.)
+//!     - **Bit 9 (`DMAWR`, R/W):** `1` = RAM->XBUS, `0` = XBUS->RAM. Set by
+//!       `SetExpCtl` bit 9, cleared by `ClrExpCtl` bit 9, preserved across
+//!       `DMARST`.
+//!     - **Bit 7 (`ARMCTL`, R / clear via `ClrExpCtl` / grant on `WR_SEL`,
+//!       `EOD`, or `SetExpCtl` bit 7):** Initialized to `1` on `PON`, `ROD`,
+//!       and `SOFTRES | CLRDIP` (consensus \[4] `opera_clio.c:961`, \[5]
+//!       `3do_clio.cpp:94`).
+//!       - Writing `WR_SEL` (`0x0500..=0x053F`) latches `dev_sel = val & 0xFF`,
+//!         raises `ARMCTLRQ` (bit 6), and arbitrates the bus to ARM at the
+//!         next XBUS beat boundary. Under `TopEmu`'s atomic 32-bit beat model,
+//!         no sub-beat transfer is in flight at a CPU write, so **`WR_SEL`
+//!         grants `ARMCTL = 1` and clears `ARMCTLRQ = 0` immediately**,
+//!         whether DMA is idle (`DMAACT == 0`) or armed/running (`DMAACT == 1`).
+//!       - Writing `SetExpCtl` bit 7 sets `ARMCTL = 1` and clears `ARMCTLRQ = 0`
+//!         (matching \[8] `xbusdevice.c:433` and MAME `0xCA80` mask \[5]
+//!         `3do_clio.cpp:574`; *Opera Hardware Addresses* \[2] p. 30 lists
+//!         `R/Clr` only).
+//!       - Writing `ClrExpCtl` bit 7 clears `ARMCTL = 0` without asserting
+//!         `ARMCTLRQ` or re-granting `ARMCTL`, releasing the bus back to DMA
+//!         (\[8] `xbusdevice.c:330-349,565,615`).
+//!       - While `ARMCTL == 1`, any armed XBUS DMA is **paused cleanly at the
+//!         beat boundary** without disarming, clearing `DMAON`/`DMAREQEN[20]`,
+//!         or losing MADAM descriptor/`XFRCNT` progress; clearing `ARMCTL` via
+//!         `ClrExpCtl` resumes the paused transfer. Arming `DMAON` or
+//!         `DMAREQEN[20]` while `ARMCTL == 1` does **not** forcibly clear
+//!         `ARMCTL`; XBUS DMA beats execute only when
+//!         `ARMCTL == 0 && EXPRST == 0 && DMAON == 1 && DMAREQEN[20] == 1 && dipir_allows_dma`
+//!         (see note 15 for `dipir_allows_dma`).
+//!       - On DMA completion (`EOD`), CLIO restores `ARMCTL = 1`, clears
+//!         `ARMCTLRQ = 0` and `DMAREQEN` bit 20, and raises `DEXINT` (`INT0`
+//!         bit 29) (Opera \[4] clears `DMAREQEN` bit 20 synchronously at
+//!         handler start before its copy loops at `opera_clio.c:402` and
+//!         restores `ARMCTL` / raises `DEXINT` at `opera_clio.c:423,443,447`;
+//!         MAME \[5] restores `ARMCTL`, clears `DMAREQEN` bit 20, and raises
+//!         `DEXINT` at `3do_madam.cpp:576-578` / `3do_clio.cpp:225-240`).
+//!     - **Bit 6 (`ARMCTLRQ`, R):** Read-only; writes to `SetExpCtl`/`ClrExpCtl`
+//!       are ignored. Asserted transiently on `WR_SEL` until `ARMCTL` is
+//!       granted (`1`), so it reads `0` immediately after `WR_SEL` under the
+//!       atomic beat model (sub-beat grant latency remains `U-1049`).
+//!
 //!     *Divergence:* Opera ignores `DMAWR` (both branches of `clio_handle_dma`
-//!     at `opera_clio.c:454-490` copy XBUS->DRAM) and executes the entire DMA
-//!     synchronously; MAME delegates XBUS DMA stepping to MADAM via
-//!     `exp_dma_enable_cb` (`3do_clio.cpp:567`). `TopEmu` follows the bidirectional
-//!     `DMAWR` contract and MADAM-arbitrated burst model (`U-1049`).
+//!     at `opera_clio.c:405-444` copy XBUS->DRAM), executes the entire DMA
+//!     synchronously, and stores raw `SetExpCtl` writes without bit-wise
+//!     set/clear semantics (`opera_clio.c:636-643`); MAME masks both
+//!     `SetExpCtl` and `ClrExpCtl` by `0xCA80` (latching `DMARST` instead of
+//!     pulsing it), delegates XBUS DMA stepping to MADAM via
+//!     `exp_dma_enable_cb` (`3do_clio.cpp:564-579`), and omits `ARMCTLRQ` and
+//!     beat-boundary `WR_SEL` preemption. `TopEmu` follows the bidirectional
+//!     `DMAWR` contract, the beat-boundary `ARMCTL` ownership state machine
+//!     above, and MADAM-arbitrated bursts (`U-1049`, `U-1078`).
 //! 14. **Device absence timeout and Device 15 (`0x8F`).** Selecting an
-//!     unpopulated unit (`0..=14`) and issuing `POLL`/`CMDSTAT`/`DATA` does not
-//!     receive `RDY-`, causing a `CREADY` timeout and MADAM `CLIOT` data abort
-//!     to ARM60 (official \[1] §2.4 p. 25, §5.0 p. 109; consensus \[4]\[5]).
+//!     unpopulated unit (`0..=14`) via `WR_SEL` (`0x0500..=0x053F`) **never**
+//!     aborts; only issuing `POLL`/`CMDSTAT`/`DATA` (`0x0540..=0x05FF`) to an
+//!     unpopulated unit fails to receive `RDY-`, causing a `CREADY` timeout
+//!     and MADAM `CLIOT` data abort to ARM60 (official \[1] §2.4 p. 25, §5.0
+//!     p. 109; consensus \[4] `opera_xbus.c:125-134,342-346`, \[5]
+//!     `3do_clio.cpp:206-220,610-685`).
 //!     Device 15 (`0x8F`, always external bit 7 set) represents the motherboard
 //!     expansion buffer controller: it monitors daisy-chain `IDIN`/`IDOUT`
 //!     overflow (>15 devices, poll bit 7) and post-configuration hot-plugged
 //!     devices (poll bit 4, reset via bit 3, IRQ enable via bit 0) (official
-//!     \[1] §3.22.5 p. 107). *Divergence:* Opera emulates a minimal built-in
-//!     `0x83` Read-ID responder on `xb_sel_l == 0x0F` (`opera_xbus.c:137-155`),
-//!     whereas MAME treats `0x8F` purely as the motherboard "new device" poll
-//!     port (`3do_clio.cpp:200-203,629`). Cross-reference `#445` for full drive
-//!     and Device 15 protocol details.
+//!     \[1] §3.22.5 p. 107; official vendor source \[8] `clio.h:94-96`).
+//!     *Divergence:* Opera ignores bit 7 for device presence and emulates a
+//!     minimal built-in `0x83` Read-ID responder on `xb_sel_l == 0x0F`
+//!     (`opera_xbus.c:74-79,127-128,156-165`), whereas MAME responds only to
+//!     exact `0x00` and `0x8F` and treats `0x8F` purely as the motherboard
+//!     "new device" poll port (`3do_clio.cpp:206-209,638-640,658`). `TopEmu`
+//!     matches unit 0 (drive) and unit 15 (motherboard controller poll port)
+//!     by low nibble without a synthetic `0x83` reply on unit 15, compatible
+//!     with Portfolio's `0x8F` / `0x00..0x0E` / `0x81..0x8E` probe order.
+//!     Cross-reference `#445` for full drive and Device 15 protocol details.
 //! 15. **DIPIR (Disk Inserted, Provide Interrupt Response) latches.** During
 //!     `WR_COM` or `WR_POL` (before `WR_POL` clears `MDAFF`), a device with
 //!     pending media change drives `RDY-`. CLIO records up to two distinct
 //!     offending 8-bit device addresses in `DIPIR1` (`0x0410`) and `DIPIR2`
-//!     (`0x0414`) (bit 15 = active, bit 14 = occurred before soft reset, bits
-//!     7:0 = device address; `Red` packed both into `0x0410`) and raises
-//!     `INT1` bit 1 (`DIPIR`) on the first capture. While active, CLIO enforces
-//!     hardware access gating:
+//!     (`0x0414`) (bit 15 = active `DPR`, bit 14 = occurred before soft reset
+//!     `OLDDPR`, bits 7:0 = device address; `Red` packed both into `0x0410`)
+//!     and raises `INT1` bit 1 (`DIPIR`) on the first capture. While active,
+//!     CLIO enforces hardware access gating:
 //!     - **1 active latch (`DIPIR1` or `DIPIR2`)**: `SEL` and `POLL` remain
 //!       permitted for all devices; `CMDSTAT`, `DATA`, and XBUS DMA to the
 //!       latched device are blocked.
@@ -471,12 +587,30 @@
 //!       XBUS DMA are blocked.
 //!     - Blocked CPU transactions trigger a `CREADY`/`CLIOT` abort; blocked
 //!       XBUS DMA remains enabled and stalls without progressing.
-//!     - Clearing DIPIR requires clearing the device's `MDAFF` via `WR_POL` and
-//!       writing `SOFTRES | CLRDIP` (`0x30`) to `CSTATBITS` (`0x0028`), which
-//!       shifts bit 15 (`DPR`) to bit 14 (`OLDDPR`), sets `DIPIRES` (bit 6),
-//!       resets CLIO's XBUS controller (not external devices), and resets
-//!       ARM60/MADAM into ROM overlay (official \[1] §3.22.1 p. 103–104,
-//!       §6.1 p. 111, \[2] p. 23, 31; consensus \[4]\[5]).
+//!     - **Settled Stage 2 `SOFTRES | CLRDIP` (`0x30` -> `CSTATBITS`) reset
+//!       contract (`U-1078`):** Clearing DIPIR requires clearing the device's
+//!       `MDAFF` via `WR_POL` (bit 7 = `1`) and writing `SOFTRES | CLRDIP`
+//!       (`0x30`) to `CSTATBITS` (`0x0028`). For each of `DIPIR1` and
+//!       `DIPIR2`: if `DPR` (bit 15) is `1`, the latch transitions to
+//!       `0x4000 | (latch & 0x00FF)` (`OLDDPR = 1`, `DPR = 0`, device number
+//!       retained); if `DPR` (bit 15) is `0`, the latch **clears to `0x0000`**
+//!       (erasing any stale `OLDDPR` from an earlier DIPIR cycle so subsequent
+//!       firmware checks such as `dipir1 == 0 && dipir2 == 0` in \[8]
+//!       `cdipir.c:1910` observe the fresh reset state; consensus \[4]
+//!       `opera_clio.c:971-1003`, \[5] `3do_clio.cpp:315-316`). Per official
+//!       *Opera Hardware Specification* §3.22.1 ("will clear the expansion bus
+//!       interface", \[1] pp. 103–104, §6.1 p. 111, \[2] pp. 23, 31),
+//!       `SOFTRES | CLRDIP` also sets `DIPIRES` (bit 6), clears `INT1` bit 1
+//!       (`DIPIR`), resets CLIO's XBUS host registers (`exp_ctl = ARMCTL`,
+//!       `dev_sel = 0`, `xfrcnt = 0`, `type0_4 = 0`, and clears `DMAREQEN` bit
+//!       20; external XBUS devices themselves are **not** reset), and resets
+//!       ARM60/MADAM into ROM overlay. (*Divergence:* Opera \[4] shifts only
+//!       the DIPIR latches in `opera_clio.c:971-1003` and resets its XBUS
+//!       controller object in `opera_3do.c:164-172` / `opera_xbus.c:378-382`
+//!       without explicitly rewriting CLIO's `ExpCtl`/`XFRCNT`/`TYPE0_4` or
+//!       `DMAREQEN` words; MAME \[5] shifts the DIPIR latches, clears the DIPIR
+//!       IRQ, and pulses `softreset_cb` in `3do_clio.cpp:312-328`, while
+//!       `3do.cpp:415-422` resets only ARM, overlay, and ROM1.)
 //!
 //! ## 5. DSPP host interface, audio clocking, reset, watchdog and GPIO
 //!
@@ -607,6 +741,7 @@
 //! - U-1049 — CLIO XBUS `TYPE0..4` timing, `CREADY` abort timeout ticks, and non-word-aligned `XFRCNT` behaviour.
 //! - U-1050 — CLIO watchdog RC timing, `SOFTRES` register retention, `ADBIO` pad readback, and Anvil `0x0010..0x0024` extensions.
 //! - U-1051 — CLIO internal DMA requester priority order and 14-tick inter-burst `DMAREQ`/`CLIOCODE` timing.
+//! - U-1078 — Stock FZ-1 BIOS / Portfolio XBUS `ExpCtl` arbitration, DIPIR handoff, and MEI cold-boot contracts.
 //!
 //! # References
 //!
@@ -627,14 +762,15 @@
 //!    (pinout and clock verification p. 5-4–5-6).
 //! 4. Opera libretro contributors, [opera-libretro](https://github.com/libretro/opera-libretro/tree/ad9d717a44076282f059830ddf52f716bbd844d2)
 //!    at `ad9d717a44076282f059830ddf52f716bbd844d2`:
-//!    `libopera/opera_clio.c:57–74,348–805,807–878,880–1280`, `libopera/opera_xbus.c:36–415`,
+//!    `libopera/opera_clio.c:57–74,385–449,558–568,636–648,671–698,790,802–878,960–1074`,
+//!    `libopera/opera_xbus.c:74–165,221–382`,
 //!    `libopera/opera_clock.c:10–386`, `libopera/opera_3do.c:151–250`,
 //!    `libopera/opera_arm.c:99–201`.
 //! 5. MAME contributors, [MAME](https://github.com/mamedev/mame/tree/043dda967f580d5d926124c2f866b9e5ce46f663)
 //!    at `043dda967f580d5d926124c2f866b9e5ce46f663`:
-//!    `src/mame/misc/3do.cpp:465–620`, `src/mame/misc/3do_clio.h:1–199`,
-//!    `src/mame/misc/3do_clio.cpp:52–929` (`AUDIN`/`AUDOUT` `282–297`, `WDOG` `333–340`),
-//!    `src/mame/misc/3do_madam.cpp:400–590`.
+//!    `src/mame/misc/3do.cpp:415–422,465–620`, `src/mame/misc/3do_clio.h:1–199`,
+//!    `src/mame/misc/3do_clio.cpp:52–929` (`m_expctl` init `94`, `xbus_unit_present`/`dexp_w`/`arm_ctl_w` `206–247`, `AUDIN`/`AUDOUT` `282–297`, `CSTATBITS`/`DIPIR` `308–328`, `WDOG` `333–340`, `SetExpCtl`/`ClrExpCtl` `564–579`, `SEL`/`POLL`/`CMDSTAT` `610–685`),
+//!    `src/mame/misc/3do_madam.cpp:400–596`.
 //! 6. Donald Gray / The 3DO Company, *Digital Signal Processor Architecture*
 //!    (PCT/US93/00119, `WO 94/16383`), archived at
 //!    [3dodev.com](https://3dodev.com/_media/documentation/patents/wo09416383a1_-_digital_signal_processor_architecture.pdf):
@@ -644,6 +780,11 @@
 //!    [XBUS](https://3dodev.com/documentation/hardware/opera/xbus),
 //!    [VDLP](https://3dodev.com/documentation/hardware/opera/vdlp),
 //!    [Memory Mappings](https://3dodev.com/documentation/hardware/opera/memory_mappings).
+//! 8. The 3DO Company, archived Portfolio OS vendor source at
+//!    [bee7b0c8e4287083c73cb5497b658880c9e7af8e](https://github.com/trapexit/portfolio_os/tree/bee7b0c8e4287083c73cb5497b658880c9e7af8e):
+//!    `src/kernel/includes/clio.h:19–96`,
+//!    `src/app/oper/xbusdevice.c:201–213,274–349,433–434,559–572,610–622,887–899,1012–1036,1457,1752–1755`,
+//!    `src/dipir/cdipir.c:725–727,1881–1887,1910–1922,1980–1983`.
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]

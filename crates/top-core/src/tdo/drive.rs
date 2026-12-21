@@ -34,11 +34,11 @@
 //! 580..5bf       101 pop command reply        100 push command byte
 //! 5c0..5ff       111 pop transfer data        110 push transfer data
 //!
-//! Poll bit       Meaning in the Opera baseline
+//! Poll bit       Meaning on Opera / Portfolio XBUS
 //! 0 / 4          status interrupt enable / status byte available
-//! 1 / 5          data interrupt enable / data byte available
-//! 2 / 6          attention interrupt enable / attention indication
-//! 3 / 7          reset control / reset or media-access indication
+//! 1 / 5          read-data interrupt enable / read-data chunk available
+//! 2 / 6          write-data interrupt enable / write-chunk valid (0 on read-only MEI)
+//! 3 / 7          local device reset control (level) / media-access latch (MDAFF, W1C)
 //!
 //! MEI reply S    Meaning (mask)
 //! 80             door closed
@@ -135,9 +135,16 @@
 //!    whether the tray contains a disc. For a tagged native MEI reply, the
 //!    manufacturer/device pair is 0x0010/0x0001. The next three BE16 words
 //!    are revision, manufacturer flags and driver-table length in words.
-//!    Portfolio also reads old untagged replies. \[1]\[2]\[3]
-//!    `consensus`. Opera and MAME use this MEI pair and return twelve
-//!    bytes. `single-source (Opera)`. Select by the low nibble, use unit 0
+//!    Portfolio also reads old untagged replies and checks bit 3 (`0x08`) of
+//!    the final status byte as `XBUS_STATUSERR`, marking the device dead if
+//!    set (official vendor source \[3] `xbusdevice.c:1055,1185-1188`). \[1]\[2]\[3]
+//!    `consensus`. Opera and MAME use this MEI pair (`0x0010`/`0x0001`),
+//!    return twelve bytes with `ManuRevNum = 0x0000` (Opera \[4]
+//!    `opera_cdrom.c:98,136`, MAME \[5] `cr560b.cpp:776-777`), and keep
+//!    status byte bit 3 clear on valid replies; Portfolio accepts MEI
+//!    `0x0010`/`0x0001` directly regardless of revision and separately matches
+//!    CR-563 by revision `0x3633` (official vendor source \[3]
+//!    `CDROMDriver.c:678-685`). `single-source (Opera)`. Select by the low nibble, use unit 0
 //!    for the internal drive, retain bit 7 as a timing selector, and model
 //!    the controller reply at unit 15 independently. Opera's stock absent
 //!    slot can raise a bus abort. MAME routes drive operations through
@@ -158,15 +165,48 @@
 //!    Empty FIFO reads have unspecified data and leave device state alone.
 //!    These are the external signals and rules. The CLIO-facing table
 //!    describes the emulator baseline. \[1]\[2]\[3]
-//!    `single-source (Opera)`. Status or data valid with its interrupt
-//!    enable can assert the CLIO XBUS FIQ source (mask 0x04), as can enabled
-//!    attention. Draining the last reply byte lowers status valid. Draining
+//!    `single-source (Opera)`. Status or read-data valid with its interrupt
+//!    enable can assert the CLIO XBUS FIQ source (mask 0x04). Poll bit 6
+//!    (`0x40`) is **write-chunk valid** (`XBUS_POLL_WRIT_VALID`, official
+//!    vendor source \[3] `clio.h:86`, `xbusdevice.c:959`) — **not** a tray
+//!    attention flag — and must remain `0` on read-only MEI CD-ROM drives so
+//!    Portfolio's `cExpInt` never misinterprets tray transitions as a writable
+//!    FIFO. Opera still includes poll bit 6 (`0x40`) paired with interrupt-
+//!    enable bit 2 (`0x04`) in its FIQ predicate (`opera_cdrom.h:104,108`,
+//!    `opera_cdrom.c:57,4303-4306`, `opera_xbus.c:94`), while its read-only
+//!    CD-ROM device never asserts bit 6. Draining the last reply byte lowers status valid. Draining
 //!    a data chunk lowers data valid unless data are already available for
 //!    the next chunk. The DMA completion source (mask 0x20000000) is
 //!    independent. MAME drives the host interrupt from status enable and
 //!    routes media-change and data request separately. Its DIPIR read path
 //!    uses programmed I/O, while the OS driver uses DMA. Use the same
 //!    guest byte stream for both paths and preserve progress across stalls.
+//!
+//!    **Settled Stage 2 `WR_POL` bit 3 (`POLL_RESET_CTL`) & `MDAFF` (bit 7)
+//!    contract (`U-1078`):**
+//!    - **Power-on and `EXPRST` release:** At power-on reset and on the
+//!      falling edge (`1 -> 0`) of CLIO `ExpCtl.EXPRST`, the drive MUST latch
+//!      `MDAFF` (`POLL` bit 7 = `1`) regardless of whether a disc is inserted
+//!      (official *Opera Hardware Specification* §3.22.1 p. 103; Opera \[4]
+//!      `opera_cdrom.c:2685`; *divergence:* MAME \[5] `cr560b.cpp:151-155`
+//!      pulses media change at reset only when a disc is present). Stock FZ-1
+//!      BIOS's `GrabXBus(0)` (official vendor source \[3]
+//!      `xbusdevice.c:280-310`) requires `POLL & 0x80` at cold boot to
+//!      acknowledge `MDAFF` (`WR_POL |= 0x80`), latch CLIO `DIPIR1`, and
+//!      invoke `SoftReset()` into ROM DIPIR.
+//!    - **`WR_POL` bit 3 (`XBUS_POLL_RESET`) local reset:** Rising edge
+//!      (`0 -> 1`) resets the drive's FIFOs, cancels any active transfer or
+//!      playback, clears error/sense state, and resets mode pages to defaults
+//!      while preserving physical door and mounted media; it does **not**
+//!      clear `MDAFF`. While bit 3 remains `1`, the drive is held in local
+//!      reset (ignoring commands and returning `0` on status/data reads). On
+//!      falling edge (`1 -> 0`), the drive releases local reset and **latches
+//!      `MDAFF = 1`** (official *Opera Hardware Specification* §3.22.1 p. 103;
+//!      Opera \[4] `opera_cdrom.c:2736-2753,4274-4275,4309-4355`; required by
+//!      Portfolio DIPIR abort recovery in \[12] `cdipir.c:1980-1983`).
+//!    - **`WR_POL` bit 7 (`XBUS_POLL_MEDIA_ACCESS`):** Write-1-to-clear
+//!      `MDAFF` (only after CLIO has sampled `MDAFF` during `WR_POL` to latch
+//!      `DIPIR1`/`DIPIR2`).
 //!    The actual edge ordering and DMA grant timing remain [U-1060]. \[4]\[5]
 //!
 //! 3. **Command completion and sense** (`official`). The FZ-1 guide specifies
@@ -180,7 +220,11 @@
 //!    present, then S. An error sets 0x10, clears ready and may immediately
 //!    follow the tag. Abort and flush cancel read-ahead and return padded
 //!    31-byte status replies. Reset clears transport and returns a tagged
-//!    two-byte reply. MAME leaves abort unfinished and reset/flush
+//!    two-byte reply. Mode Set (`0x09`) cancels any active data transfer before
+//!    applying the mode page, except when updating page `0x03` (drive speed)
+//!    during active CD-DA streaming (Opera \[4]
+//!    `opera_cdrom.c:898-906,3411-3425`).
+//!    MAME leaves abort unfinished and reset/flush
 //!    unimplemented. Its 0x05 reports drive status. Opera rejects both 0x04
 //!    and 0x05. Preserve the documented FZ-1 framing when modeling
 //!    that profile. Use the Opera forms for its compatibility baseline.
@@ -242,9 +286,19 @@
 //!    MAME uses 0x00 for a summary containing first/last track and lead-out.
 //!    Opera's 0x85 has eight bytes including tag/status, while the survey
 //!    and FZ-1 guide list seven. 0x84 has five bytes in Opera and seven
-//!    in the FZ-1 guide. Opera's 0x8D reports session validity with bit 7
-//!    followed by binary session-start MSF. MAME returns a lead-out-based
-//!    reply. Opera rejects header, UPC and ISRC, and returns a zero-filled
+//!    in the FZ-1 guide.
+//!    **Settled Stage 2 `0x8D` Read Session Information contract (`U-1078`):**
+//!    Stock Portfolio `cdromdipir` (`MultiSession()`, official vendor source
+//!    \[12] `cdromdipir.c:400-406,585-590`) tests `statbuff[1] & 0x80` and
+//!    rejects the disc as a multisession Trojan if bit 7 is set. Accordingly,
+//!    for ordinary **single-session** discs, `0x8D` MUST return validity byte
+//!    `0x00` and zero session MSF
+//!    (`[0x8D, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, S]`, consensus on byte 1 =
+//!    `0x00`: Opera \[4] `opera_cdrom.c:1715-1716,4003-4018`, MAME \[5]
+//!    `cr560b.cpp:985`; Opera zeroes MSF bytes `2..4` whereas MAME writes
+//!    lead-out MSF). Set bit 7
+//!    (`0x80`) and the binary session-start MSF ONLY when the mounted disc is
+//!    genuinely multisession. Opera rejects header, UPC and ISRC, and returns a zero-filled
 //!    disc-code payload on ready media. Its native MEI identification has
 //!    no downloadable driver flag. The general XBUS patent assigns 0x87 to that optional
 //!    transfer. The CD-ROM path uses 0x87 for Q and 0x8E for its driver
@@ -352,7 +406,10 @@
 //!    and changes status on its media-device load/unload. \[4]\[5]
 //!    **Project policy.** Model door and mounted media independently. On
 //!    open or replacement, invalidate unread data, TOC, read-ahead and
-//!    playback from the previous disc. Closing empty must keep disc/spin
+//!    playback from the previous disc, and latch `MDAFF` (`POLL` bit 7 = `1`)
+//!    without setting `POLL` bit 6 (`XBUS_POLL_WRIT_VALID` stays `0`). Latch
+//!    `MDAFF = 1` at power-on and on `EXPRST` / `POLL_RESET_CTL` release as
+//!    specified in note 2. Closing empty must keep disc/spin
 //!    clear and supply no sectors. Leave the guest in charge of the menu
 //!    and error display. An all-audio disc has a usable TOC and PCM, with
 //!    no `OperaFS` game-data track. The ordering/debounce of edges remains
@@ -432,8 +489,10 @@
 //!
 //! 12. **Research provenance.** Static exposure to the sources below
 //!     includes pinned Opera and MAME code and original Portfolio vendor
-//!     source. This spec author will NOT implement these components.
-//!     Implement from this spec and project tests. There were no emulator
+//!     source (including the `U-1078` cold-boot XBUS/DIPIR/MEI handoff
+//!     audit). The Stage 1 researchers who authored and updated this
+//!     specification will NOT implement these components (`top-clio` or
+//!     `top-core`). Implement from this spec and project tests. There were no emulator
 //!     or real-hardware runs and no media or BIOS dumps were examined.
 //!     “Stock Opera” means the pinned revision, which exposes no per-game
 //!     hack switches, with CPU at 1x, CEL at 1x, CD at 2x, SWI HLE off,
@@ -452,6 +511,7 @@
 //! - [U-1065] — alternate sector wire layouts and TOC/session reply details.
 //! - [U-1066] — physical CD-R readability across optical mechanisms.
 //! - [U-1067] — stock boot observations and firmware-to-source correlation.
+//! - [U-1078] — stock FZ-1 BIOS / Portfolio XBUS `ExpCtl`, DIPIR, and MEI cold-boot handoff.
 //!
 //! # References
 //!
@@ -463,15 +523,17 @@
 //!    See also [3DO Development Repo, XBUS](https://3dodev.com/documentation/hardware/opera/xbus#transactions).
 //! 3. The 3DO Company, archived Portfolio OS vendor source at
 //!    [bee7b0c8e4287083c73cb5497b658880c9e7af8e](https://github.com/trapexit/portfolio_os/tree/bee7b0c8e4287083c73cb5497b658880c9e7af8e).
+//!    `src/kernel/includes/clio.h:80-96`,
 //!    `src/filesystem/includes/cdrom.h:35-112,136-175,265-291,402-425`,
-//!    `src/app/oper/xbusdevice.c:1159-1192`,
+//!    `src/app/oper/xbusdevice.c:280-310,959-966,1055,1159-1192`,
 //!    `src/app/oper/CDROMDriver.c:24-65,268-294,353-405,670-747,807-838,929-966,980-1041,1418-1453,1472-1551,1790-1803,1829-1928,2434-2445`,
 //!    `src/filesystem/MountFileSystem.c:435-445`.
 //! 4. libretro, Opera at
 //!    [ad9d717a44076282f059830ddf52f716bbd844d2](https://github.com/libretro/opera-libretro/tree/ad9d717a44076282f059830ddf52f716bbd844d2).
 //!    `libopera/opera_xbus.c:38-52,74-165,179-205,221-255,271-296,315-355`,
 //!    `libopera/opera_clio.c:389-447,649-670,837-844,1041-1088`,
-//!    `libopera/opera_cdrom.c:53-64,114-146,395-404,460-507,543-812,860-917,923-1159,1275-1298,1665-1701,2757-2781,2813-2928,3310-4023,4066-4189,4242-4389`,
+//!    `libopera/opera_cdrom.h:102-109`,
+//!    `libopera/opera_cdrom.c:53-64,94-146,395-404,460-507,543-812,860-917,923-1159,1275-1298,1665-1725,2680-2692,2736-2781,2813-2928,3310-4023,4066-4189,4242-4389`,
 //!    `libretro.c:177-180,667-702`,
 //!    `libretro_core_options.c:67-185,256-275,326-333`.
 //! 5. MAME at
@@ -499,8 +561,8 @@
 //!     `docs/adr/0005-presentation-enhancement-integrity.md`,
 //!     `docs/process/CLEAN-ROOM.md` (3DO reference settings).
 //! 12. Portfolio OS at the revision in \[3], `src/dipir/dipir.h:40-46,371-375`,
-//!     `src/dipir/cdipir.c:83-99,705-750,1105-1217,1286-1354,1362-1495,1502-1530,1700-1731,1863-1876`,
-//!     `src/dipir/cdromdipir.c:85-177,338-397,491-527,627-755,783-807`,
+//!     `src/dipir/cdipir.c:83-99,705-750,1105-1217,1286-1354,1362-1495,1502-1530,1700-1731,1863-1876,1980-1983`,
+//!     `src/dipir/cdromdipir.c:85-177,338-406,491-527,585-590,627-755,783-807`,
 //!     `src/app/shell/launchapp.c:321-344,439-455,464-535`.
 //! 13. GNU, [ccd2cue CUE format](https://www.gnu.org/software/ccd2cue/manual/ccd2cue.html#Cue-Sheet-Format).
 //!     MAME at the revision in \[5], `src/lib/util/cdrom.cpp:263-307,532-565,771-826,980-1070`.
@@ -520,3 +582,4 @@
 //! [U-1065]: https://github.com/Tower-of-Power/topemu/blob/main/docs/unknowns/U-1065-3do-alternate-sector-and-toc.md
 //! [U-1066]: https://github.com/Tower-of-Power/topemu/blob/main/docs/unknowns/U-1066-3do-cdr-readability.md
 //! [U-1067]: https://github.com/Tower-of-Power/topemu/blob/main/docs/unknowns/U-1067-3do-stock-boot-observations.md
+//! [U-1078]: https://github.com/Tower-of-Power/topemu/blob/main/docs/unknowns/U-1078-tdo-roadrash-stock-handoff.md
