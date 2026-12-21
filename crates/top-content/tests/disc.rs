@@ -1181,6 +1181,44 @@ fn binary_audio_preserves_wave_header_and_pads_only_the_final_sector() {
 }
 
 #[test]
+fn raw_read_distinguishes_complete_bin_sectors_from_pcm_and_padding() {
+    use top_core::{CdRawStatus, Frame};
+
+    let dir = scratch();
+    let mut frame = Frame::default();
+    let pcm = vec![0x26; 2352];
+    let cue = wave_sheet(dir.path(), "authored.wav", &wav(2, 44_100, 16, &pcm));
+    let disc = import(&cue);
+    disc.toc().read_normalized(150, &mut frame).unwrap();
+    assert_eq!(frame.raw.as_slice(), pcm.as_slice());
+    assert_eq!(
+        disc.toc().read_raw(150, &mut frame).unwrap(),
+        CdRawStatus::Unavailable
+    );
+    assert_eq!(frame.raw, [0; 2352]);
+
+    write(dir.path(), "raw.bin", &[0x52; 2353]);
+    let cue = write(
+        dir.path(),
+        "raw.cue",
+        b"FILE raw.bin BINARY\nTRACK 01 AUDIO\nINDEX 01 00:00:00\n",
+    );
+    let disc = import(&cue);
+    assert_eq!(
+        disc.toc().read_raw(150, &mut frame).unwrap(),
+        CdRawStatus::Stored
+    );
+    assert_eq!(frame.raw, [0x52; 2352]);
+    assert_eq!(
+        disc.toc().read_raw(151, &mut frame).unwrap(),
+        CdRawStatus::Unavailable
+    );
+    disc.toc().read_normalized(151, &mut frame).unwrap();
+    assert_eq!(frame.raw[0], 0x52);
+    assert!(frame.raw[1..].iter().all(|byte| *byte == 0));
+}
+
+#[test]
 fn binary_audio_odd_and_partial_sectors_are_raw_but_other_mismatches_fail() {
     let dir = scratch();
     for len in [1, 2353, 2400] {

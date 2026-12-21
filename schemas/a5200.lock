@@ -1,0 +1,3 @@
+# Append only. See docs/specs/STATE-FILE-FORMAT.md §5 for the row format.
+# Atari 5200 machine A520, behaviour epoch 1 (ADR-0036).
+# The first board chunk layout is registered by CORE1 (#483).

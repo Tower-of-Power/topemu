@@ -21,4 +21,4 @@ Change each port on both sides of the two palette samples while recording distin
 
 ## Current implementation choice
 
-Use the note 8 selection, effects and pair-commit phases.
+Use the note 8 selection, effects and pair-commit phases. As in note 2, the merge engine settles each labelled interval at its closing boundary, so the first pair labelled c=52 is visible to the board at c=53.

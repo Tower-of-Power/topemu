@@ -290,3 +290,488 @@
 //! source exposure is research-only. An independent Stage 2 author implements
 //! from this spec. Mednafen offers a faulty-encoder compatibility option and
 //! a reset-click suppression option. Both are excluded from this contract.
+//!
+//! ## Implementation boundary
+//!
+//! [`SoundBox`] holds the chip's scalar state. It owns neither the PSG (the
+//! board drives the shared core and passes its post-gain level to
+//! [`SoundBox::levels`]) nor the KING cursor and interrupt: each nibble tick
+//! asks an abstract word source, which answers with an [`AdpcmGrant`]. Time is
+//! kept in half V810 clocks, so the board runs [`SoundBox::tick`] at each
+//! [`SoundBox::next_due_half`] and before any register write at or after it.
+//! [`mixer::Mixer`] integrates the held level into 48 kHz pairs as ADR-0037
+//! section 7 describes.
+
+pub mod mixer;
+#[cfg(test)]
+mod tests;
+
+/// File chunk tag of [`SoundBox`] (ADR-0037 section 8).
+pub const CHUNK: [u8; 4] = *b"6230";
+/// File chunk path of [`SoundBox`].
+pub const PATH: [u8; 4] = *b"SND0";
+/// Layout version of [`CHUNK`].
+pub const VERSION: u16 = 1;
+
+/// Period of the ADPCM base tick in half V810 clocks.
+pub const BASE_PERIOD_HALF: u64 = 1365;
+/// V810 clocks per PSG tick; the PSG sees a CPU access at `floor(t / 3)`.
+pub const PSG_CLOCK_DIVIDER: u64 = 3;
+
+/// Lowest and highest predictor value, in eighths of a 12-bit code.
+const P_MIN: i32 = -16384;
+const P_MAX: i32 = 16383;
+
+const STEPS: [u16; 49] = [
+    16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97, 107, 118, 130,
+    143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658, 724, 796,
+    876, 963, 1060, 1166, 1282, 1411, 1552,
+];
+const MAX_INDEX: u8 = 48;
+/// Largest increment one nibble can schedule: `1552 * 8`.
+const MAX_INCREMENT: i16 = 12416;
+const INDEX_ADJUST: [i8; 8] = [-1, -1, -1, -1, 2, 4, 6, 8];
+
+/// First ADPCM gain register value with a nonzero steady gain.
+const FIRST_AUDIBLE_GAIN: u8 = 0x1C;
+/// Steady ADPCM gain in Q16 for register values `0x1C..=0x3F`.
+const ADPCM_GAIN: [u32; 36] = [
+    152, 181, 215, 256, 304, 362, 431, 512, 609, 724, 861, 1024, 1218, 1448, 1722, 2048, 2435,
+    2896, 3444, 4096, 4871, 5793, 6889, 8192, 9742, 11585, 13777, 16384, 19484, 23170, 27554,
+    32768, 38968, 46341, 55109, 65536,
+];
+/// Gain filter input coefficient: `Xnew = (gain * FILTER_IN) >> 16`.
+const FILTER_IN: u64 = 2_142_824;
+/// Gain filter feedback coefficient in Q32.
+const FILTER_FEEDBACK: u64 = 4_290_681_647;
+const FILTER_UNITY: u64 = 1 << 32;
+
+/// One 16-bit word granted by KING to a channel.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AdpcmGrant {
+    /// The KRAM word; the low nibble of the low byte plays first.
+    pub word: u16,
+    /// KING reached the stream's end with this fetch (looped or stopped).
+    pub end: bool,
+    /// KING reached the intermediate address with this fetch.
+    pub intermediate: bool,
+}
+
+/// What one base tick took from KING, per channel.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BaseTick {
+    /// Words granted on this tick, channel 0 served first.
+    pub fetched: [Option<AdpcmGrant>; 2],
+}
+
+/// Where a register write goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Write {
+    /// A shared PSG register `0..=9`; the board forwards it to the PSG.
+    Psg {
+        /// Register number R00 to R09.
+        register: u8,
+        /// Low payload byte, unmasked.
+        value: u8,
+    },
+    /// Applied to the SoundBox.
+    SoundBox,
+    /// No effect.
+    Ignored,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Channel {
+    predictor: i16,
+    index: u8,
+    word: u16,
+    valid: bool,
+    nibble: u8,
+    increment: i16,
+    count: u8,
+}
+
+top_state::pod_struct!(Channel {
+    1 => predictor: i16 => (-16384)..16384,
+    2 => index: u8 => 0..49,
+    3 => word: u16,
+    4 => valid: bool,
+    5 => nibble: u8 => 0..4,
+    6 => increment: i16 => (-12416)..12417,
+    7 => count: u8 => 0..9,
+});
+
+impl Channel {
+    /// Consume the next buffered nibble and schedule its increment.
+    fn decode(&mut self, divider: u8, interpolate: bool, held_in_reset: bool) {
+        let code = (self.word >> (4 * self.nibble)) & 0xF;
+        self.nibble += 1;
+        if self.nibble == 4 {
+            self.nibble = 0;
+            self.valid = false;
+        }
+        self.count = if interpolate { divider } else { 1 };
+        if held_in_reset {
+            self.increment = 0;
+            return;
+        }
+        let magnitude_index = usize::from(code & 7);
+        let magnitude = i32::from(STEPS[usize::from(self.index)]) * (i32::from(code & 7) + 1)
+            / i32::from(self.count);
+        let increment = if code & 8 == 0 { magnitude } else { -magnitude };
+        // At most MAX_INCREMENT, which fits.
+        #[allow(clippy::cast_possible_truncation)]
+        let increment = increment as i16;
+        self.increment = increment;
+        self.index = self
+            .index
+            .saturating_add_signed(INDEX_ADJUST[magnitude_index])
+            .min(MAX_INDEX);
+    }
+
+    fn step(&mut self) {
+        if self.count == 0 {
+            return;
+        }
+        self.count -= 1;
+        let next = (i32::from(self.predictor) + i32::from(self.increment)).clamp(P_MIN, P_MAX);
+        // Clamped to the 15-bit predictor range.
+        #[allow(clippy::cast_possible_truncation)]
+        let next = next as i16;
+        self.predictor = next;
+    }
+}
+
+/// Smoothing state of one ADPCM gain (one channel, one side).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct GainFilter {
+    input: u64,
+    output: u64,
+}
+
+top_state::pod_struct!(GainFilter {
+    1 => input: u64,
+    2 => output: u64,
+});
+
+impl GainFilter {
+    /// Emit with the current gain, then advance the filter towards `register`.
+    fn apply(&mut self, predictor: i16, register: u8) -> i16 {
+        // Output never exceeds unity, so the quotient fits the predictor range.
+        let level = i128::from(predictor) * i128::from(self.output) / i128::from(FILTER_UNITY);
+        #[allow(clippy::cast_possible_truncation)]
+        let level = level as i16;
+        let input = (u64::from(adpcm_gain(register)) * FILTER_IN) >> 16;
+        let feedback = (u128::from(self.output) * u128::from(FILTER_FEEDBACK)) >> 32;
+        #[allow(clippy::cast_possible_truncation)]
+        let feedback = feedback as u64;
+        self.output = self.input + input + feedback;
+        self.input = input;
+        level
+    }
+}
+
+/// Steady Q16 gain of an ADPCM gain register value.
+#[must_use]
+pub fn adpcm_gain(register: u8) -> u32 {
+    (register & 0x3F)
+        .checked_sub(FIRST_AUDIBLE_GAIN)
+        .map_or(0, |i| ADPCM_GAIN[usize::from(i)])
+}
+
+/// Linear Q16 gain of a CD-DA line register value; `0x3F` is half scale.
+#[must_use]
+pub fn line_gain(register: u8) -> u32 {
+    32768 * u32::from(register & 0x3F) / 63
+}
+
+/// The chip's scalar state: ADPCM channels, gains, gain filters, the held
+/// CD-DA pair and the base-tick phase. It is the `6230` chunk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SoundBox {
+    control: u8,
+    adpcm_volume: [[u8; 2]; 2],
+    line_volume: [u8; 2],
+    channels: [Channel; 2],
+    filters: [[GainFilter; 2]; 2],
+    adpcm_level: [[i16; 2]; 2],
+    line: [i16; 2],
+    countdown: u8,
+    next_due: u64,
+}
+
+top_state::pod_struct!(SoundBox {
+    1 => control: u8 => 0..64,
+    2 => adpcm_volume: [[u8; 2]; 2],
+    3 => line_volume: [u8; 2],
+    4 => channels: [Channel; 2],
+    5 => filters: [[GainFilter; 2]; 2],
+    6 => adpcm_level: [[i16; 2]; 2],
+    7 => line: [i16; 2],
+    8 => countdown: u8 => 0..9,
+    9 => next_due: u64,
+});
+
+/// Side-effect-free debugger view of one ADPCM channel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChannelView {
+    /// Predictor in eighths of a 12-bit code.
+    pub predictor: i16,
+    /// Uncentred 12-bit converter code.
+    pub dac_code: u16,
+    /// Step index `0..=48`.
+    pub step_index: u8,
+    /// Buffered KING word, if any.
+    pub word: Option<u16>,
+    /// Next nibble of the buffered word.
+    pub nibble: u8,
+    /// Scheduled increment and the base ticks it still has to run.
+    pub pending: (i16, u8),
+    /// Left and right gain registers.
+    pub volume: [u8; 2],
+    /// Left and right held output after gain.
+    pub level: [i16; 2],
+}
+
+/// Side-effect-free debugger view of the SoundBox.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct View {
+    /// R10.
+    pub control: u8,
+    /// The two ADPCM channels.
+    pub channels: [ChannelView; 2],
+    /// R15 and R16.
+    pub line_volume: [u8; 2],
+    /// Held CD-DA pair before its gain.
+    pub line: [i16; 2],
+    /// Base ticks until the next nibble tick; zero only before the first.
+    pub countdown: u8,
+    /// Next base tick in half V810 clocks.
+    pub next_due_half: u64,
+}
+
+impl Default for SoundBox {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SoundBox {
+    /// Power-on state, with the reset edge at clock 0.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            control: 0,
+            adpcm_volume: [[0; 2]; 2],
+            line_volume: [0; 2],
+            channels: [Channel::default(); 2],
+            filters: [[GainFilter::default(); 2]; 2],
+            adpcm_level: [[0; 2]; 2],
+            line: [0; 2],
+            countdown: 0,
+            next_due: 2,
+        }
+    }
+
+    /// System reset at V810 clock `edge`. A scheduled increment and its count
+    /// survive, as in the reference. The board also resets the PSG.
+    pub fn reset(&mut self, edge: u64) {
+        let pending = self.channels.map(|c| (c.increment, c.count));
+        *self = Self::new();
+        for (channel, (increment, count)) in self.channels.iter_mut().zip(pending) {
+            channel.increment = increment;
+            channel.count = count;
+        }
+        self.next_due = 2 * (edge + 1);
+    }
+
+    /// Exact time of the next base tick, in half V810 clocks.
+    #[must_use]
+    pub fn next_due_half(&self) -> u64 {
+        self.next_due
+    }
+
+    /// First whole V810 clock at or after the next base tick.
+    #[must_use]
+    pub fn next_due_clock(&self) -> u64 {
+        self.next_due.div_ceil(2)
+    }
+
+    /// Run the base tick that is due: channel 0 then channel 1 fetch and
+    /// decode, both apply their increments, then both emit through their gains.
+    ///
+    /// `king_r50` is KING's R50 as it stands on this tick (bits 3:2 select the
+    /// divider). `fetch` is the KING request: it is called only for a channel
+    /// with no buffered word and answers `None` when that channel's enable is
+    /// clear.
+    pub fn tick(
+        &mut self,
+        king_r50: u8,
+        mut fetch: impl FnMut(usize) -> Option<AdpcmGrant>,
+    ) -> BaseTick {
+        let mut report = BaseTick::default();
+        self.countdown = self.countdown.saturating_sub(1);
+        if self.countdown == 0 {
+            let divider = 1u8 << ((king_r50 >> 2) & 3);
+            self.countdown = divider;
+            for (n, channel) in self.channels.iter_mut().enumerate() {
+                if let Some(grant) = (!channel.valid).then(|| fetch(n)).flatten() {
+                    channel.word = grant.word;
+                    channel.valid = true;
+                    channel.nibble = 0;
+                    report.fetched[n] = Some(grant);
+                }
+                if channel.valid {
+                    let interpolate = self.control & (0x04 << n) != 0;
+                    let held = self.control & (0x10 << n) != 0;
+                    channel.decode(divider, interpolate, held);
+                }
+            }
+        }
+        for channel in &mut self.channels {
+            channel.step();
+        }
+        for (n, channel) in self.channels.iter().enumerate() {
+            for side in 0..2 {
+                self.adpcm_level[n][side] =
+                    self.filters[n][side].apply(channel.predictor, self.adpcm_volume[n][side]);
+            }
+        }
+        self.next_due += BASE_PERIOD_HALF;
+        report
+    }
+
+    /// Write I/O port `0x100..=0x1FF` with the low byte of the payload. The
+    /// caller has run every base tick due at or before the write.
+    pub fn write(&mut self, port: u32, value: u16) -> Write {
+        let offset = port & 0x3F;
+        let value = value.to_le_bytes()[0];
+        let level = value & 0x3F;
+        match offset {
+            0x00..=0x13 => {
+                return Write::Psg {
+                    register: psg_register(offset),
+                    value,
+                };
+            }
+            0x20 => {
+                let rising = level & !self.control;
+                for (n, channel) in self.channels.iter_mut().enumerate() {
+                    if rising & (0x10 << n) != 0 {
+                        channel.predictor = 0;
+                        channel.index = 0;
+                    }
+                }
+                self.control = level;
+            }
+            0x22 => self.adpcm_volume[0][0] = level,
+            0x24 => self.adpcm_volume[0][1] = level,
+            0x26 => self.adpcm_volume[1][0] = level,
+            0x28 => self.adpcm_volume[1][1] = level,
+            0x2A => self.line_volume[0] = level,
+            0x2C => self.line_volume[1] = level,
+            _ => return Write::Ignored,
+        }
+        Write::SoundBox
+    }
+
+    /// Latched value of a SoundBox register, for the debugger. Guest reads of
+    /// these write-only ports return zero and are the board's business.
+    #[must_use]
+    pub fn peek(&self, port: u32) -> Option<u8> {
+        Some(match port & 0x3F {
+            0x20 => self.control,
+            0x22 => self.adpcm_volume[0][0],
+            0x24 => self.adpcm_volume[0][1],
+            0x26 => self.adpcm_volume[1][0],
+            0x28 => self.adpcm_volume[1][1],
+            0x2A => self.line_volume[0],
+            0x2C => self.line_volume[1],
+            _ => return None,
+        })
+    }
+
+    /// Hold a new signed CD-DA pair on the line input.
+    pub fn set_line(&mut self, pair: [i16; 2]) {
+        self.line = pair;
+    }
+
+    /// Current left and right mix in Q8 signed-16 units: `psg` (post-gain, in
+    /// signed-16 units), ADPCM 0, ADPCM 1 and the line. Nothing is clipped.
+    #[must_use]
+    pub fn levels(&self, psg: [i16; 2]) -> [i32; 2] {
+        core::array::from_fn(|side| {
+            let chips = i32::from(psg[side])
+                + i32::from(self.adpcm_level[0][side])
+                + i32::from(self.adpcm_level[1][side]);
+            // At most 32768 * 32768, which fits; division truncates to zero.
+            // At most 32768.
+            #[allow(clippy::cast_possible_wrap)]
+            let gain = line_gain(self.line_volume[side]) as i32;
+            chips * 256 + i32::from(self.line[side]) * gain / 256
+        })
+    }
+
+    /// Debugger view; changes nothing.
+    #[must_use]
+    pub fn view(&self) -> View {
+        View {
+            control: self.control,
+            channels: core::array::from_fn(|n| {
+                let c = &self.channels[n];
+                ChannelView {
+                    predictor: c.predictor,
+                    dac_code: ((i32::from(c.predictor) - P_MIN) >> 3)
+                        .unsigned_abs()
+                        .try_into()
+                        .unwrap_or(0),
+                    step_index: c.index,
+                    word: c.valid.then_some(c.word),
+                    nibble: c.nibble,
+                    pending: (c.increment, c.count),
+                    volume: self.adpcm_volume[n],
+                    level: self.adpcm_level[n],
+                }
+            }),
+            line_volume: self.line_volume,
+            line: self.line,
+            countdown: self.countdown,
+            next_due_half: self.next_due,
+        }
+    }
+
+    /// Check the combinations the field ranges cannot express, for a loaded
+    /// state.
+    ///
+    /// # Errors
+    /// Returns [`top_state::StateError::InvalidScalar`] for a state the chip
+    /// cannot reach.
+    pub fn validate(&self) -> Result<(), top_state::StateError> {
+        let channel_ok = |c: &Channel| {
+            (P_MIN..=P_MAX).contains(&i32::from(c.predictor))
+                && c.index <= MAX_INDEX
+                && c.nibble < 4
+                && (c.valid || c.nibble == 0)
+                && (-MAX_INCREMENT..=MAX_INCREMENT).contains(&c.increment)
+                && c.count <= 8
+        };
+        let filter_ok = |f: &GainFilter| f.input <= FILTER_IN && f.output <= FILTER_UNITY;
+        let registers = self.adpcm_volume.iter().flatten().chain(&self.line_volume);
+        let ok = self.control < 64
+            && registers.into_iter().all(|&v| v < 64)
+            && self.channels.iter().all(channel_ok)
+            && self.filters.iter().flatten().all(filter_ok)
+            && self
+                .adpcm_level
+                .iter()
+                .flatten()
+                .all(|&v| (P_MIN..=P_MAX).contains(&i32::from(v)))
+            && self.countdown <= 8;
+        ok.then_some(()).ok_or(top_state::StateError::InvalidScalar)
+    }
+}
+
+/// PSG register number of a port offset below `0x14`.
+fn psg_register(offset: u32) -> u8 {
+    offset.to_le_bytes()[0] >> 1
+}

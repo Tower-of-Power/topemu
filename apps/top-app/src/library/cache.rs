@@ -224,6 +224,7 @@ pub(super) mod family {
             Family::Nes,
             Family::Fds,
             Family::Lynx,
+            Family::Atari5200,
         ]
         .into_iter()
         .find(|&family| top_runtime::content::family_key(family) == key)
