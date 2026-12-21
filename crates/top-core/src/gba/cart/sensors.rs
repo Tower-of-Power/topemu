@@ -55,8 +55,9 @@
 //!    or FFFh as absent sensor. The physical axle orientation is invariant
 //!    across front- and back-loading slots.
 //! 3. **Tilt (documented, mGBA/Mesen2 consensus for valid sequence,
-//!    \[1]\[3]\[4]).** Enable 4 MHz PHI and the eight-clock backup bus
-//!    wait setting for normal hardware operation. Write 55h to arm/reset
+//!    \[1]\[3]\[4]).** The normal hardware sequence assumes software
+//!    has set WAITCNT to 4 MHz PHI and eight backup-bus wait clocks.
+//!    Write 55h to arm/reset
 //!    the sample latch then AAh to commit both axes together. Expose one
 //!    12-bit reading per axis (000h–FFFh). Low registers hold eight bits,
 //!    high registers hold the top four in bits 3:0. X high bit 7 is ADC

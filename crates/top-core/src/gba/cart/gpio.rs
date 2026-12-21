@@ -42,9 +42,10 @@
 //!    direction and merges latched outputs with peripheral inputs, which
 //!    matches the documented direction polarity and the Wario read/modify/
 //!    write sequence to preserve rumble. Use the NanoBoyAdvance contract
-//!    for its RTC/solar boards. For gyro/rumble boards unsupported there,
-//!    return the direction as written and read back output state alongside
-//!    device inputs. Other returned bits are zero.
+//!    for its RTC/solar boards. NanoBoyAdvance has no gyro/rumble model.
+//!    On those boards use merged readback so software can preserve the
+//!    motor output. Return the written direction and combine output state
+//!    with device inputs. Other returned bits are zero.
 //! 3. **Board routing (documented, \[1]).** RTC uses 0=SCK, 1=SIO, 2=CS,
 //!    with IRQ separately wired to Game Pak IRQ through an inverter. RTC
 //!    shares pins with solar (0=CLK, 1=RST, 3=FLG). Gyro uses 0=start,

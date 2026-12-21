@@ -54,7 +54,7 @@ U-1700..U-1759 are reserved for M-PCFX (NEC PC-FX, epic #856, 2026-12-21): V810 
 
 U-2600..U-2679 are reserved for M-GBA (Game Boy Advance, epic #458, 2026-12-21): CPU U-2600..2609, bus, DMA and timers U-2610..2624, PPU U-2625..2644, sound U-2645..2654, cartridge and e-Reader U-2655..2669, system, BIOS and SIO U-2670..2679.
 
-Game Pak entries from #471
+Game Pak entries from #471. U-2665..U-2669 are reserved for the e-Reader spec (#475).
 
 - [U-2655](U-2655-gba-rom-decode.md) — ROM decode and untouched memory
 - [U-2656](U-2656-gba-flash-parser-edges.md) — Flash command recovery and ID aliases

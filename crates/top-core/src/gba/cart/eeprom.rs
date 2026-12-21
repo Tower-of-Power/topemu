@@ -23,8 +23,9 @@
 //!
 //! 1. **Bus and DMA (documented, with NanoBoyAdvance divergences, \[1]\[3]\[4]).**
 //!    Use DMA3, 16-bit transfers, with one bit per halfword in bit 0.
-//!    The canonical burst increments addresses on both ends. Configure WS2
-//!    at 8/8 waits. Write-ready polling uses CPU LDRH at 0DFFFF00h. The
+//!    The canonical burst increments addresses on both ends with WS2 set
+//!    by software to 8/8 waits. Write-ready polling uses CPU LDRH at
+//!    0DFFFF00h. The
 //!    selected EEPROM aperture wins over ROM. Physically documented selection
 //!    is WS2, but NanoBoyAdvance decodes the aperture after removing the
 //!    wait-state window number, so offsets alias in WS0 and WS1 on its model.
