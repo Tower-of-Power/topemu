@@ -491,6 +491,8 @@
 //!   the low half of the value, also in those transitional clocks.
 //! - A second mode change during a transition starts over, with the mode
 //!   just selected as the previous one.
+//! - "At once" in note 15 means the clock where the data decoding changes,
+//!   `p + 1` in the terms of note 23.
 //!
 //! # Known unknowns
 //!
