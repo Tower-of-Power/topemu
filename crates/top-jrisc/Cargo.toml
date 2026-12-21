@@ -9,3 +9,6 @@ description = "Atari Jaguar GPU and DSP RISC core for TopEmu"
 
 [lints]
 workspace = true
+
+[dependencies]
+top-state = { path = "../top-state" }

@@ -430,3 +430,325 @@
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
+
+mod envelope;
+mod synthesis;
+mod tables;
+
+use envelope::{Operator, Stage};
+use top_state::{StateError, pod_struct};
+
+/// Input clocks per stereo sample in the XM profile.
+pub const CLOCKS_PER_FRAME: u32 = 64;
+
+/// Persistent digital state of one YM2151.
+///
+/// The field-tagged snapshot uses the same codec as the other FM chips.
+/// The containing machine owns the chunk identity and its input-clock conversion.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Ym2151 {
+    registers: [u8; 256],
+    channels: [Channel; 8],
+    lfo: Lfo,
+    timers: [u32; 2],
+    noise_history: u32,
+    noise_fraction: u16,
+    envelope_tick: u32,
+    envelope_divider: u8,
+    frame_clocks: u8,
+    address: u8,
+    status: u8,
+    csm_pending: bool,
+    csm_key: bool,
+}
+
+pod_struct!(Ym2151 {
+    1 => registers: [u8; 256],
+    2 => channels: [Channel; 8],
+    3 => lfo: Lfo,
+    4 => timers: [u32; 2],
+    5 => noise_history: u32,
+    6 => noise_fraction: u16,
+    7 => envelope_tick: u32,
+    8 => envelope_divider: u8,
+    9 => frame_clocks: u8,
+    10 => address: u8,
+    11 => status: u8,
+    12 => csm_pending: bool,
+    13 => csm_key: bool,
+});
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+struct Channel {
+    operators: [Operator; 4],
+    feedback: [i32; 2],
+    memory: i32,
+}
+
+pod_struct!(Channel {
+    1 => operators: [Operator; 4],
+    2 => feedback: [i32; 2],
+    3 => memory: i32,
+});
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct Lfo {
+    frames: u32,
+    fraction: u8,
+    phase: u8,
+    am_depth: u8,
+    pm_depth: u8,
+    am: u16,
+    pm: i16,
+    noise_history: u32,
+    noise_wave: [u8; 256],
+}
+
+pod_struct!(Lfo {
+    1 => frames: u32,
+    2 => fraction: u8,
+    3 => phase: u8,
+    4 => am_depth: u8,
+    5 => pm_depth: u8,
+    6 => am: u16,
+    7 => pm: i16,
+    8 => noise_history: u32,
+    9 => noise_wave: [u8; 256],
+});
+
+impl Default for Ym2151 {
+    fn default() -> Self {
+        Self {
+            registers: [0; 256],
+            channels: [Channel::default(); 8],
+            lfo: Lfo {
+                frames: 0,
+                fraction: 0,
+                phase: 0,
+                am_depth: 0,
+                pm_depth: 0,
+                am: 0,
+                pm: 0,
+                noise_history: 1,
+                noise_wave: [0; 256],
+            },
+            timers: [0; 2],
+            noise_history: 0,
+            noise_fraction: 0,
+            envelope_tick: 0,
+            envelope_divider: 0,
+            frame_clocks: 0,
+            address: 0,
+            status: 0,
+            csm_pending: false,
+            csm_key: false,
+        }
+    }
+}
+
+impl Ym2151 {
+    /// Install the live reset image, retaining the selected register address.
+    pub fn reset(&mut self) {
+        *self = Self {
+            address: self.address,
+            ..Self::default()
+        };
+    }
+
+    /// Read either bus port, selected by bit zero of `port`.
+    #[must_use]
+    pub const fn read(&self, port: u8) -> u8 {
+        if port & 1 == 0 { 0xff } else { self.status }
+    }
+
+    /// Whether the active-low IRQ pin is asserted.
+    #[must_use]
+    pub const fn irq_asserted(&self) -> bool {
+        self.status != 0
+    }
+
+    /// Levels of CT1 and CT2, with CT1 in bit zero.
+    #[must_use]
+    pub const fn ct(&self) -> u8 {
+        self.registers[0x1b] >> 6
+    }
+
+    /// Transfer a byte at the current clock. Advance through the transfer
+    /// timestamp before calling this method.
+    pub fn write(&mut self, port: u8, data: u8) {
+        if port & 1 == 0 {
+            self.address = data;
+            return;
+        }
+        let register = usize::from(self.address);
+        match register {
+            0x01 => {
+                self.registers[register] = data & 2;
+                if data & 2 != 0 {
+                    self.lfo.phase = 0;
+                }
+            }
+            0x08 => {
+                let channel = usize::from(data & 7);
+                let kc = self.registers[0x28 + channel] & 127;
+                for (slot, bit) in [3, 5, 4, 6].into_iter().enumerate() {
+                    let ar = self.registers[0x80 + slot * 8 + channel];
+                    self.channels[channel].operators[slot].set_keys(
+                        data & (1 << bit) != 0,
+                        self.csm_key,
+                        kc,
+                        ar,
+                        self.envelope_tick,
+                    );
+                }
+            }
+            0x14 => self.write_timer_control(data),
+            0x19 => {
+                if data & 0x80 == 0 {
+                    self.lfo.am_depth = data & 127;
+                } else {
+                    self.lfo.pm_depth = data & 127;
+                }
+            }
+            0x0f | 0xa0..=0xbf => self.registers[register] = data & 0x9f,
+            0x11 => self.registers[register] = data & 3,
+            0x1b => self.registers[register] = data & 0xc3,
+            0x28..=0x2f | 0x40..=0x7f => self.registers[register] = data & 0x7f,
+            0x30..=0x37 => self.registers[register] = data & 0xfc,
+            0x38..=0x3f => self.registers[register] = data & 0x73,
+            0x80..=0x9f | 0xc0..=0xdf => self.registers[register] = data & 0xdf,
+            0x10 | 0x12 | 0x18 | 0x20..=0x27 | 0xe0..=0xff => {
+                self.registers[register] = data;
+            }
+            _ => {}
+        }
+    }
+
+    fn timer_period(&self, timer: usize) -> u32 {
+        if timer == 0 {
+            let reload = u32::from(self.registers[0x10]) * 4 + u32::from(self.registers[0x11] & 3);
+            CLOCKS_PER_FRAME * (1024 - reload)
+        } else {
+            1024 * (256 - u32::from(self.registers[0x12]))
+        }
+    }
+
+    fn write_timer_control(&mut self, data: u8) {
+        let previous = self.registers[0x14];
+        self.registers[0x14] = data & 0x8f;
+        self.status &= !((data >> 4) & 3);
+        for timer in 0..2 {
+            let run = 1 << timer;
+            if data & run == 0 {
+                self.timers[timer] = 0;
+            } else if previous & run == 0 {
+                self.timers[timer] = self.timer_period(timer);
+            }
+        }
+    }
+
+    /// Advance by input clocks, emitting each completed frame as [left, right].
+    pub fn advance(&mut self, mut clocks: u64, mut output: impl FnMut([i16; 2])) {
+        while clocks != 0 {
+            let frame = CLOCKS_PER_FRAME - u32::from(self.frame_clocks);
+            let mut step = frame.min(u32::try_from(clocks).unwrap_or(u32::MAX));
+            for remaining in self.timers {
+                if remaining != 0 {
+                    step = step.min(remaining);
+                }
+            }
+            clocks -= u64::from(step);
+            for timer in 0..2 {
+                let remaining = self.timers[timer];
+                if remaining == step {
+                    self.timers[timer] = self.timer_period(timer);
+                    let control = self.registers[0x14];
+                    self.status |= (control >> 2) & (1 << timer);
+                    self.csm_pending |= timer == 0 && control & 0x80 != 0;
+                } else {
+                    self.timers[timer] = remaining.saturating_sub(step);
+                }
+            }
+            if step == frame {
+                self.frame_clocks = 0;
+                output(self.synthesize());
+            } else {
+                self.frame_clocks += step.to_le_bytes()[0];
+            }
+        }
+    }
+
+    /// Decode and validate a snapshot before replacing the current chip.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an incomplete stream or invalid chip state.
+    pub fn restore(&mut self, input: &mut impl top_state::Get) -> Result<(), StateError> {
+        use top_state::Pod;
+
+        let mut next = Self::default();
+        next.get_file(input)?;
+        if !next.valid() {
+            return Err(StateError::InvalidScalar);
+        }
+        *self = next;
+        Ok(())
+    }
+
+    fn valid(&self) -> bool {
+        let control = self.registers[0x14];
+        self.frame_clocks < 64
+            && self.envelope_divider < 3
+            && self.status < 4
+            && self.timers[0] <= 65_536
+            && self.timers[1] <= 262_144
+            && (self.timers[0] != 0) == (control & 1 != 0)
+            && (self.timers[1] != 0) == (control & 2 != 0)
+            && self.noise_history < 1 << 17
+            && self.lfo.valid()
+            && self.channels.iter().all(Channel::valid)
+    }
+}
+
+impl Lfo {
+    fn valid(&self) -> bool {
+        self.frames < 1 << 18
+            && self.fraction < 16
+            && self.am_depth < 128
+            && self.pm_depth < 128
+            && self.am <= 253
+            && (-127..=127).contains(&self.pm)
+            && self.noise_history < 1 << 25
+    }
+}
+
+impl Channel {
+    fn valid(&self) -> bool {
+        (-16_336..=16_336).contains(&self.memory)
+            && self
+                .feedback
+                .iter()
+                .all(|value| (-8168..=8168).contains(value))
+            && self.operators.iter().all(|op| {
+                op.phase < 1 << 26
+                    && op.level <= 1023
+                    && (op.stage != Stage::Off || op.level == 1023)
+            })
+    }
+}
+
+/// Encode a clipped PCM level as a YM3012 word. The three unused low bits
+/// are zero, followed by the 10-bit mantissa and three-bit exponent.
+#[must_use]
+pub fn dac_word(sample: i16) -> u16 {
+    let mut mantissa = sample;
+    let mut exponent = 1_u16;
+    while !(-512..=511).contains(&mantissa) {
+        mantissa >>= 1;
+        exponent += 1;
+    }
+    (u16::from_ne_bytes((mantissa + 512).to_ne_bytes()) << 3) | (exponent << 13)
+}
+
+#[cfg(test)]
+mod tests;

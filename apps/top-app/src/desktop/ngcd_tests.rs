@@ -593,3 +593,211 @@ fn ngcd_universe_card_prep_guards_and_completion_notices() {
             .is_some_and(|(msg, _)| msg.contains("stopped unexpectedly"))
     );
 }
+
+#[path = "../../../../testroms/disc/chd_fixture.rs"]
+mod chd_fixture;
+
+fn write_disc_formats(
+    dir: &Path,
+    name: &str,
+    tracks: &[Option<&[[u8; 2048]]>],
+) -> [std::path::PathBuf; 2] {
+    use std::fmt::Write as _;
+
+    const UNIT: usize = 2448;
+    let mut cue_text = String::new();
+    let mut metadata = Vec::new();
+    let mut chd_data = Vec::new();
+    for (index, track) in tracks.iter().enumerate() {
+        let number = index + 1;
+        let member = format!("{name}-{number}.bin");
+        let (cue_kind, chd_kind, frames) = match track {
+            Some(data) => {
+                write(dir, &member, data.as_flattened());
+                for block in *data {
+                    chd_data.extend_from_slice(block);
+                    chd_data.resize(chd_data.len() + UNIT - 2048, 0);
+                }
+                ("MODE1/2048", "MODE1", data.len())
+            }
+            None => {
+                write(dir, &member, &[0; 2352 * 4]);
+                chd_data.resize(chd_data.len() + UNIT * 4, 0);
+                ("AUDIO", "AUDIO", 4)
+            }
+        };
+        let padding = frames.next_multiple_of(4) - frames;
+        chd_data.resize(chd_data.len() + padding * UNIT, 0);
+        writeln!(
+            cue_text,
+            "FILE \"{member}\" BINARY\nTRACK {number:02} {cue_kind}\nINDEX 01 00:00:00",
+        )
+        .unwrap();
+        metadata.push(format!(
+            "TRACK:{number} TYPE:{chd_kind} SUBTYPE:NONE FRAMES:{frames} PREGAP:0 PGTYPE:{chd_kind} PGSUB:NONE POSTGAP:0"
+        ));
+    }
+    let cue = write(dir, &format!("{name}.cue"), cue_text.as_bytes());
+    let chd = dir.join(format!("{name}.chd"));
+    let metadata = metadata.iter().map(String::as_str).collect::<Vec<_>>();
+    chd_fixture::synthetic_with_data(&chd, &metadata, &chd_data);
+    [cue, chd]
+}
+
+#[test]
+fn pce_disc_scan_and_launch_match_resident_cue_streaming_cue_and_chd() {
+    use top_content::{DiscIdentification, ImportOptions};
+
+    let scratch = Scratch::new("pce-disc-evidence");
+    let mut pce = [[0; 2048]; 4];
+    pce[1][32..55].copy_from_slice(b"PC Engine CD-ROM SYSTEM");
+    let mut wrong = pce;
+    wrong[1][32] = b'p';
+    let mut sega = [[0; 2048]; 4];
+    sega[0][..14].copy_from_slice(b"SEGADISCSYSTEM");
+
+    let cases: [(_, &[_], _, _); 6] = [
+        (
+            "Mixed",
+            &[None, Some(pce.as_slice())],
+            DiscIdentification::Identified(DiscFamily::PceCd),
+            Some(ListedDisc::PceCd),
+        ),
+        (
+            "Later",
+            &[
+                Some(sega.as_slice()),
+                Some(wrong.as_slice()),
+                Some(pce.as_slice()),
+            ],
+            DiscIdentification::Identified(DiscFamily::PceCd),
+            Some(ListedDisc::PceCd),
+        ),
+        ("Audio", &[None], DiscIdentification::AudioOnly, None),
+        (
+            "Short",
+            &[None, Some(&pce[..1])],
+            DiscIdentification::Unidentified,
+            None,
+        ),
+        (
+            "Malformed",
+            &[None, Some(wrong.as_slice())],
+            DiscIdentification::Unidentified,
+            None,
+        ),
+        (
+            "Bounded",
+            &[Some(&sega[..1]), Some(&pce[1..2])],
+            DiscIdentification::Unidentified,
+            None,
+        ),
+    ];
+    let fixtures = cases.map(|(name, tracks, identification, listed)| {
+        (
+            write_disc_formats(&scratch.0, name, tracks),
+            identification,
+            listed,
+        )
+    });
+    let scan =
+        crate::library::scan(std::slice::from_ref(&scratch.0), &AtomicBool::new(false)).unwrap();
+    let app = desktop(&scratch.0.join("config"));
+    let options = ImportOptions::new();
+    assert_eq!(
+        top_content::identify_disc(None).unwrap().identification,
+        DiscIdentification::Empty,
+    );
+    for ([cue, chd], identification, listed) in fixtures {
+        let resident = top_content::import_cue(&cue, &options).unwrap();
+        if cue.ends_with("Mixed.cue") {
+            let hash = sha1::digest::Output::<sha1::Sha1>::from(resident.pce_cd_sha1().unwrap());
+            assert_eq!(
+                format!("{hash:x}"),
+                "c26684172a170ac39a580c75a84b93664500a785"
+            );
+        }
+        let evidence = top_content::identify_disc(Some(&resident)).unwrap();
+        assert_eq!(evidence.identification, identification);
+        for path in [cue, chd] {
+            let scanned = scan.games.iter().find(|row| row.source.path == path);
+            assert_eq!(scanned.and_then(|row| row.disc), listed, "{path:?}");
+            let probe = top_content::probe_disc_file(&path, &options).unwrap();
+            assert_eq!(probe.evidence, evidence, "{path:?}");
+            let refusal = app.stage(&top_content::Source::file(&path)).err().unwrap();
+            if identification == DiscIdentification::Identified(DiscFamily::PceCd) {
+                assert_eq!(
+                    refusal.problem.summary,
+                    "PC Engine CD is not supported yet."
+                );
+                assert!(refusal.disc_choice.is_none());
+                let hash =
+                    sha1::digest::Output::<sha1::Sha1>::from(resident.pce_cd_sha1().unwrap());
+                assert_eq!(refusal.key, Some(format!("pcecd-{hash:x}")));
+            } else {
+                assert_eq!(refusal.disc_choice.unwrap().probe.evidence, evidence);
+            }
+        }
+    }
+
+    for path in write_disc_formats(&scratch.0, "Empty", &[Some(&[])]) {
+        assert!(top_content::probe_disc_file(&path, &options).is_err());
+        let refusal = app.stage(&top_content::Source::file(&path)).err().unwrap();
+        assert!(refusal.disc_choice.is_none());
+    }
+}
+
+#[test]
+fn four_way_disc_collision_lists_every_candidate_and_retries_as_pce() {
+    use top_content::{DiscCandidates, DiscIdentification};
+
+    let scratch = Scratch::new("pce-four-way-ambiguity");
+    let mut sectors = boot_volume::boot_volume();
+    sectors.resize(240, [0; 2048]);
+    sectors[0][..14].copy_from_slice(b"SEGADISCSYSTEM");
+    sectors[1][32..55].copy_from_slice(b"PC Engine CD-ROM SYSTEM");
+    write_opera_test_label(&mut sectors[225], 240, 226);
+    write_opera_empty_root(&mut sectors[226]);
+    let paths = write_disc_formats(&scratch.0, "Collision", &[Some(&sectors)]);
+    let expected = DiscIdentification::Ambiguous {
+        candidates: DiscCandidates::all(),
+    };
+    let resident = top_content::import_cue(&paths[0], &top_content::ImportOptions::new()).unwrap();
+    assert_eq!(
+        top_content::identify_disc(Some(&resident))
+            .unwrap()
+            .identification,
+        expected
+    );
+    let scan =
+        crate::library::scan(std::slice::from_ref(&scratch.0), &AtomicBool::new(false)).unwrap();
+    let app = desktop(&scratch.0.join("config"));
+    for path in paths {
+        assert!(
+            scan.games
+                .iter()
+                .any(|row| row.source.path == path && row.disc == Some(ListedDisc::Ambiguous))
+        );
+        let source = top_content::Source::file(path);
+        let refusal = app.stage(&source).err().unwrap();
+        for candidate in DiscCandidates::all().iter() {
+            assert!(refusal.problem.summary.contains(candidate.label()));
+        }
+        let choice = refusal.disc_choice.map(|choice| *choice).unwrap();
+        assert_eq!(choice.probe.evidence.identification, expected);
+        let refusal = crate::launch::stage_selected_disc(
+            &app.config.settings,
+            &app.folders,
+            &source,
+            Some(choice),
+            DiscFamily::PceCd,
+            &crate::load_trace::Trace::default(),
+        )
+        .err()
+        .unwrap();
+        assert_eq!(
+            refusal.problem.summary,
+            "PC Engine CD is not supported yet."
+        );
+    }
+}
