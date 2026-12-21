@@ -33,6 +33,7 @@ top-6502 = { path = "../top-6502" }
 top-w65c816 = { path = "../top-w65c816" }
 top-gsu = { path = "../top-gsu" }
 top-hg51b = { path = "../top-hg51b" }
+top-huc6280 = { path = "../top-huc6280" }
 top-spc700 = { path = "../top-spc700" }
 top-upd77c25 = { path = "../top-upd77c25" }
 top-sdsp = { path = "../top-sdsp" }
@@ -80,6 +81,7 @@ top-a2600 = { path = "../top-a2600" }
 top-sms = { path = "../top-sms" }
 
 [dev-dependencies]
+top-pokey = { path = "../top-pokey" }
 top-cart = { path = "../top-cart", features = ["identify"] }
 tempfile = "3"
 top-music = { path = "../top-music" }

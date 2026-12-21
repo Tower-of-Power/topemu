@@ -266,11 +266,10 @@ fn is_percussion_channel(target: System, channel: usize) -> bool {
     }
     match target {
         System::Md => channel == 9,
-        System::Sms | System::Gg | System::Sg1000 | System::SmsFm => channel == 3,
+        System::Sms | System::Gg | System::Sg1000 | System::SmsFm | System::Gb => channel == 3,
         System::SmsFmRhythm => channel == 3 || channel >= 10,
         System::Ngcd | System::NeoGeo => channel >= 7,
         System::A2600 | System::Ngp | System::Lynx => false,
-        System::Gb => channel == 3,
     }
 }
 

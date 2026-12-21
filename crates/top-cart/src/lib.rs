@@ -171,6 +171,7 @@ pub mod neogeo;
 pub mod nes;
 pub mod ngp;
 mod paprium;
+pub mod pce;
 mod pier_spi;
 #[cfg(feature = "board-exceptions")]
 mod profiles;

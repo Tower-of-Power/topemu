@@ -89,7 +89,7 @@
 //! 5. **One-button mode:** either button also pulls pin 6 low, so INPT4/5
 //!    read 0 while either is held. This is the single-button fallback that
 //!    2600 games use. Consensus, high \[1\]\[2\]\[3\]\[4\]. INPT0–3 still
-//!    follow the buttons \[1\]\[2\]; ProSystem and js7800 force them to 0
+//!    follow the buttons \[1\]\[2\]; `ProSystem` and js7800 force them to 0
 //!    \[3\]\[4\] (divergence, A7800 chosen, U-1842).
 //! 6. Each change of the resolved pin-6 level, from a button or from a mode
 //!    write, is published to the TIA with its timestamp, so the VBLANK D6
@@ -152,11 +152,12 @@
 //!     Inferred, medium.
 //! 16. **Evaluation point.** The level is evaluated at the exact MARIA clock
 //!     of the CPU's data sample for each INPT4/5 read. A TIA access runs on the
-//!     slow CPU cycle (§7); where in that cycle the sample falls is owned by
-//!     the bus specification (`board.rs`, issue #577). Gun games poll INPT4/5 in
-//!     tight loops during the active line and derive the horizontal position
-//!     from which iteration first reads 0, so a per-line or per-frame value
-//!     is wrong. Issue #588 addendum; high as a requirement.
+//!     slow CPU cycle (§7). In 7800 mode sample on its final MARIA dot,
+//!     11 master ticks after CPU grant (S-A78-SALLY in `top-6502`, #569).
+//!     Gun games poll INPT4/5 in tight loops on the active line and derive
+//!     horizontal position from which iteration first reads 0. That requires
+//!     a per-access sample (issue #588 addendum, high as a requirement).
+//!     The hardware sample aperture is U-1801.
 //! 17. **Latch.** With VBLANK D6 = 1, a lit interval captures INPT4/5 low even
 //!     if no read falls inside it; D6 = 0 returns the port to the live
 //!     sensor (`top-tia` §9). The core must therefore publish every pin-6
@@ -170,7 +171,7 @@
 //!     inputs like any button. Games may read the trigger before the first
 //!     displayed line \[4\]. Choice (determinism).
 //!
-//! Per-title crosshair offsets carried by ProSystem and js7800 databases
+//! Per-title crosshair offsets carried by `ProSystem` and js7800 databases
 //! (up to ±25 pixels/lines, different per region) \[3\]\[4\] are host
 //! calibration, not hardware. The core applies none; a host may offer
 //! calibration.
