@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 
-use super::registers::*;
+use super::registers::{
+    A1_BASE, A1_FINC, A1_FLAGS, A1_FPIXEL, A1_FSTEP, A1_INC, A1_PIXEL, A1_STEP, A2_BASE, A2_FLAGS,
+    A2_MASK, A2_PIXEL, A2_STEP, Registers,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Generator {
@@ -9,14 +12,14 @@ pub(super) enum Generator {
 }
 
 impl Generator {
-    pub fn flags(self, regs: Registers) -> u32 {
+    pub fn flags(self, regs: &Registers) -> u32 {
         regs.0[match self {
             Self::A1 => A1_FLAGS,
             Self::A2 => A2_FLAGS,
         }]
     }
 
-    pub fn pixel(self, regs: Registers) -> u32 {
+    pub fn pixel(self, regs: &Registers) -> u32 {
         regs.0[self.pointer()]
     }
 
@@ -27,7 +30,7 @@ impl Generator {
         }
     }
 
-    pub fn address(self, regs: Registers, phrase: bool) -> (u32, u32) {
+    pub fn address(self, regs: &Registers, phrase: bool) -> (u32, u32) {
         let flags = self.flags(regs);
         let mut xy = self.pixel(regs);
         if self == Self::A2 && flags & (1 << 15) != 0 {
@@ -49,7 +52,7 @@ impl Generator {
     }
 
     pub fn step(self, regs: &mut Registers) {
-        let flags = self.flags(*regs);
+        let flags = self.flags(regs);
         let pos = self.pointer();
         let xy = regs.0[pos];
         let y_add = regs.0[A1_FLAGS] & (1 << 18) != 0;

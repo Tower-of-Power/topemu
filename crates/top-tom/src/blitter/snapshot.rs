@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 use super::{
-    registers::{B_CMD, DEFERRED, NOGO, Registers},
+    registers::{B_CMD, DEFERRED, NOGO, Registers, halves},
     schedule::{Blitter, Operation, Phase, Unsupported, unsupported},
 };
 
@@ -56,7 +56,7 @@ impl Blitter {
             };
             let mut regs = Registers::default();
             regs.0.copy_from_slice(&words[31..62]);
-            let features = unsupported(regs);
+            let features = unsupported(&regs);
             if features.command & (DEFERRED | NOGO) != 0
                 || features.invalid_a1_flags
                 || features.invalid_a2_flags
@@ -71,9 +71,9 @@ impl Blitter {
                 current: load(&words[64..66]),
                 destination: load(&words[66..68]),
                 source_clip: words[68],
-                inner: words[69] as u16,
-                outer: (words[69] >> 16) as u16,
-                shift: words[70] as u8,
+                inner: halves(words[69]).1,
+                outer: halves(words[69]).0,
+                shift: words[70].to_le_bytes()[0],
                 phase,
             };
             if !op.format().1 && op.shift > 7 {
@@ -107,8 +107,9 @@ impl Blitter {
 }
 
 fn store(words: &mut [u32], value: u64) {
-    words[0] = (value >> 32) as u32;
-    words[1] = value as u32;
+    let [a, b, c, d, e, f, g, h] = value.to_be_bytes();
+    words[0] = u32::from_be_bytes([a, b, c, d]);
+    words[1] = u32::from_be_bytes([e, f, g, h]);
 }
 
 fn load(words: &[u32]) -> u64 {

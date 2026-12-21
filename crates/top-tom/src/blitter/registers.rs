@@ -43,7 +43,7 @@ pub(super) const DEFERRED: u32 =
 pub(super) struct Registers(pub [u32; 31]);
 
 impl Registers {
-    pub fn phrase(self, index: usize) -> u64 {
+    pub fn phrase(&self, index: usize) -> u64 {
         (u64::from(self.0[index + 1]) << 32) | u64::from(self.0[index])
     }
 
@@ -53,7 +53,7 @@ impl Registers {
         self.0[index + 1] = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
     }
 
-    fn alias(self, index: usize) -> u32 {
+    fn alias(&self, index: usize) -> u32 {
         if index < 35 {
             let shift = 16 * (index - 31);
             let integer = ((self.phrase(B_PATD) >> shift) & 0xff) as u32;
@@ -85,7 +85,7 @@ impl Registers {
         );
     }
 
-    pub fn read(self, index: usize) -> u32 {
+    pub fn read(&self, index: usize) -> u32 {
         match index {
             0..=B_STOP => self.0[index],
             31..=38 => self.alias(index),
@@ -102,4 +102,9 @@ impl Registers {
             _ => {}
         }
     }
+}
+
+pub(super) fn halves(value: u32) -> (u16, u16) {
+    let [a, b, c, d] = value.to_be_bytes();
+    (u16::from_be_bytes([a, b]), u16::from_be_bytes([c, d]))
 }

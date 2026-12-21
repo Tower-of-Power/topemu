@@ -512,7 +512,7 @@ fn blitter_system() -> System<Jag> {
 fn blitter_arbiter_effect_cut_and_exact_play_restore() {
     let mut dense = blitter_system();
     let period = dense.jag_timebase().system_period().get();
-    let end = 1024 * period;
+    let end = 2048 * period;
     let mut exact = Inspect::trace(Trace::default(), TableKind::Exact);
     run(&mut dense, &mut exact, end);
     let cycles: Vec<_> = exact

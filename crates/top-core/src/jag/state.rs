@@ -216,8 +216,8 @@ impl Stateful for JagMachine {
         describe::<top_m68000::Scalars>(w, CPU);
         describe::<Tom>(w, super::tom::CHUNK);
         describe::<top_jrisc::Continuation>(w, gpu::CHUNK);
-        describe::<Ports>(w, super::ports::CHUNK);
         describe::<blitter::State>(w, blitter::CHUNK);
+        describe::<Ports>(w, super::ports::CHUNK);
     }
 
     fn scalar_instances<F: FnMut([u8; 4], [u8; 4], u64)>(s: &JagScalars, mut f: F) {
@@ -232,8 +232,8 @@ impl Stateful for JagMachine {
         hash!(CPU, s.cpu);
         hash!(super::tom::CHUNK, s.tom);
         hash!(gpu::CHUNK, s.gpu);
-        hash!(super::ports::CHUNK, s.ports);
         hash!(blitter::CHUNK, s.blitter);
+        hash!(super::ports::CHUNK, s.ports);
     }
 
     fn validate(s: &JagScalars, config: &Parameters) -> Result<(), StateError> {
@@ -308,8 +308,8 @@ impl FileMachine for JagMachine {
         )?;
         visit(v, super::tom::CHUNK, &mut s.tom)?;
         visit(v, gpu::CHUNK, &mut s.gpu)?;
-        visit(v, super::ports::CHUNK, &mut s.ports)?;
-        visit(v, blitter::CHUNK, &mut s.blitter)
+        visit(v, blitter::CHUNK, &mut s.blitter)?;
+        visit(v, super::ports::CHUNK, &mut s.ports)
     }
 }
 

@@ -3,7 +3,11 @@
 use super::{
     address::{Generator, log_bpp, outer_fraction, outer_integer, x_add},
     colour,
-    registers::*,
+    registers::{
+        A1_CLIP, A1_FLAGS, A1_FPIXEL, A1_PIXEL, A2_FLAGS, A2_MASK, A2_PIXEL, B_CMD, B_COUNT, B_DSTD,
+        B_PATD, B_SRCD, BUSHI, CLIP_A1, DEFERRED, DSTA2, DSTEN, NOGO, Registers, SRCEN, SRCENX,
+        UPDA1, UPDA1F, UPDA2, halves,
+    },
 };
 
 /// An enabled colour memory slot. The board supplies its service time.
@@ -97,7 +101,7 @@ impl Operation {
             destination: 0,
             source_clip: 0,
             inner: 0,
-            outer: (regs.0[B_COUNT] >> 16) as u16,
+            outer: halves(regs.0[B_COUNT]).0,
             shift: 0,
             phase: Phase::Colour,
         };
@@ -118,25 +122,26 @@ impl Operation {
     }
 
     pub(super) fn format(&self) -> (u32, bool, u8) {
-        let flags = self.generators().1.flags(self.regs);
-        let bpp = 1 << log_bpp(flags);
+        let flags = self.generators().1.flags(&self.regs);
+        let size = log_bpp(flags);
+        let bpp = 1 << size;
         let phrase = x_add(flags) == 0;
-        let width = if phrase { 8 } else { (bpp / 8).max(1) as u8 };
+        let width = if phrase { 8 } else { [1, 1, 1, 1, 2, 4][size as usize] };
         (bpp, phrase, width)
     }
 
     fn start_line(&mut self) {
         let (source, destination) = self.generators();
-        let dst = destination.pixel(self.regs);
-        let src = source.pixel(self.regs);
+        let dst = destination.pixel(&self.regs);
+        let src = source.pixel(&self.regs);
         let (_, phrase, _) = self.format();
-        let shift = dst.wrapping_sub(src) << log_bpp(destination.flags(self.regs));
+        let shift = dst.wrapping_sub(src) << log_bpp(destination.flags(&self.regs));
         self.shift = if self.has(SRCEN) {
-            (shift & if phrase { 63 } else { 7 }) as u8
+            shift.to_le_bytes()[0] & if phrase { 63 } else { 7 }
         } else {
             0
         };
-        self.inner = self.regs.0[B_COUNT] as u16;
+        self.inner = halves(self.regs.0[B_COUNT]).1;
         self.source_clip = src;
         self.start_iteration(self.has(SRCENX));
     }
@@ -154,8 +159,8 @@ impl Operation {
 
     fn next_inner(&self) -> (u16, bool) {
         let (bpp, phrase, _) = self.format();
-        let x = self.generators().1.pixel(self.regs);
-        let pixels = 64 / bpp;
+        let x = halves(self.generators().1.pixel(&self.regs)).1;
+        let pixels = 64_u16 >> bpp.trailing_zeros();
         let dec = if !phrase {
             1
         } else if bpp < 8 {
@@ -163,7 +168,7 @@ impl Operation {
         } else {
             pixels - (x & (pixels - 1))
         };
-        let next = self.inner.wrapping_sub(dec as u16);
+        let next = self.inner.wrapping_sub(dec);
         (
             next,
             self.inner == 0 || next == 0 || (!self.inner & next & 0x8000 != 0),
@@ -174,20 +179,20 @@ impl Operation {
         let (source, destination) = self.generators();
         let (bpp, phrase, width) = self.format();
         let clip = self.has(CLIP_A1);
-        let x = destination.pixel(self.regs) & 0xffff;
+        let x = destination.pixel(&self.regs) & 0xffff;
         let bounds = self.regs.0[A1_CLIP] & 0x7fff_7fff;
         let right = bounds & 0xffff;
         let bottom = bounds >> 16;
         let a1 = if source == Generator::A1 {
             self.source_clip
         } else {
-            destination.pixel(self.regs)
+            destination.pixel(&self.regs)
         };
         if clip && ((a1 & 0xffff) >= right || (a1 >> 16) >= bottom) {
             return 0;
         }
         if !phrase {
-            let (_, offset) = destination.address(self.regs, false);
+            let (_, offset) = destination.address(&self.regs, false);
             return if bpp < 8 {
                 ((1u64 << bpp) - 1) << (8 - bpp - offset)
             } else {
@@ -256,7 +261,7 @@ impl Operation {
             }
             _ => return Action::Tick,
         };
-        let (address, _) = generator.address(self.regs, phrase);
+        let (address, _) = generator.address(&self.regs, phrase);
         // A differently formatted source still feeds a destination-width
         // transfer. Keep the requested byte address, including any skew.
         Action::Transfer(Transfer {
@@ -274,7 +279,7 @@ impl Operation {
             Phase::ExtraSource | Phase::Source => {
                 self.previous = self.current;
                 self.current = data;
-                self.source_clip = source.pixel(self.regs);
+                self.source_clip = source.pixel(&self.regs);
                 source.step(&mut self.regs);
                 self.phase = if self.phase == Phase::ExtraSource && self.has(SRCEN) {
                     Phase::Source
@@ -369,7 +374,7 @@ impl Blitter {
     /// Read one big-endian MMIO word at an even byte offset.
     #[must_use]
     pub fn read_word(&self, offset: u32) -> u16 {
-        let live = self.active.as_ref().map_or(self.programmed, |op| op.regs);
+        let live = self.active.as_ref().map_or(&self.programmed, |op| &op.regs);
         let index = (offset / 4) as usize;
         let value = match index {
             A1_FLAGS => live.0[A1_PIXEL],
@@ -377,11 +382,12 @@ impl Blitter {
             B_CMD => self.status(),
             _ => self.programmed.read(index),
         };
-        (value >> (8 * (2 - (offset & 2)))) as u16
+        let (high, low) = halves(value);
+        if offset & 2 == 0 { high } else { low }
     }
 
     /// Update the enabled bytes of one big-endian MMIO word. Only a
-    /// fully strobed low B_CMD word can start an operation.
+    /// fully strobed low `B_CMD` word can start an operation.
     pub fn write_word(&mut self, offset: u32, data: u16, mask: u16, unlocked: bool) {
         let shift = 8 * (2 - (offset & 2));
         self.programmed.write(
@@ -396,7 +402,7 @@ impl Blitter {
         if command & NOGO != 0 {
             return;
         }
-        let unsupported = unsupported(self.programmed);
+        let unsupported = unsupported(&self.programmed);
         if unsupported.command_bits != 0
             || unsupported.invalid_a1_flags
             || unsupported.invalid_a2_flags
@@ -447,7 +453,7 @@ impl Blitter {
     }
 }
 
-pub(super) fn unsupported(regs: Registers) -> Unsupported {
+pub(super) fn unsupported(regs: &Registers) -> Unsupported {
     let a1 = regs.0[A1_FLAGS];
     let a2 = regs.0[A2_FLAGS];
     let command = regs.0[B_CMD];

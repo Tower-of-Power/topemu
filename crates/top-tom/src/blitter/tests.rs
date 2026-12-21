@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 
-use super::{Action, Blitter, Slot, Transfer};
+use super::{Action, Blitter, Slot, Transfer, registers::halves};
 
 fn write(blitter: &mut Blitter, offset: u32, data: u32) {
-    blitter.write_word(offset, (data >> 16) as u16, 0xffff, true);
-    blitter.write_word(offset + 2, data as u16, 0xffff, true);
+    let (high, low) = halves(data);
+    blitter.write_word(offset, high, 0xffff, true);
+    blitter.write_word(offset + 2, low, 0xffff, true);
 }
 
 const FLAGS: u32 = 3 << 3 | 3 << 11;
