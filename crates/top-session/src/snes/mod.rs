@@ -323,6 +323,9 @@ pub struct SnesSgbBoot<'a> {
     pub bios: SgbBiosInput<'a>,
     pub gb_boot: BootSource,
     pub gb_rom: Box<[u8]>,
+    /// Optional durable GB save image. `boot_with_sgb*` imports with
+    /// `host_epoch: None` (deterministic); callers needing host RTC catch-up
+    /// should pass `None` here and call [`SnesSession::import_sgb_save`].
     pub gb_save_ram: Option<&'a [u8]>,
     pub power: PowerOnPolicy,
     pub instance: NonZeroU64,
@@ -2000,7 +2003,9 @@ impl CoreSession for SnesSession {
                 )
             }
             HostEventKind::Reset(ResetKind::Soft) => self.submit_input(at, SnesInputEvent::Reset),
-            HostEventKind::Option { key, value } if key == SNES_RUN_AHEAD_KEY => {
+            HostEventKind::Option { key, value }
+                if key == SNES_RUN_AHEAD_KEY || (self.has_sgb() && key == "gb.run_ahead") =>
+            {
                 if self.claim.is_some() {
                     return Err(EventError::Refused);
                 }

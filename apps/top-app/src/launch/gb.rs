@@ -1307,7 +1307,8 @@ mod tests {
         assert!(refusal.problem.summary.contains("4096"));
         assert!(refusal.problem.summary.contains("gb-sgb"));
 
-        // Both Game Boy and SNES BIOS pages include both SGB program slots.
+        // Both Game Boy, Game Boy Color, and SNES BIOS pages include both SGB program slots,
+        // and Game Boy Color includes the SGB boot ROM rows too.
         assert!(crate::bios::bios_row_belongs_to(
             top_ui::game_list::System::GameBoy,
             "snes-sgb-bios"
@@ -1315,6 +1316,22 @@ mod tests {
         assert!(crate::bios::bios_row_belongs_to(
             top_ui::game_list::System::GameBoy,
             "snes-sgb2-bios"
+        ));
+        assert!(crate::bios::bios_row_belongs_to(
+            top_ui::game_list::System::GameBoyColor,
+            "snes-sgb-bios"
+        ));
+        assert!(crate::bios::bios_row_belongs_to(
+            top_ui::game_list::System::GameBoyColor,
+            "snes-sgb2-bios"
+        ));
+        assert!(crate::bios::bios_row_belongs_to(
+            top_ui::game_list::System::GameBoyColor,
+            "gb-sgb"
+        ));
+        assert!(crate::bios::bios_row_belongs_to(
+            top_ui::game_list::System::GameBoyColor,
+            "gb-sgb2"
         ));
         assert!(crate::bios::bios_row_belongs_to(
             top_ui::game_list::System::Snes,

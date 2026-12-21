@@ -623,14 +623,20 @@ pub(crate) fn bios_row_belongs_to(system: top_ui::game_list::System, key: &str) 
                     )
                 )
         }
-        System::GameBoyColor => matches!(
-            gb::bios_role(key),
-            Some(
-                top_content::firmware::gb::Role::Cgb
-                    | top_content::firmware::gb::Role::Agb
-                    | top_content::firmware::gb::Role::Cgb0
-            )
-        ),
+        System::GameBoyColor => {
+            key == Slot::SgbBios.key()
+                || key == Slot::Sgb2Bios.key()
+                || matches!(
+                    gb::bios_role(key),
+                    Some(
+                        top_content::firmware::gb::Role::Cgb
+                            | top_content::firmware::gb::Role::Agb
+                            | top_content::firmware::gb::Role::Cgb0
+                            | top_content::firmware::gb::Role::Sgb
+                            | top_content::firmware::gb::Role::Sgb2
+                    )
+                )
+        }
         System::NeoGeo => neogeo::bios_role(key).is_some(),
         System::NeoGeoCd => ngcd::Slot::from_key(key).is_some(),
         System::Tdo => tdo::Slot::from_key(key).is_some(),

@@ -5,31 +5,35 @@
 //!    same-instant tied events across NTSC/PAL for both SGB1 and SGB2 against
 //!    an independent `u128` rational oracle.
 //! 2. Synthetic SGB1 (256 KiB) and SGB2 (512 KiB) border/palette rendering,
-//!    unbroken vs split (`Positional` across a fractional APU cut and `File`
-//!    at a field boundary) `VID2`/`AUD1` digest and PCM parity, and GB
-//!    battery-backed save persistence (`SnesSaveKey` / `save_write` /
-//!    `acknowledge_save`).
+//!    live `gb.run_ahead` option handling, unbroken vs split (`Positional`
+//!    across a fractional APU cut and `File` at a field boundary) `VID2`/`AUD1`
+//!    digest and PCM parity, and durable GB battery-backed save persistence
+//!    (`SnesSaveKey` / `take_sgb_save_write` / `acknowledge_sgb_save` /
+//!    `export_sgb_save` / `import_sgb_save`).
 //! 3. Ignored owner-corpus LLE test booting stock SGB1 (`snes-sgb1-v12` +
 //!    `sgb1.boot.rom`) and stock SGB2 (`snes-sgb2-v10` + `sgb2.boot.rom`) from
 //!    `$HOME/corpus/tower-of-power/bios/game-boy/` with a synthetic SGB-enhanced
 //!    GB ROM emitting `PAL01`, `MASK_EN(1)`, `CHR_TRN`, `PCT_TRN`, and `MASK_EN(0)`.
+//! 4. Durable SGB save round-trip for MBC3+RTC, Pocket Camera (excluding
+//!    volatile frames), and MBC6 containers.
 //!
 //! Zero retail ROM, BIOS, boot ROM, or memory-dump bytes are embedded anywhere
 //! in this file.
 
-use std::num::NonZeroU64;
+use std::num::{NonZeroU8, NonZeroU64};
 
 use top_core::{
     gb::{BootSource, sgb::SgbClock},
     snes::{
         Board, BootMode, BusBeat, DebugObserver, DebugRequest, IplRequest, Memory,
-        SNES_PRESENT_WIDTH, SgbBiosInput, SgbModel, StopOutcome, board::PowerOnPolicy,
-        snes_sgb_digest_bios, snes_sgb_synthetic_bios,
+        PRESENTATION_RGB8_LUT_V1, SNES_PRESENT_WIDTH, SgbBiosInput, SgbModel, StopOutcome,
+        board::PowerOnPolicy, snes_sgb_digest_bios, snes_sgb_synthetic_bios,
     },
 };
 use top_host_api::{
-    AudioSink, CoreSession, Effect, EffectSink, ExecutionPhase, FrameOutputs, PcmBatch, RunControl,
-    RunOutcome, StateContext, StateError, StateSink, StateSource, Time, VideoOut,
+    AudioSink, CoreSession, Effect, EffectSink, ExecutionPhase, FrameOutputs, HostEvent,
+    HostEventKind, PcmBatch, RunControl, RunOutcome, StateContext, StateError, StateSink,
+    StateSource, Time, VideoOut,
 };
 
 use top_session::{FrameDigests, SnesSession, SnesSgbBoot, WriteAck};
@@ -108,9 +112,33 @@ fn gb_cart_with_sections(program: &[u8], extra: &[(usize, &[u8])], battery_ram: 
         rom[0x147] = 0x09; // ROM + RAM + BATTERY
         rom[0x149] = 0x02; // 8 KiB RAM
     }
-    rom[0x150..0x150 + program.len()].copy_from_slice(program);
+    let code_end = 0x150usize
+        .checked_add(program.len())
+        .expect("program end overflow");
+    assert!(
+        code_end <= rom.len(),
+        "program 0x150..{code_end:#x} exceeds ROM len {:#x}",
+        rom.len()
+    );
+    rom[0x150..code_end].copy_from_slice(program);
+    let mut occupied = vec![(0x150usize, code_end)];
     for &(offset, data) in extra {
-        rom[offset..offset + data.len()].copy_from_slice(data);
+        let end = offset
+            .checked_add(data.len())
+            .expect("section end overflow");
+        assert!(
+            end <= rom.len(),
+            "section {offset:#x}..{end:#x} exceeds ROM len {:#x}",
+            rom.len()
+        );
+        for &(prev_start, prev_end) in &occupied {
+            assert!(
+                end <= prev_start || offset >= prev_end,
+                "section {offset:#x}..{end:#x} overlaps {prev_start:#x}..{prev_end:#x}"
+            );
+        }
+        occupied.push((offset, end));
+        rom[offset..end].copy_from_slice(data);
     }
     let mut header_sum = 0u8;
     for &b in &rom[0x134..0x14d] {
@@ -355,6 +383,36 @@ fn distinct_nonblack_colors(session: &SnesSession) -> (usize, usize) {
         }
     }
     (colors.len(), border_nonblack)
+}
+
+fn border_rgb_count(session: &SnesSession, target: [u8; 3]) -> usize {
+    let frame = session
+        .retained_picture()
+        .expect("retained frame after running fields");
+    let width = usize::try_from(frame.width).unwrap();
+    let height = usize::try_from(frame.height).unwrap();
+    let row_stride = SNES_PRESENT_WIDTH * 4;
+    let mut hits = 0usize;
+    for y in 0..height {
+        let row = &frame.pixels[y * row_stride..y * row_stride + width * 4];
+        let in_border_y = y < height / 6 || y >= (height * 5) / 6;
+        for x in 0..width {
+            if !in_border_y && x >= width / 6 && x < (width * 5) / 6 {
+                continue;
+            }
+            let px = &row[x * 4..x * 4 + 4];
+            let word = u32::from_ne_bytes([px[0], px[1], px[2], px[3]]);
+            let rgb = [
+                u8::try_from((word >> 16) & 0xff).unwrap(),
+                u8::try_from((word >> 8) & 0xff).unwrap(),
+                u8::try_from(word & 0xff).unwrap(),
+            ];
+            if rgb == target {
+                hits += 1;
+            }
+        }
+    }
+    hits
 }
 
 fn clock_ratio(board: Board, model: SgbModel) -> (u128, u128, u128) {
@@ -650,6 +708,27 @@ fn sgb1_and_sgb2_border_palettes_split_vs_unbroken_digests_and_battery_save() {
         assert_eq!(write.bytes().len(), 8192);
         assert_eq!(write.bytes()[0], 0x5c);
         assert!(unbroken.acknowledge_sgb_save(write.id(), WriteAck::Complete));
+        // Live `gb.run_ahead` option updates SGB sessions without requiring reload.
+        unbroken
+            .push_event(HostEvent {
+                at: None,
+                kind: HostEventKind::Option {
+                    key: "gb.run_ahead".into(),
+                    value: "1".into(),
+                },
+            })
+            .expect("live gb.run_ahead on SGB session");
+        assert_eq!(unbroken.run_ahead_depth(), NonZeroU8::new(1));
+        unbroken
+            .push_event(HostEvent {
+                at: None,
+                kind: HostEventKind::Option {
+                    key: "gb.run_ahead".into(),
+                    value: "0".into(),
+                },
+            })
+            .expect("reset live gb.run_ahead on SGB session");
+        assert_eq!(unbroken.run_ahead_depth(), None);
         let exported = unbroken
             .export_sgb_save(0)
             .expect("export SGB save")
@@ -809,13 +888,31 @@ fn synthetic_lle_sgb_border_rom() -> Box<[u8]> {
     pct_data[0x802] = 0x1f;
     pct_data[0x803] = 0x7c;
 
+    // Compact 80-byte packet table stored at ROM $0800..$0850, disjoint from code ($0150..<$0400)
+    // and CHR/PCT payloads ($1000..$3000).
+    let mut packet_table = Vec::with_capacity(5 * 16);
+    for pkt in [&pal01, &mask_freeze, &chr_trn0, &pct_trn, &mask_off] {
+        packet_table.extend_from_slice(pkt);
+    }
+
     let mut prog = Vec::new();
+    prog.extend([0x31, 0xfe, 0xff]); // LD SP,$FFFE
     // Prepare LCD identity tilemap (tiles 0..255 sequential in 20x13 grid at $9800).
     gb_ldh(&mut prog, 0x47, 0xe4); // BGP = identity
     gb_ldh(&mut prog, 0x42, 0x00); // SCY = 0
     gb_ldh(&mut prog, 0x43, 0x00); // SCX = 0
     gb_ldh(&mut prog, 0x40, 0x91); // LCD on, unsigned $8000, map $9800
     gb_wait_vblanks(&mut prog, 10);
+
+    let mut call_patches = Vec::new();
+    let emit_call_send = |p: &mut Vec<u8>, patches: &mut Vec<usize>, index: u16| {
+        let addr = 0x0800u16 + index * 16;
+        let [lo, hi] = addr.to_le_bytes();
+        p.extend([0x21, lo, hi]); // LD HL, packet_addr
+        p.push(0xcd); // CALL send_packet
+        patches.push(p.len());
+        p.extend([0x00, 0x00]);
+    };
 
     // Helper inline: copy 4 KiB from ROM `src` to VRAM $8000 (LCD off briefly).
     let emit_copy_vram = |p: &mut Vec<u8>, src_hi: u8| {
@@ -834,26 +931,74 @@ fn synthetic_lle_sgb_border_rom() -> Box<[u8]> {
     };
 
     // 1. Send PAL01 and freeze GB display window before LCD-off VRAM uploads.
-    gb_emit_packet(&mut prog, &pal01, 0x20);
+    emit_call_send(&mut prog, &mut call_patches, 0);
     gb_wait_vblanks(&mut prog, 4);
-    gb_emit_packet(&mut prog, &mask_freeze, 0x20);
+    emit_call_send(&mut prog, &mut call_patches, 1);
     gb_wait_vblanks(&mut prog, 4);
     // 2. Upload CHR_TRN(0) tiles.
     emit_copy_vram(&mut prog, 0x10);
     gb_wait_vblanks(&mut prog, 2);
-    gb_emit_packet(&mut prog, &chr_trn0, 0x20);
+    emit_call_send(&mut prog, &mut call_patches, 2);
     gb_wait_vblanks(&mut prog, 8);
     // 3. Upload PCT_TRN border map + palette 4.
     emit_copy_vram(&mut prog, 0x20);
     gb_wait_vblanks(&mut prog, 2);
-    gb_emit_packet(&mut prog, &pct_trn, 0x20);
+    emit_call_send(&mut prog, &mut call_patches, 3);
     gb_wait_vblanks(&mut prog, 8);
     // 4. Cancel mask so the border and palette window display cleanly.
-    gb_emit_packet(&mut prog, &mask_off, 0x20);
+    emit_call_send(&mut prog, &mut call_patches, 4);
     gb_wait_vblanks(&mut prog, 4);
-    prog.push(0x76);
+    prog.push(0x76); // HALT
 
-    gb_cart_with_sections(&prog, &[(0x1000, &chr_data), (0x2000, &pct_data)], false)
+    // Subroutine send_packet(HL): transmit 16-byte SGB JOYP packet from (HL+).
+    let send_sub_addr = u16::try_from(0x0150 + prog.len()).expect("subroutine fits in u16");
+    prog.extend([0xaf, 0xe0, 0x00]); // XOR A; LDH ($00),A (reset pulse)
+    prog.extend([0x00; 5]);
+    prog.extend([0x1e, 0x10]); // LD E,16
+    let byte_loop = prog.len();
+    prog.extend([0x4e, 0x23, 0x06, 0x08]); // LD C,(HL); INC HL; LD B,8
+    let bit_loop = prog.len();
+    prog.extend([0x3e, 0x30, 0xe0, 0x00]); // idle separator
+    prog.extend([0x00; 15]);
+    prog.extend([0xcb, 0x09]); // RRC C (LSB -> carry)
+    prog.extend([0x38, 0x04]); // JR C,+4
+    prog.extend([0x3e, 0x20, 0x18, 0x02]); // bit 0: LD A,$20; JR +2
+    prog.extend([0x3e, 0x10]); // bit 1: LD A,$10
+    prog.extend([0xe0, 0x00]); // LDH ($00),A
+    prog.extend([0x00; 5]);
+    prog.push(0x05); // DEC B
+    let bit_rel =
+        i8::try_from(isize::try_from(bit_loop).unwrap() - isize::try_from(prog.len() + 2).unwrap())
+            .unwrap();
+    prog.extend([0x20, bit_rel.to_le_bytes()[0]]); // JR NZ,bit_loop
+    prog.push(0x1d); // DEC E
+    let byte_rel = i8::try_from(
+        isize::try_from(byte_loop).unwrap() - isize::try_from(prog.len() + 2).unwrap(),
+    )
+    .unwrap();
+    prog.extend([0x20, byte_rel.to_le_bytes()[0]]); // JR NZ,byte_loop
+    prog.extend([0x3e, 0x30, 0xe0, 0x00]); // stop idle
+    prog.extend([0x00; 15]);
+    prog.extend([0x3e, 0x20, 0xe0, 0x00]); // stop pulse ($20)
+    prog.extend([0x00; 5]);
+    prog.extend([0x3e, 0x30, 0xe0, 0x00]); // final idle
+    prog.push(0xc9); // RET
+
+    let [sub_lo, sub_hi] = send_sub_addr.to_le_bytes();
+    for patch_idx in call_patches {
+        prog[patch_idx] = sub_lo;
+        prog[patch_idx + 1] = sub_hi;
+    }
+
+    gb_cart_with_sections(
+        &prog,
+        &[
+            (0x0800, &packet_table),
+            (0x1000, &chr_data),
+            (0x2000, &pct_data),
+        ],
+        false,
+    )
 }
 
 #[test]
@@ -889,8 +1034,8 @@ fn stock_sgb1_and_sgb2_lle_border_and_split_vs_unbroken_digests() {
             .expect("stock SGB LLE session boot")
         };
 
-        let total_fields = 480usize;
-        let split_at = 240usize;
+        let total_fields = 720usize;
+        let split_at = 600usize;
 
         let mut unbroken = boot_session(gb_rom.clone());
         let mut unbroken_digests = Vec::with_capacity(total_fields);
@@ -902,10 +1047,24 @@ fn stock_sgb1_and_sgb2_lle_border_and_split_vs_unbroken_digests() {
             unbroken_pcm.push(pcm);
         }
         let (colors, border_lit) = distinct_nonblack_colors(&unbroken);
+        let full = PRESENTATION_RGB8_LUT_V1[15][31];
+        let magenta_border = border_rgb_count(&unbroken, [full, 0, full]);
+        let cgram = unbroken.system().snes_palette_bgr555();
         assert!(
             colors >= 2 && border_lit > 0,
             "{role_id}: expected non-blank border/palette pixels (colors={colors}, border_lit={border_lit})"
         );
+        assert!(
+            magenta_border > 0,
+            "{role_id}: expected PCT_TRN bright magenta border pixels (got {magenta_border}, cgram[65]={:#06x})",
+            cgram[65]
+        );
+        for color in [0x7c1fu16, 0x001f, 0x03e0, 0x7c00] {
+            assert!(
+                cgram.contains(&color),
+                "{role_id}: expected CGRAM color {color:#06x} from PAL01/PCT_TRN"
+            );
+        }
 
         let mut split = boot_session(gb_rom.clone());
         for f in 0..split_at {
