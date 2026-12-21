@@ -229,7 +229,7 @@
 //! | 29 / `1D` | RORQ | q,d | D ← rotate right by q modulo 32 | ZN, C=d31 | 1/3 | R |
 //! | 30 / `1E` | CMP | s,d | Flags from d−s | ZN,− | 1/3 | R |
 //! | 31 / `1F` | CMPQ | i,d | Flags from d−i | ZN,− | 1/3 | R |
-//! | 32 / `20` | SUBQMOD | q,d | D ← preserve MOD bits of d in d−q | ZN,− before mask | 1/3 | R |
+//! | 32 / `20` | SUBQMOD | q,d | D ← preserve MOD bits of d in d−q | ZN from D, borrow from d−q | 1/3 | R |
 //! | 33 / `21` | SAT16S | –,d | D ← clamp signed d to −32768…32767 | ZN | 1/3 | R |
 //! | 34 / `22` | MOVE | s,B | D ← s | – | 1/2 | R W |
 //! | 35 / `23` | MOVEQ | a,B | D ← a | – | 1/2 | W |
@@ -260,7 +260,7 @@
 //! | 60 / `3C` | STORE | s,d | Write long d at R14+s | – | 2/S+2 | R M X |
 //! | 61 / `3D` | STORE | s,d | Write long d at R15+s | – | 2/S+2 | R M X |
 //! | 62 / `3E` | Reserved | –,– | No state change beyond fetch/PC (note 2) | – | 1/– | – |
-//! | 63 / `3F` | ADDQMOD | q,d | D ← preserve MOD bits of d in d+q | ZN,+ before mask | 1/3 | R |
+//! | 63 / `3F` | ADDQMOD | q,d | D ← preserve MOD bits of d in d+q | ZN from D, carry from d+q | 1/3 | R |
 //!
 //! ### 2. ALU details and flag divergences
 //!
