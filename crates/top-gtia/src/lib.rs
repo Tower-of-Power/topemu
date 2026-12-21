@@ -384,7 +384,7 @@
 //! 26. **TRIG0–3.** Bit 0 is 1 when the line is released and 0 when pressed.
 //!     With `GRACTL` bit 2 clear a read returns the live line. When that bit
 //!     goes from 0 to 1 the latches load the live levels; while it stays set,
-//!     each latch is ANDed with every level change and reads return the
+//!     each latch is `AND`ed with every level change and reads return the
 //!     latch, so a press is held until the bit is cleared (consensus \[1],
 //!     p. 158; \[2]; \[8]). MAME samples buttons once per frame (\[9]).
 //!     On the 5200 the lower fire button of port `n` drives `TRIGn`; two-port
@@ -437,6 +437,61 @@
 //!     trimmer; the manual quotes a nominal step near 24° (\[1], p. 143).
 //!     Composite artifact colour is not part of this chip model.
 //!
+//! # Interface
+//!
+//! What the board calls, and when. [`Gtia`] never touches a bus, keeps no
+//! time and knows no other chip. Beam positions are the colour clock `x`
+//! and the ANTIC machine cycle `c` of the overview.
+//!
+//! **Order within machine cycle `c`:**
+//!
+//! 1. [`Gtia::dma`] if ANTIC reports a player/missile slot, with `c`.
+//! 2. [`Gtia::clock`] for `x = 2c` with that clock's code.
+//! 3. [`Gtia::write`] with `c`, if the CPU cycle is a write.
+//! 4. [`Gtia::clock`] for `x = 2c + 1`.
+//! 5. [`Gtia::read`] if the CPU cycle was a read, so that collisions include
+//!    clock `2c + 1` (note 25).
+//!
+//! `clock` must be called for **every** colour clock of every line in beam
+//! order, including blanked ones: objects, write delays and mode
+//! transitions count these calls. `write` and `dma` take `c` and compute
+//! the effect clock of note 25 from it and from the next clock expected, so
+//! a call placed before clock `2c` gives the same result. A target that has
+//! already passed, or lies more than five clocks ahead, applies on the next
+//! clock. Effects due on one clock apply in the order of the calls, so a
+//! CPU write follows a DMA byte of the same cycle.
+//!
+//! **Output.** `clock` returns [`Resolved`]: at most one earlier clock that
+//! was waiting (`held`), then this clock (`current`), each a [`ColourClock`]
+//! carrying its own `x`. `current` is `None` when a mode 9 or 11 colour, or
+//! the mode 9 entry clock, needs the next code (notes 21 and 24); the next
+//! call returns it as `held`, and [`Gtia::held_clock`] names it meanwhile.
+//! Blanked clocks are never held, so a line ends with nothing pending.
+//! Collisions of a held clock are already latched. Iterating a `Resolved`
+//! yields the clocks in beam order. Splitting a clock into its two half
+//! clocks at an exclusive stop, and packing them into video words, is the
+//! board's job.
+//!
+//! **Pins.** [`Gtia::set_triggers`] and [`Gtia::set_console_inputs`] take
+//! line levels whenever they change. `write` returns the console latch when
+//! a `CONSOL` write changes it.
+//!
+//! **State.** [`Gtia`] implements `top_state::Stateful` with chunk `GTIA`,
+//! version 1 and no memory blocks. It saves everything a cut between any two
+//! calls needs: objects, collisions, delayed writes, the held clock, mode
+//! transition, line resolution, pin levels and the next `x`. Output already
+//! returned is not kept. The construction options are part of the machine
+//! identity, not of the state.
+//!
+//! **Readings of this crate** where the notes above leave room (U-1929):
+//!
+//! - In the clocks after an off to mode 10 change, collisions use the same
+//!   transitional value of note 24 as the colour.
+//! - Mode 10's background test (note 22) applies to the code that supplied
+//!   the low half of the value, also in those transitional clocks.
+//! - A second mode change during a transition starts over, with the mode
+//!   just selected as the previous one.
+//!
 //! # Known unknowns
 //!
 //! - U-1925 — Absolute colour-clock alignment of mid-line writes.
@@ -483,3 +538,10 @@
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
+
+mod chip;
+mod priority;
+
+pub use chip::{
+    ColourClock, Config, DmaSlot, Gtia, LINE_CLOCKS, Resolved, Standard, State, Variant,
+};
