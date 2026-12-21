@@ -68,6 +68,7 @@ members = [
     "crates/top-mikey",
     "crates/top-suzy",
     "crates/top-madam",
+    "crates/top-tom",
     "crates/top-clio",
     "crates/top-dspp",
     "crates/top-sdsp",
