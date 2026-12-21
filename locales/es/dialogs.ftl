@@ -55,7 +55,9 @@ dialog-mdplus-choose = Elegir otro paquete…
 # Context: Title of the dialog asking which console a disc belongs to; $title is the disc's title. Room: one line.
 dialog-choose-system-title = Elige un sistema para { $title }
 
+# Context: Title of the dialog asking which bank layout an unlisted raw Atari Lynx .lyx file uses; $title is the game's title. Room: one line.
 dialog-lynx-geometry-title = Elegir geometría de cartucho para { $title }
+# Context: Body of the Atari Lynx raw geometry dialog; $bytes is the file size in bytes as plain digits. Room: two lines.
 dialog-lynx-geometry-body = Esta imagen .lyx sin cabecera de { $bytes } bytes encaja con más de una disposición de cartucho. Elige su disposición para iniciarla.
 
 ## Hosted libretro core picker dialog (E3.8-2).
@@ -77,5 +79,7 @@ dialog-libretro-picker-launch = Iniciar
 
 ## NES / Famicom board ambiguity dialog (#690).
 
+# Context: Title of the dialog asking which board wiring an ambiguous legacy iNES 1.0 cartridge uses; $title is the game's title. Room: one line.
 dialog-nes-board-title = Elegir placa de cartucho para { $title }
+# Context: Body of the NES / Famicom board ambiguity dialog; $reason explains why the header is ambiguous. Room: two lines.
 dialog-nes-board-body = Esta imagen antigua de cartucho coincide con más de una placa ({ $reason }). Elige su placa para iniciarlo.

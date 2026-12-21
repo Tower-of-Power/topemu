@@ -19,3 +19,7 @@ Capture both data halves and each byte lane with different prior bus values, the
 **Current implementation choice**
 
 Use the documented register fields, the measured BG readbacks and the documented reset values for defined registers. Use the reference for unmeasured unsupported reads and deterministic KRAM initialization.
+
+Part A applies reset as an instantaneous operation and mirrors the
+backed low 64K words of each bank in 1M mode. Reset pin hold time and
+the upper address line behavior in 1M mode remain unmeasured.
