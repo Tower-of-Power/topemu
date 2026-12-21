@@ -1,3 +1,5 @@
 # Append only. See docs/specs/STATE-FILE-FORMAT.md §5 for the row format.
 # HuC6272 KING graphics and K-BUS continuation (#687 Part A).
 4b494e47 1 4f438dda8be12df1
+# PC-FX CD target continuation (#703 Part A).
+43443030 1 28d35bdbc256e8fe

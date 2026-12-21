@@ -1579,3 +1579,17 @@ fn king_chip_chunk_identity() {
     assert_eq!((KRAM_ID.path, KRAM_ID.key), (CHUNK, 1));
     file::assert_locked_layout(CHUNK, VERSION, digest);
 }
+
+#[test]
+fn pcfx_cd_target_chunk_identity() {
+    use top_huc6272::scsi::{BUFFER_ID, DriveState, SCHEMA};
+    use top_state::file;
+
+    let digest = file::layout::<DriveState>();
+    assert_eq!(
+        (SCHEMA.tag, SCHEMA.version, digest),
+        (*b"CD00", 1, 0x28d3_5bdb_c256_e8fe)
+    );
+    assert_eq!((BUFFER_ID.path, BUFFER_ID.key), (SCHEMA.tag, 1));
+    file::assert_locked_layout(SCHEMA.tag, SCHEMA.version, digest);
+}

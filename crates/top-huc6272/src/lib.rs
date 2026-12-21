@@ -935,6 +935,7 @@
 
 #![no_std]
 #![forbid(unsafe_code)]
+extern crate alloc;
 
 /// Number of separately addressed 16-bit KRAM banks in console 4M mode.
 pub const KRAM_BANKS: usize = 2;
@@ -953,6 +954,7 @@ pub const RAINBOW_BLOCK_LINES: usize = 16;
 
 mod bg;
 mod king;
+pub mod scsi;
 mod state;
 
 pub use bg::{Affine, BgPixel, LayerView};

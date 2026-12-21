@@ -217,3 +217,39 @@ pub(crate) fn edc(bytes: &[u8]) -> u32 {
     }
     crc
 }
+
+// PC-FX sees logical block addresses; the shared media timeline includes the
+// 150-frame lead-in bias. The normalized frame supplies PCM/raw and P–W together.
+impl top_huc6272::scsi::CdDisc for crate::CdMedia {
+    type Fault = MediaFault;
+
+    fn last_track(&self) -> u8 {
+        u8::try_from(self.tracks().len()).unwrap_or_default()
+    }
+
+    fn track(&self, number: u8) -> Option<top_huc6272::scsi::Track> {
+        let track = self.tracks().get(usize::from(number.checked_sub(1)?))?;
+        Some(top_huc6272::scsi::Track {
+            lba: track.index_one - 150,
+            adr: 1,
+            control: if track.data { 4 } else { 0 },
+        })
+    }
+
+    fn lead_out(&self) -> u32 {
+        self.lead_out().saturating_sub(150)
+    }
+
+    fn read(
+        &self,
+        lba: u32,
+        raw: &mut [u8; 2352],
+        subcode: &mut [u8; 96],
+    ) -> Result<bool, MediaFault> {
+        let mut frame = crate::Frame::default();
+        self.read_normalized(lba.saturating_add(150), &mut frame)?;
+        *raw = frame.raw;
+        *subcode = frame.subcode;
+        Ok(frame.kind == crate::SectorKind::Mode1)
+    }
+}
