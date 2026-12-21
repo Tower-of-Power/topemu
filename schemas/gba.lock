@@ -1,4 +1,8 @@
 # GBA File schema layouts (ADR-0034).
-# Layout rows are registered when their state chunks are introduced.
 47424156 1 3cd9b053d2ac6b84
-# GBAC v1 (cartridge, #501) is not composed into a File yet. Pin its digest in the consolidated M-GBA check (#458).
+# Standalone AGB board, DMA and timers (C-BOARD1, #484).
+47424142 1 86cb406dc4de9fa0
+47424144 1 5e2997d11310b8aa
+47424154 1 a1cbbd1bbf09d5a1
+# Game Pak latches (C-CART, #501).
+47424143 1 5d5f2af3a3ed6f0d

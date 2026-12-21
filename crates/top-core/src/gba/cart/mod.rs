@@ -251,6 +251,38 @@ pub struct CartScalars {
     rtc: Rtc,
 }
 
+impl CartScalars {
+    /// The record of an empty slot: power-on latches and no calendar.
+    #[must_use]
+    pub fn empty_slot() -> Self {
+        Self {
+            gpio: Gpio::COLD,
+            flash: Flash::COLD,
+            eeprom: Eeprom::COLD,
+            rtc: Rtc::default(),
+        }
+    }
+
+    /// The pending self-timed event of the latched state.
+    #[must_use]
+    pub const fn deadline(&self) -> Option<GbaCut> {
+        self.eeprom.deadline()
+    }
+
+    /// Check the latches against the backup chip they belong to.
+    ///
+    /// # Errors
+    /// Rejects values the chips cannot latch.
+    pub fn validate(&self, save: SaveHardware) -> Result<(), StateError> {
+        let banks = flash_chip(save).map_or(1, |(_, banks)| banks);
+        if self.gpio.valid() && self.flash.valid(banks) && self.eeprom.valid() && self.rtc.valid() {
+            Ok(())
+        } else {
+            Err(StateError::InvalidScalar)
+        }
+    }
+}
+
 /// A mounted Game Pak.
 pub struct Cartridge {
     rom: Box<[u8]>,
@@ -397,7 +429,7 @@ impl Cartridge {
     /// The next cut at which the cartridge changes state by itself.
     #[must_use]
     pub const fn next_deadline(&self) -> Option<GbaCut> {
-        self.scalars.eeprom.deadline()
+        self.scalars.deadline()
     }
 
     pub fn advance(&mut self, at: GbaCut) -> CartSignals {
@@ -576,12 +608,7 @@ impl Stateful for Cartridge {
     }
 
     fn validate(s: &CartScalars, config: &CartWiring) -> Result<(), StateError> {
-        let banks = flash_chip(config.save).map_or(1, |(_, banks)| banks);
-        if s.gpio.valid() && s.flash.valid(banks) && s.eeprom.valid() && s.rtc.valid() {
-            Ok(())
-        } else {
-            Err(StateError::InvalidScalar)
-        }
+        s.validate(config.save)
     }
 
     fn blocks<F: FnMut(&MemBlock)>(&self, mut f: F) {

@@ -15,6 +15,10 @@ pub enum GbaConsole {
     Ags101,
     Oxy001,
     GameBoyPlayer,
+    /// Nintendo DS in GBA compatibility mode.
+    Ds,
+    /// Nintendo DS Lite in GBA compatibility mode.
+    DsLite,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

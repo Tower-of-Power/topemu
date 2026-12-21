@@ -374,3 +374,1901 @@
 //!
 //! \[NBA\] [NanoBoyAdvance](https://github.com/nba-emu/NanoBoyAdvance)
 //! revision `55b5cf0ae3d929582ac5bfd486558173502b8354`.
+
+use alloc::boxed::Box;
+use core::num::NonZeroU64;
+
+use sha2::{Digest, Sha256};
+use top_agb_ppu::ports::{AgbPixelSink, Mmio, MmioReply, PortGrant, PortOp, VideoBeat, VideoSpace};
+use top_arm::gba::{GbaBusReceipt, GbaConfig as ArmConfig, GbaCpu, GbaInputs, GbaSnapshot};
+use top_bus::arm::{ArmCycleKind, ArmEndian, ArmMeta, arm_cycle_req, extract_read};
+use top_bus::av::{FrameSink, PixelCode, Span};
+use top_bus::{
+    Access, Bus, Cycle, CycleKind, CycleReq, CycleStatus, Finish, Limit, Master, MasterId,
+    ProbeEvent, Received, SampleAt, Size, Timing,
+};
+use top_state::{MemBlock, MemClass, MemId, Pod, StateError};
+use top_time::{DomainId, Time};
+
+use super::{
+    GbaBoot, GbaConsole, GbaContent, GbaCut, GbaIdentity, GbaTimebase, MasterCycle, SaveHardware,
+    SeatId,
+    cart::{CartCold, CartError, CartWiring, Cartridge, GpioReadback, GpioWiring, RtcSeed},
+    debug::{GbaBeat, GbaEvent, GbaWait, GbaWriter},
+    devices::{Devices, SilentSound, Slot},
+    dma::Dma,
+    irq::Irq,
+    ports::{ByteOp, DmaChannel, DmaRequest, PakBeat, PakInitiator, PakSequence, PakWindow, RomOp},
+    ppu_shell::Raster,
+    prefetch::Prefetch,
+    timers::Timers,
+};
+
+crate::exec::register_masters!(Initiator {
+    Arm,
+    Dma0,
+    Dma1,
+    Dma2,
+    Dma3
+});
+pub(super) const MASTER_COUNT: usize = Initiator::COUNT;
+pub(super) const ARM: ArmConfig = ArmConfig {
+    master: Initiator::Arm as u8,
+    domain: DomainId::Gba,
+};
+const DMA: [Initiator; 4] = [
+    Initiator::Dma0,
+    Initiator::Dma1,
+    Initiator::Dma2,
+    Initiator::Dma3,
+];
+const CHANNELS: [DmaChannel; 4] = [
+    DmaChannel::Dma0,
+    DmaChannel::Dma1,
+    DmaChannel::Dma2,
+    DmaChannel::Dma3,
+];
+pub(super) const FIELD: u64 = 280_896;
+const CYCLE: u64 = GbaTimebase::MASTER_CYCLE;
+const WAIT_PREFETCH: u16 = 0x4000;
+const HOT_WRAM: u32 = 0x0d00_0020;
+const WRAM_MASK: u32 = 0xff00_002f;
+pub(super) const INPUT_CAPACITY: usize = 64;
+
+/// Immutable firmware and media resolved by the caller.
+pub struct GbaConfig {
+    pub identity: GbaIdentity,
+    pub instance: NonZeroU64,
+    pub bios: Box<[u8]>,
+    pub rom: Box<[u8]>,
+    /// The Game Pak board around `rom`. Leave the default for an empty slot.
+    pub cartridge: GbaCartConfig,
+}
+
+/// Board wiring and cold inputs of a Game Pak. `identity.save_hardware`
+/// names the backup chip.
+#[derive(Default)]
+pub struct GbaCartConfig {
+    /// Repeat the image through the window at its next power of two.
+    pub mirroring: bool,
+    /// Devices behind the GPIO overlay, if the board decodes it.
+    pub gpio: Option<GpioWiring>,
+    /// Canonical backup payload. `None` starts from an erased chip.
+    pub save: Option<Box<[u8]>>,
+    /// Calendar at power-on, used by boards with an RTC.
+    pub rtc: RtcSeed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GbaConfigError {
+    UnsupportedDevice,
+    Firmware,
+    Rom,
+    Revisions,
+    Cartridge(CartError),
+    State(StateError),
+}
+
+/// The wiring that selects a different machine for the same media.
+fn wiring_record(save: SaveHardware, cart: &GbaCartConfig) -> [u8; 5] {
+    let (chip, manufacturer, device) = match save {
+        SaveHardware::None => (0, 0, 0),
+        SaveHardware::Sram32K => (1, 0, 0),
+        SaveHardware::Flash64K(id) => (2, id.manufacturer, id.device),
+        SaveHardware::Flash128K(id) => (3, id.manufacturer, id.device),
+        SaveHardware::Eeprom512B => (4, 0, 0),
+        SaveHardware::Eeprom8K => (5, 0, 0),
+        SaveHardware::EepromUnresolved => (6, 0, 0),
+    };
+    let gpio = cart.gpio.map_or(0, |gpio| {
+        1 | u8::from(gpio.rtc) << 1 | u8::from(gpio.readback == GpioReadback::Merged) << 2
+    });
+    [chip, manufacturer, device, u8::from(cart.mirroring), gpio]
+}
+
+impl GbaConfig {
+    pub(super) fn validate(&self) -> Result<[u8; 16], GbaConfigError> {
+        let id = self.identity;
+        if matches!(id.content, GbaContent::Multiboot(_)) {
+            return Err(GbaConfigError::UnsupportedDevice);
+        }
+        if (
+            id.behavior_epoch,
+            id.clock_rev,
+            id.tie_rev,
+            id.frame_cut_rev,
+            id.audio_rev,
+        ) != (1, 1, 1, 1, 1)
+            || id.schema_sha256 != super::state::layout_identity()
+        {
+            return Err(GbaConfigError::Revisions);
+        }
+        let (boot, bios) = match id.boot {
+            GbaBoot::StockIntro(hash) => (0, hash),
+            GbaBoot::OpenIntro(hash) => (1, hash),
+            _ => return Err(GbaConfigError::UnsupportedDevice),
+        };
+        if self.bios.len() != 0x4000 || <[u8; 32]>::from(Sha256::digest(&self.bios)) != bios {
+            return Err(GbaConfigError::Firmware);
+        }
+        if !match id.content {
+            GbaContent::NoPak => {
+                self.rom.is_empty()
+                    && id.save_hardware == SaveHardware::None
+                    && !self.cartridge.mirroring
+                    && self.cartridge.gpio.is_none()
+                    && self.cartridge.save.is_none()
+            }
+            GbaContent::Cartridge(media) => {
+                !self.rom.is_empty()
+                    && self.rom.len() <= 32 * 1024 * 1024
+                    && self.rom.len() % 2 == 0
+                    && media.len == self.rom.len() as u64
+                    && <[u8; 32]>::from(Sha256::digest(&self.rom)) == media.sha256
+            }
+            GbaContent::Multiboot(_) => false,
+        } {
+            return Err(GbaConfigError::Rom);
+        }
+        let mut h = Sha256::new();
+        h.update(b"GBA1");
+        h.update([id.console as u8, boot]);
+        h.update(bios);
+        if let GbaContent::Cartridge(media) = id.content {
+            h.update(media.len.to_le_bytes());
+            h.update(media.sha256);
+            h.update(wiring_record(id.save_hardware, &self.cartridge));
+        }
+        h.update(id.wiring_sha256);
+        h.update(id.extensions_sha256);
+        h.update(id.schema_sha256);
+        let mut out = [0; 16];
+        out.copy_from_slice(&h.finalize()[..16]);
+        Ok(out)
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Pod)]
+struct Context {
+    #[id(1)]
+    pc: u32,
+    #[id(2)]
+    execute: u32,
+    #[id(3)]
+    pipe: [u32; 2],
+    #[id(4)]
+    thumb: bool,
+}
+
+impl From<GbaSnapshot> for Context {
+    fn from(snapshot: GbaSnapshot) -> Self {
+        Self {
+            pc: snapshot.architecture.r[15],
+            execute: snapshot.execute_address,
+            pipe: snapshot.architecture.pipe,
+            thumb: snapshot.architecture.cpsr & 0x20 != 0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default, Pod)]
+pub(super) struct Mutation {
+    #[id(1)]
+    pub(super) edge: u64,
+    #[id(2)]
+    pub(super) address: u32,
+    #[id(3)]
+    pub(super) size: Size,
+    #[id(4)]
+    pub(super) value: u32,
+}
+
+#[derive(Clone, Copy, Default, Pod)]
+pub(super) struct Input {
+    #[id(1)]
+    pub(super) edge: u64,
+    #[id(2)]
+    pub(super) seq: u64,
+    #[id(3)]
+    pub(super) keys: Option<u16>,
+}
+
+#[derive(Clone, Copy, Default, Pod)]
+struct Posted {
+    #[id(1)]
+    req: CycleReq,
+    #[id(2)]
+    context: Context,
+}
+
+#[derive(Clone, Copy, Default, Pod)]
+struct Transfer {
+    #[id(1)]
+    req: CycleReq,
+    #[id(2)]
+    context: Context,
+    #[id(3)]
+    grant: u64,
+    #[id(4)]
+    due: u64,
+    #[id(5)]
+    beat_grant: u64,
+    #[id(6)]
+    index: u8,
+    #[id(7)]
+    count: u8,
+    #[id(8)]
+    n: bool,
+    #[id(9)]
+    data: u32,
+    #[id(10)]
+    status: CycleStatus,
+    #[id(11)]
+    prefetch: bool,
+    #[id(12)]
+    buffered: bool,
+    #[id(13)]
+    turnaround: bool,
+    #[id(14)]
+    dma_channel: Option<u8>,
+    #[id(15)]
+    wram: u32,
+    #[id(16)]
+    end: Option<u64>,
+    #[id(17)]
+    video_mapping: Option<u8>,
+}
+
+#[derive(Clone, Copy, Pod)]
+pub(super) struct Board {
+    #[id(1)]
+    pub(super) tick: u64,
+    #[id(2)]
+    waitcnt: u16,
+    #[id(3)]
+    wram: u32,
+    #[id(4)]
+    bios_latch: u32,
+    #[id(5)]
+    post: bool,
+    #[id(6)]
+    last_dma: bool,
+    #[id(7)]
+    dma_latch: u32,
+    #[id(8)]
+    pak_latch: u32,
+    #[id(9)]
+    context: Context,
+    #[id(10)]
+    irq: Irq,
+    #[id(11)]
+    prefetch: Prefetch,
+    #[id(12)]
+    posted: Option<Posted>,
+    #[id(13)]
+    held: Option<Transfer>,
+    #[id(14)]
+    lock: bool,
+    #[id(15)]
+    halt_at: Option<u64>,
+    #[id(16)]
+    halted: bool,
+    #[id(17)]
+    wake_at: Option<u64>,
+    #[id(18)]
+    pub(super) inputs: [Option<Input>; INPUT_CAPACITY],
+    #[id(19)]
+    pub(super) last_input: Option<Input>,
+    #[id(20)]
+    pub(super) mutation: Option<Mutation>,
+    #[id(21)]
+    pub(super) field_start: u64,
+    #[id(22)]
+    pub(super) fields: u64,
+}
+
+pub struct Machine {
+    pub(super) identity: GbaIdentity,
+    pub(super) fingerprint: [u8; 16],
+    pub(super) cpu: GbaCpu,
+    pub(super) board: Board,
+    pub(super) ewram: MemBlock,
+    pub(super) iwram: MemBlock,
+    pub(super) bios: Box<[u8]>,
+    pub(super) devices: Devices,
+    pub(super) dma: Dma,
+    pub(super) timers: Timers,
+    pub(super) mutation_admitted: bool,
+}
+
+pub(super) const fn reference(at: u64) -> u64 {
+    at.saturating_mul(CYCLE)
+}
+
+pub(super) const fn mask(size: Size) -> u32 {
+    u32::MAX >> (32 - 8 * size as u32)
+}
+
+const fn aligned(addr: u32, size: Size) -> u32 {
+    addr & !(size as u32 - 1)
+}
+
+pub(super) const fn merge_bytes(old: u32, lane: u16, size: Size, value: u32) -> u32 {
+    let bits = mask(size) << (lane * 8);
+    (old & !bits) | ((value << (lane * 8)) & bits)
+}
+
+pub(super) fn ram(key: u8, len: usize) -> MemBlock {
+    MemBlock::new(
+        MemId {
+            path: *b"GBAB",
+            key,
+        },
+        MemClass::Volatile,
+        len,
+    )
+}
+
+pub(super) fn read_bytes(bytes: &[u8], at: usize, size: Size) -> u32 {
+    let mut value = [0; 4];
+    let len = size as usize;
+    value[..len].copy_from_slice(&bytes[at..at + len]);
+    u32::from_le_bytes(value)
+}
+
+pub(super) fn ram_access(block: &mut MemBlock, at: usize, size: Size, write: Option<u32>) -> u32 {
+    if let Some(value) = write {
+        let written = block.write(at, &value.to_le_bytes()[..size as usize]);
+        debug_assert!(written);
+        0
+    } else {
+        read_bytes(block.bytes(), at, size)
+    }
+}
+
+pub(super) fn read_mmio_lanes(
+    offset: u16,
+    size: Size,
+    mut get: impl FnMut(u16) -> Option<u8>,
+) -> MmioReply {
+    let mut reply = MmioReply::default();
+    for lane in 0..size as u16 {
+        if let Some(byte) = get(offset + lane) {
+            reply.decoded_lanes |= 1 << lane;
+            reply.value |= u32::from(byte) << (lane * 8);
+        }
+    }
+    reply
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Region {
+    Bios,
+    Open,
+    Ewram,
+    Iwram,
+    Io,
+    Video(VideoSpace),
+    Rom(PakWindow),
+    Backup,
+}
+
+impl Region {
+    fn at(addr: u32, wram: u32) -> Self {
+        let page = addr >> 24;
+        let decoded = if wram & 1 != 0 && page < 4 {
+            page ^ 2
+        } else {
+            page
+        };
+        match decoded {
+            0 if addr & 0x00ff_ffff < 0x4000 => Self::Bios,
+            2 if wram & 0x20 != 0 => Self::Ewram,
+            2 | 3 => Self::Iwram,
+            4 => Self::Io,
+            5 => Self::Video(VideoSpace::Palette),
+            6 => Self::Video(VideoSpace::Vram),
+            7 => Self::Video(VideoSpace::Oam),
+            8 | 9 => Self::Rom(PakWindow::Ws0),
+            10 | 11 => Self::Rom(PakWindow::Ws1),
+            12 | 13 => Self::Rom(PakWindow::Ws2),
+            14 | 15 => Self::Backup,
+            _ => Self::Open,
+        }
+    }
+
+    const fn split(self) -> bool {
+        matches!(
+            self,
+            Self::Ewram | Self::Rom(_) | Self::Video(VideoSpace::Palette | VideoSpace::Vram)
+        )
+    }
+
+    const fn cartridge(self) -> bool {
+        matches!(self, Self::Rom(_) | Self::Backup)
+    }
+}
+
+fn pak_wait(waitcnt: u16, window: PakWindow, sequential: bool) -> u8 {
+    let index = match window {
+        PakWindow::Ws0 => 0,
+        PakWindow::Ws1 => 1,
+        PakWindow::Ws2 => 2,
+    };
+    if sequential {
+        if waitcnt & (1 << (4 + 3 * index)) != 0 {
+            2
+        } else {
+            [3, 5, 9][index]
+        }
+    } else {
+        [5, 4, 3, 9][usize::from((waitcnt >> (2 + 3 * index)) & 3)]
+    }
+}
+
+impl Transfer {
+    fn region(self) -> Region {
+        if self.dma_channel.is_some() && self.req.addr < 0x0200_0000 && !self.req.kind.is_write() {
+            Region::Open
+        } else {
+            Region::at(self.req.addr, self.wram)
+        }
+    }
+
+    fn beat_addr(self) -> u32 {
+        aligned(self.req.addr, self.req.size).wrapping_add(u32::from(self.index) * 2)
+    }
+
+    fn beat_size(self) -> Size {
+        if self.count == 2 {
+            Size::Word
+        } else {
+            self.req.size
+        }
+    }
+
+    fn grant_receipt(self) -> super::debug::GbaGrant {
+        super::debug::GbaGrant {
+            writer: self.writer(),
+            request: CycleReq {
+                request: Time::gba(reference(self.req.request.edge)),
+                ..self.req
+            },
+            grant: GbaCut::new(reference(self.grant)),
+            end: self.end.map(|end| GbaCut::new(reference(end))),
+        }
+    }
+
+    fn writer(self) -> GbaWriter {
+        self.dma_channel.map_or(GbaWriter::Arm, GbaWriter::Dma)
+    }
+}
+
+impl Board {
+    fn cold(tick: u64) -> Self {
+        Self {
+            tick,
+            waitcnt: 0,
+            wram: HOT_WRAM,
+            bios_latch: 0,
+            post: false,
+            last_dma: false,
+            dma_latch: 0,
+            pak_latch: 0,
+            context: Context::default(),
+            irq: Irq::default(),
+            prefetch: Prefetch::default(),
+            posted: None,
+            held: None,
+            lock: false,
+            halt_at: None,
+            halted: false,
+            wake_at: None,
+            inputs: [None; INPUT_CAPACITY],
+            last_input: None,
+            mutation: None,
+            field_start: 0,
+            fields: 0,
+        }
+    }
+
+    fn open_word(&self, context: Context) -> u32 {
+        if self.last_dma {
+            return self.dma_latch;
+        }
+        let [first, second] = context.pipe;
+        if !context.thumb {
+            return second;
+        }
+        let first = first & 0xffff;
+        let second = second & 0xffff;
+        let high = context.pc & 2 != 0;
+        match Region::at(context.execute, self.wram) {
+            Region::Ewram
+            | Region::Rom(_)
+            | Region::Video(VideoSpace::Palette | VideoSpace::Vram) => second * 0x1_0001,
+            Region::Bios | Region::Video(VideoSpace::Oam) if high => second * 0x1_0001,
+            Region::Bios | Region::Iwram | Region::Video(VideoSpace::Oam) if !high => {
+                first | second << 16
+            }
+            Region::Iwram => second | first << 16,
+            _ => 0,
+        }
+    }
+}
+
+impl Board {
+    fn begin(
+        &mut self,
+        req: CycleReq,
+        context: Context,
+        at: u64,
+        dma: Option<(u8, bool)>,
+        console: GbaConsole,
+        video_mapping: u8,
+    ) -> Transfer {
+        let region = if dma.is_some() && req.addr < 0x0200_0000 && !req.kind.is_write() {
+            Region::Open
+        } else {
+            Region::at(req.addr, self.wram)
+        };
+        let addr = aligned(req.addr, req.size);
+        let seq = dma.map_or_else(|| req.fc & 1 != 0, |(_, seq)| seq);
+        let mut n = !seq
+            || matches!(region, Region::Rom(_))
+                && (addr & 0x1fffe == 0 || dma.is_none() && self.last_dma);
+        let mut count = if req.size == Size::Long && region.split() {
+            2
+        } else {
+            1
+        };
+        let mut data = 0;
+        let mut prefetch = false;
+        let mut buffered = false;
+        let mut turnaround = false;
+        let mut clocks = self.wait(region, n, console);
+        if let Region::Rom(window) = region {
+            if req.kind == CycleKind::Fetch && dma.is_none() {
+                if let Some(wait) = self.prefetch.wait(addr, req.size) {
+                    let head = self.prefetch.take(addr);
+                    prefetch = true;
+                    buffered = head.is_some();
+                    data = head.unwrap_or(0);
+                    count = 1;
+                    clocks = wait;
+                } else {
+                    if self.prefetch.force_n {
+                        let same = clocks == pak_wait(self.waitcnt, window, true);
+                        self.prefetch.force_n = false;
+                        if same {
+                            clocks = pak_wait(self.waitcnt, PakWindow::Ws0, false);
+                            n = true;
+                        }
+                    }
+                    self.prefetch.stop(false, context.thumb);
+                }
+            }
+        }
+        if region.cartridge() && (req.kind != CycleKind::Fetch || dma.is_some()) {
+            let in_rom = matches!(Region::at(context.pc, self.wram), Region::Rom(_));
+            turnaround = self.prefetch.stop(in_rom, context.thumb) != 0;
+            clocks += u8::from(turnaround);
+        }
+        if req.kind == CycleKind::RmwRead && dma.is_none() {
+            self.lock = true;
+        }
+        let due = if clocks == 0 {
+            u64::MAX
+        } else {
+            at + u64::from(clocks)
+        };
+        let end = if due == u64::MAX || matches!(region, Region::Video(_)) {
+            None
+        } else {
+            Some(
+                due + if count == 2 {
+                    u64::from(self.wait(region, false, console))
+                } else {
+                    0
+                },
+            )
+        };
+        Transfer {
+            req,
+            context,
+            grant: at,
+            due,
+            beat_grant: at,
+            index: 0,
+            count,
+            n,
+            data,
+            status: CycleStatus::Ok,
+            prefetch,
+            buffered,
+            turnaround,
+            dma_channel: dma.map(|(ch, _)| ch),
+            wram: self.wram,
+            end,
+            video_mapping: (matches!(region, Region::Video(_)) && !req.kind.is_write())
+                .then_some(video_mapping),
+        }
+    }
+
+    fn wait(&self, region: Region, n: bool, console: GbaConsole) -> u8 {
+        match region {
+            Region::Rom(window) => pak_wait(self.waitcnt, window, !n),
+            Region::Backup => [5, 4, 3, 9][usize::from(self.waitcnt & 3)],
+            Region::Ewram => match ((self.wram >> 24) & 15, console) {
+                (15, _) | (14, GbaConsole::Oxy001) => 0,
+                (wait, _) => 16 - wait as u8,
+            },
+            _ => 1,
+        }
+    }
+
+    fn wait_cause(&self, tx: Transfer) -> GbaWait {
+        if tx.due == u64::MAX {
+            GbaWait::WramLocked
+        } else if tx.prefetch {
+            GbaWait::Prefetch
+        } else if tx.turnaround && tx.index == 0 {
+            GbaWait::Turnaround
+        } else {
+            match tx.region() {
+                Region::Ewram => GbaWait::Ewram,
+                Region::Rom(_) | Region::Backup => GbaWait::GamePak,
+                Region::Video(_) => GbaWait::Video,
+                _ => GbaWait::Internal,
+            }
+        }
+    }
+}
+
+impl Machine {
+    pub(super) fn mount(config: GbaConfig, fingerprint: [u8; 16]) -> Result<Self, GbaConfigError> {
+        let pak = match config.identity.content {
+            GbaContent::Cartridge(_) => Some(
+                Cartridge::new(
+                    config.rom,
+                    CartWiring {
+                        save: config.identity.save_hardware,
+                        mirroring: config.cartridge.mirroring,
+                        gpio: config.cartridge.gpio,
+                    },
+                    CartCold {
+                        save: config.cartridge.save.as_deref(),
+                        rtc: config.cartridge.rtc,
+                    },
+                    MemId {
+                        path: *b"GBAC",
+                        key: 1,
+                    },
+                )
+                .map_err(GbaConfigError::Cartridge)?,
+            ),
+            GbaContent::NoPak | GbaContent::Multiboot(_) => None,
+        };
+        let cpu = GbaCpu::new(ARM, 0);
+        let mut board = Board::cold(0);
+        board.context = cpu.snapshot().into();
+        Ok(Self {
+            identity: config.identity,
+            fingerprint,
+            cpu,
+            board,
+            ewram: ram(1, 256 * 1024),
+            iwram: ram(2, 32 * 1024),
+            bios: config.bios,
+            devices: Devices::new(pak),
+            dma: Dma::default(),
+            timers: Timers::default(),
+            mutation_admitted: false,
+        })
+    }
+
+    pub(super) fn grant(&self) -> Option<super::debug::GbaGrant> {
+        self.board.held.map(Transfer::grant_receipt)
+    }
+
+    pub(super) fn next(&self) -> u64 {
+        reference(self.board.tick)
+            .min(self.devices.sound.deadline())
+            .min(
+                self.devices
+                    .cart
+                    .next_deadline()
+                    .map_or(u64::MAX, GbaCut::edge),
+            )
+            .min(self.board.inputs[0].map_or(u64::MAX, |input| input.edge))
+            .min(self.board.mutation.map_or(u64::MAX, |write| write.edge))
+    }
+
+    pub(super) fn next_frame(&self) -> u64 {
+        reference(self.devices.ppu.next_field_edge().0)
+            .min(self.board.field_start.saturating_add(reference(FIELD)))
+    }
+
+    fn reset(&mut self) {
+        let at = self.board.tick;
+        self.cpu = GbaCpu::new(ARM, at);
+        self.board = Board {
+            inputs: self.board.inputs,
+            last_input: self.board.last_input,
+            mutation: self.board.mutation,
+            field_start: self.board.field_start,
+            fields: self.board.fields,
+            ..Board::cold(at)
+        };
+        self.devices.ppu.raster = Raster::cold(at);
+        self.devices.sio = Default::default();
+        self.devices.cart.reset();
+        self.dma = Dma::default();
+        self.timers = Timers::default();
+    }
+
+    pub(super) fn step(
+        &mut self,
+        edge: u64,
+        out: &mut dyn FrameSink,
+        mut trace: Option<&mut dyn FnMut(GbaEvent)>,
+    ) {
+        let at = self.board.tick;
+        let cycle = MasterCycle(at);
+        let oscillator = edge == reference(at);
+        if self.devices.sound.deadline() == edge {
+            self.devices.sound.advance(edge, out);
+        }
+        while let Some(input) = self.board.inputs[0].filter(|e| e.edge == edge) {
+            self.board.inputs.rotate_left(1);
+            self.board.inputs[INPUT_CAPACITY - 1] = None;
+            if let Some(keys) = input.keys {
+                self.board.irq.set_keys(keys);
+            } else {
+                self.reset();
+            }
+        }
+        if !oscillator {
+            // Key levels and stopped debugger effects are reference events.
+            // Their device-local consequences start at the next oscillator edge.
+            let cart_irq = self.cart_edge(edge);
+            self.board.irq.request(cart_irq);
+            self.mutate(edge, at, &mut trace);
+            return;
+        }
+
+        // Capture the publication from the preceding clock before collecting
+        // new device requests. Expose the resulting pin only in phase four.
+        let mut irq = self.board.irq;
+        irq.step(at);
+        let mut raises = 0;
+        if self.devices.ppu.next_deadline() == Some(cycle) {
+            let field = self.devices.ppu.next_field_edge() == cycle;
+            let signals = self.devices.ppu.advance_edge(cycle, &mut PixelOutput(out));
+            if field {
+                self.board.fields += 1;
+                self.board.field_start = edge;
+            }
+            raises |= signals.irq_bits;
+            for (active, request) in [
+                (signals.vblank, DmaRequest::VBlank),
+                (signals.hblank, DmaRequest::HBlank),
+                (signals.capture_line, DmaRequest::CaptureLine),
+            ] {
+                if active {
+                    self.dma.request(cycle, request);
+                }
+            }
+            if let Some(cmd) = signals.capture_control {
+                self.dma.capture_control(cycle, cmd);
+            }
+        }
+        raises |= self.cart_edge(edge);
+        raises |= self.devices.sio.advance(cycle);
+
+        self.devices.sound.clock_psg(cycle);
+        self.timers.step(at, |id, bits| {
+            raises |= bits;
+            let requests = self.devices.sound.timer_overflow(cycle, id);
+            if requests.a {
+                self.dma.request(cycle, DmaRequest::FifoA);
+            }
+            if requests.b {
+                self.dma.request(cycle, DmaRequest::FifoB);
+            }
+        });
+        self.devices.sound.latch_pwm(cycle);
+        raises |= self.prefetch_edge(at, &mut trace);
+
+        self.board.irq = irq;
+        self.board.irq.queue_key_compare();
+        if raises != 0 {
+            self.board.irq.request(raises);
+            emit(&mut trace, || GbaEvent::IrqRequest {
+                at: GbaCut::new(edge),
+                bits: raises,
+            });
+        }
+        self.mutate(edge, at, &mut trace);
+
+        let result = self.apply_held(at, &mut trace);
+        if let Some((tx, data)) = result {
+            if let Some(ch) = tx.dma_channel {
+                self.complete_dma(at, ch, tx, data, &mut trace);
+            } else {
+                let cycle = Cycle {
+                    grant: tx.grant,
+                    sample: SampleAt::None,
+                    effect: at,
+                    end: at,
+                    data,
+                    status: tx.status,
+                };
+                self.arm_step(at, Some((tx.req.seq, cycle)), true, &mut trace);
+            }
+        }
+        self.start_new(
+            at,
+            result.is_some_and(|(tx, _)| tx.dma_channel.is_none()),
+            &mut trace,
+        );
+        self.board.tick += 1;
+    }
+
+    fn cart_edge(&mut self, edge: u64) -> u16 {
+        let cut = GbaCut::new(edge);
+        if self.devices.cart.next_deadline() == Some(cut) {
+            u16::from(self.devices.cart.advance(cut).game_pak_irq) << 13
+        } else {
+            0
+        }
+    }
+
+    fn mutate(&mut self, edge: u64, at: u64, trace: &mut Option<&mut dyn FnMut(GbaEvent)>) {
+        let Some(write) = self.board.mutation.filter(|write| write.edge == edge) else {
+            return;
+        };
+        self.board.mutation = None;
+        let req = CycleReq {
+            addr: write.address,
+            size: write.size,
+            kind: CycleKind::Write,
+            data: write.value,
+            request: Time::gba(at),
+            ..CycleReq::default()
+        };
+        let region = Region::at(req.addr, self.board.wram);
+        let count = if req.size == Size::Long && region.split() {
+            2
+        } else {
+            1
+        };
+        if region.cartridge() {
+            self.board.prefetch.stop(false, false);
+        }
+        let mut tx = Transfer {
+            req,
+            context: self.board.context,
+            grant: at,
+            due: at,
+            beat_grant: at,
+            index: 0,
+            count,
+            n: true,
+            data: 0,
+            status: CycleStatus::Ok,
+            prefetch: false,
+            buffered: false,
+            turnaround: false,
+            dma_channel: None,
+            wram: self.board.wram,
+            end: Some(at),
+            video_mapping: None,
+        };
+        for index in 0..count {
+            tx.index = index;
+            self.effect(at, &mut tx);
+            emit(trace, || {
+                GbaEvent::Beat(GbaBeat {
+                    at: GbaCut::new(edge),
+                    grant: GbaCut::new(edge),
+                    writer: GbaWriter::Debugger,
+                    ..self.beat(tx, at, req.data >> (16 * index))
+                })
+            });
+        }
+    }
+
+    fn prefetch_edge(&mut self, at: u64, trace: &mut Option<&mut dyn FnMut(GbaEvent)>) -> u16 {
+        let held = self.board.held;
+        if held.is_some_and(|tx| !tx.prefetch && tx.region().cartridge()) {
+            return 0;
+        }
+        let mut irq = 0;
+        let cart = &mut self.devices.cart;
+        let latch = &mut self.board.pak_latch;
+        self.board.prefetch.step(
+            self.board.waitcnt & WAIT_PREFETCH != 0,
+            |addr, width, index, clocks| {
+                let size = if width == 4 { Size::Long } else { Size::Word };
+                let raw_addr = addr.wrapping_add(u32::from(index) * 2);
+                let Region::Rom(window) = Region::at(raw_addr, 0) else {
+                    return 0;
+                };
+                *latch = (raw_addr >> 1) & 0x00ff_ffff;
+                let edge = GbaCut::new(reference(at));
+                let beat = GbaBeat {
+                    at: edge,
+                    grant: GbaCut::new(reference(at.saturating_sub(u64::from(clocks)))),
+                    seat: SeatId(0),
+                    writer: GbaWriter::Prefetch,
+                    sequence: addr >> 1,
+                    address: raw_addr,
+                    size: Size::Word,
+                    lanes: 3 << (raw_addr & 2),
+                    kind: CycleKind::Fetch,
+                    requested_sequential: true,
+                    effective_sequential: true,
+                    wait: GbaWait::Prefetch,
+                    data: 0,
+                };
+                emit(trace, || GbaEvent::BeforeBeat(beat));
+                let read = cart.rom_beat(
+                    edge,
+                    PakBeat {
+                        raw_addr,
+                        window,
+                        halfword_addr: *latch,
+                        sequence: PakSequence::Sequential,
+                        initiator: PakInitiator::Prefetch,
+                        logical_addr: addr,
+                        logical_size: size,
+                        logical_write: None,
+                        beat_index: index,
+                        beat_count: width / 2,
+                        dma: None,
+                    },
+                    RomOp::Read,
+                );
+                *latch = latch.wrapping_add(1) & 0x00ff_ffff;
+                irq |= u16::from(read.signals.game_pak_irq) << 13;
+                emit(trace, || {
+                    GbaEvent::Beat(GbaBeat {
+                        data: u32::from(read.data),
+                        ..beat
+                    })
+                });
+                read.data
+            },
+        );
+        irq
+    }
+
+    fn beat(&self, tx: Transfer, at: u64, data: u32) -> GbaBeat {
+        let address = tx.beat_addr();
+        let size = match tx.region() {
+            Region::Backup => Size::Byte,
+            Region::Rom(_) if !tx.prefetch => Size::Word,
+            _ => tx.beat_size(),
+        };
+        let address = if tx.region() == Region::Backup {
+            tx.req.addr
+        } else {
+            aligned(address, size)
+        };
+        GbaBeat {
+            at: GbaCut::new(reference(at)),
+            grant: GbaCut::new(reference(tx.beat_grant)),
+            seat: SeatId(0),
+            writer: tx.writer(),
+            sequence: tx.req.seq,
+            address,
+            size,
+            lanes: ((1 << size as u8) - 1) << (address & 3),
+            kind: tx.req.kind,
+            requested_sequential: tx.req.fc & 1 != 0,
+            effective_sequential: !tx.n || tx.index != 0,
+            wait: self.board.wait_cause(tx),
+            data,
+        }
+    }
+
+    fn apply_held(
+        &mut self,
+        at: u64,
+        trace: &mut Option<&mut dyn FnMut(GbaEvent)>,
+    ) -> Option<(Transfer, u32)> {
+        let mut tx = self.board.held.filter(|tx| tx.due == at)?;
+        if let Region::Video(space) = tx.region() {
+            let at = MasterCycle(at);
+            let beat = video(tx.beat_addr(), tx.beat_size(), space);
+            let grant = tx.video_mapping.map_or_else(
+                || self.devices.ppu.try_port(at, beat),
+                |mapping| self.devices.ppu.try_read_port(at, beat, mapping),
+            );
+            if grant == PortGrant::Retry {
+                tx.due += 1;
+                self.board.held = Some(tx);
+                return None;
+            }
+            tx.beat_grant = at.0;
+        }
+        let driven = tx.req.data >> (tx.index * 16);
+        let physical = !tx.prefetch;
+        if physical {
+            emit(trace, || {
+                GbaEvent::BeforeBeat(self.beat(tx, at, driven & mask(tx.beat_size())))
+            });
+        }
+        let data = self.effect(at, &mut tx);
+        if physical {
+            emit(trace, || {
+                GbaEvent::Beat(self.beat(
+                    tx,
+                    at,
+                    if tx.req.kind.is_write() {
+                        driven & mask(tx.beat_size())
+                    } else if tx.video_mapping.is_some() {
+                        (data >> (tx.index * 16)) & mask(tx.beat_size())
+                    } else {
+                        data
+                    },
+                ))
+            });
+        }
+        if tx.video_mapping.is_some() {
+            tx.data = data;
+        } else {
+            tx.data |= data << (tx.index * 16);
+        }
+        if tx.index + 1 < tx.count {
+            tx.index += 1;
+            tx.beat_grant = at;
+            tx.due = tx.end.unwrap_or(at + 1);
+            self.board.held = Some(tx);
+            return None;
+        }
+        self.board.held = None;
+        self.board.last_dma = tx.dma_channel.is_some();
+        if tx.req.kind == CycleKind::RmwWrite && tx.dma_channel.is_none() {
+            self.board.lock = false;
+        }
+        if !tx.prefetch
+            && tx.req.kind == CycleKind::Fetch
+            && self.board.waitcnt & WAIT_PREFETCH != 0
+        {
+            if let Region::Rom(window) = tx.region() {
+                let duty = pak_wait(self.board.waitcnt, window, true) * tx.count;
+                self.board
+                    .prefetch
+                    .arm(tx.beat_addr() + 2, tx.req.size, duty);
+            }
+        }
+        Some((tx, tx.data))
+    }
+
+    fn effect(&mut self, at: u64, tx: &mut Transfer) -> u32 {
+        if tx.prefetch {
+            return if tx.buffered {
+                tx.data
+            } else {
+                self.board.prefetch.take(tx.req.addr).unwrap_or_default()
+            };
+        }
+        let cycle = MasterCycle(at);
+        let addr = tx.beat_addr();
+        let size = tx.beat_size();
+        let write = tx
+            .req
+            .kind
+            .is_write()
+            .then(|| tx.req.data >> (16 * tx.index));
+        if let Some(channel) = tx.dma_channel {
+            if tx.req.addr < 0x0200_0000 && write.is_none() {
+                return self.dma.channels[usize::from(channel)].data & mask(size);
+            }
+        }
+        match tx.region() {
+            Region::Bios if write.is_none() => {
+                if Region::at(tx.context.pc, tx.wram) == Region::Bios {
+                    self.board.bios_latch =
+                        read_bytes(&self.bios, (addr & 0x3ffc) as usize, Size::Long);
+                }
+                extract(self.board.bios_latch, addr, size)
+            }
+            Region::Bios => 0,
+            Region::Open => {
+                if write.is_some() {
+                    return 0;
+                }
+                tx.status = CycleStatus::OpenBus;
+                extract(self.board.open_word(tx.context), addr, size)
+            }
+            Region::Ewram => ram_access(&mut self.ewram, (addr & 0x3ffff) as usize, size, write),
+            Region::Iwram => ram_access(&mut self.iwram, (addr & 0x7fff) as usize, size, write),
+            Region::Io => {
+                let open = extract(self.board.open_word(tx.context), addr, size);
+                let access = self.mmio(cycle, addr, size, write, tx.context);
+                if write.is_none() && access.decoded_lanes != (1 << size as u8) - 1 {
+                    tx.status = CycleStatus::OpenBus;
+                }
+                combine(access, open)
+            }
+            Region::Video(space) => {
+                if let Some(mapping) = tx.video_mapping {
+                    if tx.index + 1 < tx.count {
+                        return 0;
+                    }
+                    let beat = video(aligned(tx.req.addr, tx.req.size), tx.req.size, space);
+                    return self.devices.ppu.finish_read(cycle, beat, mapping);
+                }
+                let beat = video(addr, size, space);
+                self.devices
+                    .ppu
+                    .apply_port(cycle, beat, write.map_or(PortOp::Read, PortOp::Write))
+            }
+            Region::Rom(window) => self.rom(cycle, *tx, addr, window, write),
+            Region::Backup => {
+                let byte = |data: u32| (data >> (8 * (tx.req.addr & (size as u32 - 1)))) as u8;
+                let access = self.devices.cart.backup_byte(
+                    GbaCut::new(reference(at)),
+                    tx.req.addr,
+                    write.map_or(ByteOp::Read, |data| ByteOp::Write(byte(data))),
+                );
+                self.board
+                    .irq
+                    .request(u16::from(access.signals.game_pak_irq) << 13);
+                if tx.dma_channel.is_some() {
+                    self.dma.pak_sequential = true;
+                }
+                if write.is_some() {
+                    0
+                } else {
+                    (u32::from(access.data) * 0x0101_0101) & mask(size)
+                }
+            }
+        }
+    }
+
+    fn rom(
+        &mut self,
+        at: MasterCycle,
+        tx: Transfer,
+        addr: u32,
+        window: PakWindow,
+        write: Option<u32>,
+    ) -> u32 {
+        let n = tx.index == 0 && tx.n;
+        if n {
+            self.board.pak_latch = (addr >> 1) & 0x00ff_ffff;
+        }
+        let size = tx.req.size;
+        let data = match write {
+            None => RomOp::Read,
+            Some(value) if size == Size::Byte => RomOp::Write((value as u16 & 0xff) * 0x101),
+            Some(value) => RomOp::Write(value as u16),
+        };
+        let access = self.devices.cart.rom_beat(
+            GbaCut::new(reference(at.0)),
+            PakBeat {
+                raw_addr: if size == Size::Byte {
+                    tx.req.addr
+                } else {
+                    addr
+                },
+                window,
+                halfword_addr: self.board.pak_latch,
+                sequence: if n {
+                    PakSequence::NonSequential
+                } else {
+                    PakSequence::Sequential
+                },
+                initiator: tx.dma_channel.map_or(PakInitiator::Arm, |ch| {
+                    PakInitiator::Dma(CHANNELS[usize::from(ch)])
+                }),
+                logical_addr: tx.req.addr,
+                logical_size: size,
+                logical_write: tx.req.kind.is_write().then_some(tx.req.data),
+                beat_index: tx.index,
+                beat_count: tx.count,
+                dma: tx
+                    .dma_channel
+                    .map(|ch| self.dma.channels[usize::from(ch)].framing()),
+            },
+            data,
+        );
+        self.board.pak_latch = (self.board.pak_latch + 1) & 0x00ff_ffff;
+        if tx.dma_channel.is_some() {
+            self.dma.pak_sequential = true;
+        }
+        self.board
+            .irq
+            .request(u16::from(access.signals.game_pak_irq) << 13);
+        if write.is_some() {
+            0
+        } else if size == Size::Byte {
+            u32::from(access.data.to_le_bytes()[(addr & 1) as usize])
+        } else {
+            u32::from(access.data)
+        }
+    }
+}
+
+fn video(addr: u32, size: Size, space: VideoSpace) -> VideoBeat {
+    VideoBeat {
+        addr,
+        space,
+        size,
+        lanes: (1 << size as u8) - 1,
+    }
+}
+
+fn combine(reply: MmioReply, open: u32) -> u32 {
+    top_bus::arm::merge_lanes(open, reply.value, reply.decoded_lanes)
+}
+
+fn extract(word: u32, addr: u32, size: Size) -> u32 {
+    extract_read(word, size, addr, ArmEndian::Little)
+}
+
+fn emit(trace: &mut Option<&mut dyn FnMut(GbaEvent)>, event: impl FnOnce() -> GbaEvent) {
+    if let Some(trace) = trace {
+        trace(event());
+    }
+}
+
+struct PixelOutput<'a>(&'a mut dyn FrameSink);
+
+impl AgbPixelSink for PixelOutput<'_> {
+    fn pixel(&mut self, at: MasterCycle, _: u16, y: u16, bgr555: u16) {
+        if self.0.wants_pixels() {
+            self.0.span(
+                Span {
+                    raster: y,
+                    start: reference(at.0),
+                    period: CYCLE * 4,
+                },
+                &[PixelCode(
+                    u32::from(bgr555) | ((super::GBA_VIDEO_SOURCE as u32) << 24),
+                )],
+            );
+        }
+    }
+}
+
+impl Machine {
+    fn mmio(
+        &mut self,
+        at: MasterCycle,
+        addr: u32,
+        size: Size,
+        data: Option<u32>,
+        context: Context,
+    ) -> MmioReply {
+        if addr as u16 & !3 == 0x0800 {
+            if !self.has_wram_control() {
+                return MmioReply::default();
+            }
+            if let Some(value) = data {
+                self.board.wram =
+                    merge_bytes(self.board.wram, addr as u16 & 3, size, value) & WRAM_MASK;
+                return MmioReply::default();
+            }
+            return MmioReply {
+                value: extract(self.board.wram, addr, size),
+                decoded_lanes: (1 << size as u8) - 1,
+            };
+        }
+        let offset = addr as u16;
+        if addr & 0x00ff_0000 != 0 {
+            return MmioReply::default();
+        }
+        let op = data.map_or(Mmio::Read { offset, size }, |value| Mmio::Write {
+            offset,
+            size,
+            value,
+        });
+        match offset {
+            0..=0x57 => return self.devices.ppu.mmio(at, op),
+            0x60..=0xa7 => return self.devices.sound.mmio(at, op),
+            0x120..=0x12f | 0x134..=0x15b => return self.devices.sio.mmio(at, op),
+            _ => {}
+        }
+        let Some(value) = data else {
+            return self.peek_io(at.0, addr, size);
+        };
+        match offset {
+            0xb0..=0xdf => self.dma.write(at.0, offset, size, value),
+            0x100..=0x10f => self.timers.write(at.0, offset, size, value),
+            0x130..=0x133 => {
+                if offset >= 0x132 {
+                    self.board.irq.key_control(offset - 0x132, size, value);
+                } else if size == Size::Long {
+                    self.board.irq.key_control(0, Size::Word, value >> 16);
+                }
+            }
+            0x204..=0x205 => {
+                let old = self.board.waitcnt;
+                let next = merge_bytes(u32::from(old), offset - 0x204, size, value) as u16 & 0x5fff;
+                if old & WAIT_PREFETCH != 0 && next & WAIT_PREFETCH == 0 {
+                    self.board.prefetch.force_n = true;
+                }
+                self.board.waitcnt = next;
+            }
+            0x200..=0x203 | 0x208..=0x20b => {
+                for lane in 0..size as u16 {
+                    self.board
+                        .irq
+                        .write_byte(offset + lane, (value >> (8 * lane)) as u8);
+                }
+            }
+            0x300..=0x303 if Region::at(context.pc, self.board.wram) == Region::Bios => {
+                if offset == 0x300 {
+                    self.board.post |= value & 1 != 0;
+                }
+                if offset <= 0x301 && offset + size as u16 > 0x301 {
+                    let halt = value >> (8 * (0x301 - offset));
+                    if halt & 0x80 == 0 {
+                        self.board.halt_at = Some(at.0 + 1);
+                    }
+                }
+            }
+            _ => {}
+        }
+        MmioReply::default()
+    }
+
+    const fn has_wram_control(&self) -> bool {
+        !matches!(self.identity.console, GbaConsole::Ds | GbaConsole::DsLite)
+    }
+
+    fn peek_io(&self, at: u64, addr: u32, size: Size) -> MmioReply {
+        if self.has_wram_control() && addr as u16 & !3 == 0x0800 {
+            return MmioReply {
+                value: extract(self.board.wram, addr, size),
+                decoded_lanes: (1 << size as u8) - 1,
+            };
+        }
+        if addr & 0x00ff_0000 != 0 {
+            return MmioReply::default();
+        }
+        let offset = addr as u16;
+        match offset {
+            0..=0x57 => self.devices.ppu.peek_mmio(offset, size),
+            0x60..=0xa7 => SilentSound::peek_mmio(offset, size),
+            _ => read_mmio_lanes(offset, size, |lane| match lane {
+                0xb0..=0xdf => self.dma.read(lane),
+                0x100..=0x10f => Some(self.timers.read(at, lane)),
+                0x120..=0x12f | 0x134..=0x15b => self.devices.sio.read(lane),
+                0x130..=0x133 | 0x200..=0x203 | 0x208..=0x209 => self.board.irq.read(lane),
+                0x204..=0x205 => Some(self.board.waitcnt.to_le_bytes()[usize::from(lane & 1)]),
+                0x206..=0x207 | 0x20a..=0x20b | 0x301..=0x303 => Some(0),
+                0x300 => Some(u8::from(self.board.post)),
+                _ => None,
+            }),
+        }
+    }
+
+    pub(super) fn peek(&self, at: GbaCut, address: u32, size: Size) -> u32 {
+        let addr = aligned(address, size);
+        let context = self.board.context;
+        match Region::at(addr, self.board.wram) {
+            Region::Bios if Region::at(context.pc, self.board.wram) == Region::Bios => {
+                read_bytes(&self.bios, (addr & 0x3fff) as usize, size)
+            }
+            Region::Bios => extract(self.board.bios_latch, addr, size),
+            Region::Open => extract(self.board.open_word(context), addr, size),
+            Region::Ewram => read_bytes(self.ewram.bytes(), (addr & 0x3ffff) as usize, size),
+            Region::Iwram => read_bytes(self.iwram.bytes(), (addr & 0x7fff) as usize, size),
+            Region::Io => combine(
+                self.peek_io(self.board.tick.saturating_sub(1), addr, size),
+                extract(self.board.open_word(context), addr, size),
+            ),
+            Region::Video(space) if size == Size::Long && space != VideoSpace::Oam => {
+                let low = self.devices.ppu.peek_port(video(addr, Size::Word, space));
+                let high = self
+                    .devices
+                    .ppu
+                    .peek_port(video(addr + 2, Size::Word, space));
+                low | (high << 16)
+            }
+            Region::Video(space) => self.devices.ppu.peek_port(video(addr, size, space)),
+            Region::Backup => {
+                (u32::from(self.devices.cart.peek_backup(address)) * 0x0101_0101) & mask(size)
+            }
+            Region::Rom(_) => peek_rom(&self.devices.cart, at, addr, size),
+        }
+    }
+
+    fn start_new(
+        &mut self,
+        at: u64,
+        arm_committed: bool,
+        trace: &mut Option<&mut dyn FnMut(GbaEvent)>,
+    ) {
+        self.dma.activate(at);
+        if self.dma.drain == Some(at) {
+            self.dma.drain = None;
+        }
+        if self.board.held.is_none() && !self.board.lock && self.dma.drain.is_none() {
+            if let Some(ch) = self.dma.ready() {
+                if self.dma.startup.is_some_and(|due| due <= at) || self.dma.segment.is_some() {
+                    self.dma.startup = None;
+                    if self.dma.segment != Some(ch) {
+                        self.dma.segment = Some(ch);
+                        self.dma.pak_sequential = false;
+                    }
+                    self.dma.unit = Some(ch);
+                    let channel = self.dma.channels[usize::from(ch)];
+                    self.start_dma(at, ch, channel.source, channel.size(), None, trace);
+                } else if self.dma.startup.is_none() {
+                    self.dma.startup = Some(at + 1);
+                }
+            } else if self.dma.segment.take().is_some() || self.dma.startup.take().is_some() {
+                self.dma.drain = Some(at + 1);
+            }
+        }
+        if self.board.halt_at.is_some_and(|deadline| deadline <= at)
+            && self.cpu.snapshot().at_boundary
+        {
+            self.board.halt_at = None;
+            self.board.halted = true;
+        }
+        if self.board.halted && self.board.irq.wake && self.board.wake_at.is_none() {
+            self.board.wake_at = Some(at + 1);
+        }
+        if self.board.wake_at == Some(at) {
+            self.board.halted = false;
+            self.board.wake_at = None;
+            let woke = self.cpu.wake_at(at);
+            debug_assert!(woke);
+        }
+        if !(self.board.halted || self.board.halt_at.is_some() && self.cpu.snapshot().at_boundary) {
+            self.arm_step(at, None, arm_committed, trace);
+        }
+    }
+
+    fn start_dma(
+        &mut self,
+        at: u64,
+        ch: u8,
+        address: u32,
+        size: Size,
+        data: Option<u32>,
+        trace: &mut Option<&mut dyn FnMut(GbaEvent)>,
+    ) {
+        let req = arm_cycle_req(
+            DMA[usize::from(ch)] as u8,
+            self.dma.seq,
+            if data.is_some() {
+                CycleKind::Write
+            } else {
+                CycleKind::Read
+            },
+            address,
+            size,
+            data.unwrap_or_default(),
+            Time::gba(at),
+            ArmMeta {
+                cycle: if self.dma.pak_sequential {
+                    ArmCycleKind::Sequential
+                } else {
+                    ArmCycleKind::NonSequential
+                },
+                privileged: false,
+            },
+        );
+        self.dma.seq = self.dma.seq.wrapping_add(1);
+        let tx = self.board.begin(
+            req,
+            self.board.context,
+            at,
+            Some((ch, self.dma.pak_sequential)),
+            self.identity.console,
+            self.devices.ppu.begin_read(),
+        );
+        self.board.held = Some(tx);
+        emit(trace, || GbaEvent::Grant(tx.grant_receipt()));
+    }
+
+    fn complete_dma(
+        &mut self,
+        at: u64,
+        index: u8,
+        tx: Transfer,
+        data: u32,
+        trace: &mut Option<&mut dyn FnMut(GbaEvent)>,
+    ) {
+        if tx.req.kind.is_write() {
+            let irq = self.dma.complete_unit(index, tx.req.size);
+            self.board.irq.request(irq);
+            if irq != 0 {
+                emit(trace, || GbaEvent::IrqRequest {
+                    at: GbaCut::new(reference(at)),
+                    bits: irq,
+                });
+            }
+        } else {
+            let ch = &mut self.dma.channels[usize::from(index)];
+            if tx.req.addr >= 0x0200_0000 {
+                ch.data = if tx.req.size == Size::Word {
+                    (data & 0xffff) * 0x1_0001
+                } else {
+                    data
+                };
+                self.board.dma_latch = ch.data;
+            }
+            let dest = ch.dest;
+            let data = if tx.req.size == Size::Word {
+                (ch.data >> (8 * (dest & 2))) & 0xffff
+            } else {
+                ch.data
+            };
+            self.start_dma(at, index, dest, tx.req.size, Some(data), trace);
+        }
+    }
+
+    fn arm_step(
+        &mut self,
+        at: u64,
+        result: Option<(u32, Cycle)>,
+        committed_here: bool,
+        trace: &mut Option<&mut dyn FnMut(GbaEvent)>,
+    ) {
+        if self.cpu.now() > at && result.is_none() {
+            return;
+        }
+        let irq = Received {
+            level: u8::from(self.board.irq.pin),
+            since: self.board.irq.pin_since,
+            edge_id: 0,
+        };
+        let blocked = self.board.held.is_some()
+            || !self.board.lock
+                && (self.dma.unit.is_some()
+                    || self.dma.startup.is_some()
+                    || self.dma.drain.is_some()
+                    || self.dma.segment.is_some());
+        // The CPU's internal deadline and bank-conflict counters are measured
+        // in oscillator cycles. The board converts only at its public seam.
+        let completion_only = result.is_some();
+        let mut bus = ArmPort {
+            board: &mut self.board,
+            at,
+            result,
+            blocked,
+            console: self.identity.console,
+            video_mapping: self.devices.ppu.begin_read(),
+            committed_here,
+            trace,
+        };
+        if completion_only {
+            bus.board.context = self.cpu.snapshot().into();
+            self.cpu.run(
+                &mut bus,
+                &GbaInputs { irq },
+                Limit {
+                    until: at + 1,
+                    steps: 1,
+                },
+            );
+        } else {
+            // A CPU bus transaction starts once, but local micro-operations
+            // on the same oscillator edge may precede it.
+            loop {
+                bus.board.context = self.cpu.snapshot().into();
+                self.cpu.run(
+                    &mut bus,
+                    &GbaInputs { irq },
+                    Limit {
+                        until: at + 1,
+                        steps: 1,
+                    },
+                );
+                if self.cpu.now() > at
+                    || bus.board.held.is_some_and(|tx| tx.dma_channel.is_none())
+                    || bus.board.posted.is_some()
+                {
+                    break;
+                }
+            }
+        }
+        self.board.context = self.cpu.snapshot().into();
+    }
+
+    pub(super) fn valid_board(
+        b: &Board,
+        dma: &Dma,
+        timers: &Timers,
+        cpu: &GbaCpu,
+        cut: GbaCut,
+    ) -> bool {
+        let snapshot = cpu.snapshot();
+        let next = b.tick;
+        let edge = cut.edge();
+        let phase_ok = next == edge.div_ceil(CYCLE)
+            && b.field_start <= edge
+            && b.field_start % CYCLE == 0
+            && b.mutation
+                .is_none_or(|m| m.edge == edge && edge != u64::MAX);
+        if !phase_ok {
+            return false;
+        }
+        b.wram & !WRAM_MASK == 0
+            && b.waitcnt & !0x5fff == 0
+            && b.pak_latch <= 0x00ff_ffff
+            && b.prefetch.valid()
+            && b.irq.valid(next)
+            && dma.valid(next)
+            && timers.valid(next)
+            && (cpu.now() <= next
+                || b.held
+                    .is_some_and(|tx| tx.dma_channel.is_none() && tx.end == Some(cpu.now())))
+            && b.context == Context::from(snapshot)
+            && b.inputs.iter().flatten().all(|i| {
+                i.edge >= edge
+                    && i.edge < u64::MAX
+                    && i.keys.is_none_or(|keys| keys <= 0x03ff)
+                    && b.last_input
+                        .is_some_and(|last| (i.edge, i.seq) <= (last.edge, last.seq))
+            })
+            && b.inputs.windows(2).all(|pair| {
+                pair[1].is_none_or(|right| {
+                    pair[0].is_some_and(|left| (left.edge, left.seq) < (right.edge, right.seq))
+                })
+            })
+            && b.wake_at.is_none_or(|at| b.halted && at == next)
+            && (!b.halted || snapshot.at_boundary)
+            && b.posted.is_none_or(|posted| {
+                posted.req.master == ARM.master && valid_request(posted.req, next)
+            })
+            && b.held.is_none_or(|tx| {
+                tx.index < tx.count
+                    && (1..=2).contains(&tx.count)
+                    && tx.req.request.edge <= tx.grant
+                    && tx.grant <= tx.beat_grant
+                    && tx.beat_grant < next
+                    && tx.due >= next
+                    && tx.end.is_none_or(|end| (tx.due..=next + 18).contains(&end))
+                    && tx.wram & !WRAM_MASK == 0
+                    && tx.video_mapping.is_some()
+                        == (matches!(tx.region(), Region::Video(_)) && !tx.req.kind.is_write())
+                    && tx.video_mapping.is_none_or(|mode| mode < 8)
+                    && valid_request(tx.req, next)
+                    && tx
+                        .dma_channel
+                        .is_none_or(|ch| ch < 4 && tx.req.master == ch + 1)
+            })
+            && b.held.and_then(|tx| tx.dma_channel) == dma.unit
+            && match (
+                b.posted,
+                b.held.filter(|tx| tx.dma_channel.is_none()),
+                cpu.bus_receipt(),
+            ) {
+                (Some(posted), None, Some(GbaBusReceipt::Posted(req))) => posted.req == req,
+                (None, Some(tx), Some(GbaBusReceipt::Granted { request, effect })) => {
+                    tx.req == request && tx.end == effect
+                }
+                (None, None, None) => true,
+                _ => false,
+            }
+    }
+}
+
+fn peek_rom(cart: &Slot, at: GbaCut, addr: u32, size: Size) -> u32 {
+    // The bus passes the address inside one wait-state window.
+    let halfword = |addr: u32| cart.peek_rom(at, (addr >> 1) & 0x00ff_ffff);
+    let low = halfword(addr);
+    match size {
+        Size::Byte => u32::from(low.to_le_bytes()[(addr & 1) as usize]),
+        Size::Word => u32::from(low),
+        Size::Long => u32::from(low) | (u32::from(halfword(addr + 2)) << 16),
+    }
+}
+
+fn valid_request(req: CycleReq, next: u64) -> bool {
+    req.request.domain == DomainId::Gba
+        && req.request.edge < next
+        && matches!(
+            req.kind,
+            CycleKind::Read
+                | CycleKind::Write
+                | CycleKind::Fetch
+                | CycleKind::RmwRead
+                | CycleKind::RmwWrite
+        )
+        && req.fc <= 3
+        && req.refresh.is_none()
+        && req.extra_clocks == 0
+}
+
+struct ArmPort<'b, 't, 'p> {
+    board: &'b mut Board,
+    at: u64,
+    result: Option<(u32, Cycle)>,
+    blocked: bool,
+    console: GbaConsole,
+    video_mapping: u8,
+    committed_here: bool,
+    trace: &'t mut Option<&'p mut dyn FnMut(GbaEvent)>,
+}
+
+impl Bus for ArmPort<'_, '_, '_> {
+    const OBSERVED: bool = true;
+
+    fn cycle(&mut self, req: &CycleReq) -> Access {
+        if !valid_request(*req, self.at + 1)
+            || req.master != ARM.master
+            || self.board.posted.is_some_and(|posted| posted.req != *req)
+        {
+            return Access::Posted;
+        }
+        if self.blocked || self.board.held.is_some() {
+            self.board.posted.get_or_insert(Posted {
+                req: *req,
+                context: self.board.context,
+            });
+            return Access::Posted;
+        }
+        let context = self
+            .board
+            .posted
+            .take()
+            .map_or(self.board.context, |posted| posted.context);
+        let tx = self.board.begin(
+            *req,
+            context,
+            self.at,
+            None,
+            self.console,
+            self.video_mapping,
+        );
+        self.board.held = Some(tx);
+        emit(self.trace, || GbaEvent::Grant(tx.grant_receipt()));
+        Access::Granted(Timing {
+            grant: self.at,
+            sample: SampleAt::None,
+            effect: tx.end,
+            end: tx.end,
+        })
+    }
+
+    fn finish(&mut self, master: MasterId, seq: u32) -> Finish {
+        if master != ARM.master || self.result.is_none_or(|(token, _)| token != seq) {
+            Finish::Pending
+        } else {
+            self.result
+                .take()
+                .map_or(Finish::Pending, |(_, cycle)| Finish::Done(cycle))
+        }
+    }
+
+    fn granted(&self, master: MasterId, seq: u32) -> bool {
+        master == ARM.master
+            && (self
+                .board
+                .held
+                .is_some_and(|tx| tx.req.master == master && tx.req.seq == seq)
+                || self.result.is_some_and(|(token, _)| token == seq))
+    }
+
+    fn abandon(&mut self, master: MasterId, at: u64) -> u64 {
+        if master == ARM.master {
+            self.board.held = self.board.held.filter(|tx| tx.req.master != master);
+            self.board.posted = None;
+            self.board.lock = false;
+        }
+        at
+    }
+
+    fn dismiss(&mut self, _: MasterId, _: u64) {}
+
+    fn until(&self) -> u64 {
+        self.at + 1
+    }
+
+    fn charge(&mut self, nominal: u16) -> u32 {
+        u32::from(nominal)
+    }
+
+    fn arm_execute(&mut self, _: MasterId, _: u64, execute: u32, pc: u32) {
+        self.board.context.execute = execute;
+        self.board.context.pc = pc;
+    }
+
+    fn instruction_retired(&mut self, at: u64) {
+        // Internal work completes architecturally when charged, whose commit
+        // is the current scheduler edge even if the next CPU edge is later.
+        emit(self.trace, || GbaEvent::Retired {
+            at: GbaCut::new(reference(at.min(self.at))),
+        });
+    }
+
+    fn committed(&mut self, at: u64) {
+        self.committed_here |= at == self.at;
+    }
+
+    fn probe_boundary(&mut self, event: &ProbeEvent, _: u64) {
+        if matches!(event, ProbeEvent::HandlerEntry { .. }) {
+            self.probe(event);
+        }
+    }
+
+    fn probe(&mut self, event: &ProbeEvent) {
+        if let Some(trace) = self.trace {
+            if let Some(event) = GbaEvent::arm(*event, self.committed_here) {
+                trace(event);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+impl Machine {
+    pub(super) fn seed_rom_fixture(&mut self, thumb: bool, prefetch: bool) {
+        let mut regs = self.cpu.snapshot().architecture;
+        regs.cpsr |= u32::from(thumb) << 5;
+        regs.r[0] = 0x1234_5678;
+        regs.r[1] = 1;
+        self.cpu = GbaCpu::boot(ARM, 0, 0x0800_0000, regs);
+        self.board.context = self.cpu.snapshot().into();
+        self.board.waitcnt = if prefetch { WAIT_PREFETCH } else { 0 };
+    }
+
+    pub(super) fn seed_dma_fixture(&mut self, at: u64, source: u32, count: u16) {
+        self.dma.write(at, 0xd4, Size::Long, source);
+        self.dma.write(at, 0xd8, Size::Long, 0x0300_0100);
+        self.dma
+            .write(at, 0xdc, Size::Long, 0x8000_0000 | u32::from(count));
+    }
+
+    pub(super) fn seed_split_fixture(&mut self) {
+        ram_access(&mut self.iwram, 0, Size::Long, Some(0x89ab_cdef));
+        self.dma.write(0, 0xd4, Size::Long, 0x0300_0000);
+        self.dma.write(0, 0xd8, Size::Long, 0x0200_0000);
+        self.dma.write(0, 0xdc, Size::Long, 0x8400_0001);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Board, GbaConsole, Region, Size};
+
+    #[test]
+    fn wram_rows_resolve_aliases_and_lockup() {
+        let mut board = Board::cold(0);
+        assert!(Region::at(0x02ff_ffff, board.wram) == Region::Ewram);
+        assert_eq!(board.wait(Region::Ewram, true, GbaConsole::Agb001), 3);
+        board.wram = 0x0e00_0020;
+        assert_eq!(board.wait(Region::Ewram, true, GbaConsole::Ags101), 2);
+        assert_eq!(board.wait(Region::Ewram, false, GbaConsole::Oxy001), 0);
+        board.wram = 0x0f00_0020;
+        assert_eq!(board.wait(Region::Ewram, false, GbaConsole::Agb001), 0);
+        board.wram = 0x0d00_0000;
+        assert!(Region::at(0x0200_0000, board.wram) == Region::Iwram);
+        board.wram = 0x0d00_0021;
+        assert!(Region::at(0x0200_0000, board.wram) == Region::Bios);
+        assert!(Region::at(0x0000_0000, board.wram) == Region::Ewram);
+        assert_eq!(super::extract(board.wram, 0x04ff_0802, Size::Word), 0x0d00);
+    }
+}

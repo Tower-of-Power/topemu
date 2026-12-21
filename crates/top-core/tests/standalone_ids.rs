@@ -143,6 +143,46 @@ fn run<C: Composition>(system: &mut System<C>, kind: TableKind, expected_sources
 }
 
 #[test]
+fn jaguar_core_state_identity() {
+    use top_core::jag::{AUDIO_CHUNK, DEVICE_CHUNKS, Jag, JagMachine};
+    use top_state::{Stateful, file::locked_layout};
+    use top_time::DomainId;
+
+    assert_eq!(Jag::REFERENCE_DOMAIN, DomainId::Jag);
+    assert_eq!((JagMachine::CHUNK, JagMachine::VERSION), (*b"JAGB", 1));
+    assert_eq!(
+        DEVICE_CHUNKS,
+        [
+            (*b"JAGB", [0; 4]),
+            (*b"JBUS", [1, 0, 0, 0]),
+            (*b"JG68", [2, 0, 0, 0]),
+            (*b"JTOM", [3, 0, 0, 0]),
+            (*b"JRIS", [3, 1, 0, 0]),
+            (*b"JOPR", [3, 2, 0, 0]),
+            (*b"JBLT", [3, 3, 0, 0]),
+            (*b"JJRY", [4, 0, 0, 0]),
+            (*b"JRIS", [4, 1, 0, 0]),
+            (*b"JPRT", [5, 0, 0, 0]),
+            (*b"JCRT", [6, 0, 0, 0]),
+            (*b"JBUT", [7, 0, 0, 0]),
+            (*b"JDRV", [7, 1, 0, 0]),
+            (*b"JNVM", [7, 2, 0, 0]),
+        ]
+    );
+    assert_eq!(AUDIO_CHUNK, (*b"JAUD", [8, 0, 0, 0]));
+    for (tag, digest) in [
+        (*b"JAGB", 0xd1cb_c3e3_8548_1429),
+        (*b"JBUS", 0x7f2e_8aa9_7490_e732),
+        (*b"JG68", 0x686e_e6c0_6b07_9e5d),
+        (*b"JTOM", 0x4315_4564_94f6_ace5),
+        (*b"JRIS", 0x3fb5_7584_32a6_0a16),
+        (*b"JPRT", 0x2d68_ac50_cbae_e2df),
+    ] {
+        assert_eq!(locked_layout(tag, 1), Some(digest));
+    }
+}
+
+#[test]
 fn md_tables_files_and_probes() {
     let md = KINDS.map(|kind| {
         let mut system = System::<Md>::power_on(
@@ -1280,7 +1320,7 @@ fn nes_standalone_identity_and_file_round_trip() {
     }
 }
 
-fn lynx_file_chunks(bytes: &[u8]) -> Vec<([u8; 4], u16, u64)> {
+fn file_chunks(bytes: &[u8]) -> Vec<([u8; 4], u16, u64)> {
     // Skip the 22-byte TOPS envelope (MAGIC:4, FORMAT:2, epoch:4, schema:8, reserved:4).
     let mut rest = &bytes[22..];
     let mut chunks = Vec::new();
@@ -1378,7 +1418,7 @@ fn lynx_standalone_and_link_identity() {
     let bll_len = bll_sys
         .lynx_save_file(&mut bll_buf, &mut bll_tools)
         .unwrap();
-    let bll_chunks = lynx_file_chunks(&bll_buf[..bll_len]);
+    let bll_chunks = file_chunks(&bll_buf[..bll_len]);
     for expected in expected_seat_chunks {
         assert!(
             bll_chunks.contains(&expected),
@@ -1446,7 +1486,7 @@ fn lynx_standalone_and_link_identity() {
     let stock_len = stock
         .lynx_save_file(&mut stock_buf, &mut stock_tools)
         .unwrap();
-    let stock_chunks = lynx_file_chunks(&stock_buf[..stock_len]);
+    let stock_chunks = file_chunks(&stock_buf[..stock_len]);
     for expected in expected_seat_chunks {
         assert!(
             stock_chunks.contains(&expected),
@@ -1504,7 +1544,7 @@ fn lynx_standalone_and_link_identity() {
     let link_len = link
         .lynx_link_save_file(&mut link_buf, &mut link_tools)
         .unwrap();
-    let link_chunks = lynx_file_chunks(&link_buf[..link_len]);
+    let link_chunks = file_chunks(&link_buf[..link_len]);
     assert!(
         link_chunks.contains(&(*b"LXLK", 1, 0x51b8_d868_f433_1d52)),
         "missing LXLK v1 in {link_chunks:?}"
@@ -1577,6 +1617,25 @@ fn gba_shared_tags_are_append_only() {
 }
 
 #[test]
+fn gba_standalone_board_identity() {
+    use top_core::gba::{GBA_BEHAVIOR_EPOCH, GBA_MACHINE_TAG, gba_file_layouts};
+    use top_state::file;
+
+    assert_eq!((GBA_MACHINE_TAG, GBA_BEHAVIOR_EPOCH), (*b"GBA1", 1));
+    let layouts = gba_file_layouts();
+    assert_eq!(
+        layouts[1..]
+            .iter()
+            .map(|(tag, version, _)| (*tag, *version))
+            .collect::<Vec<_>>(),
+        [(*b"GBAB", 1), (*b"GBAD", 1), (*b"GBAT", 1), (*b"GBAC", 1)]
+    );
+    for (tag, version, layout) in layouts {
+        file::assert_locked_layout(tag, version, layout);
+    }
+}
+
+#[test]
 fn king_chip_chunk_identity() {
     use top_huc6272::{CHUNK, KRAM_ID, KingState, SCHEMA, VERSION};
     use top_state::file;
@@ -1584,7 +1643,7 @@ fn king_chip_chunk_identity() {
     let digest = file::layout::<KingState>();
     assert_eq!(
         (CHUNK, VERSION, digest),
-        (*b"KING", 1, 0x4f43_8dda_8be1_2df1)
+        (*b"KING", 2, 0x6539_f832_bd5b_8a43)
     );
     assert_eq!((SCHEMA.tag, SCHEMA.version), (CHUNK, VERSION));
     assert_eq!((KRAM_ID.path, KRAM_ID.key), (CHUNK, 1));
@@ -1607,4 +1666,53 @@ fn atari_5200_baseline_registration() {
     assert_eq!(a5200::FIELD_TICKS, 2_688_120);
     assert_eq!(a5200::FIELD_MAX, 2_698_380);
     assert_eq!(a5200::FIRST_FIELD_CUT, 2_544_480);
+}
+
+#[test]
+fn pce_core1_identity() {
+    use top_core::pce::{Pce, PceProfile};
+
+    let sys = System::new_pce(PceProfile::default(), &[0; 8192], INSTANCE).unwrap();
+    assert_eq!(Pce::REFERENCE_DOMAIN, top_time::DomainId::Pce);
+    let tables = KINDS.map(|kind| Pce::table(kind).fingerprint());
+    assert_eq!(tables, [0x0fd9_03a2_74b6_e875; 3]);
+    assert_eq!(sys.pce_schema_digest(), 0x1abc_446c_b465_bf85);
+    assert_eq!(
+        sys.pce_fingerprint(),
+        [
+            0x61, 0x3e, 0xa0, 0x72, 0xfb, 0xdf, 0x31, 0xe9, 0xc9, 0x5a, 0x0a, 0x72, 0xc2, 0x13,
+            0x4a, 0x85
+        ]
+    );
+    let mut tools = sys.pce_file_tools().unwrap();
+    let mut file = vec![0; tools.bound];
+    let len = sys.pce_save_file(&mut file, &mut tools).unwrap();
+    let chunks = file_chunks(&file[..len]);
+    for expected in [
+        (*b"PCCA", 1, 0x5d48_b05d_66de_8786),
+        (*b"6280", 1, 0x42bd_d9d4_2399_9c11),
+        (*b"PCIO", 1, 0xc0d8_58c9_9802_f473),
+        (*b"PCMX", 1, 0x6b19_a695_b51e_3b51),
+        (*b"PCEB", 1, 0xadd1_2aea_fcf9_8c25),
+        (*b"PCVT", 1, 0x968a_694c_5909_0c09),
+    ] {
+        assert!(
+            chunks.contains(&expected),
+            "missing PCE instance {expected:?}"
+        );
+    }
+}
+
+#[test]
+fn pcfx_cd_target_chunk_identity() {
+    use top_huc6272::scsi::{BUFFER_ID, DriveState, SCHEMA};
+    use top_state::file;
+
+    let digest = file::layout::<DriveState>();
+    assert_eq!(
+        (SCHEMA.tag, SCHEMA.version, digest),
+        (*b"CD00", 1, 0x28d3_5bdb_c256_e8fe)
+    );
+    assert_eq!((BUFFER_ID.path, BUFFER_ID.key), (SCHEMA.tag, 1));
+    file::assert_locked_layout(SCHEMA.tag, SCHEMA.version, digest);
 }
