@@ -745,6 +745,7 @@
 //! No external source code or fixture data is included in this extract.
 
 #![no_std]
+#![forbid(unsafe_code)]
 
 /// Nominal NTSC-family master clock, in hertz. \[2]\[3]
 pub const MASTER_CLOCK_HZ: u32 = 21_477_270;
