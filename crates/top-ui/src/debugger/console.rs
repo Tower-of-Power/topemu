@@ -107,6 +107,7 @@ fn is_gb_console(view: &View, console: &ConsoleView) -> bool {
 fn line_text(line: &ConsoleLine) -> String {
     let unit = match line.at.domain {
         DomainId::Gb => "GB ticks",
+        DomainId::Gba => "GBA edges",
         _ => "MD ticks",
     };
     format!("[{} {unit}] {}", line.at.edge, line.text)

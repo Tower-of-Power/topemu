@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! HuC6230 SoundBox, the PC-FX stereo audio chip. It combines a six-voice PSG,
+//! `HuC6230` SoundBox, the PC-FX stereo audio chip. It combines a six-voice PSG,
 //! two KING-fed ADPCM decoders and the line input from the CD-DA path. Channel
 //! numbers below are zero-based, so channel 0 is NEC's channel #1.
 //!
@@ -40,7 +40,7 @@
 //!
 //! ### 1. Shared PSG profile
 //!
-//! Use the M-PCE `top-hucpsg` core with its HuC6280A profile (single-source,
+//! Use the M-PCE `top-hucpsg` core with its `HuC6280A` profile (single-source,
 //! M). Supply a clock of one PSG tick per three CPU ticks. A 12-bit period
 //! `F` takes `2*F` PSG ticks per waveform step, hence a complete 32-entry
 //! waveform takes `64*F` PSG ticks (official, N). Pass CPU access timestamp
@@ -279,7 +279,7 @@
 //!   (CD-DA scaling), `src/sound/OwlResampler.cpp:124–162,183–202,415–436`
 //!   (mix before final resampler and clamp). Confidence is single-source.
 //! - N. NEC/Hudson, *PC-FXGA Authoring Software GMAKER Starter Kit,
-//!   Version 1.0, Device Notes: HuC6230*, English translation in
+//!   Version 1.0, Device Notes: `HuC6230`*, English translation in
 //!   [pcfx_toolchain at 0ba9e9814ece14c29206aa9bcad1c74f9432ed19](https://github.com/gameblabla/pcfx_toolchain/tree/0ba9e9814ece14c29206aa9bcad1c74f9432ed19).
 //!   `DOCUMENTATION/ENGLISH_TRANSLATION/C6230/C6230.md:62–168,170–271,273–377,381–513,542–548`.
 //!   Confidence is official for the stated chip interface and limits.
