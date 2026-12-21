@@ -1414,6 +1414,7 @@ impl Driver<'_> {
         }
     }
 
+    #[allow(clippy::too_many_lines)]
     fn run(&mut self, single: bool) {
         self.io.video.timing = None;
         let started =

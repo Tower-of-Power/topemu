@@ -154,7 +154,7 @@ pub(super) struct DesktopLibretro {
     pub rom_for_core_picker: Option<(Option<PathBuf>, Receiver<FileChoice>)>,
     pub request_add_dir: bool,
     pub request_browse_core: Option<BrowseCoreTarget>,
-    pub request_rom_for_core: Option<Option<PathBuf>>,
+    pub request_rom_for_core: Option<PathBuf>,
 }
 
 impl DesktopLibretro {
@@ -292,7 +292,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 self.request_open_libretro(core_path, None, None);
             }
             LibretroSettingsEdit::OpenRomWithCore(core_path) => {
-                self.libretro.request_rom_for_core = Some(Some(core_path));
+                self.libretro.request_rom_for_core = Some(core_path);
             }
             LibretroSettingsEdit::SetExtensionCore {
                 extension,
@@ -409,7 +409,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             }) {
                 self.report(error);
             } else {
-                self.libretro.rom_for_core_picker = Some((core_path, receive));
+                self.libretro.rom_for_core_picker = Some((Some(core_path), receive));
             }
         }
     }
