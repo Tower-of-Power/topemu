@@ -2273,8 +2273,8 @@ mod tests {
         for shift in (0..8).rev() {
             reply = (reply << 1) | u8::from(printer.reply());
             *at += 2048;
-            let printed = printer.shift(byte >> shift & 1 != 0, *at, GbSeat::A, image);
-            page = page.or(printed);
+            let finished = printer.shift(byte >> shift & 1 != 0, *at, GbSeat::A, image);
+            page = page.or(finished);
         }
         (reply, page)
     }

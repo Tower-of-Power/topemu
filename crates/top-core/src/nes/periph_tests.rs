@@ -401,10 +401,7 @@ fn rf_famicom_microphone_cadence_direct_level_pad2_mask_and_non_rf_refusal() {
     for i in 0..8usize {
         pad2 |= (rf_joy.read_port(1, NesConsoleProfile::FamicomRf, 0x40) & 1) << i;
     }
-    assert_eq!(
-        pad2,
-        0xff & !(JoyButton::Select as u8 | JoyButton::Start as u8)
-    );
+    assert_eq!(pad2, !(JoyButton::Select as u8 | JoyButton::Start as u8));
 
     // Stock non-RF profiles refuse microphone events.
     for profile in [
@@ -448,7 +445,7 @@ fn snes_mouse_jack_d0_and_da15_d1_sensitivity_tables_and_saturation() {
     for _ in 0..32 {
         word = (word << 1) | u32::from(joy.read_port(0, nes, 0x40) & 1);
     }
-    assert_eq!(word.to_be_bytes(), [0x00, 0b0110_0001, 0x80 | 28, 24]);
+    assert_eq!(word.to_be_bytes(), [0x00, 0b0110_0001, 0x9c, 24]);
     assert_eq!(joy.read_port(0, nes, 0x40) & 1, 1);
 
     // 2. Famicom DA-15 D1 on /OE2 (`SnesMousePort2`) coexisting with console pad 2 D0.

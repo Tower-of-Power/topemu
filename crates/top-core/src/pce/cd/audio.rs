@@ -200,7 +200,7 @@
 //! |---|---|
 //! | Original IFU-30 rear stereo | The traced IFU adder has magnitudes 8.2/22 for CD-DA and 8.2/27 for ADPCM at its first stage. The following stereo adder applies 62/22 to that stage and to the corresponding PSG input. The resulting midband voltage magnitudes at these named input nodes are about 2.818 PSG, 0.856 conditioned ADPCM and 1.050 CD-DA. The PSG branch has opposite polarity to the two cascaded CD-path stages. The radio-frequency feed sends a summed mono CD+ADPCM signal back to the console. |
 //! | TurboGrafx-CD dock | Stereo output carries the same three source roles. Use the digital reference gains pending a dock-specific level trace. |
-//! | Duo / TurboDuo / Duo-R / Duo-RX | Internal stereo routing through the integrated interface, ADPCM conditioning and volume IC, with mixed outputs and headphone circuitry on the original Duo. Use the digital reference gains pending calibration by board revision. |
+//! | Duo / `TurboDuo` / Duo-R / Duo-RX | Internal stereo routing through the integrated interface, ADPCM conditioning and volume IC, with mixed outputs and headphone circuitry on the original Duo. Use the digital reference gains pending calibration by board revision. |
 //! | Super CD-ROM² add-on | Integrated stereo output and analog fader on the CD paths. Use the digital reference gains pending a unit-specific level trace. |
 //!
 //! IFU voltage-transfer coefficients describe voltages at analog input
