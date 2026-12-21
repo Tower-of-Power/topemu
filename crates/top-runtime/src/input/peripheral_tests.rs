@@ -451,3 +451,51 @@ fn xband_keyboard_host_positions_emit_atomic_set_two_events_on_port_two() {
         ]
     );
 }
+
+#[test]
+fn snes_xband_keyboard_emits_atomic_set_two_events_on_port_two() {
+    let keys = [(0x04, true), (0x04, false), (0x52, true), (0x52, false)]
+        .into_iter()
+        .map(|(usage, pressed)| ControlChange {
+            control: Control::Key(usage),
+            pressed,
+        })
+        .collect();
+    let mut input = Input::for_layout(
+        Host {
+            keys,
+            mouse: TrackballInput::default(),
+        },
+        vec![],
+        Layout::Snes,
+    );
+    let cut = Time::snes_master(456);
+    let mut actual = Vec::new();
+    input
+        .latch(
+            0,
+            cut,
+            [
+                Some(top_session::SNES_JOYPAD),
+                Some(top_session::SNES_XBAND_KEYBOARD),
+            ],
+            |event| {
+                if let HostEventKind::XbandKey { port, scan } = event.kind {
+                    assert_eq!(event.at, Some(cut));
+                    assert_eq!(port, 1);
+                    actual.push(scan);
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        actual,
+        [
+            [0x1c, 0, 0, 0, 0, 0, 0, 0],
+            [0xf0, 0x1c, 0, 0, 0, 0, 0, 0],
+            [0xe0, 0x75, 0, 0, 0, 0, 0, 0],
+            [0xe0, 0xf0, 0x75, 0, 0, 0, 0, 0],
+        ]
+    );
+}

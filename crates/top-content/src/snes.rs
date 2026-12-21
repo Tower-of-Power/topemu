@@ -27,15 +27,23 @@
 //!    qualified by normalized PRG and durable SRAM geometry, independent of
 //!    console board row, clock profile, or IPL firmware identity.
 
-use std::{fmt, fs, path::Path};
+use std::{
+    collections::{HashMap, HashSet},
+    fmt, fs, io,
+    path::Path,
+};
 
 use sha2::{Digest, Sha256};
 pub use top_cart::snes::{
     BANK_64K, BLOCK_32K, BoardProfile, BoardTier, COPIER_HEADER_LEN, CopierHeaderKind,
-    ExplicitLayout, HashBoardEntry, HeaderLocation, Interleave, InternalHeader,
-    LayoutCandidateDiagnostic, MAX_EXHIROM, MAX_PLAIN_ROM, ManifestBoard, Mapper, NormalizedLayout,
-    SlotMediaRole, SnesResolveError, SramKind, deinterleave, inspect_copier_prefix,
-    normalize_layout, resolve_board, resolve_header_fallback, score_headers, slot_media_role,
+    ExplicitLayout, GsuRevision, HashBoardEntry, HeaderLocation, Interleave, InternalHeader,
+    LayoutCandidateDiagnostic, MAX_EXHIROM, MAX_PLAIN_ROM, ManifestBoard, Mapper, NecBusMap,
+    NecChip, NormalizedLayout, SlotMediaRole, SnesResolveError, SramKind, XBAND_JP, XBAND_JP_BYTES,
+    XBAND_JP_ROLE_ID, XBAND_SRAM_BYTES, XBAND_US_V101, XBAND_US_V101_BYTES, XBAND_US_V101_ROLE_ID,
+    XbandFirmwareProfile, XbandFirmwareSpec, deinterleave, identify_snes_xband_sha256,
+    inspect_copier_prefix, normalize_layout, resolve_board, resolve_header_fallback, score_headers,
+    slot_media_role, snes_xband_header_fingerprint, xband_compatible_game_mapper,
+    xband_compatible_nec,
 };
 
 use crate::patch::{self, PatchError, PatchFormat};
@@ -640,6 +648,397 @@ fn apply_patch_chain(
     } else {
         Ok(normalize_repr(&current_bytes, current_repr)?)
     }
+}
+
+/// Pass-through board compatibility of an SNES cartridge beneath XBAND.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SnesXbandBoardStatus {
+    /// Supported plain LoROM / HiROM / ExHiROM board (`xband_compatible_game_mapper`).
+    Supported,
+    /// Supported NEC `uPD7725` DSP-1/2/3/4 pass-through board (`xband_compatible_nec`).
+    SupportedNecDsp,
+    /// Unsupported coprocessor or slot board with its short display label.
+    IncompatibleBoard(&'static str),
+}
+
+/// Classification of an SNES cartridge as an XBAND pass-through candidate.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SnesXbandGameInfo {
+    pub board: SnesXbandBoardStatus,
+    pub fingerprint: Option<(u16, u16)>,
+}
+
+/// Identify a stock SNES XBAND modem image (USA v1.0.1 1 MiB or Japan 2 MiB,
+/// raw or with a verified copier prefix) through D8 layout normalization and
+/// [`identify_snes_xband_sha256`].
+#[must_use]
+pub fn identify_snes_xband(
+    bytes: &[u8],
+    extension: Option<&str>,
+) -> Option<(NormalizedLayout, &'static XbandFirmwareSpec)> {
+    let len = bytes.len();
+    let plausible_size = matches!(len, XBAND_US_V101_BYTES | XBAND_JP_BYTES)
+        || matches!(
+            len.checked_sub(COPIER_HEADER_LEN),
+            Some(XBAND_US_V101_BYTES | XBAND_JP_BYTES)
+        );
+    if !plausible_size {
+        return None;
+    }
+    let normalized = normalize_layout(bytes, extension, None, |candidate| {
+        identify_snes_xband_sha256(candidate.len(), sha256(candidate)).map(|_| Mapper::HiRom)
+    })
+    .ok()?;
+    let spec = identify_snes_xband_sha256(normalized.prg.len(), sha256(&normalized.prg))?;
+    Some((normalized, spec))
+}
+
+/// Compute the SNES XBAND two-field header fingerprint `(stored_checksum, crc16_ccitt)`
+/// for a normalized SNES ROM with the given resolved `mapper` (`xband.rs` note 8).
+#[must_use]
+pub fn snes_xband_fingerprint_for_mapper(rom: &[u8], mapper: Mapper) -> Option<(u16, u16)> {
+    match mapper {
+        Mapper::LoRom { .. } => snes_xband_header_fingerprint(rom, false),
+        Mapper::HiRom => snes_xband_header_fingerprint(rom, true),
+        Mapper::ExHiRom => rom
+            .get(0x40_0000..)
+            .and_then(|upper| snes_xband_header_fingerprint(upper, true))
+            .or_else(|| snes_xband_header_fingerprint(rom, true)),
+        _ => None,
+    }
+}
+
+/// Classify a resolved SNES [`Mapper`] for XBAND pass-through compatibility
+/// using [`xband_compatible_game_mapper`].
+#[must_use]
+pub const fn snes_xband_mapper_board_status(mapper: Mapper) -> SnesXbandBoardStatus {
+    if xband_compatible_game_mapper(mapper) {
+        return SnesXbandBoardStatus::Supported;
+    }
+    match mapper {
+        Mapper::LoRom { .. } | Mapper::HiRom | Mapper::ExHiRom => SnesXbandBoardStatus::Supported,
+        Mapper::Sa1 { .. } => SnesXbandBoardStatus::IncompatibleBoard("SA-1"),
+        Mapper::SuperFx { .. } => SnesXbandBoardStatus::IncompatibleBoard("Super FX"),
+        Mapper::Cx4 { .. } => SnesXbandBoardStatus::IncompatibleBoard("Cx4"),
+        Mapper::St018 => SnesXbandBoardStatus::IncompatibleBoard("ST018"),
+        Mapper::Sdd1 => SnesXbandBoardStatus::IncompatibleBoard("S-DD1"),
+        Mapper::Spc7110 { .. } => SnesXbandBoardStatus::IncompatibleBoard("SPC7110"),
+        Mapper::Obc1 { .. } => SnesXbandBoardStatus::IncompatibleBoard("OBC1"),
+        Mapper::SharpRtc => SnesXbandBoardStatus::IncompatibleBoard("S-RTC"),
+        Mapper::Bsx { .. } => SnesXbandBoardStatus::IncompatibleBoard("BS-X Satellaview"),
+        Mapper::SufamiTurbo { .. } => SnesXbandBoardStatus::IncompatibleBoard("Sufami Turbo"),
+    }
+}
+
+fn classify_unsupported_header(canonical: &[u8]) -> Option<SnesXbandGameInfo> {
+    let candidates = score_headers(canonical);
+    let best_score = candidates.iter().map(|header| header.score).max()?;
+    if best_score <= 0 {
+        return None;
+    }
+    let winners: Vec<InternalHeader> = candidates
+        .into_iter()
+        .filter(|header| header.score == best_score)
+        .collect();
+    if winners.len() != 1 {
+        return None;
+    }
+    let winner = winners[0];
+    let subtype = winner
+        .location
+        .title_offset()
+        .checked_sub(1)
+        .and_then(|idx| canonical.get(idx).copied());
+    let mode = winner.mode_base();
+    if let Some(mapper) = unsupported_header_mapper(winner, mode, subtype) {
+        return Some(SnesXbandGameInfo {
+            board: snes_xband_mapper_board_status(mapper),
+            fingerprint: None,
+        });
+    }
+    if winner.location == HeaderLocation::LoRom && winner.cart_type == 0xf6 && subtype == Some(0x01)
+    {
+        let board = if xband_compatible_nec(
+            NecChip::St010,
+            NecBusMap::Seta,
+            Mapper::LoRom {
+                lower_rom: false,
+                full_sram: false,
+            },
+        ) {
+            SnesXbandBoardStatus::SupportedNecDsp
+        } else {
+            SnesXbandBoardStatus::IncompatibleBoard("ST010 / ST011")
+        };
+        return Some(SnesXbandGameInfo {
+            board,
+            fingerprint: None,
+        });
+    }
+    if matches!(winner.cart_type, 0x03..=0x05) {
+        let nec_board = match (winner.location, mode) {
+            (HeaderLocation::LoRom, 0x20) => Some((
+                Mapper::LoRom {
+                    lower_rom: false,
+                    full_sram: false,
+                },
+                NecBusMap::LoRomUpper,
+                false,
+            )),
+            (HeaderLocation::HiRom, 0x21) => Some((Mapper::HiRom, NecBusMap::HiRom, true)),
+            _ => None,
+        };
+        if let Some((mapper, bus_map, hirom)) = nec_board
+            && xband_compatible_nec(NecChip::Dsp1, bus_map, mapper)
+        {
+            return Some(SnesXbandGameInfo {
+                board: SnesXbandBoardStatus::SupportedNecDsp,
+                fingerprint: snes_xband_header_fingerprint(canonical, hirom),
+            });
+        }
+    }
+    let label = if winner.location == HeaderLocation::ExLoRom || mode == 0x22 {
+        "ExLoROM"
+    } else {
+        "Unsupported coprocessor"
+    };
+    Some(SnesXbandGameInfo {
+        board: SnesXbandBoardStatus::IncompatibleBoard(label),
+        fingerprint: None,
+    })
+}
+
+const fn unsupported_header_mapper(
+    winner: InternalHeader,
+    mode: u8,
+    subtype: Option<u8>,
+) -> Option<Mapper> {
+    match (winner.location, mode, winner.cart_type, subtype) {
+        (HeaderLocation::LoRom, _, 0xf5, Some(0x02)) if winner.map_mode == 0x30 => {
+            Some(Mapper::St018)
+        }
+        (HeaderLocation::LoRom, _, 0x13..=0x15 | 0x1a, _) => Some(Mapper::SuperFx {
+            revision: GsuRevision::Gsu1,
+            battery: false,
+        }),
+        (HeaderLocation::LoRom, _, 0xf3, Some(0x10)) => Some(Mapper::Cx4 { two_rom: false }),
+        (HeaderLocation::LoRom, 0x23, 0x32..=0x35, _) => Some(Mapper::Sa1 { battery: false }),
+        (HeaderLocation::LoRom, 0x22, 0x43 | 0x45, _) => Some(Mapper::Sdd1),
+        (HeaderLocation::HiRom, 0x2a, 0xf5 | 0xf9, _) => Some(Mapper::Spc7110 { rtc: false }),
+        (HeaderLocation::LoRom, 0x20, 0x25, _) => Some(Mapper::Obc1 { mirrors: true }),
+        (HeaderLocation::ExHiRom, 0x25, 0x55, _) => Some(Mapper::SharpRtc),
+        _ => None,
+    }
+}
+
+/// Inspect an SNES cartridge image for XBAND pass-through compatibility and its
+/// two-field OS header fingerprint. Returns `None` for SNES XBAND modem images
+/// or unrecognizable non-SNES bytes.
+#[must_use]
+pub fn inspect_snes_xband_game(bytes: &[u8], file_name: Option<&str>) -> Option<SnesXbandGameInfo> {
+    let ext = extension_of(file_name);
+    if identify_snes_xband(bytes, ext).is_some() {
+        return None;
+    }
+    let opts = SnesLoadOptions {
+        file_name: file_name.map(ToOwned::to_owned),
+        ..SnesLoadOptions::default()
+    };
+    match resolve_snes_bytes(bytes, &opts) {
+        Ok(resolved) => {
+            let board = snes_xband_mapper_board_status(resolved.board.mapper);
+            let fingerprint = (board == SnesXbandBoardStatus::Supported)
+                .then(|| snes_xband_fingerprint_for_mapper(&resolved.rom, resolved.board.mapper))
+                .flatten();
+            Some(SnesXbandGameInfo { board, fingerprint })
+        }
+        Err(SnesContentError::Resolve(SnesResolveError::CompositionRequired(role))) => {
+            let board = match role {
+                SlotMediaRole::BsxMemoryPack => {
+                    SnesXbandBoardStatus::IncompatibleBoard("BS-X Satellaview")
+                }
+                SlotMediaRole::SufamiTurboSlot => {
+                    SnesXbandBoardStatus::IncompatibleBoard("Sufami Turbo")
+                }
+            };
+            Some(SnesXbandGameInfo {
+                board,
+                fingerprint: None,
+            })
+        }
+        Err(SnesContentError::Resolve(SnesResolveError::UnsupportedMapper(_))) => {
+            let normalized = normalize_layout(bytes, ext, None, |_| None).ok()?;
+            classify_unsupported_header(&normalized.prg)
+        }
+        Err(_) => None,
+    }
+}
+
+const fn is_non_trivial_fingerprint((checksum, crc): (u16, u16)) -> bool {
+    !matches!(checksum, 0x0000 | 0xFFFF) && !matches!(crc, 0x0000 | 0xFFFF)
+}
+
+/// Matcher for SNES XBAND OS header fingerprints `(stored_checksum, crc16_ccitt)`
+/// backed by the user's loaded XBAND firmware ROM and optional persisted 64 KiB
+/// XBAND SRAM (`xband.rs` note 8). Used only to list OS-recognized games first
+/// in the desktop picker; never acts as a host allowlist (`xband.rs` note 9).
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct SnesXbandFingerprints {
+    entries: Vec<(u16, u16)>,
+    images: Vec<Vec<u8>>,
+}
+
+impl SnesXbandFingerprints {
+    /// Build a fingerprint matcher from a normalized SNES XBAND firmware ROM
+    /// and an optional persisted 64 KiB XBAND SRAM image.
+    #[must_use]
+    pub fn from_modem(modem_rom: &[u8], modem_sram: Option<&[u8]>) -> Self {
+        let mut images = vec![modem_rom.to_vec()];
+        if let Some(sram) = modem_sram
+            && !sram.is_empty()
+        {
+            images.push(sram.to_vec());
+        }
+        Self {
+            entries: Vec::new(),
+            images,
+        }
+    }
+
+    /// Build a fingerprint matcher from explicit `(stored_checksum, crc16_ccitt)` pairs.
+    #[must_use]
+    pub fn from_entries(entries: impl IntoIterator<Item = (u16, u16)>) -> Self {
+        Self {
+            entries: entries
+                .into_iter()
+                .filter(|&fp| is_non_trivial_fingerprint(fp))
+                .collect(),
+            images: Vec::new(),
+        }
+    }
+
+    /// Whether `fingerprint` appears in the OS fingerprint table or loaded modem images.
+    #[must_use]
+    pub fn contains(&self, fingerprint: (u16, u16)) -> bool {
+        if !is_non_trivial_fingerprint(fingerprint) {
+            return false;
+        }
+        if self.entries.contains(&fingerprint) {
+            return true;
+        }
+        let [s0, s1] = fingerprint.0.to_le_bytes();
+        let [c0, c1] = fingerprint.1.to_le_bytes();
+        let sum_first = [s0, s1, c0, c1];
+        let crc_first = [c0, c1, s0, s1];
+        self.images.iter().any(|buf| {
+            buf.windows(4)
+                .any(|window| window == sum_first || window == crc_first)
+        })
+    }
+
+    /// Match a batch of library candidate fingerprints in a single linear pass
+    /// over the loaded XBAND modem ROM and SRAM.
+    ///
+    /// # Panics
+    /// Never panics: every window has length 4 and `first_byte` covers all 256 `u8` values.
+    #[must_use]
+    pub fn match_candidates(
+        &self,
+        candidates: impl IntoIterator<Item = (u16, u16)>,
+    ) -> HashSet<(u16, u16)> {
+        let mut matched = HashSet::new();
+        let mut wanted: HashMap<[u8; 4], (u16, u16)> = HashMap::new();
+        let mut first_byte = [false; 256];
+        for fp in candidates {
+            if !is_non_trivial_fingerprint(fp) {
+                continue;
+            }
+            if self.entries.contains(&fp) {
+                matched.insert(fp);
+                continue;
+            }
+            let [s0, s1] = fp.0.to_le_bytes();
+            let [c0, c1] = fp.1.to_le_bytes();
+            for pattern in [[s0, s1, c0, c1], [c0, c1, s0, s1]] {
+                first_byte[usize::from(pattern[0])] = true;
+                wanted.insert(pattern, fp);
+            }
+        }
+        if wanted.is_empty() {
+            return matched;
+        }
+        for buf in &self.images {
+            for window in buf.windows(4) {
+                if first_byte[usize::from(window[0])]
+                    && let Ok(key) = <[u8; 4]>::try_from(window)
+                    && let Some(&fp) = wanted.get(&key)
+                {
+                    matched.insert(fp);
+                }
+            }
+        }
+        matched
+    }
+}
+
+/// Read an SNES game for the XBAND pass-through slot and verify board
+/// compatibility using [`xband_compatible_game_mapper`] / [`xband_compatible_nec`].
+///
+/// # Errors
+/// Returns a user-facing reason if the file is unreadable, not an SNES cartridge,
+/// is an XBAND modem image itself, or uses an unsupported coprocessor board.
+pub fn read_snes_xband_game(
+    source: &crate::Source,
+) -> io::Result<(Vec<u8>, crate::Source, SnesResolvedContent)> {
+    let (bytes, source) = source
+        .read_library_payload_bounded()
+        .map_err(|error| io::Error::other(format!("Could not open the selected game. {error}")))?;
+    let len = u64::try_from(bytes.len()).map_err(io::Error::other)?;
+    let invalid = || io::Error::other("Choose a Super Nintendo cartridge image for XBAND.");
+    let family = crate::identify_family(Some(source.game_path()), &bytes, len, None)
+        .and_then(|candidate| candidate.resolve(crate::FamilyChoice::Auto))
+        .map_err(|_| invalid())?
+        .family;
+    if family != crate::Family::Snes {
+        return Err(invalid());
+    }
+    let file_name = source
+        .game_path()
+        .file_name()
+        .and_then(|name| name.to_str());
+    let ext = extension_of(file_name);
+    if identify_snes_xband(&bytes, ext).is_some() {
+        return Err(io::Error::other("Choose a game to insert into XBAND."));
+    }
+    if let Some(info) = inspect_snes_xband_game(&bytes, file_name) {
+        match info.board {
+            SnesXbandBoardStatus::IncompatibleBoard(board) => {
+                return Err(io::Error::other(format!(
+                    "{board} cartridge boards cannot be used with XBAND."
+                )));
+            }
+            SnesXbandBoardStatus::SupportedNecDsp => {
+                return Err(io::Error::other(
+                    "NEC DSP pass-through games require verified NEC DSP firmware, which is not yet configurable in desktop XBAND launches.",
+                ));
+            }
+            SnesXbandBoardStatus::Supported => {}
+        }
+    }
+    let opts = SnesLoadOptions {
+        file_name: file_name.map(ToOwned::to_owned),
+        ..SnesLoadOptions::default()
+    };
+    let resolved =
+        resolve_snes_desktop(&bytes, &opts).map_err(|error| io::Error::other(error.to_string()))?;
+    if let SnesXbandBoardStatus::IncompatibleBoard(board) =
+        snes_xband_mapper_board_status(resolved.board.mapper)
+    {
+        return Err(io::Error::other(format!(
+            "{board} cartridge boards cannot be used with XBAND."
+        )));
+    }
+    Ok((bytes, source, resolved))
 }
 
 #[cfg(test)]
@@ -1325,6 +1724,97 @@ mod tests {
         assert_eq!(
             resolve_snes_file(tmp.path(), &opts, SnesLoaderKind::Desktop),
             resolve_snes_file(tmp.path(), &opts, SnesLoaderKind::Headless)
+        );
+    }
+
+    #[test]
+    fn snes_xband_fingerprints_and_coprocessor_board_classification() {
+        let lorom = synth_lorom(2, 0x03, 0x02);
+        let hirom = synth_hirom(2, 0x03, 0x02);
+        let exhirom = synth_exhirom_6m();
+
+        let lo_info = inspect_snes_xband_game(&lorom, Some("lorom.sfc")).unwrap();
+        assert_eq!(lo_info.board, SnesXbandBoardStatus::Supported);
+        let lo_fp = lo_info.fingerprint.expect("LoROM fingerprint");
+        assert_eq!(Some(lo_fp), snes_xband_header_fingerprint(&lorom, false));
+
+        let hi_info = inspect_snes_xband_game(&hirom, Some("hirom.sfc")).unwrap();
+        assert_eq!(hi_info.board, SnesXbandBoardStatus::Supported);
+        let hi_fp = hi_info.fingerprint.expect("HiROM fingerprint");
+        assert_eq!(Some(hi_fp), snes_xband_header_fingerprint(&hirom, true));
+
+        let ex_info = inspect_snes_xband_game(&exhirom, Some("exhirom.sfc")).unwrap();
+        assert_eq!(ex_info.board, SnesXbandBoardStatus::Supported);
+        assert!(ex_info.fingerprint.is_some());
+
+        // Embed LoROM fingerprint in a synthetic modem ROM and HiROM fingerprint in modem SRAM.
+        let mut modem_rom = vec![0u8; 0x1000];
+        modem_rom[0x100..0x102].copy_from_slice(&lo_fp.0.to_le_bytes());
+        modem_rom[0x102..0x104].copy_from_slice(&lo_fp.1.to_le_bytes());
+        let mut modem_sram = vec![0u8; 0x400];
+        modem_sram[0x200..0x202].copy_from_slice(&hi_fp.1.to_le_bytes());
+        modem_sram[0x202..0x204].copy_from_slice(&hi_fp.0.to_le_bytes());
+
+        let matcher = SnesXbandFingerprints::from_modem(&modem_rom, Some(&modem_sram));
+        assert!(matcher.contains(lo_fp));
+        assert!(matcher.contains(hi_fp));
+        assert!(!matcher.contains((0x0000, 0x0000)));
+        assert!(!matcher.contains((0xFFFF, 0xFFFF)));
+        let batch = matcher.match_candidates([lo_fp, hi_fp, (0x1234, 0x5678)]);
+        assert!(batch.contains(&lo_fp));
+        assert!(batch.contains(&hi_fp));
+        assert!(!batch.contains(&(0x1234, 0x5678)));
+
+        // Coprocessor boards are flagged cleanly via xband_compatible_game_mapper / nec.
+        let mut sa1 = synth_lorom(2, 0x03, 0x35);
+        sa1[0x7FD5] = 0x23;
+        compute_checksum(&mut sa1, 0x7FC0);
+        assert_eq!(
+            inspect_snes_xband_game(&sa1, Some("sa1.sfc"))
+                .unwrap()
+                .board,
+            SnesXbandBoardStatus::IncompatibleBoard("SA-1")
+        );
+
+        let mut sfx = synth_lorom(2, 0x00, 0x15);
+        compute_checksum(&mut sfx, 0x7FC0);
+        assert_eq!(
+            inspect_snes_xband_game(&sfx, Some("sfx.sfc"))
+                .unwrap()
+                .board,
+            SnesXbandBoardStatus::IncompatibleBoard("Super FX")
+        );
+
+        let mut cx4 = synth_lorom(2, 0x00, 0xf3);
+        cx4[0x7FBF] = 0x10;
+        compute_checksum(&mut cx4, 0x7FC0);
+        assert_eq!(
+            inspect_snes_xband_game(&cx4, Some("cx4.sfc"))
+                .unwrap()
+                .board,
+            SnesXbandBoardStatus::IncompatibleBoard("Cx4")
+        );
+
+        let mut dsp1 = synth_hirom(2, 0x01, 0x05);
+        compute_checksum(&mut dsp1, 0xFFC0);
+        assert_eq!(
+            inspect_snes_xband_game(&dsp1, Some("dsp1.sfc"))
+                .unwrap()
+                .board,
+            SnesXbandBoardStatus::SupportedNecDsp
+        );
+
+        // read_snes_xband_game accepts plain LoROM and refuses SA-1 with its board name.
+        let dir = tempfile::tempdir().unwrap();
+        let ok_path = dir.path().join("plain.sfc");
+        let sa1_path = dir.path().join("sa1.sfc");
+        fs::write(&ok_path, &lorom).unwrap();
+        fs::write(&sa1_path, &sa1).unwrap();
+        assert!(read_snes_xband_game(&crate::Source::file(ok_path)).is_ok());
+        let err = read_snes_xband_game(&crate::Source::file(sa1_path)).unwrap_err();
+        assert!(
+            err.to_string().contains("SA-1"),
+            "unexpected SA-1 refusal: {err}"
         );
     }
 }

@@ -46,6 +46,7 @@ pub(crate) mod neo_system;
 pub(crate) mod nes;
 pub(crate) mod nes_cpu;
 pub(crate) mod nes_events;
+mod nes_faults;
 pub(crate) mod nes_ppu;
 pub(crate) mod nes_symbols;
 pub(crate) mod ngp;

@@ -102,7 +102,7 @@ pub use debug::{
     Beam, Memory, SnesAddressMap, SnesLogicalTarget, SnesMemoryChange, SnesMemoryWrite,
     SnesMutationError, logical_access,
 };
-pub use ipl::{BootMode, IplError, IplIdentity, IplRequest};
+pub use ipl::{BootMode, IplError, IplIdentity, IplRequest, OPEN_IPL};
 pub use machine::{BusBeat, Machine, Scalars};
 pub use peripheral::{SnesGunInput, SnesMouseInput, SnesPeripheral};
 pub use scheduler::{
@@ -111,7 +111,7 @@ pub use scheduler::{
 pub use state::BootError;
 pub use sys::Board;
 pub use top_arm::armv3::{Arm60State as St018Registers, ArmInstruction as St018Instruction};
-pub use top_audio::SnesSample;
+pub use top_audio::{SnesMixer, SnesSample};
 pub use top_bus::av::{PixelCode, Span};
 pub use top_cart::snes::{
     BSX_BASE_JP_REV1, BSX_BASE_JP_REV1_ROLE_ID, BSX_BASE_ROM_BYTES, BSX_FLASH_BLOCK_BYTES,
@@ -158,9 +158,10 @@ pub use top_hg51b::{
     Core as Cx4Core, MAX_LOGICAL_PC as CX4_MAX_LOGICAL_PC, Registers as Cx4Registers,
     disassemble as cx4_disassemble, disassemble_bytes as cx4_disassemble_bytes,
 };
-pub use top_sdsp::SampleStems;
+pub use top_sdsp::{Dsp as SpcDsp, SampleStems};
 pub use top_spc700::{
-    Cycle as SpcCycle, CycleRole as SpcCycleRole, Halt as SpcHalt, Registers as SpcRegisters,
+    Cycle as SpcCycle, CycleRole as SpcCycleRole, DspPort as SpcDspPort, Halt as SpcHalt,
+    RamDisable as SpcRamDisable, Registers as SpcRegisters, Smp as SpcSmp,
     disassemble as spc_disassemble,
 };
 pub use top_sppu::{

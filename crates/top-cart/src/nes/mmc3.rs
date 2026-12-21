@@ -387,6 +387,18 @@ impl Mmc3Board {
         bank * CHR_BANK_BYTES + (usize::from(addr) & (CHR_BANK_BYTES - 1))
     }
 
+    /// Whether the current RAM protection pins accept a CPU WRAM write.
+    #[must_use]
+    pub fn prg_ram_write_enabled(&self, addr: u16) -> bool {
+        self.prg_ram_access(addr, true).is_some()
+    }
+
+    /// Whether the IRQ output is enabled, independent of the pending latch.
+    #[must_use]
+    pub const fn irq_enabled(&self) -> bool {
+        self.state.has(IRQ_ENABLED)
+    }
+
     fn prg_ram_access(&self, addr: u16, write: bool) -> Option<usize> {
         if self.config.prg_ram_len == 0 || !(0x6000..0x8000).contains(&addr) {
             return None;

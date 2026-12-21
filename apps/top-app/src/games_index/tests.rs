@@ -97,6 +97,57 @@ fn matching_uses_the_canonical_issue_then_base_digest() {
 }
 
 #[test]
+fn tdo_catalogue_uses_disc_hashes_and_ignores_single_file_rom_patches() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = "a".repeat(40);
+    let compat = json!({"schema_version":1,"system":"tdo","games":{
+        &key:{"issue_number":1, "title":"Fixture 3DO", "state":"playable"},
+    }});
+    let cheats = json!({"schema_version":1,"system":"tdo","games":{
+        &key:[{"data":{"cheats":[
+            {"name":"Fixture RAM", "type":"ram", "codes":["00200000:1234"], "validated_sha1":&key},
+            {"name":"Serving hash only", "type":"ram", "codes":["00000010:45"]},
+            {"name":"Wrong disc", "type":"ram", "codes":["00001000:ff"], "validated_sha1":"b".repeat(40)}
+        ]}}],
+    }});
+    let music = json!({"schema_version":1,"system":"tdo","games":{
+        &key:[{"data":{"tracks":[{"command":2,"name":"Fixture Theme"}]}}],
+    }});
+    let hacks = json!({"schema_version":1,"system":"tdo","games":{
+        &key:[entry("Fixture IPS", 1, &key, b"patch", b"rom")],
+    }});
+    for (path, data) in [
+        ("compat/tdo.json", compat),
+        ("index/cheats/tdo.json", cheats),
+        ("index/music/tdo.json", music),
+        ("index/hacks/tdo.json", hacks),
+    ] {
+        cache_file(
+            dir.path(),
+            &format!("{ROOT}{path}"),
+            &serde_json::to_vec(&data).unwrap(),
+        );
+    }
+    let cache = Cache::new(dir.path().into(), Arc::new(AtomicBool::new(false)));
+    let records = library_records(&cache, TDO);
+    let record = &records[&[0xaa; 20]];
+    assert!(record.compatibility.is_some());
+    assert_eq!(
+        record
+            .cheats
+            .iter()
+            .map(|cheat| cheat.name.as_str())
+            .collect::<Vec<_>>(),
+        ["Fixture RAM", "Serving hash only"],
+    );
+    assert_eq!(record.tracks[0].command, 2);
+    // The games schema has no disc patch format. Even a well-formed IPS
+    // record with the exact data-track SHA-1 cannot be offered for launch.
+    assert!(record.hacks.is_empty());
+    assert!(lookup(&cache, TDO, &key).unwrap().is_empty());
+}
+
+#[test]
 fn cache_refresh_is_atomic_and_stale_entries_survive_a_failed_request() {
     let dir = tempfile::tempdir().unwrap();
     let cache = Cache::new(dir.path().into(), Arc::new(AtomicBool::new(true)));

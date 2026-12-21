@@ -372,6 +372,12 @@ impl Mmc1Board {
         decoded % self.chr_len().max(self.config.chr_ram_len)
     }
 
+    /// Whether the current banking and enable pins accept a CPU WRAM write.
+    #[must_use]
+    pub fn prg_ram_write_enabled(&self, addr: u16) -> bool {
+        (0x6000..=0x7fff).contains(&addr) && self.prg_ram_offset(addr).is_some()
+    }
+
     fn prg_ram_offset(&self, addr: u16) -> Option<usize> {
         let pins = self.state.chr_pins();
         let variant = self.config.variant;

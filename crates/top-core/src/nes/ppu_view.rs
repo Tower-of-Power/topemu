@@ -36,7 +36,8 @@
 //!    `crates/top-cart/src/nes/mmc3.rs:378-386`,
 //!    `crates/top-cart/src/nes/fme7.rs:316-320`,
 //!    `crates/top-cart/src/nes/mmc24.rs:317-321`,
-//!    `crates/top-cart/src/nes/vrc24.rs:313-325,379-384`.
+//!    `crates/top-cart/src/nes/vrc24.rs:313-325,379-384`,
+//!    `crates/top-cart/src/nes/n163.rs:747-766`.
 
 use alloc::{boxed::Box, vec, vec::Vec};
 use top_ppu::{
@@ -82,6 +83,11 @@ pub struct NesChrBankMap {
 }
 
 impl NesChrBankMap {
+    /// Sentinel bit set in [`Self::mapped_1k_banks`] when a pattern-table slot
+    /// maps console CIRAM (`CIRAM_SLOT_BASE | page`, `page` in `0..=1`, as on
+    /// Namco 163) instead of cartridge CHR-ROM or CHR-RAM.
+    pub const CIRAM_SLOT_BASE: u16 = 0x8000;
+
     #[cfg(test)]
     const STAND_IN: Self = Self {
         is_ram: false,
@@ -321,6 +327,7 @@ pub(super) fn chr_bank_map(machine: &NesMachine) -> NesChrBankMap {
         NesBoard::Fme7(board) => (CHR_1K, fme7_chr_map(board, total_1k)),
         NesBoard::Mmc24(board) => (CHR_4K, mmc24_chr_map(board, total_1k)),
         NesBoard::Vrc24(board) => (CHR_1K, vrc24_chr_map(board, total_1k)),
+        NesBoard::N163(board) => (CHR_1K, n163_chr_map(board, total_1k)),
         #[cfg(test)]
         NesBoard::StandInMmc3(_) | NesBoard::StandInMmc5(_) | NesBoard::StandInFds(_) => {
             return NesChrBankMap::STAND_IN;
@@ -401,6 +408,19 @@ fn vrc24_chr_map(board: &super::Vrc24Board, total_1k: usize) -> [u16; 8] {
     let state = board.save_state();
     let shift = board.board_identity_bytes()[7];
     core::array::from_fn(|slot| wrap_1k_bank(usize::from(state.chr_banks[slot] >> shift), total_1k))
+}
+
+fn n163_chr_map(board: &super::N163Board, total_1k: usize) -> [u16; 8] {
+    let state = board.save_state();
+    core::array::from_fn(|slot| {
+        let bank = state.chr_banks[slot];
+        let disable_bit = if slot < 4 { 1 } else { 2 };
+        if bank >= 0xe0 && (state.ciram_disable & disable_bit) == 0 {
+            NesChrBankMap::CIRAM_SLOT_BASE | u16::from(bank & 1)
+        } else {
+            wrap_1k_bank(usize::from(bank), total_1k)
+        }
+    })
 }
 
 /// Peek raw CHR pattern bytes (`4096` for 4 KiB selections, `1024` for 1 KiB
@@ -499,8 +519,8 @@ fn map_two_4k(bank_lo: usize, bank_hi: usize, total_1k: usize) -> [u16; 8] {
 #[cfg(test)]
 mod tests {
     use super::super::{
-        Mmc3Board, Mmc3Config, Mmc3Revision, Mmc24Board, Mmc24Config, Mmc24Variant, Nes,
-        NesBootMedia, NesConfig, Vrc24Board, Vrc24Config, Vrc24Variant,
+        Mmc3Board, Mmc3Config, Mmc3Revision, Mmc24Board, Mmc24Config, Mmc24Variant, N163AudioLevel,
+        N163Board, N163Config, Nes, NesBootMedia, NesConfig, Vrc24Board, Vrc24Config, Vrc24Variant,
     };
     use super::*;
     use crate::System;
@@ -824,5 +844,137 @@ mod tests {
         let snap4 = vrc4a.nes_debug_view().ppu_snapshot();
         assert_eq!(snap4.chr_map.mapped_1k_banks[0], 5);
         assert_eq!(snap4.pattern_tables[0], 0x25);
+    }
+
+    fn n163_test_system() -> System<Nes> {
+        let mut prg = vec![0xeau8; 0x8000];
+        prg[..3].copy_from_slice(&[0x4c, 0x00, 0x80]);
+        prg[0x7ffc..0x7ffe].copy_from_slice(&[0x00, 0x80]);
+        let mut chr = vec![0u8; 16 * CHR_1K];
+        for bank in 0..16usize {
+            chr[bank * CHR_1K] = u8::try_from(0x40 + bank).unwrap_or(0);
+        }
+        let board = N163Board::new(
+            prg.into_boxed_slice(),
+            chr.into_boxed_slice(),
+            N163Config {
+                audio_level: N163AudioLevel::Low,
+                mirroring: Mirroring::Vertical,
+                prg_ram_len: 0,
+                chr_ram_len: 0,
+                prg_battery: false,
+                sound_ram_battery: false,
+                expansion_audio: true,
+                payload_sha256: [0x44; 32],
+            },
+            None,
+        )
+        .unwrap();
+        let mut system = System::<Nes>::nes_power_on_board_media(
+            NesConfig::ntsc(),
+            NesBoard::N163(board),
+            NesBootMedia {
+                patch_digests: &[],
+                battery_ram: None,
+            },
+            NonZeroU64::MIN,
+        )
+        .unwrap();
+        assert!(system.machine.sys.ppu.ciram.set(0x0000, 0xaa));
+        assert!(system.machine.sys.ppu.ciram.set(0x0400, 0xbb));
+        system
+    }
+
+    #[test]
+    fn n163_chr_bank_map_gates_ciram_and_preserves_state_hash() {
+        const CIRAM_A: u16 = NesChrBankMap::CIRAM_SLOT_BASE;
+        const CIRAM_B: u16 = CIRAM_A | 1;
+
+        let mut system = n163_test_system();
+        for (slot, bank) in [
+            (0u16, 0x05u8),
+            (1, 0xe0),
+            (2, 0xe1),
+            (3, 0x09),
+            (4, 0x0a),
+            (5, 0xfe),
+            (6, 0xff),
+            (7, 0x0c),
+        ] {
+            system
+                .machine
+                .sys
+                .cart
+                .write_cpu(0x8000 + slot * 0x0800, bank, 0);
+        }
+        // $E800.6/.7 clear: $E0-$FF in both pattern halves map CIRAM pages 0/1.
+        system.machine.sys.cart.write_cpu(0xe800, 0x00, 1);
+
+        let (mut scratch, mut cache) = system.hash_tools();
+        let before_hash = system.state_hash(&mut scratch, &mut cache).unwrap();
+        let before_n163 = system.machine.sys.cart.save_state().n163;
+
+        let view = system.nes_debug_view();
+        let snap = view.ppu_snapshot();
+        assert_eq!(snap.chr_map.bank_size_bytes, CHR_1K);
+        assert_eq!(snap.chr_map.total_1k_banks, 16);
+        assert_eq!(
+            snap.chr_map.mapped_1k_banks,
+            [5, CIRAM_A, CIRAM_B, 9, 10, CIRAM_A, CIRAM_B, 12]
+        );
+        assert_eq!(snap.pattern_tables[0], 0x45);
+        assert_eq!(snap.pattern_tables[CHR_1K], 0xaa);
+        assert_eq!(snap.pattern_tables[2 * CHR_1K], 0xbb);
+        assert_eq!(snap.pattern_tables[5 * CHR_1K], 0xaa);
+        assert_eq!(snap.pattern_tables[6 * CHR_1K], 0xbb);
+        // CIRAM-mapped slots do not masquerade as physical CHR-ROM banks 0 or 1.
+        assert!(
+            view.peek_chr_bank(NesChrBankSelect::PhysicalBank1k(0))
+                .is_none()
+        );
+        assert_eq!(
+            view.peek_chr_bank(NesChrBankSelect::PhysicalBank1k(5))
+                .unwrap()[0],
+            0x45
+        );
+        assert_eq!(
+            view.peek_chr_bank(NesChrBankSelect::MappedSlot1k(1))
+                .unwrap()[0],
+            0xaa
+        );
+        assert_eq!(system.machine.sys.cart.save_state().n163, before_n163);
+        assert_eq!(
+            system.state_hash(&mut scratch, &mut cache).unwrap(),
+            before_hash
+        );
+
+        // $E800.6 disables CIRAM for low half only: slots 1/2 map CHR banks 0/1 (0xE0/0xE1 mod 16).
+        system.machine.sys.cart.write_cpu(0xe800, 0x40, 2);
+        let low_chr = system.nes_debug_view().ppu_snapshot();
+        assert_eq!(
+            low_chr.chr_map.mapped_1k_banks,
+            [5, 0, 1, 9, 10, CIRAM_A, CIRAM_B, 12]
+        );
+        assert_eq!(low_chr.pattern_tables[CHR_1K], 0x40);
+        assert_eq!(low_chr.pattern_tables[2 * CHR_1K], 0x41);
+        assert_eq!(low_chr.pattern_tables[5 * CHR_1K], 0xaa);
+        assert_eq!(
+            system
+                .nes_debug_view()
+                .peek_chr_bank(NesChrBankSelect::PhysicalBank1k(0))
+                .unwrap()[0],
+            0x40
+        );
+
+        // $E800.7 disables CIRAM for high half only: slots 5/6 map CHR banks 14/15 (0xFE/0xFF mod 16).
+        system.machine.sys.cart.write_cpu(0xe800, 0x80, 3);
+        let high_chr = system.nes_debug_view().ppu_snapshot();
+        assert_eq!(
+            high_chr.chr_map.mapped_1k_banks,
+            [5, CIRAM_A, CIRAM_B, 9, 10, 14, 15, 12]
+        );
+        assert_eq!(high_chr.pattern_tables[CHR_1K], 0xaa);
+        assert_eq!(high_chr.pattern_tables[5 * CHR_1K], 0x4e);
+        assert_eq!(high_chr.pattern_tables[6 * CHR_1K], 0x4f);
     }
 }

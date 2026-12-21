@@ -3295,6 +3295,7 @@ dependencies = [
  "top-apu",
  "top-arm",
  "top-audio",
+ "top-ay",
  "top-bus",
  "top-cart",
  "top-cheats",

@@ -16,6 +16,7 @@ use super::{
     Nes, NesBoard, NesBoardTrait,
     debug::NesDebugHook,
     dma::{DmaState, DmcTransfer, ScriptedDmcRequester},
+    fault_probe::NesFaultProbe,
     machine::{NesMachine, NesPowerOnError, NesRasterPosition},
     nrom::NromCart,
     profile::NesConfig,
@@ -23,6 +24,7 @@ use super::{
         BEHAVIOUR_EPOCH, BootIdentity, Core1Snapshot, Core1SnapshotError, HOST_EVENT_CAPACITY,
         NesBootMedia, NesContinuation, NesHostEvent, NesHostEventError,
     },
+    sunsoft5b::Sunsoft5bAudio,
 };
 use crate::{
     Inspect, Play, Rewind, RuleMatch, RunOutcome, StopRequest, StopSite, System,
@@ -149,13 +151,35 @@ impl System<Nes> {
         instance: NonZeroU64,
     ) -> Result<Self, NesPowerOnError> {
         if let Some(bytes) = media.battery_ram {
-            let battery = cart.battery();
-            let ram = cart
-                .prg_ram_block_mut()
-                .filter(|ram| battery && ram.len() == bytes.len())
-                .ok_or(NesPowerOnError::State(StateError::Layout))?;
-            let written = ram.write(0, bytes);
-            debug_assert!(written);
+            let prg_battery = cart.battery();
+            let prg_len = cart
+                .prg_ram_block()
+                .filter(|_| prg_battery)
+                .map_or(0, top_state::MemBlock::len);
+            let internal_len = cart.internal_battery_ram().map_or(0, <[u8]>::len);
+            let loaded = if prg_len != 0 && bytes.len() == prg_len {
+                let ram = cart
+                    .prg_ram_block_mut()
+                    .ok_or(NesPowerOnError::State(StateError::Layout))?;
+                let written = ram.write(0, bytes);
+                debug_assert!(written);
+                true
+            } else if prg_len == 0 && internal_len != 0 && bytes.len() == internal_len {
+                cart.load_internal_battery_ram(bytes)
+            } else if prg_len != 0 && internal_len != 0 && bytes.len() == prg_len + internal_len {
+                let (prg_bytes, internal_bytes) = bytes.split_at(prg_len);
+                let ram = cart
+                    .prg_ram_block_mut()
+                    .ok_or(NesPowerOnError::State(StateError::Layout))?;
+                let written = ram.write(0, prg_bytes);
+                debug_assert!(written);
+                cart.load_internal_battery_ram(internal_bytes)
+            } else {
+                false
+            };
+            if !loaded {
+                return Err(NesPowerOnError::State(StateError::Layout));
+            }
             cart.clear_nvram_dirty();
         }
         let identity = BootIdentity::new(config, &cart, media.patch_digests)?;
@@ -281,6 +305,12 @@ impl System<Nes> {
             .map(top_state::MemBlock::bytes)
     }
 
+    /// Working battery-backed internal chip RAM (such as Namco 163 128-byte sound RAM).
+    #[must_use]
+    pub fn nes_internal_battery_ram(&self) -> Option<&[u8]> {
+        self.machine.sys.cart.internal_battery_ram()
+    }
+
     /// Apply a console warm reset (`S-NES-SYS` §6).
     ///
     /// `Nes001` and `PalNes` reset CPU, APU, and PPU; `Nes101`, `FamicomRf`,
@@ -314,8 +344,14 @@ impl System<Nes> {
 
     /// Current held pre-routing expansion-audio stem (signed Q15).
     #[must_use]
-    pub const fn nes_expansion_sample(&self) -> i16 {
+    pub fn nes_expansion_sample(&self) -> i16 {
         self.machine.sys.expansion_sample()
+    }
+
+    /// Side-effect-free view of the mounted Sunsoft `5B` PSG unit, if present.
+    #[must_use]
+    pub const fn nes_sunsoft5b(&self) -> Option<&Sunsoft5bAudio> {
+        self.machine.sys.sunsoft5b()
     }
 
     /// Update the held expansion-audio stem routed through the console's
@@ -486,6 +522,18 @@ impl System<Nes> {
         workspace: &mut NesFrameWorkspace<'_>,
         output: &mut impl av::FrameSink,
     ) -> NesFrameRun<Infallible> {
+        self.nes_run_frame_video_with_faults(exec, horizon, workspace, output, None)
+    }
+
+    /// Advance a retained field with optional passive guest-fault observation.
+    pub fn nes_run_frame_video_with_faults(
+        &mut self,
+        exec: &mut Play,
+        horizon: Time,
+        workspace: &mut NesFrameWorkspace<'_>,
+        output: &mut impl av::FrameSink,
+        faults: Option<&mut NesFaultProbe>,
+    ) -> NesFrameRun<Infallible> {
         let from = self.cut();
         let outcome = if Nes::reference_bounds(&self.machine.sys, from, horizon).is_none() {
             RunOutcome::InvalidTarget
@@ -502,7 +550,7 @@ impl System<Nes> {
             let mut run = Execution::new_reference(exec, horizon, &TABLE);
             self.machine
                 .sys
-                .advance(&mut run, from.edge, true, None, output);
+                .advance_debug(&mut run, from.edge, true, None, output, (None, faults));
             let cut = Time::nes(run.stop_at);
             self.machine.set_cut(cut);
             RunOutcome::Reached(cut)
@@ -532,7 +580,7 @@ impl System<Nes> {
             false,
             (None, None),
             &mut DiscardOutput,
-            None,
+            (None, None),
         )
     }
 
@@ -591,8 +639,24 @@ impl System<Nes> {
     where
         O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
     {
+        self.run_debug_frame_with_faults(exec, horizon, workspace, steps, output, (hook, None))
+    }
+
+    /// Stoppable field execution with optional immutable debug and fault observers.
+    pub fn run_debug_frame_with_faults<O, R>(
+        &mut self,
+        exec: &mut Inspect<O>,
+        horizon: Time,
+        workspace: &mut NesFrameWorkspace<'_>,
+        steps: NesFrameSteps<R>,
+        output: &mut (impl av::FrameSink + Rewind),
+        observers: (Option<NesDebugHook<Inspect<O>>>, Option<&mut NesFaultProbe>),
+    ) -> NesFrameRun<R>
+    where
+        O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
+    {
         let from = self.cut();
-        let outcome = self.run_observed(exec, horizon, workspace, true, steps, output, hook);
+        let outcome = self.run_observed(exec, horizon, workspace, true, steps, output, observers);
         let frame_cut = match &outcome {
             RunOutcome::Reached(cut) | RunOutcome::Stopped { cut, .. } => {
                 cut.edge > from.edge && self.at_vblank_frame_cut(*cut)
@@ -628,7 +692,7 @@ impl System<Nes> {
         stop_on_frame_cut: bool,
         (line_step, frame_step): NesFrameSteps<R>,
         output: &mut (impl av::FrameSink + Rewind),
-        hook: Option<NesDebugHook<Inspect<O>>>,
+        (hook, mut faults): (Option<NesDebugHook<Inspect<O>>>, Option<&mut NesFaultProbe>),
     ) -> RunOutcome<R>
     where
         O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
@@ -665,6 +729,7 @@ impl System<Nes> {
         let table = Nes::table(exec.table);
         let entry = RunMark::take(exec);
         let output_mark = output.mark();
+        let fault_mark = faults.as_deref().map(NesFaultProbe::mark);
         let mut run = Execution::new_reference(exec, horizon, table);
         run.pass = Pass::Armed;
         run.from = from.edge;
@@ -676,7 +741,7 @@ impl System<Nes> {
             stop_on_frame_cut,
             stop_on_line,
             output,
-            hook,
+            (hook, faults.as_deref_mut()),
         );
         let cut = Time::nes(run.stop_at);
         let mut ties = Vec::new();
@@ -685,6 +750,9 @@ impl System<Nes> {
         if run.through.is_some_and(|at| at >= cut.edge) {
             entry.restore(run.exec);
             output.rewind(&output_mark);
+            if let Some((probe, mark)) = faults.as_deref_mut().zip(fault_mark.as_ref()) {
+                probe.rewind(mark);
+            }
             if let Err(err) = top_state::load(&mut self.machine, workspace.recovery) {
                 return RunOutcome::StateError(err);
             }
@@ -699,7 +767,7 @@ impl System<Nes> {
                 stop_on_frame_cut,
                 stop_on_line,
                 output,
-                hook,
+                (hook, faults.as_deref_mut()),
             );
             ties.retain(|hit| hit.at.edge < cut.edge);
         }
@@ -709,6 +777,9 @@ impl System<Nes> {
         if let Err(error) = self.equal_cut(exec, cut, workspace.equality, &mut ties, hook) {
             entry.restore(exec);
             output.rewind(&output_mark);
+            if let Some((probe, mark)) = faults.zip(fault_mark.as_ref()) {
+                probe.rewind(mark);
+            }
             return RunOutcome::StateError(
                 top_state::load(&mut self.machine, workspace.recovery)
                     .err()
@@ -752,7 +823,7 @@ impl System<Nes> {
         self.machine.begin_provisional();
         self.machine
             .sys
-            .advance_debug(&mut instant, cut.edge, false, None, &mut (), hook);
+            .advance_debug(&mut instant, cut.edge, false, None, &mut (), (hook, None));
         take_ties(&mut instant.requests, cut.edge, ties);
         mark.restore(exec);
         top_state::load(&mut self.machine, equality)

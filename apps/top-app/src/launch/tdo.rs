@@ -494,6 +494,8 @@ pub(crate) fn opera_title(evidence: &top_content::DiscEvidence) -> Option<String
 }
 
 /// Stage the chosen family with validated stock firmware and a bound disc.
+/// The importer binds the original disc media. Disc-image patching awaits
+/// a disc patch format in the games repository schema.
 ///
 /// # Errors
 /// Reports the missing or incompatible firmware or invalid disc geometry.

@@ -21,12 +21,13 @@ use top_time::{DomainId, NesTimebase, Time};
 use crate::System;
 
 use super::{
-    NESC_CHUNK, NESC_VERSION, Nes, NesBoard, NesCartState, apu_stub,
+    NESC_CHUNK, NESC_VERSION, Nes, NesBoard, NesBoardTrait, NesCartState, apu_stub,
     dma::DmaState,
     joy::JoyPortsState,
     machine::{NesBoardScalars, NesMachine, NesPowerOnError, RicohCpu},
     ppu_regs::PpuRegState,
     profile::{NesConfig, NesConsoleProfile, PowerOnRamPattern},
+    sunsoft5b::Sunsoft5bAudio,
 };
 
 const CORE1_MAGIC: [u8; 4] = *b"NC1S";
@@ -60,6 +61,10 @@ pub struct NesScalars {
 impl NesMachine {
     #[must_use]
     pub(crate) fn scalars(&self) -> NesScalars {
+        let mut cart = self.cart.save_state();
+        if let Some(sunsoft5b) = self.audio.save_sunsoft5b() {
+            cart.sunsoft5b = sunsoft5b;
+        }
         NesScalars {
             cpu: self.cpu.snapshot(),
             ppu: self.ppu.state,
@@ -68,8 +73,8 @@ impl NesMachine {
             board: self.board,
             dma: self.dma.state,
             mixer: self.mixer,
-            expansion_sample: self.audio.held_sample(),
-            cart: self.cart.save_state(),
+            expansion_sample: self.expansion_sample(),
+            cart,
         }
     }
 }
@@ -113,7 +118,7 @@ impl Stateful for NesMachine {
         r: &mut R,
     ) -> Result<(), StateError> {
         scalars.get(r)?;
-        self.cart.validate_state(&scalars.core.cart)
+        self.validate_cart_and_audio(&scalars.core)
     }
 
     fn blocks<F: FnMut(&MemBlock)>(&self, mut f: F) {
@@ -161,13 +166,22 @@ impl NesMachine {
             .restore(&src.apu)
             .expect("validated NES APU snapshot");
         self.mixer = src.mixer;
-        self.audio.set_sample(src.expansion_sample);
         self.joy = src.joy;
         self.board = src.board;
         self.dma.state = src.dma;
         self.cart
             .load_state(&src.cart)
             .expect("validated NES cartridge state");
+        self.audio.restore(
+            self.cart.audio_sample().unwrap_or(src.expansion_sample),
+            &src.cart.sunsoft5b,
+        );
+    }
+
+    fn validate_cart_and_audio(&self, core: &NesScalars) -> Result<(), StateError> {
+        self.cart.validate_state(&core.cart)?;
+        self.audio
+            .validate_sunsoft5b(&core.cart.sunsoft5b, core.expansion_sample)
     }
 
     fn validate_core(s: &NesScalars, config: &NesConfig) -> Result<(), StateError> {
@@ -182,6 +196,9 @@ impl NesMachine {
         s.joy.validate()?;
         s.dma.validate()?;
         s.cart.validate_structural()?;
+        if s.cart.kind == 4 {
+            Sunsoft5bAudio::validate_state(&s.cart.sunsoft5b)?;
+        }
         Ok(())
     }
 
@@ -721,7 +738,7 @@ impl FileMachine for NesMachine {
         v: &mut V,
     ) -> Result<(), Error> {
         Self::visit(s, v)?;
-        self.cart.validate_state(&s.core.cart)?;
+        self.validate_cart_and_audio(&s.core)?;
         Ok(())
     }
 }
@@ -753,7 +770,7 @@ pub struct NesBootMedia<'a> {
     pub battery_ram: Option<&'a [u8]>,
 }
 
-pub(super) const BEHAVIOUR_EPOCH: u32 = 9;
+pub(super) const BEHAVIOUR_EPOCH: u32 = 11;
 const POLICY: &[u8] = b"NES/RP2A03-RP2A07/tie-v1/frame-cut-1/expmix-1/pcm48000";
 
 #[derive(Clone)]
@@ -775,6 +792,7 @@ struct BootCart<'a> {
     battery: bool,
     payload: [u8; 32],
     durable: &'a [u8],
+    internal_durable: &'a [u8],
 }
 
 impl BootIdentity {
@@ -783,7 +801,9 @@ impl BootIdentity {
         cart: &NesBoard,
         patch_digests: &[[u8; 32]],
     ) -> Result<Self, NesPowerOnError> {
-        let battery = cart.battery();
+        let prg_battery = cart.battery();
+        let internal_durable = cart.internal_battery_ram().unwrap_or(&[]);
+        let battery = prg_battery || !internal_durable.is_empty();
         let geometry = [
             cart.prg_len(),
             cart.chr_len(),
@@ -800,8 +820,9 @@ impl BootIdentity {
                 payload: cart.payload_sha256(),
                 durable: cart
                     .prg_ram_block()
-                    .filter(|_| battery)
+                    .filter(|_| prg_battery)
                     .map_or(&[][..], MemBlock::bytes),
+                internal_durable,
             },
             patch_digests,
         )
@@ -826,6 +847,7 @@ impl BootIdentity {
                     .prg_ram_block()
                     .filter(|_| battery)
                     .map_or(&[][..], MemBlock::bytes),
+                internal_durable: &[],
             },
             &[],
         )
@@ -879,7 +901,11 @@ impl BootIdentity {
             media_hash: cart.payload,
             media_len: u64::from(prg) + u64::from(chr),
             patches: Box::from(patch_digests),
-            durable: Sha256::digest(cart.durable).into(),
+            durable: Sha256::new()
+                .chain_update(cart.durable)
+                .chain_update(cart.internal_durable)
+                .finalize()
+                .into(),
         })
     }
 

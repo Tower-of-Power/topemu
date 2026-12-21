@@ -626,9 +626,8 @@ struct Running {
     diagnostic_run: crate::diagnostic_log::Run,
     diagnostic_media: crate::diagnostic_log::Media,
     diagnostic_sha1: Option<String>,
-    /// SHA-1 of the primary cartridge bytes, for per-game files keyed
-    /// by hash (cheats). None for a disc-only boot.
-    rom_sha1: Option<String>,
+    /// Cartridge or 3DO Redump data-track SHA-1 for per-game cheats.
+    cheat_sha1: Option<String>,
     no_disc: bool,
     linked: bool,
     patched: Option<std::sync::Arc<Vec<u8>>>,
@@ -685,6 +684,10 @@ struct Running {
     hosted: Option<libretro::HostedCoreState>,
 }
 impl Running {
+    fn is_tdo(&self) -> bool {
+        crate::launch::tdo::game_key(&self.key)
+    }
+
     /// Whether the game is paused once every Pause or Resume sent so far has
     /// reached the core: the pending intent, else the published status.
     fn paused(&self) -> bool {
@@ -703,7 +706,7 @@ impl Running {
     fn input_layout(&self) -> top_runtime::input::Layout {
         if self.hosted.is_some() {
             top_runtime::input::Layout::Libretro
-        } else if crate::launch::tdo::game_key(&self.key) {
+        } else if self.is_tdo() {
             top_runtime::input::Layout::Snes
         } else if self.ngcd {
             top_runtime::input::Layout::NeoGeoCd

@@ -13,8 +13,8 @@ use top_time::NesTimingProfile;
 use crate::{
     ArrayPpuBus, DotClass, DotEvent, FLAG_NMI_LOW, FLAG_VBLANK, NESV_MAGIC, NESV_VERSION,
     NesVideoEvidence, NesVideoMetadata, Ppu, PpuBus, PpuRevision, PpuState, carrier_phase_at_dot,
-    decode_dot_code, encode_dot_code, encode_pixel_code, nesv_digest, normalize_emphasis,
-    palette_index, write_nesv,
+    decode_dot_code, dots_until_next_frame_cut, encode_dot_code, encode_pixel_code, nesv_digest,
+    normalize_emphasis, palette_index, write_nesv,
 };
 
 struct VecPut(Vec<u8>);
@@ -903,4 +903,197 @@ fn state_pod_round_trip_validation_and_split_restore_identity() {
         bad_nmi.validate(NesTimingProfile::Ntsc),
         Err(StateError::InvalidScalar)
     );
+}
+
+#[test]
+fn pal_rp2c07_forced_oam_refresh_window_265_to_310_and_warmup_release() {
+    let rev = PpuRevision::Rp2c07;
+    assert_eq!(rev.lines_per_frame(), 312);
+    assert_eq!(rev.vblank_start_line(), 241);
+    assert_eq!(rev.pre_render_line(), 311);
+    assert!(!rev.has_odd_frame_skip());
+    assert!(rev.has_forced_oam_refresh());
+    assert!(rev.swaps_rg_emphasis());
+
+    let mut bus = ArrayPpuBus::new();
+    bus.oam[0] = 0x11;
+    bus.oam[1] = 0x22;
+    bus.oam[2] = 0x33;
+    bus.oam[3] = 0x44;
+
+    let mut state = ready_state();
+    state.line = 264;
+    state.dot = 339;
+    state.mask = 0x00; // Rendering disabled: PAL still forces OAM refresh on lines 265..=310.
+    let mut tick = 0u64;
+
+    // Step through (264, 339) and (264, 340): still in clean VBlank OAM window before line 265.
+    step_dots(&mut state, rev, &mut tick, 2, &mut bus, &mut ());
+    assert_eq!((state.line, state.dot), (265, 0));
+    Ppu::write_reg(&mut state, 0x2003, 0x00, rev, &mut bus);
+    assert_eq!(Ppu::read_reg(&mut state, 0x2004, rev, &mut bus), 0x11);
+    Ppu::write_reg(&mut state, 0x2004, 0xaa, rev, &mut bus);
+    assert_eq!(bus.oam[0], 0xaa);
+    assert_eq!(state.oam_addr, 1);
+
+    // Executing (265, 0) enters the RP2C07 forced OAM refresh window.
+    step_dots(&mut state, rev, &mut tick, 1, &mut bus, &mut ());
+    assert_eq!((state.line, state.dot), (265, 1));
+    assert_eq!(Ppu::read_reg(&mut state, 0x2004, rev, &mut bus), 0xff);
+    Ppu::write_reg(&mut state, 0x2004, 0xbb, rev, &mut bus);
+    assert_eq!(bus.oam[1], 0x22, "forced refresh must ignore $2004 writes");
+    assert_eq!(
+        state.oam_addr, 5,
+        "forced refresh write adds 4 while preserving low 2 bits"
+    );
+
+    // Step through the final dot of line 310 (265..=310 = 46 lines -> 46 * 341 - 1 dots).
+    step_dots(&mut state, rev, &mut tick, 46 * 341 - 1, &mut bus, &mut ());
+    assert_eq!((state.line, state.dot), (311, 0));
+    assert_eq!(Ppu::read_reg(&mut state, 0x2004, rev, &mut bus), 0xff);
+    Ppu::write_reg(&mut state, 0x2004, 0xbb, rev, &mut bus);
+    assert_eq!(bus.oam[1], 0x22);
+    assert_eq!(state.oam_addr, 9);
+
+    // Executing pre-render (311, 0) exits forced refresh; with rendering off $2004 works again.
+    step_dots(&mut state, rev, &mut tick, 1, &mut bus, &mut ());
+    assert_eq!((state.line, state.dot), (311, 1));
+    Ppu::write_reg(&mut state, 0x2003, 0x01, rev, &mut bus);
+    assert_eq!(Ppu::read_reg(&mut state, 0x2004, rev, &mut bus), 0x22);
+    Ppu::write_reg(&mut state, 0x2004, 0xcc, rev, &mut bus);
+    assert_eq!(bus.oam[1], 0xcc);
+    assert_eq!(state.oam_addr, 2);
+
+    // Warm-up write inhibition releases on PAL pre-render dot (311, 0).
+    let mut cold = PpuState::cold();
+    cold.line = 311;
+    cold.dot = 0;
+    assert!(cold.in_warm_up());
+    let _ = Ppu::tick_dot(&mut cold, rev, 0, &mut bus, &mut ());
+    assert!(!cold.in_warm_up());
+}
+
+#[test]
+fn dendy_ua6538_post_render_vblank_291_no_forced_oam_refresh_and_suppression() {
+    let rev = PpuRevision::Ua6538;
+    assert_eq!(rev.lines_per_frame(), 312);
+    assert_eq!(rev.vblank_start_line(), 291);
+    assert_eq!(rev.pre_render_line(), 311);
+    assert!(!rev.has_odd_frame_skip());
+    assert!(!rev.has_forced_oam_refresh());
+    assert!(rev.swaps_rg_emphasis());
+
+    let mut bus = ArrayPpuBus::new();
+    let mut state = ready_state();
+    assert_eq!(
+        dots_until_next_frame_cut(&state, NesTimingProfile::Dendy),
+        291 * 341 + 1
+    );
+
+    // Start at post-render line 240 with NMI enabled and rendering off.
+    state.line = 240;
+    state.dot = 0;
+    state.ctrl = 0x80;
+    state.mask = 0x00;
+    let mut tick = 0u64;
+
+    // Past line 241 dot 2 (where NTSC/PAL set VBlank + NMI): Dendy stays in post-render.
+    step_dots(&mut state, rev, &mut tick, 344, &mut bus, &mut ());
+    assert_eq!((state.line, state.dot), (241, 3));
+    assert!(!state.vblank());
+    assert!(!state.nmi_low());
+
+    // Line 265 (inside RP2C07 forced refresh): Dendy has NO forced OAM refresh and NO VBlank.
+    step_dots(&mut state, rev, &mut tick, 24 * 341 + 7, &mut bus, &mut ());
+    assert_eq!((state.line, state.dot), (265, 10));
+    assert!(!state.vblank());
+    Ppu::write_reg(&mut state, 0x2003, 0x00, rev, &mut bus);
+    Ppu::write_reg(&mut state, 0x2004, 0x5a, rev, &mut bus);
+    assert_eq!(bus.oam[0], 0x5a);
+    assert_eq!(state.oam_addr, 1);
+    Ppu::write_reg(&mut state, 0x2003, 0x00, rev, &mut bus);
+    assert_eq!(Ppu::read_reg(&mut state, 0x2004, rev, &mut bus), 0x5a);
+
+    // Advance to (291, 1): VBlank sets on (291, 1) and /NMI asserts on (291, 2).
+    step_dots(&mut state, rev, &mut tick, 26 * 341 - 9, &mut bus, &mut ());
+    assert_eq!((state.line, state.dot), (291, 1));
+    assert!(!state.vblank());
+    let ev_vbl = Ppu::tick_dot(&mut state, rev, tick, &mut bus, &mut ());
+    tick += rev.dot_ticks();
+    assert!(ev_vbl.frame_cut);
+    assert!(state.vblank());
+    assert!(!state.nmi_low());
+    let _ = Ppu::tick_dot(&mut state, rev, tick, &mut bus, &mut ());
+    tick += rev.dot_ticks();
+    assert!(state.vblank());
+    assert!(state.nmi_low());
+
+    // Advance to pre-render (311, 1): clears VBlank and /NMI.
+    step_dots(&mut state, rev, &mut tick, 20 * 341 - 2, &mut bus, &mut ());
+    assert_eq!((state.line, state.dot), (311, 1));
+    assert!(state.vblank());
+    let _ = Ppu::tick_dot(&mut state, rev, tick, &mut bus, &mut ());
+    assert!(!state.vblank());
+    assert!(!state.nmi_low());
+
+    // $2002 dot-0 suppression race applies at Dendy's VBlank line 291.
+    let mut sup = ready_state();
+    sup.ctrl = 0x80;
+    sup.line = 291;
+    sup.dot = 0;
+    let _ = Ppu::tick_dot(&mut sup, rev, 0, &mut bus, &mut ());
+    assert_eq!(Ppu::read_reg(&mut sup, 0x2002, rev, &mut bus) & 0x80, 0);
+    let _ = Ppu::tick_dot(&mut sup, rev, 10, &mut bus, &mut ());
+    let _ = Ppu::tick_dot(&mut sup, rev, 20, &mut bus, &mut ());
+    assert!(!sup.vblank());
+    assert!(!sup.nmi_low());
+}
+
+#[test]
+fn pal_and_dendy_emphasis_swap_and_black_border_gate_preserves_sprite0_hit() {
+    for rev in [PpuRevision::Rp2c07, PpuRevision::Ua6538] {
+        for (mask_emph, expected_rgb) in [(0x40u8, 0b001u32), (0x20u8, 0b010u32)] {
+            let mut bus = setup_hit_bus(0, 2, 0x00, 0, 0x80, 0x80, false);
+            let mut state = ready_state();
+            state.mask = 0x1e | mask_emph;
+            let mut tick = 0u64;
+            let mut cap = DotCapture::new();
+            step_dots(&mut state, rev, &mut tick, 341 * 2, &mut bus, &mut cap);
+
+            // Sprite-0 hit at x=0 (dot 1) still latches despite RP2C07/UA6538 black-border gate.
+            assert!(
+                state.sprite0_hit(),
+                "{rev:?} must evaluate sprite-0 hit independently of black-border scanout gate"
+            );
+            assert_ne!(cap.dots[341 + 1].1.0 & PixelCode::SOURCE_BLANK, 0);
+            let active_dot = cap.dots[341 + 3].1;
+            assert_eq!(active_dot.0 & PixelCode::SOURCE_BLANK, 0);
+            assert_eq!((active_dot.0 >> 6) & 0x07, expected_rgb);
+        }
+    }
+}
+
+#[test]
+fn pal_and_dendy_312_line_odd_frame_preserves_carrier_phase_and_v_polarity() {
+    let mut bus = ArrayPpuBus::new();
+    for rev in [PpuRevision::Rp2c07, PpuRevision::Ua6538] {
+        let mut state = ready_state();
+        state.frame_count = 1;
+        state.mask = 0x18;
+        let mut tick = 0u64;
+        step_dots(&mut state, rev, &mut tick, 341 * 312, &mut bus, &mut ());
+
+        assert_eq!((state.line, state.dot, state.frame_count), (0, 0, 2));
+        assert!(!state.last_frame_short());
+        assert_eq!(state.phase_mod12, 0);
+        assert!(!state.pal_v_polarity());
+
+        let meta = NesVideoMetadata {
+            timing: rev.timing(),
+            short_frame: false,
+            phase_origin_mod12: 0,
+            pal_v_polarity: false,
+        };
+        assert_eq!(carrier_phase_at_dot(meta, 312, 0, 0), (0, false));
+    }
 }

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
 
+use top_content::snes::SnesXbandFingerprints;
 use top_session::{Image, MdSettings, XbandSaveImages};
 
 use super::{
@@ -18,15 +19,32 @@ pub(super) struct Game {
 pub(crate) struct Mounted {
     pub game: Source,
     pub slot_dir: String,
+    pub snes_fingerprints: Option<Arc<SnesXbandFingerprints>>,
 }
 
 impl Staged {
     pub(crate) fn is_xband(&self) -> bool {
-        self.md().is_some() && top_content::is_xband(&self.bytes, self.bytes.len() as u64)
+        (self.md().is_some() && top_content::is_xband(&self.bytes, self.bytes.len() as u64))
+            || self
+                .snes()
+                .is_some_and(super::snes::SnesStart::is_xband_modem)
     }
 
     pub(crate) fn xband(&self) -> Option<&Mounted> {
-        Some(&self.md()?.xband.as_ref()?.mounted)
+        if let Some(md) = self.md() {
+            return Some(&md.xband.as_ref()?.mounted);
+        }
+        Some(&self.snes()?.xband.as_ref()?.mounted)
+    }
+
+    pub(crate) fn snes_xband_fingerprints(&self) -> Option<Arc<SnesXbandFingerprints>> {
+        let snes = self.snes()?;
+        let modem = snes.xband_modem.as_ref()?;
+        let sram = read_save(&self.files.save).ok().flatten();
+        Some(Arc::new(SnesXbandFingerprints::from_modem(
+            &modem.rom,
+            sram.as_deref(),
+        )))
     }
 
     /// The caller prepares the composition before releasing the running game.
@@ -37,7 +55,22 @@ impl Staged {
         source: &Source,
     ) -> Result<(), Refusal> {
         if !self.is_xband() {
-            return Err(self.refusal(&io::Error::other("The modem image must be XBAND (USA).")));
+            return Err(self.refusal(&io::Error::other(
+                "The modem image must be XBAND (Mega Drive USA or SNES USA v1.0.1 / Japan).",
+            )));
+        }
+        if let Launch::Snes(snes) = &mut self.launch {
+            let board = snes.insert_xband(
+                config,
+                folders,
+                &self.source,
+                &self.key,
+                &self.files.save,
+                source,
+            )?;
+            self.board = board;
+            self.save_enabled = true;
+            return Ok(());
         }
         let modem = Image::load(&self.bytes, Format::Auto)
             .map_err(|error| self.refusal(&io::Error::other(format!("{error:?}"))))?;
@@ -82,6 +115,7 @@ impl Staged {
             mounted: Mounted {
                 game: game_source,
                 slot_dir,
+                snes_fingerprints: None,
             },
             bytes: raw,
             save,

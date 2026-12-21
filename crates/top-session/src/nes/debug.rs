@@ -343,13 +343,14 @@ impl NesSession {
             return Err(DebugError::InvalidTarget);
         }
         self.attach_debug()?;
-        self.run_native_debug(horizon)
+        self.run_native_debug(horizon, true)
             .map_err(|_| DebugError::Unavailable)
     }
 
     pub(super) fn run_native_debug(
         &mut self,
         horizon: Time,
+        observe_faults: bool,
     ) -> Result<NesFrameRun<NesStop>, StateError> {
         if self.cut() == self.opening {
             self.capture_rewind()?;
@@ -399,13 +400,16 @@ impl NesSession {
                 reason: NesStop::Step(unit),
             })
         });
-        let result = self.system.run_debug_frame(
+        let result = self.system.run_debug_frame_with_faults(
             &mut debug.inspect,
             horizon,
             &mut self.states.workspace(),
             (line, frame),
             &mut self.prefix,
-            Some(NesSharedObserver::observe),
+            (
+                Some(NesSharedObserver::observe),
+                self.faults.as_deref_mut().filter(|_| observe_faults),
+            ),
         );
         let cut = match &result.outcome {
             RunOutcome::Reached(cut) => *cut,
@@ -491,6 +495,7 @@ impl NesSession {
         debug.inspect.obs.reset_profile_span();
         debug.inspect.obs.truncate_events_from(target);
         debug.inspect.invalidate_history();
+        self.invalidate_nes_faults(true);
         self.invalidate_prediction();
         Ok(target)
     }
@@ -548,6 +553,7 @@ impl NesSession {
     }
 
     fn record_nes_edit(&mut self, changes: Vec<NesMemoryChange>, freeze: bool) {
+        self.invalidate_nes_faults(false);
         let cut = self.cut();
         if let Some(debug) = self.debugger.as_mut() {
             debug.admitted_event();

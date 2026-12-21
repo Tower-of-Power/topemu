@@ -57,7 +57,7 @@ use alloc::{boxed::Box, vec::Vec};
 use core::num::{NonZeroU8, NonZeroU64};
 use top_core::{
     Inspect, Observer, Play, Rewind, RuleMatch, RunOutcome, System,
-    nes::{Nes, NesConfig, NesFrameRun, NesFrameSteps, NesPowerOnError},
+    nes::{Nes, NesConfig, NesFaultProbe, NesFrameRun, NesFrameSteps, NesPowerOnError},
 };
 use top_host_api::{DebugError, EventError, StateError, Time};
 
@@ -80,6 +80,7 @@ pub struct NesSession {
     gate: IntegrityGate,
     observed_field: bool,
     debugger: Option<Box<debug::Debugger>>,
+    pub(crate) faults: Option<Box<NesFaultProbe>>,
     symbols: Option<Box<crate::debug::nes_symbols::Symbols>>,
     desktop: Box<desktop::NesDesktop>,
 }
@@ -160,9 +161,17 @@ impl NesSession {
     /// # Errors
     /// Refuses invalid cuts or inconsistent machine state.
     pub fn advance_to(&mut self, horizon: Time) -> Result<bool, StateError> {
+        self.advance_to_with_faults(horizon, true)
+    }
+
+    fn advance_to_with_faults(
+        &mut self,
+        horizon: Time,
+        observe_faults: bool,
+    ) -> Result<bool, StateError> {
         if self.debugger.is_some() {
             self.gate.check().map_err(|_| StateError::Refused)?;
-            let result = self.run_native_debug(horizon)?;
+            let result = self.run_native_debug(horizon, observe_faults)?;
             let completed = result.frame_cut;
             if let Some(debug) = self.debugger.as_mut() {
                 debug.last_run = Some(result);
@@ -176,11 +185,12 @@ impl NesSession {
                 self.apply_cheats_at_cut();
             }
         }
-        let result = self.system.nes_run_frame_video(
+        let result = self.system.nes_run_frame_video_with_faults(
             &mut Play,
             horizon,
             &mut self.states.workspace(),
             &mut self.prefix,
+            self.faults.as_deref_mut().filter(|_| observe_faults),
         );
         match result.outcome {
             RunOutcome::Reached(cut) => {
@@ -231,12 +241,13 @@ impl NesSession {
         if from == self.opening && horizon.domain == from.domain && horizon.edge > from.edge {
             self.apply_cheats_at_cut();
         }
-        let result = self.system.nes_run_frame_stoppable_av(
+        let result = self.system.run_debug_frame_with_faults(
             exec,
             horizon,
             &mut self.states.workspace(),
             steps,
             &mut self.prefix,
+            (None, self.faults.as_deref_mut()),
         );
         if matches!(
             result.outcome,

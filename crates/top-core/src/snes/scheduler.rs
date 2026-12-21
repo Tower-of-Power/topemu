@@ -730,7 +730,7 @@ impl Machine {
         at: Time,
         include_boundary: bool,
         obs: &mut dyn DebugObserver,
-        monitor: Option<&mut super::audio::Mixer>,
+        monitor: Option<&mut top_audio::SnesMixer>,
     ) -> Result<(), Msu1ReadError> {
         let mut monitor = monitor;
         if self.msu1.is_none() {
@@ -804,7 +804,7 @@ impl Machine {
                 .apu
                 .dsp
                 .monitor_voices(self.state.apu_phase.stems(), voice_mask);
-            super::audio::Mixer::from_hold(self.state.mixer.index(), held)
+            top_audio::SnesMixer::from_hold(self.state.mixer.index(), held)
         });
         let mut capture_spc = obs.wants_spc_capture();
         let trace = obs.wants_trace();

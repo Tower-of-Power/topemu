@@ -4,6 +4,7 @@ use core::{
     num::{NonZeroU8, NonZeroU64},
     sync::atomic::{AtomicU64, Ordering},
 };
+use top_cheats::{Patch, Patches, Support};
 use top_core::{
     CdMedia, CdSector, CdTrack,
     tdo::{PREGAP_FRAMES, ROM_LEN, TdoProfile},
@@ -121,6 +122,83 @@ impl StateSink for Sink {
         self.0.extend_from_slice(bytes);
         Ok(())
     }
+}
+
+#[test]
+fn ram_cheats_apply_at_field_start_and_survive_state_load_and_rewind() {
+    let mut session = boot(0, None, None, 1);
+    let clean = session.save_bytes(StateContext::SameBinary).unwrap();
+    let support = session.set_cheats(Patches::from_patches([
+        Patch::RamByte {
+            address: 0x10,
+            value: 0x5a,
+        },
+        Patch::RamWord {
+            address: 0x0020_0000,
+            value: 0xabcd,
+        },
+    ]));
+    assert!(support.ram && !support.rom);
+    assert_eq!(session.gate.outside_writes, 1);
+    assert_eq!(session.save_bytes(StateContext::SameBinary).unwrap(), clean);
+    assert_eq!(session.system.tdo_dram()[0x10], 0);
+
+    session.run_to_cut(Time::tdo(1)).unwrap();
+    assert!(session.system.tdo_overlay_active());
+    assert_eq!(session.system.tdo_dram()[0x10], 0x5a);
+    assert_eq!(&session.system.tdo_vram()[..2], &[0xab, 0xcd]);
+    // Completing a partial field must not apply the cheats a second time.
+    assert!(session.system.tdo_write_host_ram(0x10, &[0]));
+    run(&mut session, ExecutionPhase::Retained);
+    assert_eq!(session.system.tdo_dram()[0x10], 0);
+
+    session
+        .load_bytes(StateContext::SameBinary, &clean)
+        .unwrap();
+    assert_eq!(session.system.tdo_dram()[0x10], 0);
+    assert_eq!(&session.system.tdo_vram()[..2], &[0, 0]);
+    assert!(session.configure_rewind(24 * 1024 * 1024, 4));
+    let _ = session.capture_rewind().unwrap();
+    run(&mut session, ExecutionPhase::Retained);
+    assert_eq!(session.system.tdo_dram()[0x10], 0x5a);
+    let _ = session.capture_rewind().unwrap();
+    session.rewind(1).unwrap();
+    assert_eq!(session.system.tdo_dram()[0x10], 0);
+    run(&mut session, ExecutionPhase::Speculative);
+    assert_eq!(session.system.tdo_dram()[0x10], 0x5a);
+    assert_eq!(&session.system.tdo_vram()[..2], &[0xab, 0xcd]);
+}
+
+#[test]
+fn ram_cheat_installation_validates_the_set_and_taints_the_cold_cut() {
+    let mut session = boot(0, None, None, 1);
+    let byte = Patch::RamByte {
+        address: 0x10,
+        value: 0x5a,
+    };
+    let crossing = Patch::RamWord {
+        address: 0x001f_ffff,
+        value: 0xabcd,
+    };
+    assert_eq!(
+        session.set_cheats(Patches::from_patches([byte, crossing])),
+        Support::NONE
+    );
+    assert!(session.cheats.is_empty());
+    assert_eq!(session.gate.check_entry(session.cut().edge), Ok(()));
+
+    session.gate.enter(IntegrityClaim::Verify);
+    assert_eq!(
+        session.set_cheats(Patches::from_patches([byte])),
+        Support::NONE
+    );
+    session.gate = IntegrityGate::default();
+    assert!(session.set_cheats(Patches::from_patches([byte])).ram);
+    assert!(session.set_cheats(Patches::new()).ram);
+    assert_eq!(
+        session.gate.check_entry(session.cut().edge),
+        Err(DebugError::IntegrityRequiresColdBoot),
+    );
 }
 
 #[test]
