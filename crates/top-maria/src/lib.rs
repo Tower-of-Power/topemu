@@ -259,8 +259,8 @@
 //!    three dots when fast or five when slow in the SALLY clock profile.
 //!    Keep SALLY bus phase and master clock advancing during a wait, with
 //!    no instruction work on halted CPU cycles. (Official start
-//!    \[1]\[2], measured HALT \[6], single-source A7800 wait model \[3];
-//!    U-1802 for the physical handoff during writes.)
+//!    \[1]\[2], measured HALT \[6], single-source A7800 wait model \[3].)
+//!    The physical handoff during writes is U-1802.
 //!
 //!    | Part of the pass | MARIA clocks charged |
 //!    |---|---:|
