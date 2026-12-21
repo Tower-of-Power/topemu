@@ -67,6 +67,7 @@ top-psg = { path = "../top-psg" }
 top-ym2413 = { path = "../top-ym2413" }
 top-sh7604 = { path = "../top-sh7604" }
 top-sm83 = { path = "../top-sm83" }
+top-agb-ppu = { path = "../top-agb-ppu" }
 top-gb-ppu = { path = "../top-gb-ppu" }
 top-svp = { path = "../top-svp" }
 top-vdp = { path = "../top-vdp" }

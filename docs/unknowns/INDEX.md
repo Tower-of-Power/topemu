@@ -52,6 +52,8 @@ U-1600..U-1694 are reserved for M-PCE (PC Engine / TurboGrafx-16 family, epic #8
 
 U-1700..U-1759 are reserved for M-PCFX (NEC PC-FX, epic #856, 2026-12-21): V810 CPU U-1700..U-1711, board/system U-1712..U-1723, KING U-1724..U-1735, Rainbow/HuC6261 video U-1736..U-1745, SoundBox audio U-1746..U-1751, PC-FXGA U-1752..U-1759. The ADR number and the `top-time` `DomainId` tag are not reserved here: each takes the next free value when the family ADR merges.
 
+U-2600..U-2679 are reserved for M-GBA (Game Boy Advance, epic #458, 2026-12-21): CPU U-2600..2609, bus, DMA and timers U-2610..2624, PPU U-2625..2644, sound U-2645..2654, cartridge and e-Reader U-2655..2669, system, BIOS and SIO U-2670..2679.
+
 U-3000..U-3079 are reserved for M-SNES (epic #651, 2026-12-20): cartridge chips, MSU-1, BS-X/Sufami, XBAND, Super Game Boy (SGB), and tools. M-SNES uses this block because M-GB already reserved U-2000..U-2079. See [the numbering update in #677](https://github.com/Tower-of-Power/topemu/issues/677#issuecomment-7799333032).
 
 U-3035 through U-3044 were filed from the [SNES miscellaneous chips specification](../../crates/top-core/src/snes/chips/misc.rs) (S-SNES-MISC #915: S-DD1, SPC7110 + RTC-4513, OBC1, S-RTC) on 2026-12-20.
