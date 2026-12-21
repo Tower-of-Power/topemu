@@ -104,8 +104,8 @@
 //!    interrupt 0 (`CPU`). Bits 1 and 2 are strobes and read back as 0
 //!    (consensus \[5] `src/jerry/dsp.c:1352`, \[6]).
 //!    The reference latches DSP interrupt 0 only while the DSP is running,
-//!    otherwise the request is lost (single-source (Virtual Jaguar),
-//!    U-2857).
+//!    otherwise the request is lost (single-source (Virtual Jaguar)).
+//!    `top-jrisc` owns that latch and its unknown (U-2830).
 //! 4. DSP interrupts from Jerry: 1 serial port, 2 timer 1, 3 timer 2,
 //!    4 external 0, 5 external 1 (official \[1] p.98). They latch in the DSP
 //!    and are gated by DSP flags, not by `JINTCTRL` (consensus \[5]
@@ -183,7 +183,8 @@
 //!     `INTERNAL`) and restores `$15` afterwards (official \[3] p.7). As
 //!     slave the frame clock comes from the CD unit: 44,100 frames per
 //!     second at single speed (single-source (Virtual Jaguar)
-//!     \[5] `jerry.c:372`; double speed and pauses belong to #562). With no
+//!     \[5] `jerry.c:372`; double speed, pauses and the external clock cadence
+//!     are `top-butch`'s, U-2867). With no
 //!     device driving the pins a slave port sees no edges and raises no
 //!     interrupt.
 //! 16. **Frame format.** The mode described is 16-bit I²S: MSB first, the
@@ -264,7 +265,7 @@
 //!     raise Jerry source 4 (official \[1] p.93). The reference raises the
 //!     transmit request only on the edge where the holding register empties
 //!     into the shifter (single-source (Virtual Jaguar) \[5] `uart.c:198`,
-//!     U-2858).
+//!     U-2857).
 //! 28. `SERIN` shows the input pin; with nothing connected it reads 1 (idle)
 //!     and no character arrives, while transmission still takes its full time
 //!     (single-source (Virtual Jaguar) \[5] `uart.c:247`). `TXBRK` holds the
@@ -272,7 +273,7 @@
 //!     p.94).
 //! 29. Silicon bug: a start bit seen at one phase of the divide-by-16 counter
 //!     is shifted in twice, moving the byte left one bit (official \[2] p.6).
-//!     No reference models it; do not model it (U-2858).
+//!     No reference models it; do not model it (U-2857).
 //!
 //! ## Joystick, GPIO and EEPROM pins
 //!
@@ -334,8 +335,7 @@
 //! - U-2854: PWM DACs and the `JOYSTICK` audio-enable bit on retail boards.
 //! - U-2855: origin of `NTRI`, `NOISE` and the chirp outlier; ROM revisions.
 //! - U-2856: timer zero values, restart and readback phase.
-//! - U-2857: DSP interrupt 0 written while the DSP is stopped.
-//! - U-2858: UART transmit-interrupt condition and the start-bit bug phase.
+//! - U-2857: UART transmit-interrupt condition and the start-bit bug phase.
 //!
 //! # References
 //!

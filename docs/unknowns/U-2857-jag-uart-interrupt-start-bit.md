@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
-# U-2858 — UART transmit interrupt and start-bit phase
+# U-2857 — UART transmit interrupt and start-bit phase
 
 - System — `jaguar`
 - Impact — low — link play only

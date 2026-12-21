@@ -409,8 +409,7 @@ All items below are **blocked** until real 3DO hardware (FZ-1 Green, FZ-10 Anvil
 - **Blocked** — [U-2854, PWM DACs and the joystick audio-enable bit](U-2854-jag-pwm-dac-audio-enable.md). A console ROM that plays a tone with bit 8 in both states, and one that drives only the PWM DACs.
 - **Blocked** — [U-2855, Wave ROM: undefined tables and revisions](U-2855-jag-wave-rom-origin.md). Dump the window from consoles of several revisions and compare hashes.
 - **Blocked** — [U-2856, Timer zero values, restart and readback phase](U-2856-jag-timer-edge-cases.md). A console ROM that samples the readback registers against the GPU after each kind of write.
-- **Blocked** — [U-2857, DSP interrupt 0 written while the DSP is stopped](U-2857-jag-dsp-int0-while-stopped.md). A console ROM that writes bit 2 with the DSP stopped, then starts it with interrupt 0 enabled.
-- **Blocked** — [U-2858, UART transmit interrupt and start-bit phase](U-2858-jag-uart-interrupt-start-bit.md). A two-console or loopback ROM.
+- **Blocked** — [U-2857, UART transmit interrupt and start-bit phase](U-2857-jag-uart-interrupt-start-bit.md). A two-console or loopback ROM.
 
 ## Atari Jaguar CD (M-JAG)
 
