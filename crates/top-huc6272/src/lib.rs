@@ -294,9 +294,10 @@
 //!
 //! ### 5. Scroll, affine and line latching
 //!
-//! **Official.** A size nibble `n` in 3–10 means `2^n` pixels on that
-//! axis. Each output dot starts at the signed scroll plus display position;
-//! thus positive X scroll moves source content left. The main screen
+//! **Official.** A size nibble `n` means `2^n` pixels on that axis,
+//! with 3–10 for BG0 and 3–9 for BG1–3. Each output dot starts at the
+//! signed scroll plus display position.
+//! Positive X scroll moves source content left. The main screen
 //! occupies the rectangle from (0,0) inclusive to its configured width
 //! and height exclusive. Outside, R16 chooses transparency or sub-screen
 //! tiling. For tiling, wrap X and Y independently modulo the sub-screen
@@ -505,6 +506,12 @@
 //! The first such command after loading a new medium reports unit
 //! attention and consumes the disc-change flag. \[4]\[8]
 //!
+//! The drive manual also defines BUSY (08) and RESERVATION CONFLICT
+//! (18), and permits typed addresses for 28, 2B and A8. Bits 7:6 of
+//! the last byte select 32-bit LBA, BCD MSF in b2–4, or BCD track
+//! in b2, with the remaining address bytes zero in the BCD forms.
+//! The reference treats these three commands' address as LBA. \[4]\[8]
+//!
 //! ```text
 //! Code  Command              CDB fields and result
 //! 00    TEST UNIT READY      No fields, GOOD once medium checks pass.
@@ -550,13 +557,19 @@
 //! uncorrectable L-EC 03/11/05. Official fixed sense can duplicate the
 //! sub-error in byte 9 and put ID 2 in bits 5:3 of byte 8. It can set
 //! byte 0 bit 7 and return an error address in bytes 3–6. The reference
-//! leaves those fields zero. \[4]\[8]
+//! leaves those fields zero. The manual uses b4=0 for a four-byte
+//! response and otherwise transfers min(b4, 18). It clears old sense
+//! on every command except 0D. The reference keeps it until 03 or a
+//! new CHECK CONDITION. \[4]\[8]
 //!
 //! **Inquiry.** First eight bytes `05 80 02 00 1F 00 00 00`, then
 //! 8-byte vendor `NEC`, 16-byte product `CD-ROM DRIVE:FX` and 4-byte
 //! revision `1.0`, each space-padded. Reference b4=0 yields GOOD without
 //! data. The revision's last byte matters: the reference records
-//! Miraculum issuing MODE SELECT page 29 when it sees 45 there. \[8]
+//! Miraculum issuing MODE SELECT page 29 when it sees 45 there. The
+//! manual lists b1[7:5] as LUN, 7F in response byte 0 for nonzero
+//! LUN, and revision `1.0E` on PC-FX Board/FXGA. The console
+//! reference ignores LUN. \[4]\[8]
 //!
 //! **Reading.** The reference starts the data timer one sector interval
 //! after a PC-FX READ CDB. Use `floor(2048 * 21477273 / 307200)` V810
@@ -646,6 +659,11 @@
 //! console, consistent with the shifted XA default window. Its invalid
 //! list sense and detailed Form 2/error retry rules remain U-1734.
 //! \[4]\[11]
+//!
+//! Official vendor MODE SENSE returns a ten-byte page-0 reply: byte 0
+//! is 09, byte 1 is the medium type, byte 2 bit 7 is write protect,
+//! byte 3 is zero, byte 4 is the current XA/SH/EC/EJ byte, bytes 5–8
+//! are zero, and byte 9 is the current retry count. \[4]
 //!
 //! **Mednafen baseline differences.** 15 with length zero returns GOOD
 //! without changing settings. Both PF values use the same parser. Discard
