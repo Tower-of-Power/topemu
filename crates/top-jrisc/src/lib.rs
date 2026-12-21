@@ -71,7 +71,7 @@
 //! core interrupt source 0. Bits 1, 2 and 4 are write-one commands with
 //! zero readback. With step mode enabled, bit 3 on read indicates the core
 //! has stopped for another step. Bit 4 advances one step. IRQ latches and
-//! VERSION are read-only, bit 5 is reserved. Keep BUS_HOG clear in retail
+//! VERSION are read-only, bit 5 is reserved. Keep `BUS_HOG` clear in retail
 //! console software. END selects 16-bit I/O half order, instruction order
 //! within a fetched long, and GPU pixel layout. A normal big-endian build
 //! puts the high I/O half and first instruction at the lower address. The
@@ -305,7 +305,7 @@
 //!
 //! ### 3. Modulo and MAC (both cores, DSP extensions)
 //!
-//! - ADDQMOD/SUBQMOD use the original d bits wherever D_MOD is one and
+//! - ADDQMOD/SUBQMOD use the original d bits wherever `D_MOD` is one and
 //!   the arithmetic result bits elsewhere. Z/N come from the merged
 //!   result and C from the unmasked sum/borrow. A zero mask acts as the
 //!   non-MOD instruction, an all-one mask changes only flags. The mask
@@ -315,7 +315,7 @@
 //!   at 40 bits. IMULTN seeds it with a signed product (sign-extended on
 //!   DSP), IMACN adds a signed product, and RESMAC copies the low 32 bits
 //!   without clearing ACC. Ordinary MULT and IMULT produce only a GPR
-//!   result in the baseline. D_MACHI exposes ACC[39:32] sign-extended to
+//!   result in the baseline. `D_MACHI` exposes ACC[39:32] sign-extended to
 //!   32 bits. A legal MAC chain begins with IMULTN, continues with IMACN
 //!   and ends with RESMAC, issuing one instruction per tick when operands
 //!   are ready. Interrupt recognition cannot split the chain. Atari warns
@@ -329,7 +329,7 @@
 //!   when it is positive, and d for high byte −1 or 0. For the latter
 //!   two cases, the manuals describe a full signed 40-bit clamp which
 //!   would also clamp when d has the opposite sign. Keep the two cases
-//!   visible in vectors (e.g. ACC=$00_80000000 and ACC=$FF_7FFFFFFF).
+//!   visible in vectors (e.g. `ACC=$00_80000000` and `ACC=$FF_7FFFFFFF`).
 //!   SAT16S uses the GPR alone and writes a signed, sign-extended result.
 //!   **Consensus baseline / official divergence at the SAT32S boundary.**
 //!   [1](#references) [2](#references) [5](#references) [6](#references) U-2828.
@@ -406,7 +406,7 @@
 //! and DSP turnaround are unverified. The VJ baseline exposes the GPR
 //! result and leaves the separately visible ACC intact. The manual
 //! describes an internal MAC sequence implying a DSP high byte update.
-//! Include both consecutive MMULTs and an MMULT followed by D_MACHI or
+//! Include both consecutive MMULTs and an MMULT followed by `D_MACHI` or
 //! RESMAC in trace comparisons. Counts 0–2 are unspecified by Atari
 //! (VJ uses the raw count). Sequences whose register list runs past R31
 //! have no safe reference result. **Official window and issue constraints /
@@ -729,10 +729,10 @@
 //! ### 17. Reset and MMIO readback comparison
 //!
 //! VJ resets to local SRAM base, stopped, active bank 0, with cleared
-//! GPRs/ALU flags/MAC/remainder, DIVCTRL=0, D_MOD=$FFFFFFFF, and big-endian
+//! GPRs/ALU flags/MAC/remainder, DIVCTRL=0, `D_MOD=$FFFFFFFF`, and big-endian
 //! controls. The production version is 2. Its GPU CTRL reset value is
-//! $2800 (BUS_HOG also reads one at reset in that reference). The
-//! reference backs nominally write-only MTXC, MTXA, END and D_MOD with
+//! $2800 (`BUS_HOG` also reads one at reset in that reference). The
+//! reference backs nominally write-only MTXC, MTXA, END and `D_MOD` with
 //! readable state. It exposes the GPU register file at $F02000–$F020FF
 //! by long reads, bank 0 then bank 1, with no corresponding register-file
 //! writes in its GPU handler. Atari specifies control fields and intended
