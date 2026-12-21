@@ -884,7 +884,7 @@ pace that is true of all three is true of none.
 | state save | allowed; the file carries no authority |
 | memory write: debugger, MCP, extension table, cheat, dirty mirror import | refused; mirrors are read-only |
 | cheat search, memory viewers, any probe attach, scripting, MCP control | refused |
-| machine-altering class | refused: non-1/1 costs, cheats, a hack off its default |
+| machine-altering class | refused: non-1/1 costs, cheats, optional HLE BIOS / boot-ROM alternatives, a hack off its default |
 | content class | admitted, under the identity of the result (§10.5) |
 | configuration class | admitted and recorded, subject to the claim's eligibility; identity cannot change after power-on anyway |
 | final presentation | admitted |
