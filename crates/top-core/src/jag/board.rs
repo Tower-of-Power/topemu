@@ -146,12 +146,14 @@ impl Board {
                 Target::Fault
             };
         }
+        if owner == GPU && !self.state.unlocked && (0xff_0000..=0xff_ffff).contains(&addr) {
+            return Target::Console;
+        }
         let offset = addr.wrapping_sub(self.rom0_base(addr, memcon1));
         if offset < 0x20_0000 {
             return match offset {
                 0x10_0000..=0x11_ffff => Target::Asic,
                 0..=0x3_ffff => Target::Console,
-                0x1f_0000..=0x1f_ffff if owner == GPU && !self.state.unlocked => Target::Console,
                 _ => Target::Hole,
             };
         }
