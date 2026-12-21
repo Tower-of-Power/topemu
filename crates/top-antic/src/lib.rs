@@ -648,6 +648,727 @@
 //! 11. Michael Current, *Atari 8-Bit Computers Frequently Asked Questions*,
 //!     §1.11 (computer ANTIC variants and part numbers),
 //!     <https://www.atarimania.com/machines/atari-400-800-xl-xe/faq/14>.
+//! ## Board interface
+//!
+//! - Inspect [`Antic::beam`] before opening a slot. The presentation cut is
+//!   (248,0), independently of the physical field wrap. [`Timing`] supplies
+//!   the region and the nominal vertical-sync interval. The ANTIC spec and
+//!   ADR define the sync code but leave the exact sync lines to board timing.
+//! - At the opening edge call [`Antic::begin_slot`] with the preceding shared
+//!   bus sample. Execute its special read, if any, and call
+//!   [`Antic::complete_pre_cpu`]. Route its even AN code, P/M delivery and the
+//!   slot's NMI to the receiving chips at this edge.
+//! - Use [`SlotStart::halt`] before [`SlotStart::rdy`] when arbitrating.
+//!   HALT withholds every CPU transfer. Low RDY withholds reads only. The
+//!   board retains pending CPU proposals and held-read data.
+//! - At the half-slot edge, commit a granted ANTIC write with [`Antic::write`]
+//!   or observe its register with [`Antic::read`]. Advance ANTIC's odd colour
+//!   clock with [`Antic::odd_an`] before capturing a GTIA collision read.
+//!   [`Antic::playfield_address`] supplies any outstanding real fetch.
+//!   [`Antic::finish_slot`] takes the resolved bus sample, captures playfield
+//!   data and advances the beam. The board owns all actual bus transactions.
+//! - Save ANTIC via [`top_state::Stateful`]. The board saves its copies of any
+//!   outputs already emitted and any unresolved transfers at a split cut.
+//!   Restore resumes at the next method for that cut, with no reread.
+//!
+//! AN values follow ADR-0036 §4. In order, they are backdrop (0), vertical
+//! sync (1), low/high resolution horizontal or vertical blank (2/3),
+//! low-resolution PF0–PF3 (4–7), and hires pairs (4 + 2 × left + right).
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
+
+mod dma;
+mod sequencer;
+mod video;
+
+use core::ops::Range;
+use dma::REFRESH;
+use top_state::{StateError, Stateful, pod_struct};
+
+/// Number of machine cycles on every scan line.
+pub const SLOTS_PER_LINE: u8 = 114;
+
+/// Raster timing. The nominal vertical-sync lines come from the board's
+/// timing profile. The range is half-open and clipped to the physical field.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Timing {
+    lines: u16,
+    sync_lines: Range<u16>,
+}
+
+impl Timing {
+    /// 262 scan lines.
+    #[must_use]
+    pub const fn ntsc(sync_lines: Range<u16>) -> Self {
+        Self {
+            lines: 262,
+            sync_lines,
+        }
+    }
+
+    /// 312 scan lines.
+    #[must_use]
+    pub const fn pal(sync_lines: Range<u16>) -> Self {
+        Self {
+            lines: 312,
+            sync_lines,
+        }
+    }
+}
+
+/// Physical beam at the current slot.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Beam {
+    /// Physical scan line, zero based.
+    pub line: u16,
+    /// Machine cycle on that line, zero based.
+    pub cycle: u8,
+}
+
+impl Beam {
+    /// The exclusive presentation edge, including when stopped before opening it.
+    #[must_use]
+    pub const fn frame_cut(self) -> bool {
+        self.line == 248 && self.cycle == 0
+    }
+
+    const fn visible(self) -> bool {
+        self.line >= 8 && self.line < 248
+    }
+}
+
+/// Pre-CPU bus and pin decisions for one slot.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "The pins and refresh strobe can overlap"
+)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SlotStart {
+    /// Withhold the CPU's proposed transfer, including a write, for this slot.
+    pub halt: bool,
+    /// RDY pin level. A low level holds CPU reads in otherwise free slots.
+    pub rdy: bool,
+    /// NMI asserted during this slot. A pulse begins at its opening edge.
+    pub nmi: bool,
+    /// Refresh owns the slot and the board supplies its undriven-bus sample.
+    pub refresh: bool,
+    /// Read this effective address before completing the pre-CPU phase.
+    /// This includes any early playfield address mask.
+    pub special_address: Option<u16>,
+}
+
+/// ANTIC's sample to the GTIA player/missile input.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PmTarget {
+    /// Packed graphics bits for all four missiles.
+    Missiles,
+    /// Graphics bits for the selected player (0 through 3).
+    Player(u8),
+}
+
+/// A real or phantom P/M sample, timed at the slot's opening edge.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PmDelivery {
+    /// Register selected by the DMA strobe.
+    pub target: PmTarget,
+    /// Value on the bus when sampled.
+    pub byte: u8,
+    /// Physical scan-line parity for GTIA's vertical delay.
+    pub odd_line: bool,
+}
+
+/// Outputs after the pre-CPU special read.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PreCpu {
+    /// AN code at colour clock `2c`.
+    pub even_an: u8,
+    /// Optional player/missile sample at this slot.
+    pub pm: Option<PmDelivery>,
+}
+
+const DL: u8 = 0x20;
+const PLAYERS: u8 = 0x08;
+const MISSILES: u8 = 0x04;
+const PM: u8 = PLAYERS | MISSILES;
+const DLI: u8 = 0x80;
+const VBI: u8 = 0x40;
+const RNMI: u8 = 0x20;
+const HEIGHTS: [u8; 16] = [1, 1, 8, 10, 8, 16, 8, 16, 8, 4, 4, 2, 1, 2, 1, 1];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Special {
+    None = 0,
+    Missile = 1,
+    Opcode = 2,
+    Player0 = 3,
+    Player1 = 4,
+    Player2 = 5,
+    Player3 = 6,
+    OperandLow = 7,
+    OperandHigh = 8,
+}
+
+top_state::pod_enum!(Special: u8 {
+    None = 0, Missile = 1, Opcode = 2, Player0 = 3, Player1 = 4, Player2 = 5,
+    Player3 = 6, OperandLow = 7, OperandHigh = 8,
+});
+
+impl Special {
+    const fn player(cycle: u8) -> Self {
+        match cycle {
+            2 => Self::Player0,
+            3 => Self::Player1,
+            4 => Self::Player2,
+            _ => Self::Player3,
+        }
+    }
+
+    const fn valid_at(self, cycle: u8) -> bool {
+        match self {
+            Self::None => true,
+            Self::Missile => cycle == 0,
+            Self::Opcode => cycle == 1,
+            Self::Player0 | Self::Player1 | Self::Player2 | Self::Player3 => {
+                cycle == 2 + self as u8 - Self::Player0 as u8
+            }
+            Self::OperandLow => cycle == 6,
+            Self::OperandHigh => cycle == 7,
+        }
+    }
+
+    fn pm_target(self) -> Option<PmTarget> {
+        match self {
+            Self::Missile => Some(PmTarget::Missiles),
+            Self::Player0 | Self::Player1 | Self::Player2 | Self::Player3 => {
+                Some(PmTarget::Player(self as u8 - Self::Player0 as u8))
+            }
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Phase {
+    Closed = 0,
+    Special = 1,
+    Transfer = 2,
+    Odd = 3,
+}
+
+top_state::pod_enum!(Phase: u8 { Closed = 0, Special = 1, Transfer = 2, Odd = 3 });
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Active {
+    phase: Phase,
+    special: Special,
+    previous_bus: u8,
+    special_byte: u8,
+    playfield: u8,
+    nmi: bool,
+}
+
+impl Active {
+    const CLOSED: Self = Self {
+        phase: Phase::Closed,
+        special: Special::None,
+        previous_bus: 0,
+        special_byte: 0,
+        playfield: 0,
+        nmi: false,
+    };
+}
+
+pod_struct!(Active {
+    1 => phase: Phase,
+    2 => special: Special,
+    3 => previous_bus: u8,
+    4 => special_byte: u8,
+    5 => playfield: u8,
+    6 => nmi: bool,
+});
+
+/// Saved ANTIC registers, DMA clock, buffers, shifter and in-flight phase.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "Each field represents an independent saved latch"
+)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AnticState {
+    cycle: u8,
+    line: u16,
+    dmactl: u8,
+    chactl: u8,
+    dlist: u16,
+    hscroll: u8,
+    vscroll: u8,
+    pmbase: u8,
+    chbase: u8,
+    penh: u8,
+    penv: u8,
+    nmien: u8,
+    nmist: u8,
+    font_writes: [Option<u8>; 2],
+    wsync_line: Option<u16>,
+    wsync_grace: bool,
+    nmi_source: u8,
+    nmi_qualified: bool,
+    rnmi: bool,
+    opcode_address: u16,
+    opcode_enabled: bool,
+    ir: u8,
+    waiting: bool,
+    row: u8,
+    first: bool,
+    scrolling: bool,
+    scroll_exit: bool,
+    early_row_end: bool,
+    late_row_end: bool,
+    operand: bool,
+    operand_low: u8,
+    scan: u16,
+    phantom_entry: bool,
+    phantom_first: u8,
+    missile_carry: Option<u16>,
+    refresh_row: u8,
+    refresh_pending: bool,
+    clock: dma::Clock,
+    pixels: video::Pixels,
+    buffer: [u8; 48],
+    write_cursor: u8,
+    glyph_cursor: u8,
+    bitmap_cursor: u8,
+    active: Active,
+}
+
+pod_struct!(AnticState {
+    1 => cycle: u8 => 0..114,
+    2 => line: u16 => 0..312,
+    3 => dmactl: u8 => 0..64,
+    4 => chactl: u8 => 0..8,
+    5 => dlist: u16,
+    6 => hscroll: u8 => 0..16,
+    7 => vscroll: u8 => 0..16,
+    8 => pmbase: u8,
+    9 => chbase: u8,
+    10 => penh: u8,
+    11 => penv: u8,
+    12 => nmien: u8,
+    13 => nmist: u8,
+    14 => font_writes: [Option<u8>; 2],
+    15 => wsync_line: Option<u16>,
+    16 => wsync_grace: bool,
+    17 => nmi_source: u8,
+    18 => nmi_qualified: bool,
+    19 => rnmi: bool,
+    20 => opcode_address: u16,
+    21 => opcode_enabled: bool,
+    22 => ir: u8,
+    23 => waiting: bool,
+    24 => row: u8 => 0..16,
+    25 => first: bool,
+    26 => scrolling: bool,
+    27 => scroll_exit: bool,
+    28 => early_row_end: bool,
+    29 => late_row_end: bool,
+    30 => operand: bool,
+    31 => operand_low: u8,
+    32 => scan: u16,
+    33 => phantom_entry: bool,
+    34 => phantom_first: u8 => 0..5,
+    35 => missile_carry: Option<u16>,
+    36 => refresh_row: u8,
+    37 => refresh_pending: bool,
+    38 => clock: dma::Clock,
+    39 => pixels: video::Pixels,
+    40 => buffer: [u8; 48],
+    41 => write_cursor: u8 => 0..63,
+    42 => glyph_cursor: u8 => 0..63,
+    43 => bitmap_cursor: u8 => 0..63,
+    44 => active: Active,
+});
+
+impl AnticState {
+    /// Cold register and pipeline values, also suitable as a decode destination.
+    #[must_use]
+    pub const fn cold() -> Self {
+        Self {
+            cycle: 0,
+            line: 0,
+            dmactl: 0,
+            chactl: 0,
+            dlist: 0,
+            hscroll: 0,
+            vscroll: 0,
+            pmbase: 0,
+            chbase: 0,
+            penh: 0,
+            penv: 0xff,
+            nmien: 0,
+            nmist: 0x7f,
+            font_writes: [None; 2],
+            wsync_line: None,
+            wsync_grace: false,
+            nmi_source: 0,
+            nmi_qualified: false,
+            rnmi: false,
+            opcode_address: 0,
+            opcode_enabled: false,
+            ir: 0,
+            waiting: true,
+            row: 0,
+            first: false,
+            scrolling: false,
+            scroll_exit: false,
+            early_row_end: false,
+            late_row_end: true,
+            operand: false,
+            operand_low: 0,
+            scan: 0,
+            phantom_entry: false,
+            phantom_first: 0,
+            missile_carry: None,
+            refresh_row: 0,
+            refresh_pending: false,
+            clock: dma::Clock::IDLE,
+            pixels: video::Pixels::CLEAR,
+            buffer: [0; 48],
+            write_cursor: 0,
+            glyph_cursor: 0,
+            bitmap_cursor: 0,
+            active: Active::CLOSED,
+        }
+    }
+}
+
+/// Standalone ANTIC. All addresses and bus values cross the host interface.
+pub struct Antic {
+    timing: Timing,
+    s: AnticState,
+    slots: [u8; SLOTS_PER_LINE as usize],
+    schedule: Option<(dma::ScheduleKey, u8)>,
+    dirty: bool,
+}
+
+impl Antic {
+    /// Power on at physical beam origin.
+    #[must_use]
+    pub fn new(timing: Timing) -> Self {
+        Self {
+            timing,
+            s: AnticState::cold(),
+            slots: [0; SLOTS_PER_LINE as usize],
+            schedule: None,
+            dirty: true,
+        }
+    }
+
+    /// Reset the beam and scheduling circuits while retaining programmer latches.
+    pub fn warm_reset(&mut self) {
+        let old = self.s;
+        self.s = AnticState {
+            chactl: old.chactl,
+            dlist: old.dlist,
+            hscroll: old.hscroll,
+            vscroll: old.vscroll,
+            pmbase: old.pmbase,
+            chbase: old.chbase,
+            penh: old.penh,
+            penv: old.penv,
+            nmist: old.nmist,
+            scan: old.scan,
+            buffer: old.buffer,
+            ..AnticState::cold()
+        };
+        self.dirty = true;
+    }
+
+    /// Current physical raster position.
+    #[must_use]
+    pub const fn beam(&self) -> Beam {
+        Beam {
+            line: self.s.line,
+            cycle: self.s.cycle,
+        }
+    }
+
+    /// Machine cycles to the next (248,0) edge, strictly after the current slot.
+    #[must_use]
+    pub fn slots_to_frame_cut(&self) -> u32 {
+        let line = u32::from(self.s.line);
+        let lines = if line < 248 {
+            248 - line
+        } else {
+            u32::from(self.timing.lines) + 248 - line
+        };
+        lines * u32::from(SLOTS_PER_LINE) - u32::from(self.s.cycle)
+    }
+
+    /// Read or peek a register. The host owns address decoding above A3.
+    #[must_use]
+    pub fn read(&self, address: u16) -> u8 {
+        match address & 0x0f {
+            0x0b => {
+                let next = self.s.line + 1;
+                let counter_line = match self.s.cycle {
+                    0..=110 => self.s.line,
+                    112.. if next == self.timing.lines => 0,
+                    _ => next,
+                };
+                let half_line = counter_line >> 1;
+                half_line.to_le_bytes()[0]
+            }
+            0x0c => self.s.penh,
+            0x0d => self.s.penv,
+            0x0f => self.s.nmist,
+            _ => 0xff,
+        }
+    }
+
+    /// Commit a register write. In a running slot call this after the pre-CPU
+    /// phase and before the odd AN clock. The host arbitrates the transfer.
+    pub fn write(&mut self, address: u16, value: u8) {
+        let s = &mut self.s;
+        match address & 0x0f {
+            0 => {
+                let new = value & 0x3f;
+                if s.cycle == 113 && s.dmactl & PM != 0 && new & PM == 0 {
+                    s.missile_carry = Some(s.pm_address(3, self.timing.lines));
+                }
+                let changed = (s.dmactl ^ new) & 3 != 0;
+                s.dmactl = new;
+                if changed {
+                    self.retime();
+                }
+            }
+            1 => s.chactl = value & 7,
+            2 => s.dlist = (s.dlist & 0xff00) | u16::from(value),
+            3 => s.dlist = (s.dlist & 0x00ff) | (u16::from(value) << 8),
+            4 => {
+                let new = value & 15;
+                let changed = s.ir & 0x10 != 0 && (s.hscroll ^ new) & 0x0e != 0;
+                s.hscroll = new;
+                if changed {
+                    self.retime();
+                }
+            }
+            5 => s.vscroll = value & 15,
+            7 => s.pmbase = value & 0xfc,
+            9 => s.font_writes[usize::from(s.active.phase != Phase::Closed)] = Some(value & 0xfe),
+            0x0a => {
+                let release = if s.cycle <= 103 {
+                    s.line
+                } else {
+                    (s.line + 1) % self.timing.lines
+                };
+                if s.wsync_line != Some(release) {
+                    s.wsync_line = Some(release);
+                    s.wsync_grace = true;
+                }
+            }
+            0x0e => s.nmien = value & (DLI | VBI),
+            0x0f if s.cycle != 7 || s.nmi_source == 0 => s.nmist = 0x1f,
+            _ => (),
+        }
+    }
+
+    /// Latch a light-pen input at the even (`false`) or odd (`true`) colour clock.
+    pub fn light_pen(&mut self, odd_clock: bool) {
+        self.s.penh = 2 * self.s.cycle + u8::from(odd_clock);
+        self.s.penv = (self.s.line / 2).to_le_bytes()[0];
+    }
+
+    /// Set the optional RNMI input, sampled at the VBI status edge.
+    pub fn set_rnmi(&mut self, asserted: bool) {
+        self.s.rnmi = asserted;
+    }
+
+    /// NMI pin level to sample after the CPU transfer.
+    #[must_use]
+    pub const fn nmi(&self) -> bool {
+        self.s.active.nmi
+    }
+
+    /// Open a slot, latch timing and determine bus ownership.
+    ///
+    /// # Panics
+    /// Panics if the previous slot is still open.
+    pub fn begin_slot(&mut self, previous_bus: u8) -> SlotStart {
+        assert_eq!(self.s.active.phase, Phase::Closed);
+        self.enter_slot();
+        self.prepare_suffix();
+        let c = self.s.cycle;
+        let s = &mut self.s;
+        let special = s.special();
+        let playfield = self.slots[usize::from(c)];
+        let refresh = playfield & REFRESH != 0;
+        if refresh {
+            s.refresh_pending = false;
+            s.refresh_row = s.refresh_row.wrapping_add(1);
+        }
+        let special_address = s
+            .special_address(special, self.timing.lines)
+            .map(|address| {
+                if c == 0 {
+                    address
+                } else {
+                    address & s.playfield_mask(playfield, false)
+                }
+            });
+        let rdy = s.wsync_line.is_none() || s.wsync_grace;
+        s.wsync_grace = false;
+        s.active = Active {
+            phase: Phase::Special,
+            previous_bus,
+            special,
+            playfield,
+            nmi: s.active.nmi,
+            ..Active::CLOSED
+        };
+        SlotStart {
+            halt: refresh || special != Special::None || dma::is_real(playfield),
+            rdy,
+            nmi: s.active.nmi,
+            refresh,
+            special_address,
+        }
+    }
+
+    /// Apply the optional special read result and emit even AN and P/M.
+    /// Supply any byte when there was no special read.
+    ///
+    /// # Panics
+    /// Panics unless called after opening the slot and before the CPU transfer.
+    pub fn complete_pre_cpu(&mut self, special_byte: u8) -> PreCpu {
+        assert_eq!(self.s.active.phase, Phase::Special);
+        let s = &mut self.s;
+        let special = s.active.special;
+        let pm = s.pm_delivery(special, special_byte);
+        s.active.special_byte = special_byte;
+        s.complete_special(special, special_byte);
+        if s.cycle == 1 && self.beam().visible() {
+            self.configure_line();
+        }
+        if self.s.cycle == 7 {
+            self.s.write_cursor = 0;
+            self.s.glyph_cursor = 0;
+            self.s.bitmap_cursor = 0;
+        }
+        self.s.active.phase = Phase::Transfer;
+        PreCpu {
+            even_an: self.an(false),
+            pm,
+        }
+    }
+
+    /// Emit the odd AN code before a GTIA collision read samples its result.
+    ///
+    /// # Panics
+    /// Panics unless called once after completing pre-CPU for this slot.
+    pub fn odd_an(&mut self) -> u8 {
+        assert_eq!(self.s.active.phase, Phase::Transfer);
+        self.s.active.phase = Phase::Odd;
+        self.an(true)
+    }
+
+    /// The real playfield read to perform at the half-slot edge, if any.
+    /// Query after completing pre-CPU and before closing the slot. C7 can
+    /// issue this read after its high operand under the same HALT interval.
+    #[must_use]
+    pub fn playfield_address(&self) -> Option<u16> {
+        let s = &self.s;
+        let plan = s.active.playfield;
+        let outstanding = s.active.special == Special::None || s.cycle == 7;
+        (matches!(s.active.phase, Phase::Transfer | Phase::Odd)
+            && outstanding
+            && dma::is_real(plan))
+        .then(|| s.playfield_mask(plan, s.cycle < 7))
+    }
+
+    /// Capture the post-transfer sample and advance to the next slot.
+    /// Supply the real playfield read, or the resolved bus byte for virtual
+    /// DMA. When the special read is the only transaction this method uses
+    /// its latched byte internally.
+    ///
+    /// # Panics
+    /// Panics if the odd AN clock has not been emitted.
+    pub fn finish_slot(&mut self, bus_sample: u8) {
+        assert_eq!(self.s.active.phase, Phase::Odd);
+        self.prepare_suffix();
+        let s = &mut self.s;
+        let plan = s.active.playfield;
+        let special_drives =
+            s.active.special != Special::None && (s.cycle != 7 || !dma::is_real(plan));
+        let byte = if special_drives {
+            s.active.special_byte
+        } else {
+            bus_sample
+        };
+        let next = self
+            .slots
+            .get(usize::from(s.cycle) + 1)
+            .copied()
+            .unwrap_or(0);
+        s.consume_playfield(plan, next, byte);
+        if s.cycle == 113 {
+            s.clock.finish_line(s.mode());
+            s.cycle = 0;
+            s.line = (s.line + 1) % self.timing.lines;
+        } else {
+            s.cycle += 1;
+        }
+        s.active = Active::CLOSED;
+    }
+}
+
+impl Stateful for Antic {
+    type Scalars = AnticState;
+    type Config = Timing;
+
+    const CHUNK: [u8; 4] = *b"ANTC";
+    const VERSION: u16 = 1;
+
+    fn config(&self) -> &Timing {
+        &self.timing
+    }
+
+    fn save_scalars(&self, out: &mut AnticState) {
+        *out = self.s;
+    }
+
+    fn load_scalars(&mut self, src: &AnticState) {
+        self.s = *src;
+        self.schedule = None;
+        self.dirty = true;
+        self.prepare_suffix();
+    }
+
+    fn blocks<F: FnMut(&top_state::MemBlock)>(&self, _f: F) {}
+
+    fn blocks_mut<F: FnMut(&mut top_state::MemBlock)>(&mut self, _f: F) {}
+
+    fn validate(s: &AnticState, config: &Timing) -> Result<(), StateError> {
+        if s.line >= config.lines
+            || s.wsync_line.is_some_and(|line| line >= config.lines)
+            || s.nmien & !(DLI | VBI) != 0
+            || s.nmist & 0x1f != 0x1f
+            || !matches!(s.nmi_source, 0 | DLI | VBI)
+            || !dma::valid_slot(s.active.playfield, s.cycle)
+            || !s.active.special.valid_at(s.cycle)
+            || (s.active.special != Special::None && !(8..248).contains(&s.line))
+            || (s.active.nmi && !matches!(s.cycle, 8 | 9))
+            || (s.active.phase == Phase::Closed && s.active != Active::CLOSED)
+            || !s.clock.valid()
+            || !s.pixels.valid()
+        {
+            return Err(StateError::InvalidScalar);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+extern crate std;
+
+#[cfg(test)]
+mod tests;

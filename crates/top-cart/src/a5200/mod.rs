@@ -179,3 +179,106 @@
 //!    `fact_table.tsv`.
 //! 8. Bryan Edewaard, SuperCart 32 KiB bank mode, May 2005, designer account.
 //!    <https://atariage.com/forums/topic/69649-5200-game-announcement-now-shipping/?do=findComment&comment=856153>
+
+/// Atari 5200 cartridge wiring and, for Bounty Bob, the payload order.
+/// Discriminants are the published CART type IDs.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum Scheme {
+    Linear32 = 4,
+    Linear16TwoChip = 6,
+    BountyBob = 7,
+    Linear16OneChip = 16,
+    Linear8 = 19,
+    Linear4 = 20,
+    SuperCart64 = 71,
+    SuperCart128 = 72,
+    SuperCart256 = 73,
+    SuperCart512 = 74,
+    BountyBobFixedFirst = 159,
+}
+
+impl Scheme {
+    #[must_use]
+    pub const fn from_cart_type(id: u32) -> Option<Self> {
+        Some(match id {
+            4 => Self::Linear32,
+            6 => Self::Linear16TwoChip,
+            7 => Self::BountyBob,
+            16 => Self::Linear16OneChip,
+            19 => Self::Linear8,
+            20 => Self::Linear4,
+            71 => Self::SuperCart64,
+            72 => Self::SuperCart128,
+            73 => Self::SuperCart256,
+            74 => Self::SuperCart512,
+            159 => Self::BountyBobFixedFirst,
+            _ => return None,
+        })
+    }
+
+    #[must_use]
+    pub const fn cart_type(self) -> u32 {
+        self as u32
+    }
+
+    #[must_use]
+    pub const fn payload_len(self) -> usize {
+        1024 * match self {
+            Self::Linear4 => 4,
+            Self::Linear8 => 8,
+            Self::Linear16OneChip | Self::Linear16TwoChip => 16,
+            Self::Linear32 => 32,
+            Self::BountyBob | Self::BountyBobFixedFirst => 40,
+            Self::SuperCart64 => 64,
+            Self::SuperCart128 => 128,
+            Self::SuperCart256 => 256,
+            Self::SuperCart512 => 512,
+        }
+    }
+
+    /// The byte driven by a fixed ROM at this CPU address, expressed as
+    /// a payload offset. Banked schemes require mapper state.
+    #[must_use]
+    pub const fn linear_offset(self, address: u16) -> Option<usize> {
+        if address < 0x4000 || address >= 0xc000 {
+            return None;
+        }
+        let offset = match self {
+            Self::Linear4 => address & 0x0fff,
+            Self::Linear8 => address & 0x1fff,
+            Self::Linear16OneChip => address & 0x3fff,
+            Self::Linear16TwoChip => (address & 0x1fff) | ((address & 0x8000) >> 2),
+            Self::Linear32 => address - 0x4000,
+            _ => return None,
+        };
+        Some(offset as usize)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Scheme;
+
+    #[test]
+    fn linear_windows_and_boot_vector_offsets() {
+        for (scheme, windows) in [
+            (Scheme::Linear4, [0, 0, 0, 0]),
+            (Scheme::Linear8, [0, 0, 0, 0]),
+            (Scheme::Linear16OneChip, [0, 0x2000, 0, 0x2000]),
+            (Scheme::Linear16TwoChip, [0, 0, 0x2000, 0x2000]),
+            (Scheme::Linear32, [0, 0x2000, 0x4000, 0x6000]),
+        ] {
+            assert_eq!(Scheme::from_cart_type(scheme.cart_type()), Some(scheme));
+            assert_eq!(scheme.linear_offset(0x3fff), None);
+            assert_eq!(scheme.linear_offset(0xc000), None);
+            for (base, offset) in [0x4000, 0x6000, 0x8000, 0xa000].into_iter().zip(windows) {
+                assert_eq!(scheme.linear_offset(base), Some(offset));
+            }
+            assert_eq!(scheme.linear_offset(0xbffe), Some(scheme.payload_len() - 2));
+            assert_eq!(scheme.linear_offset(0xbfff), Some(scheme.payload_len() - 1));
+        }
+        assert_eq!(Scheme::Linear4.linear_offset(0x5000), Some(0));
+        assert_eq!(Scheme::BountyBob.linear_offset(0x4000), None);
+    }
+}

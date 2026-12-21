@@ -3,7 +3,7 @@
 //!
 //! # Used in
 //!
-//! Retail Atari 7800 ProSystem in 7800 mode. C024674 and C025349 are earlier
+//! Retail Atari 7800 `ProSystem` in 7800 mode. C024674 and C025349 are earlier
 //! and later NTSC parts. C025718 is the PAL part. The board controls MARIA
 //! enable and selects TIA video in 2600 mode (single-source pin and board
 //! survey \[9], period documentation \[1]). This spec covers the stock 7800
@@ -29,7 +29,7 @@
 //!
 //! Evidence labels apply to the statement or table they accompany. A7800
 //! sets the compatibility profile where emulator results differ. MAME and
-//! A7800 share lineage, as do ProSystem and js7800. Schematic analysis in
+//! A7800 share lineage, as do `ProSystem` and js7800. Schematic analysis in
 //! \[11] uses a corrected gate model of 1984 drawings and is cited as
 //! single-source unless a separate hardware run establishes the same result.
 //! TopEmu raster and timestamp rules complete the profile where the references
@@ -100,7 +100,7 @@
 //!    DLL and offset stay put while DMA is disabled. A mid-field enable
 //!    resumes that state (reset values if no DLL has yet been loaded) and the
 //!    next eligible line 16 reloads it. A7800 and MAME store BC but omit its
-//!    output, and ignore both test encodings for DMA. js7800 and ProSystem
+//!    output, and ignore both test encodings for DMA. js7800 and `ProSystem`
 //!    only run normal DMA when the written field equals `10`. The schematic
 //!    suggests `00` enters the DLL fetch and `01` starts DL processing without
 //!    the normal raster trigger, with an extra address latch in the direct
@@ -125,7 +125,7 @@
 //!    comparisons both use `field_lines - 5` as the exclusive end. The
 //!    original guide prints 262 NTSC lines, with display 16 through 258.
 //!    The updated guide gives 263/313 and active ranges through 258/308
-//!    inclusive. ProSystem uses 262/312 with smaller crops. js7800 uses
+//!    inclusive. `ProSystem` uses 262/312 with smaller crops. js7800 uses
 //!    263/313 and has its own output crop. The guide's typical safe-TV
 //!    apertures are 192 NTSC and 240 PAL lines. These are presentation
 //!    choices. The MSTAT phase and last-row gate need captures, especially
@@ -162,7 +162,7 @@
 //!    decrement/advance rule applies. This creates a duplicate first row
 //!    if the first list has graphics and the CPU does not change it between
 //!    the two passes. The original guide and schematic model describe a
-//!    first DLL fetch at VBLANK end separately from the line pass. ProSystem
+//!    first DLL fetch at VBLANK end separately from the line pass. `ProSystem`
 //!    decrements at the end of its first DL pass. (Single-source A7800
 //!    \[3], comparison \[1]\[4]\[5]\[11], U-1808.)
 //!
@@ -246,7 +246,7 @@
 //!    pair-wide write decision. An off half of a written cell resolves at
 //!    output and cannot reveal the earlier cell. RM=`01` aliases `00` in
 //!    A7800, MAME and js7800, and in the published gate simulation. The
-//!    original and updated guides leave it undocumented. ProSystem skips
+//!    original and updated guides leave it undocumented. `ProSystem` skips
 //!    rendering for it (\[1]\[2]\[3]\[4]\[5]\[11], U-1814).
 //!
 //! 6. **DMA clock accounting.** At dot 28 (56 master ticks after scheduler
@@ -300,14 +300,14 @@
 //!    exact division of startup and shutdown remain U-1809.
 //!
 //!    These totals follow A7800 \[3]. The 8/10/3/6/9 normal unit costs are
-//!    corroborated by the independent ProSystem lineage for header/direct
+//!    corroborated by the independent `ProSystem` lineage for header/direct
 //!    costs and js7800 for indirect costs (consensus \[3]\[5], corrected
 //!    guide \[2]). The original guide gives 12 for a long header and
 //!    variable startup and shutdown costs. The updated guide reports 8
 //!    extra clocks per DMA-enabled frame without locating the scanline,
 //!    and zero DMA clocks for the DLI itself. js7800 charges the 8 at the
 //!    first pass and omits +17. MAME adds 6 at zone end instead of 8,
-//!    keeping +17. ProSystem starts at 31, adds 7 on the first pass, and
+//!    keeping +17. `ProSystem` starts at 31, adds 7 on the first pass, and
 //!    charges 9 or 12 per character. The 1984 gate model estimates a
 //!    9-clock sequencer base with 5 more clocks of HALT and a 6-clock
 //!    next-DLL fetch. (\[1]\[2]\[3]\[4]\[5]\[11], U-1808–U-1812.)
@@ -333,7 +333,7 @@
 //!    next unwritten position. This flag survives intervening valid bytes.
 //!    MAME charges zero for holes in either mode. js7800 suppresses pattern
 //!    reads per byte, and charges 6/9 for the first indirect hole versus 3
-//!    for a direct hole. ProSystem reads and advances HPOS through holes.
+//!    for a direct hole. `ProSystem` reads and advances HPOS through holes.
 //!    The updated guide reports fixed hole costs of 3 direct, 6 indirect
 //!    single and 9 indirect double, describing an object that lands in a
 //!    hole rather than mixed valid/hole sequences. The first-hole charge of
@@ -507,10 +507,10 @@
 //!    `src/js/prosystem/Maria.js:45–52,121–218,224–298,304–403,412–533,589–644`,
 //!    `src/js/prosystem/ProSystem.js:234–249,304–404`,
 //!    `src/js/prosystem/Region.js:67–88`.
-//! 6. TailChao, [SALLY/MARIA bus handoff scope capture](https://forums.atariage.com/topic/285921-bupsystem/#findComment-4201687)
+//! 6. `TailChao`, [SALLY/MARIA bus handoff scope capture](https://forums.atariage.com/topic/285921-bupsystem/#findComment-4201687)
 //!    and [MARIA diagnostic on Rikki & Vikki](https://forums.atariage.com/topic/285921-bupsystem/#findComment-4201828),
-//!    AtariAge, 2019-01-20. The diagnostic discussion also appears on page 1 of the BupSystem thread.
-//! 7. RevEng and contributors, [7800 hardware facts](https://forums.atariage.com/topic/224025-7800-hardware-facts/?comment=5300975&do=findComment),
+//!    AtariAge, 2019-01-20. The diagnostic discussion also appears on page 1 of the `BupSystem` thread.
+//! 7. `RevEng` and contributors, [7800 hardware facts](https://forums.atariage.com/topic/224025-7800-hardware-facts/?comment=5300975&do=findComment),
 //!    AtariAge, NTSC field and clock observations.
 //! 8. [PAL 454-clock, 313-line timing report](https://forums.atariage.com/topic/214384-has-anyone-worked-on-an-fpga-atari-7800/?comment=2805666&do=findComment),
 //!    AtariAge, FPGA discussion.
@@ -530,3 +530,11 @@
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
+
+mod chip;
+mod dma;
+mod raster;
+
+pub use chip::{Beam, LINE_DOTS, Maria, Region, Zone};
+pub use dma::{Cutoff, DMA_DOT, DmaAccess, DmaBus, DmaMemory, DmaPass, DmaStep, FetchKind};
+pub use raster::{ColourCode, LINE_CELLS, LineRam, RasterSpan};
