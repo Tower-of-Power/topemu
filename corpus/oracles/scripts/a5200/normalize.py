@@ -2,6 +2,7 @@
 
 import csv
 import re
+import struct
 import wave
 from pathlib import Path
 
@@ -18,7 +19,7 @@ def main():
         if (wav.getnchannels(), wav.getsampwidth(), wav.getframerate()) != (1, 2, 48000):
             raise ValueError("Expected 48 kHz mono signed 16-bit PCM")
         samples = wav.readframes(wav.getnframes())
-    if not samples or len(set(samples)) < 2:
+    if len(set(struct.iter_unpack("<h", samples))) < 2:
         raise ValueError("Missing POKEY tone")
     Path("pokey.s16le").write_bytes(samples)
 
