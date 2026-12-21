@@ -617,7 +617,7 @@ fn address_latch_and_one_shot_multicarts_map_both_windows() {
 #[test]
 fn sachen_scrambles_header_with_one_or_two_unlock_stages() {
     for mapper in [MapperKind::SachenMmc1, MapperKind::SachenMmc2] {
-        let mut rom = vec![0; 0x100000];
+        let mut rom = vec![0; 0x10_0000];
         rom[0x190] = 0x55;
         rom[0x110] = 0x33;
         let ram_bytes = if mapper == MapperKind::SachenMmc2 {

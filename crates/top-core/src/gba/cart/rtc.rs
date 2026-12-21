@@ -4,7 +4,7 @@
 //! ## Used in
 //!
 //! RTC Game Paks including Pokémon Ruby/Sapphire/Emerald, Boktai and Sennen
-//! Kazoku. GPIO wiring is described in [super::gpio]. \[1]\[2]\[3]
+//! Kazoku. GPIO wiring is described in [`super::gpio`]. \[1]\[2]\[3]
 //!
 //! ## Overview
 //!
@@ -78,7 +78,7 @@
 //!    reset clears date/time to zero except day/month to 01h and may
 //!    strobe on either direction. Unsupported-register reads and reads of
 //!    write strobes have no stable reference behavior (U-2660). Use no
-//!    side effect in the baseline. GBATEK reports FFh for unused commands,
+//!    side effect in the baseline. GBATEK reports `FFh` for unused commands,
 //!    suitable as idle high for an unsupported reply while selected.
 //!
 //! ## Independent test vectors
