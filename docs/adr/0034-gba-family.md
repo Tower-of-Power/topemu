@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
-# ADR-0033 — Game Boy Advance family
+# ADR-0034 — Game Boy Advance family
 
 - Status: Accepted for [#478](https://github.com/Tower-of-Power/topemu/issues/478)
 - Date: 2026-12-21
@@ -19,8 +19,8 @@ D1's reference and pinned Mesen2 as the runnable differential oracle.
 Adjudicate oracle differences against the spec and its recorded confidence.
 
 Append `DomainId::Gba` in #484. The next free tag at this ADR's merge is
-**13**. Recheck all merged allocations at #484's merge and take the actual
-next free tag. `Gb = 7` is already allocated by M-GB. Update
+**14**. M-GB owns `Gb = 7` and [ADR-0033] reserves `Pce = 13` for #514.
+Recheck both the enum and merged ADR reservations at #484's merge. Update
 `top_time::Time::gba`, the family-local `GbaTimebase`, `top_bus::observe`
 receipt decoding, `top_state::snapshot` cut encoding and the state
 `Pod<DomainId>` codec together. Leave existing wire tags intact.
@@ -557,6 +557,7 @@ Use differential Play/Exact and Mesen2 runs as additional evidence.
 [ADR-0027]: 0027-atari-lynx-family.md
 [ADR-0028]: 0028-snes-family.md
 [ADR-0032]: 0032-multi-master-dma-arbitration.md
+[ADR-0033]: 0033-pc-engine-family.md
 [board]: ../../crates/top-core/src/gba/board.rs
 [DMA]: ../../crates/top-core/src/gba/dma.rs
 [timers]: ../../crates/top-core/src/gba/timers.rs
