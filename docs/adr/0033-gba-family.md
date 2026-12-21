@@ -3,8 +3,9 @@
 
 - Status: Accepted for [#478](https://github.com/Tower-of-Power/topemu/issues/478)
 - Date: 2026-12-21
-- Basis: [M-GBA #458](https://github.com/Tower-of-Power/topemu/issues/458) and its D1–D14 decisions, [board], [DMA], [timers], [IRQ], [PPU], [sound], [PSG], [cart], [e-Reader], [Video Pak], [SIO], [ARM] and
-  [firmware].
+- Basis: [M-GBA #458](https://github.com/Tower-of-Power/topemu/issues/458) decisions D1–D10 and D14, the [approved plan] (D1–D14), and the [board], [DMA],
+  [timers], [IRQ], [PPU], [sound], [PSG], [cart], [e-Reader], [Video Pak],
+  [SIO], [ARM] and [firmware] specs.
 
 ## Composition and clocks
 
@@ -232,21 +233,24 @@ endpoint uses the same seam from #484. Time in the cartridge includes
 STOP for battery RTC and already-running backup operations. The board
 only clocks cartridge bus pins at committed beats. `CartAccess<T>` pairs
 data with `CartSignals` (Game Pak IRQ requests and timestamped rumble
-transitions). Drain signals after cartridge deadlines and bus effects. Cartridge-internal
-simultaneous edges precede the bus beat. DMA framing cannot change save
-geometry during play. The Video Pak decodes aligned native halfword and word
-commands from the logical write once, at its final beat, so its
-width-sensitive aliases survive bus splitting. ROM overlays translate
-after mirroring and before data is placed in prefetch. A live overlay change invalidates affected buffered
-opcodes and the in-flight fill before its next read. It leaves already
-issued CPU pipeline words intact.
+transitions). Drain signals after cartridge deadlines and bus effects.
+Cartridge-internal edges precede a coincident bus beat. DMA framing
+cannot change save geometry during play. The Video Pak decodes aligned
+native halfword and word commands once at their last beat and ignores
+byte writes to the mapper (U-2664). This preserves the width-sensitive
+aliases across bus splitting. Apply ROM overlays after mirroring and
+before prefetch. A live overlay change invalidates affected buffered
+opcodes and the in-flight fill before its next read. Already issued CPU
+pipeline words retain their data.
 
 `SioDrive` gives driven pin mask and levels. `SioPins` is the resolved
 SC/SD/SI/SO view for that seat. `SioSignals` carries serial IRQ and a distinct
 GPIO SI wake request. `clock_edge` stages drive changes. `receive` samples
 the common resolved levels, shifts only when `shift` is true, and commits
-status before requesting IRQ. Use disconnected pull levels for a standalone
-seat. Baseline #484 uses the board header's partial serial behavior.
+status before requesting IRQ. Local shift deadlines use `MasterCycle`.
+The board delivers resolved wire edges on `GbaCut`, so a stopped seat can
+wake without advancing its shifter. Standalone pins use disconnected
+pull levels. Baseline #484 uses the board header's partial serial behavior.
 #518 replaces it with Normal, Multiplayer and GPIO. UART and JOY Bus
 remain out of scope. Use the cable barriers below for clock and MMIO edges.
 
@@ -318,15 +322,16 @@ advancing once to the accepted cut.
 
 #498 implements STOP with zero additional oscillator cycles at entry
 after the qualifying bus effect and no extra wake delay in revision 1
-(U-2671). Freeze oscillator phase and remaining device deadlines, suspend
-CPU grants and preserve the queued IRQ state. The reference timeline,
-input port, cartridge's battery clock and cable delivery continue.
+(U-2671). Freeze oscillator phase and oscillator-driven deadlines,
+suspend CPU grants and preserve queued IRQ state. Reference-timed
+input, cartridge deadlines and cable delivery continue. On the first
+resumed edge, settle any due cartridge work before bus grants.
 Check keypad qualification, Game Pak IRQ and GPIO SI wake against the
 published IE mask, independently of IME and CPSR.I. On a qualified
 asynchronous edge, latch its wake source for IRQ delivery, restore the
 oscillator mapping and resume on the first 375-edge boundary on
-the pre-STOP phase grid strictly after the wake timestamp. The first resumed boundary advances one
-oscillator cycle past the entry boundary. An event frozen one cycle
+the pre-STOP phase grid strictly after the wake timestamp. That boundary
+advances one oscillator cycle past the entry boundary. An event frozen one cycle
 ahead is due there.
 Route the wake's IRQ request on that edge through normal delayed IF/pin
 publication. Non-waking edges update the corresponding input/pin state
@@ -392,7 +397,7 @@ specified edge. Quantize at the host boundary. Defaults are dark, gyro
 0x6C0 and tilt 0x392/0x3A0. Quantized values, key changes and card scans
 are data in the input log. A card scan identifies one validated canonical swipe raster by its
 hash and length in an immutable attachment set, with
-width, format revision and [e-Reader] §4 packing validated at load.
+width, format revision and [e-Reader] quirk 4 packing validated at load.
 Apply at an oscillator edge before same-edge scan-start writes, using
 the recorded FIFO order, and admit only at the scanner's defined scan
 boundary. The state stores queued and active attachment identities and
@@ -438,8 +443,9 @@ One cut, frame slice, recovery slot and committed output prefix cover all
 seats. Seat 0 anchors the slice, including its STOP ceiling. Carry the
 other seat outputs with their own timestamps. A non-anchor picture
 closing at the slice edge belongs to the next slice. Publish only
-confirmed slices with per-seat video/audio and durable keys. Focus and
-mosaic are host choices. Netplay replicates the whole composition on each peer,
+confirmed slices with per-seat video/audio and durable keys. Seat
+selection, audio focus and window arrangement are host choices. Netplay
+replicates the whole composition on each peer,
 with recorded seat inputs and agreed topology, seat order, boot/media,
 RTC and save evidence. Rollback and install a resync snapshot atomically.
 A single remote GBA connected to a local simulated SIO endpoint is
@@ -482,9 +488,9 @@ contracts with synthetic fixtures before integration.
 | #489 PPU1 | `crates/top-agb-ppu/src/{lib,timing,memory,text,obj,state}.rs`. Real PPU and immutable tile/sprite/palette views | `GBAV` raster, memory and Mode 0 pipeline. `GBAB` v2 removes counter shell |
 | #492 PPU2 | `crates/top-agb-ppu/src/{affine,bitmap,compose}.rs`. Extend PPU pipeline/state, board capture hook and `frame.rs` canonical spans | `GBAV` v2 adds affine/mosaic/capture and partial span state |
 | #495 Sound | `sound.rs`, native profile in `crates/top-gb-apu`. Connect timer seam and special DMA1/2 | `GBAS` board audio, FIFO/PWM and PCM integrator. Native shared PSG layout in `schemas/shared.lock` |
-| #501 Cart | `cart/{mod,backup,flash,eeprom,gpio,rtc}.rs`. Typed resolver in `crates/top-cart/src/gba.rs`, confirmed import/export in `top-session/src/gba/saves.rs` under `crates/` | `GBAC` backup/RTC/GPIO parser, backing and deadlines |
+| #501 Cart | `cart/{mod,backup,flash,eeprom,gpio,rtc}.rs`. Typed resolver in `crates/top-cart/src/gba.rs`, confirmed import/export in `top-session/src/gba/saves.rs` under `crates/` | `GBAC` backup/RTC/GPIO parser, backing and deadlines. Align the backup header defaults with D6 in this cut |
 | #498 Firmware | `firmware.rs`, `power.rs` and integration of `firmware/gba-openbios/` image from the firmware cut | `GBAF` boot latches and STOP/resume clock mapping. Move the protected BIOS word and POSTFLG from `GBAB` in its next version |
-| #503 Session | `crates/top-session/src/gba/{mod,state,movie,netplay}.rs`, resolver registration in `top-content`, aligned byte/half/word raw cheats in `top-cheats` and board overlay/mutation adapters | Host movie/peer manifest v1. Core File/Slot contract from #484 |
+| #503 Session | `crates/top-session/src/gba/{mod,state,movie,netplay,debug}.rs`, resolver registration in `top-content`, aligned byte/half/word raw cheats in `top-cheats` and board overlay/mutation adapters | Host movie/peer manifest v1. Core File/Slot contract from #484 |
 | #506 Claims | `crates/top-session/src/gba/integrity.rs`. Wire rules through existing gate | Cold evidence and eligibility revision in claim manifest |
 | #509 Desktop | `apps/top-app/src/launch/gba.rs`, `desktop/gba.rs` there and `crates/top-ui` library, firmware, debugger and settings registration | Host settings only |
 | #515 Sensors | `cart/sensors.rs`, `top-session/src/gba/peripherals.rs` under `crates/` and desktop input/haptics wiring | `GBAN` sensor latches, GPIO progress and motor level |
@@ -538,6 +544,7 @@ video/ROM accesses, prefetch, FIFO burst, STOP, and a pending SIO wire edge.
 Record expected traces, cut edges and finite budgets in synthetic fixtures.
 Use differential Play/Exact and Mesen2 runs as additional evidence.
 
+[approved plan]: https://plans.paulo.dev/p/m-gba-game-boy-advance-no-topemu-5a31281e
 [ADR-0002]: 0002-timebase-and-scheduling.md
 [ADR-0003]: 0003-state-model.md
 [ADR-0004]: 0004-cpu-core-form.md
