@@ -53,6 +53,17 @@ pub trait DebugObserver {
     fn echo_write(&mut self, _at: Time, _address: u16, _value: u8) {}
     fn apu_sample(&mut self, _at: Time, _stems: SampleStems) {}
     fn pcm(&mut self, _sample: SnesSample) {}
+    /// Audible dry voice bits for an optional host mix.
+    fn audio_voice_mask(&self) -> u8 {
+        u8::MAX
+    }
+    /// Projected audio on the canonical output grid, when monitoring is armed.
+    fn monitor_pcm(&mut self, _sample: SnesSample) {}
+    fn wants_spc_capture(&self) -> bool {
+        false
+    }
+    fn spc_capture(&mut self, _snapshot: super::SpcSnapshot<'_>) {}
+
     fn video(&mut self, _span: Span, _codes: &[PixelCode]) {}
     fn cpu_access(&mut self, _beat: BusBeat) -> bool {
         false
@@ -230,6 +241,22 @@ impl DebugObserver for VideoObserver<'_> {
     fn apu_sample(&mut self, at: Time, stems: SampleStems) {
         self.inner.apu_sample(at, stems);
     }
+    fn audio_voice_mask(&self) -> u8 {
+        self.inner.audio_voice_mask()
+    }
+
+    fn monitor_pcm(&mut self, sample: SnesSample) {
+        self.inner.monitor_pcm(sample);
+    }
+
+    fn wants_spc_capture(&self) -> bool {
+        self.inner.wants_spc_capture()
+    }
+
+    fn spc_capture(&mut self, snapshot: super::SpcSnapshot<'_>) {
+        self.inner.spc_capture(snapshot);
+    }
+
     fn pcm(&mut self, sample: SnesSample) {
         self.inner.pcm(sample);
     }
@@ -703,10 +730,15 @@ impl Machine {
         at: Time,
         include_boundary: bool,
         obs: &mut dyn DebugObserver,
+        monitor: Option<&mut top_audio::SnesMixer>,
     ) -> Result<(), Msu1ReadError> {
+        let mut monitor = monitor;
         if self.msu1.is_none() {
             audio.publish(&mut self.state.mixer, at, include_boundary, &mut |sample| {
                 obs.pcm(sample);
+                if let Some(mixer) = monitor.as_deref_mut() {
+                    obs.monitor_pcm(mixer.close(audio.width()));
+                }
             });
             return Ok(());
         }
@@ -743,6 +775,11 @@ impl Machine {
                 let msu_stereo = msu_state.close_output_interval();
                 sample.stereo = mix_stereo(sample.stereo, msu_stereo);
                 obs.pcm(sample);
+                if let Some(mixer) = monitor.as_deref_mut() {
+                    let mut sample = mixer.close(audio.width());
+                    sample.stereo = mix_stereo(sample.stereo, msu_stereo);
+                    obs.monitor_pcm(sample);
+                }
             }
         }
         Ok(())
@@ -761,6 +798,15 @@ impl Machine {
     ) -> (Time, StopReasons, bool, Option<Msu1ReadError>) {
         let grid = self.board.clocks();
         let audio = AudioClock::new(self.board);
+        let voice_mask = obs.audio_voice_mask();
+        let mut monitor = (voice_mask != u8::MAX).then(|| {
+            let held = self
+                .apu
+                .dsp
+                .monitor_voices(self.state.apu_phase.stems(), voice_mask);
+            top_audio::SnesMixer::from_hold(self.state.mixer.index(), held)
+        });
+        let mut capture_spc = obs.wants_spc_capture();
         let trace = obs.wants_trace();
         let echo_writes = obs.wants_echo_writes();
         let mut raster_events = obs.wants_raster_events().then(alloc::vec::Vec::new);
@@ -779,7 +825,7 @@ impl Machine {
             if order == Some(Ordering::Greater) || at == SnesTimebase::TERMINAL {
                 break;
             }
-            if let Err(err) = self.advance_audio_to(audio, at, false, obs) {
+            if let Err(err) = self.advance_audio_to(audio, at, false, obs, monitor.as_mut()) {
                 return (at, StopReasons::default(), false, Some(err));
             }
             let resetting_now = master
@@ -842,13 +888,16 @@ impl Machine {
             {
                 return (at, StopReasons::default(), false, Some(err));
             }
-            if let Err(err) = self.advance_audio_to(audio, at, true, obs) {
+            if let Err(err) = self.advance_audio_to(audio, at, true, obs, monitor.as_mut()) {
                 self.clear_msu1_preflight();
                 return (at, StopReasons::default(), false, Some(err));
             }
             if master && self.state.reset == Some(self.state.master) {
                 self.apu.reset(&mut self.state.apu_phase, self.state.apu);
                 audio.change(&mut self.state.mixer, at, [0; 2]);
+                if let Some(mixer) = &mut monitor {
+                    audio.change(mixer, at, [0; 2]);
+                }
                 if trace {
                     obs.apu_reset(Time::snes_apu(self.state.apu));
                 }
@@ -894,6 +943,10 @@ impl Machine {
                 if let Some(sample) = sample {
                     audio.change(&mut self.state.mixer, apu_at, sample.output);
                     obs.apu_sample(apu_at, sample);
+                    if let Some(mixer) = &mut monitor {
+                        let pair = self.apu.dsp.monitor_voices(sample, voice_mask);
+                        audio.change(mixer, apu_at, pair);
+                    }
                 }
                 if let Some(cycle) = cycle {
                     obs.apu_cycle(apu_at, cycle);
@@ -1027,6 +1080,13 @@ impl Machine {
             }
             if apu {
                 self.apu.sample_port(&mut self.state.apu_phase, apu_at.edge);
+                if capture_spc
+                    && self.apu.dsp.step() == 0
+                    && let Ok(snapshot) = self.spc_snapshot()
+                {
+                    obs.spc_capture(snapshot);
+                    capture_spc = false;
+                }
             }
             if access.is_some()
                 || apu_access.is_some()
@@ -1036,7 +1096,7 @@ impl Machine {
                 || cpu_wake.is_some()
             {
                 let (cut, master, apu) = self.deadline(grid);
-                if let Err(err) = self.advance_audio_to(audio, cut, false, obs) {
+                if let Err(err) = self.advance_audio_to(audio, cut, false, obs, monitor.as_mut()) {
                     return (cut, StopReasons::default(), false, Some(err));
                 }
                 let mut reasons = self.pending_reasons(master, apu, request, &*obs);
@@ -1057,7 +1117,7 @@ impl Machine {
                 return (cut, reasons, pending, None);
             }
         }
-        if let Err(err) = self.advance_audio_to(audio, target, false, obs) {
+        if let Err(err) = self.advance_audio_to(audio, target, false, obs, monitor.as_mut()) {
             return (target, StopReasons::default(), false, Some(err));
         }
         if target != SnesTimebase::TERMINAL

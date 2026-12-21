@@ -271,10 +271,19 @@ impl Dma {
 
     #[must_use]
     pub(super) fn channel_view(&self, channel: usize) -> Option<DmaChannel> {
-        let registers = *self.channels.get(channel)?;
+        self.channels
+            .get(channel)
+            .map(|&registers| self.view(channel, registers))
+    }
+
+    pub(super) fn channels_view(&self) -> [DmaChannel; 8] {
+        core::array::from_fn(|channel| self.view(channel, self.channels[channel]))
+    }
+
+    fn view(&self, channel: usize, registers: [u8; 12]) -> DmaChannel {
         let bit = 1 << channel;
         let h = &self.hdma;
-        Some(DmaChannel {
+        DmaChannel {
             registers,
             mdma_enabled: self.mask & bit != 0,
             mdma_active: matches!(self.phase, Phase::Channel | Phase::Read | Phase::Write)
@@ -284,7 +293,7 @@ impl Dma {
             hdma_active: h.active.is_some() && self::channel(h.todo) == channel,
             hdma_finished: h.finished & bit != 0,
             hdma_transfer: h.transfer & bit != 0,
-        })
+        }
     }
 
     pub(super) fn write(&mut self, address: u16, value: u8) {

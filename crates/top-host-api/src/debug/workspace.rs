@@ -86,6 +86,10 @@ pub enum WorkspaceCommand {
     GbConsole(super::GbConsoleConfig),
     /// Presentation-only SNES PPU layer visibility mask (`#959`).
     SnesPpuLayerMask(super::SnesPpuLayerMask),
+    /// S-DSP host presentation mix.
+    SnesVoiceMix(super::SnesVoiceMix),
+    /// Arm or clear single-shot SPC capture.
+    SnesSpcCapture(Option<super::SnesSpcTags>),
     /// Admitted 15-bit BGR555 CGRAM palette edit through `docs/debug-mutation.md` (`#959`).
     SnesPpuEditCgram {
         index: u8,
@@ -193,6 +197,8 @@ impl WorkspaceCommand {
             Self::ClearYm2610VgmCapture => probe.clear_ym2610_vgm_capture(),
             Self::NeoSystemLiveDips(dips) => probe.neogeo_set_live_dips(dips),
             Self::NeoSystemDebugDips(values) => probe.neogeo_write_debug_dips(values),
+            Self::SnesSpcCapture(tags) => probe.set_snes_spc_capture(tags),
+            Self::SnesVoiceMix(mix) => probe.set_snes_voice_mix(mix),
             Self::SnesPpuLayerMask(mask) => probe.set_snes_ppu_layer_mask(mask),
             Self::SnesPpuEditCgram { index, bgr555 } => probe.snes_ppu_edit_cgram(index, bgr555),
         }

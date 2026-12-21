@@ -60,6 +60,7 @@ use top_state::file::{FillProfile, LoadReport};
 
 use crate::{FrameDigests, IntegrityClaim, state::Buffer, system::stopped};
 
+mod hardware;
 mod movie;
 mod netplay;
 mod saves;
@@ -400,6 +401,7 @@ pub struct SnesSession {
     prediction: Option<Box<Prediction>>,
     run_ahead: Option<NonZeroU8>,
     pcm_scratch: Vec<[i16; 2]>,
+    hardware: hardware::Tools,
     digests: Option<FrameDigests>,
     last_audio_complete: bool,
     pub(crate) next_index: u64,
@@ -714,6 +716,7 @@ impl SnesSession {
             prediction: None,
             run_ahead: None,
             pcm_scratch: Vec::with_capacity(1024),
+            hardware: hardware::Tools::default(),
             digests: None,
             last_audio_complete: false,
             next_index: 0,
@@ -740,6 +743,7 @@ impl SnesSession {
                 content_types: vec!["cartridge".into()],
             },
             caps: SessionCaps {
+                probe: true,
                 timestamped_input: true,
                 determinism_claim: true,
                 preserves_state_on_load_failure: true,
@@ -1422,6 +1426,7 @@ impl SnesSession {
     }
 
     pub(super) fn restored_external_file_timeline(&mut self) {
+        self.hardware.clear_timeline();
         self.digests = None;
         self.last_audio_complete = false;
         self.picture.clear();
@@ -1432,6 +1437,7 @@ impl SnesSession {
     }
 
     pub(super) fn restored_internal_timeline(&mut self) {
+        self.hardware.clear_timeline();
         self.digests = None;
         self.last_audio_complete = false;
         self.picture.clear();
@@ -1458,6 +1464,8 @@ impl SnesSession {
         self.system.snes_ipl_identity()
     }
 
+    // Coordinates field-entry cheats, optional monitor/observer wiring, profiling hooks, and publication.
+    #[allow(clippy::too_many_lines)]
     fn advance_field(
         &mut self,
         ctl: RunControl,
@@ -1474,6 +1482,27 @@ impl SnesSession {
             Some(field) => field.target,
             None => self.stage.begin_field(&self.system).target,
         };
+        let monitor = ctl.audio
+            && ctl.phase == ExecutionPhase::Retained
+            && self.hardware.audio.mix.audible() != u8::MAX;
+        if monitor {
+            self.pcm_scratch.clear();
+        }
+        let mut idle = ();
+        let mut tools = crate::debug::snes_hw::HardwareObserver {
+            tools: &mut self.hardware.audio,
+            events: self.hardware.events.as_deref_mut(),
+            monitor: monitor.then_some(&mut self.pcm_scratch),
+        };
+        use top_core::snes::DebugObserver as _;
+        let observer: &mut dyn top_core::snes::DebugObserver = if ctl.phase
+            == ExecutionPhase::Retained
+            && (monitor || tools.wants_raster_events() || tools.wants_spc_capture())
+        {
+            &mut tools
+        } else {
+            &mut idle
+        };
         let outcome = if let Some(hooks) = self.profiling {
             use top_core::profile::{Hooks as _, SampleState, Stage};
             let _core = hooks.scope(Stage::Scheduler);
@@ -1482,7 +1511,7 @@ impl SnesSession {
                 let outcome = self.stage.run_field_with_hooks(
                     &mut self.system,
                     DebugRequest::default(),
-                    &mut (),
+                    observer,
                     state.hooks(),
                 );
                 state.finish();
@@ -1491,13 +1520,13 @@ impl SnesSession {
                 self.stage.run_field_with_hooks(
                     &mut self.system,
                     DebugRequest::default(),
-                    &mut (),
+                    observer,
                     hooks,
                 )
             }
         } else {
             self.stage
-                .run_field(&mut self.system, DebugRequest::default(), &mut ())
+                .run_field(&mut self.system, DebugRequest::default(), observer)
         };
         match outcome {
             StopOutcome::Reached(_) => {}
@@ -1537,9 +1566,11 @@ impl SnesSession {
 
         if ctl.audio && !published.audio.is_empty() {
             let first = published.audio[0].index;
-            self.pcm_scratch.clear();
-            self.pcm_scratch
-                .extend(published.audio.iter().map(|sample| sample.stereo));
+            if !monitor || self.pcm_scratch.len() != published.audio.len() {
+                self.pcm_scratch.clear();
+                self.pcm_scratch
+                    .extend(published.audio.iter().map(|sample| sample.stereo));
+            }
             audio_sink.push(PcmBatch {
                 first,
                 rate: PCM_RATE,
@@ -1977,7 +2008,7 @@ impl CoreSession for SnesSession {
     }
 
     fn probe(&mut self) -> Option<&mut dyn Probe> {
-        None
+        Some(self)
     }
 
     fn layers(&mut self) -> Option<&mut dyn LayerTap> {

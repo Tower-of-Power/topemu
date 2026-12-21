@@ -795,6 +795,7 @@ pub use ppu::{
     PixelSink, Ppu, PpuCore, StagedHalfPixel, StagedPixel, TimedWrite,
 };
 pub use raster::{PpuProfile, Raster};
+pub use view::PpuPortLatches;
 pub use view::{
     BgLayerView, BgTileFormat, EvaluatedSpritesView, LayerMask, Mode7View, PpuStateView,
     SpriteEntryView, TileBpp, TilemapEntry, TilemapGeometry, WindowLogic, WindowTargetView,

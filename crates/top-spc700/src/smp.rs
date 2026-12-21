@@ -348,6 +348,56 @@ impl<R: Aram> Smp<R> {
         self.aram.bytes()
     }
 
+    /// Live input, output and queued input latches for the four APU ports.
+    #[must_use]
+    pub const fn port_latches(&self) -> ([u8; 4], [u8; 4], [Option<u8>; 4]) {
+        (
+            self.state.cpu_to_smp,
+            self.state.smp_to_cpu,
+            self.state.pending_cpu_to_smp,
+        )
+    }
+
+    /// Whether the memory-mapped S-SMP state fits a standalone SPC snapshot.
+    #[must_use]
+    pub fn spc_io_quiescent(&self) -> bool {
+        !self.state.ipl_enabled
+            && self.state.test == TEST_RESET
+            && self.state.timers.iter().all(|timer| !timer.enabled)
+            && self.state.cpu_to_smp == [0; 4]
+            && self.state.smp_to_cpu == [0; 4]
+            && self.state.pending_cpu_to_smp == [None; 4]
+    }
+
+    /// The I/O image used by standalone SPC players, with write-only and
+    /// read-only timer registers supplied from the underlying latches.
+    #[must_use]
+    pub fn spc_io_image(&self) -> [u8; 16] {
+        let [a, b] = self.state.aux;
+        let [t0, t1, t2] = self.state.timers;
+        [
+            self.state.test,
+            (u8::from(self.state.ipl_enabled) << 7)
+                | u8::from(t0.enabled)
+                | (u8::from(t1.enabled) << 1)
+                | (u8::from(t2.enabled) << 2),
+            self.state.dsp_address,
+            0,
+            0,
+            0,
+            0,
+            0,
+            a,
+            b,
+            t0.target,
+            t1.target,
+            t2.target,
+            t0.output,
+            t1.output,
+            t2.output,
+        ]
+    }
+
     /// Sample a synchronized S-CPU B-Bus read of a port mirror.
     ///
     /// # Panics

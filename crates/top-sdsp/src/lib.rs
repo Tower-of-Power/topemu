@@ -738,3 +738,4 @@
 mod dsp;
 
 pub use dsp::{Aram, Dsp, SampleStems};
+pub use voice::{EnvelopeMode, VoiceView, decode_brr_block};

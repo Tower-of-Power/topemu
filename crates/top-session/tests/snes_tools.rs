@@ -739,3 +739,200 @@ fn snes_event_capture_uses_pal_field_parity_and_geometry() {
     assert_eq!((odd.lines, odd.dots), (312, 341));
     assert!(!open.complete);
 }
+
+#[test]
+#[allow(clippy::too_many_lines)] // Exercise each register block and both ends of the APU ports.
+fn snes_register_and_port_views_read_live_state_without_a_strobe() {
+    let mut code = Vec::new();
+    for (register, value) in [
+        (0x2100, 0x80),
+        (0x210d, 0x34),
+        (0x210d, 0x02),
+        (0x211b, 0x78),
+        (0x211b, 0x56),
+        (0x2121, 0xf0),
+        (0x2122, 0x45),
+        (0x2102, 2),
+        (0x2103, 0),
+        (0x2104, 0x3c),
+        (0x2115, 0x80),
+        (0x2116, 0x12),
+        (0x2117, 0x34),
+        (0x2118, 0x77),
+        (0x4202, 3),
+        (0x4203, 7),
+        (0x4204, 31),
+        (0x4205, 0),
+        (0x4206, 6),
+        (0x4207, 0x2c),
+        (0x4208, 1),
+        (0x4209, 0x45),
+        (0x420a, 1),
+        (0x4200, 0x30),
+        (0x2140, 0x5a),
+        (0x2143, 0x66),
+    ] {
+        store(&mut code, register, value);
+    }
+    for channel in 0u16..8 {
+        for (reg, value) in (0u16..11).zip([
+            0x41,
+            0x18,
+            u8::try_from(channel).unwrap(),
+            0x82,
+            0,
+            0x56,
+            0x34,
+            0x7e,
+            0x78,
+            0x56,
+            0x83,
+        ]) {
+            store(&mut code, 0x4300 + channel * 16 + reg, value);
+        }
+    }
+    store(&mut code, 0x420c, 0xff);
+    code.push(0xdb);
+    let mut session = boot(&code, &[]);
+    start_spc(&mut session, &[0x8f, 0xa5, 0xf4, 0xe4, 0xf4, 0x2f, 0xfc]);
+    use top_host_api::{AccessKind, AccessPhase, AccessSpace, RuleAction};
+
+    session.set_snes_events(true).unwrap();
+    let watch = |address| Rule {
+        source: CPU,
+        selector: RuleSelector::Access {
+            space: AccessSpace::Architectural(LOGICAL),
+            addresses: address..=address,
+            kind: AccessKind::Write,
+            lanes: 1,
+            phase: AccessPhase::Post,
+            value: None,
+            status: None,
+            action: RuleAction::Stop,
+        },
+    };
+    let divide = session.set_rule(watch(0x4206)).unwrap();
+    assert!(
+        session
+            .run_until(Time::snes_master(18_000))
+            .unwrap()
+            .is_some()
+    );
+    let busy = session.snes_register_view().unwrap().io;
+    assert!(busy.dividing);
+    assert_eq!(busy.busy_cycles, 16);
+    session.clear_rule(divide).unwrap();
+    session.set_rule(watch(0x420c)).unwrap();
+    assert!(
+        session
+            .run_until(Time::snes_master(18_000))
+            .unwrap()
+            .is_some()
+    );
+
+    let before = positional(&session);
+    let regs = session.snes_register_view().unwrap();
+    assert_eq!(regs.ppu.bg_hofs[0], 0x234);
+    assert_eq!(regs.ppu.bg_shared, 2);
+    assert_eq!(regs.ppu.mode7[0], 0x5678);
+    assert_eq!(regs.ppu.mode7_shared, 0x56);
+    assert_eq!(regs.ppu.cgram_address, 0xf0);
+    assert!(regs.ppu.cgram_high_next);
+    assert_eq!(regs.ppu.cgram_latch, 0x45);
+    assert_eq!(regs.ppu.oam_address, 5);
+    assert_eq!(regs.ppu.oam_latch, 0x3c);
+    assert_eq!(regs.ppu.vram_address, 0x3412);
+    assert_eq!(regs.ppu.vram_control, 0x80);
+    assert_eq!(regs.ppu.last_writes[0x18], Some(0x77));
+    assert_eq!((regs.io.wrmpya, regs.io.wrmpyb), (3, Some(7)));
+    assert_eq!((regs.io.wrdiv, regs.io.wrdivb), (31, Some(6)));
+    assert_eq!(
+        (regs.io.rddiv, regs.io.rdmpy, regs.io.busy_cycles),
+        (5, 1, 0)
+    );
+    assert_eq!(
+        (regs.io.nmitimen, regs.io.htime, regs.io.vtime),
+        (0x30, 0x12c, 0x145)
+    );
+    for (index, channel) in (0u8..8).zip(regs.dma) {
+        assert_eq!(
+            &channel.registers[..11],
+            &[
+                0x41, 0x18, index, 0x82, 0, 0x56, 0x34, 0x7e, 0x78, 0x56, 0x83
+            ]
+        );
+        assert!(channel.hdma_enabled);
+        assert!(!channel.mdma_active);
+    }
+
+    let audio = session.snes_audio_view().unwrap();
+    assert_eq!(audio.cpu_to_smp, [0x5a, 0, 0, 0x66]);
+    assert_eq!(audio.smp_to_cpu, [0xa5, 0, 0, 0]);
+    assert!(audio.port_events.iter().any(|event| {
+        event
+            .access
+            .is_some_and(|access| access.address == 0x2143 && access.write)
+    }));
+    assert!(audio.port_events.iter().any(|event| {
+        event
+            .access
+            .is_some_and(|access| access.address == 0xf4 && !access.write)
+    }));
+    assert_eq!(before, positional(&session));
+    session.set_snes_events(false).unwrap();
+    assert!(session.snes_audio_view().unwrap().port_events.is_empty());
+    assert_eq!(session.snes_register_view().unwrap().io.wrdivb, None);
+}
+
+#[test]
+fn quiet_spc_capture_is_deterministic_and_busy_cuts_refuse() {
+    use top_host_api::{SnesSpcStatus, SnesSpcTags};
+
+    let mut session = boot(&[0xdb], &[]);
+    start_spc(
+        &mut session,
+        &[
+            0x8f, 0x30, 0xf1, // IPL/timers off, clear input ports
+            0x8f, 0x6c, 0xf2, 0x8f, 0x20, 0xf3, // Echo writes disabled
+            0xe4, 0x10, 0x2f, 0xfc, // Self-contained loop
+        ],
+    );
+    session
+        .edit_memory(ARAM, 0xffc0, &[0x53, 0x50, 0x43])
+        .unwrap();
+    let tags = SnesSpcTags {
+        song: "Quiet fixture".into(),
+        ..SnesSpcTags::default()
+    };
+    assert!(matches!(
+        session.snes_capture_spc(&tags),
+        Err(DebugError::RefusedBecause(_))
+    ));
+
+    session.set_snes_spc_capture(Some(tags.clone())).unwrap();
+    session.run_until(Time::snes_master(30_000)).unwrap();
+    assert_eq!(
+        session.snes_audio_view().unwrap().spc_status,
+        SnesSpcStatus::Captured
+    );
+    let spc = session.snes_spc_download().unwrap();
+    assert_eq!(spc, session.snes_spc_download().unwrap());
+    assert_eq!(spc.len(), 66_048);
+    assert_eq!(
+        &spc[..37],
+        b"SNES-SPC700 Sound File Data v0.30\x1a\x1a\x1a\x1e"
+    );
+    assert_eq!(&spc[0x2e..0x3b], b"Quiet fixture");
+    assert_eq!(spc[0x1016c], 0x20);
+    assert_eq!(spc[0x1f1], 0);
+    assert_eq!(&spc[0x101c0..0x101c3], b"SPC");
+    assert_eq!(&spc[0x100 + 0xffc0..0x100 + 0xffc3], b"SPC");
+
+    // A standalone capture is refused when the guest is using APU I/O.
+    let mut active = boot(&[0xa9, 5, 0x8d, 0x40, 0x21, 0xdb], &[]);
+    active.run_until(Time::snes_master(1000)).unwrap();
+    assert!(matches!(
+        active.snes_capture_spc(&tags),
+        Err(DebugError::RefusedBecause(_))
+    ));
+}

@@ -202,6 +202,10 @@ impl DspPort for DspRegisters<'_> {
 }
 
 impl ApuPhase {
+    pub(super) const fn at_spc_boundary(self, frontier: u64) -> bool {
+        self.cycle_start == frontier.saturating_sub(1) && self.sampled_port.is_none()
+    }
+
     pub(super) const fn stems(self) -> SampleStems {
         self.stems
     }
