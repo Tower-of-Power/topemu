@@ -7,7 +7,7 @@ use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use top_core::{CdMedia, CdTrack};
+use top_core::CdMedia;
 
 use super::coding::TimelineHasher;
 use super::cue::{self, CueSheet, FileKind};
@@ -93,6 +93,12 @@ impl EmbeddedCue {
     pub(crate) fn parse(path: &Path, bytes: &[u8]) -> Result<Self, DiscError> {
         let text = cue::decode_text(path, bytes)?;
         let sheet = cue::parse_sheet(path, &text)?;
+        if sheet.sessions.is_some() {
+            return Err(DiscError::new(
+                ErrorKind::UnsupportedLayout,
+                "embedded CUE requires a single session",
+            ));
+        }
         admit_streaming_cue(&sheet)?;
         Ok(Self {
             path: path.to_owned(),
@@ -162,7 +168,7 @@ impl EmbeddedCue {
             ranges.push(Member::Range { path, data, width });
             widths.push(width);
         }
-        let built = timeline::assemble(&self.path, &planned)?;
+        let built = timeline::assemble(&self.path, &planned, None)?;
         if let Some(overlay) = &overlay {
             let max = u64::from(built.lead_out - 150) * 96;
             if !overlay.len().is_multiple_of(96) || overlay.len() > max {
@@ -176,18 +182,11 @@ impl EmbeddedCue {
                 ));
             }
         }
-        let tracks = built
-            .tracks
-            .iter()
-            .map(|track| CdTrack {
-                start: track.start,
-                index_one: track.index_one,
-                data: track.data,
-            })
-            .collect();
-        let toc = CdMedia::try_new(tracks, built.lead_out)
-            .map_err(|reason| DiscError::new(ErrorKind::InvalidTimeline, reason))?;
-        let mut hashes = TimelineHasher::new(&built.tracks, built.lead_out)?;
+        let toc = built.toc(|track| match &ranges[track.file_index] {
+            Member::Range { data, width, .. } => track.binary_raw(data.len(), *width),
+            _ => (false, 0),
+        })?;
+        let mut hashes = TimelineHasher::new(&built, &toc)?;
         let evidence = cue_evidence_digest(&built, &widths);
         // The CUE evidence view describes synthesized subcode. An MMI .sub
         // overlay has its own identity in the canonical digital frame digest.

@@ -125,6 +125,7 @@ const UNIT: u32 = 2448;
 const MAX_FRAMES: u32 = 450_000;
 // chdman CD hunks are 8 units (19,584 bytes); 1 MiB leaves ample headroom.
 const MAX_HUNK: u32 = (1024 * 1024 / UNIT) * UNIT;
+const CHSE: u32 = u32::from_be_bytes(*b"CHSE");
 const CHT2: u32 = u32::from_be_bytes(*b"CHT2");
 const CHTR: u32 = u32::from_be_bytes(*b"CHTR");
 
@@ -408,6 +409,7 @@ fn metadata(file: &mut File, path: &Path, h: &Header) -> Result<Metadata, DiscEr
     let mut entries = Vec::new();
     let mut bytes = Vec::new();
     let mut format = None;
+    let mut track_count = 0;
     while at != 0 {
         if seen.len() >= 256 || !seen.insert(at) {
             return Err(invalid(path, "too many metadata entries or metadata cycle"));
@@ -420,16 +422,19 @@ fn metadata(file: &mut File, path: &Path, h: &Header) -> Result<Metadata, DiscEr
         let tag = u32::from_be_bytes(raw[..4].try_into().expect("tag"));
         let length = u32::from_be_bytes([0, raw[5], raw[6], raw[7]]);
         at = u64::from_be_bytes(raw[8..].try_into().expect("metadata offset"));
-        if tag != CHT2 && tag != CHTR {
+        if tag != CHT2 && tag != CHTR && tag != CHSE {
             continue;
         }
-        if entries.len() >= 99 || length > 1024 || format.is_some_and(|first| first != tag) {
-            return Err(invalid(
-                path,
-                "too many tracks, oversized or mixed CHTR/CHT2 metadata",
-            ));
+        if length > 1024 {
+            return Err(invalid(path, "oversized CHD track or session metadata"));
         }
-        format = Some(tag);
+        if tag != CHSE {
+            if track_count >= 99 || format.is_some_and(|first| first != tag) {
+                return Err(invalid(path, "too many tracks or mixed CHTR/CHT2 metadata"));
+            }
+            track_count += 1;
+            format = Some(tag);
+        }
         let mut value = vec![0; length as usize];
         file.read_exact(&mut value).map_err(|e| io_at(path, &e))?;
         bytes.extend_from_slice(&value);
@@ -442,14 +447,23 @@ fn metadata(file: &mut File, path: &Path, h: &Header) -> Result<Metadata, DiscEr
 }
 
 fn layout(file: &mut File, path: &Path, h: &Header) -> Result<(BuiltDisc, Vec<Track>), DiscError> {
-    let mut built = BuiltDisc {
-        tracks: Vec::new(),
-        lead_out: 0,
-    };
+    use crate::disc::session::{SessionDiagnostic, SessionMarkers};
+    let mut built = BuiltDisc::default();
     let mut tracks = Vec::new();
     let mut stored = 0;
+    let mut markers = SessionMarkers::default();
     for (tag, text) in metadata(file, path, h)?.0 {
         let fields = fields(path, &text)?;
+        if tag == CHSE {
+            if fields.len() != 1 {
+                return Err(invalid(path, "CHSE requires a single SESSION field"));
+            }
+            let next = u8::try_from(tracks.len() + 1).expect("bounded CHD tracks");
+            markers
+                .declare(field(path, &fields, "SESSION")?, next)
+                .map_err(|reason| invalid(path, reason))?;
+            continue;
+        }
         let number = count(path, &fields, "TRACK")?;
         if number != u32::try_from(tracks.len()).expect("bounded tracks") + 1 {
             return Err(invalid(
@@ -457,85 +471,18 @@ fn layout(file: &mut File, path: &Path, h: &Header) -> Result<(BuiltDisc, Vec<Tr
                 "missing, duplicate or out-of-order CHD track",
             ));
         }
-        let main = main_type(path, field(path, &fields, "TYPE")?)?;
-        let sub = sub_type(path, field(path, &fields, "SUBTYPE")?)?;
-        let frames = count(path, &fields, "FRAMES")?;
-        let (gap, gap_main, gap_sub, stored_gap, postgap) = if tag == CHT2 {
-            let gap = count(path, &fields, "PREGAP")?;
-            let pgtype = field(path, &fields, "PGTYPE")?;
-            // "V" marks a pregap stored in the CHD. A virtual gap is
-            // synthesized from the track type, so its PGTYPE is unused.
-            let stored_gap = pgtype.starts_with('V');
-            (
-                gap,
-                match pgtype.strip_prefix('V') {
-                    Some(kind) => main_type(path, kind)?,
-                    None => main,
-                },
-                sub_type(path, field(path, &fields, "PGSUB")?)?,
-                stored_gap,
-                count(path, &fields, "POSTGAP")?,
-            )
-        } else {
-            (0, main, sub, false, 0)
-        };
-        let stored_gap = if stored_gap { gap } else { 0 };
-        let pregap = if number == 1 {
-            if stored_gap != 0 || ![0, 150].contains(&gap) {
-                return Err(invalid(
-                    path,
-                    "track 01 requires an absent or 150-frame virtual pregap",
-                ));
-            }
-            150
-        } else if stored_gap == 0 {
-            gap
-        } else {
-            0
-        };
-        if frames <= stored_gap || frames > MAX_FRAMES || gap > MAX_FRAMES || postgap > MAX_FRAMES {
-            return Err(invalid(path, "empty program or oversized track/gap"));
-        }
-        let start = built.lead_out;
-        let index_one = checked(checked(start, pregap)?, stored_gap)?;
-        let program = frames - stored_gap;
-        built.lead_out = checked(checked(index_one, program)?, postgap)?;
-        if built.lead_out >= MAX_FRAMES {
+        let number = u8::try_from(number).expect("bounded track");
+        markers.track(number);
+        let (track, format) = parse_track(path, tag, &fields, number, built.lead_out, stored)?;
+        built.lead_out = checked(track.start, track.sectors())?;
+        // The provisional first pregap may be replaced by catalogue geometry.
+        if built.lead_out >= MAX_FRAMES + 150 {
             return Err(invalid(path, "lead-out exceeds CD timeline bound"));
         }
-        let mut indices = Vec::new();
-        if pregap != 0 || stored_gap != 0 {
-            indices.push(IndexPoint {
-                number: 0,
-                absolute: start,
-            });
-        }
-        indices.push(IndexPoint {
-            number: 1,
-            absolute: index_one,
-        });
-        let data = !matches!(main, Main::Audio);
-        built.tracks.push(BuiltTrack {
-            number: u8::try_from(number).expect("bounded track"),
-            control: if data { 4 } else { 0 },
-            data,
-            start,
-            index_one,
-            indices,
-            pregap,
-            stored_gap,
-            program,
-            postgap,
-            file_index: 0,
-            stored_frame: stored,
-        });
-        tracks.push(Track {
-            main,
-            sub,
-            gap_main,
-            gap_sub,
-        });
+        let frames = track.stored_gap + track.program;
         stored = checked(stored, frames.div_ceil(4) * 4)?;
+        built.tracks.push(track);
+        tracks.push(format);
     }
     if tracks.is_empty() || u64::from(stored) * u64::from(UNIT) != h.logical_bytes() {
         return Err(invalid(
@@ -543,7 +490,114 @@ fn layout(file: &mut File, path: &Path, h: &Header) -> Result<(BuiltDisc, Vec<Tr
             "logical size does not match padded CD track frames",
         ));
     }
+    built.markers = markers.finish().map_err(|reason| invalid(path, reason))?;
+    if built.tracks.len() > 1 && built.tracks.iter().all(|track| !track.data) {
+        built.session_diagnostic = SessionDiagnostic::MissingLayout;
+    }
     Ok((built, tracks))
+}
+
+fn parse_track(
+    path: &Path,
+    tag: u32,
+    fields: &BTreeMap<&str, &str>,
+    number: u8,
+    start: u32,
+    stored: u32,
+) -> Result<(BuiltTrack, Track), DiscError> {
+    let main = main_type(path, field(path, fields, "TYPE")?)?;
+    let sub = sub_type(path, field(path, fields, "SUBTYPE")?)?;
+    let frames = count(path, fields, "FRAMES")?;
+    let (gap, gap_main, gap_sub, stored_gap, postgap) = if tag == CHT2 {
+        let gap = count(path, fields, "PREGAP")?;
+        let pgtype = field(path, fields, "PGTYPE")?;
+        // "V" marks a pregap stored in the CHD. A virtual gap is
+        // synthesized from the track type, so its PGTYPE is unused.
+        let stored_gap = pgtype.starts_with('V');
+        (
+            gap,
+            match pgtype.strip_prefix('V') {
+                Some(kind) => main_type(path, kind)?,
+                None => main,
+            },
+            sub_type(path, field(path, fields, "PGSUB")?)?,
+            stored_gap,
+            count(path, fields, "POSTGAP")?,
+        )
+    } else {
+        (0, main, sub, false, 0)
+    };
+    let stored_gap = if stored_gap { gap } else { 0 };
+    let declared_pregap = (stored_gap == 0 && gap != 0).then_some(gap);
+    let pregap = if number == 1 && stored_gap == 0 && gap == 0 {
+        150
+    } else if stored_gap == 0 {
+        gap
+    } else {
+        0
+    };
+    if frames <= stored_gap || frames > MAX_FRAMES || gap > MAX_FRAMES || postgap > MAX_FRAMES {
+        return Err(invalid(
+            path,
+            format!("track {number:02} has an empty program or oversized gap"),
+        ));
+    }
+    let index_one = checked(checked(start, pregap)?, stored_gap)?;
+    let program = frames - stored_gap;
+    let mut indices = Vec::new();
+    if pregap != 0 || stored_gap != 0 {
+        indices.push(IndexPoint {
+            number: 0,
+            absolute: start,
+        });
+    }
+    indices.push(IndexPoint {
+        number: 1,
+        absolute: index_one,
+    });
+    let data = !matches!(main, Main::Audio);
+    let track = BuiltTrack {
+        number,
+        control: if data { 4 } else { 0 },
+        data,
+        start,
+        index_one,
+        indices,
+        pregap,
+        declared_pregap,
+        virtual_status: top_core::CdRawStatus::Synthesized,
+        stored_gap,
+        program,
+        postgap,
+        file_index: 0,
+        stored_frame: stored,
+    };
+    let format = Track {
+        main,
+        sub,
+        gap_main,
+        gap_sub,
+    };
+    Ok((track, format))
+}
+
+fn validate_legacy_layout(path: &Path, built: &BuiltDisc) -> Result<(), DiscError> {
+    if !built.sessions.is_empty() {
+        return Ok(());
+    }
+    if built.lead_out >= MAX_FRAMES {
+        return Err(invalid(path, "lead-out exceeds CD timeline bound"));
+    }
+    if built.tracks[0].index_one != 150 {
+        return Err(invalid(
+            path,
+            "track 01 requires an absent or 150-frame virtual pregap",
+        ));
+    }
+    if built.tracks[0].stored_gap != 0 {
+        return Err(invalid(path, "legacy track 01 cannot have a stored pregap"));
+    }
+    Ok(())
 }
 
 fn fields<'a>(path: &Path, text: &'a str) -> Result<BTreeMap<&'a str, &'a str>, DiscError> {
@@ -709,6 +763,9 @@ impl Source {
         self.frame_with_evidence(frame).map(|(frame, _)| frame)
     }
     fn evidence_only(&self, frame: u32) -> Result<SectorEvidence, MediaFault> {
+        if self.built.gap_at(frame) {
+            return Ok(crate::disc::stream::session_gap_evidence());
+        }
         let index = self
             .built
             .tracks
@@ -725,7 +782,11 @@ impl Source {
         let in_gap = frame < t.index_one;
         let main = if in_gap { format.gap_main } else { format.main };
         let sub = if in_gap { format.gap_sub } else { format.sub };
-        let main_ev = if !stored {
+        let main_ev = if frame < t.start + t.pregap
+            && t.virtual_status == top_core::CdRawStatus::Unavailable
+        {
+            MainChannelEvidence::Unknown
+        } else if !stored {
             MainChannelEvidence::VirtualGap
         } else if matches!(main, Main::Cooked) {
             MainChannelEvidence::ReconstructedCooked
@@ -752,6 +813,12 @@ impl Source {
         })
     }
     fn frame_with_evidence(&self, frame: u32) -> Result<(Frame, SectorEvidence), MediaFault> {
+        if self.built.gap_at(frame) {
+            return Ok((
+                Frame::default(),
+                crate::disc::stream::session_gap_evidence(),
+            ));
+        }
         let index = self
             .built
             .tracks
@@ -774,7 +841,11 @@ impl Source {
         } else {
             !t.data
         };
-        let main_ev = if !stored {
+        let main_ev = if frame < t.start + t.pregap
+            && t.virtual_status == top_core::CdRawStatus::Unavailable
+        {
+            MainChannelEvidence::Unknown
+        } else if !stored {
             MainChannelEvidence::VirtualGap
         } else if matches!(main, Main::Cooked) {
             MainChannelEvidence::ReconstructedCooked
@@ -790,16 +861,10 @@ impl Source {
             let bytes = self.hunk(frame, unit)?;
             let at = (unit % (self.hunk_bytes / UNIT) * UNIT) as usize;
             match main {
-                Main::Raw => raw.copy_from_slice(&bytes[at..at + SECTOR]),
+                Main::Raw | Main::Audio => raw = raw_bin(&bytes[at..at + SECTOR], main),
                 Main::Cooked => {
                     raw = coding::cook_mode1(&bytes[at..at + 2048], frame)
                         .map_err(|e| self.fault(frame, e))?;
-                }
-                Main::Audio => {
-                    raw.copy_from_slice(&bytes[at..at + SECTOR]);
-                    for pair in raw.as_chunks_mut::<2>().0 {
-                        pair.swap(0, 1);
-                    }
                 }
             }
             if sub != Sub::None {
@@ -834,6 +899,61 @@ impl Source {
         ))
     }
 }
+fn raw_bin(bytes: &[u8], main: Main) -> [u8; SECTOR] {
+    let mut raw = [0; SECTOR];
+    raw.copy_from_slice(bytes);
+    if matches!(main, Main::Audio) {
+        for pair in raw.as_chunks_mut::<2>().0 {
+            pair.swap(0, 1);
+        }
+    }
+    raw
+}
+
+fn hash_tracks(
+    source: &Source,
+    built: &BuiltDisc,
+    options: &ImportOptions<'_>,
+) -> Result<Vec<[u8; 20]>, DiscError> {
+    use sha1::Sha1;
+    if built
+        .tracks
+        .iter()
+        .zip(&source.tracks)
+        .any(|(track, format)| {
+            matches!(format.main, Main::Cooked)
+                || track.stored_gap != 0 && matches!(format.gap_main, Main::Cooked)
+        })
+    {
+        return Ok(Vec::new());
+    }
+    let units_per_hunk = source.hunk_bytes / UNIT;
+    let mut hashes = Vec::with_capacity(source.tracks.len());
+    for (track, format) in built.tracks.iter().zip(&source.tracks) {
+        let mut hash = Sha1::new();
+        let count = track.stored_gap + track.program;
+        for offset in 0..count {
+            if offset % CANCEL_STRIDE == 0 {
+                ensure_running(options)?;
+            }
+            let unit = track.stored_frame + offset;
+            let at = (unit % units_per_hunk * UNIT) as usize;
+            let frame = track.start + track.pregap + offset;
+            let bytes = source
+                .hunk(frame, unit)
+                .map_err(|error| crate::disc::family::read_error(&error))?;
+            let main = if offset < track.stored_gap {
+                format.gap_main
+            } else {
+                format.main
+            };
+            hash.update(raw_bin(&bytes[at..at + SECTOR], main));
+        }
+        hashes.push(hash.finalize().into());
+    }
+    Ok(hashes)
+}
+
 fn index_evidence(
     track: &BuiltTrack,
     frame: u32,
@@ -959,11 +1079,12 @@ type HashedSource = (
 
 fn hash_source(
     source: &Source,
+    toc: &CdToc,
     file: &mut File,
     options: &ImportOptions<'_>,
 ) -> Result<HashedSource, DiscError> {
     let path = &source.path;
-    let mut canonical = coding::fingerprint_prefix(&source.built.tracks, source.built.lead_out)?;
+    let mut canonical = coding::fingerprint_prefix(&source.built, toc)?;
     let mut media = Sha256::new();
     let mut evidence = EvidenceHasher::new(source.built.lead_out);
     let data_track = source
@@ -1027,12 +1148,13 @@ fn hash_source(
 
 fn chd_manifest(
     source: &Source,
+    toc: &CdToc,
     hashes: &[[u8; 32]],
     anomalies: &Anomalies,
     h: &Header,
 ) -> crate::disc::DiscManifest {
     let path = &source.path;
-    let mut manifest = manifest(&source.built, &[], Vec::new(), anomalies);
+    let mut manifest = manifest(&source.built, toc, &[], Vec::new(), anomalies);
     manifest.provenance.decoder = "chd 0.4.0";
     manifest.provenance.math =
         "lossless integer CD decoding; PCM sample byte swap only; no resampling";
@@ -1110,15 +1232,24 @@ fn identity_key(source: &Source) -> [u8; 32] {
 pub(super) fn probe(
     path: &Path,
     options: &ImportOptions<'_>,
-) -> Result<crate::DiscEvidence, DiscError> {
+) -> Result<(crate::DiscEvidence, Option<[u8; 32]>), DiscError> {
     use crate::disc::family;
 
     let mut file = File::open(path).map_err(|e| io_at(path, &e))?;
     let h = header(&mut file, path)?;
     let size = file.metadata().map_err(|e| io_at(path, &e))?.len();
     let (built, tracks) = layout(&mut file, path, &h)?;
+    if built.markers.is_some() || options.session_catalogue().may_match(&built) {
+        let disc = import(path, options, &StreamOptions::default())?;
+        let fingerprint = (disc.manifest().provenance.schema == crate::disc::model::SESSION_SCHEMA)
+            .then(|| disc.fingerprint());
+        return Ok((family::identify_disc(Some(&disc))?, fingerprint));
+    }
+    validate_legacy_layout(path, &built)?;
     if !built.tracks.iter().any(|track| track.data) {
-        return Ok(family::no_data(crate::DiscIdentification::AudioOnly));
+        let mut evidence = family::no_data(crate::DiscIdentification::AudioOnly);
+        evidence.session_diagnostic = built.session_diagnostic;
+        return Ok((evidence, None));
     }
     let (chd, entries) = decode_map(file, path, &h, size)?;
     // The probe owns this validated decoder. It has no launch identity and a
@@ -1153,14 +1284,15 @@ pub(super) fn probe(
             number: track.number,
             blocks: track.program,
         });
-    family::identify_tracks(data, |number, lba| {
+    let evidence = family::identify_tracks(data, |number, lba| {
         ensure_running(options)?;
         let at = source.built.tracks[usize::from(number) - 1].index_one + lba;
         let frame = source
             .frame(at)
             .map_err(|error| family::read_error(&error))?;
         family::mode1_payload(at, &frame)
-    })
+    })?;
+    Ok((evidence, None))
 }
 
 pub(super) fn import(
@@ -1170,7 +1302,8 @@ pub(super) fn import(
 ) -> Result<ResidentDisc, DiscError> {
     let mut file = File::open(path).map_err(|e| io_at(path, &e))?;
     let h = header(&mut file, path)?;
-    let size = file.metadata().map_err(|e| io_at(path, &e))?.len();
+    let metadata = file.metadata().map_err(|e| io_at(path, &e))?;
+    let size = metadata.len();
     let (built, tracks) = layout(&mut file, path, &h)?;
     let header_sha1 = h.sha1().expect("v5 SHA-1");
     let shape = structure(&mut file, path, &h)?;
@@ -1190,10 +1323,31 @@ pub(super) fn import(
         evidence_digest: [0; 32],
         data_track: DataTrackHashes::default(),
     };
+    let mut resolved = source.built.clone();
+    options
+        .session_catalogue()
+        .restore(path, &mut resolved, false, |built| {
+            hash_tracks(&source, built, options)
+        })?;
+    source.built = resolved;
+    validate_legacy_layout(path, &source.built)?;
     read_controls(&mut source)?;
+    let toc = source.built.toc(|track| {
+        let format = &source.tracks[usize::from(track.number) - 1];
+        (
+            !matches!(format.gap_main, Main::Cooked),
+            if matches!(format.main, Main::Cooked) {
+                0
+            } else {
+                track.program
+            },
+        )
+    })?;
     let key = identity_key(&source);
-    // An unset overall SHA-1 cannot identify bytes across files or edits.
-    let cached = (header_sha1 != [0; 20])
+    // A session layout requires verified source bytes for each open. The
+    // legacy host cache retains its existing CHD identity rules.
+    let cacheable = header_sha1 != [0; 20] && source.built.sessions.is_empty();
+    let cached = cacheable
         .then(|| read_identity_cache(streaming, &key, 1))
         .flatten();
     let (fingerprint, digest, evidence_digest, data_track, hashes, anomalies) =
@@ -1207,21 +1361,11 @@ pub(super) fn import(
                 cached.anomalies,
             )
         } else {
-            hash_source(&source, &mut file, options)?
+            hash_source(&source, &toc, &mut file, options)?
         };
     ensure_running(options)?;
-    let mut current = File::open(path).map_err(|e| io_at(path, &e))?;
-    let now = header(&mut current, path)?;
-    if now.sha1() != Some(header_sha1)
-        || current.metadata().map_err(|e| io_at(path, &e))?.len() != size
-        || structure(&mut current, path, &now)? != shape
-    {
-        return Err(changed(
-            path,
-            "CHD header SHA-1, size, metadata or map changed during admission",
-        ));
-    }
-    if header_sha1 != [0; 20] {
+    confirm_source(&source, &metadata)?;
+    if cacheable {
         write_identity_cache(
             streaming,
             &key,
@@ -1235,7 +1379,7 @@ pub(super) fn import(
             },
         );
     }
-    let manifest = chd_manifest(&source, &hashes, &anomalies, &h);
+    let manifest = chd_manifest(&source, &toc, &hashes, &anomalies, &h);
     source.fingerprint = fingerprint;
     source.digest = digest;
     source.evidence_digest = evidence_digest;
@@ -1246,29 +1390,51 @@ pub(super) fn import(
         .get_mut()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Hunks::default();
     let source = Arc::new(source);
-    let toc = CdToc::try_new(
-        source
-            .built
-            .tracks
-            .iter()
-            .map(|t| top_core::CdTrack {
-                start: t.start,
-                index_one: t.index_one,
-                data: t.data,
-            })
-            .collect::<Vec<_>>()
-            .into_boxed_slice(),
-        source.built.lead_out,
-    )
-    .map_err(|e| invalid(path, e))?
-    .with_frame_source(source.clone())
-    .ok_or_else(|| invalid(path, "invalid frame source identity"))?
-    .with_evidence(source);
+    let toc = toc
+        .with_frame_source(source.clone())
+        .ok_or_else(|| invalid(path, "invalid frame source identity"))?
+        .with_evidence(source);
     Ok(ResidentDisc {
         toc,
         fingerprint,
         manifest,
     })
+}
+
+fn confirm_source(source: &Source, metadata: &std::fs::Metadata) -> Result<(), DiscError> {
+    let path = &source.path;
+    let mut current = File::open(path).map_err(|e| io_at(path, &e))?;
+    let now = header(&mut current, path)?;
+    let current_metadata = current.metadata().map_err(|e| io_at(path, &e))?;
+    if now.sha1() != Some(source.header_sha1)
+        || current_metadata.len() != source.size
+        || structure(&mut current, path, &now)? != source.shape
+        || !source.built.sessions.is_empty() && session_source_changed(metadata, &current_metadata)
+    {
+        return Err(changed(
+            path,
+            "CHD header SHA-1, size, metadata or map changed during admission",
+        ));
+    }
+    Ok(())
+}
+
+fn session_source_changed(before: &std::fs::Metadata, after: &std::fs::Metadata) -> bool {
+    if before.modified().ok() != after.modified().ok() {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        (
+            before.dev(),
+            before.ino(),
+            before.ctime(),
+            before.ctime_nsec(),
+        ) != (after.dev(), after.ino(), after.ctime(), after.ctime_nsec())
+    }
+    #[cfg(not(unix))]
+    false
 }
 
 #[cfg(test)]

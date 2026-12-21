@@ -1,0 +1,295 @@
+// SPDX-License-Identifier: MPL-2.0
+
+use super::{
+    Antic, AnticState, Beam, DL, DLI, HEIGHTS, PLAYERS, PM, PmDelivery, PmTarget, RNMI, Special,
+    VBI,
+    dma::{self, BITMAP, FAST_MODE8, GLYPH, NAME, REPLAY},
+    video,
+};
+
+impl Antic {
+    pub(super) fn enter_slot(&mut self) {
+        let beam = self.beam();
+        let s = &mut self.s;
+        if let Some(base) = s.font_writes[0] {
+            s.chbase = base;
+        }
+        s.font_writes = [s.font_writes[1], None];
+        match beam.cycle {
+            0 => {
+                s.first = s.late_row_end || beam.line == 8;
+                s.phantom_entry = s.dmactl & (DL | PM) == DL;
+                s.phantom_first = 0;
+                s.opcode_address = s.dlist;
+                s.opcode_enabled = s.dmactl & DL != 0;
+                s.pixels.clear_line();
+                s.write_cursor = 0;
+                s.glyph_cursor = 0;
+                s.bitmap_cursor = 0;
+                s.refresh_pending = false;
+                if beam.frame_cut() {
+                    s.operand = false;
+                    s.pixels.hires_blank = video::hires(s.mode());
+                    s.clock = dma::Clock::IDLE;
+                } else if beam.line == 8 {
+                    s.pixels.hires_blank = false;
+                }
+                s.clock.reset_edges(s.window());
+                self.dirty = true;
+            }
+            1 if beam.line == 8 => s.waiting = false,
+            6 => s.early_row_end = s.row == s.last_row(),
+            7 => s.status_edge(beam),
+            8 => {
+                s.active.nmi = s.nmi_qualified;
+                s.nmi_qualified = !s.nmi_qualified && s.nmien & s.nmi_source != 0;
+            }
+            9 => {
+                s.active.nmi = s.nmi_qualified;
+                s.nmi_qualified = false;
+                s.nmi_source = 0;
+            }
+            105 if s.wsync_line == Some(s.line) => s.wsync_line = None,
+            109 => s.late_row_end = s.row == s.last_row(),
+            _ => (),
+        }
+        let c = beam.cycle;
+        if (25..=57).contains(&c) && c % 4 == 1 {
+            s.refresh_pending = true;
+        } else if c == 107 {
+            s.refresh_pending = false;
+        }
+        s.clock.capture(c);
+    }
+
+    pub(super) fn configure_line(&mut self) {
+        let s = &mut self.s;
+        let old_mode = s.clock.previous_mode;
+        if s.first {
+            let scroll = s.mode() >= 2 && s.ir & 0x20 != 0;
+            s.row = if scroll && !s.scrolling { s.vscroll } else { 0 };
+            s.scroll_exit = s.scrolling && !scroll;
+            s.scrolling = scroll;
+            s.operand = !s.waiting && (s.mode() == 1 || (s.mode() >= 2 && s.ir & 0x40 != 0));
+        } else {
+            s.row = (s.row + 1) & 15;
+            s.operand = !s.waiting && s.mode() == 1;
+        }
+        s.clock.change_mode(old_mode, s.mode());
+        s.clock.reset_edges(s.window());
+        self.dirty = true;
+    }
+
+    pub(super) fn retime(&mut self) {
+        self.s.clock.retime(self.s.cycle, self.s.window());
+        self.dirty = true;
+    }
+}
+
+impl AnticState {
+    pub(super) const fn mode(&self) -> u8 {
+        self.ir & 15
+    }
+
+    const fn last_row(&self) -> u8 {
+        if self.scroll_exit {
+            self.vscroll
+        } else if self.mode() == 0 {
+            (self.ir >> 4) & 7
+        } else {
+            HEIGHTS[self.mode() as usize] - 1
+        }
+    }
+
+    fn status_edge(&mut self, beam: Beam) {
+        let source = if beam.line == 248 {
+            VBI
+        } else if beam.visible() && self.early_row_end {
+            self.ir & DLI
+        } else {
+            0
+        };
+        self.nmi_source = source;
+        self.nmi_qualified = self.nmien & source != 0 || (source == VBI && self.rnmi);
+        if source != 0 {
+            self.nmist = 0x1f | (self.nmist & RNMI) | source;
+        }
+        if beam.line == 248 {
+            self.nmist |= u8::from(self.rnmi) * RNMI;
+            self.ir = 0;
+            self.waiting = true;
+            self.scroll_exit = false;
+            self.late_row_end = true;
+        }
+    }
+
+    pub(super) fn special(&self) -> Special {
+        if !(8..248).contains(&self.line) {
+            return Special::None;
+        }
+        match self.cycle {
+            0 if self.dmactl & PM != 0 || self.missile_carry.is_some() => Special::Missile,
+            1 if !self.waiting && self.first && self.opcode_enabled => Special::Opcode,
+            2..=5 if self.dmactl & PLAYERS != 0 => Special::player(self.cycle),
+            6 if self.operand && self.dmactl & DL != 0 => Special::OperandLow,
+            7 if self.operand && self.dmactl & DL != 0 => Special::OperandHigh,
+            _ => Special::None,
+        }
+    }
+
+    pub(super) fn pm_address(&self, section: u8, lines: u16) -> u16 {
+        let delayed = self.cycle == 113;
+        let y = if delayed {
+            (self.line + 1) % lines
+        } else {
+            self.line
+        };
+        let single = self.dmactl & 0x10 != 0;
+        let (base, stride, row) = if single {
+            (self.pmbase & 0xf8, 0x100, y)
+        } else {
+            (self.pmbase & 0xfc, 0x80, y / 2)
+        };
+        (u16::from(base) << 8) | (u16::from(section) * stride + row)
+    }
+
+    pub(super) fn special_address(&self, special: Special, lines: u16) -> Option<u16> {
+        match special {
+            Special::None => None,
+            Special::Opcode => Some(self.opcode_address),
+            Special::OperandLow | Special::OperandHigh => Some(self.dlist),
+            Special::Missile => Some(
+                self.missile_carry
+                    .unwrap_or_else(|| self.pm_address(3, lines)),
+            ),
+            _ => Some(self.pm_address(special as u8 - Special::Player0 as u8 + 4, lines)),
+        }
+    }
+
+    pub(super) fn pm_delivery(&mut self, special: Special, byte: u8) -> Option<PmDelivery> {
+        let (target, byte) = if let Some(target) = special.pm_target() {
+            if special == Special::Missile && self.dmactl & PLAYERS == 0 {
+                self.phantom_first = 3;
+            }
+            (target, byte)
+        } else if special == Special::Opcode && self.phantom_entry {
+            self.phantom_first = 4;
+            (PmTarget::Missiles, byte)
+        } else {
+            let first = self.phantom_first;
+            if first == 0 || !(first..first + 4).contains(&self.cycle) {
+                return None;
+            }
+            (
+                PmTarget::Player(self.cycle - first),
+                self.active.previous_bus,
+            )
+        };
+        Some(PmDelivery {
+            target,
+            byte,
+            odd_line: self.line & 1 != 0,
+        })
+    }
+
+    pub(super) fn complete_special(&mut self, special: Special, byte: u8) {
+        if self.cycle == 0 {
+            self.missile_carry = None;
+        }
+        match special {
+            Special::Opcode => {
+                self.dlist = increment_low(self.dlist, 0x03ff);
+                self.ir = byte;
+            }
+            Special::OperandLow => {
+                self.dlist = increment_low(self.dlist, 0x03ff);
+                self.operand_low = byte;
+            }
+            Special::OperandHigh => {
+                self.dlist = increment_low(self.dlist, 0x03ff);
+                let address = u16::from_le_bytes([self.operand_low, byte]);
+                if self.mode() == 1 {
+                    self.dlist = address;
+                    self.waiting = self.ir & 0x40 != 0;
+                } else {
+                    self.scan = address;
+                }
+            }
+            _ => (),
+        }
+    }
+
+    fn buffer_byte(&self, cursor: u8) -> u8 {
+        self.buffer
+            .get(usize::from(cursor))
+            .copied()
+            .unwrap_or(0xff)
+    }
+
+    fn glyph_address(&self, name: u8) -> u16 {
+        let mode = self.mode();
+        let (base_mask, name_mask) = if mode >= 6 {
+            (0xfe, 0x3f)
+        } else {
+            (0xfc, 0x7f)
+        };
+        let row = if matches!(mode, 5 | 7) {
+            self.row / 2
+        } else {
+            self.row & 7
+        };
+        let row = if self.chactl & 4 != 0 { row ^ 7 } else { row };
+        (u16::from(self.chbase & base_mask) << 8) + u16::from(name & name_mask) * 8 + u16::from(row)
+    }
+
+    pub(super) fn playfield_mask(&self, plan: u8, early_read: bool) -> u16 {
+        let mut address = u16::MAX;
+        if plan & (NAME | BITMAP) != 0 {
+            address &= self.scan;
+        }
+        if plan & GLYPH != 0 {
+            let cursor = if early_read { 0 } else { self.glyph_cursor };
+            address &= self.glyph_address(self.buffer_byte(cursor));
+        }
+        address
+    }
+
+    pub(super) fn consume_playfield(&mut self, plan: u8, next: u8, byte: u8) {
+        let store = self.cycle == 0
+            || self.cycle >= 7
+            || (self.active.special == Special::None && !dma::is_real(plan));
+        let name = self.buffer_byte(self.glyph_cursor);
+        if plan & (NAME | BITMAP) != 0 {
+            self.scan = increment_low(self.scan, 0x0fff);
+            if store {
+                if let Some(entry) = self.buffer.get_mut(usize::from(self.write_cursor)) {
+                    *entry = byte;
+                }
+            }
+            advance_cursor(&mut self.write_cursor);
+        }
+        if plan & GLYPH != 0 {
+            advance_cursor(&mut self.glyph_cursor);
+            if store {
+                self.queue_glyph(byte, name);
+            }
+        }
+        if store && plan & (BITMAP | REPLAY) != 0 {
+            let mut cursor = self.bitmap_cursor;
+            if next & (BITMAP | REPLAY) != 0 {
+                advance_cursor(&mut cursor);
+            }
+            self.pixels
+                .queue_bitmap(self.cycle, cursor, plan & FAST_MODE8 != 0);
+            advance_cursor(&mut self.bitmap_cursor);
+        }
+    }
+}
+
+const fn increment_low(value: u16, mask: u16) -> u16 {
+    (value & !mask) | (value.wrapping_add(1) & mask)
+}
+
+fn advance_cursor(cursor: &mut u8) {
+    *cursor = (*cursor + 1) % 63;
+}

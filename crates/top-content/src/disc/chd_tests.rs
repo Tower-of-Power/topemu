@@ -120,6 +120,8 @@ fn generated_uncompressed_audio_and_subcode_are_normalized() {
                     },
                 ],
                 pregap: 150,
+                declared_pregap: None,
+                virtual_status: top_core::CdRawStatus::Synthesized,
                 stored_gap: 0,
                 program: 4,
                 postgap: 0,

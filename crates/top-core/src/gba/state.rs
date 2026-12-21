@@ -1,0 +1,384 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Standalone GBA state composition (ADR-0003 and ADR-0034).
+
+use sha2::{Digest, Sha256};
+use top_arm::gba::{GbaCpu, GbaState};
+use top_state::{
+    Form, MemBlock, Pod, Put, Scratch, Slot, StateError, Stateful,
+    file::{
+        self, Directory, Error, FileMachine, Identity, IdentityField, LoadReport, MediaPolicy,
+        Schema, Visitor,
+    },
+    scalar_hash,
+};
+use top_time::Time;
+
+use super::{
+    BiosImage, Gba, GbaBoot, GbaContent, GbaCut, GbaIdentity, GbaTimebase, System,
+    board::{ARM, Board, Machine},
+    devices::SilentSound,
+    dma::Dma,
+    ppu_shell::Raster,
+    sio::SerialBaseline,
+    timers::Timers,
+};
+
+pub const GBA_MACHINE_TAG: [u8; 4] = *b"GBA1";
+pub const GBA_BEHAVIOR_EPOCH: u32 = 1;
+const BOARD: [u8; 4] = *b"GBAB";
+const DMA: [u8; 4] = *b"GBAD";
+const TIMER: [u8; 4] = *b"GBAT";
+
+#[derive(Clone, Copy, Pod)]
+struct BoardChunk {
+    #[id(1)]
+    board: Board,
+    #[id(2)]
+    raster: Raster,
+    #[id(3)]
+    sio: SerialBaseline,
+    #[id(4)]
+    sound: SilentSound,
+}
+
+#[derive(Clone, Copy, Pod)]
+pub struct Scalars {
+    #[id(1)]
+    cpu: GbaState,
+    #[id(2)]
+    board: BoardChunk,
+    #[id(3)]
+    dma: Dma,
+    #[id(4)]
+    timers: Timers,
+}
+
+/// The GBA File instances in stable order, including the shared CPU.
+#[must_use]
+pub fn gba_file_layouts() -> [([u8; 4], u16, u64); 4] {
+    [
+        (GbaCpu::CHUNK, GbaCpu::VERSION, file::layout::<GbaState>()),
+        (BOARD, 1, file::layout::<BoardChunk>()),
+        (DMA, 1, file::layout::<Dma>()),
+        (TIMER, 1, file::layout::<Timers>()),
+    ]
+}
+
+#[must_use]
+pub fn layout_identity() -> [u8; 32] {
+    let mut sha = Sha256::new();
+    for (tag, version, digest) in gba_file_layouts() {
+        sha.update(tag);
+        sha.update(version.to_be_bytes());
+        sha.update(digest.to_be_bytes());
+    }
+    sha.finalize().into()
+}
+
+impl Machine {
+    pub(super) fn scalars(&self) -> Scalars {
+        Scalars {
+            cpu: self.cpu.save_state(),
+            board: BoardChunk {
+                board: self.board,
+                raster: self.devices.ppu.raster,
+                sio: self.devices.sio,
+                sound: self.devices.sound,
+            },
+            dma: self.dma,
+            timers: self.timers,
+        }
+    }
+}
+fn file_identity<T>(
+    identity: GbaIdentity,
+    fingerprint: &[u8; 16],
+    f: impl FnOnce(&Identity<'_>) -> T,
+) -> T {
+    let bios = match identity.boot {
+        GbaBoot::StockIntro(hash)
+        | GbaBoot::OpenIntro(hash)
+        | GbaBoot::DirectCart {
+            vectors: BiosImage::Stock(hash) | BiosImage::Open(hash),
+            ..
+        }
+        | GbaBoot::DirectMultiboot {
+            vectors: BiosImage::Stock(hash) | BiosImage::Open(hash),
+            ..
+        } => hash,
+    };
+    let mut images = [
+        file::Medium {
+            hash: bios,
+            len: 0x4000,
+        },
+        file::Medium {
+            hash: [0; 32],
+            len: 0,
+        },
+    ];
+    let count = if let GbaContent::Cartridge(media) = identity.content {
+        images[1] = file::Medium {
+            hash: media.sha256,
+            len: media.len,
+        };
+        2
+    } else {
+        1
+    };
+    f(&Identity {
+        major: 1,
+        release: GBA_BEHAVIOR_EPOCH,
+        power: file::PowerOn {
+            seed: 0,
+            profile: file::FillProfile::Zeros,
+        },
+        fields: &[
+            IdentityField {
+                name: "Machine",
+                bytes: &GBA_MACHINE_TAG,
+            },
+            IdentityField {
+                name: "GBA board and media",
+                bytes: fingerprint,
+            },
+            IdentityField {
+                name: "GBA schema",
+                bytes: &identity.schema_sha256,
+            },
+        ],
+        manifest: &images[..count],
+    })
+}
+
+impl Stateful for Machine {
+    type Scalars = Scalars;
+    type Config = GbaIdentity;
+    const CHUNK: [u8; 4] = BOARD;
+    const VERSION: u16 = 1;
+
+    fn config(&self) -> &GbaIdentity {
+        &self.identity
+    }
+
+    fn save_scalars(&self, out: &mut Scalars) {
+        *out = self.scalars();
+    }
+
+    fn load_scalars(&mut self, src: &Scalars) {
+        self.cpu.load_scalars(&src.cpu);
+        self.board = src.board.board;
+        self.devices.ppu.raster = src.board.raster;
+        self.devices.sio = src.board.sio;
+        self.devices.sound = src.board.sound;
+        self.dma = src.dma;
+        self.timers = src.timers;
+        self.mutation_admitted = false;
+    }
+
+    fn blocks<F: FnMut(&MemBlock)>(&self, mut f: F) {
+        f(&self.ewram);
+        f(&self.iwram);
+        f(&self.devices.ppu.palette);
+        f(&self.devices.ppu.vram);
+        f(&self.devices.ppu.oam);
+    }
+
+    fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
+        f(&mut self.ewram);
+        f(&mut self.iwram);
+        f(&mut self.devices.ppu.palette);
+        f(&mut self.devices.ppu.vram);
+        f(&mut self.devices.ppu.oam);
+    }
+
+    fn describe_instances<W: Put>(w: &mut W) {
+        top_state::describe_instance::<GbaCpu, W>(GbaCpu::CHUNK, w);
+        descriptor::<BoardChunk, W>(BOARD, w);
+        descriptor::<Dma, W>(DMA, w);
+        descriptor::<Timers, W>(TIMER, w);
+    }
+
+    fn scalar_instances<F: FnMut([u8; 4], [u8; 4], u64)>(s: &Scalars, mut f: F) {
+        f(
+            GbaCpu::CHUNK,
+            GbaCpu::CHUNK,
+            scalar_hash(GbaCpu::CHUNK, GbaCpu::CHUNK, &s.cpu),
+        );
+        f(BOARD, BOARD, scalar_hash(BOARD, BOARD, &s.board));
+        f(DMA, DMA, scalar_hash(DMA, DMA, &s.dma));
+        f(TIMER, TIMER, scalar_hash(TIMER, TIMER, &s.timers));
+    }
+
+    fn validate(s: &Scalars, _: &GbaIdentity) -> Result<(), StateError> {
+        GbaCpu::validate(&s.cpu, &ARM)
+    }
+
+    fn validate_cut(s: &Scalars, config: &GbaIdentity, cut: Time) -> Result<(), StateError> {
+        let cut = GbaCut::try_from(cut).map_err(|_| StateError::InvalidScalar)?;
+        Self::validate(s, config)?;
+        let b = &s.board.board;
+        let mut cpu = GbaCpu::new(ARM, 0);
+        cpu.restore_state(&s.cpu)?;
+        if b.tick != cut.edge().div_ceil(GbaTimebase::MASTER_CYCLE)
+            || !Self::valid_board(b, &s.dma, &s.timers, &cpu, cut)
+            || !s.board.raster.valid(b.tick)
+            || !s.board.sio.valid(b.tick)
+            || !s.board.sound.valid(cut.edge())
+        {
+            return Err(StateError::InvalidScalar);
+        }
+        Ok(())
+    }
+}
+
+fn descriptor<T: Pod, W: Put>(tag: [u8; 4], w: &mut W) {
+    w.put(&tag);
+    w.put(&tag);
+    1u16.put(w);
+    T::describe(w);
+}
+
+impl FileMachine for Machine {
+    fn visit<V: Visitor>(s: &mut Scalars, v: &mut V) -> Result<(), Error> {
+        instance(v, GbaCpu::CHUNK, GbaCpu::VERSION, &mut s.cpu)?;
+        instance(v, BOARD, 1, &mut s.board)?;
+        instance(v, DMA, 1, &mut s.dma)?;
+        instance(v, TIMER, 1, &mut s.timers)
+    }
+}
+
+fn instance<T: Pod, V: Visitor>(
+    visitor: &mut V,
+    tag: [u8; 4],
+    version: u16,
+    state: &mut T,
+) -> Result<(), Error> {
+    visitor.instance(
+        tag,
+        &Schema {
+            tag,
+            version,
+            previous: None,
+        },
+        state,
+    )
+}
+
+pub type GbaSlot = Slot<Machine>;
+pub type GbaStateScratch = Scratch<Machine>;
+
+impl System<Gba> {
+    #[must_use]
+    pub fn gba_slot(&self) -> GbaSlot {
+        Slot::new(&self.machine, self.machine.sys.scalars())
+    }
+
+    #[must_use]
+    pub fn gba_state_scratch(&self) -> GbaStateScratch {
+        Scratch::new(self.machine.sys.scalars())
+    }
+
+    /// # Errors
+    /// The slot must have a compatible allocation.
+    pub fn save_gba_slot(&mut self, slot: &mut GbaSlot) -> Result<(), StateError> {
+        top_state::save(&mut self.machine, slot)
+    }
+
+    /// # Errors
+    /// Empty and incompatible slots leave the current cut untouched.
+    pub fn load_gba_slot(&mut self, slot: &mut GbaSlot) -> Result<(), StateError> {
+        top_state::load(&mut self.machine, slot)?;
+        self.debug_epoch = self.debug_epoch.wrapping_add(1);
+        Ok(())
+    }
+
+    #[must_use]
+    pub const fn gba_positional_size(&self) -> usize {
+        top_state::size_bound(&self.machine)
+    }
+
+    /// # Errors
+    /// Reports short buffers and provisional states.
+    pub fn save_gba_positional(
+        &self,
+        out: &mut [u8],
+        scratch: &mut GbaStateScratch,
+    ) -> Result<(), StateError> {
+        top_state::encode(&self.machine, Form::Positional, out, scratch)
+    }
+
+    /// # Errors
+    /// Invalid or incompatible images leave the current cut untouched.
+    pub fn load_gba_positional(
+        &mut self,
+        bytes: &[u8],
+        scratch: &mut GbaStateScratch,
+    ) -> Result<(), StateError> {
+        if bytes.len() != self.gba_positional_size() {
+            return Err(StateError::Envelope);
+        }
+        top_state::decode_checked(
+            &mut self.machine,
+            Form::Positional,
+            bytes,
+            scratch,
+            Machine::validate_cut,
+        )?;
+        self.debug_epoch = self.debug_epoch.wrapping_add(1);
+        Ok(())
+    }
+
+    /// # Errors
+    /// Reports size overflow or layout errors.
+    pub fn gba_file_requirements(
+        &self,
+        scratch: &mut GbaStateScratch,
+    ) -> Result<(usize, usize), Error> {
+        file_identity(
+            self.machine.sys.identity,
+            &self.machine.sys.fingerprint,
+            |id| file::buffer_requirements(&self.machine, id, scratch),
+        )
+    }
+
+    /// # Errors
+    /// Reports short buffers or incompatible layouts.
+    pub fn save_gba_file(
+        &self,
+        out: &mut [u8],
+        scratch: &mut GbaStateScratch,
+    ) -> Result<usize, Error> {
+        file_identity(
+            self.machine.sys.identity,
+            &self.machine.sys.fingerprint,
+            |id| file::encode(&self.machine, id, out, scratch),
+        )
+    }
+
+    /// # Errors
+    /// Invalid images leave the current cut and dirty lineage untouched.
+    pub fn load_gba_file(
+        &mut self,
+        bytes: &[u8],
+        scratch: &mut GbaStateScratch,
+        directory: &mut Directory,
+    ) -> Result<LoadReport, Error> {
+        // The small identity records are copied separately so the decoder
+        // can stage values through the mutable machine.
+        let identity = self.machine.sys.identity;
+        let fingerprint = self.machine.sys.fingerprint;
+        let report = file_identity(identity, &fingerprint, |id| {
+            file::decode(
+                &mut self.machine,
+                id,
+                bytes,
+                scratch,
+                directory,
+                MediaPolicy::Require,
+            )
+        })?;
+        self.debug_epoch = self.debug_epoch.wrapping_add(1);
+        Ok(report)
+    }
+}

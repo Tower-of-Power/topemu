@@ -194,3 +194,408 @@ pub const FRAME_LINES: [u16; 2] = [262, 263];
 
 /// Number of entries in the nine-bit color table. \[1] H6-4
 pub const PALETTE_ENTRIES: usize = 512;
+
+use crate::state::{Wire, wire_fields};
+use crate::{Layer, Pixel, RasterTick, StateError};
+
+const CONTROL_MASK: u8 = 0x87;
+const PALETTE_MASK: u16 = 0x01ff;
+const ACTIVE: u32 = 1 << 10;
+const MONO: u32 = 1 << 9;
+const BLANK: u32 = 1 << 18;
+
+/// One native digital dot interval, in master clocks. The board assigns the
+/// VCE source tag and converts the intervals to its span time domain.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct NativeDot {
+    /// Inclusive absolute timestamp of the sample.
+    pub master: u64,
+    /// Start clock relative to the VCE line origin.
+    pub h: u16,
+    /// Line number within the physical field.
+    pub line: u16,
+    /// Physical field ordinal, starting at zero.
+    pub field: u64,
+    /// Duration in master clocks, clipped at external line end if necessary.
+    pub period: u8,
+    /// ADR-0033 color and attributes, with the source tag left to the host.
+    pub code: u32,
+}
+
+wire_fields!(NativeDot {
+    master: u64,
+    h: u16,
+    line: u16,
+    field: u64,
+    period: u8,
+    code: u32
+});
+
+impl NativeDot {
+    fn valid(self) -> bool {
+        if self.period == 0 {
+            return self == Self::default();
+        }
+        self.period <= 4
+            && self.h <= MASTER_CLOCKS_PER_LINE - u16::from(self.period)
+            && self.line < FRAME_LINES[1]
+            && self.master >= u64::from(self.h)
+            && (self.code == BLANK
+                || (self.code <= 0x7ff && (self.code & MONO == 0 || self.code & ACTIVE != 0)))
+    }
+}
+
+/// External timing and sync outputs at one VCE master edge.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Edge {
+    /// VDC inputs. Clock all connected VDCs before sampling their output.
+    pub raster: RasterTick,
+    /// Physical field ordinal, starting at zero.
+    pub field: u64,
+    /// Physical active-low horizontal sync is asserted.
+    pub hsync_low: bool,
+    /// Nominal active-low vertical sync is asserted (U-1632).
+    pub vsync_low: bool,
+}
+
+struct Scalar {
+    control: u8,
+    address: u16,
+    next_master: u64,
+    h: u16,
+    line: u16,
+    field: u64,
+    next_dot: u16,
+    line_divider: u8,
+    split: bool,
+    pending_period: u8,
+    held: NativeDot,
+}
+
+wire_fields!(Scalar {
+    control: u8,
+    address: u16,
+    next_master: u64,
+    h: u16,
+    line: u16,
+    field: u64,
+    next_dot: u16,
+    line_divider: u8,
+    split: bool,
+    pending_period: u8,
+    held: NativeDot,
+});
+
+impl Default for Scalar {
+    fn default() -> Self {
+        Self {
+            control: 0,
+            address: 0,
+            next_master: 0,
+            h: 0,
+            line: 0,
+            field: 0,
+            next_dot: 0,
+            line_divider: 4,
+            split: false,
+            pending_period: 0,
+            held: NativeDot::default(),
+        }
+    }
+}
+
+impl Scalar {
+    fn valid(&self) -> bool {
+        self.control & !CONTROL_MASK == 0
+            && self.address <= PALETTE_MASK
+            && (2..=4).contains(&self.line_divider)
+            && self.h < MASTER_CLOCKS_PER_LINE
+            && self.line < FRAME_LINES[1]
+            && self.next_master < u64::MAX
+            && self.field <= self.next_master
+            && self.pending_period <= 4
+            && self.held.valid()
+            && u64::from(self.h) < self.next_master.max(1)
+            && self.next_dot <= self.h + 4
+            && (self.next_master == 0 || self.next_dot > self.h)
+            && (self.next_master != 0
+                || (self.h == 0
+                    && self.line == 0
+                    && self.field == 0
+                    && self.next_dot == 0
+                    && self.pending_period == 0
+                    && self.held.period == 0))
+            && (self.pending_period == 0
+                || self.h + u16::from(self.pending_period) <= MASTER_CLOCKS_PER_LINE)
+            && (self.held.period == 0
+                || (self.held.master < self.next_master && self.held.field <= self.field))
+    }
+}
+
+/// `HuC6260` timing generator and palette. Clip and scale native dots in the host.
+pub struct Vce {
+    s: Scalar,
+    palette: [u16; PALETTE_ENTRIES],
+}
+
+impl Default for Vce {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Vce {
+    /// V1 scalar size in bytes, excluding the palette block.
+    pub const SCALAR_BYTES: usize = Scalar::SIZE;
+    /// ADR-0033 chip chunk identifier.
+    pub const CHUNK_ID: [u8; 4] = *b"6260";
+    /// ADR-0033 chip chunk version.
+    pub const CHUNK_VERSION: u16 = 1;
+    /// Palette block key.
+    pub const PALETTE_BLOCK: u16 = 1;
+
+    /// Construct a VCE with a zeroed palette and its first edge at master zero.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            s: Scalar::default(),
+            palette: [0; PALETTE_ENTRIES],
+        }
+    }
+
+    /// Reset timing and register latches, preserving initialized palette RAM.
+    pub fn reset(&mut self) {
+        self.s = Scalar::default();
+    }
+
+    /// Master clocks per dot, as selected by the current DCC field.
+    #[must_use]
+    pub const fn divider(&self) -> u8 {
+        DOT_CLOCK_DIVIDERS[(self.s.control & 3) as usize]
+    }
+
+    /// Current frame length selection, sampled at the next line rollover.
+    #[must_use]
+    pub const fn frame_lines(&self) -> u16 {
+        FRAME_LINES[((self.s.control >> 2) & 1) as usize]
+    }
+
+    /// Next master edge in the chip's reset-relative time domain.
+    #[must_use]
+    pub const fn next_master(&self) -> u64 {
+        self.s.next_master
+    }
+
+    /// Inspect the write-only control register.
+    #[must_use]
+    pub const fn control(&self) -> u8 {
+        self.s.control
+    }
+
+    /// Inspect the palette word index without auto-incrementing it.
+    #[must_use]
+    pub const fn palette_address(&self) -> u16 {
+        self.s.address
+    }
+
+    /// Inspect a CPU port without advancing the palette address.
+    #[must_use]
+    pub fn peek(&self, port: u16) -> u8 {
+        let [lo, hi] = self.palette[usize::from(self.s.address)].to_le_bytes();
+        match port & 7 {
+            4 => lo,
+            5 => 0xfe | hi,
+            _ => 0xff,
+        }
+    }
+
+    /// Read a CPU port. Reading the high data lane advances the palette address.
+    pub fn read(&mut self, port: u16) -> u8 {
+        let value = self.peek(port);
+        if port & 7 == 5 {
+            self.increment_address();
+        }
+        value
+    }
+
+    /// Write a CPU port after sampling the dot (if any) due at the same tick.
+    pub fn write(&mut self, port: u16, value: u8) {
+        match port & 7 {
+            0 => self.s.control = value & CONTROL_MASK,
+            2 => self.s.address = (self.s.address & 0x100) | u16::from(value),
+            3 => self.s.address = (self.s.address & 0xff) | (u16::from(value & 1) << 8),
+            4 => {
+                let word = &mut self.palette[usize::from(self.s.address)];
+                *word = (*word & 0x100) | u16::from(value);
+            }
+            5 => {
+                let word = &mut self.palette[usize::from(self.s.address)];
+                *word = (*word & 0xff) | (u16::from(value & 1) << 8);
+                self.increment_address();
+            }
+            _ => {}
+        }
+    }
+
+    fn increment_address(&mut self) {
+        self.s.address = (self.s.address + 1) & PALETTE_MASK;
+    }
+
+    /// Advance exactly one master edge, beginning with edge zero on reset.
+    /// If `raster.dot` is true, call [`Self::latch_dot`] before a CPU effect
+    /// at this edge or advancing again, even when the host discards output.
+    pub fn advance(&mut self) -> Edge {
+        let now = self.s.next_master;
+        let divider = self.divider();
+        let frame_lines = self.frame_lines();
+        self.s.next_master += 1;
+        if now != 0 {
+            self.s.h += 1;
+            if self.s.h == MASTER_CLOCKS_PER_LINE {
+                self.s.h = 0;
+                self.s.line += 1;
+                if self.s.line >= frame_lines {
+                    self.s.line = 0;
+                    self.s.field += 1;
+                }
+            }
+        }
+        let h = self.s.h;
+        let line = self.s.line;
+        if h == 0 {
+            self.s.next_dot = 0;
+            self.s.line_divider = divider;
+            self.s.split = false;
+        }
+        self.s.pending_period = 0;
+        if h == self.s.next_dot {
+            self.s.next_dot = h + u16::from(divider);
+            self.s.split |= self.s.line_divider != divider;
+            if self.s.next_dot <= MASTER_CLOCKS_PER_LINE {
+                self.s.pending_period = divider;
+            } else if self.s.split {
+                self.s.pending_period = (MASTER_CLOCKS_PER_LINE - h).to_le_bytes()[0];
+            }
+        }
+        Edge {
+            raster: RasterTick {
+                master: now,
+                h,
+                line,
+                line_clocks: MASTER_CLOCKS_PER_LINE,
+                frame_lines,
+                divider,
+                sync_dots: if divider == 3 { 32 } else { 24 },
+                frame_start: h == 0 && line == 0,
+                vertical_sync: h == 0 && line == frame_lines - 3,
+                fallback_vblank: h == 0 && line == frame_lines - 2,
+                service: now != 0 && now % 3 == 0,
+                dot: self.s.pending_period != 0,
+            },
+            field: self.s.field,
+            hsync_low: h >= 1128,
+            vsync_low: line >= frame_lines - 3,
+        }
+    }
+
+    /// Sample the current VDC or external mixer output. This consumes one
+    /// pending sample at the current edge. Palette writes affect later samples.
+    pub fn latch_dot(&mut self, pixel: Pixel) -> Option<NativeDot> {
+        let period = core::mem::take(&mut self.s.pending_period);
+        if period == 0 {
+            return None;
+        }
+        let sample = NativeDot {
+            master: self.s.next_master - 1,
+            h: self.s.h,
+            line: self.s.line,
+            field: self.s.field,
+            period,
+            code: self.resolve(pixel.index(), pixel.layer()),
+        };
+        self.s.held = sample;
+        Some(sample)
+    }
+
+    /// Translate a nine-bit VDC or mixer index to the ADR-0033 payload.
+    /// This lookup leaves palette addressing and output progress untouched.
+    #[must_use]
+    pub fn resolve(&self, index: u16, layer: Layer) -> u32 {
+        let color = u32::from(self.palette[usize::from(index & PALETTE_MASK)]);
+        match layer {
+            Layer::Blank => BLANK,
+            Layer::Border => color,
+            Layer::Disabled => color | ACTIVE,
+            _ => color | ACTIVE | if self.s.control & 0x80 == 0 { 0 } else { MONO },
+        }
+    }
+
+    /// Inspect the most recent latched native dot and its original color.
+    #[must_use]
+    pub fn held_dot(&self) -> Option<NativeDot> {
+        (self.s.held.period != 0).then_some(self.s.held)
+    }
+
+    /// Inspect the palette block by native index.
+    #[must_use]
+    pub fn block(&self, key: u16) -> Option<&[u16]> {
+        (key == Self::PALETTE_BLOCK).then_some(&self.palette)
+    }
+
+    /// Validate a staged palette block without changing live color RAM.
+    ///
+    /// # Errors
+    /// Returns an error for an unknown key, wrong word count, or non-nine-bit entries.
+    pub fn validate_block(&self, key: u16, words: &[u16]) -> Result<(), StateError> {
+        if self.block(key).ok_or(StateError::Block)?.len() != words.len() {
+            return Err(StateError::Length);
+        }
+        if words.iter().any(|&entry| entry > PALETTE_MASK) {
+            return Err(StateError::Value);
+        }
+        Ok(())
+    }
+
+    /// Load a palette block without touching address or timing latches.
+    ///
+    /// # Errors
+    /// Returns an error if [`Self::validate_block`] rejects the payload.
+    pub fn restore_block(&mut self, key: u16, words: &[u16]) -> Result<(), StateError> {
+        self.validate_block(key, words)?;
+        self.palette.copy_from_slice(words);
+        Ok(())
+    }
+
+    /// Encode the fixed little-endian scalar image.
+    ///
+    /// # Errors
+    /// Returns an error if `output` is not exactly [`Self::SCALAR_BYTES`] bytes.
+    pub fn encode_scalar(&self, output: &mut [u8]) -> Result<(), StateError> {
+        self.s.encode(output)
+    }
+
+    /// Validate a scalar image without changing palette or timing.
+    ///
+    /// # Errors
+    /// Returns an error if the layout or one of its contents is malformed.
+    pub fn validate_scalar(&self, input: &[u8]) -> Result<(), StateError> {
+        Self::decode_scalar(input).map(drop)
+    }
+
+    /// Restore the scalar image, including a pending dot and split-line phase.
+    ///
+    /// # Errors
+    /// Returns an error if the layout or one of its contents is malformed.
+    pub fn restore_scalar(&mut self, input: &[u8]) -> Result<(), StateError> {
+        self.s = Self::decode_scalar(input)?;
+        Ok(())
+    }
+
+    fn decode_scalar(input: &[u8]) -> Result<Scalar, StateError> {
+        let scalar = Scalar::decode(input)?;
+        if !scalar.valid() {
+            return Err(StateError::Value);
+        }
+        Ok(scalar)
+    }
+}
