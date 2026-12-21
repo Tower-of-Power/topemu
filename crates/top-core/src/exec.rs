@@ -1794,6 +1794,34 @@ impl<X: Exec> Execution<'_, X> {
         }
     }
 
+    pub(crate) fn pcfx_application(&mut self, resource: u16, event: &Apply) {
+        self.apply(resource, event);
+        if !X::OBSERVED || self.filter.is_none() {
+            return;
+        }
+        let Some(observer) = self.exec.observer() else {
+            return;
+        };
+        let Flow::Stop(reason) = observer.pcfx_application(resource, event) else {
+            return;
+        };
+        self.collect_hit(
+            Hit {
+                site: StopSite::Application {
+                    resource,
+                    event: *event,
+                },
+                source: event.source,
+                at: event.at,
+                cut: self.time(event.at.edge + 1),
+                occurrence: 0,
+                reason,
+                pending: false,
+            },
+            false,
+        );
+    }
+
     pub(crate) fn reserve(&mut self, resource: u16, reservation: &Reservation) {
         if X::OBSERVED
             && let Some(obs) = self.exec.observer()

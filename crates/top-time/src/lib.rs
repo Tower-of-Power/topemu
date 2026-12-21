@@ -86,6 +86,8 @@ pub enum DomainId {
     Gba = 14,
     /// Atari Jaguar and Jaguar CD region-local grid (ADR-0035).
     Jag = 15,
+    /// NEC PC-FX reference grid (ADR-0037).
+    Pcfx = 16,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -98,11 +100,13 @@ pub mod gba;
 mod jag;
 mod nes;
 mod pce;
+mod pcfx;
 mod snes;
 pub use gba::{GbaCut, GbaTimebase};
 pub use jag::{JagStandard, JagTimebase};
 pub use nes::{NesTimebase, NesTimingProfile};
 pub use pce::{PceTimeError, PceTimebase};
+pub use pcfx::PcfxTimebase;
 pub use snes::SnesTimebase;
 
 impl Time {
@@ -118,6 +122,14 @@ impl Time {
     pub const fn gba(edge: u64) -> Self {
         Self {
             domain: DomainId::Gba,
+            edge,
+        }
+    }
+
+    #[must_use]
+    pub const fn pcfx(edge: u64) -> Self {
+        Self {
+            domain: DomainId::Pcfx,
             edge,
         }
     }
