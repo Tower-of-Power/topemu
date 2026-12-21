@@ -402,6 +402,8 @@ const fn decode_mapper(tag: u8) -> Result<Mapper, SnesMovieError> {
                 Ok(mapper)
             } else if let Some(mapper) = Mapper::from_sufami_turbo_identity(other) {
                 Ok(mapper)
+            } else if let Some(mapper) = Mapper::from_sgb_identity(other) {
+                Ok(mapper)
             } else {
                 Err(SnesMovieError::InvalidMapper(other))
             }
@@ -666,6 +668,8 @@ mod tests {
                 slot_a: true,
                 slot_b: true,
             },
+            Mapper::Sgb { sgb2: false },
+            Mapper::Sgb { sgb2: true },
         ] {
             assert_eq!(decode_mapper(mapper.identity()), Ok(mapper));
         }

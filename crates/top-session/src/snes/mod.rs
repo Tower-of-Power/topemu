@@ -39,13 +39,14 @@ use core::num::{NonZeroU8, NonZeroU64};
 use sha2::{Digest, Sha256};
 use top_core::{
     Slot, System,
+    gb::BootSource,
     snes::{
         Board, BootError, BootMode, DebugRequest, IplIdentity, IplRequest, Machine, Memory,
         Msu1Source, RtcBootPolicy, RtcDirtyState, RtcPersistRecord, SNES_MAX_INTERLACED_HEIGHT,
-        SNES_PRESENT_WIDTH, ST018_SRAM_BYTES, Snes, SnesAvPrefix, SnesAvStage, SnesField,
-        SnesLogicalTarget, SnesMemoryWrite, SnesPresentBuffer, SnesPresentationInfo,
-        St018FirmwareInput, StopOutcome, XbandFirmwareInput, XbandFirmwareSpec,
-        board::PowerOnPolicy, cart::Mapper,
+        SNES_PRESENT_WIDTH, ST018_SRAM_BYTES, SgbBiosInput, SgbBiosSpec, SgbComposition, Snes,
+        SnesAvPrefix, SnesAvStage, SnesField, SnesLogicalTarget, SnesMemoryWrite,
+        SnesPresentBuffer, SnesPresentationInfo, St018FirmwareInput, StopOutcome,
+        XbandFirmwareInput, XbandFirmwareSpec, board::PowerOnPolicy, cart::Mapper,
     },
 };
 use top_host_api::{
@@ -294,6 +295,23 @@ pub struct SnesXbandBoot<'a> {
     /// Attach the Port 2 XBAND serial keyboard at cold boot.
     pub xband_keyboard_port2: bool,
     /// Any additional machine-altering options active at boot (refused under claims).
+    pub machine_altering_options: Vec<String>,
+}
+
+/// Boot parameters for constructing an SNES Super Game Boy / SGB2 [`SnesSession`].
+pub struct SnesSgbBoot<'a> {
+    pub board: Board,
+    pub bios: SgbBiosInput<'a>,
+    pub gb_boot: BootSource,
+    pub gb_rom: Box<[u8]>,
+    pub gb_save_ram: Option<&'a [u8]>,
+    pub power: PowerOnPolicy,
+    pub instance: NonZeroU64,
+    pub ipl: IplRequest<'a>,
+    pub mode: BootMode,
+    /// Physical controller attachments in port order at cold boot.
+    pub peripherals: [SnesPeripheral; 2],
+    /// Any machine-altering options active at boot (refused under claims).
     pub machine_altering_options: Vec<String>,
 }
 
@@ -603,6 +621,74 @@ impl SnesSession {
         }
         let mut session = Self::from_system(system, boot.battery_backed);
         session.machine_altering_options = boot.machine_altering_options;
+        session.refresh_identity();
+        Ok(session)
+    }
+
+    /// Construct and boot a stock Super Game Boy / Super Game Boy 2 session.
+    ///
+    /// # Errors
+    /// Refuses missing/invalid SNES SGB BIOS or GB boot ROM, invalid GB cart,
+    /// invalid IPL, or invalid peripheral attachments.
+    pub fn boot_with_sgb(boot: SnesSgbBoot<'_>) -> Result<Self, SnesBootError> {
+        let system = System::snes_boot_with_sgb(
+            boot.board,
+            SgbComposition {
+                bios: boot.bios,
+                gb_boot: boot.gb_boot,
+                gb_rom: boot.gb_rom,
+                gb_save_ram: boot.gb_save_ram,
+            },
+            boot.power,
+            boot.instance,
+            boot.ipl,
+            boot.mode,
+        )
+        .map_err(SnesBootError::Machine)?;
+        Self::finish_sgb_boot(system, boot.peripherals, boot.machine_altering_options)
+    }
+
+    /// Construct and boot an SGB session verified against an explicit SNES BIOS
+    /// manifest specification (for synthetic fixtures without retail firmware).
+    ///
+    /// # Errors
+    /// See [`Self::boot_with_sgb`].
+    pub fn boot_with_sgb_spec(
+        expected: &SgbBiosSpec,
+        stock: bool,
+        boot: SnesSgbBoot<'_>,
+    ) -> Result<Self, SnesBootError> {
+        let system = System::snes_boot_with_sgb_spec(
+            boot.board,
+            expected,
+            stock,
+            SgbComposition {
+                bios: boot.bios,
+                gb_boot: boot.gb_boot,
+                gb_rom: boot.gb_rom,
+                gb_save_ram: boot.gb_save_ram,
+            },
+            boot.power,
+            boot.instance,
+            boot.ipl,
+            boot.mode,
+        )
+        .map_err(SnesBootError::Machine)?;
+        Self::finish_sgb_boot(system, boot.peripherals, boot.machine_altering_options)
+    }
+
+    fn finish_sgb_boot(
+        mut system: System<Snes>,
+        peripherals: [SnesPeripheral; 2],
+        machine_altering_options: Vec<String>,
+    ) -> Result<Self, SnesBootError> {
+        for (port, kind) in peripherals.into_iter().enumerate() {
+            if !system.snes_set_peripheral(port, kind) {
+                return Err(SnesBootError::InvalidPeripheral);
+            }
+        }
+        let mut session = Self::from_system(system, false);
+        session.machine_altering_options = machine_altering_options;
         session.refresh_identity();
         Ok(session)
     }

@@ -32,6 +32,10 @@ use super::{
         msu1::{Msu1Device, Msu1Scalars},
         nec_dsp::{NecDsp, NecDspScalars, admit_canonical, admit_firmware},
         sa1::{IRAM_LEN, Sa1Scalars},
+        sgb::{
+            SgbBootError, SgbCartridge, SgbComposition, SgbScalars, admit_bios as admit_sgb_bios,
+            admit_stock_bios as admit_sgb_stock_bios,
+        },
         st018::{St018, St018FirmwareError, St018Scalars},
         sufami_turbo::{
             SufamiBootError, SufamiBootIdentity, SufamiComposition, SufamiTurboCartridge,
@@ -45,16 +49,20 @@ use super::{
         admit_stock_firmware as admit_xband_stock_firmware,
     },
 };
-use crate::System;
+use crate::{
+    System,
+    gb::{BootSource, sgb::SgbConfig},
+};
 use top_cart::snes::{
     BSX_FLASH_BYTES, BSX_TOWN_SRAM_BYTES, BsxBaseRomSpec, CANONICAL_CX4_DATA,
     CANONICAL_ST018_FIRMWARE, Cx4BoardSpec, Cx4FirmwareError, Cx4FirmwareInput, Cx4FirmwareSpec,
     Msu1ManifestError, Msu1Source, NecBoardSpec, NecFirmwareError, NecFirmwareInput,
-    NecFirmwarePair, ST018_SRAM_BYTES, St018FirmwareInput, St018FirmwareRole, St018FirmwareSpec,
-    SufamiBiosSpec, SufamiSlotId, VerifiedBsxBaseRom, VerifiedCx4Firmware, VerifiedNecFirmware,
-    VerifiedSt018Firmware, VerifiedSufamiBios, VerifiedXbandFirmware, XBAND_SRAM_BYTES,
-    XbandFirmwareError, XbandFirmwareInput, XbandFirmwareSpec, msu1_compatible_mapper,
-    msu1_compatible_nec, verify_st018_firmware, xband_compatible_game_mapper, xband_compatible_nec,
+    NecFirmwarePair, ST018_SRAM_BYTES, SgbBiosSpec, St018FirmwareInput, St018FirmwareRole,
+    St018FirmwareSpec, SufamiBiosSpec, SufamiSlotId, VerifiedBsxBaseRom, VerifiedCx4Firmware,
+    VerifiedNecFirmware, VerifiedSgbBios, VerifiedSt018Firmware, VerifiedSufamiBios,
+    VerifiedXbandFirmware, XBAND_SRAM_BYTES, XbandFirmwareError, XbandFirmwareInput,
+    XbandFirmwareSpec, msu1_compatible_mapper, msu1_compatible_nec, verify_st018_firmware,
+    xband_compatible_game_mapper, xband_compatible_nec,
 };
 
 const EPOCH: u32 = 2;
@@ -74,12 +82,13 @@ pub enum BootError {
     SufamiTurbo(SufamiBootError),
     Msu1(Msu1ManifestError),
     Xband(XbandFirmwareError),
+    Sgb(SgbBootError),
     State(StateError),
 }
 
 impl Stateful for Machine {
     type Scalars = Scalars;
-    type Config = (Board, Mapper);
+    type Config = (Board, Mapper, Option<SgbConfig>);
     const CHUNK: [u8; 4] = *b"SNES";
     const VERSION: u16 = 2;
 
@@ -95,10 +104,13 @@ impl Stateful for Machine {
         self.state = *src;
         self.apu.smp.load_state(src.smp);
         self.apu.dsp = src.dsp;
+        if let (Some(sgb), Some(sgb_scalars)) = (&mut self.sgb, &src.sgb) {
+            sgb.device.load_scalars(&sgb_scalars.device);
+        }
     }
 
     fn validate(s: &Scalars, config: &Self::Config) -> Result<(), StateError> {
-        let (board, mapper) = *config;
+        let (board, mapper, sgb_config) = *config;
         let gsu_revision = match mapper {
             Mapper::SuperFx { revision, .. } => Some(revision),
             _ => None,
@@ -134,6 +146,8 @@ impl Stateful for Machine {
             || s.bsx.as_ref().is_some_and(|bsx| !bsx.valid(mapper))
             || s.sufami_turbo.is_some() != matches!(mapper, Mapper::SufamiTurbo { .. })
             || s.sufami_turbo.as_ref().is_some_and(|st| !st.valid(mapper))
+            || s.sgb.is_some() != matches!(mapper, Mapper::Sgb { .. })
+            || sgb_config.is_some() != matches!(mapper, Mapper::Sgb { .. })
             || !s.cpu.valid_continuation(s.cycle.map(|cycle| cycle.pins))
             || s.nec_dsp
                 .is_some_and(|nec| !nec.valid(board, s.master, None))
@@ -142,12 +156,15 @@ impl Stateful for Machine {
         {
             return Err(StateError::InvalidScalar);
         }
+        if let (Some(sgb), Some(sgb_cfg)) = (&s.sgb, &sgb_config) {
+            sgb.validate(board, sgb_cfg)?;
+        }
         Ok(())
     }
 
     fn validate_cut(s: &Scalars, config: &Self::Config, cut: Time) -> Result<(), StateError> {
         Self::validate(s, config)?;
-        let board = config.0;
+        let (board, _, sgb_config) = *config;
         if !AudioClock::new(board).valid(s.mixer, cut)
             || board.clocks().frontiers(cut) != Some((s.master, s.apu))
             || s.master.saturating_sub(1).saturating_sub(s.line_start) != u64::from(s.raster.h)
@@ -159,6 +176,9 @@ impl Stateful for Machine {
                 .is_some_and(|msu1| !msu1.valid_cut(board, s.mixer, cut))
         {
             return Err(StateError::InvalidScalar);
+        }
+        if let (Some(sgb), Some(sgb_cfg)) = (&s.sgb, &sgb_config) {
+            sgb.validate_cut(board, sgb_cfg, s.mixer, s.dsp.muted(), cut)?;
         }
         Ok(())
     }
@@ -205,6 +225,9 @@ impl Stateful for Machine {
         if let Some(xband) = &self.xband {
             f(xband.sram.block());
         }
+        if let Some(sgb) = &self.sgb {
+            sgb.blocks(&mut f);
+        }
     }
 
     fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
@@ -248,6 +271,9 @@ impl Stateful for Machine {
         }
         if let Some(xband) = &mut self.xband {
             f(xband.sram.block_mut());
+        }
+        if let Some(sgb) = &mut self.sgb {
+            sgb.blocks_mut(&mut f);
         }
     }
 }
@@ -406,6 +432,9 @@ impl System<Snes> {
         if matches!(mapper, Mapper::SufamiTurbo { .. }) {
             return Err(BootError::SufamiTurbo(SufamiBootError::CompositionRequired));
         }
+        if matches!(mapper, Mapper::Sgb { .. }) {
+            return Err(BootError::Sgb(SgbBootError::CompositionRequired));
+        }
         if !rtc.valid_for(rtc_kind(mapper)) {
             return Err(BootError::RtcSeed);
         }
@@ -494,7 +523,7 @@ impl System<Snes> {
         );
         let machine = Machine {
             board,
-            state_config: (board, mapper),
+            state_config: (board, mapper, None),
             apu: Apu::new(image),
             ipl,
             state,
@@ -509,6 +538,7 @@ impl System<Snes> {
             sufami_turbo: None,
             msu1: msu1_dev,
             xband: None,
+            sgb: None,
             media_digest,
             power,
             rtc_boot: rtc_kind(mapper).map(|_| rtc),
@@ -752,7 +782,7 @@ impl System<Snes> {
         );
         let machine = Machine {
             board,
-            state_config: (board, spec.mapper),
+            state_config: (board, spec.mapper, None),
             apu: Apu::new(image),
             ipl,
             state,
@@ -767,6 +797,7 @@ impl System<Snes> {
             sufami_turbo: None,
             msu1: msu1_dev,
             xband: None,
+            sgb: None,
             media_digest,
             power,
             rtc_boot: None,
@@ -896,7 +927,7 @@ impl System<Snes> {
         );
         let machine = Machine {
             board,
-            state_config: (board, mapper),
+            state_config: (board, mapper, None),
             apu: Apu::new(image),
             ipl,
             state,
@@ -911,6 +942,7 @@ impl System<Snes> {
             sufami_turbo: None,
             msu1: None,
             xband: None,
+            sgb: None,
             media_digest,
             power,
             rtc_boot: None,
@@ -1110,7 +1142,7 @@ impl System<Snes> {
         );
         let machine = Machine {
             board,
-            state_config: (board, mapper),
+            state_config: (board, mapper, None),
             apu: Apu::new(image),
             ipl,
             state,
@@ -1125,6 +1157,7 @@ impl System<Snes> {
             sufami_turbo: None,
             msu1: None,
             xband: None,
+            sgb: None,
             media_digest,
             power,
             rtc_boot: None,
@@ -1261,7 +1294,7 @@ impl System<Snes> {
         );
         let machine = Machine {
             board,
-            state_config: (board, mapper),
+            state_config: (board, mapper, None),
             apu: Apu::new(image),
             ipl,
             state,
@@ -1276,6 +1309,7 @@ impl System<Snes> {
             sufami_turbo: Some(st),
             msu1: None,
             xband: None,
+            sgb: None,
             media_digest,
             power,
             rtc_boot: None,
@@ -1540,7 +1574,7 @@ impl System<Snes> {
         );
         let machine = Machine {
             board,
-            state_config: (board, game_mapper),
+            state_config: (board, game_mapper, None),
             apu: Apu::new(image),
             ipl,
             state,
@@ -1555,6 +1589,169 @@ impl System<Snes> {
             sufami_turbo: None,
             msu1: None,
             xband: Some(xband),
+            sgb: None,
+            media_digest,
+            power,
+            rtc_boot: None,
+        };
+        let digest = machine.fingerprint();
+        let mut synced = Synced::new(
+            machine,
+            instance,
+            &MachineIdentity {
+                fingerprint: digest,
+                behaviour_epoch: EPOCH,
+                tables: u64::from_le_bytes([CONTRACT[0], CONTRACT[1], CONTRACT[2], 0, 0, 0, 0, 0]),
+                continuations: &[file::layout::<Cpu>()],
+                host_event_capacity: 1,
+            },
+        )
+        .map_err(BootError::State)?;
+        synced.set_cut(Time::snes_master(0));
+        Ok(Self::new(synced))
+    }
+
+    /// Boot a stock Super Game Boy (v1.0/v1.1/v1.2) or Super Game Boy 2 (v1.0)
+    /// composition using verified inventory SNES BIOS and official GB boot ROM
+    /// (`gb-sgb` or `gb-sgb2`; `sgb.rs` note 8).
+    ///
+    /// # Errors
+    /// Refuses missing, unknown-role, wrong-length, or digest-mismatched SNES BIOS,
+    /// fixture-only GB test stubs, wrong-role GB boot ROMs, invalid GB cartridges,
+    /// IPL errors, or state layout errors before either side powers on.
+    pub fn snes_boot_with_sgb(
+        board: Board,
+        composition: SgbComposition<'_>,
+        power: PowerOnPolicy,
+        instance: NonZeroU64,
+        request: IplRequest<'_>,
+        mode: BootMode,
+    ) -> Result<Self, BootError> {
+        let verified = admit_sgb_stock_bios(composition.bios)
+            .map_err(|err| BootError::Sgb(SgbBootError::Bios(err)))?;
+        if matches!(composition.gb_boot, BootSource::TestStub(_)) {
+            return Err(BootError::Sgb(SgbBootError::TestStubDisallowed));
+        }
+        Self::snes_boot_with_verified_sgb(
+            board,
+            verified,
+            composition,
+            power,
+            instance,
+            request,
+            mode,
+        )
+    }
+
+    /// Boot a Super Game Boy / Super Game Boy 2 composition verified against an
+    /// explicit SNES BIOS manifest specification (for synthetic fixtures using
+    /// project-authored test BIOSes and `BootSource::TestStub`).
+    ///
+    /// # Errors
+    /// See [`Self::snes_boot_with_sgb`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn snes_boot_with_sgb_spec(
+        board: Board,
+        expected_bios: &SgbBiosSpec,
+        stock_bios: bool,
+        composition: SgbComposition<'_>,
+        power: PowerOnPolicy,
+        instance: NonZeroU64,
+        request: IplRequest<'_>,
+        mode: BootMode,
+    ) -> Result<Self, BootError> {
+        let verified = admit_sgb_bios(expected_bios, stock_bios, composition.bios)
+            .map_err(|err| BootError::Sgb(SgbBootError::Bios(err)))?;
+        Self::snes_boot_with_verified_sgb(
+            board,
+            verified,
+            composition,
+            power,
+            instance,
+            request,
+            mode,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    fn snes_boot_with_verified_sgb(
+        board: Board,
+        bios: VerifiedSgbBios,
+        composition: SgbComposition<'_>,
+        power: PowerOnPolicy,
+        instance: NonZeroU64,
+        request: IplRequest<'_>,
+        mode: BootMode,
+    ) -> Result<Self, BootError> {
+        let (ipl, image) = ipl::resolve(request, mode).map_err(BootError::Ipl)?;
+        let gb_seed = match power {
+            PowerOnPolicy::Zeroed => 0,
+            PowerOnPolicy::Seeded(seed) => seed,
+        };
+        let (sgb, sgb_scalars, mapper, sgb_config) =
+            SgbCartridge::build(board, &bios, gb_seed, composition).map_err(BootError::Sgb)?;
+        if !mapper.accepts(bios.bytes.len(), 0) {
+            return Err(BootError::CartridgeExtent);
+        }
+        let media_digest = bios.sha256;
+        let cart = Cartridge::new(mapper, bios.bytes, 0);
+        let mut wram = MemBlock::new(
+            MemId {
+                path: [0; 4],
+                key: 1,
+            },
+            MemClass::Volatile,
+            WRAM_LEN,
+        );
+        let mut state = Scalars {
+            sgb: Some(sgb_scalars),
+            ..Scalars::default()
+        };
+        let power = match power {
+            PowerOnPolicy::Zeroed => PowerOn {
+                seed: 0,
+                profile: file::FillProfile::Zeros,
+            },
+            PowerOnPolicy::Seeded(seed) => {
+                seed_power(seed, &mut wram, &mut state);
+                PowerOn {
+                    seed,
+                    profile: file::FillProfile::Seeded,
+                }
+            }
+        };
+        let ppu_ram = top_sppu::PpuRam::new(
+            MemId {
+                path: [0; 4],
+                key: 4,
+            },
+            MemId {
+                path: [0; 4],
+                key: 5,
+            },
+            MemId {
+                path: [0; 4],
+                key: 6,
+            },
+        );
+        let machine = Machine {
+            board,
+            state_config: (board, mapper, Some(sgb_config)),
+            apu: Apu::new(image),
+            ipl,
+            state,
+            wram,
+            ppu_ram,
+            cart,
+            sa1_iram: None,
+            nec_dsp: None,
+            cx4: None,
+            st018: None,
+            bsx: None,
+            sufami_turbo: None,
+            msu1: None,
+            xband: None,
+            sgb: Some(sgb),
             media_digest,
             power,
             rtc_boot: None,
@@ -1886,10 +2083,14 @@ fn seed_power(mut seed: u64, wram: &mut MemBlock, state: &mut Scalars) {
 
 impl Machine {
     pub(super) fn canonical_scalars(&self) -> Scalars {
+        let mut state = self.state;
+        if let (Some(sgb), Some(sgb_scalars)) = (&self.sgb, &mut state.sgb) {
+            sgb_scalars.device = sgb.device.scalars();
+        }
         Scalars {
             smp: self.apu.smp.state(),
             dsp: self.apu.dsp,
-            ..self.state
+            ..state
         }
     }
 
@@ -2011,6 +2212,16 @@ impl Machine {
                 .chain_update(id.rom_sha256)
                 .chain_update(u64::try_from(id.rom_len).unwrap_or_default().to_le_bytes());
         }
+        if let Some(sgb) = &self.sgb {
+            let id = sgb.identity;
+            hasher = hasher
+                .chain_update(b"SGB")
+                .chain_update(id.bios_role_id.as_bytes())
+                .chain_update([id.model.identity(), u8::from(id.bios_stock), id.clock_tag()])
+                .chain_update(id.bios_sha256)
+                .chain_update(u64::try_from(id.bios_len).unwrap_or_default().to_le_bytes())
+                .chain_update(id.gb_identity);
+        }
         let digest = hasher.finalize();
         let mut identity = [0; 16];
         identity.copy_from_slice(&digest[..16]);
@@ -2024,7 +2235,7 @@ const ST018_WIRING: [u8; 2] = [1, 0];
 struct FileConfig {
     wiring: [u8; 2],
     power: PowerOn,
-    media: [Medium; 7],
+    media: [Medium; 8],
     media_len: usize,
     ipl_kind: [u8; 1],
     nec_wire: Option<[u8; 2]>,
@@ -2032,6 +2243,7 @@ struct FileConfig {
     st018_wire: Option<[u8; 2]>,
     bsx_wire: Option<[u8; 20]>,
     st_wire: Option<[u8; 19]>,
+    sgb_wire: Option<[u8; 23]>,
     msu1_wire: Option<[u8; 1]>,
     xband_wire: Option<[u8; 7]>,
 }
@@ -2056,6 +2268,7 @@ impl FileConfig {
             EMPTY,
             EMPTY,
             EMPTY,
+            EMPTY,
         ];
         let mut media_len = 2;
         let mut nec_wire = None;
@@ -2063,6 +2276,7 @@ impl FileConfig {
         let mut st018_wire = None;
         let mut bsx_wire = None;
         let mut st_wire = None;
+        let mut sgb_wire = None;
         if let Some(nec) = &machine.nec_dsp {
             let id = nec.identity();
             nec_wire = Some([id.chip.identity(), id.bus_map.identity()]);
@@ -2146,6 +2360,25 @@ impl FileConfig {
                 len: u64::try_from(id.slot_b.rom_len).unwrap_or_default(),
             };
             media_len += 2;
+        } else if let Some(sgb) = &machine.sgb {
+            let id = sgb.identity;
+            let role_digest: [u8; 32] = Sha256::digest(id.bios_role_id.as_bytes()).into();
+            let mut wire = [0u8; 23];
+            wire[0] = id.model.identity();
+            wire[1] = u8::from(id.bios_stock);
+            wire[2] = id.clock_tag();
+            wire[3..19].copy_from_slice(&id.gb_identity);
+            wire[19..23].copy_from_slice(&role_digest[..4]);
+            sgb_wire = Some(wire);
+            media[media_len] = Medium {
+                hash: id.gb_boot_sha256,
+                len: u64::try_from(id.gb_boot_len).unwrap_or_default(),
+            };
+            media[media_len + 1] = Medium {
+                hash: id.gb_rom_sha256,
+                len: id.gb_rom_len,
+            };
+            media_len += 2;
         }
         let mut msu1_wire = None;
         if let Some(msu1) = &machine.msu1 {
@@ -2187,6 +2420,7 @@ impl FileConfig {
             st018_wire,
             bsx_wire,
             st_wire,
+            sgb_wire,
             msu1_wire,
             xband_wire,
         }
@@ -2216,7 +2450,7 @@ impl FileConfig {
             bytes: &self.ipl_kind,
         };
         let mut fields = [
-            timing, wiring, ipl, timing, timing, timing, timing, timing, timing, timing,
+            timing, wiring, ipl, timing, timing, timing, timing, timing, timing, timing, timing,
         ];
         let mut len = 3;
         if let Some(nec_bytes) = self.nec_wire.as_ref() {
@@ -2251,6 +2485,13 @@ impl FileConfig {
             fields[len] = IdentityField {
                 name: "SNES Sufami Turbo composition",
                 bytes: st_bytes,
+            };
+            len += 1;
+        }
+        if let Some(sgb_bytes) = self.sgb_wire.as_ref() {
+            fields[len] = IdentityField {
+                name: "SNES SGB composition",
+                bytes: sgb_bytes,
             };
             len += 1;
         }

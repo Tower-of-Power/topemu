@@ -1154,6 +1154,35 @@ impl System<Gb> {
 }
 
 fn build_ram_blocks(seed: u64, profile: GbProfile) -> (MemBlock, MemBlock, MemBlock, MemBlock) {
+    build_ram_blocks_with_ids(
+        seed,
+        profile,
+        [
+            MemId {
+                path: state::BOARD_PATH,
+                key: 1,
+            },
+            MemId {
+                path: state::BOARD_PATH,
+                key: 2,
+            },
+            MemId {
+                path: state::PPU_PATH,
+                key: 1,
+            },
+            MemId {
+                path: state::PPU_PATH,
+                key: 2,
+            },
+        ],
+    )
+}
+
+fn build_ram_blocks_with_ids(
+    seed: u64,
+    profile: GbProfile,
+    ids: [MemId; 4],
+) -> (MemBlock, MemBlock, MemBlock, MemBlock) {
     let wram_len = if profile.is_color() {
         CGB_WRAM_LEN
     } else {
@@ -1164,38 +1193,10 @@ fn build_ram_blocks(seed: u64, profile: GbProfile) -> (MemBlock, MemBlock, MemBl
     } else {
         DMG_VRAM_LEN
     };
-    let mut wram = MemBlock::new(
-        MemId {
-            path: state::BOARD_PATH,
-            key: 1,
-        },
-        MemClass::Volatile,
-        wram_len,
-    );
-    let mut hram = MemBlock::new(
-        MemId {
-            path: state::BOARD_PATH,
-            key: 2,
-        },
-        MemClass::Volatile,
-        HRAM_LEN,
-    );
-    let mut vram = MemBlock::new(
-        MemId {
-            path: state::PPU_PATH,
-            key: 1,
-        },
-        MemClass::Volatile,
-        vram_len,
-    );
-    let mut oam = MemBlock::new(
-        MemId {
-            path: state::PPU_PATH,
-            key: 2,
-        },
-        MemClass::Volatile,
-        OAM_LEN,
-    );
+    let mut wram = MemBlock::new(ids[0], MemClass::Volatile, wram_len);
+    let mut hram = MemBlock::new(ids[1], MemClass::Volatile, HRAM_LEN);
+    let mut vram = MemBlock::new(ids[2], MemClass::Volatile, vram_len);
+    let mut oam = MemBlock::new(ids[3], MemClass::Volatile, OAM_LEN);
     board::seed_mem_block(seed, profile, RamRegion::Wram, &mut wram);
     board::seed_mem_block(seed, profile, RamRegion::Hram, &mut hram);
     board::seed_mem_block(seed, profile, RamRegion::Vram, &mut vram);
@@ -1524,11 +1525,36 @@ impl<S: FrameSink> GbOutput for StandaloneOutput<'_, S> {}
 
 impl Machine {
     fn mount(profile: GbProfile, seed: u64, boot: BootRom, cart: GbCart) -> Self {
+        let (wram, hram, vram, oam) = build_ram_blocks(seed, profile);
+        Self::mount_blocks(profile, seed, boot, cart, wram, hram, vram, oam)
+    }
+
+    pub(super) fn mount_with_mem_ids(
+        profile: GbProfile,
+        seed: u64,
+        boot: BootRom,
+        cart: GbCart,
+        ids: [MemId; 4],
+    ) -> Self {
+        let (wram, hram, vram, oam) = build_ram_blocks_with_ids(seed, profile, ids);
+        Self::mount_blocks(profile, seed, boot, cart, wram, hram, vram, oam)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn mount_blocks(
+        profile: GbProfile,
+        seed: u64,
+        boot: BootRom,
+        cart: GbCart,
+        wram: MemBlock,
+        hram: MemBlock,
+        vram: MemBlock,
+        oam: MemBlock,
+    ) -> Self {
         let medium = top_state::file::Medium {
             hash: Sha256::digest(cart.rom()).into(),
             len: u64::try_from(cart.rom().len()).unwrap_or(u64::MAX),
         };
-        let (wram, hram, vram, oam) = build_ram_blocks(seed, profile);
 
         let (cpu, board, ppu, timer, joypad, serial, dma) =
             init_subsystems(profile, seed, &boot, cart.config(), cart.rom());

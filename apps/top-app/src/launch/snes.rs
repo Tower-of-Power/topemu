@@ -103,6 +103,7 @@ fn infer_region(resolved: &SnesResolvedContent) -> SnesRegion {
         | Mapper::St018
         | Mapper::Bsx { .. }
         | Mapper::SufamiTurbo { .. }
+        | Mapper::Sgb { .. }
         | Mapper::Sdd1
         | Mapper::Obc1 { .. } => HeaderLocation::LoRom,
         Mapper::HiRom | Mapper::Spc7110 { .. } => HeaderLocation::HiRom,
@@ -206,6 +207,8 @@ const fn mapper_name(mapper: Mapper) -> &'static str {
         Mapper::St018 => "ST018",
         Mapper::Bsx { .. } => "BS-X Satellaview",
         Mapper::SufamiTurbo { .. } => "Sufami Turbo",
+        Mapper::Sgb { sgb2: false } => "Super Game Boy",
+        Mapper::Sgb { sgb2: true } => "Super Game Boy 2",
         Mapper::Sdd1 => "S-DD1",
         Mapper::Spc7110 { rtc: false } => "SPC7110",
         Mapper::Spc7110 { rtc: true } => "SPC7110 + RTC-4513",

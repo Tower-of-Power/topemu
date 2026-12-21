@@ -221,8 +221,8 @@ pub use snes::{
     SnesFirmwareClass, SnesGunInput, SnesInputEvent, SnesMouseInput, SnesMovie, SnesMovieEntry,
     SnesMovieError, SnesNetplayError, SnesNetplayInput, SnesNetplayMismatch, SnesNetplayOutcome,
     SnesNetplayPolicy, SnesNetplaySession, SnesPeerIdentity, SnesPeripheral, SnesPort1Input,
-    SnesPort2Input, SnesReplayIdentity, SnesResyncReason, SnesSaveKey, SnesSession, SnesXbandBoot,
-    snes_option_schema, snes_pad_from_host_buttons, snes_peripheral_from_option,
+    SnesPort2Input, SnesReplayIdentity, SnesResyncReason, SnesSaveKey, SnesSession, SnesSgbBoot,
+    SnesXbandBoot, snes_option_schema, snes_pad_from_host_buttons, snes_peripheral_from_option,
 };
 pub use top_core::cartridge::sms::{
     BatterySave as SmsBatterySave, BoardChoice as SmsBoardChoice,

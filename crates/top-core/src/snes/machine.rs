@@ -14,6 +14,7 @@ use super::{
         msu1::{Msu1Device, Msu1Scalars},
         nec_dsp::{NecDsp, NecDspScalars, instruction_budget_master},
         sa1::{Sa1Cycle, Sa1Scalars},
+        sgb::{SgbCartridge, SgbScalars},
         st018::{St018, St018Scalars, is_host_window as st018_host_window},
         sufami_turbo::{SufamiTurboCartridge, SufamiTurboScalars},
     },
@@ -26,7 +27,10 @@ use super::{
     witness::{BusSource, RasterWrite, Witness},
     xband::{XbandBusRead, XbandCartridge, XbandScalars},
 };
-use crate::profile::{Hooks, Stage};
+use crate::{
+    gb::sgb::SgbConfig,
+    profile::{Hooks, Stage},
+};
 use top_gsu::GsuScalars;
 use top_sdsp::Dsp;
 use top_spc700::SmpState;
@@ -105,6 +109,7 @@ pub struct Scalars {
     pub(super) bsx: Option<BsxScalars>,
     pub(super) sufami_turbo: Option<SufamiTurboScalars>,
     pub(super) xband: Option<XbandScalars>,
+    pub(super) sgb: Option<SgbScalars>,
 }
 
 pod_struct!(Scalars {
@@ -125,6 +130,7 @@ pod_struct!(Scalars {
     35 => sufami_turbo: Option<SufamiTurboScalars>,
     36 => st018: Option<St018Scalars>,
     38 => xband: Option<XbandScalars>,
+    39 => sgb: Option<SgbScalars>,
 });
 
 impl Default for Scalars {
@@ -164,6 +170,7 @@ impl Default for Scalars {
             bsx: None,
             sufami_turbo: None,
             xband: None,
+            sgb: None,
         }
     }
 }
@@ -184,7 +191,7 @@ pub struct BusBeat {
 
 pub struct Machine {
     pub(super) board: Board,
-    pub(super) state_config: (Board, Mapper),
+    pub(super) state_config: (Board, Mapper, Option<SgbConfig>),
     pub(super) apu: Apu,
     pub(super) ipl: IplIdentity,
     pub(super) state: Scalars,
@@ -199,6 +206,7 @@ pub struct Machine {
     pub(super) sufami_turbo: Option<SufamiTurboCartridge>,
     pub(super) msu1: Option<Msu1Device>,
     pub(super) xband: Option<XbandCartridge>,
+    pub(super) sgb: Option<SgbCartridge>,
     pub(super) media_digest: [u8; 32],
     pub(super) power: top_state::file::PowerOn,
     pub(super) rtc_boot: Option<RtcBootPolicy>,
@@ -328,6 +336,11 @@ impl Machine {
         }
         if let Some(st) = &self.sufami_turbo {
             return st.peek_cart(&self.cart, address).unwrap_or(self.state.mdr);
+        }
+        if let (Some(sgb_scalars), Some(sgb)) = (&self.state.sgb, &self.sgb)
+            && let Some(value) = sgb.peek_icd2(sgb_scalars, address)
+        {
+            return value;
         }
         self.cart
             .read(address, self.state.gsu.as_ref())
@@ -507,6 +520,14 @@ impl Machine {
             self.state.mdr = value;
             return value;
         }
+        if wram_offset(address).is_none()
+            && !(system_bank(address) && (0x2000..=0x5fff).contains(&offset(address)))
+            && let (Some(sgb_scalars), Some(sgb)) = (&mut self.state.sgb, &mut self.sgb)
+            && let Some(value) = sgb.read_icd2(sgb_scalars, address)
+        {
+            self.state.mdr = value;
+            return value;
+        }
         let value = self.peek(address);
         if system_bank(address) {
             let reg = offset(address);
@@ -639,6 +660,14 @@ impl Machine {
             bsx.write_cart(bsx_scalars, self.cart.rom.len(), address, data);
         } else if let Some(st) = &mut self.sufami_turbo {
             st.write_cart(self.cart.rom.len(), address, data);
+        } else if let (Some(sgb_scalars), Some(sgb)) = (&mut self.state.sgb, &mut self.sgb) {
+            sgb.write_icd2(
+                sgb_scalars,
+                AudioClock::new(self.board),
+                &mut self.state.mixer,
+                address,
+                data,
+            );
         } else if let Some(Select::Sram(offset)) = self.cart.select(address).filter(|_| {
             !self
                 .state
@@ -1066,6 +1095,9 @@ impl Machine {
         }
         if let Some(xband_scalars) = &mut s.xband {
             xband_scalars.warm_reset();
+        }
+        if let (Some(sgb_scalars), Some(sgb)) = (&mut s.sgb, &mut self.sgb) {
+            sgb.console_reset(sgb_scalars, AudioClock::new(self.board), &mut s.mixer, now);
         }
     }
 

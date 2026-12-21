@@ -266,6 +266,23 @@ pub struct GbScalars {
     pub mixer: GbMixer,
 }
 
+impl Default for GbScalars {
+    fn default() -> Self {
+        Self {
+            board: GbBoardState::cold(0, GbProfile::Sgb),
+            cpu: Sm83::new(top_sm83::Model::Sgb, Registers::default()).snapshot(),
+            ppu: GbPpu::cold(top_gb_ppu::PpuModel::Sgb, 0, 0),
+            timer: GbTimerState::cold(),
+            joypad: GbJoypadState::cold(),
+            serial: GbSerialState::cold(),
+            dma: GbDmaState::cold(GbProfile::Sgb),
+            cart: GbCartScalars::cold(super::MapperKind::RomOnly),
+            apu: Apu::power_on(top_gb_apu::Variant::Dmg, [0; 16]),
+            mixer: GbMixer::COLD,
+        }
+    }
+}
+
 impl Machine {
     #[must_use]
     pub(super) fn scalars(&self) -> GbScalars {

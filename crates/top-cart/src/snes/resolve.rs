@@ -122,7 +122,8 @@ impl BoardProfile {
                 | Mapper::Sa1 { .. }
                 | Mapper::Cx4 { .. }
                 | Mapper::Bsx { .. }
-                | Mapper::SufamiTurbo { .. } => true,
+                | Mapper::SufamiTurbo { .. }
+                | Mapper::Sgb { .. } => true,
             }
     }
 

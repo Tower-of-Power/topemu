@@ -697,6 +697,53 @@ impl Machine {
         None
     }
 
+    fn advance_sgb_to(&mut self, audio: AudioClock, at: Time, obs: &mut dyn DebugObserver) {
+        if let (Some(sgb), Some(scalars)) = (&mut self.sgb, &mut self.state.sgb) {
+            sgb.advance_to(
+                scalars,
+                self.board,
+                audio,
+                &mut self.state.mixer,
+                at,
+                &mut |sample| obs.pcm(sample),
+            );
+        }
+    }
+
+    fn change_dsp_audio(
+        &mut self,
+        audio: AudioClock,
+        at: Time,
+        pair: [i16; 2],
+        obs: &mut dyn DebugObserver,
+    ) {
+        if let (Some(sgb), Some(scalars)) = (&self.sgb, &mut self.state.sgb) {
+            scalars.audio.change_dsp(
+                audio,
+                sgb.clock(),
+                &mut self.state.mixer,
+                at,
+                pair,
+                &mut |sample| obs.pcm(sample),
+            );
+        }
+        audio.change(&mut self.state.mixer, at, pair);
+    }
+
+    fn sync_dsp_mute(&mut self, audio: AudioClock, at: Time, obs: &mut dyn DebugObserver) {
+        let muted = self.apu.dsp.muted();
+        if let (Some(sgb), Some(scalars)) = (&self.sgb, &mut self.state.sgb) {
+            scalars.audio.set_muted(
+                audio,
+                sgb.clock(),
+                &mut self.state.mixer,
+                at,
+                muted,
+                &mut |sample| obs.pcm(sample),
+            );
+        }
+    }
+
     fn advance_audio_to(
         &mut self,
         audio: AudioClock,
@@ -704,6 +751,17 @@ impl Machine {
         include_boundary: bool,
         obs: &mut dyn DebugObserver,
     ) -> Result<(), Msu1ReadError> {
+        if let (Some(sgb), Some(scalars)) = (&self.sgb, &mut self.state.sgb) {
+            scalars.audio.publish_to(
+                audio,
+                sgb.clock(),
+                &mut self.state.mixer,
+                at,
+                include_boundary,
+                &mut |sample| obs.pcm(sample),
+            );
+            return Ok(());
+        }
         if self.msu1.is_none() {
             audio.publish(&mut self.state.mixer, at, include_boundary, &mut |sample| {
                 obs.pcm(sample);
@@ -779,6 +837,7 @@ impl Machine {
             if order == Some(Ordering::Greater) || at == SnesTimebase::TERMINAL {
                 break;
             }
+            self.advance_sgb_to(audio, at, obs);
             if let Err(err) = self.advance_audio_to(audio, at, false, obs) {
                 return (at, StopReasons::default(), false, Some(err));
             }
@@ -848,7 +907,8 @@ impl Machine {
             }
             if master && self.state.reset == Some(self.state.master) {
                 self.apu.reset(&mut self.state.apu_phase, self.state.apu);
-                audio.change(&mut self.state.mixer, at, [0; 2]);
+                self.change_dsp_audio(audio, at, [0; 2], obs);
+                self.sync_dsp_mute(audio, at, obs);
                 if trace {
                     obs.apu_reset(Time::snes_apu(self.state.apu));
                 }
@@ -892,9 +952,10 @@ impl Machine {
                 };
                 forward_faults(&mut faults, obs);
                 if let Some(sample) = sample {
-                    audio.change(&mut self.state.mixer, apu_at, sample.output);
+                    self.change_dsp_audio(audio, apu_at, sample.output, obs);
                     obs.apu_sample(apu_at, sample);
                 }
+                self.sync_dsp_mute(audio, apu_at, obs);
                 if let Some(cycle) = cycle {
                     obs.apu_cycle(apu_at, cycle);
                     if let Some(pc) = event_pc
@@ -1036,6 +1097,7 @@ impl Machine {
                 || cpu_wake.is_some()
             {
                 let (cut, master, apu) = self.deadline(grid);
+                self.advance_sgb_to(audio, cut, obs);
                 if let Err(err) = self.advance_audio_to(audio, cut, false, obs) {
                     return (cut, StopReasons::default(), false, Some(err));
                 }
@@ -1056,6 +1118,9 @@ impl Machine {
                 reasons.cpu_wake = cpu_wake;
                 return (cut, reasons, pending, None);
             }
+        }
+        if target != SnesTimebase::TERMINAL {
+            self.advance_sgb_to(audio, target, obs);
         }
         if let Err(err) = self.advance_audio_to(audio, target, false, obs) {
             return (target, StopReasons::default(), false, Some(err));
