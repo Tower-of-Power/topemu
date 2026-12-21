@@ -28,7 +28,7 @@ pub use debug::{PceCpuView, PcePeek, PceSpaceInfo};
 pub use decode::PceSpace;
 pub use input::PceButtons;
 pub use profile::{PceBase, PceLinear, PceProfile, PceRevision};
-pub use state::{PceFileTools, pce_chunk_layouts};
+pub use state::PceFileTools;
 pub use video::PCE_BLANK;
 
 #[cfg(test)]

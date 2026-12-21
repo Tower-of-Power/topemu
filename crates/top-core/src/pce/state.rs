@@ -517,19 +517,3 @@ impl System<Pce> {
         Ok(report)
     }
 }
-
-#[doc(hidden)]
-#[must_use]
-pub fn pce_chunk_layouts() -> [([u8; 4], u16, u64); 6] {
-    let mut layouts = [([0; 4], 0, 0); 6];
-    let mut iter = layouts.iter_mut();
-    macro_rules! layout {
-        ($field:ident, $ty:ty, $path:expr, $tag:expr, $version:expr) => {
-            if let Some(slot) = iter.next() {
-                *slot = ($tag, $version, file::layout::<$ty>());
-            }
-        };
-    }
-    instances!(layout);
-    layouts
-}
