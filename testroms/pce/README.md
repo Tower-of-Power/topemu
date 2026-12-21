@@ -26,7 +26,13 @@ and must be outside the repository.
 Each fixture has one `.s` file and includes `mailbox.inc`. Use `hucard.cfg`
 for single-bank HuCards and `cd.cfg` for the three-sector CD layout. The
 assembly uses `ca65 -g` and the link emits `ld65 --dbgfile` sidecars for
-debugger work. Only the sources are tracked.
+debugger work. Generated images and debug files stay outside Git.
+
+`make oracle` assembles the mailbox HuCard and two HuC6280 probes,
+`cpu-oracle.pce` and `irq-oracle.pce`. Their source, capture recipe,
+and text goldens are for CPU and I/O comparisons. The additional fixtures
+publish result bytes `44` and `45` respectively. See the
+[headless oracle guide](../../docs/tools/PCE-MESEN-ORACLE.md).
 
 ## Result mailbox
 
