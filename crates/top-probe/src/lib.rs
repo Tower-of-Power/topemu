@@ -27,6 +27,7 @@ pub mod tdo;
 pub mod tdo_portfolio;
 pub mod tdo_symbols;
 pub mod trace;
+pub mod v810;
 pub mod writes;
 
 use alloc::vec::Vec;

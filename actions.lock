@@ -1486,6 +1486,15 @@ Bus 1 42bb4c4ac84229c5
 Core 1 4be92112c64a07bf
 Decode 1 a6c9b3c9edfd72bc
 Execute 1 e9468e7e6400055d
+# v810 action revisions, source-arm digests and CPU behaviour digest (FNV-1a)
+# pending means the action body has yet to be implemented.
+behaviour_rev 1 4951ee37298df0e9
+Cache 1 ffad93245dccae10
+Decode 1 05a0889404e1e148
+Exception 1 1cd0d9751d6da859
+Execute 1 da900dcfe21b0eb7
+String 1 c170ec2d269a48c1
+Transfer 1 946598fbad339965
 # huc6280 action revisions, source-arm digests and CPU behaviour digest (FNV-1a)
 # pending means the action body has yet to be implemented.
 behaviour_rev 1 426cf053f1848316
