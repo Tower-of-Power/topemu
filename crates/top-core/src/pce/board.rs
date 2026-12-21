@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
-//! # PC Engine board, HuCards, and controller port
+//! # PC Engine board, `HuCards`, and controller port
 //!
-//! This contract covers HuCard and CD-capable boards. The base console, expansion,
+//! This contract covers `HuCard` and CD-capable boards. The base console, expansion,
 //! slot occupant, boot firmware, region strap, and CPU/PSG revision are independent
 //! inputs to board resolution. CD transport and LD-ROM² semantics belong to their
 //! respective device specs. Ranges below are inclusive and hexadecimal unless
@@ -9,8 +9,8 @@
 //!
 //! ## Board parts
 //!
-//! 1. **Base console.** All rows have one controller socket, a HuC6280-family
-//!    CPU with PSG/timer/IRQ logic, and one HuC6260 VCE. Each HuC6270 VDC owns
+//! 1. **Base console.** All rows have one controller socket, a `HuC6280`-family
+//!    CPU with PSG/timer/IRQ logic, and one `HuC6260` VCE. Each `HuC6270` VDC owns
 //!    64 KiB of VRAM. RAM and video topology are consensus (M1, H1). Expansion
 //!    compatibility and representative chip markings are single-source where
 //!    only one model reference was inspected (H2, H3, H4). A chip revision
@@ -20,43 +20,43 @@
 //!
 //!    | Base | Strap | Work RAM | Video topology | CD connection | CPU revision evidence |
 //!    | --- | --- | ---: | --- | --- | --- |
-//!    | PC Engine | JP | 8 KiB | One VDC | CD interface unit or Super CD add-on | HuC6280 |
-//!    | CoreGrafx / CoreGrafx II | JP | 8 KiB | One VDC | CD interface unit or Super CD add-on | HuC6280A on documented CoreGrafx boards |
-//!    | TurboGrafx-16 | US | 8 KiB | One VDC | TurboGrafx-CD dock | HuC6280 on original boards |
-//!    | Shuttle | JP | 8 KiB | One VDC | No CD path | HuC6280-family, exact fit U-1650 |
-//!    | GT / TurboExpress | JP / US | 8 KiB | One VDC | No CD path | HuC6280A on documented boards (H9) |
-//!    | LT | JP | 8 KiB | One VDC | Original interface unit directly or Super CD via PI-AD18 | HuC6280-family, exact fit U-1650 |
-//!    | SuperGrafx | JP | 32 KiB | Two VDCs + HuC6202 VPC | Original interface unit via RAU-30 or Super CD add-on | HuC6280A |
-//!    | Duo / Duo-R / Duo-RX / TurboDuo | JP / US for TurboDuo | 8 KiB | One VDC | Internal Super CD-class unit | HuC6280-family, exact fit U-1650 |
+//!    | PC Engine | JP | 8 KiB | One VDC | CD interface unit or Super CD add-on | `HuC6280` |
+//!    | `CoreGrafx` / `CoreGrafx` II | JP | 8 KiB | One VDC | CD interface unit or Super CD add-on | `HuC6280A` on documented `CoreGrafx` boards |
+//!    | `TurboGrafx`-16 | US | 8 KiB | One VDC | `TurboGrafx`-CD dock | `HuC6280` on original boards |
+//!    | Shuttle | JP | 8 KiB | One VDC | No CD path | `HuC6280`-family, exact fit U-1650 |
+//!    | GT / `TurboExpress` | JP / US | 8 KiB | One VDC | No CD path | `HuC6280A` on documented boards (H9) |
+//!    | LT | JP | 8 KiB | One VDC | Original interface unit directly or Super CD via PI-AD18 | `HuC6280`-family, exact fit U-1650 |
+//!    | `SuperGrafx` | JP | 32 KiB | Two VDCs + `HuC6202` VPC | Original interface unit via RAU-30 or Super CD add-on | `HuC6280A` |
+//!    | Duo / Duo-R / Duo-RX / `TurboDuo` | JP / US for `TurboDuo` | 8 KiB | One VDC | Internal Super CD-class unit | `HuC6280`-family, exact fit U-1650 |
 //!
-//! 2. **CD unit and slot composition.** This is the TopEmu part selection
+//! 2. **CD unit and slot composition.** This is the `TopEmu` part selection
 //!    contract. Capacities and board distinctions are supported by (M1, H1,
 //!    H2, H5, M5). Every installed CD unit provides 64 KiB at pages 80–87 and
 //!    a 2 KiB backup device at F7. A stand-alone backup expansion provides F7
 //!    and its gate only. Presence is a board signal and stays asserted while
-//!    BRAM is locked, with an empty drive, or when a game HuCard is booted.
+//!    BRAM is locked, with an empty drive, or when a game `HuCard` is booted.
 //!
 //!    | CD / backup part | Slot occupant during boot | Boot source | Provider at 68–7F | Arcade DRAM |
 //!    | --- | --- | --- | --- | --- |
 //!    | None | Game or Tennokoe Bank | Card ROM | None | None |
-//!    | Tennokoe 2, Backup Booster, or TurboBooster Plus | Game or Tennokoe Bank | Card ROM | None | None |
-//!    | CD-ROM² interface unit / TurboGrafx-CD | System Card 1.x or 2.x | Slot | None | None |
-//!    | CD-ROM² interface unit / TurboGrafx-CD | Super System Card | Slot | Super System Card | None |
-//!    | CD-ROM² interface unit / TurboGrafx-CD | Arcade Card Pro | Slot, Super System firmware | Arcade Card Pro | 2 MiB on card |
+//!    | Tennokoe 2, Backup Booster, or `TurboBooster` Plus | Game or Tennokoe Bank | Card ROM | None | None |
+//!    | CD-ROM² interface unit / `TurboGrafx`-CD | System Card 1.x or 2.x | Slot | None | None |
+//!    | CD-ROM² interface unit / `TurboGrafx`-CD | Super System Card | Slot | Super System Card | None |
+//!    | CD-ROM² interface unit / `TurboGrafx`-CD | Arcade Card Pro | Slot, Super System firmware | Arcade Card Pro | 2 MiB on card |
 //!    | External Super CD-ROM² | Empty or Arcade Card Duo | Unit firmware | Unit | 2 MiB only with Duo card |
 //!    | Internal Super CD (Duo family) | Empty or Arcade Card Duo | Internal firmware | Unit | 2 MiB only with Duo card |
 //!    | Super CD-class unit | Arcade Card Pro | Slot, Super System firmware | Resolve one provider, the slot | 2 MiB on card |
 //!    | Compatible CD unit | Games Express blue or green card | Slot | Installed unit only | None |
 //!    | Any CD unit | Game or Tennokoe Bank | Slot | Installed unit only | None |
 //!
-//!    A Japanese original unit has no built-in boot ROM. A ROM-bearing HuCard
+//!    A Japanese original unit has no built-in boot ROM. A ROM-bearing `HuCard`
 //!    replaces the internal boot ROM where one exists. Arcade Card Duo adds
 //!    ports and DRAM and uses the Super CD unit's firmware and 192 KiB. Arcade
 //!    Card Pro provides the missing 192 KiB on an original unit. Games Express
 //!    is its own boot firmware, with no RAM supplied by that card. Super CD's
 //!    192 KiB and the original CD unit's 64 KiB occupy separate ranges even
 //!    when they share a physical chip. Never add duplicate capacity by
-//!    summing providers for the same aperture. LaserActive PACs select their
+//!    summing providers for the same aperture. `LaserActive` PACs select their
 //!    own firmware and transport. A normal System Card identity alone cannot
 //!    identify an LD-ROM² board.
 //!
@@ -82,7 +82,7 @@
 //!    | 80–87 | 100000–10FFFF | CD work RAM if unit present, otherwise open. Page 80 is first 8 KiB. No mirrors into 88. |
 //!    | 88–F6 | 110000–1EDFFF | Open on the specified boards. |
 //!    | F7 | 1EE000–1EFFFF | Unlocked backup RAM at offsets 0000–07FF only. Remaining 6 KiB is open at all times. Without a backup provider or while locked, the whole page is open. |
-//!    | F8–FB | 1F0000–1F7FFF | Standard boards repeat the same 8 KiB RAM in all four pages. SuperGrafx has four distinct pages in ascending order. |
+//!    | F8–FB | 1F0000–1F7FFF | Standard boards repeat the same 8 KiB RAM in all four pages. `SuperGrafx` has four distinct pages in ascending order. |
 //!    | FC–FE | 1F8000–1FDFFF | Open. |
 //!    | FF | 1FE000–1FFFFF | I/O, below. |
 //!
@@ -109,7 +109,7 @@
 //!    | 1800–180F | Installed CD unit decode. 1800–1804 SCSI status/select, data, IRQ enable/ACK, IRQ status/reset-related BRAM effects, drive reset. 1805–1808 CD audio latch, subcode and automatic-ACK data. 1809–180E ADPCM aperture, 180F fader. See CD spec for directions and side effects. A backup-only expansion exposes the BRAM controls at 1803 read and 1807 write. |
 //!    | 1810–19FF | FF/ignored except 18C0–18C3, which read 00 AA 55 03 with a Super CD-class profile (active 192 KiB provider), FF otherwise. |
 //!    | 1A00–1BFF | Arcade only. 1A00–1A7F is four 16-byte port blocks mirrored once at 1A40. Within each block 0/1 data, 2–4 base, 5/6 offset, 7/8 increment, 9 control, A offset commit. A reads 00, B–F read FF. 1AE0–1AE3 arithmetic value, 1AE4 shift, 1AE5 rotate, 1AFE–1AFF read 10 51. Other offsets FF/ignored (including 1AFD per Mesen2). |
-//!    | 1C00–1FFF | FF/ignored for HuCard and CD programs. |
+//!    | 1C00–1FFF | FF/ignored for `HuCard` and CD programs. |
 //!
 //!    There are no additional CD register aliases within page FF in the
 //!    Mesen2 decode. ares instead exposes card ID at 18C4–18C7,
@@ -121,7 +121,7 @@
 //!    reads replace it, timer or IRQ reads replace only the bits they drive.
 //!    Video, CD and absent-device reads do not replace this latch.
 //!
-//! ## HuCard normalization and mappers
+//! ## `HuCard` normalization and mappers
 //!
 //! 5. **Image identity.** This loading policy is prescribed by #486. Strip
 //!    a 512-byte copier header when the input is at least one full 8 KiB
@@ -137,7 +137,7 @@
 //!    dump as already in CPU order. No region, title, reset opcode, or
 //!    filename heuristic selects bit reversal (M2, M6, A1).
 //!
-//! 6. **Linear HuCard.** Let `a = 8192 * p + o` in 000000–0FFFFF.
+//! 6. **Linear `HuCard`.** Let `a = 8192 * p + o` in 000000–0FFFFF.
 //!    Select the source byte by this table, using the normalized length
 //!    before mapping. The 512 KiB split decode is the reference default.
 //!    A board explicitly known to have one 512 KiB ROM uses the flat decode.
@@ -153,7 +153,7 @@
 //!    Other supported linear sizes made up of full 8 KiB pages repeat modulo
 //!    length. Reject empty images and unrecognized incomplete pages. Do not
 //!    round 384 or 768 KiB up to a power of two. Mesen2 has the split decode
-//!    but its general HuCard loader can pad the dump before reaching it.
+//!    but its general `HuCard` loader can pad the dump before reaching it.
 //!    This spec adopts the mapper decode on the actual input length (M1, M2).
 //!
 //! 7. **Street Fighter II′.** The 2560 KiB image contains five 512 KiB
@@ -193,7 +193,7 @@
 //!    | JP CD-ROM System v1.0 | 262144 | a39a66da7de6ba94ab84d04eef7afeec7d4ee66a |
 //!    | JP CD-ROM System v2.0 | 262144 | f92ea593c8a935f58f8e1c3b2fc730951ec4fa71 |
 //!    | JP CD-ROM System v2.1 | 262144 | 88da02e2503f7c32810f5d93a34849d470742b6d |
-//!    | US TurboGrafx CD System Card v2.0 | 262144 | 2bea3dac98f84b2f2f469fa77ea720b8770d598d |
+//!    | US `TurboGrafx` CD System Card v2.0 | 262144 | 2bea3dac98f84b2f2f469fa77ea720b8770d598d |
 //!    | JP Super CD-ROM System v3.0 | 262144 | 79f5ff55dd10187c7fd7b8daab0b3ffbd1f56a2c |
 //!    | US Super System Card v3.0 | 262144 | d02611d99921986147c753df14c7349b31d71950 |
 //!    | Games Express blue | 32768 | 014881a959e045e00f4db8f52955200865d40280 |
@@ -201,7 +201,7 @@
 //!
 //!    The pool's short-name v2 JP file is v2.1 by hash. Both short-name
 //!    Games Express files are blue by hash. Separate internal Duo, external
-//!    Super CD, Arcade Pro and LaserActive boot dumps have no independently
+//!    Super CD, Arcade Pro and `LaserActive` boot dumps have no independently
 //!    identified rows in this pool. An Arcade Duo card has no standalone
 //!    boot image in this composition. For firmware below 256 KiB use the
 //!    linear power-of-two mirror. The 192 KiB provider overlays only 68–7F.
@@ -227,7 +227,7 @@
 //!     phase to zero. This uses the MAME hardware counter model
 //!     (single-source); Mesen2's host frame autofire is a separate feature.
 //!
-//! 11. **TurboTap.** Connect the tap to the one socket and assign five
+//! 11. **`TurboTap`.** Connect the tap to the one socket and assign five
 //!     children in fixed order. Mesen2 starts with no selected port and
 //!     previous outputs 00. A CLR rising edge with SEL=1 selects child 1.
 //!     For CLR=0, each rising SEL advances one child, including child 5 to
@@ -435,7 +435,7 @@
 //! - **H1:** [PCEdev CPU memory map](https://pce.nesdev.org/wiki/CPU_memory_map)
 //!   and [HuC memory map notes](https://github.com/pce-devel/huc/wiki/Memory-Map).
 //! - **H2:** [NEC compatibility guide](https://www.pcengine-fx.com/main/nec_compatibility_guide.html),
-//!   especially LT and SuperGrafx adapter notes.
+//!   especially LT and `SuperGrafx` adapter notes.
 //! - **H3:** [ConsoleMods model differences](https://consolemods.org/wiki/TG16:TurboGrafx-16_Model_Differences).
 //! - **H4:** [HuC6280 revision observations](https://nicole.express/2023/im-gonna-open-the-doom-gate-now.html).
 //! - **H5:** [Arcade Card teardown and RAM organization](https://nicole.express/2020/why-do-you-need-an-arcade-card.html).
