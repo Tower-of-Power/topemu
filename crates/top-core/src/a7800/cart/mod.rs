@@ -149,8 +149,9 @@
 //!    `$7000`) through page selectors. Write `$8000` for ROM bank (low
 //!    five bits), `$8001/$8002` for character selectors A/B, `$8003`
 //!    for mode, `$8004/$8005` for EXRAM pages (low three bits), and
-//!    `$8007` for the separate audio device's command port. Model bank 0
-//!    and zeroed mode and page selectors at cold start. In ordinary mode
+//!    `$8007` for the separate audio device's command port. For the cold-start
+//!    profile use bank 0 and zeroed mode and page selectors. These are
+//!    modeled values awaiting hardware confirmation. In ordinary mode
 //!    MARIA uses SALLY's map. With mode bit 0 set, MARIA reads `$c000–$ffff`
 //!    through the `$4000–$7fff` EXRAM map. If bit 1 is also set, MARIA
 //!    reads `$8000–$9fff` from the first 8 KiB of fixed bank 31, and
