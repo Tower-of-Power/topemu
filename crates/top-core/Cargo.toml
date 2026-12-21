@@ -72,6 +72,8 @@ top-sm83 = { path = "../top-sm83" }
 top-agb-ppu = { path = "../top-agb-ppu" }
 top-gb-ppu = { path = "../top-gb-ppu" }
 top-svp = { path = "../top-svp" }
+top-huc6272 = { path = "../top-huc6272" }
+top-v810 = { path = "../top-v810" }
 top-vdp = { path = "../top-vdp" }
 top-lspc = { path = "../top-lspc" }
 top-neogeo = { path = "../top-neogeo" }
@@ -82,7 +84,6 @@ top-a2600 = { path = "../top-a2600" }
 top-sms = { path = "../top-sms" }
 
 [dev-dependencies]
-top-huc6272 = { path = "../top-huc6272" }
 top-pokey = { path = "../top-pokey" }
 top-cart = { path = "../top-cart", features = ["identify"] }
 tempfile = "3"
