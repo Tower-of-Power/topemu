@@ -1,4 +1,41 @@
-# Oracle trace format (TPOT v1)
+# Oracle trace formats
+
+## PC Engine instruction and event records (pce-oracle-v1)
+
+The PC Engine fixtures use a text stream with TPOT's separation of state
+samples, timestamps, events, and provenance. The HuC6280 changes speed
+during a run and input events need not be periodic, so the stream does not
+use TPOT's chip-specific binary header or pin rows.
+
+The first line is `# pce-oracle-v1`. Lines beginning with `#` are comments.
+Files use ASCII, LF line endings, single spaces between fields, and a final
+LF. Master and CPU counts are unsigned decimal since the fixture's reset
+entry. PC and logical address use four uppercase hexadecimal digits. Byte
+fields use two uppercase hexadecimal digits. Rows stay in callback order
+even when timestamps match.
+
+| Kind | Fields following the kind | Sampling point |
+|---|---|---|
+| `I` | master, CPU, PC, opcode, A, X, Y, SP, P, MPR0–7 (eight concatenated bytes), speed (`H` or `L`), IRQ pending bits, IRQ disable bits | Before the opcode fetch and before the instruction consumes P.T. |
+| `R` | master, CPU, logical address, value | After the read produced a value. Data and dummy reads share this record. |
+| `W` | master, CPU, logical address, value | Before the write takes effect. ST0/ST1/ST2 use strobe offsets 0000/0002/0003 respectively. Identify strobes by the opcode in the preceding `I` row. |
+| `S` | master, CPU, IRQ pending bits | First selected bus callback observing a change from the previous sampled value. The probe's sample set defines the resolution of this observation. |
+| `D` | master, CPU, handler PC, IRQ pending bits | CPU interrupt delivery after vector fetch and before the first handler instruction. |
+| `END` | five mailbox bytes | The last publication write and the four bytes already in RAM. |
+
+IRQ bits 0/1/2 denote IRQ2, IRQ1 and timer respectively. `S` and `D`
+separate observation of a changed request mask from delivery. A sampled
+change can bracket an edge between observations. Record native pin edges
+only with a capture source that exports them. These files omit unselected
+bus accesses and internal idle phases. Use the master count for elapsed
+time. In particular, Mesen includes the fixed VDC/VCE read wait in its
+master count while its CPU count omits that wait.
+
+The [PC Engine oracle guide](../tools/PCE-MESEN-ORACLE.md) pins the tools,
+stimuli, sampling ranges, termination condition, and SHA-256 manifest for
+the committed goldens. A stream without `END` is incomplete.
+
+## PSG and OPN2 binary traces (TPOT v1)
 
 Golden outputs for the PSG and YM2612/YM3438 cores. The bytes live in the
 private corpus at `$TOP_CORPUS_DIR/oracles/{psg,opn2}/`. This repository
