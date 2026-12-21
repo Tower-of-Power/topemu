@@ -39,11 +39,11 @@
 //!    Unlike MBC1/MBC2/MBC3 (which check only the low nibble), MBC5 checks all
 //!    8 data bits: **only `$0A` enables SRAM**; any other byte (including
 //!    `$1A` or `$FA`) disables SRAM (hw-measured in `gb-ctr` \[3] `mbc5.typ:12-30`;
-//!    SameBoy `Core/memory.c:864` \[1], consensus (SameBoy, gb-ctr)).
+//!    `SameBoy` `Core/memory.c:864` \[1], consensus (`SameBoy`, gb-ctr)).
 //!    - *Divergence:* Pan Docs (`MBC5.md:27`), Gambatte (`cartridge.cpp:627`)
 //!      and ares (`board/mbc5.cpp:39`) check `(value & $0F) == $0A`; mGBA
 //!      (`mbc/mbc.c:214-224`) enables on `$0A`, disables on `$00`, and ignores
-//!      other values \[2]\[4]\[5]\[6]. TopEmu follows the SameBoy/gb-ctr
+//!      other values \[2]\[4]\[5]\[6]. `TopEmu` follows the SameBoy/gb-ctr
 //!      contract (`value == $0A`) and tracks silicon-revision variance in
 //!      U-2055.
 //!
@@ -66,7 +66,7 @@
 //!    - **Rumble is an effect output, never durable state.** Software modulates
 //!      intensity via PWM (toggling bit 3 across frames/lines, as in *Pokémon
 //!      Pinball*). Inside `top-core`, the mapper accumulates `rumble_on_ticks`
-//!      and `rumble_off_ticks` per frame (SameBoy `Core/rumble.c:12-24`,
+//!      and `rumble_off_ticks` per frame (`SameBoy` `Core/rumble.c:12-24`,
 //!      `Core/timing.c:550-551` \[1]) and reports the normalized duty cycle
 //!      `[0.0, 1.0]` to the host output channel. Rumble duty is reset on
 //!      power-on, retained in savestates only for deterministic register
@@ -91,7 +91,7 @@
 //! 1. Lior Halphon, [SameBoy at `ea667ad79a`](https://github.com/LIJI32/SameBoy/tree/ea667ad79aa28409f034b1fd6da7304e1844750d),
 //!    `Core/mbc.c:97-101,264-268`, `Core/memory.c:860-876`, `Core/rumble.c:1-25`,
 //!    `Core/timing.c:550-551`.
-//! 2. GBDev contributors, [Pan Docs at `728441ad54`](https://github.com/gbdev/pandocs/tree/728441ad545534989550d3f6c39782af43800b3b),
+//! 2. `GBDev` contributors, [Pan Docs at `728441ad54`](https://github.com/gbdev/pandocs/tree/728441ad545534989550d3f6c39782af43800b3b),
 //!    `src/MBC5.md:1-61`.
 //! 3. Joonas Javanainen (Gekkio), [gb-ctr at `8a7a0128e6`](https://github.com/Gekkio/gb-ctr/tree/8a7a0128e6cf3ca59cdfdf802d08cf9c53c01d21),
 //!    `chapter/cartridges/mbc5.typ:1-93`.
@@ -125,21 +125,17 @@ pub(super) struct Registers {
     field_strength: u16,
 }
 
-impl Default for Registers {
-    fn default() -> Self {
-        Self {
-            ram_enable: false,
-            rom_bank: 1,
-            ram_bank: 0,
-            rumble_on: false,
-            on_ticks: 0,
-            total_ticks: 0,
-            field_strength: 0,
-        }
-    }
-}
-
 impl Registers {
+    pub const COLD: Self = Self {
+        ram_enable: false,
+        rom_bank: 1,
+        ram_bank: 0,
+        rumble_on: false,
+        on_ticks: 0,
+        total_ticks: 0,
+        field_strength: 0,
+    };
+
     pub fn write(&mut self, addr: u16, value: u8, rumble: bool) {
         match addr {
             0..=0x1fff => self.ram_enable = value == 0x0a,

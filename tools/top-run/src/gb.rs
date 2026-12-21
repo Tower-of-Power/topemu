@@ -94,7 +94,7 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Options, String> {
                     Some("cgb") => GbProfile::DEFAULT_CGB,
                     Some("agb") => GbProfile::Agb,
                     _ => return Err(USAGE.into()),
-                })
+                });
             }
             Some("--boot") => opts.boot = Some(value.into()),
             Some("--epoch") => {
@@ -103,7 +103,7 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Options, String> {
                         .to_str()
                         .and_then(|text| text.parse().ok())
                         .ok_or(USAGE)?,
-                )
+                );
             }
             Some("--save-profile") => opts.save_profile = Some(value.into()),
             Some("--import-sav") => opts.import = Some(value.into()),

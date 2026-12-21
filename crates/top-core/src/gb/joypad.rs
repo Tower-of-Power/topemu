@@ -43,7 +43,7 @@
 //!    blocks dispatch. Forward the select and input events through the same
 //!    transition detector.
 //!
-//! 3. **Settling** (single-source (SameBoy) \[2]). Use the following select
+//! 3. **Settling** (single-source (`SameBoy`) \[2]). Use the following select
 //!    transition delays in nominal 4.194304 MHz T-cycles (half the reference's
 //!    peripheral time units). Unlisted transitions settle immediately.
 //!    During a delayed change, read back the new select bits and sense the
@@ -63,7 +63,7 @@
 //!    $30 -> $20    24    16
 //!    ```
 //!
-//! 4. **STOP wake** (single-source (SameBoy) \[2]\[4]). W is the level
+//! 4. **STOP wake** (single-source (`SameBoy`) \[2]\[4]). W is the level
 //!    `P1 & $0F != $0F` at the CPU's STOP sample, including after entry.
 //!    This signal bypasses the IE/IME dispatch masks. With both rows
 //!    deselected, a handheld key cannot pull W active. Keep servicing
@@ -86,7 +86,7 @@
 //!    `Core/sm83_cpu.c:385–453,1606–1627`.
 //! 3. mGBA authors, [mGBA](https://github.com/mgba-emu/mgba/tree/568c431e0dbd32c1a1ef24230a423d6414178195)
 //!    at `568c431e0dbd32c1a1ef24230a423d6414178195`, `src/gb/io.c:385–391,514–533`.
-//! 4. TopEmu, `crates/top-sm83/src/lib.rs:455–514` and
+//! 4. `TopEmu`, `crates/top-sm83/src/lib.rs:455–514` and
 //!    `docs/unknowns/U-2000-sm83-stop-modes.md:7–23` at `c6937599426ce93e17dc3c64116220601f5ec503`.
 
 use top_state::{MemBlock, Pod, StateError, Stateful};
@@ -144,13 +144,25 @@ impl GbJoypadState {
         Self::cold()
     }
 
+    /// CGB/AGB handover state (`P1 = $FF` with both matrix rows deselected).
+    #[must_use]
+    pub const fn handover_cgb() -> Self {
+        Self {
+            select: 0x30,
+            pressed: 0x00,
+            settling_old_select: 0x30,
+            settling_ticks: 0,
+            last_sensed: 0x0f,
+        }
+    }
+
     /// Select transition settling delay in nominal 4.194304 MHz T-cycles (quirk 3).
     #[must_use]
     pub const fn settling_delay(profile: GbProfile, old_sel: u8, new_sel: u8) -> u8 {
         match profile {
             GbProfile::Dmg0 | GbProfile::DmgA | GbProfile::DmgB | GbProfile::DmgC => {
                 match (old_sel & 0x30, new_sel & 0x30) {
-                    (0x10, 0x00 | 0x20) | (0x30, 0x00 | 0x20) => 24,
+                    (0x10 | 0x30, 0x00 | 0x20) => 24,
                     (0x20, 0x00 | 0x10) | (0x30, 0x10) => 12,
                     _ => 0,
                 }
@@ -188,7 +200,7 @@ impl GbJoypadState {
 
     /// Effective select mask (union of old and new rows while DMG/MGB settling is active).
     #[must_use]
-    const fn effective_select(&self) -> u8 {
+    const fn effective_select(self) -> u8 {
         if self.settling_ticks > 0 {
             (self.select & self.settling_old_select) & 0x30
         } else {

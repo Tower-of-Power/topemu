@@ -66,10 +66,13 @@ impl Fact {
     }
 
     pub(super) const fn label(self, fallback: CgbSupport) -> LibraryLabel {
-        match self.set.as_bytes() {
-            b"GB" => LibraryLabel::GameBoy,
-            b"GBC" => LibraryLabel::GameBoyColor,
-            _ => fallback.label(),
+        let bytes = self.set.as_bytes();
+        if bytes.len() == 2 && bytes[0] == b'G' && bytes[1] == b'B' {
+            LibraryLabel::GameBoy
+        } else if bytes.len() == 3 && bytes[0] == b'G' && bytes[1] == b'B' && bytes[2] == b'C' {
+            LibraryLabel::GameBoyColor
+        } else {
+            fallback.label()
         }
     }
 }
@@ -106,6 +109,10 @@ pub fn classify(sha1: [u8; 20]) -> Classification {
     lookup(sha1).map_or(Classification::Unknown, Fact::classification)
 }
 
+#[allow(
+    clippy::similar_names,
+    reason = "fact columns rom_bytes and ram_bytes match Fact field names"
+)]
 fn parse(line: &'static str) -> Option<Fact> {
     let mut fields = line.split('\t');
     let hex = fields.next()?;

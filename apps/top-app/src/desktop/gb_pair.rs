@@ -814,7 +814,7 @@ fn bindings(swapped: bool) -> Vec<Binding> {
 fn show_screens(ui: &mut Ui, frame: &top_gfx::OwnedFrame, focus: Option<GbQuadSeat>) {
     let frame = frame.as_frame();
     let pitch = usize::try_from(frame.pitch).unwrap_or_default();
-    let (x, y, width, height) = if let Some(seat) = focus {
+    let (origin_x, origin_y, width, height) = if let Some(seat) = focus {
         let i = seat as usize;
         (i % 2 * 168, i / 2 * 152, 160, 144)
     } else {
@@ -826,12 +826,12 @@ fn show_screens(ui: &mut Ui, frame: &top_gfx::OwnedFrame, focus: Option<GbQuadSe
         )
     };
     let mut rgb = Vec::with_capacity(width * height * 3);
-    for row in y..y + height {
-        let start = row * pitch + x * 4;
+    for row in origin_y..origin_y + height {
+        let start = row * pitch + origin_x * 4;
         for bytes in frame.pixels[start..start + width * 4].chunks_exact(4) {
-            let [_, r, g, b] =
+            let [_, red, green, blue] =
                 u32::from_ne_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]).to_be_bytes();
-            rgb.extend_from_slice(&[r, g, b]);
+            rgb.extend_from_slice(&[red, green, blue]);
         }
     }
     draw_image(

@@ -1150,19 +1150,20 @@ fn device_if_edge_at_m_cycle_end_visible_in_same_commit() {
     let stat_at: u64 = (52 + 144 * 456 + 4) * 4;
     assert_eq!(stat_at % M_CYCLE, 0);
 
-    // Stop at the exclusive cut `stat_at`: IF.1 is still 0, and the NOP fetched
-    // during `[stat_at - 16, stat_at)` is awaiting its step-7 commit at `stat_at`.
+    // Stop at the exclusive cut `stat_at`: Step 1 commits `[stat_at - 16, stat_at)` and grants
+    // `[stat_at, stat_at + 16)` before Step 2 executes the PPU dot at `stat_at`, so IF.1 is
+    // still 0 at the cut and rises at T0 of `[stat_at, stat_at + M_CYCLE)`.
     run_to(&mut sys, stat_at);
     assert_eq!(sys.gb_board().if_reg & 0x02, 0);
     assert!(sys.gb_ime());
     let pc_before_commit = sys.gb_registers().pc;
-    let expected_return_pc = pc_before_commit.wrapping_add(1);
+    let expected_return_pc = pc_before_commit.wrapping_add(2);
 
-    // Interrupt dispatch takes exactly 5 M-cycles (`DISPATCH[0..5]`). If step 7 sampled
-    // IF.1 at `stat_at`, dispatch starts immediately at `stat_at` and finishes at
-    // `stat_at + 5 * M_CYCLE`, entering $0048 with `expected_return_pc` pushed on SP.
-    // A 1-M-cycle delay would still be mid-dispatch and push `expected_return_pc + 1`.
-    run_to(&mut sys, stat_at + 5 * M_CYCLE + 1);
+    // Step 1 at `stat_at + M_CYCLE` samples IF.1 raised at T0 of `[stat_at, stat_at + M_CYCLE)`
+    // with no extra 1-M-cycle delay. Interrupt dispatch takes exactly 5 M-cycles (`DISPATCH[0..5]`),
+    // finishing at `stat_at + 6 * M_CYCLE` and entering $0048 with `expected_return_pc` pushed on SP.
+    // A 1-M-cycle delay would still be mid-dispatch at `stat_at + 6 * M_CYCLE + 1`.
+    run_to(&mut sys, stat_at + 6 * M_CYCLE + 1);
     let r = sys.gb_registers();
     assert_eq!(r.pc, 0x0048);
     assert!(!sys.gb_ime());
@@ -1614,7 +1615,7 @@ fn cgb_boot_overlay_key0_dmg_compat_lock_and_profile_registers() {
 #[test]
 fn cgb_split_bus_oam_dma_and_serial_fast_clock() {
     // On CGB native: SC=$83 selects fast internal clock (16 T-cycles/bit -> 128 T-cycles = 512 Gb ticks),
-    // and SC reads $7D after completion (bit 1 clear on $81 write, bit 1 set on $83 -> $7F).
+    // and SC reads $7F after completion on $83 (or $7D on $81).
     let code: &[u8] = &[
         0x3e, 0xa5, 0xe0, 0x01, // SB = $A5
         0x3e, 0x83, 0xe0, 0x02, // SC = $83 (arm + CGB fast internal clock!)
@@ -1647,4 +1648,80 @@ fn cgb_split_bus_oam_dma_and_serial_fast_clock() {
         cpu_access(&strobe, Kind::Read, 0xc123),
         CpuAccessDecision::ReadAt(0xd123)
     );
+}
+
+#[test]
+fn fast_path_matches_slow_path_on_boundary_button_event() {
+    let setup: &[u8] = &[
+        0x3e, 0x10, 0xe0, 0x00, // ld a, $10; ldh [$ff00], a (select buttons: P15=0, P14=1)
+        0xaf, 0xe0, 0x0f, // xor a; ldh [$ff0f], a (clear pending IF)
+        0x3e, 0x10, 0xe0, 0xff, // ld a, $10; ldh [$ffff], a (IE = Joypad)
+        0xfb, // ei
+        0x00, // nop (IME becomes active; remaining bytes are $00 NOP sled)
+    ];
+    let mut rom = make_rom(setup, 0x00, 0x00, 0x01);
+    // Joypad ISR at $0060: `ld a, $77; jr -2`.
+    rom[0x0060..0x0064].copy_from_slice(&[0x3e, 0x77, 0x18, 0xfe]);
+
+    let mut fast = System::gb_power_on(GbConfig::dmg_handover(), rom.clone(), None, INSTANCE)
+        .expect("fast power on");
+    let mut slow =
+        System::gb_power_on(GbConfig::dmg_handover(), rom, None, INSTANCE).expect("slow power on");
+
+    let press_at = 20 * M_CYCLE;
+    let at_entry = Time::gb(press_at + 5 * M_CYCLE + 1);
+    let after_load = Time::gb(press_at + 8 * M_CYCLE + 1);
+
+    run_to(&mut fast, press_at);
+    run_to(&mut slow, press_at);
+    fast.gb_submit_input(Time::gb(press_at), GbInput::Buttons(gb_buttons::A))
+        .expect("submit fast button");
+    slow.gb_submit_input(Time::gb(press_at), GbInput::Buttons(gb_buttons::A))
+        .expect("submit slow button");
+
+    let mut observer = GbSharedObserver::new();
+    observer.set_collectors(GbCollectorFlags::INTERRUPTS);
+    let mut recovery = slow.slot();
+    let mut equality = slow.slot();
+    let mut workspace = GbFrameWorkspace {
+        recovery: &mut recovery,
+        equality: &mut equality,
+    };
+
+    // Fast path enters `run_fast_m_cycles` at `press_at` and must yield before its prelude so
+    // Step 0b applies the button press before Step 1 completes the M-cycle.
+    run_to(&mut fast, at_entry.edge);
+    assert_eq!(
+        slow.gb_run_frame_debug(
+            &mut observer,
+            at_entry,
+            &mut workspace,
+            None::<&mut FieldWriter<'_>>
+        )
+        .outcome,
+        GbDebugOutcome::Reached(at_entry)
+    );
+    assert_eq!(fast.gb_registers().pc, 0x0060);
+    assert_eq!(slow.gb_registers().pc, 0x0060);
+    assert_eq!(fast.gb_board().if_reg, slow.gb_board().if_reg);
+    assert_eq!(fast.gb_registers().sp, slow.gb_registers().sp);
+    assert_eq!(hash_state(&mut fast), hash_state(&mut slow));
+
+    run_to(&mut fast, after_load.edge);
+    assert_eq!(
+        slow.gb_run_frame_debug(
+            &mut observer,
+            after_load,
+            &mut workspace,
+            None::<&mut FieldWriter<'_>>
+        )
+        .outcome,
+        GbDebugOutcome::Reached(after_load)
+    );
+    assert_eq!(fast.gb_registers().a, 0x77);
+    assert_eq!(fast.gb_registers().pc, 0x0063);
+    assert_eq!(slow.gb_registers().pc, 0x0063);
+    assert_eq!(fast.gb_board().if_reg, slow.gb_board().if_reg);
+    assert_eq!(fast.gb_registers().sp, slow.gb_registers().sp);
+    assert_eq!(hash_state(&mut fast), hash_state(&mut slow));
 }

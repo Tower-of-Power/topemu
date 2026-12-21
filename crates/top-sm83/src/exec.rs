@@ -21,6 +21,7 @@ pub(crate) enum Flow {
 }
 
 impl Snapshot {
+    #[inline]
     fn address(&self, address: Address) -> (u16, Idu) {
         let r = self.registers;
         match address {
@@ -39,6 +40,7 @@ impl Snapshot {
         }
     }
 
+    #[inline]
     fn source(&self, source: Source) -> u8 {
         let r = self.registers;
         let [lo, hi] = r.sp.to_le_bytes();
@@ -51,6 +53,7 @@ impl Snapshot {
         }
     }
 
+    #[inline]
     fn push_value(&self, push: Push) -> [u8; 2] {
         let r = self.registers;
         match push {
@@ -60,6 +63,7 @@ impl Snapshot {
         .to_be_bytes()
     }
 
+    #[inline]
     fn idle_bus(&self, idle: Idle) -> (u16, Idu) {
         let r = self.registers;
         match idle {
@@ -82,6 +86,8 @@ impl Snapshot {
         }
     }
 
+    #[allow(clippy::inline_always, reason = "measured hot-path SM83 cycle loop")]
+    #[inline(always)]
     pub(crate) fn propose(&self, step: Step, seq: u32) -> Proposal {
         let r = self.registers;
         let (kind, addr, idu, data, role) = match step {
@@ -154,6 +160,8 @@ impl Snapshot {
         }
     }
 
+    #[allow(clippy::inline_always, reason = "measured hot-path SM83 cycle loop")]
+    #[inline(always)]
     pub(crate) fn commit(
         &mut self,
         step: Step,
@@ -233,7 +241,9 @@ impl Snapshot {
         (flow, Completion::None)
     }
 
-    fn fetch(&mut self, data: u8) -> Flow {
+    #[allow(clippy::inline_always, reason = "measured hot-path SM83 cycle loop")]
+    #[inline(always)]
+    pub(crate) fn fetch(&mut self, data: u8) -> Flow {
         self.ir = data;
         let r = &mut self.registers;
         self.opcode_addr = r.pc;
@@ -279,6 +289,7 @@ impl Snapshot {
         }
     }
 
+    #[inline]
     fn cb_fetch(&mut self, data: u8) -> Flow {
         self.ir = data;
         let r = &mut self.registers;
@@ -293,6 +304,8 @@ impl Snapshot {
         }
     }
 
+    #[allow(clippy::inline_always, reason = "measured hot-path SM83 cycle loop")]
+    #[inline(always)]
     fn immediate(&mut self, imm: Immediate, data: u8) -> Flow {
         self.registers.pc = self.registers.pc.wrapping_add(1);
         match imm {
@@ -324,6 +337,7 @@ impl Snapshot {
         Flow::Continue
     }
 
+    #[inline]
     fn read_data(&mut self, action: ReadAction, data: u8) {
         let r = &mut self.registers;
         match action {
@@ -335,6 +349,7 @@ impl Snapshot {
         }
     }
 
+    #[inline]
     fn post_index(&mut self) {
         let r = &mut self.registers;
         let hl = r.pair(2);
@@ -345,11 +360,12 @@ impl Snapshot {
         }
     }
 
+    #[allow(clippy::inline_always, reason = "measured hot-path SM83 cycle loop")]
+    #[inline(always)]
     fn idle(&mut self, action: Idle) -> Flow {
         let r = &mut self.registers;
         let pair = (self.ir >> 4) & 3;
         match action {
-            Idle::None => {}
             Idle::IncDecPair => {
                 let value = r.pair(pair);
                 r.set_pair(
@@ -372,7 +388,7 @@ impl Snapshot {
                 }
             }
             Idle::ReturnCheck if !r.condition(self.ir) => return Flow::End,
-            Idle::ReturnCheck => {}
+            Idle::None | Idle::ReturnCheck => {}
             Idle::AddSp => r.sp = r.sp_offset(self.byte),
             Idle::LoadHlSp => {
                 let value = r.sp_offset(self.byte);
@@ -383,6 +399,7 @@ impl Snapshot {
         Flow::Continue
     }
 
+    #[inline]
     fn set_high(&mut self, data: u8) {
         self.wz = u16::from_le_bytes([self.wz.to_le_bytes()[0], data]);
     }

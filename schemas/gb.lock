@@ -1,3 +1,13 @@
 # Append only. See docs/specs/STATE-FILE-FORMAT.md §5 for the row format.
 47424354 1 a22c65306d62473f
 # GBCT v2 adds tier-2 mapper state (HuC1/HuC3/TAMA5/MBC6/MMM01/unlicensed). Pin its digest in the consolidated M-GB check.
+# M-GB consolidated layout pins (ADR-0025 §6; shared SM83/GBAP live in schemas/shared.lock).
+47424244 2 5f2f81dae2b4a44c
+47425050 2 fe20364ad27511d5
+4742544d 1 f3f0781bbd405b46
+47424a50 1 824e9558aa06ac4e
+47425349 1 c234801dbf1b0795
+4742444d 2 2d525a463c93c5b1
+47424354 2 4c038f7dfc904484
+47424d58 1 cc5372d1ba2daa51
+47425347 1 5350d8a550658ae2

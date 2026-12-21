@@ -5,8 +5,8 @@
 //!
 //! DMG 0/A/B/C and Game Boy Pocket (MGB) are monochrome profiles. CGB 0/A/B/C/D/E
 //! are color profiles with a separately latched cartridge mode. SGB/SGB2 use a
-//! monochrome Game Boy SoC on an SNES cartridge and require the host composition.
-//! AGB is a later host profile for Game Boy software. Board model, SoC revision,
+//! monochrome Game Boy `SoC` on an SNES cartridge and require the host composition.
+//! AGB is a later host profile for Game Boy software. Board model, `SoC` revision,
 //! boot image revision and cartridge mode are separate inputs. \[1]\[2]\[3]\[5]
 //!
 //! # Overview
@@ -121,20 +121,20 @@
 //!    beyond that boundary (consensus \[1]\[3]). For ordinary CPU accesses to
 //!    $FEA0–$FEFF, apply the OAM gate first. On monochrome profiles, unblocked
 //!    reads are $00 and writes generally have no storage. A write coincident
-//!    with the first scan row can still affect that row in SameBoy. Forward
+//!    with the first scan row can still affect that row in `SameBoy`. Forward
 //!    DMG-family driven addresses through $FEFF to the R-PPU corruption logic.
 //!    For CGB 0–C, decode the low byte with its bits 3 and 4 cleared and use
 //!    the resulting address in separate RAM. For CGB D, $A0–$BF are direct,
 //!    and $C0–$FF alias onto $F0–$FF by low nibble. CGB E and AGB read the
-//!    high nibble of the low address byte in both nibbles ($FEAx gives $AA)
+//!    high nibble of the low address byte in both nibbles ($`FEAx` gives $AA)
 //!    and discard writes. The early CGB aliases and scan exception are
-//!    single-source (SameBoy), U-2041. \[1]\[3]\[6]
+//!    single-source (`SameBoy`), U-2041. \[1]\[3]\[6]
 //!
 //! 2. **Interrupts.** IF writes replace the five request bits, and reads
 //!    force bits 7:5 high. Device assertions set request bits independently
 //!    of IE and IME. IE retains all eight written bits and returns them
 //!    unchanged on reads. The CPU sample is `IE & IF & $1F`. Priority from
-//!    highest to lowest is VBlank, STAT, timer, serial, joypad (bits 0–4,
+//!    highest to lowest is `VBlank`, STAT, timer, serial, joypad (bits 0–4,
 //!    vectors $0040/$0048/$0050/$0058/$0060). CPU acknowledge clears the
 //!    chosen IF bit at the dispatch strobe. The CPU contract covers the
 //!    stack-write-to-IE and later IF re-sample cases (§§6, 11). Register
@@ -145,7 +145,7 @@
 //!    - KEY1 bit 0 arms the next eligible STOP. A switch clears the arm,
 //!      resets DIV and reflects the new speed in bit 7. The board runs the
 //!      W/P/K sequence and pause from `top-sm83` §§8–9. The baseline uses
-//!      SameBoy's 131,080 CPU T-cycle pause with no pending IRQ, and none
+//!      `SameBoy`'s 131,080 CPU T-cycle pause with no pending IRQ, and none
 //!      with a pending IRQ. Pan Docs reports 8,200 T-cycles. Keep U-2001
 //!      open. KEY1's latch bit is independent of CPU speed. \[1]\[3]\[6]
 //!    - VBK selects the VRAM bank for CPU and DMA. SVBK latches bits 2:0:
@@ -153,18 +153,18 @@
 //!      WRAM and echo apertures. For a normal compatibility boot, VRAM and
 //!      switchable WRAM stay at 0 and 1 respectively. Color compatibility
 //!      keeps the VBK read (normally $FE). Consensus for native banking,
-//!      single-source (SameBoy) for the read/write visibility in the table
+//!      single-source (`SameBoy`) for the read/write visibility in the table
 //!      where Pan Docs differs. \[1]\[3]
 //!    - KEY0 is write-only while the overlay is enabled. The native boot path
 //!      sends the cartridge's color header byte. The monochrome path writes
-//!      $04. Bit 2 selects DMG compatibility, and the SameBoy baseline also
+//!      $04. Bit 2 selects DMG compatibility, and the `SameBoy` baseline also
 //!      disables native mode for bit 3. FF50 locks the choice until reset.
 //!      OPRI bit 0 selects OAM index priority (0) or X-coordinate priority
 //!      (1). During boot or with KEY0 bit 3 set, OPRI updates PPU priority.
 //!      After ordinary native boot it changes the readable latch only.
 //!      R-PPU owns the resulting sprite ordering. U-2041. \[1]\[3]
 //!    - RP's stable stub returns `(latch & $C1) | $2E`, with bit 4 forced
-//!      high except on CGB E (single-source (SameBoy)). Only with bits 7:6
+//!      high except on CGB E (single-source (`SameBoy`)). Only with bits 7:6
 //!      both high and effective light present on CGB does bit 1 read zero.
 //!      An unconnected endpoint supplies no external light. Forward LED
 //!      transitions and accept a timestamped effective receiver level.
@@ -181,7 +181,7 @@
 //!      reads channels 4 and 3. Inactive channels contribute zero. APU owns
 //!      the instantaneous values and early CGB transient PCM masks. No
 //!      meaning for FF72–75 beyond their register behavior is required for
-//!      normal cartridge operation. Single-source (SameBoy) for PCM and
+//!      normal cartridge operation. Single-source (`SameBoy`) for PCM and
 //!      compatibility details, U-2041 for undocumented semantics. \[1]\[3]
 //!
 //! 4. **Boot overlay and profile selection.** Reset starts at PC $0000 with
@@ -210,10 +210,10 @@
 //!    ```
 //!
 //!    Boot names identify ROM versions rather than mainboard markings.
-//!    DMG 0/A/C extend the SameBoy DMG-family baseline where measurements
+//!    DMG 0/A/C extend the `SameBoy` DMG-family baseline where measurements
 //!    are absent, since this reference implements DMG B. MGB has its own
 //!    image and power-on profile even for tests shared with DMG A/B/C.
-//!    AGB-A is the later host baseline in SameBoy. AGB0 carries a separate
+//!    AGB-A is the later host baseline in `SameBoy`. AGB0 carries a separate
 //!    boot identity, with early-host timing still open. \[1]\[2]\[3]\[5]
 //!
 //! 5. **Official boot handover.** Take the snapshot just before the first
@@ -336,7 +336,7 @@
 //!    ```
 //!
 //!    The PPU is LCD-enabled with the boot-produced LY, STAT and dot phase.
-//!    DMG0 is in VBlank and DMG/MGB have coincidence at line zero in the
+//!    DMG0 is in `VBlank` and DMG/MGB have coincidence at line zero in the
 //!    Pan Docs snapshot. Later reads in the Mooneye boot I/O probes see
 //!    different modes and lines. Preserve live PPU phase across the FF50
 //!    strobe. NR52 indicates APU power on, pulse 1 active on the non-SGB
@@ -362,7 +362,7 @@
 //!    yield identical bytes and reset must not consult host time or entropy.
 //!    This defines distribution targets, with the stream algorithm to be
 //!    frozen by implementation before savestate/test fixtures rely on it.
-//!    The distribution is single-source (SameBoy) where available. (p)
+//!    The distribution is single-source (`SameBoy`) where available. (p)
 //!    below is the probability of a set bit, before boot writes. \[1]\[3]
 //!
 //!    ```text
@@ -386,7 +386,7 @@
 //!    ```
 //!
 //!    Pan Docs reports varying cold patterns and power retention in volatile
-//!    RAM and indeterminate newly powered SRAM. SameBoy and Gambatte agree
+//!    RAM and indeterminate newly powered SRAM. `SameBoy` and Gambatte agree
 //!    on the fresh cart RAM $FF fallback, a constant function of the seed. Always restore
 //!    loaded durable bytes verbatim. Board reset must never apply a cold fill
 //!    over them. Seed early CGB extra OAM and initial color palette RAM;
@@ -420,7 +420,7 @@
 //!    Ordinary gated reads supply $FF and gated writes drop their ordinary
 //!    store. A DMG-family OAM corruption event can still occur. During the
 //!    steady-state OAM DMA copy, apply these source-specific predicates
-//!    (single-source (SameBoy) \[3]). Apply the read/write substitution below
+//!    (single-source (`SameBoy`) \[3]). Apply the read/write substitution below
 //!    on top of them. A CPU cycle with an OAM DMA conflict still completes;
 //!    a GDMA or HDMA hold retains the CPU proposal and later retries the
 //!    same strobe without duplicate effects. \[6]
@@ -436,7 +436,7 @@
 //!    The $FF46 write starts a one-M-cycle warm-up before the first copy
 //!    at M=2 relative to the write. A restart preserves the OAM block
 //!    during warm-up. After warm-up there are 160 byte slots at four CPU
-//!    T-cycles each. SameBoy pauses byte copying during HALT/STOP, retaining
+//!    T-cycles each. `SameBoy` pauses byte copying during HALT/STOP, retaining
 //!    the transfer state (U-2041). Monochrome DMA above $DFFF clears source
 //!    bit 13 and reads WRAM. Color copies $FF for that range. Color conflicting CART
 //!    reads during an invalid DMA source yield $FF and writes are ignored.
@@ -447,7 +447,7 @@
 //!    Conflicted writes typically lose the requested store. On color a
 //!    conflict resolved to a source address below $A000 can clear the
 //!    current DMA destination byte in OAM.
-//!    For sources at or above $A000, the substituted byte is ANDed with
+//!    For sources at or above $A000, the substituted byte is `ANDed` with
 //!    the current OAM byte on mono and CGB B, replaced on CGB 0/A and AGB,
 //!    and left alone on CGB C/D/E (except W redirection above). On CGB E/AGB,
 //!    a conflicting write resolved below $A000 can also reach the selected
@@ -455,23 +455,23 @@
 //!
 //!    VRAM DMA uses a 16-byte aligned source and destination and native
 //!    VBK for the destination. Source is CART ROM, CART external or
-//!    $C000–$DFFF. SameBoy uses the bus latch for invalid source regions.
+//!    $C000–$DFFF. `SameBoy` uses the bus latch for invalid source regions.
 //!    FF51/52 supply source high byte and low nibble-aligned byte.
 //!    FF53/54 supply destination low 13 bits, aligned to 16. FF55 starts
-//!    GDMA (all blocks) or arms HDMA (one block per visible HBlank, including
-//!    immediate first burst when already in eligible HBlank). With LCD off
+//!    GDMA (all blocks) or arms HDMA (one block per visible `HBlank`, including
+//!    immediate first burst when already in eligible `HBlank`). With LCD off
 //!    there can be one initial HDMA block with later bursts waiting for
-//!    HBlank. While armed between bursts there is no CPU hold. FF55 bit 7
+//!    `HBlank`. While armed between bursts there is no CPU hold. FF55 bit 7
 //!    reads low while armed/active, high when idle. Bits 6:0 are remaining
 //!    blocks minus one and completion returns $FF. Writing bit 7 clear
 //!    during HDMA cancels it. Pan Docs reports actual remaining count on
-//!    cancel, while SameBoy derives it from the cancellation write. Keep
+//!    cancel, while `SameBoy` derives it from the cancellation write. Keep
 //!    the D1 fallback for this collision/protocol detail pending U-2041.
 //!    One block has 32 base T-cycles of data movement (8 normal or 16 double
 //!    CPU M-cycles), with the reference's one byte-slot startup overhead
 //!    of two base T-cycles before a run. \[1]\[3]
 //!
-//!    A PPU VRAM fetch during VRAM DMA reads zero in SameBoy and signals
+//!    A PPU VRAM fetch during VRAM DMA reads zero in `SameBoy` and signals
 //!    its address to the DMA destination conflict resolver. With no PPU
 //!    fetch the VRAM DMA write proceeds, also reaching the other bank if
 //!    the PPU write gate is closed. With a fetch, CGB E or double speed
@@ -485,7 +485,7 @@
 //!    active, VRAM DMA takes priority and OAM DMA advances slots with
 //!    potential OAM corruption rather than safely deferring its copy.
 //!    Mixed DMA, HALT/STOP interactions and exact conflict phases are
-//!    U-2041, U-2000 and U-2008. Single-source (SameBoy). \[3]\[6]
+//!    U-2041, U-2000 and U-2008. Single-source (`SameBoy`). \[3]\[6]
 //!
 //! 8. **Community ROM catalogue and acceptance scope.** ROM SHA-1s below are
 //!    from `corpus/testroms/gb.sha1` (bundle v7.0). Each path is relative to
@@ -658,7 +658,7 @@
 //!    of a matching hardware result for those behaviors.
 //!
 //! 9. **Divergences.** The consumers can qualify these separately from
-//!    agreed functional behavior. Confidence is single-source (SameBoy)
+//!    agreed functional behavior. Confidence is single-source (`SameBoy`)
 //!    for the D1 fallbacks, except for the hardware-based TIMA cancellation
 //!    rule and boot probes. \[1]\[3]\[4]\[5]\[8]\[13]
 //!
@@ -715,14 +715,14 @@
 //!    with SGB variants shifted by their test setup), and `boot_hwio-*.s:90–115`
 //!    (I/O probes and masks). These files report verified results on named
 //!    hardware families with unit identities in the README.
-//! 6. TopEmu at `c6937599426ce93e17dc3c64116220601f5ec503`,
+//! 6. `TopEmu` at `c6937599426ce93e17dc3c64116220601f5ec503`,
 //!    `crates/top-sm83/src/lib.rs:355–421,455–604,617–623`, M-GB #742,
 //!    R-SYS #761, R-PPU #755, the boot cuts #766/#793/#804 and R-LINK #769.
 //! 7. c-sp, [Game Boy Test ROMs bundle](https://github.com/c-sp/gameboy-test-roms/tree/8e1f6d7f3a1d8683f11fdf23008d1b1b26e51b52)
 //!    at `8e1f6d7f3a1d8683f11fdf23008d1b1b26e51b52`. `src/howto/gambatte.md:6–36`,
 //!    `src/howto/blargg.md:6–66`, `src/howto/same-suite.md:6–20`,
 //!    `src/howto/age-test-roms.md:6–32`, `src/howto/mealybug-tearoom-tests.md:6–29`.
-//!    TopEmu at the revision in \[6], `corpus/README.md:31–82`,
+//!    `TopEmu` at the revision in \[6], `corpus/README.md:31–82`,
 //!    `corpus/testroms/gb.sha1:1–82,83–130,365–540,1941–2114,2718–2763,3628–3629,4625–4694,4862–4976,5062–5066`.
 //! 8. Gambatte authors, [Gambatte hardware tests](https://github.com/pokemon-speedrunning/gambatte-core/tree/d819bad196942db6bc31fd4196b911584c415594)
 //!    at `d819bad196942db6bc31fd4196b911584c415594`,
@@ -941,10 +941,10 @@ pub fn power_on_byte(seed: u64, profile: GbProfile, region: RamRegion, offset: u
             GbProfile::Cgb0 | GbProfile::CgbA | GbProfile::CgbB | GbProfile::CgbC => {
                 let bit3 = (offset >> 3) & 1;
                 let bit11 = (offset >> 11) & 1;
-                if bit3 != bit11 {
-                    0x00
-                } else {
+                if bit3 == bit11 {
                     d(0) | d(1) | d(2) | d(3) | d(4) // p = 31/32
+                } else {
+                    0x00
                 }
             }
             GbProfile::CgbD => {
@@ -1430,7 +1430,7 @@ pub enum VramDmaPhase {
     Tail = 4,
 }
 
-/// Deterministic CGB General-Purpose and HBlank VRAM DMA engine state (`$FF51–$FF55`).
+/// Deterministic CGB General-Purpose and `HBlank` VRAM DMA engine state (`$FF51–$FF55`).
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 #[allow(
     clippy::struct_excessive_bools,
@@ -1455,7 +1455,7 @@ pub struct GbVramDmaState {
     /// Bytes transferred so far within the current 16-byte block (`0..16`).
     #[id(6)]
     pub byte_in_block: u8,
-    /// True while HBlank DMA is armed across scanlines.
+    /// True while `HBlank` DMA is armed across scanlines.
     #[id(7)]
     pub hdma_armed: bool,
     /// True while a continuous GDMA burst is pending or active.
@@ -1470,7 +1470,7 @@ pub struct GbVramDmaState {
     /// Scheduled `DomainId::Gb` tick for the next burst step (`u64::MAX` when not holding CPU).
     #[id(11)]
     pub next_tick_at: u64,
-    /// Whether the CPU entered `HALT` while PPU was already in eligible mode-0 HBlank (R-PPU §9).
+    /// Whether the CPU entered `HALT` while PPU was already in eligible mode-0 `HBlank` (R-PPU §9).
     #[id(12)]
     pub halt_entered_in_mode0: bool,
     /// Whether an HDMA block has already been granted on the current visible scanline.
@@ -1570,16 +1570,7 @@ impl GbVramDmaState {
             return;
         }
 
-        if !hblank_mode {
-            // Start continuous GDMA burst of `blocks` 16-byte blocks.
-            self.hdma_armed = false;
-            self.gdma_mode = true;
-            self.blocks_remaining = blocks;
-            self.burst_blocks_left = blocks;
-            self.byte_in_block = 0;
-            self.reg_ff55_low = count_m1;
-            self.phase = VramDmaPhase::PendingStart;
-        } else {
+        if hblank_mode {
             // Arm or reload HBlank DMA; grant an immediate block if LCD is off or already in HBlank.
             self.gdma_mode = false;
             self.hdma_armed = true;
@@ -1593,10 +1584,19 @@ impl GbVramDmaState {
                     self.hblank_used_on_line = true;
                 }
             }
+        } else {
+            // Start continuous GDMA burst of `blocks` 16-byte blocks.
+            self.hdma_armed = false;
+            self.gdma_mode = true;
+            self.blocks_remaining = blocks;
+            self.burst_blocks_left = blocks;
+            self.byte_in_block = 0;
+            self.reg_ff55_low = count_m1;
+            self.phase = VramDmaPhase::PendingStart;
         }
     }
 
-    /// Queue a single 16-byte HDMA block burst (from HBlank edge, LCD-off, or HALT wake).
+    /// Queue a single 16-byte HDMA block burst (from `HBlank` edge, LCD-off, or HALT wake).
     pub const fn request_hblank_block(&mut self) {
         if self.hdma_armed && matches!(self.phase, VramDmaPhase::Idle) && self.blocks_remaining > 0
         {
@@ -1705,7 +1705,7 @@ pub struct GbDmaState {
     /// Next DMA source address (`raw_source + 1`) used by conflict/alias predicates.
     #[id(9)]
     pub next_source: u16,
-    /// CGB General-Purpose and HBlank VRAM DMA engine (`$FF51–$FF55`).
+    /// CGB General-Purpose and `HBlank` VRAM DMA engine (`$FF51–$FF55`).
     #[id(10)]
     pub vram: GbVramDmaState,
 }
@@ -2077,6 +2077,10 @@ impl GbBoardState {
     }
 
     /// Initial board scalars for deterministic post-boot handover at tick `0`.
+    #[allow(
+        clippy::similar_names,
+        reason = "hardware register names IF (if_reg) and IE (ie_reg)"
+    )]
     #[must_use]
     pub fn handover(
         seed: u64,
@@ -2294,7 +2298,7 @@ impl GbBoardState {
             (self.frame_start - off_at) / GbTimebase::FIELD + 1
         };
         let candidate = off_at.saturating_add(k.saturating_mul(GbTimebase::FIELD));
-        if candidate >= GbTimebase::HORIZON {
+        if candidate == GbTimebase::HORIZON {
             None
         } else {
             Some(candidate)
@@ -2310,7 +2314,7 @@ impl GbBoardState {
             || (self.svbk & !0x07) != 0
             || (self.rp_reg & !0xc1) != 0
             || (self.ff75 & !0x70) != 0
-            || self.speed_switch_until >= GbTimebase::HORIZON
+            || self.speed_switch_until == GbTimebase::HORIZON
             || (profile.is_monochrome()
                 && (self.double_speed
                     || self.key1_arm
@@ -2322,8 +2326,7 @@ impl GbBoardState {
                     || self.ff74 != 0
                     || self.ff75 != 0
                     || self.speed_switch_until != 0))
-            || self.frame_start >= GbTimebase::HORIZON
-            || self.frame_deadline > GbTimebase::HORIZON
+            || self.frame_start == GbTimebase::HORIZON
             || self.frame_deadline
                 != self
                     .frame_start
@@ -2333,12 +2336,12 @@ impl GbBoardState {
             return Err(StateError::InvalidScalar);
         }
         if let Some(off_at) = self.lcd_off_at {
-            if off_at >= GbTimebase::HORIZON {
+            if off_at == GbTimebase::HORIZON {
                 return Err(StateError::InvalidScalar);
             }
         }
         if let Some(boundary) = self.last_boundary {
-            if boundary.at > self.frame_start || boundary.at >= GbTimebase::HORIZON {
+            if boundary.at > self.frame_start || boundary.at == GbTimebase::HORIZON {
                 return Err(StateError::InvalidScalar);
             }
         }

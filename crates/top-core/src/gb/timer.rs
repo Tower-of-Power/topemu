@@ -47,9 +47,9 @@
 //!    falling edge of the enabled signal itself can tick when disabling with
 //!    the old tap high. On CGB, Pan Docs places the enable gate after edge
 //!    detection, so disabling does not tick. Enabling while changing a high
-//!    tap to a low tap can be unit-dependent. The SameBoy baseline uses the
+//!    tap to a low tap can be unit-dependent. The `SameBoy` baseline uses the
 //!    monochrome rule across families, including no disabled-to-enabled glitch.
-//!    Use that CGB/AGB fallback (single-source (SameBoy)) pending U-2043. \[1]\[2]
+//!    Use that CGB/AGB fallback (single-source (`SameBoy`)) pending U-2043. \[1]\[2]
 //!
 //! 3. **Overflow** (consensus for visible reload and IRQ delay \[1]\[2]\[3]).
 //!    A tick taking TIMA from $FF to $00 opens the pending interval at T0.
@@ -59,16 +59,16 @@
 //!    loses to the reload. A TMA write in that M-cycle changes both registers.
 //!    A TMA write while pending updates the byte that will reload. A plain
 //!    TIMA write cannot trigger overflow. Follow the Pan Docs circuit account
-//!    for cancellation. SameBoy stages TMA at overflow and masks the pending
+//!    for cancellation. `SameBoy` stages TMA at overflow and masks the pending
 //!    read to zero, but its TIMA write path does not clear the pending IRQ.
 //!    The remaining subcycle collisions belong to U-2043 and U-2007. \[1]\[2]
 //!
-//! 4. **STOP, HALT and speed changes** (single-source (SameBoy) for transition
+//! 4. **STOP, HALT and speed changes** (single-source (`SameBoy`) for transition
 //!    timing \[2]\[4]). A real STOP entry or speed-switch DIV reset uses the
 //!    same falling-edge evaluation as the DIV write, then holds or advances
 //!    the divider according to the board's clock gates. Ordinary HALT keeps
 //!    the divider running. True STOP freezes it at zero until wake. The
-//!    SameBoy IME-clear wake path holds reset four additional CPU T-cycles.
+//!    `SameBoy` IME-clear wake path holds reset four additional CPU T-cycles.
 //!    Keep the reload phase and shared tap levels through the switch boundary.
 //!    See `top-sm83` §§8–9 for W/P/K, the pause and the speed transition.
 //!
@@ -88,7 +88,7 @@
 //! 3. mGBA authors, [mGBA](https://github.com/mgba-emu/mgba/tree/568c431e0dbd32c1a1ef24230a423d6414178195)
 //!    at `568c431e0dbd32c1a1ef24230a423d6414178195`, `src/gb/timer.c:17–119`,
 //!    `src/gb/io.c:392–420`.
-//! 4. TopEmu, `crates/top-sm83/src/lib.rs:455–514,563–604` at
+//! 4. `TopEmu`, `crates/top-sm83/src/lib.rs:455–514,563–604` at
 //!    `c6937599426ce93e17dc3c64116220601f5ec503`.
 
 use top_state::{MemBlock, Pod, StateError, Stateful};
@@ -248,6 +248,52 @@ impl GbTimerState {
         self.pending_tac_write = Some(value & 0x07);
     }
 
+    /// Apply a CPU write to `$FF04` (`DIV`) immediately on the CPU strobe T-cycle.
+    pub fn write_div(&mut self, double_speed: bool) -> DividerEdges {
+        self.pending_div_reset = false;
+        let old_div = self.div_counter;
+        let old_sig = Self::timer_signal(old_div, self.tac);
+        self.div_counter = 0;
+        if old_sig {
+            self.clock_tima();
+        }
+        let div_apu_bit = if double_speed { 13 } else { 12 };
+        DividerEdges {
+            tima_irq: false,
+            div_apu_fall: bit_fell(old_div, 0, div_apu_bit),
+            serial_slow_fall: bit_fell(old_div, 0, 7),
+            serial_fast_fall: bit_fell(old_div, 0, 2),
+        }
+    }
+
+    /// Apply a CPU write to `$FF07` (`TAC`) immediately on the CPU strobe T-cycle.
+    pub fn write_tac(&mut self, value: u8) {
+        let new_tac = value & 0x07;
+        let old_tac = self.tac;
+        self.tac = new_tac;
+        self.pending_tac_write = None;
+        if !self.stopped && self.div_hold_ticks == 0 {
+            let new_div = self.div_counter;
+            let old_div = new_div.wrapping_sub(1);
+            let old_before = Self::timer_signal(old_div, old_tac);
+            let old_after = Self::timer_signal(new_div, old_tac);
+            if old_before && !old_after {
+                return;
+            }
+            let new_before = Self::timer_signal(old_div, new_tac);
+            let new_after = Self::timer_signal(new_div, new_tac);
+            if (old_before && !new_before) || (new_before && !new_after) {
+                self.clock_tima();
+            }
+        } else {
+            let old_sig = Self::timer_signal(self.div_counter, old_tac);
+            let new_sig = Self::timer_signal(self.div_counter, new_tac);
+            if old_sig && !new_sig {
+                self.clock_tima();
+            }
+        }
+    }
+
     /// Apply a CPU write to `$FF05` (`TIMA`).
     ///
     /// - During `Pending`, stores `value` and cancels both the reload and `IF.2`.
@@ -303,25 +349,38 @@ impl GbTimerState {
     /// the mature reload pipeline, then applies the natural divider increment or
     /// staged `DIV` reset and any resulting falling-edge `TIMA` increment.
     pub fn tick_t_cycle(&mut self, double_speed: bool) -> DividerEdges {
+        self.tick_t_cycle_after_strobe(double_speed, false)
+    }
+
+    /// Variant of [`Self::tick_t_cycle`] that skips advancing `reload_ticks` on the
+    /// exact tick where a preceding CPU strobe (`write_div`/`write_tac`) opened `Pending`.
+    #[inline]
+    pub fn tick_t_cycle_after_strobe(
+        &mut self,
+        double_speed: bool,
+        skip_reload: bool,
+    ) -> DividerEdges {
         // 1. Advance an already-open reload phase by one T-cycle.
         let mut tima_irq = false;
         let mut matured_now = false;
-        match self.reload_phase {
-            ReloadPhase::Idle => {}
-            ReloadPhase::Pending => {
-                self.reload_ticks -= 1;
-                if self.reload_ticks == 0 {
-                    self.tima = self.tma;
-                    self.reload_phase = ReloadPhase::Reloading;
-                    self.reload_ticks = 4;
-                    tima_irq = true;
-                    matured_now = true;
+        if !skip_reload {
+            match self.reload_phase {
+                ReloadPhase::Idle => {}
+                ReloadPhase::Pending => {
+                    self.reload_ticks -= 1;
+                    if self.reload_ticks == 0 {
+                        self.tima = self.tma;
+                        self.reload_phase = ReloadPhase::Reloading;
+                        self.reload_ticks = 4;
+                        tima_irq = true;
+                        matured_now = true;
+                    }
                 }
-            }
-            ReloadPhase::Reloading => {
-                self.reload_ticks -= 1;
-                if self.reload_ticks == 0 {
-                    self.reload_phase = ReloadPhase::Idle;
+                ReloadPhase::Reloading => {
+                    self.reload_ticks -= 1;
+                    if self.reload_ticks == 0 {
+                        self.reload_phase = ReloadPhase::Idle;
+                    }
                 }
             }
         }

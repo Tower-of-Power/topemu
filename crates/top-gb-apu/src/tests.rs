@@ -142,7 +142,7 @@ fn wave_retrigger_copies_selected_byte_or_majority_block() {
             (0x1e, 0x87),
         ],
     );
-    step(&mut apu, 4);
+    step(&mut apu, 3);
     write(&mut apu, &[(0x1e, 0x87)]);
     assert_eq!(apu.wave_ram[0], 0x33);
     step(&mut apu, 4);
@@ -299,7 +299,7 @@ fn cgb_pcm12_pcm34_readback_and_dmg_mask() {
             (0x30, 0x95),
             (0x1a, 0x80),
             (0x1c, 0x20),
-            (0x1d, 0xfe),
+            (0x1d, 0xf8),
             (0x1e, 0x87),
             (0x21, 0xc0),
             (0x22, 0x08),

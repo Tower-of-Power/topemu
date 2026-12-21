@@ -7,12 +7,12 @@
 //! - **Super Game Boy (SGB1, 1994):** SNES / Super Famicom adapter cartridge
 //!   (PCBs `SGB-R-10`, `SGB-N-10`; ROM revisions `SYS-SGB-1`, `SYS-SGB-2`,
 //!   `SYS-SGB-NT`; 256 KiB SNES BIOS v1.0/v1.1/v1.2). Pairs an embedded
-//!   DMG-derived SoC (`SGB-CPU 01`, 256-byte boot ROM role `gb-sgb`) with the
+//!   DMG-derived `SoC` (`SGB-CPU 01`, 256-byte boot ROM role `gb-sgb`) with the
 //!   ICD2 bridge ASIC (`ICD2-R` or `ICD2-N`). Runs on both NTSC and PAL SNES
 //!   consoles using the host master clock. \[1]\[2]\[4]\[5]\[6]
 //! - **Super Game Boy 2 (SGB2, 1998):** Japan-only Super Famicom adapter
 //!   cartridge (PCB `SHVC-SGB2-01`; 512 KiB SNES BIOS v1.0). Pairs an embedded
-//!   MGB-derived SoC (`CPU SGB2`, 256-byte boot ROM role `gb-sgb2`) with the
+//!   MGB-derived `SoC` (`CPU SGB2`, 256-byte boot ROM role `gb-sgb2`) with the
 //!   ICD2 bridge, a dedicated 20.971520 MHz crystal oscillator, a physical
 //!   Game Boy link-cable port, and power/link LEDs. \[1]\[2]\[4]\[5]
 //! - **Composition scope:** Per ADR-0025 §9 \[10], this module specifies the
@@ -52,7 +52,7 @@
 //!    holds or releases the Game Boy reset line via `$6003` bit 7.
 //!
 //! Game Boy stereo audio does not pass through ICD2 registers: the embedded
-//! SoC's analog `SO1`/`SO2` outputs route directly to SNES cartridge edge
+//! `SoC`'s analog `SO1`/`SO2` outputs route directly to SNES cartridge edge
 //! connector pins 31 (Left) and 62 (Right), where the SNES board analog-mixes
 //! them with the S-APU / S-DSP before the AV multi-out. \[4]\[6]\[10]
 //!
@@ -68,7 +68,7 @@
 //! ## SNES-side ICD2 window
 //!
 //! Mapped on SNES banks `$00–$3F` and `$80–$BF` across `$6000–$67FF` and
-//! `$7000–$7FFF` (LoROM program ROM occupies `$8000–$FFFF` and high-bank
+//! `$7000–$7FFF` (`LoROM` program ROM occupies `$8000–$FFFF` and high-bank
 //! mirrors). Partial address decode uses mask `$40F80F` (`A22`, `A15–A11`,
 //! `A3–A0`; consensus \[1]\[6], see U-2072 for mirror and open-bus details).
 //!
@@ -113,7 +113,7 @@
 //!    (consensus \[1]\[6], `ares/sfc/coprocessor/icd/io.cpp:1-3`,
 //!    `mia/Database/Super Famicom Boards.bml:111,572`). Reading `$600F`
 //!    (`ICD_VER`) identifies the ICD2 chip stepping: `ares` returns constant
-//!    `$21` (`io.cpp:14-17`), while `Fullsnes` and NESdev hardware surveys
+//!    `$21` (`io.cpp:14-17`), while `Fullsnes` and `NESdev` hardware surveys
 //!    report `$21` on unbranded-package ICD2-R units and `$61` on logo-marked
 //!    ICD2-R units (single-source hardware documentation \[6]). On `$21`
 //!    silicon, reads of write-only or unassigned ports leak internal mirrors
@@ -138,11 +138,11 @@
 //!    (MSB first, producing standard 2bpp GB/SNES planar tiles; single-source
 //!    (ares) \[1] `interface.cpp:12-20`, consistent with `Fullsnes` \[6]).
 //!
-//!    - **Sync edges:** At horizontal reset (end of HBlank / mode-0 exit in
+//!    - **Sync edges:** At horizontal reset (end of `HBlank` / mode-0 exit in
 //!      `ares`, `ares/gb/ppu/ppu.cpp:150-152`, `interface.cpp:1-5`), the pixel
 //!      counter clears to 0, the scanline counter increments, and whenever
 //!      `(scanline & 7) == 0`, the write bank advances modulo 4. At vertical
-//!      reset (exit from VBlank / mode-1 exit, `ppu.cpp:154-156`,
+//!      reset (exit from `VBlank` / mode-1 exit, `ppu.cpp:154-156`,
 //!      `interface.cpp:7-10`), both pixel and scanline counters reset to 0
 //!      (the write bank itself is not cleared on vertical reset). `SameBoy`'s
 //!      external-host LLE mode exposes matching pixel, horizontal-reset, and
@@ -151,8 +151,8 @@
 //!    - **SNES polling and readout:** Reading `$6000` returns the active tile
 //!      row in bits 7–3 and the current write bank in bits 1–0 (bit 2 is 0).
 //!      `ares` returns `(scanline & ~7) | write_bank` (`io.cpp:5-7`, yielding
-//!      tile rows 18–19 during VBlank lines 144–153), whereas `Fullsnes`
-//!      reports bits 7–3 holding `$11` (row 17) during VBlank (U-2072). Writing
+//!      tile rows 18–19 during `VBlank` lines 144–153), whereas `Fullsnes`
+//!      reports bits 7–3 holding `$11` (row 17) during `VBlank` (U-2072). Writing
 //!      `$6001` latches the 2-bit read bank and resets the 9-bit read pointer
 //!      to 0 (`io.cpp:39-44`). Each read from `$7800–$780F` returns the byte at
 //!      `read_bank * 512 + read_ptr` and post-increments `read_ptr` modulo 512,
@@ -262,7 +262,7 @@
 //!      `SGB_Command_Multiplayer.md:22-27`). *Known `ares` defect:*
 //!      `ares/sfc/coprocessor/icd/io.cpp:47-51` applies bitwise-complement
 //!      masks (`~0`, `~1`, `~3`) on `$6003` writes instead of `0`, `1`, `3`;
-//!      TopEmu adopts the hardware-consistent non-inverted mask (`0`, `1`, `3`)
+//!      `TopEmu` adopts the hardware-consistent non-inverted mask (`0`, `1`, `3`)
 //!      matching `ares`'s `JOYP` handler and `Pan Docs` (`sgb-mlt-test`).
 //!      `SameBoy` additionally models an extra glitch increment for `MLT_REQ`
 //!      value `2` (`Core/sgb.c:383-388`, U-2075).
@@ -395,7 +395,7 @@
 //!      palettes 4–6; `SGB_Command_Border.md:40-99` \[4]). Colour index 0 in
 //!      border tiles is transparent (revealing the GB window or backdrop);
 //!      non-zero border pixels inside tiles `6..25 × 5..22` intentionally
-//!      overlay the GB screen (used by *Mario's Picross* and *WildSnake*).
+//!      overlay the GB screen (used by *Mario's Picross* and *`WildSnake`*).
 //!    - **GB palettes and shared backdrop colour 0:** Four 4-colour RGB555
 //!      palettes (0–3) colour the GB screen: GB shades White, Light Gray, Dark
 //!      Gray, and Black map to SNES palette indices 0, 1, 2, and 3
@@ -488,7 +488,7 @@
 //!       `$C000–$C05F`, expands the logo into VRAM `$8010–$819F` as a static
 //!       map, sets CH1 period without triggering it (silent GB-side boot), and
 //!       sends the six header packets (`$F1, $F3, $F5, $F7, $F9, $FB`) over
-//!       `JOYP`, waiting 4 observed VBlanks after each packet. Performs **no**
+//!       `JOYP`, waiting 4 observed `VBlanks` after each packet. Performs **no**
 //!       logo or checksum check on the GB side; the SNES BIOS validates the
 //!       header and resets the GB via `$6003.7` on failure.
 //!     - **Register and I/O handover at `$0100` prefetch (after `$FF50` write):**
@@ -545,7 +545,7 @@
 //! # Known unknowns
 //!
 //! - U-2072 — ICD2 partial address decode, `$600F` (`$21` vs `$61`) unused-port
-//!   mirrors/open bus, `$6000` VBlank row clamp, and `$7000` clear edge.
+//!   mirrors/open bus, `$6000` `VBlank` row clamp, and `$7000` clear edge.
 //! - U-2073 — ICD2 clock-divider live switching phase, ÷4 hardware instability
 //!   mechanism, and `$6003.7` reset-pin vs clock-gate semantics.
 //! - U-2074 — ICD2 LCD pin sync edges (`CPG`/`CP`/`CPL`/`FR`), `x >= 160`
@@ -589,17 +589,17 @@
 //! 6. Martin Korth (nocash), [Fullsnes — Super Game Boy (ICD2-R / ICD2-N) I/O Map and Cartridge Audio](https://problemkaputt.de/fullsnes.htm),
 //!    ICD2 registers (`$6000–$7800`, `$600F` `$21`/`$61` revisions, 320/512-byte
 //!    row buffer) and SNES cartridge edge pins 31/62.
-//! 7. CasualPokePlayer, [sgb-mlt-test](https://github.com/CasualPokePlayer/test-roms/blob/sgb-mlt-test/src/intro.asm),
+//! 7. `CasualPokePlayer`, [sgb-mlt-test](https://github.com/CasualPokePlayer/test-roms/blob/sgb-mlt-test/src/intro.asm),
 //!    and gb-archive, [sgb-speedtest](https://github.com/gb-archive/sgb-speedtest),
 //!    hardware tests for rising-`P15` multiplayer increment and 2 M-cycle
 //!    packet pulse width.
-//! 8. TopEmu, `crates/top-core/src/gb/boot.rs:51-57` and
+//! 8. `TopEmu`, `crates/top-core/src/gb/boot.rs:51-57` and
 //!    `firmware/gb-boot/README.md:18-30,68-73,107-166` (R-BOOT #766, U-2047).
-//! 9. TopEmu, `crates/top-core/src/gb/board.rs:235-236,274-335,371-383` (R-SYS
+//! 9. `TopEmu`, `crates/top-core/src/gb/board.rs:235-236,274-335,371-383` (R-SYS
 //!    #761) and `crates/top-core/src/gb/joypad.rs:25-60`.
-//! 10. TopEmu, [ADR-0025 — Game Boy family §1, §6, §9](https://github.com/Tower-of-Power/topemu/blob/main/docs/adr/0025-game-boy-family.md)
+//! 10. `TopEmu`, [ADR-0025 — Game Boy family §1, §6, §9](https://github.com/Tower-of-Power/topemu/blob/main/docs/adr/0025-game-boy-family.md)
 //!     (issue #771; `#780`, `#820`, `#951`, `#953`).
-//! 11. TopEmu, `crates/top-gb-apu/src/lib.rs:34-40,518-530` (R-APU #759).
+//! 11. `TopEmu`, `crates/top-gb-apu/src/lib.rs:34-40,518-530` (R-APU #759).
 
 use alloc::boxed::Box;
 use core::num::NonZeroU64;
@@ -710,7 +710,7 @@ impl SgbSink for () {
     fn signal(&mut self, _at: SgbStamp, _signal: SgbSignal) {}
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Pod)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 struct PacketReceiver {
     #[id(1)]
     bytes: [u8; 16],
@@ -727,6 +727,15 @@ struct PacketReceiver {
 }
 
 impl PacketReceiver {
+    const ZERO: Self = Self {
+        bytes: [0; 16],
+        bits: 0,
+        shift: 0,
+        armed: false,
+        needs_idle: false,
+        ready: false,
+    };
+
     fn pulse(&mut self, select: u8) -> Option<[u8; 16]> {
         match select {
             0x00 => {
@@ -748,7 +757,7 @@ impl PacketReceiver {
                 self.shift = (self.shift >> 1) | (u8::from(select == 0x10) << 7);
                 self.bits += 1;
                 self.needs_idle = true;
-                if self.bits & 7 == 0 {
+                if self.bits.trailing_zeros() >= 3 {
                     self.bytes[usize::from(self.bits / 8 - 1)] = self.shift;
                     self.shift = 0;
                 }
@@ -796,7 +805,7 @@ impl Pins {
             pads: [0xff; 4],
             player: 0,
             player_mask: 0,
-            receiver: PacketReceiver::default(),
+            receiver: PacketReceiver::ZERO,
             row: [0; LCD_WIDTH],
             line: 0,
             pixels: 0,
@@ -1324,7 +1333,7 @@ impl SgbCoreDevice {
     }
 
     /// Scanline number and the already emitted shade prefix. Across a cut
-    /// at HSync this can still contain the full preceding row.
+    /// at `HSync` this can still contain the full preceding row.
     #[must_use]
     pub fn partial_row(&self) -> (u8, &[u8]) {
         (
@@ -1376,7 +1385,7 @@ impl SgbCoreDevice {
             self.gb.reset_board_at(self.gb_at);
             self.gb.ppu.emit_pending_blank_span(self.gb_at, &mut ());
             self.pins.player = 0;
-            self.pins.receiver = PacketReceiver::default();
+            self.pins.receiver = PacketReceiver::ZERO;
             self.pins.clear_row(0);
             self.phase = self.config.clock.grid().0;
             sink.signal(self.master_stamp(), SgbSignal::Audio(self.audio()));

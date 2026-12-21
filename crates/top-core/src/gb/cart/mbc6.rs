@@ -19,7 +19,7 @@
 //! (Nintendo Power GB Memory-class) NOR flash chip, which stores downloaded
 //! minigames alongside a 256-byte hidden region \[2]\[3]\[4].
 //!
-//! SameBoy does not implement MBC6 (`Core/mbc.c:1-40` leaves `$20` unmapped
+//! `SameBoy` does not implement MBC6 (`Core/mbc.c:1-40` leaves `$20` unmapped
 //! as `GB_NO_MBC`), and mGBA/ares emulate banking without flash programming.
 //! The flash command state machine therefore adopts Pan Docs / endrift /
 //! `iceboy` hardware documentation as primary evidence \[2].
@@ -79,7 +79,7 @@
 //!    banks from the 32 KiB SRAM (consensus \[2]\[3]\[4]).
 //!    - *Divergence:* At reset, mGBA initializes ROM half-banks to `2` and `3`
 //!      (mapping contiguous bytes `$4000–$7FFF`) \[3] (`src/gb/mbc.c:557-560`),
-//!      whereas ares resets both region bank registers to `0` \[4]. TopEmu
+//!      whereas ares resets both region bank registers to `0` \[4]. `TopEmu`
 //!      defaults Bank A = `2` and Bank B = `3` (matching contiguous bank 1 on
 //!      power-on), and RAM Bank A = `0`, RAM Bank B = `0`.
 //!
@@ -120,6 +120,7 @@
 //!    - 1 MiB NOR flash (`MX29F008TC-14`, initialized to `$FF` when blank),
 //!    - 256-byte hidden flash region (initialized to `$FF` when blank),
 //!    - 1-bit non-volatile sector-0 protection flag (default `false`).
+//!
 //!    `top_cart::gb` specifies the versioned durable container and import/export
 //!    interoperability with mGBA's concatenated `32 KiB SRAM + 1 MiB Flash`
 //!    and ares's split `.ram` + `.flash` files.
@@ -132,9 +133,9 @@
 //! # References
 //!
 //! 1. Lior Halphon, [SameBoy at `ea667ad79a`](https://github.com/LIJI32/SameBoy/tree/ea667ad79aa28409f034b1fd6da7304e1844750d),
-//!    `Core/mbc.c:1-40` (confirms MBC6 is unsupported in SameBoy).
-//! 2. GBDev contributors, [Pan Docs at `728441ad54`](https://github.com/gbdev/pandocs/tree/728441ad545534989550d3f6c39782af43800b3b),
-//!    `src/MBC6.md:1-178` (citing endrift GBDev thread #544 and `iceboy` NP GB Memory documentation).
+//!    `Core/mbc.c:1-40` (confirms MBC6 is unsupported in `SameBoy`).
+//! 2. `GBDev` contributors, [Pan Docs at `728441ad54`](https://github.com/gbdev/pandocs/tree/728441ad545534989550d3f6c39782af43800b3b),
+//!    `src/MBC6.md:1-178` (citing endrift `GBDev` thread #544 and `iceboy` NP GB Memory documentation).
 //! 3. Jeffrey Pfau and contributors, [mGBA at `568c431e0d`](https://github.com/mgba-emu/mgba/tree/568c431e0dbd32c1a1ef24230a423d6414178195),
 //!    `src/gb/mbc.c:66-108,244-272,394-403,556-561`, `src/gb/mbc/mbc.c:252-337`.
 //! 4. ares contributors, [ares at `f14ca4059b`](https://github.com/ares-emulator/ares/tree/f14ca4059b788e1f8e57ccafa98d70b0bdfcb558),
@@ -151,10 +152,9 @@ const UNLOCK2: usize = 0x2aaa;
 const ARRAY: usize = MBC6_SRAM_BYTES;
 const HIDDEN: usize = ARRAY + MBC6_FLASH_BYTES;
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Pod)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 #[repr(u8)]
 enum FlashMode {
-    #[default]
     Array = 0,
     Id = 1,
     Hidden = 2,
@@ -189,25 +189,21 @@ pub(super) struct Registers {
     timeout: bool,
 }
 
-impl Default for Registers {
-    fn default() -> Self {
-        Self {
-            rom_banks: [2, 3],
-            ram_banks: [0; 2],
-            ram_enabled: false,
-            gates: 0,
-            protected: false,
-            mode: FlashMode::Array,
-            unlock: 0,
-            extended: 0,
-            last_byte: None,
-            buffer: [0xff; PAGE],
-            timeout: false,
-        }
-    }
-}
-
 impl Registers {
+    pub const COLD: Self = Self {
+        rom_banks: [2, 3],
+        ram_banks: [0; 2],
+        ram_enabled: false,
+        gates: 0,
+        protected: false,
+        mode: FlashMode::Array,
+        unlock: 0,
+        extended: 0,
+        last_byte: None,
+        buffer: [0xff; PAGE],
+        timeout: false,
+    };
+
     pub fn valid(&self) -> bool {
         let programming = matches!(self.mode, FlashMode::Program | FlashMode::ProgramHidden);
         self.rom_banks.iter().all(|&bank| bank < 128)
@@ -234,7 +230,7 @@ impl Registers {
     pub fn reset(&mut self) {
         *self = Self {
             protected: self.protected,
-            ..Self::default()
+            ..Self::COLD
         };
     }
 

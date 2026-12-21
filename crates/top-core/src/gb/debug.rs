@@ -474,7 +474,7 @@ impl GbSharedObserver {
     /// True when any breakpoint, watchpoint, step, or collector is enabled.
     /// When false, [`System::gb_run_frame_debug`] takes the unmodified `Play` path.
     #[must_use]
-    pub const fn is_active(&self) -> bool {
+    pub fn is_active(&self) -> bool {
         !self.collectors.is_empty()
             || !self.homebrew_hooks.is_empty()
             || !self.exec_rules.is_empty()
@@ -1879,7 +1879,7 @@ mod tests {
         obs.on_insn_start(
             16,
             GbBankedAddress::new(GbMemoryRegion::Rom0, 0, 0x0100),
-            Sm83Registers::default(),
+            Sm83Registers::ZERO,
             None,
         );
         assert_eq!(obs.events().len(), 1);

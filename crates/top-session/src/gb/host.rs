@@ -6,11 +6,11 @@ use top_host_api::{
     ExecutionPhase, FrameOutputs, HostEvent, HostEventKind, IntegrityReport, LayerTap, Level,
     MediaControl, MemoryDescriptor, MemoryMap, OptionCategory, OptionDef, OptionSet, OptionValue,
     PortDevice, PortSet, Probe, ResetKind, RunControl, RunOutcome, SessionCaps, StateContext,
-    StateError, StateSink, StateSource, StateToken, StopReason, VideoOut,
+    StateError, StateSink, StateSource, StateToken,
 };
 
 use super::{
-    GbLcdCorrection, GbMovieEntry, GbPalette, GbSession, state,
+    GbLcdCorrection, GbMovieEntry, GbPalette, GbSession,
     video::{HEIGHT, PCM_RATE, WIDTH, ratio},
 };
 
@@ -101,32 +101,7 @@ impl CoreSession for GbSession {
         ctl: RunControl,
         out: &mut FrameOutputs<'_, 'frame>,
     ) -> RunOutcome {
-        out.video = VideoOut::None;
-        let target = state::horizon(self.cut());
-        if !matches!(self.advance(target, ctl.phase, ctl.video), Ok(Some(_))) {
-            return RunOutcome::Stopped(StopReason {
-                cut: self.cut(),
-                stops: Vec::new(),
-                device_errors: Vec::new(),
-                step_pending: false,
-                field_target: target,
-                field_finalized: false,
-            });
-        }
-        if ctl.audio && ctl.phase != ExecutionPhase::Speculative {
-            self.deliver_audio(out.audio);
-        }
-        self.debug.apu.frame_done();
-        self.capture.reset(self.system.gb_video_start());
-        if ctl.video {
-            self.present_frame(ctl.phase);
-            out.video = self
-                .retained_picture()
-                .map_or(VideoOut::None, VideoOut::Software);
-        } else {
-            self.display.invalidate();
-        }
-        RunOutcome::FrameDone
+        self.run_frame_debug(ctl, out)
     }
 
     fn save_state(
@@ -219,7 +194,7 @@ impl GbSession {
         self.set_presentation(settings)
     }
 
-    fn present_frame(&mut self, phase: ExecutionPhase) {
+    pub(super) fn present_frame(&mut self, phase: ExecutionPhase) {
         let predicted = phase == ExecutionPhase::Retained
             && self
                 .run_ahead

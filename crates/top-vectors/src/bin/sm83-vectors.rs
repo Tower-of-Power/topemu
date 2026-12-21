@@ -129,7 +129,7 @@ impl Rig {
     }
 
     fn decode_cut(mut encoded: &[u8]) -> std::result::Result<Self, StateError> {
-        let mut core = Sm83::new(Model::Dmg, Registers::default());
+        let mut core = Sm83::new(Model::Dmg, Registers::ZERO);
         let mut snapshot = core.snapshot();
         snapshot.get(&mut encoded)?;
         let mut now = 0u64;

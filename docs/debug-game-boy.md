@@ -6,10 +6,11 @@ reproduction. On a Game Boy Color, check whether the cartridge is running in nat
 or compatibility mode before interpreting the PPU or a bank selector.
 
 The panel names below are the labels in the shared **Debug → Open debugger** workspace.
-At `160d404e`, the desktop Game Boy wrapper exposes the APU probe outside integrity mode,
-but it does not attach the full GB debugger or load symbol sidecars. Use a host that calls
-`GbSession::attach_debugger` to use the full probe. The host can then use the shared
-workspace or call the session and probe methods directly. See the
+The desktop Game Boy wrapper (`GbDesktop`) automatically attaches the full Game Boy
+debugger outside integrity mode and routes `run_frame` through `run_frame_debug`.
+Direct `GbSession` hosts call `GbSession::attach_debugger` explicitly to use the full
+probe (symbol sidecar loading remains via `GbSession::add_symbol_sidecar`). The host
+can then use the shared workspace or call the session and probe methods directly. See the
 [desktop wrapper](../crates/top-runtime/src/launch/gb.rs) and
 [session debugger](../crates/top-session/src/gb/debug.rs).
 
@@ -344,18 +345,15 @@ the prompt where you want to investigate, with the relevant source if needed.
 ## Export what ran as RGBDS source
 
 [Wave 10A, DBG-9 (#844)](https://github.com/Tower-of-Power/topemu/issues/844)
-is the companion change for GB export. At `160d404e` the GB probe returns
-`Unsupported` for `Probe::cdl_export_source`. The **Code / data** logger is
-available on an attached session, and the existing **Copy DASM source** action
-is for the Atari 2600.
+implements CDL-guided RGBDS-compatible source export via `Probe::cdl_export_source`
+and `top_probe::gb_export::export_rgbds`. The **Code / data** logger is available on an
+attached session; the existing **Copy DASM source** action is for the Atari 2600.
 
-With DBG-9, the intended input is the cartridge's bank-aware CDL coverage and
-imported symbols. Start logging before playing the code paths you want
-identified as instructions. Keep the capture while exporting. The exporter
-uses coverage to distinguish SM83 instructions from data and targets
-RGBDS-compatible source. The round-trip criterion is that assembling and
-linking the exported text recreates the input image byte for byte. See #844
-for the exporter and its round-trip verification.
+Start logging before playing the code paths you want identified as instructions. Keep
+the capture while exporting. The exporter uses bank-aware CDL coverage and imported
+symbols to distinguish SM83 instructions from data and emits RGBDS-compatible source
+that reassembles and links byte for byte to the input image (verified with RGBDS 1.0.4).
+[Exporter](../crates/top-probe/src/gb_export.rs) and
 [Probe interface](../crates/top-host-api/src/debug.rs)
 
 ## RGBDS workflow
@@ -386,7 +384,7 @@ for the exporter and its round-trip verification.
 4. Move the write to a safe period in your source, rebuild and reload the
    matching sidecars. Repeat the same path and check that the write no longer
    appears under **Blocked VRAM/OAM**. Keep the capture if you want to take it
-   through the [RGBDS export](#export-what-ran-as-rgbds-source) after DBG-9.
+   through the [RGBDS export](#export-what-ran-as-rgbds-source).
 
 ## GBDK-2020 workflow
 

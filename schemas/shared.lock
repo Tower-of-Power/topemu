@@ -24,3 +24,6 @@
 41524d36 1 7b882cf78d4fc8ee
 # CMOS 65SC02 standalone CPU and continuation (ADR-0027)
 36355343 1 0d0894198535c90f
+# Sharp SM83 standalone CPU and Game Boy PSG APU (ADR-0025 §6, M-GB).
+534d3833 1 cccc6bc0c62c8088
+47424150 1 134650d4fd30ae88

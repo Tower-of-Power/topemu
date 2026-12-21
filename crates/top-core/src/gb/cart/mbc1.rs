@@ -81,7 +81,7 @@
 //!    takes effect immediately on the next bus cycle (hw-measured via Mooneye
 //!    `bits_mode` \[3]\[7], consensus \[1]\[5]\[6]).
 //!    - *Divergence:* Gambatte (`cartridge.cpp:111-114`) defers updating
-//!      mappings on a `MODE` write until a subsequent bank write \[4]. TopEmu
+//!      mappings on a `MODE` write until a subsequent bank write \[4]. `TopEmu`
 //!      follows hardware/SameBoy immediate switching.
 //!
 //! 3. **RAM enable and disabled reads.**
@@ -101,14 +101,14 @@
 //!      drops disconnected bit 4, mapping sub-game bank `0` (`$00`, `$10`,
 //!      `$20`, `$30`) into `$4000–$7FFF` (hw-measured via Mooneye
 //!      `emulator-only/mbc1/multicart_rom_8Mb` \[3]\[7], consensus \[1]\[5]).
-//!    - *RAM in Mode 1:* SameBoy (`Core/mbc.c:75`) locks `mbc_ram_bank = 0`
+//!    - *RAM in Mode 1:* `SameBoy` (`Core/mbc.c:75`) locks `mbc_ram_bank = 0`
 //!      for MBC1M because the `BANK2` pins are routed to ROM rather than RAM,
 //!      matching *Momotarou Collection* (`DMG-MC-DFCN-01`, 8 KiB unbanked
-//!      SRAM; single-source (SameBoy) \[1]).
+//!      SRAM; single-source (`SameBoy`) \[1]).
 //!    - *Divergence:* ares (`board/mbc1m.cpp:36-47`) truncates `BANK1` to 4
 //!      bits on write, omits the `00 -> 01` check, and omits the RAM enable
 //!      gate; mGBA (`mbc/mbc.c:60-76`) passes `bankHi & 3` to SRAM banking in
-//!      mode 1 (masked to bank 0 on 8 KiB SRAM). TopEmu follows SameBoy /
+//!      mode 1 (masked to bank 0 on 8 KiB SRAM). `TopEmu` follows `SameBoy` /
 //!      Mooneye hardware behavior.
 //!
 //! 5. **MBC1M detection (handoff from `top_cart::gb`).**
@@ -130,7 +130,7 @@
 //!
 //! 1. Lior Halphon, [SameBoy at `ea667ad79a`](https://github.com/LIJI32/SameBoy/tree/ea667ad79aa28409f034b1fd6da7304e1844750d),
 //!    `Core/mbc.c:45-80,242-246`, `Core/memory.c:829-835`.
-//! 2. GBDev contributors, [Pan Docs at `728441ad54`](https://github.com/gbdev/pandocs/tree/728441ad545534989550d3f6c39782af43800b3b),
+//! 2. `GBDev` contributors, [Pan Docs at `728441ad54`](https://github.com/gbdev/pandocs/tree/728441ad545534989550d3f6c39782af43800b3b),
 //!    `src/MBC1.md:1-208`.
 //! 3. Joonas Javanainen (Gekkio), [gb-ctr at `8a7a0128e6`](https://github.com/Gekkio/gb-ctr/tree/8a7a0128e6cf3ca59cdfdf802d08cf9c53c01d21),
 //!    `chapter/cartridges/mbc1.typ:1-327`.

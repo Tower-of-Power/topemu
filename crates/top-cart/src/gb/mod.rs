@@ -65,7 +65,7 @@
 //!
 //! ## MBC3 / MBC30 RTC interoperability footer (44-byte VBA32 & 48-byte VBA64/BGB/SameBoy/mGBA)
 //!
-//! Strictly for **MBC3 with RTC** and **MBC30 with RTC** (never HuC3 or TAMA5).
+//! Strictly for **MBC3 with RTC** and **MBC30 with RTC** (never `HuC3` or TAMA5).
 //! Appended immediately after the raw SRAM bytes (`ram_bytes`); all multi-byte
 //! integers are **little-endian** \[1]\[5]:
 //!
@@ -124,13 +124,13 @@
 //!      uncompressed payload (stripping a verified 64-byte GBX footer from the
 //!      ROM body if present, never stripping arbitrary trailing bytes), computes
 //!      both **SHA-1** (for `fact_table.tsv` lookup) and **SHA-256** (for
-//!      TopEmu save/savestate identity), and resolves the authoritative
+//!      `TopEmu` save/savestate identity), and resolves the authoritative
 //!      `BoardProfile`. Any discrepancy between `Provisional(Prefix)` and the
 //!      authoritative launch profile (for example `MBC1` -> `MBC1M`, `MBC3` ->
 //!      `MBC30`, `MBC7` 256 B -> 512 B, `ROM_ONLY` -> `WISDOM_TREE`) updates
 //!      the resolved profile cleanly without mutating the ROM bytes or hash.
-//!    - **Never mutate ROM bytes:** Unlike SameBoy's ISX loader (which patches
-//!      `$014D`) or SameBoy's MMM01 menu-at-start in-place rotation, TopEmu
+//!    - **Never mutate ROM bytes:** Unlike `SameBoy`'s ISX loader (which patches
+//!      `$014D`) or `SameBoy`'s MMM01 menu-at-start in-place rotation, `TopEmu`
 //!      keeps the loaded ROM image strictly immutable so hashes remain stable.
 //!
 //! 2. **CGB flag (`$0143`) handling and special patterns.**
@@ -157,7 +157,7 @@
 //!      - `(raw & $0C) == $00` (e.g. `$81`, `$A0`, `$C1`): behaves as CGB mode
 //!        on hardware; treat as `Dual` if bit 6 clear or `CgbOnly` if bit 6
 //!        set, while retaining `NonStandardBit7(raw)` for diagnostics.
-//!    Filenames (`.gb` vs `.gbc`) **never** override `$0143` or the fact table.
+//!        Filenames (`.gb` vs `.gbc`) **never** override `$0143` or the fact table.
 //!
 //! 3. **Specified identification heuristic for unknown hashes.**
 //!    When an image's SHA-1 is absent from `fact_table.tsv`, resolution follows
@@ -167,13 +167,13 @@
 //!       returns `Err(UnsupportedMapper)` rather than silently falling back.
 //!    2. **Verified GBX v1 footer:** If `len >= $40` and the last 16 bytes
 //!       carry `footer_size = $40` (BE32), `version = 1` (BE32), and magic
-//!       `"GBX!"`, parse the 4-byte mapper FourCC, battery/rumble/timer flags,
+//!       `"GBX!"`, parse the 4-byte mapper `FourCC`, battery/rumble/timer flags,
 //!       ROM/RAM sizes, and mapper variables (matching mGBA `GBLoadGBX` \[5]
 //!       `src/gb/gb.c:130-175`). Hash and map only the `gbx.rom_size` prefix.
 //!    3. **Tail MMM01 detection:** If `len >= $8000`, bytes at
 //!       `len - $8000 + $0104` carry a valid Nintendo logo, and
 //!       `rom[len - $8000 + $0147] ∈ {$0B, $0C, $0D}` (or `$11` with matching
-//!       logo per SameBoy `Core/mbc.c:152-157`), resolve as `MMM01` reading
+//!       logo per `SameBoy` `Core/mbc.c:152-157`), resolve as `MMM01` reading
 //!       header metadata from `len - $8000 + $0100`.
 //!       - *Legacy menu-at-start MMM01:* If `rom[$0147] ∈ {$0B, $0C, $0D}` at
 //!         offset `$0100` (not at tail), resolve as `MMM01` with a logical
@@ -196,14 +196,14 @@
 //!       - Map `$0147` per the cartridge type table in `top_core::gb::cart`.
 //!       - If `$0147 == $00` and `len > $8000` (contradictory >32 KiB ROM-only):
 //!         emit `ContradictoryHeader` warning and promote to `MBC3` (no RTC),
-//!         matching SameBoy (`Core/mbc.c:167-170`) \[1].
+//!         matching `SameBoy` (`Core/mbc.c:167-170`) \[1].
 //!       - If `$0147 ∈ {$01, $02, $03}` and `len >= $44000` and the 48-byte
 //!         Nintendo logo at `$0104` matches `$40104` (and for ≥1 MiB also
 //!         matches `$80104` or `$C0104`): promote to `MBC1M` \[1]\[5].
 //!       - If `$0147 ∈ {$0F..$13}` and (`len > 2 MiB` or resolved `ram_bytes > 32 KiB`):
 //!         promote to `MBC30` / `MBC30Rtc` \[1]\[6].
 //!       - If `$0147` omits RAM (excluding `RomOnly`, `Mbc2`, `Mbc7`) while
-//!         `$0149 != $00`: emit warning and allocate RAM per `$0149` (SameBoy
+//!         `$0149 != $00`: emit warning and allocate RAM per `$0149` (`SameBoy`
 //!         `Core/mbc.c:177-184`) \[1].
 //!       - RAM size from `$0149`: `$00 -> 0`, `$01 -> 2048` (with PD-homebrew
 //!         warning \[1]\[2]), `$02 -> 8192`, `$03 -> 32768`, `$04 -> 131072`,
@@ -249,7 +249,7 @@
 //!      recognized RTC footer emits a warning and reads only the first
 //!      `ram_bytes` bytes (never truncating user files silently on load).
 //!    - **MBC2 `.sav`:** Canonical export is **512 bytes unpacked** (1 byte
-//!      per 4-bit cell, low nibble valid, high nibble `$00` or `$F0` — TopEmu
+//!      per 4-bit cell, low nibble valid, high nibble `$00` or `$F0` — `TopEmu`
 //!      exports `cell & $0F` masked cleanly, matching SameBoy/BGB/Gambatte
 //!      read compatibility). Import accepts both **512 bytes unpacked** (taking
 //!      `byte & $0F`) and **256 bytes packed** (even cell = `byte & $0F`, odd
@@ -259,16 +259,16 @@
 //!      LE + u64 LE Unix timestamp) directly after SRAM (`ram_bytes + 48`, or
 //!      bare `48` bytes for RAM-less `$0F` cartridges like `rtc3test`). Import
 //!      accepts trailing lengths of:
-//!      - `48` bytes (VBA64 / BGB / SameBoy / mGBA),
+//!      - `48` bytes (VBA64 / BGB / `SameBoy` / mGBA),
 //!      - `44` bytes (VBA32: zero-extend u32 LE timestamp to u64),
-//!      - `13` bytes (SameBoy 64-bit legacy packed `5 B rtc_real + 8 B time_t`)
+//!      - `13` bytes (`SameBoy` 64-bit legacy packed `5 B rtc_real + 8 B time_t`)
 //!        or `9` bytes (32-bit legacy), only when timestamp sanity passes,
 //!      - `0` bytes (bare SRAM: initialize RTC halted/carry-set so games
 //!        prompt to set the clock cleanly).
-//!    - **HuC3 durable save:** Never uses 44/48-byte MBC3 footers. Canonical
-//!      export appends the **136-byte HuC3 suffix** (`128` packed bytes = 256
+//!    - **`HuC3` durable save:** Never uses 44/48-byte MBC3 footers. Canonical
+//!      export appends the **136-byte `HuC3` suffix** (`128` packed bytes = 256
 //!      MCU nibbles + `u64` LE Unix timestamp, interoperable with mGBA
-//!      `GBMBCHuC3SaveBuffer` \[5]). Import also accepts SameBoy's **17-byte**
+//!      `GBMBCHuC3SaveBuffer` \[5]). Import also accepts `SameBoy`'s **17-byte**
 //!      `GB_huc3_rtc_time_t` suffix (`u64 epoch, u16 min, u16 days, u16
 //!      alarm_min, u16 alarm_days, u8 alarm_en` \[1]), populating the
 //!      corresponding MCU nibble locations `$10–$15` and `$58–$5F`.
@@ -277,15 +277,15 @@
 //!      RTC suffix** (four 8-byte packed `TC8521AM` pages + `u64` LE Unix
 //!      timestamp, interoperable with mGBA `GBMBCTAMA5SaveBuffer` \[5]).
 //!      Import also accepts ares's split 32-byte `.ram` + 15-byte `.rtc` \[6].
-//!    - **MBC6 durable save:** TopEmu versioned container storing 32 KiB SRAM +
+//!    - **MBC6 durable save:** `TopEmu` versioned container storing 32 KiB SRAM +
 //!      1 MiB Flash + 256-byte hidden region + 1-byte non-volatile sector-0
 //!      protect flag. Import accepts mGBA's `32 KiB + 1 MiB` concatenated file
 //!      (defaulting hidden region to `$FF` and sector-0 unprotected).
 //!    - **MBC7 durable save:** 256 bytes (`93LC56`) or 512 bytes (`93LC66`).
-//!      Because SameBoy stores 16-bit EEPROM words **little-endian** (`LE16`)
-//!      while mGBA stores them **big-endian** (`BE16`), TopEmu's native
+//!      Because `SameBoy` stores 16-bit EEPROM words **little-endian** (`LE16`)
+//!      while mGBA stores them **big-endian** (`BE16`), `TopEmu`'s native
 //!      container records explicit word endianness (defaulting raw `.sav`
-//!      interoperability to SameBoy `LE16` per D1, with explicit byte-swap
+//!      interoperability to `SameBoy` `LE16` per D1, with explicit byte-swap
 //!      option for mGBA `.sav` import/export; see U-2057).
 //!
 //! 6. **Clock regression, offline advancement and malformed timestamps.**
@@ -298,7 +298,7 @@
 //!        advance counters; re-anchor timestamp to `host_epoch`.
 //!      - Otherwise advance live counters by `delta = host_epoch - saved` in
 //!        **O(1) arithmetic** (never an unbounded per-second/per-day loop,
-//!        preventing DoS on corrupt huge timestamps like `u64::MAX`!). For
+//!        preventing `DoS` on corrupt huge timestamps like `u64::MAX`!). For
 //!        MBC3, handle out-of-range starting `S`/`M`/`H` (`60..63`, `24..31`)
 //!        faithfully over the first wrap before modular day/second reduction,
 //!        setting sticky `DH.7` if total days cross 512.
@@ -306,14 +306,14 @@
 //!      - Never underflow or step the RTC backwards!
 //!      - Clamp offline elapsed delta to `0`, keep live/latched registers
 //!        intact, re-anchor the saved timestamp to `host_epoch`, and emit a
-//!        `ClockRegression` warning diagnostic. (Contrast SameBoy `Core/gb.c:1051-1055`,
+//!        `ClockRegression` warning diagnostic. (Contrast `SameBoy` `Core/gb.c:1051-1055`,
 //!        which discards the RTC and sets carry `$80` on any future timestamp,
 //!        even a 1-second NTP adjustment \[1].)
 //!    - **Malformed / pre-1997 timestamps (`saved < 852_076_800`, i.e. before
 //!      1997-01-01T00:00:00Z) or invalid footer lengths:**
 //!      - No Game Boy RTC cartridge existed before 1997; treat `< 852_076_800`
 //!        or unrecognized trailing length as corrupt/absent RTC metadata
-//!        (SameBoy `Core/gb.c:1057-1061` \[1]), preserve SRAM intact, emit a
+//!        (`SameBoy` `Core/gb.c:1057-1061` \[1]), preserve SRAM intact, emit a
 //!        `MalformedRtcFooter` warning, initialize RTC with carry/reset hint
 //!        (`MBC3 DH |= $80`, `HuC3 days=$FFFF/min=$FFF`, `TAMA5` default
 //!        calendar), and anchor to `host_epoch`.
@@ -324,14 +324,14 @@
 //! # Known unknowns
 //!
 //! - `U-2050` — Discrete-decoder wiring of `$08`/`$09` ROM+RAM boards.
-//! - `U-2057` — MBC7 `.sav` word endianness interop (SameBoy LE16 vs mGBA BE16).
+//! - `U-2057` — MBC7 `.sav` word endianness interop (`SameBoy` LE16 vs mGBA BE16).
 //! - `U-2064` — CGB header `$0143` PGB modes (`$88`/`$8C`) and incomplete retail printer/link metadata in public CC0 catalogues.
 //!
 //! # References
 //!
 //! 1. Lior Halphon, [SameBoy at `ea667ad79a`](https://github.com/LIJI32/SameBoy/tree/ea667ad79aa28409f034b1fd6da7304e1844750d),
 //!    `Core/mbc.c:139-256`, `Core/gb.c:760-1120`, `Core/memory.c:1633-1638`.
-//! 2. GBDev contributors, [Pan Docs at `728441ad54`](https://github.com/gbdev/pandocs/tree/728441ad545534989550d3f6c39782af43800b3b),
+//! 2. `GBDev` contributors, [Pan Docs at `728441ad54`](https://github.com/gbdev/pandocs/tree/728441ad545534989550d3f6c39782af43800b3b),
 //!    `src/The_Cartridge_Header.md:1-451`, `src/CGB_Registers.md:1-233`, `src/othermbc.md:86-113`.
 //! 3. Joonas Javanainen (Gekkio), [gb-ctr at `8a7a0128e6`](https://github.com/Gekkio/gb-ctr/tree/8a7a0128e6cf3ca59cdfdf802d08cf9c53c01d21),
 //!    `chapter/cartridges/mbc1.typ:296-310`.

@@ -382,6 +382,7 @@ impl Observer for SerialSniffer {
 #[test]
 #[ignore = "requires $TOP_CORPUS_DIR/testroms/gb/game-boy-test-roms-v7.0"]
 fn mooneye_dmg_mgb_core1_acceptance_suite() {
+    let mut failures = Vec::new();
     for case in MOONEYE_CASES {
         let path = case.path;
         let profile = case.profile;
@@ -424,17 +425,61 @@ fn mooneye_dmg_mgb_core1_acceptance_suite() {
             }
         }
 
-        assert_eq!(
-            outcome,
-            Some(expected),
-            "{path} on {profile:?}: expected {expected:?}, got {outcome:?}",
-        );
+        if outcome == Some(expected) {
+            println!("PASS {path} on {profile:?} ({expected:?})");
+        } else {
+            let r = sys.gb_registers();
+            let vram = read_vram_text(&sys);
+            let line = format!(
+                "{path} on {profile:?}: expected {expected:?}, got {outcome:?} pc=${:04x} sig=[{:02x},{:02x},{:02x},{:02x},{:02x},{:02x}] div=${:04x} vram={vram:?}",
+                r.pc,
+                r.b,
+                r.c,
+                r.d,
+                r.e,
+                r.h,
+                r.l,
+                sys.gb_timer().div_counter,
+            );
+            println!("FAIL {line}");
+            failures.push(line);
+        }
     }
+    assert!(
+        failures.is_empty(),
+        "failing Mooneye cases:\n{}",
+        failures.join("\n")
+    );
+}
+
+fn read_vram_text(sys: &System<Gb>) -> String {
+    let mut out = String::new();
+    for row in 0u16..18 {
+        let mut line = String::new();
+        for col in 0u16..20 {
+            let tile = sys.gb_peek(0x9800 + row * 32 + col);
+            let ch = if (0x20..=0x7e).contains(&tile) {
+                char::from(tile)
+            } else {
+                ' '
+            };
+            line.push(ch);
+        }
+        let trimmed = line.trim_end();
+        if !trimmed.is_empty() {
+            if !out.is_empty() {
+                out.push('\n');
+            }
+            out.push_str(trimmed);
+        }
+    }
+    out
 }
 
 #[test]
 #[ignore = "requires $TOP_CORPUS_DIR/testroms/gb/game-boy-test-roms-v7.0"]
 fn blargg_cpu_and_timing_serial_suite() {
+    let mut failures = Vec::new();
     for case in BLARGG_CASES {
         let path = case.path;
         let timeout_secs = case.timeout_secs;
@@ -456,6 +501,7 @@ fn blargg_cpu_and_timing_serial_suite() {
         let deadline = timeout_secs * TICKS_PER_SEC;
         let mut now = 0u64;
         let mut passed = false;
+        let mut failed_early = false;
 
         while now < deadline {
             now = now.saturating_add(SLICE_TICKS * 4).min(deadline);
@@ -468,16 +514,38 @@ fn blargg_cpu_and_timing_serial_suite() {
                 passed = true;
                 break;
             }
-            assert!(
-                !text.contains("Failed"),
-                "{path} failed with serial output:\n{text}",
-            );
+            if text.contains("Failed") {
+                failed_early = true;
+                break;
+            }
+            if exec.obs.bytes.is_empty() {
+                let vram = read_vram_text(&sys);
+                if vram.contains("Passed") {
+                    passed = true;
+                    break;
+                }
+                if vram.contains("Failed") {
+                    failed_early = true;
+                    break;
+                }
+            }
         }
 
-        let text = String::from_utf8_lossy(&exec.obs.bytes);
-        assert!(
-            passed,
-            "{path} timed out after {timeout_secs}s; serial output:\n{text}",
-        );
+        let text = String::from_utf8_lossy(&exec.obs.bytes).into_owned();
+        if passed {
+            println!("PASS {path}");
+        } else {
+            let vram = read_vram_text(&sys);
+            let line = format!(
+                "{path} (failed_early={failed_early}, timeout={timeout_secs}s): serial={text:?} vram={vram:?}",
+            );
+            println!("FAIL {line}");
+            failures.push(line);
+        }
     }
+    assert!(
+        failures.is_empty(),
+        "failing Blargg cases:\n{}",
+        failures.join("\n")
+    );
 }
