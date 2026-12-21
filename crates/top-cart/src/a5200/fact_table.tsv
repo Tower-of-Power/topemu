@@ -1,0 +1,222 @@
+# schema: topemu-a5200-facts/v1
+# Atari 5200 cartridge SHA-1 fact table (issue #466).
+# N — locally inspected No-Intro Atari 5200 snapshot, 186 single-member archives.
+#     Snapshot SHA-256 574c2260ba5e764c4a2a022e54a0c8010587cbbf43d18f99c32332cf65013e5e
+#     Input to that fingerprint is sorted by (SHA-1, title), as LF-terminated
+#     lines of SHA-1, decimal payload byte count and archive title separated by tabs.
+#     The 2 KiB BIOS item belongs to the board specification. Two Xevious names
+#     identify the same payload. This leaves 184 unique cartridge rows.
+# M:<line> — exact complete payload match to MAME hash/a5200.xml (CC0),
+#     revision 83e7f7b5b91124bb5ce351468b944e8415277726.
+#     The line identifies the matched digest. The surrounding slot and our
+#     reviewed mapper rules in mod.rs supply the scheme (single-source MAME).
+# S — exact length is uniquely consistent with a supported type in the documented
+#     5200 family (size inference per mod.rs, quirk 6), without PCB confirmation.
+# B — early BIOS works and C019156A fails (consensus MAME and Atari Compendium).
+#     MAME at the revision above, src/mame/atari/atari400.cpp:2479-2490.
+#     https://www.ataricompendium.com/game_library/easter_eggs/5200/52supersystem.html
+# G:<id> — original 5200 game manual, controller and overlay sections (official
+#     title-level evidence applied only to the named retail release). AtariAge
+#     HTML transcription, https://atariage.com/manual_html_page.php?SoftwareID=<id>
+# GF — Activision, Space Shuttle Flight Manual, p. 2 (official title-level).
+#     https://www.ataricompendium.com/archives/manuals/5200/space_shuttle.pdf#page=2
+# D — Atari FD100127, June 1983 ECN #0036, §§3, 3A (official). Test keys 4
+#     and 0 are shown by v1.1 but unused on the two-port testing path.
+#     https://www.atarimania.com/documents/Atari_5200_Field_Service_Manual.pdf
+# T2 — ConsoleMods Trak-Ball Games, revision 91050 (single-source title-level).
+#     https://consolemods.org/wiki/index.php?title=Atari_5200:Trak-Ball_Games&oldid=91050
+#
+# The title column is the snapshot's archive identification. An alias in that
+# column has the same payload SHA-1 and supplies no independent evidence.
+# A decimal scheme is the CART type ID. NA marks an unknown fact, so the file
+# never asserts that undocumented peripherals, firmware or keys are unsupported.
+# The special scheme 6|16 is unresolved and must run through resolver precedence.
+# CX52 is the stock joystick/keypad and CX53 is the Trak-Ball. A plus joins known
+# input options. A manual's support describes offered controls, not exact-ROM
+# playtesting. A model value describes a specific restriction only.
+# Keypad text lists observed key/function labels as key=value pairs joined by |.
+sha1	payload_bytes	title	identity_source	car_type	scheme_source	controllers	controller_source	model_compatibility	model_source	keypad_labels	label_source
+0000e5e72bf48cd2eb7e476f605a56affd1a4606	32768	Space Dungeon (USA) (Beta) (1983-03-09)	N	4	S	NA	NA	NA	NA	NA	NA
+002e6f8c7533b03f8041e7f1896589c0ab0e17a6	8192	Mr. Do!'s Castle (USA)	N	19	M:894	CX52	G:2085	NA	NA	NA	NA
+02dd5b9278c06ae8cbb6dacc094e238fbacf08d2	16384	Moon Patrol (USA)	N	16	M:868	CX52	G:2083	NA	NA	NA	NA
+0564b1867a0b570d66dfcbc11adc3e51a2c6f28c	16384	Miner 2049er Starring Bounty Bob (USA)	N	16	M:815	NA	NA	NA	NA	NA	NA
+0766eefb7789ec6aeb91938e9192c3ae2072b115	16384	Stargate (USA) (Proto 2) (1984-01-13)	N	6|16	S:ambiguous	NA	NA	NA	NA	NA	NA
+082d0be46dafe8e5b7087acafc272f759fc0f0d1	8192	Frisky Tom (USA) (Proto) (1983-01-20)	N	19	S	NA	NA	NA	NA	NA	NA
+09d192a3598cdadfb61eceb430b3d5892e40962f	16384	Stargate (USA) (Proto 3) (1984-01-05)	N	6	M:1310	NA	NA	NA	NA	NA	NA
+0a7aaef5b0ede927cea13e724906207e1db48068	16384	Road Runner (USA) (Proto)	N	6	M:1167	NA	NA	NA	NA	NA	NA
+0cb2bd6ed89ce6710ac092533a24f1248688c88c	32768	Tempest (USA) (AtariAge)	N	4	M:1606	CX53	T2	NA	NA	NA	NA
+0df0d7f11d89e2c5b59cc9f98d67d98e203831aa	8192	Galaxian (USA)	N	19	M:536	CX52+CX53	G:2065	NA	NA	*=Easy|#=1-2 Players	G:2065
+0eced0435503c2f7ab69f46622e43a155e07e31f	32768	Spitfire (USA) (Proto) (1983-09-30)	N	4	S	NA	NA	NA	NA	NA	NA
+0f74125edac90ffd1274a128df2970c239348fb5	16384	Joust (USA)	N	6	M:614	CX52	G:2071	NA	NA	NA	NA
+116bb35c3dc3cfe23bb737e611c86471751a0c9d	32768	Pengo (USA) (Beta) (1983-08-10)	N	4	S	NA	NA	NA	NA	NA	NA
+1243a8ecfc02a74ae4e1f4fcda38502776f45cb0	16384	Millipede (USA) (Proto) (1984-01-31)	N	16	M:799	NA	NA	NA	NA	NA	NA
+127ed1c31c3e85d10212eee7b9e6d71aef7dd891	16384	Space Dungeon (USA)	N	6	M:1193	dual-CX52-required	G:2103	NA	NA	NA	NA
+12e3fc7a96fc42586d9585d9e70e7f85cfe0ae2c	16384	Stargate (USA) (Proto 1) (1983-11-21)	N	6|16	S:ambiguous	NA	NA	NA	NA	NA	NA
+1323054746467123bda8d5399052f8e4ad04a1b5	16384	Robotron 2084 (USA) (Beta) (1983-10-12)	N	6|16	S:ambiguous	NA	NA	NA	NA	NA	NA
+14655a8b2e33a7e856a3bb0a04b054fdf1469aa2	16384	BerZerk (USA) (Beta 2) (1983-07-31)	N	6|16	S:ambiguous	NA	NA	NA	NA	NA	NA
+17a41c5f9a32f8a71939cfaa0e96807b951aedad	16384	Quest for Quintana Roo (USA)	N	16	M:1028	CX52	G:2095	NA	NA	NA	NA
+18315bec1e62102290feeb77fb290e1266cf5bfc	16384	Zone Ranger (USA)	N	16	M:1481	CX52	G:2115	NA	NA	NA	NA
+19801454ab86f2a5cf691fcd577a71ad2b8dc7d5	16384	Star Trek - Strategic Operations Simulator (USA)	N	6	M:1271	CX52	G:2107	NA	NA	NA	NA
+19ff7622dbbc2915e3e98d8d966340e7e893ff34	32768	Pengo (USA)	N	4	M:933	CX52+CX53	G:2088	NA	NA	NA	NA
+1a5570e808d10c86108c8299444868c1110be863	16384	Vanguard (USA) (Beta) (1983-01-05)	N	6|16	S:ambiguous	NA	NA	NA	NA	NA	NA
+1ae88870dd4990b796e89dadccf871c1254e12e4	32768	Vanguard (USA) (Beta) (1983-02-01)	N	4	S	NA	NA	NA	NA	NA	NA
+1dfd9cb5eb608590c84e14376291f8c02fb1ab93	32768	Ballblazer (USA)	N	4	S	CX52	G:2051	NA	NA	NA	NA
+1e1a20c104bf4d55eca0ca1e72dc5dc64fa6b1b5	16384	Blue Print (USA)	N	16	M:314	CX52	G:2054	NA	NA	*=Level|#=1-2 Players	G:2054
+1f39c049e4e1fffd6a9f203a6d2a0c3f109d6c0a	16384	James Bond 007 (USA) (Beta)	N	6|16	S:ambiguous	NA	NA	NA	NA	NA	NA
+238cb448555d8bb5c96aa0354718411e8777c613	16384	Super Pac-Man (USA) (Proto) (1984-01-26)	N	16	M:1349	NA	NA	NA	NA	NA	NA
+25cd0df1594ebd59157c8851df31a4374c42e6ae	16384	Sport Goofy (USA) (Proto) (1983-03-28)	N	6|16	S:ambiguous	NA	NA	NA	NA	NA	NA
+29b043899550bd019a00a48e0cd6f51f5af123ff	16384	Robotron 2084 (USA) (Beta) (1983-09-20)	N	6|16	S:ambiguous	NA	NA	NA	NA	NA	NA
+2b43f74db4833272d2048de8fa32b857af8e090f	16384	RealSports Basketball (USA) (Proto) (1982-11-05)	N	6	M:1081	NA	NA	NA	NA	NA	NA
+2e6c7472e37926cdfd3d855a4bd37a18fa83d8cf	16384	RealSports Tennis (USA)	N	6	M:1127	CX52+CX53	G:2099	NA	NA	*=Automated|0=Number of Players|#=Skill Level	G:2099
+2e7ae57260624d1f5710d445a0936f0c280a6655	8192	Mountain King (USA)	N	19	M:881	CX52	G:2084	C019156-compatible+C019156A-incompatible	B	#=Skill Level	G:2084
+32d86a381feff43149b66336dcc4ba2523273228	16384	Meteorites (USA)	N	16	M:773	CX52	G:2079	NA	NA	NA	NA
+354a93b4dadacae81581dd045651209b65b62a5c	16384	Space Race (USA) (Demo)	N	6|16	S:ambiguous	NA	NA	NA	NA	NA	NA
+387a76ba5912251e2285b7722004ad75e9ede523	16384	Dig Dug (USA)	N	6	M:454	CX52	G:2062	NA	NA	NA	NA
+39cd2d87c4fefd2fe12a4d6485101235fe55b070	32768	Mario Bros. (USA) (Alt)	N	4	S	NA	NA	NA	NA	NA	NA
+3d815594cf674694b04bb0ff90bf635d7d402fc2	16384	Frogger II - Threeedeep! (USA)	N	6	M:518	CX52+keypad-only-mode	G:2159	NA	NA	NA	NA
+3e6aea8afea8d069b811df6cc60535aaa16e41dc	16384	Xari Arena (USA) (Proto) (1983-06-24)	N	6|16	S:ambiguous	NA	NA	NA	NA	NA	NA
+4046f60602254a7d86d2a6efd1a330455eaec119	16384	Last Starfighter, The (USA) (Proto) (1984-05-21)	N	16	M:706	NA	NA	NA	NA	NA	NA
+410e3b43a50f8fb3089b4b961e38f7c547d469ba	16384	Joust (USA) (Beta) (1983-06-12)	N	6|16	S:ambiguous	NA	NA	NA	NA	NA	NA
+42accb12e34031da5822dc52fbbfb1b912a6a5a7	16384	Xari Arena (USA) (Proto) (1983-09-20)	N	6|16	S:ambiguous	NA	NA	NA	NA	NA	NA
+44f6dbf5013a70e646d5c5232981d517069fc449	16384	Defender (USA)	N	6	M:441	CX52+CX53	G:2061	NA	NA	1=One Player Easy|2=One Player Normal|3=One Player Hard|4=Two Player Easy|5=Two Player Normal|6=Two Player Hard|0=Demo	G:2061
+4712eb082767272fddf7a915eda7cda70f621209	16384	Star Raiders (USA) (Alt)	N	6|16	S:ambiguous	NA	NA	NA	NA	NA	NA
+4782c25aea59a984aedb4061dc84129711e5691e	16384	Star Trek - Strategic Operations Simulator (USA) (Alt)	N	6|16	S:ambiguous	NA	NA	NA	NA	NA	NA
+48625af4f3e9fe538dab2a0b463887fc8c6b138d	16384	Final Legacy (USA) (Proto)	N	16	M:480	NA	NA	NA	NA	NA	NA
+49debdf3c133fde9905d6d9137da5d8dff8d6283	16384	Wizard of Wor (USA)	N	16	M:1402	CX52	G:2113	NA	NA	NA	NA
+4a4c4a25c8ed1b0ae79ca22684d7d311a564a7b5	32768	Zaxxon (USA)	N	4	M:1455	CX52	G:2114	NA	NA	NA	NA
+4cb97e3ddbae49f443dbbf80941c3a909c1d9d6b	16384	Gyruss (USA) (Rev 1)	N	6|16	S:ambiguous	NA	NA	NA	NA	NA	NA
+4d0810f411ee88cf84b2aeb0203213f09384ddfb	16384	Tempest (USA) (Proto) (1984-03-15)	N	6|16	S:ambiguous	NA	NA	NA	NA	NA	NA
+4d9f0d254875bcd8efcb7333df7e0cbae99be8ab	32768	Xari Arena (USA) (Proto) (1983-08-25)	N	4	S	NA	NA	NA	NA	NA	NA
+4e022e101d7346a0a8618018372740e7333b4a36	32768	Castle Crisis (USA) (Unl)	N	4	M:1580	NA	NA	NA	NA	NA	NA
+4e5fc0a3ad6d230916db037710e7d7d4076a7607	16384	Xari Arena (USA) (Proto) (1983-05-10)	N	6|16	S:ambiguous	NA	NA	NA	NA	NA	NA
+510ccb20df2ecdbe7f8373de6a9fc11493e8c3f2	32768	Barroom Baseball (USA) (Proto 1)	N	4	S	NA	NA	NA	NA	NA	NA
+5236bc13e4b06d2e16d70b0a0c98588e1726da0c	4096	Boogie (USA) (Demo)	N	20	M:1548	NA	NA	NA	NA	NA	NA
+55da563b4394508c23d866fb1e543262fb45536d	8192	Zenji (USA)	N	19	M:1468	NA	NA	NA	NA	NA	NA
+57dfc22c9805555f957ed51a2dc7bf35ad00c9d9	16384	Star Raiders (USA)	N	6	M:1258	CX52	G:2106	NA	NA	1=Speed 1 / Fore View|2=Speed 2 / Aft View|3=Speed 3 / Scan|4=Speed 4 / Galactic Chart|5=Speed 5 / Tracking|6=Speed 6 / Shields|7=Speed 7 / Attack|8=Speed 8 / Hyperspace|9=Speed 9 / Manual|*=Speed Mode|0=Speed 0 / Abort|#=Control Mode / Game Select	G:2106
+57e4813413ca2a55bc7ce711cb94898708d03280	32768	Touch Pad Game (USA) (Proto) (1984-02-02)	N	4	S	NA	NA	NA	NA	NA	NA
+5ae20e767d9819fe601f3b1ea6d4506ae2f2ceef	16384	Space Shuttle - A Journey Into Space (USA)	N	16	M:1220	CX52	GF	NA	NA	NA	NA
+5b2d1264923c37acbbb6e1ffd3ad82c0e95d45fd	16384	Super Pac-Man (USA) (Proto) (Final)	N	6|16	S:ambiguous	NA	NA	NA	NA	NA	NA
+5b8a8b8b9754d302a7cd7025bdd7127d8e16d512	16384	Meebzork (USA) (Proto) (1983-05-18)	N	6|16	S:ambiguous	NA	NA	NA	NA	NA	NA
+5c8ec22e131810ccac08066ca96e9944ccfa4ecb	8192	Missile Command (USA)	N	19	M:842	CX52+CX53	G:2081	NA	NA	*=1-2 Players|0=Skip Mode|8=Practice|#=Bonus	G:2081
+5cc3b4245faf01c30f77ac20b0b4940f4f8f83d8	16384	Atari PAM Diagnostics (USA) (v2.0)	N	6	M:1508	NA	NA	NA	NA	NA	NA
+5f0354d8792d652313e5a0fa5d395e091c801d97	16384	Sport Goofy (USA) (Proto) (1983-04-11)	N	6	M:1245	NA	NA	NA	NA	NA	NA
+613d7610a35c5071b076332d8c970fa66d8e4d82	16384	Millipede (USA) (Proto) (1984-01-04)	N	6|16	S:ambiguous	NA	NA	NA	NA	NA	NA
+61668f185536288c7b7c22299ad82798231abb85	32768	Rescue on Fractalus! (USA) (Beta) (1984-02-29)	N	4	S	NA	NA	NA	NA	NA	NA
+674c0bcb479e9de7c2d916c905892ea2f0cea4a6	32768	Spitfire (USA) (Proto) (1983-10-13)	N	4	S	NA	NA	NA	NA	NA	NA
+67e405c37e55dec4071018e8166ab4faf9f21df5	16384	Astro Chase (USA)	N	6	M:158	CX52	G:2050	NA	NA	NA	NA
+688133761c462d6865bf673ed298b4d828120940	32768	Spitfire (USA) (Proto) (1982-12-05)	N	4	M:1232	NA	NA	NA	NA	NA	NA
+69dcc8f59ca449f13dc896b4b29b534762d97064	16384	Frisky Tom (USA) (Proto) (1983-07-04)	N	6	M:492	NA	NA	NA	NA	NA	NA
+6c633de50e6cc0c0c40061cd24e6f78f552a438f	32768	Vanguard (USA)	N	4	M:1389	CX52	G:2112	NA	NA	NA	NA
+6ff20a48be50486adef0af6762905db8be8a4538	16384	Choplifter! (USA) (Beta 3)	N	6|16	S:ambiguous	NA	NA	NA	NA	NA	NA
+786cdf54d1625e0d3ea8814506fdeeba5e4ece48	16384	QIX (USA)	N	6	M:1012	CX52	G:2094	NA	NA	*=Game Level|#=1-2 Player	G:2094
+7a49474e3f15daf4446cad642debab0388f7d211	32768	A.E. (USA) (Proto 2) (1984-01-04)	N	4	S	NA	NA	NA	NA	NA	NA
+7bb09e41d2452786feef7dbcef7ff970e0ca000b	16384	BerZerk (USA) (Beta 4) (1983-08-xx)	N	6|16	S:ambiguous	NA	NA	NA	NA	NA	NA
+7bca36ed805b4d0e1effeeb1108a16c898788ac0	16384	Black Belt (USA) (Proto 1)	N	6|16	S:ambiguous	NA	NA	NA	NA	NA	NA
+7e2a05625598c7e6615f969aa695e64315cd9846	16384	Montezuma's Revenge - Featuring Panama Joe (USA)	N	6	M:855	CX52	G:2082	NA	NA	NA	NA
+7fa41b2f527945005cce93f511f74023876836bd	16384	Last Starfighter, The (USA) (Proto) (1984-05-08)	N	6|16	S:ambiguous	NA	NA	NA	NA	NA	NA
+7fb2e48457250de45d222c87dc8377d4c187faf1	16384	Star Raiders (Europe) (Proto) (1983-02-23)	N	6|16	S:ambiguous	NA	NA	NA	NA	NA	NA
+80926bb270ea66cb5cacc379de1fc16d8a3d814b	8192	Gorf (USA)	N	19	M:549	CX52	G:2066	NA	NA	*=Rank Level|#=1-2 Players	G:2066
+80a23953f19304541678a87f0b8a40e7c94190d3	32768	Gyruss (USA) (Beta) (1984-04-23)	N	4	S	NA	NA	NA	NA	NA	NA
+8205093f5fb1fdf0ccb71d667ea0a3849fb0a0f2	8192	Super Cobra (USA)	N	19	M:1337	CX52	G:2111	NA	NA	NA	NA
+85fcea0a4d4d1f22437801c96229ba96e0f6b711	16384	Tempest (USA) (Proto) (1983-12-29)	N	16	M:1363	NA	NA	NA	NA	NA	NA
+88227488a43a25fa4667f33270cd00c70cef220a	16384	Space Dungeon (USA) (Beta) (1983-01-20)	N	6|16	S:ambiguous	NA	NA	NA	NA	NA	NA
+898e05b6eeb00ded16a18998f6e47e05cf684165	32768	Ballblazer (USA) (Beta) (1984-01-20)	N	4	S	NA	NA	NA	NA	NA	NA
+8b5512d3d2a952c99b9377919f0e06481161d81e	16384	Xari Arena (USA) (Proto) (1983-08-30)	N	6	M:1417	NA	NA	NA	NA	NA	NA
+8fe2d3f3387705caf6ca45b094dd450d3a9c5d22	16384	Track and Field (USA) (Proto) (1984-04-18)	N	6|16	S:ambiguous	NA	NA	NA	NA	NA	NA
+9175e6daca58102ac8b9729d7b0336cf09977d12	16384	Robotron 2084 (USA)	N	16	M:1180	CX52+optional-dual-CX52	G:2102	NA	NA	NA	NA
+9253d7286cf87999474b37df242ba23b4358ef4a	32768	Rescue on Fractalus! (USA)	N	4	M:1141	CX52	G:2100	NA	NA	NA	NA
+94796f9bba34dad73f9ff4b1d3135fe1357acbe2	32768	Pengo (USA) (Beta) (1983-07-27)	N	4	S	NA	NA	NA	NA	NA	NA
+9547c56e2951e1b3a713b0b99d3edb43c9d3cdd8	32768	Koffi - Yellow Kopter (USA) (Unl)	N	4	M:1593	NA	NA	NA	NA	NA	NA
+971048115707e8f5e6b4ceb95c645f483ed6d9e3	32768	Xari Arena (USA) (Proto) (1983-08-31)	N	4	S	NA	NA	NA	NA	NA	NA
+97f4be25dca46f1c52c2e359a1012069e65484c4	16384	Pac-Man (USA) (Demo) (Kiosk)	N	6|16	S:ambiguous	NA	NA	NA	NA	NA	NA
+9b21ac7fec8d556585c6970231318ef1f501b2b5	32768	RealSports Basketball (USA) (Proto) (1983-12-16)	N	4	M:1055	NA	NA	NA	NA	NA	NA
+9b7ecd444b6239442ef1f54cd8e14c294c064da2	32768	Black Belt (USA) (Proto 3)	N	4	M:289	NA	NA	NA	NA	NA	NA
+9dfbb5d8b77504c66ce3ac4382daf79820393dd8	16384	Track and Field (USA) (Proto) (1984-05-10)	N	16	M:1376	NA	NA	NA	NA	NA	NA
+9e3c077ec6056954752be83c516e4c91e874db21	16384	Millipede (USA) (Proto) (1984-01-05)	N	6|16	S:ambiguous	NA	NA	NA	NA	NA	NA
+9edb066a37ca7657979952c946ab89be7926f4f8	32768	RealSports Basketball (USA) (Proto) (1983-10-31)	N	4	M:1068	NA	NA	NA	NA	NA	NA
+9efe73180e48f9600f87fc625544b8a1f7023b0f	32768	RealSports Baseball (USA) (Beta) (1983-02-11)	N	4	S	NA	NA	NA	NA	NA	NA
+9f1ee191319ef0261cc7074a81c0e6d6b7464cd2	16384	Choplifter! (USA)	N	16	M:388	CX52	G:2057	NA	NA	NA	NA
+9f31c85a13e919135438590601e33bef11a8df8a	8192	Keystone Kapers (USA)	N	19	M:693	NA	NA	NA	NA	NA	NA
+a0dbd654ed3ba2583ca175a1356924d9529884df	16384	RealSports Football (USA)	N	6	M:1096	CX52+CX53	G:2097	NA	NA	*=2 Players / Practice|#=Regulation / Short Game	G:2097
+a293b6b06050e11029d97137f2b1b36059567273	32768	Mario Bros. (USA)	N	4	M:731	CX52	G:2077	NA	NA	NA	NA
+a2d7b8262280c2a0dfb3899e063a11ab894921f8	32768	Dig Dug (USA) (Beta) (1983-06-20)	N	4	S	NA	NA	NA	NA	NA	NA
+a339cddfc28477c21c58783d2d3b0cf0f4626ddf	16384	Battlezone (USA) (Proto 1) (1983-09-15)	N	6	M:215	NA	NA	NA	NA	NA	NA
+a3e760d09e4dc6053286967576b5b7d42ee2fd38	16384	Jr. Pac-Man (USA) (Proto)	N	6	M:627	NA	NA	NA	NA	NA	NA
+a5a9e3d6b1c95ccdaef177b60f388a3128b3342d	16384	Choplifter! (USA) (Beta 2) (1984-01-13)	N	6|16	S:ambiguous	NA	NA	NA	NA	NA	NA
+a80f876a89a8ceacc71da5d9c02b546970b17730	4096	Kaboom! (USA)	N	20	M:667	CX52	G:2073	NA	NA	1=One Player|2=Two Players|3=Pitch & Catch	G:2073
+a8272b8cfccb11686366f5d131d86ea65dd1554b	16384	BerZerk (USA) (Beta 1) (1983-06-01)	N	6|16	S:ambiguous	NA	NA	NA	NA	NA	NA
+a9388e44bf1665e2ea1cf4e3055a1dd953294b7d	32768	Spitfire (USA) (Proto) (1983-11-03)	N	4	S	NA	NA	NA	NA	NA	NA
+a94d06739fa19453fa586a836eaacae11fe93989	32768	RealSports Baseball (USA)	N	4	M:1042	NA	NA	NA	NA	NA	NA
+ab3130256d16af09cac8b11749dfaff6aaaa3ea3	16384	Blaster (USA) (Proto)	N	16	M:301	NA	NA	NA	NA	NA	NA
+ab676ffe054b23bdd43cee2498afefaabbf9355b	16384	Star Wars - The Arcade Game (USA)	N	6	M:1297	CX52	G:2109	NA	NA	NA	NA
+ae765943ae8d909b6ca6ff1560ba027adeeaa515	16384	James Bond 007 (USA)	N	6	M:601	CX52	G:2070	NA	NA	NA	NA
+aef9df68cdde3f13a7ffaab455c2218e1877d50b	8192	Asteroids (USA) (Proto) (Final)	N	19	S	NA	NA	NA	NA	NA	NA
+af81c400f1af0ee13a24da5e8b642442a0fc9479	8192	Atari PAM System Test (USA) (v1.02)	N	19	M:1536	NA	NA	NA	NA	NA	NA
+b051f0fb2e816787ab6eed0cb008b9f8cc9963dc	16384	David Crane's Pitfall II - Lost Caverns (USA)	N	16	M:428	CX52	G:2089	NA	NA	NA	NA
+b64d5152cc398e9ef5a7b2636a5165efb8793539	32768	Battlezone (USA) (Proto 2)	N	4	S	NA	NA	NA	NA	NA	NA
+b75d555d059ad61992f9f5a234129ecbf9504c35	16384	Beamrider (USA)	N	16	M:244	CX52	G:2052	NA	NA	NA	NA
+b76985b1942dab8c353d70edb108ad571cb2024c	32768	Xevious (USA) (Proto) (1984-01-04)	N	4	S	NA	NA	NA	NA	NA	NA
+b81054eebd31b18b369c71058bea95ca1c47877b	32768	Barroom Baseball (USA) (Proto 2) (1983-11-21)	N	4	S	NA	NA	NA	NA	NA	NA
+b9bb9e938b17d54981fa3e070f666daf78d7ee3e	16384	Moon Patrol (USA) (Beta 1) (1983-09-14)	N	6|16	S:ambiguous	NA	NA	NA	NA	NA	NA
+ba6717ea7d1f7ca4a2e4e489f9898727c9e7b258	16384	Super Pac-Man (USA) (Proto) (1984-03-15)	N	6|16	S:ambiguous	NA	NA	NA	NA	NA	NA
+bc4a536616ac45689b3ad790f6b1394ebbd8cc7e	16384	Looney Tunes Hotel (USA) (Proto)	N	6	M:718	NA	NA	NA	NA	NA	NA
+bc7c81f758dd3e224e42ac8a16c1a12d69aed722	16384	Buck Rogers - Planet of Zoom (USA)	N	6	M:361	CX52	G:2055	NA	NA	NA	NA
+bf77048abc36ba2cba5eeeac812802d6a0eba891	8192	Star Wars - Return of the Jedi - Death Star Battle (USA)	N	19	M:1284	CX52	G:2108	NA	NA	NA	NA
+c01f57967651d2ddb3cb6354234b0aec4ad8dca6	16384	Choplifter! (USA) (Beta 1) (1984-01-04)	N	6|16	S:ambiguous	NA	NA	NA	NA	NA	NA
+c1a56a1fc51e09b1d8e93af40ddd7596847e6164	32768	Castle Blast (USA) (Unl)	N	4	M:1564	NA	NA	NA	NA	NA	NA
+c200190cc23924c423879224dd30dcba80a74e1e	16384	Jungle Hunt (USA) (Beta) (1983-04-07)	N	6|16	S:ambiguous	NA	NA	NA	NA	NA	NA
+c22e5ea7cc892f515e4967f6ff0844b5a8d34b62	32768	Pole Position (USA) (Beta)	N	4	M:973	NA	NA	NA	NA	NA	NA
+c3cf33216dfa484309b923f21829d040486bc481	32768	Xevious (USA) (Proto) / Xevious (USA) (Proto) (Unknown)	N	4	M:1430	NA	NA	NA	NA	NA	NA
+c3dbeed7adc0e282bf76332ab5a3209550e26d02	16384	Kangaroo (USA)	N	6	M:680	CX52	G:2074	NA	NA	NA	NA
+c7b1d75e5c6860b4b443995ebf625d06bfca476b	32768	BerZerk (USA) (Beta 3) (1983-08-03)	N	4	S	NA	NA	NA	NA	NA	NA
+c7b724e2a06c027ff7e45c110d5d67c26851134e	16384	Microgammon SB (USA) (Proto) (1983-08-15)	N	6|16	S:ambiguous	NA	NA	NA	NA	NA	NA
+c7eb2b4a46a197adfedf33c2ccc17d8424d681c4	8192	K-Razy Shoot-Out (USA)	N	19	M:653	NA	NA	C019156-compatible+C019156A-incompatible	B	NA	NA
+c911cc914f3923d5aeb1a897e6dc4a551a9a53da	16384	RealSports Soccer (USA)	N	6	M:1114	NA	NA	NA	NA	NA	NA
+cba8f03becc215595ed3873f82c3d22c0ff71d6d	32768	Dig Dug (USA) (Beta) (1983-04-07)	N	4	S	NA	NA	NA	NA	NA	NA
+ce9bd3b0847c5e187c3e8f667c8f5ea771c49965	8192	Carol Shaw's River Raid (USA)	N	19	M:1154	CX52	G:2101	NA	NA	NA	NA
+cf411db770217b5af5fcfa32725cc587a8b9e710	8192	Space Invaders (USA)	N	19	M:1207	CX52+CX53	G:2104	NA	NA	*=Game Select|#=1-2 Players	G:2104
+cfdd2f8dabb03d8784f336bb0c804270dc3a8a6c	40960	Bounty Bob Strikes Back! (USA)	N	159	M:348	CX52	G:2158	NA	NA	NA	NA
+d0d8650eb07d1679004d491360c2c041e37c61cd	16384	Gyruss (USA)	N	6	M:575	CX52	G:2068	NA	NA	NA	NA
+d1c7dc3de097a4bfab82235acec69a97e6e05f18	8192	Pitfall! (USA)	N	19	M:946	CX52	G:2090	C019156-compatible+C019156A-incompatible	B	NA	NA
+d2717f6ebc1cd93adf026763bf9936e61e054035	8192	Microgammon SB (USA) (Proto) (1983-07-16)	N	19	S	NA	NA	NA	NA	NA	NA
+d286ecb6793a0dda9c9c68f6355dbe3ade6922f9	16384	H.E.R.O. (USA)	N	16	M:588	CX52	G:2069	NA	NA	NA	NA
+d3ff99e080985c9c8e25389dfa74835e8c9be508	8192	Atari PAM - Pete's Test (USA)	N	19	M:1493	NA	NA	NA	NA	NA	NA
+d504764c5894ee99c0b5e2024cbe833ebba3ab17	16384	Pole Position (USA)	N	6	M:960	CX52+CX53	G:2091	NA	NA	NA	NA
+d9a695757f0494aee92a50ab8a49558745e0cedf	8192	Frogger (USA)	N	19	M:505	CX52+keypad-only-mode	G:2064	NA	NA	*=Fast/Slow|0=Joystick/Keypad|#=1-2 Player	G:2064
+db1ab57771b0f12adeb3bc155285849070edbbf7	8192	Atari PAM Diagnostics (USA) (v1.1)	N	19	S	CX52+diagnostic-loopback	D	documented-2-and-4-port	D	1=Any Video|2=Color Bars|3=Gray Bars|4=Port Test|5=POKEY Adjust|6=Tone Test|7=RAM Test|8=Verify OS ROM|9=Display Options|0=Examine	D
+db203973df13b071da46d52fdb078a76f4db428d	16384	Activision Decathlon, The (USA)	N	16	M:132	NA	NA	NA	NA	NA	NA
+dea0e30757e8cc754d9eb4e999e023d586d90f7a	16384	Meebzork (USA) (Proto) (1983-05-03)	N	6|16	S:ambiguous	NA	NA	NA	NA	NA	NA
+e0203c2124127eba2d679be548fa257ecc5b2607	16384	Congo Bongo (USA)	N	6	M:401	CX52	G:2058	NA	NA	NA	NA
+e086e9868aa913e87f94676fd600f003892e73a1	16384	Atari PAM Diagnostics (USA) (v2.3)	N	6	M:1524	NA	NA	NA	NA	NA	NA
+e18a603b18b85e24f9c938b33b6077a767c1fa9c	16384	A.E. (USA) (Proto 1)	N	16	M:119	NA	NA	NA	NA	NA	NA
+e394b4843856775176389b8b0b261e2ef5fda880	16384	Buck Rogers - Planet of Zoom (USA) (Alt)	N	6|16	S:ambiguous	NA	NA	NA	NA	NA	NA
+e42fa716a2285cf288b2b72c98afc2f54a469112	32768	Moon Patrol (USA) (Beta 3)	N	4	S	NA	NA	NA	NA	NA	NA
+e4f020df49866079c221dedbd91f8fe74477cfcd	16384	RealSports Soccer (USA) (Beta) (1982-08-26)	N	6|16	S:ambiguous	NA	NA	NA	NA	NA	NA
+e523c5fb12f5328f9f2004482a91a57f9c16c3dc	16384	Asteroids (USA) (Proto) (1982-08-12)	N	6|16	S:ambiguous	NA	NA	NA	NA	NA	NA
+e56ccc6bf427a832ce00540b02d065a2688260dc	16384	BerZerk (USA)	N	16	M:272	CX52	G:2053	NA	NA	NA	NA
+e58e1f257923694dbeb586c860f385e74e460f90	4096	Yellow Submarine (USA) (Demo)	N	20	M:1442	NA	NA	NA	NA	NA	NA
+e615aaa0c1d56ac83b91f6087970fa708d6433bf	16384	Popeye (USA)	N	6	M:986	CX52	G:2092	NA	NA	NA	NA
+e63d68cd7317d436bff63c0b082bc2d1cd0a0657	16384	3-D Asteroids (USA) (Demo)	N	6|16	S:ambiguous	NA	NA	NA	NA	NA	NA
+e64fb1a353c72b87c5483bb88cb3523ea5d37b59	8192	5200 Menu (USA) (Proto)	N	19	M:107	NA	NA	NA	NA	NA	NA
+e6966bde5cd4167020c9d21bab613af1648b4d75	8192	Q-bert (USA)	N	19	M:999	CX52	G:2093	NA	NA	NA	NA
+e806fb04ac0de6b1154bbda99c6b5a07d6a8314e	32768	RealSports Baseball (USA) (Beta) (1983-07-06)	N	4	S	NA	NA	NA	NA	NA	NA
+ea00348b23f14c358be7a53b1a1c24a0f105644c	8192	Missile Command (Europe) (Proto) (1982-04-04)	N	19	S	NA	NA	NA	NA	NA	NA
+ea7b40ce1106378e1d409cab6634fb2e483ff238	8192	Dreadnaught Factor, The (USA)	N	19	M:467	CX52	G:2063	NA	NA	NA	NA
+eb343b90d3de696e69b1f039d4fb2c6afb0d80c0	16384	Centipede (USA)	N	6	M:375	CX52+CX53	G:2056	NA	NA	*=1-2 Players|#=Game Select	G:2056
+ee4b3c6f08aa9fdfab532eec98136306b6923f75	16384	Pac-Man (USA)	N	6	M:920	CX52	G:2087	NA	NA	*=1-2 Player|#=Game Level	G:2087
+ef4d3ee7b4da2ef79c6f4d0d1833f10c1eb7725e	16384	Miniature Golf (USA) (Proto)	N	6	M:828	NA	NA	NA	NA	NA	NA
+f038ffcc40b7223d9c77b0871b99948642a74674	32768	Moon Patrol (USA) (Beta 4)	N	4	S	NA	NA	NA	NA	NA	NA
+f2c224c7e6ad053fa325c8e8e2328198f0cb2898	32768	Meebzork (USA) (Proto) (1983-11-16)	N	4	S	NA	NA	NA	NA	NA	NA
+f3bad1c66743c8051d7c9c36eb367bdf908bc6fb	32768	Astrogrover (USA) (Proto)	N	4	M:172	NA	NA	NA	NA	NA	NA
+f3c32b39580d589799dcead98bb206fbf3df0504	32768	Gremlins (USA)	N	4	M:562	CX52	G:2067	NA	NA	NA	NA
+f5365cc347fc950cb66511dccc16b687cfef7a20	32768	Black Belt (USA) (Proto 2)	N	4	S	NA	NA	NA	NA	NA	NA
+f5512460c6b6d3a1baa0b23adf6a3a37fe308eb3	8192	MegaMania (USA)	N	19	M:761	NA	NA	NA	NA	NA	NA
+f5f9c7f97bf09e5647e808d892b656f3ee1e19e0	4096	Super Breakout (USA)	N	20	M:1324	CX52+CX53	G:2110	ports-3-4-for-3-4-stick-play	G:2110	1=Extra Games|*=1-4 Players|#=Game Select	G:2110
+f6d9530caadcf6da98a02acd3e7b436d88b65505	32768	Galaxian (USA) (Demo) (Kiosk)	N	4	S	NA	NA	NA	NA	NA	NA
+f8e9668cf272159eda191b9221189a8f928b4f75	8192	Galaxian (USA) (Alt)	N	19	S	NA	NA	NA	NA	NA	NA
+f93d72444d76075273e508555423936530875148	16384	Ms. Pac-Man (USA)	N	6	M:907	CX52	G:2086	NA	NA	NA	NA
+f940dcdbeea6f1137731264829956aaffca83d7e	16384	Moon Patrol (USA) (Beta 2) (1983-09-19)	N	6|16	S:ambiguous	NA	NA	NA	NA	NA	NA
+fa02ee04cfad90c6ccf9d9b984e3b7b3327fec12	16384	Jungle Hunt (USA)	N	6	M:640	CX52	G:2072	NA	NA	NA	NA
+fa6d77e6e9afd0ea42fc9f9807932bf9e8fb170e	16384	Countermeasure (USA)	N	6	M:415	CX52	G:2059	NA	NA	1=L|2=E|3=O|*=1-2 Players|0=Auto-Tank / Stop-Tank|#=Skill Level	G:2059
+fb7cda8932e02213d58272f2dffc70afe78fede2	32768	Jungle Hunt (USA) (Beta) (1983-05-02)	N	4	S	NA	NA	NA	NA	NA	NA
+ffdaf320c3b2051c6e155e706233dca8d57ca484	32768	Behind Jaggi Lines! (USA) (Beta) (1984-01-18)	N	4	S	NA	NA	NA	NA	NA	NA
