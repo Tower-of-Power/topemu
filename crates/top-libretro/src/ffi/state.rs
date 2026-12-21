@@ -128,6 +128,7 @@ pub fn unserialize(
         Session::Mars(session) => session.positional_len(),
         Session::Ngcd(session) => session.positional_len(),
         Session::NeoGeo(session) => session.positional_len(),
+        Session::Nes(nes) => nes.session.positional_len(),
         // The other Enhanced PSG configuration has a different length.
         // Pass a short envelope to the SMS decoder for its option diagnostic.
         Session::Sms(session) => session.positional_len().min(bytes.len()),

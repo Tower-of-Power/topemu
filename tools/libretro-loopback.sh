@@ -24,4 +24,8 @@ test -f "$CARGO_TARGET_DIR/release/libtop_libretro.a"
 # Item 7 loads a second image of the same library: one copy per path.
 export TOP_F6B_CORE_COPY="$scratch/libtop_libretro_copy.$suffix"
 cp "$TOP_F6A_CORE" "$TOP_F6B_CORE_COPY"
+export TOP_NES_CORE="$scratch/tower_nes_libretro.$suffix"
+cargo build --locked --release -p top-libretro --features loopback,tower-nes
+mv "$TOP_F6A_CORE" "$TOP_NES_CORE"
+cp "$TOP_F6B_CORE_COPY" "$TOP_F6A_CORE"
 cargo test --locked --release -p top-libretro-host --features loopback --test loopback

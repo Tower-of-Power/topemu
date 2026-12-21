@@ -173,6 +173,33 @@ static PBC_MD_INPUTS: Descriptors<18> = Descriptors(pbc_descriptors(&[
     BUTTONS[11],
 ]));
 static PBC_SMS_INPUTS: Descriptors<14> = Descriptors(pbc_descriptors(&SMS_BUTTONS));
+const NES_BUTTONS: [(u32, &CStr); 9] = [
+    (abi::RETRO_DEVICE_ID_JOYPAD_B, c"B"),
+    (abi::RETRO_DEVICE_ID_JOYPAD_A, c"A"),
+    (abi::RETRO_DEVICE_ID_JOYPAD_SELECT, c"Select"),
+    (abi::RETRO_DEVICE_ID_JOYPAD_START, c"Start"),
+    BUTTONS[8],
+    BUTTONS[9],
+    BUTTONS[10],
+    BUTTONS[11],
+    (abi::RETRO_DEVICE_ID_JOYPAD_X, c"Famicom microphone"),
+];
+
+const fn nes_descriptors() -> [abi::InputDescriptor; 18] {
+    let mut table = [END; 18];
+    let mut button = 0;
+    while button < NES_BUTTONS.len() {
+        let (id, label) = NES_BUTTONS[button];
+        if button < NES_BUTTONS.len() - 1 {
+            table[button] = pad_descriptor(0, id, label);
+        }
+        table[8 + button] = pad_descriptor(1, id, label);
+        button += 1;
+    }
+    table
+}
+
+static NES_INPUTS: Descriptors<18> = Descriptors(nes_descriptors());
 
 const fn pbc_descriptors<const N: usize>(buttons: &[(u32, &CStr)]) -> [abi::InputDescriptor; N] {
     let mut table = [END; N];
@@ -434,14 +461,20 @@ pub fn register_loaded(environment: Environment, session: &mut Session) {
                 &PBC_SMS_INPUTS.0[0]
             }
         }
-        Session::Ngcd(_) => {
+        Session::Ngcd(_) | Session::Nes(_) => {
+            let nes = matches!(session, Session::Nes(_));
             let devices = [
                 abi::ControllerDescription {
                     desc: c"Unplugged".as_ptr(),
                     id: abi::RETRO_DEVICE_NONE,
                 },
                 abi::ControllerDescription {
-                    desc: c"Neo Geo Pad".as_ptr(),
+                    desc: if nes {
+                        c"NES / Famicom Pad"
+                    } else {
+                        c"Neo Geo Pad"
+                    }
+                    .as_ptr(),
                     id: abi::RETRO_DEVICE_JOYPAD,
                 },
             ];
@@ -451,7 +484,11 @@ pub fn register_loaded(environment: Environment, session: &mut Session) {
             };
             let mut ports = [pad, pad, abi::ControllerInfo::default()];
             environment.call(abi::RETRO_ENVIRONMENT_SET_CONTROLLER_INFO, &mut ports[0]);
-            &NGCD_INPUTS.0[0]
+            if nes {
+                &NES_INPUTS.0[0]
+            } else {
+                &NGCD_INPUTS.0[0]
+            }
         }
         Session::NeoGeo(session) => {
             let devices = [
@@ -565,7 +602,7 @@ pub fn reconcile(session: &mut Session, devices: [u32; PORTS.len()]) {
         // A full restored queue defers attachment; advance the machine and retry.
         match session {
             Session::Md(session) if session.is_pbc() => {}
-            Session::Ngcd(_) | Session::NeoGeo(_) => {}
+            Session::Ngcd(_) | Session::NeoGeo(_) | Session::Nes(_) => {}
             Session::Md(_) | Session::Mars(_) => {
                 let _ = session.as_core_mut().ports().set_device(port, device);
             }
@@ -625,7 +662,10 @@ pub fn sample(
                     let geometry = match session {
                         Session::Md(s) => s.gun_geometry(),
                         Session::Mars(s) => s.gun_geometry(),
-                        Session::Sms(_) | Session::Ngcd(_) | Session::NeoGeo(_) => unreachable!(),
+                        Session::Sms(_)
+                        | Session::Ngcd(_)
+                        | Session::NeoGeo(_)
+                        | Session::Nes(_) => unreachable!(),
                     };
                     for index in 0..if device == 772 { 2 } else { 1 } {
                         let aim = read_gun(
@@ -698,6 +738,20 @@ pub fn sample(
                     at: None,
                     kind: HostEventKind::Pad { port, buttons },
                 });
+            }
+            Session::Nes(nes) => {
+                let buttons = if device == abi::RETRO_DEVICE_JOYPAD {
+                    read(input, port, bitmask, &NES_BUTTONS)
+                } else {
+                    0
+                };
+                let _ = CoreSession::push_event(
+                    &mut nes.session,
+                    HostEvent {
+                        at: None,
+                        kind: HostEventKind::Pad { port, buttons },
+                    },
+                );
             }
             Session::NeoGeo(session) => {
                 let is_pad = device & 255 == abi::RETRO_DEVICE_JOYPAD;

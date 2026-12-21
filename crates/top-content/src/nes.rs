@@ -153,11 +153,30 @@ pub fn read_battery(
 /// # Errors
 /// Propagates temporary file creation, write, sync, or atomic replacement failures.
 pub fn write_battery(directory: &Path, save: ConfirmedSave<'_>) -> io::Result<()> {
+    write_save(
+        &battery_path(directory, save.region()),
+        directory,
+        save.bytes(),
+    )
+}
+
+/// Atomically publish a confirmed FDS delta. The caller supplies the path for
+/// the immutable base image's digest and the bytes offered by the session.
+///
+/// # Errors
+/// Propagates temporary file creation, write, sync, or atomic replacement failures.
+pub fn write_fds_delta(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let directory = path
+        .parent()
+        .ok_or_else(|| io::Error::other("Missing save directory"))?;
+    write_save(path, directory, bytes)
+}
+
+fn write_save(path: &Path, directory: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut temp = tempfile::NamedTempFile::new_in(directory)?;
-    temp.write_all(save.bytes())?;
+    temp.write_all(bytes)?;
     temp.as_file().sync_all()?;
-    temp.persist(battery_path(directory, save.region()))
-        .map_err(|error| error.error)?;
+    temp.persist(path).map_err(|error| error.error)?;
     Ok(())
 }
 
