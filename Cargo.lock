@@ -3150,6 +3150,9 @@ dependencies = [
 [[package]]
 name = "top-antic"
 version = "0.1.0"
+dependencies = [
+ "top-state",
+]
 
 [[package]]
 name = "top-app"
