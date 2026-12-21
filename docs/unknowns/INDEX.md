@@ -73,6 +73,8 @@ U-1820 through U-1827 were filed from the [Atari 7800 board specification](../..
 
 U-1828 through U-1835 were filed from the [S-A78-CART board specification](../../crates/top-core/src/a7800/cart/mod.rs) and [S-A78-CART container specification](../../crates/top-cart/src/a7800/mod.rs) (issue #581).
 
+U-1842 through U-1847 were filed from the [Atari 7800 I/O specification](../../crates/top-core/src/a7800/io.rs) (S-A78-IO #588) on 2026-12-21.
+
 U-1848 through U-1853 were filed from the [HSC and XM specification](../../crates/top-core/src/a7800/expansion.rs) (issue #594) on 2026-12-21.
 
 U-1854 through U-1859 were filed from the [YM2151 OPM specification](../../crates/top-ym2151/src/lib.rs) (issue #598).
@@ -1033,8 +1035,12 @@ U-2820 through U-2831 were filed from the [GPU/DSP RISC core spec](../../crates/
 | [U-1833](U-1833-a7800-souper-hardware.md) | a7800 | Souper board and BupChip hardware boundaries | What are the measured Souper cold-start and reset values, undocumented register aliases and timing at the independent BupChip interface? | medium |
 | [U-1834](U-1834-a7800-development-monitor-media.md) | a7800 | Development and monitor media revisions | Which exact PCB and monitor revision matches the 8 KiB program dump 1cddbc51c924f38ee7f7587bc608aaa71bb16c24, and which host-link and decode features are required to run the Atari Dev Card dump? | medium |
 | [U-1835](U-1835-a7800-cart-catalogue-and-raw-probe.md) | a7800 | Catalogue gaps and raw BIN collisions | Which unreviewed No-Intro payloads can be matched to evidenced boards, and how often can a plausible 7800 footer and geometry occur in MD and 2600 binaries? | low |
-
-
+| [U-1842](U-1842-a78-button-mode-edges.md) | a7800 | ProLine button-mode edge cases | Does the two-button mode follow the PB2/PB4 pin level (returning to one-button when the pin becomes an input), do INPT0–3 follow the buttons in one-button mode, and does the VBLANK D7 dump ground a ProLine button line? | low |
+| [U-1843](U-1843-a78-light-gun-sensor.md) | a7800 | XG-1 sensor latency, aperture and threshold | What are the XG-1 sensor's delay from pixel emission, the size and shape of its sensitive area, the luminance it needs, its pulse length, and the same values in 2600 mode? | high |
+| [U-1844](U-1844-a78-light-gun-titles.md) | a7800 | Which titles require the XG-1, and its trigger circuit | Which of Alien Brigade, Crossbow, Barnyard Blaster, Meltdown and Sentinel require the gun rather than merely support it, and what is the XG-1 trigger circuit behind the 0-at-rest reading? | low |
+| [U-1845](U-1845-a78-encoder-paddle-divergence.md) | a7800 | A7800 Trak-Ball, mouse and paddle divergences | Are A7800's encoder polarities (Trak-Ball direction lines, ST and Amiga mouse walk order) or its linear paddle timing closer to hardware than the 2600 contracts? | low |
+| [U-1846](U-1846-a78-snes2atari-details.md) | a7800 | SNES2Atari left jack, data polarity and detection | Which bits and INPT register does the adapter use on the left jack, is the data line uninverted, and does the documented presence test read the 17th sample as described? | low |
+| [U-1847](U-1847-a78-2600-mode-switches.md) | a7800 | Console switches seen by 2600 software | In 2600 mode, does SWCHB D3 carry the Pause button exactly as in 7800 mode, and do PB2/PB4 keep controlling the pin-6 supply? | low |
 | [U-1848](U-1848-a78-xm-revision-and-clocks.md) | a7800 | XM registers and clocks | Which register map and sound clocks does a real XM have? | high — read the XM schematic or CPLD equations from the maker. |
 | [U-1849](U-1849-a78-hsc-bankset-conflict.md) | a7800 | HSC and XM at $3000 | Who drives `$3000` when a 52 KiB BankSet cart is behind a HSC or XM? | low — read the expansion's address decode, or boot a 52 KiB BankSet test ROM through a real HSC and XM. |
 | [U-1850](U-1850-a78-xm-undocumented-bits.md) | a7800 | XM control registers | What do the XM control bits that no reference models do? | low — obtain the maker's register document. |
