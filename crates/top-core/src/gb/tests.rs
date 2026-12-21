@@ -1150,19 +1150,20 @@ fn device_if_edge_at_m_cycle_end_visible_in_same_commit() {
     let stat_at: u64 = (52 + 144 * 456 + 4) * 4;
     assert_eq!(stat_at % M_CYCLE, 0);
 
-    // Stop at the exclusive cut `stat_at`: IF.1 is still 0, and the NOP fetched
-    // during `[stat_at - 16, stat_at)` is awaiting its step-7 commit at `stat_at`.
+    // Stop at the exclusive cut `stat_at`: Step 1 commits `[stat_at - 16, stat_at)` and grants
+    // `[stat_at, stat_at + 16)` before Step 2 executes the PPU dot at `stat_at`, so IF.1 is
+    // still 0 at the cut and rises at T0 of `[stat_at, stat_at + M_CYCLE)`.
     run_to(&mut sys, stat_at);
     assert_eq!(sys.gb_board().if_reg & 0x02, 0);
     assert!(sys.gb_ime());
     let pc_before_commit = sys.gb_registers().pc;
-    let expected_return_pc = pc_before_commit.wrapping_add(1);
+    let expected_return_pc = pc_before_commit.wrapping_add(2);
 
-    // Interrupt dispatch takes exactly 5 M-cycles (`DISPATCH[0..5]`). If step 7 sampled
-    // IF.1 at `stat_at`, dispatch starts immediately at `stat_at` and finishes at
-    // `stat_at + 5 * M_CYCLE`, entering $0048 with `expected_return_pc` pushed on SP.
-    // A 1-M-cycle delay would still be mid-dispatch and push `expected_return_pc + 1`.
-    run_to(&mut sys, stat_at + 5 * M_CYCLE + 1);
+    // Step 1 at `stat_at + M_CYCLE` samples IF.1 raised at T0 of `[stat_at, stat_at + M_CYCLE)`
+    // with no extra 1-M-cycle delay. Interrupt dispatch takes exactly 5 M-cycles (`DISPATCH[0..5]`),
+    // finishing at `stat_at + 6 * M_CYCLE` and entering $0048 with `expected_return_pc` pushed on SP.
+    // A 1-M-cycle delay would still be mid-dispatch at `stat_at + 6 * M_CYCLE + 1`.
+    run_to(&mut sys, stat_at + 6 * M_CYCLE + 1);
     let r = sys.gb_registers();
     assert_eq!(r.pc, 0x0048);
     assert!(!sys.gb_ime());

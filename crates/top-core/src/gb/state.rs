@@ -504,13 +504,22 @@ impl Machine {
         {
             return Err(StateError::InvalidScalar);
         }
-        if s.board.speed_switch_until != 0
-            && at < s.board.speed_switch_until
-            && (cpu.granted().is_some()
+        if s.board.speed_switch_until != 0 && at < s.board.speed_switch_until {
+            let div_resume = s
+                .board
+                .speed_switch_until
+                .saturating_sub(s.board.cpu_t_ticks());
+            let expected_div = if at <= div_resume {
+                div_resume
+            } else {
+                s.board.speed_switch_until
+            };
+            if cpu.granted().is_some()
                 || s.board.cpu_next_at != s.board.speed_switch_until
-                || s.board.next_div_tick_at != s.board.speed_switch_until)
-        {
-            return Err(StateError::InvalidScalar);
+                || s.board.next_div_tick_at != expected_div
+            {
+                return Err(StateError::InvalidScalar);
+            }
         }
         if let Some((timing, effect_taken)) = cpu.granted() {
             if at < timing.start || at > timing.end || s.board.cpu_next_at != timing.end {

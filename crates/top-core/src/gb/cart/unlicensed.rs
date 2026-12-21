@@ -417,8 +417,11 @@ impl Registers {
     }
 
     fn write_bbd(&mut self, mbc5: &mut mbc5::Registers, mapper: M, addr: u16, value: u8) {
+        // Hitek ignores writes to $0300; check before masking with 0xf0ff (which clears bits 11..8).
+        if mapper == M::Hitek && addr == 0x0300 {
+            return;
+        }
         match addr & 0xf0ff {
-            0x0300 if mapper == M::Hitek => {}
             0x2001 => self.data_mode = value & 7,
             0x2080 => self.bank_mode = value & 7,
             0x2000 => mbc5.write(0x2000, value, false), // U-2063: missing bank permutations.
