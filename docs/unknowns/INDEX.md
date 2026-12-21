@@ -77,7 +77,7 @@ U-1820 through U-1827 were filed from the [Atari 7800 board specification](../..
 
 U-1828 through U-1835 were filed from the [S-A78-CART board specification](../../crates/top-core/src/a7800/cart/mod.rs) and [S-A78-CART container specification](../../crates/top-cart/src/a7800/mod.rs) (issue #581).
 
-U-1836 through U-1839 were filed from the [S-A78-POKEY wiring specification](../../crates/top-core/src/a7800/sound.rs) (issue #585). U-1840 and U-1841 are unused.
+U-1836 through U-1839 were filed from the [S-A78-POKEY wiring specification](../../crates/top-core/src/a7800/sound.rs) (issue #585). U-1840 and U-1841 record chip implementation timing choices from #673.
 
 U-1842 through U-1847 were filed from the [Atari 7800 I/O specification](../../crates/top-core/src/a7800/io.rs) (S-A78-IO #588) on 2026-12-21.
 
@@ -955,6 +955,7 @@ U-2820 through U-2831 were filed from the [GPU/DSP RISC core spec](../../crates/
 | [U-1649](U-1649-pce-memory-base-tail.md) | pce | Memory Base 128 trailer and identification | Exactly when do Memory Base 128 and Save-Kun restore downstream input after read and write, and how do their identification bits and upper-end addresses differ? | medium |
 | [U-1650](U-1650-pce-board-cold-state.md) | pce | Board revisions and cold state | Which HuC6280-family part is fitted to every retail board revision, and which RAM, latches and clocks have guaranteed electrical cold-start values? | medium |
 | [U-1651](U-1651-pce-expansion-id-and-firmware.md) | pce | CD expansion signatures and firmware | Which CD and backup parts assert the presence strap, what is the real BRAM gate state at power-on, and which System Card and Arcade signature addresses and mirrors are driven by each revision? | medium |
+| [U-1652](U-1652-pce-card-mapper-identification.md) | pce | HuCard identification | Which hashes identify Populous, Tennokoe Bank and the bit-reversed TurboGrafx-16 dumps? | medium |
 | [U-1660](U-1660-pce-cd-bus-timing.md) | pce | CD bus | Which CD port mirrors, reset levels and SEL/re-SEL timings are visible on the original dock, Super add-on and Duo? | high — command selection and reset recovery. |
 | [U-1661](U-1661-pce-cd-irq-qualification.md) | pce | CD IRQ2 | At what bus events do transfer-ready and transfer-done set or clear, and which register accesses have independent IRQ effects? | high — data-transfer and status handlers. |
 | [U-1662](U-1662-pce-cdda-meter-latch.md) | pce | CD-DA meter | Which port toggles the channel and which captures the value, how long is re-latch inhibited, and what sample magnitude is returned? | low — sample displays and polling. |
@@ -1073,6 +1074,8 @@ U-2820 through U-2831 were filed from the [GPU/DSP RISC core spec](../../crates/
 | [U-1837](U-1837-a7800-cart-phi2.md) | a7800 | Connector Φ2 through slow cycles and HALT | Does connector pin 32 keep pulsing while MARIA holds SALLY halted, and how is its phase aligned on resume? | medium |
 | [U-1838](U-1838-a7800-pokey-apertures.md) | a7800 | POKEY apertures on untraced boards | How wide are the `$0440`, `$0450` and `$0800` apertures, and which `$4000` boards are write-only? | low |
 | [U-1839](U-1839-a7800-pokey-open-pins.md) | a7800 | Unconnected POKEY pins on cartridge boards | Do other boards leave the pot, keyboard and serial pins open, and what do the read registers return? | low |
+| [U-1840](U-1840-pokey-serial-mode-handoff.md) | a5200 / a7800 | POKEY serial mode handoff | How do shifter, clock and two-tone phases interact across mode changes? | medium — serial pin and IRQ timing |
+| [U-1841](U-1841-pokey-overlapping-reloads.md) | a5200 / a7800 | POKEY overlapping reloads | Which stages win coincident STIMER and two-tone reloads or successive fast-pot changes? | medium — closely timed IRQ and pot reads |
 | [U-1842](U-1842-a78-button-mode-edges.md) | a7800 | ProLine button-mode edge cases | Does the two-button mode follow the PB2/PB4 pin level (returning to one-button when the pin becomes an input), do INPT0–3 follow the buttons in one-button mode, and does the VBLANK D7 dump ground a ProLine button line? | low |
 | [U-1843](U-1843-a78-light-gun-sensor.md) | a7800 | XG-1 sensor latency, aperture and threshold | What are the XG-1 sensor's delay from pixel emission, the size and shape of its sensitive area, the luminance it needs, its pulse length, and the same values in 2600 mode? | high |
 | [U-1844](U-1844-a78-light-gun-titles.md) | a7800 | Which titles require the XG-1, and its trigger circuit | Which of Alien Brigade, Crossbow, Barnyard Blaster, Meltdown and Sentinel require the gun rather than merely support it, and what is the XG-1 trigger circuit behind the 0-at-rest reading? | low |

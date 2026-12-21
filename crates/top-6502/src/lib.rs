@@ -1367,7 +1367,7 @@ mod decode;
 pub use bus::{AccessKind, BusError, Direction, Lines, Proposal, Timing, Transfer};
 pub use cpu::{
     Cpu, DebugPokeError, DebugRegister, M65sc02, M65sc02BitOps, M6502, M6507, Profile, Registers,
-    Rp2a03, Rp2a07, Snapshot,
+    Rp2a03, Rp2a07, Sally, Snapshot,
 };
 
 #[cfg(test)]

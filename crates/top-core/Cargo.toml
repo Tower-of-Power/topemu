@@ -81,6 +81,7 @@ top-a2600 = { path = "../top-a2600" }
 top-sms = { path = "../top-sms" }
 
 [dev-dependencies]
+top-pokey = { path = "../top-pokey" }
 top-cart = { path = "../top-cart", features = ["identify"] }
 tempfile = "3"
 top-music = { path = "../top-music" }

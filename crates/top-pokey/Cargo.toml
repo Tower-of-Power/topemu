@@ -9,3 +9,6 @@ description = "Atari POKEY sound and I/O chip for TopEmu"
 
 [lints]
 workspace = true
+
+[dependencies]
+top-state = { path = "../top-state" }
