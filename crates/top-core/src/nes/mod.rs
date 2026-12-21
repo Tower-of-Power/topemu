@@ -534,6 +534,7 @@ mod ppu_regs;
 mod ppu_view;
 mod profile;
 mod scheduler;
+mod shutter;
 mod state;
 mod sunsoft5b;
 mod vrc7_audio;

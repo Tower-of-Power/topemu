@@ -393,7 +393,7 @@ fn invalid_nesc_scalars_are_rejected_atomically() {
     let mut scratch = source.state_scratch();
     source.nes_encode(&mut positional, &mut scratch).unwrap();
     let positional_header_len = 4 + 2 + 4 + 4 + 8 + 16 + 1 + 8;
-    let cart_offset = positional_header_len + NesScalars::WIRE_LEN - NesCartState::WIRE_LEN;
+    let cart_offset = positional_header_len + NesScalars::CART_OFFSET;
 
     let mut target = boot(variant);
     let before = digest(&mut target);

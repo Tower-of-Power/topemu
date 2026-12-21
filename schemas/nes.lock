@@ -34,3 +34,5 @@
 4e455343 13 5cd7439022260545
 # NES Zapper light gun, port/expansion topology, and extended host queue (#850).
 4e455342 5 e52d8a6a691b9b53
+# Famicom 3D System OUT1 write tracking and picture tag (#864).
+4e455342 6 9c65162259a9e4f6

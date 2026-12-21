@@ -31,10 +31,11 @@ use top_runtime::{
     },
 };
 use top_session::{
-    NES_ASPECT_KEY, NES_CONSOLE_KEY, NES_JOYPAD, NES_NTSC_FILTER_KEY, NES_OVERSCAN_CROP_KEY,
-    NES_PALETTE_FILE_KEY, NES_PALETTE_KEY, NES_PORT_KEYS, NES_POWER_ON_RAM_KEY, NES_REGION_KEY,
-    NES_RUN_AHEAD_KEY, NES_ZAPPER, NesAspectMode, NesConsoleChoice, NesCropPreset,
-    NesCustomPalette, NesPaletteMode, NesPowerOnRamChoice, NesRegionChoice, NesSession, NtscFilter,
+    NES_3D_KEY, NES_ASPECT_KEY, NES_CONSOLE_KEY, NES_JOYPAD, NES_NTSC_FILTER_KEY,
+    NES_OVERSCAN_CROP_KEY, NES_PALETTE_FILE_KEY, NES_PALETTE_KEY, NES_PORT_KEYS,
+    NES_POWER_ON_RAM_KEY, NES_REGION_KEY, NES_RUN_AHEAD_KEY, NES_ZAPPER, Nes3dView, NesAspectMode,
+    NesConsoleChoice, NesCropPreset, NesCustomPalette, NesPaletteMode, NesPowerOnRamChoice,
+    NesRegionChoice, NesSession, NtscFilter,
 };
 use top_ui::{
     settings::{CartridgePage, DataFolder},
@@ -71,6 +72,7 @@ pub(crate) struct NesStart {
     crop: NesCropPreset,
     filter: NtscFilter,
     aspect: NesAspectMode,
+    stereo: Nes3dView,
     run_ahead: Option<NonZeroU8>,
     port_devices: [u32; 2],
     machine_altering_options: Vec<String>,
@@ -114,6 +116,7 @@ struct ResolvedSettings {
     crop: NesCropPreset,
     filter: NtscFilter,
     aspect: NesAspectMode,
+    stereo: Nes3dView,
     run_ahead: Option<NonZeroU8>,
     port_devices: [u32; 2],
     machine_altering_options: Vec<String>,
@@ -182,6 +185,9 @@ fn resolve_settings(config: &Config, key: &str) -> Result<ResolvedSettings, Prob
         crop,
         filter,
         aspect,
+        stereo: option(config, key, NES_3D_KEY)
+            .and_then(Nes3dView::parse)
+            .unwrap_or_default(),
         run_ahead,
         port_devices,
         machine_altering_options,
@@ -205,6 +211,7 @@ fn build_launch<'a>(
         crop: settings.crop,
         filter: settings.filter,
         aspect: settings.aspect,
+        stereo: settings.stereo,
         run_ahead: settings.run_ahead,
         port_devices: settings.port_devices,
         initial_battery,
@@ -411,6 +418,7 @@ pub(crate) fn stage(
         crop: settings.crop,
         filter: settings.filter,
         aspect: settings.aspect,
+        stereo: settings.stereo,
         run_ahead: settings.run_ahead,
         port_devices: settings.port_devices,
         machine_altering_options: settings.machine_altering_options,
@@ -623,6 +631,7 @@ impl NesStart {
         let crop = self.crop;
         let filter = self.filter;
         let aspect = self.aspect;
+        let stereo = self.stereo;
         let run_ahead = self.run_ahead;
         let port_devices = self.port_devices;
         let machine_altering_options = self.machine_altering_options.clone();
@@ -655,6 +664,7 @@ impl NesStart {
                 crop,
                 filter,
                 aspect,
+                stereo,
                 run_ahead,
                 port_devices,
                 initial_battery,

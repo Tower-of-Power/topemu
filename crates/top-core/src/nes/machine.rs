@@ -37,6 +37,7 @@ use super::{
     nrom::{NromCart, NromLoadError},
     ppu_regs::PpuRegs,
     profile::{NesConfig, NesConsoleProfile},
+    shutter::Shutter,
     state::{BootIdentity, HostInputs, NesHostEvent},
     sunsoft5b::{Sunsoft5bAudio, scale_sunsoft5b},
     vrc7_audio::Vrc7Audio,
@@ -372,6 +373,7 @@ pub struct NesMachine {
     pub(crate) mixer: Resampler,
     pub(crate) dma: DmaArbiter,
     pub(crate) joy: JoyPortsState,
+    pub(super) shutter: Shutter,
     pub(crate) cart: NesBoard,
     pub(crate) cheats: top_cheats::Patches,
     pub(crate) audio: ExpansionAudio,
@@ -425,6 +427,7 @@ impl NesMachine {
             mixer: Resampler::cold(),
             dma: DmaArbiter::cold(),
             joy: JoyPortsState::cold(),
+            shutter: Shutter::cold(),
             cart,
             cheats: top_cheats::Patches::new(),
             audio,
@@ -449,6 +452,7 @@ impl NesMachine {
         self.apu.reset_warm();
         self.dma.reset_warm();
         self.joy.reset_warm();
+        self.shutter.reset();
         self.cart.reset_m2_only();
         if let Some(sample) = self
             .vrc7_audio
@@ -778,6 +782,9 @@ impl NesMachine {
 
             // Phase 2: PPU dot edge.
             if at == ppu_at {
+                if self.ppu.state.dot == 0 && self.ppu.state.line == 0 {
+                    self.shutter.picture_eye = self.shutter.live_eye(self.joy.out_latched);
+                }
                 if let Some(probe) = faults.as_deref_mut()
                     && self.ppu.state.dot == 0
                 {
@@ -1243,6 +1250,7 @@ impl NesMachine {
         self.board.set_flag(BOARD_FLAG_IS_PUT, next_put);
         if next_put {
             self.joy.commit_out_on_put(self.config.profile);
+            self.shutter.commit();
         }
     }
 
@@ -1277,6 +1285,7 @@ impl NesMachine {
                 apu: &mut self.apu,
                 dma: &mut self.dma,
                 joy: &mut self.joy,
+                shutter: &mut self.shutter,
                 cart: &mut self.cart,
                 cheats: &self.cheats,
                 audio: &mut self.audio,
@@ -1568,6 +1577,7 @@ pub(super) struct NesCpuBus<'a> {
     apu: &'a mut ApuFrameState,
     dma: &'a mut DmaArbiter,
     joy: &'a mut JoyPortsState,
+    shutter: &'a mut Shutter,
     cart: &'a mut NesBoard,
     cheats: &'a top_cheats::Patches,
     audio: &'a mut ExpansionAudio,
@@ -1649,7 +1659,10 @@ impl NesCpuBus<'_> {
                     self.dma.cancel_dmc_disable();
                 }
             }
-            0x4016 => self.joy.write_4016(value),
+            0x4016 => {
+                self.joy.write_4016(value);
+                self.shutter.write_pending = true;
+            }
             0x4000..=0x4013 | 0x4017 => self.apu.write_reg(addr, value, self.is_put),
             0x4018..=0x401f => {}
             0x4020..=0xffff => {

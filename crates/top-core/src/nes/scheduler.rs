@@ -466,6 +466,20 @@ impl System<Nes> {
         self.machine.sys.video_metadata()
     }
 
+    /// Live Famicom 3D shutter eye selected by the committed `OUT1` level.
+    #[must_use]
+    pub const fn nes_shutter_eye(&self) -> Option<crate::sms::ShutterEye> {
+        let machine = &self.machine.sys;
+        machine.shutter.live_eye(machine.joy.out_latched)
+    }
+
+    /// Eye sampled at the last active-picture start and the shutter reset generation.
+    #[must_use]
+    pub const fn nes_picture_shutter(&self) -> (Option<crate::sms::ShutterEye>, u64) {
+        let shutter = &self.machine.sys.shutter;
+        (shutter.picture_eye, shutter.reset_generation)
+    }
+
     /// Side-effect-free peek of the 16-bit CPU address space (`$0000–$FFFF`).
     #[must_use]
     pub fn peek_cpu(&self, addr: u16) -> u8 {

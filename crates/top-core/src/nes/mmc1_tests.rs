@@ -409,7 +409,7 @@ fn invalid_mmc1_shifter_is_rejected_atomically() {
     let mut positional = vec![0; source.nes_positional_len()];
     source.nes_encode(&mut positional, &mut scratch).unwrap();
     let positional_header_len = 4 + 2 + 4 + 4 + 8 + 16 + 1 + 8;
-    let cart = positional_header_len + NesScalars::WIRE_LEN - NesCartState::WIRE_LEN;
+    let cart = positional_header_len + NesScalars::CART_OFFSET;
     let positional_shift = cart + u8::WIRE_LEN + DiscreteState::WIRE_LEN + Mmc3State::WIRE_LEN;
     assert_eq!(positional[positional_shift], 0x18);
     positional[positional_shift] = 0;

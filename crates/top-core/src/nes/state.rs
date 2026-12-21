@@ -29,12 +29,13 @@ use super::{
     machine::{NesBoardScalars, NesMachine, NesPowerOnError, RicohCpu},
     ppu_regs::PpuRegState,
     profile::{NesConfig, NesConsoleProfile, PowerOnRamPattern},
+    shutter::Shutter,
     sunsoft5b::Sunsoft5bAudio,
     vrc7_audio::{NVRC_CHUNK, NVRC_VERSION, Vrc7AudioState},
 };
 
 const CORE1_MAGIC: [u8; 4] = *b"NC1S";
-const CORE1_VERSION: u16 = 4;
+const CORE1_VERSION: u16 = 5;
 
 /// Complete scalar snapshot of a Core1 [`NesMachine`].
 ///
@@ -59,6 +60,15 @@ pub struct NesScalars {
     pub expansion_sample: i16,
     #[id(9)]
     pub cart: top_cart::nes::NesCartState,
+    #[id(10)]
+    shutter: Shutter,
+}
+
+#[cfg(test)]
+impl NesScalars {
+    /// Positional start of the cart within the core scalar bundle.
+    pub(super) const CART_OFFSET: usize =
+        Self::WIRE_LEN - Shutter::WIRE_LEN - NesCartState::WIRE_LEN;
 }
 
 impl NesMachine {
@@ -78,6 +88,7 @@ impl NesMachine {
             mixer: self.mixer,
             expansion_sample: self.expansion_sample(),
             cart,
+            shutter: self.shutter,
         }
     }
 }
@@ -86,7 +97,7 @@ impl Stateful for NesMachine {
     type Scalars = NesContinuation;
     type Config = NesConfig;
     const CHUNK: [u8; 4] = *b"NESB";
-    const VERSION: u16 = 5;
+    const VERSION: u16 = 6;
 
     fn config(&self) -> &NesConfig {
         &self.config
@@ -220,6 +231,7 @@ impl NesMachine {
             .expect("validated NES APU snapshot");
         self.mixer = src.mixer;
         self.joy = src.joy;
+        self.shutter = src.shutter;
         self.board = src.board;
         self.dma.state = src.dma;
         self.cart
@@ -249,6 +261,9 @@ impl NesMachine {
         s.apu.validate(apu_stub::revision(config.profile))?;
         s.mixer.validate(config.profile.timing())?;
         s.joy.validate(config.profile)?;
+        if !s.shutter.write_seen && s.shutter.picture_eye.is_some() {
+            return Err(StateError::InvalidScalar);
+        }
         s.dma.validate()?;
         if (s.joy.oe_hold_mask & !s.dma.oe_active) != 0 {
             return Err(StateError::InvalidScalar);
@@ -376,6 +391,7 @@ impl Core1Snapshot {
         self.scalars.dma.put(&mut out);
         self.scalars.mixer.put(&mut out);
         self.scalars.expansion_sample.put(&mut out);
+        self.scalars.shutter.put(&mut out);
         put_block(&self.wram, &mut out);
         put_block(&self.ciram, &mut out);
         put_block(&self.oam, &mut out);
@@ -531,6 +547,7 @@ fn seed_scalars(profile: NesConsoleProfile) -> NesScalars {
         mixer: Resampler::cold(),
         expansion_sample: 0,
         cart: NesCartState::cold_nrom(),
+        shutter: Shutter::cold(),
     }
 }
 
@@ -542,7 +559,8 @@ fn read_core1_scalars<R: Get>(s: &mut NesScalars, r: &mut R) -> Result<(), State
     s.board.get(r)?;
     s.dma.get(r)?;
     s.mixer.get(r)?;
-    s.expansion_sample.get(r)
+    s.expansion_sample.get(r)?;
+    s.shutter.get(r)
 }
 
 fn put_block(bytes: &[u8], out: &mut VecPut) {
@@ -886,7 +904,7 @@ impl NesMachine {
 }
 
 #[derive(Clone, Copy, Pod)]
-struct NesBoardFile {
+struct NesBoardFileV5 {
     #[id(1)]
     clock: NesBoardScalars,
     #[id(2)]
@@ -899,6 +917,22 @@ struct NesBoardFile {
     expansion_sample: i16,
 }
 
+#[derive(Clone, Copy, Pod)]
+struct NesBoardFile {
+    #[id(1)]
+    clock: NesBoardScalars,
+    #[id(2)]
+    joy: JoyPortsState,
+    #[id(3)]
+    dma: DmaState,
+    #[id(4)]
+    host: HostInputs,
+    #[id(5)]
+    expansion_sample: i16,
+    #[id(6)]
+    shutter: Shutter,
+}
+
 impl FileMachine for NesMachine {
     fn visit<V: Visitor>(s: &mut NesContinuation, v: &mut V) -> Result<(), Error> {
         let mut board = NesBoardFile {
@@ -907,8 +941,42 @@ impl FileMachine for NesMachine {
             dma: s.core.dma,
             host: s.host,
             expansion_sample: s.core.expansion_sample,
+            shutter: s.core.shutter,
         };
-        visit(v, [0; 4], Self::CHUNK, Self::VERSION, &mut board)?;
+        v.instance(
+            [0; 4],
+            &Schema {
+                tag: Self::CHUNK,
+                version: Self::VERSION,
+                previous: Some(|prior, current: &mut NesBoardFile| {
+                    let mut old = NesBoardFileV5 {
+                        clock: current.clock,
+                        joy: current.joy,
+                        dma: current.dma,
+                        host: current.host,
+                        expansion_sample: current.expansion_sample,
+                    };
+                    prior.decode(
+                        &Schema {
+                            tag: *b"NESB",
+                            version: PRIOR_NESB_VERSION,
+                            previous: None,
+                        },
+                        &mut old,
+                    )?;
+                    *current = NesBoardFile {
+                        clock: old.clock,
+                        joy: old.joy,
+                        dma: old.dma,
+                        host: old.host,
+                        expansion_sample: old.expansion_sample,
+                        shutter: Shutter::cold(),
+                    };
+                    Ok(())
+                }),
+            },
+            &mut board,
+        )?;
         visit(
             v,
             [1, 0, 0, 0],
@@ -928,6 +996,7 @@ impl FileMachine for NesMachine {
         s.core.dma = board.dma;
         s.host = board.host;
         s.core.expansion_sample = board.expansion_sample;
+        s.core.shutter = board.shutter;
         Ok(())
     }
 
@@ -942,6 +1011,14 @@ impl FileMachine for NesMachine {
         Self::visit(s, v)?;
         self.validate_mounted(s)?;
         Ok(())
+    }
+
+    fn prior_file_fingerprint(&self, epoch: u32) -> Option<[u8; 16]> {
+        if epoch != PRIOR_FILE_EPOCH {
+            return None;
+        }
+        let identity = self.boot_identity.as_ref()?;
+        Some(identity.fingerprint_for(identity.config_identity, epoch, PRIOR_NESB_VERSION))
     }
 }
 
@@ -972,7 +1049,9 @@ pub struct NesBootMedia<'a> {
     pub battery_ram: Option<&'a [u8]>,
 }
 
-pub(super) const BEHAVIOUR_EPOCH: u32 = 17;
+pub(super) const BEHAVIOUR_EPOCH: u32 = 18;
+const PRIOR_FILE_EPOCH: u32 = 17;
+const PRIOR_NESB_VERSION: u16 = 5;
 const POLICY: &[u8] = b"NES/RP2A03-RP2A07/tie-v1/frame-cut-1/expmix-1/pcm48000";
 
 #[derive(Clone)]
@@ -1122,11 +1201,15 @@ impl BootIdentity {
     }
 
     pub(super) fn fingerprint_with_config(&self, config_identity: [u8; 15]) -> [u8; 16] {
+        self.fingerprint_for(config_identity, BEHAVIOUR_EPOCH, NesMachine::VERSION)
+    }
+
+    fn fingerprint_for(&self, config_identity: [u8; 15], epoch: u32, version: u16) -> [u8; 16] {
         let digest = Sha256::new()
             .chain_update(POLICY)
             .chain_update(&self.board)
-            .chain_update(BEHAVIOUR_EPOCH.to_be_bytes())
-            .chain_update(NesMachine::VERSION.to_be_bytes())
+            .chain_update(epoch.to_be_bytes())
+            .chain_update(version.to_be_bytes())
             .chain_update(config_identity)
             .chain_update(self.geometry)
             .chain_update(self.media_hash)
@@ -1260,7 +1343,10 @@ impl System<Nes> {
         bytes: &[u8],
         tools: &mut NesFileTools,
     ) -> Result<LoadReport, Error> {
-        if file::image_epoch(bytes)? != BEHAVIOUR_EPOCH {
+        if !matches!(
+            file::image_epoch(bytes)?,
+            PRIOR_FILE_EPOCH | BEHAVIOUR_EPOCH
+        ) {
             return Err(Error::Identity("NES behaviour epoch"));
         }
         let identity = self

@@ -477,7 +477,7 @@ fn invalid_nesc_latches_are_rejected_atomically() {
     let mut scratch = source.state_scratch();
     source.nes_encode(&mut positional, &mut scratch).unwrap();
     let positional_header_len = 4 + 2 + 4 + 4 + 8 + 16 + 1 + 8;
-    let cart_offset = positional_header_len + NesScalars::WIRE_LEN - NesCartState::WIRE_LEN;
+    let cart_offset = positional_header_len + NesScalars::CART_OFFSET;
 
     let valid = source.machine.sys.cart.save_state();
     let mut bad_command = valid;
@@ -821,7 +821,7 @@ fn encode_sunsoft5b_fixture(
     let mut scratch = source.state_scratch();
     source.nes_encode(&mut positional, &mut scratch).unwrap();
     let positional_header_len = 4 + 2 + 4 + 4 + 8 + 16 + 1 + 8;
-    let cart_offset = positional_header_len + NesScalars::WIRE_LEN - NesCartState::WIRE_LEN;
+    let cart_offset = positional_header_len + NesScalars::CART_OFFSET;
 
     let mut valid = source.machine.sys.cart.save_state();
     valid.sunsoft5b = source.nes_sunsoft5b().unwrap().save_state();
@@ -921,12 +921,15 @@ fn mismatched_sunsoft5b_sample_and_board_identity_are_rejected_atomically() {
     ))
     .unwrap();
     let nesb_end = nesb_frame + 23 + nesb_len;
+    // The NESB v6 shutter field follows expansion_sample, with a 7-byte field header.
+    let sample_end = nesb_end - (7 + super::shutter::Shutter::FILE_LEN);
+    let sample_range = sample_end - i16::FILE_LEN..sample_end;
     assert_eq!(
-        &portable[nesb_end - 2..nesb_end],
+        &portable[sample_range.clone()],
         &source.nes_expansion_sample().to_be_bytes()
     );
     let mut bad_file_sample = portable.clone();
-    bad_file_sample[nesb_end - 2..nesb_end].copy_from_slice(&bad_sample);
+    bad_file_sample[sample_range].copy_from_slice(&bad_sample);
     let nesb_crc = xxh64(0, &bad_file_sample[nesb_frame..nesb_end]);
     bad_file_sample[nesb_end..nesb_end + 8].copy_from_slice(&nesb_crc.to_be_bytes());
     assert_eq!(

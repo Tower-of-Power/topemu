@@ -28,7 +28,7 @@ use top_core::nes::{
 use top_host_api::DebugError;
 use top_session::{
     IntegrityClaim, NES_EXPANSION_AUDIO_MOD_KEY, NES_JOYPAD, NES_OVERCLOCK_KEY,
-    NES_SPRITE_LIMIT_KEY, NesAspectMode, NesBootError, NesBootOptions, NesConsoleChoice,
+    NES_SPRITE_LIMIT_KEY, Nes3dView, NesAspectMode, NesBootError, NesBootOptions, NesConsoleChoice,
     NesCropPreset, NesCustomPalette, NesPalError, NesPaletteMode, NesPowerOnRamChoice,
     NesRegionChoice, NesSession, NtscFilter, PAL_EXPANDED_BYTES,
 };
@@ -495,6 +495,7 @@ pub struct NesLaunch<'a> {
     pub crop: NesCropPreset,
     pub filter: NtscFilter,
     pub aspect: NesAspectMode,
+    pub stereo: Nes3dView,
     pub run_ahead: Option<NonZeroU8>,
     pub port_devices: [u32; 2],
     pub initial_battery: Option<&'a [u8]>,
@@ -529,6 +530,7 @@ impl Default for NesLaunch<'_> {
             crop: NesCropPreset::Ntsc8,
             filter: NtscFilter::Off,
             aspect: NesAspectMode::NativePar,
+            stereo: Nes3dView::Off,
             run_ahead: None,
             port_devices: [NES_JOYPAD, NES_JOYPAD],
             initial_battery: None,
@@ -762,6 +764,7 @@ fn boot_options(launch: &NesLaunch<'_>, conflicting_board_override: bool) -> Nes
         crop: launch.crop,
         filter: launch.filter,
         aspect: launch.aspect,
+        stereo: launch.stereo,
         region_choice: launch.region,
         console_choice: launch.console,
         power_on_ram_seed: launch.power_on_ram_seed,
