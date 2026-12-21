@@ -1538,3 +1538,13 @@ fn gba_arm7_cpu_identity() {
         (*b"ARM7", 1, 0x3d4a_784c_380d_b2c9),
     );
 }
+
+#[test]
+fn pokey_identity() {
+    use top_pokey::{Pokey, PokeyState};
+    use top_state::{Stateful, file};
+    assert_eq!((Pokey::CHUNK, Pokey::VERSION), (*b"POKY", 1));
+    let layout = file::layout::<PokeyState>();
+    assert_eq!(layout, 0xa94e_d650_8a1a_27b8);
+    file::assert_locked_layout(Pokey::CHUNK, Pokey::VERSION, layout);
+}
