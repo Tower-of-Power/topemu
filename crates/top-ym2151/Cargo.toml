@@ -9,3 +9,6 @@ description = "Yamaha YM2151 (OPM) FM sound generator for TopEmu"
 
 [lints]
 workspace = true
+
+[dependencies]
+top-state = { path = "../top-state" }

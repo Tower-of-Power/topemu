@@ -126,7 +126,7 @@ jobs:
           python3 tools/spec_extract_check.py
           python3 tools/extract_vs_vectors.py --skip-absent
           cargo run --locked -p tablegen
-          git diff --exit-code -- crates/top-m68000/src/tables.rs crates/top-z80/src/tables.rs crates/top-sh7604/src/revision.rs crates/top-arm/src/armv3/revision.rs schemas/ actions.lock continuations.lock
+          git diff --exit-code -- crates/top-m68000/src/tables.rs crates/top-z80/src/tables.rs crates/top-sh7604/src/revision.rs crates/top-arm/src/armv3/revision.rs crates/top-v810/src/generated.rs schemas/ actions.lock continuations.lock
 
       - name: Check CPU action revisions against the trusted base
         env:

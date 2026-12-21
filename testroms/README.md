@@ -329,6 +329,11 @@ Use the [cc65 V2.19 tools installed for NES](#nes-ca65) for future fixtures in
 when the test needs a different cartridge layout. cc65 is a host build tool
 for these ROMs and adds no linked dependency to TopEmu.
 
+## Atari 7800 (ca65 + ld65)
+
+The [Atari 7800 cartridges](a7800/README.md) use the same cc65 tools and are
+signed with [`tools/a7800_sign.py`](../tools/a7800_sign.py).
+
 ## PC Engine (ca65 + ld65)
 
 The [PC Engine fixtures](pce/README.md) reuse the
