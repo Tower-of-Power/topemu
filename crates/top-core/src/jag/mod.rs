@@ -258,6 +258,7 @@
 pub mod bus;
 pub mod ports;
 
+mod av;
 mod blitter;
 mod board;
 mod cart;
