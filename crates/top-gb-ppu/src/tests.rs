@@ -1016,3 +1016,141 @@ fn cgb_double_speed_mode0_release_and_savestate_roundtrip() {
     GbPpu::validate(&restored, &PpuModel::CgbE).unwrap();
     assert_eq!(restored, ppu);
 }
+
+#[test]
+fn step_many_dots_matches_step_dot_exactly() {
+    let mut vram = [0u8; 0x4000];
+    for (i, byte) in vram.iter_mut().enumerate() {
+        *byte = u8::try_from((i.wrapping_mul(73) ^ (i >> 3).wrapping_mul(19)) & 0xff).unwrap_or(0);
+    }
+    // Keep tile map indices varied so both signed and unsigned addressing exercise distinct rows.
+    for addr in 0x1800..0x2000 {
+        vram[addr] = u8::try_from((addr.wrapping_mul(29) + 7) & 0xff).unwrap_or(0);
+        vram[0x2000 + addr] = u8::try_from((addr.wrapping_mul(13) + 3) & 0xef).unwrap_or(0);
+    }
+    let empty_oam = [0u8; 160];
+    let mut mixed_oam = [0u8; 160];
+    // Place sprites on selected visible lines so both fast BG-only and per-dot sprite paths run.
+    put_oam_sprite(&mut mixed_oam, 0, 20, 24, 1, 0x00);
+    put_oam_sprite(&mut mixed_oam, 1, 80, 48, 2, 0x10);
+    put_oam_sprite(&mut mixed_oam, 2, 159, 64, 3, 0x01);
+
+    let configs: &[(PpuModel, bool, u8, &[u8])] = &[
+        (
+            PpuModel::DmgC,
+            false,
+            LCDC_ENABLE | LCDC_TILE_UNSIGNED | LCDC_BG_ENABLE,
+            &empty_oam,
+        ),
+        (
+            PpuModel::Dmg0,
+            false,
+            LCDC_ENABLE | crate::LCDC_BG_MAP | LCDC_BG_ENABLE,
+            &mixed_oam,
+        ),
+        (PpuModel::DmgC, false, LCDC_ENABLE, &empty_oam),
+        (
+            PpuModel::Cgb0,
+            true,
+            LCDC_ENABLE | LCDC_TILE_UNSIGNED | LCDC_BG_ENABLE | LCDC_OBJ_ENABLE,
+            &empty_oam,
+        ),
+        (
+            PpuModel::CgbE,
+            true,
+            LCDC_ENABLE | crate::LCDC_BG_MAP | LCDC_BG_ENABLE | LCDC_OBJ_ENABLE,
+            &mixed_oam,
+        ),
+        (
+            PpuModel::CgbE,
+            false,
+            LCDC_ENABLE | LCDC_TILE_UNSIGNED | LCDC_BG_ENABLE,
+            &empty_oam,
+        ),
+    ];
+
+    for &(model, cgb_native, lcdc, oam_mem) in configs {
+        let bus = SlicePpuBus {
+            vram: &vram,
+            oam: oam_mem,
+        };
+        for fine in 0u8..=7 {
+            let mut slow = GbPpu::handover(
+                model,
+                lcdc,
+                STAT_HBLANK_INT | STAT_OAM_INT | STAT_LYC_INT,
+                0,
+                0,
+                17,
+                0xe4,
+                [0xd2, 0x81],
+            );
+            slow.scx = 0x18 | fine;
+            slow.scy = 0x25;
+            if model.is_color_family() {
+                slow.cgb.cgb_native = cgb_native;
+                for pal in 0u8..8 {
+                    let base = u16::from(pal) * 0x0421;
+                    slow.cgb
+                        .set_bg_palette(pal, [base, base + 0x0015, base + 0x02a0, base + 0x5400]);
+                    slow.cgb.set_obj_palette(
+                        pal,
+                        [0x0000, base + 0x001f, base + 0x03e0, base + 0x7c00],
+                    );
+                }
+            }
+            if fine == 3 {
+                slow.flags |= crate::FLAG_SUPPRESSED_FIRST_FRAME;
+            }
+            let mut fast = slow;
+            let mut slow_sink = CaptureSink::default();
+            let mut fast_sink = CaptureSink::default();
+            let mut slow_vb = false;
+            let mut slow_st = false;
+
+            // Full 144 visible lines (65,664 dots).
+            for _ in 0..(144 * 456) {
+                let at = slow.next_dot_at;
+                slow.step_dot(at, &bus, &mut slow_sink);
+                if slow.has_pending_irq() {
+                    let (v, s) = slow.flush_irqs();
+                    slow_vb |= v;
+                    slow_st |= s;
+                }
+            }
+            let (fast_vb, fast_st) = fast.step_many_dots(144 * 456, &bus, &mut fast_sink);
+            assert_eq!(fast, slow, "visible mismatch for {model:?} fine={fine}");
+            assert_eq!(
+                (fast_vb, fast_st),
+                (slow_vb, slow_st),
+                "visible irq mismatch for {model:?} fine={fine}"
+            );
+            assert_eq!(
+                fast_sink.pixels, slow_sink.pixels,
+                "visible pixel mismatch for {model:?} fine={fine}"
+            );
+
+            // Full 10 VBlank lines (4,560 dots).
+            for _ in 0..(10 * 456) {
+                let at = slow.next_dot_at;
+                slow.step_dot(at, &bus, &mut slow_sink);
+                if slow.has_pending_irq() {
+                    let (v, s) = slow.flush_irqs();
+                    slow_vb |= v;
+                    slow_st |= s;
+                }
+            }
+            let (vb2, st2) = fast.step_many_dots(10 * 456, &bus, &mut fast_sink);
+            assert_eq!(fast, slow, "vblank mismatch for {model:?} fine={fine}");
+            assert_eq!(
+                (fast_vb || vb2, fast_st || st2),
+                (slow_vb, slow_st),
+                "vblank irq mismatch for {model:?} fine={fine}"
+            );
+            assert_eq!(
+                fast_sink.pixels, slow_sink.pixels,
+                "vblank pixel mismatch for {model:?} fine={fine}"
+            );
+        }
+    }
+}

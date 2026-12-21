@@ -102,7 +102,25 @@ impl BgFifo {
         self.len += 1;
     }
 
+    #[inline]
     pub fn push_tile_row(&mut self, lo: u8, hi: u8, attr: u8, x_flip: bool) {
+        if self.len == 0 {
+            if x_flip {
+                for i in 0u8..8 {
+                    let color = (((hi >> i) & 1) << 1) | ((lo >> i) & 1);
+                    self.items[usize::from(i)] = BgPixel { color, attr };
+                }
+            } else {
+                for i in 0u8..8 {
+                    let bit = 7 - i;
+                    let color = (((hi >> bit) & 1) << 1) | ((lo >> bit) & 1);
+                    self.items[usize::from(i)] = BgPixel { color, attr };
+                }
+            }
+            self.head = 0;
+            self.len = 8;
+            return;
+        }
         for i in 0u8..8 {
             let bit = if x_flip { i } else { 7 - i };
             let color = (((hi >> bit) & 1) << 1) | ((lo >> bit) & 1);
@@ -110,6 +128,7 @@ impl BgFifo {
         }
     }
 
+    #[inline]
     pub fn pop(&mut self) -> Option<BgPixel> {
         if self.len == 0 {
             return None;
@@ -152,6 +171,7 @@ impl ObjFifo {
         self.len = 0;
     }
 
+    #[inline]
     pub fn pop(&mut self) -> Option<ObjPixel> {
         if self.len == 0 {
             return None;
@@ -249,9 +269,9 @@ pub enum Mode3Step {
 
 /// Immutable register view passed into [`Mode3State::step_dot`].
 #[derive(Clone, Copy, Debug)]
-pub struct Mode3Inputs {
+pub struct Mode3Inputs<'a> {
     pub model: PpuModel,
-    pub cgb: CgbSeam,
+    pub cgb: &'a CgbSeam,
     pub glitches: TransientGlitches,
     pub line: u8,
     pub lcdc: u8,
@@ -399,9 +419,10 @@ impl Mode3State {
     }
 
     /// Step Mode 3 by one PPU dot.
+    #[inline]
     pub fn step_dot(
         &mut self,
-        inp: &Mode3Inputs,
+        inp: &Mode3Inputs<'_>,
         win_line: &mut i16,
         objs: &mut OamLineBuffer,
         bus: &impl PpuBus,
@@ -454,7 +475,7 @@ impl Mode3State {
     }
 
     /// Returns `true` if a 1-dot `WX=0` stall was consumed on this dot.
-    fn check_window_trigger(&mut self, inp: &Mode3Inputs, win_line: &mut i16) -> bool {
+    fn check_window_trigger(&mut self, inp: &Mode3Inputs<'_>, win_line: &mut i16) -> bool {
         if !inp.wy_triggered || (inp.lcdc & LCDC_WIN_ENABLE) == 0 || self.window_active {
             return false;
         }
@@ -493,11 +514,14 @@ impl Mode3State {
 
     fn try_start_obj(
         &mut self,
-        inp: &Mode3Inputs,
+        inp: &Mode3Inputs<'_>,
         win_line: i16,
         objs: &mut OamLineBuffer,
         bus: &impl PpuBus,
     ) -> bool {
+        if objs.count == 0 {
+            return false;
+        }
         let clamped = (self.cursor + 8).clamp(0, 255);
         let target_x = u8::try_from(clamped).unwrap_or(0);
         objs.retire_passed(target_x);
@@ -515,7 +539,7 @@ impl Mode3State {
 
     fn step_obj_service(
         &mut self,
-        inp: &Mode3Inputs,
+        inp: &Mode3Inputs<'_>,
         win_line: i16,
         objs: &mut OamLineBuffer,
         bus: &impl PpuBus,
@@ -621,9 +645,14 @@ impl Mode3State {
         0x8000 + u16::from(tile) * 16 + u16::from(row) * 2 + plane
     }
 
-    fn step_pop_pixel(&mut self, inp: &Mode3Inputs) -> Option<PixelCode> {
+    #[inline]
+    fn step_pop_pixel(&mut self, inp: &Mode3Inputs<'_>) -> Option<PixelCode> {
         let bg_px = self.bg_fifo.pop()?;
-        let obj_px = self.obj_fifo.pop().unwrap_or(ObjPixel::TRANSPARENT);
+        let obj_px = if self.obj_fifo.len == 0 {
+            ObjPixel::TRANSPARENT
+        } else {
+            self.obj_fifo.pop().unwrap_or(ObjPixel::TRANSPARENT)
+        };
 
         if self.cursor < -8 {
             let fine = i16::from(inp.scx & 7);
@@ -647,6 +676,12 @@ impl Mode3State {
             GB_PIXEL_BLANK
         } else if inp.model.is_color_family() {
             mix_cgb_pixel(inp, bg_px, obj_px)
+        } else if obj_px.color == 0 {
+            let bg_enabled = inp.glitches.effective_lcdc0(inp.lcdc, true);
+            let bg_color = if bg_enabled { bg_px.color & 0x03 } else { 0 };
+            let bgp = inp.glitches.effective_bgp(inp.bgp, true);
+            let shade = (bgp >> (bg_color * 2)) & 0x03;
+            dmg_shade_pixel(shade)
         } else {
             mix_dmg_pixel(inp, bg_px, obj_px)
         };
@@ -656,9 +691,10 @@ impl Mode3State {
         Some(pixel)
     }
 
+    #[inline]
     fn step_bg_fetch(
         &mut self,
-        inp: &Mode3Inputs,
+        inp: &Mode3Inputs<'_>,
         win_line: i16,
         bus: &impl PpuBus,
         during_obj: bool,
@@ -761,7 +797,7 @@ impl Mode3State {
         }
     }
 
-    fn bg_pattern_addr(&self, inp: &Mode3Inputs, win_line: i16, plane: u16) -> u16 {
+    fn bg_pattern_addr(&self, inp: &Mode3Inputs<'_>, win_line: i16, plane: u16) -> u16 {
         let mut row: u8 = if self.fetch_is_window {
             u8::try_from(win_line.max(0) & 7).unwrap_or(0)
         } else {
@@ -797,7 +833,8 @@ impl Mode3State {
     }
 }
 
-fn mix_cgb_pixel(inp: &Mode3Inputs, bg_px: BgPixel, obj_px: ObjPixel) -> PixelCode {
+#[inline]
+fn mix_cgb_pixel(inp: &Mode3Inputs<'_>, bg_px: BgPixel, obj_px: ObjPixel) -> PixelCode {
     let obj_enabled = (inp.lcdc & LCDC_OBJ_ENABLE) != 0;
     if inp.cgb.cgb_native {
         let bg_color = bg_px.color & 0x03;
@@ -830,7 +867,8 @@ fn mix_cgb_pixel(inp: &Mode3Inputs, bg_px: BgPixel, obj_px: ObjPixel) -> PixelCo
     }
 }
 
-fn mix_dmg_pixel(inp: &Mode3Inputs, bg_px: BgPixel, obj_px: ObjPixel) -> PixelCode {
+#[inline]
+fn mix_dmg_pixel(inp: &Mode3Inputs<'_>, bg_px: BgPixel, obj_px: ObjPixel) -> PixelCode {
     let is_dmg = inp.model.is_dmg_family();
     let bg_enabled = inp.glitches.effective_lcdc0(inp.lcdc, is_dmg);
     let bg_color = if bg_enabled { bg_px.color & 0x03 } else { 0 };

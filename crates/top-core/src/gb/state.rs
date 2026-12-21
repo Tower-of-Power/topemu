@@ -131,11 +131,13 @@ impl GbMixer {
     const GRID_NUMERATOR: u32 = 131_072;
     const GRID_DENOMINATOR: u32 = 375;
 
+    #[inline]
     pub(super) fn next_pcm_tick(&self) -> u64 {
         let interval = (u32::from(self.remainder) + Self::GRID_NUMERATOR) / Self::GRID_DENOMINATOR;
         self.boundary.saturating_add(u64::from(interval))
     }
 
+    #[inline]
     pub(super) fn hold(
         &mut self,
         to: u64,
@@ -144,12 +146,15 @@ impl GbMixer {
         always_connected: bool,
     ) {
         let ticks = to - self.at;
-        let elapsed = i64::try_from(ticks).unwrap_or(0);
         self.at = to;
         if clock_held {
             self.next_step = self.next_step.saturating_add(ticks);
         }
         self.connected |= always_connected || stems.dac_enabled != 0;
+        if !self.connected {
+            return;
+        }
+        let elapsed = i64::try_from(ticks).unwrap_or(0);
         for (area, frame) in self
             .areas
             .iter_mut()
@@ -175,6 +180,7 @@ impl GbMixer {
         }
     }
 
+    #[inline]
     pub(super) fn sample(&mut self) -> [i16; 2] {
         let elapsed = i64::try_from(self.at - self.boundary).unwrap_or(1);
         let areas = core::mem::take(&mut self.areas);

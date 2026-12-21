@@ -1680,6 +1680,467 @@ impl GbPpu {
         self.win_line
     }
 
+    /// Whether a VBlank IRQ, STAT re-evaluation, or DMG STAT-write bug is pending.
+    #[inline]
+    #[must_use]
+    pub const fn has_pending_irq(&self) -> bool {
+        (self.flags & (FLAG_PENDING_VBLANK_IRQ | FLAG_PENDING_STAT_EVAL)) != 0
+            || self.glitches.dmg_stat_bug_ticks > 0
+    }
+
+    /// Advance `count` consecutive PPU dots starting at `self.next_dot_at`, skipping idle
+    /// VBlank/HBlank spans, interior Mode-2 OAM scan overhead, and clean BG-only visible
+    /// scanlines when safe.
+    ///
+    /// Preconditions: `self.lcd_enabled()`, no active OAM/VRAM DMA contention, and `count`
+    /// does not cross the `(144, 0)` VBlank frame cut (starting at `(144, 0)` is allowed).
+    /// Returns accumulated `(vblank_irq, stat_irq)` edges flushed per transition.
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "skip is bounded by remaining dots on the current 456-dot line"
+    )]
+    pub fn step_many_dots(
+        &mut self,
+        count: u32,
+        bus: &impl PpuBus,
+        output: &mut impl FrameSink,
+    ) -> (bool, bool) {
+        if count == 0 || !self.lcd_enabled() {
+            return (false, false);
+        }
+        let mut rem = count;
+        let mut vb = false;
+        let mut st = false;
+        while rem > 0 {
+            if self.glitches.is_clear() {
+                if self.line >= 144 {
+                    let idle_start = if self.line == 153 { 13 } else { 7 };
+                    if self.dot >= idle_start {
+                        let skip = rem.min(u32::from(456 - self.dot));
+                        self.flags &= !FLAG_VRAM_RELEASE_ALIAS;
+                        self.dot += skip as u16;
+                        self.next_dot_at = self
+                            .next_dot_at
+                            .saturating_add(u64::from(skip) * GbTimebase::DOT);
+                        if self.dot >= 456 {
+                            self.dot = 0;
+                            self.line = if self.line >= 153 { 0 } else { self.line + 1 };
+                        }
+                        rem -= skip;
+                        continue;
+                    }
+                } else if self.mode3_end_dot != 0 && self.dot >= self.mode3_end_dot + 2 {
+                    let line_len = self.line_dots();
+                    let skip = rem.min(u32::from(line_len - self.dot));
+                    self.flags &= !FLAG_VRAM_RELEASE_ALIAS;
+                    self.dot += skip as u16;
+                    self.next_dot_at = self
+                        .next_dot_at
+                        .saturating_add(u64::from(skip) * GbTimebase::DOT);
+                    if self.dot >= line_len {
+                        self.dot = 0;
+                        if self.line == 0 {
+                            self.flags &= !FLAG_FIRST_LINE_AFTER_ENABLE;
+                        }
+                        self.line += 1;
+                    }
+                    rem -= skip;
+                    continue;
+                } else if !self.cgb.double_speed
+                    && !(self.line == 0 && self.first_line_after_enable())
+                    && self.dot == 0
+                    && rem >= 456
+                    && (self.flags & FLAG_WY_COMPARE_PENDING) == 0
+                    && !self.mode3.wx166_armed_next_line
+                {
+                    // Dot 0 transitions.
+                    self.flags &= !FLAG_VRAM_RELEASE_ALIAS;
+                    self.mode3_end_dot = 0;
+                    if self.line == 0 {
+                        self.flags &= !FLAG_WY_TRIGGERED;
+                        self.win_line = -1;
+                    }
+                    // Dot 2 transitions.
+                    self.exposed_ly = self.line;
+                    self.set_comparator_unavailable();
+                    if self.line == 0 {
+                        self.stat_sources &= !STAT_SRC_VBLANK;
+                    } else {
+                        self.stat_sources = (self.stat_sources & !STAT_SRC_HBLANK) | STAT_SRC_OAM;
+                    }
+                    self.flags |= FLAG_PENDING_STAT_EVAL;
+                    let (v, s) = self.flush_irqs();
+                    vb |= v;
+                    st |= s;
+                    // Dot 4 transitions.
+                    self.reported_mode = 2;
+                    self.stat_sources = STAT_SRC_OAM;
+                    self.set_comparator_line(self.line);
+                    if (self.lcdc & LCDC_WIN_ENABLE) != 0 && self.line == self.wy {
+                        self.flags |= FLAG_WY_TRIGGERED;
+                    }
+                    self.oam_line.clear();
+                    self.flags |= FLAG_PENDING_STAT_EVAL;
+                    let (v, s) = self.flush_irqs();
+                    vb |= v;
+                    st |= s;
+                    // Full 40-entry OAM scan.
+                    let height: u16 = if (self.lcdc & LCDC_OBJ_TALL) != 0 {
+                        16
+                    } else {
+                        8
+                    };
+                    let sy = u16::from(self.line) + 16;
+                    for idx in 0u8..40 {
+                        let y = bus.read_oam(idx * 4);
+                        let oy = u16::from(y);
+                        if sy >= oy && sy < oy + height {
+                            let x = bus.read_oam(idx * 4 + 1);
+                            self.oam_line.insert_sorted(y, x, idx);
+                        }
+                    }
+                    let window_on_line = (self.flags & FLAG_WY_TRIGGERED) != 0
+                        && (self.lcdc & LCDC_WIN_ENABLE) != 0
+                        && self.wx <= 166;
+                    if self.oam_line.count != 0 || window_on_line {
+                        self.dot = 84;
+                        self.next_dot_at = self.next_dot_at.saturating_add(84 * GbTimebase::DOT);
+                        rem -= 84;
+                        continue;
+                    }
+                    self.render_clean_bg_scanline(bus, output, &mut vb, &mut st);
+                    rem -= 456;
+                    continue;
+                } else if !(self.line == 0 && self.first_line_after_enable())
+                    && self.dot >= 5
+                    && self.dot < 84
+                {
+                    let skip = rem.min(u32::from(84 - self.dot));
+                    self.flags &= !FLAG_VRAM_RELEASE_ALIAS;
+                    for _ in 0..skip {
+                        self.step_oam_scan_dot(bus);
+                        self.dot += 1;
+                    }
+                    self.next_dot_at = self
+                        .next_dot_at
+                        .saturating_add(u64::from(skip) * GbTimebase::DOT);
+                    rem -= skip;
+                    continue;
+                }
+            }
+            self.step_dot(self.next_dot_at, bus, output);
+            if self.has_pending_irq() {
+                let (v, s) = self.flush_irqs();
+                vb |= v;
+                st |= s;
+            }
+            rem -= 1;
+        }
+        (vb, st)
+    }
+
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "fine is in 0..8 and bg tile row indices stay bounded"
+    )]
+    fn render_clean_bg_scanline(
+        &mut self,
+        bus: &impl PpuBus,
+        output: &mut impl FrameSink,
+        vb: &mut bool,
+        st: &mut bool,
+    ) {
+        // Dot 84 transition into Mode 3.
+        self.reported_mode = 3;
+        self.stat_sources &= !STAT_SRC_OAM;
+        self.flags |= FLAG_PENDING_STAT_EVAL;
+        let (v, s) = self.flush_irqs();
+        *vb |= v;
+        *st |= s;
+
+        let fine = self.scx & 7;
+        let map_base: u16 = if (self.lcdc & LCDC_BG_MAP) != 0 {
+            0x9c00
+        } else {
+            0x9800
+        };
+        let bg_y = self.line.wrapping_add(self.scy);
+        let map_row = map_base + u16::from(bg_y >> 3) * 32;
+        let unsigned = (self.lcdc & LCDC_TILE_UNSIGNED) != 0;
+        let base_col = u16::from(self.scx >> 3);
+        let is_dmg = self.model.is_dmg_family();
+        let cgb_native = self.model.is_color_family() && self.cgb.cgb_native;
+        let bg_enabled = (self.lcdc & LCDC_BG_ENABLE) != 0;
+
+        let fetch_tile = |k: u16| -> (u16, u8, u8, u16, u8, u16, u8) {
+            let map_addr = map_row + ((base_col + k) & 31);
+            let tile = bus.read_vram(0, map_addr);
+            let attr = if cgb_native {
+                bus.read_vram(1, map_addr)
+            } else {
+                0
+            };
+            let mut row = bg_y & 7;
+            if cgb_native && (attr & 0x40) != 0 {
+                row = 7 - row;
+            }
+            let base: u16 = if unsigned {
+                0x8000 + u16::from(tile) * 16
+            } else {
+                let signed = i16::from(i8::from_ne_bytes([tile]));
+                u16::try_from(0x9000_i32 + i32::from(signed) * 16).unwrap_or(0x8800)
+            };
+            let lo_addr = base + u16::from(row) * 2;
+            let hi_addr = lo_addr + 1;
+            let vbank = if cgb_native { (attr >> 3) & 1 } else { 0 };
+            let lo = bus.read_vram(vbank, lo_addr);
+            let hi = bus.read_vram(vbank, hi_addr);
+            (map_addr, tile, attr, lo_addr, lo, hi_addr, hi)
+        };
+
+        let mut px_buf = [top_bus::av::PixelCode(0); 160];
+        let mut tile19 = (0u16, 0u8, 0u8, 0u16, 0u8, 0u16, 0u8);
+        let mut tile20 = (0u16, 0u8, 0u8, 0u16, 0u8, 0u16, 0u8);
+        let tile_count = if fine == 0 { 20u16 } else { 21u16 };
+
+        if self.suppressed_first_frame() {
+            px_buf.fill(GB_PIXEL_BLANK);
+            if fine == 0 {
+                tile19 = fetch_tile(19);
+            }
+            tile20 = fetch_tile(20);
+        } else if is_dmg && !bg_enabled {
+            px_buf.fill(dmg_shade_pixel(self.bgp & 0x03));
+            if fine == 0 {
+                tile19 = fetch_tile(19);
+            }
+            tile20 = fetch_tile(20);
+        } else if is_dmg {
+            let shades = [
+                dmg_shade_pixel(self.bgp & 0x03),
+                dmg_shade_pixel((self.bgp >> 2) & 0x03),
+                dmg_shade_pixel((self.bgp >> 4) & 0x03),
+                dmg_shade_pixel((self.bgp >> 6) & 0x03),
+            ];
+            let mut out_x = 0usize;
+            for k in 0..tile_count {
+                let entry = fetch_tile(k);
+                if k == 19 {
+                    tile19 = entry;
+                } else if k == 20 {
+                    tile20 = entry;
+                }
+                let lo = entry.4;
+                let hi = entry.6;
+                let start_i = if k == 0 { usize::from(fine) } else { 0 };
+                let end_i = 8usize.min(start_i + (160 - out_x));
+                for i in start_i..end_i {
+                    let bit = 7 - i;
+                    let color = (((hi >> bit) & 1) << 1) | ((lo >> bit) & 1);
+                    px_buf[out_x] = shades[usize::from(color)];
+                    out_x += 1;
+                }
+            }
+            if fine == 0 {
+                tile20 = fetch_tile(20);
+            }
+        } else if cgb_native {
+            let mut out_x = 0usize;
+            for k in 0..tile_count {
+                let entry = fetch_tile(k);
+                if k == 19 {
+                    tile19 = entry;
+                } else if k == 20 {
+                    tile20 = entry;
+                }
+                let attr = entry.2;
+                let lo = entry.4;
+                let hi = entry.6;
+                let pal = attr & 0x07;
+                let x_flip = (attr & 0x20) != 0;
+                let pal_codes = [
+                    cgb_rgb555_pixel(self.cgb.bg_color(pal, 0)),
+                    cgb_rgb555_pixel(self.cgb.bg_color(pal, 1)),
+                    cgb_rgb555_pixel(self.cgb.bg_color(pal, 2)),
+                    cgb_rgb555_pixel(self.cgb.bg_color(pal, 3)),
+                ];
+                let start_i = if k == 0 { usize::from(fine) } else { 0 };
+                let end_i = 8usize.min(start_i + (160 - out_x));
+                for i in start_i..end_i {
+                    let bit = if x_flip { i } else { 7 - i };
+                    let color = (((hi >> bit) & 1) << 1) | ((lo >> bit) & 1);
+                    px_buf[out_x] = pal_codes[usize::from(color)];
+                    out_x += 1;
+                }
+            }
+            if fine == 0 {
+                tile20 = fetch_tile(20);
+            }
+        } else {
+            // CGB DMG-compatibility mode.
+            let shades = if bg_enabled {
+                [
+                    cgb_rgb555_pixel(self.cgb.bg_color(0, self.bgp & 0x03)),
+                    cgb_rgb555_pixel(self.cgb.bg_color(0, (self.bgp >> 2) & 0x03)),
+                    cgb_rgb555_pixel(self.cgb.bg_color(0, (self.bgp >> 4) & 0x03)),
+                    cgb_rgb555_pixel(self.cgb.bg_color(0, (self.bgp >> 6) & 0x03)),
+                ]
+            } else {
+                [cgb_rgb555_pixel(self.cgb.bg_color(0, self.bgp & 0x03)); 4]
+            };
+            let mut out_x = 0usize;
+            for k in 0..tile_count {
+                let entry = fetch_tile(k);
+                if k == 19 {
+                    tile19 = entry;
+                } else if k == 20 {
+                    tile20 = entry;
+                }
+                let lo = entry.4;
+                let hi = entry.6;
+                let start_i = if k == 0 { usize::from(fine) } else { 0 };
+                let end_i = 8usize.min(start_i + (160 - out_x));
+                for i in start_i..end_i {
+                    let bit = 7 - i;
+                    let color = (((hi >> bit) & 1) << 1) | ((lo >> bit) & 1);
+                    px_buf[out_x] = shades[usize::from(color)];
+                    out_x += 1;
+                }
+            }
+            if fine == 0 {
+                tile20 = fetch_tile(20);
+            }
+        }
+
+        let span_start = self
+            .next_dot_at
+            .saturating_add(u64::from(97 + u16::from(fine)) * GbTimebase::DOT);
+        output.span(
+            Span {
+                raster: u16::from(self.line),
+                start: span_start,
+                period: 4,
+            },
+            &px_buf,
+        );
+
+        // Reconstruct exact end-of-line Mode-3 state so snapshots match per-dot stepping.
+        self.mode3.active = false;
+        self.mode3.lead_in = 0;
+        self.mode3.cursor = 160;
+        self.mode3.panel_x = 160;
+        self.mode3.obj_fifo.clear();
+        self.mode3.obj_phase = ObjServicePhase::Idle;
+        self.mode3.obj_slot = 0;
+        self.mode3.fetch_is_window = false;
+        self.mode3.window_active = false;
+        self.mode3.win_tile_x = 0;
+        self.mode3.wx0_stall_pending = false;
+        self.mode3.wx166_armed_next_line = false;
+        self.mode3.late_match_repeat = false;
+        self.mode3.last_emitted_pixel = px_buf[159].0;
+        self.mode3.fetch_scy = self.scy;
+
+        if fine == 0 {
+            let x_flip19 = cgb_native && (tile19.2 & 0x20) != 0;
+            self.mode3.bg_fifo.clear();
+            self.mode3
+                .bg_fifo
+                .push_tile_row(tile19.4, tile19.6, tile19.2, x_flip19);
+            self.mode3.bg_fifo.head = 8;
+            self.mode3.bg_fifo.len = 0;
+            self.mode3.fetch_map_addr = tile20.0;
+            self.mode3.fetch_tile = tile20.1;
+            self.mode3.fetch_attr = tile20.2;
+            self.mode3.fetch_lo = tile20.4;
+            self.mode3.fetch_hi = tile20.6;
+            self.mode3.last_pattern_addr = tile20.5;
+            self.mode3.bg_phase = BgFetchPhase::Push;
+        } else {
+            let x_flip20 = cgb_native && (tile20.2 & 0x20) != 0;
+            self.mode3.bg_fifo.clear();
+            self.mode3
+                .bg_fifo
+                .push_tile_row(tile20.4, tile20.6, tile20.2, x_flip20);
+            self.mode3.bg_fifo.head = fine;
+            self.mode3.bg_fifo.len = 8 - fine;
+            self.mode3.fetch_map_addr = tile20.0;
+            self.mode3.fetch_tile = tile20.1;
+            self.mode3.fetch_attr = tile20.2;
+            self.mode3.fetch_lo = tile20.4;
+            self.mode3.fetch_hi = tile20.6;
+            self.mode3.last_pattern_addr = tile20.5;
+            if fine == 1 {
+                self.mode3.bg_phase = BgFetchPhase::TileAddr;
+            } else {
+                let tile21 = fetch_tile(21);
+                self.mode3.fetch_map_addr = tile21.0;
+                match fine {
+                    2 => self.mode3.bg_phase = BgFetchPhase::TileData,
+                    3 => {
+                        self.mode3.fetch_tile = tile21.1;
+                        self.mode3.fetch_attr = tile21.2;
+                        self.mode3.bg_phase = BgFetchPhase::LowAddr;
+                    }
+                    4 => {
+                        self.mode3.fetch_tile = tile21.1;
+                        self.mode3.fetch_attr = tile21.2;
+                        self.mode3.bg_phase = BgFetchPhase::LowData;
+                    }
+                    5 => {
+                        self.mode3.fetch_tile = tile21.1;
+                        self.mode3.fetch_attr = tile21.2;
+                        self.mode3.fetch_lo = tile21.4;
+                        self.mode3.last_pattern_addr = tile21.3;
+                        self.mode3.bg_phase = BgFetchPhase::HighAddr;
+                    }
+                    6 => {
+                        self.mode3.fetch_tile = tile21.1;
+                        self.mode3.fetch_attr = tile21.2;
+                        self.mode3.fetch_lo = tile21.4;
+                        self.mode3.last_pattern_addr = tile21.3;
+                        self.mode3.bg_phase = BgFetchPhase::HighData;
+                    }
+                    _ => {
+                        self.mode3.fetch_tile = tile21.1;
+                        self.mode3.fetch_attr = tile21.2;
+                        self.mode3.fetch_lo = tile21.4;
+                        self.mode3.fetch_hi = tile21.6;
+                        self.mode3.last_pattern_addr = tile21.5;
+                        self.mode3.bg_phase = BgFetchPhase::Push;
+                    }
+                }
+            }
+        }
+
+        // Exact HBlank/STAT transitions for dots 254+fine, 256+fine, 257+fine.
+        self.stat_sources |= STAT_SRC_HBLANK;
+        self.mode3_end_dot = 256 + u16::from(fine);
+        self.last_mode3_len = 172 + u16::from(fine);
+        self.reported_mode = 0;
+        self.flags |= FLAG_PENDING_STAT_EVAL;
+        let (v, s) = self.flush_irqs();
+        *vb |= v;
+        *st |= s;
+
+        self.dot = 0;
+        self.line += 1;
+        self.next_dot_at = self.next_dot_at.saturating_add(456 * GbTimebase::DOT);
+    }
+
+    /// Advance `count` consecutive PPU dots starting at `start_at`, delegating to [`Self::step_many_dots`].
+    #[inline]
+    pub fn step_dots_fast(
+        &mut self,
+        count: u16,
+        start_at: u64,
+        bus: &impl PpuBus,
+        output: &mut impl FrameSink,
+    ) -> (bool, bool) {
+        debug_assert_eq!(self.next_dot_at, start_at);
+        self.step_many_dots(u32::from(count), bus, output)
+    }
+
     /// Step one physical PPU dot at `at` (ADR-0025 §3.2 step 1).
     pub fn step_dot(&mut self, at: u64, bus: &impl PpuBus, output: &mut impl FrameSink) {
         if !self.lcd_enabled() || self.next_dot_at != at {
@@ -1844,7 +2305,7 @@ impl GbPpu {
     ) {
         let inp = Mode3Inputs {
             model: self.model,
-            cgb: self.cgb,
+            cgb: &self.cgb,
             glitches: self.glitches,
             line: self.line,
             lcdc: self.lcdc,
@@ -2201,6 +2662,7 @@ impl GbPpu {
     }
 
     /// Flush pending VBlank (`IF.0`) and `STAT` (`IF.1`) interrupt edges (ADR-0025 §3.2 step 3).
+    #[inline]
     pub const fn flush_irqs(&mut self) -> (bool, bool) {
         let vblank_irq = (self.flags & FLAG_PENDING_VBLANK_IRQ) != 0;
         let eval_stat = (self.flags & FLAG_PENDING_STAT_EVAL) != 0;

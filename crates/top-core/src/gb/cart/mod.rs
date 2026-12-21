@@ -1313,6 +1313,7 @@ impl GbCart {
         }
     }
 
+    #[inline]
     pub fn tick_rtc(&mut self, gb_ticks: u64) {
         let changed = match self.config.mapper {
             MapperKind::Huc3 => self.scalars.huc.tick(gb_ticks),
@@ -1406,7 +1407,30 @@ impl GbCart {
         matches!(self.config.mapper, MapperKind::Camera) && self.scalars.camera.capturing()
     }
 
+    /// Whether this cartridge mapper requires per-tick RTC or rumble updates.
+    #[inline]
+    #[must_use]
+    pub const fn needs_live_tick(&self) -> bool {
+        matches!(
+            self.config.mapper,
+            MapperKind::Huc3 | MapperKind::Tama5 | MapperKind::Mbc5Rumble
+        ) || self.config.mapper.has_mbc3_clock()
+    }
+
+    #[inline(always)]
+    #[must_use]
+    pub const fn is_camera(&self) -> bool {
+        matches!(self.config.mapper, MapperKind::Camera)
+    }
+
+    #[inline(always)]
+    #[must_use]
+    pub const fn needs_bus_observe(&self) -> bool {
+        self.config.mapper.is_unlicensed_tier2()
+    }
+
     /// Seam for devices clocked from cartridge PHI, suspended during HALT/STOP.
+    #[inline]
     pub fn clock_phi(&mut self, m_cycles: u32) {
         if self.config.mapper == MapperKind::Camera
             && let Some(ram) = &mut self.ram
@@ -1421,13 +1445,18 @@ impl GbCart {
     }
 
     #[must_use]
+    #[inline]
     pub fn peek_rom_raw(&self, offset: usize) -> u8 {
         self.rom.get(offset).copied().unwrap_or(0xff)
     }
 
+    #[inline(always)]
     #[must_use]
     pub fn read_rom(&self, addr: u16) -> u8 {
         let mapper = self.config.mapper;
+        if matches!(mapper, MapperKind::RomOnly | MapperKind::RomRam) {
+            return self.peek_rom_raw(usize::from(addr));
+        }
         if mapper == MapperKind::Mbc6 && (0x4000..=0x7fff).contains(&addr) {
             let (window, offset) = self.scalars.mbc6.window(addr);
             if let Some(byte) = self
@@ -1464,10 +1493,12 @@ impl GbCart {
         self.peek_rom_raw(bank * 0x4000 + offset)
     }
 
+    #[inline]
     fn rom_bank(&self, upper: bool) -> u16 {
         self.selected_rom_bank(upper) & (self.config.rom_banks - 1)
     }
 
+    #[inline]
     fn selected_rom_bank(&self, upper: bool) -> u16 {
         let mapper = self.config.mapper;
         let mbc1m = mapper == MapperKind::Mbc1m;
@@ -1632,7 +1663,11 @@ impl GbCart {
     }
 
     /// Deliver a live bus access to the Sachen logo sequencer.
+    #[inline]
     pub(super) fn observe_bus(&mut self, addr: u16, read: bool) {
+        if !self.config.mapper.is_unlicensed_tier2() {
+            return;
+        }
         self.scalars.unlicensed.observe(addr, read);
     }
 
@@ -1805,6 +1840,7 @@ impl GbCart {
         }
     }
 
+    #[inline]
     pub(super) fn tick_rumble(&mut self, elapsed: u64) {
         if has_rumble(self.config.mapper) {
             self.scalars.mbc5.tick(elapsed);

@@ -8,15 +8,18 @@ pub(crate) const N: u8 = 0x40;
 pub(crate) const H: u8 = 0x20;
 pub(crate) const C: u8 = 0x10;
 
+#[inline]
 fn flag(set: bool, mask: u8) -> u8 {
     if set { mask } else { 0 }
 }
 
+#[inline]
 pub(crate) fn relative(base: u16, operand: u8) -> u16 {
     base.wrapping_add_signed(i16::from(i8::from_ne_bytes([operand])))
 }
 
 impl Registers {
+    #[inline]
     pub(crate) fn alu(&mut self, op: u8, rhs: u8) {
         let lhs = self.a;
         let old_carry = u8::from(self.f & C != 0);
@@ -46,6 +49,7 @@ impl Registers {
         self.f = flag(result == 0, Z) | flags;
     }
 
+    #[inline]
     pub(crate) fn inc_dec(&mut self, value: u8, dec: bool) -> u8 {
         let (result, half) = if dec {
             (value.wrapping_sub(1), value & 15 == 0)
@@ -56,6 +60,7 @@ impl Registers {
         result
     }
 
+    #[inline]
     pub(crate) fn add_hl(&mut self, rhs: u16) {
         let lhs = self.pair(2);
         let (result, carry) = lhs.overflowing_add(rhs);
@@ -64,6 +69,7 @@ impl Registers {
         self.set_pair(2, result);
     }
 
+    #[inline]
     pub(crate) fn sp_offset(&mut self, operand: u8) -> u16 {
         let [low, _] = self.sp.to_le_bytes();
         let half = (low & 15) + (operand & 15) > 15;
@@ -72,6 +78,7 @@ impl Registers {
         relative(self.sp, operand)
     }
 
+    #[inline]
     pub(crate) fn rotate(&mut self, op: u8, value: u8, set_zero: bool) -> u8 {
         let old_carry = u8::from(self.f & C != 0);
         let (result, carry) = match op {
@@ -89,6 +96,7 @@ impl Registers {
         result
     }
 
+    #[inline]
     pub(crate) fn cb(&mut self, op: u8, value: u8) -> u8 {
         let select = (op >> 3) & 7;
         let mask = 1 << select;
@@ -104,6 +112,7 @@ impl Registers {
         }
     }
 
+    #[inline]
     pub(crate) fn daa(&mut self) {
         let subtract = self.f & N != 0;
         let half = self.f & H != 0 || !subtract && (self.a & 15) > 9;
@@ -117,6 +126,7 @@ impl Registers {
         self.f = flag(self.a == 0, Z) | flag(subtract, N) | flag(carry, C);
     }
 
+    #[inline]
     pub(crate) fn condition(self, op: u8) -> bool {
         let flags = if op & 0x10 == 0 { Z } else { C };
         (self.f & flags != 0) == (op & 8 != 0)

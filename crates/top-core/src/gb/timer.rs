@@ -354,6 +354,7 @@ impl GbTimerState {
 
     /// Variant of [`Self::tick_t_cycle`] that skips advancing `reload_ticks` on the
     /// exact tick where a preceding CPU strobe (`write_div`/`write_tac`) opened `Pending`.
+    #[inline]
     pub fn tick_t_cycle_after_strobe(
         &mut self,
         double_speed: bool,
