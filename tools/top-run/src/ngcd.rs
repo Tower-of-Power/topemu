@@ -201,8 +201,7 @@ pub(super) fn dispatch(args: impl Iterator<Item = OsString>, explicit: bool) -> 
             return Err(format!(
                 "{} disc detected. Select a matching disc host.",
                 family.label()
-            )
-            .into());
+            ));
         }
         None => {
             if let DiscIdentification::Ambiguous { candidates } = evidence.identification {
