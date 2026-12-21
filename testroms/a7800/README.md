@@ -36,7 +36,8 @@ python3 tools/a7800_sign.py invalidate in.bin bad.bin
 ```
 
 `sign` and `verify` accept raw images and images with a 128-byte `.a78`
-header. Of an image over 48 KiB only the last 16 KiB is signed.
+header. Of an image over 48 KiB only the last 16 KiB is signed. The exit code
+is 0 on success, 1 when `verify` finds a bad signature and 2 on an error.
 
 ## Tests
 
