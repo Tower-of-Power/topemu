@@ -28,3 +28,5 @@
 # NES Konami VRC7 board latches and independent OPLL resonator audio (#768).
 4e455343 11 017534c7c42a0d5c
 4e565243 1 123f086e6048b62c
+# NES MMC5 / ExROM board and audio latches (#799).
+4e455343 12 97ddfc4ba2a11884

@@ -1165,10 +1165,10 @@ fn nes_standalone_identity_and_file_round_trip() {
 
     assert_eq!(Nes::REFERENCE_DOMAIN, top_time::DomainId::Nes);
     assert_eq!((NesMachine::CHUNK, NesMachine::VERSION), (*b"NESB", 4));
-    assert_eq!(file::layout::<NesContinuation>(), 0xabad_380c_de64_c582);
+    assert_eq!(file::layout::<NesContinuation>(), 0x79bc_8380_1d0c_0077);
 
-    assert_eq!((NESC_CHUNK, NESC_VERSION), (*b"NESC", 11));
-    assert_eq!(file::layout::<NesCartState>(), 0x0175_34c7_c42a_0d5c);
+    assert_eq!((NESC_CHUNK, NESC_VERSION), (*b"NESC", 12));
+    assert_eq!(file::layout::<NesCartState>(), 0x97dd_fc4b_a2a1_1884);
 
     assert_eq!((NVRC_CHUNK, NVRC_VERSION), (*b"NVRC", 1));
     assert_eq!(file::layout::<Vrc7AudioState>(), 0x123f_086e_6048_b62c);
@@ -1186,7 +1186,7 @@ fn nes_standalone_identity_and_file_round_trip() {
     let mut base = boot(modded);
     let identity = base.nes_state_identity();
     assert_ne!(identity, boot(stock).nes_state_identity());
-    assert_eq!(identity.1, 14);
+    assert_eq!(identity.1, 15);
     let mut seeded = modded;
     seeded.ram_pattern = PowerOnRamPattern::DeterministicPattern(0x1234_5678_89ab_cdef);
     assert_ne!(identity, boot(seeded).nes_state_identity());

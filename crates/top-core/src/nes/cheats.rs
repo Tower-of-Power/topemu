@@ -57,12 +57,13 @@ pub(super) fn intercept_cpu_read(
 
 /// Whether the mounted cartridge has banked or switchable `$6000..=$7FFF`
 /// memory where raw linear RAM cheat writes could corrupt the wrong bank
-/// (such as MMC1 SOROM/SXROM battery RAM or Sunsoft FME-7 switchable ROM/RAM).
+/// (such as MMC1 SOROM/SXROM battery RAM, Sunsoft FME-7 switchable ROM/RAM,
+/// or MMC5 banked PRG-RAM).
 #[must_use]
 pub(super) fn has_banked_prg_ram(cart: &NesBoard) -> bool {
     cart.extra_prg_ram_block().is_some()
         || cart.prg_ram_block().is_some_and(|block| block.len() > 8192)
-        || matches!(cart, NesBoard::Fme7(_))
+        || matches!(cart, NesBoard::Fme7(_) | NesBoard::Mmc5(_))
 }
 
 /// Active cartridge PRG-RAM CPU aperture `(start, end, physical_len)` if the
