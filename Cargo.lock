@@ -3331,6 +3331,7 @@ dependencies = [
  "top-huc6270",
  "top-huc6280",
  "top-io",
+ "top-jrisc",
  "top-k2ge",
  "top-lspc",
  "top-m68000",

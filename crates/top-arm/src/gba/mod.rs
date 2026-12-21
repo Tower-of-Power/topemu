@@ -172,6 +172,16 @@ pub struct GbaState {
     pc_writeback: Option<u32>,
 }
 
+/// CPU-side receipt for validation against a saved board bus obligation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GbaBusReceipt {
+    Posted(CycleReq),
+    Granted {
+        request: CycleReq,
+        effect: Option<u64>,
+    },
+}
+
 /// Side-effect-free register and pipeline view for the debugger and BIOS bus.
 /// Queued opcodes are in execution order. During refill, the first slot
 /// becomes valid when the second fetch is next.
@@ -281,6 +291,19 @@ impl GbaCpu {
         Self::validate(state, &self.config)?;
         self.s = *state;
         Ok(())
+    }
+
+    /// The pending retry token and the phase the CPU has acknowledged.
+    #[must_use]
+    pub const fn bus_receipt(&self) -> Option<GbaBusReceipt> {
+        match (self.s.receipt, self.s.request) {
+            (Receipt::Posted, Some(request)) => Some(GbaBusReceipt::Posted(request)),
+            (Receipt::Granted, Some(request)) => Some(GbaBusReceipt::Granted {
+                request,
+                effect: self.s.effect,
+            }),
+            _ => None,
+        }
     }
 
     #[must_use]
