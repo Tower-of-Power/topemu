@@ -1,0 +1,26 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+# U-1929 — GTIA mode and fifth-player switching artifacts
+
+- System — `a5200`
+- Impact — low — a few colour clocks in effects that switch modes mid-line
+- Source keys and contract — Altirra Hardware Reference Manual p. 157; Altirra 4.40 `gtiarenderer.cpp:105–540`; `crates/top-gtia/src/lib.rs` notes 23–24
+
+## Question
+
+What does real hardware output during the clocks after a `PRIOR` mode or fifth-player change?
+
+## Why it matters
+
+Demos that switch modes within a line show these clocks.
+
+## What the references say
+
+The manual describes artifacts that vary between machines and with temperature. Altirra models one fixed variant (single-source). No second implementation was found that models them.
+
+## How it could be settled
+
+Capture each mode transition on several consoles, cold and warm.
+
+## Current implementation choice
+
+The Altirra transition table of note 24.

@@ -567,7 +567,10 @@ fn resolves_all_two_way_and_three_way_disc_family_collisions() {
             ev_three.identification
         );
     };
-    assert_eq!(candidates, DiscCandidates::all());
+    assert_eq!(
+        candidates,
+        DiscCandidates::from_slice(&[Sega, NeoGeoCd, Tdo])
+    );
     assert_eq!(candidates.len(), 3);
     assert!(!candidates.is_empty());
     assert_eq!(candidates.as_slice(), &[Sega, NeoGeoCd, Tdo]);
@@ -585,4 +588,43 @@ fn resolves_all_two_way_and_three_way_disc_family_collisions() {
         DiscCandidates::from_slice(&[Tdo, Sega, Tdo]),
         DiscCandidates::pair(Sega, Tdo)
     );
+}
+
+#[test]
+fn games_express_needs_specific_marker_or_corroborating_sector() {
+    use DiscFamily::PceCd;
+    use DiscIdentification::{Ambiguous, Identified, Unidentified};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("games-express.iso");
+    let probe = |sectors: &[[u8; BLOCK]]| {
+        std::fs::write(&path, sectors.as_flattened()).unwrap();
+        let options = ImportOptions::new();
+        let disc = stream_disc(&path, &options, &StreamOptions::default()).unwrap();
+        let evidence = identify_disc(Some(&disc)).unwrap();
+        assert_eq!(probe_disc_file(&path, &options).unwrap().evidence, evidence);
+        evidence.identification
+    };
+    let mut sectors = vec![[0u8; BLOCK]; 21];
+    sectors[16][..8].copy_from_slice(b"\x01CD001\x01\x00");
+    assert_eq!(probe(&sectors), Unidentified);
+
+    sectors[16][8..28].copy_from_slice(b"HACKER CD ROM SYSTEM");
+    assert_eq!(probe(&sectors[..17]), Identified(PceCd));
+    sectors[16][8..].fill(0);
+
+    // Authored zero payload with a four-byte tail matching one spec CRC.
+    sectors[20][BLOCK - 4..].copy_from_slice(&[0x8a, 0xb3, 0xa5, 0x7a]);
+    assert_eq!(probe(&sectors[..20]), Unidentified);
+    assert_eq!(probe(&sectors), Identified(PceCd));
+    sectors[0][..14].copy_from_slice(b"SEGADISCSYSTEM");
+    assert_eq!(
+        probe(&sectors),
+        Ambiguous {
+            candidates: DiscCandidates::pair(DiscFamily::Sega, PceCd)
+        }
+    );
+    sectors[16][1] = b'X';
+    sectors[0].fill(0);
+    assert_eq!(probe(&sectors), Unidentified);
 }
