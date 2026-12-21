@@ -99,7 +99,8 @@
 //! O16-O19   running only, else 0: CAV five-digit picture number (high,
 //!           middle, low, 00); CLV H, M, S, F; CD $01 then track-relative
 //!           M, S, F
-//! O1A-O1F   programmed stop point as stored (cancel/consume fills $FF)
+//! O1A-O1F   programmed stop as stored, flag O1F=$01; a cancel fills O1A-O1E
+//!           with $FF and keeps O1F=$01, a stop-mode hit also clears O1F
 //! ```
 //!
 //! # Behaviour and quirks
@@ -123,8 +124,10 @@
 //!    unchanged: clearing I00.7 copies the live inputs and stages writes to
 //!    I00–I18, while I19–I1F also act at once; I00.6 freezes the outputs;
 //!    on release I06–I0B are published together and a target latched, then
-//!    I02, then I03, then all 32 bytes in order, then the I00 byte. An
-//!    effective change of I00.0 is the trigger \[1\] (`ldrom2.cpp:220–353`).
+//!    I02, then I03, then all 32 bytes in order, then the I00 byte (on NEC
+//!    the ascending pass already starts at I00, so that last step changes
+//!    nothing). An effective change of I00.0 is the trigger \[1\]
+//!    (`ldrom2.cpp:220–353`).
 //! 4. **\[S\] Output writes.** Bridge §6: a live write is echoed by the next
 //!    five reads of that `O[n]`; a frozen write edits the snapshot. The
 //!    reference's author states that the **NEC** PAC firmware needs the echo
@@ -147,11 +150,14 @@
 //!    279/280 (ignored with I0C.7 set, or in step mode at rate 0 or 1) \[1\]
 //!    (`drive.cpp:58–150`, `ldrom2.cpp:2261–2576,2720–2800`).
 //! 9. **\[N\] O04.** `.7` = I0D.4, but 0 when a CD is in a closed drive
-//!    (state 2+). `.5` = 1 unless an LD is loaded (4+). `.3-0` for a loaded
-//!    LD: `$C` on an audio track, `$E` on data; loaded CD: `$2`; otherwise 0.
-//!    The reference's NEC code would also report `$C/$E` for a CD, which
-//!    contradicts its own hardware note (`$2`) and its Sega code; follow the
-//!    note \[1\] (`ldrom2.cpp:467–495`; U-1681).
+//!    (state 2+). `.5` = 1 unless an LD is loaded (4+). `.3-0`: a loaded CD
+//!    (4+) reads `$2`; a CD in states 2–3 reads 0; everything else (no disc,
+//!    tray open, an LD in any state) reads `$C` when the track at the head is
+//!    audio, else `$E`, so an empty drive reads `$E`. The reference's NEC code
+//!    would also report `$C/$E` for a loaded CD, which contradicts its own
+//!    hardware note (`$2`) and its Sega code; follow the note for that cell.
+//!    The Sega code reads 0 with no disc or an unloaded LD, unlike the NEC
+//!    code \[1\] (`ldrom2.cpp:467–495`, `megald.cpp:467–495`; U-1681).
 //! 10. **\[N\] O07 when not running.** The reference returns the movement
 //!     fields in every mechanism state (cold `$00`) and `$20` only at a stop
 //!     or for a finished still. `crate::mld::bridge` returns `$20` whenever
@@ -167,9 +173,12 @@
 //! 12. **\[N\] One head, two controllers.** Position and motion (seeking,
 //!     reading, playing, paused, stopped) are one state. LD registers and
 //!     SCSI commands both write it, the latest writer wins, and SCSI commands
-//!     work whatever the LD mechanism state is. SCSI commands change no O06
-//!     state, trigger bit, error flag or armed stop \[1\]
-//!     (`drive.cpp:44–175`, `scsi.cpp:207–321`).
+//!     work whatever the LD mechanism state is. Issuing a SCSI command does
+//!     not change the reported mechanism nibble, trigger bit, error flags or
+//!     armed stop. The head's motion still shows: while the mechanism reports
+//!     5, a SCSI seek sets O06 busy (.7) and seeking (.5) as a register seek
+//!     does, and head movement can consume a stop (quirk 15) \[1\]
+//!     (`drive.cpp:44–175`, `scsi.cpp:207–321`, `ldrom2.cpp:610–619`).
 //! 13. **\[N\] SCSI ownership of movement.** READ(6) `$08` and audio set
 //!     start `$D8` / set stop `$D9` give the head a finite end sector.
 //!     While one is set the head advances one sector at a time: I03 step and
@@ -290,16 +299,25 @@
 //!     available to re-hash (U-1680). Project choice: PAC-N10 for a US
 //!     console, PAC-N1 for Japan, PCE-LP1 if PAC-N1 is absent.
 //! 26. **\[N\] `HuCard` in the slot.** It answers ahead of the PAC ROM. Some
-//!     software is reported to need System Card 1.0 (256 KiB, SHA-1
-//!     `a39a66da7de6ba94ab84d04eef7afeec7d4ee66a`) or a Games Express card
-//!     (32 KiB, SHA-1 `014881a959e045e00f4db8f52955200865d40280`); their rows
-//!     belong to the board spec. LD media metadata names no required card
-//!     \[1\] (`cpu/io.cpp:5–12`, `pc-engine-ld.cpp:14–66`; U-1680).
-//! 27. **\[N\] Media.** MMI with root `system` `LDROM2` or `LD`, medium
-//!     `type` `LD`, and the same three streams and side rules as Mega LD
-//!     (`top-content` `mmi`). The reference classifies the set as
-//!     `LaserDisc` by the first medium's type \[1\]
-//!     (`pc-engine-ld.cpp (mia):7–51`, `pcd.cpp:94–137`).
+//!     software is reported to need System Card 1.0 (256 KiB) or a Games
+//!     Express card (32 KiB); their rows belong to the board spec. The
+//!     reference names the two by SHA-256 \[1\] (`pc-engine-ld.cpp:21–23`):
+//!     `afe9f27f91ac918348555b86298b4f984643eafa2773196f2c5441ea84f0c3bb`
+//!     and
+//!     `4b86bb96a48a4ca8375fc0109631d0b1d64f255a03b01de70594d40788ba6c3d`.
+//!     Dumps with those SHA-256 values have SHA-1
+//!     `a39a66da7de6ba94ab84d04eef7afeec7d4ee66a` and
+//!     `014881a959e045e00f4db8f52955200865d40280`; the lengths agree with
+//!     \[2\] (`defines.h:53–54`). LD media metadata names no required card
+//!     \[1\] (`cpu/io.cpp:5–12`; U-1680).
+//! 27. **\[N\] Media.** An LD set is an MMI with root `system` `LDROM2` or
+//!     `LD`, medium `type` `LD`, and the same three streams and side rules as
+//!     Mega LD (`top-content` `mmi`). The PAC also plays CDs as CD-ROM² media
+//!     (CD spec). The reference's loader additionally accepts MMI `system`
+//!     `CDROM2`, `SuperCDROM2`, `ArcadeCDROM2` and `CD`, and treats a set as
+//!     `LaserDisc` or CD by the first medium's type. Admitting those MMI
+//!     systems is left to the media import work; LD playback does not need it
+//!     \[1\] (`pc-engine-ld.cpp (mia):7–51`, `pcd.cpp:94–137`).
 //!
 //! # Reuse of the Mega LD work
 //!
@@ -330,7 +348,7 @@
 //! mld::video Tracks, LdMix        generalise: two weights and a one-bit
 //!                                 backdrop plane tied to the MD output;
 //!                                 NEC needs four weights and a two-bit class
-//!                                 per dot from top-huc6270
+//!                                 per dot from the video chips
 //! top-session mld compositor      area sample and blend reusable with width
 //!                                 1,176; alignment, palette and digest are MD
 //! top-session/runtime/app mld     MD CD types; PCE equivalents needed
@@ -359,8 +377,9 @@
 //!    `ares/pce/pcd/{ldrom2,drive,cdda,scsi,io,pcd}.cpp`,
 //!    `ares/pce/vdp/{vdp,vdc}.cpp`, `ares/pce/cpu/io.cpp`,
 //!    `desktop-ui/emulator/pc-engine-ld.cpp`,
-//!    `mia/medium/pc-engine-ld.cpp` (marked `(mia)` above), and for the
-//!    comparison `ares/md/mcd/{megald,cdd}.cpp`.
+//!    `mia/medium/pc-engine-ld.cpp` (marked `(mia)` above),
+//!    `nall/nall/cd/session.hpp`, and for the comparison
+//!    `ares/md/mcd/{megald,cdd}.cpp`.
 //! 2. Geargrafx contributors, [Geargrafx at 9e871983493275](https://github.com/drhelius/Geargrafx/tree/9e871983493275a77c56829a33d432d940e18f39):
 //!    `src/laseractive.cpp`, `src/media.cpp`, `src/defines.h`,
 //!    `src/huc6260_inline.h` (derived from ares for this device).

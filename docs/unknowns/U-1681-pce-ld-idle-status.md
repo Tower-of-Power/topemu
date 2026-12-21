@@ -17,10 +17,12 @@ Firmware and games branch on these bytes.
 
 ## What the references say
 
-In ares the NEC code reports the audio/data nibble for a CD, although its note
-says a CD reads 2 and its Sega code returns 2. ares returns the movement fields
-in O07 in every state; the Mega LD bridge in this tree returns $20 when not
-running.
+For O04 bits 3–0, the ares NEC code reports the audio/data nibble (C or E) with
+no disc, with a LaserDisc in any state and with a loaded CD, and 0 for a CD that
+is not loaded. Its note says a CD reads 2, and its Sega code returns 2 for a
+loaded CD and 0 with no disc or an unloaded LaserDisc. Geargrafx, derived from
+ares, returns 2 for a CD that is not loaded. ares returns the movement fields in
+O07 in every state; the Mega LD bridge in this tree returns $20 when not running.
 
 ## How it could be settled
 
@@ -29,5 +31,6 @@ LaserDisc.
 
 ## Current implementation choice
 
-O04 nibble: 2 for a loaded CD, C or E for a loaded LaserDisc, else 0. O07: the
-movement fields in every state.
+O04 nibble: 2 for a loaded CD, 0 for a CD that is not loaded, otherwise C or E
+by the track at the head (E with no disc). O07: the movement fields in every
+state.
