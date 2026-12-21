@@ -380,6 +380,18 @@ All items below are **blocked** until real 3DO hardware (FZ-1 Green, FZ-10 Anvil
 - **Blocked** — U-2840. Capture digital RGB ahead of the encoder for every CRY chroma at multiple intensities, including 0, 1, 254 and 255. Sweep bit 0 and green levels in VARMOD.
 - **Blocked** — U-2841. Sample PIT register readback just before and after reload, and time CPU/GPU IRQs after byte and word writes to both registers.
 
+- **Blocked** — [U-2820, Pipeline and interrupt entry](U-2820-jag-jrisc-pipeline-and-irq-timing.md). Run synthetic dependent and independent ALU, LOAD, STORE, MOVEI and DIV chains on both cores. Sweep the IRQ edge, local fetch alignment, and stack location. Log timer deltas and observe bus request, grant and write strobes.
+- **Blocked** — [U-2821, Scoreboard collision windows](U-2821-jag-jrisc-scoreboard-races.md). Sweep producer-to-consumer distance and base, index, data and bank aliases for DIV and all load sizes, with fetches from local RAM and controlled main RAM. Record target register values and store data on both cores.
+- **Blocked** — [U-2822, Prefetch, branch redirect and single-step](U-2822-jag-jrisc-prefetch-redirect-and-step.md). Sweep local/external source and destination, halfword position, wait states, taken condition, and delay-slot opcodes. Compare first issued opcode and fetched halfwords against bus timing. Repeat with external MOVEI as the first stepped instruction.
+- **Blocked** — [U-2823, FLAGS retirement and IRQ bank timing](U-2823-jag-jrisc-flags-retirement-and-irq-bank.md). Store FLAGS through direct and indexed addressing, then test immediate and padded branches, ADDC, MOVEI, and MMIO readback. Repeat for host writes and an IRQ or IRQ return, observing which physical bank receives writes.
+- **Blocked** — [U-2824, Local width and external alignment](U-2824-jag-jrisc-memory-width-and-alignment.md). Fill SRAM and external RAM with distinct lane patterns. Sweep each opcode over address low bits 0–7, the ends of SRAM, MMIO vs SRAM, and differing external device widths. Read back complete rows and capture bus lanes.
+- **Blocked** — [U-2825, GPU HIDATA clobber and phrase timing](U-2825-jag-jrisc-hidata-overwrite-and-phrase-phase.md). Seed HIDATA and external data lanes with distinct patterns. Sweep read widths and alignments, ISR entry between LOADP and HIDATA read, and changing HIDATA between consecutive STOREPs under varied bus contention.
+- **Blocked** — [U-2826, Divider mode, remainder and restart](U-2826-jag-jrisc-division-busy-and-raw-remainder.md). Sweep DIVCTRL bits alone, zero, exact multiples, divisors with bit 31 set and fixed-point overflow. Vary second DIV issue separation 0–20 ticks and depend on source, dividend or neither, with and without a dependent filler.
+- **Blocked** — [U-2827, Matrix and MAC timing and state](U-2827-jag-jrisc-matrix-and-mac-state.md). Time N=3–15 in both stride modes with and without host I/O, then try N=0–2 and a coefficient list crossing R31. Compare consecutive products, MTXA, RESMAC and DSP D_MACHI.
+- **Blocked** — [U-2828, ALU edge results and flags](U-2828-jag-jrisc-alu-edge-results.md). Seed every ZNC combination, execute one instruction, then read FLAGS and branch on each flag. Sweep quick shift count 32, carry and borrow edges, signed clamp boundaries, packed CRY, exceptional mantissas and both mismatched SAT32S high-byte/sign cases.
+- **Blocked** — [U-2829, External arbitration and Jerry host access](U-2829-jag-jrisc-dsp-grant-and-host-timing.md). Probe a DSP external load then store, sweeping consumption of the load, grant spacing, arbitration with OP/blitter and DMAEN. Capture bus request/grant and data. Sweep host reads of Jerry space at all IOSPEED settings.
+- **Blocked** — [U-2830, Reset, MMIO and stopped-core state](U-2830-jag-jrisc-mmio-reset-and-stop-state.md). After cold and warm reset sample every control port, both register banks and SRAM before initialization. With each GO/step state inject each IRQ source, write PC and CTRL from each master, and sweep END bits with ordered and reversed halfword accesses.
+- **Blocked** — [U-2831, Reserved decode and illegal sequences](U-2831-jag-jrisc-reserved-decode-and-illegal-sequences.md). Use SRAM-only kernels with a watchdog and no active peripherals. Sweep all unused fields, PACK A=2–31, DSP opcode 62, and each sequence, with known PC and data sentinels. Repeat with IRQ injection where the errata mention it.
 - **Blocked** — [U-2842, Active register writes and undocumented reads](U-2842-jag-blitter-active-register-writes.md). Trace byte, word and long writes to each register group in an active blit. Record the next address, inner count, status and post-blit readback.
 - **Blocked** — [U-2843, Address masks, depth offsets and step edges](U-2843-jag-blitter-address-step-edges.md). Sweep A2 wrap, Z offsets 0–7, UPDA1F/UPDA1 combinations and A1 DDA Y sign. Capture the transferred addresses and pointer readback.
 - **Blocked** — [U-2844, Collision stop timing and bus ownership](U-2844-jag-blitter-collision-stop-phase.md). Trigger each comparator on the first, middle and last pixel with and without Z writes. Record bus grant, status, pointers, count and the transfer after each strobe.
@@ -388,6 +400,16 @@ All items below are **blocked** until real 3DO hardware (FZ-1 Green, FZ-10 Anvil
 - **Blocked** — [U-2847, DMA cadence and Object Processor preemption](U-2847-jag-blitter-dma-cadence.md). Capture request, grant and write signals for each transfer port, alignment and page condition, including disabled DSTEN and BUSHI during an OP header.
 - **Blocked** — [U-2848, A1 clip timing and destination masks](U-2848-jag-blitter-clip-timing.md). Sweep both sides of each clip boundary with DSTA2, unaligned clip widths, CLIP_A1 clear, DDA jumps and DSTWRZ. Record colour and Z separately.
 - **Blocked** — [U-2849, Counter sign transitions and hung transfers](U-2849-jag-blitter-counter-hang.md). Capture counts zero, 1, $7FFF, $8000 and $FFFF with even and odd starts in sub-byte phrase mode. Trace continued writes, active count writes and reset.
+
+## Atari Jaguar Jerry
+
+- **Blocked** — [U-2850, Jerry pending latches for disabled sources](U-2850-jag-pending-latch-enables.md). A console ROM that runs a timer with its enable clear, reads `$F10020`, then repeats with Tom's enable in both states.
+- **Blocked** — [U-2851, Serial port reset values and word-strobe phase](U-2851-jag-ssi-reset-strobe-phase.md). A console ROM that reads `SSTAT` around the serial interrupt with `RISING` and `FALLING`.
+- **Blocked** — [U-2852, Which speaker `$F1A148` drives](U-2852-jag-dac-channel-wiring.md). A console ROM that writes a tone to `$F1A148` only, recorded from the line outputs.
+- **Blocked** — [U-2854, PWM DACs and the joystick audio-enable bit](U-2854-jag-pwm-dac-audio-enable.md). A console ROM that plays a tone with bit 8 in both states, and one that drives only the PWM DACs.
+- **Blocked** — [U-2855, Wave ROM: undefined tables and revisions](U-2855-jag-wave-rom-origin.md). Dump the window from consoles of several revisions and compare hashes.
+- **Blocked** — [U-2856, Timer zero values, restart and readback phase](U-2856-jag-timer-edge-cases.md). A console ROM that samples the readback registers against the GPU after each kind of write.
+- **Blocked** — [U-2857, UART transmit interrupt and start-bit phase](U-2857-jag-uart-interrupt-start-bit.md). A two-console or loopback ROM.
 
 ## Atari Jaguar CD (M-JAG)
 
@@ -422,7 +444,31 @@ All items below are **blocked** until real 3DO hardware (FZ-1 Green, FZ-10 Anvil
 - [U-0123 — Reset between grant and effect](U-0123-all-reset-between-grant-and-effect.md) (Bus cycle / reset; impact medium — per bus)
 - [U-0124 — Same-instant dual-port write winner](U-0124-all-same-instant-write-winner.md) (Dual-port write order; impact medium — per shared memory)
 - [U-0599 — SH pair TAS bus lock](U-0599-32x-sh-pair-tas-bus-lock.md) (SH↔SH TAS atomicity; impact medium — run `testroms/x32/peer` cases 4–6 on a real 32X)
+- [U-2872 — Lines read for non-standard row codes](U-2872-jag-ports-unused-row-codes.md) (blocked: needs a real Atari Jaguar)
+- [U-2873 — Mouse and rotary timing and rest position](U-2873-jag-ports-quadrature-timing.md) (blocked: needs a real Atari Jaguar)
+- [U-2875 — Real EEPROM program and erase times](U-2875-jag-cart-eeprom-timing.md) (blocked: needs a real Atari Jaguar)
+- [U-2876 — Reads while a controller is inserted or removed](U-2876-jag-ports-hot-plug.md) (blocked: needs a real Atari Jaguar)
+- [U-2877 — DO after the sixteenth data bit](U-2877-jag-cart-eeprom-read-overrun.md) (blocked: needs a real Atari Jaguar)
+- [U-2878 — Machine state at executable entry](U-2878-jag-cart-sideload-state.md) (blocked: needs a real Atari Jaguar)
 
 Suggested order once hardware exists: E1.7 template first, then the `32x` contention /
 framebuffer pair, the `mcd` seek + Word RAM pair, and the `md` VDP-slot + arbiter pair;
 low-impact and pin-fixture items batch onto shared probe ROMs where the `U-` file says so.
+
+## Game Boy Advance (`gba`)
+
+- [U-2610 — Video memory](U-2610-gba-vram-hole.md). Sweep reads and writes across 06017FFE–0601C000 in each mode with known residue and timed visible-line and forced-blank probes.
+- [U-2611 — Open bus](U-2611-gba-open-bus-lanes.md). Use distinct halfwords for instruction beats and previous LDR results, then sample aligned and unaligned reads across unused and mixed MMIO words.
+- [U-2612 — BIOS protection](U-2612-gba-bios-latch.md). Compare protected reads after verified BIOS paths with distinct final instruction and data reads; use a boot fixture if available.
+- [U-2613 — Internal WRAM control](U-2613-gba-wram-control.md). Use cartridge-resident code to sweep bits 0/5 and fields D–F with separately identified AGB, AGS and OXY boards. Recover lock probes by power cycle.
+- [U-2614 — Undocumented MMIO](U-2614-gba-unknown-mmio.md). Probe bytes and wide reads around the port on cold and warm starts, then compare visible hardware behavior before and after writes.
+- [U-2615 — Prefetch capacity](U-2615-gba-prefetch-full.md). Time bursts after enough internal work to fill the queue, then cross a boundary or change instruction width with buffered words present.
+- [U-2616 — Prefetch turnaround](U-2616-gba-prefetch-turnaround.md). Perform ROM data reads and WAITCNT writes at every halfword phase in all three windows and compare subsequent timed code fetches.
+- [U-2617 — Game Pak strobes](U-2617-gba-cart-strobes.md). Use a programmable cartridge to log address, data and strobes during a width and DMA-channel sweep.
+- [U-2618 — DMA residue](U-2618-gba-dma-residue.md). Probe an invalid first read after cold reset, then vary DMA channel, CPU idle, CPU data/execute traffic and a preemption using distinct words.
+- [U-2619 — DMA control races](U-2619-gba-dma-control-races.md). Sweep byte versus halfword enable, cancellation clocks and writes by the active DMA to its own control. Record committed units and IRQ.
+- [U-2620 — DMA3 capture and DRQ](U-2620-gba-dma3-special.md). Vary enable relative to line 162 and repeat across frames. Use a controllable cartridge pin to timestamp DRQ and observe beats.
+- [U-2621 — Timer enable edge](U-2621-gba-timer-enable-edge.md). Stop at FFFF, re-arm on every phase and capture adjacent reads and IF while a predecessor overflows before, on and after enable.
+- [U-2622 — IRQ request race](U-2622-gba-irq-race.md). Acknowledge IF on each cycle around an artificial timer event, sampling readback and exception entry with independently varied IE, IME and CPSR.I.
+- [U-2623 — Keypad compare](U-2623-gba-keypad-reassertion.md). Use a programmable button fixture to press extra keys, clear IF on a held match and rewrite KEYCNT with unchanged and partial masks.
+- [U-2624 — STOP wake](U-2624-gba-stop-wake.md). Capture clocks and first post-STOP instruction timing using independently timed keypad, Game Pak and serial edges, sweeping IE/IME.

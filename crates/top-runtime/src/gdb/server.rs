@@ -21,11 +21,10 @@ use top_host_api::{
     FrameOutputs, PcmBatch, RegisterPoke, ReverseAction, ReverseStop, RuleId, RunControl,
     RunOutcome, StepUnit, StopDetail, StopReason, VideoOut,
 };
-use top_session::DebugSession;
 
 use super::{
     protocol::{Connection, PacketEvent, PollInterrupt, hex_decode_exact, hex_encode},
-    target::{self, GdbArch, GdbRegister, GdbTarget},
+    target::{self, GdbArch, GdbRegister, GdbTarget, thread_arch},
 };
 
 /// Default loopback address for the GDB stub when no address is specified.
@@ -152,7 +151,14 @@ impl GdbServer {
         })
     }
 
-    pub(super) fn serve_target<S: GdbTarget>(
+    /// Serve a target whose execution driver advances it to a stop or yields
+    /// between bounded slices of execution. A successful slice with no stop
+    /// gives the transport a chance to process an interrupt before advancing.
+    ///
+    /// # Errors
+    /// Returns transport or driver errors, or a permission error if attaching
+    /// is refused.
+    pub fn serve_target<S: GdbTarget>(
         &self,
         session: &mut S,
         config: GdbConfig,
@@ -210,17 +216,6 @@ impl GdbServer {
             }
         }
     }
-
-    /// Bind `addr`, wrap `system` in a [`DebugSession`] and serve one
-    /// client session.
-    ///
-    /// # Errors
-    /// Propagates bind, accept and stream errors. See [`GdbServer::bind`].
-    pub fn serve_md(addr: SocketAddr, system: top_core::System<top_core::Md>) -> io::Result<()> {
-        let server = Self::bind(addr)?;
-        let mut session = DebugSession::new(system);
-        server.serve(&mut session)
-    }
 }
 
 fn run_blocking<S: GdbTarget>(
@@ -260,12 +255,16 @@ pub(super) enum PacketAction {
 
 pub(super) struct Handler {
     config: GdbConfig,
-    /// Breakpoint type (0 = software, 1 = hardware), address and RSP kind to rule.
-    breakpoints: BTreeMap<(u8, u32, u32), RuleId>,
+    /// Breakpoint type (0 = software, 1 = hardware), address, kind, and thread to rule.
+    breakpoints: BTreeMap<(u8, u32, u32, usize), RuleId>,
     /// Watchpoint type (2 = write, 3 = read, 4 = access), address and
-    /// watched byte length to the underlying session access rule(s).
-    watchpoints: BTreeMap<(u8, u32, u32), Vec<RuleId>>,
+    /// watched byte length and thread to the underlying session access rule(s).
+    watchpoints: BTreeMap<(u8, u32, u32, usize), Vec<RuleId>>,
     step_rule: Option<RuleId>,
+    general_thread: usize,
+    resume_thread: Option<usize>,
+    running_thread: usize,
+    last_thread: usize,
 }
 
 impl Handler {
@@ -275,6 +274,10 @@ impl Handler {
             breakpoints: BTreeMap::new(),
             watchpoints: BTreeMap::new(),
             step_rule: None,
+            general_thread: 1,
+            resume_thread: None,
+            running_thread: 1,
+            last_thread: 1,
         }
     }
 
@@ -347,23 +350,27 @@ impl Handler {
             return PacketAction::StartNoAckMode;
         }
         if text == "vCont?" {
-            return PacketAction::Reply("vCont;c;C;s;S;t".to_owned());
+            let actions = if session.additional_cpus().is_empty() {
+                "vCont;c;C;s;S;t"
+            } else {
+                "vCont;c;C;s;S"
+            };
+            return PacketAction::Reply(actions.to_owned());
         }
         if let Some(rest) = text.strip_prefix("vCont;") {
             return self.vcont_action(session, rest);
         }
-        if let Some(reply) = Self::query(session, &text) {
+        if let Some(reply) = self.query(session, &text) {
             return PacketAction::Reply(reply);
         }
         if text.starts_with("Hg") || text.starts_with("Hc") {
-            return PacketAction::Reply(Self::thread_selection(&text).to_owned());
+            return PacketAction::Reply(self.thread_selection(session, &text).to_owned());
         }
         match text.as_str() {
-            "?" => return PacketAction::Reply("T05thread:1;".to_owned()),
             "bs" => return self.reverse(session, ReverseAction::Step, running),
             "bc" => return self.reverse(session, ReverseAction::Continue, running),
             "g" => {
-                let arch = session.arch();
+                let arch = self.selected_arch(session);
                 return PacketAction::Reply(match session.registers(arch.master()) {
                     Ok(registers) => target::format_registers(arch, &registers),
                     Err(_) => "E01".to_owned(),
@@ -372,7 +379,7 @@ impl Handler {
             _ => {}
         }
         if let Some(rest) = text.strip_prefix('p') {
-            return PacketAction::Reply(Self::single_register(session, rest));
+            return PacketAction::Reply(self.single_register(session, rest));
         }
         if let Some(rest) = text.strip_prefix('G') {
             return PacketAction::Reply(self.write_all_registers(session, rest));
@@ -384,7 +391,7 @@ impl Handler {
             return PacketAction::Reply(self.memory_write_hex(session, rest));
         }
         if let Some(rest) = text.strip_prefix('m') {
-            return PacketAction::Reply(Self::memory_read(session, rest));
+            return PacketAction::Reply(self.memory_read(session, rest));
         }
         if text.starts_with(['Z', 'z']) {
             return PacketAction::Reply(self.breakpoint_or_watchpoint(session, &text));
@@ -413,33 +420,39 @@ impl Handler {
             }
             return self.prepare_resume(session, true);
         }
-        if text.starts_with('T') {
-            return PacketAction::Reply(
-                if matches!(text.as_str(), "T0" | "T1") {
-                    "OK"
-                } else {
-                    ""
-                }
-                .to_owned(),
-            );
-        }
         PacketAction::Reply(String::new())
     }
 
-    fn thread_selection(text: &str) -> &'static str {
-        match text[2..].trim() {
-            "0" | "-1" | "1" => "OK",
-            _ => "E22",
+    fn selected_arch(&self, session: &dyn GdbTarget) -> &'static dyn GdbArch {
+        thread_arch(session, self.general_thread).unwrap_or_else(|| session.arch())
+    }
+
+    fn thread_selection(&mut self, session: &dyn GdbTarget, text: &str) -> &'static str {
+        let selection = text[2..].trim();
+        let thread = match selection {
+            "0" | "-1" => None,
+            "1" => Some(1),
+            _ if session.additional_cpus().is_empty() => return "E22",
+            _ => match parse_thread(selection).filter(|&id| thread_arch(session, id).is_some()) {
+                Some(id) => Some(id),
+                None => return "E22",
+            },
+        };
+        if text.starts_with("Hg") {
+            self.general_thread = thread.unwrap_or(self.last_thread);
+        } else {
+            self.resume_thread = thread;
         }
+        "OK"
     }
 
     fn reverse(
-        &self,
+        &mut self,
         session: &mut dyn GdbTarget,
         action: ReverseAction,
         running: bool,
     ) -> PacketAction {
-        let master = session.arch().master();
+        let master = self.selected_arch(session).master();
         if !session.supports_reverse(master, action) {
             return PacketAction::Reply(String::new());
         }
@@ -448,9 +461,13 @@ impl Handler {
         }
         PacketAction::Reply(match session.reverse(master, action) {
             Ok(ReverseStop::Stopped(reason)) => {
+                self.last_thread = Self::stop_thread(session, &reason, self.general_thread);
                 self.stop_reply(&reason, action == ReverseAction::Continue)
             }
-            Ok(ReverseStop::HistoryStart) => "T05thread:1;replaylog:begin;".to_owned(),
+            Ok(ReverseStop::HistoryStart) => {
+                self.last_thread = self.general_thread;
+                format!("T05thread:{:x};replaylog:begin;", self.last_thread)
+            }
             Err(DebugError::Unsupported) => String::new(),
             Err(DebugError::InvalidTarget) => "E22".to_owned(),
             Err(
@@ -462,7 +479,7 @@ impl Handler {
         })
     }
 
-    fn query(session: &dyn GdbTarget, text: &str) -> Option<String> {
+    fn query(&self, session: &dyn GdbTarget, text: &str) -> Option<String> {
         if text.starts_with("qSupported") {
             let memory_map = if session.memory_map().is_empty() {
                 ""
@@ -473,7 +490,7 @@ impl Handler {
                 "PacketSize=4000;QStartNoAckMode+;qXfer:features:read+;{memory_map}\
                  vContSupported+;swbreak+;hwbreak+"
             );
-            let master = session.arch().master();
+            let master = self.selected_arch(session).master();
             if session.supports_reverse(master, ReverseAction::Step) {
                 features.push_str(";ReverseStep+");
             }
@@ -494,10 +511,25 @@ impl Handler {
                 target::memory_map_read(text, &regions)
             });
         }
+        if let Some(thread) = text.strip_prefix('T') {
+            let alive = if session.additional_cpus().is_empty() {
+                matches!(thread, "0" | "1")
+            } else {
+                parse_thread(thread).is_some_and(|id| thread_arch(session, id).is_some())
+            };
+            return Some(if alive { "OK" } else { "" }.to_owned());
+        }
         let reply = match text {
+            "?" => return Some(format!("T05thread:{:x};", self.last_thread)),
             "qAttached" => "1",
-            "qC" => "QC1",
-            "qfThreadInfo" => "m1",
+            "qC" => return Some(format!("QC{:x}", self.last_thread)),
+            "qfThreadInfo" => {
+                let ids = (1..=1 + session.additional_cpus().len())
+                    .map(|id| format!("{id:x}"))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                return Some(format!("m{ids}"));
+            }
             "qsThreadInfo" => "l",
             _ if text.starts_with("qSymbol") => "OK",
             _ if text.starts_with('q') || text.starts_with('v') => "",
@@ -507,24 +539,52 @@ impl Handler {
     }
 
     fn vcont_action(&mut self, session: &mut dyn GdbTarget, rest: &str) -> PacketAction {
-        let action = rest.split(';').next().unwrap_or("");
-        let action = action.split(':').next().unwrap_or("");
-        match action.chars().next() {
-            Some('c' | 'C') => self.prepare_resume(session, false),
-            Some('s' | 'S') => self.prepare_resume(session, true),
-            Some('t') => PacketAction::Reply("T02thread:1;".to_owned()),
-            _ => PacketAction::Reply(String::new()),
+        let mut actions = rest.split(';');
+        let first = actions.next().unwrap_or("");
+        let (action, selected) = first
+            .split_once(':')
+            .map_or((first, None), |(action, id)| (action, Some(id)));
+        let command = action.as_bytes().first();
+        if session.additional_cpus().is_empty() {
+            return match command {
+                Some(b'c' | b'C') => self.prepare_resume(session, false),
+                Some(b's' | b'S') => self.prepare_resume(session, true),
+                Some(b't') => PacketAction::Reply("T02thread:1;".to_owned()),
+                _ => PacketAction::Reply(String::new()),
+            };
         }
+        let thread = match selected {
+            None | Some("-1") => None,
+            Some(id) => match parse_thread(id).filter(|&id| thread_arch(session, id).is_some()) {
+                Some(id) => Some(id),
+                None => return PacketAction::Reply("E22".to_owned()),
+            },
+        };
+        // In all-stop mode the driver always runs the whole board. Keep the
+        // stepped CPU's action ahead of the default continue for its peers.
+        match (command, thread, actions.next(), actions.next()) {
+            (Some(b'c' | b'C'), None, None, None) => {
+                return self.prepare_resume_on(session, false, self.last_thread);
+            }
+            (Some(b's' | b'S'), Some(id), Some("c"), None) => {
+                return self.prepare_resume_on(session, true, id);
+            }
+            (Some(b'c' | b'C' | b's' | b'S'), ..) => {
+                return PacketAction::Reply("E22".to_owned());
+            }
+            _ => {}
+        }
+        PacketAction::Reply(String::new())
     }
 
-    fn single_register(session: &dyn GdbTarget, rest: &str) -> String {
+    fn single_register(&self, session: &dyn GdbTarget, rest: &str) -> String {
         let Ok(index) = u64::from_str_radix(rest.trim(), 16) else {
             return "E22".to_owned();
         };
         let Ok(index) = usize::try_from(index) else {
             return "E22".to_owned();
         };
-        let arch = session.arch();
+        let arch = self.selected_arch(session);
         let Some(register) = find_register(arch, index) else {
             return "E22".to_owned();
         };
@@ -534,7 +594,7 @@ impl Handler {
         }
     }
 
-    fn memory_read(session: &dyn GdbTarget, rest: &str) -> String {
+    fn memory_read(&self, session: &dyn GdbTarget, rest: &str) -> String {
         let Some((addr_text, len_text)) = rest.trim().split_once(',') else {
             return "E22".to_owned();
         };
@@ -550,7 +610,7 @@ impl Handler {
         if len == 0 {
             return String::new();
         }
-        let arch = session.arch();
+        let arch = self.selected_arch(session);
         let max_address = u64::from(arch.max_address());
         if addr > max_address {
             return "E14".to_owned();
@@ -591,14 +651,14 @@ impl Handler {
         else {
             return "E22".to_owned();
         };
-        let arch = session.arch();
+        let arch = self.selected_arch(session);
         let Some(register) = find_register(arch, index) else {
             return "E22".to_owned();
         };
         let Some(value) = arch.decode_single_register(register, val_text.trim()) else {
             return "E22".to_owned();
         };
-        mutation_reply(poke_register(session, register, value))
+        mutation_reply(poke_register(session, arch, register, value))
     }
 
     fn write_all_registers(&self, session: &mut dyn GdbTarget, mut rest: &str) -> String {
@@ -608,7 +668,7 @@ impl Handler {
         if !rest.is_ascii() {
             return "E22".to_owned();
         }
-        let arch = session.arch();
+        let arch = self.selected_arch(session);
         let mut values = Vec::with_capacity(arch.registers().len());
         for &register in arch.registers() {
             let Some((chunk, remaining)) = rest.split_at_checked(register.width * 2) else {
@@ -648,13 +708,14 @@ impl Handler {
         let Some((header, data_hex)) = rest.split_once(':') else {
             return "E22".to_owned();
         };
-        let Some((addr, len)) = parse_memory_range(header, session.arch().max_address()) else {
+        let arch = self.selected_arch(session);
+        let Some((addr, len)) = parse_memory_range(header, arch.max_address()) else {
             return "E22".to_owned();
         };
         let Some(bytes) = hex_decode_exact(data_hex, len as usize) else {
             return "E22".to_owned();
         };
-        write_memory(session, addr, &bytes)
+        write_memory(session, arch.memory_space(), addr, &bytes)
     }
 
     fn memory_write_binary(&self, session: &mut dyn GdbTarget, rest: &[u8]) -> String {
@@ -668,13 +729,14 @@ impl Handler {
             return "E22".to_owned();
         };
         let data = &rest[colon + 1..];
-        let Some((addr, len)) = parse_memory_range(header, session.arch().max_address()) else {
+        let arch = self.selected_arch(session);
+        let Some((addr, len)) = parse_memory_range(header, arch.max_address()) else {
             return "E22".to_owned();
         };
         if data.len() != len as usize {
             return "E22".to_owned();
         }
-        write_memory(session, addr, data)
+        write_memory(session, arch.memory_space(), addr, data)
     }
 
     fn breakpoint_or_watchpoint(&mut self, session: &mut dyn GdbTarget, text: &str) -> String {
@@ -702,7 +764,7 @@ impl Handler {
         ) else {
             return "E22".to_owned();
         };
-        let arch = session.arch();
+        let arch = self.selected_arch(session);
         if addr > arch.max_address() {
             return "E22".to_owned();
         }
@@ -710,7 +772,7 @@ impl Handler {
             Ok(rule) => rule,
             Err(error) => return map_rule_error(error),
         };
-        let key = (bp_type, addr, kind);
+        let key = (bp_type, addr, kind, self.general_thread);
         if insert {
             if self.breakpoints.contains_key(&key) {
                 return "OK".to_owned();
@@ -743,7 +805,7 @@ impl Handler {
         let Some(rest) = rest.strip_prefix(',') else {
             return "E22".to_owned();
         };
-        let arch = session.arch();
+        let arch = self.selected_arch(session);
         let Some((addr, len)) = parse_memory_range(rest, arch.max_address()) else {
             return "E22".to_owned();
         };
@@ -751,7 +813,7 @@ impl Handler {
             return "E22".to_owned();
         };
         let end = addr + span;
-        let key = (wp_type, addr, len);
+        let key = (wp_type, addr, len, self.general_thread);
         let kinds: &[AccessKind] = match wp_type {
             2 => &[AccessKind::Write],
             3 => &[AccessKind::Read],
@@ -811,7 +873,8 @@ impl Handler {
         if !self.config.allow_writes || !session.permits_writes() {
             return PacketAction::Reply("E30".to_owned());
         }
-        let arch = session.arch();
+        let thread = self.resume_thread.unwrap_or(self.last_thread);
+        let arch = thread_arch(session, thread).unwrap_or_else(|| session.arch());
         let Some(addr) = parse_hex_u32(addr_text.trim()).filter(|&addr| addr <= arch.max_address())
         else {
             return PacketAction::Reply("E22".to_owned());
@@ -819,21 +882,37 @@ impl Handler {
         let Some(register) = find_register(arch, arch.pc_register()) else {
             return PacketAction::Reply("E22".to_owned());
         };
-        if let Err(error) = poke_register(session, register, u64::from(addr)) {
+        if let Err(error) = poke_register(session, arch, register, u64::from(addr)) {
             return PacketAction::Reply(map_mutation_error(error));
         }
         self.prepare_resume(session, step)
     }
 
     fn prepare_resume(&mut self, session: &mut dyn GdbTarget, step: bool) -> PacketAction {
+        self.prepare_resume_on(
+            session,
+            step,
+            self.resume_thread.unwrap_or(self.last_thread),
+        )
+    }
+
+    fn prepare_resume_on(
+        &mut self,
+        session: &mut dyn GdbTarget,
+        step: bool,
+        thread: usize,
+    ) -> PacketAction {
         if step {
-            let master = session.arch().master();
+            let master = thread_arch(session, thread)
+                .unwrap_or_else(|| session.arch())
+                .master();
             match session.step(StepUnit::Instruction { master }) {
                 Ok(id) => self.step_rule = Some(id),
                 Err(DebugError::InvalidTarget) => return PacketAction::Reply("E22".to_owned()),
                 Err(_) => return PacketAction::Reply("E01".to_owned()),
             }
         }
+        self.running_thread = thread;
         PacketAction::Resume { step }
     }
 
@@ -841,7 +920,8 @@ impl Handler {
     /// rule and formatting the `T02` reply.
     pub(super) fn finish_interrupt(&mut self, session: &mut dyn GdbTarget) -> String {
         self.cancel_step(session);
-        "T02thread:1;".to_owned()
+        self.last_thread = self.running_thread;
+        format!("T02thread:{:x};", self.last_thread)
     }
 
     /// Consume a [`StopReason`] while running, clearing any armed step rule
@@ -858,7 +938,20 @@ impl Handler {
         if was_step {
             self.step_rule = None;
         }
+        self.last_thread = Self::stop_thread(session, reason, self.running_thread);
         self.stop_reply(reason, !was_step)
+    }
+
+    fn stop_thread(session: &dyn GdbTarget, reason: &StopReason, fallback: usize) -> usize {
+        reason
+            .stops
+            .iter()
+            .find_map(|stop| {
+                (1..=1 + session.additional_cpus().len()).find(|&id| {
+                    thread_arch(session, id).is_some_and(|arch| arch.master() == stop.source)
+                })
+            })
+            .unwrap_or(fallback)
     }
 
     fn stop_reply(&self, reason: &StopReason, with_breakpoint: bool) -> String {
@@ -869,12 +962,12 @@ impl Handler {
         } else {
             "0b"
         };
-        let mut reply = format!("T{signal}thread:1;");
+        let mut reply = format!("T{signal}thread:{:x};", self.last_thread);
         for stop in &reason.stops {
             if let Some((wp_type, key_addr)) = self
                 .watchpoints
                 .iter()
-                .find(|(_, ids)| ids.contains(&stop.rule_id))
+                .find(|(key, ids)| key.3 == self.last_thread && ids.contains(&stop.rule_id))
                 .map(|(key, _)| (key.0, key.1))
             {
                 let tag = match wp_type {
@@ -894,7 +987,7 @@ impl Handler {
                 && let Some(bp_type) = self
                     .breakpoints
                     .iter()
-                    .find(|(_, id)| **id == stop.rule_id)
+                    .find(|(key, id)| key.3 == self.last_thread && **id == stop.rule_id)
                     .map(|(key, _)| key.0)
             {
                 reply.push_str(if bp_type == 0 {
@@ -928,6 +1021,10 @@ fn map_mutation_error(error: DebugError) -> String {
     .to_owned()
 }
 
+fn parse_thread(text: &str) -> Option<usize> {
+    parse_hex_u64(text).and_then(|id| usize::try_from(id).ok())
+}
+
 fn parse_hex_u64(text: &str) -> Option<u64> {
     if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return None;
@@ -956,10 +1053,10 @@ fn find_register(arch: &dyn GdbArch, number: usize) -> Option<GdbRegister> {
 
 fn poke_register(
     session: &mut dyn GdbTarget,
+    arch: &dyn GdbArch,
     register: GdbRegister,
     value: u64,
 ) -> Result<(), DebugError> {
-    let arch = session.arch();
     arch.validate_register_write(register, value)?;
     session.poke_register(RegisterPoke {
         master: arch.master(),
@@ -968,8 +1065,12 @@ fn poke_register(
     })
 }
 
-fn write_memory(session: &mut dyn GdbTarget, addr: u32, bytes: &[u8]) -> String {
-    let space = session.arch().memory_space();
+fn write_memory(
+    session: &mut dyn GdbTarget,
+    space: top_host_api::AddressSpace,
+    addr: u32,
+    bytes: &[u8],
+) -> String {
     let cut = session.cut();
     mutation_reply(session.write_bytes(space, u64::from(addr), bytes, cut))
 }

@@ -1,0 +1,3 @@
+# The const opcode table is generated in src/decode.rs.
+# Pin the output of tablegen --jrisc-digest after the epic gate.
+behaviour_rev 1
