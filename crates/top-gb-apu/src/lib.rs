@@ -808,7 +808,7 @@
 //!    immediately. A write to [6] replaces the bank selection; it does not
 //!    restart the phase. The initial trigger on an inactive channel schedules
 //!    its first fetch one period later. Bank window consensus \[5]\[6]\[10].
-//!    Trigger bank and live timing use NanoBoyAdvance \[10]
+//!    Trigger bank and live timing use `NanoBoyAdvance` \[10]
 //!    ([U-2653](../../../docs/unknowns/U-2653-gba-wave-live-bank.md)).
 //!
 //! 3. **Native signed stems.** Use four signed digital stems at the GBA
@@ -826,11 +826,11 @@
 //!    - CH4 uses `+8 * envelope_volume` when the shifted-out LFSR bit is 1,
 //!      and the negative when it is 0.
 //!
-//!    Signed amplitude and duty phase use NanoBoyAdvance \[10]. The regular
+//!    Signed amplitude and duty phase use `NanoBoyAdvance` \[10]. The regular
 //!    digital-output and mask accessors remain available per §1. The native
 //!    signed path uses the raw duty/LFSR polarity and unscaled wave nibble;
 //!    a post-volume, unsigned 4-bit wave result cannot recover the stem.
-//!    A native CH1/2/4 DAC gate is open if NRx2[7:3] is nonzero. Clearing
+//!    A native CH1/2/4 DAC gate is open if `NRx2[7:3]` is nonzero. Clearing
 //!    that field disables the channel, and opening it again requires a
 //!    trigger to restart output. Native envelope timing around live writes
 //!    remains open ([U-2654](../../../docs/unknowns/U-2654-gba-psg-live-envelope.md)).
