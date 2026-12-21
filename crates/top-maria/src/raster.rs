@@ -58,7 +58,8 @@ impl Maria {
                 let x = usize::from(dot - ACTIVE_DOT);
                 let cell = ram[usize::from(self.raster.display_bank)][x / 2] & 31;
                 let index = palette_index(cell, self.ctrl & 3, x & 1 != 0);
-                self.colours[usize::from(if index & 3 == 0 { 0 } else { index })]
+                let colour = index & 0b11;
+                self.colours[usize::from(if colour == 0 { 0 } else { index })]
             }
         };
         let colour_kill = self.ctrl & 0x80 != 0;
@@ -73,7 +74,7 @@ impl Maria {
     pub(crate) fn draw_byte(&mut self, ram: &mut LineRam, value: u8) {
         let palette = self.dma.object.palette << 2;
         if self.wide_cells {
-            self.write_cell(ram, (palette & 16) | (value & 12) | (value >> 6));
+            self.write_cell(ram, (palette & 16) | (value & 0b1100) | (value >> 6));
             self.write_cell(
                 ram,
                 (palette & 16) | ((value & 3) << 2) | ((value >> 4) & 3),
@@ -100,7 +101,7 @@ fn palette_index(cell: u8, mode: u8, right: bool) -> u8 {
     let pair = if right { cell } else { cell >> 1 };
     match mode {
         2 => (cell & 16) | ((pair & 1) << 1) | ((pair >> 2) & 1),
-        3 => (cell & 28) | ((pair & 1) << 1),
+        3 => (cell & 0b1_1100) | ((pair & 1) << 1),
         _ => cell,
     }
 }

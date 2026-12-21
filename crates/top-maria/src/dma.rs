@@ -281,7 +281,8 @@ impl Dma {
     }
 
     fn header_len(&self) -> u8 {
-        if self.bytes_read >= 2 && self.bytes[1] & 31 == 0 {
+        let width_code = self.bytes[1] & 0x1f;
+        if self.bytes_read >= 2 && width_code == 0 {
             5
         } else {
             4
