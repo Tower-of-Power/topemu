@@ -115,6 +115,8 @@ U-2449 was filed from the oracle qualification ([`neogeo_oracle.rs`](../../crate
 
 U-2450 through U-2464 were filed from the Neo Geo MVS specification ([`mvs.rs`](../../crates/top-neogeo/src/mvs.rs), [`rtc.rs`](../../crates/top-neogeo/src/rtc.rs), [`card.rs`](../../crates/top-neogeo/src/card.rs), [`slots.rs`](../../crates/top-neogeo/src/slots.rs); issue #845) on 2026-12-17.
 
+U-2800..U-2879 are reserved for M-JAG (Atari Jaguar / Jaguar CD, epic #523, 2026-12-21): system U-2800..2809, bus U-2810..2819, GPU/DSP RISC core U-2820..2834, Object Processor and video U-2835..2841, blitter U-2842..2849, Jerry U-2850..2859, CD unit U-2860..2867, disc media U-2868..2871, controllers and cartridges U-2872..2879.
+
 | id | system | component | one-line question | impact |
 |---|---|---|---|---|
 | [U-0001](U-0001-md-vdp-display-disabled-status.md) | md | MD VDP status | What VBlank/status-bit transitions does the MD VDP actually produce while the display is disabled, on the same board and boot sequence? | high — boot-critical poll loops on MD and 32X |
