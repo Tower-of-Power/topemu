@@ -108,7 +108,8 @@
 //!    repeat in slot order while present. Send the 16 data bits low bit first, per the
 //!    Nintendo transition diagram \[7]. Commit each slot
 //!    to every participant. A missing following child ends the exchange
-//!    after a timeout; untouched slots retain FFFF. A child recognizes busy after a three-cycle low start indication
+//!    after a timeout; untouched slots retain FFFF. A child recognizes
+//!    busy after a low start indication lasting three master cycles
 //!    (official, Nintendo \[7]). A child seeing busy
 //!    without receiving its token, or seeing an invalid stop bit, can
 //!    report error at completion. Complete by raising SC and releasing
@@ -169,14 +170,18 @@
 //!    zero-valued stop bit in their error descriptions. Adopt that value
 //!    pending the direct UART capture in U-2679. UART serializes data low
 //!    bit first as the initial interoperable baseline.
-//! 7. **JOY Bus** (command bytes single-source, GBATEK \[1]; status/IRQ
-//!    baseline single-source, mGBA \[4]). The GBA is a device addressed
+//! 7. **JOY Bus** (official command and IRQ behavior, Nintendo \[7];
+//!    bit position and status order corroborated by the suite and mGBA
+//!    \[3]\[4]). The GBA is a device addressed
 //!    by an external host. SI is input, SO is output, and SC/SD drive
 //!    low. Each wire byte is transmitted most significant bit first
 //!    (official, Nintendo \[7]). JOYCNT bits 0/1/2 latch reset/receive/send and
-//!    acknowledge on writes of one. Bit 6 enables IRQ for those events.
-//!    Nintendo names bit 5 in prose; the suite write/read probe and
-//!    mGBA both select bit 6 \[3\] \[4].
+//!    acknowledge on writes of one. Nintendo's command descriptions on
+//!    pp. 153–154 apply the enable to reset and both completions.
+//!    GBATEK leaves the send/receive IRQ scope open. Use bit 6 for all
+//!    three, as mGBA does and as the suite confirms for enable readback
+//!    (Nintendo's register prose names bit 5). Capture the delivery
+//!    edge and scope on hardware for U-2679.
 //!    JOYSTAT bit 1 marks transmit data available (set by a local TX
 //!    write, cleared by a host read), bit 3 marks received data available
 //!    (set by a host write, cleared by a local RX read), bits 4–5 are
@@ -207,7 +212,8 @@
 //! - General-purpose: with input SI=1, set RCNT=8100 and deliver SI=0
 //!   at cycle t. RCNT.2 reads zero after t and one serial request is
 //!   posted. Repeating SI=0 does not post another request.
-//! - UART: with FIFO enabled, TX enabled and CTS low, queue one byte
+//! - UART (Nintendo manual vector, pending wire qualification): with
+//!   FIFO enabled, TX enabled and CTS low, queue one byte
 //!   while idle. The byte moves to the shifter and empties the FIFO;
 //!   SIOCNT.14 enables an IRQ on that transition.
 //! - JOY: host writes 15 78 56 34 12. Local RX sees 12345678, JOYCNT.1

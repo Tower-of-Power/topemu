@@ -2,7 +2,7 @@
 
 ## Question
 
-What are the verified UART wire polarity, threshold and phase timings, and JOY Bus pulse and status sampling rules?
+What are the verified UART wire polarity, threshold and phase timings, and JOY Bus pulse, command IRQ and status sampling rules?
 
 ## Why it matters
 

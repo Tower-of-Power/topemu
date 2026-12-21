@@ -2,7 +2,7 @@
 
 ## Question
 
-What are the per-board CPU bank, I/O, BIOS read latch, and raster phase immediately at cartridge entry? How do unexpected exceptions behave on retail firmware?
+What are the per-board CPU bank, I/O, BIOS read latch, and raster phase immediately at cartridge entry? How do unexpected exceptions behave on retail firmware, and which Thumb fetch updates the BIOS read latch before exit?
 
 ## Why it matters
 

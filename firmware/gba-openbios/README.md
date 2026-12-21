@@ -69,7 +69,8 @@ marked synthetic are derived from the indicated contract.
    FIQ, ABT and UND SP have no verified stock game-facing values. For the
    open image initialize their SPs to `03007FF0`. These unused exception
    paths share the reservation and enter the exception stop without
-   pushing a frame or permitting nesting. Reserve the entire top 512
+   pushing a frame or permitting nesting, so they never access the
+   sound pointer or its neighboring fields. Reserve the entire top 512
    bytes for SoftReset. A game can move the other stacks after entry.
 4. **IRQ callback ABI.** Hardware enters IRQ/ARM, masks IRQ, saves
    interrupted CPSR in SPSR_irq and puts the resume address plus four in
@@ -93,16 +94,17 @@ marked synthetic are derived from the indicated contract.
    select the call, so the ARM assembler operand is `number << 16`.
    Thumb uses its immediate byte. On vector entry use SPSR_svc.T and the
    return address to select a 16-bit fetch at LR_svc−2 or a 32-bit fetch
-   at LR_svc−4. Save four words (SPSR_svc, r11, r12, LR_svc) on SP_svc
-   before switching to System mode. Preserve the caller's System/User LR
+   at LR_svc−4. Use the four-word SVC frame (SPSR_svc, r11, r12, LR_svc)
+   documented by GBATEK [1, section How BIOS Processes SWIs] before
+   switching to System mode. Preserve the caller's System/User LR
    and balance both stacks on a normal return. Invoke the service using
    the shared User/System stack, allowing IRQ delivery in services that
    sleep on IRQ. Return to the instruction after the SWI with SPSR_svc
    restored to CPSR, including NZCV, mode and T. Within a returning call,
    the public volatile set is r0–r3 unless a row specifies a narrower
-   preservation guarantee. Output columns below account for changes in
-   those registers. For unspecified stock scratch values, use the
-   deterministic project default of preserving the input register.
+   preservation guarantee. In the open image, a dash in the output
+   column means preserve r0–r3. For other rows, preserve any of
+   those registers that the row does not name as a result or clobber.
    ARM math vectors report r2 equal to the ARM SWI instruction word
    where listed. That is a caller opcode, distinct from firmware data.
    Thumb scratch is U-2673. Unsupported numbers `2B–FF` enter the
@@ -339,7 +341,8 @@ Direct Sound directly. Actual BIOS-driver music is deferred under U-2675.
     hh,rr1,rr2,rr3 into a separate final integrity word. Before each
     transfer word advance wire state by multiplying by `6F646573`
     and adding one, modulo 2³². XOR plaintext with state, mode
-    constant and the 32-bit negation of the slave destination address.
+    constant and the arithmetic negation of the slave destination
+    address modulo 2³² (for example 020000C0 becomes FDFFFF40).
     Send the result as one Normal32 word or two Multiplayer halfwords
     (low then high). A receiver applies the same XORs and stores the
     plaintext. During the data phase use the low 16 bits of the

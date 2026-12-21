@@ -7,7 +7,7 @@
 //! |---------|---------------|------------------------------|
 //! | AGB (original) | ARM7TDMI, 16,777,216 Hz, 16 KiB BIOS, EXT link port | DMG/CGB cartridge switch and dual-voltage slot |
 //! | AGS (SP) | Same GBA firmware ABI and link protocol | DMG/CGB switch retained, front-lit AGS-001 or backlit AGS-101 panel |
-//! | OXY (Micro) | GBA ABI, Micro link connector with adapter for GBA cables | No DMG/CGB slot switch, internal EWRAM fails at the faster WRAM setting |
+//! | OXY (Micro) | GBA ABI, Micro link connector with adapter for GBA cables | No DMG/CGB slot switch, 256 KiB WRAM fails at the faster WRAM setting |
 //! | GBP (DOL-017 Game Boy Player) | GBA execution and native link port | DMG/CGB compatible slot, GameCube startup disc and host handle presentation/control |
 //!
 //! ## Overview
@@ -53,17 +53,22 @@
 //!    observed stock handoff snapshot is available. mGBA's direct boot
 //!    sets VCOUNT=7E and schedules a video event 117 cycles later.
 //!    NanoBoyAdvance keeps reset phase and also leaves POSTFLG at reset;
-//!    adopt its event phase and seed the architectural post-boot flag.
+//!    adopt its event phase and seed POSTFLG as an open-image choice.
 //!    Disable BG/OBJ and force blank for the open handoff. Remaining CPU
 //!    scratch values and video phase are U-2670. For a preloaded multiboot
 //!    image use the agreed EWRAM entry and initialize its header metadata;
 //!    do not infer a live transfer from a loaded buffer.
-//! 3. **BIOS data latch** (single-source, NanoBoyAdvance \[1]\[4]). Reads
-//!    in the BIOS window while executing there can see the image; outside
-//!    that execution context they see the last latched BIOS word through
-//!    normal bus width/alignment behavior. Addresses above the 16 KiB
-//!    window use unmapped bus behavior. Persist the latch across state save
-//!    and restore. Preserve real image fetches during vectors and SWIs.
+//! 3. **BIOS data latch** (single-source, NanoBoyAdvance \[1]\[4]).
+//!    A read in 00000000–00003FFF can see the image while executing in
+//!    that window. Outside it, read the latched BIOS word with normal
+//!    address lane selection. This is separate from unmapped reads at
+//!    00004000–01FFFFFF, where the general bus rules include Thumb
+//!    pipeline fragments. GBATEK describes the protected BIOS fallback
+//!    as the most recent BIOS fetch; NanoBoyAdvance refreshes a full
+//!    aligned word on permitted BIOS reads. Use that full-word baseline
+//!    and track the exact Thumb fetch and latch phase under U-2670.
+//!    Persist the latch across state save and restore.
+//!
 //! 4. **Power control** (HALT consensus \[1]\[2], STOP single-source GBATEK
 //!    \[1]). A BIOS-context byte write to HALTCNT selects the power state;
 //!    writes from game code are gated in the NanoBoyAdvance model \[5].
@@ -100,7 +105,7 @@
 //! ## References
 //!
 //! 1. Martin Korth, [GBATEK](https://problemkaputt.de/gbatek.htm),
-//!    pinned local `gbatek.htm:3389-3624,3710-3859,6718-6758`; GBA system,
+//!    pinned local `gbatek.htm:3389-3624,3710-3859,6718-6758,6791-6835`; GBA system,
 //!    cartridge and backwards compatibility. GBP board identity and media
 //!    compatibility also in [Nintendo's Game Boy Player manual](https://csassets.nintendo.com/noaext/image/private/t_KA_PDF/gbplayer_trilingual?_a=DATC1RAAZAA0#page=2).
 //! 2. NanoBoyAdvance 55b5cf0ae3d9, `src/nba/src/core.cc:75-116` and
