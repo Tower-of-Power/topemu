@@ -3454,6 +3454,15 @@ name = "top-huc6270"
 version = "0.1.0"
 
 [[package]]
+name = "top-huc6271"
+version = "0.1.0"
+dependencies = [
+ "top-bus",
+ "top-state",
+ "top-time",
+]
+
+[[package]]
 name = "top-huc6272"
 version = "0.1.0"
 
@@ -4029,6 +4038,9 @@ dependencies = [
 [[package]]
 name = "top-ym2151"
 version = "0.1.0"
+dependencies = [
+ "top-state",
+]
 
 [[package]]
 name = "top-ym2413"

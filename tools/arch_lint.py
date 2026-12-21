@@ -159,6 +159,8 @@ CHIP_CRATES = {
     "top-huc6272",
     # Atari Jaguar chips (M-JAG): foundation deps only.
     "top-jerry",
+    # PC-FX chips (M-PCFX): foundation deps only.
+    "top-huc6271",
 }
 
 # Crates at or below top-core: no_std, no unsafe, no std-only dependencies.

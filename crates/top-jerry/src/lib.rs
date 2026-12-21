@@ -151,8 +151,10 @@
 //!     two places: Tom's interrupt 4 (`JERRY`) towards the 68000 IPL 2, and
 //!     GPU interrupt 1 (official \[1]; Tom's side is #537 and #545). Each has
 //!     its own enable and latch, so a handler clears Jerry and the taker's
-//!     latch. A handler that leaves Jerry pending keeps the 68000 request
-//!     asserted (single-source (Virtual Jaguar)). The reference also gates
+//!     latch. Leaving an enabled Jerry source pending keeps DINT asserted.
+//!     Tom detects its rising edge and the level-2 CPU acknowledge releases
+//!     its CPU request independently, per S-JAG-SYS note 7 and ADR-0035
+//!     (U-2805). The reference also gates
 //!     the *latching* of timer events on Tom's enable; this spec does not
 //!     adopt that: Jerry's latch depends only on Jerry's enable (U-2850).
 //!     It also wires only the CD request to the GPU; the manual's wiring of
@@ -166,8 +168,9 @@
 //!     `JINTCTRL` enable may be set while it is armed (official \[3] p.7).
 //!     That manual calls the source Jerry's I²S interrupt (enable 5); the
 //!     reference delivers the CD unit's request as external source 0
-//!     (enable 0) (divergence, U-2853, settled by #562). Jerry's logic is
-//!     the same for either: it does not depend on which bit is used.
+//!     (enable 0) (divergence, U-2853). For the initial contract, use
+//!     EINT0 for Butch FIFO/DSA service per #562 and ADR-0035. Serial
+//!     shifter events retain their independent SSI source 5.
 //!
 //! ## Synchronous serial port (I²S)
 //!
@@ -183,9 +186,8 @@
 //!     a DSP program reading the CD sets `$14` (the same without
 //!     `INTERNAL`) and restores `$15` afterwards (official \[3] p.7). As
 //!     slave the frame clock comes from the CD unit: 44,100 frames per
-//!     second at single speed (single-source (Virtual Jaguar)
-//!     \[5] `jerry.c:372`; double speed, pauses and the external clock cadence
-//!     are `top-butch`'s, U-2867). With no
+//!     second at single speed and for CD-DA, and 88,200 for 2× data per
+//!     ADR-0035 (U-2867). Butch and the mechanism own that cadence. With no
 //!     device driving the pins a slave port sees no edges and raises no
 //!     interrupt.
 //! 16. **Frame format.** The mode described is 16-bit I²S: MSB first, the
@@ -280,17 +282,17 @@
 //!
 //! 30. `JOYSTICK` bit 15 enables the eight output drivers (cleared by reset)
 //!     and bits 7:0 are latched on write; inputs are pulled up, so pressed or
-//!     asserted reads 0. With the outputs disabled no device row is selected
-//!     and `$F14000` reads all ones (official \[1] p.95; consensus). Row
-//!     selection, button bits and devices: #571.
+//!     asserted reads 0. With outputs disabled the controller lines read
+//!     high. Row-latch and EEPROM DO readback follow S-JAG-IO (#571), which
+//!     owns the complete word, including port-device selection and buttons.
 //! 31. A general-purpose decode asserts for reads and writes of its range;
 //!     Jerry provides no data for it (official \[1] p.96).
 //! 32. Cartridge EEPROM pins: data out is bit 0 of a `$F14000` read; each
-//!     access to GPIO0, read or write, is one serial clock, and a write also
-//!     drives data in from bit 0 for that clock (one write sends one bit; no
-//!     extra read follows); any access to GPIO1 cycles chip select (consensus
-//!     \[5] `src/jerry/eeprom.c:99-160`, \[6] `jaguar.cpp:1087-1120`). The
-//!     93Cxx protocol is #571.
+//!     accepted access to the cartridge's GPIO0 strobe clocks once, and a
+//!     write drives data in from bit 0 for that clock. The cartridge's GPIO1
+//!     strobe cycles chip select (consensus \[5] `src/jerry/eeprom.c:99-160`,
+//!     \[6] `jaguar.cpp:1087-1120`). S-JAG-IO (#571) owns exact strobe
+//!     addresses, lane eligibility and the 93Cxx protocol.
 //! 33. `LP0`/`LP1` share button inputs and latch Tom's light-pen counters
 //!     (official \[1] p.95).
 //!
@@ -325,8 +327,8 @@
 //!     `jagwave.rom` \[6] `jaguar.cpp:1918`; Virtual Jaguar's built-in table
 //!     \[5] `src/jerry/wavetable.c:20` is byte-identical). A missing or
 //!     different file gets a diagnostic. No table bytes and no partial
-//!     synthesis are part of the default machine. Whether a missing file
-//!     blocks boot is the family ADR's choice (#575).
+//!     synthesis are part of the default machine. The family ADR requires
+//!     the wave ROM before power-on in both profiles (ADR-0035).
 //!
 //! # Known unknowns
 //!
@@ -364,3 +366,4 @@
 //! not implement this component.
 
 #![no_std]
+#![forbid(unsafe_code)]
