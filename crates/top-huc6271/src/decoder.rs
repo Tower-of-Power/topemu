@@ -173,7 +173,7 @@ pod_struct!(Decode {
 });
 
 /// Scalar state for the RBOW chunk. Pixel memory uses its own state blocks.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub struct RainbowState {
     registers: Registers,
     base: [[u8; 64]; 2],
@@ -188,6 +188,25 @@ pub struct RainbowState {
     next_marker: Option<u8>,
     decode: Decode,
 }
+
+impl Default for RainbowState {
+    fn default() -> Self {
+        Self {
+            registers: Registers::default(),
+            base: [[0; 64]; 2],
+            quant: [[0; 64]; 2],
+            kind: [Kind::Invalid; 2],
+            frame_kind: [Kind::Invalid; FRAME_STRIPS],
+            frame_count: 0,
+            front: false,
+            read_row: 0,
+            window: 0,
+            no_header: false,
+            next_marker: None,
+            decode: Decode::default(),
+        }
+    }
+}
 pod_struct!(RainbowState {
     1 => registers: Registers, 2 => base: [[u8; 64]; 2], 3 => quant: [[u8; 64]; 2],
     4 => kind: [Kind; 2], 5 => frame_kind: [Kind; FRAME_STRIPS], 6 => frame_count: u8,
@@ -195,14 +214,14 @@ pod_struct!(RainbowState {
     11 => next_marker: Option<u8>, 12 => decode: Decode,
 });
 
-/// File schema for the HuC6271 scalar chunk.
+/// File schema for the `HuC6271` scalar chunk.
 pub const SCHEMA: Schema<RainbowState> = Schema {
     tag: Rainbow::CHUNK,
     version: Rainbow::VERSION,
     previous: None,
 };
 
-/// Board-independent HuC6271 decoder with two timed strip buffers.
+/// Board-independent `HuC6271` decoder with two timed strip buffers.
 pub struct Rainbow {
     state: RainbowState,
     strips: MemBlock,
@@ -273,7 +292,7 @@ impl Rainbow {
     }
 
     /// Advances one ordinary raster before KING schedules a new strip.
-    /// The board skips this call and take_line on raster 262.
+    /// The board skips this call and `take_line` on raster 262.
     pub fn advance_raster(&mut self) {
         if self.state.window == 0 {
             return;
@@ -434,7 +453,7 @@ impl Rainbow {
     }
 
     /// Takes the output for this raster and advances the read row. Call once
-    /// after advance_raster and any KING dispatch for this raster.
+    /// after `advance_raster` and any KING dispatch for this raster.
     #[must_use]
     pub fn take_line(&mut self) -> Line {
         let line = self.peek_line();

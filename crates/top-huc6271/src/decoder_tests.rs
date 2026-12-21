@@ -104,7 +104,7 @@ impl Encoder {
 
     fn null_run(&mut self, run: u8) {
         self.symbol(&DC_LUMA, DC_NULL_RUN);
-        let symbol = (run - 1) << 4 | 1;
+        let symbol = ((run - 1) << 4) | 1;
         self.symbol(&AC_LUMA, symbol);
         self.bits(1, 1);
     }
@@ -157,7 +157,7 @@ fn rle_modes_cross_rows_and_clip_scroll_without_losing_pixels() {
     for (mode, index) in (0_u8..4).zip([15, 31, 63, 127]) {
         let mut chip = enabled();
         // Token 0, extended count 255, its discarded escape, then one opaque pixel.
-        let token = index << (4 - mode) | 1;
+        let token = (index << (4 - mode)) | 1;
         let bytes = packet(0xf0 + mode, &[0, 255, 0x73, token, 0, 0]);
         send(&mut chip, &bytes);
         assert_eq!(chip.decoder_view().rle_pixels, 257);
