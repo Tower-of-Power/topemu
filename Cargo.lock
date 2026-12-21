@@ -3454,6 +3454,10 @@ name = "top-huc6270"
 version = "0.1.0"
 
 [[package]]
+name = "top-huc6272"
+version = "0.1.0"
+
+[[package]]
 name = "top-huc6280"
 version = "0.1.0"
 
@@ -3487,6 +3491,9 @@ version = "0.1.0"
 [[package]]
 name = "top-jrisc"
 version = "0.1.0"
+dependencies = [
+ "top-state",
+]
 
 [[package]]
 name = "top-k2ge"
