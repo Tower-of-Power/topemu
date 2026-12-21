@@ -101,7 +101,7 @@
 //!    already holds Sega CD, Neo Geo CD and 3DO. Add Jaguar CD and retain
 //!    every positive candidate once in stable order, with Jaguar CD after
 //!    3DO. Return Identified for one strong candidate and typed Ambiguous
-//!    for two or more. Preserve AudioOnly, Unidentified and Empty when
+//!    for two or more. Preserve `AudioOnly`, `Unidentified` and `Empty` when
 //!    appropriate. A missing marker, exhausted window or unresolved
 //!    session placement yields no automatic Jaguar candidate. Retain the
 //!    relevant diagnostics, including missing per-session geometry.
@@ -127,7 +127,7 @@
 //! - [JG3] Virtual Jaguar libretro v3.16.0, `128e158ea460cdf0ff76b1341b7ff12f1bc6c78e`,
 //!   [`src/cd/cdintf.c:668–690,1148–1159`](https://github.com/libretro/virtualjaguar-libretro/blob/128e158ea460cdf0ff76b1341b7ff12f1bc6c78e/src/cd/cdintf.c),
 //!   [`docs/cd-known-issues.md:142–159`](https://github.com/libretro/virtualjaguar-libretro/blob/128e158ea460cdf0ff76b1341b7ff12f1bc6c78e/docs/cd-known-issues.md#L142-L159).
-//! - [JG4] TopEmu baseline `4690edb6`, `crates/top-content/src/disc/family.rs:78–83,104–218,266–340`,
+//! - [JG4] `TopEmu` baseline `4690edb6`, `crates/top-content/src/disc/family.rs:78–83,104–218,266–340`,
 //!   `crates/top-content/src/disc/import_stream.rs:90–118` and
 //!   `crates/top-content/src/disc/chd.rs:1111–1158`.
 //!
@@ -172,11 +172,18 @@ pub enum DiscFamily {
     Sega,
     NeoGeoCd,
     Tdo,
+    JaguarCd,
     PceCd,
 }
 
 impl DiscFamily {
-    const ALL: [Self; 4] = [Self::Sega, Self::NeoGeoCd, Self::Tdo, Self::PceCd];
+    const ALL: [Self; 5] = [
+        Self::Sega,
+        Self::NeoGeoCd,
+        Self::Tdo,
+        Self::JaguarCd,
+        Self::PceCd,
+    ];
 
     const fn bit(self) -> u128 {
         1 << (self as u32)
@@ -189,6 +196,7 @@ impl DiscFamily {
             Self::Sega => "Mega CD",
             Self::NeoGeoCd => "Neo Geo CD",
             Self::Tdo => "3DO",
+            Self::JaguarCd => "Jaguar CD",
             Self::PceCd => "PC Engine CD",
         }
     }
@@ -347,6 +355,8 @@ pub struct DiscEvidence {
     pub diagnostics: Vec<IsoDiagnostic>,
     pub sega_target_hint: Option<SegaDiscTargetHint>,
     pub opera: OperaProbe,
+    /// Why an audio CHD may lack a proven session timeline.
+    pub session_diagnostic: super::SessionDiagnostic,
     later_data: bool,
 }
 
@@ -396,14 +406,70 @@ pub fn identify_disc(disc: Option<&ResidentDisc>) -> Result<DiscEvidence, DiscEr
             number: track.number,
             blocks: track.program,
         });
-    identify_tracks(data, |number, lba| {
+    let mut evidence = identify_tracks(data, |number, lba| {
         let at = tracks[usize::from(number) - 1].index_one + lba;
         let mut frame = Frame::default();
         disc.toc()
             .read_normalized(at, &mut frame)
             .map_err(|error| read_error(&error))?;
         mode1_payload(at, &frame)
-    })
+    })?;
+    evidence.session_diagnostic = disc.manifest().session_diagnostic;
+    if jaguar_marker(disc.toc())? {
+        let bits = match evidence.identification {
+            DiscIdentification::Identified(family) => family.bit(),
+            DiscIdentification::Ambiguous { candidates } => candidates
+                .iter()
+                .fold(0, |bits, family| bits | family.bit()),
+            _ => 0,
+        };
+        evidence.identification = from_candidates(bits | DiscFamily::JaguarCd.bit());
+    }
+    Ok(evidence)
+}
+
+fn jaguar_marker(toc: &top_core::CdToc) -> Result<bool, DiscError> {
+    use top_core::CdRawStatus;
+
+    const MARKER: &[u8; 32] = b"ATARI APPROVED DATA HEADER ATRI ";
+    const TAIL: usize = MARKER.len() - 2;
+    let Some(track) = toc.layout().and_then(|layout| {
+        layout
+            .session(2)
+            .and_then(|session| layout.track(session.first_track))
+    }) else {
+        return Ok(false);
+    };
+    let start = track.index_one - u32::from(track.stored_start < track.index_one);
+    let end = track.program_end.min(track.index_one + 32);
+    let mut frame = Frame::default();
+    let mut window = [0; 2352 + TAIL];
+    let mut previous = false;
+    for absolute in start..end {
+        let status = toc
+            .read_raw(absolute, &mut frame)
+            .map_err(|error| read_error(&error))?;
+        if status != CdRawStatus::Stored || frame.kind != SectorKind::Audio {
+            previous = false;
+            continue;
+        }
+        let offset = if previous { 0 } else { TAIL };
+        let sector = &mut window[TAIL..];
+        sector.copy_from_slice(&frame.raw);
+        for pair in sector.as_chunks_mut::<2>().0 {
+            pair.swap(0, 1);
+        }
+        if window[offset..]
+            .windows(MARKER.len())
+            .step_by(2)
+            .any(|bytes| bytes == MARKER)
+        {
+            return Ok(true);
+        }
+        window.copy_within(2352.., 0);
+        previous = true;
+    }
+    Ok(false)
 }
 
 pub(super) fn no_data(identification: DiscIdentification) -> DiscEvidence {
@@ -412,6 +478,7 @@ pub(super) fn no_data(identification: DiscIdentification) -> DiscEvidence {
         diagnostics: Vec::new(),
         sega_target_hint: None,
         opera: OperaProbe::default(),
+        session_diagnostic: super::SessionDiagnostic::None,
         later_data: false,
     }
 }
@@ -460,13 +527,17 @@ pub(super) fn identify_tracks(
             bits |= DiscFamily::PceCd.bit();
         }
     }
+    evidence.identification = from_candidates(bits);
+    Ok(evidence)
+}
+
+fn from_candidates(bits: u128) -> DiscIdentification {
     let candidates = DiscCandidates::from_bits(bits);
-    evidence.identification = match candidates.as_slice() {
+    match candidates.as_slice() {
         [] => DiscIdentification::Unidentified,
         [only] => DiscIdentification::Identified(*only),
         _ => DiscIdentification::Ambiguous { candidates },
-    };
-    Ok(evidence)
+    }
 }
 
 fn probe_track_one(

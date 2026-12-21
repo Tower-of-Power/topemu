@@ -262,7 +262,7 @@ pub(crate) const fn system_for_family(family: top_content::Family) -> System {
         Family::Fds => System::Fds,
         Family::Snes => System::Snes,
         Family::Lynx => System::Lynx,
-        Family::GameBoyAdvance => System::Unidentified,
+        Family::GameBoyAdvance | Family::Atari5200 => System::Unidentified,
     }
 }
 

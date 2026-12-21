@@ -28,6 +28,8 @@ pub enum SubcodeEvidence {
     SuppliedValidQ([u8; 12]),
     /// Supplied subcode whose 12-byte Q channel failed CRC-16, preserved before replacement.
     SuppliedInvalidQ([u8; 12]),
+    /// No position subcode exists for this synthesized inter-session address.
+    Unavailable,
 }
 
 /// Provenance of a sector's track index for position reports (ADR-0016).
@@ -39,12 +41,15 @@ pub enum IndexEvidence {
     AuthoredLayout(u8),
     /// Synthesized default (0 before INDEX 01, 1 at or after INDEX 01).
     Synthesized(u8),
+    /// Address outside any track extent.
+    Unavailable,
 }
 
 impl IndexEvidence {
     #[must_use]
     pub const fn value(self) -> u8 {
         match self {
+            Self::Unavailable => 0,
             Self::SuppliedValidQ(v) | Self::AuthoredLayout(v) | Self::Synthesized(v) => v,
         }
     }
@@ -120,6 +125,7 @@ impl EvidenceHasher {
                 self.hasher.update([1]);
                 self.hasher.update(q);
             }
+            SubcodeEvidence::Unavailable => self.hasher.update([3]),
             SubcodeEvidence::SuppliedInvalidQ(q) => {
                 self.hasher.update([2]);
                 self.hasher.update(q);
@@ -129,6 +135,7 @@ impl EvidenceHasher {
             IndexEvidence::SuppliedValidQ(v) => self.hasher.update([1, v]),
             IndexEvidence::AuthoredLayout(v) => self.hasher.update([2, v]),
             IndexEvidence::Synthesized(v) => self.hasher.update([3, v]),
+            IndexEvidence::Unavailable => self.hasher.update([4]),
         }
     }
 

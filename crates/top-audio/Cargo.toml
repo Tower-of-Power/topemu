@@ -12,6 +12,7 @@ workspace = true
 
 [dependencies]
 top-bus = { path = "../top-bus" }
+top-hucpsg = { path = "../top-hucpsg" }
 top-opn2 = { path = "../top-opn2" }
 top-psg = { path = "../top-psg" }
 top-state = { path = "../top-state" }

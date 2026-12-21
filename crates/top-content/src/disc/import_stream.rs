@@ -6,8 +6,8 @@ use super::{
     ANOMALY_CAP, Anomalies, BuiltTrack, CANCEL_STRIDE, CANON_SCHEMA, CdToc, CueSheet, DECODER,
     DecodedSectors, DiscError, ErrorKind, File, FileKind, ImportOptions, PCM_POLICY, Path, PathBuf,
     Prepared, Read, ResidentDisc, SECTOR, TRIM_POLICY, admit_streaming_cue, allocate, assemble,
-    budget, changed, check_budget, checked, coding, cue, decode, ensure_running, fill_one, io_at,
-    manifest, normalize, plan_member, prepare, store_decoded, timeline,
+    budget, changed, check_budget, checked, coding, cue, cue_raw, decode, ensure_running, fill_one,
+    io_at, manifest, normalize, plan_member, prepare, store_decoded, timeline,
 };
 
 use crate::disc::stream::{DataTrackHasher, DataTrackHashes};
@@ -60,11 +60,13 @@ pub fn stream_disc(
 pub struct DiscFileProbe {
     pub evidence: super::super::DiscEvidence,
     pub members: Vec<PathBuf>,
+    /// Canonical identity for an admitted session-aware timeline.
+    pub fingerprint: Option<[u8; 32]>,
 }
 
-/// Inspect the sectors used by the family resolver without importing or
-/// hashing a disc. Track geometry and container metadata are still checked.
-/// Gameplay admission verifies the complete media, including audio.
+/// Inspect family evidence. Legacy media uses bounded reads of the probe
+/// sectors. Session-aware inputs use full admission to prove track identity
+/// and compute the same canonical fingerprint as open.
 ///
 /// # Errors
 /// Returns a layout, container, cancellation or probe-sector read failure.
@@ -79,13 +81,35 @@ pub fn probe_disc_file(
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("chd"))
     {
+        let (evidence, fingerprint) = chd::probe(path, options)?;
         return Ok(DiscFileProbe {
-            evidence: chd::probe(path, options)?,
+            evidence,
+            fingerprint,
             members: Vec::new(),
         });
     }
 
     let (sheet, _) = stream_sheet(path)?;
+    if sheet.sessions.is_some() {
+        let disc = stream_disc(
+            path,
+            options,
+            &StreamOptions {
+                read_ahead: false,
+                ..StreamOptions::default()
+            },
+        )?;
+        let members = sheet
+            .files
+            .iter()
+            .map(|file| cue::resolve_member(path, &file.path))
+            .collect::<Result<_, _>>()?;
+        return Ok(DiscFileProbe {
+            evidence: family::identify_disc(Some(&disc))?,
+            members,
+            fingerprint: Some(disc.fingerprint()),
+        });
+    }
     let mut prepared = prepare(path, &sheet, options)?;
     let members = prepared.iter().map(|file| file.resolved.clone()).collect();
     // Pending compressed members are audio-only. Their lengths are unnecessary
@@ -99,13 +123,14 @@ pub fn probe_disc_file(
         return Ok(DiscFileProbe {
             evidence: family::no_data(super::super::DiscIdentification::AudioOnly),
             members,
+            fingerprint: None,
         });
     }
     let plans = known
         .iter()
         .map(|file| plan_member(file))
         .collect::<Vec<_>>();
-    let built = timeline::assemble(path, &plans)?;
+    let built = timeline::assemble(path, &plans, None)?;
     let data = built
         .tracks
         .iter()
@@ -120,8 +145,13 @@ pub fn probe_disc_file(
             .tracks
             .iter()
             .find(|track| track.number == number)
-            .expect("resolver reads only the supplied tracks");
-        let file = &mut known[track.file_index];
+            .ok_or_else(|| {
+                DiscError::new(
+                    ErrorKind::InvalidTimeline,
+                    "resolver requested an unknown data track",
+                )
+            })?;
+        let file = &mut *known[track.file_index];
         let offset = if file.width == 2048 { 0 } else { 16 };
         let frame = track.stored_frame + track.stored_gap + lba;
         let byte = u64::from(frame) * u64::from(file.width) + offset;
@@ -132,7 +162,11 @@ pub fn probe_disc_file(
             .map_err(|error| io_at(&file.resolved, &error))?;
         Ok(data)
     })?;
-    Ok(DiscFileProbe { evidence, members })
+    Ok(DiscFileProbe {
+        evidence,
+        members,
+        fingerprint: None,
+    })
 }
 
 fn stream_import(
@@ -157,11 +191,11 @@ fn stream_import(
     let bounds = admit_streaming_cue(&sheet)?;
     let mut anomalies = Anomalies::default();
     let members = stream_members(path, options, &mut prepared, &bounds, &mut anomalies)?;
-    let built = assemble(path, &prepared)?;
+    let built = assemble(path, &mut prepared, sheet.sessions, options)?;
+    let toc = built.toc(|track| cue_raw(track, &prepared[track.file_index]))?;
     let storage = Storage::new(built.clone(), members);
-    let cached = key
-        .for_cache()
-        .and_then(|key| read_identity_cache(streaming, key, prepared.len()));
+    let cache_key = built.sessions.is_empty().then(|| key.for_cache()).flatten();
+    let cached = cache_key.and_then(|key| read_identity_cache(streaming, key, prepared.len()));
     let (fingerprint, digest, evidence_digest, data_track) = if let Some(cached) = cached {
         for (file, hash) in prepared.iter_mut().zip(cached.hashes) {
             file.hash = hash;
@@ -174,7 +208,7 @@ fn stream_import(
             cached.data_track,
         )
     } else {
-        hash_stream(&storage, options, &mut prepared, &mut anomalies)?
+        hash_stream(&storage, &toc, options, &mut prepared, &mut anomalies)?
     };
     ensure_running(options)?;
     let after_cue = stream_sheet(path)?.1;
@@ -185,7 +219,7 @@ fn stream_import(
             "CUE or member metadata changed during admission",
         ));
     }
-    if let Some(key) = key.for_cache() {
+    if let Some(key) = cache_key {
         let hashes = prepared
             .iter()
             .map(|member| member.hash)
@@ -203,16 +237,6 @@ fn stream_import(
             },
         );
     }
-    let tracks = built
-        .tracks
-        .iter()
-        .map(|track| top_core::CdTrack {
-            start: track.start,
-            index_one: track.index_one,
-            data: track.data,
-        })
-        .collect::<Vec<_>>()
-        .into_boxed_slice();
     let source = Arc::new(StreamSource::new(
         storage,
         fingerprint,
@@ -221,12 +245,11 @@ fn stream_import(
         data_track,
         streaming.read_ahead,
     ));
-    let toc = CdToc::try_new(tracks, built.lead_out)
-        .map_err(|reason| DiscError::new(ErrorKind::InvalidTimeline, reason))?
+    let toc = toc
         .with_frame_source(source.clone())
         .ok_or_else(|| DiscError::new(ErrorKind::InvalidTimeline, "invalid frame source identity"))?
         .with_evidence(source);
-    let mut manifest = manifest(&built, &prepared, sheet.texts, &anomalies);
+    let mut manifest = manifest(&built, &toc, &prepared, sheet.texts, &anomalies);
     manifest.provenance.source_status = "Streaming BIN/ISO: host metadata checked at open; changes in place during play are not checked per sector.";
     Ok(ResidentDisc {
         toc,
@@ -309,6 +332,8 @@ fn stream_members(
                 index_one: 0,
                 indices: Vec::new(),
                 pregap: 0,
+                declared_pregap: None,
+                virtual_status: top_core::CdRawStatus::Synthesized,
                 stored_gap: 0,
                 program: file.frames,
                 postgap: 0,
@@ -325,6 +350,7 @@ fn stream_members(
 type IdentityHashes = ([u8; 32], [u8; 32], [u8; 32], DataTrackHashes);
 fn hash_stream(
     storage: &crate::disc::stream::Storage,
+    toc: &CdToc,
     options: &ImportOptions<'_>,
     prepared: &mut [Prepared],
     anomalies: &mut Anomalies,
@@ -341,7 +367,7 @@ fn hash_stream(
             }
         })
         .collect();
-    let mut hashes = coding::TimelineHasher::new(&built.tracks, built.lead_out)?;
+    let mut hashes = coding::TimelineHasher::new(built, toc)?;
     let mut files = vec![Sha256::new(); prepared.len()];
     let mut evidence = top_core::EvidenceHasher::new(built.lead_out);
     let data_track = built
@@ -362,8 +388,11 @@ fn hash_stream(
                 format!("{} frame {}: {}", error.path, error.frame, error.reason),
             )
         })?;
-        let track = &built.tracks[built.tracks.partition_point(|t| t.start <= absolute) - 1];
         hashes.push(&frame);
+        let Some(track) = built.track_at(absolute) else {
+            evidence.push(crate::disc::stream::session_gap_evidence());
+            continue;
+        };
         let sector_evidence = crate::disc::stream::cue_track_evidence(track, &widths, absolute);
         evidence.push(sector_evidence);
         if let (Some((start, end)), Some(hasher)) = (data_track, data_hashes.as_mut())

@@ -18,6 +18,7 @@ mod topsound_expansion;
 pub mod a2600;
 pub mod a5200;
 pub mod a7800;
+mod cd_layout;
 mod cdrom;
 mod diagnostics;
 mod exec;
@@ -42,6 +43,7 @@ pub mod profile;
 pub mod sms;
 pub mod snes;
 pub mod tdo;
+pub use cd_layout::{CdIndex, CdLayout, CdRawStatus, CdSession, CdTrackExtent};
 pub use cdrom::{
     EvidenceHasher, IndexEvidence, MainChannelEvidence, SectorEvidence, SectorEvidenceSource,
     SubcodeEvidence, q_position_index,
