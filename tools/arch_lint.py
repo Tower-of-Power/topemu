@@ -145,6 +145,8 @@ CHIP_CRATES = {
     "top-butch",
     # 3DO chips (M-3DO): foundation deps only.
     "top-madam", "top-clio", "top-dspp",
+    # PC Engine CPU (M-PCE): foundation deps only.
+    "top-huc6280",
     # SNES / Super Famicom chips (M-SNES): foundation deps only.
     "top-w65c816", "top-spc700", "top-sdsp", "top-sppu", "top-gsu", "top-upd77c25", "top-hg51b",
 }
