@@ -401,6 +401,16 @@ All items below are **blocked** until real 3DO hardware (FZ-1 Green, FZ-10 Anvil
 - **Blocked** — [U-2848, A1 clip timing and destination masks](U-2848-jag-blitter-clip-timing.md). Sweep both sides of each clip boundary with DSTA2, unaligned clip widths, CLIP_A1 clear, DDA jumps and DSTWRZ. Record colour and Z separately.
 - **Blocked** — [U-2849, Counter sign transitions and hung transfers](U-2849-jag-blitter-counter-hang.md). Capture counts zero, 1, $7FFF, $8000 and $FFFF with even and odd starts in sub-byte phrase mode. Trace continued writes, active count writes and reset.
 
+## Atari Jaguar Jerry
+
+- **Blocked** — [U-2850, Jerry pending latches for disabled sources](U-2850-jag-pending-latch-enables.md). A console ROM that runs a timer with its enable clear, reads `$F10020`, then repeats with Tom's enable in both states.
+- **Blocked** — [U-2851, Serial port reset values and word-strobe phase](U-2851-jag-ssi-reset-strobe-phase.md). A console ROM that reads `SSTAT` around the serial interrupt with `RISING` and `FALLING`.
+- **Blocked** — [U-2852, Which speaker `$F1A148` drives](U-2852-jag-dac-channel-wiring.md). A console ROM that writes a tone to `$F1A148` only, recorded from the line outputs.
+- **Blocked** — [U-2854, PWM DACs and the joystick audio-enable bit](U-2854-jag-pwm-dac-audio-enable.md). A console ROM that plays a tone with bit 8 in both states, and one that drives only the PWM DACs.
+- **Blocked** — [U-2855, Wave ROM: undefined tables and revisions](U-2855-jag-wave-rom-origin.md). Dump the window from consoles of several revisions and compare hashes.
+- **Blocked** — [U-2856, Timer zero values, restart and readback phase](U-2856-jag-timer-edge-cases.md). A console ROM that samples the readback registers against the GPU after each kind of write.
+- **Blocked** — [U-2857, UART transmit interrupt and start-bit phase](U-2857-jag-uart-interrupt-start-bit.md). A two-console or loopback ROM.
+
 ## Atari Jaguar CD (M-JAG)
 
 - **Blocked** — [U-2860, Butch bus decode and FIFO phase](U-2860-butch-decode-and-fifo.md). On Butch 1 and Butch 2, capture bus and serial strobes while reading both FIFO ports at byte, word and longword widths, across seek, empty and full.
