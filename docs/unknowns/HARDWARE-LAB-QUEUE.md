@@ -421,6 +421,12 @@ All items below are **blocked** until real 3DO hardware (FZ-1 Green, FZ-10 Anvil
 - [U-0123 — Reset between grant and effect](U-0123-all-reset-between-grant-and-effect.md) (Bus cycle / reset; impact medium — per bus)
 - [U-0124 — Same-instant dual-port write winner](U-0124-all-same-instant-write-winner.md) (Dual-port write order; impact medium — per shared memory)
 - [U-0599 — SH pair TAS bus lock](U-0599-32x-sh-pair-tas-bus-lock.md) (SH↔SH TAS atomicity; impact medium — run `testroms/x32/peer` cases 4–6 on a real 32X)
+- [U-2872 — Lines read for non-standard row codes](U-2872-jag-ports-unused-row-codes.md) (blocked: needs a real Atari Jaguar)
+- [U-2873 — Mouse and rotary timing and rest position](U-2873-jag-ports-quadrature-timing.md) (blocked: needs a real Atari Jaguar)
+- [U-2875 — Real EEPROM program and erase times](U-2875-jag-cart-eeprom-timing.md) (blocked: needs a real Atari Jaguar)
+- [U-2876 — Reads while a controller is inserted or removed](U-2876-jag-ports-hot-plug.md) (blocked: needs a real Atari Jaguar)
+- [U-2877 — DO after the sixteenth data bit](U-2877-jag-cart-eeprom-read-overrun.md) (blocked: needs a real Atari Jaguar)
+- [U-2878 — Machine state at executable entry](U-2878-jag-cart-sideload-state.md) (blocked: needs a real Atari Jaguar)
 
 Suggested order once hardware exists: E1.7 template first, then the `32x` contention /
 framebuffer pair, the `mcd` seek + Word RAM pair, and the `md` VDP-slot + arbiter pair;
