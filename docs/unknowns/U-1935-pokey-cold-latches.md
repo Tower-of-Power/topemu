@@ -9,8 +9,10 @@ before initialization, or get an unexpected interrupt when it clears CPU I.
 **What the references say** — The 2026-01-02 Altirra Hardware Reference Manual
 p.103 describes indeterminate startup without a reset pin (single-source).
 Altirra 4.40 `src/ATAudio/source/pokey.cpp:175–265` starts with IRQST
-`$F7`, KBCODE `$00` and zero pot latches, with a note about `$E4` on
-some XL/XE starts. Atari800 c85992c7 `src/pokey.c:450–473` initializes
+`$F7`, KBCODE `$00`, zero pot latches and SKSTAT `$7F` for inactive
+keys and high SID. This leaves the framing-error bit asserted at cold
+start until SKRES. The source also notes `$E4` on some XL/XE starts.
+Atari800 c85992c7 `src/pokey.c:450–473` initializes
 KBCODE and IRQST to `$FF` (single-source for each model).
 
 **How it could be settled** — Sample the readable registers and IRQ pin

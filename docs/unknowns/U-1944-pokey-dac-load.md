@@ -20,5 +20,5 @@ directly at the audio pin on multiple chip and board revisions. Compare
 static levels with and without the ordinary board load.
 
 **Current implementation choice** — Use the Altirra pin transfer,
-quantized once to the documented integer scale. Leave board gain,
-coupling and resampling to the machine audio path.
+quantized to the exact integer table in the POKEY header. Board gain,
+coupling and resampling belong to the machine audio path.

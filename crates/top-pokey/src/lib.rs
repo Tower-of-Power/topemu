@@ -76,8 +76,11 @@
 //!    input. A reproducible cold instance follows Altirra with AUDF1–4,
 //!    AUDC1–4, AUDCTL, SKCTL and IRQEN zero, IRQST `$F7`, KBCODE, SERIN,
 //!    SEROUT, ALLPOT and POT0–7 zero, and SKSTAT `$7F` for inactive keys
-//!    and high SID. Timer bytes start at zero with no borrow in flight;
-//!    waveform and filter latches start at one, all DACs at zero volume.
+//!    and high SID. The Altirra cold profile initializes the active-low
+//!    framing-error latch to zero, so it reads asserted before any byte
+//!    has arrived. SKRES clears this startup flag. Timer bytes start at
+//!    zero with no borrow in flight. Waveform and filter latches start
+//!    at one, with all DACs at zero volume.
 //!    The serial output machine is idle, with its stored bit zero in this
 //!    cold profile. Cold RANDOM is `$FF`. Physical power-on state is
 //!    indeterminate (single-source \[1] pp.103–104, \[2], U-1935).
@@ -151,7 +154,8 @@
 //!    pending timer pulse at F; a later write still reloads but cannot
 //!    preempt that pulse. On the cycle of the effective reload, reload
 //!    wins over a fresh countdown visit. A new STIMER strobe supersedes
-//!    a strobe that has yet to reach its T+3 stage.
+//!    a strobe that has yet to reach its T+3 stage (single-source \[1]
+//!    pp.108–110, \[2], U-1937).
 //!
 //!    For AUDF1 zero at fast clock, a strobe at T yields unlinked timer 1
 //!    pulses at T+8, +12 and +16. With AUDF1 and AUDF2 zero and linked,
@@ -185,9 +189,10 @@
 //!    until confirmed on silicon (single-source \[1] pp.111–112,
 //!    App. A and \[2], U-1938).
 //!
-//!    For INIT exit S, let state n be the result of n shifts from zero;
-//!    index it modulo its period, including for negative n. RANDOM at
-//!    S+n for n≥1 uses state n. For example in poly9 mode RANDOM reads
+//!    For INIT exit S, let state n be the result of n shifts from zero.
+//!    Index it modulo its period, including for negative n. RANDOM at
+//!    S+n for n≥0 uses state n after the INIT-exit write takes effect.
+//!    For example in poly9 mode RANDOM reads
 //!    `$FF,$FF,$7F,$3F,$1F` at S through S+4 after a settled INIT.
 //!    The output inverts all eight visible bits and reading it never
 //!    clocks the generator. On entering INIT, the prior stream still
@@ -235,6 +240,7 @@
 //!    4–7, an event with its IRQEN bit set latches IRQST low. Disabled
 //!    sources discard events. Writing an IRQEN bit to zero clears the
 //!    associated pending latch to one, including on an all-zero write.
+//!    Writing a one leaves the pending latch at its current value.
 //!    Re-enabling does not replay a discarded event. IRQST[3] is a live
 //!    indication of transmitter idle even with IRQEN[3]=0. The output
 //!    pin /IRQ asserts only if any bit of IRQEN AND (inverted IRQST) is
@@ -261,9 +267,11 @@
 //!    preserves KBCODE, Shift/Control/BREAK latches and pending IRQ
 //!    status. Re-enable starts from code zero on the next tap.
 //!
-//!    The comparison matches the captured code with debounce on, or every
-//!    code with SKCTL[0]=0. Changing debounce alone preserves the current
-//!    scan position and state. The scanner has four states.
+//!    The comparator supplies the same match signal to all four states.
+//!    With debounce on, it matches only the captured code. With debounce
+//!    off (SKCTL[0]=0), every sample counts as a match, including release
+//!    samples at other codes in Held and Confirm release. Changing
+//!    debounce alone preserves the current scan position and state.
 //!
 //!    - Idle. A pressed sample saves the current scan code for comparison
 //!      and enters Confirm press.
@@ -292,12 +300,14 @@
 //!    SKCTL[0] does not affect the KR2 path (official scanner \[3],
 //!    single-source exact state and phase \[1] pp.124–129 and \[2]).
 //!
-//!    **5200 pin-level fixture.** Feeding KR1 with the two adjacent pairs
-//!    `$04/$05` and `$24/$25` for a held keypad 0 produces KBCODE
-//!    `$05`, `$25` 32 scan ticks apart with debounce off and idle KR2.
-//!    With debounce on, the duplicate assertions reject a steady key from
-//!    Idle. This generalizes to a four-bit keypad value v, which the
-//!    source presents on KR1 at 2v, 2v+1, 2v+`$20` and 2v+`$21`.
+//!    **5200 pin-level fixture.** With debounce off and idle KR2, hold
+//!    keypad 0 (board keypad value v=2), asserting KR1 at `$04/$05` and
+//!    `$24/$25`. Starting in Idle, `$04` enters Confirm press, `$05`
+//!    latches KBCODE and enters Held, `$06` enters Confirm release, and
+//!    `$07` returns to Idle. The same sequence from `$24` latches `$25`
+//!    32 scan ticks after `$05`. With debounce on, the duplicate
+//!    assertions reject a steady key from Idle. In general, a four-bit
+//!    board keypad value v produces KR1 at 2v, 2v+1, 2v+`$20` and 2v+`$21`.
 //!    A continuously asserted KR2, as with the top trigger, is sampled as
 //!    all three functions. It sets Shift and Control in any subsequent
 //!    accepted key after the corresponding sample, and requests BREAK at
@@ -352,8 +362,9 @@
 //!    cycle adds the caller-selected rate and clamps at the cap. A
 //!    reference-style position p in units of 1/65536 slow ticks maps to
 //!    floor((threshold × 65536)/(114 × max(1,p))) charge units per
-//!    clock, clamped to the threshold. An open input has zero charging
-//!    rate; grounding clears charge immediately and reopens tracking if
+//!    clock, clamped to the threshold. Use 64-bit intermediates for
+//!    both products. An open input has zero charging rate. Grounding
+//!    clears charge immediately and reopens tracking if
 //!    active. This models residual charge on restart without prescribing
 //!    controller calibration or external circuitry (official strobe and
 //!    normal timing \[3], consensus normal limit \[1]\[2]\[4]\[5],
@@ -452,12 +463,47 @@
 //!     x > 0.14   →  −2.1 × [0.14 + (1 − exp(−2.85 × (x − 0.14)))/2.85]
 //!     ```
 //!
-//!     The scale 2.1 follows Altirra 4.40; the manual's unity-normalized
-//!     illustrative fit uses 2.171. The TopEmu mixed level is the
-//!     excursion times 32767 rounded to the nearest integer, with ties
-//!     away from zero. This quantization is a project convention. The
-//!     curve is suitable for a precomputed integer table indexed by
-//!     n0, n1 and n2+2n3, which uniquely determine the weighted sum.
+//!     Altirra 4.40 uses the scale 2.1. The manual's unity-normalized
+//!     fit uses 2.171. The TopEmu mixed level is the excursion times
+//!     32767 rounded to the nearest integer, with ties away from zero.
+//!     Use the following exact integer levels at runtime. Both tables
+//!     have row k = n2 + 2n3. Choose the group for n1 and the column
+//!     within that group for n0, from 0 to 4.
+//!
+//!     ```text
+//!                 n1=0 (n0 0–4)            |           n1=1 (n0 0–4)            |           n1=2 (n0 0–4)
+//!      0       0  -1002  -2004  -3006  -4008 |  -2171  -3173  -4175  -5178  -6180 |  -4342  -5345  -6347  -7349  -8351
+//!      1   -4676  -5679  -6681  -7683  -8685 |  -6848  -7850  -8852  -9853 -10826 |  -9019 -10018 -10984 -11911 -12800
+//!      2   -9353 -10344 -11297 -12211 -13088 | -11452 -12360 -13230 -14066 -14867 | -13372 -14202 -14998 -15761 -16493
+//!      3  -13652 -14471 -15256 -16009 -16731 | -15383 -16131 -16848 -17537 -18197 | -16965 -17649 -18304 -18933 -19537
+//!      4  -17196 -17870 -18517 -19137 -19733 | -18622 -19238 -19829 -20397 -20941 | -19926 -20489 -21029 -21547 -22045
+//!      5  -20116 -20671 -21204 -21715 -22206 | -21291 -21799 -22286 -22753 -23201 | -22365 -22829 -23274 -23701 -24111
+//!      6  -22522 -22979 -23418 -23839 -24243 | -23490 -23908 -24309 -24694 -25063 | -24374 -24757 -25123 -25475 -25813
+//!      7  -24504 -24881 -25242 -25589 -25922 | -25301 -25646 -25976 -26294 -26598 | -26030 -26345 -26647 -26937 -27215
+//!      8  -26137 -26447 -26745 -27031 -27305 | -26794 -27078 -27350 -27611 -27862 | -27394 -27654 -27903 -28142 -28371
+//!      9  -27482 -27738 -27984 -28219 -28445 | -28024 -28257 -28482 -28697 -28904 | -28518 -28732 -28937 -29134 -29323
+//!     10  -28591 -28802 -29004 -29198 -29384 | -29037 -29229 -29414 -29592 -29762 | -29444 -29621 -29790 -29952 -30107
+//!     11  -29504 -29678 -29844 -30004 -30158 | -29872 -30030 -30183 -30329 -30469 | -30207 -30353 -30492 -30625 -30754
+//!     12  -30257 -30400 -30537 -30669 -30795 | -30559 -30690 -30816 -30936 -31052 | -30836 -30956 -31070 -31180 -31286
+//!     ```
+//!
+//!     ```text
+//!                 n1=3 (n0 0–4)            |           n1=4 (n0 0–4)
+//!      0   -6514  -7516  -8518  -9520 -10506 |  -8685  -9687 -10666 -11606 -12507
+//!      1  -11141 -12061 -12944 -13791 -14604 | -13088 -13929 -14736 -15510 -16253
+//!      2  -15127 -15885 -16613 -17310 -17980 | -16731 -17424 -18089 -18727 -19339
+//!      3  -18411 -19036 -19635 -20210 -20762 | -19733 -20304 -20851 -21377 -21881
+//!      4  -21117 -21632 -22125 -22599 -23054 | -22206 -22676 -23128 -23561 -23976
+//!      5  -23346 -23770 -24177 -24568 -24942 | -24243 -24631 -25003 -25360 -25702
+//!      6  -25183 -25533 -25868 -26189 -26498 | -25922 -26242 -26548 -26842 -27124
+//!      7  -26696 -26984 -27261 -27525 -27780 | -27305 -27569 -27821 -28063 -28296
+//!      8  -27943 -28181 -28408 -28626 -28836 | -28445 -28662 -28870 -29069 -29261
+//!      9  -28971 -29166 -29354 -29533 -29706 | -29384 -29563 -29734 -29898 -30056
+//!     10  -29817 -29978 -30133 -30281 -30423 | -30158 -30305 -30446 -30582 -30711
+//!     11  -30515 -30647 -30774 -30897 -31014 | -30795 -30916 -31033 -31144 -31251
+//!     12  -31089 -31198 -31303 -31404 -31500 | -31320 -31420 -31516 -31608 -31696
+//!     ```
+//!
 //!     Add gated DAC contributions before applying the compression.
 //!     Unequal DAC bit weights matter even if the sum of the four codes
 //!     is the same. A steady or ultrasonic channel contributes bias
