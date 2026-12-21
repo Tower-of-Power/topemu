@@ -3139,6 +3139,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-agb-ppu"
+version = "0.1.0"
+dependencies = [
+ "top-bus",
+ "top-state",
+ "top-time",
+]
+
+[[package]]
 name = "top-app"
 version = "0.0.32-dev"
 dependencies = [
@@ -3292,6 +3301,7 @@ dependencies = [
  "tempfile",
  "top-6502",
  "top-a2600",
+ "top-agb-ppu",
  "top-apu",
  "top-arm",
  "top-audio",
