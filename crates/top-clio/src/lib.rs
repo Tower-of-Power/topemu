@@ -415,7 +415,8 @@
 //! ```text
 //! Offset range   R/W  SEL- CMD- WR-  Bus transaction  Effect
 //! 0x0500..053F   W    0    1    0    WR_SEL           Latch dev# (bit 7=ext timing,
-//!                                                     bits 3:0=ID), set ARMCTLRQ
+//!                                                     bits 3:0=ID), immediately grant
+//!                                                     ARMCTL=1 and clear ARMCTLRQ
 //! 0x0500..053F   R    -    -    -    (none)           Read latched dev# (no cycle)
 //! 0x0540..057F   W    0    0    0    WR_POL           Write device poll register
 //! 0x0540..057F   R    0    0    1    RD_POL           Read device poll register
@@ -474,7 +475,7 @@
 //!     - **Bit 14 (`DMARST`, W1 pulse on `SetExpCtl`; reads `EXPRST`):**
 //!       Writing `1` to `SetExpCtl` bit 14 pulses XBUS DMA reset/flush
 //!       (official \[2] p. 30: "Setting this bit pulses DMARST. DMARST also
-//!       high if BusReset"). It disarms any in-flight XBUS DMA transfer and
+//!       high if `BusReset`"). It disarms any in-flight XBUS DMA transfer and
 //!       clears `DMAACT` (and any active DMA beat continuation) while
 //!       **preserving `DMAWR` (bit 9)** and honoring other writable bits in
 //!       the same `SetExpCtl` write (such as `DMARST | DMAWR` in \[8]
@@ -880,7 +881,7 @@ impl Clio {
             self.clear_dipir();
             self.state.cstatbits |= regs::DIPIRES;
         }
-        self.reset_xbus_host();
+        self.reset_xbus_host(clear_dipir);
         self.state.wdog_armed = false;
         self.state.wdog_count = 0;
         self.state.dspp_gw &= !1;

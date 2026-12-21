@@ -448,14 +448,21 @@ fn vint0_vint1_and_madam_pcsc_tie_witnesses() {
     assert_eq!(sys.tdo_clio().int0_pending_effective() & 0x3, 0);
 }
 
+fn boot_xbus_probe() -> System<Tdo> {
+    let mut system = boot_synthetic(TdoProfile::Fz1Usa, ROM_XBUS_READ_ID_AND_CLIOT);
+    // This probe starts after the firmware has acknowledged the cold drive.
+    system.machine.sys.bus.drive.write_poll(0x80);
+    system
+}
+
 #[test]
 fn xbus_empty_drive_read_id_and_absent_unit_cliot_abort() {
-    let mut sys = boot_synthetic(TdoProfile::Fz1Usa, ROM_XBUS_READ_ID_AND_CLIOT);
+    let mut sys = boot_xbus_probe();
     let budget = 4 * u64::from(sys.tdo_timebase().line());
     run_to(&mut sys, budget);
 
     let expected_id: [u8; 12] = [
-        0x83, 0x00, 0x10, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x83,
+        0x83, 0x00, 0x10, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x83,
     ];
     assert_eq!(&sys.tdo_dram()[0x0300..0x030C], &expected_id);
     assert_eq!(sys.tdo_registers().cpsr & 0x1F, 0x17); // Abt32
@@ -515,18 +522,18 @@ fn softres_preserves_dram_reinstalls_overlay_and_defers_until_cycle_end() {
 
 #[test]
 fn mid_run_split_and_slot_positional_file_restore_match_uninterrupted() {
-    let tb = boot_synthetic(TdoProfile::Fz1Usa, ROM_XBUS_READ_ID_AND_CLIOT).tdo_timebase();
+    let tb = boot_xbus_probe().tdo_timebase();
     let end = 4 * u64::from(tb.line());
     let mid = u64::from(tb.line()) + 37 * u64::from(tb.dspp()) + 13;
 
     // Uninterrupted baseline.
-    let mut straight = boot_synthetic(TdoProfile::Fz1Usa, ROM_XBUS_READ_ID_AND_CLIOT);
+    let mut straight = boot_xbus_probe();
     run_to(&mut straight, end);
     let straight_pos = xxh64(0, &positional_bytes(&straight));
     let straight_file = xxh64(0, &file_bytes(&straight));
 
     // Split run with Slot, Positional, and File save/restore mid-run.
-    let mut split = boot_synthetic(TdoProfile::Fz1Usa, ROM_XBUS_READ_ID_AND_CLIOT);
+    let mut split = boot_xbus_probe();
     run_to(&mut split, mid);
 
     // 1. Slot round-trip.
@@ -537,7 +544,7 @@ fn mid_run_split_and_slot_positional_file_restore_match_uninterrupted() {
 
     // 2. Positional round-trip into a fresh machine.
     let pos_wire = positional_bytes(&split);
-    let mut from_pos = boot_synthetic(TdoProfile::Fz1Usa, ROM_XBUS_READ_ID_AND_CLIOT);
+    let mut from_pos = boot_xbus_probe();
     let mut scratch = from_pos.state_scratch();
     from_pos
         .tdo_load_positional(&pos_wire, &mut scratch)
@@ -548,7 +555,7 @@ fn mid_run_split_and_slot_positional_file_restore_match_uninterrupted() {
 
     // 3. File round-trip into a fresh machine.
     let file_wire = file_bytes(&split);
-    let mut from_file = boot_synthetic(TdoProfile::Fz1Usa, ROM_XBUS_READ_ID_AND_CLIOT);
+    let mut from_file = boot_xbus_probe();
     let mut tools = from_file.tdo_file_tools().unwrap();
     from_file.tdo_load_file(&file_wire, &mut tools).unwrap();
     run_to(&mut from_file, end);

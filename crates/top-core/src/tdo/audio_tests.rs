@@ -110,10 +110,10 @@ const ROM_END_TO_END_AUDIO: &[(u32, u32)] = &[
 ];
 
 #[derive(Default)]
-struct PcmCollector {
-    first: Option<u64>,
+pub(super) struct PcmCollector {
+    pub(super) first: Option<u64>,
     next: u64,
-    frames: Vec<[i16; 2]>,
+    pub(super) frames: Vec<[i16; 2]>,
 }
 
 impl AudioSink for PcmCollector {
@@ -130,7 +130,7 @@ impl AudioSink for PcmCollector {
 }
 
 impl PcmCollector {
-    fn aud1(&self) -> u64 {
+    pub(super) fn aud1(&self) -> u64 {
         audio_digest(self.first.unwrap_or(0), &self.frames).unwrap()
     }
 }

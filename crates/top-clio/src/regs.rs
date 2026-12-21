@@ -50,7 +50,7 @@ pub enum ClioWriteOutcome {
         clear_dipir: bool,
     },
     /// A requested XBUS cycle. For `Select`, CLIO has already latched
-    /// `dev_sel` and raised `ARMCTLRQ` when the board receives this outcome.
+    /// `dev_sel` and granted `ARMCTL` when the board receives this outcome.
     Xbus {
         op: XbusCpuWriteOp,
         dev_sel: u8,
@@ -118,8 +118,7 @@ impl Clio {
 
     /// Writes a word and returns deferred board effects. For XBUS writes the
     /// board checks `dipir_allows_write` before issuing the cycle.
-    /// `EXPRST` and `DMARST` strobes on `SetExpCtl` are available in the
-    /// original write word. This chip does not retain those pulse bits.
+    /// The board observes `EXPRST` level changes and the `DMARST` write pulse.
     #[must_use]
     pub fn write_word(&mut self, offset: u32, value: u32) -> ClioWriteOutcome {
         if offset & 3 != 0 {
@@ -208,7 +207,7 @@ impl Clio {
             0x0304 | 0x0308 => state.dma_req_en,
             0x0380..=0x03b0 => u32::from(state.ei_fifo_stat[((offset - 0x0380) / 4) as usize]),
             0x03c0..=0x03cc => u32::from(state.eo_fifo_stat[((offset - 0x03c0) / 4) as usize]),
-            0x0400 | 0x0404 => state.exp_ctl,
+            0x0400 | 0x0404 => self.exp_ctl(),
             0x0408 => state.type0_4,
             0x040c => state.xfrcnt,
             0x0410 => u32::from(state.dipir1),
@@ -325,7 +324,14 @@ impl Clio {
                 self.init_fifos(value);
                 return ClioWriteOutcome::FifoInit(value);
             }
-            0x0304 => self.state.dma_req_en |= value & DMA_REQUESTS,
+            0x0304 => {
+                let mask = if self.xbus_in_reset() {
+                    DMA_REQUESTS & !crate::xbus::XBUS_DMA_REQUEST
+                } else {
+                    DMA_REQUESTS
+                };
+                self.state.dma_req_en |= value & mask;
+            }
             0x0308 => self.state.dma_req_en &= !(value & DMA_REQUESTS),
             _ => return ClioWriteOutcome::Unmapped,
         }

@@ -417,11 +417,74 @@ fn raster_counters_and_vint_pulses_cover_both_field_parities() {
 }
 
 #[test]
+fn xbus_expctl_grants_and_dma_reset_readback() {
+    let mut clio = ntsc();
+    write(&mut clio, 0x0400, 0x0e40); // DMAON | DMAWR and writes to read-only bits
+    write(&mut clio, 0x0304, 1 << 20);
+    assert_eq!(clio.exp_ctl(), 0x0e80);
+    assert!(!clio.xbus_dma_allowed());
+
+    write(&mut clio, 0x0404, 0x00c0);
+    assert!(clio.xbus_dma_allowed());
+    write(&mut clio, 0x0400, 0x0080);
+    assert_eq!(clio.exp_ctl(), 0x0e80);
+    assert!(!clio.xbus_dma_allowed());
+    assert!(clio.xbus_dma_requested());
+
+    write(&mut clio, 0x0400, 0x4000);
+    assert_eq!(clio.exp_ctl(), 0x0280);
+    assert!(!clio.xbus_dma_requested());
+    write(&mut clio, 0x0400, 0x8800);
+    assert_eq!(clio.exp_ctl(), 0xc280);
+    write(&mut clio, 0x0400, 0x0800);
+    write(&mut clio, 0x0304, (1 << 20) | 1);
+    assert_eq!(clio.exp_ctl(), 0xc280);
+    assert_eq!(clio.peek_word(0x0304), 1);
+    write(&mut clio, 0x0404, 0x4000);
+    assert_eq!(clio.exp_ctl(), 0xc280);
+    write(&mut clio, 0x0404, 0x8000);
+    assert_eq!(clio.exp_ctl(), 0x0280);
+    assert!(!clio.xbus_dma_requested());
+
+    write(&mut clio, 0x0400, 0x0800);
+    clio.finish_xbus_dma();
+    assert_eq!(clio.exp_ctl(), 0x0e80);
+    write(&mut clio, 0x0404, 0x0800);
+    assert_eq!(clio.exp_ctl(), 0x0280);
+}
+
+#[test]
+fn xbus_softres_clrdip_clears_stale_dipir_and_host_registers() {
+    let mut clio = ntsc();
+    assert!(clio.record_dipir(0x80));
+    assert!(clio.record_dipir(0x81));
+    clio.soft_reset(true);
+    assert_eq!(clio.peek_word(0x0410), 0x4080);
+    assert_eq!(clio.peek_word(0x0414), 0x4081);
+    assert!(clio.record_dipir(0x82));
+    write(&mut clio, 0x0400, 0x0a00);
+    write(&mut clio, 0x0304, (1 << 20) | 1);
+    write(&mut clio, 0x0408, 0x3579_1357);
+    write(&mut clio, 0x040c, 16);
+    let _ = clio.write_word(0x0500, 0x82);
+    clio.raise_int1(1 << 5);
+    clio.soft_reset(true);
+    assert_eq!(clio.peek_word(0x0410), 0x4082);
+    assert_eq!(clio.peek_word(0x0414), 0);
+    assert_eq!(clio.peek_word(0x0060), 1 << 5);
+    assert_eq!(clio.peek_word(0x0304), 1);
+    assert_eq!(clio.exp_ctl(), 0x0080);
+    for offset in [0x0408, 0x040c, 0x0500] {
+        assert_eq!(clio.peek_word(offset), 0);
+    }
+}
+
+#[test]
 fn xbus_mirrors_forward_bytes_and_dipir_gates_cycles() {
     let mut clio = ntsc();
     write(&mut clio, 0x0400, 0xffff);
-    assert_eq!(clio.peek_word(0x0400), 0x0a80);
-    write(&mut clio, 0x0404, 0x0880);
+    assert_eq!(clio.peek_word(0x0400), 0xc280);
+    write(&mut clio, 0x0404, 0x8880);
     assert_eq!(clio.peek_word(0x0404), 0x0200);
     write(&mut clio, 0x0408, 0xa5bc_9137);
     write(&mut clio, 0x040c, u32::MAX);
@@ -440,7 +503,7 @@ fn xbus_mirrors_forward_bytes_and_dipir_gates_cycles() {
             clio.read_word(0x0500 + mirror),
             ClioReadOutcome::Value(0x82)
         );
-        assert_eq!(clio.peek_word(0x0400) & 0x40, 0x40);
+        assert_eq!(clio.peek_word(0x0400) & 0xc0, 0x80);
         for (base, read, write) in [
             (0x0540, XbusCpuReadOp::Poll, XbusCpuWriteOp::Poll(0xa6)),
             (

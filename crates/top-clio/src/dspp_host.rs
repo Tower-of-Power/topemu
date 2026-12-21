@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Board-side DSPP, audio DMA, `AUDOUT`, and `ExpCtl` host helpers (`CLIO` §§1, 4–5).
 
-use crate::Clio;
+use crate::{
+    Clio,
+    xbus::{ARMCTL, ARMCTLRQ, DMAACT},
+};
 
 /// `DMAREQEN` / `BADBITS` bit mask covering all 13 EI (`0..=12`) and 4 EO (`16..=19`) channels.
 pub const AUDIO_DMA_MASK: u32 = 0x000F_1FFF;
@@ -25,8 +28,6 @@ pub const DSPPGW_SLEEP: u32 = 1 << 2;
 pub const DSPPGW_RESET: u32 = 1 << 3;
 /// `DSPPGW` (`0x17FC`) bit 4: DSPP overrun / error latch.
 pub const DSPPGW_ERROR: u32 = 1 << 4;
-
-const DMAACT: u32 = 1 << 10;
 
 /// Board-supplied DSPP host view synchronized into CLIO's register latches.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -56,22 +57,16 @@ pub struct DsppHostMirror {
 }
 
 impl Clio {
-    /// Current `ExpCtl` (`0x0400`/`0x0404`) word.
-    #[must_use]
-    pub const fn exp_ctl(&self) -> u32 {
-        self.state.exp_ctl
-    }
-
     /// Reports whether `ExpCtl` bit 10 (`DMAACT`) is asserted.
     #[must_use]
     pub const fn dma_active(&self) -> bool {
-        self.state.exp_ctl & DMAACT != 0
+        self.exp_ctl() & DMAACT != 0
     }
 
     /// Reports whether `ExpCtl` bit 7 (`ARMCTL`) is asserted.
     #[must_use]
     pub const fn arm_ctl(&self) -> bool {
-        self.state.exp_ctl & crate::xbus::ARMCTL != 0
+        self.state.exp_ctl & ARMCTL != 0
     }
 
     /// Updates `ExpCtl` bit 10 (`DMAACT`) for board-owned XBUS DMA progress.
@@ -86,9 +81,9 @@ impl Clio {
     /// Updates `ExpCtl` bit 7 (`ARMCTL`) for XBUS host ownership transitions.
     pub fn set_arm_ctl(&mut self, owned: bool) {
         if owned {
-            self.state.exp_ctl |= crate::xbus::ARMCTL;
+            self.state.exp_ctl = (self.state.exp_ctl | ARMCTL) & !ARMCTLRQ;
         } else {
-            self.state.exp_ctl &= !crate::xbus::ARMCTL;
+            self.state.exp_ctl &= !ARMCTL;
         }
     }
 

@@ -67,7 +67,6 @@ pub(super) const DRIVE_BUF_ID: MemId = MemId {
 const ANVIL_ROM2_ENABLE: u32 = 1 << 5;
 const CLIO_INT1_PBUS: u32 = 1 << 0;
 const CLIO_INT0_DEXINT: u32 = 1 << 29;
-const CLIO_EXP_EXPRST: u32 = 1 << 15;
 const CLIO_EXP_DMARST: u32 = 1 << 14;
 const MADAM_XBUS_CUR_ADDR: u32 = 0x0540;
 const MADAM_XBUS_CUR_LEN: u32 = 0x0544;
@@ -482,12 +481,8 @@ impl TdoBus {
     /// Disarms any XBUS-to-RAM DMA whose admitted generation no longer matches
     /// the drive's live `media_generation`.
     pub(crate) fn fence_xbus_dma(&mut self) {
-        if self
-            .xbus
-            .fence_generation(self.drive.peek_media_generation())
-        {
-            self.clio.set_xbus_dma_active(false);
-        }
+        self.xbus
+            .fence_generation(self.drive.peek_media_generation());
     }
 
     /// Commits one granted 32-bit XBUS DMA beat due at `at` (ADR-0026 step 4).
@@ -497,7 +492,7 @@ impl TdoBus {
             return None;
         }
         let dev_sel = self.clio.xbus_dev_sel();
-        if !self.clio.dipir_allows_dma(dev_sel) {
+        if !self.clio.xbus_dma_allowed() {
             return None;
         }
         if !state.dma_write
@@ -505,7 +500,6 @@ impl TdoBus {
                 .xbus
                 .fence_generation(self.drive.peek_media_generation())
         {
-            self.clio.set_xbus_dma_active(false);
             return None;
         }
         if at < state.dma_next_beat_at {
@@ -1032,6 +1026,9 @@ impl TdoBus {
                     self.madam.record_abort(abort::CLIOT);
                     return (0, CycleStatus::BusError, None);
                 }
+                if self.clio.xbus_in_reset() && dev_sel.trailing_zeros() >= 4 {
+                    return (0, CycleStatus::Ok, None);
+                }
                 let timing = self.drive_timing(effect_tick);
                 match self
                     .xbus
@@ -1105,6 +1102,7 @@ impl TdoBus {
             self.madam.record_abort(abort::BITE);
             return CycleStatus::BusError;
         }
+        let xbus_was_in_reset = self.clio.xbus_in_reset();
         match self.clio.write_word(offset, data) {
             ClioWriteOutcome::SoftReset { clear_dipir } => {
                 self.board.pending_soft_reset = true;
@@ -1166,7 +1164,7 @@ impl TdoBus {
                     let dac_period = self.current_dac_period();
                     self.audio.resync_dac_schedule(effect_tick, dac_period);
                 }
-                self.handle_clio_xbus_control(offset, data, effect_tick);
+                self.handle_clio_xbus_control(offset, data, effect_tick, xbus_was_in_reset);
             }
             ClioWriteOutcome::Unmapped => {}
         }
@@ -1183,6 +1181,12 @@ impl TdoBus {
         if !self.clio.dipir_allows_write(op, dev_sel) {
             self.madam.record_abort(abort::CLIOT);
             return CycleStatus::BusError;
+        }
+        if self.clio.xbus_in_reset()
+            && dev_sel.trailing_zeros() >= 4
+            && !matches!(op, XbusCpuWriteOp::Select(_))
+        {
+            return CycleStatus::Ok;
         }
         if matches!(op, XbusCpuWriteOp::Poll(_) | XbusCpuWriteOp::CmdStat(_))
             && dev_sel.trailing_zeros() >= 4
@@ -1209,19 +1213,24 @@ impl TdoBus {
         CycleStatus::Ok
     }
 
-    fn handle_clio_xbus_control(&mut self, offset: u32, data: u32, effect_tick: u64) {
-        if offset == 0x0400 {
-            if (data & CLIO_EXP_EXPRST) != 0 {
-                self.xbus.soft_reset();
+    fn handle_clio_xbus_control(
+        &mut self,
+        offset: u32,
+        data: u32,
+        effect_tick: u64,
+        was_in_reset: bool,
+    ) {
+        if matches!(offset, 0x0400 | 0x0404) {
+            let in_reset = self.clio.xbus_in_reset();
+            if in_reset && !was_in_reset {
                 self.drive.bus_reset();
-                self.clio.finish_xbus_dma();
                 self.clio.set_exint(self.xbus.exint_asserted(&self.drive));
-                return;
             }
-            if (data & CLIO_EXP_DMARST) != 0 {
+            if was_in_reset && !in_reset {
+                self.drive.latch_media_access();
+            }
+            if offset == 0x0400 && data & CLIO_EXP_DMARST != 0 {
                 self.xbus.disarm_dma();
-                self.clio.finish_xbus_dma();
-                return;
             }
         }
         if matches!(offset, 0x0304 | 0x0308 | 0x0400 | 0x0404) {
@@ -1246,10 +1255,8 @@ impl TdoBus {
                 self.drive.peek_media_generation(),
                 first_beat_at,
             );
-            self.clio.set_xbus_dma_active(true);
         } else if !requested && self.xbus.state().dma_armed {
             self.xbus.disarm_dma();
-            self.clio.set_xbus_dma_active(false);
         }
     }
 
