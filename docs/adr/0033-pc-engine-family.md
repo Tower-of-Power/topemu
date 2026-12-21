@@ -192,9 +192,12 @@ The in-flight `top_huc6280::Bus` has `advance(u32)` in master clocks,
 `contend`, `decode_io` and `observe(Transfer)`. Keep `decode_io = true`.
 Consume CPU-provided `Target::Mapped { logical, physical }` or
 `VdcPort(0|2|3)`, keeping access kinds, including block reads/writes and
-dummy reads. The CPU owns MPRs, I/O latch, timer, IRQ mask and suppression
-of block reads in the on-chip window. Board port reads supply the external
-controller value including strap and presence bits. Forward external PSG
+dummy reads. The CPU owns MPRs, the I/O latch, timer and IRQ mask.
+The baseline routes block-source reads through the ordinary mapped
+register path, including the on-chip groups and their mirrors. Preserve
+the BlockRead qualifier for U-1605 and check its sentinel-buffer witness
+at the internal I/O, video and CD boundaries. Board port reads supply
+the external controller value including strap and presence bits. Forward external PSG
 and controller writes once. Use `Access::video_wait(speed)` once per
 video access, before reads and after writes. Supply VDC readiness through
 `contend` without doing the effect there. `observe` is the single
@@ -228,7 +231,7 @@ Use stable instance order VDC0 then VDC1 for otherwise independent events.
 | 3. Raster and video starts | Advance horizontal/line phase, perform timed RCR compare or VBlank delivery, open/close DMA windows and arm SATB as specified. A SATB armed here first accrues credit on a following eligible service quantum. Latch the new dot, run the VPC if present, resolve VCE colour and publish any due span sample. |
 | 4. CD/ADPCM | Expire ACK, process scheduled phase/REQ transition, then sector availability and settle the wire. Advance ADPCM playback nibble, then pending RAM read, pending RAM write and new DMA requests. Advance CD-DA and subcode last. IRQ2 reflects their new levels before the CPU samples. |
 | 5. PSG and IRQ pins | Advance due PSG ticks with old controls, gather VDC IRQ1 and CD IRQ2 and expose them to the CPU. The CPU advances its own timer at the timed step and takes its specified sample. |
-| 6. CPU effect | Apply the ready mapped/direct strobe once. BR/BW are normal ordered CPU effects, with the CPU's block-I/O suppression. A port write can change future slots, palette, VPC, fader or rate immediately from this effect, after any device work already done at t. Report IRQ changes caused by the effect at t without resampling the nominal cycle. A video write's later post-wait sample follows the CPU spec. |
+| 6. CPU effect | Apply the ready mapped/direct strobe once. BR/BW use ordinary ordered register effects while retaining their access kinds. A port write can change future slots, palette, VPC, fader or rate immediately from this effect, after any device work already done at t. Report IRQ changes caused by the effect at t without resampling the nominal cycle. A video write's later post-wait sample follows the CPU spec. |
 | 7. Finish | Advance CPU phase/retirement and arm future deadlines. Emit effects/probes in phase order. ST0/ST1/ST2, block byte progress and IRQ acknowledgement retain distinct observable roles. |
 
 In step 2 keep the already-earned slot result if a coincident raster event
@@ -353,7 +356,7 @@ normalize signed samples with truncation toward zero:
 | HuCard / backup-only output | PSG coefficient 100000 in units of 1/100000, CD paths silent. |
 | IFU-30 rear stereo, TG-CD dock, external Super CD, Duo variants | PSG 67800, CD-DA 50000, ADPCM 42735 in the same units. Distinct routing profile IDs retain the fitted output identity. Use the digital fallback pending U-1674. |
 | CD-DA | Use the signed 16-bit pair directly, upstream of fader and host gains. Meter/latch still reads the upstream sample. |
-| ADPCM | Use `(predictor - 2048) × 16` while playing in the primary 12-bit digital convention. Use zero when inactive. |
+| ADPCM | Use `(predictor - 2048) × 10` while playing, following the primary digital scale with all 12 predictor bits. A first nibble of 7 produces 300 before gain. Use zero when inactive. |
 
 Use the CD specification's linear fader on its selected stem. For
 mixer revision 1 evaluate it at source updates, fader writes and the
@@ -366,7 +369,8 @@ retains its own live origin and mode. Never apply analog IFU voltage-node
 coefficients directly to normalized PCM.
 
 Integrate each held weighted stereo sum over `[B(i), B(i+1))` using i64
-area. The pre-filter bound is `32768 × 160535 × 551250 < 2^53` per side.
+area. The pre-filter bound per side is
+`(32768 × (67800 + 50000) + 20480 × 42735) × 551250 < 2^53`.
 Divide the area once by `100000 × 551250`, truncating toward zero.
 Apply the shared first-order DC-block form per side with
 `y = x - x_prev + trunc(64768 × y_prev / 65536)`, all i64 until the
@@ -397,8 +401,9 @@ spec's deterministic cold fills. Bind media by immutable digest. Manifest entrie
 crop choice is presentation metadata.
 
 All table paths are four ASCII bytes, keys are local unsigned bytes and
-start at 1. Visit in (path, key) order. Layouts are little pieces of
-explicit scalar codecs and stamped blocks per the shared wire contract. Append lock rows when codecs land. Immutable ROM, firmware and discs are
+start at 1. Visit in (path, key) order. Use explicit scalar codecs and
+stamped blocks per the shared wire contract. Append lock rows when codecs
+land. Immutable ROM, firmware and discs are
 supplied externally by digest. No pointers or derived mapping tables are
 saved.
 
@@ -533,7 +538,7 @@ is consulted in `top-core`.
 - Primary evidence comes from the merged board and device specifications
   and their stated confidence levels, with the in-flight public CPU bus
   seam from #505. Existing uncertainty in CPU/video tie phases is tracked
-  in U-1602, U-1606, U-1609, U-1625, U-1628, U-1629 and U-1632.
+  in U-1602, U-1605, U-1606, U-1609, U-1625, U-1628, U-1629 and U-1632.
   CD timing and calibration use U-1660, U-1664, U-1666, U-1668, U-1669,
   U-1674 and [U-1675](../unknowns/U-1675-pce-cdda-service-cadence.md).
 
@@ -544,8 +549,7 @@ is consulted in `top-core`.
 - [HuC6270](../../crates/top-huc6270/src/lib.rs),
   [HuC6260](../../crates/top-huc6270/src/vce.rs) and
   [HuC6202](../../crates/top-huc6270/src/vpc.rs) (#481).
-- [HuC6280 PSG](https://github.com/Tower-of-Power/topemu/blob/5b3ecb1c93a7762b660b063b12da648dca393624/crates/top-hucpsg/src/lib.rs) (#477),
-  revision 5b3ecb1c93a7762b660b063b12da648dca393624.
+- [HuC6280 PSG](../../crates/top-hucpsg/src/lib.rs) (#477).
 - [Board, HuCard and controller](../../crates/top-core/src/pce/board.rs)
   (#486), [CD-ROM²](../../crates/top-core/src/pce/cd.rs) and
   [CD audio and ADPCM](../../crates/top-core/src/pce/cd/audio.rs) (#493).
