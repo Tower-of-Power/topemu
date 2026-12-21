@@ -39,13 +39,13 @@ use core::num::{NonZeroU8, NonZeroU64};
 use sha2::{Digest, Sha256};
 use top_core::{
     Slot, System,
-    gb::BootSource,
+    gb::{BootSource, GbPowerOnError},
     snes::{
         Board, BootError, BootMode, DebugRequest, IplIdentity, IplRequest, Machine, Memory,
         Msu1Source, RtcBootPolicy, RtcDirtyState, RtcPersistRecord, SNES_MAX_INTERLACED_HEIGHT,
-        SNES_PRESENT_WIDTH, ST018_SRAM_BYTES, SgbBiosInput, SgbBiosSpec, SgbComposition, Snes,
-        SnesAvPrefix, SnesAvStage, SnesField, SnesLogicalTarget, SnesMemoryWrite,
-        SnesPresentBuffer, SnesPresentationInfo, St018FirmwareInput, StopOutcome,
+        SNES_PRESENT_WIDTH, ST018_SRAM_BYTES, SgbBiosInput, SgbBiosSpec, SgbBootError,
+        SgbComposition, Snes, SnesAvPrefix, SnesAvStage, SnesField, SnesLogicalTarget,
+        SnesMemoryWrite, SnesPresentBuffer, SnesPresentationInfo, St018FirmwareInput, StopOutcome,
         XBAND_KEYBOARD_QUEUE_CAP, XbandFirmwareInput, XbandFirmwareSpec, board::PowerOnPolicy,
         cart::Mapper,
     },
@@ -323,6 +323,9 @@ pub struct SnesSgbBoot<'a> {
     pub bios: SgbBiosInput<'a>,
     pub gb_boot: BootSource,
     pub gb_rom: Box<[u8]>,
+    /// Optional durable GB save image. `boot_with_sgb*` imports with
+    /// `host_epoch: None` (deterministic); callers needing host RTC catch-up
+    /// should pass `None` here and call [`SnesSession::import_sgb_save`].
     pub gb_save_ram: Option<&'a [u8]>,
     pub power: PowerOnPolicy,
     pub instance: NonZeroU64,
@@ -425,6 +428,7 @@ pub struct SnesSession {
     last_audio_complete: bool,
     pub(crate) next_index: u64,
     saves: Option<saves::SnesSaves>,
+    sgb_saves: Option<saves::SgbSaves>,
     xband_saves: Option<saves::SnesSaves>,
     confirmed_rtc: Option<(RtcPersistRecord, RtcDirtyState)>,
     pending_rtc: Option<(RtcPersistRecord, u64)>,
@@ -675,7 +679,7 @@ impl SnesSession {
                 bios: boot.bios,
                 gb_boot: boot.gb_boot,
                 gb_rom: boot.gb_rom,
-                gb_save_ram: boot.gb_save_ram,
+                gb_save_ram: None,
             },
             boot.power,
             boot.instance,
@@ -683,7 +687,12 @@ impl SnesSession {
             boot.mode,
         )
         .map_err(SnesBootError::Machine)?;
-        Self::finish_sgb_boot(system, boot.peripherals, boot.machine_altering_options)
+        Self::finish_sgb_boot(
+            system,
+            boot.gb_save_ram,
+            boot.peripherals,
+            boot.machine_altering_options,
+        )
     }
 
     /// Construct and boot an SGB session verified against an explicit SNES BIOS
@@ -705,7 +714,7 @@ impl SnesSession {
                 bios: boot.bios,
                 gb_boot: boot.gb_boot,
                 gb_rom: boot.gb_rom,
-                gb_save_ram: boot.gb_save_ram,
+                gb_save_ram: None,
             },
             boot.power,
             boot.instance,
@@ -713,12 +722,18 @@ impl SnesSession {
             boot.mode,
         )
         .map_err(SnesBootError::Machine)?;
-        Self::finish_sgb_boot(system, boot.peripherals, boot.machine_altering_options)
+        Self::finish_sgb_boot(
+            system,
+            boot.gb_save_ram,
+            boot.peripherals,
+            boot.machine_altering_options,
+        )
     }
 
     #[allow(clippy::result_large_err)]
     fn finish_sgb_boot(
         mut system: System<Snes>,
+        gb_save_ram: Option<&[u8]>,
         peripherals: [SnesPeripheral; 2],
         machine_altering_options: Vec<String>,
     ) -> Result<Self, SnesBootError> {
@@ -727,7 +742,15 @@ impl SnesSession {
                 return Err(SnesBootError::InvalidPeripheral);
             }
         }
-        let mut session = Self::from_system(system, false);
+        let battery_backed = system
+            .snes_sgb_boot_identity()
+            .is_some_and(|id| id.gb_cart_battery);
+        let mut session = Self::from_system(system, battery_backed);
+        if let Some(save) = gb_save_ram {
+            session.import_sgb_save(save, None).map_err(|err| {
+                SnesBootError::Machine(BootError::Sgb(SgbBootError::Gb(GbPowerOnError::Cart(err))))
+            })?;
+        }
         session.machine_altering_options = machine_altering_options;
         session.refresh_identity();
         Ok(session)
@@ -775,15 +798,34 @@ impl SnesSession {
     /// Wrap an already constructed `System<Snes>` in a native session.
     #[must_use]
     pub fn from_system(system: System<Snes>, battery_backed: bool) -> Self {
-        let initial_sram_sha256: [u8; 32] = Sha256::digest(system.snes_sram()).into();
-        let saves = (battery_backed && !system.snes_sram().is_empty()).then(|| {
-            let key = SnesSaveKey {
-                normalized_prg_sha256: system.snes_media_digest(),
-                sram_bytes: system.snes_sram().len(),
-                mapper_family: system.snes_mapper().identity(),
+        let (initial_sram_sha256, saves, sgb_saves) =
+            if let Some(sgb_id) = system.snes_sgb_boot_identity() {
+                let sgb_saves = system
+                    .snes_sgb_cart()
+                    .filter(|cart| battery_backed && cart.config().battery)
+                    .map(|cart| {
+                        let key = SnesSaveKey {
+                            normalized_prg_sha256: sgb_id.gb_rom_sha256,
+                            sram_bytes: cart.config().ram_bytes,
+                            mapper_family: system.snes_mapper().identity(),
+                        };
+                        saves::SgbSaves::new(key)
+                    });
+                let digest = saves::initial_sgb_digest(&system, battery_backed);
+                (digest, None, sgb_saves)
+            } else {
+                let ram = system.snes_sram();
+                let digest: [u8; 32] = Sha256::digest(ram).into();
+                let saves = (battery_backed && !ram.is_empty()).then(|| {
+                    let key = SnesSaveKey {
+                        normalized_prg_sha256: system.snes_media_digest(),
+                        sram_bytes: ram.len(),
+                        mapper_family: system.snes_mapper().identity(),
+                    };
+                    saves::SnesSaves::new(key, ram)
+                });
+                (digest, saves, None)
             };
-            saves::SnesSaves::new(key, system.snes_sram())
-        });
         let xband_saves = system
             .snes_xband_boot_identity()
             .zip(system.snes_xband_sram())
@@ -819,6 +861,7 @@ impl SnesSession {
             last_audio_complete: false,
             next_index: 0,
             saves,
+            sgb_saves,
             xband_saves,
             confirmed_rtc,
             pending_rtc: None,
@@ -890,6 +933,11 @@ impl SnesSession {
     #[must_use]
     pub const fn has_xband(&self) -> bool {
         self.system.snes_has_xband()
+    }
+
+    #[must_use]
+    pub fn has_sgb(&self) -> bool {
+        self.system.snes_sgb_boot_identity().is_some()
     }
 
     #[must_use]
@@ -1955,7 +2003,9 @@ impl CoreSession for SnesSession {
                 )
             }
             HostEventKind::Reset(ResetKind::Soft) => self.submit_input(at, SnesInputEvent::Reset),
-            HostEventKind::Option { key, value } if key == SNES_RUN_AHEAD_KEY => {
+            HostEventKind::Option { key, value }
+                if key == SNES_RUN_AHEAD_KEY || (self.has_sgb() && key == "gb.run_ahead") =>
+            {
                 if self.claim.is_some() {
                     return Err(EventError::Refused);
                 }

@@ -14,7 +14,9 @@
 use std::{
     fmt::Write as _,
     io,
+    num::{NonZeroU8, NonZeroU64},
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use top_content::{
@@ -24,13 +26,20 @@ use top_content::{
 use top_runtime::{
     Clock, Runtime, RuntimeOptions,
     config::Config,
+    firmware::Slot,
     launch::gb::{
         self as rt, BootClass, BootMode, DEFAULT_CUSTOM_PALETTE, DEFAULT_SEED, GB_BLEND_KEY,
         GB_BOOT_MODE_KEY, GB_CORRECTION_KEY, GB_CUSTOM_PALETTE_KEY, GB_MODEL_KEY, GB_PALETTE_KEY,
         GB_POWER_ON_RANDOM_KEY, GB_PREFER_CGB_KEY, GB_RUN_AHEAD_KEY, GbCartridgeSummary, GbCgbMode,
-        GbDesktop, GbLaunchParams, GbPresentation, GbProfile, ResolveError, UnsupportedMapper,
+        GbDesktop, GbLaunchParams, GbPresentation, GbProfile, ResolveError, SgbModel,
+        UnsupportedMapper,
+    },
+    snes::{
+        Board as SnesBoard, BootMode as SnesBootMode, IplRequest,
+        PowerOnPolicy as SnesPowerOnPolicy, SgbBiosInput, SnesLaunch, build_snes_sgb_session,
     },
 };
+use top_session::{SNES_BOARD_KEY, SNES_IPL_KEY, SnesPeripheral, SnesSession};
 use top_ui::settings::{AlternativeBoot, BiosRow, DataFolder};
 
 use super::{Launch, Refusal, Staged, system_status};
@@ -465,7 +474,21 @@ pub(crate) fn save_files(folders: &Folders, config: &Config, key: &str) -> GameF
     }
 }
 
-/// Staged Game Boy launch payload handed to [`Runtime::spawn_with`].
+/// Staged Super Game Boy host parameters carried inside [`GbStart`].
+#[derive(Clone)]
+struct SgbDesktopStart {
+    bios_role_id: &'static str,
+    bios_revision: &'static str,
+    bios_path: PathBuf,
+    bios_bytes: Arc<[u8]>,
+    board: SnesBoard,
+    power: SnesPowerOnPolicy,
+    stock_ipl: Option<[u8; 64]>,
+    run_ahead: Option<NonZeroU8>,
+}
+
+/// Staged Game Boy launch payload handed to [`Runtime::spawn_with`] or
+/// [`Runtime::spawn_snes`] (for Super Game Boy).
 #[derive(Clone)]
 pub(super) struct GbStart {
     params: GbLaunchParams,
@@ -473,6 +496,7 @@ pub(super) struct GbStart {
     boot_class: BootClass,
     boot_sha1: Option<&'static str>,
     boot_path: Option<PathBuf>,
+    sgb: Option<SgbDesktopStart>,
 }
 
 impl GbStart {
@@ -503,6 +527,33 @@ impl GbStart {
         }
     }
 
+    pub(super) fn diagnostic_firmwares(&self) -> Vec<crate::diagnostic_log::Firmware> {
+        use sha2::{Digest, Sha256};
+
+        let mut list = Vec::new();
+        if let Some(sgb) = &self.sgb {
+            list.push(crate::diagnostic_log::Firmware::File(
+                sgb.bios_revision,
+                sgb.bios_path.clone(),
+            ));
+            list.push(self.diagnostic_firmware());
+            if let Some(bytes) = &sgb.stock_ipl {
+                list.push(crate::diagnostic_log::Firmware::sha256(
+                    "SNES stock S-SMP IPL ROM",
+                    &Sha256::digest(bytes).into(),
+                ));
+            } else {
+                list.push(crate::diagnostic_log::Firmware::Known(
+                    "Built-in open S-SMP IPL".into(),
+                    "Open IPL default".into(),
+                ));
+            }
+        } else {
+            list.push(self.diagnostic_firmware());
+        }
+        list
+    }
+
     pub(super) fn spawn(
         &self,
         clock: impl Clock + Send + 'static,
@@ -510,6 +561,54 @@ impl GbStart {
         save_path: Option<PathBuf>,
         bytes: Vec<u8>,
     ) -> io::Result<(Runtime, top_runtime::FrameReceiver)> {
+        if let Some(sgb) = self.sgb.clone() {
+            let gb_boot = self.params.boot.clone();
+            return Runtime::spawn_snes(clock, save_path, None, options, move |save, _| {
+                let launch = SnesLaunch {
+                    board: sgb.board,
+                    power: sgb.power,
+                    instance: NonZeroU64::MIN,
+                    ipl: match sgb.stock_ipl.as_ref() {
+                        Some(ipl) => IplRequest::StockIpl(Some(ipl)),
+                        None => IplRequest::OpenIpl,
+                    },
+                    mode: SnesBootMode::Play,
+                    peripherals: [SnesPeripheral::Pad, SnesPeripheral::Pad],
+                    initial_sram: None,
+                    machine_altering_options: Vec::new(),
+                };
+                let mut session = build_snes_sgb_session(
+                    SgbBiosInput::Image {
+                        role_id: sgb.bios_role_id,
+                        bytes: &sgb.bios_bytes,
+                    },
+                    gb_boot,
+                    bytes.into_boxed_slice(),
+                    None,
+                    &launch,
+                )
+                .map_err(|error| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("Could not boot Super Game Boy session: {error:?}"),
+                    )
+                })?;
+                let epoch = top_platform_sdl::local_clock()
+                    .ok()
+                    .map(|clock| clock.unix_seconds);
+                if let Some(save) = save {
+                    session.import_sgb_save(save, epoch).map_err(|error| {
+                        io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            format!("Could not load Super Game Boy save: {error:?}"),
+                        )
+                    })?;
+                }
+                session.set_sgb_save_epoch(epoch);
+                session.set_run_ahead(sgb.run_ahead);
+                Ok(session)
+            });
+        }
         let params = self.params.clone();
         Runtime::spawn_with(clock, save_path, options, move |initial_save| {
             let epoch = top_platform_sdl::local_clock()
@@ -521,7 +620,84 @@ impl GbStart {
     }
 }
 
+const fn sgb_model_for(profile: GbProfile) -> Option<SgbModel> {
+    match profile {
+        GbProfile::Sgb => Some(SgbModel::Sgb1),
+        GbProfile::Sgb2 => Some(SgbModel::Sgb2),
+        _ => None,
+    }
+}
+
+const fn sgb_program_slot(model: SgbModel) -> Slot {
+    match model {
+        SgbModel::Sgb1 => Slot::SgbBios,
+        SgbModel::Sgb2 => Slot::Sgb2Bios,
+    }
+}
+
+fn sgb_firmware_problem(error: &rt::SgbFirmwareResolutionError) -> Problem {
+    let summary = format!(
+        "{error} Playing as standard Game Boy (DMG) is a separate choice: switch Hardware model to Auto or Game Boy (DMG-B)."
+    );
+    let mut parts = Vec::new();
+    if let Some(program) = &error.program {
+        parts.push(format!("program={program}"));
+    }
+    if let Some(boot) = &error.boot_rom {
+        parts.push(format!("boot_rom={boot}"));
+    }
+    let mut problem = Problem::new(summary, parts.join("; "));
+    problem.firmware = true;
+    problem.firmware_system = Some(top_ui::game_list::System::GameBoy);
+    problem
+}
+
+#[expect(clippy::result_large_err, reason = "Cold launch-error path.")]
+fn resolve_snes_host_for_sgb(
+    config: &Config,
+    default_bios: Option<&Path>,
+) -> Result<(SnesBoard, Option<[u8; 64]>), Problem> {
+    let board = config
+        .options
+        .get(SNES_BOARD_KEY)
+        .map(String::as_str)
+        .filter(|value| *value != "auto")
+        .and_then(SnesBoard::parse)
+        .unwrap_or(SnesBoard::Ntsc3Chip213);
+    let want_stock_ipl = config.options.get(SNES_IPL_KEY).map(String::as_str) == Some("stock-ipl");
+    let stock_ipl = if want_stock_ipl {
+        match crate::bios::snes_stock_ipl(config, default_bios) {
+            Ok(Some(bytes)) => Some(bytes),
+            Ok(None) => {
+                let mut problem = Problem::new(
+                    "SNES stock S-SMP IPL ROM (snes-smp-ipl) was not found. Install the verified 64-byte dump in Settings → BIOS, or switch S-SMP IPL firmware to Built-in open IPL.",
+                    "Missing verified 64-byte snes-smp-ipl (SHA-1 97e352553e94242ae823547cd853eecda55c20f0).",
+                );
+                problem.firmware = true;
+                problem.firmware_system = Some(top_ui::game_list::System::Snes);
+                return Err(problem);
+            }
+            Err(error) => {
+                let mut problem = Problem::new(
+                    format!("Could not read the SNES stock S-SMP IPL ROM. {error}"),
+                    error.to_string(),
+                );
+                problem.firmware = true;
+                problem.firmware_system = Some(top_ui::game_list::System::Snes);
+                return Err(problem);
+            }
+        }
+    } else {
+        None
+    };
+    Ok((board, stock_ipl))
+}
+
 /// Stage a Game Boy or Game Boy Color cartridge before touching any running game.
+#[expect(
+    clippy::too_many_lines,
+    reason = "Cold launch staging including SGB dual-firmware preflight."
+)]
 pub(super) fn stage(
     config: &Config,
     folders: &Folders,
@@ -561,16 +737,89 @@ pub(super) fn stage(
         prefer_cgb(config, &key),
     );
     let role = rt::profile_role(profile);
-    let mode = boot_mode(config, &key, role);
     let bios_dir = folders.path(DataFolder::Bios, config);
     let explicit_bios = crate::bios::path(config, role.id());
-    let resolved_boot = rt::resolve_firmware(profile, mode, explicit_bios, &bios_dir)
-        .map_err(|error| refuse(Problem::gb_firmware(error)))?;
-
     let randomize = power_on_random(config, &key);
     let seed = choose_cold_seed(randomize);
     let (presentation, custom_palette, palette_auto) = resolve_presentation(config, &key, profile);
     let run_ahead = stored_run_ahead(config, &key);
+    let (files, save_enabled) = build_gb_files(config, folders, &key, &bytes, &summary, profile);
+
+    let (resolved_boot, sgb) = if let Some(model) = sgb_model_for(profile) {
+        let program_slot = sgb_program_slot(model);
+        let explicit_program = crate::bios::path(config, program_slot.key());
+        let sgb_fw = rt::resolve_sgb_firmware(model, explicit_program, explicit_bios, &bios_dir)
+            .map_err(|error| refuse(sgb_firmware_problem(&error)))?;
+        let (snes_board, stock_ipl) =
+            resolve_snes_host_for_sgb(config, Some(&folders.default_bios())).map_err(refuse)?;
+        let initial_save = if save_enabled {
+            super::read_save(&files.save)
+                .map_err(|error| refuse(load_error::from_start(&error, &files.save)))?
+        } else {
+            None
+        };
+        let bios_bytes: Arc<[u8]> = sgb_fw.program.bytes.into();
+        let snes_power = if randomize {
+            SnesPowerOnPolicy::Seeded(seed)
+        } else {
+            SnesPowerOnPolicy::Zeroed
+        };
+        let preflight_launch = SnesLaunch {
+            board: snes_board,
+            power: snes_power,
+            instance: NonZeroU64::MIN,
+            ipl: match stock_ipl.as_ref() {
+                Some(ipl) => IplRequest::StockIpl(Some(ipl)),
+                None => IplRequest::OpenIpl,
+            },
+            mode: SnesBootMode::Play,
+            peripherals: [SnesPeripheral::Pad, SnesPeripheral::Pad],
+            initial_sram: None,
+            machine_altering_options: Vec::new(),
+        };
+        let mut preflight = build_snes_sgb_session(
+            SgbBiosInput::Image {
+                role_id: sgb_fw.program.role_id,
+                bytes: &bios_bytes,
+            },
+            sgb_fw.boot_rom.source.clone(),
+            bytes.clone().into_boxed_slice(),
+            None,
+            &preflight_launch,
+        )
+        .map_err(|error| {
+            refuse(Problem::new(
+                format!("Could not start Super Game Boy with this cartridge: {error:?}"),
+                format!("{error:?}"),
+            ))
+        })?;
+        if let Some(save) = initial_save.as_deref() {
+            preflight.import_sgb_save(save, None).map_err(|error| {
+                refuse(Problem::new(
+                    format!("Could not load Super Game Boy save: {error:?}"),
+                    format!("{error:?}"),
+                ))
+            })?;
+        }
+        (
+            sgb_fw.boot_rom,
+            Some(SgbDesktopStart {
+                bios_role_id: sgb_fw.program.role_id,
+                bios_revision: sgb_fw.program.revision,
+                bios_path: sgb_fw.program.path,
+                bios_bytes,
+                board: snes_board,
+                power: snes_power,
+                stock_ipl,
+                run_ahead: NonZeroU8::new(run_ahead),
+            }),
+        )
+    } else {
+        let mode = boot_mode(config, &key, role);
+        let resolved = rt::resolve_firmware(profile, mode, explicit_bios, &bios_dir)
+            .map_err(|error| refuse(Problem::gb_firmware(error)))?;
+        (resolved, None)
+    };
 
     let board_status = build_board_status(
         resolution,
@@ -579,8 +828,6 @@ pub(super) fn stage(
         resolved_boot.class,
         randomize,
     );
-
-    let (files, save_enabled) = build_gb_files(config, folders, &key, &bytes, &summary, profile);
     folders
         .game(config, &key, Some(&source.title()))
         .map_err(|error| refuse(load_error::from_start(&error, &source.path)))?;
@@ -601,6 +848,7 @@ pub(super) fn stage(
         boot_class: resolved_boot.class,
         boot_sha1: resolved_boot.sha1,
         boot_path: resolved_boot.path,
+        sgb,
     };
 
     Ok(Staged {
@@ -662,12 +910,20 @@ fn build_board_status(
             "Open handover (no boot ROM dump)"
         }
     };
-    status.full = format!(
-        "Runs on {} with {}. {}.",
-        rt::profile_display_name(profile),
-        summary.mapper_label,
-        boot_desc,
-    );
+    status.full = if sgb_model_for(profile).is_some() {
+        format!(
+            "Runs on {} (LLE via SNES ICD2) with {}.",
+            rt::profile_display_name(profile),
+            summary.mapper_label,
+        )
+    } else {
+        format!(
+            "Runs on {} with {}. {}.",
+            rt::profile_display_name(profile),
+            summary.mapper_label,
+            boot_desc,
+        )
+    };
     if summary.sgb_enhanced {
         status.full.push_str(" SGB Enhanced cartridge.");
     }
@@ -707,6 +963,11 @@ pub(crate) fn headless(
         option(config, key, GB_MODEL_KEY),
         prefer_cgb(config, key),
     );
+    if sgb_model_for(profile).is_some() {
+        return Err(io::Error::other(
+            "Super Game Boy boots as an SNES session; use headless_sgb instead.",
+        ));
+    }
     let role = rt::profile_role(profile);
     let mode = boot_mode(config, key, role);
     let bios_dir = crate::bios::path(config, crate::bios::FOLDER).unwrap_or(Path::new(""));
@@ -726,6 +987,83 @@ pub(crate) fn headless(
         use_host_rtc_epoch: false,
     };
     GbDesktop::open(params, rom, None, None).map_err(io::Error::other)
+}
+
+/// Return `true` when the configured model for `rom` selects Super Game Boy (`sgb` / `sgb2`).
+pub(crate) fn is_sgb_selection(config: &Config, key: &str, rom: &[u8], explicit: bool) -> bool {
+    let Ok(summary) = rt::inspect_cartridge(rom, None, explicit) else {
+        return false;
+    };
+    let profile = rt::resolve_profile(
+        &summary,
+        option(config, key, GB_MODEL_KEY),
+        prefer_cgb(config, key),
+    );
+    sgb_model_for(profile).is_some()
+}
+
+/// Build a deterministic headless Super Game Boy (SGB1/SGB2) SNES session.
+///
+/// # Errors
+/// Returns cartridge resolution, dual-firmware verification, or power-on errors.
+pub(crate) fn headless_sgb(
+    config: &Config,
+    key: &str,
+    rom: Vec<u8>,
+    explicit: bool,
+) -> io::Result<SnesSession> {
+    let summary = rt::inspect_cartridge(&rom, None, explicit)
+        .map_err(|error| io::Error::other(cartridge_problem(error).summary))?;
+    summary
+        .board_profile()
+        .require_supported()
+        .map_err(|mapper| {
+            io::Error::other(cartridge_problem(ResolveError::UnsupportedMapper(mapper)).summary)
+        })?;
+    let profile = rt::resolve_profile(
+        &summary,
+        option(config, key, GB_MODEL_KEY),
+        prefer_cgb(config, key),
+    );
+    let model = sgb_model_for(profile).ok_or_else(|| {
+        io::Error::other("Configured Game Boy model is not Super Game Boy (sgb/sgb2).")
+    })?;
+    let role = rt::profile_role(profile);
+    let bios_dir = crate::bios::path(config, crate::bios::FOLDER).unwrap_or(Path::new(""));
+    let explicit_program = crate::bios::path(config, sgb_program_slot(model).key());
+    let explicit_gb_boot = crate::bios::path(config, role.id());
+    let sgb_fw = rt::resolve_sgb_firmware(model, explicit_program, explicit_gb_boot, bios_dir)
+        .map_err(|error| io::Error::other(sgb_firmware_problem(&error).summary))?;
+    let (board, stock_ipl) =
+        resolve_snes_host_for_sgb(config, None).map_err(|p| io::Error::other(p.summary))?;
+    let launch = SnesLaunch {
+        board,
+        power: SnesPowerOnPolicy::Zeroed,
+        instance: NonZeroU64::MIN,
+        ipl: match stock_ipl.as_ref() {
+            Some(ipl) => IplRequest::StockIpl(Some(ipl)),
+            None => IplRequest::OpenIpl,
+        },
+        mode: SnesBootMode::Play,
+        peripherals: [SnesPeripheral::Pad, SnesPeripheral::Pad],
+        initial_sram: None,
+        machine_altering_options: Vec::new(),
+    };
+    let mut session = build_snes_sgb_session(
+        SgbBiosInput::Image {
+            role_id: sgb_fw.program.role_id,
+            bytes: &sgb_fw.program.bytes,
+        },
+        sgb_fw.boot_rom.source,
+        rom.into_boxed_slice(),
+        None,
+        &launch,
+    )
+    .map_err(|error| {
+        io::Error::other(format!("Could not boot Super Game Boy session: {error:?}"))
+    })?;
+    session.set_run_ahead(NonZeroU8::new(stored_run_ahead(config, key)));
+    Ok(session)
 }
 
 #[cfg(test)]
@@ -876,5 +1214,132 @@ mod tests {
         assert!(rows.iter().all(|row| !row.warning));
         assert_eq!(rows[0].key, "gb-cgb");
         assert!(rows[0].status.contains("Open boot ROM"));
+    }
+
+    #[test]
+    fn sgb_enhanced_metadata_never_auto_launches_and_explicit_sgb_checks_both_firmwares() {
+        let dir = tempfile::tempdir().unwrap();
+        let folders = Folders::legacy(dir.path().to_owned());
+        let rom = synthetic_cart("SGBTEST", 0x00, true, 0x00, 0x00);
+        let path = dir.path().join("sgb.gb");
+        std::fs::write(&path, &rom).unwrap();
+        let key = crate::game_key(&rom);
+        let resolution = FamilyResolution {
+            family: Family::GameBoy,
+            conflicting_hints: false,
+            provenance: FamilyProvenance::Header,
+        };
+
+        // Default Auto mode launches as DMG while preserving the SGB Enhanced tag.
+        let mut config = Config::default();
+        let staged = stage(
+            &config,
+            &folders,
+            Source::file(&path),
+            key.clone(),
+            rom.clone(),
+            resolution,
+        )
+        .unwrap();
+        assert!(staged.board.short.starts_with("DMG ·"));
+        assert!(staged.board.full.contains("SGB Enhanced"));
+
+        // Explicit SGB with fast boot mode still enforces official LLE firmware.
+        config
+            .options
+            .insert(GB_BOOT_MODE_KEY.into(), "fast".into());
+        for (choice, prog_key, boot_key) in [
+            ("sgb", "snes-sgb-bios", "gb-sgb"),
+            ("sgb2", "snes-sgb2-bios", "gb-sgb2"),
+        ] {
+            config
+                .game_options
+                .entry(key.clone())
+                .or_default()
+                .insert(GB_MODEL_KEY.into(), choice.into());
+            let refusal = stage(
+                &config,
+                &folders,
+                Source::file(&path),
+                key.clone(),
+                rom.clone(),
+                resolution,
+            )
+            .err()
+            .expect("explicit SGB launch without firmware must refuse");
+            assert!(refusal.problem.firmware);
+            assert_eq!(
+                refusal.problem.firmware_system,
+                Some(top_ui::game_list::System::GameBoy)
+            );
+            assert!(
+                refusal.problem.summary.contains(prog_key),
+                "{}",
+                refusal.problem.summary
+            );
+            assert!(
+                refusal.problem.summary.contains(boot_key),
+                "{}",
+                refusal.problem.summary
+            );
+            assert!(
+                refusal.problem.summary.contains("DMG"),
+                "{}",
+                refusal.problem.summary
+            );
+        }
+
+        // Wrong-size override is refused cleanly.
+        let wrong_prog = dir.path().join("wrong-sgb1.sfc");
+        std::fs::write(&wrong_prog, vec![0u8; 4096]).unwrap();
+        config
+            .bios
+            .insert("snes-sgb-bios".into(), wrong_prog.to_str().unwrap().into());
+        config
+            .game_options
+            .entry(key.clone())
+            .or_default()
+            .insert(GB_MODEL_KEY.into(), "sgb".into());
+        let refusal = stage(&config, &folders, Source::file(&path), key, rom, resolution)
+            .err()
+            .expect("wrong-size SGB1 program BIOS must refuse");
+        assert!(refusal.problem.summary.contains("Wrong size"));
+        assert!(refusal.problem.summary.contains("4096"));
+        assert!(refusal.problem.summary.contains("gb-sgb"));
+
+        // Both Game Boy, Game Boy Color, and SNES BIOS pages include both SGB program slots,
+        // and Game Boy Color includes the SGB boot ROM rows too.
+        assert!(crate::bios::bios_row_belongs_to(
+            top_ui::game_list::System::GameBoy,
+            "snes-sgb-bios"
+        ));
+        assert!(crate::bios::bios_row_belongs_to(
+            top_ui::game_list::System::GameBoy,
+            "snes-sgb2-bios"
+        ));
+        assert!(crate::bios::bios_row_belongs_to(
+            top_ui::game_list::System::GameBoyColor,
+            "snes-sgb-bios"
+        ));
+        assert!(crate::bios::bios_row_belongs_to(
+            top_ui::game_list::System::GameBoyColor,
+            "snes-sgb2-bios"
+        ));
+        assert!(crate::bios::bios_row_belongs_to(
+            top_ui::game_list::System::GameBoyColor,
+            "gb-sgb"
+        ));
+        assert!(crate::bios::bios_row_belongs_to(
+            top_ui::game_list::System::GameBoyColor,
+            "gb-sgb2"
+        ));
+        assert!(crate::bios::bios_row_belongs_to(
+            top_ui::game_list::System::Snes,
+            "snes-sgb-bios"
+        ));
+        assert!(crate::bios::bios_row_belongs_to(
+            top_ui::game_list::System::Snes,
+            "snes-sgb2-bios"
+        ));
     }
 }

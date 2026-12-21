@@ -11,9 +11,10 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use top_content::firmware::gb as firmware;
+use top_content::firmware::{gb as firmware, snes as firmware_snes};
 pub use top_core::cartridge::gb::{ResolveError, UnsupportedMapper};
 pub use top_core::gb::{BootClass, BootSource, GbProfile};
+pub use top_core::snes::SgbModel;
 pub use top_session::gb::{GbLcdCorrection, GbMovie, GbPalette, GbPresentation};
 
 use top_core::{
@@ -37,7 +38,7 @@ pub const DEFAULT_SEED: u64 = GbConfig::DEFAULT_SEED;
 
 use crate::session::{FieldCadence, FixedVsyncField, RuntimeRewind, RuntimeSession};
 
-/// Hardware model choice (`auto`, `dmg`, `mgb`, `cgb`, `agb`, `dmg0`, `cgb0`).
+/// Hardware model choice (`auto`, `dmg`, `mgb`, `sgb`, `sgb2`, `cgb`, `agb`, `dmg0`, `cgb0`).
 pub const GB_MODEL_KEY: &str = "gb.model";
 /// Global preference to run DMG-only cartridges on Game Boy Color when `gb.model` is `auto`.
 pub const GB_PREFER_CGB_KEY: &str = "gb.prefer_cgb";
@@ -501,9 +502,10 @@ const fn map_preferred_model(model: PreferredModel) -> GbPreferredModel {
 /// Resolve the physical silicon profile for a launch (ADR-0025 §§1, 7).
 ///
 /// Precedence:
-/// 1. Explicit `gb.model` override (`dmg`, `mgb`, `cgb`, `agb`, `dmg0`, `cgb0`).
-/// 2. Automatic: CGB-only and dual-mode cartridges -> CGB-E; DMG-only cartridges ->
-///    CGB-E when `prefer_cgb` is true, else DMG-B.
+/// 1. Explicit `gb.model` override (`dmg`, `mgb`, `sgb`, `sgb2`, `cgb`, `agb`, `dmg0`, `cgb0`).
+/// 2. Automatic: CGB-only and dual-mode cartridges -> CGB-E; DMG-only and
+///    SGB-enhanced monochrome cartridges -> CGB-E when `prefer_cgb` is true,
+///    else DMG-B (`SGB Enhanced` is metadata only, never an automatic launch).
 #[must_use]
 pub fn resolve_profile(
     summary: &GbCartridgeSummary,
@@ -514,6 +516,8 @@ pub fn resolve_profile(
         Some("dmg") => GbProfile::DEFAULT_DMG,
         Some("dmg0") => GbProfile::Dmg0,
         Some("mgb") => GbProfile::Mgb,
+        Some("sgb") => GbProfile::Sgb,
+        Some("sgb2") => GbProfile::Sgb2,
         Some("cgb") => GbProfile::DEFAULT_CGB,
         Some("cgb0") => GbProfile::Cgb0,
         Some("agb") => GbProfile::Agb,
@@ -527,6 +531,106 @@ pub fn resolve_profile(
                 }
             }
         },
+    }
+}
+
+/// Verified dual-firmware bundle required to run a Game Boy cartridge on
+/// Super Game Boy (SGB1 or SGB2) in LLE via the SNES ICD2 device.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ResolvedSgbFirmware {
+    pub model: SgbModel,
+    pub program: firmware_snes::SgbProgramBios,
+    pub boot_rom: ResolvedBoot,
+}
+
+/// Structured firmware failure reporting both SGB components independently so
+/// the caller sees every missing or invalid file in one refusal.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SgbFirmwareResolutionError {
+    pub model: SgbModel,
+    pub program: Option<firmware_snes::SgbProgramBiosError>,
+    pub boot_rom: Option<GbFirmwareError>,
+}
+
+impl fmt::Display for SgbFirmwareResolutionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut wrote = false;
+        if let Some(error) = &self.program {
+            write!(f, "{error}")?;
+            wrote = true;
+        }
+        if let Some(error) = &self.boot_rom {
+            if wrote {
+                write!(f, " ")?;
+            }
+            write!(f, "{error}")?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for SgbFirmwareResolutionError {}
+
+/// Resolve and strictly verify both firmware components required for LLE Super
+/// Game Boy (`Sgb1` or `Sgb2`): the SNES-side SGB program BIOS and the
+/// official 256-byte Game Boy SGB boot ROM.
+///
+/// Always enforces [`BootMode::Official`] for the Game Boy boot ROM (ignoring
+/// open/fast boot preferences — no HLE fallback exists).
+///
+/// # Errors
+/// Returns [`SgbFirmwareResolutionError`] naming every missing or invalid
+/// component.
+#[expect(
+    clippy::result_large_err,
+    reason = "Cold firmware-resolution error path."
+)]
+pub fn resolve_sgb_firmware(
+    model: SgbModel,
+    explicit_program: Option<&Path>,
+    explicit_gb_boot: Option<&Path>,
+    folder: &Path,
+) -> Result<ResolvedSgbFirmware, SgbFirmwareResolutionError> {
+    let (scanned, scan_err) = if folder.as_os_str().is_empty() {
+        (top_content::firmware::Folder::default(), None)
+    } else {
+        match top_content::firmware::Folder::scan(folder) {
+            Ok(found) => (found, None),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                (top_content::firmware::Folder::default(), None)
+            }
+            Err(error) => (
+                top_content::firmware::Folder::default(),
+                Some(error.to_string()),
+            ),
+        }
+    };
+    let program = if explicit_program.is_none()
+        && let Some(message) = scan_err
+    {
+        Err(firmware_snes::SgbProgramBiosError::Unreadable {
+            path: folder.to_path_buf(),
+            message,
+        })
+    } else {
+        firmware_snes::resolve_sgb_program_bios(model, &scanned, explicit_program)
+    };
+    let profile = match model {
+        SgbModel::Sgb1 => GbProfile::Sgb,
+        SgbModel::Sgb2 => GbProfile::Sgb2,
+    };
+    let boot_rom = resolve_firmware(profile, BootMode::Official, explicit_gb_boot, folder);
+    match (program, boot_rom) {
+        (Ok(program), Ok(boot_rom)) => Ok(ResolvedSgbFirmware {
+            model,
+            program,
+            boot_rom,
+        }),
+        (program, boot_rom) => Err(SgbFirmwareResolutionError {
+            model,
+            program: program.err(),
+            boot_rom: boot_rom.err(),
+        }),
     }
 }
 
@@ -822,6 +926,8 @@ pub fn gb_option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
                 val("auto", "Auto"),
                 val("dmg", "Game Boy (DMG-B)"),
                 val("mgb", "Game Boy Pocket (MGB)"),
+                val("sgb", "Super Game Boy (SGB)"),
+                val("sgb2", "Super Game Boy 2 (SGB2)"),
                 val("cgb", "Game Boy Color (CGB-E)"),
                 val("agb", "Game Boy Advance (AGB)"),
                 val("dmg0", "Game Boy (DMG-0, early)"),
@@ -1103,7 +1209,7 @@ impl GbDesktop {
     }
 }
 
-fn now_unix_seconds() -> Option<u64> {
+pub(crate) fn now_unix_seconds() -> Option<u64> {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .ok()
@@ -1429,6 +1535,81 @@ mod tests {
         assert_eq!(resolve_profile(&cgb, None, false), GbProfile::DEFAULT_CGB);
         assert_eq!(resolve_profile(&dmg, Some("mgb"), true), GbProfile::Mgb);
         assert_eq!(resolve_profile(&cgb, Some("agb"), false), GbProfile::Agb);
+
+        // SGB Enhanced metadata never triggers SGB automatically; explicit choice does.
+        let sgb_mono = inspect_cartridge(
+            &synthetic_rom("SGBMONO", 0x00, true, 0x00, 0x00),
+            Some("gb"),
+            false,
+        )
+        .unwrap();
+        assert!(sgb_mono.sgb_enhanced);
+        assert_eq!(
+            resolve_profile(&sgb_mono, None, false),
+            GbProfile::DEFAULT_DMG
+        );
+        assert_eq!(
+            resolve_profile(&sgb_mono, Some("auto"), false),
+            GbProfile::DEFAULT_DMG
+        );
+        assert_eq!(
+            resolve_profile(&sgb_mono, Some("auto"), true),
+            GbProfile::DEFAULT_CGB
+        );
+        assert_eq!(
+            resolve_profile(&sgb_mono, Some("sgb"), false),
+            GbProfile::Sgb
+        );
+        assert_eq!(
+            resolve_profile(&sgb_mono, Some("sgb2"), false),
+            GbProfile::Sgb2
+        );
+    }
+
+    #[test]
+    fn sgb_firmware_resolution_reports_both_components_independently() {
+        let dir = tempfile::tempdir().unwrap();
+        let both = resolve_sgb_firmware(SgbModel::Sgb1, None, None, dir.path()).unwrap_err();
+        assert_eq!(both.model, SgbModel::Sgb1);
+        assert_eq!(
+            both.program,
+            Some(firmware_snes::SgbProgramBiosError::Missing {
+                model: SgbModel::Sgb1
+            })
+        );
+        assert_eq!(
+            both.boot_rom.as_ref().map(|e| (e.role, e.kind.clone())),
+            Some((firmware::Role::Sgb, GbFirmwareErrorKind::MissingOfficial))
+        );
+        let msg = both.to_string();
+        assert!(msg.contains("snes-sgb-bios"), "{msg}");
+        assert!(msg.contains("gb-sgb"), "{msg}");
+
+        let bad_prog = dir.path().join("bad-sgb2.sfc");
+        fs::write(&bad_prog, vec![0u8; 4096]).unwrap();
+        let bad_boot = dir.path().join("bad-boot.rom");
+        fs::write(&bad_boot, vec![0u8; 128]).unwrap();
+        let err =
+            resolve_sgb_firmware(SgbModel::Sgb2, Some(&bad_prog), Some(&bad_boot), dir.path())
+                .unwrap_err();
+        assert!(matches!(
+            err.program,
+            Some(firmware_snes::SgbProgramBiosError::WrongSize {
+                model: SgbModel::Sgb2,
+                found: 4096,
+                ..
+            })
+        ));
+        assert!(matches!(
+            err.boot_rom.as_ref().map(|e| (&e.role, &e.kind)),
+            Some((
+                firmware::Role::Sgb2,
+                GbFirmwareErrorKind::WrongLength {
+                    expected: 256,
+                    found: 128
+                }
+            ))
+        ));
     }
 
     #[test]

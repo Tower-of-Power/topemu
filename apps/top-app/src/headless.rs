@@ -671,6 +671,21 @@ impl<B: GfxBackend> Runner<'_, B> {
         rom: Vec<u8>,
         explicit: bool,
     ) -> io::Result<()> {
+        if crate::launch::gb::is_sgb_selection(config, key, &rom, explicit) {
+            let session = crate::launch::gb::headless_sgb(config, key, rom, explicit)?;
+            self.game = Some(GameRuntime::new(Runtime::spawn_snes(
+                MonotonicClock::default(),
+                None,
+                None,
+                RuntimeOptions {
+                    audio_device: Box::new(NullAudioDevice::default()),
+                    ..RuntimeOptions::default()
+                },
+                move |_, _| Ok(session),
+            )?));
+            self.field_step_only = true;
+            return Ok(());
+        }
         let desktop = crate::launch::gb::headless(config, key, rom, explicit)?;
         self.game = Some(GameRuntime::new(Runtime::spawn_with(
             MonotonicClock::default(),

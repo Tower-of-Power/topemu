@@ -690,6 +690,10 @@ settings-bios-slot-gb-dmg = ROM de boot Game Boy (DMG)
 settings-bios-slot-gb-mgb = ROM de boot Game Boy Pocket (MGB)
 settings-bios-slot-gb-sgb = ROM de boot Super Game Boy (SGB)
 settings-bios-slot-gb-sgb2 = ROM de boot Super Game Boy 2 (SGB2)
+# Context: BIOS settings row and launch-failure text: Super Game Boy SNES program BIOS. Room: ~40 characters.
+settings-bios-slot-snes-sgb-bios = BIOS de programa SNES do Super Game Boy (SGB)
+# Context: BIOS settings row and launch-failure text: Super Game Boy 2 SNES program BIOS. Room: ~40 characters.
+settings-bios-slot-snes-sgb2-bios = BIOS de programa SNES do Super Game Boy 2 (SGB2)
 settings-bios-slot-gb-cgb0 = ROM de boot Game Boy Color (CGB-0)
 settings-bios-slot-gb-cgb = ROM de boot Game Boy Color (CGB)
 settings-bios-slot-gb-agb = ROM de boot Game Boy Advance (AGB)

@@ -609,6 +609,10 @@ impl RuntimeSession for top_session::SnesSession {
         if self.has_xband() {
             let write = self.xband_save_write()?.clone();
             Some(save_image(&write, self.persisted_xband_save()?))
+        } else if self.has_sgb() {
+            self.set_sgb_save_epoch(crate::launch::gb::now_unix_seconds());
+            let write = self.take_sgb_save_write()?;
+            Some((write.id(), write.into_bytes()))
         } else {
             let write = self.save_write()?.clone();
             Some(save_image(&write, self.persisted_save()))
@@ -632,6 +636,8 @@ impl RuntimeSession for top_session::SnesSession {
     fn acknowledge_save_ram(&mut self, id: u64, ack: WriteAck) {
         if self.has_xband() {
             self.acknowledge_xband_save(id, ack);
+        } else if self.has_sgb() {
+            let _ = self.acknowledge_sgb_save(id, ack);
         } else {
             self.acknowledge_save(id, ack);
         }
