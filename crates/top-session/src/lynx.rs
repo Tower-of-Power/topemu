@@ -536,7 +536,11 @@ fn apply_ram_with_guest(
     patches: &top_cheats::Patches,
     guest: Option<&mut debug::Mux>,
 ) {
-    top_cheats::apply_ram(top_cheats::System::Lynx, patches, &mut Dram { system, guest });
+    top_cheats::apply_ram(
+        top_cheats::System::Lynx,
+        patches,
+        &mut Dram { system, guest },
+    );
 }
 
 fn display_flags(system: &System<Lynx>) -> (bool, bool) {

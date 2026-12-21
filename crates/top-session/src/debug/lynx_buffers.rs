@@ -653,6 +653,10 @@ mod tests {
             seat.debug_write_dram(0x8000, 0x56).unwrap();
         }
 
+        // Complete the cold power-on lead-in frame so the tracked loop starts on the
+        // first aligned VBlank edge (where Timer 2 sets INTRST.2 and fields increments 0 -> 1).
+        run_one_frame(&mut baseline);
+        run_one_frame(&mut tracked);
         tracked.set_lynx_buffer_flip_tracking(true).unwrap();
         assert!(tracked.lynx_buffer_flip_tracking());
 
@@ -764,6 +768,7 @@ mod tests {
             }
 
             // Timeline discontinuity (power-on reset) clears flips and bumps epoch.
+            run_one_frame(&mut session);
             run_one_frame(&mut session);
             let before_reset = session.lynx_buffer_flips().unwrap();
             assert!(!before_reset.events.is_empty());

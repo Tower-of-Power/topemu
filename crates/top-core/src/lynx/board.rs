@@ -486,8 +486,10 @@ impl Bus {
     fn apply_bll_mikey(&mut self) {
         self.mikey.write(0x00, 0x9e, false);
         self.mikey.write(0x01, 0x18, false);
+        self.mikey.write(0x02, 0x9e, false);
         self.mikey.write(0x08, 0x68, false);
         self.mikey.write(0x09, 0x1f, false);
+        self.mikey.write(0x0a, 0x68, false);
         self.mikey.write(0x92, 0x09, false);
         self.mikey.write(0x93, 0x29, false);
         for pen in 0..16u8 {
@@ -1093,6 +1095,7 @@ impl Bus {
         at: u64,
         observe: Observations,
     ) -> bool {
+        let mut completed_at = None;
         if let Some((proposal, grant, timing)) = cpu.in_flight() {
             if timing.effect == Some(at) {
                 return self.effect(cpu, run, proposal, grant, at, observe);
@@ -1103,8 +1106,9 @@ impl Bus {
             cpu.complete(proposal.id, at)
                 .expect("retire Lynx CPU cycle");
             self.board.request = None;
+            completed_at = Some(at);
         }
-        self.arbitrate(cpu, run, at);
+        self.arbitrate(cpu, run, at, completed_at);
         false
     }
 
@@ -1113,6 +1117,7 @@ impl Bus {
         cpu: &mut Cpu<P>,
         run: &mut Execution<'_, X>,
         at: u64,
+        completed_at: Option<u64>,
     ) {
         if !self.mikey.powered() {
             return;
@@ -1131,6 +1136,9 @@ impl Bus {
         let timing = at
             .checked_add(self.cost(proposal))
             .map_or_else(Timing::default, |end| Timing::timed(end - 1, end - 1, end));
+        cpu.grant(proposal.id, at, timing)
+            .expect("grant an unoccupied Lynx bus");
+        run.count(|c| c.masters[0].cycles += 1);
         if X::OBSERVED && proposal.kind == AccessKind::Opcode {
             if <X::Obs as top_bus::Observer>::CPU_REGISTERS
                 && let Some(observer) = run.exec.observer()
@@ -1149,15 +1157,18 @@ impl Bus {
                     ],
                 );
             }
-            run.probe(&ProbeEvent::Insn {
-                master: self.master(),
-                pc: u32::from(proposal.logical_address),
-                at,
-            });
+            // The cycle that completed at this edge retires the previous instruction.
+            // Holding that retirement (ADR-0013 rule 1) shows the registers of the
+            // instruction about to run and leaves the CPU between instructions.
+            run.probe_committed(
+                &ProbeEvent::Insn {
+                    master: self.master(),
+                    pc: u32::from(proposal.logical_address),
+                    at,
+                },
+                completed_at,
+            );
         }
-        cpu.grant(proposal.id, at, timing)
-            .expect("grant an unoccupied Lynx bus");
-        run.count(|c| c.masters[0].cycles += 1);
     }
 
     #[allow(clippy::too_many_lines)] // Single CPU bus-effect commit and observation site.

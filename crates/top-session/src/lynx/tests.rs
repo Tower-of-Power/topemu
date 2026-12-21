@@ -769,6 +769,16 @@ fn lynx_observer_on_preserves_canonical_digests() {
         .unwrap();
 
     let (mut pcm_base, mut pcm_obs) = (Output::default(), Output::default());
+    let (
+        mut saw_cpu,
+        mut saw_bus,
+        mut saw_lcd,
+        mut saw_field,
+        mut saw_suzy_access,
+        mut saw_suzy_done,
+        mut saw_audio_stems,
+        mut saw_mmio,
+    ) = (false, false, false, false, false, false, false, false);
     for _ in 0..2 {
         field(&mut baseline, &mut pcm_base);
         field(&mut observed, &mut pcm_obs);
@@ -778,50 +788,30 @@ fn lynx_observer_on_preserves_canonical_digests() {
             observed.state_hash().unwrap(),
             baseline.state_hash().unwrap()
         );
+        for event in observed.lynx_observed_events().unwrap() {
+            match event {
+                LynxObservedEvent::CpuInsn { .. } => saw_cpu = true,
+                LynxObservedEvent::BusCycle { .. } => saw_bus = true,
+                LynxObservedEvent::LcdDma { .. } => saw_lcd = true,
+                LynxObservedEvent::FieldEdge { .. } => saw_field = true,
+                LynxObservedEvent::SuzyAccess { .. } => saw_suzy_access = true,
+                LynxObservedEvent::SuzyDone { .. } => saw_suzy_done = true,
+                LynxObservedEvent::MikeyAudioStems { .. } => saw_audio_stems = true,
+                LynxObservedEvent::MmioWrite { .. } => saw_mmio = true,
+                _ => {}
+            }
+        }
     }
     assert_eq!(pcm_base.count, pcm_obs.count);
 
-    let events = observed.lynx_observed_events().unwrap();
-    assert!(
-        events
-            .iter()
-            .any(|e| matches!(e, LynxObservedEvent::CpuInsn { .. }))
-    );
-    assert!(
-        events
-            .iter()
-            .any(|e| matches!(e, LynxObservedEvent::BusCycle { .. }))
-    );
-    assert!(
-        events
-            .iter()
-            .any(|e| matches!(e, LynxObservedEvent::LcdDma { .. }))
-    );
-    assert!(
-        events
-            .iter()
-            .any(|e| matches!(e, LynxObservedEvent::FieldEdge { .. }))
-    );
-    assert!(
-        events
-            .iter()
-            .any(|e| matches!(e, LynxObservedEvent::SuzyAccess { .. }))
-    );
-    assert!(
-        events
-            .iter()
-            .any(|e| matches!(e, LynxObservedEvent::SuzyDone { .. }))
-    );
-    assert!(
-        events
-            .iter()
-            .any(|e| matches!(e, LynxObservedEvent::MikeyAudioStems { .. }))
-    );
-    assert!(
-        events
-            .iter()
-            .any(|e| matches!(e, LynxObservedEvent::MmioWrite { .. }))
-    );
+    assert!(saw_cpu);
+    assert!(saw_bus);
+    assert!(saw_lcd);
+    assert!(saw_field);
+    assert!(saw_suzy_access);
+    assert!(saw_suzy_done);
+    assert!(saw_audio_stems);
+    assert!(saw_mmio);
     let trace = observed.probe().unwrap().trace_log().unwrap();
     assert!(!trace.entries.is_empty());
     assert!(trace.entries.iter().all(|e| e.registers.is_some()));

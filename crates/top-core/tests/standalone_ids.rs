@@ -1214,3 +1214,251 @@ fn nes_standalone_identity_and_file_round_trip() {
         assert_eq!(other.cut(), Time::nes(0));
     }
 }
+
+fn lynx_file_chunks(bytes: &[u8]) -> Vec<([u8; 4], u16, u64)> {
+    // Skip the 22-byte TOPS envelope (MAGIC:4, FORMAT:2, epoch:4, schema:8, reserved:4).
+    let mut rest = &bytes[22..];
+    let mut chunks = Vec::new();
+    while rest.len() >= 23 {
+        let tag: [u8; 4] = rest[..4].try_into().unwrap();
+        let version = u16::from_be_bytes(rest[9..11].try_into().unwrap());
+        let layout = u64::from_be_bytes(rest[11..19].try_into().unwrap());
+        let payload_len = usize::try_from(u32::from_be_bytes(rest[19..23].try_into().unwrap()))
+            .expect("chunk payload fits in usize");
+        chunks.push((tag, version, layout));
+        rest = &rest[23 + payload_len + 8..];
+    }
+    chunks
+}
+
+#[test]
+fn lynx_standalone_and_link_identity() {
+    use top_6502::Snapshot as Cpu65scSnapshot;
+    use top_core::lynx::{
+        Lynx, LynxBoot, LynxConfig, LynxModel, Machine as LynxMachine,
+        link::{LynxLink, LynxLinkMachine},
+    };
+    use top_mikey::{
+        AUDIO_CHUNK, AUDIO_VERSION, Audio, CHUNK as MIKEY_CHUNK, LCD_CHUNK, LCD_VERSION, Lcd,
+        MikeyState, UART_CHUNK, UART_VERSION, Uart, VERSION as MIKEY_VERSION,
+    };
+    use top_state::{Stateful, file};
+    use top_suzy::{CHUNK as SUZY_CHUNK, Suzy, VERSION as SUZY_VERSION};
+
+    assert_eq!(Lynx::REFERENCE_DOMAIN, top_time::DomainId::Lynx);
+    assert_eq!(LynxLink::REFERENCE_DOMAIN, top_time::DomainId::Lynx);
+    assert_eq!((LynxMachine::CHUNK, LynxMachine::VERSION), (*b"LXBD", 1));
+    assert_eq!(
+        (LynxLinkMachine::CHUNK, LynxLinkMachine::VERSION),
+        (*b"LXLK", 1)
+    );
+
+    let lynx_tables = KINDS.map(|kind| Lynx::table(kind).fingerprint());
+    let link_tables = KINDS.map(|kind| LynxLink::table(kind).fingerprint());
+    assert_eq!(
+        lynx_tables,
+        [
+            0xa36e_281b_0925_eccd,
+            0xa36e_281b_0925_eccd,
+            0xb5cd_906f_750e_eaeb,
+        ]
+    );
+    assert_eq!(link_tables, [0xea8c_ac3a_54e1_cb71; 3]);
+
+    let public_chunks = [
+        (*b"65SC", 1u16, file::layout::<Cpu65scSnapshot>()),
+        (MIKEY_CHUNK, MIKEY_VERSION, file::layout::<MikeyState>()),
+        (SUZY_CHUNK, SUZY_VERSION, file::layout::<Suzy>()),
+        (LCD_CHUNK, LCD_VERSION, file::layout::<Lcd>()),
+        (AUDIO_CHUNK, AUDIO_VERSION, file::layout::<Audio>()),
+        (UART_CHUNK, UART_VERSION, file::layout::<Uart>()),
+    ];
+    assert_eq!(
+        public_chunks,
+        [
+            (*b"65SC", 1, 0x0d08_9419_8535_c90f),
+            (*b"MIKY", 1, 0xc694_ead5_83ab_8143),
+            (*b"SUZY", 2, 0xf859_95d8_9179_c05e),
+            (*b"LXLC", 1, 0x0a12_0fca_eccb_5218),
+            (*b"LXAU", 1, 0x3b36_8837_cb4d_e2ef),
+            (*b"LXUA", 1, 0x74b3_1c84_6cf6_81bb),
+        ]
+    );
+
+    let expected_seat_chunks = [
+        (*b"LXBD", 1u16, 0x8ad4_8cca_b386_5aed_u64),
+        (*b"65SC", 1, 0x0d08_9419_8535_c90f),
+        (*b"MIKY", 1, 0xc694_ead5_83ab_8143),
+        (*b"SUZY", 2, 0xf859_95d8_9179_c05e),
+        (*b"LXCT", 2, 0x5b33_b552_49a4_d36a),
+        (*b"LXLC", 1, 0x0a12_0fca_eccb_5218),
+        (*b"LXAU", 1, 0x3b36_8837_cb4d_e2ef),
+        (*b"LMXR", 1, 0x664a_11ef_2e87_c83f),
+        (*b"LXUA", 1, 0x74b3_1c84_6cf6_81bb),
+    ];
+
+    // Synthetic BLL fixture round-trip and identity checks.
+    let bll_payload = [0xa9, 0x42, 0x85, 0x80, 0x80, 0xfe];
+    let mut bll = vec![0x80, 0x08, 0x04, 0x00, 0x00, 16, b'B', b'S', b'9', b'3'];
+    bll.extend_from_slice(&bll_payload);
+    let mut bll_sys =
+        System::<Lynx>::lynx_power_on_bll(LynxConfig::default(), &bll, INSTANCE).unwrap();
+    let bll_cut = Time::lynx(120);
+    assert_eq!(
+        bll_sys.run_until(&mut Play, bll_cut, &mut bll_sys.slot()),
+        RunOutcome::Reached(bll_cut)
+    );
+    let mut bll_tools = bll_sys.lynx_file_tools().unwrap();
+    let mut bll_buf = vec![0u8; bll_tools.bound];
+    let bll_len = bll_sys
+        .lynx_save_file(&mut bll_buf, &mut bll_tools)
+        .unwrap();
+    let bll_chunks = lynx_file_chunks(&bll_buf[..bll_len]);
+    for expected in expected_seat_chunks {
+        assert!(
+            bll_chunks.contains(&expected),
+            "missing BLL chunk {expected:?} in {bll_chunks:?}"
+        );
+    }
+    let mut bll_restored =
+        System::<Lynx>::lynx_power_on_bll(LynxConfig::default(), &bll, INSTANCE).unwrap();
+    bll_restored
+        .lynx_load_file(&bll_buf[..bll_len], &mut bll_tools)
+        .unwrap();
+    let (mut scratch, mut cache) = bll_restored.hash_tools();
+    assert_eq!(
+        bll_restored.state_hash(&mut scratch, &mut cache).unwrap(),
+        bll_sys.state_hash(&mut scratch, &mut cache).unwrap()
+    );
+    assert_ne!(
+        bll_sys.lynx_replay_fingerprint(),
+        System::<Lynx>::lynx_power_on_bll(
+            LynxConfig {
+                model: LynxModel::LynxI,
+                ..LynxConfig::default()
+            },
+            &bll,
+            INSTANCE,
+        )
+        .unwrap()
+        .lynx_replay_fingerprint()
+    );
+    let mut other_seed = System::<Lynx>::lynx_power_on_bll(
+        LynxConfig {
+            seed: 42,
+            ..LynxConfig::default()
+        },
+        &bll,
+        INSTANCE,
+    )
+    .unwrap();
+    let mut other_tools = other_seed.lynx_file_tools().unwrap();
+    assert!(
+        other_seed
+            .lynx_load_file(&bll_buf[..bll_len], &mut other_tools)
+            .is_err()
+    );
+
+    // Synthetic stock-boot cartridge fixture round-trip and identity checks.
+    let mut bios = [0xea; 512];
+    bios[..2].copy_from_slice(&[0x80, 0xfe]);
+    bios[0x1fc..0x1fe].copy_from_slice(&0xfe00_u16.to_le_bytes());
+    let cart = vec![0xa5; 65_536];
+    let mut stock = System::<Lynx>::lynx_power_on(
+        LynxConfig::default(),
+        LynxBoot::synthetic(bios),
+        &cart,
+        INSTANCE,
+    )
+    .unwrap();
+    let stock_cut = Time::lynx(160);
+    assert_eq!(
+        stock.run_until(&mut Play, stock_cut, &mut stock.slot()),
+        RunOutcome::Reached(stock_cut)
+    );
+    let mut stock_tools = stock.lynx_file_tools().unwrap();
+    let mut stock_buf = vec![0u8; stock_tools.bound];
+    let stock_len = stock
+        .lynx_save_file(&mut stock_buf, &mut stock_tools)
+        .unwrap();
+    let stock_chunks = lynx_file_chunks(&stock_buf[..stock_len]);
+    for expected in expected_seat_chunks {
+        assert!(
+            stock_chunks.contains(&expected),
+            "missing stock chunk {expected:?} in {stock_chunks:?}"
+        );
+    }
+    let mut stock_restored = System::<Lynx>::lynx_power_on(
+        LynxConfig::default(),
+        LynxBoot::synthetic(bios),
+        &cart,
+        INSTANCE,
+    )
+    .unwrap();
+    stock_restored
+        .lynx_load_file(&stock_buf[..stock_len], &mut stock_tools)
+        .unwrap();
+    let (mut s_scratch, mut s_cache) = stock_restored.hash_tools();
+    assert_eq!(
+        stock_restored
+            .state_hash(&mut s_scratch, &mut s_cache)
+            .unwrap(),
+        stock.state_hash(&mut s_scratch, &mut s_cache).unwrap()
+    );
+    let mut lynx_i = System::<Lynx>::lynx_power_on(
+        LynxConfig {
+            model: LynxModel::LynxI,
+            ..LynxConfig::default()
+        },
+        LynxBoot::synthetic(bios),
+        &cart,
+        INSTANCE,
+    )
+    .unwrap();
+    let mut lynx_i_tools = lynx_i.lynx_file_tools().unwrap();
+    assert!(
+        lynx_i
+            .lynx_load_file(&stock_buf[..stock_len], &mut lynx_i_tools)
+            .is_err()
+    );
+
+    // 2-seat ComLynx link File round-trip and LXLK v1 layout check.
+    let make_link = || {
+        let a = System::<Lynx>::lynx_power_on_bll(LynxConfig::default(), &bll, INSTANCE).unwrap();
+        let b = System::<Lynx>::lynx_power_on_bll(LynxConfig::default(), &bll, INSTANCE).unwrap();
+        System::<LynxLink>::lynx_link_from_seats([a, b], INSTANCE).unwrap()
+    };
+    let mut link = make_link();
+    let link_cut = Time::lynx(120);
+    assert_eq!(
+        link.run_until(&mut Play, link_cut, &mut link.slot()),
+        RunOutcome::Reached(link_cut)
+    );
+    let mut link_tools = link.lynx_link_file_tools().unwrap();
+    let mut link_buf = vec![0u8; link_tools.bound];
+    let link_len = link
+        .lynx_link_save_file(&mut link_buf, &mut link_tools)
+        .unwrap();
+    let link_chunks = lynx_file_chunks(&link_buf[..link_len]);
+    assert!(
+        link_chunks.contains(&(*b"LXLK", 1, 0x51b8_d868_f433_1d52)),
+        "missing LXLK v1 in {link_chunks:?}"
+    );
+    for expected in expected_seat_chunks {
+        assert!(
+            link_chunks.contains(&expected),
+            "missing link seat chunk {expected:?} in {link_chunks:?}"
+        );
+    }
+    let mut link_restored = make_link();
+    link_restored
+        .lynx_link_load_file(&link_buf[..link_len], &mut link_tools)
+        .unwrap();
+    let (mut l_scratch, mut l_cache) = link_restored.hash_tools();
+    assert_eq!(
+        link_restored
+            .state_hash(&mut l_scratch, &mut l_cache)
+            .unwrap(),
+        link.state_hash(&mut l_scratch, &mut l_cache).unwrap()
+    );
+}

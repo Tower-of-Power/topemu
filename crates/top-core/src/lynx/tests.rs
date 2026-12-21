@@ -646,7 +646,10 @@ fn lynx_state_atomic_rejection_preserves_live_state() {
     let mut nvram_lnx = vec![0u8; 64 + 64];
     nvram_lnx[..10].copy_from_slice(&[b'L', b'Y', b'N', b'X', 0, 1, 32, 0, 1, 0]);
     let nvram_sys = boot(LynxModel::LynxII, 0x393, IDLE, &nvram_lnx);
-    assert_ne!(s.lynx_replay_fingerprint(), nvram_sys.lynx_replay_fingerprint());
+    assert_ne!(
+        s.lynx_replay_fingerprint(),
+        nvram_sys.lynx_replay_fingerprint()
+    );
     assert!(matches!(
         s.lynx_decode(&positional(&nvram_sys), &mut scratch),
         Err(StateError::Envelope | StateError::Identity)
