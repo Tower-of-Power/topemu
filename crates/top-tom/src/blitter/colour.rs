@@ -32,7 +32,10 @@ pub(super) fn select(cmd: u32, source: u64, destination: u64, pattern: u64) -> u
     })
 }
 
-#[expect(clippy::cast_sign_loss, reason = "both add results are clamped to unsigned ranges")]
+#[expect(
+    clippy::cast_sign_loss,
+    reason = "both add results are clamped to unsigned ranges"
+)]
 fn add(cmd: u32, source: u64, destination: u64) -> u64 {
     let source = source.to_be_bytes();
     let destination = destination.to_be_bytes();

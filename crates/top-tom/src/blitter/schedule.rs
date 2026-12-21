@@ -4,9 +4,9 @@ use super::{
     address::{Generator, log_bpp, outer_fraction, outer_integer, x_add},
     colour,
     registers::{
-        A1_CLIP, A1_FLAGS, A1_FPIXEL, A1_PIXEL, A2_FLAGS, A2_MASK, A2_PIXEL, B_CMD, B_COUNT, B_DSTD,
-        B_PATD, B_SRCD, BUSHI, CLIP_A1, DEFERRED, DSTA2, DSTEN, NOGO, Registers, SRCEN, SRCENX,
-        UPDA1, UPDA1F, UPDA2, halves,
+        A1_CLIP, A1_FLAGS, A1_FPIXEL, A1_PIXEL, A2_FLAGS, A2_MASK, A2_PIXEL, B_CMD, B_COUNT,
+        B_DSTD, B_PATD, B_SRCD, BUSHI, CLIP_A1, DEFERRED, DSTA2, DSTEN, NOGO, Registers, SRCEN,
+        SRCENX, UPDA1, UPDA1F, UPDA2, halves,
     },
 };
 
@@ -126,7 +126,11 @@ impl Operation {
         let size = log_bpp(flags);
         let bpp = 1 << size;
         let phrase = x_add(flags) == 0;
-        let width = if phrase { 8 } else { [1, 1, 1, 1, 2, 4][size as usize] };
+        let width = if phrase {
+            8
+        } else {
+            [1, 1, 1, 1, 2, 4][size as usize]
+        };
         (bpp, phrase, width)
     }
 
