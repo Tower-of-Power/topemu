@@ -204,10 +204,12 @@ pub mod cel_status {
     pub const SPRON: u32 = 1 << 4;
     /// Bit 5: CEL engine paused at a CCB boundary (`SPRPAU`).
     pub const SPRPAU: u32 = 1 << 5;
-    /// Bit 6: CEL list reached end (`SPREND`).
+    /// Bit 6: CEL list ended or stopped at a paused CCB boundary (`SPREND`).
     pub const SPREND: u32 = 1 << 6;
-    /// Bit 7: Pause request latched (`SPRPAUS`).
-    pub const SPRPAUS: u32 = 1 << 7;
+    /// Bit 7: Pause request latched (`SPRPRQ`).
+    pub const SPRPRQ: u32 = 1 << 7;
+    /// Alias for the request latch named after the `SPRPAUS` strobe.
+    pub const SPRPAUS: u32 = SPRPRQ;
 }
 
 /// CCB word 0 (`FLAGS`) bit masks (`crates/top-madam/src/lib.rs` CCB table).
@@ -329,7 +331,7 @@ pub const fn cel_corner_engine_mode(flags: u32, pre1: u32) -> CelCornerEngineMod
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 #[repr(u8)]
 pub enum CelPhase {
-    /// Engine idle or paused at a CCB boundary (`SPRON == 0`).
+    /// Engine idle or paused at a CCB boundary (no runnable CEL work).
     Idle = 0,
     /// Waiting to grant or commit a CCB header/optional/preamble/PLUT fetch.
     FetchCcb = 1,
@@ -430,8 +432,6 @@ pub struct CelEndRecord {
     pub next_ccb: u32,
     /// Settled MADAM `Status` (`0x0028`) register after ending this CCB.
     pub status: u32,
-    /// Whether CLIO `INT0` bit 9 (`SPR`) must be raised at this edge.
-    pub raise_spr_irq: bool,
 }
 
 /// Outcome of committing one granted CEL RAM beat at `at`.
@@ -468,13 +468,6 @@ pub struct CelSnapshot {
     pub quad_y: u16,
     pub active_effect: Option<u64>,
     pub ready_at: u64,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum WindingResult {
-    Drawable,
-    SkipSample,
-    TerminateCel,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -795,7 +788,7 @@ impl Madam {
         if (self.state.status & cel_status::SPRON) != 0 {
             return;
         }
-        self.state.status &= !(cel_status::SPRPAU | cel_status::SPREND | cel_status::SPRPAUS);
+        self.state.status &= !(cel_status::SPRPAU | cel_status::SPREND);
         self.state.status |= cel_status::SPRON;
         let head = self.state.dma_stack[DMA_CEL_NEXT_INDEX] & CEL_ADDR_MASK;
         self.clear_cel_transient();
@@ -807,7 +800,7 @@ impl Madam {
 
     /// Handles a CPU write to `SPRSTOP` (`0x0104`), discarding in-flight work and pointers.
     pub(crate) fn write_sprstop(&mut self) {
-        self.state.status &= !(cel_status::SPRON | cel_status::SPRPAU | cel_status::SPRPAUS);
+        self.state.status &= !(cel_status::SPRON | cel_status::SPRPAU);
         self.clear_cel_transient();
         self.state.cel_phase = CelPhase::Idle;
         self.state.cel_ccb_addr = 0;
@@ -821,7 +814,7 @@ impl Madam {
     /// Handles a CPU write to `SPRCNTU` (`0x0108`), clearing pause and resuming from `NEXTCCB`.
     pub(crate) fn write_sprcntu(&mut self) {
         if (self.state.status & cel_status::SPRPAU) != 0 {
-            self.state.status &= !(cel_status::SPRPAU | cel_status::SPRPAUS | cel_status::SPREND);
+            self.state.status &= !(cel_status::SPRPAU | cel_status::SPREND);
             self.state.status |= cel_status::SPRON;
             let next = self.state.dma_stack[DMA_CEL_NEXT_INDEX] & CEL_ADDR_MASK;
             self.clear_cel_transient();
@@ -829,16 +822,12 @@ impl Madam {
             self.state.cel_next_ccb = next;
             self.state.dma_stack[DMA_CEL_CUR_INDEX] = next;
             self.state.cel_phase = CelPhase::FetchCcb;
-        } else if (self.state.status & cel_status::SPRON) != 0 {
-            self.state.status &= !cel_status::SPRPAUS;
         }
     }
 
     /// Handles a CPU write to `SPRPAUS` (`0x010C`), latching pause for the next CCB boundary.
     pub(crate) fn write_sprpaus(&mut self) {
-        if (self.state.status & cel_status::SPRON) != 0 {
-            self.state.status |= cel_status::SPRPAUS;
-        }
+        self.state.status |= cel_status::SPRPRQ;
     }
 
     /// Halts in-flight CEL work on software reset while preserving registers and DMA stack.
@@ -952,6 +941,12 @@ impl Madam {
     /// (`SetupWait`, empty-head `FetchCcb`, and `EndCcb`).
     #[must_use]
     pub fn advance_cel_internal(&mut self, at: u64) -> Option<CelEndRecord> {
+        self.advance_cel_internal_with_fiq(at, false)
+    }
+
+    /// Advances a CEL edge with the board's CLIO FIQ level at the boundary.
+    #[must_use]
+    pub fn advance_cel_internal_with_fiq(&mut self, at: u64, fiq: bool) -> Option<CelEndRecord> {
         if self.state.cel_effect.is_some() || at < self.state.cel_ready_at {
             return None;
         }
@@ -959,10 +954,10 @@ impl Madam {
             CelPhase::FetchCcb if self.state.cel_ccb_addr == 0 => {
                 self.state.cel_flags |= ccb_flags::LAST;
                 self.state.cel_next_ccb = 0;
-                Some(self.finish_ccb(at))
+                Some(self.finish_ccb(at, fiq))
             }
-            CelPhase::SetupWait => self.enter_scan_or_end(at),
-            CelPhase::EndCcb => Some(self.finish_ccb(at)),
+            CelPhase::SetupWait => self.enter_scan_or_end(at, fiq),
+            CelPhase::EndCcb => Some(self.finish_ccb(at, fiq)),
             CelPhase::Idle | CelPhase::FetchCcb | CelPhase::ScanPixel => None,
         }
     }
@@ -1128,8 +1123,10 @@ impl Madam {
     ) -> u64 {
         let skipped = (flags & ccb_flags::SKIP) != 0;
         if (flags & ccb_flags::LDSIZE) != 0 {
-            self.state.cel_geom[4] = reader.read_or_zero(cursor);
-            self.state.cel_geom[5] = reader.read_or_zero(cursor.wrapping_add(4));
+            (self.state.cel_geom[4], self.state.cel_geom[5]) = pack_q16_pair(
+                reader.read_or_zero(cursor),
+                reader.read_or_zero(cursor.wrapping_add(4)),
+            );
             let vd_x = reader.read_or_zero(cursor.wrapping_add(8));
             let vd_y = reader.read_or_zero(cursor.wrapping_add(12));
             let (vd_int, vd_frac) = pack_q16_pair(vd_x, vd_y);
@@ -1138,8 +1135,10 @@ impl Madam {
             cursor = cursor.wrapping_add(16);
         }
         if (flags & ccb_flags::LDPRS) != 0 {
-            self.state.cel_geom[6] = reader.read_or_zero(cursor);
-            self.state.cel_geom[7] = reader.read_or_zero(cursor.wrapping_add(4));
+            (self.state.cel_geom[6], self.state.cel_geom[7]) = pack_q16_pair(
+                reader.read_or_zero(cursor),
+                reader.read_or_zero(cursor.wrapping_add(4)),
+            );
             cursor = cursor.wrapping_add(8);
         }
         if (flags & ccb_flags::LDPPMP) != 0 {
@@ -1199,7 +1198,7 @@ impl Madam {
         u64::try_from(words).unwrap_or(0)
     }
 
-    fn enter_scan_or_end(&mut self, at: u64) -> Option<CelEndRecord> {
+    fn enter_scan_or_end(&mut self, at: u64, fiq: bool) -> Option<CelEndRecord> {
         let flags = self.state.cel_flags;
         let pre0 = self.state.cel_pre0;
         let pre1 = self.state.cel_pre1;
@@ -1207,20 +1206,19 @@ impl Madam {
         let skipped = (flags & ccb_flags::SKIP) != 0;
         let packed = (flags & ccb_flags::PACKED) != 0;
         let supported_format = is_supported_format(pre0);
-        let winding_enabled = (flags & (ccb_flags::ACW | ccb_flags::ACCW | ccb_flags::MARIA)) != 0;
+        let winding_enabled = (flags & (ccb_flags::ACW | ccb_flags::ACCW)) != 0;
 
         if skipped || !supported_format || !winding_enabled || self.state.cel_source_ptr == 0 {
-            return Some(self.finish_ccb(at));
+            return Some(self.finish_ccb(at, fiq));
         }
 
         let total_rows = total_source_rows(flags, pre0, pre1);
         if total_rows == 0 || (!packed && retained_row_width(pre0, pre1) == 0) {
-            return Some(self.finish_ccb(at));
+            return Some(self.finish_ccb(at, fiq));
         }
 
         let (pos_x, pos_y) = unpack_q16_pair(self.state.cel_geom[0], self.state.cel_geom[1]);
-        let hd_x = bits_to_i32(self.state.cel_geom[4]);
-        let hd_y = bits_to_i32(self.state.cel_geom[5]);
+        let (hd_x, hd_y) = unpack_q16_pair(self.state.cel_geom[4], self.state.cel_geom[5]);
 
         self.state.cel_row_ox = i64::from(pos_x) << 4;
         self.state.cel_row_oy = i64::from(pos_y) << 4;
@@ -1229,7 +1227,7 @@ impl Madam {
 
         // Entire-CEL super-clipping (ACSC, gated by CCOBCTL0.ASCALL; bypassed on LRFORM per spec).
         if self.is_cel_super_clipped() {
-            return Some(self.finish_ccb(at));
+            return Some(self.finish_ccb(at, fiq));
         }
 
         self.state.cel_src_y = 0;
@@ -1509,21 +1507,6 @@ impl Madam {
             return false;
         }
 
-        match self.check_winding(corners) {
-            WindingResult::TerminateCel => {
-                self.enter_end_ccb(at);
-                return false;
-            }
-            WindingResult::SkipSample => {
-                self.advance_source_sample();
-                self.charge_pipeline(at, bus_period, CEL_CLIPPED_B_TICKS);
-                return false;
-            }
-            WindingResult::Drawable => {
-                self.state.cel_rendered_any = true;
-            }
-        }
-
         self.state.cel_cur_pixel = raw;
         self.begin_sample_quad(corners, clip_x, clip_y, at, bus_period)
     }
@@ -1537,8 +1520,8 @@ impl Madam {
         }
         let (clip_x, clip_y) = self.clip_bounds();
         let (vd_x, vd_y) = unpack_q16_pair(self.state.cel_geom[2], self.state.cel_geom[3]);
-        let dd_x = i64::from(bits_to_i32(self.state.cel_geom[6]));
-        let dd_y = i64::from(bits_to_i32(self.state.cel_geom[7]));
+        let (dd_x, dd_y) = unpack_q16_pair(self.state.cel_geom[6], self.state.cel_geom[7]);
+        let (dd_x, dd_y) = (i64::from(dd_x), i64::from(dd_y));
         let [x_drift, y_drift] = [vd_x, vd_y].map(|step| i64::from(step) << 4);
         let ox = self.state.cel_row_ox;
         let oy = self.state.cel_row_oy;
@@ -1557,10 +1540,9 @@ impl Madam {
         if !ascall || lrform || (self.state.cel_flags & ccb_flags::ALSC) == 0 {
             return false;
         }
-        let next_horizontal_step =
-            self.state.cel_row_dx + i64::from(bits_to_i32(self.state.cel_geom[6]));
-        let next_vertical_step =
-            self.state.cel_row_dy + i64::from(bits_to_i32(self.state.cel_geom[7]));
+        let (dd_x, dd_y) = unpack_q16_pair(self.state.cel_geom[6], self.state.cel_geom[7]);
+        let next_horizontal_step = self.state.cel_row_dx + i64::from(dd_x);
+        let next_vertical_step = self.state.cel_row_dy + i64::from(dd_y);
         let out_left = corners[0].0 < 0
             && corners[3].0 < 0
             && self.state.cel_row_dx <= 0
@@ -1578,57 +1560,6 @@ impl Madam {
             && self.state.cel_row_dy >= 0
             && next_vertical_step >= 0;
         out_left || out_right || out_top || out_bottom
-    }
-
-    fn check_winding(&self, corners: [(i64, i64); 4]) -> WindingResult {
-        let flags = self.state.cel_flags;
-        if (flags & ccb_flags::MARIA) != 0 {
-            return WindingResult::Drawable;
-        }
-        if clockwise_rectangle(corners) {
-            if flags & ccb_flags::ACW != 0 {
-                return WindingResult::Drawable;
-            }
-            if flags & ccb_flags::TWD != 0 && !self.state.cel_rendered_any {
-                return WindingResult::TerminateCel;
-            }
-            return WindingResult::SkipSample;
-        }
-        let crosses = [
-            corner_cross(corners[0], corners[1], corners[3]),
-            corner_cross(corners[2], corners[3], corners[1]),
-            corner_cross(corners[1], corners[2], corners[0]),
-            corner_cross(corners[3], corners[0], corners[2]),
-        ];
-        let Some(primary) = crosses.into_iter().find(|&cross| cross != 0) else {
-            return WindingResult::SkipSample;
-        };
-
-        let allow_clockwise = (flags & ccb_flags::ACW) != 0;
-        let allow_counterclockwise = (flags & ccb_flags::ACCW) != 0;
-        let primary_allowed = if primary > 0 {
-            allow_clockwise
-        } else {
-            allow_counterclockwise
-        };
-        if primary_allowed {
-            return WindingResult::Drawable;
-        }
-
-        // Spec note 9: TWD terminates on wrong winding of the first renderable region.
-        if (flags & ccb_flags::TWD) != 0 && !self.state.cel_rendered_any {
-            return WindingResult::TerminateCel;
-        }
-
-        // A self-intersecting bowtie quad can contain a secondary lobe of opposite
-        // winding; admit it to scan conversion so only allowed-winding spans draw.
-        let has_clockwise = crosses.into_iter().any(|cross| cross > 0);
-        let has_counterclockwise = crosses.into_iter().any(|cross| cross < 0);
-        if (has_clockwise && allow_clockwise) || (has_counterclockwise && allow_counterclockwise) {
-            WindingResult::Drawable
-        } else {
-            WindingResult::SkipSample
-        }
     }
 
     fn begin_sample_quad(
@@ -1649,6 +1580,7 @@ impl Madam {
                 self.state.cel_quad_y_end = y + 1;
                 self.state.cel_quad_x = x;
                 self.state.cel_quad_x_end = x + 1;
+                self.state.cel_rendered_any = true;
                 return self.stage_current_quad_pixel(at, bus_period);
             }
             self.advance_source_sample();
@@ -1679,7 +1611,16 @@ impl Madam {
         self.state.cel_quad_x = 0;
         self.state.cel_quad_x_end = 0;
 
-        if self.find_scanline_span(corners, clip_x) {
+        let flags = self.state.cel_flags;
+        let first = !self.state.cel_rendered_any && flags & ccb_flags::TWD != 0;
+        let winding_mask = ccb_flags::ACW | ccb_flags::ACCW;
+        let scan_flags = if first { flags | winding_mask } else { flags };
+        if let Some(winding) = self.find_scanline_span(corners, clip_x, scan_flags) {
+            if flags & winding == 0 {
+                self.enter_end_ccb(at);
+                return false;
+            }
+            self.state.cel_rendered_any = true;
             self.stage_current_quad_pixel(at, bus_period)
         } else {
             self.advance_source_sample();
@@ -1698,7 +1639,7 @@ impl Madam {
         let corners = self.sample_corners();
         let (clip_x, _) = self.clip_bounds();
         if (self.state.cel_flags & ccb_flags::MARIA) == 0 {
-            if let Some((x_lo, x_hi)) = scanline_next_span(
+            if let Some((x_lo, x_hi, _)) = scanline_next_span(
                 corners,
                 i64::from(self.state.cel_quad_y),
                 self.state.cel_quad_x_end,
@@ -1719,7 +1660,10 @@ impl Madam {
             self.advance_source_sample();
             return false;
         }
-        if self.find_scanline_span(corners, clip_x) {
+        if self
+            .find_scanline_span(corners, clip_x, self.state.cel_flags)
+            .is_some()
+        {
             true
         } else {
             self.state.cel_quad_y = 0;
@@ -1731,15 +1675,18 @@ impl Madam {
         }
     }
 
-    fn find_scanline_span(&mut self, corners: [(i64, i64); 4], clip_x: u16) -> bool {
+    fn find_scanline_span(
+        &mut self,
+        corners: [(i64, i64); 4],
+        clip_x: u16,
+        flags: u32,
+    ) -> Option<u32> {
         while self.state.cel_quad_y < self.state.cel_quad_y_end {
             let y = i64::from(self.state.cel_quad_y);
-            if let Some((x_lo, x_hi)) =
-                scanline_next_span(corners, y, 0, clip_x, self.state.cel_flags)
-            {
+            if let Some((x_lo, x_hi, winding)) = scanline_next_span(corners, y, 0, clip_x, flags) {
                 self.state.cel_quad_x = x_lo;
                 self.state.cel_quad_x_end = x_hi;
-                return true;
+                return Some(winding);
             }
             self.state.cel_quad_y += 1;
         }
@@ -1747,7 +1694,7 @@ impl Madam {
         self.state.cel_quad_y_end = 0;
         self.state.cel_quad_x = 0;
         self.state.cel_quad_x_end = 0;
-        false
+        None
     }
 
     fn current_fb_read_addr(&self) -> u32 {
@@ -1933,38 +1880,56 @@ impl Madam {
         }
     }
 
-    fn finish_ccb(&mut self, at: u64) -> CelEndRecord {
+    fn finish_ccb(&mut self, at: u64, fiq: bool) -> CelEndRecord {
         let ccb_addr = self.state.cel_ccb_addr;
         let next_ccb = self.state.cel_next_ccb;
         let last = (self.state.cel_flags & ccb_flags::LAST) != 0 || next_ccb == 0;
-        let pause_req = (self.state.status & cel_status::SPRPAUS) != 0;
+        let pause_req = (self.state.status & cel_status::SPRPRQ) != 0;
 
+        if ccb_addr != 0 && self.state.cel_flags & ccb_flags::SKIP == 0 {
+            self.write_back_cel_shape();
+        }
         self.clear_cel_transient();
-        let raise_spr_irq = if last {
-            self.state.status &= !(cel_status::SPRON | cel_status::SPRPAU | cel_status::SPRPAUS);
+        if last {
+            self.state.status &= !(cel_status::SPRON | cel_status::SPRPAU);
             self.state.status |= cel_status::SPREND;
             self.state.cel_phase = CelPhase::Idle;
-            true
-        } else if pause_req {
-            self.state.status &= !(cel_status::SPRON | cel_status::SPRPAUS);
-            self.state.status |= cel_status::SPRPAU;
+        } else if fiq || pause_req {
+            if !fiq {
+                self.state.status &= !cel_status::SPRPRQ;
+            }
+            self.state.status |= cel_status::SPRPAU | cel_status::SPREND;
             self.state.cel_phase = CelPhase::Idle;
             self.state.cel_ccb_addr = next_ccb;
             self.state.dma_stack[DMA_CEL_NEXT_INDEX] = next_ccb;
-            true
         } else {
             self.state.cel_ccb_addr = next_ccb;
             self.state.dma_stack[DMA_CEL_CUR_INDEX] = next_ccb;
             self.state.cel_phase = CelPhase::FetchCcb;
             self.state.cel_ready_at = at;
-            false
-        };
+        }
 
         CelEndRecord {
             ccb_addr,
             next_ccb: if last { 0 } else { next_ccb },
             status: self.state.status,
-            raise_spr_irq,
+        }
+    }
+
+    fn write_back_cel_shape(&mut self) {
+        let rows = i32::from(total_source_rows(
+            self.state.cel_flags,
+            self.state.cel_pre0,
+            self.state.cel_pre1,
+        ));
+        let geom = &mut self.state.cel_geom;
+        for (start, delta) in [(0, 2), (4, 6)] {
+            let (x, y) = unpack_q16_pair(geom[start], geom[start + 1]);
+            let (dx, dy) = unpack_q16_pair(geom[delta], geom[delta + 1]);
+            (geom[start], geom[start + 1]) = pack_q16_pair(
+                u32::from_ne_bytes(x.wrapping_add(rows.wrapping_mul(dx)).to_ne_bytes()),
+                u32::from_ne_bytes(y.wrapping_add(rows.wrapping_mul(dy)).to_ne_bytes()),
+            );
         }
     }
 
@@ -1984,8 +1949,7 @@ impl Madam {
         self.state.cel_src_x = 0;
         self.state.cel_src_y = self.state.cel_src_y.saturating_add(1);
         let (vd_x, vd_y) = unpack_q16_pair(self.state.cel_geom[2], self.state.cel_geom[3]);
-        let dd_x = bits_to_i32(self.state.cel_geom[6]);
-        let dd_y = bits_to_i32(self.state.cel_geom[7]);
+        let (dd_x, dd_y) = unpack_q16_pair(self.state.cel_geom[6], self.state.cel_geom[7]);
         self.state.cel_row_ox = self.state.cel_row_ox.wrapping_add(i64::from(vd_x) << 4);
         self.state.cel_row_oy = self.state.cel_row_oy.wrapping_add(i64::from(vd_y) << 4);
         self.state.cel_row_dx = self.state.cel_row_dx.wrapping_add(i64::from(dd_x));
@@ -2028,8 +1992,8 @@ impl Madam {
     fn sample_corners(&self) -> [(i64, i64); 4] {
         let col = i64::from(self.state.cel_src_x);
         let (vd_x, vd_y) = unpack_q16_pair(self.state.cel_geom[2], self.state.cel_geom[3]);
-        let dd_x = i64::from(bits_to_i32(self.state.cel_geom[6]));
-        let dd_y = i64::from(bits_to_i32(self.state.cel_geom[7]));
+        let (dd_x, dd_y) = unpack_q16_pair(self.state.cel_geom[6], self.state.cel_geom[7]);
+        let (dd_x, dd_y) = (i64::from(dd_x), i64::from(dd_y));
 
         let ox = self.state.cel_row_ox;
         let oy = self.state.cel_row_oy;
@@ -2090,21 +2054,14 @@ impl Madam {
     fn decode_sample_raw(&self, raw: u16) -> DecodedPixel {
         let flags = self.state.cel_flags;
         let pre0 = self.state.cel_pre0;
-        let pre1 = self.state.cel_pre1;
         let bpp = pre0 & PRE0_BPP_MASK;
-        let packed = (flags & ccb_flags::PACKED) != 0;
         let linear = (pre0 & PRE0_LINEAR) != 0;
 
         if linear {
             if bpp == BPP_16 {
                 let r = (raw >> 10) & 0x1F;
                 let g = (raw >> 5) & 0x1F;
-                let lsb_sel = if packed {
-                    (self.state.cel_ctl0 >> cel_ctl0::IPNLSB_SHIFT) & 0x3
-                } else {
-                    (pre1 >> 12) & 0x3
-                };
-                let b = (raw & 0x1E) | select_blue_lsb(raw, lsb_sel);
+                let b = raw & 0x1F;
                 DecodedPixel {
                     r,
                     g,
@@ -2141,8 +2098,7 @@ impl Madam {
             let entry = self.state.plut[idx];
             let r = (entry >> 10) & 0x1F;
             let g = (entry >> 5) & 0x1F;
-            let ipnlsb = (self.state.cel_ctl0 >> cel_ctl0::IPNLSB_SHIFT) & 0x3;
-            let b = (entry & 0x1E) | select_blue_lsb(entry, ipnlsb);
+            let b = entry & 0x1F;
             // Spec note 6: P comes from PLUT bit 15 for 1/2/4/coded 8 bpp,
             // source bit 5 for coded 6 bpp, and source bit 15 for coded 16 bpp.
             let pos_v = match bpp {
@@ -2197,8 +2153,20 @@ impl Madam {
 
     /// Evaluates the full MADAM PIXC pixel processor across R/G/B channels and
     /// routes corner/PLUT/`CFBDSUB` subposition bits (`lib.rs` notes 7–8, `U-1031`).
-    fn evaluate_pixc(&self, decoded: DecodedPixel, fb_raw: Option<u16>, origin: (i64, i64)) -> u16 {
+    fn evaluate_pixc(
+        &self,
+        mut decoded: DecodedPixel,
+        fb_raw: Option<u16>,
+        origin: (i64, i64),
+    ) -> u16 {
         let flags = self.state.cel_flags;
+        let sel = if flags & ccb_flags::PACKED != 0 {
+            (self.state.cel_ctl0 >> cel_ctl0::IPNLSB_SHIFT) & 3
+        } else {
+            (self.state.cel_pre1 >> 12) & 3
+        };
+        let rgb = (decoded.r << 10) | (decoded.g << 5) | decoded.b;
+        decoded.b = (decoded.b & 0x1E) | select_blue_lsb(rgb, sel);
         let pover = (flags & ccb_flags::POVER_MASK) >> 7;
         let fb_word = fb_raw.unwrap_or(0);
         // Spec table (`lib.rs` CCB word 0): 00 per pixel, 01 reserved (falls back
@@ -2241,7 +2209,9 @@ impl Madam {
         mut pos_h: u16,
     ) -> u16 {
         let flags = self.state.cel_flags;
-        if (r | g | b) == 0 && (flags & ccb_flags::NOBLK) == 0 {
+        let bit0_sel = (self.state.cel_ctl0 >> cel_ctl0::BIT0_SHIFT) & 0x3;
+        let blue = if bit0_sel == 2 { b } else { b & 0x1E };
+        if (r | g | blue) == 0 && (flags & ccb_flags::NOBLK) == 0 {
             r = 1; // Promote output black 0x0000 -> 0x0400 (red bit 0).
         }
 
@@ -2258,7 +2228,6 @@ impl Madam {
             _ => 0u16,
         };
 
-        let bit0_sel = (self.state.cel_ctl0 >> cel_ctl0::BIT0_SHIFT) & 0x3;
         let bit0 = match bit0_sel {
             1 => 1u16,
             2 => b & 1,
@@ -2532,14 +2501,6 @@ fn bits_to_i32(bits: u32) -> i32 {
     i32::from_be_bytes(bits.to_be_bytes())
 }
 
-fn corner_cross(origin: (i64, i64), edge_a: (i64, i64), edge_b: (i64, i64)) -> i128 {
-    let ax = i128::from(edge_a.0 - origin.0);
-    let ay = i128::from(edge_a.1 - origin.1);
-    let bx = i128::from(edge_b.0 - origin.0);
-    let by = i128::from(edge_b.1 - origin.1);
-    ax * by - ay * bx
-}
-
 const fn ceil_q20(value: i64) -> i64 {
     value.saturating_add((1 << 20) - 1) >> 20
 }
@@ -2568,7 +2529,7 @@ fn scanline_next_span(
     min_x: u16,
     clip_x: u16,
     flags: u32,
-) -> Option<(u16, u16)> {
+) -> Option<(u16, u16, u32)> {
     let y_fp = y << 20;
     if clockwise_rectangle(corners) {
         // The two vertical crossings have constant X and positive winding.
@@ -2579,7 +2540,11 @@ fn scanline_next_span(
         let start = ceil_q20(corners[0].0).max(0);
         let end = ceil_q20(corners[1].0).min(i64::from(clip_x) + 1);
         if start >= i64::from(min_x) && start < end {
-            return Some((u16::try_from(start).ok()?, u16::try_from(end).ok()?));
+            return Some((
+                u16::try_from(start).ok()?,
+                u16::try_from(end).ok()?,
+                ccb_flags::ACW,
+            ));
         }
         return None;
     }
@@ -2628,8 +2593,6 @@ fn scanline_next_span(
         crossings[j] = key;
     }
 
-    let allow_clockwise = (flags & ccb_flags::ACW) != 0;
-    let allow_counterclockwise = (flags & ccb_flags::ACCW) != 0;
     let clip_hi = i64::from(clip_x) + 1;
     let min_x_i64 = i64::from(min_x);
 
@@ -2641,11 +2604,12 @@ fn scanline_next_span(
         if left.x_fp >= right.x_fp {
             continue;
         }
-        let clockwise_span = !left.going_down && right.going_down;
-        let counterclockwise_span = left.going_down && !right.going_down;
-        if !((clockwise_span && allow_clockwise)
-            || (counterclockwise_span && allow_counterclockwise))
-        {
+        let winding = match (left.going_down, right.going_down) {
+            (false, true) => ccb_flags::ACW,
+            (true, false) => ccb_flags::ACCW,
+            _ => continue,
+        };
+        if flags & winding == 0 {
             continue;
         }
         let x_lo = ceil_q20(left.x_fp).max(0);
@@ -2654,6 +2618,7 @@ fn scanline_next_span(
             return Some((
                 u16::try_from(x_lo).unwrap_or(0),
                 u16::try_from(x_hi).unwrap_or(0),
+                winding,
             ));
         }
     }
