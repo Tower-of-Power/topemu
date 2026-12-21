@@ -79,7 +79,7 @@ impl System {
         if matches!(self, Self::Tdo | Self::GameBoyAdvance) {
             return matches!(stage, Presentation | Scheduler | Idle | Ui | Panel);
         }
-        if self == Self::Atari7800 {
+        if matches!(self, Self::Atari7800) {
             return matches!(
                 stage,
                 Presentation
